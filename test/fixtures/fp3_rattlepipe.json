@@ -1,0 +1,18 @@
+{"name":"rattlepipe","class":"shotgun",
+ "blocks":[
+  {"kind":"receiver","len":24,"h":6.4,"w":3.8,"at":[-4,-1.6],"bevel":0.4,"material":"paint_od","seam":true,
+   "port":{"at":[9,3.0],"len":6.5,"h":2.0},"pins":[[2,0.6],[15,0.4]],"welds":[{"from":[19.4,-1.6],"to":[19.4,4.8]}]},
+  {"kind":"barrel","len":46,"r":1.35,"profile":"pipe","material":"pipe_galv","crown":"sawn"},
+  {"kind":"mag","type":"tube","len":34,"r":1.15,"material":"steel_blued"},
+  {"kind":"shroud","type":"pump","len":15,"r":2.3,"at":[26],"material":"wood_pale","grooves":5},
+  {"kind":"grip","type":"sawn","rake":22,"len":10.5,"w":3.3,"material":"wood_walnut"},
+  {"kind":"stock","type":"none"},
+  {"kind":"trigger","guard":"bent_rod"},
+  {"kind":"action","type":"pump","travel":9},
+  {"kind":"sights","type":"bead"},
+  {"kind":"detail","type":"plate","on":"receiver","at":[8,1.2],"size":[7,3.2],"side":"left"},
+  {"kind":"detail","type":"tape","on":"barrel","at":[30],"len":7},
+  {"kind":"detail","type":"clamp","on":"barrel","at":[50]},
+  {"kind":"detail","type":"sling_mount","at":[-2.5,-2.6]},
+  {"kind":"detail","type":"rag","on":"grip"}],
+ "wear":{"level":0.7,"rust":0.6,"edge":0.8,"grime":0.5,"scratches":0.5,"seed":7}}

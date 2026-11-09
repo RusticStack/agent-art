@@ -162,3 +162,81 @@ test('fp3 style: cleanup is idempotent on orphans and keeps wear texels; mergePa
   assert.equal(new Set(cols.map((c) => m.get(c) ?? c)).size, Math.min(8, cols.length));
   assert.ok(Math.abs(Tband(0.42) - 0.375) < 1e-9 && Math.abs(Tband(0.86) - 0.875) < 1e-9);
 });
+
+// ---------- step 3: gun kit ----------
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { modelDefs } from '../src/modelops.js';
+import { gunDef3, realism3, archetypeBlocks, ARCHETYPES, patchBlocks, silhouetteIoU } from '../src/fp3gun.js';
+
+const RP = JSON.parse(fs.readFileSync(new URL('./fixtures/fp3_rattlepipe.json', import.meta.url), 'utf8'));
+const eng = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-fp3-')) });
+const built = (spec) => { const g = gunDef3(spec); return { g, rig: buildRig(null, g.def) }; };
+
+test('fp3 gun: Rattlepipe builds with sockets, moving nodes with poses, and passes realism', () => {
+  const { g, rig } = built(RP);
+  for (const s of ['grip', 'muzzle', 'eject', 'trigger', 'sight', 'front_sight', 'support', 'pump', 'mag_well']) assert.ok(g.def.sockets[s], s);
+  for (const n of ['trigger', 'pump', 'bolt']) assert.ok(rig.info.byName.has(n), n);
+  assert.ok(g.def.poses.pump_back && g.def.poses.trigger_pulled);
+  const r = realism3(g, rig);
+  assert.ok(r.pass, JSON.stringify(r.rules.filter((x) => !x.ok)));
+});
+
+test('fp3 gun: thin receiver fails R2, kit silhouettes fail R12, thin wire is thickened', () => {
+  const bad = { ...RP, blocks: RP.blocks.map((b) => (b.kind === 'receiver' ? { ...b, w: 0.4 } : b)) };
+  const { g, rig } = built(bad);
+  assert.equal(realism3(g, rig).rules.find((x) => x.id === 'R2').ok, false);
+  const kit = buildRig(null, gunModel('rifle', { name: 'kr' }));
+  assert.equal(realism3(g, kit).rules.find((x) => x.id === 'R12').ok, false);
+  assert.ok(silhouetteIoU(kit, kit) > 0.99);
+  const w = gunDef3({ ...RP, blocks: [...RP.blocks, { kind: 'detail', type: 'wire', on: 'barrel', at: [20], len: 2, r: 0.05 }] });
+  assert.ok(w.thickened.some((t) => t.startsWith('detail#6 tube r 0.05')), JSON.stringify(w.thickened));
+});
+
+test('fp3 gun: every archetype x 3 seeds builds and passes R1-R13; R12b warns until 2 blocks change', () => {
+  for (const a of Object.keys(ARCHETYPES)) for (const seed of [1, 2, 3]) {
+    const A = archetypeBlocks(a, seed);
+    const { g, rig } = built({ name: a, class: A.class, blocks: A.blocks, archetype: a, seed });
+    const r = realism3(g, rig);
+    assert.ok(r.pass, `${a} ${seed}: ${JSON.stringify(r.rules.filter((x) => !x.ok && x.level === 'fail'))}`);
+    assert.equal(r.rules.find((x) => x.id === 'R12b').ok, false);
+    const edited = patchBlocks(A.blocks, { set: { grip: { material: 'wood_raw' } }, add: [{ kind: 'detail', type: 'sling_mount' }] });
+    const e2 = built({ name: a, class: A.class, blocks: edited, archetype: a, seed });
+    assert.ok(realism3(e2.g, e2.rig).rules.find((x) => x.id === 'R12b').ok);
+  }
+});
+
+test('fp3 gun: fp_gun creates, set patches one block and keeps view3, unknown kind lists the valid ones, model ops work', () => {
+  const e = eng();
+  const r = e.run('fp_gun', RP);
+  assert.ok(r.realism.pass && Buffer.isBuffer(r.image) && JSON.stringify({ ...r, image: 0 }).length <= 900);
+  const def0 = e.run('model_info', { name: 'rattlepipe' });
+  assert.ok(def0);
+  e.run('model_update', { name: 'rattlepipe', fp: { ...modelDefsOf(e, 'rattlepipe').fp, view3: { arms: { glove: 'none' }, place: { depth: 30 }, solved: { x: 1 } } } });
+  const r2 = e.run('fp_gun', { name: 'rattlepipe', set: { barrel: { len: 40 } } });
+  const d = modelDefsOf(e, 'rattlepipe');
+  assert.equal(d.fp.v3.blocks.find((b) => b.id === 'barrel').len, 40);
+  assert.equal(d.fp.v3.blocks.find((b) => b.id === 'mag').len, 34);
+  assert.deepEqual(d.fp.view3.arms, { glove: 'none' });
+  assert.equal(d.fp.view3.solved, undefined);
+  assert.ok(r2.realism);
+  assert.throws(() => e.run('fp_gun', { name: 'x', blocks: [{ kind: 'barel' }] }), /receiver, barrel/);
+  assert.throws(() => e.run('fp_gun', { name: 'x', blocks: [{ kind: 'barrel', lenght: 3 }] }), /unknown field "lenght".*len/);
+  const pv = e.run('model_preview', { name: 'rattlepipe' });
+  assert.ok(pv.image);
+  // archetype path echoes the expanded blocks
+  const ar = e.run('fp_gun', { name: 'starter', archetype: 'tape_smg' });
+  assert.ok(Array.isArray(ar.blocks) && ar.realism.rules.some((x) => x.id === 'R12b'));
+});
+
+test('fp3 gun: decals add a textured plane on the receiver', () => {
+  const e = eng();
+  e.run('create', { name: 'tally', width: 8, height: 8 });
+  e.run('draw', { canvas: 'tally', commands: [{ op: 'line', x1: 1, y1: 1, x2: 1, y2: 6, color: '#e0e0d0' }, { op: 'line', x1: 3, y1: 1, x2: 3, y2: 6, color: '#e0e0d0' }] });
+  e.run('fp_gun', { ...RP, decals: [{ canvas: 'tally', on: 'receiver', face: 'left', at: [14, 3], size: 3 }] });
+  const d = modelDefsOf(e, 'rattlepipe');
+  assert.ok(d.parts.some((p) => p.type === 'plane' && p.texture === 'tally'));
+});
+function modelDefsOf(e, n) { return modelDefs(e).get(n); }
