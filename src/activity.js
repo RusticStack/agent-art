@@ -15,7 +15,7 @@ export const READ_ONLY = new Set([
   'audio_list', 'audio_info', 'audio_analyze', 'audio_critique', 'audio_compare', 'audio_generate',
   'graph_query', 'graph_find', 'graph_path', 'graph_summary', 'pack_info',
   'cleanup_plan', 'cleanup_trash', 'cleanup_usage', 'cleanup_flags',
-  'fx_list',
+  'fx_list', 'fp_critique',
 ]);
 /** Ops that write files (exports_to edges in the asset graph). */
 export const EXPORTS = new Set([

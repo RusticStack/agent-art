@@ -13,6 +13,8 @@ import { RIG_OPS } from './rigops.js';
 import { MODEL_OPS } from './modelops.js';
 import { FP_OPS } from './fpops.js';
 import { FP2D_OPS } from './fp2dops.js';
+import { HERO_OPS } from './fphero.js';
+import { HERO_ANIM_OPS } from './fpheroanim.js';
 import { LIB_OPS } from './libops.js';
 import { SKIN2D_OPS } from './skin2dops.js';
 import { AUDIO_OPS } from './audio/ops.js';
@@ -1019,5 +1021,5 @@ const OPS = {
     return { commands: COMMAND_NAMES };
   },
 };
-Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS);
+Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, HERO_OPS, HERO_ANIM_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS);
 export const OP_NAMES = Object.keys(OPS);
