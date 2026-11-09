@@ -609,10 +609,10 @@ Parameters:
 
 ### art_fp
 
-First-person viewmodel (fp v2): rigged 2D arms (bones, hands, fingers) per handling class + separate gun / magazine / attachment / item sweeps the game composes at runtime. kit {guns?, mags?, attachments?, items?} = editable art_model kit; sweep {out, guns?, mags?, attachments?, items?, step?} = yaw x pitch sheets (<=1024 px) + anchors -> fp_guns/fp_mags/fp_attach; batch {out, skins?:[mec|severance], classes?, clips?, variants?} = arms back/front strips + sockets -> fp; composite {out, class, clip, frame, gun?, attachments?:{optic,muzzle,underbarrel}, yaw_offset?, pitch_offset?} = the frame as the game draws it; check {out, classes?}; paint {sweep, mode?:export|import}. Hand-drawn, no 3D: template {kind:gun|mag|attachment|item|arm, name, class?, view?:hip|ads|reload|side|rear|top (or yaw, pitch, roll), part?:upper|fore|hand, pose?, side?} = canvas with guides; anchors {canvas, set?, remove?, suggest?, accept?} (+ checks); sweep2d {out, sources?}; trace {skin, name, parts?, poses?, views?} = 3D arms -> editable 2D skin. Batch takes 2D gun / skin names. art_help {topic:"fp"}.
+First-person arms + gun. DEFAULT 2D path (design-first hero poses; art_help {topic:"fp"}): design {name, class?, px_per_cm?, guide?} = blank side-view gun canvas <name>_design (ruler, hand ghost, muzzle left; layers art, mag); anchors {canvas, set:{grip:{at:[x,y], axis}, muzzle, support, mag_well, eject, sight}, suggest?} (+ layout, stock-likeness); hero {name, pose:hip|ads|reload_out|reload_in|inspect|fire|.., from?, place?:{grip, muzzle|aim, depth, scale, ghost}, size?} = game-frame canvas <name>_<pose> (layers back gun mag front; crosshair, safe zone, perspective, hand ghosts; hip stamps the design); arm {canvas, side:right|left, hand?:grip|support|mag|fist|open, at?, axis?, entry?, colors?, fingerless?, wrap?} = shaded arm block to the frame edge; animate {name, clips?, motion?:{kick, rise, breathe, bob}, fx?, out?, zoom?} = PNG frames + GIFs + manifest (sockets, events) + contact sheet + critique; critique {name} or {out, class, clips?}. SWEEP path (runtime-composed): kit; sweep {out, range?}; template {kind:gun|mag|attachment|item|arm, name, class?, view?, part?, pose?, block?, scale?}; sweep2d {out, sources?, range?:{yaw, pitch}}; trace {skin, name}; batch {out, skins?, classes?, clips?, guns?}; composite {out, class, clip, frame | hero, path? (every frame + GIF), fx?, zoom?, background?, canvas?}; check {out, classes?, thresholds?}; paint {sweep, mode?, prefix?, project?}.
 
 Parameters:
-- action (string, required): one of kit | sweep | batch | composite | check | paint | template | anchors | sweep2d | trace
+- action (string, required): one of design | hero | arm | animate | critique | kit | sweep | batch | composite | check | paint | template | anchors | sweep2d | trace
 - out (string)
 - guns (array|object|boolean)
 - mags (array|boolean)
@@ -620,7 +620,7 @@ Parameters:
 - items (array|boolean)
 - skins (array of string)
 - classes (array of string)
-- clips (array of string)
+- clips (array|object)
 - variants (boolean)
 - step (number)
 - class (string)
@@ -649,6 +649,26 @@ Parameters:
 - suggest (boolean)
 - accept (number)
 - sources (array of string)
+- hero (string)
+- from (string)
+- size (array)
+- place (object)
+- side (string)
+- hand (string)
+- at (array|string)
+- axis (number)
+- entry (array)
+- colors (object)
+- fingerless (boolean)
+- motion (object)
+- fx (object|boolean)
+- path (string)
+- zoom (number)
+- background (string)
+- range (object)
+- thresholds (object)
+- prefix (string)
+- project (string)
 
 ### art_fx
 
@@ -1602,14 +1622,23 @@ Roblox: ParticleEmitter.Texture = the sheet (or <id>_straight.png for premultipl
 
 ### Topic: fp
 
-FIRST-PERSON VIEWMODELS (art_fp, the fp v2 runtime contract)
+FIRST-PERSON VIEWMODELS (art_fp)
+DEFAULT, DESIGN-FIRST HERO (2D, any gun layout, ~15-20 calls):
+1. art_fp design {name} -> <name>_design: ruler (px/cm) + hand ghost, layers art + mag (no stock gun). Draw the gun side-on, light from the upper left (bullpup, top mag, drum, pistol: anything).
+2. art_fp anchors {canvas:"<name>_design", suggest:true} then set:{grip:{at:[x,y], axis:deg}, muzzle, support, mag_well, eject, sight} (axis = screen deg, y down; default from the bore).
+3. art_fp hero {name, pose:"hip"} -> <name>_hip (384x216, size:[w,h]): the design stamped in perspective (place:{grip, muzzle|aim, depth} or place:false), guides: crosshair, safe zone, perspective rays, hand ghosts. Layers back / gun / mag / front. Repaint it in the frame.
+4. art_fp arm {canvas:"<name>_hip", side:"right"|"left", hand?:grip|support|mag|fist|open, at?:anchor|[x,y], axis?, entry?:[x,y], fingerless?, wrap?, colors?:{sleeve, glove, skin, cuff}} -> a shaded mitten hand on the anchor (wrist aligned to its axis), forearm to the frame edge. Warns at wrist bend > 30, fails > 45.
+5. More keys: art_fp hero {name, pose:"reload_out"|"reload_in"|"ads"|"inspect"|"fire", from:"hip"} copies pixels + anchors; repaint what changes (hand on the mag, mag layer moved / cleared).
+6. art_fp animate {name, out?, clips?:[idle, fire, reload, ads, inspect, walk, draw] or {reload:{keys:[{f, pose, x, y, rot, scale, ease, mag:{d, hidden}}], tilt}}, motion?:{kick, rise, shots, breathe, bob}, fx?:false | {flash|casing|smoke: false | canvas | art_fx spec}, zoom?, background?} -> per clip a PNG sequence + GIF, <name>.fphero.json (sockets, events: shot, eject, mag_out, mag_in), contact.png, and a critique. Motion is transform presets (recoil, sway, bob, breathing); drawings switch only at authored keys. Missing keys are synthesized (moved hip drawing, the mag layer drops) and named in the reply.
+7. art_fp critique {name} (read-only; {out, class, clips?} critiques exported sweep assets): muzzle vs crosshair, coverage, arm-to-gun scale, forearm at the edge, wrist bend, detail density, flat blocks, light side, pop and muzzle jumps at drawing switches, recoil size, reload visibility. art_fp composite {hero:name, clip, frame, path?} = one frame (+ every frame and a GIF with path).
+SWEEP CONTRACT (fp v2: the game turns and snaps sprite sweeps at runtime)
 Nothing is baked: arms are animated once per handling class; guns, magazines, attachments and items are sprite sweeps the game turns and snaps at runtime.
 1. art_fp kit (optional) -> editable art_model kit: one standard gun per class (built to the class grip geometry from handling.js), magazines, attachments (reflex, scope_4x, suppressor, compensator, vertical_grip, angled_grip), items (knife, baton, riot_shield, frag, medpen, bandage, trauma_kit, tablet). Anchors are sockets: grip, support, mag_well, muzzle, optic, muzzle_mount, underbarrel, sight (+ mount on mags/attachments); moving parts are named nodes with state poses (bolt_back, charging_back, slide_locked, pump_back, bolt_up, cover_open). Kit models use global model names (rifle, reflex, knife, ..., the fp pipeline finds them by name): an existing model with a kit name is kept (reply kept / warning), overwrite:true replaces it.
 2. art_fp sweep {out} -> manifest/fp_guns.json, fp_mags.json, fp_attach.json + fp/guns|mags|attach|items/<name>/sweep_<n>.png. Cells: yaw columns x pitch rows, row-major across sheets of <= 1024 px; every anchor listed per cell; one camera for all (frame 384x216, focal 176 px, reference at 34 cm = ~518 px/m). Grids come from the angles the class clips use. State variants: <gun>@<state>; optic lens layers: att:<name>@lens.
 3. art_fp batch {out, skins?:[mec, severance], classes?, clips?} -> manifest/fp.json sprite sets fp_<class> (other skins fp_<class>.<skin>) with <anim>_back.png / _front.png strips and per-frame gun / mag / item (item2: a second held item) sockets + events; @vgrip / @agrip variants for smg, rifle, dmr, lmg. Melee clips (gun melee, knife slash / stab / combo, unarmed melee, baton strike / shield_up / shield_bash) add anims.<clip>.melee: hit events, active windows, strike capsules per active frame (art_help topic:"melee").
-4. art_fp composite {out, class, clip, frame, gun?, attachments:{optic, muzzle, underbarrel}, yaw_offset?, pitch_offset?} = the frame exactly as the game draws it. art_fp check {out} = hands on every gun's anchors, ADS sight centred, magazine hand-offs, anchor continuity, grip geometry (handling.js conform), attachment fits.
+4. art_fp composite {out, class, clip, frame, gun?, attachments:{optic, muzzle, underbarrel}, yaw_offset?, pitch_offset?, background?} = the frame exactly as the game draws it; path:<dir> also writes every frame + a GIF with fx (flash on shot, casing on eject, smoke). art_fp check {out, thresholds?:{anchor_jump_px}} = hands on every gun's anchors, ADS sight centred, magazine hand-offs, anchor continuity, grip geometry (handling.js conform), attachment fits. sweep / sweep2d take range:{yaw:[lo,hi,step], pitch} (turntables).
 Arms: 3D skeleton in eye space (clavicle, upper arm, forearm, palm, thumb / index / grouped fingers), two-bone IK onto the drawn anchors, finger presets (trigger, support_under, vgrip, agrip, mag_grasp, pinch, pistol_cup, knife_hammer, grenade_hold, pin_pull, open_palm, fist), part sprites per view bucket with RotSprite rotation (palette-stable). Arm pixels behind a prop go to the back layer.
-Paint-over: art_fp paint {sweep} (mode:"export", the default) -> canvases; draw; art_fp paint {mode:"import", sweep} writes them back (anchors kept).
+Paint-over: art_fp paint {sweep, prefix?:"fpp_", project?} (mode:"export", the default) -> canvases; draw; art_fp paint {mode:"import", sweep} writes them back (anchors kept).
 HAND-DRAWN (2D, no 3D model): the same files, so the game and composite / check do not change.
 - Guns / magazines / attachments / items: art_fp template {kind:gun|mag|attachment|item, name, class, view:hip|ads|reload|side|side_right|rear|three_quarter_rear|three_quarter_front|top (or yaw, pitch, roll), state?, mag?, slot?} -> a canvas (layer "art" + "guides" with the class anchors in that view; meta.fp2d holds source, kind, class, view, anchors). Draw a few keys (2-4: hip, ads, reload cover what the clips use). art_fp anchors {canvas, set:{name:[x,y]}, remove, suggest:true, accept:<min confidence>} places / moves anchors, suggests them from the silhouette (with confidence) and warns when one is off the opaque pixels or more than 2 px from where the other keys put it.
 - art_fp sweep2d {out, sources?} -> fp_guns / fp_mags / fp_attach entries like art_fp sweep (+ source:"2d", source2d, check2d: palette, warnings). Each cell = its nearest key warped as a card (plane-induced perspective + a correction field through the drawn anchors), sampled nearest from a Scale2x upscale and re-outlined: source palette only, hard alpha, deterministic. Anchors follow the same warp (exact at a key's own angle). Cells far from every key stay plain cards: add a key or paint them. art_fp paint {mode:"import"} on a 2D sweep keeps painted cells as override canvases (fpo_*), reapplied by the next sweep2d. States: draw keys with state:"bolt_back" -> <gun>@<state>.
@@ -1908,11 +1937,19 @@ When: Big-budget sci-fi set pieces at a PSX pixel-texture budget for a browser g
 
 ### Skill: fp-weapon
 
-Description: Builds a first-person gun and arms as a rigid 3D rig (art_model fp_rifle / fp_pistol / fp_arms) with fire and reload clips and sockets, exported as an animated .glb or rendered to pixel sprite layers with per-frame hand anchors. Use for an FPS viewmodel; for the sprite-composed art_fp pipeline see art_help {topic:"fp"}. Uses the Agent Art MCP tools (art_*).
+Description: Builds a first-person gun and arms: by default hand-drawn in the game frame (art_fp design / hero / arm / animate: PNG sequences + GIFs, sockets, events, a visual critique), or as a rigid 3D rig (art_model fp_rifle / fp_pistol / fp_arms) with fire and reload clips and sockets, exported as an animated .glb or rendered to pixel sprite layers. Use for an FPS viewmodel; the sweep contract is in art_help {topic:"fp"}. Uses the Agent Art MCP tools (art_*).
 
-# First-person weapon + arms: 3D rig with clips (.glb) or pre-rendered pixel sprites
-When: FPS viewmodels: a gun with moving parts (magazine, bolt, slide) and separate arms, either shipped as true 3D (glTF animations, Roblox Motor6D) or rendered to 2D sprite layers with per-frame hand anchors.
+# First-person weapon + arms: hand-drawn hero frames (default), a 3D rig with clips (.glb) or pre-rendered pixel sprites
+When: FPS viewmodels: a gun with moving parts (magazine, bolt, slide) and separate arms, either drawn in 2D in the game frame (any gun layout), shipped as true 3D (glTF animations, Roblox Motor6D) or rendered to 2D sprite layers with per-frame hand anchors.
 
+DEFAULT: hand-drawn hero frames (2D, any layout; art_help {topic:"fp"} has every option)
+A. art_fp {"action":"design","name":"scrap"} -> scrap_design (ruler + hand ghost). Draw the gun side-on on layer "art", the magazine on "mag" (art_draw, shade, outline).
+B. art_fp {"action":"anchors","canvas":"scrap_design","suggest":true}, then set {"grip":{"at":[250,106],"axis":75},"muzzle":[8,70],"support":[108,71],"mag_well":{"at":[190,90],"axis":90},"eject":[211,62],"sight":[242,40]}.
+C. art_fp {"action":"hero","name":"scrap","pose":"hip"} -> scrap_hip in the game frame (stamped, with crosshair / perspective guides): repaint the gun there (top face, light from the upper left).
+D. art_fp {"action":"arm","canvas":"scrap_hip","side":"right","fingerless":true} and side "left": shaded hands on the anchors, forearms to the frame edge; paint seams and highlights over them.
+E. Keys: art_fp {"action":"hero","name":"scrap","pose":"reload_out","from":"hip"} (and reload_in, ads, inspect): move the mag layer, put the hand on it: art_fp {"action":"arm","canvas":"scrap_reload_out","side":"left","hand":"mag","at":[196,192],"axis":95}. Erase the old arm first (art_draw rect color "transparent" on front / back).
+F. art_fp {"action":"animate","name":"scrap"} -> idle / fire / reload / ads / inspect / walk / draw as PNGs + GIFs + contact sheet + critique. Read the contact sheet and fix what the critique names.
+3D RIG (true 3D or rendered sprites):
 1. Textures first: small tileable canvases (32 px = 1 m; a slot also takes a colour). Texture canvases must exist before create:
    art_create_canvas {"name":"gun_metal","width":16,"height":16,"background":"#2c2e33"} (also gun_poly, sleeve, glove; then noise / cells, tileable-texture skill)
 2. Gun rig from a template (view space: origin = the eye, -Z forward, +Y up): art_model {"action":"create","name":"ar","template":"fp_rifle","textures":{"metal":"gun_metal","polymer":"gun_poly"}}

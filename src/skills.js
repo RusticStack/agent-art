@@ -232,10 +232,18 @@ Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboa
 8. Budget + export: art_model ${J({ action: 'budget', name: 'vk7' })} (class, LOD estimate, draw calls, costliest parts); export ${J({ action: 'export', name: 'vk7', static: 'rest', lods: [1, 0.5, 0.2], split: true, budget: 'fighter' })} (rigged ships: export without static keeps nodes + clips); layouts: export ${J({ action: 'export', name: 'colony', instances: true, collision: 'boxes' })}. Lights / sockets / doors / screens come out as empty nodes with extras.`,
   },
   'fp-weapon': {
-    title: 'First-person weapon + arms: 3D rig with clips (.glb) or pre-rendered pixel sprites',
-    when: 'FPS viewmodels: a gun with moving parts (magazine, bolt, slide) and separate arms, either shipped as true 3D (glTF animations, Roblox Motor6D) or rendered to 2D sprite layers with per-frame hand anchors.',
-    desc: 'Builds a first-person gun and arms as a rigid 3D rig (art_model fp_rifle / fp_pistol / fp_arms) with fire and reload clips and sockets, exported as an animated .glb or rendered to pixel sprite layers with per-frame hand anchors. Use for an FPS viewmodel; for the sprite-composed art_fp pipeline see art_help {topic:"fp"}.',
-    body: `1. Textures first: small tileable canvases (32 px = 1 m; a slot also takes a colour). Texture canvases must exist before create:
+    title: 'First-person weapon + arms: hand-drawn hero frames (default), a 3D rig with clips (.glb) or pre-rendered pixel sprites',
+    when: 'FPS viewmodels: a gun with moving parts (magazine, bolt, slide) and separate arms, either drawn in 2D in the game frame (any gun layout), shipped as true 3D (glTF animations, Roblox Motor6D) or rendered to 2D sprite layers with per-frame hand anchors.',
+    desc: 'Builds a first-person gun and arms: by default hand-drawn in the game frame (art_fp design / hero / arm / animate: PNG sequences + GIFs, sockets, events, a visual critique), or as a rigid 3D rig (art_model fp_rifle / fp_pistol / fp_arms) with fire and reload clips and sockets, exported as an animated .glb or rendered to pixel sprite layers. Use for an FPS viewmodel; the sweep contract is in art_help {topic:"fp"}.',
+    body: `DEFAULT: hand-drawn hero frames (2D, any layout; art_help {topic:"fp"} has every option)
+A. art_fp ${J({ action: 'design', name: 'scrap' })} -> scrap_design (ruler + hand ghost). Draw the gun side-on on layer "art", the magazine on "mag" (art_draw, shade, outline).
+B. art_fp ${J({ action: 'anchors', canvas: 'scrap_design', suggest: true })}, then set ${J({ grip: { at: [250, 106], axis: 75 }, muzzle: [8, 70], support: [108, 71], mag_well: { at: [190, 90], axis: 90 }, eject: [211, 62], sight: [242, 40] })}.
+C. art_fp ${J({ action: 'hero', name: 'scrap', pose: 'hip' })} -> scrap_hip in the game frame (stamped, with crosshair / perspective guides): repaint the gun there (top face, light from the upper left).
+D. art_fp ${J({ action: 'arm', canvas: 'scrap_hip', side: 'right', fingerless: true })} and side "left": shaded hands on the anchors, forearms to the frame edge; paint seams and highlights over them.
+E. Keys: art_fp ${J({ action: 'hero', name: 'scrap', pose: 'reload_out', from: 'hip' })} (and reload_in, ads, inspect): move the mag layer, put the hand on it: art_fp ${J({ action: 'arm', canvas: 'scrap_reload_out', side: 'left', hand: 'mag', at: [196, 192], axis: 95 })}. Erase the old arm first (art_draw rect color "transparent" on front / back).
+F. art_fp ${J({ action: 'animate', name: 'scrap' })} -> idle / fire / reload / ads / inspect / walk / draw as PNGs + GIFs + contact sheet + critique. Read the contact sheet and fix what the critique names.
+3D RIG (true 3D or rendered sprites):
+1. Textures first: small tileable canvases (32 px = 1 m; a slot also takes a colour). Texture canvases must exist before create:
    art_create_canvas ${J({ name: 'gun_metal', width: 16, height: 16, background: '#2c2e33' })} (also gun_poly, sleeve, glove; then noise / cells, tileable-texture skill)
 2. Gun rig from a template (view space: origin = the eye, -Z forward, +Y up): art_model ${J({ action: 'create', name: 'ar', template: 'fp_rifle', textures: { metal: 'gun_metal', polymer: 'gun_poly' } })}
    Slots: fp_rifle {metal, polymer, magazine, optic, lens}, fp_pistol {metal, slide, polymer, magazine}, fp_arms {sleeve, cuff, glove}. Change parts by name: update ${J({ action: 'update', name: 'ar', set: { magazine: { h: 5 } } })} (also add:[..], remove:["optic"]).

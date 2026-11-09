@@ -24,7 +24,7 @@ Workflow for a sprite: `art_palette ramp` -> flat silhouettes with `art_draw` ->
 - [Skeletal skinning in 3D](https://github.com/RusticStack/agent-art/blob/main/docs/skinning/README.md): skeletons, weights, blend shapes, retargeting, glTF skins
 - [Mesh processing and cluster LOD](https://github.com/RusticStack/agent-art/blob/main/docs/meshproc/README.md): booleans, remeshing, decimation, cluster LOD (.clod format), visibility
 - [Damage and destruction](https://github.com/RusticStack/agent-art/blob/main/docs/damage/README.md): damage states, fracture, damage exports
-- [First-person viewmodels](https://github.com/RusticStack/agent-art/blob/main/docs/fp/README.md): `art_fp` arms per handling class, gun sweeps, composite, check, hand-drawn 2D sources
+- [First-person viewmodels](https://github.com/RusticStack/agent-art/blob/main/docs/fp/README.md): `art_fp` design-first hero frames and clips (GIFs, critique), arms per handling class, gun sweeps, composite, check, hand-drawn 2D sources
 - [Combat effects](https://github.com/RusticStack/agent-art/blob/main/docs/fx/README.md): `art_fx` muzzle flashes, impacts, decals, explosions, metadata
 - [Planets and space](https://github.com/RusticStack/agent-art/blob/main/docs/planets/README.md): `art_planet` planets, systems, terrain, asteroids, skyboxes
 - [Sound effects and music](https://github.com/RusticStack/agent-art/blob/main/docs/audio/README.md): `art_audio` SFX, music notation, analysis and listener reports, export
@@ -78,7 +78,7 @@ Each is returned by `art_help {skill:"<name>"}`, served as an MCP prompt, and wr
 - ship-model: spaceships and vehicles
 - hard-surface: greebles, trim sheets, PBR, baked AO, LODs, impostors
 - ships-structures: walkable ships, interiors, colonies, megastructures
-- fp-weapon: first-person gun and arms as a 3D rig or sprite layers
+- fp-weapon: first-person gun and arms as hand-drawn hero frames (default), a 3D rig or sprite layers
 - prop-rig: doors, chests, turrets and other rigid prop rigs
 - ui-icons: icon sets and HUD elements
 - sfx-pack: sound-effect packs with variants

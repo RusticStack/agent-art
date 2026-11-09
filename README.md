@@ -135,6 +135,8 @@ More: [docs/damage/README.md](docs/damage/README.md).
 
 First person built from separate pixel sprites, so the gun reads as 3D with no 3D models in the game. Arms are animated once per handling class (pistol to launcher, knife, baton, grenade, med, tablet); guns, magazines, attachments and items are yaw × pitch sprite sweeps that the game composes onto per-frame sockets, so adding a gun or a scope never touches the arms. Sources can be 3D (`art_model` kit) or hand-drawn 2D keys.
 
+The default for hand-drawn work is design-first. Draw any gun layout on a ruler canvas (`design`) and mark anchors with a direction. Stamp it into the game frame (`hero`), then block shaded, gloved arms onto the anchors (`arm`). `animate` turns a few key poses into idle, fire, reload, ADS, inspect, walk and draw clips. Each clip comes out as a PNG sequence and a GIF with muzzle flash, casings and smoke, plus sockets, events and a critique of the composed frames.
+
 | Two loadouts on the same arms clips | Inspect |
 | --- | --- |
 | ![loadouts](docs/fp/loadouts.png) | ![inspect](docs/fp/rifle-inspect.gif) |
@@ -207,7 +209,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `art_rig` | Multi-view, multi-animation characters from parts and poses: templates, presets, IK, foot planting, secondary motion, held weapons, depth order, 2D skinning | `create` `info` `update` `pose` `preview` `animate` `turnaround` `templates` `check` `layers` `explain` `debug_render` `consistency` `derive` `zcheck` `skin` `weights` `shapes` `chain` `export` |
 | `art_anim` | Animation library: skeletons, clips, skins, retargeting, batch to game strips + manifest, runtime gun layers, melee | `skeleton` `clip` `skin` `retarget` `render` `batch` `gltf` `list` `info` `weapon` `conform` `weapon_sheet` `composite` `weapon_check` `melee` `melee_check` `melee_sheet` `paired` |
 | `art_model` | 3D low-poly models with pixel textures to `.glb`: kits, props, ships, rigs and clips, sprite renders, hard surface, materials, skinning, mesh processing, ship kits, damage | `create` `update` `info` `list` `delete` `preview` `export` `ctm` `pose` `animate` `render` `check` `trim` `skeleton` `skin` `weights` `material` `boolean` `remesh` `decimate` `cluster_lod` `visibility` `kit` `livery` `generate` `budget` `walk_check` `damage` `fracture` |
-| `art_fp` | First-person viewmodels: arms per handling class, gun / magazine / attachment / item sweeps, composite and check; hand-drawn 2D sources | `kit` `sweep` `batch` `composite` `check` `paint` `template` `anchors` `sweep2d` `trace` |
+| `art_fp` | First-person viewmodels: design-first hero frames and clips; arms per handling class, gun / magazine / attachment / item sweeps, composite and check; hand-drawn 2D sources | `design` `hero` `arm` `animate` `critique` `kit` `sweep` `batch` `composite` `check` `paint` `template` `anchors` `sweep2d` `trace` |
 | `art_fx` | Combat effect flipbooks with engine metadata | `make` `batch` `preview` `list` `export` |
 | `art_planet` | Planets, star systems, landing-zone terrain, rocks, asteroids, skyboxes, space FX | `planet` `system` `terrain` `rocks` `asteroids` `skybox` `fx` `info` |
 | `art_audio` | Sound effects, music, mixing and mastering; analysis images, listener reports and critiques; ElevenLabs voice acting; WAV / mp3 / ogg / opus export | `sfx` `instrument` `generate` `song` `render` `analyze` `critique` `compare` `import` `voice` `voices` `export` `list` `info` `delete` |
@@ -249,7 +251,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `perception` | How to read the analysis image and listener report |
 | `planets` | `art_planet`: every option |
 | `fx` | `art_fx`: types, metadata, three.js and Roblox runtime |
-| `fp` | `art_fp`: fp v2 contract, sweeps, clips, 2D sources |
+| `fp` | `art_fp`: design-first hero path, fp v2 contract, sweeps, clips, 2D sources |
 | `graph` | `art_graph` relations and queries |
 | `cleanup` | `art_cleanup` selectors, safety, restore |
 
@@ -277,7 +279,7 @@ npx -y @rusticstack/agent-art skills --out ~/.claude/skills
 | `ship-model` | Spaceships and vehicles (`.glb`) |
 | `hard-surface` | Greebles, trim sheets, PBR, baked AO, LODs, impostors |
 | `ships-structures` | Walkable ships, interiors, colonies, megastructures |
-| `fp-weapon` | First-person gun + arms as a 3D rig or sprite layers |
+| `fp-weapon` | First-person gun + arms as hand-drawn hero frames (default), a 3D rig or sprite layers |
 | `prop-rig` | Doors, chests, turrets and other rigid prop rigs |
 | `ui-icons` | Icon sets and HUD elements |
 | `sfx-pack` | Sound-effect packs with variants |

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- First person, design-first hero path (`art_fp design / hero / arm / animate / critique`):
+  - `design`: a ruler canvas with a hand ghost; no stock rifle unless asked. Anchors take `{at, axis}`. Any layout works (bullpup, top mag, drum, pistol); a stock-like layout gets an optional warning.
+  - `hero`: a game-frame pose canvas with crosshair, safe zone, perspective rays and hand ghosts. The design is stamped in perspective, and more keys come from `from`.
+  - `arm`: shaded mitten hands 2-3x the old size (grip, support, mag, fist, open; fingerless, wrap, colors), with the wrist aligned to the anchor axis and forearms to the frame edge. It warns at a wrist bend over 30 deg and fails over 45 deg.
+  - `animate`: transform-preset clips (idle breathing, walk bob, fire recoil, ADS, inspect, draw, reload with mag events). Drawings switch only at authored keys, and missing keys are synthesized and named. Arms and stock continue past the frame edge when a pose moves.
+    - Output: PNG sequences, GIFs, a contact sheet and `<set>.fphero.json`, with sockets and shot / eject / mag events per frame.
+    - fx: muzzle flash, casings from the eject socket, smoke.
+  - `critique`: muzzle vs crosshair, coverage, arm-to-gun scale, forearm presence, wrist bend, detail density, flat blocks, light side, pop and muzzle jumps at drawing switches, recoil, reload visibility.
+- First person, fixes on the sweep path (all additive):
+  - `template` with `three_quarter_front` (the muzzle past the eye) raises a clear near-plane error and drops a stock behind the eye.
+  - Per-view template notes. Arm templates take `block` (shaded mitten start), `scale` (0.5-3), `colors` and `fingerless`, and the palm view records the thumb side.
+  - `sweep2d`:
+    - Raises a clear error on empty key canvases.
+    - Takes `range` (so does `sweep`).
+    - Binds a `<gun>_mag` 2D magazine and scales it by the host mag-well depth.
+    - Warns when only the class kit magazine is used.
+  - Grip `suggest` splits the trigger guard from the grip and skips thin rag strips. The sight anchor no longer warns "off the drawing".
+  - `composite` takes `path` (every frame plus a GIF with fx), `background` and `hero`, and warns when a magazine sweep is missing. Its schema lists the params.
+  - Gun fire clips carry `eject` events.
+  - `check` takes `thresholds.anchor_jump_px`. `critique {out, class}` runs the composed-frame checks on exported sweep assets too, including degenerate cells.
+  - `paint` takes `prefix` and `project`.
 - Fixes from building the showcase (all additive):
   - `art_anim skin {overwrite:true}` on an existing skin rebuilds its rig from the skeleton's current parts (the shield `melee` adds), keeping the drawn cells. `skin {name, delete:true}` deletes the skin; its rig stays.
   - `art_rig debug_render {animation:"<clip>_<view>", frame}` (or `tag`) renders that frame of an `art_anim` library clip on a skin's rig, not the rest pose.
