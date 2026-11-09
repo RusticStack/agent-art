@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FRAME, CENTRE, F, D, PX_PER_M, composite, drawCell, cellIndex, anchorOf, placeAnchor, steps, RENDER_ORDER, SLOT_ANCHOR, r1, project } from './fp.js';
-import { gunModel, magModel, attachModel, itemModel, fpGeometry, GUN_CLASSES, ITEM_CLASSES, FP_CLASSES, ATTACH, ITEMS, MAGS, FP_UNIT } from './fpkit.js';
+import { classSockets, gunModel, magModel, attachModel, itemModel, fpGeometry, GUN_CLASSES, ITEM_CLASSES, FP_CLASSES, ATTACH, ITEMS, MAGS, FP_UNIT } from './fpkit.js';
 import { buildRig, renderSweep, packSheets, unpackSheets, anchorJumps } from './fpsweep.js';
 import { classClips, clipAngles, solveClip, VARIANTS, VARIANT_CLASSES, variantClips } from './fpclips.js';
 import { SKINS, renderBones } from './fparms.js';
@@ -18,8 +18,10 @@ import { modelDefs } from './modelops.js';
 import { conform } from './handling.js';
 import { Doc } from './doc.js';
 import { checkName } from './util.js';
+import { parseColor } from './color.js';
 import { sources2d, sourceKey, sweep2d, autoZones, MASKS } from './fp2d.js';
 import { skin2dOf, renderArms2d, POSE_FALLBACK, handPose } from './fp2darms.js';
+import { heroComposite, writeSequence, applyFx, fxSet, critique, setSweepCritique } from './fpheroanim.js';
 
 export const GRID_STEP = 10;
 /** Gun grids never go past these (deg): the extreme sprint / melee frames take the nearest cell. */
@@ -72,7 +74,15 @@ export function magGrid2(engine, name, cls, step = GRID_STEP) {
   const src = source2d(engine, name, 'mag');
   if (!src || MAGS.includes(name)) return magGrid(name, step);
   const c = src.class || cls || 'rifle', g = classGrid(GUN_CLASSES.includes(c) ? c : 'rifle', step);
-  return { yaw: g.yaw, pitch: g.pitch };
+  // the host mag well (gun space, cm from the grip): the 2D gun that loads this magazine, else the class geometry
+  let host = null;
+  for (const s of sources2d(engine).values()) {
+    if (s.kind !== 'gun' || (s.mag || `${s.name}_mag`) !== name) continue;
+    try { host = sweep2dOf(s, { yaw: [0, 0, 1], pitch: [0, 0, 1] }).fit.sockets.mag_well || null; } catch { host = null; }
+    if (host) break;
+  }
+  if (!host) host = classSockets(GUN_CLASSES.includes(c) ? c : 'rifle').mag_well || null;
+  return { yaw: g.yaw, pitch: g.pitch, ...(host ? { host2d: host } : {}) };
 }
 /** Grid of an attachment that may be hand-drawn (a new name: its slot decides the classes). */
 export function attachGrid2(engine, name, step = GRID_STEP) {
@@ -409,6 +419,19 @@ export function exportSweep(root, dir, sweep, extra = {}) {
   return { ...sweep.def, ...extra, sheets: files, px_per_m: PX_PER_M };
 }
 
+/** range:{yaw?:[lo, hi, step], pitch?:[...]} -> grid overrides (turntables, showcase sweeps). */
+export function rangeArg(r) {
+  if (r === undefined || r === null) return null;
+  if (typeof r !== 'object' || Array.isArray(r)) throw new Error('range: {yaw?:[lo, hi, step], pitch?:[lo, hi, step]} (degrees)');
+  const out = {};
+  for (const k of ['yaw', 'pitch']) {
+    if (r[k] === undefined) continue;
+    const v = r[k];
+    if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite) || !(v[2] > 0) || v[1] < v[0] || v[0] < -180 || v[1] > 180) throw new Error(`range.${k}: [lo, hi, step] with -180 <= lo <= hi <= 180, step > 0`);
+    out[k] = [v[0], v[0] + Math.round((v[1] - v[0]) / v[2]) * v[2], v[2]];
+  }
+  return out;
+}
 /** A finite numeric argument (default when absent); positive:true also requires > 0. */
 export function numArg(a, k, def, { positive = false } = {}) {
   const v = a[k] === undefined || a[k] === null ? def : Number(a[k]);
@@ -447,7 +470,7 @@ export const FP_OPS = {
       const def = fpDef(this, name, 'gun');
       const cls = def.fp?.class;
       if (!cls) throw new Error(`model "${name}" is not an fp gun (needs fp:{kind:"gun", class}; art_fp kit makes the kit guns)`);
-      const grid = classGrid(cls, step);
+      const range = rangeArg(a.range), grid = range ? { ...classGrid(cls, step), ...range } : classGrid(cls, step);
       const sw = sweepOf(this, name, 'gun', grid);
       mg.sweeps[name] = exportSweep(root, `fp/guns/${name}`, sw);
       const rep = { cell: sw.def.cell, cells: sw.cells.length, sheets: mg.sweeps[name].sheets.length, colors: colorsOf(...sw.cells).size };
@@ -529,8 +552,11 @@ export const FP_OPS = {
 
   /** One frame exactly as the game draws it (from the exported files). */
   fp_composite(a) {
+    // a design-first hero set: the frame of one of its clips (path: every frame + GIF)
+    if (a.hero) return heroComposite(this, a);
     const root = assetRoot(this, a);
     const r = compositeFromFiles(root, a);
+    const seq = a.path ? compositeSequence(this, root, a) : null;
     const k = Math.max(1, Math.min(4, numArg(a, 'zoom', 2)));
     const img = k > 1 ? zoomImg(r, k) : r;
     if (a.canvas) {
@@ -541,12 +567,12 @@ export const FP_OPS = {
       if (this.docs.has(a.canvas)) this.docs.delete(a.canvas);
       this.attach(d);
     }
-    return { image: encodePNG(img.width, img.height, img.data), size: `${r.width}x${r.height}`, sight: r.sight && r.sight.map(r1), muzzle: r.muzzle && r.muzzle.map(r1), draw_order: r.layers.map((l) => l.name), ...(a.canvas ? { canvas: a.canvas } : {}) };
+    return { image: encodePNG(img.width, img.height, img.data), size: `${r.width}x${r.height}`, sight: r.sight && r.sight.map(r1), muzzle: r.muzzle && r.muzzle.map(r1), draw_order: r.layers.map((l) => l.name), ...(a.canvas ? { canvas: a.canvas } : {}), ...(seq || {}), ...(r.warning ? { warning: r.warning } : {}) };
   },
 
   /** Validation over the exported assets. */
   fp_check(a) {
-    return checkAssets(assetRoot(this, a), { classes: a.classes ? [].concat(a.classes) : null, engine: this, limit: a.limit ?? 30 });
+    return checkAssets(assetRoot(this, a), { classes: a.classes ? [].concat(a.classes) : null, engine: this, limit: a.limit ?? 30, thresholds: a.thresholds || {} });
   },
 
   /** Paint-over: sweep sheets out to canvases (export) and back into the files (import), anchors kept. */
@@ -558,7 +584,11 @@ export const FP_OPS = {
     const man = readManifest(root, group);
     const sw = man.sweeps?.[a.sweep];
     if (!sw) throw new Error(`no sweep "${a.sweep}" in ${group} (${Object.keys(man.sweeps || {}).join(', ')})`);
-    const base = `fpp_${a.sweep.replace(/[^\w.-]/g, '_')}`;
+    // prefix (default fpp_) + project keep the exported canvases in the agent's own namespace
+    const prefix = a.prefix ?? 'fpp_';
+    if (typeof prefix !== 'string' || !/^[\w.-]{0,32}$/.test(prefix)) throw new Error('prefix: up to 32 letters, digits, _ - .');
+    if (a.project) this.getProject(a.project);
+    const base = `${prefix}${a.sweep.replace(/[^\w.-]/g, '_')}`;
     if ((a.action || 'export') === 'export') {
       const canvases = sw.sheets.map((rel, i) => {
         const p = decodePNG(fs.readFileSync(path.join(root, rel)));
@@ -566,7 +596,8 @@ export const FP_OPS = {
         if (this.docs.has(name)) this.docs.delete(name);
         const d = new Doc({ name, width: p.width, height: p.height });
         d.layers[0].data.set(p.data);
-        d.meta = { fp_paint: { root, group, sweep: a.sweep, sheet: i, cell: sw.cell, note: 'paint inside the cells; anchors stay where they are (art_fp paint {mode:"import", sweep})' } };
+        d.meta = { fp_paint: { root, group, sweep: a.sweep, sheet: i, cell: sw.cell, ...(prefix !== 'fpp_' ? { prefix } : {}), note: `paint inside the cells; anchors stay where they are (art_fp paint {mode:"import", sweep${prefix !== 'fpp_' ? `, prefix:"${prefix}"` : ''}})` } };
+        if (a.project) d.project = a.project;
         this.attach(d);
         this.changed?.(d, { op: 'fp_paint', source, label: `fp paint ${a.sweep} sheet ${i}`, structural: true });
         return name;
@@ -650,19 +681,80 @@ export function loadFrameAssets(root, { class: cls, clip, gun: gunName, attachme
   }
   const mName = anim.mag_sweep || magName || gm.sweeps?.[gName]?.mag;
   const mag = mName && mm.sweeps?.[mName] ? loadSweep(root, mm.sweeps[mName]) : null;
+  const usesMag = (anim.mag || []).some((m) => m && m.state !== 'hidden');
+  const warning = mName && !mag && usesMag ? `magazine "${mName}" has no sweep in ${root}: no magazine is drawn (art_fp sweep2d a 2D magazine named "${gName}_mag", set the gun's meta.fp2d.mag, or art_fp sweep {mags:["${mName}"]})` : undefined;
   const items = {};
   for (const it of [...(anim.item || []), ...(anim.item2 || [])]) if (it.id && !items[it.id] && am.sweeps?.[`item:${it.id}`]) items[it.id] = loadSweep(root, am.sweeps[`item:${it.id}`]);
-  return { anim, name, layers, gun, mag, attachments: atts, items };
+  return { anim, name, layers, gun, mag, attachments: atts, items, ...(warning ? { warning } : {}) };
 }
 export function compositeFromFiles(root, a) {
   const yawOff = numArg(a, 'yaw_offset', 0), pitchOff = numArg(a, 'pitch_offset', 0), frame = numArg(a, 'frame', 0);
   const A = loadFrameAssets(root, a);
   const f = Math.max(0, Math.min(A.anim.frames - 1, frame));
-  return { ...composite({ anim: A.anim, f, layers: A.layers, gun: A.gun, mag: A.mag, attachments: A.attachments, items: A.items, yawOff, pitchOff, background: a.background === undefined ? [62, 58, 54, 255] : a.background }), anim: A.name };
+  const bg = a.background === undefined ? [62, 58, 54, 255] : typeof a.background === 'string' ? parseColor(a.background) : a.background;
+  return { ...composite({ anim: A.anim, f, layers: A.layers, gun: A.gun, mag: A.mag, attachments: A.attachments, items: A.items, yawOff, pitchOff, background: bg }), anim: A.name, ...(A.warning ? { warning: A.warning } : {}) };
 }
 
+/** Every frame of a clip as the game draws it (transparent), with sockets and events (shot -> eject a frame later when a clip has no eject). */
+function framesFromFiles(root, a) {
+  const A = loadFrameAssets(root, a), n = A.anim.frames, frames = [], sockets = [];
+  for (let f = 0; f < n; f++) {
+    const r = compositeFromFiles(root, { ...a, frame: f, background: null });
+    const so = {};
+    if (r.muzzle) so.muzzle = r.muzzle.map(r1);
+    if (r.sight) so.sight = r.sight.map(r1);
+    if (r.muzzle && r.sight) {
+      so.bore = r1((Math.atan2(r.muzzle[1] - r.sight[1], r.muzzle[0] - r.sight[0]) * 180) / Math.PI);
+      so.eject = [r1(r.sight[0] + (r.muzzle[0] - r.sight[0]) * 0.25 + 4), r1(r.sight[1] + (r.muzzle[1] - r.sight[1]) * 0.25 + 6)];
+      so.eject_dir = r.muzzle[0] < r.sight[0] ? 1 : -1;
+    }
+    frames.push(r.data); sockets.push(so);
+  }
+  const ev = (A.anim.events || []).map((e) => ({ f: e.f, e: e.e }));
+  if (!ev.some((e) => e.e === 'eject')) for (const e of ev.filter((x) => x.e === 'shot')) if (e.f + 1 < n) ev.push({ f: e.f + 1, e: 'eject' });
+  return { A, frames, sockets, events: ev.sort((x, y) => x.f - y.f), fps: A.anim.fps || 12 };
+}
+/** composite {path}: every frame of the clip -> PNG sequence + GIF, fx at the sockets. */
+function compositeSequence(engine, root, a) {
+  const { frames, sockets, events, fps } = framesFromFiles(root, a);
+  const [W, H] = FRAME;
+  const used = applyFx(frames, events, sockets, fxSet(engine, a.fx, a.class), W, H);
+  const bgc = a.background === undefined ? [62, 58, 54, 255] : a.background === null ? null : typeof a.background === 'string' ? parseColor(a.background) : a.background;
+  const out = bgc ? frames.map((d) => { const o = new Uint8ClampedArray(d.length); for (let i = 0; i < d.length; i += 4) { const t = d[i + 3] / 255; for (let c = 0; c < 3; c++) o[i + c] = d[i + c] * t + bgc[c] * (1 - t); o[i + 3] = 255; } return o; }) : frames;
+  const seq = writeSequence(engine.resolvePath(a.path, engine.exportDir), checkFpName(a.clip, 'clip'), out, W, H, fps, { gif: a.gif !== false, zoom: Math.max(1, Math.min(4, Math.round(numArg(a, 'zoom', 2)))), background: null, crosshair: false });
+  return { dir: seq.dir, files: seq.files.length, gif: seq.gif, events, ...(used.length ? { fx: [...new Set(used.map((u) => u.fx))] } : {}) };
+}
+
+/** Composed-frame critique of exported sweep assets (art_fp critique {out, class, clips?, gun?, skin?}). */
+function sweepCritique(engine, a) {
+  const root = assetRoot(engine, a);
+  if (!a.class) throw new Error('critique needs "name" (a hero set) or out + class (exported sweep assets)');
+  const fpm = readManifest(root, 'fp'), set = fpm.sprites?.[a.skin && a.skin !== 'mec' ? `fp_${a.class}.${a.skin}` : `fp_${a.class}`];
+  if (!set) throw new Error(`no arms set for class ${a.class} in ${root} (run art_fp batch)`);
+  const names = a.clips ? [].concat(a.clips) : ['idle', 'fire', 'reload_empty', 'reload', 'ads_idle', 'inspect'].filter((n) => set.anims[n]);
+  const [W, H] = FRAME, clips = [];
+  for (const n of names) {
+    const { frames, sockets } = framesFromFiles(root, { ...a, clip: n });
+    clips.push({ name: n, frames, sockets });
+  }
+  const verdict = critique(clips, { W, H });
+  // degenerate gun cells: far smaller than the median cell (edge-on blobs)
+  const gm = readManifest(root, 'fp_guns'), gName = a.gun ?? (GUN_CLASSES.includes(a.class) ? a.class : null), gd = gName && gm.sweeps?.[gName];
+  if (gd) {
+    const sw = loadSweep(root, gd), area = sw.cells.map((c) => { let k = 0; for (let i = 3; i < c.length; i += 4) if (c[i] >= 128) k++; return k; });
+    const med = [...area].sort((x, y) => x - y)[Math.floor(area.length / 2)] || 1, bad = [];
+    area.forEach((k, i) => { if (k < med * 0.3) bad.push(`${gd.yaw[0] + (i % steps(gd.yaw)) * gd.yaw[2]}/${gd.pitch[0] + Math.floor(i / steps(gd.yaw)) * gd.pitch[2]}`); });
+    verdict.metrics.degenerate_cells = bad.length;
+    if (bad.length) { verdict.issues.push({ level: 'warn', check: 'degenerate_cells', issue: `${bad.length} gun cell(s) are under 30% of the median cell area (edge-on blobs): yaw/pitch ${bad.slice(0, 8).join(', ')}`, fix: 'add a key drawing near those angles or paint them (art_fp paint)' }); verdict.warnings++; }
+  }
+  return { ...verdict, root, clips: names };
+}
+setSweepCritique(sweepCritique);
+
+
 // ---------- fp check ----------
-export function checkAssets(root, { classes = null, engine = null, limit = 30 } = {}) {
+export function checkAssets(root, { classes = null, engine = null, limit = 30, thresholds = {} } = {}) {
+  const jumpWarn = Number(thresholds.anchor_jump_px ?? 24);
   const t0 = performance.now();
   const fpm = readManifest(root, 'fp'), gm = readManifest(root, 'fp_guns'), am = readManifest(root, 'fp_attach'), mm = readManifest(root, 'fp_mags');
   const issues = [], counts = { frames: 0, hand_checks: 0, ads_frames: 0, mag_handoffs: 0, attachment_pairs: 0, guns: 0 };
@@ -784,6 +876,7 @@ export function checkAssets(root, { classes = null, engine = null, limit = 30 } 
       worst.anchor_jump_px = Math.max(worst.anchor_jump_px, j);
       const lim = Math.max(gd.cell[0], gd.cell[1]) * 0.16 + 2;
       if (j > lim) bad({ gun: name, anchor: an, issue: `anchor jumps ${j} px between neighbouring cells (limit ${r1(lim)})` });
+      else if (j > jumpWarn) warn({ gun: name, anchor: an, issue: `anchor jumps ${j} px between neighbouring cells (warn above ${jumpWarn}, fail above ${r1(lim)}): the hands follow it, so the gun pops when the view turns; add a key drawing between the cells` });
     }
     try {
       // hand-drawn guns carry their 3D anchors as fitted to the drawings (sockets3d)

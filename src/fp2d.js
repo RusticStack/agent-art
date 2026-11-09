@@ -422,6 +422,8 @@ export function sweep2d(src, grid, o = {}) {
   const base = src.docs.filter((d) => !d.meta.fp2d.state);
   const use = docs.length ? docs : base;
   if (!use.length) throw new Error(`2D source "${src.name}" has no key drawings${o.state ? ` for state ${o.state}` : ''}`);
+  const empty = use.filter((d) => { const a = artOf(d).data; for (let i = 3; i < a.length; i += 4) if (a[i] >= 128) return false; return true; });
+  if (empty.length) throw new Error(`2D source "${src.name}": key canvas(es) ${empty.map((d) => `"${d.name}"`).join(', ')} are empty (nothing drawn on the art layer): draw them, delete them, or point their meta.fp2d.source elsewhere; an empty key would sweep blank cells`);
   const keys = use.map((d) => keyOf(d, kind, src.class));
   const fit = fitSockets(keys, kind, src.class);
   const yaws = anglesOf(grid.yaw || [0, 0, 1]), pitches = anglesOf(grid.pitch || [0, 0, 1]);
@@ -438,7 +440,10 @@ export function sweep2d(src, grid, o = {}) {
   for (const d of src.overrides) { const m = d.meta.fp2d; if ((m.state ?? null) === (o.state ?? null)) ovr.set(`${+m.override.yaw}|${+m.override.pitch}`, d); }
   for (const pitch of pitches) for (const yaw of yaws) {
     const Rt = cellRotation(yaw, pitch);
-    const { key, dist } = nearestKey(keys, Rt);
+    const near = nearestKey(keys, Rt), dist = near.dist;
+    // a magazine drawn at its mount sits at the host gun's mag well in game: deeper than the grip
+    // reference in most views, so it shrinks by the depth ratio (exact in the side view)
+    const key = o.host ? { ...near.key, scale: near.key.scale * (projectRef(Rt, o.host)[2] / D) } : near.key;
     // drawn anchors move with their 3D points (keeping the key's own residual, so a key angle is exact);
     // the card picture follows through the correction field. Far from its key (FIELD_FADE) a drawing
     // cannot show what turned into view, so the correction fades out and the cell stays a plain card;
@@ -596,10 +601,27 @@ export function suggestAnchors(img, meta, fit = null) {
       const geo = meta.class && GUN_CLASSES.includes(meta.class) ? fpGeometry(meta.class) : null;
       const big = runs.filter((r) => r.a1 - r.a0 >= 2);
       if (big.length) {
-        const g = big[0];
+        // the pistol grip: the protrusion right behind the trigger-guard opening when there is one; else
+        // the rear-most protrusion that is not a thin hanging strip (a rag, a sling) at the very back
+        const guard = guardHole(img, toAU, baseLo, a0, a1);
+        const widths = big.map((r) => r.a1 - r.a0).sort((x, y) => x - y), medW = widths[Math.floor(widths.length / 2)];
+        const thin = (r) => r.a1 - r.a0 < medW * 0.6 || (r.a1 - r.a0) * 3.2 < baseLo - r.lo;
+        // a guard joining the grip and the magazine into one protrusion: split it at the opening
+        if (guard) {
+          const k = big.findIndex((r) => r.a0 < guard[0] - 1 && r.a1 > guard[1] + 1);
+          if (k >= 0) {
+            const r = big[k], lo = (x0, x1) => Math.min(...ks.filter((q) => q >= x0 && q <= x1).map((q) => bins.get(q).lo));
+            const parts = [{ a0: r.a0, a1: Math.floor(guard[0]) }, { a0: Math.ceil(guard[1]), a1: r.a1 }].filter((q) => q.a1 - q.a0 >= 2).map((q) => ({ ...q, lo: lo(q.a0, q.a1) }));
+            big.splice(k, 1, ...parts);
+          }
+        }
+        let gi = guard ? big.findLastIndex((r) => r.a0 <= guard[0] + 2) : -1, why = 'the protrusion right behind the trigger-guard opening (pistol grip)';
+        if (gi < 0) { gi = big.findIndex((r, i) => !(thin(r) && big.length > i + 1)); why = 'top of the rear-most solid protrusion under the receiver (pistol grip)'; }
+        if (gi < 0) gi = 0;
+        const g = big[gi], m = big[gi + 1];
         // the grip anchor is the trigger hand's palm: the top of the pistol grip, under the receiver
-        put('grip', toXY(g.a1 - (g.a1 - g.a0) * 0.35, baseLo), big.length >= 2 ? 0.65 : 0.45, 'top of the rear-most protrusion under the receiver (pistol grip)');
-        if (big[1]) put('mag_well', toXY((big[1].a0 + big[1].a1) / 2, big[1].lo + 0.5), 0.7, 'bottom of the protrusion forward of the grip (magazine well)');
+        put('grip', toXY(g.a1 - (g.a1 - g.a0) * 0.35, baseLo), guard ? 0.75 : big.length >= 2 ? 0.65 : 0.45, why);
+        if (m) put('mag_well', toXY((m.a0 + m.a1) / 2, m.lo + 0.5), 0.7, 'bottom of the protrusion forward of the grip (magazine well)');
       } else put('grip', toXY(a0 + (a1 - a0) * 0.2, baseLo), 0.25, 'no grip protrusion found: rear fifth of the underside');
       // class shares of the grip-to-muzzle length (gun space: -z forward)
       const gp = out.grip ? toAU(out.grip.at) : [a0, baseLo];
@@ -652,6 +674,28 @@ export function suggestAnchors(img, meta, fit = null) {
   }
   return out;
 }
+/** Trigger-guard opening: an enclosed see-through hole under the receiver -> [a0, a1] along the bore, or null. */
+function guardHole(img, toAU, baseLo, a0, a1) {
+  const { width: W, height: H, data } = img, seen = new Uint8Array(W * H), q = [];
+  for (let x = 0; x < W; x++) for (const y of [0, H - 1]) if (!opaque(data, y * W + x)) { seen[y * W + x] = 1; q.push(y * W + x); }
+  for (let y = 0; y < H; y++) for (const x of [0, W - 1]) if (!opaque(data, y * W + x) && !seen[y * W + x]) { seen[y * W + x] = 1; q.push(y * W + x); }
+  for (let h = 0; h < q.length; h++) { const i = q[h], x = i % W, y = (i - x) / W; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const j = Y * W + X; if (!seen[j] && !opaque(data, j)) { seen[j] = 1; q.push(j); } } }
+  let best = null;
+  const holes = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) if (!seen[i] && !opaque(data, i)) holes[i] = 1;
+  for (let i = 0; i < W * H; i++) {
+    if (!holes[i]) continue;
+    const st = [i], pts = [];
+    holes[i] = 0;
+    while (st.length) { const k = st.pop(), x = k % W, y = (k - x) / W; pts.push(toAU([x + 0.5, y + 0.5])); for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const j = Y * W + X; if (holes[j]) { holes[j] = 0; st.push(j); } } }
+    if (pts.length < 4) continue;
+    const ha0 = Math.min(...pts.map((p) => p[0])), ha1 = Math.max(...pts.map((p) => p[0])), hu = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    // under the receiver, in the rear 75 % of the gun, not as long as a handguard slot
+    if (hu > baseLo + 1 || ha0 < a0 + (a1 - a0) * 0.05 || ha1 > a0 + (a1 - a0) * 0.75 || ha1 - ha0 > (a1 - a0) * 0.25) continue;
+    if (!best || pts.length > best.n) best = { a: [ha0, ha1], n: pts.length };
+  }
+  return best ? best.a : null;
+}
 /** Anchors that sit on nothing: no opaque pixel within r px. -> [{anchor, at, issue}] */
 export function anchorsOffArt(img, anchors, r = 3) {
   const out = [];
@@ -680,6 +724,12 @@ export function gunTemplate(kind, cls, meta) {
   if (kind === 'gun' && cls) { const g = fpGeometry(cls); pts.rear = [0, g.bore, 8]; }
   if (kind !== 'gun') pts[REF[kind]] = [0, 0, 0];
   const P = Object.fromEntries(Object.entries(pts).map(([k, X]) => [k, projectRef(R, X)]));
+  // near-plane guard: a point at or behind the eye projects to absurd pixels (a 1024 px canvas with the
+  // grip at x = 15000); the stock may leave the view, an anchor may not
+  const NEAR = 8;
+  if (P.stock && P.stock[2] < NEAR) delete P.stock;
+  const near = Object.entries(P).filter(([k, p]) => p[2] < NEAR && k !== 'rear');
+  if (near.length) throw new Error(`view ${meta.view ? `"${meta.view}"` : `yaw ${meta.yaw ?? 0} / pitch ${meta.pitch ?? 0}`} puts ${near.map(([k, p]) => `${k} (${r1(p[2])} cm)`).join(', ')} at or behind the sweep camera's near plane (the muzzle swings past the eye): use a view with the muzzle away from the eye (side, side_right, three_quarter_rear, rear, top, or yaw <= ~110), or design-first heroes (art_fp design / hero) for front views`);
   const xs = Object.values(P).map((p) => p[0]), ys = Object.values(P).map((p) => p[1]);
   const margin = kind === 'gun' ? 28 : 12;
   // room around the reference for the other kinds (a magazine hangs below its mount)

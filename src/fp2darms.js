@@ -12,6 +12,7 @@
 // pose comes from the clip's finger preset per frame (and thumb_release on mag / slide release
 // events). Seam for 2D mesh skinning: setDeformer(skin, fn) bends a fore arm or hand sprite before it
 // is placed (fn({part, side, pose, view, sprite, bone, frame}) -> sprite).
+import { handBlock } from './fphero.js';
 import { F, FRAME, add, sub, mul, dot, norm, col, project, clamp, r1 } from './fp.js';
 import { FINGERS, SKINS, solveArm, handFrame, partSprite, renderBones, ARM, NEAR_BONE } from './fparms.js';
 import { LIGHT } from './fp.js';
@@ -56,7 +57,7 @@ function partOf(doc) {
   const lay = (n) => { const d = layerData(doc, n); return d && d.some((v, i) => (i & 3) === 3 && v) ? { width: doc.width, height: doc.height, data: d } : null; };
   const back = lay('back'), front = lay('front'), trigger = lay('trigger');
   const layers = back || front || trigger ? { back, front, trigger } : null;
-  return { name: doc.name, part: m.part, view: m.view || (hand ? 'back' : 'side'), pose: m.pose || null, side: m.side || 'r', img, layers, origin: a, axis: [ax[0] / len, ax[1] / len], len, px_per_cm: Number(m.px_per_cm ?? ARM_PX_PER_CM), up: m.up || (hand ? null : '-x'), thumb: m.thumb || 'up', version: `${doc.version}:${doc.updated}` };
+  return { name: doc.name, part: m.part, view: m.view || (hand ? 'back' : 'side'), pose: m.pose || null, side: m.side || 'r', img, layers, origin: a, axis: [ax[0] / len, ax[1] / len], len, px_per_cm: Number(m.px_per_cm ?? ARM_PX_PER_CM), scale: Number(m.scale ?? 1), up: m.up || (hand ? null : '-x'), thumb: m.thumb || 'up', version: `${doc.version}:${doc.updated}` };
 }
 /** A 2D arm skin by name (canvases with meta.fp2d {kind:"arm", skin}), or null. */
 export function skin2dOf(engine, name) {
@@ -209,7 +210,8 @@ export function renderArms2d(frame, skin, size = FRAME, o = {}) {
     let theta = Math.atan2(pP[1] - pW[1], pP[0] - pW[0]);
     const L2 = Math.hypot(pP[0] - pW[0], pP[1] - pW[1]);
     if (L2 < 0.5) { const pz = project(add(palm.A, mul(col(palm.frame, 1), 2))); theta = Math.atan2(pz[1] - pW[1], pz[0] - pW[0]); }
-    const sc = (F / Math.max(4, zP)) / sp.px_per_cm, sa = clamp(L2 / sp.len, 0.5 * sc, 1.15 * sc);
+    // scale: a skin's hand drawings may be drawn bigger than life (meta.fp2d.scale, stylised chunky hands)
+    const sc = ((F / Math.max(4, zP)) / sp.px_per_cm) * (sp.scale || 1), sa = clamp(L2 / sp.len, 0.5 * sc, 1.15 * sc);
     const tau = side === 'R' ? -1 : 1;
     const thumbRef = sub(project(add(palm.A, mul(col(palm.frame, 0), tau * 3))), pW);
     const ss = perpSign(theta, thumbRef), ts = sp.thumb === 'down' ? 1 : -1;
@@ -237,14 +239,25 @@ export function armTemplate(part, o = {}) {
   if (part === 'hand') {
     const palmL = ARM.palm * s, fing = (ARM.finger[0] + ARM.finger[1]) * s, wHalf = (ARM.palmW / 2) * s;
     const width = Math.ceil(palmL + fing + 16), height = Math.ceil(wHalf * 2 + 4 * s + 16);
-    const wrist = [8, Math.round(height / 2) + 0.5], grip = [r1(8 + palmL / 2), wrist[1]];
+    const wrist = [8, Math.round(height / 2) + 0.5];
+    let grip = [r1(8 + palmL / 2), wrist[1]];
+    const palm = o.view === 'palm', thumbY = palm ? Math.floor(wrist[1] + wHalf + 2 * s) : Math.floor(wrist[1] - wHalf - 2 * s);
+    // block: a shaded mitten (palm mass, finger group, thumb wedge) on the layers, the grip point in the grasp
+    let block = null;
+    if (o.block) {
+      const preset = /^trigger|thumb_release/.test(o.pose || 'trigger') ? 'grip' : /^(open|relaxed)$/.test(o.pose) ? 'open' : 'mag';
+      const at = [wrist[0] + 9.6 * s, wrist[1]];
+      block = handBlock(preset, { at, U: [1, 0], V: [0, palm ? -1 : 1], s, W: width, H: height, colors: o.colors, fingerless: o.fingerless });
+      grip = [r1(at[0]), wrist[1]];
+    }
     const guides = [
       { op: 'rect', x: 8, y: Math.round(wrist[1] - wHalf), w: Math.round(palmL), h: Math.round(wHalf * 2), color: G2, fill: false },
       { op: 'line', x1: Math.round(8 + palmL), y1: Math.floor(wrist[1]), x2: width - 4, y2: Math.floor(wrist[1]), color: G2 },
       { op: 'pixels', color: G, points: [[Math.floor(wrist[0]), Math.floor(wrist[1])], [Math.floor(grip[0]), Math.floor(grip[1])], [Math.floor(grip[0]) - 1, Math.floor(grip[1])], [Math.floor(grip[0]) + 1, Math.floor(grip[1])], [Math.floor(grip[0]), Math.floor(grip[1]) - 1], [Math.floor(grip[0]), Math.floor(grip[1]) + 1]] },
-      { op: 'pixels', color: G, points: [[Math.floor(grip[0]), Math.floor(wrist[1] - wHalf - 2 * s)]] }, // thumb side marker (up)
+      { op: 'pixels', color: G, points: [[Math.floor(grip[0]), thumbY]] }, // thumb side marker
     ];
-    return { width, height, points: { wrist, grip }, guides, px_per_cm: s, note: 'fingers point right, back of the hand toward you (view back), thumb on the marked (upper) side; grip = the point that sits on the gun anchor; layers back (behind the gun) / front (over it)' };
+    const vn = { back: 'back of the hand toward you, thumb on the marked (upper) side', palm: 'palm toward you, thumb on the marked (LOWER) side (meta thumb:"down")', edge: 'the hand edge-on, thumb side up (the marked side)' }[o.view || 'back'] || 'back of the hand toward you, thumb on the marked (upper) side';
+    return { width, height, points: { wrist, grip }, guides, px_per_cm: s, block, note: `wrist left, fingers point right, ${vn}; grip = the point that sits on the gun anchor; layers back (behind the gun) / front (over it) / trigger (the index finger through the guard)` };
   }
   const L = (part === 'upper' ? ARM.upper : ARM.fore) * s, r = (part === 'upper' ? ARM.r_upper[0] : ARM.r_fore[0]) * s;
   const width = Math.ceil(L + 2 * r + 12), height = Math.ceil(2 * r + 12);

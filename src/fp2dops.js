@@ -5,16 +5,30 @@
 // resolves a gun / magazine / attachment / item / skin name to its drawings when they exist.
 import { Doc, Layer } from './doc.js';
 import { GUN_CLASSES, MAGS, ATTACH } from './fpkit.js';
-import { classGrid, magGrid2, attachGrid2, itemGrid, sweep2dOf, assetRoot, readManifest, writeManifest, exportSweep, GRID_STEP, checkFpName, numArg } from './fpops.js';
+import { classGrid, magGrid2, attachGrid2, itemGrid, sweep2dOf, assetRoot, readManifest, writeManifest, exportSweep, GRID_STEP, checkFpName, numArg, rangeArg } from './fpops.js';
 import { sources2d, keyOf, gunTemplate, suggestAnchors, anchorsOffArt, artOf, fitSockets, colorSet, KINDS, GUIDES, VIEWS, STATION_VIEWS, stationView } from './fp2d.js';
 import { armTemplate, traceSkin, skin2dOf, HAND_POSES, LIMB_VIEWS, HAND_VIEWS, ARM_PX_PER_CM } from './fp2darms.js';
 import { PX_PER_M, r1 } from './fp.js';
+import { heroOf, heroAnchors } from './fphero.js';
 import { REF } from './fpsweep.js';
 
 const ARM_POINTS = ['joint', 'end', 'wrist', 'grip'];
 /** Paintable contact layers a key template gets per kind (fp2d.js MASK_LAYERS; opaque = in the zone; height: grey = cm toward the eye). */
 const KIND_MASKS = { gun: ['mask_grip', 'mask_guard', 'mask_fore', 'height'], mag: ['mask_pinch', 'height'], attachment: ['mask_fore', 'height'], item: ['mask_grip', 'height'] };
 const r2 = (v) => Math.round(v * 100) / 100;
+const VIEW_NOTE = {
+  side: 'muzzle LEFT, the gun\'s left side toward you',
+  side_right: 'muzzle RIGHT, the gun\'s right side (ejection port) toward you',
+  rear: 'seen from behind along the bore (the sight picture): muzzle away from you, top up',
+  top: 'seen from above, muzzle LEFT',
+  three_quarter_rear: 'from behind-left: muzzle away and to the left, the left side and the back toward you',
+  three_quarter_front: 'from the front-left: muzzle toward you on the left',
+  hip: 'the hip view: from behind-left, muzzle away and up-left',
+  ads: 'the sight picture: from behind, slightly above the bore',
+  reload: 'the reload tilt: the magazine well turned toward you',
+};
+const LIMB_NOTE = { side: 'the outside of the arm up, seen from the side', toward: 'the far end turned toward you (foreshortened)', away: 'the far end turned away (foreshortened)' };
+
 
 /** New canvas with an "art" layer (plus "back" / "front" for hands) under a "guides" layer. */
 function newCanvas(engine, name, width, height, layers, guides, meta, a, source, hidden = []) {
@@ -52,7 +66,7 @@ function sourceFit(engine, m, except) {
 function check2dOf(src, sw, keysByName) {
   const warnings = [];
   for (const [k, per] of Object.entries(sw.fit.per_key)) for (const [n, px] of Object.entries(per)) if (px > 2 && Object.keys(sw.fit.per_key).length > 1) warnings.push({ key: k, anchor: n, issue: `${n} in "${k}" is ${px} px from where the other drawings put it (anchor inconsistent between keys)` });
-  for (const [name, key] of keysByName) for (const w of anchorsOffArt(key.img, key.anchors)) warnings.push({ key: name, ...w });
+  for (const [name, key] of keysByName) for (const w of anchorsOffArt(key.img, key.anchors)) if (w.anchor !== 'sight') warnings.push({ key: name, ...w });
   if (sw.stats.worst_key_distance_deg > 45) warnings.push({ issue: `some cells are ${sw.stats.worst_key_distance_deg}° from their nearest drawing (a far cell is a plain card): add a key drawing nearer, or paint over those cells` });
   const pal = sw.palette, cols = colorSet(...sw.cells);
   let foreign = 0;
@@ -70,14 +84,16 @@ export const FP2D_OPS = {
       if (!a.name) throw new Error('arm templates need "name" (the 2D skin they belong to)');
       checkFpName(a.name, 'skin name');
       if (part === 'hand' && a.pose && !HAND_POSES.includes(a.pose)) throw new Error(`pose "${a.pose}" (${HAND_POSES.join(', ')})`);
-      const t = armTemplate(part, { px_per_cm: a.px_per_cm });
       const view = a.view || (part === 'hand' ? 'back' : 'side');
+      const t = armTemplate(part, { px_per_cm: a.px_per_cm, view, pose: a.pose, block: a.block, colors: a.colors, fingerless: a.fingerless });
       if (part === 'hand' ? !HAND_VIEWS.includes(view) : !LIMB_VIEWS[view]) throw new Error(`view "${view}" (${part === 'hand' ? HAND_VIEWS.join(' | ') : Object.keys(LIMB_VIEWS).join(' | ')})`);
       const pose = part === 'hand' ? a.pose || 'trigger' : undefined;
       const canvas = a.canvas || `${a.name}_${part}${pose ? `_${pose}` : ''}_${view}`;
-      const meta = { fp2d: { kind: 'arm', skin: a.name, part, view, ...(pose ? { pose } : {}), ...(a.side ? { side: a.side } : {}), ...t.points, px_per_cm: t.px_per_cm, ...(part === 'hand' ? { thumb: 'up' } : { up: '-x' }) } };
-      newCanvas(this, canvas, t.width, t.height, part === 'hand' ? ['back', 'front', 'trigger'] : ['art'], t.guides, meta, a, source);
-      return { canvas, size: `${t.width}x${t.height}`, points: t.points, px_per_cm: t.px_per_cm, note: t.note, next: 'draw on the art layers (art_draw; the guides layer is never used), then art_fp batch {skins:[name]}' };
+      if (a.scale !== undefined && !(Number(a.scale) >= 0.5 && Number(a.scale) <= 3)) throw new Error('scale (hand size in game): 0.5..3');
+      const meta = { fp2d: { kind: 'arm', skin: a.name, part, view, ...(pose ? { pose } : {}), ...(a.side ? { side: a.side } : {}), ...t.points, px_per_cm: t.px_per_cm, ...(part === 'hand' ? { thumb: view === 'palm' ? 'down' : 'up' } : { up: '-x' }), ...(a.scale !== undefined ? { scale: Number(a.scale) } : {}) } };
+      const d = newCanvas(this, canvas, t.width, t.height, part === 'hand' ? ['back', 'front', 'trigger'] : ['art'], t.guides, meta, a, source);
+      if (t.block) for (const [L, cmds] of t.block) if (cmds.length) d.execute(cmds, { layer: L, label: 'fp2d hand block' });
+      return { canvas, size: `${t.width}x${t.height}`, points: t.points, px_per_cm: t.px_per_cm, note: part === 'hand' ? t.note : `${LIMB_NOTE[view] || ''}; ${t.note}`, ...(t.block ? { block: 'a shaded mitten block (palm mass, finger group, thumb wedge) is on the layers: paint over it' } : {}), next: 'draw on the art layers (art_draw; the guides layer is never used), then art_fp batch {skins:[name]}' };
     }
     if (!KINDS.includes(kind)) throw new Error(`kind "${kind}" (${[...KINDS, 'arm'].join(' | ')})`);
     if (!a.name) throw new Error('templates need "name" (the source: the gun / magazine / attachment / item the drawings make)');
@@ -91,12 +107,17 @@ export const FP2D_OPS = {
     const canvas = a.canvas || `${a.name}_${view || `y${a.yaw ?? 0}_p${a.pitch ?? 0}`}${a.state ? `_${a.state}` : ''}`;
     newCanvas(this, canvas, t.width, t.height, ['art'], t.guides, { fp2d: { ...m, anchors: t.anchors } }, a, source, KIND_MASKS[kind]);
     const ang = STATION_VIEWS.includes(view) ? stationView(a.class, view) : null;
-    return { canvas, size: `${t.width}x${t.height}`, view: view || { yaw: a.yaw ?? 0, pitch: a.pitch ?? 0 }, ...(ang ? { yaw_pitch: ang } : {}), anchors: t.anchors, note: `the guides mark the class standard anchors in this view (draw so grip, support and mag_well land on them and the class hands fit); ${kind === 'gun' ? 'muzzle left, no magazine (it is its own sweep), no stock' : 'reference ' + REF[kind] + ' on its mark'}`, next: 'draw on the art layer (art_draw), then art_fp anchors {canvas, suggest:true} to check / move anchors, art_fp sweep2d {out}' };
+    // a "name" that looks like <existing source>_<view> makes a second source, not a view of the first
+    const other = [...sources2d(this).values()].find((s) => s.kind === kind && s.name !== a.name && a.name.startsWith(`${s.name}_`));
+    const vnote = view ? VIEW_NOTE[view] : `yaw ${a.yaw ?? 0} / pitch ${a.pitch ?? 0}${a.roll ? ` / roll ${a.roll}` : ''} (the guides show where the anchors land)`;
+    return { canvas, source: a.name, size: `${t.width}x${t.height}`, view: view || { yaw: a.yaw ?? 0, pitch: a.pitch ?? 0 }, ...(ang ? { yaw_pitch: ang } : {}), anchors: t.anchors, note: `${vnote}; the guides mark the class standard anchors in this view (draw so grip, support and mag_well land on them and the class hands fit); ${kind === 'gun' ? 'no magazine (it is its own sweep: a 2D magazine named "<gun>_mag" binds itself); the stock may leave the canvas' : 'reference ' + REF[kind] + ' on its mark'}`, ...(other ? { warning: `"name" is the source: this made a new ${kind} "${a.name}", not a view of "${other.name}" (for another view of it pass name:"${other.name}", view)` } : {}), next: 'draw on the art layer (art_draw), then art_fp anchors {canvas, suggest:true} to check / move anchors, art_fp sweep2d {out}' };
   },
 
   /** Place / move / remove anchors on a drawing, suggest them from the silhouette, check them. */
   fp_anchors(a, source) {
     const d = this.get(a.canvas);
+    // design-first hero canvases (art_fp design / hero): anchors with a direction (axis)
+    if (heroOf(d)) return heroAnchors(this, d, a, source);
     const m = d.meta?.fp2d;
     if (!m) throw new Error(`canvas "${d.name}" is not an fp2d drawing (art_fp template makes one, or art_canvas meta {fp2d:{source, kind, class, view, anchors}})`);
     const arm = m.kind === 'arm';
@@ -121,7 +142,8 @@ export const FP2D_OPS = {
       this.changed(d, { op: 'fp_anchors', source, label: `fp2d anchors ${d.name}`, structural: true });
     }
     const cur = d.meta.fp2d;
-    const warnings = arm ? anchorsOffArt(img, Object.fromEntries(ARM_POINTS.filter((k) => cur[k] && k !== 'joint' && k !== 'end').map((k) => [k, cur[k]]))) : anchorsOffArt(img, cur.anchors);
+    // the sight is legitimately in the air (iron sights, an optic's eye point): never "off the drawing"
+    const warnings = arm ? anchorsOffArt(img, Object.fromEntries(ARM_POINTS.filter((k) => cur[k] && k !== 'joint' && k !== 'end').map((k) => [k, cur[k]]))) : anchorsOffArt(img, cur.anchors).filter((w) => w.anchor !== 'sight');
     // consistency with the other drawings of the source
     if (!arm && cur.anchors?.[REF[cur.kind]]) {
       const fit = sourceFit(this, cur, null);
@@ -139,6 +161,7 @@ export const FP2D_OPS = {
     const mg = readManifest(root, 'fp_guns'), mm = readManifest(root, 'fp_mags'), ma = readManifest(root, 'fp_attach');
     mg.sweeps = mg.sweeps || {}; mm.sweeps = mm.sweeps || {}; ma.sweeps = ma.sweeps || {};
     const out = {};
+    const range = rangeArg(a.range);
     for (const name of names) {
       const src = all.get(name);
       if (!src) throw new Error(`no 2D source "${name}" (${[...all.keys()].join(', ')})`);
@@ -146,19 +169,25 @@ export const FP2D_OPS = {
       const jobs = [];
       if (src.kind === 'gun') {
         if (!GUN_CLASSES.includes(src.class)) throw new Error(`2D gun "${name}" needs a class (meta.fp2d.class: ${GUN_CLASSES.join(' | ')})`);
-        const g = classGrid(src.class, step);
+        // a 2D magazine named <gun>_mag binds itself when the gun names none (else the class kit magazine)
+        if (!src.mag && all.get(`${name}_mag`)?.kind === 'mag') { src.mag = `${name}_mag`; src.mag_bound = true; }
+        const g0 = classGrid(src.class, step), g = range ? { ...g0, ...range } : g0;
         jobs.push({ key: name, man: mg, dir: `fp/guns/${name}`, grid: g });
         const states = [...new Set(src.docs.map((d) => d.meta.fp2d.state).filter(Boolean))];
         for (const st of states) checkFpName(st, `2D gun "${name}" state (meta.fp2d.state)`);
         for (const st of states) jobs.push({ key: `${name}@${st}`, man: mg, dir: `fp/guns/${name}/${st}`, grid: g.states[st] || g, state: st });
-      } else if (src.kind === 'mag') jobs.push({ key: name, man: mm, dir: `fp/mags/${name}`, grid: magGrid2(this, name, src.class, step) });
+      } else if (src.kind === 'mag') { const g = magGrid2(this, name, src.class, step); jobs.push({ key: name, man: mm, dir: `fp/mags/${name}`, grid: range ? { ...g, ...range } : g }); }
       else if (src.kind === 'attachment') { const g = attachGrid2(this, name, step); jobs.push({ key: `att:${name}`, man: ma, dir: `fp/attach/${name}`, grid: g, extra: { classes: g.classes, host: g.host_class, slot: src.slot || ATTACH[name]?.slot } }); }
       else jobs.push({ key: `item:${name}`, man: ma, dir: `fp/items/${name}`, grid: itemGrid(name, step) });
       for (const j of jobs) {
-        const sw = sweep2dOf(src, { yaw: j.grid.yaw, pitch: j.grid.pitch }, j.state ? { state: j.state } : {});
+        const sw = sweep2dOf(src, { yaw: j.grid.yaw, pitch: j.grid.pitch }, { ...(j.state ? { state: j.state } : {}), ...(j.grid.host2d ? { host: j.grid.host2d } : {}) });
         const keys = new Map(src.docs.filter((d) => (d.meta.fp2d.state ?? null) === (j.state ?? null)).map((d) => [d.name, keyOf(d, src.kind, src.class)]));
         const check2d = check2dOf(src, sw, keys);
         j.man.sweeps[j.key] = exportSweep(root, j.dir, sw, { ...(j.extra || {}), source: '2d', source2d: { name, kind: src.kind, ...(j.state ? { state: j.state } : {}), keys: [...keys.keys()], overrides: sw.overridden.length }, ...(src.kind === 'gun' ? { sockets3d: sw.fit.sockets } : {}), check2d });
+        if (src.kind === 'gun' && !j.state) {
+          if (src.mag_bound) check2d.warnings.unshift({ issue: `magazine: the 2D magazine "${src.mag}" (bound by name; meta.fp2d.mag overrides)` });
+          else if (!src.mag && !all.get(sw.def.mag)) check2d.warnings.unshift({ issue: `magazine: the class kit magazine "${sw.def.mag}" (draw a 2D magazine named "${name}_mag" to use your own; composite draws none until a "${sw.def.mag}" sweep exists in this root)` });
+        }
         out[j.key] = { kind: src.kind, cell: sw.def.cell, cells: sw.cells.length, sheets: j.man.sweeps[j.key].sheets.length, keys: keys.size, overrides: sw.overridden.length, colors: check2d.colors, key_colors: check2d.key_colors, palette_ok: check2d.palette_ok, worst_key_distance_deg: sw.stats.worst_key_distance_deg, ms: sw.stats.ms, ...(check2d.warnings.length ? { warnings: check2d.warnings.slice(0, 6) } : {}) };
       }
     }
