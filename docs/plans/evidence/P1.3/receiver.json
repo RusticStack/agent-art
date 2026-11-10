@@ -1,0 +1,4 @@
+{"action":"create","overwrite":true,"name":"receiver","unwrap":false,"parts":[
+{"type":"shape","plane":"zy","d":10,"color":"#a4abb6","at":[-18,0,-20],"points":[[0,0],[44,0],[44,9],[36,9],[34,14],[26,14],[24,20],[0,20]]},
+{"type":"shape","plane":"zy","d":10,"color":"#a4abb6","at":[18,0,-20],"corner_radius":1.5,"points":[[0,0],[44,0,4],[44,9],[36,9],[34,14],[26,14],[24,20,{"r":3}],[0,20]]}
+]}
