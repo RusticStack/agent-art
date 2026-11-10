@@ -454,6 +454,7 @@ export function neon(a, ctx) {
   let strokes, gw, gh;
   if (a.strokes) {
     if (!Array.isArray(a.strokes) || !a.strokes.length) throw new Error('neon strokes must be [[[x,y],...], ...] (glyph px, y up)');
+    if (a.strokes.some((s) => Array.isArray(s) && s.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null))) throw new Error('neon strokes are plain [x,y] polylines: a third value (corner radius) is not supported. Fix: pass [x,y] pairs, or add more points to approximate a curve');
     strokes = a.strokes.map((s) => s.map((p) => [Number(p[0]), -Number(p[1])]));
     const xs = strokes.flat().map((p) => p[0]), ys = strokes.flat().map((p) => p[1]);
     gw = Math.max(...xs) - Math.min(...xs) + 1; gh = Math.max(...ys) - Math.min(...ys) + 1;

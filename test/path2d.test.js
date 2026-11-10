@@ -139,7 +139,8 @@ test('tolerance drives the segment count monotonically, with a hard cap; small r
     prev = n;
   }
   assert.equal(arcSegments(20, Math.PI / 2, 1e-12), MAX_SEGMENTS, 'capped');
-  assert.ok(arcSegments(0.5, Math.PI / 2, 0.1) <= 3, 'small radius: few segments');
+  assert.equal(arcSegments(0.5, Math.PI / 2, 0.1), 6, 'small radius: the 15 deg floor, 6 segments per 90 deg');
+  for (const r of [0.5, 2, 8, 32, 90]) assert.ok(arcSegments(r, Math.PI / 2, 0.5) >= 6, `r=${r}: at least 6 per quarter turn`);
   assert.ok(arcSegments(50, Math.PI / 2, 0.05) > arcSegments(5, Math.PI / 2, 0.05), 'large radius: more');
   // chord error really is below the tolerance
   for (const [r, tol] of [[10, 0.05], [3, 0.2], [40, 0.1]]) {
@@ -153,7 +154,9 @@ test('tolerance drives the segment count monotonically, with a hard cap; small r
   const count = (o) => expandPath2D(SQ, { corner_radius: R, ...o }).pts.length;
   assert.ok(count({ tolerance: 0.001 }) > count({ tolerance: 0.1 }) && count({ tolerance: 0.1 }) >= count({ tolerance: 5 }));
   assert.equal(count({ arc_segments: 5 }), 4 * 6, 'arc_segments:5 = 6 vertices per corner');
-  assert.equal(expandPath2D([[0, 0, { r: 3, segments: 2 }], [10, 0], [10, 10], [0, 10]], {}).pts.length, 3 + 3, 'per-corner segments: 3 arc vertices + 3 sharp corners');
+  assert.equal(expandPath2D([[0, 0, { r: 3, n: 2 }], [10, 0], [10, 10], [0, 10]], {}).pts.length, 3 + 3, 'per-corner n: 3 arc vertices + 3 sharp corners');
+  assert.equal(expandPath2D([[0, 0, { r: 3, segments: 2 }], [10, 0], [10, 10], [0, 10]], {}).pts.length, 3 + 3, '"segments" stays accepted as an alias of n');
+  assert.equal(expandPath2D([[0, 0, { r: 3, n: 4, segments: 2 }], [10, 0], [10, 10], [0, 10]], {}).pts.length, 5 + 3, 'n wins over the alias');
   assert.ok(near(defaultTolerance([[0, 0], [100, 40]]), 0.25), 'default tolerance is 0.25 % of the outline size');
   // the hook for another tessellation rule (P1.5): cfg.arcSegments replaces the count function
   const hooked = expandPath2D(SQ, { corner_radius: R }, { arcSegments: () => 7 });
@@ -196,4 +199,32 @@ test('errors carry a fix: points, numbers, radii, crossings, options', () => {
   fails(() => expandPath2D([[0, 0], [10, 0, { bezier: [[3, 4], [7, 4]], r: 1 }], [10, 10], [0, 10]], {}), /touches a curved segment/);
   // the last point may repeat the first
   assert.equal(expandPath2D([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], { corner_radius: 1 }).closed, true);
+});
+
+test('P1.3 review: options on a repeated closing point move to point 0; conflicts fail', () => {
+  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const a = expandPath2D([...sq, [0, 0, 3]], {}), b = expandPath2D([[0, 0, 3], ...sq.slice(1)], {});
+  assert.deepEqual(a.pts, b.pts, 'a radius on the repeated closing point rounds point 0');
+  assert.ok(a.pts.length > 4 && a.smooth.some(Boolean));
+  assert.deepEqual(expandPath2D([[0, 0, 3], ...sq.slice(1), [0, 0, 3]], {}).pts, b.pts, 'the same option twice is fine');
+  fails(() => expandPath2D([[0, 0, 2], ...sq.slice(1), [0, 0, 3]], {}), /closing point repeats point 0.*different r/);
+  assert.equal(expandPath2D([...sq, [0, 0, { chamfer: 2 }]], {}).pts.length, 5);
+});
+
+test('P1.3 review: tessellation floor is 15 degrees (a 90 degree corner gets >= 6 segments)', () => {
+  for (const r of [0.5, 2, 8, 18, 32]) {
+    const ex = expandPath2D([[0, 0], [200, 0], [200, 200], [0, 200]], { corner_radius: r });
+    assert.ok(ex.pts.length >= 4 * 7, `r=${r}: ${ex.pts.length} vertices (4 corners, n + 1 each)`);
+  }
+});
+
+test('P1.3 review: notes for a pasted 3D list and for a corner_radius that meets a spline run', () => {
+  const pasted = expandPath2D([[0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]], {});
+  assert.ok(pasted.notes.some((n) => /third value 5.*corner radius/.test(n)), pasted.notes.join('|'));
+  assert.ok(!expandPath2D([[0, 0, 5], [10, 0, 4], [10, 10, 5], [0, 10, 5]], {}).notes.some((n) => /third value/.test(n)), 'different values: no note');
+  assert.ok(!expandPath2D([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], {}).notes.some((n) => /third value/.test(n)), 'z = 0 is harmless');
+  const mixed = expandPath2D([[0, 0], [10, 0], [14, 6, { spline: true }], [10, 12], [0, 12]], { corner_radius: 1.5 });
+  const note = mixed.notes.find((n) => /corner_radius was not applied at points 1, 3/.test(n));
+  assert.ok(note && /stay sharp/.test(note), mixed.notes.join('|'));
+  assert.ok(!expandPath2D([[0, 0], [10, 0], [10, 10], [0, 10]], { corner_radius: 1 }).notes.length, 'no note when nothing was skipped');
 });

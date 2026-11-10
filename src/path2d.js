@@ -5,7 +5,7 @@
 // Grammar (all optional; plain [x, y] pairs with none of it are NOT touched: isPlain2D() is true and
 // the callers keep their old code path, so such definitions stay byte-identical):
 //   [x, y, r]                     round this corner with a circular arc of radius r (tangent to both edges)
-//   [x, y, {r, segments}]         the same with an explicit arc segment count
+//   [x, y, {r, n}]                the same with an explicit arc segment count n ("segments" is accepted as an alias)
 //   [x, y, {chamfer: d}]          flat cut d from the corner along both edges
 //   [x, y, {r: 0}]                keep this corner sharp even with a part-level corner_radius
 //   [x, y, {bezier: [[cx1,cy1],[cx2,cy2]]}]   the segment ARRIVING at this point is a cubic Bezier
@@ -27,10 +27,10 @@
 // hard cap. Pass cfg.arcSegments / cfg.curveSegments to swap in another rule (e.g. class-based).
 
 export const MAX_SEGMENTS = 48; // hard cap per arc / curve span
-export const MAX_STEP = Math.PI / 6; // never coarser than 30 deg per arc segment
+export const MAX_STEP = Math.PI / 12; // never coarser than 15 deg per arc segment (a 90 deg corner gets >= 6)
 export const REL_TOLERANCE = 0.0025; // default chord error: 0.25 % of the outline size
 const EPS = 1e-9;
-const KEYS = ['r', 'segments', 'chamfer', 'spline', 'bezier', 'quad'];
+const KEYS = ['r', 'n', 'segments', 'chamfer', 'spline', 'bezier', 'quad']; // segments = alias of n
 
 const hyp = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -112,7 +112,7 @@ export function expandPath2D(points, o = {}, cfg = {}) {
     const num = (v, what) => { const n = Number(v); if (!Number.isFinite(n) || n < 0) throw fail(`point ${i}: ${what} must be a number >= 0 (got ${JSON.stringify(v)})`, `${what} is a length in the same units as the points, e.g. 2`); return n; };
     if (op.r !== undefined) nd.r = num(op.r, 'r');
     if (op.chamfer !== undefined) nd.chamfer = num(op.chamfer, 'chamfer');
-    if (op.segments !== undefined) { nd.segments = Math.round(Number(op.segments)); if (!(nd.segments >= 1 && nd.segments <= MAX_SEGMENTS)) throw fail(`point ${i}: segments must be an integer 1..${MAX_SEGMENTS} (got ${JSON.stringify(op.segments)})`, 'segments:4'); }
+    if (op.n !== undefined || op.segments !== undefined) { const v = op.n ?? op.segments; nd.segments = Math.round(Number(v)); if (!(nd.segments >= 1 && nd.segments <= MAX_SEGMENTS)) throw fail(`point ${i}: n (segment count) must be an integer 1..${MAX_SEGMENTS} (got ${JSON.stringify(v)})`, '[x, y, {r:2, n:4}]: n = arc segments of this corner'); }
     if (op.spline) nd.spline = true;
     const pt2 = (c, what) => { if (!Array.isArray(c) || c.length < 2 || !Number.isFinite(Number(c[0])) || !Number.isFinite(Number(c[1]))) throw fail(`point ${i}: ${what} must be [x, y] numbers (got ${JSON.stringify(c)})`, what === 'quad' ? '{quad:[cx, cy]}' : '{bezier:[[cx1,cy1],[cx2,cy2]]}'); return [Number(c[0]), Number(c[1])]; };
     if (op.bezier !== undefined) {
@@ -122,7 +122,19 @@ export function expandPath2D(points, o = {}, cfg = {}) {
     if (op.quad !== undefined) nd.quad = pt2(op.quad, 'quad');
     return nd;
   });
-  if (closed && nodes.length > 3 && Math.hypot(nodes[0].x - nodes[nodes.length - 1].x, nodes[0].y - nodes[nodes.length - 1].y) < EPS) nodes.pop();
+  const notes = [];
+  // every point carries the same third value: probably 3D points [x,y,z] pasted into a 2D list
+  const thirds = points.map((p) => (Array.isArray(p) ? p[2] : undefined));
+  if (nodes.length >= 3 && thirds.every((v) => typeof v === 'number' && v > 0 && v === thirds[0])) notes.push(`every point has the third value ${thirds[0]}: it was read as a corner radius (3D points? give 2D points [x, y])`);
+  if (closed && nodes.length > 3 && Math.hypot(nodes[0].x - nodes[nodes.length - 1].x, nodes[0].y - nodes[nodes.length - 1].y) < EPS) {
+    // the closing point repeats point 0: its options belong to point 0 (conflicting ones are an error)
+    const last = nodes.pop(), first = nodes[0];
+    for (const k of ['r', 'chamfer', 'segments', 'spline', 'bez', 'quad']) {
+      if (last[k] === undefined) continue;
+      if (first[k] !== undefined && JSON.stringify(first[k]) !== JSON.stringify(last[k])) throw fail(`the closing point repeats point 0 and both carry a different ${k === 'bez' ? 'bezier' : k}`, 'give the options on point 0 only and drop the repeated closing point');
+      first[k] = last[k];
+    }
+  }
   const n = nodes.length, need = closed ? 3 : 2;
   if (n < need) throw fail(`needs at least ${need} points (got ${n})`, closed ? 'an outline needs 3+ points: [[x,y], [x,y], [x,y]]' : 'a profile needs 2+ points');
   for (let i = 0; i < n; i++) {
@@ -142,7 +154,6 @@ export function expandPath2D(points, o = {}, cfg = {}) {
   });
   const P = nodes.map((nd) => [nd.x, nd.y]);
   const tol = o.tolerance !== undefined && o.tolerance !== null ? Number(o.tolerance) : defaultTolerance(P);
-  const notes = [];
   // ---- segments (a -> b): line | curve (cubic Bezier controls c1 c2)
   const nSeg = closed ? n : n - 1;
   const at = (k) => nodes[((k % n) + n) % n];
@@ -165,13 +176,13 @@ export function expandPath2D(points, o = {}, cfg = {}) {
   const segIn = (k) => (closed ? segs[(k - 1 + n) % n] : k > 0 ? segs[k - 1] : null);
   const segOut = (k) => (closed ? segs[k] : k < n - 1 ? segs[k] : null);
   // ---- corners to round
-  const cand = new Array(n).fill(null);
+  const cand = new Array(n).fill(null), keptSharp = [];
   nodes.forEach((nd, k) => {
     const sin = segIn(k), sout = segOut(k);
     const explicit = nd.chamfer > 0 || nd.r > 0;
     if (!explicit && !(nd.r === undefined && defR > 0)) return;
     if (!sin || !sout) { if (explicit) throw fail(`point ${k} is an end of the open path: it has no corner to round`, 'put the radius on an interior point'); return; }
-    if (sin.kind !== 'line' || sout.kind !== 'line' || nd.spline) { if (explicit) throw fail(`point ${k} touches a curved segment: a radius only rounds the corner between two straight edges`, 'remove the radius there (the curve already is smooth)'); return; }
+    if (sin.kind !== 'line' || sout.kind !== 'line' || nd.spline) { if (!explicit && !nd.spline) keptSharp.push(k); if (explicit) throw fail(`point ${k} touches a curved segment: a radius only rounds the corner between two straight edges`, 'remove the radius there (the curve already is smooth)'); return; }
     const prev = sin.A, c = [nd.x, nd.y], next = sout.B;
     const e1 = [prev[0] - c[0], prev[1] - c[1]], e2 = [next[0] - c[0], next[1] - c[1]];
     const L1 = Math.hypot(...e1), L2 = Math.hypot(...e2);
@@ -183,6 +194,7 @@ export function expandPath2D(points, o = {}, cfg = {}) {
     const th = Math.acos(clamp(dt, -1, 1)), tanA = Math.tan(th / 2);
     cand[k] = { kind: nd.chamfer > 0 ? 'chamfer' : 'arc', want: nd.chamfer > 0 ? nd.chamfer : (nd.r ?? defR) / tanA, wantR: nd.r ?? defR, th, tanA, L1, L2, prev, c, next, left: cr < 0 ? 1 : -1, explicit };
   });
+  if (keptSharp.length) notes.push(`corner_radius was not applied at point${keptSharp.length > 1 ? 's' : ''} ${keptSharp.join(', ')}: ${keptSharp.length > 1 ? 'they join' : 'it joins'} a spline / Bezier run, so ${keptSharp.length > 1 ? 'those junctions stay' : 'that junction stays'} sharp (a radius rounds only the corner between two straight edges)`);
   // ---- clamp: arcs on neighbouring corners never overlap (half an edge each; a whole edge when the neighbour is not rounded)
   const clamped = [];
   cand.forEach((cd, k) => {

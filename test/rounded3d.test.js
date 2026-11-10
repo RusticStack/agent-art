@@ -211,7 +211,8 @@ test('triangle counts: bounded by the cap, shrinking with the tolerance, tiny fo
   assert.ok(worst <= walls + caps, `capped: ${worst} <= ${walls + caps}`);
   const coarse = tri({ corner_radius: 14, tolerance: 1 }), fine = tri({ corner_radius: 14, tolerance: 0.01 });
   assert.ok(coarse < fine && fine <= worst, `${coarse} < ${fine} <= ${worst}`);
-  assert.ok(tri({ corner_radius: 1 }) <= 4 * 3 * 2 + 4 * 2 + 2 * (4 * 4), 'a 1 px radius on a 60 px plate costs 3 segments a corner');
+  assert.ok(tri({ corner_radius: 1 }) <= 2 * (4 * 7) + 2 * (4 * 7 - 2), 'a 1 px radius on a 60 px plate costs 6 segments a corner (15 deg steps)');
+  assert.ok(tri({ corner_radius: 1 }) >= 2 * (4 * 7) + 2 * (4 * 7 - 2), 'and never fewer than 6');
   assert.equal(tri({ corner_radius: 14, arc_segments: 4 }), 2 * 4 * 5 + 2 * (4 * 5 - 2), 'arc_segments:4 -> 5 vertices a corner');
 });
 
@@ -230,13 +231,63 @@ test('help documents the grammar: rounded-2d section, two examples, usage string
   assert.match(helpText({ topic: '3d' }), /^- rounded-2d \(~\d+ tok\)/m);
   // both help examples really build
   watertight(build([{ type: 'tube', path: [[0, 0, 0], [0, 0, 60]], profile: [[-4, -3], [4, -3], [4, 3], [-4, 3]], corner_radius: 1.2, texture: '#4a4f58' }]), 'help receiver');
-  watertight(build([{ type: 'revolve', profile: [[0, 0], [2.5, 0], [2.5, 3, 0.8], [4, 5, 1.2], [4, 30, 1.2], [2.5, 32, 0.8], [2.5, 35], [0, 35]], segments: 20, texture: '#2c2f35' }]), 'help suppressor');
+  watertight(build([{ type: 'revolve', profile: [[0, 0], [2.5, 0], [2.5, 4, 1], [5, 4, 1.2], [5, 30, 1.2], [2.5, 30, 1], [2.5, 35], [0, 35]], segments: 20, texture: '#2c2f35' }]), 'help suppressor');
 });
 
 test('plain [x,y] definitions export byte-identical glbs to the base commit (next/3d before P1.3)', async () => {
   assert.deepEqual(Object.keys(PLAIN_DEFS), Object.keys(PLAIN_DIGESTS));
   const got = await digests(ROOT);
   for (const name of Object.keys(PLAIN_DIGESTS)) assert.equal(got[name], PLAIN_DIGESTS[name], `${name}: glb bytes unchanged`);
+});
+
+test('P1.3 review: concave rounded tube / sweep profiles wind outward (watertight, zero flipped, normals agree)', () => {
+  const L = [[-3, -3, 1], [3, -3, 1], [3, -1, 1], [-1, -1, 1], [-1, 3, 1], [-3, 3, 1]];
+  for (const [what, parts] of [
+    ['straight L', [{ type: 'tube', path: [[0, 0, 0], [0, 0, 30]], profile: L }]],
+    ['L on a bent catmull path', [{ type: 'sweep', path: [[0, 0, 0], [0, 10, 20], [0, 0, 40]], curve: 'catmull', segments: 4, profile: L }]],
+    ['L with twist, clockwise input', [{ type: 'tube', path: [[0, 0, 0], [0, 0, 30]], twist: 40, profile: L.slice().reverse() }]],
+    ['C channel via corner_radius', [{ type: 'tube', path: [[0, 0, 0], [0, 0, 30]], corner_radius: 0.6, profile: [[-4, -4], [4, -4], [4, -3], [-3, -3], [-3, 3], [4, 3], [4, 4], [-4, 4]] }]],
+    ['spline lobes (reflex curve)', [{ type: 'tube', path: [[0, 0, 0], [0, 0, 20]], spline: true, profile: [[4, 0], [1, 1], [0, 4], [-1, 1], [-4, 0], [-1, -1], [0, -4], [1, -1]] }]],
+  ]) {
+    const mesh = build(parts);
+    watertight(mesh, what);
+    assert.equal(inwardNormals(mesh), 0, `${what}: vertex normals agree with the winding`);
+    // signed volume is positive: every wall faces out of the solid
+    let vol = 0;
+    for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+      const p = [0, 1, 2].map((k) => { const v = g.idx[i + k]; return [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]; });
+      vol += (p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1]) - p[0][1] * (p[1][0] * p[2][2] - p[1][2] * p[2][0]) + p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0])) / 6;
+    }
+    assert.ok(vol > 0, `${what}: positive volume (${vol})`);
+  }
+});
+
+test('P1.3 review: a collapsing rounded loft takes the face normal at the collapsed end', () => {
+  const mesh = build([{ type: 'shape', points: [[-10, -5], [10, -5, 2], [10, 5, 2], [-10, 5]], d: 12, scale_end: [0.5, 0] }]);
+  assert.equal(inwardNormals(mesh), 0, 'every vertex normal agrees with its triangle');
+  for (const w of faces(mesh, (f) => Math.abs(f.n[2]) < 0.99)) for (const v of w.v) {
+    if (Math.abs(v.p[2] - 6) < 1e-9) assert.ok(angle(v.n, w.f.n) < 1e-6 || Math.abs(v.n[2]) < 0.99, 'collapsed end: the face normal');
+  }
+});
+
+test('P1.3 review: point lists that cannot round fail instead of ignoring a radius', () => {
+  const hull = (section) => build([{ type: 'hull', section }]);
+  assert.throws(() => hull({ points: [[0, 1], [1, 1, 0.3], [1, -1], [-1, -1], [-1, 1]] }), { message: /^part 0 \(hull\): hull section points are plain \[x,y\] pairs.*chamfer.*later package/s });
+  assert.doesNotThrow(() => hull({ points: [[0, 1], [1, 1], [1, -1], [-1, -1], [-1, 1]], chamfer: 0.2 }));
+  for (const o of [{ corner_radius: 1 }, { spline: true }, { tolerance: 0.1 }, { arc_segments: 4 }]) {
+    for (const type of ['tube', 'sweep']) assert.throws(() => build([{ type, path: [[0, 0, 0], [0, 0, 20]], r: 2, ...o }]), { message: new RegExp(`part 0 \\(${type}\\): ${Object.keys(o)[0]} rounds the custom section "profile".*add profile.*curve:"catmull"`, 's') });
+  }
+  assert.doesNotThrow(() => build([{ type: 'tube', path: [[0, 0, 0], [0, 0, 20]], r: 2, corner_radius: 0 }]));
+  assert.throws(() => build([{ type: 'neon', strokes: [[[0, 0], [4, 0, 1], [4, 4]]], px: 1 }]), { message: /neon strokes are plain \[x,y\]/ });
+});
+
+test('P1.3 review: closing-point radius, pasted-3D note and spline-junction note reach parts[].notes', () => {
+  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const closing = build([{ type: 'shape', points: [...sq, [0, 0, 3]], d: 2 }]);
+  assert.ok(closing.triangles > 12, 'the repeated closing point rounds the corner');
+  assert.ok(built([{ type: 'shape', points: [[0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]], d: 2 }]).parts[0].notes.some((n) => /third value 5.*corner radius/.test(n)));
+  assert.ok(built([{ type: 'shape', points: [[0, 0], [10, 0], [14, 6, { spline: true }], [10, 12], [0, 12]], corner_radius: 1, d: 2 }]).parts[0].notes.some((n) => /corner_radius was not applied/.test(n)));
+  assert.ok(built([{ type: 'shape', points: [[0, 0, { r: 2, n: 3 }], [10, 0], [10, 10], [0, 10]], d: 2 }]).mesh.triangles > 12);
 });
 
 test('path2d has no imports: it loads first on its own (pre-existing model3d import cycle untouched)', () => {

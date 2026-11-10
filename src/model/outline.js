@@ -120,9 +120,11 @@ function roundedLoft(m, ex, z0, z1, ft, tile, end, start, about) {
     return u;
   });
   const out2 = (i) => { const a = pts[i], b = pts[(i + 1) % n]; return norm([b[1] - a[1], -(b[0] - a[0]), 0]); };
+  const dead = (e) => e.s[0] * e.s[1] === 0;
   const colN = (i, e) => {
     const t = ex.tan[i], sl = sub(at(pts[i], end, z1), at(pts[i], start, z0));
     for (const ee of e === end ? [end, start] : [start, end]) {
+      if (dead(ee)) continue;
       const c = cross([t[0] * ee.s[0], t[1] * ee.s[1], 0], sl);
       if (len(c) > 1e-9) return norm(c);
     }
@@ -145,7 +147,8 @@ function roundedLoft(m, ex, z0, z1, ft, tile, end, start, about) {
     const corners = (cs) => cs.map(([col, e, ci]) => ({ col, e, ci }));
     const emit = (P, cs, nominal) => {
       const t = ft(nominal), cc = corners(cs);
-      const N = cc.map(({ col, e }) => (ex.smooth[col] ? colN(col, e ? end : start) : nominal));
+      // a collapsed end (scale 0 on an axis) has no surface normal of its own: it takes the face normal
+      const N = cc.map(({ col, e }) => (ex.smooth[col] && !dead(e ? end : start) ? colN(col, e ? end : start) : nominal));
       const tot = (e) => cum[e ? 0 : 1][n] || 1;
       const UV = cc.map(({ ci, e }, k) => {
         const u = cum[e ? 0 : 1][ci], z = P[k][2];

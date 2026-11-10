@@ -99,6 +99,9 @@ function section(a) {
     if (ar < 0) pr = pr.reverse();
     return { pts: pr, smooth: !!a.smooth_profile };
   }
+  for (const k of ['corner_radius', 'spline', 'tolerance', 'arc_segments']) {
+    if (a[k] !== undefined && a[k] !== null && a[k] !== false && !(k === 'corner_radius' && Number(a[k]) === 0)) throw new Error(`${k} rounds the custom section "profile", but this ${a.type || 'tube'} has none (it uses the round section r / sides). Fix: add profile:[[x,y],...] to round it, or drop ${k}; smoothing the PATH is curve:"catmull"`);
+  }
   const r = Number(a.r ?? a.radius ?? 2);
   if (!(r > 0)) throw new Error('"r" (radius px) must be > 0');
   const n = Math.max(3, Math.min(64, Math.round(Number(a.sides ?? a.segments_around ?? 8))));
@@ -166,7 +169,7 @@ export function sweep(a, ctx) {
       const tin = segT((i - 1 + n) % n), tout = segT(i), d = sub(tout, tin);
       if (len(d) > 1e-6) { mdir = norm(sub(d, mul(tp, dot(d, tp)))); mk = 1 / Math.max(0.25, dot(tp, tout)); }
     }
-    return sec.pts.map(([x, y], j) => {
+    const rg = sec.pts.map(([x, y], j) => {
       let o = add(mul(B, x * k), mul(N, y * k));
       if (mdir) o = add(o, mul(mdir, dot(o, mdir) * (mk - 1)));
       // section x = -B so the profile reads (side, up) looking along the path
@@ -175,6 +178,8 @@ export function sweep(a, ctx) {
       if (sec.ex && sec.ex.smooth[j]) { const t = sec.ex.tan[j]; v.rn = add(mul(B, t[1]), mul(N, -t[0])); }
       return v;
     });
+    rg.frame = { N, B }; // the (twisted) section frame: rounded sections take their facing from it
+    return rg;
   };
   const rings = P.map((_, i) => ring(i));
   // texture: plain wrap (u around, v world px along) or a trim strip across the section
@@ -209,7 +214,13 @@ export function sweep(a, ctx) {
       // outward = away from the path
       const mid = mul(add(add(Q[0], Q[1]), add(Q[2], Q[3])), 0.25), axis = mul(add(P[i], P[i1]), 0.5);
       const out = norm(sub(mid, axis));
-      const nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
+      let nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
+      if (sec.ex) {
+        // rounded section: the facing is the profile's own outward edge normal (right on reflex walls too)
+        const p = sec.pts[j], q = sec.pts[j1], el = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ex_ = (q[0] - p[0]) / el, ey = (q[1] - p[1]) / el;
+        const o3 = (R) => add(mul(R.frame.B, ey), mul(R.frame.N, -ex_));
+        nominal = dot(fn, add(o3(A), o3(B))) >= 0 ? fn : mul(fn, -1);
+      }
       if (sec.ex) { const vn = (R, q) => R[q].rn || (sec.smooth ? R[q].r : nominal); Nv = [vn(A, j), vn(A, j1), vn(B, j1), vn(B, j)]; }
       else if (sec.smooth) Nv = [A[j].r, A[j1].r, B[j1].r, B[j].r];
       else Nv = nominal;
