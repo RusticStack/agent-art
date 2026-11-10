@@ -125,7 +125,7 @@ const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (A
  * offsets interpolated at the others' times).
  */
 export function expandDef(def) {
-  // style "smooth": metres -> internal texel units first (model/style.js), once per stored def
+  // style "smooth": metres -> internal units (fixed 32 per metre, model/style.js) first, once per stored def
   if (def && def.style === 'smooth' && !isInternal(def)) {
     if (!smoothCache.has(def)) smoothCache.set(def, expandDef(toInternal(def)));
     return smoothCache.get(def);

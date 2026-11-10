@@ -5,7 +5,7 @@ import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
 import { matMul, mT, mS } from './math.js';
-import { isSmooth, unitsPerMetre } from './style.js';
+import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale } from './style.js';
 import { Mesh } from './mesh.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
@@ -25,7 +25,14 @@ import { rigLayout } from './rig.js';
 export function buildModel(def0, ctx) {
   if (!def0 || !Array.isArray(def0.parts) || !def0.parts.length) throw new Error('model needs parts: [{type:"wall", ...}, ...]');
   // assemblies (ship parts, rooms, kit pieces) and on_hull placements expand to plain parts first
+  // (smooth: metres -> internal units, fixed 32 per metre)
   const def = expandDef(def0);
+  // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
+  // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
+  const ts = texelScale(def);
+  return ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx));
+}
+function buildDef(def0, def, ctx) {
   if (!ctx.genAware && (def !== def0 || def.parts.some((p) => p && GEN_TYPES.has(p.type)))) ctx = withGen(ctx);
   const grid = Number(def.grid ?? 32);
   const stack = ctx.stack || [];
@@ -47,8 +54,8 @@ export function buildModel(def0, ctx) {
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       const M = partMatrix(p, grid);
       let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
-      // a placed model of another style (or another smooth texel_density): scaled so both are in
-      // metres (pixel: scale px per metre; smooth: texel_density); same-style pixel nesting is unchanged
+      // a placed model in other units (a pixel model with scale != 32 inside smooth, or the reverse):
+      // scaled so both are in metres; smooth and default pixel (32 px per metre) nest 1:1
       const nk = type === 'model' && p.model ? nestScale(def, ctx, p.model) : 1;
       if (nk !== 1) mats = mats.map((mm) => matMul(mm, mS(nk, nk, nk)));
       // light: a baked-lighting light (materials v2, out.lights) that also exports as a light_<n> node
@@ -93,7 +100,10 @@ export function buildModel(def0, ctx) {
       } else {
         const b = type === 'baked' ? bakedPart : BUILDERS[type];
         if (!b) throw new Error(`unknown part type "${type}" (one of ${PART_TYPES.join(', ')})`);
-        local = b(p, ctx);
+        // extrude / lathe with px_size (smooth): built in canvas pixels, scaled to internal units
+        const kc = p._canvas_scale;
+        local = kc ? withTexelScale(curTexelScale() * kc, () => b(p, ctx)) : b(p, ctx);
+        if (kc) local.transform(mS(kc, kc, kc));
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
@@ -177,4 +187,4 @@ function nestScale(def, ctx, name) {
   const k = unitsPerMetre(def) / unitsPerMetre(sub);
   return Number.isFinite(k) && k > 0 ? k : 1;
 }
-function nestNote(k) { return `x${+k.toFixed(6)} (placed model of another style / texel_density, sized in metres)`; }
+function nestNote(k) { return `x${+k.toFixed(6)} (placed model in other units: pixel scale != 32 px per metre, sized in metres)`; }

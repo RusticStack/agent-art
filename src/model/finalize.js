@@ -5,10 +5,14 @@ import { cross, dot, len, norm, mT, vec3 } from './math.js';
 import { Mesh } from './mesh.js';
 import { tileBasis } from './faces.js';
 import { applyOverlays } from './overlays.js';
+import { curTexelScale } from './style.js';
 
 // ---------- world UVs (after placement) ----------
-/** Recompute UVs of world-tiled faces from their final positions: seamless across pieces. */
-export function worldUV(mesh) {
+/**
+ * Recompute UVs of world-tiled faces from their final positions: seamless across pieces. ts =
+ * texels per model unit (1 in pixel; smooth: texel_density / 32, set by buildModel).
+ */
+export function worldUV(mesh, ts = curTexelScale()) {
   for (const g of mesh.groups.values()) {
     if (!g.faces) continue;
     const W = g.tex.ctm ? g.tex.ctm.tile : g.tex.width, H = g.tex.ctm ? g.tex.ctm.tile : g.tex.height;
@@ -17,10 +21,10 @@ export function worldUV(mesh) {
         const { t, b } = tileBasis(f.n);
         for (let v = f.v; v < f.v + f.vc; v++) {
           const p = [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]];
-          g.uv[v * 2] = dot(p, t) / W; g.uv[v * 2 + 1] = -dot(p, b) / H;
+          g.uv[v * 2] = (dot(p, t) * ts) / W; g.uv[v * 2 + 1] = (-dot(p, b) * ts) / H;
         }
-      } else if (f.mode === 2) for (let v = f.v; v < f.v + f.vc; v++) g.uv[v * 2 + 1] = -g.pos[v * 3 + 1] / H;
-      else if (f.mode === 3) trimUV(g, f);
+      } else if (f.mode === 2) for (let v = f.v; v < f.v + f.vc; v++) g.uv[v * 2 + 1] = (-g.pos[v * 3 + 1] * ts) / H;
+      else if (f.mode === 3) trimUV(g, f, ts);
     }
   }
 }
@@ -28,7 +32,7 @@ export function worldUV(mesh) {
  * Trim-sheet face (mode 3): u runs along the face's longest edge at world scale (1 texel = scale
  * px, seamless along a run), v spans the face's width fitted into the strip rows [y, y + h).
  */
-function trimUV(g, f) {
+function trimUV(g, f, ts) {
   const { y0, h, W, H, scale, flip } = f.trim;
   let best = null, bl = 0;
   for (let k = 0; k < f.vc; k++) {
@@ -49,7 +53,7 @@ function trimUV(g, f) {
     const p = [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]];
     let s = (dot(p, ac) - c0) / (c1 - c0 || 1);
     if (flip) s = 1 - s;
-    g.uv[v * 2] = dot(p, al) / (W * scale);
+    g.uv[v * 2] = (dot(p, al) * ts) / (W * scale);
     g.uv[v * 2 + 1] = (y0 + e + s * (h - 2 * e)) / H;
   }
 }

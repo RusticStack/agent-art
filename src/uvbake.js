@@ -29,14 +29,16 @@ const vertical = (n) => Math.abs(n[1]) <= 0.7;
 /** Ring fit per chart: {scale} when the pattern closes within fit_max, else a pattern-seam record. */
 export function ringFits(L, o) {
   const fits = new Map(), seams = [];
+  const ts = o.ts ?? 1; // texels per model unit (smooth: texel_density / 32): one texture period = T.width / ts units
   for (const c of L.charts) {
     if (!c.ring) continue;
     const F0 = L.facets[c.facets[0]], T = F0.src.tex;
     if (T.width * T.height <= 1 || !c.facets.every((fi) => Math.abs(L.facets[fi].n[1]) < 0.5)) continue;
-    const n = Math.max(1, Math.round(c.ring.L / T.width)), scale = (n * T.width) / c.ring.L;
-    const N = c.ring.N, rr = (k) => +((k * T.width) / (2 * N * Math.sin(Math.PI / N))).toFixed(2);
+    const per = T.width / ts;
+    const n = Math.max(1, Math.round(c.ring.L / per)), scale = (n * per) / c.ring.L;
+    const N = c.ring.N, rr = (k) => +((k * per) / (2 * N * Math.sin(Math.PI / N))).toFixed(2);
     if (o.fit !== false && Math.abs(scale - 1) <= o.fit_max) fits.set(c.id, scale);
-    else if (Math.abs(scale - 1) > 1e-6) seams.push({ island: c.id, pi: c.pi, L: +c.ring.L.toFixed(2), period: T.width, suggest_r: [rr(Math.max(1, n - 1)), rr(n), rr(n + 1)] });
+    else if (Math.abs(scale - 1) > 1e-6) seams.push({ island: c.id, pi: c.pi, L: +c.ring.L.toFixed(2), period: per, suggest_r: [rr(Math.max(1, n - 1)), rr(n), rr(n + 1)] });
   }
   return { fits, seams };
 }
@@ -57,6 +59,7 @@ export function bakeBase(L, M, o = {}) {
   const heightOf = (T) => { if (!hcache.has(T)) hcache.set(T, T.heightOf ? T.heightOf() : null); return hcache.get(T); };
   for (const F of L.facets) if (F.src.tex.normal && !F.src.tex.heightOf && F.src.tex.canvas) notes.add(`normal map of ${F.src.tex.canvas} not carried into the atlas: add a "height" layer to it`);
   const { fits, seams } = ringFits(L, o);
+  const ts = o.ts ?? 1; // pattern coords (model units) -> texture texels
   const tileOf = (F, T) => (T.width * T.height <= 1 ? 'color' : o.tile === 'island' || o.tile === 'uv' ? o.tile : (F.src.mode === 1 || F.src.mode === 2) && !F.src.ctm ? 'island' : 'uv');
   // bake.top: up faces that only got the side texture (faceTexer fallback) take the top texture
   const topOf = new Map();
@@ -79,11 +82,11 @@ export function bakeBase(L, M, o = {}) {
       let [S, Q] = M.st(k);
       const sc = fits.get(c.id);
       if (sc) S = c.ring.u0 + (S - c.ring.u0) * sc;
-      x = pmod(Math.floor(S), T.width); y = pmod(Math.floor(Q), T.height);
+      x = pmod(Math.floor(S * ts), T.width); y = pmod(Math.floor(Q * ts), T.height);
     }
     const p = (y * T.width + x) * 4;
     // smooth (o.smooth): colour and emissive resampled bilinearly at the continuous coordinate (no texel snap)
-    const bl = o.smooth && mode !== 'color' ? bilinearAt(T, mode, M, k, c, fits) : null;
+    const bl = o.smooth && mode !== 'color' ? bilinearAt(T, mode, M, k, c, fits, ts) : null;
     if (bl) { color.set(bilinear(T.data, T.width, T.height, bl), k * 4); if (emissive && T.emissive) emissive.set(bilinear(T.emissive, T.width, T.height, bl), k * 4); }
     else {
       color.set(T.data.subarray(p, p + 4), k * 4);
@@ -101,12 +104,12 @@ export function bakeBase(L, M, o = {}) {
 }
 
 /** Continuous texel coordinate (texel centres at +0.5) of atlas texel k in texture T (smooth bakes). */
-function bilinearAt(T, mode, M, k, c, fits) {
+function bilinearAt(T, mode, M, k, c, fits, ts) {
   if (mode === 'uv') { const [u, v] = M.srcUV(k); return [u * T.width - 0.5, v * T.height - 0.5]; }
   let [S, Q] = M.st(k);
   const sc = fits.get(c.id);
   if (sc) S = c.ring.u0 + (S - c.ring.u0) * sc;
-  return [S - 0.5, Q - 0.5];
+  return [S * ts - 0.5, Q * ts - 0.5];
 }
 /** Bilinear RGBA sample with wrap (REPEAT) at continuous texel coords [x, y]. */
 function bilinear(data, W, H, [x, y]) {
@@ -336,7 +339,7 @@ export function cohesionPalette(base, coh, { project, canvas, extra = [] } = {})
  * bands (checker only at band borders, no orphan texels); every texel ends in a palette colour.
  * Only texels that differ from the base are written.
  */
-export function composeCohesion(L, M, base, masks, courses, coh, palette, { overlays = [], smooth = false } = {}) {
+export function composeCohesion(L, M, base, masks, courses, coh, palette, { overlays = [], smooth = false, ts = 1 } = {}) {
   const { W, H } = M, n = W * H, out = new Uint8ClampedArray(n * 4), cache = new Map();
   const sh = rgb(coh.shadow), hi = rgb(coh.highlight);
   const jc = courses && coh.courses?.color ? rgb(coh.courses.color) : null, jl = courses && coh.courses?.light ? rgb(coh.courses.light) : null;
@@ -353,7 +356,7 @@ export function composeCohesion(L, M, base, masks, courses, coh, palette, { over
       if (!m) continue;
       const p = M.posAt(k);
       if (m * (0.5 + vnoise(p, ov.noise, coh.seed + 13)) * ov.amount <= ov.threshold) continue;
-      const [S, Q] = M.st(k), T = ov.tex, q = (pmod(Math.floor(Q), T.height) * T.width + pmod(Math.floor(S), T.width)) * 4;
+      const [S, Q] = M.st(k), T = ov.tex, q = (pmod(Math.floor(Q * ts), T.height) * T.width + pmod(Math.floor(S * ts), T.width)) * 4;
       if (T.data[q + 3] >= 128) cc = [T.data[q], T.data[q + 1], T.data[q + 2]];
     }
     cols[k] = cc;

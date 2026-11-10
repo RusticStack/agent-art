@@ -1,5 +1,6 @@
-// Style switch (package P0.1): style "smooth" = metres, texel_density, LINEAR + mipmap samplers,
-// class budgets; style "pixel" stays the default and unchanged.
+// Style switch (package P0.1): style "smooth" = metres (internal unit fixed at 1/32 m),
+// texel_density acting on texture mapping only, LINEAR + mipmap samplers, class budgets; style
+// "pixel" stays the default and unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
 import { parseGLB, validateGLB } from '../src/gltfcheck.js';
-import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, partDensity } from '../src/model/style.js';
+import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH } from '../src/model/style.js';
+import { BUILDERS } from '../src/model3d.js';
+import { ASSEMBLIES } from '../src/kitparts.js';
+import { texResolver } from '../src/modelops.js';
 import { helpText } from '../src/docs.js';
 import { TOOLS } from '../src/mcp.js';
 
@@ -44,13 +48,25 @@ function drawTile(e, name, size = 16) {
   e.run('create', { name, width: size });
   e.run('draw', { canvas: name, commands: [{ op: 'rect', x: 0, y: 0, w: size, h: size, color: '#8a8478' }, { op: 'rect', x: 2, y: 3, w: 4, h: 2, color: '#4a463e' }] });
 }
+/** Geometry fingerprint of an exported glb: sorted triangle corner positions (metres) + node TRS + animation outputs. */
+function geometry(g) {
+  const corners = [];
+  for (const m of g.json.meshes) for (const p of m.primitives) {
+    const P = g.accessor(p.attributes.POSITION), I = p.indices !== undefined ? g.accessor(p.indices) : [...Array(P.length / 3).keys()];
+    for (const i of I) corners.push(`${P[i * 3].toFixed(5)},${P[i * 3 + 1].toFixed(5)},${P[i * 3 + 2].toFixed(5)}`);
+  }
+  const nodes = g.json.nodes.map((n) => JSON.stringify([n.translation, n.rotation, n.scale]));
+  const anims = (g.json.animations || []).map((a) => a.samplers.map((s) => [...g.accessor(s.output)].map((v) => v.toFixed(5)).join(',')).join('|'));
+  return { corners: corners.sort().join(';'), nodes: nodes.join('|'), anims: anims.join('#') };
+}
 
-test('style helpers: styleOf, classSpec, units, internal conversion', () => {
+test('style helpers: styleOf, classSpec, fixed units, internal conversion', () => {
   assert.equal(styleOf({}), 'pixel');
   assert.equal(styleOf({ style: 'smooth' }), 'smooth');
   assert.ok(isSmooth({ style: 'smooth' }) && !isSmooth({ style: 'pixel' }));
   for (const [n, c] of Object.entries(CLASSES)) {
     assert.ok(c.texel_density > 0 && c.triangle_budget[0] < c.triangle_budget[1], n);
+    assert.ok(c.size_m[0] > 0 && c.size_m[0] < c.size_m[1], `${n}.size_m`);
     for (const k of ['crease_angle', 'bevel_width_m', 'reference_distance_m']) assert.ok(c[k] > 0, `${n}.${k}`);
   }
   const s = classSpec({ style: 'smooth', class: 'fp_weapon' });
@@ -59,21 +75,114 @@ test('style helpers: styleOf, classSpec, units, internal conversion', () => {
   assert.deepEqual(s.triangle_budget, [30000, 80000]);
   assert.equal(classSpec({ style: 'smooth' }).name, 'prop');
   assert.equal(classSpec({ style: 'smooth', texel_density: 300 }).texel_density, 300);
+  // the internal unit is fixed (1/32 m) whatever the density; density only sets the texel scale
   assert.equal(unitsPerMetre({}), 32);
-  assert.equal(fromMetres({ style: 'smooth', class: 'hero_prop' }, 0.5), 512);
-  assert.equal(toMetres({ style: 'smooth', class: 'hero_prop' }, 512), 0.5);
-  const d = { style: 'smooth', texel_density: 100, grid: 2, parts: [{ type: 'box', w: 0.3, h: 0.2, d: 1, at: [1, 0, 0], segments: 7 }, { type: 'cylinder', r: 0.1, h: 1, segments: 16, rotate: [90, 0, 0] }, { type: 'hull', plan: [[0, 0.5], [1, 0.2]] }] };
+  for (const td of [64, 512, 4096]) assert.equal(unitsPerMetre({ style: 'smooth', texel_density: td }), 32);
+  assert.equal(texelScale({ style: 'smooth', texel_density: 512 }), 16);
+  assert.equal(texelScale({}), 1);
+  assert.equal(fromMetres({ style: 'smooth', class: 'hero_prop' }, 0.5), 16);
+  assert.equal(toMetres({ style: 'smooth', class: 'hero_prop' }, 16), 0.5);
+  const d = { style: 'smooth', texel_density: 100, grid: 2, parts: [{ type: 'box', w: 0.3, h: 0.2, d: 1, at: [1, 0, 0], segments: 7 }, { type: 'cylinder', r: 0.1, radius: 0.2, h: 1, segments: 16, rotate: [90, 0, 0] }, { type: 'hull', plan: [[0, 0.5], [1, 0.25]], inset: 0.5, shell: 0.25 }, { type: 'engine', r: 0.25, len: 1.5 }, { type: 'stairs', step_h: 0.25, step_d: 0.5 }, { type: 'truss', l: 2 }, { type: 'tube', radius: 0.5, radius_end: 0.25, from: [0, 0, 0], to: [1, 0, 0] }, { type: 'pillar', cap_h: 0.5 }, { type: 'extrude', canvas: 'x', depth: 0.5, min_depth: 0.25 }, { type: 'lathe', canvas: 'x', simplify: 0.5 }, { type: 'extrude', canvas: 'x', depth: 0.5, px_size: 0.01 }] };
   const I = toInternal(d);
-  assert.deepEqual([I.parts[0].w, I.parts[0].h, I.parts[0].d, I.parts[0].segments], [30, 20, 100, 7]);
-  assert.deepEqual(I.parts[0].at, [100, 0, 0]);
-  assert.deepEqual([I.parts[1].r, I.parts[1].segments, I.parts[1].rotate[0]], [10, 16, 90]);
-  assert.deepEqual(I.parts[2].plan, [[0, 50], [1, 20]], 'hull plan: t stays, half width converts');
-  assert.equal(I.grid, 200);
-  assert.equal(I.scale, 100);
+  assert.deepEqual([I.parts[0].w, I.parts[0].h, I.parts[0].d, I.parts[0].segments], [9.6, 6.4, 32, 7]);
+  assert.deepEqual(I.parts[0].at, [32, 0, 0]);
+  assert.deepEqual([I.parts[1].r, I.parts[1].radius, I.parts[1].segments, I.parts[1].rotate[0]], [3.2, 6.4, 16, 90]);
+  assert.deepEqual(I.parts[2].plan, [[0, 16], [1, 8]], 'hull plan: t stays, half width converts');
+  assert.deepEqual([I.parts[2].inset, I.parts[2].shell], [16, 8]);
+  assert.deepEqual([I.parts[3].r, I.parts[3].len], [8, 48], 'assemblies convert too');
+  assert.deepEqual([I.parts[4].step_h, I.parts[4].step_d, I.parts[5].l, I.parts[6].radius, I.parts[6].radius_end, I.parts[7].cap_h], [8, 16, 64, 16, 8, 16]);
+  assert.deepEqual([I.parts[8].depth, I.parts[8].min_depth, I.parts[9].simplify], [16, 8, 16], 'canvas px = 1/32 m by default');
+  assert.deepEqual([I.parts[10].depth, I.parts[10]._canvas_scale, I.parts[10].px_size], [50, 0.32, undefined], 'px_size: metres per canvas px');
+  assert.equal(I.grid, 64);
+  assert.equal(I.scale, 32);
   assert.equal(toInternal(I), I, 'idempotent');
   assert.equal(d.parts[0].w, 0.3, 'stored definition untouched');
+  assert.deepEqual(scaleLengths({ parts: [{ type: 'box', w: 32, at: [64, 0, 0] }] }, 1 / 32).parts[0], { type: 'box', w: 1, at: [2, 0, 0] }, 'px -> metres');
   assert.equal(partDensity({ type: 'box', density: 2 }), 2);
   assert.equal(partDensity({ type: 'greeble', density: 0.4 }), 1, 'greeble density is coverage');
+});
+
+test('every option a builder or assembly reads is classified as length or not length', () => {
+  // a new numeric option must be added to LENGTHS (converted from metres in smooth) or to
+  // NOT_LENGTH (counts, degrees, factors, ...) in src/model/style.js: no silent unconverted length
+  const e = engine();
+  e.run('create', { name: 'prof', width: 8, height: 16 });
+  e.run('draw', { canvas: 'prof', commands: [{ op: 'rect', x: 0, y: 0, w: 4, h: 16, color: '#777777' }] });
+  const ctx = { tex: texResolver(e), getModel: () => { throw new Error('no model'); }, greebleKinds: () => ({}) };
+  const seen = (base, run) => {
+    const keys = new Set();
+    const px = new Proxy(base, { get(t, k) { if (typeof k === 'string') keys.add(k); return t[k]; } });
+    try { run(px); } catch { /* defaults may throw past the reads; the reads are what matter */ }
+    return keys;
+  };
+  const extra = { extrude: { canvas: 'prof' }, lathe: { canvas: 'prof' }, sweep: { from: [0, 0, 0], to: [10, 0, 0] }, tube: { from: [0, 0, 0], to: [10, 0, 0] }, beam: { from: [0, 0, 0], to: [10, 0, 0] }, revolve: { profile: [[4, 0], [4, 8]] }, shape: { points: [[0, 0], [8, 0], [8, 8]] }, loft: { points: [[0, 0], [8, 0], [8, 8]] }, neon: { text: 'A' }, sign: { text: 'A' } };
+  // a few variants reach options read only on other branches
+  const variants = { cylinder: [{ wrap: 'repeat' }, { wrap: 'once' }], box: [{ bevel: 2 }, { taper: 0.5 }], tube: [{ path: [[0, 0, 0], [8, 0, 0], [8, 8, 0]] }, { trim: 'x:y' }], hull: [{ uv: 'fit' }], arch: [{ style: 'solid' }] };
+  const missing = [];
+  const check = (kind, type, keys) => { for (const k of keys) if (!classified(type, k)) missing.push(`${kind} ${type}.${k}`); };
+  for (const [t, b] of Object.entries(BUILDERS)) {
+    if (t === 'model' || t === 'baked') continue;
+    for (const v of [{}, ...(variants[t] || [])]) check('part', t, seen({ type: t, ...(extra[t] || {}), ...v }, (px) => b(px, ctx)));
+  }
+  const k = { node: () => null, rig: false, grid: 32, rnd: () => 0.5, id: 'x', hullOf: () => { throw new Error('no hull'); }, surface: () => null };
+  for (const [t, f] of Object.entries(ASSEMBLIES)) check('assembly', t, seen({ type: t }, (px) => f(px, { ...k, id: t })));
+  assert.deepEqual(missing, [], 'classify these in LENGTHS or NOT_LENGTH (src/model/style.js)');
+  // the tables do not contradict each other
+  for (const [t, keys] of Object.entries(NOT_LENGTH)) for (const key of keys) assert.ok(!(LENGTHS[t] && LENGTHS[t][key] !== undefined), `${t}.${key} is in both tables`);
+  // every assembly has a length table (converted, none rejected)
+  for (const t of Object.keys(ASSEMBLIES)) assert.ok(LENGTHS[t], `assembly ${t} has no length table`);
+});
+
+test('density independence: the same metres definition gives the same geometry at 64, 512 and 4096 px/m', () => {
+  const e = engine();
+  e.run('create', { name: 'prof', width: 8, height: 16 });
+  e.run('draw', { canvas: 'prof', commands: [{ op: 'rect', x: 0, y: 0, w: 4, h: 16, color: '#777777' }, { op: 'rect', x: 4, y: 4, w: 2, h: 6, color: '#777777' }] });
+  drawTile(e, 'tile16');
+  const rig = { parts: [{ type: 'box', w: 0.1, h: 0.4, d: 0.1, name: 'arm' }, { type: 'box', w: 0.08, h: 0.3, d: 0.08, name: 'hand', parent: 'arm', at: [0, 0.4, 0] }], sockets: { tip: { part: 'hand', at: [0, 0.7, 0] } }, poses: { up: { parts: { arm: { rot: [0, 0, 30] }, hand: { at: [0.05, 0, 0] } } } }, clips: { wave: { keys: [{ t: 0, pose: 'up' }, { t: 0.5, parts: { hand: { rot: [20, 0, 0], at: [0, 0.1, 0] } } }] } } };
+  const CASES = {
+    box: { parts: [{ type: 'box', w: 0.4, h: 0.3, d: 0.2, bevel: 0.02, texture: 'tile16', tile: true }, { type: 'box', w: 0.4, h: 0.3, d: 0.6, taper: 0.5, at: [1, 0, 0] }, { type: 'box', w: 0.5, h: 0.5, d: 0.1, at: [2, 0, 0], insets: [{ face: 'front', rect: [0.1, 0.1, 0.2, 0.2], depth: 0.02 }] }] },
+    cylinder: { parts: [{ type: 'cylinder', r: 0.1, h: 0.5, segments: 16, texture: 'tile16' }, { type: 'cone', r: 0.2, h: 0.4, at: [1, 0, 0] }, { type: 'cylinder', radius: 0.15, h: 0.2, at: [2, 0, 0] }] },
+    revolve_lathe: { parts: [{ type: 'revolve', profile: [[0.1, 0], [0.15, 0.2], [0.05, 0.4]] }, { type: 'lathe', canvas: 'prof', simplify: 0.02, at: [1, 0, 0] }, { type: 'lathe', canvas: 'prof', px_size: 0.01, at: [2, 0, 0] }] },
+    shape_loft_extrude: { parts: [{ type: 'shape', points: [[0, 0], [0.5, 0], [0.5, 0.3], [0, 0.4]], d: 0.1 }, { type: 'loft', points: [[0, 0], [0.5, 0], [0.5, 0.3]], d: 0.3, at: [1, 0, 0] }, { type: 'extrude', canvas: 'prof', depth: 0.05, at: [2, 0, 0] }, { type: 'extrude', canvas: 'prof', depth: 0.05, px_size: 0.005, at: [3, 0, 0] }] },
+    sweep: { parts: [{ type: 'tube', path: [[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0.3]], r: 0.03, texture: 'tile16' }, { type: 'sweep', from: [0, 1, 0], to: [1, 1, 0], sag: 0.2, radius: 0.02, radius_end: 0.01 }] },
+    hull: { parts: [{ type: 'hull', length: 4, width: 1.2, height: 0.8, plan: [[0, 0.4], [1, 0.1]] }] },
+    arch_stairs_roof_wedge: { parts: [{ type: 'arch', span: 1, spring: 0.5, border: 0.1, d: 0.3 }, { type: 'stairs', steps: 4, rise: 0.2, run: 0.25, w: 1, at: [2, 0, 0] }, { type: 'roof', w: 2, d: 2, h: 0.8, at: [5, 0, 0] }, { type: 'wedge', w: 1, h: 0.5, d: 1, top_w: 0.5, at: [8, 0, 0] }] },
+    wing_panel: { parts: [{ type: 'wing_panel', span: 2, root: 1, tip: 0.4, sweep: 0.3, thick: 0.1 }] },
+    greeble: { parts: [{ type: 'greeble', w: 1.2, d: 1.0, seed: 3, size: [0.1, 0.3], height: [0.02, 0.1] }] },
+    decal_light: { parts: [{ type: 'decal', text: 'AB', px: 0.01 }, { type: 'light', range: 4, bulb: 0.05, at: [0, 1, 0] }] },
+    array_mirror_boolean: { parts: [{ type: 'box', w: 0.1, h: 0.1, d: 0.1, at: [2, 0, 0], array: { count: 3, step: [0, 0.2, 0] }, mirror: 'x' }, { type: 'box', w: 1, h: 1, d: 1, id: 'a' }, { type: 'cylinder', r: 0.2, h: 2, at: [0, -0.5, 0], boolean: 'subtract', target: 'a' }] },
+    assemblies: { parts: [{ type: 'engine', r: 0.3, len: 1.2 }, { type: 'wing', span: 3, root: 1.5, thick: 0.1, at: [0, 0, 3] }, { type: 'landing_gear', h: 0.8, r: 0.05, at: [0, 0, -3] }, { type: 'cargo_door', w: 1.5, d: 2, thick: 0.05, at: [5, 0, 0] }] },
+    rig: rig,
+  };
+  for (const [name, def] of Object.entries(CASES)) {
+    const runs = [64, 512, 4096].map((td) => {
+      const n = `${name}_${td}`;
+      const r = e.run('model_create', { name: n, style: 'smooth', texel_density: td, unwrap: false, ...def });
+      return { r, geo: geometry(exportGLB(e, n).g) };
+    });
+    for (const x of runs.slice(1)) {
+      assert.equal(x.r.triangles, runs[0].r.triangles, `${name}: triangles`);
+      assert.deepEqual(x.r.size_m, runs[0].r.size_m, `${name}: size`);
+      assert.equal(x.geo.corners, runs[0].geo.corners, `${name}: positions`);
+      assert.equal(x.geo.nodes, runs[0].geo.nodes, `${name}: nodes`);
+      assert.equal(x.geo.anims, runs[0].geo.anims, `${name}: animation`);
+    }
+  }
+  // the reviewer's case: an engine {r:0.3, len:1.2} is about 1.2 m long, not 2.5 cm
+  const eng = e.run('model_info', { name: 'assemblies_512' });
+  assert.ok(eng.size_m[0] > 3, JSON.stringify(eng.size_m));
+  const solo = e.run('model_create', { name: 'eng', style: 'smooth', unwrap: false, parts: [{ type: 'engine', r: 0.3, len: 1.2 }] });
+  assert.ok(solo.size_m[2] >= 1.2 && solo.size_m[2] < 2, JSON.stringify(solo.size_m));
+  assert.ok(Math.abs(solo.size_m[0] - 0.65) < 0.1, JSON.stringify(solo.size_m));
+});
+
+test('default sizes do not depend on texel_density (pixel default real size: a default box is 0.5 m)', () => {
+  const e = engine();
+  for (const [type, want] of [['box', [0.5, 0.5, 0.5]], ['cylinder', [0.5, 0.5, 0.5]], ['hull', [3, 1.5, 10]], ['greeble', null], ['wing_panel', null], ['stairs', null]]) {
+    const sizes = [64, 512, 4096].map((td) => e.run('model_create', { name: `d_${type}_${td}`, style: 'smooth', texel_density: td, unwrap: false, parts: [{ type, seed: 3 }] }).size_m);
+    for (const s of sizes) assert.deepEqual(s, sizes[0], `${type}: ${JSON.stringify(sizes)}`);
+    if (want) assert.deepEqual(sizes[0], want, type);
+  }
 });
 
 test('smooth box: metres in the glb, LINEAR + mipmap samplers, UVs at the requested texel density', () => {
@@ -101,7 +210,27 @@ test('smooth box: metres in the glb, LINEAR + mipmap samplers, UVs at the reques
   }
   const meta = JSON.parse(fs.readFileSync(x.meta, 'utf8'));
   assert.equal(meta.units.metres_per_unit, 1);
+  assert.equal(meta.units.texel_density, 300);
   assert.match(meta.materials_note, /LINEAR_MIPMAP_LINEAR/);
+});
+
+test('UV density stays within 2 % at two densities: box, cylinder, tiled texture, atlas', () => {
+  const e = engine();
+  drawTile(e, 'tile16');
+  for (const td of [128, 1024]) {
+    const cases = [['box', { type: 'box', w: 0.5, h: 0.25, d: 1, texture: 'tile16', tile: true }, false], ['cyl', { type: 'cylinder', r: 0.2, h: 0.6, segments: 24, texture: 'tile16' }, false], ['tube', { type: 'tube', from: [0, 0, 0], to: [1, 0, 0], r: 0.1, sides: 12, texture: 'tile16' }, false], ['atlas', { type: 'box', w: 0.5, h: 0.25, d: 1, color: '#887766' }, true]];
+    for (const [k, part, atlas] of cases) {
+      const n = `uv_${k}_${td}`;
+      e.run('model_create', { name: n, style: 'smooth', texel_density: td, ...(atlas ? {} : { unwrap: false }), parts: [part] });
+      const { g } = exportGLB(e, n);
+      let checked = 0;
+      for (const prim of g.json.meshes[0].primitives) {
+        const { out } = densities(g, prim);
+        for (const [du, dv] of out) { checked++; assert.ok(Math.abs(du / td - 1) < 0.02 && Math.abs(dv / td - 1) < 0.02, `${k} at ${td}: ${du} ${dv}`); }
+      }
+      assert.ok(checked >= 8, `${k}: ${checked} triangles checked`);
+    }
+  }
 });
 
 test('smooth tiled part texture (unwrap:false) honours texel_density; per-texture NEAREST override', () => {
@@ -151,13 +280,106 @@ test('class budgets: smooth fp_weapon at 40k triangles has no low-poly warning; 
   assert.equal(p.px_per_unit, 32);
 });
 
-test('round trip create -> info -> update -> export keeps style, class and density', () => {
+test('size sanity: a smooth model implausibly large or small for its class warns with a fix', () => {
+  const e = engine();
+  // pixel numbers typed into a smooth prop: a 32 x 16 x 64 m "crate"
+  const big = e.run('model_create', { name: 'big', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 32, h: 16, d: 64, color: '#777777' }] });
+  assert.ok(big.warnings.some((w) => /implausible for class prop/.test(w) && /divide them by 32/.test(w)), JSON.stringify(big.warnings));
+  const tiny = e.run('model_create', { name: 'tiny', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 0.003, h: 0.002, d: 0.003, color: '#777777' }] });
+  assert.ok(tiny.warnings.some((w) => /implausibly small for class prop/.test(w)), JSON.stringify(tiny.warnings));
+  const ok = e.run('model_create', { name: 'ok', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#777777' }] });
+  assert.ok(!(ok.warnings || []).some((w) => /implausib/.test(w)));
+  const ship = e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_large', unwrap: false, parts: [{ type: 'box', w: 20, h: 8, d: 60, color: '#777777' }] });
+  assert.ok(!(ship.warnings || []).some((w) => /implausib/.test(w)), 'a 60 m dropship is fine');
+});
+
+test('morph set values are metres: a 0.4 m box set to w 1.0 gives a 0.3 m delta at any density', () => {
+  const e = engine();
+  for (const td of [64, 512]) {
+    const n = `mo${td}`;
+    e.run('model_create', { name: n, style: 'smooth', texel_density: td, unwrap: false, morphs: { wide: { set: { 0: { w: 1.0 } } } }, parts: [{ type: 'box', w: 0.4, h: 0.3, d: 0.2, color: '#777777' }] });
+    const { g } = exportGLB(e, n);
+    let mx = 0;
+    for (const m of g.json.meshes) for (const pr of m.primitives) for (const t of pr.targets || []) { const P = g.accessor(t.POSITION); for (let i = 0; i < P.length; i += 3) mx = Math.max(mx, Math.abs(P[i])); }
+    assert.ok(Math.abs(mx - 0.3) < 1e-4, `td ${td}: delta ${mx}`);
+  }
+});
+
+test('preview / render parts offsets are metres: the same as the stored pose', () => {
+  const e = engine();
+  e.run('model_create', { name: 'pv', style: 'smooth', texel_density: 512, unwrap: false, parts: [{ type: 'box', name: 'base', w: 0.4, h: 0.2, d: 0.4, color: '#777777' }, { type: 'box', name: 'arm', parent: 'base', w: 0.05, h: 0.5, d: 0.05, at: [0.1, 0.2, 0], color: '#aa3333' }], poses: { up: { parts: { arm: { at: [0, 0.3, 0] } } } } });
+  const img = (a) => e.run('model_preview', { name: 'pv', view: 'front', size: 128, ...a }).image;
+  const pose = img({ pose: 'up' }), adhoc = img({ parts: { arm: { at: [0, 0.3, 0] } } }), rest = img({});
+  assert.ok(Buffer.compare(pose, adhoc) === 0, 'parts offset == stored pose');
+  assert.ok(Buffer.compare(adhoc, rest) !== 0, 'the offset moves the arm');
+  // render: the same, through the anchors of a socket on the moved node
+  e.run('model_update', { name: 'pv', sockets: { tip: { part: 'arm', at: [0.1, 0.7, 0] } } });
+  e.run('model_render', { name: 'pv', canvas: 'rp', size: [32, 32], pose: 'up' });
+  e.run('model_render', { name: 'pv', canvas: 'ra', size: [32, 32], parts: { arm: { at: [0, 0.3, 0] } } });
+  assert.deepEqual(Object.values(e.get('ra').meta.anchors), Object.values(e.get('rp').meta.anchors));
+  assert.ok(Buffer.compare(Buffer.from(e.get('ra').frameData(0)), Buffer.from(e.get('rp').frameData(0))) === 0, 'same frame');
+});
+
+test('rig summary reports joints and sockets in metres', () => {
+  const e = engine();
+  const r = e.run('model_create', { name: 'rg', style: 'smooth', texel_density: 1024, unwrap: false, origin: 'parts', parts: [{ type: 'box', name: 'base', w: 0.4, h: 0.2, d: 0.4, color: '#777777' }, { type: 'box', name: 'arm', parent: 'base', w: 0.05, h: 0.5, d: 0.05, at: [0.1, 0.2, 0], pivot: [0, 0, 0], color: '#aa3333' }], sockets: { tip: { part: 'arm', at: [0.1, 0.7, 0] } } });
+  assert.equal(r.rig.units, 'metres');
+  const arm = r.rig.nodes.find((n) => n.name === 'arm');
+  assert.deepEqual(arm.joint, [0.1, 0.2, 0]);
+  assert.deepEqual(r.rig.sockets[0].at, [0.1, 0.7, 0]);
+  assert.equal(e.run('model_info', { name: 'rg' }).rig.units, 'metres');
+  // pixel: px as before, no units field
+  const p = e.run('model_create', { name: 'prg', unwrap: false, origin: 'parts', parts: [{ type: 'box', name: 'base', w: 8, h: 4, d: 8, color: '#777777' }, { type: 'box', name: 'arm', parent: 'base', w: 2, h: 16, d: 2, at: [3, 4, 0], color: '#aa3333' }] });
+  assert.equal(p.rig.units, undefined);
+  assert.deepEqual(p.rig.nodes.find((n) => n.name === 'arm').joint, [3, 4, 0]);
+});
+
+test('hold on a smooth weapon + arms pair: same solve as the pixel pair; baked clips saved in metres', () => {
+  const e = engine();
+  e.run('model_create', { name: 'arms', template: 'fp_arms' });
+  e.run('model_create', { name: 'gun', template: 'fp_rifle', weapon: { attach: [] } });
+  const rd = (n) => JSON.parse(fs.readFileSync(path.join(e.home, 'models', `${n}.json`), 'utf8'));
+  // the same models restated in metres (px / 32)
+  const toSmooth = (d, name) => {
+    const m = scaleLengths(d, 1 / 32), out = { name, style: 'smooth', class: 'fp_weapon', unwrap: false };
+    for (const f of ['parts', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'origin']) if (m[f] !== undefined) out[f] = m[f];
+    return out;
+  };
+  e.run('model_create', toSmooth(rd('arms'), 'sarms'));
+  e.run('model_create', toSmooth(rd('gun'), 'sgun'));
+  const pc = e.run('model_check', { name: 'arms', hold: { weapon: 'gun' } });
+  const sc = e.run('model_check', { name: 'sarms', hold: { weapon: 'sgun' } });
+  assert.equal(sc.pass, true, sc.summary);
+  assert.equal(sc.frames_checked, pc.frames_checked);
+  assert.deepEqual(sc.worst, pc.worst, 'identical solve in internal units');
+  assert.equal(sc.worst_m.hand_grip, +(pc.worst.hand_grip / 32).toFixed(6));
+  // render with hold (gun side) passes
+  assert.equal(e.run('model_render', { name: 'sgun', canvas: 'sh', size: [32, 24], camera: 'fp', hold: { arms: 'sarms', carry: 'aim' } }).hold.pass, true);
+  // animate {hold}: arms clip + carried gun clip, saved in metres (= the pixel clip / 32)
+  const pa = e.run('model_animate', { name: 'arms', clip: 'reload_empty', hold: { weapon: 'gun', carry: 'reload', fps: 10, bake_weapon: 'held' } });
+  const sa = e.run('model_animate', { name: 'sarms', clip: 'reload_empty', hold: { weapon: 'sgun', carry: 'reload', fps: 10, bake_weapon: 'held' } });
+  assert.equal(sa.held.pass, true);
+  assert.equal(sa.keys, pa.keys);
+  const pk = rd('gun').clips.held.keys, sk = rd('sgun').clips.held.keys;
+  assert.equal(sk.length, pk.length);
+  for (const [i, key] of pk.entries()) for (const [n, o] of Object.entries(key.parts)) {
+    assert.deepEqual(sk[i].parts[n].rot, o.rot);
+    if (o.at) o.at.forEach((v, c) => assert.ok(Math.abs(sk[i].parts[n].at[c] - v / 32) < 1e-6, `${n} key ${i}: ${sk[i].parts[n].at} vs ${o.at}`));
+  }
+  assert.deepEqual(rd('sarms').clips.reload_empty.keys.map((k) => k.parts), rd('arms').clips.reload_empty.keys.map((k) => k.parts), 'arms keys are rotations only');
+  // the baked clips played back keep the hands on the grips
+  const c = e.run('model_check', { name: 'sarms', hold: { weapon: 'sgun', carry: 'reload', clip: 'reload_empty' }, frames: 6 });
+  assert.equal(c.pass, true, c.summary);
+});
+
+test('round trip create -> info -> update -> export keeps style, class and density; smooth -> pixel -> smooth', () => {
   const e = engine();
   e.run('model_create', { name: 'rt', style: 'smooth', class: 'hero_prop', texel_density: 700, parts: [{ type: 'box', w: 0.4, h: 0.3, d: 0.2, color: '#606a70', density: 2, name: 'body' }, { type: 'cylinder', r: 0.05, h: 0.1, at: [0, 0.3, 0], color: '#303030' }] });
   let info = e.run('model_info', { name: 'rt' });
   assert.equal(info.options.style, 'smooth');
   assert.equal(info.options.class, 'hero_prop');
   assert.equal(info.options.texel_density, 700);
+  assert.equal(info.options.scale, undefined, 'smooth stores no scale');
   assert.equal(info.parts_def[0].density, 2);
   assert.equal(info.parts_def[0].w, 0.4, 'stored in metres');
   assert.deepEqual(info.size_m, [0.4, 0.4, 0.2]);
@@ -177,29 +399,59 @@ test('round trip create -> info -> update -> export keeps style, class and densi
   const d2 = e.run('model_update', { name: 'rt', texel_density: 350 });
   assert.deepEqual(d2.size_m, [0.5, 0.4, 0.2]);
   assert.equal(d2.texel_density, 350);
-  // validation with a fix
+  // validation with a fix (the bad value is echoed)
   assert.throws(() => e.run('model_update', { name: 'rt', class: 'spaceship' }), /class must be one of fp_weapon, hero_prop/);
-  assert.throws(() => e.run('model_update', { name: 'rt', texel_density: 4 }), /texel_density must be 16\.\.8192/);
+  assert.throws(() => e.run('model_update', { name: 'rt', texel_density: 4 }), /texel_density must be a number 16\.\.8192 px per metre \(got 4;/);
+  assert.throws(() => e.run('model_update', { name: 'rt', texel_density: 'abc' }), /\(got "abc";/);
   assert.throws(() => e.run('model_update', { name: 'rt', set: { body: { density: -1 } } }), /density must be a texel density weight/);
+  assert.throws(() => e.run('model_update', { name: 'rt', scale: 999 }), /scale is not set in style:"smooth"/);
   assert.throws(() => e.run('model_export', { name: 'rt', path: path.join(tmp(), 'x.glb'), scale: 16 }), /export scale is fixed in style:"smooth"/);
   assert.throws(() => e.run('model_create', { name: 'tpl', style: 'smooth', template: 'fighter' }), /built in px/);
+  // smooth -> pixel: class / texel_density dropped with notes, part density dropped with a note, no scale left
+  const toPx = e.run('model_update', { name: 'rt', style: 'pixel' });
+  assert.equal(toPx.style, 'pixel');
+  assert.ok(toPx.style_notes.some((n) => /class applies to style:"smooth" only/.test(n)));
+  assert.ok(toPx.style_notes.some((n) => /density \(texel density weight\) applies to style:"smooth" only/.test(n)), JSON.stringify(toPx.style_notes));
+  assert.ok(toPx.style_notes.some((n) => /style changed smooth -> pixel/.test(n)));
+  const pxDef = JSON.parse(fs.readFileSync(path.join(e.home, 'models', 'rt.json'), 'utf8'));
+  for (const k of ['style', 'class', 'texel_density', 'scale']) assert.equal(pxDef[k], undefined, k);
+  assert.equal(pxDef.parts[0].density, undefined);
+  assert.equal(pxDef.parts[0].w, 0.5, 'sizes are not converted');
+  // ... and back to smooth: the class default density, the same metres
+  const back = e.run('model_update', { name: 'rt', style: 'smooth', class: 'hero_prop' });
+  assert.equal(back.style, 'smooth');
+  assert.equal(back.texel_density, 1024);
+  assert.deepEqual(back.size_m, [0.5, 0.4, 0.2]);
+  assert.ok(back.style_notes.some((n) => /style changed pixel -> smooth/.test(n)));
   // pixel models ignore the smooth-only keys, with a note
-  const p = e.run('model_create', { name: 'px', class: 'prop', parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#777777' }] });
-  assert.ok(p.style_notes.some((n) => /smooth/.test(n)));
-  assert.equal(e.run('model_info', { name: 'px' }).options.class, undefined);
+  const p = e.run('model_create', { name: 'px', class: 'prop', parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#777777', density: 2 }] });
+  assert.ok(p.style_notes.some((n) => /class applies to style:"smooth"/.test(n)));
+  assert.ok(p.style_notes.some((n) => /part 0: density/.test(n)));
+  const pinfo = e.run('model_info', { name: 'px' });
+  assert.equal(pinfo.options.class, undefined);
+  assert.equal(pinfo.parts_def[0].density, undefined);
 });
 
-test('mixed styles: placed models are scaled through metres', () => {
+test('mixed styles: smooth and default pixel nest 1:1; other pixel scales go through metres', () => {
   const e = engine();
-  // pixel crate: 32 px = 1 m at the default 32 px per unit
+  // pixel crate: 32 px = 1 m at the default 32 px per unit, the same unit as smooth
   e.run('model_create', { name: 'pxcrate', unwrap: false, parts: [{ type: 'box', w: 32, h: 32, d: 32, color: '#8a6a3a' }] });
   const s = e.run('model_create', { name: 'scene', style: 'smooth', unwrap: false, parts: [{ type: 'model', model: 'pxcrate' }, { type: 'box', w: 0.5, h: 0.5, d: 0.5, at: [2, 0, 0], color: '#555555' }] });
-  assert.ok(s.parts[0].nested_scale, 'the placed pixel model reports its scale');
+  assert.equal(s.parts[0].nested_scale, undefined, 'same unit: no scaling');
   assert.deepEqual(s.size_m, [2.75, 1, 1]);
+  // a pixel model at 16 px per unit: 16 px = 1 m, scaled x2 into the smooth model
+  e.run('model_create', { name: 'px16', scale: 16, unwrap: false, parts: [{ type: 'box', w: 16, h: 16, d: 16, color: '#8a6a3a' }] });
+  const s16 = e.run('model_create', { name: 'scene16', style: 'smooth', unwrap: false, parts: [{ type: 'model', model: 'px16' }] });
+  assert.ok(s16.parts[0].nested_scale, 'the placed pixel model reports its scale');
+  assert.deepEqual(s16.size_m, [1, 1, 1]);
   // smooth inside pixel: a 1 m smooth box = 32 px
   e.run('model_create', { name: 'smb', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.5, d: 1, color: '#555555' }] });
   const p = e.run('model_create', { name: 'pxscene', unwrap: false, parts: [{ type: 'model', model: 'smb' }] });
   assert.deepEqual(p.bounds_px.size, [32, 16, 32]);
+  // smooth inside smooth at another density: same metres
+  e.run('model_create', { name: 'inner', style: 'smooth', texel_density: 2048, unwrap: false, parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#555555' }] });
+  const o = e.run('model_create', { name: 'outer', style: 'smooth', texel_density: 128, unwrap: false, parts: [{ type: 'model', model: 'inner', at: [1, 0, 0] }, { type: 'box', w: 0.1, h: 0.1, d: 0.1, color: '#777777' }] });
+  assert.deepEqual(o.size_m, [1.3, 0.5, 0.5]);
   // pixel inside pixel stays as before (no scale note)
   const pp = e.run('model_create', { name: 'pxpx', unwrap: false, parts: [{ type: 'model', model: 'pxcrate' }] });
   assert.equal(pp.parts[0].nested_scale, undefined);
@@ -220,7 +472,10 @@ test('help and schema document style, class, texel_density', () => {
   const t = helpText({ topic: '3d', full: true });
   assert.match(t, /SMOOTH STYLE/);
   assert.match(t, /texel_density/);
-  assert.match(helpText({ topic: '3d', section: 'smooth' }), /fp_weapon/);
+  const sec = helpText({ topic: '3d', section: 'smooth' });
+  assert.match(sec, /fp_weapon/);
+  assert.match(sec, /px_size/);
+  assert.match(sec, /1\/32 m/);
   const props = TOOLS.find((x) => x.name === 'art_model').inputSchema.properties;
   for (const k of ['style', 'class', 'texel_density']) assert.ok(props[k], k);
 });

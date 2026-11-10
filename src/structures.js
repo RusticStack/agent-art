@@ -8,6 +8,7 @@
 // this module is imported first.
 import { Mesh, uvFace, boxFaces, faceTexer, mT, mRX, mRY, mRZ, matMul } from './model3d.js';
 import { sweep } from './sweep.js';
+import { curTexelScale } from './model/style.js';
 import { mulberry32, hash3, BAYER4 } from './util.js';
 import { FONTS } from './fonts.js';
 import { parseColor } from './color.js';
@@ -143,7 +144,8 @@ export function revolve(a, ctx) {
   // orientation: profiles may run top -> bottom; flip so normals point away from the axis on average
   const avgR = segN.reduce((s, n) => s + n[0], 0);
   const sgn = avgR < 0 ? -1 : 1;
-  const wrap = Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * Math.max(...P.map((p) => p[0]))) / Math.max(1, tex.width))));
+  const ts = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
+  const wrap = Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * Math.max(...P.map((p) => p[0])) * ts) / Math.max(1, tex.width))));
   const m = new Mesh();
   const steps = full ? N : N;
   const ang = (j) => (full ? (2 * Math.PI * j) / N : -arc / 2 + (arc * j) / steps);
@@ -162,7 +164,7 @@ export function revolve(a, ctx) {
       const nn = (k, th) => { const n2 = vtxN(k, i); return [n2[0] * Math.sin(th) * sgn, n2[1] * sgn, n2[0] * Math.cos(th) * sgn]; };
       const Q = [pt(i, th0), pt(i, th1), pt(i + 1, th1), pt(i + 1, th0)];
       const Nn = [nn(i, th0), nn(i, th1), nn(i + 1, th1), nn(i + 1, th0)];
-      const UV = [[(wrap * j) / N, sl[i] / tex.height], [(wrap * (j + 1)) / N, sl[i] / tex.height], [(wrap * (j + 1)) / N, sl[i + 1] / tex.height], [(wrap * j) / N, sl[i + 1] / tex.height]];
+      const UV = [[(wrap * j) / N, (sl[i] * ts) / tex.height], [(wrap * (j + 1)) / N, (sl[i] * ts) / tex.height], [(wrap * (j + 1)) / N, (sl[i + 1] * ts) / tex.height], [(wrap * j) / N, (sl[i + 1] * ts) / tex.height]];
       const thm = (th0 + th1) / 2, n2 = segN[i];
       const nominal = [n2[0] * Math.sin(thm) * sgn, n2[1] * sgn, n2[0] * Math.cos(thm) * sgn];
       if (a.inside !== 'only') m.face(tex, Q, smooth ? Nn : nominal, UV, nominal, 0);

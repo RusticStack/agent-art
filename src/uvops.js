@@ -10,7 +10,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { bvhOf } from './bake.js';
 import { blendOver } from './color.js';
-import { isSmooth } from './model/style.js';
+import { isSmooth, texelScale } from './model/style.js';
 
 const LAYERS = ['base', 'cohesion', 'paint', 'emissive', 'metal', 'rough', 'height', 'masks', 'guide'];
 const HIDDEN = new Set(['metal', 'rough', 'height', 'masks', 'guide']);
@@ -18,10 +18,19 @@ const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length)
 
 /** Pattern-space anchor of a build: origin shift + uv_origin (the world-UV lattice origin). */
 export function anchorOf(def, built) {
-  // smooth: grid / uv_origin of the internal definition (texel units), which the build carries
+  // smooth: grid / uv_origin of the internal definition (internal units, 1/32 m), which the build carries
   if (isSmooth(def) && built.def) def = built.def;
   const grid = Number(def.grid ?? 32), uo = def.uv_origin ?? [grid / 2, 0, grid / 2];
   return [0, 1, 2].map((k) => Number(uo[k] ?? 0) + (built.shift?.[k] ?? 0));
+}
+/**
+ * normUnwrap plus units: smooth models take texel as a factor of the model's texel_density
+ * (1 = texel_density px per metre, 2 = half), so the atlas texel is 32 / texel_density model units.
+ */
+function unwrapOpts(def, spec) {
+  const o = normUnwrap(spec);
+  if (isSmooth(def)) o.texel /= texelScale(def); // model units (1/32 m) per atlas texel
+  return o;
 }
 /** Part index set from a list of indices / names (unknown names throw). */
 function partSet(def, list, what) {
@@ -126,7 +135,7 @@ function mergedSpec(def, a) {
 export function applyUnwrap(engine, def, built, { isSkinned } = {}) {
   if (!def.unwrap || (isSkinned && isSkinned(def)) || def.morphs) return;
   let o;
-  try { o = normUnwrap(def.unwrap); } catch (e) { built.unwrap = { error: e.message }; return; }
+  try { o = unwrapOpts(def, def.unwrap); } catch (e) { built.unwrap = { error: e.message }; return; }
   const name = canvasName(def, o), doc = engine.docs.get(name);
   if (!doc || !doc.meta?.uv) { built.unwrap = { missing: true, canvas: name }; return; }
   let L;
@@ -237,7 +246,7 @@ function prepareCanvas(engine, def, L, o, source) {
 // ---------- bake steps ----------
 function stepBake(engine, def, L, M, o, doc, built) {
   const top = o.bake.top ? built.tex(o.bake.top) : null;
-  const r = bakeBase(L, M, { ...o.bake, top, ...(isSmooth(def) ? { smooth: true } : {}) });
+  const r = bakeBase(L, M, { ...o.bake, top, ...(isSmooth(def) ? { smooth: true, ts: texelScale(def) } : {}) });
   setLayer(doc, 'base', r.color);
   for (const k of ['emissive', 'metal', 'rough', 'height']) { if (r[k]) setLayer(doc, k, r[k]); else if (layerOf(doc, k) && layerOf(doc, k).data.some((v) => v)) clearLayer(doc, k); }
   doc.meta.uv.baked = { ...(doc.meta.uv.baked || {}), base: true, ring_fit: r.ring_fit, pattern_seams: r.pattern_seams };
@@ -268,7 +277,7 @@ function stepCohesion(engine, def, L, M, o, doc, built) {
   // smooth: continuous shading, no palette snap and no value bands / dither (the full smooth bake is package T3)
   const smooth = isSmooth(def);
   const palette = smooth ? [] : cohesionPalette(base, coh, { project: proj?.palette, canvas: doc.fullPalette, extra });
-  const out = composeCohesion(L, M, base, masks, courses, coh, palette, { overlays, ...(smooth ? { smooth: true } : {}) });
+  const out = composeCohesion(L, M, base, masks, courses, coh, palette, { overlays, ...(smooth ? { smooth: true, ts: texelScale(def) } : {}) });
   setLayer(doc, 'cohesion', out);
   setLayer(doc, 'masks', masks.masks);
   doc.meta.uv.baked = { ...(doc.meta.uv.baked || {}), cohesion: true, edges: !!coh.edges, courses: coursed, ao_step: masks.ao_step, passes: ['ao', 'contact', 'edges', 'grime'].filter((k) => coh[k]).concat(coh.courses ? ['courses'] : [], coh.overlays.length ? ['overlays'] : []), colors: palette.length };
@@ -333,7 +342,7 @@ export function uvOps(I) {
       const t0 = performance.now();
       const def = getModel(this, a.name);
       const spec = mergedSpec(def, a.unwrap);
-      const o = normUnwrap(spec);
+      const o = unwrapOpts(def, spec);
       const step = o.do;
       const name = canvasName(def, o);
       const blocked = unwrapBlocked(def, isSkinned);
@@ -342,7 +351,7 @@ export function uvOps(I) {
         const doc = this.docs.get(name);
         const nested = (def.parts || []).map((p, i) => (p?.type === 'model' && p.model && (() => { try { return !!getModel(this, p.model).unwrap; } catch { return false; } })() ? i : -1)).filter((i) => i >= 0);
         const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), atlasDoc: doc?.meta?.uv ? doc : null, full: true, front: o.front, nested });
-        const why = def.unwrap === false && !blocked ? (sizeCheck(def, built.mesh, normUnwrap({}), true) || ((def.parts || []).some((p) => p?.type === 'model') ? 'layout of placed models' : null)) : null;
+        const why = def.unwrap === false && !blocked ? (sizeCheck(def, built.mesh, unwrapOpts(def, {}), true) || ((def.parts || []).some((p) => p?.type === 'model') ? 'layout of placed models' : null)) : null;
         const off = (blocked && `unwrap ${blocked}`) || (def.unwrap === false ? `unwrap:false${why ? ` (${why})` : ''}` : built.unwrap?.error ? built.unwrap.error.replace(/^unwrap: /, '') : null);
         if (off) r.issues.push({ id: 'unwrap_off', level: 'info', parts: [], detail: `per-part textures: ${off}`, fix: blocked ? 'none yet' : def.unwrap === false ? `art_model unwrap {name:"${def.name}"}` : 'unwrap:{texel:2} | {parts:[..]} | {method:"box"}' });
         return { model: def.name, cohesion: r };
@@ -430,7 +439,7 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
     if (create && (def.parts || []).some((p) => p && ((p.type === 'greeble' && p.instanced) || inst(p.greeble) || inst(p.greebles)))) return off(`instanced greebles stay GPU instances (art_model unwrap {name:"${def.name}"} bakes one atlas)`);
     const t0 = performance.now();
     try {
-      const spec = mergedSpec(def, undefined), o = normUnwrap(spec);
+      const spec = mergedSpec(def, undefined), o = unwrapOpts(def, spec);
       if (!force) {
         const b = built || build(engine, def);
         if (b.unwrap && !b.unwrap.stale && !b.unwrap.missing && !b.unwrap.error) return null; // atlas is current
@@ -485,7 +494,7 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
     if (IW !== vd.width || IH !== vd.height) throw new Error(`unwrap: view ${o.from} no longer matches the model bounds: make the view again`);
     const paint = vd.layers.find((l) => l.name === 'paint') || vd.layers[vd.active];
     const plain = build(this, def, { noUnwrap: true });
-    const L = cachedLayout(this, def, plain, normUnwrap(spec));
+    const L = cachedLayout(this, def, plain, unwrapOpts(def, spec));
     const M = texelMap(L);
     const target = ensureLayer(atlas, o.layer);
     atlas.checkpoint(`unwrap project ${o.from}`);

@@ -9,6 +9,7 @@
 // of the node's rest frame) multiplies the rest rotation; scale scales the node (and its children).
 import { Mesh, matMul, mT, IDENT, rigJoints, cross, norm, dot, mRX, mRY, mRZ, applyP } from './model3d.js';
 import { trsMatrix } from './glb.js';
+import { isSmooth, UNITS_PER_METRE } from './model/style.js';
 
 // ---------- quaternions [x, y, z, w] ----------
 export const qMul = (a, b) => [
@@ -137,9 +138,11 @@ export function rigInfo(def, built, force = false) {
 /** Compact node tree for create/info: nested {name: {children...}} plus per-node rows. */
 export function rigSummary(def, info) {
   const tree = (name) => Object.fromEntries(info.byName.get(name).children.map((c) => [c, tree(c)]));
-  const r3 = (v) => v.map((x) => +x.toFixed(3));
+  // smooth: joints / sockets in metres (internal unit 1/32 m); pixel: px as before
+  const smooth = isSmooth(def), r3 = smooth ? (v) => v.map((x) => +(x / UNITS_PER_METRE).toFixed(5)) : (v) => v.map((x) => +x.toFixed(3));
   return {
     root: info.root,
+    ...(smooth ? { units: 'metres' } : {}),
     tree: { [info.root]: tree(info.root) },
     nodes: info.nodes.map((n) => ({ name: n.name, parent: n.parent, joint: r3(n.joint), triangles: n.mesh.triangles })),
     sockets: info.sockets.map((s) => ({ name: s.name, part: s.parent, at: r3(s.world) })),

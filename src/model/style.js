@@ -7,23 +7,33 @@
 // (texels per metre, default from the asset class); textures are LINEAR with mipmaps; budgets come
 // from the class.
 //
-// Internal unit in smooth = one texel at the model's texel_density. toInternal() converts the
-// metre fields of a smooth definition once, at the definition boundary (expandDef), into that
-// unit and sets scale = texel_density, so every builder, world-UV, unwrap and bake path keeps its
-// "1 unit = 1 texel" contract (texture density is honoured for free) and the glb writer divides by
-// scale to write metres. Builder epsilons stay meaningful: one internal unit is 0.5-4 mm at the
-// class densities (256-2048 px/m), never a sub-millimetre float.
+// Internal unit in smooth = 1/32 m (UNITS_PER_METRE, the pixel equivalent), FIXED: it never depends
+// on texel_density. toInternal() converts the metre fields of a smooth definition once, at the
+// definition boundary (expandDef), so a smooth model is geometrically what a pixel model of the same
+// real size is: every pixel-tuned default, heuristic, limit and epsilon of the builders behaves the
+// same at any density, and missing sizes default to their pixel-equivalent real size. Texture density
+// enters only through the texel scale (texel_density / 32 texels per internal unit): world UVs, tiled
+// textures in the builders, trims, overlays, the unwrap texel and the bake pattern coordinates.
+// The glb is written with scale 32, i.e. in metres.
 
-/** Asset classes (smooth). texel_density px per metre; triangle_budget [low, high] for LOD0. */
+/** Internal units per metre in smooth (fixed; = the pixel style's default px per unit). */
+export const UNITS_PER_METRE = 32;
+/** Pixel style: px per unit (= per metre) when def.scale is unset. */
+export const PIXEL_PPU = 32;
+
+/**
+ * Asset classes (smooth). texel_density px per metre; triangle_budget [low, high] for LOD0;
+ * size_m [min, max] = plausible largest dimension (size sanity warning).
+ */
 export const CLASSES = {
-  fp_weapon: { texel_density: 2048, triangle_budget: [30000, 80000], crease_angle: 35, bevel_width_m: 0.0008, reference_distance_m: 0.6, note: 'first-person weapon / viewmodel item' },
-  hero_prop: { texel_density: 1024, triangle_budget: [5000, 20000], crease_angle: 35, bevel_width_m: 0.002, reference_distance_m: 2, note: 'hero prop seen up close (terminal, door panel, crate of note)' },
-  prop: { texel_density: 512, triangle_budget: [1000, 8000], crease_angle: 35, bevel_width_m: 0.003, reference_distance_m: 5, note: 'ordinary prop (crate, barrel, chair)' },
-  character: { texel_density: 1024, triangle_budget: [20000, 60000], crease_angle: 40, bevel_width_m: 0.0015, reference_distance_m: 3, note: 'character / creature / armour' },
-  vehicle_small: { texel_density: 512, triangle_budget: [100000, 300000], crease_angle: 35, bevel_width_m: 0.005, reference_distance_m: 10, note: 'car, fighter, drone, mech' },
-  vehicle_large: { texel_density: 512, triangle_budget: [500000, 1500000], crease_angle: 35, bevel_width_m: 0.01, reference_distance_m: 30, note: 'dropship, hauler, capital section' },
-  structure: { texel_density: 256, triangle_budget: [100000, 1000000], crease_angle: 30, bevel_width_m: 0.01, reference_distance_m: 30, note: 'building, station module, megastructure' },
-  interior: { texel_density: 512, triangle_budget: [100000, 500000], crease_angle: 35, bevel_width_m: 0.004, reference_distance_m: 5, note: 'walkable interior / room set' },
+  fp_weapon: { texel_density: 2048, triangle_budget: [30000, 80000], crease_angle: 35, bevel_width_m: 0.0008, reference_distance_m: 0.6, size_m: [0.05, 2.5], note: 'first-person weapon / viewmodel item' },
+  hero_prop: { texel_density: 1024, triangle_budget: [5000, 20000], crease_angle: 35, bevel_width_m: 0.002, reference_distance_m: 2, size_m: [0.05, 6], note: 'hero prop seen up close (terminal, door panel, crate of note)' },
+  prop: { texel_density: 512, triangle_budget: [1000, 8000], crease_angle: 35, bevel_width_m: 0.003, reference_distance_m: 5, size_m: [0.03, 8], note: 'ordinary prop (crate, barrel, chair)' },
+  character: { texel_density: 1024, triangle_budget: [20000, 60000], crease_angle: 40, bevel_width_m: 0.0015, reference_distance_m: 3, size_m: [0.2, 8], note: 'character / creature / armour' },
+  vehicle_small: { texel_density: 512, triangle_budget: [100000, 300000], crease_angle: 35, bevel_width_m: 0.005, reference_distance_m: 10, size_m: [0.5, 40], note: 'car, fighter, drone, mech' },
+  vehicle_large: { texel_density: 512, triangle_budget: [500000, 1500000], crease_angle: 35, bevel_width_m: 0.01, reference_distance_m: 30, size_m: [5, 800], note: 'dropship, hauler, capital section' },
+  structure: { texel_density: 256, triangle_budget: [100000, 1000000], crease_angle: 30, bevel_width_m: 0.01, reference_distance_m: 30, size_m: [1, 3000], note: 'building, station module, megastructure' },
+  interior: { texel_density: 512, triangle_budget: [100000, 500000], crease_angle: 35, bevel_width_m: 0.004, reference_distance_m: 5, size_m: [1, 500], note: 'walkable interior / room set' },
 };
 export const STYLES = ['pixel', 'smooth'];
 export const CLASS_NAMES = Object.keys(CLASSES);
@@ -31,33 +41,33 @@ export const CLASS_NAMES = Object.keys(CLASSES);
 export const DEFAULT_CLASS = 'prop';
 /** texel_density limits (px per metre). */
 export const DENSITY_RANGE = [16, 8192];
-/** Pixel style: px per unit (= per metre) when def.scale is unset. */
-export const PIXEL_PPU = 32;
-const INTERNAL = '_texel_units'; // marker on a converted (internal) definition
+const INTERNAL = '_internal_units'; // marker on a converted (internal) definition
 
 /** "pixel" | "smooth" of a model definition (stored or internal). */
 export function styleOf(def) { return def && def.style === 'smooth' ? 'smooth' : 'pixel'; }
 export function isSmooth(def) { return styleOf(def) === 'smooth'; }
-/** True for a definition already converted by toInternal (internal texel units). */
+/** True for a definition already converted by toInternal (internal units). */
 export function isInternal(def) { return !!(def && def[INTERNAL]); }
 
 /**
  * Class spec of a definition: {name, texel_density, triangle_budget:[low, high], crease_angle,
- * bevel_width_m, reference_distance_m, note}. texel_density = the model's own value when set.
- * Pixel models get the class they name (or "prop") with texel_density = their px per unit.
+ * bevel_width_m, reference_distance_m, size_m:[min, max], note}. texel_density = the model's own
+ * value when set. Pixel models get the class they name (or "prop") with texel_density = px per unit.
  */
 export function classSpec(def) {
   const name = def && def.class && CLASSES[def.class] ? def.class : DEFAULT_CLASS;
   const C = CLASSES[name];
   const td = isSmooth(def) ? Number(def.texel_density ?? C.texel_density) : Number(def?.scale ?? PIXEL_PPU);
-  return { name, texel_density: td, triangle_budget: [...C.triangle_budget], crease_angle: C.crease_angle, bevel_width_m: C.bevel_width_m, reference_distance_m: C.reference_distance_m, note: C.note };
+  return { name, texel_density: td, triangle_budget: [...C.triangle_budget], crease_angle: C.crease_angle, bevel_width_m: C.bevel_width_m, reference_distance_m: C.reference_distance_m, size_m: [...C.size_m], note: C.note };
 }
-/** Internal units per metre: texel_density in smooth, scale (px per unit) in pixel. */
+/** Internal units per metre: 32 in smooth (fixed), scale (px per unit) in pixel. */
 export function unitsPerMetre(def) {
-  if (isSmooth(def)) return isInternal(def) ? Number(def.scale) : classSpec(def).texel_density;
+  if (isSmooth(def)) return UNITS_PER_METRE;
   return Number(def?.scale ?? PIXEL_PPU);
 }
-/** Metres -> internal units of def (smooth: texels; pixel: px). */
+/** Texels per internal unit: texel_density / 32 in smooth, 1 in pixel (1 px = 1 texel). */
+export function texelScale(def) { return isSmooth(def) ? classSpec(def).texel_density / UNITS_PER_METRE : 1; }
+/** Metres -> internal units of def. */
 export function fromMetres(def, m) { return Number(m) * unitsPerMetre(def); }
 /** Internal units of def -> metres. */
 export function toMetres(def, v) { return Number(v) / unitsPerMetre(def); }
@@ -66,6 +76,19 @@ export function partDensity(p) {
   if (!p) return 1;
   const v = p.type === 'greeble' ? p.texel_weight : p.density ?? p.texel_weight;
   return v === undefined || v === null ? 1 : Number(v);
+}
+
+// ---------- texel scale while building ----------
+// Builders compute world-tiled UVs (1 texel = 1 internal unit in pixel). buildModel sets the current
+// texel scale around its own builds; the UV sites multiply by it (exactly 1 in pixel: unchanged).
+let CURRENT_TS = 1;
+/** Texels per internal unit of the model being built (1 outside smooth builds). */
+export function curTexelScale() { return CURRENT_TS; }
+/** Run fn with the texel scale ts (restored afterwards, also on throw). */
+export function withTexelScale(ts, fn) {
+  const prev = CURRENT_TS;
+  CURRENT_TS = ts;
+  try { return fn(); } finally { CURRENT_TS = prev; }
 }
 
 // ---------- validation (create / update) ----------
@@ -82,66 +105,90 @@ export function normStyle(def, { prev = null } = {}) {
   const smooth = isSmooth(def);
   if (!smooth) {
     for (const k of ['class', 'texel_density']) if (def[k] !== undefined) { delete def[k]; notes.push(`${k} applies to style:"smooth" only (pixel: 1 px = 1 texel, ${PIXEL_PPU} px per unit): ignored, not stored`); }
+    if (prev && isSmooth(prev) && prev.scale !== undefined && Number(def.scale) === Number(prev.scale)) delete def.scale; // leaving smooth: no stale scale
+    const dens = (def.parts || []).map((p, i) => (p && typeof p === 'object' && p.type !== 'greeble' && p.density !== undefined ? i : -1)).filter((i) => i >= 0);
+    if (dens.length) {
+      def.parts = def.parts.map((p, i) => (dens.includes(i) ? (({ density, ...rest }) => rest)(p) : p));
+      notes.push(`part ${dens.join(', ')}: density (texel density weight) applies to style:"smooth" only (pixel: 1 px = 1 texel): ignored, not stored`);
+    }
   } else {
     if (def.texel_density !== undefined) {
       const td = Number(def.texel_density);
-      if (!Number.isFinite(td) || td < DENSITY_RANGE[0] || td > DENSITY_RANGE[1]) throw new Error(`texel_density must be ${DENSITY_RANGE[0]}..${DENSITY_RANGE[1]} px per metre (class ${def.class ?? DEFAULT_CLASS} default ${classSpec({ ...def, texel_density: undefined }).texel_density})`);
+      if (typeof def.texel_density === 'boolean' || !Number.isFinite(td) || td < DENSITY_RANGE[0] || td > DENSITY_RANGE[1]) throw new Error(`texel_density must be a number ${DENSITY_RANGE[0]}..${DENSITY_RANGE[1]} px per metre (got ${JSON.stringify(def.texel_density)}; class ${def.class ?? DEFAULT_CLASS} default ${classSpec({ ...def, texel_density: undefined }).texel_density})`);
       def.texel_density = td;
     }
-    const td = classSpec(def).texel_density;
-    // scale mirrors texel_density in smooth (readers of def.scale get internal units per metre)
-    if (def.scale !== undefined && Number(def.scale) !== td && !(prev && isSmooth(prev) && Number(def.scale) === Number(prev.scale))) throw new Error(`scale is not set in style:"smooth" (it is texel_density, ${td} px per metre): set texel_density instead, or remove scale`);
-    def.scale = td;
-    if (def.grid !== undefined && !(Number(def.grid) > 0)) throw new Error('grid must be > 0 metres in style:"smooth" (cell size; default 1)');
-  }
-  if (smooth) for (const [i, p] of (def.parts || []).entries()) {
-    if (!p) continue;
-    for (const k of p.type === 'greeble' ? ['texel_weight'] : ['density', 'texel_weight']) {
-      if (p[k] === undefined) continue;
-      const v = Number(p[k]);
-      if (!Number.isFinite(v) || v <= 0 || v > 64) throw new Error(`part ${i}: ${k} must be a texel density weight > 0 and <= 64 (1 = the model's texel_density, 2 = twice the texels)`);
+    // smooth: internal units are fixed at 32 per metre, so scale is never stored
+    if (def.scale !== undefined && Number(def.scale) !== UNITS_PER_METRE && !(prev && Number(def.scale) === Number(prev.scale))) throw new Error(`scale is not set in style:"smooth" (the glb is in metres; texture resolution is texel_density, now ${classSpec(def).texel_density} px per metre): remove scale, or set texel_density`);
+    delete def.scale;
+    if (def.grid !== undefined && !(Number(def.grid) > 0)) throw new Error(`grid must be > 0 metres in style:"smooth" (cell size; default 1; got ${JSON.stringify(def.grid)})`);
+    for (const [i, p] of (def.parts || []).entries()) {
+      if (!p) continue;
+      for (const k of p.type === 'greeble' ? ['texel_weight'] : ['density', 'texel_weight']) {
+        if (p[k] === undefined) continue;
+        const v = Number(p[k]);
+        if (!Number.isFinite(v) || v <= 0 || v > 64) throw new Error(`part ${i}: ${k} must be a texel density weight > 0 and <= 64 (1 = the model's texel_density, 2 = twice the texels); got ${JSON.stringify(p[k])}`);
+      }
+      if (p.px_size !== undefined && !(Number(p.px_size) > 0)) throw new Error(`part ${i}: px_size must be > 0 metres per canvas pixel (got ${JSON.stringify(p.px_size)})`);
     }
   }
   if (prev && styleOf(prev) !== styleOf(def)) notes.push(`style changed ${styleOf(prev)} -> ${styleOf(def)}: part sizes are NOT converted (${styleOf(def) === 'smooth' ? fixUnits : 'pixel parts are in px, 32 px = 1 m'}); check bounds in this reply`);
   return notes;
 }
+/** Size sanity (smooth): bounds implausible for the class -> warning text with a fix, or null. */
+export function sizeWarning(def, sizeM) {
+  if (!isSmooth(def)) return null;
+  const c = classSpec(def), big = Math.max(...sizeM);
+  if (!(big > 0)) return null;
+  if (big > c.size_m[1]) return `${+big.toFixed(3)} m across is implausible for class ${c.name} (expected up to ${c.size_m[1]} m): smooth parts are in METRES; if these are px numbers, divide them by 32 (or pick a larger class)`;
+  if (big < c.size_m[0]) return `${+big.toFixed(4)} m across is implausibly small for class ${c.name} (expected at least ${c.size_m[0]} m): smooth parts are in metres (1 = 1 m, 0.01 = 1 cm)`;
+  return null;
+}
 
 // ---------- metres -> internal units ----------
-// Length-valued fields per part type (everything else, e.g. segments, seed, degrees, factors,
-// canvas pixels, stays as given). n = number, v = list of numbers, vv = list of lists of numbers,
-// [i..] = only those indices of each inner list (hull plan [t, half_w]).
+// Length-valued options per part type and per assembly (everything else: counts, degrees, seeds,
+// factors, fractions, textures, canvas pixels, stays as given). n = number, v = list of numbers,
+// vv = list of lists of numbers, [i..] = only those indices of each inner list (hull plan [t, half_w]).
+// NOT_LENGTH lists the options known NOT to be lengths: test/style.test.js fails when a builder or
+// assembly reads an option that is in neither list, so a new length cannot slip in unconverted.
 const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble' };
 const GREEBLE = { w: 'n', d: 'n', size: 'v', height: 'v', grid: 'n', gap: 'n', margin: 'n', avoid: 'vv' };
-const TYPE_LENGTHS = {
+const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n' };
+const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'vv' };
+const PILLAR = { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n', cap_h: 'n' };
+const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n' };
+const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
+const WING = { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', root_x: 'n' };
+const TURRET = { r: 'n', h: 'n', barrel_len: 'n', barrel_r: 'n' };
+const LADDER = { h: 'n', w: 'n' };
+export const LENGTHS = {
+  // builders
   box: BOXLIKE, inset: BOXLIKE, wall: BOXLIKE, floor: BOXLIKE, slab: BOXLIKE, ledge: BOXLIKE, corner: BOXLIKE,
-  pillar: { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n' },
-  column: { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n' },
+  pillar: PILLAR, column: PILLAR,
   arch: { span: 'n', spring: 'n', border: 'n', w: 'n', h: 'n', d: 'n', res: 'n', broken: 'broken' },
-  vault: { span: 'n', border: 'n', d: 'n', spring: 'n' },
-  stairs: { rise: 'n', run: 'n', w: 'n' },
+  vault: { span: 'n', border: 'n', d: 'n', spring: 'n', w: 'n', h: 'n', res: 'n', broken: 'broken' },
+  stairs: { rise: 'n', run: 'n', w: 'n', step_h: 'n', step_d: 'n' },
   balustrade: { w: 'n', h: 'n', d: 'n', rail: 'n' },
   roof: { w: 'n', d: 'n', h: 'n' },
   rubble: { w: 'n', d: 'n', size: 'v' },
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
-  cylinder: { r: 'n', h: 'n', r_top: 'n', r_bottom: 'n' },
-  cone: { r: 'n', h: 'n', r_top: 'n', r_bottom: 'n' },
-  prism: { r: 'n', h: 'n', r_top: 'n', r_bottom: 'n' },
+  cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'vv', d: 'n', shift_end: 'v', about: 'v' },
   loft: { points: 'vv', d: 'n', shift_end: 'v', about: 'v' },
-  tube: { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', profile: 'vv' },
-  sweep: { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', profile: 'vv' },
+  extrude: { depth: 'canvas', min_depth: 'canvas' },
+  lathe: { simplify: 'canvas' },
+  tube: SWEEP, sweep: SWEEP,
   greeble: GREEBLE,
-  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' } },
-  truss: { from: 'v', to: 'v', length: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
-  beam: { from: 'v', to: 'v', s: 'n' },
+  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n' },
+  truss: { from: 'v', to: 'v', length: 'n', l: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
+  beam: { from: 'v', to: 'v', s: 'n', size: 'n' },
   revolve: { profile: 'vv' },
   dome: { r: 'n', h: 'n' },
   rock: { w: 'n', h: 'n', d: 'n' },
-  wing_panel: { span: 'n', root: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n' },
-  catwalk: { len: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
+  wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n' },
+  catwalk: { len: 'n', d: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
   landing_pad: { w: 'n', h: 'n' },
-  decal: { px: 'n', len: 'n' },
+  decal: { px: 'n' },
   neon: { px: 'n', r: 'n' },
   sign: { w: 'n', h: 'n', d: 'n' },
   holo: { w: 'n', h: 'n' },
@@ -149,17 +196,155 @@ const TYPE_LENGTHS = {
   god_ray: { w: 'n', h: 'n' },
   container: { w: 'n', h: 'n', d: 'n' },
   light: { range: 'n', size: 'v', bulb: 'n' },
+  marker: {},
+  // assemblies (kitparts.js, kitship.js, kitrooms.js)
+  canopy: { len: 'n', length: 'n', w: 'n', h: 'n', sill: 'n' },
+  engine: ENGINE, thruster: ENGINE,
+  wing: WING, fin: WING,
+  landing_gear: { h: 'n', r: 'n', door_w: 'n', door_d: 'n' },
+  ramp: { w: 'n', len: 'n', length: 'n', thick: 'n' },
+  cargo_door: { w: 'n', d: 'n', len: 'n', thick: 'n' },
+  turret: TURRET, rotary_cannon: TURRET,
+  hardpoint: { len: 'n', missile_r: 'n' },
+  antenna: { h: 'n' },
+  sensor_dome: { r: 'n' },
+  rcs_quad: { s: 'n', size: 'n' },
+  intake: { w: 'n', h: 'n', d: 'n', depth: 'n' },
+  vent: { w: 'n', d: 'n' },
+  armor_plate: { w: 'n', d: 'n', h: 'n' },
+  container_rack: { size: 'v', gap: 'n', frame_size: 'n' },
+  corridor: ROOM, room: ROOM, airlock: ROOM, bridge: ROOM, engine_room: ROOM, quarters: ROOM, cargo_bay: ROOM, hangar: ROOM, med_bay: ROOM, armoury: ROOM,
+  door: { w: 'n', h: 'n', thick: 'n' },
+  ladder: LADDER, ladder_cage: LADDER,
+  lift: { w: 'n', d: 'n', travel: 'n' },
+  seat: {}, stool: {}, chair: {}, terminal: {}, pilot_seat: {},
+  console: { w: 'n' },
+  tower: { h: 'n', w: 'n' },
+  dish: { r: 'n', depth: 'n', mount_h: 'n' },
+  tank: { r: 'n', h: 'n', leg_h: 'n' },
+  silo: { r: 'n', h: 'n' },
+  crane: { h: 'n', boom: 'n' },
+  gantry: { span: 'n', h: 'n', trolley: 'n' },
+  pipeline: { path: 'vv', r: 'n', supports: 'n' },
+  scaffold: { w: 'n', d: 'n', h: 'n' },
+  hangar_shell: { w: 'n', d: 'n', h: 'n', thick: 'n' },
+  hab_module: { len: 'n', r: 'n' },
+  rock_platform: { w: 'n', d: 'n', h: 'n' },
+  shaft: { r: 'n', depth: 'n', walk_w: 'n' },
+  atrium: { w: 'n', d: 'n', h: 'n', balcony: 'n' },
+  bridge_walk: { len: 'n', w: 'n' },
+  lift_shaft: { h: 'n', w: 'n', ride: 'n' },
+  cable_web: { from: 'v', to: 'v', sag: 'n', spread: 'n' },
+  pipe_wall: { w: 'n', h: 'n' },
+  market_stall: { w: 'n', d: 'n', h: 'n' },
+  sign_frame: { w: 'n', h: 'n', px: 'n', hang: 'n' },
+  gun_pod: { len: 'n', r: 'n', barrel_len: 'n' },
+  fairing: { len: 'n', w: 'n', h: 'n' },
+  hinge: { len: 'n', r: 'n' },
+  stair_run: { h: 'n', w: 'n', max_rise: 'n', going: 'n' },
+  crate: { size: 'n', h: 'n' },
+  barrel: { size: 'n' },
+  figure: { h: 'n' },
+  glazing: { inset: 'n', mullion: 'n', frame: 'n' },
+  ring_door: { r: 'n' },
+  screen_arm: { reach: 'n', w: 'n', h: 'n' },
+  locker_wall: { w: 'n', h: 'n', d: 'n', y: 'n' },
+  portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
 };
+/** Options read by every builder / assembly that are not lengths. */
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'material', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'cell', 'density', 'texel_weight', 'px_size'];
+/** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
+export const NOT_LENGTH = {
+  extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
+  lathe: ['axis', 'smooth', 'wrap'],
+  plane: ['facing'],
+  cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
+  arch: ['holes', 'point', 'solid', 'voxel'],
+  vault: ['point'],
+  stairs: ['riser', 'steps', 'tread'],
+  rubble: ['flatness', 'tilt'],
+  shape: ['plane', 'scale_end'],
+  loft: ['plane', 'scale_end'],
+  balustrade: ['baluster'],
+  box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture'],
+  pillar: ['flat'], column: ['flat'],
+  sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve'],
+  greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
+  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv'],
+  truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
+  beam: ['caps', 'up'],
+  revolve: ['arc', 'inside', 'smooth', 'wrap'],
+  dome: ['rings', 'sphere', 'base'],
+  rock: ['detail', 'flat_top', 'rough'],
+  wing_panel: ['dihedral', 'root_cap', 'section'],
+  catwalk: ['grate_color', 'kick', 'rail', 'rail_texture', 'rails', 'room'],
+  landing_pad: ['hazard', 'light_color', 'lights', 'line', 'mark', 'round'],
+  neon: ['backing', 'backing_color', 'spacing', 'strokes'],
+  sign: ['bg', 'double'],
+  fog_card: ['cross', 'dir', 'falloff', 'steps'],
+  light: ['intensity', 'shadow', 'dir', 'cone', 'angle'],
+  marker: ['data', 'dir'],
+  decal: ['bg', 'color2', 'dir', 'len', 'stencil'],
+  canopy: ['cockpit', 'hinge', 'ribs', 'rings', 'seat', 'seat_scale'],
+  engine: ['housing', 'nozzle', 'petal_flare', 'petals', 'straps'],
+  wing: ['dihedral', 'fold', 'fold_angle', 'nav_lights', 'section', 'side', 'vtol'],
+  landing_gear: ['bay', 'deployed', 'door', 'foot', 'hull', 'piston', 'retract'],
+  ramp: ['hazard', 'tread'],
+  turret: ['barrel', 'barrels', 'scan'],
+  hardpoint: ['missile', 'payload'],
+  sensor_dome: ['dome'],
+  vent: ['slats'],
+  armor_plate: ['bolt', 'bolts', 'steps'],
+  container_rack: ['colors', 'cols', 'fill', 'layers', 'rows'],
+  corridor: ['cells', 'grate', 'greebles', 'len', 'shape', 'wall'],
+  room: ['cells', 'cw', 'cd', 'ribs', 'lights', 'pipes', 'light_color', 'trim', 'ceiling', 'seats', 'holo_text', 'core_color', 'metal', 'pipe', 'fabric', 'locker', 'rack', 'mark', 'inner_open', 'outer_open', 'floor', 'wall', 'grate'],
+  door: ['hazard'],
+  airlock: ['hazard'],
+  ladder: ['grab'],
+  lift: ['floor', 'rail'],
+  seat: ['pad'], stool: ['pad'], chair: ['pad'],
+  console: ['screen', 'screen_color', 'screens'],
+  terminal: ['screen', 'small'],
+  pilot_seat: ['leather'],
+  tower: ['beacon', 'deck', 'platforms'],
+  dish: ['mount', 'tilt'],
+  tank: ['band', 'bands', 'ladder', 'legs'],
+  silo: ['roof'],
+  crane: ['cab'],
+  pipeline: ['curve'],
+  scaffold: ['levels'],
+  hab_module: ['window'],
+  rock_platform: ['deck', 'rock'],
+  shaft: ['deck', 'levels'],
+  atrium: ['deck', 'levels'],
+  lift_shaft: ['floor'],
+  cable_web: ['lamps', 'spread_seed'],
+  pipe_wall: ['pipe'],
+  market_stall: ['awning', 'counter', 'lamp', 'neon', 'sign', 'sign_color'],
+  sign_frame: ['hang_color'],
+  gun_pod: ['barrel', 'barrels'],
+  fairing: ['groove', 'rings'],
+  stair_run: ['rail', 'room'],
+  crate: ['yaw'],
+  figure: ['pose'],
+  glazing: ['hull', 't', 'u', 'cols', 'rows'],
+  screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
+  locker_wall: ['label', 'slots', 'covers', 'cols'],
+};
+for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
+/** Is option `key` of part type `type` classified (length or not length)? */
+export function classified(type, key) {
+  return !!(LENGTHS[type] && LENGTHS[type][key] !== undefined) || key in COMMON || NOT_LENGTH_COMMON.includes(key) || (NOT_LENGTH[type] || []).includes(key);
+}
 /** Fields converted on every part (placement). */
-const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace' };
+const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays' };
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
   if (v === undefined || v === null) return v;
   const s = (x) => (isNum(x) ? Number(x) * k : x);
   if (kind === 'n') return isNum(v) ? Number(v) * k : v;
-  if (kind === 'v') return Array.isArray(v) ? v.map(s) : s(v);
-  if (kind === 'nv') return Array.isArray(v) ? v.map(s) : s(v);
+  if (kind === 'v' || kind === 'nv') return Array.isArray(v) ? v.map(s) : s(v);
   if (kind === 'vv') return Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map(s) : s(r))) : v;
   if (Array.isArray(kind)) return Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map((x, i) => (kind.includes(i) ? s(x) : x)) : r)) : v;
   if (kind === 'bevel') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? { ...v, ...(v.width !== undefined ? { width: s(v.width) } : {}) } : v;
@@ -167,6 +352,9 @@ function conv(v, kind, k) {
   if (kind === 'insets') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { rect: 'v', depth: 'n' }, k) : x)) : v;
   if (kind === 'greeble') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, GREEBLE, k) : x)) : v && typeof v === 'object' ? convFields(v, GREEBLE, k) : v;
   if (kind === 'plates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { lift: 'n' }, k) : x)) : v;
+  if (kind === 'boxes') return Array.isArray(v) ? v.map((o) => (o && typeof o === 'object' ? convFields(o, { min: 'v', max: 'v' }, k) : o)) : v;
+  if (kind === 'overlays') return Array.isArray(v) ? v.map((o) => (o && typeof o === 'object' ? convFields(o, { falloff: 'n', detail: 'n', noise: 'n', lift: 'n' }, k) : o)) : v;
+  if (kind === 'room_openings') return v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([side, list]) => [side, Array.isArray(list) ? list.map((o) => (o && typeof o === 'object' ? convFields(o, { w: 'n', h: 'n', sill: 'n' }, k) : o)) : list])) : v;
   if (kind === 'displace') {
     if (isNum(v)) return Number(v) * k;
     return v && typeof v === 'object' ? convFields(v, { scale: 'n', bias: 'n', tolerance: 'n' }, k) : v;
@@ -176,40 +364,102 @@ function conv(v, kind, k) {
 }
 function convFields(o, table, k) {
   const out = { ...o };
-  for (const [f, kind] of Object.entries(table)) if (out[f] !== undefined) out[f] = conv(out[f], kind, k);
+  for (const [f, kind] of Object.entries(table)) if (out[f] !== undefined && kind !== 'canvas') out[f] = conv(out[f], kind, k);
   return out;
 }
-/** One part, metres -> internal units (k = units per metre). */
+/**
+ * One part, metres -> internal units (k = units per metre). extrude / lathe: one canvas pixel =
+ * px_size metres (default 1/32 m, the pixel equivalent); their metre lengths (depth, min_depth,
+ * simplify) become canvas pixels, and _canvas_scale (internal units per canvas pixel) is applied to
+ * the built mesh when px_size is set.
+ */
 export function partToInternal(p, k) {
   if (!p || typeof p !== 'object') return p;
   let q = convFields(p, COMMON, k);
   if (Array.isArray(p.pivot) && p.pivot.length === 3) q.pivot = p.pivot.map((x) => (isNum(x) ? Number(x) * k : x));
-  const t = TYPE_LENGTHS[p.type];
+  const t = LENGTHS[p.type];
   if (t) q = convFields(q, t, k);
+  if (p.type === 'extrude' || p.type === 'lathe') {
+    const perPx = p.px_size !== undefined ? Number(p.px_size) * k : 1; // internal units per canvas pixel
+    for (const [f, kind] of Object.entries(t)) if (kind === 'canvas' && isNum(q[f])) q[f] = (Number(q[f]) * k) / perPx;
+    if (perPx !== 1) q._canvas_scale = perPx;
+    delete q.px_size;
+  }
   return q;
 }
 const atOf = (o, k) => (o && typeof o === 'object' && Array.isArray(o.at) ? { ...o, at: o.at.map((x) => (isNum(x) ? Number(x) * k : x)) } : o);
 const mapVals = (o, fn) => (o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([n, v]) => [n, fn(v)])) : o);
-/** pose / clip-key {parts:{<node>:{at}}} offsets in metres -> internal. */
-const partsAt = (x, k) => (x && typeof x === 'object' && x.parts && typeof x.parts === 'object' ? { ...x, parts: mapVals(x.parts, (o) => atOf(o, k)) } : x);
+/** pose / clip-key {parts:{<node>:{at}}} offsets: metres -> internal (k = 32) or back (k = 1/32). */
+export function partsOffsets(parts, k) { return mapVals(parts, (o) => atOf(o, k)); }
+const partsAt = (x, k) => (x && typeof x === 'object' && x.parts && typeof x.parts === 'object' ? { ...x, parts: partsOffsets(x.parts, k) } : x);
 
 /**
- * Smooth definition (metres) -> internal definition (texel units, scale = texel_density). Pixel and
+ * Smooth definition (metres) -> internal definition (32 units per metre). Pixel and
  * already-internal definitions are returned unchanged. The stored definition is never mutated.
  */
 export function toInternal(def) {
   if (!def || !isSmooth(def) || isInternal(def)) return def;
-  const spec = classSpec(def), k = spec.texel_density;
-  const out = { ...def, scale: k, class: spec.name, texel_density: k };
+  const spec = classSpec(def), k = UNITS_PER_METRE;
+  const out = scaleLengths({ ...def, grid: def.grid ?? 1 }, k);
+  Object.assign(out, { scale: k, class: spec.name, texel_density: spec.texel_density });
   Object.defineProperty(out, INTERNAL, { value: true, enumerable: true });
-  out.grid = Number(def.grid ?? 1) * k;
+  return out;
+}
+/**
+ * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
+ * metres, e.g. to restate a pixel model in smooth). Tables: LENGTHS (parts and assemblies) + COMMON
+ * (placement), plus grid, uv_origin, origin, merge.weld, overlays, sockets, poses, clips, weapon,
+ * cull and skeleton.height. Returns a new definition; the input is not mutated.
+ */
+export function scaleLengths(def, k) {
+  const out = { ...def };
+  if (isNum(def.grid)) out.grid = Number(def.grid) * k;
   if (Array.isArray(def.uv_origin)) out.uv_origin = def.uv_origin.map((x) => Number(x) * k);
   if (Array.isArray(def.origin)) out.origin = def.origin.map((x) => Number(x) * k);
   if (def.merge && typeof def.merge === 'object' && def.merge.weld !== undefined) out.merge = { ...def.merge, weld: Number(def.merge.weld) * k };
+  if (Array.isArray(def.overlays)) out.overlays = conv(def.overlays, 'overlays', k);
   if (Array.isArray(def.parts)) out.parts = def.parts.map((p) => partToInternal(p, k));
   if (def.sockets) out.sockets = mapVals(def.sockets, (s) => atOf(s, k));
   if (def.poses) out.poses = mapVals(def.poses, (p) => partsAt(p, k));
   if (def.clips) out.clips = mapVals(def.clips, (c) => (c && Array.isArray(c.keys) ? { ...c, keys: c.keys.map((x) => partsAt(x, k)) } : c));
+  if (def.weapon && typeof def.weapon === 'object') out.weapon = weaponToInternal(def.weapon, k);
+  if (def.cull && typeof def.cull === 'object') out.cull = convFields(def.cull, { rooms: 'boxes', portals: 'boxes' }, k);
+  if (def.skeleton && typeof def.skeleton === 'object' && isNum(def.skeleton.height)) out.skeleton = { ...def.skeleton, height: Number(def.skeleton.height) * k };
+  return out;
+}
+/** weapon setting lengths: grip / attachment points {part, at}, carry state offsets at, standoff. */
+function weaponToInternal(w, k) {
+  const pt = (v) => atOf(v, k); // socket names stay as they are
+  const out = { ...w };
+  if (w.grips && typeof w.grips === 'object') out.grips = mapVals(w.grips, pt);
+  if (w.attachments && typeof w.attachments === 'object') out.attachments = mapVals(w.attachments, (a) => (a && typeof a === 'object' ? { ...a, ...Object.fromEntries(['grip_support', 'muzzle', 'optic'].filter((f) => a[f] !== undefined).map((f) => [f, pt(a[f])])) } : a));
+  if (w.states && typeof w.states === 'object') out.states = mapVals(w.states, pt);
+  if (isNum(w.standoff)) out.standoff = Number(w.standoff) * k;
+  return out;
+}
+/**
+ * A part patch set {<part index|name>: {..fields}} written in metres -> internal units, resolved
+ * against `parts` (the expanded part list the patch is applied to, as in pixel); the target part's
+ * type (or the patch's own type) picks the length table. Used by morph / preview variants (set).
+ */
+export function setToInternal(parts, set) {
+  if (!set || typeof set !== 'object') return set;
+  const out = {};
+  for (const [key, patch] of Object.entries(set)) {
+    if (!patch || typeof patch !== 'object') { out[key] = patch; continue; }
+    const p = /^\d+$/.test(key) ? parts[Number(key)] : parts.find((x) => x && (x.name === key || x.id === key));
+    const type = patch.type ?? p?.type;
+    const { type: _t, ...q } = partToInternal({ ...patch, type }, UNITS_PER_METRE);
+    out[key] = patch.type !== undefined ? { ...q, type } : q;
+  }
+  return out;
+}
+/** Action args on a smooth model (preview / render / hold): parts offsets and pivot in metres -> internal. */
+export function argsToInternal(def, a) {
+  if (!isSmooth(def) || !a) return a;
+  const k = UNITS_PER_METRE, out = { ...a };
+  if (a.parts && typeof a.parts === 'object' && !Array.isArray(a.parts)) out.parts = partsOffsets(a.parts, k);
+  if (Array.isArray(a.pivot)) out.pivot = a.pivot.map((x) => (isNum(x) ? Number(x) * k : x));
   return out;
 }
 
