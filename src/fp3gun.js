@@ -330,6 +330,10 @@ export function gunDef3(spec) {
   const sr = Math.sin((gRake * Math.PI) / 180);
   lay(gp, [0.35 - gD - gLen * sr, 0.35], [gTop - gLen, gTop], [-gW / 2, gW / 2], { type: gT, len: gLen, w: gW, rake: gRake, material: gMat });
   sockets.grip = { at: [0, 0, 0] };
+  { // grip_mid: the middle of the grip block's rear half (where the trigger hand's palm seats), rake applied
+    const ca = Math.cos((gRake * Math.PI) / 180), h = gLen * 0.5, zc = -(0.35 - gD * 0.5);
+    sockets.grip_mid = { at: [0, +(gTop - h * ca).toFixed(3), +(zc + h * sr).toFixed(3)] };
+  }
   // stock
   const st = get('stock');
   if (st && st.type !== 'none') {
@@ -470,8 +474,10 @@ export function gunDef3(spec) {
       }
     } else if (t === 'rag') {
       const g = layout.find((l) => l.kind === 'grip');
-      for (let i = 0; i < 3; i++) P(boxR([0.5 - (gp.d ?? 3.4) - 0.05, 0.5 + 0.05], [gTop - 2.2 - i * 1.6, gTop - 0.8 - i * 1.6], [-g.w / 2 - 0.22 - 0.05 * i, g.w / 2 + 0.22 + 0.05 * i], mat, { bevel: 0.15, rotate: [-g.rake + (i - 1) * 5, 0, 0], pivot: [0, g.len - 1 - i * 1.6, 0] }));
-      P(boxR([-0.1, 0.5], [gTop - 7, gTop - 2.5], [g.w / 2 + 0.1, g.w / 2 + 0.4], mat, { bevel: 0.1, rotate: [-g.rake - 8, 0, 0], pivot: [0, 4, 0] }));
+      // strips wrapped round the grip: same rake and pivot (the grip top) as the grip block, a hair proud of it
+      const gd = gp.d ?? 3.4;
+      for (let i = 0; i < 3; i++) P(boxR([0.35 - gd - 0.12, 0.35 + 0.12], [gTop - 2.2 - i * 1.6, gTop - 0.8 - i * 1.6], [-g.w / 2 - 0.16 - 0.04 * i, g.w / 2 + 0.16 + 0.04 * i], mat, { bevel: 0.15, rotate: [-g.rake + (i - 1) * 1.5, 0, 0], pivot: [0, 2.2 + i * 1.6, 0] }));
+      P(boxR([-0.2, 0.3], [gTop - 7, gTop - 2.5], [g.w / 2 + 0.1, g.w / 2 + 0.35], mat, { bevel: 0.1, rotate: [-g.rake, 0, 0], pivot: [0, 7, 0] }));
       lay(d, g.f, g.u, [-g.w / 2 - 0.4, g.w / 2 + 0.4], { type: t });
     } else if (t === 'rivets' || t === 'screws') {
       const row = d.row ?? [[rf0 + 2, ru0 + rH * 0.8], [rf1 - 2, ru0 + rH * 0.8]], n = d.count ?? 4;

@@ -48,8 +48,13 @@ export const MAT3_DEFS = {
   skin_light: M('#d2a07c', 'skin', { soft: true }),
   skin_mid: M('#c48a66', 'skin', { soft: true }),
   skin_dark: M('#8a5a3e', 'skin', { soft: true }),
+  skin_light_palm: M('#dcae8e', 'skin', { soft: true }),
+  skin_mid_palm: M('#d29c7a', 'skin', { soft: true }),
+  skin_dark_palm: M('#a87252', 'skin', { soft: true }),
   nail: M('#e0b89c', 'skin', { steps: 3, soft: true }),
-  glove_leather: M('#3d3631', 'cloth', { spec: 0.25 }),
+  glove_leather: M('#4a382b', 'cloth', { spec: 0.25 }),
+  glove_palm: M('#7d6248', 'cloth', { spec: 0.15 }),
+  glove_strap: M('#2b2622', 'cloth', { steps: 3, spec: 0.3 }),
   glove_knit: M('#4a4a44', 'cloth', { soft: true }),
   glove_seam: M('#241f1c', 'cloth', { steps: 3 }),
   sleeve_canvas: M('#5b5a3e', 'cloth', { soft: true }),
@@ -59,7 +64,7 @@ export const MAT3_DEFS = {
 };
 /** Kit (fppaint) albedo hexes -> fp3 materials, so kit guns render through fp3 too. */
 const KIT_ALIAS = { '#4a4f58': 'steel_parkerized', '#6a7079': 'steel_bare', '#30343c': 'steel_blued', '#3f413a': 'polymer_black', '#8a7a5c': 'wood_pale', '#55603f': 'paint_od', '#46474a': 'steel_dark', '#262624': 'rubber', '#4b5a3c': 'paint_od', '#8d939b': 'steel_bare' };
-const TINY = new Set(['nail', 'glove_seam', 'bore_dark', 'reticle', 'brass', 'rust_dark', 'cuff', 'rubber', 'electrical_tape', 'wood_charred']);
+const TINY = new Set(['nail', 'glove_seam', 'glove_strap', 'bore_dark', 'reticle', 'brass', 'rust_dark', 'cuff', 'rubber', 'electrical_tape', 'wood_charred']);
 
 const rgbOf = (h) => parseColor(h).slice(0, 3);
 const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
@@ -268,7 +273,29 @@ export function stylize(G, opts = {}) {
       const ax = part.axis ?? 2, u = [rx, ry, rz][ax];
       if (((u % 1.8) + 1.8) % 1.8 < tq) { ds -= 1; detail = true; }
     } else if (fam === 'cloth' || fam === 'skin') {
-      if (Mx.name === 'leather' || Mx.name === 'glove_leather') { if (vn(3, 13) > 0.72) ds -= 1; } else if (fam === 'cloth' && ((qx + qy + qz) & 1) && h(7) < 0.5) ds -= 1;
+      // hands / arms: no per-texel cloth speckle (it reads as dirt at sleeve scale); a few large worn patches only
+      if (CLS_HAND(G.cls[p])) { if (Mx.name !== 'bandage' && vn(5, 13) > 0.8) ds -= 1; }
+      else if (Mx.name === 'leather' || Mx.name === 'glove_leather') { if (vn(3, 13) > 0.72) ds -= 1; } else if (fam === 'cloth' && ((qx + qy + qz) & 1) && h(7) < 0.5) ds -= 1;
+    }
+    // hand sides (G.seg: low 6 bits = segment, 64 = palm side): palm creases + finger pad creases on the
+    // palm side, knuckle highlights + tendons on the back; stable in the bone's rest frame
+    let knuckle = 0;
+    if (CLS_HAND(G.cls[p]) && G.cls[p] === 2 && G.seg) {
+      const sg = G.seg[p] & 63, palmS = G.seg[p] & 64, bone = Math.round(cxq / 1000), a = cxq - bone * 1000, b = cyq, w = 0.55 * tq;
+      if (sg === 1 && palmS && bone === 0) {
+        const heart = a >= -4.2 && a <= 1.6 && Math.abs(b - (2.2 + (a + 4.2) * 0.245)) < w;
+        const head = a >= -3.4 && a <= 3.6 && Math.abs(b - (1.4 - (3.6 - a) * 0.11)) < w;
+        const life = a < 3.3 && b > -4.6 && b < 1.6 && Math.abs(Math.hypot(a - 3.7, b + 2.6) - 3.3) < w;
+        if (heart || head || life) { ds -= 1; detail = true; }
+      } else if (sg >= 2 && sg <= 16) {
+        const k = sg >= 14 ? sg - 13 : ((sg - 2) % 3) + 1;
+        if (palmS && b < 0.45 * tq + 0.05 && k > 1) { ds -= 1; detail = true; } // joint crease on the pad side
+        if (!palmS && k === 1 && b < 1.1) knuckle = 1;
+        if (!palmS && k === 2 && b < 0.6 && Mx.family === 'skin') { ds -= 1; detail = true; } // PIP wrinkle
+      } else if (sg === 1 && !palmS && Mx.family === 'skin') {
+        const t = (b + 3.5) / 7.5;
+        if (t > 0 && t < 1) for (const ax of [3.0, 1.0, -1.0, -2.9]) if (Math.abs(a - ax * (0.55 + 0.45 * t)) < w * 0.8) { ds += 1; detail = true; break; }
+      }
     }
     ds = Math.max(-2, Math.min(2, ds));
     // 4. light
@@ -279,6 +306,7 @@ export function stylize(G, opts = {}) {
     else if (Mx.soft) I = 0.18 + 0.82 * Math.pow(Math.max(0, 0.6 * ndl + 0.4), 1.3);
     else { I = 0.12 + 0.95 * Math.max(0, ndl) + 0.08 * ny; hi += Mx.spec * 0.45 * Math.pow(ndh, 16); }
     if (convexLit) hi += Mx.metal ? 0.16 : 0.1;
+    if (knuckle && ndl > 0.15) hi += 0.16;
     if (opts.flash) {
       const fp = opts.flash.pos, vx = fp[0] - pi[0], vy = fp[1] - pi[1], vz = fp[2] - pi[2], dl = Math.hypot(vx, vy, vz) || 1;
       I += (opts.flash.k ?? 1) * 0.55 * Math.max(0, (nx * vx + ny * vy + nz * vz) / dl) / (1 + (dl / 14) ** 2);
@@ -289,7 +317,8 @@ export function stylize(G, opts = {}) {
     let fb = (off.T ? Math.max(0, Math.min(1, I)) : Tband(I)) * (nb - 1) + 0.9 * ds;
     // object-space checker only where light really changes across the surface (curved parts): a flat
     // face has one value, and a checker over a whole face is noise, not a transition
-    if (dither === 'texel' && !G.flat[p]) { const fr = fb - Math.floor(fb); if (Math.abs(fr - 0.5) < 0.12) fb += (qx + qy + qz) & 1 ? 0.15 : -0.15; }
+    // (skin / gloves: clean bands, no checker)
+    if (dither === 'texel' && !G.flat[p] && !CLS_HAND(G.cls[p])) { const fr = fb - Math.floor(fb); if (Math.abs(fr - 0.5) < 0.12) fb += (qx + qy + qz) & 1 ? 0.15 : -0.15; }
     else if (dither === 'bayer') fb += ((BAYER4[y & 3][x & 3] + 0.5) / 16 - 0.5) * 0.55;
     let k = Math.max(0, Math.min(nb - 1, Math.round(fb)));
     const small = part.minor < 2 && !off.cap;

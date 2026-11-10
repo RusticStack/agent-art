@@ -8,8 +8,10 @@ import { ypr, mv } from './fp.js';
 import { FONT } from './fonts.js';
 import { cam3, proj3, rasterG, drawableOfNodes, m34 } from './fp3raster.js';
 import { stylize, autoTexel } from './fp3style.js';
+import { handChecks } from './fp3check.js';
 import { placeHip } from './fp3anim.js';
 import { gunDef3, patchBlocks, realism3, archetypeBlocks, normBlocks } from './fp3gun.js';
+import { gunCollider, solveGraspSafe, solveArm3, handMesh, armMesh, armsLook, xform, frameM, mFrame, mmul, GRASP3, handPose, frameMap, CUP0 } from './fp3hand.js';
 
 const r1 = (v) => Math.round(v * 10) / 10;
 
@@ -158,6 +160,136 @@ export const FP3_OPS = {
       next: real.pass ? `art_fp hold {name:"${name}"} puts the hands on it (or art_fp animate {name:"${name}"})` : `fix the listed rules with art_fp gun {name:"${name}", set:{<block id>:{...}}} (see art_help {topic:"fp", section:"realism"})`,
     };
   },
+};
+
+// ---------- hold: hands on the gun ----------
+/** Default grips: R = trigger hand on `grip`; L = pump / support / pistol cup. */
+export function defaultGrips(def) {
+  const S = def.sockets || {}, cls = def.fp?.class;
+  const L = S.pump ? { at: 'pump', grasp: 'pump' } : cls === 'pistol' ? { at: 'grip', grasp: 'support_pistol' } : { at: S.support ? 'support' : 'grip', grasp: 'support' };
+  return { R: { at: 'grip', grasp: 'grip' }, L };
+}
+/** Solve both hands for a rig at a pose (gun space). grips: {R, L} merged over the defaults. */
+export function solveHands(rig, def, grips, arms, pose = new Map(), trigger = 'indexed') {
+  const g = { ...defaultGrips(def) };
+  for (const k of ['R', 'L']) if (grips?.[k] === null) g[k] = null; else if (grips?.[k]) g[k] = { ...g[k], ...grips[k] };
+  const col = gunCollider(rig.info, pose), { sockets } = posedWorld(rig.info, pose, { mesh: false });
+  const sk = (n) => { const s = sockets.get('socket_' + n); if (!s) throw new Error(`grips: no socket "${n}" (sockets: ${[...sockets.keys()].map((k) => k.slice(7)).join(', ')})`); return s.pos; };
+  if (sockets.has('socket_trigger')) col.trigger = sockets.get('socket_trigger').pos;
+  const out = {}, scale = arms?.scale ?? 1, gloved = (arms?.glove ?? 'fingerless_leather') !== 'none';
+  for (const side of ['R', 'L']) {
+    const gr = g[side];
+    if (!gr) continue;
+    if (!GRASP3[gr.grasp || 'grip']) throw new Error(`grips.${side}.grasp: unknown "${gr.grasp}" (grasps: ${Object.keys(GRASP3).join(', ')})`);
+    // the trigger grasp seats on the grip block's middle (grip_mid), not on the gun origin above it
+    const at = (gr.at || 'grip') === 'grip' && (gr.grasp || 'grip') === 'grip' && sockets.has('socket_grip_mid') ? 'grip_mid' : gr.at || 'grip';
+    const r = solveGraspSafe(col, sk(at), { ...gr, gloved }, side, scale);
+    if (r.trigger_on && (gr.trigger ?? trigger) === 'on') r.joints = { ...r.joints, index: r.trigger_on };
+    out[side] = { ...r, side, at: gr.at || 'grip', grip: gr, graspDef: GRASP3[gr.grasp || 'grip'] };
+  }
+  out.col = col;
+  return out;
+}
+
+/** Drawables of the hands (cls 2) + arms (cls 1) for a gun -> eye matrix. */
+/** cam (optional): the solver then keeps elbows off-frame when the wrist allows it (G6). */
+export function handDrawables(hands, eyeM, look, cam = null) {
+  const out = [], arms = {};
+  for (const side of ['R', 'L']) {
+    const h = hands[side];
+    if (!h) continue;
+    const M = mmul(eyeM, frameM(h.H)), He = mFrame(M);
+    h.eyeFrame = M; h.scale = look.scale; h.bones = handPose(h.joints, side, look.scale);
+    out.push({ ...xform(handMesh(h.joints, look, side), M), cls: 2, side });
+    const off = cam && ((E) => { const z = -E[2]; if (z <= cam.near) return true; const x = cam.cx + (cam.f * E[0]) / z, y = cam.cy - (cam.f * E[1]) / z; return x < 0 || x >= cam.W || y < 0 || y >= cam.H; });
+    const arm = solveArm3(He, side, look.scale, look.clavicle?.[side], h.joints.cup ?? CUP0, off);
+    arms[side] = arm;
+    out.push({ ...armMesh(arm, He, look, side), cls: 1, side });
+  }
+  return { list: out, arms };
+}
+
+/** The hip still with hands: combined, gun-only and hands-only G-buffers; the combined frame stylised. */
+export function holdStill(rig, def, hands, look, size, place, style = {}) {
+  const [W, H] = size, hide = def.fp.sweep_hide;
+  const pl = placeHip((M) => drawableOfNodes(rig.info, M, undefined, { hide }), size, place || {}, { muzzle: def.sockets.muzzle.at });
+  const eyeM = m34(pl.R, pl.P), cam = cam3(W, H, pl.fov);
+  const gunD = drawableOfNodes(rig.info, eyeM, style.pose, { hide });
+  const hd = handDrawables(hands, eyeM, look, cam);
+  const ss = style.ss ?? 2;
+  const Gc = rasterG([...gunD, ...hd.list], cam, { ss }), Gg = rasterG(gunD, cam, { ss }), Gh = rasterG(hd.list, cam, { ss });
+  const texel = style.texel ?? autoTexel(pl.depth, cam.f);
+  const S = stylize(Gc, { texel, wear: def.fp.v3.wear || undefined, light: style.light });
+  return { pl, eyeM, cam, Gc, Gg, Gh, S, arms: hd.arms, texel, hands, hd: hd.list, gunD };
+}
+
+const DBG = { contact: [60, 230, 90, 255], pen: [255, 60, 60, 255], joint: [255, 220, 60, 255], cross: [255, 255, 255, 255], bore: [255, 120, 60, 255], box: [120, 200, 255, 255], socket: [200, 120, 255, 255] };
+/** Debug overlay: crosshair, bore line to its vanishing point, sockets, joints, contacts / penetrations, extent box. */
+export function debugOverlay(img, st, rig, hands, k) {
+  const { cam, eyeM } = st;
+  const E = (p) => [eyeM[0] * p[0] + eyeM[1] * p[1] + eyeM[2] * p[2] + eyeM[3], eyeM[4] * p[0] + eyeM[5] * p[1] + eyeM[6] * p[2] + eyeM[7], eyeM[8] * p[0] + eyeM[9] * p[1] + eyeM[10] * p[2] + eyeM[11]];
+  const P = (p) => proj3(cam, E(p)).map((v) => v * k);
+  cross3(img, cam.cx * k, cam.cy * k, DBG.cross, 4);
+  const { sockets } = posedWorld(rig.info, new Map(), { mesh: false });
+  const mz = sockets.get('socket_muzzle')?.pos;
+  if (mz) {
+    const a = P([0, mz[1], 0]), d = [-eyeM[2], -eyeM[6], -eyeM[10]];
+    if (d[2] < -1e-3) { const vp = [(cam.cx + (cam.f * d[0]) / -d[2]) * k, (cam.cy - (cam.f * d[1]) / -d[2]) * k]; for (let t = 0; t <= 1; t += 0.003) plot3(img, a[0] + (vp[0] - a[0]) * t, a[1] + (vp[1] - a[1]) * t, DBG.bore); }
+  }
+  for (const s of sockets.values()) { const p = P(s.pos); cross3(img, p[0], p[1], DBG.socket, 2); }
+  for (const side of ['R', 'L']) {
+    const h = hands[side]; if (!h) continue;
+    const F = frameMap(h.H);
+    for (const b of handPose(h.joints, side, 1)) {
+      const q = F(b.p1), p = P(q), d = hands.col.dist(q, b.r1 + 1.2);
+      if (d < b.r1 - 0.1) cross3(img, p[0], p[1], DBG.pen, 2); else if (d <= b.r1 + 0.15) cross3(img, p[0], p[1], DBG.contact, 2); else { plot3(img, p[0], p[1], DBG.joint); plot3(img, p[0] + 1, p[1], DBG.joint); }
+    }
+  }
+  const G = st.Gc; let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+  for (let p = 0; p < G.W * G.H; p++) { if (G.mat[p] < 0 || G.cls[p] === 1) continue; const x = p % G.W, y = (p / G.W) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  for (let x = x0; x <= x1; x++) { plot3(img, x * k, y0 * k, DBG.box); plot3(img, x * k, y1 * k + k - 1, DBG.box); }
+  for (let y = y0; y <= y1; y++) { plot3(img, x0 * k, y * k, DBG.box); plot3(img, x1 * k + k - 1, y * k, DBG.box); }
+}
+
+/** Solve + render the hip hold of an fp3 gun from its stored view3 (+ overrides). */
+export function holdScene(engine, def, view3, size = [384, 216]) {
+  const rig = rig3(engine, def), look = armsLook(view3.arms || {});
+  const hands = solveHands(rig, def, view3.grips, view3.arms);
+  const st = holdStill(rig, def, hands, look, size, view3.place);
+  return { rig, look, hands, st, checks: handChecks(st, hands, def) };
+}
+
+FP3_OPS.fp_hold = function (a, source) {
+  const name = checkName(a.name, 'gun name');
+  const def = fp3Def(this, name);
+  if (!def) throw new Error(`no fp3 gun "${name}": create it with art_fp gun {name, class, blocks:[...]} or {archetype:"pipe_pump"}`);
+  const pose = a.pose ?? 'hip';
+  if (pose !== 'hip') throw new Error(`hold pose "${pose}": only "hip" so far`);
+  const v0 = def.fp.view3 || {};
+  const merge = (o, n) => (n === undefined ? o : n === null ? undefined : { ...(o || {}), ...n });
+  const view3 = { arms: merge(v0.arms, a.arms), grips: merge(v0.grips, a.grips), place: merge(v0.place, a.place) };
+  for (const k of Object.keys(view3)) if (view3[k] === undefined) delete view3[k];
+  const size = a.size || [384, 216];
+  const { rig, hands, st, checks } = holdScene(this, def, view3, size);
+  view3.solved = { hip: { depth: r1(st.pl.depth), toe_in: st.pl.toe_in, pitch: st.pl.pitch } };
+  for (const s of ['R', 'L']) if (hands[s]) view3.solved[s] = { node: hands[s].node, at: hands[s].at, grasp: hands[s].grasp, palm: frameM(hands[s].H).map((v) => +v.toFixed(3)), joints: hands[s].joints };
+  this.run('model_update', { name, fp: { ...def.fp, view3 } }, source);
+  const k = 2, out = img3(size[0] * k, size[1] * k, [43, 47, 56, 255]);
+  blit3(out, asImg(size[0], size[1], st.S.rgba), 0, 0, k);
+  if (a.debug) debugOverlay(out, st, rig, hands, k);
+  const gr = {};
+  for (const s of ['R', 'L']) {
+    const h = hands[s]; if (!h) continue;
+    const rp = h.report, arm = st.arms[s];
+    gr[s] = { grasp: h.grasp, contacts: rp.contacts.length, ...(rp.air.length ? { air: rp.air } : {}), ...(rp.blocked?.length ? { blocked: rp.blocked } : {}), palm_gap: rp.palm_gap, penetration: rp.penetration, wrist: [Math.round(arm.flexion), Math.round(arm.deviation)], visible: checks.visible[s], ...(rp.trigger !== undefined ? { trigger: rp.trigger } : {}), ...(rp.retry ? { retry: rp.retry } : {}) };
+  }
+  const failing = checks.rules.filter((r) => !r.ok);
+  return {
+    gun: name, pose, grips: gr, placement: checks.placement,
+    checks: failing.map((r) => ({ id: r.id, ...(r.level === 'warn' ? { warn: true } : {}), measured: r.measured, fix: r.fix })),
+    image: encodePNG(out.width, out.height, out.data),
+    next: failing.some((r) => r.level !== 'warn') ? `fix with art_fp hold {name:"${name}", grips:{R:{off:[fwd,up,right], roll, lean}}} or place:{...}` : `art_fp animate {name:"${name}"}`,
+  };
 };
 
 /** Overload animate / critique: an fp3 gun name runs the fp3 op, anything else the original. */
