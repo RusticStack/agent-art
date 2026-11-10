@@ -1,0 +1,198 @@
+{
+ "cylBoxSubtract": {
+  "robust": {
+   "tris": 304,
+   "faceTags": {
+    "triangles": 304,
+    "inSourcePlane": 304,
+    "notInPlane": 0,
+    "facingSameAsSource": 176,
+    "facingOppositeToSource": 128,
+    "untagged": 0
+   },
+   "intersectionEdges": {
+    "edges": 128,
+    "onTopOrBottomPlane": 128,
+    "insideCylinderChordBand": 128,
+    "totalLength": 250.9239,
+    "maxRadius": 20
+   }
+  },
+  "manifold": {
+   "tris": 176,
+   "faceTags": {
+    "triangles": 176,
+    "inSourcePlane": 176,
+    "notInPlane": 0,
+    "facingSameAsSource": 112,
+    "facingOppositeToSource": 64,
+    "untagged": 0
+   },
+   "intersectionEdges": {
+    "edges": 64,
+    "onTopOrBottomPlane": 64,
+    "insideCylinderChordBand": 64,
+    "totalLength": 250.9239,
+    "maxRadius": 20
+   },
+   "faceIDsDistinctInOutput": 56,
+   "runs": [
+    1,
+    2
+   ],
+   "runFlagsBackside": [
+    0,
+    1
+   ]
+  },
+  "expectedLoopLength": 250.9239
+ },
+ "flushFacesUnion": {
+  "robustCrossInputEdges": 8,
+  "manifoldCrossInputEdges": 6,
+  "robustTris": 44,
+  "manifoldTris": 24
+ },
+ "uvBoxFaces": {
+  "robust": {
+   "cornersChecked": 528,
+   "cornersOnCutCurve": 268,
+   "maxUvErr": 5.721958498152797e-16
+  },
+  "manifold": {
+   "cornersChecked": 336,
+   "cornersOnCutCurve": 140,
+   "maxUvErr": 1.5700924586837752e-16
+  },
+  "manifoldNoProps_uvZero": true
+ },
+ "uvSeam": {
+  "robustPositionsWithSeveralUVs": 164,
+  "manifoldPositionsWithSeveralUVs": 122,
+  "manifoldNumProp": 5,
+  "mergeVectorLength": 193
+ },
+ "smoothing": {
+  "input": "box 100 px with a 32-gon cylinder r=20 through it (subtract)",
+  "rows": [
+   {
+    "label": "boolean result",
+    "tris": 176,
+    "volume": 875142.2,
+    "area": 70049,
+    "ms": 0,
+    "maxDihedralDeg": 90,
+    "edgesOver30": 88,
+    "edgesOver60": 88,
+    "edges": 264,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut() default (52.5, 0) + refine(4)",
+    "tris": 2816,
+    "volume": 874386.8,
+    "area": 70052.8,
+    "ms": 5,
+    "maxDihedralDeg": 90,
+    "edgesOver30": 352,
+    "edgesOver60": 352,
+    "edges": 4224,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(30, 0.5) + refine(4)",
+    "tris": 2816,
+    "volume": 874409.2,
+    "area": 70654.8,
+    "ms": 4,
+    "maxDihedralDeg": 169.9,
+    "edgesOver30": 448,
+    "edgesOver60": 448,
+    "edges": 4224,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(30, 0.5) + refine(8)",
+    "tris": 11264,
+    "volume": 874338.4,
+    "area": 70584.8,
+    "ms": 10,
+    "maxDihedralDeg": 174.2,
+    "edgesOver30": 1052,
+    "edgesOver60": 938,
+    "edges": 16896,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(30, 1) + refine(4)",
+    "tris": 2816,
+    "volume": 874049.8,
+    "area": 72389.6,
+    "ms": 2,
+    "maxDihedralDeg": 179.8,
+    "edgesOver30": 448,
+    "edgesOver60": 448,
+    "edges": 4224,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(80, 0.3) + refine(6)",
+    "tris": 6336,
+    "volume": 874460.7,
+    "area": 70149.8,
+    "ms": 5,
+    "maxDihedralDeg": 143.7,
+    "edgesOver30": 605,
+    "edgesOver60": 551,
+    "edges": 9504,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(30, 0.5) + refineToTolerance(0.05)",
+    "tris": 1730,
+    "volume": 874360.1,
+    "area": 70706.3,
+    "ms": 3,
+    "maxDihedralDeg": 179.4,
+    "edgesOver30": 354,
+    "edgesOver60": 326,
+    "edges": 2595,
+    "status": "NoError"
+   },
+   {
+    "label": "smoothOut(30, 0.5) + refineToLength(4)",
+    "tris": 11440,
+    "volume": 875152.4,
+    "area": 70480.8,
+    "ms": 11,
+    "maxDihedralDeg": 170.9,
+    "edgesOver30": 508,
+    "edgesOver60": 472,
+    "edges": 17160,
+    "status": "NoError"
+   }
+  ]
+ },
+ "smoothingPlainCube": {
+  "tris": 768,
+  "volume": 1675459.5,
+  "cubeVolume": 1000000,
+  "bboxMax": [
+   64.047,
+   64.047,
+   64.047
+  ],
+  "maxDihedralDeg": 37.9,
+  "edgesOver30": 92,
+  "edgesOver60": 0,
+  "edges": 1152
+ },
+ "smoothingPlainCubeSmoothness02": {
+  "tris": 768,
+  "volume": 1263439,
+  "maxDihedralDeg": 64.7,
+  "edgesOver30": 96,
+  "edgesOver60": 24,
+  "edges": 1152
+ }
+}
