@@ -40,6 +40,7 @@ interface Pivot { o: ThreeNS.Object3D; m: ThreeNS.Mesh; ax: ThreeNS.AxesHelper; 
 interface Tween { from: Spherical; to: Spherical; fromTarget: ThreeNS.Vector3; toTarget: ThreeNS.Vector3; start: number; dur: number }
 
 const CLEAR = 0x15171c;
+const CONTEXT_LOST_STATUS = 'WebGL context lost — click to restore';
 /** The axis gizmo's corner (ViewHelper draws 128 × 128 px at the bottom right). */
 const GIZMO = 128;
 const MODE_ICONS: Record<ShadingMode, IconName> = { wire: 'box', solid: 'circle', material: 'circle-dot', rendered: 'sun' };
@@ -77,12 +78,14 @@ export class ModelViewer extends BaseViewer {
   private scene!: ThreeNS.Scene;
   private camera!: ThreeNS.PerspectiveCamera;
   private controls!: OrbitControls;
-  private clock!: ThreeNS.Clock;
+  private clock!: ThreeNS.Timer;
   private checker: ThreeNS.Texture | null = null;
   private loopStop: (() => void) | null = null;
   private needsRender = true;
   private frames = 0;
   private contextLost = false;
+  /** How many times the browser took the WebGL context away (software GL does it at page start); shown in the debug hook. */
+  private contextLosses = 0;
   // shading (plan 5.7b)
   private rig: ShadingRig | null = null;
   /** The three-side modules (shading rig, clusters, disposal): loaded with three, shipped in its chunk. */
@@ -305,6 +308,7 @@ export class ModelViewer extends BaseViewer {
   /** Base stats · channel note · shading note. */
   private updateStatus(): void {
     if (!this.statusBase) return;
+    if (this.contextLost) { this.setStatus(CONTEXT_LOST_STATUS); return; }   // a mode change must not hide that nothing is drawing
     const info = this.rig?.info();
     if (info) { this.rootEl.dataset.qualityTier = info.tier; this.rootEl.dataset.composer = String(info.composer); }
     this.setStatus([this.statusBase, this.chanNote, info ? shadingNote(info) : ''].filter(Boolean).join(' · '));
@@ -382,13 +386,17 @@ export class ModelViewer extends BaseViewer {
     cv.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.contextLost = true;
-      this.setStatus('WebGL context lost — click to restore');
+      this.contextLosses++;
+      this.setStatus(CONTEXT_LOST_STATUS);
     }, { signal });
     cv.addEventListener('webglcontextrestored', () => {
       this.contextLost = false;
+      // WebGLRenderer.initGLContext() rebuilt its GL state and background: the clear colour is back to transparent black
+      // (a black ground hides the black shadow catcher), so set again everything the constructor path set on the GL side.
+      renderer.setClearColor(CLEAR);
       this.rig?.resetGpu();
       this.setStatus(this.statusBase || 'Restoring…');
-      void this.open(true).catch(() => {});
+      void this.open(true).catch(() => {}).then(() => this.warmFrames(4));
     }, { signal });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.requestRender(); }, { signal });
     this.scene = new THREE.Scene();
@@ -400,7 +408,7 @@ export class ModelViewer extends BaseViewer {
     this.controls.addEventListener('change', () => this.requestRender());
     this.controls.addEventListener('start', () => { this.cancelLater('aoBack'); this.rig?.setInteracting(true); });
     this.controls.addEventListener('end', () => this.later(150, () => { this.rig?.setInteracting(false); this.requestRender(); }, 'aoBack'));
-    this.clock = new THREE.Clock();
+    this.clock = new THREE.Timer();   // Clock is deprecated since r183
     this.checker = checkerTexture(THREE);
     // lights, environment, shadows, post-processing: the shading rig (Solid › Studio holds the legacy lights)
     this.side = side;
@@ -477,6 +485,18 @@ export class ModelViewer extends BaseViewer {
     this.requestRender();
   }
 
+  /**
+   * Request `n` more frames, one per animation frame. After a context restore the frames drawn while the model reloads
+   * are not the final picture in the Rendered + AO path (measured under SwiftShader: the Rendered picture had a dark
+   * background until a later render; one extra frame was not enough, four were), and on-demand rendering would otherwise
+   * stop and leave that picture on screen. The mechanism inside the composer is not known; the effect is.
+   */
+  private warmFrames(n: number): void {
+    if (this.dead || n <= 0) return;
+    this.requestRender();
+    requestAnimationFrame(() => this.warmFrames(n - 1));
+  }
+
   // ---- render on demand ----
   private requestRender(): void {
     this.needsRender = true;
@@ -485,6 +505,7 @@ export class ModelViewer extends BaseViewer {
   /** One rAF loop: renders only when something changed, a clip / tween / turntable runs or damping settles; stops while hidden. */
   private tick(t: number): boolean {
     if (!this.renderer || document.hidden || this.contextLost) { this.loopStop = null; this.meter.reset(); return false; }
+    this.clock.update();
     const dt = clampDt(this.clock.getDelta());
     if (this.mixer && this.playing) { this.mixer.update(dt); this.needsRender = true; }
     if (this.tween) { this.stepTween(); this.needsRender = true; }
@@ -931,13 +952,13 @@ export class ModelViewer extends BaseViewer {
     act.setLoop(this.loopCb.checked ? T.THREE.LoopRepeat : T.THREE.LoopOnce, Infinity);
     act.clampWhenFinished = true;
     act.reset().play();
-    this.clock?.getDelta();
+    this.clock?.update();
     this.setPlaying(true);
   }
   togglePlay(): void {
     if (!this.mixer || !this.gltf) return;
     if (!this.clipSel.value && this.gltf.animations[0]) { this.clipSel.value = this.gltf.animations[0].name; this.playClip(); return; }
-    if (!this.playing) this.clock?.getDelta();
+    if (!this.playing) this.clock?.update();
     this.setPlaying(!this.playing);
   }
 
@@ -1026,7 +1047,7 @@ export class ModelViewer extends BaseViewer {
     const nearest = this.T ? this.T.THREE.NearestFilter : -1;
     return {
       name: nameOf(this.target), frames: this.frames, loaded: this.loaded, channel: this.chanSel.value, playing: this.playing,
-      contextLost: this.contextLost, failed: this.failed, webgl: !!r,
+      contextLost: this.contextLost, contextLosses: this.contextLosses, idle: !!r && !this.contextLost && !this.loading && !this.needsRender, failed: this.failed, webgl: !!r,
       gl: r ? { geometries: r.info.memory.geometries, textures: r.info.memory.textures, programs: r.info.programs?.length ?? 0 } : null,
       ...(this.rig?.info() ?? { mode: this.settings.mode }),
       settings: { ...this.settings }, overlays: this.overlays, turntable: this.turntable, pie: !!this.pie,

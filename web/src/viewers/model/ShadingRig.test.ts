@@ -123,6 +123,17 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(1);
   });
 
+  it('after a context restore (a fresh WebGLShadowMap, disabled) the next apply switches shadows on again', async () => {
+    make();
+    await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
+    expect(renderer.shadowMap.enabled).toBe(true);
+    renderer.shadowMap.enabled = false;            // what WebGLRenderer.initGLContext() leaves behind
+    rig.resetGpu();
+    await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
+    expect(renderer.shadowMap.enabled).toBe(true);
+    expect(renderer.shadowMap.needsUpdate).toBe(true);
+  });
+
   it('Rendered: sun casts PCF soft shadows fitted to the model, ground catcher, glass casts none; the composer only with AO', async () => {
     make();
     await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
@@ -130,7 +141,7 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(0);
     expect(renderer.render).toHaveBeenCalledTimes(1);
     expect(renderer.shadowMap.enabled).toBe(true);
-    expect(renderer.shadowMap.type).toBe(THREE.PCFSoftShadowMap);
+    expect(renderer.shadowMap.type).toBe(THREE.PCFShadowMap);
     expect(f.meshes[0].castShadow).toBe(true);
     expect(f.meshes[2].castShadow).toBe(false);
     expect(f.meshes[0].receiveShadow).toBe(true);

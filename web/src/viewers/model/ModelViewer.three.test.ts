@@ -60,7 +60,7 @@ let calls: { url: string }[];
 const status = () => el.querySelector('.vstatus span')!.textContent!;
 const chan = () => el.querySelector('select')!;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const info = () => viewer.debugInfo() as { frames: number; loaded: string; playing: boolean; contextLost: boolean };
+const info = () => viewer.debugInfo() as { frames: number; loaded: string; playing: boolean; contextLost: boolean; contextLosses: number; idle: boolean; mode: string };
 
 async function mount(target: Target = { kind: 'model', name: 'rifle' }): Promise<void> {
   viewer = new ModelViewer(host);
@@ -203,6 +203,20 @@ describe('ModelViewer with three', () => {
     cv.dispatchEvent(new Event('webglcontextrestored'));
     await vi.waitFor(() => expect(built.length).toBe(2));
     expect(info().contextLost).toBe(false);
+    expect(info().contextLosses).toBe(1);
+  });
+
+  it('a shading change while the context is lost keeps the lost note and is not reported idle', async () => {
+    await mount();
+    const cv = FakeRenderer.last.domElement;
+    cv.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    viewer.setMode('wire');
+    await vi.waitFor(() => expect(info().mode).toBe('wire'));
+    expect(status()).toBe('WebGL context lost — click to restore');
+    expect(info().idle).toBe(false);
+    cv.dispatchEvent(new Event('webglcontextrestored'));
+    await vi.waitFor(() => expect(info().contextLost).toBe(false));
+    await vi.waitFor(() => expect(status()).not.toBe('WebGL context lost — click to restore'));
   });
 
   it('keeps the camera when the same model reloads; a superseded load never reaches setModel', async () => {
