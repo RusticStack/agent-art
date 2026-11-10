@@ -1,0 +1,15 @@
+{
+  "name": "agent-art-spike-s7",
+  "private": true,
+  "type": "module",
+  "description": "S7 compressed glb output evaluation scripts (not part of the product)",
+  "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "gltf-validator": "^2.0.0-dev.3.10",
+    "ktx2-encoder": "^0.6.0",
+    "meshoptimizer": "^1.3.0",
+    "three187": "npm:three@^0.187.0"
+  }
+}

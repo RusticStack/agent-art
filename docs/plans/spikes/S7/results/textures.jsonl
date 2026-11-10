@@ -1,0 +1,43 @@
+{"label":"heavy_2k","kind":"base","setting":"e128","size":2048,"png_bytes":1303148,"ktx2_bytes":177163,"levels":12,"uastc":false,"enc_ms":4598,"transcode_rgba_ms":77,"psnr_rgb":42.92}
+{"label":"heavy_2k","kind":"base","setting":"e128nm","size":2048,"png_bytes":1303148,"ktx2_bytes":113665,"levels":1,"uastc":false,"enc_ms":3463,"transcode_rgba_ms":12,"psnr_rgb":42.93}
+{"label":"heavy_2k","kind":"base","setting":"e200","size":2048,"png_bytes":1303148,"ktx2_bytes":188665,"levels":12,"uastc":false,"enc_ms":4206,"transcode_rgba_ms":14,"psnr_rgb":42.96}
+{"label":"heavy_2k","kind":"base","setting":"e255c4","size":2048,"png_bytes":1303148,"ktx2_bytes":188654,"levels":12,"uastc":false,"enc_ms":7596,"transcode_rgba_ms":12,"psnr_rgb":42.96}
+{"label":"heavy_2k","kind":"base","setting":"u0","size":2048,"png_bytes":1303148,"ktx2_bytes":2248673,"levels":12,"uastc":true,"enc_ms":1158,"transcode_rgba_ms":55,"psnr_rgb":57.71}
+{"label":"heavy_2k","kind":"base","setting":"u2","size":2048,"png_bytes":1303148,"ktx2_bytes":2480567,"levels":12,"uastc":true,"enc_ms":17525,"transcode_rgba_ms":57,"psnr_rgb":69.12}
+{"label":"heavy_2k","kind":"base","setting":"u2nm","size":2048,"png_bytes":1303148,"ktx2_bytes":1611014,"levels":1,"uastc":true,"enc_ms":18151,"transcode_rgba_ms":42,"psnr_rgb":69.12}
+{"label":"heavy_2k","kind":"base","setting":"u2rdo","size":2048,"png_bytes":1303148,"ktx2_bytes":1754085,"levels":12,"uastc":true,"enc_ms":104203,"transcode_rgba_ms":58,"psnr_rgb":55.3}
+{"label":"heavy_2k","kind":"base","setting":"u3","size":2048,"png_bytes":1303148,"ktx2_bytes":2472275,"levels":12,"uastc":true,"enc_ms":57047,"transcode_rgba_ms":60,"psnr_rgb":68.46}
+{"label":"heavy_2k","kind":"normal","setting":"e128","size":2048,"png_bytes":11668202,"ktx2_bytes":908243,"levels":12,"uastc":false,"enc_ms":10670,"transcode_rgba_ms":25,"psnr_rgb":27.7,"mean_deg":7.16,"p99_deg":20,"mean_deg_rg_only":7.16}
+{"label":"heavy_2k","kind":"normal","setting":"e128nm","size":2048,"png_bytes":11668202,"ktx2_bytes":683095,"levels":1,"uastc":false,"enc_ms":8124,"transcode_rgba_ms":22,"psnr_rgb":27.72,"mean_deg":7.13,"p99_deg":20,"mean_deg_rg_only":7.13}
+{"label":"heavy_2k","kind":"normal","setting":"e200","size":2048,"png_bytes":11668202,"ktx2_bytes":988766,"levels":12,"uastc":false,"enc_ms":10730,"transcode_rgba_ms":29,"psnr_rgb":27.79,"mean_deg":7.04,"p99_deg":20,"mean_deg_rg_only":7.03}
+{"label":"heavy_2k","kind":"normal","setting":"e255c4","size":2048,"png_bytes":11668202,"ktx2_bytes":1040100,"levels":12,"uastc":false,"enc_ms":34788,"transcode_rgba_ms":26,"psnr_rgb":27.84,"mean_deg":6.98,"p99_deg":20,"mean_deg_rg_only":6.97}
+{"label":"heavy_2k","kind":"normal","setting":"u0","size":2048,"png_bytes":11668202,"ktx2_bytes":5340992,"levels":12,"uastc":true,"enc_ms":2331,"transcode_rgba_ms":66,"psnr_rgb":31.53,"mean_deg":4.42,"p99_deg":15,"mean_deg_rg_only":4.42}
+{"label":"heavy_2k","kind":"normal","setting":"u2","size":2048,"png_bytes":11668202,"ktx2_bytes":5313402,"levels":12,"uastc":true,"enc_ms":41458,"transcode_rgba_ms":93,"psnr_rgb":36.96,"mean_deg":2.34,"p99_deg":6,"mean_deg_rg_only":2.36}
+{"label":"heavy_2k","kind":"normal","setting":"u2nm","size":2048,"png_bytes":11668202,"ktx2_bytes":3976812,"levels":1,"uastc":true,"enc_ms":30140,"transcode_rgba_ms":115,"psnr_rgb":36.96,"mean_deg":2.34,"p99_deg":6,"mean_deg_rg_only":2.36}
+{"label":"heavy_4k","kind":"base","setting":"e128","error":"Total source texels 16777216 exceed the encoder limit of 12582912 (~12 Mpix across all 1 slice(s)). Reduce resolution or split the input; a single 4096x4096 image alone is over this limit."}
+{"label":"heavy_2k","kind":"normal","setting":"u2rdo","size":2048,"png_bytes":11668202,"ktx2_bytes":5182118,"levels":12,"uastc":true,"enc_ms":102455,"transcode_rgba_ms":36,"psnr_rgb":35.89,"mean_deg":2.57,"p99_deg":9,"mean_deg_rg_only":2.6}
+{"engine":"libktx.wasm 4.4.2","label":"2k","kind":"base","mode":"etc1s","mips":false,"rc":"0","enc_ms":6464,"bytes":113203,"psnr_rgb":42.97,"levels":1}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"base","mode":"etc1s","mips":true,"rc":"10","enc_ms":11,"bytes":67109108,"decode_error":"transcodeImage failed"}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"base","mode":"etc1s","mips":false,"rc":"0","enc_ms":27542,"bytes":319558,"psnr_rgb":42.98,"levels":1}
+{"engine":"libktx.wasm 4.4.2","label":"2k","kind":"base","mode":"etc1s","mips":true,"rc":"10","enc_ms":11,"bytes":16777460,"decode_error":"transcodeImage failed"}
+{"label":"heavy_2k","kind":"normal","setting":"u3","size":2048,"png_bytes":11668202,"ktx2_bytes":5327182,"levels":12,"uastc":true,"enc_ms":92328,"transcode_rgba_ms":140,"psnr_rgb":37.22,"mean_deg":2.29,"p99_deg":6,"mean_deg_rg_only":2.3}
+{"label":"heavy_2k","kind":"orm","setting":"e128","size":2048,"png_bytes":3069241,"ktx2_bytes":249244,"levels":12,"uastc":false,"enc_ms":5985,"transcode_rgba_ms":19,"psnr_rgb":42.75}
+{"label":"heavy_2k","kind":"orm","setting":"e128nm","size":2048,"png_bytes":3069241,"ktx2_bytes":156915,"levels":1,"uastc":false,"enc_ms":4360,"transcode_rgba_ms":20,"psnr_rgb":42.79}
+{"label":"heavy_2k","kind":"orm","setting":"e200","size":2048,"png_bytes":3069241,"ktx2_bytes":309824,"levels":12,"uastc":false,"enc_ms":7683,"transcode_rgba_ms":30,"psnr_rgb":44.62}
+{"engine":"libktx.wasm 4.4.2","label":"2k","kind":"base","mode":"etc1s","mips":true,"rc":"0","enc_ms":7749,"mip_ms":203,"bytes":175525,"psnr_rgb":42.96,"levels":12}
+{"label":"heavy_2k","kind":"orm","setting":"e255c4","size":2048,"png_bytes":3069241,"ktx2_bytes":326294,"levels":12,"uastc":false,"enc_ms":19010,"transcode_rgba_ms":21,"psnr_rgb":44.88}
+{"label":"heavy_2k","kind":"orm","setting":"u0","size":2048,"png_bytes":3069241,"ktx2_bytes":3660907,"levels":12,"uastc":true,"enc_ms":1816,"transcode_rgba_ms":72,"psnr_rgb":56.44}
+{"label":"heavy_2k","kind":"orm","setting":"u2","size":2048,"png_bytes":3069241,"ktx2_bytes":4096528,"levels":12,"uastc":true,"enc_ms":32052,"transcode_rgba_ms":66,"psnr_rgb":61.63}
+{"label":"heavy_2k","kind":"orm","setting":"u2nm","size":2048,"png_bytes":3069241,"ktx2_bytes":2883374,"levels":1,"uastc":true,"enc_ms":22423,"transcode_rgba_ms":63,"psnr_rgb":61.63}
+{"label":"heavy_2k","kind":"orm","setting":"u2rdo","size":2048,"png_bytes":3069241,"ktx2_bytes":2988512,"levels":12,"uastc":true,"enc_ms":92642,"transcode_rgba_ms":121,"psnr_rgb":52.87}
+{"label":"heavy_2k","kind":"orm","setting":"u3","size":2048,"png_bytes":3069241,"ktx2_bytes":4099488,"levels":12,"uastc":true,"enc_ms":60545,"transcode_rgba_ms":43,"psnr_rgb":61.57}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"base","mode":"etc1s","mips":true,"rc":"0","enc_ms":33131,"mip_ms":720,"bytes":501903,"psnr_rgb":42.98,"levels":13}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"orm","mode":"etc1s","mips":true,"rc":"0","enc_ms":23519,"mip_ms":227,"bytes":665437,"psnr_rgb":42.98,"levels":13}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"normal","mode":"uastc","mips":true,"rc":"0","enc_ms":34191,"mip_ms":399,"bytes":14368743,"psnr_rgb":10.51,"levels":13,"mean_deg":83.19,"p99_deg":140,"mean_deg_rg_only":16.4}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"normal","mode":"etc1s","mips":true,"rc":"0","enc_ms":32164,"mip_ms":388,"bytes":5684260,"psnr_rgb":10.51,"levels":13,"mean_deg":83.3,"p99_deg":140,"mean_deg_rg_only":16.45}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"base","mode":"uastc","mips":true,"rc":"0","enc_ms":11381,"mip_ms":588,"bytes":4858694,"psnr_rgb":58.38,"levels":13}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"normal","mode":"uastc","mips":true,"rc":"0","enc_ms":13020,"mip_ms":420,"bytes":18204043,"psnr_rgb":34.09,"levels":13,"mean_deg":3.2,"p99_deg":12,"mean_deg_rg_only":3.2}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"normal","mode":"etc1s","mips":true,"rc":"0","enc_ms":34395,"mip_ms":370,"bytes":2603758,"psnr_rgb":29.18,"levels":13,"mean_deg":6.49,"p99_deg":19,"mean_deg_rg_only":6.51}
+{"engine":"libktx.wasm 4.4.2","label":"4k","kind":"orm","mode":"uastc","mips":true,"rc":"0","enc_ms":11351,"mip_ms":213,"bytes":9398826,"psnr_rgb":57.39,"levels":13}
+{"label":"heavy_2k","kind":"normal","setting":"u1","size":2048,"png_bytes":11668202,"ktx2_bytes":5301610,"levels":12,"uastc":true,"enc_ms":7183,"transcode_rgba_ms":96,"psnr_rgb":36.84,"mean_deg":2.38,"p99_deg":6,"mean_deg_rg_only":2.4}
+{"label":"heavy_2k","kind":"base","setting":"u1","size":2048,"png_bytes":1303148,"ktx2_bytes":2389962,"levels":12,"uastc":true,"enc_ms":5339,"transcode_rgba_ms":38,"psnr_rgb":60.48}
