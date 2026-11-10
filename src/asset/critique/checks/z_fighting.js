@@ -10,7 +10,7 @@
 // is hidden too (metrics.hidden_area). Pairs whose total overlap area is below the class minimum are
 // ignored.
 import { triNormal } from '../../../meshkit.js';
-import { moveFix, nm } from '../fixes.js';
+import { moveFix, fields, nm } from '../fixes.js';
 
 const COS_PAR = Math.cos((3 * Math.PI) / 180);
 
@@ -27,7 +27,7 @@ export default {
     const bvh = ctx.bvh();
     const nrm = new Float64Array(S.nt * 3);
     for (let t = 0; t < S.nt; t++) { const n = triNormal(S.P, S.T, t), l = Math.hypot(n[0], n[1], n[2]) || 1; nrm[t * 3] = n[0] / l; nrm[t * 3 + 1] = n[1] / l; nrm[t * 3 + 2] = n[2] / l; }
-    const pi = (t) => S.F[t].pi;
+    const pi = (t) => ctx.pi(t);
     const pairs = new Map();
     const topo = ctx.topology(), delta = Math.max(2 * spec.contact, 4 * eps);
     const covered = (c, n) => {
@@ -38,14 +38,14 @@ export default {
     for (; t < S.nt; t++) {
       if ((t & 1023) === 0 && performance.now() - t0 > spec.budget_ms) { truncated = S.nt - t; break; }
       const pa = pi(t);
-      if (pa === undefined || pa === null) continue;
+      if (pa < 0) continue;
       const A = [0, 1, 2].map((c) => ctx.point(S.T[t * 3 + c]));
       const mn = [0, 1, 2].map((k) => Math.min(A[0][k], A[1][k], A[2][k]) - eps), mx = [0, 1, 2].map((k) => Math.max(A[0][k], A[1][k], A[2][k]) + eps);
       const n = [nrm[t * 3], nrm[t * 3 + 1], nrm[t * 3 + 2]];
       for (const u of bvh.overlap(mn, mx)) {
         if (u <= t) continue;
         const pb = pi(u);
-        if (pb === pa || pb === undefined || pb === null) continue;
+        if (pb === pa || pb < 0) continue;
         const c = n[0] * nrm[u * 3] + n[1] * nrm[u * 3 + 1] + n[2] * nrm[u * 3 + 2];
         if (Math.abs(c) < COS_PAR) continue;
         const B = [0, 1, 2].map((k) => ctx.point(S.T[u * 3 + k]));
@@ -59,29 +59,32 @@ export default {
         // covered: a closed solid part sits right in front of the shared face (both faces hidden)
         if (same && covered(cc, n)) { hiddenArea += area; continue; }
         const key = pa < pb ? `${pa}|${pb}` : `${pb}|${pa}`;
-        const r = pairs.get(key) || { a: Math.min(pa, pb), b: Math.max(pa, pb), area: 0, same: 0, opp: 0, dist: 0, at: null, best: 0, n: null };
+        const r = pairs.get(key) || { a: Math.min(pa, pb), b: Math.max(pa, pb), area: 0, same: 0, opp: 0, dist: 0, at: null, best: 0, n: null, ta: -1, tb: -1 };
         r.area += area; if (same) r.same += area; else r.opp += area;
         r.dist = Math.max(r.dist, far);
-        if (area > r.best) { r.best = area; r.at = cc; r.n = pa === r.a || same ? n : n.map((v) => -v); } // normal of part a's face
+        if (area > r.best) { r.best = area; r.at = cc; r.n = pa === r.a || same ? n : n.map((v) => -v); r.ta = pa === r.a ? t : u; r.tb = pa === r.a ? u : t; } // normal of part a's face
         pairs.set(key, r);
       }
     }
     const issues = [];
     const vb = (q) => [0, 1, 2].reduce((s, k) => s * Math.max(1e-9, q.bounds.max[k] - q.bounds.min[k]), 1);
-    const offset = 6 * eps;
+    // strictly between the z-fight distance and the contact distance: no longer coplanar, still touching
+    const offset = spec.zfight_offset;
     for (const r of [...pairs.values()].sort((x, y) => y.area - x.area || x.a - y.a || x.b - y.b)) {
       if (r.area < spec.zfight_area) continue;
       const A = parts[r.a], B = parts[r.b];
       const small = vb(A) <= vb(B) ? A : B;
-      // push the smaller part out along the shared normal (toward its own facing side)
+      // same facing: push the smaller part out along its face normal (it leaves the shared plane);
+      // back to back: pull it away from the other face (against its own normal)
       const same = r.same >= r.opp;
-      const sn = small === A || same ? r.n : r.n.map((v) => -v);
+      const ns = small === A || same ? r.n : r.n.map((v) => -v);
+      const sn = same ? ns : ns.map((v) => -v);
       const d = sn.map((v) => v * offset);
       issues.push({
         severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },
         measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
         message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2 (${same ? 'same facing: flickers' : 'back to back, visible through the see-through part'})`,
-        fix: `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the surface: ${moveFix(ctx, small, d)}; or sink it / shrink it so only one face shows`,
+        ...fields(moveFix(ctx, [{ pc: ctx.pieceOf(small === A ? r.ta : r.tb) || small, d }]), `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the surface: `, '; or sink it / shrink it so only one face shows'),
         _rank: r.area,
       });
     }

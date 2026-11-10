@@ -11,7 +11,7 @@
 // the asset is judged. Boundary (open) edges are counted separately (open_mesh reports them).
 import { NON_SOLID } from '../context.js';
 import { triNormal } from '../../../meshkit.js';
-import { bevelFix } from '../fixes.js';
+import { bevelFix, fields } from '../fixes.js';
 
 const DEG = 180 / Math.PI;
 
@@ -89,7 +89,7 @@ export default {
           severity: r.sharp / sharp >= 0.1 ? sev : 'warning', part: q.label, where: { at: r.at },
           measure: { sharp_len: r.sharp, hard_len: r.hard, share: r.sharp / r.hard, edges: r.edges, of_model_sharp: r.sharp / sharp },
           message: `${r.edges} razor-sharp edge${r.edges === 1 ? '' : 's'} (${(100 * r.sharp / r.hard).toFixed(0)}% of its hard-edge length, ${(100 * r.sharp / sharp).toFixed(0)}% of the model's sharp length): reads as low poly`,
-          fix: bevelFix(ctx, q), _rank: r.sharp,
+          ...fields(bevelFix(ctx, q)), _rank: r.sharp,
         });
       }
     }

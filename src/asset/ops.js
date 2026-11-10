@@ -1,6 +1,8 @@
 // art_asset engine ops (mounted into MODEL_OPS by modelops.js, which passes its model store
 // helpers). Adding an action: its spec in actions/<name>.js + one line in index.js, and its op here.
 import { runCritique } from './critique/index.js';
+// the registry marks the read-only ops (asset_critique) in activity.js READ_ONLY when the engine loads
+import './index.js';
 
 /**
  * Build for the critique: no UV atlas (geometry only), GPU-instanced greebles merged into the mesh
@@ -17,7 +19,7 @@ export function critiqueBuild(I, engine, def) {
 /** I: {getModel(engine, name), build(engine, def, opts)} from modelops.js. */
 export function assetOps(I) {
   return {
-    /** art_asset critique {name, checks?, full?, view?, style?, class?, max_triangles?, budget_ms?} */
+    /** art_asset critique {name, checks?, full?, style?, class?, max_triangles?, budget_ms?} */
     asset_critique(a) {
       if (a.style !== undefined && a.style !== 'pixel' && a.style !== 'smooth') throw new Error('critique: style must be "pixel" or "smooth" (judge the model as that style)');
       const def = I.getModel(this, a.name);

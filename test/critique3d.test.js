@@ -19,7 +19,11 @@ const make = (e, name, parts, extra = {}) => e.run('model_create', { name, parts
 const crit = (e, name, a = {}) => e.run('asset_critique', { name, style: 'smooth', ...a });
 const of = (r, id) => r.issues.filter((x) => x.id === id);
 const near = (v, want, tol, what) => assert.ok(Math.abs(v - want) <= tol, `${what}: ${v} vs ${want} +- ${tol}`);
-const hasFix = (x) => assert.ok(typeof x.fix === 'string' && x.fix.length > 10, `${x.id} has a fix`);
+const hasFix = (x) => {
+  assert.ok(typeof x.fix === 'string' && x.fix.length > 10, `${x.id} has a fix`);
+  assert.ok(x.fix_kind === 'command' || x.fix_kind === 'advice', `${x.id} fix_kind`);
+  if (x.fix_kind === 'command') assert.ok(x.apply && x.apply.tool && x.apply.args, `${x.id}: a command fix has apply`);
+};
 
 test('sharp_edges: an unbevelled box fails, a bevelled box passes', () => {
   const e = engine();
@@ -155,8 +159,9 @@ test('pixel style: geometry issues are info and do not lower the score; smooth s
   assert.equal(px.style, 'pixel', 'no style = pixel');
   assert.ok(px.issues.length >= 3);
   assert.ok(px.issues.every((x) => x.severity === 'info'), 'info only');
-  assert.equal(px.score, 100);
-  assert.equal(px.verdict, 'pass');
+  assert.equal(px.score, null, 'pixel geometry is not scored');
+  assert.equal(px.scored, false);
+  assert.equal(px.verdict, 'not_scored');
   assert.match(px.next, /style:"smooth"/);
   const sm = crit(e, 'ov');
   assert.equal(sm.style, 'smooth');
@@ -206,7 +211,7 @@ test('gunship: every check runs in a few seconds with a capped, sane report', ()
       const src = String(l).split('/')[0];
       assert.ok(stored.some((p, i) => String(i) === src || p.name === src || String(l).startsWith(`${p.name}.`) || p.name === l) || /^[a-z_]+\./.test(String(l)), `label ${l}`);
     }
-    if (style === 'pixel') { assert.equal(r.score, 100); assert.ok(r.issues.every((x) => x.severity === 'info')); }
+    if (style === 'pixel') { assert.equal(r.score, null); assert.equal(r.verdict, 'not_scored'); assert.ok(r.issues.every((x) => x.severity === 'info')); }
     else assert.ok(r.score < 100);
     const full = e.run('asset_critique', { name: 'g', style, full: true, checks: ['floating'] });
     assert.ok(full.issues.length >= r.issues.filter((x) => x.id === 'floating').length);
@@ -221,6 +226,27 @@ test('limits: a check above max_triangles is skipped with the reason', () => {
   assert.equal(r.checked.length, 0);
   assert.equal(r.skipped.length, CHECK_IDS.length);
   assert.match(r.skipped[0].why, /24 triangles > limit 10 \(art_asset critique \{max_triangles\} raises it/);
+  // checks that did not run: no score, verdict incomplete, next names them and how to run them
+  assert.equal(r.verdict, 'incomplete');
+  assert.equal(r.score, null);
+  assert.deepEqual(r.incomplete, CHECK_IDS);
+  assert.match(r.next, /^Not finished: sharp_edges \(over max_triangles 10\)/);
+  assert.match(r.next, /art_asset \{action:"critique", name:"ov", checks:\["sharp_edges",.*max_triangles:1000\}/);
+  for (const max_triangles of [1, 23]) {
+    const x = crit(e, 'ov', { max_triangles });
+    assert.equal(x.verdict, 'incomplete', `max_triangles ${max_triangles}`);
+    assert.equal(x.score, null);
+    assert.doesNotMatch(x.next, /clean/);
+  }
+  // a time-budget stop is incomplete too (partial_score keeps what ran)
+  e.run('model_create', { name: 'g', template: 'gunship' });
+  const b = crit(e, 'g', { budget_ms: 100, checks: ['interpenetration'] });
+  if (b.metrics.interpenetration.truncated) {
+    assert.equal(b.verdict, 'incomplete');
+    assert.equal(b.score, null);
+    assert.equal(typeof b.partial_score, 'number');
+    assert.match(b.next, /interpenetration \(stopped at budget_ms 100\).*budget_ms:400/);
+  }
 });
 
 test('art_asset tool: registered, typed, helpful errors, help topic', async () => {
@@ -237,7 +263,8 @@ test('art_asset tool: registered, typed, helpful errors, help topic', async () =
   await assert.rejects(runTool('art_asset', { action: 'polish', name: 'ov' }, call), /unknown action "polish" \(actions: critique\)/);
   await assert.rejects(runTool('art_asset', { action: 'reference', name: 'ov' }, call), /"reference" is planned/);
   await assert.rejects(runTool('art_asset', { name: 'ov' }, call), /action is required \(actions: critique\)/);
-  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, style, class, view, max_triangles, budget_ms\)/);
+  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, style, class, max_triangles, budget_ms\)/);
+  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', class: 'spaceship' }, call), /unknown class "spaceship" \(classes: weapon, .*prop.*ship/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', style: 'hd' }, call), /style must be "pixel"\|"smooth"/);
   await assert.rejects(runTool('art_asset', { action: 'critique' }, call), /critique needs name/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'nope' }, call), /No model "nope"/);
@@ -255,4 +282,169 @@ test('spec: thresholds follow class and style (pixel px, 32 px = 1 m)', () => {
   assert.equal(critiqueSpec({ style: 'smooth' }).unit, 'm', 'smooth geometry is in metres');
   assert.equal(critiqueSpec({}, { style: 'smooth' }).unit, 'px', 'judging a pixel model as smooth keeps px');
   assert.ok(critiqueSpec({ class: 'ship' }).interpen > critiqueSpec({ class: 'weapon' }).interpen);
+});
+
+// ---------- review fixes: per-part sets after booleans, exact contact tests, fixes that converge ----------
+
+test('booleans: a cutter\'s hole walls belong to its target (closed, not open); a pin in the hole is not an overlap', () => {
+  const e = engine();
+  const cut = (extra = []) => [box('A', [0, 0, 0], { w: 32, h: 16, d: 32, bevel: 1 }), { type: 'cylinder', name: 'H', r: 4, h: 40, at: [0, -12, 0], segments: 12, boolean: 'subtract', target: 'A', color: '#888888' }, ...extra];
+  make(e, 'cut', cut());
+  const r = crit(e, 'cut', { checks: ['open_mesh', 'sharp_edges'] });
+  assert.equal(of(r, 'open_mesh').length, 0, JSON.stringify(of(r, 'open_mesh')));
+  assert.equal(r.metrics.open_mesh.closed, 1);
+  // a pin filling the hole exactly (coincident walls) touches; it does not overlap
+  make(e, 'pin', cut([{ type: 'cylinder', name: 'P', r: 4, h: 40, at: [0, -12, 0], segments: 12, color: '#888888' }]));
+  const p = crit(e, 'pin', { checks: ['interpenetration', 'floating'] });
+  assert.equal(p.issues.length, 0, JSON.stringify(p.issues));
+});
+
+test('floating: exact contact (an edge resting on a face, crossing shells) is attached; never floating and overlapping at once', () => {
+  const e = engine();
+  // a 45 deg box resting on its edge exactly on top of A (pivot at its centre: the low edge is 4 sqrt 2 below it)
+  make(e, 'edge', [box('A', [0, 0, 0]), box('B', [0, 16 + 4 * Math.SQRT2 - 4, 0], { w: 8, h: 8, d: 32, rotate: [0, 0, 45], pivot: [0, 4, 0] })]);
+  const ed = crit(e, 'edge', { checks: ['floating', 'interpenetration'] });
+  assert.equal(ed.issues.length, 0, JSON.stringify(ed.issues));
+  // a beam through a box and an uncapped tube through a box overlap; they do not float
+  make(e, 'beam', [box('A', [0, 0, 0]), box('B', [0, 6, 0], { w: 48, h: 4, d: 4 })]);
+  make(e, 'tube', [box('A', [0, 0, 0]), { type: 'tube', name: 'T', from: [-16, 8, 0], to: [16, 8, 0], r: 2, caps: false, color: '#888888' }]);
+  for (const n of ['beam', 'tube']) {
+    const r = crit(e, n, { checks: ['floating', 'interpenetration'] });
+    assert.equal(of(r, 'floating').length, 0, `${n}: ${JSON.stringify(r.issues)}`);
+    assert.equal(of(r, 'interpenetration').length, 1, `${n} overlaps`);
+  }
+});
+
+test('interpenetration: the move clears contained and nicking parts and lands in contact', () => {
+  const e = engine();
+  // a contained box: union first (then delete, then the move that clears it)
+  make(e, 'in', [box('A', [0, 0, 0], { w: 32, h: 32, d: 32 }), box('B', [8, 8, 0], { w: 8, h: 8, d: 8 })]);
+  const [x] = of(crit(e, 'in', { checks: ['interpenetration'] }), 'interpenetration');
+  assert.equal(x.measure.contained, true);
+  assert.deepEqual(x.apply.args.set, { B: { boolean: 'union', target: 'A' } });
+  assert.match(x.fix, /delete it: .*set:\{"B":null\}/);
+  const mv = JSON.parse(x.fix.match(/move it out by (\[[^\]]+\])/)[1]);
+  e.run('model_update', { name: 'in', set: { B: { at: [8 + mv[0], 8 + mv[1], mv[2]] } } });
+  const after = crit(e, 'in', { checks: ['interpenetration', 'floating'] });
+  assert.equal(after.issues.length, 0, `the move clears it: ${JSON.stringify(after.issues)}`);
+  // a rotated beam nicking a bar: moved to contact, no gap left behind (no floating)
+  make(e, 'nick', [box('A', [0, 0, 0], { w: 40, h: 8, d: 8 }), box('B', [24, 0, 0], { w: 40, h: 4, d: 4, rotate: [0, 0, 30] })]);
+  const [n] = of(crit(e, 'nick', { checks: ['interpenetration'] }), 'interpenetration');
+  assert.equal(n.fix_kind, 'command');
+  assert.deepEqual(Object.keys(n.apply.args.set), ['B'], 'the thin rotated beam moves (shell volume, not box volume)');
+  assert.ok(n.measure.clear_move < 3, `short move: ${n.measure.clear_move}`);
+  e.run('model_update', n.apply.args);
+  const nk = crit(e, 'nick', { checks: ['interpenetration', 'floating'] });
+  assert.equal(nk.issues.length, 0, JSON.stringify(nk.issues));
+});
+
+test('copies: mirror copies are judged one by one; a floating pair moves back through its mirror; self overlaps are reported', () => {
+  const e = engine();
+  make(e, 'mir', [box('A', [0, 0, 0], { bevel: 1 }), box('W', [14, 0, 0], { w: 4, h: 4, d: 4, bevel: 0.5, mirror: 'x' })]);
+  const r = crit(e, 'mir', { checks: ['floating'] });
+  const fl = of(r, 'floating');
+  assert.equal(fl.length, 2, 'each mirror copy floats');
+  assert.equal(r.metrics.floating.pieces, 3);
+  for (const x of fl) assert.deepEqual(x.apply.args.set, { W: { at: [10, 0, 0] } }, 'one move, measured on either copy, closes both gaps');
+  e.run('model_update', fl[0].apply.args);
+  assert.equal(crit(e, 'mir', { checks: ['floating'] }).issues.length, 0);
+  // a part across its own mirror plane: its copies overlap each other
+  make(e, 'self', [box('M', [4, 0, 0], { w: 16, h: 4, d: 4, mirror: 'x' })]);
+  const s = crit(e, 'self', { checks: ['interpenetration'] });
+  const [x] = of(s, 'interpenetration');
+  assert.ok(x, JSON.stringify(s));
+  assert.equal(x.part, 'M');
+  assert.equal(x.severity, 'warning');
+  assert.equal(s.metrics.interpenetration.copies_compared, 1);
+  e.run('model_update', x.apply.args);
+  assert.equal(of(crit(e, 'self', { checks: ['interpenetration'] }), 'interpenetration').length, 0, 'moved off the plane');
+  make(e, 'same', [box('M', [0, 0, 0], { w: 16, h: 4, d: 4, mirror: 'x' })]);
+  const [c] = of(crit(e, 'same', { checks: ['interpenetration'] }), 'interpenetration');
+  assert.deepEqual(c.apply.args.set, { M: { mirror: null } }, 'coincident copies: drop the mirror');
+});
+
+test('z_fighting: the offset sits strictly between the z-fight and contact distances for every class', async () => {
+  const { CLASSES } = await import('../src/asset/critique/spec.js');
+  for (const cls of CLASSES) for (const def of [{}, { style: 'smooth' }]) for (const diag of [0, 50, 5000]) {
+    const s = critiqueSpec(def, { class: cls, style: 'smooth', diag });
+    const step = s.unit === 'm' ? 1e-5 : 1e-3;
+    assert.ok(s.zfight + step < s.zfight_offset && s.zfight_offset < s.contact - step, `${cls} ${s.unit} diag ${diag}: ${s.zfight} < ${s.zfight_offset} < ${s.contact}`);
+  }
+});
+
+test('sharp_edges: the cone fix clears its own check (chamfer at every turn over 58 deg); a prism is advice', () => {
+  const e = engine();
+  make(e, 'cone', [{ type: 'cone', name: 'K', r: 8, h: 16, segments: 12, color: '#888888' }]);
+  const [x] = of(crit(e, 'cone', { checks: ['sharp_edges'] }), 'sharp_edges');
+  assert.equal(x.fix_kind, 'command');
+  e.run('model_update', x.apply.args);
+  const r = crit(e, 'cone', { checks: ['sharp_edges'] });
+  assert.equal(of(r, 'sharp_edges').length, 0, JSON.stringify(r));
+  make(e, 'pr', [{ type: 'prism', name: 'P', r: 8, h: 16, color: '#888888' }]);
+  const [p] = of(crit(e, 'pr', { checks: ['sharp_edges'] }), 'sharp_edges');
+  assert.equal(p.fix_kind, 'advice');
+  assert.equal(p.apply, undefined);
+});
+
+test('convergence: applying the top fix as written reaches zero warnings and errors in four rounds, the score never drops', async () => {
+  const { MODELS } = await import('./fixtures/critique3d-corpus.js');
+  const { PART_DOCS, PART_COMMON } = await import('../src/model3d.js');
+  const e = engine();
+  const call = async (op, a) => e.run(op, a);
+  // relaxed JSON (bare keys) of the first art_model call in a fix text
+  const firstCall = (text) => {
+    const m = text.match(/art_model (update|remesh) (\{.*)$/);
+    assert.ok(m, `fix text names an art_model call: ${text}`);
+    let depth = 0, end = 0;
+    for (let i = 0; i < m[2].length; i++) { if (m[2][i] === '{') depth++; else if (m[2][i] === '}' && --depth === 0) { end = i + 1; break; } }
+    return { action: m[1], ...JSON.parse(m[2].slice(0, end).replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:/g, '$1"$2":')) };
+  };
+  const matrix = {};
+  for (const [name, parts] of Object.entries(MODELS)) {
+    make(e, name, parts);
+    let model = name, last = -Infinity, rounds = 0;
+    for (;;) {
+      const r = crit(e, model);
+      assert.equal(typeof r.score, 'number', `${name}: scored`);
+      assert.ok(r.score >= last, `${name} round ${rounds}: score ${r.score} < ${last}`);
+      last = r.score;
+      const bad = r.issues.filter((x) => x.severity !== 'info');
+      if (!bad.length) break;
+      assert.ok(rounds < 4, `${name}: still ${JSON.stringify(bad.map((x) => [x.id, x.fix]))} after 4 rounds`);
+      const top = bad[0];
+      assert.equal(top.fix_kind, 'command', `${name}: top fix is a command: ${top.fix}`);
+      const { tool, args } = top.apply;
+      assert.equal(tool, 'art_model');
+      assert.deepEqual(firstCall(top.fix), JSON.parse(JSON.stringify(args)), `${name}: the fix text is the apply call`);
+      // every option a fix sets exists on the part type it sets it on
+      for (const [k, patch] of Object.entries(args.set || {})) {
+        if (patch === null) continue;
+        const cur = e.run('model_info', { name: model }).parts_def.find((p, i) => p.name === k || String(i) === k);
+        const type = patch.type ?? cur.type;
+        for (const opt of Object.keys(patch)) if (!['type', 'name', 'target', 'parent'].includes(opt)) assert.match(`${PART_DOCS[type]} ${PART_COMMON}`, new RegExp(`(^|[ ,{|(])${opt}\\??:`), `${name}: ${type} takes ${opt}`);
+      }
+      await runTool(tool, args, call);
+      if (args.out) model = args.out;
+      rounds++;
+    }
+    matrix[name] = rounds;
+  }
+  assert.ok(Object.values(matrix).some((n) => n >= 3), `the combined model needs several rounds: ${JSON.stringify(matrix)}`);
+});
+
+test('registry: the engine alone marks asset_critique read-only (no tool registry import)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const { READ_ONLY } = await import('./src/activity.js'); await import('./src/engine.js'); console.log(READ_ONLY.has('asset_critique'))"], { cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8' });
+  assert.equal(out.trim(), 'true');
+});
+
+test('spec: an unknown class on the definition keeps its name and the reply names the thresholds used', () => {
+  const e = engine();
+  make(e, 'odd', [box('A', [0, 0, 0]), box('B', [16, 0, 0])]);
+  // def.class arrives with P0.1 (art_model does not store it yet): set it on the stored definition
+  e.models.get('odd').class = 'spaceship';
+  const r = crit(e, 'odd', { checks: ['floating'] });
+  assert.equal(r.class, 'spaceship');
+  assert.match(r.thresholds, /^prop \(class "spaceship" is not a known class; known: weapon, /);
+  assert.equal(crit(e, 'odd', { checks: ['floating'], class: 'ship' }).thresholds, 'ship');
 });

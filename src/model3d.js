@@ -53,6 +53,6 @@ export { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON } from './model/registry.j
 export { worldUV, finalize } from './model/finalize.js';
 export { normOverlay } from './model/overlays.js';
 export { materialSpec, detailOf, moveFaces } from './model/surfaces.js';
-export { partMatrix, originShift } from './model/placement.js';
+export { partMatrix, originShift, mirrorMatrices, arrayMatrices } from './model/placement.js';
 export { rigLayout, partRotation, rigJoints } from './model/rig.js';
 export { buildModel } from './model/build.js';

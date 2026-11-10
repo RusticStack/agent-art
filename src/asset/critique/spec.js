@@ -34,9 +34,19 @@ const TABLE = {
 };
 const SHIP_TEMPLATES = new Set(['gunship', 'fighter', 'dropship', 'hauler', 'capital_ring']);
 
-/** Asset class of a definition: def.class, else a guess from the template / weapon flags (prop). */
+/** Every class name the critique knows (art_asset critique {class} must be one of them). */
+export const CLASSES = Object.keys(GROUP_OF);
+/**
+ * Asset class of a definition: the override (must be a known class: the error lists them), def.class,
+ * else a guess from the template / weapon flags (prop). An unknown def.class keeps its name and uses
+ * the prop thresholds; the reply's thresholds field says so.
+ */
 export function classOf(def, override) {
-  const c = override ?? def?.class;
+  if (override !== undefined && override !== null) {
+    if (!GROUP_OF[override]) throw new Error(`critique: unknown class ${JSON.stringify(override)} (classes: ${CLASSES.join(', ')})`);
+    return override;
+  }
+  const c = def?.class;
   if (typeof c === 'string' && c) return c;
   if (SHIP_TEMPLATES.has(def?.template)) return 'ship';
   if (def?.template === 'fp_arms') return 'character';
@@ -69,12 +79,15 @@ export function critiqueSpec(def, { style: so, class: co, diag = 0 } = {}) {
   const style = styleOf(def, so), cls = classOf(def, co), m = classDefaults(cls), U = unitsPerMetre(def);
   const unit = U === 1 ? 'm' : 'px';
   return {
-    style, class: cls, group: GROUP_OF[cls] || 'prop', unit, units_per_metre: U,
+    style, class: cls, group: GROUP_OF[cls] || 'prop', known_class: !!GROUP_OF[cls], unit, units_per_metre: U,
     crease_angle: m.crease_angle,
     bevel_width: m.bevel_width * U,
     contact: Math.max(m.contact * U, 1e-4 * diag),
     interpen: Math.max(m.interpen * U, 1e-3 * diag),
     zfight: Math.max(m.zfight * U, 1e-5 * diag),
+    // the z_fighting fix offset: halfway between the z-fight distance and the contact distance, so the
+    // moved face no longer fights and the part still touches (every class has contact >= 2 x zfight)
+    zfight_offset: (Math.max(m.zfight * U, 1e-5 * diag) + Math.max(m.contact * U, 1e-4 * diag)) / 2,
     zfight_area: m.zfight_area * U * U,
     sharp_share: m.sharp_share,
     reference_distance: m.reference_distance * U,
