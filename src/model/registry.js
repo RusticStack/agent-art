@@ -1,0 +1,94 @@
+// Part type registry: BUILDERS, the baked part, one-line usage signatures (PART_DOCS / PART_COMMON)
+// and the generated-texture types (moved from model3d.js).
+//
+// sweep / greeble / hull / structures import the Mesh helpers back through model3d.js. Their
+// builders are function declarations (hoisted), so BUILDERS can list them whichever module loads
+// first, exactly as before the split.
+import { sweep } from '../sweep.js';
+import { greeble } from '../greeble.js';
+import { hull } from '../hull.js';
+import { truss, beam, revolve, dome, rock, wingPanel, catwalk, landingPad, neon, signBox, holo, fogCard, light, marker, container, decal } from '../structures.js';
+import { block, wedge, plane } from './box.js';
+import { cylinder, lathe } from './round.js';
+import { extrude, shape } from './outline.js';
+import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
+
+export const BUILDERS = {
+  extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
+  box: block({ fromTexture: true }),
+  inset: block({ fromTexture: true }),
+  wall: block({ w: 32, h: 64, d: 8, color: '#9a948a' }),
+  floor: block({ w: 32, h: 4, d: 32, color: '#6e6a62', topAtZero: true }),
+  slab: block({ w: 32, h: 4, d: 32, color: '#6e6a62' }),
+  ledge: block({ w: 32, h: 4, d: 12, color: '#a8a296' }),
+  pillar: pillar(false),
+  column: pillar(true),
+  sweep, tube: sweep, greeble,
+  hull, truss, beam, revolve, dome, rock, wing_panel: wingPanel, catwalk, landing_pad: landingPad, neon, sign: signBox, holo, fog_card: fogCard, light, marker, container, decal,
+};
+BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
+BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
+BUILDERS.cone = (a, ctx) => cylinder({ r_top: 0, ...a }, ctx);
+BUILDERS.loft = (a, ctx) => shape({ scale_end: 0.5, ...a }, ctx);
+// baked: a processed mesh stored by art_model boolean / remesh / decimate (<models>/<mesh>.mesh.bin).
+// Not in BUILDERS: it needs the model store (ctx.baked), like type "model".
+const bakedPart = (a, ctx) => {
+  if (!ctx.baked) throw new Error('baked parts need the model store (art_model)');
+  return ctx.baked(a.mesh).clone();
+};
+
+/** One-line signatures (art_help topic 3d + error hints). px units; ? = optional. */
+export const PART_DOCS = {
+  floor: 'w?:32,d?:32,h?:4 (top at y=0), texture|top|side|faces, broken? (eroded edges), holes?',
+  wall: 'w?:32,h?:64,d?:8 (thickness), texture|faces{front,back,left,right,top}|side|top, broken?:{amount,step,seed}, holes?:<mask canvas>, res?:1 (outline sampling px), style?:"voxel" (blocky ruins)',
+  corner: 'w?:32,h?:64,d?:8: L-shaped wall on the back+left cell edges',
+  pillar: 'w?:12,h?:64,base?:4,capital?:4,flare?:2 (square)',
+  column: 'same as pillar, round shaft (segments?:8)',
+  arch: 'span?:16,spring?,point?:1 (1 gothic, 0.5 round),border?,w?,h?,d?:8,style?:frame|solid|ring,segments? (auto from size), broken?, holes?, voxel?',
+  vault: 'span?:64,border?:8 (thickness),d?:32 (length),spring?:0,point?:1',
+  stairs: 'steps?:4,rise?:8,run?:8,w?:32, tread?|riser?|side?|texture',
+  ledge: 'w?:32,h?:4,d?:12 (box)',
+  balustrade: 'w?:32,h?:16,d?:6,rail?:3,count?,baluster?:<profile canvas for lathe>',
+  roof: 'w?:32 (ridge length),d?:32 (span),h?:16 (rise),style?:gable|shed, texture (slopes),side (gables)',
+  rubble: 'w?:32,d?:32,count?:8,size?:[3,8],seed?,flatness?,tilt?',
+  box: 'w,h,d (default texture size), texture|faces|top|side, tile?:true, broken?, holes?, taper?:s|[sx,sy] (front +z face scaled about its centre: noses), bevel?:px (chamfered edges+corners), insets?:[{face,rect,depth,texture?,side?}] (one of taper|bevel|insets)',
+  wedge: 'w?:32,h?:16,d?:32, top_w?:w, top_d?:0 (0 = ridge), shift?:[x,z] (top centre; default flush with the back face = ramp sloping down to the front), texture|faces',
+  inset: 'box (w,h,d,texture|faces) with one panel: face?:front|back|left|right|top|bottom, rect:[u,v,w,h] px from the face top-left as seen from outside, depth?:2 (> 0 recess, < 0 raised), panel?:<texture> (panel floor, fitted once), inset_side? (panel walls); more panels: insets:[{face,rect,depth,texture,side}]',
+  cylinder: 'r?,h?,r_top?,r_bottom? (frustum; 0 = cone point),segments?:12,flat?,texture|side,cap|top|bottom, tile?:true, wrap?:once|repeat (once = one copy round, centred on +z; repeat = repeat?:n copies, seamless), u_offset?:0 (turns, + = toward +x)',
+  cone: 'cylinder with r_top:0 (r = base radius)',
+  prism: 'cylinder with segments:6 flat',
+  plane: 'texture,w?,h? (texture size), facing?:front|up, double_sided?, tile?',
+  shape: 'points:[[x,y],...],d?:8,plane?:xy (outline x,y; depth z centred)|xz (outline x,z; height y from 0)|zy (side profile [z,y]; thickness x centred), scale_end?:[sx,sy] + shift_end?:[x,y] + about?:[x,y] (loft: far cross-section scaled; xy far = +z front, xz = top, zy = -x), texture|faces',
+  loft: 'shape with scale_end (default 0.5): points,d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose',
+  extrude: 'canvas,frame?,layer?,region?,depth?:4,center?:true, depth_map?:<canvas> (luminance = thickness, voxel relief), levels?, invert?, min_depth?:1, mode?:voxel',
+  lathe: 'canvas (right-half profile),axis?:0,segments?:12,smooth?,simplify?:0.75 px (0 = exact pixel steps),texture?,wrap?,cap?',
+  tube: 'path:[[x,y,z],..] | from+to (+sag px = hanging cable), curve?:linear|catmull|bezier, segments?:6, r?:2, r_end? (taper), sides?:8, profile?:[[x,y],..] (custom section, x side, y up), twist? deg, caps?:true|start|end|false, closed?, up?, texture (u around x wrap?, v world px along) | trim:"sheet:strip"',
+  sweep: 'same as tube (profile sweeps: conduits, railings, rails, hoses)',
+  greeble: 'w?:64,d?:64 region on y=0 facing +y, seed?, density?:0.45 (0..1 covered), size?:[3,12] px, height?:[1,4], kinds?:[panel vent pipe conduit antenna bolts hatch heatsink nozzle dome cables tank block | "model:<name>"] or {kind:weight}, grid? px (snap), align?:grid|free, gap?:1, margin?:1, avoid?:<mask canvas>|[[u,v,w,h]], texture|color, dark?, accent?, textures?:{<kind>|main|dark|accent}, drop_lod?:auto (<= 2 px tall at LOD 1, else 2), instanced? (GPU instancing). On box/wall/floor/slab/ledge: greeble:{face, ...} | greebles:[..]',
+  hull: 'length?:320,width?:96,height?:48, plan?:[[t,half_w],..] (t 0 tail .. 1 nose), profile?:[[t,top,bottom],..], sections?:[[t,section],..]|section? (exponent 2 ellipse..8 boxy | round|pill|soft_box|diamond|box|hex|wedge|keel|flat_bottom | {points:[[x,y],..] unit, chamfer?, n?, n_bottom?}), rings?, segments?:16, crease?:40 deg, interp?:smooth|linear, panel_lines?:{rings:[t..], every?:px, seams:[u..], width:1.5, depth:1, from?, to?}, plates?:[{t:[a,b], u:[a,b], lift:1.5, texture?, mirror?:true}], carve?:{mask, depth, texture?}, texture|color, groove?, plate_texture?, cap?, uv?:tile|fit (livery canvas once over the hull), caps?:true|false|nose|tail',
+  truss: 'from+to | length,axis?:x|y|z, w?:12,h?, section?:box|tri|flat, style?:warren|pratt|x|k|none, bay?, chord?, brace?, frames?, texture|brace_texture',
+  beam: 'from,to,s?:3 (thickness),sides?:4,caps?:true',
+  revolve: 'profile:[[r,y],..] px, segments?:16, arc?:360, smooth?:true, wrap?, inside?:true|"only"',
+  dome: 'r,h?:r,sphere?,rings?:4,segments?:12',
+  rock: 'w?:64,h?:40,d?,seed?,detail?:1..3,rough?:0.25,flat_top?:0.15 (faceted boulder / outcrop for anchors)',
+  wing_panel: 'span?:48,root?:40,tip?,sweep?,thick?:4,tip_thick?,dihedral?:0 (90 = fin),section?:hex|diamond|flat',
+  catwalk: 'len?:96 (along z),w?:40,deck?:2,texture? (default see-through grate),rails?:both|left|right|none,rail_h?:34,post_every?:32,kick?:true',
+  landing_pad: 'w?:192,h?:4,round?,mark?:"H"|"07",lights?:8,color?,line?,hazard?,light_color?',
+  decal: 'kind?:text|logo|arrow|chevrons|stripes, text?, font?:3x5|5x7|7x9, px?:0.5 (model px per decal pixel), color?, color2? (stripes / second colour), bg?, dir?:left|right|up|down (arrow), count?:3 (chevrons), len? (stripes), stencil? (stencil bridges), glow? (emissive): one alpha-cut quad facing +z, place it 0.2 px off a surface',
+  neon: 'text+font?:5x7|3x5|7x9 | canvas (1 px strokes) | strokes:[[[x,y],..]], px?:4 (model px per glyph pixel), r?:0.9, sides?:6, color, backing?:true (emissive tubes + a light marker)',
+  sign: 'text,h?:24,w?,d?:4,color?,bg?,font?,frame?,double? (lit sign box: emissive text face)',
+  holo: 'w?:32,h?:24,text?,color?,opacity?:0.7 (additive hologram card, double-sided)',
+  fog_card: 'w?:48,h?:96 (hangs down from y=0),cross?:2,falloff?:radial|vertical|beam,color?,opacity?:0.35,steps?:5,dir? (additive fake volumetric)',
+  god_ray: 'fog_card with falloff:"beam" (light shaft)',
+  marker: 'kind:"spawn"|"door"|"nav"|...,data?:{},dir? (empty node + extras.marker)',
+  container: 'w?:40,h?:40,d?:96,color? (corrugated cargo container)',
+  model: 'model:"<other model>" = place another model (layouts / dioramas)',
+  baked: 'mesh:"<name>" = a processed mesh saved by art_model boolean / remesh / decimate (stored beside the model as <name>.mesh.bin)',
+  light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
+};
+export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
+/** Builders that make their own (generated) textures. */
+const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal']);
+export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds mirrored copies)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}';
+
+export { bakedPart, GEN_TYPES };
