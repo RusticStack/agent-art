@@ -31,6 +31,7 @@ import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
+import { isSmooth, normStyle, styleReply, classBudget, toMetres } from './model/style.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -87,6 +88,18 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
     if (ref === null || ref === undefined || ref === false) return null;
     if (typeof ref === 'string') ref = /^(#|rgb|hsl)/i.test(ref) ? { color: ref } : { canvas: ref };
     if (typeof ref !== 'object') throw new Error(`texture must be a canvas name, a color or {canvas, frame?, layer?, region?} (got ${JSON.stringify(ref)})`);
+    if (ref.filter !== undefined && ref.filter !== null) {
+      // per-texture sampler override in the glb: filter:"nearest" keeps a pixel-art texture crisp on a smooth model
+      if (ref.filter !== 'nearest' && ref.filter !== 'linear') throw new Error(`texture filter must be "nearest" (crisp pixel art) or "linear" (smooth, mipmapped); got ${JSON.stringify(ref.filter)}`);
+      const { filter, ...rest } = ref;
+      const base = resolve(rest);
+      const fk = `${base.key}#filter:${filter}`;
+      if (!cache.has(fk)) {
+        const sfx = (k) => (k === undefined ? undefined : `${k}#filter:${filter}`);
+        cache.set(fk, { ...base, key: fk, filter, imageKey: sfx(base.imageKey), mrKey: sfx(base.mrKey), emissiveKey: sfx(base.emissiveKey), normalKey: sfx(base.normalKey) });
+      }
+      return cache.get(fk);
+    }
     if (ref.color && !ref.canvas) {
       const c = parseColor(ref.color);
       const key = `color:${toHex(c)}`;
@@ -213,6 +226,7 @@ function build(engine, def, opts = {}) {
 const variantOf = (engine, def) => (spec) => (spec.model ? getModel(engine, spec.model) : applyPatch(def, { set: spec.set }));
 
 const r4 = (v) => +v.toFixed(3);
+const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
 function partsBrief(s, name) {
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -230,14 +244,17 @@ function summary(def, built) {
   const tris = mesh.triangles;
   const warnings = [];
   checkRig(def, built);
-  if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris) : null;
+  if (smooth) { if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`); }
+  else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
   if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
-    bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) },
-    size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid,
+    // smooth: metres (internal units = texels at texel_density); pixel: px as before
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: cb.verdict } }
+      : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(warnings.length ? { warnings } : {}),
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
@@ -435,7 +452,7 @@ function placeFrames(engine, outName, FW, FH, tag, imgs, { durations, loop, proj
 }
 
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -543,12 +560,15 @@ export const MODEL_OPS = {
     if (!NAME_RE.test(a.name || '')) throw new Error('model "name" must be 1-64 chars of letters, digits, _ - .');
     if (models(this).has(a.name) && !a.overwrite) throw new Error(`Model "${a.name}" exists (overwrite:true replaces it; art_model update changes it)`);
     const hint = shipLengthHint(a);
-    let tpl, def, built;
+    let tpl, def, built, styleNotes = [];
     try {
       tpl = a.template !== undefined ? fromTemplate(a) : null;
-      def = { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
+      if (a.style === 'smooth' && tpl) throw new Error(`template "${a.template}" is built in px (style "pixel"): create it without style:"smooth", or build the parts in metres yourself (smooth templates come with art_asset)`);
+      def = a.style === 'smooth' ? { name: a.name, parts: a.parts, ...(a.grid !== undefined ? { grid: a.grid } : {}), ...(a.scale !== undefined ? { scale: a.scale } : {}), origin: a.origin ?? 'auto' }
+        : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      styleNotes = normStyle(def);
       def.created = Date.now();
       built = build(this, def);
     } catch (e) {
@@ -570,22 +590,23 @@ export const MODEL_OPS = {
     // origin "auto" keeps part coordinates (kit pieces snap to the grid); a standalone prop or vehicle
     // that is off-centre is easier to place in an engine with origin:"bottom"
     if (def.origin === 'auto' && s.origin === 'parts') {
-      const { min, max } = s.bounds_px, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2;
-      if (Math.abs(cx) > 0.5 || Math.abs(cz) > 0.5 || Math.abs(min[1]) > 0.5) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
+      const { min, max } = s.bounds_px ?? s.bounds_m, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, tol = s.bounds_m ? 0.5 / s.texel_density : 0.5;
+      if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
-    return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: uw.note } : {}), next };
+    return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
   },
   model_update(a0, source) {
     const a = withUnwrap(a0);
     const def = getModel(this, a.name);
     let next = applyPatch(def, a);
+    const styleNotes = normStyle(next, { prev: def });
     const built = build(this, next);
     let s = summary(next, built);
     saveModel(this, next, source, 'model updated');
     // an unwrapped model re-bakes its atlas when the parts changed (paint is kept) or new unwrap options came
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
     if (uw?.built) { next = uw.def; s = summary(next, uw.built); }
-    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: uw.note } : {}) };
+    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -865,6 +886,7 @@ export const MODEL_OPS = {
   },
   model_export(a, source) {
     const def = expandDef(freshDef(this, getModel(this, a.name), source));
+    if (isSmooth(def) && a.scale !== undefined) throw new Error(`export scale is fixed in style:"smooth" (1 unit = 1 m; texel_density ${def.scale} px per metre): export without scale (update {name:"${def.name}", texel_density} changes the texture resolution)`);
     const scale = Number(a.scale ?? def.scale ?? 32);
     let file = this.resolvePath(a.path || `${def.name}.glb`, this.exportDir);
     if (/[\\/]$/.test(a.path || '') || (fs.existsSync(file) && fs.statSync(file).isDirectory())) file = path.join(file, `${def.name}.glb`);
@@ -899,11 +921,11 @@ export const MODEL_OPS = {
     }
     const meta = {
       name: def.name, file: path.basename(file), generator: 'agent-art', format: 'glTF 2.0 binary',
-      units: { px_per_unit: scale, up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
+      units: { px_per_unit: scale, ...(isSmooth(def) ? { metres_per_unit: 1, texel_density: scale, style: 'smooth', class: def.class } : {}), up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
       origin: built.origin, grid_px: Number(def.grid ?? 32), ...stats, instances: a.instances ? built.instances.length : undefined,
       parts: built.parts, baked: built.baked || undefined, ctm: ctmFile ? path.basename(ctmFile) : undefined,
       ...(info ? { rig: { ...rigMeta(info, scale), clips: rigClips } } : {}),
-      materials_note: 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
+      materials_note: (isSmooth(def) ? 'style smooth: LINEAR magnification + LINEAR_MIPMAP_LINEAR minification (three.js builds the mipmaps at load), REPEAT wrap; textures with filter:"nearest" keep a NEAREST sampler. ' : '') + 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
       ...(ext ? ext.meta : {}),
       ...(v2 ? v2.meta : {}),
       ...(kit ? kit.meta : {}),
@@ -914,7 +936,7 @@ export const MODEL_OPS = {
     fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
     const coh = exportCohesion(this, def, built);
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    return { file, meta: metaFile, ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    return { file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
@@ -1161,7 +1183,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   meshes = meshes.map((m) => ({ ...m, groups: [...m.groups] })); // group iterators -> arrays (read twice below)
   const v2 = exportV2(def, built, args, { meshes, nodes, ext, scale, file, info });
   if (v2) meshes = v2.meshes;
-  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
+  if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
+  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;
   return { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv: uvx };
@@ -1185,4 +1208,10 @@ function exportCohesion(engine, def, built) {
     if (r.pass) return null;
     return { pass: false, score: r.score, issues: r.issues.slice(0, 3).map((x) => `${x.id}: ${x.detail}`), fix: r.issues.find((x) => x.level === 'error')?.fix };
   } catch { return null; }
+}
+
+/** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
+function unwrapNote(def, note) {
+  if (!isSmooth(def)) return note;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${def.scale ?? ''} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package (or try unwrap:{texel:2} / a lower texel_density)`;
 }

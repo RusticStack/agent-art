@@ -176,7 +176,7 @@ For 8+ frames or several directions use the rig skill.`,
    Moss / grime / wear: ${J({ type: 'wall', texture: 'stone', overlays: [{ texture: 'grime', where: ['bottom', 'corners'], falloff: 20 }, { texture: 'moss', where: 'top', falloff: 10 }] })} (own UV set, cut out by strength).
 7. The atlas (column_a -> canvas column_a_uv): paint transitions on its "paint" layer (art_draw), or in a view: art_model ${J({ action: 'unwrap', name: 'column_a', unwrap: { do: 'view', view: 'front' } })} then do:"project". unwrap:{do:"check"} reports detached parts; art_model ${J({ action: 'unwrap', name: 'old_piece' })} converts a model saved before (or with unwrap:false). Layouts of placed models (step 5) keep per-part textures so pieces stay instanced.
 Props: extrude ${J({ type: 'extrude', canvas: 'barrel', depth: 6 })}; relief: depth_map:"<height canvas>"; lathe ${J({ type: 'lathe', canvas: 'candle', segments: 12 })} (draw the RIGHT half from x=0; flame on an "emissive" layer).
-Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboards.`,
+Keep pieces light (< 500 tris in this pixel style), reuse a few textures, characters stay 2D billboards. (style:"smooth" models are in metres with class budgets: art_help {topic:"3d", section:"smooth"}.)`,
   },
   'ship-model': {
     title: 'Spaceship / vehicle 3D model (low-poly + pixel textures -> .glb)',
@@ -194,7 +194,7 @@ Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboa
     { type: 'box', w: 6, h: 6, d: 6, at: [0, 0, -20], insets: [{ face: 'back', rect: [1, 1, 4, 4], depth: 3, texture: '#f80' }] }] })}
 3. Pieces: loft (a shape whose far section is scaled by scale_end: hulls, fuselages), shape plane:"zy" (side profile [z,y], extruded along x), wedge (top_w, top_d:0 = ridge, shift:[x,z]: wings, fins, ramps), box taper:[sx,sy] (nose) | bevel:px | insets:[{face, rect:[u,v,w,h], depth}] (>0 recess: intakes, hatches; <0 raised panel; touching an edge = hangar mouth), only one of taper|bevel|insets per box. cylinder r_top/r_bottom (nozzles), cone, wrap:"once" + u_offset (turns) for a decal round a tank.
 4. Transforms: scale, rotate:[x,y,z] (deg, X then Y then Z), turn, all about the part origin or pivot:[x,y,z] (hinges, wing roots), then at. Radial arrays: array:{count:6, rotate:[0,60,0], about:[0,0,0]} (engine rings, rotor blades). Canopies, visors, shields: glass:true or opacity:0..1 (glTF BLEND).
-5. Look and iterate: art_model ${J({ action: 'preview', name: 'scout' })}, update {set:{0:{d:72}}} / add / remove. Keep it light (< 1000 tris). The ship is baked onto one atlas scout_uv (contact AO, edge wear; re-baked on update; glass keeps its material); unwrap:false = per-part textures.
+5. Look and iterate: art_model ${J({ action: 'preview', name: 'scout' })}, update {set:{0:{d:72}}} / add / remove. Keep it light (< 1000 tris for this pixel-textured style; style:"smooth" ships take their budget from class, e.g. vehicle_small). The ship is baked onto one atlas scout_uv (contact AO, edge wear; re-baked on update; glass keeps its material); unwrap:false = per-part textures.
 6. Export: art_model ${J({ action: 'export', name: 'scout' })} -> exports/scout.glb (up:"z" for Z-up engines). Options and recipes: art_help {topic:"3d"}.`,
   },
   'hard-surface': {
@@ -213,7 +213,7 @@ Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboa
 4. Corridor module (one trim sheet everywhere): floor {texture:"deck"} + a grate strip box {h:0.5, trim:{sheet:"hull_trim", strip:"grate", faces:"all"}}; walls box {insets:[{face:"right", rect, depth:1.5}]}; ribs box {bevel:1, material:"bare_metal", trim:"hull_trim:rib"} every 32 px; ceiling light strip {trim:{sheet:"hull_trim", strip:"light", faces:"all"}}; wall greeble part {w:20, d:110, rotate:[0,0,-90], mirror:"x"}; pipe runs and sagging cables (tube); a bulkhead doorway = box {boolean:"subtract", target:"bulkhead"}.
 5. Look: art_model ${J({ action: 'preview', name: 'hull_a', views: ['game'], ao: true })} (also lod:1|2, morph:{open:1}). Iterate seeds, density, avoid rects. A section under 6000 triangles is baked onto one atlas hull_a_uv (contact AO, edge wear; unwrap:false = per-part); bigger ones keep per-part textures (art_model unwrap {name, unwrap:{parts:["hull"]}} bakes the hero part).
 6. Export for the browser: art_model ${J({ action: 'export', name: 'hull_a', bake_ao: true, lods: [1, 0.5, 0.2], impostor: { grid: 8, size: 64 }, collision: 'hull', occluder: 'boxes' })}: AO lightmap (TEXCOORD_1), <name>_lods > LOD0..2 with switch distances (THREE.LOD), impostor atlas + json, hidden collision / occluder nodes. Repeated greebles: greeble {instanced:true} -> EXT_mesh_gpu_instancing (InstancedMesh).
-7. Interiors: layout model with cull:{rooms:[{name, min, max}, ...]} -> room_<name> nodes, auto doorways, meta.cull.pvs. Budget: 3-8k tris per hero section at LOD0, < 1k per kit piece.`,
+7. Interiors: layout model with cull:{rooms:[{name, min, max}, ...]} -> room_<name> nodes, auto doorways, meta.cull.pvs. Budget (pixel style): 3-8k tris per hero section at LOD0, < 1k per kit piece; style:"smooth" uses its class budget (art_model budget).`,
   },
   'ships-structures': {
     title: 'Sci-fi ships, ship interiors, industrial exteriors, underground cities and megastructures (.glb, pixel textures)',

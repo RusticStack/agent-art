@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
+import { isSmooth } from './model/style.js';
 import { booleanMesh } from './csg.js';
 import { robustBoolean, unionAll } from './meshbool.js';
 import { voxelRemesh, quadRemesh, cleanupRemesh } from './remesh.js';
@@ -298,7 +299,7 @@ export function meshOpsFor(api) {
       // materials v2 (glass / neon / paint extensions, packing, tangents, vertex colours): same stage as model export
       const v2a = {}; for (const k of ['profile', 'packing', 'tangents', 'vertex_colors', 'uv2', 'uv3']) if (a[k] !== undefined) v2a[k] = a[k];
       const v2 = exportV2(def, built, v2a, { meshes, nodes, ext: null, scale, file, info: null });
-      const { glb, stats } = writeGLB({ meshes: v2 ? v2.meshes : meshes, nodes }, { scale, name: def.name, extras: { cluster_lod: { file: path.basename(clodFile), format: 'agent-art cluster LOD v1 (docs/meshproc/README.md)', clusters: dag.clusters.length, levels: dag.stats.levels } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : {}) });
+      const { glb, stats } = writeGLB({ meshes: v2 ? v2.meshes : meshes, nodes }, { scale, name: def.name, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), extras: { cluster_lod: { file: path.basename(clodFile), format: 'agent-art cluster LOD v1 (docs/meshproc/README.md)', clusters: dag.clusters.length, levels: dag.stats.levels } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : {}) });
       if (v2) finishV2(v2, glb, stats);
       fs.writeFileSync(file, glb);
       if (v2) for (const [f, buf] of v2.side) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); }

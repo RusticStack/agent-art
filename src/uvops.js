@@ -10,6 +10,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { bvhOf } from './bake.js';
 import { blendOver } from './color.js';
+import { isSmooth } from './model/style.js';
 
 const LAYERS = ['base', 'cohesion', 'paint', 'emissive', 'metal', 'rough', 'height', 'masks', 'guide'];
 const HIDDEN = new Set(['metal', 'rough', 'height', 'masks', 'guide']);
@@ -17,6 +18,8 @@ const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length)
 
 /** Pattern-space anchor of a build: origin shift + uv_origin (the world-UV lattice origin). */
 export function anchorOf(def, built) {
+  // smooth: grid / uv_origin of the internal definition (texel units), which the build carries
+  if (isSmooth(def) && built.def) def = built.def;
   const grid = Number(def.grid ?? 32), uo = def.uv_origin ?? [grid / 2, 0, grid / 2];
   return [0, 1, 2].map((k) => Number(uo[k] ?? 0) + (built.shift?.[k] ?? 0));
 }
@@ -234,7 +237,7 @@ function prepareCanvas(engine, def, L, o, source) {
 // ---------- bake steps ----------
 function stepBake(engine, def, L, M, o, doc, built) {
   const top = o.bake.top ? built.tex(o.bake.top) : null;
-  const r = bakeBase(L, M, { ...o.bake, top });
+  const r = bakeBase(L, M, { ...o.bake, top, ...(isSmooth(def) ? { smooth: true } : {}) });
   setLayer(doc, 'base', r.color);
   for (const k of ['emissive', 'metal', 'rough', 'height']) { if (r[k]) setLayer(doc, k, r[k]); else if (layerOf(doc, k) && layerOf(doc, k).data.some((v) => v)) clearLayer(doc, k); }
   doc.meta.uv.baked = { ...(doc.meta.uv.baked || {}), base: true, ring_fit: r.ring_fit, pattern_seams: r.pattern_seams };
@@ -262,8 +265,10 @@ function stepCohesion(engine, def, L, M, o, doc, built) {
   const extra = [];
   for (const ov of overlays) { const d = ov.tex.data; for (let p = 0; p < d.length; p += 4) if (d[p + 3] >= 128) extra.push([d[p], d[p + 1], d[p + 2]]); }
   const proj = def.project && engine.projects?.get(def.project);
-  const palette = cohesionPalette(base, coh, { project: proj?.palette, canvas: doc.fullPalette, extra });
-  const out = composeCohesion(L, M, base, masks, courses, coh, palette, { overlays });
+  // smooth: continuous shading, no palette snap and no value bands / dither (the full smooth bake is package T3)
+  const smooth = isSmooth(def);
+  const palette = smooth ? [] : cohesionPalette(base, coh, { project: proj?.palette, canvas: doc.fullPalette, extra });
+  const out = composeCohesion(L, M, base, masks, courses, coh, palette, { overlays, ...(smooth ? { smooth: true } : {}) });
   setLayer(doc, 'cohesion', out);
   setLayer(doc, 'masks', masks.masks);
   doc.meta.uv.baked = { ...(doc.meta.uv.baked || {}), cohesion: true, edges: !!coh.edges, courses: coursed, ao_step: masks.ao_step, passes: ['ao', 'contact', 'edges', 'grime'].filter((k) => coh[k]).concat(coh.courses ? ['courses'] : [], coh.overlays.length ? ['overlays'] : []), colors: palette.length };

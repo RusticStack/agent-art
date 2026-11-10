@@ -7,6 +7,7 @@ import { paintKitTextures, paintLivery } from './shipgen.js';
 import { interiorFromHull, miningColony, marketDistrict } from './layoutgen.js';
 import { expandDef } from './kitparts.js';
 import { budgetReport, SCALE_CLASSES } from './modelkit.js';
+import { isSmooth, CLASSES, CLASS_NAMES, classBudget, classSpec } from './model/style.js';
 import { walkAnalyze } from './walk.js';
 
 /** Assemblies that open: walk_check builds them open (static, unnamed) to test passages. */
@@ -158,8 +159,27 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
     model_budget(a) {
       const def = getModel(this, a.name);
       const built = build(this, def, { instances: true });
-      if (a.class !== undefined && !SCALE_CLASSES[a.class]) throw new Error(`class must be one of ${Object.keys(SCALE_CLASSES).join(', ')}`);
+      // smooth models: the asset class budget (model/style.js) unless a scale class is asked for by name
+      if (isSmooth(def) && (a.class === undefined || CLASSES[a.class])) return { model: def.name, ...smoothBudget(def, built, a) };
+      if (a.class !== undefined && !SCALE_CLASSES[a.class]) throw new Error(`class must be one of ${Object.keys(SCALE_CLASSES).join(', ')}${isSmooth(def) ? `, or a smooth asset class: ${CLASS_NAMES.join(', ')}` : ''}`);
       return { model: def.name, ...budgetReport(def, { ...built, def: built.def ?? def }, { cls: a.class, scale: Number(def.scale ?? 32), lods: a.lods }) };
     },
+  };
+}
+
+/** art_model budget on a smooth model: the class triangle range [low, high], plus the plain budget report's facts. */
+function smoothBudget(def, built, a) {
+  const d = a.class ? { ...def, class: a.class } : def;
+  const base = budgetReport(def, { ...built, def: built.def ?? def }, { cls: 'prop', scale: Number(def.scale), lods: a.lods });
+  const cb = classBudget(d, base.triangles), c = classSpec(d);
+  return {
+    style: 'smooth', class: c.name, class_note: c.note, budget: { triangles: cb.budget, draw_calls: null, texel_density: c.texel_density },
+    triangles: base.triangles, verdict: cb.verdict, level: cb.level, size_m: base.size_m,
+    lod_estimate: base.lod_estimate, draw_calls: base.draw_calls, materials: base.materials, top_parts: base.top_parts,
+    advice: [
+      cb.level === 'over' ? 'over the class range: lower segments, decimate {ratio}, move repeated pieces into instanced models, or pick a larger class' : null,
+      cb.level === 'under' ? 'under the class range: the budget allows more shape detail (segments, bevels, insets, greebles)' : null,
+      base.materials > 8 ? 'many materials: share textures or keep one atlas (unwrap)' : null,
+    ].filter(Boolean),
   };
 }

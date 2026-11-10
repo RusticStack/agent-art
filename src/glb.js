@@ -5,7 +5,7 @@
 import { encodePNG } from './png.js';
 import { weld, applyP } from './model3d.js';
 
-const NEAREST = 9728, REPEAT = 10497, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
+const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
 
 const hasAlpha = (data) => { for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true; return false; };
 /**
@@ -169,9 +169,13 @@ const mul34 = (A, B) => {
  * animations?: [{ name, channels: [{ node, path: translation|rotation|scale, interpolation:
  * LINEAR|STEP, times: seconds, values: flat (translation px) }], extras? }] }. Nodes that are no
  * one's child are scene roots. opts: { scale = 32 (px per unit), up = 'y'|'z', atlas = false, name, extras,
+ * sampling? = 'smooth' (style smooth: sampler 0 = LINEAR / LINEAR_MIPMAP_LINEAR / REPEAT; default =
+ * the single NEAREST sampler, unchanged), per texture t.filter = 'nearest' | 'linear' overrides it,
  * v2? (materials v2 hooks from materials.js makeV2: extensions, ORM packing, texture dedupe,
  * TANGENT, vertex data) } -> { glb: Buffer, stats }
  */
+const PIXEL_SAMPLER = { magFilter: NEAREST, minFilter: NEAREST, wrapS: REPEAT, wrapT: REPEAT };
+const SMOOTH_SAMPLER = { magFilter: LINEAR, minFilter: LINEAR_MIPMAP_LINEAR, wrapS: REPEAT, wrapT: REPEAT };
 export function writeGLB(scene, opts = {}) {
   const scale = Number(opts.scale ?? 32);
   if (!(scale > 0)) throw new Error('scale (px per unit) must be > 0');
@@ -192,21 +196,28 @@ export function writeGLB(scene, opts = {}) {
   };
   const json = {
     asset: { version: '2.0', generator: 'agent-art', extras: { px_per_unit: scale, up: opts.up === 'z' ? 'z (root node rotated +90deg about X)' : 'y', ...(opts.extras || {}) } },
-    scene: 0, scenes: [{ name: opts.name || 'scene', nodes: [] }], nodes: [], meshes: [], materials: [], textures: [], images: [], samplers: [{ magFilter: NEAREST, minFilter: NEAREST, wrapS: REPEAT, wrapT: REPEAT }],
+    scene: 0, scenes: [{ name: opts.name || 'scene', nodes: [] }], nodes: [], meshes: [], materials: [], textures: [], images: [], samplers: [opts.sampling === 'smooth' ? SMOOTH_SAMPLER : PIXEL_SAMPLER].map((x) => ({ ...x })),
     accessors: [], bufferViews: [], buffers: [],
   };
   const imageOf = new Map();
   const v2 = opts.v2 || null, byHash = v2 ? new Map() : null;
-  const texture = (key, w, h, data, name) => {
+  // per-texture filter override (a pixel-art texture on a smooth model stays NEAREST): extra samplers on demand
+  const smoothSampling = opts.sampling === 'smooth', extraSampler = new Map();
+  const samplerOf = (filter) => {
+    if (!filter || filter === (smoothSampling ? 'linear' : 'nearest')) return 0;
+    if (!extraSampler.has(filter)) { json.samplers.push({ ...(filter === 'nearest' ? PIXEL_SAMPLER : SMOOTH_SAMPLER) }); extraSampler.set(filter, json.samplers.length - 1); }
+    return extraSampler.get(filter);
+  };
+  const textureOf = (key, w, h, data, name, filter) => {
     if (!imageOf.has(key) && v2) {
       // v2: identical images are written once (shared across materials)
-      const hk = v2.hash(w, h, data);
+      const hk = samplerOf(filter) ? `${v2.hash(w, h, data)}|${filter}` : v2.hash(w, h, data);
       if (byHash.has(hk)) { imageOf.set(key, byHash.get(hk)); v2.deduped(); }
       else byHash.set(hk, json.textures.length);
     }
     if (!imageOf.has(key)) {
       json.images.push({ name, mimeType: 'image/png', bufferView: view(encodePNG(w, h, data)) });
-      json.textures.push({ sampler: 0, source: json.images.length - 1 });
+      json.textures.push({ sampler: samplerOf(filter), source: json.images.length - 1 });
       imageOf.set(key, json.textures.length - 1);
     }
     return { index: imageOf.get(key) };
@@ -221,6 +232,7 @@ export function writeGLB(scene, opts = {}) {
     // noAO: a primitive without the lightmap UVs (TEXCOORD_1) gets a variant without occlusionTexture
     const mk = overlay ? `ov:${t.key}` : noAO ? `noao:${t.key}` : t.key;
     if (matOf.has(mk)) return matOf.get(mk);
+    const texture = t.filter ? (key, w, h, data, name, f) => textureOf(key, w, h, data, name, f ?? t.filter) : textureOf;
     const name = (overlay ? 'overlay_' : '') + (t.name || t.key);
     const ik = t.imageKey ?? t.key; // material variants (glass, opacity) share the image
     const pbr = !overlay && t.pbr, mrMap = !overlay && t.mr;
@@ -243,7 +255,7 @@ export function writeGLB(scene, opts = {}) {
     if (t.emissive) { m.emissiveTexture = texture(t.emissiveKey ?? ik + '#e', t.width, t.height, t.emissive, name + '_emissive'); m.emissiveFactor = [1, 1, 1]; }
     if (t.normal) m.normalTexture = texture(t.normalKey ?? ik + '#n', t.width, t.height, t.normal, name + '_normal');
     // baked AO lightmap: every opaque material samples it with TEXCOORD_1
-    if (!overlay && !noAO && opts.ao && !(spec && spec.blend)) m.occlusionTexture = { ...texture('ao#map', opts.ao.width, opts.ao.height, opts.ao.data, 'ao'), texCoord: 1 };
+    if (!overlay && !noAO && opts.ao && !(spec && spec.blend)) m.occlusionTexture = { ...textureOf('ao#map', opts.ao.width, opts.ao.height, opts.ao.data, 'ao'), texCoord: 1 };
     if (v2) v2.material(m, t, { texture, overlay, noAO, name, ik });
     json.materials.push(m);
     matOf.set(mk, json.materials.length - 1);

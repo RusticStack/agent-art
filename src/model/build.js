@@ -4,7 +4,8 @@ import { normDisplace, displaceMesh } from '../displace.js';
 import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
-import { matMul, mT } from './math.js';
+import { matMul, mT, mS } from './math.js';
+import { isSmooth, unitsPerMetre } from './style.js';
 import { Mesh } from './mesh.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
@@ -45,7 +46,11 @@ export function buildModel(def0, ctx) {
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       const M = partMatrix(p, grid);
-      const mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
+      let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
+      // a placed model of another style (or another smooth texel_density): scaled so both are in
+      // metres (pixel: scale px per metre; smooth: texel_density); same-style pixel nesting is unchanged
+      const nk = type === 'model' && p.model ? nestScale(def, ctx, p.model) : 1;
+      if (nk !== 1) mats = mats.map((mm) => matMul(mm, mS(nk, nk, nk)));
       // light: a baked-lighting light (materials v2, out.lights) that also exports as a light_<n> node
       // (ships & structures, out.markers). No geometry unless bulb is set; then the builder adds the bulb box.
       if (type === 'light') {
@@ -73,7 +78,7 @@ export function buildModel(def0, ctx) {
           const built = instMeshes.get(p.model);
           for (const mm of mats) instances.push({ model: p.model, matrix: mm, mesh: built });
           if (built.markers) for (const mm of mats) markers.push(...transformMarkers(built.markers, mm).map((k) => ({ ...k, part: i, instance: p.model })));
-          parts.push({ i, type, model: p.model, triangles: built.triangles * mats.length, copies: mats.length });
+          parts.push({ i, type, model: p.model, triangles: built.triangles * mats.length, copies: mats.length, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}) });
           return;
         }
         const subBuilt = buildModel(sub, subCtx);
@@ -122,7 +127,7 @@ export function buildModel(def0, ctx) {
         }
       }
       partBounds[i] = pb;
-      parts.push({ i, type, triangles: tris, ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
@@ -163,3 +168,13 @@ export function buildModel(def0, ctx) {
   if (merged) out.merged = merged;
   return out;
 }
+
+/** Scale of a placed model into this model's units (1 = same style and density, as before). */
+function nestScale(def, ctx, name) {
+  let sub;
+  try { sub = ctx.getModel(name); } catch { return 1; }
+  if (!sub || (!isSmooth(def) && !isSmooth(sub))) return 1;
+  const k = unitsPerMetre(def) / unitsPerMetre(sub);
+  return Number.isFinite(k) && k > 0 ? k : 1;
+}
+function nestNote(k) { return `x${+k.toFixed(6)} (placed model of another style / texel_density, sized in metres)`; }

@@ -309,6 +309,7 @@ export const TOOLS = [
         canvas: { type: 'string' }, animation: { type: 'string' }, frames: { type: 'integer' }, fps: { type: 'number' }, view: { type: ['string', 'object'] }, camera: { type: ['string', 'object'] }, fov: { type: 'number' }, zoom: { type: 'number' },
         angles: { type: 'array' }, sweep: { type: 'object' }, pivot: { type: 'array' }, light: { type: 'object' }, outline: { type: ['string', 'boolean'] },
         quantize: { type: ['boolean', 'object'] }, only: { type: 'array', items: { type: 'string' } }, hide: { type: 'array', items: { type: 'string' } },
+        style: { enum: ['pixel', 'smooth'], description: 'smooth = metres' }, texel_density: { type: 'number', description: 'smooth: px/m' },
         grid: { type: 'number' }, scale: { type: 'number', description: 'px per unit (32)' }, origin: { type: ['string', 'array'], description: 'auto (part coords)|bottom (props, ships)|center|pivot|[x,y,z]' }, notes: { type: 'string' }, overwrite: { type: 'boolean' },
         overlays: { type: 'array', items: { type: 'object' } }, uv_origin: { type: 'array', items: { type: 'number' } },
         views: { type: 'array', items: { type: ['string', 'object'] }, description: 'game front back side left top iso fp' }, size: { type: ['integer', 'array'], description: 'preview px | render [w, h]' }, preview: { type: 'boolean' },

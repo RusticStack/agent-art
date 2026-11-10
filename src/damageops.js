@@ -13,6 +13,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { writeGLB } from './glb.js';
 import { expandDef } from './kitparts.js';
+import { isSmooth } from './model/style.js';
 import { exportV2, finishV2 } from './matops.js';
 import { ROBUST_THRESHOLD } from './csg.js';
 import { simplifyMesh, switchDistance } from './lod.js';
@@ -530,7 +531,7 @@ export function damageExport(engine, def, built, a, { file, scale, skinned = nul
     for (const g of fr) (g.parent ? S.nodes[gid.get(g.parent)] : S.nodes[fid]).children.push(gid.get(g.group));
     for (const n of S.nodes) if (n.children && !n.children.length) delete n.children;
   };
-  const glbOpts = { scale, up: a.up, name: def.name, ...(vertex ? { dmgAttr: vertex } : {}) };
+  const glbOpts = { scale, up: a.up, name: def.name, ...(vertex ? { dmgAttr: vertex } : {}), ...(isSmooth(def) ? { sampling: 'smooth' } : {}) };
   // materials v2 (#15): the damage glbs carry the same material extensions / packing / tangents,
   // vertex colour sets and extra UV sets as the plain export. The damage mask UVs take the first free
   // TEXCOORD after the AO / lightmap UVs (TEXCOORD_1) and uv2 / uv3, so baked AO, lightmaps and

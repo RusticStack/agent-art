@@ -17,6 +17,7 @@
 import { hullPlacement, hullSurface } from './hull.js';
 import { mulberry32 } from './util.js';
 import { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly } from './assemblies.js';
+import { isInternal, toInternal } from './model/style.js';
 
 // ---------- small matrix helpers (3x3 rows) ----------
 const D2R = Math.PI / 180;
@@ -116,7 +117,7 @@ const placeDir = (F, d) => mv(F.R, v3(d)).map(r4);
 export { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly };
 
 // ---------- expansion ----------
-const cache = new WeakMap();
+const cache = new WeakMap(), smoothCache = new WeakMap();
 const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (ASSEMBLIES[p.type] || p.on_hull));
 /**
  * Expand assemblies and on_hull placements: def -> def (the same object when there is nothing to
@@ -124,6 +125,11 @@ const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (A
  * offsets interpolated at the others' times).
  */
 export function expandDef(def) {
+  // style "smooth": metres -> internal texel units first (model/style.js), once per stored def
+  if (def && def.style === 'smooth' && !isInternal(def)) {
+    if (!smoothCache.has(def)) smoothCache.set(def, expandDef(toInternal(def)));
+    return smoothCache.get(def);
+  }
   if (!def || !needs(def)) return def;
   if (cache.has(def)) return cache.get(def);
   const grid = Number(def.grid ?? 32);
