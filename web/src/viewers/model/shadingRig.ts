@@ -524,6 +524,10 @@ export class ShadingRig {
   resetGpu(): void {
     this.releaseComposer();
     if (this.envRT) { this.envRT.dispose(); this.envRT = null; }
+    // WebGLRenderer.initGLContext() (run on webglcontextrestored) builds a fresh WebGLShadowMap with enabled = false;
+    // forget that shadows were on, or applyShadows() sees "no change" and the sun never casts again.
+    this.shadowsEnabled = false;
+    if (this.sun) this.sun.shadow.map = null;
     this.appliedOnce = false;
   }
 
