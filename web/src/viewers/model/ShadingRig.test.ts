@@ -130,7 +130,7 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(0);
     expect(renderer.render).toHaveBeenCalledTimes(1);
     expect(renderer.shadowMap.enabled).toBe(true);
-    expect(renderer.shadowMap.type).toBe(THREE.PCFSoftShadowMap);
+    expect(renderer.shadowMap.type).toBe(THREE.PCFShadowMap);
     expect(f.meshes[0].castShadow).toBe(true);
     expect(f.meshes[2].castShadow).toBe(false);
     expect(f.meshes[0].receiveShadow).toBe(true);

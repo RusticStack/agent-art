@@ -336,7 +336,7 @@ export class ShadingRig {
     if (want !== this.shadowsEnabled) {
       this.shadowsEnabled = want;
       this.renderer.shadowMap.enabled = want;
-      this.renderer.shadowMap.type = this.THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = this.THREE.PCFShadowMap;
       this.renderer.shadowMap.needsUpdate = true;
       for (const m of this.originals) m.needsUpdate = true;
     }

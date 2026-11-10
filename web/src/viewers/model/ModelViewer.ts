@@ -77,7 +77,7 @@ export class ModelViewer extends BaseViewer {
   private scene!: ThreeNS.Scene;
   private camera!: ThreeNS.PerspectiveCamera;
   private controls!: OrbitControls;
-  private clock!: ThreeNS.Clock;
+  private clock!: ThreeNS.Timer;
   private checker: ThreeNS.Texture | null = null;
   private loopStop: (() => void) | null = null;
   private needsRender = true;
@@ -400,7 +400,7 @@ export class ModelViewer extends BaseViewer {
     this.controls.addEventListener('change', () => this.requestRender());
     this.controls.addEventListener('start', () => { this.cancelLater('aoBack'); this.rig?.setInteracting(true); });
     this.controls.addEventListener('end', () => this.later(150, () => { this.rig?.setInteracting(false); this.requestRender(); }, 'aoBack'));
-    this.clock = new THREE.Clock();
+    this.clock = new THREE.Timer();   // Clock is deprecated since r183
     this.checker = checkerTexture(THREE);
     // lights, environment, shadows, post-processing: the shading rig (Solid › Studio holds the legacy lights)
     this.side = side;
@@ -485,6 +485,7 @@ export class ModelViewer extends BaseViewer {
   /** One rAF loop: renders only when something changed, a clip / tween / turntable runs or damping settles; stops while hidden. */
   private tick(t: number): boolean {
     if (!this.renderer || document.hidden || this.contextLost) { this.loopStop = null; this.meter.reset(); return false; }
+    this.clock.update();
     const dt = clampDt(this.clock.getDelta());
     if (this.mixer && this.playing) { this.mixer.update(dt); this.needsRender = true; }
     if (this.tween) { this.stepTween(); this.needsRender = true; }
@@ -931,13 +932,13 @@ export class ModelViewer extends BaseViewer {
     act.setLoop(this.loopCb.checked ? T.THREE.LoopRepeat : T.THREE.LoopOnce, Infinity);
     act.clampWhenFinished = true;
     act.reset().play();
-    this.clock?.getDelta();
+    this.clock?.update();
     this.setPlaying(true);
   }
   togglePlay(): void {
     if (!this.mixer || !this.gltf) return;
     if (!this.clipSel.value && this.gltf.animations[0]) { this.clipSel.value = this.gltf.animations[0].name; this.playClip(); return; }
-    if (!this.playing) this.clock?.getDelta();
+    if (!this.playing) this.clock?.update();
     this.setPlaying(!this.playing);
   }
 
