@@ -10,7 +10,7 @@ const D2R = Math.PI / 180;
 // to place.grip), so depth is placed directly; pass place.extent to solve depth for an extent instead.
 // toe_in 12 (plan default 4): at 4 deg a gun at the grip point recedes almost straight into the
 // crosshair and shows only its rear; 12 shows the near side and the barrel's length (G1 still < 25 deg).
-export const PLACE3 = { grip: [0.70, 0.90], depth: 29, toe_in: 12, pitch: 4, cant: 7, fov: 50, clean_slope: true };
+export const PLACE3 = { grip: [0.72, 0.62], depth: 40, toe_in: 12, pitch: 0, cant: 7, fov: 50, clean_slope: true };
 const SLOPES = [[1, 3], [1, 2], [2, 3], [1, 1], [3, 2], [2, 1], [3, 1]];
 
 /** Hip rotation (gun -> eye) from toe-in, pitch, cant (deg). left: mirror. */

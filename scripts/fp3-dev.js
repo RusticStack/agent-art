@@ -177,5 +177,49 @@ function stepPlace() {
   });
   save('s2_place.png', out);
 }
+
+// ---------- step 4: hands (hip still, debug, hands only, hand-sides sheet) ----------
+async function step4() {
+  const { Engine } = await import('../src/engine.js');
+  const O = await import('../src/fp3ops.js');
+  const Hd = await import('../src/fp3hand.js');
+  const { visibleSides } = await import('../src/fp3check.js');
+  const { modelDefs } = await import('../src/modelops.js');
+  const e = new Engine({ home: path.join(OUT, '_home') });
+  const spec = JSON.parse(fs.readFileSync(new URL('../test/fixtures/fp3_rattlepipe.json', import.meta.url), 'utf8'));
+  e.run('fp_gun', { ...spec, preview: false });
+  const rd = e.run('fp_hold', { name: spec.name, debug: true });
+  fs.writeFileSync(path.join(OUT, 's4_hip_debug.png'), rd.image); console.log('wrote s4_hip_debug.png', JSON.stringify(rd.checks));
+  const def = modelDefs(e).get(spec.name), { st, hands, look } = O.holdScene(e, def, def.fp.view3 || {});
+  const W = st.Gc.W, H = st.Gc.H, BG = [43, 47, 56, 255];
+  const hip = img(W * 3, H * 3, BG); blit(hip, rgbaOf(W, H, st.S.rgba), 0, 0, 3); save('s4_hip.png', hip);
+  const Sh = stylize(st.Gh, { texel: st.texel });
+  const ho = img(W * 2, H * 2, BG); blit(ho, rgbaOf(W, H, Sh.rgba), 0, 0, 2); text(ho, 'HANDS ONLY (HIP CAMERA, GUN HIDDEN)', 6, 6); save('s4_hands_only.png', ho);
+  // hand-sides sheet: each hand in its solved hip pose, from the palm, back, thumb and pinky sides
+  const C = 150, out = img(C * 4 + 30, (C + 26) * 2 + 18 + 2 * (H + 22), [30, 33, 40, 255]);
+  const views = [['PALM VIEW', [0, 0, 1]], ['BACK VIEW', [0, 0, -1]], ['THUMB SIDE', [1, 0, 0]], ['PINKY SIDE', [-1, 0, 0]]];
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], nz = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
+  ['R', 'L'].forEach((side, row) => {
+    const h = hands[side], mesh = Hd.handMesh(h.joints, look, side), m = side === 'L' ? -1 : 1;
+    const Y0 = row * (C + 26);
+    text(out, `${side === 'R' ? 'RIGHT' : 'LEFT'} HAND (${h.grasp.toUpperCase()} POSE)`, 6, Y0 + 4);
+    views.forEach(([name, eye], i) => {
+      const z = [eye[0] * m, eye[1], eye[2]], up = [0, 1, 0], x = nz(cr(up, z)), y = cr(z, x);
+      const M = [x[0], x[1], x[2], -(x[1] * 1.5), y[0], y[1], y[2], -(y[1] * 1.5), z[0], z[1], z[2], -(z[1] * 1.5) - 40];
+      const cam = cam3(C, C, 30), G = rasterG([{ ...Hd.xform(mesh, M), cls: 2 }], cam, { ss: 2 }), S = stylize(G, { texel: 0.15 });
+      const v = visibleSides(G)[side] || { palm: 0, back: 0 };
+      const X = 6 + i * (C + 6);
+      blit(out, rgbaOf(C, C, S.rgba), X, Y0 + 16);
+      text(out, name, X + 2, Y0 + 16 + C - 6, [230, 230, 230, 255], 1);
+      text(out, `PALM ${Math.round(v.palm * 100)} BACK ${Math.round(v.back * 100)}`, X + 2, Y0 + 18, [160, 200, 160, 255], 1);
+    });
+  });
+  const Y1 = 2 * (C + 26) + 4;
+  const vs = visibleSides(st.Gc);
+  text(out, `BOTH HANDS IN THE HIP HOLD (R ${Math.round(vs.R.back * 100)}% BACK, L ${Math.round(vs.L.palm * 100)}% PALM VISIBLE)`, 6, Y1);
+  blit(out, rgbaOf(W, H, Sh.rgba), 6, Y1 + 14);
+  blit(out, rgbaOf(W, H, st.S.rgba), 6 + W + 6 > out.width - W ? 6 : 6 + W + 6, Y1 + 14 + (6 + W + 6 > out.width - W ? H + 8 : 0));
+  save('s4_hand_sides.png', out);
+}
 const step = process.argv[2] || '1';
-({ 1: step1, 2: step2, mock: stepMock, place: stepPlace })[step]();
+({ 1: step1, 2: step2, mock: stepMock, place: stepPlace, 4: step4 })[step]();
