@@ -524,8 +524,10 @@ export class ShadingRig {
   resetGpu(): void {
     this.releaseComposer();
     if (this.envRT) { this.envRT.dispose(); this.envRT = null; }
-    // WebGLRenderer.initGLContext() (run on webglcontextrestored) builds a fresh WebGLShadowMap with enabled = false;
-    // forget that shadows were on, or applyShadows() sees "no change" and the sun never casts again.
+    // three's onContextRestore keeps shadowMap.enabled / type / autoUpdate / needsUpdate across initGLContext(), so those
+    // survive. What does not survive is the GL side: the sun's shadow render target belongs to the lost context. Drop it
+    // so the next render allocates a fresh one, and re-run the "shadows turned on" branch of applyShadows() (it sets the
+    // type and flags every material for a rebuild).
     this.shadowsEnabled = false;
     if (this.sun) this.sun.shadow.map = null;
     this.appliedOnce = false;
