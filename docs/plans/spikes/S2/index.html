@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>S2 renderer spike</title>
+  <!-- Served from the repo root by serve.mjs so node_modules/three resolves. three and three/webgpu share
+       build/three.core.js, so core classes are the same objects in both. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/webgpu": "/node_modules/three/build/three.webgpu.js",
+      "three/tsl": "/node_modules/three/build/three.tsl.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    }
+  }
+  </script>
+  <style>html,body{margin:0;background:#111}#view canvas{display:block}</style>
+</head>
+<body>
+  <div id="view"></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
