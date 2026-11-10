@@ -1,0 +1,90 @@
+[
+ {
+  "label": "cube smoothOut(80, 0) refine(8)",
+  "tris": 768,
+  "volumeChangePct": -16.67,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 135,
+  "edgesOver20deg": 4
+ },
+ {
+  "label": "cube smoothOut(80, 0.02) refine(8)",
+  "tris": 768,
+  "volumeChangePct": 2.59,
+  "bboxOvershoot": 0.562,
+  "maxDihedralDeg": 87.3,
+  "edgesOver20deg": 96
+ },
+ {
+  "label": "cube smoothOut(80, 0.05) refine(8)",
+  "tris": 768,
+  "volumeChangePct": 6.49,
+  "bboxOvershoot": 1.405,
+  "maxDihedralDeg": 83.3,
+  "edgesOver20deg": 96
+ },
+ {
+  "label": "cube smoothOut(80, 0.1) refine(8)",
+  "tris": 768,
+  "volumeChangePct": 13.04,
+  "bboxOvershoot": 2.809,
+  "maxDihedralDeg": 76.8,
+  "edgesOver20deg": 96
+ },
+ {
+  "label": "cube smoothOut(80, 0.2) refine(8)",
+  "tris": 768,
+  "volumeChangePct": 26.34,
+  "bboxOvershoot": 5.619,
+  "maxDihedralDeg": 64.7,
+  "edgesOver20deg": 96
+ },
+ {
+  "label": "cube smoothOut(80, 0.5) refine(8)",
+  "tris": 768,
+  "volumeChangePct": 67.55,
+  "bboxOvershoot": 14.047,
+  "maxDihedralDeg": 37.9,
+  "edgesOver20deg": 96
+ },
+ {
+  "label": "cyl-box coarse (box 2x2 per face): smooth=0.1 refine(6), 64 cut edges",
+  "tris": 6336,
+  "volumeChangePct": -11.11,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 159.2,
+  "edgesOver20deg": 1506
+ },
+ {
+  "label": "cyl-box coarse (box 2x2 per face): smooth=0.3 refine(6), 64 cut edges",
+  "tris": 6336,
+  "volumeChangePct": -7.58,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 158.4,
+  "edgesOver20deg": 2166
+ },
+ {
+  "label": "cyl-box coarse (box 2x2 per face): smooth=0.5 refine(6), 64 cut edges",
+  "tris": 6336,
+  "volumeChangePct": -4.87,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 161.9,
+  "edgesOver20deg": 2466
+ },
+ {
+  "label": "cyl-box coarse (box 2x2 per face): smooth=0.5 refine(12), 64 cut edges",
+  "tris": 25344,
+  "volumeChangePct": -3.85,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 162.2,
+  "edgesOver20deg": 6110
+ },
+ {
+  "label": "cyl-box, box 10x10 per face: smooth=0.3 refine(6), 80 cut edges",
+  "tris": 47232,
+  "volumeChangePct": 4.46,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 180,
+  "edgesOver20deg": 2736
+ }
+]

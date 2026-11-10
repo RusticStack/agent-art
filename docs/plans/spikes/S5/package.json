@@ -1,0 +1,9 @@
+{
+  "name": "agent-art-spike-s5",
+  "private": true,
+  "type": "module",
+  "description": "S5 boolean evaluation scripts (not part of the product)",
+  "dependencies": {
+    "manifold-3d": "^3.5.4"
+  }
+}

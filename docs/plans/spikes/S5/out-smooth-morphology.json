@@ -1,0 +1,38 @@
+[
+ {
+  "label": "opening r=2 sphere(12) (convex edges)",
+  "tris": 3946,
+  "volumeChangePct": -0.17,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 90,
+  "edgesOver20deg": 732,
+  "ms": 1929
+ },
+ {
+  "label": "closing r=2 sphere(12) (concave edges)",
+  "tris": 704,
+  "volumeChangePct": 0,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 90,
+  "edgesOver20deg": 182,
+  "ms": 1864
+ },
+ {
+  "label": "opening r=2 sphere(24) (convex edges)",
+  "tris": 7500,
+  "volumeChangePct": -0.15,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 164.8,
+  "edgesOver20deg": 44,
+  "ms": 5743
+ },
+ {
+  "label": "closing r=2 sphere(24) (concave edges)",
+  "tris": 3720,
+  "volumeChangePct": 0,
+  "bboxOvershoot": 0,
+  "maxDihedralDeg": 180,
+  "edgesOver20deg": 655,
+  "ms": 12241
+ }
+]

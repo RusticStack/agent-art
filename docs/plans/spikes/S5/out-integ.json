@@ -1,0 +1,184 @@
+{
+ "files": {
+  "manifold.wasm": 541470,
+  "manifold.js": 82371,
+  "manifold.d.ts": 61454,
+  "LICENSE": 11357
+ },
+ "version": "3.5.4",
+ "initMs": {
+  "import": 1.9,
+  "instantiate": 6.2
+ },
+ "worker": {
+  "initMs": 9.625799999999998,
+  "tris": 1790,
+  "volume": 227150.56314001992,
+  "opMs": 11.738699999999994
+ },
+ "leak": {
+  "rssGrowthMB_400ops_withDelete": 442,
+  "rssGrowthMB_400ops_withoutDelete": 1376,
+  "note": "each op: 2 spheres r50/r40 96 segments, subtract, getMesh"
+ },
+ "threads": {
+  "inputTris": 99456,
+  "wallMs": 93,
+  "cpuUserMs": 78,
+  "cpuSysMs": 16,
+  "ratio": 1.02,
+  "hasInitTBB": "function"
+ },
+ "precision": [
+  {
+   "x0": 0,
+   "shift": 0.01,
+   "expectedVolume": 1000100,
+   "robust": {
+    "tris": 44,
+    "volErr": 2.33e-10
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": 0.0214,
+    "tolerance": 0.0000119,
+    "inputTolerance": 0.0000119
+   }
+  },
+  {
+   "x0": 0,
+   "shift": 0.001,
+   "expectedVolume": 1000010,
+   "robust": {
+    "tris": 44,
+    "volErr": 3.49e-10
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": -0.00549,
+    "tolerance": 0.0000119,
+    "inputTolerance": 0.0000119
+   }
+  },
+  {
+   "x0": 0,
+   "shift": 0.0001,
+   "expectedVolume": 1000001,
+   "robust": {
+    "tris": 44,
+    "volErr": 2.33e-10
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": -0.00818,
+    "tolerance": 0.0000119,
+    "inputTolerance": 0.0000119
+   }
+  },
+  {
+   "x0": 0,
+   "shift": 0.00005,
+   "expectedVolume": 1000000.5,
+   "robust": {
+    "tris": 40,
+    "volErr": -0.0833
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": 0.0341,
+    "tolerance": 0.0000119,
+    "inputTolerance": 0.0000119
+   }
+  },
+  {
+   "x0": 0,
+   "shift": 0.00001,
+   "expectedVolume": 1000000.1,
+   "robust": {
+    "tris": 12,
+    "volErr": -0.1
+   },
+   "manifold": {
+    "tris": 16,
+    "volErr": -0.0237,
+    "tolerance": 0.0000119,
+    "inputTolerance": 0.0000119
+   }
+  },
+  {
+   "x0": 1900,
+   "shift": 0.01,
+   "expectedVolume": 1000100,
+   "robust": {
+    "tris": 44,
+    "volErr": -1.86e-9
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": 0.0977,
+    "tolerance": 0.000238,
+    "inputTolerance": 0.000238
+   }
+  },
+  {
+   "x0": 1900,
+   "shift": 0.001,
+   "expectedVolume": 1000010,
+   "robust": {
+    "tris": 44,
+    "volErr": -9.31e-10
+   },
+   "manifold": {
+    "tris": 28,
+    "volErr": -0.234,
+    "tolerance": 0.000238,
+    "inputTolerance": 0.000238
+   }
+  },
+  {
+   "x0": 1900,
+   "shift": 0.0001,
+   "expectedVolume": 1000001,
+   "robust": {
+    "tris": 44,
+    "volErr": -1.86e-9
+   },
+   "manifold": {
+    "tris": 18,
+    "volErr": 0.221,
+    "tolerance": 0.000238,
+    "inputTolerance": 0.000238
+   }
+  },
+  {
+   "x0": 1900,
+   "shift": 0.00005,
+   "expectedVolume": 1000000.5,
+   "robust": {
+    "tris": 40,
+    "volErr": -8.2e-8
+   },
+   "manifold": {
+    "tris": 12,
+    "volErr": -0.5,
+    "tolerance": 0.000238,
+    "inputTolerance": 0.000238
+   }
+  },
+  {
+   "x0": 1900,
+   "shift": 0.00001,
+   "expectedVolume": 1000000.1,
+   "robust": {
+    "tris": 12,
+    "volErr": -0.1
+   },
+   "manifold": {
+    "tris": 12,
+    "volErr": -0.1,
+    "tolerance": 0.000238,
+    "inputTolerance": 0.000238
+   }
+  }
+ ]
+}
