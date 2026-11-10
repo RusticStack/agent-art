@@ -1,0 +1,10 @@
+{
+  "name": "agent-art-spike-s4",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Scratch package for spike S4 (xatlas vs the in-house UV unwrap). Not part of the Agent Art package.",
+  "dependencies": {
+    "watlas": "^1.0.1"
+  }
+}

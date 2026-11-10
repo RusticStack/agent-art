@@ -1,0 +1,7 @@
+hand_100k tris 98508
+default                charts  779 charts_ms  27240 pack_ms  123 atlas 572x596 fill 0.6034 angle mean/p95 1.0156 1.0365 area p95/max(>=4px2) 1.1116 2.357
+maxCost1               charts  631 charts_ms  17291 pack_ms   96 atlas 577x581 fill 0.6127 angle mean/p95 1.0228 1.0781 area p95/max(>=4px2) 1.093 1.403
+maxChartArea50k        charts  778 charts_ms  24355 pack_ms  104 atlas 559x588 fill 0.6258 angle mean/p95 1.0162 1.0365 area p95/max(>=4px2) 1.1081 1.603
+maxChartArea20k        charts  440 charts_ms  13600 pack_ms   69 atlas 586x587 fill 0.5951 angle mean/p95 1.0132 1.029 area p95/max(>=4px2) 1.0896 1.427
+maxChartArea20k_cost1  charts   63 charts_ms   7949 pack_ms   72 atlas 577x567 fill 0.6241 angle mean/p95 1.0199 1.0704 area p95/max(>=4px2) 1.0967 1.46
+maxBoundary400         charts  142 charts_ms   4046 pack_ms   78 atlas 638x649 fill 0.5039 angle mean/p95 1.0329 1.1252 area p95/max(>=4px2) 1.0712 1.442

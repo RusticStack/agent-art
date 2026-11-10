@@ -1,0 +1,111 @@
+### node probe-wasm.mjs
+node v26.13.0 win32 x64
+import ms 2.8 Initialize ms 5.2
+watlas.wasm bytes 225384 watlas.js bytes 90332
+atlas 55 36 atlases 1 charts 6 verts 24 idx 36
+### node probe-padding.mjs hand_10k
+in-house charts, in-house pad 1    atlas 1024x1024 fill 0.192  min empty gap between charts (texels) 2
+in-house charts, in-house pad 2    atlas 1024x1024 fill 0.192  min empty gap between charts (texels) 4
+in-house charts, in-house pad 3    atlas 1024x1024 fill 0.192  min empty gap between charts (texels) 6
+in-house charts, in-house pad 4    atlas 1024x1024 fill 0.192  min empty gap between charts (texels) 8
+xatlas padding 0                   atlas 560x569   fill 0.6409 min empty gap between charts (texels) 2
+xatlas padding 1                   atlas 567x583   fill 0.6178 min empty gap between charts (texels) 4
+xatlas padding 2                   atlas 598x588   fill 0.5808 min empty gap between charts (texels) 6
+xatlas padding 3                   atlas 575x605   fill 0.5871 min empty gap between charts (texels) 8
+xatlas padding 4                   atlas 616x619   fill 0.5356 min empty gap between charts (texels) 8
+xatlas padding 0, bilinear off     atlas 564x558   fill 0.6489 min empty gap between charts (texels) 1
+xatlas padding 1, bilinear off     atlas 565x577   fill 0.6264 min empty gap between charts (texels) 2
+xatlas padding 2, bilinear off     atlas 585x585   fill 0.5968 min empty gap between charts (texels) 4
+xatlas padding 4, bilinear off     atlas 623x593   fill 0.5528 min empty gap between charts (texels) 8
+hybrid padding 1                   atlas 635x636   fill 0.5033 min empty gap between charts (texels) 4
+hybrid padding 2                   atlas 690x651   fill 0.4525 min empty gap between charts (texels) 6
+hybrid padding 4                   atlas 648x645   fill 0.4863 min empty gap between charts (texels) 8
+### node probe-padding.mjs crate
+in-house charts, in-house pad 1    atlas 256x256   fill 0.1739 min empty gap between charts (texels) 2
+in-house charts, in-house pad 2    atlas 256x256   fill 0.1739 min empty gap between charts (texels) 4
+in-house charts, in-house pad 3    atlas 256x256   fill 0.1739 min empty gap between charts (texels) 6
+in-house charts, in-house pad 4    atlas 256x256   fill 0.1739 min empty gap between charts (texels) 8
+xatlas padding 0                   atlas 130x111   fill 0.7959 min empty gap between charts (texels) 2
+xatlas padding 1                   atlas 121x135   fill 0.7031 min empty gap between charts (texels) 4
+xatlas padding 2                   atlas 141x142   fill 0.5736 min empty gap between charts (texels) 6
+xatlas padding 3                   atlas 149x139   fill 0.5546 min empty gap between charts (texels) 8
+xatlas padding 4                   atlas 156x148   fill 0.4975 min empty gap between charts (texels) 8
+xatlas padding 0, bilinear off     atlas 130x111   fill 0.7959 min empty gap between charts (texels) 2
+xatlas padding 1, bilinear off     atlas 123x135   fill 0.6917 min empty gap between charts (texels) 4
+xatlas padding 2, bilinear off     atlas 141x142   fill 0.5736 min empty gap between charts (texels) 6
+xatlas padding 4, bilinear off     atlas 156x148   fill 0.4975 min empty gap between charts (texels) 8
+hybrid padding 1                   atlas 141x142   fill 0.5706 min empty gap between charts (texels) 4
+hybrid padding 2                   atlas 142x147   fill 0.5473 min empty gap between charts (texels) 6
+hybrid padding 4                   atlas 159x154   fill 0.4666 min empty gap between charts (texels) 8
+### node probe-density-weights.mjs column
+column atlas 144 x 151 weights {"1":0.5,"2":2}
+ part 0 weight 1 achieved density 1.000 texels/px
+ part 1 weight 0.5 achieved density 0.500 texels/px
+ part 2 weight 2 achieved density 2.018 texels/px
+ part 3 weight 1 achieved density 1.000 texels/px
+### node probe-mixed-atlas.mjs
+AddUvMesh: Meshes and UV meshes cannot be added to the same atlas.
+addMesh then addUvMesh FAILED: Unspecified error occured while adding mesh
+AddMesh: Meshes and UV meshes cannot be added to the same atlas.
+addUvMesh then addMesh FAILED: Unspecified error occured while adding mesh
+two addUvMesh OK 24 x 11 meshes 2 charts 2
+addMesh with maxChartSize 8 OK 28 x 18 meshes 1 charts 6
+  repack:  37 -> 127
+addMesh, pack twice (texel scale change) OK 127 x 85 meshes 1 charts 6
+### node probe-two-stage.mjs hand_10k
+stage 1 (xatlas charts + pack)   charts 134 atlas 567x583 fill 0.6178 angle mean/p95 1.0199 1.0809 area mean/p95 1.0453 1.1896 density 1.0073
+stage 2 (repacked as UV mesh)    charts 134 atlas 572x550 fill 0.6495 angle mean/p95 1.0202 1.0828 area mean/p95 1.046 1.1973 density 1.0075
+### node probe-two-stage.mjs crate
+stage 1 (xatlas charts + pack)   charts 18 atlas 121x135 fill 0.7031 angle mean/p95 1.0483 1.2142 area mean/p95 1.0194 1.0559 density 1.004
+stage 2 (repacked as UV mesh)    charts 18 atlas 123x137 fill 0.6816 angle mean/p95 1.0483 1.2142 area mean/p95 1.0194 1.0559 density 1.004
+### node probe-f32-noise.mjs fighter
+in-house f64                 angle mean/p95/p99/max 1 1.0001 1.0003 1.048 | area p99/max 1.0003 1.048
+in-house rounded to f32      angle mean/p95/p99/max 1.0001 1.0002 1.0003 1.048 | area p99/max 1.0004 1.048
+hybrid (xatlas pack)         angle mean/p95/p99/max 1.176 1.9915 2 7.87 | area p99/max 2.6779 11.854
+triangles with min altitude < 0.05 px: 2 of 10400
+### node probe-hybrid-distortion.mjs fighter
+charts 1804 with diagonal changed > 5 %: 872
+by in-house chart diagonal: {">=64":{"n":231,"bad":31},"16-64":{"n":276,"bad":76},"4-8":{"n":365,"bad":149},"8-16":{"n":234,"bad":86},"<4 texels":{"n":698,"bad":530}}
+worst 8: [{"ci":1143,"n":2,"in":[1.01,0.51],"out":[1,2],"ratio":1.9786406649756412},{"ci":1085,"n":2,"in":[1.01,0.51],"out":[1,2],"ratio":1.9786406649756372},{"ci":1086,"n":2,"in":[1.01,0.51],"out":[1,2],"ratio":1.9786406649756372},{"ci":1101,"n":2,"in":[1.01,0.51],"out":[2,1],"ratio":1.9786406649756372},{"ci":1103,"n":2,"in":[1.01,0.51],"out":[1,2],"ratio":1.9786406649756372},{"ci":1106,"n":2,"in":[1.01,0.51],"out":[2,1],"ratio":1.9786406649756372},{"ci":1108,"n":2,"in":[1.01,0.51],"out":[2,1],"ratio":1.9786406649756372},{"ci":1109,"n":2,"in":[1.01,0.51],"out":[1,2],"ratio":1.9786406649756372}]
+charts >= 64 texels diagonal that changed > 5 %: 31 [{"ci":302,"n":28,"in":[62.73,65.15],"out":[66,54],"ratio":0.9428243937887252},{"ci":309,"n":28,"in":[62.73,65.15],"out":[66,54],"ratio":0.9428243937887136},{"ci":303,"n":28,"in":[62.73,65.15],"out":[54,66],"ratio":0.9428243937887061},{"ci":308,"n":28,"in":[62.73,65.15],"out":[66,54],"ratio":0.9428243937887026},{"ci":0,"n":24,"in":[92.17,106.19],"out":[127,36],"ratio":0.9387961048084993},{"ci":1,"n":24,"in":[92.17,106.19],"out":[127,36],"ratio":0.9387961048084993}]
+of those, bounding boxes (pure rotations by non-90 angles also change a bbox, so this is only a hint) with anisotropy > 3 %: 29
+### node sweep-chart-options.mjs hand_10k
+hand_10k tris 9688
+default      charts  134 atlas 567x583   fill 0.6178 angle mean/p95/max 1.0199 1.0809 8.392 area mean/p95/max 1.0453 1.1896 8.435 ms 934
+maxCost0_5   charts   92 atlas 586x574   fill 0.6068 angle mean/p95/max 1.0181 1.0676 2.632 area mean/p95/max 1.038 1.1295 4.124 ms 254
+maxCost1     charts   66 atlas 556x582   fill 0.6317 angle mean/p95/max 1.0222 1.0908 2.632 area mean/p95/max 1.0545 1.2209 4.118 ms 273
+maxCost4     charts   40 atlas 584x571   fill 0.6104 angle mean/p95/max 1.0146 1.0395 2.456 area mean/p95/max 1.0765 1.2907 5.339 ms 654
+maxCost8     charts   38 atlas 555x584   fill 0.6277 angle mean/p95/max 1.0149 1.0422 2.456 area mean/p95/max 1.0874 1.3451 5.336 ms 1123
+iter3        charts   44 atlas 569x569   fill 0.6291 angle mean/p95/max 1.0159 1.0537 2.05 area mean/p95/max 1.0472 1.1849 3.45 ms 1015
+cost1_iter3  charts   57 atlas 559x587   fill 0.6217 angle mean/p95/max 1.0216 1.0859 2.801 area mean/p95/max 1.0406 1.1257 4.126 ms 598
+normDev4     charts  106 atlas 580x554   fill 0.6365 angle mean/p95/max 1.0242 1.0993 2.05 area mean/p95/max 1.0459 1.1644 3.464 ms 556
+round0       charts   40 atlas 589x550   fill 0.6288 angle mean/p95/max 1.0156 1.0511 2.05 area mean/p95/max 1.0628 1.2983 3.45 ms 652
+maxArea20k   charts   65 atlas 606x602   fill 0.5591 angle mean/p95/max 1.018 1.0671 2.05 area mean/p95/max 1.035 1.1238 3.455 ms 342
+### node sweep-chart-options.mjs hull_smooth
+hull_smooth tris 2808
+default      charts    5 atlas 344x269   fill 0.7135 angle mean/p95/max 1.0082 1.0208 1.156 area mean/p95/max 1.0294 1.0842 1.161 ms 120
+maxCost0_5   charts   10 atlas 341x299   fill 0.6497 angle mean/p95/max 1.0172 1.0553 1.238 area mean/p95/max 1.0274 1.0804 1.2 ms 57
+maxCost1     charts    7 atlas 360x270   fill 0.6819 angle mean/p95/max 1.0142 1.032 1.207 area mean/p95/max 1.0469 1.1394 1.507 ms 79
+maxCost4     charts    8 atlas 398x289   fill 0.5766 angle mean/p95/max 1.0155 1.0502 1.27 area mean/p95/max 1.068 1.2132 2.097 ms 96
+maxCost8     charts    8 atlas 398x289   fill 0.5766 angle mean/p95/max 1.0155 1.0502 1.27 area mean/p95/max 1.068 1.2132 2.097 ms 95
+iter3        charts    7 atlas 418x278   fill 0.57 angle mean/p95/max 1.0133 1.0497 1.242 area mean/p95/max 1.051 1.1778 1.571 ms 167
+cost1_iter3  charts   10 atlas 336x295   fill 0.6686 angle mean/p95/max 1.0102 1.0326 1.106 area mean/p95/max 1.0243 1.0682 1.191 ms 140
+normDev4     charts    9 atlas 344x290   fill 0.6654 angle mean/p95/max 1.0158 1.0577 1.379 area mean/p95/max 1.0473 1.1636 1.616 ms 80
+round0       charts    5 atlas 334x272   fill 0.7264 angle mean/p95/max 1.0077 1.0212 1.156 area mean/p95/max 1.031 1.0852 1.193 ms 95
+maxArea20k   charts    8 atlas 337x320   fill 0.6144 angle mean/p95/max 1.0117 1.0323 1.267 area mean/p95/max 1.0234 1.0743 1.2 ms 67
+### node list-cases.mjs
+column         tris 80 size 28x60x28 ms 11
+column_static  tris 80 size 28x60x28 ms 1
+arch           tris 284 size 68x80x32 ms 24
+crate          tris 68 size 34x32x34 ms 1
+hull_section   tris 140 size 40x22x68 ms 3
+boxes          tris 24 size 32x32x32 ms 1
+hull_fighter   tris 2088 size 88x40x320 ms 26
+hull_smooth    tris 2808 size 92x48x320 ms 29
+fighter        tris 10712 size 409x166x652 ms 233
+gunship        tris 37784 size 803x316x930 ms 415
+limb           tris 5948 size 143x450x104 ms 14
+hand_3k        tris 2696 size 313x420x81 ms 65
+hand_10k       tris 9688 size 311x420x81 ms 138
+hand_20k       tris 19176 size 311x420x81 ms 185
+hand_100k      tris 98508 size 311x420x81 ms 1980
