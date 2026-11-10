@@ -1,0 +1,121 @@
+// z_fighting: coplanar faces of different parts that overlap (they fight for the same depth).
+//
+// Every triangle queries the model BVH with its box padded by the class z-fight distance. A
+// candidate from another part counts when the planes are parallel (within 3 deg), all its corners
+// lie within that distance of the triangle's plane and the two triangles overlap in that plane
+// (convex clip of the projections). Same-facing overlaps always flicker; opposite-facing ones only
+// show when one part is see-through (glass, opacity, double_sided): otherwise they are the hidden
+// contact faces of parts resting on each other and are not reported. A same-facing overlap with a
+// closed solid part right in front of it (both faces covered, e.g. two parts standing on one deck)
+// is hidden too (metrics.hidden_area). Pairs whose total overlap area is below the class minimum are
+// ignored.
+import { triNormal } from '../../../meshkit.js';
+import { moveFix, nm } from '../fixes.js';
+
+const COS_PAR = Math.cos((3 * Math.PI) / 180);
+
+export default {
+  id: 'z_fighting',
+  title: 'coplanar overlapping faces of different parts',
+  geometry: true,
+  cost: '~1 s per 100k triangles (time budget, see budget_ms)',
+  applies: (ctx) => (ctx.parts.filter((q) => q.tris.length).length >= 2 ? true : 'fewer than two parts with geometry'),
+  run(ctx) {
+    const { soup: S, parts, spec } = ctx;
+    const t0 = performance.now();
+    const eps = spec.zfight;
+    const bvh = ctx.bvh();
+    const nrm = new Float64Array(S.nt * 3);
+    for (let t = 0; t < S.nt; t++) { const n = triNormal(S.P, S.T, t), l = Math.hypot(n[0], n[1], n[2]) || 1; nrm[t * 3] = n[0] / l; nrm[t * 3 + 1] = n[1] / l; nrm[t * 3 + 2] = n[2] / l; }
+    const pi = (t) => S.F[t].pi;
+    const pairs = new Map();
+    const topo = ctx.topology(), delta = Math.max(2 * spec.contact, 4 * eps);
+    const covered = (c, n) => {
+      const p = [c[0] + n[0] * delta, c[1] + n[1] * delta, c[2] + n[2] * delta];
+      return ctx.boxes().at(p).some((j) => parts[j].solid && topo.get(j)?.closed && ctx.inside(parts[j], p, true));
+    };
+    let truncated = 0, t = 0, hiddenArea = 0;
+    for (; t < S.nt; t++) {
+      if ((t & 1023) === 0 && performance.now() - t0 > spec.budget_ms) { truncated = S.nt - t; break; }
+      const pa = pi(t);
+      if (pa === undefined || pa === null) continue;
+      const A = [0, 1, 2].map((c) => ctx.point(S.T[t * 3 + c]));
+      const mn = [0, 1, 2].map((k) => Math.min(A[0][k], A[1][k], A[2][k]) - eps), mx = [0, 1, 2].map((k) => Math.max(A[0][k], A[1][k], A[2][k]) + eps);
+      const n = [nrm[t * 3], nrm[t * 3 + 1], nrm[t * 3 + 2]];
+      for (const u of bvh.overlap(mn, mx)) {
+        if (u <= t) continue;
+        const pb = pi(u);
+        if (pb === pa || pb === undefined || pb === null) continue;
+        const c = n[0] * nrm[u * 3] + n[1] * nrm[u * 3 + 1] + n[2] * nrm[u * 3 + 2];
+        if (Math.abs(c) < COS_PAR) continue;
+        const B = [0, 1, 2].map((k) => ctx.point(S.T[u * 3 + k]));
+        let far = 0;
+        for (const p of B) far = Math.max(far, Math.abs(n[0] * (p[0] - A[0][0]) + n[1] * (p[1] - A[0][1]) + n[2] * (p[2] - A[0][2])));
+        if (far > eps) continue;
+        const same = c > 0;
+        if (!same && !parts[pa].seeThrough && !parts[pb].seeThrough) continue;
+        const { area, c: cc } = clipArea(A, B, n);
+        if (area <= 1e-9) continue;
+        // covered: a closed solid part sits right in front of the shared face (both faces hidden)
+        if (same && covered(cc, n)) { hiddenArea += area; continue; }
+        const key = pa < pb ? `${pa}|${pb}` : `${pb}|${pa}`;
+        const r = pairs.get(key) || { a: Math.min(pa, pb), b: Math.max(pa, pb), area: 0, same: 0, opp: 0, dist: 0, at: null, best: 0, n: null };
+        r.area += area; if (same) r.same += area; else r.opp += area;
+        r.dist = Math.max(r.dist, far);
+        if (area > r.best) { r.best = area; r.at = cc; r.n = pa === r.a || same ? n : n.map((v) => -v); } // normal of part a's face
+        pairs.set(key, r);
+      }
+    }
+    const issues = [];
+    const vb = (q) => [0, 1, 2].reduce((s, k) => s * Math.max(1e-9, q.bounds.max[k] - q.bounds.min[k]), 1);
+    const offset = 6 * eps;
+    for (const r of [...pairs.values()].sort((x, y) => y.area - x.area || x.a - y.a || x.b - y.b)) {
+      if (r.area < spec.zfight_area) continue;
+      const A = parts[r.a], B = parts[r.b];
+      const small = vb(A) <= vb(B) ? A : B;
+      // push the smaller part out along the shared normal (toward its own facing side)
+      const same = r.same >= r.opp;
+      const sn = small === A || same ? r.n : r.n.map((v) => -v);
+      const d = sn.map((v) => v * offset);
+      issues.push({
+        severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },
+        measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
+        message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2 (${same ? 'same facing: flickers' : 'back to back, visible through the see-through part'})`,
+        fix: `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the surface: ${moveFix(ctx, small, d)}; or sink it / shrink it so only one face shows`,
+        _rank: r.area,
+      });
+    }
+    return { issues, metrics: { distance: eps, min_area: spec.zfight_area, pairs: pairs.size, hidden_area: hiddenArea, ...(truncated ? { truncated_triangles: truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };
+  },
+};
+
+/** Overlap of two (near) coplanar triangles projected on the plane with normal n: {area, c (a point of the overlap, 3D)}. */
+function clipArea(A, B, n) {
+  const ax = Math.abs(n[0]) > 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const e1 = norm(cross(n, ax)), e2 = cross(n, e1);
+  const pr = (p) => [p[0] * e1[0] + p[1] * e1[1] + p[2] * e1[2], p[0] * e2[0] + p[1] * e2[1] + p[2] * e2[2]];
+  let poly = A.map(pr);
+  const clip = B.map(pr);
+  // counter-clockwise clip polygon
+  if (signed(clip) < 0) clip.reverse();
+  for (let i = 0; i < 3 && poly.length; i++) {
+    const p = clip[i], q = clip[(i + 1) % 3];
+    const side = (v) => (q[0] - p[0]) * (v[1] - p[1]) - (q[1] - p[1]) * (v[0] - p[0]);
+    const out = [];
+    for (let j = 0; j < poly.length; j++) {
+      const c = poly[j], d = poly[(j + 1) % poly.length], sc = side(c), sd = side(d);
+      if (sc >= 0) out.push(c);
+      if ((sc >= 0) !== (sd >= 0)) { const k = sc / (sc - sd); out.push([c[0] + (d[0] - c[0]) * k, c[1] + (d[1] - c[1]) * k]); }
+    }
+    poly = out;
+  }
+  if (poly.length < 3) return { area: 0, c: null };
+  let cx = 0, cy = 0;
+  for (const p of poly) { cx += p[0]; cy += p[1]; }
+  cx /= poly.length; cy /= poly.length;
+  const h = n[0] * A[0][0] + n[1] * A[0][1] + n[2] * A[0][2];
+  return { area: Math.abs(signed(poly)), c: [0, 1, 2].map((k) => e1[k] * cx + e2[k] * cy + n[k] * h) };
+}
+const signed = (P) => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };

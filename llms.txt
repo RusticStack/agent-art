@@ -1,10 +1,10 @@
 # Agent Art
 
-> Agent Art (npm `@rusticstack/agent-art`) is an MCP server with a live web UI that lets AI agents make real game art: pixel-art sprites, rigged 8-direction characters and animations, tilesets, textures, icons, isometric and HD-2D scenes, low-poly glTF models, planets, combat effects, sound effects (recorded CC0 gunshots included), music and ElevenLabs voice acting. It has 29 `art_*` tools, help topics served on demand through `art_help`, and step-by-step skills. Plain Node.js 20+, no dependencies.
+> Agent Art (npm `@rusticstack/agent-art`) is an MCP server with a live web UI that lets AI agents make real game art: pixel-art sprites, rigged 8-direction characters and animations, tilesets, textures, icons, isometric and HD-2D scenes, low-poly glTF models, planets, combat effects, sound effects (recorded CC0 gunshots included), music and ElevenLabs voice acting. It has 30 `art_*` tools, help topics served on demand through `art_help`, and step-by-step skills. Plain Node.js 20+, no dependencies.
 
 Install for Claude Code: `claude mcp add agent-art -s user -- npx -y @rusticstack/agent-art mcp`. Any MCP client (stdio): command `npx`, args `["-y", "@rusticstack/agent-art", "mcp"]`. Without MCP: `npx -y @rusticstack/agent-art tools` lists the tools and `npx -y @rusticstack/agent-art tool <art_tool> '<json>'` calls one. The web UI runs at http://localhost:7420.
 
-Workflow for a sprite: `art_palette ramp` -> flat silhouettes with `art_draw` -> `shade` -> `outline` -> detail with `grid` -> `art_critique` -> fix -> `art_view` / `art_export`. Anything with more than one view or frame: `art_rig`. Several characters sharing motion: `art_anim`. 3D: `art_model`. Read `art_help {topic}` before guessing options.
+Workflow for a sprite: `art_palette ramp` -> flat silhouettes with `art_draw` -> `shade` -> `outline` -> detail with `grid` -> `art_critique` -> fix -> `art_view` / `art_export`. Anything with more than one view or frame: `art_rig`. Several characters sharing motion: `art_anim`. 3D: `art_model`, judged with `art_asset critique`. Read `art_help {topic}` before guessing options.
 
 ## Docs
 
@@ -48,6 +48,7 @@ Each is returned by `art_help {topic:"<name>"}` and is included in full in llms-
 - skin2d: `art_rig` 2D skinning
 - melee: melee clips, hit volumes, paired takedowns
 - 3d: `art_model` 3D models from pixel art
+- asset: `art_asset` 3D geometry critique
 - materials: materials v2 render data
 - damage: damage states and fracture
 - audio: `art_audio` SFX, instruments, analysis

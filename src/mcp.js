@@ -16,6 +16,7 @@ import { drawDescription, helpText, TOPICS } from './docs.js';
 import { SKILLS, skillText, skillList } from './skills.js';
 import { summarizeArgs, summarizeResult, READ_ONLY } from './activity.js';
 import { UsageLog, usageFile } from './usage.js';
+import { ASSET_TOOL } from './asset/index.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const log = (...a) => process.stderr.write(`[agent-art] ${a.join(' ')}\n`);
@@ -23,7 +24,7 @@ const log = (...a) => process.stderr.write(`[agent-art] ${a.join(' ')}\n`);
 export const INSTRUCTIONS = `Agent Art: pixel-art editor for agents (sprites, tiles, textures, icons, UI, animations, 2.5D scenes, game assets). The user watches live in a web UI (art_open_ui).
 Workflow: palette ramps first (art_palette ramp) -> flat silhouettes -> shade (auto form shading) -> outline -> hand detail (grid) -> art_critique -> fix -> art_view.
 Multi-asset work: art_project create (shared palette + style notes), review with art_sheet. Any character/creature with more than one view or frame: use art_rig (template:"humanoid"|"humanoid_hd" (detailed 64x96+)|"blob"|"flyer" is fastest; templates are only defaults) instead of hand-drawing frames, so every frame stays the same asset. Several characters sharing motion: art_anim (skeleton + clip library + skins + batch to game strips).
-3D (HD-2D maps, props -> .glb): art_model. Planets, ground terrain, skyboxes, asteroid fields: art_planet. First-person arms + gun/attachment sweeps: art_fp. Combat effects (muzzle flashes, impacts, decals, explosions): art_fx.
+3D (HD-2D maps, props -> .glb): art_model; judge the geometry with art_asset critique. Planets, ground terrain, skyboxes, asteroid fields: art_planet. First-person arms + gun/attachment sweeps: art_fp. Combat effects (muzzle flashes, impacts, decals, explosions): art_fx.
 Audio (SFX, music, mixing; you cannot hear, so read analyze/critique reports): art_audio.
 The user leaves review notes on assets in the web UI: art_review list (replies say when the asset you touch has open notes).
 Retire superseded art with art_cleanup (plan -> apply; soft delete to a trash, restore undoes it).
@@ -339,6 +340,7 @@ export const TOOLS = [
       return { ...r, image: v.image, views: v.views };
     },
   },
+  ASSET_TOOL, // art_asset: src/asset/index.js (actions are added there, not here)
   {
     name: 'art_audio',
     description: 'Sound effects, music and audio analysis you read as images + reports (you cannot hear). sfx {recipe|params|layers, seed, variants, vars, fx, reverb, target, loop}; instrument {name, patch, notes}; generate {generator,...}; song {name, text (notation) | song (JSON), intent, genre}; render; analyze {name|"x_*", view:"mix"} = image + listener report; critique {name|"x_*", intent, genre}; compare {name, reference}; import {path}; voice {name, text, voice} = ElevenLabs voice acting (key in ELEVENLABS_API_KEY or a project .env, never here); voices {search}; export {name|"x_*", format, stems, layers}; list; info; delete {name|"x_*"}. Details: art_help {topic:"audio"|"music"|"mixing"|"perception"}.',
@@ -511,7 +513,7 @@ export function touchedAssets(tool, a = {}) {
   const add = (kind, n) => { if (typeof n === 'string' && n && !n.includes('*')) ids.push(`${kind}:${n}`); };
   if (['art_review', 'art_graph', 'art_help', 'art_list', 'art_open_ui', 'art_project', 'art_cleanup'].includes(tool)) return ids;
   if (tool === 'art_rig') { add('rig', a.name); add('canvas', a.canvas || a.name); if (a.name) add('canvas', `${a.name}_parts`); }
-  else if (tool === 'art_model') { add('model', a.name); add('canvas', a.canvas); }
+  else if (tool === 'art_model' || tool === 'art_asset') { add('model', a.name); add('canvas', a.canvas); }
   else if (tool === 'art_audio') { add('audio', a.name); for (const n of a.names || []) add('audio', n); }
   else if (tool === 'art_sheet') { for (const n of (a.canvases || []).slice(0, 20)) add('canvas', n); }
   else { add('canvas', a.canvas); add('canvas', a.name); add('canvas', a.new_name); }
