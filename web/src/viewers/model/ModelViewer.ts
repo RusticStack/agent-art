@@ -86,6 +86,8 @@ export class ModelViewer extends BaseViewer {
   private contextLost = false;
   /** How many times the browser took the WebGL context away (software GL does it at page start); shown in the debug hook. */
   private contextLosses = 0;
+  /** applyShading() calls still running (they can await inside rig.apply); part of the `idle` debug flag. */
+  private shadingPending = 0;
   // shading (plan 5.7b)
   private rig: ShadingRig | null = null;
   /** The three-side modules (shading rig, clusters, disposal): loaded with three, shipped in its chunk. */
@@ -334,11 +336,14 @@ export class ModelViewer extends BaseViewer {
     void this.applyShading().catch(() => {});
   }
   private async applyShading(): Promise<void> {
-    if (!this.rig || !this.model) return;
-    if (needsReload(this.target, needFor(this.settings, this.chanSel.value), this.loaded)) { await this.open(true); return; }
-    await this.rig.apply(this.settings);
-    this.applyToggles();
-    this.updateStatus();
+    this.shadingPending++;   // `idle` stays false while rig.apply awaits something (the first lightmap getDependency, ...)
+    try {
+      if (!this.rig || !this.model) return;
+      if (needsReload(this.target, needFor(this.settings, this.chanSel.value), this.loaded)) { await this.open(true); return; }
+      await this.rig.apply(this.settings);
+      this.applyToggles();
+      this.updateStatus();
+    } finally { this.shadingPending--; }
   }
   private onDegrade(step: DegradeStep): void {
     if (step === 'solid-studio') { this.set({ mode: 'solid', solidLight: 'studio' }, false); return; }
@@ -396,6 +401,7 @@ export class ModelViewer extends BaseViewer {
       renderer.setClearColor(CLEAR);
       this.rig?.resetGpu();
       this.setStatus(this.statusBase || 'Restoring…');
+      // may run after a newer load superseded this one (open() returns early then): extra frames are harmless
       void this.open(true).catch(() => {}).then(() => this.warmFrames(4));
     }, { signal });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.requestRender(); }, { signal });
@@ -409,6 +415,7 @@ export class ModelViewer extends BaseViewer {
     this.controls.addEventListener('start', () => { this.cancelLater('aoBack'); this.rig?.setInteracting(true); });
     this.controls.addEventListener('end', () => this.later(150, () => { this.rig?.setInteracting(false); this.requestRender(); }, 'aoBack'));
     this.clock = new THREE.Timer();   // Clock is deprecated since r183
+    this.clock.update();              // primed: the first tick measures from here, like Clock's first getDelta
     this.checker = checkerTexture(THREE);
     // lights, environment, shadows, post-processing: the shading rig (Solid › Studio holds the legacy lights)
     this.side = side;
@@ -486,10 +493,15 @@ export class ModelViewer extends BaseViewer {
   }
 
   /**
-   * Request `n` more frames, one per animation frame. After a context restore the frames drawn while the model reloads
-   * are not the final picture in the Rendered + AO path (measured under SwiftShader: the Rendered picture had a dark
-   * background until a later render; one extra frame was not enough, four were), and on-demand rendering would otherwise
-   * stop and leave that picture on screen. The mechanism inside the composer is not known; the effect is.
+   * Request `n` more frames, one per animation frame.
+   * TODO(S1): empirical workaround, guarded by e2e/model-context-loss.spec.ts. After a context restore the frames drawn
+   * while the model reloads are not the final picture in the Rendered + AO path (SwiftShader: dark background until a
+   * later render; one extra frame was not enough, four were) and on-demand rendering would stop with that picture on
+   * screen. Ruled out: PMREM fromScene is synchronous on the WebGL path; rig.apply ends in setSize, which resizes the
+   * composer; resetGpu releases the composer, so the GTAO targets are rebuilt at the right size; shader readiness
+   * (Material isReady is only consulted by compileAsync). Unconfirmed hypothesis (reviewer): on the restore path nothing
+   * resizes and only the setModel / applyChannel frames are drawn, whereas a first load also gets frames from damping and
+   * the resize observer, which fits a SwiftShader canvas-presentation effect. Remove once the cause is known.
    */
   private warmFrames(n: number): void {
     if (this.dead || n <= 0) return;
@@ -952,13 +964,13 @@ export class ModelViewer extends BaseViewer {
     act.setLoop(this.loopCb.checked ? T.THREE.LoopRepeat : T.THREE.LoopOnce, Infinity);
     act.clampWhenFinished = true;
     act.reset().play();
-    this.clock?.update();
+    this.clock?.reset();
     this.setPlaying(true);
   }
   togglePlay(): void {
     if (!this.mixer || !this.gltf) return;
     if (!this.clipSel.value && this.gltf.animations[0]) { this.clipSel.value = this.gltf.animations[0].name; this.playClip(); return; }
-    if (!this.playing) this.clock?.update();
+    if (!this.playing) this.clock?.reset();
     this.setPlaying(!this.playing);
   }
 
@@ -1047,7 +1059,7 @@ export class ModelViewer extends BaseViewer {
     const nearest = this.T ? this.T.THREE.NearestFilter : -1;
     return {
       name: nameOf(this.target), frames: this.frames, loaded: this.loaded, channel: this.chanSel.value, playing: this.playing,
-      contextLost: this.contextLost, contextLosses: this.contextLosses, idle: !!r && !this.contextLost && !this.loading && !this.needsRender, failed: this.failed, webgl: !!r,
+      contextLost: this.contextLost, contextLosses: this.contextLosses, idle: !!r && !this.contextLost && !this.loading && !this.needsRender && this.shadingPending === 0, failed: this.failed, webgl: !!r,
       gl: r ? { geometries: r.info.memory.geometries, textures: r.info.memory.textures, programs: r.info.programs?.length ?? 0 } : null,
       ...(this.rig?.info() ?? { mode: this.settings.mode }),
       settings: { ...this.settings }, overlays: this.overlays, turntable: this.turntable, pie: !!this.pie,

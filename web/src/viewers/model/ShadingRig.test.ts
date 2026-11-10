@@ -123,15 +123,20 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(1);
   });
 
-  it('after a context restore (a fresh WebGLShadowMap, disabled) the next apply switches shadows on again', async () => {
+  it('after a context restore the sun shadow target (it belonged to the lost context) is dropped, and the next apply rebuilds the shadow state', async () => {
     make();
     await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
-    expect(renderer.shadowMap.enabled).toBe(true);
-    renderer.shadowMap.enabled = false;            // what WebGLRenderer.initGLContext() leaves behind
+    const sun = scene.children.find((o): o is THREE.DirectionalLight => (o as THREE.DirectionalLight).isDirectionalLight && o.visible)!;
+    sun.shadow.map = new THREE.WebGLRenderTarget(4, 4);        // what a render with shadows allocates
+    // three's onContextRestore keeps shadowMap.enabled / type / needsUpdate; only the GL objects are gone
+    renderer.shadowMap.needsUpdate = false;
+    const v = f.mat.version;
     rig.resetGpu();
+    expect(sun.shadow.map).toBeNull();
     await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
     expect(renderer.shadowMap.enabled).toBe(true);
-    expect(renderer.shadowMap.needsUpdate).toBe(true);
+    expect(renderer.shadowMap.needsUpdate).toBe(true);          // the "shadows turned on" branch ran again
+    expect(f.mat.version).toBeGreaterThan(v);                   // materials flagged for a rebuild
   });
 
   it('Rendered: sun casts PCF soft shadows fitted to the model, ground catcher, glass casts none; the composer only with AO', async () => {
