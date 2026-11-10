@@ -1,0 +1,118 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>S7 loader probe</title>
+<script type="importmap">{ "imports": { "three": "/@T@/build/three.module.js", "three/addons/": "/@T@/examples/jsm/" } }</script>
+<style>html,body{margin:0;background:#222}canvas{display:block}</style></head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const q = new URLSearchParams(location.search);
+const file = q.get('file'), T = q.get('t');
+const SIZE = 512;
+
+// engine format constants -> readable names (three r170 / r187 share these numbers)
+const FMT = {
+  [THREE.RGBAFormat]: 'RGBA8 (uncompressed)', [THREE.RGFormat]: 'RG8',
+  [THREE.RGBA_S3TC_DXT1_Format]: 'BC1 (DXT1)', [THREE.RGBA_S3TC_DXT3_Format]: 'BC2', [THREE.RGBA_S3TC_DXT5_Format]: 'BC3 (DXT5)',
+  [THREE.RGBA_BPTC_Format]: 'BC7 (BPTC)', [THREE.RGB_ETC1_Format]: 'ETC1', [THREE.RGB_ETC2_Format]: 'ETC2 RGB', [THREE.RGBA_ETC2_EAC_Format]: 'ETC2 RGBA',
+  [THREE.RGBA_ASTC_4x4_Format]: 'ASTC 4x4', [THREE.RGB_PVRTC_4BPPV1_Format]: 'PVRTC 4bpp', [THREE.RGBA_PVRTC_4BPPV1_Format]: 'PVRTC RGBA 4bpp',
+};
+// bits per texel of the formats above (GPU memory estimate)
+const BPP = { 'BC1 (DXT1)': 4, 'BC2': 8, 'BC3 (DXT5)': 8, 'BC7 (BPTC)': 8, 'ETC1': 4, 'ETC2 RGB': 4, 'ETC2 RGBA': 8, 'ASTC 4x4': 8, 'PVRTC 4bpp': 4, 'PVRTC RGBA 4bpp': 4, 'RGBA8 (uncompressed)': 32, 'RG8': 16 };
+
+function texBytes(tex) {
+  const name = FMT[tex.format] || `fmt${tex.format}`;
+  const bpp = BPP[name] || 32;
+  const img = tex.image || {};
+  let w = (tex.mipmaps && tex.mipmaps[0]?.width) || img.width || 1, h = (tex.mipmaps && tex.mipmaps[0]?.height) || img.height || 1;
+  let texels = 0;
+  if (tex.isCompressedTexture && tex.mipmaps?.length) for (const m of tex.mipmaps) texels += Math.max(4, m.width) * Math.max(4, m.height);
+  else { texels = w * h; if (tex.generateMipmaps && tex.minFilter !== THREE.NearestFilter && tex.minFilter !== THREE.LinearFilter) texels *= 4 / 3; }
+  return { name, w, h, mips: tex.mipmaps?.length || (tex.generateMipmaps ? 'gen' : 1), bytes: Math.round(texels * bpp / 8), compressed: !!tex.isCompressedTexture, minFilter: tex.minFilter };
+}
+
+async function run() {
+  const t0 = performance.now();
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = SIZE; document.body.appendChild(canvas);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
+  renderer.setSize(SIZE, SIZE, false);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  const gl = renderer.getContext();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const env = {
+    renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'n/a', vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : 'n/a', webgl2: renderer.capabilities.isWebGL2,
+    maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    ext: ['WEBGL_compressed_texture_astc', 'EXT_texture_compression_bptc', 'WEBGL_compressed_texture_s3tc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1', 'WEBGL_compressed_texture_pvrtc'].filter((e) => gl.getExtension(e)),
+    three: THREE.REVISION,
+  };
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x30343a);
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+  const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(3, 4, 5); scene.add(sun);
+
+  const ktx2 = new KTX2Loader().setTranscoderPath(`/${T}/examples/jsm/libs/basis/`).detectSupport(renderer);
+  const loader = new GLTFLoader().setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+
+  const heap0 = performance.memory ? performance.memory.usedJSHeapSize : 0;
+  let t = performance.now();
+  const resp = await fetch(`/glb/${file}`);
+  const buf = await resp.arrayBuffer();
+  const fetch_ms = performance.now() - t;
+  t = performance.now();
+  const gltf = await loader.parseAsync(buf, `/glb/`);
+  const parse_ms = performance.now() - t;
+  const heap1 = performance.memory ? performance.memory.usedJSHeapSize : 0;
+  scene.add(gltf.scene);
+
+  const box = new THREE.Box3().setFromObject(gltf.scene), c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+  const r = Math.max(sz.x, sz.y, sz.z) * 0.5 || 1;
+  const cam = new THREE.PerspectiveCamera(35, 1, r * 0.05, r * 50);
+  cam.position.copy(c).add(new THREE.Vector3(1.1, 0.7, 1.6).multiplyScalar(r * 1.9)); cam.lookAt(c);
+  cam.updateMatrixWorld();
+
+  const px = new Uint8Array(4);
+  t = performance.now();
+  renderer.render(scene, cam);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // forces the GPU to finish: first frame = compile + upload + draw
+  const first_render_ms = performance.now() - t;
+  const N = 20; t = performance.now();
+  for (let i = 0; i < N; i++) { renderer.render(scene, cam); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  const frame_ms = (performance.now() - t) / N;
+
+  // memory accounting from the loaded objects
+  const geoms = new Set(), texs = new Map();
+  let geoBytes = 0, tris = 0, attrFormats = new Set();
+  gltf.scene.traverse((o) => {
+    if (o.isMesh) {
+      const g = o.geometry;
+      if (!geoms.has(g)) {
+        geoms.add(g);
+        for (const [k, a] of Object.entries(g.attributes)) { geoBytes += a.array.byteLength; attrFormats.add(`${k}:${a.array.constructor.name}${a.normalized ? '(n)' : ''}`); }
+        if (g.index) geoBytes += g.index.array.byteLength;
+      }
+      tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+      const m = o.material;
+      for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !texs.has(m[k].uuid)) texs.set(m[k].uuid, { slot: k, tex: m[k] });
+    }
+  });
+  const textures = [...texs.values()].map(({ slot, tex }) => ({ slot, ...texBytes(tex) }));
+  const info = renderer.info;
+  const out = {
+    file, env, fetch_ms, parse_ms, first_render_ms, frame_ms, total_ms: performance.now() - t0,
+    glb_bytes: buf.byteLength, js_heap_delta: heap1 - heap0,
+    info: { geometries: info.memory.geometries, textures: info.memory.textures, calls: info.render.calls, triangles: info.render.triangles },
+    geometry_bytes_in_ram_and_vram: geoBytes, attr_formats: [...attrFormats], triangles: tris,
+    textures, texture_bytes_gpu_est: textures.reduce((s, x) => s + x.bytes, 0),
+    ktx2_formats: [...new Set(textures.filter((x) => x.compressed).map((x) => x.name))],
+    png: canvas.toDataURL('image/png'),
+  };
+  ktx2.dispose();
+  return out;
+}
+window.__result = run().then((r) => r, (e) => ({ file, error: String(e && e.stack || e) }));
+</script></body></html>

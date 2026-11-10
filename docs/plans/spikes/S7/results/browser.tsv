@@ -1,0 +1,47 @@
+file	three	MB	parse_ms	first_render_ms	frame_ms	geoms	texs	tex_fmt	tex_MB_gpu	geom_MB	heap_MB
+gunship.glb	t170	2.92	51	652	15	94	106	RGBA8	0.32	2.77	
+gunship.mo_high.glb	t170	0.81	53	722	15.6	94	106	RGBA8	0.32	1.49	
+gunship.lean_mo_none.glb	t170	1.11	48	537	11.4	94	106	RGBA8	0.32	2.77	
+gunship.lean_moq_none.glb	t170	0.92	46	632	12.5	94	106	RGBA8	0.32	2.31	
+gunship.k_e.glb	t170	2.95	134	557	13.9	94	106	BC7 (BPTC)	0.11	10.31	
+gunship.all_u.glb	t170	0.88	140	900	12.1	94	106	ASTC 4x4	0.11	1.49	
+pbr.glb	t170	0.02	7	127	2.1	14	8	RGBA8	0.76	0.01	
+pbr.mo_high.glb	t170	0.02	7	128	2.1	14	8	RGBA8	0.76	0.00	
+pbr.lean_moq_none.glb	t170	0.02	8	161	3.1	14	8	RGBA8	0.76	0.01	
+pbr.k_e.glb	t170	0.03	118	139	2.8	14	8	BC7 (BPTC)	0.25	0.04	
+pbr.k_u.glb	t170	0.05	110	155	2.3	14	8	ASTC 4x4	0.25	0.04	
+gunship.plain.glb	t170	2.91	40	640	13.1	94	106	RGBA8	0.32	10.31	
+heavy_2k.plain.glb	t170	28.99	86	327	54.3	13	5	RGBA8	64.00	29.38	
+heavy_2k.mo_high.glb	t170	17.35	81	308	40.4	13	5	RGBA8	64.00	9.77	
+heavy_2k.lean_mo_none.glb	t170	17.77	88	299	43.6	13	5	RGBA8	64.00	13.69	
+heavy_2k.lean_moq_none.glb	t170	17.30	86	296	42.2	13	5	RGBA8	64.00	10.75	
+heavy_2k.lean_moq_k_e.glb	t170	3.28	128	283	37.8	13	5	BC7 (BPTC)	16.00	10.75	
+heavy_2k.lean_moq_k_u.glb	t170	13.35	236	635	45.7	13	5	ASTC 4x4	16.00	10.75	
+heavy_2k.lean_moq_k_rec.glb	t170	7.54	168	372	38.1	13	5	BC7 (BPTC)/ASTC 4x4	16.00	10.75	
+heavy_2k.glb	t170	28.99	95	189	55	13	5	RGBA8	48.00	13.69	
+heavy_2k.glb	t187	28.99	87	157	48.1	3	6	RGBA8	48.00	13.69	
+heavy_2k.plain.glb	t187	28.99	84	294	55.4	3	6	RGBA8	64.00	29.38	
+heavy_2k.mo_high.glb	t187	17.35	85	334	47.3	3	6	RGBA8	64.00	9.77	
+heavy_2k.lean_moq_k_e.glb	t187	3.28	108	203	41.3	3	6	ETC2 RGB	8.00	10.75	
+heavy_2k.lean_moq_k_rec.glb	t187	7.54	146	305	36.7	3	6	ETC2 RGB/ASTC 4x4	10.67	10.75	
+gunship.glb	t187	2.92	54	335	9.3	84	107	RGBA8	0.32	2.77	
+gunship.mo_high.glb	t187	0.81	52	439	11.3	84	107	RGBA8	0.32	1.49	
+gunship.all_u.glb	t187	0.88	131	697	10.8	84	107	ASTC 4x4	0.11	1.49	
+pbr.k_u.glb	t187	0.05	107	118	1.8	4	9	ASTC 4x4	0.25	0.04	
+gunship.lean_mo_none_uvx.glb	t170	1.22	48	598	11.2	94	106	RGBA8	0.32	2.77	
+gunship.lean_moq_none_uvx.glb	t170	1.13	50	598	15.4	94	106	RGBA8	0.32	2.33	
+gunship.lean_none_none.glb	t170	2.92	49	634	15.9	94	106	RGBA8	0.32	2.77	
+gunship.p16.glb	t170	1.16	49	586	11.4	94	106	RGBA8	0.32	2.33	
+gunship.p20.glb	t170	1.23	44	611	15.3	94	106	RGBA8	0.32	2.33	
+heavy_4k.lean_moq_none.glb	t170	55.86	243	837	37.6	13	5	RGBA8	256.00	10.75	
+heavy_4k.lean_moq_k4_rec.glb	t170	20.48	365	1203	40.6	13	5	BC7 (BPTC)/ASTC 4x4	64.00	10.75	
+heavy_4k.lean_moq_k4_e.glb	t170	5.60	222	780	37.5	13	5	BC7 (BPTC)	64.00	10.75	
+heavy_4k.lean_moq_none.glb	t187	55.86	269	816	43.5	3	6	RGBA8	256.00	10.75	
+heavy_4k.lean_moq_k4_rec.glb	t187	20.48	312	841	39.7	3	6	ETC2 RGB/ASTC 4x4	42.67	10.75	
+heavy_4k.lean_moq_k4_e.glb	t187	5.60	144	437	34.4	3	6	ETC2 RGB	32.00	10.75	
+heavy_1m.glb	t170	27.75	19	147	73.1	13	5	RGBA8	0.75	27.37	
+heavy_1m.mo_high.glb	t170	4.48	22	164	59.2	13	5	RGBA8	1.00	19.53	
+heavy_1m.lean_mo_none.glb	t170	5.33	25	142	55.2	13	5	RGBA8	1.00	27.37	
+heavy_1m.lean_moq_none.glb	t170	4.39	24	146	58.5	13	5	RGBA8	1.00	21.49	
+heavy_2k.lean_moq_k_rec.glb	t170	7.53	173	436	46.7	13	5	BC7 (BPTC)/ASTC 4x4	16.00	10.75	
+heavy_2k.lean_moq_k_rec.glb	t187	7.53	143	319	36.7	3	6	ETC2 RGB/ASTC 4x4	10.67	10.75	

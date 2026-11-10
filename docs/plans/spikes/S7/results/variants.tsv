@@ -1,0 +1,52 @@
+asset	variant	bytes	gzip	brotli	image_bytes	steps_ms
+pbr	plain	24456	12103	11461	10626	{"read_ms":3,"geometry_ms":0,"write_ms":2}
+pbr	quant	20420	11868	11258	10626	{"read_ms":1,"geometry_ms":3,"write_ms":1}
+pbr	mo_f32	20096	11912	11558	10626	{"read_ms":1,"geometry_ms":1,"write_ms":2}
+pbr	mo_med	19128	11896	11522	10626	{"read_ms":1,"geometry_ms":1,"write_ms":0}
+pbr	mo_high	18872	11708	11346	10626	{"read_ms":1,"geometry_ms":1,"write_ms":1}
+pbr	k_e	35092	21325	20388	20961	{"read_ms":2,"ktx2_ms":487,"write_ms":1}
+pbr	k_u	51128	37895	36938	36989	{"read_ms":1,"ktx2_ms":384,"write_ms":0}
+gunship	plain	3047048	960696	750910	40768	{"read_ms":17,"geometry_ms":0,"write_ms":26}
+gunship	quant	2131440	642777	514581	40768	{"read_ms":10,"geometry_ms":43,"write_ms":24}
+gunship	mo_f32	1565120	838053	806598	40768	{"read_ms":7,"geometry_ms":14,"write_ms":23}
+gunship	mo_med	1032100	478127	455626	40768	{"read_ms":6,"geometry_ms":58,"write_ms":13}
+gunship	mo_high	854272	385992	369512	40768	{"read_ms":10,"geometry_ms":29,"write_ms":19}
+gunship	k_e	3095012	963491	752260	84484	{"read_ms":10,"ktx2_ms":679,"write_ms":29}
+gunship	k_u	3119268	994991	784274	108666	{"read_ms":10,"ktx2_ms":800,"write_ms":34}
+gunship	k_mix	3099544	969192	757871	89006	{"read_ms":8,"ktx2_ms":682,"write_ms":38}
+gunship	all_e	902200	388582	370816	84484	{"read_ms":11,"geometry_ms":43,"ktx2_ms":559,"write_ms":22}
+gunship	all_u	926476	420074	402408	108666	{"read_ms":12,"geometry_ms":42,"ktx2_ms":961,"write_ms":20}
+gunship	all_mix	906732	394105	376196	89006	{"read_ms":11,"geometry_ms":43,"ktx2_ms":647,"write_ms":21}
+heavy_2k	plain	30398480	23964333	22726124	16040591	{"read_ms":23,"geometry_ms":0,"write_ms":75}
+heavy_2k	quant	27314532	21300746	20520013	16040591	{"read_ms":32,"geometry_ms":199,"write_ms":114}
+heavy_2k	mo_f32	21566008	20023551	19921922	16040591	{"read_ms":26,"geometry_ms":186,"write_ms":136}
+heavy_2k	mo_med	19178908	17412639	17346202	16040591	{"read_ms":33,"geometry_ms":382,"write_ms":111}
+heavy_2k	mo_high	18191664	16608183	16591366	16040591	{"read_ms":28,"geometry_ms":219,"write_ms":54}
+gunship	gunship.lean_none_none.glb	3060376	887812	703931		{"geometry_ms":0,"ktx2_ms":0}
+gunship	gunship.lean_mo_none.glb	1165168	582411	566719		{"geometry_ms":54,"ktx2_ms":0}
+gunship	gunship.lean_moq_none.glb	1063908	551378	538003		{"geometry_ms":43,"ktx2_ms":0}
+gunship	gunship.lean_moq_k_mix.glb	1063908	551378	538003		{"geometry_ms":73,"ktx2_ms":23}
+pbr	pbr.lean_mo_none.glb	20160	11979	11588		{"geometry_ms":2,"ktx2_ms":0}
+pbr	pbr.lean_moq_none.glb	19812	11946	11586		{"geometry_ms":1,"ktx2_ms":0}
+gunship	gunship.lean_moq_none.glb	1076964	563648	549889		{"geometry_ms":102,"ktx2_ms":0}
+gunship	gunship.lean_moq_none.glb	1031040	528052	505927		{"geometry_ms":44,"ktx2_ms":0}
+gunship	gunship.lean_moq_none.glb	960424	483055	462443		{"geometry_ms":44,"ktx2_ms":0}
+heavy_2k	heavy_2k.lean_mo_none.glb	18637320	17066555	16999953		{"geometry_ms":270,"ktx2_ms":0}
+heavy_2k	heavy_2k.lean_moq_none.glb	18143668	16627947	16582061		{"geometry_ms":246,"ktx2_ms":0}
+heavy_2k	heavy_2k.lean_moq_k_e.glb	3437876	2185115	2129007		{"geometry_ms":187,"ktx2_ms":22749}
+heavy_2k	heavy_2k.lean_moq_k_u.glb	13993728	12739778	12684140		{"geometry_ms":263,"ktx2_ms":70517}
+heavy_2k	heavy_2k.lean_moq_k_mix.glb	7783836	6533147	6476043		{"geometry_ms":134,"ktx2_ms":152898}
+heavy_2k	heavy_2k.lean_moq_k_rec.glb	7903616	6652410	6595177		{"geometry_ms":385,"ktx2_ms":49379}
+gunship	gunship.lean_mo_none_uvx.glb	1279920	647051	630540		{"geometry_ms":32,"ktx2_ms":0}
+gunship	gunship.lean_moq_none_uvx.glb	1185664	616513	601766		{"geometry_ms":24,"ktx2_ms":0}
+gunship	gunship.lean_none_none.glb	3060376	887812	703931		{"geometry_ms":0,"ktx2_ms":0}
+gunship	gunship.lean_moq_none_uvx.glb	1211976	637185	622010		{"geometry_ms":31,"ktx2_ms":0}
+gunship	gunship.lean_moq_none_uvx.glb	1292376	686758	670503		{"geometry_ms":31,"ktx2_ms":0}
+heavy_1m	plain	29096488	16819955	13740069	398505	{"read_ms":21,"geometry_ms":0,"write_ms":79}
+heavy_1m	quant	22934396	11437531	9572833	398505	{"read_ms":19,"geometry_ms":283,"write_ms":133}
+heavy_1m	mo_med	6692848	3673532	3545408	398505	{"read_ms":16,"geometry_ms":495,"write_ms":101}
+heavy_1m	mo_high	4700020	2045800	1941386	398505	{"read_ms":19,"geometry_ms":350,"write_ms":74}
+heavy_1m	heavy_1m.lean_mo_none.glb	5593072	2963367	2800342		{"geometry_ms":369,"ktx2_ms":0}
+heavy_1m	heavy_1m.lean_moq_none.glb	4604956	2082786	1942939		{"geometry_ms":239,"ktx2_ms":0}
+heavy_1m	heavy_1m.lean_moq_none_uvx.glb	5156708	2115154	1951702		{"geometry_ms":361,"ktx2_ms":0}
+heavy_2k	heavy_2k.lean_moq_k_rec.glb	7891824	6640619	6583397		{"geometry_ms":188,"ktx2_ms":17299}
