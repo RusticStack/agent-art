@@ -1,0 +1,21 @@
+// Smoke test: does the xatlas WASM build load under Node and unwrap a cube?  node probe-wasm.mjs
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const t0 = performance.now();
+const watlas = await import('watlas');
+const t1 = performance.now();
+await watlas.Initialize();
+const t2 = performance.now();
+console.log('node', process.version, process.platform, process.arch);
+console.log('import ms', (t1 - t0).toFixed(1), 'Initialize ms', (t2 - t1).toFixed(1));
+const wasm = fileURLToPath(new URL('./node_modules/watlas/dist/watlas.wasm', import.meta.url));
+const js = fileURLToPath(new URL('./node_modules/watlas/dist/watlas.js', import.meta.url));
+console.log('watlas.wasm bytes', fs.statSync(wasm).size, 'watlas.js bytes', fs.statSync(js).size);
+const P = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1]);
+const I = new Uint32Array([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]);
+const atlas = new watlas.Atlas();
+atlas.addMesh({ vertexPositionData: P, vertexCount: 8, vertexPositionStride: 12, indexData: I, indexCount: I.length });
+atlas.generate({}, { texelsPerUnit: 16, padding: 1 });
+const m = atlas.getMesh(0);
+console.log('atlas', atlas.width, atlas.height, 'atlases', atlas.atlasCount, 'charts', atlas.chartCount, 'verts', m.vertexCount, 'idx', m.indexCount);
+atlas.delete();
