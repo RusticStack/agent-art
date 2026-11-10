@@ -1,31 +1,24 @@
 // @vitest-environment jsdom
-// The WebGL path with the real three.js scene graph, a fake renderer and a fake GLTF loader.
+// The WebGL path with the real three.js scene graph and the real runtime package (packages/three) on top of a fake
+// renderer, fake GPU addons and a fake GLTF loader (the vi.mock block below; the fakes are in ./gpuFakes).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { VertexNormalsHelper } from 'three/addons/helpers/VertexNormalsHelper.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fakeFetch } from '@/test/fakes';
 import type { ReviewDraft, Target, ViewerEnv, ViewerHostApi } from '../types';
 
+vi.mock('three', async () => (await import('./gpuFakes')).fakeThree());
+vi.mock('three/addons/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./gpuFakes')).FakeComposer }));
+vi.mock('three/addons/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./gpuFakes')).FakePass }));
+vi.mock('three/addons/postprocessing/GTAOPass.js', async () => ({ GTAOPass: (await import('./gpuFakes')).FakeGTAO }));
+vi.mock('three/addons/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./gpuFakes')).FakeOutputPass }));
+vi.mock('three/addons/environments/RoomEnvironment.js', async () => ({ RoomEnvironment: (await import('./gpuFakes')).FakeRoom }));
+vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./gpuFakes')).FakeGLTFLoader }));
 vi.mock('./three', () => ({ loadThree: vi.fn(), resetThree: vi.fn() }));
-import { loadThree, type ThreeBundle } from './three';
+import { loadThree } from './three';
 import { ModelViewer } from './ModelViewer';
-
-class FakeRenderer {
-  static last: FakeRenderer;
-  domElement = document.createElement('canvas');
-  outputColorSpace = '';
-  info = { memory: { geometries: 0, textures: 0 }, programs: [] as unknown[] };
-  render = vi.fn();
-  dispose = vi.fn();
-  forceContextLoss = vi.fn();
-  forceContextRestore = vi.fn();
-  setPixelRatio = vi.fn();
-  setClearColor = vi.fn();
-  setSize = vi.fn();
-  constructor(readonly opts: { preserveDrawingBuffer?: boolean }) { FakeRenderer.last = this; }
-}
+import { FakeRenderer, fakeBundle, gltfHooks } from './testFakes';
 
 interface Built { gltf: GLTF; geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial; tex: THREE.Texture; mesh: THREE.Mesh }
 let built: Built[] = [];
@@ -44,9 +37,7 @@ function buildGltf(): GLTF {
   built.push({ gltf, geo, mat, tex, mesh });
   return gltf;
 }
-class FakeGLTFLoader { parseAsync = async (): Promise<GLTF> => buildGltf(); }
-
-const bundle = { THREE: { ...THREE, WebGLRenderer: FakeRenderer }, OrbitControls, GLTFLoader: FakeGLTFLoader, VertexNormalsHelper } as unknown as ThreeBundle;
+const bundle = fakeBundle();
 const env: ViewerEnv = { tool: 'pencil', color: { hex: '#000000', hex8: '#000000ff' }, reviewMode: false, following: false, reviewsRev: 0, assetsRev: 0, compareLink: false, compareOverlay: 'off', peerRev: 0 };
 const reviews: ReviewDraft[] = [];
 const host: ViewerHostApi = {
@@ -75,6 +66,7 @@ beforeEach(() => {
   localStorage.setItem('agent-art:modelView', JSON.stringify({ mode: 'solid', solidLight: 'studio' }));
   built = [];
   reviews.length = 0;
+  gltfHooks.build = buildGltf;
   vi.mocked(loadThree).mockResolvedValue(bundle);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AAAA');

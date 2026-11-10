@@ -6,13 +6,17 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["vite/client"],
     "strict": true,
-    "allowJs": false,
+    "allowJs": true,   // only to read the JSDoc types of packages/three (imported through the paths below)
     "checkJs": false,
     "noEmit": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "paths": { "@/*": ["./web/src/*"] }
+    "paths": {
+      "@/*": ["./web/src/*"],
+      "@rusticstack/agent-art-three": ["./packages/three/src/index.js"],
+      "@rusticstack/agent-art-three/*": ["./packages/three/src/*.js"]
+    }
   },
   "include": ["web/**/*.ts", "web/**/*.svelte"]
 }

@@ -20,7 +20,8 @@ export const BUDGETS = {
   initialJs: 116, // plan 7.1 (the legacy bundle was 51 kB)
   lazyViewer: 15,          // any single lazy viewer chunk
   lazyViewersTotal: 55,
-  three: 220, // plan 7.1 (5.7b addons + ViewHelper)
+  three: 225, // plan 7.1 was 220 (5.7b addons + ViewHelper); P0.2 raised it by the runtime package (packages/three: three lighting rigs, post-processing, loader, state): 222 kB
+  nodes: 85, // the optional node-material layer (three/webgpu + three/tsl + WebGLNodesHandler), fetched only by createRenderer({ nodes: true }); 77 kB gzip, 269 kB raw. Never in the initial set, never imported statically
   graphCards: 75,
   graphLayout: 30,
   palette: 14,
@@ -115,7 +116,7 @@ function main() {
 
   const sizeOf = (f) => { const b = fs.readFileSync(path.join(DIST, f)); return { raw: b.length, gz: gz(b) }; };
   const rows = [];
-  let initialGz = 0, cssInit = 0, cssTotal = 0, lazyTotal = 0, distRaw = 0, graphCardsGz = 0;
+  let initialGz = 0, cssInit = 0, cssTotal = 0, lazyTotal = 0, distRaw = 0, graphCardsGz = 0, nodesRaw = 0;
   const js = files.filter((f) => f.endsWith('.js'));
   const css = files.filter((f) => f.endsWith('.css'));
   for (const f of files) distRaw += sizeOf(f).raw;
@@ -126,6 +127,7 @@ function main() {
     const code = fs.readFileSync(path.join(DIST, f), 'utf8');
     let kind = isInitial ? 'initial' : 'lazy';
     if (/^three-/.test(base)) kind = 'three';
+    else if (/^WebGLNodesHandler-/.test(base)) kind = 'nodes';
     // the Cards renderer: the vendor chunk (Svelte Flow + d3) plus our graph/flow/* chunks, one budget together
     else if (/^graph-cards-/.test(base) || (!isInitial && /^(FlowGraph|mountFlow)-/.test(base))) kind = 'graph-cards';
     else if (/^graph-layout-/.test(base)) kind = 'graph-layout';
@@ -136,6 +138,10 @@ function main() {
     rows.push([f, kind, s.raw, s.gz]);
     if (isInitial) initialGz += s.gz;
     if (kind === 'three' && isInitial) fail(`the three chunk ${f} is in the initial set`);
+    if (kind === 'three') for (const imp of staticImports(code)) if (/WebGLNodesHandler-/.test(imp)) fail(`the three chunk imports the node-material chunk statically (${imp}): it must stay a dynamic import`);
+    if (kind === 'nodes') nodesRaw += s.raw;
+    if (kind === 'nodes' && isInitial) fail(`the node-material chunk ${f} is in the initial set`);
+    if (kind === 'nodes' && s.gz > BUDGETS.nodes * KB) fail(`node-material chunk ${kb(s.gz)} kB > ${BUDGETS.nodes} kB`);
     if (kind === 'three' && s.gz > BUDGETS.three * KB) fail(`three chunk ${kb(s.gz)} kB > ${BUDGETS.three} kB`);
     if (kind === 'graph-cards') graphCardsGz += s.gz;
     if (kind === 'graph-cards' && isInitial) fail(`the graph-cards chunk ${f} is in the initial set`);
@@ -164,7 +170,8 @@ function main() {
   if (lazyTotal > BUDGETS.lazyViewersTotal * KB) fail(`lazy viewer chunks together ${kb(lazyTotal)} kB > ${BUDGETS.lazyViewersTotal} kB`);
   if (cssInit > BUDGETS.cssInitial * KB) fail(`initial CSS ${kb(cssInit)} kB > ${BUDGETS.cssInitial} kB`);
   if (cssTotal > BUDGETS.cssTotal * KB) fail(`total CSS ${kb(cssTotal)} kB > ${BUDGETS.cssTotal} kB`);
-  if (distRaw > BUDGETS.distTotalRaw * KB) fail(`dist/ui ${kb(distRaw)} kB raw > ${BUDGETS.distTotalRaw} kB`);
+  distRaw -= nodesRaw;   // the optional node-material chunk has its own (gzip) budget above
+  if (distRaw > BUDGETS.distTotalRaw * KB) fail(`dist/ui ${kb(distRaw)} kB raw (without the node-material chunk) > ${BUDGETS.distTotalRaw} kB`);
   const icons = fs.existsSync(path.join(ROOT, 'web/src/lib/util/icons.ts')) ? (fs.readFileSync(path.join(ROOT, 'web/src/lib/util/icons.ts'), 'utf8').match(/lucide-static\/icons\//g) || []).length : 0;
   if (icons > BUDGETS.icons) fail(`${icons} Lucide icons imported > ${BUDGETS.icons}`);
 

@@ -238,7 +238,11 @@ test('ui: sources load three.js from the npm package through the bundler (no ven
   for (const gone of ['app.js', 'ui', 'svelte', 'style.css']) assert.ok(!fs.existsSync(web(gone)), gone);
   assert.ok(fs.existsSync(web('src/main.ts')) && fs.existsSync(web('src/App.svelte')));
   const viewer = ['three.ts', 'channels.ts', 'ModelViewer.ts'].map((f) => fs.readFileSync(web(`src/viewers/model/${f}`), 'utf8')).join('\n');
-  for (const m of ['three', 'three/addons/controls/OrbitControls.js', 'three/addons/loaders/GLTFLoader.js', 'three/addons/helpers/VertexNormalsHelper.js']) assert.ok(viewer.includes(`import('${m}')`), m);
+  // P0.2: the glb loader, lighting and post-processing are the runtime package (packages/three), reached through the lazy loader only
+  for (const m of ['three', '@rusticstack/agent-art-three', 'three/addons/controls/OrbitControls.js', 'three/addons/helpers/VertexNormalsHelper.js']) assert.ok(viewer.includes(`import('${m}')`), m);
+  const loaderSrc = fs.readFileSync(new URL('../packages/three/src/loader.js', import.meta.url), 'utf8');
+  assert.match(loaderSrc, /from 'three\/addons\/loaders\/GLTFLoader\.js'/);
+  assert.ok(!viewer.includes('three/webgpu') && !viewer.includes('three/tsl'), 'the default viewer never imports the node-material layer');
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(pkg.dependencies || {}, {});
   assert.ok(pkg.devDependencies.three && pkg.files.includes('dist/ui/') && !pkg.files.includes('public/'));

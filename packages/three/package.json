@@ -1,0 +1,44 @@
+{
+  "name": "@rusticstack/agent-art-three",
+  "version": "0.0.0",
+  "description": "The three.js runtime for Agent Art assets: renderer setup, glb loader, lighting rigs, post-processing and camera framing. One renderer for the web viewer, the headless preview and your game.",
+  "type": "module",
+  "private": true,
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*.js",
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "src/",
+    "examples/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "peerDependencies": {
+    "three": ">=0.184 <0.188"
+  },
+  "keywords": [
+    "three",
+    "threejs",
+    "gltf",
+    "glb",
+    "agent-art",
+    "game-assets"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RusticStack/agent-art.git",
+    "directory": "packages/three"
+  },
+  "homepage": "https://github.com/RusticStack/agent-art/tree/main/packages/three#readme",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}

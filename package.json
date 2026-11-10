@@ -20,7 +20,7 @@
     "mcp": "node bin/agent-art.js mcp",
     "build:ui": "vite build",
     "dev:ui": "vite",
-    "check:ui": "svelte-check --tsconfig ./tsconfig.json",
+    "check:ui": "svelte-check --tsconfig ./tsconfig.json && tsc -p packages/three/tsconfig.json --noEmit",
     "test": "node --test test/",
     "test:ui": "vitest run",
     "check:build": "node scripts/check-ui-build.js",
