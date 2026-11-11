@@ -15,7 +15,9 @@
 // separately (open_mesh reports them).
 import { NON_SOLID } from '../context.js';
 import { triNormal } from '../../../meshkit.js';
-import { bevelFix, advice, cand, setCmd } from '../fixes.js';
+import { bevelFix, bevelFor, setFix, advice, cand, setCmd } from '../fixes.js';
+import { BEVEL_PART_TYPES } from '../../../projectstyle.js';
+import { CHAR_SEGMENTS } from './style.js';
 
 const DEG = 180 / Math.PI;
 /**
@@ -138,18 +140,41 @@ export default {
 };
 
 /**
+ * G1: in a styled art_project (ctx.project) a smooth part softens in the project's bevel character, never
+ * a numeric chamfer the style check would then flag: an explicit bevel is removed (bevel:null: the project
+ * bevel applies), a part without one gets {width, segments} of the project character (style.js bevelChar
+ * reads it as that character). null outside a project, for a sharp project, or a part bevel does not reach.
+ */
+function styledBevelFix(ctx, q) {
+  const st = ctx.project?.style;
+  if (!st || ctx.spec.style !== 'smooth' || !q.p || q.assembly || !BEVEL_PART_TYPES.has(q.type) || q.p.broken || q.p.holes) return null;
+  const ch = st.shape?.bevel ?? 'crisp';
+  if (ch === 'sharp' || q.p.taper !== undefined || q.p.insets) return null;
+  const b = q.p.bevel;
+  // hard:true keeps every edge hard: dropping it lets the project bevel in
+  if (q.p.hard === true) return setFix(ctx, q.target, b !== undefined && !(b && typeof b === 'object' && b._style) ? { hard: null, bevel: null } : { hard: null });
+  if (b !== undefined && !(b && typeof b === 'object' && b._style)) return setFix(ctx, q.target, { bevel: null });
+  return setFix(ctx, q.target, { bevel: { width: bevelFor(ctx, q), segments: CHAR_SEGMENTS[ch] ?? 2 } });
+}
+
+/**
  * Candidates that soften a part: its bevel / chamfer; then the same together with the parts touching
  * it (a chamfered rim stops touching its neighbour, whose own edge then shows: both are softened).
  */
 function softenCandidates(ctx, q) {
-  const f = bevelFix(ctx, q);
+  const f = styledBevelFix(ctx, q) ?? bevelFix(ctx, q);
   if (f.kind !== 'command') return { cands: [], advice: f };
-  const what = (g, o) => { const p = g.apply.args.set[String(o.target)]; return p?.bevel !== undefined ? `bevel ${p.bevel} ${ctx.spec.unit}` : 'chamfered rims'; };
+  const what = (g, o) => {
+    const p = g.apply.args.set[String(o.target)];
+    if (p?.bevel === null) return `the project bevel, ${ctx.project.style.shape?.bevel ?? 'crisp'}`;
+    if (p?.bevel && typeof p.bevel === 'object') return `${ctx.project?.style?.shape?.bevel ?? ''} bevel ${p.bevel.width} ${ctx.spec.unit}, ${p.bevel.segments} segments`.trim();
+    return p?.bevel !== undefined ? `bevel ${p.bevel} ${ctx.spec.unit}` : 'chamfered rims';
+  };
   const cands = [cand(f, `soften the edges of ${JSON.stringify(q.label)} (${what(f, q)}): `)];
   const pad = ctx.spec.contact, b = q.bounds;
   const touching = b ? ctx.parts.filter((o) => o !== q && o.solid && o.bounds && [0, 1, 2].every((k) => o.bounds.min[k] <= b.max[k] + pad && o.bounds.max[k] >= b.min[k] - pad)) : [];
   const set = { ...f.apply.args.set }, also = [];
-  for (const o of touching) { const g = bevelFix(ctx, o); if (g.kind === 'command') { Object.assign(set, g.apply.args.set); also.push(`${JSON.stringify(o.label)} (${what(g, o)})`); } }
+  for (const o of touching) { const g = styledBevelFix(ctx, o) ?? bevelFix(ctx, o); if (g.kind === 'command') { Object.assign(set, g.apply.args.set); also.push(`${JSON.stringify(o.label)} (${what(g, o)})`); } }
   if (Object.keys(set).length > 1) cands.push(cand(setCmd(ctx, set), `soften the edges of ${JSON.stringify(q.label)} (${what(f, q)}) and of the parts it touches, ${also.join(', ')}: `, ' (their edges show once it is chamfered)'));
   return { cands, advice: advice(`soften the edges of ${JSON.stringify(q.label)} by hand: ${f.apply.args.set[String(q.target)]?.bevel !== undefined ? 'a bevel' : 'a chamfered profile'} did not verify`) };
 }

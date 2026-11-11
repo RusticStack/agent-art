@@ -17,12 +17,18 @@ import interpenetration from './interpenetration.js';
 import floating from './floating.js';
 import zFighting from './z_fighting.js';
 import openMesh from './open_mesh.js';
+import style from './style.js';
 
+// (style, G1: runs only for a smooth model in an art_project with a 3D style; index.js leaves it out
+// of the default list otherwise, so other models' replies are unchanged)
 export const CHECKS = [
   sharpEdges,
   interpenetration,
   floating,
   zFighting,
   openMesh,
+  style,
 ];
-export const CHECK_IDS = CHECKS.map((c) => c.id);
+/** The checks every model gets (the default list); ALL_CHECK_IDS adds the project-only style check. */
+export const ALL_CHECK_IDS = CHECKS.map((c) => c.id);
+export const CHECK_IDS = ALL_CHECK_IDS.filter((id) => id !== 'style');

@@ -157,13 +157,14 @@ export const TOOLS = [
   },
   {
     name: 'art_project',
-    description: 'Projects group canvases (sprite set, tileset, pack) with a shared palette and style notes. create {name, palette?, notes?, meta?}; update {name, notes?|append_notes?, meta?}; list; info {name}; delete {name, delete_canvases?}.',
+    // (style, brief, review: the G1 3D project style; options in art_help {topic:"3d", section:"project-style"})
+    description: 'Projects group canvases (sprite set, tileset, pack) with a shared palette and style notes. create {name, palette?, notes?, meta?, style?}; update {name, notes?|append_notes?, meta?, style?}; list; info {name}; delete {name, delete_canvases?}; 3D style brief {name, class?}, review {name, offset?, models?, sheet?}.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'update', 'list', 'info', 'delete'] }, name: { type: 'string' }, description: { type: 'string' },
+        action: { type: 'string', enum: ['create', 'update', 'list', 'info', 'delete', 'brief', 'review'] }, name: { type: 'string' }, description: { type: 'string' },
         notes: { type: 'string' }, append_notes: { type: 'string' }, palette: { type: 'object', additionalProperties: { type: 'string' } },
-        meta: { type: 'object' }, delete_canvases: { type: 'boolean' }, overwrite: { type: 'boolean' },
+        meta: { type: 'object' }, delete_canvases: { type: 'boolean' }, overwrite: { type: 'boolean' }, style: {},
       },
       required: ['action'],
     },

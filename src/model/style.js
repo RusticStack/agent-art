@@ -871,8 +871,15 @@ export const ACTION_ARGS = {
   // counts and a time budget; no lengths in (the critique's own lengths are in the model's unit)
   // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
   // reply, the rebuild callback; never typed by the agent)
-  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at'] },
-  asset_allow: { not: ['floating'] }, // part names
+  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle'] }, // projectStyle: G1, the model's project style (internal)
+  asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
+  // art_project brief / review (G1, src/projectreview.js): a project name, a class name, a page offset,
+  // model names, a sheet flag; the review reads models but takes no lengths
+  project_brief: { not: ['class', 'project'] },
+  // project update / delete read the project's models only to count those using role colours (style removed)
+  project_update: { not: ['description', 'notes', 'append_notes', 'meta', 'style', 'project'] },
+  project_delete: { not: ['delete_canvases', 'project'] },
+  project_review: { not: ['offset', 'models', 'sheet', 'project'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
@@ -888,11 +895,12 @@ export const ACTION_ARGS = {
 export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
-    'livery', 'surface', // colour roles and the surface look (shipkit.js): no lengths
+    'livery', 'surface', // colour roles and the surface look (shipkit.js; livery may name a G1 project livery): no lengths
     '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
-    'critique', // art_asset allow: {allow:{floating:[part names]}} (names, no lengths)
+    'critique', // art_asset allow: {allow:{floating:[part names], style:[finding kinds]}} (names, no lengths)
+    '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
