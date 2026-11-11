@@ -13,6 +13,8 @@ import { viewCameras, frameCamera, boundsOf } from '../src/preview3/cameras.js';
 import { pageAssets, answer, ORIGIN } from '../src/preview3/page.js';
 import { RenderService, PreviewError, loadPlaywright, launchLadder, setPreviewService, closePreview, INSTALL_HINT } from '../src/preview3/service.js';
 import { renderViews } from '../src/raster3d.js';
+import { restKey } from '../src/preview3/model.js';
+import { modelDefs } from '../src/modelops.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-p03-'));
 const crate = (e) => e.run('model_create', { name: 'crate', parts: [{ type: 'box', w: 32, h: 32, d: 32, color: '#8a5a32', bevel: 2 }] });
@@ -109,13 +111,18 @@ test('page requests: only the preview origin, no path escapes, job .glb files fr
   const g = answer(assets, glbs, `${ORIGIN}/glb/abc/0.glb`);
   assert.equal(g.status, 200); assert.equal(g.contentType, 'model/gltf-binary');
   assert.equal(answer(assets, glbs, `${ORIGIN}/glb/abc/1.glb`).status, 404);
+  assert.equal(answer(assets, glbs, `${ORIGIN}/app/%E0%A4%A`).status, 400, 'malformed percent-encoding: 400, not a throw');
   const bundle = pageAssets({ AGENT_ART_PREVIEW_PAGE: 'bundle' });
   if (bundle.error) assert.match(bundle.error, /npm run build:ui/);
   else assert.match(bundle.html, /\/dist\/page\.js/);
 });
 
 test('browser resolution: off by env, the ladder (hardware first, SwiftShader last), forced rungs', () => {
-  assert.throws(() => loadPlaywright({ AGENT_ART_PREVIEW_BROWSER: 'none' }), (e) => e instanceof PreviewError && /browser off/.test(e.message));
+  assert.throws(() => loadPlaywright({ AGENT_ART_PREVIEW_BROWSER: 'none' }), (e) => e instanceof PreviewError && /browser off/.test(e.message) && e.unavailable);
+  // an explicit AGENT_ART_PLAYWRIGHT that does not load is reported (a failure, not "not installed"), never replaced by another install
+  const bad = path.join(tmp(), 'no-playwright-here');
+  assert.throws(() => loadPlaywright({ AGENT_ART_PLAYWRIGHT: bad }), (e) => e instanceof PreviewError && e.message.startsWith(`AGENT_ART_PLAYWRIGHT=${bad} is not a Playwright install`) && !e.unavailable);
+  assert.throws(() => loadPlaywright({ AGENT_ART_PLAYWRIGHT: 'node:path' }), /is not a Playwright install \(it has no chromium export\)/);
   assert.deepEqual(launchLadder('').map((r) => r.name), ['hardware', 'gpu-shell', 'swiftshader']);
   assert.equal(launchLadder('').at(0).opts.channel, 'chromium');
   assert.deepEqual(launchLadder('swiftshader').map((r) => r.name), ['swiftshader']);
@@ -141,6 +148,11 @@ test('fallback: with the browser unavailable, renderer:"three" returns the softw
       assert.ok(!r.renderer.includes('\n') && r.renderer.length < 120, 'one short line');
       assert.deepEqual(r.views, s.views);
     }
+    // a wrong AGENT_ART_PLAYWRIGHT is said in the note
+    const bad = path.join(tmp(), 'nowhere');
+    setPreviewService(new RenderService({ env: { AGENT_ART_PLAYWRIGHT: bad } }));
+    const w = await e.run('model_preview', { name: 'crate', renderer: 'three' });
+    assert.ok(w.renderer.startsWith(`software (AGENT_ART_PLAYWRIGHT=${bad} is not a Playwright install`), w.renderer);
     // software-only options fall back with their own note even when a browser exists
     const ch = await e.run('model_preview', { name: 'crate', renderer: 'three', channel: 'normal' });
     assert.equal(ch.renderer, 'software (channel views are software-only)');
@@ -149,6 +161,30 @@ test('fallback: with the browser unavailable, renderer:"three" returns the softw
     await assert.rejects(async () => e.run('model_preview', { name: 'crate', renderer: 'three', lighting: 'moon' }), /lighting must be one of/);
     await assert.rejects(async () => e.run('model_preview', { name: 'crate', renderer: 'opengl' }), /renderer must be/);
   } finally { await closePreview(); setPreviewService(old); }
+});
+
+test('rest-model cache key: changes with pixel edits, a deleted and recreated canvas, a trash restore and a geometry edit', () => {
+  const e = new Engine({ home: tmp() });
+  const h = { models: modelDefs };
+  const paint = (c) => { e.run('create', { name: 'skin', width: 16, height: 16 }); e.run('draw', { canvas: 'skin', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: c }] }); };
+  paint('#2040ff');
+  e.run('model_create', { name: 'm', unwrap: false, parts: [{ type: 'box', w: 32, h: 32, d: 32, texture: 'skin' }] });
+  const key = () => restKey(e, modelDefs(e).get('m'), {}, h);
+  const seen = new Set();
+  const fresh = (what) => { const k = key(); assert.ok(!seen.has(k), `${what}: a new key`); seen.add(k); };
+  fresh('start');
+  assert.ok(seen.has(key()), 'unchanged: the same key');
+  e.run('draw', { canvas: 'skin', commands: [{ op: 'rect', x: 0, y: 0, w: 4, h: 4, color: '#ffff00' }] });
+  fresh('pixel edit');
+  const t = e.run('delete', { canvas: 'skin' });
+  paint('#2040ff');   // same name, same number of edits, same pixels even
+  e.run('draw', { canvas: 'skin', commands: [{ op: 'rect', x: 0, y: 0, w: 4, h: 4, color: '#ffff00' }] });
+  fresh('deleted and recreated');
+  e.run('delete', { canvas: 'skin' });
+  e.run('cleanup_restore', { ids: [t.trash] });
+  fresh('restored from the trash');
+  e.run('model_update', { name: 'm', set: { 0: { w: 40 } } });
+  fresh('geometry edit');
 });
 
 test('pixel default: preview without renderer is the software image (sync, as before), renderer:"software" is the same bytes', () => {

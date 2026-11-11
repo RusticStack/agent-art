@@ -52,8 +52,9 @@ export function answer(assets, glbs, url) {
   let u;
   try { u = new URL(url); } catch { return { status: 400, body: 'bad url' }; }
   if (u.origin !== ORIGIN) return { status: 403, body: 'blocked' };
-  const p = decodeURIComponent(u.pathname);
-  if (p === '/' || p === '/index.html') return { status: 200, contentType: TYPES['.html'], body: assets.html };
+  let p;
+  try { p = decodeURIComponent(u.pathname); } catch { return { status: 400, body: 'bad url encoding' }; }
+  if (p === '/'|| p === '/index.html') return { status: 200, contentType: TYPES['.html'], body: assets.html };
   if (p.startsWith('/glb/')) {
     const b = glbs.get(p.slice(5));
     return b ? { status: 200, contentType: TYPES['.glb'], body: b } : { status: 404, body: 'no such glb' };

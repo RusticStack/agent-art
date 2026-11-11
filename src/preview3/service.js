@@ -11,7 +11,7 @@
 // string, so the reply says which GPU kind drew the image.
 //
 // Lifecycle: pages run one job each (at most MAX_PAGES at once, the rest queue). A crashed page, a lost WebGL context
-// or an all-blank frame is retried once on a fresh page; a render over the time budget closes its page and fails.
+// or a shader that failed to compile is retried once on a fresh page; a render over the time budget closes its page and fails.
 // Every failure is a PreviewError the caller turns into the software image plus a note. No orphan browsers: the idle
 // timer closes the browser; Playwright kills it when this process exits (exit, SIGINT/SIGTERM/SIGHUP, uncaught
 // exception); and the browser talks over a pipe, so it exits by itself if this process is killed hard. The CLI closes
@@ -21,27 +21,36 @@ import crypto from 'node:crypto';
 import { pageAssets, answer, ORIGIN } from './page.js';
 
 export const INSTALL_HINT = 'npm i playwright && npx playwright install chromium';
+const shortErr = (e) => String(e?.message || e).split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 
 export class PreviewError extends Error {
-  /** @param {string} message one line, said in the reply's renderer note */
-  constructor(message, { retry = false } = {}) { super(message); this.name = 'PreviewError'; this.retry = retry; }
+  /**
+   * @param {string} message one line, said in the reply's renderer note
+   * @param {{ unavailable?: boolean }} [o] unavailable: the browser is not installed or turned off (an expected state,
+   *   not a fault: tests skip on it); every other PreviewError is a failure of the preview itself
+   */
+  constructor(message, { unavailable = false } = {}) { super(message); this.name = 'PreviewError'; this.unavailable = unavailable; }
 }
 
 /** Resolve Playwright (or say why not). Never throws anything but PreviewError. */
 export function loadPlaywright(env = process.env) {
   const sw = String(env.AGENT_ART_PREVIEW_BROWSER || '').toLowerCase();
-  if (/^(none|off|0|false|no)$/.test(sw)) throw new PreviewError(`browser off (AGENT_ART_PREVIEW_BROWSER=${env.AGENT_ART_PREVIEW_BROWSER})`);
+  if (/^(none|off|0|false|no)$/.test(sw)) throw new PreviewError(`browser off (AGENT_ART_PREVIEW_BROWSER=${env.AGENT_ART_PREVIEW_BROWSER})`, { unavailable: true });
   const req = createRequire(import.meta.url);
-  const tries = [env.AGENT_ART_PLAYWRIGHT, 'playwright', 'playwright-core', '@playwright/test'].filter(Boolean);
-  for (const t of tries) {
-    try {
-      const m = req(t);   // a package name, or an absolute folder of an install
-      const pw = m?.chromium ? m : m?.default?.chromium ? m.default : null;
-      if (pw) return pw;
-    } catch { /* next */ }
+  const pick = (m) => (m?.chromium ? m : m?.default?.chromium ? m.default : null);
+  if (env.AGENT_ART_PLAYWRIGHT) {
+    // an explicit choice is used or reported, never silently replaced by another install
+    let m, why = 'it has no chromium export';
+    try { m = req(env.AGENT_ART_PLAYWRIGHT); } catch (e) { why = shortErr(e); }
+    const pw = pick(m);
+    if (pw) return pw;
+    throw new PreviewError(`AGENT_ART_PLAYWRIGHT=${env.AGENT_ART_PLAYWRIGHT} is not a Playwright install (${why})`);
   }
-  throw new PreviewError(`no Playwright found (${INSTALL_HINT})`);
+  for (const t of ['playwright', 'playwright-core', '@playwright/test']) {
+    try { const pw = pick(req(t)); if (pw) return pw; } catch { /* next */ }
+  }
+  throw new PreviewError(`no Playwright found (${INSTALL_HINT})`, { unavailable: true });
 }
 
 const MARK = `--agent-art-preview=${process.pid}`;
@@ -60,15 +69,25 @@ export function launchLadder(force = '', platform = process.platform) {
 /** The marker every browser of this process carries on its command line (tests look for leftovers by it). */
 export const BROWSER_MARK = MARK;
 
-const shortErr = (e) => String(e?.message || e).split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
 const FAIL_TTL = 60_000;
+/** The page failed to load or threw: a fault of the page, not of the browser rung. */
+class PageFault extends Error {}
+
+// Network isolation: requests to the preview origin are answered by interception (they never reach the network
+// stack), WebSockets are closed by routeWebSocket, and everything else that would open a connection (an iframe
+// navigation, a speculative preconnect, an IP literal) is sent to a proxy whose host cannot resolve.
+const ISOLATION_ARGS = ['--host-resolver-rules=MAP * ~NOTFOUND', '--disable-background-networking', '--disable-features=NetworkPrediction,Prerender2'];
+const ISOLATION_PROXY = { server: 'http://agent-art-no-network.invalid:9', bypass: '<-loopback>' };
 
 export class RenderService {
-  constructor({ env = process.env, idleMs, timeoutMs, maxPages } = {}) {
+  /** assets: the page to serve instead of pageAssets(env) (tests: a broken page). */
+  constructor({ env = process.env, idleMs, timeoutMs, maxPages, startMs, assets } = {}) {
+    this.assetsOverride = assets || null;
     this.env = env;
     this.idleMs = num(idleMs ?? env.AGENT_ART_PREVIEW_IDLE_MS, 120_000);
     this.timeoutMs = num(timeoutMs ?? env.AGENT_ART_PREVIEW_TIMEOUT_MS, 30_000);
     this.maxPages = Math.max(1, Math.min(4, Math.round(num(maxPages ?? env.AGENT_ART_PREVIEW_PAGES, 2))));
+    this.startMs = num(startMs ?? env.AGENT_ART_PREVIEW_START_MS, 15_000);
     this.browser = null; this.context = null; this.rung = null; this.info = null;
     this.starting = null; this.failed = null;   // failed: {message, at} of the last start that found no browser
     this.slots = []; this.waiters = []; this.opening = 0;
@@ -93,51 +112,75 @@ export class RenderService {
   }
   async _start() {
     const pw = loadPlaywright(this.env);
-    const assets = pageAssets(this.env);
+    const assets = this.assetsOverride || pageAssets(this.env);
     if (assets.error) throw new PreviewError(assets.error);
     this.assets = assets;
     const force = String(this.env.AGENT_ART_PREVIEW_BROWSER || '').toLowerCase();
+    // the whole start-up (every rung) has one budget: a broken setup falls back in seconds, not minutes
+    const deadline = Date.now() + this.startMs;
+    const left = () => Math.max(1000, deadline - Date.now());
     const why = [];
     for (const rung of launchLadder(force)) {
+      if (Date.now() >= deadline) { why.push(`${rung.name}: start-up budget of ${Math.round(this.startMs / 1000)} s used up`); break; }
       let browser = null;
       try {
         const t0 = performance.now();
-        browser = await pw.chromium.launch({ ...rung.opts, timeout: 30_000 });
+        browser = await pw.chromium.launch({ ...rung.opts, args: [...rung.opts.args, ...ISOLATION_ARGS], proxy: ISOLATION_PROXY, timeout: left() });
         const context = await browser.newContext({ viewport: { width: 64, height: 64 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
-        await context.route('**/*', (route) => {
-          const r = answer(this.assets, this.glbs, route.request().url());
-          if (r.status === 403) return route.abort('blockedbyclient');
-          return route.fulfill({ status: r.status, contentType: r.contentType, body: r.body, headers: { 'cache-control': 'no-store' } });
+        await context.route('**/*', async (route) => {
+          // every request gets an answer, and nothing a page asks for can throw into this process
+          try {
+            let r;
+            try { r = answer(this.assets, this.glbs, route.request().url()); } catch (e) { r = { status: 500, body: shortErr(e) }; }
+            if (r.status === 403) await route.abort('blockedbyclient');
+            else await route.fulfill({ status: r.status, contentType: r.contentType, body: r.body, headers: { 'cache-control': 'no-store' } });
+          } catch { /* the page or browser went away mid-request */ }
         });
+        // WebSockets are not HTTP requests: close every one before it connects anywhere
+        await context.routeWebSocket(/.*/, (ws) => ws.close());
         this.browser = browser; this.context = context; this.rung = rung.name;
-        const slot = await this._newSlot();
+        const slot = await this._newSlot(left());
         this.info = { ...slot.info, rung: rung.name, page: assets.mode, launch_ms: Math.round(performance.now() - t0) };
         this.stats.launches++;
         browser.on('disconnected', () => { if (this.browser === browser) this._reset(); });
         this._arm();
         return;
       } catch (e) {
-        why.push(`${rung.name}: ${shortErr(e)}`);
         this.browser = null; this.context = null; this.slots = [];
         await browser?.close().catch(() => {});
+        // the page itself is broken (a script error, a missing file): another browser would not help; say what broke
+        if (e instanceof PageFault) throw new PreviewError(`preview page failed: ${e.message}`);
+        why.push(`${rung.name}: ${shortErr(e)}`);
       }
     }
     const missing = why.some((w) => /Executable doesn't exist|browserType\.launch: .*(not found|install)/i.test(w));
-    throw new PreviewError(missing ? `no Chromium for Playwright (npx playwright install chromium)` : `no WebGL browser (${why[why.length - 1] || 'launch failed'})`);
+    if (missing) throw new PreviewError('no Chromium for Playwright (npx playwright install chromium)', { unavailable: true });
+    throw new PreviewError(`no WebGL browser (${why[why.length - 1] || 'launch failed'})`);
   }
 
-  async _newSlot() {
+  /** Open a page and wait until it is ready; a page error, a failed page file or a crash ends the wait at once (PageFault). */
+  async _newSlot(budget = this.startMs) {
     const page = await this.context.newPage();
     const slot = { page, busy: false, dead: false, info: null };
-    page.on('crash', () => { slot.dead = true; this.stats.crashes++; });
+    let fault = null, onFault;
+    const faulted = new Promise((_, rej) => { onFault = (m) => { if (!fault) { fault = new PageFault(m); rej(fault); } }; });
+    faulted.catch(() => {});
+    const onError = (err) => onFault(shortErr(err));
+    const onConsole = (m) => { if (m.type() === 'error') onFault(shortErr(m.text())); };
+    const onResponse = (r) => { if (r.status() >= 400 && r.url().startsWith(ORIGIN)) onFault(`${r.status()} for ${new URL(r.url()).pathname}`); };
+    page.on('pageerror', onError); page.on('console', onConsole); page.on('response', onResponse);
+    page.on('crash', () => { slot.dead = true; this.stats.crashes++; onFault('the page crashed'); });
     page.on('close', () => { slot.dead = true; });
     try {
-      await page.goto(`${ORIGIN}/index.html`, { timeout: 30_000 });
-      await page.waitForFunction(() => document.body?.dataset.state === 'ready', null, { timeout: 30_000 });
-      slot.info = await page.evaluate(() => /** @type {any} */ (window).agentArtPreview.init());
+      const t = Math.max(1000, budget);
+      await Promise.race([page.goto(`${ORIGIN}/index.html`, { timeout: t }), faulted]);
+      await Promise.race([page.waitForFunction(() => document.body?.dataset.state === 'ready', null, { timeout: t }), faulted]);
+      slot.info = await page.evaluate(() => /** @type {any} */ (window).agentArtPreview.init());   // WebGL: a rung failure, not a PageFault
     } catch (e) {
       await page.close().catch(() => {});   // no WebGL, or the page did not load: do not keep a broken page
       throw e;
+    } finally {
+      page.off('pageerror', onError); page.off('console', onConsole); page.off('response', onResponse);
     }
     this.slots.push(slot);
     return slot;
@@ -191,17 +234,17 @@ export class RenderService {
           const budget = this.timeoutMs < 10_000 ? `${this.timeoutMs} ms` : `${Math.round(this.timeoutMs / 1000)} s`;
           const out = await Promise.race([run, new Promise((_, rej) => { timer = setTimeout(() => rej(new PreviewError(`three render timed out after ${budget}`)), this.timeoutMs); })]);
           clearTimeout(timer);
-          const blank = out.shots.length && out.shots.every((s) => !s.drawn);
-          if (out.lost || blank || !out.idle) {
+          // a failed frame is told by the GPU state, not by its content: an empty frame (a camera looking away) is valid
+          if (out.lost || out.shaderErrors || !out.idle) {
             this.stats.lost++;
-            lastWhy = out.lost ? 'WebGL context lost' : blank ? 'blank frame' : 'renderer never went idle';
+            lastWhy = out.lost ? 'WebGL context lost' : out.shaderErrors ? `${out.shaderErrors} shader error(s)` : 'renderer never went idle';
             await this._kill(slot);
             retried++; this.stats.retries++;
             continue;
           }
           this._release(slot);
           this.stats.renders++;
-          this.last = { ...out.ms, retried };   // the page's own timing of the last render (bench, debugging)
+          this.last = { ...out.ms, textureHits: out.textureHits, retried };   // the page's own timing of the last render (bench, debugging)
           return { ...out, info: { ...out.info, rung: this.rung, page: this.assets.mode }, retried };
         } catch (e) {
           clearTimeout(timer);

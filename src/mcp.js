@@ -335,8 +335,10 @@ export const TOOLS = [
       const { preview, ...rest } = a;
       const r = await call(`model_${a.action}`, rest);
       if (!preview || !['create', 'update'].includes(a.action)) return r;
-      const v = await call('model_preview', { name: a.name, views: a.views, size: a.size, ...(a.renderer !== undefined ? { renderer: a.renderer } : {}) });
-      return { ...r, image: v.image, views: v.views, renderer: v.renderer };
+      // the preview options a create / update may carry; only the ones given are passed (absent = the preview's defaults)
+      const po = Object.fromEntries(['renderer', 'lighting', 'background', 'ao'].filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
+      const v = await call('model_preview', { name: a.name, views: a.views, size: a.size, ...po });
+      return { ...r, image: v.image, views: v.views, renderer: v.renderer, ...(v.ao !== undefined ? { ao: v.ao } : {}) };
     },
   },
   {

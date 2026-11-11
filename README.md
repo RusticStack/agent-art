@@ -368,10 +368,14 @@ One browser per server process starts on the first three.js preview, stays warm 
 | --- | --- |
 | `AGENT_ART_PREVIEW_BROWSER=none` | never start a browser (always the software image) |
 | `AGENT_ART_PREVIEW_BROWSER=hardware` / `swiftshader` | only GPU launches / only SwiftShader |
-| `AGENT_ART_PLAYWRIGHT` | a module name or folder to load Playwright from |
+| `AGENT_ART_PLAYWRIGHT` | a module name or folder to load Playwright from (if it does not load, the note says so; no other install is tried) |
 | `AGENT_ART_PREVIEW_IDLE_MS` | idle time before the browser closes (120000) |
+| `AGENT_ART_PREVIEW_START_MS` | budget for starting the browser and its page, all fallbacks included (15000) |
 | `AGENT_ART_PREVIEW_TIMEOUT_MS` | time budget per render, then the software image (30000) |
 | `AGENT_ART_PREVIEW_PAGES` | pages rendering at once (2, at most 4); further calls queue |
+| `AGENT_ART_PREVIEW_REQUIRE=1` | tests only: a missing browser fails `test/preview3-browser.test.js` instead of skipping it |
+
+In the three.js preview `ao` is screen-space ambient occlusion and is on unless `ao:false` (the software preview's `ao:true` bakes AO into the mesh instead); the reply's `ao` field says what was applied. The page cannot reach the network: besides the intercepted requests, WebSockets are closed and every other connection is sent to an unresolvable proxy.
 
 ### ElevenLabs voice acting
 

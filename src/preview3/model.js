@@ -25,12 +25,15 @@ import { previewService, PreviewError } from './service.js';
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
 
-/** One state's mesh as an in-memory .glb with the export's materials v2 pass (profile three). */
+/** The export options of a preview .glb: the "three" profile's materials, no tangents (three derives them per pixel). */
+const PREVIEW_ARGS = Object.freeze({ profile: 'three', tangents: false });
+
+/** One state's mesh as an in-memory .glb with the export's materials v2 pass (profile three, no tangents). */
 function meshGLB(def, built, mesh, scale) {
   let meshes = [{ name: def.name, groups: groupsOf(mesh) }];
   const nodes = [{ name: def.name, mesh: 0 }];
   try {
-    const v2 = exportV2(def, built, { profile: 'three' }, { meshes, nodes, ext: null, scale, file: `${def.name}.glb`, info: null });
+    const v2 = exportV2(def, built, { ...PREVIEW_ARGS }, { meshes, nodes, ext: null, scale, file: `${def.name}.glb`, info: null });
     if (v2) {
       const { glb, stats } = writeGLB({ meshes: v2.meshes, nodes }, { scale, name: def.name, ...v2.glbOpts, v2: v2.v2 });
       finishV2(v2, glb, stats);
@@ -116,19 +119,33 @@ function plan(engine, def, a, h) {
 /**
  * The model at rest as the export path builds it ({glb, mesh}: mesh = every triangle in px, for the camera fit), kept
  * for the last few model versions: a second preview of an unchanged model (other views, size, lighting) skips the
- * build. The key covers what the build reads: the definition, bump, and the versions of every canvas and model.
+ * build. The key covers what the build reads: the definition, bump, and a stamp of every canvas and model. A stamp is
+ * the object's identity (a process-wide counter given to each Doc / definition object the first time it is seen) plus
+ * its edit count and time: a canvas deleted and recreated, or restored from the trash, is a new object, so it never
+ * matches an older stamp even when its name and edit count are the same.
+ *
+ * Preview-only export: the rest-pose scene without clip baking, with the "three" profile's materials (height-derived
+ * normal maps, ORM packing) but without its tangent generation (three derives the normal-map frame per pixel).
  */
 const REST = new WeakMap();
+const IDS = new WeakMap();
+let nextId = 1;
+const idOf = (o) => { let i = IDS.get(o); if (!i) IDS.set(o, (i = nextId++)); return i; };
+export function restKey(engine, def, a, h) {
+  const docs = [...engine.docs.values()].map((d) => `${d.name}#${idOf(d)}:${d.version}:${d.updated ?? 0}`).join(',');
+  const mods = [...h.models(engine).values()].map((m) => `${m.name}#${idOf(m)}:${m.updated || 0}`).join(',');
+  return JSON.stringify([def, a.bump ?? null, docs, mods]);
+}
 function restModel(engine, def, a, h, scale) {
-  const stamps = [...engine.docs.values()].map((d) => `${d.name}:${d.version}`).join(',') + '|' + [...h.models(engine).values()].map((m) => `${m.name}:${m.updated || 0}`).join(',');
-  const key = JSON.stringify([def, a.bump ?? null, stamps]);
+  const key = restKey(engine, def, a, h);
   let cache = REST.get(engine);
   if (!cache) REST.set(engine, (cache = new Map()));
   const hit = cache.get(key);
   if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
   const opts = { scale, ...(a.bump !== undefined ? { bump: a.bump } : {}) };
+  const rest = def.clips ? { ...def, clips: undefined } : def;
   let r;
-  try { r = h.assembleGLB(engine, def, { ...opts, args: { profile: 'three' } }); } catch { r = h.assembleGLB(engine, def, opts); }
+  try { r = h.assembleGLB(engine, rest, { ...opts, args: { ...PREVIEW_ARGS } }); } catch { r = h.assembleGLB(engine, rest, opts); }
   // GPU-instanced greebles stay instances in the .glb; the camera fit sees them merged, like the software preview
   let mesh = r.built.mesh;
   if (r.built.gpu?.length) { mesh = mesh.clone(); for (const it of r.built.gpu) for (const M of it.mats) mesh.add(it.mesh.clone().transform(M)); }
@@ -158,7 +175,7 @@ export async function threePreview(engine, def0, a, h) {
     if (e instanceof PreviewError) return fallback(e.message);
     throw e;
   }
-  if (process.env.AGENT_ART_PREVIEW_DEBUG) process.stderr.write(`[preview3] plan ${Math.round(tPlan - t0)} ms, render ${Math.round(performance.now() - tPlan)} ms (page ${JSON.stringify(res.ms)}), glb ${p.glbs.map((b) => b.length).join('+')} B\n`);
+  const tRender = performance.now();
   const imgs = res.shots.map((s) => shotImage(s.rgba, p.W, p.H, o.background));
   let image, viewsOut;
   if (p.single) {
@@ -170,9 +187,11 @@ export async function threePreview(engine, def0, a, h) {
     image = encodePNG(sheet.width, sheet.height, sheet.data);
     viewsOut = p.reply.frames ? null : items.map((it, i) => ({ view: it.label, pixels: res.shots[i].drawn }));
   }
+  if (process.env.AGENT_ART_PREVIEW_DEBUG) process.stderr.write(`[preview3] plan ${Math.round(tPlan - t0)} ms, render ${Math.round(tRender - tPlan)} ms (page ${JSON.stringify(res.ms)}), pack ${Math.round(performance.now() - tRender)} ms, glb ${p.glbs.map((b) => b.length).join('+')} B, texture hits ${res.textureHits ?? 0}\n`);
   const kind = res.info?.kind === 'software' ? 'software GL' : 'GPU';
   return {
     image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}),
+    ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };
 }

@@ -85,7 +85,12 @@ export type LoadOptions = {
      * Request options for a URL source (headers, credentials, mode, cache ...), passed to fetch() with
      * the signal. A URL is fetched with fetch(), not three's FileLoader (which cannot be aborted), so THREE.Cache, a LoadingManager and
      * GLTFLoader's setRequestHeader / setWithCredentials do not apply to the file itself: put headers and credentials here. Resources a
-     * .gltf references (external .bin, images) still go through GLTFLoader's own loaders.
+     * .gltf references (external .bin, images) still go through GLTFLoader's own loaders. A `fetch.signal` of its own is
+     * combined with `signal`: either one aborts the load.
      */
     fetch?: RequestInit | undefined;
+    /**
+     * GLTFLoader plugins for this load (GLTFLoader.register), e.g. a texture cache that answers loadTexture.
+     */
+    register?: ((parser: import("three/addons/loaders/GLTFLoader.js").GLTFParser) => import("three/addons/loaders/GLTFLoader.js").GLTFLoaderPlugin)[] | undefined;
 };

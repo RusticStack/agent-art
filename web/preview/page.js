@@ -39,9 +39,69 @@ const stages = new Map();
 /** PostFX per (lighting, size, camera kind, ao), the last few kept. @type {Map<string, { fx: import('@rusticstack/agent-art-three').PostFX, cam: PerspectiveCamera | OrthographicCamera }>} */
 const fxCache = new Map();
 
+/** Shader compile / link failures since the last job: the frame cannot be trusted (SwiftShader's cold-start failure). */
+let shaderErrors = 0;
+
+/**
+ * Decoded textures kept between jobs, keyed by the SHA-1 of the image bytes (a re-export of an unchanged texture hits,
+ * a changed one misses): a GLTFLoader plugin answers a texture from here instead of decoding the PNG again. The cache
+ * holds clones that share the decoded image; the GPU copy is freed with each asset and uploaded again when used.
+ * @type {Map<string, Promise<import('three').Texture | null>>}
+ */
+const textureCache = new Map();
+let textureHits = 0;
+const TEXTURE_CACHE_MAX = 256;
+/**
+ * A 64-bit content hash of the bytes (two independent multiply-xorshift lanes over 32-bit words, plus the length).
+ * crypto.subtle is not available: the page's made-up origin is not a secure context.
+ * @param {ArrayBuffer} buf
+ */
+function contentHash(buf) {
+  const n = buf.byteLength, words = new Uint32Array(buf, 0, n >>> 2), tail = new Uint8Array(buf, n & ~3);
+  let a = 0x9e3779b9 ^ n, b = 0x85ebca6b ^ n;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    a = Math.imul(a ^ w, 0x5bd1e995); a ^= a >>> 15;
+    b = Math.imul(b ^ w, 0x27d4eb2d) + i; b ^= b >>> 13;
+  }
+  for (let i = 0; i < tail.length; i++) { a = Math.imul(a ^ tail[i], 0x5bd1e995); b = Math.imul(b ^ tail[i], 0x27d4eb2d); }
+  return `${(a >>> 0).toString(16)}${(b >>> 0).toString(16)}-${n}`;
+}
+
+/** @param {any} parser */
+function textureCachePlugin(parser) {
+  return {
+    name: 'agent_art_texture_cache',
+    /** @param {number} index */
+    loadTexture(index) {
+      const json = parser.json, def = json.textures[index], src = json.images?.[def.source];
+      if (!src || src.bufferView === undefined || def.extensions) return null;   // URIs and extension textures: the default path
+      return parser.getDependency('bufferView', src.bufferView).then(async (/** @type {ArrayBuffer} */ buf) => {
+        const key = `${contentHash(buf)}|${JSON.stringify(json.samplers?.[def.sampler] ?? null)}|${src.mimeType ?? ''}`;
+        let hit = textureCache.get(key);
+        if (hit) textureHits++;
+        else {
+          hit = parser.loadTextureImage(index, def.source, parser.textureLoader).then((/** @type {any} */ t) => (t ? t.clone() : null));
+          textureCache.set(key, hit);
+          while (textureCache.size > TEXTURE_CACHE_MAX) textureCache.delete(textureCache.keys().next().value);
+        }
+        const t = await hit;
+        if (!t) return null;
+        const c = t.clone();   // the asset owns (and disposes) this one; the decoded image stays shared
+        parser.associations.set(c, { textures: index });
+        return c;
+      });
+    },
+  };
+}
+
 async function init() {
   if (renderer) return info;
   renderer = await createRenderer({ canvas, antialias: false, alpha: true, clearColor: 0x000000, clearAlpha: 0, pixelRatio: 1, preserveDrawingBuffer: true });
+  renderer.debug.onShaderError = (gl, program, vs, fs) => {
+    shaderErrors++;
+    console.warn('preview: shader error', gl.getProgramInfoLog(program), gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fs));
+  };
   const gl = renderer.getContext();
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   const name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '');
@@ -104,7 +164,7 @@ async function render(job) {
   await init();
   const r = /** @type {import('three').WebGLRenderer} */ (renderer);
   const t0 = performance.now();
-  const lost0 = contextState(r).losses;
+  const lost0 = contextState(r).losses, shader0 = shaderErrors, hits0 = textureHits;
   const { width: W, height: H } = job;
   r.setSize(W, H, false);
   const { scene, rig } = stage(job.lighting);
@@ -115,7 +175,7 @@ async function render(job) {
   const timing = { load: 0, draw: 0 };
   for (const [g, list] of byGlb) {
     const tl = performance.now();
-    const asset = await loadAsset(job.glbs[g], { renderer: r });
+    const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
     timing.load += performance.now() - tl;
     try {
       scene.add(asset.scene);
@@ -149,13 +209,17 @@ async function render(job) {
       asset.dispose();
     }
   }
-  // the picture is final only if the context held (a loss mid-job blanks frames): Node retries on a fresh page
+  // the picture is final only if the context held (a loss mid-job blanks frames) and every program compiled: else Node
+  // retries on a fresh page. An empty frame by itself is valid (a camera that looks away from the model).
   let idle = true;
   const ti = performance.now();
   try { await whenIdle(r, { timeout: Math.max(1000, Math.min(5000, job.timeout ?? 5000)) }); } catch { idle = false; }
   const idleMs = performance.now() - ti;
-  const lost = contextState(r).losses - lost0;
-  return { shots: out, lost, idle, info, ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) } };
+  const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
+  return {
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0,
+    ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
+  };
 }
 
 /** Tests only: lose the WebGL context for good (WEBGL_lose_context), as SwiftShader sometimes does on a cold start. */

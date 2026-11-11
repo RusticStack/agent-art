@@ -94,11 +94,29 @@ describe('loadAsset', () => {
     await expect(loadAsset('/missing.glb')).rejects.toThrow('HTTP 404');
   });
 
-  it('request options (headers, credentials) reach fetch() with the load signal, which they cannot replace', async () => {
+  it('request options (headers, credentials) reach fetch(); a fetch.signal of their own is combined with the load signal', async () => {
     const f = okFetch(); vi.stubGlobal('fetch', f);
     const ac = new AbortController(), other = new AbortController();
     await loadAsset('/models/a.glb', { signal: ac.signal, fetch: { headers: { authorization: 'Bearer x' }, credentials: 'include', signal: other.signal } });
-    expect(f).toHaveBeenCalledWith('/models/a.glb', { headers: { authorization: 'Bearer x' }, credentials: 'include', signal: ac.signal });
+    const init = f.mock.calls[0][1];
+    expect(init).toMatchObject({ headers: { authorization: 'Bearer x' }, credentials: 'include' });
+    expect(init.signal.aborted).toBe(false);
+    other.abort();
+    expect(init.signal.aborted).toBe(true);   // the caller's own signal still aborts
+    const f2 = okFetch(); vi.stubGlobal('fetch', f2);
+    const a2 = new AbortController(), o2 = new AbortController();
+    await loadAsset('/models/a.glb', { signal: a2.signal, fetch: { signal: o2.signal } });
+    a2.abort();
+    expect(f2.mock.calls[0][1].signal.aborted).toBe(true);   // and so does the load signal
+    const f3 = okFetch(); vi.stubGlobal('fetch', f3);
+    await loadAsset('/models/a.glb', { fetch: { signal: o2.signal } });
+    expect(f3.mock.calls[0][1].signal).toBe(o2.signal);
+  });
+
+  it('register: GLTFLoader plugins for this load', async () => {
+    const plugin = vi.fn(() => ({ name: 'x' }));
+    await loadAsset(new ArrayBuffer(8), { register: [plugin] });
+    expect(FakeGLTFLoader.last.register).toHaveBeenCalledWith(plugin);
   });
 
   describe('abort and teardown', () => {

@@ -51,7 +51,10 @@ import { peekState } from './registry.js';
  * @property {RequestInit} [fetch] Request options for a URL source (headers, credentials, mode, cache ...), passed to fetch() with
  *   the signal. A URL is fetched with fetch(), not three's FileLoader (which cannot be aborted), so THREE.Cache, a LoadingManager and
  *   GLTFLoader's setRequestHeader / setWithCredentials do not apply to the file itself: put headers and credentials here. Resources a
- *   .gltf references (external .bin, images) still go through GLTFLoader's own loaders.
+ *   .gltf references (external .bin, images) still go through GLTFLoader's own loaders. A `fetch.signal` of its own is
+ *   combined with `signal`: either one aborts the load.
+ * @property {Array<(parser: import('three/addons/loaders/GLTFLoader.js').GLTFParser) => import('three/addons/loaders/GLTFLoader.js').GLTFLoaderPlugin>} [register]
+ *   GLTFLoader plugins for this load (GLTFLoader.register), e.g. a texture cache that answers loadTexture.
  */
 
 const MIPMAP_NEAREST = [NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter];
@@ -68,6 +71,7 @@ export const isLinearFiltered = (t) => t.magFilter === LinearFilter && LINEAR_MI
  */
 export async function loadAsset(source, opts = {}) {
   const loader = new GLTFLoader();
+  for (const plugin of opts.register ?? []) loader.register(plugin);
   // Extension points, filled by later packages (nothing is registered here on purpose):
   //  - R5 (compressed output): loader.setKTX2Loader(new KTX2Loader().setTranscoderPath(...).detectSupport(opts.renderer))
   //    and loader.setMeshoptDecoder(MeshoptDecoder), both loaded lazily when the file lists the extension.
@@ -117,7 +121,9 @@ function throwIfAborted(signal) { if (signal?.aborted) throw signal.reason ?? ab
  * @returns {Promise<ArrayBuffer>}
  */
 async function fetchBytes(url, opts) {
-  const res = await fetch(url, opts.fetch ? { ...opts.fetch, signal: opts.signal } : { signal: opts.signal });
+  const signals = [opts.signal, opts.fetch?.signal].filter(Boolean);
+  const signal = signals.length > 1 ? AbortSignal.any(/** @type {AbortSignal[]} */ (signals)) : signals[0];
+  const res = await fetch(url, opts.fetch ? { ...opts.fetch, signal } : { signal });
   if (!res.ok) throw new Error(`loadAsset: ${url}: HTTP ${res.status}`);
   const total = Number(res.headers.get('content-length')) || 0;
   if (!opts.onProgress || !res.body) {

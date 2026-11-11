@@ -20,7 +20,8 @@ What changes for the agent:
   gunship's wings and nacelles throw shadows on the ground, so height above the ground and contact read at once. The
   software preview has no shadows at all.
 - **Materials.** The three.js image uses the export's PBR materials with the "three" profile (the web viewer's
-  Material / Rendered look): the brushed-metal canister shows its brushed streaks and a dark environment reflection on
+  Material / Rendered look; the preview's .glb skips the profile's tangent generation, three derives the normal-map
+  frame per pixel, which moves 0.07 % of the gunship sheet's channels by more than 8 levels): the brushed-metal canister shows its brushed streaks and a dark environment reflection on
   its metal sides, and casts its shadow on the painted plate; the software preview draws both as flat grey Lambert.
 - **AO and tone mapping.** Deterministic GTAO darkens creases (crate edges, ship panel joints); Neutral tone mapping and
   sRGB output match the viewer.
@@ -35,25 +36,61 @@ Default preview (5 views at 192 px). "same" = a second preview of an unchanged m
 size or lighting); "after edit" = after an `update` (the model is rebuilt, as the software preview always does);
 "browser" = the page's own render time inside "same". Medians of 5 (software: of 3, after an edit).
 
+### After the review round (preview-only export path, texture cache in the page)
+
+The preview's .glb is now built for the preview only: rest pose without clip baking, the "three" profile's materials
+without its tangent generation. The page keeps decoded textures across renders keyed by a hash of their bytes (an edit
+that leaves a texture alone does not decode or upload it again). The machine was shared with other work during these
+runs (CPU ~70 % busy before the bench started), so read the three columns next to the software column of the same run.
+
 | | Hardware GPU (ANGLE D3D11) | SwiftShader |
 | --- | --- | --- |
-| Browser launch | 775 | 208 |
-| Cold first preview (launch + first render, small model) | 1789 | 1467 |
+| Browser launch | 694 | 851 |
+| Cold first preview (launch + first render, small model) | 1579 | 2560 |
 
-| Model | Triangles | HW same | HW after edit | HW browser | SwiftShader same | SwiftShader after edit | SwiftShader browser | Software (after edit) |
+| Model | Triangles | HW same | HW after edit | HW browser | SwiftShader same | SwiftShader after edit | SwiftShader browser | Software (after edit), HW run |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| small prop | 1,052 | **98** | **113** | 40 | 271 | 311 | 220 | 79 |
-| gunship template | 37,784 | **406** | 953 | 321 | 1316 | 1496 | 1251 | 523 |
-| 6-gunship layout | 226,704 | 759 | 1960 | 557 | 1706 | 3670 | 1574 | 1206 |
+| small prop | 1,052 | **102** | **115** | 34 | 592 | 586 | 484 | 88 |
+| gunship template | 37,784 | **287** | **491** | 222 | 2328 | 2925 | 2248 | 464 |
+| 6-gunship layout | 226,704 | 533 | 2616 | 373 | 3010 | 5075 | 2805 | 6232 |
 
-Raw data: `bench-hardware.json`, `bench-swiftshader.json`.
+Where an after-edit preview goes on hardware (medians, ms; `after_edit_parts_ms` in the JSON):
 
-- Target "warm under 500 ms for small and medium on hardware": met for the small prop (98 / 113 ms) and for the
-  gunship's render (406 ms for a repeated preview, 321 ms in the browser). **Not met for the gunship right after an
-  edit (953 ms)**: about 600 ms of it is the Node build plus the "three"-profile .glb (tangents, extensions) that the
-  export path does; the software preview pays the same build (523 ms total). Making the build faster is S6 / Phase 5
-  work, not the render service's.
-- SwiftShader is 3-4x slower in the browser (CPU rasterisation, 200k triangles ~1.6 s) but needs no GPU.
+| Model | Node build + .glb | Render round trip | of which page load (parse, textures) | page draw (5 views) | Node unpack + PNG | Texture cache hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| small prop | 16 | 50 | 3 | 29 | 40 | 1 |
+| gunship template | 275 | 183 | 35 | 132 | 35 | 104 |
+| 6-gunship layout | 2188 | 384 | 199 | 157 | 45 | 104 |
+
+Raw data: `bench-hardware.json`, `bench-swiftshader.json` (this round); `bench-hardware-loaded.json` is a second hardware
+run taken while the machine was busier (the unchanged software preview of the gunship took 2306 ms in it, against
+464 ms here): it shows the noise, not the code.
+
+### Before (the first P0.3 commit)
+
+| Model | HW same | HW after edit | HW browser | SwiftShader same | SwiftShader after edit | SwiftShader browser | Software (after edit) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| small prop | 98 | 113 | 40 | 271 | 311 | 220 | 79 |
+| gunship template | 406 | 953 | 321 | 1316 | 1496 | 1251 | 523 |
+| 6-gunship layout | 759 | 1960 | 557 | 1706 | 3670 | 1574 | 1206 |
+
+Launch 775 / 208 ms, cold first preview 1789 / 1467 ms (hardware / SwiftShader). Raw data: `bench-hardware-before.json`,
+`bench-swiftshader-before.json`.
+
+### Reading it
+
+- Target "warm under 500 ms for small and medium on hardware": **met** for the small prop (102 / 115 ms) and now also
+  for the gunship right after an edit (491 ms, was 953 ms: next to the software preview of the same run it went from
+  1.8x to 1.06x the software time). A repeated gunship preview takes 287 ms (was 406).
+- The gunship's after-edit time is now mostly the model build in Node (275 ms, the same build the software preview
+  does); the render round trip is 183 ms, of which drawing five views with shadows and GTAO is 132 ms.
+- The 6-gunship layout (227k triangles) stays over 500 ms after an edit, and the time is the model build: 2188 ms of
+  2616. Building that layout's .glb with no export options at all takes as long (2.3-2.5 s, measured separately with
+  `assembleGLB` alone); the tangents the preview no longer asks for would add ~0.3-0.5 s and 5 MB of .glb. The
+  software preview pays the same build. Making the build faster (caching built parts) is S6 / Phase 5 work, out of
+  scope here. A repeated preview of the layout (cached .glb) takes 533 ms (was 759).
+- SwiftShader draws on the CPU, so its columns move with machine load more than the others (the software preview of the
+  small prop took 118 ms in that run against 79 before); it stays 4-10x slower than hardware but needs no GPU.
 - First use of a model's materials in a page costs a shader compile (the cold column, and the warm-up in the bench).
 
 ## Image size and token cost

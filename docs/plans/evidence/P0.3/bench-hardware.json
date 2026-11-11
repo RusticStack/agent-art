@@ -11,29 +11,38 @@
     {
       "model": "small",
       "triangles": 1052,
-      "three_same_ms": 98,
-      "three_after_edit_ms": 113,
-      "browser_ms": 40,
-      "software_after_edit_ms": 79,
+      "three_same_ms": 102,
+      "three_after_edit_ms": 115,
+      "browser_ms": 34,
+      "after_edit_parts_ms": {
+        "node_build_glb": 16,
+        "render_roundtrip": 50,
+        "page_load": 3,
+        "page_draw": 29,
+        "page_idle": 0,
+        "node_png": 40
+      },
+      "texture_cache_hits_after_edit": 1,
+      "software_after_edit_ms": 88,
       "all": {
         "same": [
-          103,
-          95,
-          92,
-          98,
-          101
+          102,
+          108,
+          102,
+          94,
+          91
         ],
         "edit": [
-          117,
-          110,
-          115,
-          108,
-          113
+          123,
+          122,
+          106,
+          109,
+          115
         ],
         "soft": [
-          130,
-          74,
-          79
+          131,
+          71,
+          88
         ]
       },
       "png_bytes_three": 54677,
@@ -43,64 +52,82 @@
     {
       "model": "gunship",
       "triangles": 37784,
-      "three_same_ms": 406,
-      "three_after_edit_ms": 953,
-      "browser_ms": 321,
-      "software_after_edit_ms": 523,
+      "three_same_ms": 287,
+      "three_after_edit_ms": 491,
+      "browser_ms": 222,
+      "after_edit_parts_ms": {
+        "node_build_glb": 275,
+        "render_roundtrip": 183,
+        "page_load": 35,
+        "page_draw": 132,
+        "page_idle": 0,
+        "node_png": 35
+      },
+      "texture_cache_hits_after_edit": 104,
+      "software_after_edit_ms": 464,
       "all": {
         "same": [
-          359,
-          406,
-          398,
-          417,
-          406
+          327,
+          260,
+          258,
+          303,
+          287
         ],
         "edit": [
-          967,
-          951,
-          953,
-          962,
-          885
+          612,
+          491,
+          487,
+          551,
+          485
         ],
         "soft": [
-          523,
-          1030,
-          378
+          501,
+          464,
+          282
         ]
       },
-      "png_bytes_three": 84075,
+      "png_bytes_three": 84024,
       "png_bytes_software": 61605,
       "renderer": "three (GPU)"
     },
     {
       "model": "fleet",
       "triangles": 226704,
-      "three_same_ms": 759,
-      "three_after_edit_ms": 1960,
-      "browser_ms": 557,
-      "software_after_edit_ms": 1206,
+      "three_same_ms": 533,
+      "three_after_edit_ms": 2616,
+      "browser_ms": 373,
+      "after_edit_parts_ms": {
+        "node_build_glb": 2188,
+        "render_roundtrip": 384,
+        "page_load": 199,
+        "page_draw": 157,
+        "page_idle": 0,
+        "node_png": 45
+      },
+      "texture_cache_hits_after_edit": 104,
+      "software_after_edit_ms": 6232,
       "all": {
         "same": [
-          814,
-          759,
-          725,
-          771,
-          744
+          615,
+          474,
+          533,
+          552,
+          493
         ],
         "edit": [
-          3637,
-          2189,
-          1840,
-          1929,
-          1960
+          2616,
+          2018,
+          2266,
+          3302,
+          2829
         ],
         "soft": [
-          1206,
-          1413,
-          1192
+          2416,
+          7856,
+          6232
         ]
       },
-      "png_bytes_three": 36336,
+      "png_bytes_three": 36350,
       "png_bytes_software": 27563,
       "renderer": "three (GPU)"
     }
@@ -108,7 +135,7 @@
   "gl": "ANGLE (AMD, AMD Radeon RX 9070 XT (0x00007550) Direct3D11 vs_5_0 ps_5_0, D3D11)",
   "kind": "hardware",
   "page": "source",
-  "launch_ms": 775,
-  "cold_small": 1789,
+  "launch_ms": 694,
+  "cold_small": 1579,
   "cold_renderer": "three (GPU)"
 }
