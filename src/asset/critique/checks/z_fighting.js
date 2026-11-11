@@ -16,7 +16,7 @@
 // plane's normal instead (a socketed magazine, a clip-animated door panel). Each is verified before it
 // is shown.
 import { triNormal } from '../../../meshkit.js';
-import { moveFix, setFix, advice, cand, nm, moveWords, landing, moveCheck, rigBound, allRigBound, copiesOf, copiesAlike } from '../fixes.js';
+import { moveFix, setFix, advice, cand, nm, moveWords, landing, moveCheck, rigBound, allRigBound, copiesOf, copiesAlike, lenF, lenN, powF } from '../fixes.js';
 
 const COS_PAR = Math.cos((3 * Math.PI) / 180);
 
@@ -127,15 +127,15 @@ export default {
           for (const sg of [-1, 1]) {
             const dv = (k === 1 ? 1 : 2) * offset * sg, nv = Math.round((v + dv) * 1e4) / 1e4;
             if (nv <= 0) continue;
-            const face = k === 1 ? `the top face moves ${sg < 0 ? 'down' : 'up'} ${offset.toFixed(3)} ${spec.unit}; the bottom stays` : `both ${'xyz'[k]} side faces move ${sg < 0 ? 'in' : 'out'} ${offset.toFixed(3)} ${spec.unit}; the centre stays`;
-            const c = cand(setFix(ctx, q.target, { [dim]: nv }), `make ${nm(q.label)} ${dim} ${v} -> ${nv}${n > 1 ? ` (all ${n} copies)` : ''} (${face}) so its face leaves the plane it shares with ${nm((q === A ? B : A).label)}: `);
+            const face = k === 1 ? `the top face moves ${sg < 0 ? 'down' : 'up'} ${lenF(ctx, offset, 3)} ${spec.unit}; the bottom stays` : `both ${'xyz'[k]} side faces move ${sg < 0 ? 'in' : 'out'} ${lenF(ctx, offset, 3)} ${spec.unit}; the centre stays`;
+            const c = cand(setFix(ctx, q.target, { [dim]: nv }), `make ${nm(q.label)} ${dim} ${lenN(ctx, v)} -> ${lenN(ctx, nv)}${n > 1 ? ` (all ${n} copies)` : ''} (${face}) so its face leaves the plane it shares with ${nm((q === A ? B : A).label)}: `);
             if (c && n > 1) c.allCopies = true;
             cands.push(c);
           }
         }
         const words = refused.length === 2
-          ? `change the size of ${nm(small.label)} by hand so its face sits ${offset.toFixed(3)} ${spec.unit} inside or outside ${nm(other.label)} (only one face shows there); no move keeps the design (${refused.join('; ')})`
-          : `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows${refused.length ? ` (${refused.join('; ')})` : ''}`;
+          ? `change the size of ${nm(small.label)} by hand so its face sits ${lenF(ctx, offset, 3)} ${spec.unit} inside or outside ${nm(other.label)} (only one face shows there); no move keeps the design (${refused.join('; ')})`
+          : `offset ${nm(small.label)} ${lenF(ctx, offset, 3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows${refused.length ? ` (${refused.join('; ')})` : ''}`;
         return { cands, advice: advice(words) };
       };
       const rigAll = allRigBound(ctx, [A, B], { joints: false });
@@ -143,7 +143,7 @@ export default {
         issues.push({
           severity: 'info', parts: [A.label, B.label], where: { at: r.at },
           measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
-          message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2: ${rigAll}`,
+          message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${powF(ctx, r.area, 2)} ${spec.unit}^2: ${rigAll}`,
           fix: `nothing to do by the critique: ${rigAll}; offset or resize one of them by hand if the flicker shows`, fix_kind: 'advice',
           _key: `z_fighting|${[A.label, B.label].map(String).sort().join('|')}`, _labels: [A.label, B.label], _rank: r.area,
         });
@@ -152,7 +152,7 @@ export default {
       issues.push({
         severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },
         measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
-        message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2 (${same ? 'same facing: flickers' : 'back to back, visible through the see-through part'})`,
+        message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${powF(ctx, r.area, 2)} ${spec.unit}^2 (${same ? 'same facing: flickers' : 'back to back, visible through the see-through part'})`,
         _key: `z_fighting|${[A.label, B.label].map(String).sort().join('|')}`, _labels: [A.label, B.label], _gen: gen,
         _rank: r.area,
       });

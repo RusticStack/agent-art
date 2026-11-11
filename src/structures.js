@@ -8,6 +8,8 @@
 // this module is imported first.
 import { Mesh, uvFace, boxFaces, faceTexer, mT, mRX, mRY, mRZ, matMul } from './model3d.js';
 import { sweep } from './sweep.js';
+import { curTexelScale } from './model/style.js';
+import { expandPath2D } from './path2d.js';
 import { mulberry32, hash3, BAYER4 } from './util.js';
 import { FONTS } from './fonts.js';
 import { parseColor } from './color.js';
@@ -130,25 +132,31 @@ export function beam(a, ctx) {
 export function revolve(a, ctx) {
   const prof = a.profile ?? [[0, 0], [8, 0], [8, 24], [5, 30], [0, 31]];
   if (!Array.isArray(prof) || prof.length < 2 || prof.some((p) => !Array.isArray(p) || p.length < 2 || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1])))) throw new Error('revolve needs profile: [[r, y], ...] px (2+ points, r >= 0)');
-  const P = prof.map((p) => [Math.max(0, Number(p[0])), Number(p[1])]);
+  // rounded corners / curved runs (path2d grammar: [r,y,radius], corner_radius, spline); plain profiles are untouched
+  const ex = expandPath2D(prof, a, { closed: false, name: 'profile' });
+  const P = (ex.plain ? prof : ex.pts).map((p) => [Math.max(0, Number(p[0])), Number(p[1])]);
   const N = Math.max(3, Math.min(96, Math.round(num(a.segments, 16, 'segments'))));
   const arc = (Math.max(1, Math.min(360, num(a.arc, 360, 'arc'))) * Math.PI) / 180, full = arc >= 2 * Math.PI - 1e-6;
   const tex = ctx.tex(a.texture ?? a.color ?? '#7d838d');
   const smooth = a.smooth !== false;
   const sl = [0];
-  for (let i = 1; i < P.length; i++) sl.push(sl[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  if (ex.plain) for (let i = 1; i < P.length; i++) sl.push(sl[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  else sl.push(...ex.s.slice(1)); // true arc length along the rounded profile
   // profile normals (2D, outward = +r side of the path direction)
   const seg = (i) => { const dr = P[i + 1][0] - P[i][0], dy = P[i + 1][1] - P[i][1], l = Math.hypot(dr, dy) || 1; return [dy / l, -dr / l]; };
   const segN = P.slice(0, -1).map((_, i) => seg(i));
   // orientation: profiles may run top -> bottom; flip so normals point away from the axis on average
   const avgR = segN.reduce((s, n) => s + n[0], 0);
   const sgn = avgR < 0 ? -1 : 1;
-  const wrap = Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * Math.max(...P.map((p) => p[0]))) / Math.max(1, tex.width))));
+  const ts = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
+  const wrap = Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * Math.max(...P.map((p) => p[0])) * ts) / Math.max(1, tex.width))));
   const m = new Mesh();
   const steps = full ? N : N;
   const ang = (j) => (full ? (2 * Math.PI * j) / N : -arc / 2 + (arc * j) / steps);
   const vtxN = (i, which) => {
     if (!smooth) return segN[which];
+    // tangent-continuous profile vertex (inside a fillet / curve, or its end): the analytic normal of the path
+    if (!ex.plain && ex.smooth[i]) return [ex.tan[i][1], -ex.tan[i][0]];
     const A = segN[Math.max(0, i - 1)], B = segN[Math.min(segN.length - 1, i)];
     if (A[0] * B[0] + A[1] * B[1] < 0.5) return segN[which];
     const s = [A[0] + B[0], A[1] + B[1]], l = Math.hypot(...s) || 1;
@@ -162,13 +170,14 @@ export function revolve(a, ctx) {
       const nn = (k, th) => { const n2 = vtxN(k, i); return [n2[0] * Math.sin(th) * sgn, n2[1] * sgn, n2[0] * Math.cos(th) * sgn]; };
       const Q = [pt(i, th0), pt(i, th1), pt(i + 1, th1), pt(i + 1, th0)];
       const Nn = [nn(i, th0), nn(i, th1), nn(i + 1, th1), nn(i + 1, th0)];
-      const UV = [[(wrap * j) / N, sl[i] / tex.height], [(wrap * (j + 1)) / N, sl[i] / tex.height], [(wrap * (j + 1)) / N, sl[i + 1] / tex.height], [(wrap * j) / N, sl[i + 1] / tex.height]];
+      const UV = [[(wrap * j) / N, (sl[i] * ts) / tex.height], [(wrap * (j + 1)) / N, (sl[i] * ts) / tex.height], [(wrap * (j + 1)) / N, (sl[i + 1] * ts) / tex.height], [(wrap * j) / N, (sl[i + 1] * ts) / tex.height]];
       const thm = (th0 + th1) / 2, n2 = segN[i];
       const nominal = [n2[0] * Math.sin(thm) * sgn, n2[1] * sgn, n2[0] * Math.cos(thm) * sgn];
       if (a.inside !== 'only') m.face(tex, Q, smooth ? Nn : nominal, UV, nominal, 0);
       if (a.inside) m.face(tex, Q, smooth ? Nn.map((x) => mul(x, -1)) : mul(nominal, -1), UV, mul(nominal, -1), 0);
     }
   }
+  if (!ex.plain && ex.notes.length) m.notes = ex.notes;
   return m;
 }
 /** Dome / sphere: r, h?:r (height of the cap), sphere?:false, segments, rings. */
@@ -447,6 +456,7 @@ export function neon(a, ctx) {
   let strokes, gw, gh;
   if (a.strokes) {
     if (!Array.isArray(a.strokes) || !a.strokes.length) throw new Error('neon strokes must be [[[x,y],...], ...] (glyph px, y up)');
+    if (a.strokes.some((s) => Array.isArray(s) && s.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null))) throw new Error('neon strokes are plain [x,y] polylines: a third value (corner radius) is not supported. Fix: pass [x,y] pairs, or add more points to approximate a curve');
     strokes = a.strokes.map((s) => s.map((p) => [Number(p[0]), -Number(p[1])]));
     const xs = strokes.flat().map((p) => p[0]), ys = strokes.flat().map((p) => p[1]);
     gw = Math.max(...xs) - Math.min(...xs) + 1; gh = Math.max(...ys) - Math.min(...ys) + 1;

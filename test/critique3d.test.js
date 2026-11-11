@@ -12,6 +12,7 @@ import { READ_ONLY } from '../src/activity.js';
 import { CHECK_IDS } from '../src/asset/critique/checks/index.js';
 import { CHAR_CAP } from '../src/asset/critique/index.js';
 import { critiqueSpec } from '../src/asset/critique/spec.js';
+import { scaleLengths, setLengths } from '../src/model/style.js';
 
 const engine = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'aa-crit3d-')) });
 const box = (name, at, extra = {}) => ({ type: 'box', name, w: 16, h: 16, d: 16, at, color: '#888888', ...extra });
@@ -66,7 +67,9 @@ test('sharp_edges: edges where parts meet are not judged; a smooth cylinder side
 
 test('interpenetration: boxes overlapping 4 px fail, touching boxes pass; cutters are not flagged; merge:true is judged on its geometry', () => {
   const e = engine();
-  make(e, 'ov', [box('A', [0, 0, 0]), box('B', [12, 0, 0])]);
+  // (bevelled: with P0.1's prop viewing distance a sharp 28 px union would be a sharp error, which the
+  // judge rightly refuses; this test is about the overlap)
+  make(e, 'ov', [box('A', [0, 0, 0], { bevel: 1 }), box('B', [12, 0, 0], { bevel: 1 })]);
   const r = crit(e, 'ov', { checks: ['interpenetration'] });
   const [x] = of(r, 'interpenetration');
   assert.ok(x, 'overlap reported');
@@ -283,7 +286,7 @@ test('gunship: every check runs in a few seconds with a capped, sane report', ()
     const ms = performance.now() - t0;
     assert.ok(ms < 15000, `${style}: ${Math.round(ms)} ms`);
     assert.deepEqual(r.checked, CHECK_IDS, `${style}: all checks ran (skipped ${JSON.stringify(r.skipped)})`);
-    assert.equal(r.class, 'ship');
+    assert.equal(r.class, 'vehicle_small', 'P0.1 class names (the gunship template is a small vehicle)');
     for (const id of CHECK_IDS) assert.ok(typeof r.metrics[id].ms === 'number');
     const size = JSON.stringify(r).length;
     assert.ok(size <= CHAR_CAP, `${style}: reply ${size} chars`);
@@ -358,25 +361,35 @@ test('art_asset tool: registered, typed, helpful errors, help topic', async () =
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, offset, part, style, class, max_triangles, budget_ms\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', part: 'Q' }, call), /no part "Q" in "ov" \(parts: A, B\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', offset: -1 }, call), /offset/);
-  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', class: 'spaceship' }, call), /unknown class "spaceship" \(classes: weapon, .*prop.*ship/);
+  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', class: 'spaceship' }, call), /unknown class "spaceship" \(classes: fp_weapon, hero_prop, prop, character, vehicle_small, vehicle_large, structure, interior\)/);
+  // the older class names still work (aliases of the P0.1 classes)
+  assert.equal(e.run('asset_critique', { name: 'ov', class: 'ship', checks: ['floating'] }).class, 'vehicle_small');
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', style: 'hd' }, call), /style must be "pixel"\|"smooth"/);
   await assert.rejects(runTool('art_asset', { action: 'critique' }, call), /critique needs name/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'nope' }, call), /No model "nope"/);
   const help = helpText({ topic: 'asset' });
   for (const id of CHECK_IDS) assert.match(help, new RegExp(`- ${id}: `), `help documents ${id}`);
   assert.match(help, /SCORE: each issue weighs/);
-  assert.match(help, /px for pixel models, 32 px = 1 m, also when judged as smooth/, 'the unit rule as it is');
+  assert.match(help, /px for pixel models \(scale px per metre, 32 by default\), metres for style:"smooth" models/, 'the unit rule as it is');
 });
 
 test('spec: thresholds follow class and style (pixel px, 32 px = 1 m)', () => {
   const a = critiqueSpec({ name: 'x' });
   assert.equal(a.style, 'pixel'); assert.equal(a.class, 'prop'); assert.equal(a.unit, 'px');
-  assert.equal(critiqueSpec({ template: 'gunship' }).class, 'ship');
-  assert.equal(critiqueSpec({ weapon: true }).class, 'weapon');
-  assert.equal(critiqueSpec({ class: 'fighter' }).group, 'ship');
-  assert.equal(critiqueSpec({ style: 'smooth' }).unit, 'm', 'smooth geometry is in metres');
+  assert.equal(critiqueSpec({ template: 'gunship' }).class, 'vehicle_small');
+  assert.equal(critiqueSpec({ template: 'hauler' }).class, 'vehicle_large');
+  assert.equal(critiqueSpec({ weapon: true }).class, 'fp_weapon');
+  assert.equal(critiqueSpec({ class: 'fighter' }).class, 'vehicle_small', 'an older name maps to its P0.1 class');
+  // a smooth model is read in metres, critiqued in internal units (32 per metre): the reply says m
+  const sm = critiqueSpec({ style: 'smooth' });
+  assert.equal(sm.unit, 'm'); assert.equal(sm.units_per_metre, 32); assert.equal(sm.out, 1 / 32);
   assert.equal(critiqueSpec({}, { style: 'smooth' }).unit, 'px', 'judging a pixel model as smooth keeps px');
-  assert.ok(critiqueSpec({ class: 'ship' }).interpen > critiqueSpec({ class: 'weapon' }).interpen);
+  // a pixel model at 512 px per metre: the same metres, more px
+  assert.equal(critiqueSpec({ scale: 512 }).contact, 16 * critiqueSpec({}).contact);
+  // P0.1's class numbers: crease angle and bevel width
+  assert.equal(critiqueSpec({ class: 'character' }).crease_angle, 40);
+  assert.equal(critiqueSpec({ class: 'fp_weapon' }).bevel_width, 0.0008 * 32);
+  assert.ok(critiqueSpec({ class: 'vehicle_small' }).interpen > critiqueSpec({ class: 'fp_weapon' }).interpen);
 });
 
 // ---------- review fixes: per-part sets after booleans, exact contact tests, fixes that converge ----------
@@ -567,8 +580,8 @@ test('spec: an unknown class on the definition keeps its name and the reply name
   e.models.get('odd').class = 'spaceship';
   const r = crit(e, 'odd', { checks: ['floating'] });
   assert.equal(r.class, 'spaceship');
-  assert.match(r.thresholds, /^prop \(class "spaceship" is not a known class; known: weapon, /);
-  assert.equal(crit(e, 'odd', { checks: ['floating'], class: 'ship' }).thresholds, 'ship');
+  assert.match(r.thresholds, /^prop \(class "spaceship" is not a known class; known: fp_weapon, hero_prop, prop, character, vehicle_small, vehicle_large, structure, interior\)$/);
+  assert.equal(crit(e, 'odd', { checks: ['floating'], class: 'ship' }).thresholds, 'vehicle_small');
 });
 
 // ---------- second review: fixes are verified before they are emitted ----------
@@ -1114,4 +1127,41 @@ test('round 5b: rig-bound means articulating; a static prop whose parts all have
   make(e, 'lk', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 30, bevel: 0 }), box('mag', [0, -10, 5], { w: 4, h: 10, d: 6, bevel: 0 })], { sockets: { well: { part: 'mag', at: [0, 0, 0] } } });
   const lk = crit(e, 'lk', { full: true, checks: ['sharp_edges'] }).issues.find((x) => x.id === 'sharp_edges' && x.part === 'mag' && x.fix_kind === 'command');
   if (lk) assert.match(lk.fix, /looks only: its position, size and pivot do not change/);
+});
+
+// ---------- P0.1 alignment: units and twins ----------
+test('P0.1 twins: five corpus models as pixel (32, 64, 512 px per metre) and smooth (texel_density 64, 512) give the same issues and equivalent fixes', async () => {
+  const e = engine();
+  const { REVIEW4 } = await import('./fixtures/critique3d-corpus.js');
+  const V = [['px32', { scale: 32 }, 1], ['px64', { scale: 64 }, 2], ['px512', { scale: 512 }, 16], ['sm64', { style: 'smooth', texel_density: 64 }, 1 / 32], ['sm512', { style: 'smooth', texel_density: 512 }, 1 / 32]];
+  // numbers in metres, kinds as text
+  const near = (x, y, w) => {
+    if (typeof x === 'number') return assert.ok(typeof y === 'number' && Math.abs(x - y) <= 2e-3 * Math.max(1e-3, Math.abs(x)), `${w}: ${x} vs ${y}`);
+    if (Array.isArray(x)) { assert.ok(Array.isArray(y) && y.length === x.length, `${w}: list ${JSON.stringify(x)} vs ${JSON.stringify(y)}`); return x.forEach((v, i) => near(v, y[i], `${w}[${i}]`)); }
+    if (x && typeof x === 'object') { assert.deepEqual(Object.keys(y || {}).sort(), Object.keys(x).sort(), `${w}: keys`); for (const k of Object.keys(x)) near(x[k], y[k], `${w}.${k}`); return; }
+    assert.equal(y, x, w);
+  };
+  for (const n of ['smg', 'zf_socket', 'fence_rock', 'static_cart', 'plane_wings']) {
+    const m = REVIEW4[n], parts = Array.isArray(m) ? m : m.parts, extra = Array.isArray(m) ? {} : m.extra || {};
+    const rows = {};
+    for (const [lab, st, k] of V) {
+      const name = `${n}_${lab}`, base = { name, parts, ...extra };
+      e.run('model_create', { ...(k === 1 ? base : scaleLengths({ ...base }, k, { all: true })), ...st, name, unwrap: false, overwrite: true });
+      const r = crit(e, name, { full: true });
+      assert.equal(r.metrics.model.unit, st.style ? 'm' : 'px', `${name}: the reply names the model's unit`);
+      const toM = st.style ? 1 : 1 / st.scale, stored = e.models.get(name).parts;
+      rows[lab] = { score: r.score, verdict: r.verdict, issues: r.issues.map((x) => ({
+        key: `${x.id}/${x.severity}/${x.fix_kind}/${JSON.stringify(x.part ?? x.parts)}`,
+        mag: Object.fromEntries(Object.entries(x.measure || {}).filter(([kk, v]) => typeof v === 'number' && ['gap', 'depth', 'distance', 'open_len'].includes(kk)).map(([kk, v]) => [kk, v * toM])),
+        set: x.apply ? setLengths(stored, x.apply.args.set, toM) : null,
+      })).sort((a, b) => a.key.localeCompare(b.key)) };
+      // a smooth fix call is in metres and passes P0.1's size checks when applied
+      if (st.style) for (const x of r.issues.filter((y) => y.fix_kind === 'command')) {
+        e.run('model_create', { ...structuredClone(e.models.get(name)), name: `${name}_v`, overwrite: true, unwrap: false });
+        const u = e.run('model_update', { ...x.apply.args, name: `${name}_v` });
+        assert.ok(!JSON.stringify(u).match(/implausible|px typed as metres|divide them by 32/), `${name}: ${x.fix.slice(0, 100)} -> ${JSON.stringify(u.warnings ?? u.notes ?? '')}`);
+      }
+    }
+    for (const lab of ['px64', 'px512', 'sm64', 'sm512']) near(rows.px32, rows[lab], `${n} px32 vs ${lab}`);
+  }
 });

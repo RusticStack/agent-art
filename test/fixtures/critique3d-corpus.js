@@ -520,7 +520,7 @@ export const EXPECT = {
   hull_on_hull: { verdict: 'fail', rounds: 0, cmds: 0 },
   gear_overlap: { verdict: 'fail', rounds: 0, cmds: 0 },
   door_overlap: { verdict: 'pass', rounds: 0, cmds: 0 },
-  rims_mixed: { verdict: 'fail', rounds: 1, cmds: 1 },
+  rims_mixed: { verdict: 'needs_work', rounds: 1, cmds: 1 }, // P0.1 thresholds: the remaining sharp rim is a warning (was an error at the 3 m view)
   glass_in_opaque: { verdict: 'needs_work', rounds: 0, cmds: 0 },
   glass_through: { verdict: 'needs_work', rounds: 0, cmds: 0 },
   red_through: { verdict: 'pass', rounds: 1, cmds: 1 },
@@ -544,25 +544,25 @@ export const EXPECT = {
   rifle_basic: { verdict: 'pass', rounds: 15, cmds: 15, move: 0.4 }, // the floating scope group closes its gaps link by link: the mounts move 1 px (38% of their 2.6 px)
   rifle_sockets: { verdict: 'pass', rounds: 5, cmds: 5, move: 0.45 }, // the barrel floats 10 px off the receiver along its own axis: closed by a floating fix (42% of its 24 px); 5b: the bare-parented parts are joined or moved normally (5 rounds)
   pistol: { verdict: 'pass', rounds: 6, cmds: 6 },
-  sword: { verdict: 'fail', rounds: 1, cmds: 1 },
+  sword: { verdict: 'fail', rounds: 3, cmds: 3 },
   revolver_cylinder: { verdict: 'pass', rounds: 3, cmds: 3, move: 0.5 }, // the barrel floats 4.8 px in front of the frame along its axis: closed by a floating fix
-  crate_handles: { verdict: 'fail', rounds: 2, cmds: 2 }, // ends with advice: the latch clips the lid, which turns on a pivot of its own (rig-bound): a clip is never moved and nothing is joined into a rig-bound part
+  crate_handles: { verdict: 'fail', rounds: 3, cmds: 3 }, // ends with advice: the latch clips the lid, which turns on a pivot of its own (rig-bound): a clip is never moved and nothing is joined into a rig-bound part
   barrel_prop: { verdict: 'fail', rounds: 2, cmds: 2 },
   lamp_post: { verdict: 'pass', rounds: 6, cmds: 6 },
-  table_set: { verdict: 'pass', rounds: 1, cmds: 1 },
+  table_set: { verdict: 'pass', rounds: 2, cmds: 2 },
   shelf_unit: { verdict: 'pass', rounds: 5, cmds: 5 },
-  character_limbs: { verdict: 'fail', rounds: 6, cmds: 6 }, // ends with advice: arm_l (own pivot) and its hand stay as they are; the bare-parented limbs are judged and fixed normally (5b); the arm cylinders stay sharp (a chamfered revolve would retype them)
+  character_limbs: { verdict: 'needs_work', rounds: 10, cmds: 10 }, // ends with advice: arm_l (own pivot) and its hand stay as they are; the bare-parented limbs are judged and fixed normally (5b); the arm cylinders stay sharp (a chamfered revolve would retype them)
   robot_mirrored: { verdict: 'pass', rounds: 2, cmds: 2 },
   creature_rot: { verdict: 'needs_work', rounds: 4, cmds: 4 },
-  ship_small: { verdict: 'needs_work', rounds: 4, cmds: 4 },
-  ship_arrays: { verdict: 'pass', rounds: 4, cmds: 4 },
+  ship_small: { verdict: 'needs_work', rounds: 5, cmds: 5 },
+  ship_arrays: { verdict: 'pass', rounds: 3, cmds: 3 },
   ship_hull_kit: { verdict: 'fail', rounds: 1, cmds: 1 },
-  room_props: { verdict: 'fail', rounds: 7, cmds: 7 },
+  room_props: { verdict: 'needs_work', rounds: 8, cmds: 8 }, // P0.1 thresholds: the sharp edges are cleared; ends with advice on an overlap
   room_corner_clutter: { verdict: 'fail', rounds: 3, cmds: 3 },
   rot37: { verdict: 'pass', rounds: 0, cmds: 0 },
   rot_skew: { verdict: 'pass', rounds: 1, cmds: 1 },
-  scaled_nonuniform: { verdict: 'fail', rounds: 0, cmds: 0 },
-  radial_spokes: { verdict: 'pass', rounds: 2, cmds: 2 },
+  scaled_nonuniform: { verdict: 'needs_work', rounds: 0, cmds: 0 }, // P0.1 thresholds: the sharp part is a warning at the 5 m view
+  radial_spokes: { verdict: 'needs_work', rounds: 2, cmds: 2 }, // P0.1 thresholds (prop: crease 35 deg, 3 mm bevel, 5 m view): the sharp edges clear in 2 rounds; ends with advice on a spoke overlap
   mirrored_far: { verdict: 'pass', rounds: 2, cmds: 2 },
   nested_twice: { verdict: 'needs_work', rounds: 2, cmds: 2 },
   turn_cells: { verdict: 'pass', rounds: 1, cmds: 1 },
@@ -580,10 +580,10 @@ export const EXPECT = {
   car_simple: { verdict: 'pass', rounds: 3, cmds: 3 },
   lantern_rig: { verdict: 'needs_work', rounds: 3, cmds: 3 },
   loft_blade: { verdict: 'fail', rounds: 0, cmds: 0 },
-  revolve_vase: { verdict: 'pass', rounds: 1, cmds: 1 },
+  revolve_vase: { verdict: 'pass', rounds: 2, cmds: 2 },
   float_many: { verdict: 'fail', rounds: 5, cmds: 5 },
   overlap_chain: { verdict: 'pass', rounds: 5, cmds: 5 },
-  wedged_three: { verdict: 'pass', rounds: 2, cmds: 2 },
+  wedged_three: { verdict: 'pass', rounds: 3, cmds: 3 },
   socket_mag: { verdict: 'pass', rounds: 0, cmds: 0 },
   clip_door: { verdict: 'pass', rounds: 1, cmds: 1 },
   plane_through_box: { verdict: 'needs_work', rounds: 0, cmds: 0 },
@@ -599,19 +599,19 @@ export const EXPECT = {
   hidden_inside_glass_less: { verdict: 'pass', rounds: 1, cmds: 1 },
   merge_overlap: { verdict: 'pass', rounds: 1, cmds: 1 },
   smg: { verdict: 'pass', rounds: 6, cmds: 6 }, // 5b: the bolt only has a parent link: joined normally; the clip-animated charging handle and the bolt form a joint (info)
-  crate_banded: { verdict: 'pass', rounds: 1, cmds: 1 },
-  door_hinges: { verdict: 'pass', rounds: 1, cmds: 1 }, // 5b: the static hinges are joined into the static frame; the clip-animated panel is never touched
+  crate_banded: { verdict: 'pass', rounds: 2, cmds: 2 },
+  door_hinges: { verdict: 'pass', rounds: 3, cmds: 3 }, // 5b: the static hinges are joined into the static frame; the clip-animated panel is never touched
   character: { verdict: 'needs_work', rounds: 3, cmds: 3 }, // ends with advice: the belt clips the pelvis (5b: static, but legs hang on it, so it is never joined); the pivoted arms and the torso that carries them never move
-  ship_ribs: { verdict: 'fail', rounds: 1, cmds: 1 }, // ends with advice: the antenna bevel would grow copy 2's gap 9.8% (judged per copy): refused
+  ship_ribs: { verdict: 'fail', rounds: 2, cmds: 2 }, // ends with advice: the antenna bevel would grow copy 2's gap 9.8% (judged per copy): refused
   floating_orb: { verdict: 'fail', rounds: 2, cmds: 2 },
   odd_rot: { verdict: 'fail', rounds: 1, cmds: 1 },
-  nested: { verdict: 'needs_work', rounds: 0, cmds: 0 },
+  nested: { verdict: 'needs_work', rounds: 1, cmds: 1 },
   fence_rock: { verdict: 'pass', rounds: 2, cmds: 2 },
   zf_socket: { verdict: 'fail', rounds: 4, cmds: 4 },
-  merged_bits: { verdict: 'pass', rounds: 1, cmds: 1 },
+  merged_bits: { verdict: 'pass', rounds: 2, cmds: 2 },
   plane_wings: { verdict: 'pass', rounds: 2, cmds: 2 },
-  static_cart: { verdict: 'pass', rounds: 2, cmds: 2 }, // 5b: every part has a parent and nothing articulates: judged and fixed normally
+  static_cart: { verdict: 'pass', rounds: 3, cmds: 3 }, // 5b: every part has a parent and nothing articulates: judged and fixed normally
   posed_rig: { verdict: 'pass', rounds: 0, cmds: 0 }, // 5b: pivots, no clips yet: protected (the arm gap is held by its parent, the head graze is a joint)
 };
 /** How many models of each corpus reach pass (at least). */
-export const EXPECT_PASSES = { first: 44, third: 37, fourth: 8 };
+export const EXPECT_PASSES = { first: 44, third: 36, fourth: 8 };

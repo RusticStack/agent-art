@@ -10,6 +10,7 @@ import { SKILLS, skillFile, skillText } from '../src/skills.js';
 import { startServer, APP_ID, packResult, VERSION } from '../src/server.js';
 import { runMcp, openBrowser, runTool, TOOLS, INSTRUCTIONS } from '../src/mcp.js';
 import { resolveHome, batchOutPath } from '../src/cli.js';
+import { closePreview } from '../src/preview3/service.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -113,7 +114,8 @@ async function makeRunner() {
     };
   }
   const engine = new Engine({ home });
-  return { run: async (op, args) => packResult(await engine.run(op, args)), close: () => engine.flush() };
+  // close: also the three.js preview's browser, if a call started one (else this one-shot process would wait for its idle timer)
+  return { run: async (op, args) => packResult(await engine.run(op, args)), close: async () => { engine.flush(); await closePreview(); } };
 }
 
 function saveImage(result, file) {
@@ -147,7 +149,7 @@ async function main() {
       const result = saveImage(await runner.run(op, args), out || path.join(home, 'views', 'render.png'));
       console.log(JSON.stringify(result, null, 2));
     } finally {
-      runner.close();
+      await runner.close();
     }
   } else if (cmd === 'batch') {
     const outDir = flag('out-dir') || '.';
@@ -177,7 +179,7 @@ async function main() {
         }
       }
     } finally {
-      runner.close();
+      await runner.close();
     }
     if (failed) process.exitCode = 1;
   } else if (cmd === 'tools') {
@@ -208,7 +210,7 @@ async function main() {
       usage?.call({ tool: name, args, content: [{ type: 'text', text: `Error: ${e.message}` }], ms: performance.now() - t0, ok: false, error: e.message, ops });
       throw e;
     } finally {
-      runner.close();
+      await runner.close();
     }
   } else if (cmd === 'help' && rest[0]) {
     const full = rest.includes('--full');

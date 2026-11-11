@@ -9,13 +9,25 @@
 // verified:{score_after, issues_after}; when none verifies, the advice; when the time budget runs out
 // first, the advice marked unverified. Issues carry the result as {fix, fix_kind, apply?, verified?}.
 import { HOOKS } from './hooks.js';
+import { setLengths } from '../../model/style.js';
 
 const js = (v) => JSON.stringify(v);
 /** A part label in prose: part 12 | "name". */
 export const nm = (l) => (typeof l === 'number' ? `part ${l}` : JSON.stringify(l));
-/** Rounding of the numbers a fix writes: 0.001 px, 0.00001 m. */
-export const rnd = (ctx, v) => { const s = ctx.spec.unit === 'm' ? 1e5 : 1e3; return Math.round(v * s) / s || 0; };
+/** Rounding of geometry numbers a fix computes (geometry units: px, or 1/32 m in smooth): 0.001. */
+export const rnd = (ctx, v) => Math.round(v * 1e3) / 1e3 || 0; // eslint-disable-line no-unused-vars
 export const vec = (ctx, v) => `[${v.map((x) => rnd(ctx, x)).join(',')}]`;
+
+// ---- what the agent reads: the model's own unit (px for pixel, metres for smooth: spec.out) ----
+const outOf = (ctx) => ctx.spec.out ?? 1;
+/** A geometry length as a number in the model's unit (pixel: rnd as before; smooth: metres, 1e-6). */
+export const lenN = (ctx, v) => { const o = outOf(ctx); return o === 1 ? rnd(ctx, v) : Math.round(v * o * 1e6) / 1e6 || 0; };
+/** A geometry length as text with d decimals in px (smooth: metres, d + 2 decimals, trailing zeros dropped). */
+export const lenF = (ctx, v, d = 2) => { const o = outOf(ctx); return o === 1 ? Number(v).toFixed(d) : String(+(v * o).toFixed(d + 2)); };
+/** An area (power 2) or volume (power 3) as text, same rule. */
+export const powF = (ctx, v, p, d = 2) => { const o = outOf(ctx); return o === 1 ? Number(v).toFixed(d) : String(+(v * o ** p).toPrecision(4)); };
+/** "1.5 px" / "0.047 m": a geometry length with its unit. */
+export const lenU = (ctx, v) => `${lenN(ctx, v)} ${ctx.spec.unit}`;
 
 export const advice = (text) => ({ kind: 'advice', text });
 /** Issue fields of a fix (pre / post: prose around the text; a command's call stays the first one). */
@@ -24,11 +36,19 @@ export const fields = (f, pre = '', post = '') => ({ fix: `${pre}${f.text}${post
 export const cand = (f, pre = '', post = '', alias = null) => (f && f.kind === 'command' ? { f, pre, post, ...(alias ? { alias } : {}) } : null);
 
 const val = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'number') ? `[${v.join(',')}]` : js(v));
-/** `art_model update {name, set:{<part>:{..}, ..}}` as a command. set: {target: patch (null deletes the part)}. */
+/**
+ * `art_model update {name, set:{<part>:{..}, ..}}` as a command. set: {target: patch (null deletes the
+ * part)} in geometry units. The call is in the model's own unit (smooth: metres, through P0.1's
+ * setLengths, rounded to 1e-6 m); `iset` keeps the geometry-unit patch the critique verifies with.
+ */
 export function setCmd(ctx, set) {
-  const body = Object.entries(set).map(([t, patch]) => `${js(String(t))}:${patch === null ? 'null' : `{${Object.entries(patch).map(([k, v]) => `${k}:${val(v)}`).join(', ')}}`}`).join(', ');
-  const args = { action: 'update', name: ctx.def0.name, set: Object.fromEntries(Object.entries(set).map(([t, p]) => [String(t), p])) };
-  return { kind: 'command', text: `art_model update {name:${js(ctx.def0.name)}, set:{${body}}}`, apply: { tool: 'art_model', args } };
+  const iset = Object.fromEntries(Object.entries(set).map(([t, p]) => [String(t), p]));
+  const o = outOf(ctx);
+  const r6 = (v) => (typeof v === 'number' ? Math.round(v * 1e6) / 1e6 || 0 : Array.isArray(v) ? v.map(r6) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, r6(x)])) : v);
+  const shown = o === 1 ? iset : Object.fromEntries(Object.entries(setLengths(ctx.def0.parts || [], iset, o)).map(([t, p]) => [t, p === null ? null : r6(p)]));
+  const body = Object.entries(shown).map(([t, patch]) => `${js(String(t))}:${patch === null ? 'null' : `{${Object.entries(patch).map(([k, v]) => `${k}:${val(v)}`).join(', ')}}`}`).join(', ');
+  const args = { action: 'update', name: ctx.def0.name, set: shown };
+  return { kind: 'command', text: `art_model update {name:${js(ctx.def0.name)}, set:{${body}}}`, apply: { tool: 'art_model', args }, iset };
 }
 /** One part, one patch. */
 export const setFix = (ctx, target, patch) => setCmd(ctx, { [target]: patch });
@@ -94,8 +114,8 @@ export function moveWords(ctx, d) {
   const u = d.map((v) => v / L);
   let k = 0;
   for (let j = 1; j < 3; j++) if (Math.abs(u[j]) > Math.abs(u[k])) k = j;
-  if (Math.abs(u[k]) > 0.9995) return `${rnd(ctx, L)} ${ctx.spec.unit} ${AXIS_WORDS[k][u[k] > 0 ? 0 : 1]} (${u[k] > 0 ? '+' : '-'}${'xyz'[k]})`;
-  return `${rnd(ctx, L)} ${ctx.spec.unit} along [${u.map((v) => Math.round(v * 100) / 100 || 0).join(',')}]`;
+  if (Math.abs(u[k]) > 0.9995) return `${lenU(ctx, L)} ${AXIS_WORDS[k][u[k] > 0 ? 0 : 1]} (${u[k] > 0 ? '+' : '-'}${'xyz'[k]})`;
+  return `${lenU(ctx, L)} along [${u.map((v) => Math.round(v * 100) / 100 || 0).join(',')}]`;
 }
 /** A unit direction in words: "+y", "-x", "[0.17,0.98,0]". */
 export function dirName(u) {
@@ -141,7 +161,7 @@ export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig 
   // the part's own size: its largest extent (a thin plate may slide off its thickness)
   const b = pc.bounds, ext = [0, 1, 2].map((k) => b.max[k] - b.min[k]);
   const own = size ?? Math.max(...ext);
-  if (L > frac * own + 1e-9) return `the move (${rnd(ctx, L)} ${ctx.spec.unit}) is more than ${Math.round(frac * 100)}% of its size (${rnd(ctx, own)} ${ctx.spec.unit})`;
+  if (L > frac * own + 1e-9) return `the move (${lenU(ctx, L)}) is more than ${Math.round(frac * 100)}% of its size (${lenU(ctx, own)})`;
   // centred: within the contact distance of the plane; any drift off it (beyond rounding) breaks it
   const tol = Math.max(ctx.spec.contact, 1e-3 * Math.max(...ext)), drift = Math.max(1e-6, 1e-5 * Math.max(...ext));
   const c = centre(b), shift = ctx.built.shift || [0, 0, 0];
@@ -389,7 +409,8 @@ export const CHAMFER_TURN = 58;
 export function bevelFor(ctx, q) {
   const b = q.bounds, dim = b ? Math.min(...[0, 1, 2].map((k) => b.max[k] - b.min[k]).filter((v) => v > 1e-6)) : 1;
   const cap = 0.14 * dim, w = Math.min(Math.max(ctx.spec.bevel_width, 0.06 * dim), cap);
-  const step = ctx.spec.unit === 'px' ? 0.25 : 0.001, fine = ctx.spec.unit === 'px' ? 0.001 : 0.00001;
+  // (0.25 px and 0.001 px at 32 px per metre, scaled with the geometry units: the same metres in every style)
+  const px = ctx.spec.px ?? 1, step = 0.25 * px, fine = 0.001 * px;
   // the step never overrides the cap: a part thinner than ~2 steps gets a finer bevel (rounded down)
   if (cap >= step) return Math.max(step, Math.min(Math.floor(cap / step) * step, Math.round(w / step) * step));
   return Math.max(fine, Number((Math.floor(w / fine + 1e-9) * fine).toFixed(5)));
@@ -463,6 +484,6 @@ export function bevelFix(ctx, q) {
     return f;
   }
   if (t === 'hull') return advice('hull: chamfer the section outlines (sections:[[t, {points, chamfer:0.05}]]); panel-line grooves stay sharp until bevel on every part type lands');
-  if (t === 'shape' || t === 'loft' || t === 'wedge' || t === 'extrude') return advice(`${t} edges take no bevel yet: chamfer the outline corners (each corner -> two points ${w} ${ctx.spec.unit} apart) for the side edges; the cap edges stay sharp until bevel on every part type lands`);
+  if (t === 'shape' || t === 'loft' || t === 'wedge' || t === 'extrude') return advice(`${t} edges take no bevel yet: chamfer the outline corners (each corner -> two points ${lenU(ctx, w)} apart) for the side edges; the cap edges stay sharp until bevel on every part type lands`);
   return advice(`${t} takes no bevel option yet (bevel on every part type is planned): accept the edge or cover it with a trim strip / tube`);
 }

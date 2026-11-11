@@ -1,6 +1,7 @@
 // art_asset engine ops (mounted into MODEL_OPS by modelops.js, which passes its model store
 // helpers). Adding an action: its spec in actions/<name>.js + one line in index.js, and its op here.
 import { runCritique } from './critique/index.js';
+import { toInternal } from '../model/style.js';
 // the registry marks the read-only ops (asset_critique) in activity.js READ_ONLY when the engine loads
 import './index.js';
 
@@ -30,13 +31,17 @@ export function assetOps(I) {
         if (!names.includes(String(a.part)) && !String(a.part).includes('/')) throw new Error(`critique: no part ${JSON.stringify(a.part)} in ${JSON.stringify(a.name)} (parts: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ', ...' : ''})`);
       }
       const started_at = performance.now();
-      const built = critiqueBuild(I, this, def);
+      // a smooth model (metres) is critiqued in its internal units (32 per metre, P0.1 toInternal): the
+      // geometry, every patch and every verification rebuild share one unit; the reply and the fix
+      // calls are turned back into metres (spec.out, fixes.js setCmd)
+      const idef = toInternal(def);
+      const built = critiqueBuild(I, this, idef);
       const build_ms = performance.now() - started_at;
       // progress since the last critique of this model (in memory, this engine only)
       if (!this._critiqueProgress) this._critiqueProgress = new Map();
       const key = `${a.name}|${a.style ?? ''}|${a.class ?? ''}`;
       // fix verification rebuilds candidate definitions in memory (the textures of the first build reused)
-      const r = runCritique(def, built, { ...a, started_at, build_ms, previous: this._critiqueProgress.get(key), rebuild: (d) => critiqueBuild(I, this, d, built.tex) });
+      const r = runCritique(idef, built, { ...a, started_at, build_ms, previous: this._critiqueProgress.get(key), rebuild: (d) => critiqueBuild(I, this, d, built.tex) });
       if (r.progress && !r.incomplete && a.offset === undefined && a.part === undefined) this._critiqueProgress.set(key, r.progress);
       return r;
     },

@@ -37,7 +37,7 @@
 // approximate: such pairs are at most warnings.
 // Copies of one part overlapping each other are one issue per part. Consumed boolean cutters have no
 // shell (their faces belong to the target).
-import { moveFix, unionFix, unionCand, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough, allRigBound, copiesAlike, pairJoint } from '../fixes.js';
+import { moveFix, unionFix, unionCand, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough, allRigBound, copiesAlike, pairJoint, lenU, lenF, powF } from '../fixes.js';
 import { piecesOverlap, separation, clearsWithin, enclosed, contactMoves, surfacesCross } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -153,7 +153,7 @@ export default {
       if (cl.kind === 'seated' || cl.kept) {
         issues.push({
           ...base, severity: cl.severity, ...(cl.weight !== undefined ? { _weight: cl.weight } : {}),
-          message: `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : cl.kind === 'clip' ? 'clips into' : contained ? 'sits wholly inside' : 'is seated in'} ${nm(big.label)}${cl.best ? ` (${rnd(ctx, cl.best.s)} ${spec.unit} in, contact normal ${dirName(cl.best.n)})` : ''}: ${cl.why}${merged}`,
+          message: `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : cl.kind === 'clip' ? 'clips into' : contained ? 'sits wholly inside' : 'is seated in'} ${nm(big.label)}${cl.best ? ` (${lenU(ctx, cl.best.s)} in, contact normal ${dirName(cl.best.n)})` : ''}: ${cl.why}${merged}`,
           _gen: () => seatedCandidates(ctx, { big, small, cl, n: new Set(h.list.map((x) => (x.A.q === small.q ? x.A.k : x.B.k) ?? 0)).size }),
         });
         continue;
@@ -161,7 +161,7 @@ export default {
       const sev = cl.kind === 'graze' ? 'warning' : (cl.best ? cl.best.s > 0.25 * cl.best.width : r.depth > 0.25 * smallDim) && !r.open ? 'error' : 'warning';
       issues.push({
         ...base, severity: sev,
-        message: `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : 'clips into'} ${nm(big.label)}${cl.best ? ` (${rnd(ctx, cl.best.s)} ${spec.unit} deep along its contact normal)` : ` (${r.depth.toFixed(2)} ${spec.unit} deep)`}, ~${r.volume.toFixed(0)} ${spec.unit}^3, no boolean between them: crossing shells show a hard seam${merged}`,
+        message: `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : 'clips into'} ${nm(big.label)}${cl.best ? ` (${lenU(ctx, cl.best.s)} deep along its contact normal)` : ` (${lenF(ctx, r.depth, 2)} ${spec.unit} deep)`}, ~${powF(ctx, r.volume, 3, 0)} ${spec.unit}^3, no boolean between them: crossing shells show a hard seam${merged}`,
         _gen: () => fixCandidates(ctx, { big, small, r, cl, inside, eps, skin, list: h.list }),
       });
     }
@@ -335,7 +335,7 @@ function selfIssue(ctx, w, n) {
   return {
     severity: 'warning', part: q.label, copies: [w.A.k, w.B.k], where: { bbox: { min: r.min, max: r.max } },
     measure: { depth: r.depth, max_depth: r.max_depth, axis: 'xyz'[r.axis], volume: r.volume, piece_pairs: n },
-    message: `${n} pair${n === 1 ? '' : 's'} of ${p.array ? 'array' : 'mirror'} copies of ${nm(q.label)} overlap each other (worst ${r.depth.toFixed(2)} ${spec.unit} deep): doubled faces and seams`,
+    message: `${n} pair${n === 1 ? '' : 's'} of ${p.array ? 'array' : 'mirror'} copies of ${nm(q.label)} overlap each other (worst ${lenF(ctx, r.depth, 2)} ${spec.unit} deep): doubled faces and seams`,
     _key: `interpenetration|self|${q.label}`, _labels: [q.label], _gen: gen,
     _rank: r.volume,
   };

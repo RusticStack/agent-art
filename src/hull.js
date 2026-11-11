@@ -14,6 +14,7 @@
 // interior can live inside the same model) and openings:[{t:[a,b], u:[a,b]}] cut doorways,
 // hatches and canopy wells through both skins with rim walls that show the thickness.
 import { Mesh } from './model3d.js';
+import { curTexelScale } from './model/style.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -84,6 +85,7 @@ export function makeSection(spec) {
   else if (typeof s === 'string') { if (!NAMED[s]) throw new Error(`hull section "${s}" unknown (${Object.keys(NAMED).join('|')}, a superellipse exponent, or {points:[[x,y],..] unit, chamfer?})`); s = NAMED[s]; }
   else if (!s || typeof s !== 'object') throw new Error('hull section must be a number, a name or {n | points}');
   if (s.points) {
+    if (Array.isArray(s.points) && s.points.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null)) throw new Error('hull section points are plain [x,y] pairs (unit square): a third value (a corner radius) is not supported here. Fix: use chamfer:<fraction> on the section to cut its corners, a superellipse exponent / name (round, pill, soft_box) for rounded sections; rounded hull sections arrive with a later package');
     let P = s.points.map((p) => [Number(p[0]), Number(p[1])]);
     if (P.length < 3 || P.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('hull section points must be [[x,y],...] (3+, unit -1..1, clockwise from the top centre)');
     // start at the top centre
@@ -242,6 +244,7 @@ function features(a, S) {
  * uv?:"tile"|"fit", caps?:true}.
  */
 export function hull(a, ctx) {
+  const tsc = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
   const S = hullSurface(a);
   const F = features(a, S);
   const NR = Math.max(4, Math.min(160, Math.round(fnum(a.rings, Math.max(8, Math.min(48, Math.round(S.L / 14))), 'rings'))));
@@ -346,7 +349,7 @@ export function hull(a, ctx) {
   const uvOf = (tex, i, j) => {
     if (fit) return [j >= nu ? 1 : us[j], 1 - ts[i]];
     const half = arc[i][nu] / 2;
-    return [(arc[i][Math.min(j, nu)] - half) / tex.width, -P[i][j % nu][2] / tex.height];
+    return [((arc[i][Math.min(j, nu)] - half) * tsc) / tex.width, (-P[i][j % nu][2] * tsc) / tex.height];
   };
   const m = new Mesh();
   for (let i = 0; i < nr - 1; i++) for (let j = 0; j < nu; j++) {
@@ -366,7 +369,7 @@ export function hull(a, ctx) {
     const mid = mul(add(add(W[0], W[1]), add(W[2], W[3])), 0.25);
     if (len(n) < 1e-9) return;
     if (dot(n, sub(deeperC, mid)) < 0) n = mul(n, -1);
-    const f = m.face(groove, W, n, W.map((p) => [p[0] / groove.width + p[2] / groove.width, -p[1] / groove.height]), n, 0);
+    const f = m.face(groove, W, n, W.map((p) => [(p[0] * tsc) / groove.width + (p[2] * tsc) / groove.width, (-p[1] * tsc) / groove.height]), n, 0);
     f.edge = true;
   };
   const qc = (i, j) => { const L = level[i][j]; return mul(add(add(at(i, j, L), at(i, j + 1, L)), add(at(i + 1, j, L), at(i + 1, j + 1, L))), 0.25); };
@@ -410,7 +413,7 @@ export function hull(a, ctx) {
       let n = norm(gN);
       const mid = mul(add(add(W[0], W[1]), add(W[2], W[3])), 0.25);
       if (dot(n, sub(holeC, mid)) < 0) n = mul(n, -1);
-      const f = m.face(rimT, W, n, W.map((p) => [(p[0] + p[2]) / rimT.width, -p[1] / rimT.height]), gN, 0);
+      const f = m.face(rimT, W, n, W.map((p) => [((p[0] + p[2]) * tsc) / rimT.width, (-p[1] * tsc) / rimT.height]), gN, 0);
       f.edge = true;
     };
     const hc = (i, j) => mul(add(add(P[i][j % nu], P[i][(j + 1) % nu]), add(P[i + 1][j % nu], P[i + 1][(j + 1) % nu])), 0.25);
@@ -436,7 +439,7 @@ export function hull(a, ctx) {
           let n = norm(cross(sub(q[1], q[0]), sub(q[3], q[0])));
           if (len(n) < 1e-9) continue;
           if (n[2] * nz < 0) n = mul(n, -1);
-          m.face(rimT, q, q.map(() => n), q.map((p) => [p[0] / rimT.width, -p[1] / rimT.height]), n, 0);
+          m.face(rimT, q, q.map(() => n), q.map((p) => [(p[0] * tsc) / rimT.width, (-p[1] * tsc) / rimT.height]), n, 0);
         } else {
           const ring = us.map((_, j) => inn(i, j)), ctr = [0, (tp0 + bt0) / 2, ring[0][2]];
           const n = [0, 0, -nz];
@@ -447,7 +450,7 @@ export function hull(a, ctx) {
           for (let j = 0; j < nu; j++) {
             const tri = rev ? [ctr, ring[j], ring[(j + 1) % nu]] : [ctr, ring[(j + 1) % nu], ring[j]], gN = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
             if (len(gN) < 1e-12) continue;
-            m.face(innerT, tri, [n, n, n], tri.map((p) => [p[0] / innerT.width, -p[1] / innerT.height]), gN, 0);
+            m.face(innerT, tri, [n, n, n], tri.map((p) => [(p[0] * tsc) / innerT.width, (-p[1] * tsc) / innerT.height]), gN, 0);
           }
         }
       }
@@ -460,7 +463,7 @@ export function hull(a, ctx) {
     const pts = [ctr, ...ring], n = [0, 0, nz];
     const tris = ring.map((_, j) => [0, j + 1, ((j + 1) % nu) + 1]);
     const tex = a.cap !== undefined ? ctx.tex(a.cap) : base;
-    m.polygon(tex, pts, n, pts.map((p) => [p[0] / tex.width, -p[1] / tex.height]), tris, 0);
+    m.polygon(tex, pts, n, pts.map((p) => [(p[0] * tsc) / tex.width, (-p[1] * tsc) / tex.height]), tris, 0);
   }
   m.hullStats = { rings: nr, segments: nu, quads: (nr - 1) * nu, grooves: F.rings.length + F.seams.length, plates: F.plates.length, ...(shell ? { shell } : {}), ...(F.holes.length ? { openings: F.holes.map((h) => h.id) } : {}) };
   return m;

@@ -1,0 +1,4 @@
+{
+  "action": "livery", "name": "se_ship", "primary": "#e9ecec", "secondary": "#2fa7a0", "belly": 0.3,
+  "stripes": [{ "t": [0.55, 0.6], "color": "#f08a3e" }], "wear": 0.15, "apply": true
+}

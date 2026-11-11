@@ -27,7 +27,8 @@
 // and then the score follows what is left. The verdict follows the worst issue left: any error fail, any warning
 // needs_work, else pass.
 import { CHECKS, CHECK_IDS } from './checks/index.js';
-import { critiqueSpec, CLASSES } from './spec.js';
+import { critiqueSpec } from './spec.js';
+import { CLASS_NAMES as CLASSES } from '../../model/style.js'; // (the P0.1 classes; older aliases are accepted, not listed)
 import { critiqueContext } from './context.js';
 import { HOOKS } from './hooks.js';
 import { gateCandidate } from './fixes.js';
@@ -201,7 +202,8 @@ function judge(before, after, target, alias) {
   const grew = (a, b) => {
     // (a floating gap is an exact triangle distance and a sharp share a ratio: no sampling slack)
     const key = GROW[a.id], ma = magOf(a, key), mb = magOf(b, key), sl = key === 'share' || key === 'gap' ? 1e-6 : slack;
-    return ma !== null && mb !== null && ma > mb * (1 + GROWTH) + sl ? `${a.id} of ${labelsOf(a).join(' / ')}${a.copy !== undefined ? ` copy ${a.copy}` : a.copies ? ` copies ${a.copies.join(' / ')}` : ''} would grow (${key} ${round(mb)} -> ${round(ma)})` : null;
+    const o = after.spec?.out ?? 1, sh = (v) => inUnit(round(v), o, POW[key] ?? 0);
+    return ma !== null && mb !== null && ma > mb * (1 + GROWTH) + sl ? `${a.id} of ${labelsOf(a).join(' / ')}${a.copy !== undefined ? ` copy ${a.copy}` : a.copies ? ` copies ${a.copies.join(' / ')}` : ''} would grow (${key} ${sh(mb)} -> ${sh(ma)})` : null;
   };
   for (const a of A.filter(bad)) {
     if (a.id === 'floating') {
@@ -231,14 +233,29 @@ const candWords = (c) => {
   return Object.entries(c.f.apply.args.set).map(([k, p]) => (p === null ? `remove ${JSON.stringify(k)}` : `set ${Object.keys(p).join(', ')} of ${JSON.stringify(k)}`)).join('; ');
 };
 
-/** Per-check progress numbers: issues (errors + warnings) and the remaining amount (sum of magnitudes). */
-function progressOf(per) {
+/** Per-check progress numbers: issues (errors + warnings) and the remaining amount (sum of magnitudes, in the model's unit). */
+function progressOf(per, o = 1) {
   const out = {};
   for (const p of per) {
     const b = p.issues.filter(bad);
-    out[p.id] = { issues: b.length, amount: round(b.reduce((s, x) => s + (magOf(x) ?? 0), 0)) };
+    const key = MAGNITUDE[p.id];
+    out[p.id] = { issues: b.length, amount: inUnit(round(b.reduce((s, x) => s + (magOf(x) ?? 0), 0)), o, POW[key] ?? 0) };
   }
   return out;
+}
+
+/**
+ * Reply numbers in the model's own unit. The critique computes in geometry units (px; smooth: 1/32
+ * m); o = spec.out turns them into what the agent reads (pixel 1: unchanged; smooth: metres). By key:
+ * lengths power 1, areas 2, volumes 3; other keys (counts, shares, directions) are left alone.
+ */
+const POW = { gap: 1, depth: 1, max_depth: 1, clear_move: 1, distance: 1, open_len: 1, sharp_len: 1, hard_len: 1, size: 1, tolerance: 1, view_size: 1, at: 1, min: 1, max: 1, sharp_len_total: 1, area: 2, hidden_area: 2, volume: 3 };
+function inUnit(v, o, p = 0) {
+  if (o === 1) return v;
+  if (typeof v === 'number') return p ? +(v * o ** p).toPrecision(6) : v;
+  if (Array.isArray(v)) return v.map((x) => inUnit(x, o, p));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inUnit(x, o, POW[k] ?? 0)]));
+  return v;
 }
 
 /**
@@ -297,7 +314,8 @@ export function runCritique(def0, built, opts = {}) {
     tried++;
     try {
       let def1;
-      try { def1 = patchDef(def0, c.f.apply.args.set); } catch (e) { return { ok: false, why: e.message }; }
+      // (iset: the patch in geometry units, as def0; the call itself is in the model's unit)
+      try { def1 = patchDef(def0, c.f.iset ?? c.f.apply.args.set); } catch (e) { return { ok: false, why: e.message }; }
       let b1;
       try { b1 = opts.rebuild(def1); } catch (e) { return { ok: false, why: `it does not build (${String(e.message).split('\n')[0]})` }; }
       const vb = getBase();
@@ -382,7 +400,7 @@ export function runCritique(def0, built, opts = {}) {
   const outIssue = (x) => {
     const { _key, _labels, _gen, _rank, _weight, _shape, _group, _j, apply, ...rest } = x;
     const sim = _group ? { similar: { count: _group.length - 1, parts: [...new Set(_group.slice(1).flatMap((y) => labelsOf(y)))].slice(0, 12) } } : {};
-    const out = round({ ...rest, ...(sim.similar ? { message: `x${_group.length} similar (${sim.similar.parts.length < _group.length - 1 ? `${sim.similar.parts.join(', ')}, ...` : sim.similar.parts.join(', ')}; this one shown): ${rest.message}` } : {}), ...sim, severity: pixel && CHECKS.find((c) => c.id === x.id)?.geometry ? 'info' : x.severity });
+    const out = inUnit(round({ ...rest, ...(sim.similar ? { message: `x${_group.length} similar (${sim.similar.parts.length < _group.length - 1 ? `${sim.similar.parts.join(', ')}, ...` : sim.similar.parts.join(', ')}; this one shown): ${rest.message}` } : {}), ...sim, severity: pixel && CHECKS.find((c) => c.id === x.id)?.geometry ? 'info' : x.severity }), spec.out ?? 1);
     return apply ? { ...out, apply } : out;
   };
   // the verdict follows the worst issue of ALL (not only the shown ones)
@@ -394,8 +412,8 @@ export function runCritique(def0, built, opts = {}) {
   const incomplete = base.unfinished.length > 0;
   const verdict = incomplete ? 'incomplete' : notScored ? 'not_scored' : errors ? 'fail' : warnings ? 'needs_work' : 'pass';
   const metrics = {};
-  for (const p of base.per) { metrics[p.id] = round({ ...p.metrics, ...(p.penalty && !pixel ? { penalty: p.penalty } : {}) }); }
-  const progress = progressOf(base.per);
+  for (const p of base.per) { metrics[p.id] = inUnit(round({ ...p.metrics, ...(p.penalty && !pixel ? { penalty: p.penalty } : {}) }), spec.out ?? 1); }
+  const progress = progressOf(base.per, spec.out ?? 1);
   const name = def0.name;
   const since = !pixel && opts.previous ? sinceLast(opts.previous, progress) : '';
   const cap = opts.full ? FULL_CHAR_CAP : CHAR_CAP;
@@ -416,7 +434,7 @@ export function runCritique(def0, built, opts = {}) {
       ...(Object.keys(more).length ? { more } : {}),
       ...(offset ? { offset } : {}), ...(partFilter ? { part: partFilter } : {}),
       progress: pixel ? undefined : progress,
-      metrics: { ...metrics, verify: round({ tried, verified, ms: Math.round(vms), ...(ranOut ? { budget_out: true } : {}) }), model: round({ triangles: ctx.soup.nt, parts: ctx.approx_parts ?? ctx.parts.filter((q) => q.tris.length).length, unit: spec.unit, size: ctx.bounds ? ctx.bounds.max.map((v, k) => v - ctx.bounds.min[k]) : [0, 0, 0], ...(Number.isFinite(opts.build_ms) ? { build_ms: Math.round(opts.build_ms) } : {}), ms: Math.round(performance.now() - t0) }) },
+      metrics: { ...metrics, verify: round({ tried, verified, ms: Math.round(vms), ...(ranOut ? { budget_out: true } : {}) }), model: round({ triangles: ctx.soup.nt, parts: ctx.approx_parts ?? ctx.parts.filter((q) => q.tris.length).length, unit: spec.unit, size: inUnit(ctx.bounds ? ctx.bounds.max.map((v, k) => v - ctx.bounds.min[k]) : [0, 0, 0], spec.out ?? 1, 1), ...(Number.isFinite(opts.build_ms) ? { build_ms: Math.round(opts.build_ms) } : {}), ms: Math.round(performance.now() - t0) }) },
       checked: base.checked, skipped: base.skipped, ...(incomplete ? { incomplete: base.unfinished.map((u) => u.id) } : {}),
     };
     if (pixel) delete out.progress;

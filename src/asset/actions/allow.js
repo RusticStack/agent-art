@@ -6,7 +6,7 @@ export default {
   summary: 'allow {name, floating} = parts meant to float',
   params: {
     name: { type: 'string', description: 'art_model model' },
-    floating: { type: ['array', 'null'], items: { type: 'string' }, description: 'parts meant to float' },
+    floating: { type: ['array', 'null'], items: { type: 'string' }, description: 'part names' },
   },
   required: ['name', 'floating'],
   help: `allow {name, floating:["orb","rune_ring"]|null}: the parts that float on purpose (a hovering orb, rune stones). Kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty. null clears the list.`,

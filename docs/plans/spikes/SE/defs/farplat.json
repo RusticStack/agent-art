@@ -1,0 +1,13 @@
+{
+  "action": "create", "name": "se_farplat", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "shape", "plane": "xz", "d": 40, "at": [0, -40, 0], "spline": true,
+      "points": [[-900, 0], [-600, -360], [0, -420], [700, -300], [900, 60], [500, 380], [-300, 400]], "texture": "#ead6d8" },
+    { "type": "loft", "plane": "xz", "d": 360, "at": [0, -400, 0], "spline": true, "scale_end": [3, 3],
+      "points": [[-300, 0], [-200, -120], [0, -140], [233, -100], [300, 20], [167, 127], [-100, 133]], "texture": "#dcc4ca" },
+    { "type": "cylinder", "r": 120, "h": 900, "segments": 12, "at": [-300, 0, -100], "texture": "#d8c9d2" },
+    { "type": "cylinder", "r": 80, "h": 600, "segments": 12, "at": [200, 0, 100], "texture": "#e3d3da" },
+    { "type": "box", "w": 500, "h": 30, "d": 140, "at": [-50, 520, -40], "texture": "#efe2e4" },
+    { "type": "rock", "w": 260, "h": 120, "d": 220, "seed": 41, "detail": 1, "at": [450, 0, -150], "texture": "#c9b2bf" }
+  ]
+}

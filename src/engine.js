@@ -1022,3 +1022,5 @@ const OPS = {
 };
 Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS);
 export const OP_NAMES = Object.keys(OPS);
+/** Every op function by name (read-only use: tests that walk the op registry). */
+export const OP_FUNCS = OPS;

@@ -1,0 +1,137 @@
+{
+  "id": "fighter",
+  "title": "Small one-seat space fighter with landing gear",
+  "class": "vehicle",
+  "prompt": "I need a small single-seat space fighter for my game, flown by the player and also parked on a hangar deck. It must have a clear, original silhouette that reads from far away, and enough detail to hold up when the camera comes close during the landing animation.\n\nIt is about 9 m long. It has a cockpit with a transparent canopy, two engines with visible exhaust nozzles, wings or fins that give it character, and three landing legs shown deployed (each leg is its own piece; name them exactly `gear_1`, `gear_2` and `gear_3`). My game code mounts two guns on it, so the model needs two attachment points named exactly `hardpoint_left` and `hardpoint_right`, one on each side of the nose or wings. Add surface detail: panel lines, vents, and some markings.\n\nUse the agent-art tools. Name the model `fighter` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "fighter",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "fighter",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 6,
+      "max": 14,
+      "weight": 0.5,
+      "why": "about 9 m",
+      "say": "The longest side of the model is between 6 m and 14 m."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 200,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 200 triangles."
+    },
+    {
+      "id": "gear",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "gear_1",
+        "gear_2",
+        "gear_3"
+      ],
+      "aliases": [
+        "landing_gear",
+        "leg"
+      ],
+      "min_count": 3,
+      "min_visible": 0.002,
+      "position": {
+        "axis": "y",
+        "max": 0.45
+      },
+      "why": "three landing legs on the lower part",
+      "say": "Three pieces named exactly `gear_1`, `gear_2` and `gear_3` on the lower part of the ship (below 45% of its height), each showing at least 0.2% of the view."
+    },
+    {
+      "id": "cockpit",
+      "type": "transparent_part",
+      "critical": true,
+      "min_visible": 0.003,
+      "position": {
+        "axis": "y",
+        "min": 0.3
+      },
+      "size": {
+        "max": 0.35
+      },
+      "why": "a transparent canopy on the upper part",
+      "say": "A canopy: a piece with a see-through material (blended, or alpha below 0.95) on the upper part of the ship (above 30% of its height), at most 35% of its overall size, showing at least 0.3% of the view."
+    },
+    {
+      "id": "engines",
+      "type": "blobs",
+      "critical": true,
+      "min_count": 2,
+      "min_visible": 0.003,
+      "size": {
+        "min": 0.06,
+        "max": 0.4
+      },
+      "position": {
+        "axis": "long",
+        "either_end": 0.4
+      },
+      "spread": 0.04,
+      "why": "two engines at one end of the ship",
+      "say": "Two engines: separate pieces (6% to 40% of the ship's overall size) in the outer 40% of its length at one end, at least 4% of its size apart."
+    },
+    {
+      "id": "hardpoints",
+      "type": "socket",
+      "critical": true,
+      "names": [
+        "hardpoint_left",
+        "hardpoint_right"
+      ],
+      "aliases": [
+        "hardpoint_l",
+        "hardpoint_r"
+      ],
+      "min_count": 2,
+      "distinct": 0.05,
+      "near": 0.15,
+      "why": "two gun attachment points",
+      "say": "Two attachment points (sockets) named exactly `hardpoint_left` and `hardpoint_right`, close to the ship's geometry and at least 5% of its size apart."
+    },
+    {
+      "id": "detail",
+      "type": "components_min",
+      "min": 15,
+      "min_visible": 0.001,
+      "why": "fuselage, cockpit, wings, engines, legs and detail as separate visible pieces",
+      "say": "At least 15 separate visible pieces in total."
+    }
+  ],
+  "soft": [
+    "The silhouette is original and reads as a fighter from the top and the side; it does not copy an existing ship.",
+    "Proportions work: cockpit position, wing span against fuselage length, engine size against the airframe.",
+    "The landing legs are spaced to carry the ship (a stable stance), reach the ground plane together and have feet.",
+    "The canopy is transparent or visibly glass and sits in a frame.",
+    "Surface detail (panel lines, vents, plates, markings) is layered and follows the hull rather than being random boxes.",
+    "One coherent hull surface: consistent texture density and no seams between hull sections."
+  ],
+  "detail_focus": "cockpit|canopy",
+  "critique": {
+    "class": "ship",
+    "style": "smooth"
+  }
+}

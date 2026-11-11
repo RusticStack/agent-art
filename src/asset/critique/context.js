@@ -229,7 +229,7 @@ export function critiqueContext(def0, built, spec, opts = {}) {
     if (!sp) return null;
     // a part without copies is copy 0; copies that were not told apart cannot be moved one by one
     if (k === null || k === undefined) { if ((bparts.get(i)?.copies || 1) > 1) return null; k = 0; }
-    const r = (v) => { const sc = ctx.spec.unit === 'm' ? 1e5 : 1e3; return Math.round(v * sc) / sc || 0; };
+    const r = (v) => Math.round(v * 1e3) / 1e3 || 0; // geometry units (px, or 1/32 m in smooth)
     const variant = (np) => ({ ...def0, parts: def0.parts.map((p, j) => (j === s ? np : p)) });
     const base = transOf(def0, i, k);
     if (!base) return null;

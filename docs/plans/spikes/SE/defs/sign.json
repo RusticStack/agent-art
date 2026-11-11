@@ -1,0 +1,12 @@
+{
+  "action": "create", "name": "se_sign", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "tube", "curve": "catmull", "segments": 4,
+      "path": [[-110, 0, 0], [-100, 70, 0], [-60, 104, 0], [60, 104, 0], [100, 70, 0], [110, 0, 0]],
+      "profile": [[-3, -7], [3, -7], [3, 7], [-3, 7]], "corner_radius": 2, "texture": "#f6f4ef" },
+    { "type": "shape", "plane": "xy", "d": 6, "corner_radius": 8, "at": [0, 64, 0],
+      "points": [[-84, 0], [84, 0], [84, 30], [-84, 30]], "texture": "#1f5f5f" },
+    { "type": "decal", "kind": "text", "text": "GARDEN DISTRICT", "font": "5x7", "px": 1.6, "color": "#ffffff", "glow": true, "at": [0, 74, 3.3] },
+    { "type": "box", "w": 168, "h": 2, "d": 6.4, "at": [0, 64, 0], "texture": "#f08a3e", "material": { "emissive": { "color": "#ff9a4a", "strength": 3 } } }
+  ]
+}

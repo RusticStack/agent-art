@@ -1,0 +1,9 @@
+{
+  "action": "create", "name": "se_bench", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "shape", "plane": "zy", "d": 64, "corner_radius": 3,
+      "points": [[-10, 0], [-6, 0], [-6, 12], [8, 12], [8, 0], [12, 0], [12, 15], [-10, 15]], "texture": "#f6f4ef" },
+    { "type": "box", "w": 62, "h": 2, "d": 4, "at": [0, 15, -6], "texture": "#b07c50", "array": { "count": 4, "step": [0, 0, 5] } },
+    { "type": "box", "w": 62, "h": 10, "d": 2, "at": [0, 18, -10], "rotate": [-12, 0, 0], "texture": "#b07c50" }
+  ]
+}

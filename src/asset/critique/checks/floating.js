@@ -18,7 +18,7 @@
 // every copy floats (none is in the body) and the array is not a turned one (its at is the ring's
 // radius): "all N copies". A floating fix is a move to touch or the allow, never a resize.
 import { NON_SOLID } from '../context.js';
-import { moveFix, advice, cand, nm, moveWords, landing, moveCheck, allRigBound, copiesOf, pairJoint } from '../fixes.js';
+import { moveFix, advice, cand, nm, moveWords, landing, moveCheck, allRigBound, copiesOf, pairJoint, lenF } from '../fixes.js';
 import { piecesDistance, enclosed } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -93,7 +93,7 @@ export default {
       const second = near4.filter((x) => x !== best && x.b.q !== best.b.q).sort((a, b) => a.d - b.d)[0];
       const shellLabel = (c) => (c.raw !== null ? ctx.parts[c.raw]?.label ?? c.label : c.label);
       const partsOf = [...new Set(g.comps.map((c) => (c.raw !== null ? ctx.parts[c.raw] : c.q)).filter(Boolean))];
-      const head = `${nm(shellLabel(best.c))}${best.c.n > 1 && best.c.k !== null ? ` (copy ${best.c.k} of ${best.c.n})` : ''}${best.c.raw !== null ? ` (a shell joined into ${nm(best.c.label)})` : ''}${others ? ` and ${others} shell${others === 1 ? '' : 's'} attached to it` : ''} float${others ? '' : 's'} ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)}`;
+      const head = `${nm(shellLabel(best.c))}${best.c.n > 1 && best.c.k !== null ? ` (copy ${best.c.k} of ${best.c.n})` : ''}${best.c.raw !== null ? ` (a shell joined into ${nm(best.c.label)})` : ''}${others ? ` and ${others} shell${others === 1 ? '' : 's'} attached to it` : ''} float${others ? '' : 's'} ${lenF(ctx, gap, 2)} ${spec.unit} from ${nm(best.b.label)}`;
       const base = {
         part: shellLabel(best.c), ...(best.c.n > 1 && best.c.k !== null ? { copy: best.c.k } : {}), ...(others ? { parts: [...new Set(g.comps.map(shellLabel))].slice(0, 8) } : {}), where: { at: best.from },
         measure: { gap, toward: best.b.label, direction: d.map((v) => v / (gap || 1)), group_parts: g.comps.length, ...(best.c.shells > 1 ? { shell_of: best.c.shells } : {}) },
@@ -164,7 +164,7 @@ export default {
         }
         const copies = best.c.n > 1 ? ` (it is copy ${best.c.k ?? '?'} of ${best.c.n}: its ${best.c.q.p.mirror ? 'mirror' : 'array'} copies move with it)` : '';
         // a floating fix is a move to touch, or the allow; never a resize or a snapped radius
-        return { cands, advice: advice(`${nm(shellLabel(best.c))} floats ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)}${refused.length ? ` and no nudge keeps the design (${refused[0]})` : ''}: attach it by hand (it would move ${moveWords(ctx, d)}${copies}), add a strut / bracket bridging the gap, or, if it floats on purpose, mark it allowed (the art_asset action "allow" with floating ${JSON.stringify([String(main0?.target ?? shellLabel(best.c))])}: kept on the model, no penalty)`) };
+        return { cands, advice: advice(`${nm(shellLabel(best.c))} floats ${lenF(ctx, gap, 2)} ${spec.unit} from ${nm(best.b.label)}${refused.length ? ` and no nudge keeps the design (${refused[0]})` : ''}: attach it by hand (it would move ${moveWords(ctx, d)}${copies}), add a strut / bracket bridging the gap, or, if it floats on purpose, mark it allowed (the art_asset action "allow" with floating ${JSON.stringify([String(main0?.target ?? shellLabel(best.c))])}: kept on the model, no penalty)`) };
       };
       const main0 = best.c.raw !== null ? ctx.parts[best.c.raw] : best.c.q;
       issues.push({

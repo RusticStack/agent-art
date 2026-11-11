@@ -7,7 +7,7 @@
 // decals, cards, neon, holograms, greebles and catwalks are open by design and skipped; open pieces of
 // kit assemblies are the kit's (info). Fix candidates are verified before one is shown.
 import { OPEN_OK } from '../context.js';
-import { setFix, remeshText, advice, cand, nm, rnd } from '../fixes.js';
+import { setFix, remeshText, advice, cand, nm, rnd, lenF, lenU } from '../fixes.js';
 
 export default {
   id: 'open_mesh',
@@ -26,7 +26,7 @@ export default {
       if (!r || r.sealed) { closed++; continue; }
       open++;
       if (q.kit) { kit.push({ type: q.kit.type, part: q.kit.part, what: 'open shells', n: 1 }); continue; }
-      const what = [r.open && `${r.open} open edge${r.open === 1 ? '' : 's'} (${r.open_len.toFixed(1)} ${ctx.spec.unit})`, r.nonManifold && `${r.nonManifold} non-manifold`, r.flipped && `${r.flipped} flipped`].filter(Boolean).join(', ');
+      const what = [r.open && `${r.open} open edge${r.open === 1 ? '' : 's'} (${lenF(ctx, r.open_len, 1)} ${ctx.spec.unit})`, r.nonManifold && `${r.nonManifold} non-manifold`, r.flipped && `${r.flipped} flipped`].filter(Boolean).join(', ');
       issues.push({
         severity: r.open || r.nonManifold ? 'error' : 'warning', part: q.label, ...(r.at ? { where: { at: r.at } } : {}),
         measure: { open_edges: r.open, open_len: r.open_len, non_manifold: r.nonManifold, flipped: r.flipped, triangles: q.tris.length },
@@ -60,9 +60,9 @@ function closeFix(ctx, q, r) {
     const P = p.profile.map((v) => [Number(v[0]), Number(v[1])]), a = P[0], b = P[P.length - 1];
     const loops = Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
     if (!loops && (a[0] > 1e-6 || b[0] > 1e-6)) {
-      const th = Math.max(ctx.spec.unit === 'px' ? 0.5 : 0.002, 0.1 * Math.min(...P.map((v) => v[0]).filter((v) => v > 0)));
+      const th = Math.max(0.5 * (ctx.spec.px ?? 1), 0.1 * Math.min(...P.map((v) => v[0]).filter((v) => v > 0)));
       const ring = [...P, ...[...P].reverse().map(([r0, y]) => [Math.max(0, r0 - th), y]), P[0]].map((v) => v.map((x) => rnd(ctx, x)));
-      cands.push(cand(setFix(ctx, q.target, { profile: ring }), `give the band ${name} a thickness of ${th} ${ctx.spec.unit}: `, ' (the profile neither starts and ends on the axis nor loops back)'));
+      cands.push(cand(setFix(ctx, q.target, { profile: ring }), `give the band ${name} a thickness of ${lenU(ctx, th)}: `, ' (the profile neither starts and ends on the axis nor loops back)'));
       cands.push(cand(setFix(ctx, q.target, { profile: [[0, rnd(ctx, a[1])], ...P.map((v) => v.map((x) => rnd(ctx, x))), [0, rnd(ctx, b[1])]] }), `close the profile of ${name} on the axis (a solid): `));
     }
   }

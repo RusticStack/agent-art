@@ -136,6 +136,14 @@ export function interiorFromHull(name, hullPart, doors = [], o = {}) {
     }
     return { door: d.data?.door ?? d.data?.kind, kind: d.data?.kind, room: at, gap_px: r2(bestD) };
   });
+  if (o.metres) {
+    // smooth ship (o.metres): the hull and every number above are internal units (1/32 m); the reply
+    // and the notes say metres (the caller converts the definition and the windows)
+    const m = (v) => +(v / 32).toFixed(6), mv = (p) => p.map(m);
+    const rep = { ...report, rooms: report.rooms.map((r) => ({ ...r, at: mv(r.at) })), doors: report.doors.map((d) => ({ ...d, at: mv(d.at) })), alignment: report.alignment.map(({ gap_px, ...x }) => ({ ...x, gap_m: m(gap_px) })) };
+    const def = { name, parts, grid: C, scale: 32, origin: 'auto', cull: { rooms, depth: 2 }, notes: `interior of ${o.ship ?? 'ship'}: deck at y ${m(yf)} m, ${N} rows of ${m(C)} m cells; rooms ${report.rooms.map((r) => r.kind).join(', ')}; export with cull (rooms + auto portals) for portal culling. Door / window markers line up with the exterior hatches and the iwin_* window parts on the ship.` };
+    return { def, windows, report: { ...rep, units: 'metres', deck_y: m(yf), rows: N, cells: best.cells, openings: openings.map((q) => ({ ...q, x: m(q.x), z: m(q.z), y: m(q.y), w: m(q.w), h: m(q.h) })) } };
+  }
   const def = { name, parts, grid: C, scale: 32, origin: 'auto', cull: { rooms, depth: 2 }, notes: `interior of ${o.ship ?? 'ship'}: deck at y ${yf}, ${N} rows of ${C} px cells; rooms ${report.rooms.map((r) => r.kind).join(', ')}; export with cull (rooms + auto portals) for portal culling. Door / window markers line up with the exterior hatches and the iwin_* window parts on the ship.` };
   return { def, windows, report: { ...report, deck_y: yf, rows: N, cells: best.cells, openings } };
 }

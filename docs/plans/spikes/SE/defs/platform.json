@@ -1,0 +1,16 @@
+{
+  "action": "create",
+  "name": "se_platform",
+  "parts": [
+    { "name": "deck", "type": "shape", "plane": "xz", "d": 32, "at": [0, -32, 0], "spline": true,
+      "points": [[-704, 0], [-600, -360], [-200, -500], [300, -480], [660, -300], [700, 120], [480, 440], [0, 500], [-460, 440]],
+      "faces": { "top": "#e4e1da", "side": "#f4f2ee", "bottom": "#c9ccd0" } },
+    { "name": "edge_band", "type": "shape", "plane": "xz", "d": 10, "at": [0, -46, 0], "spline": true,
+      "points": [[-712, 0], [-606, -366], [-202, -508], [303, -488], [668, -304], [708, 122], [486, 448], [0, 508], [-466, 448]],
+      "texture": "#2fa7a0" },
+    { "name": "underside", "type": "loft", "plane": "xz", "d": 288, "at": [0, -320, 0], "spline": true, "scale_end": [2.6, 2.6],
+      "points": [[-270, 0], [-230, -138], [-77, -192], [115, -184], [254, -115], [269, 46], [185, 169], [0, 192], [-177, 169]],
+      "texture": "#cfd3d6" },
+    { "name": "under_glow", "type": "cylinder", "r": 60, "h": 24, "segments": 24, "at": [0, -344, 0], "texture": "#ff8a3c", "material": { "emissive": { "color": "#ff8a3c", "strength": 4 } } }
+  ]
+}

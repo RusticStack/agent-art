@@ -1,0 +1,45 @@
+{
+  "action": "create", "name": "se_plaza", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "model", "model": "se_platform" },
+    { "type": "model", "model": "se_landing", "at": [1160, 0, 40] },
+    { "type": "model", "model": "se_ship", "at": [1170, 2, 50], "rotate": [0, -120, 0] },
+    { "type": "model", "model": "se_tower", "at": [-500, 0, -40] },
+    { "type": "model", "model": "se_canopy", "at": [-20, 0, -420], "scale": 0.75 },
+    { "type": "model", "model": "se_shelter", "at": [260, 0, 60], "scale": 0.8 },
+    { "type": "model", "model": "se_terrace", "at": [-260, 0, 300] },
+
+    { "type": "model", "model": "se_planter", "at": [-170, 0, 20] },
+    { "type": "model", "model": "se_planter", "at": [120, 0, -110], "rotate": [0, 25, 0] },
+    { "type": "model", "model": "se_planter", "at": [380, 0, -200], "rotate": [0, -20, 0] },
+    { "type": "model", "model": "se_planter", "at": [-330, 0, -300], "rotate": [0, 70, 0] },
+    { "type": "model", "model": "se_tree_blossom", "at": [-215, 20, 18] },
+    { "type": "model", "model": "se_tree_blossom", "at": [90, 20, -98], "rotate": [0, 140, 0], "scale": 0.9 },
+    { "type": "model", "model": "se_tree_round", "at": [400, 20, -210] },
+    { "type": "model", "model": "se_tree_blossom", "at": [-330, 20, -300], "rotate": [0, 60, 0], "scale": 1.15 },
+    { "type": "model", "model": "se_tree_cypress", "at": [640, 0, -60] },
+    { "type": "model", "model": "se_tree_cypress", "at": [640, 0, 140] },
+    { "type": "model", "model": "se_tree_cypress", "at": [-590, 0, 180], "scale": 1.2 },
+    { "type": "model", "model": "se_tree_cypress", "at": [-60, 12, 440], "scale": 0.9 },
+    { "type": "model", "model": "se_glowrock", "at": [-120, 22, 28], "scale": 0.6 },
+    { "type": "model", "model": "se_glowrock", "at": [470, 0, 330], "rotate": [0, -40, 0] },
+
+    { "type": "model", "model": "se_bench", "at": [-20, 0, 90], "turn": 2 },
+    { "type": "model", "model": "se_bench", "at": [70, 0, 90], "turn": 2 },
+    { "type": "model", "model": "se_bench", "at": [330, 0, 270], "rotate": [0, 210, 0] },
+    { "type": "model", "model": "se_bench", "at": [-90, 12, 420], "turn": 2 },
+
+    { "type": "model", "model": "se_lamp", "at": [560, 0, -90] },
+    { "type": "model", "model": "se_lamp", "at": [180, 0, 40] },
+    { "type": "model", "model": "se_lamp", "at": [-60, 0, -160], "turn": 1 },
+    { "type": "model", "model": "se_lamp", "at": [-280, 0, -190], "turn": 1 },
+    { "type": "model", "model": "se_lamp", "at": [-10, 12, 200], "turn": 3 },
+
+    { "type": "model", "model": "se_info", "at": [250, 0, -40] },
+    { "type": "model", "model": "se_sign", "at": [690, 0, 40], "rotate": [0, 90, 0] },
+
+    { "type": "figure", "at": [120, 0, 150] },
+    { "type": "figure", "at": [-330, 12, 250], "turn": 2 },
+    { "type": "figure", "at": [900, 0, 80], "turn": 1 }
+  ]
+}

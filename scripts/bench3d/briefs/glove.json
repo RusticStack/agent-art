@@ -1,0 +1,138 @@
+{
+  "id": "glove",
+  "title": "First-person armoured glove and forearm",
+  "class": "character",
+  "prompt": "I need the first-person hand for my sci-fi shooter: an armoured glove and forearm, the part of the player's body that is always on screen. It is seen from behind and slightly above, close to the camera, so detail and silhouette matter.\n\nIt is a right arm from about the elbow to the fingertips, roughly 45 cm long. It should look like a tactical glove with armour: a bracer or vambrace on the forearm with a small wrist display, segmented plates on the back of the hand and over the knuckles, and fingers that are shaped like fingers. The fingers and the thumb must be separate pieces so I can bend them to hold things (name them exactly `finger_1` to `finger_4` and `thumb`). The forearm piece is named exactly `forearm` and the hand exactly `hand`. The pose is a relaxed, half-closed hand. My game attaches weapons to a point in the palm, so the model needs an attachment point named exactly `grip`.\n\nUse the agent-art tools. Name the model `glove` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "glove",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "glove",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 0.3,
+      "max": 0.7,
+      "weight": 0.5,
+      "why": "about 45 cm",
+      "say": "The longest side of the model is between 0.3 m and 0.7 m."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 150,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 150 triangles."
+    },
+    {
+      "id": "forearm",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "forearm"
+      ],
+      "aliases": [
+        "arm",
+        "lower_arm"
+      ],
+      "min_visible": 0.03,
+      "why": "the forearm",
+      "say": "A piece named exactly `forearm`, showing at least 3% of the view."
+    },
+    {
+      "id": "hand",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "hand"
+      ],
+      "aliases": [
+        "palm"
+      ],
+      "min_visible": 0.02,
+      "why": "the hand",
+      "say": "A piece named exactly `hand`, showing at least 2% of the view."
+    },
+    {
+      "id": "fingers",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "finger_1",
+        "finger_2",
+        "finger_3",
+        "finger_4"
+      ],
+      "min_count": 4,
+      "min_visible": 0.003,
+      "farther": {
+        "from": "forearm",
+        "than": "hand"
+      },
+      "why": "four separate fingers beyond the hand",
+      "say": "Four pieces named exactly `finger_1` to `finger_4`, each showing at least 0.3% of the view and each farther from the forearm than the hand piece is."
+    },
+    {
+      "id": "thumb",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "thumb"
+      ],
+      "min_visible": 0.002,
+      "why": "a separate thumb",
+      "say": "A piece named exactly `thumb`, showing at least 0.2% of the view."
+    },
+    {
+      "id": "grip",
+      "type": "socket",
+      "names": [
+        "grip"
+      ],
+      "aliases": [
+        "grip_point",
+        "palm_socket",
+        "weapon_grip"
+      ],
+      "near": 0.12,
+      "why": "the weapon attachment point in the palm",
+      "say": "An attachment point (socket) named exactly `grip`, close to the model's geometry."
+    },
+    {
+      "id": "detail",
+      "type": "components_min",
+      "min": 12,
+      "min_visible": 0.001,
+      "why": "forearm, bracer, display, hand, fingers, thumb, plates as separate pieces",
+      "say": "At least 12 separate visible pieces in total."
+    }
+  ],
+  "soft": [
+    "It reads as a gloved hand and forearm: believable proportions (finger length against palm, wrist narrower than the forearm).",
+    "Fingers are shaped like fingers (tapered, with segments or knuckle breaks), not uniform sticks.",
+    "Armour plates follow the form of the hand and arm and are layered over the glove, not floating.",
+    "The wrist display and bracer have their own detail and a believable mounting.",
+    "The half-closed pose looks natural, with the thumb opposing the fingers.",
+    "Surface is coherent: fabric, armour and hardware have a consistent texture density; no seams where pieces meet."
+  ],
+  "detail_focus": "^hand|palm|knuckle",
+  "critique": {
+    "class": "character",
+    "style": "smooth"
+  }
+}

@@ -68,7 +68,8 @@ export function validate(a = {}) {
 
 export const ASSET_TOOL = {
   name: 'art_asset',
-  description: `High-level 3D workflow on art_model models. ${ACTIONS.map((a) => a.summary).join('; ')}. Fix the first issue, re-run. art_help {topic:"asset"}.`,
+  // (the loop, fix kinds and options are in the help topic: the tool list stays short)
+  description: `On art_model models: ${ACTIONS.map((a) => a.summary).join('; ')}. art_help {topic:"asset"}.`,
   inputSchema: inputSchema(),
   run: (call, a) => {
     const spec = validate(a);

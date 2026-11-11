@@ -14,7 +14,7 @@ const host: ViewerHostApi = {
   compareStatus: vi.fn(), setCompareOverlay: vi.fn(),
 };
 /** A bundle whose renderer cannot get a WebGL context. */
-const noGl = { THREE: { WebGLRenderer: class { constructor() { throw new Error('no gl'); } } } } as unknown as ThreeBundle;
+const noGl = { THREE: {}, rt: { createRenderer: async () => { throw new Error('no gl'); } } } as unknown as ThreeBundle;
 const load = vi.mocked(loadThree);
 let viewer: ModelViewer;
 let el: HTMLElement;

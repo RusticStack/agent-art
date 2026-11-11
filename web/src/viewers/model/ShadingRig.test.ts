@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-// ShadingRig on the real three scene graph with a fake renderer and fake GPU addons (./testFakes).
+// ShadingRig on the real three scene graph and the real runtime package (lighting rig, post-processing) with a fake
+// renderer and fake GPU addons (the vi.mock block below; the fakes are in ./gpuFakes).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { DEFAULT_SETTINGS, type DegradeStep, type ShadingSettings } from './shading';
 import { ShadingRig } from './shadingRig';
 import { FakeRenderer, fakeBundle, made } from './testFakes';
+
+vi.mock('three', async () => (await import('./gpuFakes')).fakeThree());
+vi.mock('three/addons/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./gpuFakes')).FakeComposer }));
+vi.mock('three/addons/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./gpuFakes')).FakePass }));
+vi.mock('three/addons/postprocessing/GTAOPass.js', async () => ({ GTAOPass: (await import('./gpuFakes')).FakeGTAO }));
+vi.mock('three/addons/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./gpuFakes')).FakeOutputPass }));
+vi.mock('three/addons/environments/RoomEnvironment.js', async () => ({ RoomEnvironment: (await import('./gpuFakes')).FakeRoom }));
+vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./gpuFakes')).FakeGLTFLoader }));
 
 interface Fixture { root: THREE.Group; gltf: GLTF; mat: THREE.MeshStandardMaterial; glass: THREE.MeshStandardMaterial; tex: THREE.Texture; ao: THREE.Texture; lm: THREE.Texture; meshes: THREE.Mesh[]; box: THREE.Box3 }
 function fixture(): Fixture {
@@ -123,6 +132,22 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(1);
   });
 
+  it('after a context restore the sun shadow target (it belonged to the lost context) is dropped, and the next apply rebuilds the shadow state', async () => {
+    make();
+    await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
+    const sun = scene.children.find((o): o is THREE.DirectionalLight => (o as THREE.DirectionalLight).isDirectionalLight && o.visible)!;
+    sun.shadow.map = new THREE.WebGLRenderTarget(4, 4);        // what a render with shadows allocates
+    // three's onContextRestore keeps shadowMap.enabled / type / needsUpdate; only the GL objects are gone
+    renderer.shadowMap.needsUpdate = false;
+    const v = f.mat.version;
+    rig.resetGpu();
+    expect(sun.shadow.map).toBeNull();
+    await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
+    expect(renderer.shadowMap.enabled).toBe(true);
+    expect(renderer.shadowMap.needsUpdate).toBe(true);          // the "shadows turned on" branch ran again
+    expect(f.mat.version).toBeGreaterThan(v);                   // materials flagged for a rebuild
+  });
+
   it('Rendered: sun casts PCF soft shadows fitted to the model, ground catcher, glass casts none; the composer only with AO', async () => {
     make();
     await rig.apply(S({ mode: 'rendered', ao: false, quality: 'low' }));
@@ -130,7 +155,7 @@ describe('ShadingRig', () => {
     expect(made.composers).toHaveLength(0);
     expect(renderer.render).toHaveBeenCalledTimes(1);
     expect(renderer.shadowMap.enabled).toBe(true);
-    expect(renderer.shadowMap.type).toBe(THREE.PCFSoftShadowMap);
+    expect(renderer.shadowMap.type).toBe(THREE.PCFShadowMap);
     expect(f.meshes[0].castShadow).toBe(true);
     expect(f.meshes[2].castShadow).toBe(false);
     expect(f.meshes[0].receiveShadow).toBe(true);

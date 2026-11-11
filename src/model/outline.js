@@ -1,7 +1,8 @@
 // Outline builders: extrude (canvas alpha mask), loft cross-sections and shape (custom 2D outline
 // extruded or lofted; loft alias in registry.js) (moved from model3d.js).
 import { triangulateShape, area2 } from '../poly2d.js';
-import { sub, cross, dot, len, norm } from './math.js';
+import { expandPath2D, mapPath2D, reversePath2D, pathArea2D } from '../path2d.js';
+import { add, sub, cross, dot, len, norm } from './math.js';
 import { Mesh } from './mesh.js';
 import { num, pos, canvasPivot, imageRef } from './args.js';
 import { uvFace, faceTexer, prism, voxelMesh } from './faces.js';
@@ -91,6 +92,81 @@ function loftPoly(m, poly, z0, z1, ft, tile, end, start = { s: [1, 1], t: [0, 0]
   return m;
 }
 
+/**
+ * Rounded / curved outline (path2d grammar) extruded or lofted z0 -> z1 (scale + shift per end as in
+ * loftPoly). ex: expandPath2D result, counter-clockwise. Caps are flat; side faces get smooth vertex
+ * normals where the outline is tangent-continuous (ex.smooth: arcs, curves and their ends) and flat
+ * normals at sharp corners. u follows the true arc length of the outline at each end (a loft scales
+ * it with the cross-section), v the extrusion depth, so a texture does not stretch round a corner.
+ */
+function roundedLoft(m, ex, z0, z1, ft, tile, end, start, about) {
+  const pts = ex.pts, n = pts.length;
+  const mode = tile ? 1 : 0;
+  const { pts: cp, tris } = triangulateShape({ outer: pts, holes: [] });
+  const at = (p, e, z) => [about[0] + (p[0] - about[0]) * e.s[0] + e.t[0], about[1] + (p[1] - about[1]) * e.s[1] + e.t[1], z];
+  for (const [z, nn, e] of [[z1, [0, 0, 1], end], [z0, [0, 0, -1], start]]) {
+    if (e.s[0] * e.s[1] === 0) continue; // collapsed to a line / point: no cap
+    const P = cp.map((p) => at(p, e, z)), t = ft(nn);
+    m.polygon(t, P, nn, uvFace(P, nn, t, tile), tris, mode);
+  }
+  const scaled = [end, start].some((e) => e.s[0] !== 1 || e.s[1] !== 1 || e.t[0] !== 0 || e.t[1] !== 0);
+  // cumulative arc length per end (the loft scales each edge)
+  const cum = [end, start].map((e) => {
+    const u = [0];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1];
+      u.push(u[i] + (ex.len[i] * Math.hypot(dx * e.s[0], dy * e.s[1])) / (Math.hypot(dx, dy) || 1));
+    }
+    return u;
+  });
+  const out2 = (i) => { const a = pts[i], b = pts[(i + 1) % n]; return norm([b[1] - a[1], -(b[0] - a[0]), 0]); };
+  const dead = (e) => e.s[0] * e.s[1] === 0;
+  const colN = (i, e) => {
+    const t = ex.tan[i], sl = sub(at(pts[i], end, z1), at(pts[i], start, z0));
+    for (const ee of e === end ? [end, start] : [start, end]) {
+      if (dead(ee)) continue;
+      const c = cross([t[0] * ee.s[0], t[1] * ee.s[1], 0], sl);
+      if (len(c) > 1e-9) return norm(c);
+    }
+    return norm(add(out2(i), out2((i + n - 1) % n)));
+  };
+  const ctr = [0, 0, (z0 + z1) / 2];
+  const flat = (T, out) => {
+    let nn = cross(sub(T[1], T[0]), sub(T[2], T[0]));
+    if (len(nn) < 1e-9) return null;
+    nn = norm(nn);
+    const d = dot(nn, out);
+    if (d < 0 && Math.abs(d) > 1e-9) nn = nn.map((v) => -v);
+    else if (Math.abs(d) <= 1e-9 && dot(sub(T[0], ctr), nn) < 0) nn = nn.map((v) => -v);
+    return nn;
+  };
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, out = out2(i);
+    const A1 = at(pts[i], end, z1), B1 = at(pts[j], end, z1), B0 = at(pts[j], start, z0), A0 = at(pts[i], start, z0);
+    // corner descriptors: [column, end (1 = z1, 0 = z0), cumulative index]
+    const corners = (cs) => cs.map(([col, e, ci]) => ({ col, e, ci }));
+    const emit = (P, cs, nominal) => {
+      const t = ft(nominal), cc = corners(cs);
+      // a collapsed end (scale 0 on an axis) has no surface normal of its own: it takes the face normal
+      const N = cc.map(({ col, e }) => (ex.smooth[col] && !dead(e ? end : start) ? colN(col, e ? end : start) : nominal));
+      const tot = (e) => cum[e ? 0 : 1][n] || 1;
+      const UV = cc.map(({ ci, e }, k) => {
+        const u = cum[e ? 0 : 1][ci], z = P[k][2];
+        return tile ? [u / t.width, -z / t.height] : [u / tot(e), (z1 - z) / (z1 - z0)];
+      });
+      return m.face(t, P, N, UV, nominal, 0);
+    };
+    if (!scaled) emit([A1, B1, B0, A0], [[i, 1, i], [j, 1, i + 1], [j, 0, i + 1], [i, 0, i]], out);
+    else {
+      const T1 = [A1, B1, B0], T2 = [A1, B0, A0];
+      const n1 = flat(T1, out), n2 = flat(T2, out);
+      if (n1) emit(T1, [[i, 1, i], [j, 1, i + 1], [j, 0, i + 1]], n1);
+      if (n2) emit(T2, [[i, 1, i], [j, 0, i + 1], [i, 0, i]], n2);
+    }
+  }
+  return m;
+}
+
 // shape planes: local outline (a, b) + extrusion e -> world (all proper rotations, outward normals kept)
 const SHAPE_PLANES = {
   xy: { fp: (p) => p, z: (d) => [-d / 2, d / 2] }, // outline in x,y; depth along z (centred)
@@ -109,6 +185,9 @@ function shape(a, ctx) {
   const P = SHAPE_PLANES[plane];
   if (!P) throw new Error(`shape plane must be "xy" (outline x,y; depth z), "xz" (outline x,z; height y) or "zy" (outline z,y; thickness x), got ${JSON.stringify(plane)}`);
   const d = pos(a.d, 8, 'd'), ft = faceTexer(a, ctx), tile = a.tile !== false;
+  // rounded corners / curved runs (path2d grammar); plain [x,y] outlines keep the original path below
+  const ex = expandPath2D(a.points, a, { closed: true, name: 'points' });
+  if (!ex.plain) return roundedShape(a, ex, P, d, ft, tile);
   const pts = a.points.map((p) => (P.pre ? P.pre(p) : [Number(p[0]), Number(p[1])]));
   if (pts.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('shape points must be [[x,y], ...] numbers');
   const [z0, z1] = P.z(d);
@@ -127,6 +206,30 @@ function shape(a, ctx) {
     loftPoly(local, pts, z0, z1, fl, tile, { s, t: sh }, undefined, about);
   }
   return local.map(P.fp, P.fp);
+}
+
+/** shape() for an outline that uses the path2d grammar (same planes, loft and about rules). */
+function roundedShape(a, ex0, P, d, ft, tile) {
+  let ex = mapPath2D(ex0, (p) => (P.pre ? P.pre(p) : p), (v) => (P.pre ? P.pre(v) : v));
+  if (pathArea2D(ex) < 0) ex = reversePath2D(ex);
+  const [z0, z1] = P.z(d);
+  const loft = a.scale_end !== undefined || a.shift_end !== undefined;
+  const local = new Mesh();
+  const fl = (nl) => ft(P.fp(nl));
+  const id = { s: [1, 1], t: [0, 0] };
+  if (!loft) roundedLoft(local, ex, z0, z1, fl, tile, id, id, [0, 0]);
+  else {
+    const s = [].concat(a.scale_end ?? 1, a.scale_end ?? 1).slice(0, 2).map((v) => num(v, 1, 'scale_end'));
+    if (s.some((v) => v < 0)) throw new Error('scale_end must be >= 0');
+    let sh = a.shift_end ? [num(a.shift_end[0], 0, 'shift_end'), num(a.shift_end[1], 0, 'shift_end')] : [0, 0];
+    if (P.pre) sh = P.pre(sh);
+    const xs = ex.pts.map((p) => p[0]), ys = ex.pts.map((p) => p[1]);
+    const about = a.about ? (P.pre ? P.pre(a.about) : a.about.map(Number)) : [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+    roundedLoft(local, ex, z0, z1, fl, tile, { s, t: sh }, id, about);
+  }
+  local.map(P.fp, P.fp);
+  if (ex.notes.length) local.notes = ex.notes;
+  return local;
 }
 
 export { extrude, loftPoly, shape };

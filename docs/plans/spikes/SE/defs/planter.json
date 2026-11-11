@@ -1,0 +1,12 @@
+{
+  "action": "create", "name": "se_planter", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "shape", "plane": "xz", "d": 22, "corner_radius": 22,
+      "points": [[-96, -40], [96, -40], [96, 40], [-96, 40]], "faces": { "top": "#f6f4ef", "side": "#eceae5" } },
+    { "type": "shape", "plane": "xz", "d": 20, "corner_radius": 16, "at": [0, 3, 0],
+      "points": [[-88, -32], [88, -32], [88, 32], [-88, 32]], "texture": "#4f8a3c" },
+    { "type": "box", "w": 160, "h": 1.5, "d": 2, "at": [0, 8, 41], "texture": "#2fa7a0", "material": { "emissive": { "color": "#3fd8cc", "strength": 1.5 } } },
+    { "type": "greeble", "w": 168, "d": 56, "at": [0, 23, 0], "seed": 4, "density": 0.6, "size": [3, 7], "height": [2, 5], "gap": 1,
+      "kinds": { "dome": 3, "model:se_flower": 2 }, "color": "#5e9a45", "accent": "#f27fb0", "dark": "#3f7a3a" }
+  ]
+}

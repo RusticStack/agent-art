@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
+import { isSmooth, toInternal, skeletonLengths, skelClipLengths, partToInternal, UNITS_PER_METRE } from './model/style.js';
+import { expandDef } from './kitparts.js';
 import { rigInfo } from './modelrig.js';
 import { attachMorphs, normLods, normLodScreen } from './modelexport.js';
 import { normAO } from './bake.js';
@@ -47,6 +49,7 @@ function partIndexOf(def) {
  */
 export function skinnedOf(ctx, def, built) {
   if (built._skinned) return built._skinned;
+  def = toInternal(def); // smooth: skeleton / skin lengths in metres -> internal units (the built mesh's)
   const S = resolveSkeleton(def.skeleton);
   const spec = def.skin;
   const pIdx = partIndexOf(def);
@@ -181,7 +184,7 @@ export function assembleSkinned(ctx, def, built, { scale, up, file, args = {} })
   // the baked maps go in as ext so the material writer sees them (lightMap / thickness extras; profiles drop them)
   const v2 = exportV2(def, built, args, { meshes: scene.meshes, nodes: scene.nodes, ext: { glbOpts: bakeOpts, meta: {} }, scale, file, info: null, skinned: true });
   if (v2) scene.meshes = v2.meshes;
-  const { glb, stats } = ctx.writeGLB(scene, { scale, up, name: def.name, extras: { skin: { bones: S.bones.length, clips: Object.keys(scene.clips), shapes: sk.morphNames, ...(roblox ? { profile: 'roblox' } : {}), ...(lodMeta.lods ? { lods: lodMeta.lods.levels.length } : {}) } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : bakeOpts) });
+  const { glb, stats } = ctx.writeGLB(scene, { scale, up, name: def.name, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), extras: { skin: { bones: S.bones.length, clips: Object.keys(scene.clips), shapes: sk.morphNames, ...(roblox ? { profile: 'roblox' } : {}), ...(lodMeta.lods ? { lods: lodMeta.lods.levels.length } : {}) } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : bakeOpts) });
   const v = validateGLB(glb);
   // both validators (skins / animations / attributes, and the structural glTF check: empty meshes, accessors)
   const c = checkGLB(glb);
@@ -246,12 +249,16 @@ export function skinOps(base) {
         saveModel(this, next, source, 'skeleton removed');
         return { model: def.name, skeleton: null, skin: null };
       }
-      const spec = a.skeleton;
-      if (!spec || typeof spec !== 'object') throw new Error(`skeleton needs skeleton:{template:${SKELETON_TEMPLATE_NAMES.join('|')}, fit?, height?} | {from_parts:true} | {library:"<art_anim skeleton>"} | {bones:{name:{parent?, head:[x,y,z], tail?, limits?}}} (+ ik?, constraints?, sockets?, cable?)`);
+      if (!a.skeleton || typeof a.skeleton !== 'object') throw new Error(`skeleton needs skeleton:{template:${SKELETON_TEMPLATE_NAMES.join('|')}, fit?, height?} | {from_parts:true} | {library:"<art_anim skeleton>"} | {bones:{name:{parent?, head:[x,y,z], tail?, limits?}}} (+ ik?, constraints?, sockets?, cable?)`);
+      // smooth: the request and the stored skeleton are in metres; the work below is in internal units
+      // (the built mesh's), and the result goes back to metres before it is saved
+      const smooth = isSmooth(def), K = UNITS_PER_METRE;
+      const spec = smooth ? skeletonLengths(a.skeleton, K) : a.skeleton;
+      const prevSk = smooth ? skeletonLengths(def.skeleton, K) : def.skeleton;
       const built = build(this, def);
       let partsRig = null, library = null;
       if (spec.from_parts) {
-        const info = rigInfo(def, built, false);
+        const info = rigInfo(smooth ? expandDef(def) : def, built, false);
         if (!info || !info.rigged) throw new Error('from_parts needs named parts (name / parent on parts make the rigid rig)');
         partsRig = bonesFromRig(info);
       }
@@ -259,7 +266,7 @@ export function skinOps(base) {
       const { skeleton, note } = expandSkeleton(spec, { bounds: built.mesh.bounds(), partsRig, library });
       // keep poses / clips / sockets the new bones still support
       const kept = [];
-      for (const k of ['poses', 'clips', 'sockets']) if (spec[k] === undefined && def.skeleton?.[k]) skeleton[k] = def.skeleton[k];
+      for (const k of ['poses', 'clips', 'sockets']) if (spec[k] === undefined && prevSk?.[k]) skeleton[k] = prevSk[k];
       if (spec.sockets) skeleton.sockets = spec.sockets;
       for (const [k, s] of Object.entries(skeleton.sockets || {})) {
         if (!s || !skeleton.bones[s.bone] || !Array.isArray(s.at)) throw new Error(`sockets.${k} must be {bone, at:[x,y,z] model px, look?:[x,y,z]}`);
@@ -279,15 +286,17 @@ export function skinOps(base) {
         if (Math.hypot(...last.tail.map((v, k) => v - last.head[k])) > 0.5) pts.push(last.tail);
         const id = c.id ?? 'cable';
         const tube = { type: 'tube', id, path: pts.map((p) => p.map(r4)), r: Number(c.r ?? 1.5), sides: Math.round(Number(c.sides ?? 8)), texture: c.texture ?? '#3a3d42', curve: c.curve ?? 'catmull', segments: Math.round(Number(c.segments ?? 3)), ...(c.r_end !== undefined ? { r_end: Number(c.r_end) } : {}) };
-        parts = [...def.parts.filter((p) => p && p.id !== id), tube];
+        parts = [...def.parts.filter((p) => p && p.id !== id), smooth ? partToInternal(tube, 1 / K) : tube];
         if (!skin) skin = { method: 'heat', smooth: 2 };
       }
-      const next = { ...def, parts, skeleton };
+      const next = { ...def, parts, skeleton: smooth ? skeletonLengths(skeleton, 1 / K) : skeleton };
       if (skin) next.skin = skin;
       if (next.skin) { const b2 = build(this, next); skinnedOf(skinCtx(base, this, b2), next, b2); }
       saveModel(this, next, source, `skeleton ${spec.template ?? (spec.from_parts ? 'from parts' : spec.library ? `library ${spec.library}` : 'bones')}`);
+      // smooth: the note's lengths (fit height, chain from / to) were internal units: say metres
+      const noteOut = smooth ? note.replace(/\(([\d.]+) px tall\)/, (_, h) => `(${+(Number(h) / K).toFixed(4)} m tall)`).replace(/\[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]/g, (_, x, y, z) => `[${[x, y, z].map((v) => +(Number(v) / K).toFixed(4)).join(',')}] m`) : note;
       return {
-        model: def.name, note, skeleton: skelSummary(S), ...(kept.length ? { kept } : {}), ...(def.unwrap ? { unwrap_note: SKIN_UV_NOTE } : {}), ...(spec.cable ? { cable: parts[parts.length - 1].path.length + ' path points' } : {}),
+        model: def.name, note: noteOut, skeleton: skelSummary(S), ...(kept.length ? { kept } : {}), ...(def.unwrap ? { unwrap_note: SKIN_UV_NOTE } : {}), ...(spec.cable ? { cable: parts[parts.length - 1].path.length + ' path points' } : {}),
         next: next.skin ? `art_model weights {name:"${def.name}"} checks the weights; animate {name, clip, keys:[{t, bones:{<bone>:{rot}}}]} or retarget:{skeleton, clip}` : `art_model skin {name:"${def.name}", skin:{method:"heat"|"distance"|"rigid", smooth?, blend?, paint?, shapes?}} binds the mesh`,
       };
     },
@@ -335,7 +344,10 @@ export { compactReport };
 export function skelAnimate(engine, ctx, def, a, source) {
   if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name');
   const skeleton = { ...def.skeleton, clips: { ...(def.skeleton.clips || {}) } };
-  const S = resolveSkeleton(skeleton);
+  // smooth: keys are typed (and stored) in metres; retarget and validation run on the internal
+  // skeleton, and a retargeted clip (internal units) is stored in metres
+  const smooth = isSmooth(def), K = UNITS_PER_METRE;
+  const S = resolveSkeleton(smooth ? skeletonLengths(skeleton, K) : skeleton);
   let clip, report = {};
   if (a.keys === null || a.delete) {
     delete skeleton.clips[a.clip];
@@ -349,19 +361,20 @@ export function skelAnimate(engine, ctx, def, a, source) {
       const c2 = getClip(name2);
       if (!c2) throw new Error(`art_anim skeleton "${sk.name}" has no clip "${name2}"`);
       const ev = evalClip(rig, c2, getClip, sk);
-      const r = retargetFrom2D(S, rig, solvePose, ev, { map: rt.map || {}, view: rt.view ?? 'side', scale: rt.scale });
-      clip = r.clip;
+      const r = retargetFrom2D(S, rig, solvePose, ev, { map: rt.map || {}, view: rt.view ?? 'side', scale: smooth && rt.scale !== undefined ? Number(rt.scale) * K : rt.scale }); // scale: 3D length per 2D px (metres in smooth)
+      clip = smooth ? skelClipLengths(r.clip, 1 / K) : r.clip;
       if (a.loop !== undefined) clip.loop = !!a.loop;
       const plant = a.plant ?? (c2.plant || c2.plant_feet ? true : undefined);
       if (plant && Object.keys(S.ik).some((c) => /^leg/.test(c))) clip.plant = plant;
-      clip.retarget = { skeleton: sk.name, clip: name2, k: r.k };
-      report = { retarget: { from: `${sk.name}/${name2}`, frames: ev.poses.length, fps: ev.fps, mapped: r.mapped.length, dropped: r.dropped, k: r.k } };
+      const rk = smooth ? +(r.k / K).toFixed(6) : r.k;
+      clip.retarget = { skeleton: sk.name, clip: name2, k: rk };
+      report = { retarget: { from: `${sk.name}/${name2}`, frames: ev.poses.length, fps: ev.fps, mapped: r.mapped.length, dropped: r.dropped, k: rk } };
     } else {
       clip = { keys: a.keys };
       for (const k of ['loop', 'events', 'duration', 'ease', 'plant']) if (a[k] !== undefined && a[k] !== null) clip[k] = a[k];
     }
     if (a.events && a.retarget) clip.events = a.events;
-    const ck = skelClipKeys(S, clip, shapeNames(def));
+    const ck = skelClipKeys(S, smooth ? skelClipLengths(clip, K) : clip, shapeNames(def));
     skeleton.clips[a.clip] = clip;
     report = { ...report, duration: ck.duration, keys: ck.keys.length, loop: ck.loop, events: ck.events, ...(ck.plant ? { plant: ck.plant.chains } : {}) };
   }

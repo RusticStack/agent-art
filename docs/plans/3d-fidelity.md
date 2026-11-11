@@ -1,7 +1,10 @@
 # Plan: 3D fidelity (hard-surface, characters, ships, first person) for three.js
 
-Version 2, 2026-11-10. Status: approved direction, nothing implemented. Audited at `f2e23cd` (1.0.1).
-Supersedes version 1 of this file. Changes from version 1: the owner delegated all open decisions
+Version 3, 2026-11-11. Status: in progress (see `3d-fidelity-status.md`). Audited at `f2e23cd` (1.0.1).
+Changes from version 2, after the owner reviewed the baseline benchmark sheets: section 2.7 (what the
+baseline showed), decisions D10-D14, new Phase Q (quick fixes), Phase V (vehicles, pulled forward),
+Phase E (environments and scenery, new), benchmark version 0.2, and a new order of execution (8.5).
+Changes from version 1: the owner delegated all open decisions
 (section 4), three.js is the only target engine for this version (Godot, Roblox and Unreal are
 deferred), runtime dependencies are allowed, and the plan is now cut into work packages for
 Opus 5.5 and Sonnet 5.5 subagents under one orchestrator (sections 7 and 8).
@@ -100,6 +103,32 @@ Six design decisions that were right for HD-2D pixel art and are wrong for this 
 - No variables, loops, parameters on `type: model`, model undo or diff. Every call rebuilds all.
 - No stored 3D benchmark for weak models.
 
+### 2.7 What the baseline showed (2026-11-11, 36 sheets, owner and orchestrator review)
+
+Numbers are in `bench3d/baseline-0.1.md`. Looking at every sheet changed the diagnosis:
+
+- **Low poly is not the problem.** The owner called the 740-triangle Sonnet glove "great", a
+  terminal "good" and a corridor interior "not too bad". Small props assembled by hand from named
+  parts, with two or three accent colours, already read as a deliberate low-poly style. The judges'
+  "low-poly, blocky" complaint measures distance from a photoreal reference, not from the goal.
+- **The fighters are the worst output, and it is the tool's fault.** All six are the same ship: the
+  built-in template (7.4k-9.5k triangles) with a decal or stripe added. Flat paper wings, stick
+  landing gear, a generic jet outline, a dark hull covered in dense noisy panel lines, on a dark
+  sheet. A brief that asks for "a clear, original silhouette" got none. Judges still gave it the
+  second-highest score, so the visual score rewards triangle count and misses sameness.
+- **Quality tracks how much the subject designed, not how much the tool generated.** Hand-built
+  glove, rifle, terminal: Sonnet good, Haiku crude but honest. Template ship: equally bad for both.
+- **Interiors work from the kit, but nobody looks at them.** The corridor's inside (panels, hazard
+  stripes, light strip, door) is decent; the sheet and the subject's own previews show the box
+  outside.
+- **Nothing in the plan or the benchmark makes a place.** The owner's reference for scenery is Star
+  Citizen's Orison: floating platforms, sweeping curved white roofs with teal and orange accents,
+  glass towers, wooden decks, planters, blossom trees, flower beds, fountains, signs, kiosks, info
+  screens, a pink-orange sky with haze and distant platforms. Version 2 had one line for this (H6)
+  at the very end.
+- **The sheets undersell everything**: dark asset on a dark backdrop, small in frame, no eye-level
+  or interior camera, no sense of scale.
+
 ## 3. What is strong and is kept
 
 - Robust boolean with exact predicates and `unionAll`; error-bounded QEM decimation; dual-contouring
@@ -126,6 +155,14 @@ Six design decisions that were right for HD-2D pixel art and are wrong for this 
 | D7 | **Geometry in metres, texture density as a separate number** (`texel_density`, px per metre, with per-part weights) in the smooth style. | Decouples modelling scale from texture resolution. |
 | D8 | **First milestone is a first-person rifle** with magazine and optic sharing one texture set. | Proves the whole chain on a small asset before the expensive kernel work. |
 | D9 | **Work lands on an integration branch `next/3d`**, one branch per work package, released as additive minor versions per milestone. | Keeps `main` shippable. |
+| D10 | **Form before surface.** "Low-poly Star Citizen" is an accepted look. Work that improves shape, silhouette, proportion, composition and originality (Phase 1 geometry, archetypes, Phase V, Phase E) runs before the texture-set and bake work (Phase 3a/3b), which is kept but moves later. Supersedes the ordering implied by D8. | Section 2.7: the good sheets are good because of design, the bad ones are bad because of shape. Better bakes would not have saved the fighter. |
+| D11 | **No template may be a finished asset.** A template or archetype is a parametric starting point with a seed and visible, required design choices; two runs of the same brief must not produce the same silhouette. The benchmark measures sameness across runs and counts it against the tool. | Six identical fighters. Matches the standing rule that templates are overridable defaults. |
+| D12 | **Environments are a first-class track (Phase E)** with their own milestone, not the tail of Phase 5. Reference: Orison. | Owner's goal, absent from version 2 and from the benchmark. |
+| D13 | **Assets are previewed and judged in context**: lit, against a readable backdrop, with a 1.8 m figure for scale, with interior and eye-level cameras where the asset has an inside or is a place. | The agent and the judge must see what a player sees. |
+| D15 | **Call budgets are acceptance criteria.** The place spike needed about 60 calls and 334 lines for a plaza. Targets, measured by the benchmark: a prop or weapon in 6 calls or fewer, a ship in 8, a plaza-sized place in 10 for Opus 5.5 and 15 for Sonnet 5.5, each including at least one critique and one preview. A milestone that meets its look but not its budget is not met. | The owner makes a whole game with many mid-tier subagents; cost per asset decides whether that works. |
+| D16 | **One project style, enforced.** A project owns a style: palette roles, liveries per manufacturer or faction, bevel and panel language, detail ratio, material set, texel density, triangle budgets per class. Archetypes read it, new assets inherit it, and critique reports departures from it. | Assets made by different subagents must look like one game (first consumer: the owner's low-poly sci-fi game, clean and designed, not rusted). |
+| D17 | **Weapons and first-person arms run as their own lane in parallel with vehicles and places**, low-poly first, not after them. | The owner named weapons, their handling, effects, animation and arms as the main problem. |
+| D14 | **The visual judge's reference is "a shipped stylised low-poly sci-fi game"**, with separate marks for silhouette, proportion, originality, detail hierarchy, colour and cohesion; pairwise comparison against the previous tool version is the headline number. | The single 1-10 mark against photoreal games rewarded triangle count. |
 
 Candidate dependencies, checked on npm 2026-11-10 (version, licence):
 
@@ -330,10 +367,79 @@ low-poly character in the style of the reference video; an armoured character wa
 | H3 | **Per-room export** with portals, LOD chains per piece. | S | R3 | The runtime streams it. |
 | H4 | **Build performance** at 0.5-2M triangles from S6's findings: incremental rebuild, worker threads for bakes, progress reporting. | O | K8, S6 | Targets set by S6 met. |
 | H5 | **Ship archetypes**: fighter, dropship, hauler, gunship, with hull language and interior programme. | S | A1, H1, U3 | Ten seeds each, critique above threshold. |
-| H6 | **Structures and scenery**: platform, hangar, tower, modular kits. | S | H2 | A landing-platform scene. |
+| H6 | Moved to Phase E (E2, E5, E7). | - | - | - |
 
 **Milestone C**: the gunship rebuilt in smooth with a walkable interior, in a landing-pad scene at
 the performance target.
+
+### Phase Q: quick fixes from the baseline (version 3)
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| Q1 | **Export and check fixes**: sockets exported under the exact requested name (old `socket_` form kept behind an option); `walk_check` reports "no walkable area found" as a problem; the texture-cohesion warning carries a one-call fix and the reply says so first. | S | P0.1 merged | A test per item; a Haiku run produces the requested socket name. |
+| Q2 | **Benchmark 0.2**: readable sheets (neutral lit backdrop, tight framing, 1.8 m scale figure, interior and eye-level cameras); six-criterion rubric per D14; several judges per run kept side by side; a sameness measure across runs of one brief (silhouette overlap from canonical views); scene briefs (see E9). | S | - | Baseline 0.1 sheets re-rendered and re-judged under 0.2; the six fighters score as near-identical. |
+
+### Phase G: project style and weapons lane (version 3)
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| G1 | **Project style** per D16: `art_project` style block (palette roles, liveries, shape language, material set, density and budgets per class); archetypes and kits read it; `art_asset critique` gains a style check (off-palette colour, wrong value range, noise density, missing accent, over budget) with fixes. | O | P0.1, P0.6 | Two subagents given different briefs in one project deliver assets a blind judge places in the same game; a third without the project does not. |
+| G2 | **Weapons in the low-poly look, now**: A1 and A2 in a first form that needs no texture-set work: receiver, barrel, handguard, stock, grip, magazine, optic and muzzle device as shaped parts with bevels and panel breaks (not boxes), manufacturer languages from the project style, `weapon` blocks and sockets, moving parts (bolt, charging handle, magazine release, fire selector, dust cover, trigger) named and pivoted for animation. | O | A1, P1.2, G1 | Ten seeds per family, ten distinct weapons, critique above threshold, 6 calls or fewer. |
+| G3 | **Handling in 3D**: C1 (hand skeleton with fingers) and C5 (one viewmodel file) pulled forward in rigid-segment low-poly form: arms with gloves from the style, fingers on grip, trigger and controls; the arms are the arms of the full character rig (one skeleton for first and third person, so the game shows the player's own body and other players the same clips), with a first-person arms-only export as a subset; clips per handling class with events: draw, fire, staged reload (mag out, mag in, bolt), check magazine, fire-mode switch, inspect, malfunction clear; muzzle, eject and impact effect hooks for `art_fx`. | O | G2 | One glb plays the full set in the runtime example with hands on the controls at every frame the checker samples. |
+
+### Phase V: vehicles, pulled forward (version 3)
+
+Low-poly first; the smooth-style and surface-set versions follow in Phase 5 (H5).
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| SV | **Spike: why the ship fails.** Take the template ship apart; build the best original fighter possible by hand with today's tool; list what the tool lacks; propose the archetype's parameters and hull languages. Verdict in `spikes/SV.md`. | O | - | Verdict with sheets. |
+| V1 | **Ship parts with volume**: wings with an airfoil section, thickness, sweep, dihedral and tip shapes; landing gear as strut, piston, foot and bay door; engines with nacelle, intake and nozzle; canopy with frame. | O | SV, P1.4 | Each part has a sheet; none is a flat plate or a stick. |
+| V2 | **Ship archetype** per D11: fuselage from sections (P1.4), a choice of layout (twin boom, flying wing, canard, asymmetric, pod and boom ...), hull language, seed; the agent must choose or the call says what is undecided. The old template stays for the pixel style, marked as a starting point. | O | V1, A1 | Ten seeds give ten silhouettes the sameness measure calls different. |
+| V3 | **Hull surface in the low-poly look**: large calm panels, a livery (base, secondary, accent, markings), brighter value range, detail gathered at engines, cockpit and gear instead of spread as noise. | S | SV | Before and after sheets; the fighter reads at thumbnail size. |
+
+**Milestone F**: fighter brief, Sonnet and Haiku, three runs each: every run a different ship, wins
+the pairwise comparison against baseline 0.1, owner review.
+
+### Phase E: environments and scenery (version 3)
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| SE | **Spike: build a place with today's tool.** Inventory what exists (layouts and dioramas, room kit, `architecture.js`, greeble, `art_planet` terrain and skybox, impostors, lighting rigs); build a small Orison-style plaza by hand through the CLI; list what is missing; propose the scene format and the Phase E interfaces. Verdict in `spikes/SE.md`. | O | - | Verdict with sheets and an interface proposal. |
+| E0 | **Preview for places** (from the SE verdict): near-plane clipping in the software rasterizer (it drops any triangle with a vertex behind the camera), distance fog, horizon that follows the camera, named eye-level and plan shots, free cameras documented in help, `budget` size fixed for layouts. | S | P0.3 | The spike plaza's cloud plane renders; eye-level and plan shots in one call. |
+| E1 | **Scene document**: free placement in metres on top of the existing layout model, groups, instancing, `scatter` with rules (along a path, on a surface, keep clear of paths, seeded), snapping to ground, a 1.8 m figure. One file out with instances, or per-zone files. | O | SE, P0.1 | A 300-object scene is under 100 lines and exports with instancing. |
+| E2 | **Curved architecture**: arcs and rings, platforms with rounded outlines and an under-structure, roofs and canopies swept along a spline, curved walls with window bands, towers with glass, ramps, stairs, railings and kerbs along a path, columns. | O | P1.3, P1.4 | A sweeping canopy over a ring platform, sheet from eye level. |
+| E3 | **Ground and water**: paving, deck planks and trim patterns that follow curved outlines; planter beds; pools, channels and fountains with a water material in the runtime. | S | E2 | A terrace with a pool and planters. |
+| E4 | **Vegetation**: trunk-and-branch generator with low-poly canopies (blossom, broadleaf, conifer, palm), shrubs, hedges, flower beds, grass tufts; instanced; gentle wind in the runtime. | O | E1 | A blossom tree that reads at 50 m and at 2 m; 200 instances in one draw call per kind. |
+| E5 | **Set-dressing archetypes**: bench, lamp, bollard, sign, wayfinding totem, kiosk, info screen (emissive, with text or an image), planter, bin, banner, glowing rock, parasol table. Seeds and style languages per A1. | S | A1 | Ten seeds each, critique above threshold. |
+| E6 | **Sky, light and air in the runtime**: gradient and cloud sky, sun, distance haze, bloom, time-of-day presets (noon, golden hour, pink dusk, night with emissives); used by the headless preview. | O | P0.2, P0.3 | The same plaza at four times of day. |
+| E7 | **Vista**: distant platforms, skyline and cloud sea as impostors and low LODs; parallax-correct backdrop. | S | E6 | A view from a terrace with three depth layers. |
+| E8 | **Scene critique and composition aids**: plan-view map; focal point and sightline check; empty-area and repetition measures; scale check against the figure; palette budget (for example white, teal, orange); walkability from E1 paths; eye-level walk shots in `preview`. | O | P0.6, E1 | Failing and passing fixture per check. |
+| E9 | **Scene briefs in the benchmark**: garden plaza, landing platform with a parked ship, hangar interior, terrace vista. | S | Q2 | Baseline recorded on today's tool (expected poor). |
+| E10 | **Place-making skill and help**: block out, paths, focal structure, secondary structures, dressing, vegetation, light, critique. | S | E5, E8 | A benchmark run uses only the skill text. |
+
+**Milestone E**: a Sonnet subagent, given "a small garden district on a floating platform at dusk",
+delivers a walkable scene (platform, one sweeping structure, tower, terrace with water, trees,
+planters, signs, a parked ship) that the owner accepts next to the Orison references as its low-poly
+counterpart.
+
+### Phase X: showcase district (version 3, owner's request 2026-11-11)
+
+Runs after Milestone E, once the tool work it depends on is in. The district is an original design
+in the spirit of the owner's Orison references (same kind of place, mood and design language in low
+poly); it does not copy that location's layout, names, logos or specific buildings.
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| X0 | **Reference study** (owner's instruction: do not work from memory). The art lead may use web search and download reference images (wikis, official media, press screenshots) of the reference location and of comparable real architecture, as many as it needs, together with the owner's screenshots. Output: a reference board and a written study of what makes the place read the way it does: platform and district layout principles, circulation, sightlines, scale of spaces against a person, roof and canopy forms, materials and colour proportions, planting, signage and screen placement, lighting by time of day, cloud and sky behaviour, ambient motion. Every later brief cites it. Downloaded images are reference only: kept outside the repository, never committed, published or used as textures. | O | - | Study and board reviewed by the owner before X3 starts. |
+| X1 | **Ambient effects in the runtime**: holograms and info screens (emissive, scanline and flicker, animated content), falling leaves and petals (instanced particles with wind, landing and fading), water motion, lamp and sign glow, birds or shuttles on paths. Authored through `art_fx` / the scene document, played by `packages/three`. | O | E6, R1 | Each effect on a test scene with a frame-time cost recorded. |
+| X2 | **Clouds**: layered approach chosen for the browser: a shaded cloud sea below the platforms and soft impostor cloud banks at several depths (cheap, works on mobile), plus an optional ray-marched volumetric layer on desktop GPUs, switched by a quality setting. | O | E6, E7 | Dusk vista holds 60 fps on a mid desktop GPU with the volumetric layer and 30 fps on the stated mobile floor without it. |
+| X3 | **The district, built by parallel subagents** under one project style (G1): an art lead agent writes the district plan and briefs; Sonnet subagents make set dressing, vegetation, signage, architecture pieces, a ship and characters; the lead assembles the scene, runs scene critique, and iterates. Records calls and tokens per asset against D15. | S (many), O lead | Milestone E, G1, V2 | Scene critique passes; the owner accepts the eye-level sheets. |
+| X4 | **Explorer web app** (three 0.187, `packages/three`): free camera (fly and walk with collision), quality settings, time-of-day switch, loading by zone, touch controls; deployable as a static site. | S | X3, R3 | Runs from a static build; frame-time targets met; link added to the README after the owner approves the deployment. |
+| X5 | **Cinematic camera and capture**: spline camera path with eased cuts and focus targets, deterministic fixed-step playback, headless frame capture to mp4 and a short looping GIF. | S | X4 | A 20-40 s video and a GIF under 10 MB rendered by one command. |
+
+**Milestone S**: the district online as a free-camera explorer, with the cinematic video and GIF,
+every asset made through the MCP tools by subagents.
 
 ### Deferred to a later version
 
@@ -399,13 +505,21 @@ your files; stop and report on conflicts or failures you did not cause.
 
 ### 8.5 Order of execution
 
-1. S1-S7 in parallel with P0.0.
-2. Phase 0, then a recorded benchmark baseline.
-3. Phase 1 alongside T1-T4 and P0.2 / R1.
-4. T5-T8 and Phase A. **Milestone A.**
-5. Phase 2 alongside C1, C6 and R2 (once U1 exists).
-6. Phase 4. **Milestone B.**
-7. Phase 3b, R3-R5, Phase 5. **Milestone C.**
+Version 3 order (D10):
+
+1. S1-S7 in parallel with P0.0. (done)
+2. Phase 0 and the benchmark baseline. (baseline 0.1 recorded; P0.1, P0.3, P0.6 closing)
+3. Now, in parallel: Q2, spikes SV and SE; Q1 once P0.1 is merged.
+4. Form, three lanes in parallel: vehicles (P1.4, V1-V3), places (E0, E1, E2 in two parts: platforms,
+   canopies, towers and railings now; swept roofs after P1.4; E5), weapons (P1.1, P1.2, A1, G1-G3).
+   **Milestone F** (fighter) and **Milestone W** (a rifle with arms and the full handling set, in
+   the low-poly look, within the D15 call budget).
+5. Places: E3, E4, E6-E10, with A3 (props) and P0.5, P0.7. **Milestone E.** Then Phase X.
+   **Milestone S** (showcase district, explorer app, cinematic).
+6. Surface: Phase 3a, P1.6, A2, A4, A5. **Milestone A.**
+7. Phase 2 alongside C1, C6 and R2 (once U1 exists).
+8. Phase 4. **Milestone B.**
+9. Phase 3b, R3-R5, Phase 5. **Milestone C.**
 
 Each milestone ends with the benchmark, a contact sheet for the owner, and an update to this file.
 
