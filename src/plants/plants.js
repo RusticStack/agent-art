@@ -18,7 +18,7 @@ import { triangulate } from '../poly2d.js';
 import { parseColor, toHex } from '../color.js';
 import { loft2 } from '../model/loft2.js';
 import { mT } from '../model/math.js';
-import { unknownOptions, unknownMessage } from '../model/options.js';
+import { unknownOptions, unknownMessage, anyTypeOption } from '../model/options.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { U, v3, clamp01, rngOf, rampTex, uvOf, blob, limb, tier, frond, head, blade, area2, insetPoly, inside2 } from './geom.js';
 
@@ -65,9 +65,13 @@ function detailOf(v) {
   return d;
 }
 /** Unknown options are errors naming the nearest valid one (src/model/options.js). */
+// A key no part type knows is a typo: an error naming the nearest option. A key another part type uses
+// (points, texture) does nothing on a plant: a note in the reply (as loft and ribbon do). -> notes
 function checkOptions(a, type) {
-  const u = unknownOptions(a, type, { PART_DOCS, PART_COMMON });
-  if (u.length) throw new Error(`${unknownMessage(u, type)}. Valid options: art_help {topic:"3d", section:"plants"}`);
+  const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
+  const typo = u.filter((x) => !anyTypeOption(x.key, docs));
+  if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Valid options: art_help {topic:"3d", section:"plants"}`);
+  return u.filter((x) => anyTypeOption(x.key, docs)).map((x) => `option "${x.key}" does nothing on ${type}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
 }
 const hex = (c) => toHex(parseColor(c).slice(0, 3).map((x) => Math.round(x)));
 const mixHex = (a, b, t) => { const p = parseColor(a), q = parseColor(b); return toHex([0, 1, 2].map((k) => Math.round(p[k] + (q[k] - p[k]) * t))); };
@@ -99,7 +103,7 @@ const shadingOf = (v) => { const s = v ?? 'soft'; if (!['soft', 'faceted'].inclu
 // ---------- tree ----------
 /** tree {kind, h, w?, r?, lean?, branches?, density?, age?, detail?, seed?, variants?, palette?, colors?, color?, shading?} */
 export function tree(a, ctx) {
-  checkOptions(a, 'tree');
+  const optNotes = checkOptions(a, 'tree');
   const kind = a.kind ?? 'blossom';
   if (!TREE_KINDS.includes(kind)) throw new Error(`tree kind must be ${TREE_KINDS.join(' | ')} (got ${JSON.stringify(a.kind)}); shrubs, hedges, flowers and grass are their own part types (shrub, hedge, flower_bed, grass)`);
   const H = fpos(a.h, TREE_H[kind] * U, 'h');
@@ -113,6 +117,7 @@ export function tree(a, ctx) {
   const tex = { trunk: rampTex(ctx, 'trunk', col.trunk), leaf: rampTex(ctx, 'leaf', col.leaf), blossom: rampTex(ctx, 'blossom', col.blossom), accent: rampTex(ctx, 'accent', col.accent) };
   const m = new Mesh();
   const crown = kind === 'conifer' ? conifer(m, tex, o) : kind === 'cypress' ? cypress(m, tex, o) : kind === 'palm' ? palm(m, tex, o) : deciduous(m, tex, o);
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'tree', o, { kind, crown, colors: col });
 }
 
@@ -262,7 +267,7 @@ function palm(m, tex, o) {
 // ---------- shrub ----------
 /** shrub {h?:0.9, w?, density?, blossom?:0..1 (flower specks), detail?, seed?, variants?, palette?, colors?, color?, shading?} */
 export function shrub(a, ctx) {
-  checkOptions(a, 'shrub');
+  const optNotes = checkOptions(a, 'shrub');
   const H = fpos(a.h, 0.9 * U, 'h');
   const o = { kind: 'shrub', H, W: fpos(a.w, H * 1.45, 'w'), density: frange(a.density, 1, 0.2, 1.6, 'density'), detail: detailOf(a.detail), seed: Math.round(fnum(a.seed, 1, 'seed')), variants: fint(a.variants, 1, 1, 12, 'variants'), facet: shadingOf(a.shading), blossom: frange(a.blossom, 0, 0, 1, 'blossom') };
   const col = colorsOf(a, 'shrub', 'leaf');
@@ -270,6 +275,7 @@ export function shrub(a, ctx) {
   const m = new Mesh();
   const blobs = shrubBlobs(m, leaf, o, [0, 0, 0], (y) => clamp01(y / H) * 0.6);
   if (o.blossom > 0) specks(m, bt, blobs, o, (y) => clamp01(y / H) * 0.6);
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'shrub', o, { kind: 'shrub', colors: col });
 }
 /** A mound of 3-7 blobs; -> their {c, r} (for specks). */
@@ -309,7 +315,7 @@ function specks(m, tex, blobs, o, wind) {
 // ---------- hedge ----------
 /** hedge {path?:[[x,z],..], h?:1.1, w?:0.7, style?:clipped|rounded, smooth?, blossom?, density?, detail?, seed?, palette?, colors?, color?, shading?} */
 export function hedge(a, ctx) {
-  checkOptions(a, 'hedge');
+  const optNotes = checkOptions(a, 'hedge');
   const H = fpos(a.h, 1.1 * U, 'h'), Wd = fpos(a.w, Math.min(0.7 * U, H * 0.7), 'w');
   const style = a.style ?? 'clipped';
   if (!['clipped', 'rounded'].includes(style)) throw new Error(`hedge style must be "clipped" (a trimmed box with a rounded top) or "rounded" (a row of soft blobs) (got ${JSON.stringify(a.style)})`);
@@ -363,6 +369,7 @@ export function hedge(a, ctx) {
     }
     if (o.blossom > 0) specks(m, bt, blobs, o, wind);
   }
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'hedge', o, { kind: o.kind, colors: col, length_m: r4(L / U) });
 }
 /** Point and side normal at arc length s along a polyline. */
@@ -379,7 +386,7 @@ function along(path, s) {
 // ---------- flower bed ----------
 /** flower_bed {outline?:[[x,z],..] | w?+d? | r?, h?:0.3 (flowers), density?:1, kerb?:true|{h,w,color}, detail?, seed?, palette?, colors?} */
 export function flower_bed(a, ctx) { // eslint-disable-line camelcase
-  checkOptions(a, 'flower_bed');
+  const optNotes = checkOptions(a, 'flower_bed');
   let P;
   if (a.outline !== undefined) {
     if (!Array.isArray(a.outline) || a.outline.length < 3 || a.outline.some((p) => !Array.isArray(p) || p.length < 2 || p.some((x) => !Number.isFinite(Number(x))))) throw new Error('flower_bed outline must be [[x,z],[x,z],[x,z],..] (3 or more points; [x,y,z] also works)');
@@ -437,6 +444,7 @@ export function flower_bed(a, ctx) { // eslint-disable-line camelcase
     const t = r() < 0.58 ? tex.blossom : tex.accent;
     head(m, t, [q[0], top + Hf * r.range(0.5, 0.85), q[1]], Hf * r.range(0.24, 0.32), r, wind, 0.72);
   }
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'flower_bed', o, { kind: 'flower_bed', colors: col, area_m2: r4(A), flowers: nF, ...(kerb ? { kerb_m: { h: r4(kerb.h / U), w: r4(kerb.w / U) } } : {}) });
 }
 /** Closed prism over an outline from y0 to y1 (top, bottom, sides). */
@@ -470,7 +478,7 @@ function ring(m, tex, P, I, y0, y1) {
 // ---------- grass ----------
 /** grass {h?:0.35, w?:0.25, blades?:7, detail?, seed?, palette?, colors?, color?}: one tuft (scatter it in a scene). */
 export function grass(a, ctx) {
-  checkOptions(a, 'grass');
+  const optNotes = checkOptions(a, 'grass');
   const H = fpos(a.h, 0.35 * U, 'h'), W = fpos(a.w, 0.25 * U, 'w');
   const o = { kind: 'grass', H, W, detail: detailOf(a.detail), seed: Math.round(fnum(a.seed, 1, 'seed')), variants: fint(a.variants, 1, 1, 12, 'variants') };
   const n = fint(a.blades, { low: 4, medium: 8, high: 16 }[o.detail], 1, 40, 'blades');
@@ -486,13 +494,14 @@ export function grass(a, ctx) {
     const tip = [b[0] + Math.cos(a0) * lean * 0.9 + r.range(-0.1, 0.1) * W, h, b[2] + Math.sin(a0) * lean * 0.9 + r.range(-0.1, 0.1) * W];
     blade(m, tex, b, tip, W * 0.06, r() * 6.28, wind, H);
   }
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'grass', o, { kind: 'grass', colors: col, blades: n });
 }
 
 // ---------- potted plant ----------
 /** potted_plant {plant?:shrub|grass|flowers|<tree kind>, h?, pot?:{h, r, color, shape:round|square}, detail?, seed?, palette?, colors?, color?} */
 export function potted_plant(a, ctx) { // eslint-disable-line camelcase
-  checkOptions(a, 'potted_plant');
+  const optNotes = checkOptions(a, 'potted_plant');
   const plant = a.plant ?? 'shrub';
   if (!POT_PLANTS.includes(plant)) throw new Error(`plant must be ${POT_PLANTS.join(' | ')} (got ${JSON.stringify(a.plant)})`);
   const isTree = TREE_KINDS.includes(plant);
@@ -524,6 +533,7 @@ export function potted_plant(a, ctx) { // eslint-disable-line camelcase
   else inner = shrub({ h: ph2, w: Math.max(pr * 2, ph2 * 1.15), ...sub0 }, ctx); // a bushy pot plant spills a little over the rim
   m.add(inner.transform(mT(0, ph * 0.94, 0)));
   const st = inner.plantStats;
+  if (optNotes.length) m.notes = optNotes;
   return finish(m, 'potted_plant', o, { kind: o.kind, plant: st.kind, colors: st.colors, pot_m: { h: r4(ph / U), r: r4(pr / U), shape } });
 }
 /** Closed frustum between two outlines (bottom at y0, top at y1); smooth = radial normals. */

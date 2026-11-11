@@ -123,6 +123,10 @@ test('unknown options and bad values are errors that name the fix', () => {
   assert.throws(() => build({ type: 'flower_bed', r: 0.2, kerb: { w: 0.3 } }), /kerb.w .* too wide/);
   assert.throws(() => build({ type: 'potted_plant', plant: 'cactus' }), /plant must be shrub/);
   assert.throws(() => build({ type: 'tree', detail: 'ultra' }), /detail must be "low"/);
+  // a key another part type uses (points, texture) does nothing on a plant: a note, not an error
+  const e = engine();
+  const r = e.run('model_create', { name: 'pts', style: 'smooth', parts: [{ type: 'tree', points: [[0, 0], [1, 0]] }] });
+  assert.match(r.parts[0].notes.join(' '), /option "points" does nothing on tree/);
 });
 
 test('pixel style: plants build in px (32 px = 1 m by default), same shape as smooth', () => {
