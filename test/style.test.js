@@ -689,7 +689,8 @@ function worldGeo(g) {
   const J = g.json, corners = [], nodes = [], targets = [], uv0 = [];
   const walk = (i, M) => {
     const nd = J.nodes[i], W = mul4(M, trs(nd));
-    nodes.push(`${nd.name}:${[W[12], W[13], W[14]].map(R4).join(',')}`);
+    // a socket node by its key: smooth models name it exactly, pixel models socket_<key> (the same socket)
+    nodes.push(`${nd.extras?.socket !== undefined ? `socket:${nd.extras.socket}` : nd.name}:${[W[12], W[13], W[14]].map(R4).join(',')}`);
     if (nd.mesh !== undefined) for (const p of J.meshes[nd.mesh].primitives) {
       const P = g.accessor(p.attributes.POSITION), I = p.indices !== undefined ? g.accessor(p.indices) : [...Array(P.length / 3).keys()];
       for (const k of I) corners.push((nd.skin !== undefined ? [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]] : xf(W, [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])).map(R4).join(','));

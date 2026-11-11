@@ -342,11 +342,12 @@ export function angleMatrix({ yaw = 0, pitch = 0, roll = 0 } = {}, pivot = [0, 0
 
 // ---------- glTF scene of a rig ----------
 /**
- * Export mode of socket node names from the export args: socket_prefix:true = "socket_<name>",
- * socket_prefix:false = exactly <name>, unset = each socket decides (exact:true on the socket;
- * default "socket_<name>", which older exports and consumers rely on).
+ * Export mode of socket node names: socket_prefix:true = "socket_<name>", socket_prefix:false = exactly <name>.
+ * Unset: a smooth-style model (`def`) exports every socket under its exact name (no golden constrains it, and
+ * "a socket called muzzle" must come out as `muzzle`); a pixel-style model lets each socket decide (exact:true
+ * on the socket; default "socket_<name>", which older exports, the damage golden and art_fp rely on).
  */
-export const socketMode = (args) => (args && args.socket_prefix === true ? 'prefix' : args && args.socket_prefix === false ? 'exact' : undefined);
+export const socketMode = (args, def) => (args && args.socket_prefix === true ? 'prefix' : args && args.socket_prefix === false ? 'exact' : def && isSmooth(def) ? 'exact' : undefined);
 /** Node name of a rig socket in the glTF (see socketMode). */
 export const socketNode = (s, mode) => (mode === 'exact' || (mode !== 'prefix' && s.exact) ? s.key : s.name);
 

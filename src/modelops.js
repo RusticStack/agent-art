@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseColor, toHex, medianCut } from './color.js';
 import { buildModel, PART_DOCS, matMul, rigLayout, detailOf } from './model3d.js';
@@ -951,7 +952,7 @@ export const MODEL_OPS = {
       units: { px_per_unit: scale, ...(isSmooth(def) ? { metres_per_unit: 1, internal_units_per_metre: scale, texel_density: def.texel_density, style: 'smooth', class: def.class } : {}), up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
       origin: built.origin, grid_px: Number(def.grid ?? 32), ...stats, instances: a.instances ? built.instances.length : undefined,
       parts: built.parts, baked: built.baked || undefined, ctm: ctmFile ? path.basename(ctmFile) : undefined,
-      ...(info ? { rig: { ...rigMeta(info, scale, { sockets: socketMode(a) }), clips: rigClips } } : {}),
+      ...(info ? { rig: { ...rigMeta(info, scale, { sockets: socketMode(a, def) }), clips: rigClips } } : {}),
       materials_note: (isSmooth(def) ? 'style smooth: LINEAR magnification + LINEAR_MIPMAP_LINEAR minification (three.js builds the mipmaps at load), REPEAT wrap; textures with filter:"nearest" keep a NEAREST sampler. ' : '') + 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
       ...(ext ? ext.meta : {}),
       ...(v2 ? v2.meta : {}),
@@ -965,7 +966,7 @@ export const MODEL_OPS = {
     const { warning: texWarning, ...cohRest } = exportCohesion(this, def, built) || {};
     const coh = texWarning || cohRest.pass === false ? cohRest : null;
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => socketNode(s, socketMode(a))) } : {}), ...socketHint(info, built, a), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => socketNode(s, socketMode(a, def))) } : {}), ...socketHint(info, built, a, def), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
     return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
@@ -1186,7 +1187,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   let meshes = [], nodes = [], animations, rigClips, rigIndex = null;
   if (info) {
     // rig: one node (own mesh, local TRS) per named part, sockets as empty nodes, clips as animations
-    const rs = rigScene(def, info, { sockets: socketMode(args) });
+    const rs = rigScene(def, info, { sockets: socketMode(args, def) });
     ({ meshes, nodes, animations } = rs);
     rigIndex = rs.index;
     rigClips = rs.clips;
@@ -1210,7 +1211,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const ctm = ctmUsed(built);
   const ctmNames = Object.keys(ctm);
   let extras = ctmNames.length ? { ctm: { file: ctmFile || `${def.name}.ctm.json`, tilesets: ctmNames } } : undefined;
-  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: info.sockets.map((s) => socketNode(s, socketMode(args))), clips: Object.keys(rigClips) } };
+  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: info.sockets.map((s) => socketNode(s, socketMode(args, def))), clips: Object.keys(rigClips) } };
   const uvx = uvExtras(engine, built);
   if (uvx) extras = { ...(extras || {}), uv: uvx };
   // surface / render-cost extras (only when asked for: plain exports are unchanged); side files are written by ext.after()
@@ -1231,7 +1232,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   }
   // lights + markers (plumes, hardpoints, doors, screens, spawns) as empty nodes with extras
   if (built.markers && built.markers.length) {
-    const r = addMarkerNodes(nodes, built.markers, scale, info ? { info, index: rigIndex } : null, { sockets: socketMode(args) });
+    const r = addMarkerNodes(nodes, built.markers, scale, info ? { info, index: rigIndex } : null, { sockets: socketMode(args, def) });
     nodes = r.nodes;
     kitMeta.markers = { lights: r.lights, nodes: r.count, list: markerMeta(built.markers, scale), note: 'Empty nodes light_<n> (extras.light {type, color, intensity, range units, dir?, angle?}) and <kind>_<n> / socket_<name> (extras.marker). Place real lights sparingly: the biggest intensity x range first; emissive textures already glow.' };
     kitResult.markers = r.count; kitResult.lights = r.lights;
@@ -1303,11 +1304,74 @@ function templateNote(def, s) {
   }
   return note;
 }
+/** Total size of the regular files under `dir`, stopping early once it passes `limit`. */
+function dirBytes(dir, limit) {
+  let total = 0;
+  const walk = (d) => {
+    for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
+      if (total > limit) return;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p); else total += fs.statSync(p).size;
+    }
+  };
+  walk(dir);
+  return total;
+}
+/**
+ * Run `fn(trialEngine)` on a throwaway copy of the workspace (the models and canvases) in a temp directory, so a trial
+ * unwrap never touches the real atlas. Null when the workspace is too big to copy (> 40 MB) or the trial fails.
+ */
+function onWorkspaceCopy(engine, fn) {
+  let tmp = null, trial = null;
+  try {
+    const dirs = [['models', modelDir(engine)], ['canvases', engine.canvasDir]];
+    if (dirs.reduce((s, [, d]) => s + dirBytes(d, 40e6), 0) > 40e6) return null;
+    engine.flush?.();
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-trial-'));
+    for (const [n, d] of dirs) if (fs.existsSync(d)) fs.cpSync(d, path.join(tmp, n), { recursive: true });
+    trial = new engine.constructor({ home: tmp });
+    return fn(trial);
+  } catch { return null; } finally {
+    if (trial) { for (const t of trial.saveTimers.values()) clearTimeout(t); trial.saveTimers.clear(); }
+    if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* temp dir: the OS cleans it */ }
+  }
+}
+/**
+ * Atlas-keeping re-unwraps tried in this order (all of them keep the atlas: contact shading, edge wear, paint):
+ * the seam placement `front` straight at the viewer, a finer texel (which also evens out the density), a wider
+ * hinge angle, the seam placement turned a little to the left. The first one that raises the score with no seam left
+ * on a visible face is the fix. Tried on a copy of the workspace, at most 8 s and only up to 4000 triangles.
+ */
+const ATLAS_TRIES = [{ front: [0, 0, 1] }, { texel: 0.5 }, { angle: 70 }, { front: [-0.3, 0.45, 1] }];
+const TRIAL_BUDGET_MS = 8000, TRIAL_MAX_TRIANGLES = 4000, trialMemo = new Map();
+/** The first ATLAS_TRIES call that raises the score with no front seam left, as { call, score }, or null. Memoised per definition. */
+function atlasFix(engine, def, r) {
+  const stored = engine.models?.get?.(def.name);
+  if (!stored) return null;
+  const key = `${def.name}|${r.score}|${JSON.stringify(stored)}|${engine.docs.get(def.unwrap?.canvas ?? `${def.name}_uv`)?.version ?? ''}`;
+  if (trialMemo.has(key)) return trialMemo.get(key);
+  const t0 = Date.now();
+  let found = null;
+  for (const unwrap of ATLAS_TRIES) {
+    if (Date.now() - t0 > TRIAL_BUDGET_MS) break;
+    const res = onWorkspaceCopy(engine, (trial) => {
+      trial.run('model_unwrap', { name: def.name, unwrap });
+      const d = models(trial).get(def.name);
+      const r2 = cohesionOf(trial, d, build(trial, d));
+      return { score: r2 ? r2.score : 100, seam: !!r2 && r2.issues.some((x) => x.id === 'front_seam') };
+    });
+    if (res && res.score > r.score && !res.seam) { found = { call: `art_model unwrap {name:"${def.name}", unwrap:${JSON.stringify(unwrap)}}`, score: res.score }; break; }
+  }
+  if (trialMemo.size > 50) trialMemo.clear();
+  trialMemo.set(key, found);
+  return found;
+}
 /**
  * First line of the export reply when a texture seam sits on a visible face: what is wrong and the one call that
- * clears it. Atlas models: per-part textures, tried on a copy first (the line only names a call that raises the
- * score, and says by how much). Models without an atlas: unwrap (auto unwrap works up to 6000 triangles).
- * Template ships over that limit: the flat-colour template. Anything else: null (the cohesion fix text stays).
+ * clears it, every call tried on a copy first (the line only names a call that raises the score, and says by how much).
+ * Atlas models: first a re-unwrap that keeps the atlas; only when none helps, per-part textures (unwrap:false), with what
+ * that loses. Models without an atlas: unwrap (auto unwrap works up to 6000 triangles). Template ships over that limit:
+ * the flat-colour template. Anything else: null (the cohesion fix text stays).
  */
 function seamWarning(engine, def, built, r) {
   const seams = r.issues.filter((x) => x.id === 'front_seam');
@@ -1316,23 +1380,27 @@ function seamWarning(engine, def, built, r) {
   const where = [...new Set(seams.flatMap((x) => x.parts))].slice(0, 3).join(', ');
   const head = `Texture seam on a visible face (${edges} edge${edges > 1 ? 's' : ''}${where ? `: ${where}` : ''}; cohesion score ${r.score}/100).`;
   const atlas = !!(built.unwrap && built.unwrap.canvas && !built.unwrap.stale && !built.unwrap.missing);
-  let fix = null;
+  let fix = null, lost = '';
   if (atlas) {
-    try {
-      // the same check the next export runs on the per-part build (null = nothing left to check: flat colours)
-      const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
-      if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) fix = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2}; the atlas contact shading and edge wear go away)`;
-    } catch { /* no trial result: fall through */ }
+    const keep = built.mesh.triangles <= TRIAL_MAX_TRIANGLES ? atlasFix(engine, def, r) : null; // a trial unwrap of a big model takes seconds
+    if (keep) fix = `${keep.call} (keeps the atlas; seam moved off the visible face: score ${r.score} -> ${keep.score})`;
+    else {
+      try {
+        // the same check the next export runs on the per-part build (null = nothing left to check: flat colours)
+        const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
+        if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) fix = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2})`, lost = ' No re-unwrap clears this seam, and unwrap:false drops the atlas (contact shading, edge wear, painted detail).';
+      } catch { /* no trial result: fall through */ }
+    }
   } else if (built.mesh.triangles <= 6000) fix = `art_model unwrap {name:"${n}"} (one atlas with the seams moved to the back)`;
-  if (!fix && SHIP_TEMPLATES.has(def.template)) fix =`art_model create {name:"${n}", template:"${def.template}", seed:<same>, length:<same>, textures:"flat", overwrite:true} (flat colours have no texture seams; edits made after create are lost)`;
-  return fix ? `${head} Fix: ${fix}, then export again.` : `${head} No single call clears it: fix the parts named above one by one (tile:true or wrap:"repeat" on them; cohesion.fix lists the options).`;
+  if (!fix && SHIP_TEMPLATES.has(def.template)) fix = `art_model create {name:"${n}", template:"${def.template}", seed:<same>, length:<same>, textures:"flat", overwrite:true} (flat colours have no texture seams; edits made after create are lost)`;
+  return fix ? `${head} Fix: ${fix}.${lost} Then export again.` : `${head} No single call clears it: fix the parts named above one by one (tile:true or wrap:"repeat" on them; cohesion.fix lists the options).`;
 }
 
 /** Export reply: how socket nodes are named, and how to get the exact name (rig sockets and socket markers). */
-function socketHint(info, built, a) {
-  if (socketMode(a)) return {};
+function socketHint(info, built, a, def) {
+  if (socketMode(a, def)) return {};
   const prefixed = (info?.sockets || []).some((s) => !s.exact) || (built.markers || []).some((k) => k.data?.socket && !k.data.exact);
-  return prefixed ? { socket_note: 'socket nodes are named socket_<name>; export socket_prefix:false (or exact:true on the socket) names them exactly <name>' } : {};
+  return prefixed ? { socket_note: 'for socket nodes named exactly <name> export with socket_prefix:false (the pixel style writes socket_<name>)' } : {};
 }
 
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */

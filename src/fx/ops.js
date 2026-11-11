@@ -201,7 +201,7 @@ function fxPreview(a) {
     const full = d.composite();
     bgImg = { width: d.width, height: fh, data: full.slice(f * d.width * fh * 4, (f + 1) * d.width * fh * 4) };
     if (!at) {
-      const name = a.over.anchor ?? 'socket_muzzle', anim = Object.values(d.meta?.anchors ?? {})[0], an = anim?.[f]?.[name];
+      const anim = Object.values(d.meta?.anchors ?? {})[0], want = a.over.anchor ?? 'socket_muzzle', name = anim?.[f]?.[want] ? want : `socket_${String(want).replace(/^socket_/, '')}`, an = anim?.[f]?.[name]; // the anchor by either form: muzzle or socket_muzzle
       if (!an) throw new Error(`canvas "${d.name}" has no anchor "${name}" on frame ${f} (art_model render with sockets writes them; or give over.anchor:[x, y])`);
       at = an;
       if (args.type === 'muzzle' && args.aim_deg === undefined && args.anchor === undefined && an[2] !== undefined) args.aim_deg = an[2];

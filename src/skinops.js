@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Mesh } from './model3d.js';
 import { isSmooth, toInternal, skeletonLengths, skelClipLengths, partToInternal, UNITS_PER_METRE } from './model/style.js';
 import { expandDef } from './kitparts.js';
-import { rigInfo } from './modelrig.js';
+import { rigInfo, socketMode } from './modelrig.js';
 import { attachMorphs, normLods, normLodScreen } from './modelexport.js';
 import { normAO } from './bake.js';
 import { normLightmap, normThickness } from './lightbake.js';
@@ -148,7 +148,7 @@ export function assembleSkinned(ctx, def, built, { scale, up, file, args = {} })
   if (!sk.mesh.triangles) throw new Error('model has no triangles to export');
   const fps = Number(args.fps ?? 30);
   if (!(fps >= 1 && fps <= 120)) throw new Error('fps must be 1..120');
-  const scene = skinScene(def.name, S, sk, { fps });
+  const scene = skinScene(def.name, S, sk, { fps, exactSockets: socketMode(args, def) === 'exact' });
   if (args.profile !== undefined && args.profile !== null && !['three', 'roblox', 'minimal'].includes(args.profile)) throw new Error('profile must be one of three, roblox, minimal (three = everything, roblox = SurfaceAppearance maps + skinned MeshPart limits, minimal = geometry + base colour)');
   // LOD levels (every level skinned on the one armature: the weights ride through the decimation by
   // surface transfer from the bind mesh) and AO / lightmap / thickness baked on the bind (rest) pose

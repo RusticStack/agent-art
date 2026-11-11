@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Engine } from '../src/engine.js';
 import { helpText } from '../src/docs.js';
+import { classCtx } from '../src/fpops.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-q1-'));
 const eng = () => new Engine({ home: tmp() });
@@ -70,13 +72,127 @@ test('sockets: an exact name that equals a part is refused with the fix; socket 
   assert.ok(names(exportTo(e4, 'gun', { static: true, socket_prefix: false }).json).includes('muzzle'));
 });
 
-test('sockets: exact:true works on a smooth model too (metres)', () => {
+// ---------- 1b. smooth models: exact socket names by default; every consumer resolves either form ----------
+const SMOOTH_GUN = () => ({ name: 'sm', style: 'smooth', class: 'prop', unwrap: false, parts: [{ type: 'box', name: 'body', w: 0.08, h: 0.2, d: 0.9, color: '#777' }, { type: 'box', name: 'barrel', w: 0.04, h: 0.04, d: 0.4, at: [0, 0.05, -0.6], color: '#333' }], sockets: { muzzle: { part: 'barrel', at: [0, 0.05, -0.82], look: [0, 0, -1] }, grip_r: { part: 'body', at: [0, -0.1, 0.1], look: [0, 0, -1] } } });
+const smoothEngine = () => { const e = eng(); e.run('model_create', SMOOTH_GUN()); return e; };
+/** The glb with its textures removed (GLTFLoader needs a DOM for images): geometry, nodes and extras are what the loaders read. */
+const untextured = (file) => {
+  const buf = fs.readFileSync(file), jl = buf.readUInt32LE(12), json = JSON.parse(buf.toString('utf8', 20, 20 + jl)), bin = buf.subarray(28 + jl);
+  for (const m of json.materials || []) if (m.pbrMetallicRoughness) delete m.pbrMetallicRoughness.baseColorTexture;
+  delete json.textures; delete json.images; delete json.samplers;
+  let js = Buffer.from(JSON.stringify(json)); js = Buffer.concat([js, Buffer.alloc((4 - (js.length % 4)) % 4, 0x20)]);
+  const hd = Buffer.alloc(12); hd.writeUInt32LE(0x46546c67, 0); hd.writeUInt32LE(2, 4); hd.writeUInt32LE(28 + js.length + bin.length, 8);
+  const c1 = Buffer.alloc(8); c1.writeUInt32LE(js.length, 0); c1.writeUInt32LE(0x4e4f534a, 4);
+  const c2 = Buffer.alloc(8); c2.writeUInt32LE(bin.length, 0); c2.writeUInt32LE(0x004e4942, 4);
+  const out = Buffer.concat([hd, c1, js, c2, Buffer.from(bin)]);
+  return out.buffer.slice(out.byteOffset, out.byteOffset + out.length);
+};
+
+test('sockets: a smooth model (any profile) exports every socket under its exact name; the pixel style keeps socket_<name>', () => {
+  const e = smoothEngine();
+  for (const extra of [{}, { profile: 'three' }]) {
+    const x = exportTo(e, 'sm', extra);
+    assert.deepEqual(names(x.json).filter((n) => /muzzle|grip_r/.test(n)), ['muzzle', 'grip_r'], JSON.stringify(extra));
+    assert.deepEqual(x.r.sockets, ['muzzle', 'grip_r']);
+    assert.equal(x.r.socket_note, undefined, 'nothing to explain: the node is named as asked');
+    assert.equal(x.json.nodes.find((n) => n.name === 'muzzle').extras.socket, 'muzzle');
+    assert.ok(Math.abs(x.json.nodes.find((n) => n.name === 'muzzle').translation[2]) < 2, 'metres, not px');
+    assert.deepEqual(JSON.parse(fs.readFileSync(x.r.meta, 'utf8')).rig.sockets.map((s) => s.name), ['muzzle', 'grip_r']);
+  }
+  // the old form stays one option away
+  const p = exportTo(e, 'sm', { socket_prefix: true });
+  assert.deepEqual(names(p.json).filter((n) => /muzzle|grip_r/.test(n)), ['socket_muzzle', 'socket_grip_r']);
+  assert.deepEqual(p.r.sockets, ['socket_muzzle', 'socket_grip_r']);
+  // static bake and socket markers follow the style too
+  assert.ok(names(exportTo(e, 'sm', { static: true }).json).includes('muzzle'));
+  e.run('model_create', { name: 'smk', style: 'smooth', class: 'prop', unwrap: false, parts: [{ type: 'box', w: 0.2, h: 0.2, d: 0.2, color: '#777' }, { type: 'marker', kind: 'hardpoint', at: [0, 0.1, 0.1], dir: [0, 0, 1], data: { socket: 'hp_left' } }] });
+  assert.ok(names(exportTo(e, 'smk').json).includes('hp_left'));
+  assert.ok(names(exportTo(e, 'smk', { socket_prefix: true }).json).includes('socket_hp_left'));
+  // the pixel style: unchanged default, and the reply leads with the one option that gives the exact name
+  const px = eng();
+  px.run('model_create', { ...GUN(), unwrap: false });
+  const d = exportTo(px, 'gun');
+  assert.ok(names(d.json).includes('socket_muzzle') && !names(d.json).includes('muzzle'));
+  assert.match(d.r.socket_note, /^for socket nodes named exactly <name> export with socket_prefix:false/);
+  assert.ok(names(exportTo(px, 'gun', { profile: 'three' }).json).includes('socket_muzzle'), 'the three profile in the pixel style keeps the prefix');
+});
+
+test('sockets: smooth default, a name that equals a part is refused with the fix; a skinned smooth model follows the rule', () => {
   const e = eng();
-  e.run('model_create', { name: 'sm', style: 'smooth', class: 'prop', unwrap: false, parts: [{ type: 'box', name: 'body', w: 0.5, h: 0.2, d: 1.2, color: '#777' }], sockets: { muzzle: { part: 'body', at: [0, 0.1, -0.7], exact: true } } });
-  const x = exportTo(e, 'sm');
-  assert.ok(names(x.json).includes('muzzle') && !names(x.json).includes('socket_muzzle'));
-  const t = x.json.nodes.find((n) => n.name === 'muzzle').translation;
-  assert.ok(Math.abs(t[2]) < 2, `translation in metres, not px (${t})`);
+  const g = SMOOTH_GUN(); g.sockets = { barrel: { part: 'barrel', at: [0, 0.05, -0.82] } };
+  e.run('model_create', g);
+  assert.throws(() => exportTo(e, 'sm'), /socket "barrel" exported under its exact name collides with the node "barrel".*socket_prefix:true/);
+  assert.ok(names(exportTo(e, 'sm', { socket_prefix: true }).json).includes('socket_barrel'));
+  e.run('model_create', { name: 'sk', style: 'smooth', class: 'prop', unwrap: false, parts: [{ type: 'tube', path: [[0, 1, 0], [0, 0.7, 0], [0, 0.4, 0], [0, 0.05, 0]], r: 0.06, sides: 6, color: '#c84', segments: 3 }] });
+  e.run('model_skeleton', { name: 'sk', skeleton: { template: 'chain', count: 3, from: [0, 1, 0], to: [0, 0.05, 0], sockets: { tip: { bone: 'chain_2', at: [0, 0.05, 0] } } } });
+  e.run('model_skin', { name: 'sk', skin: { method: 'heat' } });
+  const sk = exportTo(e, 'sk');
+  assert.ok(names(sk.json).includes('tip') && !names(sk.json).includes('socket_tip'), names(sk.json).join());
+  assert.equal(sk.json.nodes.find((n) => n.name === 'tip').extras.socket, 'tip');
+  assert.ok(names(exportTo(e, 'sk', { socket_prefix: true }).json).includes('socket_tip'));
+  e.run('model_skeleton', { name: 'sk', skeleton: { template: 'chain', count: 3, from: [0, 1, 0], to: [0, 0.05, 0], sockets: { chain_1: { bone: 'chain_2', at: [0, 0.05, 0] } } } });
+  assert.throws(() => exportTo(e, 'sk'), /collides with the bone "chain_1".*socket_prefix:true/);
+});
+
+test('consumer packages/three: findSocket and listSockets resolve "muzzle" and "socket_muzzle" on a loaded smooth and pixel glb', async () => {
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+  const { findSocket, listSockets } = await import('../packages/three/src/sockets.js');
+  const load = (file) => new Promise((res, rej) => new GLTFLoader().parse(untextured(file), '', res, rej));
+  const e = smoothEngine();
+  const smooth = await load(exportTo(e, 'sm', { profile: 'three' }).r.file);
+  assert.equal(smooth.scene.getObjectByName('muzzle')?.userData.socket, 'muzzle', 'GLTFLoader keeps extras.socket');
+  for (const asked of ['muzzle', 'socket_muzzle']) assert.equal(findSocket(smooth.scene, asked)?.name, 'muzzle', asked);
+  assert.equal(findSocket(smooth.scene, 'nope'), null);
+  assert.deepEqual(listSockets(smooth.scene).map((s) => s.name).sort(), ['grip_r', 'muzzle']);
+  const prefixed = await load(exportTo(e, 'sm', { socket_prefix: true }).r.file);
+  for (const asked of ['muzzle', 'socket_muzzle']) assert.equal(findSocket(prefixed.scene, asked)?.name, 'socket_muzzle', asked);
+  const px = eng(); px.run('model_create', { ...GUN(), unwrap: false });
+  const pixel = await load(exportTo(px, 'gun').r.file);
+  assert.equal(findSocket(pixel.scene, 'muzzle')?.name, 'socket_muzzle');
+  assert.deepEqual(listSockets(pixel.scene).map((s) => s.name), ['muzzle']);
+});
+
+test('consumer bench3d: the socket check finds the exact node "muzzle" of a smooth export (and the prefixed one)', async () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const load = (f) => import(pathToFileURL(path.join(repo, 'scripts', 'bench3d', f)).href);
+  const { readModel } = await load('glbread.mjs');
+  const { geometryContext, evalRequirements } = await load('checks.mjs');
+  const { loadBrief } = await load('common.mjs');
+  const brief = loadBrief('rifle');
+  const e = smoothEngine();
+  const req = [{ id: 'muzzle', type: 'socket', names: ['muzzle'] }];
+  for (const extra of [{}, { socket_prefix: true }]) {
+    const model = readModel(fs.readFileSync(exportTo(e, 'sm', extra).r.file));
+    const [r] = evalRequirements(req, geometryContext(model, brief));
+    assert.equal(r.ok, true, `${JSON.stringify(extra)}: ${JSON.stringify(r.measured)}`);
+    assert.deepEqual(r.measured.matched, ['muzzle']);
+    assert.equal(r.near, false, 'an exact match, not a near miss');
+  }
+  const [miss] = evalRequirements([{ id: 'x', type: 'socket', names: ['sight'] }], geometryContext(readModel(fs.readFileSync(exportTo(e, 'sm').r.file)), brief));
+  assert.equal(miss.ok, false);
+});
+
+test('consumers art_fp, anchors and the preview: a smooth model with a socket "muzzle" resolves it by either name', () => {
+  const e = smoothEngine();
+  // art_fp: the gun's sockets come from the rig (key "muzzle"), whatever the node is called in the glb
+  const ctx = classCtx('rifle', 4, { engine: e, gun: 'sm', anglesOnly: true });
+  const s = ctx.gunSockets(null);
+  assert.ok(Array.isArray(s.muzzle) && s.muzzle.length === 3 && Array.isArray(s.grip_r), Object.keys(s).join());
+  // anchors: render writes socket_<name> per frame; fx over.anchor takes "muzzle" or "socket_muzzle"
+  const r = e.run('model_render', { name: 'sm', canvas: 'sm_r', size: [64, 64], frames: 1 });
+  assert.deepEqual(r.anchors, ['socket_muzzle', 'socket_grip_r']);
+  const base = e.docs.get('sm_r');
+  assert.ok(Object.values(base.meta.anchors)[0][0].socket_muzzle, 'anchor stored per frame');
+  const dir = tmp();
+  const byPrefixed = e.run('fx_preview', { type: 'muzzle', variant: 'rifle', over: { canvas: 'sm_r', anchor: 'socket_muzzle' }, path: dir });
+  const byExact = e.run('fx_preview', { type: 'muzzle', variant: 'rifle', over: { canvas: 'sm_r', anchor: 'muzzle' }, path: dir });
+  assert.equal(byExact.ok ?? true, byPrefixed.ok ?? true);
+  assert.throws(() => e.run('fx_preview', { type: 'muzzle', variant: 'rifle', over: { canvas: 'sm_r', anchor: 'nope' }, path: dir }), /no anchor "socket_nope"/);
+  // the preview (raster path) of the smooth model works and does not depend on node names
+  const p = e.run('model_preview', { name: 'sm' });
+  assert.ok(p && typeof p === 'object');
+  // internal names stay socket_<name> in the rig info
+  assert.deepEqual(e.run('model_info', { name: 'sm' }).rig.sockets.map((x) => x.name), ['socket_muzzle', 'socket_grip_r']);
 });
 
 // ---------- 2. walk_check with nothing to walk on ----------
@@ -120,12 +236,37 @@ const KITBOX = { name: 'kitbox', unwrap: false, parts: [
   { type: 'cylinder', name: 'pipe', r: 3.3, h: 36, rotate: [0, 0, 90], at: [-18, 8, 14], texture: 'kit_metal', segments: 10 }, { type: 'box', name: 'hatch', w: 12, h: 3, d: 12, at: [0, 20, -14], texture: 'kit_metal_dark' },
 ] };
 
-test('cohesion warning: a seam on a visible face is the first key of the export reply, with a call that raises the score (atlas model)', () => {
+test('cohesion warning: the first fix keeps the atlas (a re-unwrap that moves the seam), tried on a copy and then really raises the score', () => {
+  const e = eng();
+  e.run('model_create', JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'q1-crate.json'), 'utf8')));
+  const home = e.home;
+  e.flush();
+  const atlasBefore = fs.readFileSync(path.join(home, 'canvases', 'crate_uv.json'), 'utf8');
+  const { r } = exportTo(e, 'crate');
+  assert.equal(Object.keys(r)[0], 'texture_warning', 'first line of the reply');
+  const m = /^Texture seam on a visible face \(\d+ edges?: .*cohesion score (\d+)\/100\)\. Fix: art_model unwrap \{name:"crate", unwrap:(\{.*?\})\} \(keeps the atlas; seam moved off the visible face: score (\d+) -> (\d+)\)\. Then export again\.$/.exec(r.texture_warning);
+  assert.ok(m, r.texture_warning);
+  assert.doesNotMatch(r.texture_warning, /unwrap:false/, 'the atlas-dropping call is not offered when an atlas-keeping one works');
+  assert.equal(Number(m[1]), r.cohesion.score);
+  assert.ok(Number(m[4]) > Number(m[1]));
+  // the trial ran on a copy: the real atlas is untouched
+  e.flush();
+  assert.equal(fs.readFileSync(path.join(home, 'canvases', 'crate_uv.json'), 'utf8'), atlasBefore);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'canvases')), ['crate_uv.json']);
+  // follow the call as printed: the atlas stays and the next export really scores what was promised
+  e.run('model_unwrap', { name: 'crate', unwrap: JSON.parse(m[2]) });
+  const next = exportTo(e, 'crate').r;
+  assert.equal(next.texture_warning, undefined);
+  assert.equal(next.cohesion?.score ?? 100, Number(m[4]));
+  assert.ok(e.run('model_info', { name: 'crate' }).unwrap?.canvas === 'crate_uv', 'still unwrapped');
+});
+
+test('cohesion warning: when no re-unwrap helps, unwrap:false is named with one sentence on what it drops (atlas model)', () => {
   const e = eng();
   e.run('model_create', RIFLE);
   const { r } = exportTo(e, 'rifle');
   assert.equal(Object.keys(r)[0], 'texture_warning', 'first line of the reply');
-  assert.match(r.texture_warning, /^Texture seam on a visible face \(\d+ edges?: .*cohesion score (\d+)\/100\)\. Fix: art_model update \{name:"rifle", unwrap:false\} \(.*score \d+ -> \d+/);
+  assert.match(r.texture_warning, /^Texture seam on a visible face \(\d+ edges?: .*cohesion score (\d+)\/100\)\. Fix: art_model update \{name:"rifle", unwrap:false\} \(per-part textures, no seam on a visible face: score \d+ -> \d+\)\. No re-unwrap clears this seam, and unwrap:false drops the atlas \(contact shading, edge wear, painted detail\)\. Then export again\.$/);
   const [, before, after] = /score (\d+)\/100.*?score \d+ -> (\d+)/s.exec(r.texture_warning);
   assert.equal(Number(before), r.cohesion.score);
   assert.ok(Number(after) > Number(before));

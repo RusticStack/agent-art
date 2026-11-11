@@ -472,18 +472,21 @@ function sampleTimes(ck, fps) {
  * Scene for writeGLB: armature node (model name) holding the bone tree (rest TRS), sockets as bone
  * children, the skinned mesh node (skin 0) at the scene root, one animation per skeleton clip
  * (IK / constraints / plants / drivers baked at fps): TRS channels for moving bones, a weights
- * channel for the shapes.
+ * channel for the shapes. exactSockets names the socket nodes <name> instead of socket_<name>.
  */
-export function skinScene(name, S, sk, { fps = 30, clips = null } = {}) {
+export function skinScene(name, S, sk, { fps = 30, clips = null, exactSockets = false } = {}) {
   const nodes = [{ name, children: [] }];
   const index = new Map();
   for (const b of S.bones) { index.set(b.name, nodes.length); nodes.push({ name: b.name, translation: b.t, rotation: b.q, children: [], extras: { head_px: b.head.map(r4), ...(b.limits ? { limits: b.limits } : {}) } }); }
   for (const b of S.bones) nodes[b.parent ? index.get(b.parent) : 0].children.push(index.get(b.name));
   const rest = { local: new Map(S.bones.map((b) => [b.name, { t: b.t, q: b.q, s: [1, 1, 1] }])), morphs: {}, ik: {}, targets: {} };
   for (const [k, s] of skelSockets(S, solvePoseState(S, rest))) {
-    index.set(k, nodes.length);
-    nodes.push({ name: k, matrix: s.local, extras: { socket: k.slice(7) } });
-    nodes[index.get(s.bone)].children.push(index.get(k));
+    // exactSockets (smooth style, or export socket_prefix:false): the node is named exactly <name>
+    const nm = exactSockets ? k.slice(7) : k;
+    if (exactSockets && index.has(nm)) throw new Error(`socket "${nm}" exported under its exact name collides with the bone "${nm}": rename the bone or the socket, or export with socket_prefix:true`);
+    index.set(nm, nodes.length);
+    nodes.push({ name: nm, matrix: s.local, extras: { socket: k.slice(7) } });
+    nodes[index.get(s.bone)].children.push(index.get(nm));
   }
   for (const n of nodes) if (!n.children || !n.children.length) delete n.children;
   const meshNode = nodes.length;
