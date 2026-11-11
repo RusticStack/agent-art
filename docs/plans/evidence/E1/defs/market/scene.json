@@ -1,0 +1,9 @@
+{"action":"create","name":"ms_scene","scene":{"ground":"street","seed":7,"paths":[{"name":"road","points":[[-600,0],[600,0]],"width":256}],"regions":[{"name":"north_walk","polygon":[[-620,-220],[620,-220],[620,-132],[-620,-132]]}]},"parts":[
+ {"type":"model","model":"ms_street","name":"street"},
+ {"type":"model","model":"ms_stall","name":"stall","at":[0,0,-190],"repeat":{"row":{"count":8,"step":140}}},
+ {"type":"group","name":"beds","at":[0,0,180],"repeat":{"row":{"count":6,"step":200}},"parts":[
+ {"type":"model","model":"ms_planter","name":"bed"},
+ {"type":"model","model":"ms_shrub","name":"shrub","on":"bed"}]},
+ {"type":"model","model":"ms_lamp","name":"lamp","repeat":{"along":{"path":"road","spacing":160,"side":"both"}}},
+ {"type":"scatter","name":"crates","model":"ms_crate","on":"north_walk","count":30,"min_distance":40,"avoid":["stall"],"seed":5},
+ {"type":"model","model":"ms_crate","name":"crate_pile","at":[300,0,40],"on":"stall_3","rotate":[0,45,0]}]}

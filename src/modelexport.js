@@ -424,3 +424,54 @@ export const MODEL_EXTRA_OPS = {
   },
 };
 
+
+// ---------- scene documents (src/scene): instanced placements ----------
+/**
+ * Scene placements -> one mesh per placed model and one node per (model, walkable) set: mode "gpu"
+ * = EXT_mesh_gpu_instancing (three.js InstancedMesh, one draw call per material), "nodes" = one node per
+ * placement sharing the mesh (engines without GPU instancing). keep(it) filters instances (zones).
+ * -> {meshes, nodes, sets:[{model, node, count, triangles}]}
+ */
+export function sceneInstanceNodes(built, { mode = 'gpu', keep = null, meshBase = 0 } = {}) {
+  const meshes = [], nodes = [], sets = [], meshOf = new Map(), bySet = new Map();
+  const meshSlot = (key, fn) => { if (!meshOf.has(key)) { meshes.push(fn()); meshOf.set(key, meshBase + meshes.length - 1); } return meshOf.get(key); };
+  for (const it of built.instances) {
+    if (keep && !keep(it)) continue;
+    // a mirrored copy (negative determinant) uses a mirrored mesh (winding flipped) under a positive
+    // transform, so no loader sees a negative scale; a sheared one (no TRS) is baked into its own mesh
+    let M = it.matrix;
+    const mirror = det3x4(M) < 0;
+    if (mirror) M = mulMX(M);
+    const name = it.name ?? `${it.model}_${nodes.length}`;
+    if (!isTRS(M)) {
+      const idx = meshSlot(`baked|${name}|${nodes.length}`, () => ({ name: `${name}_baked`, groups: it.mesh.clone().transform(it.matrix).groups.values() }));
+      nodes.push({ name, mesh: idx, extras: { scene_model: it.model, baked: 'sheared transform (no translation / rotation / scale form): geometry baked in place', ...(it.walkable ? { walkable: true } : {}) } });
+      sets.push({ model: it.model, node: name, count: 1, triangles: it.mesh.triangles, baked: true });
+      continue;
+    }
+    const key = `${it.model}|${mirror ? 1 : 0}|${it.walkable ? 1 : 0}`;
+    if (!bySet.has(key)) bySet.set(key, { model: it.model, mirror, walkable: !!it.walkable, mats: [], names: [], tris: it.mesh.triangles, src: it.mesh });
+    const s = bySet.get(key);
+    s.mats.push(M); s.names.push(name);
+  }
+  for (const s of bySet.values()) {
+    const mi = s.mirror ? meshSlot(`${s.model}|mirror`, () => ({ name: `${s.model}_mirror`, groups: s.src.clone().transform(MX).groups.values() })) : meshSlot(s.model, () => ({ name: s.model, groups: s.src.groups.values() }));
+    const extras = { scene_model: s.model, instances: s.mats.length, names: s.names.slice(0, 200), ...(s.names.length > 200 ? { names_note: `first 200 of ${s.names.length} names` } : {}), ...(s.mirror ? { mirrored: true } : {}), ...(s.walkable ? { walkable: true } : {}) };
+    const name = `${s.model}${s.mirror ? '_mirror' : ''}${s.walkable ? '_walk' : ''}_set`;
+    if (mode === 'gpu') nodes.push({ ...gpuNode(name, mi, { mats: s.mats }, extras), extras });
+    else s.mats.forEach((M, k) => nodes.push({ name: s.names[k], mesh: mi, matrix: M, extras: { scene_model: s.model, ...(s.mirror ? { mirrored: true } : {}), ...(s.walkable ? { walkable: true } : {}) } }));
+    sets.push({ model: s.model, node: name, count: s.mats.length, triangles: s.tris, ...(s.mirror ? { mirrored: true } : {}), ...(s.walkable ? { walkable: true } : {}) });
+  }
+  return { meshes, nodes, sets };
+}
+const MX = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const det3x4 = (M) => M[0] * (M[5] * M[10] - M[6] * M[9]) - M[1] * (M[4] * M[10] - M[6] * M[8]) + M[2] * (M[4] * M[9] - M[5] * M[8]);
+/** M * mirror-x (3x4): the first column negated. */
+const mulMX = (M) => [-M[0], M[1], M[2], M[3], -M[4], M[5], M[6], M[7], -M[8], M[9], M[10], M[11]];
+/** Is the 3x3 part of M a rotation times a per-axis scale (orthogonal columns)? */
+function isTRS(M) {
+  const c = [[M[0], M[4], M[8]], [M[1], M[5], M[9]], [M[2], M[6], M[10]]];
+  const L = c.map((v) => Math.hypot(...v) || 1);
+  for (const [a, b] of [[0, 1], [0, 2], [1, 2]]) if (Math.abs(c[a][0] * c[b][0] + c[a][1] * c[b][1] + c[a][2] * c[b][2]) / (L[a] * L[b]) > 1e-6) return false;
+  return true;
+}

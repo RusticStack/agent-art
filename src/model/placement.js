@@ -19,6 +19,7 @@ function rotPivot(p) {
  * at (px) + cell * grid.
  */
 export function partMatrix(p, grid = 32) {
+  if (p._matrix) return p._matrix.slice(); // a builder part inside a scene group (src/scene/expand.js)
   const t = p.transform || {};
   const at = vec3(t.translate ?? t.at ?? p.at), cell = vec3(t.cell ?? p.cell), rot = vec3(t.rotate ?? p.rotate), sc = vec3(t.scale ?? p.scale, 1);
   const turn = Number(t.turn ?? p.turn ?? 0);

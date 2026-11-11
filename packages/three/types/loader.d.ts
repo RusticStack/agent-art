@@ -8,6 +8,12 @@
 export function loadAsset(source: string | ArrayBuffer | ArrayBufferView | Blob, opts?: LoadOptions): Promise<LoadedAsset>;
 /** @param {import('three/addons/loaders/GLTFLoader.js').GLTF} gltf @returns {AssetMeta} */
 export function readMeta(gltf: import("three/addons/loaders/GLTFLoader.js").GLTF): AssetMeta;
+/**
+ * Count what a scene stores and draws; an InstancedMesh draws its geometry count times in one call per material.
+ * @param {import('three').Object3D} root
+ * @returns {InstanceStats}
+ */
+export function instanceStats(root: import("three").Object3D): InstanceStats;
 export function isLinearFiltered(t: import("three").Texture): boolean;
 /**
  * What an Agent Art file says about itself in `asset.extras`; every field is present only when the file has it.
@@ -35,14 +41,73 @@ export type AssetMeta = {
      */
     generator?: string | undefined;
     /**
+     * a scene document (Agent Art places): how its placements were written
+     */
+    scene?: SceneMeta | undefined;
+    /**
      * the raw asset.extras object ({} when absent)
      */
     extras: Record<string, unknown>;
+};
+/**
+ * asset.extras.scene of a scene document: placements written as instance sets.
+ */
+export type SceneMeta = {
+    /**
+     * 'gpu' (EXT_mesh_gpu_instancing: three.js InstancedMesh) | 'nodes' (one node per placement)
+     */
+    mode: string;
+    /**
+     * instance sets (one per placed model)
+     */
+    sets: number;
+    /**
+     * placements in the file
+     */
+    instances: number;
+    /**
+     * the zone this file holds (per-zone export)
+     */
+    zone?: string | undefined;
+};
+/**
+ * What a loaded scene costs: GLTFLoader turns EXT_mesh_gpu_instancing nodes into InstancedMesh, so N placements of one
+ * model are one geometry and one draw call per material.
+ */
+export type InstanceStats = {
+    /**
+     * mesh objects (an InstancedMesh counts once)
+     */
+    meshes: number;
+    /**
+     * of them, InstancedMesh
+     */
+    instancedMeshes: number;
+    /**
+     * placements drawn by the InstancedMeshes
+     */
+    instances: number;
+    /**
+     * triangles stored (each geometry once)
+     */
+    uniqueTriangles: number;
+    /**
+     * triangles drawn (geometry x instances)
+     */
+    drawnTriangles: number;
+    /**
+     * draw calls (one per mesh and material group)
+     */
+    drawCalls: number;
 };
 export type LoadedAsset = {
     scene: import("three").Group;
     animations: import("three").AnimationClip[];
     meta: AssetMeta;
+    /**
+     * what the scene stores and draws (instancing counted honestly)
+     */
+    instancing: InstanceStats;
     /**
      * The parsed glTF (parser.getDependency for textures a material does not reference).
      */

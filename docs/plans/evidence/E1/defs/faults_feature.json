@@ -1,0 +1,5 @@
+{ "action": "update", "name": "e1_faults", "add": [
+  { "type": "model", "model": "se_planter_bed", "name": "bed_se", "at": [10, 0, 8] },
+  { "type": "model", "model": "se_tree_round", "name": "tree_se", "at": [10, 0, 8], "on": "bed_se" },
+  { "type": "model", "model": "se_bench", "name": "bench_se", "next_to": "bed_se", "side": "-z", "gap": 0.6 }
+] }

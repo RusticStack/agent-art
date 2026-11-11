@@ -222,6 +222,16 @@ const TURRET = { r: 'n', h: 'n', barrel_len: 'n', barrel_r: 'n' };
 // V1 ship parts (shipwing.js airfoil, kitship.js ship_*): chord / le knots [[s, length]] (s = span fraction)
 const AIRFOIL = { span: 'n', root: 'n', tip: 'n', chord: [1], le: [1], tip_size: 'n' };
 const LADDER = { h: 'n', w: 'n' };
+// scene documents (src/scene/expand.js normPlace / normRepeat / repeatFrames / normScatter / normSceneSpec):
+// gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
+// (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
+const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
+// overrides:{<copy name>:{move, at, gap, facing, ..}}: one copy of a repeat edited on its own
+const SCENE_OVERRIDE = { at: 'v', move: 'v', gap: 'n', facing: 'v' };
+const SCENE_PLACE = { gap: 'n', facing: 'v', repeat: SCENE_REPEAT, overrides: 'scene.overrides' };
+const SCENE_GROUP = { parts: 'parts', repeat: SCENE_REPEAT, overrides: 'scene.overrides' };
+const SCENE_SCATTER = { min_distance: 'n', clearance: 'n', within: 'vv', avoid: 'scene.avoid', lift: 'n' };
+const SCENE_SPEC = { paths: 'scene.path', regions: 'scene.region', zones: 'scene.region', open: 'scene.open' };
 export const LENGTHS = {
   // builders
   box: BOXLIKE, inset: BOXLIKE, wall: BOXLIKE, floor: BOXLIKE, slab: BOXLIKE, ledge: BOXLIKE, corner: BOXLIKE,
@@ -320,6 +330,8 @@ export const LENGTHS = {
   gear_set: { ground: 'n', ship_len: 'n', r: 'n', legs: 'vv', cg: 'n' },
   ship_engine: { r: 'n', len: 'n', nozzle_len: 'n', standoff: 'n' },
   ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
+  // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
+  model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -454,6 +466,16 @@ export const SETTING_LENGTHS = {
   'export.cull': { rooms: 'export.cull.box', portals: 'export.cull.box', step: 'n', probe: 'n' },
   'export.cull.box': { min: 'v', max: 'v' },
   'export.damage': { texel: 'n' }, // surface length per damage mask texel
+  // scene documents (src/scene/expand.js; converted through LENGTHS model / group / scatter and DEF_LENGTHS scene)
+  scene: SCENE_SPEC,
+  'scene.path': { points: 'vv', width: 'n' },
+  'scene.region': { polygon: 'vv' },
+  'scene.place': { at: 'v', ...SCENE_PLACE },
+  'scene.transform': { at: 'v', cell: 'cell' },
+  'scene.repeat': SCENE_REPEAT,
+  'scene.repeat.kind': { step: 'nv', r: 'n', spacing: 'n', offset: 'n', start: 'n' },
+  'scene.scatter': SCENE_SCATTER,
+  'scene.override': SCENE_OVERRIDE,
   // remesh / decimate / boolean / cluster_lod / visibility: in model units already (x scale in meshops)
   mesh_op: { voxel: 'units', max_error: 'units', weld: 'units', step: 'units', probe: 'units', distances: 'units', cells: 'units', occluder: 'units' },
 };
@@ -491,6 +513,15 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
+  scene: ['ground', 'seed'],
+  'scene.path': ['name', 'spline', 'walkable'],
+  'scene.region': ['name', 'open'],
+  'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
+  'scene.transform': ['rotate', 'scale', 'turn', 'yaw'],
+  'scene.repeat': ['jitter_turn', 'skip', 'seed'],
+  'scene.repeat.kind': ['count', 'angle', 'face', 'path', 'side'], // ring angle: degrees
+  'scene.scatter': ['name', 'models', 'model', 'count', 'density', 'scale_range', 'on', 'slope_max', 'turn', 'seed', 'walkable'], // density: per 100 m2
+  'scene.override': ['remove', 'on', 'model', 'yaw', 'turn', 'rotate', 'scale', 'float', 'next_to', 'side', 'align', 'walkable', 'cell'],
 };
 const SL = SETTING_LENGTHS;
 
@@ -523,6 +554,9 @@ function conv(v, kind, k) {
   }
   if (kind === 'path2d') return Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? pt.map((x, i) => (i < 3 && isNum(x) ? Number(x) * k : i === 2 && x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, PATH2D_POINT, k) : x)) : pt)) : v;
   if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
+  if (kind === 'parts') return Array.isArray(v) ? v.map((p) => partToInternal(p, k)) : v; // a scene group's own parts
+  if (kind === 'scene.overrides') return isObj(v) ? Object.fromEntries(Object.entries(v).map(([n, o]) => [n, isObj(o) ? convFields(o, SCENE_OVERRIDE, k) : o])) : v;
+  if (kind === 'scene.avoid') return Array.isArray(v) ? v.map((o) => (isObj(o) ? convFields(o, { circle: 'v', polygon: 'vv' }, k) : o)) : v;
   // P1.4: spine = [[x,y,z],..] or {points, tangents (directions, kept), curve, closed}
   if (kind === 'spine') return Array.isArray(v) ? conv(v, 'vv', k) : v && typeof v === 'object' ? { ...v, ...(v.points !== undefined ? { points: conv(v.points, 'vv', k) } : {}) } : v;
   // a length or a length curve [[t, v, v2?], ..] (t is a fraction)
@@ -614,7 +648,18 @@ export const DEF_LENGTHS = {
   materials: { expand: true, k: (v, k) => mapVals(v, (m) => materialLengths(m, k)) },
   morphs: { expand: false, k: (v, k, def) => mapVals(v, (m) => (isObj(m) && isObj(m.set) ? { ...m, set: setLengths(def.parts || [], m.set, k) } : m)) },
   unwrap: { expand: false, k: (v, k) => unwrapLengths(v, k) },
+  scene: { expand: true, k: (v, k) => sceneLengths(v, k) },
 };
+/** def.scene (package E1) lengths times k: path points and widths, region and zone polygons. */
+export function sceneLengths(sc, k) {
+  if (!isObj(sc)) return sc;
+  const out = { ...sc };
+  if (Array.isArray(sc.paths)) out.paths = sc.paths.map((p) => objK(p, SL['scene.path'], k));
+  for (const f of ['regions', 'zones']) if (Array.isArray(sc[f])) out[f] = sc[f].map((r) => objK(r, SL['scene.region'], k));
+  // open: names (kept) or polygons [[x,z],..] (lengths)
+  if (Array.isArray(sc.open)) out.open = sc.open.map((o) => (Array.isArray(o) ? conv(o, 'vv', k) : o));
+  return out;
+}
 /**
  * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
  * metres). Driven by DEF_LENGTHS: by default the fields an expanded definition converts (expand:
@@ -762,7 +807,7 @@ export const ACTION_ARGS = {
   model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
-  model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility'], self: ['hold'] },
+  model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
@@ -777,8 +822,8 @@ export const ACTION_ARGS = {
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
-  model_create: { self: ['unwrap'] }, // the definition itself is stored (metres)
-  model_update: { self: ['unwrap'] },
+  model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults
+  model_update: { self: ['unwrap'], not: ['undo', 'redo'] }, // undo: steps (scene history); redo: refused with a note
   // interior: cell / deck_h / margin / floor_y / window_gap converted in kitops.js (SETTING_LENGTHS
   // generate.interior); mining_colony / market write pixel models (refused with style "smooth")
   model_generate: { not: ['style', 'class', 'texel_density'], self: ['hull', 'ship', 'merge', 'windows', 'textures', 'height', 'length', 'width', 'street', 'platforms', 'bridges', 'zones'] },

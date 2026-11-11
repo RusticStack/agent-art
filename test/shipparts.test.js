@@ -439,6 +439,10 @@ test('review 14: livery and clean-surface models export one palette texture (opa
   assert.ok(mats('pal', { atlas: false }) > 4, 'atlas:false keeps one material per colour');
   e.run('model_create', { name: 'px', unwrap: false, parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#ff0000' }, { type: 'box', w: 8, h: 8, d: 8, at: [10, 0, 0], color: '#00ff00' }] });
   assert.equal(mats('px'), 2, 'no livery: no atlas by default');
+  // a scene that places the ship (twice, instanced) exports the palette too
+  e.run('model_create', { name: 'pal_s', style: 'smooth', livery: 'ivory', unwrap: false, parts: [{ type: 'hull', id: 'pod', length: 6, at: [0, 1.6, 0], color: '@base' }, { type: 'ship_canopy', at: { anchor: 'pod.top_front' } }, { type: 'ship_engine', at: { anchor: 'pod.top_rear' } }] });
+  e.run('model_create', { name: 'yard', style: 'smooth', unwrap: false, parts: [{ type: 'model', model: 'pal_s', name: 'a', at: [-5, 0, 0] }, { type: 'model', model: 'pal_s', name: 'b', at: [5, 0, 0], yaw: 180 }], scene: {} });
+  assert.ok(mats('yard') <= 2, 'scene of livery ships: palette atlas + glass');
 });
 
 test('normal pass (smooth): the airfoil nose shades smooth, the trailing edge and the hinge steps stay crisp; round gear parts bevel and stay round', () => {

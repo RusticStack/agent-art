@@ -1,6 +1,7 @@
 // Rigs: named parts become nodes (joint = pivot) with parent links (moved from model3d.js).
 import { matMul, mRX, mRY, mRZ, applyP, vec3 } from './math.js';
 import { rotPivot, partMatrix } from './placement.js';
+import { isScene } from '../scene/expand.js';
 
 // ---------- rigs: named parts = nodes (joint = pivot), parent links ----------
 const NODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -10,6 +11,7 @@ const NODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
  * go to (its own name, its named parent for unnamed parts, null = the model root mesh).
  */
 export function rigLayout(def) {
+  if (isScene(def)) return null; // scene placements are named for edits, not rig nodes (src/scene)
   const parts = def.parts || [];
   const merge = def.rig?.merge !== false;
   if (merge && !parts.some((p) => p && p.name !== undefined && p.name !== null)) return null;

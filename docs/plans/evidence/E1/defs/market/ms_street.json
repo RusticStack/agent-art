@@ -1,0 +1,1 @@
+{"action":"create","name":"ms_street","origin":"bottom","parts":[{"type":"box","w":1280,"h":8,"d":448,"color":"#9a8f80"},{"type":"box","w":1280,"h":6,"d":96,"at":[0,8,-176],"color":"#b8ad9c"},{"type":"box","w":1280,"h":6,"d":96,"at":[0,8,176],"color":"#b8ad9c"}]}

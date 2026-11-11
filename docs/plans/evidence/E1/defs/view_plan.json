@@ -1,0 +1,1 @@
+{ "action": "preview", "name": "e1_plaza", "renderer": "software", "size": 512, "views": [{ "label": "top (plaza)", "pos": [7, 75, 1], "look": [7, 0, 0], "fov": 45 }, { "label": "game 38 deg (plaza)", "pos": [7, 38, 48], "look": [7, 0, 0], "fov": 50 }] }

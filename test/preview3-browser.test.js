@@ -378,3 +378,27 @@ test('P0.1: a smooth model previews with three.js by default, at its real size (
     b.views.forEach((v, i) => { assert.ok(v.pixels > 200, `${v.view} draws the model`); assert.ok(Math.abs(v.pixels - a.views[i].pixels) <= Math.max(4, a.views[i].pixels * 0.01), `${v.view}: ${v.pixels} vs pixel twin ${a.views[i].pixels}`); });
   } finally { setPreviewService(old); await s.close(); }
 });
+
+test('E1: a mirrored scene instance faces outward in three.js (lit and coloured like its original, not black)', { skip: skipRest }, async () => {
+  const s = new RenderService();
+  const old = setPreviewService(s);
+  try {
+    const e = new Engine({ home: tmp() });
+    const S = { style: 'smooth', unwrap: false };
+    e.run('model_create', { name: 'deck', ...S, class: 'structure', parts: [{ type: 'box', w: 12, h: 0.2, d: 12, color: '#dddddd' }] });
+    e.run('model_create', { name: 'asym', ...S, parts: [{ type: 'box', w: 1, h: 1, d: 1, color: '#3388ff' }, { type: 'wedge', w: 1, h: 0.6, d: 1, at: [1, 0, 0], turn: 1, color: '#ffcc00' }] });
+    e.run('model_create', { name: 'mir', ...S, scene: { ground: 'deck' }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'group', name: 'g', mirror: 'x', parts: [{ type: 'model', model: 'asym', name: 'a', at: [3, 0, 0] }] }] });
+    const r = await e.run('model_preview', { name: 'mir', renderer: 'three', views: ['top'], size: 256 });
+    assert.match(r.renderer, /^three/);
+    const img = decodePNG(Buffer.from(r.image));
+    // colourful pixels (blue box, yellow wedge) on each side of the image centre: the mirrored copy is at -x
+    let left = 0, right = 0;
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * 4, d = img.data;
+      const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+      if (mx > 120 && mx - mn > 80) { if (x < img.width / 2) left++; else right++; }
+    }
+    assert.ok(right > 50, `the original copy is drawn (${right} px)`);
+    assert.ok(left > right * 0.6, `the mirrored copy is drawn lit and coloured, not inside out (${left} px vs ${right} px)`);
+  } finally { setPreviewService(old); await s.close(); }
+});
