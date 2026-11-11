@@ -1,0 +1,53 @@
+[
+ {
+  "file": "template-before",
+  "label": "template seed 7 (baseline)",
+  "triangles": 9244,
+  "materials": 24,
+  "warnings": []
+ },
+ {
+  "file": "twinboom-before",
+  "label": "SV twin boom",
+  "triangles": 9268,
+  "materials": 20,
+  "warnings": []
+ },
+ {
+  "file": "twinboom-after",
+  "label": "V1 twin boom",
+  "triangles": 8652,
+  "materials": 23,
+  "warnings": [],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 135 px, track 144 px; struts 35 px-48.08 px long, 4.56 px thick; centre z 49 px inside the stance"
+  ]
+ },
+ {
+  "file": "manta-before",
+  "label": "SV manta",
+  "triangles": 8862,
+  "materials": 19,
+  "warnings": []
+ },
+ {
+  "file": "manta-after",
+  "label": "V1 manta",
+  "triangles": 8422,
+  "materials": 20,
+  "warnings": [],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 146 px, track 108 px; struts 42.58 px-49.12 px long, 6.48 px thick; centre z 0 px inside the stance"
+  ]
+ },
+ {
+  "file": "lancer-after",
+  "label": "V1 lancer (new layout)",
+  "triangles": 6238,
+  "materials": 20,
+  "warnings": [],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 139 px, track 88 px; struts 50 px-58.3 px long, 5.76 px thick; centre z 0 px inside the stance"
+  ]
+ }
+]

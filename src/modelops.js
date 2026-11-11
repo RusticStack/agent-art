@@ -22,6 +22,7 @@ import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, chan
 import { V2_PRESETS } from './materials.js';
 import { meshOpsFor, loadBaked } from './meshops.js';
 import { expandDef } from './kitparts.js';
+import { shipReply } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
@@ -243,7 +244,7 @@ function partsBrief(s, name) {
   const heaviest = [...s.parts].sort((x, y) => (y.triangles || 0) - (x.triangles || 0)).slice(0, 5);
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
-function summary(def, built) {
+function summary(def, built, { positions = false } = {}) {
   const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
@@ -265,6 +266,9 @@ function summary(def, built) {
   }
   else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
   if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
+  // ship parts (shipkit.js): livery, anchors, gear stance, value / contrast warnings
+  const ship = shipReply(def, (v) => (smooth ? toMetres(def, v) : v), { positions, label: smooth ? ' m' : ' px' });
+  warnings.push(...ship.warnings);
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
@@ -273,6 +277,7 @@ function summary(def, built) {
     ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(warnings.length ? { warnings } : {}),
+    ...(ship.block ? { ship: ship.block } : {}),
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
@@ -469,7 +474,7 @@ function placeFrames(engine, outName, FW, FH, tag, imgs, { durations, loop, proj
 }
 
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'livery', 'surface'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -634,7 +639,7 @@ export const MODEL_OPS = {
   model_info(a) {
     const def = getModel(this, a.name);
     let s;
-    try { s = summary(def, build(this, def)); } catch (e) { s = { error: e.message }; }
+    try { s = summary(def, build(this, def), { positions: true }); } catch (e) { s = { error: e.message }; }
     const opts = Object.fromEntries(MODEL_KEYS.filter((k) => def[k] !== undefined && k !== 'notes').map((k) => [k, def[k]]));
     return { model: def.name, parts_def: def.parts, notes: def.notes, options: opts, ...(def.template ? { template: def.template } : {}), ...s };
   },

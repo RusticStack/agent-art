@@ -18,6 +18,7 @@ import { hullPlacement, hullSurface } from './hull.js';
 import { mulberry32 } from './util.js';
 import { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly } from './assemblies.js';
 import { isInternal, toInternal } from './model/style.js';
+import { shipBegin, shipNeeds } from './shipkit.js';
 
 // ---------- small matrix helpers (3x3 rows) ----------
 const D2R = Math.PI / 180;
@@ -121,7 +122,7 @@ export { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly };
 
 // ---------- expansion ----------
 const cache = new WeakMap(), smoothCache = new WeakMap();
-const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (ASSEMBLIES[p.type] || p.on_hull));
+const needs = (def) => Array.isArray(def.parts) && (def.parts.some((p) => p && (ASSEMBLIES[p.type] || p.on_hull)) || shipNeeds(def));
 /**
  * Expand assemblies and on_hull placements: def -> def (the same object when there is nothing to
  * expand). Generated clips with the same name are merged (union of key times, each assembly's
@@ -135,9 +136,11 @@ export function expandDef(def) {
   }
   if (!def || !needs(def)) return def;
   if (cache.has(def)) return cache.get(def);
+  // ship pass (shipkit.js): anchors, mirror:"x" on assemblies, livery roles and regions, clean surface
+  const ship = shipBegin(def, { rot: rotOf }), D = ship ? ship.def : def;
   const grid = Number(def.grid ?? 32);
   const hulls = new Map();
-  def.parts.forEach((p, i) => { if (p && p.type === 'hull') { hulls.set(i, p); if (p.id !== undefined) hulls.set(p.id, p); if (p.name !== undefined) hulls.set(p.name, p); } });
+  D.parts.forEach((p, i) => { if (p && p.type === 'hull') { hulls.set(i, p); if (p.id !== undefined) hulls.set(p.id, p); if (p.name !== undefined) hulls.set(p.name, p); } });
   const findHull = (k, i) => {
     if (k === undefined && hulls.size) return [...hulls.values()][0];
     const h = hulls.get(k) ?? hulls.get(Number(k));
@@ -145,9 +148,10 @@ export function expandDef(def) {
     return h;
   };
   const out = [], sockets = { ...(def.sockets || {}) }, poses = { ...(def.poses || {}) }, genClips = new Map();
-  const used = new Set(def.parts.filter((p) => p && p.name && !ASSEMBLIES[p.type]).map((p) => p.name));
+  const used = new Set(D.parts.filter((p) => p && p.name && !ASSEMBLIES[p.type]).map((p) => p.name));
   const expandOne = (p, i, depth) => {
     if (depth > 6) throw new Error(`part ${i}: assemblies nest too deep`);
+    if (ship) { const p0 = p; p = ship.at(p, i); if (p !== p0 && p.type === 'hull') for (const [hk, hv] of hulls) if (hv === p0) hulls.set(hk, p); }
     let list = [p];
     if (p.on_hull) {
       const oh = p.on_hull;
@@ -167,7 +171,7 @@ export function expandDef(def) {
     }
     const res = [];
     for (const q of list) {
-      if (!ASSEMBLIES[q.type]) { res.push(q); continue; }
+      if (!ASSEMBLIES[q.type]) { if (ship && depth === 0 && q.type === 'hull') ship.hull(q, i); res.push(q); continue; }
       const F0 = q._frame || { t: [0, 0, 0], R: I3, s: 1 };
       const local = frameOf({ ...q, at: q.at, cell: q.cell }, grid);
       // assembly frame = on_hull frame * own transform
@@ -175,16 +179,18 @@ export function expandDef(def) {
       const N = q.name ?? null;
       if (N !== null && (typeof N !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(N))) throw new Error(`part ${i} (${q.type}): name must be 1-48 letters, digits, _ - .`);
       const id = N ?? q.id ?? `${q.type}${i}`;
-      const k = { node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
+      const k = { ship: ship ? { regions: ship.livery.regions } : null, origin: F.t, node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
       let r;
       try { r = ASSEMBLIES[q.type](q, k); } catch (e) { throw new Error(`part ${i} (${q.type}): ${e.message}${ASSEMBLY_DOCS[q.type] ? `\nusage: ${q.type} {${ASSEMBLY_DOCS[q.type]}}` : ''}`); }
+      if (ship) ship.collect(id, r, (pt) => placePoint(F, pt));
       for (const sub of r.parts) {
         if (!sub) continue;
-        const s2 = { ...sub };
+        let s2 = { ...sub };
         if (s2.parent === undefined && q.parent !== undefined) s2.parent = q.parent;
         for (const key of ['material', 'cast_shadow', 'receive_shadow', 'overlays']) if (q[key] !== undefined && s2[key] === undefined && !s2.glass && !s2.emissive_part) s2[key] = q[key];
         delete s2.emissive_part;
-        if (s2.name) {
+        if (ship) s2 = ship.sub(q.type, s2);
+        if (s2.name && !ASSEMBLIES[s2.type]) { // a nested named assembly registers its own nodes when it expands
           if (used.has(s2.name)) throw new Error(`part ${i} (${q.type}): node "${s2.name}" already exists (give the assembly another name)`);
           used.add(s2.name);
         }
@@ -199,13 +205,14 @@ export function expandDef(def) {
     }
     return res;
   };
-  def.parts.forEach((p, i) => { if (!p) return; out.push(...expandOne(p, i, 0)); });
+  D.parts.forEach((p, i) => { if (!p) return; out.push(...expandOne(p, i, 0)); });
   const clips = { ...Object.fromEntries([...genClips].map(([n, list]) => [n, mergeClips(list)])), ...(def.clips || {}) };
   const next = { ...def, parts: out };
   if (Object.keys(sockets).length) next.sockets = sockets;
   if (Object.keys(poses).length) next.poses = poses;
   if (Object.keys(clips).length) next.clips = clips;
   next._expanded = { from: def.parts.length, parts: out.length, clips: [...genClips.keys()] };
+  if (ship) { next.parts = ship.finish(out); next._expanded.ship = ship.info(); }
   cache.set(def, next);
   return next;
 }

@@ -747,6 +747,22 @@ const TWINS = {
     ] });
     return { g: worldGeo(exportGLB(e, 'r').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles]) } };
   },
+  // V1 ship parts: every new length (airfoil knots, gear, engine, canopy, gear_set legs, anchor offsets)
+  'model_create (ship parts)': (e, k, st) => {
+    const c = e.run('model_create', { name: 's', unwrap: false, ...st, parts: [
+      { type: 'hull', id: 'pod', length: 200 * k, width: 56 * k, height: 50 * k, at: [0, 50 * k, 0], color: '@base' },
+      { type: 'ship_wing', name: 'wing', at: { anchor: 'pod.left', offset: [-20 * k, 0, 0] }, root_x: 24 * k, span: 90 * k, chord: [[0, 70 * k], [0.4, 60 * k], [1, 26 * k]], le: [[0, 40 * k], [1, -10 * k]], tip_shape: 'rounded', tip_size: 10 * k, surfaces: { flap: [0.1, 0.4] } },
+      { type: 'ship_fin', id: 'fin', at: { anchor: 'pod.top_rear' }, span: 36 * k, root: 50 * k, tip: 20 * k },
+      { type: 'airfoil', span: 30 * k, root: 20 * k, tip: 10 * k, at: [0, 120 * k, 0] },
+      { type: 'ship_engine', name: 'eng', at: { anchor: 'wing_l.top', offset: [0, 0, -8 * k] }, r: 10 * k, len: 44 * k, nozzle_len: 9 * k, standoff: 5 * k, nozzle: 'petals' },
+      { type: 'ship_canopy', name: 'canopy', at: { anchor: 'pod.top_front' }, len: 50 * k, w: 28 * k, h: 16 * k, frame: 1.4 * k, sill: 1.2 * k, tub_depth: 12 * k },
+      { type: 'gear_set', name: 'gear', hull: 'pod', ground: 2 * k, ship_len: 240 * k, r: 2.5 * k, cg: 4 * k, foot: 'pad' },
+      { type: 'gear_set', id: 'g2', legs: [[100 * k, 40 * k, 30 * k], [130 * k, 40 * k, -20 * k], [70 * k, 40 * k, -20 * k]], foot: 'wheel' },
+      { type: 'ship_gear', at: [-110 * k, 30 * k, 0], h: 28 * k, r: 2 * k, foot: 'skid', foot_size: 30 * k, door_w: 14 * k, door_d: 20 * k, ship_len: 200 * k },
+    ] });
+    const i = e.run('model_info', { name: 's' }), m = st.style ? (v) => v : (v) => v / 32;
+    return { g: worldGeo(exportGLB(e, 's').g), reply: { create: replyM(c, st), anchors: Object.fromEntries(Object.entries(i.ship.anchors).map(([n, v]) => [n, v.map(m)])) } };
+  },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });
     const u1 = e.run('model_update', { name: 'm', set: { 0: { w: 50 * k, bevel: 2 * k } }, add: [{ type: 'cylinder', name: 'pipe', r: 6 * k, h: 20 * k, at: [0, 40 * k, 0], color: '#777777' }] });

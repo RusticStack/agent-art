@@ -1,0 +1,9 @@
+{"name":"lancer","livery":"arctic","parts":[
+ {"type":"hull","id":"fuse","name":"fuse","length":300,"at":[0,50,0],"plan":[[0,14],[0.15,22],[0.5,24],[0.8,18],[1,2]],"profile":[[0,26,4],[0.3,40,0],[0.6,40,0],[0.85,30,8],[1,16,14]],"section":"soft_box","rings":16,"segments":16,"color":"@base"},
+ {"type":"ship_canopy","name":"canopy","at":{"anchor":"fuse.top_front","offset":[0,-2,10]},"len":72,"w":30,"h":18,"style":"faired"},
+ {"type":"ship_wing","name":"wing","at":[0,54,-30],"root_x":20,"span":120,"root":72,"tip":34,"sweep":-22,"dihedral":-3,"section":"cambered","surfaces":{"flap":[0.1,0.4],"aileron":[0.5,0.85]},"hardpoints":[0.35,0.65]},
+ {"type":"ship_wing","name":"canard","at":[0,62,100],"root_x":18,"span":44,"root":34,"tip":14,"sweep":40,"dihedral":6},
+ {"type":"ship_wing","name":"vtail","at":[0,82,-112],"root_x":6,"span":54,"root":62,"tip":26,"sweep":42,"thickness":0.08,"dihedral":48},
+ {"type":"ship_engine","name":"engine","at":{"anchor":"fuse.top_rear","offset":[0,-2,-20]},"mount":"blended","r":20,"len":96,"nozzle":"petals"},
+ {"type":"gear_set","name":"gear","hull":"fuse","mass":"light","legs":[[0,105],[44,50,-34],[-44,50,-34]]}
+]}
