@@ -1,0 +1,266 @@
+{
+ "rev": "19d3bf0",
+ "table": [
+  {
+   "place": "E1 plaza (as authored, before its check fixes)",
+   "model": "e1_raw",
+   "score": 85,
+   "verdict": "fail",
+   "findings": 3,
+   "errors": 1,
+   "warnings": 0,
+   "fixes": 0,
+   "top": [
+    "check: art_model check finds 12 hard issues (overlap 8, floating 1, off_ground 1, on_path 2): they come first"
+   ],
+   "ms": 4337,
+   "chars": 2163
+  },
+  {
+   "place": "E1 plaza (after its check fixes)",
+   "model": "e1_plaza",
+   "score": 94,
+   "verdict": "needs_work",
+   "findings": 3,
+   "errors": 0,
+   "warnings": 1,
+   "fixes": 0,
+   "top": [
+    "circulation: not reachable from the entrances: landmark tower, se_bench_row_1_1, se_bench_row_1_2, se_bench_1, se_bench_2 a"
+   ],
+   "ms": 4493,
+   "chars": 2475
+  },
+  {
+   "place": "E1 market street (after its check fixes)",
+   "model": "ms_scene",
+   "score": 71,
+   "verdict": "fail",
+   "findings": 6,
+   "errors": 1,
+   "warnings": 2,
+   "fixes": 0,
+   "top": [
+    "layout: cluttered: things stand on 51% of the floor off the paths and 13% of it has 2 m free around; people need clear",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+    "hierarchy: no large forms (6 m or more): nothing frames the place"
+   ],
+   "ms": 1066,
+   "chars": 2432
+  },
+  {
+   "place": "E1 landing platform (after its check fixes)",
+   "model": "lp_scene",
+   "score": 72,
+   "verdict": "needs_work",
+   "findings": 5,
+   "errors": 0,
+   "warnings": 4,
+   "fixes": 0,
+   "top": [
+    "layout: 1 thing people walk to stand over 6 m from every path: booth (kiosk, 19.25 m)",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (44% floor, 48% sky, 8% things); eye 2 nothing but ",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 942,
+   "chars": 2101
+  },
+  {
+   "place": "E2 ring plaza",
+   "model": "ring_plaza_place",
+   "score": 85,
+   "verdict": "needs_work",
+   "findings": 9,
+   "errors": 0,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "layout: the floor is mostly empty: 61% of 1460 m2 is more than 1.5 m from anything (no path, no open area there)",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small",
+    "hierarchy: no plants at all: a garden district needs green"
+   ],
+   "ms": 1525,
+   "chars": 2275
+  },
+  {
+   "place": "E2 tower terrace",
+   "model": "tower_terrace_place",
+   "score": 85,
+   "verdict": "needs_work",
+   "findings": 8,
+   "errors": 0,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "layout: the floor is mostly empty: 56% of 858 m2 is more than 1.5 m from anything (no path, no open area there)",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small",
+    "hierarchy: no plants at all: a garden district needs green"
+   ],
+   "ms": 1617,
+   "chars": 2448
+  },
+  {
+   "place": "E2 Sonnet garden plaza",
+   "model": "garden_plaza_place",
+   "score": 85,
+   "verdict": "needs_work",
+   "findings": 8,
+   "errors": 0,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "layout: the floor is mostly empty: 67% of 1605 m2 is more than 1.5 m from anything (no path, no open area there)",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small",
+    "hierarchy: no plants at all: a garden district needs green"
+   ],
+   "ms": 2380,
+   "chars": 2290
+  },
+  {
+   "place": "E4 garden (help example)",
+   "model": "garden",
+   "score": 87,
+   "verdict": "needs_work",
+   "findings": 6,
+   "errors": 0,
+   "warnings": 2,
+   "fixes": 0,
+   "top": [
+    "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 2097,
+   "chars": 2358
+  },
+  {
+   "place": "bad: empty",
+   "model": "bad_empty",
+   "score": 56,
+   "verdict": "fail",
+   "findings": 10,
+   "errors": 1,
+   "warnings": 4,
+   "fixes": 0,
+   "top": [
+    "layout: the floor is mostly empty: 94% of 1090 m2 is more than 1.5 m from anything (no path, no open area there)",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (47% floor, 47% sky, 6% things); eye 2 nothing but ",
+    "hierarchy: flat: one level and every object in 1 height band (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy"
+   ],
+   "ms": 1653,
+   "chars": 2158
+  },
+  {
+   "place": "bad: clutter",
+   "model": "bad_clutter",
+   "score": 65,
+   "verdict": "fail",
+   "findings": 8,
+   "errors": 1,
+   "warnings": 4,
+   "fixes": 2,
+   "top": [
+    "layout: cluttered: things stand on 53% of the floor off the paths and 1% of it has 2 m free around (11 of 18 8 m block",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+    "hierarchy: no large forms (6 m or more): nothing frames the place"
+   ],
+   "ms": 2170,
+   "chars": 2214
+  },
+  {
+   "place": "bad: lamp_grid",
+   "model": "bad_lamp_grid",
+   "score": 54,
+   "verdict": "fail",
+   "findings": 12,
+   "errors": 1,
+   "warnings": 9,
+   "fixes": 0,
+   "top": [
+    "check: art_model check finds 7 hard issues (on_path 7): they come first",
+    "layout: 14 things people walk to stand over 6 m from every path: lamp_1 (lamp, 8.5 m), lamp_2 (lamp, 8.5 m), lamp_29 (",
+    "composition: 2 of 3 eye shots are dead: eye 1 nothing but floor and sky (45% floor, 47% sky, 8% things); eye 2 nothing but "
+   ],
+   "ms": 2139,
+   "chars": 2193
+  }
+ ],
+ "rounds": {
+  "bad_clutter": [
+   {
+    "round": 1,
+    "score": 65,
+    "verdict": "fail",
+    "fixes": [
+     "1 layout: every scatter thinned to a third",
+     "4 repetition: trees mixes 3 variants of e8_tree"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 87,
+    "verdict": "needs_work",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 87,
+    "verdict": "needs_work",
+    "left": [
+     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+     "hierarchy: no large forms (6 m or more): nothing frames the place"
+    ]
+   }
+  ],
+  "bad_lamp_grid": [
+   {
+    "round": 1,
+    "score": 54,
+    "verdict": "fail",
+    "fixes": []
+   },
+   {
+    "round": 2,
+    "score": 63,
+    "verdict": "needs_work",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 63,
+    "verdict": "needs_work",
+    "left": [
+     "layout: 14 things people walk to stand over 6 m from every path: lamp_1 (lamp, 8.5 m), lamp_2 (lamp, 8.5 m), lamp_29 (lamp, 8.5 ",
+     "composition: 2 of 3 eye shots are dead: eye 1 nothing but floor and sky (45% floor, 47% sky, 8% things); eye 2 nothing but floor and ",
+     "composition: no focal point in 3 eye shots: nothing near the centre or a thirds point stands out by size, colour or light (the larges",
+     "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+     "hierarchy: no large forms (6 m or more): nothing frames the place",
+     "hierarchy: no plants at all: a garden district needs green",
+     "repetition: lamp: 35 identical e8_lamp on a grid over 36.06 m: a lattice reads as a warehouse, not a place"
+    ]
+   },
+   {
+    "round": 1,
+    "score": 63,
+    "verdict": "needs_work",
+    "fixes": [],
+    "after": "the grid suggestion"
+   },
+   {
+    "round": "final",
+    "score": 63,
+    "verdict": "needs_work",
+    "left": [
+     "layout: the floor is mostly empty: 72% of 1090 m2 is more than 1.5 m from anything (no path, no open area there)",
+     "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (45% floor, 46% sky, 9% things); eye 2 nothing but floor and ",
+     "composition: no focal point in 3 eye shots: nothing near the centre or a thirds point stands out by size, colour or light (the larges",
+     "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+     "hierarchy: no large forms (6 m or more): nothing frames the place",
+     "hierarchy: no plants at all: a garden district needs green"
+    ],
+    "after": "the grid suggestion"
+   }
+  ]
+ }
+}

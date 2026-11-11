@@ -1,0 +1,3 @@
+{"action":"create","name":"bad_empty","style":"smooth","scene":{"ground":"deck","seed":1},"parts":[
+ {"type":"model","model":"e8_deck","name":"deck"},
+ {"type":"model","model":"e8_tree","name":"tree","at":[3,0,2]}]}

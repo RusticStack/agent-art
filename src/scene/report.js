@@ -125,7 +125,7 @@ export function settleFixes(issues, def, before, expand, done = new Map(), budge
     if (!x.cands) continue;
     if (done.has(x.key)) { applySettled(x, done.get(x.key)); continue; }
     if (Date.now() - t0 > budgetMs) { x.note = 'fix not checked yet (time budget): check again for it'; delete x.cands; continue; }
-    let ok = null, tried = 0;
+    let ok = null, tried = 0, far = 0;
     for (const c0 of x.cands.slice(0, MAX_CANDS)) {
       // a move that only lands in a scatter is tried again with that scatter told to avoid it (one command)
       for (let c = c0, round = 0; c && round < 2; round++) {
@@ -134,23 +134,28 @@ export function settleFixes(issues, def, before, expand, done = new Map(), budge
         try { S2 = expand(c.fix); } catch { break; }
         const r = passes(x, c, before, S2, def);
         if (r === true) { ok = c; break; }
+        // E8: a long move is not a designer's fix (a lamp moved 17 m): the next candidate (a removal of one copy) or words
+        if (typeof r === 'number') { far = Math.max(far, r); break; }
         c = round === 0 && r.length && r.every((kk) => kk.startsWith('scatter_overlap|')) && c.fix.set ? withAvoid(c, r, def, S2) : null;
       }
       if (ok) break;
     }
-    const st = ok ? { fix: ok.fix, ...(ok.note ? { fix_note: ok.note } : {}) } : { note: `no single edit fixed this without side effects (${tried} tried)${x.hint ? `; ${x.hint}` : ''}` };
+    const st = ok ? { fix: ok.fix, ...(ok.note ? { fix_note: ok.note } : {}) } : { note: `no single edit fixed this without side effects (${tried} tried)${far ? `; a move of ${r2(far)} m was left out (too far for a designer's nudge: move it by hand or remove it)` : ''}${x.hint ? `; ${x.hint}` : ''}` };
     done.set(x.key, st);
     applySettled(x, st);
   }
   return done;
 }
 const applySettled = (x, st) => { delete x.cands; if (st.fix) { x.fix = st.fix; if (st.fix_note) x.fix_note = st.fix_note; } else x.note = st.note; };
-function passes(x, c, before, S2, def) {
+/**
+ * The issues of S2 around what a fix changed (objects moved / added, scatters re-run, everything standing on a
+ * changed object): {keys2, changed, scat}, or null when the fix lost a placement it does not name in remove.
+ */
+function localCheck(before, S2, def, fix, mayLose = null) {
   const k = storedK(def, S2.upm);
   const names2 = new Set([...S2.objects.map((o) => o.name), ...S2.scatters.map((s) => s.name)]);
-  const allowed = new Set(c.fix.remove || []);
-  for (const n of before.names) if (!names2.has(n) && !allowed.has(n)) return false;
-  // what changed: objects moved / added, scatters re-run, plus everything standing on a changed object
+  const allowed = new Set([...(fix.remove || []), ...(mayLose || [])]);
+  for (const n of before.names) if (!names2.has(n) && !allowed.has(n)) return null;
   const changed = new Set();
   for (const o of S2.objects) if (before.mats.get(o.name) !== mhash(o.M)) changed.add(o.name);
   for (const n of before.names) if (!names2.has(n)) changed.add(n);
@@ -158,7 +163,40 @@ function passes(x, c, before, S2, def) {
   const scat = new Set(S2.scatters.filter((s) => before.scat.get(s.name) !== `${s.key}|${s.inst.length}`).map((s) => s.name));
   for (const s of S2.scatters) if (s.targets.some((n) => changed.has(n)) || s.avoidNamed.some((n) => changed.has(n))) scat.add(s.name);
   const local = collect(S2, def, k, null, { only: changed, scat });
-  const keys2 = new Set(local.issues.map((i) => i.key));
+  return { keys2: new Set(local.issues.map((i) => i.key)), changed, scat };
+}
+/**
+ * E8: the longest move of a fix that is not a designer's nudge, in metres, or null. A move may be 2 m or twice the
+ * moved object's size, plus the overlap depth (overlap), the path width and the object (on_path) or 2 m back onto the
+ * ground (off_ground).
+ */
+function longMove(x, fix, S2, def) {
+  const k = storedK(def, S2.upm), upm = S2.upm;
+  let worst = null;
+  for (const [name, ed] of Object.entries(fix.set || {})) {
+    if (!ed || !Array.isArray(ed.move)) continue;
+    const o = S2.byName.get(name);
+    if (!o) continue;
+    const b = S2.boxOf(o), size = Math.max(b.max[0] - b.min[0], b.max[2] - b.min[2]);
+    const d = Math.hypot(Number(ed.move[0]), Number(ed.move[2])) / k;
+    const extra = x.issue === 'overlap' ? (x.depth_m || 0) * upm : x.issue === 'on_path' ? (x.path_half_width_m || 0) * 2 * upm + size : x.issue === 'off_ground' ? 2 * upm : 0;
+    if (d > Math.max(2 * upm, 2 * size) + extra + 1e-6) worst = Math.max(worst ?? 0, d / upm);
+  }
+  return worst;
+}
+/** E8 (the place critique): is a fix clean for art_model check? true, or why not. mayLose: names it renews (a repeat's copies). */
+export function fixClean(before, S2, def, fix, mayLose = null) {
+  const lc = localCheck(before, S2, def, fix, mayLose);
+  if (!lc) return 'it loses a placement';
+  const fresh = [...lc.keys2].filter((kk) => !before.keys.has(kk));
+  return fresh.length ? `new check issue ${fresh[0].split('|').slice(0, 2).join(' ')}` : true;
+}
+function passes(x, c, before, S2, def) {
+  const far = longMove(x, c.fix, S2, def);
+  if (far !== null) return far;
+  const lc = localCheck(before, S2, def, c.fix);
+  if (!lc) return false;
+  const { keys2, changed, scat } = lc;
   if (keys2.has(x.key)) return false;
   // the issue's own key may sit outside the local re-check (a scatter overlap with an unchanged object)
   if (!touches(x.key, changed, scat)) return false;

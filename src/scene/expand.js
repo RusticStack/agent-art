@@ -733,7 +733,8 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
   // sockets of placed models: one marker per placement (socket_<placement>_<socket>), exported as empty nodes
   const markers = [];
   for (const o of objects) for (const [sn, p] of info(o.model).sockets) markers.push({ kind: 'socket', pos: applyP(o.M, p), data: { socket: `${o.name}_${sn}`, placement: o.name, model: o.model, model_socket: sn } });
-  const scene = { spec, objects, byName, groupsOf, scatters, misses, models, ground, upm, tsOf, boxOf, footOf, names: plan.names, plan, surfaceAt, info, markers, notes };
+  // subs: the placed models' own builds (name -> build), read by the place critique (src/scene/critique/)
+  const scene = { spec, objects, byName, groupsOf, scatters, misses, models, ground, upm, tsOf, boxOf, footOf, names: plan.names, plan, surfaceAt, info, markers, notes, subs: built };
   return { def: next, scene, built };
 }
 
