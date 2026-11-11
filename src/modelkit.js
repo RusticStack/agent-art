@@ -3,7 +3,7 @@
 // and draw-call counts. Nothing here runs unless a model has markers or an export asks for it.
 import { Mesh } from './model3d.js';
 import { simplifyMesh } from './lod.js';
-import { resolveSocketNames, socketExtra } from './modelrig.js';
+import { resolveSocketNames, socketExtras } from './modelrig.js';
 
 const f6 = (v) => +(+v).toFixed(6);
 export const ROBLOX_TRIS = 20000;
@@ -64,7 +64,7 @@ export function markerNodes(markers, scale, rig = null, opts = {}) {
     const name = kind === 'light' ? `light_${i}` : `${k.data?.socket ? (opts.socketNames?.get(k) ?? `socket_${k.data.socket}`) : `${kind}_${i}`}`;
     const extras = kind === 'light'
       ? { light: { type: k.data.type, color: k.data.color, intensity: k.data.intensity, range: f6(k.data.range / scale), ...(k.data.angle !== undefined ? { angle: k.data.angle } : {}), ...(Array.isArray(k.data.size) ? { size: k.data.size.map((v) => f6(v / scale)) } : {}), ...(k.dir ? { dir: k.dir.map(f6) } : {}), ...(k.data.shadow !== undefined ? { shadow: k.data.shadow } : {}), ...(k.data.neon ? { neon: true } : {}) } }
-      : { marker: kind, ...Object.fromEntries(Object.entries(k.data || {}).map(([a, b]) => [a, typeof b === 'number' && ['w', 'h', 'd', 'r', 'len'].includes(a) ? f6(b / scale) : b])), ...(k.dir ? { dir: k.dir.map(f6) } : {}), ...(k.data?.socket ? { socket: socketExtra(name, String(k.data.socket)) } : {}) };
+      : { marker: kind, ...Object.fromEntries(Object.entries(k.data || {}).map(([a, b]) => [a, typeof b === 'number' && ['w', 'h', 'd', 'r', 'len'].includes(a) ? f6(b / scale) : b])), ...(k.dir ? { dir: k.dir.map(f6) } : {}), ...(k.data?.socket ? socketExtras(name, String(k.data.socket)) : {}) };
     let parent = null, t = k.pos;
     if (rig && k.node && rig.info.byName.has(k.node)) {
       const n = rig.info.byName.get(k.node), R = n.R, d = [k.pos[0] - n.joint[0], k.pos[1] - n.joint[1], k.pos[2] - n.joint[2]];

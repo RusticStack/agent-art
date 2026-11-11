@@ -7,7 +7,7 @@
 import { Mesh, applyP } from './model3d.js';
 import { solvePoseState, sampleSkelClip, skelClipKeys, poseState, R15_NAMES, qConj, qRot, vecs, inv34 } from './skeleton3d.js';
 import { matMul } from './model3d.js';
-import { lookRotation, resolveSocketNames, socketExtra } from './modelrig.js';
+import { lookRotation, resolveSocketNames, socketExtras } from './modelrig.js';
 
 const { sub, add, mul, dot, len, nrm } = vecs;
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
@@ -485,7 +485,7 @@ export function skinScene(name, S, sk, { fps = 30, clips = null, sockets: socket
   const sn = resolveSocketNames(socks.map(([k, sk2]) => ({ key: k.slice(7), x: sk2.pos[0] })), socketMode, new Map(S.bones.map((b) => [b.name, 'bone'])));
   socks.forEach(([k, s], i) => {
     index.set(sn.names[i], nodes.length);
-    nodes.push({ name: sn.names[i], matrix: s.local, extras: { socket: socketExtra(sn.names[i], k.slice(7)) } });
+    nodes.push({ name: sn.names[i], matrix: s.local, extras: socketExtras(sn.names[i], k.slice(7)) });
     nodes[index.get(s.bone)].children.push(index.get(sn.names[i]));
   });
   for (const n of nodes) if (!n.children || !n.children.length) delete n.children;

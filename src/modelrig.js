@@ -407,6 +407,8 @@ export function resolveSocketNames(entries, mode, taken = new Map()) {
  * <key>_2), so a lookup by extras.socket finds one node; a prefixed node (socket_<key>) keeps the key.
  */
 export const socketExtra = (name, key) => (name === `socket_${key}` ? key : name);
+/** extras of a socket node: {socket: final name} plus socket_group: the shared key when the name differs from it. */
+export const socketExtras = (name, key) => { const s = socketExtra(name, key); return s === key ? { socket: s } : { socket: s, socket_group: key }; };
 
 /**
  * Meshes + nodes + animations for writeGLB: root node (model name, unnamed parts' mesh) with the
@@ -427,7 +429,7 @@ export function rigScene(def, info, opts = {}) {
   const sn = resolveSocketNames(info.sockets.map((s) => ({ key: s.key, exact: s.exact, x: s.world[0] })), opts.sockets, taken);
   info.sockets.forEach((s, k) => {
     index.set(s.name, nodes.length);
-    nodes.push({ name: sn.names[k], translation: s.t, rotation: s.q, extras: { socket: socketExtra(sn.names[k], s.key) } });
+    nodes.push({ name: sn.names[k], translation: s.t, rotation: s.q, extras: socketExtras(sn.names[k], s.key) });
     nodes[index.get(s.parent)].children.push(index.get(s.name));
   });
   const animations = [], clips = {};

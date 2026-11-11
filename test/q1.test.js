@@ -178,7 +178,9 @@ test('sockets: same-named sockets (mirrored, repeated, layout instances) never b
     assert.match(x.r.socket_note, /hp_wing is a mirrored pair: the nodes are hp_wing_l \(\+x\) and hp_wing_r \(-x\)/);
     const l = x.json.nodes.find((n) => n.name === 'hp_wing_l'), r = x.json.nodes.find((n) => n.name === 'hp_wing_r');
     assert.ok(l.translation[0] > 0 && r.translation[0] < 0, 'the +x copy is _l');
-    assert.equal(l.extras.socket, 'hp_wing');
+    // extras.socket is the node's own socket name (unique); socket_group keeps the shared key of the pair
+    assert.equal(l.extras.socket, 'hp_wing_l');
+    assert.equal(l.extras.socket_group, 'hp_wing');
   }
   // the old form: unchanged (two nodes of one name, as before)
   assert.deepEqual(names(exportTo(e, 'wingpair', { socket_prefix: true }).json).filter((n) => /hp_wing/.test(n)), ['socket_hp_wing', 'socket_hp_wing']);
