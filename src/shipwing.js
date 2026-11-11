@@ -108,25 +108,31 @@ export const stationAt = (P, s) => ({ s, x: s * P.span, le: P.le(s), c: P.chord(
 
 /**
  * The airfoil panel mesh. a: wingPlan options + s?:[s0,s1] (span window), c?:[c0,c1] (chord
- * window: control surfaces), segments?:8 (points per surface side), texture|color, caps?:true.
+ * window: control surfaces), segments?:8 (points per surface side), texture|color, caps?:true|false|root|tip.
  */
 export function airfoil(a, ctx) {
   const P = wingPlan(a);
   const sw = Array.isArray(a.s) ? a.s.map(Number) : [0, 1], cw = Array.isArray(a.c) ? a.c.map(Number) : [0, 1];
   const s0 = Math.max(0, Math.min(1, sw[0])), s1 = Math.max(s0, Math.min(1, sw[1])), c0 = Math.max(0, Math.min(1, cw[0])), c1 = Math.max(c0 + 0.02, Math.min(1, cw[1]));
   if (s1 - s0 < 1e-4) throw new Error('airfoil span window s is empty');
-  const N = Math.max(3, Math.min(24, Math.round(fin(a.segments, 8, 'segments'))));
+  // 2 is enough for an aft window (a control surface is nearly flat); a whole section needs 3 or more
+  const N = Math.max(c0 > 0 ? 2 : 3, Math.min(24, Math.round(fin(a.segments, 8, 'segments'))));
   const tex = ctx.tex(a.texture ?? a.color ?? '#c9c5b9');
   const ST = stations(P, s0, s1);
   // chord fractions (cosine spacing: dense at the nose), upper from the trailing edge to the nose, then lower
-  const xs = [...Array(N + 1).keys()].map((i) => c0 + (c1 - c0) * (1 - Math.cos((Math.PI * i) / N)) / 2);
+  // a window from the nose (c0 0) keeps the full chord's points (so its outline matches the full-chord
+  // piece next to it, no seam) and ends at c1; other windows (control surfaces) space N points over the window
+  const cos = (i) => (1 - Math.cos((Math.PI * i) / N)) / 2;
+  const xs = c0 === 0 && c1 < 1 ? [...[...Array(N + 1).keys()].map(cos).filter((x) => x < c1 - 0.02), c1] : [...Array(N + 1).keys()].map((i) => c0 + (c1 - c0) * cos(i));
+  let X = null;
   const ring = (st) => {
     const up = xs.slice().reverse().map((x) => wingPoint(P, st, x, 1));
     const lo = xs.map((x) => wingPoint(P, st, x, -1));
-    const out = [...up];
+    const out = [...up], ox = xs.slice().reverse();
     const closedLE = len(sub(up[up.length - 1], lo[0])) < 1e-6;
-    for (let i = closedLE ? 1 : 0; i < lo.length; i++) out.push(lo[i]);
-    if (len(sub(out[out.length - 1], out[0])) < 1e-6) out.pop();
+    for (let i = closedLE ? 1 : 0; i < lo.length; i++) { out.push(lo[i]); ox.push(xs[i]); }
+    if (len(sub(out[out.length - 1], out[0])) < 1e-6) { out.pop(); ox.pop(); }
+    X ??= ox;
     return out;
   };
   const R = ST.map(ring), M = R[0].length;
@@ -141,8 +147,12 @@ export function airfoil(a, ctx) {
     Q.push({ i, j, P: [A, B, C, D], n: len(n) > 1e-12 ? norm(n) : null, area: len(n) });
   }
   const at = (i, j) => Q[i * M + (((j % M) + M) % M)];
-  // orient quads outward (away from the station centroid)
-  for (const q of Q) if (q.n) { const cen = R[q.i].reduce(add).map((v) => v / M); if (dot(q.n, sub(q.P[0], cen)) < 0) q.n = q.n.map((v) => -v); }
+  // orient quads outward: the ring winding (its Newell normal) against the span direction decides one
+  // sign per strip. A centroid test fails on thin cambered sections (the centroid can lie outside them).
+  const newell = (r) => { let s = [0, 0, 0]; for (let j = 0; j < r.length; j++) s = add(s, cross(r[j], r[(j + 1) % r.length])); return s; };
+  const cenOf = (r) => r.reduce(add).map((v) => v / r.length);
+  const flip = R.slice(0, -1).map((r, i) => { const sp = sub(cenOf(R[i + 1]), cenOf(r)); let w = newell(r); if (len(w) < 1e-9) w = newell(R[i + 1]); return dot(w, sp) < 0; });
+  for (const q of Q) if (q.n && flip[q.i]) q.n = q.n.map((v) => -v);
   const cornerN = (q, ci) => {
     // corner ci of quad q: (i, j), (i, j+1), (i+1, j+1), (i+1, j)
     const vi = q.i + (ci >= 2 ? 1 : 0), vj = q.j + (ci === 1 || ci === 2 ? 1 : 0);
@@ -161,11 +171,26 @@ export function airfoil(a, ctx) {
     m.face(tex, q.P, N4, uvFace(q.P, q.n, tex, true), q.n, 1);
   }
   // end caps: the root (or the window's inboard end) and the outboard end
-  if (a.caps !== false) for (const [r, sgn] of [[R[0], -1], [R[R.length - 1], 1]]) {
+  // caps: true|false|"root"|"tip" or {root?, tip?: chord fraction}: a number caps only the section aft of
+  // it (where a neighbour cut short for a control surface leaves that part of the end open)
+  let caps = a.caps ?? true;
+  if (caps === true || caps === false || caps === 'root' || caps === 'tip') caps = { root: caps === true || caps === 'root' ? 0 : null, tip: caps === true || caps === 'tip' ? 0 : null };
+  else if (!caps || typeof caps !== 'object' || [caps.root, caps.tip].some((v) => v !== undefined && v !== null && !(Number(v) >= 0 && Number(v) < 1))) throw new Error('airfoil caps must be true|false|"root"|"tip" or {root?, tip?: chord fraction 0..1}');
+  for (const [r, sgn, from] of [[R[0], -1, caps.root], [R[R.length - 1], 1, caps.tip]]) {
+    if (from === undefined || from === null) continue;
+    const ca = Number(from) - 1e-9;
     const cen = r.reduce(add).map((v) => v / M);
     const d = P.dihedral * D2R, n = [Math.cos(d) * sgn, Math.sin(d) * sgn, 0];
-    const pts = [...r, cen], tris = r.map((_, j) => [M, j, (j + 1) % M]);
     if (r.every((p) => len(sub(p, cen)) < 1e-6)) continue;
+    // zip the ring from the trailing edge (upper index a, lower index b) toward the nose: no fan from the
+    // centroid, which lies outside a thin cambered section and would fold triangles over
+    const pts = r, tris = [];
+    for (let a0 = 0, b0 = M - 1; b0 - a0 >= 2;) {
+      if (X[a0 + 1] < ca && X[b0 - 1] < ca) break;
+      tris.push([a0, a0 + 1, b0]); a0++;
+      if (b0 - a0 >= 2 && !(X[a0] < ca && X[b0 - 1] < ca)) { tris.push([a0, b0 - 1, b0]); b0--; }
+    }
+    if (!tris.length) continue;
     m.polygon(tex, pts, n, uvFace(pts, n, tex, true), tris, 1);
   }
   return m;

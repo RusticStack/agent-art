@@ -1,0 +1,8 @@
+{"action":"create","name":"hauler","style":"smooth","class":"vehicle_small","livery":{"scheme":"graphite","bands":[0.35]},"parts":[
+ {"type":"hull","id":"body","length":18,"width":4.2,"height":3.6,"at":[0,2.2,0],"plan":[[0,1.4],[0.15,2.1],[0.75,2.1],[0.92,1.6],[1,0.6]],"profile":[[0,2.6,0.6],[0.15,3.4,0],[0.75,3.4,0],[0.92,2.8,0.3],[1,1.6,0.9]],"section":"soft_box","color":"@base"},
+ {"type":"ship_wing","name":"wing","at":{"anchor":"body.top","offset":[0,-0.3,0]},"root_x":1.8,"span":6.5,"root":4.2,"tip":2.0,"sweep":8,"dihedral":-4,"thickness":0.14,"section":"flat_bottom","surfaces":{"flap":[0.05,0.5],"aileron":[0.55,0.9]}},
+ {"type":"ship_engine","name":"eng","at":{"anchor":"wing_l.top","offset":[0,0,0.4]},"mirror":"x","mount":"blended","r":0.9,"len":4.6,"nacelle":"square","nozzle":"rect"},
+ {"type":"ship_wing","name":"tail","at":{"anchor":"body.top_rear","offset":[0,0,-2.4]},"root_x":0.6,"span":2.6,"root":2.8,"tip":1.3,"sweep":35,"dihedral":62,"thickness":0.09},
+ {"type":"ship_canopy","name":"canopy","at":{"anchor":"body.top_front","offset":[0,0,1.6]},"len":3.0,"w":2.4,"h":0.9,"style":"faired","bars":3},
+ {"type":"gear_set","name":"gear","hull":"body","layout":"quad","mass":"heavy"}
+]}

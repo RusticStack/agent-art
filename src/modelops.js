@@ -22,7 +22,7 @@ import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, chan
 import { V2_PRESETS } from './materials.js';
 import { meshOpsFor, loadBaked } from './meshops.js';
 import { expandDef } from './kitparts.js';
-import { shipReply } from './shipkit.js';
+import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
@@ -265,9 +265,11 @@ function summary(def, built, { positions = false } = {}) {
     if (lw) warnings.push(lw);
   }
   else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
-  if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
+  // livery / clean surface: the export packs the colours into one palette texture, so count draw calls
+  if (paletteExport(def)) { const dc = drawCalls(groups); if (dc > 8) warnings.push(`${dc} draw calls on export (${groups.length} materials; plain colours share one palette texture): reuse textures`); }
+  else if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
   // ship parts (shipkit.js): livery, anchors, gear stance, value / contrast warnings
-  const ship = shipReply(def, (v) => (smooth ? toMetres(def, v) : v), { positions, label: smooth ? ' m' : ' px' });
+  const ship = shipReply(def, (v) => (smooth ? toMetres(def, v) : v), { positions, label: smooth ? ' m' : ' px', mesh });
   warnings.push(...ship.warnings);
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
@@ -929,7 +931,7 @@ export const MODEL_OPS = {
       const probe = build(this, def);
       for (const c of probe.tex.used) if (!this.docs.has(`${c}_n`) && !/_n$/.test(c)) this.run('normal_map', { canvas: c }, 'agent');
     }
-    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
+    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: a.atlas === undefined ? paletteExport(def) : !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
     // damage states / fracture: extra files next to the plain glb (which stays unchanged); built and
     // validated before anything is written, so a bad damage arg leaves the previous export intact
     let dmg = null;

@@ -386,10 +386,10 @@ export const NOT_LENGTH = {
   // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
   airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
   ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],
-  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking'],
+  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch'],
   gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed'],
   ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare'],
-  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat'],
+  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */

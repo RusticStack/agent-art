@@ -5,5 +5,5 @@
  {"type":"ship_wing","name":"canard","at":[0,62,100],"root_x":18,"span":44,"root":34,"tip":14,"sweep":40,"dihedral":6},
  {"type":"ship_wing","name":"vtail","at":[0,82,-112],"root_x":6,"span":54,"root":62,"tip":26,"sweep":42,"thickness":0.08,"dihedral":48},
  {"type":"ship_engine","name":"engine","at":{"anchor":"fuse.top_rear","offset":[0,-2,-20]},"mount":"blended","r":20,"len":96,"nozzle":"petals"},
- {"type":"gear_set","name":"gear","hull":"fuse","mass":"light","legs":[[0,105],[44,50,-34],[-44,50,-34]]}
+ {"type":"gear_set","name":"gear","hull":"fuse","mass":"light","legs":[[0,105],[44,50,-54],[-44,50,-54]]}
 ]}

@@ -59,9 +59,10 @@ export function withLightness(hex, L) {
 const r0 = (v) => Math.round(v);
 
 /**
- * Livery of a model: {scheme, roles, regions}. livery: undefined (scheme ivory) | "<scheme>" |
+ * Livery of a model: {scheme, roles, regions, accept}. livery: undefined (scheme ivory) | "<scheme>" |
  * {scheme?, base?, secondary?, accent?, marking?, emissive?, trim?, glass?, metal?, nose?, bands?,
- * spine?, tips?, cowls?}. A string that is not a scheme name (a template's livery canvas) counts as none.
+ * spine?, tips?, cowls?, contrast?:"check"|"accept"}. A string that is not a scheme name (a template's
+ * livery canvas) counts as none.
  */
 export function liveryOf(livery) {
   const o = livery && typeof livery === 'object' && !Array.isArray(livery) ? livery : typeof livery === 'string' && SCHEMES[livery] ? { scheme: livery } : {};
@@ -72,32 +73,38 @@ export function liveryOf(livery) {
     if (typeof o[k] !== 'string' || !HEX.test(o[k])) throw new Error(`livery ${k} must be a colour "#rrggbb", got ${JSON.stringify(o[k])}`);
     roles[k] = o[k].toLowerCase();
   }
+  if (o.contrast !== undefined && o.contrast !== 'check' && o.contrast !== 'accept') throw new Error(`livery contrast must be "check" (default: warn when the ship will not read on a mid-grey backdrop) or "accept" (a deliberate dark or low-contrast scheme), got ${JSON.stringify(o.contrast)}`);
   const role = (v, d) => (v === false || v === null ? null : v === undefined ? d : String(v).replace(/^@/, ''));
   const regions = { nose: role(o.nose, 'accent'), bands: Array.isArray(o.bands) ? o.bands.map(Number).filter((t) => t > 0.02 && t < 0.98) : [], band_role: role(o.band_role, 'accent'), spine: role(o.spine, null), tips: role(o.tips, 'accent'), cowls: role(o.cowls, 'accent') };
   for (const [k, v] of Object.entries(regions)) if (typeof v === 'string' && !ROLES.includes(v)) throw new Error(`livery ${k} must be a role (${ROLES.join('|')}) or false, got "${v}"`);
-  return { scheme, roles, regions };
+  return { scheme, roles, regions, accept: o.contrast === 'accept' };
 }
 
+/** Accent candidates: saturated hues of different families; the fix picks the one farthest from the base and secondary. */
+const ACCENTS = ['#e5622b', '#ffb000', '#2bb3e5', '#3fd0c9', '#e53b6a', '#8fd13f', '#f5f0e6', '#1d2733'];
+const ACCEPT = ' (a deliberate dark or low-contrast scheme: livery:{contrast:"accept"})';
 /**
  * Value / contrast rules on the mid-grey backdrop (L* 50). Each problem comes with the fix: a role
- * colour of the same hue at a lightness that passes. [{role, text, fix:{role: hex}}]
+ * colour of the same hue at a lightness that passes (the accent: the candidate hue farthest from the
+ * base). [{role, text, fix:{role: hex}}]. accept = the livery said contrast:"accept": no warnings.
  */
-export function liveryCheck(roles) {
+export function liveryCheck(roles, { accept = false } = {}) {
+  if (accept) return [];
   const R = VALUE_RULES, out = [], L = (k) => lightness(roles[k]);
   const fmt = (k) => `${k} ${roles[k]} (L* ${r0(L(k))})`;
-  const push = (role, why, hex) => out.push({ role, text: `livery ${fmt(role)}: ${why}. Fix: livery:{${role}:"${hex}"} (L* ${r0(lightness(hex))})`, fix: { [role]: hex } });
+  const push = (role, why, hex) => out.push({ role, text: `livery ${fmt(role)}: ${why}. Fix: livery:{${role}:"${hex}"} (L* ${r0(lightness(hex))})${ACCEPT}`, fix: { [role]: hex } });
   const away = (k, from, gap) => { const l = L(k), up = Math.min(100, from + gap + 3), dn = Math.max(0, from - gap - 3); const pick = (l >= from && up <= 97) || dn < 3 ? up : dn; return withLightness(roles[k], pick); };
   if (Math.abs(L('base') - BACKDROP_L) < R.base_from_backdrop) push('base', `only ${r0(Math.abs(L('base') - BACKDROP_L))} from the mid-grey backdrop (L* ${BACKDROP_L}); the base covers most of the ship and must be at least ${R.base_from_backdrop} L* lighter or darker to read at thumbnail size`, away('base', BACKDROP_L, R.base_from_backdrop));
   const dB = Math.abs(L('secondary') - L('base')), dK = Math.abs(L('secondary') - BACKDROP_L);
   if (dB < R.secondary_from_base || dK < R.secondary_from_backdrop) {
-    // candidates on both sides of the base, keep the first that clears both gaps
+    // candidates on both sides of the base and the backdrop: the nearest lightness that clears both gaps
     const cands = [L('base') + R.secondary_from_base + 3, L('base') - R.secondary_from_base - 3, L('base') - 30, L('base') + 30, BACKDROP_L - R.secondary_from_backdrop - 5, BACKDROP_L + R.secondary_from_backdrop + 5].filter((v) => Math.abs(v - L('base')) >= R.secondary_from_base + 2).filter((v) => v >= 3 && v <= 97 && Math.abs(v - BACKDROP_L) >= R.secondary_from_backdrop + 2);
     const best = cands.sort((a, b) => Math.abs(a - L('secondary')) - Math.abs(b - L('secondary')))[0] ?? (L('base') > 50 ? 25 : 80);
     push('secondary', dB < R.secondary_from_base ? `only ${r0(dB)} from the base; secondary panels need ${R.secondary_from_base} L* to read as separate parts` : `only ${r0(dK)} from the backdrop; it needs ${R.secondary_from_backdrop} L* or the parts painted in it vanish`, withLightness(roles.secondary, best));
   }
   if (deltaE(roles.accent, roles.base) < R.accent_delta_e) {
-    const hex = L('base') > 55 ? '#e5622b' : '#ffb000';
-    out.push({ role: 'accent', text: `livery accent ${roles.accent} is only dE ${r0(deltaE(roles.accent, roles.base))} from the base; an accent needs dE ${R.accent_delta_e} (a saturated hue the base is not). Fix: livery:{accent:"${hex}"}`, fix: { accent: hex } });
+    const hex = ACCENTS.map((h) => [h, Math.min(deltaE(h, roles.base), deltaE(h, roles.secondary) + 10)]).sort((a, b) => b[1] - a[1])[0][0];
+    out.push({ role: 'accent', text: `livery accent ${roles.accent} is only dE ${r0(deltaE(roles.accent, roles.base))} from the base; an accent needs dE ${R.accent_delta_e} (a hue the base is not). Fix: livery:{accent:"${hex}"} (dE ${r0(deltaE(hex, roles.base))})${ACCEPT}`, fix: { accent: hex } });
   }
   if (Math.abs(L('marking') - L('base')) < R.marking_from_base) push('marking', `only ${r0(Math.abs(L('marking') - L('base')))} from the base; numbers and stencils need ${R.marking_from_base} L* to be legible`, withLightness(roles.marking, L('base') > 50 ? Math.max(5, L('base') - R.marking_from_base - 8) : Math.min(95, L('base') + R.marking_from_base + 8)));
   if (L('emissive') < R.emissive_min_l) push('emissive', `glow must be bright (L* ${R.emissive_min_l} or more) to read as light`, withLightness(roles.emissive, R.emissive_min_l + 8));
@@ -107,34 +114,100 @@ export function liveryCheck(roles) {
 // ---------- which definitions use the ship pass ----------
 /** The ship part types (kitship.js) and the airfoil builder. */
 export const SHIP_TYPES = new Set(['ship_wing', 'ship_fin', 'ship_gear', 'gear_set', 'ship_engine', 'ship_canopy', 'airfoil']);
-/** Older ship assemblies whose kit textures turn into livery roles in the clean surface. */
+/** Older ship assemblies whose default kit textures turn into livery roles in the clean surface. */
 export const KIT_SHIP = new Set(['canopy', 'engine', 'thruster', 'wing', 'fin', 'landing_gear', 'intake', 'vent', 'gun_pod', 'hardpoint', 'rcs_quad', 'antenna', 'sensor_dome', 'turret', 'rotary_cannon', 'fairing', 'armor_plate', 'hinge']);
+export const SURFACES = ['clean', 'kit'];
 const CLEAN_MAP = { kit_hull: '@base', kit_armor: '@base', kit_slab: '@base', kit_hull_dark: '@secondary', kit_metal: '@metal', kit_metal_dark: '@trim', kit_glass: '@glass', kit_glow: '@emissive', kit_accent: '@accent', kit_hazard: '@accent' };
 const TEX_KEYS = ['texture', 'color', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'groove', 'plate_texture', 'housing', 'nozzle', 'dark', 'frame', 'glass', 'piston', 'door', 'barrel', 'pad'];
+/** Fields whose strings are never colours (names, text, kinds). */
+const SKIP = new Set(['name', 'id', 'parent', 'type', 'text', 'label', 'anchor', 'canvas', 'model', 'mesh']);
 const isAnchorAt = (at) => !!(at && typeof at === 'object' && !Array.isArray(at) && typeof at.anchor === 'string');
-const hasRole = (p) => Object.values(p).some((v) => (typeof v === 'string' && ROLE_RE.test(v)) || (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).some((x) => typeof x === 'string' && ROLE_RE.test(x))));
+const AT_RE = /^@[A-Za-z_][A-Za-z0-9_]*$/;
+/** Does a part carry a role string (any "@word", valid or not) in a colour field, nested lists of objects included? */
+function walkRoles(v, fn, depth = 0) {
+  if (typeof v === 'string') return AT_RE.test(v) ? fn(v) : v;
+  if (depth > 3 || !v || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.some((x) => x && typeof x === 'object') ? v.map((x) => walkRoles(x, fn, depth + 1)) : v;
+  let o = null;
+  for (const [k, x] of Object.entries(v)) {
+    if (SKIP.has(k) && typeof x === 'string') continue;
+    const y = walkRoles(x, fn, depth + 1);
+    if (y !== x) { o = o || { ...v }; o[k] = y; }
+  }
+  return o || v;
+}
+const hasRole = (p) => { let hit = false; walkRoles(p, (s) => { hit = true; return s; }); return hit; };
 /** Clean low-poly surface: surface:"clean", or a smooth vehicle model that does not ask for surface:"kit". */
 export const cleanSurface = (def) => def.surface === 'clean' || (def.surface !== 'kit' && isSmooth(def) && /^vehicle/.test(String(def.class ?? '')));
+/**
+ * Livery or clean-surface ships export with the palette atlas by default (one texture: a swatch per
+ * colour; glass stays its own material). The implicit clean surface (smooth vehicle class) counts only
+ * when the model uses the ship parts, so other smooth vehicles export as before.
+ */
+export const paletteExport = (def) => !!def.livery || def.surface === 'clean' || (cleanSurface(def) && Array.isArray(def.parts) && def.parts.some((p) => SHIP_TYPES.has(p?.type)));
+/** Draw calls of a built model exported with the palette atlas: one for every plain colour together, one per other material. */
+export function drawCalls(groups) {
+  let flat = 0, other = 0;
+  for (const g of groups) if (!g.overlay && !g.tex.material && g.tex.width * g.tex.height <= 1) flat++; else other++;
+  return (flat ? 1 : 0) + other;
+}
 export function shipNeeds(def) {
   if (!def || !Array.isArray(def.parts)) return false;
-  if ((def.livery && typeof def.livery === 'object') || (typeof def.livery === 'string' && SCHEMES[def.livery]) || cleanSurface(def)) return true;
-  return def.parts.some((p) => p && (SHIP_TYPES.has(p.type) || isAnchorAt(p.at) || hasRole(p)));
+  if ((def.livery && typeof def.livery === 'object') || (typeof def.livery === 'string' && SCHEMES[def.livery]) || def.surface !== undefined || cleanSurface(def)) return true;
+  return def.parts.some((p) => p && (SHIP_TYPES.has(p.type) || isAnchorAt(p.at) || (p.mirror === 'x' && ASSEMBLIES[p.type]) || hasRole(p)));
 }
 
+// ---------- host surfaces (canopy sills, gear bays, engine mounts sit on the hull under them) ----------
+/** Highest (side > 0) or lowest (side < 0) surface point of an unrotated hull above / below (x, z); null when off the hull. */
+export function hullYAt(H, x, z, side = 1) {
+  if (Array.isArray(H.rotate) && H.rotate.some((v) => Number(v))) return null;
+  let S;
+  try { S = hullSurface(H); } catch { return null; }
+  const at = (Array.isArray(H.at) ? H.at : [0, 0, 0]).map(Number), t = S.tOf(z - at[2]);
+  if (!(t >= 0 && t <= 1)) return null;
+  const lx = x - at[0], u0 = side > 0 ? 0.75 : 0.25;
+  let best = null, prev = S.point(t, u0);
+  for (let i = 1; i <= 64; i++) {
+    const q = S.point(t, (u0 + (0.5 * i) / 64) % 1);
+    if ((prev[0] - lx) * (q[0] - lx) <= 0 && Math.abs(q[0] - prev[0]) > 1e-9) { const f = (lx - prev[0]) / (q[0] - prev[0]), y = prev[1] + (q[1] - prev[1]) * f + at[1]; if (best === null || (side > 0 ? y > best : y < best)) best = y; }
+    prev = q;
+  }
+  return best;
+}
+/**
+ * The hull a part sits on: the hull whose top (side 1) or bottom (side -1) surface at the part's world
+ * origin is nearest to it, within reach (px). null when none is.
+ */
+export function hostHull(hulls, o, side = 1, reach = 48) {
+  let best = null, bd = reach;
+  for (const H of hulls) { const y = hullYAt(H, o[0], o[2], side); if (y !== null && Math.abs(y - o[1]) <= bd) { bd = Math.abs(y - o[1]); best = H; } }
+  return best;
+}
+/** World <-> assembly-local points for a frame {t, R (rows), s}. */
+export const toWorld = (F, p) => [0, 1, 2].map((r) => F.t[r] + F.s * (F.R[r][0] * p[0] + F.R[r][1] * p[1] + F.R[r][2] * p[2]));
+export const toLocal = (F, w) => { const d = [w[0] - F.t[0], w[1] - F.t[1], w[2] - F.t[2]]; return [0, 1, 2].map((c) => (F.R[0][c] * d[0] + F.R[1][c] * d[1] + F.R[2][c] * d[2]) / F.s); };
+
 // ---------- the pass ----------
-const MIRROR_SWAP = (s) => s.replace(/_l(?=\.)/g, '\u0000').replace(/_r(?=\.)/g, '_l').replace(/\u0000/g, '_r');
-/** mirror:"x" on an assembly: two parts, <name>_l (+x, the left side) and <name>_r. */
+/** mirror:"x" on an assembly: two parts; each is named <name>_l or <name>_r by the side it lands on (+x = left). */
 function mirrorPart(p) {
   const at = Array.isArray(p.at) ? p.at.map(Number) : isAnchorAt(p.at) ? p.at : [0, 0, 0];
-  const left = Array.isArray(at) ? at[0] >= 0 : true;
-  const sfx = (q, s) => { const o = { ...q }; if (o.name) o.name = `${o.name}_${s}`; if (o.id !== undefined) o.id = `${o.id}_${s}`; return o; };
-  const a = { ...p }; delete a.mirror;
-  const b = { ...a, _mirror: true };
-  if (Array.isArray(at)) b.at = [-at[0], at[1] ?? 0, at[2] ?? 0];
-  else b.at = { ...at, anchor: MIRROR_SWAP(at.anchor), ...(Array.isArray(at.offset) ? { offset: [-Number(at.offset[0] ?? 0), Number(at.offset[1] ?? 0), Number(at.offset[2] ?? 0)] } : {}) };
+  const a = { ...p, _mpair: 'a' }; delete a.mirror;
+  const b = { ...a, _mirror: true, _mpair: 'b' };
+  // the copy lands on the mirror image of the resolved point (an anchor is resolved first, then x is negated)
+  b.at = Array.isArray(at) ? [-at[0], at[1] ?? 0, at[2] ?? 0] : { ...at, _flip: true };
   if (Array.isArray(p.rotate)) b.rotate = [Number(p.rotate[0] ?? 0), -Number(p.rotate[1] ?? 0), -Number(p.rotate[2] ?? 0)];
-  if (p.on_hull && typeof p.on_hull === 'object') { b.on_hull = { ...p.on_hull, u: 1 - Number(p.on_hull.u ?? 0) }; }
-  return left ? [sfx(a, 'l'), sfx(b, 'r')] : [sfx(a, 'r'), sfx(b, 'l')];
+  if (p.on_hull && typeof p.on_hull === 'object') b.on_hull = { ...p.on_hull, u: 1 - Number(p.on_hull.u ?? 0) };
+  return [a, b];
+}
+/** Name a mirrored copy by the side it landed on: x > 0 = _l, x < 0 = _r, x = 0: the first copy _l. */
+function nameSide(p) {
+  if (!p._mpair) return p;
+  const x = Array.isArray(p.at) ? Number(p.at[0]) : p.on_hull ? 0.5 - Number(p.on_hull.u ?? 0) : 0;
+  const s = x > 1e-9 ? 'l' : x < -1e-9 ? 'r' : p._mpair === 'a' ? 'l' : 'r';
+  const o = { ...p }; delete o._mpair;
+  if (o.name) o.name = `${o.name}_${s}`;
+  if (o.id !== undefined) o.id = `${o.id}_${s}`;
+  return o;
 }
 /** Livery regions (nose band, bands, spine stripe) as raised plates on the longest base-coloured hull. */
 function hullRegions(parts, L) {
@@ -155,13 +228,16 @@ const addV = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const r3 = (v) => { const x = Math.round(v * 1000) / 1000; return Object.is(x, -0) ? 0 : x; };
 
 /**
- * Start the ship pass for a definition (null when it uses none of it). helpers: {rot(p) -> 3x3 rows}.
- * Returns {def (mirrors and regions applied), at(p, i), hull(q, i), collect(id, F, r, place), sub(type, part), finish(parts), info()}.
+ * Start the ship pass for a definition (null when it uses none of it). helpers: {rot(p) -> 3x3 rows,
+ * metres (internal units of a smooth model: replies and errors in metres)}.
+ * Returns {def (mirrors and regions applied), at(p, i), hull(q, i), collect(id, r, place), sub(type, part, assembly), finish(parts), info(), len(v)}.
  */
 export function shipBegin(def, helpers) {
   if (!shipNeeds(def)) return null;
+  if (def.surface !== undefined && !SURFACES.includes(def.surface)) throw new Error(`surface must be ${SURFACES.map((s) => `"${s}"`).join(' or ')} ("clean": livery colours, no panel grid; "kit": the painted kit textures), got ${JSON.stringify(def.surface)}`);
   const L = liveryOf(def.livery);
   const clean = cleanSurface(def);
+  const len = (v) => (helpers.metres ? `${r3(v / 32)} m` : `${Math.round(v * 100) / 100} px`);
   let parts = [];
   for (const p of def.parts) parts.push(...(p && p.mirror === 'x' && ASSEMBLIES[p.type] && !(p.type === 'ship_wing' && (p.side ?? 'both') === 'both') ? mirrorPart(p) : [p]));
   parts = hullRegions(parts, L);
@@ -173,12 +249,14 @@ export function shipBegin(def, helpers) {
       throw new Error(`part ${i}: at.anchor "${key}" is not defined ${near.length ? `(${pre} has ${near.map((k) => k.slice(pre.length + 1)).join(', ')})` : `(anchors so far: ${[...new Set([...anchors.keys()].map((k) => k.split('.')[0]))].join(', ') || 'none'}; a part's anchors exist after it, so list the part it refers to first)`}`);
     }
     const off = Array.isArray(ref.offset) ? ref.offset.map(Number) : [0, 0, 0];
-    return addV(anchors.get(key), [off[0] || 0, off[1] || 0, off[2] || 0]).map(r3);
+    const p = addV(anchors.get(key), [off[0] || 0, off[1] || 0, off[2] || 0]);
+    if (ref._flip) p[0] = -p[0];
+    return p.map(r3);
   };
   return {
     def: parts === def.parts ? def : { ...def, parts },
-    clean, livery: L,
-    at(p, i) { return isAnchorAt(p.at) ? { ...p, at: resolve(p.at, i) } : p; },
+    clean, livery: L, len,
+    at(p, i) { return nameSide(isAnchorAt(p.at) ? { ...p, at: resolve(p.at, i) } : p); },
     hull(q, i) {
       // anchors of a hull part: nose, tail, top, bottom, left, right, top_front, top_rear, keel_front, keel_rear
       const id = q.name ?? q.id ?? `hull${i}`;
@@ -194,55 +272,93 @@ export function shipBegin(def, helpers) {
       for (const [k, v] of Object.entries(r.anchors || {})) anchors.set(`${id}${k}`, place(v).map(r3));
       if (r.report) reports.push({ id, ...r.report, ...(r.report.points ? { points: r.report.points.map((q) => place(q).map(r3)) } : {}) });
     },
-    sub(type, s) {
+    sub(type, s, q = {}) {
       if (!clean || !KIT_SHIP.has(type)) return s;
-      const o = { ...s }, map = (v) => (typeof v !== 'string' ? v : CLEAN_MAP[v] ?? (/^kit_(hull|armor|hull_dark|metal|metal_dark|accent)_([0-9a-fA-F]{6})$/.test(v) ? `#${v.slice(-6)}` : v));
+      // an explicit texture on the assembly wins over the livery: only the kit DEFAULTS turn into roles
+      const given = new Set();
+      for (const k of TEX_KEYS) if (typeof q[k] === 'string') given.add(q[k]);
+      if (q.textures && typeof q.textures === 'object') for (const v of Object.values(q.textures)) if (typeof v === 'string') given.add(v);
+      const o = { ...s }, map = (v) => (typeof v !== 'string' || given.has(v) ? v : CLEAN_MAP[v] ?? (/^kit_(hull|armor|hull_dark|metal|metal_dark|accent)_([0-9a-fA-F]{6})$/.test(v) ? `#${v.slice(-6)}` : v));
       for (const k of TEX_KEYS) if (o[k] !== undefined) o[k] = map(o[k]);
       for (const k of ['faces', 'textures']) if (o[k] && typeof o[k] === 'object') o[k] = Object.fromEntries(Object.entries(o[k]).map(([a, v]) => [a, map(v)]));
-      if (o.panel_lines && o.type === 'hull') delete o.panel_lines; // calm panels: no painted / grooved grid on kit pieces
+      if (o.panel_lines && o.type === 'hull' && !q.panel_lines) delete o.panel_lines; // calm panels: no grooved grid on kit pieces
       return o;
     },
     finish(out) {
-      const res = (v) => (typeof v === 'string' && ROLE_RE.test(v) ? L.roles[v.slice(1)] : v);
-      return out.map((p) => {
-        if (!p || !hasRole(p) && !(Array.isArray(p.plates) && p.plates.some((q) => q && ROLE_RE.test(String(q.texture))))) return p;
-        const o = {};
-        for (const [k, v] of Object.entries(p)) {
-          if (k === 'name' || k === 'id' || k === 'parent' || k === 'type' || k === 'text') o[k] = v;
-          else if (k === 'plates' && Array.isArray(v)) o[k] = v.map((q) => (q && typeof q === 'object' ? { ...q, texture: res(q.texture) } : q));
-          else if (v && typeof v === 'object' && !Array.isArray(v) && (k === 'faces' || k === 'textures' || k === 'glass')) o[k] = Object.fromEntries(Object.entries(v).map(([a, x]) => [a, res(x)]));
-          else o[k] = res(v);
-        }
-        return o;
-      });
+      const res = (v) => {
+        if (ROLE_RE.test(v)) return L.roles[v.slice(1)];
+        throw new Error(`unknown livery role "${v}": use ${ROLES.map((r) => `@${r}`).join('|')} (or a colour "#rrggbb")`);
+      };
+      return out.map((p) => (p && typeof p === 'object' ? walkRoles(p, res) : p));
     },
     info() {
-      return { anchors: Object.fromEntries(anchors), reports, warnings: liveryCheck(L.roles), livery: L, clean };
+      return { anchors: Object.fromEntries(anchors), reports, warnings: liveryCheck(L.roles, { accept: L.accept }), livery: L, clean };
     },
   };
 }
 
 // ---------- reply ----------
+/** Volume centroid of a built mesh (divergence theorem over its closed parts; glass included). */
+export function meshCentroid(mesh) {
+  let V = 0; const c = [0, 0, 0];
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    const P = g.pos, I = g.idx;
+    for (let k = 0; k < I.length; k += 3) {
+      const a = [P[I[k] * 3], P[I[k] * 3 + 1], P[I[k] * 3 + 2]], b = [P[I[k + 1] * 3], P[I[k + 1] * 3 + 1], P[I[k + 1] * 3 + 2]], d = [P[I[k + 2] * 3], P[I[k + 2] * 3 + 1], P[I[k + 2] * 3 + 2]];
+      const v = (a[0] * (b[1] * d[2] - b[2] * d[1]) - a[1] * (b[0] * d[2] - b[2] * d[0]) + a[2] * (b[0] * d[1] - b[1] * d[0])) / 6;
+      V += v; for (let q = 0; q < 3; q++) c[q] += (v * (a[q] + b[q] + d[q])) / 4;
+    }
+  }
+  return Math.abs(V) > 1e-9 ? c.map((x) => x / V) : null;
+}
+/** Signed distance from (x, z) to the edge of the convex stance polygon (> 0 inside). */
+function stanceMargin(pts, x, z) {
+  const P = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of P.slice().reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  const H = [...lo.slice(0, -1), ...up.slice(0, -1)];
+  if (H.length < 3) return -Infinity;
+  let m = Infinity;
+  for (let i = 0; i < H.length; i++) { const a = H[i], b = H[(i + 1) % H.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; m = Math.min(m, cr(a, b, [x, z]) / L); }
+  return m;
+}
 /**
- * The create / update / info block of a ship definition: {ship:{livery, anchors, gear?}, warnings:[..]}
- * (empty object when the ship pass did not run). unit(v) -> reply number (metres in smooth, px in pixel).
+ * The create / update / info block of a ship definition: {block:{surface, livery, anchors, stance_*}, warnings:[..]}
+ * (block null when the ship pass did not run). unit(v) -> reply number (metres in smooth, px in pixel);
+ * mesh (the built model) gives the centre of mass and the lowest point for the stance.
  */
-export function shipReply(xdef, unit, { positions = false, label = '' } = {}) {
+export function shipReply(xdef, unit, { positions = false, label = '', mesh = null } = {}) {
   const S = xdef && xdef._expanded && xdef._expanded.ship;
   if (!S) return { block: null, warnings: [] };
   const u = (v) => Math.round(unit(v) * 100) / 100, U = (v) => `${u(v)}${label}`;
-  const groups = {};
+  const groups = {}, warnings = S.warnings.map((w) => w.text);
   for (const k of Object.keys(S.anchors)) { const [p, ...rest] = k.split('.'); (groups[p] || (groups[p] = [])).push(rest.join('.')); }
   const block = {
     surface: S.clean ? 'clean' : 'parts',
-    livery: `${S.livery.scheme}: ${['base', 'secondary', 'accent', 'marking', 'emissive'].map((k) => `${k} ${S.livery.roles[k]}`).join(', ')}`,
+    livery: `${S.livery.scheme}: ${['base', 'secondary', 'accent', 'marking', 'emissive'].map((k) => `${k} ${S.livery.roles[k]}`).join(', ')}${S.livery.accept ? ' (contrast accepted)' : ''}`,
     anchors: positions ? Object.fromEntries(Object.entries(S.anchors).map(([k, v]) => [k, v.map((x) => Math.round(unit(x) * 1e4) / 1e4)])) : Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v.join(' ')])),
   };
   if (!positions && Object.keys(S.anchors).length) block.anchor_use = 'at:{anchor:"<part>.<anchor>", offset?:[x,y,z]} places a later part there; info lists the positions';
+  const cg = mesh && S.reports.some((r) => r.kind === 'gear') ? meshCentroid(mesh) : null;
+  let lowest = Infinity;
+  if (mesh) for (const g of mesh.groups.values()) for (let i = 1; i < g.pos.length; i += 3) lowest = Math.min(lowest, g.pos[i]);
   for (const r of S.reports) if (r.kind === 'gear') {
     const zs = r.points.map((q) => q[2]), xs = r.points.map((q) => q[0]);
     const level = r.points.every((q) => Math.abs(q[1] - r.ground) < 0.05);
-    block[`stance_${r.id}`] = `${r.points.length} legs (${r.layout}): every foot at y ${U(r.ground)} (${level ? 'level' : 'NOT level'}); wheelbase ${U(Math.max(...zs) - Math.min(...zs))}, track ${U(Math.max(...xs) - Math.min(...xs))}; struts ${U(Math.min(...r.struts))}-${U(Math.max(...r.struts))} long, ${U(r.r * 2)} thick${r.cg === undefined ? '' : `; centre z ${U(r.cg)} ${r.cg_inside ? 'inside' : 'OUTSIDE (move the main legs toward the nose or the nose leg forward)'} the stance`}`;
+    let tail = '';
+    const cz = r.cg !== undefined ? r.cg : cg ? cg[2] : undefined, cx = cg ? cg[0] : 0;
+    if (cz !== undefined) {
+      const m = stanceMargin(r.points.map((q) => [q[0], q[2]]), cx, cz), wb = Math.max(...zs) - Math.min(...zs) || 1;
+      const mains = zs.filter((z) => z < Math.max(...zs) - 1e-6), mz = mains.length ? Math.max(...mains) : Math.min(...zs);
+      tail = `; centre of mass ${r.cg !== undefined ? '(given) ' : ''}z ${U(cz)}, ${U(Math.abs(cz - mz))} ${cz >= mz ? 'ahead of' : 'BEHIND'} the main legs, ${m > 0 ? `${U(m)} inside` : `${U(-m)} OUTSIDE`} the stance`;
+      if (m < 0.04 * wb) warnings.push(`gear ${r.id}: the centre of mass (z ${U(cz)}) is ${m > 0 ? `only ${U(m)} inside` : `${U(-m)} outside`} the stance; the ship would tip ${cz < mz ? 'onto its tail' : 'over'}. Fix: move the main legs ${cz < mz ? 'aft' : 'out'} (legs:[[x,z],..]) or the heavy parts ${cz < mz ? 'forward' : 'inboard'}`);
+    }
+    block[`stance_${r.id}`] = `${r.points.length} legs (${r.layout}): every foot at y ${U(r.ground)} (${level ? 'level' : 'NOT level'}); wheelbase ${U(wb0(zs))}, track ${U(Math.max(...xs) - Math.min(...xs))}; struts ${U(Math.min(...r.struts))}-${U(Math.max(...r.struts))} long, ${U(r.r * 2)} thick${tail}`;
+    if (mesh && lowest < r.ground - 0.3) warnings.push(`gear ${r.id}: geometry reaches ${U(r.ground - lowest)} below the ground (y ${U(lowest)}) with the gear down: raise the hull, lengthen the legs (ground lower) or move the low part up`);
   }
-  return { block, warnings: S.warnings.map((w) => w.text) };
+  for (const r of S.reports) if (r.kind === 'canopy' && r.gap > r.tol) warnings.push(`canopy ${r.id}: ${r.why} leaves a gap of up to ${U(r.gap)} under the sill: ${r.fix}`);
+  return { block, warnings };
 }
+const wb0 = (zs) => Math.max(...zs) - Math.min(...zs);

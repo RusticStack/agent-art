@@ -137,7 +137,7 @@ export function expandDef(def) {
   if (!def || !needs(def)) return def;
   if (cache.has(def)) return cache.get(def);
   // ship pass (shipkit.js): anchors, mirror:"x" on assemblies, livery roles and regions, clean surface
-  const ship = shipBegin(def, { rot: rotOf }), D = ship ? ship.def : def;
+  const ship = shipBegin(def, { rot: rotOf, metres: isInternal(def) }), D = ship ? ship.def : def;
   const grid = Number(def.grid ?? 32);
   const hulls = new Map();
   D.parts.forEach((p, i) => { if (p && p.type === 'hull') { hulls.set(i, p); if (p.id !== undefined) hulls.set(p.id, p); if (p.name !== undefined) hulls.set(p.name, p); } });
@@ -179,7 +179,7 @@ export function expandDef(def) {
       const N = q.name ?? null;
       if (N !== null && (typeof N !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(N))) throw new Error(`part ${i} (${q.type}): name must be 1-48 letters, digits, _ - .`);
       const id = N ?? q.id ?? `${q.type}${i}`;
-      const k = { ship: ship ? { regions: ship.livery.regions } : null, origin: F.t, node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
+      const k = { ship: ship ? { regions: ship.livery.regions, hulls: () => [...new Set(hulls.values())], len: ship.len } : null, origin: F.t, frame: F, node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
       let r;
       try { r = ASSEMBLIES[q.type](q, k); } catch (e) { throw new Error(`part ${i} (${q.type}): ${e.message}${ASSEMBLY_DOCS[q.type] ? `\nusage: ${q.type} {${ASSEMBLY_DOCS[q.type]}}` : ''}`); }
       if (ship) ship.collect(id, r, (pt) => placePoint(F, pt));
@@ -189,7 +189,7 @@ export function expandDef(def) {
         if (s2.parent === undefined && q.parent !== undefined) s2.parent = q.parent;
         for (const key of ['material', 'cast_shadow', 'receive_shadow', 'overlays']) if (q[key] !== undefined && s2[key] === undefined && !s2.glass && !s2.emissive_part) s2[key] = q[key];
         delete s2.emissive_part;
-        if (ship) s2 = ship.sub(q.type, s2);
+        if (ship) s2 = ship.sub(q.type, s2, q);
         if (s2.name && !ASSEMBLIES[s2.type]) { // a nested named assembly registers its own nodes when it expands
           if (used.has(s2.name)) throw new Error(`part ${i} (${q.type}): node "${s2.name}" already exists (give the assembly another name)`);
           used.add(s2.name);

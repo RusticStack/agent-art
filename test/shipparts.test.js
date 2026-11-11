@@ -9,9 +9,10 @@ import path from 'node:path';
 import { Engine } from '../src/engine.js';
 import { buildModel } from '../src/model3d.js';
 import { expandDef } from '../src/kitparts.js';
-import { wingPlan, sectionY, stations, airfoil, MIN_TC, AIRFOILS } from '../src/shipwing.js';
-import { liveryOf, liveryCheck, lightness, SCHEMES, BACKDROP_L, VALUE_RULES, shipNeeds } from '../src/shipkit.js';
+import { wingPlan, sectionY, stations, airfoil, MIN_TC, AIRFOILS, stationAt, wingPoint } from '../src/shipwing.js';
+import { liveryOf, liveryCheck, lightness, deltaE, hullYAt, SCHEMES, BACKDROP_L, VALUE_RULES, shipNeeds } from '../src/shipkit.js';
 import { helpText } from '../src/docs.js';
+import { hullSurface } from '../src/hull.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-shipparts-'));
 const engine = () => new Engine({ home: tmp() });
@@ -93,7 +94,7 @@ test('gear_set: every foot reaches the ground and the ship stands level (tricycl
   }
   const e = engine();
   const r = e.run('model_create', { name: 's', unwrap: false, parts: [POD, { type: 'gear_set', name: 'gear', hull: 'pod' }] });
-  assert.match(r.ship.stance_gear, /^3 legs \(tricycle\): every foot at y 0 px \(level\); wheelbase [\d.]+ px, track [\d.]+ px; struts [\d.]+ px-[\d.]+ px long, [\d.]+ px thick; centre z 0 px inside the stance$/);
+  assert.match(r.ship.stance_gear, /^3 legs \(tricycle\): every foot at y 0 px \(level\); wheelbase [\d.]+ px, track [\d.]+ px; struts [\d.]+ px-[\d.]+ px long, [\d.]+ px thick; centre of mass z -?[\d.]+ px, [\d.]+ px ahead of the main legs, [\d.]+ px inside the stance$/);
 });
 
 test('ship_gear: sized from the ship (struts about 2.4 % of its length, heavier for heavy ships), named for a retract clip; legs off the hull are refused with the fix', () => {
@@ -135,10 +136,12 @@ test('ship_engine: the nacelle clears the hull beyond its mount (pylon, podded, 
 // ---------- canopy ----------
 test('ship_canopy: frame bars scale with the canopy (and frame overrides), glass is transparent, tub + seat + lit console inside, hinge clip', () => {
   const bars = (o) => expandDef({ parts: [{ type: 'ship_canopy', ...o }] }).parts.filter((p) => p.type === 'tube');
-  const a = bars({ len: 40, w: 20, h: 12 }), b = bars({ len: 80, w: 40, h: 24 });
-  assert.ok(a.length >= 4 && a.length === b.length);
-  assert.ok(Math.abs(b[0].r / a[0].r - 2) < 1e-6, `bars double with the canopy (${a[0].r} -> ${b[0].r})`);
-  assert.ok(Math.abs(a[0].r - (0.06 * 12 + 0.012 * 40)) < 1e-9);
+  // bars grow with the canopy but stay slim (at most 1.4 px = 4.4 cm): a 3 m canopy gets a frame, not a grille
+  const a = bars({ len: 40, w: 20, h: 12 }), b = bars({ len: 80, w: 40, h: 24 }), c = bars({ len: 96, w: 48, h: 32 });
+  assert.equal(a.length, 3, 'default: the windscreen bow and two sill rails, no ribs');
+  assert.ok(a.length === b.length && b[0].r > a[0].r, `bars grow with the canopy (${a[0].r} -> ${b[0].r})`);
+  assert.ok(Math.abs(a[0].r - (0.035 * 12 + 0.008 * 40)) < 1e-9);
+  assert.ok(c[0].r <= 1.4 && c[0].r / 32 / 3 < 0.016, `a 3 m canopy: bar radius ${c[0].r} px`);
   assert.equal(bars({ frame: 3 })[0].r, 3);
   const x = expandDef({ parts: [{ type: 'ship_canopy', name: 'canopy', bars: 2 }] });
   const glass = x.parts.find((p) => p.name === 'canopy');
@@ -207,7 +210,8 @@ test('value rules: a warning fires with the rule and the fix, and the fix clears
   }
   // the warning text states the rule and the fix
   const w = liveryCheck({ ...SCHEMES.ivory, base: '#808080' })[0];
-  assert.match(w.text, /^livery base #808080 \(L\* 54\): only 4 from the mid-grey backdrop \(L\* 50\); .* at least 25 L\* .* Fix: livery:\{base:"#[0-9a-f]{6}"\} \(L\* \d+\)$/);
+  assert.match(w.text, /^livery base #808080 \(L\* 54\): only 4 from the mid-grey backdrop \(L\* 50\); .* at least 25 L\* .* Fix: livery:\{base:"#[0-9a-f]{6}"\} \(L\* \d+\) \(a deliberate dark or low-contrast scheme: livery:\{contrast:"accept"\}\)$/);
+  assert.deepEqual(liveryCheck({ ...SCHEMES.ivory, base: '#808080' }, { accept: true }), [], 'contrast:"accept" keeps a deliberate scheme quiet');
   assert.ok(Math.abs(lightness(w.fix.base) - BACKDROP_L) >= VALUE_RULES.base_from_backdrop);
   // and through the tool: the create reply carries it in warnings, the fix applied by update clears it
   const e = engine();
@@ -237,7 +241,204 @@ test('clean surface: smooth vehicles and surface:"clean" turn kit panels into li
   assert.equal(expandDef({ parts: old })._expanded.ship, undefined);
 });
 
-test('help: ship-parts section documents the parts, anchors, livery roles, schemes and the value rule', () => {
+test('help: ship-parts section documents the parts, anchors, livery roles, schemes and the value rule; its example builds clean', () => {
   const t = helpText({ topic: '3d', section: 'ship-parts' });
-  for (const s of ['ship_wing', 'ship_fin', 'gear_set', 'ship_gear', 'ship_engine', 'ship_canopy', 'at:{anchor', 'livery', 'surface:"clean"', 'L* 50', '25', ...Object.keys(SCHEMES)]) assert.ok(t.includes(s), `help mentions ${s}`);
+  for (const s of ['ship_wing', 'ship_fin', 'gear_set', 'ship_gear', 'ship_engine', 'ship_canopy', 'at:{anchor', 'livery', 'surface:"clean"', 'L* 50', '25', 'metres', 'atlas:false', 'contrast:"accept"', ...Object.keys(SCHEMES)]) assert.ok(t.includes(s), `help mentions ${s}`);
+  assert.ok(!t.includes('never half sunk'), 'no claim the code does not keep');
+  // the example is a whole ship (the hull fully defined), and it builds with no warnings
+  const ex = t.match(/Example \(px\): (livery:"arctic", parts:\[.*\])\.\s*$/m)[1];
+  const def = Function(`return {${ex}}`)();
+  assert.ok(def.parts[0].plan && def.parts[0].profile && def.parts[0].length, 'the example hull has its length, plan and profile');
+  const r = engine().run('model_create', { name: 'help', unwrap: false, ...def });
+  assert.deepEqual((r.warnings || []).filter((w) => !/power of two/.test(w)), [], JSON.stringify(r.warnings));
+});
+
+// ---------- review fixes (one test per item) ----------
+const groupVerts = (mesh, pred) => { const out = []; for (const [k, g] of mesh.groups) if (pred(k)) for (let i = 0; i < g.pos.length; i += 3) out.push([g.pos[i], g.pos[i + 1], g.pos[i + 2]]); return out; };
+/** Nearest triangle hit by a ray: its group key (or null). */
+function rayHit(mesh, o, d) {
+  let best = Infinity, key = null;
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dt = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const [k, g] of mesh.groups) for (let i = 0; i < g.idx.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((j) => { const q = g.idx[i + j] * 3; return [g.pos[q], g.pos[q + 1], g.pos[q + 2]]; });
+    const e1 = sub3(b, a), e2 = sub3(c, a), p = cr(d, e2), det = dt(e1, p);
+    if (Math.abs(det) < 1e-12) continue;
+    const s = sub3(o, a), u = dt(s, p) / det; if (u < 0 || u > 1) continue;
+    const q = cr(s, e1), v = dt(d, q) / det; if (v < 0 || u + v > 1) continue;
+    const t = dt(e2, q) / det;
+    if (t > 1e-6 && t < best) { best = t; key = k; }
+  }
+  return key;
+}
+
+test('review 1: every nozzle sits on the nacelle axis touching its aft end, and the glow is what you see from behind (named, unnamed, mirrored)', () => {
+  const S = SCHEMES.ivory;
+  for (const nozzle of ['round', 'petals', 'rect']) for (const named of [false, true]) {
+    const r = 12, len = 50, nz = len * 0.2;
+    const p = { type: 'ship_engine', ...(named ? { name: 'eng' } : { id: 'eng' }), at: [30, 40, 0], mount: 'none', intake: 'none', detail: false, mirror: 'x', r, len, nozzle };
+    const def = { livery: 'ivory', parts: [p] };
+    const x = expandDef(def), A = x._expanded.ship.anchors, b = build(def.parts, { livery: 'ivory' });
+    for (const sd of ['_l', '_r']) {
+      const c = A[`eng${sd}.center`], zB = c[2] - len / 2, side = (v) => Math.sign(v[0]) === Math.sign(c[0]);
+      const V = groupVerts(b.mesh, (k) => k.startsWith(S.trim)).filter(side);
+      const cx = V.reduce((s, v) => s + v[0], 0) / V.length, cy = (Math.min(...V.map((v) => v[1])) + Math.max(...V.map((v) => v[1]))) / 2;
+      const tag = `${nozzle}${named ? ' named' : ''}${sd}`;
+      assert.ok(Math.abs(cx - c[0]) < 0.05 * r && Math.abs(cy - c[1]) < 0.05 * r, `${tag}: nozzle centre ${cx},${cy} on the axis ${c[0]},${c[1]}`);
+      const zs = V.map((v) => v[2]);
+      assert.ok(Math.abs(Math.max(...zs) - zB) < 1e-3, `${tag}: nozzle front ${Math.max(...zs)} touches the nacelle end ${zB}`);
+      assert.ok(Math.abs(Math.min(...zs) - (zB - nz)) < 0.1 * nz, `${tag}: nozzle length`);
+      assert.ok(Math.min(...b.mesh.groups.values().flatMap((g) => g.pos.filter((_, i) => i % 3 === 1))) >= c[1] - r * 1.6, `${tag}: nothing drops below the nacelle`);
+      // from behind (on the axis and 0.4 r off it) the first thing a ray meets is the glow
+      for (const [dx, dy] of [[0, 0], [0.4 * r, 0], [0, -0.4 * r]]) {
+        const k = rayHit(b.mesh, [c[0] + dx, c[1] + dy, zB - 200], [0, 0, 1]);
+        assert.ok(k && k.startsWith(S.emissive), `${tag}: from behind at ${dx},${dy} the ray hits ${k}, not the glow`);
+      }
+    }
+  }
+});
+
+test('review 2: a canopy on a sloping nose sits on the hull (no gap under the sill), slim frame, a gap is a warning', () => {
+  const parts = [POD, { type: 'ship_canopy', name: 'canopy', at: { anchor: 'pod.top_front' }, len: 70, w: 34, h: 20 }];
+  const x = expandDef({ parts });
+  const g = x.parts.find((p) => p.name === 'canopy');
+  let worst = -Infinity;
+  const GS = hullSurface(g);
+  for (const [t, , bot] of g.profile) {
+    const z = g.at[2] + (t - 0.5) * g.length, w = GS.extentAt(t).w * 0.95;
+    for (const xx of [-w, 0, w]) { const hy = hullYAt(POD, xx, z, 1); if (hy !== null) worst = Math.max(worst, g.at[1] + bot - hy); }
+  }
+  assert.ok(worst <= 0.01, `glass lower edge up to ${worst} px above the hull`);
+  // the sill rails follow the hull too
+  for (const tb of x.parts.filter((p) => p.type === 'tube' && p.path.length === 11)) for (const q of tb.path) { const hy = hullYAt(POD, q[0], q[2], 1); if (hy !== null) assert.ok(q[1] - hy < 1.5, `rail point ${q} floats ${q[1] - hy} px over the hull`); }
+  const r = engine().run('model_create', { name: 'c', unwrap: false, livery: 'ivory', parts });
+  assert.ok(!(r.warnings || []).some((w) => w.startsWith('canopy')), JSON.stringify(r.warnings));
+  // off the hull: a warning with the gap (unit named) and the fix
+  const off = engine().run('model_create', { name: 'c2', unwrap: false, livery: 'ivory', parts: [POD, { type: 'ship_canopy', id: 'cp', at: [0, 140, 0] }] });
+  assert.ok((off.warnings || []).some((w) => /^canopy cp: .* leaves a gap of up to [\d.]+ px under the sill: .*anchor/.test(w)), JSON.stringify(off.warnings));
+});
+
+test('review 3: mirror:"x" with anchors: a centre-line hull anchor gives two sides, a right-side anchor keeps _l on +x, older assemblies mirror without ship features', () => {
+  const m1 = expandDef({ parts: [POD, { type: 'ship_engine', id: 'side', at: { anchor: 'pod.left' }, rotate: [0, 0, -90], mirror: 'x', r: 8, len: 30 }] }), A1 = m1._expanded.ship.anchors;
+  assert.ok(A1['side_l.mount'][0] > 0 && Math.abs(A1['side_l.mount'][0] + A1['side_r.mount'][0]) < 1e-6, `two sides: ${A1['side_l.mount']} / ${A1['side_r.mount']}`);
+  const m2 = expandDef({ parts: [{ type: 'ship_wing', name: 'wing', span: 100 }, { type: 'ship_engine', id: 'pod', at: { anchor: 'wing_r.top' }, mirror: 'x' }] }), A2 = m2._expanded.ship.anchors;
+  assert.ok(A2['pod_l.mount'][0] > 0 && A2['pod_r.mount'][0] < 0, '_l is the +x side whichever anchor it was given');
+  const hulls = (def) => expandDef(def).parts.filter((p) => p.type === 'hull' || p.type === 'cylinder').length;
+  assert.equal(hulls({ parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }), hulls({ livery: 'ivory', parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }));
+  assert.ok(hulls({ parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }) >= 2 * hulls({ parts: [{ type: 'engine', at: [20, 0, 0] }] }));
+});
+
+test('review 4: the stance uses the built centre of mass, reports the margin to the main legs and warns when the ship would tip', () => {
+  const e = engine();
+  const r = e.run('model_create', { name: 'tail', unwrap: false, parts: [
+    { type: 'hull', id: 'pod', length: 200, width: 50, height: 40, at: [0, 50, 0], section: 'soft_box', color: '@base' },
+    { type: 'ship_engine', id: 'eng', at: [40, 80, -150], mount: 'none', r: 34, len: 160, mirror: 'x' },
+    { type: 'box', w: 40, h: 20, d: 120, at: [0, 70, -130], color: '@secondary' },
+    { type: 'gear_set', name: 'gear', hull: 'pod' }] });
+  assert.match(r.ship.stance_gear, /centre of mass z -[\d.]+ px, [\d.]+ px BEHIND the main legs, [\d.]+ px OUTSIDE the stance/);
+  assert.ok(r.warnings.some((w) => /would tip onto its tail\. Fix: move the main legs aft/.test(w)), JSON.stringify(r.warnings));
+  // cg given: reported as given
+  const g = e.run('model_create', { name: 'given', unwrap: false, parts: [POD, { type: 'gear_set', name: 'gear', hull: 'pod', cg: 0 }] });
+  assert.match(g.ship.stance_gear, /centre of mass \(given\) z 0 px/);
+});
+
+test('review 5: smooth messages give every number in metres with the unit, and a short leg says raise the mount', () => {
+  const e = engine();
+  assert.throws(() => e.run('model_create', { name: 'u', style: 'smooth', class: 'vehicle_small', unwrap: false, parts: [{ type: 'ship_gear', at: [0, 0.3, 0], foot: 'wheel', r: 0.1 }] }), /a 0\.3 m leg is too short for a wheel foot \(it needs more than [\d.]+ m\): raise the mount/);
+  assert.throws(() => e.run('model_create', { name: 'u2', style: 'smooth', class: 'vehicle_small', unwrap: false, parts: [{ type: 'hull', id: 'pod', length: 10, at: [0, 1.5, 0] }, { type: 'gear_set', hull: 'pod', legs: [[0, 3], [3, -2], [-3, -2]] }] }), /legs\[1\] at x 3 m, z -2 m is not under the hull/);
+  assert.throws(() => e.run('model_create', { name: 'u3', style: 'smooth', class: 'vehicle_small', unwrap: false, parts: [{ type: 'hull', id: 'pod', length: 10, at: [0, 0.05, 0] }, { type: 'gear_set', hull: 'pod' }] }), /the mount \(y [\d.]+ m\) is only [\d.]+ m above the ground; a leg needs [\d.]+ m: raise the hull/);
+});
+
+test('review 6: control surfaces turn about their own hinge line (swept, with dihedral), mirrored on the right', () => {
+  const sweep = 40, dihedral = 8;
+  const x = expandDef({ parts: [{ type: 'ship_wing', name: 'wing', span: 120, root: 80, tip: 30, sweep, dihedral, surfaces: { flap: [0.1, 0.45] } }] });
+  const keys = x.clips.control_check.keys[1].parts;
+  const P = wingPlan({ span: 120, root: 80, tip: 30, sweep, dihedral });
+  const h0 = wingPoint(P, stationAt(P, 0.1), 0.74, 0), h1 = wingPoint(P, stationAt(P, 0.45), 0.74, 0);
+  const d = [h1[0] - h0[0], h1[1] - h0[1], h1[2] - h0[2]], L = Math.hypot(...d), ax = d.map((v) => v / L);
+  const rot = ([rx, ry, rz]) => { const [a, b, c] = [rx, ry, rz].map((v) => (v * Math.PI) / 180); const X = [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]], Y = [[Math.cos(b), 0, Math.sin(b)], [0, 1, 0], [-Math.sin(b), 0, Math.cos(b)]], Z = [[Math.cos(c), -Math.sin(c), 0], [Math.sin(c), Math.cos(c), 0], [0, 0, 1]]; const mm = (M, N) => M.map((r) => [0, 1, 2].map((j) => r[0] * N[0][j] + r[1] * N[1][j] + r[2] * N[2][j])); return mm(Z, mm(Y, X)); };
+  for (const [nm, a] of [['wing.l.flap', ax], ['wing.r.flap', [-ax[0], ax[1], ax[2]]]]) {
+    const R = rot(keys[nm].rot), v = R.map((r) => r[0] * a[0] + r[1] * a[1] + r[2] * a[2]);
+    assert.ok(Math.hypot(v[0] - a[0], v[1] - a[1], v[2] - a[2]) < 1e-3, `${nm}: the hinge axis stays put under the turn (${v} vs ${a})`);
+    assert.ok(Math.acos(Math.max(-1, Math.min(1, (R[0][0] + R[1][1] + R[2][2] - 1) / 2))) > (20 * Math.PI) / 180, `${nm} turns`);
+  }
+});
+
+test('review 7: gear bays follow the hull underside, never wider than the hull, and the retracted leg rises into the hull', () => {
+  const x = expandDef({ parts: [POD, { type: 'gear_set', name: 'gear', hull: 'pod' }] });
+  const legs = x.parts.filter((p) => p.type === 'cylinder' && /^gear_\d$/.test(p.name ?? ''));
+  const bays = x.parts.filter((p) => p.type === 'hull' && p.patch);
+  assert.equal(bays.length, 3, 'one hull-patch bay per leg');
+  for (const b of bays) assert.ok(b.patch.u[0] > 0.25 && b.patch.u[1] < 0.75 && b.inset < 0, 'on the lower half of the hull, raised off it');
+  // the up pose lifts the folded leg by at least what hangs below its axis (foot + strut radius)
+  const up = x.clips.gear_retract.keys.at(-1).parts;
+  for (const l of legs) assert.ok(up[l.name].at[1] > l.r * 2, `${l.name} rises ${up[l.name].at[1]} px when folded`);
+});
+
+test('review 8: an explicit texture beats the clean surface everywhere; an invalid surface is an error listing the values', () => {
+  const tank = [{ type: 'box', w: 3, h: 1, d: 5, texture: 'kit_armor' }, { type: 'turret', at: [0, 1, 0], texture: 'kit_hull_dark' }];
+  const used = (def) => new Set(expandDef(def).parts.flatMap((p) => [p.texture, p.color].filter((v) => typeof v === 'string')));
+  const sm = used({ style: 'smooth', class: 'vehicle_small', parts: tank });
+  assert.ok(sm.has('kit_armor') && sm.has('kit_hull_dark'), 'given textures stay (top level and inside an assembly)');
+  assert.throws(() => expandDef({ style: 'smooth', class: 'vehicle_small', surface: 'shiny', parts: tank }), /surface must be "clean" or "kit".*got "shiny"/);
+});
+
+test('review 9: thin cambered wings are closed and outward everywhere (no flipped triangles)', () => {
+  const ctx = texCtx();
+  for (const sweep of [-40, 0, 60]) for (const tip_shape of ['square', 'rounded', 'raked']) {
+    const m = airfoil({ span: 100, root: 60, tip: 18, sweep, thickness: 0.04, tip_thickness: 0.04, section: 'cambered', tip_shape }, ctx);
+    const dir = new Map(); let vol = 0;
+    const key = (g, q) => [0, 1, 2].map((j) => Math.round(g.pos[q * 3 + j] * 1e4)).join(',');
+    for (const g of m.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+      const id = [g.idx[i], g.idx[i + 1], g.idx[i + 2]], P3 = id.map((q) => [g.pos[q * 3], g.pos[q * 3 + 1], g.pos[q * 3 + 2]]);
+      vol += (P3[0][0] * (P3[1][1] * P3[2][2] - P3[1][2] * P3[2][1]) - P3[0][1] * (P3[1][0] * P3[2][2] - P3[1][2] * P3[2][0]) + P3[0][2] * (P3[1][0] * P3[2][1] - P3[1][1] * P3[2][0])) / 6;
+      const K = id.map((q) => key(g, q));
+      for (let e = 0; e < 3; e++) { const d = `${K[e]}>${K[(e + 1) % 3]}`; dir.set(d, (dir.get(d) || 0) + 1); }
+    }
+    let bad = 0;
+    for (const [d, c] of dir) { const [a, b] = d.split('>'); if ((dir.get(`${b}>${a}`) || 0) !== c) bad++; }
+    assert.equal(bad, 0, `sweep ${sweep} ${tip_shape}: ${bad} unmatched edges`);
+    assert.ok(vol > 0, `sweep ${sweep} ${tip_shape}: volume ${vol} (outward)`);
+  }
+});
+
+test('review 10: geometry below the ground with the gear down is a warning; the nacelle clears a curved hull end', () => {
+  const r = engine().run('model_create', { name: 'g', unwrap: false, parts: [POD, { type: 'gear_set', name: 'gear', hull: 'pod' }, { type: 'box', w: 10, h: 10, d: 10, at: [0, -8, 60] }] });
+  assert.ok(r.warnings.some((w) => /geometry reaches [\d.]+ px below the ground/.test(w)), JSON.stringify(r.warnings));
+  for (const mount of ['podded', 'blended']) {
+    const x = expandDef({ parts: [POD, { type: 'ship_engine', id: 'e', at: { anchor: 'pod.top_rear' }, mount, r: 12, len: 90 }] });
+    const c = x._expanded.ship.anchors['e.center'];
+    for (const z of [-45, -20, 0, 20, 45]) { const hy = hullYAt(POD, 0, c[2] + z, 1); if (hy !== null) assert.ok(c[1] - 12 >= hy - 1e-6, `${mount}: nacelle bottom ${c[1] - 12} under the hull top ${hy} at z ${c[2] + z}`); }
+  }
+});
+
+test('review 11 + 12: roles resolve inside lists, an unknown role lists the valid ones; the accent fix contrasts with the base; contrast:"accept"', () => {
+  const x = expandDef({ livery: 'sand', parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '@base', insets: [{ face: 'front', rect: [1, 1, 4, 4], depth: 1, texture: '@trim' }] }] });
+  assert.equal(x.parts[0].insets[0].texture, SCHEMES.sand.trim);
+  assert.throws(() => expandDef({ livery: 'sand', parts: [{ type: 'box', color: '@hull' }] }), /unknown livery role "@hull": use @base\|@secondary\|@accent/);
+  for (const [base, accent] of [['#e36c5d', '#f96d49'], ['#df8d3f', '#d0ab64'], ['#3f8f88', '#2f6f6a']]) {
+    const w = liveryCheck({ ...SCHEMES.ivory, base, accent }).find((q) => q.fix.accent);
+    assert.ok(w && deltaE(w.fix.accent, base) >= VALUE_RULES.accent_delta_e, `accent fix ${w?.fix.accent} on base ${base}`);
+  }
+  const e = engine();
+  const q = e.run('model_create', { name: 'stealth', unwrap: false, livery: { base: '#4a4f55', secondary: '#3a3e44', contrast: 'accept' }, parts: [POD] });
+  assert.ok(!(q.warnings || []).some((w) => w.startsWith('livery')), JSON.stringify(q.warnings));
+  assert.throws(() => expandDef({ livery: { contrast: 'maybe' }, parts: [POD] }), /contrast/);
+});
+
+test('review 14: livery and clean-surface models export one palette texture (opaque + glass); atlas:false and plain pixel models keep their materials', () => {
+  const e = engine();
+  const parts = [POD, { type: 'ship_canopy', at: { anchor: 'pod.top_front' } }, { type: 'ship_engine', at: { anchor: 'pod.top_rear' } }, { type: 'gear_set', hull: 'pod' }];
+  const r = e.run('model_create', { name: 'pal', unwrap: false, livery: 'ivory', parts });
+  assert.ok(!(r.warnings || []).some((w) => /materials/.test(w)), JSON.stringify(r.warnings));
+  const mats = (name, extra = {}) => { const out = e.run('model_export', { name, path: path.join(tmp(), `${name}.glb`), ...extra }); const g = fs.readFileSync(out.file); const n = g.readUInt32LE(12); return JSON.parse(g.subarray(20, 20 + n).toString('utf8')).materials.length; };
+  assert.ok(mats('pal') <= 2, 'palette atlas + glass');
+  assert.ok(mats('pal', { atlas: false }) > 4, 'atlas:false keeps one material per colour');
+  e.run('model_create', { name: 'px', unwrap: false, parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#ff0000' }, { type: 'box', w: 8, h: 8, d: 8, at: [10, 0, 0], color: '#00ff00' }] });
+  assert.equal(mats('px'), 2, 'no livery: no atlas by default');
+});
+
+test('review 15: control surfaces cost under twice the plain wing', () => {
+  const tris = (p) => { let t = 0; for (const g of build([p]).mesh.groups.values()) t += g.idx.length / 3; return t; };
+  const plain = tris({ type: 'ship_wing', name: 'w' }), surf = tris({ type: 'ship_wing', name: 'w', surfaces: { flap: [0.1, 0.45], aileron: [0.55, 0.9] } });
+  assert.ok(surf < 2 * plain, `${plain} -> ${surf} triangles`);
 });
