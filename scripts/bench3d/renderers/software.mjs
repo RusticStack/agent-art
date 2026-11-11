@@ -38,7 +38,8 @@ export function cellsOf(img, n, S) {
 }
 
 export async function views({ engine, model, size }, ids) {
-  const r = await engine.run('model_preview', { name: model, views: ids, size }, 'agent');
+  // renderer "software" always: smooth models default to the three.js preview (a headless browser), and a sheet has to be the same on every machine
+  const r = await engine.run('model_preview', { name: model, views: ids, size, renderer: 'software' }, 'agent');
   const sheet = toImage(r.image);
   const cells = cellsOf(sheet, ids.length, size);
   const out = new Map();
@@ -54,7 +55,7 @@ export async function views({ engine, model, size }, ids) {
 export async function detail({ engine, model, size }, target = {}) {
   if (!target.camera) return null;
   try {
-    const r = await engine.run('model_preview', { name: model, views: [{ ...target.camera, label: 'detail' }], size }, 'agent');
+    const r = await engine.run('model_preview', { name: model, views: [{ ...target.camera, label: 'detail' }], size, renderer: 'software' }, 'agent');
     const sheet = toImage(r.image);
     return (cellsOf(sheet, 1, size) || [sheet])[0];
   } catch { return null; }

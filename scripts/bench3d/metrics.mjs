@@ -84,7 +84,8 @@ export async function assetMetrics(engine, name, { exportDir, wantWalk = false, 
   out.triangles = I.triangles;
   out.parts = Array.isArray(I.parts) ? parts.length : I.parts?.count ?? 0;
   out.part_types = Object.fromEntries(Object.keys(partTypes).sort().map((k) => [k, partTypes[k]]));
-  out.px_per_unit = scale;
+  // style smooth: the model's units are metres (cameras and previews take metres), so one unit is one "px per unit"
+  out.px_per_unit = I.style === 'smooth' ? 1 : scale;
   // style smooth (P0.1): model_info gives size_m (metres) and texel_density (px per metre) instead of size_units
   const smooth = I.style === 'smooth';
   out.size_m = smooth && I.size_m ? I.size_m.map(r3) : I.size_units ? I.size_units.map(r3) : null;

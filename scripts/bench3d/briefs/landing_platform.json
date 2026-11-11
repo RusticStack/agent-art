@@ -1,0 +1,160 @@
+{
+  "id": "landing_platform",
+  "title": "Landing platform with a parked ship",
+  "class": "environment",
+  "prompt": "I need a landing platform for a small space port: an open pad where light ships touch down, built out over a cloud sea. Players walk across it on foot, so it is a place first and a set of props second.\n\nThe pad is flat and about 20 m across. It has painted markings (an H or a ring, edge stripes, a lane line), a ring of landing lights set around its edge, a small control booth with a window at one side, and railings along the open edges so nobody walks off. One small ship is parked on the pad: it has a hull, wings or fins, and its own landing legs, and it is about 6 to 10 m long. Leave room to walk around the ship and across the pad.\n\nUse the agent-art tools. Name the model `landing_platform` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "landing_platform",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "landing_platform",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 90,
+    "max_minutes": 60
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 14,
+      "max": 40,
+      "weight": 0.5,
+      "why": "a pad about 20 m across",
+      "say": "The longest side of the model is between 14 m and 40 m."
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 3,
+      "max": 15,
+      "weight": 0.5,
+      "why": "the booth and the ship stand above the pad",
+      "say": "The model is between 3 m and 15 m high."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 250,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 250 triangles."
+    },
+    {
+      "id": "pad",
+      "type": "walkable_area",
+      "critical": true,
+      "min_m2": 150,
+      "why": "an open pad to walk and land on",
+      "say": "At least 150 square metres of open pad you can stand on: floor at one level with 1.8 m of clear space above it."
+    },
+    {
+      "id": "ship",
+      "type": "instances",
+      "critical": true,
+      "min_count": 1,
+      "min_pieces": 6,
+      "height_m": {
+        "min": 1.2,
+        "max": 6
+      },
+      "width_m": {
+        "min": 4,
+        "max": 14
+      },
+      "grounded": true,
+      "prefer": "largest",
+      "why": "a small ship parked on the pad",
+      "say": "A parked ship: one assembly of at least 6 separate pieces, 1.2 m to 6 m tall and 4 m to 14 m long, standing on the pad (touching it through its landing legs)."
+    },
+    {
+      "id": "booth",
+      "type": "instances",
+      "critical": true,
+      "min_count": 1,
+      "min_pieces": 3,
+      "height_m": {
+        "min": 2.2,
+        "max": 6
+      },
+      "width_m": {
+        "min": 2,
+        "max": 8
+      },
+      "grounded": true,
+      "prefer": "smallest",
+      "why": "a control booth at the edge",
+      "say": "A control booth: one assembly of at least 3 pieces, 2.2 m to 6 m tall and 2 m to 8 m wide, standing on the pad (a different piece group from the ship)."
+    },
+    {
+      "id": "markings",
+      "type": "markings",
+      "critical": true,
+      "min_count": 3,
+      "max_height_m": 0.15,
+      "on_floor_m": 0.3,
+      "why": "painted markings on the pad",
+      "say": "At least 3 flat markings on the pad (stripes, an H, a ring, edge lines): pieces no more than 0.15 m tall lying on the pad surface, or painted areas of a clearly different colour, each at least 4% of the model's size across."
+    },
+    {
+      "id": "lights",
+      "type": "instances",
+      "min_count": 6,
+      "height_m": {
+        "min": 0.1,
+        "max": 1
+      },
+      "width_m": {
+        "max": 0.8
+      },
+      "grounded": true,
+      "spread_m": 12,
+      "why": "a ring of landing lights",
+      "say": "At least 6 landing lights: small pieces up to 1 m tall and 0.8 m across, standing on the pad, with at least 12 m between the two farthest."
+    },
+    {
+      "id": "railings",
+      "type": "instances",
+      "min_count": 3,
+      "height_m": {
+        "min": 0.8,
+        "max": 1.5
+      },
+      "width_m": {
+        "min": 2
+      },
+      "depth_m": {
+        "max": 0.35
+      },
+      "grounded": true,
+      "spread_m": 8,
+      "why": "railings along the open edges",
+      "say": "At least 3 railing runs: assemblies 0.8 m to 1.5 m tall, at least 2 m long and no more than 0.35 m thick, standing on the pad, with at least 8 m between the two farthest."
+    }
+  ],
+  "soft": [
+    "It reads as a landing pad you could fly into: clear markings, lights at the edge, a booth with a window, railings.",
+    "The ship is a recognisable small craft with an original shape, not a box with wings.",
+    "Booth, railings and lights are scaled for people (a 1.8 m figure fits through the booth door height).",
+    "Markings and lights are placed with intent: the H or ring is centred, the lights follow the edge.",
+    "Colour is limited and purposeful: a neutral pad with two or three accent colours that carry from the markings to the ship."
+  ],
+  "detail_focus": "^(booth|control|ship)",
+  "critique": {
+    "class": "structure",
+    "style": "smooth"
+  },
+  "scene": true,
+  "sheet": {
+    "figure": true
+  }
+}

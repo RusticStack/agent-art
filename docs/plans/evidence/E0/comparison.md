@@ -54,3 +54,29 @@ three.js:
   appear in these sheets and was not caused by clipping (the same stripes show with the sea box removed).
 - Eye 2 is the weakest of the three automatic eye views. The picker avoids views that are mostly an adjacent surface
   (near fraction above 35 per cent of the probe) but a canopy overhead is not adjacent, so it passes.
+
+## Review fixes (round 2)
+
+Before and after sheets of the same call (software, 256 px tiles, shots eye, plan, aerial, walk x3, figure on), made
+with the committed round-1 code and with the fixed code. Scenes are in this folder (scene_*.json).
+
+- review_hangar_before / _after: a 30 x 20 x 8 m hangar with a roof. Before, every eye and walk frame stood on the roof
+  (y 10.1 m) and the plan and aerial showed a grey lid. After, the eyes stand 1.7 m over the floor, inside, looking at the
+  ship; plan and aerial are a section (cut at 1.7 m over the floor: walls, ship and crates show, the roof is gone). The
+  reply says "floor_choice: guessed, no walk area is tagged: covered floor (interior) at 0 m, 526 m2, ceiling 8 m above;
+  roof slab at 8.4 m, 625 m2 skipped; override: floor:<height> or at:[x, z]" and "section: plan and aerial are cut at
+  1.7 m ... cut:false keeps the roof".
+- review_corridor_before / _after: a 2.5 x 30 x 3 m corridor. Before, two of three eyes were on the roof (y 4.9 m). After,
+  all eyes and the three walk frames are inside, looking down the corridor, with a figure beside the line of sight.
+- review_terrace_before / _after: stepped terraces with stairs. Before, the last walk frame looked off the edge (nothing
+  drawn). After, the frames stay on the ground ring and the last one looks at the terraces; one eye stands on the
+  3 m terrace and is labelled L2 (the reply lists 3 levels).
+- review_cloudsmall_before / _after: a 20 x 14 m deck over a 2 km cloud plane. Before, the footprint was 2 km, the eyes
+  and figures stood on the cloud (y -117 m). After, the plane is left out (a note says so), the footprint is the deck and
+  everything stands on the deck.
+- review_spike_software_before / _after and review_spike_three_before / _after: the spike plaza (se_cloudy) with the
+  reviewer's arguments. The plaza has no roof over its deck, so nothing is cut and the shots stay on the deck; eye 3
+  moved to a raised planter edge. Both renderers show the same shots, positions and floors.
+
+Not changed: the spike layout scene (se_scene) still reports size_m [0, 0, 0] in the budget action after merging
+next/3d (instanced model parts have no bounds). Q1 owns that.
