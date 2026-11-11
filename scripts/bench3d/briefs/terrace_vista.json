@@ -1,0 +1,147 @@
+{
+  "id": "terrace_vista",
+  "title": "Terrace with a view of the distant city",
+  "class": "environment",
+  "prompt": "I need a terrace for a sci-fi city level: a place players walk out onto to look at the skyline. The terrace is the part they stand on, and the view is part of the asset, so model the distant buildings too (simple, but with real shapes and their own silhouettes).\n\nThe terrace is about 14 m by 10 m, one flat deck with a low parapet or railing around the open sides. Put seating on it (benches or a lounge) and planting (planters, hedges or a few small trees) so it feels lived in, with room left to walk. Looking out from it there are at least two distant structures, towers, domes or bridges, set well apart in depth: one a medium distance away (around 15 to 25 m) and another much farther (50 m or more), so the view has layers.\n\nUse the agent-art tools. Name the model `terrace_vista` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "terrace_vista",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "terrace_vista",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 90,
+    "max_minutes": 60
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 60,
+      "max": 250,
+      "weight": 0.5,
+      "why": "the terrace plus a far skyline",
+      "say": "The longest side of the model (terrace and distant structures together) is between 60 m and 250 m."
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 12,
+      "max": 120,
+      "weight": 0.5,
+      "why": "towers stand above the terrace",
+      "say": "The model is between 12 m and 120 m high."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 250,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 250 triangles."
+    },
+    {
+      "id": "terrace",
+      "type": "walkable_area",
+      "critical": true,
+      "min_m2": 80,
+      "why": "a terrace to stand on",
+      "say": "At least 80 square metres of open terrace you can stand on: floor at one level with 1.8 m of clear space above it."
+    },
+    {
+      "id": "seating",
+      "type": "instances",
+      "critical": true,
+      "min_count": 4,
+      "height_m": {
+        "min": 0.3,
+        "max": 1.2
+      },
+      "width_m": {
+        "min": 0.8,
+        "max": 3.5
+      },
+      "depth_m": {
+        "max": 1.2
+      },
+      "aspect_min": 1.6,
+      "grounded": true,
+      "why": "seating on the terrace",
+      "say": "At least 4 seats: low assemblies 0.3 m to 1.2 m tall, 0.8 m to 3.5 m long, no more than 1.2 m deep and at least 1.6 times as long as deep, standing on the terrace."
+    },
+    {
+      "id": "planting",
+      "type": "instances",
+      "min_count": 3,
+      "height_m": {
+        "min": 0.3,
+        "max": 6
+      },
+      "width_m": {
+        "min": 0.5,
+        "max": 6
+      },
+      "aspect_max": 1.6,
+      "grounded": true,
+      "why": "planters, hedges or small trees",
+      "say": "At least 3 planting pieces: assemblies 0.3 m to 6 m tall and 0.5 m to 6 m across, less than 1.6 times as long as deep (so not a bench), standing on the terrace (a piece counts as seating or planting, not both)."
+    },
+    {
+      "id": "parapet",
+      "type": "instances",
+      "min_count": 1,
+      "height_m": {
+        "min": 0.6,
+        "max": 1.6
+      },
+      "width_m": {
+        "min": 8
+      },
+      "fill_max": 0.5,
+      "grounded": true,
+      "why": "a low parapet or railing on the open sides",
+      "say": "A parapet or railing: one connected run (corners allowed) 0.6 m to 1.6 m tall and at least 8 m long on its longest side, standing on the terrace and not a solid block (its pieces cover no more than half of the footprint of the box around it)."
+    },
+    {
+      "id": "vista",
+      "type": "depth_layers",
+      "critical": true,
+      "min_layers": 2,
+      "min_distance_m": 12,
+      "min_separation_m": 10,
+      "height_m": {
+        "min": 5
+      },
+      "width_m": {
+        "min": 2
+      },
+      "why": "distant structures at different depths",
+      "say": "At least two distant structures (each at least 5 m tall and 2 m wide, not touching the terrace) in two depth layers: the first at least 12 m from the edge of the terrace, the next at least 10 m farther out than the first."
+    }
+  ],
+  "soft": [
+    "The view has layers: a nearer structure with detail, a farther one that reads as a silhouette, maybe a third as haze.",
+    "The distant structures have distinct shapes (a spire, a dome, a bridge), not copies of one box.",
+    "The terrace feels designed: seating faces the view, planting softens the edge, a path stays open to walk.",
+    "The skyline is arranged so that, from the terrace, the nearer buildings frame the farther ones.",
+    "Colour supports depth: warmer and more saturated near, cooler and paler far."
+  ],
+  "detail_focus": "^(bench|seat|lounge|planter)",
+  "critique": {
+    "class": "structure",
+    "style": "smooth"
+  },
+  "scene": true,
+  "sheet": {
+    "figure": true
+  }
+}

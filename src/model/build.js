@@ -5,7 +5,7 @@ import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
 import { matMul, mT, mS } from './math.js';
-import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale } from './style.js';
+import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, withBuildClass } from './style.js';
 import { Mesh } from './mesh.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
@@ -30,7 +30,7 @@ export function buildModel(def0, ctx) {
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
-  return ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx));
+  return withBuildClass(def, () => (ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx))));
 }
 function buildDef(def0, def, ctx) {
   if (!ctx.genAware && (def !== def0 || def.parts.some((p) => p && GEN_TYPES.has(p.type)))) ctx = withGen(ctx);
@@ -52,6 +52,8 @@ function buildDef(def0, def, ctx) {
     try {
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
+      // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
+      if (Array.isArray(p.scale) && p.scale.some((v) => Array.isArray(v))) throw new Error(`scale is the placement scale: a number or [sx, sy, sz] (got ${JSON.stringify(p.scale)}). A scale curve along a loft is scale_along:[[t, s], ..] or [start, end]`);
       const M = partMatrix(p, grid);
       let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
       // a placed model in other units (a pixel model with scale != 32 inside smooth, or the reverse):
@@ -125,7 +127,10 @@ function buildDef(def0, def, ctx) {
       for (const [k, mm] of mats.entries()) {
         const c = mats.length > 1 ? local.clone() : local;
         if (k > 0 && type !== 'model') for (const { f } of c.faces) f.pid = ids.n++;
-        c.transform(mm); into.add(c); tris += c.triangles;
+        c.transform(mm);
+        // never report a broken part as built: any non-finite vertex is an error
+        for (const g of c.groups.values()) for (let q = 0; q < g.pos.length; q++) if (!Number.isFinite(g.pos[q])) throw new Error(`built geometry has a non-finite coordinate (NaN): check the numbers in this part (sizes, scale, rotate, at)`);
+        into.add(c); tris += c.triangles;
         const b = c.bounds();
         pb = pb ? { min: pb.min.map((v, q) => Math.min(v, b.min[q])), max: pb.max.map((v, q) => Math.max(v, b.max[q])) } : b;
       }
@@ -137,7 +142,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       partBounds[i] = pb;
-      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
