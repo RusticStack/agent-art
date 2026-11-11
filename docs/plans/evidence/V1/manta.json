@@ -1,0 +1,13 @@
+{"name":"manta","surface":"clean","livery":"sand","parts":[
+ {"type":"hull","id":"body","name":"body","length":270,"at":[0,40,0],"plan":[[0,84],[0.14,128],[0.34,132],[0.6,96],[0.85,40],[1,6]],"profile":[[0,24,0],[0.3,30,0],[0.6,30,2],[0.85,22,8],[1,14,12]],"section":{"points":[[0,1],[0.5,0.85],[0.85,0.35],[1,0],[0.75,-0.55],[0.35,-0.9],[-0.35,-0.9],[-0.75,-0.55],[-1,0],[-0.85,0.35],[-0.5,0.85]]},"rings":14,"segments":22,"crease":28,"color":"@base"},
+ {"type":"hull","id":"spine","name":"spine","length":180,"at":[0,52,20],"plan":[[0,20],[0.3,24],[0.7,22],[0.92,12],[1,4]],"profile":[[0,30,0],[0.35,38,0],[0.7,36,2],[0.9,24,6],[1,12,8]],"section":{"points":[[0,1],[0.6,1],[1,0.4],[1,-1],[-1,-1],[-1,0.4],[-0.6,1]]},"rings":12,"segments":14,"crease":30,"color":"@secondary"},
+ {"type":"ship_canopy","name":"canopy","on_hull":{"hull":"spine","t":0.7,"u":0,"lift":-1},"len":64,"w":36,"h":22},
+ {"type":"ship_engine","name":"engine","at":[40,60,-100],"mount":"blended","r":17,"len":70,"mirror":"x"},
+ {"type":"ship_fin","name":"tipfin","at":[126,52,-70],"span":50,"root":76,"tip":30,"sweep":30,"thickness":0.1,"dihedral":-50,"mirror":"x"},
+ {"type":"ship_wing","name":"canard","at":[0,56,62],"root_x":62,"span":42,"root":32,"tip":18,"sweep":28,"color":"@accent","tip_band":0},
+ {"type":"gun_pod","at":[96,50,-10],"len":60,"r":5,"mirror":"x"},
+ {"type":"gear_set","name":"gear","hull":"body","legs":[[0,96],[54,-50],[-54,-50]],"foot":"pad"},
+ {"type":"vent","at":[0,75,-40],"w":14,"d":24,"slats":5},
+ {"type":"decal","kind":"text","text":"M-2","font":"5x7","px":2,"color":"@secondary","at":[-70,70.5,-20],"rotate":[-90,0,0]}
+],
+"sockets":{"hardpoint_left":{"at":[96,34,30],"look":[0,0,1]},"hardpoint_right":{"at":[-96,34,30],"look":[0,0,1]}}}

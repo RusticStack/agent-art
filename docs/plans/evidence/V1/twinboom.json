@@ -1,0 +1,16 @@
+{"name":"twinboom","surface":"clean","livery":{"scheme":"ivory","secondary":"#465463"},"parts":[
+ {"type":"hull","id":"pod","name":"pod","length":190,"at":[0,44,49],"plan":[[0,9],[0.15,24],[0.55,29],[0.8,22],[0.95,10],[1,3]],"profile":[[0,30,16],[0.2,50,0],[0.55,56,0],[0.75,46,4],[0.92,30,12],[1,22,18]],"section":"soft_box","rings":14,"segments":16,"color":"@base"},
+ {"type":"ship_canopy","name":"canopy","on_hull":{"hull":"pod","t":0.68,"u":0,"lift":-1},"len":62,"w":34,"h":22},
+ {"type":"hull","id":"boom","name":"boom_l","length":210,"at":[72,52,0],"plan":[[0,14],[0.2,16],[0.8,15],[1,10]],"profile":[[0,16,-16],[0.5,17,-17],[1,12,-12]],"section":"soft_box","mirror":"x","color":"@secondary"},
+ {"type":"ship_engine","name":"engine","at":[72,52,-122],"mount":"none","intake":"none","r":16,"len":44,"mirror":"x"},
+ {"type":"intake","at":[72,43,100],"w":22,"h":18,"d":16,"mirror":"x"},
+ {"type":"ship_wing","name":"wing","at":[0,50,0],"root_x":24,"span":135,"chord":[[0,100],[0.4,87],[1,40]],"le":[[0,40],[0.4,25],[1,-25]],"thickness":0.14,"dihedral":3,"tip_shape":"winglet","tip_angle":-63,"tip_size":24,"surfaces":{"flap":[0.08,0.3],"aileron":[0.6,0.92]}},
+ {"type":"ship_fin","name":"fin","at":[72,66,-100],"span":52,"root":60,"tip":28,"sweep":30,"dihedral":80,"mirror":"x"},
+ {"type":"ship_wing","name":"tail","at":[0,115,-122],"span":82,"root":34,"tip":30,"sweep":0,"thickness":0.12,"color":"@secondary","tip_band":0},
+ {"type":"gun_pod","at":[120,46,-10],"len":56,"r":5,"mirror":"x"},
+ {"type":"gear_set","name":"gear","hull":"pod","legs":[[0,95],[72,35,-40],[-72,35,-40]],"foot":"pad"},
+ {"type":"vent","at":[72,69,-80],"w":12,"d":20,"slats":4,"mirror":"x"},
+ {"type":"decal","kind":"text","text":"K7","font":"5x7","px":1.6,"color":"@accent","at":[88.4,52,30],"rotate":[0,90,0]},
+ {"type":"decal","kind":"text","text":"K7","font":"5x7","px":1.6,"color":"@accent","at":[-88.4,52,30],"rotate":[0,-90,0]}
+],
+"sockets":{"hardpoint_left":{"at":[120,30,20],"look":[0,0,1]},"hardpoint_right":{"at":[-120,30,20],"look":[0,0,1]}}}
