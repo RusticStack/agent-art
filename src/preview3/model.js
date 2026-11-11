@@ -74,7 +74,7 @@ function plan(engine, def, a, h, smooth = false) {
   if (!damage && !(isSkinned(def) && posing) && a.lod === undefined && !a.morph && a.clip === undefined && a.pose === undefined && !a.parts) {
     // the model at rest: one build, inside the export path (the software preview also builds once)
     const r = restModel(engine, def, a, h, scale);
-    if (wantsPlace(a)) return placePlan(engine, a, h, r, scale, smooth, views);
+    if (wantsPlace(a)) return placePlan(engine, a, h, r, scale, smooth);
     return views(r.mesh, r.glb, a.views, a.size, {});
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
@@ -131,7 +131,7 @@ const hexOf = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0'
  * with the page's fixed cameras; fog goes to the page (three.js Fog / FogExp2), the sky and the plan's scale bar are drawn by
  * Node behind and over the shot ({post} per camera, applied after the shot comes back).
  */
-function placePlan(engine, a, h, r, scale, smooth, views) {
+function placePlan(engine, a, h, r, scale, smooth) {
   const groups = groupsOf(r.mesh);
   const P = placeSetup(groups, r.markers || [], a, { ppm: scale, smooth, buildFigure: (hp) => h.build(engine, figureDef(hp)).mesh });
   const S = threeSize(a.size, a.shots !== undefined ? 384 : 192), b = boundsOf(groups), an = P.analysis;
