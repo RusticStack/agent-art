@@ -772,12 +772,32 @@ const TWINS = {
       { type: 'loft', points: [[-10 * k, -6 * k], [10 * k, -6 * k], [10 * k, 6 * k], [-10 * k, 6 * k]], d: 30 * k, scale_end: [0.5, 0.7], bevel: B(1), at: [40 * k, 30 * k, 0], color: '#6a7a5a' },
       { type: 'tube', path: [[0, 0, 0], [0, 20 * k, 0], [10 * k, 30 * k, 0]], r: 3 * k, sides: 12, bevel: B(1), at: [-40 * k, 30 * k, 0], color: '#4a4f58' },
       { type: 'wing_panel', span: 48 * k, root: 40 * k, thick: 4 * k, bevel: B(0.6), at: [0, 60 * k, 0], normals: 'flat', color: '#58504a' },
+      // P1.4 types: loft v2 and ribbon report that no bevel was built (the note is compared too)
+      { type: 'loft', length: 30 * k, shape: 'ellipse', w: 12 * k, h: 6 * k, bevel: B(1), at: [40 * k, 60 * k, 0], color: '#6a7a5a' },
+      { type: 'ribbon', path: [[0, 0, 0], [30 * k, 6 * k, 0], [60 * k, 0, 0]], width: 16 * k, thickness: 2 * k, bevel: B(0.5), crease: 30, at: [-60 * k, 60 * k, 0], color: '#e8e6e1' },
     ] });
     // note text too: every length in a note carries its unit (m or px); compared in mm (0.1 mm) so both twins match
     const mm = (s) => s.replace(/(-?\d+(?:\.\d+)?) (px|m)\b/g, (_, v, u) => `${((u === 'px' ? v / 32 : +v) * 1000).toFixed(1)} mm`);
     const bev = c.parts.map((p) => (p.bevel ? [p.bevel.width_m ?? p.bevel.width_px / 32, p.bevel.segments, p.bevel.triangles_added, (p.bevel.notes || []).map(mm)] : null));
     assert.ok(bev.some((b) => b && b[3].some((n) => /clamped to \d/.test(n))), 'the clamped box reports its width in a note');
     return { g: worldGeo(exportGLB(e, 'b').g), reply: { create: replyM(c, st), bevel: bev, notes: (c.bevels?.notes || []).map(mm) } };
+  },
+  // P1.4 curved bodies: loft v2 (spine, sections with outlines / shape sizes / offsets, length, cap_length),
+  // ribbon (path, width and thickness numbers and curves, corner_radius), hull v2 (preset, camber, spine,
+  // plan_left, branches with their own lengths and at), on_hull on a branch (lift); flat value lists
+  // (width:[a, b, c], thickness:[a, b]) as well as rows, so no curve length is half-converted
+  'model_create (curved bodies)': (e, k, st) => {
+    const c = e.run('model_create', { name: 'cb', unwrap: false, ...st, parts: [
+      { type: 'loft', spine: [[0, 0, 0], [0, 20 * k, 40 * k], [20 * k, 30 * k, 80 * k]], sections: [{ shape: 'circle', r: 8 * k }, { at: 0.5, points: [[-6 * k, -4 * k], [6 * k, -4 * k], [6 * k, 4 * k, 2 * k], [-6 * k, 4 * k]], offset: [0, 2 * k], tolerance: 0.3 * k }, { shape: 'rect', w: 10 * k, h: 4 * k, corner_radius: 1 * k }], caps: { start: 'round', end: 'point' }, cap_length: 5 * k, color: '#7a8a9a' },
+      { type: 'loft', length: 40 * k, shape: 'ellipse', w: 12 * k, h: 6 * k, scale_along: [1, 0.5], twist: [0, 30], at: [60 * k, 0, 0], color: '#8a7a6a' },
+      { type: 'loft', spine: { points: [[0, 0, 0], [0, 30 * k, 0], [30 * k, 40 * k, 0]], curve: 'linear' }, shape: 'superellipse', w: 6 * k, h: 6 * k, n: 3, at: [-60 * k, 0, 0], color: '#6a8a7a' },
+      { type: 'ribbon', path: [[0, 60 * k, 0], [60 * k, 80 * k, 40 * k], [120 * k, 70 * k, 0]], width: [[0, 30 * k], [0.5, 60 * k], [1, 20 * k]], thickness: [3 * k, 6 * k], corner_radius: 1 * k, color: '#e8e6e1' },
+      { type: 'ribbon', spine: [[0, 0, 0], [0, 40 * k, 0], [40 * k, 60 * k, 0]], width: [20 * k, 40 * k, 24 * k], thickness: [[0, 2 * k], [1, 5 * k]], end: 'taper', at: [0, 0, -80 * k], color: '#d8d6d1' },
+      { type: 'hull', id: 'pod', length: 200 * k, width: 50 * k, height: 40 * k, profile: 'teardrop', camber: 10 * k, plan_left: [[0, 10 * k], [0.5, 22 * k], [1, 2 * k]], branches: [{ length: 220 * k, width: 20 * k, height: 20 * k, profile: 'cylinder', at: [40 * k, 15 * k, -20 * k], mirror: 'x' }], at: [0, 0, 160 * k], color: '#9aa0a8' },
+      { type: 'hull', id: 'bent', spine: [[0, 0, -100 * k], [0, 20 * k, 0], [0, 0, 100 * k]], width: 40 * k, height: 30 * k, panel_lines: { every: 30 * k }, at: [120 * k, 0, 160 * k], color: '#8890a0' },
+      { type: 'box', w: 6 * k, h: 4 * k, d: 10 * k, on_hull: { hull: 'pod', branch: 1, t: 0.5, u: 0, lift: 1 * k }, color: '#cc5533' },
+    ] });
+    return { g: worldGeo(exportGLB(e, 'cb').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body?.length_m ?? null, x.body?.max_section_m ?? null, x.body?.watertight ?? null]) } };
   },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });

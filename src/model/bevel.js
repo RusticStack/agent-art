@@ -8,6 +8,7 @@
 // (one flat chamfer, the pixel path byte-identical).
 import { add, sub, dot, len, norm } from './math.js';
 import { triangulateShape } from '../poly2d.js';
+import { nearestOption, unknownMessage } from './options.js';
 
 // ---------- bevel:"auto" from the class and the part size ----------
 /** Relative width on the thinnest side of the part (capped at 12 %). */
@@ -48,7 +49,8 @@ export function bevelSpec(v) {
   if (typeof v === 'object' && !Array.isArray(v)) {
     if (v._auto) return toAuto(v);
     const bad = Object.keys(v).filter((k) => !KEYS.includes(k));
-    if (bad.length) throw new Error(`bevel has unknown key${bad.length > 1 ? 's' : ''} ${bad.map((k) => JSON.stringify(k)).join(', ')}: the keys are width (a length) and segments (1..12), or use bevel:"auto"`);
+    // the shared unknown-option message (P1.4 model/options.js): one "did you mean" for every option check
+    if (bad.length) throw new Error(`${unknownMessage(bad.map((key) => ({ key, near: nearestOption(key, new Set(KEYS)) })), 'bevel')}: the keys are width (a length) and segments (1..12), or use bevel:"auto"`);
     const w = Number(v.width), s = v.segments === undefined ? 1 : Number(v.segments);
     if (!Number.isFinite(w) || w < 0) throw new Error(`bevel.width must be a length >= 0 (metres in style "smooth"); got ${JSON.stringify(v.width)}. ${FIX}`);
     if (!Number.isInteger(s) || s < 1 || s > 12) throw new Error(`bevel.segments must be a whole number 1..12 (1 = flat chamfer); got ${JSON.stringify(v.segments)}`);

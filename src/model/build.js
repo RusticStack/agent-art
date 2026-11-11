@@ -5,7 +5,7 @@ import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
 import { matMul, mT, mS } from './math.js';
-import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, classSpec, UNITS_PER_METRE } from './style.js';
+import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, withBuildClass, classSpec, UNITS_PER_METRE } from './style.js';
 import { normalPass, normMode, normCrease } from './normals.js';
 import { autoBevel, bevelSpec, withBevelUnit } from './bevel.js';
 import { Mesh } from './mesh.js';
@@ -32,9 +32,9 @@ export function buildModel(def0, ctx) {
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
-  const smooth = isSmooth(def), id0 = ctx.ids ? ctx.ids.n : 0;
+ const smooth = isSmooth(def), id0 = ctx.ids ? ctx.ids.n : 0;
   // bevel notes name the model's unit (m in smooth, px in pixel); cap = segment cap of an over-budget rebuild
-  const run = (cap = 12) => withBevelUnit({ k: smooth ? UNITS_PER_METRE : 1, name: smooth ? 'm' : 'px', upm: unitsPerMetre(def), segCap: cap }, () => (ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx))));
+  const run = (cap = 12) => withBevelUnit({ k: smooth ? UNITS_PER_METRE : 1, name: smooth ? 'm' : 'px', upm: unitsPerMetre(def), segCap: cap }, () => withBuildClass(def, () => (ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx)))));
   let out = run();
   // bevel:"auto" never pushes a model over its class budget: fewer segments first, and the reply says so
   if (!ctx.nested && smooth && out.bevels && out.bevels.auto_segments > 1) {
@@ -67,6 +67,8 @@ function buildDef(def0, def, ctx) {
       p = surfacePart(p, def, smooth);
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
+      // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
+      if (Array.isArray(p.scale) && p.scale.some((v) => Array.isArray(v))) throw new Error(`scale is the placement scale: a number or [sx, sy, sz] (got ${JSON.stringify(p.scale)}). A scale curve along a loft is scale_along:[[t, s], ..] or [start, end]`);
       const M = partMatrix(p, grid);
       let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
       // a placed model in other units (a pixel model with scale != 32 inside smooth, or the reverse):
@@ -122,8 +124,9 @@ function buildDef(def0, def, ctx) {
         if (kc) local.transform(mS(kc, kc, kc));
         // P1.2: what the bevel did (width, segments, triangles it added, clamps / fallbacks)
         if (local.bevel) bevelRecord = bevelReply(local, p, () => (kc ? withTexelScale(curTexelScale() * kc, () => b({ ...p, bevel: undefined }, ctx)) : b({ ...p, bevel: undefined }, ctx)), def, kc || 1);
-        else if (p.bevel !== undefined && p.bevel !== null && type === 'hull') bevelRecord = hullGrooveBevel(local, p);
-        else if (p.bevel !== undefined && p.bevel !== null && p.bevel !== false && !BEVEL_TYPES.has(type)) bevelRecord = { segments: 0, triangles_added: 0, notes: [unsupportedBevel(type)] };
+        else if (p.bevel !== undefined && p.bevel !== null && type === 'hull') bevelRecord = hullGrooveBevel(local, p, smooth);
+        else if (p.bevel !== undefined && p.bevel !== null && p.bevel !== false && type === 'loft' && (p.sections !== undefined || p.spine !== undefined || p.shape !== undefined)) { bevelSpec(p.bevel); bevelRecord = noBevel(smooth, LOFT2_BEVEL); } // loft v2: the two-section loft bevels in its builder (local.bevel)
+        else if (p.bevel !== undefined && p.bevel !== null && p.bevel !== false && !BEVEL_TYPES.has(type)) bevelRecord = noBevel(smooth, unsupportedBevel(type));
         else if (smooth && BOXLIKE.has(type) && typeof p.bevel === 'number' && p.bevel > 0) for (const { f } of local.faces) if (f.edge && f.greeble === undefined) f.soft = true; // the number chamfer reads as a soft edge
         if (smooth) normalTags(local, p, type);
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
@@ -147,7 +150,10 @@ function buildDef(def0, def, ctx) {
       for (const [k, mm] of mats.entries()) {
         const c = mats.length > 1 ? local.clone() : local;
         if (k > 0 && type !== 'model') for (const { f } of c.faces) f.pid = ids.n++;
-        c.transform(mm); into.add(c); tris += c.triangles;
+        c.transform(mm);
+        // never report a broken part as built: any non-finite vertex is an error
+        for (const g of c.groups.values()) for (let q = 0; q < g.pos.length; q++) if (!Number.isFinite(g.pos[q])) throw new Error(`built geometry has a non-finite coordinate (NaN): check the numbers in this part (sizes, scale, rotate, at)`);
+        into.add(c); tris += c.triangles;
         const b = c.bounds();
         pb = pb ? { min: pb.min.map((v, q) => Math.min(v, b.min[q])), max: pb.max.map((v, q) => Math.max(v, b.max[q])) } : b;
       }
@@ -159,7 +165,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       partBounds[i] = pb;
-      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(bevelRecord ? { bevel: { ...bevelRecord, triangles_added: bevelRecord.triangles_added * mats.length } } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+     parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(bevelRecord ? { bevel: { ...bevelRecord, triangles_added: bevelRecord.triangles_added * mats.length } } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
@@ -217,7 +223,8 @@ function buildDef(def0, def, ctx) {
 // ---------- P1.1 / P1.2 part settings ----------
 /** Part types with a geometric bevel (extrude and hull: a shading-only or no soft edge, with a note). */
 const BEVEL_TYPES = new Set(['box', 'inset', 'wall', 'floor', 'slab', 'ledge', 'cylinder', 'cone', 'prism', 'shape', 'loft', 'tube', 'sweep', 'wing_panel', 'extrude', 'hull']);
-const BEVEL_INSTEAD = { wedge: 'a box with taper and bevel', dome: 'corner_radius on a revolve profile (rounded 2D input)', revolve: 'corner_radius / [r,y,radius] points on the profile (rounded 2D input)', lathe: 'a revolve with corner_radius', rock: 'nothing: rocks are faceted on purpose', pillar: 'box and cylinder parts with bevel', column: 'box and cylinder parts with bevel' };
+const BEVEL_INSTEAD = { wedge: 'a box with taper and bevel', dome: 'corner_radius on a revolve profile (rounded 2D input)', revolve: 'corner_radius / [r,y,radius] points on the profile (rounded 2D input)', lathe: 'a revolve with corner_radius', rock: 'nothing: rocks are faceted on purpose', pillar: 'box and cylinder parts with bevel', column: 'box and cylinder parts with bevel', ribbon: 'corner_radius (the long edges of a ribbon are rounded already: default thickness / 2) and end:"round"' };
+const LOFT2_BEVEL = 'bevel is not built on loft v2 (sections / spine / shape): nothing was bevelled; use caps:"round" for rounded ends and rounded section points or corner_radius for soft long edges (bevel works on the two-section loft: points + scale_end)';
 function unsupportedBevel(type) { return `bevel is not supported on ${type}: nothing was bevelled; use ${BEVEL_INSTEAD[type] || 'box, cylinder, shape, loft, tube or wing_panel parts with bevel'}`; }
 /** Per-model bevel line: triangles added by every bevel, the share of the class budget (smooth), assembly notes. */
 function bevelSummary(def0, def, parts, smooth) {
@@ -259,12 +266,16 @@ function bevelReply(local, p, rebuild, def, k) {
   const w = b.width * k;
   return { ...(isSmooth(def) ? { width_m: +(w / upm).toFixed(5) } : { width_px: +w.toFixed(3) }), segments: b.segments, triangles_added: local.triangles - without, ...(p.bevel && p.bevel._auto ? { auto: true } : {}), ...(b.notes ? { notes: b.notes } : {}) };
 }
+/** Reply record of a part where no geometric bevel was built: width 0 in the model's unit, the note why. */
+function noBevel(smooth, note) { return { ...(smooth ? { width_m: 0 } : { width_px: 0 }), segments: 0, triangles_added: 0, notes: [note] }; }
 /** hull bevel: groove and rim walls (the hull's edge faces) get a shading-only soft edge. */
-function hullGrooveBevel(local, p) {
+function hullGrooveBevel(local, p, smooth) {
   bevelSpec(p.bevel); // validated
   let n = 0;
   for (const { f } of local.faces) if (f.edge === true && f.greeble === undefined) { f.soft = true; n++; }
-  return { width_m: 0, segments: 0, triangles_added: 0, notes: [n ? 'hull: panel-line grooves get a shading-only soft edge (no geometric groove bevel yet)' : 'hull: no grooves or rims to soften'] };
+  // hull v2 branches joined by union: the robust boolean does not carry the groove tags, so nothing is found to soften
+  const lost = !n && Array.isArray(p.branches) && p.branches.some((b) => b && (b.join ?? 'union') === 'union');
+  return noBevel(smooth, n ? 'hull: panel-line grooves get a shading-only soft edge (no geometric groove bevel yet)' : lost ? 'hull: bevel is not supported on a hull whose branches are unioned (the union drops the groove tags): nothing was softened; join:"none" on the branches keeps the grooves soft' : 'hull: no grooves or rims to soften');
 }
 
 /** Scale of a placed model into this model's units (1 = same style and density, as before). */

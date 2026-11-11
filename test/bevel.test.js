@@ -125,9 +125,21 @@ test('sweep / tube ends: capped ends get a rim bevel, the path length is kept, o
   assert.equal(t.parts[0].bevel.triangles_added, 2 * 2 * 12 * 2);
   const plain = built([{ type: 'tube', path: [[0, 0, 0], [0, 20, 0], [10, 30, 0]], r: 3, sides: 12 }]);
   assert.deepEqual(t.mesh.bounds().min.map((v) => +v.toFixed(5)), plain.mesh.bounds().min.map((v) => +v.toFixed(5)), 'ends stay where the path ends');
-  // (a centred profile: an off-axis one has flipped wall faces with or without a bevel, a builder issue before P1.2)
   const sq = built([{ type: 'sweep', path: [[0, 0, 0], [30, 0, 0]], profile: [[-3, -3], [3, -3], [3, 3], [-3, 3]], bevel: { width: 1, segments: 3 } }]);
   watertight(sq.mesh, 'profile sweep');
+  // an off-axis profile (P1.4 fixed its wall winding): closed, and every stored normal agrees with its triangle's winding
+  for (const st of [{}, SM]) {
+    const k = st.style ? 1 / 32 : 1;
+    const off = built([{ type: 'sweep', path: [[0, 0, 0], [30 * k, 0, 0]], profile: [[2 * k, 2 * k], [8 * k, 2 * k], [8 * k, 6 * k], [2 * k, 6 * k]], bevel: { width: 1 * k, segments: 2 } }], st);
+    watertight(off.mesh, 'off-axis profile sweep');
+    for (const g of off.mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+      const P = [0, 1, 2].map((q) => [0, 1, 2].map((c) => g.pos[g.idx[i + q] * 3 + c]));
+      const e1 = P[1].map((v, j) => v - P[0][j]), e2 = P[2].map((v, j) => v - P[0][j]);
+      const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const s = [0, 1, 2].reduce((a, q) => a + n[0] * g.nrm[g.idx[i + q] * 3] + n[1] * g.nrm[g.idx[i + q] * 3 + 1] + n[2] * g.nrm[g.idx[i + q] * 3 + 2], 0);
+      assert.ok(s > 0, `off-axis sweep ${st.style || 'pixel'}: triangle ${i / 3} normal against its winding`);
+    }
+  }
   const open = built([{ type: 'tube', path: [[0, 0, 0], [0, 20, 0]], r: 3, caps: false, bevel: { width: 1, segments: 2 } }]);
   assert.equal(open.mesh.triangles, built([{ type: 'tube', path: [[0, 0, 0], [0, 20, 0]], r: 3, caps: false }]).mesh.triangles, 'no caps, no rim');
 });
@@ -218,9 +230,37 @@ test('bad bevel input: errors say the fix', () => {
   assert.throws(() => built([{ type: 'box', bevel: { width: 2, segments: 40 } }]), /segments must be a whole number 1\.\.12/);
   assert.throws(() => built([{ type: 'cylinder', bevel: { width: -1 } }]), /bevel\.width must be a length >= 0/);
   assert.throws(() => built([{ type: 'box', bevel: 'round' }]), /bevel must be a width .*"auto"/);
-  assert.throws(() => built([{ type: 'box', bevel: { width: 2, segs: 3 } }]), /bevel has unknown key "segs": the keys are width .* and segments/);
+  // the shared unknown-option message (model/options.js), with its "did you mean"
+  assert.throws(() => built([{ type: 'box', bevel: { width: 2, segs: 3 } }]), /unknown option "segs" on bevel: the keys are width .* and segments/);
+  assert.throws(() => built([{ type: 'box', bevel: { width: 2, segmnets: 3 } }]), /unknown option "segmnets" on bevel \(did you mean "segments"\?\)/);
+  assert.throws(() => built([{ type: 'box', bevel: { widht: 2 } }]), /unknown option "widht" on bevel \(did you mean "width"\?\)/);
   assert.equal(bevelSpec(0), null);
   assert.equal(bevelSpec(false), null);
+});
+
+test('P1.4 part types: bevel on loft v2 / ribbon says it was not built, hull v2 grooves soften; normals options are no typos', () => {
+  const loft2 = { type: 'loft', length: 0.6, shape: 'ellipse', w: 0.2, h: 0.1, scale_along: [1, 0.5] };
+  const ribbon = { type: 'ribbon', path: [[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0]], width: 0.3, thickness: 0.03 };
+  const hull2 = { type: 'hull', length: 3, width: 0.8, height: 0.6, profile: 'teardrop', panel_lines: { every: 0.5 }, branches: [{ length: 2, width: 0.3, height: 0.3, profile: 'cylinder', at: [0.6, 0.2, -0.2], mirror: 'x' }] };
+  for (const [p, re] of [[loft2, /not built on loft v2 .*caps:"round"/], [ribbon, /not supported on ribbon: nothing was bevelled; use corner_radius/]]) {
+    for (const bevel of [{ width: 0.01, segments: 2 }, 'auto']) {
+      const r = built([{ ...p, bevel }], SM), r0 = built([p], SM);
+      assert.match(r.parts[0].bevel.notes.join(' '), re, `${p.type} ${JSON.stringify(bevel)}`);
+      assert.equal(r.mesh.triangles, r0.mesh.triangles, `${p.type}: nothing was added`);
+    }
+  }
+  // hull v2: a preset hull softens its grooves; with unioned branches the union drops the groove tags and the note says so
+  const h = built([{ ...hull2, branches: undefined, bevel: 'auto' }], SM);
+  assert.match(h.parts[0].bevel.notes.join(' '), /grooves get a shading-only soft edge/);
+  assert.match(built([{ ...hull2, bevel: 'auto' }], SM).parts[0].bevel.notes.join(' '), /not supported on a hull whose branches are unioned .*join:"none"/);
+  const hn = built([{ ...hull2, branches: hull2.branches.map((b) => ({ ...b, join: 'none' })), bevel: 'auto' }], SM);
+  assert.match(hn.parts[0].bevel.notes.join(' '), /grooves get a shading-only soft edge/);
+  // the new options are known to the shared unknown-option check (no "did you mean" for them) ...
+  for (const p of [loft2, ribbon, hull2]) assert.doesNotThrow(() => built([{ ...p, normals: 'face_weighted', crease: 30, hard: false, bevel: 'auto' }], SM), p.type);
+  // ... and a misspelt one is still caught on the part types that check
+  assert.throws(() => built([{ ...ribbon, bevle: 'auto' }], SM), /unknown option "bevle" on ribbon \(did you mean "bevel"\?\)/);
+  // a bad key inside bevel errors on the new types too
+  assert.throws(() => built([{ ...loft2, bevel: { width: 0.01, segs: 2 } }], SM), /unknown option "segs" on bevel/);
 });
 
 test('2D helpers: offset, room before an edge reverses, fillets', () => {
