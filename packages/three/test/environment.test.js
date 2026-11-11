@@ -157,6 +157,23 @@ describe('createEnvironment', () => {
     env.dispose();
   });
 
+  it('attachBloom puts an UnrealBloomPass before the last pass (colour only, alpha untouched); detachBloom takes it off', async () => {
+    const passes = ['render', 'output'];
+    const composer = { passes, renderTarget1: { width: 64, height: 48 }, insertPass: (/** @type {any} */ p, /** @type {number} */ i) => passes.splice(i, 0, p), removePass: (/** @type {any} */ p) => passes.splice(passes.indexOf(p), 1) };
+    const fx = /** @type {any} */ ({ composer });
+    const env = createEnvironment('night');
+    const pass = /** @type {any} */ (await env.attachBloom(fx));
+    expect(passes).toEqual(['render', pass, 'output']);
+    expect(pass.strength).toBe(ENV_PRESETS.night.bloom.strength);
+    expect(pass.threshold).toBe(ENV_PRESETS.night.bloom.threshold);
+    expect([pass.blendMaterial.blendSrcAlpha, pass.blendMaterial.blendDstAlpha]).toEqual([200 /* ZeroFactor */, 201 /* OneFactor */]);
+    env.set({ bloom: { strength: 0.2 } });
+    expect(pass.strength).toBe(0.2);
+    env.detachBloom(fx);
+    expect(passes).toEqual(['render', 'output']);
+    env.dispose();
+  });
+
   it('a tier without bloom attaches none; overcast hides the sun disc; the cloud sea can be off', async () => {
     const env = createEnvironment({ preset: 'overcast', cloud_sea: { on: false } }, { tier: 'low' });
     expect(await env.attachBloom(/** @type {any} */ ({ composer: { passes: [] } }))).toBe(null);

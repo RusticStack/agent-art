@@ -40,7 +40,7 @@ let renderer = null;
 let info = null;
 /** One scene + live rig per lighting name, kept warm (the environment map is built once). @type {Map<string, { scene: Scene, rig: import('@rusticstack/agent-art-three').LightingRig }>} */
 const stages = new Map();
-/** PostFX per (lighting, size, camera kind, ao), the last few kept. @type {Map<string, { fx: import('@rusticstack/agent-art-three').PostFX, cam: PerspectiveCamera | OrthographicCamera }>} */
+/** PostFX per (lighting or env, size, camera kind, ao), the last few kept; release() takes an env's bloom off first. @type {Map<string, { fx: import('@rusticstack/agent-art-three').PostFX, cam: PerspectiveCamera | OrthographicCamera, release?: () => void }>} */
 const fxCache = new Map();
 
 /** Shader compile / link failures since the last job: the frame cannot be trusted (SwiftShader's cold-start failure). */
@@ -134,7 +134,7 @@ function postfx(key, scene, kind, w, h, ao) {
   const fx = createPostFX({ renderer: /** @type {any} */ (renderer), scene, camera: cam, ao, deterministic: true, seed: 1, width: w, height: h, pixelRatio: 1, samples: 4 });
   e = { fx, cam };
   fxCache.set(key, e);
-  while (fxCache.size > 4) { const [k, old] = fxCache.entries().next().value; old.fx.dispose(); fxCache.delete(k); }
+  while (fxCache.size > 8) { const [k, old] = fxCache.entries().next().value; old.release?.(); old.fx.dispose(); fxCache.delete(k); }
   return e;
 }
 
@@ -260,7 +260,7 @@ function envStage(key, spec) {
   envStages.set(key, s);
   while (envStages.size > 6) {
     const [k, old] = envStages.entries().next().value;
-    for (const [fk, e] of fxCache) if (fk.startsWith(`env:${k}|`)) { e.fx.dispose(); fxCache.delete(fk); }
+    for (const [fk, e] of fxCache) if (fk.startsWith(`env:${k}|`)) { e.release?.(); e.fx.dispose(); fxCache.delete(fk); }
     old.env.dispose(); old.catcher.geometry.dispose(); old.catcher.material.dispose();
     envStages.delete(k);
   }
@@ -342,7 +342,7 @@ async function renderEnv(job) {
             const fkey = `env:${key}|${W}x${H}|${cam.type}|${job.ao ? 1 : 0}`;
             const fresh = !fxCache.has(fkey);
             const { fx, cam: camera } = postfx(fkey, scene, cam.type, W, H, job.ao);
-            if (fresh) await env.attachBloom(fx);
+            if (fresh) { await env.attachBloom(fx); /** @type {any} */ (fxCache.get(fkey)).release = () => env.detachBloom(fx); }
             if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
             const persp = cam.type === 'persp';
             place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000) } : cam, W, H);

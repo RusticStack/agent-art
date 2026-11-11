@@ -54,7 +54,7 @@ record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and n
 | `frameObject(camera, objectOrBox3, { view?, fov?, margin?, aspect?, fit? })` -> `{ target, position, distance, radius, fit }` | Put the camera where the whole object is in view. `view`: `iso` (default), `front`, `back`, `side`/`right`, `left`, `top`, `bottom`. `fit`: `'box'` (default) is the nearest distance at which all eight corners of the bounding box are in the frustum from that view, so a long asset fills the frame; `'sphere'` is the old view-independent bounding-sphere fit (a 10 x 1 x 1 asset fills about 45 % of the width). The web viewer does not use `frameObject` (it has its own 1.05 sphere fit), so its framing is unchanged. |
 | `whenIdle(rendererOrViewer, { timeout?, stable? })` -> `Promise<{ frames, losses }>` | Resolves when the picture is final. See "Idle". |
 | `contextState`, `onContextLost`, `onContextRestored`, `warmFrames`, `markFrame`, `registerBusy`, `isIdle`, `idleReport` | The pieces behind `whenIdle` and the context-loss recovery. |
-| `createEnvironment(preset \| { preset?, time?, ...overrides }, { tier?, time? })` (`/environment`) -> `{ apply(scene, renderer, camera?, { shadowCasters?, sky?, cloudSea? }), update(dt, camera?), set(overrides), fit(box \| null), attachBloom(postfx), setCloudLayer(mesh \| null), track(root), untrack(root), info(), dispose(), params, sky, cloudSea, sun, fill, fog, group }` | Sky, sun, shadow, haze, clouds, cloud sea, tone mapping, emissive boost and bloom for a time of day. See "Environment". |
+| `createEnvironment(preset \| { preset?, time?, ...overrides }, { tier?, time? })` (`/environment`) -> `{ apply(scene, renderer, camera?, { shadowCasters?, sky?, cloudSea? }), update(dt, camera?), set(overrides), fit(box \| null), attachBloom(postfx), detachBloom(postfx), setCloudLayer(mesh \| null), track(root), untrack(root), info(), dispose(), params, sky, cloudSea, sun, fill, fog, group }` | Sky, sun, shadow, haze, clouds, cloud sea, tone mapping, emissive boost and bloom for a time of day. See "Environment". |
 | `ENV_PRESETS`, `ENV_NAMES`, `ENV_TIERS`, `resolveEnvironment`, `applyOverrides`, `timeOfDay`, `envTier` (`/envpresets`) | The presets as plain data and the rules that resolve and check them (`/envpresets`, no three import). |
 | `disposeModel`, `disposeObject`, `sunDirection`, `sunVector`, `readMeta`, `isLinearFiltered`, `mountNodes`, `disposeRenderer`, `RIG_NAMES` | Helpers. |
 
@@ -100,7 +100,8 @@ What it adds and changes (all of it given back by `dispose()`):
 - **Bloom** (`attachBloom(postfx)`): three's `UnrealBloomPass`, loaded with a dynamic `import()` on first use and
   inserted before the PostFX's OutputPass; its glow is added to the colour only (the alpha channel stays the scene's).
   Chosen over a hand-made glow because it is already in three's addons, costs nothing until used and stays out of the
-  viewer's bundle; tier `low` has no bloom and relies on the emissive boost alone.
+  viewer's bundle; tier `low` has no bloom and relies on the emissive boost alone. `detachBloom(postfx)` frees it before
+  you dispose that PostFX.
 
 **Presets** (`ENV_PRESETS`, plain JSON): `noon`, `golden_hour`, `pink_dusk`, `night`, `overcast`. Override field by
 field: `{ preset: 'pink_dusk', sun: { elevation: 8 }, haze: { density: 0.004 } }`; `{ time: 18.5 }` blends the presets

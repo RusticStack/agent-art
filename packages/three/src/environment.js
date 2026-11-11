@@ -50,6 +50,7 @@ import { applyOverrides, envTier, resolveEnvironment } from './envpresets.js';
  * @property {(bounds: Box3 | import('three').Object3D | null) => void} fit Fit the shadow to these bounds (a whole place, up to about 200 m across for crisp edges) instead of following the camera; null = follow again.
  * @property {(fx: import('./postfx.js').PostFX) => Promise<import('three/addons/postprocessing/UnrealBloomPass.js').UnrealBloomPass | null>} attachBloom
  *   Add bloom to a PostFX (before its OutputPass). Null when the tier has no bloom or bloom.strength is 0. Loads three's UnrealBloomPass on first use.
+ * @property {(fx: import('./postfx.js').PostFX) => void} detachBloom Take the bloom off a PostFX and free it (call it before disposing that PostFX).
  * @property {(mesh: Mesh | null) => void} setCloudLayer Replace the sky's built-in cloud layer by your own mesh (X2 volumetric clouds); null puts it back.
  * @property {(root: import('three').Object3D) => void} track Patch the materials of objects added after apply() (haze, emissive boost); apply() does the whole scene.
  * @property {(root: import('three').Object3D) => void} untrack Give an object's materials and shadow flags back (before removing it from the scene for good).
@@ -509,6 +510,14 @@ export function createEnvironment(input = 'noon', opts = {}) {
       blooms.push(b);
       return attach(b);
     },
+    detachBloom(fx) {
+      for (let i = blooms.length - 1; i >= 0; i--) {
+        const b = blooms[i];
+        if (b.fx !== fx) continue;
+        if (b.pass) { if (b.composer.passes.includes(b.pass)) b.composer.removePass(b.pass); b.pass.dispose(); }
+        blooms.splice(i, 1);
+      }
+    },
     setCloudLayer(mesh) {
       if (customClouds) group.remove(customClouds);
       customClouds = mesh;
@@ -544,7 +553,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
       boosted.clear();
       for (const [m, f] of flagged) { m.castShadow = f.cast; m.receiveShadow = f.receive; }
       flagged.clear();
-      for (const b of blooms) if (b.pass) { const i = b.fx.composer.passes.indexOf(b.pass); if (i >= 0) b.fx.composer.removePass(b.pass); b.pass.dispose(); }
+      for (const b of blooms) if (b.pass) { if (b.composer.passes.includes(b.pass)) b.composer.removePass(b.pass); b.pass.dispose(); }
       blooms.length = 0;
       if (scene && saved) {
         scene.remove(group);

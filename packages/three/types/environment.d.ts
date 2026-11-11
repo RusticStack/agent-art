@@ -78,6 +78,10 @@ export type Environment = {
      */
     attachBloom: (fx: import("./postfx.js").PostFX) => Promise<import("three/addons/postprocessing/UnrealBloomPass.js").UnrealBloomPass | null>;
     /**
+     * Take the bloom off a PostFX and free it (call it before disposing that PostFX).
+     */
+    detachBloom: (fx: import("./postfx.js").PostFX) => void;
+    /**
      * Replace the sky's built-in cloud layer by your own mesh (X2 volumetric clouds); null puts it back.
      */
     setCloudLayer: (mesh: Mesh | null) => void;
