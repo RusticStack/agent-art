@@ -19,16 +19,23 @@ by the owner on 2026-11-11; the four packages below were restarted from the stat
 
 Verdict documents are in `docs/plans/spikes/`.
 
-## In progress when paused (not merged)
+Merged on 2026-11-11 after resume: **P0.2** runtime package `packages/three` (review fixes
+included; three chunk 223.8 of 225 KiB gzip, about 1.3 KiB headroom), **P0.9** benchmark harness
+`scripts/bench3d/` (its second fix round was not re-reviewed), **baseline 0.1**
+(`bench3d/baseline-0.1.md`), and **plan version 3** after the owner reviewed the baseline sheets
+(form before surface, vehicles pulled forward, new environments track; plan sections 2.7, D10-D14,
+Phases Q, V, E).
 
-Worktrees are under `.claude/worktrees/agent-<id>/`. All agents were stopped mid-task.
+## In progress (not merged)
 
-| Package | Branch, last commit | Worktree id | State | Next step on resume |
+Worktrees are under `.claude/worktrees/agent-<id>/`.
+
+| Package | Branch, last commit | Worktree id | State | Next step |
 |---|---|---|---|---|
-| P0.1 smooth style | `wp/P0.1-style-units`, `b7aa0e1` | `a2fdd395f1957ad05` | Third round in progress; **uncommitted edits** in 12+ files (ctm, damage, fracture, kitops, kitparts, materials, matops, meshops, overlays, style, modelops). Round-3 brief: every agent-typed length in smooth is metres or the call fails; items 1-8 of the second review; static-scan classification test. | Continue the round from the working tree, run the validation, then a third review. |
-| P0.6 critique + `art_asset` | `wp/P0.6-critique`, `0898bf2` | `a79784ee52aede84c` | Round 3 just started, nothing uncommitted. Brief: fixes verified before they are emitted; reviewer failures 1-7; kit-internal issues as unscored info; global time budget; corpus of 54+ models with an independent oracle. Reviewer scripts: `C:\dev-overflow\claude-tmp\p06-review2\`. | Implement round 3, then a third review. |
-| P0.2 runtime package | `wp/P0.2-runtime-three`, `46cc4c3` | `aace657149c64cca3` | Implementation complete and committed. The independent review was stopped before reporting. | Re-run the review (brief in the session log: independence, lifecycle, real node-material run, deterministic AO, viewer refactor, budgets), then merge, then start P0.3. |
-| P0.9 benchmark harness | `wp/P0.9-bench3d`, no commit yet | `a829e0e28b2333203` | Partial, **uncommitted** `scripts/bench3d/`. | Finish per its brief, then run Haiku / Sonnet baselines. |
+| P0.1 smooth style | `wp/P0.1-style-units`, `f928e82` | `a2fdd395f1957ad05` | Round 5 done (one `DEF_LENGTHS` table, scan to fixpoint, twin harness widened). Final review running; scratch `C:\dev-overflow\claude-tmp\p01-review3\r5\`. | Merge if clean; then flip `defaultPreviewRenderer` for smooth (P0.3) and align class names and metres with P0.6. |
+| P0.6 critique + `art_asset` | `wp/P0.6-critique`, `31c7477` | `a79784ee52aede84c` | Round 4 running: seated or inserted parts are intent, not errors; only shallow grazes get a move; bounded `full:true`; monotone scoring. Reviewer material `C:\dev-overflow\claude-tmp\p06-review3\`. | Fourth review. |
+| P0.3 headless preview | `wp/P0.3-headless-preview`, `db92a2d` | `a03a83473a70a801d` | Implemented; review running (scratch `C:\dev-overflow\claude-tmp\p03-review\`). Known miss: gunship preview after an edit 953 ms against a 500 ms target. | Fixes, merge. |
+| Q2, SV, SE | started 2026-11-11 | - | Benchmark 0.2 and the two spikes of plan version 3. | Review verdicts, then brief V1-V3 and E1-E2. |
 
 ## Decisions taken since plan version 2
 
@@ -44,7 +51,8 @@ Worktrees are under `.claude/worktrees/agent-<id>/`. All agents were stopped mid
 
 ## Queued after the above
 
-Integration of P0.1 and P0.6 (class names, metres in critique output); P0.3 headless three.js
-preview; P0.4, P0.5, P0.7, P0.8; then Phase 1 (P1.1 normal pass, P1.2 bevels, P1.4 loft and hull v2,
-P1.5, P1.6). Open follow-ups recorded in review reports: P1.3 hull sections not wired; sweep normals
-at bends; P0.1 size warning cannot catch px numbers in large classes.
+Order is plan section 8.5 (version 3): Q1 once P0.1 is merged; then form (P1.1, P1.2, P1.4, P1.5,
+A1, V1-V3, E1, E2, E5) to Milestone F; then places (E3, E4, E6-E10, A3, P0.5, P0.7) to Milestone E;
+surface work (Phase 3a) after that. Open follow-ups recorded in review reports: P1.3 hull sections
+not wired; sweep normals at bends; P0.1 size warning cannot catch px numbers in large classes; P0.9
+round 2 unreviewed.
