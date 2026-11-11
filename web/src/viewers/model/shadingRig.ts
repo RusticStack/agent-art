@@ -1,19 +1,17 @@
-// The shading rig (plan 5.7b): lights, environment, shadows, GTAO, baked maps, probes. It only runs once
-// three.js is loaded, so it ships inside the lazy three chunk (vite.config.js group "three"); the
-// settings helpers it shares with the toolbar stay in ./shading (the model viewer chunk).
+// The shading rig (plan 5.7b): the viewport modes (matcap / flat twins, baked maps, probes, quality tiers) on top of the
+// runtime package (packages/three): its studio lighting rig owns the sun, environment, shadows, ground catcher and tone
+// mapping, its PostFX owns the composer and GTAO. It only runs once three.js is loaded, so it ships inside the lazy three
+// chunk (vite.config.js group "three"); the settings helpers it shares with the toolbar stay in ./shading (the viewer chunk).
 import type * as ThreeNS from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import type { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import type { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import type { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { LightProbeHelper } from 'three/addons/helpers/LightProbeHelper.js';
+import type { LightingRig } from '@rusticstack/agent-art-three/lighting';
+import type { PostFX } from '@rusticstack/agent-art-three/postfx';
 import type { ThreeBundle } from './three';
-import { type ShadingMode, type Tier, type Baked, type ShadingSettings, DEFAULT_SETTINGS, sunDirection, sunVector, type TierSpec, TIERS, tierFor, tierBelow, type DegradeStep, DEGRADE_REASONS, nextDegradeStep, FrameMeter, FrameCostWatch, type ProbeData, probePositions, probeCoeffs, type ShadingInfo, drawMatcap } from './shading';
+import { type ShadingMode, type Tier, type Baked, type ShadingSettings, DEFAULT_SETTINGS, type TierSpec, TIERS, tierFor, tierBelow, type DegradeStep, DEGRADE_REASONS, nextDegradeStep, FrameMeter, FrameCostWatch, type ProbeData, probePositions, probeCoeffs, type ShadingInfo, drawMatcap } from './shading';
 
-// clusters and disposal run only with three loaded too: the model viewer reaches them through this module
+// clusters run only with three loaded too: the model viewer reaches them through this module
 export { buildClusters } from './clusters';
-export { disposeModel, disposeObject } from './dispose';
 export { FS, SWIZZLE, VS } from './shaders';
 export { buildPie, pieKey, piePosition } from './pie';
 
@@ -39,10 +37,7 @@ export class ShadingRig {
   // model
   private root: ThreeNS.Object3D | null = null;
   private gltf: GLTF | null = null;
-  private center: ThreeNS.Vector3;
-  private radius = 1;
   private diag = 1;
-  private minY = 0;
   private meshes: ThreeNS.Mesh[] = [];
   private originals: Mat[] = [];
   private matcapTwins = new Map<ThreeNS.Material, ThreeNS.MeshMatcapMaterial>();
@@ -54,16 +49,11 @@ export class ShadingRig {
   // shared resources
   private matcapTex: ThreeNS.CanvasTexture | null = null;
   private studioLights: [ThreeNS.HemisphereLight, ThreeNS.DirectionalLight] | null = null;
-  private sun: ThreeNS.DirectionalLight | null = null;
-  private ground: ThreeNS.Mesh<ThreeNS.PlaneGeometry, ThreeNS.ShadowMaterial> | null = null;
-  private envRT: ThreeNS.WebGLRenderTarget | null = null;
+  /** The runtime's studio rig: sun, environment, shadows, ground catcher, tone mapping (what Rendered and Material preview show). */
+  private readonly lighting: LightingRig;
   private bgColor: ThreeNS.Color;
-  private composer: EffectComposer | null = null;
-  private renderPass: RenderPass | null = null;
-  private gtao: GTAOPass | null = null;
-  private outputPass: OutputPass | null = null;
+  private fx: PostFX | null = null;
   private composerMsaa = -1;
-  private gtaoKey = '';
   private composerUsed = 0;
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
   private probeGroup: ThreeNS.Group | null = null;
@@ -74,7 +64,6 @@ export class ShadingRig {
   private wire = false;
   private checker = false;
   private interacting = false;
-  private shadowsEnabled = false;
   private autoTier: Tier;
   private degraded: DegradeStep[] = [];
   private watch = new FrameCostWatch();
@@ -84,7 +73,7 @@ export class ShadingRig {
 
   constructor(private readonly T: ThreeBundle, private readonly renderer: ThreeNS.WebGLRenderer, private readonly scene: ThreeNS.Scene, private readonly camera: ThreeNS.PerspectiveCamera, private readonly opts: ShadingRigOptions = {}) {
     this.THREE = T.THREE;
-    this.center = new T.THREE.Vector3();
+    this.lighting = T.rt.createLightingRig('studio', { renderer, scene });
     this.bgColor = new T.THREE.Color(0x3c3f45);
     let name = '', maxTex = 16384;
     try {
@@ -122,12 +111,8 @@ export class ShadingRig {
   /** New model: remember its meshes and materials, fit the shadow camera and the ground catcher. Call apply() next. */
   setModel(root: ThreeNS.Object3D, gltf: GLTF, box: ThreeNS.Box3, diag: number, extraTextures?: Set<ThreeNS.Texture>): void {
     this.clearModel();
-    const { THREE } = this;
     this.root = root; this.gltf = gltf; this.extraTextures = extraTextures ?? null;
     this.diag = diag || 1;
-    box.getCenter(this.center);
-    this.radius = Math.max(1e-3, (box.getSize(new THREE.Vector3()).length() || 1) / 2);
-    this.minY = box.min.y;
     const mats = new Set<Mat>();
     root.traverse((o) => {
       const m = o as ThreeNS.Mesh;
@@ -144,8 +129,7 @@ export class ShadingRig {
       // baked AO (occlusion on TEXCOORD_1) is shown only by Rendered › Baked; authored AO (uv 0) always
       if (m.aoMap && m.aoMap.channel === 1) { m.userData.bakedAo = m.aoMap; }
     }
-    this.fitGround();
-    this.fitSun();
+    this.lighting.update(box);   // fits the sun's position and shadow camera and the ground catcher to the model
     this.appliedOnce = false;
   }
   /** Put the source materials back, dispose the twins, drop lightmaps and probes. The model itself is the viewer's to dispose. */
@@ -164,46 +148,6 @@ export class ShadingRig {
     this.meshes = []; this.originals = []; this.root = null; this.gltf = null; this.extraTextures = null;
   }
 
-  private fitGround(): void {
-    const { THREE } = this;
-    const s = Math.max(4, this.radius * 8);
-    if (!this.ground) {
-      this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.4 }));
-      this.ground.rotation.x = -Math.PI / 2;
-      this.ground.receiveShadow = true;
-      this.ground.userData.helper = true;
-      this.ground.visible = false;
-      this.scene.add(this.ground);
-    }
-    this.ground.scale.set(s, s, 1);
-    this.ground.position.set(this.center.x, this.minY - this.diag * 1e-4, this.center.z);
-  }
-  private fitSun(): void {
-    const sun = this.sun;
-    if (!sun) return;
-    const d = sunDirection(this.s.sun, this.s.rotate), v = sunVector(d.azimuth, d.elevation), r = this.radius;
-    sun.color.setHex(d.color);
-    sun.intensity = d.intensity;
-    sun.position.set(this.center.x + v.x * r * 3, this.center.y + v.y * r * 3, this.center.z + v.z * r * 3);
-    sun.target.position.copy(this.center);
-    sun.target.updateMatrixWorld();
-    const cam = sun.shadow.camera;
-    cam.left = -1.2 * r; cam.right = 1.2 * r; cam.top = 1.2 * r; cam.bottom = -1.2 * r;
-    cam.near = 0.1; cam.far = 6 * r;
-    cam.updateProjectionMatrix();
-  }
-  private ensureSun(): ThreeNS.DirectionalLight {
-    if (!this.sun) {
-      const sun = new this.THREE.DirectionalLight(0xffffff, 2);
-      sun.shadow.bias = -0.0004;
-      sun.shadow.normalBias = 0.02;
-      sun.visible = false;
-      this.scene.add(sun, sun.target);
-      this.sun = sun;
-      this.fitSun();
-    }
-    return this.sun;
-  }
   private ensureStudio(): [ThreeNS.HemisphereLight, ThreeNS.DirectionalLight] {
     if (!this.studioLights) {
       // the legacy viewer's lights, unchanged (web/ui/viewers/model.js before the TS port)
@@ -227,17 +171,6 @@ export class ShadingRig {
       this.matcapTex = t;
     }
     return this.matcapTex;
-  }
-  private ensureEnv(): ThreeNS.Texture | null {
-    if (this.envRT) return this.envRT.texture;
-    try {
-      const pm = new this.THREE.PMREMGenerator(this.renderer);
-      const room = new this.T.RoomEnv();
-      this.envRT = pm.fromScene(room, 0.04);
-      pm.dispose();
-      room.dispose();
-    } catch { this.envRT = null; }
-    return this.envRT?.texture ?? null;
   }
   private twinFor(src: Mat, kind: 'matcap' | 'flat'): Twin {
     const { THREE } = this;
@@ -288,7 +221,6 @@ export class ShadingRig {
     this.s = { ...settings };
     if (prev.mode !== settings.mode || prev.quality !== settings.quality) { this.watch.reset(); }
     if (prev.quality !== settings.quality && settings.quality !== 'auto') this.degraded = this.degraded.filter((d) => d === 'solid-studio');
-    const { THREE } = this;
     const mode = settings.mode;
     this.assign();
     // baked maps (Rendered only) before lights: a shown lightmap turns the sun and GTAO off
@@ -297,15 +229,9 @@ export class ShadingRig {
     // lights
     const studio = solidish(mode) && settings.solidLight === 'studio';
     if (studio || this.studioLights) { const [hemi, dir] = this.ensureStudio(); hemi.visible = dir.visible = studio && !this.channelView; }
-    if (mode === 'rendered' || this.sun) { const sun = this.ensureSun(); sun.visible = mode === 'rendered' && !this.lightmapsShown && !this.channelView; this.fitSun(); }
-    // environment + tone mapping
-    const pbr = mode === 'material' || mode === 'rendered';
-    const env = pbr ? this.ensureEnv() : null;
-    this.scene.environment = env;
-    this.scene.environmentIntensity = mode === 'rendered' ? 0.35 : 1;
-    this.scene.environmentRotation.y = (settings.rotate * Math.PI) / 180;
-    this.renderer.toneMapping = pbr ? THREE.NeutralToneMapping : THREE.NoToneMapping;
-    this.renderer.toneMappingExposure = 1;
+    // sun, environment, tone mapping, shadows, ground catcher: the runtime's studio rig
+    this.applyLighting();
+    const env = this.lighting.environment;
     // background
     if (settings.bg === 'studio') this.scene.background = this.bgColor;
     else if (settings.bg === 'env' && env) {
@@ -314,9 +240,6 @@ export class ShadingRig {
       this.scene.backgroundIntensity = 0.6;
       this.scene.backgroundRotation.y = (settings.rotate * Math.PI) / 180;
     } else this.scene.background = null;
-    // shadows + ground
-    this.applyShadows();
-    if (this.ground) this.ground.visible = mode === 'rendered' && !this.channelView;
     if (this.probeGroup) this.probeGroup.visible = this.probesVisible && mode === 'rendered';
     // composer: idle outside Rendered + AO, released later
     if (!this.aoWanted()) this.scheduleRelease();
@@ -324,22 +247,22 @@ export class ShadingRig {
     this.setSize(this.size.w, this.size.h, this.size.dpr);
     this.appliedOnce = true;
   }
-  private applyShadows(): void {
-    const want = this.shadowsWanted();
-    const sun = this.sun;
-    if (sun) {
-      sun.castShadow = want;
-      const size = this.spec().shadowMap;
-      if (sun.shadow.mapSize.x !== size) { sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(size, size); }
-      if (!want && sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-    }
-    if (want !== this.shadowsEnabled) {
-      this.shadowsEnabled = want;
-      this.renderer.shadowMap.enabled = want;
-      this.renderer.shadowMap.type = this.THREE.PCFShadowMap;
-      this.renderer.shadowMap.needsUpdate = true;
-      for (const m of this.originals) m.needsUpdate = true;
-    }
+  /**
+   * Hand the studio rig what the current mode and quality tier want (idempotent). Rendered: the sun (unless baked lighting or a
+   * channel view replaces it), shadows at the tier's map size, the ground catcher, environment at 0.35. Material preview:
+   * environment at 1. Solid / Wireframe: no environment, no tone mapping. Neutral tone mapping in both PBR modes.
+   */
+  private applyLighting(): void {
+    const { THREE } = this, s = this.s, mode = s.mode;
+    const rendered = mode === 'rendered', pbr = rendered || mode === 'material';
+    this.lighting.apply({
+      key: rendered && !this.lightmapsShown && !this.channelView,
+      time: s.sun, rotate: s.rotate,
+      shadows: this.shadowsWanted(), shadowMapSize: this.spec().shadowMap,
+      environment: pbr ? (rendered ? 0.35 : 1) : false,
+      ground: rendered && !this.channelView,
+      toneMapping: pbr ? THREE.NeutralToneMapping : THREE.NoToneMapping, exposure: 1,
+    });
   }
   private async applyBaked(): Promise<void> {
     const on = this.s.mode === 'rendered' && !this.channelView;
@@ -383,59 +306,38 @@ export class ShadingRig {
     const pr = this.effectiveDpr();
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(this.size.w, this.size.h);
-    if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(this.size.w, this.size.h); }
+    this.fx?.setSize(this.size.w, this.size.h, pr);
   }
 
-  private ensureComposer(): EffectComposer {
+  /** The runtime's PostFX (render pass, GTAO, output pass): built on first use, rebuilt when the tier's MSAA changes. */
+  private ensureComposer(): PostFX {
     const spec = this.spec();
-    if (this.composer && this.composerMsaa !== spec.msaa) this.releaseComposer();
-    if (!this.composer) {
-      const { THREE } = this;
-      const pr = this.effectiveDpr(), { w, h } = this.size;
-      const rt = new THREE.WebGLRenderTarget(Math.round(w * pr), Math.round(h * pr), { type: THREE.HalfFloatType, samples: spec.msaa });
-      const c = new this.T.EffectComposer(this.renderer, rt);
-      c.setPixelRatio(pr);
-      c.setSize(w, h);
-      this.renderPass = new this.T.RenderPass(this.scene, this.camera);
-      this.gtao = new this.T.AOPass(this.scene, this.camera, w, h);
-      this.gtao.output = this.T.AOPass.OUTPUT.Default;
-      this.outputPass = new this.T.OutputPass();
-      c.addPass(this.renderPass); c.addPass(this.gtao); c.addPass(this.outputPass);
-      this.composer = c;
+    if (this.fx && this.composerMsaa !== spec.msaa) this.releaseComposer();
+    if (!this.fx) {
+      const { w, h } = this.size;
+      this.fx = this.T.rt.createPostFX({ renderer: this.renderer, scene: this.scene, camera: this.camera, ao: true, width: w, height: h, pixelRatio: this.effectiveDpr(), samples: spec.msaa });
       this.composerMsaa = spec.msaa;
-      this.gtaoKey = '';
     }
     this.updateGtao();
-    return this.composer;
+    return this.fx;
   }
   private updateGtao(): void {
-    const g = this.gtao;
-    if (!g) return;
     const spec = this.spec();
-    const key = `${spec.gtaoSamples}/${spec.pdSamples}/${spec.pdRings}/${this.diag}`;
-    if (key !== this.gtaoKey) {
-      g.updateGtaoMaterial({ radius: 0.12 * this.diag, distanceFallOff: 1, thickness: 1, samples: spec.gtaoSamples });
-      g.updatePdMaterial({ samples: spec.pdSamples, rings: spec.pdRings });
-      this.gtaoKey = key;
-    }
-    g.blendIntensity = this.s.aoStrength;
+    this.fx?.setAO({ strength: this.s.aoStrength, radius: 0.12 * this.diag, distanceFallOff: 1, thickness: 1, samples: spec.gtaoSamples, pdSamples: spec.pdSamples, pdRings: spec.pdRings });
   }
   private scheduleRelease(): void {
-    if (!this.composer || this.releaseTimer) return;
+    if (!this.fx || this.releaseTimer) return;
     this.releaseTimer = setTimeout(() => {
       this.releaseTimer = null;
-      if (this.dead || !this.composer) return;
+      if (this.dead || !this.fx) return;
       if (!this.aoWanted() && nowMs() - this.composerUsed >= COMPOSER_IDLE_MS - 50) this.releaseComposer();
       else if (!this.aoWanted()) this.scheduleRelease();
     }, COMPOSER_IDLE_MS);
   }
   private releaseComposer(): void {
-    this.gtao?.dispose();
-    this.outputPass?.dispose();
-    this.renderPass?.dispose();
-    this.composer?.dispose();   // renderTarget1 (our MSAA target), renderTarget2 and the copy pass
-    this.composer = null; this.gtao = null; this.outputPass = null; this.renderPass = null;
-    this.composerMsaa = -1; this.gtaoKey = '';
+    this.fx?.dispose();   // the passes, the composer, its MSAA target and the second target
+    this.fx = null;
+    this.composerMsaa = -1;
   }
 
   /** Composer in Rendered with AO, else a plain render (the renderer's own MSAA and tone mapping apply). */
@@ -447,7 +349,7 @@ export class ShadingRig {
       c.render();
       return;
     }
-    if (this.composer) this.scheduleRelease();
+    if (this.fx) this.scheduleRelease();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -463,7 +365,7 @@ export class ShadingRig {
     if (!step) return;
     this.degraded.push(step);
     if (step === 'solid-studio') { this.opts.onDegrade?.(step); return; }
-    this.applyShadows();
+    this.applyLighting();
     this.updateGtao();
     if (!this.aoWanted()) this.scheduleRelease();
     this.setSize(this.size.w, this.size.h, this.size.dpr);
@@ -523,13 +425,9 @@ export class ShadingRig {
   /** After a WebGL context restore: render targets are gone, rebuild them on next use. */
   resetGpu(): void {
     this.releaseComposer();
-    if (this.envRT) { this.envRT.dispose(); this.envRT = null; }
-    // three's onContextRestore keeps shadowMap.enabled / type / autoUpdate / needsUpdate across initGLContext(), so those
-    // survive. What does not survive is the GL side: the sun's shadow render target belongs to the lost context. Drop it
-    // so the next render allocates a fresh one, and re-run the "shadows turned on" branch of applyShadows() (it sets the
-    // type and flags every material for a rebuild).
-    this.shadowsEnabled = false;
-    if (this.sun) this.sun.shadow.map = null;
+    // the studio rig drops the environment map and the sun's shadow target (the runtime also does this by itself on the
+    // restore event; repeating it is harmless) and re-runs its "shadows turned on" branch on the next apply()
+    this.lighting.resetGpu();
     this.appliedOnce = false;
   }
 
@@ -537,10 +435,10 @@ export class ShadingRig {
     const spec = this.spec();
     let lights = 0;
     if (this.studioLights) for (const l of this.studioLights) if (l.visible) lights++;
-    if (this.sun?.visible) lights++;
+    lights += this.lighting.info().lights;
     return {
       mode: this.s.mode, solidLight: this.s.solidLight, tier: this.tier, auto: this.s.quality === 'auto', shadowMap: spec.shadowMap, gtaoSamples: spec.gtaoSamples,
-      composer: !!this.composer && this.aoActive(), degraded: this.degraded.map((d) => DEGRADE_REASONS[d]),
+      composer: !!this.fx && this.aoActive(), degraded: this.degraded.map((d) => DEGRADE_REASONS[d]),
       environment: !!this.scene.environment, toneMapping: this.renderer.toneMapping === this.THREE.NeutralToneMapping ? 'Neutral' : 'None', lights,
       shadows: this.shadowsWanted(), ao: this.aoWanted(), dpr: this.effectiveDpr(),
       lightmaps: this.lightmapsShown, withoutLightmap: this.lightmapsShown ? this.meshes.length - this.lightmapsShown : 0,
@@ -556,17 +454,8 @@ export class ShadingRig {
     if (this.releaseTimer) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.releaseComposer();
     this.matcapTex?.dispose(); this.matcapTex = null;
-    if (this.envRT) { this.envRT.dispose(); this.envRT = null; }
-    this.scene.environment = null;
+    this.lighting.dispose();   // environment map, sun and its shadow target, ground catcher; scene.environment back to null
     this.scene.background = null;
-    if (this.sun) {
-      this.sun.shadow.map?.dispose(); this.sun.shadow.map = null;
-      this.sun.dispose();
-      this.scene.remove(this.sun, this.sun.target);
-      this.sun = null;
-    }
     if (this.studioLights) { for (const l of this.studioLights) { l.dispose(); this.scene.remove(l); } this.studioLights = null; }
-    if (this.ground) { this.scene.remove(this.ground); this.ground.geometry.dispose(); this.ground.material.dispose(); this.ground = null; }
-    if (this.shadowsEnabled) { this.renderer.shadowMap.enabled = false; this.shadowsEnabled = false; }
   }
 }

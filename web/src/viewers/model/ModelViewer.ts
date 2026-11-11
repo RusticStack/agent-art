@@ -2,7 +2,8 @@
 // exported .glb, or a model snapshot. Orbit (mouse, or arrow keys / + - on the focused canvas),
 // wireframe, clusters, vertex normals, UV checker, sockets and pivots, grid, clips, triangle / node
 // stats, and a channel dropdown (chanSel; materials v2) that reloads the .glb with profile=three (and a
-// quick bake for the TEXCOORD_1 channels). three.js comes from the lazy chunk (./three). Renders on
+// quick bake for the TEXCOORD_1 channels). three.js and the runtime package (packages/three: renderer, glb loader,
+// lighting rig, post-processing, context-loss recovery, the idle signal) come from the lazy chunk (./three). Renders on
 // demand. Without WebGL, or when the chunk fails to load, it shows the server's software preview.
 // Viewport shading (plan 5.7b, ./shading): Wireframe / Solid / Material preview / Rendered from the
 // second toolbar row, keys 1-4 and the Z pie; view presets (numpad), axis gizmo, Overlays, turntable.
@@ -21,7 +22,8 @@ import { BaseViewer } from '../base';
 import { button, fillSelect, group, label, link, range, select, spacer, toggle } from '../controls';
 import type { Target } from '../types';
 import { CHANNELS, CHANNEL_IDS, channelNote, downloadHref, downloadName, fallbackColor, glbUrl, isChannel, loadedNeed, needOf, needsReload, type ChannelId, type Need } from './channels';
-import type { NodeLike } from './dispose';
+import type { NodeLike } from '@rusticstack/agent-art-three/dispose';
+import type { LoadedAsset } from '@rusticstack/agent-art-three/loader';
 import type { PieHandle } from './pie';
 import {
   BACKGROUNDS, BAKED, BAKED_LABELS, BG_LABELS, FrameMeter, MODES, MODE_LABELS, QUALITIES, QUALITY_LABELS, SOLID_LABELS, SOLID_LIGHTS,
@@ -82,10 +84,7 @@ export class ModelViewer extends BaseViewer {
   private checker: ThreeNS.Texture | null = null;
   private loopStop: (() => void) | null = null;
   private needsRender = true;
-  private frames = 0;
-  private contextLost = false;
-  /** How many times the browser took the WebGL context away (software GL does it at page start); shown in the debug hook. */
-  private contextLosses = 0;
+  private initP: Promise<boolean> | null = null;
   /** applyShading() calls still running (they can await inside rig.apply); part of the `idle` debug flag. */
   private shadingPending = 0;
   // shading (plan 5.7b)
@@ -107,6 +106,7 @@ export class ModelViewer extends BaseViewer {
   private reloadPending = false;
   // model
   private model: ThreeNS.Object3D | null = null;
+  private asset: LoadedAsset | null = null;
   private gltf: GLTF | null = null;
   private materials: MapMaterial[] = [];
   private box: ThreeNS.Box3 | null = null;
@@ -359,9 +359,15 @@ export class ModelViewer extends BaseViewer {
   }
 
   // ---- three / renderer ----
-  private async init(): Promise<boolean> {
-    if (this.renderer) return true;
-    if (this.failed) return false;
+  /** One init at a time: createRenderer() is async, so two open() calls could otherwise both build a renderer. A failed init is forgotten (Retry). */
+  private init(): Promise<boolean> {
+    if (this.renderer) return Promise.resolve(true);
+    if (this.failed) return Promise.resolve(false);
+    const p = (this.initP ??= this.doInit());
+    void p.then((ok) => { if (!ok && this.initP === p) this.initP = null; }, () => { if (this.initP === p) this.initP = null; });
+    return p;
+  }
+  private async doInit(): Promise<boolean> {
     let T: ThreeBundle;
     let side: typeof ThreeSide;
     // the shading rig ships in the lazy three chunk (it only runs with three loaded)
@@ -370,40 +376,33 @@ export class ModelViewer extends BaseViewer {
       return false;
     }
     if (this.dead) return false;
-    if (this.renderer) return true;   // a concurrent open() finished init first
-    const { THREE, OrbitControls: Orbit } = T;
+    const { THREE, OrbitControls: Orbit, rt } = T;
     let renderer: ThreeNS.WebGLRenderer;
-    try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true }); } catch (e) {
+    // the runtime owns the renderer setup (sRGB output, clear colour, context-loss listeners); the viewer reads the canvas back, so preserveDrawingBuffer
+    try { renderer = await rt.createRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true, clearColor: CLEAR, toneMapping: THREE.NoToneMapping }); } catch (e) {
       this.failed = { kind: 'webgl', message: msgOf(e) };
       return false;
     }
+    if (this.dead) { rt.disposeRenderer(renderer); return false; }
     this.T = T;
     this.renderer = renderer;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(CLEAR);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
     const cv = renderer.domElement;
     cv.tabIndex = 0;
     cv.setAttribute('aria-label', `3D view of ${nameOf(this.target)}`);
     this.stage.prepend(cv);
     const signal = this.dispose.signal;
     cv.addEventListener('click', (e) => this.onCanvasClick(e), { signal });
-    cv.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
-      this.contextLost = true;
-      this.contextLosses++;
-      this.setStatus(CONTEXT_LOST_STATUS);
-    }, { signal });
-    cv.addEventListener('webglcontextrestored', () => {
-      this.contextLost = false;
-      // WebGLRenderer.initGLContext() rebuilt its GL state and background: the clear colour is back to transparent black
-      // (a black ground hides the black shadow catcher), so set again everything the constructor path set on the GL side.
-      renderer.setClearColor(CLEAR);
+    // The runtime keeps the context-loss bookkeeping (prevent default, loss counter, clear colour, dropping the GPU resources of its
+    // lighting rig and post-processing); what stays here is the viewer's own: status text, the shading rig, reloading the model.
+    this.addCleanup(rt.onContextLost(renderer, () => this.setStatus(CONTEXT_LOST_STATUS)));
+    this.addCleanup(rt.onContextRestored(renderer, () => {
       this.rig?.resetGpu();
       this.setStatus(this.statusBase || 'Restoring…');
       // may run after a newer load superseded this one (open() returns early then): extra frames are harmless
-      void this.open(true).catch(() => {}).then(() => this.warmFrames(4));
-    }, { signal });
+      void this.open(true).catch(() => {}).then(() => { if (!this.dead) rt.warmFrames(renderer, 4, () => this.requestRender()); });
+    }));
+    // idle (debug hook, e2e): not while a load runs, a render is requested and not drawn yet, or an applyShading() is awaiting
+    this.addCleanup(rt.registerBusy(renderer, () => this.loading || this.needsRender || this.shadingPending > 0, 'viewer'));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.requestRender(); }, { signal });
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
@@ -479,7 +478,7 @@ export class ModelViewer extends BaseViewer {
     this.controls?.dispose();
     const r = this.renderer;
     this.renderer = null;
-    if (r) { r.dispose(); r.forceContextLoss(); r.domElement.remove(); }
+    if (r) { this.T?.rt.disposeRenderer(r); r.domElement.remove(); }
   }
   private resize(): void {
     if (!this.renderer) return;
@@ -492,22 +491,10 @@ export class ModelViewer extends BaseViewer {
     this.requestRender();
   }
 
-  /**
-   * Request `n` more frames, one per animation frame.
-   * TODO(S1): empirical workaround, guarded by e2e/model-context-loss.spec.ts. After a context restore the frames drawn
-   * while the model reloads are not the final picture in the Rendered + AO path (SwiftShader: dark background until a
-   * later render; one extra frame was not enough, four were) and on-demand rendering would stop with that picture on
-   * screen. Ruled out: PMREM fromScene is synchronous on the WebGL path; rig.apply ends in setSize, which resizes the
-   * composer; resetGpu releases the composer, so the GTAO targets are rebuilt at the right size; shader readiness
-   * (Material isReady is only consulted by compileAsync). Unconfirmed hypothesis (reviewer): on the restore path nothing
-   * resizes and only the setModel / applyChannel frames are drawn, whereas a first load also gets frames from damping and
-   * the resize observer, which fits a SwiftShader canvas-presentation effect. Remove once the cause is known.
-   */
-  private warmFrames(n: number): void {
-    if (this.dead || n <= 0) return;
-    this.requestRender();
-    requestAnimationFrame(() => this.warmFrames(n - 1));
-  }
+  /** The WebGL context is away (state kept by the runtime, see packages/three/src/state.js). */
+  private get contextLost(): boolean { return !!this.renderer && !!this.T && this.T.rt.contextState(this.renderer).lost; }
+  /** How many times the browser took the WebGL context away (software GL does it at page start); shown in the debug hook. */
+  private get contextLosses(): number { return this.renderer && this.T ? this.T.rt.contextState(this.renderer).losses : 0; }
 
   // ---- render on demand ----
   private requestRender(): void {
@@ -541,7 +528,7 @@ export class ModelViewer extends BaseViewer {
       vh.render(r);
       r.autoClear = true;
     }
-    this.frames++;
+    this.T?.rt.markFrame(this.renderer);
     this.placeLabels();
     return true;
   }
@@ -603,17 +590,21 @@ export class ModelViewer extends BaseViewer {
       this.setStatus(`${name}: ${msgOf(e)}`);
       throw e;
     }
-    if (!this.isCurrent(token) || !this.T) return;
-    let gltf: GLTF;
-    try { gltf = await new this.T.GLTFLoader().parseAsync(buf, ''); } catch (e) {
+    if (!this.isCurrent(token) || !this.T || !this.renderer) return;
+    let asset: LoadedAsset;
+    // the runtime's loader: GLTFLoader, the file's own texture filters (nothing is forced), asset.extras, the package's default anisotropy.
+    // That default (8, capped by the GPU) only touches textures whose glTF sampler is linear; every file Agent Art writes has NEAREST
+    // samplers (src/glb.js), so the viewer's pixels do not depend on it (checked: pixel-style captures are unchanged).
+    try { asset = await this.T.rt.loadAsset(buf, { renderer: this.renderer }); } catch (e) {
       if (!this.isCurrent(token)) return;
       const msg = `GLB load failed: ${msgOf(e)}`;
       this.setStatus(msg);
       throw new Error(msg);
     }
-    if (!this.isCurrent(token)) { this.side?.disposeModel(asNode(gltf.scene)); return; }
+    if (!this.isCurrent(token)) { asset.dispose(); return; }
     this.loaded = loadedNeed(t, need);
-    this.setModel(gltf, buf.byteLength, keepCam);
+    this.asset = asset;
+    this.setModel(asset.gltf, buf.byteLength, keepCam);
     await this.rig?.apply(this.settings);
     if (!this.isCurrent(token)) return;
     await this.applyChannel();
@@ -741,10 +732,10 @@ export class ModelViewer extends BaseViewer {
     this.playing = false;
     if (model) {
       this.scene.remove(model);
-      this.side?.disposeModel(asNode(model), this.depTextures, new Set([this.checker]));
+      this.T?.rt.disposeModel(asNode(model), this.depTextures, new Set([this.checker]));
     }
     this.depTextures.clear();
-    this.model = null; this.gltf = null; this.box = null;
+    this.model = null; this.asset = null; this.gltf = null; this.box = null;
     this.materials = []; this.sockets = []; this.pivots = [];
     this.labels.replaceChildren();
     this.labelEls = [];
@@ -938,7 +929,7 @@ export class ModelViewer extends BaseViewer {
   private applyClusters(on: boolean): void {
     if (this.clusterGroup && (!on || this.clusterFor !== this.model)) {
       this.scene.remove(this.clusterGroup);
-      this.side?.disposeObject(asNode(this.clusterGroup));
+      this.T?.rt.disposeObject(asNode(this.clusterGroup));
       this.clusterGroup = null;
       this.clusterFor = null;
     }
@@ -1058,8 +1049,8 @@ export class ModelViewer extends BaseViewer {
     for (const m of this.meshes()) for (const mm of ([] as ThreeNS.Material[]).concat(m.material) as MapMaterial[]) if (mm.map) maps.push(mm.map);
     const nearest = this.T ? this.T.THREE.NearestFilter : -1;
     return {
-      name: nameOf(this.target), frames: this.frames, loaded: this.loaded, channel: this.chanSel.value, playing: this.playing,
-      contextLost: this.contextLost, contextLosses: this.contextLosses, idle: !!r && !this.contextLost && !this.loading && !this.needsRender && this.shadingPending === 0, failed: this.failed, webgl: !!r,
+      name: nameOf(this.target), frames: r && this.T ? this.T.rt.contextState(r).frames : 0, loaded: this.loaded, channel: this.chanSel.value, playing: this.playing,
+      contextLost: this.contextLost, contextLosses: this.contextLosses, idle: !!r && !!this.T && this.T.rt.isIdle(r), failed: this.failed, webgl: !!r,
       gl: r ? { geometries: r.info.memory.geometries, textures: r.info.memory.textures, programs: r.info.programs?.length ?? 0 } : null,
       ...(this.rig?.info() ?? { mode: this.settings.mode }),
       settings: { ...this.settings }, overlays: this.overlays, turntable: this.turntable, pie: !!this.pie,

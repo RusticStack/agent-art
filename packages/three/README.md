@@ -1,0 +1,179 @@
+# @rusticstack/agent-art-three
+
+The three.js runtime for Agent Art assets: renderer setup, a `.glb` loader, lighting rigs, post-processing,
+camera framing and WebGL context-loss handling, as plain ES modules with JSDoc types. No build step, no
+framework, no dependency on `web/` or on Node: only a canvas and WebGL.
+
+It is one renderer with three consumers, so an asset looks the same in all of them:
+
+1. **The Agent Art web viewer** (`web/src/viewers/model/`): renderer, asset loading, the Rendered-mode rig and
+   post-processing come from here. The viewer keeps its own modes, channel views, overlays, selection and status text.
+2. **The headless preview** (P0.3): a Node script drives a headless browser that loads this package, waits for `whenIdle`
+   and screenshots the canvas, so agents get a real render of what they made.
+3. **Your game**: load the same `.glb` with the same lights. `examples/basic/` in the repository is a starting point (it is not part of the published package, see "Types, exports and the example").
+
+Status: `0.0.0`, `private` (not published yet). The API names below are a contract for the packages built on it.
+
+## Usage
+
+```js
+import { PerspectiveCamera, Scene, Box3 } from 'three';
+import { createRenderer, loadAsset, createLightingRig, frameObject, whenIdle, markFrame } from '@rusticstack/agent-art-three';
+
+const renderer = await createRenderer({ canvas: document.querySelector('canvas'), antialias: true });
+const scene = new Scene(), camera = new PerspectiveCamera(45, 16 / 9);
+const asset = await loadAsset('/models/rifle.glb', { renderer });   // URL | ArrayBuffer | Blob; { signal } aborts it
+scene.add(asset.scene);
+const rig = createLightingRig('studio', { renderer, scene, shadowCasters: asset.scene });   // studio | exterior_day | interior; the asset casts the key light's shadow
+rig.update(new Box3().setFromObject(asset.scene));                  // fit the key light, shadows and ground to the asset
+rig.apply();
+frameObject(camera, asset.scene, { view: 'iso' });                  // the whole bounding box in view (fit: 'sphere' for the old framing)
+renderer.setSize(1280, 720, false);
+renderer.render(scene, camera); markFrame(renderer);
+await whenIdle(renderer);                                           // the picture is final: read the canvas now
+console.log(asset.meta.style, asset.meta.texel_density);            // from asset.extras
+```
+
+`packages/three/examples/basic/` is the same thing as a static page (`?glb=` query, `&nodes=1` for the node-material layer, no framework) and
+`node packages/three/scripts/smoke.mjs` loads it in headless Chromium, plain and with nodes: it is the proof that the package works outside the web UI.
+
+## API
+
+All names are exported from the package root; the public modules are also importable on their own
+(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`). Nothing else is: the per-renderer
+record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and not in the `exports` map.
+
+| Function | What it does |
+| --- | --- |
+| `createRenderer({ canvas?, antialias?, pixelRatio?, nodes?, alpha?, preserveDrawingBuffer?, clearColor?, clearAlpha?, toneMapping?, exposure? })` -> `Promise<WebGLRenderer>` | sRGB output, Neutral tone mapping, soft PCF shadows, a clear colour that survives context restore, context-loss tracking. `nodes: true` also mounts the node-material layer (see below). Async because of that. |
+| `loadAsset(source, { renderer?, signal?, onProgress?, anisotropy?, basePath? })` -> `Promise<{ scene, animations, meta, gltf, dispose(extraTextures?, skip?) }>` | GLTFLoader plus what the file says about itself (`meta`: `style`, `class`, `texel_density`, `units`, raw `extras`). `dispose()` frees every geometry, material and texture once. `signal` aborts the load (rejects with an `AbortError`); a renderer disposed while the load is in flight rejects it too, and whatever was parsed is freed, never handed out. |
+| `createLightingRig(name, { renderer, scene, shadowCasters? })` -> `{ apply(params?), update(box \| bounds \| object3d), setShadowCasters(objects \| null), resetGpu(), dispose(), info(), environment, keyLight }` | `studio` (what the viewer's Rendered mode shows), `exterior_day`, `interior`. `apply` is idempotent. `shadowCasters` (an Object3D or an array, also `rig.setShadowCasters()`) are the objects whose meshes cast and receive the key light's shadow; without it the rig lights but does not edit your meshes, and the ground catcher is the only receiver. See "Rig ownership". |
+| `createPostFX({ renderer, scene, camera, ao?, deterministic?, seed?, clearSpace?, width?, height?, pixelRatio?, samples?, aoOptions? })` -> `{ render(), setSize(w, h, pr?), resize(), setAO(opts), dispose(), composer, aoPass }` | RenderPass, optional GTAO, OutputPass (tone mapping and sRGB happen there). `resize()` sizes the targets from the renderer's size and pixel ratio. `composer` and `aoPass` are getters: after a context restore they are the rebuilt ones. |
+| `frameObject(camera, objectOrBox3, { view?, fov?, margin?, aspect?, fit? })` -> `{ target, position, distance, radius, fit }` | Put the camera where the whole object is in view. `view`: `iso` (default), `front`, `back`, `side`/`right`, `left`, `top`, `bottom`. `fit`: `'box'` (default) is the nearest distance at which all eight corners of the bounding box are in the frustum from that view, so a long asset fills the frame; `'sphere'` is the old view-independent bounding-sphere fit (a 10 x 1 x 1 asset fills about 45 % of the width). The web viewer does not use `frameObject` (it has its own 1.05 sphere fit), so its framing is unchanged. |
+| `whenIdle(rendererOrViewer, { timeout?, stable? })` -> `Promise<{ frames, losses }>` | Resolves when the picture is final. See "Idle". |
+| `contextState`, `onContextLost`, `onContextRestored`, `warmFrames`, `markFrame`, `registerBusy`, `isIdle`, `idleReport` | The pieces behind `whenIdle` and the context-loss recovery. |
+| `disposeModel`, `disposeObject`, `sunDirection`, `sunVector`, `readMeta`, `isLinearFiltered`, `mountNodes`, `disposeRenderer`, `RIG_NAMES` | Helpers. |
+
+## Why `three >=0.184 <0.188`
+
+The range is a peer dependency and it is tight on purpose. 0.184 is the first release with `WebGLNodesHandler`
+(TSL node materials on the classic `WebGLRenderer`), which R2's layer-blend and decal materials will use; the handler is
+young and its internals changed between releases, so the upper bound moves only after the package's tests, the
+viewer's e2e specs and the screenshot comparison pass on the new release. The viewer pins three exactly in
+`package.json`; this range is what a game may install next to it.
+
+## How the repo consumes it, and why
+
+From source, through a path alias, with no npm workspace:
+
+- `vite.config.js` aliases `@rusticstack/agent-art-three` (and `@rusticstack/agent-art-three/<module>`) to
+  `packages/three/src`; `tsconfig.json` has the same `paths` with `allowJs`, so `svelte-check` reads the types from the JSDoc.
+- Why not a workspace: it would change `package-lock.json`, make `npm ci` link a package into `node_modules`, and
+  put a second `package.json` in the packaged tarball's path. Nothing needs that while the package is `private`.
+  When it is published, the viewer can depend on the published version; the alias is the only thing to remove.
+- The root package's `files` list is unchanged: the package source is bundled into `dist/ui/` (it lands in the lazy
+  `three` chunk), so `packages/` is not shipped with the root package.
+- `npm run check:ui` also runs `tsc -p packages/three/tsconfig.json --noEmit`; `npm run test:ui` runs
+  `packages/three/test/*.test.js` with the viewer's tests; `scripts/check-ui-build.js` gives the node-material chunk its own budget.
+
+## Types, exports and the example
+
+- TypeScript: `types/*.d.ts` are generated from the JSDoc (`npm run types` in `packages/three`, `tsc --declaration`) and
+  committed; the `exports` map points `types` at them for the root and every public subpath, so `import { createPostFX } from
+  '@rusticstack/agent-art-three/postfx'` compiles in a strict TS app (both `bundler` and `nodenext` resolution). `@types/three`
+  is an optional peer for the three types they reference. `node packages/three/scripts/check-types.mjs` proves it: it checks
+  that `types/` has not drifted from `src/`, compiles a tiny consumer installed like from npm, and checks that internals
+  (`/registry`, `/aonoise`) do not resolve in TypeScript or at runtime.
+- The `exports` map is explicit (no `./*` wildcard): the root, the public subpaths and `package.json`.
+- `examples/` is **not** in the package's `files`: its import map points at the repository's `node_modules`, so it can only
+  run from a checkout (and it does: `smoke.mjs`, plain and with `&nodes=1`). An installed app maps `three`, `three/addons/`,
+  `three/webgpu`, `three/tsl` and the package itself in its own import map or bundler config, as the example's comment says.
+
+## Behaviour worth knowing
+
+**Texture filters: obey the file.** `loadAsset` changes no filter, wrap mode or mipmap setting. Agent Art writes NEAREST
+samplers for the pixel style (`src/glb.js` has one NEAREST sampler for every texture), so those render crisp; a file with
+LINEAR samplers renders smooth. The only addition is anisotropic filtering (default 8, capped by the GPU), and only on
+textures whose sampler is linear; pass `anisotropy: 1` to leave them alone. The web viewer passes nothing, so it uses the same
+default as every other consumer: pixel-style output cannot depend on it (there is no linear texture to touch), which is why the
+viewer no longer overrides it. The NEAREST the viewer does apply is its own (the UV checker texture and the matcap twins, which
+share the model's texture objects).
+
+**Deterministic post-processing.** `GTAOPass` fills its denoise noise texture from `Math.random`, so two runs
+differ by up to about 29 levels per channel. `createPostFX({ deterministic: true })` replaces that texture right after the
+pass is built with one made from `new SimplexNoise(seededGenerator)` (the same algorithm and texture layout as three 0.187's
+`GTAOPass._generateNoise`, a mulberry32 source, `seed` default 1) and points the denoise material at it. `Math.random` is
+never touched, so three's UUID generator keeps running on it (two noise textures do not share a UUID, nothing else is
+disturbed), and the picture is identical across fresh browser launches. The rest of the pipeline is deterministic on
+software GL (S2). The default is off, so the web viewer keeps three's own behaviour. The replacement reads three's
+source, which is one more reason for the tight peer range.
+
+**Post-processing background (and why S1 needed "warm frames").** three's `RenderPass` calls `renderer.clear()` before it
+renders into the scene target, with whatever clear colour the GL state holds, and that was set by the previous draw: the
+OutputPass's full-screen quad (a draw to the canvas, colour encoded as sRGB numbers) from the second frame on, a PMREM or
+shadow pass (a draw to a target, linear) before the first. So frame 1 and frame 2+ had different backgrounds (`0x15171c` =
+[21, 23, 28] read [1, 5, 14], then [58, 63, 75]), and a context restore, which draws new frames, "changed the picture". That was the
+dark background S1 saw until a later render. `PostFX.render()` now primes the clear colour before every composer run, so
+every frame is the same. `clearSpace: 'screen'` (default) is the value three settles on from frame 2 (what the web viewer
+always showed, so its pixels are unchanged); `'linear'` is the colour-managed value. Either way the OutputPass tone-maps the clear
+colour, so the background never reads as the colour it has without PostFX: pick the clear colour for the look you want when it
+matters.
+
+**Rig ownership.** One live rig per scene (a second `createLightingRig` on a scene that has one throws; `dispose()` the first).
+A rig only undoes what it set: it takes off the environment it put on the scene (not one the host replaced it with), keeps
+`renderer.shadowMap.enabled` on while any rig on that renderer wants shadows, gives mesh shadow flags back, and the last
+rig to go restores the tone mapping and exposure the renderer had before the first one (unless somebody changed them since).
+Applying a new rig before disposing the old one, on different scenes, is therefore safe.
+
+**Context loss.** `createRenderer` keeps the `webglcontextlost` / `webglcontextrestored` listeners: it prevents the default
+(otherwise the browser never restores), counts losses, puts the clear colour back after a restore, and tells the lighting
+rig to drop its GPU-bound resources (environment map, shadow target) and the PostFX to dispose and rebuild its targets and passes (same
+size, same AO settings, same deterministic noise). After a restore the owner of the render loop reloads
+what it owns and calls `warmFrames(renderer, 4, requestRender)`; four extra frames were needed (S1, software GL) for the
+Rendered + AO picture to settle. UI text such as "context lost" stays in the viewer (`onContextLost` / `onContextRestored`).
+
+**Idle.** `isIdle(renderer)` is true when the context is alive, no warm frames are pending and no registered busy source
+says it is working. A render loop registers one source: `registerBusy(renderer, () => loading || needsRender)`.
+`whenIdle` polls it on animation frames and resolves after it held for 2 consecutive frames; it also accepts a viewer-like
+object with `isIdle()`, an `idle` boolean or `debugInfo().idle`, so one call serves headless preview, e2e specs and games.
+It cannot hang: the deadline is a real timer (it fires with no animation frames, as in a hidden tab), disposing the renderer
+rejects it at once, and a renderer that was not made by `createRenderer` is refused with an error instead of waiting.
+The web viewer's `debugInfo().idle` is this function.
+
+**Node materials (opt-in).** `createRenderer({ nodes: true })` mounts three's `WebGLNodesHandler`. It is loaded with a
+dynamic `import()` only then: it pulls in `three/webgpu` and `three/tsl` (about 2.4 MB unminified, its own lazy chunk in
+the viewer's build), so the default viewer bundle never contains them and never fetches that chunk.
+Side effects, all in the comment above `mountNodes` in `src/renderer.js`: it sets `onBeforeRender` and
+`customProgramCacheKey` on node materials and increments `renderer.info.render.frame` per node draw. Node materials apply
+tone mapping and sRGB themselves, which is right for the canvas and wrong for a render target (the OutputPass does it once, at
+the end). The package decides that per draw, the way three does for its own materials: conversion only while
+`renderer.getRenderTarget()` is null, and that flag is part of the handler's program cache key (separate programs, no
+`needsUpdate`). So a plain `renderer.render()` is right while a PostFX exists, and the composer's scene pass is right too.
+
+**Extension points** (comments only, nothing is registered): KTX2 and meshopt decoders in `loader.js` (R5), upgrading
+standard materials to node materials in `loader.js` (R2).
+
+## Layout
+
+```
+src/index.js      public API
+src/renderer.js   createRenderer, mountNodes, disposeRenderer
+src/state.js      context loss, frames, warm frames, idle, whenIdle
+src/loader.js     loadAsset, readMeta
+src/lighting.js   createLightingRig (studio, exterior_day, interior)
+src/postfx.js     createPostFX
+src/frame.js      frameObject
+src/views.js      pure camera maths (presets, spherical, framing distance); no three import
+src/dispose.js    disposeModel, disposeObject
+src/sun.js        sunDirection, sunVector
+src/registry.js   INTERNAL: per-renderer record (not exported)
+src/aonoise.js    INTERNAL: seeded AO noise texture (not exported)
+types/            generated .d.ts of src/ (npm run types; checked for drift)
+examples/basic/   static example page (repository only, not published)
+scripts/smoke.mjs headless-browser smoke test of the example (plain and nodes)
+scripts/check-types.mjs    outside-TypeScript-consumer + exports-map check
+scripts/browser-tests.mjs  headless-browser tests of what needs a real GL context
+test/             vitest tests (run by the repo's `npm run test:ui`); test/browser/ is the page browser-tests.mjs drives
+```
+
+MIT licence.
