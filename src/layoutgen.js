@@ -16,6 +16,7 @@ const r2 = (v) => Math.round(v * 100) / 100, r5 = (v) => Math.round(v * 1e5) / 1
  */
 export function interiorFromHull(name, hullPart, doors = [], o = {}) {
   const S = hullSurface(hullPart);
+  if (S.bent) throw new Error('interior: bent hulls (camber or spine) are not supported yet. Fix: build the hull that holds the interior straight (no camber / spine), or place rooms by hand and check them with the preview');
   const off = (hullPart.at || [0, 0, 0]).map(Number);
   const C = Number(o.cell ?? DECK.cell), Hd = Number(o.deck_h ?? DECK.h), margin = Number(o.margin ?? 6), wall = DECK.wall;
   const fits = (xEdge, z, yf) => {

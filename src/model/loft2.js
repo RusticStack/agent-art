@@ -16,6 +16,8 @@ import { curve } from '../hull.js';
 import { curTexelScale, curClass } from './style.js';
 import { spineCurve, rmFrames, add, sub, mul, dot, cross, len, norm } from './frames.js';
 import { sectionOutline, resample, box2 } from './sections.js';
+import { unknownOptions, unknownMessage } from './options.js';
+import { PART_DOCS, PART_COMMON } from './registry.js';
 
 /** Default segment counts per asset class: [points around a section, rings along the spine]. */
 export const LOFT_SEGMENTS = { fp_weapon: [32, 32], hero_prop: [32, 32], prop: [24, 24], character: [24, 24], vehicle_small: [32, 40], vehicle_large: [40, 56], structure: [24, 32], interior: [20, 24] };
@@ -25,16 +27,25 @@ const fnum = (v, d, name) => { const x = Number(v ?? d); if (!Number.isFinite(x)
 const cnt = (v, d, lo, hi, name) => { if (v === undefined || v === null) return d; const x = Math.round(Number(v)); if (!(x >= lo && x <= hi)) throw new Error(`${name} must be a whole number ${lo}..${hi} (got ${JSON.stringify(v)})`); return x; };
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 
-/** A value that may be a number or a curve [[t, v], ..] (or [[t, vx, vy]]): -> (t) -> [vx, vy]. */
-function curve2(v, d, name) {
+/**
+ * A value along the spine: a number, a flat list of numbers (evenly spaced from the start to the end:
+ * width:[1.5, 3] widens from 1.5 to 3; a pair is a start and an end, never x and y) or a curve
+ * [[t, v], ..] / [[t, vx, vy], ..] (t 0..1). -> (t) -> [vx, vy].
+ */
+export function curve2(v, d, name) {
   if (v === undefined || v === null) return () => [d, d];
   if (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)))) { const x = Number(v); return () => [x, x]; }
-  if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number')) return () => [v[0], v[1]];
-  if (!Array.isArray(v) || !v.length || v.some((k) => !Array.isArray(k) || k.length < 2 || k.slice(0, 3).some((x) => !Number.isFinite(Number(x))))) throw new Error(`${name} must be a number or a curve [[t, value], ...] (t 0..1 along the spine; [t, x, y] for separate side / up values)`);
+  if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x))))) {
+    if (v.length === 1) { const x = Number(v[0]); return () => [x, x]; }
+    return curve2(v.map((x, k) => [k / (v.length - 1), Number(x)]), d, name);
+  }
+  if (!Array.isArray(v) || !v.length || v.some((k) => !Array.isArray(k) || k.length < 2 || k.slice(0, 3).some((x) => !Number.isFinite(Number(x))))) throw new Error(`${name} must be a number, a list of numbers evenly spaced along the spine ([start, end] or more) or a curve [[t, value], ...] (t 0..1 along the spine; [t, x, y] for separate side / up values)`);
   for (const k of v) if (Number(k[0]) < 0 || Number(k[0]) > 1) throw new Error(`${name} t must be 0..1 along the spine (got ${k[0]})`);
   const fx = curve(v.map((k) => [Number(k[0]), Number(k[1])])), fy = curve(v.map((k) => [Number(k[0]), Number(k[2] ?? k[1])]));
   return (t) => [fx(t), fy(t)];
 }
+/** Stations where a curve option has knots (its own t values, or the even spacing of a flat list). */
+const knotsOf = (v) => (!Array.isArray(v) ? [] : v.every((x) => !Array.isArray(x)) ? v.map((_, k) => (v.length > 1 ? k / (v.length - 1) : 0)) : v.map((k) => Number(k[0])));
 const curve1 = (v, d, name) => { const f = curve2(v, d, name); return (t) => f(t)[0]; };
 
 /** Default straight spine centred on z = 0, along +z (like the old loft's depth). */
@@ -57,7 +68,8 @@ function capsOf(v, name = 'caps') {
 export function loftCore(o) {
   const { F, M, closed } = o, R = F.length, tsc = curTexelScale();
   const S2 = F.map((_, i) => o.ring2d(i));
-  const world = (i, p) => { const f = F[i]; return add(f.p, add(mul(f.S, p[0]), mul(f.N, p[1]))); };
+  // mitred rings at sharp (linear) spine corners: stretched along the bend so both straight runs meet flat
+  const world = (i, p) => { const f = F[i], mt = o.mitre && o.mitre[i]; let q = add(mul(f.S, p[0]), mul(f.N, p[1])); if (mt) q = add(q, mul(mt.dir, dot(q, mt.dir) * (mt.k - 1))); return add(f.p, q); };
   let grid = S2.map((ring, i) => ring.map((p) => world(i, p)));
   let arc = o.arc.slice(), regions = F.map(() => 'side'), secs = F.map((_, i) => o.secOf(i));
   const notes = [];
@@ -148,15 +160,6 @@ export function loftCore(o) {
   const total = (closed ? arc[NR - 1] + len(sub(F[0].p, F[F.length - 1].p)) : arc[NR - 1] - arc[0]);
   m.bodyStats = { length_m: r4(total / 32), max_section_m: [r4(best.w / 32), r4(best.h / 32)], max_section_at: r4(o.sOf ? o.sOf(best.i) : best.i / Math.max(1, R - 1)), rings: NR, around: M, triangles: m.triangles, watertight: water };
   if (!water) notes.push(o.caps.start === 'open' || o.caps.end === 'open' ? 'open ends (caps "open"): not watertight on purpose' : `surface not watertight (open edges ${ms.open}, non-manifold ${ms.nonManifold}, flipped ${ms.flipped}): check for sections that cross themselves or a spine that folds back`);
-  // folds: the spine bends tighter than the section is wide
-  let fold = null;
-  for (let i = 1; i < R - 1; i++) {
-    const ds = (o.arc[i + 1] - o.arc[i - 1]) / 2, ang = Math.acos(Math.max(-1, Math.min(1, dot(F[i - 1].T, F[i + 1].T)))) / 2;
-    if (ang < 1e-6 || ds < 1e-9) continue;
-    const rad = ds / ang, b = box2(S2[i]), half = Math.max(b.w, b.h) / 2;
-    if (rad < half * 0.98 && (!fold || rad / half < fold.k)) fold = { k: rad / half, rad, half, s: o.sOf ? o.sOf(i) : i / (R - 1) };
-  }
-  if (fold) notes.push(`the spine bends tighter (radius ${r4(fold.rad / 32)} m at s ${r4(fold.s)}) than the section is wide (half ${r4(fold.half / 32)} m): the surface folds there. Fix: soften the bend (move the spine points apart) or shrink the section`);
   if (notes.length) m.notes = notes;
   return m;
 }
@@ -171,8 +174,80 @@ function stations(n, extra, closed) {
   return out;
 }
 
+/**
+ * Stations ss without those inside the mitre zone of a linear spine corner (closer to the corner
+ * than the section reaches along the bend): rings there would cut through the mitred joint.
+ * halfAt(s) = half the section's largest extent at s.
+ */
+function clearCorners(C, ss, halfAt) {
+  if (C.curve !== 'linear') return ss;
+  const P = C.points, n = P.length, drop = [];
+  for (let k = C.closed ? 0 : 1; k < (C.closed ? n : n - 1); k++) {
+    const tin = norm(sub(P[k], P[(k - 1 + n) % n])), tout = norm(sub(P[(k + 1) % n], P[k])), turn = Math.acos(Math.max(-1, Math.min(1, dot(tin, tout))));
+    if (turn < 1e-4) continue;
+    const r = (halfAt(C.knots[k]) * Math.tan(Math.min(turn, 2.6) / 2) * 1.05) / C.length;
+    drop.push([C.knots[k], r]);
+  }
+  return ss.filter((s) => s === 0 || s === 1 || drop.every(([kn, r]) => Math.abs(s - kn) < 1e-9 || Math.abs(s - kn) > r));
+}
+/**
+ * Frames at stations ss of spine C (o: rmFrames options). A curve:"linear" spine has true corners:
+ * the ring at a corner takes the bisecting tangent and a mitre (stretch along the bend by
+ * 1 / cos(half the turn)), so the two straight runs meet without folding. -> {F, mitre, corners}
+ */
+function framesAlong(C, ss, o) {
+  const samples = ss.map((s) => C.at(s)), mitre = ss.map(() => null), corners = [];
+  if (C.curve === 'linear') {
+    const P = C.points, n = P.length;
+    for (let k = C.closed ? 0 : 1; k < (C.closed ? n : n - 1); k++) {
+      const tin = norm(sub(P[k], P[(k - 1 + n) % n])), tout = norm(sub(P[(k + 1) % n], P[k]));
+      const turn = Math.acos(Math.max(-1, Math.min(1, dot(tin, tout))));
+      if (turn < 1e-4) continue;
+      const i = ss.findIndex((s) => Math.abs(s - C.knots[k]) < 1e-9);
+      if (i < 0) continue;
+      const T = norm(add(tin, tout), tout), d = sub(tout, tin), dir = norm(sub(d, mul(T, dot(d, T))), [0, 0, 0]);
+      samples[i] = { p: P[k], T };
+      mitre[i] = { dir, k: 1 / Math.max(0.25, dot(T, tout)) };
+      corners.push({ i, k, turn, lin: len(sub(P[k], P[(k - 1 + n) % n])), lout: len(sub(P[(k + 1) % n], P[k])) });
+    }
+  }
+  return { F: rmFrames(samples, o), mitre, corners };
+}
+/**
+ * Fold notes from the spine itself: smooth spines by their curvature radius against the section's
+ * half size there; linear corners when the mitre overruns the straight runs or the turn is near 180.
+ */
+function foldNotes(C, half, corners) {
+  const notes = [];
+  for (const c of corners) {
+    const deg = (c.turn * 180) / Math.PI, h = half(C.knots[c.k]), reach = h * Math.tan(c.turn / 2);
+    if (deg > 150 || reach > 0.5 * Math.min(c.lin, c.lout)) notes.push(`spine corner ${c.k} turns ${r4(deg)} deg: too sharp for this section (the mitre reaches ${r4(reach / 32)} m, the runs are ${r4(Math.min(c.lin, c.lout) / 32)} m), the surface folds there. Fix: lengthen the runs next to it, add a point to split the turn, or use curve:"catmull"`);
+  }
+  if (C.curve === 'linear') return notes;
+  const K = 240, P = Array.from({ length: K + 1 }, (_, k) => C.at(k / K));
+  let worst = null;
+  for (let k = 1; k < K; k++) {
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(P[k - 1].T, P[k + 1].T)))) / 2, ds = (2 * C.length) / K / 2;
+    if (ang < 1e-6) continue;
+    const rad = ds / ang, h = half(k / K);
+    if (rad < h * 0.98 && (!worst || rad / h < worst.q)) worst = { q: rad / h, rad, h, s: k / K };
+  }
+  if (worst) notes.push(`the spine bends tighter (radius ${r4(worst.rad / 32)} m at s ${r4(worst.s)}) than the section is wide (half ${r4(worst.h / 32)} m): the surface folds there. Fix: soften the bend (move the spine points apart) or shrink the section`);
+  return notes;
+}
+/** Unknown options of a new part type: an error that names the nearest valid option. */
+function checkPart(a, type, what) {
+  const u = unknownOptions(a, type, { PART_DOCS, PART_COMMON });
+  if (u.length) throw new Error(`${unknownMessage(u, what)}. Valid options: art_help {topic:"3d", section:"curved-bodies"}`);
+}
+
 /** loft v2 builder (type "loft" with sections or spine). */
 export function loft2(a, ctx) {
+  checkPart(a, 'loft', 'loft');
+  // conflicts that cannot mean what the agent wants: refuse with the fix
+  if (a.spine !== undefined && (a.length !== undefined || a.d !== undefined)) throw new Error(`loft: give either spine (the loft follows it, its arc length is the length) or ${a.length !== undefined ? 'length' : 'd'} (a straight loft along z), not both`);
+  if (a.sections !== undefined) for (const k of ['points', 'shape', 'w', 'h', 'r']) if (a[k] !== undefined) throw new Error(`loft: ${k} on the part and sections both give the outline. Fix: move ${k} into a section ({at, ${k}, ..}) or drop sections`);
+  for (const k of ['scale_end', 'shift_end', 'about', 'plane']) if (a[k] !== undefined) throw new Error(`loft: ${k} belongs to the old two-section loft (points + d) and does nothing with spine / sections / shape. Fix: use scale_along:[start, end] (or sections with scale / offset) instead`);
   const [aroundD, ringsD] = segFor();
   const L0 = fnum(a.length ?? a.d, 64, 'length');
   const C = spineCurve(a.spine ?? straightSpine(L0), 'spine');
@@ -202,27 +277,33 @@ export function loft2(a, ctx) {
   const fT = one ? null : curve(at.map((t, k) => [t, secTwist[k]]));
   const fO = one ? null : [0, 1].map((c) => curve(at.map((t, k) => [t, secOff[k][c]])));
   const gS = curve2(a.scale_along, 1, 'scale_along'), twistTot = a.twist;
+  // twist: a number = total turn from start to end; a list / curve = the angle along the spine
   const gT = typeof twistTot === 'number' || (typeof twistTot === 'string' && Number.isFinite(Number(twistTot))) ? (t) => Number(twistTot) * t : curve1(twistTot, 0, 'twist');
-  const simple = C.straight && list.length <= 2 && (a.scale_along === undefined || typeof a.scale_along === 'number') && (a.twist === undefined || Number(a.twist) === 0);
+  // one span is enough only for a straight, untwisted loft between two sections (twist needs rings)
+  const simple = C.straight && list.length <= 2 && (a.scale_along === undefined || typeof a.scale_along === 'number') && (a.twist === undefined || Number(a.twist) === 0) && secTwist.every((x) => x === secTwist[0]);
   const nR = cnt(a.rings ?? a.samples, simple ? 1 : Math.max(ringsD, 4 * (C.knots.length - 1)), 1, 400, 'rings');
-  const curveKnots = [a.scale_along, a.twist].filter(Array.isArray).flatMap((v) => v.map((k) => Number(k[0])));
-  const ss = stations(nR, [...at, ...C.knots, ...curveKnots], closed);
-  const samples = ss.map((s) => C.at(s));
-  const F = rmFrames(samples, { up: a.up ?? 'auto', closed });
+  const curveKnots = [a.scale_along, a.twist].flatMap(knotsOf);
+  const ss0 = stations(nR, [...at, ...C.knots, ...curveKnots], closed);
+  const ss = clearCorners(C, ss0, (t) => { const b = box2(ringAt(t)); return Math.max(b.w, b.h) / 2; });
+  const { F, mitre, corners: cn } = framesAlong(C, ss, { up: a.up ?? 'auto', closed });
   const arc = ss.map((s) => s * C.length);
   const secOf = (i) => { let k = 0; while (k + 1 < at.length && ss[i] >= at[k + 1] - 1e-9) k++; return k; };
-  const ring2d = (i) => {
-    const t = ss[i];
+  function ringAt(t) {
     const base = one ? rs[0].pts : rs[0].pts.map((_, j) => [cols[j][0](t), cols[j][1](t)]);
     const sc = one ? secScale[0] : [fS[0](t), fS[1](t)], g = gS(t), tw = (((one ? secTwist[0] : fT(t)) + gT(t)) * Math.PI) / 180, off = one ? secOff[0] : [fO[0](t), fO[1](t)];
     const c = Math.cos(tw), s = Math.sin(tw);
     return base.map(([x, y]) => { const X = x * sc[0] * g[0], Y = y * sc[1] * g[1]; return [X * c - Y * s + off[0], X * s + Y * c + off[1]]; });
-  };
+  }
+  const ring2d = (i) => ringAt(ss[i]);
   const caps = capsOf(a.caps);
   const half = (i) => { const b = box2(ring2d(i)); return (b.w + b.h) / 4; };
   const capLen = { start: a.cap_length !== undefined ? fnum(a.cap_length, 0, 'cap_length') : caps.start === 'point' ? 1.5 * half(0) : half(0), end: a.cap_length !== undefined ? fnum(a.cap_length, 0, 'cap_length') : caps.end === 'point' ? 1.5 * half(ss.length - 1) : half(ss.length - 1) };
   const side = ctx.tex(a.texture ?? a.side ?? a.color ?? '#8a8f98'), cap = a.cap !== undefined ? ctx.tex(a.cap) : side;
-  const m = loftCore({ F, M, closed, arc, ring2d, secOf, caps, capLen, side, cap, crease: fnum(a.crease, 40, 'crease'), sOf: (i) => ss[i] });
+  const m = loftCore({ F, M, closed, arc, ring2d, secOf, caps, capLen, side, cap, mitre, crease: fnum(a.crease, 40, 'crease'), sOf: (i) => ss[i] });
+  // half the largest section extent at the station nearest s (for the fold check)
+  const halves = ss.map((_, i) => { const b = box2(ring2d(i)); return Math.max(b.w, b.h) / 2; });
+  const halfAt = (s) => { let i = 0; for (let k = 1; k < ss.length; k++) if (Math.abs(ss[k] - s) < Math.abs(ss[i] - s)) i = k; return halves[i]; };
+  notes.push(...foldNotes(C, halfAt, cn));
   if (notes.length) m.notes = [...notes, ...(m.notes || [])];
   return m;
 }
@@ -242,6 +323,8 @@ function roundRect(w, th, r, na) {
 
 /** ribbon builder: {path|spine, width, thickness, corner_radius?, up?:"world", bank?, end?:"round"|"taper"|"cut", taper?:0.15}. */
 export function ribbon(a, ctx) {
+  checkPart(a, 'ribbon', 'ribbon');
+  if (a.path !== undefined && a.spine !== undefined) throw new Error('ribbon: give either path or spine (the same thing), not both');
   const [, ringsD] = segFor();
   const C = spineCurve(a.path ?? a.spine ?? [[0, 0, 0], [0, 0, 128]], a.path !== undefined ? 'path' : 'spine');
   const fw = curve1(a.width, 48, 'width'), ft = curve1(a.thickness, 6, 'thickness');
@@ -253,11 +336,11 @@ export function ribbon(a, ctx) {
   const tw = (s) => (end === 'taper' && !C.closed ? 0.04 + 0.96 * ease(Math.min(s, 1 - s) / tp) : 1);
   const na = cnt(a.edge_segments, 4, 1, 16, 'edge_segments');
   const M = 4 * (na + 1) + 2;
-  const curveKnots = [a.width, a.thickness, a.bank].filter(Array.isArray).flatMap((v) => v.map((k) => Number(k[0])));
+  const curveKnots = [a.width, a.thickness, a.bank].flatMap(knotsOf);
   const nR = cnt(a.rings ?? a.samples, Math.max(ringsD, 8 * (C.knots.length - 1)), 2, 400, 'rings');
-  const ss = stations(nR, [...C.knots, ...curveKnots, ...(end === 'taper' ? [tp, 1 - tp] : [])], C.closed);
-  const bank = a.bank === undefined ? () => 0 : typeof a.bank === 'number' ? () => (Number(a.bank) * Math.PI) / 180 : (() => { const f = curve1(a.bank, 0, 'bank'); return (s) => (f(s) * Math.PI) / 180; })();
-  const F = rmFrames(ss.map((s) => C.at(s)), { up: a.up ?? 'world', closed: C.closed, roll: (i) => bank(ss[i]) });
+  const ss = clearCorners(C, stations(nR, [...C.knots, ...curveKnots, ...(end === 'taper' ? [tp, 1 - tp] : [])], C.closed), (s) => (fw(s) * tw(s)) / 2);
+  const bank = a.bank === undefined ? () => 0 : (() => { const f = curve1(a.bank, 0, 'bank'); return (s) => (f(s) * Math.PI) / 180; })();
+  const { F, mitre, corners: cn } = framesAlong(C, ss, { up: a.up ?? 'world', closed: C.closed, roll: (i) => bank(ss[i]) });
   for (const [i, s] of ss.entries()) { const w = fw(s), t = ft(s); if (!(w > 0) || !(t > 0)) throw new Error(`ribbon width and thickness must be > 0 (at s ${r4(s)}: width ${w}, thickness ${t})`); void i; }
   const rad = a.corner_radius;
   const ring2d = (i) => { const s = ss[i], w = fw(s) * tw(s), th = ft(s), r = rad === undefined ? th / 2 : Math.max(0, Number(rad)); return roundRect(w, th, r, na); };
@@ -265,5 +348,8 @@ export function ribbon(a, ctx) {
   const capLen = { start: (fw(0) * tw(0)) / 2, end: (fw(1) * tw(1)) / 2 };
   const side = ctx.tex(a.texture ?? a.side ?? a.color ?? '#e8e6e1'), cap = a.cap !== undefined ? ctx.tex(a.cap) : side;
   // capPlan: round ends in plan only (the band keeps its thickness to the tip, closing on a vertical seam)
-  return loftCore({ F, M, closed: C.closed, arc: ss.map((s) => s * C.length), ring2d, secOf: () => 0, caps, capLen, capPlan: true, side, cap, crease: fnum(a.crease, 40, 'crease'), sOf: (i) => ss[i] });
+  const m = loftCore({ F, M, closed: C.closed, arc: ss.map((s) => s * C.length), ring2d, secOf: () => 0, caps, capLen, capPlan: true, mitre, side, cap, crease: fnum(a.crease, 40, 'crease'), sOf: (i) => ss[i] });
+  const fold = foldNotes(C, (s) => (fw(s) * tw(s)) / 2, cn);
+  if (fold.length) m.notes = [...fold, ...(m.notes || [])];
+  return m;
 }

@@ -52,6 +52,8 @@ function buildDef(def0, def, ctx) {
     try {
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
+      // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
+      if (Array.isArray(p.scale) && p.scale.some((v) => Array.isArray(v))) throw new Error(`scale is the placement scale: a number or [sx, sy, sz] (got ${JSON.stringify(p.scale)}). A scale curve along a loft is scale_along:[[t, s], ..] or [start, end]`);
       const M = partMatrix(p, grid);
       let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
       // a placed model in other units (a pixel model with scale != 32 inside smooth, or the reverse):
@@ -125,7 +127,10 @@ function buildDef(def0, def, ctx) {
       for (const [k, mm] of mats.entries()) {
         const c = mats.length > 1 ? local.clone() : local;
         if (k > 0 && type !== 'model') for (const { f } of c.faces) f.pid = ids.n++;
-        c.transform(mm); into.add(c); tris += c.triangles;
+        c.transform(mm);
+        // never report a broken part as built: any non-finite vertex is an error
+        for (const g of c.groups.values()) for (let q = 0; q < g.pos.length; q++) if (!Number.isFinite(g.pos[q])) throw new Error(`built geometry has a non-finite coordinate (NaN): check the numbers in this part (sizes, scale, rotate, at)`);
+        into.add(c); tris += c.triangles;
         const b = c.bounds();
         pb = pb ? { min: pb.min.map((v, q) => Math.min(v, b.min[q])), max: pb.max.map((v, q) => Math.max(v, b.max[q])) } : b;
       }

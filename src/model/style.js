@@ -506,7 +506,16 @@ function conv(v, kind, k) {
   // P1.4: spine = [[x,y,z],..] or {points, tangents (directions, kept), curve, closed}
   if (kind === 'spine') return Array.isArray(v) ? conv(v, 'vv', k) : v && typeof v === 'object' ? { ...v, ...(v.points !== undefined ? { points: conv(v.points, 'vv', k) } : {}) } : v;
   // a length or a length curve [[t, v, v2?], ..] (t is a fraction)
-  if (kind === 'ncurve') return isNum(v) ? Number(v) * k : Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map((x, i) => (i > 0 ? s(x) : x)) : r)) : v;
+  // three shapes: a number, a flat list of values evenly spaced along the spine (every value is a
+  // length), rows [[t, v, v2?], ..] (t is a fraction, the rest lengths). Mixed lists stay as given
+  // (the builder rejects them).
+  if (kind === 'ncurve') {
+    if (isNum(v)) return Number(v) * k;
+    if (!Array.isArray(v)) return v;
+    if (v.every((x) => isNum(x))) return v.map(s);
+    if (v.every((r) => Array.isArray(r))) return v.map((r) => r.map((x, i) => (i > 0 ? s(x) : x)));
+    return v;
+  }
   if (kind === 'loftsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, LOFT_SECTION, k) : x)) : v;
   if (kind === 'branches') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, { ...LENGTHS.hull, at: 'v' }, k) : x)) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;

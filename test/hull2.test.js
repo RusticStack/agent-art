@@ -157,3 +157,84 @@ test('old hulls are untouched: no v2 fields, no body reply, same surface as befo
   const fw = S.frame(0.5, 0).fwd;
   assert.ok(fw[0] === 0 && fw[2] > 0.99, 'fwd toward +z (the nose), in the tangent plane');
 });
+
+// ---------- P1.4 review fixes ----------
+import { innerSection, deckHalfWidth, bulkhead } from '../src/walk.js';
+import { cofactor } from '../src/model/math.js';
+
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/** Ray parity along +x (jittered): is p inside the closed triangle soup? */
+function inside(p, mesh) {
+  const d = [1, 0.000123, 0.000456];
+  let c = 0;
+  for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+    const [a, b, cc] = [0, 1, 2].map((k) => { const j = g.idx[i + k]; return [g.pos[j * 3], g.pos[j * 3 + 1], g.pos[j * 3 + 2]]; });
+    const e1 = sub3(b, a), e2 = sub3(cc, a), h = cross3(d, e2), det = dot(e1, h);
+    if (Math.abs(det) < 1e-12) continue;
+    const f = 1 / det, s = sub3(p, a), u = f * dot(s, h); if (u < 0 || u > 1) continue;
+    const q = cross3(s, e1), v = f * dot(d, q); if (v < 0 || u + v > 1) continue;
+    if (f * dot(e2, q) > 0) c++;
+  }
+  return c % 2 === 1;
+}
+
+test('review 3: interiors: a straight hull keeps every room vertex inside the skin; bent hulls are refused, never fitted wrong', () => {
+  const run = (hullDef) => {
+    const e = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-hull2i-')) });
+    e.run('model_create', { name: 's', unwrap: false, parts: [{ type: 'hull', id: 'hull', ...hullDef }] });
+    return () => e.run('model_generate', { kind: 'interior', name: 's_int', hull: 's', seed: 2, merge: false }) && JSON.parse(fs.readFileSync(path.join(e.home, 'models', 's_int.json'), 'utf8')).parts;
+  };
+  const parts = run({ length: 640, width: 192, height: 128 })();
+  const inner = build(parts.filter((p) => p.type !== 'light')), outer = build([{ type: 'hull', length: 640, width: 192, height: 128 }]);
+  const P = new Map();
+  for (const g of inner.groups.values()) for (let i = 0; i < g.pos.length; i += 3) P.set(`${g.pos[i].toFixed(2)},${g.pos[i + 1].toFixed(2)},${g.pos[i + 2].toFixed(2)}`, [g.pos[i], g.pos[i + 1], g.pos[i + 2]]);
+  const out = [...P.values()].filter((p) => !inside(p, outer)).length;
+  assert.equal(out, 0, `straight hull: ${out} of ${P.size} interior vertices outside the skin`);
+  for (const h of [{ length: 640, width: 192, height: 128, camber: 40 }, { length: 640, width: 192, height: 128, camber: 80 }, { width: 192, height: 128, spine: [[0, 0, -320], [60, 0, 0], [0, 0, 320]] }]) {
+    assert.throws(run(h), /interior: bent hulls \(camber or spine\) are not supported yet/);
+  }
+  const bent = { type: 'hull', length: 640, width: 192, height: 128, camber: 40, shell: 4 };
+  for (const f of [() => innerSection(bent, 0.5), () => deckHalfWidth(bent, 0.3, 0.6, 20, 80), () => bulkhead(bent, 0.5)]) assert.throws(f, /interior \/ walk_check: bent hulls/);
+});
+
+test('review 4: on_hull on a scaled branch: the normal is the true surface normal (inverse transpose)', () => {
+  for (const scale of [[1, 3, 1], [3, 1, 1]]) {
+    const def = { type: 'hull', length: 200, width: 50, height: 40, branches: [{ length: 120, width: 20, height: 20, profile: 'pod', at: [60, 10, 0], scale }] };
+    const B = hullBranches(def)[0], S = hullSurface(B.def), M = B.M;
+    const ap = (p) => [M[0] * p[0] + M[1] * p[1] + M[2] * p[2] + M[3], M[4] * p[0] + M[5] * p[1] + M[6] * p[2] + M[7], M[8] * p[0] + M[9] * p[1] + M[10] * p[2] + M[11]];
+    for (const [t, u] of [[0.5, 0.125], [0.3, 0.3], [0.6, 0.85]]) {
+      const e = 1e-4, du = sub3(ap(S.point(t, u + e)), ap(S.point(t, u - e))), dt = sub3(ap(S.point(t + e, u)), ap(S.point(t - e, u)));
+      let n = cross3(dt, du); const l = Math.hypot(...n); n = n.map((x) => x / l);
+      const pl = hullPlacement(def, { branch: 0, t, u });
+      const ang = (Math.acos(Math.min(1, Math.abs(dot(n, pl.n)))) * 180) / Math.PI;
+      assert.ok(ang < 0.5, `scale ${scale} at t ${t} u ${u}: normal off by ${ang.toFixed(3)} deg`);
+    }
+  }
+  assert.ok(Array.isArray(cofactor([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])));
+});
+
+test('review 8: misspelt hull v2 and branch options name the nearest one; other unknown hull keys stay silent', () => {
+  assert.throws(() => build([{ type: 'hull', length: 200, cambr: 10 }]), /unknown option "cambr" on hull \(did you mean "camber"\?\)/);
+  assert.throws(() => build([{ type: 'hull', length: 200, branches: [{ length: 50, mirorr: 'x' }] }]), /branches\[0\]: unknown option "mirorr".*did you mean "mirror"/);
+  assert.doesNotThrow(() => build([{ type: 'hull', length: 200, livery_note: 'kept' }]), 'unrelated unknown keys on an old hull: unchanged behaviour');
+});
+
+test('review 9: a branch that misses the body or hides inside it is named; watertight per body', () => {
+  const det = built([{ type: 'hull', length: 288, width: 60, height: 44, profile: 'teardrop', branches: [{ length: 120, width: 20, height: 20, profile: 'pod', at: [60, 0, 0] }] }]);
+  assert.ok(det.parts[0].notes.some((n) => /branch 0 does not touch the body: it is a separate closed body/.test(n)));
+  assert.deepEqual(det.parts[0].body.bodies.map((b) => b.watertight), [true, true]);
+  const hid = built([{ type: 'hull', length: 288, width: 60, height: 44, profile: 'teardrop', branches: [{ length: 60, width: 10, height: 10, profile: 'pod', at: [0, 15, 0] }] }]);
+  assert.ok(hid.parts[0].notes.some((n) => /branch 0 is inside the body: it is hidden/.test(n)), JSON.stringify(hid.parts[0].notes));
+});
+
+test('review 11: the wedge preset closes at extreme legal parameters', () => {
+  const r = built([{ type: 'hull', length: 400, width: 10, height: 120, profile: 'wedge', max_at: 0.05, belly: 1, nose: 'pointed', tail: 'pointed', nose_y: 1, tail_y: -1, plateau: 0.9 }]);
+  watertight(r.mesh, 'extreme wedge');
+  for (const name of Object.keys(HULL_PRESETS)) for (const [max_at, plateau] of [[0.05, 0.9], [0.95, 0], [0.5, 0.9]]) watertight(build([{ type: 'hull', length: 300, width: 12, height: 90, profile: name, max_at, plateau, belly: 1, nose_y: -1, tail_y: 1 }]), `${name} max_at ${max_at} plateau ${plateau}`);
+});
+
+test('review 5: hull spine with length or camber is an error with the fix', () => {
+  assert.throws(() => build([{ type: 'hull', length: 600, width: 40, height: 30, spine: [[0, 0, -100], [0, 20, 0], [0, 0, 100]] }]), /either spine .* or length/);
+  assert.throws(() => build([{ type: 'hull', camber: 10, spine: [[0, 0, -100], [0, 20, 0], [0, 0, 100]] }]), /camber bows a straight hull/);
+});

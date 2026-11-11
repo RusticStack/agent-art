@@ -35,7 +35,7 @@ export function spineSpec(spec, name = 'spine') {
   const points = o.points.map((p, i) => v3(p, `${name}[${i}]`));
   const closed = !!o.closed;
   const curve = o.curve ?? (o.tangents ? 'hermite' : 'catmull');
-  if (!['catmull', 'linear', 'bezier', 'hermite'].includes(curve)) throw new Error(`${name}.curve must be catmull, linear or bezier (got ${JSON.stringify(o.curve)})`);
+  if (!['catmull', 'linear', 'bezier', 'hermite'].includes(curve)) throw new Error(`${name}.curve must be catmull, linear, bezier or hermite (hermite = through the points with the given tangents) (got ${JSON.stringify(o.curve)})`);
   if (points.length < 2) throw new Error(`${name} needs 2+ points (got ${points.length})`);
   for (let i = 1; i < points.length; i++) if (len(sub(points[i], points[i - 1])) < 1e-9) throw new Error(`${name} points ${i - 1} and ${i} are the same point. Fix: remove one`);
   if (curve === 'bezier' && ((points.length - 1) % 3 || closed)) throw new Error(`${name} with curve:"bezier" needs 3n+1 points (start, control, control, end, ...) and cannot be closed`);
@@ -108,7 +108,7 @@ export function spineCurve(spec, name = 'spine') {
     if (len(T) < 1e-9) T = sub(sp[3], sp[0]);
     return { p: bez(sp, u), T: norm(T) };
   };
-  return { length: total, at: atS, knots, closed, straight, points: P };
+  return { length: total, at: atS, knots, closed, straight, points: P, curve };
 }
 
 /** Rotate v about unit axis k by angle a (rad), Rodrigues. */

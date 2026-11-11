@@ -27,7 +27,13 @@ import { expandPath2D } from './path2d.js';
 import { spineCurve, rmFrames } from './model/frames.js';
 import { booleanMesh, manifoldStats } from './csg.js';
 import { partMatrix } from './model/placement.js';
-import { applyP } from './model/math.js';
+import { applyP, cofactor, det3 } from './model/math.js';
+import { unknownOptions, unknownMessage } from './model/options.js';
+import { PART_DOCS, PART_COMMON } from './model/registry.js';
+
+// hull v2 option names: a misspelling of one of these is an error (other unknown hull keys stay silent,
+// as before, so old definitions build unchanged)
+const HULL_V2_KEYS = new Set(['profile', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'camber', 'spine', 'plan_left', 'branches', 'up', 'sections', 'section']);
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -92,7 +98,10 @@ function chamferPoly(P, c) {
  * creases stay sharp)}. Spec: number (superellipse exponent: 2 ellipse, 4 rounded box, 1 diamond),
  * name (round|pill|soft_box|diamond|box|hex|wedge|keel|flat_bottom) or {n, n_bottom?, points?, chamfer?}.
  */
-export function makeSection(spec) {
+export function makeSection(spec, opt = {}) {
+  // opt.snap (hull v2): cos / sin within 1e-9 of 0 count as 0, so the two sides of a section with
+  // n_bottom != n meet at the same height (a pinched end then closes); old hulls keep the raw values
+  const sz = opt.snap ? (v) => (Math.abs(v) < 1e-9 ? 0 : v) : (v) => v;
   let s = spec ?? 2.6;
   if (typeof s === 'number') s = { n: s };
   else if (typeof s === 'string') { if (!NAMED[s]) throw new Error(`hull section "${s}" unknown (${Object.keys(NAMED).join('|')}, a superellipse exponent, or {points:[[x,y],..] unit, chamfer?})`); s = NAMED[s]; }
@@ -140,7 +149,7 @@ export function makeSection(spec) {
     return {
       corners: [],
       at(u) {
-        const ph = 2 * Math.PI * u, sn = Math.sin(ph), c = Math.cos(ph), e = c >= 0 ? (sn >= 0 ? tr : tl) : sn >= 0 ? br : bl;
+        const ph = 2 * Math.PI * u, sn = sz(Math.sin(ph)), c = sz(Math.cos(ph)), e = c >= 0 ? (sn >= 0 ? tr : tl) : sn >= 0 ? br : bl;
         return [Math.sign(sn) * Math.abs(sn) ** (2 / e), Math.sign(c) * Math.abs(c) ** (2 / e)];
       },
     };
@@ -148,7 +157,7 @@ export function makeSection(spec) {
   return {
     corners: [],
     at(u) {
-      const ph = 2 * Math.PI * u, sn = Math.sin(ph), c = Math.cos(ph), e = c >= 0 ? n : nb;
+      const ph = 2 * Math.PI * u, sn = sz(Math.sin(ph)), c = sz(Math.cos(ph)), e = c >= 0 ? n : nb;
       return [Math.sign(sn) * Math.abs(sn) ** (2 / e), Math.sign(c) * Math.abs(c) ** (2 / e)];
     },
   };
@@ -165,6 +174,8 @@ export function hullSurface(a0) {
   const a = pre ? { ...a0, profile: pre.profile, plan: a0.plan ?? pre.plan, sections: a0.sections ?? (a0.section !== undefined ? undefined : pre.sections) } : a0;
   // bent centreline (spine points tail first, or camber = bow up at mid-length): length = its arc length
   let SP = null;
+  if (a.spine !== undefined && a.length !== undefined) throw new Error('hull: give either spine (the hull follows it; its arc length is the length) or length (a straight hull, camber bows it), not both');
+  if (a.spine !== undefined && a.camber !== undefined && Number(a.camber) !== 0) throw new Error('hull: camber bows a straight hull of the given length; with a spine, put the bow into the spine points instead');
   if (a.spine !== undefined || (a.camber !== undefined && Number(a.camber) !== 0)) {
     const L0 = fnum(a.length, 320, 'length'), cam = fnum(a.camber, 0, 'camber');
     const spec = a.spine !== undefined ? a.spine : Array.from({ length: 9 }, (_, k) => { const t = k / 8; return [0, cam * 4 * t * (1 - t), (t - 0.5) * L0]; });
@@ -172,6 +183,7 @@ export function hullSurface(a0) {
     const K = 256, samples = Array.from({ length: K + 1 }, (_, k) => C.at(k / K));
     SP = { C, K, F: rmFrames(samples, { up: a.up ?? 'auto' }) };
   }
+  const V2 = !!(pre || SP || a.plan_left !== undefined || a.branches !== undefined);
   const L = SP ? SP.C.length : fnum(a.length, 320, 'length');
   if (!(L > 0)) throw new Error('hull length must be > 0 px');
   const W = fnum(a.width, 96, 'width'), H = fnum(a.height, 48, 'height');
@@ -189,7 +201,7 @@ export function hullSurface(a0) {
   for (const k of prof) if (Number(k[1]) < Number(k[2] ?? 0)) throw new Error(`hull profile at t ${k[0]}: top ${k[1]} is below bottom ${k[2] ?? 0}`);
   const st = (Array.isArray(a.sections) ? a.sections : [[0, a.section ?? 'flat_bottom']]).map((s) => {
     if (!Array.isArray(s) || s.length !== 2 || !Number.isFinite(Number(s[0]))) throw new Error('hull sections must be [[t, section], ...] (section: exponent | name | {points})');
-    return { t: Number(s[0]), sec: makeSection(s[1]) };
+    return { t: Number(s[0]), sec: makeSection(s[1], { snap: V2 }) };
   }).sort((x, y) => x.t - y.t);
   const sectionAt = (t, u) => {
     if (st.length === 1 || t <= st[0].t) return st[0].sec.at(u);
@@ -257,7 +269,16 @@ export function hullSurface(a0) {
       }
       prev = p;
     }
-    return best;
+    if (!fwl) return best;
+    // asymmetric plan: the narrower side bounds a room centred on x = 0
+    let left = 0;
+    prev = local(t, 0.5);
+    for (let k = N / 2 + 1; k <= N; k++) {
+      const p = local(t, k / N);
+      if ((prev[1] - y) * (p[1] - y) <= 0 && Math.abs(p[1] - prev[1]) > 1e-9) { const f = (y - prev[1]) / (p[1] - prev[1]); left = Math.max(left, -(prev[0] + (p[0] - prev[0]) * f)); }
+      prev = p;
+    }
+    return Math.min(best, left);
   };
   const knotT = [...new Set([...plan.map((k) => Number(k[0])), ...prof.map((k) => Number(k[0])), ...st.map((s) => s.t)])].filter((t) => t > 0 && t < 1);
   return { L, z, tOf, point, normal, frame, halfWidthAt, extentAt, sectionAt, knotT, corners: st.flatMap((s) => s.sec.corners), stations: st, ...(SP || fwl || pre ? { v2: true, bent: !!SP, centre, axis, local, preset: pre ? a0.profile : undefined } : {}) };
@@ -367,6 +388,8 @@ function features(a, S) {
  * uv?:"tile"|"fit", caps?:true}.
  */
 export function hull(a, ctx) {
+  const typo = unknownOptions(a, 'hull', { PART_DOCS, PART_COMMON }, HULL_V2_KEYS);
+  if (typo.length) throw new Error(unknownMessage(typo, 'hull'));
   const tsc = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
   const S = hullSurface(a);
   const F = features(a, S);
@@ -601,10 +624,18 @@ export function hull(a, ctx) {
       BRANCH_DEPTH++;
       try { bm = hull(B.def, ctx); } catch (e) { throw new Error(`branches[${B.k}]: ${e.message}`); } finally { BRANCH_DEPTH--; }
       bm.transform(B.M);
+      const nb = bodiesOf(out).length, tb = out.triangles;
       if (B.join === 'union') {
         const before = out;
         try { out = booleanMesh('union', out, bm, { method: 'robust' }); } catch (e) { out = before; out.add(bm); notes.push(`branch ${B.k}: union failed (${e.message}); kept as an intersecting body`); }
+        // a branch that only grazes the body can leave the union open: keep the two closed bodies instead
+        const closedOf = (mm) => { const q = manifoldStats(mm); return q.open === 0 && q.nonManifold === 0; };
+        if (out !== before && !closedOf(out) && closedOf(before) && closedOf(bm)) { out = before; out.add(bm); notes.push(`branch ${B.k} only grazes the body: the fused surface would not close, so it is kept as its own closed body. Fix: move it into the body (at) for a fused joint`); }
       } else out.add(bm);
+      // a branch that misses the body stays a separate body; one inside it adds nothing visible
+      const na = bodiesOf(out).length;
+      if (na > nb) notes.push(`branch ${B.k} does not touch the body: it is a separate closed body (move it with at so it overlaps, or it floats)`);
+      else if (B.join === 'union' && out.triangles === tb) notes.push(`branch ${B.k} is inside the body: it is hidden (make it bigger or move it out with at)`);
     }
     out.hullStats = m.hullStats;
   }
@@ -612,13 +643,38 @@ export function hull(a, ctx) {
   for (const t of ts) { const e = S.extentAt(t), ww = e.w + (e.wl ?? e.w), hh = e.top - e.bottom; if (ww * hh > w * h) { w = ww; h = hh; wt = t; } }
   const ms = manifoldStats(out), water = ms.open === 0 && ms.nonManifold === 0 && ms.flipped === 0;
   const r4 = (v) => Math.round(v * 1e4) / 1e4;
-  out.bodyStats = { length_m: r4(S.L / 32), max_section_m: [r4(w / 32), r4(h / 32)], max_section_at: r4(wt), triangles: out.triangles, watertight: water, ...(S.preset ? { preset: S.preset } : {}), ...(a.branches !== undefined ? { branches: hullBranches(a).length } : {}) };
+  const bodies = bodiesOf(out);
+  out.bodyStats = { length_m: r4(S.L / 32), max_section_m: [r4(w / 32), r4(h / 32)], max_section_at: r4(wt), triangles: out.triangles, watertight: water, ...(S.preset ? { preset: S.preset } : {}), ...(a.branches !== undefined ? { branches: hullBranches(a).length } : {}), ...(bodies.length > 1 ? { bodies: bodies.map((b) => ({ triangles: b.triangles, watertight: b.watertight })) } : {}) };
   if (!water && !PT && !(a.caps === false || a.caps === 'nose' || a.caps === 'tail') && !F.holes.length) notes.push(`surface not watertight (open edges ${ms.open}, non-manifold ${ms.nonManifold}, flipped ${ms.flipped})`);
   if (notes.length) out.notes = notes;
   return out;
 }
 
 let BRANCH_DEPTH = 0;
+/** Connected bodies of a mesh (vertices welded at 1e-4 px): [{triangles, watertight}]. */
+export function bodiesOf(mesh) {
+  const id = new Map(), par = [], tris = [];
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const key = (g, v) => { const k = `${Math.round(g.pos[v * 3] * 1e4)},${Math.round(g.pos[v * 3 + 1] * 1e4)},${Math.round(g.pos[v * 3 + 2] * 1e4)}`; let i = id.get(k); if (i === undefined) { i = par.length; id.set(k, i); par.push(i); } return i; };
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    for (let t = 0; t < g.idx.length; t += 3) {
+      const c = [0, 1, 2].map((q) => key(g, g.idx[t + q]));
+      if (c[0] === c[1] || c[1] === c[2] || c[0] === c[2]) continue;
+      tris.push(c);
+      par[find(c[1])] = find(c[0]); par[find(c[2])] = find(c[0]);
+    }
+  }
+  const B = new Map();
+  for (const c of tris) {
+    const r = find(c[0]);
+    if (!B.has(r)) B.set(r, { triangles: 0, E: new Map() });
+    const b = B.get(r);
+    b.triangles++;
+    for (let q = 0; q < 3; q++) { const x = c[q], y = c[(q + 1) % 3], ek = x < y ? `${x}_${y}` : `${y}_${x}`, e = b.E.get(ek) || { n: 0, d: 0 }; e.n++; e.d += x < y ? 1 : -1; b.E.set(ek, e); }
+  }
+  return [...B.values()].map((b) => ({ triangles: b.triangles, watertight: [...b.E.values()].every((e) => e.n === 2 && e.d === 0) }));
+}
 /**
  * Expanded branch list of a hull: [{k, def (hull args, inheriting the main hull's textures), M (3x4
  * placement: at, rotate, scale), join}]; mirror:"x" (or true) adds the mirrored copy right after.
@@ -628,6 +684,8 @@ export function hullBranches(a) {
   const out = [];
   a.branches.forEach((b, k) => {
     if (!b || typeof b !== 'object') throw new Error(`branches[${k}] must be a hull {length, width, height, ...} with at / rotate`);
+    const bad = unknownOptions(b, 'hull', { PART_DOCS, PART_COMMON }).filter((x) => x.key !== 'join');
+    if (bad.length) throw new Error(`branches[${k}]: ${unknownMessage(bad, 'a branch (a hull + at, rotate, scale, mirror, join)')}`);
     const join = b.join ?? 'union';
     if (!['union', 'none'].includes(join)) throw new Error(`branches[${k}].join must be "union" (one closed surface) or "none" (bodies just intersect)`);
     const def = { texture: a.texture, color: a.color, groove: a.groove, cap: a.cap, ...b };
@@ -652,12 +710,14 @@ export function hullPlacement(hullPart, spec) {
   const S = hullSurface(B ? B.def : hullPart);
   const t = Number(spec.t ?? 0.5), u = Number(spec.u ?? 0);
   if (!Number.isFinite(t) || !Number.isFinite(u)) throw new Error('on_hull needs t (0 tail .. 1 nose) and u (0 top centre, 0.25 +x side, 0.5 keel, 0.75 -x side)');
-  let fr = S.frame(clamp01(t), u, Number(spec.lift ?? 0));
+  const lift = Number(spec.lift ?? 0);
+  let fr = S.frame(clamp01(t), u, B ? 0 : lift);
   if (B) {
     // the branch's placement: position by the full matrix, axes by its rotation part (re-orthonormalised; a mirror keeps side = n x fwd)
-    const M = B.M, lin = (v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2], M[4] * v[0] + M[5] * v[1] + M[6] * v[2], M[8] * v[0] + M[9] * v[1] + M[10] * v[2]];
-    const n = norm(lin(fr.n)), f0 = lin(fr.fwd), fwd = norm(sub(f0, mul(n, dot(f0, n))));
-    fr = { pos: applyP(M, fr.pos), n, fwd, side: cross(n, fwd) };
+    // normals by the cofactor (inverse transpose, right under non-uniform scale and mirrors); lift after
+    const M = B.M, Cf = cofactor(M), sg = Math.sign(det3(M)) || 1, lin = (A, v) => [A[0] * v[0] + A[1] * v[1] + A[2] * v[2], A[4] * v[0] + A[5] * v[1] + A[6] * v[2], A[8] * v[0] + A[9] * v[1] + A[10] * v[2]];
+    const n = norm(mul(lin(Cf, fr.n), sg)), f0 = lin(M, fr.fwd), fwd = norm(sub(f0, mul(n, dot(f0, n))));
+    fr = { pos: add(applyP(M, fr.pos), mul(n, lift)), n, fwd, side: cross(n, fwd) };
   }
   const off = hullPart.at ? hullPart.at.map(Number) : [0, 0, 0];
   // rotation matrix columns: local x = side, y = n, z = fwd

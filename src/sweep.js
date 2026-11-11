@@ -249,5 +249,8 @@ export function sweep(a, ctx) {
     }
   }
   if (sec.ex && sec.ex.notes.length) m.notes = sec.ex.notes;
+  // a path that starts within 10 deg of vertical: the default frame turns a flat profile on its side
+  // where the path levels out; up:"auto" keeps it level (P1.4)
+  if (a.up === undefined && !sec.circle && Math.abs(T[0][1]) > Math.cos((10 * Math.PI) / 180)) m.notes = [...(m.notes || []), 'the path starts (nearly) vertical: the profile may stand on its side where the path levels out. Fix: up:"auto" (or "world") keeps it level'];
   return m;
 }

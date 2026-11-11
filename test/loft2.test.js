@@ -184,7 +184,7 @@ test('help: the curved-bodies section has the three worked examples and they bui
     { type: 'hull', id: 'body', length: 288, width: 72, height: 56, profile: 'teardrop', nose: 'round', tail: 'pointed', max_at: 0.6, belly: 0.8, camber: 10, nose_y: -0.3, panel_lines: { rings: [0.4, 0.7] } },
     { type: 'canopy', on_hull: { hull: 'body', t: 0.72, u: 0 } },
     { type: 'ribbon', path: [[-160, 120, 0], [0, 150, -40], [160, 120, 0]], width: [[0, 60], [0.5, 110], [1, 60]], thickness: 6, color: '#eceae4' },
-    { type: 'cylinder', r: 5, h: 120, at: [-150, 0, 0] }, { type: 'cylinder', r: 5, h: 120, at: [150, 0, 0] },
+    { type: 'cylinder', r: 5, h: 117, at: [-150, 0, 0] }, { type: 'cylinder', r: 5, h: 117, at: [150, 0, 0] },
     { type: 'hull', length: 140, width: 14, plan: [[0, 7], [1, 3]], profile: [[0, 40, -36], [1, 6, -14]], section: { n: 2, n_bottom: 1.2 }, rotate: [90, 0, 90], at: [90, 30, 0], mirror: 'x' },
   ];
   const r = built(ex);
@@ -192,4 +192,106 @@ test('help: the curved-bodies section has the three worked examples and they bui
   assert.ok(of('hull')[0].body.watertight && of('ribbon')[0].body.watertight, 'fuselage and roof are closed');
   const wing = of('hull').at(-1); // the canopy assembly brings its own bubble hull
   assert.ok(wing.triangles > 100 && wing.copies === 2, 'wing and its mirror');
+});
+
+// ---------- P1.4 review fixes ----------
+import { LENGTHS, NOT_LENGTH, partToInternal } from '../src/model/style.js';
+import { readFileSync } from 'node:fs';
+
+test('review 1: flat value lists are spread evenly along the spine (width, thickness, twist, scale_along)', () => {
+  const wid = (w) => { const m = build([{ type: 'ribbon', path: [[0, 0, 0], [100, 0, 0], [200, 0, 0]], width: w, thickness: 4, end: 'cut' }]); const at = (x) => { let lo = Infinity, hi = -Infinity; for (const g of m.groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (Math.abs(g.pos[i] - x) < 1e-6) { lo = Math.min(lo, g.pos[i + 2]); hi = Math.max(hi, g.pos[i + 2]); } return hi - lo; }; return [at(0), at(200)]; };
+  const [a0, a1] = wid([40, 90]);
+  assert.ok(Math.abs(a0 - 40) < 1e-6 && Math.abs(a1 - 90) < 1e-6, `width [40, 90]: 40 at the start, 90 at the end (${a0}, ${a1})`);
+  const end = (part) => { const m = build([{ type: 'loft', length: 100, shape: 'rect', w: 20, h: 4, caps: 'flat', ...part }]); const f = faceList(m).find(({ f }) => f.region === 'cap_end'); const P = Array.from({ length: f.f.vc }, (_, k) => vert(f.g, f.f.v + k)); return [Math.max(...P.map((p) => p[0])) - Math.min(...P.map((p) => p[0])), Math.max(...P.map((p) => p[1])) - Math.min(...P.map((p) => p[1]))]; };
+  const [tx, ty] = end({ twist: [0, 90] });
+  assert.ok(ty > 19.9 && tx < 4.1, `twist [0, 90]: the end is turned 90 deg (${tx} x ${ty})`);
+  const [sx, sy] = end({ scale_along: [1, 0.3] });
+  assert.ok(Math.abs(sx - 6) < 1e-6 && Math.abs(sy - 1.2) < 1e-6, `scale_along [1, 0.3]: a taper to 0.3 on both axes (${sx} x ${sy})`);
+});
+
+test('review 1: every curve-valued length is converted in all three shapes (number, flat list, rows); builders parse them with the shared rule', () => {
+  let n = 0;
+  for (const [type, table] of Object.entries(LENGTHS)) for (const [key, kind] of Object.entries(table)) {
+    if (kind !== 'ncurve') continue;
+    n++;
+    const c = (v) => partToInternal({ type, [key]: v }, 32)[key];
+    assert.equal(c(1.5), 48, `${type}.${key} number`);
+    assert.deepEqual(c([1.5, 3]), [48, 96], `${type}.${key} flat list: every value converted`);
+    assert.deepEqual(c([[0, 1.5], [1, 3, 2]]), [[0, 48], [1, 96, 64]], `${type}.${key} rows: t kept, values converted`);
+  }
+  assert.ok(n >= 2, 'ribbon width / thickness are curve lengths');
+  // a curve option parsed in loft2.js is either a curve length (ncurve) or classified as not a length
+  const src = readFileSync(new URL('../src/model/loft2.js', import.meta.url), 'utf8');
+  const keys = [...new Set([...src.matchAll(/curve[12]\(a\.(\w+)/g)].map((m) => m[1]))];
+  assert.ok(keys.length >= 4, keys.join(','));
+  for (const k of keys) assert.ok(['loft', 'ribbon'].some((t) => LENGTHS[t]?.[k] === 'ncurve' || (NOT_LENGTH[t] || []).includes(k)), `curve option ${k}: classify it as ncurve (a length) or in NOT_LENGTH`);
+  for (const t of ['loft', 'ribbon']) for (const [k, kind] of Object.entries(LENGTHS[t])) if (keys.includes(k)) assert.equal(kind, 'ncurve', `${t}.${k} is parsed as a curve, so its length kind must be ncurve`);
+});
+
+test('review 2: a curve in the placement scale is an error naming scale_along; NaN geometry is never reported as built', () => {
+  assert.throws(() => build([{ type: 'loft', length: 100, shape: 'circle', r: 10, scale: [[0, 1], [1, 0.3]] }]), /scale is the placement scale.*scale_along/);
+  assert.throws(() => build([{ type: 'box', w: 10, h: 10, d: 10, scale: [[1, 2]] }]), /scale is the placement scale/);
+  assert.throws(() => build([{ type: 'box', w: 10, h: 10, d: 10, rotate: ['a', 0, 0] }]), /non-finite coordinate/);
+});
+
+test('review 5: conflicting options are errors with the fix', () => {
+  assert.throws(() => build([{ type: 'loft', length: 500, spine: [[0, 0, 0], [0, 0, 100]], shape: 'circle', r: 10 }]), /either spine .* or length/);
+  assert.throws(() => build([{ type: 'loft', length: 100, points: [[-5, -5], [5, -5], [5, 5], [-5, 5]], sections: [{ shape: 'circle', r: 10 }] }]), /points on the part and sections both/);
+  assert.throws(() => build([{ type: 'loft', spine: [[0, 0, 0], [0, 0, 100]], points: [[-5, -5], [5, -5], [5, 5], [-5, 5]], scale_end: 0.2 }]), /scale_end belongs to the old two-section loft.*scale_along/);
+  assert.throws(() => build([{ type: 'ribbon', path: [[0, 0, 0], [9, 0, 0]], spine: [[0, 0, 0], [9, 0, 0]] }]), /either path or spine/);
+});
+
+test('review 6: per-section twist on a straight two-section loft gets rings (no pinch)', () => {
+  const vol = (parts) => volume(build(parts));
+  const a = vol([{ type: 'loft', spine: [[0, 0, 0], [0, 0, 100]], sections: [{ shape: 'rect', w: 20, h: 6 }, { shape: 'rect', w: 20, h: 6, twist: 90 }] }]);
+  const b = vol([{ type: 'loft', spine: [[0, 0, 0], [0, 0, 100]], sections: [{ shape: 'rect', w: 20, h: 6 }], twist: 90 }]);
+  assert.ok(Math.abs(a - b) / b < 0.01, `same volume as the part twist (${a} vs ${b})`);
+});
+
+test('review 7: a linear spine corner is mitred (no fold); a too-sharp one is named', () => {
+  for (const deg of [45, 90, 120]) {
+    const r = (deg * Math.PI) / 180;
+    const m = built([{ type: 'loft', spine: { points: [[0, 0, 0], [0, 0, 60], [60 * Math.sin(r), 0, 60 + 60 * Math.cos(r)]], curve: 'linear' }, shape: 'circle', r: 6 }]);
+    watertight(m.mesh, `${deg} deg corner`);
+    assert.equal(inward(m.mesh), 0, `${deg} deg: no folded triangles`);
+    assert.equal(m.parts[0].notes, undefined);
+  }
+  const sharp = built([{ type: 'loft', spine: { points: [[0, 0, 0], [0, 0, 60], [20, 0, 4]], curve: 'linear' }, shape: 'circle', r: 6 }]);
+  assert.ok((sharp.parts[0].notes || []).some((n) => /corner 1 turns .* too sharp/.test(n)), JSON.stringify(sharp.parts[0].notes));
+});
+
+test('review 8: misspelt options name the nearest valid one (loft v2, old loft, ribbon)', () => {
+  assert.throws(() => build([{ type: 'loft', length: 50, shape: 'circle', r: 5, scale_alng: [1, 0.5] }]), /unknown option "scale_alng" on loft \(did you mean "scale_along"\?\)/);
+  assert.throws(() => build([{ type: 'loft', length: 50, points: [[-5, -5], [5, -5], [5, 5], [-5, 5]], sectons: [] }]), /unknown option "sectons" on loft \(did you mean "sections"\?\)/);
+  assert.throws(() => build([{ type: 'ribbon', path: [[0, 0, 0], [50, 0, 0]], widht: 20 }]), /unknown option "widht" on ribbon \(did you mean "width"\?\)/);
+  // the old loft keeps building with its own options
+  assert.doesNotThrow(() => build([{ type: 'loft', points: [[-12, 0], [12, 0], [10, 10], [-10, 10]], d: 64, scale_end: [0.3, 0.4], texture: '#888888' }]));
+});
+
+test('review 10: tube vertical-start hint, hermite in the curve error, help notes', () => {
+  const r = built([{ type: 'tube', path: [[0, 0, 0], [0, 40, 0], [40, 40, 0]], profile: [[-8, -1], [8, -1], [8, 1], [-8, 1]] }]);
+  assert.ok((r.parts[0].notes || []).some((n) => /starts \(nearly\) vertical.*up:"auto"/.test(n)));
+  assert.equal(built([{ type: 'tube', path: [[0, 0, 0], [0, 40, 0], [40, 40, 0]], profile: [[-8, -1], [8, -1], [8, 1], [-8, 1]], up: 'auto' }]).parts[0].notes, undefined);
+  assert.throws(() => spineCurve({ points: [[0, 0, 0], [0, 0, 1]], curve: 'nurbs' }), /catmull, linear, bezier or hermite/);
+  const h = helpText({ topic: '3d', section: 'curved-bodies' });
+  for (const s of ['bow distance', 'Smooth style (metres', 'Value lists']) assert.ok(h.includes(s), s);
+  assert.ok(helpText({ topic: '3d', section: 'parts' }).includes('up?:[x,y,z]|"auto"|"world"'));
+});
+
+test('review 12: resample keeps corners that fall between samples; a closed non-planar ring (38 deg of raw frame mismatch) meets itself (seam roll)', () => {
+  const o = sectionOutline({ points: [[-7, -3], [7, -3], [7, 3], [-7, 3]] });
+  const r = resample(o, 13);
+  for (const c of [[-7, 3], [-7, -3], [7, -3], [7, 3]]) assert.ok(r.pts.some((p) => Math.hypot(p[0] - c[0], p[1] - c[1]) < 1e-9), `corner ${c} kept with 13 samples`);
+  assert.equal(r.sharp.filter(Boolean).length, 4);
+  const knot = Array.from({ length: 12 }, (_, k) => { const a = (2 * Math.PI * k) / 12; return [40 * Math.cos(a) + 15 * Math.cos(2 * a), 25 * Math.sin(3 * a), 40 * Math.sin(a) - 15 * Math.sin(2 * a)]; });
+  const ring = spineCurve({ points: knot, closed: true });
+  const S = Array.from({ length: 96 }, (_, k) => ring.at(k / 96));
+  const F = rmFrames(S, { closed: true });
+  const wrap = rmFrames([S[S.length - 1], S[0]], { up: F[F.length - 1].N });
+  const ang = (Math.acos(Math.max(-1, Math.min(1, dot(wrap[1].N, F[0].N)))) * 180) / Math.PI;
+  assert.ok(ang < 3, `last frame carried over the seam meets the first (${ang.toFixed(2)} deg)`);
+  const raw = rmFrames(S, {});
+  const rw = rmFrames([S[S.length - 1], S[0]], { up: raw[raw.length - 1].N });
+  assert.ok((Math.acos(Math.max(-1, Math.min(1, dot(rw[1].N, raw[0].N)))) * 180) / Math.PI > 5, 'without the seam roll this ring would not meet');
+  watertight(build([{ type: 'loft', spine: { points: knot, closed: true }, shape: 'rect', w: 8, h: 3 }]), 'non-planar closed rect ring');
 });
