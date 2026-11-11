@@ -20,7 +20,7 @@ export function defaultPreviewRenderer(def) {
 
 /** renderer:"software" always forces the old path; "three" asks for the three.js preview; nothing = the default. */
 export function previewRenderer(def, a = {}) {
-  if (a.renderer === undefined || a.renderer === null) return defaultPreviewRenderer(def);
+  if (a.renderer === undefined || a.renderer === null) return a.env !== undefined && a.env !== null ? 'three' : defaultPreviewRenderer(def);   // env (E6) is a three.js feature
   if (!RENDERERS.includes(a.renderer)) throw new Error(`renderer must be "three" (three.js: the viewer's lighting, shadows, AO) or "software" (the fast rasterizer), got ${JSON.stringify(a.renderer)}`);
   return a.renderer;
 }
@@ -28,7 +28,7 @@ export function previewRenderer(def, a = {}) {
 /** Options that only the software preview draws: the three.js preview falls back to it, with this note. */
 export function softwareOnly(a) {
   if (a.channel !== undefined) return 'channel views are software-only';
-  if (a.mood) return 'mood lighting is software-only';
+  if (a.mood && (a.env === undefined || a.env === null)) return 'mood lighting is software-only';   // with env, mood steers the preset (env.js)
   return null;
 }
 

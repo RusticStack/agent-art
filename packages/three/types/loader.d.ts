@@ -69,6 +69,10 @@ export type SceneMeta = {
      * the zone this file holds (per-zone export)
      */
     zone?: string | undefined;
+    /**
+     * the scene's time of day ({ preset, ...overrides }): pass it to createEnvironment()
+     */
+    environment?: Record<string, unknown> | undefined;
 };
 /**
  * What a loaded scene costs: GLTFLoader turns EXT_mesh_gpu_instancing nodes into InstancedMesh, so N placements of one
