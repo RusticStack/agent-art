@@ -1,0 +1,1 @@
+{ "action": "preview", "name": "e1_faults", "renderer": "software", "size": 384, "views": ["top", { "label": "south", "pos": [4, 3, 20], "look": [-2, 0.8, -2], "fov": 65 }] }

@@ -1,0 +1,5 @@
+{ "action": "update", "name": "e1_plaza",
+  "set": { "bed3": { "move": [0, 0, 2.5] }, "t3": { "move": [0, 0, 2.5] }, "bed4": { "move": [2.306, 0, 0] }, "t4": { "move": [2.306, 0, 0] },
+    "se_bench_1": { "move": [0, 0, -0.277] }, "se_bench_2": { "move": [-0.42, 0, 0] },
+    "flowers": { "avoid": ["t1", "t2", "t3", "t4", "rock1", "se_canopy_1"] } },
+  "remove": ["se_lamp_row_1_1", "se_lamp_row_1_2"] }

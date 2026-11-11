@@ -1,0 +1,3 @@
+{ "action": "update", "name": "e1_faults",
+  "set": { "bench_a": { "move": [0, 0, -0.413] }, "bench_b": { "on": "below", "at": [-6, 0, 9] } },
+  "add": [{ "type": "scatter", "name": "fill_se", "model": "se_lamp", "count": 6, "min_distance": 3.704, "within": [[0.689, -0.297], [16.689, -0.297], [16.689, 13.703], [0.689, 13.703]], "seed": 1 }] }
