@@ -1,0 +1,8 @@
+{
+  "action": "preview", "name": "se_cloudy", "size": 448, "renderer": "three",
+  "shots": ["eye", "plan", "aerial"],
+  "views": [{ "pos": [1400, 58.4, 0], "look": [6000, -250, -700], "fov": 65, "label": "cloud sea" }],
+  "fog": { "color": "#f3c3bd", "start": 700, "end": 12000 },
+  "sky": { "top": "#c98aa8", "horizon": "#f3c3bd", "ground": "#f3c3bd" },
+  "figure": true
+}

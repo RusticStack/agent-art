@@ -34,6 +34,7 @@ import { cohesionCheck } from './uvcheck.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
+import { wantsPlace, placeGuard, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -311,8 +312,13 @@ function clipSamples(def, info, clipName, n, fps) {
   return { samples: out, ms: Math.max(10, Math.round((ck.loop ? ck.duration / count : step || ck.duration || 0.1) * 1000)), loop: ck.loop, duration: ck.duration };
 }
 
+/** Builder of one scale figure of height h (px) for the place previews (never stored, never exported). */
+const figureBuilder = (engine) => (h) => build(engine, figureDef(h)).mesh;
+
 function previewImage(engine, def, a) {
+  const smooth = isSmooth(def);
   def = expandDef(def);
+  if (wantsPlace(a)) placeGuard(a);
   const t0 = performance.now();
   let built = build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (a.damage !== undefined && a.damage !== null) {
@@ -380,6 +386,13 @@ function previewImage(engine, def, a) {
     return { image: encodePNG(img.width, img.height, img.data), pose: a.pose ?? null, views: img.views, triangles: mesh.triangles, ...(aoInfo ? { ao: aoInfo } : {}), ms: Math.round(performance.now() - t0) };
   }
   const groups = [...built.mesh.groups.values()].filter((g) => g.idx.length);
+  if (wantsPlace(a)) {
+    // shots, fog, a camera-following sky, a scale figure (src/placeview.js); the three.js preview takes the same plan
+    const ppm = Number(def.scale ?? 32);
+    const P = placeSetup(groups, built.markers || [], a, { ppm, smooth, buildFigure: figureBuilder(engine) });
+    const r = renderPlaceSoftware(groups, P, { size: a.size ?? (a.shots !== undefined ? 384 : undefined), render, views: a.views, ppm });
+    return { image: r.image, views: r.views, triangles: built.mesh.triangles, ...P.info, ms: Math.round(performance.now() - t0) };
+  }
   const img = renderViews(groups, { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
   return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ms: Math.round(performance.now() - t0) };
 }
