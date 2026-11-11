@@ -19,8 +19,10 @@ import { isSkinned, skinCtx, skinnedOf, skinSamples, skinPosed } from '../skinop
 import { resolveOffsets, posedWorld } from '../modelrig.js';
 import { damagedBuilt } from '../damageops.js';
 import { previewExtrasMesh } from '../modelexport.js';
-import { viewCameras, frameCamera } from './cameras.js';
-import { softwareOnly, threeOptions, threeSize, shotImage } from './options.js';
+import { viewCameras, frameCamera, fixedCam, boundsOf } from './cameras.js';
+import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
+import { skyImage, cameraPitch } from '../raster3d.js';
+import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
 import { previewService, PreviewError } from './service.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
@@ -59,8 +61,9 @@ function corners(meshes) {
  * The plan of a preview: what to load, which cameras, how to pack, and the reply fields the software path gives.
  * Throws the software path's errors for the same bad arguments.
  */
-function plan(engine, def, a, h) {
+function plan(engine, def, a, h, smooth = false) {
   const scale = Number(def.scale ?? 32);
+  if (wantsPlace(a)) placeGuard(a);
   const views = (mesh, glb, vlist, size, reply) => {
     const S = threeSize(size, (vlist?.length === 1 ? 384 : 192));
     const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, S, scale);
@@ -70,7 +73,14 @@ function plan(engine, def, a, h) {
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
   if (!damage && !(isSkinned(def) && posing) && a.lod === undefined && !a.morph && a.clip === undefined && a.pose === undefined && !a.parts) {
     // the model at rest: one build, inside the export path (the software preview also builds once)
+    if (wantsPlace(a) && (a.only || a.hide)) {
+      // hide / only: the parts filtered by name, exported like the rest model (the filtered scene is built once, not cached)
+      const built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
+      const mesh = h.placeFilter(def, built, a);
+      if (mesh) return placePlan(engine, def, a, h, { glb: meshGLB(def, built, mesh, scale), mesh, markers: built.markers || [], built }, scale, smooth);
+    }
     const r = restModel(engine, def, a, h, scale);
+    if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
     return views(r.mesh, r.glb, a.views, a.size, {});
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
@@ -120,6 +130,74 @@ function plan(engine, def, a, h) {
   return views(built.mesh, meshGLB(def, built, built.mesh, scale), a.views, a.size, {});   // a damage state, at rest
 }
 
+const hexOf = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+
+/**
+ * A place preview (src/placeview.js: named shots, fog, sky, scale figure): the same cameras the software preview uses, placed
+ * with the page's fixed cameras; fog goes to the page (three.js Fog / FogExp2), the sky and the plan's scale bar are drawn by
+ * Node behind and over the shot ({post} per camera, applied after the shot comes back). A roofed place's plan and aerial
+ * come from a second .glb cut at the section height. r: {glb, mesh, markers, built}.
+ */
+function placePlan(engine, def, a, h, r, scale, smooth) {
+  const groups = groupsOf(r.mesh);
+  const P = placeSetup(groups, r.markers || [], a, { ppm: scale, smooth, buildFigure: (hp) => h.build(engine, figureDef(hp)).mesh });
+  const S = threeSize(placeSize(a), 192), b = boundsOf(groups), an = P.analysis;
+  const glbs = [r.glb];
+  let sectionIdx = 0;
+  if (P.section) {
+    const cutGroups = P.section.groups.filter((g) => g.idx.length);
+    sectionIdx = glbs.push(meshGLB(def, r.built, { groups: new Map(cutGroups.map((g, i) => [i, g])) }, scale)) - 1;
+  }
+  const cams = [], labels = [], post = [], which = [];
+  for (const s of P.shots) {
+    if (s.kind === 'ortho') {
+      cams.push({ ...frameCamera('top', S, S, s.fit, scale).cam, fixed: true });
+      post.push({ plan: planScale(s.fit, S) });
+    } else {
+      const reach = Math.hypot(s.pos[0] - b.center[0], s.pos[1] - b.center[1], s.pos[2] - b.center[2]) + b.radius * 1.2;
+      const cam = fixedCam({ pos: s.pos, look: s.look, fov: s.fov, label: s.label }, scale, b, { near: (s.shot === 'aerial' ? 1 : 0.1) * scale, far: reach }).cam;
+      cams.push(cam);
+      post.push({ sky: P.sky ? { pitch: cameraPitch(cam.basis[2]), fov: s.fov } : null });
+    }
+    which.push(P.section && (s.shot === 'plan' || s.shot === 'aerial') ? sectionIdx : 0);
+    labels.push({ label: s.label, sub: s.sub });
+  }
+  const free = placeViews(a);
+  const vlist = free && free.length ? free : P.shots.length ? [] : undefined;
+  if (vlist === undefined || vlist.length) {
+    const v = viewCameras(groups, vlist || ['game', 'front', 'side', 'top', 'iso'], S, scale);
+    v.cams.forEach((cam, i) => {
+      cams.push(cam); labels.push(v.labels[i]); which.push(0);
+      post.push({ sky: P.sky && cam.type === 'persp' ? { pitch: cameraPitch(cam.basis[2]), fov: cam.fov } : null });
+    });
+  }
+  // a huge scene cannot be drawn in many tiles inside the page's time: keep the first eye, the plan, the aerial, then the rest in order
+  const cut = [];
+  const maxTiles = Math.max(1, Math.floor(tileBudget() / Math.max(1, r.mesh.triangles)));
+  if (cams.length > maxTiles) {
+    const rank = (l, i) => (/^eye 1/.test(l) ? 0 : l === 'plan' ? 1 : l === 'aerial' ? 2 : 3 + i);
+    const order = labels.map((x, i) => [rank(x.label, i), i]).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
+    const keep = new Set(order.slice(0, maxTiles));
+    const pick = (arr) => arr.filter((_, i) => keep.has(i));
+    cut.push(...labels.filter((_, i) => !keep.has(i)).map((x) => x.label));
+    const tiles = [which, cams, labels, post].map(pick);
+    [which, cams, labels, post].forEach((arr, k) => arr.splice(0, arr.length, ...tiles[k]));
+  }
+  let figureIdx = -1;
+  if (P.figureMesh) {
+    const meshes = [{ name: 'figures', groups: groupsOf(P.figureMesh) }];
+    figureIdx = glbs.push(writeGLB({ meshes, nodes: [{ name: 'figures', mesh: 0 }] }, { scale, name: 'figures' }).glb) - 1;
+  }
+  const f = P.fog;
+  const job = {
+    ...(f ? { fog: f.kind === 'exp2' ? { color: hexOf(f.color), density: f.density * scale } : { color: hexOf(f.color), near: f.start / scale, far: f.end / scale } } : {}),
+    ...(figureIdx >= 0 ? { extras: [figureIdx] } : {}),
+    fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
+  };
+  const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale };
+}
+
 /**
  * The model at rest as the export path builds it ({glb, mesh}: mesh = every triangle in px, for the camera fit), kept
  * for the last few model versions: a second preview of an unchanged model (other views, size, lighting) skips the
@@ -154,7 +232,7 @@ function restModel(engine, def, a, h, scale) {
   let mesh = r.built.mesh;
   if (r.built.gpu?.length) { mesh = mesh.clone(); for (const it of r.built.gpu) for (const M of it.mats) mesh.add(it.mesh.clone().transform(M)); }
   if (r.built.scene && r.built.instances.length) { mesh = mesh.clone(); for (const it of r.built.instances) mesh.add(it.mesh.clone().transform(it.matrix)); } // scene placements: GPU instances in the glb
-  const out = { glb: r.glb, mesh };
+  const out = { glb: r.glb, mesh, markers: r.built.markers || [], built: r.built };
   cache.set(key, out);
   while (cache.size > 2) cache.delete(cache.keys().next().value);
   return out;
@@ -165,23 +243,28 @@ function restModel(engine, def, a, h, scale) {
  * software(engine, def, a) -> the software preview reply}.
  */
 export async function threePreview(engine, def0, a, h) {
-  const def = expandDef(def0);
+  const smooth = isSmooth(def0), def = expandDef(def0);
   const t0 = performance.now();
   const fallback = (why) => ({ ...h.software(engine, def0, a), renderer: `software (${why})` });
   const only = softwareOnly(a);
   if (only) return fallback(only);
-  const o = threeOptions(a);
-  const p = plan(engine, def, a, h);
+  const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
+  const p = plan(engine, def, a, h, smooth);
   const tPlan = performance.now();
   let res;
   try {
-    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao });
+    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}) });
   } catch (e) {
     if (e instanceof PreviewError) return fallback(e.message);
     throw e;
   }
   const tRender = performance.now();
-  const imgs = res.shots.map((s) => shotImage(s.rgba, p.W, p.H, o.background));
+  const imgs = res.shots.map((s, i) => {
+    const po = p.post && p.post[i];
+    if (po && po.plan) return drawPlanOverlay(shotImage(s.rgba, p.W, p.H, [30, 33, 40]), po.plan, p.scale);   // the plan on the software preview's backdrop
+    if (po && po.sky) return overBackground(shotImage(s.rgba, p.W, p.H, null), skyImage(p.W, p.H, p.sky, po.sky));
+    return shotImage(s.rgba, p.W, p.H, o.background);
+  });
   let image, viewsOut;
   if (p.single) {
     image = encodePNG(p.W, p.H, imgs[0].data);

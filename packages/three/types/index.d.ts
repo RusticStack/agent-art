@@ -63,6 +63,7 @@ export type FrameOptions = import("./frame.js").FrameOptions;
 export { createRenderer, mountNodes, disposeRenderer } from "./renderer.js";
 export { contextState, onContextLost, onContextRestored, warmFrames, markFrame, registerBusy, isIdle, idleReport, whenIdle } from "./state.js";
 export { loadAsset, readMeta, isLinearFiltered, instanceStats } from "./loader.js";
+export { findSocket, listSockets } from "./sockets.js";
 export { createLightingRig, RIG_NAMES } from "./lighting.js";
 export { disposeModel, disposeObject } from "./dispose.js";
 export { sunDirection, sunVector } from "./sun.js";

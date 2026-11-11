@@ -294,10 +294,12 @@ test('14: socket names survive export; the manifest lists them; a zone file carr
   ] }) });
   const { r, m, g } = manifest(e, 's');
   const names = g.json.nodes.map((n) => n.name);
-  assert.ok(names.includes('socket_ln_head') && names.includes('socket_ls_head'), names.join(', '));
-  assert.deepEqual(m.sockets.map((s) => [s.node, s.placement, s.socket]).sort(), [['socket_ln_head', 'ln', 'head'], ['socket_ls_head', 'ls', 'head']]);
+  // smooth exports name sockets exactly (<placement>_<socket>); the manifest lists the names the glb has
+  assert.ok(names.includes('ln_head') && names.includes('ls_head'), names.join(', '));
+  assert.deepEqual(m.sockets.map((s) => [s.node, s.placement, s.socket]).sort(), [['ln_head', 'ln', 'head'], ['ls_head', 'ls', 'head']]);
+  for (const s of m.sockets) assert.ok(names.includes(s.node), s.node);
   const north = parseGLB(fs.readFileSync(path.join(path.dirname(r.file), 's.north.glb'))).json.nodes.map((n) => n.name);
-  assert.ok(north.includes('socket_ln_head') && !north.includes('socket_ls_head'), north.join(', '));
+  assert.ok(north.includes('ln_head') && !north.includes('ls_head'), north.join(', '));
 });
 
 // ---------- 15, 16. scene in a scene, caps ----------

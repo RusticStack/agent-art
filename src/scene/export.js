@@ -14,7 +14,10 @@ const PLACEMENTS_CAP = 1000;
  * Write the manifest (and zone files). assemble(zone) -> {glb, stats} for one zone (assembleGLB with
  * a zone filter). -> reply fields {scene_manifest, zones?}
  */
-export function sceneExport(def, built, { file, assemble }) {
+export function sceneExport(def, built, { file, assemble, socketNames = null }) {
+  // socket node names as the export wrote them (exact in smooth, socket_<name> in pixel), in socket marker order
+  const sockMarks = (built.markers || []).filter((k) => k.kind === 'socket' && k.data?.socket);
+  const nodeOf = new Map(sockMarks.map((k, i) => [`${k.data.placement}|${k.data.model_socket}`, socketNames?.[i] ?? `socket_${k.data.socket}`]));
   const S = built.scene, upm = S.upm, m = (v) => r3(v / upm);
   const base = file.replace(/\.glb$/i, '');
   const rep = sceneReport(built, def, { issues: false }).summary;
@@ -47,7 +50,7 @@ export function sceneExport(def, built, { file, assemble }) {
     paths: S.spec.paths.map((p) => ({ name: p.name, width_m: m(p.width), walkable: p.walkable, points_m: p.pts.map(([x, z]) => [m(x), m(z)]) })),
     regions: S.spec.regions.map((r) => ({ name: r.name, polygon_m: r.poly.map(([x, z]) => [m(x), m(z)]) })),
     walkable: S.objects.filter((o) => o.walkable).map((o) => o.name),
-    sockets: S.markers.map((k) => ({ node: `socket_${k.data.socket}`, placement: k.data.placement, socket: k.data.model_socket, at_m: k.pos.map(m) })),
+    sockets: S.markers.map((k) => ({ node: nodeOf.get(`${k.data.placement}|${k.data.model_socket}`) ?? `socket_${k.data.socket}`, placement: k.data.placement, socket: k.data.model_socket, at_m: k.pos.map(m) })),
     ...(S.objects.length > PLACEMENTS_CAP ? { placements_note: `${S.objects.length} placements: the first ${PLACEMENTS_CAP} are listed here; every one is in the glb (instance sets, extras.names)` } : {}),
     placements: S.objects.slice(0, PLACEMENTS_CAP).map((o) => ({ name: o.name, model: o.model, at_m: [o.M[3], o.M[7], o.M[11]].map(m), yaw: r3((Math.atan2(o.M[2], o.M[10]) * 180) / Math.PI), ...(o.walkable ? { walkable: true } : {}) })),
   };

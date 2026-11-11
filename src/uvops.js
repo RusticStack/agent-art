@@ -281,7 +281,7 @@ function stepCohesion(engine, def, L, M, o, doc, built) {
   const base = layerOf(doc, 'base').data;
   // per-node occluders only when parts can move (poses / clips): a static named-part prop bakes contact across parts
   const moves = !!(def.poses && Object.keys(def.poses).length) || !!(def.clips && Object.keys(def.clips).length);
-  const masks = bakeMasks(L, M, built.mesh, { cohesion: coh, perNode: !!built.layout && moves && !coh.across_nodes });
+  const masks = bakeMasks(L, M, built.mesh, { cohesion: coh, perNode: !!built.layout && moves && !coh.across_nodes, deadline: engine.deadline });
   let courses = null, coursed = false;
   if (coh.courses) {
     const only = partSet(def, coh.courses.parts, 'courses.parts');
@@ -375,6 +375,7 @@ export function uvOps(I) {
         return { model: def.name, cohesion: r };
       }
       if (blocked) throw new Error(`unwrap: ${blocked}${def.skeleton ? ': unwrap before skinning is planned' : ''}`);
+      if (step === 'suggest') return I.suggest(this, def, o); // the trial of the re-unwraps that clear a texture seam (modelops.js)
       if (step === 'clear') {
         const next = { ...def }; delete next.unwrap;
         saveModel(this, next, source, 'unwrap removed');
@@ -435,7 +436,10 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
     const doc = prep.doc;
     const baked = [];
     let br = null;
-    if (steps.includes('bake')) { br = stepBake(engine, def, L, M, o, doc, plain); baked.push('base'); }
+    // engine.deadline (epoch ms) is only set on the throwaway engine of an unwrap {do:"suggest"} trial
+    const late = () => { if (engine.deadline && Date.now() > engine.deadline) throw Object.assign(new Error('unwrap: deadline reached'), { deadline: true }); };
+    late();
+    if (steps.includes('bake')) { br = stepBake(engine, def, L, M, o, doc, plain); baked.push('base'); late(); }
     if (steps.includes('cohesion')) { const r = stepCohesion(engine, def, L, M, o, doc, plain); if (r) baked.push('cohesion'); }
     stepGuide(def, L, M, doc);
     engine.changed(doc, { op: 'unwrap', source, label: `model ${def.name}: unwrap ${steps.join('+')}`, structural: true });

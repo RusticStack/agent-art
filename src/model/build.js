@@ -5,7 +5,9 @@ import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
 import { matMul, mT, mS } from './math.js';
-import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, withBuildClass } from './style.js';
+import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, withBuildClass, classSpec, UNITS_PER_METRE } from './style.js';
+import { normalPass, normMode, normCrease } from './normals.js';
+import { autoBevel, bevelSpec, withBevelUnit } from './bevel.js';
 import { Mesh } from './mesh.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
@@ -31,16 +33,26 @@ export function buildModel(def0, ctx) {
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
-  const run = (fn) => withBuildClass(def, () => (ts === curTexelScale() ? fn() : withTexelScale(ts, fn)));
+  const smooth = isSmooth(def), id0 = ctx.ids ? ctx.ids.n : 0;
+  const inUnits = (fn) => withBuildClass(def, () => (ts === curTexelScale() ? fn() : withTexelScale(ts, fn)));
   // scene documents (groups, scatter, relative placement): expanded to plain placements first;
   // the placed models are built once and reused by the instanced build
   let scene = null;
   if (isScene(def)) {
-    const r = run(() => expandScene(def, ctx, buildModel, (n) => nestScale(def, ctx, n), unitsPerMetre(def)));
+    const r = inUnits(() => expandScene(def, ctx, buildModel, (n) => nestScale(def, ctx, n), unitsPerMetre(def)));
     def = r.def; scene = r.scene;
     ctx = { ...ctx, sceneBuilt: r.built };
   }
-  const out = run(() => buildDef(def0, def, ctx));
+  // bevel notes name the model's unit (m in smooth, px in pixel); cap = segment cap of an over-budget rebuild
+  const run = (cap = 12) => withBevelUnit({ k: smooth ? UNITS_PER_METRE : 1, name: smooth ? 'm' : 'px', upm: unitsPerMetre(def), segCap: cap }, () => inUnits(() => buildDef(def0, def, ctx)));
+  let out = run();
+  // bevel:"auto" never pushes a model over its class budget: fewer segments first, and the reply says so
+  if (!ctx.nested && smooth && out.bevels && out.bevels.auto_segments > 1) {
+    const hi = classSpec(def).triangle_budget[1], before = out.mesh.triangles;
+    let cap = out.bevels.auto_segments;
+    while (out.mesh.triangles > hi && cap > 1) { cap--; if (ctx.ids) ctx.ids.n = id0; out = run(cap); }
+    if (out.mesh.triangles !== before) out.bevels.notes = [...(out.bevels.notes || []), `bevel:"auto" segments capped at ${cap}: ${before} triangles were over the ${classSpec(def).name} budget (${hi}); now ${out.mesh.triangles}`];
+  }
   if (scene && !ctx.nested && scene.markers.length) out.markers = [...(out.markers || []), ...scene.markers.map((k) => ({ ...k, pos: k.pos.map((v, q) => v + out.shift[q]) }))];
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootKeys = [...out.mesh.groups.values()].filter((g) => g.idx.length).map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)); out.scene = scene; }
   return out;
@@ -68,10 +80,12 @@ function buildDef(def0, def, ctx) {
   const useBool = def.parts.some((p) => p && p.boolean !== undefined && p.boolean !== null && !p.hidden);
   const placed = useBool ? [] : null;
   const gpu = new Map(), partBounds = [], lights = [], markers = [];
+  const smooth = isSmooth(def);
   def.parts.forEach((p0, i) => {
-    const p = p0 && p0.material !== undefined ? partForSpec(p0) : p0;
+    let p = p0 && p0.material !== undefined ? partForSpec(p0) : p0;
     const type = p.type;
     try {
+      p = surfacePart(p, def, smooth);
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
@@ -93,7 +107,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       const partOv = p.overlays === false ? [] : (p.overlays || []).map(normOverlay);
-      let local, tris = 0;
+      let local, tris = 0, bevelRecord = null;
       if (type === 'model') {
         if (!p.model) throw new Error('needs model: "<name of another model>"');
         if (p.model === def.name || stack.includes(p.model)) throw new Error(`model "${p.model}" includes itself (${[...stack, p.model].join(' > ')})`);
@@ -118,6 +132,7 @@ function buildDef(def0, def, ctx) {
         if (subBuilt.markers) local.markers = subBuilt.markers.map(({ part, node, ...k }) => k);
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
+        if (smooth) normalTags(local, p, type);
         if (partOv.length) for (const { f } of local.faces) f.ov = [...(f.ov || []), ...partOv];
         if (!ctx.nested) for (const { f } of local.faces) f.pi = i;
         if (p.cast_shadow !== undefined || p.receive_shadow !== undefined) for (const { f } of local.faces) { if (p.cast_shadow !== undefined) f.cs = !!p.cast_shadow; if (p.receive_shadow !== undefined) f.rs = !!p.receive_shadow; }
@@ -128,6 +143,13 @@ function buildDef(def0, def, ctx) {
         const kc = p._canvas_scale;
         local = kc ? withTexelScale(curTexelScale() * kc, () => b(p, ctx)) : b(p, ctx);
         if (kc) local.transform(mS(kc, kc, kc));
+        // P1.2: what the bevel did (width, segments, triangles it added, clamps / fallbacks)
+        if (local.bevel) bevelRecord = bevelReply(local, p, () => (kc ? withTexelScale(curTexelScale() * kc, () => b({ ...p, bevel: undefined }, ctx)) : b({ ...p, bevel: undefined }, ctx)), def, kc || 1);
+        else if (p.bevel !== undefined && p.bevel !== null && type === 'hull') bevelRecord = hullGrooveBevel(local, p, smooth);
+        else if (p.bevel !== undefined && p.bevel !== null && p.bevel !== false && type === 'loft' && (p.sections !== undefined || p.spine !== undefined || p.shape !== undefined)) { bevelSpec(p.bevel); bevelRecord = noBevel(smooth, LOFT2_BEVEL); } // loft v2: the two-section loft bevels in its builder (local.bevel)
+        else if (p.bevel !== undefined && p.bevel !== null && p.bevel !== false && !BEVEL_TYPES.has(type)) bevelRecord = noBevel(smooth, unsupportedBevel(type));
+        else if (smooth && BOXLIKE.has(type) && typeof p.bevel === 'number' && p.bevel > 0) for (const { f } of local.faces) if (f.edge && f.greeble === undefined) f.soft = true; // the number chamfer reads as a soft edge
+        if (smooth) normalTags(local, p, type);
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
@@ -164,7 +186,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       partBounds[i] = pb;
-      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+     parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(bevelRecord ? { bevel: { ...bevelRecord, triangles_added: bevelRecord.triangles_added * mats.length } } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
@@ -190,6 +212,17 @@ function buildDef(def0, def, ctx) {
     for (const m of instMeshes.values()) finalize(m, ctx, uo);
     for (const it of gpu.values()) finalize(it.mesh, ctx, [0, 0, 0]);
   }
+  // P1.1 normal pass (smooth only): after booleans, merge, CTM, overlays and displacement, so cut and
+  // merged results shade without seams. Nested builds stay raw (their model settings ride on the faces).
+  let normals = null;
+  if (ctx.nested && smooth) mesh.tagFaces({ crease: normCrease(def.crease, 'model crease'), nm: normMode(def.normals, 'model normals') });
+  else if (smooth) {
+    const o = { crease: normCrease(def.crease, 'crease') ?? classSpec(def).crease_angle, mode: normMode(def.normals, 'normals') ?? 'smooth', creaseExplicit: def.crease !== undefined && def.crease !== null };
+    const st = normalPass(mesh, o);
+    for (const m of instMeshes.values()) normalPass(m, o);
+    for (const it of gpu.values()) normalPass(it.mesh, o);
+    normals = { mode: o.mode, crease_deg: o.crease, hard_split_points: st.split_positions };
+  }
   const all = instances.length ? instances.reduce((acc, it) => acc.add(it.mesh.clone().transform(it.matrix)), mesh.clone()) : mesh;
   const { mode, shift } = originShift(def, all, firstTex);
   if (shift.some((v) => v)) { mesh.transform(mT(...shift)); for (const it of instances) it.matrix = matMul(mT(...shift), it.matrix); }
@@ -203,7 +236,67 @@ function buildDef(def0, def, ctx) {
   if (markers.length) out.markers = shift.some((v) => v) ? markers.map((k) => ({ ...k, pos: [k.pos[0] + shift[0], k.pos[1] + shift[1], k.pos[2] + shift[2]] })) : markers;
   if (gpuList.length) out.gpu = gpuList;
   if (merged) out.merged = merged;
+  if (normals) out.normals = normals;
+  if (!ctx.nested) { const bs = bevelSummary(def0, def, parts, smooth); if (bs) out.bevels = bs; }
   return out;
+}
+
+// ---------- P1.1 / P1.2 part settings ----------
+/** Part types with a geometric bevel (extrude and hull: a shading-only or no soft edge, with a note). */
+const BEVEL_TYPES = new Set(['box', 'inset', 'wall', 'floor', 'slab', 'ledge', 'cylinder', 'cone', 'prism', 'shape', 'loft', 'tube', 'sweep', 'wing_panel', 'extrude', 'hull']);
+const BEVEL_INSTEAD = { wedge: 'a box with taper and bevel', dome: 'corner_radius on a revolve profile (rounded 2D input)', revolve: 'corner_radius / [r,y,radius] points on the profile (rounded 2D input)', lathe: 'a revolve with corner_radius', rock: 'nothing: rocks are faceted on purpose', pillar: 'box and cylinder parts with bevel', column: 'box and cylinder parts with bevel', ribbon: 'corner_radius (the long edges of a ribbon are rounded already: default thickness / 2) and end:"round"' };
+const LOFT2_BEVEL = 'bevel is not built on loft v2 (sections / spine / shape): nothing was bevelled; use caps:"round" for rounded ends and rounded section points or corner_radius for soft long edges (bevel works on the two-section loft: points + scale_end)';
+function unsupportedBevel(type) { return `bevel is not supported on ${type}: nothing was bevelled; use ${BEVEL_INSTEAD[type] || 'box, cylinder, shape, loft, tube or wing_panel parts with bevel'}`; }
+/** Per-model bevel line: triangles added by every bevel, the share of the class budget (smooth), assembly notes. */
+function bevelSummary(def0, def, parts, smooth) {
+  const recs = parts.filter((x) => x.bevel);
+  const notes = [];
+  if (def !== def0) (def0.parts || []).forEach((p, i) => { if (p && p.bevel !== undefined && p.bevel !== null && p.bevel !== false && !BUILDERS[p.type] && p.type !== 'model') notes.push(`part ${i} (${p.type}): bevel is not passed into ${p.type} assemblies yet; nothing was bevelled (bevel the plain parts instead, e.g. wing_panel with bevel)`); });
+  if (!recs.length && !notes.length) return null;
+  const added = recs.reduce((s, x) => s + (x.bevel.triangles_added || 0), 0);
+  const autoSeg = Math.max(0, ...recs.filter((x) => x.bevel.auto).map((x) => x.bevel.segments || 0));
+  const out = { triangles_added: added, parts: recs.length };
+  if (smooth) { const c = classSpec(def), hi = c.triangle_budget[1]; out.budget_share = `+${added} triangles = ${+((added / hi) * 100).toFixed(2)} % of the ${c.name} budget (${hi})`; }
+  if (autoSeg) out.auto_segments = autoSeg;
+  if (notes.length) out.notes = notes;
+  return out;
+}
+const BOXLIKE = new Set(['box', 'inset', 'wall', 'floor', 'slab', 'ledge']);
+/**
+ * Part options of the surface passes: bevel:"auto" -> class width / segments (internal units); in pixel a
+ * number bevel on anything but a box stays ignored (as before: only {width, segments} / "auto" act there).
+ */
+function surfacePart(p, def, smooth) {
+  if (!p || typeof p !== 'object' || p.bevel === undefined || p.bevel === null) return p;
+  if (p.bevel === 'auto') return { ...p, bevel: autoBevel(classSpec(def), unitsPerMetre(def)) };
+  if (!smooth && !BOXLIKE.has(p.type) && typeof p.bevel === 'number') { const { bevel: _b, ...q } = p; return q; }
+  return p;
+}
+/** Per-part normals / crease (and flat:true on round parts) ride on the faces into the normal pass. */
+function normalTags(local, p, type) {
+  const crease = normCrease(p.crease, 'crease');
+  let nm = normMode(p.normals, 'normals');
+  if (nm === undefined && p.flat === true && ['cylinder', 'cone', 'prism', 'column', 'pillar', 'sweep', 'tube'].includes(type)) nm = 'flat';
+  const hard = p.hard === true ? true : undefined; // hard:true = every edge of the part stays hard
+  if (crease !== undefined || nm !== undefined || hard) local.tagFaces({ crease, nm, hard });
+}
+/** Reply record of a bevel: {width_m | width_px, segments, triangles_added, notes?}. */
+function bevelReply(local, p, rebuild, def, k) {
+  const b = local.bevel, upm = unitsPerMetre(def);
+  const without = b.width > 0 ? rebuild().triangles : local.triangles;
+  const w = b.width * k;
+  return { ...(isSmooth(def) ? { width_m: +(w / upm).toFixed(5) } : { width_px: +w.toFixed(3) }), segments: b.segments, triangles_added: local.triangles - without, ...(p.bevel && p.bevel._auto ? { auto: true } : {}), ...(b.notes ? { notes: b.notes } : {}) };
+}
+/** Reply record of a part where no geometric bevel was built: width 0 in the model's unit, the note why. */
+function noBevel(smooth, note) { return { ...(smooth ? { width_m: 0 } : { width_px: 0 }), segments: 0, triangles_added: 0, notes: [note] }; }
+/** hull bevel: groove and rim walls (the hull's edge faces) get a shading-only soft edge. */
+function hullGrooveBevel(local, p, smooth) {
+  bevelSpec(p.bevel); // validated
+  let n = 0;
+  for (const { f } of local.faces) if (f.edge === true && f.greeble === undefined) { f.soft = true; n++; }
+  // hull v2 branches joined by union: the robust boolean does not carry the groove tags, so nothing is found to soften
+  const lost = !n && Array.isArray(p.branches) && p.branches.some((b) => b && (b.join ?? 'union') === 'union');
+  return noBevel(smooth, n ? 'hull: panel-line grooves get a shading-only soft edge (no geometric groove bevel yet)' : lost ? 'hull: bevel is not supported on a hull whose branches are unioned (the union drops the groove tags): nothing was softened; join:"none" on the branches keeps the grooves soft' : 'hull: no grooves or rims to soften');
 }
 
 /** Scale of a placed model into this model's units (1 = same style and density, as before). */

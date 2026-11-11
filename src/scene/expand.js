@@ -55,7 +55,9 @@ export const OVERRIDE_KEYS = new Set(['move', 'remove', 'at', 'on', 'yaw', 'turn
 // words agents reach for that are not fields here
 const ALIAS = { rotation: 'rotate', position: 'at', pos: 'at', location: 'at', offset_y: 'at', snap: 'on', snap_to: 'on', ground: 'on', heading: 'yaw', orientation: 'yaw', look_at: 'facing', face: 'facing', near: 'next_to', beside: 'next_to', copies: 'repeat', count: 'repeat' };
 let PLACE_KEYS = null;
-const placeKeys = () => PLACE_KEYS || (PLACE_KEYS = new Set([...knownOptions('model', { PART_DOCS, PART_COMMON }), 'model', 'on', 'next_to', 'side', 'gap', 'align', 'facing', 'yaw', 'repeat', 'float', 'walkable', 'overrides']));
+// (the usage-signature scan also picks prose words followed by ")" in PART_COMMON, e.g. "position)": not fields)
+const NOT_FIELDS = ['position'];
+const placeKeys = () => PLACE_KEYS || (PLACE_KEYS = new Set([...knownOptions('model', { PART_DOCS, PART_COMMON }), 'model', 'on', 'next_to', 'side', 'gap', 'align', 'facing', 'yaw', 'repeat', 'float', 'walkable', 'overrides'].filter((k) => !NOT_FIELDS.includes(k))));
 /** Throw on fields of o that are not in known: unknown option "rotation" on placement x (did you mean "rotate"?). */
 export function checkKeys(o, known, what) {
   const bad = [];

@@ -10,6 +10,7 @@ import { Mesh, uvFace, boxFaces, faceTexer, mT, mRX, mRY, mRZ, matMul } from './
 import { sweep } from './sweep.js';
 import { curTexelScale } from './model/style.js';
 import { expandPath2D } from './path2d.js';
+import { bevelSpec, fitBevel, filletPolygon } from './model/bevel.js';
 import { mulberry32, hash3, BAYER4 } from './util.js';
 import { FONTS } from './fonts.js';
 import { parseColor } from './color.js';
@@ -246,7 +247,17 @@ export function wingPanel(a, ctx) {
     if (sec === 'diamond') return [[z0, 0], [z0 - c * 0.4, t / 2], [z0 - c, 0], [z0 - c * 0.4, -t / 2]];
     return [[z0, 0], [z0 - c * 0.2, t / 2], [z0 - c * 0.8, t / 2], [z0 - c, 0], [z0 - c * 0.8, -t / 2], [z0 - c * 0.2, -t / 2]];
   };
-  const R = S(root / 2, root, th), T = S(root / 2 - sweepPx, Math.max(0.5, tip), Math.max(0.2, tth));
+  let R = S(root / 2, root, th), T = S(root / 2 - sweepPx, Math.max(0.5, tip), Math.max(0.2, tth));
+  // P1.2 bevel hook (wing edges): every section corner gets a fillet (both sections alike); strips soft
+  let arc = null, bevInfo = null;
+  const bev = bevelSpec(a.bevel);
+  if (bev) {
+    const notes = [], fit = fitBevel(bev, Math.min(th, Math.max(0.2, tth)), 0.45 * Math.min(th, Math.max(0.2, tth)), notes);
+    const fr = fit && filletPolygon(R, fit.e, fit.seg), ft2 = fit && filletPolygon(T, fit.e, fit.seg);
+    if (fr && fr.pts.length === ft2.pts.length) { R = fr.pts; T = ft2.pts; arc = fr.arc; }
+    else if (!notes.length) notes.push('bevel too small for this wing: edges stay sharp');
+    bevInfo = { width: arc ? fit.e : 0, segments: arc ? fit.seg : 0, ...(notes.length ? { notes } : {}) };
+  }
   const place = (p, x) => [x * Math.cos(dih) - p[1] * Math.sin(dih), x * Math.sin(dih) + p[1] * Math.cos(dih), p[0]];
   const RW = R.map((p) => place(p, 0)), TW = T.map((p) => place(p, span));
   const cen = mul(add(RW.reduce(add), TW.reduce(add)), 1 / (RW.length * 2));
@@ -261,9 +272,10 @@ export function wingPanel(a, ctx) {
     const t = ft(n);
     return m.face(t, P, n, uvFace(P, n, t, true), n, 1);
   };
-  for (let i = 0; i < RW.length; i++) { const j = (i + 1) % RW.length; const f = emit([RW[i], RW[j], TW[j], TW[i]]); if (f && (i === 0 || i === RW.length / 2)) f.edge = true; }
+  for (let i = 0; i < RW.length; i++) { const j = (i + 1) % RW.length; const f = emit([RW[i], RW[j], TW[j], TW[i]]); if (f && arc) { if (arc[i]) f.soft = true; } else if (f && (i === 0 || i === RW.length / 2)) f.edge = true; }
   emit(TW.slice().reverse());
   if (a.root_cap !== false) emit(RW);
+  if (bev) m.bevel = bevInfo;
   return m;
 }
 

@@ -1,0 +1,12 @@
+{"action":"create","name":"hangar","style":"smooth","overwrite":true,"unwrap":false,"parts":[
+{"type":"box","w":30,"h":0.3,"d":20,"at":[0,-0.3,0],"texture":"#7d838a","name":"floor"},
+{"type":"box","w":30,"h":8,"d":0.4,"at":[0,0,-10],"texture":"#9aa3ab","name":"wall_n"},
+{"type":"box","w":0.4,"h":8,"d":20,"at":[-15,0,0],"texture":"#9aa3ab","name":"wall_w"},
+{"type":"box","w":0.4,"h":8,"d":20,"at":[15,0,0],"texture":"#9aa3ab","name":"wall_e"},
+{"type":"box","w":10,"h":8,"d":0.4,"at":[-10,0,10],"texture":"#9aa3ab","name":"wall_s1"},
+{"type":"box","w":10,"h":8,"d":0.4,"at":[10,0,10],"texture":"#9aa3ab","name":"wall_s2"},
+{"type":"box","w":30.4,"h":0.4,"d":20.4,"at":[0,8,0],"texture":"#5c6168","name":"roof"},
+{"type":"box","w":9,"h":2.5,"d":5,"at":[-3,0.5,-2],"texture":"#c9cfd6","name":"ship"},
+{"type":"box","w":1.2,"h":1.2,"d":1.2,"at":[9,0,-7],"texture":"#b07a3a"},{"type":"box","w":1.2,"h":1.2,"d":1.2,"at":[10.5,0,-7],"texture":"#b07a3a"},{"type":"box","w":1.2,"h":1.2,"d":1.2,"at":[9.6,1.2,-7],"texture":"#b07a3a"},
+{"type":"box","w":3,"h":1,"d":1,"at":[12,0,4],"texture":"#405060"}
+]}
