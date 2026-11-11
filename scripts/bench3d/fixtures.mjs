@@ -211,3 +211,77 @@ export function crudeRifle(name = 'rifle') {
     sockets: { muzzle: { part: 'receiver', at: [0, 0, -40], look: [0, 0, -1] } },
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Honest builds for the place briefs (Benchmark 0.2): plain boxes, cylinders and domes in centimetres.
+const ring = (n, r, f, phase = 0) => Array.from({ length: n }, (_, i) => f(Math.round(r * Math.cos(phase + (i * 2 * Math.PI) / n)), Math.round(r * Math.sin(phase + (i * 2 * Math.PI) / n)), i));
+
+/** A 30 m round platform with a canopy on four columns, two kinds of tree, benches, planters, lamps, an info sign and a fountain with a see-through water surface. */
+export function honestPlaza(name = 'plaza') {
+  const parts = [{ type: 'cylinder', name: 'platform', r: 1500, h: 60, segments: 48, at: [0, 0, 0], color: '#8a8f98' }];
+  [[-750, -850], [750, -850], [-750, -150], [750, -150]].forEach(([x, z], i) => parts.push(C(`column_${i + 1}`, 30, 440, 30, [x, 60, z], '#c9ced6')));
+  parts.push(C('roof', 1600, 30, 800, [0, 500, -500], '#4aa3a0'));
+  [[-1000, 400], [900, 500], [-300, 1000]].forEach(([x, z], i) => {
+    parts.push(C(`trunk_a${i + 1}`, 30, 250, 30, [x, 60, z], '#6b4a2f'));
+    parts.push({ type: 'dome', name: `crown_a${i + 1}`, r: 200, h: 200, segments: 12, at: [x, 310, z], color: '#3f8f4a' });
+  });
+  [[1000, -300], [-1000, -300], [300, 1050]].forEach(([x, z], i) => {
+    parts.push(C(`trunk_b${i + 1}`, 25, 150, 25, [x, 60, z], '#5a4030'));
+    parts.push({ type: 'cylinder', name: `crown_b${i + 1}`, r: 150, r_top: 0, h: 500, segments: 12, at: [x, 210, z], color: '#2f6f55' });
+  });
+  [[-600, 700], [600, 750], [-1150, 100], [1150, 100]].forEach(([x, z], i) => {
+    parts.push(C(`bench_${i + 1}_seat`, 180, 8, 45, [x, 100, z], '#c58b4a'), C(`bench_${i + 1}_leg_a`, 8, 40, 40, [x - 80, 60, z], '#444'), C(`bench_${i + 1}_leg_b`, 8, 40, 40, [x + 80, 60, z], '#444'), C(`bench_${i + 1}_back`, 180, 40, 6, [x, 108, z - 20], '#c58b4a'));
+  });
+  [[-600, -300], [600, -300], [0, -700], [1000, 750]].forEach(([x, z], i) => {
+    parts.push(C(`planter_${i + 1}`, 100, 45, 100, [x, 60, z], '#b9b4a8'), { type: 'dome', name: `bush_${i + 1}`, r: 45, h: 40, segments: 10, at: [x, 105, z], color: '#58a557' });
+  });
+  [[1350, 0], [-1350, 0], [0, -1350], [900, 1000], [-900, 1000], [0, 1300]].forEach(([x, z], i) => {
+    parts.push(C(`lamp_${i + 1}_pole`, 10, 300, 10, [x, 60, z], '#333'), C(`lamp_${i + 1}_head`, 30, 30, 30, [x, 360, z], '#ffe9a0'));
+  });
+  parts.push(C('sign_post', 10, 60, 10, [0, 60, 800], '#333'), C('sign_panel', 160, 100, 8, [0, 120, 800], '#2a5b8a'));
+  parts.push({ type: 'cylinder', name: 'basin', r: 250, h: 40, segments: 24, at: [0, 60, 300], color: '#b9b4a8' }, { type: 'cylinder', name: 'water', r: 230, h: 4, segments: 24, at: [0, 100, 300], color: '#4fb3e8', opacity: 0.6 }, C('jet', 20, 120, 20, [0, 100, 300], '#b9b4a8'));
+  return { name, scale: 100, grid: 1, origin: 'bottom', parts };
+}
+
+/** A round pad with markings, edge lights, a control booth, railings and a small parked ship on landing legs. */
+export function honestLanding(name = 'landing_platform') {
+  const parts = [{ type: 'cylinder', name: 'pad', r: 1000, h: 60, segments: 48, at: [0, 0, 0], color: '#6d727a' }];
+  parts.push(C('mark_lane', 700, 1, 60, [-200, 60, -650], '#f2f2f2'), C('mark_cross', 60, 1, 700, [350, 60, -100], '#f2f2f2'), C('mark_h_bar', 300, 1, 60, [-200, 60, 650], '#f2c500'), C('mark_edge', 60, 1, 500, [-800, 60, 0], '#f2c500'));
+  ring(8, 850, (x, z, i) => parts.push(C(`light_${i + 1}`, 30, 20, 30, [x, 60, z], '#ffe38a')), Math.PI / 8);
+  [[920, 0, 'z'], [-920, 0, 'z'], [0, -920, 'x']].forEach(([x, z, along], i) => {
+    const w = along === 'z' ? 8 : 400, d = along === 'z' ? 400 : 8;
+    parts.push(C(`rail_${i + 1}_top`, w, 8, d, [x, 155, z], '#cfd3d8'));
+    for (const k of [-1, 0, 1]) parts.push(C(`rail_${i + 1}_post_${k + 2}`, 8, 95, 8, [x + (along === 'x' ? k * 190 : 0), 60, z + (along === 'z' ? k * 190 : 0)], '#cfd3d8'));
+  });
+  parts.push(C('booth_body', 300, 240, 300, [550, 60, 500], '#9aa5b1'), C('booth_roof', 340, 15, 340, [550, 300, 500], '#44505c'), C('booth_window', 200, 80, 5, [550, 160, 347], '#6fd0ff'));
+  parts.push(C('ship_hull', 300, 120, 800, [-200, 120, 0], '#c7ccd4'), C('ship_cockpit', 140, 60, 200, [-200, 240, -250], '#6fd0ff'), C('ship_wings', 600, 10, 200, [-200, 160, 100], '#8c95a1'), C('ship_fin', 10, 100, 120, [-200, 240, 300], '#c0392b'));
+  [[-300, -250], [-100, -250], [-200, 250]].forEach(([x, z], i) => parts.push(C(`ship_leg_${i + 1}`, 20, 60, 20, [x, 60, z], '#333')));
+  return { name, scale: 100, grid: 1, origin: 'bottom', parts };
+}
+
+/** A 30 x 20 x 9 m hangar: floor, side and end walls, a door piece in the near end wall, a ceiling with ribs and hanging lights, floor markings, crates, tanks and racks. */
+export function honestHangar(name = 'hangar', { door = 'bay_door' } = {}) {
+  const parts = [C('floor', 3000, 20, 2000, [0, 0, 0], '#5b6068')];
+  parts.push(C('wall_left', 3000, 880, 20, [0, 20, -990], '#9aa0a8'), C('wall_right', 3000, 880, 20, [0, 20, 990], '#9aa0a8'), C('wall_far', 20, 880, 2000, [1490, 20, 0], '#9aa0a8'));
+  parts.push(C('wall_near_a', 20, 880, 450, [-1490, 20, -775], '#9aa0a8'), C('wall_near_b', 20, 880, 450, [-1490, 20, 775], '#9aa0a8'), C('wall_near_top', 20, 280, 1100, [-1490, 620, 0], '#9aa0a8'));
+  parts.push(C(door, 16, 600, 1100, [-1488, 20, 0], '#d9a21b'));
+  parts.push(C('ceiling', 3000, 30, 2000, [0, 900, 0], '#7d838c'));
+  for (let i = 0; i < 5; i++) parts.push(C(`rib_${i + 1}`, 40, 40, 1960, [-1200 + i * 600, 860, 0], '#555b63'));
+  [[-900, -500], [-900, 500], [300, -500], [300, 500], [900, 0]].forEach(([x, z], i) => parts.push(C(`light_${i + 1}_cable`, 5, 70, 5, [x, 830, z], '#333'), C(`light_${i + 1}`, 100, 30, 100, [x, 800, z], '#fff3b0')));
+  parts.push(C('mark_lane_a', 2200, 1, 40, [0, 20, -300], '#f2f2f2'), C('mark_lane_b', 2200, 1, 40, [0, 20, 300], '#f2f2f2'), C('mark_box', 900, 1, 40, [200, 20, 0], '#f2c500'), C('mark_hazard', 40, 1, 1000, [-1350, 20, 0], '#f2c500'));
+  [[1100, -800], [1100, -500], [-800, 850]].forEach(([x, z], i) => parts.push(C(`crate_${i + 1}`, 200, 150, 200, [x, 20, z], '#8a6a3f')));
+  [[1100, 600], [1100, 850]].forEach(([x, z], i) => parts.push({ type: 'cylinder', name: `tank_${i + 1}`, r: 80, h: 220, segments: 16, at: [x, 20, z], color: '#c0392b' }));
+  [[-200, -900], [500, -900]].forEach(([x, z], i) => parts.push(C(`rack_${i + 1}`, 300, 200, 60, [x, 20, z], '#4a6fa5')));
+  return { name, scale: 100, grid: 1, origin: 'bottom', parts };
+}
+
+/** A 14 x 10 m terrace with benches, planters and parapets, and three towers set at two distances. */
+export function honestTerrace(name = 'terrace_vista') {
+  const parts = [C('deck', 1400, 40, 1000, [0, 0, 0], '#b8b2a6')];
+  parts.push(C('parapet_back', 1400, 100, 20, [0, 40, -490], '#d3cdc0'), C('parapet_side', 20, 100, 960, [690, 40, 0], '#d3cdc0'));
+  [[-450, 250], [-150, 250], [150, 250], [450, 250]].forEach(([x, z], i) => parts.push(C(`seat_${i + 1}`, 180, 8, 45, [x, 80, z], '#c58b4a'), C(`seat_${i + 1}_leg_a`, 8, 40, 40, [x - 80, 40, z], '#444'), C(`seat_${i + 1}_leg_b`, 8, 40, 40, [x + 80, 40, z], '#444'), C(`seat_${i + 1}_back`, 180, 40, 6, [x, 88, z + 20], '#c58b4a')));
+  [[-600, -300], [0, -350], [550, -250]].forEach(([x, z], i) => parts.push(C(`planter_${i + 1}`, 100, 50, 100, [x, 40, z], '#b9b4a8'), { type: 'dome', name: `bush_${i + 1}`, r: 55, h: 50, segments: 10, at: [x, 90, z], color: '#58a557' }));
+  parts.push(C('tower_a', 600, 2500, 600, [2300, 0, 0], '#7c8794'), C('tower_a_top', 400, 400, 400, [2300, 2500, 0], '#aab4c0'));
+  parts.push(C('tower_b', 800, 6000, 800, [7000, 0, 600], '#a9b5c4'), { type: 'dome', name: 'dome_c', r: 700, h: 500, segments: 16, at: [6400, 0, -1500], color: '#c9d2dc' });
+  return { name, scale: 100, grid: 1, origin: 'bottom', parts };
+}

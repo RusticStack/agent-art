@@ -78,8 +78,8 @@ const failedIds = (r) => r.requirements.filter((q) => !q.ok).map((q) => q.id);
 
 test('bench3d: every brief is valid, feasible and not trivially met (item 7, 12; briefs re-read)', async () => {
   const ids = listBriefs();
-  assert.deepEqual(ids, ['corridor', 'crate', 'fighter', 'glove', 'rifle', 'terminal']);
-  const honest = { crate: F.honestCrate(), terminal: F.honestTerminal(), corridor: F.honestCorridor(), rifle: F.honestRifle(), glove: F.honestGlove(), fighter: F.honestFighter() };
+  assert.deepEqual(ids, ['corridor', 'crate', 'fighter', 'glove', 'hangar', 'landing_platform', 'plaza', 'rifle', 'terminal', 'terrace_vista']);
+  const honest = { crate: F.honestCrate(), terminal: F.honestTerminal(), corridor: F.honestCorridor(), rifle: F.honestRifle(), glove: F.honestGlove(), fighter: F.honestFighter(), plaza: F.honestPlaza(), landing_platform: F.honestLanding(), hangar: F.honestHangar(), terrace_vista: F.honestTerrace() };
   for (const id of ids) {
     const b = loadBrief(id);
     assert.ok(!/minecraft|halo|star citizen|doom|alien|starfox|x-wing/i.test(b.prompt), `${id}: the prompt names no existing game or ship`);
@@ -118,7 +118,9 @@ test('bench3d: prepare gives one wrapper command, a free port, no repo path, no 
     assert.ok(!fs.existsSync(path.join(runDir, 'run.json')) && !fs.existsSync(path.join(runDir, 'brief.json')), 'no rules are copied into the run directory');
     assert.equal(manifest.brief_hash.length, 12);
     ports.add(manifest.port);
-    notes.add(prompt.slice(prompt.indexOf('## How to work')).split(fwd(runDir)).join('<run>'));
+    // the note is the same for every brief except the budget the brief itself sets
+    notes.add(prompt.slice(prompt.indexOf('## How to work')).split(fwd(runDir)).join('<run>')
+      .replace(/at most \d+ calls/, 'at most N calls').replace(/about \d+ minutes/, 'about M minutes'));
   }
   assert.equal(notes.size, 1, 'the operating note is the same for every brief');
   assert.equal(ports.size, listBriefs().length, 'every run gets its own port');
@@ -861,10 +863,11 @@ test('bench3d: item 6 blind judging packets carry nothing that identifies a run,
   const ap = fs.readFileSync(walkFiles(path.join(out1, 'absolute')).find((f) => f.endsWith('prompt.md')), 'utf8');
   const pp = fs.readFileSync(walkFiles(path.join(out1, 'pairwise')).find((f) => f.endsWith('prompt.md')), 'utf8');
   assert.match(ap, /cargo crate/);
-  assert.match(ap, /"score": <integer 1-10>/);
+  for (const k of ['silhouette', 'proportion', 'originality', 'detail', 'colour', 'cohesion', 'overall']) assert.match(ap, new RegExp(`"${k}": <1-10>`));
+  assert.match(ap, /shipped stylised low-poly sci-fi game/);
   assert.match(pp, /"winner": "A" \| "B" \| "tie"/);
   assert.match(pp, /carries no meaning/);
-  assert.equal(ap, J.absolutePrompt({ title: loadBrief('crate').title, task: loadBrief('crate').prompt }));
+  assert.equal(ap, J.absolutePrompt({ title: loadBrief('crate').title, task: loadBrief('crate').prompt, cells: made[0].r.sheet.models[0].cells }));
   // reproducible: same seed, same ids and the same A/B order; another seed differs
   const p2 = J.prepare({ dir: judgeDir, out: out2, seed: 7 });
   const rel = (d) => walkFiles(d).map((f) => path.relative(d, f).replace(/\\/g, '/')).sort();
@@ -892,7 +895,7 @@ test('bench3d: item 6 ingest checks the judgement, unblinds it with the key, and
   const key = JSON.parse(fs.readFileSync(p.keyFile, 'utf8'));
   const jf = path.join(out, 'judgement.json');
   const template = JSON.parse(fs.readFileSync(jf, 'utf8'));
-  assert.ok(Object.values(template.absolute).every((x) => x.score === null));
+  assert.ok(Object.values(template.absolute).every((x) => x.overall === null && ['silhouette', 'proportion', 'originality', 'detail', 'colour', 'cohesion'].every((c) => x[c] === null)));
   // not answered yet
   assert.throws(() => J.ingest({ packet: out }), /no answer yet/);
   // invalid answers

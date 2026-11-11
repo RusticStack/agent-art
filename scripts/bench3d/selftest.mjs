@@ -13,6 +13,7 @@ import { scoreRun, summaryLine } from './score.mjs';
 import { collectResults, renderTable, publish } from './report.mjs';
 import { aa, callTool, finish, crateScript, play } from './driver.mjs';
 import { controlDirFor } from './control.mjs';
+import { runBench02 } from './selftest02.mjs';
 import { decodePNG } from '../../src/png.js';
 
 export { crateScript };
@@ -133,6 +134,12 @@ export async function runSelftest({ sheet = true, keep = false, log = () => {}, 
     const small = fs.statSync(path.join(tmp, 'published', pub.sheets[0])).size;
     assert.ok(small < 600000, `published sheet is ${small} bytes`);
   }
+
+  // benchmark 0.2: sheet options, six-mark and multi-judge judging, sameness, the new check kinds and briefs
+  if (sheet) assert.equal(r.sheet.renderer, 'lit', 'the default sheet is the lit layout');
+  const b02 = path.join(tmp, 'b02');
+  fs.mkdirSync(b02, { recursive: true });
+  await runBench02({ tmp: b02, sheetFile: sheet && r.sheet.file ? path.join(runDir, r.sheet.file) : null, log });
   return { result: r, runDir, sheetFile: sheet && r.sheet.file ? path.join(runDir, r.sheet.file) : null, tmp, kept: keep };
 }
 
