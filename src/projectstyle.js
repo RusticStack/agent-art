@@ -422,7 +422,24 @@ function plantDefaults(q, roles) {
   if (q.type === 'potted_plant' && (q.pot === undefined || (q.pot && typeof q.pot === 'object' && !Array.isArray(q.pot) && q.pot.color === undefined))) edit().pot = { ...(q.pot || {}), color: roles.base };
   return out;
 }
-/** Kit assemblies with a glow colour (kitparts.js: engine and thruster nozzles, wing pod lights). */
+/** E2 architecture part types (src/arch/parts.js) and the role behind each colour option. */
+export const ARCH_PART_TYPES = new Set(['platform', 'arc_beam', 'colonnade', 'canopy_roof', 'curved_wall', 'glass_tower', 'railing', 'kerb', 'ramp_path', 'stair_path']);
+const ARCH_RAIL = new Set(['platform', 'ramp_path', 'stair_path']);
+/**
+ * An architecture part in a styled project: colour options it leaves out take the project roles (color =
+ * base, or metal on a railing; accent; dark = trim; underside = secondary on a canopy; rail_color = metal;
+ * glass_color = glass), and the project's bevel character when it sets no bevel (sharp = square edges).
+ * Returns the part itself when nothing changes.
+ */
+function archDefaults(q, roles, bev, sharp) {
+  const fill = { color: q.type === 'railing' ? roles.metal : roles.base, accent: roles.accent, dark: roles.trim, glass_color: roles.glass };
+  if (q.type === 'canopy_roof') fill.underside = roles.secondary;
+  if (ARCH_RAIL.has(q.type)) fill.rail_color = roles.metal;
+  let out = q;
+  for (const [k, v] of Object.entries(fill)) if (q[k] === undefined && v && !(k === 'color' && q.texture !== undefined)) { if (out === q) out = { ...q }; out[k] = v; }
+  if (q.bevel === undefined && (bev || sharp)) { if (out === q) out = { ...q }; out.bevel = sharp ? false : { ...bev }; }
+  return out;
+}/** Kit assemblies with a glow colour (kitparts.js: engine and thruster nozzles, wing pod lights). */
 const GLOW_TYPES = new Set(['engine', 'thruster', 'wing']);
 /**
  * The role table a model builds with: the project roles; a project livery (livery:"<name>" or
@@ -495,6 +512,8 @@ export function resolveDef(def, P) {
     // E4 plants: without a palette of their own they take the project's plant roles (explicit colors win), and
     // a planter kerb / pot without a colour takes the base
     if (PLANT_PART_TYPES.has(q.type)) { const pq = plantDefaults(q, roles); if (pq !== q) q = pq; }
+    // E2 architecture: role colours and the project bevel character where the part sets none
+    if (ARCH_PART_TYPES.has(q.type)) { const aq = archDefaults(q, roles, bev, smooth && (st.shape?.bevel ?? 'crisp') === 'sharp'); if (aq !== q) { q = aq; if (aq.bevel !== p.bevel) nBev++; } }
     if (bev && BEVEL_PART_TYPES.has(q.type) && q.bevel === undefined && q.boolean === undefined && q.holes === undefined && q.broken === undefined && q.voxel === undefined && q.style === undefined && !q.hard) { q = q === p ? { ...p } : q; q.bevel = { ...bev }; nBev++; }
     return q;
   });

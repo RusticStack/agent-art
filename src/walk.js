@@ -118,6 +118,38 @@ const distToQuad = (p, q) => {
   const v = sub(p, q.c), a = Math.max(-q.w / 2, Math.min(q.w / 2, dot(v, q.s))), b = Math.max(-q.d / 2, Math.min(q.d / 2, dot(v, q.f)));
   return Math.hypot(...sub(p, add(q.c, add(mul(q.s, a), mul(q.f, b)))));
 };
+/**
+ * Is point o inside a closed solid? The winding number along a ray straight up: every surface crossed
+ * facing up leaves a solid (+1), facing down enters one (-1). Nested and overlapping solids count right.
+ */
+const insideSolid = (bvh, o) => {
+  if (!bvh.nodes) return false;
+  // every triangle the vertical line through o crosses (coincident faces all count), above and below
+  const T = bvh.tris, x = o[0], z = o[2];
+  let up = 0, down = 0;
+  const st = [0];
+  while (st.length) {
+    const id = st.pop();
+    if (x < bvh.bmin[id * 3] || x > bvh.bmax[id * 3] || z < bvh.bmin[id * 3 + 2] || z > bvh.bmax[id * 3 + 2]) continue;
+    if (bvh.left[id] >= 0) { st.push(bvh.left[id], bvh.left[id] + 1); continue; }
+    for (let i = bvh.start[id], e = i + bvh.count[id]; i < e; i++) {
+      const t = bvh.order[i] * 9;
+      const ax = T[t], az = T[t + 2], bx = T[t + 3], bz = T[t + 5], cx = T[t + 6], cz = T[t + 8];
+      const d = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+      if (Math.abs(d) < 1e-12) continue;
+      // barycentrics in the plan, half-open so a shared edge counts once
+      const u = ((x - ax) * (cz - az) - (cx - ax) * (z - az)) / d, v = ((bx - ax) * (z - az) - (x - ax) * (bz - az)) / d;
+      if (u < 0 || v < 0 || u + v >= 1) continue;
+      const y = T[t + 1] + u * (T[t + 4] - T[t + 1]) + v * (T[t + 7] - T[t + 1]);
+      // plan winding gives the facing: d < 0 is a face turned up (x, z, y right-handed)
+      const s = d < 0 ? 1 : -1;
+      if (y > o[1]) up += s; else down -= s;
+    }
+  }
+  // the winding number counted from above and from below: a thin open sheet (a glass panel tucked into
+  // a rail) can spoil one count, rarely both
+  return up > 0 || down > 0;
+};
 const edgePts = (q) => { const out = []; for (let i = 0; i < 4; i++) { const A = q.corners[i], B = q.corners[(i + 1) % 4], n = Math.max(4, Math.ceil(Math.hypot(...sub(B, A)) / 12)); for (let k = 0; k < n; k++) out.push(add(A, mul(sub(B, A), (k + 0.5) / n))); } return out; };
 
 /**
@@ -133,21 +165,26 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
   const U = (v) => r2(v / scale);
   const at = (p) => p.map(U);
   // samples on each area: a grid inset by the capsule radius
+  let obstacleSamples = 0;
   for (const A of areas) {
     const { q } = A, step = Math.max(8, Math.min(16, q.w / 3, q.d / 3));
     const iw = Math.max(0, q.w / 2 - P.radius), id = Math.max(0, q.d / 2 - P.radius);
     const nx = Math.max(1, Math.round((2 * iw) / step)), nz = Math.max(1, Math.round((2 * id) / step));
     const need = Number(A.k.data.headroom ?? (A.kind === 'seat' ? P.seated_head : P.height + 0.1 * scale));
-    let worst = Infinity, bad = 0, gaps = 0, n = 0, first = null, firstGap = null;
+    let worst = Infinity, bad = 0, gaps = 0, n = 0, first = null, firstGap = null, obstacles = 0;
     for (let a = 0; a <= nx; a++) for (let b = 0; b <= nz; b++) {
       const x = nx ? -iw + (2 * iw * a) / nx : 0, z = nz ? -id + (2 * id * b) / nz : 0;
       const p = add(q.c, add(mul(q.s, x), mul(q.f, z)));
       n++;
       const h = bOpen.hit(add(p, [0, 1.5, 0]), [0, 1, 0], need);
+      // the sample stands inside a solid on the floor (a column, a kerb, a stair foot): an obstacle the
+      // player walks around, not a low ceiling
+      if (h < need - 1.5 && insideSolid(bOpen, add(p, [0, 1.5, 0]))) { obstacles++; continue; }
       if (h < need - 1.5) { bad++; worst = Math.min(worst, h + 1.5); if (!first) first = p; }
       const g = bOpen.hit(add(p, [0, 4, 0]), [0, -1, 0], 10);
       if (!(g < 10)) { gaps++; if (!firstGap) firstGap = p; }
     }
+    obstacleSamples += obstacles;
     if (bad) out.headroom.push({ area: A.name, samples: n, blocked: bad, clearance_m: U(worst), need_m: U(need), at_m: at(first) });
     if (gaps) out.floor_gaps.push({ area: A.name, samples: n, gaps, at_m: at(firstGap) });
     const slope = (Math.asin(Math.min(1, Math.abs(q.f[1]))) * 180) / Math.PI;
@@ -243,7 +280,7 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
     ok: problems === 0, problems,
     player_m: PLAYER_M,
     areas: areas.map((A) => ({ name: A.name, kind: A.kind, size_m: [U(A.q.w), U(A.q.d)], at_m: at(A.q.c) })),
-    counts: { areas: areas.length, doors: markers.filter((m) => m.kind === 'door').length, ladders: markers.filter((m) => m.kind === 'ladder').length, lifts: markers.filter((m) => m.kind === 'lift').length, seats: seats.length, spawns: spawns.length, reachable: [...seen].filter((a) => a !== GROUND).length },
+    counts: { areas: areas.length, doors: markers.filter((m) => m.kind === 'door').length, ladders: markers.filter((m) => m.kind === 'ladder').length, lifts: markers.filter((m) => m.kind === 'lift').length, seats: seats.length, spawns: spawns.length, reachable: [...seen].filter((a) => a !== GROUND).length, obstacle_samples: obstacleSamples },
     ...out,
   };
 }

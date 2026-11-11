@@ -1,0 +1,11 @@
+{"action":"create","name":"ring_plaza_before","style":"smooth","class":"structure","parts":[
+ {"type":"cylinder","r":22,"h":0.8,"segments":48,"at":[0,-0.8,0],"color":"#eeece6"},
+ {"type":"revolve","profile":[[7,0],[13,0],[13,0.6],[7,0.6]],"segments":48,"at":[0,1.8,0],"color":"#eeece6"},
+ {"type":"cylinder","r":0.4,"h":1.8,"at":[10,0,0],"array":{"count":8,"rotate":[0,45,0],"about":[0,0,0]},"color":"#d8dce0"},
+ {"type":"tube","path":[[13,3.45,0],[9.19,3.45,9.19],[0,3.45,13],[-9.19,3.45,9.19],[-13,3.45,0],[-9.19,3.45,-9.19],[0,3.45,-13],[9.19,3.45,-9.19],[13,3.45,0]],"curve":"catmull","r":0.04,"color":"#d8dce0"},
+ {"type":"ribbon","path":[[-9.4,6.6,-3.4],[-5,7.4,-8.7],[0,7.8,-10],[5,7.4,-8.7],[9.4,6.6,-3.4]],"width":6.5,"thickness":0.2,"color":"#eeece6"},
+ {"type":"cylinder","r":0.16,"h":4.4,"at":[-7.7,2.4,-6.4],"color":"#d8dce0"},
+ {"type":"cylinder","r":0.16,"h":5.2,"at":[0,2.4,-10],"color":"#d8dce0"},
+ {"type":"cylinder","r":0.16,"h":4.4,"at":[7.7,2.4,-6.4],"color":"#d8dce0"},
+ {"type":"stairs","steps":15,"rise":0.16,"run":0.43,"w":1.6,"turn":2,"at":[0,0,19.5],"color":"#eeece6"}
+]}

@@ -26,6 +26,8 @@ function applyMaterial(mesh, p, ctx) {
   const groups = new Map();
   for (const [k, g] of mesh.groups) {
     if (g.overlay) { groups.set(k, g); continue; }
+    // a group that is glass already (an architecture part's glass) stays as it is under glass:true
+    if (spec.glass && g.tex.material?.glass) { groups.set(k, g); continue; }
     const key = `${g.tex.key}|mat:${spec.opacity}:${spec.glass ? 'g' : ''}${spec.double_sided ? 'd' : ''}`;
     if (!cache.has(key)) {
       const base = g.tex;

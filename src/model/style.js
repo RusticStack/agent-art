@@ -332,6 +332,17 @@ export const LENGTHS = {
   ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
+  // curved architecture (src/arch, package E2): radii, spans, heights, widths, thicknesses, paths, window bands
+  platform: { bevel: 'bevel', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, thickness: 'n', kerb_h: 'n', kerb_w: 'n', lip: 'n', depth: 'n', rail_h: 'n', post_every: 'n' },
+  arc_beam: { bevel: 'bevel', r: 'n', span: 'n', rise: 'n', w: 'n', h: 'n', d: 'n' },
+  colonnade: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', spacing: 'n', column_r: 'n', beam_w: 'n', beam_h: 'n' },
+  canopy_roof: { bevel: 'bevel', path: 'vv', r: 'n', span: 'n', h: 'n', width: 'n', thickness: 'n', rise: 'n', camber: 'n', bow: 'n', roll: 'n', rib_every: 'n', rib_h: 'n' },
+  curved_wall: { bevel: 'bevel', path: 'vv', r: 'n', length: 'n', h: 'n', thickness: 'n', windows: 'vv', mullion_every: 'n', mullion_w: 'n' },
+  glass_tower: { bevel: 'bevel', w: 'n', d: 'n', h: 'n', points: 'path2d', ...ROUND2D, floor_h: 'n', slab: 'n', fin_depth: 'n' },
+  railing: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', post_every: 'n' },
+  kerb: { bevel: 'bevel', path: 'vv', r: 'n', w: 'n', h: 'n' },
+  ramp_path: { bevel: 'bevel', path: 'vv', r: 'n', length: 'n', rise: 'n', w: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
+  stair_path: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', w: 'n', riser: 'n', tread: 'n', landing: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
   // E4 vegetation (src/plants): heights, widths, radii, ground lines and outlines
   // (height / width: aliases of h / w)
   tree: { h: 'n', w: 'n', r: 'n', height: 'n', width: 'n' },
@@ -422,6 +433,17 @@ export const NOT_LENGTH = {
   glazing: ['hull', 't', 'u', 'cols', 'rows'],
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
+  // E2 curved architecture: shape words, degrees (arc, gaps, bank, twist), fractions (taper, glass_ratio, setbacks), counts, flags, colours
+  platform: ['shape', 'arc', 'edge', 'under', 'soffit', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
+  arc_beam: ['arc', 'section', 'glass_color'],
+  colonnade: ['arc', 'closed', 'curve', 'shaft', 'base', 'capital', 'beam', 'instanced', 'glass_color'],
+  canopy_roof: ['arc', 'closed', 'curve', 'taper', 'bank', 'end', 'panels', 'underside', 'ribs', 'supports', 'side', 'support_every', 'glass_color'],
+  curved_wall: ['arc', 'closed', 'curve', 'coping', 'glass_color'],
+  glass_tower: ['plan', 'glass_ratio', 'taper', 'twist', 'setbacks', 'crown', 'fins', 'core', 'glass_color', 'spline', 'arc_segments'],
+  railing: ['arc', 'closed', 'curve', 'infill', 'gaps', 'instanced', 'glass_color'],
+  kerb: ['arc', 'closed', 'curve', 'glass_color'],
+  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'threshold', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
   // E4 vegetation: degrees, counts, fractions, names, colours, flags
   tree: ['lean', 'branches', 'age', 'fullness', 'blossom', 'detail', 'variants', 'palette', 'colors', 'shading'],
   shrub: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'blossom'],

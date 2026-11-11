@@ -830,6 +830,30 @@ const TWINS = {
     ] });
     return { g: worldGeo(exportGLB(e, 'cb').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body?.length_m ?? null, x.body?.max_section_m ?? null, x.body?.watertight ?? null]) } };
   },
+  // E2 curved architecture: every length of platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower,
+  // railing, kerb, ramp_path, stair_path (radii, spans, heights, widths, thicknesses, paths, window bands, outline points)
+  'model_create (architecture)': (e, k, st) => {
+    const c = e.run('model_create', { name: 'arch', unwrap: false, ...st, parts: [
+      { type: 'platform', shape: 'ring', r: 160 * k, inner: 96 * k, thickness: 16 * k, edge: 'kerb', kerb_h: 5 * k, kerb_w: 10 * k, under: 'pylons', depth: 60 * k, railing: 'outer', rail_h: 34 * k, post_every: 48 * k, gaps: [[80, 100]], color: '#eeece6' },
+      { type: 'platform', shape: 'custom', points: [[-200 * k, -100 * k, 30 * k], [200 * k, -100 * k], [200 * k, 100 * k, { r: 40 * k }], [-200 * k, 100 * k]], corner_radius: 8 * k, tolerance: 2 * k, thickness: 20 * k, lip: 5 * k, depth: 120 * k, at: [0, 0, 600 * k] },
+      { type: 'platform', shape: 'oval', w: 300 * k, d: 160 * k, under: 'ribs', depth: 40 * k, at: [700 * k, 0, 0] },
+      { type: 'arc_beam', span: 200 * k, rise: 80 * k, w: 10 * k, d: 12 * k, at: [0, 0, -400 * k] },
+      { type: 'arc_beam', r: 120 * k, arc: 200, w: 12 * k, h: 14 * k, at: [0, 100 * k, 0] },
+      { type: 'colonnade', path: [[0, 0, 0], [100 * k, 10 * k, 60 * k], [200 * k, 0, 0]], h: 120 * k, spacing: 90 * k, column_r: 8 * k, beam_w: 20 * k, beam_h: 14 * k, at: [-700 * k, 0, 0] },
+      { type: 'canopy_roof', span: 360 * k, h: 130 * k, width: 150 * k, thickness: 6 * k, rise: 15 * k, camber: 40 * k, bow: 50 * k, roll: 7 * k, rib_every: 90 * k, rib_h: 9 * k, at: [0, 0, -900 * k] },
+      { type: 'canopy_roof', r: 320 * k, arc: [200, 300], h: 140 * k, width: 120 * k, panels: 'glass', at: [0, 0, -1500 * k] },
+      { type: 'curved_wall', r: 100 * k, arc: 160, h: 110 * k, thickness: 9 * k, windows: [[30 * k, 90 * k]], mullion_every: 50 * k, mullion_w: 3 * k, at: [700 * k, 0, -700 * k] },
+      { type: 'curved_wall', length: 200 * k, h: 90 * k, at: [700 * k, 0, -1100 * k] },
+      { type: 'glass_tower', plan: 'rounded_square', w: 250 * k, d: 200 * k, h: 900 * k, floor_h: 115 * k, slab: 6 * k, fins: 4, fin_depth: 15 * k, setbacks: [[0.6, 0.8]], at: [-700 * k, 0, -900 * k] },
+      { type: 'glass_tower', points: [[-100 * k, -60 * k, 20 * k], [100 * k, -60 * k], [100 * k, 60 * k], [-100 * k, 60 * k, { chamfer: 10 * k }]], h: 300 * k, crown: 'spire', at: [-1400 * k, 0, -900 * k] },
+      { type: 'railing', path: [[0, 0, 0], [120 * k, 30 * k, 90 * k], [240 * k, 60 * k, 0]], h: 36 * k, post_every: 40 * k, infill: 'bars', at: [0, 0, 1200 * k] },
+      { type: 'kerb', r: 80 * k, w: 10 * k, h: 5 * k, at: [0, 0, 1600 * k] },
+      { type: 'ramp_path', length: 200 * k, rise: 20 * k, w: 64 * k, thickness: 10 * k, kerbs: true, railing: 'left', rail_h: 33 * k, post_every: 50 * k, at: [-1400 * k, 0, 0] },
+      { type: 'stair_path', path: [[0, 0, 0], [60 * k, 40 * k, 140 * k], [0, 90 * k, 300 * k]], w: 50 * k, riser: 5.5 * k, tread: 10 * k, landing: 40 * k, thickness: 6 * k, rail_h: 34 * k, post_every: 45 * k, at: [-1800 * k, 0, 0] },
+      { type: 'stair_path', r: 150 * k, arc: 120, h: 80 * k, at: [-2400 * k, 0, 0] },
+    ] });
+    return { g: worldGeo(exportGLB(e, 'arch').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body]) } };
+  },
   // E4 plants: tree h / w / r, shrub h / w, hedge path / h / w, flower_bed outline | w + d | r, h, kerb {h, w},
   // grass h / w, potted_plant h + pot {h, r}; the part reply's plant record (h_m, w_m, crown_m, kerb_m, pot_m)
   'model_create (plants)': (e, k, st) => {
