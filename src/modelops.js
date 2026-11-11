@@ -34,6 +34,7 @@ import { cohesionCheck } from './uvcheck.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
+import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -313,8 +314,24 @@ function clipSamples(def, info, clipName, n, fps) {
   return { samples: out, ms: Math.max(10, Math.round((ck.loop ? ck.duration / count : step || ck.duration || 0.1) * 1000)), loop: ck.loop, duration: ck.duration };
 }
 
+/**
+ * hide / only in a place preview: the model's parts filtered by name (a part and its children), as a mesh; null when the call has neither.
+ * Same rule as the posed previews (rigOf + posedWorld), so the names are the part names of the model.
+ */
+export function placeFilter(def, built, a) {
+  for (const k of ['only', 'hide']) if (a[k] !== undefined && a[k] !== null && !Array.isArray(a[k])) throw new Error(`${k} must be a list of part names (e.g. ${k}:["roof"])`);
+  if (!(a.only && a.only.length) && !(a.hide && a.hide.length)) return null;
+  const info = rigOf(def, built, true);
+  return posedWorld(info, resolveOffsets(def, info, {}), { only: a.only, hide: a.hide }).mesh;
+}
+
+/** Builder of one scale figure of height h (px) for the place previews (never stored, never exported). */
+const figureBuilder = (engine) => (h) => build(engine, figureDef(h)).mesh;
+
 function previewImage(engine, def, a) {
+  const smooth = isSmooth(def);
   def = expandDef(def);
+  if (wantsPlace(a)) placeGuard(a);
   const t0 = performance.now();
   let built = build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (a.damage !== undefined && a.damage !== null) {
@@ -382,6 +399,14 @@ function previewImage(engine, def, a) {
     return { image: encodePNG(img.width, img.height, img.data), pose: a.pose ?? null, views: img.views, triangles: mesh.triangles, ...(aoInfo ? { ao: aoInfo } : {}), ms: Math.round(performance.now() - t0) };
   }
   const groups = [...built.mesh.groups.values()].filter((g) => g.idx.length);
+  if (wantsPlace(a)) {
+    // shots, fog, a camera-following sky, a scale figure (src/placeview.js); the three.js preview takes the same plan
+    const ppm = Number(def.scale ?? 32);
+    const filtered = placeFilter(def, built, a), pg = filtered ? groupsOf(filtered) : groups;
+    const P = placeSetup(pg, built.markers || [], a, { ppm, smooth, buildFigure: figureBuilder(engine) });
+    const r = renderPlaceSoftware(pg, P, { size: placeSize(a), render, views: placeViews(a), ppm });
+    return { image: r.image, views: r.views, triangles: filtered ? filtered.triangles : built.mesh.triangles, ...P.info, ms: Math.round(performance.now() - t0) };
+  }
   const img = renderViews(groups, { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
   return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ms: Math.round(performance.now() - t0) };
 }
@@ -1016,7 +1041,7 @@ function restyled(def, to, getDef = () => null, notes = []) {
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
 /** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
-const THREE_HELPERS = { build, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
+const THREE_HELPERS = { build, placeFilter, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 
 // ---------- weapon handling (first-person): arms holding a gun model ----------
 /** A definition in the units its meshes are built in: smooth -> internal (expanded), pixel unchanged. */

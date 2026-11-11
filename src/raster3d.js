@@ -65,11 +65,20 @@ function raster(groups, proj, k, cx, cy, S, view, extra) {
  */
 export function rasterCore(groups, screen, IW, IH, opts = {}) {
   const bg = opts.bg === undefined ? BG : opts.bg;
+  // fog {color:[r,g,b], kind:'linear'|'exp2', start, end | density}: perspective cameras only (the callers gate it)
+  const FOG = opts.fog || null;
+  const fogF = FOG ? (d) => {
+    if (FOG.kind === 'exp2') { const q = FOG.density * d; return 1 - Math.exp(-q * q); }
+    const t = Math.min(1, Math.max(0, (d - FOG.start) / Math.max(1e-6, FOG.end - FOG.start)));
+    return t * t * (3 - 2 * t); // smoothstep, like three.js Fog
+  } : null;
+  const PCAO = !!opts.pcAO; // perspective-correct vertex AO (the place previews only: other outputs keep the screen-space blend)
   const L = opts.light || LIGHT, amb = opts.ambient ?? 0.45, lc = opts.color || null;
   const img = new Uint8ClampedArray(IW * IH * 4);
   if (bg) for (let i = 0; i < IW * IH; i++) img.set(bg, i * 4), (img[i * 4 + 3] = 255);
+  if (bg && opts.bgImage) img.set(opts.bgImage); // a ready background (the camera-following sky of the place previews)
   // mood sky: vertical gradient top -> horizon (at horizon_y of the height) -> ground (preview only)
-  const sky = bg && opts.sky;
+  const sky = bg && !opts.bgImage && opts.sky;
   if (sky) {
     const hy = Math.max(0.05, Math.min(0.95, Number(sky.horizon_y ?? 0.55))) * IH;
     for (let y = 0; y < IH; y++) {
@@ -234,7 +243,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
                 if (nr > 0) { const rk = nr * (1 - nv) ** 2 * RIM.strength; dr += RIM.color[0] * rk; dg += RIM.color[1] * rk; db += RIM.color[2] * rk; }
               }
               let ao = 1;
-              if (gao) ao *= l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
+              if (gao) ao *= PCAO ? (l0 * gao[a] * wa + l1 * gao[b] * wb + l2 * gao[c] * wc) / iw : l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
               if (aoT && uv1) {
                 const qu = (l0 * u1a + l1 * u1b + l2 * u1c) / iw, qv = (l0 * v1a + l1 * v1b + l2 * v1c) / iw;
                 const ax = Math.min(aoT.width - 1, Math.max(0, Math.floor(qu * aoT.width))), ay = Math.min(aoT.height - 1, Math.max(0, Math.floor(qv * aoT.height)));
@@ -250,7 +259,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             const ndh = Math.max(0, n[0] * Hh[0] + n[1] * Hh[1] + n[2] * Hh[2]);
             const spec = shin > 0 ? Math.min(1.5, ((shin + 2) / 8) * Math.pow(ndh, shin)) * ndl : 0;
             let ao = 1;
-            if (gao) ao *= l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
+            if (gao) ao *= PCAO ? (l0 * gao[a] * wa + l1 * gao[b] * wb + l2 * gao[c] * wc) / iw : l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
             if (aoT && uv1) {
               const qu = (l0 * u1a + l1 * u1b + l2 * u1c) / iw, qv = (l0 * v1a + l1 * v1b + l2 * v1c) / iw;
               const ax = Math.min(aoT.width - 1, Math.max(0, Math.floor(qu * aoT.width))), ay = Math.min(aoT.height - 1, Math.max(0, Math.floor(qv * aoT.height)));
@@ -267,12 +276,14 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             const n = n2 || norm([l0 * nrm[a * 3] + l1 * nrm[b * 3] + l2 * nrm[c * 3], l0 * nrm[a * 3 + 1] + l1 * nrm[b * 3 + 1] + l2 * nrm[c * 3 + 1], l0 * nrm[a * 3 + 2] + l1 * nrm[b * 3 + 2] + l2 * nrm[c * 3 + 2]]);
             const q1 = uv1 ? [(l0 * uv1[a * 2] * wa + l1 * uv1[b * 2] * wb + l2 * uv1[c * 2] * wc) / iw, (l0 * uv1[a * 2 + 1] * wa + l1 * uv1[b * 2 + 1] * wb + l2 * uv1[c * 2 + 1] * wc) / iw] : null;
             const Vp = Pw ? norm([opts.eye[0] - Pw[0], opts.eye[1] - Pw[1], opts.eye[2] - Pw[2]]) : V; // per-pixel view vector (perspective)
-            const col = sh2.color({ p, u, v, n, TT, BU, L, V: Vp, amb, uv1: q1, aoV: g.ao ? l0 * g.ao[a] + l1 * g.ao[b] + l2 * g.ao[c] : 1 });
+            const col = sh2.color({ p, u, v, n, TT, BU, L, V: Vp, amb, uv1: q1, aoV: g.ao ? (PCAO ? (l0 * g.ao[a] * wa + l1 * g.ao[b] * wb + l2 * g.ao[c] * wc) / iw : l0 * g.ao[a] + l1 * g.ao[b] + l2 * g.ao[c]) : 1 });
             r = col[0]; gg = col[1]; bb = col[2];
             if (glow && !blend && td[p + 3] * k >= 128 && z > zbuf[o]) { glow[o * 3] = Math.max(0, r - 255); glow[o * 3 + 1] = Math.max(0, gg - 255); glow[o * 3 + 2] = Math.max(0, bb - 255); }
           }
           if (lc && !VC && !MOOD) { r *= lc[0]; gg *= lc[1]; bb *= lc[2]; }
           if (te && te[p + 3] && !sh2) { const ea = te[p + 3] / 255; r += te[p] * ea; gg += te[p + 1] * ea; bb += te[p + 2] * ea; }
+          let fk = 0;
+          if (fogF) { fk = fogF(1 / z); r += (FOG.color[0] - r) * fk; gg += (FOG.color[1] - gg) * fk; bb += (FOG.color[2] - bb) * fk; }
           if (blend) {
             // BLEND: alpha = texel alpha x opacity, no depth write (like glTF BLEND in engines)
             const a = (td[p + 3] / 255) * opacity;
@@ -280,8 +291,8 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             const da = img[o * 4 + 3] / 255;
             if (additive) {
               // additive (fog cards, god rays, holograms): adds light, never darkens
-              const ec = te ? 1 : shade;
-              img[o * 4] = Math.min(255, img[o * 4] + (te ? te[p] : td[p] * ec) * a); img[o * 4 + 1] = Math.min(255, img[o * 4 + 1] + (te ? te[p + 1] : td[p + 1] * ec) * a); img[o * 4 + 2] = Math.min(255, img[o * 4 + 2] + (te ? te[p + 2] : td[p + 2] * ec) * a);
+              const ec = te ? 1 : shade, ak = a * (1 - fk); // fog hides far light
+              img[o * 4] = Math.min(255, img[o * 4] + (te ? te[p] : td[p] * ec) * ak); img[o * 4 + 1] = Math.min(255, img[o * 4 + 1] + (te ? te[p + 1] : td[p + 1] * ec) * ak); img[o * 4 + 2] = Math.min(255, img[o * 4 + 2] + (te ? te[p + 2] : td[p + 2] * ec) * ak);
               if (da < 1) img[o * 4 + 3] = Math.min(255, img[o * 4 + 3] + a * 255);
               drawn++;
               continue;
@@ -327,7 +338,7 @@ export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
     const up = Math.abs(zc[1]) > 0.999 ? [0, 0, -1] : opts.up || [0, 1, 0];
     const xc = norm(cross(up, zc)), yc = cross(zc, xc), f = IH / 2 / Math.tan((fov / 2) * D2R), near = opts.near ?? 0.5;
     return {
-      perspective: true, label, pos, basis: [xc, yc, zc],
+      perspective: true, label, pos, basis: [xc, yc, zc], near, fov, focal: f, half: [IW / 2 / f, IH / 2 / f],
       project(p) {
         const q = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]], zd = -dot(q, zc);
         const z = Math.max(1e-3, zd);
@@ -375,15 +386,113 @@ export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
   };
 }
 
+/** How far outside the frame (in half-frames) a clipped triangle may reach: a guard band that keeps screen coordinates small. */
+const GUARD = 3;
+
+/**
+ * Clip a group's triangles against the camera's near plane (view depth >= near) and a guard band around the frame
+ * (|x| <= GUARD x half width x depth, likewise y): a triangle inside all of them is kept as it is, one fully outside
+ * one of them is dropped, a straddling one is cut and its new vertices get interpolated attributes (position,
+ * normal, uv, uv1, uv0, alpha, ao). The guard band matters for huge planes (a sea, a ground) that reach behind the
+ * camera: their near cut projects millions of pixels away, where float precision no longer interpolates depth and
+ * uv. Returns the SAME group when nothing is behind the near plane (so such cameras render exactly as before), else
+ * a shallow copy with longer arrays.
+ */
+export function clipGroupNear(g, cam) {
+  const near = cam.near * 1.0001, [xc, yc, zc] = cam.basis, o = cam.pos, P = g.pos, n = P.length / 3;
+  let behind = 0;
+  for (let i = 0; i < n; i++) if (-((P[i * 3] - o[0]) * zc[0] + (P[i * 3 + 1] - o[1]) * zc[1] + (P[i * 3 + 2] - o[2]) * zc[2]) < cam.near) behind++;
+  if (!behind) return g;
+  const attrs = [['pos', 3], ['nrm', 3], ['uv', 2], ['uv1', 2], ['uv0', 2], ['alpha', 1], ['ao', 1]].filter(([k]) => g[k] && g[k].length);
+  const extra = Object.fromEntries(attrs.map(([k]) => [k, []]));
+  const planes = cam.half ? 5 : 1, hx = cam.half ? cam.half[0] * GUARD : 0, hy = cam.half ? cam.half[1] * GUARD : 0;
+  let count = n;
+  const at = (i, c) => (i < n ? P[i * 3 + c] : extra.pos[(i - n) * 3 + c]);
+  // signed distance-like value of vertex i to plane k (>= 0 is inside): 0 near, 1 / 2 right / left, 3 / 4 top / bottom
+  const dist = (k, i) => {
+    const qx = at(i, 0) - o[0], qy = at(i, 1) - o[1], qz = at(i, 2) - o[2], zd = -(qx * zc[0] + qy * zc[1] + qz * zc[2]);
+    if (k === 0) return zd - near;
+    if (k < 3) { const x = qx * xc[0] + qy * xc[1] + qz * xc[2]; return k === 1 ? hx * zd - x : hx * zd + x; }
+    const y = qx * yc[0] + qy * yc[1] + qz * yc[2];
+    return k === 3 ? hy * zd - y : hy * zd + y;
+  };
+  const cut = new Map();
+  const cutAt = (k, i, j) => {
+    const a = i < j ? i : j, b = i < j ? j : i, key = `${k}|${a},${b}`;
+    let v = cut.get(key);
+    if (v !== undefined) return v;
+    const da = dist(k, a), db = dist(k, b), t = da / (da - db);
+    for (const [name, s] of attrs) {
+      const e = extra[name], vals = [];
+      for (let c = 0; c < s; c++) {
+        const va = name === 'pos' ? at(a, c) : a < n ? g[name][a * s + c] : extra[name][(a - n) * s + c];
+        const vb = name === 'pos' ? at(b, c) : b < n ? g[name][b * s + c] : extra[name][(b - n) * s + c];
+        vals.push(va + (vb - va) * t);
+      }
+      if (name === 'nrm') { const l = Math.hypot(vals[0], vals[1], vals[2]) || 1; vals[0] /= l; vals[1] /= l; vals[2] /= l; }
+      e.push(...vals);
+    }
+    v = count++;
+    cut.set(key, v);
+    return v;
+  };
+  // which planes each original vertex is outside of (one pass over the vertices, so a triangle inside all planes costs three lookups)
+  const out5 = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const qx = P[i * 3] - o[0], qy = P[i * 3 + 1] - o[1], qz = P[i * 3 + 2] - o[2], zd = -(qx * zc[0] + qy * zc[1] + qz * zc[2]);
+    let m = zd - near < 0 ? 1 : 0;
+    if (planes > 1) {
+      const x = qx * xc[0] + qy * xc[1] + qz * xc[2], y = qx * yc[0] + qy * yc[1] + qz * yc[2];
+      if (hx * zd - x < 0) m |= 2;
+      if (hx * zd + x < 0) m |= 4;
+      if (hy * zd - y < 0) m |= 8;
+      if (hy * zd + y < 0) m |= 16;
+    }
+    out5[i] = m;
+  }
+  const kept = new Uint32Array(g.idx.length), fresh = [];
+  let kn = 0;
+  for (let f = 0; f < g.idx.length; f += 3) {
+    const t = [g.idx[f], g.idx[f + 1], g.idx[f + 2]];
+    if (!(out5[t[0]] | out5[t[1]] | out5[t[2]])) { kept[kn++] = t[0]; kept[kn++] = t[1]; kept[kn++] = t[2]; continue; }
+    // Sutherland-Hodgman against one plane at a time keeps the winding: inside -> inside, crossing edges add the cut vertex
+    let poly = t;
+    for (let k = 0; k < planes && poly.length; k++) {
+      const next = [];
+      for (let e = 0; e < poly.length; e++) {
+        const a = poly[e], b = poly[(e + 1) % poly.length], ia = dist(k, a) >= 0, ib = dist(k, b) >= 0;
+        if (ia) next.push(a);
+        if (ia !== ib) next.push(cutAt(k, a, b));
+      }
+      poly = next;
+    }
+    for (let m = 1; m + 1 < poly.length; m++) fresh.push(poly[0], poly[m], poly[m + 1]);
+  }
+  const grow = (arr, add) => {
+    if (Array.isArray(arr)) return arr.concat(add);
+    const out = new arr.constructor(arr.length + add.length);
+    out.set(arr); out.set(add, arr.length);
+    return out;
+  };
+  const idx = new Uint32Array(kn + fresh.length);
+  idx.set(kept.subarray(0, kn));
+  idx.set(fresh, kn);
+  const out = { ...g, idx: Array.isArray(g.idx) ? Array.from(idx) : idx, cutFrom: n }; // vertices from cutFrom on lie on the near plane (never flagged as behind it)
+  for (const [k] of attrs) out[k] = grow(g[k], extra[k]);
+  return out;
+}
+
 /** Render groups (px, world) through a camera from makeCamera into a W x H image (rasterCore opts). */
-export function renderCamera(groups, cam, IW, IH, opts0 = {}) {
-  const opts = cam.pos && !opts0.eye ? { ...opts0, eye: cam.pos } : opts0;
+export function renderCamera(groups0, cam, IW, IH, opts0 = {}) {
+  const groups = cam.perspective && cam.near ? groups0.map((g) => clipGroupNear(g, cam)) : groups0;
+  let opts = cam.pos && !opts0.eye ? { ...opts0, eye: cam.pos } : opts0;
+  if (opts.fog && !cam.perspective) opts = { ...opts, fog: null }; // fog is a depth effect: orthographic views have none
   const screen = groups.map((g) => {
     const n = g.pos.length / 3, sx = new Float32Array(n), sy = new Float32Array(n), Z = new Float32Array(n), W = new Float32Array(n), clip = cam.perspective ? new Uint8Array(n) : null;
     for (let i = 0; i < n; i++) {
       const r = cam.project([g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]]);
       sx[i] = r[0]; sy[i] = r[1]; Z[i] = r[2]; W[i] = r[3];
-      if (clip && r[4]) clip[i] = 1;
+      if (clip && r[4] && !(g.cutFrom !== undefined && i >= g.cutFrom)) clip[i] = 1;
     }
     return { sx, sy, Z, W, clip };
   });
@@ -394,7 +503,41 @@ export function renderCamera(groups, cam, IW, IH, opts0 = {}) {
  * Contact sheet of views. groups: [{tex:{width,height,data,emissive?}, pos, nrm, uv, idx}] in px.
  * -> { width, height, data, views:[{label, pixels}] }
  */
-export function renderViews(groups, { views = ['game', 'front', 'side', 'top', 'iso'], size = 192, labels = true, raster: extra0 = null, render = null } = {}) {
+export function renderViews(groups, o = {}) {
+  const { items } = renderViewItems(groups, o);
+  const labels = o.labels ?? true;
+  const sheet = items.length === 1 && !labels ? items[0].img : packImages(items, { labels, checker: false, columns: Math.min(items.length, 3) });
+  return { width: sheet.width, height: sheet.height, data: sheet.data, views: items.map((it) => ({ view: it.label, pixels: it.img.drawn })) };
+}
+
+/** Elevation (degrees above the horizon) of a camera's optical axis: basis[2] points from the target to the eye. */
+export const cameraPitch = (zc) => Math.asin(Math.max(-1, Math.min(1, -zc[1]))) / D2R;
+
+/**
+ * A sky background that follows the camera: a W x H RGBA buffer whose horizon row is where the camera sees
+ * elevation 0 (so it moves with the camera's pitch), top colour overhead, ground colour below the horizon.
+ * sky: {top, horizon, ground} as [r, g, b] 0..255; cam: {pitch (deg, up positive), fov (deg, vertical)}.
+ */
+export function skyImage(IW, IH, sky, cam = {}) {
+  const f = IH / 2 / Math.tan(((cam.fov ?? 60) * D2R) / 2), out = new Uint8ClampedArray(IW * IH * 4);
+  for (let y = 0; y < IH; y++) {
+    const e = (cam.pitch ?? 0) + Math.atan((IH / 2 - (y + 0.5)) / f) / D2R;
+    const [a, t] = e >= 0 ? [sky.top, Math.min(1, (e / 70) ** 0.65)] : [sky.ground, Math.min(1, (-e / 22) ** 0.8)];
+    for (let x = 0; x < IW; x++) {
+      const o = (y * IW + x) * 4;
+      out[o] = sky.horizon[0] + (a[0] - sky.horizon[0]) * t; out[o + 1] = sky.horizon[1] + (a[1] - sky.horizon[1]) * t; out[o + 2] = sky.horizon[2] + (a[2] - sky.horizon[2]) * t; out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * The views of renderViews as separate images: {items:[{img, label, sub}], S}. views entries: a name, {yaw, pitch, ...} or a
+ * placed camera {pos, look, fov}. fog ({color, kind, start, end | density}, units of the model) and sky ({top,
+ * horizon, ground}, follows the camera) apply to perspective views only; without them the images are the
+ * same bytes as before.
+ */
+export function renderViewItems(groups, { views = ['game', 'front', 'side', 'top', 'iso'], size = 192, raster: extra0 = null, render = null, fog = null, sky = null } = {}) {
   // raster options: materials v2 (raster: channel / lightmap shading) and ships & structures (render: mood lights, sky)
   const extra = extra0 || render ? { ...(render || {}), ...(extra0 || {}) } : null;
   const S = Math.max(32, Math.min(1024, Math.round(size)));
@@ -402,7 +545,9 @@ export function renderViews(groups, { views = ['game', 'front', 'side', 'top', '
   const isCam = (v) => v === 'fp' || (v && typeof v === 'object' && Array.isArray(v.pos));
   const vs = views.map((v) => (isCam(v) ? { cam: v, label: v === 'fp' ? 'fp' : v.label || 'camera', perspective: true } : resolveView(v)));
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
+  // the bounds only frame the fitted (named) views: placed cameras skip the pass over every vertex
+  if (vs.some((v) => !v.cam)) for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
+  else if (groups.some((g) => g.pos.length)) min.fill(0), max.fill(0);
   if (min[0] === Infinity) throw new Error('model has no triangles to preview');
   const center = min.map((v, i) => (v + max[i]) / 2);
   const radius = Math.max(1e-3, Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2);
@@ -410,13 +555,21 @@ export function renderViews(groups, { views = ['game', 'front', 'side', 'top', '
   const projs = vs.map((v) => (v.cam ? null : project(groups, v, center, radius)));
   const fit = (box) => (S - 2 * margin) / Math.max(1e-6, box[1] - box[0], box[3] - box[2]);
   const orthoK = Math.min(...projs.filter((_, i) => !vs[i].perspective).map((p) => fit(p.box)), Infinity);
+  // fog and the following sky go to perspective views only; with neither, the options are passed on untouched
+  const withAtmosphere = (opts, zc, fov) => {
+    if (!fog && !sky) return opts;
+    return { ...(opts || {}), ...(fog ? { fog } : {}), ...(sky && (!opts || opts.bg !== null) ? { bgImage: skyImage(S, S, sky, { pitch: cameraPitch(zc), fov }) } : {}) };
+  };
   const items = vs.map((v, i) => {
-    if (v.cam) return { img: renderCamera(groups, makeCamera(v.cam, S, S, [], { fov: v.cam.fov }), S, S, extra || {}), label: v.label, sub: v.cam === 'fp' ? '60 DEG EYE' : null };
+    if (v.cam) {
+      const cam = makeCamera(v.cam, S, S, [], { fov: v.cam.fov });
+      return { img: renderCamera(groups, cam, S, S, withAtmosphere(extra || {}, cam.basis[2], cam.fov)), label: v.label, sub: v.cam === 'fp' ? '60 DEG EYE' : null };
+    }
     const { out, box } = projs[i];
     const k = v.perspective || !Number.isFinite(orthoK) ? fit(box) : orthoK;
-    const img = raster(groups, out, k, (box[0] + box[1]) / 2, (box[2] + box[3]) / 2, S, projs[i].view, extra ? { ...extra, eye: projs[i].eye } : null);
+    const o = extra ? { ...extra, eye: projs[i].eye } : null;
+    const img = raster(groups, out, k, (box[0] + box[1]) / 2, (box[2] + box[3]) / 2, S, projs[i].view, v.perspective ? withAtmosphere(o, projs[i].view, v.fov) : o);
     return { img, label: v.label, sub: v.perspective ? `${v.pitch} DEG PERSP` : v.label === 'iso' ? 'ORTHO 3/4' : null };
   });
-  const sheet = items.length === 1 && !labels ? items[0].img : packImages(items, { labels, checker: false, columns: Math.min(items.length, 3) });
-  return { width: sheet.width, height: sheet.height, data: sheet.data, views: items.map((it) => ({ view: it.label, pixels: it.img.drawn })) };
+  return { items, S };
 }

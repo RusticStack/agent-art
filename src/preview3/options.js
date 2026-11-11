@@ -79,3 +79,14 @@ export function shotImage(rgba, width, height, background = null) {
   }
   return { width, height, data: out };
 }
+
+/**
+ * Triangles x tiles one three.js call may draw (the page renders every tile of a call in one go, inside the service's
+ * timeout): 15 million at the default 30 s, in proportion to the timeout. AGENT_ART_PREVIEW_TILE_BUDGET sets it.
+ */
+export function tileBudget(env = process.env) {
+  const set = Number(env.AGENT_ART_PREVIEW_TILE_BUDGET);
+  if (Number.isFinite(set) && set > 0) return set;
+  const t = Number(env.AGENT_ART_PREVIEW_TIMEOUT_MS);
+  return 15e6 * (Number.isFinite(t) && t > 0 ? t / 30000 : 1);
+}
