@@ -272,7 +272,9 @@ test('P1.3 review: a collapsing rounded loft takes the face normal at the collap
 
 test('P1.3 review: point lists that cannot round fail instead of ignoring a radius', () => {
   const hull = (section) => build([{ type: 'hull', section }]);
-  assert.throws(() => hull({ points: [[0, 1], [1, 1, 0.3], [1, -1], [-1, -1], [-1, 1]] }), { message: /^part 0 \(hull\): hull section points are plain \[x,y\] pairs.*chamfer.*later package/s });
+  // P1.4 wired rounded hull sections: a radius now rounds the corner (and cannot be mixed with chamfer)
+  assert.doesNotThrow(() => hull({ points: [[0, 1], [1, 1, 0.3], [1, -1], [-1, -1], [-1, 1]] }));
+  assert.throws(() => hull({ points: [[0, 1], [1, 1, 0.3], [1, -1], [-1, -1], [-1, 1]], chamfer: 0.2 }), { message: /either chamfer or rounded points/ });
   assert.doesNotThrow(() => hull({ points: [[0, 1], [1, 1], [1, -1], [-1, -1], [-1, 1]], chamfer: 0.2 }));
   for (const o of [{ corner_radius: 1 }, { spline: true }, { tolerance: 0.1 }, { arc_segments: 4 }]) {
     for (const type of ['tube', 'sweep']) assert.throws(() => build([{ type, path: [[0, 0, 0], [0, 0, 20]], r: 2, ...o }]), { message: new RegExp(`part 0 \\(${type}\\): ${Object.keys(o)[0]} rounds the custom section "profile".*add profile.*curve:"catmull"`, 's') });
