@@ -356,6 +356,38 @@ test('G1 project style: ring_plaza re-skins in clean_frontier and corporate_orbi
   assert.ok(own.materials.includes('color__123456'), 'an explicit colour wins over the role');
 });
 
+test('F1 architecture roles in a styled project: light undersides, accent only on the features that carry it', async () => {
+  const e = engineAt('f1roles');
+  const mk = async (name, project, parts) => e.run('model_create', { name, style: 'smooth', class: 'structure', ...(project ? { project } : {}), unwrap: false, parts });
+  const ordinary = [
+    { type: 'platform', name: 'deck', r: 8, under: 'ribs', depth: 2 },
+    { type: 'colonnade', name: 'col', r: 5, arc: [0, 180], h: 3, base: 'round', at: [0, 0.6, 0] },
+    { type: 'curved_wall', name: 'wall', r: 3, arc: 120, at: [12, 0, 0] },
+    { type: 'ramp_path', name: 'ramp', path: [[0, 0, 12], [0, -1, 20]], kerbs: true },
+    { type: 'stair_path', name: 'stair', path: [[-12, 0, 12], [-12, 2, 18]] },
+  ];
+  const canopy = [{ type: 'canopy_roof', name: 'roof', span: 10, h: 4, supports: 'masts' }];
+  for (const [preset, accent, secondary, trim, under] of [['clean_frontier', 'e8742a', '3b4048', '6b727b', 'cac6ba'], ['corporate_orbital', 'd4a32c', 'c3cad3', '2f6fc0', 'd6d8d9']]) {
+    await e.run('project_create', { name: `f1_${preset}`, style: preset });
+    const a = await mk(`f1_ord_${preset}`, `f1_${preset}`, ordinary);
+    assert.ok(!a.materials.includes(`color__${accent}`), `${preset}: ordinary edges, bases and kerbs do not take the accent`);
+    assert.ok(a.materials.includes(`color__${trim}`), `${preset}: they take the trim`);
+    const c = await mk(`f1_can_${preset}`, `f1_${preset}`, canopy);
+    assert.ok(c.materials.includes(`color__${accent}`), `${preset}: the canopy edge roll keeps the accent`);
+    assert.ok(c.materials.includes(`color__${under}`), `${preset}: the underside is the base, darkened slightly`);
+    if (preset === 'clean_frontier') assert.ok(!c.materials.includes(`color__${secondary}`), 'the underside is not the graphite secondary');
+    assert.ok(c.materials.includes(`color__${trim}`), `${preset}: mast feet take the trim`);
+  }
+  // a part that sets accent itself keeps it on its edges as before; edge_color and underside win over the defaults
+  const own = await mk('f1_own', 'f1_clean_frontier', [{ type: 'platform', r: 6, accent: '#123456' }, { type: 'canopy_roof', span: 8, h: 4, at: [0, 0, 20], underside: '#abcdef', edge_color: '#fedcba' }]);
+  assert.ok(own.materials.includes('color__123456') && !own.materials.includes('color__6b727b'), 'explicit accent: lip and keel as before, no default edge colour');
+  assert.ok(own.materials.includes('color__abcdef') && own.materials.includes('color__fedcba'), 'explicit underside and edge_color win');
+  // outside a styled project nothing changes: the E2 colours, edge = accent
+  const plain = await mk('f1_plain', null, [...ordinary, ...canopy.map((p) => ({ ...p, at: [0, 0, -14] }))]);
+  assert.ok(plain.materials.includes('color__2a9d98') && plain.materials.includes('color__d3dcd9') && !plain.materials.some((m) => /color__e8742a|color__cac6ba/.test(m)), 'plain colours');
+  assert.throws(() => built({ type: 'platform', r: 6, edge_colour: '#f00' }), /did you mean "edge_color"/);
+});
+
 test('look: rib blades taper toward their lower edge; soffit:"beam" frames a flat underside', () => {
   const r = built({ type: 'platform', shape: 'ring', r: 10, inner: 5, under: 'ribs', depth: 2 });
   closedOutward(drawn(r), 'tapered ribs');
