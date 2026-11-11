@@ -37,6 +37,7 @@ import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
+import { assetOps } from './asset/ops.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
@@ -1147,6 +1148,7 @@ export const MODEL_OPS = {
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
+  ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
 };
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
 import { parseGLB, validateGLB } from '../src/gltfcheck.js';
-import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH, ACTION_ARGS, DEF_FIELDS, DEF_LENGTHS } from '../src/model/style.js';
+import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH, ACTION_ARGS, DEF_FIELDS, DEF_LENGTHS, setLengths } from '../src/model/style.js';
 import { OP_FUNCS } from '../src/engine.js';
 import { MODEL_KEYS } from '../src/modelops.js';
 import { BUILDERS, buildModel } from '../src/model3d.js';
@@ -946,6 +946,23 @@ const TWINS = {
     const v = JSON.parse(fs.readFileSync(r.file, 'utf8'));
     assert.ok(v.portals.length > 0, 'the doorway between the two cells is found');
     return { reply: { cells: v.cells, portals: v.portals, pvs: v.pvs, stats: v.stats, occluders: v.occluders, reply_portals: r.portals } };
+  },
+  // P0.6 art_asset critique: tolerances are metres, the reply and the fix calls are in the model's unit
+  // (px | m): a floating handle, a crate sunk into the deck, sharp edges give the same issues and fixes
+  asset_critique: (e, k, st) => {
+    // (P1.1: the smooth normal pass shades a smooth model unlike a pixel one: the smooth twin takes
+    // normals:"flat" so both shade alike and only the units differ)
+    e.run('model_create', { name: 'c', unwrap: false, ...st, ...(st.style ? { normals: 'flat' } : {}), parts: [
+      { type: 'box', name: 'deck', w: 20 * k, h: 2 * k, d: 12 * k, at: [0, 4 * k, 0], bevel: 0.3 * k, color: '#777777' },
+      { type: 'box', name: 'handle', w: 1 * k, h: 8 * k, d: 1 * k, at: [-10.9 * k, 6 * k, 0], bevel: 0.2 * k, color: '#777777' },
+      { type: 'box', name: 'crate', w: 8 * k, h: 6 * k, d: 8 * k, at: [0, 5.6 * k, 0], color: '#777777' },
+    ] });
+    const r = e.run('asset_critique', { name: 'c', style: 'smooth', full: true });
+    const m = st.style ? 1 : 1 / 32, parts = e.models.get('c').parts;
+    const mag = (x) => Object.fromEntries(Object.entries(x.measure || {}).filter(([kk, v]) => typeof v === 'number' && ['gap', 'depth', 'distance', 'open_len', 'sharp_len'].includes(kk)).map(([kk, v]) => [kk, v * m]));
+    const issues = r.issues.map((x) => [x.id, x.severity, x.fix_kind, JSON.stringify(x.part ?? x.parts), mag(x), x.apply ? setLengths(parts, x.apply.args.set, m) : null]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    assert.equal(r.metrics.model.unit, st.style ? 'm' : 'px');
+    return { reply: { score: r.score, verdict: r.verdict, issues } };
   },
   fp_sweep: (e, k, st) => {
     // the fp pipeline works in cm: the pixel twin is a scale-100 (cm) model, the smooth one metres

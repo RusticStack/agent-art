@@ -835,6 +835,12 @@ export const ACTION_ARGS = {
   model_budget: { not: ['class', 'lods'] },
   model_livery: { not: ['apply'] },
   model_info: {}, model_list: {}, model_delete: {}, model_walk_check: {},
+  // art_asset (src/asset/ops.js): check ids, a page offset, a part name, the judgement style / class,
+  // counts and a time budget; no lengths in (the critique's own lengths are in the model's unit)
+  // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
+  // reply, the rebuild callback; never typed by the agent)
+  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at'] },
+  asset_allow: { not: ['floating'] }, // part names
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
@@ -852,6 +858,7 @@ export const DEF_FIELDS = {
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
+    'critique', // art_asset allow: {allow:{floating:[part names]}} (names, no lengths)
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);

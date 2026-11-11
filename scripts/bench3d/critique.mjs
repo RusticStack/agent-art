@@ -40,20 +40,41 @@ export function normaliseCritique(raw) {
   return {
     score, verdict, reason: noScore ? (verdict === 'incomplete' ? `incomplete: ${(raw.incomplete || []).join(', ')}` : `not scored (${raw.style ?? 'style'})`) : null,
     ...(typeof raw.partial_score === 'number' ? { partial_score: raw.partial_score } : {}),
+    // the parts the model allows to float (art_asset allow): how many findings they turned to info, and their names
+    ...(raw.allowed && typeof raw.allowed === 'object' ? { allowed: { count: Number(raw.allowed.findings) || 0, names: [].concat(raw.allowed.floating || []).map(String).slice(0, 40) } } : {}),
     class: raw.class ?? null, style: raw.style ?? null, checks, checked: raw.checked || [], skipped: (raw.skipped || []).map((s) => ({ id: s.id, why: short(s.why, 120) })), issues, more: raw.more,
   };
 }
 
+/**
+ * The time the bench gives the critique (ms): a generous first budget (the tool's own default of 8 s
+ * is for an agent waiting on a reply, not for scoring) and one retry with a larger one when checks
+ * stopped at the budget. A critique still incomplete after the retry is scored by score.mjs with its
+ * unfinished checks counted as failed (never dropped to formula 2).
+ */
+export const CRITIQUE_BUDGET_MS = 120000;
+export const CRITIQUE_RETRY_BUDGET_MS = 300000;
+
 /** Run the critique of one model on an engine. {available:false, reason, score:null} when this build has none; throws when it fails. */
-export async function runCritique(engine, name, brief = {}, cap = detectCritique()) {
+export async function runCritique(engine, name, brief = {}, cap = detectCritique(), budgets = [CRITIQUE_BUDGET_MS, CRITIQUE_RETRY_BUDGET_MS]) {
   if (!cap.available) return { available: false, reason: cap.reason, score: null };
   const opts = brief.critique || {};
+  const once = async (budget_ms) => {
+    const args = { name, ...opts, budget_ms: Math.max(Number(opts.budget_ms) || 0, budget_ms) };
+    if (cap.op) return engine.run('asset_critique', args, 'agent');
+    const content = await runTool('art_asset', { action: 'critique', ...args }, (op, a) => engine.run(op, a, 'agent'));
+    return JSON.parse(content.find((c) => c.type === 'text')?.text);
+  };
+  const attempts = [];
   let raw;
-  if (cap.op) raw = await engine.run('asset_critique', { name, ...opts }, 'agent');
-  else {
-    const content = await runTool('art_asset', { action: 'critique', name, ...opts }, (op, a) => engine.run(op, a, 'agent'));
-    const text = content.find((c) => c.type === 'text')?.text;
-    raw = JSON.parse(text);
+  for (const b of budgets) {
+    raw = await once(b);
+    // (no wall time here: scoring the same run twice must give the same result)
+    attempts.push({ budget_ms: b, verdict: raw?.verdict });
+    // only checks that stopped at the time budget can finish with more time (a triangle limit or a failure cannot)
+    const outOfTime = raw?.verdict === 'incomplete' && (raw.skipped || []).some((s) => /budget_ms/.test(String(s.why)) && (raw.incomplete || []).includes(s.id));
+    if (!outOfTime) break;
   }
-  return { available: true, source: cap.source, options: opts, ...normaliseCritique(raw) };
+  const n = normaliseCritique(raw);
+  return { available: true, source: cap.source, options: opts, ...n, attempts, ...(n.verdict === 'incomplete' ? { incomplete: Array.isArray(raw.incomplete) ? raw.incomplete.map(String) : [] } : {}) };
 }

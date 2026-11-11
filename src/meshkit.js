@@ -20,15 +20,43 @@ export const SOUP_FACE_PROPS = ['pid', 'tag', 'mat', 'node', 'cs', 'rs', 'greebl
  * Mesh -> soup: positions welded at 1e-4 px (shared connectivity across materials), triangles with
  * their own corner UVs / normals (+ vertex colours g.col and skin g.skin {j, w} when present, 4 per
  * vertex), the source group and face record. Degenerate (repeated point) triangles are dropped;
- * overlay shells are left out. -> {P, np, T, nt, G, F, UV, N, C?, SJ?, SW?, groups}
+ * overlay shells are left out. -> {P, np, T, nt, G, F, UV, N, C?, SJ?, SW?, groups}. deadline
+ * (performance.now() ms, default none): past it the weld stops with an error flagged budget:true.
  */
-export function soupOf(mesh, { quant = 1e4 } = {}) {
+export function soupOf(mesh, { quant = 1e4, deadline = Infinity } = {}) {
   const groups = [...mesh.groups.values()].filter((g) => !g.overlay && g.faces && g.idx.length);
   const pid = new Map(), P = [];
+  // the weld: an open-addressing table on the quantised coordinates (the same points, in the same
+  // order, as a string-keyed map, without a string per corner); non-finite ones go to the map
+  let size = 1 << 12, mask = size - 1, keys = new Float64Array(size * 3), slot = new Int32Array(size).fill(-1), used = 0;
+  const hash = (a, b, c) => (Math.imul(a | 0, 73856093) ^ Math.imul(b | 0, 19349663) ^ Math.imul(c | 0, 83492791)) & mask;
+  const grow = () => {
+    const ok = keys, os = slot;
+    size *= 2; mask = size - 1; keys = new Float64Array(size * 3); slot = new Int32Array(size).fill(-1);
+    for (let s = 0; s < os.length; s++) {
+      if (os[s] < 0) continue;
+      let h = hash(ok[s * 3], ok[s * 3 + 1], ok[s * 3 + 2]);
+      while (slot[h] >= 0) h = (h + 1) & mask;
+      slot[h] = os[s]; keys[h * 3] = ok[s * 3]; keys[h * 3 + 1] = ok[s * 3 + 1]; keys[h * 3 + 2] = ok[s * 3 + 2];
+    }
+  };
   const point = (x, y, z) => {
-    const k = `${Math.round(x * quant)},${Math.round(y * quant)},${Math.round(z * quant)}`;
-    let i = pid.get(k);
-    if (i === undefined) { i = P.length / 3; pid.set(k, i); P.push(x, y, z); }
+    // (+ 0 folds -0 into 0, as the string key does)
+    const a = Math.round(x * quant) + 0, b = Math.round(y * quant) + 0, c = Math.round(z * quant) + 0;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) {
+      const k = `${a},${b},${c}`;
+      let i = pid.get(k);
+      if (i === undefined) { i = P.length / 3; pid.set(k, i); P.push(x, y, z); }
+      return i;
+    }
+    let h = hash(a, b, c);
+    while (slot[h] >= 0) {
+      if (keys[h * 3] === a && keys[h * 3 + 1] === b && keys[h * 3 + 2] === c) return slot[h];
+      h = (h + 1) & mask;
+    }
+    const i = P.length / 3;
+    slot[h] = i; keys[h * 3] = a; keys[h * 3 + 1] = b; keys[h * 3 + 2] = c; P.push(x, y, z);
+    if (++used * 2 > size) grow();
     return i;
   };
   let cap = 0;
@@ -39,6 +67,7 @@ export function soupOf(mesh, { quant = 1e4 } = {}) {
   let nt = 0;
   groups.forEach((g, gi) => {
     for (const f of g.faces) for (let i = f.i; i < f.i + f.ic; i += 3) {
+      if (deadline !== Infinity && (nt & 8191) === 0 && performance.now() > deadline) throw Object.assign(new Error('soup: time budget'), { budget: true });
       const v = [g.idx[i], g.idx[i + 1], g.idx[i + 2]];
       const p = v.map((x) => point(g.pos[x * 3], g.pos[x * 3 + 1], g.pos[x * 3 + 2]));
       if (p[0] === p[1] || p[1] === p[2] || p[0] === p[2]) continue;
@@ -297,6 +326,24 @@ export class TriBVH {
     }
     return bt < 0 ? null : { tri: bt, d2: best, q: [bq[0], bq[1], bq[2]] };
   }
+  /** Is some triangle within maxD of p (closest(p, maxD) !== null, stopping at the first one found)? */
+  near(p, maxD) {
+    if (!this.ids.length) return false;
+    const { P, T, ord } = this, best = maxD * maxD, st = [0];
+    while (st.length) {
+      const node = st.pop();
+      if (this.boxDist2(node, p) > best) continue;
+      if (this.left[node] < 0) {
+        for (let i = this.start[node], e = i + this.cnt[node]; i < e; i++) {
+          const t = ord[i], a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, c = T[t * 3 + 2] * 3;
+          if (closestOnTri(p, P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2])[3] < best) return true;
+        }
+        continue;
+      }
+      st.push(this.start[node]); st.push(this.left[node]);
+    }
+    return false;
+  }
   /** Triangle ids whose box overlaps [mn, mx] (pushed into out, in BVH order). */
   overlap(mn, mx, out = []) {
     if (!this.ids.length) return out;
@@ -358,7 +405,12 @@ export class TriBVH {
   /** Inside (non-zero winding) by majority of three fixed skew rays: robust to holes and self-overlap. */
   inside(p) {
     let v = 0;
-    for (const d of INSIDE_DIRS) if (this.windingRay(p, d) !== 0) v++;
+    for (let i = 0; i < INSIDE_DIRS.length; i++) {
+      if (this.windingRay(p, INSIDE_DIRS[i]) !== 0) v++;
+      // (the majority is settled once two rays agree)
+      if (v >= 2) return true;
+      if (i + 1 - v >= 2) return false;
+    }
     return v >= 2;
   }
 }

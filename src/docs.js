@@ -10,6 +10,7 @@ import './kitrooms.js';
 import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
+import { ASSET_TOPIC } from './asset/index.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -497,7 +498,7 @@ MATERIALS V2: the mask channels are meant to drive material blends (scorch -> ro
 
 SPRITES: art_draw damage {amount, seed, kinds?:[scratches,dents,holes,cracks,scorch], on?:[plate colours], palette?, mirror?, region?} paints damage onto existing pixel art using only palette colours; same seed = same relative spots in every frame / view (armour plates, helmets, 2D props).`;
 
-Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS);
+Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS, { asset: ASSET_TOPIC });
 
 TOPICS.fp = `FIRST-PERSON VIEWMODELS (art_fp, the fp v2 runtime contract)
 Nothing is baked: arms are animated once per handling class; guns, magazines, attachments and items are sprite sweeps the game turns and snaps at runtime.

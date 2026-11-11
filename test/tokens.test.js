@@ -64,3 +64,19 @@ test('ship templates: a metre-sized length explains the px unit (builds unchange
   assert.ok(f.triangles > 0 && !/NOTE/.test(f.next), 'a short but working length is untouched');
   assert.ok(!/NOTE/.test(e.run('model_create', { name: 'd', template: 'dropship' }).next), 'default length: no note');
 });
+
+test('art_asset: short description, typed per-action schema, help topic within budget', async () => {
+  const { TOOLS } = await import('../src/mcp.js');
+  const { ACTIONS } = await import('../src/asset/index.js');
+  const t = TOOLS.find((x) => x.name === 'art_asset');
+  assert.ok(t.description.length < 260, `description ${t.description.length} chars`);
+  assert.ok(JSON.stringify(t.inputSchema).length < 1000, `schema ${JSON.stringify(t.inputSchema).length} chars`);
+  for (const a of ACTIONS) {
+    assert.ok(t.description.includes(a.summary), `description lists ${a.action}`);
+    for (const [k, p] of Object.entries(a.params)) assert.ok(p.type || p.enum, `${a.action}.${k} is typed`);
+  }
+  const help = helpText({ topic: 'asset' });
+  assert.equal(help, TOPICS.asset);
+  // on demand only, not in the tool list (review 3 trimmed it back under the original cap: 4678 measured)
+  assert.ok(help.length < 6000, `asset topic ${help.length} chars`);
+});

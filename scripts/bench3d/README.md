@@ -68,6 +68,12 @@ Each requirement reports the measured value, and every one is said in plain word
 
 Critique: `asset_critique` op / `art_asset critique` is built on another branch. It is detected at run time; this build records `critique: {available:false, reason, score:null}`. `manifest.subject_critique` records whether the subject's tool had it (the subject could call it), and `critique_capability` in the result records subject and scorer. When it runs, the reply must match the P0.6 shape (`verdict`, `score` 0-100, `checked[]`, `issues[]`, `skipped[]`; `incomplete` and `not_scored` carry no score) and be on the 0-100 scale; a critique that throws or returns something else stops scoring with an error rather than scoring without it silently. Briefs pass `critique: {class, style: "smooth"}` (the critique only scores smooth assets). Scores of formula version 2 and 3 are never mixed in the report.
 
+Time and unfinished critiques (formula 3): the bench gives the critique `budget_ms` 120000 and, when checks stopped at that budget, retries once with 300000 (`critique.attempts` records both). A critique still incomplete is never dropped: formula 3 uses its `partial_score` (100 when no check finished) halved once per unfinished check (each counts as failed, like a failed critical requirement), the composite says `critique_incomplete: true` with `critique_unfinished`, and the report's critique column says "(n of N incomplete: unfinished checks counted as failed)". A critique that scored nothing (`not_scored`) stops scoring with an error. Formula 2 is only for a scoring build without the critique (runs recorded before it existed).
+
+Allowed parts: when a model allows floating parts (`art_asset {action:"allow"}`), the result's `critique.allowed` holds the count and the names, and the report's critique column lists them, so a clean score bought with allows is visible.
+
+Glove brief: from this change the glove is judged at first-person distance (`critique.class: "fp_weapon"`, the first-person class: tighter contact and sharpness for a held, close-up asset). Glove rows scored before it used `character` and are not comparable with rows after it (the brief hash changes, so the report keeps them apart).
+
 ## Blind visual judging
 
 `judge.mjs` measures what the mechanical score cannot: how good the asset is.
