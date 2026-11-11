@@ -1419,7 +1419,7 @@ NORMALS AND BEVELS (style:"smooth": flat faces that catch light evenly, soft edg
 TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
 - preview {name, env:"pink_dusk"} draws the place with the three.js runtime's environment: noon | golden_hour | pink_dusk | night (emissive signs, lamps and windows carry it) | overcast. The reply's env names it. env:"times" = every view at noon, golden hour, pink dusk and night on one sheet (a row per view, a column per time). env:["noon","night"] picks your own list.
 - Override any field: env:{preset:"pink_dusk", sun:{elevation:8, azimuth:250}, haze:{density:0.004}, emissive:2, cloud_sea:{on:false}} or env:{time:18.5} (0-24 h blend). Fields: sky {zenith, horizon, ground}, sun {azimuth, elevation, color, intensity, size, glow}, ambient {sky, ground, intensity}, ibl, haze {color, density per m, start m, height m, falloff, scatter}, clouds {coverage, color, shade, opacity, speed, scale, layers}, cloud_sea {on, height m, color, shade, coverage, scale, speed, radius m}, stars, exposure, tone (neutral|aces|agx|none), bloom {strength, radius, threshold}, emissive (multiplier), shadow {on, distance m, softness}. Lengths are metres in every style. Unknown fields are errors with the nearest name.
-- With env, sky and fog steer the preset (sky -> its gradient, fog -> its haze); lighting is not used. Without a browser, or with renderer:"software", the software preview draws the nearest mood (sky gradient, haze as fog, sun as key light) and a note says what it left out.
+- With env, sky, fog and mood steer the preset (sky -> its gradient, fog -> its haze, mood key -> the sun, mood ambient -> the fill); lighting is not used. Night: only emissive materials light the place (lamps, signs, windows: material:{emissive:{color, strength}}); a place with none gets a note. Without a browser, or with renderer:"software", the software preview draws the nearest mood (sky gradient, haze as fog, sun as key light) and a note says what it left out.
 - Store it with the scene: create {.., scene:{.., environment:{preset:"pink_dusk", sun:{elevation:6}}}}; export writes it to <name>.scene.json (environment) and the glb (asset.extras.scene.environment).
 - In the game (three 0.187, @rusticstack/agent-art-three):
   import { createRenderer, loadAsset, createPostFX } from '@rusticstack/agent-art-three';
@@ -1431,7 +1431,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   env.apply(scene, renderer, camera, { shadowCasters: place.scene });
   const fx = createPostFX({ renderer, scene, camera, ao: false }); await env.attachBloom(fx);
   renderer.setAnimationLoop((t) => { env.update(1 / 60, camera); fx.render(); });
-  // env.set({ sun: { elevation: 20 } }) changes it live; env.dispose() gives the scene back.
+  // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.
 
 ### Topic: materials
 

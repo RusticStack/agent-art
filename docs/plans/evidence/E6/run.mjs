@@ -63,6 +63,9 @@ if (sections.includes('plaza')) {
   call({ action: 'preview', name: 'e1_plaza', size: 768, views: [eye[0]], env: 'pink_dusk' }, 'plaza_after_pink_dusk_eye.png');
   call({ action: 'preview', name: 'e1_plaza', size: 768, views: [aerial[0]], env: 'pink_dusk' }, 'plaza_after_pink_dusk_aerial.png');
   call({ action: 'preview', name: 'e1_plaza', renderer: 'software', size: 384, views: [eye[0]], env: 'pink_dusk' }, 'plaza_software_pink_dusk.png');
+  // review 1: far cameras keep the following shadow (a 200 m and a 600 m flyover of the plaza)
+  const fly = [{ label: 'flyover 200 m', pos: [130, 110, 130], look: [10, 1, 0], fov: 45 }, { label: 'flyover 600 m', pos: [390, 300, 390], look: [10, 1, 0], fov: 40 }];
+  call({ action: 'preview', name: 'e1_plaza', size: 512, views: fly, env: ['noon', 'golden_hour', 'pink_dusk'] }, 'plaza_flyover.png');
 }
 
 if (sections.includes('landing')) {
