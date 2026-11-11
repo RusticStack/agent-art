@@ -234,7 +234,7 @@ function restModel(engine, def, a, h, scale) {
   let mesh = r.built.mesh;
   if (r.built.gpu?.length) { mesh = mesh.clone(); for (const it of r.built.gpu) for (const M of it.mats) mesh.add(it.mesh.clone().transform(M)); }
   if (r.built.scene && r.built.instances.length) { mesh = mesh.clone(); for (const it of r.built.instances) mesh.add(it.mesh.clone().transform(it.matrix)); } // scene placements: GPU instances in the glb
-  const out = { glb: r.glb, mesh, markers: r.built.markers || [], built: r.built };
+  const out = { glb: r.glb, mesh, markers: [...(r.built.markers || []), ...(r.built.walkMarkers || [])], built: r.built }; // walk markers left out of the glb still tag the floors
   cache.set(key, out);
   while (cache.size > 2) cache.delete(cache.keys().next().value);
   return out;

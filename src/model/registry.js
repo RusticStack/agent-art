@@ -15,9 +15,12 @@ import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from '.
 import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
 import { unknownOptions, unknownMessage } from './options.js';
+import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
+import { ARCH_DOCS } from '../arch/docs.js';
 import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/plants.js';
 
 export const BUILDERS = {
+  platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path, // E2 curved architecture (src/arch)
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
   box: block({ fromTexture: true }),
   inset: block({ fromTexture: true }),
@@ -109,6 +112,7 @@ export const PART_DOCS = {
   grass: 'h|height?:0.35, w|width?:0.25 (spread), blades? (count), fullness?, detail?, seed?, palette?, colors?, color?, shading? (one tuft; scatter it)',
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
+  ...ARCH_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
