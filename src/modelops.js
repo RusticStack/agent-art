@@ -982,10 +982,11 @@ function smoothArgs(engine, op, a) {
   return def && isSmooth(def) ? argsToInternal(def, a, op) : a;
 }
 /** A stored definition restated in the other style, same real size (lengths x 1/scale or x 32). */
+// every stored length (style.js DEF_LENGTHS, all fields: parts, sockets, morph set patches, unwrap options, ...)
 function restyled(def, to) {
-  if (to === 'smooth') { const { scale: _s, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32)); return d; }
-  const { style: _st, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE);
-  return d;
+  if (to === 'smooth') { const { scale: _s, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32), { all: true }); return d; }
+  const { style: _st, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE, { all: true });
+  return d; // scale left unset: the pixel default (32 px per unit = 1 m)
 }
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };

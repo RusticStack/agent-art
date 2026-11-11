@@ -8,17 +8,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
 import { parseGLB, validateGLB } from '../src/gltfcheck.js';
-import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH, ACTION_ARGS, DEF_FIELDS } from '../src/model/style.js';
+import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH, ACTION_ARGS, DEF_FIELDS, DEF_LENGTHS } from '../src/model/style.js';
 import { OP_FUNCS } from '../src/engine.js';
 import { MODEL_KEYS } from '../src/modelops.js';
 import { BUILDERS, buildModel } from '../src/model3d.js';
 import { ASSEMBLIES, expandDef } from '../src/kitparts.js';
 import { damagedBuilt } from '../src/damageops.js';
-import { scanParts, scanSettings, SETTINGS_SCAN, scanActions, scanDefReads, modelOpNames } from './fixtures/length-scan.js';
+import { scanParts, scanSettings, SETTINGS_SCAN, scanActions, scanDefReads, modelOpNames, modelFileReaders, addScanSource } from './fixtures/length-scan.js';
 import { texResolver } from '../src/modelops.js';
 import { helpText } from '../src/docs.js';
 import { TOOLS } from '../src/mcp.js';
 import { decodePNG } from '../src/png.js';
+import { fileURLToPath } from 'node:url';
+import { BITE_OPS } from './fixtures/scan-bites.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-style-'));
 const engine = () => new Engine({ home: tmp() });
@@ -684,13 +686,17 @@ const mul4 = (a, b) => { const o = new Array(16).fill(0); for (let i = 0; i < 4;
 const xf = (m, p) => [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
 /** World-space fingerprint of a glb (metres, 4 decimals): triangle corners, node positions, animation outputs, skins, material length factors. */
 function worldGeo(g) {
-  const J = g.json, corners = [], nodes = [];
+  const J = g.json, corners = [], nodes = [], targets = [], uv0 = [];
   const walk = (i, M) => {
     const nd = J.nodes[i], W = mul4(M, trs(nd));
     nodes.push(`${nd.name}:${[W[12], W[13], W[14]].map(R4).join(',')}`);
     if (nd.mesh !== undefined) for (const p of J.meshes[nd.mesh].primitives) {
       const P = g.accessor(p.attributes.POSITION), I = p.indices !== undefined ? g.accessor(p.indices) : [...Array(P.length / 3).keys()];
       for (const k of I) corners.push((nd.skin !== undefined ? [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]] : xf(W, [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])).map(R4).join(','));
+      // morph target deltas (world-space vectors) and texture coordinates
+      const L = nd.skin !== undefined ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] : [...W.slice(0, 12), 0, 0, 0, 1];
+      for (const t of p.targets || []) { const T = g.accessor(t.POSITION); const ds = []; for (let i = 0; i < T.length; i += 3) ds.push(xf(L, [T[i], T[i + 1], T[i + 2]]).map(R4).join(',')); targets.push(ds.sort().join(';')); }
+      if (p.attributes.TEXCOORD_0 !== undefined) uv0.push([...g.accessor(p.attributes.TEXCOORD_0)].map(R4).join(','));
     }
     for (const c of nd.children || []) walk(c, W);
   };
@@ -701,7 +707,12 @@ function worldGeo(g) {
   // (a texture-mapping number: it follows texel_density, so it is compared with the pixel twin only)
   const mats = (J.materials || []).map((m) => JSON.stringify({ v: m.extensions?.KHR_materials_volume, h: m.extras?.heightTexture && { scale: m.extras.heightTexture.scale, bias: m.extras.heightTexture.bias } }));
   const uvs = (J.materials || []).map((m) => JSON.stringify(m.extras?.heightTexture?.uv_per_unit ?? null));
-  return { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), uvs: uvs.sort().join('#') };
+  return { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), targets: targets.sort().join('#'), uvs: uvs.sort().join('#') + '|' + uv0.sort().join('#') };
+}
+/** Reply numbers of a model summary (create / update / info) in metres: bounds, size, cells, rig joints and sockets. */
+function replyM(r, st) {
+  const d = st.style ? (v) => v : D32, b = st.style ? r.bounds_m : r.bounds_px;
+  return { min: d(b.min), max: d(b.max), size: d(b.size), cells: r.size_cells, joints: (r.rig?.nodes || []).map((n) => [n.name, d(n.joint)]), sockets: (r.rig?.sockets || []).map((s) => [s.name, d(s.at)]) };
 }
 /** Compare two fingerprints; uvs (texture mapping) only when the densities match (pixel vs smooth 32 px/m). */
 const sameGeo = (a, b, what, mapping) => { for (const k of Object.keys(a)) if (k !== 'uvs' || mapping) assert.equal(b[k], a[k], `${what}: ${k} differs`); };
@@ -724,15 +735,26 @@ const sha = (b) => (Buffer.isBuffer(b) ? b : Buffer.from(String(b))).toString('b
  */
 const BOX2 = (k) => [{ type: 'box', name: 'body', w: 40 * k, h: 30 * k, d: 20 * k, color: '#8a8478' }, { type: 'box', name: 'lid', parent: 'body', w: 40 * k, h: 4 * k, d: 20 * k, at: [0, 30 * k, 0], pivot: [0, 0, -10 * k], color: '#aa4444' }];
 const TWINS = {
+  model_update: (e, k, st) => {
+    e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });
+    const u1 = e.run('model_update', { name: 'm', set: { 0: { w: 50 * k, bevel: 2 * k } }, add: [{ type: 'cylinder', name: 'pipe', r: 6 * k, h: 20 * k, at: [0, 40 * k, 0], color: '#777777' }] });
+    const u2 = e.run('model_update', { name: 'm', sockets: { top: { part: 'body', at: [0, 34 * k, 2 * k] }, side: { at: [25 * k, 10 * k, 0] } }, poses: { up: { parts: { lid: { at: [0, 6 * k, 0] } } } } });
+    const u3 = e.run('model_update', { name: 'm', remove: [2], unwrap: { max_island: 64 * k, cohesion: { ao: { distance: 16 * k }, courses: { h: 8 * k, len: 16 * k, joint: 1 * k } } }, set: { 0: { texture: 'stone' } } });
+    e.run('model_create', { name: 'mm', unwrap: false, ...st, parts: [{ type: 'box', w: 20 * k, h: 10 * k, d: 10 * k, color: '#777777' }] });
+    const u4 = e.run('model_update', { name: 'mm', morphs: { wide: { set: { 0: { w: 70 * k, at: [4 * k, 0, 0] } } } } });
+    return { g: { m: worldGeo(exportGLB(e, 'm').g).corners, mm: worldGeo(exportGLB(e, 'mm').g).targets }, reply: { u1: replyM(u1, st), u2: replyM(u2, st), u3: replyM(u3, st), u4: replyM(u4, st), info: replyM(e.run('model_info', { name: 'm' }), st) } };
+  },
   model_create: (e, k, st) => {
-    e.run('model_create', { name: 'm', unwrap: false, ...st, parts: [
+    e.run('model_create', { name: 'base', unwrap: false, ...st, parts: [{ type: 'box', w: 16 * k, h: 16 * k, d: 16 * k, color: '#558855' }] });
+    const c = e.run('model_create', { name: 'm', unwrap: false, ...st, parts: [
+      { type: 'model', model: 'base', at: [80 * k, 0, 0] },
       { type: 'box', w: 40 * k, h: 30 * k, d: 20 * k, texture: 'stone', bevel: 2 * k, at: [10 * k, 0, 0] },
       { type: 'cylinder', r: 8 * k, h: 40 * k, at: [-30 * k, 0, 0], color: '#777777', rotate: [0, 0, 90] },
       { type: 'room', cell: 64 * k, cells: [2, 1], h: 96 * k, at: [0, 0, 80 * k] },
       { type: 'wing', span: 60 * k, root: 30 * k, tip: 12 * k, vtol: true, pod_r: 5 * k, at: [0, 40 * k, 0] },
       { type: 'hull', length: 120 * k, width: 40 * k, height: 30 * k, panel_lines: { every: 24 * k, rings: [0.5] }, at: [0, 0, -120 * k] },
     ], sockets: { top: { at: [0, 40 * k, 0] } } });
-    return { g: worldGeo(exportGLB(e, 'm').g) };
+    return { g: worldGeo(exportGLB(e, 'm').g), reply: { create: replyM(c, st), info: replyM(e.run('model_info', { name: 'm' }), st) } };
   },
   model_pose: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k) });
@@ -786,7 +808,7 @@ const TWINS = {
     e.run('model_skin', { name: 'm', skin: { method: 'heat', blend: 2 * k, paint: [{ bone: 'c', region: { sphere: [0, 64 * k, 0, 8 * k] }, weight: 1 }], shapes: { bulge: { sculpt: [{ sphere: [0, 32 * k, 0, 10 * k], inflate: 2 * k }] } } } });
     e.run('model_animate', { name: 'm', clip: 'slide', keys: [{ t: 0, bones: { b: { at: [16 * k, 0, 0] } }, targets: { aimp: [0, 90 * k, 0] } }, { t: 1, bones: { b: { at: [0, 0, 0], rot: [0, 0, 20] } } }] });
     e.run('model_pose', { name: 'm', pose: 'lean', bones: { b: { rot: [10, 0, 0], at: [0, 2 * k, 0] } } });
-    return { g: worldGeo(exportGLB(e, 'm').g) };
+    return { g: worldGeo(exportGLB(e, 'm').g), reply: { info: replyM(e.run('model_info', { name: 'm' }), st) } };
   },
   model_generate: (e, k, st) => {
     e.run('model_create', { name: 'ship', unwrap: false, ...st, ...(st.style ? { class: 'vehicle_small' } : {}), parts: [{ type: 'hull', id: 'hull', length: 640 * k, width: 192 * k, height: 128 * k, shell: 4 * k }] });
@@ -818,8 +840,9 @@ const TWINS = {
   model_visibility: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: [{ type: 'room', cell: 64 * k, cells: [2, 1], h: 96 * k }] });
     const r = e.run('model_visibility', { name: 'm', path: path.join(tmp(), 'm.vis.json'), cells: [{ name: 'a', min: [-2, 0, -1], max: [0, 3, 1] }, { name: 'b', min: [0, 0, -1], max: [2, 3, 1] }], step: 0.25 });
-    const v = JSON.parse(fs.readFileSync(r.file ?? r.visibility ?? path.join(path.dirname(r.path ?? ''), 'm.vis.json'), 'utf8'));
-    return { reply: { v: JSON.stringify(v).length } };
+    const v = JSON.parse(fs.readFileSync(r.file, 'utf8'));
+    assert.ok(v.portals.length > 0, 'the doorway between the two cells is found');
+    return { reply: { cells: v.cells, portals: v.portals, pvs: v.pvs, stats: v.stats, occluders: v.occluders, reply_portals: r.portals } };
   },
   fp_sweep: (e, k, st) => {
     // the fp pipeline works in cm: the pixel twin is a scale-100 (cm) model, the smooth one metres
@@ -828,15 +851,16 @@ const TWINS = {
     const out = tmp();
     const r = e.run('fp_sweep', { out, guns: ['gun'], mags: [], attachments: [], items: [], step: 45, states: false });
     const man = JSON.parse(fs.readFileSync(path.join(out, 'manifest', 'fp_guns.json'), 'utf8'));
-    const sw = Object.values(man.sweeps || {})[0] || man;
-    return { reply: { cell: r.guns.gun.cell, cells: r.guns.gun.cells, anchors: JSON.stringify(sw.cells ?? sw.anchors ?? sw).replace(/\d+\.\d+/g, (x) => (+x).toFixed(1)).length } };
+    const sw = man.sweeps.gun;
+    assert.ok(sw.anchors.muzzle.length > 0, 'muzzle anchors per cell');
+    return { reply: { cell: r.guns.gun.cell, cells: r.guns.gun.cells, px_per_m: r.px_per_m, yaw: sw.yaw, pitch: sw.pitch, anchors: sw.anchors, sweep_px_per_m: sw.px_per_m } };
   },
 };
 /** Ops whose args are not lengths at all (nothing to twin); every other model op needs a TWINS case. */
 const NO_TWIN = {
   model_info: 'name only', model_list: 'no model args', model_delete: 'name only', model_livery: 'paints a canvas from the hull (no length args)', model_budget: 'class / lod ratios (counts)',
   fp_batch: 'names (fp models come through fpDef like fp_sweep)', fp_check: 'names', fp_kit: 'writes kit (pixel cm) models', fp_sweep2d: 'reads finished sweeps',
-  model_update: 'covered by model_create (same definition path) and the style-switch test', model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',
+  model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',
   model_remesh: 'covered by model_boolean', model_decimate: 'covered by model_boolean', model_cluster_lod: 'units args (same numbers in both styles) like model_visibility',
   model_walk_check: 'covered by model_generate (interior walk_check in the interior test)',
   model_check: 'needs an fp arms rig + gun; both go through unitDef in holdSetup, the same path model_render hold uses',
@@ -978,4 +1002,117 @@ test('probe item 12: docs: the tool description and the materials topic say metr
   assert.match(mt, /height:\{scale:2 px, bias:0 \(metres in smooth\)\}/);
   // (10) the pixel room-cell change is declared as a bug fix
   assert.match(fs.readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8'), /Bug fix \(pixel style too\): a room-type part/);
+});
+
+// ---------- round 5: the style switch converts every stored length (DEF_LENGTHS); scan blind spots ----------
+/** A pixel model carrying every stored length kind of DEF_LENGTHS (rigid) + a skinned one (skeleton, skin). */
+function everyLengthModels(e) {
+  e.run('create', { name: 'stone_h', width: 16 });
+  e.run('draw', { canvas: 'stone_h', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: '#202020' }, { op: 'rect', x: 4, y: 4, w: 6, h: 5, color: '#e0e0e0' }] });
+  e.run('model_create', { name: 'base', unwrap: false, parts: [{ type: 'box', w: 16, h: 16, d: 16, color: '#558855' }] });
+  e.run('model_create', {
+    name: 'all', grid: 32, origin: [8, 0, 0], uv_origin: [16, 0, 16], merge: { weld: 1 }, overlays: [{ texture: 'stone', where: 'bottom', falloff: 8 }],
+    parts: [
+      { type: 'box', name: 'body', w: 40, h: 30, d: 20, texture: 'stone', bevel: 2, material: 'gl' },
+      { type: 'box', name: 'lid', parent: 'body', w: 40, h: 4, d: 20, at: [0, 30, 0], pivot: [0, 0, -10], texture: 'stone' },
+      { type: 'cylinder', r: 8, h: 40, at: [-40, 0, 0], texture: 'stone', rotate: [0, 0, 90] },
+      { type: 'room', cell: 64, cells: [2, 1], h: 96, at: [0, 0, 120] },
+      { type: 'wing', span: 60, root: 30, tip: 12, at: [0, 60, 0] },
+      { type: 'hull', length: 120, width: 40, height: 30, at: [0, 0, -160], panel_lines: { every: 24 } },
+      { type: 'light', at: [0, 80, 0], range: 96 },
+      { type: 'tube', from: [0, 0, 40], to: [60, 0, 40], sag: 8, r: 2, color: '#444444' },
+    ],
+    sockets: { top: { part: 'body', at: [0, 30, 0] } },
+    poses: { up: { parts: { lid: { rot: [-30, 0, 0], at: [0, 6, 0] } } } },
+    clips: { open: { keys: [{ t: 0, pose: 'rest' }, { t: 1, parts: { lid: { rot: [-40, 0, 0], at: [0, 4, 0] } } }] } },
+    weapon: { grips: { grip_main: { part: 'body', at: [0, 0, 10] } } },
+    materials: { gl: { transmission: { factor: 1, thickness: 4, attenuation: { color: '#88ccff', distance: 16 } }, height: { scale: 2, bias: 1 } } },
+    unwrap: { max_island: 64, cohesion: { ao: { distance: 16 }, contact: { width: 3 }, grime: { height: 10, noise: 6 }, courses: { h: 8, len: 16, joint: 1 } } },
+  });
+  // a layout of a placed model (no single atlas there)
+  // + cull rooms (not exported with named parts or morphs)
+  e.run('model_create', { name: 'nest', unwrap: false, parts: [{ type: 'model', model: 'base', at: [80, 0, 0] }, { type: 'model', model: 'base', at: [0, 16, 0], rotate: [0, 45, 0] }, { type: 'room', cell: 64, cells: [2, 1], h: 96, at: [0, 0, 120] }], cull: { rooms: [{ name: 'a', min: [-64, 0, 88], max: [0, 96, 152] }, { name: 'b', min: [0, 0, 88], max: [64, 96, 152] }], step: 4, probe: 8 } });
+  // morphs: on an unrigged model (morph targets are not exported with named parts yet)
+  e.run('model_create', { name: 'mo', unwrap: false, parts: [{ type: 'box', id: 'b', w: 20, h: 10, d: 10, color: '#777777' }, { type: 'cylinder', id: 'c', r: 4, h: 12, at: [0, 10, 0], color: '#777777' }], morphs: { wide: { set: { b: { w: 60, at: [8, 0, 0] } } }, tall: { set: { c: { h: 30, r_top: 2 } } }, thick: { set: { 0: { d: 20 } } } } });
+  e.run('model_damage', { name: 'all', states: [{ name: 'hit', amount: 0.7, seed: 3, regions: [{ at: [0, 15, 10], r: 10 }] }] });
+  e.run('model_create', { name: 'sk', unwrap: false, parts: [{ type: 'box', w: 10, h: 64, d: 10, at: [0, 32, 0], color: '#888888' }] });
+  e.run('model_skeleton', { name: 'sk', skeleton: { bones: { a: { head: [0, 0, 0] }, b: { parent: 'a', head: [0, 32, 0] }, c: { parent: 'b', head: [0, 64, 0], tail: [0, 70, 0] } }, sockets: { top: { bone: 'c', at: [0, 66, 0] } }, constraints: [{ type: 'aim', bone: 'c', target: [0, 80, 20], weight: 0.5 }] } });
+  e.run('model_skin', { name: 'sk', skin: { method: 'heat', blend: 2, paint: [{ bone: 'c', region: { sphere: [0, 64, 0, 8] }, weight: 1 }], shapes: { bulge: { sculpt: [{ sphere: [0, 32, 0, 10], inflate: 2 }] } } } });
+  e.run('model_animate', { name: 'sk', clip: 'slide', keys: [{ t: 0, bones: { b: { at: [16, 0, 0] } } }, { t: 1, bones: { b: { at: [0, 0, 0], rot: [0, 0, 20] } } }] });
+  e.run('model_pose', { name: 'sk', pose: 'lean', bones: { b: { rot: [10, 0, 0], at: [0, 2, 0] } } });
+  return ['all', 'nest', 'mo', 'sk'];
+}
+const STAMP = new Set(['created', 'updated']);
+// a stored pixel scale of 32 is the default (the switch back to pixel leaves it unset)
+const strip = (d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !STAMP.has(k) && !(k === 'scale' && Number(v) === 32)));
+function nearJSON(x, y, w) {
+  if (typeof x === 'number') { assert.ok(typeof y === 'number' && Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(x)), `${w}: ${x} vs ${y}`); return; }
+  if (Array.isArray(x)) { assert.ok(Array.isArray(y) && y.length === x.length, `${w}: list`); x.forEach((v, i) => nearJSON(v, y[i], `${w}[${i}]`)); return; }
+  if (x && typeof x === 'object') { assert.deepEqual(Object.keys(y || {}).sort(), Object.keys(x).sort(), `${w}: keys`); for (const k of Object.keys(x)) nearJSON(x[k], y[k], `${w}.${k}`); return; }
+  assert.equal(y, x, w);
+}
+
+test('style switch: pixel -> smooth converts every stored length (DEF_LENGTHS): same export as the pixel original; smooth -> pixel -> smooth returns the stored JSON', () => {
+  const { e } = twinEngine(false);
+  const names = everyLengthModels(e);
+  // the fixture carries every stored length kind the table lists, each with a length that converts
+  const defs = names.map((n) => stored(e, n));
+  for (const f of DEF_FIELDS.converted) {
+    const d = defs.find((x) => x[f] !== undefined);
+    assert.ok(d, `the switch fixture has no model with stored field "${f}" (DEF_LENGTHS): add one to everyLengthModels`);
+    assert.notDeepEqual(scaleLengths(d, 2, { all: true })[f], d[f], `the switch fixture's "${f}" carries no length: ${JSON.stringify(d[f])} (${d.name})`);
+    assert.ok(DEF_LENGTHS[f], `${f}: a DEF_LENGTHS entry`);
+  }
+  for (const n of names) {
+    const px = exportGLB(e, n, { profile: 'three' });
+    const pxd = stored(e, n), pxDamage = n === 'all' ? worldGeo(parseGLB(fs.readFileSync(path.join(path.dirname(px.r.file), `${n}.damage.glb`)))) : null;
+    const uvc = n === 'all' ? Buffer.from(e.docs.get('all_uv').layers[0].data).toString('base64') : null;
+    e.run('model_update', { name: n, style: 'smooth', texel_density: 32 });
+    const s0 = stored(e, n);
+    // N1 / N2: unwrap options and morph set values are metres now
+    if (n === 'all') {
+      assert.deepEqual(s0.unwrap.cohesion.courses, { h: 0.25, len: 0.5, joint: 1 / 32 });
+      assert.equal(s0.unwrap.max_island, 2);
+      assert.equal(s0.unwrap.cohesion.ao.distance, 0.5);
+    }
+    if (n === 'mo') assert.deepEqual(s0.morphs, { wide: { set: { b: { w: 1.875, at: [0.25, 0, 0] } } }, tall: { set: { c: { h: 0.9375, r_top: 0.0625 } } }, thick: { set: { 0: { d: 0.625 } } } }, JSON.stringify(s0.morphs));
+    const sm = exportGLB(e, n, { profile: 'three' });
+    sameGeo(worldGeo(px.g), worldGeo(sm.g), `${n} pixel original vs switched to smooth`, true);
+    if (pxDamage) sameGeo(pxDamage, worldGeo(parseGLB(fs.readFileSync(path.join(path.dirname(sm.r.file), `${n}.damage.glb`)))), `${n} damage glb`, true);
+    if (uvc) assert.equal(Buffer.from(e.docs.get('all_uv').layers[0].data).toString('base64'), uvc, 'the atlas bakes the same (cohesion lengths converted)');
+    // smooth -> pixel -> smooth: the stored definition comes back
+    e.run('model_update', { name: n, style: 'pixel' });
+    nearJSON(strip(pxd), strip(stored(e, n)), `${n} pixel -> smooth -> pixel`);
+    e.run('model_update', { name: n, style: 'smooth', texel_density: 32, ...(s0.class ? { class: s0.class } : {}) });
+    nearJSON(strip(s0), strip(stored(e, n)), `${n} smooth -> pixel -> smooth`);
+  }
+});
+
+test('scan bites: a read four helpers deep, a destructured parameter, bracket literals, a model loaded through a helper or read from its file', () => {
+  // nothing in src reads model files except the store accessor (and the trash restore, which refills it)
+  assert.deepEqual(modelFileReaders(), ['cleanup.js reload', 'modelops.js models']);
+  addScanSource(fileURLToPath(new URL('./fixtures/scan-bites.js', import.meta.url)));
+  const ops = { ...OP_FUNCS, ...BITE_OPS };
+  const found = modelOpNames(ops);
+  assert.ok(found.includes('model_bite_deep'), 'loaded through a helper that reaches the store');
+  assert.ok(found.includes('model_bite_bracket'));
+  assert.ok(!found.includes('model_bite_file'), 'reads the model file itself: not a store reader ...');
+  assert.ok(modelFileReaders().some((x) => /scan-bites\.js readModelFile$/.test(x)), '... so the file-reader check names it');
+  const acts = scanActions(ops, { ...ACTION_ARGS, model_bite_deep: {}, model_bite_bracket: {} }).join('\n');
+  for (const k of ['model_bite_deep.zap_len', 'model_bite_deep.opts', 'model_bite_deep.rest_len', 'model_bite_bracket.bracket_len', 'model_bite_bracket.nest']) assert.match(acts, new RegExp(`action ${k.replace('.', '\\.')} `), `${k} flagged`);
+  const defs = scanDefReads(ops, DEF_FIELDS).join('\n');
+  assert.match(defs, /def model_bite_deep: def\.deep_field/);
+  assert.match(defs, /def model_bite_bracket: def\.bracket_field/);
+  assert.match(scanActions(ops, ACTION_ARGS).join('\n'), /action model_bite_deep: loads a model but has no ACTION_ARGS entry/);
+});
+
+test('size warning: boolean cutters and hidden helper parts may be larger than the model', () => {
+  const { e } = twinEngine(true);
+  const cut = e.run('model_create', { name: 'w', unwrap: false, style: 'smooth', class: 'interior', parts: [{ type: 'box', id: 'w', w: 2, h: 2.5, d: 0.2, color: '#777777' }, { type: 'cylinder', r: 0.3, h: 5, rotate: [90, 0, 0], at: [0, 1.2, -2.5], boolean: 'subtract', target: 'w' }] });
+  assert.ok(!(cut.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(cut.warnings));
+  const hid = e.run('model_create', { name: 'h', unwrap: false, style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#777777' }, { type: 'box', w: 3, h: 3, d: 3, hidden: true }] });
+  assert.ok(!(hid.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(hid.warnings));
+  // a morph target may grow the model (px numbers in visible parts still warn: probe item 11)
+  const mo = e.run('model_create', { name: 'mo', unwrap: false, style: 'smooth', parts: [{ type: 'box', id: 'b', w: 0.625, h: 0.3125, d: 0.3125, color: '#777777' }], morphs: { wide: { set: { b: { w: 1.875 } } } } });
+  assert.ok(!(mo.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(mo.warnings));
 });

@@ -160,14 +160,19 @@ export function lengthWarning(def, sizeM) {
   if (!(size > 0)) return null;
   const c = classSpec(def), farMax = Math.max(4 * size, c.size_m[1]), dimMax = 1.5 * size;
   const bad = [];
-  // the lengths are exactly the numbers scaleLengths changes
+  // helpers outside the visible model: hidden parts and boolean cutters (a cutter may run through and
+  // past the part it cuts); unwrap options are texture-bake reaches, not model geometry
+  const helper = (i) => { const p = def.parts?.[i]; return !!(p && typeof p === 'object' && (p.hidden || (p.boolean !== undefined && p.boolean !== null))); };
+  // the lengths are exactly the numbers scaleLengths changes (every stored length: DEF_LENGTHS)
   const walk = (x, y, path) => {
     if (bad.length >= 3) return;
+    if (path.length === 2 && path[0] === 'parts' && helper(path[1])) return;
+    if (path[0] === 'unwrap') return;
     if (typeof x === 'number' && typeof y === 'number') {
       if (x === y || x === 0) return;
       const keys = path.filter((p) => typeof p === 'string'), key = keys[keys.length - 1];
       if (REACH_KEYS.has(key)) return;
-      const offset = keys.some((p) => OFFSET_KEYS.has(p) || ['sockets', 'poses', 'clips', 'skeleton', 'weapon', 'cull'].includes(p));
+      const offset = keys.some((p) => OFFSET_KEYS.has(p) || ['sockets', 'poses', 'clips', 'skeleton', 'weapon', 'cull', 'morphs'].includes(p)); // morph targets may grow the model
       if (Math.abs(x) > (offset ? farMax : dimMax)) bad.push(`${path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').slice(1)} = ${x}`);
       return;
     }
@@ -175,7 +180,7 @@ export function lengthWarning(def, sizeM) {
     if (isObj(x) && isObj(y)) for (const k of Object.keys(x)) walk(x[k], y[k], [...path, k]);
   };
   const { grid: _g, ...d } = def;
-  walk(d, scaleLengths(d, 2), []);
+  walk(d, scaleLengths(d, 2, { all: true }), []);
   if (!bad.length) return null;
   return `${bad.join(', ')} m on a ${+size.toFixed(3)} m ${c.name}: smooth lengths are METRES; if these are px numbers, divide them by 32`;
 }
@@ -525,29 +530,56 @@ export function toInternal(def) {
   return out;
 }
 /**
- * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
- * metres, e.g. to restate a pixel model in smooth). Tables: LENGTHS (parts and assemblies) + COMMON
- * (placement), plus grid, uv_origin, origin, merge.weld, overlays, sockets, poses, clips, weapon,
- * cull, skeleton (bones, sockets, poses, clips, constraints), skin (blend, paint / sculpt regions,
- * sculpt moves) and damage regions. Returns a new definition; the input is not mutated.
+ * THE table of stored-definition fields that carry lengths: field -> {k: (value, k, def) -> value,
+ * expand}. Every reader goes through it: toInternal (expand: true fields; the others stay metres in
+ * the expanded definition and are converted where they are applied: morph set patches in variantOf,
+ * unwrap options in uvops.js unwrapOpts), the style switch (all fields, scaleLengths(def, k, {all})),
+ * the size warning, and DEF_FIELDS.converted (= its keys, checked by the definition-read scan). A field
+ * listed here cannot be skipped by any of them.
  */
-export function scaleLengths(def, k) {
+export const DEF_LENGTHS = {
+  grid: { expand: true, k: (v, k) => (isNum(v) ? Number(v) * k : v) },
+  uv_origin: { expand: true, k: (v, k) => conv(v, 'v', k) },
+  origin: { expand: true, k: (v, k) => (Array.isArray(v) ? conv(v, 'v', k) : v) }, // origin: "parts" | [x,y,z]
+  merge: { expand: true, k: (v, k) => (isObj(v) && v.weld !== undefined ? { ...v, weld: conv(v.weld, 'n', k) } : v) },
+  overlays: { expand: true, k: (v, k) => conv(v, 'overlays', k) },
+  parts: { expand: true, k: (v, k) => (Array.isArray(v) ? v.map((p) => partToInternal(p, k)) : v) },
+  sockets: { expand: true, k: (v, k) => mapVals(v, (s) => atOf(s, k)) },
+  poses: { expand: true, k: (v, k) => mapVals(v, (p) => partsAt(p, k)) },
+  clips: { expand: true, k: (v, k) => mapVals(v, (c) => (c && Array.isArray(c.keys) ? { ...c, keys: c.keys.map((x) => partsAt(x, k)) } : c)) },
+  weapon: { expand: true, k: (v, k) => (isObj(v) ? weaponToInternal(v, k) : v) },
+  cull: { expand: true, k: (v, k) => cullK(v, k) },
+  skeleton: { expand: true, k: (v, k) => skeletonLengths(v, k) },
+  skin: { expand: true, k: (v, k) => skinLengths(v, k) },
+  damage: { expand: true, k: (v, k) => damageLengths(v, k) },
+  materials: { expand: true, k: (v, k) => mapVals(v, (m) => materialLengths(m, k)) },
+  morphs: { expand: false, k: (v, k, def) => mapVals(v, (m) => (isObj(m) && isObj(m.set) ? { ...m, set: setLengths(def.parts || [], m.set, k) } : m)) },
+  unwrap: { expand: false, k: (v, k) => unwrapLengths(v, k) },
+};
+/**
+ * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
+ * metres). Driven by DEF_LENGTHS: by default the fields an expanded definition converts (expand:
+ * true); {all: true} converts every stored length (the style switch). Returns a new definition; the
+ * input is not mutated.
+ */
+export function scaleLengths(def, k, { all = false } = {}) {
   const out = { ...def };
-  if (isNum(def.grid)) out.grid = Number(def.grid) * k;
-  if (Array.isArray(def.uv_origin)) out.uv_origin = def.uv_origin.map((x) => Number(x) * k);
-  if (Array.isArray(def.origin)) out.origin = def.origin.map((x) => Number(x) * k);
-  if (def.merge && typeof def.merge === 'object' && def.merge.weld !== undefined) out.merge = { ...def.merge, weld: Number(def.merge.weld) * k };
-  if (Array.isArray(def.overlays)) out.overlays = conv(def.overlays, 'overlays', k);
-  if (Array.isArray(def.parts)) out.parts = def.parts.map((p) => partToInternal(p, k));
-  if (def.sockets) out.sockets = mapVals(def.sockets, (s) => atOf(s, k));
-  if (def.poses) out.poses = mapVals(def.poses, (p) => partsAt(p, k));
-  if (def.clips) out.clips = mapVals(def.clips, (c) => (c && Array.isArray(c.keys) ? { ...c, keys: c.keys.map((x) => partsAt(x, k)) } : c));
-  if (def.weapon && typeof def.weapon === 'object') out.weapon = weaponToInternal(def.weapon, k);
-  if (def.cull && typeof def.cull === 'object') out.cull = cullK(def.cull, k);
-  if (isObj(def.skeleton)) out.skeleton = skeletonLengths(def.skeleton, k);
-  if (isObj(def.skin)) out.skin = skinLengths(def.skin, k);
-  if (isObj(def.damage)) out.damage = damageLengths(def.damage, k);
-  if (isObj(def.materials)) out.materials = mapVals(def.materials, (m) => materialLengths(m, k));
+  for (const [f, e] of Object.entries(DEF_LENGTHS)) if (def[f] !== undefined && def[f] !== null && (all || e.expand)) out[f] = e.k(def[f], k, def);
+  return out;
+}
+/** Unwrap option lengths (metres in smooth) times k; joint widths in whole px when k >= 1 (at least 1). */
+export const UNWRAP_LENGTHS = { max_island: 'n', cohesion: { ao: { distance: 'n' }, contact: { width: 'n' }, grime: { height: 'n', noise: 'n' }, overlays: 'list:noise', courses: { h: 'n', len: 'n', joint: 'int' } } };
+export function unwrapLengths(spec, k, table = UNWRAP_LENGTHS) {
+  if (!isObj(spec)) return spec;
+  const out = { ...spec };
+  const num = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
+  for (const [f, kind] of Object.entries(table)) {
+    const v = spec[f];
+    if (kind === 'n' && num(v)) out[f] = Number(v) * k;
+    else if (kind === 'int' && num(v)) out[f] = k >= 1 ? Math.max(1, Math.round(Number(v) * k)) : Number(v) * k;
+    else if (kind === 'list:noise' && Array.isArray(v)) out[f] = v.map((x) => (isObj(x) && num(x.noise) ? { ...x, noise: Number(x.noise) * k } : x));
+    else if (typeof kind === 'object') out[f] = unwrapLengths(v, k, kind);
+  }
   return out;
 }
 /** weapon setting lengths: grip / attachment points {part, at}, carry state offsets at, standoff. */
@@ -641,14 +673,16 @@ const cullK = (c, k) => (isObj(c) ? convFields(c, { rooms: 'boxes', portals: 'bo
  * against `parts` (the expanded part list the patch is applied to, as in pixel); the target part's
  * type (or the patch's own type) picks the length table. Used by morph / preview variants (set).
  */
-export function setToInternal(parts, set) {
+export function setToInternal(parts, set) { return setLengths(parts, set, UNITS_PER_METRE); }
+/** A part patch set's lengths times k (types resolved against parts, as setToInternal). */
+export function setLengths(parts, set, k) {
   if (!set || typeof set !== 'object') return set;
   const out = {};
   for (const [key, patch] of Object.entries(set)) {
     if (!patch || typeof patch !== 'object') { out[key] = patch; continue; }
     const p = /^\d+$/.test(key) ? parts[Number(key)] : parts.find((x) => x && (x.name === key || x.id === key));
     const type = patch.type ?? p?.type;
-    const { type: _t, ...q } = partToInternal({ ...patch, type }, UNITS_PER_METRE);
+    const { type: _t, ...q } = partToInternal({ ...patch, type }, k);
     out[key] = patch.type !== undefined ? { ...q, type } : q;
   }
   return out;
@@ -705,10 +739,9 @@ export const ACTION_ARGS = {
  * (or the named converter) turns from metres into internal units; not = no lengths.
  */
 export const DEF_FIELDS = {
-  converted: ['parts', 'grid', 'origin', 'uv_origin', 'merge', 'overlays', 'sockets', 'poses', 'clips', 'weapon', 'cull', 'skeleton', 'skin', 'damage', 'materials', 'scale',
-    'morphs', // set patches: setToInternal where applied (variantOf)
-    'unwrap'], // uvops.js unwrapOpts
+  converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
+    'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };

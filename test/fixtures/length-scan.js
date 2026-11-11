@@ -2,15 +2,45 @@
 // in metres, so every option a builder, assembly, model setting or action arg reads must be classified
 // in src/model/style.js: LENGTHS / COMMON (converted) or NOT_LENGTH (counts, degrees, factors, names,
 // texels...). The scan parses the sources (no execution): option reads `v.name`, nested `v.a.b`,
-// destructuring `{ a, b } = v`, and follows the args object into helper functions called with it.
+// bracket literals `v['name']`, destructuring `{ a, b } = v` and destructured parameters
+// `function f({ a, b: c, ...rest })`, aliases `const c = v.a`, and follows the args object (and a
+// loaded definition) into every helper it is passed to, bare, spread or as an object-literal property,
+// to a fixpoint (no depth limit). Model ops are discovered by reachability: an op whose call graph
+// reaches the model store accessor (modelops.js models / getModel / modelDefs, the engine.models map);
+// modelFileReaders() asserts that nothing else reads model files.
 // It is not a parser, but it sees every branch, which a runtime proxy of default calls does not.
+// What it still CANNOT see (keep these out of op code, or classify by hand):
+// - computed keys that are not literals (v[key], v[`x_${n}`]), Object.entries(v) / for..in walks
+//   and reads through v passed in an array or a nested object literal deeper than one level;
+// - reads after v is stored somewhere else (this.x = v, a Map, a closure variable of another name)
+//   or re-bound by plain assignment (x = v) rather than const / let / a parameter;
+// - calls through a variable, a method of an object or a dynamic import (fn(v) where fn is a value,
+//   obj.helper(v), BASE.build(...)): only named functions are followed, resolved from the calling
+//   file (its own definition, then its `import { name } from './x.js'`, then the only definition
+//   anywhere), so a name imported through a re-export or a namespace import is not followed;
+// - functions defined in a form the indexer does not recognise (class bodies, getters, object
+//   properties written `key: (a) => ...`).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src');
-const files = () => [...fs.readdirSync(SRC).filter((f) => f.endsWith('.js')).map((f) => path.join(SRC, f)), ...fs.readdirSync(path.join(SRC, 'model')).filter((f) => f.endsWith('.js')).map((f) => path.join(SRC, 'model', f))];
+/** Every .js under src (top level first, then src/model, then the other folders), plus addScanSource files. */
+const EXTRA = [];
+let FILES = null;
+const files = () => {
+  if (FILES) return FILES;
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? walk(path.join(d, x.name)) : x.name.endsWith('.js') ? [path.join(d, x.name)] : []));
+  const top = fs.readdirSync(SRC).filter((f) => f.endsWith('.js')).map((f) => path.join(SRC, f));
+  const model = fs.readdirSync(path.join(SRC, 'model')).filter((f) => f.endsWith('.js')).map((f) => path.join(SRC, 'model', f));
+  const rest = walk(SRC).filter((f) => !top.includes(f) && !model.includes(f));
+  FILES = [...top, ...model, ...rest, ...EXTRA];
+  return FILES;
+};
+/** Index one more source file (the scan bite fixtures); resets the caches. */
+export function addScanSource(file) { if (!EXTRA.includes(file)) EXTRA.push(file); FILES = null; INDEX = null; GRAPH = null; }
 let INDEX = null;
+let GRAPH = null;
 const esc = (s) => s.replace(/[$]/g, '\\$');
 
 /** Text from the `{` at `open` to its matching `}` (strings and comments skipped). */
@@ -51,10 +81,12 @@ function index() {
       const p = params(src, open);
       const rest = src.slice(p.end + 1, p.end + 40);
       const bm = rest.match(/^\s*(=>)?\s*\{/);
-      if (!bm) continue;
-      const body = block(src, p.end + 1 + rest.indexOf('{'));
+      let body;
+      if (bm) body = block(src, p.end + 1 + rest.indexOf('{'));
+      else if (m[2] && /^\s*=>/.test(rest)) { const e = src.indexOf('\n', p.end + 1); body = src.slice(p.end + 1, e < 0 ? undefined : e); } // const f = (a) => expression
+      else continue;
       if (!INDEX.has(name)) INDEX.set(name, []);
-      INDEX.get(name).push({ file, params: p.names, raw: p.raw, body });
+      INDEX.get(name).push({ name, file, params: p.names, raw: p.raw, body });
     }
   }
   return INDEX;
@@ -70,10 +102,37 @@ export function fnSource(fn) {
   return { params: p.names, raw: p.raw, body, file };
 }
 /** Named function in the sources (first definition in `file` when given, else the only one). */
+// file: a full path (resolution from that file: its own definition, else the module it imports the
+// name from, else the only definition anywhere) or a basename / src-relative path (SETTINGS_SCAN)
+const IMPORTS = new Map();
+function importsOf(file) {
+  if (IMPORTS.has(file)) return IMPORTS.get(file);
+  const map = new Map();
+  try {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"](\.[^'"]+)['"]/g)) {
+      const target = path.resolve(path.dirname(file), m[2]);
+      for (const part of m[1].split(',')) { const [orig, local] = part.trim().split(/\s+as\s+/); if (orig) map.set((local || orig).trim(), target); }
+    }
+  } catch { /* not a file */ }
+  IMPORTS.set(file, map);
+  return map;
+}
 export function namedFn(name, file = null) {
   const list = index().get(name) || [];
-  const hit = (file && list.find((x) => x.file.endsWith(file.replace(/\//g, path.sep)))) || list[0];
-  return hit || null;
+  if (!file) return list[0] || null;
+  if (path.isAbsolute(file)) {
+    const own = list.find((x) => x.file === file);
+    if (own) return own;
+    const from = importsOf(file).get(name);
+    if (from) return list.find((x) => x.file === from) || null;
+    // the only definition anywhere, unless this file defines the name itself in a form not indexed
+    if (list.length !== 1) return null;
+    try { if (new RegExp(`(?:function\\s+|(?:const|let|var)\\s+)${esc(name)}\\b`).test(fs.readFileSync(file, 'utf8'))) return null; } catch { /* not a file */ }
+    return list[0];
+  }
+  const rel = file.replace(/\//g, path.sep);
+  return list.find((x) => x.file.endsWith(path.sep + rel)) || list[0] || null;
 }
 
 const SCALAR = (v, k) => new RegExp(`(?:\\b(?:n|num|Number|fin|int|round)\\(\\s*${esc(v)}\\.${k}\\b|${esc(v)}\\.${k}\\s*(?:\\?\\?|\\|\\|)\\s*-?\\d)`);
@@ -93,6 +152,9 @@ export function readsOf(body, v) {
     if (!chain.length) continue;
     out.push({ path: chain.slice(0, 2), scalar: SCALAR(v, chain[0]).test(body) });
   }
+  // bracket literals: v['name'] / v?.["name"] (+ .sub)
+  const bre = new RegExp(`(?<![\\w$.])${esc(v)}\\??\\.?\\[\\s*(['"])([A-Za-z_$][\\w$]*)\\1\\s*\\]((?:\\??\\.[A-Za-z_$][\\w$]*)?)`, 'g');
+  while ((m = bre.exec(body))) { if (/^\s*=[^=>]/.test(body.slice(bre.lastIndex, bre.lastIndex + 3))) continue; const sub = m[3].replace(/^\??\./, ''); out.push({ path: sub ? [m[2], sub] : [m[2]], scalar: false }); }
   const dre = new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*${esc(v)}\\b(?!\\.)`, 'g');
   while ((m = dre.exec(body))) for (const part of m[1].split(',')) { const k = part.trim().replace(/^\.\.\..*/, '').split(/[:=\s]/)[0]; if (k) out.push({ path: [k], scalar: false }); }
   return out;
@@ -119,25 +181,54 @@ function callsWith(body, v) {
   }
   return out;
 }
+/** Top-level bindings of a destructuring pattern text `{ a, b: c, d = 1, ...rest }` -> [{key, alias, rest}]. */
+function patternKeys(raw) {
+  const t = (raw || '').trim().replace(/\s*=\s*\{\s*\}\s*$/, '');
+  if (!t.startsWith('{')) return null;
+  const inner = t.slice(1, t.lastIndexOf('}'));
+  const out = [];
+  let d = 0, cur = '';
+  const push = () => {
+    const x = cur.trim(); cur = '';
+    if (!x) return;
+    if (x.startsWith('...')) { out.push({ rest: true, alias: x.slice(3).trim() }); return; }
+    const m = x.match(/^([A-Za-z_$][\w$]*)\s*(?::\s*([A-Za-z_$][\w$]*))?/);
+    if (m) out.push({ key: m[1], alias: m[2] || m[1] });
+  };
+  for (const c of inner) { if ('({['.includes(c)) d++; if (')}]'.includes(c)) d--; if (c === ',' && d === 0) push(); else cur += c; }
+  push();
+  return out;
+}
 /**
- * Reads of the args object of fn (param `pos`) plus of every helper it is passed to (depth 3).
- * -> [{path, scalar, where}]
+ * Reads of the args object of fn (param `pos`) plus of every helper it is passed to, followed to a
+ * fixpoint (each helper / parameter once). A destructured parameter `{ a, b: c, ...rest }` reads a and
+ * b (c and rest are followed further). -> [{path, scalar, where}]
  */
-export function deepReads(src, pos = 0, depth = 3, seen = new Set()) {
+export function deepReads(src, pos = 0, seen = new Set()) {
+  const where0 = src.file ? path.basename(src.file) : '?';
   const v = src.params[pos];
-  if (!v) return [];
-  const out = readsOf(src.body, v).map((r) => ({ ...r, where: src.file ? path.basename(src.file) : '?' }));
+  if (!v) {
+    const keys = patternKeys(src.raw?.[pos]);
+    if (!keys) return [];
+    const out = [];
+    for (const k of keys) {
+      if (k.rest) { out.push(...deepReads({ ...src, params: [k.alias], raw: [k.alias] }, 0, seen).map((r) => ({ ...r, where: `${r.where} (...${k.alias})` }))); continue; }
+      out.push({ path: [k.key], scalar: false, where: `${where0} (destructured parameter)` });
+      for (const r of deepReads({ ...src, params: [k.alias], raw: [k.alias] }, 0, seen)) out.push({ ...r, path: [k.key, r.path[0]], scalar: false });
+    }
+    return out;
+  }
+  const out = readsOf(src.body, v).map((r) => ({ ...r, where: where0 }));
   // aliases of a nested object (const pl = a.panel_lines ?? null): their reads are nested reads
   const are = new RegExp(`(?:const|let)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${esc(v)}\\??\\.([A-Za-z_$][\\w$]*)\\s*(?:[;,\\n)]|\\?\\?|\\|\\|)`, 'g');
   let am;
-  while ((am = are.exec(src.body))) for (const r of readsOf(src.body, am[1])) out.push({ ...r, path: [am[2], r.path[0]], scalar: false, where: `${src.file ? path.basename(src.file) : '?'} (${am[1]} = ${v}.${am[2]})` });
-  if (depth <= 0) return out;
+  while ((am = are.exec(src.body))) for (const r of readsOf(src.body, am[1])) out.push({ ...r, path: [am[2], r.path[0]], scalar: false, where: `${where0} (${am[1]} = ${v}.${am[2]})` });
   for (const c of callsWith(src.body, v)) {
-    const key = `${c.name}/${c.pos}`;
+    const h = namedFn(c.name, src.file);
+    if (!h) continue;
+    const key = `${h.file}:${c.name}/${c.pos}/${c.prop || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const h = namedFn(c.name, src.file ? path.basename(src.file) : null);
-    if (!h) continue;
     let hh = h;
     if (c.prop) { // destructured parameter: { args = {} } or { args: alias }
       const m = (h.raw?.[c.pos] || '').match(new RegExp(`[{,\\s]${esc(c.prop)}\\s*(?::\\s*([A-Za-z_$][\\w$]*))?\\s*(?:=|,|\\})`));
@@ -145,7 +236,7 @@ export function deepReads(src, pos = 0, depth = 3, seen = new Set()) {
       const params = [...h.params]; params[c.pos] = m[1] || c.prop;
       hh = { ...h, params };
     }
-    if (hh.params[c.pos]) out.push(...deepReads(hh, c.pos, depth - 1, seen).map((r) => ({ ...r, where: `${r.where} via ${c.name}` })));
+    if (hh.params[c.pos] || patternKeys(hh.raw?.[c.pos])) out.push(...deepReads(hh, c.pos, seen).map((r) => ({ ...r, where: `${r.where} via ${c.name}` })));
   }
   return out;
 }
@@ -176,26 +267,58 @@ export function scanParts(fns, tables, kind) {
 }
 
 // ---------- discovery from the op registry ----------
-const LOADER = /\b(?:getModel|modelDefs|fpDef|expandDef|unitDef)\s*\(|\bmodels\((?:this|engine)\)/;
+// The model store: modelops.js models() (and getModel / modelDefs over it), the engine.models map. A
+// function loads a model when its body touches the store or a definition transformer (fpDef, expandDef,
+// unitDef), or calls (transitively, to a fixpoint) a function that does.
+const LOADER = /(?<![\w$])(?<!(?:^|[^.])\.)(?:getModel|modelDefs|models|fpDef|expandDef|unitDef)\s*\(|\.models\??\.get\(|\bthis\.models\(\)/;
 const SKIP_CALLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'Number', 'String', 'Boolean', 'Array', 'Object', 'Math', 'JSON', 'Error', 'Set', 'Map', 'require']);
-/** Does fn (or a function it calls, depth levels down) load a stored model definition? */
-export function loadsModel(src, depth = 2, seen = new Set()) {
+const CALL_RE = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)\s*\(/g;
+const callees = (src) => { const out = new Set(); let m; const re = new RegExp(CALL_RE); while ((m = re.exec(src.body))) if (!SKIP_CALLS.has(m[1])) out.add(m[1]); return out; };
+/** Set of "file:name" of every indexed function that reaches the model store (fixpoint). */
+function loaderSet() {
+  if (GRAPH) return GRAPH;
+  const all = [];
+  for (const [name, defs] of index()) for (const d of defs) all.push({ id: `${d.file}:${name}`, d });
+  const hits = new Set(all.filter((x) => LOADER.test(x.d.body)).map((x) => x.id));
+  const edges = all.map((x) => ({ id: x.id, to: [...callees(x.d)].map((n) => namedFn(n, x.d.file)).filter(Boolean).map((h) => `${h.file}:${h.name}`) }));
+  for (let changed = true; changed;) { changed = false; for (const e of edges) if (!hits.has(e.id) && e.to.some((t) => hits.has(t))) { hits.add(e.id); changed = true; } }
+  GRAPH = hits;
+  return hits;
+}
+/** Does fn (or anything it calls, to a fixpoint) load a stored model definition? */
+export function loadsModel(src) {
   if (LOADER.test(src.body)) return true;
-  if (depth <= 0) return false;
-  const re = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)\s*\(/g;
-  let m;
-  while ((m = re.exec(src.body))) {
-    const n = m[1];
-    if (SKIP_CALLS.has(n) || seen.has(n)) continue;
-    seen.add(n);
-    const h = namedFn(n, src.file ? path.basename(src.file) : null);
-    if (h && loadsModel(h, depth - 1, seen)) return true;
+  const L = loaderSet();
+  for (const n of callees(src)) {
+    const h = namedFn(n, src.file);
+    if (h && L.has(`${h.file}:${n}`)) return true;
   }
   return false;
 }
 /** Ops of the engine registry that can load a model definition -> sorted names. */
 export function modelOpNames(OPS) {
   return Object.entries(OPS).filter(([, fn]) => typeof fn === 'function' && loadsModel(fnSource(fn.inner || fn))).map(([n]) => n).sort();
+}
+/**
+ * Every place in the sources that reads model files (readFileSync / readdirSync on the models folder,
+ * directly or through a path helper that joins 'models') -> ["file fn"]. Only the store accessor may.
+ */
+export function modelFileReaders() {
+  const out = new Set();
+  for (const f of files()) {
+    const src = fs.readFileSync(f, 'utf8');
+    // path helpers of this file whose definition joins a 'models' folder (one line or a function body)
+    const helpers = new Set([...src.matchAll(/(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=[^\n]*path\.join\([^)\n]*['"`]models['"`]/g)].map((m) => m[1]));
+    for (const [name, defs] of index()) if (defs.some((d) => d.file === f && /path\.join\([^)]*['"`]models['"`]/.test(d.body))) helpers.add(name);
+    const ref = new RegExp(`['"\`]models['"\`/]|/models/|${[...helpers].map((h) => `\\b${esc(h)}\\(`).join('|') || '$^'}`);
+    for (const [i, line] of src.split('\n').entries()) {
+      if (!/\b(?:readFileSync|readdirSync|readFile)\s*\(/.test(line) || !ref.test(line)) continue;
+      const before = src.split('\n').slice(0, i + 1).reverse().find((l) => /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+[\w$]+|(?:const|let)\s+[\w$]+\s*=|[\w$]+\s*\([^)]*\)\s*\{|[\w$]+\s*:\s*\()/.test(l)) || '';
+      const fn = (before.match(/function\s+([\w$]+)|(?:const|let)\s+([\w$]+)|^\s*([\w$]+)\s*[:(]/) || []).slice(1).find(Boolean) || '?';
+      out.add(`${path.relative(SRC, f).replace(/\\/g, '/')} ${fn}`);
+    }
+  }
+  return [...out].sort();
 }
 /**
  * Arg reads of every model op (args object = first parameter, followed into helpers) must be
@@ -228,12 +351,19 @@ export function scanActions(OPS, ACTION_ARGS) {
 export function scanDefReads(OPS, DEF_FIELDS) {
   const flags = new Set();
   const known = (k) => (DEF_FIELDS.converted || []).includes(k) || (DEF_FIELDS.not || []).includes(k);
-  const LOAD = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:expandDef|getModel|freshDef|unitDef|toInternal|fpDef)\s*\(|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*modelDefs\([^)]*\)\.get\(/g;
+  const LOAD = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:expandDef|getModel|freshDef|unitDef|toInternal|fpDef)\s*\(|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:modelDefs|models)\([^)]*\)\.get\(|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const L = loaderSet();
   for (const op of modelOpNames(OPS)) {
     const src = fnSource(OPS[op].inner || OPS[op]);
     const vars = new Set();
     let m;
-    while ((m = LOAD.exec(src.body))) vars.add(m[1] || m[2]);
+    const re = new RegExp(LOAD);
+    while ((m = re.exec(src.body))) {
+      if (m[1] || m[2]) { vars.add(m[1] || m[2]); continue; }
+      // const def = someHelper(...) where the helper reaches the store and returns a definition (named *def* / model)
+      const h = namedFn(m[4], src.file);
+      if (h && L.has(`${h.file}:${m[4]}`) && /def|model/i.test(m[3]) && !/^(?:build|built)/.test(m[3])) vars.add(m[3]);
+    }
     for (const v of vars) for (const r of deepReads({ ...src, params: [v] })) if (!known(r.path[0]) && !/^(length|map|filter|some|every|find|forEach|entries|keys)$/.test(r.path[0])) flags.add(`def ${op}: ${v}.${r.path[0]} (${r.where})`);
   }
   return [...flags].sort();

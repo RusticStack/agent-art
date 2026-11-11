@@ -10,7 +10,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { bvhOf } from './bake.js';
 import { blendOver } from './color.js';
-import { isSmooth, texelScale, UNITS_PER_METRE } from './model/style.js';
+import { isSmooth, texelScale, unwrapLengths, UNITS_PER_METRE } from './model/style.js';
 
 const LAYERS = ['base', 'cohesion', 'paint', 'emissive', 'metal', 'rough', 'height', 'masks', 'guide'];
 const HIDDEN = new Set(['metal', 'rough', 'height', 'masks', 'guide']);
@@ -46,21 +46,8 @@ function metreMessage(msg) {
   const k = UNITS_PER_METRE, got = Number(m[5]);
   return `unwrap: ${m[1]} must be ${+(Number(m[3]) / k).toFixed(5)}..${+(Number(m[4]) / k).toFixed(5)} m in style smooth (got ${Number.isFinite(got) ? `${+(got / k).toFixed(5)} m` : m[5]})`;
 }
-const UNWRAP_LENGTHS = { max_island: 'n', cohesion: { ao: { distance: 'n' }, contact: { width: 'n' }, grime: { height: 'n', noise: 'n' }, overlays: 'list:noise', courses: { h: 'n', len: 'n', joint: 'int' } } };
-/** Smooth unwrap spec (metres) -> internal units (joint widths round to whole units, at least 1). */
-function unwrapToInternal(spec, table = UNWRAP_LENGTHS) {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return spec;
-  const k = UNITS_PER_METRE, out = { ...spec };
-  const num = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
-  for (const [f, kind] of Object.entries(table)) {
-    const v = spec[f];
-    if (kind === 'n' && num(v)) out[f] = Number(v) * k;
-    else if (kind === 'int' && num(v)) out[f] = Math.max(1, Math.round(Number(v) * k));
-    else if (kind === 'list:noise' && Array.isArray(v)) out[f] = v.map((x) => (x && typeof x === 'object' && num(x.noise) ? { ...x, noise: Number(x.noise) * k } : x));
-    else if (typeof kind === 'object') out[f] = unwrapToInternal(v, kind);
-  }
-  return out;
-}
+/** Smooth unwrap spec (metres) -> internal units: style.js unwrapLengths (the same table the style switch uses). */
+const unwrapToInternal = (spec) => unwrapLengths(spec, UNITS_PER_METRE);
 /** Part index set from a list of indices / names (unknown names throw). */
 function partSet(def, list, what) {
   if (!list) return null;
