@@ -1,0 +1,10 @@
+{"action":"create","name":"lp_scene","style":"smooth","scene":{"ground":"deck","seed":4,"paths":[{"name":"walkway","points":[[-14,10],[0,10],[0,6]],"width":2}]},"parts":[
+ {"type":"model","model":"lp_deck","name":"deck"},
+ {"type":"model","model":"lp_ship","name":"ship","at":[0,0,0],"yaw":30},
+ {"type":"model","model":"lp_booth","name":"booth","at":[-11,0,-11],"facing":"ship"},
+ {"type":"model","model":"lp_light","name":"pad_light","repeat":{"ring":{"count":8,"r":7}}},
+ {"type":"group","name":"rails_ns","mirror":"z","parts":[{"type":"model","model":"lp_rail","name":"rail","at":[0,0,-14.8],"repeat":{"row":{"count":9,"step":3.2}}}]},
+ {"type":"group","name":"rails_ew","yaw":90,"mirror":"z","parts":[{"type":"model","model":"lp_rail","name":"rail_e","at":[0,0,-14.8],"repeat":{"row":{"count":9,"step":3.2}}}]},
+ {"type":"model","model":"lp_light","name":"walk_light","repeat":{"along":{"path":"walkway","spacing":4,"side":"both"}}},
+ {"type":"scatter","name":"crates","model":"lp_crate","within":[[-14,-6],[-6,-6],[-6,-14],[-14,-14]],"count":12,"avoid":["walkway","booth"],"scale_range":[0.8,1.2],"seed":2}
+]}

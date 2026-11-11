@@ -1,0 +1,1 @@
+{"action":"create","name":"ms_lamp","origin":"bottom","parts":[{"type":"cylinder","r":3,"h":110,"color":"#333"},{"type":"box","w":16,"h":8,"d":16,"at":[0,110,0],"color":"#ffe080"}]}

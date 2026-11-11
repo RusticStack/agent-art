@@ -763,6 +763,16 @@ const TWINS = {
     ] });
     return { g: worldGeo(exportGLB(e, 'r').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles]) } };
   },
+  // E1 scene documents: placement, next_to / on anchors / facing points, ring / along / row / grid repeats,
+  // jitter, scatter min_distance / clearance / lift / within / avoid circles + polygons, paths, regions, zones
+  'model_create (scene)': (e, k, st) => {
+    e.run('model_create', { name: 'base', unwrap: false, ...st, parts: [{ type: 'box', w: 16 * k, h: 16 * k, d: 16 * k, color: '#558855' }] });
+    const c = e.run('model_create', { name: 's', ...st, ...SCENE_DEF(k) });
+    const ck = e.run('model_check', { name: 's' });
+    const u = e.run('model_update', { name: 's', set: { a: { move: [8 * k, 0, 0] } } });
+    const sc = (r) => ({ bounds: r.bounds_m, tris: r.triangles, objects: r.objects, placed: r.scatter.map((x) => [x.placed, x.min_distance_m]), issues: r.issues });
+    return { g: worldGeo(exportGLB(e, 's', { instances: false }).g), reply: { create: sc(c.scene), update: sc(u.scene), coverage: ck.coverage, plan: ck.plan.rows.join('|'), cell: ck.plan.cell_m, n: ck.issues.length } };
+  },
   // P1.2 bevels: bevel {width} is a length on box (plain, taper, insets), cylinder / cone, shape / loft, tube / sweep, wing_panel
   'model_create (bevel)': (e, k, st) => {
     const B = (w, s = 2) => ({ width: w * k, segments: s });
@@ -1094,6 +1104,20 @@ const ROUNDED_PARTS = (k) => [
   { type: 'sweep', path: [[0, 0, 0], [30 * k, 0, 0]], profile: [[0, 0], [6 * k, 0], [6 * k, 6 * k], [0, 6 * k]], spline: true, at: [0, 40 * k, 0], color: '#58504a' },
   { type: 'dome', r: 20 * k, h: 12 * k, corner_radius: 2 * k, at: [0, 0, -60 * k], color: '#6a5a7a' },
 ];
+/** A scene (package E1) with every scene length: k = 1 (px) or 1/32 (metres). Needs a 'base' model (a 16 px cube). */
+const SCENE_DEF = (k) => ({ unwrap: false,
+  scene: { ground: 'g', seed: 3, paths: [{ name: 'p', points: [[-60 * k, 4 * k], [60 * k, -4 * k]], width: 16 * k }], regions: [{ name: 'r', polygon: [[-60 * k, -60 * k], [60 * k, -60 * k], [60 * k, 60 * k]] }], zones: [{ name: 'z', polygon: [[-100 * k, -100 * k], [0, -100 * k], [0, 100 * k], [-100 * k, 100 * k]] }], open: ['r', [[70 * k, 70 * k], [90 * k, 70 * k], [90 * k, 90 * k]]] },
+  parts: [
+    { type: 'model', model: 'base', name: 'g', scale: [8, 0.25, 8], at: [0, -4 * k, 0] },
+    { type: 'model', model: 'base', name: 'a', at: [-30 * k, 2 * k, -30 * k], yaw: 30 },
+    { type: 'model', model: 'base', next_to: 'a', side: '+x', gap: 8 * k, facing: [40 * k, 40 * k] },
+    { type: 'model', model: 'base', at: [-30 * k, 0, 30 * k], on: 'a.top' },
+    { type: 'group', name: 'gr', at: [30 * k, 0, 30 * k], yaw: 10, parts: [{ type: 'model', model: 'base', at: [4 * k, 0, 0] }], repeat: { ring: { count: 3, r: 20 * k, angle: 15 }, jitter: 2 * k, seed: 5 } },
+    { type: 'model', model: 'base', at: [0, 0, 2 * k], repeat: { along: { path: 'p', spacing: 40 * k, side: 'both', offset: 20 * k, start: 10 * k } } },
+    { type: 'model', model: 'base', name: 'rw', at: [-40 * k, 0, -40 * k], repeat: { row: { count: 3, step: [24 * k, 0, 0] } }, overrides: { rw_1: { move: [0, 0, 6 * k] }, rw_2: { at: [0, 2 * k, 0], yaw: 20 }, rw_3: { remove: true } } },
+    { type: 'model', model: 'base', at: [40 * k, 0, -40 * k], repeat: { grid: { count: [2, 2], step: [20 * k, 20 * k] } } },
+    { type: 'scatter', model: 'base', on: 'g', count: 6, min_distance: 20 * k, avoid: ['p', { circle: [0, 0, 10 * k] }, { polygon: [[50 * k, 50 * k], [64 * k, 50 * k], [64 * k, 64 * k]] }], clearance: 2 * k, lift: 1 * k, within: [[-64 * k, -64 * k], [64 * k, -64 * k], [64 * k, 64 * k], [-64 * k, 64 * k]], seed: 2 },
+  ] });
 /** A pixel model carrying every stored length kind of DEF_LENGTHS (rigid) + a skinned one (skeleton, skin). */
 function everyLengthModels(e) {
   e.run('create', { name: 'stone_h', width: 16 });
@@ -1129,7 +1153,9 @@ function everyLengthModels(e) {
   e.run('model_skin', { name: 'sk', skin: { method: 'heat', blend: 2, paint: [{ bone: 'c', region: { sphere: [0, 64, 0, 8] }, weight: 1 }], shapes: { bulge: { sculpt: [{ sphere: [0, 32, 0, 10], inflate: 2 }] } } } });
   e.run('model_animate', { name: 'sk', clip: 'slide', keys: [{ t: 0, bones: { b: { at: [16, 0, 0] } } }, { t: 1, bones: { b: { at: [0, 0, 0], rot: [0, 0, 20] } } }] });
   e.run('model_pose', { name: 'sk', pose: 'lean', bones: { b: { rot: [10, 0, 0], at: [0, 2, 0] } } });
-  return ['all', 'nest', 'mo', 'sk'];
+  // a scene document (E1): scene paths / regions / zones, relative placement, groups, repeats, scatter
+  e.run('model_create', { name: 'scn', ...SCENE_DEF(1) });
+  return ['all', 'nest', 'mo', 'sk', 'scn'];
 }
 const STAMP = new Set(['created', 'updated']);
 // a stored pixel scale of 32 is the default (the switch back to pixel leaves it unset)
