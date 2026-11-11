@@ -141,7 +141,8 @@ export function meshOpsFor(api) {
     fs.writeFileSync(path.join(dir, `${out}.mesh.bin.tmp`), packMesh(mesh));
     fs.renameSync(path.join(dir, `${out}.mesh.bin.tmp`), path.join(dir, `${out}.mesh.bin`));
     // the result keeps the source's style, class and texel density (a smooth model stays smooth: metres, LINEAR)
-    const st = Object.fromEntries(['style', 'class', 'texel_density'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
+    // (and its normal pass settings: P1.1 normals / crease)
+    const st = Object.fromEntries(['style', 'class', 'texel_density', 'normals', 'crease'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
     const nd = { name: out, ...st, parts: [{ type: 'baked', mesh: out }], ...(def.scale !== undefined ? { scale: def.scale } : {}), ...(def.grid !== undefined ? { grid: def.grid } : {}), ...(def.project ? { project: def.project } : {}), baked: { from: def.name, ...info, at: Date.now() }, created: Date.now() };
     saveModel(engine, nd, source, `${info.action} ${def.name} -> ${out}`);
     return nd;

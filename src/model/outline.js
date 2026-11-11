@@ -6,6 +6,7 @@ import { add, sub, cross, dot, len, norm } from './math.js';
 import { Mesh } from './mesh.js';
 import { num, pos, canvasPivot, imageRef } from './args.js';
 import { uvFace, faceTexer, prism, voxelMesh } from './faces.js';
+import { bevelSpec, fitBevel, maxOffset, bevelOutline } from './bevel.js';
 
 /** Extrude an image: alpha-mask quads front/back + silhouette walls (edge texel colours). depth_map / mode voxel = relief. */
 function extrude(a, ctx) {
@@ -54,6 +55,9 @@ function extrude(a, ctx) {
       m.face(tex, P, n, P.map(uvOf));
     }
   }
+  // P1.2: a pixel silhouette has no outline to bevel; a shading-only soft edge would shade the whole thin
+  // wall as a gradient, so the walls stay hard and the reply says what to use instead
+  if (bevelSpec(a.bevel)) m.bevel = { width: 0, segments: 0, notes: ['extrude: no bevel on a pixel silhouette (its walls stay hard); for bevelled edges use shape with points and bevel'] };
   return m;
 }
 
@@ -187,6 +191,8 @@ function shape(a, ctx) {
   const d = pos(a.d, 8, 'd'), ft = faceTexer(a, ctx), tile = a.tile !== false;
   // rounded corners / curved runs (path2d grammar); plain [x,y] outlines keep the original path below
   const ex = expandPath2D(a.points, a, { closed: true, name: 'points' });
+  const bev = bevelSpec(a.bevel);
+  if (bev) return bevelShape(a, ex, P, d, ft, tile, bev);
   if (!ex.plain) return roundedShape(a, ex, P, d, ft, tile);
   const pts = a.points.map((p) => (P.pre ? P.pre(p) : [Number(p[0]), Number(p[1])]));
   if (pts.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('shape points must be [[x,y], ...] numbers');
@@ -229,6 +235,58 @@ function roundedShape(a, ex0, P, d, ft, tile) {
   }
   local.map(P.fp, P.fp);
   if (ex.notes.length) local.notes = ex.notes;
+  return local;
+}
+
+/**
+ * P1.2: shape / loft with both cap rims bevelled (plain or rounded outline, every plane, scale_end /
+ * shift_end lofts). Bevel strips are tagged soft; widths are clamped to the outline's inset room and
+ * the depth (with a note).
+ */
+function bevelShape(a, ex0, P, d, ft, tile, bev) {
+  let pts, smooth = null;
+  const notes = [], exNotes = [];
+  if (ex0.plain) {
+    pts = a.points.map((p) => (P.pre ? P.pre(p) : [Number(p[0]), Number(p[1])]));
+    if (pts.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('shape points must be [[x,y], ...] numbers');
+    pts = pts.filter((p, i) => { const q = pts[(i + pts.length - 1) % pts.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6; });
+    if (area2(pts) < 0) pts = pts.reverse();
+  } else {
+    let ex = mapPath2D(ex0, (p) => (P.pre ? P.pre(p) : p), (v) => (P.pre ? P.pre(v) : v));
+    if (pathArea2D(ex) < 0) ex = reversePath2D(ex);
+    pts = ex.pts; smooth = ex.smooth;
+    exNotes.push(...ex.notes);
+  }
+  const [z0, z1] = P.z(d);
+  const id = { s: [1, 1], t: [0, 0] };
+  let end = id, about = [0, 0];
+  if (a.scale_end !== undefined || a.shift_end !== undefined) {
+    const s = [].concat(a.scale_end ?? 1, a.scale_end ?? 1).slice(0, 2).map((v) => num(v, 1, 'scale_end'));
+    if (s.some((v) => v < 0)) throw new Error('scale_end must be >= 0');
+    let sh = a.shift_end ? [num(a.shift_end[0], 0, 'shift_end'), num(a.shift_end[1], 0, 'shift_end')] : [0, 0];
+    if (P.pre) sh = P.pre(sh);
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    about = a.about ? (P.pre ? P.pre(a.about) : a.about.map(Number)) : [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+    end = { s, t: sh };
+  }
+  const room = maxOffset(pts), local = new Mesh();
+  // a collapsed loft end (scale 0) has no rim to bevel: build it as before
+  const fit = end.s[0] * end.s[1] > 0 ? fitBevel(bev, Math.min(d, 2 * room), Math.min(0.45 * d, 0.45 * room), notes) : null;
+  if (!fit) {
+    if (!(end.s[0] * end.s[1] > 0) || !notes.length) notes.push(end.s[0] * end.s[1] > 0 ? 'bevel too small for this part: edges stay sharp' : 'no geometric bevel on a loft that ends in a line or point (scale_end 0): edges stay sharp');
+    const plain = ex0.plain ? null : mapPath2D(ex0, (p) => (P.pre ? P.pre(p) : p), (v) => (P.pre ? P.pre(v) : v));
+    const fl = (nl) => ft(P.fp(nl));
+    if (plain) roundedLoft(local, pathArea2D(plain) < 0 ? reversePath2D(plain) : plain, z0, z1, fl, tile, end, id, about);
+    else loftPoly(local, pts, z0, z1, fl, tile, end, undefined, about);
+  } else {
+    const mode = tile ? 1 : 0;
+    const emit = (Q, N, nominal, soft) => { const t = ft(P.fp(nominal)); const f = local.face(t, Q, N, uvFace(Q, nominal, t, tile), nominal, mode); if (soft) f.soft = true; return f; };
+    const capEmit = (Q, n, tris) => { const t = ft(P.fp(n)); local.polygon(t, Q, n, uvFace(Q, n, t, tile), tris, mode); };
+    bevelOutline(pts, smooth, z0, z1, fit.e, fit.seg, end, id, about, emit, capEmit);
+  }
+  local.map(P.fp, P.fp);
+  local.bevel = { width: fit ? fit.e : 0, segments: fit ? fit.seg : 0, ...(notes.length ? { notes } : {}) };
+  if (exNotes.length) local.notes = exNotes;
   return local;
 }
 

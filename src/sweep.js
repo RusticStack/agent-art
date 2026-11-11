@@ -8,6 +8,8 @@ import { triangulate } from './poly2d.js';
 import { trimStrips, normTrim } from './surface.js';
 import { curTexelScale } from './model/style.js';
 import { expandPath2D, reversePath2D, pathArea2D } from './path2d.js';
+import { bevelSpec, fitBevel, maxOffset, offsetPoly, rimProfile } from './model/bevel.js';
+import { rmFrames } from './model/frames.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -122,6 +124,21 @@ export function sweep(a, ctx) {
   if (P.length < 2) throw new Error('sweep path has fewer than 2 distinct points');
   const sec = section(a);
   const n = P.length, ns = sec.pts.length;
+  // P1.2 end bevels: capped ends pull back by the bevel width; the rim rings are added after the frames
+  const caps0 = a.caps ?? !closed;
+  const bevEnds = !closed && caps0 ? (caps0 === 'start' ? [0] : caps0 === 'end' ? [n - 1] : [0, n - 1]) : [];
+  const bev = bevEnds.length ? bevelSpec(a.bevel) : null;
+  let fit = null;
+  const bevNotes = [];
+  if (bev) {
+    const room = maxOffset(sec.pts), seg0 = len(sub(P[1], P[0])), segN = len(sub(P[n - 1], P[n - 2]));
+    const endRoom = 0.45 * Math.min(bevEnds.includes(0) ? seg0 : Infinity, bevEnds.includes(n - 1) ? segN : Infinity);
+    fit = fitBevel(bev, 2 * room, Math.min(0.45 * room, endRoom), bevNotes);
+    if (fit) {
+      if (bevEnds.includes(0)) P[0] = add(P[0], mul(norm(sub(P[1], P[0])), fit.e));
+      if (bevEnds.includes(n - 1)) P[n - 1] = add(P[n - 1], mul(norm(sub(P[n - 2], P[n - 1])), fit.e));
+    } else if (!bevNotes.length) bevNotes.push('bevel too small for this part: ends stay sharp');
+  } else if (a.bevel !== undefined && a.bevel !== null && a.bevel !== false && (closed || !caps0)) bevelSpec(a.bevel); // validated; an open or closed end has no rim
   const segT = (i) => norm(sub(P[closed ? (i + 1) % n : Math.min(n - 1, i + 1)], P[closed ? i : Math.min(n - 2, i)]));
   // tangents: polyline corners use the bisector (mitre), smooth paths the central difference
   const T = P.map((_, i) => {
@@ -131,10 +148,15 @@ export function sweep(a, ctx) {
     return norm(add(tin, tout));
   });
   // rotation-minimising frames (double reflection would be overkill for these spans: parallel transport)
-  const up0 = a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
+  // up:"auto" | "world" (P1.4): the shared rotation-minimising frames (model/frames.js), seeded where
+  // the path is not vertical, so a path that starts straight up keeps the profile's up = world up once
+  // it levels out; "world" also keeps the section level along the whole path. Default (a vector or
+  // nothing): the original frames, unchanged.
+  const rm = a.up === 'auto' || a.up === 'world';
+  const up0 = rm ? [0, 1, 0] : a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
   let N0 = norm(sub(up0, mul(T[0], dot(up0, T[0]))));
-  const F = [{ N: N0, B: cross(T[0], N0) }];
-  for (let i = 1; i < n; i++) {
+  const F = rm ? rmFrames(P.map((p, i) => ({ p, T: T[i] })), { up: a.up, closed }).map((f) => ({ N: f.N, B: cross(f.T, f.N) })) : [{ N: N0, B: cross(T[0], N0) }];
+  for (let i = rm ? n : 1; i < n; i++) {
     const t0 = T[i - 1], t1 = T[i], ax = cross(t0, t1), s = len(ax);
     let N = F[i - 1].N;
     if (s > 1e-9) N = rot(N, mul(ax, 1 / s), Math.atan2(s, dot(t0, t1)));
@@ -143,7 +165,7 @@ export function sweep(a, ctx) {
   }
   // closed loops: spread the frame mismatch at the seam evenly as extra twist
   let seamTwist = 0;
-  if (closed) {
+  if (closed && !rm) {
     const t0 = T[n - 1], t1 = T[0], ax = cross(t0, t1), s = len(ax);
     let N = F[n - 1].N;
     if (s > 1e-9) N = rot(N, mul(ax, 1 / s), Math.atan2(s, dot(t0, t1)));
@@ -157,8 +179,8 @@ export function sweep(a, ctx) {
   const rEnd = a.r_end ?? a.radius_end;
   const taper = rEnd === undefined ? null : Number(rEnd) / Number(a.r ?? a.radius ?? 2);
   if (taper !== null && !(taper >= 0)) throw new Error('r_end must be >= 0');
-  // ring of section vertices at path point i
-  const ring = (i) => {
+  // ring of section vertices at path point i (bevel rims: at point at with the section pts, no mitre)
+  const ring = (i, at = null, pts = null) => {
     const f = F[i], tp = T[i], u = total ? L[i] / total : 0;
     const ang = twist * u + seamTwist * u;
     const c = Math.cos(ang), s = Math.sin(ang);
@@ -166,17 +188,17 @@ export function sweep(a, ctx) {
     const k = taper === null ? 1 : 1 + (taper - 1) * u;
     // mitre: stretch along the bend direction at polyline corners
     let mdir = null, mk = 1;
-    if (S[i] && (closed || (i > 0 && i < n - 1))) {
+    if (!at && S[i] && (closed || (i > 0 && i < n - 1))) {
       const tin = segT((i - 1 + n) % n), tout = segT(i), d = sub(tout, tin);
       if (len(d) > 1e-6) { mdir = norm(sub(d, mul(tp, dot(d, tp)))); mk = 1 / Math.max(0.25, dot(tp, tout)); }
     }
-    const rg = sec.pts.map(([x, y], j) => {
+    const rg = (pts || sec.pts).map(([x, y], j) => {
       let o = add(mul(B, x * k), mul(N, y * k));
       if (mdir) o = add(o, mul(mdir, dot(o, mdir) * (mk - 1)));
       // section x = -B so the profile reads (side, up) looking along the path
-      const v = { p: add(P[i], o), r: norm(o) };
+      const v = { p: add(at || P[i], o), r: norm(o) };
       // rounded section: smooth vertices carry the outline's own outward normal (2D tangent turned -90 deg)
-      if (sec.ex && sec.ex.smooth[j]) { const t = sec.ex.tan[j]; v.rn = add(mul(B, t[1]), mul(N, -t[0])); }
+      if (!pts && sec.ex && sec.ex.smooth[j]) { const t = sec.ex.tan[j]; v.rn = add(mul(B, t[1]), mul(N, -t[0])); }
       return v;
     });
     rg.frame = { N, B }; // the (twisted) section frame: rounded sections take their facing from it
@@ -203,24 +225,23 @@ export function sweep(a, ctx) {
     uvAt = (j, l) => [(wrap * perim[j]) / circ, (l * ts) / tex.height];
   }
   const m = new Mesh();
-  const spans = closed ? n : n - 1;
-  for (let i = 0; i < spans; i++) {
-    const i1 = (i + 1) % n, A = rings[i], B = rings[i1];
-    const la = L[i], lb = closed && i1 === 0 ? total : L[i1];
+  // one band of quads between two rings (pa, pb: path points the band runs between)
+  const band = (A, B, pa, pb, la, lb, soft, axial = null) => {
     for (let j = 0; j < ns; j++) {
       const j1 = (j + 1) % ns;
       const Q = [A[j].p, A[j1].p, B[j1].p, B[j].p];
       let Nv;
       const fn = norm(cross(sub(Q[1], Q[0]), sub(Q[3], Q[0])));
       // outward = away from the path
-      const mid = mul(add(add(Q[0], Q[1]), add(Q[2], Q[3])), 0.25), axis = mul(add(P[i], P[i1]), 0.5);
+      const mid = mul(add(add(Q[0], Q[1]), add(Q[2], Q[3])), 0.25), axis = mul(add(pa, pb), 0.5);
       const out = norm(sub(mid, axis));
       let nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
-      if (sec.ex) {
-        // rounded section: the facing is the profile's own outward edge normal (right on reflex walls too)
+      if (sec.ex || !sec.circle || axial) {
+        // custom / rounded section (and bevel rims): the facing is the profile's own outward edge normal (right on reflex
+        // walls and on a profile that does not surround the path; "away from the path" flipped those), plus the end's axial direction on a rim
         const p = sec.pts[j], q = sec.pts[j1], el = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ex_ = (q[0] - p[0]) / el, ey = (q[1] - p[1]) / el;
         const o3 = (R) => add(mul(R.frame.B, ey), mul(R.frame.N, -ex_));
-        nominal = dot(fn, add(o3(A), o3(B))) >= 0 ? fn : mul(fn, -1);
+        nominal = dot(fn, add(add(o3(A), o3(B)), axial || [0, 0, 0])) >= 0 ? fn : mul(fn, -1);
       }
       if (sec.ex) { const vn = (R, q) => R[q].rn || (sec.smooth ? R[q].r : nominal); Nv = [vn(A, j), vn(A, j1), vn(B, j1), vn(B, j)]; }
       else if (sec.smooth) Nv = [A[j].r, A[j1].r, B[j1].r, B[j].r];
@@ -228,6 +249,30 @@ export function sweep(a, ctx) {
       const UV = [uvAt(j, la), uvAt(j + 1, la), uvAt(j + 1, lb), uvAt(j, lb)];
       const f = m.face(tex, Q, Nv, UV, nominal, 0);
       if (trim) f.trimmed = true;
+      if (soft) f.soft = true;
+    }
+  };
+  const spans = closed ? n : n - 1;
+  for (let i = 0; i < spans; i++) {
+    const i1 = (i + 1) % n;
+    band(rings[i], rings[i1], P[i], P[i1], L[i], closed && i1 === 0 ? total : L[i1], false);
+  }
+  // P1.2 end bevels: rim rings from the wall end (k = 0) to the cap (k = seg), section pulled in on a quarter circle
+  const capRing = new Map(), capPts = new Map();
+  if (fit) {
+    const prof = rimProfile(fit.e, fit.seg);
+    for (const i of bevEnds) {
+      const out = i === 0 ? mul(T[0], -1) : T[n - 1], k = taper === null ? 1 : 1 + (taper - 1) * (total ? L[i] / total : 0);
+      let prev = rings[i], prevP = P[i], prevL = i === 0 ? 0 : total, arc = 0;
+      for (let s = 1; s <= fit.seg; s++) {
+        const r = prof[s], d = fit.e - r.back, at = add(P[i], mul(out, d)), pts = offsetPoly(sec.pts, r.o / (k || 1));
+        // v by the rim's arc length (the body's texel density), not its axial depth
+        arc += Math.hypot(r.back - prof[s - 1].back, r.o - prof[s - 1].o);
+        const R = ring(i, at, pts), l = i === 0 ? -arc : total + arc;
+        if (i === 0) band(R, prev, at, prevP, l, prevL, true, out); else band(prev, R, prevP, at, prevL, l, true, out);
+        prev = R; prevP = at; prevL = l;
+        if (s === fit.seg) { capRing.set(i, R); capPts.set(i, pts); }
+      }
     }
   }
   // caps
@@ -237,11 +282,16 @@ export function sweep(a, ctx) {
     const capT = a.cap ? ctx.tex(a.cap) : trim ? tex : tex;
     const tris = triangulate(sec.pts);
     for (const i of which) {
-      const R = rings[i].map((v) => v.p), nn = i === 0 ? mul(T[0], -1) : T[n - 1];
-      const UV = capT === tex && trim ? R.map(() => uvAt(0, 0)) : sec.pts.map(([x, y]) => [(x * ts) / capT.width + 0.5, (-y * ts) / capT.height + 0.5]);
-      m.polygon(capT, R, nn, UV, tris, 0);
+      const R = (capRing.get(i) || rings[i]).map((v) => v.p), nn = i === 0 ? mul(T[0], -1) : T[n - 1];
+      const sp = capPts.get(i) || sec.pts;
+      const UV = capT === tex && trim ? R.map(() => uvAt(0, 0)) : sp.map(([x, y]) => [(x * ts) / capT.width + 0.5, (-y * ts) / capT.height + 0.5]);
+      m.polygon(capT, R, nn, UV, capPts.has(i) ? triangulate(sp) : tris, 0);
     }
   }
+  if (bev) m.bevel = { width: fit ? fit.e : 0, segments: fit ? fit.seg : 0, ...(bevNotes.length ? { notes: bevNotes } : {}) };
   if (sec.ex && sec.ex.notes.length) m.notes = sec.ex.notes;
+  // a path that starts within 10 deg of vertical: the default frame turns a flat profile on its side
+  // where the path levels out; up:"auto" keeps it level (P1.4)
+  if (a.up === undefined && !sec.circle && Math.abs(T[0][1]) > Math.cos((10 * Math.PI) / 180)) m.notes = [...(m.notes || []), 'the path starts (nearly) vertical: the profile may stand on its side where the path levels out. Fix: up:"auto" (or "world") keeps it level'];
   return m;
 }

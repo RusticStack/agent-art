@@ -12,6 +12,8 @@ import { block, wedge, plane } from './box.js';
 import { cylinder, lathe } from './round.js';
 import { extrude, shape } from './outline.js';
 import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
+import { loft2, ribbon } from './loft2.js';
+import { unknownOptions, unknownMessage } from './options.js';
 
 export const BUILDERS = {
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
@@ -29,7 +31,16 @@ export const BUILDERS = {
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
 BUILDERS.cone = (a, ctx) => cylinder({ r_top: 0, ...a }, ctx);
-BUILDERS.loft = (a, ctx) => shape({ scale_end: 0.5, ...a }, ctx);
+// loft v2 (P1.4) when the part has sections, a spine or a named section shape; the old two-section loft otherwise
+BUILDERS.loft = (a, ctx) => {
+  if (a.sections !== undefined || a.spine !== undefined || a.shape !== undefined) return loft2(a, ctx);
+  // the old loft: a misspelt loft v2 option (sectons, spne) would silently build the old loft instead
+  const typo = unknownOptions(a, 'loft', { PART_DOCS, PART_COMMON }, LOFT_V2_KEYS);
+  if (typo.length) throw new Error(unknownMessage(typo, 'loft'));
+  return shape({ scale_end: 0.5, ...a }, ctx);
+};
+const LOFT_V2_KEYS = new Set(['sections', 'spine', 'shape', 'scale_along', 'twist', 'caps', 'up', 'around', 'rings', 'cap_length', 'length']);
+BUILDERS.ribbon = ribbon;
 // baked: a processed mesh stored by art_model boolean / remesh / decimate (<models>/<mesh>.mesh.bin).
 // Not in BUILDERS: it needs the model store (ctx.baked), like type "model".
 const bakedPart = (a, ctx) => {
@@ -51,27 +62,28 @@ export const PART_DOCS = {
   balustrade: 'w?:32,h?:16,d?:6,rail?:3,count?,baluster?:<profile canvas for lathe>',
   roof: 'w?:32 (ridge length),d?:32 (span),h?:16 (rise),style?:gable|shed, texture (slopes),side (gables)',
   rubble: 'w?:32,d?:32,count?:8,size?:[3,8],seed?,flatness?,tilt?',
-  box: 'w,h,d (default texture size), texture|faces|top|side, tile?:true, broken?, holes?, taper?:s|[sx,sy] (front +z face scaled about its centre: noses), bevel?:px (chamfered edges+corners), insets?:[{face,rect,depth,texture?,side?}] (one of taper|bevel|insets)',
+  box: 'w,h,d (default texture size), texture|faces|top|side, tile?:true, broken?, holes?, taper?:s|[sx,sy] (front +z face scaled about its centre: noses), bevel?:px | {width, segments} | "auto" (rounded edges+corners; art_help 3d section normals), insets?:[{face,rect,depth,texture?,side?}] (taper or insets, not both)',
   wedge: 'w?:32,h?:16,d?:32, top_w?:w, top_d?:0 (0 = ridge), shift?:[x,z] (top centre; default flush with the back face = ramp sloping down to the front), texture|faces',
   inset: 'box (w,h,d,texture|faces) with one panel: face?:front|back|left|right|top|bottom, rect:[u,v,w,h] px from the face top-left as seen from outside, depth?:2 (> 0 recess, < 0 raised), panel?:<texture> (panel floor, fitted once), inset_side? (panel walls); more panels: insets:[{face,rect,depth,texture,side}]',
-  cylinder: 'r?,h?,r_top?,r_bottom? (frustum; 0 = cone point),segments?:12,flat?,texture|side,cap|top|bottom, tile?:true, wrap?:once|repeat (once = one copy round, centred on +z; repeat = repeat?:n copies, seamless), u_offset?:0 (turns, + = toward +x)',
+  cylinder: 'r?,h?,r_top?,r_bottom? (frustum; 0 = cone point),segments?:12,flat?,texture|side,cap|top|bottom, tile?:true, wrap?:once|repeat (once = one copy round, centred on +z; repeat = repeat?:n copies, seamless), u_offset?:0 (turns, + = toward +x), bevel?:{width, segments}|"auto" (rims)',
   cone: 'cylinder with r_top:0 (r = base radius)',
   prism: 'cylinder with segments:6 flat',
   plane: 'texture,w?,h? (texture size), facing?:front|up, double_sided?, tile?',
-  shape: 'points:[[x,y,r?],...] (r = corner radius; [x,y,{r,n,chamfer,bezier,spline}], n = arc segments of that corner),corner_radius?,spline?:true|[i..],tolerance?,d?:8,plane?:xy (outline x,y; depth z centred)|xz (outline x,z; height y from 0)|zy (side profile [z,y]; thickness x centred), scale_end?:[sx,sy] + shift_end?:[x,y] + about?:[x,y] (loft: far cross-section scaled; xy far = +z front, xz = top, zy = -x), texture|faces',
-  loft: 'shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose',
+  shape: 'points:[[x,y,r?],...] (r = corner radius; [x,y,{r,n,chamfer,bezier,spline}], n = arc segments of that corner),corner_radius?,spline?:true|[i..],tolerance?,d?:8,plane?:xy (outline x,y; depth z centred)|xz (outline x,z; height y from 0)|zy (side profile [z,y]; thickness x centred), scale_end?:[sx,sy] + shift_end?:[x,y] + about?:[x,y] (loft: far cross-section scaled; xy far = +z front, xz = top, zy = -x), texture|faces, bevel?:{width, segments}|"auto" (cap rims)',
+  loft: 'shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose. Loft v2 (any section count, bent spine): spine?:[[x,y,z],..]|{points,curve?,tangents?,closed?}, sections:[{at?:0..1, points|shape:circle|ellipse|rect|superellipse|airfoil|teardrop, w?, h?, r?, scale?, twist?, offset?:[x,y]}], scale_along?|twist? (number, [start, end, ..] evenly spaced, or [[t,v],..]; plain scale = placement), caps?:flat|round|point|open|{start,end}, up?:auto|world|[x,y,z], around?, rings?, length? (no spine): art_help 3d section curved-bodies. bevel?:{width, segments}|"auto" on the two-section loft only (cap rims)',
+  ribbon: 'path:[[x,y,z],..] (or spine), width?:48|[w0, w1, ..]|[[t,w],..], thickness?:6|[t0, t1, ..]|[[t,th],..], corner_radius? (edge round, default thickness/2), up?:world, bank?:deg|[[t,deg],..], end?:round|taper|cut, taper?:0.15: roofs, canopies, bands',
   extrude: 'canvas,frame?,layer?,region?,depth?:4,center?:true, depth_map?:<canvas> (luminance = thickness, voxel relief), levels?, invert?, min_depth?:1, mode?:voxel',
   lathe: 'canvas (right-half profile),axis?:0,segments?:12,smooth?,simplify?:0.75 px (0 = exact pixel steps),texture?,wrap?,cap?',
-  tube: 'path:[[x,y,z],..] | from+to (+sag px = hanging cable), curve?:linear|catmull|bezier, segments?:6, r?:2, r_end? (taper), sides?:8, profile?:[[x,y,r?],..] (custom section, x side, y up; r / corner_radius / spline round it as in shape; spline = the PROFILE, not the path: path smoothing = curve), twist? deg, caps?:true|start|end|false, closed?, up?, texture (u around x wrap?, v world px along) | trim:"sheet:strip"',
+  tube: 'path:[[x,y,z],..] | from+to (+sag px = hanging cable), curve?:linear|catmull|bezier, segments?:6, r?:2, r_end? (taper), sides?:8, profile?:[[x,y,r?],..] (custom section, x side, y up; r / corner_radius / spline round it as in shape; spline = the PROFILE, not the path: path smoothing = curve), twist? deg, caps?:true|start|end|false, closed?, up?:[x,y,z]|"auto"|"world" (auto: a path that starts vertical keeps the profile level once it levels out), texture (u around x wrap?, v world px along) | trim:"sheet:strip", bevel? (capped ends)',
   sweep: 'same as tube (profile sweeps: conduits, railings, rails, hoses; spline = the profile, not the path: path smoothing = curve)',
   greeble: 'w?:64,d?:64 region on y=0 facing +y, seed?, density?:0.45 (0..1 covered), size?:[3,12] px, height?:[1,4], kinds?:[panel vent pipe conduit antenna bolts hatch heatsink nozzle dome cables tank block | "model:<name>"] or {kind:weight}, grid? px (snap), align?:grid|free, gap?:1, margin?:1, avoid?:<mask canvas>|[[u,v,w,h]], texture|color, dark?, accent?, textures?:{<kind>|main|dark|accent}, drop_lod?:auto (<= 2 px tall at LOD 1, else 2), instanced? (GPU instancing). On box/wall/floor/slab/ledge: greeble:{face, ...} | greebles:[..]',
-  hull: 'length?:320,width?:96,height?:48, plan?:[[t,half_w],..] (t 0 tail .. 1 nose), profile?:[[t,top,bottom],..], sections?:[[t,section],..]|section? (exponent 2 ellipse..8 boxy | round|pill|soft_box|diamond|box|hex|wedge|keel|flat_bottom | {points:[[x,y],..] unit, chamfer?, n?, n_bottom?}), rings?, segments?:16, crease?:40 deg, interp?:smooth|linear, panel_lines?:{rings:[t..], every?:px, seams:[u..], width:1.5, depth:1, from?, to?}, plates?:[{t:[a,b], u:[a,b], lift:1.5, texture?, mirror?:true}], carve?:{mask, depth, texture?}, texture|color, groove?, plate_texture?, cap?, uv?:tile|fit (livery canvas once over the hull), caps?:true|false|nose|tail',
+  hull: 'length?:320,width?:96,height?:48, plan?:[[t,half_w],..] (t 0 tail .. 1 nose), profile?:[[t,top,bottom],..], sections?:[[t,section],..]|section? (exponent 2 ellipse..8 boxy | round|pill|soft_box|diamond|box|hex|wedge|keel|flat_bottom | {points:[[x,y],..] unit, chamfer?, n?, n_bottom?}), rings?, segments?:16, crease?:40 deg, interp?:smooth|linear, panel_lines?:{rings:[t..], every?:px, seams:[u..], width:1.5, depth:1, from?, to?}, plates?:[{t:[a,b], u:[a,b], lift:1.5, texture?, mirror?:true}], carve?:{mask, depth, texture?}, texture|color, groove?, plate_texture?, cap?, uv?:tile|fit (livery canvas once over the hull), caps?:true|false|nose|tail. v2: profile?:teardrop|pod|bullet|cylinder|wedge|box_soft|lifting_body (+ nose, tail, max_at, belly), camber?|spine?, plan_left?, branches?:[{..hull, at, rotate, mirror}] (art_help 3d section curved-bodies)',
   truss: 'from+to | length,axis?:x|y|z, w?:12,h?, section?:box|tri|flat, style?:warren|pratt|x|k|none, bay?, chord?, brace?, frames?, texture|brace_texture',
   beam: 'from,to,s?:3 (thickness),sides?:4,caps?:true',
   revolve: 'profile:[[r,y,radius?],..] px (radius fillets that corner; corner_radius?, spline?, tolerance? as in shape: art_help 3d section rounded-2d), segments?:16, arc?:360, smooth?:true, wrap?, inside?:true|"only"',
   dome: 'r,h?:r,sphere?,rings?:4,segments?:12',
   rock: 'w?:64,h?:40,d?,seed?,detail?:1..3,rough?:0.25,flat_top?:0.15 (faceted boulder / outcrop for anchors)',
-  wing_panel: 'span?:48,root?:40,tip?,sweep?,thick?:4,tip_thick?,dihedral?:0 (90 = fin),section?:hex|diamond|flat',
+  wing_panel: 'span?:48,root?:40,tip?,sweep?,thick?:4,tip_thick?,dihedral?:0 (90 = fin),section?:hex|diamond|flat, bevel? (edges)',
   catwalk: 'len?:96 (along z),w?:40,deck?:2,texture? (default see-through grate),rails?:both|left|right|none,rail_h?:34,post_every?:32,kick?:true',
   landing_pad: 'w?:192,h?:4,round?,mark?:"H"|"07",lights?:8,color?,line?,hazard?,light_color?',
   decal: 'kind?:text|logo|arrow|chevrons|stripes, text?, font?:3x5|5x7|7x9, px?:0.5 (model px per decal pixel), color?, color2? (stripes / second colour), bg?, dir?:left|right|up|down (arrow), count?:3 (chevrons), len? (stripes), stencil? (stencil bridges), glow? (emissive): one alpha-cut quad facing +z, place it 0.2 px off a surface',
