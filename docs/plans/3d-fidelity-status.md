@@ -26,16 +26,32 @@ included; three chunk 223.8 of 225 KiB gzip, about 1.3 KiB headroom), **P0.9** b
 (form before surface, vehicles pulled forward, new environments track; plan sections 2.7, D10-D14,
 Phases Q, V, E).
 
+Also merged 2026-11-11: spikes **SV** (ships) and **SE** (places), **P0.3** headless three.js
+preview (fix round after review, not re-reviewed; gunship after edit 491 ms), **P0.1** smooth style
+(five review rounds; three.js preview is the default for smooth). Plan additions the same day:
+D15 call budgets, D16 enforced project style, D17 weapons lane (Phase G), E0, Phase X showcase
+district (owner's request, with X0 reference study). The owner's game this serves is Fragmentation
+(`KelpHect/fragmentation`, docs PR #1 open). Standing rules for briefs:
+`C:\dev-overflow\claude-tmp\briefs\rules.md` (copy into the repository if that folder is lost).
+
 ## In progress (not merged)
 
-Worktrees are under `.claude/worktrees/agent-<id>/`.
+Worktrees are under `.claude/worktrees/agent-<id>/`. Branch names are stable; use
+`git worktree list` to find the directory.
 
-| Package | Branch, last commit | Worktree id | State | Next step |
-|---|---|---|---|---|
-| P0.1 smooth style | `wp/P0.1-style-units`, `f928e82` | `a2fdd395f1957ad05` | Round 5 done (one `DEF_LENGTHS` table, scan to fixpoint, twin harness widened). Final review running; scratch `C:\dev-overflow\claude-tmp\p01-review3\r5\`. | Merge if clean; then flip `defaultPreviewRenderer` for smooth (P0.3) and align class names and metres with P0.6. |
-| P0.6 critique + `art_asset` | `wp/P0.6-critique`, `31c7477` | `a79784ee52aede84c` | Round 4 running: seated or inserted parts are intent, not errors; only shallow grazes get a move; bounded `full:true`; monotone scoring. Reviewer material `C:\dev-overflow\claude-tmp\p06-review3\`. | Fourth review. |
-| P0.3 headless preview | `wp/P0.3-headless-preview`, `db92a2d` | `a03a83473a70a801d` | Implemented; review running (scratch `C:\dev-overflow\claude-tmp\p03-review\`). Known miss: gunship preview after an edit 953 ms against a 500 ms target. | Fixes, merge. |
-| Q2, SV, SE | started 2026-11-11 | - | Benchmark 0.2 and the two spikes of plan version 3. | Review verdicts, then brief V1-V3 and E1-E2. |
+| Package | Branch | State | Next step |
+|---|---|---|---|
+| P0.6 critique + `art_asset` | `wp/P0.6-critique` (`8efa93e` round 5) | Round 5b running: `rigBound` narrowed (a bare `parent` is grouping, not rigging), then merge of `next/3d`, alignment with P0.1 units and classes, tool-list cap. Review 4 material: `C:\dev-overflow\claude-tmp\p06-review4\`. | Short fifth review of 5b and the integration, then merge. Unblocks A1, G1, E8. |
+| Q2 benchmark 0.2 | `wp/Q2-bench02` | Running: readable sheets, six-criterion rubric, multi-judge, sameness, scene briefs. | Review, merge, re-judge baseline, scene baselines. |
+| Q1 quick fixes | `wp/Q1-quick-fixes` | Running (Sonnet). | Review, merge. |
+| E0 preview for places | `wp/E0-place-preview` | Running (Sonnet). | Review, merge. |
+| P1.1 + P1.2 normals, bevels | `wp/P1.1-normals-bevels` | Running (Opus). | Review, merge. |
+| P1.4 loft and hull v2 | `wp/P1.4-loft-hull` | Running (Opus). | Review, merge; then V2, E2b. |
+| V1 + V3 ship parts, surface | `wp/V1-ship-parts` | Running (Opus). | Review, merge; then V2. |
+| E1 scene document | `wp/E1-scene` | Running (Opus). | Review, merge; then E2a, E4, E5. |
+
+Each implementer merges `next/3d` into its branch before reporting. Tool-list size is at 43,993 of
+a 44,000 cap: packages may grow it by at most 150 characters each and must report the number.
 
 ## Decisions taken since plan version 2
 
