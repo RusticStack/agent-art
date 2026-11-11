@@ -324,6 +324,17 @@ export const LENGTHS = {
   portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
+  // curved architecture (src/arch, package E2): radii, spans, heights, widths, thicknesses, paths, window bands
+  platform: { r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, thickness: 'n', kerb_h: 'n', kerb_w: 'n', lip: 'n', depth: 'n', rail_h: 'n', post_every: 'n' },
+  arc_beam: { r: 'n', span: 'n', rise: 'n', w: 'n', h: 'n', d: 'n' },
+  colonnade: { path: 'vv', r: 'n', h: 'n', spacing: 'n', column_r: 'n', beam_w: 'n', beam_h: 'n' },
+  canopy_roof: { path: 'vv', r: 'n', span: 'n', h: 'n', width: 'n', thickness: 'n', rise: 'n', camber: 'n', bow: 'n', roll: 'n', rib_every: 'n', rib_h: 'n' },
+  curved_wall: { path: 'vv', r: 'n', length: 'n', h: 'n', thickness: 'n', windows: 'vv', mullion_every: 'n', mullion_w: 'n' },
+  glass_tower: { w: 'n', d: 'n', h: 'n', points: 'path2d', ...ROUND2D, floor_h: 'n', slab: 'n', fin_depth: 'n' },
+  railing: { path: 'vv', r: 'n', h: 'n', post_every: 'n' },
+  kerb: { path: 'vv', r: 'n', w: 'n', h: 'n' },
+  ramp_path: { path: 'vv', r: 'n', length: 'n', rise: 'n', w: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
+  stair_path: { path: 'vv', r: 'n', h: 'n', w: 'n', riser: 'n', tread: 'n', landing: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -406,6 +417,17 @@ export const NOT_LENGTH = {
   glazing: ['hull', 't', 'u', 'cols', 'rows'],
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
+  // E2 curved architecture: shape words, degrees (arc, gaps, bank, twist), fractions (taper, glass_ratio, setbacks), counts, flags, colours
+  platform: ['shape', 'arc', 'edge', 'under', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
+  arc_beam: ['arc', 'section', 'glass_color'],
+  colonnade: ['arc', 'closed', 'curve', 'shaft', 'base', 'capital', 'beam', 'instanced', 'glass_color'],
+  canopy_roof: ['arc', 'closed', 'curve', 'taper', 'bank', 'end', 'panels', 'underside', 'ribs', 'supports', 'side', 'support_every', 'glass_color'],
+  curved_wall: ['arc', 'closed', 'curve', 'coping', 'glass_color'],
+  glass_tower: ['plan', 'glass_ratio', 'taper', 'twist', 'setbacks', 'crown', 'fins', 'core', 'glass_color', 'spline', 'arc_segments'],
+  railing: ['arc', 'closed', 'curve', 'infill', 'gaps', 'instanced', 'glass_color'],
+  kerb: ['arc', 'closed', 'curve', 'glass_color'],
+  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */

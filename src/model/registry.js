@@ -14,8 +14,11 @@ import { extrude, shape } from './outline.js';
 import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
 import { loft2, ribbon } from './loft2.js';
 import { unknownOptions, unknownMessage } from './options.js';
+import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
+import { ARCH_DOCS } from '../arch/docs.js';
 
 export const BUILDERS = {
+  platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path, // E2 curved architecture (src/arch)
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
   box: block({ fromTexture: true }),
   inset: block({ fromTexture: true }),
@@ -97,6 +100,7 @@ export const PART_DOCS = {
   model: 'model:"<other model>" = place another model (layouts / dioramas)',
   baked: 'mesh:"<name>" = a processed mesh saved by art_model boolean / remesh / decimate (stored beside the model as <name>.mesh.bin)',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
+  ...ARCH_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */

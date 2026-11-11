@@ -1416,7 +1416,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
       const ks = built.markers.filter((k) => WALK_KINDS.has(k.kind));
       kitMeta.walk = { areas: ks.filter((k) => k.kind === 'walk').length, colliders: ks.filter((k) => k.kind === 'collider').length, triggers: ks.filter((k) => k.kind === 'trigger').length, navmesh: `${def.name}_walk`, note: 'collider_<n> = box colliders (extras w/h/d units, room); trigger_<n> = door / ladder / lift trigger volumes; walk_<n> = walk areas; seat_<n> / spawn_<n> = seat sockets and spawn points' };
       kitResult.walk = { navmesh_triangles: nav.triangles, colliders: kitMeta.walk.colliders, triggers: kitMeta.walk.triggers, areas: kitMeta.walk.areas };
-    } else built = { ...built, markers: built.markers.filter((k) => !WALK_KINDS.has(k.kind)) };
+    } else built = { ...built, markers: built.markers.filter((k) => !WALK_KINDS.has(k.kind)), walkMarkers: built.markers.filter((k) => WALK_KINDS.has(k.kind)) }; // walkMarkers: the three.js place preview still finds the tagged floors
   }
   // lights + markers (plumes, hardpoints, doors, screens, spawns) as empty nodes with extras
   if (built.markers && built.markers.length) {
