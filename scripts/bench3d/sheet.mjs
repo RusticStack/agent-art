@@ -25,8 +25,28 @@ export async function loadRenderer(id = 'software') {
   return r;
 }
 
+/**
+ * What the lit layout shows for a brief: {interior, scene, figure, ground}. `brief.sheet` overrides (new briefs
+ * carry it); the first six briefs keep their flags here so their JSON (and brief hash) stays as it was in
+ * baseline 0.1. figure: a 1.8 m mannequin in the iso and side views (only for assets with a real-world size
+ * that is not far smaller than a person); ground: a ground disc with a shadow (objects, not scenes).
+ */
+const OLD_FLAGS = { crate: { figure: true }, terminal: { figure: false }, glove: { figure: false }, rifle: { figure: false }, fighter: { figure: true }, corridor: { figure: true } };
+export function sheetFlags(brief) {
+  const interior = !!brief.interior, scene = !!brief.scene;
+  const base = OLD_FLAGS[brief.id] || {};
+  return { interior, scene, figure: false, ground: !scene, ...base, ...(brief.sheet || {}) };
+}
+
+/** Renderer id from score options: --renderer <id> wins, else --layout classic -> software, anything else -> lit (the bench 0.2 layout). */
+export function rendererOf(opts = {}) {
+  if (opts.renderer) return opts.renderer;
+  if (opts.layout && !['lit', 'classic'].includes(opts.layout)) throw new Error(`--layout must be lit or classic (got ${JSON.stringify(opts.layout)})`);
+  return opts.layout === 'classic' ? 'software' : 'lit';
+}
+
 /** Text at an integer scale into an RGBA image. */
-function drawText(img, text, x, y, scale, color) {
+export function drawText(img, text, x, y, scale, color) {
   for (const ch of String(text).toUpperCase()) {
     const g = FONT[ch] || FONT['?'];
     for (let gy = 0; gy < FONT_H; gy++) for (let gx = 0; gx < g[gy].length; gx++) {
@@ -39,7 +59,7 @@ function drawText(img, text, x, y, scale, color) {
     x += (g[0].length + 1) * scale;
   }
 }
-const textW = (text, scale) => [...String(text)].reduce((w, ch) => w + ((FONT[ch.toUpperCase()] || FONT['?'])[0].length + 1) * scale, 0);
+export const textW = (text, scale) => [...String(text)].reduce((w, ch) => w + ((FONT[ch.toUpperCase()] || FONT['?'])[0].length + 1) * scale, 0);
 const blank = (w, h) => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < data.length; i += 4) data.set(BG, i); return { width: w, height: h, data }; };
 function blit(dst, src, x, y) {
   for (let r = 0; r < src.height; r++) {
@@ -60,19 +80,24 @@ function blit(dst, src, x, y) {
  * -> {file, width, height, bytes, renderer, models: [{name, cells, skipped}], notes: []}
  */
 export async function buildSheet({ engine, models, outFile, renderer, size = SHEET.size, maxModels = 3, columns = SHEET.columns }) {
-  const R = typeof renderer === 'string' || !renderer ? await loadRenderer(renderer || 'software') : renderer;
+  const R0 = typeof renderer === 'string' || !renderer ? await loadRenderer(renderer || 'lit') : renderer;
+  const classic = R0.id === 'lit' ? await loadRenderer('software') : R0;
   const blocks = [];
   const report = [];
   const notes = [];
   const { gap, head, lab } = SHEET;
   for (const m of models.slice(0, maxModels)) {
-    const ctx = { engine, model: m.name, size };
+    // the lit renderer draws the delivered .glb; a model without one falls back to the classic workspace render
+    const R = R0.id === 'lit' && !m.glb ? classic : R0;
+    if (R !== R0) notes.push(`${m.name}: no delivered .glb to draw, classic layout used`);
+    const ctx = { engine, model: m.name, size, glb: m.glb, ppu: m.ppu, flags: m.flags || {} };
     if (!m.builds) { notes.push(`${m.name}: does not build (${m.error || 'unknown error'}); no views`); report.push({ name: m.name, cells: [], skipped: ['all (model does not build)'] }); continue; }
     const items = [];
     const skipped = [];
+    const ids = R.viewIds ? R.viewIds(ctx.flags) : VIEW_IDS;
     let imgs = new Map();
-    try { imgs = await R.views(ctx, VIEW_IDS); } catch (e) { notes.push(`${m.name}: views failed (${e.message.split('\n')[0]})`); }
-    for (const v of VIEW_IDS) { const img = imgs.get(v); if (img) items.push({ img, label: v }); else skipped.push(v); }
+    try { imgs = await R.views(ctx, ids); } catch (e) { notes.push(`${m.name}: views failed (${e.message.split('\n')[0]})`); }
+    for (const v of ids) { const img = imgs.get(v); if (img) items.push({ img, label: R.label ? R.label(v) : v }); else skipped.push(v); }
     let detail = null;
     if (m.detail && R.detail) { try { detail = await R.detail(ctx, m.detail); } catch { detail = null; } }
     if (detail) items.push({ img: detail, label: `detail ${m.detail.label || ''}`.trim() });
@@ -85,6 +110,8 @@ export async function buildSheet({ engine, models, outFile, renderer, size = SHE
       try { a = await R.atlas(ctx, m.atlas.canvas); } catch { a = null; }
       if (a) items.push({ img: a, label: `uv atlas ${m.atlas.size ?? ''}`.trim() });
     }
+    let extra = '';
+    if (R.header) { try { extra = `  ${R.header(ctx)}`; } catch { extra = ''; } }
     if (skipped.length) notes.push(`${m.name}: no ${skipped.join(', ')}`);
     report.push({ name: m.name, cells: items.map((i) => i.label), skipped });
     if (!items.length) continue;
@@ -92,7 +119,7 @@ export async function buildSheet({ engine, models, outFile, renderer, size = SHE
     const W = cols * size + (cols + 1) * gap;
     const H = head + rows * (size + lab + gap);
     const block = blank(W, H);
-    drawText(block, `${m.name}  ${m.triangles ?? '?'} tris`, gap, 10, 4, [235, 238, 245, 255]);
+    drawText(block, `${m.name}  ${m.triangles ?? '?'} tris${extra}`, gap, 10, 4, [235, 238, 245, 255]);
     items.forEach((it, i) => {
       const cx = gap + (i % cols) * (size + gap), cy = head + Math.floor(i / cols) * (size + lab + gap);
       drawText(block, it.label, cx, cy + 6, 3, [190, 200, 215, 255]);
@@ -102,7 +129,7 @@ export async function buildSheet({ engine, models, outFile, renderer, size = SHE
     blocks.push(block);
   }
   if (models.length > maxModels) notes.push(`sheet shows the first ${maxModels} of ${models.length} models`);
-  if (!blocks.length) return { file: null, width: 0, height: 0, bytes: 0, renderer: R.id, models: report, notes: [...notes, 'no model could be rendered'] };
+  if (!blocks.length) return { file: null, width: 0, height: 0, bytes: 0, renderer: R0.id, models: report, notes: [...notes, 'no model could be rendered'] };
   const W = Math.max(...blocks.map((b) => b.width)), H = blocks.reduce((s, b) => s + b.height, 0);
   const sheet = blank(W, H);
   let y = 0;
@@ -110,7 +137,7 @@ export async function buildSheet({ engine, models, outFile, renderer, size = SHE
   const png = encodePNG(sheet.width, sheet.height, sheet.data);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, png);
-  return { file: outFile, width: sheet.width, height: sheet.height, bytes: png.length, renderer: R.id, models: report, notes };
+  return { file: outFile, width: sheet.width, height: sheet.height, bytes: png.length, renderer: R0.id, models: report, notes };
 }
 
 /** Nearest-neighbour fit into a square box. */
