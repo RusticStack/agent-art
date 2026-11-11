@@ -16,7 +16,7 @@ import { curve } from '../hull.js';
 import { curTexelScale, curClass } from './style.js';
 import { spineCurve, rmFrames, add, sub, mul, dot, cross, len, norm } from './frames.js';
 import { sectionOutline, resample, box2 } from './sections.js';
-import { unknownOptions, unknownMessage } from './options.js';
+import { unknownOptions, unknownMessage, anyTypeOption } from './options.js';
 import { PART_DOCS, PART_COMMON } from './registry.js';
 
 /** Default segment counts per asset class: [points around a section, rings along the spine]. */
@@ -236,14 +236,18 @@ function foldNotes(C, half, corners) {
   return notes;
 }
 /** Unknown options of a new part type: an error that names the nearest valid option. */
+// A key no part type knows is a typo: an error naming the nearest option. A key another part type
+// uses (points on a ribbon, canvas on a loft) does nothing here: a note in the reply.
 function checkPart(a, type, what) {
-  const u = unknownOptions(a, type, { PART_DOCS, PART_COMMON });
-  if (u.length) throw new Error(`${unknownMessage(u, what)}. Valid options: art_help {topic:"3d", section:"curved-bodies"}`);
+  const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
+  const typo = u.filter((x) => !anyTypeOption(x.key, docs)), other = u.filter((x) => anyTypeOption(x.key, docs));
+  if (typo.length) throw new Error(`${unknownMessage(typo, what)}. Valid options: art_help {topic:"3d", section:"curved-bodies"}`);
+  return other.map((x) => `option "${x.key}" does nothing on ${what}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
 }
 
 /** loft v2 builder (type "loft" with sections or spine). */
 export function loft2(a, ctx) {
-  checkPart(a, 'loft', 'loft');
+  const optNotes = checkPart(a, 'loft', 'loft');
   // conflicts that cannot mean what the agent wants: refuse with the fix
   if (a.spine !== undefined && (a.length !== undefined || a.d !== undefined)) throw new Error(`loft: give either spine (the loft follows it, its arc length is the length) or ${a.length !== undefined ? 'length' : 'd'} (a straight loft along z), not both`);
   if (a.sections !== undefined) for (const k of ['points', 'shape', 'w', 'h', 'r']) if (a[k] !== undefined) throw new Error(`loft: ${k} on the part and sections both give the outline. Fix: move ${k} into a section ({at, ${k}, ..}) or drop sections`);
@@ -260,7 +264,7 @@ export function loft2(a, ctx) {
     if (s.points === undefined && s.shape === undefined) throw new Error(`sections[${k}] needs points:[[x,y],..] (x side, y up) or shape:"circle"|"ellipse"|"rect"|"superellipse"|"airfoil"|"teardrop" with w / h`);
     return sectionOutline(s, `sections[${k}]`);
   });
-  const notes = outlines.flatMap((o) => o.notes);
+  const notes = [...optNotes, ...outlines.flatMap((o) => o.notes)];
   const at = list.map((s, k) => (s.at !== undefined ? fnum(s.at, 0, `sections[${k}].at`) : list.length === 1 ? 0 : k / (list.length - 1)));
   for (let k = 0; k < at.length; k++) { if (at[k] < 0 || at[k] > 1) throw new Error(`sections[${k}].at must be 0..1 along the spine (got ${at[k]})`); if (k && at[k] <= at[k - 1]) throw new Error(`sections must be in order of at (sections[${k}].at ${at[k]} <= ${at[k - 1]})`); }
   const corners = Math.max(...outlines.map((o) => o.sharp.filter(Boolean).length));
@@ -323,7 +327,7 @@ function roundRect(w, th, r, na) {
 
 /** ribbon builder: {path|spine, width, thickness, corner_radius?, up?:"world", bank?, end?:"round"|"taper"|"cut", taper?:0.15}. */
 export function ribbon(a, ctx) {
-  checkPart(a, 'ribbon', 'ribbon');
+  const optNotes = checkPart(a, 'ribbon', 'ribbon');
   if (a.path !== undefined && a.spine !== undefined) throw new Error('ribbon: give either path or spine (the same thing), not both');
   const [, ringsD] = segFor();
   const C = spineCurve(a.path ?? a.spine ?? [[0, 0, 0], [0, 0, 128]], a.path !== undefined ? 'path' : 'spine');
@@ -349,7 +353,7 @@ export function ribbon(a, ctx) {
   const side = ctx.tex(a.texture ?? a.side ?? a.color ?? '#e8e6e1'), cap = a.cap !== undefined ? ctx.tex(a.cap) : side;
   // capPlan: round ends in plan only (the band keeps its thickness to the tip, closing on a vertical seam)
   const m = loftCore({ F, M, closed: C.closed, arc: ss.map((s) => s * C.length), ring2d, secOf: () => 0, caps, capLen, capPlan: true, mitre, side, cap, crease: fnum(a.crease, 40, 'crease'), sOf: (i) => ss[i] });
-  const fold = foldNotes(C, (s) => (fw(s) * tw(s)) / 2, cn);
+  const fold = [...optNotes, ...foldNotes(C, (s) => (fw(s) * tw(s)) / 2, cn)];
   if (fold.length) m.notes = [...fold, ...(m.notes || [])];
   return m;
 }

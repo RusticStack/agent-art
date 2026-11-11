@@ -295,3 +295,19 @@ test('review 12: resample keeps corners that fall between samples; a closed non-
   assert.ok((Math.acos(Math.max(-1, Math.min(1, dot(rw[1].N, raw[0].N)))) * 180) / Math.PI > 5, 'without the seam roll this ring would not meet');
   watertight(build([{ type: 'loft', spine: { points: knot, closed: true }, shape: 'rect', w: 8, h: 3 }]), 'non-planar closed rect ring');
 });
+
+test('sweep: off-axis, concave and clockwise custom profiles wind outward and close (straight and L paths, both up modes)', () => {
+  const profiles = {
+    'off-axis': [[0.64, 0.64], [2.56, 0.64], [2.56, 1.92], [0.64, 1.92]],
+    concave: [[-4, -4], [4, -4], [4, -1], [-1, -1], [-1, 4], [-4, 4]],
+    clockwise: [[-3, -2], [-3, 2], [3, 2], [3, -2]],
+    'off-axis concave': [[2, 2], [8, 2], [8, 4], [4, 4], [4, 8], [2, 8]],
+  };
+  for (const [name, profile] of Object.entries(profiles)) for (const path of [[[0, 0, 0], [12.8, 0, 0]], [[0, 0, 0], [12.8, 0, 0], [12.8, 9.6, 0]]]) for (const up of [undefined, 'auto']) {
+    const what = `${name}, ${path.length - 1} segment(s), up ${up}`;
+    const m = build([{ type: 'sweep', path, profile, ...(up ? { up } : {}) }]);
+    watertight(m, what);
+    assert.equal(inward(m), 0, `${what}: every face winds outward`);
+    assert.ok(volume(m) > 0, `${what}: positive volume`);
+  }
+});

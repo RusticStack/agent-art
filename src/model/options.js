@@ -47,6 +47,15 @@ export function unknownOptions(p, type, docs, only = null) {
   }
   return out;
 }
+/** Every option name any part type knows (an unknown key that another type uses is a warning, not a typo). */
+export function anyTypeOption(key, docs) {
+  if (!CACHE.has('*')) {
+    const s = new Set();
+    for (const t of new Set([...Object.keys(LENGTHS), ...Object.keys(NOT_LENGTH), ...Object.keys(docs.PART_DOCS)])) for (const k of knownOptions(t, docs)) s.add(k);
+    CACHE.set('*', s);
+  }
+  return CACHE.get('*').has(key);
+}
 /** Message for unknown options: "unknown option "sectons" (did you mean "sections"?)". */
 export function unknownMessage(list, what) {
   return list.map((u) => `unknown option "${u.key}" on ${what}${u.near ? ` (did you mean "${u.near}"?)` : ''}`).join('; ');

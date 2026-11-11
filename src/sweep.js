@@ -222,8 +222,9 @@ export function sweep(a, ctx) {
       const mid = mul(add(add(Q[0], Q[1]), add(Q[2], Q[3])), 0.25), axis = mul(add(P[i], P[i1]), 0.5);
       const out = norm(sub(mid, axis));
       let nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
-      if (sec.ex) {
-        // rounded section: the facing is the profile's own outward edge normal (right on reflex walls too)
+      if (sec.ex || !sec.circle) {
+        // custom / rounded section: the facing is the profile's own outward edge normal (right on reflex
+        // walls and on a profile that does not surround the path; "away from the path" flipped those)
         const p = sec.pts[j], q = sec.pts[j1], el = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ex_ = (q[0] - p[0]) / el, ey = (q[1] - p[1]) / el;
         const o3 = (R) => add(mul(R.frame.B, ey), mul(R.frame.N, -ex_));
         nominal = dot(fn, add(o3(A), o3(B))) >= 0 ? fn : mul(fn, -1);
