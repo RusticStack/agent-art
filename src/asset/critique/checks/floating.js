@@ -5,7 +5,8 @@
 // target, are judged one by one). Two shells touch when their triangles come within the class contact
 // distance (exact triangle-to-triangle distance on the BVHs: crossing, resting faces and an edge
 // resting on a face all touch), or when one sits wholly inside a closed other. Touching shells form
-// groups; the group with the most surface area is the body, every other group floats. The gap is the
+// groups; the group with the most surface area is the body (a group made only of parts the author
+// allowed to float is never the body), every other group floats. The gap is the
 // exact smallest distance from the group to the body (its four nearest body shells), with the vector
 // that closes it. Candidate fixes (verified before they are shown) move every part of the group by
 // that vector (boolean parts joined to a moved part move with it), or the stranded shell's own part.
@@ -59,7 +60,11 @@ export default {
     const groups = new Map();
     for (const c of list) { const r = find(c.id); const g = groups.get(r) || { comps: [], area: 0 }; g.comps.push(c); g.area += area(c); groups.set(r, g); }
     const gl = [...groups.values()].sort((a, b) => b.area - a.area || a.comps[0].id - b.comps[0].id);
-    const body = gl[0];
+    // the body: the largest group that is not wholly made of parts the author allowed to float (a
+    // distant tower the author placed apart on purpose is not what the rest is measured against)
+    const allowed = new Set([].concat(ctx.def0.critique?.allow?.floating || []).map(String));
+    const allowedGroup = (g) => allowed.size > 0 && g.comps.every((c) => { const q = c.raw !== null ? ctx.parts[c.raw] : c.q; return q && (allowed.has(String(q.target ?? q.label)) || allowed.has(String(q.label))); });
+    const body = gl.find((g) => !allowedGroup(g)) ?? gl[0];
     const groupOf = new Map();
     gl.forEach((g, j) => { for (const c of g.comps) groupOf.set(c.id, j); });
     const boxGap = (A, B) => Math.hypot(...[0, 1, 2].map((k) => Math.max(0, A.bounds.min[k] - B.bounds.max[k], B.bounds.min[k] - A.bounds.max[k])));
@@ -67,7 +72,7 @@ export default {
     // a kit instance = one copy of one kit assembly
     const inst = (c) => (c.q.kit ? `${c.q.kit.part}#${c.k ?? 0}` : null);
     const bodyInst = new Set(body.comps.map(inst).filter(Boolean)), reported = new Set();
-    for (const g of gl.slice(1)) {
+    for (const g of gl.filter((x) => x !== body)) {
       // shells of one kit instance: when the instance touches the body elsewhere, its loose inner
       // pieces are the kit's business; when it floats as a whole, it is reported once (its nearest group)
       const ids = new Set(g.comps.map(inst));
@@ -100,7 +105,6 @@ export default {
         _key: 'floating', _labels: [...new Set(g.comps.map(shellLabel))], _rank: -gap,
       };
       // floating on purpose: the author said so (art_asset allow {floating:[..]}, kept on the model)
-      const allowed = new Set([].concat(ctx.def0.critique?.allow?.floating || []).map(String));
       if (partsOf.length && partsOf.every((q) => allowed.has(String(q.target ?? q.label)) || allowed.has(String(q.label)))) {
         issues.push({ ...base, severity: 'info', message: `${head}: allowed by the author (it floats on purpose)`, fix: 'nothing to do: allowed by the author (the art_asset action "allow")', fix_kind: 'advice' });
         continue;

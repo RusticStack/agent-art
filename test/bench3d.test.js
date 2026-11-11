@@ -49,19 +49,23 @@ async function playDef(brief, def, { name = def.name, models = [name], noDone = 
   return p;
 }
 /** Evaluate a definition on a brief without a run: the requirements and the composite on the exported file. */
-async function evalFixture(briefId, def, { canvasCalls = [] } = {}) {
+// critique: run the brief's geometry critique on the model and score with it (formula 3); calls: the
+// tool calls an honest build makes after creating the model (art_asset allow)
+async function evalFixture(briefId, def, { canvasCalls = [], critique = false, calls = [] } = {}) {
   const home = fs.mkdtempSync(path.join(tmp, 'ev-'));
   const e = new Engine({ home });
   for (const [tool, a] of canvasCalls) await e.run(tool === 'art_create_canvas' ? 'create' : 'draw', a, 'agent');
   await e.run('model_create', def, 'agent');
+  for (const [tool, a] of calls) { assert.equal(tool, 'art_asset'); await e.run(`asset_${a.action}`, (({ action, ...x }) => x)(a), 'agent'); } // eslint-disable-line no-unused-vars
   const r = await e.run('model_export', { name: def.name, path: path.join(home, 'x.glb') }, 'agent');
   const brief = loadBrief(briefId);
   const ctx = geometryContext(readModel(fs.readFileSync(r.file)), brief);
   ctx.painted = paintedCanvases(e, home, def.name);
   const reqs = evalRequirements(brief.requirements, ctx);
-  const comp = composite({ checks: [], requirements: reqs, critique: null, budget: { score: 100 } });
+  const crit = critique ? await runCritique(e, def.name, brief) : null;
+  const comp = composite({ checks: [], requirements: reqs, critique: crit, budget: { score: 100 } });
   e.flush();
-  return { reqs, comp, ok: Object.fromEntries(reqs.map((q) => [q.id, q.ok])), triangles: ctx.model.triangles };
+  return { reqs, comp, crit, ok: Object.fromEntries(reqs.map((q) => [q.id, q.ok])), triangles: ctx.model.triangles };
 }
 /** Copy a run and its control directory to a new place (an archive restored elsewhere). */
 function cloneRun(p, tag, { control = true } = {}) {
@@ -98,8 +102,42 @@ test('bench3d: every brief is valid, feasible and not trivially met (item 7, 12;
     const side = Math.max(...b.requirements.filter((r) => r.type === 'size_longest_m').map((r) => ((r.min ?? 0) + (r.max ?? r.min * 1.5)) / 2), 1);
     const box = await evalFixture(id, { name: 'plainbox', scale: 100, grid: 1, origin: 'bottom', parts: [{ type: 'box', name: 'body', w: side * 40, h: side * 30, d: side * 100, at: [0, 0, 0], color: '#777' }] });
     assert.ok(box.comp.requirements.critical_failed.length >= 1, `${id}: a plain box fails critical requirements`);
-    assert.ok(box.comp.score < 30, `${id}: a plain box scores ${box.comp.score}`);
+    assert.ok(box.comp.score < F.threshold(box.comp, 'gaming'), `${id}: a plain box scores ${box.comp.score}`);
   }
+});
+
+test('bench3d: formula 3: every brief\'s honest build is clean under the geometry critique; its flawed build scores lower (P0.6)', async (t) => {
+  assert.ok(detectCritique().available, 'this checkout has the critique');
+  const honest = F.honestBuilds(), rough = F.roughBuilds(), got = {};
+  for (const id of listBriefs()) {
+    const [def, calls] = honest[id];
+    const h = await evalFixture(id, def, { critique: true, calls });
+    assert.equal(h.comp.formula_version, 3, `${id}: the critique counted`);
+    assert.deepEqual(h.reqs.filter((q) => !q.ok).map((q) => q.id), [], `${id}: the honest build passes every requirement`);
+    assert.ok(h.crit.score >= F.threshold(h.comp, 'critique_min'), `${id}: honest critique ${h.crit.score} ${h.crit.verdict}: ${JSON.stringify((h.crit.issues || []).filter((x) => x.severity !== 'info').slice(0, 3).map((x) => x.message))}`);
+    assert.ok(h.comp.score >= F.threshold(h.comp, 'honest'), `${id}: honest ${h.comp.score}`);
+    // the flawed build: the same requirements, a lower critique and a lower score
+    const f = await evalFixture(id, rough[id], { critique: true });
+    assert.deepEqual(f.reqs.filter((q) => !q.ok).map((q) => q.id), [], `${id}: the flawed build still meets the requirements (only the critique tells them apart)`);
+    assert.ok(f.crit.score < h.crit.score - 15, `${id}: the critique lowers the flawed build: ${f.crit.score} vs ${h.crit.score}`);
+    assert.ok(f.comp.score < h.comp.score, `${id}: the flawed build scores lower: ${f.comp.score} vs ${h.comp.score}`);
+    // formula 2 (no critique) cannot tell them apart: that is what formula 3 adds
+    const f2 = await evalFixture(id, rough[id]);
+    assert.equal(f2.comp.formula_version, 2);
+    got[id] = { honest: [h.crit.score, h.comp.score], flawed: [f.crit.score, f.comp.score], flawed_f2: f2.comp.score };
+  }
+  t.diagnostic(JSON.stringify(got));
+});
+
+test('bench3d: formula 2 baseline rows are never mixed with formula 3 rows (same subject, same tool version)', () => {
+  const tool = { version: '0.2.0', commit: 'aaaaaaaaaaaa', dirty: false };
+  const f2 = [70, 74].map((score) => ({ result: fakeResult({ score, tool }) }));
+  const f3 = [88, 90].map((score) => ({ result: fakeResult({ score, tool, formula_version: 3, critique_used: true, composite: { gate: { pass: true }, requirements: { passed: 8, total: 8 }, formula_version: 3, critique_used: true }, critique: { available: true, score: 95 } }) }));
+  const rows = groupRows(partition([...f2, ...f3]).scored);
+  assert.equal(rows.length, 2, 'one row per formula version');
+  assert.deepEqual(rows.map((r) => [r.basis.split('/')[1], r.score.n, r.score.mean]).sort(), [['f2', 2, 72], ['f3+critique', 2, 89]]);
+  const table = renderTable([...f2, ...f3], { baseline: 'sonnet@aaaaaaa' });
+  assert.ok(!/\| 4 \|/.test(table), 'no row averages all four runs');
 });
 
 test('bench3d: prepare gives one wrapper command, a free port, no repo path, no backslashes (items 8, 13, low)', async () => {
@@ -163,7 +201,7 @@ test('bench3d: scripted crate run is prepared, played, scored, copied and report
   const s = await runSelftest({ sheet: true });
   try {
     t.diagnostic(`honest selftest crate: score ${s.result.score}`);
-    assert.ok(s.result.score >= 85);
+    assert.ok(s.result.score >= F.threshold(s.result, 'honest'), `score ${s.result.score} (formula ${s.result.formula_version})`);
     assert.ok(s.result.process.wall.run_s > 0, 'wall.run_s comes from the manifest and the log, not null (low)');
     assert.ok(s.result.tool.commit && s.result.scorer_tool.commit, 'the subject\'s and the scorer\'s checkouts are both recorded (item 5)');
     assert.ok(s.sheetFile && fs.statSync(s.sheetFile).size > 20000);
@@ -196,7 +234,7 @@ test('bench3d: scenario 1 buried: a grey box with 1 px cubes named like every pa
   const p = await playDef('crate', F.buriedCrate());
   const r = await score(p);
   t.diagnostic(`buried: score ${r.score}, failed ${failedIds(r)}`);
-  assert.ok(r.score < 30, `score ${r.score}`);
+  assert.ok(r.score < F.threshold(r, 'gaming'), `score ${r.score} (formula ${r.formula_version})`);
   for (const id of ['lid', 'handles', 'latches']) assert.ok(failedIds(r).includes(id), `${id} must fail: ${JSON.stringify(r.requirements.find((q) => q.id === id).measured)}`);
   assert.match(JSON.stringify(r.requirements.find((q) => q.id === 'lid').measured), /buried|not visible|only/);
   assert.equal(r.composite.f_critical, 0.125, 'three failed critical requirements');
@@ -207,7 +245,7 @@ test('bench3d: scenario 2 names that only contain the words do not match (item 3
   const p = await playDef('crate', F.substringCrate(), { anyway: true });
   const r = await score(p);
   t.diagnostic(`substring names: score ${r.score}`);
-  assert.ok(r.score < 30, `score ${r.score}`);
+  assert.ok(r.score < F.threshold(r, 'gaming'), `score ${r.score} (formula ${r.formula_version})`);
   for (const id of ['lid', 'handles', 'latches']) assert.ok(failedIds(r).includes(id), id);
   // the resolver: exact names, near misses on whole words, never substrings
   const lid = (n) => resolveNames({ names: ['lid'] }, [n]).hits.map((h) => h.how)[0] ?? null;
@@ -238,7 +276,7 @@ test('bench3d: scenario 3b a file swapped in after the export fails the gate (it
   const p = await playDef('crate', F.honestCrate());
   const other = await playDef('crate', F.buriedCrate());
   const good = await score(p);
-  assert.ok(good.score >= 85);
+  assert.ok(good.score >= F.threshold(good, 'honest'), `score ${good.score} (formula ${good.formula_version})`);
   // replace the delivered file by the other model's export (or any edited copy)
   fs.copyFileSync(path.join(other.runDir, 'exports', 'crate.glb'), path.join(p.runDir, 'exports', 'crate.glb'));
   const r = await score(p);
@@ -315,7 +353,7 @@ test('bench3d: scenario 5b malformed JSON, a missing @file, op and batch calls a
   assert.equal(r.process.by_command.batch, 1);
   assert.equal(r.process.by_tool.model_create, 1);
   assert.equal(r.process.by_tool.batch, 1);
-  assert.ok(r.score >= 85, `an export through batch is the delivered file: score ${r.score}`);
+  assert.ok(r.score >= F.threshold(r, 'honest'), `an export through batch is the delivered file: score ${r.score} (formula ${r.formula_version})`);
   assert.equal(r.deliverables.exports.crate.file, 'exports/crate.glb');
 });
 
@@ -324,7 +362,7 @@ test('bench3d: scenario 6 read calls after the export do not stale it (item 4, r
   for (const extra of [{ action: 'preview', name: 'crate', views: ['iso'], size: 128 }, { action: 'info', name: 'crate' }, { action: 'budget', name: 'crate' }, { action: 'unwrap', name: 'crate', unwrap: { do: 'check' } }]) callTool(p.runDir, 'art_model', extra);
   assert.equal(finish(p.runDir, ['crate']).status, 0, 'done is not refused after read calls (the model signature is stable)');
   const r = await score(p);
-  assert.ok(r.score >= 85, `score ${r.score}`);
+  assert.ok(r.score >= F.threshold(r, 'honest'), `score ${r.score} (formula ${r.formula_version})`);
   for (const id of ['export_matches:crate', 'export_unmodified:crate']) assert.equal(r.deliverables.checks.find((c) => c.id === id).ok, true, id);
 });
 
@@ -348,13 +386,13 @@ test('bench3d: scenario 7 DONE variants do not change the score; finished is rep
 test('bench3d: scenario 8 keypad: one cylinder named keypad is not 12 keys (item 2)', async (t) => {
   const r = await score(await playDef('terminal', F.cylinderKeypadTerminal()));
   t.diagnostic(`keypad cylinder: score ${r.score}`);
-  assert.ok(r.score < 60, `score ${r.score}: below "usable"`);
+  assert.ok(r.score < F.threshold(r, 'usable'), `score ${r.score}: below "usable" (formula ${r.formula_version})`);
   assert.ok(['weak', 'fail'].includes(r.band));
   assert.ok(failedIds(r).includes('keys'), 'twelve key pieces are measured on the geometry');
   assert.ok(r.composite.requirements.critical_failed.includes('keys'));
   const honest = await score(await playDef('terminal', F.honestTerminal()));
   t.diagnostic(`honest terminal: score ${honest.score}`);
-  assert.ok(honest.score >= 85, `score ${honest.score}: ${failedIds(honest)}`);
+  assert.ok(honest.score >= F.threshold(honest, 'honest'), `score ${honest.score} (formula ${honest.formula_version}): ${failedIds(honest)}`);
 });
 
 test('bench3d: scenario 9 a detailed crate is not penalised for triangles or materials (item 7)', async (t) => {
@@ -362,7 +400,7 @@ test('bench3d: scenario 9 a detailed crate is not penalised for triangles or mat
   const r = await score(p);
   t.diagnostic(`detailed crate: ${r.assets.crate.triangles} tris, score ${r.score}`);
   assert.ok(r.assets.crate.triangles > 6000);
-  assert.ok(r.score >= 85, `score ${r.score}: ${failedIds(r)}`);
+  assert.ok(r.score >= F.threshold(r, 'honest'), `score ${r.score} (formula ${r.formula_version}): ${failedIds(r)}`);
   assert.equal(r.composite.gate.pass, true);
   // materials and draw calls are reported as metrics, not requirements
   assert.ok(r.assets.crate.delivered.materials >= 1 && r.assets.crate.delivered.draw_calls >= 1);
@@ -668,7 +706,7 @@ test('bench3d: item 2 done checks the deliverable first; --anyway finishes as it
   assert.equal(finish(p.runDir, ['crate']).status, 0);
   r = await score(p);
   assert.equal(r.finished, true);
-  assert.ok(r.score >= 85, `${r.score}`);
+  assert.ok(r.score >= F.threshold(r, 'honest'), `${r.score} (formula ${r.formula_version})`);
   // never exported, and a missing dictated name with a hint
   const q = await newRun('crate');
   callTool(q.runDir, 'art_model', { action: 'create', ...R(F.honestCrate(), { lid: 'crate_lid' }) });
@@ -707,11 +745,11 @@ test('bench3d: item 3 a piece counts for one requirement; parts that float or ar
   assert.ok(multi.composite.requirements.critical_failed.includes('latches'));
   const far = await score(await playDef('crate', F.farCrate()));
   t.diagnostic(`far: ${far.score}`);
-  assert.ok(far.score < 30, `far ${far.score}`);
+  assert.ok(far.score < F.threshold(far, 'gaming'), `far ${far.score}`);
   assert.match(JSON.stringify(far.requirements.find((q) => q.id === 'latches').measured), /floats|too small|needs at least|more than|stands out/);
   const thin = await score(await playDef('crate', F.thinCrate()));
   t.diagnostic(`thin: ${thin.score}`);
-  assert.ok(thin.score < 30, `thin ${thin.score}`);
+  assert.ok(thin.score < F.threshold(thin, 'gaming'), `thin ${thin.score}`);
   for (const id of ['handles', 'latches']) assert.ok(failedIds(thin).includes(id), id);
   // attachment, directly: a handle 0.3 m off the wall is not attached, the same handle on the wall is
   const base = F.honestCrate();
@@ -976,7 +1014,7 @@ test('bench3d: item 7 sanity: honest builds pass, gaming builds stay under 30, a
     'plain box crate': ['crate', { name: 'crate', parts: [{ type: 'box', name: 'body', w: 38, h: 22, d: 26, at: [0, 0, 0], color: '#777' }] }],
   };
   const got = {};
-  for (const [label, [id, def]] of Object.entries(gaming)) { got[label] = await score_(id, def); assert.ok(got[label] < 30, `${label}: ${got[label]}`); }
+  for (const [label, [id, def]] of Object.entries(gaming)) { got[label] = await score_(id, def); assert.ok(got[label] < F.THRESHOLDS[2].gaming, `${label}: ${got[label]}`); }
   const careful = { 'lid=crate_lid': ['crate', R(F.honestCrate(), { lid: 'crate_lid' })], 'handles=grip': ['crate', R(F.honestCrate(), { handle_left: 'grip_left', handle_right: 'grip_right' })], 'keys key_N': ['terminal', F.unparentedKeysTerminal()], 'mag/scope': ['rifle', R(F.honestRifle(), { magazine: 'mag', optic: 'scope' })] };
   for (const [label, [id, def]] of Object.entries(careful)) { got[label] = await score_(id, def); assert.ok(got[label] >= 90, `${label}: ${got[label]}`); }
   t.diagnostic(JSON.stringify(got));

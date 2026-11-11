@@ -1023,6 +1023,19 @@ test('review 4 #9: a union of an arrayed part says how many copies merge and how
   else assert.doesNotMatch(x.fix, /art_model update/);
 });
 
+test('allow: a part allowed to float is never the body: a terrace with a taller skyline tower placed apart is clean once the tower is allowed', () => {
+  const e = engine();
+  const b = (name, w, h, d, at) => ({ type: 'box', name, w, h, d, at, color: '#888888', bevel: Math.min(w, h, d) * 0.1 });
+  make(e, 'tv', [b('deck', 140, 4, 100, [0, 0, 0]), b('seat', 18, 1, 4.5, [0, 4, 0]), b('tower', 80, 600, 80, [700, 0, 0])]);
+  // without the allow the tower (the most surface) is the body and the deck group floats from it
+  const r0 = crit(e, 'tv', { checks: ['floating'] });
+  assert.ok(of(r0, 'floating').some((x) => x.severity !== 'info' && /deck/.test(x.message)), JSON.stringify(of(r0, 'floating').map((x) => x.message)));
+  e.run('asset_allow', { name: 'tv', floating: ['tower'] });
+  const r1 = crit(e, 'tv', { checks: ['floating'] });
+  assert.deepEqual(of(r1, 'floating').filter((x) => x.severity !== 'info').map((x) => x.message), [], 'the deck is the body now');
+  assert.match(of(r1, 'floating')[0].message, /"tower".*allowed by the author/);
+});
+
 test('review 4 #8: floating on purpose: art_asset allow keeps it on the model; the critique shows it, no penalty; never a resize', async () => {
   const e = engine();
   const call = async (op, a) => e.run(op, a);
