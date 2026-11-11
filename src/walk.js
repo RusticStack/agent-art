@@ -273,8 +273,9 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
     if (H.openings && sh < P.hull_min - 0.01) out.metrics.push({ check: 'hull thickness', hull: H.id ?? H.name, value: U(sh), limit: PLAYER_M.hull_min, unit: 'm' });
     if (bad) out.hull_pokes.push({ hull: H.id ?? H.name ?? 'hull', vertices: n, outside: bad, worst_m: U(worst), at_m: at(wp) });
   }
+  const mnotes = smooth ? markerLengthNotes(markers, closed, scale) : [];
   // nothing to walk on is a problem, not a pass: the checks above only look at areas that exist
-  if (!areas.length) out.no_walkable_area = [{ problem: 'the model has no walkable area, so nothing was checked', need: `a walk marker: a room / corridor / catwalk / stairs kit part (each adds one), or {type:"marker", kind:"walk", at:[x,y,z], dir:[0,0,1], data:{w:<${smooth ? 'metres' : 'px'} across>, d:<${smooth ? 'metres' : 'px'} deep>}} = a flat rectangle the player stands on (floor level, at least 0.7 m wide, with 2 m of headroom)${smooth ? '. Marker data is in metres in the smooth style: a 3 m x 5 m floor is w:3, d:5' : ''}` }];
+  if (!areas.length) out.no_walkable_area = [{ problem: 'the model has no walkable area, so nothing was checked', ...(mnotes.length ? { notes: mnotes } : {}), need: `a walk marker: a room / corridor / catwalk / stairs kit part (each adds one), or {type:"marker", kind:"walk", at:[x,y,z], dir:[0,0,1], data:{w:<${smooth ? 'metres' : 'px'} across>, d:<${smooth ? 'metres' : 'px'} deep>}} = a flat rectangle the player stands on (floor level, at least 0.7 m wide, with 2 m of headroom)${smooth ? '. Marker data is in metres in the smooth style: a 3 m x 5 m floor is w:3, d:5' : ''}` }];
   const problems = Object.values(out).reduce((s, l) => s + l.length, 0);
   return {
     ok: problems === 0, problems,
@@ -282,7 +283,41 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
     areas: areas.map((A) => ({ name: A.name, kind: A.kind, size_m: [U(A.q.w), U(A.q.d)], at_m: at(A.q.c) })),
     counts: { areas: areas.length, doors: markers.filter((m) => m.kind === 'door').length, ladders: markers.filter((m) => m.kind === 'ladder').length, lifts: markers.filter((m) => m.kind === 'lift').length, seats: seats.length, spawns: spawns.length, reachable: [...seen].filter((a) => a !== GROUND).length, obstacle_samples: obstacleSamples },
     ...out,
+    ...(mnotes.length ? { notes: mnotes } : {}),
   };
+}
+
+/**
+ * Smooth models only: a marker's area lengths (w, d) are metres. Models written before that (the old hint said
+ * 32 units = 1 m, so a 3 x 5 m floor was w:96, d:160) read as 96 x 160 m now. A length of more than 4 times the
+ * model's horizontal extent (or a value that divided by 32 fits the model while the raw one does not) gets a note
+ * naming the marker and the likely metres. markers / mesh are in internal units (scale per metre). -> [string]
+ */
+export function markerLengthNotes(markers, mesh, scale = 32) {
+  if (!mesh || !markers?.length) return [];
+  let ext = 0;
+  try { const b = mesh.bounds(); ext = Math.max(b.max[0] - b.min[0], b.max[2] - b.min[2]) / scale; } catch { return []; }
+  if (!(ext > 0.5)) return [];
+  const out = [], count = {};
+  for (const k of markers) {
+    const idx = count[k.kind] = (count[k.kind] ?? -1) + 1;
+    const bads = [];
+    for (const key of ['w', 'd']) {
+      const raw = Number(k.data?.[key]);
+      if (!(raw > 0)) continue;
+      const m = raw / scale; // metres as read now
+      const given = r2(m); // the number the author wrote (smooth data is converted by 'scale' internal units per metre)
+      const small = r2(given / 32);
+      const bad = m > Math.max(4 * ext, 8) || (given >= 8 && given > ext * 1.05 && small <= ext * 1.05 && small >= 0.2);
+      if (!bad) continue;
+      bads.push({ key, given, small });
+    }
+    if (!bads.length) continue;
+    const reads = bads.map((b) => `${b.key}:${b.given} reads as ${b.given} m`).join(', ');
+    const mean = bads.every((b) => b.small >= 0.2) ? `did you mean ${bads.map((b) => `${b.key}:${+b.small.toFixed(2)}`).join(', ')}?` : 'give the lengths in metres';
+    out.push(`marker ${k.kind}[${idx}]${k.data?.room ? ` "${k.data.room}"` : ''}: marker lengths are metres (${reads}, against a model ${r2(ext)} m across; before this version 32 units = 1 m): ${mean}`);
+  }
+  return out;
 }
 
 // ---------- export ----------

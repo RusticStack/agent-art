@@ -32,7 +32,7 @@ import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
-import { WALK_KINDS, navMesh } from './walk.js';
+import { WALK_KINDS, navMesh, markerLengthNotes } from './walk.js';
 import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport, shipClass, SCALE_CLASSES } from './modelkit.js';
 import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.js';
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
@@ -807,6 +807,7 @@ export const MODEL_OPS = {
       def.created = Date.now();
       built = build(this, def);
       styleNotes.push(...(expandDef(def)._expanded?.notes ?? []));
+      if (isSmooth(def) && !built.scene) styleNotes.push(...markerLengthNotes(built.markers, built.mesh, UNITS_PER_METRE));
     } catch (e) {
       if (!hint) throw e;
       const [first, ...usage] = String(e.message).split('\n'); // before the usage block
@@ -870,6 +871,7 @@ export const MODEL_OPS = {
     const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
     styleNotes.push(...(expandDef(next)._expanded?.notes ?? []));
+    if (isSmooth(next) && !built.scene) styleNotes.push(...markerLengthNotes(built.markers, built.mesh, UNITS_PER_METRE));
     let s = summary(next, built, this);
     if (isScene(def) || built.scene) pushHistory(modelDir(this), def); // undo:true restores it
     saveModel(this, next, source, 'model updated');
