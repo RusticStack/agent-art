@@ -153,7 +153,8 @@ function applyOverlays(mesh, ctx) {
     for (const it of ctmOv) { const T = it.ot.ctm.tile; if (!byT.has(T)) byT.set(T, []); byT.get(T).push(it); }
     const all = mesh.faces;
     for (const [T, items] of byT) {
-      const idx = cellIndex(all, T, () => '*');
+      const Tw = T / ts; // world cell size (= T in pixel)
+      const idx = cellIndex(all, Tw, () => '*');
       const has = (c, from) => c && c.frags.some((fr) => fr.f.tag === from || fr.f.mat === from || fr.g.tex.ctm?.base === from);
       for (const c of idx.list) for (const fr of c.frags) for (const it of items) {
         if (fr.f !== it.f || has(c, it.spec.from)) continue;
@@ -163,7 +164,7 @@ function applyOverlays(mesh, ctx) {
         const poly = fr.poly;
         poly.forEach(([s, q, u0, v0]) => {
           og.pos.push(P.t[0] * s - P.b[0] * q + P.n[0] * (P.off + lift), P.t[1] * s - P.b[1] * q + P.n[1] * (P.off + lift), P.t[2] * s - P.b[2] * q + P.n[2] * (P.off + lift));
-          og.nrm.push(...P.n); og.uv.push(...tileUV(it.ot.ctm, it.ot, k, s - c.cu * T, q - c.cv * T)); og.uv0.push(u0, v0); og.alpha.push(1);
+          og.nrm.push(...P.n); og.uv.push(...tileUV(it.ot.ctm, it.ot, k, (s - c.cu * Tw) * ts, (q - c.cv * Tw) * ts)); og.uv0.push(u0, v0); og.alpha.push(1);
           (og.vnode || (og.vnode = [])).push(it.f.node ?? null);
         });
         for (let i = 1; i + 1 < poly.length; i++) {

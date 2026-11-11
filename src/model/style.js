@@ -150,22 +150,22 @@ export function sizeWarning(def, sizeM) {
 // vv = list of lists of numbers, [i..] = only those indices of each inner list (hull plan [t, half_w]).
 // NOT_LENGTH lists the options known NOT to be lengths: test/style.test.js fails when a builder or
 // assembly reads an option that is in neither list, so a new length cannot slip in unconverted.
-const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble' };
+const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble', simplify: 'n' };
 const GREEBLE = { w: 'n', d: 'n', size: 'v', height: 'v', grid: 'n', gap: 'n', margin: 'n', avoid: 'vv' };
 const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n' };
 const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'vv' };
 const PILLAR = { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n', cap_h: 'n' };
-const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n' };
+const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n', cell: 'n' }; // cell: the room's cell size (a number), not the [gx,gy,gz] placement
 const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
-const WING = { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', root_x: 'n' };
+const WING = { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', root_x: 'n', pod_r: 'n' };
 const TURRET = { r: 'n', h: 'n', barrel_len: 'n', barrel_r: 'n' };
 const LADDER = { h: 'n', w: 'n' };
 export const LENGTHS = {
   // builders
   box: BOXLIKE, inset: BOXLIKE, wall: BOXLIKE, floor: BOXLIKE, slab: BOXLIKE, ledge: BOXLIKE, corner: BOXLIKE,
   pillar: PILLAR, column: PILLAR,
-  arch: { span: 'n', spring: 'n', border: 'n', w: 'n', h: 'n', d: 'n', res: 'n', broken: 'broken' },
-  vault: { span: 'n', border: 'n', d: 'n', spring: 'n', w: 'n', h: 'n', res: 'n', broken: 'broken' },
+  arch: { span: 'n', spring: 'n', border: 'n', w: 'n', h: 'n', d: 'n', res: 'n', broken: 'broken', simplify: 'n' },
+  vault: { span: 'n', border: 'n', d: 'n', spring: 'n', w: 'n', h: 'n', res: 'n', broken: 'broken', simplify: 'n' },
   stairs: { rise: 'n', run: 'n', w: 'n', step_h: 'n', step_d: 'n' },
   balustrade: { w: 'n', h: 'n', d: 'n', rail: 'n' },
   roof: { w: 'n', d: 'n', h: 'n' },
@@ -252,29 +252,30 @@ export const LENGTHS = {
   portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
 };
 /** Options read by every builder / assembly that are not lengths. */
-export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'material', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'cell', 'density', 'texel_weight', 'px_size'];
+// (clip / deploy_clip: clip names; duration: seconds)
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'material', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration'];
 /** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
 export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
-  lathe: ['axis', 'smooth', 'wrap'],
+  lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
-  vault: ['point'],
+  vault: ['point', 'holes', 'solid', 'voxel'],
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
   shape: ['plane', 'scale_end'],
   loft: ['plane', 'scale_end'],
   balustrade: ['baluster'],
-  box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture'],
+  box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane'], // plane: "xz" | "xy"
   pillar: ['flat'], column: ['flat'],
-  sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve'],
+  sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
-  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv'],
+  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture'], // inner / rim: textures
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
   revolve: ['arc', 'inside', 'smooth', 'wrap'],
-  dome: ['rings', 'sphere', 'base'],
+  dome: ['rings', 'sphere', 'base', 'arc', 'inside', 'smooth', 'wrap', 'profile'], // profile: computed by dome (its own r / h)
   rock: ['detail', 'flat_top', 'rough'],
   wing_panel: ['dihedral', 'root_cap', 'section'],
   catwalk: ['grate_color', 'kick', 'rail', 'rail_texture', 'rails', 'room'],
@@ -296,8 +297,8 @@ export const NOT_LENGTH = {
   vent: ['slats'],
   armor_plate: ['bolt', 'bolts', 'steps'],
   container_rack: ['colors', 'cols', 'fill', 'layers', 'rows'],
-  corridor: ['cells', 'grate', 'greebles', 'len', 'shape', 'wall'],
-  room: ['cells', 'cw', 'cd', 'ribs', 'lights', 'pipes', 'light_color', 'trim', 'ceiling', 'seats', 'holo_text', 'core_color', 'metal', 'pipe', 'fabric', 'locker', 'rack', 'mark', 'inner_open', 'outer_open', 'floor', 'wall', 'grate'],
+  corridor: ['cells', 'grate', 'greebles', 'len', 'shape', 'wall', 'cw', 'cd', 'ceiling', 'light_color', 'lights', 'pipes', 'ribs', 'room', 'trim'], // len: cell count
+  room: ['room', 'cells', 'cw', 'cd', 'ribs', 'lights', 'pipes', 'light_color', 'trim', 'ceiling', 'seats', 'holo_text', 'core_color', 'metal', 'pipe', 'fabric', 'locker', 'rack', 'mark', 'inner_open', 'outer_open', 'floor', 'wall', 'grate'],
   door: ['hazard'],
   airlock: ['hazard'],
   ladder: ['grab'],
@@ -318,7 +319,7 @@ export const NOT_LENGTH = {
   shaft: ['deck', 'levels'],
   atrium: ['deck', 'levels'],
   lift_shaft: ['floor'],
-  cable_web: ['lamps', 'spread_seed'],
+  cable_web: ['lamps', 'spread_seed', 'lamp_color'],
   pipe_wall: ['pipe'],
   market_stall: ['awning', 'counter', 'lamp', 'neon', 'sign', 'sign_color'],
   sign_frame: ['hang_color'],
@@ -336,8 +337,89 @@ for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box']
 export function classified(type, key) {
   return !!(LENGTHS[type] && LENGTHS[type][key] !== undefined) || key in COMMON || NOT_LENGTH_COMMON.includes(key) || (NOT_LENGTH[type] || []).includes(key);
 }
+// ---------- lengths outside parts: model settings and action args ----------
+// Scopes (dotted = nested objects). A kind that names a scope ("skeleton.bone") is converted by the
+// matching converter below; "units" = already in model units (metres in smooth: the op multiplies by
+// the model scale itself), listed so the static scan sees it classified.
+export const SETTING_LENGTHS = {
+  // skeleton request (art_model skeleton) and stored skeleton (def.skeleton)
+  skeleton: { height: 'n', length: 'n', from: 'v', to: 'v', bones: 'skeleton.bone', constraints: 'skeleton.constraint', sockets: 'skeleton.socket', poses: 'skeleton.key', clips: 'skeleton.clip', cable: 'skeleton.cable' },
+  'skeleton.bone': { head: 'v', tail: 'v' },
+  'skeleton.constraint': { target: 'v' }, // [x,y,z]; a bone / key-target name stays
+  'skeleton.socket': { at: 'v' },
+  'skeleton.offset': { at: 'v' }, // pose / key / preview bone offsets {rot, at, scale}
+  'skeleton.clip': { keys: 'skeleton.key', plant: 'skeleton.plant' },
+  'skeleton.key': { bones: 'skeleton.offset', parts: 'skeleton.offset', ik: 'skeleton.key.ik', targets: 'v' },
+  'skeleton.key.ik': { target: 'v', at: 'v' }, // [x,y,z] | {bone, at}
+  'skeleton.plant': { ground: 'n', threshold: 'n' },
+  'skeleton.cable': { r: 'n', r_end: 'n' },
+  // skin (def.skin)
+  skin: { blend: 'n', paint: 'skin.paint', shapes: 'skin.shape' },
+  'skin.region': { box: 'vv', sphere: 'v', below: 'n', above: 'n' }, // sphere [x,y,z,r]: all four
+  'skin.paint': { region: 'skin.region', box: 'vv', sphere: 'v', below: 'n', above: 'n' },
+  'skin.shape': { sculpt: 'skin.sculpt' },
+  'skin.sculpt': { move: 'v', inflate: 'n', about: 'v', box: 'vv', sphere: 'v', below: 'n', above: 'n' },
+  // damage (def.damage)
+  damage: { states: 'damage.state' },
+  'damage.state': { regions: 'damage.region' },
+  'damage.region': { at: 'v', r: 'n' },
+  // art_model generate kind:"interior" (smooth ship: converted in kitops.js)
+  'generate.interior': { cell: 'n', deck_h: 'n', margin: 'n', floor_y: 'n', window_gap: 'n' },
+  // animate retarget: 3D length per 2D art_anim px
+  'skeleton.retarget': { scale: 'n' },
+  // export / bake / preview args
+  'export.bake_ao': { distance: 'n', texel: 'n', bias: 'n' }, // texel = surface length per AO texel
+  'export.lightmap': { texel: 'n' }, // surface length per lightmap texel
+  'export.probes': { spacing: 'n' },
+  'export.thickness': { distance: 'n' },
+  'export.proxy': { cell: 'n' }, // collision / occluder box cell
+  'export.cull': { rooms: 'export.cull.box', portals: 'export.cull.box', step: 'n', probe: 'n' },
+  'export.cull.box': { min: 'v', max: 'v' },
+  'export.damage': { texel: 'n' }, // surface length per damage mask texel
+  // remesh / decimate / boolean / cluster_lod / visibility: in model units already (x scale in meshops)
+  mesh_op: { voxel: 'units', max_error: 'units', weld: 'units', step: 'units', probe: 'units', distances: 'units', cells: 'units', occluder: 'units' },
+};
+/** Settings / args that are not lengths (names, counts, degrees, factors, texels and pixels of an image, screen pixels). */
+export const SETTING_NOT_LENGTH = {
+  skeleton: ['template', 'fit', 'from_parts', 'library', 'ik', 'count', 'notes', 'k'],
+  'skeleton.bone': ['parent', 'rotate', 'limits', 'name', 'children', 'rest', 'restQ'], // name..restQ: fields of the resolved bone (same variable)
+  'skeleton.ik': ['bones', 'pole', 'orient', 'length'], // pole: a direction; length: of the bones list
+  'skeleton.retarget': ['skeleton', 'clip', 'map', 'view'],
+  'generate.interior': ['doors', 'seed', 'ship', 'textures', 'window_color'],
+  'skeleton.constraint': ['type', 'bone', 'from', 'weight', 'axis', 'up'], // axis / up: directions
+  'skeleton.socket': ['bone', 'look', 'up'],
+  'skeleton.offset': ['rot', 'scale'],
+  'skeleton.clip': ['duration', 'loop', 'ease', 'close_ease', 'events', 'fps', 'retarget'],
+  'skeleton.key': ['t', 'ease', 'pose', 'morphs'],
+  'skeleton.key.ik': ['weight', 'pole', 'bone'],
+  'skeleton.plant': ['chains'],
+  'skeleton.cable': ['bones', 'chain', 'id', 'sides', 'texture', 'curve', 'segments'],
+  skin: ['method', 'parts', 'rigid', 'smooth', 'falloff', 'exclude', 'subdivide', 'heat'], // falloff: an exponent
+  'skin.region': ['all', 'part', 'falloff'], // region falloff: on / off
+  'skin.paint': ['bone', 'mode', 'weight', 'canvas', 'iterations', 'view', 'channel', 'part', 'all', 'falloff'],
+  'skin.shape': ['set', 'model', 'driver'], // set: a part patch in metres, converted where it is applied (variantOf)
+  'skin.sculpt': ['scale', 'part', 'all', 'falloff'],
+  'skin.driver': ['bone', 'axis', 'from', 'to', 'angle', 'weight'], // degrees
+  damage: ['kind', 'seed', 'rigid', 'roles', 'inner', 'frame', 'sparks', 'palette', 'close'],
+  'damage.state': ['name', 'amount', 'seed', 'features'],
+  'damage.region': ['parts', 'amount'],
+  'export.bake_ao': ['mode', 'samples', 'strength', 'levels', 'max_size', 'bent'], // max_size: image px
+  'export.lightmap': ['padding', 'samples', 'bounce', 'direct', 'sun', 'sky', 'levels', 'dither', 'range', 'max_size', 'emissive'], // padding: lightmap texels
+  'export.probes': ['samples', 'max'],
+  'export.thickness': ['samples'],
+  'export.impostor': ['layout', 'grid', 'angles', 'pitch', 'size', 'full'], // size: image px per cell
+  'export.lod_screen': ['height', 'fov', 'px'], // screen pixels
+  'export.proxy': ['type', 'max_boxes', 'hull_points'],
+  'export.cull': ['depth'],
+  'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
+  'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
+};
+const SL = SETTING_LENGTHS;
+
 /** Fields converted on every part (placement). */
-const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays' };
+// cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
+// read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
+export const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell' };
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -409,7 +491,8 @@ export function toInternal(def) {
  * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
  * metres, e.g. to restate a pixel model in smooth). Tables: LENGTHS (parts and assemblies) + COMMON
  * (placement), plus grid, uv_origin, origin, merge.weld, overlays, sockets, poses, clips, weapon,
- * cull and skeleton.height. Returns a new definition; the input is not mutated.
+ * cull, skeleton (bones, sockets, poses, clips, constraints), skin (blend, paint / sculpt regions,
+ * sculpt moves) and damage regions. Returns a new definition; the input is not mutated.
  */
 export function scaleLengths(def, k) {
   const out = { ...def };
@@ -423,8 +506,10 @@ export function scaleLengths(def, k) {
   if (def.poses) out.poses = mapVals(def.poses, (p) => partsAt(p, k));
   if (def.clips) out.clips = mapVals(def.clips, (c) => (c && Array.isArray(c.keys) ? { ...c, keys: c.keys.map((x) => partsAt(x, k)) } : c));
   if (def.weapon && typeof def.weapon === 'object') out.weapon = weaponToInternal(def.weapon, k);
-  if (def.cull && typeof def.cull === 'object') out.cull = convFields(def.cull, { rooms: 'boxes', portals: 'boxes' }, k);
-  if (def.skeleton && typeof def.skeleton === 'object' && isNum(def.skeleton.height)) out.skeleton = { ...def.skeleton, height: Number(def.skeleton.height) * k };
+  if (def.cull && typeof def.cull === 'object') out.cull = cullK(def.cull, k);
+  if (isObj(def.skeleton)) out.skeleton = skeletonLengths(def.skeleton, k);
+  if (isObj(def.skin)) out.skin = skinLengths(def.skin, k);
+  if (isObj(def.damage)) out.damage = damageLengths(def.damage, k);
   return out;
 }
 /** weapon setting lengths: grip / attachment points {part, at}, carry state offsets at, standoff. */
@@ -437,6 +522,66 @@ function weaponToInternal(w, k) {
   if (isNum(w.standoff)) out.standoff = Number(w.standoff) * k;
   return out;
 }
+const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+const objK = (o, table, k) => (isObj(o) ? convFields(o, table, k) : o);
+const regionK = (r, k) => objK(r, SL['skin.region'], k);
+/** bone offsets {<bone>: {rot, at, scale}} */
+const offsetsK = (o, k) => (isObj(o) ? mapVals(o, (x) => atOf(x, k)) : o);
+/** ik goal of a clip key: [x,y,z] | {target:[x,y,z] | {bone, at}, weight?, pole?} | {bone, at} */
+function ikGoalK(s, k) {
+  if (Array.isArray(s)) return conv(s, 'v', k);
+  if (!isObj(s)) return s;
+  if (s.target === undefined) return atOf(s, k);
+  return { ...s, target: Array.isArray(s.target) ? conv(s.target, 'v', k) : atOf(s.target, k) };
+}
+/** One skeleton clip key / pose: bone (or parts) offsets, ik goals, named targets. */
+function skelKeyK(key, k) {
+  if (!isObj(key)) return key;
+  const out = { ...key };
+  for (const f of ['bones', 'parts']) if (isObj(key[f])) out[f] = offsetsK(key[f], k);
+  if (isObj(key.ik)) out.ik = mapVals(key.ik, (s) => ikGoalK(s, k));
+  if (isObj(key.targets)) out.targets = mapVals(key.targets, (p) => conv(p, 'v', k));
+  return out;
+}
+/** A skeleton clip: keys + plant {ground, threshold}. */
+export function skelClipLengths(c, k) {
+  if (!isObj(c)) return c;
+  const out = { ...c };
+  if (Array.isArray(c.keys)) out.keys = c.keys.map((x) => skelKeyK(x, k));
+  if (isObj(c.plant)) out.plant = convFields(c.plant, SL['skeleton.plant'], k);
+  return out;
+}
+/**
+ * Skeleton (request or stored) lengths times k: height / length / from / to (templates), bone head /
+ * tail, constraint targets, sockets, poses, clips, cable radii. Degrees, limits, directions stay.
+ */
+export function skeletonLengths(sk, k) {
+  if (!isObj(sk)) return sk;
+  const out = convFields(sk, { height: 'n', length: 'n', from: 'v', to: 'v' }, k);
+  if (isObj(sk.bones)) out.bones = mapVals(sk.bones, (b) => objK(b, SL['skeleton.bone'], k));
+  if (Array.isArray(sk.constraints)) out.constraints = sk.constraints.map((c) => (isObj(c) && Array.isArray(c.target) ? { ...c, target: conv(c.target, 'v', k) } : c));
+  if (isObj(sk.sockets)) out.sockets = mapVals(sk.sockets, (s) => atOf(s, k));
+  if (isObj(sk.poses)) out.poses = mapVals(sk.poses, (p) => skelKeyK(p, k));
+  if (isObj(sk.clips)) out.clips = mapVals(sk.clips, (c) => skelClipLengths(c, k));
+  if (isObj(sk.cable)) out.cable = convFields(sk.cable, SL['skeleton.cable'], k);
+  return out;
+}
+/** Skin lengths times k: blend, paint regions, sculpt regions + move / inflate / about. */
+export function skinLengths(skin, k) {
+  if (!isObj(skin)) return skin;
+  const out = convFields(skin, { blend: 'n' }, k);
+  if (Array.isArray(skin.paint)) out.paint = skin.paint.map((op) => (isObj(op) ? { ...regionK(op, k), ...(isObj(op.region) ? { region: regionK(op.region, k) } : {}) } : op));
+  if (isObj(skin.shapes)) out.shapes = mapVals(skin.shapes, (s) => (isObj(s) && Array.isArray(s.sculpt) ? { ...s, sculpt: s.sculpt.map((o) => objK(o, SL['skin.sculpt'], k)) } : s));
+  return out;
+}
+/** Damage lengths times k: state regions {at, r}. */
+export function damageLengths(d, k) {
+  if (!isObj(d) || !Array.isArray(d.states)) return d;
+  return { ...d, states: d.states.map((s) => (isObj(s) && s.regions !== undefined ? { ...s, regions: [].concat(s.regions).map((r) => objK(r, SL['damage.region'], k)) } : s)) };
+}
+/** cull {rooms, portals, step, probe} lengths times k (cells are grid indices). */
+const cullK = (c, k) => (isObj(c) ? convFields(c, { rooms: 'boxes', portals: 'boxes', step: 'n', probe: 'n' }, k) : c);
+
 /**
  * A part patch set {<part index|name>: {..fields}} written in metres -> internal units, resolved
  * against `parts` (the expanded part list the patch is applied to, as in pixel); the target part's
@@ -454,12 +599,22 @@ export function setToInternal(parts, set) {
   }
   return out;
 }
-/** Action args on a smooth model (preview / render / hold): parts offsets and pivot in metres -> internal. */
+/**
+ * Action args on a smooth model (preview / render / hold / export): metres -> internal units. parts /
+ * bones offsets, pivot, and the export / bake lengths (bake_ao distance / texel / bias, lightmap texel,
+ * probes spacing, thickness distance, collision / occluder cell, cull boxes / step / probe, damage
+ * mask texel). Image sizes (impostor size, max_size, padding) and screen pixels (lod_screen) stay.
+ */
 export function argsToInternal(def, a) {
   if (!isSmooth(def) || !a) return a;
   const k = UNITS_PER_METRE, out = { ...a };
-  if (a.parts && typeof a.parts === 'object' && !Array.isArray(a.parts)) out.parts = partsOffsets(a.parts, k);
+  if (isObj(a.parts)) out.parts = partsOffsets(a.parts, k);
+  if (isObj(a.bones)) out.bones = offsetsK(a.bones, k);
   if (Array.isArray(a.pivot)) out.pivot = a.pivot.map((x) => (isNum(x) ? Number(x) * k : x));
+  for (const [f, scope] of [['bake_ao', 'export.bake_ao'], ['lightmap', 'export.lightmap'], ['probes', 'export.probes'], ['collision', 'export.proxy'], ['occluder', 'export.proxy'], ['damage', 'export.damage']]) if (isObj(a[f])) out[f] = convFields(a[f], SL[scope], k);
+  if (isNum(a.thickness)) out.thickness = Number(a.thickness) * k;
+  else if (isObj(a.thickness)) out.thickness = convFields(a.thickness, SL['export.thickness'], k);
+  if (isObj(a.cull)) out.cull = cullK(a.cull, k);
   return out;
 }
 

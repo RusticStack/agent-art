@@ -7,21 +7,30 @@
 // on it (no T-junctions, no cracks). Region borders (edges used once among the displaced faces of
 // one orientation) stay put by default (seams:"lock"), so a displaced box face still meets its
 // side faces and terrain chunks still tile; seams:"open" moves them too.
+import { curTexelScale } from './model/style.js';
+
 const qk = (v) => Math.round(v * 1e4);
 const pkey = (p) => `${qk(p[0])},${qk(p[1])},${qk(p[2])}`;
 const nkey = (n) => n.map((v) => Math.round(v * 1000)).join(',');
 
-/** displace: true | number (scale px) | {scale:2, bias:0, max_triangles:2000, tolerance:0.25, min_texels:1, seams:"lock"|"open"}. */
+/**
+ * displace: true | number (scale px) | {scale:2, bias:0, max_triangles:2000, tolerance:0.25, min_texels:1,
+ * seams:"lock"|"open", density?}. density (style smooth): px per metre at which the height map is laid
+ * out on world-tiled faces for the GEOMETRY (default 32, the pixel equivalent), so the relief is the
+ * same at any texel_density; density = the model's texel_density puts the relief under the colour
+ * texture exactly (the geometry then follows the density).
+ */
 export function normDisplace(v) {
   if (v === undefined || v === null || v === false) return null;
   const o = v === true ? {} : typeof v === 'number' ? { scale: v } : v;
   if (typeof o !== 'object' || Array.isArray(o)) throw new Error('displace must be true, a scale in px, or {scale?:2, bias?:0, max_triangles?:2000, tolerance?:0.25, min_texels?:1, seams?:"lock"|"open"}');
-  for (const k of Object.keys(o)) if (!['scale', 'bias', 'max_triangles', 'tolerance', 'min_texels', 'seams'].includes(k)) throw new Error(`displace.${k} is not a field (scale, bias, max_triangles, tolerance, min_texels, seams)`);
+  for (const k of Object.keys(o)) if (!['scale', 'bias', 'max_triangles', 'tolerance', 'min_texels', 'seams', 'density'].includes(k)) throw new Error(`displace.${k} is not a field (scale, bias, max_triangles, tolerance, min_texels, seams, density)`);
   const r = { scale: Number(o.scale ?? 2), bias: Number(o.bias ?? 0), max: Math.round(Number(o.max_triangles ?? 2000)), tol: Number(o.tolerance ?? 0.25), minTexels: Number(o.min_texels ?? 1), seams: o.seams ?? 'lock' };
   if (!(Number.isFinite(r.scale) && Math.abs(r.scale) <= 256) || !Number.isFinite(r.bias)) throw new Error('displace scale must be -256..256 px, bias a number of px');
   if (!(r.max >= 2 && r.max <= 200000)) throw new Error('displace.max_triangles must be 2..200000');
   if (!(r.tol > 0) || !(r.minTexels > 0)) throw new Error('displace tolerance and min_texels must be > 0');
   if (!['lock', 'open'].includes(r.seams)) throw new Error('displace.seams must be "lock" (region borders stay put: watertight) or "open"');
+  if (o.density !== undefined) { r.density = Number(o.density); if (!(r.density >= 1 && r.density <= 8192)) throw new Error('displace.density must be 1..8192 px per metre (the height map layout for the geometry; style smooth)'); }
   return r;
 }
 
@@ -43,6 +52,11 @@ class Heap {
  */
 export function displaceMesh(mesh) {
   const stats = {};
+  // height-map coordinates of a world-tiled face: its texture UVs times k, so the relief is laid out at
+  // displace.density px per metre (default 32 = 1 texel per internal unit) whatever the texel scale ts
+  // (pixel: ts = 1, no density -> k = 1, the texture UVs themselves)
+  const ts = curTexelScale();
+  const kOf = (f) => (f.mode === 1 ? (f.disp.spec.density ?? 32) / 32 / ts : 1);
   const heights = new Map();
   const heightOf = (t) => { if (!heights.has(t)) heights.set(t, t.heightOf ? t.heightOf() : null); return heights.get(t); };
   for (const g of mesh.groups.values()) {
@@ -58,7 +72,8 @@ export function displaceMesh(mesh) {
     const dispFaces = g.faces.filter((f) => f.disp);
     for (const f of dispFaces) {
       const base = V.length;
-      for (let v = f.v; v < f.v + f.vc; v++) V.push({ p: [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]], uv: [g.uv[v * 2], g.uv[v * 2 + 1]], f });
+      const k = kOf(f);
+      for (let v = f.v; v < f.v + f.vc; v++) { const uv = [g.uv[v * 2], g.uv[v * 2 + 1]]; V.push({ p: [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]], uv, h: k === 1 ? uv : [uv[0] * k, uv[1] * k], f }); }
       faceVerts.set(f, base);
       for (let i = f.i; i < f.i + f.ic; i += 3) T.push({ v: [g.idx[i] - f.v + base, g.idx[i + 1] - f.v + base, g.idx[i + 2] - f.v + base], f, live: true });
     }
@@ -76,10 +91,10 @@ export function displaceMesh(mesh) {
     const budget = new Map();
     for (const f of dispFaces) { const k = f.disp.part; if (!budget.has(k)) budget.set(k, { spec: f.disp.spec, tris: 0, before: 0, err: 0 }); }
     for (const tr of T) { const b = budget.get(tr.f.disp.part); b.tris++; b.before++; }
-    const texLen = (a, b) => Math.hypot((V[a].uv[0] - V[b].uv[0]) * TW, (V[a].uv[1] - V[b].uv[1]) * TH);
+    const texLen = (a, b) => Math.hypot((V[a].h[0] - V[b].h[0]) * TW, (V[a].h[1] - V[b].h[1]) * TH);
     /** max |height - plane| (px) over the texel centres inside the triangle's UV footprint */
     const triError = (tr) => {
-      const [a, b, c] = tr.v.map((i) => V[i].uv);
+      const [a, b, c] = tr.v.map((i) => V[i].h);
       const ha = hAt(...a), hb = hAt(...b), hc = hAt(...c);
       const x0 = Math.floor(Math.min(a[0], b[0], c[0]) * TW), x1 = Math.ceil(Math.max(a[0], b[0], c[0]) * TW);
       const y0 = Math.floor(Math.min(a[1], b[1], c[1]) * TH), y1 = Math.ceil(Math.max(a[1], b[1], c[1]) * TH);
@@ -101,7 +116,7 @@ export function displaceMesh(mesh) {
       const k = `${faceVerts.get(f)}|${e}`;
       if (mid.has(k)) return mid.get(k);
       const m = V.length;
-      V.push({ p: V[a].p.map((x, q) => (x + V[b].p[q]) / 2), uv: [(V[a].uv[0] + V[b].uv[0]) / 2, (V[a].uv[1] + V[b].uv[1]) / 2], f });
+      V.push({ p: V[a].p.map((x, q) => (x + V[b].p[q]) / 2), uv: [(V[a].uv[0] + V[b].uv[0]) / 2, (V[a].uv[1] + V[b].uv[1]) / 2], h: [(V[a].h[0] + V[b].h[0]) / 2, (V[a].h[1] + V[b].h[1]) / 2], f });
       if (boundary.has(e)) locked.add(lockKey(m));
       mid.set(k, m);
       return m;
@@ -147,7 +162,7 @@ export function displaceMesh(mesh) {
     const P = V.map((vx, i) => {
       const sp = vx.f.disp.spec;
       if (sp.seams === 'lock' && locked.has(lockKey(i))) return vx.p.slice();
-      const d = hAt(vx.uv[0], vx.uv[1]) * sp.scale + sp.bias, n = vx.f.n;
+      const d = hAt(vx.h[0], vx.h[1]) * sp.scale + sp.bias, n = vx.f.n;
       return [vx.p[0] + n[0] * d, vx.p[1] + n[1] * d, vx.p[2] + n[2] * d];
     });
     const nacc = new Map();

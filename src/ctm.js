@@ -5,6 +5,7 @@
 // Neighbour bits (screen directions on the face; N = up on walls, back (-z) on floors):
 //   N=1 NE=2 E=4 SE=8 S=16 SW=32 W=64 NW=128
 // Blob ("full", 47 tiles): a corner bit only counts when both of its edges are connected.
+import { curTexelScale } from './model/style.js';
 
 export const BITS = { n: 1, ne: 2, e: 4, se: 8, s: 16, sw: 32, w: 64, nw: 128 };
 export const CTM_METHODS = ['full', 'compact', 'horizontal', 'vertical', 'horizontal+vertical', 'top', 'random', 'repeat', 'overlay'];
@@ -350,6 +351,8 @@ function tileUV(meta, tex, k, ls, lq) {
  * each cell gets its tile's UVs. emitFace(tex, P, n, UV, src) adds the new face.
  */
 export function applyCTM(mesh, emitFace) {
+  // a tile of T texels covers T / ts model units (ts = texels per unit: 1 in pixel, texel_density / 32 in smooth)
+  const ts = curTexelScale();
   const byT = new Map();
   for (const g of mesh.groups.values()) {
     if (g.overlay || !g.tex.ctm || !g.faces || g.tex.ctm.method === 'overlay') continue;
@@ -369,7 +372,8 @@ export function applyCTM(mesh, emitFace) {
   const drop = new Set();
   let cellsBaked = 0;
   for (const [T, items] of byT) {
-    const idx = cellIndex(items, T, connectKey);
+    const Tw = T / ts; // world cell size (= T in pixel)
+    const idx = cellIndex(items, Tw, connectKey);
     for (const c of idx.list) {
       const m = idx.mask(c);
       cellsBaked++;
@@ -378,12 +382,12 @@ export function applyCTM(mesh, emitFace) {
         drop.add(f);
         const opts = { cell: [c.cu, c.cv, planeId(P)], weights: meta.weights, seed: meta.seed, repeat: meta.repeat };
         const pieces = meta.method === 'compact'
-          ? [[0, 0], [1, 0], [1, 1], [0, 1]].map(([qx, qy], k) => [clipRect(fr.poly, c.cu * T + qx * T / 2, c.cu * T + (qx + 1) * T / 2, c.cv * T + qy * T / 2, c.cv * T + (qy + 1) * T / 2), ctmTileFor(m, 'compact')[k]])
+          ? [[0, 0], [1, 0], [1, 1], [0, 1]].map(([qx, qy], k) => [clipRect(fr.poly, c.cu * Tw + qx * Tw / 2, c.cu * Tw + (qx + 1) * Tw / 2, c.cv * Tw + qy * Tw / 2, c.cv * Tw + (qy + 1) * Tw / 2), ctmTileFor(m, 'compact')[k]])
           : [[fr.poly, ctmTileFor(m, meta.method, opts)]];
         for (const [poly, k] of pieces) {
           if (poly.length < 3 || polyArea(poly) < 1e-7) continue;
           const Pw = poly.map(([s, q]) => [P.t[0] * s - P.b[0] * q + P.n[0] * P.off, P.t[1] * s - P.b[1] * q + P.n[1] * P.off, P.t[2] * s - P.b[2] * q + P.n[2] * P.off]);
-          const UV = poly.map(([s, q]) => tileUV(meta, g.tex, k, s - c.cu * T, q - c.cv * T));
+          const UV = poly.map(([s, q]) => tileUV(meta, g.tex, k, (s - c.cu * Tw) * ts, (q - c.cv * Tw) * ts));
           emitFace(g.tex, Pw, P.n, UV, f);
         }
       }

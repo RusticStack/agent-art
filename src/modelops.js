@@ -899,6 +899,7 @@ export const MODEL_OPS = {
   },
   model_export(a, source) {
     const def = expandDef(freshDef(this, getModel(this, a.name), source));
+    a = argsToInternal(def, a); // smooth: bake / probe / proxy / cull / damage lengths in metres -> internal units
     if (isSmooth(def) && a.scale !== undefined) throw new Error(`export scale is fixed in style:"smooth" (the glb is in metres; texture resolution is texel_density, now ${def.texel_density} px per metre): export without scale (update {name:"${def.name}", texel_density} changes the texture resolution)`);
     const scale = Number(a.scale ?? def.scale ?? 32);
     let file = this.resolvePath(a.path || `${def.name}.glb`, this.exportDir);
@@ -1214,7 +1215,7 @@ function uvExtras(engine, built) {
   const u = built.unwrap;
   if (!u || !u.canvas || u.stale || u.missing || u.error) return null;
   const b = engine.docs.get(u.canvas)?.meta?.uv?.baked || {};
-  return { canvas: u.canvas, size: u.size, texel_px: u.texel, islands: u.islands, hash: u.hash, cohesion: b.passes || [] };
+  return { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(built.def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, hash: u.hash, cohesion: b.passes || [] };
 }
 /** Export reply: the cohesion report when it fails (multi-part textured models only). */
 function exportCohesion(engine, def, built) {

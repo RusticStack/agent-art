@@ -7,13 +7,14 @@ import { paintKitTextures, paintLivery } from './shipgen.js';
 import { interiorFromHull, miningColony, marketDistrict } from './layoutgen.js';
 import { expandDef } from './kitparts.js';
 import { budgetReport, SCALE_CLASSES } from './modelkit.js';
-import { isSmooth, CLASSES, CLASS_NAMES, classBudget, classSpec } from './model/style.js';
+import { isSmooth, CLASSES, CLASS_NAMES, classBudget, classSpec, scaleLengths, partToInternal, UNITS_PER_METRE, SETTING_LENGTHS } from './model/style.js';
 import { walkAnalyze } from './walk.js';
 
 /** Assemblies that open: walk_check builds them open (static, unnamed) to test passages. */
 const OPENABLE = new Set(['door', 'ramp', 'cargo_door', 'canopy', 'ring_door', 'airlock']);
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
+const INTERIOR_LENGTHS = Object.keys(SETTING_LENGTHS['generate.interior']);
 
 /**
  * livery stripes / hazard / decals / mark in their documented shapes; a JSON string (some MCP clients
@@ -109,7 +110,16 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         if (!H) throw new Error(`interior: "${shipName}" has no hull part`);
         const built = build(this, ship);
         const doors = (built.markers || []).filter((m) => m.kind === 'door');
-        const r = interiorFromHull(a.name, H, doors, { ...a, ship: shipName });
+        // smooth ship: the generator works on the internal hull (1/32 m units), so its length args
+        // (cell, deck_h, margin, floor_y, window_gap: metres) go in as internal units and everything it writes comes back in metres
+        const smooth = isSmooth(ship), K = UNITS_PER_METRE;
+        const ga = smooth ? { ...a, ...Object.fromEntries(INTERIOR_LENGTHS.filter((k) => a[k] !== undefined).map((k) => [k, Number(a[k]) * K])) } : a;
+        const r = interiorFromHull(a.name, H, doors, { ...ga, ship: shipName });
+        if (smooth) {
+          const { scale: _s, ...d } = scaleLengths(r.def, 1 / K);
+          r.def = { ...d, style: 'smooth', ...(ship.class !== undefined ? { class: ship.class } : {}), ...(ship.texel_density !== undefined ? { texel_density: ship.texel_density } : {}) };
+          r.windows = r.windows.map((p) => partToInternal(p, 1 / K));
+        }
         save(r.def, 'interior generated');
         let windows = 0;
         // merge:true (default) also writes the interior into the ship itself (one model, parts tagged
@@ -150,7 +160,9 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
       for (const H of x.parts.filter((p) => p && p.type === 'hull' && (p.shell || p.openings))) {
         const key = H.id ?? H.name;
         const inner = def.parts.filter((p) => p && p.inside !== undefined && p.inside === key).map((p) => { const q = { ...p }; delete q.parent; delete q.name; return q; });
-        hulls.push({ part: H, interior: inner.length ? build(this, { name: `${def.name}__interior`, parts: inner, grid: def.grid, scale: def.scale, origin: 'parts' }).mesh : null });
+        // the interior parts are in the ship's units (metres in smooth): build them in its style
+        const st = Object.fromEntries(['style', 'class', 'texel_density'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
+        hulls.push({ part: H, interior: inner.length ? build(this, { name: `${def.name}__interior`, parts: inner, grid: def.grid, scale: def.scale, origin: 'parts', ...st }).mesh : null });
       }
       const r = walkAnalyze({ markers: open.markers || [], closed: closed.mesh, open: open.mesh, hulls, scale: Number(def.scale ?? 32) });
       return { model: def.name, ...r, next: r.ok ? `art_model export {name:"${def.name}", walk:true} (navmesh + colliders + triggers)` : 'fix the listed problems (positions in metres), then walk_check again' };

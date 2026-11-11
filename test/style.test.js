@@ -8,9 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
 import { parseGLB, validateGLB } from '../src/gltfcheck.js';
-import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH } from '../src/model/style.js';
-import { BUILDERS } from '../src/model3d.js';
-import { ASSEMBLIES } from '../src/kitparts.js';
+import { styleOf, isSmooth, classSpec, CLASSES, toInternal, fromMetres, toMetres, unitsPerMetre, texelScale, partDensity, scaleLengths, classified, LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH } from '../src/model/style.js';
+import { BUILDERS, buildModel } from '../src/model3d.js';
+import { ASSEMBLIES, expandDef } from '../src/kitparts.js';
+import { damagedBuilt } from '../src/damageops.js';
+import { scanParts, scanSettings, SETTINGS_SCAN } from './fixtures/length-scan.js';
 import { texResolver } from '../src/modelops.js';
 import { helpText } from '../src/docs.js';
 import { TOOLS } from '../src/mcp.js';
@@ -478,4 +480,190 @@ test('help and schema document style, class, texel_density', () => {
   assert.match(sec, /1\/32 m/);
   const props = TOOLS.find((x) => x.name === 'art_model').inputSchema.properties;
   for (const k of ['style', 'class', 'texel_density']) assert.ok(props[k], k);
+});
+
+// ---------- round 3: every agent-typed length in smooth is metres ----------
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+/** Texels per metre along u of every triangle of each non-overlay group of a built (internal units) mesh, by texture name. */
+function groupDensities(mesh) {
+  const out = {};
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    for (let i = 0; i < g.idx.length; i += 3) {
+      const [a, b, c] = [g.idx[i], g.idx[i + 1], g.idx[i + 2]];
+      const p = (v) => [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]], uv = (v) => [g.uv[v * 2] * g.tex.width, g.uv[v * 2 + 1] * g.tex.height];
+      const e1 = p(b).map((v, k) => v - p(a)[k]), e2 = p(c).map((v, k) => v - p(a)[k]);
+      const t1 = uv(b).map((v, k) => v - uv(a)[k]), t2 = uv(c).map((v, k) => v - uv(a)[k]);
+      const det = t1[0] * t2[1] - t1[1] * t2[0];
+      if (Math.abs(det) < 1e-9) continue;
+      (out[g.tex.name] || (out[g.tex.name] = [])).push(32 / Math.hypot(...e1.map((v, k) => (v * t2[1] - e2[k] * t1[1]) / det)));
+    }
+  }
+  return out;
+}
+const stored = (e, name) => JSON.parse(fs.readFileSync(path.join(e.home, 'models', `${name}.json`), 'utf8'));
+
+test('static scan: every option read by builders, assemblies, settings and action args is classified', () => {
+  // parses the sources (every branch, nested reads, destructuring, helpers the args object is passed to)
+  const T = { LENGTHS, NOT_LENGTH, NOT_LENGTH_COMMON, COMMON, SETTING_LENGTHS, SETTING_NOT_LENGTH };
+  const flags = [...scanParts(BUILDERS, T, 'part'), ...scanParts(ASSEMBLIES, T, 'assembly'), ...scanSettings(SETTINGS_SCAN, T)];
+  assert.deepEqual(flags, [], 'classify these in LENGTHS / SETTING_LENGTHS (metres, converted) or NOT_LENGTH / SETTING_NOT_LENGTH (src/model/style.js)');
+  for (const [s, keys] of Object.entries(SETTING_NOT_LENGTH)) for (const k of keys) assert.ok(!(SETTING_LENGTHS[s] && SETTING_LENGTHS[s][k] !== undefined), `${s}.${k} is in both tables`);
+  // the scan bites: knock lengths out of the tables and it names each of them
+  const drop = (tbl, key, k) => ({ ...tbl, [key]: Object.fromEntries(Object.entries(tbl[key]).filter(([x]) => x !== k)) });
+  let L2 = LENGTHS;
+  for (const [t, k] of [['wing', 'pod_r'], ['room', 'cell'], ['box', 'simplify']]) L2 = drop(L2, t, k);
+  let S2 = SETTING_LENGTHS;
+  for (const [s, k] of [['skeleton.bone', 'head'], ['skeleton.offset', 'at'], ['skeleton.socket', 'at'], ['skeleton.key.ik', 'target'], ['skeleton.plant', 'threshold'], ['skeleton', 'height'], ['skin', 'blend'], ['skin.region', 'sphere'], ['skin.sculpt', 'move'], ['damage.region', 'r'], ['export.probes', 'spacing'], ['export.lightmap', 'texel'], ['export.bake_ao', 'distance'], ['export.proxy', 'cell'], ['generate.interior', 'cell']]) S2 = drop(S2, s, k);
+  const T2 = { ...T, LENGTHS: L2, SETTING_LENGTHS: S2 };
+  const got = [...scanParts(ASSEMBLIES, T2, 'assembly'), ...scanParts(BUILDERS, T2, 'part'), ...scanSettings(SETTINGS_SCAN, T2)].join('\n');
+  for (const k of ['wing.pod_r', 'room.cell', 'box.simplify', 'skeleton.bone.head', 'skeleton.offset.at', 'skeleton.socket.at', 'skeleton.key.ik.target', 'skeleton.plant.threshold', 'skeleton.height', 'skin.blend', 'skin.region.sphere', 'skin.sculpt.move', 'damage.region.r', 'export.probes.spacing', 'export.lightmap.texel', 'export.bake_ao.distance', 'export.proxy.cell', 'generate.interior.cell']) assert.ok(got.includes(k), `scan misses ${k}:\n${got}`);
+});
+
+test('generate interior on a smooth 12 x 8 x 40 m hull: everything it writes is metres', () => {
+  const e = engine();
+  e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_large', unwrap: false, parts: [{ type: 'hull', id: 'hull', length: 40, width: 12, height: 8, shell: 0.15 }] });
+  const r = e.run('model_generate', { kind: 'interior', name: 'ship_int', hull: 'ship', seed: 2 });
+  assert.ok(r.rooms.length >= 3);
+  const ship = e.run('model_info', { name: 'ship' }), inner = e.run('model_info', { name: 'ship_int' });
+  for (const [k, lim] of [[0, 12], [1, 8], [2, 40]]) {
+    assert.ok(ship.size_m[k] <= lim + 0.1, `merged ship stays the hull's size: ${ship.size_m}`);
+    assert.ok(inner.size_m[k] <= lim, `interior inside the hull: ${inner.size_m}`);
+  }
+  assert.ok(inner.size_m[2] > 20, `interior fills the hull: ${inner.size_m}`);
+  assert.equal(inner.options.style, 'smooth');
+  assert.equal(inner.options.class, 'vehicle_large');
+  // a deck height in metres
+  e.run('model_generate', { kind: 'interior', name: 'ship_int', hull: 'ship', seed: 2, deck_h: 2.5, overwrite: true, merge: false });
+  assert.ok(stored(e, 'ship_int').parts.some((p) => p.type === 'engine_room' && Math.abs(p.h - 2.5) < 1e-9), 'deck_h 2.5 m stored as 2.5');
+  e.run('model_walk_check', { name: 'ship' });
+});
+
+test('skeleton, skin and bone animation in metres: joints 1 m apart, a 0.5 m bone offset moves 0.5 m', () => {
+  const e = engine();
+  e.run('model_create', { name: 'col', style: 'smooth', class: 'character', unwrap: false, parts: [{ type: 'box', w: 0.3, h: 2, d: 0.3, at: [0, 1, 0], texture: '#888888' }] });
+  e.run('model_skeleton', { name: 'col', skeleton: { bones: { a: { head: [0, 0, 0] }, b: { parent: 'a', head: [0, 1, 0] }, c: { parent: 'b', head: [0, 2, 0], tail: [0, 2.2, 0] } }, sockets: { top: { bone: 'c', at: [0, 2.1, 0] } }, cable: { r: 0.03 } } });
+  const sk = stored(e, 'col');
+  assert.deepEqual(sk.skeleton.bones.b.head, [0, 1, 0], 'stored in metres');
+  assert.deepEqual(sk.skeleton.sockets.top.at, [0, 2.1, 0]);
+  const cable = sk.parts.find((p) => p.id === 'cable');
+  assert.ok(Math.abs(cable.r - 0.03) < 1e-9 && cable.path.every((q) => Math.abs(q[1]) <= 2.2 + 1e-6), `cable in metres: ${JSON.stringify(cable)}`);
+  e.run('model_skin', { name: 'col', skin: { method: 'heat', blend: 0.05, paint: [{ bone: 'c', region: { sphere: [0, 2, 0, 0.25] }, weight: 1 }], shapes: { bulge: { sculpt: [{ sphere: [0, 1, 0, 0.3], inflate: 0.05 }] } } } });
+  e.run('model_animate', { name: 'col', clip: 'slide', keys: [{ t: 0, bones: { b: { at: [0.5, 0, 0] } } }, { t: 1, bones: { b: { at: [0.5, 0, 0] } } }] });
+  assert.deepEqual(stored(e, 'col').skeleton.clips.slide.keys[0].bones.b.at, [0.5, 0, 0]);
+  const { g, r } = exportGLB(e, 'col');
+  const node = (n) => g.json.nodes.find((x) => x.name === n);
+  assert.deepEqual(node('b').translation, [0, 1, 0], 'joint b 1 m above a');
+  assert.deepEqual(node('c').translation, [0, 1, 0], 'joint c 1 m above b');
+  let moved = null;
+  for (const an of g.json.animations) for (const ch of an.channels) if (g.json.nodes[ch.target.node].name === 'b' && ch.target.path === 'translation') moved = [...g.accessor(an.samplers[ch.sampler].output)].slice(0, 3);
+  assert.deepEqual(moved.map((v) => +v.toFixed(6)), [0.5, 1, 0], 'bone offset 0.5 m');
+  // the inflate shape (0.05 m) moves vertices by up to 5 cm (soft sphere falloff; px would give < 2 mm)
+  const prim = g.json.meshes.flatMap((m) => m.primitives).find((p) => p.targets);
+  const D = g.accessor(prim.targets[0].POSITION);
+  let maxD = 0;
+  for (let i = 0; i < D.length; i += 3) maxD = Math.max(maxD, Math.hypot(D[i], D[i + 1], D[i + 2]));
+  assert.ok(maxD > 0.005 && maxD <= 0.0501, `sculpt inflate 0.05 m: ${maxD}`);
+  assert.ok(r.skin);
+  // a template fitted to a 2 m model is stored in metres: the pixel twin's bones / 32
+  e.run('model_create', { name: 'hum', style: 'smooth', class: 'character', unwrap: false, parts: [{ type: 'box', w: 0.5, h: 2, d: 0.3, at: [0, 1, 0], texture: '#888888' }] });
+  e.run('model_create', { name: 'hpx', unwrap: false, parts: [{ type: 'box', w: 16, h: 64, d: 9.6, at: [0, 32, 0], texture: '#888888' }] });
+  for (const n of ['hum', 'hpx']) e.run('model_skeleton', { name: n, skeleton: { template: 'humanoid', fit: true } });
+  const bs = stored(e, 'hum').skeleton.bones, bp = stored(e, 'hpx').skeleton.bones;
+  for (const [k, b] of Object.entries(bp)) assert.deepEqual(bs[k].head.map((v) => +v.toFixed(4)), b.head.map((v) => +(v / 32).toFixed(4)), k);
+});
+
+test('damage regions are metres (r 0.25 m = r 8 px); damage and fracture cut faces map at the texel density', () => {
+  const e = engine();
+  e.run('create', { name: 'hull', width: 16 });
+  e.run('draw', { canvas: 'hull', commands: [{ op: 'noise', colors: ['#5b626d', '#626974', '#686f7a'], scale: 3, seed: 3 }] });
+  e.run('create', { name: 'tile', width: 8 });
+  e.run('draw', { canvas: 'tile', commands: [{ op: 'noise', colors: ['#aa3333', '#33aa33'], scale: 2, seed: 1 }] });
+  const PX = { name: 'panel', origin: 'bottom', parts: [{ type: 'box', id: 'plate', w: 64, h: 32, d: 6, texture: 'hull' }, { type: 'box', id: 'hatch', w: 16, h: 12, d: 1.5, at: [-16, 10, 3.75], texture: 'hull' }, { type: 'cylinder', id: 'pipe', r: 1, h: 56, rotate: [0, 0, 90], at: [0, 26, 4.5], color: '#b08a4a' }] };
+  const tex = texResolver(e);
+  const state = (def, damage) => { const x = expandDef({ ...def, damage }); return damagedBuilt(x, buildModel(x, { tex, getModel: () => null }), 'wrecked').mesh; };
+  // regions: the smooth twin (metres) damages exactly like the pixel model (px)
+  const reg = (k) => ({ kind: 'hull', seed: 11, states: [{ name: 'wrecked', amount: 1, regions: [{ at: [8 * k, 16 * k, 3 * k], r: 8 * k, amount: 3 }, 'pipe'] }] });
+  const px = state(PX, reg(1)), sm = state({ ...scaleLengths(PX, 1 / 32), style: 'smooth', texel_density: 32 }, reg(1 / 32));
+  assert.equal(sm.triangles, px.triangles);
+  const b0 = px.bounds(), b1 = sm.bounds();
+  for (const k of [0, 1, 2]) assert.ok(Math.abs(b0.min[k] - b1.min[k]) < 1e-6 && Math.abs(b0.max[k] - b1.max[k]) < 1e-6, 'same damaged shape');
+  // cut faces (breach walls, debris boxes): the model's density, not 32 px/m
+  for (const td of [64, 512]) {
+    const d = groupDensities(state({ ...scaleLengths(PX, 1 / 32), style: 'smooth', texel_density: td }, { kind: 'hull', seed: 11, inner: 'tile', states: ['wrecked'] }));
+    const cut = Object.entries(d).filter(([n]) => /^dmg_/.test(n));
+    assert.ok(cut.length >= 2, Object.keys(d).join(', '));
+    // breach walls (inner texture) and frame boxes: exactly the density; wires (sweeps) wrap a whole number of repeats (within 10 %)
+    for (const [n, v] of cut) assert.ok(Math.abs(median(v) / td - 1) < (/^dmg_(tile|555a63)$/.test(n) ? 0.03 : 0.1), `${n} at ${td}: ${median(v)} px/m`);
+    assert.ok(d.dmg_tile && d.dmg_555a63, Object.keys(d).join(', '));
+  }
+  // fracture chunks: inside faces at 512 px/m in the exported damage glb
+  e.run('model_create', { name: 'slab', style: 'smooth', texel_density: 512, unwrap: false, origin: 'bottom', parts: [{ type: 'box', id: 'plate', w: 2, h: 1, d: 0.2, texture: 'hull' }] });
+  e.run('model_fracture', { name: 'slab', parts: [{ part: 'plate', pieces: 4, inside: 'tile' }] });
+  const { r } = exportGLB(e, 'slab');
+  const g = parseGLB(fs.readFileSync(path.join(path.dirname(r.file), 'slab.damage.glb')));
+  let n = 0;
+  for (const m of g.json.meshes) for (const p of m.primitives) {
+    if (!g.json.materials[p.material].pbrMetallicRoughness.baseColorTexture) continue;
+    const d = densities(g, p);
+    if (d.W !== 8 || !d.out.length) continue;
+    n++;
+    for (const [u, v] of d.out) assert.ok(Math.abs(u / 512 - 1) < 0.01 && Math.abs(v / 512 - 1) < 0.01, `${m.name}: ${u}, ${v}`);
+  }
+  assert.ok(n >= 2, 'fracture inside faces found');
+});
+
+test('room cell is metres and not a placement; probes spacing is metres', () => {
+  const e = engine();
+  const room = (k) => [{ type: 'room', cell: 64 * k, cells: [2, 1], h: 96 * k }];
+  e.run('model_create', { name: 'rp', unwrap: false, parts: room(1) });
+  e.run('model_create', { name: 'rs', style: 'smooth', texel_density: 32, class: 'interior', unwrap: false, parts: room(1 / 32) });
+  const a = e.run('model_info', { name: 'rp' }), b = e.run('model_info', { name: 'rs' });
+  assert.ok(Math.abs(b.size_m[0] - 4) < 0.3, `two 2 m cells: ${b.size_m}`);
+  const gp = exportGLB(e, 'rp', { probes: { spacing: 32 }, lightmap: { samples: 4, sun: false } });
+  const gs = exportGLB(e, 'rs', { probes: { spacing: 1 }, lightmap: { samples: 4, sun: false } });
+  assert.equal(geometry(gs.g).corners, geometry(gp.g).corners, `same room, not moved by its cell (${a.size} px vs ${b.size_m} m)`);
+  const mp = JSON.parse(fs.readFileSync(gp.r.meta, 'utf8')).probes, ms = JSON.parse(fs.readFileSync(gs.r.meta, 'utf8')).probes;
+  assert.equal(ms.count, mp.count, `probes spacing 1 m = 32 px (${ms.count} vs ${mp.count})`);
+  assert.ok(ms.count >= 4);
+});
+
+test('boolean / remesh / decimate results of a smooth model stay smooth (class, density, LINEAR)', () => {
+  const e = engine();
+  e.run('model_create', { name: 'src', style: 'smooth', class: 'hero_prop', texel_density: 256, unwrap: false, parts: [{ type: 'box', w: 0.4, h: 0.4, d: 0.4, color: '#777777' }, { type: 'box', w: 0.2, h: 0.6, d: 0.2, at: [0.1, 0, 0], color: '#777777' }] });
+  e.run('model_boolean', { name: 'src', out: 'u' });
+  e.run('model_remesh', { name: 'src', method: 'voxel', voxel: 0.02, out: 'v' });
+  e.run('model_decimate', { name: 'src', ratio: 0.5, out: 'd' });
+  for (const n of ['u', 'v', 'd']) {
+    const i = e.run('model_info', { name: n });
+    assert.equal(i.options.style, 'smooth', n);
+    assert.equal(i.options.class, 'hero_prop', n);
+    assert.equal(i.options.texel_density, 256, n);
+    assert.ok(i.size_m.every((v) => v > 0.3 && v < 0.75), `${n} in metres: ${i.size_m}`);
+    const { g } = exportGLB(e, n);
+    assert.ok(g.json.samplers.every((s) => s.magFilter === LINEAR), `${n} LINEAR`);
+  }
+  e.run('model_create', { name: 'pxs', scale: 64, parts: [{ type: 'box', w: 8, h: 8, d: 8 }] });
+  assert.throws(() => e.run('model_boolean', { name: 'src', with: 'pxs', op: 'subtract', out: 'x' }), /different units/);
+});
+
+test('displace: size and triangles do not depend on texel_density (density:<td> opts in to follow the colour texture)', () => {
+  const e = engine();
+  e.run('create', { name: 'bump', width: 16 });
+  e.run('draw', { canvas: 'bump', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: '#808080' }] });
+  e.run('create', { name: 'bump_h', width: 16 });
+  e.run('draw', { canvas: 'bump_h', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: '#000000' }, { op: 'rect', x: 3, y: 3, w: 6, h: 5, color: '#ffffff' }, { op: 'rect', x: 11, y: 9, w: 3, h: 4, color: '#888888' }] });
+  const run = (td, displace) => {
+    const name = `d${td}`;
+    e.run('model_create', { name, style: 'smooth', texel_density: td, unwrap: false, parts: [{ type: 'box', w: 1, h: 1, d: 1, texture: 'bump', displace }], overwrite: true });
+    const { g } = exportGLB(e, name);
+    let tris = 0;
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (const m of g.json.meshes) for (const p of m.primitives) { const P = g.accessor(p.attributes.POSITION); tris += g.accessor(p.indices).length / 3; for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], P[i + k]); mx[k] = Math.max(mx[k], P[i + k]); } }
+    return { tris, size: mx.map((v, k) => +(v - mn[k]).toFixed(5)) };
+  };
+  const ref = run(64, 0.02);
+  assert.deepEqual(ref.size, [1.04, 1.04, 1.04], 'relief 2 cm on each side');
+  for (const td of [512, 4096]) assert.deepEqual(run(td, 0.02), ref, `${td} px/m`);
+  assert.throws(() => run(512, { scale: 0.02, density: 0 }), /density/);
 });

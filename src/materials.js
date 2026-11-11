@@ -291,13 +291,13 @@ export function attachVertexData(groups, { colors, uv2, uv3, bounds, scale }) {
 const flickerDoc = 'three.js: const base = mat.emissiveIntensity; each frame mat.emissiveIntensity = base * emissiveLevel(anim, clock.elapsedTime) (docs/materials/README.md). pulse = min + (max-min) * (0.5 - 0.5 cos(2 pi hz t)); strobe = max while frac(hz t) < duty else min; flicker / sputter = seeded hash per 1/hz step (sputter drops to 0 sometimes).';
 
 /**
- * Build the writer hooks for writeGLB. o: {profile, packing, tangents, scale, lightmap?, bent?,
- * thickness?, aoTexel?} -> hooks {hash, mr, material, prepare, attributes, finish, report}.
+ * Build the writer hooks for writeGLB. o: {profile, packing, tangents, scale, ts? (texels per model
+ * unit: 1 in pixel, texel_density / 32 in smooth), lightmap?, bent?, thickness?, aoTexel?} -> hooks {hash, mr, material, prepare, attributes, finish, report}.
  */
 export function makeV2(o) {
   const used = new Set();
   const report = { materials: {}, textures_deduped: 0, tangents: 0, split_vertices: 0 };
-  const scale = o.scale;
+  const scale = o.scale, ts = Number(o.ts ?? 1);
   const minimal = o.profile === 'minimal', roblox = o.profile === 'roblox';
   return {
     profile: o.profile, packing: o.packing, report, used, bakedUV: !!(o.lightmap || o.bent || o.thickness),
@@ -379,7 +379,7 @@ export function makeV2(o) {
         const h = t.heightOf();
         if (h) {
           const hs = v2?.height || { scale: 2, bias: 0 };
-          extras('heightTexture', { ...texture(`${ik}#height`, t.width, t.height, heightTexture(t.width, t.height, h), name + '_height'), texCoord: 0, scale: f5(hs.scale / scale), bias: f5(hs.bias / scale), uv_per_unit: [f5(scale / t.width), f5(scale / t.height)], usage: 'surface offset along the normal = (height * scale + bias) units; POM depth = scale. three.js snippet: docs/materials/README.md (pixel-snapped parallax occlusion)' });
+          extras('heightTexture', { ...texture(`${ik}#height`, t.width, t.height, heightTexture(t.width, t.height, h), name + '_height'), texCoord: 0, scale: f5(hs.scale / scale), bias: f5(hs.bias / scale), uv_per_unit: [f5((scale * ts) / t.width), f5((scale * ts) / t.height)], usage: 'surface offset along the normal = (height * scale + bias) units; POM depth = scale. three.js snippet: docs/materials/README.md (pixel-snapped parallax occlusion)' });
           info.height = { scale_px: hs.scale };
         }
       }

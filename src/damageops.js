@@ -13,7 +13,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { writeGLB } from './glb.js';
 import { expandDef } from './kitparts.js';
-import { isSmooth } from './model/style.js';
+import { isSmooth, texelScale } from './model/style.js';
 import { exportV2, finishV2 } from './matops.js';
 import { ROBUST_THRESHOLD } from './csg.js';
 import { simplifyMesh, switchDistance } from './lod.js';
@@ -90,9 +90,9 @@ export function normFracture(v, def) {
 const FRACTURE_CACHE = new Map(), FRACTURE_CACHE_MAX = 32;
 const texDigest = (h, t) => { h.update(`|${t.key}|${t.width}x${t.height}|`); if (t.data) h.update(Buffer.from(t.data.buffer, t.data.byteOffset, t.data.byteLength)); };
 /** Content key of one fracture job: the part mesh (positions, normals, uvs, textures) + the group options. */
-function fractureKey(mesh, g, inside) {
+function fractureKey(mesh, g, inside, ts = 1) {
   const h = crypto.createHash('sha1');
-  h.update(JSON.stringify([g.pieces, g.method, g.seed, g.debris, g.group, g.boolean, ...(g.close !== 'auto' ? [g.close] : [])]));
+  h.update(JSON.stringify([g.pieces, g.method, g.seed, g.debris, g.group, g.boolean, ...(g.close !== 'auto' ? [g.close] : []), ...(ts !== 1 ? [ts] : [])]));
   texDigest(h, inside);
   for (const gr of mesh.groups.values()) {
     texDigest(h, gr.tex);
@@ -102,7 +102,7 @@ function fractureKey(mesh, g, inside) {
 }
 /** Fracture every group of a built model (budgeted; results cached in memory by content). -> [{...group, result}] */
 export function runFracture(built, def, groups) {
-  const soup = explode(built.mesh);
+  const soup = explode(built.mesh), ts = texelScale(def); // cut faces map at the model's texel density
   const jobs = groups.map((g) => {
     const faces = soup.faces.filter((F) => F.rec.pi === g.pi);
     if (!faces.length) throw new Error(`fracture "${g.group}": part ${g.pi} has no faces (hidden, consumed by a boolean, or a model instance)`);
@@ -113,11 +113,11 @@ export function runFracture(built, def, groups) {
   if (total > FRACTURE_BUDGET) throw new Error(`fracture: ${total} work units over the budget of ${FRACTURE_BUDGET} (sum over groups of (pieces + 3 x debris) x part triangles: ${jobs.map((j) => `${j.g.group} (${j.g.pieces}+3x${j.g.debris}) x ${j.mesh.triangles}`).join(', ')}): fewer pieces / debris / groups, or decimate the part first`);
   return jobs.map(({ g, mesh }) => {
     const inside = built.tex(g.inside);
-    const key = fractureKey(mesh, g, inside);
+    const key = fractureKey(mesh, g, inside, ts);
     let res = FRACTURE_CACHE.get(key);
     if (res) { FRACTURE_CACHE.delete(key); FRACTURE_CACHE.set(key, res); } // LRU touch
     else {
-      res = fracturePart(mesh, { pieces: g.pieces, method: g.method, seed: g.seed, inside, debris: g.debris, name: g.group, boolean: g.boolean, close: g.close });
+      res = fracturePart(mesh, { pieces: g.pieces, method: g.method, seed: g.seed, inside, debris: g.debris, name: g.group, boolean: g.boolean, close: g.close, ts });
       FRACTURE_CACHE.set(key, res);
       while (FRACTURE_CACHE.size > FRACTURE_CACHE_MAX) FRACTURE_CACHE.delete(FRACTURE_CACHE.keys().next().value);
     }

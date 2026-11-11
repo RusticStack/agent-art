@@ -10,7 +10,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { bvhOf } from './bake.js';
 import { blendOver } from './color.js';
-import { isSmooth, texelScale } from './model/style.js';
+import { isSmooth, texelScale, UNITS_PER_METRE } from './model/style.js';
 
 const LAYERS = ['base', 'cohesion', 'paint', 'emissive', 'metal', 'rough', 'height', 'masks', 'guide'];
 const HIDDEN = new Set(['metal', 'rough', 'height', 'masks', 'guide']);
@@ -26,11 +26,31 @@ export function anchorOf(def, built) {
 /**
  * normUnwrap plus units: smooth models take texel as a factor of the model's texel_density
  * (1 = texel_density px per metre, 2 = half), so the atlas texel is 32 / texel_density model units.
+ * Their world lengths are metres (max_island, cohesion ao.distance, contact.width, grime.height /
+ * noise, overlays[].noise, courses h / len / joint), converted to internal units before the checks;
+ * pad and edges.width are atlas texels, max_size atlas px.
  */
 function unwrapOpts(def, spec) {
-  const o = normUnwrap(spec);
-  if (isSmooth(def)) o.texel /= texelScale(def); // model units (1/32 m) per atlas texel
+  if (!isSmooth(def)) return normUnwrap(spec);
+  let o;
+  try { o = normUnwrap(unwrapToInternal(spec)); } catch (e) { throw new Error(`${e.message} [style smooth: max_island, cohesion ao.distance, contact.width, grime.height / noise, overlays[].noise and courses h / len / joint are metres, checked as internal units (32 per metre); pad and edges.width are atlas texels]`); }
+  o.texel /= texelScale(def); // model units (1/32 m) per atlas texel
   return o;
+}
+const UNWRAP_LENGTHS = { max_island: 'n', cohesion: { ao: { distance: 'n' }, contact: { width: 'n' }, grime: { height: 'n', noise: 'n' }, overlays: 'list:noise', courses: { h: 'n', len: 'n', joint: 'int' } } };
+/** Smooth unwrap spec (metres) -> internal units (joint widths round to whole units, at least 1). */
+function unwrapToInternal(spec, table = UNWRAP_LENGTHS) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return spec;
+  const k = UNITS_PER_METRE, out = { ...spec };
+  const num = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
+  for (const [f, kind] of Object.entries(table)) {
+    const v = spec[f];
+    if (kind === 'n' && num(v)) out[f] = Number(v) * k;
+    else if (kind === 'int' && num(v)) out[f] = Math.max(1, Math.round(Number(v) * k));
+    else if (kind === 'list:noise' && Array.isArray(v)) out[f] = v.map((x) => (x && typeof x === 'object' && num(x.noise) ? { ...x, noise: Number(x.noise) * k } : x));
+    else if (typeof kind === 'object') out[f] = unwrapToInternal(v, kind);
+  }
+  return out;
 }
 /** Part index set from a list of indices / names (unknown names throw). */
 function partSet(def, list, what) {
@@ -114,7 +134,9 @@ function sizeCheck(def, mesh, o, auto) {
   }
   if (auto && tris > AUTO_UNWRAP.triangles) return `${tris} triangles (automatic unwrap stops at ${AUTO_UNWRAP.triangles})`;
   const texels = Math.round(area / (o.texel * o.texel));
-  if (texels > o.max_size * o.max_size) return `${texels} texels do not fit ${o.max_size}x${o.max_size} at texel ${o.texel} px`;
+  // smooth: o.texel is internal units (1/32 m) per atlas texel: report the density in px per metre
+  const at = isSmooth(def) ? `${+(UNITS_PER_METRE / o.texel).toFixed(1)} px per metre` : `texel ${o.texel} px`;
+  if (texels > o.max_size * o.max_size) return `${texels} texels do not fit ${o.max_size}x${o.max_size} at ${at}`;
   return null;
 }
 /** Layout failures per model def (a def is replaced on every save): builds do not retry a failed layout. */
@@ -158,7 +180,7 @@ export function unwrapSummary(def, built) {
   const out = {};
   const u = built.unwrap;
   if (def.unwrap && u) {
-    out.unwrap = u.canvas && !u.stale && !u.missing && !u.error ? { canvas: u.canvas, size: u.size, texel_px: u.texel, islands: u.islands, fill: u.fill, hash: u.hash } : { canvas: u.canvas, ...(u.stale ? { stale: true } : {}), ...(u.missing ? { missing: true } : {}), ...(u.error ? { error: u.error } : {}) };
+    out.unwrap = u.canvas && !u.stale && !u.missing && !u.error ? { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, fill: u.fill, hash: u.hash } : { canvas: u.canvas, ...(u.stale ? { stale: true } : {}), ...(u.missing ? { missing: true } : {}), ...(u.error ? { error: u.error } : {}) };
   }
   if (u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
   if (texturedParts(built).size < 2) return out;
@@ -384,7 +406,7 @@ export function uvOps(I) {
       const seamsVis = L.seams.filter((x) => x.smooth && x.vis > 0.6).length;
       const notes = [...(br?.notes || []), ...(prep.migrated ? [`paint of ${prep.migrated} island${prep.migrated === 1 ? '' : 's'} moved to the new layout`] : [])];
       return {
-        model: def.name, canvas: name, size: `${L.W}x${L.H}`, texel_px: L.texel, islands: L.charts.length, fill: L.fill,
+        model: def.name, canvas: name, size: `${L.W}x${L.H}`, texel_px: L.texel, ...(isSmooth(def) ? { px_per_metre: +(UNITS_PER_METRE / L.texel).toFixed(1), texel_note: 'texel_px is model units (1/32 m) per atlas texel' } : {}), islands: L.charts.length, fill: L.fill,
         seams: { total: L.seams.length, visible: seamsVis }, kept: [...keptBy].map(([part, why]) => `${part}: ${why}`).slice(0, 8),
         baked: r.baked, cohesion: { pass: check.pass, score: check.score, issues: check.issues.slice(0, 3) },
         ...(notes.length ? { notes } : {}),
