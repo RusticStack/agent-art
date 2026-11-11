@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { boxGlb, launch, serve } from './harness.mjs';
 
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
+const jsonPerf = process.argv.includes('--perf-json') ? process.argv[process.argv.indexOf('--perf-json') + 1] : null;
 const results = [];
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : '  ' + JSON.stringify(detail)}`); };
 const near = (a, b, tol) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol);
@@ -44,7 +45,7 @@ const run = (p, name, arg) => p.evaluate(([n, a]) => window.lab.scenarios[n](a),
 const want = (name) => !only || only === name;
 
 try {
-  const b = await launch(); browsers.push(b);
+  const b = await launch({ gpu: process.argv.includes('--gpu') }); browsers.push(b);
 
   if (want('contextLoss')) {
     for (const rig of ['studio', 'exterior_day', 'interior']) for (const [label, o] of [['no postfx', { postfx: false }], ['postfx + AO', { postfx: true, ao: true }], ['postfx, no AO', { postfx: true, ao: false }]]) {
@@ -157,6 +158,70 @@ try {
       check(`example page (${q || 'default'}) reaches ready without console errors`, state[0] === 'ready' && errors.length === 0, { state, errors });
       await p.close();
     }
+  }
+
+  if (want('envPresets')) {
+    const p = await page(b);
+    const r = await run(p, 'envPresets');
+    for (const [name, v] of Object.entries(r)) check(`environment ${name}: renders without shader errors, not blank, sky drawn`, v.errors === 0 && v.mean > 15 && v.sd > 3 && v.sky.some((x) => x > 10), v);
+    check('environment: the presets look different (sky colour)', new Set(Object.values(r).map((v) => v.sky.join(','))).size === Object.keys(r).length, Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.sky])));
+    check('environment: no console errors', p.errors.filter((e) => !/GPU stall|lose_context|CONTEXT_LOST/i.test(e)).length === 0, p.errors.slice(0, 5));
+    await p.close();
+  }
+
+  if (want('envShadow')) {
+    const p = await page(b);
+    const r = await run(p, 'envShadow');
+    check('environment: the sun casts a shadow (pixels darker with shadows on than off)', r.errors === 0 && r.darker > 150, r);
+    await p.close();
+  }
+
+  if (want('envHaze')) {
+    const p = await page(b);
+    const r = await run(p, 'envHaze');
+    check('environment: haze moves the far tower toward the haze colour', r.towerToHaze[1] < r.towerToHaze[0] - 15, r);
+    check('environment: haze leaves a near block almost unchanged', r.blockChange < 25, r);
+    await p.close();
+  }
+
+  if (want('envHazeStart')) {
+    const p = await page(b);
+    const r = await run(p, 'envHazeStart');
+    check('environment: nothing nearer than haze.start is hazed (dense haze starting past the block leaves it as it was)', r.lateChange < 4 && r.late.block.some((v) => v > 0), r);
+    check('environment: the same haze starting at 0 changes the block', r.earlyChange > 20, r);
+    await p.close();
+  }
+
+  if (want('envBias')) {
+    const p = await page(b);
+    const r = await run(p, 'envBias');
+    check('environment shadow bias: no acne on a plane lit at 15 degrees', r.litPixels > 1000 && r.acne <= r.litPixels * 0.002, r);
+    check('environment shadow bias: the shadow touches the foot of a low-poly box (not detached)', r.contactDarkening > 15, r);
+    await p.close();
+  }
+
+  if (want('envNodeHaze')) {
+    const p = await page(b);
+    const r = await run(p, 'envNodeHaze');
+    check('environment: a node-material box and a standard box at the same distance get the same haze with mountNodeHaze', r.diffMounted <= 6 && r.hazeAmount > 20, r);
+    await p.close();
+  }
+
+  if (want('envEmissive')) {
+    const p = await page(b);
+    const r = await run(p, 'envEmissive');
+    check('environment night: the emissive boost brightens the sign', r.signGain > 5, r);
+    check('environment night: bloom spreads light around the sign', r.bloomed.bloom && r.ringGain > 1, r);
+    await p.close();
+  }
+
+  if (want('envPerf')) {
+    const p = await page(b);
+    const r = await run(p, 'envPerf', { frames: process.argv.includes('--perf') ? 30 : 5, w: 1280, h: 720 });
+    console.log(`     envPerf on ${r.gl}: ${r.triangles} triangles, baseline (exterior_day rig, no PostFX) ${r.baseline} ms; pink_dusk + PostFX: low ${r.low.ms} ms, medium ${r.medium.ms} ms, high ${r.high.ms} ms`);
+    check('environment: every tier renders the 100k-triangle place without shader errors', r.triangles > 90000 && ['low', 'medium', 'high'].every((t) => r[t].errors === 0), r);
+    if (jsonPerf) fs.writeFileSync(jsonPerf, JSON.stringify(r, null, 1));
+    await p.close();
   }
 
   if (want('determinism')) {
