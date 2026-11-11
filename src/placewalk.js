@@ -299,13 +299,14 @@ export function findWalkable(groups, markers, an, ppm) {
   if (tagged) {
     for (const k of quads) { const q = quadOf(k); for (const t of [[0, 1, 2], [0, 2, 3]]) rasterTri(q[t[0]][0], q[t[0]][1], q[t[0]][2], q[t[1]][0], q[t[1]][1], q[t[1]][2], q[t[2]][0], q[t[2]][1], q[t[2]][2], grid, (ix, iz, y) => { push(fl, iz * grid.nx + ix, y); }); }
   }
-  let curNy = 0;
+  let curNy = 0, curPlant = false;
   const hit = (ix, iz, y) => {   // one callback for every triangle (no allocation per triangle)
     const i = iz * grid.nx + ix;
-    if (curNy > 0) { push(up, i, y); if (!tagged && curNy >= 0.85) push(fl, i, y); } else push(dn, i, y);
+    if (curNy > 0) { push(up, i, y); if (!tagged && curNy >= 0.85 && !curPlant) push(fl, i, y); } else push(dn, i, y);
   };
   groups.forEach((g, gi) => {
     const base = an.bases[gi], P = g.pos, nrm = g.nrm && g.nrm.length ? g.nrm : null;
+    curPlant = !!(g.tex && g.tex.plant);   // plant faces (tree crowns, hedge tops) are never a floor; they still block like any solid
     for (let f = 0; f < g.idx.length; f += 3) {
       const ia = g.idx[f], ib = g.idx[f + 1], ic = g.idx[f + 2];
       if (an.back[base + ia]) continue;

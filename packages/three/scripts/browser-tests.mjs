@@ -16,6 +16,18 @@ const glbs = {
   '/__linear.glb': boxGlb({ texture: 'linear' }),
   '/__nearest.glb': boxGlb({ texture: 'nearest' }),
 };
+// a plant exported by Agent Art with wind:true (E4), when the repository's tool is next to the package
+try {
+  const fs2 = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { Engine } = await import('../../../src/engine.js');
+  const home = fs2.mkdtempSync(path.join(os.tmpdir(), 'aa3-wind-'));
+  const e = new Engine({ home });
+  e.run('model_create', { name: 'tree', style: 'smooth', parts: [{ type: 'tree', kind: 'blossom', h: 5, seed: 2 }] });
+  e.run('model_create', { name: 'grove', style: 'smooth', scene: { seed: 1 }, parts: [{ type: 'scatter', model: 'tree', within: [[-12, -12], [12, -12], [12, 12], [-12, 12]], count: 12, seed: 3 }] });
+  const r = e.run('model_export', { name: 'grove', wind: true, path: path.join(home, 'grove.glb') });
+  glbs['/__grove.glb'] = fs2.readFileSync(r.file);
+  fs2.rmSync(home, { recursive: true, force: true });
+} catch (err) { console.log(`(no exported plant glb: ${String(err?.message ?? err).slice(0, 120)})`); }
 const srv = await serve(glbs);
 const base = `http://127.0.0.1:${srv.port}`;
 const browsers = [];
@@ -106,6 +118,32 @@ try {
     check('loadAsset: a renderer disposed while a load is in flight makes the load reject, nothing leaks', r.disposedInFlight !== 'resolved' && /dispos/i.test(r.disposedInFlight) && r.geometriesAfter === 0, r);
     check('loadAsset: linear-sampler textures get anisotropy, nearest ones stay at 1', r.linear.aniso === Math.min(8, r.linear.maxAniso) && r.linear.aniso > 1 && r.nearest.aniso === 1 && r.nearest.filter[0] === 1003 /* NearestFilter */, r);
     await p.close();
+  }
+
+  if (want('wind')) {
+    for (const [label, arg] of [['standard material', {}], ['standard material, wind before the first frame', { early: true }], ['standard material, plain mesh', { instanced: false }], ['node material (TSL)', { nodes: true }], ...(glbs['/__grove.glb'] ? [['exported scene (wind:true, instanced)', { url: '/__grove.glb' }]] : [])]) {
+      let p = await page(b);
+      let r = await run(p, 'wind', arg);
+      // a lost context (the GPU process reset under load) is not the helper's failure: one retry on a fresh page
+      if (r.lost) { console.log(`  (wind ${label}: the WebGL context was lost during the run; retrying once)`); await p.close(); p = await page(b); r = await run(p, 'wind', arg); }
+      check(`wind (${label}): the context stayed up`, !r.lost, r);
+      check(`wind (${label}): the patched shader compiles and runs (no console errors)`, p.errors.length === 0 && r.materials >= 1 && r.meshes >= 1, { r, errors: p.errors });
+      check(`wind (${label}): _wind is there and _winddir is written per instance`, r.hasWind && r.winddir && r.winddir.itemSize === 4 && (arg.url || (arg.instanced === false ? !r.winddir.instanced : r.winddir.instanced && r.winddir.count === 5)), r);
+      check(`wind (${label}): the plants move between two clock times`, r.moved.frames >= 6 && r.moved.n > 30, r.moved);
+      check(`wind (${label}): a mesh without _wind is left alone; dispose restores the picture and removes _winddir`, r.plainUntouched && r.attrRemoved && r.restored.max <= 2, r);
+      await p.close();
+    }
+    {
+      let p = await page(b);
+      let r = await run(p, 'windShadow', {});
+      if (r.lost) { console.log('  (wind shadows: the WebGL context was lost during the run; retrying once)'); await p.close(); p = await page(b); r = await run(p, 'windShadow', {}); }
+      check('wind shadows: the context stayed up and nothing failed to compile', !r.lost && p.errors.length === 0, { r, errors: p.errors });
+      check('wind shadows: the shadow on the ground moves with the plant (pixels of the ground only)', r.shadow.darkA > 200 && r.shadow.darkB > 200 && r.shadow.moved.n > 200, r.shadow);
+      check('wind shadows: dispose takes the shadow material off', r.shadow.restored, r.shadow);
+      check('wind bounds: a plant outside the view that sways into it is drawn (bounds grown, not culled)', !r.cull.originalSphereInView && r.cull.seen > 100, r.cull);
+      check('wind twice on one scene: compiles once, no errors, still moves', p.errors.length === 0 && r.twice.moved.n > 30, r.twice);
+      await p.close();
+    }
   }
 
   if (want('example')) {

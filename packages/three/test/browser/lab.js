@@ -286,4 +286,156 @@ export const scenarios = {
     rt.disposeRenderer(r2);
     return out;
   },
+
+  /**
+   * Wind (src/wind.js, E4): instanced plants with a _wind attribute sway, a mesh without it is left alone, the patched
+   * shader compiles (standard material through onBeforeCompile, or a node material through TSL), dispose restores.
+   * url: a plant glb exported with wind:true (loaded through loadAsset) instead of the in-page cylinders.
+   */
+  async wind({ nodes = false, url = null, instanced = true, early = false } = {}) {
+    const { applyWind } = await import('../../src/wind.js');
+    const canvas = mkCanvas();
+    const renderer = await rt.createRenderer({ canvas, nodes, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+    renderer.setSize(W, H, false);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 2.5));
+    const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 200);
+    let geo, asset = null;
+    if (url) {
+      asset = await rt.loadAsset(url, { renderer });
+      scene.add(asset.scene);
+      rt.frameObject(camera, asset.scene, { view: 'front' });
+      asset.scene.traverse((o) => { if (!geo && o.isMesh && o.geometry.attributes._wind) geo = o.geometry; });
+    } else {
+      camera.position.set(0, 2, 9); camera.lookAt(0, 1.5, 0);
+      geo = new THREE.CylinderGeometry(0.15, 0.3, 3, 8, 6); geo.translate(0, 1.5, 0);
+      const pos = geo.attributes.position, w = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) { w[i * 2] = pos.getY(i) / 3; w[i * 2 + 1] = 1; }
+      geo.setAttribute('_wind', new THREE.BufferAttribute(w, 2));
+      let mat;
+      if (nodes) { const { MeshStandardNodeMaterial } = await import('three/webgpu'); mat = new MeshStandardNodeMaterial(); mat.color.set(0x55aa55); }
+      else mat = new THREE.MeshStandardMaterial({ color: 0x55aa55 });
+      const inst = instanced ? new THREE.InstancedMesh(geo, mat, 5) : new THREE.Mesh(geo, mat);
+      const m = new THREE.Matrix4();
+      if (instanced) for (let k = 0; k < 5; k++) { m.makeRotationY(k * 1.1).setPosition((k - 2) * 1.5, 0, 0); inst.setMatrixAt(k, m); }
+      const plain = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x8888aa }));
+      plain.position.set(0, 0.5, -2); plain.name = 'plain';
+      scene.add(inst, plain);
+    }
+    // pixels read straight from the drawing buffer after each render (a 2D copy of the canvas can lag a frame)
+    const gl = renderer.getContext();
+    const snapGL = () => { const data = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, data); return { data, width: W, height: H }; };
+    // a changed program compiles in parallel (KHR_parallel_shader_compile): draw a few frames before reading pixels
+    const settle = async () => { await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); } };
+    // early: wind before the first frame (a game that applies it right after loading); else after a first picture
+    let a = null;
+    if (!early) { await settle(); renderer.render(scene, camera); a = snapGL(); }
+    const wind = applyWind(scene, { strength: 0.6, flutter: 0.05, ...(nodes ? { tsl: await import('three/tsl') } : {}) });
+    wind.update(0); await settle(); renderer.render(scene, camera); const b = snapGL();
+    // a game's loop: one clock time per frame; the pictures must change over the frames
+    const seen = new Set();
+    let c = b;
+    for (let k = 1; k <= 12; k++) { wind.update(k * 0.3); renderer.render(scene, camera); await raf(1); renderer.render(scene, camera); c = snapGL(); seen.add(hash(c)); }
+    let wm = null; scene.traverse((o) => { if (!wm && o.isMesh && o.geometry.attributes._winddir) wm = o; });
+    const attr = wm?.geometry.attributes._winddir;
+    const plain = scene.getObjectByName('plain');
+    const out = { lost: gl.isContextLost(), hasWind: !!geo, meshes: wind.meshes, materials: wind.materials, winddir: attr ? { count: attr.count, instanced: !!attr.isInstancedBufferAttribute, itemSize: attr.itemSize } : null, plainUntouched: plain ? !plain.geometry.attributes._winddir : true, moved: { ...diff(b, c), frames: seen.size } };
+    wind.dispose(); await settle(); renderer.render(scene, camera); const d = snapGL();
+    out.patched = diff(a ?? d, b); out.restored = a ? diff(a, d) : { max: 0, n: 0 }; out.attrRemoved = !!wm && !wm.geometry.attributes._winddir && wm.geometry.attributes._wind !== undefined;
+    asset?.dispose();
+    rt.disposeRenderer(renderer); canvas.remove();
+    return out;
+  },
+
+  /**
+   * Wind shadows, bounds and a second applyWind (E4 review): a tall plant casts a shadow on a ground the camera sees
+   * without the plant (its shadow must move between two clock times); a plant just right of the view sways into it
+   * (frustum culling must keep it: grown bounds); applyWind twice on one scene compiles without errors.
+   */
+  async windShadow() {
+    const { applyWind } = await import('../../src/wind.js');
+    const canvas = mkCanvas();
+    const renderer = await rt.createRenderer({ canvas, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+    renderer.setSize(W, H, false);
+    renderer.shadowMap.enabled = true;
+    const gl = renderer.getContext();
+    const snapGL = () => { const data = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, data); return { data, width: W, height: H }; };
+    const plantGeo = (h) => {
+      const g = new THREE.BoxGeometry(0.4, h, 0.4, 1, 8, 1); g.translate(0, h / 2, 0);
+      const pos = g.attributes.position, w = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) { w[i * 2] = pos.getY(i) / h; w[i * 2 + 1] = 0; }
+      g.setAttribute('_wind', new THREE.BufferAttribute(w, 2));
+      return g;
+    };
+    const out = {};
+    // 1) shadow: the sun low from +z throws the plant's shadow onto the ground in front of it; the camera looks down at
+    // that ground only (the plant itself is behind the camera's view)
+    {
+      const scene = new THREE.Scene();
+      scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+      const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+      sun.position.set(0, 6, -8); sun.target.position.set(0, 0, 4); sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 0.5, far: 40 });
+      scene.add(sun, sun.target);
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0xdddddd }));
+      ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+      const plant = new THREE.Mesh(plantGeo(4), new THREE.MeshStandardMaterial({ color: 0x55aa55 }));
+      plant.castShadow = true; scene.add(plant);
+      const camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 100);
+      camera.position.set(0, 7, 6); camera.lookAt(0, 0, 5);   // the ground at z 2..9: the shadow, not the plant
+      const wind = applyWind(scene, { strength: 1.5, flutter: 0, direction: [1, 0, 0] });
+      const frame = async (t) => { wind.update(t); await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); } renderer.render(scene, camera); return snapGL(); };
+      // phase w of this plant is fixed: two times half a period apart move the top by about 2 x 0.3 x 1.5 m
+      const a = await frame(0), b = await frame(Math.PI / 1.3);
+      const dark = (img) => { let n = 0; for (let i = 0; i < img.data.length; i += 4) if (img.data[i] < 150) n++; return n; };
+      out.shadow = { moved: diff(a, b), darkA: dark(a), darkB: dark(b) };
+      wind.dispose();
+      out.shadow.restored = plant.customDepthMaterial === undefined;
+      ground.geometry.dispose();
+    }
+    // 2) culling: the plant stands just right of the view; the wind blows it left into the picture
+    {
+      const scene = new THREE.Scene();
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 2.5));
+      const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 100);
+      camera.position.set(0, 3, 10); camera.lookAt(0, 3, 0);
+      const halfW = Math.tan((20 * Math.PI) / 180) * 10 * (W / H);
+      const plant = new THREE.Mesh(plantGeo(6), new THREE.MeshStandardMaterial({ color: 0x55aa55 }));
+      plant.position.set(halfW + 4, 0, 0);   // its own bounding sphere (radius about 3 m) lies wholly right of the view
+      scene.add(plant);
+      const count = (img) => { let n = 0; for (let i = 0; i < img.data.length; i += 4) if (img.data[i + 1] > 60 && img.data[i + 1] > img.data[i] + 20) n++; return n; };   // green plant pixels on the dark clear colour
+      const wind = applyWind(scene, { strength: 6, flutter: 0, direction: [-1, 0, 0] });
+      // find the time of the largest sway for this plant's phase
+      const w = plant.geometry.attributes._winddir.getW(0);
+      let best = 0, bt = 0;
+      for (let t = 0; t < 7; t += 0.05) { const T = t * 1.3 + w, s = 0.55 + 0.3 * Math.sin(T) + 0.15 * Math.sin(T * 2.37 + 1.3); if (s > best) { best = s; bt = t; } }   // speed 1.3 (the default)
+      wind.update(bt); await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); }
+      renderer.render(scene, camera);
+      const seen = count(snapGL());
+      plant.geometry.computeBoundingSphere(); // what a scene without grown bounds would cull by (the original sphere)
+      const s0 = plant.geometry.boundingSphere.clone().applyMatrix4(plant.matrixWorld);
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      out.cull = { seen, sway: best * 6, originalSphereInView: frustum.intersectsSphere(s0) };
+      wind.dispose();
+    }
+    // 3) applyWind twice on one scene: no shader error, it still moves
+    {
+      const scene = new THREE.Scene();
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 2.5));
+      const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 100);
+      camera.position.set(0, 2, 9); camera.lookAt(0, 1.5, 0);
+      scene.add(new THREE.Mesh(plantGeo(3), new THREE.MeshStandardMaterial({ color: 0x55aa55 })));
+      const w1 = applyWind(scene, { strength: 0.6 });
+      renderer.render(scene, camera);
+      const w2 = applyWind(scene, { strength: 0.8 });
+      w2.update(0); await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); }
+      renderer.render(scene, camera); const a = snapGL();
+      w2.update(2.4); renderer.render(scene, camera); await raf(1); renderer.render(scene, camera); const b = snapGL();
+      out.twice = { moved: diff(a, b) };
+      w1.dispose(); w2.dispose();
+    }
+    out.lost = gl.isContextLost();
+    rt.disposeRenderer(renderer); canvas.remove();
+    return out;
+  },
 };
