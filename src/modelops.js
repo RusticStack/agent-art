@@ -814,7 +814,7 @@ export const MODEL_OPS = {
     }
     // new models: one cohesive atlas; unsupported or too big = per-part textures (unwrap:false) + one note
     const uw = def.unwrap ? autoUnwrap(this, def, source, { create: true, force: true }) : null;
-    if (uw?.note) def.unwrap = false;
+    if (uw?.note) def = { ...def, unwrap: false }; // a copy: the expanded definitions cached per object still carry the unwrap
     else if (uw?.built) { def = uw.def; built = uw.built; }
     const s = summary(def, built, this);
     // a new model under an old name must not undo into the old one; overwriting a scene keeps the old one for undo
@@ -1726,5 +1726,5 @@ function socketHint(info, built, a, def, renamed = []) {
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
 function unwrapNote(def, note) {
   if (!isSmooth(def)) return note;
-  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:|texels do not fit/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
 }

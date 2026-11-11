@@ -26,9 +26,14 @@ test('coursePeriod never reports the mirror lag (H-1) of a short period', () => 
 });
 
 test('the atlas-size error suggests pad:1 when islands are padded', () => {
-  const charts = Array.from({ length: 40 }, (_, i) => ({ id: i, w: 30, h: 30 }));
+  // 16 islands of 30 texels: with 1 texel of padding they fill a 128 atlas exactly (4 x 4 cells of 32), with 2 they do not
+  const charts = Array.from({ length: 16 }, (_, i) => ({ id: i, w: 30, h: 30 }));
   assert.throws(() => packIslands(charts, { pad: 2, max_size: 128, texel: 1 }), /\{pad:1\}/);
-  assert.throws(() => packIslands(charts, { pad: 1, max_size: 128, texel: 1 }), (e) => !/\{pad:1\}/.test(e.message));
+  assert.doesNotThrow(() => packIslands(charts, { pad: 1, max_size: 128, texel: 1 }));
+  // 40 islands do not fit even then (and with pad:1 already set it is not suggested): a fix that does not work is not printed
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: i, w: 30, h: 30 }));
+  assert.throws(() => packIslands(many, { pad: 2, max_size: 128, texel: 1 }), (e) => !/\{pad:1\}/.test(e.message));
+  assert.throws(() => packIslands(many, { pad: 1, max_size: 128, texel: 1 }), (e) => !/\{pad:1\}/.test(e.message));
 });
 
 test('cells takes size:[w, h]; a single number is unchanged', () => {

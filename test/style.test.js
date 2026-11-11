@@ -1122,7 +1122,12 @@ test('probe item 6: unwrap fallback note: one unit-aware suggestion', () => {
   assert.ok(r.unwrap_note, 'falls back to per-part textures');
   assert.match(r.unwrap_note, /do not fit 1024x1024 at 256 px per metre/);
   assert.doesNotMatch(r.unwrap_note, /texel 0\.\d+ px|texel:0\./, 'no px-unit texel advice');
-  assert.deepEqual(r.unwrap_note.match(/\{texel:[\d.]+\}/g), ['{texel:2}'], r.unwrap_note);
+  // the half-density guess (unwrap:{texel:2}) does not fit this model; the fixes printed are checked ones (F1 item 9)
+  const fix = r.unwrap_note.match(/Fix: unwrap:\{texel:([\d.]+)\} \(([\d.]+) px per metre, packs into/);
+  assert.ok(fix, r.unwrap_note);
+  assert.deepEqual(r.unwrap_note.match(/\{texel:[\d.]+\}/g), [`{texel:${fix[1]}}`], 'one texel suggestion');
+  assert.ok(Number(fix[1]) > 1 && Number(fix[1]) !== 2 && Number(fix[2]) < 256, 'a coarser texel, with the density it gives');
+  e.run('model_unwrap', { name: 'big', unwrap: { texel: Number(fix[1]) } }); // and it works
 });
 
 test('probe item 7: interior reply and stored notes in metres (the twin harness compares the numbers with the pixel twin)', () => {
