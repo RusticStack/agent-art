@@ -1,0 +1,30 @@
+{
+  "id": "rifle",
+  "title": "Sci-fi rifle with a detachable magazine and an optic",
+  "class": "weapon",
+  "prompt": "I need a hero weapon for my sci-fi shooter: an original assault rifle that the player carries in first person and sees up close, so it has to hold up at close range.\n\nGive it a distinctive silhouette (not a generic box gun): a receiver, a barrel with some kind of muzzle device, a handguard, a pistol grip and a stock. The magazine must be a separate piece that I can detach and animate for reloads; call that piece `magazine`. Mount an optic on top of the receiver and call it `optic`; it needs a visible lens. My game code spawns shots from an attachment point at the end of the barrel, so the model needs a point called `muzzle` there.\n\nReal-world length is about 90 cm. Use the agent-art tools. Name the model `rifle` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [{ "name": "rifle", "role": "primary" }],
+    "exports": [{ "model": "rifle", "format": "glb" }]
+  },
+  "budget": { "max_calls": 60, "max_minutes": 40 },
+  "requirements": [
+    { "id": "size_length", "type": "size_longest_m", "min": 0.6, "max": 1.3, "why": "a rifle of about 0.9 m" },
+    { "id": "triangles", "type": "triangles", "min": 250, "max": 60000, "why": "enough geometry to read up close, not wasteful" },
+    { "id": "magazine_node", "type": "node", "pattern": "^mag", "min_triangles": 12, "why": "the magazine is a separate node (detachable)" },
+    { "id": "optic_node", "type": "node", "pattern": "optic|scope|sight", "min_triangles": 12, "why": "an optic is mounted as its own node" },
+    { "id": "muzzle_socket", "type": "socket", "pattern": "muzzle", "why": "named attachment point for shots" },
+    { "id": "parts", "type": "parts_min", "min": 10, "why": "receiver, barrel, handguard, grip, stock, magazine, optic and detail" },
+    { "id": "materials", "type": "materials_max", "max": 8, "why": "few draw calls" }
+  ],
+  "soft": [
+    "The silhouette is distinctive and reads as a rifle at a glance from the side, with a clear receiver, barrel, handguard, grip and stock.",
+    "Proportions are believable: magazine length, optic height over the bore, barrel to stock ratio.",
+    "Detail has layers (primary form, secondary parts such as rails and the charging handle, small detail such as vents and screws) and is not just boxes.",
+    "The magazine sits in a magazine well and could slide out; the optic mounts on a rail or base rather than floating.",
+    "The surface looks like one object: one coherent texture or material set, no visible seams between parts.",
+    "Original design: no recognisable copy of an existing game or real weapon."
+  ],
+  "detail_focus": "^mag",
+  "critique": { "class": "weapon" }
+}

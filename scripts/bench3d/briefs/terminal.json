@@ -1,0 +1,31 @@
+{
+  "id": "terminal",
+  "title": "Wall-mounted door access terminal with a screen and a keypad",
+  "class": "prop",
+  "prompt": "I need a wall-mounted access terminal that sits next to a door on a space station, for the player to walk up to and use. It should look like a believable piece of hard-surface hardware, not a flat slab.\n\nIt is about 30 cm wide, 45 cm tall and 10 cm deep, with the back flat so it can be mounted on a wall. The front has a glowing screen (call that piece `screen`), a numeric keypad with 12 separate keys (call that piece `keypad`), a card reader slot, and a small status light that could show red or green (call it `status_light`). Give the housing a bevelled or stepped shape with some mounting hardware and cable entries.\n\nUse the agent-art tools. Name the model `terminal` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [{ "name": "terminal", "role": "primary" }],
+    "exports": [{ "model": "terminal", "format": "glb" }]
+  },
+  "budget": { "max_calls": 60, "max_minutes": 40 },
+  "requirements": [
+    { "id": "size_longest", "type": "size_longest_m", "min": 0.3, "max": 0.8, "why": "about 45 cm tall" },
+    { "id": "size_depth", "type": "size_axis_m", "axis": "z", "min": 0.04, "max": 0.3, "why": "about 10 cm deep, a flat wall-mounted unit" },
+    { "id": "triangles", "type": "triangles", "min": 150, "max": 30000, "why": "a prop budget" },
+    { "id": "screen_node", "type": "node", "pattern": "screen|display|monitor", "min_triangles": 2, "why": "the screen is its own node" },
+    { "id": "keypad_node", "type": "node", "pattern": "keypad|keys|buttons", "min_triangles": 120, "why": "12 keys carry at least 12 boxes of geometry" },
+    { "id": "status_light_node", "type": "node", "pattern": "status|light|led|indicator", "min_triangles": 2, "why": "the status light is its own node" },
+    { "id": "parts", "type": "parts_min", "min": 8, "why": "housing, screen, keypad, reader, light, hardware" },
+    { "id": "materials", "type": "materials_max", "max": 6, "why": "few draw calls" }
+  ],
+  "soft": [
+    "It reads as a door access terminal at a glance: housing, screen, keypad and card reader are in believable places.",
+    "The keypad has 12 distinct, correctly spaced keys in a grid, raised from the panel.",
+    "The screen is inset or framed and clearly emissive/lit rather than a painted rectangle on the housing.",
+    "The housing has a bevelled or stepped profile and hardware (screws, cable entries) rather than being a single box.",
+    "The status light is a separate, visible element that could change colour.",
+    "One coherent surface: consistent texture density and no visible seams between parts."
+  ],
+  "detail_focus": "keypad|keys",
+  "critique": { "class": "prop" }
+}
