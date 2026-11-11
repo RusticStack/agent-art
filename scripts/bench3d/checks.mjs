@@ -16,6 +16,7 @@ import { validateGLB as validateSkins } from '../../src/gltfvalidate.js';
 import { matcher, resolveNames, canon as canonName } from './names.mjs';
 import { buildSoup, outsideViews, insideViews, visibility, longAxisOf, normPos, walkable } from './geom.mjs';
 import { compareModels } from './glbread.mjs';
+import { floorGrid, floorStats, walkCells, overheadShare, objectsOf, kindsOf, spreadOf, floorBodyOf } from './scene.mjs';
 import { fwd, r3 } from './common.mjs';
 
 /** Validate a .glb with both repo validators. -> {ok, errors, warnings, bytes} */
@@ -89,7 +90,10 @@ export function geometryContext(model, brief) {
     const v = [0, 1, 2].reduce((a, k) => a * Math.max(1e-6, c.bbox.max[k] - c.bbox.min[k]), 1);
     if (v > bv) { bv = v; body = c; }
   }
-  return { model, soup, bounds, longAxis, views, vis, best, interior, diag: Math.hypot(...bounds.size), body, claims: new Map(), nodeNames: model.nodes.map((n) => n.name) };
+  const ctx = { model, soup, bounds, longAxis, views, vis, best, interior, diag: Math.hypot(...bounds.size), body, claims: new Map(), nodeNames: model.nodes.map((n) => n.name) };
+  // a place: everything has to hang on the floor, not on the biggest box (a far tower must not become the body)
+  if (brief.scene || brief.body === 'floor') ctx.body = floorBodyOf(ctx) || ctx.body;
+  return ctx;
 }
 
 const gapOf = (a, b) => Math.hypot(...[0, 1, 2].map((k) => Math.max(0, a.bbox.min[k] - b.bbox.max[k], b.bbox.min[k] - a.bbox.max[k])));
@@ -289,6 +293,8 @@ function evalMarkings(req, ctx) {
     const thin = d[0] / ctx.diag, wide = d[2] / ctx.diag;
     if (thin > (req.thin_max ?? 0.02)) { rejected.push(`${c.name} is ${r3(thin)} of the asset thick, not a flat marking`); continue; }
     if (wide < (req.min_size ?? 0.04)) { rejected.push(`${c.name} is only ${r3(wide)} of the asset wide`); continue; }
+    if (req.max_height_m !== undefined && c.bbox.max[1] - c.bbox.min[1] > req.max_height_m) { rejected.push(`${c.name} is ${r3(c.bbox.max[1] - c.bbox.min[1])} m tall, a marking lies flat (at most ${req.max_height_m} m)`); continue; }
+    if (req.on_floor_m !== undefined && (c.bbox.min[1] - floorGrid(ctx).y > req.on_floor_m || c.bbox.max[1] - floorGrid(ctx).y < -0.05)) { rejected.push(`${c.name} does not lie on the floor (bottom ${r3(c.bbox.min[1] - floorGrid(ctx).y)} m from it, limit ${req.on_floor_m} m)`); continue; }
     if (req.attached !== false && !attachedSet(ctx).has(c.id)) { rejected.push(`${c.name} floats: it does not touch the body`); continue; }
     modelled.push(c);
   }
@@ -305,7 +311,7 @@ function evalMarkings(req, ctx) {
   return {
     ok,
     measured: { modelled: modelled.length, painted_regions: paintedCount, pieces: modelled.slice(0, 6).map((c) => c.name), painted_on: painted.slice(0, 4).map((p) => `${p.name} (${p.regions})`), ...(rejected.length && !ok ? { why_not: rejected.slice(0, 3) } : {}) },
-    expected: { min_count: req.min_count ?? 1, thin_max: req.thin_max ?? 0.02, min_size: req.min_size ?? 0.04, min_visible: min },
+    expected: { min_count: req.min_count ?? 1, thin_max: req.thin_max ?? 0.02, min_size: req.min_size ?? 0.04, min_visible: min, max_height_m: req.max_height_m, on_floor_m: req.on_floor_m },
   };
 }
 
@@ -384,8 +390,141 @@ function evalModules(req, ctx) {
 function evalWalkable(req, ctx) {
   const skip = matcher({ names: req.open || [], aliases: req.open_aliases || [] }, ctx.nodeNames);
   const soup = buildSoup(ctx.model, { skip: (n) => skip(n.name) });
-  const r = walkable(soup, ctx.bounds, req.player || {});
+  let bounds = ctx.bounds;
+  if (req.end_margin_m) { // enclosed halls: leave out the thickness of the end walls
+    const L = longAxisOf(bounds), m = req.end_margin_m;
+    bounds = { ...bounds, min: [...bounds.min], max: [...bounds.max], size: [...bounds.size] };
+    bounds.min[L] += m; bounds.max[L] -= m; bounds.size[L] -= 2 * m;
+  }
+  const r = walkable(soup, bounds, req.player || {});
   return { ok: r.ok, measured: r, expected: { floor_continuous_end_to_end: true, opened: req.open || [] } };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Places: objects standing in a scene, walkable area, roofs, depth (scene.mjs measures the geometry)
+
+const inRange = (v, r) => !r || ((r.min === undefined || v >= r.min) && (r.max === undefined || v <= r.max));
+const rangeText = (r) => (r.min !== undefined && r.max !== undefined ? `${r.min} to ${r.max}` : r.min !== undefined ? `at least ${r.min}` : `at most ${r.max}`);
+const objName = (o) => `the piece group at x ${r3(o.centre[0])}, z ${r3(o.centre[2])} (${o.dims.map(r3).join(' x ')} m)`;
+
+/** Why an object does not satisfy an `instances` requirement; null when it does. */
+function objectIssue(req, o, ctx) {
+  const floor = floorStats(ctx).level_m;
+  const test = (v, r, what) => (r && !inRange(v, r) ? `${objName(o)}: ${what} ${r3(v)} m, needs ${rangeText(r)} m` : null);
+  const issue = test(o.height, req.height_m, 'height') || test(o.width, req.width_m, 'longer side') || test(o.depth, req.depth_m, 'shorter side') || test(o.bbox.min[1] - floor, req.above_floor_m, 'bottom above the floor');
+  if (issue) return issue;
+  const aspect = o.width / Math.max(o.depth, 0.01);
+  if (req.aspect_min !== undefined && aspect < req.aspect_min) return `${objName(o)} is ${r3(aspect)} times as long as it is deep, needs at least ${req.aspect_min}`;
+  if (req.aspect_max !== undefined && aspect > req.aspect_max) return `${objName(o)} is ${r3(aspect)} times as long as it is deep, needs at most ${req.aspect_max}`;
+  if (req.fill_max !== undefined && o.fill > req.fill_max) return `${objName(o)} is solid (its pieces cover ${r3(o.fill)} of its footprint), needs a linear shape (at most ${req.fill_max})`;
+  if (req.min_pieces !== undefined && o.comps.length < req.min_pieces) return `${objName(o)} is made of ${o.comps.length} piece(s), needs ${req.min_pieces}`;
+  if (req.grounded && (o.bbox.min[1] - floor > 0.6 || o.bbox.min[1] - floor < -0.4)) return `${objName(o)} does not stand on the floor (bottom ${r3(o.bbox.min[1] - floor)} m from it)`;
+  if (o.vis < (req.min_visible ?? 1e-6)) return `${objName(o)} is not visible from outside (buried)`;
+  if (req.attached !== false && ctx.body && !o.comps.some((c) => attachedSet(ctx).has(c.id))) return `${objName(o)} floats: it does not touch the body, directly or through other pieces`;
+  return null;
+}
+
+/** Pick `count` of the passing objects: one of each kind first when kinds are wanted, then by preference (largest or smallest). */
+function chooseObjects(pass, req) {
+  const n = req.min_count ?? 1;
+  const dir = req.prefer === 'smallest' ? 1 : -1;
+  const key = (o) => dir * (o.width * o.depth + o.height);
+  const sorted = [...pass].sort((a, b) => key(a) - key(b) || a.id - b.id);
+  const chosen = [];
+  if (req.kinds_min) for (const k of kindsOf(sorted)) { if (chosen.length < n) chosen.push(k[0]); }
+  for (const o of sorted) if (chosen.length < n && !chosen.includes(o)) chosen.push(o);
+  return chosen;
+}
+
+/** At least N objects of a kind (a size and place filter, no names), optionally of several shapes, spread out. One object counts for one requirement. */
+function evalInstances(req, ctx) {
+  const claims = ctx._objClaims || (ctx._objClaims = new Map());
+  for (const [k, who] of [...claims]) if (who === req.id) claims.delete(k);
+  const pass = [], why = [];
+  let taken = 0;
+  for (const o of objectsOf(ctx)) {
+    const other = claims.get(o.id);
+    if (other !== undefined) { taken++; continue; }
+    const issue = objectIssue(req, o, ctx);
+    if (issue) why.push({ o, issue }); else pass.push(o);
+  }
+  const n = req.min_count ?? 1;
+  const kinds = kindsOf(pass).filter((k) => k.length >= (req.per_kind_min ?? 1));
+  const notes = {};
+  let ok = pass.length >= n;
+  if (ok && req.kinds_min && kinds.length < req.kinds_min) { ok = false; notes.kinds = `${kinds.length} kind(s) of different size or shape, needs ${req.kinds_min}`; }
+  const chosen = ok ? chooseObjects(pass, req) : [];
+  if (ok && req.spread_m !== undefined) { const far = spreadOf(chosen.length >= 2 ? pass : chosen); if (far < req.spread_m) { ok = false; notes.spread = `the pieces are ${r3(far)} m apart at most, needs ${req.spread_m} m`; } }
+  if (ok) for (const o of chosen) claims.set(o.id, req.id);
+  why.sort((a, b) => b.o.width * b.o.depth + b.o.height - (a.o.width * a.o.depth + a.o.height));
+  return {
+    ok,
+    measured: { candidates: objectsOf(ctx).length - taken, passing: pass.length, kinds: kinds.length, examples: pass.slice(0, 4).map((o) => o.dims.map(r3).join(' x ')), ...(why.length && !ok ? { why_not: why.slice(0, 4).map((w) => w.issue) } : {}), ...notes },
+    expected: { min_count: n, kinds_min: req.kinds_min, spread_m: req.spread_m, height_m: req.height_m, width_m: req.width_m, depth_m: req.depth_m, grounded: !!req.grounded, above_floor_m: req.above_floor_m, min_pieces: req.min_pieces, aspect_min: req.aspect_min, aspect_max: req.aspect_max, fill_max: req.fill_max },
+  };
+}
+
+/** Walkable area: floor cells at the main floor level with 1.8 m of headroom, in square metres. */
+function evalWalkableArea(req, ctx) {
+  const s = floorStats(ctx);
+  return { ok: s.walkable_m2 >= req.min_m2, measured: { walkable_m2: r3(s.walkable_m2), floor_m2: r3(s.floor_m2), floor_level_m: s.level_m }, expected: { min_m2: req.min_m2 } };
+}
+
+/** The footprint is rounded: the floor fills no more than `max` (and at least `min`) of the box around it (a disc fills 0.785, a rectangle 1). */
+function evalFootprintFill(req, ctx) {
+  const s = floorStats(ctx);
+  const fill = r3(s.fill);
+  const issues = [];
+  if (!s.cells) issues.push('no floor surface was found');
+  if (s.cells && req.max !== undefined && fill > req.max) issues.push(`the floor fills ${fill} of its bounding box, a rounded shape fills at most ${req.max}`);
+  if (s.cells && req.min !== undefined && fill < req.min) issues.push(`the floor fills only ${fill} of its bounding box, needs ${req.min}`);
+  return { ok: !issues.length, measured: { fill, floor_m2: r3(s.floor_m2), ...(issues.length ? { why_not: issues } : {}) }, expected: { max: req.max, min: req.min } };
+}
+
+/** A roof or canopy: a share of the floor is covered from above by a surface at least `min_height_m` up, and one attached piece spans `piece_min_m`. */
+function evalOverheadCover(req, ctx) {
+  const minH = req.min_height_m ?? 2.2;
+  const { share } = overheadShare(ctx, minH);
+  const floor = floorStats(ctx).level_m;
+  const pieces = ctx.soup.comps.filter((c) => c.bbox.min[1] >= floor + minH - 0.1 && Math.max(c.bbox.max[0] - c.bbox.min[0], c.bbox.max[2] - c.bbox.min[2]) >= (req.piece_min_m ?? 0) && (req.attached === false || attachedSet(ctx).has(c.id)));
+  const issues = [];
+  if (share < (req.min_share ?? 0)) issues.push(`only ${r3(share)} of the floor is covered from at least ${minH} m up, needs ${req.min_share}`);
+  if (req.piece_min_m !== undefined && !pieces.length) issues.push(`no attached piece at least ${minH} m above the floor spans ${req.piece_min_m} m`);
+  return { ok: !issues.length, measured: { covered_share: r3(share), widest_piece_m: r3(Math.max(0, ...pieces.map((c) => Math.max(c.bbox.max[0] - c.bbox.min[0], c.bbox.max[2] - c.bbox.min[2])))), ...(issues.length ? { why_not: issues } : {}) }, expected: { min_share: req.min_share, min_height_m: minH, piece_min_m: req.piece_min_m } };
+}
+
+/** Objects spread over the floor: the share of the cells of a grid over the floor that hold at least one object (a filter like `instances`, default: anything 0.2 m or taller). */
+function evalCoverage(req, ctx) {
+  const w = walkCells(ctx);
+  const s = floorStats(ctx);
+  if (!s.box) return { ok: false, measured: { note: 'no floor surface was found' }, expected: { min_pct: req.min_pct } };
+  const G = req.grid ?? 5, { i0, i1, j0, j1 } = s.box;
+  const gx = (i) => Math.min(G - 1, Math.floor(((i - i0) / (i1 - i0 + 1)) * G)), gz = (j) => Math.min(G - 1, Math.floor(((j - j0) / (j1 - j0 + 1)) * G));
+  const has = new Set(), held = new Set();
+  for (let c = 0; c < w.floor.length; c++) if (w.floor[c]) has.add(gz(Math.floor(c / w.nx)) * G + gx(c % w.nx));
+  for (const o of objectsOf(ctx)) {
+    if (o.height < (req.height_m?.min ?? 0.2) || (req.attached !== false && ctx.body && !o.comps.some((c) => attachedSet(ctx).has(c.id)))) continue;
+    const i = Math.floor((o.centre[0] - w.x0) / w.cell), j = Math.floor((o.centre[2] - w.z0) / w.cell);
+    if (i < i0 || i > i1 || j < j0 || j > j1) continue;
+    const k = gz(j) * G + gx(i);
+    if (has.has(k)) held.add(k);
+  }
+  const pct = has.size ? (100 * held.size) / has.size : 0;
+  return { ok: pct >= req.min_pct, measured: { covered_pct: r3(pct), cells_with_floor: has.size, cells_with_objects: held.size, grid: `${G}x${G}` }, expected: { min_pct: req.min_pct, grid: `${G}x${G}` } };
+}
+
+/** Distant structures at different depths: objects at least `min_distance_m` from the floor area, grouped into layers `min_separation_m` apart. */
+function evalDepthLayers(req, ctx) {
+  const w = walkCells(ctx);
+  const s = floorStats(ctx);
+  if (!s.box) return { ok: false, measured: { note: 'no floor surface was found' }, expected: { min_layers: req.min_layers } };
+  const fx0 = w.x0 + s.box.i0 * w.cell, fx1 = w.x0 + (s.box.i1 + 1) * w.cell, fz0 = w.z0 + s.box.j0 * w.cell, fz1 = w.z0 + (s.box.j1 + 1) * w.cell;
+  const dist = (o) => Math.hypot(Math.max(0, fx0 - o.bbox.max[0], o.bbox.min[0] - fx1), Math.max(0, fz0 - o.bbox.max[2], o.bbox.min[2] - fz1));
+  const minH = req.height_m?.min ?? 3, minW = req.width_m?.min ?? 2;
+  const far = objectsOf(ctx).filter((o) => o.height >= minH && o.width >= minW && dist(o) >= req.min_distance_m && o.vis >= (req.min_visible ?? 1e-6)).map((o) => ({ o, d: dist(o) })).sort((a, b) => a.d - b.d || a.o.id - b.o.id);
+  const layers = [];
+  for (const f of far) { const l = layers[layers.length - 1]; if (l && f.d - l.d <= req.min_separation_m) l.items.push(f.o); else layers.push({ d: f.d, items: [f.o] }); }
+  return { ok: layers.length >= req.min_layers, measured: { distant_structures: far.length, layers: layers.map((l) => ({ distance_m: r3(l.d), structures: l.items.length })) }, expected: { min_layers: req.min_layers, min_distance_m: req.min_distance_m, min_separation_m: req.min_separation_m, structure_min_height_m: minH } };
 }
 
 /** One hard requirement on a delivered model context. -> {id, type, critical, weight?, near?, ok, measured, expected, why} */
@@ -413,12 +552,18 @@ export function evalRequirement(req, ctx, extra = {}) {
     case 'socket': return { ...base, ...evalSocket(req, ctx) };
     case 'modules': return { ...base, ...evalModules(req, ctx) };
     case 'walkable': return { ...base, ...evalWalkable(req, ctx) };
+    case 'instances': return { ...base, ...evalInstances(req, ctx) };
+    case 'walkable_area': return { ...base, ...evalWalkableArea(req, ctx) };
+    case 'footprint_fill': return { ...base, ...evalFootprintFill(req, ctx) };
+    case 'overhead_cover': return { ...base, ...evalOverheadCover(req, ctx) };
+    case 'coverage': return { ...base, ...evalCoverage(req, ctx) };
+    case 'depth_layers': return { ...base, ...evalDepthLayers(req, ctx) };
     default: return { ...base, ok: false, measured: null, note: `unknown requirement type ${req.type}`, extra };
   }
 }
 
 /** All requirements of a brief on one model context, in the brief's order (named parts first: a piece counts for one requirement only). */
 export function evalRequirements(reqs, ctx) {
-  if (ctx) ctx.claims.clear();
+  if (ctx) { ctx.claims.clear(); ctx._objClaims = new Map(); }
   return reqs.map((r) => evalRequirement(r, ctx));
 }

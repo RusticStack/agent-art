@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Score a finished run:
-//   node scripts/bench3d/score.mjs <run dir> [--control <dir>] [--renderer software] [--no-sheet] [--json]
+//   node scripts/bench3d/score.mjs <run dir> [--control <dir>] [--layout lit|classic] [--renderer <id>] [--no-sheet] [--json]
 // Writes <run>/result.json (and <run>/sheet.png). Deterministic: scoring the same run (or a copy of it
 // with its control directory) twice gives a byte-identical result.json; every time in it comes from the
 // signed control log.
@@ -21,7 +21,7 @@ import { processMetrics } from './process.mjs';
 import { snapshotHome, deliveredMetrics } from './metrics.mjs';
 import { deliverableChecks, geometryContext, evalRequirements, NEAR_FACTOR } from './checks.mjs';
 import { readModel } from './glbread.mjs';
-import { detailCamera } from './sheet.mjs';
+import { detailCamera, sheetFlags, rendererOf } from './sheet.mjs';
 import { runJob, DEFAULT_TIMEOUT_S } from './jobs.mjs';
 
 /** Formula 2: requirements (critical ones count double and each failed one halves the score) + budget. Formula 3: the critique enters quality. */
@@ -205,9 +205,12 @@ export async function scoreRun(runDir, opts = {}) {
       const sheetModels = finalNames.map((n) => {
         const m = metricsByModel[n];
         const ppu = m.px_per_unit || 32;
-        return { name: n, builds: m.builds, error: m.error, triangles: m.triangles, detail: n === primary && ctx ? detailCamera(ctx, brief.detail_focus, ppu) : null, atlas: m.unwrap?.state === 'atlas' ? { canvas: m.unwrap.canvas, size: (m.unwrap.size || []).join('x') } : null };
+        const rec = exportsBy[n];
+        const glbFile = rec?.file_rel ? path.resolve(runDir, rec.file_rel) : null;
+        const glb = glbFile && isInside(glbFile, runDir) && fs.existsSync(glbFile) ? glbFile : null;
+        return { name: n, builds: m.builds, error: m.error, triangles: m.triangles, glb, ppu, flags: sheetFlags(brief), detail: n === primary && ctx ? detailCamera(ctx, brief.detail_focus, ppu) : null, atlas: m.unwrap?.state === 'atlas' ? { canvas: m.unwrap.canvas, size: (m.unwrap.size || []).join('x') } : null };
       });
-      try { sheet = await runJob('sheet', { snap, models: sheetModels, outFile: path.join(scratch, 'sheet.png'), renderer: opts.renderer || 'software' }, { timeoutS }); } catch (e) { sheet = { file: null, notes: [`sheet failed: ${String(e.message).split('\n')[0]}`] }; }
+      try { sheet = await runJob('sheet', { snap, models: sheetModels, outFile: path.join(scratch, 'sheet.png'), renderer: rendererOf(opts) }, { timeoutS }); } catch (e) { sheet = { file: null, notes: [`sheet failed: ${String(e.message).split('\n')[0]}`] }; }
       if (sheet.file) fs.copyFileSync(sheet.file, path.join(runDir, 'sheet.png'));
     }
 
@@ -235,7 +238,7 @@ export async function scoreRun(runDir, opts = {}) {
       assets,
       critique,
       budget,
-      sheet: { file: sheet.file ? 'sheet.png' : null, width: sheet.width ?? 0, height: sheet.height ?? 0, bytes: sheet.bytes ?? 0, renderer: sheet.renderer ?? opts.renderer ?? 'software', models: sheet.models, notes: sheet.notes },
+      sheet: { file: sheet.file ? 'sheet.png' : null, width: sheet.width ?? 0, height: sheet.height ?? 0, bytes: sheet.bytes ?? 0, renderer: sheet.renderer ?? rendererOf(opts), models: sheet.models, notes: sheet.notes },
     });
     return writeResult(result);
   } finally {
@@ -252,8 +255,8 @@ export function summaryLine(r) {
 if (isMain(import.meta.url)) {
   const args = parseArgs(process.argv.slice(2), { bools: ['no-sheet', 'json'] });
   try {
-    if (!args._[0]) throw new Error('usage: score.mjs <run dir> [--control <dir>] [--renderer software] [--no-sheet] [--json]');
-    const r = await scoreRun(args._[0], { renderer: args.renderer, noSheet: !!args['no-sheet'], control: args.control });
+    if (!args._[0]) throw new Error('usage: score.mjs <run dir> [--control <dir>] [--layout lit|classic] [--renderer <id>] [--no-sheet] [--json]');
+    const r = await scoreRun(args._[0], { renderer: args.renderer, layout: args.layout, noSheet: !!args['no-sheet'], control: args.control });
     if (args.json) console.log(JSON.stringify(r)); else {
       console.log(summaryLine(r));
       console.log(`  result: ${fwd(path.join(path.resolve(args._[0]), 'result.json'))}`);
