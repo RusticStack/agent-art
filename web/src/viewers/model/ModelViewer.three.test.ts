@@ -81,6 +81,21 @@ beforeEach(() => {
 afterEach(() => { viewer?.destroy(); el?.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('ModelViewer with three', () => {
+  it('finds sockets by either form: a smooth export names the node "muzzle" (extras.socket), a pixel export "socket_muzzle"', async () => {
+    gltfHooks.build = () => {
+      const g = buildGltf();
+      // the smooth form: the node is called exactly muzzle and says so in extras.socket; the pixel one stays socket_<name>
+      g.scene.getObjectByName('socket_muzzle')!.name = 'muzzle';
+      const json = (g.parser as unknown as { json: { nodes: { name: string; extras?: { socket: string } }[] } }).json;
+      json.nodes[1] = { name: 'muzzle', extras: { socket: 'muzzle' } };
+      return g;
+    };
+    await mount();
+    expect(status()).toContain('3 nodes · 1 sockets');
+    expect([...el.querySelectorAll('.model-labels .mlabel.socket')].map((l) => l.textContent)).toEqual(['muzzle']);
+    expect([...el.querySelectorAll('.model-labels .mlabel.pivot')].map((l) => l.textContent)).not.toContain('muzzle');
+  });
+
   it('loads the model: stats, socket label, clips, keeps preserveDrawingBuffer, renders on demand', async () => {
     await mount();
     const r = FakeRenderer.last;

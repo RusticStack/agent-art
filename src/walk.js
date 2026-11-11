@@ -125,7 +125,7 @@ const edgePts = (q) => { const out = []; for (let i = 0; i < 4; i++) { const A =
  * ramp and canopy open; markers from the open build; hulls: [{part, interior: Mesh}] (interior =
  * the parts tagged inside:<hull id>). -> report
  */
-export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32 }) {
+export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32, smooth = false }) {
   const P = playerPx(scale);
   const bOpen = bvhOf([open]), bClosed = bvhOf([closed]);
   const areas = markers.filter((k) => k.kind === 'walk').map((k, i) => ({ i, k, q: quadOf(k), name: k.data.room ?? `walk_${i}`, kind: k.data.kind ?? 'walk' }));
@@ -236,6 +236,8 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
     if (H.openings && sh < P.hull_min - 0.01) out.metrics.push({ check: 'hull thickness', hull: H.id ?? H.name, value: U(sh), limit: PLAYER_M.hull_min, unit: 'm' });
     if (bad) out.hull_pokes.push({ hull: H.id ?? H.name ?? 'hull', vertices: n, outside: bad, worst_m: U(worst), at_m: at(wp) });
   }
+  // nothing to walk on is a problem, not a pass: the checks above only look at areas that exist
+  if (!areas.length) out.no_walkable_area = [{ problem: 'the model has no walkable area, so nothing was checked', need: `a walk marker: a room / corridor / catwalk / stairs kit part (each adds one), or {type:"marker", kind:"walk", at:[x,y,z], dir:[0,0,1], data:{w:<${smooth ? 'units' : 'px'} across>, d:<${smooth ? 'units' : 'px'} deep>}} = a flat rectangle the player stands on (floor level, at least 0.7 m wide, with 2 m of headroom)${smooth ? '. Marker data is not in metres even in the smooth style: 32 units = 1 m, so a 3 m x 5 m floor is w:96, d:160' : ''}` }];
   const problems = Object.values(out).reduce((s, l) => s + l.length, 0);
   return {
     ok: problems === 0, problems,
