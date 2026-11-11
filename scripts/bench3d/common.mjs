@@ -70,7 +70,7 @@ export function listBriefs() {
   return fs.readdirSync(BRIEF_DIR).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')).sort();
 }
 
-export const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'components_min', 'rig_nodes_min', 'clips_min', 'part', 'blobs', 'markings', 'transparent_part', 'socket', 'modules', 'walkable'];
+export const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'components_min', 'rig_nodes_min', 'clips_min', 'part', 'blobs', 'markings', 'transparent_part', 'socket', 'modules', 'walkable', 'instances', 'walkable_area', 'footprint_fill', 'overhead_cover', 'coverage', 'depth_layers'];
 /** Structural check of a brief file; throws with the first problem. */
 export function validateBrief(b, id) {
   const bad = (m) => { throw new Error(`brief ${id}: ${m}`); };
@@ -87,7 +87,7 @@ export function validateBrief(b, id) {
     if (!REQ_TYPES.includes(r.type)) bad(`requirement ${r.id}: unknown type "${r.type}" (types: ${REQ_TYPES.join(', ')})`);
     if ((r.type === 'part' || r.type === 'socket' || r.type === 'modules') && !r.names?.length) bad(`requirement ${r.id}: a ${r.type} needs the exact names the prompt dictates`);
     if (r.tokens !== undefined || r.open_tokens !== undefined) bad(`requirement ${r.id}: name synonyms are not allowed; use dictated names (with aliases) or measure the geometry`);
-    if (['blobs', 'markings', 'transparent_part'].includes(r.type) && r.names) bad(`requirement ${r.id}: a ${r.type} is found by geometry, not by name`);
+    if (['blobs', 'markings', 'transparent_part', 'instances', 'walkable_area', 'footprint_fill', 'overhead_cover', 'coverage', 'depth_layers'].includes(r.type) && r.names) bad(`requirement ${r.id}: a ${r.type} is found by geometry, not by name`);
     if (typeof r.say !== 'string' || !r.say.trim()) bad(`requirement ${r.id}: "say" (the plain sentence the subject is shown) is required`);
   }
   if (!Array.isArray(b.soft)) bad('"soft" must be an array of reviewer criteria');

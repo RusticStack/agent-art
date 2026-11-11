@@ -1,0 +1,160 @@
+{
+  "id": "hangar",
+  "title": "Ship hangar interior with a big door",
+  "class": "environment",
+  "prompt": "I need a hangar interior for a space port, the kind of place where a 9 m light ship gets serviced. Players walk in through the big door in first person and look around, so it is a room you stand inside, not an object you look at from outside.\n\nThe hangar is a single enclosed hall, about 30 m long, 20 m wide and 9 m to the ceiling, big enough for a 9 m ship with room to walk around it (you do not need to model the ship). One end wall has a large door that is its own piece (name it exactly `bay_door`) so it can be slid open; the opening must be wide and tall enough for a 9 m ship to be rolled out. The floor is one continuous walkable surface with painted markings: lane lines, a landing box, hazard stripes by the door. Along the walls and floor put service equipment: crates, fuel tanks, tool racks, gantry arms or work benches, at least a couple of different kinds. Hang lights from the ceiling and put in roof ribs or trusses so the ceiling reads as a structure.\n\nUse the agent-art tools. Name the model `hangar` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "hangar",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "hangar",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 90,
+    "max_minutes": 60
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 24,
+      "max": 45,
+      "weight": 0.5,
+      "why": "about 30 m long",
+      "say": "The longest side of the model is between 24 m and 45 m."
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 7,
+      "max": 16,
+      "weight": 0.5,
+      "why": "about 9 m to the ceiling",
+      "say": "The model is between 7 m and 16 m high."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 250,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 250 triangles."
+    },
+    {
+      "id": "floor",
+      "type": "walkable_area",
+      "critical": true,
+      "min_m2": 200,
+      "why": "room for a 9 m ship and people",
+      "say": "At least 200 square metres of open floor you can stand on: floor at one level with 1.8 m of clear space above it (equipment takes its own footprint out of it)."
+    },
+    {
+      "id": "ceiling",
+      "type": "overhead_cover",
+      "critical": true,
+      "min_share": 0.8,
+      "min_height_m": 5,
+      "piece_min_m": 12,
+      "why": "an enclosed hall with a high ceiling",
+      "say": "A ceiling: at least 80% of the floor is covered from above by a surface at least 5 m up, and one attached piece at least 12 m across does it."
+    },
+    {
+      "id": "door",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "bay_door"
+      ],
+      "subtree": true,
+      "size": {
+        "min": 0.2
+      },
+      "position": {
+        "axis": "long",
+        "either_end": 0.15
+      },
+      "min_visible": 0.01,
+      "why": "a big door that is its own piece, in an end wall",
+      "say": "A piece named exactly `bay_door`, at least 20% of the model's size across, at one end of the hall, showing at least 1% of the view from inside."
+    },
+    {
+      "id": "walkable",
+      "type": "walkable",
+      "critical": true,
+      "open": [
+        "bay_door"
+      ],
+      "end_margin_m": 0.6,
+      "why": "you can walk from one end of the hall to the other, door open",
+      "say": "A continuous floor you can walk along from one end of the hall to the other (a 1.8 m tall player, door counted as open; the thickness of the two end walls, 0.6 m at each end, is left out)."
+    },
+    {
+      "id": "markings",
+      "type": "markings",
+      "min_count": 3,
+      "max_height_m": 0.15,
+      "on_floor_m": 0.3,
+      "why": "painted floor markings",
+      "say": "At least 3 flat markings on the floor (lane lines, a landing box, hazard stripes): pieces no more than 0.15 m tall lying on the floor, or painted areas of a clearly different colour, each at least 4% of the model's size across."
+    },
+    {
+      "id": "equipment",
+      "type": "instances",
+      "min_count": 4,
+      "kinds_min": 2,
+      "height_m": {
+        "min": 0.4,
+        "max": 6
+      },
+      "width_m": {
+        "min": 0.5,
+        "max": 8
+      },
+      "grounded": true,
+      "why": "service equipment of more than one kind",
+      "say": "At least 4 pieces of equipment standing on the floor, 0.4 m to 6 m tall and 0.5 m to 8 m across, in at least 2 kinds (different size or shape)."
+    },
+    {
+      "id": "lights",
+      "type": "instances",
+      "min_count": 4,
+      "above_floor_m": {
+        "min": 4
+      },
+      "height_m": {
+        "max": 3
+      },
+      "width_m": {
+        "max": 6
+      },
+      "grounded": false,
+      "spread_m": 8,
+      "why": "lights hung from the ceiling",
+      "say": "At least 4 ceiling lights: pieces whose bottom is at least 4 m above the floor, up to 3 m tall and 6 m across, touching the ceiling structure, with at least 8 m between the two farthest."
+    }
+  ],
+  "soft": [
+    "It reads as a hangar: a big hall with a door that can roll open, a marked floor, equipment along the walls and a structural ceiling with hanging lights.",
+    "Scale is right for a first-person player: a 9 m ship fits with room to walk around, a 1.8 m figure looks small under the roof.",
+    "The ceiling shows trusses or ribs; the walls have panels, bays or windows rather than flat planes.",
+    "Floor markings are readable and make sense (a landing box centred, hazard stripes at the door, lanes to the equipment).",
+    "Equipment has a believable variety: not one crate copied twenty times.",
+    "One coherent surface: consistent texture density and a restrained palette with one or two warning colours."
+  ],
+  "detail_focus": "^bay_door",
+  "critique": {
+    "class": "structure",
+    "style": "smooth"
+  },
+  "interior": true,
+  "body": "floor"
+}
