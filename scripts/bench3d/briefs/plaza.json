@@ -1,0 +1,209 @@
+{
+  "id": "plaza",
+  "title": "Garden plaza on a floating platform",
+  "class": "environment",
+  "prompt": "I need the main social space of a sci-fi hub level: a garden plaza on a round floating platform. Players walk around it in third person, so it is a place first and a set of props second.\n\nThe platform is about 30 m across with a rounded outline (no square corners) and one open, flat deck on top that is the walking surface. Over part of the deck stands one sweeping roof or canopy, a single big piece held up by columns, so some of the plaza is shaded and some is open sky. Somewhere low on the deck there is a water feature, a fountain or a pond, with a see-through water surface.\n\nPlant at least two kinds of tree (different shapes, not copies of one tree) and put planters, benches and lamps around the deck. Add a sign or an info screen so players can find their way. Spread things out so there are paths to walk between them and no big empty half; keep the benches and planters low enough to see over.\n\nUse the agent-art tools. Name the model `plaza` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "plaza",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "plaza",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 90,
+    "max_minutes": 60
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 22,
+      "max": 45,
+      "weight": 0.5,
+      "why": "about 30 m across",
+      "say": "The longest side of the model is between 22 m and 45 m."
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 4,
+      "max": 20,
+      "weight": 0.5,
+      "why": "trees and a roof stand above the deck",
+      "say": "The model is between 4 m and 20 m high."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 250,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 250 triangles."
+    },
+    {
+      "id": "round_platform",
+      "type": "footprint_fill",
+      "critical": true,
+      "max": 0.93,
+      "why": "a rounded platform, not a square one",
+      "say": "The platform is rounded: its flat walking surface fills no more than 93% of the box around it (a disc fills about 79%, a square 100%)."
+    },
+    {
+      "id": "deck",
+      "type": "walkable_area",
+      "critical": true,
+      "min_m2": 300,
+      "why": "one big open deck to walk on",
+      "say": "At least 300 square metres of open deck you can stand on: floor at one level with 1.8 m of clear space above it (benches, planters and trunks take their own footprint out of it)."
+    },
+    {
+      "id": "roof",
+      "type": "overhead_cover",
+      "critical": true,
+      "min_share": 0.1,
+      "min_height_m": 2.4,
+      "piece_min_m": 8,
+      "why": "one sweeping roof or canopy over part of the deck",
+      "say": "One roof or canopy: a single piece at least 8 m across, at least 2.4 m above the deck, touching the rest of the model (held up by columns), and covering at least 10% of the deck from above."
+    },
+    {
+      "id": "trees",
+      "type": "instances",
+      "critical": true,
+      "min_count": 5,
+      "kinds_min": 2,
+      "height_m": {
+        "min": 2.5,
+        "max": 14
+      },
+      "width_m": {
+        "min": 1,
+        "max": 9
+      },
+      "grounded": true,
+      "why": "at least two kinds of tree",
+      "say": "At least 5 trees standing on the deck, each 2.5 m to 14 m tall and 1 m to 9 m across, in at least 2 kinds (different height, width or shape: the measure compares size and where the leaves sit on the trunk)."
+    },
+    {
+      "id": "lamps",
+      "type": "instances",
+      "min_count": 4,
+      "height_m": {
+        "min": 1.8,
+        "max": 6
+      },
+      "width_m": {
+        "max": 0.9
+      },
+      "grounded": true,
+      "spread_m": 12,
+      "why": "lamps around the deck",
+      "say": "At least 4 lamps: slim upright pieces 1.8 m to 6 m tall and under 0.9 m across, standing on the deck, with at least 12 m between the two farthest."
+    },
+    {
+      "id": "benches",
+      "type": "instances",
+      "min_count": 3,
+      "height_m": {
+        "min": 0.3,
+        "max": 1.1
+      },
+      "width_m": {
+        "min": 1,
+        "max": 3.2
+      },
+      "depth_m": {
+        "max": 1
+      },
+      "aspect_min": 2,
+      "grounded": true,
+      "why": "benches",
+      "say": "At least 3 benches: low assemblies 0.3 m to 1.1 m tall, 1 m to 3.2 m long, no more than 1 m deep and at least twice as long as deep, standing on the deck."
+    },
+    {
+      "id": "planters",
+      "type": "instances",
+      "min_count": 3,
+      "height_m": {
+        "min": 0.25,
+        "max": 1.4
+      },
+      "width_m": {
+        "min": 0.7,
+        "max": 4
+      },
+      "depth_m": {
+        "min": 0.7
+      },
+      "grounded": true,
+      "why": "planters",
+      "say": "At least 3 planters: low assemblies 0.25 m to 1.4 m tall and at least 0.7 m by 0.7 m (no more than 4 m long), standing on the deck (a piece counts as a bench or a planter, not both)."
+    },
+    {
+      "id": "sign",
+      "type": "instances",
+      "min_count": 1,
+      "height_m": {
+        "min": 1,
+        "max": 5
+      },
+      "width_m": {
+        "min": 0.5,
+        "max": 6
+      },
+      "depth_m": {
+        "max": 0.3
+      },
+      "grounded": true,
+      "why": "a sign or info screen",
+      "say": "A sign or info screen: a flat upright piece 1 m to 5 m tall, 0.5 m to 6 m wide and no more than 0.3 m thick, standing on the deck."
+    },
+    {
+      "id": "water",
+      "type": "transparent_part",
+      "position": {
+        "axis": "y",
+        "max": 0.3
+      },
+      "size": {
+        "min": 0.02
+      },
+      "why": "a water feature with a see-through surface, low on the deck",
+      "say": "A see-through water surface (a blended or transparent material) low in the model, at least 2% of the model's size across, touching the rest of the model."
+    },
+    {
+      "id": "spread",
+      "type": "coverage",
+      "min_pct": 45,
+      "grid": 5,
+      "why": "things are spread over the deck, not heaped in one corner",
+      "say": "Things are spread out: lay a 5 by 5 grid over the deck and at least 45% of the squares that have floor hold something standing on it."
+    }
+  ],
+  "soft": [
+    "It reads as a place you would want to stand in: a round deck with a roof, trees, water and seating arranged with paths between them.",
+    "The roof is the hero shape: a sweeping, curved or layered canopy rather than a flat slab on four sticks.",
+    "The two kinds of tree really look different (shape, size, colour), not one tree scaled.",
+    "Planters, benches and lamps are sized for a 1.8 m person and repeated with some variation.",
+    "Colour is limited and purposeful: a calm base with two or three accent colours.",
+    "The platform has an edge worth looking at: a rim, a fascia or a hull underneath, not a flat disc."
+  ],
+  "detail_focus": "^(sign|info|screen|fountain|pond|water)",
+  "critique": {
+    "class": "structure",
+    "style": "smooth"
+  },
+  "scene": true,
+  "sheet": {
+    "figure": true
+  }
+}

@@ -134,6 +134,8 @@ function jsonText(arg) {
   else if (arg === '-') { try { text = fs.readFileSync(0, 'utf8'); } catch { text = ''; } }
   else if (arg && arg.startsWith('@')) text = readIn(arg.slice(1));
   else text = arg ?? '{}';
+  // Windows PowerShell 5.1 puts a byte order mark in front of piped text and of files saved as "UTF8": not part of the JSON
+  text = text.replace(/^﻿/, '');
   rec.args_chars = text.length;
   let v;
   try { v = JSON.parse(text.trim() || '{}'); } catch (e) { rec.parse_failure = true; const at = /position (\d+)/.exec(e.message); finish(1, `error: the JSON is not valid${at ? ` (near character ${at[1]})` : ''}. Put it in a file and pass --file <path>: quotes inside inline JSON are changed by some shells.`); }
@@ -226,7 +228,7 @@ if (sub === 'tool' || sub === 'op') {
 } else if (sub === 'batch') {
   let file = pos[0];
   if (!file) finish(2, `error: batch needs a file\n${usage}`);
-  if (file === '-') { try { input = fs.readFileSync(0, 'utf8'); } catch { input = ''; } rec.args_chars = input.length; }
+  if (file === '-') { try { input = fs.readFileSync(0, 'utf8'); } catch { input = ''; } input = input.replace(/^﻿/, ''); rec.args_chars = input.length; }
   else {
     if (!inRun(file)) finish(2, `error: the batch file must be inside this run's folder (${fwd(here)})`);
     try { rec.args_chars = fs.statSync(file).size; } catch (e) { finish(1, `error: cannot read ${fwd(path.relative(here, path.resolve(file)))}: ${e.code || 'unreadable'}`); }
