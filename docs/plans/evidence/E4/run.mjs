@@ -4,8 +4,10 @@
 //   node docs/plans/evidence/E4/run.mjs <fresh AGENT_ART_HOME>
 //
 // species  each plant kind, seeds 1 2 3 side by side, seen from 1.7 m eye height (far enough back that
-//          all three fit, at least 2 m) and from 50 m (three renderer); stitched into sheets/species_sheet.png
-// garden   the 6-call garden example from art_help {topic:"3d", section:"plants"}, verbatim
+//          all three fit, at least 2 m) and from 50 m (three renderer, env "noon"); stitched into sheets/species_sheet.png
+// garden   the 6-call garden example from art_help {topic:"3d", section:"plants"}, verbatim (garden.png), then the same
+//          preview with env "noon" (garden_noon.png) and one eye shot at env "pink_dusk" (garden_pink_dusk.png)
+// The sheets from before the E4 review round are in before/.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -41,7 +43,6 @@ function call(args, png = null) {
 }
 
 // ---- species sheet ----
-const SKY = { top: '#9fc3e8', horizon: '#f3d9c8', ground: '#cfc7b8' };
 const KINDS = [
   ['blossom', { type: 'tree', kind: 'blossom' }],
   ['broadleaf', { type: 'tree', kind: 'broadleaf' }],
@@ -70,7 +71,7 @@ for (const [kind, part] of KINDS) {
     { pos: [50 * 0.94, 8, 50 * 0.34], look, fov: 35, label: `${kind} 50 m` },
   ];
   const f = `${kind}.png`;
-  call({ action: 'preview', name: `${kind}_seeds`, renderer: 'three', size: 384, sky: SKY, views }, f);
+  call({ action: 'preview', name: `${kind}_seeds`, renderer: 'three', size: 384, env: { preset: 'noon', cloud_sea: { on: false } }, views }, f);
   strips.push(path.join(E4, 'sheets', f));
 }
 // stitch the strips (same width) into one tall sheet
@@ -90,5 +91,8 @@ if (imgs.length) {
 const DOC = fs.readFileSync(path.join(REPO, 'src/docs.js'), 'utf8');
 const ex = DOC.slice(DOC.indexOf('Example, a small garden in 6 calls:')).split('\n').slice(1, 7).map((l) => JSON.parse(l.trim().replace(/`;$/, '')));
 for (const c of ex) call(c, c.action === 'preview' ? 'garden.png' : null);
+const pv = ex.find((c) => c.action === 'preview');
+call({ ...pv, env: 'noon' }, 'garden_noon.png');
+call({ ...pv, shots: ['eye'], env: 'pink_dusk' }, 'garden_pink_dusk.png');
 log(`# garden: ${ex.length} calls`);
 console.log(`calls ${n}, log ${LOG}`);

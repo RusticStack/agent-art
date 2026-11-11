@@ -6,37 +6,34 @@
 (`art_model`), as an agent would. Replies are in `replies.txt`, pictures in `sheets/`, all with the three
 renderer (GPU).
 
-- `sheets/<kind>.png`: one plant kind, seeds 1, 2 and 3 side by side, at medium detail. Left: from 1.7 m eye
-  height, far enough back that all three fit (at least 2 m from the front plant). Right: from 50 m.
+- `sheets/<kind>.png`: one plant kind, seeds 1, 2 and 3 side by side, at medium detail, `env` noon (cloud sea
+  off). Left: from 1.7 m eye height, far enough back that all three fit (at least 2 m from the front plant).
+  Right: from 50 m.
 - `sheets/species_sheet.png`: the ten strips stacked (blossom, broadleaf, conifer, cypress, palm, shrub,
   hedge, flower_bed, grass, potted_plant).
 - `sheets/garden.png`: the 6-call garden example from `art_help {topic:"3d", section:"plants"}`, run as
-  written (blossom tree with 3 variants, a curved hedge, a round bed with a kerb, a scene that scatters 10
-  trees around a walk, the preview, the export with wind). Eye level and aerial, with the scale figure.
+  written (now with a lawn part). `garden_noon.png` is the same preview at `env:"noon"`, `garden_pink_dusk.png`
+  the eye shots at `env:"pink_dusk"`.
+- `before/species_sheet.png`, `before/garden.png`: the same sheets before the review round (commit 076aeea).
 
 ## What the pictures show, judged honestly
 
-- Blossom tree: reads as a designed stylised tree, not a lollipop. The trunk forks into visible swept limbs,
-  the crown is several overlapping faceted clumps with darker undersides, and the three seeds have different
-  branching and clump layouts at one height and width. Weak points: the crown is wide and flat-topped, closer
-  to an umbrella than a rounded cherry; clumps are one pink with ramp shading, no separate petals.
-- Broadleaf: same structure in green; reads well. Conifer: clean drooping tiers, good at both distances.
-  Palm: curved ringed trunks and arched fronds; good. Cypress: a tall flame of lumps; recognisable, the
-  lumpiest of the trees.
-- Shrub: a mound of blobs with flower specks. Hedge (clipped): a box with a softly nudged surface and a
-  lighter top; plain but correct for a clipped hedge. Flower bed: kerb, leaf mound and many small heads; reads
-  at eye level, a smudge at 50 m. Grass: small tufts, meant for scattering (nearly invisible at 50 m, as
-  expected). Potted plant: pot, rim, soil and a bush; the top clump is paler than the rest (height shading).
-- At 50 m every tree keeps its silhouette (fork, tiers, fronds). Small plants are a few pixels, as expected.
-- Garden: ten trees of the three variants spaced around the walk and the bed (none on them), the curved
-  hedge on the north side, the figure gives scale. In the eye shot the scale figure stands right in front of
-  the camera and covers the left edge (that is the E1 preview's figure placement, not a plant issue). The
-  scene reply still says "room for detail" for class structure (E1's scene reply).
+Before: crowns were flat umbrellas of separate pink clumps with soft, waxy shading; the cypress was a stack of
+pillows; the palm fronds were flat and yellow-green; the help garden had no ground, so its figure stood on a
+5 m canopy.
 
-## Fixed while looking
-
-- The potted shrub's top clump floated above its side clumps (a narrow, tall shrub): the side clumps now grow
-  with the height and the top clump reaches down into them; the pot shrub is a little wider than the pot.
-- Plant replies no longer say "room for detail (bevels, segments, greebles)" (plants have their own budgets,
-  set by `detail`) and multi-plant models no longer get the atlas cohesion nag (plants share ramp textures
-  by design). A scene that contains plants still gets the class verdict (that is E1's reply).
+After:
+- Blossom and broadleaf: the crown is taller and rounder (a dome, not an umbrella), the clumps are larger and
+  overlap, undersides are darker, and the clean low-poly facets read as designed (faceted is now the default).
+  No limb ends as a bare spike: limbs stop inside their clump. The three seeds differ in lean and crown shape.
+  Still short of the target: the blossom crown is one pink with no petal detail, and at 50 m the clumps merge
+  into a single soft blob.
+- Conifer: unchanged in shape, good at both distances. Cypress: now a narrow flame of three lobes tapering to a
+  point; it reads as a cypress, though the lobe seams are still visible. Palm: darker, fresher green fronds
+  with a midrib fold; good.
+- Shrub: unchanged mound. Hedge (clipped): a crowned top and soft facets; from the side at a few metres it is
+  still close to a plain green box, the weakest piece of the set. Flower bed: kerb, leaf tufts and flowers on
+  stems; at 50 m a smudge. Grass: tufts, nearly invisible at 50 m as expected. Potted plant: one bush, the top
+  clump no longer floats.
+- Garden (noon and pink dusk): the figure stands on the lawn among the trees; trees, hedge and bed take the
+  dusk light well; tree and hedge shadows fall on the lawn.

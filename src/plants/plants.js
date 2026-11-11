@@ -75,7 +75,7 @@ function detailOf(v) {
   return d;
 }
 /** Shared part options a plant reads nothing from (plants are ramp-shaded meshes sized by h and detail). */
-const PLANT_IGNORES = ['texture', 'textures', 'segments', 'sides', 'tile', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'canvas', 'frame', 'layer', 'region', 'count', 'dark', 'glow', 'text', 'font', 'texel_weight', 'px_size', 'normals', 'crease', 'hard', 'bump', 'trim'];
+const PLANT_IGNORES = ['texture', 'textures', 'segments', 'sides', 'tile', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'canvas', 'frame', 'layer', 'region', 'count', 'dark', 'glow', 'text', 'font', 'texel_weight', 'px_size', 'normals', 'crease', 'hard'];
 /**
  * Options of a plant part (src/model/options.js): a key no part type knows is a typo, an error naming the nearest
  * option ("hieght" -> "height"). A key another part type uses (points), or a shared option plants do not read
@@ -90,11 +90,11 @@ function checkOptions(a, type) {
   for (const k of PLANT_IGNORES) if (a[k] !== undefined) notes.push(`option "${k}" does nothing on ${type} (plants are shaded by colour ramps: palette, colors, color; detail sets the triangles)`);
   if (a.density !== undefined && a.fullness === undefined) notes.push(`density on a plant is read as fullness: write fullness (0.2..${type === 'flower_bed' ? 2 : 1.6})`);
   if (a.density !== undefined && a.fullness !== undefined) notes.push('density does nothing on a plant next to fullness');
-  for (const [al, k] of [['height', 'h'], ['width', 'w']]) if (a[al] !== undefined && a[k] !== undefined) throw new Error(`${type}: ${al} and ${k} are the same option: give one`);
   return notes;
 }
 /** h / height, w / width (aliases). */
-const optH = (a) => a.h ?? a.height, optW = (a) => a.w ?? a.width;
+const optH = (a) => { if (a.h !== undefined && a.height !== undefined) throw new Error('height and h are the same option: give one'); return a.h ?? a.height; };
+const optW = (a) => { if (a.w !== undefined && a.width !== undefined) throw new Error('width and w are the same option: give one'); return a.w ?? a.width; };
 /** fullness (density is its alias on plants), 0.2..hi. */
 const fullOf = (a, hi = 1.6) => frange(a.fullness ?? a.density, 1, 0.2, hi, a.fullness !== undefined ? 'fullness' : a.density !== undefined ? 'fullness (density on a plant)' : 'fullness');
 const hex = (c) => toHex(parseColor(c).slice(0, 3).map((x) => Math.round(x)));
@@ -270,12 +270,12 @@ function cypress(m, tex, o) {
   const { H, W, detail } = o;
   const rT = rngOf(o.seed, 'cypress:trunk'), rC = rngOf(o.seed, 'cypress:crown');
   const R0 = (o.R0 ?? H * 0.03) * (0.55 + 0.45 * o.age);
-  const lean = ((o.lean ?? rT.range(-4, 4)) * Math.PI) / 180, lyaw = rT() * Math.PI * 2, ld = [Math.cos(lyaw) * Math.tan(lean), Math.sin(lyaw) * Math.tan(lean)];
+  const lean = ((o.lean ?? rT.range(-6, 6)) * Math.PI) / 180, lyaw = rT() * Math.PI * 2, ld = [Math.cos(lyaw) * Math.tan(lean), Math.sin(lyaw) * Math.tan(lean)];
   const at = (y) => [ld[0] * y, y, ld[1] * y];
   const wind = (y) => clamp01(y / H);
   limb(m, tex.trunk, [at(0), at(H * 0.3)], [R0 * 1.2, R0 * 0.8], { sides: SIDES[detail], shade: () => 0.3, wind, ground: true });
   const n = o.branches ?? { low: 2, medium: 3, high: 4 }[detail];
-  const y0 = H * 0.08, span = H - y0;
+  const y0 = H * 0.06, span = H - y0;
   const crown = { c: at(y0 + span / 2), r: [W / 2, span / 2, W / 2] };
   // flame profile: radius at height fraction t (0 bottom, 1 tip)
   const prof = (t) => (W / 2) * (t < 0.25 ? 0.82 + 0.72 * t : Math.pow(Math.max(0, (1 - t) / 0.75), 0.85)) * (0.92 + 0.08 * o.full);
@@ -283,12 +283,12 @@ function cypress(m, tex, o) {
   const blobs = [];
   for (let i = 0; i < n; i++) {
     const last = i === n - 1;
-    const hgt = last ? H - yb : (span / n) * (1.35 - 0.25 * (i / Math.max(1, n - 1)));
+    const hgt = last ? H - yb : (span / n) * (1.55 - 0.25 * (i / Math.max(1, n - 1)));
     const ry = hgt / 2 * (last ? 1 : 1.12), yc = yb + hgt / 2;
-    const rx = prof((yc - y0) / span) * rC.jit(1, 0.06) * (last ? 0.9 : 1);
-    const off = i ? [rC.range(-0.05, 0.05) * W, 0, rC.range(-0.05, 0.05) * W] : [0, 0, 0];
+    const rx = prof((yc - y0) / span) * rC.jit(1, 0.1) * (last ? 0.9 : 1);
+    const off = i ? [rC.range(-0.09, 0.09) * W, 0, rC.range(-0.09, 0.09) * W] : [0, 0, 0];
     blobs.push(blob(m, tex.leaf, { c: add(at(yc), off), r: [rx, ry, rx * rC.jit(1, 0.08)], level: LVL[detail], rough: 0.1, rng: rC, crown, bend: 0.5, facet: o.facet, wind, yaw: rC() * Math.PI * 2, flat: i ? 0.15 : 0.55, under: 0.2, point: last ? 0.55 : 0 }));
-    yb += hgt * 0.78;
+    yb += hgt * 0.64;   // lobes overlap deeply: one flame, not a stack
   }
   return { c: crown.c, r: crown.r, clumps: n, blobs };
 }
