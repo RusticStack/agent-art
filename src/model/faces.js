@@ -142,7 +142,7 @@ function normInsets(a) {
  * gets a hole per recess, plus 4 inner walls and a floor (no CSG). Raised panels are closed boxes
  * standing on the face.
  */
-function insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile = true) {
+function insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile = true, margin = 0, only = null) {
   const mode = tile ? 1 : 0;
   const byFace = new Map();
   for (const s of insets) {
@@ -155,17 +155,20 @@ function insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile = true) {
     if (!byFace.has(s.face)) byFace.set(s.face, []);
     byFace.get(s.face).push(s);
   }
+  // margin / only (P1.2 bevels): fill only these faces, inside a border of margin px (the bevel owns the rest)
+  const m0 = margin, mu = (fr) => fr.fw - margin, mv = (fr) => fr.fh - margin;
   for (const face of FACE_NAMES) {
+    if (only && !only.has(face)) continue;
     const fr = boxFaceFrame(face, w, h, d, y0), list = byFace.get(face) || [], t = ft(fr.n);
     // face minus the recess holes: split on every hole edge, keep the cells outside the holes and
     // greedy-merge them into rectangles (holes may touch the face border or each other)
     const holes = list.filter((s) => s.depth > 0).map((s) => s.rect);
     if (!holes.length) {
-      const P = [fr.at(0, 0), fr.at(fr.fw, 0), fr.at(fr.fw, fr.fh), fr.at(0, fr.fh)];
+      const P = [fr.at(m0, m0), fr.at(mu(fr), m0), fr.at(mu(fr), mv(fr)), fr.at(m0, mv(fr))];
       m.face(t, P, fr.n, uvFace(P, fr.n, t, tile), null, mode);
     } else {
-      const cuts = (vals, max) => [...new Set([0, max, ...vals].map((x) => Math.max(0, Math.min(max, x))))].sort((x, y) => x - y);
-      const us = cuts(holes.flatMap(([u, , pw]) => [u, u + pw]), fr.fw), vs = cuts(holes.flatMap(([, v, , ph]) => [v, v + ph]), fr.fh);
+      const cuts = (vals, max) => [...new Set([m0, max, ...vals].map((x) => Math.max(m0, Math.min(max, x))))].sort((x, y) => x - y);
+      const us = cuts(holes.flatMap(([u, , pw]) => [u, u + pw]), mu(fr)), vs = cuts(holes.flatMap(([, v, , ph]) => [v, v + ph]), mv(fr));
       const inHole = (cu, cv) => holes.some(([u, v, pw, ph]) => cu > u && cu < u + pw && cv > v && cv < v + ph);
       greedy(us.length - 1, vs.length - 1, (i, j) => (inHole((us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2) ? 0 : 1), (i0, i1, j0, j1) => {
         const P = [fr.at(us[i0], vs[j0]), fr.at(us[i1 + 1], vs[j0]), fr.at(us[i1 + 1], vs[j1 + 1]), fr.at(us[i0], vs[j1 + 1])];

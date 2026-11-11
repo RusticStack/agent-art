@@ -194,10 +194,10 @@ export function lengthWarning(def, sizeM) {
 // assembly reads an option that is in neither list, so a new length cannot slip in unconverted.
 const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble', simplify: 'n' };
 const GREEBLE = { w: 'n', d: 'n', size: 'v', height: 'v', grid: 'n', gap: 'n', margin: 'n', avoid: 'vv' };
-const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n' };
+const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n', bevel: 'bevel' }; // bevel: P1.2 rim bevel (width | {width, segments} | "auto")
 // path2d: a rounded / curved 2D point list (P1.3: [x,y,r] | [x,y,{r, chamfer, bezier, quad, n, spline}]); corner_radius / tolerance: lengths
 const ROUND2D = { corner_radius: 'n', tolerance: 'n' };
-const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'path2d', ...ROUND2D };
+const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'path2d', bevel: 'bevel', ...ROUND2D };
 const PILLAR = { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n', cap_h: 'n' };
 const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n', cell: 'n' }; // cell: the room's cell size (a number), not the [gx,gy,gz] placement
 const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
@@ -217,19 +217,19 @@ export const LENGTHS = {
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
-  shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
-  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
-  extrude: { depth: 'canvas', min_depth: 'canvas' },
+  shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
+  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
+  extrude: { depth: 'canvas', min_depth: 'canvas', bevel: 'bevel' }, // bevel: shading-only soft edge (no width used)
   lathe: { simplify: 'canvas' },
   tube: SWEEP, sweep: SWEEP,
   greeble: GREEBLE,
-  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n' },
+  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n', bevel: 'bevel' }, // bevel: groove walls soft (shading only)
   truss: { from: 'v', to: 'v', length: 'n', l: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
   beam: { from: 'v', to: 'v', s: 'n', size: 'n' },
   revolve: { profile: 'path2d', ...ROUND2D },
   dome: { r: 'n', h: 'n', ...ROUND2D }, // corner_radius / tolerance reach its computed profile (dome builds through revolve)
   rock: { w: 'n', h: 'n', d: 'n' },
-  wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n' },
+  wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', bevel: 'bevel' },
   catwalk: { len: 'n', d: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
   landing_pad: { w: 'n', h: 'n' },
   decal: { px: 'n' },
@@ -297,7 +297,7 @@ export const LENGTHS = {
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
-export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror'];
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror', 'normals', 'crease']; // normals: a mode; crease: degrees (P1.1)
 /** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
 export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
@@ -746,7 +746,7 @@ export const ACTION_ARGS = {
  */
 export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
-  not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
+  not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)

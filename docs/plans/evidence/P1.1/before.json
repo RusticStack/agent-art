@@ -1,0 +1,325 @@
+{
+  "phase": "before",
+  "cases": [
+    {
+      "file": "bevel_box",
+      "model": "bevel_box",
+      "renderer": "three (GPU)",
+      "triangles": 44,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ]
+    },
+    {
+      "file": "bool_box",
+      "model": "bool_box",
+      "renderer": "three (GPU)",
+      "triangles": 486,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 486
+        },
+        {
+          "type": "cylinder",
+          "triangles": 92
+        }
+      ]
+    },
+    {
+      "file": "cyl16",
+      "model": "cyl16",
+      "renderer": "three (GPU)",
+      "triangles": 120,
+      "parts": [
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        }
+      ]
+    },
+    {
+      "file": "kit_rifle",
+      "model": "kit_rifle",
+      "renderer": "three (GPU)",
+      "triangles": 1188,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 228
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "cylinder",
+          "triangles": 28
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 252
+        },
+        {
+          "type": "cylinder",
+          "triangles": 36
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "cylinder",
+          "triangles": 28
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ]
+    },
+    {
+      "file": "kit_rifle_close",
+      "model": "kit_rifle",
+      "renderer": "three (GPU)",
+      "triangles": 1188,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 228
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "cylinder",
+          "triangles": 28
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 252
+        },
+        {
+          "type": "cylinder",
+          "triangles": 36
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "cylinder",
+          "triangles": 28
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ]
+    },
+    {
+      "file": "crate",
+      "model": "crate",
+      "renderer": "three (GPU)",
+      "triangles": 412,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 60
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "box",
+          "triangles": 12
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 76
+        }
+      ]
+    }
+  ]
+}

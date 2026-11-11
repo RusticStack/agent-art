@@ -379,7 +379,9 @@ test('wedge, tapered box, bevelled box, frustum and cone: closed, outward, exact
   assertSolid('bevel', bev, 16 ** 3 - 12 * (4 / 2) * (16 - 4) - (8 * (5 * 8)) / 6);
   assert.equal(bev.triangles, 44);
   assert.deepEqual(bev.bounds(), { min: [-8, 0, -8], max: [8, 16, 8] });
-  assert.throws(() => build(e, [{ type: 'box', bevel: 2, taper: 0.5 }]), /cannot be combined/);
+  // P1.2: bevel now combines with taper (the chamfer follows the tapered faces); taper + insets still cannot
+  assert.equal(build(e, [{ type: 'box', bevel: 2, taper: 0.5 }]).triangles, 44);
+  assert.throws(() => build(e, [{ type: 'box', taper: 0.5, insets: [{ face: 'top', rect: [2, 2, 4, 4], depth: 1 }] }]), /cannot be combined/);
   // frustum + cone (exact N-gon volumes)
   const N = 12;
   const fr = build(e, [{ type: 'cylinder', r_bottom: 8, r_top: 4, h: 16, segments: N }]);

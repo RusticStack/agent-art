@@ -4,7 +4,8 @@ import { greeble } from '../greeble.js';
 import { matMul } from './math.js';
 import { Mesh } from './mesh.js';
 import { num, pos, texSize, isVoxel } from './args.js';
-import { uvFace, faceTexer, boxFaces, hexaFaces, bevelBoxFaces, boxFaceFrame, normInsets, insetBoxFaces, prismShapes } from './faces.js';
+import { uvFace, faceTexer, boxFaces, hexaFaces, bevelBoxFaces, boxFaceFrame, normInsets, insetBoxFaces, prismShapes, FACE_NAMES } from './faces.js';
+import { bevelSpec, fitBevel, bevelHexa, hexaMaxBevel } from './bevel.js';
 import { ruinShapes, rectSDF, slab, voxelSolid, XY, toXZ } from './ruins.js';
 
 /**
@@ -36,9 +37,12 @@ function block(defaults) {
     const y0 = defaults.topAtZero ? -h : 0;
     const m = new Mesh();
     if (!a.broken && !a.holes) {
-      const tile = a.tile !== false, insets = normInsets(a), bevel = Math.max(0, num(a.bevel, 0, 'bevel'));
+      const tile = a.tile !== false, insets = normInsets(a), bev = bevelSpec(a.bevel);
       const taper = a.taper === undefined || a.taper === null ? null : [].concat(a.taper, a.taper).slice(0, 2).map((v) => num(v, 1, 'taper'));
-      if ([bevel > 0, !!taper, insets.length > 0].filter(Boolean).length > 1) throw new Error('bevel, taper and insets cannot be combined on one box (use separate parts)');
+      if (taper && insets.length) throw new Error('taper and insets cannot be combined on one box (use separate parts; bevel combines with either)');
+      // P1.2: {width, segments} / "auto", and a bevel on a tapered or inset box (the number-only chamfer below stays as it was)
+      if (bev && (!bev.legacy || taper || insets.length)) return bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev });
+      const bevel = bev ? bev.width : 0;
       if (taper) {
         if (taper.some((v) => v < 0)) throw new Error('taper scales must be >= 0');
         const [sx, sy] = taper, yc = y0 + h / 2;
@@ -65,6 +69,51 @@ function block(defaults) {
     const tmp = prismShapes(new Mesh(), shapes, -thick / 2, thick / 2, (nl) => ft(fn(nl)), true);
     return m.add(tmp.map(fp, fn));
   };
+}
+
+/**
+ * P1.2 bevelled box: plain, tapered (convex hexahedron) or with inset panels. Edges become `segments`
+ * strips on a quarter circle (1 = chamfer), corners spherical patches; inset panels stay inside the flat
+ * part of their face. Too-wide bevels are clamped with a note; a box that cannot take a geometric bevel
+ * (a collapsed or twisted taper, a panel touching the edge) keeps sharp edges and says so.
+ */
+function bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev }) {
+  const notes = [];
+  const C = [[-w / 2, y0, -d / 2], [w / 2, y0, -d / 2], [w / 2, y0, d / 2], [-w / 2, y0, d / 2], [-w / 2, y0 + h, -d / 2], [w / 2, y0 + h, -d / 2], [w / 2, y0 + h, d / 2], [-w / 2, y0 + h, d / 2]];
+  if (taper) {
+    if (taper.some((v) => v < 0)) throw new Error('taper scales must be >= 0');
+    const [sx, sy] = taper, yc = y0 + h / 2;
+    for (const i of [2, 3, 6, 7]) C[i] = [C[i][0] * sx, yc + (C[i][1] - yc) * sy, C[i][2]];
+  }
+  const thin = Math.min(w * (taper ? Math.min(1, taper[0]) : 1), h * (taper ? Math.min(1, taper[1]) : 1), d);
+  let max = Math.min(thin / 2 - 1e-3, taper ? hexaMaxBevel(C) * 0.9 : Infinity);
+  // inset panels must stay on the flat part of their face
+  const fr = new Map();
+  if (insets.length) {
+    for (const s of insets) {
+      const f = boxFaceFrame(s.face, w, h, d, y0);
+      const r = s.rect || [f.fw / 4, f.fh / 4, f.fw / 2, f.fh / 2];
+      const room = Math.min(r[0], r[1], f.fw - r[0] - r[2], f.fh - r[1] - r[3]);
+      if (room < max) max = room - 1e-3;
+      fr.set(s.face, true);
+    }
+  }
+  const fit = max > 1e-4 ? fitBevel(bev, thin, max, notes) : null;
+  const emit = (P, N, nominal, soft) => { const t = ft(nominal); const f = m.face(t, P, N, uvFace(P, nominal, t, tile), nominal, tile ? 1 : 0); if (soft) f.soft = true; return f; };
+  const faceIdx = new Set(insets.length ? FACE_NAMES.map((n, k) => (fr.has(n) ? k : -1)).filter((k) => k >= 0) : []);
+  let done = false;
+  if (fit) done = bevelHexa(C, fit.e, fit.seg, emit, faceIdx);
+  if (!done) {
+    const collapsed = taper && hexaMaxBevel(C) === 0;
+    notes.push(collapsed ? 'no geometric bevel on this taper (a face collapses to a line or point): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : insets.length && max <= 1e-4 ? 'no geometric bevel: an inset panel touches the box edge, so the edges stay sharp (move the panel in, or bevel a separate frame part)' : taper && fit ? 'no geometric bevel on this taper (a face collapses to a line or twists): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : 'bevel too small for this part: edges stay sharp');
+    m.groups.clear();
+    if (insets.length) insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile);
+    else if (taper) hexaFaces(m, C, ft, tile);
+    else boxFaces(m, [-w / 2, y0, -d / 2], [w / 2, y0 + h, d / 2], ft, tile);
+  } else if (insets.length) insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile, fit.e, new Set(fr.keys()));
+  if (a.greeble || a.greebles) faceGreebles(m, a, ctx, w, h, d, y0, done ? fit.e : 0);
+  m.bevel = { width: done ? fit.e : 0, segments: done ? fit.seg : 0, ...(notes.length ? { notes } : {}) };
+  return m;
 }
 
 /** Wedge: box whose top face is resized (top_w, top_d; 0 = a ridge) and moved (shift:[x,z]). Default = ramp rising to the back. */

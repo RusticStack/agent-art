@@ -695,8 +695,11 @@ function worldGeo(g) {
       for (const k of I) corners.push((nd.skin !== undefined ? [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]] : xf(W, [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])).map(R4).join(','));
       // morph target deltas (world-space vectors) and texture coordinates
       const L = nd.skin !== undefined ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] : [...W.slice(0, 12), 0, 0, 0, 1];
-      for (const t of p.targets || []) { const T = g.accessor(t.POSITION); const ds = []; for (let i = 0; i < T.length; i += 3) ds.push(xf(L, [T[i], T[i + 1], T[i + 2]]).map(R4).join(',')); targets.push(ds.sort().join(';')); }
-      if (p.attributes.TEXCOORD_0 !== undefined) uv0.push([...g.accessor(p.attributes.TEXCOORD_0)].map(R4).join(','));
+      // per triangle corner, like the UVs below (independent of how many vertices the export weld merged)
+      for (const t of p.targets || []) { const T = g.accessor(t.POSITION); const ds = []; for (const i of Array.from(I, (k) => k * 3)) ds.push(xf(L, [T[i], T[i + 1], T[i + 2]]).map(R4).join(',')); targets.push(ds.sort().join(';')); }
+      // per triangle corner (sorted): the mapping, independent of how many vertices the export weld merged
+      // (the smooth normal pass makes more vertices identical, so the accessor itself may be shorter)
+      if (p.attributes.TEXCOORD_0 !== undefined) { const U = g.accessor(p.attributes.TEXCOORD_0); uv0.push(Array.from(I, (k) => `${R4(U[k * 2])},${R4(U[k * 2 + 1])}`).sort().join(';')); }
     }
     for (const c of nd.children || []) walk(c, W);
   };
@@ -746,6 +749,24 @@ const TWINS = {
       { type: 'dome', r: 20 * k, h: 12 * k, corner_radius: 2 * k, at: [0, 0, -60 * k], color: '#6a5a7a' },
     ] });
     return { g: worldGeo(exportGLB(e, 'r').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles]) } };
+  },
+  // P1.2 bevels: bevel {width} is a length on box (plain, taper, insets), cylinder / cone, shape / loft, tube / sweep, wing_panel
+  'model_create (bevel)': (e, k, st) => {
+    const B = (w, s = 2) => ({ width: w * k, segments: s });
+    const c = e.run('model_create', { name: 'b', unwrap: false, ...st, crease: 40, parts: [
+      { type: 'box', w: 16 * k, h: 12 * k, d: 10 * k, bevel: B(2, 3), color: '#7a6a5a' },
+      { type: 'box', w: 16 * k, h: 16 * k, d: 32 * k, taper: [0.5, 0.75], bevel: B(1.5), at: [30 * k, 0, 0], color: '#7a6a5a' },
+      { type: 'box', w: 32 * k, h: 16 * k, d: 20 * k, insets: [{ face: 'front', rect: [4 * k, 4 * k, 24 * k, 8 * k], depth: 2 * k }], bevel: B(1), at: [-40 * k, 0, 0], color: '#7a6a5a' },
+      { type: 'box', w: 40 * k, h: 2 * k, d: 20 * k, bevel: B(3, 3), at: [0, 0, 40 * k], color: '#7a6a5a' }, // clamped (reply note in metres)
+      { type: 'cylinder', r: 8 * k, h: 20 * k, segments: 16, bevel: B(2, 3), at: [0, 0, -40 * k], normals: 'face_weighted', color: '#5a6a7a' },
+      { type: 'cone', r: 8 * k, h: 20 * k, segments: 16, bevel: B(2), at: [30 * k, 0, -40 * k], crease: 20, color: '#5a6a7a' },
+      { type: 'shape', points: [[0, 0], [30 * k, 0], [30 * k, 10 * k], [15 * k, 20 * k, 3 * k], [0, 10 * k]], d: 8 * k, bevel: B(1), at: [0, 30 * k, 0], color: '#6a7a5a' },
+      { type: 'loft', points: [[-10 * k, -6 * k], [10 * k, -6 * k], [10 * k, 6 * k], [-10 * k, 6 * k]], d: 30 * k, scale_end: [0.5, 0.7], bevel: B(1), at: [40 * k, 30 * k, 0], color: '#6a7a5a' },
+      { type: 'tube', path: [[0, 0, 0], [0, 20 * k, 0], [10 * k, 30 * k, 0]], r: 3 * k, sides: 12, bevel: B(1), at: [-40 * k, 30 * k, 0], color: '#4a4f58' },
+      { type: 'wing_panel', span: 48 * k, root: 40 * k, thick: 4 * k, bevel: B(0.6), at: [0, 60 * k, 0], normals: 'flat', color: '#58504a' },
+    ] });
+    const bev = c.parts.map((p) => (p.bevel ? [p.bevel.width_m ?? p.bevel.width_px / 32, p.bevel.segments, p.bevel.triangles_added, (p.bevel.notes || []).length] : null));
+    return { g: worldGeo(exportGLB(e, 'b').g), reply: { create: replyM(c, st), bevel: bev } };
   },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });
@@ -1096,9 +1117,13 @@ test('style switch: pixel -> smooth converts every stored length (DEF_LENGTHS): 
       assert.equal(s0.unwrap.cohesion.ao.distance, 0.5);
     }
     if (n === 'mo') assert.deepEqual(s0.morphs, { wide: { set: { b: { w: 1.875, at: [0.25, 0, 0] } } }, tall: { set: { c: { h: 0.9375, r_top: 0.0625 } } }, thick: { set: { 0: { d: 0.625 } } } }, JSON.stringify(s0.morphs));
+    // damage dents follow the vertex normals, and the smooth normal pass (P1.1) rounds them: the damage twin
+    // keeps the builders' normals (normals:"source") so it compares the converted lengths alone
+    if (pxDamage) e.run('model_update', { name: n, normals: 'source' });
     const sm = exportGLB(e, n, { profile: 'three' });
     sameGeo(worldGeo(px.g), worldGeo(sm.g), `${n} pixel original vs switched to smooth`, true);
     if (pxDamage) sameGeo(pxDamage, worldGeo(parseGLB(fs.readFileSync(path.join(path.dirname(sm.r.file), `${n}.damage.glb`)))), `${n} damage glb`, true);
+    if (pxDamage) e.run('model_update', { name: n, normals: null });
     if (uvc) assert.equal(Buffer.from(e.docs.get('all_uv').layers[0].data).toString('base64'), uvc, 'the atlas bakes the same (cohesion lengths converted)');
     // smooth -> pixel -> smooth: the stored definition comes back
     e.run('model_update', { name: n, style: 'pixel' });

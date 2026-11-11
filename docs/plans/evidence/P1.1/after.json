@@ -1,0 +1,565 @@
+{
+  "phase": "after",
+  "cases": [
+    {
+      "file": "bevel_box",
+      "model": "bevel_box",
+      "renderer": "three (GPU)",
+      "triangles": 156,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 156,
+          "bevel": {
+            "width_m": 0.03,
+            "segments": 3,
+            "triangles_added": 144
+          }
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 0
+      }
+    },
+    {
+      "file": "bool_box",
+      "model": "bool_box",
+      "renderer": "three (GPU)",
+      "triangles": 486,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 486
+        },
+        {
+          "type": "cylinder",
+          "triangles": 92
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 140
+      }
+    },
+    {
+      "file": "cyl16",
+      "model": "cyl16",
+      "renderer": "three (GPU)",
+      "triangles": 120,
+      "parts": [
+        {
+          "type": "cylinder",
+          "triangles": 60
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 64
+      }
+    },
+    {
+      "file": "kit_rifle",
+      "model": "kit_rifle",
+      "renderer": "three (GPU)",
+      "triangles": 2924,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 836,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 608
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00024,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00012,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00012,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 924,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 672
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 76,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 40
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00042,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00048,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00036,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00072,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 0
+      }
+    },
+    {
+      "file": "kit_rifle_close",
+      "model": "kit_rifle",
+      "renderer": "three (GPU)",
+      "triangles": 2924,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 836,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 608
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00024,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00012,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00012,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 924,
+          "bevel": {
+            "width_m": 0.0006,
+            "segments": 1,
+            "triangles_added": 672
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 76,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 40
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00042,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        },
+        {
+          "type": "cylinder",
+          "triangles": 60,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00048,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00036,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.0008,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.00072,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 0
+      }
+    },
+    {
+      "file": "crate",
+      "model": "crate",
+      "renderer": "three (GPU)",
+      "triangles": 876,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 92,
+          "bevel": {
+            "width_m": 0.0084,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "box",
+          "triangles": 44,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 32
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 124,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 64
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 124,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 64
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 124,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 64
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 124,
+          "bevel": {
+            "width_m": 0.003,
+            "segments": 1,
+            "triangles_added": 64
+          }
+        },
+        {
+          "type": "cylinder",
+          "triangles": 156,
+          "bevel": {
+            "width_m": 0.0024,
+            "segments": 1,
+            "triangles_added": 80
+          }
+        }
+      ],
+      "normals": {
+        "mode": "smooth",
+        "crease_deg": 35,
+        "hard_split_points": 42
+      }
+    }
+  ]
+}
