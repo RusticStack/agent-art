@@ -550,7 +550,7 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
-  scene: ['ground', 'seed', 'environment'], // environment (E6): a preset + overrides for the runtime, its lengths are metres in every style
+  scene: ['ground', 'seed', 'environment', 'vista'], // environment (E6): a preset + overrides for the runtime; vista (E7): the far view (clouds, skyline, traffic): their lengths are metres in every style
   'scene.path': ['name', 'spline', 'walkable'],
   'scene.region': ['name', 'open'],
   'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
