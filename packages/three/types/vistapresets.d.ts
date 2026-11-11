@@ -48,11 +48,13 @@ export function vistaRandom(seed: number, stream: number): () => number;
  * @property {number[]} centre The place's centre [x, z] (m).
  * @property {number} radius The place's half-diagonal in plan (m); everything stands outside the circle round the box grown by clear.
  * @property {number} floor The place's lowest point (m), the reference for the skyline's deck heights.
- * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, lit: number, prio: number }[]} skyline
- *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), share of lit windows, thinning priority.
+ * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number }[]} skyline
+ *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
+ *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
  * @property {{ x: number, y: number, z: number }[]} beacons Blinking points on the tallest tops.
- * @property {{ kind: 'sea' | 'bank' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
- *   Clouds: the base centre, turn, size (m).
+ * @property {{ kind: 'sea' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
+ *   Clouds: the base centre, turn, size (m). Sea banks sit sunk in the cloud sea below every structure; cumulus stand
+ *   beyond the skyline, so neither meets a structure while they drift round the centre.
  * @property {{ r: number, y: number, amp: number, speed: number }[]} lanes Traffic lanes: circles round the centre (radius, height, vertical wave in m, angular speed rad/s, signed).
  * @property {{ lane: number, phase: number, color: string }[]} traffic Lights on the lanes: start angle (rad), colour.
  */
@@ -80,10 +82,13 @@ export function vistaIntrusions(L: VistaLayout, bounds: VistaBounds, clear: numb
     z: number;
     yaw: number;
     s: number;
+    hs: number;
+    ex: number;
+    ez: number;
     lit: number;
     prio: number;
 } | {
-    kind: "sea" | "bank" | "cumulus";
+    kind: "sea" | "cumulus";
     x: number;
     y: number;
     z: number;
@@ -104,8 +109,9 @@ export function vistaIntrusions(L: VistaLayout, bounds: VistaBounds, clear: numb
  * @typedef {object} VistaParams
  * @property {number} seed
  * @property {number} clear Gap in m kept between the place's bounds and anything of the vista.
+ * @property {VistaTier} tier The tier the preview draws (createVista's tier option wins); default medium.
  * @property {{ on: boolean, banks: number, cumulus: number, near: number, far: number, scale: number, drift: number }} clouds
- *   Cloud banks (some on the cloud sea, some between the platforms) and tall cumulus near the horizon; size scale; drift in m/s.
+ *   Cloud banks sunk in the cloud sea and tall cumulus near the horizon beyond the skyline; size scale; drift in m/s.
  * @property {{ on: boolean, count: number, near: number, far: number, height: number, lights: number,
  *   colors: { base: string, secondary: string, accent: string, glass: string, window: string } }} skyline
  *   Distant platforms and towers: how many, the depth range, the tallest tower in m, window and beacon lights 0..1.
@@ -116,6 +122,7 @@ export function vistaIntrusions(L: VistaLayout, bounds: VistaBounds, clear: numb
 export const VISTA_DEFAULTS: Readonly<{
     seed: 1;
     clear: 40;
+    tier: "medium";
     clouds: {
         banks: string;
         cumulus: number;
@@ -215,7 +222,8 @@ export type VistaLayout = {
      */
     floor: number;
     /**
-     *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), share of lit windows, thinning priority.
+     *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
+     *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
      */
     skyline: {
         kind: string;
@@ -224,6 +232,9 @@ export type VistaLayout = {
         z: number;
         yaw: number;
         s: number;
+        hs: number;
+        ex: number;
+        ez: number;
         lit: number;
         prio: number;
     }[];
@@ -236,10 +247,11 @@ export type VistaLayout = {
         z: number;
     }[];
     /**
-     *   Clouds: the base centre, turn, size (m).
+     *   Clouds: the base centre, turn, size (m). Sea banks sit sunk in the cloud sea below every structure; cumulus stand
+     *   beyond the skyline, so neither meets a structure while they drift round the centre.
      */
     clouds: {
-        kind: "sea" | "bank" | "cumulus";
+        kind: "sea" | "cumulus";
         x: number;
         y: number;
         z: number;
@@ -282,7 +294,11 @@ export type VistaParams = {
      */
     clear: number;
     /**
-     *   Cloud banks (some on the cloud sea, some between the platforms) and tall cumulus near the horizon; size scale; drift in m/s.
+     * The tier the preview draws (createVista's tier option wins); default medium.
+     */
+    tier: VistaTier;
+    /**
+     *   Cloud banks sunk in the cloud sea and tall cumulus near the horizon beyond the skyline; size scale; drift in m/s.
      */
     clouds: {
         on: boolean;

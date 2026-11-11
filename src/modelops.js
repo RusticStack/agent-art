@@ -327,6 +327,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
     ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false }).summary } : {}),
+    ...(built.scene?.spec?.vista ? { vista: `far view set (clouds, skyline, traffic; seed ${built.scene.spec.vista.seed}): preview {name:"${def.name}", env:"pink_dusk"} draws it, with a "vista" shot looking out` } : {}),
   };
 }
 /**

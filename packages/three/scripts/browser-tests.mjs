@@ -236,6 +236,13 @@ try {
     await p.close();
   }
 
+  if (want('vistaDepth')) {
+    const p = await page(b);
+    const r = await run(p, 'vistaDepth');
+    for (const v of r) check(`vista depth at ${v.distance} m (${v.preset}, ${v.kind}): two frames 3 cm apart change only edge lines, no patches (no depth fighting)`, v.errors === 0 && v.covered > 500 && v.patch <= v.covered * 0.0005 && v.changed <= v.covered * 0.02, v);
+    await p.close();
+  }
+
   if (want('vistaPerf')) {
     const p = await page(b);
     const r = await run(p, 'vistaPerf', { frames: process.argv.includes('--perf') ? 30 : 5, w: 1280, h: 720 });

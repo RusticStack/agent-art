@@ -13,8 +13,9 @@
  * @typedef {object} VistaParams
  * @property {number} seed
  * @property {number} clear Gap in m kept between the place's bounds and anything of the vista.
+ * @property {VistaTier} tier The tier the preview draws (createVista's tier option wins); default medium.
  * @property {{ on: boolean, banks: number, cumulus: number, near: number, far: number, scale: number, drift: number }} clouds
- *   Cloud banks (some on the cloud sea, some between the platforms) and tall cumulus near the horizon; size scale; drift in m/s.
+ *   Cloud banks sunk in the cloud sea and tall cumulus near the horizon beyond the skyline; size scale; drift in m/s.
  * @property {{ on: boolean, count: number, near: number, far: number, height: number, lights: number,
  *   colors: { base: string, secondary: string, accent: string, glass: string, window: string } }} skyline
  *   Distant platforms and towers: how many, the depth range, the tallest tower in m, window and beacon lights 0..1.
@@ -26,10 +27,11 @@
 export const VISTA_DEFAULTS = Object.freeze({
   seed: 1,
   clear: 40,
+  tier: 'medium',
   clouds: { banks: 'auto', cumulus: 6, near: 120, far: 1500, scale: 1, drift: 3 },
   skyline: {
     count: 44, near: 160, far: 1150, height: 200, lights: 'auto',
-    colors: { base: '#e9e6df', secondary: '#55606f', accent: '#2bb3b1', glass: '#7fa9bd', window: '#ffd49a' },
+    colors: { base: '#e9e6df', secondary: '#6d7886', accent: '#2bb3b1', glass: '#7fa9bd', window: '#ffd49a' },
   },
   traffic: { lanes: 3, count: 'auto', speed: 45, near: 90, far: 650 },
 });
@@ -40,9 +42,9 @@ export const VISTA_DEFAULTS = Object.freeze({
  * @type {Record<VistaTier, { skyline: number, banks: number, cumulus: number, traffic: number, blobs: number, detail: number }>}
  */
 export const VISTA_TIERS = {
-  low: { skyline: 20, banks: 10, cumulus: 3, traffic: 16, blobs: 5, detail: 0 },
-  medium: { skyline: 48, banks: 22, cumulus: 6, traffic: 48, blobs: 7, detail: 1 },
-  high: { skyline: 80, banks: 36, cumulus: 10, traffic: 96, blobs: 9, detail: 2 },
+  low: { skyline: 20, banks: 10, cumulus: 3, traffic: 16, blobs: 6, detail: 0 },
+  medium: { skyline: 48, banks: 22, cumulus: 6, traffic: 48, blobs: 10, detail: 1 },
+  high: { skyline: 80, banks: 36, cumulus: 10, traffic: 96, blobs: 14, detail: 2 },
 };
 
 /**
@@ -51,11 +53,11 @@ export const VISTA_TIERS = {
  * the place's design language (a rounded deck with an under-cone, glass shafts with white fins, a sweeping canopy).
  */
 export const VISTA_KINDS = Object.freeze({
-  platform: { r: 1, y0: -0.62, y1: 0.3, s: [18, 50], beacons: [] },
-  canopy: { r: 1, y0: -0.5, y1: 0.62, s: [18, 42], beacons: [] },
-  tower: { r: 1, y0: -0.5, y1: 4.6, s: [16, 40], beacons: [[0, 4.6]] },
-  twin: { r: 1, y0: -0.5, y1: 3.3, s: [18, 40], beacons: [[0.42, 3.3], [-0.4, 2.45]] },
-  spire: { r: 0.62, y0: -0.4, y1: 6.2, s: [14, 30], beacons: [[0, 6.2]] },
+  platform: { r: 1, y0: -0.42, y1: 0.3, s: [18, 50], beacons: [] },
+  canopy: { r: 1, y0: -0.42, y1: 0.62, s: [18, 42], beacons: [] },
+  tower: { r: 1, y0: -0.42, y1: 4.6, s: [16, 40], beacons: [[0, 4.6]] },
+  twin: { r: 1, y0: -0.42, y1: 3.3, s: [18, 40], beacons: [[0.42, 3.3], [-0.4, 2.45]] },
+  spire: { r: 0.62, y0: -0.3, y1: 6.2, s: [14, 30], beacons: [[0, 6.2]] },
 });
 /** Kind weights per depth band (near, mid, far): low wide platforms in front, the tall city behind. */
 const BAND_KINDS = [
@@ -63,8 +65,8 @@ const BAND_KINDS = [
   { platform: 0.25, canopy: 0.2, tower: 0.32, twin: 0.18, spire: 0.05 },
   { platform: 0.14, canopy: 0.06, tower: 0.38, twin: 0.2, spire: 0.22 },
 ];
-/** Share of the skyline in each depth band. */
-const BAND_SHARE = [0.25, 0.35, 0.4];
+/** How far a sea bank's top rises above the cloud sea (m); every structure's keel stays above it. */
+const SEA_TOP = 16;
 
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -106,12 +108,13 @@ export function vistaDefaults(env) {
  */
 export function checkVista(input) {
   if (input === true || input === undefined || input === null) return;
-  if (!isObj(input)) throw new Error(`a vista is true or {seed?, clear?, clouds?, skyline?, traffic?} (each block false = off), got ${JSON.stringify(input)}`);
+  if (!isObj(input)) throw new Error(`a vista is true or {seed?, clear?, tier?, clouds?, skyline?, traffic?} (each block false = off), got ${JSON.stringify(input)}`);
   const o = /** @type {Record<string, any>} */ (input);
-  const top = ['seed', 'clear', 'clouds', 'skyline', 'traffic'];
+  const top = ['seed', 'clear', 'tier', 'clouds', 'skyline', 'traffic'];
   for (const [k, v] of Object.entries(o)) {
     if (!top.includes(k)) throw unknown('vista', k, top);
     const w = `vista.${k}`;
+    if (k === 'tier') { if (!['low', 'medium', 'high'].includes(v)) throw new Error(`${w} must be low, medium or high, got ${JSON.stringify(v)}`); continue; }
     if (k === 'seed' || k === 'clear') { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`${w} must be a number >= 0, got ${JSON.stringify(v)}`); continue; }
     if (typeof v === 'boolean') continue;
     if (!isObj(v)) throw new Error(`${w} must be true, false or {${Object.keys(/** @type {any} */ (VISTA_DEFAULTS)[k]).join(', ')}}, got ${JSON.stringify(v)}`);
@@ -152,7 +155,7 @@ export function resolveVista(input = true, env = null) {
   if (skyline.lights === 'auto') skyline.lights = d.lights;
   if (traffic.count === 'auto') traffic.count = d.traffic;
   skyline.colors = { ...D.skyline.colors, ...(isObj(o.skyline) && isObj(o.skyline.colors) ? o.skyline.colors : {}) };
-  return { seed: o.seed ?? D.seed, clear: o.clear ?? D.clear, clouds, skyline, traffic };
+  return { seed: o.seed ?? D.seed, clear: o.clear ?? D.clear, tier: o.tier ?? D.tier, clouds, skyline, traffic };
 }
 
 /** The tier budgets, validated. @param {VistaTier | string} [tier] Default 'medium'. */
@@ -184,11 +187,13 @@ const GOLDEN = Math.PI * (3 - Math.sqrt(5));
  * @property {number[]} centre The place's centre [x, z] (m).
  * @property {number} radius The place's half-diagonal in plan (m); everything stands outside the circle round the box grown by clear.
  * @property {number} floor The place's lowest point (m), the reference for the skyline's deck heights.
- * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, lit: number, prio: number }[]} skyline
- *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), share of lit windows, thinning priority.
+ * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number }[]} skyline
+ *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
+ *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
  * @property {{ x: number, y: number, z: number }[]} beacons Blinking points on the tallest tops.
- * @property {{ kind: 'sea' | 'bank' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
- *   Clouds: the base centre, turn, size (m).
+ * @property {{ kind: 'sea' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
+ *   Clouds: the base centre, turn, size (m). Sea banks sit sunk in the cloud sea below every structure; cumulus stand
+ *   beyond the skyline, so neither meets a structure while they drift round the centre.
  * @property {{ r: number, y: number, amp: number, speed: number }[]} lanes Traffic lanes: circles round the centre (radius, height, vertical wave in m, angular speed rad/s, signed).
  * @property {{ lane: number, phase: number, color: string }[]} traffic Lights on the lanes: start angle (rad), colour.
  */
@@ -216,72 +221,88 @@ export function vistaLayout(params, bounds, opts = {}) {
   /** Free of the items placed so far (plan circles, a gap of 8 m)? */
   const free = (/** @type {number} */ x, /** @type {number} */ z, /** @type {number} */ r) => placed.every((p) => Math.hypot(p.x - x, p.z - z) >= p.r + r + 8);
 
-  // the skyline: three depth bands, angles from a golden-angle walk with jitter, retried where it would touch another
+  // the skyline. Order of placement = thinning priority: first SECTORS rounds of one structure per 45-degree sector (every
+  // direction has a skyline, on every tier), then the rest gathered in districts with open sky between. Three depth
+  // bands, three height layers (above eye height, round the place's floor, low near the sea), each its own proportions.
   const S = params.skyline;
+  /** The farthest any structure reaches from the centre in plan (cumulus stand beyond it). */
+  let skyReach = edge;
   if (S.on && S.count > 0) {
     const r = vistaRandom(params.seed, 1);
     const n = S.count, items = [];
     const phase = r() * Math.PI * 2;
-    // the city gathers in districts: mid and far structures cluster round a few bearings, with open sky between
     const districts = [0, 1, 2, 3, 4].map((k) => phase + (k / 5) * Math.PI * 2 + (r() - 0.5) * 0.6);
+    const rounds = Math.min(Math.floor(n / 8), Math.max(1, Math.round(n * 0.55 / 8)));
+    /** The kinds of near-band structures per sector (two neighbours in front never share a kind). @type {string[][]} */
+    const nearKinds = Array.from({ length: 8 }, () => []);
     for (let i = 0; i < n; i++) {
-      const prio = r();
-      const u = r(), band = u < BAND_SHARE[0] ? 0 : u < BAND_SHARE[0] + BAND_SHARE[1] ? 1 : 2;
-      const kind = pick(r, BAND_KINDS[band]), K = /** @type {any} */ (VISTA_KINDS)[kind];
+      const sector = i < rounds * 8 ? i % 8 : -1;
+      const u = r();
+      const band = sector >= 0 ? (i < 8 ? 0 : u < 0.4 ? 1 : 2) : u < 0.12 ? 0 : u < 0.5 ? 1 : 2;
+      let kind = pick(r, BAND_KINDS[band]);
+      if (band === 0) {
+        const sec = sector >= 0 ? sector : Math.floor((((districts[i % 5] % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 4)) % 8;
+        const near = [...nearKinds[sec], ...nearKinds[(sec + 1) % 8], ...nearKinds[(sec + 7) % 8]];
+        for (let t = 0; t < 6 && near.includes(kind); t++) kind = pick(r, BAND_KINDS[0]);
+        nearKinds[sec].push(kind);
+      }
+      const K = /** @type {any} */ (VISTA_KINDS)[kind];
       const tall = K.y1 > 1;
+      // its own proportions: taller or squatter above the deck, a deck stretched one way
+      const hs = tall ? 0.72 + 0.6 * r() : 0.8 + 0.45 * r(), ex = 0.82 + 0.36 * r(), ez = 0.82 + 0.36 * r();
       // the tallest tower reaches skyline.height: towers scale to it, low structures keep their own range
-      const smax = tall ? Math.max(K.s[0], S.height / K.y1) : K.s[1], smin = Math.min(K.s[0], smax);
+      const smax = tall ? Math.max(K.s[0], S.height / (K.y1 * hs)) : K.s[1], smin = Math.min(K.s[0], smax);
       const s = smin + (smax - smin) * (tall ? 0.35 + 0.65 * r() : r());
-      const rad = K.r * s;
+      const rad = K.r * s * Math.max(ex, ez);
       let x = 0, z = 0, ok = false;
-      for (let t = 0; t < 14 && !ok; t++) {
+      for (let t = 0; t < 20 && !ok; t++) {
         const jit = r() - 0.5;
-        const a = band === 0 ? phase + i * GOLDEN + jit * 0.5 + t * 0.37 : districts[i % 5] + jit * (band === 2 ? 0.8 : 1.2) + (t % 2 ? 1 : -1) * t * 0.06;
+        const a = sector >= 0 ? ((sector + 0.5 + jit * 0.85) * Math.PI) / 4 : band === 0 ? phase + i * GOLDEN + jit * 0.5 + t * 0.37 : districts[i % 5] + jit * (band === 2 ? 0.8 : 1.2) + (t % 2 ? 1 : -1) * t * 0.06;
         const dd = S.near + (S.far - S.near) * ((band + r()) / 3);
         const d = Math.max(edge + rad, edge + dd);
         x = cx + Math.cos(a) * d; z = cz + Math.sin(a) * d;
         ok = free(x, z, rad);
       }
-      const yaw = r() * Math.PI * 2, lit = 0.25 + 0.55 * r(), lift = r();
+      const yaw = r() * Math.PI * 2, lit = 0.25 + 0.55 * r(), lift = r(), layer = r();
       if (!ok) continue;
-      // deck heights: nearer ones float between the cloud sea and the place's floor, farther ones lower (tops on the horizon)
-      const y = floor + (-24 + 62 * lift) * (band === 2 ? 0.7 : 1) - band * 8;
+      // height layers: a fifth above eye height, most round the place's floor, a fifth low over the sea; the keel always
+      // clears the sea banks (their tops stay below seaY + SEA_TOP)
+      const low = seaY + SEA_TOP + 6 + Math.abs(K.y0) * s;
+      const y = layer < 0.25 ? floor + 20 + (35 + 40 * lift) * (band === 0 ? 1 : 1.4) : layer < 0.8 ? floor - 30 + 36 * lift - band * 6 : low + 18 * lift;
       placed.push({ x, z, r: rad });
-      items.push({ kind, x: r3(x), y: r3(Math.max(y, seaY + 8)), z: r3(z), yaw: r3(yaw), s: r3(s), lit: r3(lit), prio: r3(prio) });
+      skyReach = Math.max(skyReach, Math.hypot(x - cx, z - cz) + rad);
+      items.push({ kind, x: r3(x), y: r3(Math.max(y, low)), z: r3(z), yaw: r3(yaw), s: r3(s), hs: r3(hs), ex: r3(ex), ez: r3(ez), lit: r3(lit), prio: i });
     }
-    items.sort((a, b) => a.prio - b.prio);
     out.skyline = items.slice(0, T.skyline);
     for (const it of out.skyline) {
       const c = Math.cos(it.yaw), sn = Math.sin(it.yaw);
-      for (const [bx, by] of /** @type {any} */ (VISTA_KINDS)[it.kind].beacons) out.beacons.push({ x: r3(it.x + c * bx * it.s), y: r3(it.y + by * it.s + 1.5), z: r3(it.z + sn * bx * it.s) });
+      for (const [bx, by] of /** @type {any} */ (VISTA_KINDS)[it.kind].beacons) out.beacons.push({ x: r3(it.x + c * bx * it.ex * it.s), y: r3(it.y + by * it.hs * it.s + 1.5), z: r3(it.z + sn * bx * it.ex * it.s) });
     }
   }
 
-  // clouds: banks on the cloud sea (the sea gets relief), banks between the platforms, tall cumulus near the horizon
+  // clouds: banks sunk in the cloud sea (it gets relief; their tops stay under every keel) and tall cumulus near the
+  // horizon, beyond the farthest structure (they drift on circles round the centre and never cross the skyline)
   const C = params.clouds;
   if (C.on) {
     const r = vistaRandom(params.seed, 2);
     const k = C.scale;
     const all = [];
     const nb = C.banks, nc = C.cumulus;
+    const span = C.far - C.near;
     for (let i = 0; i < nb + nc; i++) {
       const cum = i >= nb, prio = r();
-      const sea = !cum && r() < 0.62;
-      const kind = cum ? 'cumulus' : sea ? 'sea' : 'bank';
-      const sx = k * (cum ? 220 + 200 * r() : sea ? 70 + 110 * r() : 50 + 80 * r());
-      const sz = k * (cum ? 160 + 140 * r() : sea ? 50 + 80 * r() : 40 + 50 * r());
-      const sy = k * (cum ? 70 + 80 * r() : sea ? 16 + 18 * r() : 12 + 14 * r());
+      const sx = k * (cum ? 260 + 220 * r() : 110 + 130 * r());
+      const sz = k * (cum ? 200 + 160 * r() : 80 + 90 * r());
+      const sy = cum ? k * (190 + 150 * r()) : Math.min(2 * SEA_TOP, k * (22 + 16 * r()));
       const rad = Math.max(sx, sz) / 2;
-      const span = C.far - C.near;
-      let x = 0, z = 0;
       const a = r() * Math.PI * 2;
-      const dd = cum ? C.near + span * (0.72 + 0.28 * r()) : sea ? C.near * 0.35 + span * 0.6 * Math.pow(r(), 0.8) : C.near + 120 + (span - 120) * 0.7 * r();
-      const d = Math.max(edge + rad, edge + dd);
-      x = cx + Math.cos(a) * d; z = cz + Math.sin(a) * d;
-      const y = cum ? seaY - 0.32 * sy : sea ? seaY - 0.35 * sy + 6 * r() : floor - 30 + 85 * r();
-      all.push({ kind: /** @type {'sea' | 'bank' | 'cumulus'} */ (kind), x: r3(x), y: r3(y), z: r3(z), yaw: r3(r() * Math.PI * 2), sx: r3(sx), sy: r3(sy), sz: r3(sz), prio: r3(prio) });
+      const dd = cum ? C.near + span * (0.7 + 0.3 * r()) : C.near + span * 0.6 * Math.pow(r(), 0.7);
+      const d = cum ? Math.max(edge + dd, skyReach + rad + 40) : Math.max(edge + rad, edge + dd);
+      const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+      const y = cum ? seaY - 0.22 * sy : seaY - 0.6 * sy;
+      all.push({ kind: /** @type {'sea' | 'cumulus'} */ (cum ? 'cumulus' : 'sea'), x: r3(x), y: r3(y), z: r3(z), yaw: r3(r() * Math.PI * 2), sx: r3(sx), sy: r3(sy), sz: r3(sz), prio: r3(prio) });
     }
-    const banks = all.filter((c) => c.kind !== 'cumulus').sort((a, b) => a.prio - b.prio).slice(0, T.banks);
+    const banks = all.filter((c) => c.kind === 'sea').sort((a, b) => a.prio - b.prio).slice(0, T.banks);
     const cums = all.filter((c) => c.kind === 'cumulus').sort((a, b) => a.prio - b.prio).slice(0, T.cumulus);
     out.clouds = [...banks, ...cums];
   }

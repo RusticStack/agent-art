@@ -25,6 +25,7 @@ import { skyImage, cameraPitch } from '../raster3d.js';
 import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
 import { previewService, PreviewError } from './service.js';
 import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote, envNightNote } from './env.js';
+import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
 import { decodePNG } from '../png.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
@@ -83,7 +84,8 @@ function plan(engine, def, a, h, smooth = false) {
     }
     const r = restModel(engine, def, a, h, scale);
     if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
-    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null };
+    const mb = r.mesh.bounds();
+    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (damage) {
@@ -197,7 +199,7 @@ function placePlan(engine, def, a, h, r, scale, smooth) {
     fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
   };
   const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
-  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null, vistaBox: job.fit, floorM: (P.info?.place?.floor_level ?? 0) };
 }
 
 /**
@@ -253,6 +255,7 @@ export async function threePreview(engine, def0, a, h) {
   if (only) return fallback(only);
   const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
   const p = plan(engine, def, a, h, smooth);
+  if (envs && p.vista && p.vistaBox) vistaShot(p, envs, wantsPlace(a));
   if (envs) envPlan(p, envs, wantsPlace(a), a);
   else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
@@ -283,7 +286,7 @@ export async function threePreview(engine, def0, a, h) {
   }
   if (process.env.AGENT_ART_PREVIEW_DEBUG) process.stderr.write(`[preview3] plan ${Math.round(tPlan - t0)} ms, render ${Math.round(tRender - tPlan)} ms (page ${JSON.stringify(res.ms)}), pack ${Math.round(performance.now() - tRender)} ms, glb ${p.glbs.map((b) => b.length).join('+')} B, texture hits ${res.textureHits ?? 0}\n`);
   const kind = res.info?.kind === 'software' ? 'software GL' : 'GPU';
-  if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre` }; }
+  if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
     image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}),
@@ -292,6 +295,45 @@ export async function threePreview(engine, def0, a, h) {
   };
 }
 
+/** A camera basis like cameras.js fixedCam: [x, y, z], z from the look point to the eye. */
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((x) => x / l); };
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** The vista's structures in a perspective camera's frame (deck or top inside the view), by the same layout the page draws. */
+function inFrame(cam, L) {
+  if (cam.type !== 'persp') return 0;
+  const [xc, yc, zc] = cam.basis, t = Math.tan(((cam.fov ?? 60) * Math.PI) / 360);
+  const sees = (q) => { const v = sub3(q, cam.pos), z = -dot3(v, zc); return z > 1 && Math.abs(dot3(v, xc) / z) < t && Math.abs(dot3(v, yc) / z) < t; };
+  return L.skyline.filter((s) => sees([s.x, s.y, s.z]) || sees([s.x, s.y + VISTA_KINDS[s.kind].y1 * s.hs * s.s, s.z])).length;
+}
+/**
+ * A place with a vista, previewed with env: one more shot, from the deck edge at eye height looking out toward the
+ * densest 45-degree sector of the skyline (a place preview), and the count of structures each view has in frame (the
+ * reply says which views show the vista). Layout = the page's (same code, same bounds, first env's sea height).
+ */
+function vistaShot(p, envs, place) {
+  const spec = p.vista, b = p.vistaBox;
+  const L = vistaLayout(resolveVista(spec, envs[0].params), b, { tier: spec.tier ?? 'medium', seaY: envs[0].params.cloud_sea.height });
+  if (place && L.skyline.length) {
+    const [cx, cz] = L.centre, sec = new Array(8).fill(0);
+    for (const s of L.skyline) sec[Math.floor(((Math.atan2(s.z - cz, s.x - cx) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 4)) % 8]++;
+    const best = sec.indexOf(Math.max(...sec)), a = ((best + 0.5) * Math.PI) / 4, dir = [Math.cos(a), 0, Math.sin(a)];
+    // from the centre to the box edge along that bearing, 1.5 m back from it, at eye height on the floor
+    const hx = (b.max[0] - b.min[0]) / 2, hz = (b.max[2] - b.min[2]) / 2;
+    const reach = Math.max(1, Math.min(Math.abs(dir[0]) > 1e-6 ? hx / Math.abs(dir[0]) : Infinity, Math.abs(dir[2]) > 1e-6 ? hz / Math.abs(dir[2]) : Infinity) - 1.5);
+    const y = (p.floorM ?? 0) + 1.7, pos = [cx + dir[0] * reach, y, cz + dir[2] * reach], look = [cx + dir[0] * 400, y + 8, cz + dir[2] * 400];
+    const zc = norm3(sub3(pos, look)), xc = norm3(cross3([0, 1, 0], zc)), yc = cross3(zc, xc);
+    p.cams.push({ type: 'persp', fixed: true, basis: [xc, yc, zc], pos, fov: 70, near: 0.1, far: 2000 });
+    p.shots.push([0, p.cams.length - 1]);
+    p.labels.push({ label: 'vista', sub: 'OUT FROM THE EDGE' });
+    if (p.post) p.post.push({ sky: null });
+    p.reply = { ...p.reply, notes: [...(p.reply.notes || []), `shot "vista" added: from the deck edge at eye height toward the densest part of the skyline (bearing ${Math.round((a * 180) / Math.PI)} deg from +x); free views:[{pos, look}] looking out show more of it`] };
+  }
+  // which views have the vista in frame (a view looking down at the place shows little of it)
+  const counts = p.shots.map(([, c], i) => [p.labels[i].label, inFrame(p.cams[c], L)]);
+  p.vistaFrames = counts.map(([l, n]) => `${l} ${n}${n ? '' : ' (looks away from it)'}`).join(', ');
+}
 /** A place with scene.vista previewed without env: the vista needs the time of day. */
 const VISTA_NOTE = 'scene.vista (clouds, skyline, traffic) is drawn with env: preview {env:"pink_dusk"}';
 const rgbOf = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));

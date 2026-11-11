@@ -103,6 +103,47 @@ test('the preview sends the vista with env (and the reply says so); without env 
   } finally { setPreviewService(old); }
 });
 
+test('the help example runs as written: update {scene:{vista:true}} says so, the preview adds a "vista" shot looking out', async () => {
+  const { TOPICS } = await import('../src/docs.js');
+  const doc = TOPICS['3d'];
+  const lines = doc.slice(doc.indexOf('Example (3 calls):')).split('\n').slice(1, 4).map((l) => JSON.parse(l.trim()));
+  assert.deepEqual(lines.map((c) => c.action), ['create', 'update', 'preview']);
+  const rec = new RecordingService(), old = setPreviewService(rec);
+  try {
+    const e = new Engine({ home: tmp() });
+    const run = (c) => e.run(`model_${c.action}`, (({ action: _a, ...rest }) => rest)(c));
+    await run(lines[0]);
+    const u = await run(lines[1]);
+    assert.match(u.vista, /far view set .* preview .*env/);
+    const pv = await run(lines[2]);
+    const job = rec.jobs.at(-1).opts;
+    assert.ok(job.vista, 'the page job carries the vista');
+    assert.ok(pv.views.some((v) => v.view === 'vista'), JSON.stringify(pv.views.map((v) => v.view)));
+    assert.ok(pv.notes.some((n) => /shot "vista" added/.test(n)), JSON.stringify(pv.notes));
+    // the vista camera stands inside the place's plan, at eye height, and looks outward (level)
+    const cam = job.cams.at(-1);
+    assert.ok(Math.hypot(cam.pos[0], cam.pos[2]) < 14 && Math.abs(cam.pos[1] - 1.7) < 0.01, JSON.stringify(cam.pos));
+    assert.ok(Math.abs(cam.basis[2][1]) < 0.1, 'looks out, not down');
+  } finally { setPreviewService(old); }
+});
+
+test('the reply says which views have the vista in frame; vista.tier reaches the page', async () => {
+  class Echo extends RecordingService {
+    async render(glbs, opts) { const r = await super.render(glbs, opts); return { ...r, vista: { skyline: 44, clouds: 25, traffic: 30, beacons: 20, triangles: 30000, drawCalls: 8, tier: opts.vista.tier ?? 'medium', reach: 1800 } }; }
+  }
+  const rec = new Echo(), old = setPreviewService(rec);
+  try {
+    const e = new Engine({ home: tmp() });
+    models(e);
+    e.run('model_create', def({ vista: { seed: 2, tier: 'low' } }));
+    const down = [{ label: 'straight down', pos: [0, 60, 0.1], look: [0, 0, 0], fov: 40 }, { label: 'out', pos: [0, 1.7, 9], look: [0, 4, 300], fov: 70 }];
+    const r = await e.run('model_preview', { name: 'sc', views: down, size: 64, env: 'noon' });
+    assert.equal(rec.jobs[0].opts.vista.tier, 'low');
+    assert.match(r.vista, /tier low/);
+    assert.match(r.vista, /In frame: straight down 0 \(looks away from it\), out [1-9]/);
+  } finally { setPreviewService(old); }
+});
+
 // ---------- with a browser ----------
 let skip = null;
 {

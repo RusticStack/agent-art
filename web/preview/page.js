@@ -297,7 +297,7 @@ function maskCount(scene, camera, W, H, hide) {
 /**
  * render() for a job with `envs`: shots are [glb, cam, env]. The environment replaces the lighting rig: its sky,
  * sun shadow, fill, IBL, haze, clouds, cloud sea and bloom; orthographic views keep a transparent background (no sky).
- * A place with scene.vista (job.vista) gets the vista around it (packages/three/src/vista.js, tier medium, time 0) in its perspective views.
+ * A place with scene.vista (job.vista) gets the vista around it (packages/three/src/vista.js, its tier or medium, time 0) in its perspective views.
  * @param {Job & { envs: object[], catcher?: boolean, vista?: object }} job
  */
 async function renderEnv(job) {
@@ -343,7 +343,7 @@ async function renderEnv(job) {
           catcher.position.set(c.x, box.min.y - diag * 1e-4, c.z);
           env.apply(scene, r, undefined, { shadowCasters: roots });
           env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
-          vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: 'medium', time: 0 }) : null;
+          vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
           let compiled = false;
           for (const [ci, e, i] of list) {

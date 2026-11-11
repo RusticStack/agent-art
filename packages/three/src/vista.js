@@ -12,7 +12,7 @@
 // the place's glass, water or plants. The only transparent piece is the traffic and beacon points: additive, depth-tested,
 // no depth write, so their order among other transparent objects does not change the picture.
 // Layout and checks are plain data in vistapresets.js (the tool lays out with the same code).
-import { AdditiveBlending, Box3, BufferAttribute, BufferGeometry, Color, Euler, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Points, Quaternion, ShaderMaterial, Vector2, Vector3 } from 'three';
+import { AdditiveBlending, Box3, BufferAttribute, BufferGeometry, Color, Euler, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Points, Quaternion, ShaderMaterial, Vector2, Vector3 } from 'three';
 import { resolveEnvironment } from './envpresets.js';
 import { sunVector } from './sun.js';
 import { VISTA_KINDS, resolveVista, vistaDefaults, vistaLayout, vistaNearest, vistaRandom, vistaTier } from './vistapresets.js';
@@ -65,14 +65,18 @@ const LIGHT_PARS = /* glsl */ `
 uniform vec3 uLightDir; uniform float uSunI; uniform vec3 uAmbSky; uniform vec3 uAmbGround; uniform float uAmbI; uniform float uLights; uniform float uTime;`;
 
 const SKYLINE_VERTEX = /* glsl */ `
-attribute vec3 aColor; attribute float aGlow;
+attribute vec3 aColor; attribute float aGlow; attribute vec3 aShape;
 varying vec3 vColor; varying float vGlow; varying vec3 vWorld; varying vec3 vNormalW; varying vec3 vLocal; varying vec3 vInst;
 void main() {
   mat4 im = instanceMatrix;
-  vec4 w = modelMatrix * im * vec4(position, 1.0);
+  // each structure's own proportions (aShape: height stretch above the deck, plan stretch x, z), so no two read as copies
+  float k = position.y > 0.0 ? aShape.x : 1.0;
+  vec3 st = vec3(aShape.y, k, aShape.z);
+  vec3 p = position * st;
+  vec4 w = modelMatrix * im * vec4(p, 1.0);
   vWorld = w.xyz;
-  vNormalW = normalize(mat3(modelMatrix) * mat3(im) * normal);
-  vLocal = position * length(im[0].xyz);
+  vNormalW = normalize(mat3(modelMatrix) * mat3(im) * (normal / st));
+  vLocal = p * length(im[0].xyz);
   #ifdef USE_INSTANCING_COLOR
     vInst = instanceColor;
   #else
@@ -128,22 +132,24 @@ void main() {
 const CLOUD_FRAGMENT = /* glsl */ `
 ${SKY_PARS}
 ${LIGHT_PARS}
-uniform vec3 uLit; uniform vec3 uShade; uniform float uRim;
+uniform vec3 uLit; uniform vec3 uShade; uniform float uRim; uniform vec3 uSea; uniform float uSeaFade; uniform float uNight;
 varying vec3 vWorld; varying vec3 vNormalW; varying float vShade;
 void main() {
   vec3 n = normalize(vNormalW);
   vec3 toEye = cameraPosition - vWorld; float d = length(toEye); vec3 V = toEye / d;
-  // soft wrap lighting, darker toward the flat base, a silver lining toward the sun at the edges
-  float wrap = clamp((dot(n, uLightDir) + 0.55) / 1.55, 0.0, 1.0);
-  float t = clamp(wrap * 0.7 + vShade * 0.5 - 0.12, 0.0, 1.0);
-  vec3 col = mix(uShade, uLit, t) * (0.75 + 0.25 * uAmbI);
+  // soft wrap lighting, darker toward the base, a silver lining toward the sun at the edges
+  float wrap = clamp((dot(n, uLightDir) + 0.6) / 1.6, 0.0, 1.0);
+  float t = clamp(wrap * 0.65 + vShade * 0.5 - 0.08, 0.0, 1.0);
+  vec3 col = mix(uShade, uLit, t) * (0.78 + 0.22 * uAmbI);
   float rim = 1.0 - abs(dot(n, V));
   float fw = pow(max(dot(-V, uSunDir), 0.0), 6.0);
   float above = smoothstep(-0.06, 0.04, uSunDir.y);
   col += uSunColor * uSunGlow * above * rim * rim * (0.12 + 0.9 * fw) * 0.6;
-  // the edges melt into the sky behind them (no cut-out card outline), then distance haze
+  col += uSunColor * uNight * rim * rim * 0.35;   // moonlit rims at night
+  // the base melts into the cloud sea it sits in (no contact line), the edges into the sky behind them, then haze
+  col = mix(uSea, col, smoothstep(0.0, uSeaFade, vShade));
   vec3 sky = aaSky(-V);
-  col = mix(col, sky, pow(rim, 2.5) * uRim);
+  col = mix(col, sky, pow(rim, 1.8) * uRim);
   col = aaFar(col, -V, d, 0.8);
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
@@ -152,32 +158,47 @@ void main() {
 
 const POINTS_VERTEX = /* glsl */ `
 ${LIGHT_PARS}
-uniform float uHazeDensity; uniform vec2 uCentre; uniform float uPx; uniform float uSize;
+uniform float uHazeDensity; uniform vec2 uCentre; uniform float uPx; uniform float uSize; uniform vec2 uRes;
 attribute vec4 aLane; attribute float aPhase; attribute vec3 aCol; attribute float aKind;
-varying vec3 vCol;
+varying vec3 vCol; varying vec2 vDir; varying float vKind;
+vec3 lanePos(float a) { return vec3(uCentre.x + cos(a) * aLane.x, aLane.y + aLane.z * sin(a * 3.0 + aPhase * 5.0), uCentre.y + sin(a) * aLane.x); }
 void main() {
   vec3 p = position;
   float i;
+  vDir = vec2(1.0, 0.0);
   if (aKind < 0.5) {
     float a = aPhase + aLane.w * uTime;
-    p = vec3(uCentre.x + cos(a) * aLane.x, aLane.y + aLane.z * sin(a * 3.0 + aPhase * 5.0), uCentre.y + sin(a) * aLane.x);
-    i = mix(0.5, 1.0, uLights);
+    p = lanePos(a);
+    // a short streak along the lane on screen: the direction of travel, projected
+    vec4 c0 = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    vec4 c1 = projectionMatrix * modelViewMatrix * vec4(lanePos(a + sign(aLane.w) * 8.0 / max(aLane.x, 1.0)), 1.0);
+    vec2 s = (c1.xy / max(c1.w, 1e-3) - c0.xy / max(c0.w, 1e-3)) * uRes;
+    vDir = length(s) > 1e-4 ? normalize(s) : vec2(1.0, 0.0);
+    i = mix(0.6, 1.0, uLights);
   } else {
     i = step(fract(uTime * 0.55 + aPhase), 0.5) * mix(0.2, 1.0, uLights);   // beacons blink
   }
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   float d = max(1.0, -mv.z);
-  gl_PointSize = clamp(uSize * uPx / d, 1.6, 6.0) * (aKind > 0.5 ? 1.25 : 1.0);
+  gl_PointSize = aKind > 0.5 ? clamp(uSize * uPx / d, 2.5, 6.0) : clamp(3.0 * uSize * uPx / d, 6.0, 14.0);
+  vKind = aKind;
   vCol = aCol * i * exp(-uHazeDensity * 0.5 * d);
   gl_Position = projectionMatrix * mv;
 }`;
 
 const POINTS_FRAGMENT = /* glsl */ `
-varying vec3 vCol;
+varying vec3 vCol; varying vec2 vDir; varying float vKind;
 void main() {
-  float r = length(gl_PointCoord - 0.5) * 2.0;
-  float a = 1.0 - smoothstep(0.0, 1.0, r);
-  gl_FragColor = vec4(vCol * 2.2, a * a);
+  vec2 c = (gl_PointCoord - 0.5) * 2.0;
+  c.y = -c.y;
+  float a;
+  if (vKind > 0.5) { float r = length(c); a = 1.0 - smoothstep(0.0, 1.0, r); a *= a; }
+  else {
+    // traffic: a streak (head bright, tail fading) along the direction of travel; nothing like a round star
+    float along = dot(c, vDir), across = dot(c, vec2(-vDir.y, vDir.x));
+    a = exp(-across * across / 0.02) * smoothstep(-1.0, 0.2, along) * (1.0 - smoothstep(0.55, 0.95, along));
+  }
+  gl_FragColor = vec4(vCol * 2.2, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -241,11 +262,18 @@ class Builder {
   }
 }
 
-/** A deck with a soft rim, an accent band and an under-cone: the floating platform every structure stands on. @param {Builder} B @param {number[][]} C @param {number} r @param {number} depth */
+/**
+ * A deck with a soft rim, an accent band inset under its lip and a short faceted keel with a lit ring: the floating
+ * platform every structure stands on. Accents are inset or proud by at least 4 % of the structure's scale (never
+ * coplanar, so no depth fighting at a kilometre). @param {Builder} B @param {number[][]} C @param {number} r @param {number} depth
+ */
 function deck(B, C, r, depth) {
-  B.prism({ r0: r * 0.97, r1: r, y0: -0.07, y1: 0, sides: 16, col: C[ROLE.base] });
-  B.prism({ r0: r * 1.005, r1: r * 1.005, y0: -0.055, y1: -0.03, sides: 16, col: C[ROLE.accent], glow: 2, top: false, bottom: false });
-  B.prism({ r0: r * 0.16, r1: r * 0.93, y0: -depth, y1: -0.07, sides: 16, col: C[ROLE.secondary], top: false });
+  const k = depth / 0.42;
+  B.prism({ r0: r * 0.96, r1: r, y0: -0.07, y1: 0, sides: 16, col: C[ROLE.base] });
+  B.prism({ r0: r * 0.9, r1: r * 0.9, y0: -0.12, y1: -0.07, sides: 16, col: C[ROLE.accent], glow: 2, top: false, bottom: false });
+  B.prism({ r0: r * 0.52, r1: r * 0.86, y0: -0.12 - 0.14 * k, y1: -0.12, sides: 8, col: C[ROLE.secondary], top: false, rot: Math.PI / 8 });
+  B.prism({ r0: r * 0.47, r1: r * 0.47, y0: -0.15 - 0.14 * k, y1: -0.12 - 0.14 * k, sides: 8, col: C[ROLE.accent], glow: 2, top: false, bottom: false, rot: Math.PI / 8 });
+  B.prism({ r0: r * 0.1, r1: r * 0.47, y0: -depth, y1: -0.15 - 0.14 * k, sides: 8, col: C[ROLE.secondary], top: false, rot: Math.PI / 8 });
 }
 /** A glass shaft with white fins and a crown. @param {Builder} B @param {number[][]} C @param {number} x @param {number} z @param {number} r @param {number} y0 @param {number} y1 @param {number} [mast] */
 function shaft(B, C, x, z, r, y0, y1, mast = 0) {
@@ -264,14 +292,14 @@ function shaft(B, C, x, z, r, y0, y1, mast = 0) {
 function kindGeometry(kind, C) {
   const B = new Builder();
   if (kind === 'platform') {
-    deck(B, C, 1, 0.62);
+    deck(B, C, 1, 0.42);
     B.box([0.3, 0.07, -0.15], [0.42, 0.14, 0.26], 0.3, C[ROLE.base]);
-    B.box([0.3, 0.07, -0.15], [0.36, 0.1, 0.27], 0.3, C[ROLE.glass], 1);
+    B.box([0.3, 0.06, -0.15], [0.36, 0.09, 0.34], 0.3, C[ROLE.glass], 1);
     B.box([-0.35, 0.1, 0.25], [0.3, 0.2, 0.3], -0.2, C[ROLE.base]);
     B.prism({ x: -0.25, z: -0.45, r0: 0.18, r1: 0.05, y0: 0, y1: 0.3, sides: 6, col: C[ROLE.base] });
-    B.prism({ x: 0.45, z: 0.4, r0: 0.12, r1: 0.12, y0: 0, y1: 0.05, sides: 8, col: C[ROLE.accent], glow: 2 });
+    B.prism({ x: 0.45, z: 0.4, r0: 0.12, r1: 0.12, y0: 0, y1: 0.05, sides: 8, col: C[ROLE.accent], glow: 2, bottom: false });
   } else if (kind === 'canopy') {
-    deck(B, C, 1, 0.5);
+    deck(B, C, 1, 0.42);
     // a sweeping roof: a curved shell over a third of the deck, white on top, accent below, on three columns
     const seg = 10, top = C[ROLE.base], under = C[ROLE.accent];
     const pt = (/** @type {number} */ t, /** @type {number} */ u) => { const a = -1.2 + 2.4 * t, r = 0.3 + 0.55 * u; return [Math.cos(a) * r, 0.42 + 0.2 * Math.sin(Math.PI * t) - 0.12 * u, Math.sin(a) * r]; };
@@ -279,27 +307,27 @@ function kindGeometry(kind, C) {
       const t0 = i / seg, t1 = (i + 1) / seg, u0 = j / 2, u1 = (j + 1) / 2;
       const a = pt(t0, u0), b = pt(t1, u0), c = pt(t1, u1), d = pt(t0, u1);
       B.quad(a, b, c, d, top, 0, [0, 1, 0]);
-      const dn = (/** @type {number[]} */ p) => [p[0], p[1] - 0.025, p[2]];
+      const dn = (/** @type {number[]} */ p) => [p[0], p[1] - 0.04, p[2]];
       B.quad(dn(a), dn(b), dn(c), dn(d), under, 2, [0, -1, 0]);
     }
     for (const t of [0.15, 0.5, 0.85]) { const p = pt(t, 1); B.prism({ x: p[0], z: p[2], r0: 0.025, r1: 0.02, y0: 0, y1: p[1], sides: 5, col: C[ROLE.base] }); }
     B.prism({ x: -0.35, z: 0, r0: 0.26, r1: 0.22, y0: 0, y1: 0.28, sides: 8, col: C[ROLE.glass], glow: 1 });
     B.prism({ x: -0.35, z: 0, r0: 0.28, r1: 0.25, y0: 0.28, y1: 0.33, sides: 8, col: C[ROLE.base] });
   } else if (kind === 'tower') {
-    deck(B, C, 1, 0.5);
-    B.prism({ r0: 0.55, r1: 0.5, y0: 0, y1: 0.24, sides: 8, col: C[ROLE.base], rot: Math.PI / 8 });
+    deck(B, C, 1, 0.42);
+    B.prism({ r0: 0.55, r1: 0.5, y0: 0, y1: 0.24, sides: 8, col: C[ROLE.base], rot: Math.PI / 8, bottom: false });
     shaft(B, C, 0, 0, 0.3, 0.24, 4.0, 0.3);
   } else if (kind === 'twin') {
-    deck(B, C, 1, 0.5);
-    B.prism({ r0: 0.75, r1: 0.7, y0: 0, y1: 0.18, sides: 10, col: C[ROLE.base] });
+    deck(B, C, 1, 0.42);
+    B.prism({ r0: 0.75, r1: 0.7, y0: 0, y1: 0.18, sides: 10, col: C[ROLE.base], bottom: false });
     shaft(B, C, 0.42, 0, 0.21, 0.18, 2.95, 0.05);
     shaft(B, C, -0.4, 0, 0.18, 0.18, 2.1, 0.05);
     B.box([0.01, 1.62, 0], [0.5, 0.1, 0.12], 0, C[ROLE.base]);
-    B.box([0.01, 1.62, 0], [0.48, 0.05, 0.125], 0, C[ROLE.accent], 2);
+    B.box([0.01, 1.62, 0], [0.44, 0.05, 0.18], 0, C[ROLE.accent], 2);
   } else {
-    deck(B, C, 0.62, 0.4);
+    deck(B, C, 0.62, 0.3);
     B.prism({ r0: 0.15, r1: 0.1, y0: 0, y1: 3.6, sides: 6, col: C[ROLE.glass], glow: 1 });
-    for (const y of [2.0, 3.6]) { B.prism({ r0: 0.32, r1: 0.3, y0: y, y1: y + 0.06, sides: 12, col: C[ROLE.base] }); B.prism({ r0: 0.305, r1: 0.305, y0: y + 0.06, y1: y + 0.09, sides: 12, col: C[ROLE.accent], glow: 2, top: false, bottom: false }); }
+    for (const y of [2.0, 3.6]) { B.prism({ r0: 0.32, r1: 0.3, y0: y, y1: y + 0.06, sides: 12, col: C[ROLE.base] }); B.prism({ r0: 0.26, r1: 0.26, y0: y - 0.05, y1: y, sides: 12, col: C[ROLE.accent], glow: 2, top: false, bottom: false }); }
     B.prism({ r0: 0.1, r1: 0.012, y0: 3.6, y1: 6.2, sides: 6, col: C[ROLE.base] });
   }
   return B.geometry();
@@ -314,29 +342,36 @@ function cloudGeometry(kind, blobs, detail, r) {
   const ico = new IcosahedronGeometry(1, detail), src = /** @type {Float32Array} */ (ico.attributes.position.array);
   /** @type {number[][]} */ const list = [];
   if (kind === 'bank') {
+    // a low mound of many small overlapping lobes, highest in the middle: half of it sits in the cloud sea
     for (let i = 0; i < blobs; i++) {
-      const x = -0.36 + 0.72 * (i / Math.max(1, blobs - 1)) + (r() - 0.5) * 0.06, mid = 1 - Math.abs(x) * 1.6;
-      const ry = 0.42 + 0.4 * mid * (0.7 + 0.3 * r());
-      list.push([x, 0.1, (r() - 0.5) * 0.3, 0.16 + 0.07 * r(), ry, 0.26 + 0.14 * r()]);
+      const a = r() * Math.PI * 2, d = Math.sqrt(r()) * 0.36;
+      const x = Math.cos(a) * d, z = Math.sin(a) * d * 0.8, mid = 1 - d / 0.4;
+      list.push([x, 0.3 + 0.12 * mid, z, 0.1 + 0.07 * r(), 0.32 + 0.3 * mid * (0.6 + 0.4 * r()), 0.12 + 0.08 * r()]);
     }
   } else {
-    const rows = blobs >= 9 ? [4, 3, 2] : blobs >= 7 ? [3, 2, 2] : [2, 2, 1];
-    rows.forEach((n, row) => {
+    // a towering cumulus: a broad base, narrowing lobes stacked up to a rounded crown
+    const rows = 4, per = Math.max(2, Math.round(blobs / 2));
+    for (let row = 0; row < rows; row++) {
+      const n = Math.max(1, per - row), w = 0.62 - row * 0.14;
       for (let i = 0; i < n; i++) {
-        const w = 0.66 - row * 0.2, x = n > 1 ? -w / 2 + (w * i) / (n - 1) : 0;
-        list.push([x + (r() - 0.5) * 0.06, 0.12 + row * 0.25, (r() - 0.5) * 0.24, 0.2 - row * 0.03 + 0.03 * r(), 0.32 + 0.06 * r(), 0.3 - row * 0.05]);
+        const x = n > 1 ? -w / 2 + (w * i) / (n - 1) : 0;
+        list.push([x + (r() - 0.5) * 0.08, 0.1 + row * 0.22, (r() - 0.5) * 0.3, 0.17 - row * 0.022 + 0.04 * r(), 0.2 + 0.05 * r(), 0.26 - row * 0.04]);
       }
-    });
+    }
   }
+  // a low-frequency wobble on every lobe breaks the round icosphere outline
+  const ph = [r() * 6.28, r() * 6.28, r() * 6.28];
+  const wob = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z) => 1 + 0.14 * Math.sin(9 * x + ph[0]) * Math.sin(7 * z + ph[1]) + 0.08 * Math.sin(13 * y + 5 * x + ph[2]);
   const p = [], n = [], s = [];
   for (const [cx, cy, cz, rx, ry, rz] of list) {
     for (let k = 0; k < src.length; k += 3) {
       const vx = src[k], vy = src[k + 1], vz = src[k + 2];
-      let y = cy + vy * ry;
+      const f = wob(cx + vx * rx, cy + vy * ry, cz + vz * rz);
+      let y = cy + vy * ry * f;
       let nx = vx / rx, ny = vy / ry, nz = vz / rz;
       if (y < 0) { y = 0; nx *= 0.3; nz *= 0.3; ny = -1; }   // the flat base
       const l = Math.hypot(nx, ny, nz) || 1;
-      p.push(cx + vx * rx, y, cz + vz * rz);
+      p.push(cx + vx * rx * f, y, cz + vz * rz * f);
       n.push(nx / l, ny / l, nz / l);
       s.push(Math.min(1, y));
     }
@@ -366,8 +401,7 @@ export function createVista(scene, env = null, options = {}) {
   const { tier: tierName = 'medium', bounds: boundsIn, time: t0 = 0, ...desc } = options || {};
   const known = ['seed', 'clear', 'clouds', 'skyline', 'traffic', 'tier', 'bounds', 'time'];
   for (const k of Object.keys(desc)) if (!known.includes(k)) { const near = vistaNearest(k, known); throw new Error(`createVista has no option "${k}"${near ? ` (did you mean "${near}"?)` : ''}; options: ${known.join(', ')}`); }
-  const T = vistaTier(tierName);
-  const live = env && typeof env === 'object' && 'params' in env && 'sky' in env ? /** @type {import('./environment.js').Environment} */ (env) : null;
+  const T = vistaTier(tierName);  const live = env && typeof env === 'object' && 'params' in env && 'sky' in env ? /** @type {import('./environment.js').Environment} */ (env) : null;
   /** @returns {EnvParams} */
   const envParams = () => (live ? live.params : env && typeof env === 'object' && 'sky' in env && 'sun' in env && 'name' in env ? /** @type {EnvParams} */ (env) : resolveEnvironment(/** @type {any} */ (env ?? 'noon')));
   let P = envParams();
@@ -387,6 +421,8 @@ export function createVista(scene, env = null, options = {}) {
   const group = new Group();
   group.name = 'agent-art vista';
   group.userData.vista = true;
+  // helper: the environment's shadowCasters / track() and the scene measurements leave every vista object alone
+  group.userData.helper = true;
 
   // uniforms: the sky's own (shared with the environment's dome when there is one, so env.set() reaches the vista)
   const skyU = live ? /** @type {any} */ (live.sky.material).uniforms : {
@@ -418,12 +454,18 @@ export function createVista(scene, env = null, options = {}) {
     common.uHaze.value.set(p.haze.color);
     common.uHazeDensity.value = Math.max(0.0002, p.haze.density * 0.38);
     common.uLights.value = lightsGiven ? params.skyline.lights : vistaDefaults(p).lights;
-    cloudU.uLit.value.set(p.clouds.color); cloudU.uShade.value.set(p.clouds.shade);
-    seaU.uLit.value.set(p.cloud_sea.color); seaU.uShade.value.set(p.cloud_sea.shade).lerp(seaU.uLit.value, 0.45);
+    // night: shades lifted toward the sky (no dark blobs) and moonlit rims
+    const night = Math.max(0, Math.min(1, (p.emissive - 1.4) / 0.8));
+    const horizon = new Color(p.sky.horizon);
+    cloudU.uLit.value.set(p.clouds.color).lerp(horizon, 0.25 * night); cloudU.uShade.value.set(p.clouds.shade).lerp(horizon, 0.55 * night);
+    seaU.uLit.value.set(p.cloud_sea.color).lerp(horizon, 0.3 * night); seaU.uShade.value.set(p.cloud_sea.shade).lerp(seaU.uLit.value, 0.45).lerp(horizon, 0.45 * night);
+    const sea = new Color(p.cloud_sea.shade).lerp(new Color(p.cloud_sea.color), 0.55);
+    cloudU.uSea.value.copy(sea); seaU.uSea.value.copy(sea);
+    cloudU.uNight.value = night; seaU.uNight.value = night;
   };
-  const cloudU = { uLit: { value: new Color() }, uShade: { value: new Color() }, uRim: { value: 0.8 } };
-  const seaU = { uLit: { value: new Color() }, uShade: { value: new Color() }, uRim: { value: 0.85 } };
-  const pointU = { uCentre: { value: new Vector2(layout.centre[0], layout.centre[1]) }, uPx: { value: 500 }, uSize: { value: 2.6 } };
+  const cloudU = { uLit: { value: new Color() }, uShade: { value: new Color() }, uRim: { value: 0.75 }, uSea: { value: new Color() }, uSeaFade: { value: 0.22 }, uNight: { value: 0 } };
+  const seaU = { uLit: { value: new Color() }, uShade: { value: new Color() }, uRim: { value: 0.85 }, uSea: { value: new Color() }, uSeaFade: { value: 0.9 }, uNight: { value: 0 } };
+  const pointU = { uCentre: { value: new Vector2(layout.centre[0], layout.centre[1]) }, uPx: { value: 500 }, uSize: { value: 2.6 }, uRes: { value: new Vector2(320, 240) } };
 
   /** @type {import('three').Material[]} */ const materials = [];
   /** @type {BufferGeometry[]} */ const geometries = [];
@@ -432,7 +474,9 @@ export function createVista(scene, env = null, options = {}) {
 
   // ---------- skyline ----------
   if (layout.skyline.length) {
-    const C = [lin(params.skyline.colors.base), lin(params.skyline.colors.secondary), lin(params.skyline.colors.accent), lin(params.skyline.colors.glass)];
+    // the keel in the secondary colour lifted toward the base: light, not one heavy dark cone
+    const keel = new Color(params.skyline.colors.secondary).lerp(new Color(params.skyline.colors.base), 0.35);
+    const C = [lin(params.skyline.colors.base), [keel.r, keel.g, keel.b], lin(params.skyline.colors.accent), lin(params.skyline.colors.glass)];
     const mat = new ShaderMaterial({ name: 'agent-art vista skyline', uniforms: { ...common, uWindow: { value: new Color(params.skyline.colors.window) } }, vertexShader: SKYLINE_VERTEX, fragmentShader: SKYLINE_FRAGMENT, fog: false });
     materials.push(mat);
     for (const kind of Object.keys(VISTA_KINDS)) {
@@ -440,8 +484,11 @@ export function createVista(scene, env = null, options = {}) {
       if (!items.length) continue;
       const g = kindGeometry(kind, C);
       geometries.push(g);
+      const shape = new Float32Array(items.length * 3);
+      items.forEach((it, i) => shape.set([it.hs, it.ex, it.ez], i * 3));
+      g.setAttribute('aShape', new InstancedBufferAttribute(shape, 3));
       const mesh = new InstancedMesh(g, mat, items.length);
-      mesh.name = `vista_${kind}`; mesh.frustumCulled = false;
+      mesh.name = `vista_${kind}`; mesh.frustumCulled = false; mesh.userData.helper = true;
       items.forEach((it, i) => {
         mesh.setMatrixAt(i, M.compose(V.set(it.x, it.y, it.z), Q.setFromEuler(E.set(0, -it.yaw, 0)), S.setScalar(it.s)));
         mesh.setColorAt(i, new Color((it.prio * 7.31) % 1, it.lit, (it.prio * 3.17) % 1));   // r: tint, g: share of lit windows, b: window pattern seed
@@ -451,7 +498,7 @@ export function createVista(scene, env = null, options = {}) {
     }
   }
 
-  // ---------- clouds: banks on the sea (sea colours), banks in the air and cumulus (sky cloud colours) ----------
+  // ---------- clouds: banks sunk in the sea (sea colours) and cumulus on the horizon (sky cloud colours) ----------
   /** @type {{ mesh: InstancedMesh, items: VistaLayout['clouds'] }[]} */
   const drifting = [];
   if (layout.clouds.length) {
@@ -461,11 +508,11 @@ export function createVista(scene, env = null, options = {}) {
     const skyMat = new ShaderMaterial({ name: 'agent-art vista clouds', uniforms: { ...common, ...cloudU }, vertexShader: CLOUD_VERTEX, fragmentShader: CLOUD_FRAGMENT, fog: false });
     const seaMat = new ShaderMaterial({ name: 'agent-art vista sea banks', uniforms: { ...common, ...seaU }, vertexShader: CLOUD_VERTEX, fragmentShader: CLOUD_FRAGMENT, fog: false });
     materials.push(skyMat, seaMat);
-    for (const [kind, g, m] of /** @type {const} */ ([['sea', bank, seaMat], ['bank', bank, skyMat], ['cumulus', cum, skyMat]])) {
+    for (const [kind, g, m] of /** @type {const} */ ([['sea', bank, seaMat], ['cumulus', cum, skyMat]])) {
       const items = layout.clouds.filter((c) => c.kind === kind);
       if (!items.length) continue;
       const mesh = new InstancedMesh(g, m, items.length);
-      mesh.name = `vista_clouds_${kind}`; mesh.frustumCulled = false;
+      mesh.name = `vista_clouds_${kind}`; mesh.frustumCulled = false; mesh.userData.helper = true;
       group.add(mesh);
       drifting.push({ mesh, items });
       drawCalls++; triangles += (g.attributes.position.count / 3) * items.length;
@@ -508,10 +555,10 @@ export function createVista(scene, env = null, options = {}) {
     const mat = new ShaderMaterial({ name: 'agent-art vista lights', uniforms: { ...common, ...pointU }, vertexShader: POINTS_VERTEX, fragmentShader: POINTS_FRAGMENT, transparent: true, depthWrite: false, blending: AdditiveBlending, fog: false });
     materials.push(mat);
     const pts = new Points(g, mat);
-    pts.name = 'vista_lights'; pts.frustumCulled = false;
+    pts.name = 'vista_lights'; pts.frustumCulled = false; pts.userData.helper = true;
     const size = new Vector2();
-    // pixels per metre at 1 m from the camera, for the point size
-    pts.onBeforeRender = (r, _s, cam) => { r.getDrawingBufferSize(size); pointU.uPx.value = (size.y * /** @type {any} */ (cam).projectionMatrix.elements[5]) / 2; };
+    // pixels per metre at 1 m from the camera (the point size) and half the buffer size (the streak direction on screen)
+    pts.onBeforeRender = (r, _s, cam) => { r.getDrawingBufferSize(size); pointU.uPx.value = (size.y * /** @type {any} */ (cam).projectionMatrix.elements[5]) / 2; pointU.uRes.value.set(size.x / 2, size.y / 2); };
     group.add(pts);
     drawCalls++;
   }
@@ -522,7 +569,7 @@ export function createVista(scene, env = null, options = {}) {
   scene.add(group);
   // the farthest point from the centre: the camera's far plane should reach past it
   let reach = 0;
-  for (const s of layout.skyline) reach = Math.max(reach, Math.hypot(s.x - layout.centre[0], s.z - layout.centre[1]) + s.s);
+  for (const s of layout.skyline) reach = Math.max(reach, Math.hypot(s.x - layout.centre[0], s.z - layout.centre[1]) + s.s * Math.max(s.ex, s.ez));
   for (const c of layout.clouds) reach = Math.max(reach, Math.hypot(c.x - layout.centre[0], c.z - layout.centre[1]) + Math.max(c.sx, c.sz) / 2);
   for (const l of layout.lanes) reach = Math.max(reach, l.r);
 
@@ -530,6 +577,7 @@ export function createVista(scene, env = null, options = {}) {
     params, layout, tier: /** @type {VistaTier} */ (tierName), group,
     update(dt = 0) {
       if (dead) return;
+      if (!Number.isFinite(dt)) dt = 0;   // a NaN or infinite step (a paused tab's clock) must not blank the vista
       time += dt;
       common.uTime.value = time;
       if (live && live.params !== P) { P = live.params; sync(); }

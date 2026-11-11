@@ -5,7 +5,7 @@ import { Box3, BoxGeometry, Mesh, Scene, Vector3 } from 'three';
 import { createVista } from '../src/vista.js';
 import { createEnvironment } from '../src/environment.js';
 import { ENV_NAMES, resolveEnvironment } from '../src/envpresets.js';
-import { VISTA_TIERS, checkVista, resolveVista, vistaDefaults, vistaIntrusions, vistaLayout } from '../src/vistapresets.js';
+import { VISTA_KINDS, VISTA_TIERS, checkVista, resolveVista, vistaDefaults, vistaIntrusions, vistaLayout } from '../src/vistapresets.js';
 
 const PLACE = { min: [-30, -6, -25], max: [34, 18, 40] };
 
@@ -71,7 +71,67 @@ describe('vista layout', () => {
   });
 });
 
+describe('vista layout, review fixes', () => {
+  const sectorCounts = (L) => { const sec = new Array(8).fill(0); for (const s of L.skyline) sec[Math.floor(((Math.atan2(s.z - L.centre[1], s.x - L.centre[0]) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 4)) % 8]++; return sec; };
+  it('every 45-degree sector has structures on every tier (at least 2 low, 3 medium), for several seeds and places', () => {
+    for (const b of [PLACE, { min: [-22, -9.8, -22], max: [22, 9.35, 22] }]) for (const seed of [1, 2, 3, 7, 11]) {
+      const p = resolveVista({ seed });
+      expect(Math.min(...sectorCounts(vistaLayout(p, b, { tier: 'low' })))).toBeGreaterThanOrEqual(2);
+      expect(Math.min(...sectorCounts(vistaLayout(p, b, { tier: 'medium' })))).toBeGreaterThanOrEqual(3);
+    }
+  });
+  it('decks spread in height: some well above the place, some low over the sea', () => {
+    const L = vistaLayout(resolveVista({ seed: 3 }), PLACE);
+    expect(L.skyline.filter((s) => s.y > PLACE.min[1] + 30).length).toBeGreaterThanOrEqual(3);
+    expect(L.skyline.filter((s) => s.y < PLACE.min[1] - 15).length).toBeGreaterThanOrEqual(3);
+  });
+  it('no two structures share a silhouette (kind and proportions differ)', () => {
+    const L = vistaLayout(resolveVista({ seed: 3 }), PLACE, { tier: 'high' });
+    const keys = L.skyline.map((s) => `${s.kind}|${s.hs}|${s.ex}|${s.ez}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+  it('clouds never meet a structure while they drift: checked every 20 s over two hours, several seeds and tiers', () => {
+    for (const seed of [1, 3, 5, 9]) for (const tier of ['low', 'medium', 'high']) {
+      const p = resolveVista({ seed, clouds: { drift: 6 } });
+      const L = vistaLayout(p, PLACE, { tier });
+      const [cx, cz] = L.centre;
+      const solids = L.skyline.map((s) => { const K = VISTA_KINDS[s.kind]; return { x: s.x, z: s.z, r: K.r * s.s * Math.max(s.ex, s.ez), y0: s.y + K.y0 * s.s, y1: s.y + K.y1 * s.hs * s.s }; });
+      let hits = 0;
+      for (let t = 0; t <= 7200; t += 20) for (const c of L.clouds) {
+        const d = Math.hypot(c.x - cx, c.z - cz), a = Math.atan2(c.z - cz, c.x - cx) + (p.clouds.drift * t) / d;
+        const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d, r = Math.max(c.sx, c.sz) / 2 * 1.05;
+        for (const s of solids) {
+          const overlapY = c.y + c.sy * 1.05 > s.y0 && c.y < s.y1;
+          if (overlapY && Math.hypot(x - s.x, z - s.z) < r + s.r) hits++;
+        }
+      }
+      expect(hits, `seed ${seed} ${tier}`).toBe(0);
+    }
+  });
+  it('tier is part of the description (the preview draws it) and is checked', () => {
+    expect(resolveVista({ tier: 'low' }).tier).toBe('low');
+    expect(resolveVista(true).tier).toBe('medium');
+    expect(() => checkVista({ tier: 'ultra' })).toThrow(/low, medium or high/);
+    expect(() => checkVista({ teir: 'low' })).toThrow(/did you mean "tier"/);
+  });
+});
+
 describe('createVista', () => {
+  it('update(NaN) or update(Infinity) does not blank the vista (the time stays finite)', () => {
+    const s = new Scene();
+    const v = createVista(s, 'noon', {});
+    v.update(1); v.update(NaN); v.update(Infinity); v.update(-Infinity);
+    let ok = 0;
+    v.group.traverse((o) => { const u = o.material?.uniforms?.uTime; if (u) { expect(Number.isFinite(u.value)).toBe(true); expect(u.value).toBe(1); ok++; } });
+    expect(ok).toBeGreaterThan(0);
+    v.group.traverse((o) => { if (o.isInstancedMesh) for (const x of o.instanceMatrix.array) expect(Number.isFinite(x)).toBe(true); });
+    v.dispose();
+  });
+  it('a tier in the description is used when the options give none; the options win', () => {
+    const s = new Scene();
+    const a = createVista(s, null, { tier: 'low' }); expect(a.tier).toBe('low'); a.dispose();
+    const b = createVista(s, null, { ...{ seed: 2, tier: 'high' }, tier: 'low' }); expect(b.tier).toBe('low'); b.dispose();
+  });
   const mkScene = () => { const s = new Scene(); const deck = new Mesh(new BoxGeometry(60, 1, 60)); deck.name = 'deck'; s.add(deck); return s; };
   it('adds one group of instanced meshes and points; info counts draws and triangles; dispose gives the scene back', () => {
     const scene = mkScene();
