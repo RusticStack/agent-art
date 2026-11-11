@@ -10,6 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Engine } from '../src/engine.js';
 import { helpText } from '../src/docs.js';
 import { classCtx } from '../src/fpops.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver } from '../src/modelops.js';
+import { manifoldStats } from '../src/csg.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-q1-'));
 const eng = () => new Engine({ home: tmp() });
@@ -654,6 +657,10 @@ test('tube: a custom profile on a path that starts straight up is level after th
   // the path bends in the x-y plane: a level ribbon is wide along z and thin along y at the end
   const level = info([{ type: 'tube', path: path3, profile: ribbon, color: '#999' }]);
   assert.ok(level[2] > 11, `ribbon wide along z (${level[2]})`);
+  // with the sweep winding fix of P1.4: the level tube is still closed, manifold and consistently wound
+  const mesh = buildModel({ name: 't', parts: [{ type: 'tube', path: path3, profile: ribbon, color: '#999' }] }, { tex: texResolver(e), getModel: () => { throw new Error('no'); } }).mesh;
+  const ms = manifoldStats(mesh);
+  assert.deepEqual([ms.open, ms.nonManifold, ms.flipped], [0, 0, 0], JSON.stringify(ms));
   // up:[0,0,-1] is the old reference: the ribbon turns on its edge
   const old = info([{ type: 'tube', path: path3, profile: ribbon, up: [0, 0, -1], color: '#999' }]);
   assert.ok(old[2] < 2, `old reference (${old[2]})`);

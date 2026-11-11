@@ -116,7 +116,7 @@ unwrap {name:"rifle", unwrap:{do:"suggest"}} (19 parts, no re-unwrap helps), 2.2
 
 The 13 saved models of the six baseline Sonnet runs that have a cohesion block (first round, the printed call applied, the next export scored):
 2 of the 13 keep their atlas, 6 fall back to `unwrap:false` (no atlas-keeping call clears the seam), 1 uses the plain `unwrap`, 3 fighters the flat
-recreate, 1 has no seam. The suggest action gives the same answers (same candidates, same order).
+recreate, 1 has no seam. The suggest action tries the same candidates in the same order (the 13 were not re-run in the review round).
 
 ## 4. Ship template honesty
 
@@ -162,4 +162,12 @@ First round: an unnamed assembly got mirrored copies of every piece, a named one
 
 ## Validation
 
-See the end of this file (filled in after the last merge).
+Final run, after the third `git merge next/3d` (17a36b8: P1.4 loft / hull v2 and E0 place previews; logs under `C:\dev-overflow\claude-tmp\Q1\`):
+
+- merge conflicts: `llms-full.txt` (regenerated with `npm run docs:llms`), `src/model/registry.js` (the tube help line: both texts kept), `src/sweep.js` (P1.4's `up:"auto"|"world"` frames and the Q1 tube start fix both kept: the fix applies to the default frames only), `test/style.test.js` (both fingerprints kept).
+- the tube fix holds with the P1.4 sweep winding fix: the `test/q1.test.js` tube test now also checks that the fixed tube is closed, manifold and consistently wound (0 open, 0 non-manifold, 0 flipped). One P1.4 assertion had to change: `test/loft2.test.js` "frames: a spine that starts vertical..." asserted the old default ("the 16 px wide profile stands on edge ... kept as the default", `w0 < 4`), which is the bug Q1 fixes for a custom profile with no `up`; it now expects the default tube level too (`w0 > 15`). The `up:"auto"|"world"` assertions are unchanged. `test/loft2.test.js` and `test/hull2.test.js`: 36 of 36 pass.
+- `node --test test/q1.test.js`: 27 pass (13 in the first round, 18 after the follow-up).
+- every `test/*.test.js` except `limits.test.js`, in the background (concurrency 4): 758 tests, 757 pass, 1 skipped, 0 fail (none of the known flaky tests failed this time).
+- `node --test --test-name-pattern="limits corpus" test/limits.test.js`: 1 pass. The damage, materials, ships and uvunwrap goldens ran in the full run and pass (byte-identical; the pixel socket names are untouched).
+- `npm run check:ui`: 0 errors, 0 warnings, check-types ok (`sockets.d.ts` regenerated and matches `src`). `npm run test:ui`: 889 of 889 pass. `npm run build:ui` then `npm run check:build`: pass.
+- Tool list size (`tools/list`, the `quality.test.js` measure): 43993 chars before and 43993 after (cap 44000). `src/mcp.js` is identical to `next/3d`: the package adds nothing to the tool list (growth 0, limit 150); `do:"suggest"` lives inside the existing `unwrap` object and is described in `art_help 3d` only.

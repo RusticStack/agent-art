@@ -11,7 +11,7 @@
 // Output per shot: premultiplied RGBA bytes (bottom-up rows, as gl.readPixels gives them) on a transparent
 // background. Node flips, un-premultiplies and packs them into the same contact sheet as the software preview.
 // Determinism: pixel ratio 1, fixed size, seeded GTAO noise (createPostFX deterministic), no clock, no animation.
-import { Box3, Matrix4, OrthographicCamera, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Box3, Fog, FogExp2, Matrix4, OrthographicCamera, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
@@ -26,6 +26,9 @@ import { contextState, createLightingRig, createPostFX, createRenderer, loadAsse
  * @property {'studio' | 'exterior_day' | 'interior'} lighting
  * @property {boolean} ao
  * @property {number} [timeout]
+ * @property {{ color: string, near?: number, far?: number, density?: number } | null} [fog] Distance fog of the perspective cameras (units = model units / scale = metres; density per metre).
+ * @property {number[]} [extras] Indices into `glbs` that are added to the scene beside the shot's model (the scale figure), never measured for the lighting.
+ * @property {{ min: number[], max: number[] } | null} [fit] The box the lighting and the AO radius are fitted to (a place's core, not an outlying vista), in units.
  */
 
 const canvas = document.createElement('canvas');
@@ -173,14 +176,22 @@ async function render(job) {
   const byGlb = new Map();
   job.shots.forEach(([g, c], i) => { if (!byGlb.has(g)) byGlb.set(g, []); byGlb.get(g).push([c, i]); });
   const timing = { load: 0, draw: 0 };
+  const fog = job.fog ? (job.fog.density !== undefined ? new FogExp2(job.fog.color, job.fog.density) : new Fog(job.fog.color, job.fog.near, job.fog.far)) : null;
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
     timing.load += performance.now() - tl;
+    /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
+    const extras = [];
     try {
       scene.add(asset.scene);
-      rig.setShadowCasters(asset.scene);
-      const box = new Box3().setFromObject(asset.scene);
+      const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
+      for (const gi of job.extras || []) {
+        const ex = await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] });
+        extras.push(ex);
+        scene.add(ex.scene);
+      }
+      rig.setShadowCasters(extras.length ? [asset.scene, ...extras.map((e) => e.scene)] : asset.scene);
       rig.update(box);
       rig.apply();
       const diag = box.getSize(new Vector3()).length() || 1;
@@ -190,6 +201,7 @@ async function render(job) {
         const { fx, cam: camera } = postfx(`${job.lighting}|${W}x${H}|${cam.type}|${job.ao ? 1 : 0}`, scene, cam.type, W, H, job.ao);
         if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
         place(camera, cam, W, H);
+        scene.fog = fog && cam.type === 'persp' ? fog : null;   // fog is a depth effect: orthographic views have none
         rig.apply({ ground: !cam.fixed });   // a placed camera (first-person) has no floor under the model
         const td = performance.now();
         // compile the asset's programs once (in parallel where the driver can); the other views reuse them
@@ -204,7 +216,9 @@ async function render(job) {
         out[i] = { rgba: b64(px), drawn };
       }
     } finally {
+      scene.fog = null;
       scene.remove(asset.scene);
+      for (const ex of extras) { scene.remove(ex.scene); ex.dispose(); }
       rig.setShadowCasters(null);
       asset.dispose();
     }

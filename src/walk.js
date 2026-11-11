@@ -38,9 +38,15 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
 // ---------- fitting inside a hull ----------
+/** Hull surface for interior fitting: world z maps to stations only on a straight hull. */
+function straightHull(H) {
+  const S = hullSurface(H);
+  if (S.bent) throw new Error('interior / walk_check: bent hulls (camber or spine) are not supported yet. Fix: build the hull that holds the interior straight (no camber / spine), or place rooms by hand and check them with the preview');
+  return S;
+}
 /** Inner skin section of a hull at station t as a polygon [[x, y], ..] (world y, x), inset by shell + inset px. */
 export function innerSection(H, t, inset = 0, n = 32) {
-  const S = hullSurface(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0)) + inset;
+  const S = straightHull(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0)) + inset;
   const pts = [];
   for (let k = 0; k < n; k++) { const u = k / n, p = S.point(t, u), q = S.normal(t, u); pts.push([r2(p[0] - q[0] * sh), r2(p[1] - q[1] * sh + off[1])]); }
   return pts;
@@ -61,7 +67,7 @@ const area2 = (P) => P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; re
  * an optional doorway {w, h, y (floor)} or window {w, h, y}: shape parts (plane xy) in world space.
  */
 export function bulkhead(H, t, { thick = 6, door = null, window: win = null, texture, inset = 0.5, floor = null } = {}) {
-  const S = hullSurface(H), off = (H.at || [0, 0, 0]).map(Number);
+  const S = straightHull(H), off = (H.at || [0, 0, 0]).map(Number);
   let sec = innerSection(H, t, inset);
   if (floor !== null) sec = clipPoly(sec, 0, 1, -floor); // only above the deck
   const z = r2(S.z(t) + off[2]);
@@ -80,7 +86,7 @@ export function bulkhead(H, t, { thick = 6, door = null, window: win = null, tex
 }
 /** Widest half-width (px, centred on x = 0) a deck from y to y + headroom fits over stations t0..t1 inside the inner skin. */
 export function deckHalfWidth(H, t0, t1, y, headroom, margin = 4) {
-  const S = hullSurface(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
+  const S = straightHull(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
   let w = Infinity;
   for (let k = 0; k <= 12; k++) {
     const t = t0 + ((t1 - t0) * k) / 12;
@@ -90,7 +96,7 @@ export function deckHalfWidth(H, t0, t1, y, headroom, margin = 4) {
 }
 /** Lowest y (world) a deck top can sit at over t0..t1: the inner bottom of the hull + deck thickness. */
 export function deckFloorY(H, t0, t1, deck = 4) {
-  const S = hullSurface(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
+  const S = straightHull(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
   let y = -Infinity;
   for (let k = 0; k <= 12; k++) { const t = t0 + ((t1 - t0) * k) / 12; const p = S.point(t, 0.5), n = S.normal(t, 0.5); y = Math.max(y, p[1] - n[1] * sh); }
   return r2(y + off[1] + deck);
@@ -215,7 +221,7 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
   // interior parts poking through the hull (inner skin)
   for (const { part: H, interior } of hulls) {
     if (!interior || !interior.triangles) continue;
-    const S = hullSurface(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
+    const S = straightHull(H), off = (H.at || [0, 0, 0]).map(Number), sh = Number(H.shell ?? (H.openings ? 6 : 0));
     let bad = 0, n = 0, worst = -Infinity, wp = null;
     for (const g of interior.groups.values()) {
       if (g.tex?.material?.additive) continue;

@@ -83,7 +83,7 @@ function finalizeAt(mesh, ctx) {
 function applyCTMEmit(mesh, add) {
   return applyCTM(mesh, (tex, P, n, UV, src) => {
     const f = add.face(tex, P, n, UV, n, 0);
-    for (const k of ['pid', 'tag', 'ov', 'mat', 'node', 'pi']) if (src[k] !== undefined) f[k] = src[k];
+    for (const k of ['pid', 'tag', 'ov', 'mat', 'node', 'pi', 'soft', 'crease', 'nm', 'hard']) if (src[k] !== undefined) f[k] = src[k];
     f.ctm = true;
   });
 }

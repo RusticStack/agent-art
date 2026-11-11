@@ -90,6 +90,20 @@ export function withTexelScale(ts, fn) {
   CURRENT_TS = ts;
   try { return fn(); } finally { CURRENT_TS = prev; }
 }
+// asset class of the model being built (P1.4: default segment counts of loft v2 / ribbon). Read from
+// def.class in both styles (pixel models default to "prop" like smooth ones), so pixel and smooth
+// twins pick the same counts.
+let CURRENT_CLASS = DEFAULT_CLASS;
+/** Asset class name of the model being built ("prop" outside builds or without a class). */
+export function curClass() { return CURRENT_CLASS; }
+/** Run fn with the asset class of def (restored afterwards, also on throw). */
+export function withBuildClass(def, fn) {
+  const name = def && def.class && CLASSES[def.class] ? def.class : DEFAULT_CLASS;
+  if (name === CURRENT_CLASS) return fn();
+  const prev = CURRENT_CLASS;
+  CURRENT_CLASS = name;
+  try { return fn(); } finally { CURRENT_CLASS = prev; }
+}
 
 // ---------- validation (create / update) ----------
 const fixUnits = 'smooth parts are in metres (a 30 cm box: {type:"box", w:0.3, h:0.2, d:1.0})';
@@ -106,6 +120,8 @@ export function normStyle(def, { prev = null } = {}) {
   if (!smooth) {
     for (const k of ['class', 'texel_density']) if (def[k] !== undefined) { delete def[k]; notes.push(`${k} applies to style:"smooth" only (pixel: 1 px = 1 texel, ${PIXEL_PPU} px per unit): ignored, not stored`); }
     if (prev && isSmooth(prev) && prev.scale !== undefined && Number(def.scale) === Number(prev.scale)) delete def.scale; // leaving smooth: no stale scale
+    // P1.1: the normal pass runs in smooth only (kept, so a later switch to smooth uses them)
+    for (const k of ['normals', 'crease']) if (def[k] !== undefined && def[k] !== null && !(prev && prev[k] === def[k])) notes.push(`${k} applies to style:"smooth" only (the pixel style keeps each part's own normals): stored, used once the model is smooth`);
     const dens = (def.parts || []).map((p, i) => (p && typeof p === 'object' && p.type !== 'greeble' && p.density !== undefined ? i : -1)).filter((i) => i >= 0);
     if (dens.length) {
       def.parts = def.parts.map((p, i) => (dens.includes(i) ? (({ density, ...rest }) => rest)(p) : p));
@@ -194,10 +210,10 @@ export function lengthWarning(def, sizeM) {
 // assembly reads an option that is in neither list, so a new length cannot slip in unconverted.
 const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble', simplify: 'n' };
 const GREEBLE = { w: 'n', d: 'n', size: 'v', height: 'v', grid: 'n', gap: 'n', margin: 'n', avoid: 'vv' };
-const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n' };
+const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n', bevel: 'bevel' }; // bevel: P1.2 rim bevel (width | {width, segments} | "auto")
 // path2d: a rounded / curved 2D point list (P1.3: [x,y,r] | [x,y,{r, chamfer, bezier, quad, n, spline}]); corner_radius / tolerance: lengths
 const ROUND2D = { corner_radius: 'n', tolerance: 'n' };
-const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'path2d', ...ROUND2D };
+const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'path2d', bevel: 'bevel', ...ROUND2D };
 const PILLAR = { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n', cap_h: 'n' };
 const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n', cell: 'n' }; // cell: the room's cell size (a number), not the [gx,gy,gz] placement
 const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
@@ -217,19 +233,21 @@ export const LENGTHS = {
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
-  shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
-  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
-  extrude: { depth: 'canvas', min_depth: 'canvas' },
+  shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
+  // bevel: P1.2 cap-rim bevel on the two-section loft; on loft v2 (sections / spine) and ribbon a note says it is not built
+  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D, spine: 'spine', sections: 'loftsections', length: 'n', w: 'n', h: 'n', r: 'n', cap_length: 'n' },
+  ribbon: { path: 'spine', spine: 'spine', width: 'ncurve', thickness: 'ncurve', corner_radius: 'n', bevel: 'bevel' },
+  extrude: { depth: 'canvas', min_depth: 'canvas', bevel: 'bevel' }, // bevel: shading-only soft edge (no width used)
   lathe: { simplify: 'canvas' },
   tube: SWEEP, sweep: SWEEP,
   greeble: GREEBLE,
-  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n' },
+  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n', plan_left: [1], spine: 'spine', camber: 'n', branches: 'branches', bevel: 'bevel' }, // bevel: groove walls soft (shading only)
   truss: { from: 'v', to: 'v', length: 'n', l: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
   beam: { from: 'v', to: 'v', s: 'n', size: 'n' },
   revolve: { profile: 'path2d', ...ROUND2D },
   dome: { r: 'n', h: 'n', ...ROUND2D }, // corner_radius / tolerance reach its computed profile (dome builds through revolve)
   rock: { w: 'n', h: 'n', d: 'n' },
-  wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n' },
+  wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', bevel: 'bevel' },
   catwalk: { len: 'n', d: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
   landing_pad: { w: 'n', h: 'n' },
   decal: { px: 'n' },
@@ -297,7 +315,7 @@ export const LENGTHS = {
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
-export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror'];
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror', 'normals', 'crease', 'hard']; // normals: a mode; crease: degrees; hard: flag (P1.1)
 /** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
 export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
@@ -309,13 +327,14 @@ export const NOT_LENGTH = {
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
   shape: ['plane', 'scale_end', 'spline', 'arc_segments'],
-  loft: ['plane', 'scale_end', 'spline', 'arc_segments'],
+  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios
+  ribbon: ['bank', 'end', 'taper', 'up', 'rings', 'samples', 'edge_segments'], // crease: NOT_LENGTH_COMMON; bank: degrees; taper: fraction of the length
   balustrade: ['baluster'],
   box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)
   pillar: ['flat'], column: ['flat'],
   sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile', 'spline', 'arc_segments'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
-  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture'], // inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
+  hull: ['caps', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'up'], // P1.4: preset shape words and fractions; inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
   revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments'], // spline: point indices / flag; arc_segments: a count
@@ -487,11 +506,28 @@ function conv(v, kind, k) {
   }
   if (kind === 'path2d') return Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? pt.map((x, i) => (i < 3 && isNum(x) ? Number(x) * k : i === 2 && x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, PATH2D_POINT, k) : x)) : pt)) : v;
   if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
+  // P1.4: spine = [[x,y,z],..] or {points, tangents (directions, kept), curve, closed}
+  if (kind === 'spine') return Array.isArray(v) ? conv(v, 'vv', k) : v && typeof v === 'object' ? { ...v, ...(v.points !== undefined ? { points: conv(v.points, 'vv', k) } : {}) } : v;
+  // a length or a length curve [[t, v, v2?], ..] (t is a fraction)
+  // three shapes: a number, a flat list of values evenly spaced along the spine (every value is a
+  // length), rows [[t, v, v2?], ..] (t is a fraction, the rest lengths). Mixed lists stay as given
+  // (the builder rejects them).
+  if (kind === 'ncurve') {
+    if (isNum(v)) return Number(v) * k;
+    if (!Array.isArray(v)) return v;
+    if (v.every((x) => isNum(x))) return v.map(s);
+    if (v.every((r) => Array.isArray(r))) return v.map((r) => r.map((x, i) => (i > 0 ? s(x) : x)));
+    return v;
+  }
+  if (kind === 'loftsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, LOFT_SECTION, k) : x)) : v;
+  if (kind === 'branches') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, { ...LENGTHS.hull, at: 'v' }, k) : x)) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
   return v;
 }
 /** path2d point options: r / chamfer lengths, bezier / quad control points; n / segments (counts) and spline (flag) stay. */
 const PATH2D_POINT = { r: 'n', chamfer: 'n', bezier: 'vv', quad: 'v' };
+/** One loft v2 section: outline points and named-shape sizes, offset; at / scale / twist / n / thickness / camber are fractions, factors, degrees. */
+const LOFT_SECTION = { points: 'path2d', w: 'n', h: 'n', r: 'n', offset: 'v', corner_radius: 'n', radius: 'n', tolerance: 'n' };
 function convFields(o, table, k) {
   const out = { ...o };
   for (const [f, kind] of Object.entries(table)) if (out[f] !== undefined && kind !== 'canvas') out[f] = conv(out[f], kind, k);
@@ -706,7 +742,7 @@ const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
 const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
 export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
-  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3)
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility'], self: ['hold'] },
@@ -746,17 +782,20 @@ export const ACTION_ARGS = {
  */
 export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
-  not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
+  not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
+const shotK = (s, k) => (isObj(s) ? convFields(s, { height: 'n' }, k) : s);
 function argK(v, kind, k) {
   if (kind === 'offsets') return offsetsK(v, k);
   if (kind === 'camera') return cameraK(v, k);
   if (kind === 'cameras') return Array.isArray(v) ? v.map((c) => cameraK(c, k)) : cameraK(v, k);
   if (kind === 'cull') return cullK(v, k);
+  if (kind === 'shots') return Array.isArray(v) ? v.map((s) => shotK(s, k)) : shotK(v, k); // shots:["eye", {shot:"eye", height}]
+  if (kind === 'fog') return isObj(v) ? { ...convFields(v, { start: 'n', end: 'n', near: 'n', far: 'n' }, k), ...(isNum(v.density) ? { density: Number(v.density) / k } : {}) } : v; // density is per length: per metre -> per unit
   if (SL[kind]) { if (isNum(v)) { const f = Object.keys(SL[kind])[0]; return f ? Number(v) * k : v; } return objK(v, SL[kind], k); } // a number: the scope's first length (thickness: 0.02)
   return conv(v, kind, k);
 }
