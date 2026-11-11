@@ -4,20 +4,107 @@
   "class": "character",
   "prompt": "I need the first-person hand for my sci-fi shooter: an armoured glove and forearm, the part of the player's body that is always on screen. It is seen from behind and slightly above, close to the camera, so detail and silhouette matter.\n\nIt is a right arm from about the elbow to the fingertips, roughly 45 cm long. It should look like a tactical glove with armour: a bracer or vambrace on the forearm with a small wrist display, segmented plates on the back of the hand and over the knuckles, and fingers that are shaped like fingers. The fingers and the thumb must be separate pieces so I can bend them to hold things (name them `finger_1` to `finger_4` and `thumb`). The forearm piece is called `forearm` and the hand is `hand`. The pose is a relaxed, half-closed hand. My game attaches weapons to a point in the palm, so the model needs an attachment point called `grip`.\n\nUse the agent-art tools. Name the model `glove` and export it as a .glb when you are happy with it.",
   "deliverables": {
-    "models": [{ "name": "glove", "role": "primary" }],
-    "exports": [{ "model": "glove", "format": "glb" }]
+    "models": [
+      {
+        "name": "glove",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "glove",
+        "format": "glb"
+      }
+    ]
   },
-  "budget": { "max_calls": 60, "max_minutes": 40 },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
   "requirements": [
-    { "id": "size_longest", "type": "size_longest_m", "min": 0.3, "max": 0.7, "why": "elbow to fingertips, about 45 cm" },
-    { "id": "triangles", "type": "triangles", "min": 300, "max": 60000, "why": "enough geometry to read up close" },
-    { "id": "forearm_node", "type": "node", "pattern": "forearm|bracer|vambrace", "min_triangles": 12, "why": "the forearm is its own node" },
-    { "id": "hand_node", "type": "node", "pattern": "^hand|palm|glove|knuckle", "min_triangles": 12, "why": "the hand is its own node" },
-    { "id": "finger_nodes", "type": "node", "pattern": "finger|index|middle|ring|pinky|little", "min_count": 4, "min_triangles": 12, "why": "four separate fingers" },
-    { "id": "thumb_node", "type": "node", "pattern": "thumb", "min_triangles": 12, "why": "a separate thumb" },
-    { "id": "grip_socket", "type": "socket", "pattern": "grip|palm", "why": "named attachment point in the palm" },
-    { "id": "rig_nodes", "type": "rig_nodes_min", "min": 8, "why": "forearm, hand, four fingers, thumb and armour as nodes" },
-    { "id": "materials", "type": "materials_max", "max": 8, "why": "few draw calls" }
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 0.3,
+      "max": 0.7,
+      "why": "elbow to fingertips, about 45 cm"
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 150,
+      "why": "more than a few boxes"
+    },
+    {
+      "id": "forearm",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "forearm"
+      ],
+      "min_visible": 0.03,
+      "why": "a visible forearm piece"
+    },
+    {
+      "id": "hand",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "hand"
+      ],
+      "min_visible": 0.02,
+      "why": "a visible hand piece"
+    },
+    {
+      "id": "fingers",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "finger_1",
+        "finger_2",
+        "finger_3",
+        "finger_4"
+      ],
+      "min_count": 4,
+      "min_visible": 0.003,
+      "farther": {
+        "from": "forearm",
+        "than": "hand"
+      },
+      "why": "four visible fingers beyond the hand"
+    },
+    {
+      "id": "thumb",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "thumb"
+      ],
+      "min_visible": 0.002,
+      "why": "a visible thumb"
+    },
+    {
+      "id": "grip",
+      "type": "socket",
+      "names": [
+        "grip"
+      ],
+      "near": 0.12,
+      "why": "a named attachment point on the hand"
+    },
+    {
+      "id": "rig_nodes",
+      "type": "rig_nodes_min",
+      "min": 8,
+      "why": "forearm, hand, four fingers, thumb and armour as nodes"
+    },
+    {
+      "id": "detail",
+      "type": "components_min",
+      "min": 12,
+      "min_visible": 0.001,
+      "why": "plates, fingers and hardware as separate visible pieces"
+    }
   ],
   "soft": [
     "It reads as a gloved hand and forearm: believable proportions (finger length against palm, wrist narrower than the forearm).",
@@ -28,5 +115,8 @@
     "Surface is coherent: fabric, armour and hardware have a consistent texture density; no seams where pieces meet."
   ],
   "detail_focus": "^hand|palm|knuckle",
-  "critique": { "class": "character" }
+  "critique": {
+    "class": "character",
+    "style": "smooth"
+  }
 }

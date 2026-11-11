@@ -47,11 +47,14 @@ export async function views({ engine, model, size }, ids) {
   return out;
 }
 
+/**
+ * A close-up of the whole textured model through a placed camera: target.camera = {pos, look, fov} in the
+ * model's pixel units (metres x px_per_unit). Nothing is isolated or recoloured, so the textures show.
+ */
 export async function detail({ engine, model, size }, target = {}) {
-  if (!target.node) return null;
+  if (!target.camera) return null;
   try {
-    // an isolated render of one node (the posed preview path with an empty pose and `only`)
-    const r = await engine.run('model_preview', { name: model, parts: {}, only: [target.node], views: ['iso'], size }, 'agent');
+    const r = await engine.run('model_preview', { name: model, views: [{ ...target.camera, label: 'detail' }], size }, 'agent');
     const sheet = toImage(r.image);
     return (cellsOf(sheet, 1, size) || [sheet])[0];
   } catch { return null; }

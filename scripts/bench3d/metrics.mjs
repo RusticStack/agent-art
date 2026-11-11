@@ -19,6 +19,33 @@ export function snapshotHome(src, dst) {
 
 const tryRun = async (engine, op, args) => { try { return { ok: true, value: await engine.run(op, args, 'agent') }; } catch (e) { return { ok: false, error: String(e.message || e).split('\n')[0].slice(0, 300) }; } };
 
+/**
+ * Metrics of the DELIVERED .glb (readModel from glbread.mjs): what the consumer of the asset gets.
+ * Materials and draw calls are reported here and compared across tool versions; no requirement
+ * encodes a tool threshold for them.
+ */
+export function deliveredMetrics(model, bytes = null) {
+  const json = model.json;
+  let primitives = 0;
+  for (const n of model.nodes) if (n.mesh !== undefined) primitives += (json.meshes?.[n.mesh]?.primitives || []).length;
+  const sockets = model.nodes.filter((n) => n.socket !== null || String(n.name).startsWith('socket_')).map((n) => String(n.name).replace(/^socket_/, ''));
+  return {
+    bytes,
+    triangles: model.triangles,
+    nodes: model.nodes.length,
+    mesh_nodes: model.nodes.filter((n) => n.mesh !== undefined).length,
+    materials: model.materials,
+    draw_calls: primitives,
+    textures: (json.textures || []).length,
+    images: (json.images || []).length,
+    animations: (json.animations || []).length,
+    skins: (json.skins || []).length,
+    sockets,
+    bounds_m: { min: model.bounds.min.map(r3), max: model.bounds.max.map(r3), size: model.bounds.size.map(r3) },
+    longest_m: r3(Math.max(...model.bounds.size)),
+  };
+}
+
 /** Subtree triangle sums for a rig node list [{name, parent, triangles}]. */
 export function subtreeTriangles(nodes) {
   const kids = new Map();
@@ -40,7 +67,7 @@ export function unwrapState(info) {
 }
 
 /** All metrics of one model on an engine (a snapshot). exportDir receives the scorer's own export. */
-export async function assetMetrics(engine, name, { exportDir, wantWalk = false } = {}) {
+export async function assetMetrics(engine, name, { exportDir, wantWalk = false, exportArgs = {} } = {}) {
   const out = { name, exists: false, builds: false };
   const list = await tryRun(engine, 'model_list', {});
   const listed = list.ok && list.value.models.some((m) => m.name === name);
@@ -90,7 +117,9 @@ export async function assetMetrics(engine, name, { exportDir, wantWalk = false }
   out.budget = b.ok ? { class: b.value.class, verdict: b.value.verdict, limit_triangles: b.value.budget?.triangles, draw_calls: b.value.draw_calls?.merged ?? null, materials: b.value.materials ?? null, advice: (b.value.advice || []).slice(0, 4) } : { error: b.error };
   // the scorer's own export: bounds in metres, materials, bytes
   const exportFile = path.join(exportDir, `${name}.glb`);
-  const ex = await tryRun(engine, 'model_export', { name, path: exportFile });
+  // the same options as the subject's export call (profile, scale, atlas ...), written to the scorer's own path
+  const safeArgs = Object.fromEntries(Object.entries(exportArgs || {}).filter(([k]) => !['path', 'name', 'action', 'out', 'too_large'].includes(k)));
+  const ex = await tryRun(engine, 'model_export', { ...safeArgs, name, path: exportFile });
   if (ex.ok) {
     const bu = ex.value.bounds_units || {};
     out.export = { bytes: ex.value.bytes, vertices: ex.value.vertices, nodes: ex.value.nodes, materials: ex.value.materials, atlased: ex.value.atlased ?? null, triangles: ex.value.triangles, animations: (ex.value.animations || []).length };

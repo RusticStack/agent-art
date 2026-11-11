@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import net from 'node:net';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -67,8 +69,7 @@ export function listBriefs() {
   return fs.readdirSync(BRIEF_DIR).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')).sort();
 }
 
-const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'materials_max', 'node', 'socket', 'parts_min', 'rig_nodes_min', 'clips_min', 'walk_check'];
-export const REQUIREMENT_TYPES = REQ_TYPES;
+export const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'components_min', 'rig_nodes_min', 'clips_min', 'part', 'socket', 'modules', 'walkable'];
 /** Structural check of a brief file; throws with the first problem. */
 export function validateBrief(b, id) {
   const bad = (m) => { throw new Error(`brief ${id}: ${m}`); };
@@ -82,6 +83,7 @@ export function validateBrief(b, id) {
   for (const r of b.requirements) {
     if (!r.id || seen.has(r.id)) bad(`requirement ids must be unique (got "${r.id}")`);
     seen.add(r.id);
+    if ((r.type === 'part' || r.type === 'socket') && !(r.names?.length || r.tokens?.length)) bad('requirement ' + r.id + ': a part needs names (exact) or tokens (whole-token synonyms)');
     if (!REQ_TYPES.includes(r.type)) bad(`requirement ${r.id}: unknown type "${r.type}" (types: ${REQ_TYPES.join(', ')})`);
   }
   if (!Array.isArray(b.soft)) bad('"soft" must be an array of reviewer criteria');
@@ -115,11 +117,21 @@ export const r2 = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.rou
 export const r3 = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : v);
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-/** The command-line prefix a subject uses for one CLI bridge call (bash and PowerShell forms). */
-export function bridgeCommands({ home, runId, port }) {
-  const bin = fwd(BIN);
-  const env = { AGENT_ART_HOME: fwd(home), AGENT_ART_PORT: String(port), AGENT_ART_DEBUG: 'full', AGENT_ART_DEBUG_SESSION: runId };
-  const bash = `${Object.entries(env).map(([k, v]) => `${k}="${v}"`).join(' ')} node "${bin}"`;
-  const ps = `${Object.entries(env).map(([k, v]) => `$env:${k}="${v}"`).join('; ')}; node "${bin}"`;
-  return { env, bash, powershell: ps };
+/** Short stable hash of any JSON value (sorted keys). */
+export const hashOf = (v) => crypto.createHash('sha1').update(stableStringify(v)).digest('hex').slice(0, 12);
+
+/** A free TCP port on 127.0.0.1 (unique per run: never the default server port). */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+  });
+}
+/** --port must be a usable unprivileged port that is not the default server port (7420). */
+export function validatePort(p) {
+  const n = Number(p);
+  if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error('--port must be an integer from 1024 to 65535 (got ' + JSON.stringify(p) + ')');
+  if (n === 7420) throw new Error('--port 7420 is the default Agent Art server port: a benchmark run must not share it (omit --port to get a free one)');
+  return n;
 }

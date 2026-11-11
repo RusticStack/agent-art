@@ -1,14 +1,17 @@
 // Contact sheet of the final models for the human reviewer: per model iso, front, side, back, top, a
-// detail close-up and the UV atlas (when there is one), 512 px cells, labelled, stacked in one PNG.
+// textured close-up of the brief's detail part (a placed camera, nothing isolated or recoloured) and the
+// UV atlas when there is one. Cells are 384 px with big labels drawn here (the engine's own labels are
+// 3x5 px: unreadable when the sheet is shown at full width).
 // Rendering goes through a renderer adapter (renderers/<id>.mjs, interface in renderers/software.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { packImages } from '../../src/sheet.js';
+import { FONT, FONT_H } from '../../src/doc.js';
 import { encodePNG } from '../../src/png.js';
 import { HERE } from './common.mjs';
 
 export const VIEW_IDS = ['iso', 'front', 'side', 'back', 'top'];
+const BG = [32, 35, 42, 255];
 
 export async function loadRenderer(id = 'software') {
   const file = path.join(HERE, 'renderers', `${id}.mjs`);
@@ -18,79 +21,126 @@ export async function loadRenderer(id = 'software') {
   return r;
 }
 
-/**
- * Pick the node for the detail close-up: the first node matching the brief's detail_focus pattern, else
- * the node with the most triangles (the largest-detail region), else null.
- */
-export function detailTarget(metrics, brief) {
-  const nodes = metrics.rig?.nodes || [];
-  if (brief?.detail_focus) {
-    const re = new RegExp(brief.detail_focus, 'i');
-    const hit = nodes.find((n) => re.test(n.name) && n.triangles > 0);
-    if (hit) return { node: hit.name, why: `first node matching ${brief.detail_focus}` };
+/** Text at an integer scale into an RGBA image. */
+function drawText(img, text, x, y, scale, color) {
+  for (const ch of String(text).toUpperCase()) {
+    const g = FONT[ch] || FONT['?'];
+    for (let gy = 0; gy < FONT_H; gy++) for (let gx = 0; gx < g[gy].length; gx++) {
+      if (g[gy][gx] !== '1') continue;
+      for (let sy = 0; sy < scale; sy++) for (let sx = 0; sx < scale; sx++) {
+        const px = x + gx * scale + sx, py = y + gy * scale + sy;
+        if (px >= 0 && py >= 0 && px < img.width && py < img.height) img.data.set(color, (py * img.width + px) * 4);
+      }
+    }
+    x += (g[0].length + 1) * scale;
   }
-  const best = [...nodes].sort((a, b) => b.triangles - a.triangles || (a.name < b.name ? -1 : 1))[0];
-  return best && best.triangles > 0 ? { node: best.name, why: 'node with the most triangles' } : null;
+}
+const textW = (text, scale) => [...String(text)].reduce((w, ch) => w + ((FONT[ch.toUpperCase()] || FONT['?'])[0].length + 1) * scale, 0);
+const blank = (w, h) => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < data.length; i += 4) data.set(BG, i); return { width: w, height: h, data }; };
+function blit(dst, src, x, y) {
+  for (let r = 0; r < src.height; r++) {
+    const row = src.data.subarray(r * src.width * 4, (r + 1) * src.width * 4);
+    for (let c = 0; c < src.width; c++) {
+      const a = row[c * 4 + 3];
+      if (!a) continue;
+      const o = ((y + r) * dst.width + x + c) * 4;
+      if (a === 255) dst.data.set(row.subarray(c * 4, c * 4 + 4), o);
+      else for (let k = 0; k < 3; k++) dst.data[o + k] = (row[c * 4 + k] * a + dst.data[o + k] * (255 - a)) / 255;
+    }
+  }
 }
 
-const stackRows = (images, gap = 8) => {
-  const W = Math.max(...images.map((i) => i.width));
-  const H = images.reduce((s, i) => s + i.height, 0) + gap * (images.length - 1);
-  const data = new Uint8ClampedArray(W * H * 4);
-  for (let i = 0; i < data.length; i += 4) data.set([32, 35, 42, 255], i);
-  let y = 0;
-  for (const img of images) { for (let r = 0; r < img.height; r++) data.set(img.data.subarray(r * img.width * 4, (r + 1) * img.width * 4), ((y + r) * W) * 4); y += img.height + gap; }
-  return { width: W, height: H, data };
-};
-
 /**
- * Build the sheet for up to `maxModels` models. models: [{name, metrics}] (metrics from metrics.mjs).
- * -> {file, width, height, bytes, renderer, models: [{name, cells: [labels], skipped: [..]}], notes: []}
+ * Build the sheet for up to `maxModels` models. models: [{name, triangles, builds, error?, detail?: {camera, label}, atlas?: {canvas, size}}].
+ * `detail.camera` is {pos, look, fov} in model pixel units, chosen by score.mjs from the delivered file's geometry.
+ * -> {file, width, height, bytes, renderer, models: [{name, cells, skipped}], notes: []}
  */
-export async function buildSheet({ engine, models, brief, outFile, renderer, size = 512, maxModels = 3 }) {
+export async function buildSheet({ engine, models, outFile, renderer, size = 384, maxModels = 3, columns = 4 }) {
   const R = typeof renderer === 'string' || !renderer ? await loadRenderer(renderer || 'software') : renderer;
-  const rows = [];
+  const blocks = [];
   const report = [];
   const notes = [];
+  const gap = 10, head = 44, lab = 34;
   for (const m of models.slice(0, maxModels)) {
     const ctx = { engine, model: m.name, size };
+    if (!m.builds) { notes.push(`${m.name}: does not build (${m.error || 'unknown error'}); no views`); report.push({ name: m.name, cells: [], skipped: ['all (model does not build)'] }); continue; }
     const items = [];
-    const cells = [];
-    const stat = `${m.name} ${m.metrics.triangles ?? '?'} tris`;
-    if (!m.metrics.builds) { notes.push(`${m.name}: does not build (${m.metrics.error || 'unknown error'}); no views`); report.push({ name: m.name, cells: [], skipped: ['all (model does not build)'] }); continue; }
     const skipped = [];
     let imgs = new Map();
     try { imgs = await R.views(ctx, VIEW_IDS); } catch (e) { notes.push(`${m.name}: views failed (${e.message.split('\n')[0]})`); }
-    for (const v of VIEW_IDS) {
-      const img = imgs.get(v);
-      if (img) { items.push({ img, label: v, sub: items.length ? null : stat }); cells.push(v); } else skipped.push(v);
-    }
-    // detail close-up: a node when there is one, else the first view's renderer fallback is the whole model
-    const target = detailTarget(m.metrics, brief);
+    for (const v of VIEW_IDS) { const img = imgs.get(v); if (img) items.push({ img, label: v }); else skipped.push(v); }
     let detail = null;
-    if (target && R.detail) { try { detail = await R.detail(ctx, target); } catch { detail = null; } }
-    if (detail) { items.push({ img: detail, label: `detail ${target.node}`, sub: target.why }); cells.push(`detail:${target.node}`); }
+    if (m.detail && R.detail) { try { detail = await R.detail(ctx, m.detail); } catch { detail = null; } }
+    if (detail) items.push({ img: detail, label: `detail ${m.detail.label || ''}`.trim() });
     else {
-      // no named part (or the renderer cannot isolate one): the 3/4 perspective stands in for the sixth view
-      skipped.push(target ? `detail:${target.node}` : 'detail (no named part)');
-      try { const g = (await R.views(ctx, ['game'])).get('game'); if (g) { items.push({ img: g, label: 'game (detail stand-in)', sub: '3/4 perspective' }); cells.push('game'); } } catch { /* the sheet still has five views */ }
+      skipped.push(m.detail ? `detail:${m.detail.label || 'camera'}` : 'detail (no part chosen)');
+      try { const g = (await R.views(ctx, ['game'])).get('game'); if (g) items.push({ img: g, label: 'game (detail stand-in)' }); } catch { /* the sheet still has the views */ }
     }
-    const canvas = m.metrics.unwrap?.state === 'atlas' ? m.metrics.unwrap.canvas : null;
-    if (canvas && R.atlas) {
+    if (m.atlas && R.atlas) {
       let a = null;
-      try { a = await R.atlas(ctx, canvas); } catch { a = null; }
-      if (a) { items.push({ img: a, label: 'uv atlas', sub: `${canvas} ${m.metrics.unwrap.size?.join('x') ?? ''}` }); cells.push('atlas'); }
+      try { a = await R.atlas(ctx, m.atlas.canvas); } catch { a = null; }
+      if (a) items.push({ img: a, label: `uv atlas ${m.atlas.size ?? ''}`.trim() });
     }
     if (skipped.length) notes.push(`${m.name}: no ${skipped.join(', ')}`);
-    if (!items.length) { report.push({ name: m.name, cells, skipped }); continue; }
-    rows.push(packImages(items, { cell: size, columns: 4, labels: true, checker: false }));
-    report.push({ name: m.name, cells, skipped });
+    report.push({ name: m.name, cells: items.map((i) => i.label), skipped });
+    if (!items.length) continue;
+    const cols = Math.min(columns, items.length), rows = Math.ceil(items.length / cols);
+    const W = cols * size + (cols + 1) * gap;
+    const H = head + rows * (size + lab + gap);
+    const block = blank(W, H);
+    drawText(block, `${m.name}  ${m.triangles ?? '?'} tris`, gap, 10, 4, [235, 238, 245, 255]);
+    items.forEach((it, i) => {
+      const cx = gap + (i % cols) * (size + gap), cy = head + Math.floor(i / cols) * (size + lab + gap);
+      drawText(block, it.label, cx, cy + 6, 3, [190, 200, 215, 255]);
+      const img = it.img.width > size || it.img.height > size ? fit(it.img, size) : it.img;
+      blit(block, img, cx + Math.floor((size - img.width) / 2), cy + lab);
+    });
+    blocks.push(block);
   }
   if (models.length > maxModels) notes.push(`sheet shows the first ${maxModels} of ${models.length} models`);
-  if (!rows.length) return { file: null, width: 0, height: 0, bytes: 0, renderer: R.id, models: report, notes: [...notes, 'no model could be rendered'] };
-  const sheet = rows.length === 1 ? rows[0] : stackRows(rows);
+  if (!blocks.length) return { file: null, width: 0, height: 0, bytes: 0, renderer: R.id, models: report, notes: [...notes, 'no model could be rendered'] };
+  const W = Math.max(...blocks.map((b) => b.width)), H = blocks.reduce((s, b) => s + b.height, 0);
+  const sheet = blank(W, H);
+  let y = 0;
+  for (const b of blocks) { blit(sheet, b, 0, y); y += b.height; }
   const png = encodePNG(sheet.width, sheet.height, sheet.data);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, png);
   return { file: outFile, width: sheet.width, height: sheet.height, bytes: png.length, renderer: R.id, models: report, notes };
+}
+
+/** Nearest-neighbour fit into a square box. */
+function fit(img, box) {
+  const f = Math.min(box / img.width, box / img.height);
+  const w = Math.max(1, Math.round(img.width * f)), h = Math.max(1, Math.round(img.height * f));
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const sx = Math.min(img.width - 1, Math.floor(x / f)), sy = Math.min(img.height - 1, Math.floor(y / f));
+    data.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4);
+  }
+  return { width: w, height: h, data };
+}
+
+/**
+ * The close-up camera for a delivered model: the component (among nodes whose name matches `focus`, a
+ * case-insensitive pattern from the brief) with the most visible area, seen from the direction it was
+ * best visible from; else the largest component. -> {camera:{pos,look,fov}, label} in px units, or null.
+ */
+export function detailCamera(ctx, focus, pxPerUnit) {
+  const { soup, vis, best, views, model } = ctx;
+  if (!soup.comps.length) return null;
+  let re = null;
+  try { re = focus ? new RegExp(focus, 'i') : null; } catch { re = null; }
+  const cands = soup.comps.filter((c) => (re ? re.test(c.name) : true));
+  const pool = cands.length ? cands : soup.comps;
+  const c = [...pool].sort((a, b) => (vis[b.id] - vis[a.id]) || (b.tris - a.tris) || (a.id - b.id))[0];
+  const v = views.find((x) => x.id === best[c.id]);
+  const dir = v ? (v.kind === 'persp' ? v.dir.map((x) => -x) : v.dir) : [0.6, 0.5, 0.62];
+  const radius = Math.max(0.05, Math.hypot(...c.bbox.max.map((x, i) => x - c.bbox.min[i])) / 2);
+  const fov = 40;
+  const dist = (radius * 1.8) / Math.tan((fov / 2) * Math.PI / 180);
+  const look = c.centre.map((x) => x * pxPerUnit);
+  const pos = c.centre.map((x, i) => (x + dir[i] * dist) * pxPerUnit);
+  void model;
+  return { camera: { pos, look, fov }, label: c.name };
 }

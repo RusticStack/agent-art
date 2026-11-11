@@ -4,20 +4,117 @@
   "class": "prop",
   "prompt": "I need a cargo crate for the hold of a space freighter, used as a prop that players walk around and sometimes open. It should look like a rugged, reusable shipping container made of metal and hard plastic, not a plain cube.\n\nIt is about 1.2 m long, 0.8 m wide and 0.7 m high. It has reinforced corners and edges, a lid that is its own piece (call it `lid`), two carry handles (one on each short side), at least two latches that hold the lid shut, and markings: a stencilled label or ID panel and some hazard striping that are visible on the lid and on at least one side.\n\nUse the agent-art tools. Name the model `crate` and export it as a .glb when you are happy with it.",
   "deliverables": {
-    "models": [{ "name": "crate", "role": "primary" }],
-    "exports": [{ "model": "crate", "format": "glb" }]
+    "models": [
+      {
+        "name": "crate",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "crate",
+        "format": "glb"
+      }
+    ]
   },
-  "budget": { "max_calls": 60, "max_minutes": 40 },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
   "requirements": [
-    { "id": "size_longest", "type": "size_longest_m", "min": 0.8, "max": 1.8, "why": "about 1.2 m long" },
-    { "id": "size_height", "type": "size_axis_m", "axis": "y", "min": 0.4, "max": 1.1, "why": "about 0.7 m high" },
-    { "id": "triangles", "type": "triangles", "min": 150, "max": 30000, "why": "a prop budget" },
-    { "id": "lid_node", "type": "node", "pattern": "lid|cover", "min_triangles": 12, "why": "the lid is its own node" },
-    { "id": "handle_node", "type": "node", "pattern": "handle|carry", "min_count": 2, "min_triangles": 12, "why": "two carry handles, each its own node" },
-    { "id": "latch_node", "type": "node", "pattern": "latch|clasp|lock|clip|catch", "min_count": 2, "min_triangles": 12, "why": "at least two latches hold the lid" },
-    { "id": "marking_node", "type": "node", "pattern": "mark|label|stencil|stripe|hazard|decal|plate|panel", "min_triangles": 2, "why": "markings exist as geometry or a named plate" },
-    { "id": "parts", "type": "parts_min", "min": 8, "why": "body, lid, corners, handles, latches, markings" },
-    { "id": "materials", "type": "materials_max", "max": 6, "why": "few draw calls" }
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 0.8,
+      "max": 1.8,
+      "why": "about 1.2 m long"
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 0.4,
+      "max": 1.1,
+      "why": "about 0.7 m high"
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 48,
+      "why": "more than a single box"
+    },
+    {
+      "id": "lid",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "lid"
+      ],
+      "min_visible": 0.02,
+      "position": {
+        "axis": "y",
+        "min": 0.7
+      },
+      "extent": {
+        "x": 0.6,
+        "z": 0.6
+      },
+      "why": "a lid on top that spans the crate"
+    },
+    {
+      "id": "handles",
+      "type": "part",
+      "critical": true,
+      "tokens": [
+        "handle",
+        "carry"
+      ],
+      "min_count": 2,
+      "min_visible": 0.003,
+      "ends": true,
+      "why": "two visible handles, one at each short end"
+    },
+    {
+      "id": "latches",
+      "type": "part",
+      "critical": true,
+      "tokens": [
+        "latch",
+        "clasp",
+        "catch",
+        "lock"
+      ],
+      "min_count": 2,
+      "min_visible": 0.003,
+      "position": {
+        "axis": "y",
+        "min": 0.35
+      },
+      "why": "at least two visible latches on the upper half"
+    },
+    {
+      "id": "markings",
+      "type": "part",
+      "tokens": [
+        "label",
+        "stencil",
+        "stripe",
+        "hazard",
+        "marking",
+        "decal",
+        "sticker"
+      ],
+      "min_count": 2,
+      "min_visible": 0.0015,
+      "why": "a label and hazard striping as visible pieces (painted-only markings are for the reviewer)"
+    },
+    {
+      "id": "detail",
+      "type": "components_min",
+      "min": 8,
+      "min_visible": 0.0015,
+      "why": "body, lid, corners, handles, latches and markings as separate visible pieces"
+    }
   ],
   "soft": [
     "It reads as a rugged cargo crate, with believable thickness: reinforced corners, a lid overhang and a base.",
@@ -28,5 +125,8 @@
     "One coherent surface: no texture seams where parts meet."
   ],
   "detail_focus": "latch|clasp|lock",
-  "critique": { "class": "prop" }
+  "critique": {
+    "class": "prop",
+    "style": "smooth"
+  }
 }
