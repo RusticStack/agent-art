@@ -25,11 +25,9 @@
   "ship": "lancer",
   "triangles": 5502,
   "materials": 21,
-  "warnings": [
-   "gear gear: the centre of mass (z -38.38 px) is 4.38 px outside the stance; the ship would tip onto its tail. Fix: move the main legs aft (legs:[[x,z],..]) or the heavy parts forward"
-  ],
+  "warnings": [],
   "stance": [
-   "3 legs (custom): every foot at y 0 px (level); wheelbase 139 px, track 88 px; struts 50 px-58.3 px long, 5.76 px thick; centre of mass z -38.38 px, 4.38 px BEHIND the main legs, 4.38 px OUTSIDE the stance"
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 159 px, track 88 px; struts 50 px-58.3 px long, 5.76 px thick; centre of mass z -38.56 px, 15.44 px ahead of the main legs, 15.44 px inside the stance"
   ]
  },
  {
