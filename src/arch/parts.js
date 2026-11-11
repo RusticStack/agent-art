@@ -16,7 +16,7 @@ import { add, sub, mul, dot, cross, len, norm } from '../model/frames.js';
 import {
   UPM, Y, r3, m3, num, count, oneOf, arcSegs, arcOf, fullArc, arcPts, angleOf, inGap, gapsOf, pathPts, pathLength, pointAt, subPath,
   ellipsePts, roundRectPts, customLoop, offsetLoops, maxInset, bbox2, centroid2, layeredSolid, vsweep, beamBox, frustum, lathe, prism2d,
-  chainsAlong, framesFor, frameSweep, rrect, circle2, walkRects, walkQuad, finish,
+  chainsAlong, framesFor, frameSweep, rrect, circle2, walkRects, walkQuad, finish, filletPts,
 } from './geom.js';
 import { area2 } from '../poly2d.js';
 
@@ -102,11 +102,12 @@ function railingInto(m, R, ctx, path, closed, o) {
     for (let k = 0; k < st.length - (closed ? 0 : 1); k++) {
       const s0 = st[k] + gap, s1 = (k + 1 < st.length ? st[k + 1] : L) - gap;
       if (s1 - s0 < 0.1 * U) continue;
-      vsweep(gm, R.glassTex, subPath(path, closed, s0, s1), () => [[-0.01 * U, y0], [0.01 * U, y0], [0.01 * U, y1], [-0.01 * U, y1]], {});
+      vsweep(gm, R.glassTex, subPath(path, closed, s0, s1), () => rrect(0.02 * U, y1 - y0, 0.0095 * U, 1, (y0 + y1) / 2), {});
     }
   } else if (infill === 'bars') {
     const nb = Math.max(1, Math.round(L / (0.12 * U))), y0 = 0.12 * U, y1 = h - railH;
-    const proto = beamBox(new Mesh(), R.main, [0, y0, 0], [0, y1, 0], 0.02 * U, 0.02 * U, [0, 0, 1]);
+    // hexagonal bar (reads round, no razor edge)
+    const proto = lathe(new Mesh(), R.main, [0, y0, 0], [0, y1, 0], [[0.011 * U, 0], [0.011 * U, 1]], 6);
     const at = [];
     for (let k = 1; k < nb; k++) { const s = (k * L) / nb; if (st.some((x) => Math.abs(x - s) < 0.05 * U)) continue; at.push(pointAt(path, closed, s).p); }
     members(m, proto, at, o.instanced, 'railing_bar');
@@ -206,11 +207,18 @@ export function platform(a, ctx) {
   else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = num(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.accent], [ld, -t]]; }
   else { const kc = Math.min(kh * 0.4, kw * 0.3); prof = [[kw, 0, R.accent], [kw, kh, R.accent], [kc, kh, R.accent], [0, kh - kc, R.main], [0, -t]]; }
   if (prof.some((p) => p[0] >= mi * 0.9)) throw new Error(`platform: the edge (${bevelFmt(Math.max(...prof.map((p) => p[0])))} in from the outline) is too wide for a platform this small (${bevelFmt(mi)} from edge to middle). Fix: a smaller kerb_w / lip or a bigger platform`);
-  const layers = prof.map(([o, y, tex]) => ({ y, loops: offsetLoops(base, o), tex, o }));
   // under-structure
   const ringy = reg.shape === 'ring' || reg.shape === 'arc';
   const under = oneOf(a.under, ringy ? 'ribs' : 'keel', ['keel', 'ribs', 'pylons', 'none'], 'under');
   const depth = num(a.depth, under === 'pylons' ? 6 * U : ringy ? Math.max(U, Math.min(4 * U, mi * 1.6)) : Math.max(1.5 * U, Math.min(10 * U, mi * 0.7)), 'depth', { min: 0 });
+  // soft edges: the convex corners of the edge profile are rounded (a short run inward is added at the top
+  // and, on a flat underside, at the bottom, so the deck and underside edges round too)
+  const rf = Math.min(0.05 * U, t * 0.15, mi * 0.02);
+  if (edge !== 'kerb' && edge !== 'chamfer' && edge !== 'round') prof.unshift([prof[0][0] + 3 * rf, 0, prof[0][2]]);
+  if (!(under === 'keel' && depth > 0)) { const l = prof[prof.length - 1]; prof[prof.length - 1] = [l[0], l[1], R.main]; prof.push([l[0] + 3 * rf, l[1]]); }
+  const convex = prof.map((B, i) => { if (!i || i === prof.length - 1) return false; const A = prof[i - 1], C = prof[i + 1], d1 = [A[0] - B[0], B[1] - A[1]], d2 = [B[0] - C[0], C[1] - B[1]]; const cr = d1[0] * d2[1] - d1[1] * d2[0], tn = Math.acos(Math.max(-1, Math.min(1, (d1[0] * d2[0] + d1[1] * d2[1]) / (Math.hypot(...d1) * Math.hypot(...d2) || 1)))); return cr < 0 && tn > (40 * Math.PI) / 180; });
+  prof = filletPts(prof, convex.flatMap((c, i) => (c ? [i] : [])), rf, 2);
+  const layers = prof.map(([o, y, tex]) => ({ y, loops: offsetLoops(base, o), tex, o }));
   const taper = num(a.taper, 0.25, 'taper', { min: 0.02, max: 1 });
   let bottomTex = R.main, keelInfo = null;
   if (under === 'keel' && depth > 0) {
@@ -242,7 +250,7 @@ export function platform(a, ctx) {
         const prof2 = [[0, yU + 0.01 * U]];
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * wd; prof2.push([u, yU - depth * (0.3 + 0.7 * Math.sin((Math.PI * u) / wd))]); }
         prof2.push([wd, yU + 0.01 * U]);
-        prism2d(m, R.main, prof2, mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw);
+        prism2d(m, R.main, prof2, mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
         list.push(ang);
       }
       memberInfo = { ribs: n };
@@ -266,7 +274,7 @@ export function platform(a, ctx) {
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * Lr; prof2.push([u, yU - depth * (0.15 + 0.85 * Math.sin(((Math.PI / 2) * u) / Lr))]); }
         prof2.push([Lr, yU + 0.01 * U]);
         const dir = [D[0], 0, D[1]];
-        prism2d(m, R.main, prof2, P3(B), dir, [-dir[2], 0, dir[0]], rw);
+        prism2d(m, R.main, prof2, P3(B), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
       }
       frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], yU - depth * 1.08, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
       memberInfo = { ribs: n, hub_r_m: m3(hubR) };
@@ -531,7 +539,7 @@ export function curved_wall(a, ctx) {
   // solid wall between the bands, glass inside them
   let y = 0;
   for (const [y0, y1] of [...bands, [h, h]]) {
-    if (y0 - y > 1e-6) notes.push(...vsweep(m, R.main, pts, () => rect(-th / 2, th / 2, y, y0), { closed }).notes);
+    if (y0 - y > 1e-6) notes.push(...vsweep(m, R.main, pts, () => rrect(th, y0 - y, Math.min(0.03 * U, th * 0.15, (y0 - y) * 0.2), 2, (y + y0) / 2), { closed }).notes);
     if (y1 > y0) vsweep(gm, R.glassTex, pts, () => rect(-0.015 * U, 0.015 * U, y0, y1), { closed });
     y = y1;
   }
@@ -546,10 +554,11 @@ export function curved_wall(a, ctx) {
       const q = pointAt(pts, closed, s), S = norm(cross(Y, q.T)), T = norm([q.T[0], 0, q.T[2]]);
       const sIn = !closed && (s < 1e-6 || s > L - 1e-6) ? (s < 1e-6 ? mw / 2 : -mw / 2) : 0;
       const p = add(q.p, mul(T, sIn));
-      for (const [y0, y1] of bands) { beamBox(m, R.dark, [p[0], p[1] + y0, p[2]], [p[0], p[1] + y1, p[2]], mw, th * 0.7, S); nM++; }
+      // chamfered mullion (no razor edge): profile across the wall (S, up), thickness mw along the wall
+      for (const [y0, y1] of bands) { prism2d(m, R.dark, rect(-th * 0.35, th * 0.35, y0, y1), p, S, T, mw, Math.min(0.02 * U, mw * 0.25)); nM++; }
     }
   }
-  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; notes.push(...vsweep(m, R.accent, pts, () => rect(-cw, cw, h, h + 0.12 * U), { closed }).notes); }
+  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; notes.push(...vsweep(m, R.accent, pts, () => rrect(2 * cw, 0.12 * U, 0.03 * U, 2, h + 0.06 * U), { closed }).notes); }
   addGlass(m, gm, ctx);
   m.bodyStats = { kind: 'curved_wall', length_m: m3(L), h_m: m3(h + (a.coping !== false ? 0.12 * U : 0)), thickness_m: m3(th), window_bands_m: bands.map(([p, q]) => [m3(p), m3(q)]), mullions: nM, closed, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
@@ -583,9 +592,9 @@ export function glass_tower(a, ctx) {
     const L = base.map(([x, z]) => [(x * c - z * sn) * s, (x * sn + z * c) * s]);
     return out ? offsetLoops([L], -out)[0] : L;
   };
-  // stack bottom-up: slab (out e) then glass (out 0) per floor; band textures between rows
+  // stack bottom-up: slab (out e) then glass (out 0) per floor; texUp = the band up to the next row
   const Lb = [], texUp = [];
-  const push = (y, floor, out, texToNext) => { Lb.push({ y, loops: [loopAt(y, floor, out)] }); texUp.push(texToNext); };
+  const push = (y, floor, out, texToNext) => { Lb.push([-out, y, floor]); texUp.push(texToNext); };
   for (let f = 0; f < nf; f++) {
     const y0 = f * fh;
     push(y0, f, e, R.main); push(y0 + sb, f, e, R.main); push(y0 + sb, f, 0, R.glassTex); push(y0 + fh, f, 0, R.main);
@@ -593,9 +602,15 @@ export function glass_tower(a, ctx) {
   const crown = oneOf(a.crown, 'ring', ['ring', 'spire', 'cornice', 'none'], 'crown');
   const ce = crown === 'cornice' ? e * 2.5 + 0.3 * U : e, rt = crown === 'cornice' ? sb * 1.6 : sb;
   push(H, nf - 1, ce, R.main); push(H + rt, nf - 1, ce, R.main);
-  // top-first layers for layeredSolid; glass bands go to the glass mesh afterwards
-  const layers = Lb.map((L, i) => ({ ...L, tex: texUp[i - 1] ?? R.main })).reverse();
-  for (let i = 0; i < layers.length; i++) layers[i].tex = texUp[Lb.length - 2 - i] ?? R.main;
+  // top-first profile [inset (- out), y, band texture down to the next row, floor]; the slab and roof edges
+  // are rounded (soft edges), a short run inward on the roof rounds the roof edge too
+  let prof = Lb.map((L, i) => [L[0], L[1], texUp[i - 1] ?? R.main, L[2]]).reverse();
+  for (let i = 0; i < prof.length; i++) prof[i][2] = texUp[Lb.length - 2 - i] ?? R.main;
+  const rf = Math.min(0.06 * U, e * 0.45, sb * 0.3);
+  prof.unshift([prof[0][0] + 3 * rf, prof[0][1], R.main, prof[0][3]]);
+  const convexAt = prof.map((B, i) => { if (!i || i === prof.length - 1) return false; const A = prof[i - 1], C = prof[i + 1], d1 = [A[0] - B[0], B[1] - A[1]], d2 = [B[0] - C[0], C[1] - B[1]]; return d1[0] * d2[1] - d1[1] * d2[0] < -1e-9; });
+  prof = filletPts(prof, convexAt.flatMap((c, i) => (c ? [i] : [])), rf, 2);
+  const layers = prof.map(([o, y, tex, floor]) => ({ y, loops: [loopAt(y, floor, -o)], tex }));
   const body = new Mesh();
   layeredSolid(body, layers, { top: R.main, bottom: R.main });
   for (const [k, g] of body.groups) { if (g.tex === R.glassTex) { const gg = new Mesh(); gg.groups.set(k, g); addGlass(m, gg, ctx); } else { const gg = new Mesh(); gg.groups.set(k, g); m.add(gg); } }
@@ -646,12 +661,12 @@ export function ramp_path(a, ctx) {
   const { pts } = partPath(a, 'ramp_path', () => ({ pts: [[0, 0, 0], [0, rise, Ln]], closed: false }));
   if (a.r !== undefined) { const ri = num(a.rise, 0.5 * U, 'rise'); pts.forEach((p, i) => { p[1] = (ri * i) / (pts.length - 1); }); }
   const w = num(a.w, 2 * U, 'w', { gt: 0.3 * U }), th = num(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
-  notes.push(...vsweep(m, R.main, pts, () => [[-w / 2, -th], [w / 2, -th], [w / 2, 0], [-w / 2, 0]], {}).notes);
+  notes.push(...vsweep(m, R.main, pts, () => rrect(w, th, Math.min(0.05 * U, th * 0.3), 2, -th / 2), {}).notes);
   let maxSlope = 0;
   for (let i = 1; i < pts.length; i++) { const dy = pts[i][1] - pts[i - 1][1], dh = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]); if (dh > 1e-9) maxSlope = Math.max(maxSlope, Math.atan2(Math.abs(dy), dh) / D2R); }
   if (maxSlope > 15) notes.push(`steepest part ${r3(maxSlope)} deg: steep for a walkway (games keep ramps under 15 deg, accessible ramps under 5). Fix: a longer path or stair_path`);
   const lat = (p, i, off) => { const a0 = pts[Math.max(0, i - 1)], b0 = pts[Math.min(pts.length - 1, i + 1)], S = norm(cross(Y, norm(sub(b0, a0)))); return add(p, mul(S, off)); };
-  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.accent, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => [[-0.1 * U, -0.02 * U], [0.1 * U, -0.02 * U], [0.1 * U, 0.12 * U], [-0.1 * U, 0.12 * U]], {}).notes);
+  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.accent, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => rrect(0.2 * U, 0.14 * U, 0.03 * U, 2, 0.05 * U), {}).notes);
   const rail = a.railing === true ? 'both' : oneOf(a.railing, 'none', ['none', 'both', 'left', 'right'], 'railing');
   if (rail !== 'none') for (const sd of rail === 'both' ? [1, -1] : rail === 'right' ? [1] : [-1]) railingInto(m, roles({ ...a, color: a.rail_color ?? ARCH_COLORS.metal }, ctx), ctx, pts.map((p, i) => lat(p, i, sd * (w / 2 - (a.kerbs ? 0.1 : 0.08) * U))), false, railOpts(a));
   if (a.walkable !== false) {
@@ -765,7 +780,9 @@ export function stair_path(a, ctx) {
   const densify = (C) => { const out = [C[0]]; for (let i = 1; i < C.length; i++) { const p = C[i - 1], q = C[i], nn = Math.max(1, Math.ceil(Math.abs(q[0] - p[0]) / (0.5 * U))); for (let j = 1; j <= nn; j++) out.push([p[0] + ((q[0] - p[0]) * j) / nn, p[1] + ((q[1] - p[1]) * j) / nn]); } return out.map(([x, yy]) => [Math.min(x, Lp), yy]); };
   const yOff = y0;
   const sm = new Mesh();
-  chainsAlong(sm, () => R.main, densify(top), densify(bot), plan, w);
+  // soft nosings: the convex riser-to-tread corners are rounded (2 cm)
+  const noses = top.flatMap((p, i) => (i > 0 && i < top.length - 1 && Math.abs(top[i - 1][0] - p[0]) < 1e-9 && p[1] > top[i - 1][1] && top[i + 1][0] > p[0] ? [i] : []));
+  chainsAlong(sm, () => R.main, densify(filletPts(top, noses, Math.min(0.02 * U, r * 0.2, t * 0.1), 2)), densify(bot), plan, w);
   if (yOff) sm.transform(mT(0, yOff, 0));
   m.add(sm);
   // railings along the nosing line, posts standing on the treads

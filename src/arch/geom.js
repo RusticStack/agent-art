@@ -353,19 +353,29 @@ export function lathe(m, tex, a, b, prof, sides) {
 }
 /**
  * A side profile [[u, y], ..] (closed, any winding) extruded th across: the plane through O spanned by U
- * (horizontal) and world up, thickness along W. Ribs, fins, keels.
+ * (horizontal) and world up, thickness along W. Ribs, fins, keels. ch > 0 chamfers the two flat faces'
+ * rims by ch (45 degrees), so the blade has no razor edge.
  */
-export function prism2d(m, tex, prof0, O, U, W, th) {
+export function prism2d(m, tex, prof0, O, U, W, th, ch = 0) {
   const prof = area2(prof0) < 0 ? prof0.slice().reverse() : prof0;
+  // a thin or folded profile takes a smaller chamfer (half its safe inset), never an inverted rim
+  const c = ch > 0 ? Math.max(0, Math.min(ch, th * 0.4, maxOffset(prof) * 0.5)) : 0;
+  const ins = c > 0 ? offsetPoly(prof, c) : prof;
   const at = (p, w) => add(O, add(add(mul(U, p[0]), mul(Y, p[1])), mul(W, w)));
   const tris = triangulate(prof);
   // the profile plane's own normal: U x Y; front face along +W when W agrees with it
   const pn = cross(U, Y), sgn = dot(pn, W) >= 0 ? 1 : -1;
-  m.polygon(tex, prof.map((p) => at(p, th / 2)), mul(W, 1), UV0(prof.length), sgn > 0 ? tris : tris.map(([a, b, c]) => [a, c, b]), 1);
-  m.polygon(tex, prof.map((p) => at(p, -th / 2)), mul(W, -1), UV0(prof.length), tris, 1);
+  m.polygon(tex, ins.map((p) => at(p, th / 2)), mul(W, 1), UV0(ins.length), sgn > 0 ? tris : tris.map(([a, b, cc]) => [a, cc, b]), 1);
+  m.polygon(tex, ins.map((p) => at(p, -th / 2)), mul(W, -1), UV0(ins.length), tris, 1);
+  const h = th / 2 - c;
   for (let j = 0; j < prof.length; j++) {
-    const a = prof[j], b = prof[(j + 1) % prof.length], du = b[0] - a[0], dy = b[1] - a[1];
-    faceOut(m, tex, [at(a, th / 2), at(b, th / 2), at(b, -th / 2), at(a, -th / 2)], add(mul(U, dy), mul(Y, -du)));
+    const j1 = (j + 1) % prof.length, a = prof[j], b = prof[j1], du = b[0] - a[0], dy = b[1] - a[1];
+    const out = norm(add(mul(U, dy), mul(Y, -du)));
+    faceOut(m, tex, [at(a, h), at(b, h), at(b, -h), at(a, -h)], out);
+    if (c > 0) {
+      faceOut(m, tex, [at(ins[j], th / 2), at(ins[j1], th / 2), at(b, h), at(a, h)], add(out, W));
+      faceOut(m, tex, [at(a, -h), at(b, -h), at(ins[j1], -th / 2), at(ins[j], -th / 2)], add(out, mul(W, -1)));
+    }
   }
   return m;
 }
@@ -435,6 +445,35 @@ export function frameSweep(m, tex, F, ring, { closed = false, crease = 40 } = {}
   const lm = loftCore({ F, M: r.length, closed, arc, ring2d: () => r, secOf: () => 0, caps: closed ? { start: 'open', end: 'open' } : { start: 'flat', end: 'flat' }, capLen: { start: 0, end: 0 }, side: tex, cap: tex, crease, sOf: (i) => i / Math.max(1, F.length - 1) });
   m.add(lm);
   return lm.notes || [];
+}
+
+/**
+ * Round the corners at indices idx of an open 2D polyline [[x, y, ...extra], ..] with radius r in n
+ * segments (the radius shrinks where the neighbouring runs are short; the corner's extra fields ride
+ * on its arc points). Soft edges: an edge between two arc segments turns by at most 90 / n degrees.
+ */
+export function filletPts(P, idx, r, n = 2) {
+  const out = [];
+  P.forEach((B, i) => {
+    if (!idx.includes(i) || i === 0 || i === P.length - 1 || !(r > 0)) { out.push(B); return; }
+    const A = P[i - 1], C = P[i + 1];
+    const u1 = [A[0] - B[0], A[1] - B[1]], u2 = [C[0] - B[0], C[1] - B[1]], l1 = Math.hypot(...u1), l2 = Math.hypot(...u2);
+    if (l1 < 1e-9 || l2 < 1e-9) { out.push(B); return; }
+    u1[0] /= l1; u1[1] /= l1; u2[0] /= l2; u2[1] /= l2;
+    const half = Math.acos(Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]))) / 2;
+    if (half < 1e-3 || half > Math.PI / 2 - 1e-3) { out.push(B); return; }
+    let d = r / Math.tan(half), rr = r;
+    const dMax = 0.45 * Math.min(l1, l2);
+    if (d > dMax) { d = dMax; rr = d * Math.tan(half); }
+    const bl = Math.hypot(u1[0] + u2[0], u1[1] + u2[1]), bis = [(u1[0] + u2[0]) / bl, (u1[1] + u2[1]) / bl], cd = rr / Math.sin(half);
+    const c = [B[0] + bis[0] * cd, B[1] + bis[1] * cd];
+    const a1 = Math.atan2(B[1] + u1[1] * d - c[1], B[0] + u1[0] * d - c[0]), a2 = Math.atan2(B[1] + u2[1] * d - c[1], B[0] + u2[0] * d - c[0]);
+    let da = a2 - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    for (let k = 0; k <= n; k++) { const a = a1 + (da * k) / n; out.push([c[0] + rr * Math.cos(a), c[1] + rr * Math.sin(a), ...B.slice(2)]); }
+  });
+  return out;
 }
 
 // ---------- sections ----------

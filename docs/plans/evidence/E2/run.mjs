@@ -31,6 +31,20 @@ function call(args, png = null) {
   log(out.length > 6000 ? `${out.slice(0, 6000)} ..(${out.length} chars)` : out);
   try { return JSON.parse(out); } catch { return { raw: out }; }
 }
+/** The P0.6 critique of a built place (art_asset critique, not counted as a build call) -> one summary line */
+function critique(name) {
+  const f = path.join(home, `crit_${name}.json`);
+  fs.writeFileSync(f, JSON.stringify({ action: 'critique', name }));
+  let out;
+  try { out = execFileSync('node', ['bin/agent-art.js', 'tool', 'art_asset', `@${f}`], { cwd: REPO, env: { ...process.env, AGENT_ART_HOME: home }, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { out = `${e.stdout || ''}${e.stderr || ''}`; }
+  out = out.split('\n').filter((l) => !l.startsWith('note:')).join('\n').trim();
+  log(`$ art_asset {"action":"critique","name":"${name}"}`);
+  log(out.length > 4000 ? `${out.slice(0, 4000)} ..(${out.length} chars)` : out);
+  try {
+    const r = JSON.parse(out), bad = (r.issues || []).filter((i) => i.severity !== 'info').map((i) => `${i.id} ${i.part ?? (i.parts || []).join('+')}`);
+    return `critique ${r.score} ${r.verdict}${bad.length ? ` (${bad.join(', ')})` : ''}`;
+  } catch { return 'critique: no reply'; }
+}
 const def = (name) => JSON.parse(fs.readFileSync(path.join(E2, 'defs', `${name}.json`), 'utf8'));
 const LOOK = { renderer: 'three', figure: true, fog: { color: '#f3d9cc', start: 60, end: 600 }, sky: { top: '#8fb8dc', horizon: '#f6dccb', ground: '#f0d8cc' } };
 const summary = [];
@@ -39,7 +53,7 @@ function place(name, defName, shots, png, extraViews = null) {
   const c = call(def(defName));
   const p = call({ action: 'preview', name, shots, ...LOOK, size: 512 }, png);
   if (extraViews) call({ action: 'preview', name, views: extraViews, ...LOOK, size: 640 }, png.replace('.png', '_close.png'));
-  summary.push(`${name}: ${n - n0} calls (create + preview${extraViews ? ' + close-up preview' : ''}), ${c.triangles} triangles, parts ${(c.parts || []).map((x) => `${x.type} ${x.triangles}`).join(', ')}; walkable ${p.walkable?.source ?? '?'}`);
+  summary.push(`${name}: ${n - n0} calls (create + preview${extraViews ? ' + close-up preview' : ''}), ${c.triangles} triangles, parts ${(c.parts || []).map((x) => `${x.type} ${x.triangles}`).join(', ')}; walkable ${p.walkable?.source ?? '?'}; ${critique(name)}`);
 }
 // the acceptance place: a sweeping canopy over a ring platform with a railing and a stair (the help example)
 place('ring_plaza', 'ring_plaza', ['eye', 'plan', 'aerial'], 'ring_plaza.png', [{ pos: [5, 1.7, 24], look: [0, 2.5, 13], fov: 60, label: 'stair from the deck' }, { pos: [-14, 4.1, 6], look: [2, 6, -8], fov: 70, label: 'under the canopy' }, { pos: [30, 4, 30], look: [0, 3, 0], fov: 45, label: 'approach' }]);
