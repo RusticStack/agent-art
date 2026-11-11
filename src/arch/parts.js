@@ -8,15 +8,16 @@
 import { Mesh } from '../model/mesh.js';
 import { mT } from '../model/math.js';
 import { applyMaterial, moveFaces } from '../model/surfaces.js';
-import { unknownOptions, anyTypeOption, unknownMessage } from '../model/options.js';
+import { unknownOptions, anyTypeOption, unknownMessage, editDistance } from '../model/options.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
-import { bevelFmt } from '../model/bevel.js';
+import { bevelFmt, AUTO_FLOOR_M } from '../model/bevel.js';
+import { curClass } from '../model/style.js';
 import { spineCurve } from '../model/frames.js';
 import { add, sub, mul, dot, cross, len, norm } from '../model/frames.js';
 import {
   UPM, Y, r3, m3, num, count, oneOf, arcSegs, arcOf, fullArc, arcPts, angleOf, inGap, gapsOf, pathPts, pathLength, pointAt, subPath,
   ellipsePts, roundRectPts, customLoop, offsetLoops, maxInset, bbox2, centroid2, layeredSolid, vsweep, beamBox, frustum, lathe, prism2d,
-  chainsAlong, framesFor, frameSweep, rrect, circle2, walkRects, walkQuad, finish, filletPts,
+  chainsAlong, framesFor, frameSweep, rrect, circle2, walkRects, walkQuad, finish, filletPts, numL,
 } from './geom.js';
 import { area2 } from '../poly2d.js';
 
@@ -27,12 +28,33 @@ export const ARCH_COLORS = { color: '#eeece6', accent: '#2a9d98', dark: '#3b424a
 
 // ---------- shared ----------
 // A key no part type knows is a typo: an error naming the nearest option. A key another part type uses
-// (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention).
+// (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention), unless
+// it is one letter away from an option of this part (colour for color): that is a typo too.
 function check(a, type) {
   const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
-  const typo = u.filter((x) => !anyTypeOption(x.key, docs)), other = u.filter((x) => anyTypeOption(x.key, docs));
+  const isTypo = (x) => !anyTypeOption(x.key, docs) || (x.near && x.key.length >= 4 && editDistance(x.key, x.near) <= 1);
+  const typo = u.filter(isTypo), other = u.filter((x) => !isTypo(x));
   if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Options: art_help {topic:"3d", section:"architecture"}`);
   return other.map((x) => `option "${x.key}" does nothing on ${type}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
+}
+/**
+ * Edge treatment from the bevel option (P1.1 numbers): undefined | "auto" = the class floor (structure 3 cm,
+ * prop 6 mm ..) or the part's own designed rounding when that is larger; a number | {width} = that width;
+ * false | 0 | "none" = square edges. -> {mode, w}
+ */
+function edgesOf(a) {
+  const b = a.bevel;
+  if (b === undefined || b === null || b === 'auto' || b === true) return { mode: 'auto' };
+  if (b === false || b === 0 || b === 'none') return { mode: 'off' };
+  if (typeof b === 'object') return { mode: 'w', w: numL(b.width, 0, 'bevel.width', { min: 0 }) };
+  if (typeof b === 'string') throw new Error(`bevel must be "auto", a width, {width} or false (got ${JSON.stringify(b)})`);
+  return { mode: 'w', w: numL(b, 0, 'bevel', { min: 0 }) };
+}
+/** Edge radius for a member whose thinnest side is thin (dflt = the part's designed rounding). */
+function er(E, thin, dflt = 0) {
+  if (E.mode === 'off') return Math.min(0.001 * U, thin * 0.05);
+  if (E.mode === 'w') return Math.max(Math.min(E.w, 0.45 * thin), Math.min(0.001 * U, thin * 0.05));
+  return Math.min(Math.max(dflt, (AUTO_FLOOR_M[curClass()] ?? 0.006) * U), 0.45 * thin);
 }
 /** Role textures of a part: main, accent, dark and a glass material (its own glTF material). */
 function roles(a, ctx, main = ARCH_COLORS.color) {
@@ -42,6 +64,8 @@ function roles(a, ctx, main = ARCH_COLORS.color) {
 /** Faces built into gm become the glass material (translucent, double-sided). */
 function addGlass(m, gm, ctx) { if (gm.triangles) m.add(applyMaterial(gm, { glass: true }, ctx)); }
 const P3 = (p, y = 0) => [p[0], y, p[1]];
+/** Height of a placement vector (the part's at, already in model units): where the part sits over y 0. */
+const placeY = (v) => (Array.isArray(v) ? Number(v[1]) || 0 : 0);
 /** Instanced or merged copies of a member mesh at translations. */
 function members(m, proto, at, instanced, key) {
   if (!at.length) return;
@@ -50,14 +74,33 @@ function members(m, proto, at, instanced, key) {
 }
 const tris = (m) => m.triangles + (m.gpu || []).reduce((s, g) => s + g.mesh.triangles * g.mats.length, 0);
 /** Plan path of a part: path:[[x,y,z],..] | r + arc (a circle arc at y 0) | the default. -> {pts, closed, ring?} */
-function partPath(a, type, def) {
+function partPath(a, type, def, opt = {}) {
+  const res = partPath0(a, type, def, opt);
+  if (pathLength(res.pts, res.closed) < 0.01 * U) throw new Error(`${type}: the path has no length (its points coincide). Fix: give points at least a few cm apart, or r + arc`);
+  if (opt.noCross) {
+    // a swept section cannot pass through itself: a plan that crosses itself is an error, not a broken mesh
+    const P = res.pts, n = P.length, segs = res.closed ? n : n - 1;
+    const X = (p, q, r, s) => { const d = (q[0] - p[0]) * (s[2] - r[2]) - (q[2] - p[2]) * (s[0] - r[0]); if (Math.abs(d) < 1e-12) return false; const t = ((r[0] - p[0]) * (s[2] - r[2]) - (r[2] - p[2]) * (s[0] - r[0])) / d, u = ((r[0] - p[0]) * (q[2] - p[2]) - (r[2] - p[2]) * (q[0] - p[0])) / d; return t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6; };
+    for (let i = 0; i < segs; i++) for (let j = i + 2; j < segs; j++) {
+      if (res.closed && i === 0 && j === segs - 1) continue;
+      const a0 = P[i], a1 = P[(i + 1) % n], b0 = P[j], b1 = P[(j + 1) % n];
+      if (X(a0, a1, b0, b1) && Math.abs(((a0[1] + a1[1]) - (b0[1] + b1[1])) / 2) < 1.5 * U) throw new Error(`${type}: the path crosses itself in plan near [${bevelFmt(b0[0])}, ${bevelFmt(b0[2])}]: a swept ${type} cannot pass through itself. Fix: reorder the points, or split it into two ${type} parts`);
+    }
+  }
+  return res;
+}
+function partPath0(a, type, def, { segUsed = false } = {}) {
   if (a.path !== undefined && a.r !== undefined) throw new Error(`${type}: give path (any curve) or r + arc (a circle), not both`);
-  if (a.path !== undefined) return { ...pathPts(a.path, 'path', { closed: !!a.closed, curve: oneOf(a.curve, 'catmull', ['catmull', 'linear'], 'curve') }) };
+  if (a.path !== undefined) {
+    const curve = oneOf(a.curve, 'catmull', ['catmull', 'linear'], 'curve'), straight = curve === 'linear' || (Array.isArray(a.path) && a.path.length === 2);
+    return { ...pathPts(a.path, 'path', { closed: !!a.closed, curve, segments: segUsed && straight ? undefined : a.segments }) };
+  }
   if (a.r !== undefined) {
-    const r = num(a.r, 0, 'r', { gt: 0 }), A = arcOf(a.arc), full = fullArc(A);
+    const r = numL(a.r, 0, 'r', { gt: 0 }), A = arcOf(a.arc), full = fullArc(A);
     return { pts: arcPts(r, A, arcSegs(r, ((A[1] - A[0]) * Math.PI) / 180, a.segments)).map((p) => P3(p)), closed: full, ring: { r, A } };
   }
   if (!def) throw new Error(`${type} needs path:[[x,y,z], ..] or r (+ arc) for a circle`);
+  if (a.segments !== undefined && !segUsed) throw new Error(`${type}: segments sets the count along a curve (r + arc, or a curved path); without one this ${type} is straight. Fix: drop segments, or give r + arc / path`);
   return def();
 }
 /** Split a path into runs outside the gaps (degrees about the part origin). */
@@ -99,8 +142,8 @@ function railingInto(m, R, ctx, path, closed, o) {
     const proto = frustum(new Mesh(), R.main, [0, 0, 0], [0, h - railH, 0], pr, pr, 8);
     members(m, proto, postAt, o.instanced, 'railing_post');
   } else for (const [k, p] of postAt.entries()) { const top = pointAt(path, closed, st[k]).p[1] + h - railH; if (top - p[1] > 0.1 * U) frustum(m, R.main, p, [p[0], top, p[2]], pr, pr, 8); }
-  notes.push(...vsweep(m, R.main, lift(0), () => rrect(0.07 * U, railH, 0.025 * U, 2, h - railH / 2), { closed }).notes);
-  if (infill === 'glass' || infill === 'bars') notes.push(...vsweep(m, R.main, path, () => rrect(0.05 * U, 0.04 * U, 0.015 * U, 1, 0.1 * U), { closed }).notes);
+  notes.push(...vsweep(m, R.main, lift(0), () => rrect(0.07 * U, railH, 0.025 * U, 2, h - railH / 2), { closed, soft: 0.015 * U }).notes);
+  if (infill === 'glass' || infill === 'bars') notes.push(...vsweep(m, R.main, path, () => rrect(0.05 * U, 0.04 * U, 0.015 * U, 1, 0.1 * U), { closed, soft: 0.01 * U }).notes);
   if (infill === 'glass') {
     const gap = 0.05 * U, y0 = 0.13 * U, y1 = h - railH - 0.03 * U;
     for (let k = 0; k < st.length - (closed ? 0 : 1); k++) {
@@ -121,14 +164,15 @@ function railingInto(m, R, ctx, path, closed, o) {
   addGlass(m, gm, ctx);
   return { posts: postAt.length, notes };
 }
-const railOpts = (a, more = {}) => ({ h: num(a.rail_h ?? more.h, 1.05 * U, 'rail_h', { gt: 0 }), every: num(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced, ...more });
+const railOpts = (a, more = {}) => ({ h: numL(a.rail_h ?? more.h, 1.05 * U, 'rail_h', { gt: 0 }), every: numL(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced, ...more });
 
 /** railing {path | r + arc (default: a straight 3 m run along x), h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?, closed?, instanced?} */
 export function railing(a, ctx) {
-  const optNotes = check(a, 'railing');
+  const optNotes = check(a, 'railing'), E = edgesOf(a);
+  if (a.bevel !== undefined) optNotes.push('bevel: railing members are round or rounded already (posts, rails, bars, glass edges); bevel does not change them');
   const R = roles(a, ctx, ARCH_COLORS.metal), m = new Mesh();
-  const { pts, closed } = partPath(a, 'railing', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }));
-  const o = { h: num(a.h, 1.05 * U, 'h', { gt: 0.2 * U }), every: num(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced };
+  const { pts, closed } = partPath(a, 'railing', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }), { noCross: true });
+  const o = { h: numL(a.h, 1.05 * U, 'h', { gt: 0.2 * U }), every: numL(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced };
   const runs = runsOutside(pts, closed, gapsOf(a.gaps));
   let posts = 0;
   const notes = [];
@@ -142,12 +186,15 @@ export function railing(a, ctx) {
 // ---------- kerb ----------
 /** kerb {path | r + arc (default: a straight 3 m run along x), w?:0.3, h?:0.15, closed?} */
 export function kerb(a, ctx) {
-  const optNotes = check(a, 'kerb');
+  const optNotes = check(a, 'kerb'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh();
-  const { pts, closed } = partPath(a, 'kerb', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }));
-  const w = num(a.w, 0.3 * U, 'w', { gt: 0 }), h = num(a.h, 0.15 * U, 'h', { gt: 0 }), c = Math.min(w, h) * 0.3;
-  const sec = [[-w / 2, 0], [w / 2, 0], [w / 2, h - c], [w / 2 - c * 0.3, h - c * 0.3], [w / 2 - c, h], [-w / 2 + c, h], [-w / 2 + c * 0.3, h - c * 0.3], [-w / 2, h - c]];
-  const notes = vsweep(m, R.main, pts, () => sec, { closed }).notes;
+  const { pts, closed } = partPath(a, 'kerb', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }), { noCross: true });
+  const w = numL(a.w, 0.3 * U, 'w', { gt: 0 }), h = numL(a.h, 0.15 * U, 'h', { gt: 0 }), rk = er(E, Math.min(w, h), Math.min(w, h) * 0.3);
+  // top corners rounded by the edge radius; the bottom is square and sits 1 cm into the deck (hidden)
+  const sk = Math.min(0.01 * U, h * 0.1), sec = [[-w / 2, -sk], [w / 2, -sk]];
+  for (let k = 0; k <= 3; k++) { const q = (k / 3) * (Math.PI / 2); sec.push([w / 2 - rk + rk * Math.cos(q), h - rk + rk * Math.sin(q)]); }
+  for (let k = 0; k <= 3; k++) { const q = Math.PI / 2 + (k / 3) * (Math.PI / 2); sec.push([-w / 2 + rk + rk * Math.cos(q), h - rk + rk * Math.sin(q)]); }
+  const notes = vsweep(m, R.main, pts, () => sec, { closed, soft: rk }).notes;
   m.bodyStats = { kind: 'kerb', length_m: m3(pathLength(pts, closed)), section_m: [m3(w), m3(h)], closed, triangles: m.triangles };
   if (notes.length) m.notes = notes;
   return finish(m, optNotes);
@@ -160,12 +207,12 @@ function platformRegion(a) {
   const shape = oneOf(a.shape, a.points !== undefined ? 'custom' : 'circle', PLATFORM_SHAPES, 'shape');
   if (a.points !== undefined && shape !== 'custom') throw new Error('platform: points give a custom outline; drop shape (or shape:"custom")');
   const full = a.segments, notes = [];
-  const r = num(a.r, 8 * U, 'r', { gt: 0 });
+  const r = numL(a.r, 8 * U, 'r', { gt: 0 });
   if (shape === 'circle') return { shape, loops: [arcPts(r, [0, 360], arcSegs(r, 2 * Math.PI, full))], notes, ring: { r, inner: 0, A: [0, 360] } };
-  if (shape === 'oval') { const w = num(a.w, 2 * r, 'w', { gt: 0 }), d = num(a.d, w * 0.65, 'd', { gt: 0 }); return { shape, loops: [ellipsePts(w / 2, d / 2, full)], notes }; }
-  if (shape === 'rounded_rect') { const w = num(a.w, 16 * U, 'w', { gt: 0 }), d = num(a.d, 10 * U, 'd', { gt: 0 }); return { shape, loops: [roundRectPts(w, d, num(a.corner_radius, Math.min(w, d) * 0.25, 'corner_radius', { min: 0 }), full)], notes }; }
+  if (shape === 'oval') { const w = numL(a.w, 2 * r, 'w', { gt: 0 }), d = numL(a.d, w * 0.65, 'd', { gt: 0 }); return { shape, loops: [ellipsePts(w / 2, d / 2, full)], notes }; }
+  if (shape === 'rounded_rect') { const w = numL(a.w, 16 * U, 'w', { gt: 0 }), d = numL(a.d, 10 * U, 'd', { gt: 0 }); return { shape, loops: [roundRectPts(w, d, numL(a.corner_radius, Math.min(w, d) * 0.25, 'corner_radius', { min: 0 }), full)], notes }; }
   if (shape === 'ring' || shape === 'arc') {
-    const inner = num(a.inner, r * 0.6, 'inner', { min: 0 });
+    const inner = numL(a.inner, r * 0.6, 'inner', { min: 0 });
     if (inner > r - 0.5 * U) throw new Error(`platform ${shape}: inner (${bevelFmt(inner)}) must be at least 0.5 m smaller than r (${bevelFmt(r)})`);
     if (shape === 'ring') {
       if (!(inner > 0)) throw new Error('platform ring: inner must be > 0 (a full disc is shape:"circle")');
@@ -197,18 +244,18 @@ function safeOffset(loops, o) {
  * under?:keel|ribs|pylons|none, depth?, taper?, ribs?, railing?, walkable?:true}
  */
 export function platform(a, ctx) {
-  const optNotes = check(a, 'platform');
+  const optNotes = check(a, 'platform'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), reg = platformRegion(a), notes = [...reg.notes];
   const base = reg.loops, mi = maxInset(base);
-  const t = num(a.thickness, 0.6 * U, 'thickness', { gt: 0 });
+  const t = numL(a.thickness, 0.6 * U, 'thickness', { gt: 0 });
   const edge = oneOf(a.edge, 'lip', ['lip', 'kerb', 'chamfer', 'round', 'flat'], 'edge');
   // edge profile, top first: [inset, y, band texture down to the next row]
   let prof;
-  const kh = num(a.kerb_h, 0.15 * U, 'kerb_h', { gt: 0 }), kw = num(a.kerb_w, 0.3 * U, 'kerb_w', { gt: 0 });
+  const kh = numL(a.kerb_h, 0.15 * U, 'kerb_h', { gt: 0 }), kw = numL(a.kerb_w, 0.3 * U, 'kerb_w', { gt: 0 });
   if (edge === 'flat') prof = [[0, 0, R.main], [0, -t]];
   else if (edge === 'chamfer') { const c = Math.min(0.1 * U, t * 0.3); prof = [[c, 0, R.main], [0, -c, R.main], [0, -t]]; }
   else if (edge === 'round') { const rr = Math.min(0.15 * U, t * 0.4); prof = [0, 1, 2, 3].map((k) => { const f = (k / 3) * (Math.PI / 2); return [rr * (1 - Math.sin(f)), -rr * (1 - Math.cos(f)), R.main]; }); prof.push([0, -t]); }
-  else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = num(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.accent], [ld, -t]]; }
+  else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = numL(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.accent], [ld, -t]]; }
   else { const kc = Math.min(kh * 0.4, kw * 0.3); prof = [[kw, 0, R.accent], [kw, kh, R.accent], [kc, kh, R.accent], [0, kh - kc, R.main], [0, -t]]; }
   // a default edge (no lip / kerb_w given) shrinks to fit a small platform, and says so; a given one is an error
   const pin = Math.max(...prof.map((p) => p[0]));
@@ -221,10 +268,10 @@ export function platform(a, ctx) {
   // under-structure
   const ringy = reg.shape === 'ring' || reg.shape === 'arc';
   const under = oneOf(a.under, ringy ? 'ribs' : 'keel', ['keel', 'ribs', 'pylons', 'none'], 'under');
-  const depth = num(a.depth, under === 'pylons' ? 6 * U : ringy ? Math.max(U, Math.min(4 * U, mi * 1.6)) : Math.max(1.5 * U, Math.min(10 * U, mi * 0.7)), 'depth', { min: 0 });
+  const depth = numL(a.depth, under === 'pylons' ? 6 * U : ringy ? Math.max(U, Math.min(4 * U, mi * 1.6)) : Math.max(1.5 * U, Math.min(10 * U, mi * 0.7)), 'depth', { min: 0 });
   // soft edges: the convex corners of the edge profile are rounded (a short run inward is added at the top
   // and, on a flat underside, at the bottom, so the deck and underside edges round too)
-  const rf = Math.min(0.05 * U, t * 0.15, mi * 0.02);
+  const rf = Math.min(er(E, t * 0.33, 0.05 * U), t * 0.15, mi * 0.02);
   if (edge !== 'kerb' && edge !== 'chamfer' && edge !== 'round') prof.unshift([prof[0][0] + 3 * rf, 0, prof[0][2]]);
   if (!(under === 'keel' && depth > 0)) { const l = prof[prof.length - 1]; prof[prof.length - 1] = [l[0], l[1], R.main]; prof.push([l[0] + 3 * rf, l[1]]); }
   const convex = prof.map((B, i) => { if (!i || i === prof.length - 1) return false; const A = prof[i - 1], C = prof[i + 1], d1 = [A[0] - B[0], B[1] - A[1]], d2 = [B[0] - C[0], C[1] - B[1]]; const cr = d1[0] * d2[1] - d1[1] * d2[0], tn = Math.acos(Math.max(-1, Math.min(1, (d1[0] * d2[0] + d1[1] * d2[1]) / (Math.hypot(...d1) * Math.hypot(...d2) || 1)))); return cr < 0 && tn > (40 * Math.PI) / 180; });
@@ -233,7 +280,8 @@ export function platform(a, ctx) {
   const taper = num(a.taper, 0.25, 'taper', { min: 0.02, max: 1 });
   let bottomTex = R.main, keelInfo = null;
   if (under === 'keel' && depth > 0) {
-    const o0 = layers[layers.length - 1].o, oF = Math.max(o0, (1 - taper) * mi * 0.95), K = 5;
+    // 12 rings (was 5): the flat bottom bands are short, so their shading terminator stays clean
+    const o0 = layers[layers.length - 1].o, oF = Math.max(o0, (1 - taper) * mi * 0.95), K = 12;
     layers[layers.length - 1].tex = R.main;
     let lastOff = o0;
     for (let k = 1; k <= K; k++) {
@@ -253,7 +301,7 @@ export function platform(a, ctx) {
   // the ground under the part (world y 0) in part space: rib stretches that would hang lower than a
   // walking head over it (2.1 m) come down to it instead, with plumb ends (buttresses you walk round,
   // not a low ceiling). Only when the deck itself is above the ground.
-  const yW = Array.isArray(a.at) ? Number(a.at[1]) || 0 : 0, gY = -yW - 0.02 * U, thr = -yW + 2.1 * U;
+  const yW = placeY(a.at), gY = -yW - 0.02 * U, thr = -yW + 2.1 * U;
   let ribsGrounded = false;
   const grounded = (P) => {
     if (!(yW - t > 0.05 * U)) return P;
@@ -278,7 +326,7 @@ export function platform(a, ctx) {
         const prof2 = [[0, yU + 0.01 * U]];
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * wd; prof2.push([u, yU - depth * (0.3 + 0.7 * Math.sin((Math.PI * u) / wd))]); }
         prof2.push([wd, yU + 0.01 * U]);
-        prism2d(m, R.main, grounded(prof2), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
+        prism2d(m, R.main, grounded(prof2), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U));
         list.push(ang);
       }
       memberInfo = { ribs: n, ...(ribsGrounded ? { grounded: true } : {}) };
@@ -302,7 +350,7 @@ export function platform(a, ctx) {
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * Lr; prof2.push([u, yU - depth * (0.15 + 0.85 * Math.sin(((Math.PI / 2) * u) / Lr))]); }
         prof2.push([Lr, yU + 0.01 * U]);
         const dir = [D[0], 0, D[1]];
-        prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
+        prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U));
       }
       const hubY = yW - t > 0.05 * U && yU - depth * 1.08 < thr ? gY : yU - depth * 1.08;
       frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], hubY, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
@@ -362,25 +410,25 @@ export function platform(a, ctx) {
 // ---------- arc_beam ----------
 /** arc_beam {r + arc (a level ring / arc beam) | span + rise (an upright arch), w?, h?, d?, section?:rect|round} */
 export function arc_beam(a, ctx) {
-  const optNotes = check(a, 'arc_beam');
+  const optNotes = check(a, 'arc_beam'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), section = oneOf(a.section, 'rect', ['rect', 'round'], 'section');
   if (a.span !== undefined && a.r !== undefined) throw new Error('arc_beam: give span (+ rise) for an upright arch or r (+ arc) for a level ring beam, not both');
   let notes = [], stats;
   if (a.span !== undefined) {
-    const span = num(a.span, 0, 'span', { gt: 0 }), rise = num(a.rise, span / 2, 'rise', { gt: 0 });
-    const w = num(a.w, Math.max(0.2 * U, span * 0.05), 'w', { gt: 0 }), d = num(a.d, w, 'd', { gt: 0 });
+    const span = numL(a.span, 0, 'span', { gt: 0 }), rise = numL(a.rise, span / 2, 'rise', { gt: 0 });
+    const w = numL(a.w, Math.max(0.2 * U, span * 0.05), 'w', { gt: 0 }), d = numL(a.d, w, 'd', { gt: 0 });
     const y0 = (rise * rise - (span / 2) ** 2) / (2 * rise), Rr = rise - y0;
     const phi = Math.atan2(-y0, span / 2), sweep = Math.PI - 2 * phi;
     const n = arcSegs(Rr, sweep, a.segments);
     const pts = Array.from({ length: n + 1 }, (_, k) => { const th = Math.PI - phi - (sweep * k) / n; return [Rr * Math.cos(th), y0 + Rr * Math.sin(th), 0]; });
-    const sec = section === 'round' ? circle2(w / 2, 12) : rrect(w, d, Math.min(w, d) * 0.12, 2);
+    const sec = section === 'round' ? circle2(w / 2, 12) : rrect(w, d, er(E, Math.min(w, d), Math.min(w, d) * 0.12), 2);
     notes = frameSweep(m, R.main, framesFor(pts, [0, 0, 1]), sec);
     stats = { kind: 'arch', span_m: m3(span), rise_m: m3(rise), radius_m: m3(Rr), section_m: [m3(w), m3(section === 'round' ? w : d)] };
   } else {
-    const r = num(a.r, 6 * U, 'r', { gt: 0 }), A = arcOf(a.arc), full = fullArc(A);
-    const w = num(a.w, 0.35 * U, 'w', { gt: 0 }), h = num(a.h, 0.45 * U, 'h', { gt: 0 });
+    const r = numL(a.r, 6 * U, 'r', { gt: 0 }), A = arcOf(a.arc), full = fullArc(A);
+    const w = numL(a.w, 0.35 * U, 'w', { gt: 0 }), h = numL(a.h, 0.45 * U, 'h', { gt: 0 });
     const pts = arcPts(r, A, arcSegs(r, ((A[1] - A[0]) * Math.PI) / 180, a.segments)).map((p) => P3(p));
-    const sec = section === 'round' ? circle2(w / 2, 12) : rrect(w, h, Math.min(w, h) * 0.12, 2);
+    const sec = section === 'round' ? circle2(w / 2, 12) : rrect(w, h, er(E, Math.min(w, h), Math.min(w, h) * 0.12), 2);
     notes = vsweep(m, R.main, pts, () => sec, { closed: full }).notes;
     stats = { kind: full ? 'ring' : 'arc', r_m: m3(r), arc_deg: r3(A[1] - A[0]), section_m: [m3(w), m3(section === 'round' ? w : h)] };
   }
@@ -413,11 +461,11 @@ function columnMesh(R, o) {
 }
 /** colonnade {path | r + arc, h?:4, count? | spacing?:3, column_r?:0.22, shaft?, base?, capital?, beam?:true, instanced?} */
 export function colonnade(a, ctx) {
-  const optNotes = check(a, 'colonnade');
+  const optNotes = check(a, 'colonnade'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), notes = [];
-  const { pts, closed } = partPath(a, 'colonnade', () => ({ pts: [[-6 * U, 0, 0], [6 * U, 0, 0]], closed: false }));
-  const h = num(a.h, 4 * U, 'h', { gt: 0.3 * U }), cr = num(a.column_r, 0.22 * U, 'column_r', { gt: 0 });
-  const L = pathLength(pts, closed), sp = num(a.spacing, 3 * U, 'spacing', { gt: 0 });
+  const { pts, closed } = partPath(a, 'colonnade', () => ({ pts: [[-6 * U, 0, 0], [6 * U, 0, 0]], closed: false }), { segUsed: true });
+  const h = numL(a.h, 4 * U, 'h', { gt: 0.3 * U }), cr = numL(a.column_r, 0.22 * U, 'column_r', { gt: 0 });
+  const L = pathLength(pts, closed), sp = numL(a.spacing, 3 * U, 'spacing', { gt: 0 });
   const n = count(a.count, Math.max(closed ? 3 : 2, Math.round(L / sp) + (closed ? 0 : 1)), 1, 1000, 'count');
   const o = { cr, h, segments: a.segments, shaft: oneOf(a.shaft, 'taper', ['taper', 'round', 'square'], 'shaft'), base: oneOf(a.base, 'round', ['round', 'square', 'none'], 'base'), capital: oneOf(a.capital, 'flare', ['flare', 'square', 'none'], 'capital') };
   const at = Array.from({ length: n }, (_, k) => pointAt(pts, closed, closed ? (k * L) / n : n === 1 ? L / 2 : (k * L) / (n - 1)).p);
@@ -425,10 +473,10 @@ export function colonnade(a, ctx) {
   const each = proto.triangles;
   members(m, proto, at, !!a.instanced, 'column');
   const beam = a.beam !== false;
-  const bw = num(a.beam_w, Math.max(cr * 2.4, 0.4 * U), 'beam_w', { gt: 0 }), bh = num(a.beam_h, 0.45 * U, 'beam_h', { gt: 0 });
+  const bw = numL(a.beam_w, Math.max(cr * 2.4, 0.4 * U), 'beam_w', { gt: 0 }), bh = numL(a.beam_h, 0.45 * U, 'beam_h', { gt: 0 });
   if (beam) {
     const top = pts.map((p) => [p[0], p[1] + h, p[2]]);
-    notes.push(...vsweep(m, R.main, top, () => rrect(bw, bh, Math.min(bw, bh) * 0.15, 2, bh / 2), { closed }).notes);
+    { const rb = er(E, Math.min(bw, bh), Math.min(bw, bh) * 0.15); notes.push(...vsweep(m, R.main, top, () => rrect(bw, bh, rb, 2, bh / 2), { closed, soft: rb }).notes); }
   }
   m.bodyStats = { kind: 'colonnade', columns: n, spacing_m: m3(closed ? L / n : n > 1 ? L / (n - 1) : 0), h_m: m3(h + (beam ? bh : 0)), column: { r_m: m3(cr), triangles_each: each }, beam, triangles: tris(m), ...(a.instanced ? { instanced: [{ member: 'column', copies: n, triangles_each: each }] } : {}) };
   if (notes.length) m.notes = notes;
@@ -455,22 +503,23 @@ function shellSection(w, th, rise, roll, bank, nX = 12, nE = 4) {
  * panels?:solid|glass, underside?}
  */
 export function canopy_roof(a, ctx) {
-  const optNotes = check(a, 'canopy_roof');
+  const optNotes = check(a, 'canopy_roof'), E = edgesOf(a);
+  if (a.bevel !== undefined) optNotes.push('bevel: a canopy_roof has no square edge to bevel (the shell rim is the rolled edge, roll sets it; ribs and masts are round)');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
-  const span = num(a.span, 12 * U, 'span', { gt: 0 }), h = num(a.h, 4 * U, 'h', { min: 0 });
+  const span = numL(a.span, 12 * U, 'span', { gt: 0 }), h = numL(a.h, 4 * U, 'h', { min: 0 });
   let pts, closed = false;
   if (a.path !== undefined || a.r !== undefined) {
     ({ pts, closed } = partPath(a, 'canopy_roof'));
-    if (a.r !== undefined) { const cam = num(a.camber, 0, 'camber'); pts = pts.map((p, i) => [p[0], h + cam * Math.sin((Math.PI * i) / Math.max(1, pts.length - 1)), p[2]]); }
+    if (a.r !== undefined) { const cam = numL(a.camber, 0, 'camber'); pts = pts.map((p, i) => [p[0], h + cam * Math.sin((Math.PI * i) / Math.max(1, pts.length - 1)), p[2]]); }
   } else {
-    const cam = num(a.camber, span * 0.1, 'camber'), bow = num(a.bow, span * 0.15, 'bow');
-    ({ pts } = pathPts([[-span / 2, h, 0], [0, h + cam, -bow], [span / 2, h, 0]], 'path'));
+    const cam = numL(a.camber, span * 0.1, 'camber'), bow = numL(a.bow, span * 0.15, 'bow');
+    ({ pts } = pathPts([[-span / 2, h, 0], [0, h + cam, -bow], [span / 2, h, 0]], 'path', { segments: a.segments }));
   }
   if (closed) throw new Error('canopy_roof: the path must be open (a full 360 ring canopy: two canopies of 180, or a platform ring with a colonnade)');
   const L = pathLength(pts, false), Lp = pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pts[i - 1][0], p[2] - pts[i - 1][2]) : 0), 0);
-  const width = num(a.width, Math.max(3 * U, Math.min(8 * U, Lp * 0.4)), 'width', { gt: 0 });
-  const th = num(a.thickness, 0.2 * U, 'thickness', { gt: 0 }), rise = num(a.rise, width * 0.1, 'rise', { min: 0 });
-  const roll = num(a.roll, th * 0.85, 'roll', { min: 0 }), taper = num(a.taper, 0.55, 'taper', { min: 0.05, max: 1 }), bank = num(a.bank, 0, 'bank', { min: -60, max: 60 });
+  const width = numL(a.width, Math.max(3 * U, Math.min(8 * U, Lp * 0.4)), 'width', { gt: 0 });
+  const th = numL(a.thickness, 0.2 * U, 'thickness', { gt: 0 }), rise = numL(a.rise, width * 0.1, 'rise', { min: 0 });
+  const roll = numL(a.roll, th * 0.85, 'roll', { min: 0 }), taper = num(a.taper, 0.55, 'taper', { min: 0.05, max: 1 }), bank = num(a.bank, 0, 'bank', { min: -60, max: 60 });
   const end = oneOf(a.end, 'round', ['round', 'cut'], 'end');
   const glass = oneOf(a.panels, 'solid', ['solid', 'glass'], 'panels') === 'glass';
   const n = pts.length, sOf = (i) => i / (n - 1);
@@ -508,9 +557,9 @@ export function canopy_roof(a, ctx) {
     notes.push(...vsweep(m, glass ? R.main : R.accent, loop.filter((p, i) => len(sub(p, loop[(i + 1) % loop.length])) > 1e-6), () => circle2(rr, 10), { closed: true }).notes);
   }
   // ribs under the shell
-  const ribEvery = num(a.rib_every, glass ? 1.5 * U : 3 * U, 'rib_every', { gt: 0.3 * U });
+  const ribEvery = numL(a.rib_every, glass ? 1.5 * U : 3 * U, 'rib_every', { gt: 0.3 * U });
   const nR = count(a.ribs, Math.max(2, Math.round(L / ribEvery)), 0, 400, 'ribs');
-  const rw = 0.14 * U, rh = num(a.rib_h, 0.28 * U, 'rib_h', { gt: 0 });
+  const rw = 0.14 * U, rh = numL(a.rib_h, 0.28 * U, 'rib_h', { gt: 0 });
   const ribS = Array.from({ length: nR }, (_, k) => (nR === 1 ? 0.5 : 0.06 + (0.88 * k) / (nR - 1)));
   for (const s of ribS) {
     const f = fr(s), w = wAt(s) * 0.92, K = 10;
@@ -547,11 +596,11 @@ export function canopy_roof(a, ctx) {
 // ---------- curved_wall ----------
 /** curved_wall {path | r + arc | length?, h?:3.5, thickness?:0.3, windows?:[[from, to], ..]|false, mullion_every?:1.5, mullion_w?:0.08, coping?:true} */
 export function curved_wall(a, ctx) {
-  const optNotes = check(a, 'curved_wall');
+  const optNotes = check(a, 'curved_wall'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), gm = new Mesh(), notes = [];
-  const len0 = num(a.length, 8 * U, 'length', { gt: 0 });
-  const { pts, closed } = partPath(a, 'curved_wall', () => ({ pts: [[-len0 / 2, 0, 0], [len0 / 2, 0, 0]], closed: false }));
-  const h = num(a.h, 3.5 * U, 'h', { gt: 0.2 * U }), th = num(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
+  const len0 = numL(a.length, 8 * U, 'length', { gt: 0 });
+  const { pts, closed } = partPath(a, 'curved_wall', () => ({ pts: [[-len0 / 2, 0, 0], [len0 / 2, 0, 0]], closed: false }), { noCross: true });
+  const h = numL(a.h, 3.5 * U, 'h', { gt: 0.2 * U }), th = numL(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
   let bands;
   if (a.windows === false || (Array.isArray(a.windows) && !a.windows.length)) bands = [];
   else if (a.windows === undefined || a.windows === true) bands = h > 2.4 * U ? [[0.9 * U, h - 0.6 * U]] : [];
@@ -568,13 +617,13 @@ export function curved_wall(a, ctx) {
   // solid wall between the bands, glass inside them
   let y = 0;
   for (const [y0, y1] of [...bands, [h, h]]) {
-    if (y0 - y > 1e-6) notes.push(...vsweep(m, R.main, pts, () => rrect(th, y0 - y, Math.min(0.03 * U, th * 0.15, (y0 - y) * 0.2), 2, (y + y0) / 2), { closed }).notes);
+    if (y0 - y > 1e-6) { const rw2 = Math.min(er(E, th, 0.03 * U), th * 0.3, (y0 - y) * 0.2); notes.push(...vsweep(m, R.main, pts, () => rrect(th, y0 - y, rw2, 2, (y + y0) / 2), { closed, soft: rw2 }).notes); }
     if (y1 > y0) vsweep(gm, R.glassTex, pts, () => rect(-0.015 * U, 0.015 * U, y0, y1), { closed });
     y = y1;
   }
   // mullions
   const L = pathLength(pts, closed);
-  const me = num(a.mullion_every, 1.5 * U, 'mullion_every', { gt: 0.2 * U }), mw = num(a.mullion_w, 0.08 * U, 'mullion_w', { gt: 0 });
+  const me = numL(a.mullion_every, 1.5 * U, 'mullion_every', { gt: 0.2 * U }), mw = numL(a.mullion_w, 0.08 * U, 'mullion_w', { gt: 0 });
   let nM = 0;
   if (bands.length) {
     const nn = Math.max(1, Math.round(L / me));
@@ -584,12 +633,12 @@ export function curved_wall(a, ctx) {
       const sIn = !closed && (s < 1e-6 || s > L - 1e-6) ? (s < 1e-6 ? mw / 2 : -mw / 2) : 0;
       const p = add(q.p, mul(T, sIn));
       // chamfered mullion (no razor edge): profile across the wall (S, up), thickness mw along the wall
-      for (const [y0, y1] of bands) { prism2d(m, R.dark, rect(-th * 0.35, th * 0.35, y0, y1), p, S, T, mw, Math.min(0.02 * U, mw * 0.25)); nM++; }
+      for (const [y0, y1] of bands) { prism2d(m, R.dark, rect(-th * 0.35, th * 0.35, y0, y1), p, S, T, mw, Math.min(er(E, mw, 0.02 * U), mw * 0.25)); nM++; }
     }
   }
-  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; notes.push(...vsweep(m, R.accent, pts, () => rrect(2 * cw, 0.12 * U, 0.03 * U, 2, h + 0.06 * U), { closed }).notes); }
+  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; const rc = er(E, 0.12 * U, 0.03 * U); notes.push(...vsweep(m, R.accent, pts, () => rrect(2 * cw, 0.12 * U, rc, 2, h + 0.06 * U), { closed, soft: rc }).notes); }
   addGlass(m, gm, ctx);
-  m.bodyStats = { kind: 'curved_wall', length_m: m3(L), h_m: m3(h + (a.coping !== false ? 0.12 * U : 0)), thickness_m: m3(th), window_bands_m: bands.map(([p, q]) => [m3(p), m3(q)]), mullions: nM, closed, triangles: m.triangles };
+  m.bodyStats = { kind: 'curved_wall', length_m: m3(L), h_m: m3(h), ...(a.coping !== false ? { coping_m: 0.12, top_m: m3(h + 0.12 * U) } : {}), thickness_m: m3(th), window_bands_m: bands.map(([p, q]) => [m3(p), m3(q)]), mullions: nM, closed, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
   return finish(m, optNotes);
 }
@@ -597,10 +646,10 @@ export function curved_wall(a, ctx) {
 // ---------- glass_tower ----------
 /** glass_tower {plan?:round|square|rounded_square|oval|custom, w?:8, d?, h?:30, points?, floor_h?:3.6, glass_ratio?:0.72, slab?:0.2, taper?:1, twist?, setbacks?:[[at, scale]], crown?:ring|spire|cornice|none, fins?, core?:true} */
 export function glass_tower(a, ctx) {
-  const optNotes = check(a, 'glass_tower');
+  const optNotes = check(a, 'glass_tower'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), gm = new Mesh(), notes = [];
   const plan = oneOf(a.plan, a.points !== undefined ? 'custom' : 'round', ['round', 'square', 'rounded_square', 'oval', 'custom'], 'plan');
-  const w = num(a.w, 8 * U, 'w', { gt: 0 }), d = num(a.d, plan === 'oval' ? w * 0.7 : w, 'd', { gt: 0 }), H = num(a.h, 30 * U, 'h', { gt: U });
+  const w = numL(a.w, 8 * U, 'w', { gt: 0 }), d = numL(a.d, plan === 'oval' ? w * 0.7 : w, 'd', { gt: 0 }), H = numL(a.h, 30 * U, 'h', { gt: U });
   let base;
   if (plan === 'round') base = arcPts(w / 2, [0, 360], arcSegs(w / 2, 2 * Math.PI, a.segments));
   else if (plan === 'oval') base = ellipsePts(w / 2, d / 2, a.segments);
@@ -609,8 +658,8 @@ export function glass_tower(a, ctx) {
   else { const c = customLoop(a.points, a, 'points'); base = c.loop; notes.push(...c.notes); }
   const C = centroid2(base);
   base = base.map((p) => [p[0] - C[0], p[1] - C[1]]);
-  const fh0 = num(a.floor_h, 3.6 * U, 'floor_h', { gt: 0.5 * U }), nf = Math.max(1, Math.round(H / fh0)), fh = H / nf;
-  const gr = num(a.glass_ratio, 0.72, 'glass_ratio', { min: 0.1, max: 0.95 }), sb = fh * (1 - gr), e = num(a.slab, 0.2 * U, 'slab', { min: 0 });
+  const fh0 = numL(a.floor_h, 3.6 * U, 'floor_h', { gt: 0.5 * U }), nf = Math.max(1, Math.round(H / fh0)), fh = H / nf;
+  const gr = num(a.glass_ratio, 0.72, 'glass_ratio', { min: 0.1, max: 0.95 }), sb = fh * (1 - gr), e = numL(a.slab, 0.2 * U, 'slab', { min: 0 });
   const taper = num(a.taper, 1, 'taper', { min: 0.2, max: 2 }), twist = num(a.twist, 0, 'twist', { min: -720, max: 720 });
   const setbacks = (a.setbacks === undefined ? [] : Array.isArray(a.setbacks) ? a.setbacks : null);
   if (!setbacks || setbacks.some((x) => !Array.isArray(x) || x.length !== 2 || !(Number(x[0]) > 0 && Number(x[0]) < 1) || !(Number(x[1]) > 0.2 && Number(x[1]) <= 1))) throw new Error('glass_tower setbacks must be [[at, scale], ..]: at = fraction of the height (0..1), scale = 0.2..1 of the plan below (e.g. [[0.6, 0.8]])');
@@ -635,7 +684,7 @@ export function glass_tower(a, ctx) {
   // are rounded (soft edges), a short run inward on the roof rounds the roof edge too
   let prof = Lb.map((L, i) => [L[0], L[1], texUp[i - 1] ?? R.main, L[2]]).reverse();
   for (let i = 0; i < prof.length; i++) prof[i][2] = texUp[Lb.length - 2 - i] ?? R.main;
-  const rf = Math.min(0.06 * U, e * 0.45, sb * 0.3);
+  const rf = Math.min(er(E, e, 0.06 * U), e * 0.45, sb * 0.3);
   prof.unshift([prof[0][0] + 3 * rf, prof[0][1], R.main, prof[0][3]]);
   const convexAt = prof.map((B, i) => { if (!i || i === prof.length - 1) return false; const A = prof[i - 1], C = prof[i + 1], d1 = [A[0] - B[0], B[1] - A[1]], d2 = [B[0] - C[0], C[1] - B[1]]; return d1[0] * d2[1] - d1[1] * d2[0] < -1e-9; });
   prof = filletPts(prof, convexAt.flatMap((c, i) => (c ? [i] : [])), rf, 2);
@@ -664,7 +713,7 @@ export function glass_tower(a, ctx) {
   // fins up the facade
   const nFin = count(a.fins, 0, 0, 64, 'fins');
   if (nFin) {
-    const fd = num(a.fin_depth, 0.5 * U, 'fin_depth', { gt: 0 }), Mb = base.length;
+    const fd = numL(a.fin_depth, 0.5 * U, 'fin_depth', { gt: 0 }), Mb = base.length;
     for (let k = 0; k < nFin; k++) {
       const j = Math.round((k * Mb) / nFin) % Mb, fp = [];
       for (let f = 0; f <= nf; f++) {
@@ -696,12 +745,12 @@ function endPads(pts, w, room, ends = 'both') {
 // ---------- ramp_path ----------
 /** ramp_path {path | length?:6 + rise?:0.5, w?:2, thickness?:0.3, base?:auto|span, kerbs?, railing?:none|both|left|right, walkable?:true} */
 export function ramp_path(a, ctx) {
-  const optNotes = check(a, 'ramp_path');
+  const optNotes = check(a, 'ramp_path'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), notes = [];
-  const Ln = num(a.length, 6 * U, 'length', { gt: 0 }), rise = num(a.rise, 0.5 * U, 'rise');
+  const Ln = numL(a.length, 6 * U, 'length', { gt: 0 }), rise = numL(a.rise, 0.5 * U, 'rise');
   const { pts } = partPath(a, 'ramp_path', () => ({ pts: [[0, 0, 0], [0, rise, Ln]], closed: false }));
-  if (a.r !== undefined) { const ri = num(a.rise, 0.5 * U, 'rise'); pts.forEach((p, i) => { p[1] = (ri * i) / (pts.length - 1); }); }
-  const w = num(a.w, 2 * U, 'w', { gt: 0.3 * U }), th = num(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
+  if (a.r !== undefined) { const ri = numL(a.rise, 0.5 * U, 'rise'); pts.forEach((p, i) => { p[1] = (ri * i) / (pts.length - 1); }); }
+  const w = numL(a.w, 2 * U, 'w', { gt: 0.3 * U }), th = numL(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
   // the deck: full thickness in the middle, tapering to a thin foot at both ends (the foot sits on the deck
   // it starts from instead of sinking into it; the underside reads as a shaped span, not a slab)
   const Lr = pathLength(pts, false), nd = Math.max(2, Math.ceil(Lr / (0.5 * U))), te = Math.min(th, 0.05 * U), Lf = Math.min(2 * U, Lr / 3);
@@ -733,13 +782,13 @@ export function ramp_path(a, ctx) {
     if (run.length < 2) continue;
     const dp = run.map((q) => pointAt(pts, false, q.s).p);
     const depthAt = (i) => { const q = run[i], tk = thAt(q.s); return q.fill ? Math.max(tk, dp[i][1] - yLow + 0.02 * U) : tk; };
-    notes.push(...vsweep(m, R.main, dp, (i) => { const tk = depthAt(i); return rrect(w, tk, Math.min(0.05 * U, tk * 0.3), 2, -tk / 2); }, {}).notes);
+    notes.push(...vsweep(m, R.main, dp, (i) => { const tk = depthAt(i); return rrect(w, tk, Math.min(er(E, th, 0.05 * U), tk * 0.3), 2, -tk / 2); }, { soft: Math.min(er(E, th, 0.05 * U), te * 0.4) }).notes);
   }
   let maxSlope = 0;
   for (let i = 1; i < pts.length; i++) { const dy = pts[i][1] - pts[i - 1][1], dh = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]); if (dh > 1e-9) maxSlope = Math.max(maxSlope, Math.atan2(Math.abs(dy), dh) / D2R); }
   if (maxSlope > 15) notes.push(`steepest part ${r3(maxSlope)} deg: steep for a walkway (games keep ramps under 15 deg, accessible ramps under 5). Fix: a longer path or stair_path`);
   const lat = (p, i, off) => { const a0 = pts[Math.max(0, i - 1)], b0 = pts[Math.min(pts.length - 1, i + 1)], S = norm(cross(Y, norm(sub(b0, a0)))); return add(p, mul(S, off)); };
-  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.accent, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => rrect(0.2 * U, 0.14 * U, 0.03 * U, 2, 0.05 * U), {}).notes);
+  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.accent, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => rrect(0.2 * U, 0.14 * U, er(E, 0.14 * U, 0.03 * U), 2, 0.05 * U), { soft: er(E, 0.14 * U, 0.03 * U) }).notes);
   const rail = a.railing === true ? 'both' : oneOf(a.railing, 'none', ['none', 'both', 'left', 'right'], 'railing');
   if (rail !== 'none') for (const sd of rail === 'both' ? [1, -1] : rail === 'right' ? [1] : [-1]) railingInto(m, roles({ ...a, color: a.rail_color ?? ARCH_COLORS.metal }, ctx), ctx, pts.map((p, i) => lat(p, i, sd * (w / 2 - (a.kerbs ? 0.1 : 0.08) * U))), false, railOpts(a));
   if (a.walkable !== false) {
@@ -761,10 +810,10 @@ export const STAIR_LIMITS = { riser: [0.1, 0.2], tread: [0.24, 0.45] };
  * base?:auto|waist|solid, threshold?:true, railing?:both|left|right|none, walkable?:true}
  */
 export function stair_path(a, ctx) {
-  const optNotes = check(a, 'stair_path');
+  const optNotes = check(a, 'stair_path'), E = edgesOf(a);
   const R = roles(a, ctx), m = new Mesh(), notes = [];
-  const w = num(a.w, 1.6 * U, 'w', { gt: 0.5 * U });
-  const rMax = num(a.riser, 0.17 * U, 'riser', { gt: 0 }), tGoal = num(a.tread, 0.3 * U, 'tread', { gt: 0 });
+  const w = numL(a.w, 1.6 * U, 'w', { gt: 0.5 * U });
+  const rMax = numL(a.riser, 0.17 * U, 'riser', { gt: 0 }), tGoal = numL(a.tread, 0.3 * U, 'tread', { gt: 0 });
   const [rLo, rHi] = STAIR_LIMITS.riser.map((x) => x * U), [tLo, tHi] = STAIR_LIMITS.tread.map((x) => x * U);
   if (rMax < rLo || rMax > rHi) throw new Error(`stair_path riser ${bevelFmt(rMax)} is outside ${STAIR_LIMITS.riser.join('..')} m (comfortable steps: 0.15..0.18). Fix: riser:0.17`);
   if (tGoal < tLo || tGoal > tHi) throw new Error(`stair_path tread ${bevelFmt(tGoal)} is outside ${STAIR_LIMITS.tread.join('..')} m (comfortable: 0.28..0.32). Fix: tread:0.3`);
@@ -775,16 +824,16 @@ export function stair_path(a, ctx) {
     if (a.path !== undefined && a.r !== undefined) throw new Error('stair_path: give path or r + arc, not both');
     let P;
     if (a.path !== undefined) {
-      P = pathPts(a.path, 'path', { curve: oneOf(a.curve, 'catmull', ['catmull', 'linear'], 'curve') }).pts;
+      P = pathPts(a.path, 'path', { curve: oneOf(a.curve, 'catmull', ['catmull', 'linear'], 'curve'), segments: a.segments }).pts;
       const first = a.path[0], last = a.path[a.path.length - 1];
       y0 = first.length === 3 ? Number(first[1]) : 0;
       H = (last.length === 3 ? Number(last[1]) : 0) - y0;
       if (a.h !== undefined) throw new Error('stair_path: with a path the rise is the height difference of its first and last points (y); drop h');
     } else {
-      const r = num(a.r, 0, 'r', { gt: 0 }), A = arcOf(a.arc ?? 90);
+      const r = numL(a.r, 0, 'r', { gt: 0 }), A = arcOf(a.arc ?? 90);
       if (fullArc(A)) throw new Error('stair_path arc must be under 360 degrees (a spiral of more than one turn: two stair_path parts)');
       P = arcPts(r, A, arcSegs(r, ((A[1] - A[0]) * Math.PI) / 180, a.segments)).map((p) => P3(p));
-      H = num(a.h, 0, 'h');
+      H = numL(a.h, 0, 'h');
     }
     if (H < 0) { P = P.slice().reverse(); y0 += H; H = -H; notes.push('the path ran downhill: the stair was built from its low end'); }
     planPts = P.map((p) => [p[0], 0, p[2]]);
@@ -792,13 +841,14 @@ export function stair_path(a, ctx) {
     Lp = C.length;
     plan = (s) => { const q = C.at(Math.max(0, Math.min(1, s / Lp))); const t = Math.hypot(q.T[0], q.T[2]) || 1; return { p: [q.p[0], q.p[2]], t: [q.T[0] / t, q.T[2] / t] }; };
   } else {
-    H = num(a.h, 1.8 * U, 'h', { gt: 0 });
+    H = numL(a.h, 1.8 * U, 'h', { gt: 0 });
+    if (a.segments !== undefined) throw new Error('stair_path: segments sets the count along a curve (r + arc, or a curved path); a stair from h alone is straight. Fix: drop segments');
     Lp = null;
   }
   if (!(H > 0.05 * U)) throw new Error('stair_path needs a height difference: the last path point higher than the first (path:[[0,0,0],[0,1.8,5]]), or h with r + arc');
   const n = Math.max(1, Math.ceil(H / rMax - 1e-9)), r = H / n;
   let flights = Math.ceil(n / maxSteps), nLand = flights - 1;
-  let land = num(a.landing, Math.max(w, 1.2 * U), 'landing', { gt: 0 });
+  let land = numL(a.landing, Math.max(w, 1.2 * U), 'landing', { gt: 0 });
   let t, topExtra = 0;
   if (Lp === null) { t = tGoal; Lp = n * t + nLand * land; plan = (s) => ({ p: [0, s], t: [0, 1] }); }
   else {
@@ -830,7 +880,7 @@ export function stair_path(a, ctx) {
   if (topExtra > 0) { s += topExtra; top.push([s, y]); }
   const Lrun = s;
   const base = oneOf(a.base, 'auto', ['auto', 'waist', 'solid'], 'base');
-  const wt = num(a.thickness, 0.2 * U, 'thickness', { gt: 0 });
+  const wt = numL(a.thickness, 0.2 * U, 'thickness', { gt: 0 });
   const slope = Math.atan2(r, t), wv = Math.max(wt / Math.cos(slope), r + 0.05 * U);
   // the soffit: the nosing line lowered by the waist, flat under landings, never below the ground
   const noseY = (x) => {
@@ -863,12 +913,15 @@ export function stair_path(a, ctx) {
     }
   }
   // densify long runs so curved plans stay curved
-  const densify = (C) => { const out = [C[0]]; for (let i = 1; i < C.length; i++) { const p = C[i - 1], q = C[i], nn = Math.max(1, Math.ceil(Math.abs(q[0] - p[0]) / (0.5 * U))); for (let j = 1; j <= nn; j++) out.push([p[0] + ((q[0] - p[0]) * j) / nn, p[1] + ((q[1] - p[1]) * j) / nn]); } return out.map(([x, yy]) => [Math.min(x, Lp), yy]); };
+  // plan resolution: 0.5 m steps, or from segments (per full turn of the plan) when given
+  let dStep = 0.5 * U;
+  if (a.segments !== undefined && planPts) { let turn = 0; for (let i = 1; i + 1 < planPts.length; i++) { const u = norm(sub(planPts[i], planPts[i - 1])), v = norm(sub(planPts[i + 1], planPts[i])); turn += Math.acos(Math.max(-1, Math.min(1, dot(u, v)))); } const ns = Math.max(2, Math.round((count(a.segments, 12, 3, 1024, 'segments') * Math.max(turn, 1e-3)) / (2 * Math.PI))); dStep = Math.max(0.02 * U, Lp / ns); }
+  const densify = (C) => { const out = [C[0]]; for (let i = 1; i < C.length; i++) { const p = C[i - 1], q = C[i], nn = Math.max(1, Math.ceil(Math.abs(q[0] - p[0]) / dStep)); for (let j = 1; j <= nn; j++) out.push([p[0] + ((q[0] - p[0]) * j) / nn, p[1] + ((q[1] - p[1]) * j) / nn]); } return out.map(([x, yy]) => [Math.min(x, Lp), yy]); };
   const yOff = y0;
   const sm = new Mesh();
   // soft nosings: the convex riser-to-tread corners are rounded (2 cm)
   const noses = top.flatMap((p, i) => (i > 0 && i < top.length - 1 && Math.abs(top[i - 1][0] - p[0]) < 1e-9 && p[1] > top[i - 1][1] && top[i + 1][0] > p[0] ? [i] : []));
-  chainsAlong(sm, () => R.main, densify(filletPts(top, noses, Math.min(0.02 * U, r * 0.2, t * 0.1), 2)), densify(bot), plan, w);
+  chainsAlong(sm, () => R.main, densify(filletPts(top, noses, Math.min(er(E, r, 0.02 * U), r * 0.2, t * 0.1), 2)), densify(bot), plan, w);
   if (yOff) sm.transform(mT(0, yOff, 0));
   m.add(sm);
   // a threshold plate past the top step (0.5 m long, 12 mm thick, resting on the top step and the deck):

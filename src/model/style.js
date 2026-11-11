@@ -333,16 +333,16 @@ export const LENGTHS = {
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
   // curved architecture (src/arch, package E2): radii, spans, heights, widths, thicknesses, paths, window bands
-  platform: { r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, thickness: 'n', kerb_h: 'n', kerb_w: 'n', lip: 'n', depth: 'n', rail_h: 'n', post_every: 'n' },
-  arc_beam: { r: 'n', span: 'n', rise: 'n', w: 'n', h: 'n', d: 'n' },
-  colonnade: { path: 'vv', r: 'n', h: 'n', spacing: 'n', column_r: 'n', beam_w: 'n', beam_h: 'n' },
-  canopy_roof: { path: 'vv', r: 'n', span: 'n', h: 'n', width: 'n', thickness: 'n', rise: 'n', camber: 'n', bow: 'n', roll: 'n', rib_every: 'n', rib_h: 'n' },
-  curved_wall: { path: 'vv', r: 'n', length: 'n', h: 'n', thickness: 'n', windows: 'vv', mullion_every: 'n', mullion_w: 'n' },
-  glass_tower: { w: 'n', d: 'n', h: 'n', points: 'path2d', ...ROUND2D, floor_h: 'n', slab: 'n', fin_depth: 'n' },
-  railing: { path: 'vv', r: 'n', h: 'n', post_every: 'n' },
-  kerb: { path: 'vv', r: 'n', w: 'n', h: 'n' },
-  ramp_path: { path: 'vv', r: 'n', length: 'n', rise: 'n', w: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
-  stair_path: { path: 'vv', r: 'n', h: 'n', w: 'n', riser: 'n', tread: 'n', landing: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
+  platform: { bevel: 'bevel', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, thickness: 'n', kerb_h: 'n', kerb_w: 'n', lip: 'n', depth: 'n', rail_h: 'n', post_every: 'n' },
+  arc_beam: { bevel: 'bevel', r: 'n', span: 'n', rise: 'n', w: 'n', h: 'n', d: 'n' },
+  colonnade: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', spacing: 'n', column_r: 'n', beam_w: 'n', beam_h: 'n' },
+  canopy_roof: { bevel: 'bevel', path: 'vv', r: 'n', span: 'n', h: 'n', width: 'n', thickness: 'n', rise: 'n', camber: 'n', bow: 'n', roll: 'n', rib_every: 'n', rib_h: 'n' },
+  curved_wall: { bevel: 'bevel', path: 'vv', r: 'n', length: 'n', h: 'n', thickness: 'n', windows: 'vv', mullion_every: 'n', mullion_w: 'n' },
+  glass_tower: { bevel: 'bevel', w: 'n', d: 'n', h: 'n', points: 'path2d', ...ROUND2D, floor_h: 'n', slab: 'n', fin_depth: 'n' },
+  railing: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', post_every: 'n' },
+  kerb: { bevel: 'bevel', path: 'vv', r: 'n', w: 'n', h: 'n' },
+  ramp_path: { bevel: 'bevel', path: 'vv', r: 'n', length: 'n', rise: 'n', w: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
+  stair_path: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', w: 'n', riser: 'n', tread: 'n', landing: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)

@@ -1,7 +1,8 @@
 {"action":"create","name":"arch_kit","style":"smooth","class":"structure","parts":[
- {"type":"platform","r":6,"at":[0,3,0]},
+ {"type":"platform","name":"ground","shape":"rounded_rect","w":124,"d":52,"corner_radius":4,"thickness":0.5,"under":"none","edge":"flat","at":[9,0,-9]},
+ {"type":"platform","r":6,"at":[0,3,0],"under":"pylons","depth":2.4},
  {"type":"platform","shape":"ring","r":7,"inner":4,"under":"ribs","at":[18,3,0],"railing":"outer","gaps":[[80,100]]},
- {"type":"platform","shape":"arc","r":7,"arc":150,"inner":3,"edge":"kerb","under":"pylons","depth":3,"at":[36,3,0]},
+ {"type":"platform","shape":"arc","r":7,"arc":150,"inner":3,"edge":"kerb","under":"pylons","depth":2.4,"at":[36,3,0]},
  {"type":"canopy_roof","span":12,"h":4,"at":[0,0,-18]},
  {"type":"canopy_roof","span":12,"h":4,"panels":"glass","bank":10,"at":[18,0,-18]},
  {"type":"colonnade","r":5,"arc":240,"h":4,"at":[36,0,-18]},
@@ -11,6 +12,6 @@
  {"type":"arc_beam","span":8,"rise":5,"at":[-36,0,0]},
  {"type":"stair_path","r":5,"arc":[200,330],"h":2.4,"at":[54,0,0]},
  {"type":"ramp_path","path":[[0,0,0],[3,0.4,4],[0,0.8,8]],"railing":"both","kerbs":true,"at":[54,0,-22]},
- {"type":"railing","path":[[0,0,0],[3,0.5,2],[6,1,0]],"infill":"bars","at":[66,0,-16]},
- {"type":"kerb","r":2,"at":[66,0,-6]}
+ {"type":"railing","path":[[0,0,0],[3,0.5,2],[6,1,0]],"infill":"bars","at":[64,0,-16]},
+ {"type":"kerb","r":2,"at":[64,0,-6]}
 ]}

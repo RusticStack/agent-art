@@ -7,7 +7,7 @@ import { triangulate, triangulateShape, area2, pointInPoly } from '../poly2d.js'
 import { add, sub, mul, dot, cross, len, norm, spineCurve, rmFrames } from '../model/frames.js';
 import { loftCore } from '../model/loft2.js';
 import { curClass } from '../model/style.js';
-import { offsetPoly, maxOffset } from '../model/bevel.js';
+import { offsetPoly, maxOffset, bevelFmt } from '../model/bevel.js';
 import { expandPath2D } from '../path2d.js';
 
 export const UPM = 32; // internal units per metre
@@ -25,6 +25,16 @@ export function num(v, d, name, { min = -Infinity, max = Infinity, gt } = {}) {
   if (typeof v === 'boolean' || !Number.isFinite(x)) throw new Error(`${name} must be a number (got ${JSON.stringify(v)})`);
   if (gt !== undefined && !(x > gt)) throw new Error(`${name} must be > ${gt} (got ${x})`);
   if (x < min || x > max) throw new Error(`${name} must be ${min}..${max} (got ${x})`);
+  return x;
+}
+/** A length option: like num, with the bounds and the value in the model's unit (metres in smooth). */
+export function numL(v, d, name, { min = -Infinity, max = Infinity, gt } = {}) {
+  if (v === undefined || v === null) return d;
+  const x = Number(v);
+  if (typeof v === 'boolean' || !Number.isFinite(x)) throw new Error(`${name} must be a length (got ${JSON.stringify(v)})`);
+  if (gt !== undefined && !(x > gt)) throw new Error(`${name} must be more than ${bevelFmt(gt)} (got ${bevelFmt(x)})`);
+  if (x < min) throw new Error(`${name} must be at least ${bevelFmt(min)} (got ${bevelFmt(x)})`);
+  if (x > max) throw new Error(`${name} must be at most ${bevelFmt(max)} (got ${bevelFmt(x)})`);
   return x;
 }
 export function count(v, d, lo, hi, name) {
@@ -91,13 +101,14 @@ export function gapsOf(v, name = 'gaps') {
 }
 
 /** A 3D path option ([[x,y,z],..] or plan [[x,z],..]) -> evenly resampled points along a smooth (or linear) curve. */
-export function pathPts(spec, name, { closed = false, curve = 'catmull' } = {}) {
+export function pathPts(spec, name, { closed = false, curve = 'catmull', segments } = {}) {
   if (!Array.isArray(spec) || spec.length < 2) throw new Error(`${name} must be [[x,y,z], ..] with 2+ points (plan [[x,z], ..] also works: y = 0)`);
   const P = spec.map((p, i) => {
     if (!Array.isArray(p) || (p.length !== 2 && p.length !== 3) || p.some((x) => !Number.isFinite(Number(x)))) throw new Error(`${name}[${i}] must be [x, y, z] (or [x, z]) numbers (got ${JSON.stringify(p)})`);
     return p.length === 2 ? [Number(p[0]), 0, Number(p[1])] : p.map(Number);
   });
   if (curve === 'linear' || P.length === 2) {
+    if (segments !== undefined) throw new Error(`segments sets the count along a curve (r + arc, or a path of 3+ points with curve:"catmull"); this ${name} is straight lines, so it has nothing to divide. Fix: drop segments`);
     const out = P.slice();
     if (closed && out.length > 2 && len(sub(out[0], out[out.length - 1])) < 1e-6) out.pop();
     return { pts: out, closed: closed && out.length > 2, linear: true };
@@ -108,7 +119,7 @@ export function pathPts(spec, name, { closed = false, curve = 'catmull' } = {}) 
   let turn = 0, prev = null;
   for (let k = 0; k <= K; k++) { const T = C.at(k / K).T, h = norm([T[0], 0, T[2]], [0, 0, 0]); if (prev && len(h) > 0.5) turn += Math.acos(Math.max(-1, Math.min(1, dot(prev, h)))); if (len(h) > 0.5) prev = h; }
   const spans = C.knots.length - 1;
-  const n = Math.max(spans * 2, turn > 1e-3 ? arcSegs(C.length / turn, turn) : 1, Math.ceil(C.length / (4 * UPM)));
+  const n = segments !== undefined ? Math.max(2, Math.min(512, Math.round(Number(segments) * Math.max(turn, 1e-3) / (2 * Math.PI)) || 2)) : Math.max(spans * 2, turn > 1e-3 ? arcSegs(C.length / turn, turn) : 1, Math.ceil(C.length / (4 * UPM)));
   const out = [];
   for (let k = 0; k < (C.closed ? n : n + 1); k++) out.push(C.at(k / n).p);
   return { pts: out, closed: C.closed, linear: false };
@@ -252,9 +263,33 @@ export function layeredSolid(m, layers, { top, bottom }) {
  * Vertical sweep: a section [[x (right), y (up)], ..] (CCW) carried along a path that stays upright
  * (sections are sheared on slopes, never tilted: decks stay level across, walls stay plumb). ring2d(i)
  * may vary along the path (same point count). Sharp plan corners are mitred. caps: flat | round | open.
+ * soft: an open sweep's flat ends get a 45 degree chamfer of that width (the end section shrinks by it
+ * over the last soft of the path), so the cap rim is not a razor edge.
  * -> {mesh (closed when caps are not open), notes}
  */
-export function vsweep(m, tex, pts, ring2d, { closed = false, caps = 'flat', cap, capLen, crease = 40, capPlan = true } = {}) {
+export function vsweep(m, tex, pts0, ring0, { closed = false, caps = 'flat', cap, capLen, crease = 40, capPlan = true, soft = 0 } = {}) {
+  let pts = pts0, ring2d = ring0;
+  if (soft > 0 && !closed && caps === 'flat' && pts0.length >= 2) {
+    // at most 12 % of the section's smaller side: the chamfer stays a narrow strip (a bevel, not a facet)
+    const R0 = ring0(0), xs = R0.map((p) => p[0]), ys = R0.map((p) => p[1]), thin = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const L = pathLength(pts0, false), e = Math.min(soft, L / 4, 0.12 * thin);
+    if (e > 1e-6) {
+      // stations at e from both ends (full section); the end stations take the section shrunk by e
+      const a = pointAt(pts0, false, e).p, b = pointAt(pts0, false, L - e).p;
+      const cum = [0];
+      for (let i = 1; i < pts0.length; i++) cum.push(cum[i - 1] + len(sub(pts0[i], pts0[i - 1])));
+      const mid = pts0.map((p, i) => ({ p, i })).filter(({ i }) => cum[i] > e + 1e-6 && cum[i] < L - e - 1e-6);
+      const src = [0, null, ...mid.map((x) => x.i), null, pts0.length - 1];
+      pts = [pts0[0], a, ...mid.map((x) => x.p), b, pts0[pts0.length - 1]];
+      const near = (k) => (src[k] !== null ? src[k] : k === 1 ? 0 : pts0.length - 1);
+      ring2d = (k) => {
+        const r = ring0(near(k)), R = area2(r) < 0 ? r.slice().reverse() : r;
+        if (k !== 0 && k !== pts.length - 1) return R;
+        const s = offsetPoly(R, Math.min(e, 0.45 * maxOffset(R)));
+        return area2(r) < 0 ? s.slice().reverse() : s;
+      };
+    }
+  }
   const n = pts.length;
   if (n < 2) throw new Error('a path needs 2+ points');
   const hT = (a, b) => norm([b[0] - a[0], 0, b[2] - a[2]], [0, 0, 1]);

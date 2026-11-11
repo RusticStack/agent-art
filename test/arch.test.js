@@ -215,3 +215,118 @@ test('help: the architecture section exists and its example builds in two calls'
   const cr = await e.run('asset_critique', { name: create.name });
   assert.equal(cr.verdict, 'pass', JSON.stringify(cr.issues));
 });
+
+// ---------- E2 review ----------
+const engineAt = (tag) => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), `agent-art-arch-${tag}-`)) });
+const walkOk = (wc) => `walk_check: ${JSON.stringify({ headroom: wc.headroom, unreachable: wc.unreachable.slice(0, 3), gaps: wc.floor_gaps, metrics: wc.metrics })}`;
+
+test('review 1+2: a two-level concourse (stair, ramp, colonnade, canopies, tower) and a ramp onto a raised deck pass walk_check', async () => {
+  const e = engineAt('walk');
+  // the reviewer's concourse (work/p/c1.json): the ring was unreachable, every stair failed headroom
+  await e.run('model_create', { name: 'concourse', style: 'smooth', class: 'structure', unwrap: false, parts: [
+    { type: 'platform', name: 'lower', shape: 'rounded_rect', w: 70, d: 44, thickness: 0.8, under: 'none', edge: 'kerb' },
+    { type: 'platform', name: 'ring', shape: 'ring', r: 12, inner: 6, at: [0, 4.5, 0], under: 'pylons', depth: 3.9, railing: 'both', gaps: [[84, 96], [174, 186]] },
+    { type: 'stair_path', name: 'stair', path: [[0, 0, 26], [4, 2.25, 20], [0, 4.5, 12.2]] },
+    { type: 'ramp_path', name: 'ramp', path: [[-30, 0, 0], [-12.2, 4.5, 0]], railing: 'both', kerbs: true },
+    { type: 'colonnade', name: 'cols', r: 9, arc: [20, 160], h: 4, at: [0, 4.5, 0] },
+    { type: 'canopy_roof', name: 'canopy', r: 9.5, arc: [200, 340], h: 4.2, width: 7, camber: 1, at: [0, 4.5, 0] },
+    { type: 'canopy_roof', name: 'lowcanopy', span: 20, h: 5, at: [24, 0, 10] },
+    { type: 'glass_tower', name: 'tower', plan: 'rounded_square', w: 10, h: 60, setbacks: [[0.5, 0.8], [0.8, 0.6]], crown: 'spire', at: [26, 0, -12] },
+  ] });
+  const wc = await e.run('model_walk_check', { name: 'concourse' });
+  assert.equal(wc.ok, true, walkOk(wc));
+  assert.equal(wc.counts.reachable, wc.counts.areas, 'every area reachable from the ground');
+  // a ramp from a deck onto a raised platform (no stair)
+  await e.run('model_create', { name: 'rampcase', style: 'smooth', class: 'structure', unwrap: false, parts: [
+    { type: 'platform', name: 'deck', shape: 'rounded_rect', w: 30, d: 20, thickness: 0.6, under: 'none' },
+    { type: 'platform', name: 'upper', r: 5, at: [8, 3, 0], under: 'pylons', depth: 2.4, railing: 'outer', gaps: [[170, 190]] },
+    { type: 'ramp_path', name: 'ramp', path: [[-13, 0, 0], [3, 3, 0]], w: 2.4, kerbs: true, railing: 'both' },
+  ] });
+  const wr = await e.run('model_walk_check', { name: 'rampcase' });
+  assert.equal(wr.ok, true, walkOk(wr));
+  // the ramp's foot sits on the deck (thin) and the walk shot path climbs from the deck to the upper level
+  const wk = await e.run('model_preview', { name: 'rampcase', renderer: 'software', size: 64, shots: [{ shot: 'walk', frames: 6 }] });
+  const fl = wk.shots.map((s) => s.floor);
+  assert.ok(Math.min(...fl) < 0.1 && Math.max(...fl) > 2.9, `walk frames climb the ramp: ${fl}`);
+  const cr = await e.run('asset_critique', { name: 'rampcase' });
+  assert.ok(!cr.issues.some((i) => i.id === 'interpenetration' && i.severity !== 'info' && (i.parts || []).includes('ramp')), `ramp seated cleanly: ${JSON.stringify(cr.issues.filter((i) => i.id === 'interpenetration'))}`);
+});
+
+test('review 2: stair walk areas lie on the treads (real headroom), a stair foot and top overlap the decks they meet', () => {
+  const b = built({ type: 'stair_path', path: [[0, 0, 0], [0, 1.8, 4]] });
+  const W = b.markers.filter((k) => k.kind === 'walk');
+  const sloped = W.filter((k) => Math.abs(k.dir[1]) > 0.1);
+  assert.ok(sloped.length >= 1);
+  // the sloped area runs 3 cm under the nosing line: at a nosing it is just under the tread above, never mid-riser
+  for (const k of sloped) assert.ok(k.pos[1] > 0.1 * 32, 'above the floor');
+  const ys = W.map((k) => k.pos[1]), zs = W.flatMap((k) => [k.pos[2] - (k.data.d / 2) * k.dir[2], k.pos[2] + (k.data.d / 2) * k.dir[2]]);
+  assert.ok(Math.max(...zs) >= 4 * 32 + 0.6 * 32, 'the top area runs onto what the stair lands on');
+  assert.ok(Math.min(...zs) < 0, 'the foot starts before the first riser');
+  assert.ok(Math.max(...ys) <= 1.8 * 32 + 1e-6);
+});
+
+test('review 3: a 300 m platform is tagged over its whole outline with a bounded number of areas', () => {
+  for (const r of [150, 60, 8]) {
+    const b = built({ type: 'platform', r });
+    const W = b.markers.filter((k) => k.kind === 'walk');
+    assert.ok(W.length <= 260, `r ${r}: ${W.length} areas`);
+    assert.equal(b.parts[0].body.walk_areas, W.length);
+    // coverage: points over the deck (inside the 0.3 m margin) fall in some area
+    let hit = 0, n = 0;
+    for (let i = 0; i < 400; i++) {
+      const a = (i * 2.399963) % (2 * Math.PI), rr = Math.sqrt((i + 0.5) / 400) * (r - 0.6) * 32, x = rr * Math.cos(a), z = rr * Math.sin(a);
+      n++;
+      if (W.some((k) => { const f = [k.dir[0], k.dir[2]], s = [f[1], -f[0]], dx = x - k.pos[0], dz = z - k.pos[2]; return Math.abs(dx * f[0] + dz * f[1]) <= k.data.d / 2 + 1e-6 && Math.abs(dx * s[0] + dz * s[1]) <= k.data.w / 2 + 1e-6; })) hit++;
+    }
+    assert.ok(hit / n >= 0.97, `r ${r}: ${hit}/${n} covered`);
+  }
+});
+
+test('review 5: error text reports lengths in the model unit (twin: N px in pixel = N/32 m in smooth)', () => {
+  const err = (p, style) => { try { built(p, { style }); return null; } catch (x) { return x.message; } };
+  for (const [p, m, px] of [
+    [{ type: 'ramp_path', length: 6, w: 0.2 }, /w must be more than 0\.3 m \(got 0\.2 m\)/, /w must be more than 9\.6 px \(got 6\.4 px\)/],
+    [{ type: 'railing', r: 4, h: 0.1 }, /h must be more than 0\.2 m \(got 0\.1 m\)/, /h must be more than 6\.4 px \(got 3\.2 px\)/],
+    [{ type: 'glass_tower', h: 0.5 }, /h must be more than 1 m \(got 0\.5 m\)/, /h must be more than 32 px \(got 16 px\)/],
+  ]) {
+    assert.match(err(p, 'smooth'), m);
+    assert.match(err(p, 'pixel'), px);
+  }
+});
+
+test('review 7: edges are treated by default (class bevel width), bevel:false keeps them square, a kerb and a colonnade on a deck pass the sharp-edge check', async () => {
+  const e = engineAt('edges');
+  await e.run('model_create', { name: 'edges', style: 'smooth', class: 'structure', unwrap: false, parts: [
+    { type: 'platform', name: 'deck', shape: 'rounded_rect', w: 24, d: 16, under: 'none' },
+    { type: 'kerb', name: 'bed', path: [[-6, 0, 2], [-2, 0, 4], [2, 0, 2], [4, 0, -2]], w: 0.4, h: 0.3 },
+    { type: 'colonnade', name: 'cols', r: 5, arc: [200, 340], h: 4 },
+    { type: 'curved_wall', name: 'wall', r: 4, arc: [30, 150], h: 3 },
+  ] });
+  const cr = await e.run('asset_critique', { name: 'edges' });
+  const sharp = cr.issues.filter((i) => i.id === 'sharp_edges');
+  assert.equal(sharp.length, 0, JSON.stringify(sharp.map((i) => [i.part, i.message])));
+  // bevel accepted on every part: a width, false, or a note where the part has no square edge
+  const k0 = built({ type: 'kerb', r: 3, bevel: false }), k1 = built({ type: 'kerb', r: 3 }), k2 = built({ type: 'kerb', r: 3, bevel: 0.06 });
+  assert.ok(k0.mesh && k1.mesh && k2.mesh);
+  assert.ok(!(built({ type: 'kerb', r: 3, bevel: 0.06 }).parts[0].notes || []).some((n) => /bevel/.test(n)));
+  assert.ok((built({ type: 'canopy_roof', span: 8, bevel: 0.05 }).parts[0].notes || []).some((n) => /bevel/.test(n)), 'canopy says what it does instead');
+  assert.throws(() => built({ type: 'kerb', r: 3, bevel: 'round' }), /bevel/);
+});
+
+test('review 8+9: segments works or errors; zero-length and self-crossing paths, colour and glass names', () => {
+  const t = (p) => built(p).parts[0].triangles;
+  assert.ok(t({ type: 'canopy_roof', span: 12, segments: 64 }) > t({ type: 'canopy_roof', span: 12, segments: 8 }), 'canopy_roof segments');
+  assert.ok(t({ type: 'curved_wall', r: 5, arc: 120, segments: 64 }) > t({ type: 'curved_wall', r: 5, arc: 120, segments: 8 }), 'curved_wall segments');
+  assert.ok(t({ type: 'ramp_path', path: [[0, 0, 0], [4, 0.3, 4], [8, 0.6, 0]], segments: 64 }) > t({ type: 'ramp_path', path: [[0, 0, 0], [4, 0.3, 4], [8, 0.6, 0]], segments: 8 }), 'ramp_path segments');
+  assert.ok(t({ type: 'stair_path', r: 6, arc: 90, h: 1.5, segments: 64 }) >= t({ type: 'stair_path', r: 6, arc: 90, h: 1.5, segments: 8 }), 'stair_path segments');
+  for (const p of [{ type: 'curved_wall', segments: 12 }, { type: 'ramp_path', segments: 12 }, { type: 'stair_path', h: 1, segments: 12 }]) assert.throws(() => built(p), /segments/, p.type);
+  assert.throws(() => built({ type: 'colonnade', path: [[0, 0, 0], [0, 0, 0]] }), /no length/);
+  assert.throws(() => built({ type: 'kerb', path: [[1, 0, 1], [1, 0, 1]] }), /no length/);
+  assert.throws(() => built({ type: 'railing', path: [[0, 0, 0], [4, 0, 4], [4, 0, 0], [0, 0, 4]], curve: 'linear' }), /crosses itself/);
+  assert.throws(() => built({ type: 'kerb', r: 3, colour: '#f00' }), /did you mean "color"/);
+  const g = built({ type: 'curved_wall', r: 3, arc: 120, glass: true });
+  assert.ok([...g.mesh.groups.values()].every((x) => !/_glass_glass/.test(x.tex.name || '')), 'one _glass suffix');
+  const w = built({ type: 'curved_wall', r: 3, arc: 120, h: 3.4 }).parts[0].body;
+  assert.equal(w.h_m, 3.4);
+  assert.equal(w.top_m, 3.52);
+});
