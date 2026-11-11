@@ -74,6 +74,7 @@ export class FakeGLTFLoader {
   constructor() { FakeGLTFLoader.last = this; }
   parseAsync = vi.fn(async (/** @type {unknown} */ _data, /** @type {string} */ _path) => FakeGLTFLoader.hooks.build?.());
   loadAsync = vi.fn(async () => FakeGLTFLoader.hooks.build?.());
+  register = vi.fn(() => this);
 }
 export class FakeNodesHandler {
   getOutputCallback = (/** @type {unknown} */ o) => ({ wrapped: o });

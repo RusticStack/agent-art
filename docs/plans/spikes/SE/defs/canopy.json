@@ -1,0 +1,17 @@
+{
+  "action": "create", "name": "se_canopy", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "tube", "curve": "catmull", "segments": 4,
+      "path": [[-560, 0, 0], [-540, 160, 0], [-430, 300, 0], [-200, 380, 0], [100, 360, 0], [360, 260, 0], [560, 80, 0], [640, 0, 0]],
+      "profile": [[-4, -26], [4, -26], [4, 26], [-4, 26]], "corner_radius": 3.5,
+      "texture": "#f6f4ef", "material": { "rough": 0.35, "clearcoat": 1 },
+      "array": { "count": 5, "step": [0, 0, 58], "rotate": [0, -2, 0] } },
+    { "type": "tube", "curve": "catmull", "segments": 4,
+      "path": [[-560, 0, 0], [-540, 160, 0], [-430, 300, 0], [-200, 380, 0], [100, 360, 0], [360, 260, 0], [560, 80, 0], [640, 0, 0]],
+      "profile": [[-8, -12], [-2, -12], [-2, 12], [-8, 12]], "corner_radius": 1.5,
+      "texture": "#f08a3e",
+      "array": { "count": 5, "step": [0, 0, 58], "rotate": [0, -2, 0] } },
+    { "type": "box", "w": 40, "h": 12, "d": 300, "bevel": 3, "at": [-560, 0, 116], "texture": "#d9dcdf" },
+    { "type": "box", "w": 40, "h": 12, "d": 300, "bevel": 3, "at": [640, 0, 116], "texture": "#d9dcdf" }
+  ]
+}

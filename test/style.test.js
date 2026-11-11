@@ -315,7 +315,7 @@ test('morph set values are metres: a 0.4 m box set to w 1.0 gives a 0.3 m delta 
 test('preview / render parts offsets are metres: the same as the stored pose', () => {
   const e = engine();
   e.run('model_create', { name: 'pv', style: 'smooth', texel_density: 512, unwrap: false, parts: [{ type: 'box', name: 'base', w: 0.4, h: 0.2, d: 0.4, color: '#777777' }, { type: 'box', name: 'arm', parent: 'base', w: 0.05, h: 0.5, d: 0.05, at: [0.1, 0.2, 0], color: '#aa3333' }], poses: { up: { parts: { arm: { at: [0, 0.3, 0] } } } } });
-  const img = (a) => e.run('model_preview', { name: 'pv', view: 'front', size: 128, ...a }).image;
+  const img = (a) => e.run('model_preview', { name: 'pv', view: 'front', size: 128, renderer: 'software', ...a }).image; // the software rasterizer (smooth defaults to three)
   const pose = img({ pose: 'up' }), adhoc = img({ parts: { arm: { at: [0, 0.3, 0] } } }), rest = img({});
   assert.ok(Buffer.compare(pose, adhoc) === 0, 'parts offset == stored pose');
   assert.ok(Buffer.compare(adhoc, rest) !== 0, 'the offset moves the arm');
@@ -776,9 +776,9 @@ const TWINS = {
   },
   model_preview: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), poses: { up: { parts: { lid: { at: [0, 6 * k, 0] } } } } });
-    const a = e.run('model_preview', { name: 'm', size: 96, view: { pos: [60 * k, 50 * k, 120 * k], look: [0, 15 * k, 0] } });
-    const b = e.run('model_preview', { name: 'm', size: 96, pose: 'up', view: { pos: [60 * k, 50 * k, 120 * k], look: [0, 15 * k, 0] } });
-    const c = e.run('model_preview', { name: 'm', size: 96, parts: { lid: { rot: [-40, 0, 0], at: [0, 4 * k, 0] } }, views: [{ pos: [-60 * k, 80 * k, 90 * k], look: [0, 15 * k, 0] }] });
+    const a = e.run('model_preview', { name: 'm', renderer: 'software', size: 96, view: { pos: [60 * k, 50 * k, 120 * k], look: [0, 15 * k, 0] } });
+    const b = e.run('model_preview', { name: 'm', renderer: 'software', size: 96, pose: 'up', view: { pos: [60 * k, 50 * k, 120 * k], look: [0, 15 * k, 0] } });
+    const c = e.run('model_preview', { name: 'm', renderer: 'software', size: 96, parts: { lid: { rot: [-40, 0, 0], at: [0, 4 * k, 0] } }, views: [{ pos: [-60 * k, 80 * k, 90 * k], look: [0, 15 * k, 0] }] });
     return { img: [a.image, b.image, c.image].map(sha).join('|'), ink: [a.image, b.image, c.image].map(ink) };
   },
   model_render: (e, k, st) => {
@@ -1008,7 +1008,7 @@ test('probe item 11: px numbers outside part sizes warn; a 200 m ship in vehicle
 
 test('probe item 12: docs: the tool description and the materials topic say metres for smooth', () => {
   const desc = TOOLS.find((x) => x.name === 'art_model').description;
-  assert.match(desc, /Units px \(32 px = 1 unit\) \(style:"smooth": all lengths in metres\)/);
+  assert.match(desc, /Units px \(32 = 1 unit; style:"smooth": metres, texel_density px\/m\)/);
   const mt = helpText({ topic: 'materials', full: true });
   assert.match(mt, /thickness:px, attenuation:\{color, distance:px\}\} \(px; metres in smooth\)/);
   assert.match(mt, /height:\{scale:2 px, bias:0 \(metres in smooth\)\}/);

@@ -106,7 +106,7 @@ const PRESETS = {
 export const RIG_NAMES = /** @type {readonly RigName[]} */ (Object.keys(PRESETS));
 
 /**
- * @param {string} name `studio`, `exterior_day` or `interior`
+ * @param {RigName} name `studio`, `exterior_day` or `interior` (anything else throws, naming the three)
  * @param {RigContext} ctx
  * @returns {LightingRig}
  */
@@ -125,6 +125,8 @@ export function createLightingRig(name, { renderer, scene, shadowCasters }) {
   /** @type {Mesh<PlaneGeometry, ShadowMaterial> | null} */ let ground = null;
   /** @type {import('three').WebGLRenderTarget | null} */ let envRT = null;
   let envActive = false, shadowsEnabled = false, shadowsEver = false, dead = false;
+  /** update() has fitted the lights to something (else apply() fits them to the shadow casters, see fitLazily). */
+  let fitted = false;
   /** The environment texture this rig put on the scene (it stays set after resetGpu() disposed it, so it can still be taken off). @type {import('three').Texture | null} */
   let ownedEnv = null;
   /** @type {Set<import('three').Object3D>} */ const casterRoots = new Set();
@@ -216,6 +218,20 @@ export function createLightingRig(name, { renderer, scene, shadowCasters }) {
       rim.target.updateMatrixWorld();
     }
   }
+  /**
+   * apply() before any update(): the key light, its shadow camera and the ground would sit on a unit sphere at the origin,
+   * which cuts or blurs the shadows of anything bigger or elsewhere. Fit them to the registered shadow casters instead, or
+   * else to what the scene holds besides the rig's own objects. An empty scene stays unfitted (nothing to shadow yet) and
+   * the next apply() tries again, until an update() has fitted the rig for good.
+   */
+  const fitLazily = () => {
+    if (fitted) return;
+    const box = new Box3();
+    const own = new Set([key, key?.target, fill, rim, rim?.target, ground]);
+    const roots = casterRoots.size ? [...casterRoots] : scene.children.filter((o) => !own.has(/** @type {any} */ (o)) && !o.userData.helper);
+    for (const o of roots) box.expandByObject(o);
+    if (!box.isEmpty()) api.update(box);
+  };
   /** Any live rig on this renderer wants the shadow map on. */
   const anyShadows = () => [...sharedState.rigs].some((r) => r.shadowsOn());
   /**
@@ -251,6 +267,7 @@ export function createLightingRig(name, { renderer, scene, shadowCasters }) {
     name: /** @type {RigName} */ (name),
     apply(params = {}) {
       if (dead) return;
+      fitLazily();
       p = { ...p, ...stripUndefined(params) };
       // lights
       if (p.key || key) { const k = ensureKey(); k.visible = p.key; }
@@ -298,6 +315,7 @@ export function createLightingRig(name, { renderer, scene, shadowCasters }) {
         const r = /** @type {RigBounds} */ (b);
         bounds = { center: r.center.clone(), radius: Math.max(1e-3, r.radius), minY: r.minY, diag: r.diag || r.radius * 2 || 1 };
       }
+      fitted = true;
       ensureGround();
       fitGround();
       fitLights();

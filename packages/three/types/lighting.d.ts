@@ -1,9 +1,9 @@
 /**
- * @param {string} name `studio`, `exterior_day` or `interior`
+ * @param {RigName} name `studio`, `exterior_day` or `interior` (anything else throws, naming the three)
  * @param {RigContext} ctx
  * @returns {LightingRig}
  */
-export function createLightingRig(name: string, { renderer, scene, shadowCasters }: RigContext): LightingRig;
+export function createLightingRig(name: RigName, { renderer, scene, shadowCasters }: RigContext): LightingRig;
 /** The rig names, for pickers and error messages. */
 export const RIG_NAMES: readonly RigName[];
 export type RigName = "studio" | "exterior_day" | "interior";

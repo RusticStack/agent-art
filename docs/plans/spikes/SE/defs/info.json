@@ -1,0 +1,11 @@
+{
+  "action": "create", "name": "se_info", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "shape", "plane": "xy", "d": 10, "corner_radius": 7,
+      "points": [[-14, 0], [14, 0], [14, 90], [-14, 90]], "texture": "#f6f4ef" },
+    { "type": "box", "w": 30, "h": 6, "d": 11, "at": [0, 70, 0], "texture": "#2fa7a0" },
+    { "type": "decal", "kind": "text", "text": "INFO", "font": "5x7", "px": 0.7, "color": "#ffffff", "glow": true, "at": [0, 71.5, 5.7] },
+    { "type": "box", "w": 22, "h": 34, "d": 1, "at": [0, 26, 5.2], "texture": "kit_screen", "material": { "emissive": { "strength": 2 } } },
+    { "type": "terminal", "at": [36, 0, 0] }
+  ]
+}

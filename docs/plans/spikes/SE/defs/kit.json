@@ -1,0 +1,15 @@
+{
+  "action": "create", "name": "se_kit", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "model", "model": "se_tree_blossom", "at": [0, 0, 0] },
+    { "type": "model", "model": "se_tree_round", "at": [170, 0, 0] },
+    { "type": "model", "model": "se_tree_cypress", "at": [300, 0, 0] },
+    { "type": "model", "model": "se_planter", "at": [470, 0, 0] },
+    { "type": "model", "model": "se_sign", "at": [0, 0, 260] },
+    { "type": "model", "model": "se_glowrock", "at": [170, 0, 260] },
+    { "type": "model", "model": "se_bench", "at": [260, 0, 260] },
+    { "type": "model", "model": "se_lamp", "at": [340, 0, 260] },
+    { "type": "model", "model": "se_info", "at": [420, 0, 260] },
+    { "type": "figure", "at": [530, 0, 260] }
+  ]
+}

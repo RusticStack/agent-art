@@ -1,0 +1,8 @@
+{
+  "action": "create", "name": "se_tree_cypress", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "cylinder", "r": 4, "h": 24, "segments": 6, "texture": "#4a3a34" },
+    { "type": "revolve", "segments": 9, "smooth": false, "at": [0, 16, 0],
+      "profile": [[0, 0], [16, 4], [22, 30], [20, 70], [14, 110], [6, 140], [0, 152]], "texture": "#2f6b3e" }
+  ]
+}

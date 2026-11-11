@@ -1,0 +1,7 @@
+{
+  "action": "create", "name": "se_flower", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "cylinder", "r": 0.6, "h": 7, "segments": 4, "texture": "#3f7a3a" },
+    { "type": "dome", "r": 2.2, "h": 1.6, "segments": 6, "at": [0, 7, 0], "texture": "#f27fb0" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "action": "create", "name": "se_scene", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "model", "model": "se_plaza" },
+    { "type": "model", "model": "se_farplat", "at": [-5200, 400, -7400], "rotate": [0, 20, 0], "scale": 1.6 },
+    { "type": "model", "model": "se_farplat", "at": [3800, 900, -9600], "rotate": [0, -35, 0], "scale": 2.2 },
+    { "type": "model", "model": "se_farplat", "at": [7400, -200, -2600], "rotate": [0, 80, 0], "scale": 1.4 },
+    { "type": "model", "model": "se_farplat", "at": [-7800, 600, 2600], "rotate": [0, 140, 0], "scale": 1.8 },
+    { "type": "model", "model": "se_farplat", "at": [1800, 300, 8200], "rotate": [0, 200, 0], "scale": 2.0 }
+  ]
+}

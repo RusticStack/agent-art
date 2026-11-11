@@ -1,0 +1,22 @@
+{
+  "action": "create", "name": "se_terrace", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "shape", "plane": "xz", "d": 12, "corner_radius": 40,
+      "points": [[-240, -170], [240, -170], [240, 170], [-240, 170]], "faces": { "top": "#9a6b48", "side": "#f4f2ee", "bottom": "#c9ccd0" } },
+    { "type": "box", "w": 470, "h": 1, "d": 3, "at": [0, 12, -150], "texture": "#6e4a30", "array": { "count": 20, "step": [0, 0, 16] } },
+    { "type": "shape", "plane": "xz", "d": 14, "at": [-60, 12, 0], "corner_radius": 30,
+      "points": [[-140, -110], [140, -110], [140, 110], [-140, 110]], "texture": "#f6f4ef" },
+    { "type": "shape", "plane": "xz", "d": 1.5, "at": [-60, 26, 0], "corner_radius": 24,
+      "points": [[-130, -100], [130, -100], [130, 100], [-130, 100]], "texture": "#3fb9cf",
+      "material": { "metal": 0, "rough": 0.05, "clearcoat": 1, "emissive": { "color": "#2aa6c0", "strength": 0.4 } } },
+    { "type": "shape", "plane": "xz", "d": 1, "at": [-60, 28, 0], "corner_radius": 24,
+      "points": [[-122, -92], [122, -92], [122, 92], [-122, 92]], "texture": "#8fe3ee", "opacity": 0.35 },
+    { "type": "revolve", "segments": 20, "at": [-60, 12, 0], "profile": [[0, 0], [52, 0], [56, 24, 4], [48, 26], [16, 26], [12, 60, 4], [24, 66, 3], [0, 68]], "texture": "#f6f4ef" },
+    { "type": "cylinder", "r": 8, "r_top": 2, "h": 46, "segments": 10, "at": [-60, 80, 0], "texture": "#bff2ff", "opacity": 0.55, "material": { "emissive": { "color": "#9ff0ff", "strength": 1.5 } } },
+    { "type": "dome", "r": 20, "h": 10, "segments": 14, "at": [-60, 68, 0], "texture": "#bff2ff", "opacity": 0.45 },
+    { "type": "box", "w": 4, "h": 34, "d": 4, "at": [236, 12, -166], "texture": "#d9dcdf", "array": { "count": 11, "step": [0, 0, 33] } },
+    { "type": "tube", "path": [[236, 46, -168], [236, 46, 168]], "r": 2.5, "sides": 8, "texture": "#f6f4ef" },
+    { "type": "stairs", "steps": 2, "rise": 6, "run": 10, "w": 96, "at": [150, 0, 170], "turn": 2, "texture": "#e4e1da" },
+    { "type": "light", "kind": "point", "color": "#9ff0ff", "intensity": 0.8, "range": 160, "at": [-60, 60, 0] }
+  ]
+}

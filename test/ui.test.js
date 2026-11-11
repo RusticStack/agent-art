@@ -442,7 +442,7 @@ test('ui: pack checks (plan 7.2) on a package file list', async () => {
   const { packProblems, packFileList } = await import('../scripts/check-ui-build.js');
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const good = ['package.json', 'README.md', 'LICENSE', 'bin/agent-art.js', 'src/server.js', 'dist/ui/index.html', 'dist/ui/build.json', 'dist/ui/THIRD-PARTY-NOTICES.txt',
-    'dist/ui/assets/index-Ab1.js', 'dist/ui/assets/index-Cd2.css', 'dist/ui/assets/three-Ef3.js'];
+    'dist/ui/assets/index-Ab1.js', 'dist/ui/assets/index-Cd2.css', 'dist/ui/assets/three-Ef3.js', 'dist/preview/page.js'];
   assert.deepEqual(packProblems(good, pkg), [], 'the real package.json passes');
   assert.deepEqual(packProblems(good.map((f) => f.replace(/\//g, '\\')), pkg), [], 'Windows separators');
   const missing = packProblems(good.filter((f) => !/build\.json|three-/.test(f)), pkg);
@@ -452,7 +452,7 @@ test('ui: pack checks (plan 7.2) on a package file list', async () => {
     'playwright.config.ts', 'vite.config.js', 'svelte.config.js', 'tsconfig.json', 'dist/ui/assets/index-Ab1.js.map', 'src/meshfixtures.js'], pkg);
   assert.equal(extra.length, 13);
   const bad = packProblems(good, { ...pkg, dependencies: { three: '1' }, scripts: { ...pkg.scripts, postinstall: 'x', prepack: 'vite build' }, files: ['src/'] });
-  assert.deepEqual(bad, ['package.json dependencies must be empty', 'no postinstall / prepare script allowed', 'files must list dist/ui/', 'prepack must be npm run build:ui']);
+  assert.deepEqual(bad, ['package.json dependencies must be empty', 'no postinstall / prepare script allowed', 'files must list dist/ui/', 'files must list dist/preview/', 'prepack must be npm run build:ui']);
   // npm may print lines before the JSON
   const out = 'npm notice something\n' + JSON.stringify([{ name: 'x', files: [{ path: 'dist\\ui\\index.html' }, { path: 'README.md' }] }]);
   assert.deepEqual(packFileList(out), ['dist/ui/index.html', 'README.md']);

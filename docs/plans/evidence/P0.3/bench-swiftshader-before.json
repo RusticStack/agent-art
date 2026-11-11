@@ -1,0 +1,114 @@
+{
+  "rung": "swiftshader",
+  "machine": "13th Gen Intel(R) Core(TM) i7-13700KF / win32 10.0.26300",
+  "node": "v26.13.0",
+  "tris": {
+    "small": 1052,
+    "gunship": 37784,
+    "fleet": 226704
+  },
+  "rows": [
+    {
+      "model": "small",
+      "triangles": 1052,
+      "three_same_ms": 271,
+      "three_after_edit_ms": 311,
+      "browser_ms": 220,
+      "software_after_edit_ms": 67,
+      "all": {
+        "same": [
+          285,
+          272,
+          271,
+          261,
+          245
+        ],
+        "edit": [
+          277,
+          314,
+          316,
+          300,
+          311
+        ],
+        "soft": [
+          102,
+          61,
+          67
+        ]
+      },
+      "png_bytes_three": 52923,
+      "png_bytes_software": 18742,
+      "renderer": "three (software GL)"
+    },
+    {
+      "model": "gunship",
+      "triangles": 37784,
+      "three_same_ms": 1316,
+      "three_after_edit_ms": 1496,
+      "browser_ms": 1251,
+      "software_after_edit_ms": 523,
+      "all": {
+        "same": [
+          1038,
+          1316,
+          1072,
+          1768,
+          2234
+        ],
+        "edit": [
+          2398,
+          1482,
+          1496,
+          1596,
+          1490
+        ],
+        "soft": [
+          566,
+          431,
+          523
+        ]
+      },
+      "png_bytes_three": 84029,
+      "png_bytes_software": 61605,
+      "renderer": "three (software GL)"
+    },
+    {
+      "model": "fleet",
+      "triangles": 226704,
+      "three_same_ms": 1706,
+      "three_after_edit_ms": 3670,
+      "browser_ms": 1574,
+      "software_after_edit_ms": 2836,
+      "all": {
+        "same": [
+          1706,
+          1706,
+          1711,
+          1679,
+          1894
+        ],
+        "edit": [
+          3670,
+          3166,
+          3414,
+          3697,
+          5601
+        ],
+        "soft": [
+          2836,
+          3188,
+          2234
+        ]
+      },
+      "png_bytes_three": 36398,
+      "png_bytes_software": 27563,
+      "renderer": "three (software GL)"
+    }
+  ],
+  "gl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "kind": "software",
+  "page": "source",
+  "launch_ms": 208,
+  "cold_small": 1467,
+  "cold_renderer": "three (software GL)"
+}
