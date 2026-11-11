@@ -4,14 +4,15 @@ import { triangulateShape, area2 } from '../poly2d.js';
 import { faceBasis } from '../ctm.js';
 import { add, sub, dot, len, norm } from './math.js';
 import { num } from './args.js';
+import { curTexelScale } from './style.js';
 
 // ---------- UV helpers ----------
 const tileBasis = faceBasis;
-/** UVs for a flat face: tile = world-size repeat (1 texel = 1 px), else fit the face 0..1. */
+/** UVs for a flat face: tile = world-size repeat (1 texel = 1 px; smooth: texel_density / 32 per unit), else fit the face 0..1. */
 export function uvFace(P, n, tex, tile = true) {
   const { t, b } = tileBasis(n);
   const st = P.map((p) => [dot(p, t), -dot(p, b)]);
-  if (tile) return st.map(([s, q]) => [s / tex.width, q / tex.height]);
+  if (tile) { const ts = curTexelScale(); return st.map(([s, q]) => [(s * ts) / tex.width, (q * ts) / tex.height]); }
   const s0 = Math.min(...st.map((v) => v[0])), s1 = Math.max(...st.map((v) => v[0]));
   const q0 = Math.min(...st.map((v) => v[1])), q1 = Math.max(...st.map((v) => v[1]));
   return st.map(([s, q]) => [(s - s0) / (s1 - s0 || 1), (q - q0) / (q1 - q0 || 1)]);

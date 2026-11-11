@@ -11,6 +11,7 @@
     "src/",
     "!src/meshfixtures.js",
     "dist/ui/",
+    "dist/preview/",
     "README.md",
     "LICENSE"
   ],
@@ -18,7 +19,7 @@
     "start": "node bin/agent-art.js serve --open",
     "serve": "node bin/agent-art.js serve",
     "mcp": "node bin/agent-art.js mcp",
-    "build:ui": "vite build",
+    "build:ui": "vite build && vite build -c vite.preview.config.js",
     "dev:ui": "vite",
     "check:ui": "svelte-check --tsconfig ./tsconfig.json && tsc -p packages/three/tsconfig.json --noEmit && node packages/three/scripts/check-types.mjs",
     "test": "node --test test/",

@@ -1,0 +1,11 @@
+{
+  "action": "preview", "name": "se_scene", "size": 512,
+  "views": [
+    { "label": "close: planter, tree, glow rock, benches", "pos": [-30, 58, 175], "look": [-185, 62, 10], "fov": 60 },
+    { "label": "close: terrace pool and fountain", "pos": [-150, 72, 480], "look": [-320, 24, 290], "fov": 60 }
+  ],
+  "mood": { "ambient": 0.55, "ambient_color": "#ffd9e2", "gain": 1.2,
+    "key": { "dir": [0.6, 0.35, 0.45], "color": "#ffcfa6", "strength": 1.15 },
+    "fill": { "color": "#a9b8ff", "strength": 0.35 }, "rim": { "color": "#ff9e80", "strength": 0.8 },
+    "sky": { "top": "#c98aa8", "horizon": "#ffc9a3", "ground": "#f2cfcb", "horizon_y": 0.5 } }
+}

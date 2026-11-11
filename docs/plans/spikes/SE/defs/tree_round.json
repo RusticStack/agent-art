@@ -1,0 +1,8 @@
+{
+  "action": "create", "name": "se_tree_round", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "cylinder", "r": 6, "r_top": 4, "h": 80, "segments": 7, "texture": "#5a4636" },
+    { "type": "rock", "w": 110, "h": 80, "d": 104, "seed": 21, "detail": 1, "rough": 0.25, "flat_top": 0, "at": [0, 64, 0], "texture": "#5f9e4a" },
+    { "type": "rock", "w": 70, "h": 56, "d": 66, "seed": 23, "detail": 1, "rough": 0.25, "flat_top": 0, "at": [10, 112, -6], "texture": "#77b45a" }
+  ]
+}

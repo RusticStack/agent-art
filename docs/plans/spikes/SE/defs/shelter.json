@@ -1,0 +1,20 @@
+{
+  "action": "create", "name": "se_shelter", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "tube", "curve": "catmull", "segments": 4, "caps": true,
+      "path": [[320, 128, 0], [277, 134, 160], [160, 140, 277], [0, 146, 320], [-160, 152, 277], [-277, 158, 160]],
+      "profile": [[-72, 0], [72, 0], [66, 9], [-60, 14]], "corner_radius": 3,
+      "texture": "#f6f4ef", "material": { "rough": 0.35, "clearcoat": 1 } },
+    { "type": "tube", "curve": "catmull", "segments": 4,
+      "path": [[320, 126, 0], [277, 132, 160], [160, 138, 277], [0, 144, 320], [-160, 150, 277], [-277, 156, 160]],
+      "profile": [[-62, -3], [62, -3], [62, 0], [-62, 0]],
+      "texture": "#2fa7a0" },
+    { "type": "tube", "curve": "catmull", "segments": 4,
+      "path": [[320, 136, 0], [277, 142, 160], [160, 148, 277], [0, 154, 320], [-160, 160, 277], [-277, 166, 160]],
+      "at": [0, 0, 0], "profile": [[66, 0], [74, 0], [74, 6], [66, 6]],
+      "texture": "#f08a3e", "material": { "emissive": { "color": "#ff9a4a", "strength": 2 } } },
+    { "type": "cylinder", "r": 7, "h": 132, "segments": 10, "at": [300, 0, 0], "texture": "#d9dcdf",
+      "array": { "count": 5, "rotate": [0, -35, 0], "about": [0, 0, 0] } },
+    { "type": "light", "kind": "point", "color": "#ffd2a8", "intensity": 1.2, "range": 220, "at": [0, 120, 300] }
+  ]
+}

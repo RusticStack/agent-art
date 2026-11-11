@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
+import { isSmooth } from './model/style.js';
 import { encodePNG } from './png.js';
 import { Doc, Layer } from './doc.js';
 import { bakeAO, normAO } from './bake.js';
@@ -230,7 +231,7 @@ export function exportExtras(engine, def, built, a, { scale, file, info, meshes,
         const L = levels[l.level];
         if (a.lod_mode === 'files') {
           const lf = `${base}_lod${l.level}.glb`;
-          const sub = writeGLB({ meshes: [{ name: `${def.name}_LOD${l.level}`, groups: l.mesh.groups.values() }], nodes: [{ name: `${def.name}_LOD${l.level}`, mesh: 0, extras: { lod: l.level, distance: L.distance } }] }, { scale, up: a.up, name: `${def.name}_LOD${l.level}`, ...(glbOpts.ao ? { ao: glbOpts.ao } : {}) });
+          const sub = writeGLB({ meshes: [{ name: `${def.name}_LOD${l.level}`, groups: l.mesh.groups.values() }], nodes: [{ name: `${def.name}_LOD${l.level}`, mesh: 0, extras: { lod: l.level, distance: L.distance } }] }, { scale, up: a.up, name: `${def.name}_LOD${l.level}`, ...(glbOpts.ao ? { ao: glbOpts.ao } : {}), ...(isSmooth(def) ? { sampling: 'smooth' } : {}) });
           side.push([lf, sub.glb]);
           files.push(path.basename(lf));
           L.file = path.basename(lf);
@@ -357,6 +358,14 @@ export function exportExtras(engine, def, built, a, { scale, file, info, meshes,
 export function previewExtras(def, built, a, { variantDef, buildDef, render }) {
   if (!(a.ao || a.lod !== undefined || a.morph)) return null;
   const t0 = performance.now();
+  const { mesh, lodInfo } = previewExtrasMesh(def, built, a, { variantDef, buildDef });
+  let aoInfo = null;
+  if (a.ao) aoInfo = bakeAO([{ meshes: [mesh] }], a.ao === true ? {} : a.ao).stats;
+  const img = renderViews(groupsOf(mesh), { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
+  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: mesh.triangles, ...(lodInfo ? { lod: lodInfo } : {}), ...(aoInfo ? { ao: aoInfo } : {}), ms: Math.round(performance.now() - t0) };
+}
+/** The mesh preview {morph, lod} shows (a copy of the build's): {mesh, lodInfo}. Shared by the software and the three.js preview. */
+export function previewExtrasMesh(def, built, a, { variantDef, buildDef }) {
   let mesh = built.mesh.clone();
   if (a.morph) {
     if (typeof a.morph !== 'object') throw new Error('morph must be {<morph name>: weight 0..1}');
@@ -377,10 +386,7 @@ export function previewExtras(def, built, a, { variantDef, buildDef, render }) {
     mesh = r.mesh;
     lodInfo = { level: lv, ratio: ratios[lv], triangles: r.triangles, source: r.source, error_px: +r.error.toFixed(3) };
   }
-  let aoInfo = null;
-  if (a.ao) aoInfo = bakeAO([{ meshes: [mesh] }], a.ao === true ? {} : a.ao).stats;
-  const img = renderViews(groupsOf(mesh), { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
-  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: mesh.triangles, ...(lodInfo ? { lod: lodInfo } : {}), ...(aoInfo ? { ao: aoInfo } : {}), ms: Math.round(performance.now() - t0) };
+  return { mesh, lodInfo };
 }
 
 // ---------- trim sheets ----------

@@ -568,6 +568,21 @@ test('bench3d: the JSON-from-a-file form works in Windows PowerShell 5.1; inline
   assert.equal(r.process.errors.parse_failures, inline.status !== 0 ? 1 : 0);
 });
 
+test('bench3d: a byte order mark in front of the JSON (Windows PowerShell 5.1 pipes and "UTF8" files) is ignored', async () => {
+  const p = await newRun('crate');
+  const BOM = '﻿';
+  const viaStdin = aa(p.runDir, ['tool', 'art_model', '-'], { input: `${BOM}{"action":"list"}\r\n` });
+  assert.equal(viaStdin.status, 0, viaStdin.stderr + viaStdin.stdout);
+  const file = path.join(p.runDir, 'calls', 'bom.json');
+  fs.writeFileSync(file, `${BOM}{"action":"list"}`);
+  const viaFile = aa(p.runDir, ['tool', 'art_model', '--file', file]);
+  assert.equal(viaFile.status, 0, viaFile.stderr + viaFile.stdout);
+  const viaAt = aa(p.runDir, ['tool', 'art_model', `@${file}`]);
+  assert.equal(viaAt.status, 0, viaAt.stderr + viaAt.stdout);
+  const r = await score(p);
+  assert.equal(r.process.errors.parse_failures, 0, 'no call counted as a parse failure');
+});
+
 // ---------------------------------------------------------------------------------------------
 // round 2 of the review: names and geometry (item 1), the done pre-check (2), one piece one requirement and
 // attachment (3), unverifiable runs (4), scorer in the report basis and confined files (5), blind judging (6),

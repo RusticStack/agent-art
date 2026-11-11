@@ -123,7 +123,7 @@ export class Reviews {
         const m = modelDefs(e).get(k === 'model' ? n : n.slice(0, n.indexOf('/')));
         if (!m) return null;
         const views = t.view && ['front', 'back', 'side', 'left', 'top', 'iso', 'game'].includes(t.view) ? [t.view] : ['game'];
-        const r = e.peek('model_preview', { name: m.name, views, size: 192 });
+        const r = e.peek('model_preview', { name: m.name, views, size: 192, renderer: 'software' }); // a review thumbnail: always the sync software image
         return { img: decodePNG(r.image), label: `${m.name} ${views[0]}` };
       }
     } catch { return null; }

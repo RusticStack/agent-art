@@ -1,0 +1,10 @@
+{
+  "action": "create", "name": "se_lamp", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "cylinder", "r": 6, "r_top": 4, "h": 6, "segments": 10, "texture": "#d9dcdf" },
+    { "type": "tube", "curve": "catmull", "path": [[0, 0, 0], [0, 90, 0], [4, 116, 0], [18, 124, 0]], "r": 2.2, "sides": 8, "segments": 4, "texture": "#f6f4ef" },
+    { "type": "shape", "plane": "xz", "d": 3, "at": [20, 120, 0], "corner_radius": 4, "points": [[-8, -5], [10, -5], [10, 5], [-8, 5]], "texture": "#f6f4ef" },
+    { "type": "box", "w": 14, "h": 1, "d": 7, "at": [21, 119, 0], "texture": "#ffd9a8", "material": { "emissive": { "color": "#ffcf96", "strength": 4 } } },
+    { "type": "light", "kind": "spot", "color": "#ffcf96", "intensity": 1.2, "range": 160, "dir": [0, -1, 0], "angle": 60, "at": [21, 118, 0] }
+  ]
+}

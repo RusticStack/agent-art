@@ -20,7 +20,7 @@ export const BUDGETS = {
   initialJs: 116, // plan 7.1 (the legacy bundle was 51 kB)
   lazyViewer: 15,          // any single lazy viewer chunk
   lazyViewersTotal: 55,
-  three: 225, // plan 7.1 was 220 (5.7b addons + ViewHelper); P0.2 raised it by the runtime package (packages/three: three lighting rigs, post-processing, loader, state): 222 kB
+  three: 225, // plan 7.1 was 220 (5.7b addons + ViewHelper); P0.2 raised it by the runtime package (packages/three: three lighting rigs, post-processing, loader, state): 223.7 kB; P0.3's lighting lazy fit and loadAsset fetch options: 223.8 kB
   nodes: 85, // the optional node-material layer (three/webgpu + three/tsl + WebGLNodesHandler), fetched only by createRenderer({ nodes: true }); 77 kB gzip, 269 kB raw. Never in the initial set, never imported statically
   graphCards: 75,
   graphLayout: 30,
@@ -31,7 +31,9 @@ export const BUDGETS = {
   cssTotal: 20,
   distTotalRaw: 1.8 * 1024, // kB raw
   icons: 60,
+  previewRaw: 1.2 * 1024, // kB raw, dist/preview (P0.3 headless preview page: three + packages/three bundled, plus the lazy node-material chunk); 1129 kB measured
 };
+const PREVIEW = path.join(ROOT, 'dist', 'preview');
 // Strings that only a lazy library contains; none may appear in an initial chunk.
 const LAZY_MARKERS = [
   ['svelte-flow__', '@xyflow/svelte'],
@@ -180,6 +182,7 @@ function main() {
   for (const [f, k, raw, g] of rows) console.log(f.padEnd(52), k.padEnd(13), kb(raw).padStart(8), kb(g).padStart(8));
   console.log(`initial JS ${kb(initialGz)} / ${BUDGETS.initialJs} kB · lazy viewers ${kb(lazyTotal)} / ${BUDGETS.lazyViewersTotal} kB · graph-cards ${kb(graphCardsGz)} / ${BUDGETS.graphCards} kB · CSS initial ${kb(cssInit)} / ${BUDGETS.cssInitial} kB · CSS total ${kb(cssTotal)} / ${BUDGETS.cssTotal} kB · dist ${kb(distRaw)} / ${BUDGETS.distTotalRaw} kB raw · icons ${icons} / ${BUDGETS.icons}`);
 
+  checkPreview();
   if (process.argv.includes('--pack') || process.argv.includes('--pack-json')) checkPack();
 
   if (errors.length) {
@@ -190,13 +193,32 @@ function main() {
 }
 
 /**
+ * P0.3: the headless preview bundle (vite.preview.config.js) is built next to the UI, self-contained (no source maps, no
+ * other origin), within its budget. It is not part of the web UI: none of its chunks counts against the viewer budgets.
+ */
+function checkPreview() {
+  if (!fs.existsSync(path.join(PREVIEW, 'page.js'))) { fail('dist/preview/page.js is missing: npm run build:ui builds it (vite.preview.config.js)'); return; }
+  let raw = 0;
+  for (const f of walk(PREVIEW)) {
+    const b = fs.readFileSync(path.join(PREVIEW, f));
+    raw += b.length;
+    if (!/^[\w.-]+\.js$/.test(f)) fail(`unexpected file in dist/preview: ${f}`);
+    const code = b.toString('utf8');
+    if (code.includes('sourceMappingURL')) fail(`sourceMappingURL in dist/preview/${f}`);
+    if (/\b(?:import|from)\s*\(?\s*["']https?:/.test(code)) fail(`dist/preview/${f} imports from another origin`);
+  }
+  if (raw > BUDGETS.previewRaw * KB) fail(`dist/preview ${kb(raw)} kB raw > ${BUDGETS.previewRaw} kB`);
+  console.log(`preview bundle ${kb(raw)} / ${BUDGETS.previewRaw} kB raw`);
+}
+
+/**
  * Plan 7.2: problems with a package file list (`npm pack --dry-run --json` -> [0].files[].path) and
  * package.json. Pure, so test/ui.test.js can feed it lists.
  */
 export function packProblems(list, pkg) {
   const out = [];
   list = list.map((f) => f.replace(/\\/g, '/'));
-  for (const need of ['dist/ui/index.html', 'dist/ui/build.json', 'dist/ui/THIRD-PARTY-NOTICES.txt']) if (!list.includes(need)) out.push(`package lacks ${need}`);
+  for (const need of ['dist/ui/index.html', 'dist/ui/build.json', 'dist/ui/THIRD-PARTY-NOTICES.txt', 'dist/preview/page.js']) if (!list.includes(need)) out.push(`package lacks ${need}`);
   for (const re of [/^dist\/ui\/assets\/index-.*\.js$/, /^dist\/ui\/assets\/index-.*\.css$/, /^dist\/ui\/assets\/three-.*\.js$/]) if (!list.some((f) => re.test(f))) out.push(`package lacks a file matching ${re}`);
   for (const f of list) {
     if (/^(web|e2e|test|docs|scripts|node_modules|test-results)\//.test(f)) out.push(`package contains ${f}`);
@@ -205,6 +227,7 @@ export function packProblems(list, pkg) {
   if (pkg.dependencies && Object.keys(pkg.dependencies).length) out.push('package.json dependencies must be empty');
   if (pkg.scripts?.postinstall || pkg.scripts?.prepare) out.push('no postinstall / prepare script allowed');
   if (!pkg.files?.includes('dist/ui/')) out.push('files must list dist/ui/');
+  if (!pkg.files?.includes('dist/preview/')) out.push('files must list dist/preview/');
   if (pkg.scripts?.prepack !== 'npm run build:ui') out.push('prepack must be npm run build:ui');
   return out;
 }

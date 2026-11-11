@@ -1,0 +1,8 @@
+{
+  "action": "create", "name": "se_glowrock", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "rock", "w": 70, "h": 40, "d": 46, "seed": 31, "detail": 2, "rough": 0.3, "flat_top": 0.2, "texture": "#3a3438" },
+    { "type": "cylinder", "r": 9, "h": 4, "segments": 14, "at": [6, 18, 21], "rotate": [90, 0, 0], "texture": "#ff6a1a", "material": { "emissive": { "color": "#ff6a1a", "strength": 1.5 } } },
+    { "type": "light", "kind": "point", "color": "#ff8a3c", "intensity": 1, "range": 120, "at": [6, 18, 34] }
+  ]
+}

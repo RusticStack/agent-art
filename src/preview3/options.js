@@ -1,0 +1,81 @@
+// Preview renderer choice and the options of the three.js preview. Pure (no browser, no three): unit-tested.
+import { parseColor } from '../color.js';
+
+export const RENDERERS = ['three', 'software'];
+/** The runtime package's rig names (packages/three/src/lighting.js RIG_NAMES; Node cannot import that module, it imports three). */
+export const LIGHTINGS = ['studio', 'exterior_day', 'interior'];
+/** Largest edge of one three.js view (the software preview stops at 1024). */
+export const THREE_MAX = 2048;
+
+/**
+ * The renderer a model preview uses when the call does not name one. This is the ONE place that decides it.
+ * Smooth-style models (P0.1: metres, linear textures) default to the three.js preview; pixel-style models stay on
+ * the software rasterizer (their output is byte-identical to before P0.3).
+ * @param {object} def model definition
+ * @returns {'three' | 'software'}
+ */
+export function defaultPreviewRenderer(def) {
+  return def?.style === 'smooth' ? 'three' : 'software';
+}
+
+/** renderer:"software" always forces the old path; "three" asks for the three.js preview; nothing = the default. */
+export function previewRenderer(def, a = {}) {
+  if (a.renderer === undefined || a.renderer === null) return defaultPreviewRenderer(def);
+  if (!RENDERERS.includes(a.renderer)) throw new Error(`renderer must be "three" (three.js: the viewer's lighting, shadows, AO) or "software" (the fast rasterizer), got ${JSON.stringify(a.renderer)}`);
+  return a.renderer;
+}
+
+/** Options that only the software preview draws: the three.js preview falls back to it, with this note. */
+export function softwareOnly(a) {
+  if (a.channel !== undefined) return 'channel views are software-only';
+  if (a.mood) return 'mood lighting is software-only';
+  return null;
+}
+
+/**
+ * The three-only options, validated: {lighting, ao, background ([r,g,b] or null = transparent like the software views)}.
+ * size is clamped by the caller (32..THREE_MAX per view).
+ */
+export function threeOptions(a = {}) {
+  const lighting = a.lighting ?? 'studio';
+  if (!LIGHTINGS.includes(lighting)) throw new Error(`lighting must be one of ${LIGHTINGS.join(', ')} (three.js preview rigs), got ${JSON.stringify(lighting)}`);
+  let background = null;
+  if (a.background !== undefined && a.background !== null && a.background !== 'transparent') {
+    const c = parseColor(String(a.background));
+    if (!c) throw new Error(`background must be a colour ("#20232a") or "transparent", got ${JSON.stringify(a.background)}`);
+    background = [c[0], c[1], c[2]];
+  }
+  // ao: screen-space GTAO (the viewer's Rendered mode); on unless ao:false
+  return { lighting, ao: a.ao !== false, background };
+}
+
+/** Per-view edge in px for the three.js preview (the software rules, up to THREE_MAX). */
+export const threeSize = (v, dflt) => Math.max(32, Math.min(THREE_MAX, Math.round(Number(v ?? dflt) || dflt)));
+
+/**
+ * A page shot (premultiplied RGBA, rows bottom-up as gl.readPixels returns them) as a straight-alpha, top-down image,
+ * composited over `background` when one is given (then opaque).
+ */
+export function shotImage(rgba, width, height, background = null) {
+  const src = Buffer.isBuffer(rgba) ? rgba : Buffer.from(rgba, 'base64');
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const so = (height - 1 - y) * width * 4, d = y * width * 4;
+    for (let x = 0; x < width * 4; x += 4) {
+      const r = src[so + x], g = src[so + x + 1], b = src[so + x + 2], al = src[so + x + 3];
+      if (background) {
+        const k = 1 - al / 255;
+        out[d + x] = Math.round(Math.min(255, r + background[0] * k));
+        out[d + x + 1] = Math.round(Math.min(255, g + background[1] * k));
+        out[d + x + 2] = Math.round(Math.min(255, b + background[2] * k));
+        out[d + x + 3] = 255;
+      } else if (al) {
+        out[d + x] = Math.min(255, Math.round((r * 255) / al));
+        out[d + x + 1] = Math.min(255, Math.round((g * 255) / al));
+        out[d + x + 2] = Math.min(255, Math.round((b * 255) / al));
+        out[d + x + 3] = al;
+      }
+    }
+  }
+  return { width, height, data: out };
+}

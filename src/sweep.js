@@ -6,6 +6,7 @@
 import { Mesh } from './model3d.js';
 import { triangulate } from './poly2d.js';
 import { trimStrips, normTrim } from './surface.js';
+import { curTexelScale } from './model/style.js';
 import { expandPath2D, reversePath2D, pathArea2D } from './path2d.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -188,18 +189,18 @@ export function sweep(a, ctx) {
   const perim = [];
   if (sec.ex) perim.push(...sec.ex.s, sec.ex.total); // true arc length of a rounded section
   else { let acc = 0; for (let j = 0; j <= ns; j++) { perim.push(acc); const p = sec.pts[j % ns], q = sec.pts[(j + 1) % ns]; acc += Math.hypot(q[0] - p[0], q[1] - p[1]); } }
-  const circ = perim[ns];
+  const circ = perim[ns], ts = curTexelScale(); // ts: texels per model unit (smooth: texel_density / 32)
   if (trim) {
     tex = ctx.tex(trim.sheet);
     const strips = trimStrips({ trim: tex.trim }, tex.width, tex.height, trim.sheet);
     const st = strips[trim.strip];
     if (!st) throw new Error(`trim sheet "${trim.sheet}" has no strip "${trim.strip}" (strips: ${Object.keys(strips).join(', ')})`);
     const e = 0.02;
-    uvAt = (j, l) => { const f = perim[j] / circ; const v = trim.flip ? 1 - f : f; return [l / (tex.width * trim.scale), (st[0] + e + v * (st[1] - 2 * e)) / tex.height]; };
+    uvAt = (j, l) => { const f = perim[j] / circ; const v = trim.flip ? 1 - f : f; return [(l * ts) / (tex.width * trim.scale), (st[0] + e + v * (st[1] - 2 * e)) / tex.height]; };
   } else {
     tex = ctx.tex(a.texture ?? a.side ?? a.color ?? '#6a6e78');
-    const wrap = Number(a.wrap ?? Math.max(1, Math.round(circ / tex.width)));
-    uvAt = (j, l) => [(wrap * perim[j]) / circ, l / tex.height];
+    const wrap = Number(a.wrap ?? Math.max(1, Math.round((circ * ts) / tex.width)));
+    uvAt = (j, l) => [(wrap * perim[j]) / circ, (l * ts) / tex.height];
   }
   const m = new Mesh();
   const spans = closed ? n : n - 1;
@@ -237,7 +238,7 @@ export function sweep(a, ctx) {
     const tris = triangulate(sec.pts);
     for (const i of which) {
       const R = rings[i].map((v) => v.p), nn = i === 0 ? mul(T[0], -1) : T[n - 1];
-      const UV = capT === tex && trim ? R.map(() => uvAt(0, 0)) : sec.pts.map(([x, y]) => [x / capT.width + 0.5, -y / capT.height + 0.5]);
+      const UV = capT === tex && trim ? R.map(() => uvAt(0, 0)) : sec.pts.map(([x, y]) => [(x * ts) / capT.width + 0.5, (-y * ts) / capT.height + 0.5]);
       m.polygon(capT, R, nn, UV, tris, 0);
     }
   }

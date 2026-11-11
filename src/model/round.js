@@ -5,6 +5,7 @@ import { norm } from './math.js';
 import { Mesh } from './mesh.js';
 import { num, pos, canvasPivot, imageRef, texSize } from './args.js';
 import { uvFace } from './faces.js';
+import { curTexelScale } from './style.js';
 
 /** Revolve the right-half silhouette of a canvas (around x = axis) into a round solid. */
 function lathe(a, ctx) {
@@ -18,7 +19,8 @@ function lathe(a, ctx) {
   const Y = (y) => py - y;
   const side = a.texture ? ctx.tex(a.texture) : null, capT = a.cap ? ctx.tex(a.cap) : side;
   const rmax = Math.max(...r);
-  const wrap = side ? Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * rmax) / side.width))) : 1;
+  const ts = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
+  const wrap = side ? Number(a.wrap ?? Math.max(1, Math.round((2 * Math.PI * rmax * ts) / side.width))) : 1;
   const eps = 1e-3;
   // profile polyline per opaque run of rows (axis -> outline -> axis), simplified before revolving:
   // collinear merge + Douglas-Peucker (simplify px, default 0.75; 0 = exact pixel steps), so a
@@ -74,8 +76,8 @@ function lathe(a, ctx) {
       const p = [rr * sn, yy, rr * c];
       let uv;
       if (!side) uv = [(axis + 0.5 + Math.max(0, rr - 1) * Math.abs(sn)) / W, vv];
-      else if (flat) uv = [p[0] / capT.width, p[2] / capT.height];
-      else uv = [(wrap * j) / N, -yy / side.height];
+      else if (flat) uv = [(p[0] * ts) / capT.width, (p[2] * ts) / capT.height];
+      else uv = [(wrap * j) / N, (-yy * ts) / side.height];
       return { p, n: [nR * sn, nY, nR * c], uv };
     };
     for (let j = 0; j < N; j++) {
@@ -108,8 +110,8 @@ function cylinder(a, ctx) {
   const y0 = a.center ? -h / 2 : 0, y1 = y0 + h;
   const m = new Mesh();
   const at = (j) => { const th = (2 * Math.PI * j) / N; return [Math.sin(th), Math.cos(th)]; };
-  const circ = 2 * Math.PI * Math.max(Rt, Rb);
-  const reps = wrap === 'repeat' ? Math.max(1, Math.round(num(a.repeat, Math.max(1, Math.round(circ / sideT.width)), 'repeat'))) : 1;
+  const circ = 2 * Math.PI * Math.max(Rt, Rb), ts = curTexelScale(); // ts: texels per model unit
+  const reps = wrap === 'repeat' ? Math.max(1, Math.round(num(a.repeat, Math.max(1, Math.round((circ * ts) / sideT.width)), 'repeat'))) : 1;
   // slanted side normal: radial h, up (Rb - Rt)
   const sl = norm([h, Rb - Rt]);
   const nrm = (s, c) => [s * sl[0], sl[1], c * sl[0]];
@@ -120,11 +122,11 @@ function cylinder(a, ctx) {
     let u0, u1, v0, v1, mode;
     if (wrap) {
       u0 = reps * (j / N - uOff) + (wrap === 'once' ? 0.5 : 0); u1 = u0 + reps / N;
-      [v0, v1] = wrap === 'repeat' ? [-y1 / sideT.height, -y0 / sideT.height] : [0, 1];
+      [v0, v1] = wrap === 'repeat' ? [(-y1 * ts) / sideT.height, (-y0 * ts) / sideT.height] : [0, 1];
       mode = wrap === 'repeat' ? 2 : 0;
     } else {
-      u0 = tile ? (circ * j) / N / sideT.width : j / N; u1 = tile ? (circ * (j + 1)) / N / sideT.width : (j + 1) / N;
-      v0 = tile ? -y1 / sideT.height : 0; v1 = tile ? -y0 / sideT.height : 1;
+      u0 = tile ? ((circ * j) / N) * ts / sideT.width : j / N; u1 = tile ? ((circ * (j + 1)) / N) * ts / sideT.width : (j + 1) / N;
+      v0 = tile ? (-y1 * ts) / sideT.height : 0; v1 = tile ? (-y0 * ts) / sideT.height : 1;
       // flat facets tile like walls (mode 1); smooth sides unwrap u and take v from the world (mode 2)
       mode = tile ? (flat ? 1 : 2) : 0;
     }

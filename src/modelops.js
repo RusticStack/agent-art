@@ -28,9 +28,12 @@ import { bakeAO } from './bake.js';
 import { WALK_KINDS, navMesh } from './walk.js';
 import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport } from './modelkit.js';
 import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.js';
-import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap } from './uvops.js';
+import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
+import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
+import { previewRenderer } from './preview3/options.js';
+import { threePreview } from './preview3/model.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -87,6 +90,18 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
     if (ref === null || ref === undefined || ref === false) return null;
     if (typeof ref === 'string') ref = /^(#|rgb|hsl)/i.test(ref) ? { color: ref } : { canvas: ref };
     if (typeof ref !== 'object') throw new Error(`texture must be a canvas name, a color or {canvas, frame?, layer?, region?} (got ${JSON.stringify(ref)})`);
+    if (ref.filter !== undefined && ref.filter !== null) {
+      // per-texture sampler override in the glb: filter:"nearest" keeps a pixel-art texture crisp on a smooth model
+      if (ref.filter !== 'nearest' && ref.filter !== 'linear') throw new Error(`texture filter must be "nearest" (crisp pixel art) or "linear" (smooth, mipmapped); got ${JSON.stringify(ref.filter)}`);
+      const { filter, ...rest } = ref;
+      const base = resolve(rest);
+      const fk = `${base.key}#filter:${filter}`;
+      if (!cache.has(fk)) {
+        const sfx = (k) => (k === undefined ? undefined : `${k}#filter:${filter}`);
+        cache.set(fk, { ...base, key: fk, filter, imageKey: sfx(base.imageKey), mrKey: sfx(base.mrKey), emissiveKey: sfx(base.emissiveKey), normalKey: sfx(base.normalKey) });
+      }
+      return cache.get(fk);
+    }
     if (ref.color && !ref.canvas) {
       const c = parseColor(ref.color);
       const key = `color:${toHex(c)}`;
@@ -198,7 +213,7 @@ function build(engine, def, opts = {}) {
   const tex = opts.tex || texResolver(engine, opts);
   // unwrap (one atlas for the model): every copy needs its own texels, so no instances / GPU instancing
   const uw = !!def.unwrap && !opts.noUnwrap;
-  const r = buildModel(def, { tex, getModel: (n) => getModel(engine, n), instances: uw ? false : opts.instances, greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: def.materials } : {}) });
+  const r = buildModel(def, { tex, getModel: (n) => getModel(engine, n), instances: uw ? false : opts.instances, greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}) }); // smooth: material lengths in internal units
   // GPU-instanced greebles stay separate only for export (EXT_mesh_gpu_instancing); previews,
   // renders and summaries see them merged
   if (r.gpu && (!opts.keepGpu || uw)) { for (const it of r.gpu) for (const M of it.mats) r.mesh.add(it.mesh.clone().transform(M)); delete r.gpu; }
@@ -210,9 +225,16 @@ function build(engine, def, opts = {}) {
   return out;
 }
 /** Variant model for a morph / preview: {model:"other"} or {set:{part:{..}}} patched over def. */
-const variantOf = (engine, def) => (spec) => (spec.model ? getModel(engine, spec.model) : applyPatch(def, { set: spec.set }));
+// smooth: the patch is in metres; it is converted to internal units against the same expanded part
+// list pixel patches (so assembly sub-parts resolve alike), and a {model} variant is expanded too
+const variantOf = (engine, def) => (spec) => {
+  if (!isSmooth(def)) return spec.model ? getModel(engine, spec.model) : applyPatch(def, { set: spec.set });
+  const xdef = expandDef(def);
+  return spec.model ? expandDef(getModel(engine, spec.model)) : applyPatch(xdef, { set: setToInternal(xdef.parts || [], spec.set) });
+};
 
 const r4 = (v) => +v.toFixed(3);
+const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
 function partsBrief(s, name) {
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -222,6 +244,7 @@ function partsBrief(s, name) {
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
 function summary(def, built) {
+  const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
   const b = mesh.bounds(), scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
@@ -230,14 +253,25 @@ function summary(def, built) {
   const tris = mesh.triangles;
   const warnings = [];
   checkRig(def, built);
-  if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris) : null;
+  if (smooth) {
+    if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
+    const sizeM = size.map((v) => toMetres(def, v));
+    const sw = tris ? sizeWarning(def, sizeM) : null;
+    if (sw) warnings.push(sw);
+    // every other stored length (sockets, offsets, bevels, ...) against the model's size and class
+    const lw = tris && !isInternal(stored) ? lengthWarning(stored, sizeM) : null;
+    if (lw) warnings.push(lw);
+  }
+  else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
   if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
-    bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) },
-    size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid,
+    // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: cb.verdict } }
+      : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(warnings.length ? { warnings } : {}),
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
@@ -435,16 +469,18 @@ function placeFrames(engine, outName, FW, FH, tag, imgs, { durations, loop, proj
 }
 
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
  * null on update removes the key.
  */
-const withUnwrap = (a, create = false) => {
+const withUnwrap = (a, create = false, prev = null) => {
   if (a.unwrap === undefined || a.unwrap === null) return create ? { ...a, unwrap: defaultUnwrap() } : a;
   if (a.unwrap === false) return a;
-  normUnwrap(a.unwrap);
+  // one check for create / update and the unwrap action (smooth: metres, messages in metres)
+  const st = Object.fromEntries(['style', 'class', 'texel_density'].map((k) => [k, a[k] !== undefined ? a[k] : prev?.[k]]).filter(([, v]) => v !== undefined));
+  unwrapOpts(st, a.unwrap);
   return { ...a, unwrap: storedUnwrap(a.unwrap) };
 };
 /** Automatic unwrap (create / update / preview / render / export); see uvAuto. */
@@ -543,12 +579,15 @@ export const MODEL_OPS = {
     if (!NAME_RE.test(a.name || '')) throw new Error('model "name" must be 1-64 chars of letters, digits, _ - .');
     if (models(this).has(a.name) && !a.overwrite) throw new Error(`Model "${a.name}" exists (overwrite:true replaces it; art_model update changes it)`);
     const hint = shipLengthHint(a);
-    let tpl, def, built;
+    let tpl, def, built, styleNotes = [];
     try {
       tpl = a.template !== undefined ? fromTemplate(a) : null;
-      def = { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
+      if (a.style === 'smooth' && tpl) throw new Error(`template "${a.template}" is built in px (style "pixel"): create it without style:"smooth", or build the parts in metres yourself (smooth templates come with art_asset)`);
+      def = a.style === 'smooth' ? { name: a.name, parts: a.parts, ...(a.grid !== undefined ? { grid: a.grid } : {}), ...(a.scale !== undefined ? { scale: a.scale } : {}), origin: a.origin ?? 'auto' }
+        : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      styleNotes = normStyle(def);
       def.created = Date.now();
       built = build(this, def);
     } catch (e) {
@@ -570,22 +609,27 @@ export const MODEL_OPS = {
     // origin "auto" keeps part coordinates (kit pieces snap to the grid); a standalone prop or vehicle
     // that is off-centre is easier to place in an engine with origin:"bottom"
     if (def.origin === 'auto' && s.origin === 'parts') {
-      const { min, max } = s.bounds_px, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2;
-      if (Math.abs(cx) > 0.5 || Math.abs(cz) > 0.5 || Math.abs(min[1]) > 0.5) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
+      const { min, max } = s.bounds_px ?? s.bounds_m, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, tol = s.bounds_m ? 0.5 / UNITS_PER_METRE : 0.5;
+      if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
-    return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: uw.note } : {}), next };
+    return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
   },
   model_update(a0, source) {
-    const a = withUnwrap(a0);
+    const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = getModel(this, a.name);
-    let next = applyPatch(def, a);
+    // a style switch converts every stored length first (the real size is kept: 32 px = 1 m at the
+    // default scale); the update's own parts / set / add are then read in the new style
+    const switching = a.style !== undefined && a.style !== null && styleOf({ style: a.style }) !== styleOf(def);
+    const nestNotes = [];
+    let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style }), (n) => models(this).get(n), nestNotes) : def, a);
+    const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
     let s = summary(next, built);
     saveModel(this, next, source, 'model updated');
     // an unwrapped model re-bakes its atlas when the parts changed (paint is kept) or new unwrap options came
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
     if (uw?.built) { next = uw.def; s = summary(next, uw.built); }
-    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: uw.note } : {}) };
+    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -785,7 +829,7 @@ export const MODEL_OPS = {
    * muzzle flags, gun visibility through the fp camera. -> pass/fail + failing frames.
    */
   model_check(a) {
-    const def = getModel(this, a.name);
+    const def = unitDef(getModel(this, a.name)); // smooth: internal units, like the meshes
     const built = build(this, def), info = rigOf(def, built, true);
     if (!a.hold) throw new Error('check needs hold:{weapon:<gun model>} (on arms) or {arms:<arms model>} (on a gun)');
     const probe = holdSetup(this, def, built, info, { ...a, hold: { ...a.hold, clip: undefined }, clip: undefined, pose: undefined });
@@ -812,6 +856,7 @@ export const MODEL_OPS = {
     }
     return {
       model: def.name, gun: probe.gun.def.name, arms: probe.arms.def.name, pass: failed === 0, frames_checked: frames, frames_failed: failed, worst, carries, clips: clips.map((c) => c ?? 'rest'),
+      ...(isSmooth(def) ? { worst_m: { hand_grip: r6(worst.hand_grip / UNITS_PER_METRE), penetration: r6(worst.penetration / UNITS_PER_METRE) }, units: 'worst hand_grip / penetration: internal units (1/32 m), worst_m: metres; reach is a fraction of the arm length' } : {}),
       summary: failed ? `FAIL: ${failed} of ${frames} frames violate weapon constraints (first: ${out[0].clip}/${out[0].carry} frame ${out[0].frame}: ${out[0].issues[0]})` : `PASS: ${frames} frames (${clips.length} clips x ${carries.length} carry states) hold the gun correctly`,
       ...(out.length ? { issues: out } : {}), ms: Math.round(performance.now() - t0),
     };
@@ -835,7 +880,9 @@ export const MODEL_OPS = {
   },
   model_preview(a, source) {
     const def = freshDef(this, getModel(this, a.name), source);
-    return { model: def.name, ...previewImage(this, def, a) };
+    // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
+    if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
+    return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
    * Materials v2 editor: material {name} lists presets, model materials and the textures in use;
@@ -865,6 +912,7 @@ export const MODEL_OPS = {
   },
   model_export(a, source) {
     const def = expandDef(freshDef(this, getModel(this, a.name), source));
+    if (isSmooth(def) && a.scale !== undefined) throw new Error(`export scale is fixed in style:"smooth" (the glb is in metres; texture resolution is texel_density, now ${def.texel_density} px per metre): export without scale (update {name:"${def.name}", texel_density} changes the texture resolution)`);
     const scale = Number(a.scale ?? def.scale ?? 32);
     let file = this.resolvePath(a.path || `${def.name}.glb`, this.exportDir);
     if (/[\\/]$/.test(a.path || '') || (fs.existsSync(file) && fs.statSync(file).isDirectory())) file = path.join(file, `${def.name}.glb`);
@@ -899,11 +947,11 @@ export const MODEL_OPS = {
     }
     const meta = {
       name: def.name, file: path.basename(file), generator: 'agent-art', format: 'glTF 2.0 binary',
-      units: { px_per_unit: scale, up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
+      units: { px_per_unit: scale, ...(isSmooth(def) ? { metres_per_unit: 1, internal_units_per_metre: scale, texel_density: def.texel_density, style: 'smooth', class: def.class } : {}), up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
       origin: built.origin, grid_px: Number(def.grid ?? 32), ...stats, instances: a.instances ? built.instances.length : undefined,
       parts: built.parts, baked: built.baked || undefined, ctm: ctmFile ? path.basename(ctmFile) : undefined,
       ...(info ? { rig: { ...rigMeta(info, scale), clips: rigClips } } : {}),
-      materials_note: 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
+      materials_note: (isSmooth(def) ? 'style smooth: LINEAR magnification + LINEAR_MIPMAP_LINEAR minification (three.js builds the mipmaps at load), REPEAT wrap; textures with filter:"nearest" keep a NEAREST sampler. ' : '') + 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
       ...(ext ? ext.meta : {}),
       ...(v2 ? v2.meta : {}),
       ...(kit ? kit.meta : {}),
@@ -911,10 +959,12 @@ export const MODEL_OPS = {
       ...(uv ? { uv } : {}),
     };
     const metaFile = file.replace(/\.glb$/i, '.meta.json');
-    fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+    // smooth: world lengths under px-named keys are reported in metres (<key>_m)
+    fs.writeFileSync(metaFile, JSON.stringify(isSmooth(def) ? metresReply(meta) : meta, null, 2));
     const coh = exportCohesion(this, def, built);
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    return { file, meta: metaFile, ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    const reply = { file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
@@ -923,21 +973,66 @@ export const MODEL_OPS = {
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned }),
 };
+// smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
+// boundary, so no op body sees metres where it expects model units
+for (const [op, fn] of Object.entries(MODEL_OPS)) {
+  if (typeof fn !== 'function') continue;
+  const w = { [op](a, source) { return fn.call(this, smoothArgs(this, op, a), source); } }[op];
+  w.inner = fn; // the op itself (the length scan reads its source)
+  MODEL_OPS[op] = w;
+}
+function smoothArgs(engine, op, a) {
+  if (!a || typeof a.name !== 'string') return a;
+  const def = models(engine).get(a.name);
+  return def && isSmooth(def) ? argsToInternal(def, a, op) : a;
+}
+/** A stored definition restated in the other style, same real size (lengths x 1/scale or x 32). */
+// every stored length (style.js DEF_LENGTHS, all fields: parts, sockets, morph set patches, unwrap options, ...)
+// Placed models (type:"model" parts) keep their real size too: a pixel parent places any child 1:1 in
+// its own units, a smooth parent through metres (build.js nestScale), so a child whose units differ
+// from the parent's (a pixel model at another scale) gets its part scale multiplied by the change.
+function restyled(def, to, getDef = () => null, notes = []) {
+  let d, _drop; // eslint-disable-line no-unused-vars
+  if (to === 'smooth') ({ scale: _drop, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32), { all: true }));
+  else ({ style: _drop, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE, { all: true })); // scale left unset: the pixel default (32 px per unit = 1 m)
+  if (Array.isArray(d.parts)) d.parts = d.parts.map((p, i) => {
+    if (!p || p.type !== 'model' || !p.model) return p;
+    const sub = getDef(p.model);
+    if (!sub) return p;
+    const upm = (x) => (isSmooth(x) ? UNITS_PER_METRE : Number(x.scale ?? 32));
+    const nest = (parent) => (!isSmooth(parent) && !isSmooth(sub) ? 1 : upm(parent) / upm(sub)); // as build.js nestScale
+    // metres per child unit = nest(parent) / units per metre of the parent; c = before / after
+    const after = to === 'smooth' ? { style: 'smooth' } : { scale: UNITS_PER_METRE };
+    const c = (nest(def) / upm(def)) / (nest(after) / upm(after));
+    if (!(Number.isFinite(c) && Math.abs(c - 1) > 1e-12)) return p;
+    const mul = (v) => (Array.isArray(v) ? v.map((x) => Number(x) * c) : (v === undefined || v === null ? 1 : Number(v)) * c);
+    notes.push(`part ${i} (model "${p.model}", ${isSmooth(sub) ? 'smooth' : `pixel scale ${upm(sub)}`}): placed models are sized in metres in style:"smooth" and 1:1 in pixel units, so its part scale is multiplied by ${+c.toFixed(6)} to keep its real size`);
+    return p.transform && p.transform.scale !== undefined ? { ...p, transform: { ...p.transform, scale: mul(p.transform.scale) } } : { ...p, scale: mul(p.scale) };
+  });
+  return d;
+}
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
+/** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
+const THREE_HELPERS = { build, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 
 // ---------- weapon handling (first-person): arms holding a gun model ----------
+/** A definition in the units its meshes are built in: smooth -> internal (expanded), pixel unchanged. */
+function unitDef(def) { return isSmooth(def) ? expandDef(def) : def; }
+/** Clip keys built in internal units -> the stored definition's units (smooth: metres). */
+function keysToStored(def, keys) { return isSmooth(def) ? keys.map((k) => ({ ...k, parts: partsOffsets(k.parts, 1 / UNITS_PER_METRE) })) : keys; }
 /**
  * hold:{weapon:<gun> (rendering arms) | arms:<arms> (rendering the gun), clip?, carry?, attach?, both?, fix?}
  * -> per-frame samples of the rendered model (pose + root transform + hidden nodes) and the other model.
  */
 function holdSetup(engine, def, built, info, a) {
+  def = unitDef(def);
   const h = a.hold;
   if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('hold must be {weapon:<gun model>} (on an arms model) or {arms:<arms model>} (on a gun), with carry?, attach?, clip?, both?, fix?');
   const selfGun = !!def.weapon;
   const otherName = selfGun ? h.arms : h.weapon;
   if (!otherName) throw new Error(selfGun ? 'hold on a gun needs arms:<arms model>' : 'hold on an arms model needs weapon:<gun model>');
-  const odef = getModel(engine, otherName), obuilt = build(engine, odef), oinfo = rigOf(odef, obuilt, true);
+  const odef = unitDef(getModel(engine, otherName)), obuilt = build(engine, odef), oinfo = rigOf(odef, obuilt, true);
   const [gdef, gbuilt, ginfo, adef, ainfo] = selfGun ? [def, built, info, odef, oinfo] : [odef, obuilt, oinfo, def, info];
   if (!gdef.weapon) throw new Error(`hold: model "${gdef.name}" has no weapon setting (create {template:"fp_rifle", weapon:true} or update {weapon:{grips:{grip_main:"grip_r", grip_support:"grip_l"}}})`);
   const gun = { def: gdef, info: ginfo, weapon: normalizeWeapon3D(gdef, ginfo, gbuilt) };
@@ -1004,17 +1099,19 @@ function holdReport(hold) {
 function holdAnimate(engine, def, a, source) {
   if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name');
   if (def.weapon) throw new Error('animate {hold} bakes the ARMS clip: call it on the arms model with hold:{weapon:<gun>}');
-  const built = build(engine, def), info = rigOf(def, built, true);
+  // smooth: solve in internal units (xdef, like the meshes); offsets go back to metres before saving
+  const xdef = unitDef(def), built = build(engine, xdef), info = rigOf(xdef, built, true);
   const fps = Number(a.hold.fps ?? a.fps ?? 30);
-  const gclip = a.hold.clip ?? (getModel(engine, a.hold.weapon).clips || {})[a.clip] ? (a.hold.clip ?? a.clip) : undefined;
-  const probe = gclip ? clipSamples(getModel(engine, a.hold.weapon), rigOf(getModel(engine, a.hold.weapon), build(engine, getModel(engine, a.hold.weapon)), true), gclip, undefined, fps) : null;
-  const hs = holdSetup(engine, def, built, info, { hold: { ...a.hold, clip: gclip }, frames: probe ? probe.samples.length + (probe.loop ? 0 : 0) : 1 });
+  const graw = getModel(engine, a.hold.weapon), gx = unitDef(graw);
+  const gclip = a.hold.clip ?? (graw.clips || {})[a.clip] ? (a.hold.clip ?? a.clip) : undefined;
+  const probe = gclip ? clipSamples(gx, rigOf(gx, build(engine, gx), true), gclip, undefined, fps) : null;
+  const hs = holdSetup(engine, xdef, built, info, { hold: { ...a.hold, clip: gclip }, frames: probe ? probe.samples.length + (probe.loop ? 0 : 0) : 1 });
   const chains = Object.values(hs.arms.chainsInfo.chains).flat();
   const keys = hs.samples.map((s) => ({ t: +s.time.toFixed(4), parts: Object.fromEntries(chains.filter((n) => s.sol.arms.has(n)).map((n) => [n, offsetOf(info.byName.get(n), s.sol.arms.get(n))])) }));
   const duration = probe ? probe.duration : 0;
   const clip = { keys: keys.length > 1 ? keys : [{ ...keys[0], t: 0 }], ...(probe?.loop ? { loop: true, duration } : duration ? { duration } : {}) };
-  const clips = { ...(def.clips || {}), [a.clip]: clip };
-  const ck = clipKeys(def, info, clip);
+  const ck = clipKeys(xdef, info, clip);
+  const clips = { ...(def.clips || {}), [a.clip]: { ...clip, keys: keysToStored(def, clip.keys) } };
   saveModel(engine, { ...def, clips }, source, `clip ${a.clip} (held)`);
   let baked = null;
   if (a.hold.bake_weapon) {
@@ -1031,8 +1128,8 @@ function holdAnimate(engine, def, a, source) {
       for (const [nn, o] of s.gun.pose) if (!top.some((x) => x.name === nn)) { const node = g.info.byName.get(nn); if (node && o.q) parts[nn] = offsetOf(node, o); else if (o.rot) parts[nn] = { rot: o.rot, at: o.at, scale: o.scale }; }
       return { t: +s.time.toFixed(4), parts };
     });
-    const gclips = { ...(g.def.clips || {}), [a.hold.bake_weapon]: { keys: gkeys, ...(probe?.loop ? { loop: true, duration } : duration ? { duration } : {}) } };
-    saveModel(engine, { ...g.def, clips: gclips }, source, `clip ${a.hold.bake_weapon} (carried)`);
+    const gclips = { ...(graw.clips || {}), [a.hold.bake_weapon]: { keys: keysToStored(graw, gkeys), ...(probe?.loop ? { loop: true, duration } : duration ? { duration } : {}) } };
+    saveModel(engine, { ...graw, clips: gclips }, source, `clip ${a.hold.bake_weapon} (carried)`);
     baked = a.hold.bake_weapon;
   }
   return { model: def.name, clip: a.clip, keys: ck.keys.length, duration: ck.duration, loop: ck.loop, held: holdReport(hs), ...(baked ? { weapon_clip: `${hs.gun.def.name}/${baked}` } : {}), next: `export {name:"${def.name}"} ships the held clip as a glTF animation; check {name:"${def.name}", hold:{weapon:"${hs.gun.def.name}"}} validates every clip and carry state` };
@@ -1161,7 +1258,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   meshes = meshes.map((m) => ({ ...m, groups: [...m.groups] })); // group iterators -> arrays (read twice below)
   const v2 = exportV2(def, built, args, { meshes, nodes, ext, scale, file, info });
   if (v2) meshes = v2.meshes;
-  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
+  if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
+  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;
   return { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv: uvx };
@@ -1171,7 +1269,7 @@ function uvExtras(engine, built) {
   const u = built.unwrap;
   if (!u || !u.canvas || u.stale || u.missing || u.error) return null;
   const b = engine.docs.get(u.canvas)?.meta?.uv?.baked || {};
-  return { canvas: u.canvas, size: u.size, texel_px: u.texel, islands: u.islands, hash: u.hash, cohesion: b.passes || [] };
+  return { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(built.def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, hash: u.hash, cohesion: b.passes || [] };
 }
 /** Export reply: the cohesion report when it fails (multi-part textured models only). */
 function exportCohesion(engine, def, built) {
@@ -1185,4 +1283,10 @@ function exportCohesion(engine, def, built) {
     if (r.pass) return null;
     return { pass: false, score: r.score, issues: r.issues.slice(0, 3).map((x) => `${x.id}: ${x.detail}`), fix: r.issues.find((x) => x.level === 'error')?.fix };
   } catch { return null; }
+}
+
+/** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
+function unwrapNote(def, note) {
+  if (!isSmooth(def)) return note;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
 }

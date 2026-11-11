@@ -17,6 +17,7 @@
 import { hullPlacement, hullSurface } from './hull.js';
 import { mulberry32 } from './util.js';
 import { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly } from './assemblies.js';
+import { isInternal, toInternal } from './model/style.js';
 
 // ---------- small matrix helpers (3x3 rows) ----------
 const D2R = Math.PI / 180;
@@ -46,6 +47,7 @@ export function eulerOf(R) {
 const r4 = (v) => { const x = Math.round(v * 1e4) / 1e4; return Object.is(x, -0) ? 0 : x; };
 
 /** Frame of a placement: {t: translation, R: rotation (3x3), s: uniform scale}. */
+const ROOM_TYPES = new Set(['room', 'corridor', 'airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury']);
 function frameOf(p, grid) {
   const t = p.transform || {};
   const sc = t.scale ?? p.scale;
@@ -55,7 +57,9 @@ function frameOf(p, grid) {
     if (Math.abs(sv[0] - sv[1]) > 1e-9 || Math.abs(sv[1] - sv[2]) > 1e-9) throw new Error('assembly scale must be uniform (one number)');
     s = sv[0];
   }
-  const at = v3(t.translate ?? t.at ?? p.at), cell = v3(t.cell ?? p.cell);
+  // room types read a NUMBER cell as their cell size (kitrooms.js), not as a [gx,gy,gz] placement
+  const c0 = t.cell ?? p.cell, cell = typeof c0 === 'number' && ROOM_TYPES.has(p.type) ? [0, 0, 0] : v3(c0);
+  const at = v3(t.translate ?? t.at ?? p.at);
   return { t: [at[0] + cell[0] * grid, at[1] + cell[1] * grid, at[2] + cell[2] * grid], R: rotOf(p), s };
 }
 /** Compose a parent frame F onto a child part (keeps the part's own pivot, scale, mirror rules). */
@@ -116,7 +120,7 @@ const placeDir = (F, d) => mv(F.R, v3(d)).map(r4);
 export { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly };
 
 // ---------- expansion ----------
-const cache = new WeakMap();
+const cache = new WeakMap(), smoothCache = new WeakMap();
 const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (ASSEMBLIES[p.type] || p.on_hull));
 /**
  * Expand assemblies and on_hull placements: def -> def (the same object when there is nothing to
@@ -124,6 +128,11 @@ const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (A
  * offsets interpolated at the others' times).
  */
 export function expandDef(def) {
+  // style "smooth": metres -> internal units (fixed 32 per metre, model/style.js) first, once per stored def
+  if (def && def.style === 'smooth' && !isInternal(def)) {
+    if (!smoothCache.has(def)) smoothCache.set(def, expandDef(toInternal(def)));
+    return smoothCache.get(def);
+  }
   if (!def || !needs(def)) return def;
   if (cache.has(def)) return cache.get(def);
   const grid = Number(def.grid ?? 32);

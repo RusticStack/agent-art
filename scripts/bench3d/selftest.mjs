@@ -15,6 +15,8 @@ import { aa, callTool, finish, crateScript, play } from './driver.mjs';
 import { controlDirFor } from './control.mjs';
 import { runBench02 } from './selftest02.mjs';
 import { decodePNG } from '../../src/png.js';
+import { Engine } from '../../src/engine.js';
+import { assetMetrics } from './metrics.mjs';
 
 export { crateScript };
 
@@ -140,7 +142,24 @@ export async function runSelftest({ sheet = true, keep = false, log = () => {}, 
   const b02 = path.join(tmp, 'b02');
   fs.mkdirSync(b02, { recursive: true });
   await runBench02({ tmp: b02, sheetFile: sheet && r.sheet.file ? path.join(runDir, r.sheet.file) : null, log });
+  await smoothMetricsCheck();
   return { result: r, runDir, sheetFile: sheet && r.sheet.file ? path.join(runDir, r.sheet.file) : null, tmp, kept: keep };
+}
+
+/** Style smooth (P0.1): size from size_m, texel density from the model's texel_density (per-part and atlas). */
+export async function smoothMetricsCheck() {
+  // its own temp home (the engine's debounced canvas saves may land after the run folder is removed)
+  const e = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'aa-bench3d-smooth-')) });
+  e.run('create', { name: 'tex', width: 16, height: 16 });
+  e.run('model_create', { name: 'pp', unwrap: false, style: 'smooth', texel_density: 256, parts: [{ type: 'box', w: 1.2, h: 0.6, d: 0.8, texture: 'tex' }] });
+  e.run('model_create', { name: 'at', style: 'smooth', texel_density: 128, parts: [{ type: 'box', w: 1.2, h: 0.6, d: 0.8, texture: 'tex' }] });
+  const exportDir = path.join(e.home, 'export');
+  const pp = await assetMetrics(e, 'pp', { exportDir }), at = await assetMetrics(e, 'at', { exportDir });
+  assert.deepEqual(pp.size_m, [1.2, 0.6, 0.8]);
+  assert.equal(pp.texel_density_per_m, 256);
+  assert.equal(at.unwrap.state, 'atlas');
+  assert.equal(at.texel_density_per_m, 128);
+  assert.match(pp.texel_density_basis, /style smooth/);
 }
 
 if (isMain(import.meta.url)) {

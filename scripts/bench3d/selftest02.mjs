@@ -11,6 +11,7 @@ import { Engine } from '../../src/engine.js';
 import { decodePNG } from '../../src/png.js';
 import { isMain, listBriefs, loadBrief, REQ_TYPES, stableStringify } from './common.mjs';
 import { readModel } from './glbread.mjs';
+import { assetMetrics } from './metrics.mjs';
 import { geometryContext, evalRequirements } from './checks.mjs';
 import { composite } from './score.mjs';
 import { collectResults, renderTable } from './report.mjs';
@@ -18,7 +19,7 @@ import * as F from './fixtures.mjs';
 import * as J from './judge.mjs';
 import * as V from './visual.mjs';
 import * as S from './sameness.mjs';
-import { buildSheet, loadRenderer, rendererOf, sheetFlags, SHEET } from './sheet.mjs';
+import { buildSheet, detailCamera, loadRenderer, rendererOf, sheetFlags, SHEET } from './sheet.mjs';
 
 export const NEW_BRIEFS = ['plaza', 'landing_platform', 'hangar', 'terrace_vista'];
 const HONEST = { plaza: F.honestPlaza, landing_platform: F.honestLanding, hangar: F.honestHangar, terrace_vista: F.honestTerrace };
@@ -26,10 +27,11 @@ const HONEST = { plaza: F.honestPlaza, landing_platform: F.honestLanding, hangar
 const engines = [];
 
 /** Build `def` in a scratch workspace and export it. -> {engine, home, file, glb: Buffer} */
-async function exportDef(tmp, def) {
+async function exportDef(tmp, def, setup = null) {
   const home = fs.mkdtempSync(path.join(tmp, 'b02-'));
   const engine = new Engine({ home });
   engines.push(engine);
+  if (setup) await setup(engine);
   const made = await engine.run('model_create', def, 'agent');
   assert.ok(!made?.error, `model_create: ${JSON.stringify(made).slice(0, 200)}`);
   const r = await engine.run('model_export', { name: def.name, path: path.join(home, `${def.name}.glb`) }, 'agent');
@@ -359,6 +361,61 @@ async function checkSameness(tmp, log) {
 }
 
 // ---------------------------------------------------------------------------------------------
+/**
+ * Style smooth (P0.1): a model in metres with a LINEAR-sampled texture goes through the glb reader, the geometry
+ * checks, the lit and the classic sheet, and sameness like any other model.
+ */
+async function checkSmooth(tmp, log) {
+  const setup = async (e) => {
+    await e.run('create', { name: 'tex', width: 16, height: 16 });
+    await e.run('draw', { canvas: 'tex', commands: [{ op: 'rect', color: '#3a6fd8' }] });
+  };
+  const smoothCrate = (name) => ({
+    name, style: 'smooth', texel_density: 128,
+    parts: [
+      { type: 'box', name: 'body', w: 1.2, h: 0.6, d: 0.8, at: [0, 0, 0], texture: 'tex' },
+      { type: 'box', name: 'lid', w: 1.24, h: 0.1, d: 0.84, at: [0, 0.6, 0], color: '#c9a227' },
+      { type: 'box', name: 'handle_a', w: 0.3, h: 0.08, d: 0.06, at: [0, 0.35, 0.43], color: '#333333' },
+      { type: 'box', name: 'handle_b', w: 0.3, h: 0.08, d: 0.06, at: [0, 0.35, -0.43], color: '#333333' },
+    ],
+  });
+  const x = await exportDef(tmp, smoothCrate('scrate'), setup);
+  const m = readModel(x.glb);
+  // metres: the glb is already in metres, no pixel scale to undo
+  assert.ok(m.bounds.size.every((v, i) => Math.abs(v - [1.24, 0.7, 0.92][i]) < 0.02), `smooth size in metres: ${m.bounds.size}`);
+  const json = JSON.parse(x.glb.subarray(20, 20 + x.glb.readUInt32LE(12)).toString());
+  assert.ok(json.samplers?.some((s) => s.magFilter === 9729), 'a smooth model is exported with a LINEAR sampler');
+  // the geometry context and a size check read it in metres
+  const ctx = geometryContext(m, loadBrief('crate'));
+  assert.ok(ctx.bounds.size.every((v, i) => Math.abs(v - [1.24, 0.7, 0.92][i]) < 0.02), 'geometry context sizes are metres');
+  const sizeReq = evalRequirements([{ id: 's', type: 'size_longest_m', min: 1, max: 1.5, weight: 1, why: 'x', say: 'x' }], ctx)[0];
+  assert.equal(sizeReq.ok, true, `a 1.24 m smooth crate meets a 1 to 1.5 m size check: ${JSON.stringify(sizeReq.measured)}`);
+  // sheets: lit and classic, 6 cells, the textured body is drawn (not dropped as transparent)
+  // one model unit is one metre in a smooth model, so px_per_unit is 1 and the placed detail camera is in metres
+  const metrics = await assetMetrics(x.engine, 'scrate', { exportDir: path.join(x.home, 'metrics') });
+  assert.equal(metrics.px_per_unit, 1, 'smooth: px_per_unit is 1 (camera units are metres)');
+  const ppu = metrics.px_per_unit;
+  const model = { name: 'scrate', builds: true, triangles: m.triangles, glb: x.file, ppu, flags: sheetFlags(loadBrief('crate')), detail: detailCamera(ctx, '^lid', ppu), atlas: null };
+  for (const renderer of ['lit', 'software']) {
+    const s = await buildSheet({ engine: x.engine, models: [model], outFile: path.join(tmp, `b02-smooth-${renderer}.png`), renderer });
+    assert.ok(s.file, `${renderer}: ${JSON.stringify(s.notes)}`);
+    assert.equal(s.models[0].cells.length, 6, `${renderer} cells: ${s.models[0].cells}`);
+    const img = decodePNG(fs.readFileSync(s.file));
+    let blue = 0;
+    for (let k = 0; k < img.data.length; k += 4) if (img.data[k + 2] > 90 && img.data[k + 2] > img.data[k] + 40 && img.data[k + 2] > img.data[k + 1] + 20) blue++;
+    assert.ok(blue > 500, `${renderer}: the textured body shows in the sheet (${blue} px)`);
+  }
+  // sameness: two smooth crates are the same shape, a smooth crate and a fighter are not
+  const sil = (g) => S.silhouettes(readModel(g));
+  const a = sil(x.glb), b = sil((await exportDef(tmp, smoothCrate('scrate2'), setup)).glb), f = sil((await exportDef(tmp, F.honestFighter())).glb);
+  assert.ok(a.dims.every((v, i) => Math.abs(v - m.bounds.size[i]) < 0.02), `silhouette dims are the metre size: ${a.dims}`);
+  assert.ok(S.iou(a.front, b.front) > 0.999, 'identical smooth meshes overlap fully');
+  assert.ok(S.pairIoU(a, f).iou < 0.8, `smooth crate vs fighter: ${S.pairIoU(a, f).iou}`);
+  x.engine.flush();
+  log(`smooth: ${m.bounds.size.map((v) => v.toFixed(2)).join(' x ')} m, LINEAR sampler, lit and classic sheets show the texture, sameness ${S.pairIoU(a, b).iou.toFixed(2)} vs ${S.pairIoU(a, f).iou.toFixed(2)}`);
+}
+
+// ---------------------------------------------------------------------------------------------
 export async function runBench02({ tmp, sheetFile = null, log = () => {} } = {}) {
   const base = tmp || fs.mkdtempSync(path.join(os.tmpdir(), 'aa-bench02-'));
   const prevHome = process.env.AGENT_ART_HOME;
@@ -369,6 +426,7 @@ export async function runBench02({ tmp, sheetFile = null, log = () => {} } = {})
     const j = checkJudging(base, sheetFile || s.crateSheet, log);
     checkReport({ ...j, log });
     await checkSameness(base, log);
+    await checkSmooth(base, log);
   } finally {
     for (const e of engines.splice(0)) { try { e.flush(); } catch { /* the workspace may be gone already */ } }
     if (prevHome === undefined) delete process.env.AGENT_ART_HOME; else process.env.AGENT_ART_HOME = prevHome;

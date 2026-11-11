@@ -15,6 +15,7 @@ import { mulberry32, hash3, BAYER4 } from './util.js';
 import { booleanMesh, manifoldStats } from './csg.js';
 import { closeOpenMesh } from './remesh.js';
 import { sweep } from './sweep.js';
+import { curTexelScale, withTexelScale, texelScale } from './model/style.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -607,8 +608,8 @@ function obox(m, tex, c, ax, h, uvTex) {
   for (const [k, sgn] of F) {
     const n = mul(ax[k], sgn), o = [0, 1, 2].filter((q) => q !== k);
     const P = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => { const s = [0, 0, 0]; s[k] = sgn; s[o[0]] = a; s[o[1]] = b; return corner(s[0], s[1], s[2]); });
-    const { t, b } = faceBasis(n), tw = uvTex.width || 1, th = uvTex.height || 1;
-    m.face(tex, P, n, P.map((p) => [dot(p, t) / tw, -dot(p, b) / th]), n, 0);
+    const { t, b } = faceBasis(n), tw = uvTex.width || 1, th = uvTex.height || 1, ts = curTexelScale();
+    m.face(tex, P, n, P.map((p) => [(dot(p, t) * ts) / tw, (-dot(p, b) * ts) / th]), n, 0);
   }
 }
 const colorTex = (hex, key) => {
@@ -628,8 +629,12 @@ function overlayTris(soup, pred) {
 /**
  * Build a damage state from a built model. built: {mesh (px, final), tex (resolver)}.
  * -> {mesh, sockets:[{name, fx, pos, dir, intensity}], stats, fs (feature set), decal}
+ * New faces (cut walls, petals, debris boxes, wires) map their textures at the model's texel scale.
  */
 export function damageState(built, def, spec, st, opts = {}) {
+  return withTexelScale(texelScale(def), () => damageStateAt(built, def, spec, st, opts));
+}
+function damageStateAt(built, def, spec, st, opts) {
   const soup = explode(built.mesh);
   const info = analyseParts(soup, def, spec);
   const fs = featureSet(soup, info, spec, st, def);
@@ -784,13 +789,14 @@ export function damageState(built, def, spec, st, opts = {}) {
     }
     const cut = new Mesh();
     const top = outline.map((p) => add(p, mul(n, 1))), bot = outline.map((p) => sub(p, mul(n, depth)));
-    const uvp = (p) => [dot(p, t) / (innerT.width || 1), -dot(p, b) / (innerT.height || 1)];
+    const ts = curTexelScale(); // the model's texels per unit (smooth: texel_density / 32)
+    const uvp = (p) => [(dot(p, t) * ts) / (innerT.width || 1), (-dot(p, b) * ts) / (innerT.height || 1)];
     cut.face(innerT, top, n, top.map(uvp), n, 0);
     cut.face(innerT, [...bot].reverse(), mul(n, -1), [...bot].reverse().map(uvp), mul(n, -1), 0);
     for (let i = 0; i < outline.length; i++) {
       const j = (i + 1) % outline.length, Q = [top[i], top[j], bot[j], bot[i]];
       const fn = norm(cross(sub(top[j], top[i]), n));
-      cut.face(innerT, Q, fn, Q.map((p) => [dot(p, fn[1] > 0.9 ? t : norm(cross([0, 1, 0], fn))) / (innerT.width || 1), -p[1] / (innerT.height || 1)]), fn, 0);
+      cut.face(innerT, Q, fn, Q.map((p) => [(dot(p, fn[1] > 0.9 ? t : norm(cross([0, 1, 0], fn))) * ts) / (innerT.width || 1), (-p[1] * ts) / (innerT.height || 1)]), fn, 0);
     }
     const inPoly = (c) => { const d = sub(c, br.c), x = dot(d, t), y = dot(d, b), ang = (Math.atan2(y, x) / (Math.PI * 2) + 1) % 1, f = ang * br.jag.length, i0 = Math.floor(f) % br.jag.length; return Math.hypot(x, y) < R * lerp(br.jag[i0], br.jag[(i0 + 1) % br.jag.length], f - Math.floor(f)) && dot(d, n) > -depth - 0.5; };
     if (ms.open === 0 && ms.nonManifold === 0) {
@@ -820,7 +826,7 @@ export function damageState(built, def, spec, st, opts = {}) {
       const A = outline[i], B = outline[(i + 1) % outline.length], mid = mul(add(A, B), 0.5);
       const radial = norm(sub(mid, br.c)), tip = add(add(mid, mul(radial, (0.6 + 1.2 * rnd()) * S * 0.8)), mul(n, (0.8 + 1.6 * rnd()) * S * 0.7));
       const Q = [A, B, tip], fn = norm(cross(sub(B, A), sub(tip, A)));
-      const uvh = Q.map((p) => [dot(p, t) / (hostTex.width || 1), -dot(p, b) / (hostTex.height || 1)]);
+      const uvh = Q.map((p) => [(dot(p, t) * ts) / (hostTex.width || 1), (-dot(p, b) * ts) / (hostTex.height || 1)]);
       add2.face(hostTex, Q, fn, uvh, fn, 0);
       add2.face(innerT, [A, tip, B], mul(fn, -1), [A, tip, B].map(uvp), mul(fn, -1), 0);
     }
