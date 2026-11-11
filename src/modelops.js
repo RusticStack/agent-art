@@ -41,6 +41,7 @@ import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMet
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
+import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes } from './plants/plants.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -60,7 +61,7 @@ function models(engine) {
 }
 function getModel(engine, name) {
   if (!name) throw new Error('model "name" is required');
-  const m = models(engine).get(name);
+  const m = models(engine).get(name) ?? plantVariant(name, (n) => models(engine).get(n)); // <plant model>.v<k>: a reseeded variant (E4)
   if (!m) throw new Error(`No model "${name}". Existing: ${[...models(engine).keys()].join(', ') || '(none)'}`);
   return m;
 }
@@ -250,6 +251,8 @@ const variantOf = (engine, def) => (spec) => {
 const r4 = (v) => +v.toFixed(3);
 const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
+// plants have their own budgets (detail sets them): the class range advice ("room for greebles") does not apply
+const PLANT_VERDICT = 'plant: detail:"low"|"medium"|"high" sets the triangles (parts[i].plant.budget)';
 function partsBrief(s, name) {
   if (s.scene) { const { parts: _p, ...rest } = s; return rest; } // scenes: placements are listed by name in scene
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -285,7 +288,7 @@ function summary(def, built, engine = null) {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
-    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: cb.verdict } }
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: allPlants(def) && cb.level !== 'over' ? PLANT_VERDICT : cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget
@@ -604,7 +607,7 @@ function sceneHash(engine, def) {
       for (const n of names) {
         if (typeof n !== 'string' || seen.has(n)) continue;
         seen.add(n);
-        const sub = models(engine).get(n);
+        const sub = models(engine).get(n) ?? plantVariant(n, (x) => models(engine).get(x));
         h.update(`|${n}|${sub ? JSON.stringify(sub) : '?'}`);
         if (sub) walk(sub.parts);
       }
@@ -716,6 +719,8 @@ export const MODEL_OPS = {
   model_create(a0, source) {
     // scenes: placed models stay instanced (no one-atlas unwrap); smooth scenes are sized as structures
     if (isScene(a0)) a0 = { unwrap: false, ...(a0.style === 'smooth' && a0.class === undefined ? { class: 'structure' } : {}), ...a0 };
+    // plants (E4): ramp-shaded and instanced, so no one-atlas unwrap; a tall smooth tree is sized as a structure
+    else if (allPlants(a0)) a0 = { unwrap: false, ...(a0.style === 'smooth' && a0.class === undefined && a0.parts.some(tallPlant) ? { class: 'structure' } : {}), ...a0 };
     const a = withUnwrap(a0, true);
     if (!NAME_RE.test(a.name || '')) throw new Error('model "name" must be 1-64 chars of letters, digits, _ - .');
     if (models(this).has(a.name) && !a.overwrite) throw new Error(`Model "${a.name}" exists (overwrite:true replaces it; art_model update changes it)`);
@@ -758,7 +763,9 @@ export const MODEL_OPS = {
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
     const tnote = templateNote(def, s);
-    return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
+    const pv = variantsReply(def, built);
+    if (allPlants(def)) next += `. Plants: scatter it in a scene {type:"scatter", models:{"${def.name}":1}, ..}; export {name, wind:true} writes the sway data for packages/three applyWind`;
+    return { model: def.name, ...partsBrief(s, def.name), ...(pv ? { plant_variants: pv } : {}), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
   },
   model_update(a0, source) {
     // scenes: undo:true (or a step count) restores the definition before the last update(s)
@@ -797,7 +804,8 @@ export const MODEL_OPS = {
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
     if (uw?.built) { next = uw.def; s = summary(next, uw.built, this); }
     const editNotes = PATCH_NOTES.splice(0);
-    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}) };
+    const pv = variantsReply(next, built);
+    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -1451,6 +1459,9 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   meshes = meshes.map((m) => ({ ...m, groups: [...m.groups] })); // group iterators -> arrays (read twice below)
   const v2 = exportV2(def, built, args, { meshes, nodes, ext, scale, file, info });
   if (v2) meshes = v2.meshes;
+  // E4 plants: export {wind:true} writes _WIND = [sway weight, flutter] on plant primitives (packages/three applyWind)
+  const windPrims = args.wind ? windAttributes(meshes) : 0;
+  if (args.wind) kitResult.wind = windPrims ? { primitives: windPrims, attribute: '_WIND [sway weight 0 base..1 top, flutter 0 trunk..1 foliage]', runtime: 'packages/three applyWind(scene)' } : 'no plant materials in this export: nothing written';
   if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
   const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
@@ -1466,7 +1477,7 @@ function uvExtras(engine, built) {
 }
 /** The cohesion report an export checks (multi-part textured models only), or null when it does not check the model. */
 function cohesionOf(engine, def, built) {
-  if (built.mesh.faces.length > 5000) return null;
+  if (built.mesh.faces.length > 5000 || allPlants(def)) return null; // plants: shared ramp textures by design
   const parts = new Set();
   for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) parts.add(f.pi);
   if (parts.size < 2 && !def.unwrap) return null;

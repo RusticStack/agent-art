@@ -286,4 +286,64 @@ export const scenarios = {
     rt.disposeRenderer(r2);
     return out;
   },
+
+  /**
+   * Wind (src/wind.js, E4): instanced plants with a _wind attribute sway, a mesh without it is left alone, the patched
+   * shader compiles (standard material through onBeforeCompile, or a node material through TSL), dispose restores.
+   * url: a plant glb exported with wind:true (loaded through loadAsset) instead of the in-page cylinders.
+   */
+  async wind({ nodes = false, url = null, instanced = true, early = false } = {}) {
+    const { applyWind } = await import('../../src/wind.js');
+    const canvas = mkCanvas();
+    const renderer = await rt.createRenderer({ canvas, nodes, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+    renderer.setSize(W, H, false);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 2.5));
+    const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 200);
+    let geo, asset = null;
+    if (url) {
+      asset = await rt.loadAsset(url, { renderer });
+      scene.add(asset.scene);
+      rt.frameObject(camera, asset.scene, { view: 'front' });
+      asset.scene.traverse((o) => { if (!geo && o.isMesh && o.geometry.attributes._wind) geo = o.geometry; });
+    } else {
+      camera.position.set(0, 2, 9); camera.lookAt(0, 1.5, 0);
+      geo = new THREE.CylinderGeometry(0.15, 0.3, 3, 8, 6); geo.translate(0, 1.5, 0);
+      const pos = geo.attributes.position, w = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) { w[i * 2] = pos.getY(i) / 3; w[i * 2 + 1] = 1; }
+      geo.setAttribute('_wind', new THREE.BufferAttribute(w, 2));
+      let mat;
+      if (nodes) { const { MeshStandardNodeMaterial } = await import('three/webgpu'); mat = new MeshStandardNodeMaterial(); mat.color.set(0x55aa55); }
+      else mat = new THREE.MeshStandardMaterial({ color: 0x55aa55 });
+      const inst = instanced ? new THREE.InstancedMesh(geo, mat, 5) : new THREE.Mesh(geo, mat);
+      const m = new THREE.Matrix4();
+      if (instanced) for (let k = 0; k < 5; k++) { m.makeRotationY(k * 1.1).setPosition((k - 2) * 1.5, 0, 0); inst.setMatrixAt(k, m); }
+      const plain = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x8888aa }));
+      plain.position.set(0, 0.5, -2); plain.name = 'plain';
+      scene.add(inst, plain);
+    }
+    // pixels read straight from the drawing buffer after each render (a 2D copy of the canvas can lag a frame)
+    const gl = renderer.getContext();
+    const snapGL = () => { const data = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, data); return { data, width: W, height: H }; };
+    // a changed program compiles in parallel (KHR_parallel_shader_compile): draw a few frames before reading pixels
+    const settle = async () => { await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); } };
+    // early: wind before the first frame (a game that applies it right after loading); else after a first picture
+    let a = null;
+    if (!early) { await settle(); renderer.render(scene, camera); a = snapGL(); }
+    const wind = applyWind(scene, { strength: 0.6, flutter: 0.05, ...(nodes ? { tsl: await import('three/tsl') } : {}) });
+    wind.update(0); await settle(); renderer.render(scene, camera); const b = snapGL();
+    // a game's loop: one clock time per frame; the pictures must change over the frames
+    const seen = new Set();
+    let c = b;
+    for (let k = 1; k <= 12; k++) { wind.update(k * 0.3); renderer.render(scene, camera); await raf(1); renderer.render(scene, camera); c = snapGL(); seen.add(hash(c)); }
+    let wm = null; scene.traverse((o) => { if (!wm && o.isMesh && o.geometry.attributes._winddir) wm = o; });
+    const attr = wm?.geometry.attributes._winddir;
+    const plain = scene.getObjectByName('plain');
+    const out = { lost: gl.isContextLost(), hasWind: !!geo, meshes: wind.meshes, materials: wind.materials, winddir: attr ? { count: attr.count, instanced: !!attr.isInstancedBufferAttribute, itemSize: attr.itemSize } : null, plainUntouched: plain ? !plain.geometry.attributes._winddir : true, moved: { ...diff(b, c), frames: seen.size } };
+    wind.dispose(); await settle(); renderer.render(scene, camera); const d = snapGL();
+    out.patched = diff(a ?? d, b); out.restored = a ? diff(a, d) : { max: 0, n: 0 }; out.attrRemoved = !!wm && !wm.geometry.attributes._winddir && wm.geometry.attributes._wind !== undefined;
+    asset?.dispose();
+    rt.disposeRenderer(renderer); canvas.remove();
+    return out;
+  },
 };

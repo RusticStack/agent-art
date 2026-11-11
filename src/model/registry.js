@@ -14,6 +14,7 @@ import { extrude, shape } from './outline.js';
 import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
 import { loft2, ribbon } from './loft2.js';
 import { unknownOptions, unknownMessage } from './options.js';
+import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/plants.js';
 
 export const BUILDERS = {
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
@@ -27,6 +28,8 @@ export const BUILDERS = {
   column: pillar(true),
   sweep, tube: sweep, greeble,
   hull, truss, beam, revolve, dome, rock, wing_panel: wingPanel, catwalk, landing_pad: landingPad, neon, sign: signBox, holo, fog_card: fogCard, light, marker, container, decal,
+  // E4 vegetation (src/plants): one call per plant kind
+  tree, shrub, hedge, flower_bed, grass, potted_plant,
 };
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
@@ -96,11 +99,17 @@ export const PART_DOCS = {
   container: 'w?:40,h?:40,d?:96,color? (corrugated cargo container)',
   model: 'model:"<other model>" = place another model (layouts / dioramas)',
   baked: 'mesh:"<name>" = a processed mesh saved by art_model boolean / remesh / decimate (stored beside the model as <name>.mesh.bin)',
+  tree: 'kind?:blossom|broadleaf|conifer|cypress|palm, h? (height; default 5.5 m blossom, 7 broadleaf, 9 conifer, 7 cypress, 8 palm), w? (crown width), r? (trunk radius), lean? deg, branches? (limbs; tiers of a conifer or cypress; palm fronds), density?:1 (0.2..1.6), age?:1 (0.2..1), detail?:low|medium|high, seed?, variants?:1..12 (names <model>.v2 .. to scatter), palette?:orison|temperate|autumn|tropical, colors?:{trunk, leaf, blossom, accent}, color? (canopy), shading?:soft|faceted. art_help 3d section plants',
+  shrub: 'h?:0.9, w? (default 1.45 h), density?, blossom?:0..1 (flower specks), detail?, seed?, variants?, palette?, colors?, color?, shading?',
+  hedge: 'path?:[[x,z],..] (ground line; default 3 m along x), h?:1.1, w?:0.7 (thickness), style?:clipped|rounded, smooth? (curved path), blossom?, density?, detail?, seed?, palette?, colors?, color?, shading?',
+  flower_bed: 'outline?:[[x,z],..] | w?:2 + d?:1 | r? (round), h?:0.3 (flower height), density?:1 (0.2..2), kerb?:true|{h:0.45, w:0.18, color} (planter rim), detail?, seed?, palette?, colors?, shading?',
+  grass: 'h?:0.35, w?:0.25 (spread), blades? (count), detail?, seed?, palette?, colors?, color? (one tuft; scatter it)',
+  potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, detail?, seed?, palette?, colors?, color?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
-const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal']);
+const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant']);
 export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds copies mirrored across the model x / y / z = 0 plane; a named assembly also gets a second one called <name>_r / _l at the mirrored position)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}';
 
 export { bakedPart, GEN_TYPES };

@@ -41,7 +41,7 @@ console.log(asset.meta.style, asset.meta.texel_density);            // from asse
 ## API
 
 All names are exported from the package root; the public modules are also importable on their own
-(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`). Nothing else is: the per-renderer
+(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`). `/wind` is the one public module that is **not** in the root: import it on its own. Nothing else is: the per-renderer
 record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and not in the `exports` map.
 
 | Function | What it does |
@@ -54,6 +54,7 @@ record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and n
 | `frameObject(camera, objectOrBox3, { view?, fov?, margin?, aspect?, fit? })` -> `{ target, position, distance, radius, fit }` | Put the camera where the whole object is in view. `view`: `iso` (default), `front`, `back`, `side`/`right`, `left`, `top`, `bottom`. `fit`: `'box'` (default) is the nearest distance at which all eight corners of the bounding box are in the frustum from that view, so a long asset fills the frame; `'sphere'` is the old view-independent bounding-sphere fit (a 10 x 1 x 1 asset fills about 45 % of the width). The web viewer does not use `frameObject` (it has its own 1.05 sphere fit), so its framing is unchanged. |
 | `whenIdle(rendererOrViewer, { timeout?, stable? })` -> `Promise<{ frames, losses }>` | Resolves when the picture is final. See "Idle". |
 | `contextState`, `onContextLost`, `onContextRestored`, `warmFrames`, `markFrame`, `registerBusy`, `isIdle`, `idleReport` | The pieces behind `whenIdle` and the context-loss recovery. |
+| `applyWind(root, { strength?, flutter?, speed?, direction?, tsl? })` -> `{ update(seconds), set(opts), setDirection(dir), refresh(), dispose(), meshes, materials }` (from `/wind`) | Gentle sway for plants exported with `wind: true`. See "Wind". |
 | `disposeModel`, `disposeObject`, `sunDirection`, `sunVector`, `readMeta`, `isLinearFiltered`, `mountNodes`, `disposeRenderer`, `RIG_NAMES` | Helpers. |
 
 ## Why `three >=0.184 <0.188`
@@ -151,6 +152,8 @@ tone mapping and sRGB themselves, which is right for the canvas and wrong for a 
 the end). The package decides that per draw, the way three does for its own materials: conversion only while
 `renderer.getRenderTarget()` is null, and that flag is part of the handler's program cache key (separate programs, no
 `needsUpdate`). So a plain `renderer.render()` is right while a PostFX exists, and the composer's scene pass is right too.
+
+**Wind (plants, opt-in).** `art_model export {name, wind: true}` writes a `_WIND` attribute (x: sway weight, 0 at the base of a plant and 1 at its top; y: flutter, 0 trunk and 1 leaves) on plant primitives; GLTFLoader reads it as `_wind`. `import { applyWind } from '@rusticstack/agent-art-three/wind'`, then `const wind = applyWind(asset.scene)` and `wind.update(clock.getElapsedTime())` each frame. Only meshes with `_wind` change: each gets a clone of its material (the vertex shader is patched after `<begin_vertex>`, with its own program cache key) and a new geometry that shares every attribute and adds `_winddir` (vec4: the world wind direction in the mesh or instance's local space, so scattered and turned trees bend the same way, and a phase from the world position, so neighbours do not move in step). An `InstancedMesh` gets it per instance. Node materials need the TSL module: `applyWind(root, { tsl: await import('three/tsl') })` sets the clone's `positionNode`. `dispose()` puts the original materials and geometries back. It is not re-exported from the package root, so the web viewer, which never asks for wind, does not bundle it. Falling petals are a later package (X1); the emit points are the vertices of the `plant_blossom_*` and `plant_leaf_*` materials, weighted by `_wind.x`. The browser harness (`npm run test:three:browser`) runs it on a GPU: standard and node materials, wind applied before the first frame, a plain mesh, and a scattered, instanced grove exported by the repo.
 
 **Extension points** (comments only, nothing is registered): KTX2 and meshopt decoders in `loader.js` (R5), upgrading
 standard materials to node materials in `loader.js` (R2).

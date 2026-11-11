@@ -313,6 +313,8 @@ export function writeGLB(scene, opts = {}) {
         attributes.WEIGHTS_0 = acc(view(p.skin.w, ARRAY), FLOAT, vc, 'VEC4');
       }
       if (v2) v2.attributes(p, attributes, (arr, type) => acc(view(arr, ARRAY), FLOAT, vc, type));
+      // custom attributes (glTF "_NAME", e.g. the E4 plant _WIND) without the materials v2 hooks
+      else if (!p.overlay && p.vattr) for (const [k, a] of Object.entries(p.vattr)) if (k.startsWith('_')) attributes[k] = acc(view(a.data, ARRAY), FLOAT, vc, a.size === 4 ? 'VEC4' : a.size === 3 ? 'VEC3' : a.size === 2 ? 'VEC2' : 'SCALAR');
       if (uvdSet > 1) attributes[`TEXCOORD_${uvdSet}`] = acc(view(p.uvd, ARRAY), FLOAT, vc, 'VEC2');
       const prim = { attributes, indices: acc(view(I, ELEMENTS), big ? U32 : U16, I.length, 'SCALAR'), material: material(p.tex, !!p.overlay, !p.overlay && (!!opts.ao || !!(v2 && v2.bakedUV)) && !p.uv1), mode: 4 };
       if (p.morphs) {
