@@ -423,6 +423,23 @@ delivers a walkable scene (platform, one sweeping structure, tower, terrace with
 planters, signs, a parked ship) that the owner accepts next to the Orison references as its low-poly
 counterpart.
 
+### Phase X: showcase district (version 3, owner's request 2026-11-11)
+
+Runs after Milestone E, once the tool work it depends on is in. The district is an original design
+in the spirit of the owner's Orison references (same kind of place, mood and design language in low
+poly); it does not copy that location's layout, names, logos or specific buildings.
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| X1 | **Ambient effects in the runtime**: holograms and info screens (emissive, scanline and flicker, animated content), falling leaves and petals (instanced particles with wind, landing and fading), water motion, lamp and sign glow, birds or shuttles on paths. Authored through `art_fx` / the scene document, played by `packages/three`. | O | E6, R1 | Each effect on a test scene with a frame-time cost recorded. |
+| X2 | **Clouds**: layered approach chosen for the browser: a shaded cloud sea below the platforms and soft impostor cloud banks at several depths (cheap, works on mobile), plus an optional ray-marched volumetric layer on desktop GPUs, switched by a quality setting. | O | E6, E7 | Dusk vista holds 60 fps on a mid desktop GPU with the volumetric layer and 30 fps on the stated mobile floor without it. |
+| X3 | **The district, built by parallel subagents** under one project style (G1): an art lead agent writes the district plan and briefs; Sonnet subagents make set dressing, vegetation, signage, architecture pieces, a ship and characters; the lead assembles the scene, runs scene critique, and iterates. Records calls and tokens per asset against D15. | S (many), O lead | Milestone E, G1, V2 | Scene critique passes; the owner accepts the eye-level sheets. |
+| X4 | **Explorer web app** (three 0.187, `packages/three`): free camera (fly and walk with collision), quality settings, time-of-day switch, loading by zone, touch controls; deployable as a static site. | S | X3, R3 | Runs from a static build; frame-time targets met; link added to the README after the owner approves the deployment. |
+| X5 | **Cinematic camera and capture**: spline camera path with eased cuts and focus targets, deterministic fixed-step playback, headless frame capture to mp4 and a short looping GIF. | S | X4 | A 20-40 s video and a GIF under 10 MB rendered by one command. |
+
+**Milestone S**: the district online as a free-camera explorer, with the cinematic video and GIF,
+every asset made through the MCP tools by subagents.
+
 ### Deferred to a later version
 
 Godot, Roblox and Unreal export profiles; bake-down of surface sets to atlases for engines without
@@ -496,7 +513,8 @@ Version 3 order (D10):
    canopies, towers and railings now; swept roofs after P1.4; E5), weapons (P1.1, P1.2, A1, G1-G3).
    **Milestone F** (fighter) and **Milestone W** (a rifle with arms and the full handling set, in
    the low-poly look, within the D15 call budget).
-5. Places: E3, E4, E6-E10, with A3 (props) and P0.5, P0.7. **Milestone E.**
+5. Places: E3, E4, E6-E10, with A3 (props) and P0.5, P0.7. **Milestone E.** Then Phase X.
+   **Milestone S** (showcase district, explorer app, cinematic).
 6. Surface: Phase 3a, P1.6, A2, A4, A5. **Milestone A.**
 7. Phase 2 alongside C1, C6 and R2 (once U1 exists).
 8. Phase 4. **Milestone B.**
