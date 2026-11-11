@@ -83,7 +83,7 @@ function plan(engine, def, a, h, smooth = false) {
     }
     const r = restModel(engine, def, a, h, scale);
     if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
-    return views(r.mesh, r.glb, a.views, a.size, {});
+    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null };
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (damage) {
@@ -197,7 +197,7 @@ function placePlan(engine, def, a, h, r, scale, smooth) {
     fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
   };
   const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
-  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null };
 }
 
 /**
@@ -254,6 +254,7 @@ export async function threePreview(engine, def0, a, h) {
   const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
   const p = plan(engine, def, a, h, smooth);
   if (envs) envPlan(p, envs, wantsPlace(a), a);
+  else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
   let res;
   try {
@@ -282,6 +283,7 @@ export async function threePreview(engine, def0, a, h) {
   }
   if (process.env.AGENT_ART_PREVIEW_DEBUG) process.stderr.write(`[preview3] plan ${Math.round(tPlan - t0)} ms, render ${Math.round(tRender - tPlan)} ms (page ${JSON.stringify(res.ms)}), pack ${Math.round(performance.now() - tRender)} ms, glb ${p.glbs.map((b) => b.length).join('+')} B, texture hits ${res.textureHits ?? 0}\n`);
   const kind = res.info?.kind === 'software' ? 'software GL' : 'GPU';
+  if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
     image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}),
@@ -290,6 +292,8 @@ export async function threePreview(engine, def0, a, h) {
   };
 }
 
+/** A place with scene.vista previewed without env: the vista needs the time of day. */
+const VISTA_NOTE = 'scene.vista (clouds, skyline, traffic) is drawn with env: preview {env:"pink_dusk"}';
 const rgbOf = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
 
 /**
@@ -316,8 +320,8 @@ function envPlan(p, envs, place, a) {
   p.shots = shots; p.labels = labels; p.post = post;
   if (n > 1) { p.single = false; p.pack = { columns: n }; }
   const { fog: _f, ...job } = p.job || {};
-  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }) };
-  const reply = { ...p.reply, env: envReply(envs) };
+  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}) };
+  const reply = { ...p.reply, env: envReply(envs), ...(p.vista ? { vista: 'clouds, skyline and traffic around the place (scene.vista, tier medium)' } : {}) };
   if (place || a.lighting !== undefined) reply.lighting = `env ${envs.map((e) => e.label).join(', ')} (sky, sun and shadow, haze, clouds; ${a.lighting !== undefined ? `lighting:"${a.lighting}" is not used with env` : 'replaces the lighting rig'})`;
   delete reply.fog;
   if (notes.length) reply.notes = [...(reply.notes || []), ...notes];

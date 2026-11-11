@@ -224,6 +224,27 @@ try {
     await p.close();
   }
 
+  if (want('vistaRender')) {
+    const p = await page(b);
+    const r = await run(p, 'vistaRender');
+    for (const [preset, v] of Object.entries(r)) {
+      check(`vista ${preset}: renders without shader errors and changes the far view`, v.errors === 0 && v.changed > 200, v);
+      check(`vista ${preset}: dispose gives the scene and the picture back`, v.childrenBack && v.restored <= 2, v);
+      check(`vista ${preset}: the same seed draws the same pixels`, v.same, v);
+    }
+    check('vista: no console errors', p.errors.filter((e) => !/GPU stall|lose_context|CONTEXT_LOST/i.test(e)).length === 0, p.errors.slice(0, 5));
+    await p.close();
+  }
+
+  if (want('vistaPerf')) {
+    const p = await page(b);
+    const r = await run(p, 'vistaPerf', { frames: process.argv.includes('--perf') ? 30 : 5, w: 1280, h: 720 });
+    console.log(`     vistaPerf on ${r.gl}: ${r.triangles} triangles, pink_dusk + PostFX + bloom; no vista ${r.none.ms} ms; vista low ${r.low.ms} ms (${r.low.info.drawCalls} draws, ${r.low.info.triangles} tris), medium ${r.medium.ms} ms (${r.medium.info.drawCalls}, ${r.medium.info.triangles}), high ${r.high.ms} ms (${r.high.info.drawCalls}, ${r.high.info.triangles})`);
+    check('vista: every tier renders the 100k-triangle place without shader errors', ['none', 'low', 'medium', 'high'].every((t) => r[t].errors === 0), r);
+    if (jsonPerf) fs.writeFileSync(jsonPerf.replace(/(\.json)?$/, '-vista.json'), JSON.stringify(r, null, 1));
+    await p.close();
+  }
+
   if (want('determinism')) {
     const hashes = [];
     for (let i = 0; i < 2; i++) {
