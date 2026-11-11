@@ -363,3 +363,18 @@ test('network isolation: no request, WebSocket or iframe from the page reaches a
     server.close();
   }
 });
+
+test('P0.1: a smooth model previews with three.js by default, at its real size (the same drawn pixels as its pixel twin)', { skip: skipRest }, async () => {
+  const s = new RenderService();
+  const old = setPreviewService(s);
+  try {
+    const e = new Engine({ home: tmp() });
+    e.run('model_create', { name: 'px', unwrap: false, parts: [{ type: 'box', w: 32, h: 16, d: 16, color: '#8a5a32' }] });
+    e.run('model_create', { name: 'sm', unwrap: false, style: 'smooth', parts: [{ type: 'box', w: 1, h: 0.5, d: 0.5, color: '#8a5a32' }] });
+    const a = await e.run('model_preview', { name: 'px', renderer: 'three', views: ['iso', 'front'], size: 128 });
+    const b = await e.run('model_preview', { name: 'sm', views: ['iso', 'front'], size: 128 });
+    assert.match(b.renderer, /^three \((GPU|software GL)(, retried)?\)$/, b.renderer);
+    assert.deepEqual(b.views.map((v) => v.view), a.views.map((v) => v.view));
+    b.views.forEach((v, i) => { assert.ok(v.pixels > 200, `${v.view} draws the model`); assert.ok(Math.abs(v.pixels - a.views[i].pixels) <= Math.max(4, a.views[i].pixels * 0.01), `${v.view}: ${v.pixels} vs pixel twin ${a.views[i].pixels}`); });
+  } finally { setPreviewService(old); await s.close(); }
+});

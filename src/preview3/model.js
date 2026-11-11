@@ -14,6 +14,7 @@ import { exportV2, finishV2 } from '../matops.js';
 import { encodePNG } from '../png.js';
 import { packImages } from '../sheet.js';
 import { expandDef } from '../kitparts.js';
+import { isSmooth } from '../model/style.js';
 import { isSkinned, skinCtx, skinnedOf, skinSamples, skinPosed } from '../skinops.js';
 import { resolveOffsets, posedWorld } from '../modelrig.js';
 import { damagedBuilt } from '../damageops.js';
@@ -28,6 +29,9 @@ const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
 /** The export options of a preview .glb: the "three" profile's materials, no tangents (three derives them per pixel). */
 const PREVIEW_ARGS = Object.freeze({ profile: 'three', tangents: false });
 
+/** Style smooth (P0.1): the asset extras and LINEAR sampling an exported smooth .glb carries (modelops.js assembleGLB). */
+const styleOpts = (def) => (isSmooth(def) ? { extras: { style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' }, sampling: 'smooth' } : {});
+
 /** One state's mesh as an in-memory .glb with the export's materials v2 pass (profile three, no tangents). */
 function meshGLB(def, built, mesh, scale) {
   let meshes = [{ name: def.name, groups: groupsOf(mesh) }];
@@ -35,13 +39,13 @@ function meshGLB(def, built, mesh, scale) {
   try {
     const v2 = exportV2(def, built, { ...PREVIEW_ARGS }, { meshes, nodes, ext: null, scale, file: `${def.name}.glb`, info: null });
     if (v2) {
-      const { glb, stats } = writeGLB({ meshes: v2.meshes, nodes }, { scale, name: def.name, ...v2.glbOpts, v2: v2.v2 });
+      const { glb, stats } = writeGLB({ meshes: v2.meshes, nodes }, { scale, name: def.name, ...styleOpts(def), ...v2.glbOpts, v2: v2.v2 });
       finishV2(v2, glb, stats);
       return glb;
     }
   } catch { /* plain materials below */ }
   meshes = [{ name: def.name, groups: groupsOf(mesh) }];
-  return writeGLB({ meshes, nodes }, { scale, name: def.name }).glb;
+  return writeGLB({ meshes, nodes }, { scale, name: def.name, ...styleOpts(def) }).glb;
 }
 
 /** Bounding-box corners of meshes (px): the fit points makeCamera takes for a clip sheet. */

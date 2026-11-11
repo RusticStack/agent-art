@@ -15,16 +15,17 @@ import { RenderService, PreviewError, loadPlaywright, launchLadder, setPreviewSe
 import { renderViews } from '../src/raster3d.js';
 import { restKey } from '../src/preview3/model.js';
 import { modelDefs } from '../src/modelops.js';
+import { parseGLB } from '../src/gltfcheck.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-p03-'));
 const crate = (e) => e.run('model_create', { name: 'crate', parts: [{ type: 'box', w: 32, h: 32, d: 32, color: '#8a5a32', bevel: 2 }] });
 after(() => closePreview());
 
-test('default renderer: one function decides; software today for every style (P0.1 flips smooth to three)', () => {
+test('default renderer: one function decides; smooth-style models three, everything else software', () => {
   assert.equal(defaultPreviewRenderer({ name: 'a', parts: [] }), 'software');
   assert.equal(defaultPreviewRenderer({ name: 'a', style: 'pixel' }), 'software');
-  // TODO(P0.1): this becomes 'three' when the smooth style lands (src/preview3/options.js defaultPreviewRenderer)
-  assert.equal(defaultPreviewRenderer({ name: 'a', style: 'smooth' }), 'software');
+  // P0.1: smooth-style models default to the three.js preview (pixel stays software, byte-identical)
+  assert.equal(defaultPreviewRenderer({ name: 'a', style: 'smooth' }), 'three');
   assert.equal(defaultPreviewRenderer(undefined), 'software');
   // no renderer argument = the default function; explicit names win; anything else is an error naming both
   for (const def of [{ style: 'pixel' }, { style: 'smooth' }]) {
@@ -198,4 +199,72 @@ test('pixel default: preview without renderer is the software image (sync, as be
     const img = decodePNG(Buffer.from(d.image));
     assert.ok(img.width > 0);
   }
+});
+
+// ---------- P0.1 x P0.3: smooth models preview with three.js by default ----------
+/** A service stand-in that records what the preview sends to the page (no browser): glbs and cameras; blank shots. */
+class RecordingService {
+  constructor() { this.jobs = []; }
+  async render(glbs, opts) { this.jobs.push({ glbs, opts }); return { shots: opts.shots.map(() => ({ rgba: new Uint8Array(opts.width * opts.height * 4), drawn: 0 })), info: { kind: 'gpu' }, ao: opts.ao ? 'on' : 'off', ms: {} }; }
+}
+const r4 = (x) => (Array.isArray(x) ? x.map(r4) : typeof x === 'number' ? +x.toFixed(4) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, r4(v)])) : x);
+/** Positions of every mesh primitive in a glb (world units = metres), rounded and sorted. */
+function glbPositions(buf) {
+  const g = parseGLB(buf), out = [];
+  for (const m of g.json.meshes) for (const p of m.primitives) { const P = g.accessor(p.attributes.POSITION); for (let i = 0; i < P.length; i += 3) out.push([P[i], P[i + 1], P[i + 2]].map((v) => v.toFixed(4)).join(',')); }
+  return { pos: out.sort().join(';'), json: g.json };
+}
+
+test('smooth default renderer: the three preview gets the pixel twin\'s geometry and cameras in metres, smooth extras and LINEAR samplers', async () => {
+  const runs = {};
+  for (const [lab, smooth] of [['pixel', false], ['smooth', true]]) {
+    const rec = new RecordingService(), old = setPreviewService(rec);
+    try {
+      const e = new Engine({ home: tmp() });
+      e.run('create', { name: 'tex', width: 16, height: 16 });
+      e.run('draw', { canvas: 'tex', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: '#8a5a32' }, { op: 'rect', x: 4, y: 4, w: 8, h: 8, color: '#d0b080' }] });
+      const k = smooth ? 1 / 32 : 1;
+      e.run('model_create', { name: 'm', unwrap: false, ...(smooth ? { style: 'smooth', texel_density: 32 } : {}), parts: [{ type: 'box', name: 'body', w: 40 * k, h: 30 * k, d: 20 * k, texture: 'tex' }, { type: 'box', name: 'lid', parent: 'body', w: 40 * k, h: 4 * k, d: 20 * k, at: [0, 30 * k, 0], texture: 'tex' }], poses: { up: { parts: { lid: { at: [0, 6 * k, 0] } } } } });
+      const three = smooth ? {} : { renderer: 'three' }; // smooth: the default
+      const replies = [
+        await e.run('model_preview', { name: 'm', views: ['iso', 'front'], size: 96, ...three }),
+        await e.run('model_preview', { name: 'm', pose: 'up', views: ['side'], size: 96, ...three }),
+        await e.run('model_preview', { name: 'm', parts: { lid: { at: [0, 4 * k, 0] } }, view: { pos: [60 * k, 50 * k, 120 * k], look: [0, 15 * k, 0] }, size: 96, ...three }),
+      ];
+      for (const r of replies) assert.match(r.renderer, /^three \(GPU\)$/, `${lab}: ${r.renderer}`);
+      runs[lab] = rec.jobs.map((j) => ({ cams: r4(j.opts.cams), glbs: j.glbs.map(glbPositions) }));
+    } finally { setPreviewService(old); }
+  }
+  assert.equal(runs.smooth.length, 3);
+  for (const [i, job] of runs.smooth.entries()) {
+    assert.deepEqual(job.cams, runs.pixel[i].cams, `job ${i}: cameras (metres) match the pixel twin`);
+    job.glbs.forEach((g, j) => {
+      assert.equal(g.pos, runs.pixel[i].glbs[j].pos, `job ${i} glb ${j}: geometry matches the pixel twin`);
+      assert.equal(g.json.asset.extras.style, 'smooth');
+      assert.equal(g.json.asset.extras.units, 'metres');
+      assert.equal(g.json.asset.extras.texel_density, 32);
+      assert.deepEqual([g.json.samplers[0].magFilter, g.json.samplers[0].minFilter], [9729, 9987], 'LINEAR / LINEAR_MIPMAP_LINEAR');
+      const px = runs.pixel[i].glbs[j].json;
+      assert.equal(px.asset.extras.style, undefined);
+      assert.deepEqual([px.samplers[0].magFilter, px.samplers[0].minFilter], [9728, 9728], 'pixel stays NEAREST');
+    });
+  }
+});
+
+test('smooth default renderer: with the browser off the preview falls back to the software image with a note', async () => {
+  const old = setPreviewService(new RenderService({ env: { AGENT_ART_PREVIEW_BROWSER: 'none' } }));
+  try {
+    const e = new Engine({ home: tmp() });
+    e.run('model_create', { name: 's', unwrap: false, style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#8a5a32' }] });
+    const r = await e.run('model_preview', { name: 's' });
+    assert.equal(r.renderer, 'software (browser off (AGENT_ART_PREVIEW_BROWSER=none))');
+    const s = e.run('model_preview', { name: 's', renderer: 'software' });
+    assert.equal(s.renderer, 'software');
+    assert.ok(Buffer.from(r.image).equals(Buffer.from(s.image)), 'the software image, byte for byte');
+    // a pixel model is untouched: sync software preview, no note
+    crate(e);
+    const p = e.run('model_preview', { name: 'crate' });
+    assert.equal(p.renderer, 'software');
+    assert.ok(!(p instanceof Promise));
+  } finally { await closePreview(); setPreviewService(old); }
 });
