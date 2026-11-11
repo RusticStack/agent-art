@@ -20,9 +20,9 @@ import { resolveOffsets, posedWorld } from '../modelrig.js';
 import { damagedBuilt } from '../damageops.js';
 import { previewExtrasMesh } from '../modelexport.js';
 import { viewCameras, frameCamera, fixedCam, boundsOf } from './cameras.js';
-import { wantsPlace, placeGuard, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
+import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
 import { skyImage, cameraPitch } from '../raster3d.js';
-import { softwareOnly, threeOptions, threeSize, shotImage } from './options.js';
+import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
 import { previewService, PreviewError } from './service.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
@@ -73,8 +73,14 @@ function plan(engine, def, a, h, smooth = false) {
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
   if (!damage && !(isSkinned(def) && posing) && a.lod === undefined && !a.morph && a.clip === undefined && a.pose === undefined && !a.parts) {
     // the model at rest: one build, inside the export path (the software preview also builds once)
+    if (wantsPlace(a) && (a.only || a.hide)) {
+      // hide / only: the parts filtered by name, exported like the rest model (the filtered scene is built once, not cached)
+      const built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
+      const mesh = h.placeFilter(def, built, a);
+      if (mesh) return placePlan(engine, def, a, h, { glb: meshGLB(def, built, mesh, scale), mesh, markers: built.markers || [], built }, scale, smooth);
+    }
     const r = restModel(engine, def, a, h, scale);
-    if (wantsPlace(a)) return placePlan(engine, a, h, r, scale, smooth);
+    if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
     return views(r.mesh, r.glb, a.views, a.size, {});
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
@@ -129,13 +135,20 @@ const hexOf = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0'
 /**
  * A place preview (src/placeview.js: named shots, fog, sky, scale figure): the same cameras the software preview uses, placed
  * with the page's fixed cameras; fog goes to the page (three.js Fog / FogExp2), the sky and the plan's scale bar are drawn by
- * Node behind and over the shot ({post} per camera, applied after the shot comes back).
+ * Node behind and over the shot ({post} per camera, applied after the shot comes back). A roofed place's plan and aerial
+ * come from a second .glb cut at the section height. r: {glb, mesh, markers, built}.
  */
-function placePlan(engine, a, h, r, scale, smooth) {
+function placePlan(engine, def, a, h, r, scale, smooth) {
   const groups = groupsOf(r.mesh);
   const P = placeSetup(groups, r.markers || [], a, { ppm: scale, smooth, buildFigure: (hp) => h.build(engine, figureDef(hp)).mesh });
-  const S = threeSize(a.size, a.shots !== undefined ? 384 : 192), b = boundsOf(groups), an = P.analysis;
-  const cams = [], labels = [], post = [];
+  const S = threeSize(placeSize(a), 192), b = boundsOf(groups), an = P.analysis;
+  const glbs = [r.glb];
+  let sectionIdx = 0;
+  if (P.section) {
+    const cutGroups = P.section.groups.filter((g) => g.idx.length);
+    sectionIdx = glbs.push(meshGLB(def, r.built, { groups: new Map(cutGroups.map((g, i) => [i, g])) }, scale)) - 1;
+  }
+  const cams = [], labels = [], post = [], which = [];
   for (const s of P.shots) {
     if (s.kind === 'ortho') {
       cams.push({ ...frameCamera('top', S, S, s.fit, scale).cam, fixed: true });
@@ -146,28 +159,43 @@ function placePlan(engine, a, h, r, scale, smooth) {
       cams.push(cam);
       post.push({ sky: P.sky ? { pitch: cameraPitch(cam.basis[2]), fov: s.fov } : null });
     }
+    which.push(P.section && (s.shot === 'plan' || s.shot === 'aerial') ? sectionIdx : 0);
     labels.push({ label: s.label, sub: s.sub });
   }
-  const vlist = a.views && a.views.length ? a.views : P.shots.length ? [] : undefined;
+  const free = placeViews(a);
+  const vlist = free && free.length ? free : P.shots.length ? [] : undefined;
   if (vlist === undefined || vlist.length) {
     const v = viewCameras(groups, vlist || ['game', 'front', 'side', 'top', 'iso'], S, scale);
     v.cams.forEach((cam, i) => {
-      cams.push(cam); labels.push(v.labels[i]);
+      cams.push(cam); labels.push(v.labels[i]); which.push(0);
       post.push({ sky: P.sky && cam.type === 'persp' ? { pitch: cameraPitch(cam.basis[2]), fov: cam.fov } : null });
     });
   }
-  let figure = null;
+  // a huge scene cannot be drawn in many tiles inside the page's time: keep the first eye, the plan, the aerial, then the rest in order
+  const cut = [];
+  const maxTiles = Math.max(1, Math.floor(tileBudget() / Math.max(1, r.mesh.triangles)));
+  if (cams.length > maxTiles) {
+    const rank = (l, i) => (/^eye 1/.test(l) ? 0 : l === 'plan' ? 1 : l === 'aerial' ? 2 : 3 + i);
+    const order = labels.map((x, i) => [rank(x.label, i), i]).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
+    const keep = new Set(order.slice(0, maxTiles));
+    const pick = (arr) => arr.filter((_, i) => keep.has(i));
+    cut.push(...labels.filter((_, i) => !keep.has(i)).map((x) => x.label));
+    const tiles = [which, cams, labels, post].map(pick);
+    [which, cams, labels, post].forEach((arr, k) => arr.splice(0, arr.length, ...tiles[k]));
+  }
+  let figureIdx = -1;
   if (P.figureMesh) {
     const meshes = [{ name: 'figures', groups: groupsOf(P.figureMesh) }];
-    figure = writeGLB({ meshes, nodes: [{ name: 'figures', mesh: 0 }] }, { scale, name: 'figures' }).glb;
+    figureIdx = glbs.push(writeGLB({ meshes, nodes: [{ name: 'figures', mesh: 0 }] }, { scale, name: 'figures' }).glb) - 1;
   }
   const f = P.fog;
   const job = {
     ...(f ? { fog: f.kind === 'exp2' ? { color: hexOf(f.color), density: f.density * scale } : { color: hexOf(f.color), near: f.start / scale, far: f.end / scale } } : {}),
-    ...(figure ? { extras: [1] } : {}),
+    ...(figureIdx >= 0 ? { extras: [figureIdx] } : {}),
     fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
   };
-  return { glbs: figure ? [r.glb, figure] : [r.glb], cams, shots: cams.map((_, i) => [0, i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, triangles: r.mesh.triangles }, job, post, sky: P.sky, scale };
+  const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale };
 }
 
 /**
@@ -203,7 +231,7 @@ function restModel(engine, def, a, h, scale) {
   // GPU-instanced greebles stay instances in the .glb; the camera fit sees them merged, like the software preview
   let mesh = r.built.mesh;
   if (r.built.gpu?.length) { mesh = mesh.clone(); for (const it of r.built.gpu) for (const M of it.mats) mesh.add(it.mesh.clone().transform(M)); }
-  const out = { glb: r.glb, mesh, markers: r.built.markers || [] };
+  const out = { glb: r.glb, mesh, markers: r.built.markers || [], built: r.built };
   cache.set(key, out);
   while (cache.size > 2) cache.delete(cache.keys().next().value);
   return out;

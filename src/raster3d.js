@@ -72,6 +72,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
     const t = Math.min(1, Math.max(0, (d - FOG.start) / Math.max(1e-6, FOG.end - FOG.start)));
     return t * t * (3 - 2 * t); // smoothstep, like three.js Fog
   } : null;
+  const PCAO = !!opts.pcAO; // perspective-correct vertex AO (the place previews only: other outputs keep the screen-space blend)
   const L = opts.light || LIGHT, amb = opts.ambient ?? 0.45, lc = opts.color || null;
   const img = new Uint8ClampedArray(IW * IH * 4);
   if (bg) for (let i = 0; i < IW * IH; i++) img.set(bg, i * 4), (img[i * 4 + 3] = 255);
@@ -242,7 +243,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
                 if (nr > 0) { const rk = nr * (1 - nv) ** 2 * RIM.strength; dr += RIM.color[0] * rk; dg += RIM.color[1] * rk; db += RIM.color[2] * rk; }
               }
               let ao = 1;
-              if (gao) ao *= l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
+              if (gao) ao *= PCAO ? (l0 * gao[a] * wa + l1 * gao[b] * wb + l2 * gao[c] * wc) / iw : l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
               if (aoT && uv1) {
                 const qu = (l0 * u1a + l1 * u1b + l2 * u1c) / iw, qv = (l0 * v1a + l1 * v1b + l2 * v1c) / iw;
                 const ax = Math.min(aoT.width - 1, Math.max(0, Math.floor(qu * aoT.width))), ay = Math.min(aoT.height - 1, Math.max(0, Math.floor(qv * aoT.height)));
@@ -258,7 +259,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             const ndh = Math.max(0, n[0] * Hh[0] + n[1] * Hh[1] + n[2] * Hh[2]);
             const spec = shin > 0 ? Math.min(1.5, ((shin + 2) / 8) * Math.pow(ndh, shin)) * ndl : 0;
             let ao = 1;
-            if (gao) ao *= l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
+            if (gao) ao *= PCAO ? (l0 * gao[a] * wa + l1 * gao[b] * wb + l2 * gao[c] * wc) / iw : l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
             if (aoT && uv1) {
               const qu = (l0 * u1a + l1 * u1b + l2 * u1c) / iw, qv = (l0 * v1a + l1 * v1b + l2 * v1c) / iw;
               const ax = Math.min(aoT.width - 1, Math.max(0, Math.floor(qu * aoT.width))), ay = Math.min(aoT.height - 1, Math.max(0, Math.floor(qv * aoT.height)));
@@ -275,7 +276,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             const n = n2 || norm([l0 * nrm[a * 3] + l1 * nrm[b * 3] + l2 * nrm[c * 3], l0 * nrm[a * 3 + 1] + l1 * nrm[b * 3 + 1] + l2 * nrm[c * 3 + 1], l0 * nrm[a * 3 + 2] + l1 * nrm[b * 3 + 2] + l2 * nrm[c * 3 + 2]]);
             const q1 = uv1 ? [(l0 * uv1[a * 2] * wa + l1 * uv1[b * 2] * wb + l2 * uv1[c * 2] * wc) / iw, (l0 * uv1[a * 2 + 1] * wa + l1 * uv1[b * 2 + 1] * wb + l2 * uv1[c * 2 + 1] * wc) / iw] : null;
             const Vp = Pw ? norm([opts.eye[0] - Pw[0], opts.eye[1] - Pw[1], opts.eye[2] - Pw[2]]) : V; // per-pixel view vector (perspective)
-            const col = sh2.color({ p, u, v, n, TT, BU, L, V: Vp, amb, uv1: q1, aoV: g.ao ? l0 * g.ao[a] + l1 * g.ao[b] + l2 * g.ao[c] : 1 });
+            const col = sh2.color({ p, u, v, n, TT, BU, L, V: Vp, amb, uv1: q1, aoV: g.ao ? (PCAO ? (l0 * g.ao[a] * wa + l1 * g.ao[b] * wb + l2 * g.ao[c] * wc) / iw : l0 * g.ao[a] + l1 * g.ao[b] + l2 * g.ao[c]) : 1 });
             r = col[0]; gg = col[1]; bb = col[2];
             if (glow && !blend && td[p + 3] * k >= 128 && z > zbuf[o]) { glow[o * 3] = Math.max(0, r - 255); glow[o * 3 + 1] = Math.max(0, gg - 255); glow[o * 3 + 2] = Math.max(0, bb - 255); }
           }
@@ -435,12 +436,25 @@ export function clipGroupNear(g, cam) {
     cut.set(key, v);
     return v;
   };
-  const keep = [], fresh = [];
+  // which planes each original vertex is outside of (one pass over the vertices, so a triangle inside all planes costs three lookups)
+  const out5 = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const qx = P[i * 3] - o[0], qy = P[i * 3 + 1] - o[1], qz = P[i * 3 + 2] - o[2], zd = -(qx * zc[0] + qy * zc[1] + qz * zc[2]);
+    let m = zd - near < 0 ? 1 : 0;
+    if (planes > 1) {
+      const x = qx * xc[0] + qy * xc[1] + qz * xc[2], y = qx * yc[0] + qy * yc[1] + qz * yc[2];
+      if (hx * zd - x < 0) m |= 2;
+      if (hx * zd + x < 0) m |= 4;
+      if (hy * zd - y < 0) m |= 8;
+      if (hy * zd + y < 0) m |= 16;
+    }
+    out5[i] = m;
+  }
+  const kept = new Uint32Array(g.idx.length), fresh = [];
+  let kn = 0;
   for (let f = 0; f < g.idx.length; f += 3) {
     const t = [g.idx[f], g.idx[f + 1], g.idx[f + 2]];
-    let inside = true;
-    for (let m = 0; m < 3 && inside; m++) for (let k = 0; k < planes; k++) if (dist(k, t[m]) < 0) { inside = false; break; }
-    if (inside) { keep.push(t[0], t[1], t[2]); continue; }
+    if (!(out5[t[0]] | out5[t[1]] | out5[t[2]])) { kept[kn++] = t[0]; kept[kn++] = t[1]; kept[kn++] = t[2]; continue; }
     // Sutherland-Hodgman against one plane at a time keeps the winding: inside -> inside, crossing edges add the cut vertex
     let poly = t;
     for (let k = 0; k < planes && poly.length; k++) {
@@ -460,9 +474,11 @@ export function clipGroupNear(g, cam) {
     out.set(arr); out.set(add, arr.length);
     return out;
   };
-  const out = { ...g, idx: keep.concat(fresh), cutFrom: n }; // vertices from cutFrom on lie on the near plane (never flagged as behind it)
+  const idx = new Uint32Array(kn + fresh.length);
+  idx.set(kept.subarray(0, kn));
+  idx.set(fresh, kn);
+  const out = { ...g, idx: Array.isArray(g.idx) ? Array.from(idx) : idx, cutFrom: n }; // vertices from cutFrom on lie on the near plane (never flagged as behind it)
   for (const [k] of attrs) out[k] = grow(g[k], extra[k]);
-  if (!Array.isArray(g.idx)) out.idx = Uint32Array.from(out.idx);
   return out;
 }
 
@@ -529,7 +545,9 @@ export function renderViewItems(groups, { views = ['game', 'front', 'side', 'top
   const isCam = (v) => v === 'fp' || (v && typeof v === 'object' && Array.isArray(v.pos));
   const vs = views.map((v) => (isCam(v) ? { cam: v, label: v === 'fp' ? 'fp' : v.label || 'camera', perspective: true } : resolveView(v)));
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
+  // the bounds only frame the fitted (named) views: placed cameras skip the pass over every vertex
+  if (vs.some((v) => !v.cam)) for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
+  else if (groups.some((g) => g.pos.length)) min.fill(0), max.fill(0);
   if (min[0] === Infinity) throw new Error('model has no triangles to preview');
   const center = min.map((v, i) => (v + max[i]) / 2);
   const radius = Math.max(1e-3, Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2);

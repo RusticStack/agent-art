@@ -168,7 +168,7 @@ test('eye shots: 1.7 m above a walkable surface, on the deck (not the cloud sea 
   for (const s of eyes) {
     assert.ok(Math.abs(s.pos[1] - (0 + 1.7 * 32)) < 1.5, `${s.label}: eye 54.4 px above the deck (${s.pos[1]})`);
     assert.ok(Math.abs(s.pos[0]) < 960 && Math.abs(s.pos[2]) < 640, `${s.label}: on the deck`);
-    assert.deepEqual(Object.keys(s).sort(), ['aim', 'fov', 'label', 'look', 'pos', 'shot']);
+    assert.deepEqual(Object.keys(s).sort(), ['aim', 'floor', 'fov', 'label', 'level', 'look', 'pos', 'shot']);
     assert.ok(['mass centre', 'tallest structure'].includes(s.aim));
   }
   assert.ok(eyes.some((s) => s.aim === 'mass centre'), 'one view toward the mass centre');
@@ -183,7 +183,7 @@ test('eye shots: 1.7 m above a walkable surface, on the deck (not the cloud sea 
   assert.ok(Math.abs(shotsOf(r2, 'eye')[0].pos[1] - 64) < 1.5, 'height is a length in model units');
   // the reply's camera is a free camera: the same view comes back, pixel for pixel in coverage
   const s0 = eyes[0], free = e.run('model_preview', { name: 'plaza', views: [{ pos: s0.pos, look: s0.look, fov: s0.fov, label: s0.label }], size: 96, renderer: 'software' });
-  assert.equal(free.views[0].pixels, r.views[0].pixels, 'the reply numbers reproduce the shot as a free camera');
+  assert.ok(Math.abs(free.views[0].pixels - r.views[0].pixels) <= 0.005 * r.views[0].pixels, `the reply numbers (rounded to 0.1 px) reproduce the shot as a free camera: ${free.views[0].pixels} vs ${r.views[0].pixels} px`);
   assert.match(r.adjust, /views:\[\{pos, look, fov, label\}\]/);
 });
 
