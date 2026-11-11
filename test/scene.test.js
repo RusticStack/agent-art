@@ -322,6 +322,23 @@ test('help: the places topic has the ten-step workflow, the call budget, and an 
   assert.equal(r.scene.by_model.lamp, 12);
 });
 
+test('F1 scene and plant replies carry no prop detail advice: scenes are judged on objects, triangles drawn and draw calls', () => {
+  const e = engine(); kit(e);
+  const c = e.run('model_create', { name: 'g', ...SC({ parts: [{ type: 'model', model: 'bench', name: 'b1', at: [2, 0, 0] }, { type: 'model', model: 'bench', name: 'b2', at: [4, 0, 0] }] }) });
+  assert.doesNotMatch(c.budget.verdict, /room for detail|greeble/);
+  assert.match(c.budget.verdict, /^scene: 3 objects, \d+ triangles drawn \(\d+ unique\), \d+ draw calls; within the structure budget of 1000000 triangles drawn$/);
+  // over the class budget: the advice is about placements, not segments
+  e.run('model_create', { name: 'ball', style: 'smooth', unwrap: false, parts: [{ type: 'cylinder', r: 0.5, h: 1, segments: 200, color: '#aa7744' }] });
+  const o = e.run('model_create', { name: 'heavy', ...SC({ parts: [{ type: 'model', model: 'ball', name: 'x', at: [3, 0, 0], repeat: { row: { count: 40, step: 0.5 } } }] }), class: 'prop' });
+  assert.match(o.budget.verdict, /over the prop budget by \d+ triangles drawn/);
+  assert.ok(o.warnings.some((w) => /fewer placements, lower-poly models/.test(w)) && !o.warnings.some((w) => /lower segments, decimate|greeble/.test(w)), JSON.stringify(o.warnings));
+  // a plant next to other parts: no greeble advice either (a plain prop keeps its advice)
+  const p = e.run('model_create', { name: 'pot', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.5, d: 1, color: '#ffffff' }, { type: 'tree', name: 't', at: [0, 0.5, 0] }] });
+  assert.doesNotMatch(p.budget.verdict, /greeble|room for detail/);
+  const b = e.run('model_create', { name: 'plain', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.5, d: 1, color: '#ffffff' }] });
+  assert.match(b.budget.verdict, /room for detail \(bevels, segments, greebles\)/);
+});
+
 test('F1 draw-call estimate = what the export writes: primitives and materials, with and without the palette atlas', () => {
   const e = engine(); kit(e);
   const M = (v) => v / 32;

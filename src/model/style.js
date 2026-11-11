@@ -955,11 +955,12 @@ export function styleReply(def) {
 }
 /**
  * Triangle verdict against the class budget (smooth). -> {class, budget:[low, high], triangles, verdict, level}
- * level: "under" (room for detail), "within", "over".
+ * level: "under" (room for detail), "within", "over". detail:false leaves the "room for detail (bevels, segments,
+ * greebles)" advice out (plants and scenes have their own budgets).
  */
-export function classBudget(def, tris) {
+export function classBudget(def, tris, { detail = true } = {}) {
   const c = classSpec(def), [lo, hi] = c.triangle_budget;
   const level = tris > hi ? 'over' : tris < lo ? 'under' : 'within';
-  const verdict = level === 'over' ? `over the ${c.name} budget by ${tris - hi} triangles (${Math.round((tris / hi) * 100)}% of ${hi})` : level === 'under' ? `under the ${c.name} range (${lo}-${hi}): room for detail (bevels, segments, greebles)` : `within the ${c.name} budget (${lo}-${hi})`;
+  const verdict = level === 'over' ? `over the ${c.name} budget by ${tris - hi} triangles (${Math.round((tris / hi) * 100)}% of ${hi})` : level === 'under' ? `under the ${c.name} range (${lo}-${hi})${detail ? ': room for detail (bevels, segments, greebles)' : ''}` : `within the ${c.name} budget (${lo}-${hi})`;
   return { class: c.name, budget: [lo, hi], triangles: tris, verdict, level };
 }

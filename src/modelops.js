@@ -274,6 +274,18 @@ const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
 // plants have their own budgets (detail sets them): the class range advice ("room for greebles") does not apply
 const PLANT_VERDICT = 'plant: detail:"low"|"medium"|"high" sets the triangles (parts[i].plant.budget)';
+/** Draw-call and instance counts a scene reply warns about (a game budget, not a class range). */
+const SCENE_DRAW_CALLS = 150, SCENE_OBJECTS = 3000;
+/** Verdict of a scene: its numbers, over when the triangles drawn pass the class budget, advice on draw calls and instances. Never detail (greeble) advice. */
+function sceneVerdict(rep, cb) {
+  const hi = cb.budget[1], drawn = rep.triangles.drawn, dc = rep.draw_calls.instanced;
+  const facts = `${rep.objects} objects, ${drawn} triangles drawn (${rep.triangles.unique} unique), ${dc} draw calls`;
+  if (drawn > hi) return `scene: ${facts}: over the ${cb.class} budget by ${drawn - hi} triangles drawn (${Math.round((drawn / hi) * 100)}% of ${hi}); fewer placements, lower-poly models, or zones that stream`;
+  const adv = [];
+  if (dc > SCENE_DRAW_CALLS) adv.push(`${dc} draw calls is many: share materials between the models (export atlas:true) or merge small pieces`);
+  if (rep.objects > SCENE_OBJECTS) adv.push(`${rep.objects} objects is many: repeat / scatter placements are GPU-instanced (one draw per model); split the place into zones that stream`);
+  return `scene: ${facts}; within the ${cb.class} budget of ${hi} triangles drawn${adv.length ? `; ${adv.join('; ')}` : ''}`;
+}
 function partsBrief(s, name) {
   if (s.scene) { const { parts: _p, ...rest } = s; return rest; } // scenes: placements are listed by name in scene
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -294,9 +306,12 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   checkRig(def, built);
   // plant parts have their own budgets (detail): the class verdict counts the other parts only
   const plantTris = (built.parts || []).reduce((t, p) => t + (p.plant ? p.triangles : 0), 0);
-  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris - plantTris) : null;
+  // a scene is judged on what it draws (objects, triangles drawn, draw calls), not on a per-piece detail range
+  const scRep = built.scene ? sceneReport(built, stored, { issues: false, ...(engine ? sceneAtlas(engine, stored) : {}) }).summary : null;
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, scRep ? scRep.triangles.drawn : tris - plantTris, { detail: !scRep && !plantTris }) : null;
+  if (scRep && cb) cb.verdict = sceneVerdict(scRep, cb);
   if (smooth) {
-    if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
+    if (cb.level === 'over') warnings.push(scRep ? `${cb.verdict}` : `${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
     const sizeM = size.map((v) => toMetres(def, v));
     const sw = tris ? sizeWarning(def, sizeM) : null;
     if (sw) warnings.push(sw);
