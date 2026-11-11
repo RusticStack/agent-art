@@ -17,6 +17,16 @@ Every design on the sheets passes `art_asset critique` (score 100). Round 2 stre
 languages x every class the archetype is used as (handheld also as `fp_weapon`, rack also as `interior`,
 power cell also as `fp_weapon`): 1560 designs, 3120 critiques, 0 not pass, 0 errors.
 
+Inside G1 styled projects (each preset: clean_frontier, corporate_orbital, industrial_utility,
+military_matte; seeds 1-12, four languages, every use class: 576 designs, 1152 critiques): designs emit
+"@role" colours only (no livery), take the project's bevel character and material sets, and a style fit
+repaints roles (base share, detail-role caps, one accent in range, materials budget) and leaves out small
+surface details or lightens bevels to meet the detail density and triangle budget. Every style kind passes
+except the detail density (`noise`): 258 of 1152 critiques still fail it, because each lofted shell piece
+and each functional small part (trigger, emitter head, feet, handles) counts as a detail, and the interior
+class allows 1 small detail per m2 (about 3 on a rack). Plain stress after the G1 merge: 480 designs, 0
+not pass.
+
 ## Honest reading (round 2)
 
 - Four languages, one design: the handheld reads as one product in four house styles. Angular is a two-tone

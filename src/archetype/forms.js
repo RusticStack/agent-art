@@ -20,6 +20,7 @@
 import { LANGUAGES, rolePalette, ROLES, ALL_ROLES } from './languages.js';
 import { CLASSES } from '../model/style.js';
 import { critiqueSpec } from '../asset/critique/spec.js';
+import { projectMaterial } from './style.js';
 
 /** A blended join sinks one form into the other by this much (m): seated, under every class tolerance. */
 export const SINK = 0.0012;
@@ -181,7 +182,8 @@ export class Forms {
    * every class the design must pass in (tolerances); style: the project style seam (style.js styleFor)
    * or null (bevel character, detail budget, styled = "@role" for every role).
    */
-  constructor({ language, palette = null, cls = 'prop', classes = null, style = null }) {
+  constructor({ language, palette = null, cls = 'prop', classes = null, style = null, lod = 0 }) {
+    this.lod = lod; // the style fit's triangle saving (styled projects): 1 = the fewest bevel segments the project bevel allows, 2 = also fewer sides
     if (!LANGUAGES[language]) throw new Error(`unknown language "${language}"`);
     this.language = language;
     this.L = LANGUAGES[language];
@@ -211,15 +213,20 @@ export class Forms {
    * build: the project's roles in a styled project), the colour itself for dark and warning (no livery
    * role yet; G1's project build will resolve "@dark" / "@warning" once it lands).
    */
-  colour(role) { return ROLES.includes(role) ? `@${role}` : this.palette[role]; }
+  colour(role) { return ROLES.includes(role) || this.style?.styled ? `@${role}` : this.palette[role]; }
+  /** The material of a role: the language's finish, or in a styled project the project's material set for it. */
+  material(role) { const fin = this.L.finish[role] ?? 'painted_metal'; return (this.style?.styled && projectMaterial(this.style, role, fin)) || fin; }
   /** {color, material} of a kind. */
-  paint(kind) { const r = this.role(kind); return { color: this.colour(r), material: this.L.finish[r] ?? 'painted_metal' }; }
+  paint(kind) { const r = this.role(kind); return { color: this.colour(r), material: this.material(r) }; }
   /** Bevel of a part whose thinnest side is thin (m), in the language's chamfer family for its size tier, at least the class floor. */
   bevel(thin, tier = 'medium') {
     const ch = this.style?.bevel ?? null;
     const rel = this.L.bevel.rel * (this.L.bevel.tiers?.[tier] ?? 1) * (ch ? ch.scale : 1);
     const w = Math.min(Math.max(this.floor * 0.75, rel * thin), 0.3 * thin, 0.004 + 0.06 * thin, 0.02); // big forms: a bevel, not a melt
     const segs = ch?.segments ?? this.L.bevel.segments;
+    // a project's bevel character holds on every part (the style check reads it from the segment count: within
+    // one step of the project's, so the language's own count clamped to that band)
+    if (ch) { const band = { soft: [2, 4], crisp: [1, 4], chamfer: [1, 2], sharp: [1, 1] }[ch.name] || [1, 4]; return { width: R5(w), segments: this.lod >= 1 ? band[0] : Math.max(band[0], Math.min(band[1], this.L.bevel.segments)) }; }
     return { width: R5(w), segments: Math.max(1, Math.min(segs, Math.floor(w / 0.00035))) };
   }
   /** Detail count for a size tier: base x the language density (0..3) x the project's detail budget, at least 0. */
@@ -398,6 +405,7 @@ export class Forms {
       // a steep piece (a nose corner on a raked top) gets one more bevel segment: its cap rim stays rounded
       const steep = Math.max(Math.abs(B.hi - A.hi), Math.abs(B.lo - A.lo), Math.abs(B.w - A.w) / 2) / Math.max(1e-6, B.z - A.z);
       if (steep > 0.5) bevel.segments = Math.max(bevel.segments, Math.min(bevel.segments + 1, Math.floor(bevel.width / 0.00035)));
+      if (steep > 0.5 && this.style?.bevel?.name === 'chamfer') bevel.segments = Math.min(bevel.segments, 2); // within one step of a chamfered project
       const part = { type: 'shape', name: nm, plane: 'xy', points: pts, d: B.z - A.z, at: [x, 0, (A.z + B.z) / 2], bevel, ...this.paint(kd) };
       this.seams.push({ z: A.z, w: bevel.width }, { z: B.z, w: bevel.width });
       const sx = B.w / A.w, sy = hb / ha;
@@ -550,7 +558,7 @@ export class Forms {
   round(name, { from, axis = 'z', r, len, r_top = null, kind = 'trim', tier = 'medium', sides = null }) {
     const rot = { y: null, '-y': [180, 0, 0], z: [90, 0, 0], '-z': [-90, 0, 0], x: [0, 0, -90], '-x': [0, 0, 90] }[axis];
     if (rot === undefined) throw new Error(`round: axis must be x|y|z|-x|-y|-z (got ${axis})`);
-    const seg = sides ?? this.L.sides;
+    const seg = this.lod >= 2 ? Math.max(10, (sides ?? this.L.sides) - 6) : sides ?? this.L.sides;
     const part = { type: 'cylinder', name, r, h: len, at: from, segments: seg, bevel: this.bevel(Math.min(2 * r, r_top === null ? Infinity : 2 * r_top + 0.25 * r, len), tier), ...this.paint(kind) };
     if (r_top !== null && r_top !== r) { part.r_bottom = r; part.r_top = r_top; delete part.r; }
     if (rot) part.rotate = rot;
@@ -746,6 +754,18 @@ export class Forms {
       if (Number.isFinite(t)) q.bevel = this.bevel(t, tier);
     }
     return this.push(q, tier);
+  }
+  /**
+   * A one-piece turned head along +z from `from`: profile [[r, along], ..] (metres, from the axis out and back),
+   * corners filleted; one part where a collar, a body and a ring would be three (a calm style counts details).
+   */
+  head(name, { from, profile, kind = 'trim', tier = 'large', fillet = 0.0015 }) {
+    // (no repeated or collinear points: a revolve refuses them)
+    profile = profile.filter((p, i, A) => i === 0 || Math.hypot(p[0] - A[i - 1][0], p[1] - A[i - 1][1]) > 1e-5);
+    profile = profile.filter((p, i, A) => i === 0 || i === A.length - 1 || Math.abs((p[0] - A[i - 1][0]) * (A[i + 1][1] - p[1]) - (p[1] - A[i - 1][1]) * (A[i + 1][0] - p[0])) > 0.02 * Math.hypot(p[0] - A[i - 1][0], p[1] - A[i - 1][1]) * Math.hypot(A[i + 1][0] - p[0], A[i + 1][1] - p[1]));
+    const seg = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const pts = profile.map(([r, y], i) => (i === 0 || i === profile.length - 1 ? [R5(r), R5(y)] : [R5(r), R5(y), R5(Math.min(fillet, 0.3 * seg(profile[i - 1], profile[i]), 0.3 * seg(profile[i], profile[i + 1])))]));
+    return this.push({ type: 'revolve', name, profile: pts, segments: Math.max(16, this.L.sides), at: from, rotate: [90, 0, 0], ...this.paint(kind) }, tier);
   }
   /** Mirror a part across x = 0 (art_model mirror:"x": a copy at the mirrored position). */
   mirror(name) {

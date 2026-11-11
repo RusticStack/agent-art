@@ -351,10 +351,10 @@ export function designModel(a) {
   if (sol.failures.length) throw failureError(A, C, R, sol, seed, lang0);
   for (const s of Object.keys(undecided)) undecided[s].picked = Array.isArray(R.ch[s]) ? R.ch[s].join(', ') : R.ch[s];
   // the defaults the agent can also choose (listed, never refused by strict)
-  if (!palette && !style?.roles) undecided.palette = { options: ['a scheme (ivory, sand, arctic, navy, graphite, olive)', '{role:"#rrggbb"}'], picked: 'the neutral default', required: false };
+  if (!palette && !style) undecided.palette = { options: ['a scheme (ivory, sand, arctic, navy, graphite, olive)', '{role:"#rrggbb"}'], picked: 'the neutral default', required: false };
   for (const [s, S] of Object.entries(A.slots)) if (S.repeat && S.decide !== 'required' && C.slots[s] === undefined && R.ch[s]?.length && A.stack === s) undecided[s] = { options: Object.keys(S.options), picked: R.ch[s].join(', '), required: false };
   const L = sol.layout(sol.P);
-  const forms = { language: R.ch.language, palette, cls: A.class, classes: A.classes, style: style ? { ...style, detail: detailBudget(style, A.class) } : null };
+  const forms = { language: R.ch.language, palette, cls: A.class, classes: A.classes, style: style ? { ...style, detail: detailBudget(style, A.class) } : null, lod: a.fit?.lod ?? 0 };
   const F = new Forms(forms);
   A.build(F, sol.P, R.ch, L);
   // sub-assemblies: built in their own kit, then placed on their socket
@@ -368,16 +368,25 @@ export function designModel(a) {
     F.socket(slot, S.at, apply(S.R, pl.look), undefined, { up: apply(S.R, pl.up), type: pl.type });
     subsResolved[slot] = { id: S.A.id, slots: Object.fromEntries(Object.keys(S.A.slots).map((s) => [s, S.ch[s]])) };
   }
+  // the style fit (ops.js, styled projects only): parts left out and parts repainted so the design keeps the
+  // project's limits (role shares, accent range, detail density, triangle budget); stored in the recipe
+  const fit = a.fit && (a.fit.drop?.length || Object.keys(a.fit.paint || {}).length || a.fit.lod) ? a.fit : null;
+  if (fit) {
+    const drop = new Set(fit.drop || []);
+    F.parts = F.parts.filter((p) => !drop.has(p.name));
+    for (const p of F.parts) { const r = fit.paint?.[p.name]; if (r) { p.color = F.colour(r); p.material = F.material(r); } }
+  }
   const resolved = { slots: Object.fromEntries(Object.keys(A.slots).map((s) => [s, R.ch[s]])), params: Object.fromEntries(Object.entries(sol.P).map(([k, v]) => [k, r4(v)])), ...(Object.keys(subsResolved).length ? { subs: subsResolved } : {}) };
   const sockets = Object.keys(F.sockets).length ? F.sockets : undefined;
-  // colours: "@role" strings resolved by the model's livery (the palette, or in a styled project the
-  // project's roles over the neutral default); dark and warning are colours (forms.js colour)
-  const roles = rolePalette(palette, style?.roles ?? null);
-  const livery = Object.fromEntries(ROLES.map((r) => [r, roles[r]]));
+  // colours: "@role" strings. Outside a styled project the palette is the model's livery (dark and warning as
+  // colours, forms.js colour); in a styled project every role is "@role" and no livery: the project colours them
+  // at build (G1 resolveDef), so a new project style re-skins the design (a palette there is not used)
+  const roles = rolePalette(palette, null);
+  const livery = style?.styled ? null : Object.fromEntries(ROLES.map((r) => [r, roles[r]]));
   const recipe = {
     id: A.id, version: A.version, engine: ENGINE_VERSION, language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
     ...(palette ? { palette } : {}), ...(style ? { style: { project: style.project, revision: style.revision } } : {}),
-    resolved, built: builtHash({ parts: F.parts, sockets }),
+    resolved, ...(fit ? { fit } : {}), built: builtHash({ parts: F.parts, sockets }),
   };
   const def = {
     name: a.name, style: 'smooth', class: A.class, origin: 'bottom', parts: F.parts,
@@ -413,7 +422,7 @@ export function builtHash(def) {
 }
 /** The same design again from a stored recipe (same bytes while the engine version is the same). */
 export function rebuildRecipe(recipe, name, project = null) {
-  return designModel({ archetype: recipe.id, choices: recipe.choices, seed: recipe.seed, palette: recipe.palette, name, project });
+  return designModel({ archetype: recipe.id, choices: recipe.choices, seed: recipe.seed, palette: recipe.palette, name, project, fit: recipe.fit });
 }
 const SIMPLE_EDIT = ['color', 'material'];
 /**

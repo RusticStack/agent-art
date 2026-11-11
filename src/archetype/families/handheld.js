@@ -240,10 +240,31 @@ function build(F, P, ch, D) {
   // --- emitter (the working end): a collar where it meets the nose (the language's join), then the head
   const zf = z1, mount = { from: [0, ye, zf], axis: 'z' };
   const collarL = Math.max(0.003, Math.min(0.012, 0.12 * el));
-  if (lang.join === 'blended') F.round('emitter_collar', { ...mount, r: D.collarR, r_top: D.mountR, len: collarL, kind: 'shell', tier: 'medium' });
+  // in a styled project (its detail density counts every small part) the collar and the head are one turned part
+  const one = !!F.style?.styled && ch.emitter !== 'prongs';
+  if (one) {
+    const rest = Math.max(0.008, el - collarL), cR = D.collarR, m = D.mountR, z0h = zf - SINK;
+    const c0 = [[0, 0], [cR, 0], [lang.join === 'blended' ? m : cR, collarL + SINK]];
+    let prof, after = null;
+    if (ch.emitter === 'probe') {
+      const base = Math.max(0.008, 0.22 * rest), rod = Math.max(0.0035, 0.16 * er), rl = Math.max(0.01, rest - base - 0.012), b0 = collarL + SINK;
+      prof = [...c0, [m, b0], [0.75 * m, b0 + base], [rod, b0 + base], [rod, b0 + base + rl], [1.5 * rod, b0 + base + rl], [0.6 * rod, b0 + base + rl + 0.012], [0, b0 + base + rl + 0.012]];
+    } else if (ch.emitter === 'dish') {
+      const dl = Math.max(0.012, 0.55 * rest), b0 = collarL + SINK;
+      prof = [...c0, [m, b0], [1.15 * er, b0 + dl], [0, b0 + dl]];
+      after = () => F.round('emitter_core', { from: [0, ye, z0h + b0 + dl], axis: 'z', r: 0.55 * er, len: F.proud, kind: 'light', tier: 'small' });
+    } else {
+      const ll = Math.max(0.01, 0.6 * rest), b0 = collarL + SINK;
+      prof = [...c0, [er, b0], [er, b0 + ll], [0, b0 + ll]];
+      after = () => F.round('emitter_lens', { from: [0, ye, z0h + b0 + ll], axis: 'z', r: 0.72 * er, len: F.proud, kind: 'glass', tier: 'small' });
+    }
+    // (the collar's own top corner joins the head: drop a duplicate radius step)
+    F.head('emitter', { from: [0, ye, z0h], profile: prof.filter((p, i, a) => i === 0 || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 1e-5), kind: 'trim' });
+    if (after) after();
+  } else if (F.style?.styled) { /* prongs in a styled project: the block seats on the nose itself (one small part fewer) */ } else if (lang.join === 'blended') F.round('emitter_collar', { ...mount, r: D.collarR, r_top: D.mountR, len: collarL, kind: 'shell', tier: 'medium' });
   else F.round('emitter_collar', { ...mount, r: D.collarR, len: collarL, kind: lang.join === 'clamped' ? 'frame' : 'trim', tier: 'medium' });
-  const zh = zf + collarL, head = { from: [0, ye, zh], axis: 'z' }, rest = Math.max(0.008, el - collarL);
-  switch (ch.emitter) {
+  const zh = F.style?.styled && ch.emitter === 'prongs' ? zf - SINK : zf + collarL, head = { from: [0, ye, zh], axis: 'z' }, rest = Math.max(0.008, el - collarL);
+  if (!one) switch (ch.emitter) {
     case 'probe': {
       const base = Math.max(0.008, 0.22 * rest), rod = Math.max(0.0035, 0.16 * er);
       F.round('emitter', { ...head, r: D.mountR, r_top: 0.75 * D.mountR, len: base, kind: 'trim', tier: 'large' });

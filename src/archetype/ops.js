@@ -8,6 +8,7 @@ import { styleFor } from './style.js';
 import { boxGap } from './solver.js';
 import { getArchetype, setExampleJudge } from './index.js';
 import { runCritique } from '../asset/critique/index.js';
+import { projectOf as g1ProjectOf, resolveDef } from '../projectstyle.js';
 
 /** Two designs closer than this (silhouette distance, 0..1) are called near-identical in replies. */
 export const NEAR = 0.1;
@@ -113,6 +114,135 @@ export function archetypeOps(I) {
     JUDGED.add(A);
   };
   setExampleJudge(judgeExample);
+
+  // ---------- the style fit (G1): a design in a styled project keeps the project's limits ----------
+  /** Style metrics of a design as its project builds it, per class, and per-part area / triangles / size. */
+  const styleEval = (engine, def, classes) => {
+    const P = g1ProjectOf(engine, def);
+    if (!P) return null;
+    const { archetype, ...d } = JSON.parse(JSON.stringify(def)); // eslint-disable-line no-unused-vars
+    normStyle(d);
+    const idef = toInternal(resolveDef(d, P).def);
+    const built = I.build(engine, idef, { noUnwrap: true });
+    const per = {};
+    for (const cls of classes) {
+      const r = runCritique(idef, built, { class: cls, checks: ['style'], projectStyle: P, budget_ms: 6000, started_at: performance.now(), build_ms: 0 });
+      per[cls] = { m: r.metrics?.style || {}, kinds: (r.issues || []).filter((i) => i.severity !== 'info').map((i) => i.measure?.kind) };
+    }
+    const area = new Map(), tris = new Map(), size = new Map();
+    const lo = new Map(), hi = new Map();
+    for (const { g, f } of built.mesh.faces) {
+      const n = def.parts[f.pi]?.name;
+      if (n === undefined) continue;
+      const P0 = (k) => [0, 1, 2].map((a) => g.pos[(f.v + k) * 3 + a] / 32);
+      const pts = Array.from({ length: f.vc }, (_, k) => P0(k));
+      let A = 0;
+      for (let k = 1; k + 1 < pts.length; k++) { const u = [0, 1, 2].map((a) => pts[k][a] - pts[0][a]), v = [0, 1, 2].map((a) => pts[k + 1][a] - pts[0][a]); A += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2; }
+      area.set(n, (area.get(n) || 0) + A); tris.set(n, (tris.get(n) || 0) + Math.max(1, f.vc - 2));
+      const l = lo.get(n) || [Infinity, Infinity, Infinity], h = hi.get(n) || [-Infinity, -Infinity, -Infinity];
+      for (const p of pts) for (let a = 0; a < 3; a++) { l[a] = Math.min(l[a], p[a]); h[a] = Math.max(h[a], p[a]); }
+      lo.set(n, l); hi.set(n, h);
+    }
+    for (const [n, l] of lo) size.set(n, Math.max(...[0, 1, 2].map((a) => hi.get(n)[a] - l[a])));
+    const L0 = [0, 1, 2].map((a) => Math.min(...[...lo.values()].map((l) => l[a]))), H0 = [0, 1, 2].map((a) => Math.max(...[...hi.values()].map((h) => h[a])));
+    return { per, area, tris, size, extent: Math.max(...[0, 1, 2].map((a) => H0[a] - L0[a])), style: P.style };
+  };
+  /** Parts a fit may leave out, in order (small surface details only; never a form, a grip, a trigger, a screen). */
+  const DROPPABLE = [/bolt|fastener/, /_key\d*(_|$)|^key/, /light|lamp|led/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/];
+  const roleOf = (p) => (typeof p.color === 'string' && p.color.startsWith('@') ? p.color.slice(1) : null);
+  /** One round of the fit: a new fit, or null when the design keeps every limit. */
+  const fitRound = (def, ev, fit0, A) => {
+    const fit = { paint: { ...fit0.paint }, drop: [...fit0.drop], ...(fit0.lod ? { lod: fit0.lod } : {}) };
+    const st = ev.style, classes = Object.keys(ev.per);
+    const parts = def.parts.filter((p) => ev.area.has(p.name));
+    const total = parts.reduce((s, p) => s + ev.area.get(p.name), 0) || 1;
+    const role = (p) => fit.paint[p.name] ?? roleOf(p);
+    const share = (r) => parts.filter((p) => role(p) === r).reduce((s, p) => s + ev.area.get(p.name), 0) / total;
+    let changed = false;
+    const repaint = (p, r) => { fit.paint[p.name] = r; changed = true; };
+    const KEEP = new Set(['glass', 'emissive']);
+    // 1. detail roles over their cap (the strictest class) -> secondary, else base
+    const caps = { metal: 0.3, trim: 0.3, marking: 0.3, glass: 0.3 };
+    for (const [r, cap] of Object.entries(caps)) {
+      if (r === 'glass') continue;
+      for (const p of parts.filter((q) => role(q) === r).sort((a, b) => ev.area.get(b.name) - ev.area.get(a.name))) {
+        if (share(r) <= cap - 0.05) break;
+        repaint(p, share('secondary') + ev.area.get(p.name) / total <= 0.5 ? 'secondary' : 'base');
+      }
+    }
+    // 2. too little base on a prop / hero prop -> the largest painted surfaces become base
+    if (classes.some((c) => c === 'prop' || c === 'hero_prop')) {
+      for (const p of parts.filter((q) => !['base', 'accent', 'warning', ...KEEP].includes(role(q))).sort((a, b) => ev.area.get(b.name) - ev.area.get(a.name))) {
+        if (share('base') >= 0.28) break;
+        repaint(p, 'base');
+      }
+    }
+    // 3. the accent inside the project range: one small visible part, or fewer accent parts
+    const [amin, amax] = st.accent_share || [0.01, 0.15];
+    const target = Math.min(amax * 0.6, Math.max(amin * 2, (amin + amax) / 3));
+    for (let k = 0; k < 4 && share('accent') < amin * 1.2; k++) {
+      const need = target - share('accent');
+      const cand = parts.filter((q) => !['accent', 'base', ...KEEP].includes(role(q)) && !fit.drop.includes(q.name) && ev.area.get(q.name) / total <= amax * 0.7 - share('accent'))
+        .sort((a, b) => Math.abs(ev.area.get(a.name) / total - need) - Math.abs(ev.area.get(b.name) / total - need) || (a.name < b.name ? -1 : 1))[0];
+      if (!cand) break;
+      repaint(cand, 'accent');
+    }
+    for (const p of parts.filter((q) => role(q) === 'accent').sort((a, b) => ev.area.get(b.name) - ev.area.get(a.name))) {
+      if (share('accent') <= amax * 0.8) break;
+      repaint(p, 'secondary');
+    }
+    // 3b. more materials (draw calls) than the class budget: the smallest detail role takes its neighbour's
+    const MERGE = { metal: 'trim', marking: 'dark', warning: 'accent', trim: 'secondary', dark: 'secondary' };
+    for (const { m } of Object.values(ev.per)) {
+      let over = (m.materials ?? 0) - (m.materials_budget ?? Infinity);
+      while (over > 0) {
+        const used = Object.keys(MERGE).filter((r) => share(r) > 0).sort((a, b) => share(a) - share(b));
+        if (!used.length) break;
+        const r = used[0];
+        for (const p of parts.filter((q) => role(q) === r)) repaint(p, MERGE[r]);
+        over--;
+      }
+    }
+    // 4. detail density and the triangle budget: leave out small surface details (the strictest class)
+    const M = ev.extent;
+    let overDetails = 0, overTris = 0;
+    for (const { m } of Object.values(ev.per)) {
+      if (m.detail_limit !== undefined && m.per_m2 > 0) overDetails = Math.max(overDetails, m.details - Math.floor(0.9 * m.detail_limit * m.details / m.per_m2));
+      if (m.triangle_budget) overTris = Math.max(overTris, m.triangles - Math.floor(0.95 * m.triangle_budget));
+    }
+    if (overDetails > 0 || overTris > 0) {
+      const order = (p) => DROPPABLE.findIndex((re) => re.test(p.name));
+      const cands = parts.filter((p) => order(p) >= 0 && !fit.drop.includes(p.name)).sort((a, b) => order(a) - order(b) || (ev.size.get(a.name) - ev.size.get(b.name)) || (a.name < b.name ? -1 : 1));
+      for (const p of cands) {
+        if (overDetails <= 0 && overTris <= 0) break;
+        const small = ev.size.get(p.name) < 0.15 * M;
+        if (overDetails > 0 && !small && overTris <= 0) continue;
+        fit.drop.push(p.name); changed = true;
+        if (small) overDetails -= p.mirror ? 2 : 1;
+        overTris -= (ev.tris.get(p.name) || 0) * (p.mirror ? 2 : 1);
+      }
+      // still over the triangle budget: fewer bevel segments (within the project bevel), then fewer sides
+      if (overTris > 0 && (fit.lod ?? 0) < 2) { fit.lod = (fit.lod ?? 0) + 1; changed = true; }
+    }
+    return changed ? fit : null;
+  };
+  /** Design, then (in a styled project) fit the design to the project's limits: a few rounds, measured on the build. */
+  const designFitted = (engine, args) => {
+    let out = designModel(args);
+    if (!args.project?.style) return out;
+    const A = getArchetype(args.archetype);
+    let fit = { paint: {}, drop: [] };
+    for (let round = 0; round < 6; round++) {
+      const ev = styleEval(engine, { ...out.def }, A.classes);
+      if (!ev) break;
+      const next = fitRound(out.def, ev, fit, A);
+      if (!next) break;
+      fit = next;
+      out = designModel({ ...args, fit });
+    }
+    if (fit.drop.length || Object.keys(fit.paint).length || fit.lod) out.report.fit = fit;
+    return out;
+  };
   /** The project a design belongs to (its style shapes the design: styleFor in style.js). */
   const projectOf = (engine, a) => {
     const name = a.project ?? null;
@@ -183,7 +313,7 @@ export function archetypeOps(I) {
       let A0 = null;
       try { A0 = getArchetype(a.archetype); } catch { A0 = null; } // an unknown id fails in designModel with the list
       if (A0) judgeExample(this, A0);
-      const { def, report } = designModel({ archetype: a.archetype, choices: a.choices, seed: a.seed, strict: a.strict, palette: a.palette, name: a.name, project: projectOf(this, a) });
+      const { def, report } = designFitted(this, { archetype: a.archetype, choices: a.choices, seed: a.seed, strict: a.strict, palette: a.palette, name: a.name, project: projectOf(this, a) });
       const made = make(this, def, source, `design ${report.archetype}`, existing);
       const built = builtChecks(report.checks, modelPartBounds(this, a.name));
       const near = nearest(this, made.def);
@@ -211,6 +341,8 @@ export function archetypeOps(I) {
       if (seedPicked.length) reply.seed_picked = seedPicked.join('; ');
       const adj = adjustedText(report);
       if (adj) reply.adjusted = adj;
+      if (report.fit) reply.fit = `fitted to the project style: ${[...Object.entries(report.fit.paint).map(([p, r]) => `${p} @${r}`), ...(report.fit.drop.length ? [`left out ${report.fit.drop.join(', ')}`] : []), ...(report.fit.lod ? [`lighter (level ${report.fit.lod}: fewer bevel segments${report.fit.lod > 1 ? ' and sides' : ''})`] : [])].join('; ')}`;
+      if (a.palette && a.project && def.livery === undefined) reply.palette = 'not used: the project style colours the roles (art_project update {style} changes them)';
       if (near && near.distance < NEAR) reply.sameness = `within ${near.distance} of your previous design "${near.model}" (design distance 0..1; under ${NEAR} is the same design): change a slot, or vary {name:"${near.model}"} keeps a family deliberately`;
       else if (near) reply.nearest = `${near.model} at distance ${near.distance}`;
       if (made.replaced) reply.replaced = existing.edits ? `yes (replace:true; hand edits dropped: ${existing.edits.text})` : true;
@@ -244,7 +376,7 @@ export function archetypeOps(I) {
       let seed = base;
       for (let tries = 0; plans.length < count && tries < count * 4 + 8; tries++) {
         seed++;
-        try { plans.push({ seed, ...designModel({ archetype: recipe.id, choices: kept.choices, seed, palette: kept.palette, name: names[plans.length], project: projectOf(this, src) }) }); }
+        try { plans.push({ seed, ...designFitted(this, { archetype: recipe.id, choices: kept.choices, seed, palette: kept.palette, name: names[plans.length], project: projectOf(this, src) }) }); }
         catch (e) { skipped.push(`seed ${seed}: ${e.message.replace(/^design [a-z_]+: /, '').split('. Fix:')[0]}`); }
       }
       if (plans.length < count) throw new Error(`vary: only ${plans.length} of ${count} siblings can be designed with keep [${kept.keep.join(', ')}] (${skipped.slice(0, 3).join('; ')}); nothing was written. Keep fewer traits, or lower count.`);
