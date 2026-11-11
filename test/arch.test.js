@@ -202,5 +202,16 @@ test('help: the architecture section exists and its example builds in two calls'
   assert.ok(c.parts.every((p) => !p.notes), `no adjustments needed: ${JSON.stringify(c.parts.map((p) => p.notes))}`);
   const p = await e.run('model_preview', { ...preview, renderer: 'software', size: 96 });
   assert.equal(p.walkable.source, 'walk markers');
-  assert.ok(p.walkable.areas.length >= 2, 'the deck and the ring are both walkable');
+  // the deck, the stair and the ring are one walkable network (E2 review: the ring was unreachable)
+  assert.equal(p.walkable.areas.length, 1, 'one connected walkable area');
+  const wc = await e.run('model_walk_check', { name: create.name });
+  assert.equal(wc.ok, true, `walk_check: ${JSON.stringify({ headroom: wc.headroom, unreachable: wc.unreachable.length, gaps: wc.floor_gaps, metrics: wc.metrics })}`);
+  assert.equal(wc.counts.reachable, wc.counts.areas);
+  // a walk shot path starts on the lower deck and ends on the ring
+  const wk = await e.run('model_preview', { name: create.name, renderer: 'software', size: 64, shots: [{ shot: 'walk', frames: 6 }] });
+  const floors = wk.shots.map((s) => s.floor);
+  assert.ok(floors.includes(0) && floors.includes(3.2), `walk frames on both levels: ${floors}`);
+  // the critique passes too
+  const cr = await e.run('asset_critique', { name: create.name });
+  assert.equal(cr.verdict, 'pass', JSON.stringify(cr.issues));
 });

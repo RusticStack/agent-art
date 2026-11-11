@@ -350,11 +350,11 @@ ARCHITECTURE (style:"smooth", metres, class:"structure": a designed place from a
 - Example, a sweeping canopy over a ring platform with a railing and a stair (2 calls, then export {name}):
 {"action":"create","name":"ring_plaza","style":"smooth","class":"structure","parts":[
  {"type":"platform","name":"deck","r":22,"thickness":0.8,"depth":9},
- {"type":"platform","name":"ring","shape":"ring","r":13,"inner":7,"at":[0,2.4,0],"under":"pylons","depth":1.8,"railing":"outer","gaps":[[84,96]]},
- {"type":"canopy_roof","name":"canopy","r":10,"arc":[200,340],"h":4.2,"width":6.5,"camber":1.2,"at":[0,2.4,0]},
- {"type":"stair_path","name":"stair","path":[[0,0,19.5],[0,2.4,13.05]]}]}
+ {"type":"platform","name":"ring","shape":"ring","r":13,"inner":7,"at":[0,3.2,0],"under":"pylons","depth":2.6,"railing":"outer","gaps":[[84,96]]},
+ {"type":"canopy_roof","name":"canopy","r":10,"arc":[200,340],"h":4.2,"width":6.5,"camber":1.2,"at":[0,3.2,0]},
+ {"type":"stair_path","name":"stair","path":[[0,0,20.4],[0,3.2,13]]}]}
  {"action":"preview","name":"ring_plaza","shots":["eye","plan","aerial"],"figure":true}
- The ring stands on pylons 1.8 m long (2.4 - its 0.6 thickness) on the lower deck; its railing opening (84..96 deg) faces +z, where the stair arrives.
+ The ring stands on pylons 2.6 m long (3.2 - its 0.6 thickness) on the lower deck, so people walk under it; its railing opening (84..96 deg) faces +z, where the stair arrives. walk_check {name} passes: every deck, the stair and the ring are one walkable network.
 RENDER COST (export options; preview {ao, lod, morph} shows them):
 - bake_ao:true | {mode:"texture" (AO lightmap: occlusionTexture + TEXCOORD_1, one NEAREST chart per face, texel:2 px) | "vertex" (COLOR_0) | "both", samples:24, distance:24 px, strength:1, levels?} ray-casts hemispheres against the model (BVH): contact shadows in crevices, under greebles, in insets. Deterministic (same input = same bytes). Each LOD level bakes against itself into one shared lightmap.
 - lods:[1, 0.5, 0.2] (lod_mode:"nodes" (default: <name>_lods > <name>_LOD0..n, extras.distance) | "files" (<name>_lod1.glb, ...), lod_screen:{height:720, fov:70, px:1}): quadric edge collapse onto existing vertices that keeps every triangle's own UVs (flat regions stay pixel-exact), material borders and open borders, drops hidden faces between pieces, greebles from drop_lod, overlays from LOD 1. meta.lods.levels[i].distance = where that level's error falls under px screen pixels (three.js: lod.addLevel(node, node.userData.distance)).

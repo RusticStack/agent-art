@@ -10,6 +10,6 @@ export const ARCH_DOCS = {
   glass_tower: 'plan?:round|square|rounded_square|oval|custom, w?:8, d?, h?:30, points?, floor_h?:3.6, glass_ratio?:0.72, slab?:0.2, taper?:1, twist? deg, setbacks?:[[at,scale],..], crown?:ring|spire|cornice|none, fins?, fin_depth?, core?:true, glass_color?',
   railing: 'path?:[[x,y,z],..] (default 3 m along x) | r + arc?, closed?, curve?, h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?:[[from,to]] deg, instanced?, glass_color?',
   kerb: 'path? (default 3 m along x) | r + arc?, closed?, curve?, w?:0.3, h?:0.15',
-  ramp_path: 'path:[[x,y,z],..] | length?:6 + rise?:0.5, curve?, w?:2, thickness?:0.3, kerbs?, railing?:none|both|left|right, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
-  stair_path: 'path:[[x,y,z],..] (first y bottom, last y top) | r + arc + h | h (straight along +z), curve?, w?:1.6, riser?:0.17, tread?:0.3, max_steps?:12, landing?, thickness?:0.2, base?:waist|solid, railing?:both|left|right|none, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
+  ramp_path: 'path:[[x,y,z],..] | length?:6 + rise?:0.5, curve?, w?:2, thickness?:0.3 (mid-span; thin feet), base?:auto (solid down to the low end where it is under head height)|span, kerbs?, railing?:none|both|left|right, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
+  stair_path: 'path:[[x,y,z],..] (first y bottom, last y top) | r + arc + h | h (straight along +z), curve?, w?:1.6, riser?:0.17, tread?:0.3, max_steps?:12, landing?, thickness?:0.2, base?:auto (closed underneath where it is under head height)|waist|solid, threshold?:true (a plate onto the deck above), railing?:both|left|right|none, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
 };

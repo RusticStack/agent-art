@@ -492,24 +492,68 @@ export const circle2 = (r, n, cx = 0, cy = 0) => Array.from({ length: n }, (_, k
 
 // ---------- walk areas ----------
 /**
- * Walk rectangles covering a plan region at height y (rows of cell depth, runs inside the region
- * shrunk by margin): kind "walk" markers for walk_check and place previews.
+ * Walk rectangles covering a plan region at height y, shrunk by margin: a band of quads along every
+ * edge (1.5 m deep, or 0.75 m where that does not fit), so whatever arrives at an edge lands on an
+ * area, plus rows over the rest. Bounded at about 2 x cap quads at any size (longer band pieces and
+ * deeper rows on a big deck). kind "walk" markers for walk_check and place previews.
  */
 export function walkRects(loops, y, { margin = 0.3 * UPM, room = 'deck', cap = 96 } = {}) {
   const inner = margin > 0 ? offsetLoops(loops, Math.min(margin, 0.45 * maxInset(loops))) : loops;
-  const b = bbox2(inner[0]);
-  const c = Math.max(0.5 * UPM, Math.min(2 * UPM, Math.max(b.w, b.d) / 24));
-  const out = [], step = c / 4;
-  for (let z0 = b.z0; z0 + c <= b.z1 + 1e-6 && out.length < cap; z0 += c) {
-    let run = null;
-    const flush = () => { if (run && run[1] - run[0] >= 0.7 * UPM) out.push({ kind: 'walk', pos: [(run[0] + run[1]) / 2, y, z0 + c / 2], dir: [0, 0, 1], data: { w: run[1] - run[0], d: c, room } }); run = null; };
-    for (let x = b.x0; x <= b.x1 + 1e-6; x += step) {
-      const ok = [z0 + 1e-3, z0 + c / 2, z0 + c - 1e-3].every((z) => inRegion(inner, x, z));
-      if (ok) { if (!run) run = [x, x]; else run[1] = x; } else flush();
+  const out = [];
+  const inside = (P) => P.every(([x, z]) => inRegion(inner, x, z));
+  const quad = (cx, cz, fx, fz, w, d) => ({ kind: 'walk', pos: [cx, y, cz], dir: [fx, 0, fz], data: { w, d, room } });
+  // 1. a band of quads along every edge (outer and holes), so an arrival anywhere on the edge lands on an area
+  const bd0 = 1.5 * UPM;
+  const per = inner.reduce((s, L) => s + L.reduce((t, p, i) => t + Math.hypot(L[(i + 1) % L.length][0] - p[0], L[(i + 1) % L.length][1] - p[1]), 0), 0);
+  const seg = Math.max(1.5 * UPM, per / cap);
+  const e = 0.02 * UPM;
+  for (const L of inner) {
+    // stations every ~seg of arc length; each chord carries the loop points it cuts off
+    const cum = [0];
+    for (let i = 0; i < L.length; i++) cum.push(cum[i] + Math.hypot(L[(i + 1) % L.length][0] - L[i][0], L[(i + 1) % L.length][1] - L[i][1]));
+    const P = cum[L.length], ns = Math.max(3, Math.round(P / seg)), st = [];
+    for (let k = 0, j = 0; k < ns; k++) {
+      const s = (k * P) / ns;
+      while (cum[j + 1] < s) j++;
+      const f = cum[j + 1] > cum[j] ? (s - cum[j]) / (cum[j + 1] - cum[j]) : 0, p = L[j], q = L[(j + 1) % L.length];
+      st.push({ p: [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f], j });
     }
-    flush();
+    for (let i = 0; i < ns; i++) {
+      const S0 = st[i], S1 = st[(i + 1) % ns], A = S0.p, B = S1.p, dx = B[0] - A[0], dz = B[1] - A[1], l = Math.hypot(dx, dz);
+      if (l < 0.75 * UPM) continue;
+      let n = [-dz / l, dx / l];
+      const M = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], t = [dx / l, dz / l];
+      const mids = [];
+      for (let j = (S0.j + 1) % L.length, g = 0; g < L.length && j !== (S1.j + 1) % L.length; j = (j + 1) % L.length, g++) mids.push(L[j]);
+      // the region side: the loop is CCW (outer) or CW (hole) with the region on its left
+      if (!inRegion(inner, M[0] + n[0] * 0.3 * UPM, M[1] + n[1] * 0.3 * UPM) && inRegion(inner, M[0] - n[0] * 0.3 * UPM, M[1] - n[1] * 0.3 * UPM)) n = [-n[0], -n[1]];
+      // a chord across a concave stretch (a hole's rim) starts where the rim is
+      const sh = Math.max(0, ...mids.map((p) => (p[0] - A[0]) * n[0] + (p[1] - A[1]) * n[1]));
+      for (const bd of [bd0, Math.max(0.75 * UPM, bd0 / 2)]) {
+        const pts = [0, 0.5, 1].flatMap((f) => [0, 0.5, 1].map((g) => { const a = (f - 0.5) * (l - 2 * e), b = sh + e + g * (bd - 2 * e); return [M[0] + t[0] * a + n[0] * b, M[1] + t[1] * a + n[1] * b]; }));
+        if (inside(pts)) { out.push(quad(M[0] + n[0] * (sh + bd / 2), M[1] + n[1] * (sh + bd / 2), n[0], n[1], l, bd)); break; }
+      }
+    }
   }
-  return out.slice(0, cap);
+  // 2. rows over the rest, overlapping the band; deeper rows on a big deck keep the count bounded
+  {
+    const b = bbox2(inner[0]);
+    const c = Math.max(0.75 * UPM, Math.min(2 * UPM, Math.max(b.w, b.d) / 24), b.d / cap);
+    const step = Math.min(c, 1 * UPM) / 4;
+    for (let z0 = b.z0; z0 < b.z1 - 1e-6; z0 += c) {
+      const z1 = Math.min(b.z1, z0 + c), zm = (z0 + z1) / 2, d = z1 - z0;
+      if (d < 0.75 * UPM) continue;
+      let run = null;
+      const flush = () => { if (run && run[1] - run[0] >= 0.75 * UPM) out.push(quad((run[0] + run[1]) / 2, zm, 0, 1, run[1] - run[0], d)); run = null; };
+      // a row runs where the whole strip is on the deck (the band covers the ragged ends)
+      for (let x = b.x0; x <= b.x1 + 1e-6; x += step) {
+        const ok = inside([[x, z0 + e], [x, zm], [x, z1 - e]]);
+        if (ok) { if (!run) run = [x, x]; else run[1] = x; } else flush();
+      }
+      flush();
+    }
+  }
+  return out;
 }
 /** One sloped walk quad from a to b (centre line), width w. */
 export function walkQuad(a, b, w, room) {

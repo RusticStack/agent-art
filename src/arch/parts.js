@@ -250,6 +250,23 @@ export function platform(a, ctx) {
   // ribs / pylons under a flat underside (y = -t)
   const yU = -t;
   let memberInfo = null;
+  // the ground under the part (world y 0) in part space: rib stretches that would hang lower than a
+  // walking head over it (2.1 m) come down to it instead, with plumb ends (buttresses you walk round,
+  // not a low ceiling). Only when the deck itself is above the ground.
+  const yW = Array.isArray(a.at) ? Number(a.at[1]) || 0 : 0, gY = -yW - 0.02 * U, thr = -yW + 2.1 * U;
+  let ribsGrounded = false;
+  const grounded = (P) => {
+    if (!(yW - t > 0.05 * U)) return P;
+    const out = [P[0]];
+    for (let j = 1; j < P.length; j++) {
+      const p = P[j - 1], q = P[j], lp = p[1] < thr, lq = q[1] < thr;
+      if (j > 1 && j < P.length - 1 && lp !== lq) { const u = p[0] + ((q[0] - p[0]) * (thr - p[1])) / (q[1] - p[1]); out.push(lp ? [u, gY] : [u, thr], lp ? [u, thr] : [u, gY]); }
+      out.push(j < P.length - 1 && lq ? [q[0], gY] : q);
+    }
+    const res = out.filter((p, i, A) => i === 0 || Math.hypot(p[0] - A[i - 1][0], p[1] - A[i - 1][1]) > 1e-6);
+    if (res.some((p) => p[1] === gY)) ribsGrounded = true;
+    return res;
+  };
   if (under === 'ribs' && depth > 0) {
     const rw = 0.22 * U, list = [];
     if (ringy) {
@@ -261,10 +278,10 @@ export function platform(a, ctx) {
         const prof2 = [[0, yU + 0.01 * U]];
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * wd; prof2.push([u, yU - depth * (0.3 + 0.7 * Math.sin((Math.PI * u) / wd))]); }
         prof2.push([wd, yU + 0.01 * U]);
-        prism2d(m, R.main, prof2, mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
+        prism2d(m, R.main, grounded(prof2), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
         list.push(ang);
       }
-      memberInfo = { ribs: n };
+      memberInfo = { ribs: n, ...(ribsGrounded ? { grounded: true } : {}) };
     } else {
       const outer = offsetLoops(base, 0.35 * U)[0], C = centroid2(outer), per = outer.reduce((s, p, i) => s + Math.hypot(outer[(i + 1) % outer.length][0] - p[0], outer[(i + 1) % outer.length][1] - p[1]), 0);
       const n = count(a.ribs, Math.max(6, Math.min(32, Math.round(per / (4 * U)))), 3, 128, 'ribs');
@@ -285,10 +302,11 @@ export function platform(a, ctx) {
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * Lr; prof2.push([u, yU - depth * (0.15 + 0.85 * Math.sin(((Math.PI / 2) * u) / Lr))]); }
         prof2.push([Lr, yU + 0.01 * U]);
         const dir = [D[0], 0, D[1]];
-        prism2d(m, R.main, prof2, P3(B), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
+        prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, 0.04 * U);
       }
-      frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], yU - depth * 1.08, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
-      memberInfo = { ribs: n, hub_r_m: m3(hubR) };
+      const hubY = yW - t > 0.05 * U && yU - depth * 1.08 < thr ? gY : yU - depth * 1.08;
+      frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], hubY, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
+      memberInfo = { ribs: n, hub_r_m: m3(hubR), ...(ribsGrounded ? { grounded: true } : {}) };
     }
   } else if (under === 'pylons' && depth > 0) {
     const at = [];
@@ -663,8 +681,20 @@ export function glass_tower(a, ctx) {
   return finish(m, optNotes);
 }
 
+/**
+ * Level walk pads (0.75 m deep, just over the capsule's width) just beyond both ends of a path, at the end heights:
+ * a ramp or stair then overlaps the walk area of the deck it lands on. ends: 'both' | 'start' | 'end'.
+ */
+function endPads(pts, w, room, ends = 'both') {
+  const out = [], D = 0.75 * U;
+  const pad = (p, q) => { const T = norm([p[0] - q[0], 0, p[2] - q[2]]); return walkQuad(p, add(p, mul(T, D)), w, room); };
+  if (ends !== 'end') out.push(pad(pts[0], pts.find((x) => Math.hypot(x[0] - pts[0][0], x[2] - pts[0][2]) > 1e-6) ?? pts[1]));
+  if (ends !== 'start') { const e = pts[pts.length - 1]; out.push(pad(e, [...pts].reverse().find((x) => Math.hypot(x[0] - e[0], x[2] - e[2]) > 1e-6) ?? pts[pts.length - 2])); }
+  return out;
+}
+
 // ---------- ramp_path ----------
-/** ramp_path {path | length?:6 + rise?:0.5, w?:2, thickness?:0.3, kerbs?, railing?:none|both|left|right, walkable?:true} */
+/** ramp_path {path | length?:6 + rise?:0.5, w?:2, thickness?:0.3, base?:auto|span, kerbs?, railing?:none|both|left|right, walkable?:true} */
 export function ramp_path(a, ctx) {
   const optNotes = check(a, 'ramp_path');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
@@ -672,7 +702,39 @@ export function ramp_path(a, ctx) {
   const { pts } = partPath(a, 'ramp_path', () => ({ pts: [[0, 0, 0], [0, rise, Ln]], closed: false }));
   if (a.r !== undefined) { const ri = num(a.rise, 0.5 * U, 'rise'); pts.forEach((p, i) => { p[1] = (ri * i) / (pts.length - 1); }); }
   const w = num(a.w, 2 * U, 'w', { gt: 0.3 * U }), th = num(a.thickness, 0.3 * U, 'thickness', { gt: 0 });
-  notes.push(...vsweep(m, R.main, pts, () => rrect(w, th, Math.min(0.05 * U, th * 0.3), 2, -th / 2), {}).notes);
+  // the deck: full thickness in the middle, tapering to a thin foot at both ends (the foot sits on the deck
+  // it starts from instead of sinking into it; the underside reads as a shaped span, not a slab)
+  const Lr = pathLength(pts, false), nd = Math.max(2, Math.ceil(Lr / (0.5 * U))), te = Math.min(th, 0.05 * U), Lf = Math.min(2 * U, Lr / 3);
+  const yAt = (sv) => pointAt(pts, false, sv).p[1];
+  // the foot: thin (te) for its first and last 0.75 m (where it laps onto a deck), then thickening
+  const foot = Math.min(0.75 * U, Lr / 6);
+  const thAt = (sv) => { const f = Math.max(0, Math.min(1, (Math.min(sv, Lr - sv) - foot) / Math.max(1e-9, Lf))); return te + (th - te) * Math.sin((f * Math.PI) / 2); };
+  // base "auto": where the underside is lower than a walking head over the low end's level (2.1 m), the
+  // ramp is solid down to that level (nobody can stand under it there, so it reads as a plinth, not a
+  // slab), with a plumb step where the open span starts; "span" keeps the thin tapered span all the way
+  const rbase = oneOf(a.base, 'auto', ['auto', 'span'], 'base'), yLow = Math.min(yAt(0), yAt(Lr));
+  const filled = (sv) => rbase === 'auto' && yAt(sv) - thAt(sv) - yLow < 2.1 * U;
+  // runs of stations that are all filled or all open, each swept as its own closed piece; neighbouring
+  // runs meet at the exact switch point (a plumb step between the plinth and the span)
+  const sv0 = Array.from({ length: nd + 1 }, (_, k) => (k * Lr) / nd), runs = [[]];
+  for (let k = 0; k <= nd; k++) {
+    runs[runs.length - 1].push({ s: sv0[k], fill: filled(sv0[k]) });
+    if (k < nd && filled(sv0[k]) !== filled(sv0[k + 1])) {
+      let lo = sv0[k], hi = sv0[k + 1];
+      for (let it = 0; it < 30; it++) { const mid = (lo + hi) / 2; if (filled(mid) === filled(lo)) lo = mid; else hi = mid; }
+      const cs = (lo + hi) / 2, f0 = filled(sv0[k]);
+      runs[runs.length - 1].push({ s: cs, fill: f0 });
+      runs.push([{ s: cs, fill: !f0 }]);
+    }
+  }
+  for (const run0 of runs) {
+    // stations closer than 1 cm to the next are dropped (the switch point stays)
+    const run = run0.filter((q, i) => i === run0.length - 1 || run0[i + 1].s - q.s > 0.01 * U);
+    if (run.length < 2) continue;
+    const dp = run.map((q) => pointAt(pts, false, q.s).p);
+    const depthAt = (i) => { const q = run[i], tk = thAt(q.s); return q.fill ? Math.max(tk, dp[i][1] - yLow + 0.02 * U) : tk; };
+    notes.push(...vsweep(m, R.main, dp, (i) => { const tk = depthAt(i); return rrect(w, tk, Math.min(0.05 * U, tk * 0.3), 2, -tk / 2); }, {}).notes);
+  }
   let maxSlope = 0;
   for (let i = 1; i < pts.length; i++) { const dy = pts[i][1] - pts[i - 1][1], dh = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]); if (dh > 1e-9) maxSlope = Math.max(maxSlope, Math.atan2(Math.abs(dy), dh) / D2R); }
   if (maxSlope > 15) notes.push(`steepest part ${r3(maxSlope)} deg: steep for a walkway (games keep ramps under 15 deg, accessible ramps under 5). Fix: a longer path or stair_path`);
@@ -683,6 +745,8 @@ export function ramp_path(a, ctx) {
   if (a.walkable !== false) {
     const L = pathLength(pts, false), nq = Math.max(1, Math.round(L / (2 * U)));
     m.markers = Array.from({ length: nq }, (_, k) => walkQuad(pointAt(pts, false, (k * L) / nq).p, pointAt(pts, false, ((k + 1) * L) / nq).p, w - 0.2 * U, 'ramp'));
+    // both ends run 0.35 m onto what the ramp meets (level), so the ramp joins the deck's walk areas
+    m.markers.push(...endPads(pts, w - 0.2 * U, 'ramp'));
   }
   m.bodyStats = { kind: 'ramp_path', length_m: m3(pathLength(pts, false)), rise_m: m3(pts[pts.length - 1][1] - pts[0][1]), w_m: m3(w), max_slope_deg: r3(maxSlope), triangles: tris(m) };
   if (notes.length) m.notes = [...new Set(notes)];
@@ -694,7 +758,7 @@ export const STAIR_LIMITS = { riser: [0.1, 0.2], tread: [0.24, 0.45] };
 /**
  * stair_path {path:[[x,y,z],..] (first y = bottom, last y = top) | r + arc + h (a curved flight round a
  * centre) | h (straight, along +z), w?:1.6, riser?:0.17, tread?:0.3, max_steps?:12, landing?, thickness?:0.2,
- * base?:waist|solid, railing?:both|left|right|none, walkable?:true}
+ * base?:auto|waist|solid, threshold?:true, railing?:both|left|right|none, walkable?:true}
  */
 export function stair_path(a, ctx) {
   const optNotes = check(a, 'stair_path');
@@ -765,7 +829,7 @@ export function stair_path(a, ctx) {
   }
   if (topExtra > 0) { s += topExtra; top.push([s, y]); }
   const Lrun = s;
-  const base = oneOf(a.base, 'waist', ['waist', 'solid'], 'base');
+  const base = oneOf(a.base, 'auto', ['auto', 'waist', 'solid'], 'base');
   const wt = num(a.thickness, 0.2 * U, 'thickness', { gt: 0 });
   const slope = Math.atan2(r, t), wv = Math.max(wt / Math.cos(slope), r + 0.05 * U);
   // the soffit: the nosing line lowered by the waist, flat under landings, never below the ground
@@ -786,6 +850,17 @@ export function stair_path(a, ctx) {
     // where the underside meets the ground
     const xg = i <= 0 ? 0 : soff[i - 1][0] + ((soff[i][0] - soff[i - 1][0]) * (0 - soff[i - 1][1])) / (soff[i][1] - soff[i - 1][1]);
     bot = [[0, 0], ...(xg > 1e-6 ? [[xg, 0]] : []), ...soff.slice(Math.max(0, i)).filter((p) => p[0] > xg + 1e-6)];
+    if (base === 'auto') {
+      // the undercroft is closed where nobody could stand under the flight (soffit under 2.1 m): solid down
+      // to the floor there, open (the waist) where the soffit clears a walking head
+      const hc = 2.1 * U, k = bot.findIndex((p, j) => j > 0 && p[1] >= hc);
+      if (k < 0) bot = [[0, 0], [Lrun, 0], [Lrun, y - wt]];
+      else {
+        const p = bot[k - 1], q = bot[k], xs = p[1] >= hc ? p[0] : p[0] + ((q[0] - p[0]) * (hc - p[1])) / (q[1] - p[1]);
+        bot = [[0, 0], [xs, 0], [xs, hc], ...bot.slice(k).filter((b) => b[0] > xs + 1e-6)];
+        if (bot[bot.length - 1][0] < Lrun - 1e-6) bot.push([Lrun, y - wt]);
+      }
+    }
   }
   // densify long runs so curved plans stay curved
   const densify = (C) => { const out = [C[0]]; for (let i = 1; i < C.length; i++) { const p = C[i - 1], q = C[i], nn = Math.max(1, Math.ceil(Math.abs(q[0] - p[0]) / (0.5 * U))); for (let j = 1; j <= nn; j++) out.push([p[0] + ((q[0] - p[0]) * j) / nn, p[1] + ((q[1] - p[1]) * j) / nn]); } return out.map(([x, yy]) => [Math.min(x, Lp), yy]); };
@@ -796,6 +871,13 @@ export function stair_path(a, ctx) {
   chainsAlong(sm, () => R.main, densify(filletPts(top, noses, Math.min(0.02 * U, r * 0.2, t * 0.1), 2)), densify(bot), plan, w);
   if (yOff) sm.transform(mT(0, yOff, 0));
   m.add(sm);
+  // a threshold plate past the top step (0.5 m long, 12 mm thick, resting on the top step and the deck):
+  // bridges a small gap to the deck the stair lands on
+  const plate = a.threshold !== false;
+  if (plate) {
+    const fe = plan(Lp), A = [fe.p[0] - fe.t[0] * 0.05 * U, yOff + y, fe.p[1] - fe.t[1] * 0.05 * U], B = [fe.p[0] + fe.t[0] * 0.5 * U, yOff + y, fe.p[1] + fe.t[1] * 0.5 * U];
+    vsweep(m, R.accent, [A, B], () => rrect(w, 0.012 * U, 0.005 * U, 1, 0.0065 * U), {});
+  }
   // railings along the nosing line, posts standing on the treads
   const rail = a.railing === true ? 'both' : oneOf(a.railing, H > 0.6 * U ? 'both' : 'none', ['none', 'both', 'left', 'right'], 'railing');
   const surf = (x) => { for (const fr of flightRuns) { if (fr.land) { if (x >= fr.s0 - 1e-9 && x <= fr.s1 + 1e-9) return fr.y; continue; } if (x >= fr.s0 - 1e-9 && x < fr.s1 - 1e-9) return fr.y0 + r * (Math.floor((x - fr.s0) / t + 1e-9) + 1); } return y; };
@@ -812,14 +894,23 @@ export function stair_path(a, ctx) {
     }
   }
   if (a.walkable !== false) {
-    const mk = [];
+    // the walk surface lies on the treads: a sloped area along the nosing line, 3 cm under it (so every
+    // sample is just above a tread and under nothing), from half a tread before the first riser to the
+    // last nosing; then a level area over the top step and onto what comes next
+    const mk = [], ww = w - 0.2 * U, dip = Math.min(0.03 * U, r * 0.25);
+    const pAt = (x) => { const c = Math.max(0, Math.min(Lp, x)), f = plan(c); return [f.p[0] + f.t[0] * (x - c), f.p[1] + f.t[1] * (x - c)]; };
+    const at3 = (x, yy) => { const p = pAt(x); return [p[0], yOff + yy, p[1]]; };
     for (const fr of flightRuns) {
-      if (fr.land) { const pa = plan(fr.s0), pb = plan(Math.min(fr.s1, Lp)); mk.push(walkQuad([pa.p[0], yOff + fr.y, pa.p[1]], [pb.p[0], yOff + fr.y, pb.p[1]], w - 0.2 * U, 'stair_landing')); continue; }
-      const nq = Math.max(1, Math.ceil((fr.s1 - fr.s0) / (1.5 * U)));
-      for (let q = 0; q < nq; q++) {
-        const sa = fr.s0 + ((fr.s1 - fr.s0) * q) / nq, sb2 = fr.s0 + ((fr.s1 - fr.s0) * (q + 1)) / nq, pa = plan(sa), pb = plan(sb2);
-        mk.push(walkQuad([pa.p[0], yOff + fr.y0 + (r / 2) + ((sa - fr.s0) / t) * r, pa.p[1]], [pb.p[0], yOff + fr.y0 + (r / 2) + ((sb2 - fr.s0) / t) * r, pb.p[1]], w - 0.2 * U, 'stairs'));
+      if (fr.land) { mk.push(walkQuad(at3(fr.s0, fr.y), at3(fr.s1, fr.y), ww, 'stair_landing')); continue; }
+      const nps = Math.round((fr.s1 - fr.s0) / t), xa = fr.s0 - t / 2, xb = fr.s0 + (nps - 1) * t;
+      const line = (x) => fr.y0 + r + ((x - fr.s0) / t) * r - dip;
+      if (xb > xa + 1e-6) {
+        const nq = Math.max(1, Math.ceil((xb - xa) / (1.5 * U)));
+        for (let q = 0; q < nq; q++) { const sa = xa + ((xb - xa) * q) / nq, sb2 = xa + ((xb - xa) * (q + 1)) / nq; mk.push(walkQuad(at3(sa, line(sa)), at3(sb2, line(sb2)), ww, 'stairs')); }
       }
+      // the top step, level, running 0.7 m on past the flight (onto the landing or the deck above)
+      const last = fr === flightRuns[flightRuns.length - 1];
+      mk.push(walkQuad(at3(xb, fr.y1), at3((last ? Math.max(fr.s1, Lrun) : fr.s1) + 0.7 * U, fr.y1), ww, 'stairs'));
     }
     m.markers = mk;
   }

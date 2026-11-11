@@ -426,8 +426,8 @@ export const NOT_LENGTH = {
   glass_tower: ['plan', 'glass_ratio', 'taper', 'twist', 'setbacks', 'crown', 'fins', 'core', 'glass_color', 'spline', 'arc_segments'],
   railing: ['arc', 'closed', 'curve', 'infill', 'gaps', 'instanced', 'glass_color'],
   kerb: ['arc', 'closed', 'curve', 'glass_color'],
-  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
-  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'threshold', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */
