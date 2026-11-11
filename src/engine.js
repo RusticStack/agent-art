@@ -24,6 +24,10 @@ import { Graph, GRAPH_OPS } from './graph.js';
 import { Reviews, REVIEW_OPS } from './review.js';
 import { Cleanup, CLEANUP_OPS } from './cleanup.js';
 import crypto from 'node:crypto';
+import { normProjectStyle, styleSummary } from './projectstyle.js';
+
+/** The next step after a project style is set (G1). */
+const styleNext = (p) => `paste art_project {action:"brief", name:"${p.name}"} into each agent's prompt; models join with art_model create {..., style:"smooth", project:"${p.name}"} and colour parts "@base", "@accent" ...; art_project {action:"review", name:"${p.name}"} checks the set`;
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -289,9 +293,11 @@ const OPS = {
     const palette = {};
     for (const [k, v] of Object.entries(a.palette || {})) palette[k] = toHex(parseColor(v, palette));
     const p = { name: a.name, description: a.description || '', notes: a.notes || '', palette, meta: a.meta || {}, created: Date.now() };
+    // G1: a 3D style block only when asked for (pixel projects store exactly what they did)
+    if (a.style !== undefined && a.style !== null) p.style = normProjectStyle(a.style);
     this.projects.set(p.name, p);
     this.saveProject(p, source, 'project created');
-    return { project: p, ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined };
+    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined, ...(p.style ? { next: styleNext(p) } : {}) };
   },
 
   project_update(a, source) {
@@ -300,8 +306,12 @@ const OPS = {
     if (a.notes !== undefined) p.notes = a.notes;
     if (a.append_notes) p.notes = (p.notes ? p.notes + '\n' : '') + a.append_notes;
     if (a.meta) p.meta = { ...p.meta, ...a.meta };
+    // G1: style patches the current style (preset:"x" starts again from a preset); null removes it
+    const styled = a.style !== undefined;
+    if (a.style === null) delete p.style;
+    else if (styled) p.style = normProjectStyle(a.style, p.style ?? null);
     this.saveProject(p, source, 'project updated');
-    return { project: p };
+    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ...(styled && p.style ? { next: styleNext(p) } : {}) };
   },
 
   project_list() {
@@ -312,6 +322,7 @@ const OPS = {
     const p = this.getProject(a.name ?? a.project);
     return {
       ...p,
+      ...(p.style ? { style: styleSummary(p.style) } : {}),
       canvases: this.projectDocs(p.name).map((d) => ({ name: d.name, size: `${d.width}x${d.frameHeight || d.height}`, frames: d.frames, meta: d.meta })),
       ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined,
     };

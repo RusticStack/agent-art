@@ -38,6 +38,8 @@ import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unw
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
 import { assetOps } from './asset/ops.js';
+import { styledDef, styleLine } from './projectstyle.js';
+import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
@@ -219,9 +221,14 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
 const greebleKinds = (engine) => Object.fromEntries([...models(engine).values()].filter((m) => typeof m.greeble_kind === 'string').map((m) => [m.greeble_kind, m.name]));
 /** The buildModel context of a model (smooth: material lengths in internal units). */
 function buildCtx(engine, def, tex, opts = {}) {
-  return { tex, getModel: (n) => getModel(engine, n), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+  // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
+  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
 }
 function build(engine, def, opts = {}) {
+  // G1: a model in an art_project with a 3D style builds with its "@role" colours resolved, the
+  // project bevel on smooth parts without one and the project texel density (the same object back
+  // for every other model: nothing changes for them)
+  def = styledDef(engine, def);
   const tex = opts.tex || texResolver(engine, opts);
   // unwrap (one atlas for the model): every copy needs its own texels, so no instances / GPU instancing
   const uw = !!def.unwrap && !opts.noUnwrap;
@@ -533,7 +540,7 @@ function placeFrames(engine, outName, FW, FH, tag, imgs, { durations, loop, proj
 }
 
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -759,7 +766,9 @@ export const MODEL_OPS = {
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
     const tnote = templateNote(def, s);
-    return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
+    // G1: one line naming the project style applied (models outside a styled project: no line)
+    const ps = styleLine(this, def, s.triangles);
+    return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(ps ? { project_style: ps } : {}), next };
   },
   model_update(a0, source) {
     // scenes: undo:true (or a step count) restores the definition before the last update(s)
@@ -798,7 +807,8 @@ export const MODEL_OPS = {
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
     if (uw?.built) { next = uw.def; s = summary(next, uw.built, this); }
     const editNotes = PATCH_NOTES.splice(0);
-    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}) };
+    const ps = styleLine(this, next, s.triangles);
+    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -1149,6 +1159,8 @@ export const MODEL_OPS = {
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
   ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
+  // art_project brief / review (G1, src/projectreview.js): the style brief and the set review
+  ...projectStyleOps({ models, getModel, build, preview: (engine, a) => MODEL_OPS.model_preview.call(engine, a) }),
 };
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units

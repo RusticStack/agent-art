@@ -71,6 +71,12 @@ export function checkIds(want) {
   return CHECK_IDS.filter((id) => list.includes(id));
 }
 
+/** The checks a critique runs by default: all, but the style check only for a smooth model in a styled project (G1). */
+export function defaultIds(def0, opts = {}) {
+  const styled = !!opts.projectStyle && critiqueSpec(def0, { style: opts.style, class: opts.class }).style === 'smooth';
+  return styled ? CHECK_IDS : CHECK_IDS.filter((id) => id !== 'style');
+}
+
 /** The definition with an art_model update {set} applied (the same rules as art_model update). */
 export function patchDef(def0, set) {
   const parts = [...def0.parts];
@@ -144,6 +150,8 @@ function evaluate(def0, built, opts, ids, deadline, lite) {
   if (opts.max_triangles !== undefined) spec.max_triangles = Number(opts.max_triangles);
   spec.budget_ms = Number(opts.budget_ms ?? BUDGET_MS);
   ctx.spec = spec; ctx.deadline = deadline; ctx.lite = lite;
+  // G1: the model's project style ({name, style}; the style check reads it), null outside a styled project
+  ctx.project = opts.projectStyle || null;
   const per = [], checked = [], skipped = [], unfinished = [], kit = [];
   let total = 0, geometryOnly = true;
   for (const id of ids) {
@@ -271,6 +279,7 @@ function judge(before, after, target, alias) {
 const candWords = (c) => {
   const pre = String(c.pre || '').replace(/:\s*$/, '').trim();
   if (pre) return pre;
+  if (!c.f.apply.args.set) return c.f.text;
   return Object.entries(c.f.apply.args.set).map(([k, p]) => (p === null ? `remove ${JSON.stringify(k)}` : `set ${Object.keys(p).join(', ')} of ${JSON.stringify(k)}`)).join('; ');
 };
 
@@ -307,7 +316,10 @@ function inUnit(v, o, p = 0) {
  * -> the report (see art_help {topic:"asset"}); report.progress is what to pass as previous next time.
  */
 export function runCritique(def0, built, opts = {}) {
-  const ids = checkIds(opts.checks);
+  // every check by default; the style check (G1) only for a smooth model in a project with a style,
+  // so the replies of every other model are what they were (named in checks, it says why it skips)
+  const ALL = defaultIds(def0, opts);
+  const ids = opts.checks === undefined || opts.checks === null ? ALL : checkIds(opts.checks);
   // the call started when the model was built (ops.js passes started_at): the budget covers it all
   const t0 = Number.isFinite(opts.started_at) ? opts.started_at : performance.now();
   const tBase = performance.now();
@@ -346,7 +358,7 @@ export function runCritique(def0, built, opts = {}) {
   let verifyBase = null, verified = 0, tried = 0, vms = 0, ranOut = false;
   const canVerify = typeof opts.rebuild === 'function' && !base.unfinished.length && HOOKS.mutant !== 'no_verify';
   const getBase = () => {
-    if (!verifyBase) verifyBase = ids.length === CHECK_IDS.length ? base : evaluate(def0, built, opts, CHECK_IDS, deadline, true);
+    if (!verifyBase) verifyBase = ids.length === ALL.length && ids.every((id) => ALL.includes(id)) ? base : evaluate(def0, built, opts, ALL, deadline, true);
     return verifyBase;
   };
   const verify = (c, x) => {
@@ -355,13 +367,15 @@ export function runCritique(def0, built, opts = {}) {
     tried++;
     try {
       let def1;
-      // (iset: the patch in geometry units, as def0; the call itself is in the model's unit)
-      try { def1 = patchDef(def0, c.f.iset ?? c.f.apply.args.set); } catch (e) { return { ok: false, why: e.message }; }
+      // (iset: the patch in geometry units, as def0; the call itself is in the model's unit; idef: a
+      // model-level edit such as texel_density, G1 style fixes)
+      try { def1 = c.f.idef ? { ...def0, ...c.f.idef } : patchDef(def0, c.f.iset ?? c.f.apply.args.set); } catch (e) { return { ok: false, why: e.message }; }
+      if (c.f.idef) for (const [k, v] of Object.entries(c.f.idef)) if (v === null) delete def1[k];
       let b1;
       try { b1 = opts.rebuild(def1); } catch (e) { return { ok: false, why: `it does not build (${String(e.message).split('\n')[0]})` }; }
       const vb = getBase();
       if (vb.unfinished.length) { ranOut = true; return { unverified: true }; }
-      const after = evaluate(def1, b1, opts, CHECK_IDS, deadline, true);
+      const after = evaluate(def1, b1, opts, ALL, deadline, true);
       if (after.unfinished.length) { ranOut = true; return { unverified: true }; }
       return judge(vb, after, x, c.alias);
     } finally { const dt = performance.now() - tv; vms += dt; estimate = Math.max(estimate * 0.5, dt); }
@@ -460,7 +474,9 @@ export function runCritique(def0, built, opts = {}) {
   // (in the model's part order: the same allows in any order give the same reply)
   const allowSet = new Set([].concat(def0.critique?.allow?.floating || []).map(String));
   const allowNames = (def0.parts || []).filter(Boolean).map((p, i) => String(p.name ?? i)).filter((n) => allowSet.has(n));
-  const allowInfo = allowNames.length ? { floating: allowNames, findings: base.per.reduce((s, p) => s + (p.metrics?.allowed || 0), 0) } : null;
+  // (G1: style finding kinds the author allowed, when the style check ran)
+  const styleAllow = base.checked.includes('style') ? [...new Set([].concat(def0.critique?.allow?.style || []).map(String))].sort() : [];
+  const allowInfo = allowNames.length || styleAllow.length ? { ...(allowNames.length ? { floating: allowNames } : {}), ...(styleAllow.length ? { style: styleAllow } : {}), findings: base.per.reduce((s, p) => s + (p.metrics?.allowed || 0), 0) } : null;
   const since = !pixel && opts.previous ? sinceLast(opts.previous, progress) : '';
   const cap = opts.full ? FULL_CHAR_CAP : CHAR_CAP;
   // ---- the page: ONE ordered list of units (allUnits); this page is allUnits[offset, offset + n),
@@ -546,7 +562,8 @@ function nextHint(r, name, pixel, opts, unfinished, nt, spec, ranOut, offset, sh
   }
   const top = r.issues.find((x) => x.severity !== 'info');
   // (never "clean" while parts are allowed: the score says what the allow covers)
-  const al = r.allowed ? ` (${r.allowed.floating.length} allowed: ${r.allowed.floating.slice(0, 6).join(', ')}${r.allowed.floating.length > 6 ? ', ...' : ''}; art_asset allow floating:null takes them back)` : '';
+  const fl = r.allowed?.floating || [], sa = r.allowed?.style || [];
+  const al = r.allowed ? `${fl.length ? ` (${fl.length} allowed: ${fl.slice(0, 6).join(', ')}${fl.length > 6 ? ', ...' : ''}; art_asset allow floating:null takes them back)` : ''}${sa.length ? ` (style allowed: ${sa.join(', ')}; art_asset allow kinds:null takes them back)` : ''}` : '';
   if (!top) return `${run}${unfinished.length ? 'No issues in the checks that ran.' : r.verdict === 'pass' ? (al ? `Score ${r.score}${al}; no other errors or warnings. Re-run after each change.` : `Geometry is clean (score ${r.score}). Re-run after each change.`) : 'No errors or warnings on this page.'}${more}${tail}`;
   if (top.fix_kind === 'command') return `${run}Apply the first fix (verified: score ${r.score ?? r.partial_score} -> ${top.verified.score_after}), then re-run: ${top.fix}${more}${tail}`;
   return `${run}No verified single edit for the first issue (advice): ${top.fix}${more}${tail}`;

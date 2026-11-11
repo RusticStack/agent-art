@@ -818,7 +818,11 @@ export const ACTION_ARGS = {
   // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
   // reply, the rebuild callback; never typed by the agent)
   asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at'] },
-  asset_allow: { not: ['floating'] }, // part names
+  asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
+  // art_project brief / review (G1, src/projectreview.js): a project name, a page offset, model names,
+  // a renderer, an image size in px, a sheet flag; the review reads models but takes no lengths
+  project_brief: { not: ['class', 'project'] },
+  project_review: { not: ['offset', 'models', 'renderer', 'size', 'sheet', 'project'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
@@ -836,7 +840,8 @@ export const DEF_FIELDS = {
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
-    'critique', // art_asset allow: {allow:{floating:[part names]}} (names, no lengths)
+    'critique', // art_asset allow: {allow:{floating:[part names], style:[finding kinds]}} (names, no lengths)
+    'livery', // G1: a project livery name (colour roles), no lengths
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
