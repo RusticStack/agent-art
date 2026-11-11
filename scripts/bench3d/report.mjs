@@ -17,9 +17,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs, isMain, benchBase, readJSON, stableStringify, PUBLISH_DIR, REPO, fwd, r2, r3 } from './common.mjs';
 import { encodePNG, decodePNG } from '../../src/png.js';
+import { CRITERIA, CRITERION_LABEL, overallOf, summarise, pairwiseOf, compactVisual } from './visual.mjs';
+import { samenessByBrief, renderSameness } from './sameness.mjs';
 
-/** The blind judgement of a run (judge.mjs ingest wrote visual.json next to result.json), or null. */
-function readVisual(dir) { try { const v = readJSON(path.join(dir, 'visual.json')); return v && v.schema === 1 ? v : null; } catch { return null; } }
+/** The blind judgement of a run (judge.mjs ingest wrote visual.json next to result.json: schema 1 one judge, schema 2 several), or null. */
+function readVisual(dir) { try { const v = readJSON(path.join(dir, 'visual.json')); return v && (v.schema === 1 || v.schema === 2) ? v : null; } catch { return null; } }
 
 /** result.json files under dir (a run dir itself counts). -> [{file, dir, result}] */
 export function collectResults(dir, depth = 3) {
@@ -90,7 +92,8 @@ export function groupRows(items) {
       gate_passes: rs.filter((r) => r.composite?.gate?.pass).length,
       req: m((r) => (r.composite?.requirements?.total ? (100 * r.composite.requirements.passed) / r.composite.requirements.total : null)),
       critique: m((r) => r.critique?.score ?? null),
-      visual: stats(g.visuals.map((v) => v?.absolute?.score ?? v?.score ?? null)),
+      visual: stats(g.visuals.map((v) => overallOf(v))),
+      vis: summarise(g.visuals),
       calls: m((r) => r.process?.calls),
       errors: m((r) => r.process?.errors?.count),
       tokens: m((r) => r.process?.tokens_est?.total),
@@ -135,23 +138,27 @@ export function signTest(w, l) {
   return r3(Math.min(1, (2 * tail) / 2 ** n));
 }
 
-/** Blind pairwise results by brief and group pair: [{brief, a, b, wins_a, wins_b, ties, p}] (each judged pair counted once). */
+/**
+ * Blind pairwise results by brief and group pair: [{brief, a, b, wins_a, wins_b, ties, p, judges}] (each judged pair counted once
+ * per judge; with several judges every judge's decision counts, `judges` has each one's own tally [a wins, b wins, ties]).
+ */
 export function pairwiseSummary(items) {
   const by = new Map();
   for (const it of items) {
     const v = it.visual;
-    if (!v?.pairwise?.length) continue;
-    for (const e of v.pairwise) {
+    if (!v) continue;
+    for (const e of pairwiseOf(v)) {
       if (!(String(v.run_id) < String(e.vs_run))) continue; // every pair is recorded on both runs: count it from one side
       const g = v.group, h = e.vs_group;
       if (!g || !h || g === h) continue;
       const [x, y] = g < h ? [g, h] : [h, g];
       const k = [v.brief, x, y].join('|');
-      if (!by.has(k)) by.set(k, { brief: v.brief, a: x, b: y, wins_a: 0, wins_b: 0, ties: 0 });
+      if (!by.has(k)) by.set(k, { brief: v.brief, a: x, b: y, wins_a: 0, wins_b: 0, ties: 0, judges: {} });
       const row = by.get(k);
-      if (e.result === 'tie') row.ties++;
-      else if ((e.result === 'win') === (g === x)) row.wins_a++;
-      else row.wins_b++;
+      const t = row.judges[e.judge] || (row.judges[e.judge] = [0, 0, 0]);
+      if (e.result === 'tie') { row.ties++; t[2]++; }
+      else if ((e.result === 'win') === (g === x)) { row.wins_a++; t[0]++; }
+      else { row.wins_b++; t[1]++; }
     }
   }
   return [...by.values()].map((r) => ({ ...r, p: signTest(r.wins_a, r.wins_b) })).sort((p, q) => (p.brief + p.a + p.b < q.brief + q.a + q.b ? -1 : 1));
@@ -163,27 +170,43 @@ const range = (s) => (s.n ? `${s.min}-${s.max}` : '-');
 const delta = (v, base) => (typeof v === 'number' && typeof base === 'number' ? ` (${v - base >= 0 ? '+' : ''}${r2(v - base)})` : '');
 
 /** Markdown table: one row per brief x subject x tool x basis, deltas against the baseline spec. */
-export function renderTable(items, { baseline } = {}) {
+export function renderTable(items, { baseline, sameness = true } = {}) {
   const { scored, excluded } = partition(items);
   const rows = groupRows(scored);
+  const sam = sameness ? samenessByBrief(scored) : [];
+  const samOf = (row) => sam.find((x) => x.brief === row.brief && x.tool === row.tool)?.sameness ?? null;
   const L = [];
-  L.push('| brief | subject | tool | n | completion mean | min-max | sd | gate | req % | critique | visual (1-10) | calls | errors | tokens (est) | triangles | basis |');
-  L.push('| --- | --- | --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+  L.push('| brief | subject | tool | n | completion mean | min-max | sd | gate | req % | critique | visual (1-10) | sameness 0-1 | calls | errors | tokens (est) | triangles | basis |');
+  L.push('| --- | --- | --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
   for (const row of rows) {
     const b = baselineFor(row, rows, baseline);
     const isBase = matchesBaseline(row, baseline);
     const ok = b && b.row;
     const d = (f) => (ok && !isBase ? delta(row[f].mean, b.row[f].mean) : '');
     const tag = isBase ? ' (baseline)' : '';
-    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')} | ${row.visual.n ? `${val(row.visual)}${row.visual.n < row.score.n ? ` (${row.visual.n} of ${row.score.n} judged)` : ''}${d('visual')}` : '-'} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} |`);
-    if (b && b.refused && !isBase) L.push(`| | | | | ${b.refused} | | | | | | | | | | | |`);
+    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')} | ${row.visual.n ? `${val(row.visual)}${row.visual.n < row.score.n ? ` (${row.visual.n} of ${row.score.n} judged)` : ''}${d('visual')}` : '-'} | ${samOf(row) ?? '-'} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} |`);
+    if (b && b.refused && !isBase) L.push(`| | | | | ${b.refused} | | | | | | | | | | | | |`);
   }
-  if (!rows.length) L.push('| (no results) | | | | | | | | | | | | | | | |');
+  if (!rows.length) L.push('| (no results) | | | | | | | | | | | | | | | | |');
   const pw = pairwiseSummary(scored);
   if (pw.length) {
     L.push('', 'Blind pairwise judging (judge.mjs; the judge did not know who made what; ties are not counted in the test):');
-    for (const x of pw) L.push(`- ${x.brief}: ${x.a} ${x.wins_a}-${x.wins_b} ${x.b}${x.ties ? ` (${x.ties} tie${x.ties > 1 ? 's' : ''})` : ''}, two-sided sign test p=${x.p === null ? 'n/a' : x.p}${x.wins_a + x.wins_b < 6 ? ' (fewer than 6 decisions: an anecdote)' : ''}`);
+    for (const x of pw) {
+      const js = Object.entries(x.judges || {});
+      const perJudge = js.length > 1 ? `; ${js.map(([id, t]) => `${id} ${t[0]}-${t[1]}${t[2] ? `-${t[2]}t` : ''}`).join(', ')} (every judge's decision counts, so the test is optimistic)` : '';
+      L.push(`- ${x.brief}: ${x.a} ${x.wins_a}-${x.wins_b} ${x.b}${x.ties ? ` (${x.ties} tie${x.ties > 1 ? 's' : ''})` : ''}, two-sided sign test p=${x.p === null ? 'n/a' : x.p}${x.wins_a + x.wins_b < 6 ? ' (fewer than 6 decisions: an anecdote)' : ''}${perJudge}`);
+    }
   }
+  const judged = rows.filter((r) => r.vis.runs);
+  if (judged.length) {
+    L.push('', 'Visual marks by criterion (blind judges, 1-10, against "a shipped stylised low-poly sci-fi game"; mean over the runs of the row and over the judges; judge.mjs):', '', `| brief | subject | tool | runs judged | judges | ${CRITERIA.map((c) => CRITERION_LABEL[c]).join(' | ')} | overall | mean abs. difference between judges (overall) |`, `| --- | --- | --- | ---: | ---: | ${CRITERIA.map(() => '---:').join(' | ')} | ---: | --- |`);
+    for (const r of judged) {
+      const m = r.vis.marks;
+      L.push(`| ${r.brief} | ${r.subject} | ${r.tool} | ${r.vis.runs} | ${r.vis.judges} | ${CRITERIA.map((c) => m[c] ?? '-').join(' | ')} | ${r.vis.overall} | ${r.vis.diff_overall === null ? 'n/a (one judge)' : `${r.vis.diff_overall} (${r.vis.diff_runs} run${r.vis.diff_runs > 1 ? 's' : ''} with two or more judges)`} |`);
+    }
+    L.push('', 'The visual column of the main table is the overall mark, the mean over judges. A "-" under a criterion means that row was judged with the old single mark (baseline 0.1 judgement), which has no per-criterion marks.');
+  }
+  if (sam.length) L.push(...renderSameness(sam));
   const notes = [];
   for (const row of rows) {
     if (row.flagged) notes.push(`${row.brief} / ${row.subject} / ${row.tool}: ${row.flagged} of ${row.score.n} run(s) carry flags (process log mismatches, brief changed, timeouts): see result.json`);
@@ -194,7 +217,7 @@ export function renderTable(items, { baseline } = {}) {
     for (const e of excluded) L.push(`- ${e.brief ?? '?'} / ${e.subject ?? e.run_id}: ${String(e.status).toUpperCase()}: ${e.problems.join('; ')}`);
   }
   if (notes.length) L.push('', ...notes.map((n) => `Note: ${n}`));
-  L.push('', 'completion = the mechanical score (does the delivered file have what was asked for); visual = the mean absolute score of the blind judge (judge.mjs), how good it looks. Rows are keyed by brief x subject x tool version x basis (brief hash / formula / critique / scorer checkout). Scores of different bases or tool versions are not averaged; n < 3 rows are anecdotes.');
+  L.push('', 'completion = the mechanical score (does the delivered file have what was asked for); visual = the mean overall mark of the blind judges (judge.mjs), how good it looks; sameness = how alike the delivered silhouettes of the runs of one brief are (sameness.mjs). Rows are keyed by brief x subject x tool version x basis (brief hash / formula / critique / scorer checkout). Scores of different bases or tool versions are not averaged; n < 3 rows are anecdotes.');
   return L.join('\n');
 }
 
@@ -221,7 +244,7 @@ export function compactResult(r, sheetName, visual = null) {
     tool: r.tool, scorer_tool: r.scorer_tool, brief_hash: r.brief_hash, prompt_hash: r.prompt_hash, formula_version: r.formula_version, critique_used: r.critique_used,
     critique_capability: r.critique_capability, flags: (r.flags || []).slice(0, 6),
     score: r.score, completion: r.score, band: r.band, composite: r.composite,
-    visual: visual ? { absolute: visual.absolute ? { score: visual.absolute.score } : null, pairwise: (visual.pairwise || []).map((e) => ({ id: e.id, vs_run: e.vs_run, vs_group: e.vs_group, result: e.result })), run_id: visual.run_id, brief: visual.brief, group: visual.group, seed: visual.seed } : r.visual ?? null,
+    visual: visual ? compactVisual(visual) : r.visual ?? null,
     critique: r.critique ? { available: r.critique.available, score: r.critique.score ?? null, reason: r.critique.reason, verdict: r.critique.verdict, issues: (r.critique.issues || []).slice(0, 6) } : null,
     requirements: r.requirements.map((q) => ({ id: q.id, ok: q.ok, critical: q.critical, measured: q.measured })),
     deliverables: r.deliverables.checks.map((c) => ({ id: c.id, ok: c.ok })),
