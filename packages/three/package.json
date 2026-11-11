@@ -5,23 +5,70 @@
   "type": "module",
   "private": true,
   "main": "./src/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
-    "./*": "./src/*.js",
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./renderer": {
+      "types": "./types/renderer.d.ts",
+      "default": "./src/renderer.js"
+    },
+    "./state": {
+      "types": "./types/state.d.ts",
+      "default": "./src/state.js"
+    },
+    "./loader": {
+      "types": "./types/loader.d.ts",
+      "default": "./src/loader.js"
+    },
+    "./lighting": {
+      "types": "./types/lighting.d.ts",
+      "default": "./src/lighting.js"
+    },
+    "./postfx": {
+      "types": "./types/postfx.d.ts",
+      "default": "./src/postfx.js"
+    },
+    "./frame": {
+      "types": "./types/frame.d.ts",
+      "default": "./src/frame.js"
+    },
+    "./views": {
+      "types": "./types/views.d.ts",
+      "default": "./src/views.js"
+    },
+    "./dispose": {
+      "types": "./types/dispose.d.ts",
+      "default": "./src/dispose.js"
+    },
+    "./sun": {
+      "types": "./types/sun.d.ts",
+      "default": "./src/sun.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
   "files": [
     "src/",
-    "examples/",
+    "types/",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "check": "tsc -p tsconfig.json --noEmit"
+    "check": "tsc -p tsconfig.json --noEmit",
+    "types": "tsc -p tsconfig.types.json",
+    "check:types": "node scripts/check-types.mjs"
   },
   "peerDependencies": {
-    "three": ">=0.184 <0.188"
+    "three": ">=0.184 <0.188",
+    "@types/three": ">=0.184 <0.188"
+  },
+  "peerDependenciesMeta": {
+    "@types/three": {
+      "optional": true
+    }
   },
   "keywords": [
     "three",

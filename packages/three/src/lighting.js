@@ -46,7 +46,8 @@ import { sunDirection, sunVector } from './sun.js';
  * @typedef {object} LightingRig
  * @property {RigName} name
  * @property {(params?: RigParams) => void} apply Bring lights, environment, shadows, ground, tone mapping and exposure in line with `params`.
- * @property {(bounds: Box3 | RigBounds) => void} update Fit the key light's position and shadow camera and the ground catcher to the asset.
+ * @property {(bounds: Box3 | RigBounds | import('three').Object3D) => void} update Fit the key light's position and shadow camera and the ground catcher to the asset (an Object3D is measured with Box3.setFromObject).
+ * @property {(casters: import('three').Object3D | import('three').Object3D[] | null) => void} setShadowCasters Objects whose meshes cast and receive the key light's shadows (the ground catcher always receives). Applied on the next apply(); `null` puts the meshes' flags back. Transparent materials do not cast.
  * @property {() => void} resetGpu Drop what lives on the GPU (environment map, shadow map); the next apply() rebuilds it.
  *   Called by the runtime itself after a WebGL context restore.
  * @property {() => void} dispose Release everything the rig created and put the scene back (environment null, lights removed).
@@ -54,6 +55,26 @@ import { sunDirection, sunVector } from './sun.js';
  * @property {import('three').Texture | null} environment The pre-filtered environment while it is applied, else null (a scene background can use it).
  * @property {import('three').DirectionalLight | null} keyLight The key light once created.
  */
+
+/**
+ * @typedef {object} RigContext
+ * @property {import('three').WebGLRenderer} renderer
+ * @property {import('three').Scene} scene
+ * @property {import('three').Object3D | import('three').Object3D[]} [shadowCasters] Same as rig.setShadowCasters(), at creation. Without it the asset casts and receives nothing: a rig lights, it does not edit your meshes.
+ */
+
+/**
+ * What the rigs of one renderer / scene share, so that they do not undo each other: one live rig per scene (it owns
+ * scene.environment), and per renderer the shadow switch is kept on while any rig wants it and the tone mapping is
+ * given back by the last rig out.
+ * @typedef {object} RigRecord
+ * @property {string} name
+ * @property {() => boolean} shadowsOn
+ */
+/** @type {WeakMap<object, RigRecord>} scene -> its live rig */
+const sceneRigs = new WeakMap();
+/** @type {WeakMap<object, { rigs: Set<RigRecord>, toneMapping: import('three').ToneMapping, exposure: number, setToneMapping: import('three').ToneMapping, setExposure: number }>} renderer -> live rigs and the tone mapping to give back */
+const rendererRigs = new WeakMap();
 
 /**
  * @typedef {object} Preset
@@ -86,12 +107,14 @@ export const RIG_NAMES = /** @type {readonly RigName[]} */ (Object.keys(PRESETS)
 
 /**
  * @param {string} name `studio`, `exterior_day` or `interior`
- * @param {{ renderer: import('three').WebGLRenderer, scene: import('three').Scene }} ctx
+ * @param {RigContext} ctx
  * @returns {LightingRig}
  */
-export function createLightingRig(name, { renderer, scene }) {
+export function createLightingRig(name, { renderer, scene, shadowCasters }) {
   const preset = PRESETS[/** @type {RigName} */ (name)];
   if (!preset) throw new Error(`createLightingRig: unknown rig '${name}' (use ${RIG_NAMES.join(', ')})`);
+  const other = sceneRigs.get(scene);
+  if (other) throw new Error(`createLightingRig: this scene already has a live '${other.name}' rig; dispose() it before creating another one (two rigs would fight over scene.environment and the renderer's shadow and tone-mapping state)`);
   /** @type {Required<RigParams>} */
   let p = defaults(preset);
   /** @type {RigBounds} */
@@ -101,8 +124,20 @@ export function createLightingRig(name, { renderer, scene }) {
   /** @type {DirectionalLight | null} */ let rim = null;
   /** @type {Mesh<PlaneGeometry, ShadowMaterial> | null} */ let ground = null;
   /** @type {import('three').WebGLRenderTarget | null} */ let envRT = null;
-  let envActive = false, shadowsEnabled = false, dead = false;
+  let envActive = false, shadowsEnabled = false, shadowsEver = false, dead = false;
+  /** The environment texture this rig put on the scene (it stays set after resetGpu() disposed it, so it can still be taken off). @type {import('three').Texture | null} */
+  let ownedEnv = null;
+  /** @type {Set<import('three').Object3D>} */ const casterRoots = new Set();
+  /** Mesh flags before the rig touched them. @type {Map<import('three').Mesh, { cast: boolean, receive: boolean }>} */
+  const touched = new Map();
+  const record = /** @type {RigRecord} */ ({ name, shadowsOn: () => shadowsEnabled });
+  sceneRigs.set(scene, record);
+  let shared = rendererRigs.get(renderer);
+  if (!shared) { shared = { rigs: new Set(), toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure, setToneMapping: renderer.toneMapping, setExposure: renderer.toneMappingExposure }; rendererRigs.set(renderer, shared); }
+  const sharedState = shared;
+  sharedState.rigs.add(record);
   const unsubscribe = onContextRestored(renderer, () => api.resetGpu());
+  if (shadowCasters) for (const o of /** @type {import('three').Object3D[]} */ ([]).concat(shadowCasters)) casterRoots.add(o);
 
   const ensureKey = () => {
     if (!key) {
@@ -181,6 +216,27 @@ export function createLightingRig(name, { renderer, scene }) {
       rim.target.updateMatrixWorld();
     }
   }
+  /** Any live rig on this renderer wants the shadow map on. */
+  const anyShadows = () => [...sharedState.rigs].some((r) => r.shadowsOn());
+  /**
+   * Make the registered casters' meshes cast and receive (or give their flags back). Ground catchers and helpers
+   * (userData.helper) are left alone; a mesh with a transparent material receives but does not cast.
+   * @param {boolean} on
+   */
+  const syncCasters = (on) => {
+    for (const root of casterRoots) root.traverse((o) => {
+      const m = /** @type {import('three').Mesh} */ (o);
+      if (!m.isMesh || m.userData.helper || m === ground) return;
+      let t = touched.get(m);
+      if (!t && on) { t = { cast: m.castShadow, receive: m.receiveShadow }; touched.set(m, t); }
+      if (!t) return;
+      const mats = /** @type {import('three').Material[]} */ ([]).concat(m.material);
+      const receiveBefore = m.receiveShadow;
+      if (on) { m.castShadow = !mats.some((x) => x.transparent); m.receiveShadow = true; }
+      else { m.castShadow = t.cast; m.receiveShadow = t.receive; touched.delete(m); }
+      if (m.receiveShadow !== receiveBefore) for (const x of mats) x.needsUpdate = true;
+    });
+  };
   /** Shadow receivers and casters need a program rebuild when shadowMap.enabled flips. */
   const flagShadowMaterials = () => {
     scene.traverse((o) => {
@@ -205,11 +261,13 @@ export function createLightingRig(name, { renderer, scene }) {
       const envOn = p.environment !== false && p.environment !== 0;
       const tex = envOn ? ensureEnv() : null;
       envActive = !!tex;
-      scene.environment = tex;
-      if (envOn) scene.environmentIntensity = typeof p.environment === 'number' ? p.environment : preset.envIntensity;
-      scene.environmentRotation.y = (p.rotate * Math.PI) / 180;
-      renderer.toneMapping = p.toneMapping;
-      renderer.toneMappingExposure = p.exposure;
+      if (envOn) {
+        scene.environment = tex; ownedEnv = tex;
+        scene.environmentIntensity = typeof p.environment === 'number' ? p.environment : preset.envIntensity;
+        scene.environmentRotation.y = (p.rotate * Math.PI) / 180;
+      } else if (ownedEnv && scene.environment === ownedEnv) { scene.environment = null; ownedEnv = null; }
+      renderer.toneMapping = sharedState.setToneMapping = p.toneMapping;
+      renderer.toneMappingExposure = sharedState.setExposure = p.exposure;
       // shadows: the key light casts, the model and the ground receive
       const want = p.shadows && !!key && key.visible;
       if (key) {
@@ -218,20 +276,22 @@ export function createLightingRig(name, { renderer, scene }) {
         if (key.shadow.mapSize.x !== size) { key.shadow.map?.dispose(); key.shadow.map = null; key.shadow.mapSize.set(size, size); }
         if (!want && key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
       }
+      syncCasters(want);
       if (want !== shadowsEnabled) {
         shadowsEnabled = want;
-        renderer.shadowMap.enabled = want;
+        shadowsEver = shadowsEver || want;
         renderer.shadowMap.type = PCFShadowMap;
         renderer.shadowMap.needsUpdate = true;
         flagShadowMaterials();
       }
+      if (shadowsEver) renderer.shadowMap.enabled = anyShadows();
       // ground catcher
       if (p.ground || ground) ensureGround().visible = p.ground;
     },
     update(b) {
       if (dead) return;
-      if (/** @type {Box3} */ (b).isBox3) {
-        const box = /** @type {Box3} */ (b), size = box.getSize(new Vector3());
+      if (/** @type {Box3} */ (b).isBox3 || /** @type {any} */ (b).isObject3D) {
+        const box = /** @type {Box3} */ (b).isBox3 ? /** @type {Box3} */ (b) : new Box3().setFromObject(/** @type {import('three').Object3D} */ (b)), size = box.getSize(new Vector3());
         const diag = size.length() || 1;
         bounds = { center: box.getCenter(new Vector3()), radius: Math.max(1e-3, diag / 2), minY: box.min.y, diag };
       } else {
@@ -241,6 +301,13 @@ export function createLightingRig(name, { renderer, scene }) {
       ensureGround();
       fitGround();
       fitLights();
+    },
+    setShadowCasters(casters) {
+      if (dead) return;
+      syncCasters(false);
+      casterRoots.clear();
+      if (casters) for (const o of /** @type {import('three').Object3D[]} */ ([]).concat(casters)) casterRoots.add(o);
+      if (shadowsEnabled) syncCasters(true);
     },
     resetGpu() {
       if (envRT) { envRT.dispose(); envRT = null; }
@@ -261,14 +328,25 @@ export function createLightingRig(name, { renderer, scene }) {
       if (dead) return;
       dead = true;
       unsubscribe();
+      syncCasters(false);
       if (envRT) { envRT.dispose(); envRT = null; }
       envActive = false;
-      scene.environment = null;
+      if (ownedEnv && scene.environment === ownedEnv) scene.environment = null;
+      ownedEnv = null;
       for (const l of [key, rim]) if (l) { l.shadow.map?.dispose(); l.shadow.map = null; l.dispose(); scene.remove(l, l.target); }
       if (fill) { fill.dispose(); scene.remove(fill); }
       key = rim = null; fill = null;
       if (ground) { scene.remove(ground); ground.geometry.dispose(); ground.material.dispose(); ground = null; }
-      if (shadowsEnabled) { renderer.shadowMap.enabled = false; shadowsEnabled = false; }
+      shadowsEnabled = false;
+      if (sceneRigs.get(scene) === record) sceneRigs.delete(scene);
+      sharedState.rigs.delete(record);
+      if (shadowsEver) renderer.shadowMap.enabled = anyShadows();
+      if (sharedState.rigs.size === 0) {
+        // the last rig out gives the tone mapping back, unless somebody else changed it since
+        if (renderer.toneMapping === sharedState.setToneMapping) renderer.toneMapping = sharedState.toneMapping;
+        if (renderer.toneMappingExposure === sharedState.setExposure) renderer.toneMappingExposure = sharedState.exposure;
+        rendererRigs.delete(renderer);
+      }
     },
   };
   return api;

@@ -16,13 +16,13 @@ const view = /** @type {import('@rusticstack/agent-art-three').FrameView} */ (q.
 
 async function main() {
   if (!url) { status.textContent = 'add ?glb=/path/to/model.glb to the address'; document.body.dataset.state = 'idle'; return; }
-  const renderer = await createRenderer({ canvas, antialias: true });
+  const renderer = await createRenderer({ canvas, antialias: true, nodes: q.get('nodes') === '1' });
   const scene = new Scene();
   const camera = new PerspectiveCamera(45, 1, 0.01, 1000);
 
   const asset = await loadAsset(url, { renderer });
   scene.add(asset.scene);
-  const rig = createLightingRig(rigName, { renderer, scene });
+  const rig = createLightingRig(rigName, { renderer, scene, shadowCasters: asset.scene });   // the asset casts (and receives) the key light's shadow
   rig.update(new Box3().setFromObject(asset.scene));
   rig.apply();
 

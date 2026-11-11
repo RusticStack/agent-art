@@ -3,7 +3,7 @@
 // Neutral tone mapping, soft PCF shadows, a clear colour that survives a context restore), optionally with
 // three's node-material layer mounted (TSL materials on WebGLRenderer, S2 decision C).
 import { WebGLRenderer, SRGBColorSpace, NeutralToneMapping, PCFShadowMap } from 'three';
-import { attachRenderer, detachRenderer, peekState } from './state.js';
+import { attachRenderer, detachRenderer, peekState } from './registry.js';
 
 /**
  * @typedef {object} RendererOptions
@@ -62,10 +62,12 @@ export async function createRenderer(opts = {}) {
  *    not use those two hooks on node materials.
  *  - It increments `renderer.info.render.frame` once per node-material draw: never use it as a frame counter
  *    (use contextState(renderer).frames with markFrame()).
- *  - Node materials are tone-mapped and sRGB-encoded inside the material, also when WebGLRenderer draws into a
- *    render target. With EffectComposer + OutputPass that happens twice. createPostFX() overrides the handler's
- *    getOutputCallback with the identity while a PostFX is alive (the S2 one-line workaround); node materials
- *    compiled before the override changed need `material.needsUpdate = true`.
+ *  - Node materials are tone-mapped and sRGB-encoded inside the material. That is right for the canvas but wrong
+ *    for a render target (EffectComposer: the OutputPass does it once, at the end), where three's own materials
+ *    write linear colour. This function decides it per draw, the way three does for its materials: output
+ *    conversion only when `renderer.getRenderTarget()` is null, and that flag is part of the handler's program cache
+ *    key, so one node material has one program for the canvas and one for targets. No `needsUpdate`, no global switch,
+ *    and a plain `renderer.render()` is right while a PostFX exists. (XR render targets are not handled.)
  *  - Limits stated by the handler: no VSM shadows, no MRT, no transmission, no storage textures, instanced mesh
  *    geometry cannot be shared; fog and environment do not update by themselves (call the handler's dispose).
  *  - It imports `three/webgpu` and `three/tsl` (about 2.4 MB unminified): this function is the only place that does.
@@ -78,29 +80,14 @@ export async function mountNodes(renderer) {
   if (s.nodesHandler) return;
   const { WebGLNodesHandler } = await import('three/addons/tsl/WebGLNodesHandler.js');
   const handler = /** @type {any} */ (new WebGLNodesHandler());   // getOutputCallback is an instance property the typings omit
-  s.nodesOutput = handler.getOutputCallback;
+  const toScreen = handler.getOutputCallback;
+  /** @param {any} outputNode */
+  handler.getOutputCallback = (outputNode) => (renderer.getRenderTarget() === null ? toScreen(outputNode) : outputNode);
+  const cacheKey = handler.customProgramCacheKeyCallback;
+  /** @this {any} */
+  handler.customProgramCacheKeyCallback = function () { return cacheKey.call(this) + (renderer.getRenderTarget() === null ? '|screen' : '|target'); };
   renderer.setNodesHandler(handler);
   s.nodesHandler = handler;
-  syncNodesOutput(renderer);
-}
-
-/**
- * A PostFX came or went on this renderer: while one is alive, node materials must output linear colour (the
- * OutputPass does tone mapping and sRGB), like three's built-in materials do when drawing into a render target.
- * @param {WebGLRenderer} renderer @param {number} delta +1 / -1
- */
-export function noteComposer(renderer, delta) {
-  const s = peekState(renderer);
-  if (!s) return;
-  s.composers = Math.max(0, s.composers + delta);
-  syncNodesOutput(renderer);
-}
-
-/** @param {WebGLRenderer} renderer */
-function syncNodesOutput(renderer) {
-  const s = peekState(renderer);
-  if (!s?.nodesHandler || !s.nodesOutput) return;
-  s.nodesHandler.getOutputCallback = s.composers > 0 ? (/** @type {any} */ o) => o : s.nodesOutput;
 }
 
 /**

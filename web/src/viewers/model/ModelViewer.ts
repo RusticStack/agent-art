@@ -592,9 +592,10 @@ export class ModelViewer extends BaseViewer {
     }
     if (!this.isCurrent(token) || !this.T || !this.renderer) return;
     let asset: LoadedAsset;
-    // the runtime's loader: GLTFLoader, the file's own texture filters (nothing is forced), asset.extras. anisotropy 1 keeps the picture exactly
-    // as before the switch (P0.2 changes no pixel); the loader's default of 8 on linear-sampler textures is a separate, visible change to opt into.
-    try { asset = await this.T.rt.loadAsset(buf, { renderer: this.renderer, anisotropy: 1 }); } catch (e) {
+    // the runtime's loader: GLTFLoader, the file's own texture filters (nothing is forced), asset.extras, the package's default anisotropy.
+    // That default (8, capped by the GPU) only touches textures whose glTF sampler is linear; every file Agent Art writes has NEAREST
+    // samplers (src/glb.js), so the viewer's pixels do not depend on it (checked: pixel-style captures are unchanged).
+    try { asset = await this.T.rt.loadAsset(buf, { renderer: this.renderer }); } catch (e) {
       if (!this.isCurrent(token)) return;
       const msg = `GLB load failed: ${msgOf(e)}`;
       this.setStatus(msg);

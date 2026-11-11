@@ -51,5 +51,16 @@ test('3D viewer evidence: 3 models x 4 modes (shadows on, AO off, quality low)',
       const d = await dbg(page);
       if (mode === 'rendered') expect(d).toMatchObject({ shadows: true, ao: false, composer: false });
     }
+    // Rendered with AO on: the PostFX path. GTAOPass noise comes from Math.random in the viewer, so two runs of the same build
+    // differ by up to about 29 levels; compare these against a same-build noise baseline, not for exact equality.
+    const ao = app.modelToggle('AO');
+    if (!(await ao.isChecked())) await ao.click();
+    await settle();
+    const box = (await canvas.boundingBox())!;
+    const w = Math.min(512, Math.floor(box.width)), h = Math.min(512, Math.floor(box.height));
+    const clip = { x: Math.round(box.x + (box.width - w) / 2), y: Math.round(box.y + (box.height - h) / 2), width: w, height: h };
+    fs.writeFileSync(path.join(OUT!, `${model}_rendered_ao.png`), await page.screenshot({ clip }));
+    expect(await dbg(page)).toMatchObject({ shadows: true, ao: true, composer: true });
+    await ao.click();   // back to AO off for the next model
   }
 });

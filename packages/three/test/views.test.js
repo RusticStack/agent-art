@@ -44,15 +44,16 @@ describe('views', () => {
 
 describe('frameObject', () => {
   const box = () => new Box3(new Vector3(-1, 0, -2), new Vector3(1, 2, 2));
-  it('looks at the box centre from the named side, far enough for the bounding sphere', () => {
+  it('fit "sphere": looks at the box centre from the named side, far enough for the bounding sphere', () => {
     const cam = new PerspectiveCamera(45, 1.5, 0.01, 1000);
-    const r = frameObject(cam, box(), { view: 'front' });
+    const r = frameObject(cam, box(), { view: 'front', fit: 'sphere' });
     expect(r.target.toArray()).toEqual([0, 1, 0]);
     expect(r.position.x).toBeCloseTo(0); expect(r.position.y).toBeCloseTo(1); expect(r.position.z).toBeCloseTo(r.distance);
     expect(r.distance).toBeCloseTo(frameDistance(r.radius, 45, 1.5) * 1.1);
     expect(cam.near).toBeCloseTo(r.distance / 200); expect(cam.far).toBeCloseTo(r.distance * 200);
     const dir = new Vector3(); cam.getWorldDirection(dir);
     expect(dir.z).toBeCloseTo(-1);
+    expect(r.fit).toBe('sphere');
     expect(frameObject(cam, box(), { view: 'right' }).position.x).toBeGreaterThan(1);
     expect(frameObject(cam, box(), { view: 'side' }).position.x).toBeGreaterThan(1);
     expect(frameObject(cam, box(), { view: 'top' }).position.y).toBeGreaterThan(5);
@@ -66,7 +67,41 @@ describe('frameObject', () => {
     frameObject(cam, mesh, { fov: 30 });
     expect(cam.fov).toBe(30);
   });
-  it('throws on an empty object and an unknown view', () => {
+  /** Largest |NDC| over the eight corners of `b` as seen by `cam` (<= 1 means everything is in view). */
+  const extent = (cam, b) => {
+    cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+    let mx = 0, my = 0;
+    for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+      const v = new Vector3(x, y, z).project(cam); mx = Math.max(mx, Math.abs(v.x)); my = Math.max(my, Math.abs(v.y));
+    }
+    return { x: mx, y: my };
+  };
+  it('fit "box" (default): every corner is in view and the box touches the frame, from every view and aspect', () => {
+    const long = new Box3(new Vector3(-5, 0, -0.5), new Vector3(5, 1, 0.5));
+    for (const aspect of [16 / 9, 1, 0.5]) for (const view of ['iso', 'front', 'back', 'right', 'left', 'top', 'bottom']) {
+      const cam = new PerspectiveCamera(45, aspect);
+      const r = frameObject(cam, long, { view, margin: 1 });
+      const e = extent(cam, long);
+      expect(Math.max(e.x, e.y), `${view} @${aspect}`).toBeCloseTo(1, 2);   // margin 1: the tightest corner sits on the frame edge
+      expect(e.x).toBeLessThanOrEqual(1.0001); expect(e.y).toBeLessThanOrEqual(1.0001);
+      expect(r.fit).toBe('box');
+    }
+  });
+  it('a long asset fills the frame width with the box fit, about half of it with the sphere fit', () => {
+    const long = new Box3(new Vector3(-5, 0, -0.5), new Vector3(5, 1, 0.5));
+    const box_ = new PerspectiveCamera(45, 16 / 9), sph = new PerspectiveCamera(45, 16 / 9);
+    frameObject(box_, long, { view: 'front' }); frameObject(sph, long, { view: 'front', fit: 'sphere' });
+    expect(extent(box_, long).x).toBeGreaterThan(0.85); expect(extent(box_, long).x).toBeLessThanOrEqual(1);
+    expect(extent(sph, long).x).toBeLessThan(0.6);
+  });
+  it('the box fit is never farther away than the sphere fit (the sphere contains the box)', () => {
+    for (const view of ['iso', 'front', 'top']) {
+      const a = frameObject(new PerspectiveCamera(45, 1.5), box(), { view }), b = frameObject(new PerspectiveCamera(45, 1.5), box(), { view, fit: 'sphere' });
+      expect(a.distance).toBeLessThanOrEqual(b.distance + 1e-9);
+    }
+  });
+  it('throws on an empty object, an unknown view and an unknown fit', () => {
+    expect(() => frameObject(new PerspectiveCamera(), box(), { fit: /** @type {any} */ ('circle') })).toThrow('unknown fit');
     const cam = new PerspectiveCamera();
     expect(() => frameObject(cam, new Box3())).toThrow('no geometry');
     expect(() => frameObject(cam, box(), { view: /** @type {any} */ ('sideways') })).toThrow('unknown view');

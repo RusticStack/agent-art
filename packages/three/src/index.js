@@ -5,7 +5,7 @@ export { createRenderer, mountNodes, disposeRenderer } from './renderer.js';
 export { contextState, onContextLost, onContextRestored, warmFrames, markFrame, registerBusy, isIdle, idleReport, whenIdle } from './state.js';
 export { loadAsset, readMeta, isLinearFiltered } from './loader.js';
 export { createLightingRig, RIG_NAMES } from './lighting.js';
-export { createPostFX, withSeededRandom } from './postfx.js';
+export { createPostFX } from './postfx.js';
 export { frameObject } from './frame.js';
 export { disposeModel, disposeObject } from './dispose.js';
 export { sunDirection, sunVector } from './sun.js';
@@ -18,6 +18,11 @@ export { sunDirection, sunVector } from './sun.js';
  * @typedef {import('./lighting.js').LightingRig} LightingRig
  * @typedef {import('./lighting.js').RigName} RigName
  * @typedef {import('./lighting.js').RigParams} RigParams
+ * @typedef {import('./loader.js').LoadOptions} LoadOptions
+ * @typedef {import('./lighting.js').RigContext} RigContext
  * @typedef {import('./postfx.js').PostFX} PostFX
+ * @typedef {import('./postfx.js').PostFXOptions} PostFXOptions
+ * @typedef {import('./postfx.js').AOOptions} AOOptions
  * @typedef {import('./frame.js').FrameView} FrameView
+ * @typedef {import('./frame.js').FrameOptions} FrameOptions
  */

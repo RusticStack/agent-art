@@ -123,3 +123,126 @@ describe('createLightingRig', () => {
     expect(scene.children).toHaveLength(0);
   });
 });
+
+describe('rig ownership (shared renderer and scene state)', () => {
+  const R = () => /** @type {any} */ (renderer);
+
+  it('two live rigs on one scene are refused with a clear message; after dispose a new one is fine', () => {
+    const a = createLightingRig('studio', { renderer: R(), scene });
+    expect(() => createLightingRig('interior', { renderer: R(), scene })).toThrow(/already has a live 'studio' rig.*dispose\(\)/);
+    a.dispose();
+    expect(() => createLightingRig('interior', { renderer: R(), scene })).not.toThrow();
+  });
+
+  it('apply the new rig before disposing the old one (different scenes, one renderer): the old dispose leaves the new rig\'s environment, shadows and tone mapping alone', () => {
+    const sceneB = new Scene();
+    const a = createLightingRig('studio', { renderer: R(), scene });
+    a.apply();
+    const b = createLightingRig('exterior_day', { renderer: R(), scene: sceneB });
+    b.apply({ toneMapping: 4, exposure: 1.5 });
+    a.dispose();
+    expect(sceneB.environment).toBe(b.environment); expect(b.environment).not.toBeNull();
+    expect(renderer.shadowMap.enabled).toBe(true);        // b still wants shadows
+    expect(b.info()).toMatchObject({ environment: true, shadows: true });
+    expect(renderer.toneMapping).toBe(4); expect(renderer.toneMappingExposure).toBe(1.5);   // b's, not given back to the creation value yet
+    b.dispose();
+    expect(renderer.shadowMap.enabled).toBe(false);
+  });
+
+  it('the tone mapping and exposure the renderer had are restored when the last rig goes', () => {
+    renderer.toneMapping = 6; renderer.toneMappingExposure = 0.7;   // ACESFilmic, set by the host app
+    const rig = createLightingRig('studio', { renderer: R(), scene });
+    rig.apply({ toneMapping: NeutralToneMapping, exposure: 1.2 });
+    expect(renderer.toneMapping).toBe(NeutralToneMapping);
+    rig.dispose();
+    expect(renderer.toneMapping).toBe(6); expect(renderer.toneMappingExposure).toBe(0.7);
+  });
+
+  it('does not give back a tone mapping somebody else set after the rig did', () => {
+    const rig = createLightingRig('studio', { renderer: R(), scene });
+    rig.apply();
+    renderer.toneMapping = 2;
+    rig.dispose();
+    expect(renderer.toneMapping).toBe(2);
+  });
+
+  it('dispose removes only the environment this rig put on the scene', () => {
+    const rig = createLightingRig('studio', { renderer: R(), scene });
+    rig.apply();
+    expect(scene.environment).not.toBeNull();
+    const theirs = /** @type {any} */ ({ isTexture: true });
+    scene.environment = theirs;                 // the host replaced it
+    rig.dispose();
+    expect(scene.environment).toBe(theirs);
+    const rig2 = createLightingRig('studio', { renderer: R(), scene });
+    rig2.apply({ environment: false });
+    expect(scene.environment).toBe(theirs);     // a rig with no environment of its own does not null the host's
+    rig2.dispose();
+  });
+
+  it('dispose after resetGpu still takes its (now freed) environment off the scene', () => {
+    const rig = createLightingRig('studio', { renderer: R(), scene });
+    rig.apply();
+    rig.resetGpu();
+    rig.dispose();
+    expect(scene.environment).toBeNull();
+  });
+});
+
+describe('shadow casters', () => {
+  const R = () => /** @type {any} */ (renderer);
+  const asset = () => {
+    const root = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial());
+    const glass = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({ transparent: true }));
+    root.add(glass); scene.add(root);
+    return { root, glass };
+  };
+
+  it('without the option a rig does not touch the asset (a rig lights, it does not edit meshes)', () => {
+    const { root } = asset();
+    const rig = createLightingRig('studio', { renderer: R(), scene });
+    rig.apply();
+    expect(root.castShadow).toBe(false);
+  });
+
+  it('the shadowCasters option makes the asset cast and receive; transparent meshes receive only; the ground catcher is untouched', () => {
+    const { root, glass } = asset();
+    const rig = createLightingRig('studio', { renderer: R(), scene, shadowCasters: root });
+    rig.update(root);                          // an Object3D is measured for the key light and ground
+    rig.apply();
+    expect([root.castShadow, root.receiveShadow]).toEqual([true, true]);
+    expect([glass.castShadow, glass.receiveShadow]).toEqual([false, true]);
+    const ground = /** @type {import('three').Mesh} */ (scene.children.find((o) => /** @type {any} */ (o).material?.type === 'ShadowMaterial'));
+    expect(ground.castShadow).toBe(false);
+    expect(rig.keyLight?.castShadow).toBe(true);
+  });
+
+  it('shadows off puts the flags back; setShadowCasters swaps the set; dispose gives every flag back', () => {
+    const a = asset(), b = asset();
+    a.root.receiveShadow = true;   // the file's own value must survive
+    const rig = createLightingRig('studio', { renderer: R(), scene, shadowCasters: [a.root] });
+    rig.apply();
+    expect(a.root.castShadow).toBe(true);
+    rig.apply({ shadows: false });
+    expect([a.root.castShadow, a.root.receiveShadow]).toEqual([false, true]);
+    rig.apply({ shadows: true });
+    rig.setShadowCasters(b.root);
+    expect(a.root.castShadow).toBe(false); expect(b.root.castShadow).toBe(true);
+    rig.setShadowCasters(null);
+    expect(b.root.castShadow).toBe(false);
+    rig.setShadowCasters([a.root, b.root]);
+    expect(a.root.castShadow && b.root.castShadow).toBe(true);
+    rig.dispose();
+    expect([a.root.castShadow, b.root.castShadow, b.root.receiveShadow]).toEqual([false, false, false]);
+    expect(a.root.receiveShadow).toBe(true);
+  });
+
+  it('flipping receiveShadow marks the materials for a program rebuild', () => {
+    const { root } = asset();
+    const rig = createLightingRig('studio', { renderer: R(), scene, shadowCasters: root });
+    const mat = /** @type {any} */ (root.material);
+    const v = mat.version;
+    rig.apply();
+    expect(mat.version).toBeGreaterThan(v);
+  });
+});

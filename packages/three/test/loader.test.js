@@ -1,5 +1,5 @@
 // loadAsset: the source kinds, asset.extras, "obey the file" for texture filters, anisotropy on linear textures, dispose.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshStandardMaterial, NearestFilter, NearestMipmapNearestFilter, Group, Texture,
 } from 'three';
@@ -7,6 +7,7 @@ import {
 vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./fakes.js')).FakeGLTFLoader }));
 import { FakeGLTFLoader } from './fakes.js';
 import { isLinearFiltered, loadAsset, readMeta } from '../src/loader.js';
+import { attachRenderer, detachRenderer } from '../src/registry.js';
 
 /** @type {{ nearest: Texture, linear: Texture, mip: Texture, nmip: Texture, mat: MeshStandardMaterial, geo: BoxGeometry, gltf: any }} */
 let b;
@@ -23,6 +24,16 @@ function build(extras) {
   return gltf;
 }
 const renderer = (max) => /** @type {any} */ ({ capabilities: { getMaxAnisotropy: () => max } });
+/** A tracked renderer (what createRenderer() makes), without WebGL. */
+const tracked = (max = 16) => { const r = /** @type {any} */ ({ domElement: new EventTarget(), capabilities: { getMaxAnisotropy: () => max } }); attachRenderer(r); return r; };
+/** A fetch() that answers with `bytes` in `chunks` pieces. */
+const okFetch = (bytes = 8, chunks = 1) => vi.fn(async (_url, init) => {
+  if (init?.signal?.aborted) throw init.signal.reason;
+  const per = Math.ceil(bytes / chunks);
+  const parts = Array.from({ length: chunks }, (_, i) => new Uint8Array(Math.min(per, bytes - i * per)));
+  return new Response(new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p); c.close(); } }), { headers: { 'content-length': String(bytes) } });
+});
+afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => { FakeGLTFLoader.hooks.build = () => build({ style: 'pixel', class: 'weapon', texel_density: 16, units: 'm', px_per_unit: 16 }); });
 
@@ -47,13 +58,14 @@ describe('loadAsset', () => {
     await loadAsset(new ArrayBuffer(8), { renderer: renderer(16), anisotropy: 2 });
     expect(b.linear.anisotropy).toBe(2);
     await loadAsset(new ArrayBuffer(8), { renderer: renderer(16), anisotropy: 1 });
-    expect(b.linear.anisotropy).toBe(1);   // a consumer can opt out (the web viewer keeps its picture unchanged this way)
+    expect(b.linear.anisotropy).toBe(1);   // a consumer can opt out
     await loadAsset(new ArrayBuffer(8));   // no renderer: no known maximum, nothing set
     expect(b.linear.anisotropy).toBe(1);
   });
 
   it('accepts a URL, an ArrayBuffer, a typed array and a Blob', async () => {
     const calls = [];
+    vi.stubGlobal('fetch', okFetch());
     const orig = FakeGLTFLoader.hooks.build;
     FakeGLTFLoader.hooks.build = () => { calls.push('built'); return orig(); };
     await loadAsset('/a.glb');
@@ -61,6 +73,68 @@ describe('loadAsset', () => {
     await loadAsset(new Uint8Array([1, 2, 3, 4]).subarray(1, 3));
     await loadAsset(new Blob([new Uint8Array(6)]));
     expect(calls).toHaveLength(4);
+  });
+
+  it('the default anisotropy is the package default (8), so a consumer that passes nothing and the viewer agree', async () => {
+    FakeGLTFLoader.hooks.build = () => build(undefined);
+    await loadAsset(new ArrayBuffer(8), { renderer: renderer(16) });
+    expect([b.nearest.anisotropy, b.linear.anisotropy]).toEqual([1, 8]);
+  });
+
+  it('a URL is fetched with the signal, reports progress, and is parsed against its own directory', async () => {
+    const f = okFetch(10, 2); vi.stubGlobal('fetch', f);
+    const seen = [];
+    const ac = new AbortController();
+    const a = await loadAsset('/models/a.glb', { signal: ac.signal, onProgress: (e) => seen.push([e.loaded, e.total]) });
+    expect(f).toHaveBeenCalledWith('/models/a.glb', { signal: ac.signal });
+    expect(seen).toEqual([[5, 10], [10, 10]]);
+    expect(FakeGLTFLoader.last.parseAsync).toHaveBeenCalledWith(expect.any(ArrayBuffer), '/models/');
+    expect(a.scene).toBe(b.gltf.scene);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 404 })));
+    await expect(loadAsset('/missing.glb')).rejects.toThrow('HTTP 404');
+  });
+
+  describe('abort and teardown', () => {
+    it('an already aborted signal rejects before anything is fetched or parsed', async () => {
+      const f = okFetch(); vi.stubGlobal('fetch', f);
+      await expect(loadAsset('/a.glb', { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(loadAsset(new ArrayBuffer(8), { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(f).not.toHaveBeenCalled();
+    });
+    it('aborting during the download rejects with the signal reason', async () => {
+      const ac = new AbortController();
+      vi.stubGlobal('fetch', vi.fn((_u, init) => new Promise((_res, rej) => init.signal.addEventListener('abort', () => rej(init.signal.reason)))));
+      const p = loadAsset('/a.glb', { signal: ac.signal });
+      ac.abort();
+      await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    });
+    it('aborting during the parse rejects and frees what was parsed instead of handing it out', async () => {
+      const ac = new AbortController();
+      FakeGLTFLoader.hooks.build = () => { const g = build(undefined); ac.abort(); return g; };
+      const spies = () => [b.geo, b.mat, b.nearest, b.linear].map((o) => vi.spyOn(o, 'dispose'));
+      let s = [];
+      const orig = FakeGLTFLoader.hooks.build;
+      FakeGLTFLoader.hooks.build = () => { const g = orig(); s = spies(); return g; };
+      await expect(loadAsset(new ArrayBuffer(8), { signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      for (const x of s) expect(x).toHaveBeenCalledTimes(1);
+    });
+    it('a renderer disposed while the load is in flight rejects the load and frees the result (nothing leaks)', async () => {
+      const r = tracked();
+      let s = [];
+      FakeGLTFLoader.hooks.build = () => { const g = build(undefined); s = [b.geo, b.mat, b.nearest, b.linear].map((o) => vi.spyOn(o, 'dispose')); detachRenderer(r); return g; };
+      await expect(loadAsset(new ArrayBuffer(8), { renderer: r })).rejects.toThrow('renderer was disposed');
+      for (const x of s) expect(x).toHaveBeenCalledTimes(1);
+    });
+    it('a renderer that is already disposed is refused up front', async () => {
+      const r = tracked(); detachRenderer(r);
+      const f = okFetch(); vi.stubGlobal('fetch', f);
+      await expect(loadAsset('/a.glb', { renderer: r })).rejects.toThrow('renderer was disposed');
+      expect(f).not.toHaveBeenCalled();
+    });
+    it('a live tracked renderer loads normally', async () => {
+      const a = await loadAsset(new ArrayBuffer(8), { renderer: tracked() });
+      expect(a.scene).toBe(b.gltf.scene);
+    });
   });
 
   it('dispose() frees geometry, material and textures once, and the extra textures it is given', async () => {

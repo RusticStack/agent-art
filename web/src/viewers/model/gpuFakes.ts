@@ -16,7 +16,7 @@ export class FakeRenderer {
   toneMappingExposure = 1;
   autoClear = true;
   shadowMap = { enabled: false, type: THREE.PCFShadowMap as ThreeTypes.ShadowMapType, needsUpdate: false };
-  capabilities = { maxTextureSize: 16384 };
+  capabilities = { maxTextureSize: 16384, getMaxAnisotropy: (): number => 16 };
   info = { memory: { geometries: 0, textures: 0 }, programs: [] as unknown[] };
   render = vi.fn();
   dispose = vi.fn();
@@ -27,6 +27,9 @@ export class FakeRenderer {
   getClearColor = (c: ThreeTypes.Color): ThreeTypes.Color => c;
   getClearAlpha = (): number => 1;
   setSize = vi.fn();
+  target: unknown = null;
+  getRenderTarget = (): unknown => this.target;
+  setRenderTarget = vi.fn((t: unknown) => { this.target = t; });
   constructor(readonly opts: { preserveDrawingBuffer?: boolean } = {}) { FakeRenderer.last = this; }
   getContext() {
     return { RENDERER: 0x1f01, getExtension: (n: string) => (n === 'WEBGL_debug_renderer_info' ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null), getParameter: () => FakeRenderer.gpuName };

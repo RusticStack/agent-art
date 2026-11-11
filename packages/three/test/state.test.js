@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('three', async () => (await import('./fakes.js')).fakeThree());
 vi.mock('three/addons/tsl/WebGLNodesHandler.js', async () => ({ WebGLNodesHandler: (await import('./fakes.js')).FakeNodesHandler }));
 import { FakeRenderer } from './fakes.js';
-import { createRenderer, disposeRenderer, mountNodes, noteComposer } from '../src/renderer.js';
+import { createRenderer, disposeRenderer, mountNodes } from '../src/renderer.js';
 import {
   contextState, idleReport, isIdle, markFrame, onContextLost, onContextRestored, registerBusy, warmFrames, whenIdle,
 } from '../src/state.js';
@@ -140,6 +140,26 @@ describe('whenIdle', () => {
     registerBusy(r, () => true, 'model loading');
     await expect(whenIdle(r, { timeout: 30 })).rejects.toThrow('model loading');
   });
+  it('the deadline is a real timer: it rejects with no animation frames at all (hidden tab), instead of hanging', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);   // never fires
+    const r = /** @type {any} */ (await createRenderer());
+    registerBusy(r, () => true, 'stuck');
+    await expect(whenIdle(r, { timeout: 40 })).rejects.toThrow('stuck');
+  });
+  it('disposing the renderer rejects a pending whenIdle at once, and a disposed renderer is refused', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const r = /** @type {any} */ (await createRenderer());
+    registerBusy(r, () => true);
+    const p = whenIdle(r, { timeout: 60_000 });
+    disposeRenderer(r);
+    await expect(p).rejects.toThrow('disposed');
+    await expect(whenIdle(r, { timeout: 60_000 })).rejects.toThrow('disposed');
+  });
+  it('refuses a renderer that was not made by createRenderer and targets it cannot watch', async () => {
+    await expect(whenIdle(/** @type {any} */ ({ render() {}, domElement: {} }))).rejects.toThrow('not made by createRenderer');
+    await expect(whenIdle(/** @type {any} */ ({}))).rejects.toThrow('cannot watch');
+    await expect(whenIdle(/** @type {any} */ (null))).rejects.toThrow('cannot watch');
+  });
   it('works on a viewer-like object: isIdle(), idle, debugInfo().idle', async () => {
     let n = 0;
     await expect(whenIdle({ isIdle: () => ++n > 3 }, { timeout: 1000 })).resolves.toBeDefined();
@@ -157,15 +177,15 @@ describe('nodes handler', () => {
     expect(r.setNodesHandler).toHaveBeenCalledTimes(1);
     await expect(mountNodes(/** @type {any} */ ({}))).rejects.toThrow('made by createRenderer');
   });
-  it('a composer makes node materials output linear (the S2 workaround) and restores the handler on the way out', async () => {
+  it('node output is decided per render target: converted for the canvas, left alone while a target is bound; the cache key separates the two', async () => {
     const r = /** @type {any} */ (await createRenderer({ nodes: true }));
     const handler = r.setNodesHandler.mock.calls[0][0];
     expect(handler.getOutputCallback(5)).toEqual({ wrapped: 5 });
-    noteComposer(r, 1);
+    expect(handler.customProgramCacheKeyCallback()).toBe('k|screen');
+    r.setRenderTarget({});
     expect(handler.getOutputCallback(5)).toBe(5);
-    noteComposer(r, 1); noteComposer(r, -1);
-    expect(handler.getOutputCallback(5)).toBe(5);   // still one alive
-    noteComposer(r, -1);
+    expect(handler.customProgramCacheKeyCallback()).toBe('k|target');
+    r.setRenderTarget(null);
     expect(handler.getOutputCallback(5)).toEqual({ wrapped: 5 });
   });
 });

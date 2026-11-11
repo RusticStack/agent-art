@@ -100,6 +100,20 @@ describe('ModelViewer with three', () => {
     expect(el.querySelector('img.fallback')).toBeNull();
   });
 
+  it('loads with the runtime package default anisotropy (no viewer override): linear-sampler textures get it, NEAREST ones are left alone', async () => {
+    await mount();
+    expect(built[0].tex.anisotropy).toBe(8);   // new Texture() is LINEAR / LINEAR_MIPMAP_LINEAR; the fake GPU allows 16, the default asks for 8
+    viewer.destroy(); el.remove();
+    gltfHooks.build = () => {
+      const g = buildGltf();
+      const b = built[built.length - 1];
+      b.tex.magFilter = THREE.NearestFilter; b.tex.minFilter = THREE.NearestFilter;   // what every Agent Art pixel-style glb carries
+      return g;
+    };
+    await mount();
+    expect(built[built.length - 1].tex.anisotropy).toBe(1);
+  });
+
   it('Space plays the first clip (renders every frame while playing); W sets wireframe on the materials', async () => {
     await mount();
     expect(viewer.onKey(new KeyboardEvent('keydown', { key: ' ' }), ' ')).toBe(true);

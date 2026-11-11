@@ -11,8 +11,10 @@
 import {
   LinearFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, NearestFilter, NearestMipmapLinearFilter, NearestMipmapNearestFilter,
 } from 'three';
+import { LoaderUtils } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeModel, TEXTURE_KEYS } from './dispose.js';
+import { peekState } from './registry.js';
 
 /**
  * What an Agent Art file says about itself in `asset.extras`; every field is present only when the file has it.
@@ -40,8 +42,11 @@ import { disposeModel, TEXTURE_KEYS } from './dispose.js';
 /**
  * @typedef {object} LoadOptions
  * @property {import('three').WebGLRenderer} [renderer] Used for anisotropy (renderer.capabilities) and, later, decoder support detection.
- * @property {(e: ProgressEvent) => void} [onProgress] Only for URLs.
- * @property {number} [anisotropy] Anisotropy for linear-filtered textures, capped at what the GPU allows. Default 8.
+ * @property {(e: { loaded: number, total: number, lengthComputable: boolean }) => void} [onProgress] Only for URLs.
+ * @property {AbortSignal} [signal] Abort the load: the promise rejects with the signal's reason (an AbortError). Aborting after the
+ *   bytes arrived but before the parse finished also rejects, and the parsed scene is disposed, never handed out.
+ * @property {number} [anisotropy] Anisotropy for linear-filtered textures, capped at what the GPU allows. Default 8. Textures
+ *   with a NEAREST sampler (every pixel-style file Agent Art writes) are never touched, so pixel-style output does not depend on it.
  * @property {string} [basePath] Resolve external resources of a buffer / Blob source against this path. Default ''.
  */
 
@@ -51,7 +56,8 @@ const LINEAR_MIN = [LinearFilter, LinearMipmapNearestFilter, LinearMipmapLinearF
 export const isLinearFiltered = (t) => t.magFilter === LinearFilter && LINEAR_MIN.includes(/** @type {any} */ (t.minFilter)) && !MIPMAP_NEAREST.includes(/** @type {any} */ (t.minFilter));
 
 /**
- * Load a glTF / glb.
+ * Load a glTF / glb. Rejects (and frees what it built) when `opts.signal` aborts or when `opts.renderer` is disposed
+ * while the load is in flight, so a torn-down view never receives, or leaks, an asset.
  * @param {string | ArrayBuffer | ArrayBufferView | Blob} source A URL, the bytes of a .glb / .gltf, or a Blob.
  * @param {LoadOptions} [opts]
  * @returns {Promise<LoadedAsset>}
@@ -64,12 +70,22 @@ export async function loadAsset(source, opts = {}) {
   //  - R2 (layer-blend and decal materials): after the parse, upgrade the standard materials of a file that asks for
   //    runtime materials into node materials (MeshStandardNodeMaterial copy() of the loaded one) before the
   //    anisotropy pass below, and only when createRenderer({ nodes: true }) mounted the handler.
+  const { signal } = opts;
+  const state = opts.renderer ? peekState(opts.renderer) : undefined;
+  throwIfAborted(signal);
+  if (state?.disposed) throw disposedError();
   /** @type {import('three/addons/loaders/GLTFLoader.js').GLTF} */
   let gltf;
-  if (typeof source === 'string') gltf = await loader.loadAsync(source, opts.onProgress);
-  else if (typeof Blob !== 'undefined' && source instanceof Blob) gltf = await loader.parseAsync(await source.arrayBuffer(), opts.basePath ?? '');
+  if (typeof source === 'string') {
+    const bytes = await fetchBytes(source, opts);
+    throwIfAborted(signal);
+    gltf = await loader.parseAsync(bytes, opts.basePath ?? LoaderUtils.extractUrlBase(source));
+  } else if (typeof Blob !== 'undefined' && source instanceof Blob) gltf = await loader.parseAsync(await source.arrayBuffer(), opts.basePath ?? '');
   else if (ArrayBuffer.isView(source)) gltf = await loader.parseAsync(/** @type {ArrayBuffer} */ (source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength)), opts.basePath ?? '');
   else gltf = await loader.parseAsync(/** @type {ArrayBuffer} */ (source), opts.basePath ?? '');
+
+  const stale = signal?.aborted ? (signal.reason ?? abortError()) : state?.disposed ? disposedError() : null;
+  if (stale) { disposeModel(/** @type {any} */ (gltf.scene), /** @type {any} */ ([]), new Set()); throw stale; }
 
   const meta = readMeta(gltf);
   const max = maxAnisotropy(opts.renderer);
@@ -84,6 +100,40 @@ export async function loadAsset(source, opts = {}) {
       return disposeModel(/** @type {any} */ (gltf.scene), /** @type {any} */ (extraTextures), skip);
     },
   };
+}
+
+const abortError = () => new DOMException('The load was aborted', 'AbortError');
+const disposedError = () => new Error('loadAsset: the renderer was disposed while the asset was loading');
+/** @param {AbortSignal | undefined} signal */
+function throwIfAborted(signal) { if (signal?.aborted) throw signal.reason ?? abortError(); }
+
+/**
+ * fetch() the bytes with the signal and progress reports (GLTFLoader's own FileLoader cannot be aborted).
+ * @param {string} url @param {LoadOptions} opts
+ * @returns {Promise<ArrayBuffer>}
+ */
+async function fetchBytes(url, opts) {
+  const res = await fetch(url, { signal: opts.signal });
+  if (!res.ok) throw new Error(`loadAsset: ${url}: HTTP ${res.status}`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  if (!opts.onProgress || !res.body) {
+    const buf = await res.arrayBuffer();
+    opts.onProgress?.({ loaded: buf.byteLength, total: total || buf.byteLength, lengthComputable: true });
+    return buf;
+  }
+  const reader = res.body.getReader();
+  /** @type {Uint8Array[]} */ const chunks = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); loaded += value.length;
+    opts.onProgress({ loaded, total, lengthComputable: total > 0 });
+  }
+  const out = new Uint8Array(loaded);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out.buffer;
 }
 
 /** @param {import('three/addons/loaders/GLTFLoader.js').GLTF} gltf @returns {AssetMeta} */

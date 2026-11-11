@@ -30,6 +30,9 @@ export class FakeRenderer {
   getSize = (/** @type {import('three').Vector2} */ t) => t.set(512, 512);
   getPixelRatio = () => 1;
   setSize = vi.fn();
+  /** The bound render target (null = the canvas). @type {unknown} */ target = null;
+  getRenderTarget = () => this.target;
+  setRenderTarget = vi.fn((/** @type {unknown} */ t) => { this.target = t; });
   /** @param {any} [opts] */
   constructor(opts = {}) { this.opts = opts; FakeRenderer.last = this; }
 }
@@ -52,6 +55,9 @@ export class FakeGTAO {
   enabled = true; output = -1; blendIntensity = 1;
   /** Math.random values the constructor saw, to show what deterministic mode swapped in. */
   randoms = [Math.random(), Math.random()];
+  /** What GTAOPass builds in its constructor: the denoise noise texture and the material that samples it. */
+  pdNoiseTexture = (() => { const t = new THREE.DataTexture(new Uint8Array(4), 1, 1); vi.spyOn(t, 'dispose'); return t; })();
+  pdMaterial = { uniforms: { tNoise: { value: this.pdNoiseTexture } } };
   updateGtaoMaterial = vi.fn(); updatePdMaterial = vi.fn(); dispose = vi.fn();
   constructor() { made.gtao.push(this); }
 }
@@ -64,9 +70,14 @@ export class FakeComposer {
 }
 export class FakeGLTFLoader {
   static hooks = { /** @type {(() => unknown) | null} */ build: null };
-  parseAsync = vi.fn(async () => FakeGLTFLoader.hooks.build?.());
+  /** @type {FakeGLTFLoader} */ static last;
+  constructor() { FakeGLTFLoader.last = this; }
+  parseAsync = vi.fn(async (/** @type {unknown} */ _data, /** @type {string} */ _path) => FakeGLTFLoader.hooks.build?.());
   loadAsync = vi.fn(async () => FakeGLTFLoader.hooks.build?.());
 }
-export class FakeNodesHandler { getOutputCallback = (/** @type {unknown} */ o) => ({ wrapped: o }); }
+export class FakeNodesHandler {
+  getOutputCallback = (/** @type {unknown} */ o) => ({ wrapped: o });
+  customProgramCacheKeyCallback = function () { return 'k'; };
+}
 
 export const fakeThree = () => ({ ...THREE, WebGLRenderer: FakeRenderer, PMREMGenerator: FakePMREM });
