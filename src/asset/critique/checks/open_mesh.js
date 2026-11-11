@@ -22,7 +22,8 @@ export default {
     for (const q of ctx.parts) {
       if (!want(q)) continue;
       const r = topo.get(q.i);
-      if (!r || r.closed) { closed++; continue; }
+      // sealed: watertight, counting edges sealed by another part of a merge:true model
+      if (!r || r.sealed) { closed++; continue; }
       open++;
       if (q.kit) { kit.push({ type: q.kit.type, part: q.kit.part, what: 'open shells', n: 1 }); continue; }
       const what = [r.open && `${r.open} open edge${r.open === 1 ? '' : 's'} (${r.open_len.toFixed(1)} ${ctx.spec.unit})`, r.nonManifold && `${r.nonManifold} non-manifold`, r.flipped && `${r.flipped} flipped`].filter(Boolean).join(', ');
@@ -50,21 +51,22 @@ function closeFix(ctx, q, r) {
   const adv = (pre) => advice(`${pre}${remeshText(ctx)}`);
   if (r.flipped && !r.open && !r.nonManifold) return { cands, advice: adv('mixed winding: ') };
   if (q.target === null || q.target === undefined) return { cands, advice: adv(`${nm(q.label)} comes from ${q.assembly ? `${q.assembly.type} assembly ${JSON.stringify(q.assembly.part)}` : 'a generated part'}: `) };
-  if ((t === 'tube' || t === 'sweep') && p.caps !== true) cands.push(cand(setFix(ctx, q.target, { caps: true })));
-  if (t === 'hull' && p.caps !== undefined && p.caps !== true) cands.push(cand(setFix(ctx, q.target, { caps: true })));
-  if (t === 'lathe' && p.cap === false) cands.push(cand(setFix(ctx, q.target, { cap: true })));
-  if (t === 'revolve' && Number(p.arc ?? 360) < 360) cands.push(cand(setFix(ctx, q.target, { arc: null }), '', ' (a partial revolve, arc < 360, is open at its ends)'));
+  const name = nm(q.label);
+  if ((t === 'tube' || t === 'sweep') && p.caps !== true) cands.push(cand(setFix(ctx, q.target, { caps: true }), `close the ends of ${name} with caps: `));
+  if (t === 'hull' && p.caps !== undefined && p.caps !== true) cands.push(cand(setFix(ctx, q.target, { caps: true }), `close the ends of ${name} with caps: `));
+  if (t === 'lathe' && p.cap === false) cands.push(cand(setFix(ctx, q.target, { cap: true }), `close ${name} with its cap: `));
+  if (t === 'revolve' && Number(p.arc ?? 360) < 360) cands.push(cand(setFix(ctx, q.target, { arc: null }), `make ${name} a whole revolve: `, ' (a partial revolve, arc < 360, is open at its ends)'));
   if (t === 'revolve' && Array.isArray(p.profile) && p.profile.length >= 2) {
     const P = p.profile.map((v) => [Number(v[0]), Number(v[1])]), a = P[0], b = P[P.length - 1];
     const loops = Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
     if (!loops && (a[0] > 1e-6 || b[0] > 1e-6)) {
       const th = Math.max(ctx.spec.unit === 'px' ? 0.5 : 0.002, 0.1 * Math.min(...P.map((v) => v[0]).filter((v) => v > 0)));
       const ring = [...P, ...[...P].reverse().map(([r0, y]) => [Math.max(0, r0 - th), y]), P[0]].map((v) => v.map((x) => rnd(ctx, x)));
-      cands.push(cand(setFix(ctx, q.target, { profile: ring }), '', ' (the profile neither starts and ends on the axis nor loops back: this gives the band a thickness)'));
-      cands.push(cand(setFix(ctx, q.target, { profile: [[0, rnd(ctx, a[1])], ...P.map((v) => v.map((x) => rnd(ctx, x))), [0, rnd(ctx, b[1])]] }), '', ' (closes the profile on the axis: a solid)'));
+      cands.push(cand(setFix(ctx, q.target, { profile: ring }), `give the band ${name} a thickness of ${th} ${ctx.spec.unit}: `, ' (the profile neither starts and ends on the axis nor loops back)'));
+      cands.push(cand(setFix(ctx, q.target, { profile: [[0, rnd(ctx, a[1])], ...P.map((v) => v.map((x) => rnd(ctx, x))), [0, rnd(ctx, b[1])]] }), `close the profile of ${name} on the axis (a solid): `));
     }
   }
   if (t === 'model') return { cands, advice: advice(`fix the placed model: art_asset {action:"critique", name:${JSON.stringify(p.model)}, checks:["open_mesh"]}`) };
-  for (const c of q.merged.map((i) => ctx.parts[i]).filter((c) => c && c.p.boolean_method !== 'robust' && c.target !== null && c.target !== undefined)) cands.push(cand(setFix(ctx, c.target, { boolean_method: 'robust' }), '', ' (the boolean result is open)'));
+  for (const c of q.merged.map((i) => ctx.parts[i]).filter((c) => c && c.p.boolean_method !== 'robust' && c.target !== null && c.target !== undefined)) cands.push(cand(setFix(ctx, c.target, { boolean_method: 'robust' }), `rebuild the boolean of ${nm(c.label)} into ${name} with the robust method: `, ' (the boolean result is open)'));
   return { cands, advice: adv(`${nm(q.label)} stays open with its own options: `) };
 }

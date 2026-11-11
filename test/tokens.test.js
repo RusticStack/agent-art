@@ -77,6 +77,6 @@ test('art_asset: short description, typed per-action schema, help topic within b
   }
   const help = helpText({ topic: 'asset' });
   assert.equal(help, TOPICS.asset);
-  // 6000 before verified fixes (verification, kit assemblies and the one budget documented: 5234 -> 6386 measured); on demand only, not in the tool list
-  assert.ok(help.length < 6600, `asset topic ${help.length} chars`);
+  // on demand only, not in the tool list (review 3 trimmed it back under the original cap: 4678 measured)
+  assert.ok(help.length < 6000, `asset topic ${help.length} chars`);
 });

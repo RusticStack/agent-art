@@ -8,10 +8,15 @@
 // contact faces of parts resting on each other and are not reported. A same-facing overlap with a
 // closed solid part right in front of it (both faces covered, e.g. two parts standing on one deck)
 // is hidden too (metrics.hidden_area). Pairs whose total overlap area is below the class minimum are
-// ignored. Pairs that interpenetrate (ctx.overlapping, from that check) are left to it, pairs inside
-// one kit assembly are the kit's. Fix candidates offset either part (verified before one is shown).
+// ignored. Pairs that interpenetrate (ctx.overlapping, from that check) are left to it unless it keeps
+// them as designed (ctx.overlapKept: a socketed part flush with its seat still flickers), pairs inside
+// one kit assembly are the kit's. Fix candidates offset either part when the move keeps the design
+// (fixes.js moveCheck: no rig node / socket / clip / pose target, centred parts stay centred, an array
+// only when every copy shares the plane); when none does, an unrotated box changes its size along the
+// plane's normal instead (a socketed magazine, a clip-animated door panel). Each is verified before it
+// is shown.
 import { triNormal } from '../../../meshkit.js';
-import { moveFix, advice, cand, nm } from '../fixes.js';
+import { moveFix, setFix, advice, cand, nm, moveWords, landing, moveCheck } from '../fixes.js';
 
 const COS_PAR = Math.cos((3 * Math.PI) / 180);
 
@@ -59,8 +64,10 @@ export default {
         // covered: a closed solid part sits right in front of the shared face (both faces hidden)
         if (same && covered(cc, n)) { hiddenArea += area; continue; }
         const key = pa < pb ? `${pa}|${pb}` : `${pb}|${pa}`;
-        const r = pairs.get(key) || { a: Math.min(pa, pb), b: Math.max(pa, pb), area: 0, same: 0, opp: 0, dist: 0, at: null, best: 0, n: null, ta: -1, tb: -1 };
+        const r = pairs.get(key) || { a: Math.min(pa, pb), b: Math.max(pa, pb), area: 0, same: 0, opp: 0, dist: 0, at: null, best: 0, n: null, ta: -1, tb: -1, ks: new Map() };
         r.area += area; if (same) r.same += area; else r.opp += area;
+        // the copies of each part in the shared plane (a move of a part's at moves them all)
+        for (const [pp, tt] of [[pa, t], [pb, u]]) { const s = r.ks.get(pp) || new Set(); s.add(ctx.pieceOf(tt)?.k ?? 0); r.ks.set(pp, s); }
         r.dist = Math.max(r.dist, far);
         if (area > r.best) { r.best = area; r.at = cc; r.n = pa === r.a || same ? n : n.map((v) => -v); r.ta = pa === r.a ? t : u; r.tb = pa === r.a ? u : t; } // normal of part a's face
         pairs.set(key, r);
@@ -74,8 +81,11 @@ export default {
     for (const r of [...pairs.values()].sort((x, y) => y.area - x.area || x.a - y.a || x.b - y.b)) {
       if (r.area < spec.zfight_area) continue;
       const A = parts[r.a], B = parts[r.b];
-      // the faces of two overlapping parts: interpenetration reports (and fixes) the overlap itself
-      if (ctx.overlapping && ctx.overlapping.has(`${r.a}|${r.b}`)) { suppressed++; continue; }
+      // the faces of two overlapping parts: interpenetration reports (and fixes) the overlap itself;
+      // not when it keeps the pair as designed (a socketed magazine flush with the receiver's top still
+      // flickers there)
+      const key = `${r.a}|${r.b}`;
+      if (ctx.overlapping && ctx.overlapping.has(key) && !ctx.overlapKept?.has(key)) { suppressed++; continue; }
       if (A.kit && B.kit && A.kit.part === B.kit.part) { kit.push({ type: A.kit.type, part: A.kit.part, what: 'overlaps', n: 1 }); continue; }
       const small = vb(A) <= vb(B) ? A : B, other = small === A ? B : A;
       const same = r.same >= r.opp;
@@ -85,13 +95,36 @@ export default {
       const out = (q) => { const n0 = q === A ? nA : nB; return (same ? n0 : n0.map((v) => -v)).map((v) => v * offset); };
       const tri = (q) => ctx.pieceOf(q === A ? r.ta : r.tb);
       const gen = () => {
-        const cands = [];
+        const cands = [], refused = [];
         for (const q of [small, other]) {
           const pc = tri(q);
-          const f = pc ? moveFix(ctx, [{ i: q.i, k: pc.k ?? (pc.n > 1 ? null : 0), d: out(q) }]) : null;
-          if (f) cands.push(cand(f, `offset ${nm(q.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane: `));
+          if (!pc) continue;
+          // the move keeps the design (a rig node, socket / clip / pose target stays; a centred part
+          // stays centred; an array moves only when every copy is in the shared plane)
+          const why = moveCheck(ctx, pc, out(q), { other: q === A ? B : A, copies: { n: r.ks.get(q.i)?.size || 1, of: pc.n || 1 } });
+          if (why) { refused.push(`${nm(q.label)}: ${why}`); continue; }
+          const f = moveFix(ctx, [{ i: q.i, k: pc.k ?? (pc.n > 1 ? null : 0), d: out(q) }]);
+          if (f) cands.push(cand(f, `move ${nm(q.label)} ${moveWords(ctx, out(q))}${landing(f, q.target)} off the plane it shares with ${nm((q === A ? B : A).label)}: `));
         }
-        return { cands, advice: advice(`offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows`) };
+        // no move keeps the design: an unrotated box can change its size along the plane's normal
+        // instead (thinner or thicker by twice the offset; the verification keeps the one that works)
+        if (!cands.length) for (const q of [small, other]) {
+          const sp = q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src] : null;
+          if (!sp || sp.type !== 'box' || sp.rotate || sp.transform || q.target === null || q.target === undefined) continue;
+          const k = [0, 1, 2].reduce((a, j) => (Math.abs(r.n[j]) > Math.abs(r.n[a]) ? j : a), 0);
+          if (Math.abs(r.n[k]) < 0.999) continue;
+          const dim = 'whd'[k], v = Number(sp[dim]);
+          if (!Number.isFinite(v)) continue;
+          for (const dv of [-2 * offset, 2 * offset]) {
+            const nv = Math.round((v + dv) * 1e4) / 1e4;
+            if (nv <= 0) continue;
+            cands.push(cand(setFix(ctx, q.target, { [dim]: nv }), `make ${nm(q.label)} ${(2 * offset).toFixed(3)} ${spec.unit} ${dv < 0 ? 'thinner' : 'thicker'} along ${'xyz'[k]} (${dim} ${v} -> ${nv}) so its face leaves the plane it shares with ${nm((q === A ? B : A).label)}: `));
+          }
+        }
+        const words = refused.length === 2
+          ? `resize ${nm(small.label)} so its face sits ${offset.toFixed(3)} ${spec.unit} inside or outside ${nm(other.label)} (only one face shows there); no move keeps the design (${refused.join('; ')})`
+          : `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows${refused.length ? ` (${refused.join('; ')})` : ''}`;
+        return { cands, advice: advice(words) };
       };
       issues.push({
         severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },

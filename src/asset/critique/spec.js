@@ -89,6 +89,9 @@ export function critiqueSpec(def, { style: so, class: co, diag = 0 } = {}) {
     // moved face no longer fights and the part still touches (every class has contact >= 2 x zfight)
     zfight_offset: (Math.max(m.zfight * U, 1e-5 * diag) + Math.max(m.contact * U, 1e-4 * diag)) / 2,
     zfight_area: m.zfight_area * U * U,
+    // a shallow graze: an overlap whose way out along its contact normal is under 15% of the part's
+    // extent along it and under 10 cm (a few px): moved out along the normal
+    graze: 0.1 * U, graze_share: 0.15,
     sharp_share: m.sharp_share,
     reference_distance: m.reference_distance * U,
     // a check skips (with the reason) above this many triangles; art_asset critique {max_triangles}

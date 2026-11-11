@@ -1,19 +1,30 @@
-// sharp_edges: share of the hard-edge length that is razor sharp (no bevel).
+// sharp_edges: parts whose exposed hard edges are mostly razor sharp (no bevel), judged part by part.
 //
 // Edges are welded by position, per part. An edge shared by two triangles of one part is HARD when
 // its dihedral angle exceeds the class crease angle AND the shading normals split across it (smooth
-// shaded facets, like the sides of a cylinder, are not edges). A hard edge is BEVELLED when one of
-// its two faces is a narrow strip, i.e. the face polygon reaches no further than
-// max(4 x class bevel width, 1/5 of the part's smallest side) from the edge line, and the angle is at
-// most 60 deg (a chamfer splits a corner; a 90 deg edge beside a thin side is a plate rim, still
-// sharp). Every other hard edge is SHARP. Edges buried inside another closed part or lying within
-// the contact distance of another part (seams where parts meet) do not count: only the outside of
-// the asset is judged. Boundary (open) edges are counted separately (open_mesh reports them).
+// shaded facets, like the sides of a cylinder, are not edges); a concave (valley) edge is not judged.
+// A hard edge is BEVELLED when one of its two faces is a narrow strip, i.e. the face polygon reaches
+// no further than max(4 x class bevel width, 1/5 of the part's smallest side) from the edge line, and
+// the angle is at most BEVEL_TURN (a chamfer splits a corner; a 90 deg edge beside a thin side is a
+// plate rim, still sharp). Every other hard edge is SHARP. Edges buried inside another closed part or
+// lying within the contact distance of another part (seams where parts meet) do not count: only the
+// outside of the asset is judged. A PART is sharp when the sharp share of its own exposed hard-edge
+// length is over the class limit: other parts never dilute it. Boundary (open) edges are counted
+// separately (open_mesh reports them).
 import { NON_SOLID } from '../context.js';
 import { triNormal } from '../../../meshkit.js';
 import { bevelFix, advice, cand, setCmd } from '../fixes.js';
 
 const DEG = 180 / Math.PI;
+/**
+ * Largest turn of a bevel edge (deg). A 45 deg chamfer splits a 90 deg corner; scaled non-uniformly it
+ * splits it unevenly (e.g. 18 + 72), still a bevel; a 90 deg edge beside a thin side is a plate rim.
+ */
+export const BEVEL_TURN = 75;
+/** A part this share of the class reference distance across (or bigger) weighs fully. */
+export const SHARP_VIEW = 0.25;
+/** Score weight of a sharp part at full size (times its size share, at least 0.2). */
+const SHARP_WEIGHT = { error: 10, warning: 5 };
 
 export default {
   id: 'sharp_edges',
@@ -48,13 +59,13 @@ export default {
         if (j === pi) continue;
         const q = parts[j];
         if (!q.tris.length || NON_SOLID.has(q.type)) continue;
-        if (q.bvh.closest(m, spec.contact)) return false;
+        if (q.bvh.near(m, spec.contact)) return false;
         if (q.solid && topo.get(j)?.closed && ctx.inside(q, m, true)) return false;
       }
       return true;
     };
     const per = new Map();
-    let hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0;
+    let hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0, concave = 0;
     const kitEdges = new Map();
     let truncated = 0, ne = 0;
     const E = ctx.edges();
@@ -68,6 +79,11 @@ export default {
       const [t1, t2] = e.ts, n1 = unit(t1), n2 = unit(t2), c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
       if (c >= cosC) continue;
       if (ang(cn(t1, e.a), cn(t2, e.a)) < 8 && ang(cn(t1, e.b), cn(t2, e.b)) < 8) continue; // smooth shaded
+      // a concave edge (a valley: where a joined part meets its target, an inner corner) catches no
+      // highlight and takes no bevel: not judged
+      const far = (t) => { for (let k = 0; k < 3; k++) { const v = S.T[t * 3 + k]; if (v !== e.a && v !== e.b) return ctx.point(v); } return null; };
+      const o2 = far(t2);
+      if (o2 && n1[0] * (o2[0] - A[0]) + n1[1] * (o2[1] - A[1]) + n1[2] * (o2[2] - A[2]) > 1e-9 * Math.max(1, L)) { concave += L; continue; }
       const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2];
       const key = `${e.pi}|${mid.map((v) => v.toFixed(4)).join(',')}`;
       let ex = exposedCache.get(key);
@@ -75,7 +91,7 @@ export default {
       if (!ex) { hidden += L; continue; }
       const deg = Math.acos(Math.max(-1, Math.min(1, c))) * DEG;
       const narrow = Math.max(4 * spec.bevel_width, 0.2 * minDim[e.pi]);
-      const isBevel = deg <= 60 && (reach(t1, A, B) <= narrow || reach(t2, A, B) <= narrow);
+      const isBevel = deg <= BEVEL_TURN && (reach(t1, A, B) <= narrow || reach(t2, A, B) <= narrow);
       // kit assemblies: their own metric (kit_sharp_share), not the score
       if (q.kit) { kitHard += L; if (!isBevel) { kitSharp += L; const k = `${q.kit.type}|${q.kit.part}`; kitEdges.set(k, (kitEdges.get(k) || 0) + 1); } continue; }
       const r = per.get(e.pi) || { hard: 0, sharp: 0, edges: 0, worst: 0, at: null };
@@ -86,26 +102,29 @@ export default {
       if (L > r.worst) { r.worst = L; r.at = mid; }
     }
     const share = hard > 0 ? sharp / hard : 0;
-    const over = Math.max(0, share - spec.sharp_share) / Math.max(1e-9, 1 - spec.sharp_share);
     const issues = [];
-    if (share > spec.sharp_share) {
-      const sev = share > Math.min(0.95, 2 * spec.sharp_share) ? 'error' : 'warning';
-      for (const [pi, r] of [...per].filter(([, r]) => r.sharp > 0).sort((a, b) => b[1].sharp - a[1].sharp || a[0] - b[0])) {
-        const q = parts[pi];
-        issues.push({
-          severity: r.sharp / sharp >= 0.1 ? sev : 'warning', part: q.label, where: { at: r.at },
-          measure: { sharp_len: r.sharp, hard_len: r.hard, share: r.sharp / r.hard, edges: r.edges, of_model_sharp: r.sharp / sharp },
-          message: `${r.edges} razor-sharp edge${r.edges === 1 ? '' : 's'} (${(100 * r.sharp / r.hard).toFixed(0)}% of its hard-edge length, ${(100 * r.sharp / sharp).toFixed(0)}% of the model's sharp length): reads as low poly`,
-          _key: `sharp_edges|${q.label}`, _labels: [q.label], _gen: () => softenCandidates(ctx, q), _rank: r.sharp,
-        });
-      }
+    // per part: a part is sharp when the razor-sharp share of ITS exposed hard-edge length is over the
+    // class limit; other parts never dilute it. It weighs by its size against the class view size
+    // (SHARP_VIEW of the reference distance): a big sharp part is an error, a small one a warning.
+    const view = SHARP_VIEW * spec.reference_distance;
+    let sharpParts = 0;
+    for (const [pi, r] of [...per].filter(([, r]) => r.sharp > 0 && r.sharp / r.hard > spec.sharp_share).sort((a, b) => b[1].sharp - a[1].sharp || a[0] - b[0])) {
+      const q = parts[pi], b = q.bounds;
+      const size = b ? Math.max(...[0, 1, 2].map((k) => b.max[k] - b.min[k])) : 0, rel = Math.min(1, size / view);
+      const sev = rel >= 0.5 ? 'error' : 'warning';
+      sharpParts++;
+      issues.push({
+        severity: sev, part: q.label, where: { at: r.at },
+        measure: { sharp_len: r.sharp, hard_len: r.hard, share: r.sharp / r.hard, edges: r.edges, size, of_model_sharp: r.sharp / sharp },
+        message: `${r.edges} razor-sharp edge${r.edges === 1 ? '' : 's'} (${(100 * r.sharp / r.hard).toFixed(0)}% of its hard-edge length; limit ${Math.round(100 * spec.sharp_share)}%): reads as low poly`,
+        _key: `sharp_edges|${q.label}`, _labels: [q.label], _gen: () => softenCandidates(ctx, q), _rank: r.sharp,
+        _weight: SHARP_WEIGHT[sev] * Math.max(0.2, rel),
+      });
     }
     const kit = [...kitEdges].map(([k, n]) => { const [type, part] = k.split('|'); return { type, part, what: 'sharp edges', n }; });
     return {
       issues, kit,
-      // the score loses up to 35 points in proportion to how far the share is over the class limit
-      penalty: 35 * over,
-      metrics: { share, limit: spec.sharp_share, crease_angle: spec.crease_angle, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, hidden_len: hidden, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
+      metrics: { sharp_parts: sharpParts, share, limit: spec.sharp_share, crease_angle: spec.crease_angle, view_size: view, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, hidden_len: hidden, concave_len: concave, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
     };
   },
 };
@@ -117,11 +136,12 @@ export default {
 function softenCandidates(ctx, q) {
   const f = bevelFix(ctx, q);
   if (f.kind !== 'command') return { cands: [], advice: f };
-  const cands = [cand(f)];
+  const what = (g, o) => { const p = g.apply.args.set[String(o.target)]; return p?.bevel !== undefined ? `bevel ${p.bevel} ${ctx.spec.unit}` : 'chamfered rims'; };
+  const cands = [cand(f, `soften the edges of ${JSON.stringify(q.label)} (${what(f, q)}): `)];
   const pad = ctx.spec.contact, b = q.bounds;
   const touching = b ? ctx.parts.filter((o) => o !== q && o.solid && o.bounds && [0, 1, 2].every((k) => o.bounds.min[k] <= b.max[k] + pad && o.bounds.max[k] >= b.min[k] - pad)) : [];
-  const set = { ...f.apply.args.set };
-  for (const o of touching) { const g = bevelFix(ctx, o); if (g.kind === 'command') Object.assign(set, g.apply.args.set); }
-  if (Object.keys(set).length > 1) cands.push(cand(setCmd(ctx, set), '', ' (softens the parts it touches too: their edges show once it is chamfered)'));
-  return { cands, advice: advice(`soften the edges of ${JSON.stringify(q.label)}: ${f.text} (did not verify)`) };
+  const set = { ...f.apply.args.set }, also = [];
+  for (const o of touching) { const g = bevelFix(ctx, o); if (g.kind === 'command') { Object.assign(set, g.apply.args.set); also.push(`${JSON.stringify(o.label)} (${what(g, o)})`); } }
+  if (Object.keys(set).length > 1) cands.push(cand(setCmd(ctx, set), `soften the edges of ${JSON.stringify(q.label)} (${what(f, q)}) and of the parts it touches, ${also.join(', ')}: `, ' (their edges show once it is chamfered)'));
+  return { cands, advice: advice(`soften the edges of ${JSON.stringify(q.label)} by hand: ${f.apply.args.set[String(q.target)]?.bevel !== undefined ? 'a bevel' : 'a chamfered profile'} did not verify`) };
 }

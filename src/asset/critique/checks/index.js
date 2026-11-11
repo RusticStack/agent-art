@@ -2,11 +2,12 @@
 //   { id, title, geometry?: true (pixel style: reported as info, no score loss), cost?: "text",
 //     max_triangles?: n, applies(ctx) -> true | "why not", run(ctx) -> {issues, metrics, penalty?} }
 // Issues: {severity, part?|parts?, copy?|copies?, where?:{at}|{bbox}, measure:{numbers}, message,
-// fix, fix_kind, apply?, _rank?} with the fix fields from ../fixes.js fields(): fix_kind "command"
-// (apply = {tool, args}, the same call as the text; applying it must clear the issue: the
-// convergence test runs every corpus model to zero) or "advice". id defaults to the check id;
-// _rank orders issues inside the check, bigger first. penalty (0..35) replaces the default score
-// loss (15 per error, 5 per warning). The context is critiqueContext() in ../context.js (parts,
+// _key, _labels, _gen() -> {cands, advice}, _rank?, _weight?, _shape?}: the critique (../index.js)
+// verifies the candidates of the issues it shows and writes fix, fix_kind, apply?, verified?. id
+// defaults to the check id; _rank orders issues inside the check, bigger first; _weight replaces the
+// default score weight of the issue (15 per error, 5 per warning, 0 per info); _shape groups alike
+// issues ("x37 similar"). Long loops call ctx.tick() (it stops the check at the time budget).
+// The context is critiqueContext() in ../context.js (parts,
 // pieces = mirror / array copies, ctx.pi(t) with boolean cutters folded into their targets);
 // exact triangle queries are in ../geom.js.
 //

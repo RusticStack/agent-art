@@ -8,6 +8,8 @@
 // one that is strictly better (the issue gone, nothing new, the score not lower) as the command, with
 // verified:{score_after, issues_after}; when none verifies, the advice; when the time budget runs out
 // first, the advice marked unverified. Issues carry the result as {fix, fix_kind, apply?, verified?}.
+import { HOOKS } from './hooks.js';
+
 const js = (v) => JSON.stringify(v);
 /** A part label in prose: part 12 | "name". */
 export const nm = (l) => (typeof l === 'number' ? `part ${l}` : JSON.stringify(l));
@@ -41,7 +43,8 @@ export const remeshText = (ctx) => `art_model remesh {name:${js(ctx.def0.name)},
  * move maps onto no stored edit or two moves of one stored part disagree.
  */
 export function moveFix(ctx, moves, { cutters = true } = {}) {
-  const all = moves.map(({ i, k, d }) => ({ i, k, d }));
+  const sc = HOOKS.mutant === 'short_moves' ? 0.8 : 1;
+  const all = moves.map(({ i, k, d }) => ({ i, k, d: d.map((v) => v * sc) }));
   if (cutters) for (const m of moves) for (const c of ctx.parts[m.i]?.merged || []) if (!all.some((x) => x.i === c)) all.push({ i: c, k: 0, d: m.d });
   const set = {};
   for (const { i, k, d } of all) {
@@ -51,20 +54,114 @@ export function moveFix(ctx, moves, { cutters = true } = {}) {
     if (prev && js(prev) !== js(ms.patch)) return null;
     set[ms.target] = ms.patch;
   }
+  // a stored part centred on the model's x = 0 / z = 0 plane stays centred: its own at, and the whole
+  // set of parts and copies it makes (a radial ring, a joined pair) must not shift off the plane
+  for (const [t, patch] of Object.entries(set)) {
+    const s = /^\d+$/.test(t) ? Number(t) : ctx.def0.parts.findIndex((p) => p && p.name === t);
+    const sp = ctx.def0.parts[s];
+    if (!sp) continue;
+    const at0 = sp.transform?.translate ?? sp.transform?.at ?? sp.at ?? [0, 0, 0], at1 = patch.transform?.translate ?? patch.transform?.at ?? patch.at;
+    if (at1) for (const k of [0, 2]) if (Math.abs(Number(at0[k] ?? 0)) < 1e-9 && Math.abs(at1[k]) > 1e-9) return null;
+    const qs = ctx.parts.filter((q) => q.src === s && q.bounds);
+    if (!qs.length) continue;
+    const mn = [0, 1, 2].map((k) => Math.min(...qs.map((q) => q.bounds.min[k]))), mx = [0, 1, 2].map((k) => Math.max(...qs.map((q) => q.bounds.max[k])));
+    const shift = ctx.built.shift || [0, 0, 0], size = Math.max(...[0, 1, 2].map((k) => mx[k] - mn[k]));
+    const centred = [0, 2].filter((k) => Math.abs((mn[k] + mx[k]) / 2 - shift[k]) <= Math.max(ctx.spec.contact, 1e-3 * size));
+    if (!centred.length) continue;
+    const m = ctx.placementShift(s, patch);
+    if (m && centred.some((k) => Math.abs(m[k]) > Math.max(1e-6, 1e-5 * size))) return null;
+  }
   return setCmd(ctx, set);
 }
 
+const AXIS_WORDS = [['right', 'left'], ['up', 'down'], ['forward', 'back']];
+/** A move in plain words: "0.4 px up (+y)", "1.2 px along [0.71,0.71,0]". */
+export function moveWords(ctx, d) {
+  const L = Math.hypot(...d);
+  if (L < 1e-12) return `0 ${ctx.spec.unit}`;
+  const u = d.map((v) => v / L);
+  let k = 0;
+  for (let j = 1; j < 3; j++) if (Math.abs(u[j]) > Math.abs(u[k])) k = j;
+  if (Math.abs(u[k]) > 0.9995) return `${rnd(ctx, L)} ${ctx.spec.unit} ${AXIS_WORDS[k][u[k] > 0 ? 0 : 1]} (${u[k] > 0 ? '+' : '-'}${'xyz'[k]})`;
+  return `${rnd(ctx, L)} ${ctx.spec.unit} along [${u.map((v) => Math.round(v * 100) / 100 || 0).join(',')}]`;
+}
+/** A unit direction in words: "+y", "-x", "[0.17,0.98,0]". */
+export function dirName(u) {
+  let k = 0;
+  for (let j = 1; j < 3; j++) if (Math.abs(u[j]) > Math.abs(u[k])) k = j;
+  return Math.abs(u[k]) > 0.9995 ? `${u[k] > 0 ? '+' : '-'}${'xyz'[k]}` : `[${u.map((v) => Math.round(v * 100) / 100 || 0).join(',')}]`;
+}
+/** Where a move command puts a stored part, in words: "to at [16,0,0]" / "to lift 0.5". */
+export function landing(f, target) {
+  const p = f?.apply?.args?.set?.[String(target)];
+  if (!p) return '';
+  if (p.at) return ` to at [${p.at.join(',')}]`;
+  if (p.transform) { const t = p.transform.translate ?? p.transform.at; if (t) return ` to ${p.transform.translate ? 'translate' : 'at'} [${t.join(',')}]`; }
+  if (p.on_hull) return ` to lift ${p.on_hull.lift}`;
+  return '';
+}
+
+const centre = (b) => [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2);
+/** Which face of box ob the point c is outside of most: axis * 2 + (positive side ? 1 : 0). */
+const sideOf = (c, ob) => {
+  let best = -1, out = 0;
+  for (let k = 0; k < 3; k++) {
+    const h = Math.max(1e-9, (ob.max[k] - ob.min[k]) / 2), r = (c[k] - (ob.max[k] + ob.min[k]) / 2) / h;
+    if (Math.abs(r) > best + 1e-9) { best = Math.abs(r); out = k * 2 + (r > 0 ? 1 : 0); }
+  }
+  return out;
+};
+/** Share of a piece's own size a design-keeping move may take (interpenetration; floating: 1 = its size). */
+export const MOVE_FRACTION = 0.25;
+/**
+ * Does a move of piece pc by d keep the design? null when it does, else why not (in words): longer
+ * than frac of the piece's extent along the move, taking a centred part off its centre plane (x = 0 /
+ * z = 0 of the model, or the centre of the part it meets), changing which face of `other` it sits on,
+ * moving a rig node / socket / clip / pose target (rig:true), or moving every copy of an array /
+ * mirror when only some are in the issue (copies: {n in the issue, of all}).
+ */
+export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig = true, size = null, copies = null } = {}) {
+  const L = Math.hypot(...d);
+  if (L < 1e-12) return null;
+  // a move of an arrayed / mirrored part moves every copy: not when only some of them are in the issue
+  // (the others would leave the places they were designed for)
+  if (copies && copies.of > 1 && copies.n < copies.of) return `it would move all ${copies.of} copies of ${nm(pc.q.label)}, and only ${copies.n} ${copies.n === 1 ? 'is' : 'are'} in this overlap`;
+  // the part's own size: its largest extent (a thin plate may slide off its thickness)
+  const b = pc.bounds, ext = [0, 1, 2].map((k) => b.max[k] - b.min[k]);
+  const own = size ?? Math.max(...ext);
+  if (L > frac * own + 1e-9) return `the move (${rnd(ctx, L)} ${ctx.spec.unit}) is more than ${Math.round(frac * 100)}% of its size (${rnd(ctx, own)} ${ctx.spec.unit})`;
+  // centred: within the contact distance of the plane; any drift off it (beyond rounding) breaks it
+  const tol = Math.max(ctx.spec.contact, 1e-3 * Math.max(...ext)), drift = Math.max(1e-6, 1e-5 * Math.max(...ext));
+  const c = centre(b), shift = ctx.built.shift || [0, 0, 0];
+  for (const k of [0, 2]) if (Math.abs(c[k] - shift[k]) <= tol && Math.abs(d[k]) > drift) return `it is centred on the model's ${'xyz'[k]} = 0 plane and the move takes it off`;
+  if (other && other.bounds) {
+    // centred on the other part across the move: a sideways drift breaks it (along the move it cannot stay)
+    const oc = centre(other.bounds);
+    let main = 0;
+    for (let k = 1; k < 3; k++) if (Math.abs(d[k]) > Math.abs(d[main])) main = k;
+    for (let k = 0; k < 3; k++) if (k !== main && Math.abs(c[k] - oc[k]) <= tol && Math.abs(d[k]) > drift) return `it is centred on ${nm(other.label)} along ${'xyz'[k]} and the move takes it off`;
+    if (sideOf(c, other.bounds) !== sideOf(c.map((v, k) => v + d[k]), other.bounds)) return `it would end up on another face of ${nm(other.label)}`;
+  }
+  if (rig) { const w = rigBound(ctx, pc.q); if (w) return `${nm(pc.q.label)} is kept where it is: ${w}`; }
+  return null;
+}
+
 /** Parts a union must not swallow: rig nodes (parent links), socket / clip / pose targets. */
-export function rigBound(ctx, q) {
+export function rigBound(ctx, q) { return rigKind(ctx, q)?.why ?? null; }
+/**
+ * How a part is bound to the rig: {kind: parent | is_parent | socket | clip | pose, why} | null.
+ * parent / clip / pose: it moves on its own (animated); is_parent / socket: others hang on it.
+ */
+export function rigKind(ctx, q) {
   const name = q.p?.name ?? (q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src]?.name : undefined);
-  if (q.p?.parent !== undefined && q.p?.parent !== null) return 'it has a parent (rig node)';
+  if (q.p?.parent !== undefined && q.p?.parent !== null) return { kind: 'parent', why: 'it has a parent (rig node)' };
   if (name === undefined || name === null) return null;
   const d = ctx.def0;
-  if ((d.parts || []).some((p) => p && p.parent === name)) return 'it is a parent of other parts (rig node)';
   const mentions = (o) => o && JSON.stringify(o).includes(js(name));
-  if (mentions(d.sockets)) return 'a socket refers to it';
-  if (mentions(d.clips)) return 'a clip animates it';
-  if (mentions(d.poses)) return 'a pose moves it';
+  if (mentions(d.clips)) return { kind: 'clip', why: 'a clip animates it' };
+  if (mentions(d.poses)) return { kind: 'pose', why: 'a pose moves it' };
+  if ((d.parts || []).some((p) => p && p.parent === name)) return { kind: 'is_parent', why: 'it is a parent of other parts (rig node)' };
+  if (mentions(d.sockets)) return { kind: 'socket', why: 'a socket refers to it' };
   return null;
 }
 /** See-through: glass, opacity < 1, transmission, double-sided cards. */
@@ -72,13 +169,17 @@ export const seeThrough = (q) => !!(q.seeThrough || q.p?.transmission || (q.p?.m
 
 /**
  * Join B into A with a boolean union: null when not allowed (an assembly part, a see-through part:
- * the union strips the inner walls so you would see into the opaque one; a rig node, socket, clip or
- * pose target: it must stay a separate part), else {f, why}. The text says what it does to the model.
+ * the union strips the inner walls so you would see into the opaque one; B a rig node, socket, clip
+ * or pose target: it must stay a separate part; A animated (a parent link, a clip or pose): B would
+ * start moving with it), else {f, why, rig?}. The text says what it does to the model.
  */
 export function unionFix(ctx, A, B) {
   if (B.target === null || B.target === undefined || A.target === null || A.target === undefined) return { f: null, why: 'one of them is generated by an assembly' };
   if (seeThrough(A) || seeThrough(B)) return { f: null, why: `${nm(seeThrough(A) ? A.label : B.label)} is see-through (a union strips the walls between them)` };
-  for (const q of [A, B]) { const w = rigBound(ctx, q); if (w) return { f: null, why: `${nm(q.label)} must stay a separate part: ${w}` }; }
+  const rb = rigKind(ctx, B);
+  if (rb) return { f: null, rig: true, why: `${nm(B.label)} must stay a separate part: ${rb.why}` };
+  const ra = rigKind(ctx, A);
+  if (ra && ['parent', 'clip', 'pose'].includes(ra.kind)) return { f: null, rig: true, why: `${nm(A.label)} moves on its own (${ra.why}): ${nm(B.label)} would start moving with it` };
   return { f: setFix(ctx, B.target, { boolean: 'union', target: A.target }), why: null };
 }
 
@@ -90,9 +191,11 @@ export const CHAMFER_TURN = 58;
 /** Bevel width to suggest for a part: the class bevel, at least 6% of its smallest side, at most 14% (still a narrow strip). */
 export function bevelFor(ctx, q) {
   const b = q.bounds, dim = b ? Math.min(...[0, 1, 2].map((k) => b.max[k] - b.min[k]).filter((v) => v > 1e-6)) : 1;
-  const w = Math.min(Math.max(ctx.spec.bevel_width, 0.06 * dim), 0.14 * dim);
-  const step = ctx.spec.unit === 'px' ? 0.25 : 0.001;
-  return Math.max(step, Math.round(w / step) * step);
+  const cap = 0.14 * dim, w = Math.min(Math.max(ctx.spec.bevel_width, 0.06 * dim), cap);
+  const step = ctx.spec.unit === 'px' ? 0.25 : 0.001, fine = ctx.spec.unit === 'px' ? 0.001 : 0.00001;
+  // the step never overrides the cap: a part thinner than ~2 steps gets a finer bevel (rounded down)
+  if (cap >= step) return Math.max(step, Math.min(Math.floor(cap / step) * step, Math.round(w / step) * step));
+  return Math.max(fine, Number((Math.floor(w / fine + 1e-9) * fine).toFixed(5)));
 }
 
 /**

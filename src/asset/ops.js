@@ -19,15 +19,26 @@ export function critiqueBuild(I, engine, def, tex) {
 /** I: {getModel(engine, name), build(engine, def, opts)} from modelops.js. */
 export function assetOps(I) {
   return {
-    /** art_asset critique {name, checks?, full?, style?, class?, max_triangles?, budget_ms?} */
+    /** art_asset critique {name, checks?, full?, offset?, part?, style?, class?, max_triangles?, budget_ms?} */
     asset_critique(a) {
       if (a.style !== undefined && a.style !== 'pixel' && a.style !== 'smooth') throw new Error('critique: style must be "pixel" or "smooth" (judge the model as that style)');
       const def = I.getModel(this, a.name);
+      if (a.offset !== undefined && !(Number.isInteger(Number(a.offset)) && Number(a.offset) >= 0)) throw new Error('critique: offset must be a whole number >= 0 (the issue to start the page at)');
+      if (a.part !== undefined && a.part !== null) {
+        const names = (def.parts || []).map((p, i) => (p && p.name !== undefined ? String(p.name) : String(i)));
+        // assembly parts read "<assembly>/<type>#<i>"
+        if (!names.includes(String(a.part)) && !String(a.part).includes('/')) throw new Error(`critique: no part ${JSON.stringify(a.part)} in ${JSON.stringify(a.name)} (parts: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ', ...' : ''})`);
+      }
       const started_at = performance.now();
       const built = critiqueBuild(I, this, def);
       const build_ms = performance.now() - started_at;
+      // progress since the last critique of this model (in memory, this engine only)
+      if (!this._critiqueProgress) this._critiqueProgress = new Map();
+      const key = `${a.name}|${a.style ?? ''}|${a.class ?? ''}`;
       // fix verification rebuilds candidate definitions in memory (the textures of the first build reused)
-      return runCritique(def, built, { ...a, started_at, build_ms, rebuild: (d) => critiqueBuild(I, this, d, built.tex) });
+      const r = runCritique(def, built, { ...a, started_at, build_ms, previous: this._critiqueProgress.get(key), rebuild: (d) => critiqueBuild(I, this, d, built.tex) });
+      if (r.progress && !r.incomplete && a.offset === undefined && a.part === undefined) this._critiqueProgress.set(key, r.progress);
+      return r;
     },
   };
 }

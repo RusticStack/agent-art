@@ -173,7 +173,7 @@ export function enclosed(S, A, B, off, inside, skin) {
     if (seen.has(v)) continue;
     seen.add(v);
     const p = [S.P[v * 3] + off[0], S.P[v * 3 + 1] + off[1], S.P[v * 3 + 2] + off[2]];
-    if (A.bvh.closest(p, skin)) continue;
+    if (A.bvh.near(p, skin)) continue;
     return inside(A, p);
   }
   return false;
@@ -189,13 +189,22 @@ export function deepPoint(S, A, B, off, inside, skin, cap = 1500) {
   if ([0, 1, 2].some((k) => mx[k] - mn[k] <= 0)) return false;
   const ts = B.bvh.overlap(mn.map((v, k) => v - off[k]), mx.map((v, k) => v - off[k]));
   const step = Math.max(1, Math.floor(ts.length / cap));
+  // corners, edge middles and the centroid of each triangle (one scratch array: this is the hot loop)
+  // (the same arithmetic as before: corners, a + (b - a) * 0.5 for the edge middles, the plain mean)
+  const V = new Float64Array(9), p = [0, 0, 0];
+  const at = (j, k) => (j < 3 ? V[j * 3 + k] : j < 6 ? V[(j - 3) * 3 + k] + (V[((j - 2) % 3) * 3 + k] - V[(j - 3) * 3 + k]) * 0.5 : (V[k] + V[3 + k] + V[6 + k]) / 3);
   for (let x = 0; x < ts.length; x += step) {
-    const V = triPts(S, ts[x], off);
-    const pts = [...V, lerp(V[0], V[1], 0.5), lerp(V[1], V[2], 0.5), lerp(V[2], V[0], 0.5), [0, 1, 2].map((k) => (V[0][k] + V[1][k] + V[2][k]) / 3)];
-    for (const p of pts) {
-      if ([0, 1, 2].some((k) => p[k] < mn[k] || p[k] > mx[k])) continue;
-      if (A.bvh.closest(p, skin)) continue;
-      if (inside(A, p)) return true;
+    const t = ts[x];
+    for (let c = 0; c < 3; c++) { const v = S.T[t * 3 + c] * 3; V[c * 3] = S.P[v] + off[0]; V[c * 3 + 1] = S.P[v + 1] + off[1]; V[c * 3 + 2] = S.P[v + 2] + off[2]; }
+    for (let j = 0; j < 7; j++) {
+      let out = false;
+      for (let k = 0; k < 3; k++) {
+        p[k] = at(j, k);
+        if (p[k] < mn[k] || p[k] > mx[k]) { out = true; break; }
+      }
+      if (out) continue;
+      if (A.bvh.near(p, skin)) continue;
+      if (inside(A, [p[0], p[1], p[2]])) return true;
     }
   }
   return false;
@@ -216,6 +225,120 @@ export function piecesOverlap(S, A, B, off, inside, eps, skin, cap = 1500) {
 const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 /**
+ * Contact normals of an overlap of piece B into piece A, and how far B must travel along each to leave
+ * A. Candidate normals: the outward normals of A's triangles that B's surface crosses, and the
+ * reversed normals of B's crossed triangles (clustered within 3 deg, weighted by area). For a normal
+ * n the distance s is the longest way out along n (a ray to the far surface) of the points of B inside
+ * A (its corners, points along its crossing edges, the crossings themselves) and of A inside B
+ * (backwards). width = B's extent along n. -> [{n, s, width, w (crossed area)}] shortest s first ([] when
+ * one is inside the other; when no edge crosses a face strictly but corners are inside and part of B
+ * is outside, the six axes are the candidates, w 0).
+ */
+export function contactMoves(S, A, B, inside, eps, cap = 400) {
+  const mn = [0, 1, 2].map((k) => Math.max(A.bounds.min[k], B.bounds.min[k]) - eps), mx = [0, 1, 2].map((k) => Math.min(A.bounds.max[k], B.bounds.max[k]) + eps);
+  if ([0, 1, 2].some((k) => mx[k] < mn[k])) return [];
+  const normals = [];
+  const unitN = (V) => { const n = cross(sub(V[1], V[0]), sub(V[2], V[0])), L = Math.hypot(n[0], n[1], n[2]); return L < 1e-12 ? null : { u: n.map((v) => v / L), a: L / 2 }; };
+  const add = (V, sg) => {
+    const r = unitN(V);
+    if (!r) return;
+    const u = r.u.map((v) => sg * v);
+    const c = normals.find((x) => dot(x.n, u) > 0.99863);
+    if (c) c.w += r.a; else normals.push({ n: u, w: r.a });
+  };
+  // crossings: an edge of B through a face of A (a point of B on A's surface: it leaves A at once when
+  // B moves out through that face, else it crosses A), and an edge of A through a face of B
+  const xB = [], xA = [];
+  const tbs = B.bvh.overlap(mn, mx), step = Math.max(1, Math.ceil(tbs.length / cap));
+  for (let x = 0; x < tbs.length; x += step) {
+    const VB = triPts(S, tbs[x]), [lo, hi] = triBox(VB, eps);
+    for (const ta of A.bvh.overlap(lo, hi)) {
+      const VA = triPts(S, ta);
+      let hit = false;
+      for (let k = 0; k < 3; k++) {
+        const p = segCross(VB[k], VB[(k + 1) % 3], VA[0], VA[1], VA[2], eps);
+        if (p) { hit = true; if (xB.length < 4 * cap) xB.push({ p, n: unitN(VA)?.u, a: VB[k], e: sub(VB[(k + 1) % 3], VB[k]) }); }
+        const q = segCross(VA[k], VA[(k + 1) % 3], VB[0], VB[1], VB[2], eps);
+        if (q) { hit = true; if (xA.length < 4 * cap) xA.push({ p: q, n: unitN(VB)?.u, a: VA[k], e: sub(VA[(k + 1) % 3], VA[k]) }); }
+      }
+      if (hit) { add(VA, 1); add(VB, -1); }
+    }
+  }
+  // the main contact normals only (a curved face crossed facet by facet gives one per facet)
+  normals.sort((a, b) => b.w - a.w);
+  normals.splice(6);
+  // corners of one piece inside the other (in the shared box)
+  const corners = (P, Q) => {
+    const out = [], seen = new Set(), ts = P.bvh.overlap(mn, mx), st = Math.max(1, Math.ceil(ts.length / cap));
+    for (let x = 0; x < ts.length; x += st) for (let c = 0; c < 3; c++) {
+      const v = S.T[ts[x] * 3 + c];
+      if (seen.has(v)) continue;
+      seen.add(v);
+      const p = [S.P[v * 3], S.P[v * 3 + 1], S.P[v * 3 + 2]];
+      if ([0, 1, 2].every((k) => p[k] >= mn[k] && p[k] <= mx[k]) && inside(Q, p)) out.push(p);
+    }
+    return out;
+  };
+  const bIn = corners(B, A), aIn = corners(A, B);
+  if (!normals.length) {
+    // no edge crosses a face strictly: edges that end on the other's face (a chamfer sunk exactly to
+    // where its side walls begin) still leave corners inside. When part of B is outside A (no
+    // containment), the six axes are the candidate normals
+    if (!bIn.length && !aIn.length) return [];
+    const ts = B.bvh.overlap(B.bounds.min, B.bounds.max), st = Math.max(1, Math.ceil(ts.length / cap));
+    let outside = false;
+    for (let x = 0; x < ts.length && !outside; x += st) for (let c = 0; c < 3 && !outside; c++) {
+      const v = S.T[ts[x] * 3 + c], p = [S.P[v * 3], S.P[v * 3 + 1], S.P[v * 3 + 2]];
+      if (!inside(A, p) && !A.bvh.near(p, eps * 10)) outside = true;
+    }
+    if (!outside) return [];
+    for (const n of DIRS) normals.push({ n, w: 0 });
+  }
+  // points along each crossing edge, between its crossings: a beam through a block has no corner
+  // inside it, but its edges are, and the deepest point of an edge inside a part can lie between the
+  // crossings (the way out along n is concave along a segment, not largest at its ends)
+  const along = (list, Q, out) => {
+    const byEdge = new Map();
+    for (const x of list) {
+      const e = x.e, L2 = dot(e, e);
+      if (L2 < 1e-18) continue;
+      const k = `${x.a.map((v) => v.toFixed(6)).join(',')}|${e.map((v) => v.toFixed(6)).join(',')}`;
+      const r = byEdge.get(k) || { a: x.a, e, ts: [] };
+      r.ts.push(dot(sub(x.p, x.a), e) / L2);
+      byEdge.set(k, r);
+    }
+    let n = 0;
+    for (const { a, e, ts } of byEdge.values()) {
+      const t = [0, ...ts.sort((u, v) => u - v), 1];
+      for (let i = 0; i + 1 < t.length && n < 8 * cap; i++) for (const f of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+        const p = a.map((v, k) => v + e[k] * (t[i] + (t[i + 1] - t[i]) * f));
+        n++;
+        if ([0, 1, 2].every((k) => p[k] >= mn[k] && p[k] <= mx[k]) && inside(Q, p)) out.push(p);
+      }
+    }
+  };
+  along(xB, A, bIn); along(xA, B, aIn);
+  // B's extent along a direction (its corners, sampled)
+  const vs = [], seenB = new Set(), stB = Math.max(1, Math.ceil(B.tris.length / (4 * cap)));
+  for (let x = 0; x < B.tris.length; x += stB) for (let c = 0; c < 3; c++) { const v = S.T[B.tris[x] * 3 + c]; if (!seenB.has(v)) { seenB.add(v); vs.push([S.P[v * 3], S.P[v * 3 + 1], S.P[v * 3 + 2]]); } }
+  const out = [];
+  for (const { n, w } of normals) {
+    let s = 0;
+    const back = n.map((v) => -v);
+    for (const p of bIn) { const t = A.bvh.first(p, n); if (Number.isFinite(t)) s = Math.max(s, t); }
+    for (const p of aIn) { const t = B.bvh.first(p, back); if (Number.isFinite(t)) s = Math.max(s, t); }
+    // crossing points: B's on A's face must cross A unless n leaves through that face (and A's on B's)
+    const nudge = Math.max(eps, 1e-7);
+    for (const { p, n: f } of xB) if (f && dot(f, n) < -1e-9) { const t = A.bvh.first(p.map((v, k) => v + n[k] * nudge), n); if (Number.isFinite(t)) s = Math.max(s, t + nudge); }
+    for (const { p, n: f } of xA) if (f && dot(f, back) < -1e-9) { const t = B.bvh.first(p.map((v, k) => v + back[k] * nudge), back); if (Number.isFinite(t)) s = Math.max(s, t + nudge); }
+    let lo = Infinity, hi = -Infinity;
+    for (const v of vs) { const d = dot(v, n); if (d < lo) lo = d; if (d > hi) hi = d; }
+    out.push({ n, s, width: Math.max(0, hi - lo), w });
+  }
+  return out.filter((c) => c.s > 0).sort((a, b) => a.s - b.s || b.w - a.w);
+}
+
+/**
  * Axis moves of piece B that clear piece A, measured on the real triangles, for each of the six axis
  * directions: the box clearance clears for sure; a bisection down to `prec` finds the smallest clear
  * distance, then the distance snaps onto true face contact (a vertex plane of B meeting a vertex plane
@@ -224,7 +347,23 @@ const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1
  * overlapping:true skips the test at distance 0 (the caller knows they overlap); deadline (ms,
  * performance.now()) stops the bisections (the box clearance is used for what is left).
  */
-export function separation(S, A, B, { inside, eps, skin, prec, dirs = DIRS, overlapping = false, deadline = Infinity }) {
+export function separation(S, A, B, { inside, eps, skin, prec, dirs = DIRS, overlapping = false, deadline = Infinity, shortest = false }) {
+  // shortest:true wants only the shortest distance (a depth, no move): no snapping, and a direction is
+  // searched only below the best one so far
+  if (shortest) {
+    let best = Infinity;
+    for (const u of dirs) {
+      const k = u.findIndex((v) => v !== 0), sg = u[k];
+      const h0 = sg > 0 ? A.bounds.max[k] - B.bounds.min[k] : B.bounds.max[k] - A.bounds.min[k];
+      if (h0 <= 0) return { s: 0 };
+      const clear = (s) => !piecesOverlap(S, A, B, u.map((v) => v * s), inside, eps, skin, 400);
+      let hi = Math.min(h0, best), lo = 0;
+      if (hi < h0 && !clear(hi)) continue;
+      for (let it = 0; it < 40 && hi - lo > prec && performance.now() <= deadline; it++) { const m = (lo + hi) / 2; if (clear(m)) hi = m; else lo = m; }
+      best = hi;
+    }
+    return { s: best };
+  }
   const out = [];
   const planes = (P, k) => {
     const v = new Set();
@@ -254,6 +393,20 @@ export function separation(S, A, B, { inside, eps, skin, prec, dirs = DIRS, over
   out.sort((x, y) => x.s - y.s);
   const r = out[0];
   return { d: r.dir.map((v) => v * r.s), s: r.s, axis: r.dir.findIndex((v) => v !== 0), dir: r.dir, candidates: out };
+}
+
+/**
+ * Does some axis move of B no longer than dist clear A (the cheap question separation answers in full:
+ * one overlap test per direction instead of a bisection)?
+ */
+export function clearsWithin(S, A, B, { inside, eps, skin, dist, dirs = DIRS }) {
+  for (const u of dirs) {
+    const k = u.findIndex((v) => v !== 0), sg = u[k];
+    const h0 = sg > 0 ? A.bounds.max[k] - B.bounds.min[k] : B.bounds.max[k] - A.bounds.min[k];
+    if (h0 <= dist) return true;
+    if (!piecesOverlap(S, A, B, u.map((v) => v * dist), inside, eps, skin, 400)) return true;
+  }
+  return false;
 }
 
 /** Inverse of a 3x3 matrix given as rows [[a,b,c],[d,e,f],[g,h,i]] (null when singular). */

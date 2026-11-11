@@ -7,6 +7,11 @@ import { expandDef, ASSEMBLIES } from '../../kitparts.js';
 import { soupOf, TriBVH, ekey, INSIDE_DIRS } from '../../meshkit.js';
 import { inv3 } from './geom.js';
 
+/** Thrown by ctx.tick() past the deadline: the check stops (evaluate reports it unfinished: budget). */
+export class BudgetStop extends Error {
+  constructor() { super('time budget'); this.budget = true; }
+}
+
 /**
  * Part types that are not solid shells: lights, markers, cards, decals, neon, holograms. They may
  * float, are not tested for volume overlap and need not be closed.
@@ -72,7 +77,8 @@ class BoxIndex {
 export function critiqueContext(def0, built, spec, opts = {}) {
   const def = built.def ?? expandDef(def0);
   const mesh = built.mesh;
-  const S = soupOf(mesh);
+  // (inside the call's deadline: past it the weld stops, flagged budget, and no check starts)
+  const S = soupOf(mesh, { deadline: Number.isFinite(opts.deadline) ? opts.deadline : Infinity });
   const nParts = def.parts.length;
   const lists = Array.from({ length: nParts }, () => []);
   const bparts = new Map((built.parts || []).map((r) => [r.i, r]));
@@ -177,22 +183,27 @@ export function critiqueContext(def0, built, spec, opts = {}) {
   };
   let pieceList = null, pieceIx = null;
   const buildPieces = () => {
-    pieceList = []; pieceIx = new Int32Array(S.nt).fill(-1);
+    const list = [], ix = new Int32Array(S.nt).fill(-1), per = new Map();
     for (const q of parts) {
-      q.pieces = [];
+      ctx.tick();
+      const mine = [];
+      per.set(q, mine);
       if (!q.tris.length) continue;
       const split = splitCopies(q), n = bparts.get(q.i)?.copies || 1;
       (split || [q.tris]).forEach((tris, k) => {
         const pc = {
-          id: pieceList.length, q, k: split ? k : null, n, tris, bounds: split ? boundsOf(tris) : q.bounds, label: q.label,
+          id: list.length, q, k: split ? k : null, n, tris, bounds: split ? boundsOf(tris) : q.bounds, label: q.label,
           _bvh: null,
           get bvh() { if (!this._bvh) this._bvh = split ? new TriBVH(S.P, S.T, this.tris) : q.bvh; return this._bvh; },
         };
-        for (const t of tris) pieceIx[t] = pc.id;
-        pieceList.push(pc);
-        q.pieces.push(pc);
+        for (const t of tris) ix[t] = pc.id;
+        list.push(pc);
+        mine.push(pc);
       });
     }
+    // set only when complete (a budget stop leaves nothing half built)
+    for (const [q, mine] of per) q.pieces = mine;
+    pieceList = list; pieceIx = ix;
   };
   // ---- moves: how a stored parameter moves one copy of an expanded part ----
   /** World translation of copy k of expanded part i when the stored definition is d0 (null: not placeable). */
@@ -247,12 +258,14 @@ export function critiqueContext(def0, built, spec, opts = {}) {
   };
   // ---- shells: connected pieces of geometry (welded vertices), for the floating check ----
   let compList = null;
-  const buildComponents = () => {
-    compList = [];
+  const buildComponents = () => { compList = shellsOfPieces(); };
+  const shellsOfPieces = () => {
+    const compList = [];
     if (!pieceList) buildPieces();
     const par = new Int32Array(S.np).fill(-1);
     const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
     for (const pc of pieceList) {
+      ctx.tick();
       for (const t of pc.tris) for (let c = 0; c < 3; c++) { const v = S.T[t * 3 + c]; if (par[v] < 0) par[v] = v; }
       for (const t of pc.tris) { const a = find(S.T[t * 3]); for (let c = 1; c < 3; c++) { const b = find(S.T[t * 3 + c]); if (a !== b) par[b] = a; } }
       const by = new Map();
@@ -273,28 +286,37 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       // reset the vertices of this piece (pieces of other parts may share welded vertices)
       for (const t of pc.tris) for (let c = 0; c < 3; c++) par[S.T[t * 3 + c]] = -1;
     }
+    return compList;
   };
-  let edges = null, boxIdx = null, allBvh = null, topo = null;
+  let edges = null, boxIdx = null, allBvh = null, topo = null, ticks = 0;
   const ctx = {
-    def0, def, built, mesh, soup: S, parts, spec, opts, diag, orphan,
+    def0, def, built, mesh, soup: S, parts, spec, opts, diag, orphan, deadline: Infinity,
     bounds: finite ? { min: lo, max: hi } : null,
-    /** Per-part edges welded by position: [{a, b, pi, ts:[tri ids of that part on the edge]}]. */
+    /** Call in long loops: past the deadline it throws BudgetStop (the check is then unfinished). */
+    tick() { if ((++ticks & 255) === 0 && performance.now() > ctx.deadline) throw new BudgetStop(); },
+    /** Per-part edges welded by position: [{a, b, pi, ts:[tri ids of that part on the edge], all? (every triangle on it, when parts share it)}]. */
     edges() {
       if (edges) return edges;
       const E = new Map();
-      for (let t = 0; t < S.nt; t++) for (let k = 0; k < 3; k++) {
-        const a = S.T[t * 3 + k], b = S.T[t * 3 + ((k + 1) % 3)], key = ekey(a, b, S.np);
-        const l = E.get(key);
-        if (l) l.push(t); else E.set(key, [t]);
+      for (let t = 0; t < S.nt; t++) {
+        if ((t & 4095) === 0) ctx.tick();
+        for (let k = 0; k < 3; k++) {
+          const a = S.T[t * 3 + k], b = S.T[t * 3 + ((k + 1) % 3)], key = ekey(a, b, S.np);
+          const l = E.get(key);
+          if (l) l.push(t); else E.set(key, [t]);
+        }
       }
-      edges = [];
+      const out = [];
+      let n = 0;
       for (const [key, ts] of E) {
+        if ((++n & 4095) === 0) ctx.tick();
         const a = Math.floor(key / S.np), b = key % S.np;
-        if (ts.length === 1 || ts.every((t) => PI[t] === PI[ts[0]])) { edges.push({ a, b, pi: PI[ts[0]], ts }); continue; }
+        if (ts.length === 1 || ts.every((t) => PI[t] === PI[ts[0]])) { out.push({ a, b, pi: PI[ts[0]], ts }); continue; }
         const by = new Map();
         for (const t of ts) { const pi = PI[t]; const l = by.get(pi); if (l) l.push(t); else by.set(pi, [t]); }
-        for (const [pi, l] of by) edges.push({ a, b, pi, ts: l });
+        for (const [pi, l] of by) out.push({ a, b, pi, ts: l, all: ts });
       }
+      edges = out;
       return edges;
     },
     /**
@@ -303,14 +325,19 @@ export function critiqueContext(def0, built, spec, opts = {}) {
      * edge of the part is a split edge of a watertight shell, not a hole); nonManifold = edges with
      * more than two triangles whose windings do not cancel; touching = such edges whose windings
      * cancel (copies sharing an edge: still watertight); flipped = two triangles, same direction.
-     * -> Map pi -> {open, open_len, nonManifold, flipped, touching, closed, at}
+     * merge:true models drop the faces where parts touch: a boundary edge on another part's surface
+     * is joined (sealed by that part), not open. closed = watertight on its own (inside tests);
+     * sealed = watertight counting the joined edges (open_mesh).
+     * -> Map pi -> {open, open_len, joined, nonManifold, flipped, touching, closed, sealed, at}
      */
     topology() {
       if (topo) return topo;
-      topo = new Map();
-      const get = (pi) => { let r = topo.get(pi); if (!r) { r = { open: 0, open_len: 0, nonManifold: 0, flipped: 0, touching: 0, bnd: [] }; topo.set(pi, r); } return r; };
+      const T0 = new Map();
+      const get = (pi) => { let r = T0.get(pi); if (!r) { r = { open: 0, open_len: 0, joined: 0, nonManifold: 0, flipped: 0, touching: 0, bnd: [] }; T0.set(pi, r); } return r; };
       const dir = (t, a, b) => { for (let k = 0; k < 3; k++) { const x = S.T[t * 3 + k], y = S.T[t * 3 + ((k + 1) % 3)]; if (x === a && y === b) return 1; if (x === b && y === a) return -1; } return 0; };
+      let n = 0;
       for (const e of ctx.edges()) {
+        if ((++n & 4095) === 0) ctx.tick();
         if (e.pi < 0) continue;
         const r = get(e.pi);
         if (e.ts.length === 1) { r.bnd.push(e); continue; }
@@ -318,7 +345,18 @@ export function critiqueContext(def0, built, spec, opts = {}) {
         for (const t of e.ts) s += dir(t, e.a, e.b);
         if (e.ts.length === 2) { if (s !== 0) r.flipped++; } else if (s === 0) r.touching++; else r.nonManifold++;
       }
-      for (const [, r] of topo) {
+      const merged = !!def0.merge;
+      for (const [pi, r] of T0) {
+        ctx.tick();
+        if (merged && r.bnd.length) {
+          // sealed by another part: the edge lies on its surface (the touching faces were dropped)
+          r.bnd = r.bnd.filter((e) => {
+            const P = ctx.point(e.a), Q = ctx.point(e.b), m = [0, 1, 2].map((k) => (P[k] + Q[k]) / 2), L = Math.hypot(Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]);
+            const on = ctx.boxes().at(m, 1e-3).some((j) => j !== pi && parts[j].tris.length && parts[j].bvh.near(m, 1e-3 * Math.max(1, L)));
+            if (on) r.joined++;
+            return !on;
+          });
+        }
         const segs = r.bnd.map((e) => [ctx.point(e.a), ctx.point(e.b)]);
         const covered = (m, j) => segs.some(([P, Q], k) => {
           if (k === j) return false;
@@ -338,8 +376,10 @@ export function critiqueContext(def0, built, spec, opts = {}) {
           if (!r.at) r.at = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2, (P[2] + Q[2]) / 2];
         });
         delete r.bnd;
-        r.closed = r.open === 0 && r.nonManifold === 0 && r.flipped === 0;
+        r.sealed = r.open === 0 && r.nonManifold === 0 && r.flipped === 0;
+        r.closed = r.sealed && r.joined === 0;
       }
+      topo = T0;
       return topo;
     },
     /** Box index over solid-or-not parts with geometry. */
@@ -362,6 +402,30 @@ export function critiqueContext(def0, built, spec, opts = {}) {
     components() { if (!compList) buildComponents(); return compList; },
     /** Stored edit moving copy k of expanded part i by d (see moveSet). */
     moveSet: (i, k, d) => moveSet(i, k, d),
+    /**
+     * Mean world shift of every copy of every part a stored part makes, when its stored fields take
+     * patch: [dx, dy, dz] | null (not placeable). A radial array whose centre moves shifts as a whole.
+     */
+    placementShift(s, patch) {
+      const sp = def0.parts[s];
+      if (!sp || !src) return null;
+      const np = { ...sp };
+      for (const [f, v] of Object.entries(patch)) if (v === null) delete np[f]; else np[f] = v;
+      const d1 = { ...def0, parts: def0.parts.map((p, j) => (j === s ? np : p)) };
+      const sum = [0, 0, 0];
+      let n = 0;
+      for (let i = 0; i < parts.length; i++) {
+        if (src[i] !== s) continue;
+        const copies = bparts.get(i)?.copies || 1;
+        for (let k = 0; k < copies; k++) {
+          const a = transOf(def0, i, k), b = transOf(d1, i, k);
+          if (!a || !b) return null;
+          for (let c = 0; c < 3; c++) sum[c] += b[c] - a[c];
+          n++;
+        }
+      }
+      return n ? sum.map((v) => v / n) : null;
+    },
     label: (i) => parts[i]?.label ?? i,
     point: (i) => [S.P[i * 3], S.P[i * 3 + 1], S.P[i * 3 + 2]],
   };
