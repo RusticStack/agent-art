@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { tokens as nameTokens } from './names.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, '..', '..');
@@ -69,7 +70,7 @@ export function listBriefs() {
   return fs.readdirSync(BRIEF_DIR).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')).sort();
 }
 
-export const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'components_min', 'rig_nodes_min', 'clips_min', 'part', 'socket', 'modules', 'walkable'];
+export const REQ_TYPES = ['size_longest_m', 'size_axis_m', 'triangles', 'components_min', 'rig_nodes_min', 'clips_min', 'part', 'blobs', 'markings', 'transparent_part', 'socket', 'modules', 'walkable'];
 /** Structural check of a brief file; throws with the first problem. */
 export function validateBrief(b, id) {
   const bad = (m) => { throw new Error(`brief ${id}: ${m}`); };
@@ -83,8 +84,11 @@ export function validateBrief(b, id) {
   for (const r of b.requirements) {
     if (!r.id || seen.has(r.id)) bad(`requirement ids must be unique (got "${r.id}")`);
     seen.add(r.id);
-    if ((r.type === 'part' || r.type === 'socket') && !(r.names?.length || r.tokens?.length)) bad('requirement ' + r.id + ': a part needs names (exact) or tokens (whole-token synonyms)');
     if (!REQ_TYPES.includes(r.type)) bad(`requirement ${r.id}: unknown type "${r.type}" (types: ${REQ_TYPES.join(', ')})`);
+    if ((r.type === 'part' || r.type === 'socket' || r.type === 'modules') && !r.names?.length) bad(`requirement ${r.id}: a ${r.type} needs the exact names the prompt dictates`);
+    if (r.tokens !== undefined || r.open_tokens !== undefined) bad(`requirement ${r.id}: name synonyms are not allowed; use dictated names (with aliases) or measure the geometry`);
+    if (['blobs', 'markings', 'transparent_part'].includes(r.type) && r.names) bad(`requirement ${r.id}: a ${r.type} is found by geometry, not by name`);
+    if (typeof r.say !== 'string' || !r.say.trim()) bad(`requirement ${r.id}: "say" (the plain sentence the subject is shown) is required`);
   }
   if (!Array.isArray(b.soft)) bad('"soft" must be an array of reviewer criteria');
   if (!b.budget?.max_calls) bad('budget.max_calls is required');
@@ -92,6 +96,36 @@ export function validateBrief(b, id) {
 }
 
 export const primaryOf = (brief) => brief.deliverables.models.find((m) => m.role === 'primary');
+
+/**
+ * The names the prompt dictates, per model, with the word hints the wrapper uses to say "`mag` looks like
+ * `magazine`" when `done` runs: {model: {parts:[{name, hints}], sockets:[{name, hints}]}}.
+ */
+export function dictatedOf(brief) {
+  const model = primaryOf(brief).name;
+  const out = { parts: [], sockets: [] };
+  for (const r of brief.requirements) {
+    if (!r.names?.length || !['part', 'socket', 'modules'].includes(r.type)) continue;
+    const list = r.type === 'socket' ? out.sockets : out.parts;
+    for (const name of r.names) {
+      if (list.some((x) => x.name === name)) continue;
+      const hints = [...new Set([...nameTokens(name), ...(r.aliases || []).flatMap(nameTokens), ...(r.aliases || []).map((a) => String(a).toLowerCase())])];
+      list.push({ name, hints });
+    }
+  }
+  return { [model]: out };
+}
+
+/** The measured-rules section of the subject prompt: what the checker looks at, in plain words (no hidden rules). */
+export function measuredNote(brief) {
+  const lines = brief.requirements.map((r) => `- ${r.say}`);
+  return `## What is measured on the exported .glb
+
+A program measures the file you export (not your description). Exact names are asked for only where this brief says so (a name that is close but not exact still counts, with a small deduction); everything else is measured on the geometry. The pieces it counts must be separate pieces of the model, visible from outside, attached to the main body (touching it, directly or through other pieces), and each piece counts for one thing only.
+
+${lines.join('\n')}
+`;
+}
 
 /** Tool version and git state of the checkout the harness runs from. */
 export function toolVersion() {

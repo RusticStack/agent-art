@@ -17,20 +17,21 @@ const sum = (xs) => xs.reduce((s, x) => s + (x || 0), 0);
 const TOKEN_CHARS = 3.5; // characters per token for the control-log estimate (same order as src/usage.js)
 
 /**
- * Cross-check the control log against the tool's debug usage records of the same session.
+ * Cross-check the control log against the tool's debug usage records in the run's workspace (every record counts: the
+ * workspace is the run's own, so a record the wrapper did not make is a call made outside it).
  * Only `tool` invocations that reached the tool are logged by the CLI as calls (`op`, `batch`, `help`
  * and `tools` are not), so those are what is compared. -> {matched:[[controlRecord, debugRecord]], flags:[], ...}
  */
 export function crosscheck(calls, debugRecs, { slackMs = 1500 } = {}) {
   const dbg = debugRecs.filter((r) => r.type === 'call');
-  const mine = calls.filter((c) => c.sub === 'tool' && c.reached && !c.timed_out);
+  const mine = calls.filter((c) => c.sub === 'tool' && c.reached);
   const used = new Set();
   const matched = [];
   const missing = [];
   for (const c of mine) {
     const a = Date.parse(c.t0) - slackMs, b = Date.parse(c.t1) + slackMs;
     const i = dbg.findIndex((d, k) => !used.has(k) && d.tool === c.tool && Date.parse(d.ts) >= a && Date.parse(d.ts) <= b);
-    if (i < 0) missing.push(c); else { used.add(i); matched.push([c, dbg[i]]); }
+    if (i < 0) { if (!c.timed_out) missing.push(c); } else { used.add(i); matched.push([c, dbg[i]]); } // a call that timed out may or may not have been logged
   }
   const extra = dbg.filter((_, k) => !used.has(k));
   const flags = [];
@@ -49,7 +50,7 @@ export function processMetrics({ records, manifest, home }) {
   const errs = calls.filter((c) => c.exit !== 0);
   const dir = path.join(home, 'debug');
   let debugRecs = [];
-  try { debugRecs = fs.existsSync(dir) ? readUsage([dir]).filter((r) => r.session === manifest.run_id) : []; } catch { debugRecs = []; }
+  try { debugRecs = fs.existsSync(dir) ? readUsage([dir]) : []; } catch { debugRecs = []; }
   const cx = crosscheck(calls, debugRecs);
   const toolCalls = calls.filter((c) => c.sub === 'tool' && c.reached);
   if (!debugRecs.length && toolCalls.length) cx.flags.unshift('the tool wrote no debug usage log for this run (home/debug is missing or empty): token enrichment is unavailable');

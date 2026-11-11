@@ -2,7 +2,7 @@
   "id": "rifle",
   "title": "Sci-fi rifle with a detachable magazine and an optic",
   "class": "weapon",
-  "prompt": "I need a hero weapon for my sci-fi shooter: an original assault rifle that the player carries in first person and sees up close, so it has to hold up at close range.\n\nGive it a distinctive silhouette (not a generic box gun): a receiver, a barrel with some kind of muzzle device, a handguard, a pistol grip and a stock. The magazine must be a separate piece that I can detach and animate for reloads; call that piece `magazine`. Mount an optic on top of the receiver and call it `optic`; it needs a visible lens. My game code spawns shots from an attachment point at the end of the barrel, so the model needs a point called `muzzle` there.\n\nReal-world length is about 90 cm. Use the agent-art tools. Name the model `rifle` and export it as a .glb when you are happy with it.",
+  "prompt": "I need a hero weapon for my sci-fi shooter: an original assault rifle that the player carries in first person and sees up close, so it has to hold up at close range.\n\nGive it a distinctive silhouette (not a generic box gun): a receiver, a barrel with some kind of muzzle device, a handguard, a pistol grip and a stock. The magazine must be a separate piece that I can detach and animate for reloads; name that piece exactly `magazine`. Mount an optic on top of the receiver and name it exactly `optic`; it needs a visible lens. My game code spawns shots from an attachment point at the end of the barrel, so the model needs an attachment point named exactly `muzzle` there.\n\nReal-world length is about 90 cm. Use the agent-art tools. Name the model `rifle` and export it as a .glb when you are happy with it.",
   "deliverables": {
     "models": [
       {
@@ -27,13 +27,17 @@
       "type": "size_longest_m",
       "min": 0.55,
       "max": 1.3,
-      "why": "a rifle of about 0.9 m"
+      "weight": 0.5,
+      "why": "about 90 cm",
+      "say": "The longest side of the model is between 0.55 m and 1.3 m."
     },
     {
       "id": "triangles",
       "type": "triangles",
       "min": 120,
-      "why": "more than a few boxes"
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 120 triangles."
     },
     {
       "id": "magazine",
@@ -42,12 +46,17 @@
       "names": [
         "magazine"
       ],
+      "aliases": [
+        "mag",
+        "clip"
+      ],
       "min_visible": 0.008,
       "position": {
         "axis": "y",
         "max": 0.55
       },
-      "why": "a separate, visible magazine in the lower half of the weapon"
+      "why": "a separate magazine in the lower half",
+      "say": "A piece named exactly `magazine` in the lower part of the rifle, showing at least 0.8% of the view."
     },
     {
       "id": "optic",
@@ -56,12 +65,17 @@
       "names": [
         "optic"
       ],
+      "aliases": [
+        "scope",
+        "sight"
+      ],
       "min_visible": 0.004,
       "position": {
         "axis": "y",
         "min": 0.5
       },
-      "why": "a separate, visible optic in the upper half of the weapon"
+      "why": "an optic on top",
+      "say": "A piece named exactly `optic` in the upper part of the rifle, showing at least 0.4% of the view."
     },
     {
       "id": "muzzle",
@@ -70,19 +84,26 @@
       "names": [
         "muzzle"
       ],
+      "aliases": [
+        "muzzle_point",
+        "barrel_end",
+        "barrel_tip"
+      ],
       "position": {
         "axis": "long",
         "either_end": 0.12
       },
       "near": 0.12,
-      "why": "a named point at the end of the barrel"
+      "why": "an attachment point at the end of the barrel",
+      "say": "An attachment point (socket) named exactly `muzzle` within the outer 12% of the rifle's length and close to its geometry."
     },
     {
       "id": "detail",
       "type": "components_min",
       "min": 10,
       "min_visible": 0.001,
-      "why": "receiver, barrel, handguard, grip, stock, magazine, optic and some detail as separate visible pieces"
+      "why": "receiver, barrel, handguard, grip, stock, magazine, optic ... as separate pieces",
+      "say": "At least 10 separate visible pieces in total."
     }
   ],
   "soft": [

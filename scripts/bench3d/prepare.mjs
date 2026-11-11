@@ -10,9 +10,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { parseArgs, isMain, benchBase, assertSafeRunDir, slug, loadBrief, listBriefs, toolVersion, fwd, hashOf, freePort, validatePort, BIN, HERE } from './common.mjs';
+import { parseArgs, isMain, benchBase, assertSafeRunDir, slug, loadBrief, listBriefs, toolVersion, fwd, hashOf, freePort, validatePort, dictatedOf, measuredNote, BIN, HERE } from './common.mjs';
 import { detectCritique } from './critique.mjs';
-import { writeControl, controlDirFor } from './control.mjs';
+import { writeControl, controlDirFor, digestDir } from './control.mjs';
 
 const sha = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
 
@@ -56,7 +56,7 @@ export async function prepareRun(briefId, opts = {}) {
   const maxMinutes = Number(opts.minutes || brief.budget.max_minutes || 40);
   if (!(maxCalls > 0) || !(maxMinutes > 0)) throw new Error('--calls and --minutes must be positive numbers');
   const budget = { max_calls: maxCalls, max_minutes: maxMinutes };
-  const prompt = `# Task: ${brief.title}\n\n${brief.prompt}\n\n---\n\n${operatingNote({ runDir, maxCalls, maxMinutes })}`;
+  const prompt = `# Task: ${brief.title}\n\n${brief.prompt}\n\n${measuredNote(brief)}\n---\n\n${operatingNote({ runDir, maxCalls, maxMinutes })}`;
   fs.writeFileSync(path.join(runDir, 'subject-prompt.md'), prompt);
   const wrapper = fs.readFileSync(path.join(HERE, 'wrapper.template.mjs'), 'utf8');
   fs.writeFileSync(path.join(runDir, 'aa.mjs'), wrapper);
@@ -74,10 +74,11 @@ export async function prepareRun(briefId, opts = {}) {
     subject_tool: toolVersion(),
     node: process.version,
     budget,
+    home0: digestDir(path.join(runDir, 'home')),
     port,
     subject_critique: { available: crit.available, source: crit.source, note: crit.available ? 'the subject\'s tool offers the critique, so the subject could call it' : crit.reason },
   };
-  writeControl(controlDir, { manifest, config: { bin: fwd(BIN), port, session: runId, call_timeout_s: 180 } });
+  writeControl(controlDir, { manifest, config: { bin: fwd(BIN), port, session: runId, call_timeout_s: 180, deliverables: brief.deliverables.models.map((m) => m.name), dictated: dictatedOf(brief) } });
   return { runDir, controlDir, runId, manifest, prompt };
 }
 

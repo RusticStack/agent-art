@@ -5,6 +5,7 @@ import { Engine } from '../../src/engine.js';
 import { assetMetrics } from './metrics.mjs';
 import { runCritique } from './critique.mjs';
 import { buildSheet } from './sheet.mjs';
+import { paintedCanvases } from './paint.mjs';
 
 const jobs = {
   /** A job that never finishes in time: proves the timeout of jobs.mjs (tests only). */
@@ -19,7 +20,9 @@ const jobs = {
       if (metrics[primary]?.builds) {
         try { critique = await runCritique(engine, primary, brief); } catch (e) { critique_error = String(e.message || e); }
       }
-      return { metrics, critique, critique_error };
+      let painted = [];
+      try { painted = metrics[primary]?.builds ? paintedCanvases(engine, snap, primary) : []; } catch { painted = []; }
+      return { metrics, critique, critique_error, painted };
     } finally { try { engine.flush(); } catch { /* nothing to flush */ } }
   },
   /** The contact sheet of the final models. */

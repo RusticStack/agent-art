@@ -2,7 +2,7 @@
   "id": "crate",
   "title": "Sci-fi cargo crate with handles, latches and markings",
   "class": "prop",
-  "prompt": "I need a cargo crate for the hold of a space freighter, used as a prop that players walk around and sometimes open. It should look like a rugged, reusable shipping container made of metal and hard plastic, not a plain cube.\n\nIt is about 1.2 m long, 0.8 m wide and 0.7 m high. It has reinforced corners and edges, a lid that is its own piece (call it `lid`), two carry handles (one on each short side), at least two latches that hold the lid shut, and markings: a stencilled label or ID panel and some hazard striping that are visible on the lid and on at least one side.\n\nUse the agent-art tools. Name the model `crate` and export it as a .glb when you are happy with it.",
+  "prompt": "I need a cargo crate for the hold of a space freighter, used as a prop that players walk around and sometimes open. It should look like a rugged, reusable shipping container made of metal and hard plastic, not a plain cube.\n\nIt is about 1.2 m long, 0.8 m wide and 0.7 m high. It has reinforced corners and edges, a lid that is its own piece (name it exactly `lid`), two carry handles (one on each short side), at least two latches that hold the lid shut, and markings: a stencilled label or ID panel and some hazard striping that are visible on the outside.\n\nUse the agent-art tools. Name the model `crate` and export it as a .glb when you are happy with it.",
   "deliverables": {
     "models": [
       {
@@ -27,7 +27,9 @@
       "type": "size_longest_m",
       "min": 0.8,
       "max": 1.8,
-      "why": "about 1.2 m long"
+      "weight": 0.5,
+      "why": "about 1.2 m long",
+      "say": "The longest side of the model is between 0.8 m and 1.8 m."
     },
     {
       "id": "size_height",
@@ -35,13 +37,17 @@
       "axis": "y",
       "min": 0.4,
       "max": 1.1,
-      "why": "about 0.7 m high"
+      "weight": 0.5,
+      "why": "about 0.7 m high",
+      "say": "The model is between 0.4 m and 1.1 m high."
     },
     {
       "id": "triangles",
       "type": "triangles",
       "min": 48,
-      "why": "more than a single box"
+      "weight": 0.5,
+      "why": "more than a single box",
+      "say": "The model has at least 48 triangles."
     },
     {
       "id": "lid",
@@ -49,6 +55,10 @@
       "critical": true,
       "names": [
         "lid"
+      ],
+      "aliases": [
+        "top",
+        "cover"
       ],
       "min_visible": 0.02,
       "position": {
@@ -59,61 +69,66 @@
         "x": 0.6,
         "z": 0.6
       },
-      "why": "a lid on top that spans the crate"
+      "why": "a lid on top that spans the crate",
+      "say": "A piece named exactly `lid` sits on top of the crate (upper 30% of its height), spans at least 60% of its length and width, and shows at least 2% of the view."
     },
     {
       "id": "handles",
-      "type": "part",
+      "type": "blobs",
       "critical": true,
-      "tokens": [
-        "handle",
-        "carry"
-      ],
       "min_count": 2,
       "min_visible": 0.003,
+      "size": {
+        "min": 0.05,
+        "max": 0.3
+      },
+      "protrude": 0.02,
       "ends": true,
-      "why": "two visible handles, one at each short end"
+      "why": "two visible handles, one at each short end",
+      "say": "Two handles: separate pieces (5% to 30% of the crate's overall size) that stand out from the body, one at each short end."
     },
     {
       "id": "latches",
-      "type": "part",
+      "type": "blobs",
       "critical": true,
-      "tokens": [
-        "latch",
-        "clasp",
-        "catch",
-        "lock"
-      ],
       "min_count": 2,
       "min_visible": 0.003,
-      "position": {
-        "axis": "y",
-        "min": 0.35
+      "size": {
+        "min": 0.05,
+        "max": 0.3
       },
-      "why": "at least two visible latches on the upper half"
+      "protrude": 0.015,
+      "position": [
+        {
+          "axis": "y",
+          "min": 0.35
+        },
+        {
+          "axis": "long",
+          "min": 0.15,
+          "max": 0.85
+        }
+      ],
+      "why": "at least two visible latches on the upper half of the long sides",
+      "say": "Two latches: separate pieces (5% to 30% of the crate's overall size) standing out from the body on the upper part of the long sides, not at the short ends."
     },
     {
       "id": "markings",
-      "type": "part",
-      "tokens": [
-        "label",
-        "stencil",
-        "stripe",
-        "hazard",
-        "marking",
-        "decal",
-        "sticker"
-      ],
+      "type": "markings",
       "min_count": 2,
       "min_visible": 0.0015,
-      "why": "a label and hazard striping as visible pieces (painted-only markings are for the reviewer)"
+      "thin_max": 0.02,
+      "min_size": 0.04,
+      "why": "a label and hazard striping, as thin pieces or painted regions",
+      "say": "Two markings (a label or ID panel and hazard striping): thin flat pieces on the outside, or painted areas of a clearly different colour (a coloured area covering at least 2% of the painted piece's texture)."
     },
     {
       "id": "detail",
       "type": "components_min",
       "min": 8,
       "min_visible": 0.0015,
-      "why": "body, lid, corners, handles, latches and markings as separate visible pieces"
+      "why": "body, lid, corners, handles, latches and markings as separate visible pieces",
+      "say": "At least 8 separate visible pieces in total."
     }
   ],
   "soft": [

@@ -16,16 +16,17 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { parseArgs, isMain, stableStringify, r2, clamp, primaryOf, fwd, loadBrief, hashOf, toolVersion, isInside } from './common.mjs';
-import { controlDirFor, readControl, readLog } from './control.mjs';
+import { controlDirFor, readControl, readLog, digestDir } from './control.mjs';
 import { processMetrics } from './process.mjs';
 import { snapshotHome, deliveredMetrics } from './metrics.mjs';
-import { deliverableChecks, geometryContext, evalRequirement } from './checks.mjs';
+import { deliverableChecks, geometryContext, evalRequirements, NEAR_FACTOR } from './checks.mjs';
 import { readModel } from './glbread.mjs';
 import { detailCamera } from './sheet.mjs';
 import { runJob, DEFAULT_TIMEOUT_S } from './jobs.mjs';
 
 /** Formula 2: requirements (critical ones count double and each failed one halves the score) + budget. Formula 3: the critique enters quality. */
 export const FORMULA_VERSION = 2;
+/** The mechanical composite measures task completion (does the delivered file have what was asked for), not how good it looks: the blind visual judging (judge.mjs) measures that. */
 export const FORMULA_WITH_CRITIQUE = 3;
 /** Documented in README.md. Changing them needs a new formula version and a re-score of old runs. */
 export const WEIGHTS = { critique_in_quality: 0.7, requirements_in_quality: 0.3, quality: 0.85, budget: 0.15, critical_weight: 2, critical_failure_factor: 0.5 };
@@ -58,9 +59,10 @@ export function budgetScore(process_, budget) {
  */
 export function composite({ checks, requirements, critique, budget }) {
   const gateFails = checks.filter((c) => c.gate && !c.ok).map((c) => c.id);
-  const w = (r) => (r.critical ? WEIGHTS.critical_weight : 1);
+  const w = (r) => r.weight ?? (r.critical ? WEIGHTS.critical_weight : 1);
+  const credit = (r) => (r.ok ? (r.near ? NEAR_FACTOR : 1) : 0);
   const total = requirements.reduce((s, r) => s + w(r), 0);
-  const okW = requirements.filter((r) => r.ok).reduce((s, r) => s + w(r), 0);
+  const okW = requirements.reduce((s, r) => s + w(r) * credit(r), 0);
   const reqScore = total ? r2((100 * okW) / total) : 0;
   const failedCritical = requirements.filter((r) => r.critical && !r.ok);
   const fCritical = WEIGHTS.critical_failure_factor ** failedCritical.length;
@@ -73,13 +75,14 @@ export function composite({ checks, requirements, critique, budget }) {
     formula_version: crit !== null ? FORMULA_WITH_CRITIQUE : FORMULA_VERSION,
     weights: WEIGHTS,
     gate: { pass: gateFails.length === 0, failed: gateFails },
-    requirements: { score: reqScore, passed: requirements.filter((r) => r.ok).length, total: requirements.length, critical_failed: failedCritical.map((r) => r.id) },
+    requirements: { score: reqScore, passed: requirements.filter((r) => r.ok).length, total: requirements.length, critical_failed: failedCritical.map((r) => r.id), near_names: requirements.filter((r) => r.ok && r.near).map((r) => r.id) },
     f_critical: fCritical,
     critique: crit,
     critique_used: crit !== null,
     quality,
     budget: b,
     score,
+    completion: score,
     band: gateFails.length ? 'fail' : bandOf(score),
   };
 }
@@ -117,7 +120,7 @@ export async function scoreRun(runDir, opts = {}) {
     return writeResult({ schema: 2, status: 'unverifiable', score: null, run_id: path.basename(runDir), problems: [e.message], note: 'no control record: the run cannot be verified, so it is not scored' });
   }
   const { manifest, secret } = ctl;
-  const log = readLog(controlDir, secret);
+  const log = readLog(controlDir, secret, { home0: manifest.home0 });
   const problems = tamperProblems({ runDir, manifest, ctlProblems: ctl.problems, logProblems: log.problems });
   if (problems.length) return writeResult(head(manifest, { status: 'tampered', score: null, problems, note: 'the run was changed after it was prepared or logged: reported as tampered, not scored' }));
 
@@ -129,7 +132,12 @@ export async function scoreRun(runDir, opts = {}) {
   const home = path.join(runDir, 'home');
   const records = log.records;
   const proc = processMetrics({ records, manifest, home });
-  for (const f of proc.crosscheck.flags) flags.push(`process log: ${f}`);
+  // a run whose workspace or tool log does not match the signed call log cannot be verified: not scored (the evidence is in the problems)
+  const unverifiable = [...log.workspace];
+  const finalHome = digestDir(home);
+  if (log.last_home !== null && finalHome !== log.last_home) unverifiable.push('the workspace changed after the last aa.mjs call (a direct call of the tool or a hand edit of a model or canvas)');
+  for (const f of proc.crosscheck.flags) unverifiable.push(`process log: ${f}`);
+  if (unverifiable.length) return writeResult(head(manifest, { status: 'unverifiable', score: null, problems: unverifiable, note: 'the workspace or the tool log does not match the signed call log, so the run cannot be verified and is not scored' }));
   const done = records.filter((r) => r.type === 'done').pop() || null;
   const doneFile = path.join(runDir, 'DONE.json');
   proc.done_file_present = fs.existsSync(doneFile);
@@ -180,8 +188,8 @@ export async function scoreRun(runDir, opts = {}) {
     const model = delivered[primary] || null;
     let ctx = null;
     if (model && model.triangles > MAX_GEOMETRY_TRIANGLES) flags.push(`the delivered ${primary} has ${model.triangles} triangles: too many for the geometry checks (limit ${MAX_GEOMETRY_TRIANGLES}); its requirements are not measured`);
-    else if (model) ctx = geometryContext(model, brief);
-    const requirements = brief.requirements.map((r) => evalRequirement(r, ctx));
+    else if (model) { ctx = geometryContext(model, brief); ctx.painted = ws.painted || []; }
+    const requirements = evalRequirements(brief.requirements, ctx);
     // the budget is the signed one from prepare (--calls / --minutes may override the brief's default); a difference is flagged
     const runBudget = manifest.budget || brief.budget;
     if (runBudget.max_calls !== brief.budget.max_calls || runBudget.max_minutes !== (brief.budget.max_minutes ?? runBudget.max_minutes)) flags.push(`the run budget (${runBudget.max_calls} calls, ${runBudget.max_minutes} min) differs from the brief's (${brief.budget.max_calls} calls, ${brief.budget.max_minutes} min): budget scores are not comparable with default runs`);
@@ -238,7 +246,7 @@ export async function scoreRun(runDir, opts = {}) {
 export function summaryLine(r) {
   if (r.status !== 'scored') return `${r.brief ?? r.run_id} / ${r.subject ?? '?'}: ${String(r.status).toUpperCase()} (not scored): ${(r.problems || []).join('; ')}`;
   const c = r.composite;
-  return `${r.brief} / ${r.subject}: score ${r.score} ${r.band} (gate ${c.gate.pass ? 'pass' : 'FAIL ' + c.gate.failed.join(',')}; requirements ${c.requirements.passed}/${c.requirements.total}${c.requirements.critical_failed.length ? ', critical failed: ' + c.requirements.critical_failed.join(',') : ''}; critique ${r.critique.score ?? 'n/a'}; budget ${c.budget}; ${r.process.calls} calls, ${r.process.errors.count} errors; formula ${c.formula_version}; finished ${r.finished})`;
+  return `${r.brief} / ${r.subject}: completion ${r.score} ${r.band} (gate ${c.gate.pass ? 'pass' : 'FAIL ' + c.gate.failed.join(',')}; requirements ${c.requirements.passed}/${c.requirements.total}${c.requirements.critical_failed.length ? ', critical failed: ' + c.requirements.critical_failed.join(',') : ''}; critique ${r.critique.score ?? 'n/a'}; budget ${c.budget}; ${r.process.calls} calls, ${r.process.errors.count} errors; formula ${c.formula_version}; finished ${r.finished})`;
 }
 
 if (isMain(import.meta.url)) {

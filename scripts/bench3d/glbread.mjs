@@ -77,7 +77,13 @@ export function readModel(buf) {
     return v && bin ? crypto.createHash('sha1').update(bin.subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength)).digest('hex').slice(0, 12) : null;
   });
   const position = (n) => [n.world[12], n.world[13], n.world[14]];
+  const primitivesOf = (i) => {
+    const n = nodes[i];
+    return n && n.mesh !== undefined ? json.meshes?.[n.mesh]?.primitives || [] : [];
+  };
   return {
+    /** The material definitions used by the primitives of a node. */
+    materialsOf(i) { return primitivesOf(i).map((p) => json.materials?.[p.material]).filter(Boolean); },
     json, nodes, triangles, materials: (json.materials || []).length, images,
     bounds: { min, max, size: max.map((v, i) => v - min[i]) },
     tris: (i) => worldTris.get(i) || new Float64Array(0),

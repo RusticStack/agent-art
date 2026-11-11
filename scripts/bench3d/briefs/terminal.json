@@ -2,7 +2,7 @@
   "id": "terminal",
   "title": "Wall-mounted door access terminal with a screen and a keypad",
   "class": "prop",
-  "prompt": "I need a wall-mounted access terminal that sits next to a door on a space station, for the player to walk up to and use. It should look like a believable piece of hard-surface hardware, not a flat slab.\n\nIt is about 30 cm wide, 45 cm tall and 10 cm deep, with the back flat so it can be mounted on a wall. The front has a glowing screen (call that piece `screen`), a numeric keypad with 12 separate keys (call that piece `keypad`), a card reader slot, and a small status light that could show red or green (call it `status_light`). Give the housing a bevelled or stepped shape with some mounting hardware and cable entries.\n\nUse the agent-art tools. Name the model `terminal` and export it as a .glb when you are happy with it.",
+  "prompt": "I need a wall-mounted access terminal that sits next to a door on a space station, for the player to walk up to and use. It should look like a believable piece of hard-surface hardware, not a flat slab.\n\nIt is about 30 cm wide, 45 cm tall and 10 cm deep, with the back flat so it can be mounted on a wall. The front has a glowing screen (name that piece exactly `screen`), a numeric keypad with 12 separate keys (name that piece exactly `keypad`), a card reader slot, and a small status light that could show red or green (name it exactly `status_light`). Give the housing a bevelled or stepped shape with some mounting hardware and cable entries.\n\nUse the agent-art tools. Name the model `terminal` and export it as a .glb when you are happy with it.",
   "deliverables": {
     "models": [
       {
@@ -27,7 +27,9 @@
       "type": "size_longest_m",
       "min": 0.3,
       "max": 0.8,
-      "why": "about 45 cm tall"
+      "weight": 0.5,
+      "why": "about 45 cm tall",
+      "say": "The longest side of the model is between 0.3 m and 0.8 m."
     },
     {
       "id": "size_depth",
@@ -35,13 +37,17 @@
       "axis": "min",
       "min": 0.03,
       "max": 0.35,
-      "why": "about 10 cm deep: a flat, wall-mounted unit"
+      "weight": 0.5,
+      "why": "about 10 cm deep",
+      "say": "The shortest side of the model (its depth) is between 3 cm and 35 cm."
     },
     {
       "id": "triangles",
       "type": "triangles",
       "min": 100,
-      "why": "more than a slab"
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 100 triangles."
     },
     {
       "id": "screen",
@@ -50,8 +56,12 @@
       "names": [
         "screen"
       ],
+      "aliases": [
+        "display"
+      ],
       "min_visible": 0.03,
-      "why": "a visible screen"
+      "why": "the glowing screen",
+      "say": "A piece named exactly `screen`, showing at least 3% of the view."
     },
     {
       "id": "keypad",
@@ -60,10 +70,28 @@
       "names": [
         "keypad"
       ],
-      "subtree": true,
+      "aliases": [
+        "key_pad",
+        "numpad"
+      ],
+      "min_visible": 0.01,
+      "why": "the keypad plate or panel",
+      "say": "A piece named exactly `keypad`, showing at least 1% of the view."
+    },
+    {
+      "id": "keys",
+      "type": "blobs",
+      "critical": true,
       "min_count": 12,
       "min_visible": 0.0012,
-      "why": "12 separate, visible keys"
+      "size": {
+        "min": 0.02,
+        "max": 0.2
+      },
+      "within": "keypad",
+      "within_pad": 0.02,
+      "why": "twelve separate keys on the keypad",
+      "say": "Twelve separate key pieces on the keypad (each 2% to 20% of the terminal's overall size, inside the keypad's area)."
     },
     {
       "id": "status_light",
@@ -72,15 +100,22 @@
       "names": [
         "status_light"
       ],
+      "aliases": [
+        "light",
+        "led",
+        "indicator"
+      ],
       "min_visible": 0.001,
-      "why": "a visible status light"
+      "why": "the small status light",
+      "say": "A piece named exactly `status_light`, showing at least 0.1% of the view."
     },
     {
       "id": "detail",
       "type": "components_min",
       "min": 16,
       "min_visible": 0.001,
-      "why": "housing, screen, 12 keys, light, card reader and hardware as separate visible pieces"
+      "why": "housing, keypad, keys, screen, light, reader, hardware as separate pieces",
+      "say": "At least 16 separate visible pieces in total."
     }
   ],
   "soft": [

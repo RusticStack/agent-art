@@ -1,16 +1,19 @@
 // Mechanical checks of a brief, on the DELIVERED .glb:
 //  - deliverables: an export record written by the tool for the model, the file validates with both
 //    repo validators and is the model's current build (same nodes, triangles, bounds, textures)
-//  - hard requirements: size, triangle floor, and named parts that must also exist as geometry: a
-//    separate component of useful size, visible from outside (from inside for interior briefs), in a
-//    plausible place. Names are matched as whole tokens or exactly (names.mjs), never as substrings.
-// Every check reports the measured value so a failure says by how much.
+//  - hard requirements: size, triangle floor, and geometry. Names count only where the brief dictates
+//    the exact name (exact, or a near miss at NEAR_FACTOR credit, names.mjs; never a substring).
+//    Everything else is measured on separate components of the mesh: size, visibility (from outside,
+//    from inside for interior briefs), place, standing out, attachment to the body, and painted areas
+//    of workspace canvases. One component satisfies at most one requirement (ctx.claims).
+// Every check reports the measured value so a failure says by how much, and every one has a `say` line
+// that the subject prompt prints (no hidden rules).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { validateGLB as validateStructure } from '../../src/gltfcheck.js';
 import { validateGLB as validateSkins } from '../../src/gltfvalidate.js';
-import { matcher } from './names.mjs';
+import { matcher, resolveNames, canon as canonName } from './names.mjs';
 import { buildSoup, outsideViews, insideViews, visibility, longAxisOf, normPos, walkable } from './geom.mjs';
 import { compareModels } from './glbread.mjs';
 import { fwd, r3 } from './common.mjs';
@@ -65,8 +68,12 @@ export function deliverableChecks({ brief, runDir, exportsBy, metricsByModel, de
   return checks;
 }
 
+
 // ---------------------------------------------------------------------------------------------
 // Geometry context of a delivered model
+
+/** Weight of the credit a requirement keeps when it is met through a near-miss name (score.mjs applies it). */
+export const NEAR_FACTOR = 0.9;
 
 /** Everything the part checks need, computed once per model. */
 export function geometryContext(model, brief) {
@@ -76,21 +83,59 @@ export function geometryContext(model, brief) {
   const longAxis = longAxisOf(bounds);
   const views = [...outsideViews(), ...(interior ? insideViews(bounds, longAxis) : [])];
   const { vis, best } = soup.nt ? visibility(soup, bounds, views) : { vis: new Float64Array(0), best: new Int32Array(0) };
-  return { model, soup, bounds, longAxis, views, vis, best, interior, diag: Math.hypot(...bounds.size) };
+  // the main body: the component with the largest bounding volume (everything else has to hang on it)
+  let body = null, bv = -1;
+  for (const c of soup.comps) {
+    const v = [0, 1, 2].reduce((a, k) => a * Math.max(1e-6, c.bbox.max[k] - c.bbox.min[k]), 1);
+    if (v > bv) { bv = v; body = c; }
+  }
+  return { model, soup, bounds, longAxis, views, vis, best, interior, diag: Math.hypot(...bounds.size), body, claims: new Map(), nodeNames: model.nodes.map((n) => n.name) };
 }
 
-const nodeByCanon = (model, name) => model.nodes.filter((n) => String(n.name).toLowerCase().replace(/[\s\-.]+/g, '_') === String(name).toLowerCase());
-function centreOfNodes(ctx, name) {
-  const comps = ctx.soup.comps.filter((c) => nodeByCanon(ctx.model, name).some((n) => n.index === c.node));
+const gapOf = (a, b) => Math.hypot(...[0, 1, 2].map((k) => Math.max(0, a.bbox.min[k] - b.bbox.max[k], b.bbox.min[k] - a.bbox.max[k])));
+const dimsOf = (c) => [0, 1, 2].map((k) => c.bbox.max[k] - c.bbox.min[k]);
+
+/** Components connected to the body through pieces whose boxes touch (gap within 2% of the asset): a part that floats is not attached. */
+function attachedSet(ctx) {
+  if (ctx._attached) return ctx._attached;
+  const tol = (ctx.attach_tol ?? 0.02) * ctx.diag;
+  const seen = new Set();
+  const comps = ctx.soup.comps;
+  if (ctx.body) {
+    const queue = [ctx.body];
+    seen.add(ctx.body.id);
+    while (queue.length) {
+      const a = queue.pop();
+      for (const b of comps) if (!seen.has(b.id) && gapOf(a, b) <= tol) { seen.add(b.id); queue.push(b); }
+    }
+  }
+  ctx._attached = seen;
+  return seen;
+}
+
+/** Nodes (not sockets) that a dictated-name requirement can resolve to. */
+const meshableNodes = (ctx) => ctx.model.nodes.filter((n) => !(n.socket !== null && n.mesh === undefined) && !String(n.name).startsWith('socket_'));
+
+function compsOfNodes(ctx, nodeIdx, subtree) {
+  const set = new Set();
+  for (const i of nodeIdx) { if (subtree) for (const k of ctx.model.subtree(i)) set.add(k); else set.add(i); }
+  return ctx.soup.comps.filter((c) => set.has(c.node));
+}
+
+function centreOfNamed(ctx, name) {
+  const nodes = meshableNodes(ctx);
+  const { hits } = resolveNames({ names: [name] }, nodes.map((n) => n.name));
+  const comps = compsOfNodes(ctx, hits.map((h) => nodes[h.i].index), false);
   if (!comps.length) return null;
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (const c of comps) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], c.bbox.min[k]); max[k] = Math.max(max[k], c.bbox.max[k]); }
-  return min.map((v, i) => (v + max[i]) / 2);
+  return { centre: min.map((v, i) => (v + max[i]) / 2), min, max };
 }
 
-/** Does a point satisfy a position spec {axis, min?, max?, either_end?}? -> reason string or null. */
+/** Does a point satisfy a position spec {axis, min?, max?, either_end?} (or a list of them)? -> reason string or null. */
 function positionIssue(spec, point, ctx, label) {
   if (!spec) return null;
+  if (Array.isArray(spec)) { for (const s of spec) { const w = positionIssue(s, point, ctx, label); if (w) return w; } return null; }
   const v = normPos(point, ctx.bounds, spec.axis);
   const at = r3(v);
   if (spec.either_end !== undefined && !(v <= spec.either_end || v >= 1 - spec.either_end)) return `${label} at ${at} of the ${spec.axis} axis, not within ${spec.either_end} of either end`;
@@ -99,6 +144,7 @@ function positionIssue(spec, point, ctx, label) {
   return null;
 }
 
+/** Why a component does not satisfy a requirement (visibility, size, place, attachment); null when it does. */
 function componentIssue(req, c, ctx) {
   const min = req.min_visible ?? 0.002;
   const vis = ctx.vis[c.id];
@@ -110,49 +156,179 @@ function componentIssue(req, c, ctx) {
       if (f < frac) return `${c.name} spans ${r3(f)} of the asset along ${ax}, needs ${frac}`;
     }
   }
+  if (req.size) {
+    const s = Math.max(...dimsOf(c)) / ctx.diag;
+    if (req.size.min !== undefined && s < req.size.min) return `${c.name} is ${r3(s)} of the asset's size, needs at least ${req.size.min}`;
+    if (req.size.max !== undefined && s > req.size.max) return `${c.name} is ${r3(s)} of the asset's size, more than the ${req.size.max} of a piece of this kind`;
+  }
   const p = positionIssue(req.position, c.centre, ctx, c.name);
   if (p) return p;
+  if (req.protrude !== undefined && ctx.body && c !== ctx.body) {
+    const out = Math.max(...[0, 1, 2].map((k) => Math.max(c.bbox.max[k] - ctx.body.bbox.max[k], ctx.body.bbox.min[k] - c.bbox.min[k]))) / ctx.diag;
+    if (out < req.protrude) return `${c.name} stands out ${r3(Math.max(0, out))} of the asset's size from the body, needs ${req.protrude}`;
+  }
   if (req.above || req.below) {
-    const ref = centreOfNodes(ctx, req.above || req.below);
+    const ref = centreOfNamed(ctx, req.above || req.below);
     if (!ref) return `${req.above || req.below} (the part it is placed against) does not exist`;
-    if (req.above && c.centre[1] <= ref[1]) return `${c.name} is not above ${req.above}`;
-    if (req.below && c.centre[1] >= ref[1]) return `${c.name} is not below ${req.below}`;
+    if (req.above && c.centre[1] <= ref.centre[1]) return `${c.name} is not above ${req.above}`;
+    if (req.below && c.centre[1] >= ref.centre[1]) return `${c.name} is not below ${req.below}`;
   }
   if (req.farther) {
-    const from = centreOfNodes(ctx, req.farther.from), than = centreOfNodes(ctx, req.farther.than);
+    const from = centreOfNamed(ctx, req.farther.from), than = centreOfNamed(ctx, req.farther.than);
     if (!from || !than) return `${!from ? req.farther.from : req.farther.than} (the part it is placed against) does not exist`;
     const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    if (d(c.centre, from) <= d(than, from)) return `${c.name} is not farther from ${req.farther.from} than ${req.farther.than} is`;
+    if (d(c.centre, from.centre) <= d(than.centre, from.centre)) return `${c.name} is not farther from ${req.farther.from} than ${req.farther.than} is`;
   }
+  if (req.within) {
+    const ref = centreOfNamed(ctx, req.within);
+    if (!ref) return `${req.within} (the part it belongs to) does not exist`;
+    const pad = (req.within_pad ?? 0.03) * ctx.diag;
+    if (!c.centre.every((v, k) => v >= ref.min[k] - pad && v <= ref.max[k] + pad)) return `${c.name} is not on ${req.within}`;
+  }
+  if (req.attached !== false && ctx.body && c !== ctx.body && !attachedSet(ctx).has(c.id)) return `${c.name} floats: it does not touch the body, directly or through other pieces`;
   return null;
 }
 
-function evalPart(req, ctx) {
-  const match = matcher(req);
-  const model = ctx.model;
-  const roots = model.nodes.filter((n) => match(n.name) && !(n.socket !== null && n.mesh === undefined && n.name.startsWith('socket_')));
-  const set = new Set();
-  for (const n of roots) { if (req.subtree) for (const i of model.subtree(n.index)) set.add(i); else set.add(n.index); }
-  const comps = ctx.soup.comps.filter((c) => set.has(c.node));
-  const pass = [], reasons = [];
-  for (const c of comps) { const why = componentIssue(req, c, ctx); if (why) reasons.push(why); else pass.push(c); }
+const claimedByOther = (ctx, req, c) => { const o = ctx.claims.get(c.id); return o !== undefined && o !== req.id ? o : null; };
+function claim(ctx, req, comps) {
+  for (const [id, who] of [...ctx.claims]) if (who === req.id) ctx.claims.delete(id); // re-evaluating a requirement starts again
+  for (const c of comps) ctx.claims.set(c.id, req.id);
+}
+const expectedOf = (req) => ({ names: req.names, aliases: req.aliases, min_count: req.min_count ?? 1, min_visible: req.min_visible ?? 0.002, subtree: !!req.subtree, position: req.position, extent: req.extent, size: req.size, protrude: req.protrude, within: req.within, above: req.above, below: req.below, farther: req.farther, ends: req.ends, spread: req.spread });
+
+/** Pick min_count of the passing components: both ends first when the requirement wants one at each end. */
+function choose(pass, req, ctx) {
+  const n = req.min_count ?? 1;
+  const byVis = [...pass].sort((a, b) => ctx.vis[b.id] - ctx.vis[a.id] || a.id - b.id);
+  const chosen = [];
+  if (req.ends) {
+    const lo = byVis.find((c) => normPos(c.centre, ctx.bounds, 'long') <= 0.3), hi = byVis.find((c) => normPos(c.centre, ctx.bounds, 'long') >= 0.7);
+    for (const c of [lo, hi]) if (c && !chosen.includes(c)) chosen.push(c);
+  }
+  for (const c of byVis) if (chosen.length < n && !chosen.includes(c)) chosen.push(c);
+  return chosen;
+}
+
+function finishPieces(req, ctx, pass, extra = {}) {
   let ok = pass.length >= (req.min_count ?? 1);
-  let endsNote;
+  const notes = {};
   if (ok && req.ends) {
     const lo = pass.some((c) => normPos(c.centre, ctx.bounds, 'long') <= 0.3), hi = pass.some((c) => normPos(c.centre, ctx.bounds, 'long') >= 0.7);
-    if (!(lo && hi)) { ok = false; endsNote = `needs one at each end of the long axis (found ${lo ? 'one end' : hi ? 'the other end' : 'none'})`; }
+    if (!(lo && hi)) { ok = false; notes.ends = `needs one at each end of the long axis (found ${lo ? 'one end' : hi ? 'the other end' : 'none'})`; }
   }
+  if (ok && req.spread !== undefined) {
+    let far = 0;
+    for (const a of pass) for (const b of pass) far = Math.max(far, Math.hypot(a.centre[0] - b.centre[0], a.centre[1] - b.centre[1], a.centre[2] - b.centre[2]));
+    if (far < req.spread * ctx.diag) { ok = false; notes.spread = `the pieces are ${r3(far / ctx.diag)} of the asset's size apart, needs ${req.spread}`; }
+  }
+  if (ok) claim(ctx, req, extra.claim ?? choose(pass, req, ctx)); else claim(ctx, req, []);
+  return { ok, notes };
+}
+
+/** A part the brief names (exact name, or a near miss at a small deduction), which must also be real geometry. */
+function evalPart(req, ctx) {
+  const nodes = meshableNodes(ctx);
+  const { hits, missing } = resolveNames(req, nodes.map((n) => n.name));
+  const how = new Map();
+  const roots = [];
+  for (const h of hits) { const n = nodes[h.i]; if (!how.has(n.index)) { how.set(n.index, h.how); roots.push(n); } }
+  const comps = [];
+  const compHow = new Map();
+  for (const n of roots) for (const c of compsOfNodes(ctx, [n.index], req.subtree)) if (!compHow.has(c.id)) { comps.push(c); compHow.set(c.id, how.get(n.index)); }
+  const pass = [], reasons = [];
+  for (const c of comps) {
+    const other = claimedByOther(ctx, req, c);
+    const why = other ? `${c.name} already counts for "${other}" (a piece counts for one thing only)` : componentIssue(req, c, ctx);
+    if (why) reasons.push(why); else pass.push(c);
+  }
+  const { ok, notes } = finishPieces(req, ctx, pass, req.subtree ? { claim: pass.slice(0, 64) } : {});
+  const used = new Set(pass.map((c) => compHow.get(c.id)));
+  const near = ok && used.has('near');
   return {
-    ok,
-    measured: { matched_nodes: roots.slice(0, 8).map((n) => n.name), components: comps.length, passing: pass.length, best_visible: r3(Math.max(0, ...comps.map((c) => ctx.vis[c.id]))), ...(reasons.length ? { why_not: reasons.slice(0, 4) } : {}), ...(endsNote ? { ends: endsNote } : {}), ...(roots.length ? {} : { note: 'no node has this name' }) },
-    expected: { names: req.names, tokens: req.tokens, min_count: req.min_count ?? 1, min_visible: req.min_visible ?? 0.002, subtree: !!req.subtree, position: req.position, extent: req.extent, above: req.above, below: req.below, farther: req.farther, ends: req.ends },
+    ok, near,
+    measured: {
+      matched_nodes: hits.slice(0, 8).map((h) => h.name), components: comps.length, passing: pass.length, best_visible: r3(Math.max(0, ...comps.map((c) => ctx.vis[c.id]))),
+      ...(near ? { near_names: hits.filter((h) => h.how === 'near').slice(0, 6).map((h) => `${h.name} for ${h.want}`) } : {}),
+      ...(missing.length && !hits.length ? { note: `no node is named ${missing.slice(0, 3).join(', ')} (or close to it)` } : missing.length ? { missing: missing.slice(0, 6) } : {}),
+      ...(reasons.length ? { why_not: reasons.slice(0, 4) } : {}), ...notes,
+    },
+    expected: expectedOf(req),
   };
 }
 
+/** Pieces found by geometry alone (no name): handles, latches, keys, engines ... separate, visible, sized, placed and attached. */
+function evalBlobs(req, ctx) {
+  const pass = [], rejected = [];
+  let considered = 0;
+  const min = req.min_visible ?? 0.002;
+  for (const c of ctx.soup.comps) {
+    if (c === ctx.body && !req.allow_body) continue;
+    if (claimedByOther(ctx, req, c)) continue;
+    if (ctx.vis[c.id] < min * 0.25) continue; // buried: not even close to a candidate
+    considered++;
+    const why = componentIssue(req, c, ctx);
+    if (why) rejected.push({ c, why }); else pass.push(c);
+  }
+  const { ok, notes } = finishPieces(req, ctx, pass);
+  rejected.sort((a, b) => ctx.vis[b.c.id] - ctx.vis[a.c.id] || a.c.id - b.c.id);
+  return {
+    ok,
+    measured: { candidates: considered, passing: pass.length, pieces: choose(pass, req, ctx).slice(0, 8).map((c) => c.name), best_visible: r3(Math.max(0, ...pass.map((c) => ctx.vis[c.id]))), ...(rejected.length && !ok ? { why_not: rejected.slice(0, 4).map((r) => r.why) } : {}), ...notes },
+    expected: expectedOf(req),
+  };
+}
+
+/** Markings: thin flat pieces on the outside, or painted regions of a clearly different colour. */
+function evalMarkings(req, ctx) {
+  const min = req.min_visible ?? 0.0015;
+  const modelled = [], rejected = [];
+  for (const c of ctx.soup.comps) {
+    if (c === ctx.body || claimedByOther(ctx, req, c)) continue;
+    if (ctx.vis[c.id] < min) continue;
+    const d = dimsOf(c).sort((a, b) => a - b);
+    const thin = d[0] / ctx.diag, wide = d[2] / ctx.diag;
+    if (thin > (req.thin_max ?? 0.02)) { rejected.push(`${c.name} is ${r3(thin)} of the asset thick, not a flat marking`); continue; }
+    if (wide < (req.min_size ?? 0.04)) { rejected.push(`${c.name} is only ${r3(wide)} of the asset wide`); continue; }
+    if (req.attached !== false && !attachedSet(ctx).has(c.id)) { rejected.push(`${c.name} floats: it does not touch the body`); continue; }
+    modelled.push(c);
+  }
+  // painted: canvases the parts use as their texture, with regions of a clearly different colour (ctx.painted, from the workspace)
+  const painted = [];
+  for (const p of ctx.painted || []) {
+    const shown = ctx.soup.comps.some((c) => p.parts.some((n) => canonName(n) === canonName(c.name)) && ctx.vis[c.id] >= min);
+    if (shown) painted.push({ name: p.canvas, regions: p.regions });
+  }
+  const paintedCount = painted.reduce((s, p) => s + p.regions, 0);
+  const total = modelled.length + paintedCount;
+  const ok = total >= (req.min_count ?? 1);
+  claim(ctx, req, ok ? modelled : []);
+  return {
+    ok,
+    measured: { modelled: modelled.length, painted_regions: paintedCount, pieces: modelled.slice(0, 6).map((c) => c.name), painted_on: painted.slice(0, 4).map((p) => `${p.name} (${p.regions})`), ...(rejected.length && !ok ? { why_not: rejected.slice(0, 3) } : {}) },
+    expected: { min_count: req.min_count ?? 1, thin_max: req.thin_max ?? 0.02, min_size: req.min_size ?? 0.04, min_visible: min },
+  };
+}
+
+/** A see-through piece (a canopy): a visible piece whose material is blended or has alpha below 0.95. */
+function evalTransparent(req, ctx) {
+  const see = (m) => m && (m.alphaMode === 'BLEND' || (m.pbrMetallicRoughness?.baseColorFactor?.[3] ?? 1) < 0.95 || !!m.extensions?.KHR_materials_transmission);
+  const pass = [], reasons = [];
+  let any = 0;
+  for (const c of ctx.soup.comps) {
+    if (!ctx.model.materialsOf(c.node).some(see)) continue;
+    any++;
+    const other = claimedByOther(ctx, req, c);
+    const why = other ? `${c.name} already counts for "${other}"` : componentIssue(req, c, ctx);
+    if (why) reasons.push(why); else pass.push(c);
+  }
+  const { ok, notes } = finishPieces(req, ctx, pass);
+  return { ok, measured: { transparent_pieces: any, passing: pass.length, pieces: pass.slice(0, 4).map((c) => c.name), ...(reasons.length && !ok ? { why_not: reasons.slice(0, 4) } : {}), ...(any ? {} : { note: 'no piece has a see-through material' }), ...notes }, expected: expectedOf(req) };
+}
+
 function evalSocket(req, ctx) {
-  const match = matcher(req);
   const model = ctx.model;
-  const socks = model.nodes.filter((n) => (n.socket !== null || n.name.startsWith('socket_')) && match(n.name));
+  const socketNodes = model.nodes.filter((n) => n.socket !== null || String(n.name).startsWith('socket_'));
+  const { hits, missing } = resolveNames(req, socketNodes.map((n) => n.name));
   const near = (p) => {
     let best = Infinity;
     const pos = ctx.soup.pos;
@@ -160,30 +336,35 @@ function evalSocket(req, ctx) {
     return best;
   };
   const pass = [], reasons = [];
-  for (const s of socks) {
+  for (const h of hits) {
+    const s = socketNodes[h.i];
     const p = model.position(s);
     let why = positionIssue(req.position, p, ctx, s.name);
     const lim = (req.near ?? 0.12) * ctx.diag;
     if (!why && ctx.soup.nt) { const d = near(p); if (d > lim) why = `${s.name} is ${r3(d)} m from any geometry (limit ${r3(lim)} m): it floats in space`; }
     if (why) reasons.push(why);
-    else if (!pass.some((q) => Math.hypot(q.p[0] - p[0], q.p[1] - p[1], q.p[2] - p[2]) < (req.distinct ?? 0.02) * ctx.diag)) pass.push({ s, p });
+    else if (!pass.some((q) => Math.hypot(q.p[0] - p[0], q.p[1] - p[1], q.p[2] - p[2]) < (req.distinct ?? 0.02) * ctx.diag)) pass.push({ s, p, how: h.how });
   }
+  const ok = pass.length >= (req.min_count ?? 1);
+  const nearUsed = ok && pass.some((q) => q.how === 'near');
   return {
-    ok: pass.length >= (req.min_count ?? 1),
-    measured: { matched: socks.slice(0, 8).map((n) => n.name), passing: pass.length, ...(reasons.length ? { why_not: reasons.slice(0, 4) } : {}), ...(socks.length ? {} : { note: 'no socket has this name' }) },
-    expected: { names: req.names, tokens: req.tokens, min_count: req.min_count ?? 1, position: req.position, distinct: req.distinct ?? 0.02 },
+    ok, near: nearUsed,
+    measured: { matched: hits.slice(0, 8).map((h) => h.name), passing: pass.length, ...(nearUsed ? { near_names: hits.filter((h) => h.how === 'near').map((h) => `${h.name} for ${h.want}`) } : {}), ...(reasons.length ? { why_not: reasons.slice(0, 4) } : {}), ...(hits.length ? {} : { note: `no socket is named ${missing.slice(0, 3).join(', ')} (or close to it)` }) },
+    expected: { names: req.names, aliases: req.aliases, min_count: req.min_count ?? 1, position: req.position, distinct: req.distinct ?? 0.02 },
   };
 }
 
 function evalModules(req, ctx) {
   const L = ctx.longAxis;
+  const nodes = meshableNodes(ctx);
+  const { hits } = resolveNames(req, nodes.map((n) => n.name));
   const mods = req.names.map((name) => {
-    const nodes = nodeByCanon(ctx.model, name);
-    const set = new Set(nodes.flatMap((n) => ctx.model.subtree(n.index)));
-    const comps = ctx.soup.comps.filter((c) => set.has(c.node) && ctx.vis[c.id] >= (req.min_visible ?? 0.0005));
+    const hit = hits.find((h) => h.want === name);
+    if (!hit) return { name, missing: true };
+    const comps = compsOfNodes(ctx, [nodes[hit.i].index], true).filter((c) => ctx.vis[c.id] >= (req.min_visible ?? 0.0005));
     if (!comps.length) return { name, missing: true };
     const lo = Math.min(...comps.map((c) => c.bbox.min[L])), hi = Math.max(...comps.map((c) => c.bbox.max[L]));
-    return { name, lo, hi, len: hi - lo };
+    return { name, lo, hi, len: hi - lo, how: hit.how };
   });
   const missing = mods.filter((m) => m.missing).map((m) => m.name);
   if (missing.length) return { ok: false, measured: { missing_or_not_visible: missing }, expected: { names: req.names } };
@@ -196,19 +377,20 @@ function evalModules(req, ctx) {
   if (mean < (req.min_len_m ?? 0)) issues.push(`mean segment length ${r3(mean)} m, needs ${req.min_len_m}`);
   if (spread > (req.equal ?? 0.25)) issues.push(`segment lengths differ by ${r3(spread)} of the mean (limit ${req.equal ?? 0.25})`);
   if (gap > (req.max_gap_m ?? 0.3)) issues.push(`segments are ${r3(gap)} m apart or overlapping (limit ${req.max_gap_m ?? 0.3} m)`);
-  return { ok: !issues.length, measured: { lengths_m: mods.map((m) => r3(m.len)), spread: r3(spread), max_gap_m: r3(gap), ...(issues.length ? { why_not: issues } : {}) }, expected: { names: req.names, equal: req.equal ?? 0.25, min_len_m: req.min_len_m, max_gap_m: req.max_gap_m ?? 0.3 } };
+  const near = !issues.length && mods.some((m) => m.how === 'near');
+  return { ok: !issues.length, near, measured: { lengths_m: mods.map((m) => r3(m.len)), spread: r3(spread), max_gap_m: r3(gap), ...(near ? { near_names: hits.filter((h) => h.how === 'near').map((h) => `${h.name} for ${h.want}`) } : {}), ...(issues.length ? { why_not: issues } : {}) }, expected: { names: req.names, equal: req.equal ?? 0.25, min_len_m: req.min_len_m, max_gap_m: req.max_gap_m ?? 0.3 } };
 }
 
 function evalWalkable(req, ctx) {
-  const skip = matcher({ names: req.open || [], tokens: req.open_tokens || [] });
+  const skip = matcher({ names: req.open || [], aliases: req.open_aliases || [] }, ctx.nodeNames);
   const soup = buildSoup(ctx.model, { skip: (n) => skip(n.name) });
   const r = walkable(soup, ctx.bounds, req.player || {});
   return { ok: r.ok, measured: r, expected: { floor_continuous_end_to_end: true, opened: req.open || [] } };
 }
 
-/** One hard requirement on a delivered model context. -> {id, type, critical, ok, measured, expected, why} */
+/** One hard requirement on a delivered model context. -> {id, type, critical, weight?, near?, ok, measured, expected, why} */
 export function evalRequirement(req, ctx, extra = {}) {
-  const base = { id: req.id, type: req.type, critical: !!req.critical, why: req.why };
+  const base = { id: req.id, type: req.type, critical: !!req.critical, ...(req.weight !== undefined ? { weight: req.weight } : {}), why: req.why };
   if (!ctx) return { ...base, ok: false, measured: null, note: 'there is no delivered model to measure' };
   const within = (v, min, max) => typeof v === 'number' && (min === undefined || v >= min) && (max === undefined || v <= max);
   const range = (r) => ({ ...(r.min !== undefined ? { min: r.min } : {}), ...(r.max !== undefined ? { max: r.max } : {}) });
@@ -225,9 +407,18 @@ export function evalRequirement(req, ctx, extra = {}) {
     case 'rig_nodes_min': { const n = ctx.model.nodes.filter((x) => x.mesh !== undefined).length; return { ...base, ok: n >= req.min, measured: n, expected: { min: req.min } }; }
     case 'clips_min': { const n = (ctx.model.json.animations || []).length; return { ...base, ok: n >= req.min, measured: n, expected: { min: req.min } }; }
     case 'part': return { ...base, ...evalPart(req, ctx) };
+    case 'blobs': return { ...base, ...evalBlobs(req, ctx) };
+    case 'markings': return { ...base, ...evalMarkings(req, ctx) };
+    case 'transparent_part': return { ...base, ...evalTransparent(req, ctx) };
     case 'socket': return { ...base, ...evalSocket(req, ctx) };
     case 'modules': return { ...base, ...evalModules(req, ctx) };
     case 'walkable': return { ...base, ...evalWalkable(req, ctx) };
     default: return { ...base, ok: false, measured: null, note: `unknown requirement type ${req.type}`, extra };
   }
+}
+
+/** All requirements of a brief on one model context, in the brief's order (named parts first: a piece counts for one requirement only). */
+export function evalRequirements(reqs, ctx) {
+  if (ctx) ctx.claims.clear();
+  return reqs.map((r) => evalRequirement(r, ctx));
 }

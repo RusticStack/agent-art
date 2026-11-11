@@ -11,6 +11,10 @@ import { encodePNG } from '../../src/png.js';
 import { HERE } from './common.mjs';
 
 export const VIEW_IDS = ['iso', 'front', 'side', 'back', 'top'];
+/** Layout of the sheet (judge.mjs uses it to cut out one model and blank its labels): cell size, gap, header band, cell label band, columns. */
+export const SHEET = { size: 384, gap: 10, head: 44, lab: 34, columns: 4 };
+/** Height of one model's block for a number of cells. */
+export const blockHeight = (cells, { head, lab, gap, size, columns } = SHEET) => head + Math.ceil(cells / Math.min(columns, cells)) * (size + lab + gap);
 const BG = [32, 35, 42, 255];
 
 export async function loadRenderer(id = 'software') {
@@ -55,12 +59,12 @@ function blit(dst, src, x, y) {
  * `detail.camera` is {pos, look, fov} in model pixel units, chosen by score.mjs from the delivered file's geometry.
  * -> {file, width, height, bytes, renderer, models: [{name, cells, skipped}], notes: []}
  */
-export async function buildSheet({ engine, models, outFile, renderer, size = 384, maxModels = 3, columns = 4 }) {
+export async function buildSheet({ engine, models, outFile, renderer, size = SHEET.size, maxModels = 3, columns = SHEET.columns }) {
   const R = typeof renderer === 'string' || !renderer ? await loadRenderer(renderer || 'software') : renderer;
   const blocks = [];
   const report = [];
   const notes = [];
-  const gap = 10, head = 44, lab = 34;
+  const { gap, head, lab } = SHEET;
   for (const m of models.slice(0, maxModels)) {
     const ctx = { engine, model: m.name, size };
     if (!m.builds) { notes.push(`${m.name}: does not build (${m.error || 'unknown error'}); no views`); report.push({ name: m.name, cells: [], skipped: ['all (model does not build)'] }); continue; }

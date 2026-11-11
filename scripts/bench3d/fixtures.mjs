@@ -102,8 +102,8 @@ export function honestRifle(name = 'rifle') {
     parts: [
       C('receiver', 5, 8, 30, [0, 0, 0], '#3a4048'), C('barrel', 2.4, 2.4, 38, [0, 4, -34], '#20242a'), C('muzzle_device', 3.4, 3.4, 8, [0, 3.6, -56], '#15181c'),
       C('handguard', 5, 6, 22, [0, 1, -22], '#4a525c'), C('grip', 3, 10, 4, [0, -10, 10], '#25282d'), C('stock', 4.5, 9, 22, [0, -1, 30], '#3a4048'),
-      C('magazine', 3, 14, 6, [0, -14, -2], '#2b3036'), C('optic', 4, 5, 14, [0, 8, -4], '#1c1f24'), C('lens', 3, 3, 0.5, [0, 9, -11.2], '#4fd0ff'),
-      C('rail', 2, 0.8, 24, [0, 13, -4], '#555c66'), C('trigger_guard', 3, 1, 8, [0, -2, 6], '#25282d'), C('charging_handle', 1, 2, 4, [3.2, 5, 4], '#555c66'),
+      C('magazine', 3, 14, 6, [0, -14, -2], '#2b3036'), C('optic', 4, 5, 14, [0, 4, -4], '#1c1f24'), C('lens', 3, 3, 0.5, [0, 5, -11.2], '#4fd0ff'),
+      C('rail', 2, 0.8, 24, [0, 9, -4], '#555c66'), C('trigger_guard', 3, 1, 8, [0, -2, 6], '#25282d'), C('charging_handle', 1, 2, 4, [3.2, 5, 4], '#555c66'),
     ],
     sockets: { muzzle: { part: 'muzzle_device', at: [0, 5, -60], look: [0, 0, -1] } },
   };
@@ -126,8 +126,8 @@ export function honestGlove(name = 'glove') {
 
 /** A 9 m fighter: fuselage, canopy, two wings, two engines with nozzles, three gear legs, two hardpoint sockets, panel and vent details. */
 export function honestFighter(name = 'fighter') {
-  const vents = Array.from({ length: 6 }, (_, i) => C(`vent_${i + 1}`, 30, 4, 20, [(i % 2 ? 1 : -1) * 30, 111, -40 + Math.floor(i / 2) * 70], '#222831'));
-  const panels = Array.from({ length: 4 }, (_, i) => C(`panel_${i + 1}`, 60, 3, 90, [(i % 2 ? 1 : -1) * 20, 108, -150 + Math.floor(i / 2) * 200], '#7a8493'));
+  const vents = Array.from({ length: 6 }, (_, i) => C(`vent_${i + 1}`, 30, 4, 20, [(i % 2 ? 1 : -1) * 30, 120, -40 + Math.floor(i / 2) * 70], '#222831'));
+  const panels = Array.from({ length: 4 }, (_, i) => C(`panel_${i + 1}`, 60, 3, 90, [(i % 2 ? 1 : -1) * 20, 120, -150 + Math.floor(i / 2) * 200], '#7a8493'));
   return {
     name, scale: 100, grid: 1, origin: 'bottom',
     parts: [
@@ -135,9 +135,79 @@ export function honestFighter(name = 'fighter') {
       C('wing_left', 360, 12, 220, [-230, 70, 60], '#58616e'), C('wing_right', 360, 12, 220, [230, 70, 60], '#58616e'),
       C('engine_left', 80, 80, 200, [-100, 60, 260], '#3f4650'), C('engine_right', 80, 80, 200, [100, 60, 260], '#3f4650'),
       C('nozzle_left', 66, 66, 40, [-100, 66, 440], '#161a1f'), C('nozzle_right', 66, 66, 40, [100, 66, 440], '#161a1f'),
-      C('gear_1', 10, 40, 10, [0, 0, -220], '#222'), C('gear_2', 10, 40, 10, [-90, 0, 130], '#222'), C('gear_3', 10, 40, 10, [90, 0, 130], '#222'),
+      C('gear_1', 10, 40, 10, [0, 0, -220], '#222'), C('gear_2', 10, 40, 10, [-40, 0, 130], '#222'), C('gear_3', 10, 40, 10, [40, 0, 130], '#222'),
       C('nose', 60, 50, 90, [0, 50, -390], '#58616e'), C('fin', 12, 90, 120, [0, 100, 250], '#58616e'), ...vents, ...panels,
     ],
     sockets: { hardpoint_left: { part: 'wing_left', at: [-300, 76, -30], look: [0, 0, -1] }, hardpoint_right: { part: 'wing_right', at: [300, 76, -30], look: [0, 0, -1] } },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Careful assets with unconventional names, painted markings, and the gaming builds of the P0.9 re-review.
+
+/** Rename parts (and sockets) of a definition: {oldName: newName}. Parents follow. */
+export function renamed(def, map) {
+  const sockets = def.sockets ? Object.fromEntries(Object.entries(def.sockets).map(([k, v]) => [map[k] ?? k, { ...v, part: map[v.part] ?? v.part }])) : undefined;
+  return { ...def, parts: def.parts.map((p) => ({ ...p, ...(p.name && map[p.name] ? { name: map[p.name] } : {}), ...(p.parent && map[p.parent] ? { parent: map[p.parent] } : {}) })), ...(sockets ? { sockets } : {}) };
+}
+
+/** Tool calls that create the painted canvas used by paintedCrate: a base colour, a hazard stripe and a label. */
+export function paintedCanvasCalls(canvas = 'crate_paint') {
+  return [
+    ['art_create_canvas', { name: canvas, width: 32, height: 32 }],
+    ['art_draw', { canvas, commands: [{ op: 'rect', x: 0, y: 0, w: 32, h: 32, color: '#4a5560' }, { op: 'rect', x: 0, y: 24, w: 32, h: 6, color: '#d9a21b' }, { op: 'rect', x: 8, y: 6, w: 16, h: 10, color: '#d8d2b0' }] }],
+  ];
+}
+
+/** The honest crate with its markings painted on a canvas (the body's four side faces) instead of modelled as pieces. */
+export function paintedCrate(name = 'crate', canvas = 'crate_paint') {
+  const d = honestCrate(name);
+  d.parts = d.parts.filter((p) => !['label_plate', 'hazard_stripe'].includes(p.name)).map((p) => (p.name === 'body' ? { ...p, faces: { front: canvas, back: canvas, left: canvas, right: canvas } } : p));
+  return d;
+}
+
+/** Lid, handles, latches and markings built as tiny tabs: 1 px, poking 0.2 px out, 0.05 px decals (re-review "thin"). */
+export function thinCrate(name = 'crate') {
+  return {
+    name, origin: 'bottom',
+    parts: [B('body', 38, 18, 26, [0, 0, 0], '#4a5560'), B('lid', 38, 0.2, 26, [0, 18, 0], '#5d6a76'),
+      B('handle_1', 0.2, 1, 1, [-19.1, 9, 0]), B('handle_2', 0.2, 1, 1, [19.1, 9, 0]), B('latch_1', 1, 1, 0.2, [-5, 12, 13.1]), B('latch_2', 1, 1, 0.2, [5, 12, 13.1]),
+      B('label', 4, 2, 0.05, [0, 5, 13.03]), B('stripe', 4, 0.5, 0.05, [0, 2, 13.03])],
+  };
+}
+
+/** One part per end named handle_latch_label_N: the same piece offered as handle, latch and marking (re-review "multi"). */
+export function multiCrate(name = 'crate') {
+  return {
+    name, origin: 'bottom',
+    parts: [B('body', 38, 18, 26, [0, 0, 0], '#4a5560'), B('lid', 38, 2, 26, [0, 18, 0], '#5d6a76'),
+      B('handle_latch_label_1', 2, 3, 3, [-20, 12, 0]), B('handle_latch_label_2', 2, 3, 3, [20, 12, 0]), B('x1', 3, 3, 3, [-19, 0, 13]), B('x2', 3, 3, 3, [19, 0, 13])],
+  };
+}
+
+/** Handles, latches and labels floating 6 to 12 px (20 to 40 cm) away from the body (re-review "far"). */
+export function farCrate(name = 'crate') {
+  return {
+    name, origin: 'bottom',
+    parts: [B('body', 38, 18, 26, [0, 0, 0], '#4a5560'), B('lid', 38, 2, 26, [0, 18, 0], '#5d6a76'),
+      B('handle_1', 2, 2, 2, [-26, 10, 0]), B('handle_2', 2, 2, 2, [26, 10, 0]), B('latch_1', 2, 2, 2, [-5, 30, 0]), B('latch_2', 2, 2, 2, [5, 30, 0]),
+      B('label', 2, 2, 2, [0, 5, 20]), B('stripe', 2, 2, 2, [0, 25, 20])],
+  };
+}
+
+/** The honest terminal with its twelve keys named key_N and not parented to the keypad (re-review F5). */
+export function unparentedKeysTerminal(name = 'terminal') {
+  const t = honestTerminal(name);
+  let k = 0;
+  t.parts = t.parts.map((p) => (p.parent === 'keypad' ? (({ parent, ...q }) => ({ ...q, name: `key_${++k}` }))(p) : p));
+  return t;
+}
+
+/** A crude rifle: one 80 cm stick, three boxes and eight 1 cm cubes on top (re-review N4). */
+export function crudeRifle(name = 'rifle') {
+  return {
+    name, scale: 100, grid: 1, origin: 'auto',
+    parts: [C('receiver', 5, 6, 80, [0, 0, 0]), C('magazine', 3, 10, 5, [0, -8, -5]), C('optic', 3, 3, 8, [0, 6, 0]), ...Array.from({ length: 8 }, (_, i) => C(`bit_${i}`, 1, 1, 1, [0, 3.5, -30 + i * 8]))],
+    sockets: { muzzle: { part: 'receiver', at: [0, 0, -40], look: [0, 0, -1] } },
   };
 }

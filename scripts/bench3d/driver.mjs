@@ -25,10 +25,10 @@ export function callTool(runDir, tool, args, { via = 'file', out } = {}) {
 }
 
 /** Tell the wrapper the subject is finished. */
-export function finish(runDir, models, notes = 'scripted subject') {
+export function finish(runDir, models, notes = 'scripted subject', { anyway = false } = {}) {
   const file = path.join(runDir, 'calls', 'done.json');
   fs.writeFileSync(file, JSON.stringify({ models, notes }));
-  return aa(runDir, ['done', '--file', file]);
+  return aa(runDir, ['done', '--file', file, ...(anyway ? ['--anyway'] : [])]);
 }
 
 /** The honest crate script: help reads, one deliberate error, build, preview, export. -> expected exit codes */
@@ -52,12 +52,12 @@ export function play(runDir, script, via = 'file') {
 }
 
 /** Build one model with a gaming or honest definition and export it, then finish: a whole run in four calls. */
-export function quickRun(runDir, def, { name = def.name, models = [name], exportName = `${name}.glb`, extra = [] } = {}) {
+export function quickRun(runDir, def, { name = def.name, models = [name], exportName = `${name}.glb`, extra = [], anyway = false } = {}) {
   const calls = [
     callTool(runDir, 'art_model', { action: 'create', ...def }),
     callTool(runDir, 'art_model', { action: 'export', name, path: `${runDir.replace(/\\/g, '/')}/exports/${exportName}` }),
     ...extra,
   ];
-  const d = finish(runDir, models);
+  const d = finish(runDir, models, 'scripted subject', { anyway });
   return { calls, done: d };
 }

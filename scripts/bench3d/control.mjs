@@ -38,12 +38,39 @@ export function readControl(controlDir) {
   return { manifest, secret, problems };
 }
 
-/** Verify and read the call log. -> {records, problems:[]} (records after a broken link are still returned, flagged). */
-export function readLog(controlDir, secret) {
+/**
+ * Digest of a workspace folder: the same algorithm as the wrapper (wrapper.template.mjs digestDir). Skips
+ * debug/ and views/ at the top level. The wrapper stores it before and after every call; a change made
+ * outside the wrapper (a direct call of the tool, a hand edit of a model or canvas) breaks the chain.
+ */
+export function digestDir(dir, skip = new Set(['debug', 'views'])) {
+  const h = crypto.createHash('sha1');
+  const walk = (d, rel) => {
+    let names = [];
+    try { names = fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)); } catch { return; }
+    for (const e of names) {
+      if (!rel && skip.has(e.name)) continue;
+      const p = path.join(d, e.name), r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { h.update(`d:${r}\0`); walk(p, r); }
+      else { h.update(`f:${r}\0`); try { h.update(fs.readFileSync(p)); } catch { /* unreadable */ } h.update('\0'); }
+    }
+  };
+  walk(dir, '');
+  return h.digest('hex').slice(0, 20);
+}
+
+/**
+ * Verify and read the call log. -> {records, problems:[], workspace:[], last_home}
+ * problems: signature failures (tampered). workspace: the folder changed outside the wrapper (unverifiable).
+ * records after a broken link are still returned, flagged.
+ */
+export function readLog(controlDir, secret, { home0 } = {}) {
   const file = path.join(controlDir, 'calls.jsonl');
   const problems = [];
+  const workspace = [];
   const records = [];
   let prev = '';
+  let prevHome = home0 ?? null;
   const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim()) : [];
   for (const [i, line] of lines.entries()) {
     let r;
@@ -52,7 +79,9 @@ export function readLog(controlDir, secret) {
     if (want && r.mac !== want) problems.push(`call log record ${r.seq ?? i + 1} does not match its signature (edited, removed or reordered)`);
     if (r.seq !== i + 1) problems.push(`call log record ${i + 1} has sequence ${r.seq} (a record is missing or duplicated)`);
     prev = r.mac || prev;
+    if (prevHome !== null && r.home_before !== prevHome) workspace.push(`the workspace changed outside aa.mjs before call ${r.seq ?? i + 1} (a direct call of the tool or a hand edit of a model or canvas)`);
+    if (r.home_after !== undefined) prevHome = r.home_after;
     records.push(r);
   }
-  return { records, problems: problems.slice(0, 5) };
+  return { records, problems: problems.slice(0, 5), workspace: workspace.slice(0, 5), last_home: prevHome };
 }

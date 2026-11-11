@@ -15,8 +15,11 @@
 // verified are listed under the table and excluded.
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs, isMain, benchBase, readJSON, stableStringify, PUBLISH_DIR, REPO, fwd, r2 } from './common.mjs';
+import { parseArgs, isMain, benchBase, readJSON, stableStringify, PUBLISH_DIR, REPO, fwd, r2, r3 } from './common.mjs';
 import { encodePNG, decodePNG } from '../../src/png.js';
+
+/** The blind judgement of a run (judge.mjs ingest wrote visual.json next to result.json), or null. */
+function readVisual(dir) { try { const v = readJSON(path.join(dir, 'visual.json')); return v && v.schema === 1 ? v : null; } catch { return null; } }
 
 /** result.json files under dir (a run dir itself counts). -> [{file, dir, result}] */
 export function collectResults(dir, depth = 3) {
@@ -26,7 +29,7 @@ export function collectResults(dir, depth = 3) {
     try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const p = path.join(d, e.name);
-      if (e.isFile() && e.name === 'result.json') { try { const r = readJSON(p); if (r && (r.brief || r.run_id)) out.push({ file: p, dir: d, result: r }); } catch { /* not a result */ } }
+      if (e.isFile() && e.name === 'result.json') { try { const r = readJSON(p); if (r && (r.brief || r.run_id)) out.push({ file: p, dir: d, result: r, visual: readVisual(d) }); } catch { /* not a result */ } }
       else if (e.isDirectory() && left > 0 && !['home', 'score', 'views', 'node_modules', '.control'].includes(e.name)) walk(p, left - 1);
     }
   };
@@ -36,8 +39,8 @@ export function collectResults(dir, depth = 3) {
 
 /** Short identity of the tool version a subject used: commit prefix (+dirty), else the package version. */
 export const toolKey = (t) => (t?.commit ? `${t.commit.slice(0, 7)}${t.dirty ? '+dirty' : ''}` : t?.version ? `v${t.version}` : 'unknown');
-/** What makes two scores comparable. */
-export const basisKey = (r) => `${String(r.brief_hash ?? '?').slice(0, 6)}/f${r.formula_version ?? r.composite?.formula_version ?? '?'}${(r.critique_used ?? r.composite?.critique_used) ? '+critique' : ''}`;
+/** What makes two scores comparable: the brief (hash), the formula, whether the critique counted, and the scorer's own checkout (a scorer change changes the numbers). */
+export const basisKey = (r) => `${String(r.brief_hash ?? '?').slice(0, 6)}/f${r.formula_version ?? r.composite?.formula_version ?? '?'}${(r.critique_used ?? r.composite?.critique_used) ? '+critique' : ''}/s${toolKey(r.scorer_tool).slice(0, 7)}`;
 export const primaryTriangles = (r) => {
   const a = r.assets?.[r.primary] ?? Object.values(r.assets || {})[0];
   return a?.delivered?.triangles ?? a?.triangles ?? null;
@@ -74,8 +77,9 @@ export function groupRows(items) {
   for (const it of items) {
     const r = it.result;
     const k = [r.brief, r.subject, toolKey(r.tool), basisKey(r)].join('\u0000');
-    if (!map.has(k)) map.set(k, { brief: r.brief, subject: r.subject, tool: toolKey(r.tool), scorer: toolKey(r.scorer_tool), basis: basisKey(r), runs: [] });
+    if (!map.has(k)) map.set(k, { brief: r.brief, subject: r.subject, tool: toolKey(r.tool), scorer: toolKey(r.scorer_tool), basis: basisKey(r), runs: [], visuals: [] });
     map.get(k).runs.push(r);
+    map.get(k).visuals.push(it.visual ?? r.visual ?? null);
   }
   const rows = [...map.values()].map((g) => {
     const rs = g.runs;
@@ -86,6 +90,7 @@ export function groupRows(items) {
       gate_passes: rs.filter((r) => r.composite?.gate?.pass).length,
       req: m((r) => (r.composite?.requirements?.total ? (100 * r.composite.requirements.passed) / r.composite.requirements.total : null)),
       critique: m((r) => r.critique?.score ?? null),
+      visual: stats(g.visuals.map((v) => v?.absolute?.score ?? v?.score ?? null)),
       calls: m((r) => r.process?.calls),
       errors: m((r) => r.process?.errors?.count),
       tokens: m((r) => r.process?.tokens_est?.total),
@@ -120,6 +125,38 @@ export function baselineFor(row, rows, spec) {
   return { row: pick };
 }
 
+/** Exact two-sided sign test: p = min(1, 2 P(X <= min(w, l))) for X ~ Binomial(w + l, 1/2); null when nothing was decided. */
+export function signTest(w, l) {
+  const n = w + l;
+  if (!n) return null;
+  const k = Math.min(w, l);
+  let tail = 0, c = 1; // c = C(n, i)
+  for (let i = 0; i <= k; i++) { tail += c; c = (c * (n - i)) / (i + 1); }
+  return r3(Math.min(1, (2 * tail) / 2 ** n));
+}
+
+/** Blind pairwise results by brief and group pair: [{brief, a, b, wins_a, wins_b, ties, p}] (each judged pair counted once). */
+export function pairwiseSummary(items) {
+  const by = new Map();
+  for (const it of items) {
+    const v = it.visual;
+    if (!v?.pairwise?.length) continue;
+    for (const e of v.pairwise) {
+      if (!(String(v.run_id) < String(e.vs_run))) continue; // every pair is recorded on both runs: count it from one side
+      const g = v.group, h = e.vs_group;
+      if (!g || !h || g === h) continue;
+      const [x, y] = g < h ? [g, h] : [h, g];
+      const k = [v.brief, x, y].join('|');
+      if (!by.has(k)) by.set(k, { brief: v.brief, a: x, b: y, wins_a: 0, wins_b: 0, ties: 0 });
+      const row = by.get(k);
+      if (e.result === 'tie') row.ties++;
+      else if ((e.result === 'win') === (g === x)) row.wins_a++;
+      else row.wins_b++;
+    }
+  }
+  return [...by.values()].map((r) => ({ ...r, p: signTest(r.wins_a, r.wins_b) })).sort((p, q) => (p.brief + p.a + p.b < q.brief + q.a + q.b ? -1 : 1));
+}
+
 const fmtTok = (n) => (typeof n === 'number' ? (n >= 10000 ? `${Math.round(n / 1000)}k` : String(Math.round(n))) : '-');
 const val = (s) => (s.mean === null ? '-' : String(s.mean));
 const range = (s) => (s.n ? `${s.min}-${s.max}` : '-');
@@ -130,18 +167,23 @@ export function renderTable(items, { baseline } = {}) {
   const { scored, excluded } = partition(items);
   const rows = groupRows(scored);
   const L = [];
-  L.push('| brief | subject | tool | n | score mean | min-max | sd | gate | req % | critique | calls | errors | tokens (est) | triangles | basis | scorer |');
-  L.push('| --- | --- | --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |');
+  L.push('| brief | subject | tool | n | completion mean | min-max | sd | gate | req % | critique | visual (1-10) | calls | errors | tokens (est) | triangles | basis |');
+  L.push('| --- | --- | --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
   for (const row of rows) {
     const b = baselineFor(row, rows, baseline);
     const isBase = matchesBaseline(row, baseline);
     const ok = b && b.row;
     const d = (f) => (ok && !isBase ? delta(row[f].mean, b.row[f].mean) : '');
     const tag = isBase ? ' (baseline)' : '';
-    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} | ${row.scorer} |`);
+    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')} | ${row.visual.n ? `${val(row.visual)}${row.visual.n < row.score.n ? ` (${row.visual.n} of ${row.score.n} judged)` : ''}${d('visual')}` : '-'} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} |`);
     if (b && b.refused && !isBase) L.push(`| | | | | ${b.refused} | | | | | | | | | | | |`);
   }
   if (!rows.length) L.push('| (no results) | | | | | | | | | | | | | | | |');
+  const pw = pairwiseSummary(scored);
+  if (pw.length) {
+    L.push('', 'Blind pairwise judging (judge.mjs; the judge did not know who made what; ties are not counted in the test):');
+    for (const x of pw) L.push(`- ${x.brief}: ${x.a} ${x.wins_a}-${x.wins_b} ${x.b}${x.ties ? ` (${x.ties} tie${x.ties > 1 ? 's' : ''})` : ''}, two-sided sign test p=${x.p === null ? 'n/a' : x.p}${x.wins_a + x.wins_b < 6 ? ' (fewer than 6 decisions: an anecdote)' : ''}`);
+  }
   const notes = [];
   for (const row of rows) {
     if (row.flagged) notes.push(`${row.brief} / ${row.subject} / ${row.tool}: ${row.flagged} of ${row.score.n} run(s) carry flags (process log mismatches, brief changed, timeouts): see result.json`);
@@ -152,7 +194,7 @@ export function renderTable(items, { baseline } = {}) {
     for (const e of excluded) L.push(`- ${e.brief ?? '?'} / ${e.subject ?? e.run_id}: ${String(e.status).toUpperCase()}: ${e.problems.join('; ')}`);
   }
   if (notes.length) L.push('', ...notes.map((n) => `Note: ${n}`));
-  L.push('', 'Rows are keyed by brief x subject x tool version x basis (brief hash / formula / critique). Scores of different bases or tool versions are not averaged; n < 3 rows are anecdotes.');
+  L.push('', 'completion = the mechanical score (does the delivered file have what was asked for); visual = the mean absolute score of the blind judge (judge.mjs), how good it looks. Rows are keyed by brief x subject x tool version x basis (brief hash / formula / critique / scorer checkout). Scores of different bases or tool versions are not averaged; n < 3 rows are anecdotes.');
   return L.join('\n');
 }
 
@@ -173,12 +215,13 @@ export function downscale(img, maxW) {
 }
 
 /** A compact, comparable record of one result (no per-call arrays, no paths); enough for tables and baselines. */
-export function compactResult(r, sheetName) {
+export function compactResult(r, sheetName, visual = null) {
   return {
     run_id: r.run_id, brief: r.brief, subject: r.subject, status: 'scored', finished: r.finished, primary: r.primary,
     tool: r.tool, scorer_tool: r.scorer_tool, brief_hash: r.brief_hash, prompt_hash: r.prompt_hash, formula_version: r.formula_version, critique_used: r.critique_used,
     critique_capability: r.critique_capability, flags: (r.flags || []).slice(0, 6),
-    score: r.score, band: r.band, composite: r.composite,
+    score: r.score, completion: r.score, band: r.band, composite: r.composite,
+    visual: visual ? { absolute: visual.absolute ? { score: visual.absolute.score } : null, pairwise: (visual.pairwise || []).map((e) => ({ id: e.id, vs_run: e.vs_run, vs_group: e.vs_group, result: e.result })), run_id: visual.run_id, brief: visual.brief, group: visual.group, seed: visual.seed } : r.visual ?? null,
     critique: r.critique ? { available: r.critique.available, score: r.critique.score ?? null, reason: r.critique.reason, verdict: r.critique.verdict, issues: (r.critique.issues || []).slice(0, 6) } : null,
     requirements: r.requirements.map((q) => ({ id: q.id, ok: q.ok, critical: q.critical, measured: q.measured })),
     deliverables: r.deliverables.checks.map((c) => ({ id: c.id, ok: c.ok })),
@@ -203,7 +246,7 @@ export function publish(items, { label, date, outDir = PUBLISH_DIR, maxWidth = 1
   if (!scored.length) throw new Error('nothing to publish: no scored result.json found');
   fs.mkdirSync(path.join(outDir, 'results'), { recursive: true });
   const sheets = [];
-  const runs = scored.map(({ result: r, dir }) => {
+  const runs = scored.map(({ result: r, dir, visual }) => {
     let sheetName = null;
     const sheetFile = path.join(dir, r.sheet?.file || 'sheet.png');
     if (r.sheet?.file && fs.existsSync(sheetFile)) {
@@ -213,7 +256,7 @@ export function publish(items, { label, date, outDir = PUBLISH_DIR, maxWidth = 1
       fs.writeFileSync(path.join(outDir, sheetName), encodePNG(img.width, img.height, img.data));
       sheets.push(sheetName);
     }
-    return compactResult(r, sheetName);
+    return compactResult(r, sheetName, visual);
   });
   const file = path.join(outDir, 'results', `${day}-${safe}.json`);
   fs.writeFileSync(file, stableStringify({ schema: 2, label, date: day, runs }));
@@ -230,7 +273,7 @@ export function collectPublished(dir) {
       if (!f.endsWith('.json')) continue;
       try {
         const j = readJSON(path.join(d, f));
-        if (j.schema === 2 && Array.isArray(j.runs)) for (const r of j.runs) out.push({ file: path.join(d, f), dir: d, result: r });
+        if (j.schema === 2 && Array.isArray(j.runs)) for (const r of j.runs) out.push({ file: path.join(d, f), dir: d, result: r, visual: r.visual || null });
       } catch { /* skip */ }
     }
   }
