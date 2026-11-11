@@ -51,6 +51,7 @@ export function sceneExport(def, built, { file, assemble, socketNames = null }) 
     regions: S.spec.regions.map((r) => ({ name: r.name, polygon_m: r.poly.map(([x, z]) => [m(x), m(z)]) })),
     walkable: S.objects.filter((o) => o.walkable).map((o) => o.name),
     ...(S.spec.environment ? { environment: S.spec.environment } : {}),   // E6: createEnvironment(manifest.environment) in packages/three
+    ...(S.spec.vista ? { vista: S.spec.vista } : {}),   // E7: createVista(scene, env, manifest.vista) in packages/three
     sockets: S.markers.map((k) => ({ node: nodeOf.get(`${k.data.placement}|${k.data.model_socket}`) ?? `socket_${k.data.socket}`, placement: k.data.placement, socket: k.data.model_socket, at_m: k.pos.map(m) })),
     ...(S.objects.length > PLACEMENTS_CAP ? { placements_note: `${S.objects.length} placements: the first ${PLACEMENTS_CAP} are listed here; every one is in the glb (instance sets, extras.names)` } : {}),
     placements: S.objects.slice(0, PLACEMENTS_CAP).map((o) => ({ name: o.name, model: o.model, at_m: [o.M[3], o.M[7], o.M[11]].map(m), yaw: r3((Math.atan2(o.M[2], o.M[10]) * 180) / Math.PI), ...(o.walkable ? { walkable: true } : {}) })),
