@@ -101,7 +101,8 @@ export default {
           if (!pc) continue;
           // the move keeps the design (a rig node, socket / clip / pose target stays; a centred part
           // stays centred; an array moves only when every copy is in the shared plane)
-          const why = moveCheck(ctx, pc, out(q), { other: q === A ? B : A, copies: { n: r.ks.get(q.i)?.size || 1, of: pc.n || 1 } });
+          // (joints: false: a joint's contact is by design, its flicker is not; the free partner may change)
+          const why = moveCheck(ctx, pc, out(q), { other: q === A ? B : A, copies: { n: r.ks.get(q.i)?.size || 1, of: pc.n || 1 }, joints: false });
           if (why) { refused.push(`${nm(q.label)}: ${why}`); continue; }
           const f = moveFix(ctx, [{ i: q.i, k: pc.k ?? (pc.n > 1 ? null : 0), d: out(q) }]);
           if (f) cands.push(copiesAlike(ctx, cand(f, `move ${nm(q.label)} ${moveWords(ctx, out(q))}${landing(f, q.target)} off the plane it shares with ${nm((q === A ? B : A).label)}: `), q, out(q), r.ks.get(q.i)?.size || 1));
@@ -137,7 +138,7 @@ export default {
           : `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows${refused.length ? ` (${refused.join('; ')})` : ''}`;
         return { cands, advice: advice(words) };
       };
-      const rigAll = allRigBound(ctx, [A, B]);
+      const rigAll = allRigBound(ctx, [A, B], { joints: false });
       if (rigAll) {
         issues.push({
           severity: 'info', parts: [A.label, B.label], where: { at: r.at },

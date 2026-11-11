@@ -37,7 +37,7 @@
 // approximate: such pairs are at most warnings.
 // Copies of one part overlapping each other are one issue per part. Consumed boolean cutters have no
 // shell (their faces belong to the target).
-import { moveFix, unionFix, unionCand, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough, allRigBound, copiesAlike } from '../fixes.js';
+import { moveFix, unionFix, unionCand, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough, allRigBound, copiesAlike, pairJoint } from '../fixes.js';
 import { piecesOverlap, separation, clearsWithin, enclosed, contactMoves, surfacesCross } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -188,9 +188,10 @@ function classify(ctx, { big, small, r, contained, inside, eps }) {
   // an open surface has no inside to leave: no contact normal (its way out is the axis separation)
   const moves = contained || r.open ? [] : contactMoves(S, big, small, inside, eps, 200);
   const best = moves[0] || null;
-  // a rig joint: a part overlapping its own parent does so on purpose (no gap opens when it turns)
+  // a rig joint: a part overlapping its own parent through a joint (fixes.js pairJoint) does so on
+  // purpose (no gap opens when it turns); a bare parent link is grouping and is judged normally
   const child = (x, y) => x.q.p?.parent !== undefined && x.q.p?.parent !== null && y.q.p?.name !== undefined && x.q.p.parent === y.q.p.name;
-  if (child(small, big) || child(big, small)) {
+  if ((child(small, big) || child(big, small)) && pairJoint(ctx, small.q, big.q)) {
     const [c, p] = child(small, big) ? [small, big] : [big, small];
     return { kind: 'seated', best, moves, severity: 'info', kept: true, why: `seated, kept separate: a rig joint (${nm(c.label)} hangs on ${nm(p.label)}; they overlap so no gap opens when it turns)` };
   }

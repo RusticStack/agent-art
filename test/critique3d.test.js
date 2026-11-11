@@ -704,9 +704,10 @@ test('review 2 #9: one time budget for the checks and the verification; next nev
 
 test('review 2 #10 + #11: a short verified move comes before a union; rig nodes are never unioned; on_hull parts move by lift', () => {
   const e = engine();
-  make(e, 'rig', [box('body', [0, 0, 0], { bevel: 1 }), box('arm', [0, 6, 0], { w: 48, h: 4, d: 4, bevel: 0.5, parent: 'body' })]);
+  // (5b: a rig part is one that articulates: the arm turns about a pivot of its own)
+  make(e, 'rig', [box('body', [0, 0, 0], { bevel: 1 }), box('arm', [0, 6, 0], { w: 48, h: 4, d: 4, bevel: 0.5, parent: 'body', pivot: [0, 2, 0] })]);
   const [x] = of(crit(e, 'rig'), 'interpenetration');
-  assert.doesNotMatch(JSON.stringify(x.apply ?? {}), /union/, 'a parented part stays a part');
+  assert.doesNotMatch(JSON.stringify(x.apply ?? {}), /union/, 'a jointed part stays a part');
   // review 3: a part sunk half into its hull with lift:-4 is seated by design (an on_hull part cannot be
   // joined): info, kept; one lifted off its hull is moved back by its lift
   make(e, 'oh', [{ type: 'hull', name: 'H', length: 96, width: 32, height: 16, color: '#888888' }, box('P', [0, 0, 0], { w: 8, h: 8, d: 8, bevel: 0.5, on_hull: { hull: 'H', t: 0.5, u: 0, lift: -4 } })]);
@@ -758,14 +759,21 @@ test('review 3 H2: seated parts are not moved; moves keep the design and say wha
   }
   // the magazine sinks along y: measure.axis says y (it used to say x, the thinnest side)
   assert.equal(pair('rb', 'magazine', 'receiver').measure.axis, 'y');
-  // rifle_sockets: parented / socketed parts are info "seated, kept separate", no command, no score
+  // rifle_sockets: magazine and bolt only have a parent link (5b: grouping, not rigging): seated is a
+  // normal hidden-overlap issue, fixed by a union or left, never by a move
   make(e, 'rs', REVIEW3.rifle_sockets);
   for (const p of ['magazine', 'bolt']) {
     const x = pair('rs', p, 'receiver');
-    assert.equal(x.severity, 'info', x.message);
-    assert.match(x.message, /seated, kept separate/);
-    assert.equal(x.apply, undefined);
+    assert.equal(x.measure.kind, 'seated', x.message);
+    assert.notEqual(x.severity, 'error', x.message);
+    assert.ok(!x.apply || !Object.values(x.apply.args.set).some((s) => s.at || s.transform), JSON.stringify(x.apply));
   }
+  // the same magazine on a socket stays a part: info "seated, kept separate", no command, no score
+  make(e, 'rss', REVIEW3.rifle_sockets, { sockets: { well: { part: 'magazine', at: [0, 0, 6] } } });
+  const xs = pair('rss', 'magazine', 'receiver');
+  assert.equal(xs.severity, 'info', xs.message);
+  assert.match(xs.message, /seated, kept separate/);
+  assert.equal(xs.apply, undefined);
   // crate_handles: the band around the crate is joined, never moved under it; ship_arrays: ribs too
   make(e, 'ch', REVIEW3.crate_handles);
   assert.ok(!moved(crit(e, 'ch', { full: true }), 'band'));
@@ -789,22 +797,34 @@ test('review 3 H2: seated parts are not moved; moves keep the design and say wha
   const sa = crit(e, 'sa', { checks: ['interpenetration'], full: true });
   const pr = sa.issues.find((x) => x.parts?.includes('panel') && x.parts?.includes('rib'));
   assert.ok(pr && pr.measure.kind !== 'graze', JSON.stringify(pr?.measure));
-  // a magazine parented to the receiver, its top flush with the receiver's: z_fighting reports it;
-  // both parts are rig-bound (child and parent), so it is info, no penalty, no command (review 4 rule)
-  make(e, 'rsz', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 40, bevel: 0.5 }), box('magazine', [0, -6, 6], { w: 4, h: 14, d: 7, bevel: 0.5, parent: 'receiver' })]);
+  // a magazine hung on the receiver through a pivot of its own, its top flush with the receiver's:
+  // z_fighting reports it; the magazine is rig-bound (5b: its own pivot), the receiver is free: a
+  // fix never touches the magazine (a flicker is a defect even at a joint)
+  make(e, 'rsz', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 40, bevel: 0.5 }), box('magazine', [0, -6, 6], { w: 4, h: 14, d: 7, bevel: 0.5, parent: 'receiver', pivot: [0, 14, 0] })]);
   const zr = crit(e, 'rsz', { full: true });
   const zf = zr.issues.find((x) => x.id === 'z_fighting');
   assert.ok(zf, 'the flush top of the seated magazine is a z-fight');
-  assert.equal(zf.severity, 'info');
-  assert.equal(zf.apply, undefined);
-  assert.match(zf.message, /left as it is: every part in it is rig-bound \("receiver": is a parent of other parts \(rig node\); "magazine": has a parent \(rig node\)\)/);
-  assert.equal(zr.metrics.z_fighting.penalty, undefined, 'no penalty');
-  // a rig child flush with its parent's bottom (a foot on a leg): the same
-  make(e, 'ft', [{ type: 'cylinder', name: 'leg', r: 2, h: 24, at: [0, 0, 0], segments: 12, color: '#333344' }, box('foot', [0, 0, 1.5], { w: 3.5, h: 2, d: 6, bevel: 0, parent: 'leg' })]);
+  assert.ok(!zf.apply || !zf.apply.args.set.magazine, JSON.stringify(zf.apply));
+  // both parts articulating (a socket on the receiver too): info, no penalty, no command
+  make(e, 'rsj', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 40, bevel: 0.5 }), box('magazine', [0, -6, 6], { w: 4, h: 14, d: 7, bevel: 0.5, parent: 'receiver', pivot: [0, 14, 0] })], { sockets: { rail: { part: 'receiver', at: [0, 8, 0] } } });
+  const zj = crit(e, 'rsj', { full: true });
+  const zjf = zj.issues.find((x) => x.id === 'z_fighting');
+  assert.equal(zjf.severity, 'info');
+  assert.equal(zjf.apply, undefined);
+  assert.match(zjf.message, /left as it is: every part in it is rig-bound \("receiver": a socket refers to it; "magazine": has a pivot of its own \(a joint\)\)/);
+  assert.equal(zj.metrics.z_fighting.penalty, undefined, 'no penalty');
+  // the same with a bare parent link (grouping, not rigging): judged exactly as with no parent at all
+  // (a seated static pair: one union, which also removes the flush face)
+  make(e, 'rsb', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 40, bevel: 0.5 }), box('magazine', [0, -6, 6], { w: 4, h: 14, d: 7, bevel: 0.5, parent: 'receiver' })]);
+  make(e, 'rsn', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 40, bevel: 0.5 }), box('magazine', [0, -6, 6], { w: 4, h: 14, d: 7, bevel: 0.5 })]);
+  const kinds = (n) => crit(e, n, { full: true }).issues.map((x) => [x.id, x.severity, x.fix_kind, x.measure?.kind]);
+  assert.deepEqual(kinds('rsb'), kinds('rsn'));
+  assert.ok(kinds('rsb').some(([, s]) => s !== 'info'));
+  // a jointed child flush with its parent's bottom (a foot on a leg, ankle pivot): never the foot
+  make(e, 'ft', [{ type: 'cylinder', name: 'leg', r: 2, h: 24, at: [0, 0, 0], segments: 12, color: '#333344' }, box('foot', [0, 0, 1.5], { w: 3.5, h: 2, d: 6, bevel: 0, parent: 'leg', pivot: [0, 2, -1.5] })]);
   const zl = crit(e, 'ft', { checks: ['z_fighting', 'interpenetration'], full: true }).issues.find((x) => x.id === 'z_fighting');
   assert.ok(zl);
-  assert.equal(zl.severity, 'info');
-  assert.match(zl.fix, /^nothing to do by the critique: left as it is: every part in it is rig-bound/);
+  assert.ok(!zl.apply || !zl.apply.args.set.foot, JSON.stringify(zl.apply));
 });
 
 test('review 3 M1: an accepted fix never makes another issue grow (the reviewer\'s FAIL cases)', async () => {
@@ -944,12 +964,18 @@ test('review 4 rule: rig-bound parts are never moved, resized, retyped or joined
   make(e, 'top', [b('slab', [0, 0, 0], 20, 4, 20), b('tile', [0, 2, 0], 6, 2, 6, { color: '#aa3333' })]);
   const z3 = of(crit(e, 'top', { full: true, checks: ['z_fighting'] }), 'z_fighting')[0];
   if (z3?.fix_kind === 'command' && /make/.test(z3.fix)) assert.match(z3.fix, /the top face moves (up|down) 0\.096 px; the bottom stays/);
-  // floating (rigmove.mjs): a parented arm 0.2 px off its torso is held by its parent (info); a
-  // socketed magazine 0.6 px under the receiver is rig-bound alone: info, no move
-  make(e, 'pa', [b('torso', [0, 20, 0], 8, 10, 4), b('arm', [-5.2, 20, 0], 2, 10, 2, { parent: 'torso' })]);
+  // floating (rigmove.mjs): an arm 0.2 px off its torso, hung on it through a shoulder pivot, is held
+  // by its parent (info); a socketed magazine 0.6 px under the receiver is rig-bound alone: info, no
+  // move. 5b: with a bare parent link (grouping, no pivot, no clip) the arm is static: a normal fix
+  make(e, 'pa', [b('torso', [0, 20, 0], 8, 10, 4), b('arm', [-5.2, 20, 0], 2, 10, 2, { parent: 'torso', pivot: [0, 10, 0] })]);
   const fa = of(crit(e, 'pa'), 'floating')[0];
   assert.equal(fa.severity, 'info');
   assert.match(fa.message, /held by its parent "torso"/);
+  make(e, 'pab', [b('torso', [0, 20, 0], 8, 10, 4), b('arm', [-5.2, 20, 0], 2, 10, 2, { parent: 'torso' })]);
+  const fb = of(crit(e, 'pab'), 'floating')[0];
+  assert.notEqual(fb.severity, 'info', fb.message);
+  assert.equal(fb.fix_kind, 'command', fb.fix);
+  assert.deepEqual(Object.keys(fb.apply.args.set), ['arm']);
   make(e, 'sm', [b('receiver', [0, 0, 0], 6, 8, 30), b('mag', [0, -10.6, 5], 4, 10, 6)], { sockets: { well: { part: 'mag', at: [0, 0, 0] } } });
   const fm = crit(e, 'sm');
   assert.equal(of(fm, 'floating')[0].severity, 'info');
@@ -961,10 +987,13 @@ test('review 4 rule: rig-bound parts are never moved, resized, retyped or joined
   make(e, 'smg', REVIEW4.smg.parts, REVIEW4.smg.extra);
   const bh = of(crit(e, 'smg', { full: true, checks: ['interpenetration'] }), 'interpenetration').find((x) => x.parts.includes('bolt') && x.parts.includes('charging_handle'));
   assert.equal(bh.severity, 'info', bh.message);
-  assert.match(bh.message, /every part in it is rig-bound/);
+  // (the clip moves the handle against the bolt: a joint, though the bolt's parent link is bare)
+  assert.match(bh.message, /form a joint \("charging_handle": a clip animates it\)/);
+  // character: the torso carries the pivoted arms (rig-bound), so it is never moved; the pelvis /
+  // torso graze is judged (5b: neither part articulates) and fixed, if at all, on the pelvis
   make(e, 'ch4', REVIEW4.character.parts, REVIEW4.character.extra);
-  const pt = of(crit(e, 'ch4', { full: true, checks: ['interpenetration'] }), 'interpenetration').find((x) => x.parts.includes('pelvis') && x.parts.includes('torso'));
-  assert.equal(pt.severity, 'info', pt.message);
+  const c4 = crit(e, 'ch4', { full: true });
+  for (const s of cmds(c4)) assert.ok(!(s.torso?.at || s.torso?.transform || s.torso?.boolean || s.arm_l || s.arm_r), JSON.stringify(s));
   make(e, 'dh', REVIEW4.door_hinges.parts, REVIEW4.door_hinges.extra);
   const dh = crit(e, 'dh', { full: true });
   for (const s of cmds(dh)) assert.ok(!(s.hinge?.at || s.panel), `no move of the hinge, nothing on the animated panel: ${JSON.stringify(s)}`);
@@ -1053,4 +1082,36 @@ test('review 4 #10 + #11: the score is never 0; monotone except documented inter
     assert.doesNotMatch(x.fix, /art_model (update|remesh) \{/, 'in words only');
     assert.match(g.next, /budget_ms/);
   }
+});
+
+// ---------- round 5b: a bare parent link is grouping, not rigging ----------
+test('round 5b: rig-bound means articulating; a static prop whose parts all have a parent is judged and fixed normally', async () => {
+  const e = engine();
+  const { REVIEW4 } = await import('./fixtures/critique3d-corpus.js');
+  const cmds = (r) => r.issues.filter((x) => x.fix_kind === 'command').map((x) => x.apply.args.set);
+  // static_cart: handle 0.4 px off the deck, crate sunk 0.4 px into it, both only parented: real issues, fixes
+  make(e, 'cart', REVIEW4.static_cart);
+  const c = crit(e, 'cart', { full: true });
+  assert.ok(c.issues.some((x) => x.id === 'floating' && x.part === 'handle' && x.severity !== 'info'), JSON.stringify(c.issues.map((x) => [x.id, x.severity, x.message])));
+  assert.ok(!c.issues.some((x) => /held by its parent|rig-bound|form a joint/.test(x.message)), 'nothing is excused by a bare parent link');
+  assert.ok(cmds(c).length >= 1);
+  // posed_rig: pivots, no clips yet: protected (nothing but looks on arm or head; the torso that
+  // carries them is never moved)
+  make(e, 'pr', REVIEW4.posed_rig);
+  const p = crit(e, 'pr', { full: true });
+  const looks = ['bevel', 'caps', 'color', 'material', 'texture', 'emissive', 'smooth'];
+  for (const s of cmds(p)) for (const k of ['arm', 'head']) if (s[k]) assert.ok(Object.keys(s[k]).every((f) => looks.includes(f)), JSON.stringify(s));
+  for (const s of cmds(p)) assert.ok(!(s.torso?.at || s.torso?.transform || s.torso?.boolean), JSON.stringify(s));
+  const fa = p.issues.find((x) => x.id === 'floating' && x.part === 'arm');
+  assert.ok(fa && fa.severity === 'info' && /held by its parent "torso"/.test(fa.message), JSON.stringify(fa));
+  // a static parent carrying a pivoted child is not moved: the refusal says why
+  make(e, 'sp', [box('base', [0, 0, 0], { w: 30, h: 4, d: 30, bevel: 0.5 }), box('body', [0, 3.5, 0], { w: 10, h: 10, d: 10, bevel: 0.5 }), box('lever', [0, 13.5, 0], { w: 2, h: 8, d: 2, bevel: 0.2, parent: 'body', pivot: [0, 0, 0] })]);
+  const sp = crit(e, 'sp', { full: true });
+  for (const s of cmds(sp)) assert.ok(!(s.body?.at || s.body?.transform), `body carries the pivoted lever: ${JSON.stringify(s)}`);
+  const bx = sp.issues.find((x) => x.id === 'interpenetration' && x.parts.includes('body') && x.parts.includes('base'));
+  if (bx && bx.fix_kind !== 'command') assert.match(bx.fix, /moves its child "lever" too, and that part is rig-bound|refused/);
+  // a looks-only edit of a rig-bound part says position, size and pivot stay (decision B)
+  make(e, 'lk', [box('receiver', [0, 0, 0], { w: 6, h: 8, d: 30, bevel: 0 }), box('mag', [0, -10, 5], { w: 4, h: 10, d: 6, bevel: 0 })], { sockets: { well: { part: 'mag', at: [0, 0, 0] } } });
+  const lk = crit(e, 'lk', { full: true, checks: ['sharp_edges'] }).issues.find((x) => x.id === 'sharp_edges' && x.part === 'mag' && x.fix_kind === 'command');
+  if (lk) assert.match(lk.fix, /looks only: its position, size and pivot do not change/);
 });

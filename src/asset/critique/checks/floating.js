@@ -18,7 +18,7 @@
 // every copy floats (none is in the body) and the array is not a turned one (its at is the ring's
 // radius): "all N copies". A floating fix is a move to touch or the allow, never a resize.
 import { NON_SOLID } from '../context.js';
-import { moveFix, advice, cand, nm, moveWords, landing, moveCheck, allRigBound, copiesOf } from '../fixes.js';
+import { moveFix, advice, cand, nm, moveWords, landing, moveCheck, allRigBound, copiesOf, pairJoint } from '../fixes.js';
 import { piecesDistance, enclosed } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -105,12 +105,16 @@ export default {
         issues.push({ ...base, severity: 'info', message: `${head}: allowed by the author (it floats on purpose)`, fix: 'nothing to do: allowed by the author (the art_asset action "allow")', fix_kind: 'advice' });
         continue;
       }
-      // a part with a parent is held by it: a small gap to its own parent is the rig's joint, not floating
+      // a part held by its parent through a joint (fixes.js pairJoint: a clip / pose moves one against
+      // the other, or a pivot lies between them): the small gap is the joint, not floating. A bare
+      // parent link is grouping: that gap is judged like any other
       const parentOf = (q) => q.p?.parent ?? null;
       const gb0 = { min: [0, 1, 2].map((k) => Math.min(...g.comps.map((c) => c.bounds.min[k]))), max: [0, 1, 2].map((k) => Math.max(...g.comps.map((c) => c.bounds.max[k]))) };
       const gsize0 = Math.max(...[0, 1, 2].map((k) => gb0.max[k] - gb0.min[k]));
-      if (partsOf.every((q) => parentOf(q) !== null) && partsOf.some((q) => String(parentOf(q)) === String(best.b.q.p?.name ?? best.b.label)) && gap <= 0.25 * gsize0) {
-        issues.push({ ...base, severity: 'info', message: `${head}: held by its parent ${nm(best.b.label)} (a rig joint), not floating`, fix: `nothing to do: ${nm(shellLabel(best.c))} hangs on its parent ${nm(best.b.label)}; the small gap is the joint`, fix_kind: 'advice' });
+      const held = partsOf.find((q) => parentOf(q) !== null && String(parentOf(q)) === String(best.b.q.p?.name ?? best.b.label));
+      const joint = held && partsOf.every((q) => parentOf(q) !== null) && gap <= 0.25 * gsize0 ? pairJoint(ctx, held, best.b.q) : null;
+      if (joint) {
+        issues.push({ ...base, severity: 'info', message: `${head}: held by its parent ${nm(best.b.label)} (${joint}), not floating`, fix: `nothing to do: ${nm(shellLabel(best.c))} hangs on its parent ${nm(best.b.label)} through a joint; the small gap is the joint`, fix_kind: 'advice' });
         continue;
       }
       // the rig rule: every part of the group rig-bound -> left as it is, said in words

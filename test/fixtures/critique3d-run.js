@@ -15,9 +15,11 @@
 //     (no false fails)
 //   - the expected outcome (expect[name]): the final verdict, at most `rounds` rounds, at least `cmds`
 //     verified commands applied
-//   - THE RIG RULE: no applied command moves, resizes, retypes or joins a rig-bound part (a rig node,
-//     a part with a parent, a socket / clip / pose target); a command on an arrayed / mirrored part
-//     says "all N copies"
+//   - THE RIG RULE: no applied command moves, resizes, retypes or joins a rig-bound part (it or an
+//     ancestor a clip / pose / constraint / mechanism target, a socket target or carrier, a skeleton
+//     node, an own pivot / joint; a bare parent is grouping), nor moves a static parent carrying one;
+//     a looks-only edit of a rig-bound part says "looks only"; a command on an arrayed / mirrored
+//     part says "all N copies"
 //   - only a command holds a runnable call: advice, unverified and not-examined fixes (and `next`
 //     when the first issue has no command) are words
 //   - no issue of the same part and copy grows after an applied command (its depth / gap / area /
@@ -35,13 +37,27 @@ const bad = (r) => r.issues.filter((x) => x.severity === 'error' || x.severity =
 const badCount = (r) => Object.values(r.progress || {}).reduce((s, p) => s + p.issues, 0);
 const centre = (b) => [0, 1, 2].map((k) => (b.mn[k] + b.mx[k]) / 2);
 /** Rig-bound part names of a stored model (the rule of fixes.js rigBound, from the definition). */
+// (a bare parent link is grouping: such a part is static unless something below articulates it)
 const rigNames = (def) => {
   const s = new Set();
-  const j = JSON.stringify([def.sockets ?? null, def.clips ?? null, def.poses ?? null]);
-  for (const p of def.parts || []) {
-    if (!p || p.name === undefined) continue;
-    if (p.parent !== undefined && p.parent !== null) { s.add(String(p.name)); s.add(String(p.parent)); }
-    if (j.includes(JSON.stringify(p.name))) s.add(String(p.name));
+  const anim = JSON.stringify([def.clips ?? null, def.poses ?? null, def.constraints ?? null, def.mechanisms ?? def.mechanism ?? null]);
+  const own = JSON.stringify([def.sockets ?? null, def.skeleton ?? null, def.skin ?? null]);
+  const parts = (def.parts || []).filter((p) => p && p.name !== undefined);
+  const byName = new Map(parts.map((p) => [String(p.name), p]));
+  for (const p of parts) {
+    const n = JSON.stringify(p.name);
+    let bound = anim.includes(n) || own.includes(n) || !!p.bone || (p.pivot !== undefined && p.pivot !== null) || (p.joint !== undefined && p.joint !== null);
+    for (let a = byName.get(String(p.parent)), k = 0; !bound && a && k < 64; a = byName.get(String(a.parent)), k++) bound = anim.includes(JSON.stringify(a.name));
+    if (bound) s.add(String(p.name));
+  }
+  return s;
+};
+/** Parts whose move carries a rig-bound child (a static parent of a rig-bound part). */
+const carriesRig = (def, rig) => {
+  const s = new Set(), parts = (def.parts || []).filter((p) => p && p.name !== undefined);
+  for (const p of parts) if (rig.has(String(p.name))) {
+    const byName = new Map(parts.map((x) => [String(x.name), x]));
+    for (let a = byName.get(String(p.parent)), k = 0; a && k < 64; a = byName.get(String(a.parent)), k++) s.add(String(a.name));
   }
   return s;
 };
@@ -120,10 +136,12 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
         if (JSON.stringify(firstCall(top.fix)) !== JSON.stringify(JSON.parse(JSON.stringify(args)))) fail(`round ${rounds}: the fix text is not the apply call: ${top.fix.slice(0, 160)}`);
         // plain words first: what changes (and where to) before the call
         if (/^art_model/.test(top.fix) || !/^[a-z"]/.test(top.fix)) fail(`round ${rounds}: the command does not say what changes: ${top.fix.slice(0, 120)}`);
-        const rig = rigNames(e.models.get(name));
+        const rig = rigNames(e.models.get(name)), carries = carriesRig(e.models.get(name), rig);
         for (const [k, patch] of Object.entries(args.set || {})) {
           if (patch === null) { fail(`round ${rounds}: a command deletes part ${k}`); continue; }
           if (rig.has(String(k)) && Object.keys(patch).some((f) => !RIG_SAFE.has(f))) fail(`round ${rounds}: a command changes rig-bound ${k} (${Object.keys(patch).join(', ')})`);
+          if (rig.has(String(k)) && Object.keys(patch).every((f) => RIG_SAFE.has(f)) && !/looks only/.test(top.fix)) fail(`round ${rounds}: a looks-only edit of rig-bound ${k} does not say so`);
+          if (carries.has(String(k)) && Object.keys(patch).some((f) => ['at', 'transform', 'on_hull', 'rotate', 'boolean'].includes(f))) fail(`round ${rounds}: a command moves ${k}, which carries a rig-bound child`);
           const sp = e.models.get(name).parts.find((p, i) => p && (String(p.name) === k || String(i) === k));
           if (sp && (sp.array || (sp.mirror !== undefined && sp.mirror !== null && sp.mirror !== false)) && !/all \d+ copies/.test(top.fix)) fail(`round ${rounds}: a command on arrayed / mirrored ${k} does not say "all N copies": ${top.fix.slice(0, 140)}`);
           const cur = e.run('model_info', { name }).parts_def.find((p, i) => p.name === k || String(i) === k);

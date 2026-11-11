@@ -132,7 +132,7 @@ export const MOVE_FRACTION = 0.25;
  * moving a rig node / socket / clip / pose target (rig:true), or moving every copy of an array /
  * mirror when only some are in the issue (copies: {n in the issue, of all}).
  */
-export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig = true, size = null, copies = null } = {}) {
+export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig = true, size = null, copies = null, joints = true } = {}) {
   const L = Math.hypot(...d);
   if (L < 1e-12) return null;
   // a move of an arrayed / mirrored part moves every copy: not when only some of them are in the issue
@@ -154,20 +154,39 @@ export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig 
     for (let k = 0; k < 3; k++) if (k !== main && Math.abs(c[k] - oc[k]) <= tol && Math.abs(d[k]) > drift) return `it is centred on ${nm(other.label)} along ${'xyz'[k]} and the move takes it off`;
     if (sideOf(c, other.bounds) !== sideOf(c.map((v, k) => v + d[k]), other.bounds)) return `it would end up on another face of ${nm(other.label)}`;
   }
-  if (rig) { const w = rigBound(ctx, pc.q); if (w) return `${nm(pc.q.label)} is kept where it is: ${w}`; }
+  if (rig) {
+    const w = rigBound(ctx, pc.q);
+    if (w) return `${nm(pc.q.label)} is kept where it is: ${w}`;
+    const dw = rigDescendant(ctx, pc.q);
+    if (dw) return `${nm(pc.q.label)} is kept where it is: ${dw}`;
+    // (other: a part {q, bounds} or a critique part itself)
+    const oq = other ? other.q ?? other : null;
+    if (joints && oq && (oq.p || (oq.src !== null && oq.src !== undefined))) { const pj = pairJoint(ctx, pc.q, oq); if (pj) return `${nm(pc.q.label)} is kept where it is: ${pj}`; }
+  }
   return null;
 }
 
 /**
- * THE RIG RULE (every check and the critique's candidate gate use it). A part is RIG-BOUND when it is
- * a rig node (other parts hang on it), has a parent, is a socket target, or a clip or pose target.
- * The critique never emits a command that moves, resizes, retypes or unions a rig-bound part; a fix
- * changes a non-rig-bound partner instead, and an issue whose parts are all rig-bound is info (no
- * penalty, no command, a sentence saying why it was left). -> why (in words) | null.
+ * THE RIG RULE (every check and the critique's candidate gate use it). A part is RIG-BOUND when it
+ * articulates (rigKind): it or an ancestor is a clip / pose / constraint / mechanism target, it is a
+ * socket target or carries a socket, or it is a skeleton / skin node or has a pivot / joint of its own.
+ * A bare parent link is grouping: such a part is static (normal checks, penalties and fixes; a move of
+ * a static parent carries its children, refused when one of them is rig-bound). Two parts whose
+ * relative transform changes in a clip or pose, or that hang on each other through a pivot, form a
+ * joint (pairJoint): within that issue both count as rig-bound. The critique never emits a command
+ * that moves, resizes, retypes or unions a rig-bound part; a fix changes a non-rig-bound partner
+ * instead, and an issue whose parts are all rig-bound is info (no penalty, no command, a sentence
+ * saying why it was left). Looks-only edits (RIG_SAFE) stay allowed. -> why (in words) | null.
  */
 export function rigBound(ctx, q) { return q ? rigKind(ctx, q)?.why ?? null : null; }
-/** Every part in the list rig-bound? -> the sentence saying why the issue is left | null. */
-export function allRigBound(ctx, qs) {
+/** Every part in the list rig-bound (or the two form a joint)? -> the sentence saying why the issue is left | null. */
+export function allRigBound(ctx, qs, { joints = true } = {}) {
+  // (joints: an overlap or gap at a joint is by design; z-fighting passes false: a flicker is a
+  // defect even there, and the free partner may change)
+  if (joints && qs.length === 2) {
+    const pj = pairJoint(ctx, qs[0], qs[1]);
+    if (pj) return `left as it is: ${pj}, and the critique never moves, resizes, retypes or joins the parts of a joint`;
+  }
   const ws = qs.map((q) => [q, rigBound(ctx, q)]);
   if (!ws.length || ws.some(([, w]) => !w)) return null;
   return `left as it is: every part in it is rig-bound (${ws.map(([q, w]) => `${nm(q.label)}: ${w.replace(/^it /, '')}`).join('; ')}), and the critique never moves, resizes, retypes or joins a rig-bound part`;
@@ -218,32 +237,116 @@ export function gateCandidate(ctx, c) {
     const qs = ctx.parts.filter((q) => String(q.target) === String(t));
     const changes = Object.keys(patch).filter((k) => !RIG_SAFE.has(k));
     for (const q of qs) { const w = rigBound(ctx, q); if (w && changes.length) return `${nm(q.label)} is rig-bound (${w.replace(/^it /, '')}): the critique does not change its ${changes.join(', ')}`; }
+    const placement = Object.keys(patch).some((k) => ['at', 'transform', 'on_hull', 'array', 'pivot', 'rotate'].includes(k));
+    // a static parent carries its children: not when one of them is rig-bound
+    if (placement || patch.boolean) for (const q of qs) { const w = rigDescendant(ctx, q); if (w) return `${nm(q.label)}: ${w}`; }
+    if (patch.boolean) for (const q of qs) if (hasChildren(ctx, q)) return `other parts hang on ${nm(q.label)}: it stays a part of its own`;
+    // a looks-only edit of a rig-bound part says so (decision B: allowed, and explicit)
+    if (!changes.length && qs.some((q) => rigBound(ctx, q)) && !/looks only/.test(c.post)) c.post = `${c.post} (looks only: its position, size and pivot do not change)`;
     const n = copiesOf(ctx, t);
     if (n <= 1) continue;
     // a placement (at, transform, lift) moves each copy through its own frame: only when the check
     // made sure all copies move alike (allCopies); any other field changes every copy the same way
-    const placement = Object.keys(patch).some((k) => ['at', 'transform', 'on_hull', 'array', 'pivot', 'rotate'].includes(k));
     if (placement && !c.allCopies) return `${nm(qs[0]?.label ?? t)} has ${n} copies (array / mirror) and this edit does not move all of them alike`;
     if (!new RegExp(`all ${n} copies`).test(`${c.pre}${c.post}`)) c.post = `${c.post} (all ${n} copies of ${nm(qs[0]?.label ?? t)})`;
   }
   return null;
 }
-/**
- * How a part is bound to the rig: {kind: parent | is_parent | socket | clip | pose, why} | null.
- * parent / clip / pose: it moves on its own (animated); is_parent / socket: others hang on it.
- */
-export function rigKind(ctx, q) {
-  const name = q.p?.name ?? (q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src]?.name : undefined);
-  if (q.p?.parent !== undefined && q.p?.parent !== null) return { kind: 'parent', why: 'it has a parent (rig node)' };
-  if (name === undefined || name === null) return null;
+/** The stored part a critique part comes from (its name may be undefined). */
+const storedOf = (ctx, q) => q.p ?? (q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src] : null);
+const nameOf = (ctx, q) => storedOf(ctx, q)?.name;
+/** Stored part by name (the model's parts). */
+const byName = (ctx, n) => (ctx.def0.parts || []).find((p) => p && p.name !== undefined && String(p.name) === String(n)) || null;
+const mentionsIn = (o, name) => !!o && JSON.stringify(o).includes(js(name));
+/** What animates the named part itself: clip | pose | constraint | mechanism | null. */
+function animatedBy(ctx, name) {
   const d = ctx.def0;
-  const mentions = (o) => o && JSON.stringify(o).includes(js(name));
-  if (mentions(d.clips)) return { kind: 'clip', why: 'a clip animates it' };
-  if (mentions(d.poses)) return { kind: 'pose', why: 'a pose moves it' };
-  if ((d.parts || []).some((p) => p && p.parent === name)) return { kind: 'is_parent', why: 'it is a parent of other parts (rig node)' };
-  if (mentions(d.sockets)) return { kind: 'socket', why: 'a socket refers to it' };
+  if (mentionsIn(d.clips, name)) return { kind: 'clip', why: 'a clip animates it' };
+  if (mentionsIn(d.poses, name)) return { kind: 'pose', why: 'a pose moves it' };
+  if (mentionsIn(d.constraints, name)) return { kind: 'constraint', why: 'a constraint drives it' };
+  if (mentionsIn(d.mechanisms ?? d.mechanism, name)) return { kind: 'mechanism', why: 'a mechanism drives it' };
   return null;
 }
+/** A joint of its own: a skeleton / skin node, or an explicit pivot / joint (a rig before its clips). */
+function ownJoint(ctx, p) {
+  if (!p) return null;
+  if (p.name !== undefined && (mentionsIn(ctx.def0.skeleton, p.name) || mentionsIn(ctx.def0.skin, p.name))) return { kind: 'skeleton', why: 'it is a skeleton / skin node' };
+  if (p.bone) return { kind: 'skeleton', why: 'it is a bone' };
+  if (p.pivot !== undefined && p.pivot !== null) return { kind: 'pivot', why: 'it has a pivot of its own (a joint)' };
+  if (p.joint !== undefined && p.joint !== null) return { kind: 'pivot', why: 'it has a joint of its own' };
+  return null;
+}
+/** The parent chain of a stored part, nearest first (cycle-safe). */
+function ancestors(ctx, p) {
+  const out = [], seen = new Set();
+  for (let a = p?.parent !== undefined && p?.parent !== null ? byName(ctx, p.parent) : null; a && !seen.has(a); a = a.parent !== undefined && a.parent !== null ? byName(ctx, a.parent) : null) { seen.add(a); out.push(a); }
+  return out;
+}
+/**
+ * How a part is bound to the rig (the definition the help states): {kind, why} | null. A part is
+ * rig-bound when it (or an ancestor up to the model root) is a clip / pose / constraint / mechanism
+ * target, it is a socket target or carries a socket, or it is a skeleton / skin node or has a pivot /
+ * joint of its own. A bare parent link is grouping, not rigging: such a part is static.
+ */
+export function rigKind(ctx, q) {
+  const p = storedOf(ctx, q), name = nameOf(ctx, q);
+  if (name !== undefined && name !== null) {
+    const a = animatedBy(ctx, name);
+    if (a) return a;
+    if (mentionsIn(ctx.def0.sockets, name)) return { kind: 'socket', why: 'a socket refers to it' };
+  }
+  const j = ownJoint(ctx, p);
+  if (j) return j;
+  for (const an of ancestors(ctx, p)) {
+    const a = an.name !== undefined ? animatedBy(ctx, an.name) : null;
+    if (a) return { kind: 'animated_parent', why: `it hangs on ${nm(an.name)}, which is animated (${a.why.replace(/ it$/, ' that part')})` };
+  }
+  return null;
+}
+/**
+ * A joint between two parts: their relative transform changes in a clip or pose, or a pivot / joint
+ * / skeleton node lies between them in the parent tree (one hangs on the other through it). -> why | null.
+ */
+export function pairJoint(ctx, qa, qb) {
+  const pa = storedOf(ctx, qa), pb = storedOf(ctx, qb);
+  if (!pa || !pb || pa === pb) return null;
+  const ca = [pa, ...ancestors(ctx, pa)], cb = [pb, ...ancestors(ctx, pb)];
+  const common = ca.find((x) => cb.includes(x)) ?? null;
+  // the nodes that move one relative to the other: each chain below the lowest common ancestor
+  const path = [...ca.slice(0, common ? ca.indexOf(common) : ca.length), ...cb.slice(0, common ? cb.indexOf(common) : cb.length)];
+  const both = `${nm(pa.name ?? qa.label)} and ${nm(pb.name ?? qb.label)} form a joint`;
+  for (const x of path) {
+    // animated: the two move apart in a clip / pose (related in the tree or not)
+    const a = x.name !== undefined ? animatedBy(ctx, x.name) : null;
+    if (a) return `${both} (${nm(x.name)}: ${a.why})`;
+    // a pivot / joint turns one relative to the other only when they hang in the same tree
+    const j = common ? ownJoint(ctx, x) : null;
+    if (j) return `${both} (${nm(x.name ?? '?')}: ${j.why})`;
+  }
+  return null;
+}
+/**
+ * A static part whose move carries rig-bound children: the first rig-bound descendant -> why | null
+ * (a fix that moves a parent moves its children with it).
+ */
+export function rigDescendant(ctx, q) {
+  const p = storedOf(ctx, q);
+  if (!p || p.name === undefined) return null;
+  const parts = (ctx.def0.parts || []).filter(Boolean);
+  const seen = new Set([p]);
+  for (let front = [p]; front.length;) {
+    const next = [];
+    for (const f of front) for (const c of parts) if (!seen.has(c) && c.parent !== undefined && c.parent !== null && String(c.parent) === String(f.name)) {
+      seen.add(c); next.push(c);
+      const k = rigKind(ctx, { p: c, src: null });
+      if (k) return `moving it moves its child ${nm(c.name ?? '?')} too, and that part is rig-bound (${k.why.replace(/^it /, '')})`;
+    }
+    front = next;
+  }
+  return null;
+}
+/** Other parts hang on it (a bare parent link): it must stay a part of its own. */
+const hasChildren = (ctx, q) => { const n = nameOf(ctx, q); return n !== undefined && n !== null && (ctx.def0.parts || []).some((p) => p && p.parent !== undefined && p.parent !== null && String(p.parent) === String(n)); };
 /** See-through: glass, opacity < 1, transmission, double-sided cards. */
 export const seeThrough = (q) => !!(q.seeThrough || q.p?.transmission || (q.p?.material && typeof q.p.material === 'object' && (q.p.material.transmission || (q.p.material.opacity ?? 1) < 1)));
 
@@ -261,6 +364,9 @@ export function unionFix(ctx, A, B) {
   if (rb) return { f: null, rig: true, why: `${nm(B.label)} must stay a separate part: ${rb.why}` };
   const ra = rigKind(ctx, A);
   if (ra) return { f: null, rig: true, why: `${nm(A.label)} is rig-bound (${ra.why.replace(/^it /, '')}): nothing is joined into it` };
+  const pj = pairJoint(ctx, A, B);
+  if (pj) return { f: null, rig: true, why: `${pj}: they stay separate parts` };
+  if (hasChildren(ctx, B)) return { f: null, why: `other parts hang on ${nm(B.label)}: it stays a part of its own` };
   return { f: setFix(ctx, B.target, { boolean: 'union', target: A.target }), why: null };
 }
 /**
