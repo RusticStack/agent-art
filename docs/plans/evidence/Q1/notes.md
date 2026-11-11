@@ -137,14 +137,15 @@ A named assembly is a rig node, and both sides would share one node, so it is re
 
 ## Validation
 
-Run on this branch before the merge of `next/3d` (logs under `C:\dev-overflow\claude-tmp\Q1\`):
+Final run, after the second `git merge next/3d` (logs under `C:\dev-overflow\claude-tmp\Q1\`):
 
-- `node --test test/q1.test.js`: 13 pass. Against a `git archive` of `next/3d` 12 of the 13 fail.
-- every `test/*.test.js` except `limits.test.js`, in the background: 632 tests, 629 pass, 2 fail, 1 skipped. The two failures
-  are not from this package: `ui token: source "user" ...` (the known one; it needs `dist/ui`, which this worktree lacked;
-  after `npm run build:ui` it passes) and `bench3d: ... PowerShell 5.1 (ps51.ps1)` (Windows PowerShell 5.1
-  writes the JSON file with a byte order mark and the tool reply is `Unexpected token '\ufeff'`; this package does not touch that path).
+- `node --test test/q1.test.js`: 18 pass (the first package round had 13; the follow-up added the smooth-socket tests, one per consumer, and split the cohesion test in two).
+- every `test/*.test.js` except `limits.test.js`, in the background (concurrency 4): 638 tests, 635 pass, 1 skipped, 2 fail: "idle shutdown" and
+  "no orphan browser: ... uncaught exception" in `test/preview3-browser.test.js`, two of the three known timing tests. Rerun alone, the file passes (18 of 18).
+  The fracture "total work budget" test in `test/damage.test.js` passed in the run (it is on the known-flaky list in `docs/plans/briefs/rules.md` now).
 - `node --test --test-name-pattern="limits corpus" test/limits.test.js`: 1 pass. The damage, materials, ships and uvunwrap goldens ran in the full run and pass (byte-identical).
-- `npm run check:ui`: 0 errors, 0 warnings, check-types ok. `npm run test:ui`: 77 files, 879 tests pass.
-- `npm run build:ui` then `npm run check:build`: pass.
+- `npm run check:ui`: 0 errors, 0 warnings, check-types ok (the new `sockets.d.ts` matches `src`). `npm run test:ui`: 884 of 885 pass; the one failure
+  (`ModelViewer.shading.test.ts` turntable frame count, "expected 3 to be greater than 3") passes alone (12 of 12), a timing flake.
+  `npm run build:ui` then `npm run check:build`: pass.
 - Tool list size (`tools/list`, the `quality.test.js` measure): 43993 chars before, 43993 after (cap 44000): no schema growth.
+- The earlier `bench3d ... PowerShell 5.1` failure no longer shows: the merge of `next/3d` brought the PowerShell 5.1 input fix.
