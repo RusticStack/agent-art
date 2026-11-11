@@ -242,7 +242,7 @@ export function platform(a, ctx) {
         const prof2 = [[0, yU + 0.01 * U]];
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * wd; prof2.push([u, yU - depth * (0.3 + 0.7 * Math.sin((Math.PI * u) / wd))]); }
         prof2.push([wd, yU + 0.01 * U]);
-        prism2d(m, R.main, prof2.map(([u, y], j) => (j === 0 || j === prof2.length - 1 ? [u, y] : [u, y])).reverse(), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw);
+        prism2d(m, R.main, prof2, mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw);
         list.push(ang);
       }
       memberInfo = { ribs: n };
@@ -391,9 +391,7 @@ export function colonnade(a, ctx) {
   const bw = num(a.beam_w, Math.max(cr * 2.4, 0.4 * U), 'beam_w', { gt: 0 }), bh = num(a.beam_h, 0.45 * U, 'beam_h', { gt: 0 });
   if (beam) {
     const top = pts.map((p) => [p[0], p[1] + h, p[2]]);
-    let bp = top;
-    if (!closed && L > 1e-6) { const ext = Math.min(cr * 2, L / 4); bp = [pointAt(top, false, 0).p, ...top.slice(1, -1), pointAt(top, false, L).p]; void ext; }
-    notes.push(...vsweep(m, R.main, bp, () => rrect(bw, bh, Math.min(bw, bh) * 0.15, 2, bh / 2), { closed }).notes);
+    notes.push(...vsweep(m, R.main, top, () => rrect(bw, bh, Math.min(bw, bh) * 0.15, 2, bh / 2), { closed }).notes);
   }
   m.bodyStats = { kind: 'colonnade', columns: n, spacing_m: m3(closed ? L / n : n > 1 ? L / (n - 1) : 0), h_m: m3(h + (beam ? bh : 0)), column: { r_m: m3(cr), triangles_each: each }, beam, triangles: tris(m), ...(a.instanced ? { instanced: [{ member: 'column', copies: n, triangles_each: each }] } : {}) };
   if (notes.length) m.notes = notes;
@@ -448,7 +446,8 @@ export function canopy_roof(a, ctx) {
   for (let k = K; k >= 1; k--) { const t = (k / K) * (Math.PI / 2) * 0.95; st.push({ p: sub(pts[0], mul(T0, (wAt(0) / 2) * Math.sin(t))), w: wAt(0) * Math.cos(t) }); }
   pts.forEach((p, i) => st.push({ p, w: wAt(sOf(i)) }));
   for (let k = 1; k <= K; k++) { const t = (k / K) * (Math.PI / 2) * 0.95; st.push({ p: add(pts[n - 1], mul(T1, (wAt(1) / 2) * Math.sin(t))), w: wAt(1) * Math.cos(t) }); }
-  const rollAt = (w) => (glass ? shellTh / 2 : Math.min(roll, w * 0.2));
+  // with an accent roll tube the shell edge stays thin (the tube is the rolled edge; two bulbs would fight in depth)
+  const rollAt = () => shellTh / 2;
   notes.push(...vsweep(sm, glass ? R.glassTex : R.main, st.map((x) => x.p), (i) => shellSection(st[i].w, shellTh, rise * (st[i].w / width), rollAt(st[i].w), bank), {}).notes);
   if (glass) addGlass(m, sm, ctx);
   else {
@@ -466,7 +465,11 @@ export function canopy_roof(a, ctx) {
   const sideOf = (i) => { const a0 = st[Math.max(0, i - 1)].p, b0 = st[Math.min(st.length - 1, i + 1)].p; const S = cross(Y, norm(sub(b0, a0))); return len(S) > 1e-9 ? norm(S) : [1, 0, 0]; };
   const edgeLine = (side) => st.map((x, i) => add(x.p, add(mul(sideOf(i), ((side * x.w) / 2) * cb), mul(Y, ((side * x.w) / 2) * sbk))));
   const rollR = glass ? Math.max(roll, 0.08 * U) : roll * 1.04;
-  if (glass || roll > th / 2 + 1e-6) for (const side of [1, -1]) notes.push(...vsweep(m, glass ? R.main : R.accent, edgeLine(side), (i) => circle2(Math.min(rollR, Math.max(0.02 * U, st[i].w * 0.21)), 10), {}).notes);
+  // one closed tube round the whole edge: along one side, across the end, back along the other
+  if (glass || roll > th / 2 + 1e-6) {
+    const loop = [...edgeLine(1), ...edgeLine(-1).reverse()], rr = Math.min(rollR, Math.max(0.03 * U, Math.min(...st.map((x) => x.w)) * 0.45));
+    notes.push(...vsweep(m, glass ? R.main : R.accent, loop.filter((p, i) => len(sub(p, loop[(i + 1) % loop.length])) > 1e-6), () => circle2(rr, 10), { closed: true }).notes);
+  }
   // ribs under the shell
   const ribEvery = num(a.rib_every, glass ? 1.5 * U : 3 * U, 'rib_every', { gt: 0.3 * U });
   const nR = count(a.ribs, Math.max(2, Math.round(L / ribEvery)), 0, 400, 'ribs');
@@ -479,7 +482,7 @@ export function canopy_roof(a, ctx) {
   }
   // supports from the ground (y 0) to the rib underside
   const sup = oneOf(a.supports, 'masts', ['masts', 'columns', 'none'], 'supports');
-  const side = oneOf(a.side, width > 5 * U ? 'both' : 'center', ['center', 'both', 'left', 'right'], 'side');
+  const side = oneOf(a.side, width > 7 * U ? 'both' : 'center', ['center', 'both', 'left', 'right'], 'side');
   const every = count(a.support_every, 2, 1, 100, 'support_every');
   let nSup = 0;
   if (sup !== 'none' && nR) {
@@ -724,16 +727,15 @@ export function stair_path(a, ctx) {
   }
   // flights of steps: split evenly
   const per = Array.from({ length: flights }, (_, f) => Math.floor(n / flights) + (f < n % flights ? 1 : 0));
-  const landExtra = 0;
   // side profile (s along the plan, y): sawtooth up, then the underside back down
   const top = [[0, 0]], nose = [];
-  let s = 0, y = 0, k = 0;
+  let s = 0, y = 0;
   const flightRuns = [];
   for (let f = 0; f < flights; f++) {
     const fs = s, fy = y;
-    for (let q = 0; q < per[f]; q++) { top.push([s, y + r]); nose.push([s, y + r]); y += r; s += t; top.push([s, y]); k++; }
+    for (let q = 0; q < per[f]; q++) { top.push([s, y + r]); nose.push([s, y + r]); y += r; s += t; top.push([s, y]); }
     flightRuns.push({ s0: fs, y0: fy, s1: s, y1: y });
-    if (f < flights - 1) { s += land + landExtra; top.push([s, y]); flightRuns.push({ land: true, s0: s - land - landExtra, s1: s, y }); }
+    if (f < flights - 1) { s += land; top.push([s, y]); flightRuns.push({ land: true, s0: s - land, s1: s, y }); }
   }
   if (topExtra > 0) { s += topExtra; top.push([s, y]); }
   const Lrun = s;
@@ -793,7 +795,7 @@ export function stair_path(a, ctx) {
     }
     m.markers = mk;
   }
-  m.bodyStats = { kind: 'stair_path', steps: n, riser_m: m3(r), tread_m: m3(t), flights, landings: nLand, ...(nLand ? { landing_m: m3(land + landExtra) } : {}), rise_m: m3(H), run_m: m3(Lrun), w_m: m3(w), slope_deg: r3(slope / D2R), railing: rail, triangles: tris(m) };
+  m.bodyStats = { kind: 'stair_path', steps: n, riser_m: m3(r), tread_m: m3(t), flights, landings: nLand, ...(nLand ? { landing_m: m3(land) } : {}), rise_m: m3(H), run_m: m3(Lrun), w_m: m3(w), slope_deg: r3(slope / D2R), railing: rail, triangles: tris(m) };
   if (notes.length) m.notes = [...new Set(notes)];
   return finish(m);
 }

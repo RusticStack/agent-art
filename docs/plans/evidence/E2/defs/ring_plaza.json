@@ -1,0 +1,6 @@
+{"action":"create","name":"ring_plaza","style":"smooth","class":"structure","parts":[
+ {"type":"platform","name":"deck","r":22,"thickness":0.8,"depth":9},
+ {"type":"platform","name":"ring","shape":"ring","r":13,"inner":7,"at":[0,2.4,0],"under":"pylons","depth":1.8,"railing":"outer","gaps":[[84,96]]},
+ {"type":"canopy_roof","name":"canopy","r":10,"arc":[200,340],"h":4.2,"width":6.5,"camber":1.2,"at":[0,2.4,0]},
+ {"type":"stair_path","name":"stair","path":[[0,0,19.5],[0,2.4,13.05]]}
+]}
