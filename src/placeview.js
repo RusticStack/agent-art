@@ -307,6 +307,7 @@ export function placeSetup(groups, markers, a, env) {
     if (!W.areas.length) notes.push(`no walkable area found (no walk marker, no flat top-facing surface of ${MIN_AREA_M2} m2 or more with 1.8 m of head room and no solid in the standing column): eye shots stand just outside the footprint at the base height`);
     else if (W.source !== 'tagged') notes.push('no walk area is tagged: eye shots stand on top-facing surfaces large enough for a person');
   }
+  if (an.strays.length) notes.push(`${an.strays.length} small part${an.strays.length === 1 ? '' : 's'} more than 3 footprint widths from the place (${an.strays.slice(0, 3).map((t) => `x ${U((t.min[0] + t.max[0]) / 2)}, z ${U((t.min[2] + t.max[2]) / 2)} ${unit}`).join('; ')}) left out of the framing, the floors and the mass centre: move them closer or preview them on their own`);
   if (an.backdrops.length) notes.push(`${an.backdrops.length} huge flat part${an.backdrops.length === 1 ? '' : 's'} far from the rest (a cloud sea, a far ground) left out of the footprint and the floor`);
   // the section: a roofed place is shown in plan and aerial with everything above eye height over its floor cut away
   let section = null;
@@ -322,6 +323,7 @@ export function placeSetup(groups, markers, a, env) {
   for (const s of shotList || []) {
     if (s.shot === 'eye') {
       let eyes = ctx ? eyeShots(ctx, s.count, eyeOf(s)) : [];
+      if (eyes.notes) notes.push(...eyes.notes);
       if (!eyes.length) {
         // no walkable area (or no clear spot): stand on the footprint edge looking at the centre
         const e = eyeOf(s), x = an.centre[0], z = an.box.max[1] + Math.max(2 * ppm, 0.15 * an.diag), y = an.y0 + e;
