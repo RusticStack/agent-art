@@ -30,7 +30,7 @@ are reused by that build. Lengths are classified in `src/model/style.js` (LENGTH
 
 Definitions: `defs/scene.json` (the place), `defs/planter_bed.json` (the spike planter without its per-copy
 flower greeble), the spike's other 17 component definitions unchanged (`docs/plans/spikes/SE/defs`).
-Rebuild: `bash docs/plans/evidence/E1/build.sh <fresh AGENT_ART_HOME>`; replies in `build.log`.
+Rebuild: `bash docs/plans/evidence/E1/build.sh <fresh AGENT_ART_HOME>`; replies in `replies.txt`.
 
 | | Spike SE (`se_plaza`, pixel units) | E1 scene (`e1_plaza`, metres) |
 |---|---|---|
@@ -78,7 +78,7 @@ planter and the west planter shifted out from under the canopy feet. The plan sh
 
 `defs/faults.json`: a small scene on the spike platform with three planted faults: a bench pushed into the
 info totem, a bench at 1.4 m with `on:false`, and nothing in the south-east quadrant. `check` reply (from
-`build.log`):
+`replies.txt`):
 
 ```
 overlap   bench_a x info, depth 0.31 m      fix {set:{bench_a:{move:[0,0,-0.413]}}}

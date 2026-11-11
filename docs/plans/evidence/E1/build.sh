@@ -5,14 +5,14 @@
 #
 #   bash docs/plans/evidence/E1/build.sh [HOME_DIR]
 #
-# HOME_DIR must be empty or absent (a clean AGENT_ART_HOME). Replies go to build.log, images to sheets/.
+# HOME_DIR must be empty or absent (a clean AGENT_ART_HOME). Replies go to replies.txt, images to sheets/.
 set -u
 E1="$(cd "$(dirname "$0")" && pwd)"
 SE="$(cd "$E1/../../spikes/SE" && pwd)"
 REPO="$(cd "$E1/../../../.." && pwd)"
 export AGENT_ART_HOME="${1:-C:\\dev-overflow\\claude-tmp\\E1\\home\\build}"
 if [ -d "$AGENT_ART_HOME" ] && [ -n "$(ls -A "$AGENT_ART_HOME" 2>/dev/null)" ]; then echo "AGENT_ART_HOME $AGENT_ART_HOME is not empty: pass a fresh directory" >&2; exit 2; fi
-LOG="$E1/build.log"
+LOG="$E1/replies.txt"
 cd "$REPO"
 : > "$LOG"
 echo "# E1 build $(git --no-pager rev-parse --short HEAD)" >> "$LOG"
