@@ -1,18 +1,18 @@
 [
  {
   "ship": "twinboom",
-  "triangles": 7916,
+  "triangles": 9572,
   "materials": 24,
   "warnings": [
    "texture decal_text_K7_e5622b_5x7_0_0 is 11x7 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
   ],
   "stance": [
-   "3 legs (custom): every foot at y 0 px (level); wheelbase 135 px, track 144 px; struts 35 px-48.08 px long, 4.56 px thick; centre of mass z 2.52 px, 42.52 px ahead of the main legs, 42.52 px inside the stance"
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 135 px, track 144 px; struts 35 px-48.08 px long, 4.56 px thick; centre of mass z 2.53 px, 42.53 px ahead of the main legs, 42.53 px inside the stance"
   ]
  },
  {
   "ship": "manta",
-  "triangles": 8398,
+  "triangles": 10054,
   "materials": 21,
   "warnings": [
    "texture decal_text_M_2_34507a_5x7_0_0 is 16x7 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
@@ -23,7 +23,7 @@
  },
  {
   "ship": "lancer",
-  "triangles": 5502,
+  "triangles": 7038,
   "materials": 21,
   "warnings": [],
   "stance": [
@@ -32,7 +32,7 @@
  },
  {
   "ship": "delta (review c1)",
-  "triangles": 6430,
+  "triangles": 8158,
   "materials": 21,
   "warnings": [
    "texture decal_text_NO_STEP_1b2a30_3x5_0_0 is 27x5 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
@@ -43,7 +43,7 @@
  },
  {
   "ship": "asym (review c2)",
-  "triangles": 7414,
+  "triangles": 9142,
   "materials": 22,
   "warnings": [
    "gear gear: the centre of mass (z -0.78 m) is only 0.06 m inside the stance; the ship would tip over. Fix: move the main legs out (legs:[[x,z],..]) or the heavy parts inboard",
@@ -55,7 +55,7 @@
  },
  {
   "ship": "hauler (review c3)",
-  "triangles": 7660,
+  "triangles": 9356,
   "materials": 17,
   "warnings": [],
   "stance": [

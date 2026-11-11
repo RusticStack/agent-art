@@ -3,7 +3,9 @@
 // within the player metrics), clutter (crate, barrel, stool, terminal) and the 1.8 m scale figure.
 import { registerAssembly } from './assemblies.js';
 import { wingPlan, stationAt, wingPoint } from './shipwing.js';
-import { hullYAt, hostHull, toWorld, toLocal } from './shipkit.js';
+import { hullYAt, hostHull, toWorld, toLocal, bentHull } from './shipkit.js';
+import { partMatrix } from './model/placement.js';
+import { applyP } from './model/math.js';
 
 const n = (v, d) => { const x = Number(v ?? d); if (!Number.isFinite(x)) throw new Error(`expected a number, got ${JSON.stringify(v)}`); return x; };
 const tx = (p, k, d) => (p.textures && p.textures[k] !== undefined ? p.textures[k] : p[k] !== undefined ? p[k] : d);
@@ -392,27 +394,30 @@ registerAssembly('ship_gear', (p, k) => {
   const bw = n(p.door_w, r * 7), bd = n(p.door_d, Math.max(Ls * 0.7, r * 8)), bay = p.bay !== false, dir = p.retract === 'forward' ? -1 : 1;
   const N = k.node(), Pn = k.node('piston'), deployed = k.rig ? true : p.deployed !== false;
   const S = N ? { parent: N } : {}, PP = Pn ? { parent: Pn } : S;
+  // round parts get a rim bevel sized from the part (rims read as machined, not as plain sticks). A width,
+  // not bevel:"auto": auto differs between the styles, and pixel / smooth twins must stay the same geometry
+  const BV = (w) => ({ bevel: { width: r3(w), segments: 2 } });
   const parts = [];
   // the bay: a hull-conforming patch from gear_set (bay_patch), else a flat plate under the mount
   if (bay) parts.push(p.bay_patch ? { ...p.bay_patch, color: dark } : { type: 'box', w: bw, h: 0.5, d: bd, at: [0, -0.2, 0], color: dark });
   if (deployed) {
-    parts.push({ type: 'cylinder', name: N ?? undefined, r, h: Ls * 0.62, segments: 10, at: [0, -Ls * 0.62, 0], pivot: [0, Ls * 0.62, 0], color: strut });
-    parts.push({ type: 'cylinder', ...S, r: r * 1.18, h: r * 0.5, segments: 10, at: [0, -Ls * 0.62 - r * 0.1, 0], color: strut });
-    parts.push({ type: 'cylinder', name: Pn ?? undefined, ...S, r: r * 0.66, h: Ls * 0.46, segments: 10, at: [0, -Ls, 0], color: chrome, material: 'bare_metal' });
+    parts.push({ type: 'cylinder', name: N ?? undefined, r, h: Ls * 0.62, segments: 12, ...BV(r * 0.2), at: [0, -Ls * 0.62, 0], pivot: [0, Ls * 0.62, 0], color: strut });
+    parts.push({ type: 'cylinder', ...S, r: r * 1.18, h: r * 0.5, segments: 12, ...BV(r * 0.12), at: [0, -Ls * 0.62 - r * 0.1, 0], color: strut });
+    parts.push({ type: 'cylinder', name: Pn ?? undefined, ...S, r: r * 0.66, h: Ls * 0.46, segments: 12, ...BV(r * 0.12), at: [0, -Ls, 0], color: chrome, material: 'bare_metal' });
     for (const [a, b] of [[[0, -Ls * 0.56, r * 1.05], [0, -Ls * 0.77, r * 2.3]], [[0, -Ls * 0.77, r * 2.3], [0, -Ls * 0.96, r * 0.9]]]) parts.push({ type: 'beam', ...PP, from: a, to: b, s: r * 0.42, color: strut });
     parts.push({ type: 'beam', ...S, from: [0, -Ls * 0.38, -r * 0.8], to: [0, -r * 0.4, -dir * Math.min(bd * 0.42, Ls * 0.35)], s: r * 0.55, color: strut });
     parts.push({ type: 'tube', ...S, path: [[r * 1.08, -0.5, 0], [r * 1.08, -Ls * 0.6, 0]], r: Math.max(0.2, r * 0.13), sides: 4, color: '#b03a2e' });
     const fN = k.node('foot'), fp = fN ? { name: fN, ...(Pn ? { parent: Pn } : {}) } : PP, fc = fN ? { parent: fN } : PP;
     if (foot === 'pad') {
-      parts.push({ type: 'cylinder', ...fp, r: F.rp, h: F.th * 0.7, segments: 14, at: [0, -h, 0], color: strut });
+      parts.push({ type: 'cylinder', ...fp, r: F.rp, h: F.th * 0.7, segments: 14, ...BV(F.th * 0.15), at: [0, -h, 0], color: strut });
       parts.push({ type: 'cylinder', ...fc, r: F.rp * 0.55, h: F.th * 0.32, segments: 12, at: [0, -h + F.th * 0.68, 0], color: chrome });
     } else if (foot === 'skid') {
       parts.push({ type: 'box', ...fp, w: r * 2.4, h: F.th, d: F.len, at: [0, -h, 0], bevel: r * 0.4, color: strut });
     } else {
       const ww = r * 1.9, xs = foot === 'twin_wheel' ? [-(r * 0.9 + ww / 2), r * 0.9 + ww / 2] : [0];
       xs.forEach((xc, i) => {
-        parts.push({ type: 'cylinder', ...(i === 0 ? fp : fc), r: F.rw, h: ww, segments: 16, rotate: [0, 0, 90], at: [xc + ww / 2, -h + F.rw, 0], color: '#1e1f22', material: 'rubber' });
-        parts.push({ type: 'cylinder', ...fc, r: F.rw * 0.55, h: ww * 1.06, segments: 10, rotate: [0, 0, 90], at: [xc + ww * 0.53, -h + F.rw, 0], color: chrome });
+        parts.push({ type: 'cylinder', ...(i === 0 ? fp : fc), r: F.rw, h: ww, segments: 16, ...BV(ww * 0.15), rotate: [0, 0, 90], at: [xc + ww / 2, -h + F.rw, 0], color: '#1e1f22', material: 'rubber' });
+        parts.push({ type: 'cylinder', ...fc, r: F.rw * 0.55, h: ww * 1.06, segments: 12, rotate: [0, 0, 90], at: [xc + ww * 0.53, -h + F.rw, 0], color: chrome });
       });
       parts.push({ type: 'box', ...fc, w: r * 1.2, h: r * 1.6, d: r * 1.2, at: [0, -Ls - r * 0.3, 0], color: strut });
     }
@@ -456,10 +461,11 @@ registerAssembly('gear_set', (p, k) => {
   const shipLen = n(p.ship_len, H ? Number(H.length ?? 320) : 288);
   let legs = p.legs ?? (H ? null : [[0, 40, 64], [40, 40, -40], [-40, 40, -40]]); // no hull: a default tripod (mount 40 px)
   if (!legs) {
-    const w = (t) => S.extentAt(t).w, z = (t) => Hat[2] + S.z(t);
     const L = { tricycle: [[0, 0.82], [0.75, 0.3], [-0.75, 0.3]], quad: [[0.7, 0.78], [-0.7, 0.78], [0.75, 0.25], [-0.75, 0.25]], tail: [[0.75, 0.7], [-0.75, 0.7], [0, 0.08]] }[layout];
     if (!L) throw new Error('layout must be tricycle|quad|tail (or give legs:[[x,z],..])');
-    legs = L.map(([fx, t]) => [Hat[0] + fx * w(t), z(t)]);
+    // under the keel at station t (a bent spine, camber or a rotated hull included), fx of the half width out
+    const M = partMatrix({ at: H.at, rotate: H.rotate, scale: H.scale, pivot: H.pivot });
+    legs = L.map(([fx, t]) => { const kp = S.point(t, 0.5), q = applyP(M, [kp[0] + fx * S.extentAt(t).w, kp[1], kp[2]]); return [q[0], q[2]]; });
   }
   if (!Array.isArray(legs) || legs.length < 3) throw new Error('gear_set needs 3 or more legs: legs:[[x,z],..] (under the hull) or [[x,y,z],..] (y = mount height)');
   const foot = p.foot ?? (p.mass === 'heavy' ? 'pad' : 'wheel'), rr = n(p.r, Math.max(1.2, 0.012 * shipLen * K));
@@ -473,9 +479,10 @@ registerAssembly('gear_set', (p, k) => {
     const h = y - ground;
     if (!(h > rr * 3)) throw new Error(`legs[${i}]: the mount (y ${fmt(k, y)}) is only ${fmt(k, h)} above the ground; a leg needs ${fmt(k, rr * 3)}: raise the hull (its at y) or lower ground`);
     const nose = layout === 'tricycle' && i === 0, r = nose ? rr * 0.85 : rr, ft = nose ? p.nose_foot ?? foot : foot;
-    // the bay follows the hull underside and is never wider than the hull there
+    // the bay follows the hull underside and is never wider than the hull there (straight hulls; on a
+    // bent, branched or rotated hull it is a flat plate at the mount, which sits on the sampled surface)
     let bw = r * 7, patch = null;
-    if (H && lg.length === 2) {
+    if (H && lg.length === 2 && !bentHull(H)) {
       const hw = S.extentAt(Math.max(0, Math.min(1, S.tOf(z - Hat[2])))).w;
       const avail = 2 * (hw * 0.97 - Math.abs(x - Hat[0]));
       if (avail > 0) bw = Math.min(bw, avail);
@@ -530,7 +537,7 @@ registerAssembly('ship_engine', (p, k) => {
   const parts = [{ type: 'hull', name: N ?? undefined, length: L, width: wR * 2, height: hR * 2, at: [0, cy, 0], pivot: [0, -cy, 0], plan: [[0, wR * 0.86], [0.18, wR], [0.8, wR], [1, wR * nose]], profile: [[0, hR * 0.86, -hR * 0.86], [0.18, hR, -hR], [0.8, hR, -hR], [1, hR * nose, -hR * nose]], section: sec, rings: 6, segments: n(p.segments, 14), color: housing, ...(cowl !== housing ? { plates: [{ t: [0.78, 0.9], u: [0, 1], lift: Math.max(0.3, r * 0.04), texture: cowl }] } : {}) }];
   const zF = L / 2, zB = -L / 2, ring = (rx, ry, z, segs = 16) => [...Array(segs + 1).keys()].map((i) => { const a = (2 * Math.PI * i) / segs; return [r3(Math.sin(a) * rx), r3(cy + Math.cos(a) * ry), r3(z)]; });
   if (intake === 'front') {
-    parts.push({ type: 'tube', ...own, path: ring(wR * 0.86, hR * 0.86, zF), r: Math.max(0.5, r * 0.1), sides: 6, caps: false, color: cowl });
+    parts.push({ type: 'tube', ...own, path: ring(wR * 0.86, hR * 0.86, zF), r: Math.max(0.5, r * 0.1), sides: 6, crease: 70, caps: false, color: cowl });
     parts.push({ type: 'cylinder', ...own, r: Math.min(wR, hR) * 0.8, h: 0.6, segments: 14, rotate: [90, 0, 0], at: [0, cy, zF - r * 0.35], color: dark });
     parts.push({ type: 'cone', ...own, r: Math.min(wR, hR) * 0.26, h: r * 0.4, segments: 10, rotate: [90, 0, 0], at: [0, cy, zF - r * 0.35], color: trim });
   } else if (intake === 'side' || intake === 'chin') {
@@ -544,9 +551,9 @@ registerAssembly('ship_engine', (p, k) => {
     parts.push({ type: 'box', ...NP, w: wR * 1.8, h: hR * 1.5, d: nz, at: [0, cy - hR * 0.75, zB - nz / 2], bevel: r * 0.05, color: trim, faces: { back: dark }, ...(Nz ? { pivot: [0, hR * 0.75, nz / 2] } : {}) });
     parts.push({ type: 'box', ...glowP, w: wR * 1.5, h: hR * 1.1, d: 0.3, at: [0, cy - hR * 0.55, ex - 0.2], color: glowC, material: { preset: 'emissive_panel' } });
   } else {
-    parts.push({ type: 'cylinder', ...NP, r_top: r * (noz === 'petals' ? 0.84 : 0.96), r_bottom: r * 0.9, h: nz, segments: 16, rotate: [-90, 0, 0], at: [0, cy, zB], top: dark, side: trim, bottom: trim, color: trim, material: 'bare_metal' });
+    parts.push({ type: 'cylinder', ...NP, r_top: r * (noz === 'petals' ? 0.84 : 0.96), r_bottom: r * 0.9, h: nz, segments: 16, bevel: { width: r3(r * 0.05), segments: 2 }, rotate: [-90, 0, 0], at: [0, cy, zB], top: dark, side: trim, bottom: trim, color: trim, material: 'bare_metal' });
     parts.push({ type: 'cylinder', ...glowP, r: r * 0.72, h: 0.3, segments: 16, rotate: [-90, 0, 0], at: [0, cy, ex - 0.05], color: glowC, material: { preset: 'emissive_panel' } });
-    parts.push({ type: 'tube', ...glowP, path: ring(r * 0.8, r * 0.8, ex - 0.3), r: Math.max(0.3, r * 0.05), sides: 4, caps: false, color: glowC, material: { preset: 'emissive_panel' } });
+    parts.push({ type: 'tube', ...glowP, path: ring(r * 0.8, r * 0.8, ex - 0.3), r: Math.max(0.3, r * 0.05), sides: 6, crease: 70, caps: false, color: glowC, material: { preset: 'emissive_panel' } });
     if (noz === 'petals') for (let i = 0; i < 10; i++) {
       const a = 36 * i, ar = a * D2R, rr = r * 0.88;
       parts.push({ type: 'box', ...(Nz ? { parent: Nz } : own), w: r3((2 * Math.PI * rr * 1.08) / 10), h: Math.max(0.4, r * 0.06), d: r3(nz * 0.6), at: [r3(Math.sin(ar) * rr), r3(cy + Math.cos(ar) * rr), r3(ex - nz * 0.25)], rotate: [n(p.petal_flare, 12), 0, r3(-a)], color: tx(p, 'petals', '@metal'), material: 'bare_metal' });
@@ -620,10 +627,10 @@ registerAssembly('ship_canopy', (p, k) => {
   const lift = fr * 0.55, on = (t, u) => { const q = S.point(t, u), nn = S.normal(t, u); return [r3(q[0] + nn[0] * lift), r3(q[1] + nn[1] * lift + sill), r3(q[2] + nn[2] * lift)]; };
   const arch = (t) => [...Array(13).keys()].map((j) => on(t, 0.75 + (0.5 * j) / 12)).filter((q, j, A) => j === 0 || q[1] >= Math.min(A[0][1], A[A.length - 1][1]) - 1e-6);
   const ts = [0.74, ...[...Array(bars).keys()].map((i) => 0.55 - (0.35 * i) / Math.max(1, bars))].slice(0, bars + 1);
-  for (const t of ts) parts.push(att({ type: 'tube', path: [on(t, 0.75), ...[...Array(11).keys()].map((j) => on(t, 0.75 + (0.5 * (j + 1)) / 12)), on(t, 0.25)].map((q, j) => (j === 0 || j === 12 ? [q[0], r3(sill + dropAt(t) + fr * 0.3), q[2]] : q)), r: fr, sides: 6, caps: true, color: frameC }));
+  for (const t of ts) parts.push(att({ type: 'tube', path: [on(t, 0.75), ...[...Array(11).keys()].map((j) => on(t, 0.75 + (0.5 * (j + 1)) / 12)), on(t, 0.25)].map((q, j) => (j === 0 || j === 12 ? [q[0], r3(sill + dropAt(t) + fr * 0.3), q[2]] : q)), r: fr, sides: 6, crease: 70, caps: true, color: frameC }));
   // sill rails on the hull surface along the glass edge, fasteners on them (the cockpit detail zone)
   const railY = (t) => r3(sill + dropAt(t) + fr * 0.35);
-  for (const sd of [1, -1]) parts.push(att({ type: 'tube', path: [...Array(11).keys()].map((j) => { const t = 0.02 + (0.96 * j) / 10; return [r3(sd * S0.extentAt(t).w), railY(t), r3(S0.z(t))]; }), r: fr, sides: 6, caps: true, color: frameC }));
+  for (const sd of [1, -1]) parts.push(att({ type: 'tube', path: [...Array(11).keys()].map((j) => { const t = 0.02 + (0.96 * j) / 10; return [r3(sd * S0.extentAt(t).w), railY(t), r3(S0.z(t))]; }), r: fr, sides: 6, crease: 70, caps: true, color: frameC }));
   const nb = Math.max(3, Math.min(8, Math.round(L / (fr * 10))));
   for (const sd of [1, -1]) for (let i = 0; i < nb; i++) { const t = (i + 0.5) / nb; parts.push({ type: 'box', w: fr * 0.7, h: fr * 0.4, d: fr * 0.7, at: [r3(sd * (S0.extentAt(t).w + fr * 0.9)), r3(railY(t) - fr * 0.2), r3(S0.z(t))], color: '#9aa0a8' }); }
   // cockpit tub, seat and console (seen through the glass), below the lowest point of the sill

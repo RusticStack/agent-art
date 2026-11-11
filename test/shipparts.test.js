@@ -13,6 +13,7 @@ import { wingPlan, sectionY, stations, airfoil, MIN_TC, AIRFOILS, stationAt, win
 import { liveryOf, liveryCheck, lightness, deltaE, hullYAt, SCHEMES, BACKDROP_L, VALUE_RULES, shipNeeds } from '../src/shipkit.js';
 import { helpText } from '../src/docs.js';
 import { hullSurface } from '../src/hull.js';
+import { toInternal } from '../src/model/style.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-shipparts-'));
 const engine = () => new Engine({ home: tmp() });
@@ -435,6 +436,46 @@ test('review 14: livery and clean-surface models export one palette texture (opa
   assert.ok(mats('pal', { atlas: false }) > 4, 'atlas:false keeps one material per colour');
   e.run('model_create', { name: 'px', unwrap: false, parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#ff0000' }, { type: 'box', w: 8, h: 8, d: 8, at: [10, 0, 0], color: '#00ff00' }] });
   assert.equal(mats('px'), 2, 'no livery: no atlas by default');
+});
+
+test('normal pass (smooth): the airfoil nose shades smooth, the trailing edge and the hinge steps stay crisp; round gear parts bevel and stay round', () => {
+  const def = toInternal({ name: 's', style: 'smooth', class: 'vehicle_small', livery: 'ivory', parts: [
+    { type: 'hull', id: 'pod', length: 8, width: 1.8, height: 1.4, at: [0, 2, 0], section: 'soft_box', color: '@base' },
+    { type: 'ship_wing', name: 'wing', at: [0, 2.2, -0.5], root_x: 0.8, span: 3.5, root: 2.4, tip: 1, surfaces: { flap: [0.1, 0.45], aileron: [0.55, 0.9] } },
+    { type: 'gear_set', name: 'gear', hull: 'pod' }] });
+  const b = buildModel(def, texCtx()), A = expandDef(def)._expanded.ship.anchors;
+  assert.ok(b.normals && b.normals.mode === 'smooth', 'the normal pass ran');
+  const P = new Map();
+  for (const [k, g] of b.mesh.groups) if (k.startsWith(SCHEMES.ivory.base)) for (let i = 0; i < g.pos.length; i += 3) {
+    const key = [0, 1, 2].map((j) => Math.round(g.pos[i + j] * 200)).join(','), n = [g.nrm[i], g.nrm[i + 1], g.nrm[i + 2]];
+    if (!P.has(key)) P.set(key, { p: [g.pos[i], g.pos[i + 1], g.pos[i + 2]], ns: [] });
+    P.get(key).ns.push(n);
+  }
+  const spread = (e) => { let m = 0; for (const a of e.ns) for (const c of e.ns) m = Math.max(m, (Math.acos(Math.min(1, a[0] * c[0] + a[1] * c[1] + a[2] * c[2])) * 180) / Math.PI); return m; };
+  const onLine = (a, z, p) => { const d = z.map((v, i) => v - a[i]), L2 = d.reduce((s, v) => s + v * v, 0), t = d.reduce((s, v, i) => s + v * (p[i] - a[i]), 0) / L2; return t > 0.05 && t < 0.95 && Math.hypot(...p.map((v, i) => v - (a[i] + t * d[i]))) < 0.2; };
+  const le = [...P.values()].filter((e) => onLine(A['wing_l.root_le'], A['wing_l.tip_le'], e.p)), te = [...P.values()].filter((e) => onLine(A['wing_l.root_te'], A['wing_l.tip_te'], e.p));
+  assert.ok(le.length >= 2 && le.every((e) => spread(e) < 3), `nose: ${le.map(spread)}`);
+  assert.ok(te.length >= 1 && te.every((e) => spread(e) > 20), `trailing edge stays crisp: ${te.map(spread)}`);
+  // gear: round parts have 12+ sides (under the 35 degree crease) and a rim bevel sized from the part
+  const legs = (d) => expandDef(d).parts.filter((p) => p.type === 'cylinder' && /^gear_\d$/.test(p.name ?? ''));
+  for (const l of legs(def)) assert.ok(l.segments >= 12 && l.bevel?.width > 0, `${l.name}: ${l.segments} sides, bevel ${JSON.stringify(l.bevel)}`);
+  assert.ok(b.bevels && b.bevels.triangles_added > 0);
+});
+
+test('hull v2: canopy, engine and gear sit on cambered, spine and branched hulls (checked against the built hull mesh)', () => {
+  const tris = (mesh) => { const T = []; for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) T.push([0, 1, 2].map((j) => { const q = g.idx[i + j] * 3; return [g.pos[q], g.pos[q + 1], g.pos[q + 2]]; })); return T; };
+  const rayY = (T, x, z, side) => { let best = null; for (const [a, b, c] of T) { const d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]); if (Math.abs(d) < 1e-12) continue; const u = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / d, v = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / d; if (u < 0 || v < 0 || u + v > 1) continue; const y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]); if (best === null || (side > 0 ? y > best : y < best)) best = y; } return best; };
+  const base = { type: 'hull', id: 'pod', at: [0, 60, 0], width: 60, height: 44, section: 'soft_box', color: '@base' };
+  const HULLS = { cambered: { ...base, length: 240, camber: 24 }, spine: { ...base, spine: [[0, 0, -120], [0, -10, -40], [0, 18, 40], [0, 34, 120]] }, branch: { ...base, length: 220, branches: [{ length: 200, width: 22, height: 22, at: [44, -6, -30], mirror: 'x' }] } };
+  for (const [name, H] of Object.entries(HULLS)) {
+    const T = tris(build([H]).mesh);
+    const x = expandDef({ parts: [H, { type: 'ship_canopy', name: 'canopy', at: { anchor: 'pod.top_front' }, len: 60, w: 28, h: 18 }, { type: 'ship_engine', id: 'e', at: { anchor: 'pod.top_rear' }, mount: 'podded', r: 10, len: 70 }, { type: 'gear_set', name: 'gear', hull: 'pod' }] });
+    const g = x.parts.find((p) => p.name === 'canopy'), GS = hullSurface(g), A = x._expanded.ship.anchors;
+    for (const [t, , bot] of g.profile) { const z = g.at[2] + (t - 0.5) * g.length, w = GS.extentAt(t).w * 0.95; for (const xx of [-w, 0, w]) { const hy = rayY(T, g.at[0] + xx, z, 1); if (hy !== null) assert.ok(g.at[1] + bot - hy < 0.1, `${name}: canopy edge ${g.at[1] + bot - hy} px over the hull at t ${t}`); } }
+    const c = A['e.center'];
+    for (const dz of [-35, 0, 35]) for (const dx of [-10, 0, 10]) { const hy = rayY(T, c[0] + dx, c[2] + dz, 1); if (hy !== null) assert.ok(c[1] - 10 >= hy - 0.05, `${name}: nacelle bottom under the hull top at dz ${dz}`); }
+    for (const k of Object.keys(A).filter((q) => /^gear_\d+\.top$/.test(q))) { const m = A[k], hy = rayY(T, m[0], m[2], -1); assert.ok(hy !== null && Math.abs(m[1] - hy) < 0.5, `${name}: ${k} ${m[1]} vs the hull underside ${hy}`); }
+  }
 });
 
 test('review 15: control surfaces cost under twice the plain wing', () => {

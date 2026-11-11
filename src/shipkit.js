@@ -5,7 +5,9 @@
 //
 // Nothing here runs for a definition that uses none of it (shipNeeds), so older models expand and
 // export exactly as before.
-import { hullSurface } from './hull.js';
+import { hullSurface, hullBranches } from './hull.js';
+import { partMatrix } from './model/placement.js';
+import { applyP } from './model/math.js';
 import { ASSEMBLIES } from './assemblies.js';
 import { isSmooth } from './model/style.js';
 
@@ -158,9 +160,54 @@ export function shipNeeds(def) {
 }
 
 // ---------- host surfaces (canopy sills, gear bays, engine mounts sit on the hull under them) ----------
-/** Highest (side > 0) or lowest (side < 0) surface point of an unrotated hull above / below (x, z); null when off the hull. */
+/** A hull whose surface is not a straight extrusion along z at its at: bent (spine, camber), branched or rotated. */
+export const bentHull = (H) => H.spine !== undefined || (H.camber !== undefined && Number(H.camber) !== 0) || Array.isArray(H.branches) || (Array.isArray(H.rotate) && H.rotate.some((v) => Number(v))) || H.scale !== undefined;
+const SHEETS = new WeakMap();
+/** World triangles of a hull's surface (main body and branches) sampled on a t x u grid, binned in x-z cells. */
+function hullSheet(H) {
+  if (SHEETS.has(H)) return SHEETS.get(H);
+  let sheet = null;
+  try {
+    const top = partMatrix({ at: H.at, rotate: H.rotate, scale: H.scale, pivot: H.pivot });
+    const bodies = [{ S: hullSurface(H), M: top }];
+    if (Array.isArray(H.branches)) for (const b of hullBranches(H)) bodies.push({ S: hullSurface(b.def), M: mul34(top, b.M) });
+    const tris = [], NT = 48, NU = 48;
+    for (const { S, M } of bodies) {
+      const P = [];
+      for (let i = 0; i <= NT; i++) { const row = []; for (let j = 0; j <= NU; j++) row.push(applyP(M, S.point(i / NT, j / NU))); P.push(row); }
+      for (let i = 0; i < NT; i++) for (let j = 0; j < NU; j++) tris.push([P[i][j], P[i + 1][j], P[i + 1][j + 1]], [P[i][j], P[i + 1][j + 1], P[i][j + 1]]);
+    }
+    const C = 8, cells = new Map(), key = (cx, cz) => `${cx},${cz}`;
+    for (const T of tris) {
+      const x0 = Math.floor(Math.min(T[0][0], T[1][0], T[2][0]) / C), x1 = Math.floor(Math.max(T[0][0], T[1][0], T[2][0]) / C), z0 = Math.floor(Math.min(T[0][2], T[1][2], T[2][2]) / C), z1 = Math.floor(Math.max(T[0][2], T[1][2], T[2][2]) / C);
+      for (let a = x0; a <= x1; a++) for (let b = z0; b <= z1; b++) { const k = key(a, b); if (!cells.has(k)) cells.set(k, []); cells.get(k).push(T); }
+    }
+    sheet = { cells, C, key };
+  } catch { sheet = null; }
+  SHEETS.set(H, sheet);
+  return sheet;
+}
+const mul34 = (A, B) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) o.push(A[r * 4] * B[c] + A[r * 4 + 1] * B[4 + c] + A[r * 4 + 2] * B[8 + c] + (c === 3 ? A[r * 4 + 3] : 0)); return o; };
+/** Highest / lowest crossing of the vertical line through (x, z) with a sampled hull sheet. */
+function sheetYAt(sh, x, z, side) {
+  let best = null;
+  for (const T of sh.cells.get(sh.key(Math.floor(x / sh.C), Math.floor(z / sh.C))) ?? []) {
+    const [a, b, c] = T, d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+    if (Math.abs(d) < 1e-12) continue;
+    const u = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / d, v = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / d;
+    if (u < -1e-9 || v < -1e-9 || u + v > 1 + 1e-9) continue;
+    const y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
+    if (best === null || (side > 0 ? y > best : y < best)) best = y;
+  }
+  return best;
+}
+/**
+ * Highest (side > 0) or lowest (side < 0) surface point of a hull above / below (x, z); null when off
+ * the hull. Straight hulls: the analytic section at that station. Bent, branched or rotated hulls (hull
+ * v2): the sampled surface, branches included.
+ */
 export function hullYAt(H, x, z, side = 1) {
-  if (Array.isArray(H.rotate) && H.rotate.some((v) => Number(v))) return null;
+  if (bentHull(H)) { const sh = hullSheet(H); return sh ? sheetYAt(sh, x, z, side) : null; }
   let S;
   try { S = hullSurface(H); } catch { return null; }
   const at = (Array.isArray(H.at) ? H.at : [0, 0, 0]).map(Number), t = S.tOf(z - at[2]);

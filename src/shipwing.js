@@ -153,22 +153,29 @@ export function airfoil(a, ctx) {
   const cenOf = (r) => r.reduce(add).map((v) => v / r.length);
   const flip = R.slice(0, -1).map((r, i) => { const sp = sub(cenOf(R[i + 1]), cenOf(r)); let w = newell(r); if (len(w) < 1e-9) w = newell(R[i + 1]); return dot(w, sp) < 0; });
   for (const q of Q) if (q.n && flip[q.i]) q.n = q.n.map((v) => -v);
+  // a rounded nose (naca-family sections) shades smooth across the leading edge whatever its facet
+  // angle: 8 chord points cannot resolve the nose radius, and a crease there reads as a faceted airfoil.
+  // Lens, wedge and hex noses stay sharp; the trailing edge always stays crisp.
+  const roundNose = c0 === 0 && ['symmetric', 'cambered', 'flat_bottom'].includes(P.section);
   const cornerN = (q, ci) => {
     // corner ci of quad q: (i, j), (i, j+1), (i+1, j+1), (i+1, j)
-    const vi = q.i + (ci >= 2 ? 1 : 0), vj = q.j + (ci === 1 || ci === 2 ? 1 : 0);
+    const vi = q.i + (ci >= 2 ? 1 : 0), vj = q.j + (ci === 1 || ci === 2 ? 1 : 0), le = roundNose && X[((vj % M) + M) % M] === 0;
     let s = [0, 0, 0];
     for (const [di, dj] of [[0, 0], [-1, 0], [0, -1], [-1, -1]]) {
       const ii = vi + di;
       if (ii < 0 || ii >= R.length - 1) continue;
       const o = at(ii, vj + dj);
-      if (o.n && dot(o.n, q.n) >= crease) s = add(s, o.n.map((v) => v * o.area));
+      if (o.n && (le || dot(o.n, q.n) >= crease)) s = add(s, o.n.map((v) => v * o.area));
     }
     return len(s) > 1e-12 ? norm(s) : q.n;
   };
+  // style smooth: the global normal pass keeps these normals (normals:"source") unless the part sets its own
+  const nm = a.normals === undefined ? 'source' : undefined;
   for (const q of Q) {
     if (!q.n) continue;
     const N4 = [0, 1, 2, 3].map((c) => cornerN(q, c));
-    m.face(tex, q.P, N4, uvFace(q.P, q.n, tex, true), q.n, 1);
+    const f = m.face(tex, q.P, N4, uvFace(q.P, q.n, tex, true), q.n, 1);
+    if (nm) f.nm = nm;
   }
   // end caps: the root (or the window's inboard end) and the outboard end
   // caps: true|false|"root"|"tip" or {root?, tip?: chord fraction}: a number caps only the section aft of
@@ -191,7 +198,10 @@ export function airfoil(a, ctx) {
       if (b0 - a0 >= 2 && !(X[a0] < ca && X[b0 - 1] < ca)) { tris.push([a0, b0 - 1, b0]); b0--; }
     }
     if (!tris.length) continue;
-    m.polygon(tex, pts, n, uvFace(pts, n, tex, true), tris, 1);
+    // only the ring points the cap uses (a partial cap leaves the nose points out)
+    const used = [...new Set(tris.flat())].sort((p, q) => p - q), idx = new Map(used.map((v, i) => [v, i])), cp = used.map((v) => pts[v]);
+    const f = m.polygon(tex, cp, n, uvFace(cp, n, tex, true), tris.map((t) => t.map((v) => idx.get(v))), 1);
+    if (nm) f.nm = nm;
   }
   return m;
 }
