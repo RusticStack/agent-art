@@ -854,6 +854,24 @@ const TWINS = {
     ] });
     return { g: worldGeo(exportGLB(e, 'arch').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body]) } };
   },
+  // E4 plants: tree h / w / r, shrub h / w, hedge path / h / w, flower_bed outline | w + d | r, h, kerb {h, w},
+  // grass h / w, potted_plant h + pot {h, r}; the part reply's plant record (h_m, w_m, crown_m, kerb_m, pot_m)
+  'model_create (plants)': (e, k, st) => {
+    const c = e.run('model_create', { name: 'pl', unwrap: false, ...st, parts: [
+      { type: 'tree', kind: 'blossom', h: 160 * k, w: 150 * k, r: 7 * k, seed: 2 },
+      { type: 'tree', kind: 'palm', h: 200 * k, seed: 4, at: [200 * k, 0, 0] },
+      { type: 'shrub', h: 28 * k, w: 40 * k, blossom: 0.5, at: [-120 * k, 0, 0] },
+      { type: 'hedge', path: [[0, 0], [60 * k, 30 * k], [120 * k, 0]], h: 36 * k, w: 22 * k, at: [0, 0, 150 * k] },
+      { type: 'hedge', path: [[0, 0, 0], [80 * k, 0, 0]], h: 30 * k, style: 'rounded', at: [0, 0, -150 * k] },
+      { type: 'flower_bed', outline: [[0, 0], [64 * k, 0], [64 * k, 32 * k], [0, 40 * k]], h: 10 * k, kerb: { h: 14 * k, w: 6 * k }, at: [-200 * k, 0, 100 * k] },
+      { type: 'flower_bed', w: 50 * k, d: 30 * k, h: 9 * k, at: [-200 * k, 0, -100 * k] },
+      { type: 'flower_bed', r: 30 * k, at: [-300 * k, 0, 0] },
+      { type: 'grass', h: 12 * k, w: 8 * k, at: [300 * k, 0, 100 * k] },
+      { type: 'potted_plant', plant: 'conifer', h: 80 * k, pot: { h: 20 * k, r: 12 * k }, at: [300 * k, 0, -100 * k] },
+    ] });
+    const pl = c.parts.map((x) => (x.plant ? [x.type, x.triangles, x.plant.h_m ?? null, x.plant.w_m ?? null, x.plant.crown_m ?? null, x.plant.kerb_m ?? null, x.plant.pot_m ?? null, x.plant.area_m2 ?? null, x.plant.length_m ?? null] : null));
+    return { g: worldGeo(exportGLB(e, 'pl').g), reply: { create: replyM(c, st), plants: pl } };
+  },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });
     const u1 = e.run('model_update', { name: 'm', set: { 0: { w: 50 * k, bevel: 2 * k } }, add: [{ type: 'cylinder', name: 'pipe', r: 6 * k, h: 20 * k, at: [0, 40 * k, 0], color: '#777777' }] });

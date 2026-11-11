@@ -11,6 +11,7 @@ import { encodePNG } from './png.js';
 import { bvhOf } from './bake.js';
 import { blendOver } from './color.js';
 import { isSmooth, texelScale, unwrapLengths, UNITS_PER_METRE } from './model/style.js';
+import { allPlants } from './plants/plants.js';
 
 const LAYERS = ['base', 'cohesion', 'paint', 'emissive', 'metal', 'rough', 'height', 'masks', 'guide'];
 const HIDDEN = new Set(['metal', 'rough', 'height', 'masks', 'guide']);
@@ -67,6 +68,7 @@ function includer(def, o) {
     if (g.overlay) return 'overlay';
     if (g.tex.material) return g.tex.material.glass ? 'glass' : g.tex.material.blend ? 'opacity' : 'double_sided';
     if (g.tex.v2) return 'materials v2';
+    if (g.tex.plant) return 'plant'; // plant parts keep their shared ramp materials (E4): never in the atlas
     if (g.tex.decal) return 'decal';
     if (g.tex.ctm || f.ctm) return 'ctm'; // connected textures change with the neighbouring pieces (runtime json)
     if ((only && !only.has(f.pi)) || (ex && ex.has(f.pi))) return 'excluded';
@@ -179,7 +181,7 @@ export function unwrapSummary(def, built) {
     out.unwrap = u.canvas && !u.stale && !u.missing && !u.error ? { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, fill: u.fill, hash: u.hash } : { canvas: u.canvas, ...(u.stale ? { stale: true } : {}), ...(u.missing ? { missing: true } : {}), ...(u.error ? { error: u.error } : {}) };
   }
   if (u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
-  if (texturedParts(built).size < 2) return out;
+  if (texturedParts(built).size < 2 || allPlants(def)) return out; // plants share ramp textures by design
   const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), full: false });
   if (!r.pass) out.cohesion = `detached look: ${r.issues.filter((x) => x.level === 'error').map((x) => x.id).join(', ')}; art_model unwrap {name:"${def.name}"} bakes one cohesive texture (check: unwrap:{do:"check"})`;
   return out;

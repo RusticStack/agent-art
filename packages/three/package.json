@@ -47,6 +47,10 @@
       "types": "./types/sun.d.ts",
       "default": "./src/sun.js"
     },
+    "./wind": {
+      "types": "./types/wind.d.ts",
+      "default": "./src/wind.js"
+    },
     "./environment": {
       "types": "./types/environment.d.ts",
       "default": "./src/environment.js"
