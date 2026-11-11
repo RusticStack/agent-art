@@ -11,6 +11,7 @@ import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
 import { ASSET_TOPIC } from './asset/index.js';
+import { DESIGN_SECTION } from './archetype/help.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -440,6 +441,7 @@ NORMALS AND BEVELS (style:"smooth": flat faces that catch light evenly, soft edg
 - bevel (part): a width in metres (one flat chamfer) | {width, segments?:1..12} (segments on a quarter circle; other keys are an error) | "auto" (from the class and the part size: max(class floor, share of the thinnest side), at most 12 % of it; floors fp_weapon 1.2 mm, hero_prop 4 mm, prop 6 mm, character 3 mm, interior 6 mm, vehicle_small 12 mm, vehicle_large 30 mm, structure 30 mm; share fp_weapon 10 %, hero_prop 8 %, character 6 %, others 5 %; 3 segments for fp_weapon / hero_prop, 2 for others, 1 under 1.5 mm). Works on box (also with taper or insets), cylinder / cone / prism rims, shape and loft outlines (rounded points too), tube / sweep capped ends and wing_panel edges. Bevel faces shade as a soft edge on their own part and never bend the flat faces next to them (also after a union). Example: {type:"box", w:0.4, h:0.3, d:0.3, bevel:{width:0.01, segments:3}}.
 - Reply: parts[i].bevel = {width_m, segments, triangles_added, auto?, notes?} and bevels = {triangles_added, parts, budget_share (share of the class budget), notes?}. If "auto" would push the model over its class budget, its segments are reduced first (note). Notes give every length in the model's unit (m in smooth, px in pixel). A width too big for a thin part is clamped; a strip under 0.3 mm would collapse in the weld, so segments are reduced, and a bevel under 0.3 mm is not built (edges keep a hard crease). No geometric bevel (note says why and the fix): a taper to a point, an inset panel touching the box edge, a loft ending in a point, an extrude (pixel silhouette: walls stay hard; use shape with bevel). Hull panel-line grooves get a shading-only soft edge. wedge, dome, revolve, lathe, rock, pillar, column and assemblies (wing, engine, ...): not supported, a note names what to use.
 - In style "pixel" nothing changes: a number bevel on a box is the same chamfer as before, a number on other parts is ignored as before; {width, segments} works in px.`;
+TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -567,7 +569,8 @@ export const TOPIC_SECTIONS = {
     ['sprites', 'PRE-RENDERED SPRITES', 'render a model to pixel sprites (angles, sweeps, socket anchors), arms holding a gun (hold), pre-rendered FP weapon example'],
     ['skinning', 'SKINNING', 'skeletal skinning: skeleton, skin weights, bone pose / animate, retarget, glTF skin export (roblox profile)'],
     ['smooth', 'SMOOTH STYLE', 'style:"smooth": parts in metres, texel_density (texture only), asset classes and their triangle budgets, extrude / lathe px_size, linear mipmapped textures, filter:"nearest", mixing styles'],
-    ['normals', 'NORMALS AND BEVELS', 'smooth normal pass (crease, normals smooth | face_weighted | flat | source) and bevel {width, segments} | "auto" on box, cylinder, shape, loft, tube, wing_panel']],
+    ['normals', 'NORMALS AND BEVELS', 'smooth normal pass (crease, normals smooth | face_weighted | flat | source) and bevel {width, segments} | "auto" on box, cylinder, shape, loft, tube, wing_panel'],
+    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],

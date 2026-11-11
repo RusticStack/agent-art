@@ -556,10 +556,10 @@ Parameters:
 
 ### art_asset
 
-On art_model models: critique {name} = geometry score + issues, each with a fix; allow {name, floating} = parts meant to float. art_help {topic:"asset"}.
+On art_model models: critique {name} = geometry score + issues, each with a fix; allow {name, floating} = parts meant to float; design {archetype, choices, seed}. art_help {topic:"asset"}.
 
 Parameters:
-- action (string, required): one of critique | allow
+- action (string, required): one of critique | allow | options | design | vary
 - name (string): art_model model
 - checks (array of string): check ids
 - full (boolean): all issues
@@ -570,6 +570,9 @@ Parameters:
 - max_triangles (integer): range 1..
 - budget_ms (integer): range 100..
 - floating (array of string|null): part names
+- archetype (string)
+- choices (object)
+- seed (integer)
 
 ### art_audio
 
@@ -1415,6 +1418,29 @@ NORMALS AND BEVELS (style:"smooth": flat faces that catch light evenly, soft edg
 - bevel (part): a width in metres (one flat chamfer) | {width, segments?:1..12} (segments on a quarter circle; other keys are an error) | "auto" (from the class and the part size: max(class floor, share of the thinnest side), at most 12 % of it; floors fp_weapon 1.2 mm, hero_prop 4 mm, prop 6 mm, character 3 mm, interior 6 mm, vehicle_small 12 mm, vehicle_large 30 mm, structure 30 mm; share fp_weapon 10 %, hero_prop 8 %, character 6 %, others 5 %; 3 segments for fp_weapon / hero_prop, 2 for others, 1 under 1.5 mm). Works on box (also with taper or insets), cylinder / cone / prism rims, shape and loft outlines (rounded points too), tube / sweep capped ends and wing_panel edges. Bevel faces shade as a soft edge on their own part and never bend the flat faces next to them (also after a union). Example: {type:"box", w:0.4, h:0.3, d:0.3, bevel:{width:0.01, segments:3}}.
 - Reply: parts[i].bevel = {width_m, segments, triangles_added, auto?, notes?} and bevels = {triangles_added, parts, budget_share (share of the class budget), notes?}. If "auto" would push the model over its class budget, its segments are reduced first (note). Notes give every length in the model's unit (m in smooth, px in pixel). A width too big for a thin part is clamped; a strip under 0.3 mm would collapse in the weld, so segments are reduced, and a bevel under 0.3 mm is not built (edges keep a hard crease). No geometric bevel (note says why and the fix): a taper to a point, an inset panel touching the box edge, a loft ending in a point, an extrude (pixel silhouette: walls stay hard; use shape with bevel). Hull panel-line grooves get a shading-only soft edge. wedge, dome, revolve, lathe, rock, pillar, column and assemblies (wing, engine, ...): not supported, a note names what to use.
 - In style "pixel" nothing changes: a number bevel on a box is the same chamfer as before, a number on other parts is ignored as before; {width, segments} works in px.
+DESIGN FROM AN ARCHETYPE (art_asset options / design / vary: a designed smooth model in a few calls; style:"smooth", metres; the pixel style has none):
+An archetype is a menu of design decisions (slots, options, numbers) with proportions and fit solved for you. Its output is an ordinary art_model model you edit freely: a starting point, never a finished asset.
+1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
+   - REQUIRED slots (and language) are the design decisions. Leave one out and the seed picks it: the reply lists it under undecided with its options and says STARTING POINT. strict:true refuses instead.
+   - free slots: the seed picks them unless you do (seed_picked in the reply). Optional slots take "none".
+   - repeatable slots (vents, lights, modules): a count (2), one option ("drawer"), a list (["box","drawer","screen"], bottom to top) or {kind, count}.
+   - numbers: a range each; "x length" = a fraction of the driving size (length, height), the rest metres, degrees or ratios. Leave them out unless they matter: the seed spreads them over the whole range.
+   - languages: angular (chamfers, raked faces, crisp bevels), rounded (big radii, soft bevels), industrial (square, banded, bolted, dense detail), sleek (strong rake, blended, one stripe).
+2. DESIGN: art_asset {action:"design", name, archetype, choices:{language, <slot>:<option>, <number>:<value>}, seed?, strict?, palette?}
+   - seed: any whole number; leave it out and it comes from the name. Different seeds change what you left free at silhouette level (other body, grip, emitter ...), not 2 % jitter.
+   - constraints are solved for you (grip fits a hand, trigger within finger reach, screen in sight, modules fit the frame, the rack does not tip ...); solver_moved says what moved. A choice that cannot work fails with the measure and the nearest values that work, e.g. "grip_len 0.5313 (yours 0.3); or length 0.2834 m; or grip handle|inline".
+   - an option that does not go with another fails with the fix ("trigger blade needs grip pistol|handle"); a misspelt slot, option or number says "did you mean".
+   - palette: {base, secondary, accent, marking, emissive, trim, glass, metal: "#rrggbb"} or a ship livery scheme name ("ivory", "sand", "arctic", "navy", "graphite", "olive"); default neutral greys with one muted accent. The language decides which role each part gets.
+   - Reply: parts (names to edit), critique {score, verdict} (every design passes the geometry critique), undecided / seed_picked / solver_moved / adjusted (a seed pick swapped because it could not fit), sameness: "within 0.08 of your previous design X" when it repeats one of your designs of that archetype (silhouette distance under 0.1).
+   - Same name again replaces a designed model (not a hand-made one).
+3. EDIT: it is a plain art_model model: art_model {action:"update", name, set:{<part>:{..}}} / add / remove, preview, export. The recipe (archetype, choices, language, seed, resolved) stays on the model for vary; edits by hand are not replayed.
+4. VARY: art_asset {action:"vary", name, keep?:["language","body", ...], count?:3 (1..8), seed?} = siblings <name>_v1.. that keep the named traits (slots, numbers, "language", "palette", "proportions" = every number) and re-roll the rest: a faction's family. Default keep = your own choices. Each sibling line says what changed, its critique and its distance from the source; closest_pair warns when two came out alike.
+Example, 4 calls (a scanner family):
+  art_asset {action:"options", archetype:"handheld"}
+  art_asset {action:"design", name:"scanner", archetype:"handheld", choices:{language:"angular", body:"wedge", grip:"pistol", emitter:"dish", screen:"top"}, seed:4}
+  art_model {action:"update", name:"scanner", set:{emitter:{color:"#e5622b"}}}
+  art_asset {action:"vary", name:"scanner", keep:["language","grip"], count:3}
+Then art_model {action:"preview", name:"scanner", renderer:"three"} to look, art_asset {action:"critique", name} after bigger edits.
 
 ### Topic: materials
 
@@ -1719,8 +1745,8 @@ Roblox: ParticleEmitter.Texture = the sheet (or <id>_straight.png for premultipl
 
 ### Topic: asset
 
-ASSET (art_asset): the high-level 3D workflow on top of art_model (models are built with art_model; art_asset judges and, later, drives them).
-Actions: critique, allow (planned: archetype, detail, reference, texture_set, inspect).
+ASSET (art_asset): the high-level 3D workflow on art_model models.
+Actions: critique, allow, options, design, vary.
 critique {name, checks?:[ids], full?, offset?, part?, style?:"pixel"|"smooth", class?, max_triangles?, budget_ms?}: geometry review of an art_model model (built without its UV atlas). Defaults: every check, the top issues per check, style = the model's, class = the model's, max_triangles 400000 per check, budget_ms 8000.
 UNITS: every length in the reply and in fix calls is in the model's own unit and names it: px for pixel models (scale px per metre, 32 by default), metres for style:"smooth" models. Tolerances are set in metres, so a model and its smooth twin get the same issues and the same fixes.
 Reply: {model, style, class, thresholds, score 1-100|null, verdict pass|needs_work|fail|incomplete|not_scored, issues:[{id, severity error|warning|info, part?|parts?, copy?|copies?, where?, measure, message, fix, fix_kind, apply?, verified?:{score_after, issues_after}, similar?:{count, parts}}], more?:{<check>: after this page}, offset?, progress:{<check>: {issues, amount}}, metrics, checked, skipped, incomplete?, next}.
@@ -1738,6 +1764,7 @@ SCORE: each issue weighs 15 (error), 5 (warning), 0 (info); a sharp part by its 
 PAGES: one ordered list of issue lines (alike issues grouped: x37 similar); a page holds the top 3 per check (full:true all that fit) within 8000 chars (full 24000); offset:n starts at line n, more counts the lines after the page, next gives the next offset until none is left; part:"name" filters. budget_ms (8000) covers build, checks, fix search and verification.
 LOOP: critique -> apply the first command -> critique again (next shows progress per check); stop at advice.
 allow {name, floating:["orb","rune_ring"]|null}: the parts that float on purpose (a hovering orb, rune stones). Kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty. null clears the list.
+options / design / vary: models from archetypes (art_help {topic:"3d", section:"design"}).
 
 ### Topic: fp
 

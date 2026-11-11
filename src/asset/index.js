@@ -4,7 +4,9 @@
 //
 // Layout (so parallel packages never edit src/mcp.js or src/docs.js):
 //   index.js          this registry: tool schema + description + routing, help topic "asset"
-//   actions/<a>.js    one action: {action, op, readOnly?, summary, params, required?, help}
+//   actions/<a>.js    one action: {action, op, readOnly?, summary, params, extra?, required?, help}
+//                     (extra: arguments checked like params but kept out of the tool schema, for the
+//                     tool-list cap; a summary may be '' when another action's summary names it)
 //                     (light: no heavy imports, docs.js and mcp.js load it)
 //   ops.js            the engine ops (asset_<action>), mounted into MODEL_OPS by modelops.js
 //   critique/         the critique framework and its checks (critique/checks/index.js)
@@ -14,12 +16,18 @@
 import { READ_ONLY } from '../activity.js';
 import critique from './actions/critique.js';
 import allow from './actions/allow.js';
+import design from './actions/design.js';
+import options from './actions/options.js';
+import vary from './actions/vary.js';
 
 export const ACTIONS = [
   critique,
   allow,
+  options,
+  design,
+  vary,
 ];
-export const RESERVED = ['archetype', 'detail', 'reference', 'texture_set', 'inspect'];
+export const RESERVED = ['detail', 'reference', 'texture_set', 'inspect'];
 
 for (const a of ACTIONS) if (a.readOnly) READ_ONLY.add(a.op);
 
@@ -53,10 +61,10 @@ export function validate(a = {}) {
     const soon = RESERVED.includes(a.action) ? ` ("${a.action}" is planned, not available yet)` : '';
     throw new Error(`art_asset: ${a.action === undefined ? 'action is required' : `unknown action ${JSON.stringify(a.action)}`}${soon} (actions: ${ACTION_NAMES.join(', ')})`);
   }
-  const takes = Object.keys(spec.params);
+  const takes = [...Object.keys(spec.params), ...Object.keys(spec.extra || {})];
   for (const [k, v] of Object.entries(a)) {
     if (k === 'action' || v === undefined) continue;
-    const p = spec.params[k];
+    const p = spec.params[k] ?? spec.extra?.[k];
     if (!p) throw new Error(`art_asset ${spec.action}: unknown argument "${k}" (${spec.action} takes: ${takes.join(', ')})`);
     if (!typeOk(p, v)) throw new Error(`art_asset ${spec.action}: ${k} must be ${describe(p)}${p.description ? ` (${p.description})` : ''}`);
     if (p.items && Array.isArray(v) && v.some((x) => !typeOk(p.items, x))) throw new Error(`art_asset ${spec.action}: ${k} must be an array of ${describe(p.items)}`);
@@ -69,7 +77,7 @@ export function validate(a = {}) {
 export const ASSET_TOOL = {
   name: 'art_asset',
   // (the loop, fix kinds and options are in the help topic: the tool list stays short)
-  description: `On art_model models: ${ACTIONS.map((a) => a.summary).join('; ')}. art_help {topic:"asset"}.`,
+  description: `On art_model models: ${ACTIONS.map((a) => a.summary).filter(Boolean).join('; ')}. art_help {topic:"asset"}.`,
   inputSchema: inputSchema(),
   run: (call, a) => {
     const spec = validate(a);
@@ -79,6 +87,8 @@ export const ASSET_TOOL = {
 };
 
 /** Help topic "asset" (art_help {topic:"asset"}). */
-export const ASSET_TOPIC = `ASSET (art_asset): the high-level 3D workflow on top of art_model (models are built with art_model; art_asset judges and, later, drives them).
-Actions: ${ACTION_NAMES.join(', ')} (planned: ${RESERVED.join(', ')}).
-${ACTIONS.map((a) => a.help).join('\n')}`;
+// (an action's help may be '' when another action's line covers it: the archetype trio shares one line)
+// (the planned actions are named by validate() when an agent asks for one)
+export const ASSET_TOPIC = `ASSET (art_asset): the high-level 3D workflow on art_model models.
+Actions: ${ACTION_NAMES.join(', ')}.
+${ACTIONS.map((a) => a.help).filter(Boolean).join('\n')}`;

@@ -836,6 +836,12 @@ export const ACTION_ARGS = {
   // reply, the rebuild callback; never typed by the agent)
   asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at'] },
   asset_allow: { not: ['floating'] }, // part names
+  // A1 archetypes (src/archetype/ops.js): names, a seed, flags, a palette, trait names, a count. choices are
+  // converted by the archetype itself: its numbers are metres, degrees or ratios by definition (the
+  // output is always style:"smooth"; style:"pixel" is refused), so nothing is scaled here
+  asset_design: { self: ['choices'], not: ['archetype', 'seed', 'strict', 'palette', 'style'] },
+  asset_options: { not: ['archetype'] },
+  asset_vary: { not: ['keep', 'count', 'seed'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
@@ -856,6 +862,7 @@ export const DEF_FIELDS = {
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'critique', // art_asset allow: {allow:{floating:[part names]}} (names, no lengths)
+    'archetype', // art_asset design recipe: {id, version, language, seed, choices, palette, resolved}: always metres (smooth only), rebuilt by the archetype, never scaled
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
