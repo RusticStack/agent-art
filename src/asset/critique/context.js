@@ -107,6 +107,9 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       // where a fix applies: the stored part (name or index), or its assembly
       target: fromAssembly ? null : (sp ? (sp.name ?? s) : (p?.name ?? i)),
       assembly: fromAssembly ? { part: sp.name ?? s, type: sp.type, ...(sp.on_hull ? { on_hull: true } : {}) } : null,
+      // made by a kit assembly (landing_gear, turret, ...): its inside is the kit's business
+      kit: fromAssembly && ASSEMBLIES[sp.type] ? { part: sp.name ?? s, type: sp.type } : null,
+      src: s,
       consumed: !!rec.boolean, hidden: !!p?.hidden, merged: [],
       solid: !!tris.length && !rec.boolean && !NON_SOLID.has(type),
       seeThrough: !!(p && (p.glass || p.double_sided || (p.opacity !== undefined && Number(p.opacity) < 1))),
@@ -127,15 +130,6 @@ export function critiqueContext(def0, built, spec, opts = {}) {
   const withAt = (p, at) => { const k = atKey(p); return k ? { ...p, transform: { ...p.transform, [k]: at } } : { ...p, at }; };
   /** Placement matrices of every copy of a part, as the build makes them (array, then mirror). */
   const copyMats = (p) => mirrorMatrices(p, arrayMatrices(p, partMatrix(p, grid), grid));
-  /** J (3x3): how the world translation of copy k follows the part's at (mirror: mirrored, radial array: rotated). */
-  const jacobian = (p, k) => {
-    try {
-      const at = atOf(p), base = copyMats(p)[k];
-      if (!base) return null;
-      const cols = [0, 1, 2].map((j) => { const a = [...at]; a[j] += 1; const M = copyMats(withAt(p, a))[k]; return [M[3] - base[3], M[7] - base[7], M[11] - base[11]]; });
-      return [0, 1, 2].map((r) => [cols[0][r], cols[1][r], cols[2][r]]);
-    } catch { return null; }
-  };
   const affInv = (M) => { const L = inv3([[M[0], M[1], M[2]], [M[4], M[5], M[6]], [M[8], M[9], M[10]]]); if (!L) return null; const t = [M[3], M[7], M[11]]; return [0, 1, 2].flatMap((r) => [...L[r], -(L[r][0] * t[0] + L[r][1] * t[1] + L[r][2] * t[2])]); };
   const affMul = (A, B) => [0, 1, 2].flatMap((r) => [0, 1, 2, 3].map((c) => A[r * 4] * B[c] + A[r * 4 + 1] * B[4 + c] + A[r * 4 + 2] * B[8 + c] + (c === 3 ? A[r * 4 + 3] : 0)));
   const affP = (M, p) => [M[0] * p[0] + M[1] * p[1] + M[2] * p[2] + M[3], M[4] * p[0] + M[5] * p[1] + M[6] * p[2] + M[7], M[8] * p[0] + M[9] * p[1] + M[10] * p[2] + M[11]];
@@ -191,15 +185,93 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       (split || [q.tris]).forEach((tris, k) => {
         const pc = {
           id: pieceList.length, q, k: split ? k : null, n, tris, bounds: split ? boundsOf(tris) : q.bounds, label: q.label,
-          _bvh: null, _J: undefined,
+          _bvh: null,
           get bvh() { if (!this._bvh) this._bvh = split ? new TriBVH(S.P, S.T, this.tris) : q.bvh; return this._bvh; },
-          /** at -> world translation of this piece (null: copies not told apart). */
-          get J() { if (this._J === undefined) this._J = this.k === null && this.n > 1 ? null : jacobian(q.p, this.k ?? 0); return this._J; },
         };
         for (const t of tris) pieceIx[t] = pc.id;
         pieceList.push(pc);
         q.pieces.push(pc);
       });
+    }
+  };
+  // ---- moves: how a stored parameter moves one copy of an expanded part ----
+  /** World translation of copy k of expanded part i when the stored definition is d0 (null: not placeable). */
+  const transOf = (d0, i, k) => {
+    try {
+      const dd = d0 === def0 ? def : expandDef(d0);
+      if (!dd || dd.parts.length !== def.parts.length || !dd.parts[i]) return null;
+      const M = copyMats(dd.parts[i])[k];
+      return M ? [M[3], M[7], M[11]] : null;
+    } catch { return null; }
+  };
+  /**
+   * The stored edit that moves copy k of expanded part i by the world vector d: {target, patch, how}
+   * | null. A plain part (or an assembly that made it) changes its at (transform.translate / at) by
+   * J^-1 d, J measured by moving the stored at one unit along each axis and re-placing (mirror copies
+   * move mirrored, radial copies rotated, assembly parts through the assembly frame); an on_hull part
+   * changes its lift by the share of d along the hull normal. The patch is rounded to what the fix
+   * text prints (0.001 px / 0.00001 m), so what is verified is what is emitted.
+   */
+  const moveSet = (i, k, d) => {
+    const s = src ? src[i] : def === def0 ? i : null;
+    const sp = s !== null && s !== undefined ? def0.parts[s] : null;
+    if (!sp) return null;
+    // a part without copies is copy 0; copies that were not told apart cannot be moved one by one
+    if (k === null || k === undefined) { if ((bparts.get(i)?.copies || 1) > 1) return null; k = 0; }
+    const r = (v) => { const sc = ctx.spec.unit === 'm' ? 1e5 : 1e3; return Math.round(v * sc) / sc || 0; };
+    const variant = (np) => ({ ...def0, parts: def0.parts.map((p, j) => (j === s ? np : p)) });
+    const base = transOf(def0, i, k);
+    if (!base) return null;
+    const target = sp.name ?? s;
+    if (sp.on_hull && typeof sp.on_hull === 'object') {
+      const lift = Number(sp.on_hull.lift ?? 0), t1 = transOf(variant({ ...sp, on_hull: { ...sp.on_hull, lift: lift + 1 } }), i, k);
+      if (!t1) return null;
+      const g = [t1[0] - base[0], t1[1] - base[1], t1[2] - base[2]], gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      if (gg < 1e-12) return null;
+      const dl = (d[0] * g[0] + d[1] * g[1] + d[2] * g[2]) / gg;
+      return { target, patch: { on_hull: { ...sp.on_hull, lift: r(lift + dl) } }, how: 'lift' };
+    }
+    const at = atOf(sp), cols = [];
+    for (let j = 0; j < 3; j++) {
+      const a = [...at]; a[j] += 1;
+      const t1 = transOf(variant(withAt(sp, a)), i, k);
+      if (!t1) return null;
+      cols.push([t1[0] - base[0], t1[1] - base[1], t1[2] - base[2]]);
+    }
+    const Ji = inv3([0, 1, 2].map((row) => [cols[0][row], cols[1][row], cols[2][row]]));
+    if (!Ji) return null;
+    const delta = [0, 1, 2].map((row) => Ji[row][0] * d[0] + Ji[row][1] * d[1] + Ji[row][2] * d[2]);
+    const nv = at.map((v, j) => r(v + delta[j]));
+    const key = atKey(sp);
+    return { target, patch: key ? { transform: { ...sp.transform, [key]: nv } } : { at: nv }, how: 'at' };
+  };
+  // ---- shells: connected pieces of geometry (welded vertices), for the floating check ----
+  let compList = null;
+  const buildComponents = () => {
+    compList = [];
+    if (!pieceList) buildPieces();
+    const par = new Int32Array(S.np).fill(-1);
+    const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+    for (const pc of pieceList) {
+      for (const t of pc.tris) for (let c = 0; c < 3; c++) { const v = S.T[t * 3 + c]; if (par[v] < 0) par[v] = v; }
+      for (const t of pc.tris) { const a = find(S.T[t * 3]); for (let c = 1; c < 3; c++) { const b = find(S.T[t * 3 + c]); if (a !== b) par[b] = a; } }
+      const by = new Map();
+      for (const t of pc.tris) { const root = find(S.T[t * 3]); const l = by.get(root); if (l) l.push(t); else by.set(root, [t]); }
+      const shells = [...by.values()];
+      for (const l of shells) {
+        const tris = Int32Array.from(l);
+        const raws = new Set(l.map((t) => S.F[t].pi));
+        const raw = raws.size === 1 ? [...raws][0] : null;
+        compList.push({
+          id: compList.length, pc, q: pc.q, k: pc.k, n: pc.n, tris, label: pc.label, shells: shells.length,
+          raw: raw !== null && raw !== undefined && raw !== pc.q.i ? raw : null,
+          bounds: shells.length === 1 ? pc.bounds : boundsOf(tris),
+          _bvh: null,
+          get bvh() { if (!this._bvh) this._bvh = shells.length === 1 ? pc.bvh : new TriBVH(S.P, S.T, this.tris); return this._bvh; },
+        });
+      }
+      // reset the vertices of this piece (pieces of other parts may share welded vertices)
+      for (const t of pc.tris) for (let c = 0; c < 3; c++) par[S.T[t * 3 + c]] = -1;
     }
   };
   let edges = null, boxIdx = null, allBvh = null, topo = null;
@@ -282,10 +354,14 @@ export function critiqueContext(def0, built, spec, opts = {}) {
     },
     /** Part of triangle t (a consumed boolean cutter's faces count as its target's), -1 = none. */
     pi: (t) => PI[t],
-    /** Every piece: [{id, q (part), k (copy index, null = the whole part), n (copies), tris, bounds, bvh, J, label}]. */
+    /** Every piece: [{id, q (part), k (copy index, null = the whole part), n (copies), tris, bounds, bvh, label}]. */
     pieces() { if (!pieceList) buildPieces(); return pieceList; },
     /** Piece of triangle t (null = none). */
     pieceOf(t) { if (!pieceList) buildPieces(); return pieceIx[t] < 0 ? null : pieceList[pieceIx[t]]; },
+    /** Connected shells of every piece: [{id, pc, q, k, n, tris, bounds, bvh, raw (the boolean cutter whose faces they are, else null), shells}]. */
+    components() { if (!compList) buildComponents(); return compList; },
+    /** Stored edit moving copy k of expanded part i by d (see moveSet). */
+    moveSet: (i, k, d) => moveSet(i, k, d),
     label: (i) => parts[i]?.label ?? i,
     point: (i) => [S.P[i * 3], S.P[i * 3 + 1], S.P[i * 3 + 2]],
   };

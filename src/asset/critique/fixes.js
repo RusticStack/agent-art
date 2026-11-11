@@ -1,22 +1,25 @@
 // Fixes in the tool's vocabulary, shared by checks. A fix is {kind, text, apply?}:
 //   kind "command": text holds the exact call, apply = {tool, args} is the same call, structured
-//                   (art_model update {name, set:{<part>:{..}}}, art_model remesh {..}); applying it
-//                   as written clears the issue (test/critique3d.test.js runs every fixture to zero).
-//   kind "advice":  what to do today when no single call does it (assemblies, parts without a bevel
-//                   option, copies that cannot be moved apart, ...).
-// Issues carry it as {fix: text, fix_kind: kind, apply?} (fields()).
-import { inv3, mul3 } from './geom.js';
-
+//                   (art_model update {name, set:{<part>:{..}}}).
+//   kind "advice":  what to do when no single verified call does it.
+// Checks do not decide which command is right: an issue carries CANDIDATES (_cands: [{f, pre, post,
+// alias?}], preferred first) and an honest fallback (_advice). The critique (index.js) applies each
+// candidate to a copy of the definition in memory, rebuilds, re-runs every check and emits the first
+// one that is strictly better (the issue gone, nothing new, the score not lower) as the command, with
+// verified:{score_after, issues_after}; when none verifies, the advice; when the time budget runs out
+// first, the advice marked unverified. Issues carry the result as {fix, fix_kind, apply?, verified?}.
 const js = (v) => JSON.stringify(v);
 /** A part label in prose: part 12 | "name". */
 export const nm = (l) => (typeof l === 'number' ? `part ${l}` : JSON.stringify(l));
 /** Rounding of the numbers a fix writes: 0.001 px, 0.00001 m. */
-export const rnd = (ctx, v) => { const s = ctx.spec.unit === 'm' ? 1e5 : 1e3; return Math.round(v * s) / s; };
-const vec = (ctx, v) => `[${v.map((x) => rnd(ctx, x)).join(',')}]`;
+export const rnd = (ctx, v) => { const s = ctx.spec.unit === 'm' ? 1e5 : 1e3; return Math.round(v * s) / s || 0; };
+export const vec = (ctx, v) => `[${v.map((x) => rnd(ctx, x)).join(',')}]`;
 
 export const advice = (text) => ({ kind: 'advice', text });
 /** Issue fields of a fix (pre / post: prose around the text; a command's call stays the first one). */
 export const fields = (f, pre = '', post = '') => ({ fix: `${pre}${f.text}${post}`, fix_kind: f.kind, ...(f.apply ? { apply: f.apply } : {}) });
+/** A candidate command for verification: f = the command, pre / post = prose, alias = {label: label} parts it merges. */
+export const cand = (f, pre = '', post = '', alias = null) => (f && f.kind === 'command' ? { f, pre, post, ...(alias ? { alias } : {}) } : null);
 
 const val = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'number') ? `[${v.join(',')}]` : js(v));
 /** `art_model update {name, set:{<part>:{..}, ..}}` as a command. set: {target: patch (null deletes the part)}. */
@@ -28,61 +31,55 @@ export function setCmd(ctx, set) {
 /** One part, one patch. */
 export const setFix = (ctx, target, patch) => setCmd(ctx, { [target]: patch });
 
-/** `art_model remesh {name, method:"cleanup", out}` as a command (the result is a new model: out). */
-export function remeshCmd(ctx) {
-  const out = `${ctx.def0.name}_closed`;
-  return { kind: 'command', text: `art_model remesh {name:${js(ctx.def0.name)}, method:"cleanup", out:${js(out)}}`, apply: { tool: 'art_model', args: { action: 'remesh', name: ctx.def0.name, method: 'cleanup', out } } };
-}
-
-/** Where a part's translation lives: at, or transform.translate / transform.at. */
-function atPatch(ctx, p, delta) {
-  const t = p.transform;
-  const key = t && t.translate !== undefined ? 'translate' : t && t.at !== undefined ? 'at' : null;
-  const old = key ? t[key] : p.at;
-  const nv = [0, 1, 2].map((k) => rnd(ctx, Number(old?.[k] ?? 0) + delta[k]));
-  return key ? { transform: { ...t, [key]: nv } } : { at: nv };
-}
+/** The remesh text (advice: it writes another model, which a critique of this one cannot verify). */
+export const remeshText = (ctx) => `art_model remesh {name:${js(ctx.def0.name)}, method:"cleanup", out:${js(`${ctx.def0.name}_closed`)}} (welds, fixes winding, fills holes up to 16 edges; writes a new baked model: critique that one)`;
 
 /**
- * Move pieces by world vectors: moves = [{pc, d}] (a piece = a part or one mirror / array copy of
- * it). Each stored part changes its at by J^-1 d, J = how its at moves that copy (mirror copies move
- * mirrored, radial array copies rotated): a command when every move maps onto a stored part, else
- * advice. Several moves of one part must agree.
+ * Move copies of expanded parts by world vectors: moves = [{i, k, d}] (k = copy index). Each maps to
+ * the stored edit that moves it (ctx.moveSet: at through mirror / array / assembly frames, or an
+ * on_hull lift); boolean cutters merged into a moved part move with it. A command, or null when a
+ * move maps onto no stored edit or two moves of one stored part disagree.
  */
-export function moveFix(ctx, moves) {
-  const m0 = moves[0];
-  const by = `by ${vec(ctx, m0.d)} ${ctx.spec.unit}`;
-  const set = {}, seen = new Map();
-  let copies = false;
-  for (const { pc, d } of moves) {
-    const q = pc.q || pc;
-    if (q.target === null || q.target === undefined) {
-      if (q.assembly?.on_hull) return advice(`move ${nm(q.label)} ${by}: it is placed on_hull by part ${js(q.assembly.part)}: change its on_hull {t, u, lift}`);
-      if (q.assembly) return advice(`${nm(q.label)} is generated by ${q.assembly.type} assembly ${js(q.assembly.part)}: move the assembly (its at) or change its size options so the generated part moves ${by}`);
-      return advice(`move ${nm(q.label)} ${by}`);
-    }
-    const J = pc.J;
-    const Ji = J && inv3(J);
-    if (!Ji) return advice(`move ${nm(q.label)}${pc.n > 1 ? ' (one of its mirror / array copies)' : ''} ${by}: its copies could not be told apart; move that copy by hand or give it its own part`);
-    const delta = mul3(Ji, d);
-    if (seen.has(q.i)) {
-      const prev = seen.get(q.i);
-      if ([0, 1, 2].some((k) => Math.abs(prev[k] - delta[k]) > 1e-6 * (1 + Math.abs(delta[k])))) return advice(`move ${nm(q.label)} ${by}: its mirror / array copies would have to move apart differently; drop mirror / array and place the copies as parts`);
-      continue;
-    }
-    seen.set(q.i, delta);
-    if (pc.n > 1) copies = true;
-    set[q.target] = atPatch(ctx, q.p, delta);
+export function moveFix(ctx, moves, { cutters = true } = {}) {
+  const all = moves.map(({ i, k, d }) => ({ i, k, d }));
+  if (cutters) for (const m of moves) for (const c of ctx.parts[m.i]?.merged || []) if (!all.some((x) => x.i === c)) all.push({ i: c, k: 0, d: m.d });
+  const set = {};
+  for (const { i, k, d } of all) {
+    const ms = ctx.moveSet(i, k, d);
+    if (!ms) return null;
+    const prev = set[ms.target];
+    if (prev && js(prev) !== js(ms.patch)) return null;
+    set[ms.target] = ms.patch;
   }
-  const f = setCmd(ctx, set);
-  if (copies) f.text += ' (its mirror / array copies move with it)';
-  return f;
+  return setCmd(ctx, set);
 }
 
-/** Join B into A with a boolean union (parametric: both parts stay editable). null when not possible. */
+/** Parts a union must not swallow: rig nodes (parent links), socket / clip / pose targets. */
+export function rigBound(ctx, q) {
+  const name = q.p?.name ?? (q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src]?.name : undefined);
+  if (q.p?.parent !== undefined && q.p?.parent !== null) return 'it has a parent (rig node)';
+  if (name === undefined || name === null) return null;
+  const d = ctx.def0;
+  if ((d.parts || []).some((p) => p && p.parent === name)) return 'it is a parent of other parts (rig node)';
+  const mentions = (o) => o && JSON.stringify(o).includes(js(name));
+  if (mentions(d.sockets)) return 'a socket refers to it';
+  if (mentions(d.clips)) return 'a clip animates it';
+  if (mentions(d.poses)) return 'a pose moves it';
+  return null;
+}
+/** See-through: glass, opacity < 1, transmission, double-sided cards. */
+export const seeThrough = (q) => !!(q.seeThrough || q.p?.transmission || (q.p?.material && typeof q.p.material === 'object' && (q.p.material.transmission || (q.p.material.opacity ?? 1) < 1)));
+
+/**
+ * Join B into A with a boolean union: null when not allowed (an assembly part, a see-through part:
+ * the union strips the inner walls so you would see into the opaque one; a rig node, socket, clip or
+ * pose target: it must stay a separate part), else {f, why}. The text says what it does to the model.
+ */
 export function unionFix(ctx, A, B) {
-  if (B.target === null || B.target === undefined || A.target === null || A.target === undefined) return null;
-  return setFix(ctx, B.target, { boolean: 'union', target: A.target });
+  if (B.target === null || B.target === undefined || A.target === null || A.target === undefined) return { f: null, why: 'one of them is generated by an assembly' };
+  if (seeThrough(A) || seeThrough(B)) return { f: null, why: `${nm(seeThrough(A) ? A.label : B.label)} is see-through (a union strips the walls between them)` };
+  for (const q of [A, B]) { const w = rigBound(ctx, q); if (w) return { f: null, why: `${nm(q.label)} must stay a separate part: ${w}` }; }
+  return { f: setFix(ctx, B.target, { boolean: 'union', target: A.target }), why: null };
 }
 
 const BOXY = new Set(['box', 'wall', 'floor', 'slab', 'ledge']);

@@ -11,7 +11,7 @@
 // the asset is judged. Boundary (open) edges are counted separately (open_mesh reports them).
 import { NON_SOLID } from '../context.js';
 import { triNormal } from '../../../meshkit.js';
-import { bevelFix, fields } from '../fixes.js';
+import { bevelFix, advice, cand, setCmd } from '../fixes.js';
 
 const DEG = 180 / Math.PI;
 
@@ -54,8 +54,12 @@ export default {
       return true;
     };
     const per = new Map();
-    let hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0;
-    for (const e of ctx.edges()) {
+    let hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0;
+    const kitEdges = new Map();
+    let truncated = 0, ne = 0;
+    const E = ctx.edges();
+    for (const e of E) {
+      if ((++ne & 1023) === 0 && performance.now() > ctx.deadline) { truncated = E.length - ne; break; }
       const q = parts[e.pi];
       if (!q || !q.solid) continue;
       const A = ctx.point(e.a), B = ctx.point(e.b), L = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]);
@@ -70,11 +74,14 @@ export default {
       if (ex === undefined) { ex = exposed(mid, e.pi); exposedCache.set(key, ex); }
       if (!ex) { hidden += L; continue; }
       const deg = Math.acos(Math.max(-1, Math.min(1, c))) * DEG;
+      const narrow = Math.max(4 * spec.bevel_width, 0.2 * minDim[e.pi]);
+      const isBevel = deg <= 60 && (reach(t1, A, B) <= narrow || reach(t2, A, B) <= narrow);
+      // kit assemblies: their own metric (kit_sharp_share), not the score
+      if (q.kit) { kitHard += L; if (!isBevel) { kitSharp += L; const k = `${q.kit.type}|${q.kit.part}`; kitEdges.set(k, (kitEdges.get(k) || 0) + 1); } continue; }
       const r = per.get(e.pi) || { hard: 0, sharp: 0, edges: 0, worst: 0, at: null };
       per.set(e.pi, r);
       hard += L; r.hard += L; nHard++;
-      const narrow = Math.max(4 * spec.bevel_width, 0.2 * minDim[e.pi]);
-      if (deg <= 60 && (reach(t1, A, B) <= narrow || reach(t2, A, B) <= narrow)) { bevelled += L; continue; }
+      if (isBevel) { bevelled += L; continue; }
       sharp += L; r.sharp += L; r.edges++; nSharp++;
       if (L > r.worst) { r.worst = L; r.at = mid; }
     }
@@ -89,15 +96,32 @@ export default {
           severity: r.sharp / sharp >= 0.1 ? sev : 'warning', part: q.label, where: { at: r.at },
           measure: { sharp_len: r.sharp, hard_len: r.hard, share: r.sharp / r.hard, edges: r.edges, of_model_sharp: r.sharp / sharp },
           message: `${r.edges} razor-sharp edge${r.edges === 1 ? '' : 's'} (${(100 * r.sharp / r.hard).toFixed(0)}% of its hard-edge length, ${(100 * r.sharp / sharp).toFixed(0)}% of the model's sharp length): reads as low poly`,
-          ...fields(bevelFix(ctx, q)), _rank: r.sharp,
+          _key: `sharp_edges|${q.label}`, _labels: [q.label], _gen: () => softenCandidates(ctx, q), _rank: r.sharp,
         });
       }
     }
+    const kit = [...kitEdges].map(([k, n]) => { const [type, part] = k.split('|'); return { type, part, what: 'sharp edges', n }; });
     return {
-      issues,
+      issues, kit,
       // the score loses up to 35 points in proportion to how far the share is over the class limit
       penalty: 35 * over,
-      metrics: { share, limit: spec.sharp_share, crease_angle: spec.crease_angle, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, hidden_len: hidden, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp },
+      metrics: { share, limit: spec.sharp_share, crease_angle: spec.crease_angle, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, hidden_len: hidden, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
     };
   },
 };
+
+/**
+ * Candidates that soften a part: its bevel / chamfer; then the same together with the parts touching
+ * it (a chamfered rim stops touching its neighbour, whose own edge then shows: both are softened).
+ */
+function softenCandidates(ctx, q) {
+  const f = bevelFix(ctx, q);
+  if (f.kind !== 'command') return { cands: [], advice: f };
+  const cands = [cand(f)];
+  const pad = ctx.spec.contact, b = q.bounds;
+  const touching = b ? ctx.parts.filter((o) => o !== q && o.solid && o.bounds && [0, 1, 2].every((k) => o.bounds.min[k] <= b.max[k] + pad && o.bounds.max[k] >= b.min[k] - pad)) : [];
+  const set = { ...f.apply.args.set };
+  for (const o of touching) { const g = bevelFix(ctx, o); if (g.kind === 'command') Object.assign(set, g.apply.args.set); }
+  if (Object.keys(set).length > 1) cands.push(cand(setCmd(ctx, set), '', ' (softens the parts it touches too: their edges show once it is chamfered)'));
+  return { cands, advice: advice(`soften the edges of ${JSON.stringify(q.label)}: ${f.text} (did not verify)`) };
+}

@@ -8,9 +8,10 @@
 // contact faces of parts resting on each other and are not reported. A same-facing overlap with a
 // closed solid part right in front of it (both faces covered, e.g. two parts standing on one deck)
 // is hidden too (metrics.hidden_area). Pairs whose total overlap area is below the class minimum are
-// ignored.
+// ignored. Pairs that interpenetrate (ctx.overlapping, from that check) are left to it, pairs inside
+// one kit assembly are the kit's. Fix candidates offset either part (verified before one is shown).
 import { triNormal } from '../../../meshkit.js';
-import { moveFix, fields, nm } from '../fixes.js';
+import { moveFix, advice, cand, nm } from '../fixes.js';
 
 const COS_PAR = Math.cos((3 * Math.PI) / 180);
 
@@ -22,7 +23,6 @@ export default {
   applies: (ctx) => (ctx.parts.filter((q) => q.tris.length).length >= 2 ? true : 'fewer than two parts with geometry'),
   run(ctx) {
     const { soup: S, parts, spec } = ctx;
-    const t0 = performance.now();
     const eps = spec.zfight;
     const bvh = ctx.bvh();
     const nrm = new Float64Array(S.nt * 3);
@@ -36,7 +36,7 @@ export default {
     };
     let truncated = 0, t = 0, hiddenArea = 0;
     for (; t < S.nt; t++) {
-      if ((t & 1023) === 0 && performance.now() - t0 > spec.budget_ms) { truncated = S.nt - t; break; }
+      if ((t & 1023) === 0 && performance.now() > ctx.deadline) { truncated = S.nt - t; break; }
       const pa = pi(t);
       if (pa < 0) continue;
       const A = [0, 1, 2].map((c) => ctx.point(S.T[t * 3 + c]));
@@ -66,29 +66,42 @@ export default {
         pairs.set(key, r);
       }
     }
-    const issues = [];
+    const issues = [], kit = [];
+    let suppressed = 0;
     const vb = (q) => [0, 1, 2].reduce((s, k) => s * Math.max(1e-9, q.bounds.max[k] - q.bounds.min[k]), 1);
     // strictly between the z-fight distance and the contact distance: no longer coplanar, still touching
     const offset = spec.zfight_offset;
     for (const r of [...pairs.values()].sort((x, y) => y.area - x.area || x.a - y.a || x.b - y.b)) {
       if (r.area < spec.zfight_area) continue;
       const A = parts[r.a], B = parts[r.b];
-      const small = vb(A) <= vb(B) ? A : B;
-      // same facing: push the smaller part out along its face normal (it leaves the shared plane);
-      // back to back: pull it away from the other face (against its own normal)
+      // the faces of two overlapping parts: interpenetration reports (and fixes) the overlap itself
+      if (ctx.overlapping && ctx.overlapping.has(`${r.a}|${r.b}`)) { suppressed++; continue; }
+      if (A.kit && B.kit && A.kit.part === B.kit.part) { kit.push({ type: A.kit.type, part: A.kit.part, what: 'overlaps', n: 1 }); continue; }
+      const small = vb(A) <= vb(B) ? A : B, other = small === A ? B : A;
       const same = r.same >= r.opp;
-      const ns = small === A || same ? r.n : r.n.map((v) => -v);
-      const sn = same ? ns : ns.map((v) => -v);
-      const d = sn.map((v) => v * offset);
+      // same facing: push a part out along its face normal (it leaves the shared plane);
+      // back to back: pull it away from the other face (against its own normal)
+      const nA = r.n, nB = same ? r.n : r.n.map((v) => -v);
+      const out = (q) => { const n0 = q === A ? nA : nB; return (same ? n0 : n0.map((v) => -v)).map((v) => v * offset); };
+      const tri = (q) => ctx.pieceOf(q === A ? r.ta : r.tb);
+      const gen = () => {
+        const cands = [];
+        for (const q of [small, other]) {
+          const pc = tri(q);
+          const f = pc ? moveFix(ctx, [{ i: q.i, k: pc.k ?? (pc.n > 1 ? null : 0), d: out(q) }]) : null;
+          if (f) cands.push(cand(f, `offset ${nm(q.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane: `));
+        }
+        return { cands, advice: advice(`offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows`) };
+      };
       issues.push({
         severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },
         measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
         message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2 (${same ? 'same facing: flickers' : 'back to back, visible through the see-through part'})`,
-        ...fields(moveFix(ctx, [{ pc: ctx.pieceOf(small === A ? r.ta : r.tb) || small, d }]), `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the surface: `, '; or sink it / shrink it so only one face shows'),
+        _key: `z_fighting|${[A.label, B.label].map(String).sort().join('|')}`, _labels: [A.label, B.label], _gen: gen,
         _rank: r.area,
       });
     }
-    return { issues, metrics: { distance: eps, min_area: spec.zfight_area, pairs: pairs.size, hidden_area: hiddenArea, ...(truncated ? { truncated_triangles: truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };
+    return { issues, kit, metrics: { distance: eps, min_area: spec.zfight_area, pairs: pairs.size, hidden_area: hiddenArea, ...(suppressed ? { overlapping_pairs: suppressed } : {}), ...(truncated ? { truncated_triangles: truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };
   },
 };
 

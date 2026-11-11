@@ -186,7 +186,7 @@ export function enclosed(S, A, B, off, inside, skin) {
  */
 export function deepPoint(S, A, B, off, inside, skin, cap = 1500) {
   const mn = [0, 1, 2].map((k) => Math.max(A.bounds.min[k], B.bounds.min[k] + off[k])), mx = [0, 1, 2].map((k) => Math.min(A.bounds.max[k], B.bounds.max[k] + off[k]));
-  if ([0, 1, 2].some((k) => mx[k] - mn[k] <= 2 * skin)) return false;
+  if ([0, 1, 2].some((k) => mx[k] - mn[k] <= 0)) return false;
   const ts = B.bvh.overlap(mn.map((v, k) => v - off[k]), mx.map((v, k) => v - off[k]));
   const step = Math.max(1, Math.floor(ts.length / cap));
   for (let x = 0; x < ts.length; x += step) {
@@ -216,31 +216,43 @@ export function piecesOverlap(S, A, B, off, inside, eps, skin, cap = 1500) {
 const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 /**
- * Shortest axis move of piece B that clears piece A, measured on the real triangles: for each of the
- * six axis directions, the box clearance clears for sure; a bisection down to `prec` finds the
- * smallest clear distance (the part lands in contact, gap <= prec). -> {d:[x,y,z], s, axis, dir} with
- * candidates for every direction ({dir, s}) sorted shortest first. dirs limits the directions;
- * overlapping:true skips the test at distance 0 (the caller knows they overlap).
+ * Axis moves of piece B that clear piece A, measured on the real triangles, for each of the six axis
+ * directions: the box clearance clears for sure; a bisection down to `prec` finds the smallest clear
+ * distance, then the distance snaps onto true face contact (a vertex plane of B meeting a vertex plane
+ * of A along that axis) when one clears between the last overlapping and the first clear distance.
+ * -> {d, s, axis, dir (the shortest), candidates: [{dir, s, contact (snapped)}] shortest first}.
+ * overlapping:true skips the test at distance 0 (the caller knows they overlap); deadline (ms,
+ * performance.now()) stops the bisections (the box clearance is used for what is left).
  */
-export function separation(S, A, B, { inside, eps, skin, prec, dirs = DIRS, overlapping = false }) {
+export function separation(S, A, B, { inside, eps, skin, prec, dirs = DIRS, overlapping = false, deadline = Infinity }) {
   const out = [];
-  // directions by box clearance (an upper bound of the move), shortest first; once one direction
-  // clears at s, another is only searched when it is already clear just below s
-  const cand = dirs.map((u) => { const k = u.findIndex((v) => v !== 0); return { u, hi: u[k] > 0 ? A.bounds.max[k] - B.bounds.min[k] : B.bounds.max[k] - A.bounds.min[k] }; }).sort((x, y) => x.hi - y.hi);
-  let best = Infinity;
-  for (const { u, hi: h0 } of cand) {
+  const planes = (P, k) => {
+    const v = new Set();
+    for (const t of P.tris) for (let c = 0; c < 3; c++) { v.add(Math.round(S.P[S.T[t * 3 + c] * 3 + k] * 1e6) / 1e6); if (v.size > 256) return [...v]; }
+    return [...v];
+  };
+  for (const u of dirs) {
+    const k = u.findIndex((v) => v !== 0), sg = u[k];
+    const h0 = sg > 0 ? A.bounds.max[k] - B.bounds.min[k] : B.bounds.max[k] - A.bounds.min[k];
     const clear = (s) => !piecesOverlap(S, A, B, u.map((v) => v * s), inside, eps, skin, 400);
-    if (h0 <= 0) { out.push({ dir: u, s: 0 }); best = 0; continue; }
-    // overlapping: known to overlap at 0 (coincident shells hide it from the surface tests)
-    if (!overlapping && clear(0)) { out.push({ dir: u, s: 0 }); best = 0; continue; }
-    let hi = Math.min(h0 + prec / 4, best - prec), lo = 0;
-    if (hi <= 0 || (hi < h0 && !clear(hi))) continue;
-    for (let it = 0; it < 40 && hi - lo > prec; it++) { const m = (lo + hi) / 2; if (clear(m)) hi = m; else lo = m; }
-    out.push({ dir: u, s: hi });
-    best = Math.min(best, hi);
+    if (h0 <= 0) { out.push({ dir: u, s: 0, contact: true }); continue; }
+    if (!overlapping && clear(0)) { out.push({ dir: u, s: 0, contact: true }); continue; }
+    let hi = h0, lo = 0;
+    if (performance.now() > deadline) { out.push({ dir: u, s: hi, contact: true }); continue; }
+    for (let it = 0; it < 40 && hi - lo > prec && performance.now() <= deadline; it++) { const m = (lo + hi) / 2; if (clear(m)) hi = m; else lo = m; }
+    // snap: s = a - b for a vertex plane a of A and b of B (sg flips for the negative direction)
+    const pa = planes(A, k), pb = planes(B, k), snaps = [];
+    for (const a of pa) for (const b of pb) { const s = sg > 0 ? a - b : b - a; if (s > lo - 1e-9 && s <= hi + 2 * skin + 1e-9) snaps.push(s); }
+    snaps.sort((x, y) => x - y);
+    let s = hi, contact = false;
+    // the bisection stops up to a skin short of true contact (a sub-skin overlap reads clear): prefer
+    // the first plane contact at or past the bisection result, else any clear one below it
+    const past = snaps.filter((c) => c >= hi - 1e-9), below = snaps.filter((c) => c < hi - 1e-9);
+    for (const c of [...past.slice(0, 4), ...below.slice(0, 4)]) if (c >= 0 && clear(c)) { s = c; contact = true; break; }
+    out.push({ dir: u, s, contact });
   }
   out.sort((x, y) => x.s - y.s);
-  const r = out[0] || { dir: cand[0].u, s: cand[0].hi + prec / 4 };
+  const r = out[0];
   return { d: r.dir.map((v) => v * r.s), s: r.s, axis: r.dir.findIndex((v) => v !== 0), dir: r.dir, candidates: out };
 }
 
