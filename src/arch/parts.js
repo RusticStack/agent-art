@@ -8,7 +8,7 @@
 import { Mesh } from '../model/mesh.js';
 import { mT } from '../model/math.js';
 import { applyMaterial, moveFaces } from '../model/surfaces.js';
-import { unknownOptions, unknownMessage } from '../model/options.js';
+import { unknownOptions, anyTypeOption, unknownMessage } from '../model/options.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { bevelFmt } from '../model/bevel.js';
 import { spineCurve } from '../model/frames.js';
@@ -26,9 +26,13 @@ const D2R = Math.PI / 180;
 export const ARCH_COLORS = { color: '#eeece6', accent: '#2a9d98', dark: '#3b424a', glass: '#8fc4d6', metal: '#d8dce0', underside: '#d3dcd9' };
 
 // ---------- shared ----------
+// A key no part type knows is a typo: an error naming the nearest option. A key another part type uses
+// (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention).
 function check(a, type) {
-  const u = unknownOptions(a, type, { PART_DOCS, PART_COMMON });
-  if (u.length) throw new Error(`${unknownMessage(u, type)}. Options: art_help {topic:"3d", section:"architecture"}`);
+  const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
+  const typo = u.filter((x) => !anyTypeOption(x.key, docs)), other = u.filter((x) => anyTypeOption(x.key, docs));
+  if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Options: art_help {topic:"3d", section:"architecture"}`);
+  return other.map((x) => `option "${x.key}" does nothing on ${type}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
 }
 /** Role textures of a part: main, accent, dark and a glass material (its own glTF material). */
 function roles(a, ctx, main = ARCH_COLORS.color) {
@@ -119,11 +123,11 @@ function railingInto(m, R, ctx, path, closed, o) {
 }
 const railOpts = (a, more = {}) => ({ h: num(a.rail_h ?? more.h, 1.05 * U, 'rail_h', { gt: 0 }), every: num(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced, ...more });
 
-/** railing {path | r + arc, h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?, closed?, instanced?} */
+/** railing {path | r + arc (default: a straight 3 m run along x), h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?, closed?, instanced?} */
 export function railing(a, ctx) {
-  check(a, 'railing');
+  const optNotes = check(a, 'railing');
   const R = roles(a, ctx, ARCH_COLORS.metal), m = new Mesh();
-  const { pts, closed } = partPath(a, 'railing');
+  const { pts, closed } = partPath(a, 'railing', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }));
   const o = { h: num(a.h, 1.05 * U, 'h', { gt: 0.2 * U }), every: num(a.post_every, 1.5 * U, 'post_every', { gt: 0.1 * U }), infill: oneOf(a.infill, 'glass', ['glass', 'bars', 'cables', 'none'], 'infill'), instanced: !!a.instanced };
   const runs = runsOutside(pts, closed, gapsOf(a.gaps));
   let posts = 0;
@@ -132,21 +136,21 @@ export function railing(a, ctx) {
   if (!runs.length) notes.push('gaps cover the whole railing: nothing built');
   m.bodyStats = { kind: 'railing', length_m: m3(pathLength(pts, closed)), h_m: m3(o.h), posts, runs: runs.length, infill: o.infill, triangles: tris(m), ...(o.instanced ? { instanced: (m.gpu || []).map((g) => ({ member: g.key, copies: g.mats.length, triangles_each: g.mesh.triangles })) } : {}) };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- kerb ----------
-/** kerb {path | r + arc, w?:0.3, h?:0.15, closed?} */
+/** kerb {path | r + arc (default: a straight 3 m run along x), w?:0.3, h?:0.15, closed?} */
 export function kerb(a, ctx) {
-  check(a, 'kerb');
+  const optNotes = check(a, 'kerb');
   const R = roles(a, ctx), m = new Mesh();
-  const { pts, closed } = partPath(a, 'kerb');
+  const { pts, closed } = partPath(a, 'kerb', () => ({ pts: [[-1.5 * U, 0, 0], [1.5 * U, 0, 0]], closed: false }));
   const w = num(a.w, 0.3 * U, 'w', { gt: 0 }), h = num(a.h, 0.15 * U, 'h', { gt: 0 }), c = Math.min(w, h) * 0.3;
   const sec = [[-w / 2, 0], [w / 2, 0], [w / 2, h - c], [w / 2 - c * 0.3, h - c * 0.3], [w / 2 - c, h], [-w / 2 + c, h], [-w / 2 + c * 0.3, h - c * 0.3], [-w / 2, h - c]];
   const notes = vsweep(m, R.main, pts, () => sec, { closed }).notes;
   m.bodyStats = { kind: 'kerb', length_m: m3(pathLength(pts, closed)), section_m: [m3(w), m3(h)], closed, triangles: m.triangles };
   if (notes.length) m.notes = notes;
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- platform ----------
@@ -193,7 +197,7 @@ function safeOffset(loops, o) {
  * under?:keel|ribs|pylons|none, depth?, taper?, ribs?, railing?, walkable?:true}
  */
 export function platform(a, ctx) {
-  check(a, 'platform');
+  const optNotes = check(a, 'platform');
   const R = roles(a, ctx), m = new Mesh(), reg = platformRegion(a), notes = [...reg.notes];
   const base = reg.loops, mi = maxInset(base);
   const t = num(a.thickness, 0.6 * U, 'thickness', { gt: 0 });
@@ -206,6 +210,13 @@ export function platform(a, ctx) {
   else if (edge === 'round') { const rr = Math.min(0.15 * U, t * 0.4); prof = [0, 1, 2, 3].map((k) => { const f = (k / 3) * (Math.PI / 2); return [rr * (1 - Math.sin(f)), -rr * (1 - Math.cos(f)), R.main]; }); prof.push([0, -t]); }
   else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = num(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.accent], [ld, -t]]; }
   else { const kc = Math.min(kh * 0.4, kw * 0.3); prof = [[kw, 0, R.accent], [kw, kh, R.accent], [kc, kh, R.accent], [0, kh - kc, R.main], [0, -t]]; }
+  // a default edge (no lip / kerb_w given) shrinks to fit a small platform, and says so; a given one is an error
+  const pin = Math.max(...prof.map((p) => p[0]));
+  if (pin >= mi * 0.9 && (edge === 'lip' ? a.lip === undefined : edge === 'kerb' ? a.kerb_w === undefined : true)) {
+    const k = (mi * 0.5) / pin;
+    prof = prof.map((p) => [p[0] * k, ...p.slice(1)]);
+    notes.push(`edge: the default ${edge} edge is ${bevelFmt(pin)} deep, so it shrinks to ${bevelFmt(pin * k)} to fit this small platform`);
+  }
   if (prof.some((p) => p[0] >= mi * 0.9)) throw new Error(`platform: the edge (${bevelFmt(Math.max(...prof.map((p) => p[0])))} in from the outline) is too wide for a platform this small (${bevelFmt(mi)} from edge to middle). Fix: a smaller kerb_w / lip or a bigger platform`);
   // under-structure
   const ringy = reg.shape === 'ring' || reg.shape === 'arc';
@@ -327,13 +338,13 @@ export function platform(a, ctx) {
   m.bodyStats = { kind: 'platform', shape: reg.shape, size_m: [m3(bb.w), m3(bb.d)], thickness_m: m3(t), edge, under, ...(keelInfo ? { keel: keelInfo } : {}), ...(memberInfo ? { members: memberInfo } : {}), ...(railInfo ? { railing: railInfo } : {}), walk_areas: walkable ? m.markers.length : 0, triangles: tris(m) };
   if (walkable && !m.markers.length) notes.push('walkable: no walk area fits this deck (narrower than 0.7 m inside the edge)');
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- arc_beam ----------
 /** arc_beam {r + arc (a level ring / arc beam) | span + rise (an upright arch), w?, h?, d?, section?:rect|round} */
 export function arc_beam(a, ctx) {
-  check(a, 'arc_beam');
+  const optNotes = check(a, 'arc_beam');
   const R = roles(a, ctx), m = new Mesh(), section = oneOf(a.section, 'rect', ['rect', 'round'], 'section');
   if (a.span !== undefined && a.r !== undefined) throw new Error('arc_beam: give span (+ rise) for an upright arch or r (+ arc) for a level ring beam, not both');
   let notes = [], stats;
@@ -357,7 +368,7 @@ export function arc_beam(a, ctx) {
   }
   m.bodyStats = { ...stats, triangles: m.triangles };
   if (notes.length) m.notes = notes;
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- colonnade ----------
@@ -384,7 +395,7 @@ function columnMesh(R, o) {
 }
 /** colonnade {path | r + arc, h?:4, count? | spacing?:3, column_r?:0.22, shaft?, base?, capital?, beam?:true, instanced?} */
 export function colonnade(a, ctx) {
-  check(a, 'colonnade');
+  const optNotes = check(a, 'colonnade');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
   const { pts, closed } = partPath(a, 'colonnade', () => ({ pts: [[-6 * U, 0, 0], [6 * U, 0, 0]], closed: false }));
   const h = num(a.h, 4 * U, 'h', { gt: 0.3 * U }), cr = num(a.column_r, 0.22 * U, 'column_r', { gt: 0 });
@@ -403,7 +414,7 @@ export function colonnade(a, ctx) {
   }
   m.bodyStats = { kind: 'colonnade', columns: n, spacing_m: m3(closed ? L / n : n > 1 ? L / (n - 1) : 0), h_m: m3(h + (beam ? bh : 0)), column: { r_m: m3(cr), triangles_each: each }, beam, triangles: tris(m), ...(a.instanced ? { instanced: [{ member: 'column', copies: n, triangles_each: each }] } : {}) };
   if (notes.length) m.notes = notes;
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- canopy_roof ----------
@@ -426,7 +437,7 @@ function shellSection(w, th, rise, roll, bank, nX = 12, nE = 4) {
  * panels?:solid|glass, underside?}
  */
 export function canopy_roof(a, ctx) {
-  check(a, 'canopy_roof');
+  const optNotes = check(a, 'canopy_roof');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
   const span = num(a.span, 12 * U, 'span', { gt: 0 }), h = num(a.h, 4 * U, 'h', { min: 0 });
   let pts, closed = false;
@@ -512,13 +523,13 @@ export function canopy_roof(a, ctx) {
   for (const p of pts) maxY = Math.max(maxY, p[1]);
   m.bodyStats = { kind: 'canopy_roof', length_m: m3(L), width_m: m3(width), top_m: m3(maxY + rise + th), clear_m: m3(Math.min(...pts.map((p) => p[1])) - th), panels: glass ? 'glass' : 'solid', ribs: nR, supports: nSup, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- curved_wall ----------
 /** curved_wall {path | r + arc | length?, h?:3.5, thickness?:0.3, windows?:[[from, to], ..]|false, mullion_every?:1.5, mullion_w?:0.08, coping?:true} */
 export function curved_wall(a, ctx) {
-  check(a, 'curved_wall');
+  const optNotes = check(a, 'curved_wall');
   const R = roles(a, ctx), m = new Mesh(), gm = new Mesh(), notes = [];
   const len0 = num(a.length, 8 * U, 'length', { gt: 0 });
   const { pts, closed } = partPath(a, 'curved_wall', () => ({ pts: [[-len0 / 2, 0, 0], [len0 / 2, 0, 0]], closed: false }));
@@ -562,13 +573,13 @@ export function curved_wall(a, ctx) {
   addGlass(m, gm, ctx);
   m.bodyStats = { kind: 'curved_wall', length_m: m3(L), h_m: m3(h + (a.coping !== false ? 0.12 * U : 0)), thickness_m: m3(th), window_bands_m: bands.map(([p, q]) => [m3(p), m3(q)]), mullions: nM, closed, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- glass_tower ----------
 /** glass_tower {plan?:round|square|rounded_square|oval|custom, w?:8, d?, h?:30, points?, floor_h?:3.6, glass_ratio?:0.72, slab?:0.2, taper?:1, twist?, setbacks?:[[at, scale]], crown?:ring|spire|cornice|none, fins?, core?:true} */
 export function glass_tower(a, ctx) {
-  check(a, 'glass_tower');
+  const optNotes = check(a, 'glass_tower');
   const R = roles(a, ctx), m = new Mesh(), gm = new Mesh(), notes = [];
   const plan = oneOf(a.plan, a.points !== undefined ? 'custom' : 'round', ['round', 'square', 'rounded_square', 'oval', 'custom'], 'plan');
   const w = num(a.w, 8 * U, 'w', { gt: 0 }), d = num(a.d, plan === 'oval' ? w * 0.7 : w, 'd', { gt: 0 }), H = num(a.h, 30 * U, 'h', { gt: U });
@@ -649,13 +660,13 @@ export function glass_tower(a, ctx) {
   }
   m.bodyStats = { kind: 'glass_tower', plan, h_m: m3(topY), floors: nf, floor_m: m3(fh), glass_ratio: gr, base_m: [m3(bbox2(base).w), m3(bbox2(base).d)], top_m: [m3(tb.w), m3(tb.d)], crown, fins: nFin, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- ramp_path ----------
 /** ramp_path {path | length?:6 + rise?:0.5, w?:2, thickness?:0.3, kerbs?, railing?:none|both|left|right, walkable?:true} */
 export function ramp_path(a, ctx) {
-  check(a, 'ramp_path');
+  const optNotes = check(a, 'ramp_path');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
   const Ln = num(a.length, 6 * U, 'length', { gt: 0 }), rise = num(a.rise, 0.5 * U, 'rise');
   const { pts } = partPath(a, 'ramp_path', () => ({ pts: [[0, 0, 0], [0, rise, Ln]], closed: false }));
@@ -675,7 +686,7 @@ export function ramp_path(a, ctx) {
   }
   m.bodyStats = { kind: 'ramp_path', length_m: m3(pathLength(pts, false)), rise_m: m3(pts[pts.length - 1][1] - pts[0][1]), w_m: m3(w), max_slope_deg: r3(maxSlope), triangles: tris(m) };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 
 // ---------- stair_path ----------
@@ -686,7 +697,7 @@ export const STAIR_LIMITS = { riser: [0.1, 0.2], tread: [0.24, 0.45] };
  * base?:waist|solid, railing?:both|left|right|none, walkable?:true}
  */
 export function stair_path(a, ctx) {
-  check(a, 'stair_path');
+  const optNotes = check(a, 'stair_path');
   const R = roles(a, ctx), m = new Mesh(), notes = [];
   const w = num(a.w, 1.6 * U, 'w', { gt: 0.5 * U });
   const rMax = num(a.riser, 0.17 * U, 'riser', { gt: 0 }), tGoal = num(a.tread, 0.3 * U, 'tread', { gt: 0 });
@@ -814,6 +825,6 @@ export function stair_path(a, ctx) {
   }
   m.bodyStats = { kind: 'stair_path', steps: n, riser_m: m3(r), tread_m: m3(t), flights, landings: nLand, ...(nLand ? { landing_m: m3(land) } : {}), rise_m: m3(H), run_m: m3(Lrun), w_m: m3(w), slope_deg: r3(slope / D2R), railing: rail, triangles: tris(m) };
   if (notes.length) m.notes = [...new Set(notes)];
-  return finish(m);
+  return finish(m, optNotes);
 }
 

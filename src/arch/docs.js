@@ -8,8 +8,8 @@ export const ARCH_DOCS = {
   canopy_roof: 'span?:12 + h?:4 | path:[[x,y,z],..] (y = roof height) | r + arc + h, width?, thickness?:0.2, rise?, camber?, bow?, taper?:0.55, roll?, bank?, end?:round|cut, ribs?, rib_every?:3, rib_h?, supports?:masts|columns|none, side?:center|both|left|right, support_every?:2, panels?:solid|glass, underside?, glass_color?',
   curved_wall: 'path? | r + arc? | length?:8, closed?, curve?, h?:3.5, thickness?:0.3, windows?:[[from,to],..]|true|false, mullion_every?:1.5, mullion_w?:0.08, coping?:true, glass_color?',
   glass_tower: 'plan?:round|square|rounded_square|oval|custom, w?:8, d?, h?:30, points?, floor_h?:3.6, glass_ratio?:0.72, slab?:0.2, taper?:1, twist? deg, setbacks?:[[at,scale],..], crown?:ring|spire|cornice|none, fins?, fin_depth?, core?:true, glass_color?',
-  railing: 'path:[[x,y,z],..] | r + arc?, closed?, curve?, h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?:[[from,to]] deg, instanced?, glass_color?',
-  kerb: 'path | r + arc?, closed?, curve?, w?:0.3, h?:0.15',
+  railing: 'path?:[[x,y,z],..] (default 3 m along x) | r + arc?, closed?, curve?, h?:1.05, post_every?:1.5, infill?:glass|bars|cables|none, gaps?:[[from,to]] deg, instanced?, glass_color?',
+  kerb: 'path? (default 3 m along x) | r + arc?, closed?, curve?, w?:0.3, h?:0.15',
   ramp_path: 'path:[[x,y,z],..] | length?:6 + rise?:0.5, curve?, w?:2, thickness?:0.3, kerbs?, railing?:none|both|left|right, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
   stair_path: 'path:[[x,y,z],..] (first y bottom, last y top) | r + arc + h | h (straight along +z), curve?, w?:1.6, riser?:0.17, tread?:0.3, max_steps?:12, landing?, thickness?:0.2, base?:waist|solid, railing?:both|left|right|none, rail_h?, post_every?, infill?, rail_color?, walkable?:true',
 };

@@ -184,8 +184,10 @@ export function centroid2(L) { let a = 0, cx = 0, cz = 0; for (let j = 0; j < L.
 /**
  * Vertex normals that face away from their own triangle (a shading normal averaged across a sharp tip)
  * take the triangle's normal. Faces keep their own vertices, so nothing else moves. GPU members too.
+ * notes (option notes) join the reply notes.
  */
-export function finish(m) {
+export function finish(m, notes = []) {
+  if (notes.length) m.notes = [...new Set([...(m.notes || []), ...notes])];
   const fix = (mesh) => {
     for (const g of mesh.groups.values()) {
       for (let i = 0; i < g.idx.length; i += 3) {
