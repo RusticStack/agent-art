@@ -13,7 +13,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { writeGLB } from './glb.js';
 import { expandDef } from './kitparts.js';
-import { isSmooth, texelScale } from './model/style.js';
+import { isSmooth, texelScale, damageLengths, metresReply, UNITS_PER_METRE } from './model/style.js';
 import { exportV2, finishV2 } from './matops.js';
 import { ROBUST_THRESHOLD } from './csg.js';
 import { simplifyMesh, switchDistance } from './lod.js';
@@ -179,8 +179,9 @@ export function damageOps({ getModel, build, saveModel }) {
       }
       const input = { ...(def.damage || {}) };
       for (const k of DAMAGE_KEYS) if (a[k] !== undefined) { if (a[k] === null) delete input[k]; else input[k] = a[k]; }
-      const spec = normDamage(input);
       const xdef = expandDef(def); // kit parts expanded: part indices / names as the exporter sees them
+      // smooth: the stored input is metres, the built mesh internal units: validate and run the converted spec
+      const spec = normDamage(isSmooth(def) ? damageLengths(input, UNITS_PER_METRE) : input);
       const built = build(this, xdef);
       const t0 = performance.now();
       const states = spec.states.map((st) => ({ st, s: damageState(built, xdef, spec, st) }));
@@ -650,7 +651,7 @@ export function damageExport(engine, def, built, a, { file, scale, skinned = nul
   manifest.fx_kinds = FX_KINDS;
   manifest.usage = 'three.js: gltf.scene.getObjectByName("<model>_<state>") per state (extras.visible = default visibility; toggle .visible). fx sockets: child nodes "<model>_<state>_fx_<kind>_<n>" (userData.fx = spark|smoke|fire|steam|leak|flicker; -Z = emit direction). Blend: intact mesh morphTargetInfluences[dict.damage] = blend and a shader that samples the mask on uv1 (threshold encoding above). Fracture: hide the part, show <model>_<group> chunks; each chunk node origin = centre of mass, userData.mass_kg, child *_collision = convex hull (hidden).';
   const ms = Math.round(performance.now() - t0);
-  side.push([`${base}.damage.json`, Buffer.from(JSON.stringify(manifest, null, 2))]);
+  side.push([`${base}.damage.json`, Buffer.from(JSON.stringify(isSmooth(def) ? metresReply(manifest) : manifest, null, 2))]); // smooth: px-named world lengths -> <key>_m
   return {
     after() { for (const [f, buf] of side) fs.writeFileSync(f, buf); },
     files: side.map(([f]) => f),

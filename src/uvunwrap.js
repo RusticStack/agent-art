@@ -424,7 +424,7 @@ export function buildCharts(topo, o) {
 // ---------- packing ----------
 const pow2 = (v) => { let p = 1; while (p < v) p *= 2; return p; };
 /** Upright shelf packing (no rotation, no rescale) into the smallest power-of-two atlas <= maxSize. */
-export function packIslands(charts, { pad, max_size: maxSize, texel }) {
+export function packIslands(charts, { pad, max_size: maxSize, texel, texel_factor: factor }) {
   const cells = charts.map((c) => ({ c, w: c.w + 2 * pad, h: c.h + 2 * pad }));
   const ord = [...cells].sort((a, b) => b.h - a.h || b.w - a.w || a.c.id - b.c.id);
   const widest = Math.max(1, ...cells.map((c) => c.w));
@@ -444,7 +444,9 @@ export function packIslands(charts, { pad, max_size: maxSize, texel }) {
   }
   if (!best) {
     const area = cells.reduce((s, c) => s + c.w * c.h, 0);
-    throw new Error(`unwrap: ${area} texels do not fit ${maxSize}x${maxSize} at texel ${texel} px. Fix: unwrap:{max_size:${Math.min(2048, maxSize * 2)}} | {texel:${texel * 2}} |${pad > 1 ? ` {pad:1} (less padding per island) |` : ''} parts:[..] (unwrap the hero parts, the rest stays tiled)`);
+    // smooth (factor = the texel the agent typed, a factor of texel_density): the density in px per metre
+    const at = factor !== undefined ? `${+(32 / texel).toFixed(1)} px per metre` : `texel ${texel} px`;
+    throw new Error(`unwrap: ${area} texels do not fit ${maxSize}x${maxSize} at ${at}. Fix: unwrap:{max_size:${Math.min(2048, maxSize * 2)}} | {texel:${(factor ?? texel) * 2}} |${pad > 1 ? ` {pad:1} (less padding per island) |` : ''} parts:[..] (unwrap the hero parts, the rest stays tiled)`);
   }
   let used = 0;
   for (const c of charts) { const [x, y] = best.pos.get(c.id); c.rect = [x + pad, y + pad, c.w, c.h]; used += c.w * c.h; }

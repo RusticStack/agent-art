@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `art_model` style `"smooth"` (package P0.1): parts and every other length an agent types are in metres, `texel_density` (px per metre) sets texture resolution only, textures are LINEAR with mipmaps, and asset classes set triangle budgets. Style `"pixel"` stays the default and exports byte-identical files.
+- Bug fix (pixel style too): a room-type part (`room`, `corridor`, `airlock`, `bridge`, `engine_room`, `quarters`, `cargo_bay`, `hangar`, `med_bay`, `armoury`) with a numeric `cell` (its cell size) was also moved by `cell` x `grid` on every axis, as if `cell` were a `[gx,gy,gz]` placement. A numeric `cell` on a room type is now only its cell size; `cell:[gx,gy,gz]` still places any part.
+
 ## 1.0.1
 
 - MCP: the handshake (`initialize`, `tools/list`, prompts) is answered before the workspace loads, in about 0.2 s instead of the workspace load time (about 5 s on a large workspace). Clients with a short connect timeout, such as Qoder, showed Agent Art as disconnected. Tool calls wait for the load as before, and the web UI starts right after the handshake.

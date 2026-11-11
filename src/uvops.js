@@ -30,12 +30,21 @@ export function anchorOf(def, built) {
  * noise, overlays[].noise, courses h / len / joint), converted to internal units before the checks;
  * pad and edges.width are atlas texels, max_size atlas px.
  */
-function unwrapOpts(def, spec) {
+export function unwrapOpts(def, spec) {
   if (!isSmooth(def)) return normUnwrap(spec);
   let o;
-  try { o = normUnwrap(unwrapToInternal(spec)); } catch (e) { throw new Error(`${e.message} [style smooth: max_island, cohesion ao.distance, contact.width, grime.height / noise, overlays[].noise and courses h / len / joint are metres, checked as internal units (32 per metre); pad and edges.width are atlas texels]`); }
+  try { o = normUnwrap(unwrapToInternal(spec)); } catch (e) { throw new Error(metreMessage(e.message)); }
+  o.texel_factor = o.texel; // as typed (messages)
   o.texel /= texelScale(def); // model units (1/32 m) per atlas texel
   return o;
+}
+/** A range error of a converted length (internal units) restated in metres; other messages unchanged. */
+const METRE_NAMES = ['max_island', 'courses.h', 'courses.len', 'courses.joint', 'overlay noise'];
+function metreMessage(msg) {
+  const m = msg.match(/^unwrap: (.+?) must be (an integer )?(-?[\d.e+-]+)\.\.(-?[\d.e+-]+) \(got (.+)\)$/);
+  if (!m || !METRE_NAMES.includes(m[1])) return msg;
+  const k = UNITS_PER_METRE, got = Number(m[5]);
+  return `unwrap: ${m[1]} must be ${+(Number(m[3]) / k).toFixed(5)}..${+(Number(m[4]) / k).toFixed(5)} m in style smooth (got ${Number.isFinite(got) ? `${+(got / k).toFixed(5)} m` : m[5]})`;
 }
 const UNWRAP_LENGTHS = { max_island: 'n', cohesion: { ao: { distance: 'n' }, contact: { width: 'n' }, grime: { height: 'n', noise: 'n' }, overlays: 'list:noise', courses: { h: 'n', len: 'n', joint: 'int' } } };
 /** Smooth unwrap spec (metres) -> internal units (joint widths round to whole units, at least 1). */

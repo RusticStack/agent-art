@@ -28,10 +28,10 @@ import { bakeAO } from './bake.js';
 import { WALK_KINDS, navMesh } from './walk.js';
 import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport } from './modelkit.js';
 import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.js';
-import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap } from './uvops.js';
+import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
-import { isSmooth, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, UNITS_PER_METRE } from './model/style.js';
+import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -211,7 +211,7 @@ function build(engine, def, opts = {}) {
   const tex = opts.tex || texResolver(engine, opts);
   // unwrap (one atlas for the model): every copy needs its own texels, so no instances / GPU instancing
   const uw = !!def.unwrap && !opts.noUnwrap;
-  const r = buildModel(def, { tex, getModel: (n) => getModel(engine, n), instances: uw ? false : opts.instances, greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: def.materials } : {}) });
+  const r = buildModel(def, { tex, getModel: (n) => getModel(engine, n), instances: uw ? false : opts.instances, greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}) }); // smooth: material lengths in internal units
   // GPU-instanced greebles stay separate only for export (EXT_mesh_gpu_instancing); previews,
   // renders and summaries see them merged
   if (r.gpu && (!opts.keepGpu || uw)) { for (const it of r.gpu) for (const M of it.mats) r.mesh.add(it.mesh.clone().transform(M)); delete r.gpu; }
@@ -242,6 +242,7 @@ function partsBrief(s, name) {
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
 function summary(def, built) {
+  const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
   const b = mesh.bounds(), scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
@@ -253,8 +254,12 @@ function summary(def, built) {
   const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris) : null;
   if (smooth) {
     if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
-    const sw = tris ? sizeWarning(def, size.map((v) => toMetres(def, v))) : null;
+    const sizeM = size.map((v) => toMetres(def, v));
+    const sw = tris ? sizeWarning(def, sizeM) : null;
     if (sw) warnings.push(sw);
+    // every other stored length (sockets, offsets, bevels, ...) against the model's size and class
+    const lw = tris && !isInternal(stored) ? lengthWarning(stored, sizeM) : null;
+    if (lw) warnings.push(lw);
   }
   else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
   if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
@@ -305,7 +310,6 @@ function clipSamples(def, info, clipName, n, fps) {
 }
 
 function previewImage(engine, def, a) {
-  a = argsToInternal(def, a); // smooth: parts offsets / pivot in metres -> internal units
   def = expandDef(def);
   const t0 = performance.now();
   let built = build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
@@ -469,10 +473,12 @@ export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', '
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
  * null on update removes the key.
  */
-const withUnwrap = (a, create = false) => {
+const withUnwrap = (a, create = false, prev = null) => {
   if (a.unwrap === undefined || a.unwrap === null) return create ? { ...a, unwrap: defaultUnwrap() } : a;
   if (a.unwrap === false) return a;
-  normUnwrap(a.unwrap);
+  // one check for create / update and the unwrap action (smooth: metres, messages in metres)
+  const st = Object.fromEntries(['style', 'class', 'texel_density'].map((k) => [k, a[k] !== undefined ? a[k] : prev?.[k]]).filter(([, v]) => v !== undefined));
+  unwrapOpts(st, a.unwrap);
   return { ...a, unwrap: storedUnwrap(a.unwrap) };
 };
 /** Automatic unwrap (create / update / preview / render / export); see uvAuto. */
@@ -607,9 +613,12 @@ export const MODEL_OPS = {
     return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
   },
   model_update(a0, source) {
-    const a = withUnwrap(a0);
+    const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = getModel(this, a.name);
-    let next = applyPatch(def, a);
+    // a style switch converts every stored length first (the real size is kept: 32 px = 1 m at the
+    // default scale); the update's own parts / set / add are then read in the new style
+    const switching = a.style !== undefined && a.style !== null && styleOf({ style: a.style }) !== styleOf(def);
+    let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style })) : def, a);
     const styleNotes = normStyle(next, { prev: def });
     const built = build(this, next);
     let s = summary(next, built);
@@ -677,7 +686,6 @@ export const MODEL_OPS = {
    */
   model_render(a, source) {
     const def = expandDef(freshDef(this, getModel(this, a.name), source));
-    a = argsToInternal(def, a); // smooth: parts offsets / pivot in metres -> internal units
     let built = build(this, def);
     if (a.damage !== undefined && a.damage !== null) {
       if (isSkinned(def)) throw new Error('damage renders a static state of a rigid model; skinned models: preview {name, damage}');
@@ -899,7 +907,6 @@ export const MODEL_OPS = {
   },
   model_export(a, source) {
     const def = expandDef(freshDef(this, getModel(this, a.name), source));
-    a = argsToInternal(def, a); // smooth: bake / probe / proxy / cull / damage lengths in metres -> internal units
     if (isSmooth(def) && a.scale !== undefined) throw new Error(`export scale is fixed in style:"smooth" (the glb is in metres; texture resolution is texel_density, now ${def.texel_density} px per metre): export without scale (update {name:"${def.name}", texel_density} changes the texture resolution)`);
     const scale = Number(a.scale ?? def.scale ?? 32);
     let file = this.resolvePath(a.path || `${def.name}.glb`, this.exportDir);
@@ -947,10 +954,12 @@ export const MODEL_OPS = {
       ...(uv ? { uv } : {}),
     };
     const metaFile = file.replace(/\.glb$/i, '.meta.json');
-    fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+    // smooth: world lengths under px-named keys are reported in metres (<key>_m)
+    fs.writeFileSync(metaFile, JSON.stringify(isSmooth(def) ? metresReply(meta) : meta, null, 2));
     const coh = exportCohesion(this, def, built);
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    return { file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    const reply = { file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
@@ -959,6 +968,25 @@ export const MODEL_OPS = {
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned }),
 };
+// smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
+// boundary, so no op body sees metres where it expects model units
+for (const [op, fn] of Object.entries(MODEL_OPS)) {
+  if (typeof fn !== 'function') continue;
+  const w = { [op](a, source) { return fn.call(this, smoothArgs(this, op, a), source); } }[op];
+  w.inner = fn; // the op itself (the length scan reads its source)
+  MODEL_OPS[op] = w;
+}
+function smoothArgs(engine, op, a) {
+  if (!a || typeof a.name !== 'string') return a;
+  const def = models(engine).get(a.name);
+  return def && isSmooth(def) ? argsToInternal(def, a, op) : a;
+}
+/** A stored definition restated in the other style, same real size (lengths x 1/scale or x 32). */
+function restyled(def, to) {
+  if (to === 'smooth') { const { scale: _s, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32)); return d; }
+  const { style: _st, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE);
+  return d;
+}
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
 
@@ -1234,5 +1262,5 @@ function exportCohesion(engine, def, built) {
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
 function unwrapNote(def, note) {
   if (!isSmooth(def)) return note;
-  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package (or try unwrap:{texel:2} / a lower texel_density)`;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
 }

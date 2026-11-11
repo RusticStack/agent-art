@@ -293,8 +293,10 @@ export function skinOps(base) {
       if (skin) next.skin = skin;
       if (next.skin) { const b2 = build(this, next); skinnedOf(skinCtx(base, this, b2), next, b2); }
       saveModel(this, next, source, `skeleton ${spec.template ?? (spec.from_parts ? 'from parts' : spec.library ? `library ${spec.library}` : 'bones')}`);
+      // smooth: the note's lengths (fit height, chain from / to) were internal units: say metres
+      const noteOut = smooth ? note.replace(/\(([\d.]+) px tall\)/, (_, h) => `(${+(Number(h) / K).toFixed(4)} m tall)`).replace(/\[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]/g, (_, x, y, z) => `[${[x, y, z].map((v) => +(Number(v) / K).toFixed(4)).join(',')}] m`) : note;
       return {
-        model: def.name, note, skeleton: skelSummary(S), ...(kept.length ? { kept } : {}), ...(def.unwrap ? { unwrap_note: SKIN_UV_NOTE } : {}), ...(spec.cable ? { cable: parts[parts.length - 1].path.length + ' path points' } : {}),
+        model: def.name, note: noteOut, skeleton: skelSummary(S), ...(kept.length ? { kept } : {}), ...(def.unwrap ? { unwrap_note: SKIN_UV_NOTE } : {}), ...(spec.cable ? { cable: parts[parts.length - 1].path.length + ' path points' } : {}),
         next: next.skin ? `art_model weights {name:"${def.name}"} checks the weights; animate {name, clip, keys:[{t, bones:{<bone>:{rot}}}]} or retarget:{skeleton, clip}` : `art_model skin {name:"${def.name}", skin:{method:"heat"|"distance"|"rigid", smooth?, blend?, paint?, shapes?}} binds the mesh`,
       };
     },

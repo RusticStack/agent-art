@@ -114,7 +114,7 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         // (cell, deck_h, margin, floor_y, window_gap: metres) go in as internal units and everything it writes comes back in metres
         const smooth = isSmooth(ship), K = UNITS_PER_METRE;
         const ga = smooth ? { ...a, ...Object.fromEntries(INTERIOR_LENGTHS.filter((k) => a[k] !== undefined).map((k) => [k, Number(a[k]) * K])) } : a;
-        const r = interiorFromHull(a.name, H, doors, { ...ga, ship: shipName });
+        const r = interiorFromHull(a.name, H, doors, { ...ga, ship: shipName, ...(smooth ? { metres: true } : {}) });
         if (smooth) {
           const { scale: _s, ...d } = scaleLengths(r.def, 1 / K);
           r.def = { ...d, style: 'smooth', ...(ship.class !== undefined ? { class: ship.class } : {}), ...(ship.texel_density !== undefined ? { texel_density: ship.texel_density } : {}) };
@@ -137,6 +137,8 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         return { model: a.name, ship: shipName, merged_into_ship: a.merge !== false, triangles: ib.mesh.triangles, ...r.report, windows_on_ship: windows, next: `art_model preview {name:"${a.name}", views:["top","iso"], mood:true}; export {name:"${a.name}"} (cull rooms + auto portals)` };
       }
       if (kind === 'mining_colony' || kind === 'colony' || kind === 'market') {
+        // these generators write pixel models (px kit pieces): no silent downgrade of a smooth request
+        if (a.style === 'smooth' || a.class !== undefined || a.texel_density !== undefined) throw new Error(`generate ${kind} writes pixel models (px units, 32 px = 1 m; its args width / length / height / street are px): style:"smooth" is not available for it yet. Drop style / class / texel_density, or build the layout from smooth parts with art_model create`);
         const r = kind === 'market' ? marketDistrict(a.name, a) : miningColony(a.name, a);
         for (const m of r.models) save(m, 'kit piece generated');
         save(r.def, `${kind} generated`);

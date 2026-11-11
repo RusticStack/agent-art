@@ -15,6 +15,7 @@ import { posedWorld, resolveOffsets } from './modelrig.js';
 import { encodePNG, decodePNG } from './png.js';
 import { packImages } from './sheet.js';
 import { modelDefs } from './modelops.js';
+import { isSmooth, scaleLengths } from './model/style.js';
 import { conform } from './handling.js';
 import { Doc } from './doc.js';
 import { checkName } from './util.js';
@@ -30,12 +31,24 @@ const MAG_OF = Object.fromEntries(GUN_CLASSES.map((c) => [c, gunModel(c).fp.mag]
 /** A model definition by name: workspace art_model first, else the built-in kit. */
 export function fpDef(engine, name, kind) {
   const ws = engine ? modelDefs(engine).get(name) : null;
-  if (ws) return ws;
+  if (ws) return isSmooth(ws) ? cmTwin(ws) : ws;
   if (kind === 'gun' || (!kind && GUN_CLASSES.includes(name))) return gunModel(name);
   if (kind === 'mag' || (!kind && MAGS.includes(name))) return magModel(name);
   if (kind === 'attachment' || (!kind && ATTACH[name])) return attachModel(name);
   if (kind === 'item' || (!kind && ITEMS[name])) return itemModel(name);
   throw new Error(`no model "${name}" (workspace art_model or kit: guns ${GUN_CLASSES.join(', ')}; mags ${MAGS.join(', ')}; attachments ${Object.keys(ATTACH).join(', ')}; items ${Object.keys(ITEMS).join(', ')})`);
+}
+/**
+ * A smooth (metres) model as the centimetre model the fp pipeline works in (scale 100, like the kit):
+ * every length times 100, style keys dropped. Cached per stored definition.
+ */
+const CM = new WeakMap();
+function cmTwin(def) {
+  if (!CM.has(def)) {
+    const { style: _s, class: _c, texel_density: _t, ...rest } = scaleLengths(def, 100);
+    CM.set(def, { ...rest, scale: 100 });
+  }
+  return CM.get(def);
 }
 const CACHE = new Map();
 const memo = (k, fn) => { if (!CACHE.has(k)) CACHE.set(k, fn()); return CACHE.get(k); };

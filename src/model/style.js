@@ -131,7 +131,8 @@ export function normStyle(def, { prev = null } = {}) {
       if (p.px_size !== undefined && !(Number(p.px_size) > 0)) throw new Error(`part ${i}: px_size must be > 0 metres per canvas pixel (got ${JSON.stringify(p.px_size)})`);
     }
   }
-  if (prev && styleOf(prev) !== styleOf(def)) notes.push(`style changed ${styleOf(prev)} -> ${styleOf(def)}: part sizes are NOT converted (${styleOf(def) === 'smooth' ? fixUnits : 'pixel parts are in px, 32 px = 1 m'}); check bounds in this reply`);
+  if (prev && styleOf(prev) !== styleOf(def)) notes.push(`style changed ${styleOf(prev)} -> ${styleOf(def)}: every stored length was converted, the real size is kept (${styleOf(def) === 'smooth' ? `px / ${Number(prev.scale ?? PIXEL_PPU)} = metres; ${fixUnits}` : 'metres x 32 = px'}); parts / set / add given in the same update are read as ${styleOf(def) === 'smooth' ? 'metres' : 'px'}`);
+  if (isSmooth(def) && isNum(def.grid) && Number(def.grid) > 16) notes.push(`grid ${def.grid} is metres in style:"smooth" (a ${def.grid} m cell): if it is px, use ${+(Number(def.grid) / UNITS_PER_METRE).toFixed(4)} (px / 32)`);
   return notes;
 }
 /** Size sanity (smooth): bounds implausible for the class -> warning text with a fix, or null. */
@@ -142,6 +143,41 @@ export function sizeWarning(def, sizeM) {
   if (big > c.size_m[1]) return `${+big.toFixed(3)} m across is implausible for class ${c.name} (expected up to ${c.size_m[1]} m): smooth parts are in METRES; if these are px numbers, divide them by 32 (or pick a larger class)`;
   if (big < c.size_m[0]) return `${+big.toFixed(4)} m across is implausibly small for class ${c.name} (expected at least ${c.size_m[0]} m): smooth parts are in metres (1 = 1 m, 0.01 = 1 cm)`;
   return null;
+}
+
+/**
+ * Plausibility of every stored length of a smooth definition against the model's size (sizeM, metres)
+ * and class: a part dimension (w, r, bevel, depth, ...) larger than 1.5x the whole model, or a
+ * position / offset (at, pivot, sockets, poses, clips, bones, targets) farther than
+ * max(4x the model size, the class's largest plausible size) reads as px typed as metres.
+ * Reaches (light range, sag, travel, spacing) are left out. -> warning text or null.
+ */
+const OFFSET_KEYS = new Set(['at', 'pivot', 'translate', 'about', 'head', 'tail', 'target', 'look', 'pos', 'from', 'to', 'path', 'points', 'plan', 'profile', 'min', 'max', 'origin', 'uv_origin', 'shift', 'shift_end', 'move', 'box', 'sphere', 'ground', 'below', 'above', 'step']);
+const REACH_KEYS = new Set(['range', 'sag', 'travel', 'spacing', 'grid', 'distance', 'falloff', 'noise', 'detail']);
+export function lengthWarning(def, sizeM) {
+  if (!isSmooth(def)) return null;
+  const size = Math.max(...sizeM);
+  if (!(size > 0)) return null;
+  const c = classSpec(def), farMax = Math.max(4 * size, c.size_m[1]), dimMax = 1.5 * size;
+  const bad = [];
+  // the lengths are exactly the numbers scaleLengths changes
+  const walk = (x, y, path) => {
+    if (bad.length >= 3) return;
+    if (typeof x === 'number' && typeof y === 'number') {
+      if (x === y || x === 0) return;
+      const keys = path.filter((p) => typeof p === 'string'), key = keys[keys.length - 1];
+      if (REACH_KEYS.has(key)) return;
+      const offset = keys.some((p) => OFFSET_KEYS.has(p) || ['sockets', 'poses', 'clips', 'skeleton', 'weapon', 'cull'].includes(p));
+      if (Math.abs(x) > (offset ? farMax : dimMax)) bad.push(`${path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').slice(1)} = ${x}`);
+      return;
+    }
+    if (Array.isArray(x) && Array.isArray(y)) { x.forEach((v, i) => walk(v, y[i], [...path, i])); return; }
+    if (isObj(x) && isObj(y)) for (const k of Object.keys(x)) walk(x[k], y[k], [...path, k]);
+  };
+  const { grid: _g, ...d } = def;
+  walk(d, scaleLengths(d, 2), []);
+  if (!bad.length) return null;
+  return `${bad.join(', ')} m on a ${+size.toFixed(3)} m ${c.name}: smooth lengths are METRES; if these are px numbers, divide them by 32`;
 }
 
 // ---------- metres -> internal units ----------
@@ -253,7 +289,7 @@ export const LENGTHS = {
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
-export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'material', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration'];
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror'];
 /** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
 export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
@@ -267,11 +303,11 @@ export const NOT_LENGTH = {
   shape: ['plane', 'scale_end'],
   loft: ['plane', 'scale_end'],
   balustrade: ['baluster'],
-  box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane'], // plane: "xz" | "xy"
+  box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)
   pillar: ['flat'], column: ['flat'],
   sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
-  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture'], // inner / rim: textures
+  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture'], // inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
   revolve: ['arc', 'inside', 'smooth', 'wrap'],
@@ -385,7 +421,7 @@ export const SETTING_NOT_LENGTH = {
   'skeleton.bone': ['parent', 'rotate', 'limits', 'name', 'children', 'rest', 'restQ'], // name..restQ: fields of the resolved bone (same variable)
   'skeleton.ik': ['bones', 'pole', 'orient', 'length'], // pole: a direction; length: of the bones list
   'skeleton.retarget': ['skeleton', 'clip', 'map', 'view'],
-  'generate.interior': ['doors', 'seed', 'ship', 'textures', 'window_color'],
+  'generate.interior': ['doors', 'seed', 'ship', 'textures', 'window_color', 'metres'], // metres: reply in metres (smooth ship)
   'skeleton.constraint': ['type', 'bone', 'from', 'weight', 'axis', 'up'], // axis / up: directions
   'skeleton.socket': ['bone', 'look', 'up'],
   'skeleton.offset': ['rot', 'scale'],
@@ -419,7 +455,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell' };
+export const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material' };
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -441,6 +477,7 @@ function conv(v, kind, k) {
     if (isNum(v)) return Number(v) * k;
     return v && typeof v === 'object' ? convFields(v, { scale: 'n', bias: 'n', tolerance: 'n' }, k) : v;
   }
+  if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
   return v;
 }
@@ -510,6 +547,7 @@ export function scaleLengths(def, k) {
   if (isObj(def.skeleton)) out.skeleton = skeletonLengths(def.skeleton, k);
   if (isObj(def.skin)) out.skin = skinLengths(def.skin, k);
   if (isObj(def.damage)) out.damage = damageLengths(def.damage, k);
+  if (isObj(def.materials)) out.materials = mapVals(def.materials, (m) => materialLengths(m, k));
   return out;
 }
 /** weapon setting lengths: grip / attachment points {part, at}, carry state offsets at, standoff. */
@@ -579,6 +617,22 @@ export function damageLengths(d, k) {
   if (!isObj(d) || !Array.isArray(d.states)) return d;
   return { ...d, states: d.states.map((s) => (isObj(s) && s.regions !== undefined ? { ...s, regions: [].concat(s.regions).map((r) => objK(r, SL['damage.region'], k)) } : s)) };
 }
+/**
+ * Material spec lengths times k (model materials and part material objects): transmission thickness,
+ * transmission attenuation distance, height scale / bias (a number height = its scale). Factors,
+ * colours, degrees and detail.scale (detail texels per base texel) stay.
+ */
+export function materialLengths(m, k) {
+  if (!isObj(m)) return m;
+  const out = { ...m };
+  if (isObj(m.transmission)) {
+    out.transmission = convFields(m.transmission, { thickness: 'n' }, k);
+    if (isObj(m.transmission.attenuation)) out.transmission.attenuation = convFields(m.transmission.attenuation, { distance: 'n' }, k);
+  }
+  if (isNum(m.height)) out.height = Number(m.height) * k;
+  else if (isObj(m.height)) out.height = convFields(m.height, { scale: 'n', bias: 'n' }, k);
+  return out;
+}
 /** cull {rooms, portals, step, probe} lengths times k (cells are grid indices). */
 const cullK = (c, k) => (isObj(c) ? convFields(c, { rooms: 'boxes', portals: 'boxes', step: 'n', probe: 'n' }, k) : c);
 
@@ -599,25 +653,105 @@ export function setToInternal(parts, set) {
   }
   return out;
 }
+// ---------- action args ----------
+// Every art_model / art_fp op that loads a model is listed (test/style.test.js discovers them from the
+// op registry and fails on an op or an arg read missing here). lengths = metres in smooth, converted
+// at the op boundary (modelops.js wraps every op) before the op runs: {key: kind}, kind = n | v |
+// offsets ({<node|bone>: {rot, at, scale}}) | camera (a view name or {pos, look, fov}) | cameras (a
+// list of them) | cull | a SETTING_LENGTHS scope. stored = kept in the definition as typed (metres,
+// converted when the definition is expanded). units = already model units (= metres in smooth: the op
+// multiplies by the model scale). self = the op converts it itself (named there). not = no length
+// (names, counts, degrees, seconds, factors, flags, image / screen pixels).
+const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
+const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
+export const ACTION_ARGS = {
+  _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom'] }, // damage: a state name
+  model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
+  model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
+  model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility'], self: ['hold'] },
+  model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
+  model_pose: { stored: ['parts', 'bones'], not: ['base'] },
+  model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
+  model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
+  model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
+  model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there
+  model_visibility: { units: ['cells', 'step', 'visibility', 'occluder'], not: ['depth', 'pvs'] },
+  model_damage: { lengths: { view: 'camera' }, stored: ['states'] },
+  model_fracture: { lengths: { view: 'camera' }, stored: ['groups', 'parts'] },
+  model_weights: { lengths: { views: 'cameras' }, not: ['bone'] },
+  model_material: { stored: ['set'], not: ['material', 'preset'] },
+  model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
+  model_skin: { stored: ['skin'] },
+  model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
+  model_create: { self: ['unwrap'] }, // the definition itself is stored (metres)
+  model_update: { self: ['unwrap'] },
+  // interior: cell / deck_h / margin / floor_y / window_gap converted in kitops.js (SETTING_LENGTHS
+  // generate.interior); mining_colony / market write pixel models (refused with style "smooth")
+  model_generate: { not: ['style', 'class', 'texel_density'], self: ['hull', 'ship', 'merge', 'windows', 'textures', 'height', 'length', 'width', 'street', 'platforms', 'bridges', 'zones'] },
+  model_budget: { not: ['class', 'lods'] },
+  model_livery: { not: ['apply'] },
+  model_info: {}, model_list: {}, model_delete: {}, model_walk_check: {},
+  // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
+  fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
+  fp_check: { not: ['classes', 'limit'] },
+  fp_kit: { not: ['attachments', 'guns', 'items', 'mags'] },
+  fp_sweep: { not: ['attachments', 'guns', 'items', 'lens', 'mags', 'states'] },
+  fp_sweep2d: { not: ['sources'] },
+};
 /**
- * Action args on a smooth model (preview / render / hold / export): metres -> internal units. parts /
- * bones offsets, pivot, and the export / bake lengths (bake_ao distance / texel / bias, lightmap texel,
- * probes spacing, thickness distance, collision / occluder cell, cull boxes / step / probe, damage
- * mask texel). Image sizes (impostor size, max_size, padding) and screen pixels (lod_screen) stay.
+ * Stored definition fields (test/style.test.js follows every op's loaded definition into the helpers
+ * and fails on a field read that is in neither list). converted = carries lengths that scaleLengths
+ * (or the named converter) turns from metres into internal units; not = no lengths.
  */
-export function argsToInternal(def, a) {
+export const DEF_FIELDS = {
+  converted: ['parts', 'grid', 'origin', 'uv_origin', 'merge', 'overlays', 'sockets', 'poses', 'clips', 'weapon', 'cull', 'skeleton', 'skin', 'damage', 'materials', 'scale',
+    'morphs', // set patches: setToInternal where applied (variantOf)
+    'unwrap'], // uvops.js unwrapOpts
+  not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
+    'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
+    'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
+};
+const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
+function argK(v, kind, k) {
+  if (kind === 'offsets') return offsetsK(v, k);
+  if (kind === 'camera') return cameraK(v, k);
+  if (kind === 'cameras') return Array.isArray(v) ? v.map((c) => cameraK(c, k)) : cameraK(v, k);
+  if (kind === 'cull') return cullK(v, k);
+  if (SL[kind]) { if (isNum(v)) { const f = Object.keys(SL[kind])[0]; return f ? Number(v) * k : v; } return objK(v, SL[kind], k); } // a number: the scope's first length (thickness: 0.02)
+  return conv(v, kind, k);
+}
+/**
+ * Args of op on a smooth model: the lengths of ACTION_ARGS[op] metres -> internal units (a new object;
+ * pixel models and other ops are returned unchanged).
+ */
+export function argsToInternal(def, a, op) {
   if (!isSmooth(def) || !a) return a;
-  const k = UNITS_PER_METRE, out = { ...a };
-  if (isObj(a.parts)) out.parts = partsOffsets(a.parts, k);
-  if (isObj(a.bones)) out.bones = offsetsK(a.bones, k);
-  if (Array.isArray(a.pivot)) out.pivot = a.pivot.map((x) => (isNum(x) ? Number(x) * k : x));
-  for (const [f, scope] of [['bake_ao', 'export.bake_ao'], ['lightmap', 'export.lightmap'], ['probes', 'export.probes'], ['collision', 'export.proxy'], ['occluder', 'export.proxy'], ['damage', 'export.damage']]) if (isObj(a[f])) out[f] = convFields(a[f], SL[scope], k);
-  if (isNum(a.thickness)) out.thickness = Number(a.thickness) * k;
-  else if (isObj(a.thickness)) out.thickness = convFields(a.thickness, SL['export.thickness'], k);
-  if (isObj(a.cull)) out.cull = cullK(a.cull, k);
+  const t = ACTION_ARGS[op];
+  if (!t || !t.lengths) return a;
+  const out = { ...a };
+  for (const [key, kind] of Object.entries(t.lengths)) if (a[key] !== undefined && a[key] !== null) out[key] = argK(a[key], kind, UNITS_PER_METRE);
   return out;
 }
 
+/**
+ * Reply / meta / manifest numbers of a smooth model that are world lengths in internal units, under
+ * px-named keys: renamed <base>_m and divided by 32 (deep copy). Image pixels stay (impostor
+ * atlas_px / cell_px, mask / atlas size). Pixel replies never go through this.
+ */
+const WORLD_PX = new Set(['distance_px', 'texel_px', 'error_px', 'max_error_px', 'root_error_px', 'weight_transfer_max_px', 'voxel_px', 'radius_px', 'center_px', 'grid_px', 'gap_px', 'cell_px']);
+export function metresReply(x, ctx = '') {
+  if (Array.isArray(x)) return x.map((v) => metresReply(v, ctx));
+  if (!isObj(x)) return x;
+  const out = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (WORLD_PX.has(k) && !(ctx === 'impostor' && k === 'cell_px')) {
+      const m = (n) => (typeof n === 'number' ? +(n / UNITS_PER_METRE).toFixed(6) : Array.isArray(n) ? n.map(m) : n);
+      out[k.replace(/_px$/, '_m')] = m(v);
+    } else out[k] = metresReply(v, k);
+  }
+  return out;
+}
 /** Reply fields of the style (create / update / info). */
 export function styleReply(def) {
   if (!isSmooth(def)) return { style: 'pixel' };

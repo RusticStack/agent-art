@@ -34,7 +34,7 @@ function params(src, open) {
   let cur = '', d = 0;
   for (const c of src.slice(open + 1, i)) { if ('({['.includes(c)) d++; if (')}]'.includes(c)) d--; if (c === ',' && d === 0) { list.push(cur); cur = ''; } else cur += c; }
   list.push(cur);
-  return { names: list.map((s) => { const m = s.trim().match(/^([A-Za-z_$][\w$]*)/); return m ? m[1] : null; }), end: i };
+  return { names: list.map((s) => { const m = s.trim().match(/^([A-Za-z_$][\w$]*)/); return m ? m[1] : null; }), raw: list, end: i };
 }
 /** Every function definition: name -> [{file, params, body}] (function declarations, const arrows, object methods). */
 function index() {
@@ -54,7 +54,7 @@ function index() {
       if (!bm) continue;
       const body = block(src, p.end + 1 + rest.indexOf('{'));
       if (!INDEX.has(name)) INDEX.set(name, []);
-      INDEX.get(name).push({ file, params: p.names, body });
+      INDEX.get(name).push({ file, params: p.names, raw: p.raw, body });
     }
   }
   return INDEX;
@@ -67,7 +67,7 @@ export function fnSource(fn) {
   const arrowExpr = !/^\s*(=>)?\s*\{/.test(s.slice(p.end + 1));
   const body = arrowExpr ? s.slice(p.end + 1) : block(s, s.indexOf('{', p.end));
   const file = files().find((f) => fs.readFileSync(f, 'utf8').includes(s.slice(0, 200))) || null;
-  return { params: p.names, body, file };
+  return { params: p.names, raw: p.raw, body, file };
 }
 /** Named function in the sources (first definition in `file` when given, else the only one). */
 export function namedFn(name, file = null) {
@@ -100,7 +100,7 @@ export function readsOf(body, v) {
 /** Helper calls that receive v bare as an argument -> [{name, pos}]. */
 function callsWith(body, v) {
   const out = [];
-  const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
+  const re = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
   while ((m = re.exec(body))) {
     const name = m[1];
@@ -113,7 +113,9 @@ function callsWith(body, v) {
     list.push(cur);
     // v bare, or spread into an object literal ({ ...defaults, ...v, kind })
     const spread = new RegExp(`^\\{.*\\.\\.\\.${esc(v)}\\b(?!\\.)`, 's');
-    for (const a of list) { if (a.trim() === v || spread.test(a.trim())) out.push({ name, pos }); pos++; }
+    // or as a property of an object literal argument ({ ..., args: v }): the callee destructures it
+    const prop = new RegExp(`^\\{.*[{,\\s]([A-Za-z_$][\\w$]*)\\s*:\\s*${esc(v)}\\s*[,}]`, 's');
+    for (const a of list) { const t = a.trim(), pm = t.match(prop); if (t === v || spread.test(t)) out.push({ name, pos }); else if (pm) out.push({ name, pos, prop: pm[1] }); pos++; }
   }
   return out;
 }
@@ -125,13 +127,25 @@ export function deepReads(src, pos = 0, depth = 3, seen = new Set()) {
   const v = src.params[pos];
   if (!v) return [];
   const out = readsOf(src.body, v).map((r) => ({ ...r, where: src.file ? path.basename(src.file) : '?' }));
+  // aliases of a nested object (const pl = a.panel_lines ?? null): their reads are nested reads
+  const are = new RegExp(`(?:const|let)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${esc(v)}\\??\\.([A-Za-z_$][\\w$]*)\\s*(?:[;,\\n)]|\\?\\?|\\|\\|)`, 'g');
+  let am;
+  while ((am = are.exec(src.body))) for (const r of readsOf(src.body, am[1])) out.push({ ...r, path: [am[2], r.path[0]], scalar: false, where: `${src.file ? path.basename(src.file) : '?'} (${am[1]} = ${v}.${am[2]})` });
   if (depth <= 0) return out;
   for (const c of callsWith(src.body, v)) {
     const key = `${c.name}/${c.pos}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const h = namedFn(c.name, src.file ? path.basename(src.file) : null);
-    if (h && h.params[c.pos]) out.push(...deepReads(h, c.pos, depth - 1, seen).map((r) => ({ ...r, where: `${r.where} via ${c.name}` })));
+    if (!h) continue;
+    let hh = h;
+    if (c.prop) { // destructured parameter: { args = {} } or { args: alias }
+      const m = (h.raw?.[c.pos] || '').match(new RegExp(`[{,\\s]${esc(c.prop)}\\s*(?::\\s*([A-Za-z_$][\\w$]*))?\\s*(?:=|,|\\})`));
+      if (!m) continue;
+      const params = [...h.params]; params[c.pos] = m[1] || c.prop;
+      hh = { ...h, params };
+    }
+    if (hh.params[c.pos]) out.push(...deepReads(hh, c.pos, depth - 1, seen).map((r) => ({ ...r, where: `${r.where} via ${c.name}` })));
   }
   return out;
 }
@@ -157,6 +171,70 @@ export function scanParts(fns, tables, kind) {
       const tbl = (own && LENGTHS[t]?.[top]) || COMMON[top];
       if (sub && tbl && typeof tbl === 'object' && !Array.isArray(tbl) && tbl[sub] === undefined && !(NOT_LENGTH[t] || []).includes(`${top}.${sub}`) && !NOT_LENGTH_COMMON.includes(`${top}.${sub}`) && !['length', 'map', 'some', 'every'].includes(sub)) flags.add(`${kind} ${t}.${top}.${sub} (${r.where})`);
     }
+  }
+  return [...flags].sort();
+}
+
+// ---------- discovery from the op registry ----------
+const LOADER = /\b(?:getModel|modelDefs|fpDef|expandDef|unitDef)\s*\(|\bmodels\((?:this|engine)\)/;
+const SKIP_CALLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'Number', 'String', 'Boolean', 'Array', 'Object', 'Math', 'JSON', 'Error', 'Set', 'Map', 'require']);
+/** Does fn (or a function it calls, depth levels down) load a stored model definition? */
+export function loadsModel(src, depth = 2, seen = new Set()) {
+  if (LOADER.test(src.body)) return true;
+  if (depth <= 0) return false;
+  const re = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(src.body))) {
+    const n = m[1];
+    if (SKIP_CALLS.has(n) || seen.has(n)) continue;
+    seen.add(n);
+    const h = namedFn(n, src.file ? path.basename(src.file) : null);
+    if (h && loadsModel(h, depth - 1, seen)) return true;
+  }
+  return false;
+}
+/** Ops of the engine registry that can load a model definition -> sorted names. */
+export function modelOpNames(OPS) {
+  return Object.entries(OPS).filter(([, fn]) => typeof fn === 'function' && loadsModel(fnSource(fn.inner || fn))).map(([n]) => n).sort();
+}
+/**
+ * Arg reads of every model op (args object = first parameter, followed into helpers) must be
+ * classified in ACTION_ARGS[op] (lengths: {key: kind | nested table}, plus not / stored / units lists)
+ * or ACTION_ARGS._common. -> sorted flags.
+ */
+export function scanActions(OPS, ACTION_ARGS) {
+  const flags = new Set();
+  const common = ACTION_ARGS._common || {};
+  const known = (t, k) => !!t && ((t.lengths && t.lengths[k] !== undefined) || (t.not || []).includes(k) || (t.stored || []).includes(k) || (t.units || []).includes(k) || (t.self || []).includes(k));
+  for (const op of modelOpNames(OPS)) {
+    const t = ACTION_ARGS[op];
+    if (!t) { flags.add(`action ${op}: loads a model but has no ACTION_ARGS entry`); continue; }
+    const src = fnSource(OPS[op].inner || OPS[op]); // modelops.js wraps ops with the args converter
+    for (const r of deepReads(src)) {
+      const [top, sub] = r.path;
+      if (!known(t, top) && !known(common, top)) { flags.add(`action ${op}.${top} (${r.where})`); continue; }
+      const tbl = (t.lengths && t.lengths[top]) ?? (common.lengths && common.lengths[top]);
+      if (sub && tbl && typeof tbl === 'object' && !Array.isArray(tbl) && tbl[sub] === undefined && !(t.not || []).includes(`${top}.${sub}`) && !(common.not || []).includes(`${top}.${sub}`) && !['length', 'map', 'some', 'every'].includes(sub)) flags.add(`action ${op}.${top}.${sub} (${r.where})`);
+    }
+  }
+  return [...flags].sort();
+}
+
+/**
+ * Stored-definition reads of every model op: the variables an op loads a definition into (getModel,
+ * expandDef, freshDef, unitDef, toInternal, modelDefs().get, fpDef) are followed like args into the
+ * helpers they reach; each top-level field read must be in DEF_FIELDS (converted / not). -> flags.
+ */
+export function scanDefReads(OPS, DEF_FIELDS) {
+  const flags = new Set();
+  const known = (k) => (DEF_FIELDS.converted || []).includes(k) || (DEF_FIELDS.not || []).includes(k);
+  const LOAD = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:expandDef|getModel|freshDef|unitDef|toInternal|fpDef)\s*\(|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*modelDefs\([^)]*\)\.get\(/g;
+  for (const op of modelOpNames(OPS)) {
+    const src = fnSource(OPS[op].inner || OPS[op]);
+    const vars = new Set();
+    let m;
+    while ((m = LOAD.exec(src.body))) vars.add(m[1] || m[2]);
+    for (const v of vars) for (const r of deepReads({ ...src, params: [v] })) if (!known(r.path[0]) && !/^(length|map|filter|some|every|find|forEach|entries|keys)$/.test(r.path[0])) flags.add(`def ${op}: ${v}.${r.path[0]} (${r.where})`);
   }
   return [...flags].sort();
 }
