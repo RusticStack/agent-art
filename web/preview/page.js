@@ -11,8 +11,9 @@
 // Output per shot: premultiplied RGBA bytes (bottom-up rows, as gl.readPixels gives them) on a transparent
 // background. Node flips, un-premultiplies and packs them into the same contact sheet as the software preview.
 // Determinism: pixel ratio 1, fixed size, seeded GTAO noise (createPostFX deterministic), no clock, no animation.
-import { Box3, Fog, FogExp2, Matrix4, OrthographicCamera, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShadowMaterial, Vector3, WebGLRenderTarget } from 'three';
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
+import { createEnvironment } from '@rusticstack/agent-art-three/environment';
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
 /** @typedef {{ type: 'persp', fixed?: boolean, basis: number[][], pos: number[], fov: number, near: number, far: number, offset?: number[] }} PerspCam */
@@ -165,6 +166,7 @@ function b64(bytes) {
 /** @param {Job} job */
 async function render(job) {
   await init();
+  if (/** @type {any} */ (job).envs) return renderEnv(/** @type {any} */ (job));
   const r = /** @type {import('three').WebGLRenderer} */ (renderer);
   const t0 = performance.now();
   const lost0 = contextState(r).losses, shader0 = shaderErrors, hits0 = textureHits;
@@ -232,6 +234,149 @@ async function render(job) {
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
     shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0,
+    ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
+  };
+}
+
+// ---------- env (E6): the same shots under a time-of-day environment ----------
+/** One scene + environment per env spec, kept warm (the sky's PMREM is built once). @type {Map<string, { scene: Scene, env: import('@rusticstack/agent-art-three/environment').Environment, catcher: Mesh }>} */
+const envStages = new Map();
+/** @type {MeshBasicMaterial | null} */
+let maskMaterial = null;
+/** @type {WebGLRenderTarget | null} */
+let maskTarget = null;
+
+/** @param {string} key @param {object} spec */
+function envStage(key, spec) {
+  let s = envStages.get(key);
+  if (s) { envStages.delete(key); envStages.set(key, s); return s; }
+  const scene = new Scene();
+  const env = createEnvironment(spec, { tier: 'medium', time: 0 });
+  // a shadow catcher under a prop (places bring their own ground): hidden unless the job asks for it
+  const catcher = new Mesh(new PlaneGeometry(1, 1), new ShadowMaterial({ opacity: 0.35 }));
+  catcher.rotation.x = -Math.PI / 2; catcher.receiveShadow = true; catcher.userData.helper = true; catcher.visible = false;
+  scene.add(catcher);
+  s = { scene, env, catcher };
+  envStages.set(key, s);
+  while (envStages.size > 6) {
+    const [k, old] = envStages.entries().next().value;
+    for (const [fk, e] of fxCache) if (fk.startsWith(`env:${k}|`)) { e.fx.dispose(); fxCache.delete(fk); }
+    old.env.dispose(); old.catcher.geometry.dispose(); old.catcher.material.dispose();
+    envStages.delete(k);
+  }
+  return s;
+}
+
+/**
+ * Pixels the model covers in this view (the environment's sky and sea cover the whole frame, so the alpha channel
+ * cannot tell): the scene drawn once more without them, in one flat colour, into a plain target.
+ * @param {Scene} scene @param {import('three').Camera} camera @param {number} W @param {number} H @param {import('three').Object3D[]} hide
+ */
+function maskCount(scene, camera, W, H, hide) {
+  const r = /** @type {import('three').WebGLRenderer} */ (renderer);
+  if (!maskTarget || maskTarget.width !== W || maskTarget.height !== H) { maskTarget?.dispose(); maskTarget = new WebGLRenderTarget(W, H); }
+  maskMaterial ??= new MeshBasicMaterial({ color: 0xffffff });
+  const vis = hide.map((o) => o.visible), fog = scene.fog, over = scene.overrideMaterial, tm = r.toneMapping;
+  hide.forEach((o) => { o.visible = false; });
+  scene.fog = null; scene.overrideMaterial = maskMaterial; r.toneMapping = NoToneMapping;
+  const prev = r.getRenderTarget();
+  r.setRenderTarget(maskTarget);
+  r.clear();
+  r.render(scene, camera);
+  const px = new Uint8Array(W * H * 4);
+  r.readRenderTargetPixels(maskTarget, 0, 0, W, H, px);
+  r.setRenderTarget(prev);
+  hide.forEach((o, i) => { o.visible = vis[i]; });
+  scene.fog = fog; scene.overrideMaterial = over; r.toneMapping = tm;
+  let n = 0;
+  for (let k = 0; k < px.length; k += 4) if (px[k] > 127) n++;
+  return n;
+}
+
+/**
+ * render() for a job with `envs`: shots are [glb, cam, env]. The environment replaces the lighting rig: its sky,
+ * sun shadow, fill, IBL, haze, clouds, cloud sea and bloom; orthographic views keep a transparent background (no sky).
+ * @param {Job & { envs: object[], catcher?: boolean }} job
+ */
+async function renderEnv(job) {
+  const r = /** @type {import('three').WebGLRenderer} */ (renderer);
+  const t0 = performance.now();
+  const lost0 = contextState(r).losses, shader0 = shaderErrors, hits0 = textureHits;
+  const { width: W, height: H } = job;
+  r.setSize(W, H, false);
+  const gl = r.getContext();
+  const out = /** @type {{ rgba: string, drawn: number }[]} */ (new Array(job.shots.length));
+  const byGlb = new Map();
+  job.shots.forEach(([g, c, e], i) => { if (!byGlb.has(g)) byGlb.set(g, []); byGlb.get(g).push([c, e ?? 0, i]); });
+  const timing = { load: 0, draw: 0 };
+  const infos = /** @type {Record<string, any>} */ ({});
+  for (const [g, list] of byGlb) {
+    const tl = performance.now();
+    const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
+    timing.load += performance.now() - tl;
+    /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
+    const extras = [];
+    try {
+      for (const gi of job.extras || []) extras.push(await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] }));
+      const roots = [asset.scene, ...extras.map((x) => x.scene)];
+      const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
+      const diag = box.getSize(new Vector3()).length() || 1;
+      const envIdx = [...new Set(list.map((/** @type {number[]} */ x) => x[1]))];
+      for (const ei of envIdx) {
+        const key = JSON.stringify(job.envs[ei]);
+        const { scene, env, catcher } = envStage(key, job.envs[ei]);
+        for (const o of roots) scene.add(o);
+        try {
+          const c = box.getCenter(new Vector3()), rad = Math.max(1, diag / 2);
+          // one shadow map fitted to the model when it is small enough for crisp shadows; a big scene's shadow follows each camera
+          const big = diag > 200;
+          catcher.visible = !!job.catcher && !big;
+          catcher.scale.set(rad * 8, rad * 8, 1);
+          catcher.position.set(c.x, box.min.y - diag * 1e-4, c.z);
+          env.apply(scene, r, undefined, { shadowCasters: roots });
+          env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
+          let compiled = false;
+          for (const [ci, e, i] of list) {
+            if (e !== ei) continue;
+            const cam = job.cams[ci];
+            const fkey = `env:${key}|${W}x${H}|${cam.type}|${job.ao ? 1 : 0}`;
+            const fresh = !fxCache.has(fkey);
+            const { fx, cam: camera } = postfx(fkey, scene, cam.type, W, H, job.ao);
+            if (fresh) await env.attachBloom(fx);
+            if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
+            const persp = cam.type === 'persp';
+            place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000) } : cam, W, H);
+            env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
+            scene.fog = persp ? env.fog : null;
+            env.update(0, camera);
+            const td = performance.now();
+            if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
+            fx.render();
+            markFrame(r);
+            const px = new Uint8Array(W * H * 4);
+            gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
+            timing.draw += performance.now() - td;
+            out[i] = { rgba: b64(px), drawn };
+          }
+          infos[env.params.name] = env.info();
+        } finally {
+          scene.fog = null;
+          for (const o of roots) { env.untrack(o); scene.remove(o); }
+        }
+      }
+    } finally {
+      for (const ex of extras) ex.dispose();
+      asset.dispose();
+    }
+  }
+  let idle = true;
+  const ti = performance.now();
+  try { await whenIdle(r, { timeout: Math.max(1000, Math.min(5000, job.timeout ?? 5000)) }); } catch { idle = false; }
+  const idleMs = performance.now() - ti;
+  const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
+  return {
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos,
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }

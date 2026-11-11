@@ -1,0 +1,248 @@
+// @ts-check
+// Environment presets: sky, sun, ambient fill, haze, clouds, cloud sea, tone mapping, bloom and emissive boost for a
+// time of day, as plain data. Pure (no three import): the tool's Node side, a scene manifest and a game read the same
+// numbers. Every preset is a starting point: override it field by field ({ preset: 'pink_dusk', sun: { elevation: 6 } }).
+// Colours are '#rrggbb' (sRGB); lengths are metres; angles are degrees (azimuth 0 = +Z, 90 = +X, like sun.js).
+
+/** @typedef {'noon' | 'golden_hour' | 'pink_dusk' | 'night' | 'overcast'} EnvName */
+/** @typedef {'low' | 'medium' | 'high'} EnvTier */
+/**
+ * One environment, every field present after resolveEnvironment().
+ * @typedef {object} EnvParams
+ * @property {string} name The preset it started from ('custom' for a time-of-day blend: 'time 18.5').
+ * @property {{ zenith: string, horizon: string, ground: string }} sky Gradient: straight up, at the horizon, below it.
+ * @property {{ azimuth: number, elevation: number, color: string, intensity: number, size: number, glow: number }} sun
+ *   Direction (degrees), colour, light intensity, disc size (degrees across; 0 = no disc) and glow strength around it. At night this is the moon.
+ * @property {{ sky: string, ground: string, intensity: number }} ambient Hemisphere fill.
+ * @property {number} ibl Image-based light from the sky (scene.environmentIntensity).
+ * @property {{ color: string, density: number, start: number, height: number, falloff: number, scatter: number }} haze
+ *   Distance haze toward `color` (default the horizon): density per metre, no haze nearer than `start` m, thinning
+ *   above `height` m by `falloff` per metre (0 = the same at every height), `scatter` = how much it glows toward the sun.
+ * @property {{ coverage: number, color: string, shade: string, opacity: number, speed: number, scale: number, layers: number }} clouds
+ *   Sky clouds: coverage 0..1, lit and shaded colour, opacity, drift in m/s, size scale, layers (capped by the tier).
+ * @property {{ on: boolean, height: number, color: string, shade: string, coverage: number, scale: number, speed: number, radius: number }} cloud_sea
+ *   A cloud plane below the place: height in m (world y), lit / shaded colour, coverage, billow scale, drift m/s, radius m.
+ * @property {number} stars Star field strength 0..1 (night).
+ * @property {number} exposure Tone-mapping exposure.
+ * @property {'neutral' | 'aces' | 'agx' | 'none'} tone Tone mapping.
+ * @property {{ strength: number, radius: number, threshold: number }} bloom Glow around bright pixels (needs a PostFX; strength 0 = off).
+ * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
+ * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
+ *   camera (or the fitted bounds), PCF softness in texels.
+ */
+
+/** @type {Record<EnvName, Omit<EnvParams, 'name'>>} */
+export const ENV_PRESETS = {
+  noon: {
+    sky: { zenith: '#3d82d6', horizon: '#cfe3f4', ground: '#a9bccd' },
+    sun: { azimuth: 35, elevation: 62, color: '#fff4e2', intensity: 2.6, size: 1.6, glow: 0.35 },
+    ambient: { sky: '#bcd5ff', ground: '#a5967f', intensity: 0.7 },
+    ibl: 0.45,
+    haze: { color: '#d3e4f2', density: 0.002, start: 25, height: 0, falloff: 0.012, scatter: 0.2 },
+    clouds: { coverage: 0.38, color: '#ffffff', shade: '#c4d1e0', opacity: 0.9, speed: 4, scale: 1, layers: 2 },
+    cloud_sea: { on: true, height: -60, color: '#f6f9fc', shade: '#a8bbd0', coverage: 0.7, scale: 1, speed: 2, radius: 2500 },
+    stars: 0, exposure: 1.0, tone: 'neutral',
+    bloom: { strength: 0.15, radius: 0.3, threshold: 0.95 },
+    emissive: 1,
+    shadow: { on: true, distance: 90, softness: 1.5 },
+  },
+  golden_hour: {
+    sky: { zenith: '#5a7db6', horizon: '#ffcd91', ground: '#d8a57b' },
+    sun: { azimuth: 250, elevation: 9, color: '#ffae5a', intensity: 3.0, size: 2.2, glow: 0.8 },
+    ambient: { sky: '#ffd5a8', ground: '#6b5848', intensity: 0.5 },
+    ibl: 0.5,
+    haze: { color: '#f2c191', density: 0.003, start: 20, height: 0, falloff: 0.012, scatter: 0.55 },
+    clouds: { coverage: 0.45, color: '#ffe0b5', shade: '#b48a86', opacity: 0.9, speed: 4, scale: 1, layers: 2 },
+    cloud_sea: { on: true, height: -60, color: '#ffe1bd', shade: '#b68a7c', coverage: 0.72, scale: 1, speed: 2, radius: 2500 },
+    stars: 0, exposure: 1.05, tone: 'neutral',
+    bloom: { strength: 0.25, radius: 0.35, threshold: 0.92 },
+    emissive: 1.2,
+    shadow: { on: true, distance: 90, softness: 2 },
+  },
+  pink_dusk: {
+    sky: { zenith: '#7e70b4', horizon: '#ffb9a9', ground: '#eaa6aa' },
+    sun: { azimuth: 255, elevation: 4, color: '#ff9b7d', intensity: 2.6, size: 2.6, glow: 1.0 },
+    ambient: { sky: '#f4b8c8', ground: '#5d4a66', intensity: 0.5 },
+    ibl: 0.5,
+    haze: { color: '#f5b6b2', density: 0.0035, start: 15, height: 0, falloff: 0.01, scatter: 0.65 },
+    clouds: { coverage: 0.5, color: '#ffc6c2', shade: '#9a7fae', opacity: 0.9, speed: 3, scale: 1, layers: 2 },
+    cloud_sea: { on: true, height: -60, color: '#f8c5c6', shade: '#9a80aa', coverage: 0.75, scale: 1, speed: 2, radius: 2500 },
+    stars: 0.08, exposure: 1.1, tone: 'neutral',
+    bloom: { strength: 0.35, radius: 0.35, threshold: 0.88 },
+    emissive: 1.4,
+    shadow: { on: true, distance: 90, softness: 2.5 },
+  },
+  night: {
+    sky: { zenith: '#050a1c', horizon: '#1b2a4c', ground: '#0c1428' },
+    sun: { azimuth: 140, elevation: 38, color: '#9db4ff', intensity: 0.7, size: 1.2, glow: 0.2 },
+    ambient: { sky: '#3a5088', ground: '#121826', intensity: 0.75 },
+    ibl: 0.35,
+    haze: { color: '#1a2744', density: 0.003, start: 15, height: 0, falloff: 0.01, scatter: 0.15 },
+    clouds: { coverage: 0.3, color: '#38476a', shade: '#121a2e', opacity: 0.6, speed: 3, scale: 1, layers: 2 },
+    cloud_sea: { on: true, height: -60, color: '#26355a', shade: '#0b1222', coverage: 0.7, scale: 1, speed: 2, radius: 2500 },
+    stars: 0.9, exposure: 1.35, tone: 'neutral',
+    bloom: { strength: 0.55, radius: 0.3, threshold: 0.7 },
+    emissive: 2.2,
+    shadow: { on: true, distance: 90, softness: 3 },
+  },
+  overcast: {
+    sky: { zenith: '#98a3ae', horizon: '#ccd2d7', ground: '#8f969d' },
+    sun: { azimuth: 35, elevation: 48, color: '#eef1f3', intensity: 0.9, size: 0, glow: 0.08 },
+    ambient: { sky: '#d6dce0', ground: '#7d8082', intensity: 1.4 },
+    ibl: 0.9,
+    haze: { color: '#c4cbd1', density: 0.005, start: 10, height: 0, falloff: 0.008, scatter: 0.05 },
+    clouds: { coverage: 0.95, color: '#ccd2d8', shade: '#8e98a3', opacity: 1, speed: 3, scale: 1.4, layers: 2 },
+    cloud_sea: { on: true, height: -60, color: '#c9ced3', shade: '#8a939c', coverage: 0.85, scale: 1, speed: 2, radius: 2500 },
+    stars: 0, exposure: 1.0, tone: 'neutral',
+    bloom: { strength: 0.12, radius: 0.3, threshold: 0.95 },
+    emissive: 1.2,
+    shadow: { on: true, distance: 90, softness: 4 },
+  },
+};
+
+/** The preset names, for pickers and error messages. */
+export const ENV_NAMES = /** @type {readonly EnvName[]} */ (Object.keys(ENV_PRESETS));
+
+/**
+ * Performance tiers: what each costs is measured in the package README ("Environment"). medium is the default and is
+ * safe for WebGL 2 on integrated graphics.
+ * @type {Record<EnvTier, { shadowMapSize: number, bloom: boolean, cloudLayers: number, octaves: number }>}
+ */
+export const ENV_TIERS = {
+  low: { shadowMapSize: 1024, bloom: false, cloudLayers: 1, octaves: 3 },
+  medium: { shadowMapSize: 2048, bloom: true, cloudLayers: 2, octaves: 4 },
+  high: { shadowMapSize: 4096, bloom: true, cloudLayers: 3, octaves: 5 },
+};
+
+/**
+ * timeOfDay keyframes (hours): the presets the 0-24 h blend passes through. The sun's direction is computed from
+ * the hour instead of blended (it rises in the east, azimuth 90, and sets in the west, 270); between 20.5 and 5 h it is
+ * the night preset's moon.
+ * @type {[number, EnvName][]}
+ */
+const KEYS = [[0, 'night'], [5, 'night'], [6.3, 'pink_dusk'], [7.3, 'golden_hour'], [10, 'noon'], [15, 'noon'], [17.6, 'golden_hour'], [19, 'pink_dusk'], [20.5, 'night'], [24, 'night']];
+
+const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** @param {string} key @param {readonly string[]} valid */
+function nearest(key, valid) {
+  /** @param {string} a @param {string} b */
+  const lev = (a, b) => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  };
+  let best = null, bd = 3;
+  for (const v of valid) { const d = v.startsWith(key) || key.startsWith(v) ? 1 : lev(key.toLowerCase(), v); if (d < bd) { bd = d; best = v; } }
+  return best;
+}
+/** @param {string} what @param {string} key @param {readonly string[]} valid */
+const unknown = (what, key, valid) => { const m = nearest(key, valid); return new Error(`${what} has no "${key}"${m ? ` (did you mean "${m}"?)` : ''}; fields: ${valid.join(', ')}`); };
+
+/** @param {string} a @param {string} b @param {number} t */
+function mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (/** @type {number} */ s) => Math.round(((pa >> s) & 255) + (((pb >> s) & 255) - ((pa >> s) & 255)) * t);
+  return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
+}
+/** Blend two whole parameter sets (numbers and colours linearly, booleans and names from the nearer one). @param {any} a @param {any} b @param {number} t @returns {any} */
+function mixParams(a, b, t) {
+  if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * t;
+  if (typeof a === 'string' && typeof b === 'string' && HEX.test(a) && HEX.test(b)) return mixHex(a, b, t);
+  if (isObj(a) && isObj(b)) return Object.fromEntries(Object.keys(a).map((k) => [k, mixParams(a[k], b[k], t)]));
+  return t < 0.5 ? a : b;
+}
+const clone = (/** @type {any} */ o) => JSON.parse(JSON.stringify(o));
+
+/**
+ * The environment of an hour of the day (0-24, wraps): the two neighbouring keyframe presets blended, the sun placed by the hour.
+ * @param {number} hour
+ * @returns {EnvParams}
+ */
+export function timeOfDay(hour) {
+  const h = ((Number(hour) % 24) + 24) % 24;
+  let i = 0;
+  while (i < KEYS.length - 2 && KEYS[i + 1][0] <= h) i++;
+  const [h0, n0] = KEYS[i], [h1, n1] = KEYS[i + 1];
+  const t = h1 > h0 ? (h - h0) / (h1 - h0) : 0;
+  const p = /** @type {EnvParams} */ ({ name: `time ${+h.toFixed(2)}`, ...mixParams(clone(ENV_PRESETS[n0]), clone(ENV_PRESETS[n1]), t) });
+  if (h >= 5.6 && h <= 19.8) {
+    // day: the sun follows the hour (east at 6 h, south at 12 h, west at 18 h), a little below the horizon at the ends
+    const k = (h - 6) / 12;
+    p.sun.elevation = +(-2 + 64 * Math.sin(Math.PI * Math.max(0, Math.min(1, k)))).toFixed(2);
+    if (k < 0 || k > 1) p.sun.elevation = -2;
+    p.sun.azimuth = +((((90 - 180 * k) % 360) + 360) % 360).toFixed(2);
+  } else p.sun = clone(ENV_PRESETS.night.sun);
+  return p;
+}
+
+/**
+ * Check an override object against the preset's shape: every key known, numbers finite, colours '#rrggbb'.
+ * @param {Record<string, any>} o @param {Record<string, any>} shape @param {string} what
+ */
+function checkShape(o, shape, what) {
+  const keys = Object.keys(shape);
+  for (const [k, v] of Object.entries(o)) {
+    if (!(k in shape)) throw unknown(what, k, keys);
+    const s = shape[k], w = `${what}.${k}`;
+    if (isObj(s)) { if (!isObj(v)) throw new Error(`${w} must be an object with ${Object.keys(s).join(', ')}`); checkShape(v, s, w); }
+    else if (typeof s === 'number') { if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${w} must be a number, got ${JSON.stringify(v)}`); }
+    else if (typeof s === 'boolean') { if (typeof v !== 'boolean') throw new Error(`${w} must be true or false, got ${JSON.stringify(v)}`); }
+    else if (k === 'tone') { if (!['neutral', 'aces', 'agx', 'none'].includes(v)) throw new Error(`${w} must be neutral, aces, agx or none, got ${JSON.stringify(v)}`); }
+    else if (typeof v !== 'string' || !HEX.test(v)) throw new Error(`${w} must be a colour like "#ffb9a9", got ${JSON.stringify(v)}`);
+  }
+}
+/** @param {any} base @param {any} over @returns {any} */
+function merge(base, over) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isObj(v) && isObj(base[k]) ? merge(base[k], v) : v;
+  return out;
+}
+
+/**
+ * The full parameters of an environment: a preset name, or { preset?, time?, ...overrides }. `time` (0-24 h) blends
+ * the presets by the hour instead of naming one. Overrides replace single fields ({ sun: { elevation: 6 } } keeps the
+ * rest of the sun). Unknown names and fields throw, naming the valid ones.
+ * @param {EnvName | string | ({ preset?: EnvName | string, time?: number } & Record<string, any>)} [input] Default 'noon'.
+ * @returns {EnvParams}
+ */
+export function resolveEnvironment(input = 'noon') {
+  /** @type {Record<string, any>} */
+  const o = typeof input === 'string' ? { preset: input } : isObj(input) ? { ...input } : (() => { throw new Error(`an environment is a preset name (${ENV_NAMES.join(', ')}) or { preset, ...overrides }, got ${JSON.stringify(input)}`); })();
+  const { preset, time, name: _n, ...over } = o;
+  if (preset !== undefined && time !== undefined) throw new Error('give preset or time (0-24 h), not both');
+  /** @type {EnvParams} */
+  let base;
+  if (time !== undefined) {
+    if (typeof time !== 'number' || !Number.isFinite(time)) throw new Error(`time must be an hour 0-24, got ${JSON.stringify(time)}`);
+    base = timeOfDay(time);
+  } else {
+    const p = preset ?? 'noon';
+    if (!(p in ENV_PRESETS)) { const m = nearest(String(p), ENV_NAMES); throw new Error(`unknown environment preset "${p}"${m ? ` (did you mean "${m}"?)` : ''}; presets: ${ENV_NAMES.join(', ')}`); }
+    base = /** @type {EnvParams} */ ({ name: p, ...clone(ENV_PRESETS[/** @type {EnvName} */ (p)]) });
+  }
+  checkShape(over, ENV_PRESETS.noon, 'environment');
+  return merge(base, over);
+}
+
+/**
+ * Resolved parameters with more fields replaced (checked like resolveEnvironment's overrides).
+ * @param {EnvParams} params @param {Record<string, any>} overrides @returns {EnvParams}
+ */
+export function applyOverrides(params, overrides) {
+  if (!isObj(overrides)) throw new Error(`overrides must be an object like { sun: { elevation: 6 } }, got ${JSON.stringify(overrides)}`);
+  const { name: _n, ...over } = overrides;
+  checkShape(over, ENV_PRESETS.noon, 'environment');
+  return merge(clone(params), over);
+}
+
+/**
+ * The tier settings, validated. @param {EnvTier | string} [tier] Default 'medium'.
+ */
+export function envTier(tier = 'medium') {
+  const t = ENV_TIERS[/** @type {EnvTier} */ (tier)];
+  if (!t) throw new Error(`unknown tier "${tier}": low, medium or high`);
+  return t;
+}

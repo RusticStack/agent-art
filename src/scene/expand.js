@@ -19,6 +19,7 @@ import { unitsPerMetre } from '../model/style.js';
 import { expandDef } from '../kitparts.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { knownOptions, nearestOption, unknownMessage } from '../model/options.js';
+import { resolveEnvironment } from '../preview3/envpresets.js';
 import { rng, pointInPoly, polyBounds, nearestOnPolyline, catmull, polylineSampler, meshTris, trisBounds, boxUnder, worldTriSet, heightAt } from './geom.js';
 
 /** Placement fields that make a model part a scene placement (any of them, or a group / scatter part, or def.scene). */
@@ -44,7 +45,7 @@ function poly2(v, what) {
 }
 
 // ---------- known fields (unknown ones are errors with "did you mean") ----------
-const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open']);
+const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment']);
 const PATH_KEYS = new Set(['name', 'points', 'width', 'spline', 'walkable']);
 const REGION_KEYS = new Set(['name', 'polygon', 'open']);
 const GROUP_KEYS = new Set(['type', 'name', 'id', 'at', 'cell', 'rotate', 'turn', 'yaw', 'scale', 'repeat', 'mirror', 'parts', 'hidden', 'notes', 'overrides']);
@@ -89,7 +90,16 @@ export function normSceneSpec(sc) {
     else if (p) open.push({ name: n, path: p });
     else throw new Error(`scene.open[${i}]: "${n}" is not a region, zone or path (or give a polygon [[x,z],..])`);
   }
-  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open };
+  // environment (E6): a time of day for the runtime ({preset, ...overrides} or a preset name), checked here, written to the export
+  const environment = s.environment === undefined || s.environment === null ? null : sceneEnvironment(s.environment);
+  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment };
+}
+/** scene.environment -> the block the export writes ({preset | time, ...overrides}), validated by the runtime's own rules. */
+function sceneEnvironment(e) {
+  const spec = typeof e === 'string' ? { preset: e } : e && typeof e === 'object' && !Array.isArray(e) ? { ...e } : null;
+  if (!spec) throw new Error(`scene.environment must be a preset name (noon, golden_hour, pink_dusk, night, overcast) or {preset, ...overrides}, got ${JSON.stringify(e)}`);
+  try { resolveEnvironment(spec); } catch (err) { throw new Error(`scene.environment: ${err.message}`); }
+  return spec;
 }
 function normPath(pth, i) {
   if (!pth || typeof pth !== 'object' || Array.isArray(pth)) throw new Error(`scene.paths[${i}] must be {name, points:[[x,z],..], width, spline?}`);

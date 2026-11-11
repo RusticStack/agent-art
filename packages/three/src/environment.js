@@ -1,0 +1,582 @@
+// @ts-check
+// Sky, light and air for places (package E6): a gradient sky dome with a sun disc, glow, layered clouds and stars; a
+// directional sun whose one shadow map follows the camera (or fits given bounds) with texel snapping, soft PCF edges
+// and a bias sized to the shadow texel; a hemisphere fill and image-based light made from the same sky; distance and
+// height haze that tints toward the horizon and glows toward the sun; a cloud-sea plane below the place; tone mapping
+// and exposure; an emissive boost for night; optional bloom on a PostFX (three's UnrealBloomPass, loaded on demand).
+//
+//   const env = createEnvironment('pink_dusk');          // or { preset: 'pink_dusk', sun: { elevation: 6 } }, or { time: 18.5 }
+//   env.apply(scene, renderer, camera);                   // adds the sky, sun and sea, sets fog, IBL, tone mapping
+//   loop: env.update(dt, camera); renderer.render(scene, camera);
+//
+// Presets and tiers are plain data (envpresets.js). The sky and the cloud layer are one ShaderMaterial on WebGLRenderer
+// (the runtime's renderer, S2 decision C); X2's volumetric clouds can replace `env.clouds` (see setCloudLayer()).
+import {
+  ACESFilmicToneMapping, AgXToneMapping, BackSide, Box3, CircleGeometry, Color, CustomBlending, DirectionalLight, FogExp2, Group, HemisphereLight, Mesh,
+  NeutralToneMapping, NoToneMapping, OneFactor, PCFShadowMap, PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, ZeroFactor,
+} from 'three';
+import { onContextRestored } from './state.js';
+import { sunVector } from './sun.js';
+import { applyOverrides, envTier, resolveEnvironment } from './envpresets.js';
+
+/** @typedef {import('./envpresets.js').EnvParams} EnvParams */
+/** @typedef {import('./envpresets.js').EnvTier} EnvTier */
+/**
+ * @typedef {object} EnvironmentOptions
+ * @property {EnvTier} [tier] Performance tier: low | medium (default) | high. Shadow map size, bloom, cloud layers, noise octaves.
+ * @property {number} [time] Starting cloud time in seconds (deterministic previews pass 0). Default 0.
+ */
+/**
+ * @typedef {object} ApplyOptions
+ * @property {import('three').Object3D | import('three').Object3D[]} [shadowCasters] Objects whose meshes cast and receive the sun's shadow
+ *   (transparent ones only receive). Without it, meshes keep their own castShadow / receiveShadow flags.
+ * @property {boolean} [sky] Show the sky dome. Default true (false for a viewer that draws its own background).
+ * @property {boolean} [cloudSea] Show the cloud sea when the parameters have one. Default true.
+ */
+/**
+ * @typedef {object} Environment
+ * @property {EnvParams} params The resolved parameters (read-only; change them with set()).
+ * @property {EnvTier} tier
+ * @property {Group} group Everything the environment adds to a scene: sky, cloud sea, sun (+ target), fill.
+ * @property {Mesh} sky The sky dome (gradient, sun, clouds, stars). Drawn first, never writes depth.
+ * @property {Mesh} cloudSea The cloud-sea plane (hidden when params.cloud_sea.on is false).
+ * @property {DirectionalLight} sun
+ * @property {HemisphereLight} fill
+ * @property {FogExp2} fog The haze (scene.fog while applied). Height falloff and sun glow are added to built-in materials.
+ * @property {(scene: Scene, renderer: import('three').WebGLRenderer, camera?: import('three').Camera, opts?: ApplyOptions) => void} apply
+ *   Put the environment on the scene and renderer (idempotent: call it again after adding models, it patches their materials).
+ * @property {(dt?: number, camera?: import('three').Camera) => void} update Advance the clouds by dt seconds and move the shadow with the camera.
+ * @property {(overrides: Record<string, any>) => void} set Change fields ({ sun: { elevation: 10 } }); the next apply / update shows them.
+ * @property {(bounds: Box3 | import('three').Object3D | null) => void} fit Fit the shadow to these bounds (a whole place, up to about 200 m across for crisp edges) instead of following the camera; null = follow again.
+ * @property {(fx: import('./postfx.js').PostFX) => Promise<import('three/addons/postprocessing/UnrealBloomPass.js').UnrealBloomPass | null>} attachBloom
+ *   Add bloom to a PostFX (before its OutputPass). Null when the tier has no bloom or bloom.strength is 0. Loads three's UnrealBloomPass on first use.
+ * @property {(mesh: Mesh | null) => void} setCloudLayer Replace the sky's built-in cloud layer by your own mesh (X2 volumetric clouds); null puts it back.
+ * @property {(root: import('three').Object3D) => void} track Patch the materials of objects added after apply() (haze, emissive boost); apply() does the whole scene.
+ * @property {(root: import('three').Object3D) => void} untrack Give an object's materials and shadow flags back (before removing it from the scene for good).
+ * @property {() => { name: string, tier: EnvTier, shadows: boolean, shadowMapSize: number, bloom: boolean, cloudLayers: number, cloudSea: boolean, haze: number, emissive: number, patched: number }} info
+ * @property {() => void} dispose Take everything off the scene and renderer and give back what was there.
+ */
+
+const TONE = { neutral: NeutralToneMapping, aces: ACESFilmicToneMapping, agx: AgXToneMapping, none: NoToneMapping };
+/** Lowest elevation the sun LIGHT takes (the visible disc keeps the true one): dusk shadows stay readable, not 50 m long. */
+const MIN_LIGHT_ELEVATION = 15;
+
+const NOISE = /* glsl */ `
+float aaHash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float aaNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(aaHash(i), aaHash(i + vec2(1.0, 0.0)), u.x), mix(aaHash(i + vec2(0.0, 1.0)), aaHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float aaFbm(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < OCTAVES; i++) { s += a * aaNoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+  return s / (1.0 - pow(0.5, float(OCTAVES)));
+}`;
+
+const SKY_VERTEX = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  vec4 c = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+  gl_Position = vec4(c.xy, c.w * 0.99999, c.w);   // at the far plane, never clipped by the near plane
+}`;
+
+const SKY_FRAGMENT = /* glsl */ `
+uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uGround;
+uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uSunCos; uniform float uSunDisc; uniform float uSunGlow;
+uniform float uTime; uniform float uCoverage; uniform vec3 uCloudColor; uniform vec3 uCloudShade; uniform float uCloudOpacity;
+uniform float uCloudSpeed; uniform float uCloudScale; uniform float uCloudsOn; uniform float uStars;
+varying vec3 vDir;
+${NOISE}
+void main() {
+  vec3 d = normalize(vDir);
+  float h = d.y;
+  vec3 col = h >= 0.0 ? mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.55)) : mix(uHorizon, uGround, smoothstep(0.0, 0.22, -h));
+  float cs = max(dot(d, uSunDir), 0.0);
+  float above = smoothstep(-0.06, 0.02, uSunDir.y);
+  col += uSunColor * uSunGlow * above * (0.22 * pow(cs, 5.0) + 0.5 * pow(cs, 48.0)) * (1.0 - 0.5 * smoothstep(0.0, 0.6, h));
+  if (uStars > 0.0 && h > 0.0) {
+    vec2 sp = vec2(atan(d.z, d.x), asin(h)) * 180.0;
+    float st = smoothstep(0.9965, 1.0, aaHash(floor(sp)));
+    col += vec3(st * uStars * smoothstep(0.0, 0.25, h) * 1.6);
+  }
+  float disc = uSunDisc * smoothstep(uSunCos - 0.00012, uSunCos + 0.00004, cs) * step(-0.01, h);
+  col = mix(col, uSunColor * 18.0, disc);
+  if (uCloudsOn > 0.5 && h > 0.0) {
+    vec2 base = d.xz / (h + 0.12) * 0.6 * uCloudScale;
+    float t = mix(0.78, 0.18, uCoverage);
+    float cover = 0.0; float lit = 0.0;
+    for (int i = 0; i < LAYERS; i++) {
+      float fi = float(i);
+      vec2 wind = vec2(1.0, 0.35 - 0.3 * fi) * uTime * uCloudSpeed * 0.0012 * (1.0 + 0.35 * fi);
+      vec2 p = base * (1.0 + 0.85 * fi) + wind + fi * 17.3;
+      float n = aaFbm(p);
+      float c = smoothstep(t, t + 0.22, n) * (1.0 - 0.25 * fi);
+      float n2 = aaFbm(p + uSunDir.xz * 0.09);
+      lit = max(lit, c * clamp(0.6 + (n - n2) * 5.0, 0.0, 1.0));
+      cover = max(cover, c);
+    }
+    cover *= smoothstep(0.0, 0.18, h) * uCloudOpacity;
+    vec3 cc = mix(uCloudShade, uCloudColor, clamp(lit / max(cover, 1e-3), 0.0, 1.0));
+    cc += uSunColor * above * 0.45 * pow(cs, 10.0);
+    col = mix(col, cc, clamp(cover, 0.0, 1.0));
+  }
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+const SEA_VERTEX = /* glsl */ `
+varying vec3 vWorld;
+void main() {
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vWorld = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+
+const SEA_FRAGMENT = /* glsl */ `
+uniform vec3 uColor; uniform vec3 uShade; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform vec3 uSunColor;
+uniform float uTime; uniform float uSpeed; uniform float uScale; uniform float uCoverage; uniform float uFade; uniform float uRadius; uniform vec3 uCentre;
+varying vec3 vWorld;
+${NOISE}
+void main() {
+  vec2 p = vWorld.xz * 0.012 * uScale + vec2(1.0, 0.4) * uTime * uSpeed * 0.012;
+  float n = aaFbm(p);
+  float n2 = aaFbm(p * 2.7 + 3.1);
+  float b = clamp(n * 0.7 + n2 * 0.3, 0.0, 1.0);
+  float c = smoothstep(0.62 - 0.5 * uCoverage, 0.95 - 0.4 * uCoverage, b);
+  float lit = clamp(0.55 + (b - aaFbm(p + uSunDir.xz * 0.05)) * 4.0, 0.0, 1.0);
+  vec3 col = mix(uShade, uColor, mix(0.12, 1.0, c * (0.35 + 0.65 * lit)));
+  col += uSunColor * 0.18 * lit * smoothstep(-0.05, 0.3, uSunDir.y);
+  float dist = length(vWorld - cameraPosition);
+  col = mix(col, uHorizon, 1.0 - exp(-dist * uFade));
+  float r = length(vWorld.xz - uCentre.xz) / uRadius;
+  float alpha = mix(0.82, 0.97, c) * (1.0 - smoothstep(0.55, 1.0, r));
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+// haze: three's FogExp2 (USE_FOG, FOG_EXP2, fogColor, fogDensity) extended with a start distance, height falloff and sun glow
+const HAZE_PARS_VERTEX = '#include <fog_pars_vertex>\n#ifdef USE_FOG\nvarying vec3 vAaHazeRel;\n#endif';
+const HAZE_VERTEX = '#include <fog_vertex>\n#ifdef USE_FOG\nvAaHazeRel = (vec4(mvPosition.xyz, 0.0) * viewMatrix).xyz;\n#endif';
+const HAZE_PARS_FRAGMENT = '#include <fog_pars_fragment>\n#ifdef USE_FOG\nvarying vec3 vAaHazeRel;\nuniform float uAaHazeStart; uniform float uAaHazeBase; uniform float uAaHazeFalloff;\nuniform vec3 uAaHazeSunDir; uniform vec3 uAaHazeSunColor; uniform float uAaHazeScatter;\n#endif';
+const HAZE_FRAGMENT = /* glsl */ `#ifdef USE_FOG
+  {
+    float hzLen = length(vAaHazeRel);
+    float hzDist = max(hzLen - uAaHazeStart, 0.0);
+    float hzK = uAaHazeFalloff;
+    float hzA = hzK > 0.0 ? min(exp(-hzK * (cameraPosition.y - uAaHazeBase)), 4.0) : 1.0;
+    float hzDy = vAaHazeRel.y;
+    float hzAvg = abs(hzK * hzDy) > 1e-3 ? hzA * (1.0 - exp(-hzK * hzDy)) / (hzK * hzDy) : hzA;
+    #ifdef FOG_EXP2
+      float fogFactor = 1.0 - exp(-fogDensity * hzDist * hzAvg);
+    #else
+      float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+    #endif
+    vec3 hzDir = vAaHazeRel / max(hzLen, 1e-4);
+    float hzSun = uAaHazeScatter * pow(max(dot(hzDir, uAaHazeSunDir), 0.0), 8.0);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(fogColor, uAaHazeSunColor, clamp(hzSun, 0.0, 1.0)), clamp(fogFactor, 0.0, 1.0));
+  }
+#endif`;
+
+/** Materials this module patched: material -> how to undo it. @type {WeakMap<object, { own: boolean, prev: any, ownKey: boolean, prevKey: any, env: object }>} */
+const patched = new WeakMap();
+
+/** @param {any} o */
+const asArray = (o) => /** @type {any[]} */ ([]).concat(o);
+/** @param {number} deg */
+const rad = (deg) => (deg * Math.PI) / 180;
+/** sRGB hex string -> linear Color. @param {string} hex @param {Color} [out] */
+const col = (hex, out = new Color()) => out.set(hex);
+
+/**
+ * Create an environment. Nothing touches a scene or renderer until apply().
+ * @param {string | Record<string, any>} [input] A preset name (noon, golden_hour, pink_dusk, night, overcast), or
+ *   { preset?, time?, ...overrides } (see resolveEnvironment). Default 'noon'.
+ * @param {EnvironmentOptions} [opts]
+ * @returns {Environment}
+ */
+export function createEnvironment(input = 'noon', opts = {}) {
+  const tierName = /** @type {EnvTier} */ (opts.tier ?? 'medium');
+  const tier = envTier(tierName);
+  let params = resolveEnvironment(input);
+  let time = opts.time ?? 0;
+  const layers = Math.max(1, Math.min(tier.cloudLayers, 3));
+  const defines = { OCTAVES: tier.octaves, LAYERS: layers };
+
+  const skyUniforms = {
+    uZenith: { value: new Color() }, uHorizon: { value: new Color() }, uGround: { value: new Color() },
+    uSunDir: { value: new Vector3(0, 1, 0) }, uSunColor: { value: new Color() }, uSunCos: { value: 1 }, uSunDisc: { value: 1 }, uSunGlow: { value: 0 },
+    uTime: { value: 0 }, uCoverage: { value: 0 }, uCloudColor: { value: new Color() }, uCloudShade: { value: new Color() }, uCloudOpacity: { value: 1 },
+    uCloudSpeed: { value: 0 }, uCloudScale: { value: 1 }, uCloudsOn: { value: 1 }, uStars: { value: 0 },
+  };
+  const skyMaterial = new ShaderMaterial({ name: 'agent-art sky', uniforms: skyUniforms, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, defines, side: BackSide, depthWrite: false, depthTest: false, fog: false });
+  const skyGeometry = new SphereGeometry(1, 48, 24);
+  const sky = new Mesh(skyGeometry, skyMaterial);
+  sky.name = 'env_sky'; sky.frustumCulled = false; sky.renderOrder = -1e9; sky.userData.helper = true;
+
+  const seaUniforms = {
+    uColor: { value: new Color() }, uShade: { value: new Color() }, uHorizon: { value: new Color() }, uSunDir: skyUniforms.uSunDir, uSunColor: skyUniforms.uSunColor,
+    uTime: skyUniforms.uTime, uSpeed: { value: 0 }, uScale: { value: 1 }, uCoverage: { value: 0.7 }, uFade: { value: 0.001 }, uRadius: { value: 2500 }, uCentre: { value: new Vector3() },
+  };
+  const seaMaterial = new ShaderMaterial({ name: 'agent-art cloud sea', uniforms: seaUniforms, vertexShader: SEA_VERTEX, fragmentShader: SEA_FRAGMENT, defines: { OCTAVES: tier.octaves }, transparent: true, depthWrite: false, fog: false });
+  const seaGeometry = new CircleGeometry(1, 96);
+  seaGeometry.rotateX(-Math.PI / 2);
+  const cloudSea = new Mesh(seaGeometry, seaMaterial);
+  cloudSea.name = 'env_cloud_sea'; cloudSea.frustumCulled = false; cloudSea.renderOrder = -1; cloudSea.userData.helper = true;
+
+  const sun = new DirectionalLight(0xffffff, 1);
+  sun.name = 'env_sun';
+  const fill = new HemisphereLight(0xffffff, 0x444444, 1);
+  fill.name = 'env_fill';
+  const fog = new FogExp2(0xffffff, 0.003);
+  const group = new Group();
+  group.name = 'agent-art environment';
+  group.userData.helper = true;
+  group.add(sky, cloudSea, sun, sun.target, fill);
+
+  const hazeUniforms = {
+    uAaHazeStart: { value: 0 }, uAaHazeBase: { value: 0 }, uAaHazeFalloff: { value: 0 },
+    uAaHazeSunDir: skyUniforms.uSunDir, uAaHazeSunColor: { value: new Color() }, uAaHazeScatter: { value: 0 },
+  };
+
+  /** @type {Mesh | null} */ let customClouds = null;
+  /** @type {Box3 | null} */ let fitBox = null;
+  /** @type {import('three').Camera | null} */ let lastCamera = null;
+  /** @type {Scene | null} */ let scene = null;
+  /** @type {import('three').WebGLRenderer | null} */ let renderer = null;
+  /** @type {{ fog: any, environment: any, environmentIntensity: number, toneMapping: import('three').ToneMapping, exposure: number, shadows: boolean, shadowType: import('three').ShadowMapType } | null} */
+  let saved = null;
+  /** @type {import('three').WebGLRenderTarget | null} */ let envRT = null;
+  let envDirty = true, dead = false, showSky = true, showSea = true;
+  /** @type {() => void} */ let unsubscribe = () => {};
+  /** Materials patched for haze by this environment. @type {Set<import('three').Material>} */
+  const hazed = new Set();
+  /** emissiveIntensity before the boost. @type {Map<any, number>} */
+  const boosted = new Map();
+  /** Meshes whose shadow flags were changed. @type {Map<Mesh, { cast: boolean, receive: boolean }>} */
+  const flagged = new Map();
+  /** @type {{ fx: import('./postfx.js').PostFX, pass: any, composer: any }[]} */
+  const blooms = [];
+
+  // the sea and the sky follow whatever camera draws them. The sky's shader ignores its transform; the transform only keeps
+  // the dome around the camera for passes that draw the scene with an override material (GTAO's normal and depth pass): seen
+  // from inside, a front-side override draws nothing, so the sky never reaches the AO buffers.
+  sky.onBeforeRender = (_r, _s, cam) => {
+    const far = /** @type {any} */ (cam).far;
+    sky.position.copy(cam.position);
+    sky.scale.setScalar(far ? far * 0.9 : 1);
+    sky.updateMatrixWorld();
+  };
+  cloudSea.onBeforeRender = (_r, _s, cam) => {
+    const R = Math.max(50, Math.min(params.cloud_sea.radius, /** @type {any} */ (cam).far ? /** @type {any} */ (cam).far * 0.95 : params.cloud_sea.radius));
+    cloudSea.scale.set(R, 1, R);
+    cloudSea.position.set(cam.position.x, params.cloud_sea.height, cam.position.z);
+    cloudSea.updateMatrixWorld();
+    seaUniforms.uRadius.value = R;
+    seaUniforms.uCentre.value.copy(cloudSea.position);
+  };
+
+  /** Push params into uniforms, lights and fog. */
+  const refresh = () => {
+    const p = params, sv = sunVector(p.sun.azimuth, p.sun.elevation);
+    const dir = new Vector3(sv.x, sv.y, sv.z).normalize();
+    col(p.sky.zenith, skyUniforms.uZenith.value);
+    col(p.sky.horizon, skyUniforms.uHorizon.value);
+    col(p.sky.ground, skyUniforms.uGround.value);
+    if (p.cloud_sea.on) skyUniforms.uGround.value.lerp(col(p.cloud_sea.shade).lerp(col(p.cloud_sea.color), 0.5), 0.6);   // below the horizon the sea continues
+    skyUniforms.uSunDir.value.copy(dir);
+    col(p.sun.color, skyUniforms.uSunColor.value);
+    skyUniforms.uSunCos.value = Math.cos(rad(Math.max(0.01, p.sun.size) / 2));
+    skyUniforms.uSunDisc.value = p.sun.size > 0 ? 1 : 0;
+    skyUniforms.uSunGlow.value = p.sun.glow;
+    skyUniforms.uCoverage.value = p.clouds.coverage;
+    col(p.clouds.color, skyUniforms.uCloudColor.value);
+    col(p.clouds.shade, skyUniforms.uCloudShade.value);
+    skyUniforms.uCloudOpacity.value = p.clouds.opacity;
+    skyUniforms.uCloudSpeed.value = p.clouds.speed;
+    skyUniforms.uCloudScale.value = p.clouds.scale;
+    skyUniforms.uCloudsOn.value = customClouds || p.clouds.coverage <= 0 || p.clouds.layers <= 0 ? 0 : 1;
+    skyUniforms.uStars.value = p.stars;
+    skyUniforms.uTime.value = time;
+    // the cloud sea
+    col(p.cloud_sea.color, seaUniforms.uColor.value);
+    col(p.cloud_sea.shade, seaUniforms.uShade.value);
+    col(p.haze.color, seaUniforms.uHorizon.value).lerp(col(p.sky.horizon), 0.5);
+    seaUniforms.uSpeed.value = p.cloud_sea.speed;
+    seaUniforms.uScale.value = p.cloud_sea.scale;
+    seaUniforms.uCoverage.value = p.cloud_sea.coverage;
+    seaUniforms.uFade.value = Math.max(0.0002, p.haze.density * 0.3);
+    cloudSea.visible = showSea && p.cloud_sea.on;
+    sky.visible = showSky;
+    // lights: the light never goes below MIN_LIGHT_ELEVATION (the disc does)
+    sun.color.set(p.sun.color);
+    sun.intensity = p.sun.elevation < -1 ? 0 : p.sun.intensity * Math.min(1, (p.sun.elevation + 1) / 4);
+    fill.color.set(p.ambient.sky);
+    fill.groundColor.set(p.ambient.ground);
+    fill.intensity = p.ambient.intensity;
+    // haze
+    fog.color.set(p.haze.color);
+    fog.density = p.haze.density;
+    hazeUniforms.uAaHazeStart.value = p.haze.start;
+    hazeUniforms.uAaHazeBase.value = p.haze.height;
+    hazeUniforms.uAaHazeFalloff.value = p.haze.falloff;
+    col(p.sun.color, hazeUniforms.uAaHazeSunColor.value);
+    hazeUniforms.uAaHazeScatter.value = p.sun.elevation < -2 ? 0 : p.haze.scatter;
+    for (const b of blooms) setBloom(b.pass);
+    placeShadow();
+  };
+
+  /** @param {any} pass */
+  const setBloom = (pass) => { pass.strength = params.bloom.strength; pass.radius = params.bloom.radius; pass.threshold = params.bloom.threshold; };
+
+  /** Sun light position and shadow camera: fitted bounds, or the camera's surroundings, snapped to whole shadow texels. */
+  function placeShadow() {
+    const p = params;
+    const el = Math.max(MIN_LIGHT_ELEVATION, p.sun.elevation), sv = sunVector(p.sun.azimuth, el);
+    const dir = new Vector3(sv.x, sv.y, sv.z).normalize();
+    const want = p.shadow.on && sun.intensity > 0;
+    const size = tier.shadowMapSize;
+    sun.castShadow = want;
+    if (sun.shadow.mapSize.x !== size) { sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(size, size); }
+    const centre = new Vector3();
+    let half;
+    if (fitBox && !fitBox.isEmpty()) {
+      fitBox.getCenter(centre);
+      half = Math.max(1, fitBox.getSize(new Vector3()).length() / 2);
+    } else {
+      half = Math.max(5, p.shadow.distance / 2);
+      if (lastCamera) {
+        // what the camera looks at: where its view ray meets the ground (y = 0) when it looks down at it, else the area
+        // in front of it (its position pushed forward by part of the reach, on the camera's height)
+        const fwd = lastCamera.getWorldDirection(new Vector3()), eye = lastCamera.getWorldPosition(new Vector3());
+        const t = fwd.y < -0.05 ? -eye.y / fwd.y : Infinity;
+        if (t < half * 6) { centre.copy(eye).addScaledVector(fwd, t); half = Math.min(150, Math.max(half, t * 0.6)); }
+        else {
+          fwd.y = 0;
+          if (fwd.lengthSq() > 1e-6) fwd.normalize();
+          centre.copy(eye).addScaledVector(fwd, half * 0.6);
+        }
+      }
+    }
+    // snap the centre to whole texels in light space: the shadow does not shimmer as the camera moves
+    const texel = (2 * half) / size;
+    const up = Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+    const lx = new Vector3().crossVectors(up, dir).normalize(), ly = new Vector3().crossVectors(dir, lx);
+    const u = Math.round(centre.dot(lx) / texel) * texel, v = Math.round(centre.dot(ly) / texel) * texel, w = centre.dot(dir);
+    const snapped = new Vector3().addScaledVector(lx, u).addScaledVector(ly, v).addScaledVector(dir, w);
+    sun.target.position.copy(snapped);
+    sun.position.copy(snapped).addScaledVector(dir, half * 2 + 20);
+    sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
+    const cam = sun.shadow.camera;
+    cam.left = -half; cam.right = half; cam.top = half; cam.bottom = -half;
+    cam.near = 0.5; cam.far = half * 4 + 40;
+    cam.updateProjectionMatrix();
+    // bias sized to the texel: low-poly faces at grazing angles do not acne, contact shadows stay attached
+    sun.shadow.normalBias = texel * 1.25;
+    sun.shadow.bias = -0.00008;
+    sun.shadow.radius = p.shadow.softness;
+  }
+
+  /** The IBL: the same sky (no disc, no clouds) pre-filtered with PMREM on this renderer. */
+  const ensureEnvMap = () => {
+    if (!renderer || (!envDirty && envRT)) return envRT?.texture ?? null;
+    envRT?.dispose(); envRT = null;
+    const s = new Scene();
+    const m = skyMaterial.clone();
+    m.uniforms = { ...skyMaterial.uniforms, uSunDisc: { value: 0 }, uCloudsOn: { value: 0 }, uStars: { value: 0 } };
+    const dome = new Mesh(skyGeometry, m);
+    dome.frustumCulled = false;
+    s.add(dome);
+    try {
+      const pm = new PMREMGenerator(renderer);
+      envRT = pm.fromScene(s, 0.04);
+      pm.dispose();
+    } catch { envRT = null; }
+    m.dispose();
+    envDirty = false;
+    return envRT?.texture ?? null;
+  };
+
+  /** @param {import('three').Material} m */
+  const patchHaze = (m) => {
+    const mm = /** @type {any} */ (m);
+    if (patched.has(m) || !mm.fog || mm.isShaderMaterial || mm.isNodeMaterial) return;
+    const own = Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile'), ownKey = Object.prototype.hasOwnProperty.call(m, 'customProgramCacheKey');
+    const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+    patched.set(m, { own, prev, ownKey, prevKey, env: api });
+    /** @param {any} shader @param {any} r */
+    m.onBeforeCompile = function (shader, r) {
+      prev.call(this, shader, r);
+      Object.assign(shader.uniforms, hazeUniforms);
+      shader.vertexShader = shader.vertexShader.replace('#include <fog_pars_vertex>', HAZE_PARS_VERTEX).replace('#include <fog_vertex>', HAZE_VERTEX);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_pars_fragment>', HAZE_PARS_FRAGMENT).replace('#include <fog_fragment>', HAZE_FRAGMENT);
+    };
+    m.customProgramCacheKey = function () { return `${prevKey.call(this)}|agent-art-haze`; };
+    m.needsUpdate = true;
+    hazed.add(m);
+  };
+  /** @param {import('three').Material} m */
+  const unpatchHaze = (m) => {
+    const p = patched.get(m);
+    if (!p || p.env !== api) return;
+    const mm = /** @type {any} */ (m);
+    if (p.own) m.onBeforeCompile = p.prev; else delete mm.onBeforeCompile;
+    if (p.ownKey) m.customProgramCacheKey = p.prevKey; else delete mm.customProgramCacheKey;
+    patched.delete(m);
+    m.needsUpdate = true;
+  };
+  /** @param {any} m */
+  const boost = (m) => {
+    if (!m.emissive || !(m.emissive.r + m.emissive.g + m.emissive.b > 0 || m.emissiveMap)) return;
+    if (!boosted.has(m)) boosted.set(m, m.emissiveIntensity ?? 1);
+    m.emissiveIntensity = /** @type {number} */ (boosted.get(m)) * params.emissive;
+  };
+  /** @param {import('three').Object3D} root */
+  const track = (root) => {
+    root.traverse((o) => {
+      const mesh = /** @type {Mesh} */ (o);
+      if (!mesh.isMesh || o.userData.helper || group === o || o.parent === group) return;
+      for (const m of asArray(mesh.material)) { patchHaze(m); boost(m); }
+    });
+  };
+  /** @param {import('three').Object3D[]} roots */
+  const setCasters = (roots) => {
+    for (const root of roots) root.traverse((o) => {
+      const m = /** @type {Mesh} */ (o);
+      if (!m.isMesh || o.userData.helper) return;
+      if (!flagged.has(m)) flagged.set(m, { cast: m.castShadow, receive: m.receiveShadow });
+      const receiveBefore = m.receiveShadow;
+      m.castShadow = !asArray(m.material).some((x) => x.transparent);
+      m.receiveShadow = true;
+      if (m.receiveShadow !== receiveBefore) for (const x of asArray(m.material)) x.needsUpdate = true;
+    });
+  };
+
+  /** @type {Environment} */
+  const api = {
+    get params() { return params; },
+    tier: tierName, group, sky, cloudSea, sun, fill, fog,
+    apply(sc, r, camera, o = {}) {
+      if (dead) return;
+      if (scene && scene !== sc) throw new Error('createEnvironment: this environment is applied to another scene; dispose() it or create one per scene');
+      if (!scene) {
+        scene = sc; renderer = r;
+        saved = { fog: sc.fog, environment: sc.environment, environmentIntensity: sc.environmentIntensity, toneMapping: r.toneMapping, exposure: r.toneMappingExposure, shadows: r.shadowMap.enabled, shadowType: r.shadowMap.type };
+        unsubscribe = onContextRestored(r, () => { envRT = null; envDirty = true; sun.shadow.map = null; });
+        sc.add(group);
+      }
+      if (o.sky !== undefined) showSky = o.sky;
+      if (o.cloudSea !== undefined) showSea = o.cloudSea;
+      if (camera) lastCamera = camera;
+      refresh();
+      sc.fog = fog;
+      const tex = ensureEnvMap();
+      if (tex) { sc.environment = tex; sc.environmentIntensity = params.ibl; }
+      r.toneMapping = TONE[params.tone] ?? NeutralToneMapping;
+      r.toneMappingExposure = params.exposure;
+      const shadowsBefore = r.shadowMap.enabled;
+      r.shadowMap.enabled = saved?.shadows || (params.shadow.on && sun.castShadow);
+      r.shadowMap.type = PCFShadowMap;
+      if (o.shadowCasters) setCasters(asArray(o.shadowCasters));
+      track(sc);
+      if (shadowsBefore !== r.shadowMap.enabled) sc.traverse((x) => { const m = /** @type {Mesh} */ (x); if (m.isMesh) for (const mat of asArray(m.material)) mat.needsUpdate = true; });
+    },
+    update(dt = 0, camera) {
+      if (dead) return;
+      time += dt;
+      skyUniforms.uTime.value = time;
+      if (camera) { lastCamera = camera; if (!fitBox) placeShadow(); }
+      for (const b of blooms) if (b.composer !== b.fx.composer) { b.composer = b.fx.composer; b.pass = null; void attach(b); }   // PostFX rebuilt after a context restore
+    },
+    set(overrides) {
+      if (dead) return;
+      const before = JSON.stringify([params.sky, params.sun, params.cloud_sea]);
+      params = applyOverrides(params, overrides);
+      if (JSON.stringify([params.sky, params.sun, params.cloud_sea]) !== before) envDirty = true;
+      if (scene && renderer) api.apply(scene, renderer); else refresh();
+    },
+    fit(b) {
+      if (!b) fitBox = null;
+      else fitBox = /** @type {Box3} */ (b).isBox3 ? /** @type {Box3} */ (b).clone() : new Box3().setFromObject(/** @type {import('three').Object3D} */ (b));
+      placeShadow();
+    },
+    async attachBloom(fx) {
+      if (dead || !tier.bloom || !(params.bloom.strength > 0)) return null;
+      const b = { fx, pass: null, composer: fx.composer };
+      blooms.push(b);
+      return attach(b);
+    },
+    setCloudLayer(mesh) {
+      if (customClouds) group.remove(customClouds);
+      customClouds = mesh;
+      if (mesh) group.add(mesh);
+      refresh();
+    },
+    track(root) { if (!dead) track(root); },
+    untrack(root) {
+      root.traverse((o) => {
+        const mesh = /** @type {Mesh} */ (o);
+        if (!mesh.isMesh) return;
+        const f = flagged.get(mesh);
+        if (f) { mesh.castShadow = f.cast; mesh.receiveShadow = f.receive; flagged.delete(mesh); }
+        for (const m of asArray(mesh.material)) {
+          if (hazed.has(m)) { unpatchHaze(m); hazed.delete(m); }
+          if (boosted.has(m)) { m.emissiveIntensity = boosted.get(m); boosted.delete(m); }
+        }
+      });
+    },
+    info() {
+      return {
+        name: params.name, tier: tierName, shadows: sun.castShadow, shadowMapSize: tier.shadowMapSize, bloom: blooms.some((b) => b.pass), cloudLayers: skyUniforms.uCloudsOn.value ? layers : 0,
+        cloudSea: cloudSea.visible, haze: params.haze.density, emissive: params.emissive, patched: hazed.size,
+      };
+    },
+    dispose() {
+      if (dead) return;
+      dead = true;
+      unsubscribe();
+      for (const m of hazed) unpatchHaze(m);
+      hazed.clear();
+      for (const [m, v] of boosted) m.emissiveIntensity = v;
+      boosted.clear();
+      for (const [m, f] of flagged) { m.castShadow = f.cast; m.receiveShadow = f.receive; }
+      flagged.clear();
+      for (const b of blooms) if (b.pass) { const i = b.fx.composer.passes.indexOf(b.pass); if (i >= 0) b.fx.composer.removePass(b.pass); b.pass.dispose(); }
+      blooms.length = 0;
+      if (scene && saved) {
+        scene.remove(group);
+        if (scene.fog === fog) scene.fog = saved.fog;
+        if (envRT && scene.environment === envRT.texture) { scene.environment = saved.environment; scene.environmentIntensity = saved.environmentIntensity; }
+      }
+      if (renderer && saved) { renderer.toneMapping = saved.toneMapping; renderer.toneMappingExposure = saved.exposure; renderer.shadowMap.enabled = saved.shadows; renderer.shadowMap.type = saved.shadowType; }
+      envRT?.dispose(); envRT = null;
+      sun.shadow.map?.dispose(); sun.shadow.map = null;
+      sun.dispose(); fill.dispose();
+      skyGeometry.dispose(); skyMaterial.dispose(); seaGeometry.dispose(); seaMaterial.dispose();
+      scene = null; renderer = null;
+    },
+  };
+
+  /** Build the bloom pass for one PostFX and put it before its last pass (the OutputPass). @param {{ fx: import('./postfx.js').PostFX, pass: any, composer: any }} b */
+  async function attach(b) {
+    const { UnrealBloomPass } = await import('three/addons/postprocessing/UnrealBloomPass.js');
+    if (dead) return null;
+    const composer = b.fx.composer;
+    const w = composer.renderTarget1.width, h = composer.renderTarget1.height;
+    const pass = new UnrealBloomPass(new Vector2(w, h), params.bloom.strength, params.bloom.radius, params.bloom.threshold);
+    // add the glow to the colour only: the alpha channel stays the scene's (transparent previews keep their background)
+    pass.blendMaterial.blending = CustomBlending;
+    pass.blendMaterial.blendSrc = OneFactor; pass.blendMaterial.blendDst = OneFactor;
+    pass.blendMaterial.blendSrcAlpha = ZeroFactor; pass.blendMaterial.blendDstAlpha = OneFactor;
+    setBloom(pass);
+    composer.insertPass(pass, Math.max(0, composer.passes.length - 1));
+    b.pass = pass; b.composer = composer;
+    return pass;
+  }
+
+  refresh();
+  return api;
+}

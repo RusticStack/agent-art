@@ -24,6 +24,8 @@ import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, p
 import { skyImage, cameraPitch } from '../raster3d.js';
 import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
 import { previewService, PreviewError } from './service.js';
+import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote } from './env.js';
+import { decodePNG } from '../png.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
@@ -245,11 +247,13 @@ function restModel(engine, def, a, h, scale) {
 export async function threePreview(engine, def0, a, h) {
   const smooth = isSmooth(def0), def = expandDef(def0);
   const t0 = performance.now();
-  const fallback = (why) => ({ ...h.software(engine, def0, a), renderer: `software (${why})` });
+  const envs = a.env !== undefined && a.env !== null ? envWithPlaceOptions(envList(a.env), a, Number(def.scale ?? 32)) : null;
+  const fallback = (why) => (envs ? softwareEnvPreview(engine, def0, a, h.software, envs, why) : { ...h.software(engine, def0, a), renderer: `software (${why})` });
   const only = softwareOnly(a);
   if (only) return fallback(only);
   const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
   const p = plan(engine, def, a, h, smooth);
+  if (envs) envPlan(p, envs, wantsPlace(a), a);
   const tPlan = performance.now();
   let res;
   try {
@@ -262,6 +266,7 @@ export async function threePreview(engine, def0, a, h) {
   const imgs = res.shots.map((s, i) => {
     const po = p.post && p.post[i];
     if (po && po.plan) return drawPlanOverlay(shotImage(s.rgba, p.W, p.H, [30, 33, 40]), po.plan, p.scale);   // the plan on the software preview's backdrop
+    if (po && po.env) return shotImage(s.rgba, p.W, p.H, po.env);   // env: the sky is in the shot (perspective), or its horizon behind it (orthographic)
     if (po && po.sky) return overBackground(shotImage(s.rgba, p.W, p.H, null), skyImage(p.W, p.H, p.sky, po.sky));
     return shotImage(s.rgba, p.W, p.H, o.background);
   });
@@ -282,4 +287,56 @@ export async function threePreview(engine, def0, a, h) {
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };
+}
+
+const rgbOf = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
+
+/**
+ * Turn a plan into its env version (in place): every shot once per environment ([glb, cam, env]; a row per view, a
+ * column per time of day when there are several), the page job carries the env specs instead of the fog, and the
+ * reply names the environment. Orthographic views get the env's horizon behind them (a plan keeps its backdrop).
+ */
+function envPlan(p, envs, place, a) {
+  const n = envs.length, shots = [], labels = [], post = [];
+  p.shots.forEach(([g, c], i) => envs.forEach((e, k) => {
+    shots.push([g, c, k]);
+    labels.push(n > 1 ? { label: p.labels[i].label, sub: e.label.toUpperCase() } : p.labels[i]);
+    const po = p.post && p.post[i];
+    post.push(po && po.plan ? po : { env: p.cams[c].type === 'persp' ? [0, 0, 0] : rgbOf(e.params.sky.horizon) });
+  }));
+  // the page draws every tile of a call in one go: keep what fits its time, in order
+  const tris = Math.max(1, p.reply.triangles || 1), maxTiles = Math.max(n, Math.floor(tileBudget() / tris));
+  const notes = [];
+  if (shots.length > maxTiles) {
+    const keep = Math.floor(maxTiles / n) * n;
+    notes.push(`three draws ${keep} of ${shots.length} env tiles (${tris} triangles would not fit the page time): fewer views or one env draws the rest`);
+    shots.length = keep; labels.length = keep; post.length = keep;
+  }
+  p.shots = shots; p.labels = labels; p.post = post;
+  if (n > 1) { p.single = false; p.pack = { columns: n }; }
+  const { fog: _f, ...job } = p.job || {};
+  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }) };
+  const reply = { ...p.reply, env: envReply(envs) };
+  if (place || a.lighting !== undefined) reply.lighting = `env ${envs.map((e) => e.label).join(', ')} (sky, sun and shadow, haze, clouds; ${a.lighting !== undefined ? `lighting:"${a.lighting}" is not used with env` : 'replaces the lighting rig'})`;
+  delete reply.fog;
+  if (notes.length) reply.notes = [...(reply.notes || []), ...notes];
+  p.reply = reply;
+}
+
+/**
+ * The software preview of env: each environment mapped to the software's sky, fog and mood lighting, one sheet per
+ * environment stacked in a column (labelled with the env), and a note that says what was left out.
+ */
+export function softwareEnvPreview(engine, def0, a, software, envs, why = '') {
+  const ppm = Number(def0.scale ?? 32);
+  const replies = envs.map((e) => software(engine, def0, envSoftwareArgs(a, e, ppm)));
+  const first = replies[0];
+  let image = first.image;
+  if (replies.length > 1) {
+    const items = replies.map((r, i) => ({ img: decodePNG(Buffer.from(r.image)), label: envs[i].label }));
+    const sheet = packImages(items, { labels: true, checker: false, columns: 1 });
+    image = encodePNG(sheet.width, sheet.height, sheet.data);
+  }
+  const { image: _i, ...rest } = first;
+  return { image, ...rest, env: envReply(envs), renderer: why ? `software (${why})` : 'software', notes: [...(rest.notes || []), envSoftwareNote(envs, why)] };
 }

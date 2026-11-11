@@ -39,7 +39,8 @@ import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
-import { threePreview } from './preview3/model.js';
+import { threePreview, softwareEnvPreview } from './preview3/model.js';
+import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
@@ -1053,6 +1054,7 @@ export const MODEL_OPS = {
     const def = freshDef(this, getModel(this, a.name), source);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
+    if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note
     return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
@@ -1381,7 +1383,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     const r = sceneInstanceNodes(built, { mode: sceneMode, keep: zone ? zone.keep : null, meshBase: meshes.length });
     meshes.push(...r.meshes); nodes.push(...r.nodes);
     if (!nodes.length) throw new Error(zone ? `zone ${zone.name} has nothing in it` : 'model has no triangles to export');
-    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}) } };
+    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}), ...(built.scene.spec.environment ? { environment: built.scene.spec.environment } : {}) } };
     // a zone file carries the sockets of its own placements only
     if (zone && zone.keepPos && built.markers) built = { ...built, markers: built.markers.filter((k) => k.kind !== 'socket' || !k.data?.placement || zone.keepPos(k.pos)) };
     kitMeta.scene_sets = r.sets;

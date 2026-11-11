@@ -40,8 +40,8 @@ console.log(asset.meta.style, asset.meta.texel_density);            // from asse
 
 ## API
 
-All names are exported from the package root; the public modules are also importable on their own
-(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`). Nothing else is: the per-renderer
+All names are exported from the package root, except the environment (`/environment`, `/envpresets` only); the public modules are also importable on their own
+(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`, `/environment`, `/envpresets`). Nothing else is: the per-renderer
 record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and not in the `exports` map.
 
 | Function | What it does |
@@ -54,7 +54,83 @@ record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and n
 | `frameObject(camera, objectOrBox3, { view?, fov?, margin?, aspect?, fit? })` -> `{ target, position, distance, radius, fit }` | Put the camera where the whole object is in view. `view`: `iso` (default), `front`, `back`, `side`/`right`, `left`, `top`, `bottom`. `fit`: `'box'` (default) is the nearest distance at which all eight corners of the bounding box are in the frustum from that view, so a long asset fills the frame; `'sphere'` is the old view-independent bounding-sphere fit (a 10 x 1 x 1 asset fills about 45 % of the width). The web viewer does not use `frameObject` (it has its own 1.05 sphere fit), so its framing is unchanged. |
 | `whenIdle(rendererOrViewer, { timeout?, stable? })` -> `Promise<{ frames, losses }>` | Resolves when the picture is final. See "Idle". |
 | `contextState`, `onContextLost`, `onContextRestored`, `warmFrames`, `markFrame`, `registerBusy`, `isIdle`, `idleReport` | The pieces behind `whenIdle` and the context-loss recovery. |
+| `createEnvironment(preset \| { preset?, time?, ...overrides }, { tier?, time? })` (`/environment`) -> `{ apply(scene, renderer, camera?, { shadowCasters?, sky?, cloudSea? }), update(dt, camera?), set(overrides), fit(box \| null), attachBloom(postfx), setCloudLayer(mesh \| null), track(root), untrack(root), info(), dispose(), params, sky, cloudSea, sun, fill, fog, group }` | Sky, sun, shadow, haze, clouds, cloud sea, tone mapping, emissive boost and bloom for a time of day. See "Environment". |
+| `ENV_PRESETS`, `ENV_NAMES`, `ENV_TIERS`, `resolveEnvironment`, `applyOverrides`, `timeOfDay`, `envTier` (`/envpresets`) | The presets as plain data and the rules that resolve and check them (`/envpresets`, no three import). |
 | `disposeModel`, `disposeObject`, `sunDirection`, `sunVector`, `readMeta`, `isLinearFiltered`, `mountNodes`, `disposeRenderer`, `RIG_NAMES` | Helpers. |
+
+## Environment
+
+`createEnvironment` (subpath `@rusticstack/agent-art-three/environment`, not the root: the web viewer loads the root as one lazy namespace, and this module stays out of its chunk) makes a place look like a game at a time of day. Ten lines for a game:
+
+```js
+import * as THREE from 'three';
+import { createRenderer, loadAsset, createPostFX } from '@rusticstack/agent-art-three';
+import { createEnvironment } from '@rusticstack/agent-art-three/environment';
+const renderer = await createRenderer({ canvas: document.querySelector('canvas') });
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 3000);
+const place = await loadAsset('plaza.glb', { renderer });   // a scene exported by Agent Art
+scene.add(place.scene);
+const env = createEnvironment(place.meta.scene?.environment ?? 'pink_dusk', { tier: 'medium' });
+env.apply(scene, renderer, camera, { shadowCasters: place.scene });
+const fx = createPostFX({ renderer, scene, camera, ao: false }); await env.attachBloom(fx);
+renderer.setAnimationLoop(() => { env.update(1 / 60, camera); fx.render(); });
+```
+
+What it adds and changes (all of it given back by `dispose()`):
+
+- **Sky dome**: zenith / horizon / ground gradient, a sun disc with a glow, two or three layers of drifting clouds
+  (value-noise fbm projected on a sky plane, lit toward the sun) and stars at night. One `ShaderMaterial`, drawn first at the
+  far plane, never writing depth, never clipped by the near plane. It follows the camera; `apply(.., { sky: false })` hides it.
+- **Sun**: a `DirectionalLight` with one shadow map, not cascades. It covers `fit(box)` (a whole place; crisp up to about
+  200 m across) or follows the camera (`fit(null)`, the default): the area the camera looks at, `shadow.distance` across.
+  The centre is snapped to whole shadow texels so shadows do not shimmer when the camera moves. Soft PCF edges
+  (`shadow.softness` texels), `normalBias` of 1.25 texels and a tiny depth bias, so flat low-poly faces at grazing
+  angles do not acne. The light never goes below 15 degrees even when the sun disc does (dusk shadows stay readable,
+  not 50 m long).
+- **Fill**: a `HemisphereLight` (`ambient`) and image-based light made from the same sky (PMREM, no disc, no clouds), so
+  PBR materials pick up the time of day.
+- **Haze**: `scene.fog` is a `FogExp2` in the haze colour; built-in materials get three extra terms through
+  `onBeforeCompile` (their cache key gains `|agent-art-haze`): no haze nearer than `haze.start`, thinning with height
+  above `haze.height` (`falloff` per metre, the exact integral along the view ray) and a glow toward the sun
+  (`scatter`). Node materials and `ShaderMaterial`s keep plain `FogExp2`.
+- **Cloud sea**: a disc at `cloud_sea.height` (default -60 m) under the place, scrolling billows lit by the sun colour, soft
+  edges, fading into the horizon. Transparent, depth-tested, so an under-structure dips into it.
+- **Tone mapping and exposure** (`tone`, `exposure`), and an **emissive boost** (`emissive`, a multiplier on every
+  emissive material's intensity; night uses 2.2 so signs, lamps and windows carry the scene).
+- **Bloom** (`attachBloom(postfx)`): three's `UnrealBloomPass`, loaded with a dynamic `import()` on first use and
+  inserted before the PostFX's OutputPass; its glow is added to the colour only (the alpha channel stays the scene's).
+  Chosen over a hand-made glow because it is already in three's addons, costs nothing until used and stays out of the
+  viewer's bundle; tier `low` has no bloom and relies on the emissive boost alone.
+
+**Presets** (`ENV_PRESETS`, plain JSON): `noon`, `golden_hour`, `pink_dusk`, `night`, `overcast`. Override field by
+field: `{ preset: 'pink_dusk', sun: { elevation: 8 }, haze: { density: 0.004 } }`; `{ time: 18.5 }` blends the presets
+by the hour (0-24) and places the sun by it. Unknown names and fields throw, naming the valid ones. Lengths are metres.
+Colours are `'#rrggbb'`. The same file is the tool's (`src/preview3/envpresets.js` is a checked copy), so
+`art_model preview {env:"pink_dusk"}` shows what this function shows, and a scene's `environment` block
+(`<name>.scene.json` and the glb's `asset.extras.scene.environment`, read into `asset.meta.scene.environment`) is the
+argument to pass.
+
+**Tiers** (`ENV_TIERS`): `low` = 1024 shadow map, no bloom, one cloud layer, 3 noise octaves; `medium` (default) = 2048,
+bloom, two layers, 4 octaves; `high` = 4096, bloom, three layers, 5 octaves. Measured with
+`node packages/three/scripts/browser-tests.mjs --only envPerf --perf [--gpu]` (a ~100k-triangle place, 1280 x 720,
+`pink_dusk`, PostFX without AO, median of 30 frames each followed by a 1-pixel read):
+
+| | baseline (exterior_day rig, no PostFX) | low | medium | high |
+| --- | --- | --- | --- | --- |
+| AMD RX 9070 XT (ANGLE D3D11) | 1.2 ms | 1.2 ms | 1.8 ms | 1.3 ms |
+| SwiftShader (software GL, CPU) | 76-81 ms | 77-84 ms | 134 ms | 144-156 ms |
+
+On the desktop GPU every tier is within noise of the baseline. Software GL is a stand-in for a weak GPU: there `medium`
+costs about 1.7 times the baseline and `high` about 1.9 times (bloom and the bigger shadow map). No integrated GPU was
+measured; `medium` is the default because its work (a 2048 shadow map, a half-resolution bloom chain) is what WebGL 2
+on integrated graphics runs comfortably; drop to `low` on a mobile floor.
+
+**Extension point for volumetric clouds (X2)**: `setCloudLayer(mesh)` turns the dome's own cloud layer off and adds your
+mesh to the environment's group; `setCloudLayer(null)` puts the built-in layer back.
+
+Not done here: reflections (no planar or screen-space reflections; water and glass reflect only the sky's IBL), baked
+or screen-space AO beyond the PostFX's GTAO, volumetric light shafts, WebGPURenderer (the sky and sea are
+`ShaderMaterial`s; a TSL port is needed there).
 
 ## Why `three >=0.184 <0.188`
 
@@ -169,6 +245,8 @@ src/frame.js      frameObject
 src/views.js      pure camera maths (presets, spherical, framing distance); no three import
 src/dispose.js    disposeModel, disposeObject
 src/sun.js        sunDirection, sunVector
+src/environment.js createEnvironment (sky, sun, haze, clouds, cloud sea, bloom)
+src/envpresets.js  ENV_PRESETS, resolveEnvironment, timeOfDay, tiers (pure data, no three import)
 src/registry.js   INTERNAL: per-renderer record (not exported)
 src/aonoise.js    INTERNAL: seeded AO noise texture (not exported)
 types/            generated .d.ts of src/ (npm run types; checked for drift)

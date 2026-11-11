@@ -47,6 +47,14 @@
       "types": "./types/sun.d.ts",
       "default": "./src/sun.js"
     },
+    "./environment": {
+      "types": "./types/environment.d.ts",
+      "default": "./src/environment.js"
+    },
+    "./envpresets": {
+      "types": "./types/envpresets.d.ts",
+      "default": "./src/envpresets.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
