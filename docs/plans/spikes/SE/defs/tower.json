@@ -1,0 +1,15 @@
+{
+  "action": "create", "name": "se_tower", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "revolve", "segments": 28, "profile": [[0, 0], [170, 0], [170, 40, 12], [140, 64, 10], [0, 64]], "texture": "#eceae5" },
+    { "type": "cylinder", "r": 110, "h": 1088, "segments": 28, "at": [0, 64, 0], "texture": "#1d4a52" },
+    { "type": "cylinder", "r": 126, "h": 1088, "segments": 28, "at": [0, 64, 0], "texture": "#8fd4e0", "glass": true, "opacity": 0.4 },
+    { "type": "cylinder", "r": 138, "h": 10, "segments": 28, "at": [0, 180, 0], "texture": "#f6f4ef", "array": { "count": 9, "step": [0, 112, 0] } },
+    { "type": "box", "w": 12, "h": 1088, "d": 34, "bevel": 3, "at": [0, 64, 132], "texture": "#f6f4ef",
+      "array": { "count": 8, "rotate": [0, 45, 0], "about": [0, 0, 0] } },
+    { "type": "cylinder", "r": 131, "h": 14, "segments": 28, "at": [0, 600, 0], "texture": "#f08a3e", "material": { "emissive": { "color": "#ff9a4a", "strength": 2 } } },
+    { "type": "revolve", "segments": 28, "at": [0, 1152, 0], "profile": [[0, 0], [150, 0, 8], [180, 30, 10], [120, 70, 10], [40, 90], [0, 90]], "texture": "#f6f4ef" },
+    { "type": "cylinder", "r": 3, "h": 140, "segments": 6, "at": [0, 1242, 0], "texture": "#d9dcdf" },
+    { "type": "light", "kind": "point", "color": "#ff5a3a", "intensity": 1, "range": 80, "bulb": 4, "at": [0, 1384, 0] }
+  ]
+}

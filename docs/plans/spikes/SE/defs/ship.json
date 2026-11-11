@@ -1,0 +1,4 @@
+{
+  "action": "create", "name": "se_ship", "overwrite": true, "template": "fighter", "seed": 7, "length": 448, "rigged": false,
+  "textures": "flat"
+}

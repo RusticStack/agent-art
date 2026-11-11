@@ -1,0 +1,14 @@
+{
+  "action": "create", "name": "se_tree_blossom", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "tube", "curve": "catmull", "path": [[0, 0, 0], [6, 40, 2], [-4, 80, -2], [4, 110, 0]], "r": 9, "r_end": 4, "sides": 7, "segments": 3, "texture": "#4a3a34" },
+    { "type": "tube", "curve": "catmull", "path": [[0, 70, 0], [-30, 100, 10], [-58, 120, 18]], "r": 4, "r_end": 2, "sides": 6, "segments": 3, "texture": "#4a3a34" },
+    { "type": "tube", "curve": "catmull", "path": [[2, 80, 0], [30, 104, -12], [56, 118, -20]], "r": 4, "r_end": 2, "sides": 6, "segments": 3, "texture": "#4a3a34" },
+    { "type": "tube", "curve": "catmull", "path": [[0, 90, 0], [10, 116, 30], [14, 130, 50]], "r": 3.5, "r_end": 2, "sides": 6, "segments": 3, "texture": "#4a3a34" },
+    { "type": "rock", "w": 96, "h": 52, "d": 84, "seed": 3, "detail": 1, "rough": 0.3, "flat_top": 0, "at": [0, 110, 0], "texture": "#f2a6c4" },
+    { "type": "rock", "w": 64, "h": 40, "d": 60, "seed": 5, "detail": 1, "rough": 0.3, "flat_top": 0, "at": [-56, 108, 18], "texture": "#e98bb3" },
+    { "type": "rock", "w": 60, "h": 38, "d": 56, "seed": 7, "detail": 1, "rough": 0.3, "flat_top": 0, "at": [54, 106, -20], "texture": "#f7bfd5" },
+    { "type": "rock", "w": 52, "h": 34, "d": 52, "seed": 9, "detail": 1, "rough": 0.3, "flat_top": 0, "at": [12, 122, 48], "texture": "#e98bb3" },
+    { "type": "rock", "w": 50, "h": 30, "d": 48, "seed": 11, "detail": 1, "rough": 0.3, "flat_top": 0, "at": [0, 150, -6], "texture": "#f7bfd5" }
+  ]
+}

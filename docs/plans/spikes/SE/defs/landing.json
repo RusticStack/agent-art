@@ -1,0 +1,13 @@
+{
+  "action": "create", "name": "se_landing", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "cylinder", "r": 280, "h": 32, "segments": 40, "at": [0, -32, 0], "faces": { "top": "#d9dad8", "side": "#f4f2ee", "bottom": "#c9ccd0" } },
+    { "type": "cylinder", "r": 284, "h": 8, "segments": 40, "at": [0, -42, 0], "texture": "#2fa7a0" },
+    { "type": "cylinder", "r": 280, "r_bottom": 90, "h": 200, "segments": 40, "at": [0, -242, 0], "texture": "#cfd3d6" },
+    { "type": "landing_pad", "w": 440, "round": true, "mark": "07", "lights": 12, "color": "#c9cbcc", "line": "#f08a3e", "light_color": "#ffb070", "at": [0, 0, 0] },
+    { "type": "box", "w": 240, "h": 30, "d": 128, "at": [-390, -30, 0], "faces": { "top": "#e4e1da", "side": "#f4f2ee" } },
+    { "type": "box", "w": 240, "h": 6, "d": 132, "at": [-390, -40, 0], "texture": "#2fa7a0" },
+    { "type": "tube", "path": [[-510, 36, -62], [-270, 36, -62]], "r": 2.5, "sides": 8, "texture": "#f6f4ef", "mirror": "z" },
+    { "type": "box", "w": 4, "h": 36, "d": 4, "at": [-500, 0, -62], "texture": "#d9dcdf", "array": { "count": 8, "step": [32, 0, 0] }, "mirror": "z" }
+  ]
+}
