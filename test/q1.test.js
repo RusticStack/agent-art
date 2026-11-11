@@ -178,7 +178,9 @@ test('sockets: same-named sockets (mirrored, repeated, layout instances) never b
     assert.match(x.r.socket_note, /hp_wing is a mirrored pair: the nodes are hp_wing_l \(\+x\) and hp_wing_r \(-x\)/);
     const l = x.json.nodes.find((n) => n.name === 'hp_wing_l'), r = x.json.nodes.find((n) => n.name === 'hp_wing_r');
     assert.ok(l.translation[0] > 0 && r.translation[0] < 0, 'the +x copy is _l');
-    assert.equal(l.extras.socket, 'hp_wing');
+    // extras.socket is the node's own socket name (unique); socket_group keeps the shared key of the pair
+    assert.equal(l.extras.socket, 'hp_wing_l');
+    assert.equal(l.extras.socket_group, 'hp_wing');
   }
   // the old form: unchanged (two nodes of one name, as before)
   assert.deepEqual(names(exportTo(e, 'wingpair', { socket_prefix: true }).json).filter((n) => /hp_wing/.test(n)), ['socket_hp_wing', 'socket_hp_wing']);
@@ -612,6 +614,9 @@ test('mirror on an assembly: copies on the other side, or a refusal that says wh
   e.run('model_create', { ...base, overwrite: true, parts: [...base.parts, { type: 'landing_gear', at: [20, 0, 0], mirror: 'x' }, { type: 'gun_pod', at: [-30, 0, 0], mirror: 'x' }] });
   const gp = e.run('model_info', { name: 'm' }).bounds_px;
   assert.ok(gp.max[0] > 25 && gp.min[0] < -25);
+  // the mirrored marker sockets: extras.socket is each node's own final name, so a lookup finds one node
+  const gs = exportTo(e, 'm', { socket_prefix: false }).json.nodes.filter((n) => n.extras?.socket);
+  assert.ok(gs.length >= 2 && gs.every((n) => n.extras.socket === n.name), JSON.stringify(gs.map((n) => [n.name, n.extras.socket])));
   // a named assembly is a rig node: the mirrored side is a second assembly with its own name (it built before, ignoring mirror)
   const named = e.run('model_create', { ...base, overwrite: true, parts: [...base.parts, { type: 'engine', name: 'eng', at: [30, 0, 0], r: 6, len: 20, mirror: 'x' }] });
   assert.match(named.style_notes.join(' '), /part 1 \(engine "eng"\): mirror x builds a second engine "eng_r" at the mirrored position/);

@@ -1,0 +1,65 @@
+[
+ {
+  "ship": "twinboom",
+  "triangles": 9572,
+  "materials": 24,
+  "warnings": [
+   "texture decal_text_K7_e5622b_5x7_0_0 is 11x7 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
+  ],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 135 px, track 144 px; struts 35 px-48.08 px long, 4.56 px thick; centre of mass z 2.53 px, 42.53 px ahead of the main legs, 42.53 px inside the stance"
+  ]
+ },
+ {
+  "ship": "manta",
+  "triangles": 10054,
+  "materials": 21,
+  "warnings": [
+   "texture decal_text_M_2_34507a_5x7_0_0 is 16x7 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
+  ],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 146 px, track 108 px; struts 42.58 px-49.12 px long, 6.48 px thick; centre of mass z -35.71 px, 14.29 px ahead of the main legs, 14.29 px inside the stance"
+  ]
+ },
+ {
+  "ship": "lancer",
+  "triangles": 7038,
+  "materials": 21,
+  "warnings": [],
+  "stance": [
+   "3 legs (custom): every foot at y 0 px (level); wheelbase 159 px, track 88 px; struts 50 px-58.3 px long, 5.76 px thick; centre of mass z -38.56 px, 15.44 px ahead of the main legs, 15.44 px inside the stance"
+  ]
+ },
+ {
+  "ship": "delta (review c1)",
+  "triangles": 8158,
+  "materials": 21,
+  "warnings": [
+   "texture decal_text_NO_STEP_1b2a30_3x5_0_0 is 27x5 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
+  ],
+  "stance": [
+   "3 legs (tricycle): every foot at y 0 m (level); wheelbase 6.24 m, track 1.35 m; struts 1.56 m-1.65 m long, 0.29 m thick; centre of mass z -1.46 m, 0.94 m ahead of the main legs, 0.57 m inside the stance"
+  ]
+ },
+ {
+  "ship": "asym (review c2)",
+  "triangles": 9142,
+  "materials": 22,
+  "warnings": [
+   "gear gear: the centre of mass (z -0.78 m) is only 0.06 m inside the stance; the ship would tip over. Fix: move the main legs out (legs:[[x,z],..]) or the heavy parts inboard",
+   "texture decal_text_NO_STEP_1d2c44_3x5_0_0 is 27x5 (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)"
+  ],
+  "stance": [
+   "3 legs (custom): every foot at y 0 m (level); wheelbase 8 m, track 2.4 m; struts 1.4 m-1.71 m long, 0.14 m thick; centre of mass z -0.78 m, 0.02 m ahead of the main legs, 0.06 m inside the stance"
+  ]
+ },
+ {
+  "ship": "hauler (review c3)",
+  "triangles": 9356,
+  "materials": 17,
+  "warnings": [],
+  "stance": [
+   "4 legs (quad): every foot at y 0 m (level); wheelbase 9.54 m, track 3.15 m; struts 2.33 m-2.36 m long, 0.58 m thick; centre of mass z -0.03 m, 4.47 m ahead of the main legs, 1.52 m inside the stance"
+  ]
+ }
+]
