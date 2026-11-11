@@ -310,6 +310,7 @@ async function renderEnv(job) {
   job.shots.forEach(([g, c, e], i) => { if (!byGlb.has(g)) byGlb.set(g, []); byGlb.get(g).push([c, e ?? 0, i]); });
   const timing = { load: 0, draw: 0 };
   const infos = /** @type {Record<string, any>} */ ({});
+  let emissive = 0;   // emissive materials in the models (a night environment needs some)
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
@@ -319,6 +320,7 @@ async function renderEnv(job) {
     try {
       for (const gi of job.extras || []) extras.push(await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] }));
       const roots = [asset.scene, ...extras.map((x) => x.scene)];
+      asset.scene.traverse((o) => { for (const m of /** @type {any[]} */ ([]).concat(/** @type {any} */ (o).material ?? [])) if (m.emissive && m.emissive.getHex() && (m.emissiveIntensity ?? 1) > 0) emissive++; });
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
       const diag = box.getSize(new Vector3()).length() || 1;
       const envIdx = [...new Set(list.map((/** @type {number[]} */ x) => x[1]))];
@@ -376,7 +378,7 @@ async function renderEnv(job) {
   const idleMs = performance.now() - ti;
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
-    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos,
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive,
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }

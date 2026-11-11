@@ -181,4 +181,102 @@ describe('createEnvironment', () => {
     expect(/** @type {any} */ (env.sky.material).uniforms.uSunDisc.value).toBe(0);
     env.dispose();
   });
+
+  /** Is the ground point under the look point inside the sun's shadow camera (depth range and lateral box)? */
+  const covers = (env, pos, look) => {
+    const c = new PerspectiveCamera(50, 1, 0.1, 5000);
+    c.position.set(...pos); c.lookAt(...look); c.updateMatrixWorld();
+    env.update(0, c);
+    const s = env.sun.shadow.camera, sp = env.sun.position, dir = sp.clone().sub(env.sun.target.position).normalize();
+    const g = new Vector3(look[0], 0, look[2]);
+    const depth = sp.clone().sub(g).dot(dir);
+    // lateral: the ground point in the light's frame, against the half-width
+    const up = Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+    const lx = new Vector3().crossVectors(up, dir).normalize(), ly = new Vector3().crossVectors(dir, lx);
+    const d = g.clone().sub(env.sun.target.position);
+    return { depth: depth >= s.near && depth <= s.far, lateral: Math.abs(d.dot(lx)) <= s.right && Math.abs(d.dot(ly)) <= s.top, half: s.right };
+  };
+
+  it('review 1: the camera-following shadow reaches the ground from eye level to a 5 km overview', () => {
+    const env = createEnvironment('noon');
+    for (const [label, pos, look] of [['eye', [0, 1.7, 20], [0, 1.7, 0]], ['game', [0, 18, 24], [0, 0, 0]], ['E1 aerial', [53.1, 42.2, 57.8], [10.3, 1.25, 0]],
+      ['200 m', [0, 200, 200], [0, 0, 0]], ['400 m flyover', [0, 400, 400], [0, 0, 0]], ['5 km overview', [0, 1500, 2500], [0, 0, 0]], ['level flyover', [0, 400, 0], [0, 400, -100]]]) {
+      const r = covers(env, /** @type {any} */ (pos), label === 'level flyover' ? [0, 0, -0.01 - 0] : /** @type {any} */ (look));
+      if (label === 'level flyover') { expect(r.depth, label).toBe(true); continue; }   // looking level: the footprint below
+      expect(r.depth && r.lateral, `${label}: ${JSON.stringify(r)}`).toBe(true);
+    }
+    env.dispose();
+  });
+
+  it('review 5: the following shadow grows in 1.5x steps, so a dolly keeps the texel grid', () => {
+    const env = createEnvironment('noon');
+    const halves = new Set();
+    for (let z = 20; z <= 400; z += 2.5) halves.add(+covers(env, [0, z, z], [0, 0, 0]).half.toFixed(4));
+    for (const h of halves) expect(h === 150 || Math.abs(Math.log(h / 5) / Math.log(1.5) - Math.round(Math.log(h / 5) / Math.log(1.5))) < 1e-3, `${h}`).toBe(true);
+    expect(halves.size).toBeLessThan(8);
+    env.dispose();
+  });
+
+  it('review 2: a day cycle never jumps: light, colour, direction, fill and sky change little between t and t + 0.02 h, midnight included', () => {
+    const env = createEnvironment({ time: 0 });
+    const sample = () => {
+      const d = env.sun.position.clone().sub(env.sun.target.position).normalize().multiplyScalar(env.sun.intensity);
+      const c = env.sun.color.clone().multiplyScalar(env.sun.intensity);
+      const sky = /** @type {any} */ (env.sky.material).uniforms;
+      return { d, c: [c.r, c.g, c.b], fill: env.fill.intensity, sky: [sky.uZenith.value, sky.uHorizon.value].flatMap((x) => [x.r, x.g, x.b]), glow: sky.uSunGlow.value * Math.max(0, sky.uSunDir.value.y + 0.06) };
+    };
+    let prev = null, worst = { d: 0, c: 0, fill: 0, sky: 0, glow: 0 }, at = {};
+    for (let i = 0; i <= 1210; i++) {   // 0 .. 24.2 h: wraps past midnight
+      env.set({ time: i * 0.02 });
+      const s = sample();
+      if (prev) {
+        const j = { d: s.d.distanceTo(prev.d), c: Math.max(...s.c.map((v, k) => Math.abs(v - prev.c[k]))), fill: Math.abs(s.fill - prev.fill), sky: Math.max(...s.sky.map((v, k) => Math.abs(v - prev.sky[k]))), glow: Math.abs(s.glow - prev.glow) };
+        for (const k of Object.keys(j)) if (j[k] > worst[k]) { worst[k] = j[k]; at[k] = +(i * 0.02).toFixed(2); }
+      }
+      prev = s;
+    }
+    expect(worst.d, `light vector, worst at ${at.d} h`).toBeLessThan(0.12);
+    expect(worst.c, `light colour, worst at ${at.c} h`).toBeLessThan(0.12);
+    expect(worst.fill, `fill, worst at ${at.fill} h`).toBeLessThan(0.02);
+    expect(worst.sky, `sky colour, worst at ${at.sky} h`).toBeLessThan(0.05);   // linear rgb per 1.2 min (the steepest blend, dawn, is 0.035)
+    expect(worst.glow, `sun glow, worst at ${at.glow} h`).toBeLessThan(0.02);
+    env.dispose();
+  });
+
+  it('review 3: set({time}) every frame neither rebuilds the sky lighting each frame nor walks the scene; overrides survive', () => {
+    const { root } = model();
+    scene.add(root);
+    const env = createEnvironment({ time: 6, haze: { density: 0.01 } }, { iblInterval: 1 });
+    env.apply(scene, /** @type {any} */ (renderer), new PerspectiveCamera());
+    const builds0 = env.info().pmremBuilds;
+    const walk = vi.spyOn(scene, 'traverse');
+    for (let f = 0; f < 600; f++) { env.set({ time: 6 + f * 0.01 }); env.update(1 / 60); }   // 10 s of a fast day cycle
+    expect(walk).not.toHaveBeenCalled();
+    const builds = env.info().pmremBuilds - builds0;
+    expect(builds).toBeGreaterThan(0);
+    expect(builds).toBeLessThanOrEqual(11);   // at most one per second of update() time
+    expect(env.params.haze.density).toBe(0.01);   // the override is kept across hours
+    expect(env.fog.density).toBe(0.01);
+    expect(() => env.set({ time: 'noon' })).toThrow(/hour/);
+    env.dispose();
+  });
+
+  it('review 6: attachBloom is idempotent; clouds.layers sets the count, the tier caps it', async () => {
+    const passes = ['render', 'output'];
+    const composer = { passes, renderTarget1: { width: 64, height: 48 }, insertPass: (/** @type {any} */ p, /** @type {number} */ i) => passes.splice(i, 0, p), removePass: (/** @type {any} */ p) => passes.splice(passes.indexOf(p), 1) };
+    const env = createEnvironment('night');
+    const a = await env.attachBloom(/** @type {any} */ ({ composer })), b = await env.attachBloom(/** @type {any} */ ({ composer }));
+    expect(passes.length).toBe(4);   // two PostFX objects sharing a composer: one pass each (a stand-in)
+    const fx = /** @type {any} */ ({ composer: { ...composer, passes: ['r', 'o'] } });
+    fx.composer.insertPass = (/** @type {any} */ p, /** @type {number} */ i) => fx.composer.passes.splice(i, 0, p);
+    const c1 = await env.attachBloom(fx), c2 = await env.attachBloom(fx);
+    expect(c1).toBe(c2);
+    expect(fx.composer.passes.length).toBe(3);
+    expect(a).not.toBe(b);
+    env.dispose();
+    expect(createEnvironment({ preset: 'noon', clouds: { layers: 1 } }, { tier: 'high' }).info().cloudLayers).toBe(1);
+    expect(createEnvironment('noon', { tier: 'high' }).info().cloudLayers).toBe(3);
+    expect(createEnvironment('noon', { tier: 'low' }).info().cloudLayers).toBe(1);
+    expect(createEnvironment({ preset: 'noon', clouds: { layers: 0 } }).info().cloudLayers).toBe(0);
+  });
 });

@@ -55,6 +55,10 @@
       "types": "./types/envpresets.d.ts",
       "default": "./src/envpresets.js"
     },
+    "./envhaze": {
+      "types": "./types/envhaze.d.ts",
+      "default": "./src/envhaze.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

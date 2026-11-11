@@ -28,7 +28,7 @@ export function previewRenderer(def, a = {}) {
 /** Options that only the software preview draws: the three.js preview falls back to it, with this note. */
 export function softwareOnly(a) {
   if (a.channel !== undefined) return 'channel views are software-only';
-  if (a.mood) return 'mood lighting is software-only';
+  if (a.mood && (a.env === undefined || a.env === null)) return 'mood lighting is software-only';   // with env, mood steers the preset (env.js)
   return null;
 }
 

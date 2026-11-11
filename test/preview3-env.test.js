@@ -13,7 +13,7 @@ import { decodePNG } from '../src/png.js';
 import { parseGLB } from '../src/gltfcheck.js';
 import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
 import { previewRenderer } from '../src/preview3/options.js';
-import { envList, envSoftwareArgs, envWithPlaceOptions, TIMES } from '../src/preview3/env.js';
+import { envList, envSoftwareArgs, envWithPlaceOptions, envNightNote, TIMES } from '../src/preview3/env.js';
 import { ENV_PRESETS } from '../src/preview3/envpresets.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,6 +62,38 @@ test('env values: a name, "times", a list, overrides; unknown names and fields a
   assert.deepEqual(s.sky, { top: ENV_PRESETS.night.sky.zenith, horizon: ENV_PRESETS.night.sky.horizon, ground: ENV_PRESETS.night.sky.ground });
   assert.equal(s.fog.density, ENV_PRESETS.night.haze.density / 32);
   assert.equal(s.mood.key.color, ENV_PRESETS.night.sun.color);
+});
+
+test('review 7: mood steers the preset in three.js (key -> sun, ambient -> fill, mood.sky -> sky); the call\'s own sky wins', () => {
+  const mood = { key: { dir: [0, 1, 1], color: '#ffaa66', strength: 1.2 }, ambient: 0.4, ambient_color: '#334466', fill: { color: '#221133' }, sky: { top: '#000011', horizon: '#ff8844' } };
+  const [m] = envWithPlaceOptions(envList('noon'), { mood }, 32);
+  assert.equal(m.params.sun.color, '#ffaa66');
+  assert.equal(m.params.sun.elevation, 45);
+  assert.equal(m.params.sun.azimuth, 0);
+  assert.equal(m.params.sun.intensity, 2.4);
+  assert.deepEqual([m.params.ambient.intensity, m.params.ambient.sky, m.params.ambient.ground], [0.6, '#334466', '#221133']);
+  assert.deepEqual([m.params.sky.zenith, m.params.sky.horizon], ['#000011', '#ff8844']);
+  assert.equal(m.label, 'noon*');
+  const [w] = envWithPlaceOptions(envList('noon'), { mood, sky: { top: '#123456' } }, 32);
+  assert.equal(w.params.sky.zenith, '#123456', 'the place sky option wins over mood.sky');
+  assert.equal(w.params.sky.horizon, ENV_PRESETS.noon.sky.horizon);
+  assert.equal(envWithPlaceOptions(envList('noon'), { mood: 'dusk' }, 32)[0].label, 'noon', 'a named mood leaves the preset alone');
+});
+
+test('review 10: a night env over a place with no emissive material says so; with one, or by day, it does not', async () => {
+  class Counting extends RecordingService {
+    constructor(n) { super(); this.n = n; }
+    async render(glbs, opts) { return { ...(await super.render(glbs, opts)), emissive: this.n }; }
+  }
+  for (const [n, env, want] of [[0, 'night', true], [2, 'night', false], [0, 'noon', false], [0, 'times', true]]) {
+    const old = setPreviewService(new Counting(n));
+    try {
+      const e = new Engine({ home: tmp() });
+      place(e);
+      const r = await e.run('model_preview', { name: 'plaza', views: EYE, size: 64, env });
+      assert.equal((r.notes || []).some((s) => s === envNightNote), want, `${env} with ${n} emissive: ${JSON.stringify(r.notes)}`);
+    } finally { setPreviewService(old); }
+  }
 });
 
 test('env picks the three.js preview by default; without env nothing changes', () => {

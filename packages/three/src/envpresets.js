@@ -35,25 +35,25 @@
 export const ENV_PRESETS = {
   noon: {
     sky: { zenith: '#3d82d6', horizon: '#cfe3f4', ground: '#a9bccd' },
-    sun: { azimuth: 35, elevation: 62, color: '#fff4e2', intensity: 2.6, size: 1.6, glow: 0.35 },
-    ambient: { sky: '#bcd5ff', ground: '#a5967f', intensity: 0.7 },
+    sun: { azimuth: 35, elevation: 62, color: '#fff4e2', intensity: 2.3, size: 1.6, glow: 0.35 },
+    ambient: { sky: '#bcd5ff', ground: '#a5967f', intensity: 0.55 },
     ibl: 0.45,
     haze: { color: '#d3e4f2', density: 0.002, start: 25, height: 0, falloff: 0.012, scatter: 0.2 },
-    clouds: { coverage: 0.38, color: '#ffffff', shade: '#c4d1e0', opacity: 0.9, speed: 4, scale: 1, layers: 2 },
-    cloud_sea: { on: true, height: -60, color: '#f6f9fc', shade: '#a8bbd0', coverage: 0.7, scale: 1, speed: 2, radius: 2500 },
-    stars: 0, exposure: 1.0, tone: 'neutral',
+    clouds: { coverage: 0.38, color: '#ffffff', shade: '#c4d1e0', opacity: 0.9, speed: 4, scale: 1, layers: 3 },
+    cloud_sea: { on: true, height: -60, color: '#e6edf5', shade: '#8ea5bf', coverage: 0.7, scale: 1, speed: 2, radius: 2500 },
+    stars: 0, exposure: 0.9, tone: 'neutral',
     bloom: { strength: 0.15, radius: 0.3, threshold: 0.95 },
     emissive: 1,
     shadow: { on: true, distance: 90, softness: 1.5 },
   },
   golden_hour: {
     sky: { zenith: '#5a7db6', horizon: '#ffcd91', ground: '#d8a57b' },
-    sun: { azimuth: 250, elevation: 9, color: '#ffae5a', intensity: 3.0, size: 2.2, glow: 0.8 },
-    ambient: { sky: '#ffd5a8', ground: '#6b5848', intensity: 0.5 },
-    ibl: 0.5,
-    haze: { color: '#f2c191', density: 0.003, start: 20, height: 0, falloff: 0.012, scatter: 0.55 },
-    clouds: { coverage: 0.45, color: '#ffe0b5', shade: '#b48a86', opacity: 0.9, speed: 4, scale: 1, layers: 2 },
-    cloud_sea: { on: true, height: -60, color: '#ffe1bd', shade: '#b68a7c', coverage: 0.72, scale: 1, speed: 2, radius: 2500 },
+    sun: { azimuth: 250, elevation: 9, color: '#ffae5a', intensity: 3.4, size: 2.2, glow: 0.8 },
+    ambient: { sky: '#aab6e2', ground: '#6b5848', intensity: 0.5 },
+    ibl: 0.35,
+    haze: { color: '#d9c3c2', density: 0.0018, start: 20, height: 0, falloff: 0.012, scatter: 0.4 },
+    clouds: { coverage: 0.45, color: '#ffe0b5', shade: '#b48a86', opacity: 0.9, speed: 4, scale: 1, layers: 3 },
+    cloud_sea: { on: true, height: -60, color: '#d9bba9', shade: '#7f6168', coverage: 0.72, scale: 1, speed: 2, radius: 2500 },
     stars: 0, exposure: 1.05, tone: 'neutral',
     bloom: { strength: 0.25, radius: 0.35, threshold: 0.92 },
     emissive: 1.2,
@@ -61,12 +61,12 @@ export const ENV_PRESETS = {
   },
   pink_dusk: {
     sky: { zenith: '#7e70b4', horizon: '#ffb9a9', ground: '#eaa6aa' },
-    sun: { azimuth: 255, elevation: 4, color: '#ff9b7d', intensity: 2.6, size: 2.6, glow: 1.0 },
-    ambient: { sky: '#f4b8c8', ground: '#5d4a66', intensity: 0.5 },
-    ibl: 0.5,
-    haze: { color: '#f5b6b2', density: 0.0035, start: 15, height: 0, falloff: 0.01, scatter: 0.65 },
-    clouds: { coverage: 0.5, color: '#ffc6c2', shade: '#9a7fae', opacity: 0.9, speed: 3, scale: 1, layers: 2 },
-    cloud_sea: { on: true, height: -60, color: '#f8c5c6', shade: '#9a80aa', coverage: 0.75, scale: 1, speed: 2, radius: 2500 },
+    sun: { azimuth: 255, elevation: 4, color: '#ff9b7d', intensity: 3.2, size: 2.6, glow: 1.0 },
+    ambient: { sky: '#a3a9df', ground: '#5d4a66', intensity: 0.4 },
+    ibl: 0.35,
+    haze: { color: '#d4b0c6', density: 0.002, start: 15, height: 0, falloff: 0.01, scatter: 0.4 },
+    clouds: { coverage: 0.5, color: '#ffc6c2', shade: '#9a7fae', opacity: 0.9, speed: 3, scale: 1, layers: 3 },
+    cloud_sea: { on: true, height: -60, color: '#d2abbe', shade: '#65537f', coverage: 0.75, scale: 1, speed: 2, radius: 2500 },
     stars: 0.08, exposure: 1.1, tone: 'neutral',
     bloom: { strength: 0.35, radius: 0.35, threshold: 0.88 },
     emissive: 1.4,
@@ -78,7 +78,7 @@ export const ENV_PRESETS = {
     ambient: { sky: '#3a5088', ground: '#121826', intensity: 0.75 },
     ibl: 0.35,
     haze: { color: '#1a2744', density: 0.003, start: 15, height: 0, falloff: 0.01, scatter: 0.15 },
-    clouds: { coverage: 0.3, color: '#38476a', shade: '#121a2e', opacity: 0.6, speed: 3, scale: 1, layers: 2 },
+    clouds: { coverage: 0.3, color: '#38476a', shade: '#121a2e', opacity: 0.6, speed: 3, scale: 1, layers: 3 },
     cloud_sea: { on: true, height: -60, color: '#26355a', shade: '#0b1222', coverage: 0.7, scale: 1, speed: 2, radius: 2500 },
     stars: 0.9, exposure: 1.35, tone: 'neutral',
     bloom: { strength: 0.55, radius: 0.3, threshold: 0.7 },
@@ -91,7 +91,7 @@ export const ENV_PRESETS = {
     ambient: { sky: '#d6dce0', ground: '#7d8082', intensity: 1.4 },
     ibl: 0.9,
     haze: { color: '#c4cbd1', density: 0.005, start: 10, height: 0, falloff: 0.008, scatter: 0.05 },
-    clouds: { coverage: 0.95, color: '#ccd2d8', shade: '#8e98a3', opacity: 1, speed: 3, scale: 1.4, layers: 2 },
+    clouds: { coverage: 0.95, color: '#ccd2d8', shade: '#8e98a3', opacity: 1, speed: 3, scale: 1.4, layers: 3 },
     cloud_sea: { on: true, height: -60, color: '#c9ced3', shade: '#8a939c', coverage: 0.85, scale: 1, speed: 2, radius: 2500 },
     stars: 0, exposure: 1.0, tone: 'neutral',
     bloom: { strength: 0.12, radius: 0.3, threshold: 0.95 },
@@ -115,11 +115,18 @@ export const ENV_TIERS = {
 };
 
 /**
- * timeOfDay keyframes (hours): the presets the 0-24 h blend passes through. The sun's direction is computed from
- * the hour instead of blended (it rises in the east, azimuth 90, and sets in the west, 270); between 20.5 and 5 h it is
- * the night preset's moon.
- * @type {[number, EnvName][]}
+ * timeOfDay keyframes (hours): the presets the 0-24 h blend passes through. The light's direction follows the hour instead
+ * of being blended: the sun rises in the east (azimuth 90) and sets in the west (270) on SUN_DAY, the moon on MOON.
  */
+/** Sun elevation by the hour (degrees): matches the presets at their keyframes (pink dawn 4, golden 9, noon 62). */
+/** @type {number[][]} */
+const SUN_DAY = [[5, -4], [6.3, 4], [7.3, 9], [10, 55], [12, 62], [15, 55], [17.6, 9], [19, 4], [20, -4]];
+/** Moon elevation by the hour (20 h to 5 h the next day, hours past midnight + 24). */
+/** @type {number[][]} */
+const MOON = [[20, -4], [21.5, 15], [24, 38], [27, 30], [28.5, 12], [29, -4]];
+/** Piecewise-linear value of a keyed path. @param {number[][]} keys @param {number} x */
+const along = (keys, x) => { let i = 0; while (i < keys.length - 2 && keys[i + 1][0] <= x) i++; const [x0, y0] = keys[i], [x1, y1] = keys[i + 1]; return y0 + (y1 - y0) * Math.max(0, Math.min(1, (x - x0) / (x1 - x0))); };
+/** @type {[number, EnvName][]} */
 const KEYS = [[0, 'night'], [5, 'night'], [6.3, 'pink_dusk'], [7.3, 'golden_hour'], [10, 'noon'], [15, 'noon'], [17.6, 'golden_hour'], [19, 'pink_dusk'], [20.5, 'night'], [24, 'night']];
 
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -168,14 +175,16 @@ export function timeOfDay(hour) {
   const [h0, n0] = KEYS[i], [h1, n1] = KEYS[i + 1];
   const t = h1 > h0 ? (h - h0) / (h1 - h0) : 0;
   const p = /** @type {EnvParams} */ ({ name: `time ${+h.toFixed(2)}`, ...mixParams(clone(ENV_PRESETS[n0]), clone(ENV_PRESETS[n1]), t) });
-  if (h >= 5.6 && h <= 19.8) {
-    // day: the sun follows the hour (east at 6 h, south at 12 h, west at 18 h), a little below the horizon at the ends
-    const k = (h - 6) / 12;
-    p.sun.elevation = +(-2 + 64 * Math.sin(Math.PI * Math.max(0, Math.min(1, k)))).toFixed(2);
-    if (k < 0 || k > 1) p.sun.elevation = -2;
-    p.sun.azimuth = +((((90 - 180 * k) % 360) + 360) % 360).toFixed(2);
-  } else p.sun = clone(ENV_PRESETS.night.sun);
-  return p;
+  // the light: the sun from 5 to 20 h, the moon (the night preset's colour, size and strength) the rest of the night. Both
+  // follow their own elevation paths and are 4 degrees below the horizon at the hand-over, where the light, the sky glow and
+  // the haze's sun glow are all zero: nothing jumps (the environment fades the light in from -1 to 3 degrees).
+  if (h >= SUN_DAY[0][0] && h <= SUN_DAY[SUN_DAY.length - 1][0]) {
+    p.sun.elevation = +along(SUN_DAY, h).toFixed(3);
+    p.sun.azimuth = +((((90 - (180 * (h - 6)) / 12) % 360) + 360) % 360).toFixed(3);
+  } else {
+    const hm = h < SUN_DAY[SUN_DAY.length - 1][0] ? h + 24 : h;
+    p.sun = { ...clone(ENV_PRESETS.night.sun), elevation: +along(MOON, hm).toFixed(3), azimuth: +((((90 - (180 * (hm - 20)) / 9) % 360) + 360) % 360).toFixed(3) };
+  }  return p;
 }
 
 /**

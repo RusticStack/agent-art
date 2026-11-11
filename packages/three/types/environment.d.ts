@@ -6,6 +6,17 @@
  * @returns {Environment}
  */
 export function createEnvironment(input?: string | Record<string, any>, opts?: EnvironmentOptions): Environment;
+/**
+ * The haze as GLSL, for your own ShaderMaterial (built-in materials get it automatically): put parsVertex / parsFragment
+ * with your declarations, vertex after mvPosition is computed, fragment at the end of main(); define USE_FOG and FOG_EXP2,
+ * declare fogColor / fogDensity (or set fog: true) and share env.hazeUniforms. Node materials: envhaze.js.
+ */
+export const HAZE_CHUNKS: Readonly<{
+    parsVertex: "#include <fog_pars_vertex>\n#ifdef USE_FOG\nvarying vec3 vAaHazeRel;\n#endif";
+    vertex: "#include <fog_vertex>\n#ifdef USE_FOG\nvAaHazeRel = (vec4(mvPosition.xyz, 0.0) * viewMatrix).xyz;\n#endif";
+    parsFragment: "#include <fog_pars_fragment>\n#ifdef USE_FOG\nvarying vec3 vAaHazeRel;\nuniform float uAaHazeStart; uniform float uAaHazeBase; uniform float uAaHazeFalloff;\nuniform vec3 uAaHazeSunDir; uniform vec3 uAaHazeSunColor; uniform float uAaHazeScatter;\n#endif";
+    fragment: "#ifdef USE_FOG\n  {\n    float hzLen = length(vAaHazeRel);\n    float hzDist = max(hzLen - uAaHazeStart, 0.0);\n    float hzK = uAaHazeFalloff;\n    float hzA = hzK > 0.0 ? min(exp(-hzK * (cameraPosition.y - uAaHazeBase)), 4.0) : 1.0;\n    float hzDy = vAaHazeRel.y;\n    float hzAvg = abs(hzK * hzDy) > 1e-3 ? hzA * (1.0 - exp(-hzK * hzDy)) / (hzK * hzDy) : hzA;\n    #ifdef FOG_EXP2\n      float fogFactor = 1.0 - exp(-fogDensity * hzDist * hzAvg);\n    #else\n      float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);\n    #endif\n    vec3 hzDir = vAaHazeRel / max(hzLen, 1e-4);\n    float hzSun = uAaHazeScatter * pow(max(dot(hzDir, uAaHazeSunDir), 0.0), 8.0);\n    gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(fogColor, uAaHazeSunColor, clamp(hzSun, 0.0, 1.0)), clamp(fogFactor, 0.0, 1.0));\n  }\n#endif";
+}>;
 export type EnvParams = import("./envpresets.js").EnvParams;
 export type EnvTier = import("./envpresets.js").EnvTier;
 export type EnvironmentOptions = {
@@ -17,6 +28,12 @@ export type EnvironmentOptions = {
      * Starting cloud time in seconds (deterministic previews pass 0). Default 0.
      */
     time?: number | undefined;
+    /**
+     * A live day cycle (set({ time }) every frame) re-filters the sky lighting (PMREM, about
+     * 1-3 ms on a desktop GPU) at most once per this many seconds of update() time, and only when the sky moved past a small
+     * threshold. Default 1. 0 = whenever it changed.
+     */
+    iblInterval?: number | undefined;
 };
 export type ApplyOptions = {
     /**
@@ -93,6 +110,23 @@ export type Environment = {
      * Give an object's materials and shadow flags back (before removing it from the scene for good).
      */
     untrack: (root: import("three").Object3D) => void;
+    /**
+     * The haze's extra terms as plain values (start m, height m, falloff per m, sun scatter, sun direction, linear sun colour), kept current: envhaze.js reads them for node materials.
+     */
+    hazeTerms: {
+        start: number;
+        base: number;
+        falloff: number;
+        scatter: number;
+        sunDir: Vector3;
+        sunColor: Color;
+    };
+    /**
+     * The GLSL uniforms of HAZE_CHUNKS (uAaHaze*): a ShaderMaterial of your own can share them.
+     */
+    hazeUniforms: Record<string, {
+        value: any;
+    }>;
     info: () => {
         name: string;
         tier: EnvTier;
@@ -100,6 +134,7 @@ export type Environment = {
         shadowMapSize: number;
         bloom: boolean;
         cloudLayers: number;
+        pmremBuilds: number;
         cloudSea: boolean;
         haze: number;
         emissive: number;
@@ -117,3 +152,5 @@ import { HemisphereLight } from 'three';
 import { FogExp2 } from 'three';
 import { Scene } from 'three';
 import { Box3 } from 'three';
+import { Vector3 } from 'three';
+import { Color } from 'three';

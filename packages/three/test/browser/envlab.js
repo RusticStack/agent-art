@@ -103,6 +103,36 @@ async function shoot(opts) {
   }
 }
 
+/** One run of the node-material haze comparison (envNodeHaze). */
+async function nodeHazeOnce() {
+  const W = 320, H = 160;
+  const { MeshStandardNodeMaterial } = await import('three/webgpu');
+  const { mountNodeHaze } = await import('@rusticstack/agent-art-three/envhaze');
+  const canvas = mkCanvas(W, H);
+  const renderer = await rt.createRenderer({ canvas, nodes: true, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+  renderer.setSize(W, H, false);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 1000);
+  camera.position.set(0, 2, 0); camera.lookAt(0, 2, -60); camera.updateMatrixWorld();
+  const std = new THREE.Mesh(new THREE.BoxGeometry(6, 6, 6), new THREE.MeshStandardMaterial({ color: 0x2bb3b1, roughness: 0.8 }));
+  const nm = new MeshStandardNodeMaterial(); nm.color.set(0x2bb3b1); nm.roughness = 0.8;
+  const node = new THREE.Mesh(new THREE.BoxGeometry(6, 6, 6), nm);
+  std.position.set(-8, 2, -60); node.position.set(8, 2, -60);
+  scene.add(std, node);
+  const env = createEnvironment({ preset: 'noon', sky: { horizon: '#c0d0e0' }, haze: { density: 0.012, start: 10, scatter: 0.3 }, shadow: { on: false }, cloud_sea: { on: false } });
+  env.apply(scene, renderer, camera);
+  // through a PostFX (the preview's path): built-in materials haze before tone mapping there, as node materials always do
+  // (drawn straight to the canvas, three's built-in fog mixes after tone mapping, so the two cannot match there)
+  const fx = rt.createPostFX({ renderer, scene, camera, ao: false, width: W, height: H, pixelRatio: 1 });
+  const read = () => { fx.render(); const img = snap(canvas); const p = (o) => { const v = o.position.clone().project(camera); const x = Math.round((v.x * 0.5 + 0.5) * W), y = Math.round((0.5 - v.y * 0.5) * H); return mean(img, x - 2, y - 2, x + 3, y + 3); }; return { std: p(std), node: p(node) }; };
+  const plain = read();
+  const undo = mountNodeHaze(env, renderer, [scene]);
+  const hazed = read();
+  undo();
+  const none = (() => { env.set({ haze: { density: 0 } }); return read(); })();
+  fx.dispose(); env.dispose(); rt.disposeRenderer(renderer); canvas.remove();
+  return { plain, hazed, none, diffPlain: +dist(plain.std, plain.node).toFixed(1), diffMounted: +dist(hazed.std, hazed.node).toFixed(1), hazeAmount: +dist(hazed.std, none.std).toFixed(1) };
+}
+
 export const envScenarios = {
   /** Every preset renders without shader errors and is not blank; returns a data URL for a look when asked. */
   async envPresets({ png = false } = {}) {
@@ -140,6 +170,67 @@ export const envScenarios = {
     const haze = hexRGB(rt.ENV_PRESETS.noon.haze.color);
     const on = await read(rt.ENV_PRESETS.noon.haze.density), off = await read(0);
     return { on, off, haze, towerToHaze: [dist(off.tower, haze), dist(on.tower, haze)].map((v) => +v.toFixed(1)), blockChange: +dist(on.block, off.block).toFixed(1) };
+  },
+
+  /** Haze start: within haze.start nothing is hazed; past it, it is (review 9). */
+  async envHazeStart() {
+    const read = async (haze) => {
+      const { h, img } = await shoot({ preset: 'noon', overrides: { haze, cloud_sea: { on: false }, shadow: { on: false } } });
+      const [bx, by] = h.project(h.p.block), d = h.p.block.getWorldPosition(new THREE.Vector3()).distanceTo(h.camera.position);
+      const r = { block: mean(img, bx - 2, by - 2, bx + 3, by + 3), dist: +d.toFixed(1) };
+      h.dispose();
+      return r;
+    };
+    const none = await read({ density: 0 }), late = await read({ density: 0.05, start: 60 }), early = await read({ density: 0.05, start: 0 });
+    return { none, late, early, lateChange: +dist(late.block, none.block).toFixed(1), earlyChange: +dist(early.block, none.block).toFixed(1) };
+  },
+
+  /** Shadow bias: a low-poly box on a plane under a low sun; the lit plane has no acne, the shadow touches the box (review 9). */
+  async envBias() {
+    const W = 320, H = 240;
+    const make = async (on) => {
+      const canvas = mkCanvas(W, H);
+      const renderer = await rt.createRenderer({ canvas, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+      renderer.setSize(W, H, false);
+      const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 500);
+      // a double-sided ground plane (glTF doubleSided): both faces go into the shadow map, the case where bias matters
+      // (a closed FrontSide mesh is drawn into it by its back faces and never shows acne)
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe8e4dc, roughness: 0.9, side: THREE.DoubleSide });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), mat); plane.rotation.x = -Math.PI / 2;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4), new THREE.MeshStandardMaterial({ color: 0x2bb3b1 })); box.position.y = 2;
+      scene.add(plane, box);
+      // the sun from +x (azimuth 90) at 15 degrees: a long shadow toward -x along a grazing-lit plane
+      const env = createEnvironment({ preset: 'noon', sun: { azimuth: 90, elevation: 15 }, shadow: { on, softness: 1 }, haze: { density: 0 }, cloud_sea: { on: false } });
+      camera.position.set(6, 14, 22); camera.lookAt(-6, 0, 0); camera.updateMatrixWorld();
+      env.apply(scene, renderer, camera, { shadowCasters: scene.children.filter((o) => o.isMesh) });
+      env.fit(new THREE.Box3().setFromObject(plane));
+      renderer.render(scene, camera);
+      const img = snap(canvas);
+      const project = (x, y, z) => { const v = new THREE.Vector3(x, y, z).project(camera); return [Math.round((v.x * 0.5 + 0.5) * W), Math.round((0.5 - v.y * 0.5) * H)]; };
+      env.dispose(); rt.disposeRenderer(renderer); canvas.remove();
+      return { img, project };
+    };
+    const a = await make(true), b = await make(false);
+    // lit plane (the sun side, beyond the box's shadow): no pixel darker with shadows on
+    let acne = 0, n = 0;
+    const [x0, y0] = a.project(6, 0, -8), [x1, y1] = a.project(16, 0, 8);
+    for (let y = Math.min(y0, y1); y < Math.max(y0, y1); y++) for (let x = Math.min(x0, x1); x < Math.max(x0, x1); x++) {
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const i = (y * W + x) * 4; n++;
+      if (lum(b.img.data, i) - lum(a.img.data, i) > 8) acne++;
+    }
+    // contact: the plane 0.4 m from the box's shadow-side foot (a spot the camera sees past the box) is in shadow
+    const [cx, cy] = a.project(-2.4, 0, 1.6);
+    const contact = +(0.2126 * (mean(b.img, cx - 1, cy - 1, cx + 2, cy + 2)[0] - mean(a.img, cx - 1, cy - 1, cx + 2, cy + 2)[0]) + 0.7152 * (mean(b.img, cx - 1, cy - 1, cx + 2, cy + 2)[1] - mean(a.img, cx - 1, cy - 1, cx + 2, cy + 2)[1])).toFixed(1);
+    return { acne, litPixels: n, contactDarkening: contact };
+  },
+
+  /** Node materials get the same haze as built-in ones through mountNodeHaze (review 8). */
+  async envNodeHaze() {
+    for (let k = 0; ; k++) {   // SwiftShader may lose a fresh context (a blank read): one more try on a new renderer
+      const r = await nodeHazeOnce();
+      if (k >= 1 || r.plain.std.some((v) => v > 0)) return { ...r, attempts: k + 1 };
+    }
   },
 
   /** Night: the emissive boost brightens the sign; bloom spreads light around it. */

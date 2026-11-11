@@ -146,6 +146,29 @@ try {
     await p.close();
   }
 
+  if (want('envHazeStart')) {
+    const p = await page(b);
+    const r = await run(p, 'envHazeStart');
+    check('environment: nothing nearer than haze.start is hazed (dense haze starting past the block leaves it as it was)', r.lateChange < 4 && r.late.block.some((v) => v > 0), r);
+    check('environment: the same haze starting at 0 changes the block', r.earlyChange > 20, r);
+    await p.close();
+  }
+
+  if (want('envBias')) {
+    const p = await page(b);
+    const r = await run(p, 'envBias');
+    check('environment shadow bias: no acne on a plane lit at 15 degrees', r.litPixels > 1000 && r.acne <= r.litPixels * 0.002, r);
+    check('environment shadow bias: the shadow touches the foot of a low-poly box (not detached)', r.contactDarkening > 15, r);
+    await p.close();
+  }
+
+  if (want('envNodeHaze')) {
+    const p = await page(b);
+    const r = await run(p, 'envNodeHaze');
+    check('environment: a node-material box and a standard box at the same distance get the same haze with mountNodeHaze', r.diffMounted <= 6 && r.hazeAmount > 20, r);
+    await p.close();
+  }
+
   if (want('envEmissive')) {
     const p = await page(b);
     const r = await run(p, 'envEmissive');

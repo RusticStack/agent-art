@@ -24,7 +24,7 @@ import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, p
 import { skyImage, cameraPitch } from '../raster3d.js';
 import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
 import { previewService, PreviewError } from './service.js';
-import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote } from './env.js';
+import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote, envNightNote } from './env.js';
 import { decodePNG } from '../png.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
@@ -282,6 +282,7 @@ export async function threePreview(engine, def0, a, h) {
   }
   if (process.env.AGENT_ART_PREVIEW_DEBUG) process.stderr.write(`[preview3] plan ${Math.round(tPlan - t0)} ms, render ${Math.round(tRender - tPlan)} ms (page ${JSON.stringify(res.ms)}), pack ${Math.round(performance.now() - tRender)} ms, glb ${p.glbs.map((b) => b.length).join('+')} B, texture hits ${res.textureHits ?? 0}\n`);
   const kind = res.info?.kind === 'software' ? 'software GL' : 'GPU';
+  if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
     image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',

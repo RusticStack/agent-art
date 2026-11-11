@@ -39,7 +39,7 @@ export function envList(v) {
 export const envReply = (list) => (list.length === 1 ? list[0].label : list.map((e) => e.label));
 
 /**
- * Map the place options sky / fog onto one env (sky {top, horizon, ground} -> sky {zenith, horizon, ground}; fog ->
+ * Map the place options sky / fog and the mood lighting onto one env (sky {top, horizon, ground} -> sky {zenith, horizon, ground}; fog ->
  * haze colour, density per metre, start): the existing options keep working and steer the preset. ppm = model px per
  * metre (fog lengths reach model_preview in model units).
  */
@@ -59,6 +59,31 @@ export function envWithPlaceOptions(list, a, ppm) {
     if (s !== undefined) haze.start = Number(s) / ppm;
     if (e !== undefined && f.density === undefined) haze.density = 3 / Math.max(1e-3, (Number(e) - Number(s ?? 0)) / ppm);   // linear fog's end ~ 95 % haze
     if (Object.keys(haze).length) over.haze = haze;
+  }
+  // mood (the software preview's lighting) steers the light the same way: key -> sun, ambient -> fill, mood.sky -> sky
+  const m = a.mood && typeof a.mood === 'object' && !Array.isArray(a.mood) ? a.mood : null;
+  if (m) {
+    const k = m.key && typeof m.key === 'object' ? m.key : {};
+    const sun = {};
+    if (k.color) sun.color = hexOf(k.color);
+    if (Array.isArray(k.dir) && k.dir.length === 3) {
+      const [x, y, z] = k.dir.map(Number), l = Math.hypot(x, y, z) || 1;
+      sun.elevation = +((Math.asin(y / l) * 180) / Math.PI).toFixed(2);
+      sun.azimuth = +((((Math.atan2(x, z) * 180) / Math.PI) % 360 + 360) % 360).toFixed(2);
+    }
+    if (k.strength !== undefined) sun.intensity = +(Number(k.strength) * 2).toFixed(3);
+    if (Object.keys(sun).length) over.sun = sun;
+    const amb = {};
+    if (m.ambient !== undefined) amb.intensity = +Math.min(2, Number(m.ambient) * 1.5).toFixed(3);
+    if (m.ambient_color) amb.sky = hexOf(m.ambient_color);
+    if (m.fill && typeof m.fill === 'object' && m.fill.color) amb.ground = hexOf(m.fill.color);
+    if (Object.keys(amb).length) over.ambient = amb;
+    if (m.sky && typeof m.sky === 'object' && !over.sky) {
+      over.sky = {};
+      if (m.sky.top) over.sky.zenith = hexOf(m.sky.top);
+      if (m.sky.horizon) over.sky.horizon = hexOf(m.sky.horizon);
+      if (m.sky.ground) over.sky.ground = hexOf(m.sky.ground);
+    }
   }
   if (!Object.keys(over).length) return list;
   return list.map((e) => {
@@ -97,6 +122,9 @@ export function envSoftwareArgs(a, env, ppm) {
     mood: a.mood ?? mood,
   };
 }
+
+/** The note when a night environment finds no emissive material in the place. */
+export const envNightNote = 'env night: nothing in this place is emissive, so nothing lights it at night: give lamps, signs and windows material:{emissive:{color:"#ffcc66", strength:3}} (night multiplies emissive by 2.2)';
 
 /** One line for the reply: what the software preview drew for env. */
 export const envSoftwareNote = (list, why) => `env ${list.map((e) => e.label).join(', ')} drawn by the software preview as its nearest mood (the sky gradient, the haze as fog, the sun and fill as mood lights${why ? `; ${why}` : ''}): no shadows, clouds, cloud sea or bloom. renderer:"three" draws the full environment.`;
