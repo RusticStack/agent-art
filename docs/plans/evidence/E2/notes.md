@@ -67,3 +67,26 @@ Fixes:
 
 The arch_kit fails on purpose. Its parts are spread out as a catalogue, so they float, and the kerb and colonnade bottom edges are
 in mid-air (on a deck they would be hidden).
+
+## Review round (walk, edges, options)
+
+Sheets are now lit with the E6 environment (env:"pink_dusk"). New sheets:
+- sheets/ring_plaza_times.png: the acceptance place at noon, golden hour, pink dusk and night.
+- sheets/ring_plaza_walk.png: the walk path. Frames 1 to 3 are on the lower deck (L1), frames 4 to 6 on the ring (L2).
+- ring_plaza_close.png has a fourth view, "walking under the ring": the ring is now 3.2 m up, 2.6 m clear.
+
+| Place | Build calls | Triangles | Critique | walk_check |
+| --- | --- | --- | --- | --- |
+| ring_plaza (help example, ring raised to 3.2 m) | 2 (+1 close-up) | 18158 | 100, pass | ok, 239 areas, all reachable |
+| tower_terrace | 2 (+1) | 30560 | 100, pass | |
+| arch_kit (now on a ground deck) | 2 (+1) | 35722 | 100, pass | (a catalogue: raised samples are not linked) |
+| reviewer concourse (work/p/c1.json) | 1 | 37714 | 89 (its stair starts off the deck) | ok, 256 areas, all reachable |
+
+What changed for walking:
+- Platforms tag a band of areas along every edge plus rows over the rest. An arrival anywhere on an edge lands on an area. The count stays bounded (a 300 m deck is covered).
+- Stairs walk on the treads, 3 cm under the nosing line. A stair starts half a tread early, runs 0.7 m onto the deck above, and lays a 12 mm threshold plate there. Its undercroft is closed where it is under 2.1 m.
+- Ramps have thin feet that lap onto the deck. They are solid down to the low end where they are under head height, with a plumb step to the open span, and a pad at each end.
+- Ribs that would hang low over the ground come down to it.
+- walk_check counts samples inside a solid (a column, a kerb, a stair foot) as obstacles, not as low ceilings.
+
+Still reads as primitive: plain decks (no paving or furniture) and flat rib blades (chamfered, not tapered). Ring and pad soffits have no coffer or light option yet. The keel bottom is cleaner with 12 rings.

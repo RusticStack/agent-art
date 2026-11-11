@@ -46,7 +46,8 @@ function critique(name) {
   } catch { return 'critique: no reply'; }
 }
 const def = (name) => JSON.parse(fs.readFileSync(path.join(E2, 'defs', `${name}.json`), 'utf8'));
-const LOOK = { renderer: 'three', figure: true, fog: { color: '#f3d9cc', start: 60, end: 600 }, sky: { top: '#8fb8dc', horizon: '#f6dccb', ground: '#f0d8cc' } };
+// E6 environment presets (sky, sun shadows, haze): pink_dusk for the sheets, one times-of-day sheet below
+const LOOK = { renderer: 'three', figure: true, env: 'pink_dusk' };
 const summary = [];
 function place(name, defName, shots, png, extraViews = null) {
   const n0 = n;
@@ -56,7 +57,10 @@ function place(name, defName, shots, png, extraViews = null) {
   summary.push(`${name}: ${n - n0} calls (create + preview${extraViews ? ' + close-up preview' : ''}), ${c.triangles} triangles, parts ${(c.parts || []).map((x) => `${x.type} ${x.triangles}`).join(', ')}; walkable ${p.walkable?.source ?? '?'}; ${critique(name)}`);
 }
 // the acceptance place: a sweeping canopy over a ring platform with a railing and a stair (the help example)
-place('ring_plaza', 'ring_plaza', ['eye', 'plan', 'aerial'], 'ring_plaza.png', [{ pos: [5, 1.7, 24], look: [0, 2.5, 13], fov: 60, label: 'stair from the deck' }, { pos: [-14, 4.1, 6], look: [2, 6, -8], fov: 70, label: 'under the canopy' }, { pos: [30, 4, 30], look: [0, 3, 0], fov: 45, label: 'approach' }]);
+place('ring_plaza', 'ring_plaza', ['eye', 'plan', 'aerial'], 'ring_plaza.png', [{ pos: [5, 1.7, 25], look: [0, 3, 13], fov: 60, label: 'stair from the deck' }, { pos: [-14, 4.9, 6], look: [2, 6.8, -8], fov: 70, label: 'under the canopy' }, { pos: [30, 4, 30], look: [0, 3, 0], fov: 45, label: 'approach' }, { pos: [9, 1.7, 2], look: [0, 1.8, -12], fov: 70, label: 'walking under the ring' }]);
+// the acceptance place at every time of day (env:"times"), and its walk path from the deck onto the ring
+call({ action: 'preview', name: 'ring_plaza', renderer: 'three', env: 'times', size: 384 }, 'ring_plaza_times.png');
+call({ action: 'preview', name: 'ring_plaza', renderer: 'three', env: 'pink_dusk', figure: true, size: 384, shots: [{ shot: 'walk', frames: 6 }] }, 'ring_plaza_walk.png');
 // before: the same brief with the parts that existed before E2 (cylinder, revolve, tube, ribbon, stairs)
 place('ring_plaza_before', 'ring_plaza_before', ['eye', 'plan', 'aerial'], 'ring_plaza_before.png');
 // a place of our own: a tower terrace with a colonnade portico, a cafe pavilion, a gate arch, a ramp to a landing pad

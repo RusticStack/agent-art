@@ -8,7 +8,7 @@
 import { Mesh } from '../model/mesh.js';
 import { mT } from '../model/math.js';
 import { applyMaterial, moveFaces } from '../model/surfaces.js';
-import { unknownOptions, anyTypeOption, unknownMessage, editDistance } from '../model/options.js';
+import { unknownOptions, anyTypeOption, unknownMessage } from '../model/options.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { bevelFmt, AUTO_FLOOR_M } from '../model/bevel.js';
 import { curClass } from '../model/style.js';
@@ -29,10 +29,11 @@ export const ARCH_COLORS = { color: '#eeece6', accent: '#2a9d98', dark: '#3b424a
 // ---------- shared ----------
 // A key no part type knows is a typo: an error naming the nearest option. A key another part type uses
 // (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention), unless
-// it is one letter away from an option of this part (colour for color): that is a typo too.
+// it is another spelling of an option of this part (colour for color): that is a typo too.
+const SPELLING = { colour: 'color', grey: 'gray', centre: 'center', kerb_colour: 'kerb_color', rail_colour: 'rail_color', glass_colour: 'glass_color' };
 function check(a, type) {
   const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
-  const isTypo = (x) => !anyTypeOption(x.key, docs) || (x.near && x.key.length >= 4 && editDistance(x.key, x.near) <= 1);
+  const isTypo = (x) => !anyTypeOption(x.key, docs) || (SPELLING[x.key] && SPELLING[x.key] === x.near);
   const typo = u.filter(isTypo), other = u.filter((x) => !isTypo(x));
   if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Options: art_help {topic:"3d", section:"architecture"}`);
   return other.map((x) => `option "${x.key}" does nothing on ${type}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
