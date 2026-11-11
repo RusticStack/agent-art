@@ -322,6 +322,41 @@ test('help: the places topic has the ten-step workflow, the call budget, and an 
   assert.equal(r.scene.by_model.lamp, 12);
 });
 
+test('F1 scatter prefers walk-tagged surfaces and never lands on roofs or crowns unless on names the object', () => {
+  const e = engine();
+  const S = { style: 'smooth', unwrap: false };
+  e.run('model_create', { name: 'hall', ...S, class: 'structure', parts: [{ type: 'platform', name: 'deck', r: 8, thickness: 0.5 }, { type: 'canopy_roof', name: 'roof', span: 12, h: 4, supports: 'masts' }] });
+  e.run('model_create', { name: 'slab', ...S, class: 'structure', parts: [{ type: 'box', w: 16, h: 0.5, d: 16, color: '#dddddd' }, { type: 'canopy_roof', name: 'roof', span: 12, h: 4, supports: 'masts', at: [0, 0.5, 0] }] });
+  e.run('model_create', { name: 'pot', ...S, parts: [{ type: 'box', w: 0.5, h: 0.4, d: 0.5, color: '#886644' }] });
+  const potY = (ground, extra) => {
+    const r = e.run('model_create', { name: `s_${ground}`, style: 'smooth', overwrite: true, scene: { ground, seed: 1 }, parts: [{ type: 'model', model: ground, name: ground }, { type: 'scatter', name: 'pots', model: 'pot', count: 30, min_distance: 0.8, ...extra }] });
+    const ex = e.run('model_export', { name: `s_${ground}`, path: path.join(tmp(), `${ground}.glb`), instances: false });
+    const j = parseGLB(fs.readFileSync(ex.file)).json;
+    const mi = j.materials.findIndex((m) => /886644/.test(m.name || ''));
+    const a = j.accessors[j.meshes.flatMap((m) => m.primitives).find((p) => p.material === mi).attributes.POSITION];
+    return { top: a.max[1], r: r.scene };
+  };
+  // a ground with walk areas: pots stand on the deck (0.4 m pots on y 0), not on the canopy roof (4 m up)
+  for (const extra of [{}, { on: 'below' }]) {
+    const { top, r } = potY('hall', extra);
+    assert.ok(top < 0.5, `pots on the deck, top at ${top} m ${JSON.stringify(extra)}`);
+    assert.equal(r.scatter[0].placed, 30);
+    assert.ok((r.notes || []).some((n) => /scatter pots: placed on the walk-tagged surfaces of hall/.test(n) && /on:"<name>"/.test(n)), JSON.stringify(r.notes));
+  }
+  // no walk areas: the roof is left out all the same, and the note says so
+  const s = potY('slab', {});
+  assert.ok(s.top < 1, `pots on the slab, top at ${s.top} m`);
+  assert.ok((s.r.notes || []).some((n) => /placed on the top surfaces \(roofs, crowns and tower tops of slab left out\)/.test(n)), JSON.stringify(s.r.notes));
+  // naming the object puts pots on any surface of it, roof included, as before (and no note)
+  const named = potY('slab', { on: 'slab' });
+  assert.ok(named.top > 4, `on:"slab" still reaches the roof: ${named.top}`);
+  assert.equal(named.r.notes, undefined);
+  // a ground without walk areas or roofs: no change and no note
+  e.run('model_create', { name: 'flat', ...S, class: 'structure', parts: [{ type: 'box', w: 16, h: 0.5, d: 16, color: '#dddddd' }] });
+  const f = potY('flat', {});
+  assert.ok(f.top < 1.5 && f.r.notes === undefined, JSON.stringify(f.r.notes));
+});
+
 test('F1 scene and plant replies carry no prop detail advice: scenes are judged on objects, triangles drawn and draw calls', () => {
   const e = engine(); kit(e);
   const c = e.run('model_create', { name: 'g', ...SC({ parts: [{ type: 'model', model: 'bench', name: 'b1', at: [2, 0, 0] }, { type: 'model', model: 'bench', name: 'b2', at: [4, 0, 0] }] }) });

@@ -21,7 +21,7 @@ import { expandDef } from '../kitparts.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { knownOptions, nearestOption, unknownMessage } from '../model/options.js';
 import { resolveEnvironment } from '../preview3/envpresets.js';
-import { rng, pointInPoly, polyBounds, nearestOnPolyline, catmull, polylineSampler, meshTris, trisBounds, boxUnder, worldTriSet, heightAt } from './geom.js';
+import { rng, pointInPoly, polyBounds, nearestOnPolyline, catmull, polylineSampler, meshTris, trisBounds, boxUnder, worldTriSet, heightAt, topFlags, withoutFlagged, walkQuads, worldQuads, walkHeightAt } from './geom.js';
 
 /** Placement fields that make a model part a scene placement (any of them, or a group / scatter part, or def.scene). */
 export const SCENE_PLACE_KEYS = ['on', 'next_to', 'facing', 'yaw', 'repeat', 'float', 'walkable'];
@@ -420,7 +420,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     const groups = [...sb.mesh.groups.values()].filter((g) => g.idx.length);
     const sockets = new Map();
     for (const [n, s] of Object.entries(subSockets(sub) || {})) if (s && Array.isArray(s.at)) sockets.set(n, vec3(s.at).map((v) => v * nk));
-    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, facts: groups.map(groupFacts), sockets, nk, scene: isScene(sub), class: sub.class ?? null };
+    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, facts: groups.map(groupFacts), tops: topFlags(sb.mesh), walk: walkQuads(sb.markers, nk), sockets, nk, scene: isScene(sub), class: sub.class ?? null };
     models.set(name, rec);
     if (ck) cache.set(ck, { sb, rec });
     if (rec.scene) sceneNote(name);
@@ -472,12 +472,50 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     }
     return best;
   };
+  /** Triangle set of a placed object without its roofs, crowns and tower tops (the object's own set when it has none). */
+  const tsNoTops = (o) => {
+    const m = info(o.model);
+    if (!m.tops) return tsOf(o);
+    if (o.tsn) return o.tsn;
+    const k = cache ? `tn|${o.model}|${o.M.join(',')}` : null;
+    if (k && cache.has(k)) return (o.tsn = cache.get(k));
+    o.tsn = worldTriSet(withoutFlagged(m.tris, m.tops), o.M);
+    if (k) cache.set(k, o.tsn);
+    return o.tsn;
+  };
+  const walkOf = (o) => { const m = info(o.model); if (!m.walk.length) return null; return o.wq || (o.wq = worldQuads(m.walk, o.M)); };
+  /**
+   * Surface under a point for a scatter that did not name its support (ground, "below", a region): the walk-tagged
+   * surface of a target that has walk areas, else the highest surface of a target without any, leaving out roofs,
+   * crowns and tower tops. Same shape as surfaceAt; targets without walk areas or tops give exactly surfaceAt.
+   */
+  const surfaceAtPref = (targets, x, z) => {
+    if (!targets) return { y: 0, up: 1, of: null };
+    let walk = null, other = null;
+    for (const o of targets) {
+      const b = boxOf(o);
+      if (x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2]) continue;
+      const wq = walkOf(o);
+      if (wq) { const h = walkHeightAt(wq, x, z); if (h && (!walk || h.y > walk.y)) walk = { ...h, of: o.name }; continue; }
+      const h = heightAt(tsNoTops(o), x, z);
+      if (h && (!other || h.y > other.y)) other = { ...h, of: o.name };
+    }
+    return walk || other;
+  };
+  /** What the preferred lookup changed for these targets, as a note (null when it changed nothing). */
+  const prefNote = (who, targets) => {
+    if (!targets) return null;
+    const walk = [...new Set(targets.filter((o) => walkOf(o)).map((o) => o.model))], tops = [...new Set(targets.filter((o) => !walkOf(o) && info(o.model).tops).map((o) => o.model))];
+    if (!walk.length && !tops.length) return null;
+    const left = tops.length ? `roofs, crowns and tower tops of ${tops.join(', ')} left out` : '';
+    return `${who}: placed on ${walk.length ? `the walk-tagged surfaces of ${walk.join(', ')}${left ? ` (${left})` : ''}` : `the top surfaces (${left})`}; to place on any surface of an object name it in on:"<name>"`;
+  };
   const regionOf = (n) => spec.regions.find((r) => r.name === n) || null;
   const groundTargets = () => (ground ? resolve(ground, ['']) : null);
   /** on:<ref> -> {targets (objects | null = y 0 plane), region?, anchor?} */
   const supportOf = (ref, who, scopes, upto = objects.length) => {
-    if (ref === 'ground') return { targets: groundTargets(), label: ground ?? 'y=0' };
-    if (ref === 'below') return { targets: upto ? objects.slice(0, upto) : null, label: 'below' };
+    if (ref === 'ground') return { targets: groundTargets(), label: ground ?? 'y=0', implicit: true };
+    if (ref === 'below') return { targets: upto ? objects.slice(0, upto) : null, label: 'below', implicit: true };
     const list = [].concat(ref);
     const targets = [];
     let region = null;
@@ -492,7 +530,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
       if (regionOf(s)) { region = regionOf(s); continue; }
       throw new Error(`${who}: on ${whyNot(s, scopes)} (on also takes a region, "ground" or "below")`);
     }
-    return { targets: targets.length ? targets : groundTargets(), region, label: list.join('+'), named: targets.map((o) => o.name) };
+    return { targets: targets.length ? targets : groundTargets(), region, label: list.join('+'), named: targets.map((o) => o.name), implicit: !targets.length };
   };
   const anchorOf = (o, a, who) => {
     const m = info(o.model);
@@ -598,7 +636,10 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     const seed0 = (spec.seed * 7919 + s.seed * 104729) >>> 0;
     const names = Object.keys(s.models), weights = names.map((n) => Number(s.models[n])), wsum = weights.reduce((a, b) => a + b, 0);
     for (const n of names) info(n);
-    const sup = s.on !== undefined && s.on !== null ? supportOf(s.on, who, it.scopes, it.upto) : { targets: groundTargets(), label: ground ?? 'y=0' };
+    const sup = s.on !== undefined && s.on !== null ? supportOf(s.on, who, it.scopes, it.upto) : { targets: groundTargets(), label: ground ?? 'y=0', implicit: true };
+    // an unnamed support (ground, below, a region) prefers walk-tagged surfaces and leaves roofs and crowns out
+    const sAt = sup.implicit && sup.targets ? surfaceAtPref : surfaceAt;
+    if (sAt === surfaceAtPref) { const t = prefNote(who, sup.targets); if (t && !notes.includes(t)) notes.push(t); }
     let within = null;
     if (s.within !== undefined) {
       if (typeof s.within === 'string') { const r = regionOf(s.within); if (!r) throw new Error(`${who}: within "${s.within}" is not a scene region (regions: ${spec.regions.map((x) => x.name).join(', ') || 'none'})`); within = r.poly; }
@@ -641,7 +682,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     function inDomain(x, z) {
       if (within && !pointInPoly(x, z, within)) return false;
       if (region && !pointInPoly(x, z, region)) return false;
-      if (sup.targets && !surfaceAt(sup.targets, x, z)) return false;
+      if (sup.targets && !sAt(sup.targets, x, z)) return false;
       return true;
     }
     // the accepted area (256 seeded probes): density -> count, and the spacing a shortfall fix can afford
@@ -669,7 +710,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
       while (pick < names.length - 1 && u > acc) { pick++; acc += weights[pick] / wsum; }
       const mname = names[pick], r = rad(mname) * scl * sG;
       if ((within && !pointInPoly(x, z, within)) || (region && !pointInPoly(x, z, region))) { rejected.outside++; continue; }
-      const h = surfaceAt(sup.targets, x, z);
+      const h = sAt(sup.targets, x, z);
       if (!h) { rejected.outside++; continue; }
       if (s.slope_max !== null && (Math.acos(Math.min(1, h.up)) * 180) / Math.PI > s.slope_max) { rejected.slope++; continue; }
       let blocked = false;
