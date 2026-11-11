@@ -1,0 +1,1 @@
+{"action":"create","name":"lp_light","style":"smooth","origin":"bottom","parts":[{"type":"cylinder","r":0.08,"h":3,"segments":8,"color":"#555b62"},{"type":"box","w":0.4,"h":0.15,"d":0.4,"at":[0,3,0],"color":"#ffcc66"}]}

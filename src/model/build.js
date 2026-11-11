@@ -45,6 +45,15 @@ export function buildModel(def0, ctx) {
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootKeys = [...out.mesh.groups.values()].filter((g) => g.idx.length).map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)); out.scene = scene; }
   return out;
 }
+/**
+ * Expand a scene definition (stored units) without building its meshes: -> the scene record
+ * (objects, scatters, ..) that the placement checks read. Used to check a fix in memory.
+ */
+export function sceneExpand(def0, ctx) {
+  const def = expandDef(def0);
+  const ts = texelScale(def);
+  return withBuildClass(def, () => (ts === curTexelScale() ? expandScene(def, ctx, buildModel, (n) => nestScale(def, ctx, n), unitsPerMetre(def)) : withTexelScale(ts, () => expandScene(def, ctx, buildModel, (n) => nestScale(def, ctx, n), unitsPerMetre(def))))).scene;
+}
 function buildDef(def0, def, ctx) {
   if (!ctx.genAware && (def !== def0 || def.parts.some((p) => p && GEN_TYPES.has(p.type)))) ctx = withGen(ctx);
   const grid = Number(def.grid ?? 32);

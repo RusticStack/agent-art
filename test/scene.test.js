@@ -83,10 +83,10 @@ test('groups and repeats: a group moves as one; mirror; row / grid / ring / alon
   for (const l of lamps) near(Math.abs(l.at_m[2] - 6), 1.5, 1e-3, 'lamps 1.5 m off the path line');
   // move the group as one; skip one ring copy by name
   const r = e.run('model_update', { name: 's', set: { east: { move: [1, 0, 0] } }, remove: ['rb_2'] });
-  assert.match(r.edit_notes.join(' '), /rb_2: copy 2 of "rb" skipped/);
+  assert.match(r.edit_notes.join(' '), /rb_2: removed \(this copy only; overrides on "rb"\)/);
   ({ m } = manifest(e, 's'));
   near(at(m, 'e1').at_m[0], 6, 1e-3, 'group moved by 1 m'); near(at(m, 'e2').at_m[0], 6, 1e-3);
-  assert.ok(!m.placements.some((p) => p.name === 'rb_2') && m.placements.some((p) => p.name === 'rb_3'), 'copy 2 skipped, the others keep their names');
+  assert.ok(!m.placements.some((p) => p.name === 'rb_2') && m.placements.some((p) => p.name === 'rb_3'), 'copy 2 removed, the others keep their names');
 });
 
 test('scatter: seeded and deterministic, rules (min_distance, avoid path / object, slope_max, density), instances not copies', () => {
@@ -173,7 +173,7 @@ test('instancing end to end: one mesh + N transforms in memory, EXT_mesh_gpu_ins
   asset.dispose();
 });
 
-test('feedback: overlap, floating, off ground, empty quadrant and scatter shortfall are found; each fix clears its issue; pages; plan map', () => {
+test('feedback: overlap, floating, off ground and scatter shortfall are found, an empty quadrant is a suggestion; each fix clears its issue; pages; plan map', () => {
   const e = engine(); kit(e);
   e.run('model_create', { name: 'small', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.2, d: 1, color: '#777777' }] });
   const c = e.run('model_create', { name: 'f', ...SC({ parts: [
@@ -192,7 +192,9 @@ test('feedback: overlap, floating, off ground, empty quadrant and scatter shortf
   assert.ok(by('overlap')[0].depth_m > 0.03);
   assert.deepEqual(by('floating').map((x) => [x.name, x.gap_m]), [['bf', 0.7]], 'on:false keeps y 1.2: 0.7 m over the 0.5 m deck');
   assert.equal(by('off_ground')[0].name, 'out');
-  assert.equal(by('empty_area')[0].quadrant, 'SE (+x,+z)');
+  assert.equal(ck.suggestions[0].quadrant, 'SE (+x,+z)');
+  assert.ok(!ck.suggestions[0].fix && /mark it open on purpose: update \{scene:\{open:/.test(ck.suggestions[0].suggest), 'a suggestion in words, not a command');
+  assert.ok(ck.issues.every((x) => x.fix), `every issue here has a checked fix: ${JSON.stringify(ck.issues.filter((x) => !x.fix))}`);
   assert.equal(by('scatter_short')[0].name, 'many');
   assert.ok(ck.plan.rows.length > 4 && Object.values(ck.plan.legend).includes('ba'), 'plan map with names');
   assert.ok(c.scene.first_issues.length === 3 && c.scene.issues.overlap === 1, 'the create reply carries counts and the first fixes');
@@ -237,7 +239,7 @@ test('edits by name: move, turn, replace model (keeps the transform), remove, a 
   assert.deepEqual([+b1.at_m[0].toFixed(3), +b1.at_m[2].toFixed(3), +b1.yaw.toFixed(3)], [3, 1, 45], 'transform kept');
   assert.deepEqual(at(m, 'gc').at_m.map((v) => +v.toFixed(3)), [-4, 0.5, 2], 'a child inside a group, edited by name');
   assert.ok(!m.placements.some((p) => p.name === 'gone'));
-  assert.throws(() => e.run('model_update', { name: 's', set: { nope: { at: [0, 0, 0] } } }), /no part or placement "nope" \(names: deck, b1/);
+  assert.throws(() => e.run('model_update', { name: 's', set: { nope: { at: [0, 0, 0] } } }), /no part or placement "nope" \(names you gave: deck, b1/);
   const u = e.run('model_update', { name: 's', undo: true });
   assert.equal(u.undone, true);
   ({ m } = manifest(e, 's'));
@@ -272,8 +274,8 @@ test('export: zones as separate files with a manifest; sockets and walkable tags
 
 test('errors say the fix: unknown on / next_to / along path, duplicate names, missing ground placement', () => {
   const e = engine(); kit(e);
-  assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', on: 'nothing' }] }) }), /on "nothing" is not an earlier placement, group, region, "ground" or "below"/);
-  assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', next_to: 'nothing' }] }) }), /next_to "nothing" is not an earlier placement or group/);
+  assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', on: 'nothing' }] }) }), /on "nothing" is not a placement, group or region here \(names you gave: deck; copies of a repeat are <name>_<k>/);
+  assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', next_to: 'nothing' }] }) }), /next_to "nothing" is not a placement, group or region here/);
   assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', repeat: { along: { path: 'p', spacing: 2 } } }] }) }), /along.path "p" is not a scene path .*add scene:\{paths/);
   assert.throws(() => e.run('model_create', { name: 'x', ...SC({ parts: [{ type: 'model', model: 'bench', name: 'a' }, { type: 'model', model: 'crate', name: 'a' }] }) }), /name "a" is used twice/);
   assert.throws(() => e.run('model_create', { name: 'x', style: 'smooth', scene: { ground: 'floor' }, parts: [{ type: 'model', model: 'bench' }] }), /scene.ground "floor" is not a placement name/);

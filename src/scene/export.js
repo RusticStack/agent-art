@@ -8,6 +8,7 @@ import { pointInPoly } from './geom.js';
 import { sceneReport } from './report.js';
 
 const r3 = (v) => +(+v).toFixed(3);
+const PLACEMENTS_CAP = 1000;
 
 /**
  * Write the manifest (and zone files). assemble(zone) -> {glb, stats} for one zone (assembleGLB with
@@ -16,15 +17,16 @@ const r3 = (v) => +(+v).toFixed(3);
 export function sceneExport(def, built, { file, assemble }) {
   const S = built.scene, upm = S.upm, m = (v) => r3(v / upm);
   const base = file.replace(/\.glb$/i, '');
-  const rep = sceneReport(built, def).summary;
+  const rep = sceneReport(built, def, { issues: false }).summary;
   const zones = [];
   if (S.spec.zones.length && built.instances.length) { // zone files need the instanced build (not instances:false)
-    const zoneOf = (it) => { const x = it.matrix[3], z = it.matrix[11]; const zn = S.spec.zones.find((q) => pointInPoly(x, z, q.poly)); return zn ? zn.name : 'rest'; };
+    const zoneAt = (x, z) => { const zn = S.spec.zones.find((q) => pointInPoly(x, z, q.poly)); return zn ? zn.name : 'rest'; };
+    const zoneOf = (it) => zoneAt(it.matrix[3], it.matrix[11]);
     const names = [...S.spec.zones.map((q) => q.name), 'rest'];
     for (const zn of names) {
       const count = built.instances.filter((it) => zoneOf(it) === zn).length;
       if (!count && !(zn === 'rest' && built.mesh.triangles)) continue;
-      const out = assemble({ name: zn, keep: (it) => zoneOf(it) === zn, root: zn === 'rest' });
+      const out = assemble({ name: zn, keep: (it) => zoneOf(it) === zn, keepPos: (p) => zoneAt(p[0], p[2]) === zn, root: zn === 'rest' });
       const zf = `${base}.${zn}.glb`;
       fs.writeFileSync(zf, out.glb);
       const poly = S.spec.zones.find((q) => q.name === zn)?.poly;
@@ -45,7 +47,9 @@ export function sceneExport(def, built, { file, assemble }) {
     paths: S.spec.paths.map((p) => ({ name: p.name, width_m: m(p.width), walkable: p.walkable, points_m: p.pts.map(([x, z]) => [m(x), m(z)]) })),
     regions: S.spec.regions.map((r) => ({ name: r.name, polygon_m: r.poly.map(([x, z]) => [m(x), m(z)]) })),
     walkable: S.objects.filter((o) => o.walkable).map((o) => o.name),
-    placements: S.objects.slice(0, 1000).map((o) => ({ name: o.name, model: o.model, at_m: [o.M[3], o.M[7], o.M[11]].map(m), yaw: r3((Math.atan2(o.M[2], o.M[10]) * 180) / Math.PI), ...(o.walkable ? { walkable: true } : {}) })),
+    sockets: S.markers.map((k) => ({ node: `socket_${k.data.socket}`, placement: k.data.placement, socket: k.data.model_socket, at_m: k.pos.map(m) })),
+    ...(S.objects.length > PLACEMENTS_CAP ? { placements_note: `${S.objects.length} placements: the first ${PLACEMENTS_CAP} are listed here; every one is in the glb (instance sets, extras.names)` } : {}),
+    placements: S.objects.slice(0, PLACEMENTS_CAP).map((o) => ({ name: o.name, model: o.model, at_m: [o.M[3], o.M[7], o.M[11]].map(m), yaw: r3((Math.atan2(o.M[2], o.M[10]) * 180) / Math.PI), ...(o.walkable ? { walkable: true } : {}) })),
   };
   const mf = `${base}.scene.json`;
   fs.writeFileSync(mf, JSON.stringify(manifest, null, 1));

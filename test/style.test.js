@@ -1054,7 +1054,7 @@ const ROUNDED_PARTS = (k) => [
 ];
 /** A scene (package E1) with every scene length: k = 1 (px) or 1/32 (metres). Needs a 'base' model (a 16 px cube). */
 const SCENE_DEF = (k) => ({ unwrap: false,
-  scene: { ground: 'g', seed: 3, paths: [{ name: 'p', points: [[-60 * k, 4 * k], [60 * k, -4 * k]], width: 16 * k }], regions: [{ name: 'r', polygon: [[-60 * k, -60 * k], [60 * k, -60 * k], [60 * k, 60 * k]] }], zones: [{ name: 'z', polygon: [[-100 * k, -100 * k], [0, -100 * k], [0, 100 * k], [-100 * k, 100 * k]] }] },
+  scene: { ground: 'g', seed: 3, paths: [{ name: 'p', points: [[-60 * k, 4 * k], [60 * k, -4 * k]], width: 16 * k }], regions: [{ name: 'r', polygon: [[-60 * k, -60 * k], [60 * k, -60 * k], [60 * k, 60 * k]] }], zones: [{ name: 'z', polygon: [[-100 * k, -100 * k], [0, -100 * k], [0, 100 * k], [-100 * k, 100 * k]] }], open: ['r', [[70 * k, 70 * k], [90 * k, 70 * k], [90 * k, 90 * k]]] },
   parts: [
     { type: 'model', model: 'base', name: 'g', scale: [8, 0.25, 8], at: [0, -4 * k, 0] },
     { type: 'model', model: 'base', name: 'a', at: [-30 * k, 2 * k, -30 * k], yaw: 30 },
@@ -1062,7 +1062,7 @@ const SCENE_DEF = (k) => ({ unwrap: false,
     { type: 'model', model: 'base', at: [-30 * k, 0, 30 * k], on: 'a.top' },
     { type: 'group', name: 'gr', at: [30 * k, 0, 30 * k], yaw: 10, parts: [{ type: 'model', model: 'base', at: [4 * k, 0, 0] }], repeat: { ring: { count: 3, r: 20 * k, angle: 15 }, jitter: 2 * k, seed: 5 } },
     { type: 'model', model: 'base', at: [0, 0, 2 * k], repeat: { along: { path: 'p', spacing: 40 * k, side: 'both', offset: 20 * k, start: 10 * k } } },
-    { type: 'model', model: 'base', at: [-40 * k, 0, -40 * k], repeat: { row: { count: 2, step: [24 * k, 0, 0] } } },
+    { type: 'model', model: 'base', name: 'rw', at: [-40 * k, 0, -40 * k], repeat: { row: { count: 3, step: [24 * k, 0, 0] } }, overrides: { rw_1: { move: [0, 0, 6 * k] }, rw_2: { at: [0, 2 * k, 0], yaw: 20 }, rw_3: { remove: true } } },
     { type: 'model', model: 'base', at: [40 * k, 0, -40 * k], repeat: { grid: { count: [2, 2], step: [20 * k, 20 * k] } } },
     { type: 'scatter', model: 'base', on: 'g', count: 6, min_distance: 20 * k, avoid: ['p', { circle: [0, 0, 10 * k] }, { polygon: [[50 * k, 50 * k], [64 * k, 50 * k], [64 * k, 64 * k]] }], clearance: 2 * k, lift: 1 * k, within: [[-64 * k, -64 * k], [64 * k, -64 * k], [64 * k, 64 * k], [-64 * k, 64 * k]], seed: 2 },
   ] });

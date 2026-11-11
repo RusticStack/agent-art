@@ -159,6 +159,45 @@ export function heightAt(ts, x, z, maxY = Infinity) {
   }
   return best;
 }
+/**
+ * Is (x, y, z) inside the closed surface of a triangle set? Counts the surface crossings straight up
+ * (crossings at the same height, a shared edge, count once): odd = inside.
+ */
+export function insideSolid(ts, x, y, z) {
+  if (!ts || x <= ts.b.min[0] || x >= ts.b.max[0] || z <= ts.b.min[2] || z >= ts.b.max[2] || y <= ts.b.min[1] || y >= ts.b.max[1]) return false;
+  const l = ts.grid.get(`${Math.floor((x - ts.b.min[0]) / ts.cell)},${Math.floor((z - ts.b.min[2]) / ts.cell)}`);
+  if (!l) return false;
+  const t = ts.t, ys = [];
+  for (const k of l) {
+    const o = k * 9;
+    const ax = t[o], ay = t[o + 1], az = t[o + 2], bx = t[o + 3], by = t[o + 4], bz = t[o + 5], cx = t[o + 6], cy = t[o + 7], cz = t[o + 8];
+    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+    if (Math.abs(d) < 1e-12) continue;
+    const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, w = 1 - u - v;
+    if (u < -1e-9 || v < -1e-9 || w < -1e-9) continue;
+    const yy = u * ay + v * by + w * cy;
+    if (yy > y) ys.push(yy);
+  }
+  ys.sort((a, b) => a - b);
+  let n = 0;
+  for (let i = 0; i < ys.length; i++) if (!i || ys[i] - ys[i - 1] > 1e-6) n++;
+  return n % 2 === 1;
+}
+/** A 2D (x, z) bucket hash of items with boxes: add(item, box), near(x0, z0, x1, z1) -> unique items. */
+export function boxHash(cell) {
+  const g = new Map();
+  const c = Math.max(cell, 1e-9);
+  const span = (a, b, f) => { const i0 = Math.floor(a / c), i1 = Math.floor(b / c); for (let i = i0; i <= i1; i++) f(i); };
+  return {
+    add(item, b) { span(b.min[0], b.max[0], (i) => span(b.min[2], b.max[2], (j) => { const k = `${i},${j}`; let l = g.get(k); if (!l) g.set(k, (l = [])); l.push(item); })); },
+    near(x0, z0, x1, z1) {
+      const out = new Set();
+      if (Math.floor(x1 / c) - Math.floor(x0 / c) > 2000 || Math.floor(z1 / c) - Math.floor(z0 / c) > 2000) { for (const l of g.values()) for (const it of l) out.add(it); return out; }
+      span(x0, x1, (i) => span(z0, z1, (j) => { const l = g.get(`${i},${j}`); if (l) for (const it of l) out.add(it); }));
+      return out;
+    },
+  };
+}
 /** Points sampled on the triangles of a world set inside a box (spacing s), for the narrow overlap test. */
 export function surfacePoints(ts, box, s, max = 20000) {
   const out = [];

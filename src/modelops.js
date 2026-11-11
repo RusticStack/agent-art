@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { parseColor, toHex, medianCut } from './color.js';
 import { buildModel, PART_DOCS, matMul, rigLayout, detailOf } from './model3d.js';
@@ -17,9 +18,10 @@ import { MODEL_TEMPLATES } from './modeltemplates.js';
 import { shipLengthHint } from './shipgen.js';
 import { normPBR, normBump, bumpNormal, mrTexture, heightFromData } from './surface.js';
 import { exportExtras, previewExtras, wantsExtras, MODEL_EXTRA_OPS, sceneInstanceNodes } from './modelexport.js';
-import { isScene } from './scene/expand.js';
-import { sceneBrief, sceneCheck } from './scene/report.js';
-import { sceneSet, sceneRemove, sceneKnows, pushHistory, popHistory } from './scene/edit.js';
+import { isScene, checkKeys } from './scene/expand.js';
+import { sceneReport, sceneBrief, sceneCheck, sceneState, settleFixes, pageIssues } from './scene/report.js';
+import { sceneSet, sceneRemoveAll, sceneKnows, pushHistory, popHistory, dropHistory, historyFile } from './scene/edit.js';
+import { sceneExpand } from './model/build.js';
 import { sceneExport } from './scene/export.js';
 import { skinOps, skinCtx, skinnedOf, skinSamples, skinPosed, assembleSkinned, isSkinned, skelAnimate, skelPose, skeletonInfo } from './skinops.js';
 import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, channelPreview } from './matops.js';
@@ -213,13 +215,17 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
 
 /** Models registered as greeble pieces (greeble_kind:"<kind>"). */
 const greebleKinds = (engine) => Object.fromEntries([...models(engine).values()].filter((m) => typeof m.greeble_kind === 'string').map((m) => [m.greeble_kind, m.name]));
+/** The buildModel context of a model (smooth: material lengths in internal units). */
+function buildCtx(engine, def, tex, opts = {}) {
+  return { tex, getModel: (n) => getModel(engine, n), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+}
 function build(engine, def, opts = {}) {
   const tex = opts.tex || texResolver(engine, opts);
   // unwrap (one atlas for the model): every copy needs its own texels, so no instances / GPU instancing
   const uw = !!def.unwrap && !opts.noUnwrap;
   // scene documents always build instanced (one mesh per placed model); callers that want one mesh get the copies merged below
   const scene = !uw && isScene(def);
-  const r = buildModel(def, { tex, getModel: (n) => getModel(engine, n), instances: uw ? false : scene || opts.instances, greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}) }); // smooth: material lengths in internal units
+  const r = buildModel(def, { ...buildCtx(engine, def, tex, opts), instances: uw ? false : scene || opts.instances });
   // GPU-instanced greebles stay separate only for export (EXT_mesh_gpu_instancing); previews,
   // renders and summaries see them merged
   if (r.gpu && (!opts.keepGpu || uw)) { for (const it of r.gpu) for (const M of it.mats) r.mesh.add(it.mesh.clone().transform(M)); delete r.gpu; }
@@ -251,7 +257,7 @@ function partsBrief(s, name) {
   const heaviest = [...s.parts].sort((x, y) => (y.triangles || 0) - (x.triangles || 0)).slice(0, 5);
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
-function summary(def, built) {
+function summary(def, built, engine = null) {
   const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
@@ -284,7 +290,7 @@ function summary(def, built) {
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
-    ...(built.scene ? { scene: sceneBrief(built, stored) } : {}),
+    ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false }).summary } : {}),
   };
 }
 /** Rig node tree of a built model (cached on the build), or null for plain models. */
@@ -513,7 +519,7 @@ function applyPatch(def, a) {
     // numbers = top-level indices; a plain part's own name / id stays a top-level edit; every other key is a scene name
     const notes = [], top = (k) => /^\d+$/.test(String(k)) || (!sceneKnows({ ...sdef, parts }, k) && parts.some((p) => p && (p.name === k || p.id === k)));
     if (a.set) for (const [k, patch] of Object.entries(a.set)) if (!top(k)) { parts = sceneSet(sdef, parts, k, patch, notes); delete (a = { ...a, set: { ...a.set } }).set[k]; }
-    if (a.remove) { const rest = []; for (const k of a.remove) { if (top(k)) rest.push(k); else parts = sceneRemove(sdef, parts, k, notes); } a = { ...a, remove: rest }; }
+    if (a.remove) { const rest = [], named = []; for (const k of a.remove) (top(k) ? rest : named).push(k); if (named.length) parts = sceneRemoveAll(sdef, parts, named, notes); a = { ...a, remove: rest }; }
     if (notes.length) PATCH_NOTES.push(...notes);
   }
   if (a.set) for (const [k, patch] of Object.entries(a.set)) {
@@ -534,6 +540,69 @@ function applyPatch(def, a) {
 }
 /** Notes of the last scene patch (applyPatch), read by model_update. */
 const PATCH_NOTES = [];
+
+// ---------- scene checks: every printed fix is checked in memory first; results cached by content ----------
+const SCENE_CHECK_VERSION = 'e1.2';
+const SCENE_CHECKS = new Map(); // model name -> {hash, rep, done}
+/** Content hash of a scene: its definition and every model it places (recursively). */
+function sceneHash(engine, def) {
+  const h = crypto.createHash('sha1');
+  h.update(SCENE_CHECK_VERSION); h.update(JSON.stringify(def));
+  const seen = new Set();
+  const walk = (parts) => {
+    for (const p of parts || []) {
+      if (!p || typeof p !== 'object') continue;
+      const names = [p.model, ...(p.models && typeof p.models === 'object' ? (Array.isArray(p.models) ? p.models : Object.keys(p.models)) : []), ...Object.values(p.overrides || {}).map((o) => o && o.model)];
+      for (const n of names) {
+        if (typeof n !== 'string' || seen.has(n)) continue;
+        seen.add(n);
+        const sub = models(engine).get(n);
+        h.update(`|${n}|${sub ? JSON.stringify(sub) : '?'}`);
+        if (sub) walk(sub.parts);
+      }
+      if (Array.isArray(p.parts)) walk(p.parts);
+    }
+  };
+  walk(def.parts);
+  return h.digest('hex');
+}
+const sceneCacheFile = (engine, name) => path.join(engine.home, 'cache', 'scene-check', `${name}.json`);
+/**
+ * The scene report of a stored definition with the fixes of the issues want(rep) settled (each applied
+ * in memory and re-checked). Cached in memory and on disk by content hash, so check pages and repeated
+ * checks never rebuild an unchanged scene.
+ */
+function sceneRun(engine, def, { built = null, want = (r) => r.issues.slice(0, 3) } = {}) {
+  const hash = sceneHash(engine, def);
+  let ent = SCENE_CHECKS.get(def.name);
+  if (!ent || ent.hash !== hash) {
+    ent = null;
+    try { const d = JSON.parse(fs.readFileSync(sceneCacheFile(engine, def.name), 'utf8')); if (d.hash === hash) ent = { hash, rep: d.rep, done: new Map(d.done) }; } catch { /* none */ }
+  }
+  const cache = new Map();
+  let fresh = false;
+  if (!ent) {
+    built = built || build(engine, def, { instances: true, sceneCache: cache });
+    ent = { hash, rep: sceneReport(built, def, { full: true }), done: new Map() };
+    fresh = true;
+  }
+  const list = want(ent.rep);
+  const open = list.filter((x) => x.cands && !ent.done.has(x.key));
+  if (open.length) {
+    const tex = texResolver(engine, {});
+    const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
+    const S0 = built ? built.scene : sceneExpand(def, ctx(def));
+    const before = sceneState(S0, def);
+    const expand = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return sceneExpand(d, ctx(d)); } finally { PATCH_NOTES.length = n; } };
+    settleFixes(list, def, before, expand, ent.done);
+  } else settleFixes(list, def, null, null, ent.done);
+  SCENE_CHECKS.set(def.name, ent);
+  if (fresh || open.length) {
+    try { fs.mkdirSync(path.dirname(sceneCacheFile(engine, def.name)), { recursive: true }); fs.writeFileSync(sceneCacheFile(engine, def.name), JSON.stringify({ hash, rep: ent.rep, done: [...ent.done] })); } catch { /* the cache is optional */ }
+  }
+  return ent.rep;
+}
+const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source']);
 
 /** create {template}: the template's parts/sockets/poses/clips, then the caller's overrides. */
 function fromTemplate(a) {
@@ -624,7 +693,10 @@ export const MODEL_OPS = {
     const uw = def.unwrap ? autoUnwrap(this, def, source, { create: true, force: true }) : null;
     if (uw?.note) def.unwrap = false;
     else if (uw?.built) { def = uw.def; built = uw.built; }
-    const s = summary(def, built);
+    const s = summary(def, built, this);
+    // a new model under an old name must not undo into the old one; overwriting a scene keeps the old one for undo
+    const prevDef = models(this).get(def.name);
+    if (prevDef && isScene(prevDef) && built.scene) pushHistory(modelDir(this), prevDef); else dropHistory(modelDir(this), def.name);
     saveModel(this, def, source, 'model created');
     let next = hint && hint.length < 64 ? `NOTE: ${hint.text}. ` : '';
     next += built.scene ? `scene: fix the issues with update {name:"${def.name}", set:{<name>:{at|move|yaw|model|on}}, remove:[<name>], add:[..]} (undo:true reverts), check {name} = all issues + plan map, preview, export (instanced glb + manifest)` : `art_model preview {name:"${def.name}"} to look at it, update {set:{i:{..}}|add|remove} to iterate, export {name} for .glb`;
@@ -646,33 +718,40 @@ export const MODEL_OPS = {
       if (!h) throw new Error(`undo: no earlier version of "${a0.name}" (scene updates are remembered, up to 20)`);
       const back = { ...h.def, created: cur.created ?? h.def.created };
       const built = build(this, back);
-      const s = summary(back, built);
+      const s = summary(back, built, this);
       saveModel(this, back, source, 'model undo');
       return { model: back.name, undone: true, history_left: h.left, ...partsBrief(s, back.name) };
     }
     const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = getModel(this, a.name);
+    // scenes: an unknown update field is an error (a typo would otherwise do nothing)
+    if (isScene(def)) {
+      if (a0.redo !== undefined) throw new Error('update: there is no redo (undo:true steps back one scene update; to go forward again, repeat the update)');
+      checkKeys(a0, UPDATE_KEYS, 'update');
+    }
     PATCH_NOTES.length = 0;
     // a style switch converts every stored length first (the real size is kept: 32 px = 1 m at the
     // default scale); the update's own parts / set / add are then read in the new style
     const switching = a.style !== undefined && a.style !== null && styleOf({ style: a.style }) !== styleOf(def);
     const nestNotes = [];
     let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style }), (n) => models(this).get(n), nestNotes) : def, a);
+    // a scene switched to smooth is a structure (tens of metres), not the default prop
+    if (switching && isSmooth(next) && next.class === undefined && isScene(next)) { next.class = 'structure'; nestNotes.push('class set to "structure" (a scene is sized like a building, not a prop; set class to change it)'); }
     const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
-    let s = summary(next, built);
+    let s = summary(next, built, this);
     if (isScene(def) || built.scene) pushHistory(modelDir(this), def); // undo:true restores it
     saveModel(this, next, source, 'model updated');
     // an unwrapped model re-bakes its atlas when the parts changed (paint is kept) or new unwrap options came
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
-    if (uw?.built) { next = uw.def; s = summary(next, uw.built); }
+    if (uw?.built) { next = uw.def; s = summary(next, uw.built, this); }
     const editNotes = PATCH_NOTES.splice(0);
     return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
     let s;
-    try { s = summary(def, build(this, def)); } catch (e) { s = { error: e.message }; }
+    try { s = summary(def, build(this, def), this); } catch (e) { s = { error: e.message }; }
     const opts = Object.fromEntries(MODEL_KEYS.filter((k) => def[k] !== undefined && k !== 'notes').map((k) => [k, def[k]]));
     return { model: def.name, parts_def: def.parts, notes: def.notes, options: opts, ...(def.template ? { template: def.template } : {}), ...s };
   },
@@ -868,7 +947,7 @@ export const MODEL_OPS = {
    */
   model_check(a) {
     // scene documents: placement checks (overlaps, floating, off ground, empty areas) + plan map, paged
-    if (!a.hold && isScene(getModel(this, a.name))) { const sd = getModel(this, a.name); return sceneCheck(build(this, sd, { instances: true }), sd, a.page); }
+    if (!a.hold && isScene(getModel(this, a.name))) { const sd = getModel(this, a.name); return sceneCheck(sceneRun(this, sd, { want: (r) => pageIssues(r, a.page) }), sd, a.page); }
     const def = unitDef(getModel(this, a.name)); // smooth: internal units, like the meshes
     const built = build(this, def), info = rigOf(def, built, true);
     if (!a.hold) throw new Error('check needs hold:{weapon:<gun model>} (on arms) or {arms:<arms model>} (on a gun); on a scene (art_help places) it checks the placements');
@@ -915,6 +994,7 @@ export const MODEL_OPS = {
     models(this).delete(a.name);
     fs.rmSync(path.join(modelDir(this), `${a.name}.json`), { force: true });
     fs.rmSync(path.join(modelDir(this), `${a.name}.mesh.bin`), { force: true });
+    dropHistory(modelDir(this), a.name);
     this.emit('event', { type: 'model', model: a.name, deleted: true, source, ts: Date.now() });
     return { deleted: a.name, ...kept };
   },
@@ -944,7 +1024,7 @@ export const MODEL_OPS = {
     }
     const next = { ...def, materials: r.mats };
     if (!Object.keys(r.mats).length) delete next.materials;
-    const s = summary(next, build(this, next));
+    const s = summary(next, build(this, next), this);
     saveModel(this, next, source, r.deleted ? `material ${r.name} deleted` : `material ${r.name}`);
     if (next.unwrap) autoUnwrap(this, next, source); // faces that change material move in or out of the atlas
     const users = def.parts.map((p, i) => (p && (p.material === r.name || p.material?.preset === r.name) ? (p.name ?? p.id ?? i) : null)).filter((x) => x !== null);
@@ -1247,6 +1327,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     meshes.push(...r.meshes); nodes.push(...r.nodes);
     if (!nodes.length) throw new Error(zone ? `zone ${zone.name} has nothing in it` : 'model has no triangles to export');
     sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}) } };
+    // a zone file carries the sockets of its own placements only
+    if (zone && zone.keepPos && built.markers) built = { ...built, markers: built.markers.filter((k) => k.kind !== 'socket' || !k.data?.placement || zone.keepPos(k.pos)) };
     kitMeta.scene_sets = r.sets;
   } else {
     if (built.mesh.triangles) { meshes.push({ name: def.name, groups: built.mesh.groups.values() }); nodes.push({ name: def.name, mesh: 0 }); }
