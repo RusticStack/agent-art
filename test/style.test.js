@@ -686,11 +686,12 @@ const mul4 = (a, b) => { const o = new Array(16).fill(0); for (let i = 0; i < 4;
 const xf = (m, p) => [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
 /** World-space fingerprint of a glb (metres, 4 decimals): triangle corners, node positions, animation outputs, skins, material length factors. */
 function worldGeo(g) {
-  const J = g.json, corners = [], nodes = [], targets = [], uv0 = [];
+  const J = g.json, corners = [], nodes = [], targets = [], uv0 = [], socks = [];
   const walk = (i, M) => {
     const nd = J.nodes[i], W = mul4(M, trs(nd));
     // a socket node by its key: smooth models name it exactly, pixel models socket_<key> (the same socket)
     nodes.push(`${nd.extras?.socket !== undefined ? `socket:${nd.extras.socket}` : nd.name}:${[W[12], W[13], W[14]].map(R4).join(',')}`);
+    if (nd.extras?.socket !== undefined) socks.push(`${nd.name}=${nd.extras.socket}`);
     if (nd.mesh !== undefined) for (const p of J.meshes[nd.mesh].primitives) {
       const P = g.accessor(p.attributes.POSITION), I = p.indices !== undefined ? g.accessor(p.indices) : [...Array(P.length / 3).keys()];
       for (const k of I) corners.push((nd.skin !== undefined ? [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]] : xf(W, [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])).map(R4).join(','));
@@ -708,7 +709,10 @@ function worldGeo(g) {
   // (a texture-mapping number: it follows texel_density, so it is compared with the pixel twin only)
   const mats = (J.materials || []).map((m) => JSON.stringify({ v: m.extensions?.KHR_materials_volume, h: m.extras?.heightTexture && { scale: m.extras.heightTexture.scale, bias: m.extras.heightTexture.bias } }));
   const uvs = (J.materials || []).map((m) => JSON.stringify(m.extras?.heightTexture?.uv_per_unit ?? null));
-  return { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), targets: targets.sort().join('#'), uvs: uvs.sort().join('#') + '|' + uv0.sort().join('#') };
+  const out = { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), targets: targets.sort().join('#'), uvs: uvs.sort().join('#') + '|' + uv0.sort().join('#') };
+  // the real node name of every socket ("name=key"); not enumerable, so the twin comparison (which maps sockets by key) skips it
+  Object.defineProperty(out, 'sockNodes', { value: socks.sort(), enumerable: false });
+  return out;
 }
 /** Reply numbers of a model summary (create / update / info) in metres: bounds, size, cells, rig joints and sockets. */
 function replyM(r, st) {
@@ -905,6 +909,8 @@ for (const [op, run] of Object.entries(TWINS)) {
     for (const [lab, smooth, td] of [['pixel', false], ['s32', true, 32], ['s64', true, 64], ['s512', true, 512], ['s2048', true, 2048]]) {
       const { e, k, st } = twinEngine(smooth, td);
       out[lab] = run(e, k, st);
+      // exact expected socket node names per style: smooth <key>, pixel socket_<key> (the twins map sockets by key, so the names are checked here)
+      for (const nm of out[lab].g?.sockNodes ?? []) { const [name, key] = nm.split('='); assert.equal(name, smooth ? key : `socket_${key}`, `${op} ${lab}: the node of socket ${key}`); }
     }
     const p = out.pixel;
     // the case must exercise something: geometry, drawn pixels or reply numbers
@@ -923,6 +929,16 @@ for (const [op, run] of Object.entries(TWINS)) {
     }
   });
 }
+
+test('twin socket node names are exact per style: smooth writes <key>, pixel socket_<key> (the twin fingerprint maps them by key)', () => {
+  const names = (smooth) => {
+    const { e, k, st } = twinEngine(smooth);
+    e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] }, side: { at: [25 * k, 10 * k, 0] } } });
+    return worldGeo(exportGLB(e, 'm').g).sockNodes;
+  };
+  assert.deepEqual(names(false), ['socket_side=side', 'socket_top=top']);
+  assert.deepEqual(names(true), ['side=side', 'top=top']);
+});
 
 test('probe item 1: material lengths in metres: thicknessFactor 0.125 m, attenuation 0.5 m, height scale 1/16 m in both styles', () => {
   const { e, k, st } = twinEngine(true);

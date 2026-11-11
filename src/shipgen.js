@@ -66,9 +66,9 @@ function gear(parts, S, at, o, rig, T, legs, clear) {
     parts.push({ type: 'landing_gear', at: [p[0], mount, p[2]], h, r, foot, textures: { texture: T.metal, piston: '#9aa0a8', door: T.hull2, dark: T.dark }, door_w: r2(10 * k), door_d: r2(h * 0.7), ...(rig ? { name: nm, parent: 'hull' } : { deployed: o.gear !== 'up' }) });
   }
 }
-const notes = (kind, L, extra) => {
+const notes = (kind, L, extra) => { // only the fighter has a part called wings
   const cls = shipClass(L);
-  return `${kind} template (a stock outline: every seed gives the same silhouette, the seed only moves a few proportions; change layout, wings, proportions or livery to make it your own, art_help {topic:"3d", section:"ship-kits"}): ${(L / 32).toFixed(1)} m, class ${cls} (budget ${SCALE_CLASSES[cls].triangles} tris LOD0, art_model budget {name}). +Z nose, gear contact at y=0. ${extra}. Refine with set:{<part name>:{..}}, add, remove; livery: art_model livery {name, canvas} then set:{hull:{texture:<canvas>, uv:"fit"}}; textures:"kit" uses art_model kit canvases. Static variant (LODs, impostor): export {static:true}.`;
+  return `${kind} template (a stock outline: every seed gives the same silhouette, the seed only moves a few proportions; change ${kind === 'fighter' ? 'layout, wings, proportions or livery' : 'layout, proportions or livery'} to make it your own, art_help {topic:"3d", section:"ship-kits"}): ${(L / 32).toFixed(1)} m, class ${cls} (budget ${SCALE_CLASSES[cls].triangles} tris LOD0, art_model budget {name}). +Z nose, gear contact at y=0. ${extra}. Refine with set:{<part name>:{..}}, add, remove; livery: art_model livery {name, canvas} then set:{hull:{texture:<canvas>, uv:"fit"}}; textures:"kit" uses art_model kit canvases. Static variant (LODs, impostor): export {static:true}.`;
 };
 
 // ---------- dropship ----------

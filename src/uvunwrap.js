@@ -17,11 +17,11 @@ const addv = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 export const UNWRAP_LIMITS = { facets: 20000, islands: 4096, maxSize: 2048, texels: 2048 * 2048, rays: 12e6 };
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
-const DOS = ['all', 'layout', 'bake', 'cohesion', 'guide', 'view', 'project', 'check', 'clear'];
+const DOS = ['all', 'layout', 'bake', 'cohesion', 'guide', 'view', 'project', 'check', 'suggest', 'clear'];
 const METHODS = ['smart', 'box', 'faces', 'auto'];
 /** Keys only an action uses (never stored in the model def). */
-export const ACTION_KEYS = ['do', 'view', 'zoom', 'from', 'layer', 'overwrite'];
-const KEYS = ['do', 'canvas', 'method', 'texel', 'pad', 'max_size', 'angle', 'front', 'max_island', 'parts', 'exclude', 'bake', 'cohesion', 'overwrite', 'view', 'zoom', 'from', 'layer'];
+export const ACTION_KEYS = ['do', 'view', 'zoom', 'from', 'layer', 'overwrite', 'seconds'];
+const KEYS = ['do', 'canvas', 'method', 'texel', 'pad', 'max_size', 'angle', 'front', 'max_island', 'parts', 'exclude', 'bake', 'cohesion', 'overwrite', 'view', 'zoom', 'from', 'layer', 'seconds'];
 const BAKE = { tile: 'auto', fit: 'auto', fit_max: 0.13, top: null };
 const COH = {
   ao: { samples: 16, distance: 24, strength: 1, levels: 4 },
@@ -137,6 +137,7 @@ export function normUnwrap(v) {
   o.zoom = numIn(v.zoom, 1, 1, 8, 'zoom', true);
   if (v.from !== undefined) o.from = String(v.from);
   o.layer = v.layer ?? 'paint';
+  o.seconds = numIn(v.seconds, 8, 1, 120, 'seconds');
   return o;
 }
 

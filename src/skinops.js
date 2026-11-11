@@ -148,7 +148,7 @@ export function assembleSkinned(ctx, def, built, { scale, up, file, args = {} })
   if (!sk.mesh.triangles) throw new Error('model has no triangles to export');
   const fps = Number(args.fps ?? 30);
   if (!(fps >= 1 && fps <= 120)) throw new Error('fps must be 1..120');
-  const scene = skinScene(def.name, S, sk, { fps, exactSockets: socketMode(args, def) === 'exact' });
+  const scene = skinScene(def.name, S, sk, { fps, sockets: socketMode(args, def) });
   if (args.profile !== undefined && args.profile !== null && !['three', 'roblox', 'minimal'].includes(args.profile)) throw new Error('profile must be one of three, roblox, minimal (three = everything, roblox = SurfaceAppearance maps + skinned MeshPart limits, minimal = geometry + base colour)');
   // LOD levels (every level skinned on the one armature: the weights ride through the decimation by
   // surface transfer from the bind mesh) and AO / lightmap / thickness baked on the bind (rest) pose
@@ -203,6 +203,7 @@ export function assembleSkinned(ctx, def, built, { scale, up, file, args = {} })
   };
   return {
     glb, stats, built, info: null, rigClips: scene.clips, ctm: {}, ctmNames: [], v2,
+    socketNames: scene.nodes.filter((n) => n.extras?.socket !== undefined).map((n) => n.name), socketNotes: scene.socketNotes,
     ext: { after() {}, meta, result: { skin: { bones: S.bones.length, joints_per_mesh: scene.skins.map((s) => s.joints.length), clips: Object.keys(scene.clips), shapes: sk.morphNames, validation: v.ok ? 'ok' : v.errors, ...(roblox ? { roblox: { meshes: roblox.meshes, warnings: roblox.warnings, renamed: roblox.renamed } } : {}), ...(lodMeta.lods ? { lods: lodMeta.lods.levels.map((L) => L.triangles), weight_transfer_max_px: lodMeta.lods.weight_transfer_max_px } : {}), ...(lodMeta.bake ? { bake: { pose: 'bind (rest)', ...(lodMeta.bake.size ? { size: lodMeta.bake.size } : {}) } } : {}) } } },
   };
 }

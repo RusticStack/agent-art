@@ -1,7 +1,6 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseColor, toHex, medianCut } from './color.js';
 import { buildModel, PART_DOCS, matMul, rigLayout, detailOf } from './model3d.js';
@@ -13,7 +12,7 @@ import { encodePNG } from './png.js';
 import { packImages } from './sheet.js';
 import { BAYER4 } from './util.js';
 import { normalizeWeapon3D, armsChains, solveHold3D, frameIssues3D, offsetOf } from './weapon3d.js';
-import { rigInfo, rigSummary, rigScene, rigMeta, socketMode, socketNode, resolveOffsets, clipKeys, sampleClip, posedWorld, angleMatrix, subtree, quatOfMat, nodeTRS } from './modelrig.js';
+import { rigInfo, rigSummary, rigScene, rigMeta, socketMode, resolveSocketNames, resolveOffsets, clipKeys, sampleClip, posedWorld, angleMatrix, subtree, quatOfMat, nodeTRS } from './modelrig.js';
 import { MODEL_TEMPLATES } from './modeltemplates.js';
 import { shipLengthHint } from './shipgen.js';
 import { normPBR, normBump, bumpNormal, mrTexture, heightFromData } from './surface.js';
@@ -275,9 +274,30 @@ function summary(def, built) {
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(warnings.length ? { warnings } : {}),
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
+    ...(smooth ? exportSockets(def, built) : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
   };
+}
+/**
+ * Smooth models: the socket node names the default export writes (exact names, _l / _r or _2 for repeated ones,
+ * socket_<name> for one a part already has), so nobody has to export to learn them. {} when there are no sockets.
+ */
+function exportSockets(def, built) {
+  const info = rigOf(def, built), marks = (built.markers || []).filter((k) => k.kind !== 'light' && k.data?.socket);
+  if (!(info && info.sockets.length) && !marks.length) return {};
+  const taken = new Map((info ? info.nodes.map((n) => n.name) : [def.name]).map((n) => [n, 'part']));
+  const names = [], notes = [];
+  if (info && info.sockets.length) {
+    const r = resolveSocketNames(info.sockets.map((s) => ({ key: s.key, exact: s.exact, x: s.world[0] })), 'smooth', taken);
+    names.push(...r.names); notes.push(...r.notes);
+    for (const n of r.names) taken.set(n, 'node');
+  }
+  if (marks.length) {
+    const r = resolveSocketNames(marks.map((k) => ({ key: String(k.data.socket), exact: k.data.exact === true, x: k.pos[0], instance: k.instance ? `${k.instance}_${k.part}` : undefined })), 'smooth', taken);
+    names.push(...r.names); notes.push(...r.notes);
+  }
+  return { export_sockets: names, ...(notes.length ? { export_sockets_note: notes.join('; ') } : {}) };
 }
 /** Rig node tree of a built model (cached on the build), or null for plain models. */
 function rigOf(def, built, force = false) {
@@ -591,6 +611,7 @@ export const MODEL_OPS = {
       styleNotes = normStyle(def);
       def.created = Date.now();
       built = build(this, def);
+      styleNotes.push(...(expandDef(def)._expanded?.notes ?? []));
     } catch (e) {
       if (!hint) throw e;
       const [first, ...usage] = String(e.message).split('\n'); // before the usage block
@@ -626,6 +647,7 @@ export const MODEL_OPS = {
     let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style }), (n) => models(this).get(n), nestNotes) : def, a);
     const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
+    styleNotes.push(...(expandDef(next)._expanded?.notes ?? []));
     let s = summary(next, built);
     saveModel(this, next, source, 'model updated');
     // an unwrapped model re-bakes its atlas when the parts changed (paint is kept) or new unwrap options came
@@ -926,7 +948,7 @@ export const MODEL_OPS = {
       const probe = build(this, def);
       for (const c of probe.tex.used) if (!this.docs.has(`${c}_n`) && !/_n$/.test(c)) this.run('normal_map', { canvas: c }, 'agent');
     }
-    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
+    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv, socketNames, socketNotes } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
     // damage states / fracture: extra files next to the plain glb (which stays unchanged); built and
     // validated before anything is written, so a bad damage arg leaves the previous export intact
     let dmg = null;
@@ -952,7 +974,7 @@ export const MODEL_OPS = {
       units: { px_per_unit: scale, ...(isSmooth(def) ? { metres_per_unit: 1, internal_units_per_metre: scale, texel_density: def.texel_density, style: 'smooth', class: def.class } : {}), up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
       origin: built.origin, grid_px: Number(def.grid ?? 32), ...stats, instances: a.instances ? built.instances.length : undefined,
       parts: built.parts, baked: built.baked || undefined, ctm: ctmFile ? path.basename(ctmFile) : undefined,
-      ...(info ? { rig: { ...rigMeta(info, scale, { sockets: socketMode(a, def) }), clips: rigClips } } : {}),
+      ...(info ? { rig: { ...rigMeta(info, scale, { sockets: socketMode(a, def), names: socketNames }), clips: rigClips } } : {}),
       materials_note: (isSmooth(def) ? 'style smooth: LINEAR magnification + LINEAR_MIPMAP_LINEAR minification (three.js builds the mipmaps at load), REPEAT wrap; textures with filter:"nearest" keep a NEAREST sampler. ' : '') + 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
       ...(ext ? ext.meta : {}),
       ...(v2 ? v2.meta : {}),
@@ -966,7 +988,7 @@ export const MODEL_OPS = {
     const { warning: texWarning, ...cohRest } = exportCohesion(this, def, built) || {};
     const coh = texWarning || cohRest.pass === false ? cohRest : null;
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => socketNode(s, socketMode(a, def))) } : {}), ...socketHint(info, built, a, def), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: socketNames } : socketNames?.length ? { sockets: socketNames } : {}), ...socketHint(info, built, a, def, socketNotes), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
     return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
@@ -974,7 +996,7 @@ export const MODEL_OPS = {
   ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
-  ...uvOps({ getModel, saveModel, build, isSkinned }),
+  ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
 };
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units
@@ -1184,13 +1206,16 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     kitMeta.static = { pose: pose ?? 'rest', note: 'rig baked into one mesh; sockets exported as marker nodes socket_<name> (extras.marker "socket", dir = look)' };
     kitResult.static = pose ?? 'rest';
   }
-  let meshes = [], nodes = [], animations, rigClips, rigIndex = null;
+  let meshes = [], nodes = [], animations, rigClips, rigIndex = null, socketNames = null;
+  const socketNotes = [];
   if (info) {
     // rig: one node (own mesh, local TRS) per named part, sockets as empty nodes, clips as animations
     const rs = rigScene(def, info, { sockets: socketMode(args, def) });
     ({ meshes, nodes, animations } = rs);
     rigIndex = rs.index;
     rigClips = rs.clips;
+    socketNames = rs.socketNames;
+    socketNotes.push(...rs.socketNotes);
     const meshOf = new Map();
     for (const [k, it] of built.instances.entries()) {
       if (!meshOf.has(it.model)) { meshes.push({ name: it.model, groups: it.mesh.groups.values() }); meshOf.set(it.model, meshes.length - 1); }
@@ -1211,7 +1236,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const ctm = ctmUsed(built);
   const ctmNames = Object.keys(ctm);
   let extras = ctmNames.length ? { ctm: { file: ctmFile || `${def.name}.ctm.json`, tilesets: ctmNames } } : undefined;
-  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: info.sockets.map((s) => socketNode(s, socketMode(args, def))), clips: Object.keys(rigClips) } };
+  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: socketNames, clips: Object.keys(rigClips) } };
   const uvx = uvExtras(engine, built);
   if (uvx) extras = { ...(extras || {}), uv: uvx };
   // surface / render-cost extras (only when asked for: plain exports are unchanged); side files are written by ext.after()
@@ -1234,6 +1259,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   if (built.markers && built.markers.length) {
     const r = addMarkerNodes(nodes, built.markers, scale, info ? { info, index: rigIndex } : null, { sockets: socketMode(args, def) });
     nodes = r.nodes;
+    socketNotes.push(...r.socketNotes);
+    if (r.socketNames.length) socketNames = [...(socketNames || []), ...r.socketNames]; // socket markers are listed with the rig sockets
     kitMeta.markers = { lights: r.lights, nodes: r.count, list: markerMeta(built.markers, scale), note: 'Empty nodes light_<n> (extras.light {type, color, intensity, range units, dir?, angle?}) and <kind>_<n> / socket_<name> (extras.marker). Place real lights sparingly: the biggest intensity x range first; emissive textures already glow.' };
     kitResult.markers = r.count; kitResult.lights = r.lights;
   }
@@ -1265,7 +1292,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;
-  return { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv: uvx };
+  return { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv: uvx, socketNames, socketNotes };
 }
 /** Atlas facts for the glTF asset extras / meta (art_model unwrap), or null. */
 function uvExtras(engine, built) {
@@ -1297,7 +1324,7 @@ const SHIP_TEMPLATES = new Set(['fighter', 'dropship', 'hauler', 'capital_ring']
 function templateNote(def, s) {
   if (!SHIP_TEMPLATES.has(def.template)) return null;
   const size = s.bounds_px?.size, tris = s.triangles;
-  let note = `Stock ${def.template} outline: every seed gives the same silhouette. Make it yours by changing layout, wings, proportions and livery (art_help {topic:"3d", section:"ship-kits"}).`;
+  let note = `Stock ${def.template} outline: every seed gives the same silhouette. Make it yours by changing ${def.template === 'fighter' ? 'layout, wings, proportions and livery' : 'layout, proportions and livery'} (art_help {topic:"3d", section:"ship-kits"}).`;
   if (size && tris) {
     const cls = shipClass(Math.max(size[0], size[2]), Number(def.scale ?? 32)), B = SCALE_CLASSES[cls].triangles;
     if (tris > B) note += ` ${tris} triangles is over the ${cls} class budget of ${B} by ${tris - B} (${Math.round((tris / B) * 100)}%): lower hull rings / segments or greeble density (art_model budget {name:"${def.name}"} lists the costliest parts).`;
@@ -1317,61 +1344,106 @@ function dirBytes(dir, limit) {
   walk(dir);
   return total;
 }
+/** Remove `trial-*` folders of earlier suggest runs older than an hour (a run that was killed before its cleanup). */
+function sweepTrials(home) {
+  try {
+    for (const e of fs.readdirSync(home, { withFileTypes: true })) {
+      if (!e.isDirectory() || !e.name.startsWith('trial-')) continue;
+      const p = path.join(home, e.name);
+      if (Date.now() - fs.statSync(p).mtimeMs > 3600e3) fs.rmSync(p, { recursive: true, force: true });
+    }
+  } catch { /* nothing to sweep */ }
+}
 /**
- * Run `fn(trialEngine)` on a throwaway copy of the workspace (the models and canvases) in a temp directory, so a trial
- * unwrap never touches the real atlas. Null when the workspace is too big to copy (> 40 MB) or the trial fails.
+ * Run `fn(trialEngine)` on a throwaway copy of the workspace (the models and canvases) in a `trial-*` folder inside the
+ * Agent Art home (never the system temp directory), removed in a finally, so a trial unwrap never touches the real atlas.
+ * Returns {value}, or {skipped: why} when the workspace is too big to copy (> 40 MB) or the trial threw.
  */
 function onWorkspaceCopy(engine, fn) {
   let tmp = null, trial = null;
   try {
     const dirs = [['models', modelDir(engine)], ['canvases', engine.canvasDir]];
-    if (dirs.reduce((s, [, d]) => s + dirBytes(d, 40e6), 0) > 40e6) return null;
+    if (dirs.reduce((s, [, d]) => s + dirBytes(d, 40e6), 0) > 40e6) return { skipped: 'the workspace is over 40 MB, too big to copy for a trial' };
     engine.flush?.();
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-trial-'));
+    tmp = fs.mkdtempSync(path.join(engine.home, 'trial-'));
     for (const [n, d] of dirs) if (fs.existsSync(d)) fs.cpSync(d, path.join(tmp, n), { recursive: true });
     trial = new engine.constructor({ home: tmp });
-    return fn(trial);
-  } catch { return null; } finally {
+    return { value: fn(trial) };
+  } catch (e) { return { skipped: `the trial failed: ${String(e.message).split('\n')[0].slice(0, 100)}` }; } finally {
     if (trial) { for (const t of trial.saveTimers.values()) clearTimeout(t); trial.saveTimers.clear(); }
-    if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* temp dir: the OS cleans it */ }
+    if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* swept by the next run */ }
   }
 }
 /**
- * Atlas-keeping re-unwraps tried in this order (all of them keep the atlas: contact shading, edge wear, paint):
- * the seam placement `front` straight at the viewer, a finer texel (which also evens out the density), a wider
- * hinge angle, the seam placement turned a little to the left. The first one that raises the score with no seam left
- * on a visible face is the fix. Tried on a copy of the workspace, at most 8 s and only up to 4000 triangles.
+ * Atlas-keeping re-unwraps tried in this order (all of them keep the atlas: contact shading, edge wear, paint): the
+ * seam placement `front` straight at the viewer, a finer texel (which also evens out the density), a wider hinge angle,
+ * the seam placement turned a little to the left. The first one that raises the score with no seam left on a visible
+ * face is the fix.
  */
 const ATLAS_TRIES = [{ front: [0, 0, 1] }, { texel: 0.5 }, { angle: 70 }, { front: [-0.3, 0.45, 1] }];
-const TRIAL_BUDGET_MS = 8000, TRIAL_MAX_TRIANGLES = 4000, trialMemo = new Map();
-/** The first ATLAS_TRIES call that raises the score with no front seam left, as { call, score }, or null. Memoised per definition. */
-function atlasFix(engine, def, r) {
-  const stored = engine.models?.get?.(def.name);
-  if (!stored) return null;
-  const key = `${def.name}|${r.score}|${JSON.stringify(stored)}|${engine.docs.get(def.unwrap?.canvas ?? `${def.name}_uv`)?.version ?? ''}`;
-  if (trialMemo.has(key)) return trialMemo.get(key);
-  const t0 = Date.now();
+const tryLabel = (u) => Object.entries(u).map(([k, v]) => `${k}:${JSON.stringify(v)}`).join(',');
+const hasAtlas = (built) => !!(built.unwrap && built.unwrap.canvas && !built.unwrap.stale && !built.unwrap.missing);
+const FLAT_FIX = (def) => (SHIP_TEMPLATES.has(def.template) ? `art_model create {name:"${def.name}", template:"${def.template}", seed:<same>, length:<same>, textures:"flat", overwrite:true} (flat colours have no texture seams; edits made after create are lost)` : null);
+/**
+ * art_model unwrap {name, unwrap:{do:"suggest", seconds?}}: the call that clears a texture seam on a visible face. The
+ * candidates run in a fixed order, each on a copy of the workspace (the real atlas is not touched), so the same model
+ * gives the same answer. The deadline (seconds, default 8) is a hard one: it is checked between the unwrap steps and
+ * every 256 texels of the bake, a candidate it cuts is listed under not_tried (with the reason), and no other fix is
+ * named in its place.
+ */
+function suggestUnwrap(engine, def, o) {
+  const t0 = Date.now(), limit = o.seconds ?? 8, deadline = t0 + limit * 1000, n = def.name;
+  sweepTrials(engine.home);
+  const built = build(engine, def), r = cohesionOf(engine, def, built);
+  const done = (extra) => ({ model: n, ...(r ? { cohesion_score: r.score } : {}), ...extra, seconds: +((Date.now() - t0) / 1000).toFixed(1), deadline_seconds: limit });
+  if (!r) return done({ suggest: null, note: `the cohesion check covers textured models of up to 5000 faces (this one has ${built.mesh.faces.length}) and parts that share an atlas, so there is no seam report to fix` });
+  const seams = r.issues.filter((x) => x.id === 'front_seam');
+  if (!seams.length) return done({ suggest: null, note: 'no texture seam on a visible face, so there is nothing to fix here (art_model unwrap {name, unwrap:{do:"check"}} lists the other cohesion issues)' });
+  if (!hasAtlas(built)) return done({ suggest: seamFix(def, built), note: 'this model has no current atlas, so there is no re-unwrap to try' });
+  const tried = [], notTried = [];
   let found = null;
   for (const unwrap of ATLAS_TRIES) {
-    if (Date.now() - t0 > TRIAL_BUDGET_MS) break;
+    if (found) break;
+    const label = tryLabel(unwrap);
+    if (Date.now() >= deadline) { notTried.push(`${label} (deadline reached)`); continue; }
     const res = onWorkspaceCopy(engine, (trial) => {
-      trial.run('model_unwrap', { name: def.name, unwrap });
-      const d = models(trial).get(def.name);
-      const r2 = cohesionOf(trial, d, build(trial, d));
+      trial.deadline = deadline;
+      try { trial.run('model_unwrap', { name: n, unwrap }); } catch (e) { if (e.deadline) return { cut: true }; throw e; }
+      const d = models(trial).get(n), r2 = cohesionOf(trial, d, build(trial, d));
       return { score: r2 ? r2.score : 100, seam: !!r2 && r2.issues.some((x) => x.id === 'front_seam') };
     });
-    if (res && res.score > r.score && !res.seam) { found = { call: `art_model unwrap {name:"${def.name}", unwrap:${JSON.stringify(unwrap)}}`, score: res.score }; break; }
+    if (res.skipped) { notTried.push(`${label} (${res.skipped})`); continue; }
+    if (res.value.cut) { notTried.push(`${label} (cut by the ${limit} s deadline while it ran)`); continue; }
+    tried.push(`${label}: score ${res.value.score}${res.value.seam ? ', seam stays' : ''}`);
+    if (res.value.score > r.score && !res.value.seam) found = { call: `art_model unwrap {name:"${n}", unwrap:${JSON.stringify(unwrap)}}`, score: res.value.score };
   }
-  if (trialMemo.size > 50) trialMemo.clear();
-  trialMemo.set(key, found);
-  return found;
+  const lists = () => ({ tried, ...(notTried.length ? { not_tried: notTried } : {}) });
+  if (found) return done({ suggest: `${found.call} (keeps the atlas; seam moved off the visible face: score ${r.score} -> ${found.score})`, ...lists() });
+  // no atlas-keeping call helped: per-part textures, with what that loses
+  let off = null;
+  if (Date.now() < deadline) {
+    try {
+      const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
+      if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) off = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2}); it drops the atlas: contact shading, edge wear and painted detail are lost`;
+    } catch { /* no result for unwrap:false */ }
+  } else notTried.push('unwrap:false (deadline reached)');
+  const flat = FLAT_FIX(def);
+  const fallback = off || flat;
+  const note = notTried.length
+    ? `${notTried.length} of ${ATLAS_TRIES.length + 1} candidates were not tried (see not_tried); run again with a longer deadline: unwrap:{do:"suggest", seconds:${Math.min(120, Math.max(30, limit * 4))}}${fallback ? `. Until then: ${fallback}` : ''}`
+    : fallback ? `no re-unwrap that keeps the atlas clears this seam. ${fallback}` : 'no single call clears this seam: fix the parts named in the export warning one by one (tile:true or wrap:"repeat" on them)';
+  return done({ suggest: notTried.length ? null : fallback, note, ...lists() });
+}
+/** The cheap fix for a seam on a model without a current atlas (nothing to try), or null. */
+function seamFix(def, built) {
+  if (!hasAtlas(built) && built.mesh.triangles <= 6000) return `art_model unwrap {name:"${def.name}"} (one atlas with the seams moved to the back)`;
+  return FLAT_FIX(def);
 }
 /**
  * First line of the export reply when a texture seam sits on a visible face: what is wrong and the one call that
- * clears it, every call tried on a copy first (the line only names a call that raises the score, and says by how much).
- * Atlas models: first a re-unwrap that keeps the atlas; only when none helps, per-part textures (unwrap:false), with what
- * that loses. Models without an atlas: unwrap (auto unwrap works up to 6000 triangles). Template ships over that limit:
- * the flat-colour template. Anything else: null (the cohesion fix text stays).
+ * clears it. Nothing is tried here (an export must stay fast). Models without an atlas get the unwrap call (auto unwrap
+ * works up to 6000 triangles), template ships over that limit the flat-colour template, models with an atlas the call
+ * that tries the re-unwraps on a copy (unwrap {do:"suggest"}, any size, 8 s by default).
  */
 function seamWarning(engine, def, built, r) {
   const seams = r.issues.filter((x) => x.id === 'front_seam');
@@ -1379,28 +1451,15 @@ function seamWarning(engine, def, built, r) {
   const n = def.name, edges = seams.reduce((s, x) => s + (Number(/\((\d+) edge/.exec(x.detail)?.[1]) || 1), 0);
   const where = [...new Set(seams.flatMap((x) => x.parts))].slice(0, 3).join(', ');
   const head = `Texture seam on a visible face (${edges} edge${edges > 1 ? 's' : ''}${where ? `: ${where}` : ''}; cohesion score ${r.score}/100).`;
-  const atlas = !!(built.unwrap && built.unwrap.canvas && !built.unwrap.stale && !built.unwrap.missing);
-  let fix = null, lost = '';
-  if (atlas) {
-    const keep = built.mesh.triangles <= TRIAL_MAX_TRIANGLES ? atlasFix(engine, def, r) : null; // a trial unwrap of a big model takes seconds
-    if (keep) fix = `${keep.call} (keeps the atlas; seam moved off the visible face: score ${r.score} -> ${keep.score})`;
-    else {
-      try {
-        // the same check the next export runs on the per-part build (null = nothing left to check: flat colours)
-        const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
-        if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) fix = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2})`, lost = ' No re-unwrap clears this seam, and unwrap:false drops the atlas (contact shading, edge wear, painted detail).';
-      } catch { /* no trial result: fall through */ }
-    }
-  } else if (built.mesh.triangles <= 6000) fix = `art_model unwrap {name:"${n}"} (one atlas with the seams moved to the back)`;
-  if (!fix && SHIP_TEMPLATES.has(def.template)) fix = `art_model create {name:"${n}", template:"${def.template}", seed:<same>, length:<same>, textures:"flat", overwrite:true} (flat colours have no texture seams; edits made after create are lost)`;
-  return fix ? `${head} Fix: ${fix}.${lost} Then export again.` : `${head} No single call clears it: fix the parts named above one by one (tile:true or wrap:"repeat" on them; cohesion.fix lists the options).`;
+  const fix = hasAtlas(built) ? `art_model unwrap {name:"${n}", unwrap:{do:"suggest"}} (tries the re-unwraps that keep the atlas on a copy, within 8 s, and names the call that clears the seam)` : seamFix(def, built);
+  return fix ? `${head} Fix: ${fix}. Then export again.` : `${head} No single call clears it: fix the parts named above one by one (tile:true or wrap:"repeat" on them; cohesion.fix lists the options).`;
 }
 
 /** Export reply: how socket nodes are named, and how to get the exact name (rig sockets and socket markers). */
-function socketHint(info, built, a, def) {
-  if (socketMode(a, def)) return {};
-  const prefixed = (info?.sockets || []).some((s) => !s.exact) || (built.markers || []).some((k) => k.data?.socket && !k.data.exact);
-  return prefixed ? { socket_note: 'for socket nodes named exactly <name> export with socket_prefix:false (the pixel style writes socket_<name>)' } : {};
+function socketHint(info, built, a, def, renamed = []) {
+  const prefixed = !socketMode(a, def) && ((info?.sockets || []).some((s) => !s.exact) || (built.markers || []).some((k) => k.data?.socket && !k.data.exact));
+  const note = [...(prefixed ? ['for socket nodes named exactly <name> export with socket_prefix:false (the pixel style writes socket_<name>)'] : []), ...renamed];
+  return note.length ? { socket_note: note.join('; ') } : {};
 }
 
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */

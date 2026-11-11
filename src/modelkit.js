@@ -3,6 +3,7 @@
 // and draw-call counts. Nothing here runs unless a model has markers or an export asks for it.
 import { Mesh } from './model3d.js';
 import { simplifyMesh } from './lod.js';
+import { resolveSocketNames } from './modelrig.js';
 
 const f6 = (v) => +(+v).toFixed(6);
 export const ROBLOX_TRIS = 20000;
@@ -58,9 +59,9 @@ export function markerNodes(markers, scale, rig = null, opts = {}) {
   for (const k of markers) {
     const kind = k.kind || 'marker';
     const i = counts[kind] = (counts[kind] ?? -1) + 1;
-    // socket markers: socket_<name>, or exactly <name> (data.exact:true, or export socket_prefix:false)
-    const exactSock = k.data?.socket && opts.sockets !== 'prefix' && (opts.sockets === 'exact' || k.data.exact === true);
-    const name = kind === 'light' ? `light_${i}` : `${k.data?.socket ? (exactSock ? String(k.data.socket) : `socket_${k.data.socket}`) : `${kind}_${i}`}`;
+    // socket markers: socket_<name>, or exactly <name> (data.exact:true, a smooth model, or export socket_prefix:false);
+    // opts.socketNames holds the resolved names (mirrored copies and clashes with parts are handled by addMarkerNodes)
+    const name = kind === 'light' ? `light_${i}` : `${k.data?.socket ? (opts.socketNames?.get(k) ?? `socket_${k.data.socket}`) : `${kind}_${i}`}`;
     const extras = kind === 'light'
       ? { light: { type: k.data.type, color: k.data.color, intensity: k.data.intensity, range: f6(k.data.range / scale), ...(k.data.angle !== undefined ? { angle: k.data.angle } : {}), ...(Array.isArray(k.data.size) ? { size: k.data.size.map((v) => f6(v / scale)) } : {}), ...(k.dir ? { dir: k.dir.map(f6) } : {}), ...(k.data.shadow !== undefined ? { shadow: k.data.shadow } : {}), ...(k.data.neon ? { neon: true } : {}) } }
       : { marker: kind, ...Object.fromEntries(Object.entries(k.data || {}).map(([a, b]) => [a, typeof b === 'number' && ['w', 'h', 'd', 'r', 'len'].includes(a) ? f6(b / scale) : b])), ...(k.dir ? { dir: k.dir.map(f6) } : {}) };
@@ -76,15 +77,19 @@ export function markerNodes(markers, scale, rig = null, opts = {}) {
 }
 /** Append marker nodes to a node list (rig: under their node or the root; plain: scene roots). */
 export function addMarkerNodes(nodes, markers, scale, rig = null, opts = {}) {
-  const list = markerNodes(markers, scale, rig, opts);
+  // names of the socket markers: exact where asked; mirrored / repeated copies get distinct names; a clash with a node
+  // keeps socket_<name> for that marker (smooth default) or is an error (explicit)
+  const socks = markers.filter((k) => k.kind !== 'light' && k.data?.socket);
+  const res = resolveSocketNames(socks.map((k) => ({ key: String(k.data.socket), exact: k.data.exact === true, x: k.pos[0], instance: k.instance ? `${k.instance}_${k.part}` : undefined })), opts.sockets, new Map(nodes.map((n) => [n.name, 'node'])));
+  const socketNames = new Map(socks.map((k, i) => [k, res.names[i]]));
+  const list = markerNodes(markers, scale, rig, { ...opts, socketNames });
   const next = nodes.slice();
   for (const { node, parent } of list) {
-    if (node.extras?.socket !== undefined && node.name === String(node.extras.socket) && next.some((n) => n.name === node.name)) throw new Error(`socket "${node.name}" exported under its exact name collides with the node "${node.name}": rename the part or the socket, or export with socket_prefix:true (node socket_${node.name})`);
     next.push(node);
     const pi = parent ?? (rig ? 0 : null);
     if (pi !== null) next[pi] = { ...next[pi], children: [...(next[pi].children || []), next.length - 1] };
   }
-  return { nodes: next, count: list.length, lights: list.filter((l) => l.node.extras.light).length };
+  return { nodes: next, count: list.length, lights: list.filter((l) => l.node.extras.light).length, socketNames: res.names, socketNotes: res.notes };
 }
 /** Light / marker table for meta.json (units). */
 export function markerMeta(markers, scale) {

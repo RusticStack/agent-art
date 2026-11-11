@@ -7,7 +7,7 @@
 import { Mesh, applyP } from './model3d.js';
 import { solvePoseState, sampleSkelClip, skelClipKeys, poseState, R15_NAMES, qConj, qRot, vecs, inv34 } from './skeleton3d.js';
 import { matMul } from './model3d.js';
-import { lookRotation } from './modelrig.js';
+import { lookRotation, resolveSocketNames } from './modelrig.js';
 
 const { sub, add, mul, dot, len, nrm } = vecs;
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
@@ -472,22 +472,22 @@ function sampleTimes(ck, fps) {
  * Scene for writeGLB: armature node (model name) holding the bone tree (rest TRS), sockets as bone
  * children, the skinned mesh node (skin 0) at the scene root, one animation per skeleton clip
  * (IK / constraints / plants / drivers baked at fps): TRS channels for moving bones, a weights
- * channel for the shapes. exactSockets names the socket nodes <name> instead of socket_<name>.
+ * channel for the shapes. `sockets` is the socket naming mode (see socketMode in modelrig.js): exact names in the smooth style,
+ * socket_<name> otherwise; a socket whose exact name a bone has keeps socket_<name> (smooth default) or fails (explicit).
  */
-export function skinScene(name, S, sk, { fps = 30, clips = null, exactSockets = false } = {}) {
+export function skinScene(name, S, sk, { fps = 30, clips = null, sockets: socketMode = undefined } = {}) {
   const nodes = [{ name, children: [] }];
   const index = new Map();
   for (const b of S.bones) { index.set(b.name, nodes.length); nodes.push({ name: b.name, translation: b.t, rotation: b.q, children: [], extras: { head_px: b.head.map(r4), ...(b.limits ? { limits: b.limits } : {}) } }); }
   for (const b of S.bones) nodes[b.parent ? index.get(b.parent) : 0].children.push(index.get(b.name));
   const rest = { local: new Map(S.bones.map((b) => [b.name, { t: b.t, q: b.q, s: [1, 1, 1] }])), morphs: {}, ik: {}, targets: {} };
-  for (const [k, s] of skelSockets(S, solvePoseState(S, rest))) {
-    // exactSockets (smooth style, or export socket_prefix:false): the node is named exactly <name>
-    const nm = exactSockets ? k.slice(7) : k;
-    if (exactSockets && index.has(nm)) throw new Error(`socket "${nm}" exported under its exact name collides with the bone "${nm}": rename the bone or the socket, or export with socket_prefix:true`);
-    index.set(nm, nodes.length);
-    nodes.push({ name: nm, matrix: s.local, extras: { socket: k.slice(7) } });
-    nodes[index.get(s.bone)].children.push(index.get(nm));
-  }
+  const socks = [...skelSockets(S, solvePoseState(S, rest))];
+  const sn = resolveSocketNames(socks.map(([k, sk2]) => ({ key: k.slice(7), x: sk2.pos[0] })), socketMode, new Map(S.bones.map((b) => [b.name, 'bone'])));
+  socks.forEach(([k, s], i) => {
+    index.set(sn.names[i], nodes.length);
+    nodes.push({ name: sn.names[i], matrix: s.local, extras: { socket: k.slice(7) } });
+    nodes[index.get(s.bone)].children.push(index.get(sn.names[i]));
+  });
   for (const n of nodes) if (!n.children || !n.children.length) delete n.children;
   const meshNode = nodes.length;
   nodes.push({ name: `${name}_mesh`, mesh: 0, skin: 0 });
@@ -519,7 +519,7 @@ export function skinScene(name, S, sk, { fps = 30, clips = null, exactSockets = 
     if (channels.length) animations.push({ name: cn, channels, extras });
     info[cn] = { ...extras, channels: channels.length, samples: times.length };
   }
-  return { meshes, nodes, skins, animations, index, meshNode, clips: info };
+  return { meshes, nodes, skins, animations, index, meshNode, clips: info, socketNotes: sn.notes };
 }
 
 // ---------- Roblox profile ----------

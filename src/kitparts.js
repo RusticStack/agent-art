@@ -120,6 +120,18 @@ const placeDir = (F, d) => mv(F.R, v3(d)).map(r4);
 export { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly };
 
 // ---------- expansion ----------
+/**
+ * Axes of an assembly's mirror option (['x'], ['x','y'] ...) or null. The value is "x", "y", "z" or a list of them;
+ * true (old definitions, where an assembly ignored mirror) is read as "x" and says so in notes.
+ */
+function mirrorAxes(q, i, notes) {
+  const m = q.mirror;
+  if (m === undefined || m === null || m === false) return null;
+  const axes = [...new Set((m === true ? ['x'] : [].concat(m)).map((v) => String(v).toLowerCase()))];
+  if (!axes.length || axes.some((v) => !['x', 'y', 'z'].includes(v))) throw new Error(`part ${i} (${q.type}${q.name ? ` "${q.name}"` : ''}): mirror must be "x", "y", "z" or a list of them, the plane the copy is mirrored across (got ${JSON.stringify(m)}); a left / right pair is mirror:"x"`);
+  if (m === true) notes.push(`part ${i} (${q.type}${q.name ? ` "${q.name}"` : ''}): mirror:true is read as mirror:"x" (write the axis)`);
+  return axes.sort();
+}
 const cache = new WeakMap(), smoothCache = new WeakMap();
 const needs = (def) => Array.isArray(def.parts) && def.parts.some((p) => p && (ASSEMBLIES[p.type] || p.on_hull));
 /**
@@ -144,7 +156,7 @@ export function expandDef(def) {
     if (!h) throw new Error(`part ${i}: on_hull.hull "${k}" is not a hull part (id, name or index of a {type:"hull"} part)`);
     return h;
   };
-  const out = [], sockets = { ...(def.sockets || {}) }, poses = { ...(def.poses || {}) }, genClips = new Map();
+  const out = [], sockets = { ...(def.sockets || {}) }, poses = { ...(def.poses || {}) }, genClips = new Map(), notes = [];
   const used = new Set(def.parts.filter((p) => p && p.name && !ASSEMBLIES[p.type]).map((p) => p.name));
   const expandOne = (p, i, depth) => {
     if (depth > 6) throw new Error(`part ${i}: assemblies nest too deep`);
@@ -166,18 +178,8 @@ export function expandDef(def) {
       if (oh.mirror) list.push(...place(1 - Number(oh.u ?? 0), '_m'));
     }
     const res = [];
-    for (const q of list) {
-      if (!ASSEMBLIES[q.type]) { res.push(q); continue; }
-      const F0 = q._frame || { t: [0, 0, 0], R: I3, s: 1 };
-      const local = frameOf({ ...q, at: q.at, cell: q.cell }, grid);
-      // assembly frame = on_hull frame * own transform
-      const F = { t: placePoint(F0, local.t), R: mm(F0.R, local.R), s: F0.s * local.s };
-      const N = q.name ?? null;
-      if (N !== null && (typeof N !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(N))) throw new Error(`part ${i} (${q.type}): name must be 1-48 letters, digits, _ - .`);
-      // mirror: every piece gets its mirrored copy across the model's x / y / z = 0 plane (an unnamed assembly only:
-      // a named one is a rig node, and both sides would end up in one node)
-      const mir = q.mirror !== undefined && q.mirror !== null && q.mirror !== false ? [].concat(q.mirror) : null;
-      if (mir && N !== null) throw new Error(`part ${i} (${q.type}): mirror on a named assembly would put both sides in one rig node ("${N}"). Add a second ${q.type} with its own name at the mirrored position (at:[-x, y, z]), or drop the name to get an unnamed, mirrored copy (no rig node, no clips)`);
+    // one assembly at frame F under name N (null = unnamed); mir = axes whose mirrored copies every piece gets
+    const emit = (q, F, N, mir) => {
       const id = N ?? q.id ?? `${q.type}${i}`;
       const k = { node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
       let r;
@@ -201,6 +203,33 @@ export function expandDef(def) {
       for (const [n, s] of Object.entries(r.sockets || {})) sockets[n] = { ...s, at: placePoint(F, s.at), ...(s.look ? { look: placeDir(F, s.look) } : {}) };
       for (const [n, ps] of Object.entries(r.poses || {})) poses[n] = { parts: { ...(poses[n]?.parts || {}), ...ps.parts } };
       for (const [n, c] of Object.entries(r.clips || {})) { if (!genClips.has(n)) genClips.set(n, []); genClips.get(n).push(c); }
+    };
+    for (const q of list) {
+      if (!ASSEMBLIES[q.type]) { res.push(q); continue; }
+      const F0 = q._frame || { t: [0, 0, 0], R: I3, s: 1 };
+      const local = frameOf({ ...q, at: q.at, cell: q.cell }, grid);
+      // assembly frame = on_hull frame * own transform
+      const F = { t: placePoint(F0, local.t), R: mm(F0.R, local.R), s: F0.s * local.s };
+      const N = q.name ?? null;
+      if (N !== null && (typeof N !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(N))) throw new Error(`part ${i} (${q.type}): name must be 1-48 letters, digits, _ - .`);
+      const mir = mirrorAxes(q, i, notes);
+      // unnamed assembly: every piece gets its mirrored copy across the model's x / y / z = 0 plane. A named one is a rig
+      // node (both sides in one node would turn together), so the mirrored side is a second assembly with its own name:
+      // <name>_r / <name>_l for x (by the side it lands on), <name>_m<axes> otherwise, at the mirrored position and orientation
+      if (!mir || N === null) { emit(q, F, N, mir); continue; }
+      emit(q, F, N, null);
+      const sub = mir.length === 1 ? [mir] : mir.length === 2 ? [[mir[0]], [mir[1]], mir] : [[mir[0]], [mir[1]], [mir[2]], [mir[0], mir[1]], [mir[0], mir[2]], [mir[1], mir[2]], mir];
+      for (const ax of sub) {
+        const sg = [0, 1, 2].map((a) => (ax.includes('xyz'[a]) ? -1 : 1));
+        if (ax.every((c) => Math.abs(F.t['xyz'.indexOf(c)]) < 1e-9)) { notes.push(`part ${i} (${q.type} "${N}"): mirror ${ax.join('')} has no copy: the assembly sits on the mirror plane`); continue; }
+        const suffix = ax.length === 1 && ax[0] === 'x' ? (F.t[0] >= 0 ? '_r' : '_l') : `_m${ax.join('')}`;
+        const taken = new Set([...used, ...def.parts.map((p) => p && p.name).filter(Boolean)]);
+        let N2 = `${N}${suffix}`;
+        for (let n = 2; taken.has(N2); n++) N2 = `${N}${suffix}${n}`;
+        notes.push(`part ${i} (${q.type} "${N}"): mirror ${ax.join('')} builds a second ${q.type} "${N2}" at the mirrored position and orientation (its own pieces are not flipped; sockets and clips of the copy carry its name)`);
+        const Fm = { t: F.t.map((v, a) => v * sg[a]), R: F.R.map((row, a) => row.map((v, c) => v * sg[a] * sg[c])), s: F.s };
+        emit({ ...q, name: N2 }, Fm, N2, null);
+      }
     }
     return res;
   };
@@ -210,7 +239,7 @@ export function expandDef(def) {
   if (Object.keys(sockets).length) next.sockets = sockets;
   if (Object.keys(poses).length) next.poses = poses;
   if (Object.keys(clips).length) next.clips = clips;
-  next._expanded = { from: def.parts.length, parts: out.length, clips: [...genClips.keys()] };
+  next._expanded = { from: def.parts.length, parts: out.length, clips: [...genClips.keys()], ...(notes.length ? { notes } : {}) };
   cache.set(def, next);
   return next;
 }
