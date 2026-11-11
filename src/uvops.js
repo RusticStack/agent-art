@@ -68,6 +68,7 @@ function includer(def, o) {
     if (g.overlay) return 'overlay';
     if (g.tex.material) return g.tex.material.glass ? 'glass' : g.tex.material.blend ? 'opacity' : 'double_sided';
     if (g.tex.v2) return 'materials v2';
+    if (g.tex.plant) return 'plant'; // plant parts keep their shared ramp materials (E4): never in the atlas
     if (g.tex.decal) return 'decal';
     if (g.tex.ctm || f.ctm) return 'ctm'; // connected textures change with the neighbouring pieces (runtime json)
     if ((only && !only.has(f.pi)) || (ex && ex.has(f.pi))) return 'excluded';

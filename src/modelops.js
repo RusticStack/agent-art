@@ -43,7 +43,7 @@ import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMet
 import { previewRenderer } from './preview3/options.js';
 import { threePreview } from './preview3/model.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
-import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes } from './plants/plants.js';
+import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError } from './plants/plants.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -60,6 +60,11 @@ function models(engine) {
     try { const m = JSON.parse(fs.readFileSync(path.join(modelDir(engine), f), 'utf8')); engine.models.set(m.name, m); } catch (e) { process.stderr.write(`[agent-art] could not load model ${f}: ${e.message}\n`); }
   }
   return engine.models;
+}
+/** A stored model for an edit: a plant variant name (<model>.v2) is an error naming the base model to edit. */
+function storedModel(engine, name, action) {
+  if (name && !models(engine).has(name)) { const e = variantEditError(name, (n) => models(engine).get(n), action); if (e) throw new Error(e); }
+  return getModel(engine, name);
 }
 function getModel(engine, name) {
   if (!name) throw new Error('model "name" is required');
@@ -273,7 +278,9 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   const tris = mesh.triangles;
   const warnings = [];
   checkRig(def, built);
-  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris) : null;
+  // plant parts have their own budgets (detail): the class verdict counts the other parts only
+  const plantTris = (built.parts || []).reduce((t, p) => t + (p.plant ? p.triangles : 0), 0);
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris - plantTris) : null;
   if (smooth) {
     if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
     const sizeM = size.map((v) => toMetres(def, v));
@@ -295,7 +302,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
-    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: allPlants(def) && cb.level !== 'over' ? PLANT_VERDICT : cb.verdict } }
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget
@@ -782,7 +789,7 @@ export const MODEL_OPS = {
     if (s.rig) next += `. Rig: pose {name, pose, parts:{<node>:{rot,at}}}, animate {name, clip, keys:[{pose|parts, t}]}, preview {name, clip, view:"fp"|"side"}, render {name, canvas, clip} = pixel sprites`;
     // origin "auto" keeps part coordinates (kit pieces snap to the grid); a standalone prop or vehicle
     // that is off-centre is easier to place in an engine with origin:"bottom"
-    if (def.origin === 'auto' && s.origin === 'parts' && !built.scene) {
+    if (def.origin === 'auto' && s.origin === 'parts' && !built.scene && !allPlants(def)) { // a plant stands on its own base point (a trunk that leans is off-centre on purpose)
       const { min, max } = s.bounds_px ?? s.bounds_m, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, tol = s.bounds_m ? 0.5 / UNITS_PER_METRE : 0.5;
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
@@ -794,7 +801,7 @@ export const MODEL_OPS = {
   model_update(a0, source) {
     // scenes: undo:true (or a step count) restores the definition before the last update(s)
     if (a0.undo) {
-      const cur = getModel(this, a0.name);
+      const cur = storedModel(this, a0.name, 'update');
       const h = popHistory(modelDir(this), a0.name, a0.undo === true ? 1 : a0.undo);
       if (!h) throw new Error(`undo: no earlier version of "${a0.name}" (scene updates are remembered, up to 20)`);
       const back = { ...h.def, created: cur.created ?? h.def.created };
@@ -804,7 +811,7 @@ export const MODEL_OPS = {
       return { model: back.name, undone: true, history_left: h.left, ...partsBrief(s, back.name) };
     }
     const a = withUnwrap(a0, false, models(this).get(a0.name));
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'update');
     // scenes: an unknown update field is an error (a typo would otherwise do nothing)
     if (isScene(def)) {
       if (a0.redo !== undefined) throw new Error('update: there is no redo (undo:true steps back one scene update; to go forward again, repeat the update)');
@@ -840,7 +847,7 @@ export const MODEL_OPS = {
   },
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
-    const raw = getModel(this, a.name);
+    const raw = storedModel(this, a.name, 'pose');
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');
@@ -862,7 +869,7 @@ export const MODEL_OPS = {
   },
   /** Store an animation clip: keys [{pose|parts, t (s), ease?}], loop?, events?:[{t, name}], duration?. keys:null deletes it. */
   model_animate(a, source) {
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'animate');
     if (a.hold) return holdAnimate(this, def, a, source);
     if (def.skeleton) return skelAnimate(this, BASE, def, a, source);
     if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name (e.g. "reload_empty")');
@@ -1067,7 +1074,7 @@ export const MODEL_OPS = {
     return { models: [...models(this).values()].sort((x, y) => (y.updated || 0) - (x.updated || 0)).map((m) => ({ name: m.name, parts: m.parts.length, types: [...new Set(m.parts.map((p) => p.type))], project: m.project, updated: m.updated })), part_types: Object.keys(PART_DOCS) };
   },
   model_delete(a, source) {
-    const def0 = getModel(this, a.name);
+    const def0 = storedModel(this, a.name, 'delete');
     // the atlas canvas is user paint: it stays (named in the reply)
     const uvc = def0.unwrap && typeof def0.unwrap === 'object' && def0.unwrap.canvas ? def0.unwrap.canvas : `${a.name}_uv`;
     const kept = this.docs.get(uvc)?.meta?.uv?.model === a.name ? { atlas_kept: `${uvc} (art_canvas {canvas:"${uvc}", action:"delete"} removes it)` } : {};
@@ -1093,7 +1100,7 @@ export const MODEL_OPS = {
    * material (parts use it by material:"<name>"; a material named like a canvas applies to its faces).
    */
   model_material(a, source) {
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'material');
     const r = materialOp(def, a);
     if (r.list) {
       const built = build(this, def);

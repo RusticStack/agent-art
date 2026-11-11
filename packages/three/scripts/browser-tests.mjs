@@ -132,6 +132,17 @@ try {
       check(`wind (${label}): a mesh without _wind is left alone; dispose restores the picture and removes _winddir`, r.plainUntouched && r.attrRemoved && r.restored.max <= 2, r);
       await p.close();
     }
+    {
+      let p = await page(b);
+      let r = await run(p, 'windShadow', {});
+      if (r.lost) { console.log('  (wind shadows: the WebGL context was lost during the run; retrying once)'); await p.close(); p = await page(b); r = await run(p, 'windShadow', {}); }
+      check('wind shadows: the context stayed up and nothing failed to compile', !r.lost && p.errors.length === 0, { r, errors: p.errors });
+      check('wind shadows: the shadow on the ground moves with the plant (pixels of the ground only)', r.shadow.darkA > 200 && r.shadow.darkB > 200 && r.shadow.moved.n > 200, r.shadow);
+      check('wind shadows: dispose takes the shadow material off', r.shadow.restored, r.shadow);
+      check('wind bounds: a plant outside the view that sways into it is drawn (bounds grown, not culled)', !r.cull.originalSphereInView && r.cull.seen > 100, r.cull);
+      check('wind twice on one scene: compiles once, no errors, still moves', p.errors.length === 0 && r.twice.moved.n > 30, r.twice);
+      await p.close();
+    }
   }
 
   if (want('example')) {

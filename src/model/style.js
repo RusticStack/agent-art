@@ -333,12 +333,13 @@ export const LENGTHS = {
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
   // E4 vegetation (src/plants): heights, widths, radii, ground lines and outlines
-  tree: { h: 'n', w: 'n', r: 'n' },
-  shrub: { h: 'n', w: 'n' },
-  hedge: { h: 'n', w: 'n', path: 'vv' },
-  flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', outline: 'vv', kerb: { h: 'n', w: 'n' } },
-  grass: { h: 'n', w: 'n' },
-  potted_plant: { h: 'n', pot: { h: 'n', r: 'n' } },
+  // (height / width: aliases of h / w)
+  tree: { h: 'n', w: 'n', r: 'n', height: 'n', width: 'n' },
+  shrub: { h: 'n', w: 'n', height: 'n', width: 'n' },
+  hedge: { h: 'n', w: 'n', height: 'n', width: 'n', path: 'vv' },
+  flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', height: 'n', width: 'n', outline: 'vv', kerb: { h: 'n', w: 'n' } },
+  grass: { h: 'n', w: 'n', height: 'n', width: 'n' },
+  potted_plant: { h: 'n', height: 'n', pot: { h: 'n', r: 'n' } },
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -422,12 +423,12 @@ export const NOT_LENGTH = {
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
   // E4 vegetation: degrees, counts, fractions, names, colours, flags
-  tree: ['lean', 'branches', 'age', 'detail', 'variants', 'palette', 'colors', 'shading'],
-  shrub: ['detail', 'variants', 'palette', 'colors', 'shading', 'blossom'],
-  hedge: ['detail', 'variants', 'palette', 'colors', 'shading', 'blossom', 'smooth'],
-  flower_bed: ['detail', 'variants', 'palette', 'colors', 'shading', 'kerb.color'],
-  grass: ['detail', 'variants', 'palette', 'colors', 'blades'],
-  potted_plant: ['plant', 'detail', 'variants', 'palette', 'colors', 'pot.color', 'pot.shape'],
+  tree: ['lean', 'branches', 'age', 'fullness', 'blossom', 'detail', 'variants', 'palette', 'colors', 'shading'],
+  shrub: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'blossom'],
+  hedge: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'blossom', 'smooth'],
+  flower_bed: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'kerb.color'],
+  grass: ['fullness', 'detail', 'variants', 'palette', 'colors', 'blades', 'shading'],
+  potted_plant: ['plant', 'fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'pot.color', 'pot.shape'],
   // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
   airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
   ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],

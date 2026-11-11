@@ -77,6 +77,51 @@ describe('applyWind', () => {
     w.dispose();
   });
 
+  it('twice on one scene: the second call takes the meshes over, the shader is patched once, dispose of either is safe', () => {
+    const mat = new MeshStandardMaterial(), tree = new Mesh(plantGeo(), mat), geo = tree.geometry;
+    const w1 = applyWind(tree, { strength: 0.2 });
+    const w2 = applyWind(tree, { strength: 0.5 });
+    expect(w2.meshes).toBe(1);
+    const m2 = /** @type {any} */ (tree.material);
+    expect(m2).not.toBe(mat);
+    const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: '' };
+    m2.onBeforeCompile(shader, null);
+    expect(shader.vertexShader.split('attribute vec2 _wind;').length).toBe(2);   // declared once
+    expect(/** @type {any} */ (shader.uniforms).uAAWindStrength.value).toBe(0.5);
+    w1.dispose();   // the first control let go already: nothing changes
+    expect(tree.material).toBe(m2);
+    w2.dispose();
+    expect(tree.material).toBe(mat);
+    expect(tree.geometry).toBe(geo);
+    // a patched material handed in again is not patched twice
+    const w3 = applyWind(new Mesh(plantGeo(), m2.clone()));
+    w3.dispose();
+  });
+
+  it('shadows sway (patched depth and distance materials) and the bounds grow by the largest sway', () => {
+    const tree = new Mesh(plantGeo(), new MeshStandardMaterial());
+    tree.geometry.computeBoundingSphere();
+    const r0 = /** @type {any} */ (tree.geometry.boundingSphere).radius;
+    const w = applyWind(tree, { strength: 0.5, flutter: 0.1 });
+    const t = /** @type {any} */ (tree);
+    for (const sm of [t.customDepthMaterial, t.customDistanceMaterial]) {
+      const shader = { uniforms: {}, vertexShader: (sm.isMeshDistanceMaterial ? ShaderLib.distance : ShaderLib.depth).vertexShader, fragmentShader: '' };
+      sm.onBeforeCompile(shader, null);
+      expect(shader.vertexShader.indexOf(WIND_GLSL)).toBeGreaterThan(shader.vertexShader.indexOf('#include <begin_vertex>'));
+      expect(sm.customProgramCacheKey()).toContain('aa-wind');
+    }
+    expect(t.geometry.boundingSphere.radius).toBeCloseTo(r0 + 0.6, 5);
+    w.set({ strength: 1 });
+    expect(t.geometry.boundingSphere.radius).toBeCloseTo(r0 + 1.1, 5);
+    // a plant scaled 2x: the same world sway is half as much in its local units
+    const big = new Mesh(plantGeo(), new MeshStandardMaterial()); big.scale.setScalar(2);
+    const w2 = applyWind(big, { strength: 0.5, flutter: 0.1 });
+    expect(/** @type {any} */ (big.geometry.boundingSphere).radius).toBeCloseTo(r0 + 0.3, 5);
+    w2.dispose(); w.dispose();
+    expect(t.customDepthMaterial).toBeUndefined();
+    expect(t.customDistanceMaterial).toBeUndefined();
+  });
+
   it('a node material needs the TSL module (clear error); no _wind = nothing to do', () => {
     const tree = new Mesh(plantGeo(), /** @type {any} */ (Object.assign(new MeshStandardMaterial(), { isNodeMaterial: true })));
     expect(() => applyWind(tree)).toThrow(/three\/tsl/);

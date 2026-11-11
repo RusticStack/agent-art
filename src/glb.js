@@ -5,7 +5,7 @@
 import { encodePNG } from './png.js';
 import { weld, applyP } from './model3d.js';
 
-const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
+const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, CLAMP = 33071, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
 
 const hasAlpha = (data) => { for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true; return false; };
 /**
@@ -205,7 +205,8 @@ export function writeGLB(scene, opts = {}) {
   const smoothSampling = opts.sampling === 'smooth', extraSampler = new Map();
   const samplerOf = (filter) => {
     if (!filter || filter === (smoothSampling ? 'linear' : 'nearest')) return 0;
-    if (!extraSampler.has(filter)) { json.samplers.push({ ...(filter === 'nearest' ? PIXEL_SAMPLER : SMOOTH_SAMPLER) }); extraSampler.set(filter, json.samplers.length - 1); }
+    // 'clamp' (plant ramps, E4): the style's filtering with CLAMP_TO_EDGE, so a UV pushed past the ramp end never wraps to its dark end
+    if (!extraSampler.has(filter)) { const base = filter === 'nearest' ? PIXEL_SAMPLER : filter === 'clamp' ? (smoothSampling ? SMOOTH_SAMPLER : PIXEL_SAMPLER) : SMOOTH_SAMPLER; json.samplers.push({ ...base, ...(filter === 'clamp' ? { wrapS: CLAMP, wrapT: CLAMP } : {}) }); extraSampler.set(filter, json.samplers.length - 1); }
     return extraSampler.get(filter);
   };
   const textureOf = (key, w, h, data, name, filter) => {

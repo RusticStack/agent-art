@@ -61,7 +61,7 @@ export function rampTex(ctx, role, color) {
   const hex = toHex(c.map((x) => Math.round(x))).slice(1);
   return genTex(ctx, `plant_${role}_${hex}`, RAMP_W, 1, (d, w) => {
     for (let i = 0; i < w; i++) { const q = rampColor(c, i / (w - 1), role); d.set([Math.round(q[0]), Math.round(q[1]), Math.round(q[2]), 255], i * 4); }
-  }, { wind: role === 'trunk' ? 0 : 1, plant: role });
+  }, { wind: role === 'trunk' ? 0 : 1, plant: role, filter: 'clamp' });
 }
 
 // ---------- unit icosphere (cached per subdivision level) ----------
@@ -90,7 +90,8 @@ const keep = (f) => { if (f) f.nm = 'source'; return f; };
  * Low-poly canopy blob: a noisy, bottom-flattened ellipsoid. o: {c, r:[rx,ry,rz], level, rough, rng,
  * crown:{c, r:[rx,ry,rz]} (the crown the blob belongs to: normals bend out of it, shade by it), bend
  * (0..1 crown share of the normal), facet (0..1 flat-face share), shadeOff, wind(y), flat (bottom
- * flattening 0..1), yaw}. -> {c, r} (for surface points).
+ * flattening 0..1), yaw, under (0..1: the underside darker by this much), point (0..1: the top half tapers to a
+ * point)}. -> {c, r} (for surface points).
  */
 export function blob(m, tex, o) {
   const { V, F } = sphere(o.level);
@@ -101,7 +102,8 @@ export function blob(m, tex, o) {
   const P = V.map((v, i) => {
     let y = v[1];
     if (y < -0.3) y = -0.3 + (y + 0.3) * (1 - flat);
-    const x = v[0] * o.r[0] * k[i], z = v[2] * o.r[2] * k[i];
+    const tp = o.point && v[1] > 0 ? 1 - o.point * v[1] : 1;
+    const x = v[0] * o.r[0] * k[i] * tp, z = v[2] * o.r[2] * k[i] * tp;
     return [o.c[0] + x * cy - z * sy, o.c[1] + y * o.r[1] * k[i], o.c[2] + x * sy + z * cy];
   });
   const cyl = crown.r[1] / Math.max(1e-9, crown.r[0]);
@@ -116,7 +118,7 @@ export function blob(m, tex, o) {
     const h = clamp01((p[1] - lo) / Math.max(1e-9, hi - lo));
     const rc = sub(p, crown.c), out = clamp01(Math.hypot(rc[0] / crown.r[0], rc[1] / crown.r[1], rc[2] / crown.r[2]));
     const face = Math.max(0, dot(soft[i].nb, soft[i].nc));
-    return clamp01(0.06 + 0.48 * h + 0.26 * out + 0.2 * face + (o.shadeOff || 0));
+    return clamp01(0.06 + 0.48 * h + 0.26 * out + 0.2 * face + (o.shadeOff || 0) + (o.under || 0) * Math.min(0, soft[i].n[1]));
   });
   const wind = o.wind || (() => 0);
   for (const [a, b, c] of F) {
@@ -134,7 +136,8 @@ export function blob(m, tex, o) {
 /**
  * Tapered limb (trunk, branch, twig) along points pts with radii rad: rings of `sides` vertices on
  * parallel-transport frames, a flat base cap, a pointed or capped tip. Closed shell.
- * o: {sides, shade(y, s), wind(y), flare?: base radius factor, bulge?: ring radius factor (i) -> k}
+ * o: {sides, shade(y, s), wind(y), flare?: base radius factor, bulge?: ring radius factor (i) -> k, ground?: the base ring lies
+ * flat at the first point's height (a leaning trunk never dips below the ground)}
  */
 export function limb(m, tex, pts, rad, o) {
   const n = pts.length, sides = o.sides;
@@ -156,6 +159,7 @@ export function limb(m, tex, pts, rad, o) {
       const a = (2 * Math.PI * j) / sides, d = add(mul(N[i], Math.cos(a)), mul(B, Math.sin(a)));
       ring.push(add(pts[i], mul(d, r))); dr.push(d);
     }
+    if (o.ground && i === 0) for (const q of ring) q[1] = pts[0][1];
     rings.push(ring); dirs.push(dr);
   }
   const uvAt = (p, i) => uvOf(o.shade(p[1], arc[i] / total), o.wind(p[1]));
@@ -176,8 +180,8 @@ export function limb(m, tex, pts, rad, o) {
     const P = rings[last];
     keep(m.face(tex, P, T[n - 1], P.map((p) => uvAt(p, last)), T[n - 1], 0));
   }
-  const P0 = rings[0];
-  keep(m.face(tex, P0.slice().reverse(), mul(T[0], -1), P0.slice().reverse().map((p) => uvAt(p, 0)), mul(T[0], -1), 0));
+  const P0 = rings[0], nb = o.ground ? [0, -1, 0] : mul(T[0], -1);
+  keep(m.face(tex, P0.slice().reverse(), nb, P0.slice().reverse().map((p) => uvAt(p, 0)), nb, 0));
 }
 
 /**
@@ -222,9 +226,10 @@ export function tier(m, tex, o) {
 }
 
 /**
- * Palm frond: a blade along a drooping spine with an arched top and a thin underside; width and
- * thickness go to zero at both ends, so the blade is a closed shell. o: {start, dir (unit, horizontal),
- * L, W, rise, droop, segs, zig (edge zig-zag 0..1), wind(y), shade(s)}
+ * Palm frond: a blade along a drooping spine, folded along its midrib (the two halves meet at a ridge and catch the
+ * light differently), with a thin underside; width and thickness are exactly zero at both ends, where the quads
+ * become triangles, so the blade is a closed manifold shell without degenerate triangles. o: {start, dir (unit,
+ * horizontal), L, W, rise, droop, segs, zig (edge zig-zag 0..1), wind(y), shade(s)}
  */
 export function frond(m, tex, o) {
   const up = [0, 1, 0], side = norm(cross(up, o.dir));
@@ -232,22 +237,26 @@ export function frond(m, tex, o) {
   for (let j = 0; j <= o.segs; j++) {
     const s = j / o.segs;
     const p = add(add(o.start, mul(o.dir, o.L * s)), mul(up, o.L * (o.rise * s - o.droop * s * s)));
-    const w = o.W * Math.pow(Math.sin(Math.PI * Math.min(1, s * 1.05)), 0.7) * (j % 2 && j < o.segs ? 1 + o.zig : 1);
-    const th = o.L * 0.014 * Math.sqrt(Math.max(0, Math.sin(Math.PI * s)));
-    const arch = w * 0.28;
+    const end = j === 0 || j === o.segs;
+    const w = end ? 0 : o.W * Math.pow(Math.sin(Math.PI * Math.min(0.97, s * 1.03)), 0.7) * (j % 2 ? 1 + o.zig : 1);
+    const th = end ? 0 : o.L * 0.014 * Math.sqrt(Math.sin(Math.PI * s));
+    const arch = w * 0.42;
     S.push({ L: add(sub(p, mul(up, arch * 0.4)), mul(side, w)), R: sub(sub(p, mul(up, arch * 0.4)), mul(side, w)), C: add(p, mul(up, arch * 0.6)), D: add(p, mul(up, arch * 0.6 - th)), s });
   }
   const uv = (q, s, ex = 0) => uvOf(o.shade(s) + ex, o.wind(q[1]));
+  const same = (p, q) => p[0] === q[0] && p[1] === q[1] && p[2] === q[2];
   const quad = (A, B, C, D, nom, sa, sb, ex) => {
-    const nA = norm(mix3(nom, up, 0.3));
-    keep(m.face(tex, [A, B, C, D], nA, [uv(A, sa, ex), uv(B, sa, ex), uv(C, sb, ex), uv(D, sb, ex)], nom, 0));
+    const nA = norm(mix3(nom, up, 0.15));
+    const P = [[A, sa], [B, sa], [C, sb], [D, sb]].filter((q, i, all) => !same(q[0], all[(i + 3) % 4][0]));
+    if (P.length < 3) return;
+    keep(m.face(tex, P.map((q) => q[0]), nA, P.map((q) => uv(q[0], q[1], ex)), nom, 0));
   };
   for (let j = 0; j < o.segs; j++) {
     const a = S[j], b = S[j + 1];
     const tl = norm(cross(sub(b.C, a.C), sub(a.L, a.C)), up), tr = norm(cross(sub(a.R, a.C), sub(b.C, a.C)), up);
     const topL = tl[1] < 0 ? mul(tl, -1) : tl, topR = tr[1] < 0 ? mul(tr, -1) : tr;
-    quad(a.L, a.C, b.C, b.L, topL, a.s, b.s, 0.12);
-    quad(a.C, a.R, b.R, b.C, topR, a.s, b.s, 0.12);
+    quad(a.L, a.C, b.C, b.L, topL, a.s, b.s, 0.16);
+    quad(a.C, a.R, b.R, b.C, topR, a.s, b.s, -0.04);
     quad(a.L, b.L, b.D, a.D, mul(topL, -1), a.s, b.s, -0.3);
     quad(a.D, b.D, b.R, a.R, mul(topR, -1), a.s, b.s, -0.3);
   }

@@ -35,7 +35,7 @@ export type WindControl = {
      */
     update: (seconds: number) => void;
     /**
-     * Change strength / flutter / speed live.
+     * Change strength / flutter / speed live (the bounds follow).
      */
     set: (o: {
         strength?: number;
@@ -47,7 +47,7 @@ export type WindControl = {
      */
     setDirection: (dir: [number, number, number]) => void;
     /**
-     * Recompute _winddir after instances moved (meshes added later need a new applyWind).
+     * Recompute _winddir and the bounds after instances moved (meshes added later need a new applyWind).
      */
     refresh: () => void;
     /**
