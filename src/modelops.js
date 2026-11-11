@@ -618,8 +618,9 @@ export const MODEL_OPS = {
     // a style switch converts every stored length first (the real size is kept: 32 px = 1 m at the
     // default scale); the update's own parts / set / add are then read in the new style
     const switching = a.style !== undefined && a.style !== null && styleOf({ style: a.style }) !== styleOf(def);
-    let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style })) : def, a);
-    const styleNotes = normStyle(next, { prev: def });
+    const nestNotes = [];
+    let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style }), (n) => models(this).get(n), nestNotes) : def, a);
+    const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
     let s = summary(next, built);
     saveModel(this, next, source, 'model updated');
@@ -983,10 +984,28 @@ function smoothArgs(engine, op, a) {
 }
 /** A stored definition restated in the other style, same real size (lengths x 1/scale or x 32). */
 // every stored length (style.js DEF_LENGTHS, all fields: parts, sockets, morph set patches, unwrap options, ...)
-function restyled(def, to) {
-  if (to === 'smooth') { const { scale: _s, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32), { all: true }); return d; }
-  const { style: _st, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE, { all: true });
-  return d; // scale left unset: the pixel default (32 px per unit = 1 m)
+// Placed models (type:"model" parts) keep their real size too: a pixel parent places any child 1:1 in
+// its own units, a smooth parent through metres (build.js nestScale), so a child whose units differ
+// from the parent's (a pixel model at another scale) gets its part scale multiplied by the change.
+function restyled(def, to, getDef = () => null, notes = []) {
+  let d, _drop; // eslint-disable-line no-unused-vars
+  if (to === 'smooth') ({ scale: _drop, ...d } = scaleLengths({ ...def, grid: def.grid ?? 32 }, 1 / Number(def.scale ?? 32), { all: true }));
+  else ({ style: _drop, ...d } = scaleLengths({ ...def, grid: def.grid ?? 1 }, UNITS_PER_METRE, { all: true })); // scale left unset: the pixel default (32 px per unit = 1 m)
+  if (Array.isArray(d.parts)) d.parts = d.parts.map((p, i) => {
+    if (!p || p.type !== 'model' || !p.model) return p;
+    const sub = getDef(p.model);
+    if (!sub) return p;
+    const upm = (x) => (isSmooth(x) ? UNITS_PER_METRE : Number(x.scale ?? 32));
+    const nest = (parent) => (!isSmooth(parent) && !isSmooth(sub) ? 1 : upm(parent) / upm(sub)); // as build.js nestScale
+    // metres per child unit = nest(parent) / units per metre of the parent; c = before / after
+    const after = to === 'smooth' ? { style: 'smooth' } : { scale: UNITS_PER_METRE };
+    const c = (nest(def) / upm(def)) / (nest(after) / upm(after));
+    if (!(Number.isFinite(c) && Math.abs(c - 1) > 1e-12)) return p;
+    const mul = (v) => (Array.isArray(v) ? v.map((x) => Number(x) * c) : (v === undefined || v === null ? 1 : Number(v)) * c);
+    notes.push(`part ${i} (model "${p.model}", ${isSmooth(sub) ? 'smooth' : `pixel scale ${upm(sub)}`}): placed models are sized in metres in style:"smooth" and 1:1 in pixel units, so its part scale is multiplied by ${+c.toFixed(6)} to keep its real size`);
+    return p.transform && p.transform.scale !== undefined ? { ...p, transform: { ...p.transform, scale: mul(p.transform.scale) } } : { ...p, scale: mul(p.scale) };
+  });
+  return d;
 }
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };

@@ -161,18 +161,19 @@ export function lengthWarning(def, sizeM) {
   const c = classSpec(def), farMax = Math.max(4 * size, c.size_m[1]), dimMax = 1.5 * size;
   const bad = [];
   // helpers outside the visible model: hidden parts and boolean cutters (a cutter may run through and
-  // past the part it cuts); unwrap options are texture-bake reaches, not model geometry
+  // past the part it cuts); unwrap options (bake reaches: AO distance, grime height, courses) are judged
+  // like offsets: farther than the far limit reads as px
   const helper = (i) => { const p = def.parts?.[i]; return !!(p && typeof p === 'object' && (p.hidden || (p.boolean !== undefined && p.boolean !== null))); };
   // the lengths are exactly the numbers scaleLengths changes (every stored length: DEF_LENGTHS)
   const walk = (x, y, path) => {
     if (bad.length >= 3) return;
     if (path.length === 2 && path[0] === 'parts' && helper(path[1])) return;
-    if (path[0] === 'unwrap') return;
     if (typeof x === 'number' && typeof y === 'number') {
       if (x === y || x === 0) return;
       const keys = path.filter((p) => typeof p === 'string'), key = keys[keys.length - 1];
-      if (REACH_KEYS.has(key)) return;
-      const offset = keys.some((p) => OFFSET_KEYS.has(p) || ['sockets', 'poses', 'clips', 'skeleton', 'weapon', 'cull', 'morphs'].includes(p)); // morph targets may grow the model
+      const bake = keys[0] === 'unwrap';
+      if (REACH_KEYS.has(key) && !bake) return;
+      const offset = bake || keys.some((p) => OFFSET_KEYS.has(p) || ['sockets', 'poses', 'clips', 'skeleton', 'weapon', 'cull', 'morphs'].includes(p)); // morph targets may grow the model
       if (Math.abs(x) > (offset ? farMax : dimMax)) bad.push(`${path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').slice(1)} = ${x}`);
       return;
     }

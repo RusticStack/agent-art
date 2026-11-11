@@ -1137,3 +1137,25 @@ test('size warning: boolean cutters and hidden helper parts may be larger than t
   assert.ok(!(mo.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(mo.warnings));
 });
 
+test('size warning: px-looking unwrap lengths in smooth warn (ao.distance 24 on a 0.5 m prop); metre ones do not', () => {
+  const { e } = twinEngine(true);
+  const px = e.run('model_create', { name: 'u', style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, texture: 'stone' }], unwrap: { cohesion: { ao: { distance: 24 } } } });
+  assert.ok((px.warnings || []).some((w) => /unwrap\.cohesion\.ao\.distance = 24 m/.test(w)), JSON.stringify(px.warnings));
+  const ok = e.run('model_create', { name: 'u2', style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, texture: 'stone' }], unwrap: { max_island: 2, cohesion: { ao: { distance: 0.5 }, grime: { height: 0.3 } } } });
+  assert.ok(!(ok.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(ok.warnings));
+});
+
+test('style switch keeps the real size of placed models in other units (pixel parent at 32 with a scale-16 child, and the reverse)', () => {
+  const { e } = twinEngine(false);
+  e.run('model_create', { name: 'kid16', unwrap: false, scale: 16, parts: [{ type: 'box', w: 8, h: 8, d: 8, color: '#555555' }] });
+  e.run('model_create', { name: 'kid32', unwrap: false, parts: [{ type: 'box', w: 16, h: 16, d: 16, color: '#555555' }] });
+  for (const [parent, extra, kid] of [['p32', {}, 'kid16'], ['p16', { scale: 16 }, 'kid32']]) {
+    e.run('model_create', { name: parent, unwrap: false, ...extra, parts: [{ type: 'model', model: kid, at: [8, 0, 0] }, { type: 'box', w: 4, h: 4, d: 4, color: '#777777' }] });
+    const g0 = worldGeo(exportGLB(e, parent).g);
+    const r = e.run('model_update', { name: parent, style: 'smooth' });
+    assert.ok(r.style_notes.some((n) => /part 0 \(model .*part scale is multiplied by/.test(n)), JSON.stringify(r.style_notes));
+    sameGeo(g0, worldGeo(exportGLB(e, parent).g), `${parent} pixel -> smooth`, false);
+    e.run('model_update', { name: parent, style: 'pixel' }); // back to pixel at the default scale 32
+    sameGeo(g0, worldGeo(exportGLB(e, parent).g), `${parent} smooth -> pixel`, false);
+  }
+});
