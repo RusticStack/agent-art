@@ -12,7 +12,10 @@
         "three/webgpu": "/node_modules/three/build/three.webgpu.js",
         "three/tsl": "/node_modules/three/build/three.tsl.js",
         "three/addons/": "/node_modules/three/examples/jsm/",
-        "@rusticstack/agent-art-three": "/packages/three/src/index.js"
+        "@rusticstack/agent-art-three": "/packages/three/src/index.js",
+        "@rusticstack/agent-art-three/environment": "/packages/three/src/environment.js",
+        "@rusticstack/agent-art-three/envpresets": "/packages/three/src/envpresets.js",
+        "@rusticstack/agent-art-three/envhaze": "/packages/three/src/envhaze.js"
       }
     }
   </script>
@@ -22,7 +25,8 @@
     import * as THREE from 'three';
     import * as rt from '@rusticstack/agent-art-three';
     import { scenarios } from './lab.js';
-    window.lab = { THREE, rt, scenarios };
+    import { envScenarios } from './envlab.js';
+    window.lab = { THREE, rt, scenarios: { ...scenarios, ...envScenarios } };
     window.labReady = true;
   </script>
 </body>

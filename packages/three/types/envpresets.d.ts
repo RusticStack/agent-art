@@ -1,0 +1,184 @@
+/**
+ * The environment of an hour of the day (0-24, wraps): the two neighbouring keyframe presets blended, the sun placed by the hour.
+ * @param {number} hour
+ * @returns {EnvParams}
+ */
+export function timeOfDay(hour: number): EnvParams;
+/**
+ * The full parameters of an environment: a preset name, or { preset?, time?, ...overrides }. `time` (0-24 h) blends
+ * the presets by the hour instead of naming one. Overrides replace single fields ({ sun: { elevation: 6 } } keeps the
+ * rest of the sun). Unknown names and fields throw, naming the valid ones.
+ * @param {EnvName | string | ({ preset?: EnvName | string, time?: number } & Record<string, any>)} [input] Default 'noon'.
+ * @returns {EnvParams}
+ */
+export function resolveEnvironment(input?: EnvName | string | ({
+    preset?: EnvName | string;
+    time?: number;
+} & Record<string, any>)): EnvParams;
+/**
+ * Resolved parameters with more fields replaced (checked like resolveEnvironment's overrides).
+ * @param {EnvParams} params @param {Record<string, any>} overrides @returns {EnvParams}
+ */
+export function applyOverrides(params: EnvParams, overrides: Record<string, any>): EnvParams;
+/**
+ * The tier settings, validated. @param {EnvTier | string} [tier] Default 'medium'.
+ */
+export function envTier(tier?: EnvTier | string): {
+    shadowMapSize: number;
+    bloom: boolean;
+    cloudLayers: number;
+    octaves: number;
+};
+/** @typedef {'noon' | 'golden_hour' | 'pink_dusk' | 'night' | 'overcast'} EnvName */
+/** @typedef {'low' | 'medium' | 'high'} EnvTier */
+/**
+ * One environment, every field present after resolveEnvironment().
+ * @typedef {object} EnvParams
+ * @property {string} name The preset it started from ('custom' for a time-of-day blend: 'time 18.5').
+ * @property {{ zenith: string, horizon: string, ground: string }} sky Gradient: straight up, at the horizon, below it.
+ * @property {{ azimuth: number, elevation: number, color: string, intensity: number, size: number, glow: number }} sun
+ *   Direction (degrees), colour, light intensity, disc size (degrees across; 0 = no disc) and glow strength around it. At night this is the moon.
+ * @property {{ sky: string, ground: string, intensity: number }} ambient Hemisphere fill.
+ * @property {number} ibl Image-based light from the sky (scene.environmentIntensity).
+ * @property {{ color: string, density: number, start: number, height: number, falloff: number, scatter: number }} haze
+ *   Distance haze toward `color` (default the horizon): density per metre, no haze nearer than `start` m, thinning
+ *   above `height` m by `falloff` per metre (0 = the same at every height), `scatter` = how much it glows toward the sun.
+ * @property {{ coverage: number, color: string, shade: string, opacity: number, speed: number, scale: number, layers: number }} clouds
+ *   Sky clouds: coverage 0..1, lit and shaded colour, opacity, drift in m/s, size scale, layers (capped by the tier).
+ * @property {{ on: boolean, height: number, color: string, shade: string, coverage: number, scale: number, speed: number, radius: number }} cloud_sea
+ *   A cloud plane below the place: height in m (world y), lit / shaded colour, coverage, billow scale, drift m/s, radius m.
+ * @property {number} stars Star field strength 0..1 (night).
+ * @property {number} exposure Tone-mapping exposure.
+ * @property {'neutral' | 'aces' | 'agx' | 'none'} tone Tone mapping.
+ * @property {{ strength: number, radius: number, threshold: number }} bloom Glow around bright pixels (needs a PostFX; strength 0 = off).
+ * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
+ * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
+ *   camera (or the fitted bounds), PCF softness in texels.
+ */
+/** @type {Record<EnvName, Omit<EnvParams, 'name'>>} */
+export const ENV_PRESETS: Record<EnvName, Omit<EnvParams, "name">>;
+/** The preset names, for pickers and error messages. */
+export const ENV_NAMES: readonly EnvName[];
+/**
+ * Performance tiers: what each costs is measured in the package README ("Environment"). medium is the default and is
+ * safe for WebGL 2 on integrated graphics.
+ * @type {Record<EnvTier, { shadowMapSize: number, bloom: boolean, cloudLayers: number, octaves: number }>}
+ */
+export const ENV_TIERS: Record<EnvTier, {
+    shadowMapSize: number;
+    bloom: boolean;
+    cloudLayers: number;
+    octaves: number;
+}>;
+export type EnvName = "noon" | "golden_hour" | "pink_dusk" | "night" | "overcast";
+export type EnvTier = "low" | "medium" | "high";
+/**
+ * One environment, every field present after resolveEnvironment().
+ */
+export type EnvParams = {
+    /**
+     * The preset it started from ('custom' for a time-of-day blend: 'time 18.5').
+     */
+    name: string;
+    /**
+     * Gradient: straight up, at the horizon, below it.
+     */
+    sky: {
+        zenith: string;
+        horizon: string;
+        ground: string;
+    };
+    /**
+     *   Direction (degrees), colour, light intensity, disc size (degrees across; 0 = no disc) and glow strength around it. At night this is the moon.
+     */
+    sun: {
+        azimuth: number;
+        elevation: number;
+        color: string;
+        intensity: number;
+        size: number;
+        glow: number;
+    };
+    /**
+     * Hemisphere fill.
+     */
+    ambient: {
+        sky: string;
+        ground: string;
+        intensity: number;
+    };
+    /**
+     * Image-based light from the sky (scene.environmentIntensity).
+     */
+    ibl: number;
+    /**
+     *   Distance haze toward `color` (default the horizon): density per metre, no haze nearer than `start` m, thinning
+     *   above `height` m by `falloff` per metre (0 = the same at every height), `scatter` = how much it glows toward the sun.
+     */
+    haze: {
+        color: string;
+        density: number;
+        start: number;
+        height: number;
+        falloff: number;
+        scatter: number;
+    };
+    /**
+     *   Sky clouds: coverage 0..1, lit and shaded colour, opacity, drift in m/s, size scale, layers (capped by the tier).
+     */
+    clouds: {
+        coverage: number;
+        color: string;
+        shade: string;
+        opacity: number;
+        speed: number;
+        scale: number;
+        layers: number;
+    };
+    /**
+     *   A cloud plane below the place: height in m (world y), lit / shaded colour, coverage, billow scale, drift m/s, radius m.
+     */
+    cloud_sea: {
+        on: boolean;
+        height: number;
+        color: string;
+        shade: string;
+        coverage: number;
+        scale: number;
+        speed: number;
+        radius: number;
+    };
+    /**
+     * Star field strength 0..1 (night).
+     */
+    stars: number;
+    /**
+     * Tone-mapping exposure.
+     */
+    exposure: number;
+    /**
+     * Tone mapping.
+     */
+    tone: "neutral" | "aces" | "agx" | "none";
+    /**
+     * Glow around bright pixels (needs a PostFX; strength 0 = off).
+     */
+    bloom: {
+        strength: number;
+        radius: number;
+        threshold: number;
+    };
+    /**
+     * Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
+     */
+    emissive: number;
+    /**
+     * The sun's shadow: on, the reach in m around the
+     * camera (or the fitted bounds), PCF softness in texels.
+     */
+    shadow: {
+        on: boolean;
+        distance: number;
+        softness: number;
+    };
+};

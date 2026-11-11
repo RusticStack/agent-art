@@ -28,6 +28,7 @@ import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, chan
 import { V2_PRESETS } from './materials.js';
 import { meshOpsFor, loadBaked } from './meshops.js';
 import { expandDef } from './kitparts.js';
+import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
@@ -40,7 +41,8 @@ import { cohesionCheck } from './uvcheck.js';
 import { assetOps } from './asset/ops.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
-import { threePreview } from './preview3/model.js';
+import { threePreview, softwareEnvPreview } from './preview3/model.js';
+import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
@@ -259,7 +261,7 @@ function partsBrief(s, name) {
   const heaviest = [...s.parts].sort((x, y) => (y.triangles || 0) - (x.triangles || 0)).slice(0, 5);
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
-function summary(def, built, engine = null) {
+function summary(def, built, engine = null, { positions = false } = {}) {
   const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
@@ -280,7 +282,12 @@ function summary(def, built, engine = null) {
     if (lw) warnings.push(lw);
   }
   else if (tris > 20000) warnings.push(`${tris} triangles: heavy for a kit piece (aim < 2000; lower segments/res, fewer ruins)`);
-  if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
+  // livery / clean surface: the export packs the colours into one palette texture, so count draw calls
+  if (paletteExport(def)) { const dc = drawCalls(groups); if (dc > 8) warnings.push(`${dc} draw calls on export (${groups.length} materials; plain colours share one palette texture): reuse textures`); }
+  else if (groups.length > 8) warnings.push(`${groups.length} materials: reuse textures, or export atlas:true`);
+  // ship parts (shipkit.js): livery, anchors, gear stance, value / contrast warnings
+  const ship = shipReply(def, (v) => (smooth ? toMetres(def, v) : v), { positions, label: smooth ? ' m' : ' px', mesh });
+  warnings.push(...ship.warnings);
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
@@ -291,6 +298,7 @@ function summary(def, built, engine = null) {
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget
     ...(warnings.length ? { warnings } : {}),
+    ...(ship.block ? { ship: ship.block } : {}),
     ...(rigOf(def, built) ? { rig: rigSummary(def, rigOf(def, built)) } : {}),
     ...(smooth ? exportSockets(def, built) : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
@@ -532,8 +540,24 @@ function placeFrames(engine, outName, FW, FH, tag, imgs, { durations, loop, proj
   return { out, start };
 }
 
+/**
+ * The palette atlas by default (shipkit.js paletteExport): a livery / clean-surface ship, or a scene that places one
+ * (model parts, in groups too), so a scene of ships exports opaque + glass like the ship itself.
+ */
+function paletteOf(engine, def) {
+  if (paletteExport(def)) return true;
+  if (!def.scene) return false;
+  const seen = new Set();
+  const walk = (parts) => (parts || []).some((p) => {
+    if (p?.type === 'group') return walk(p.parts);
+    if (p?.type !== 'model' || typeof p.model !== 'string' || seen.has(p.model)) return false;
+    seen.add(p.model);
+    try { return paletteExport(getModel(engine, p.model)); } catch { return false; }
+  });
+  return walk(def.parts);
+}
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -803,7 +827,7 @@ export const MODEL_OPS = {
   model_info(a) {
     const def = getModel(this, a.name);
     let s;
-    try { s = summary(def, build(this, def), this); } catch (e) { s = { error: e.message }; }
+    try { s = summary(def, build(this, def), this, { positions: true }); } catch (e) { s = { error: e.message }; }
     const opts = Object.fromEntries(MODEL_KEYS.filter((k) => def[k] !== undefined && k !== 'notes').map((k) => [k, def[k]]));
     return { model: def.name, parts_def: def.parts, notes: def.notes, options: opts, ...(def.template ? { template: def.template } : {}), ...s };
   },
@@ -1054,6 +1078,7 @@ export const MODEL_OPS = {
     const def = freshDef(this, getModel(this, a.name), source);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
+    if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note
     return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
@@ -1096,7 +1121,7 @@ export const MODEL_OPS = {
       const probe = build(this, def);
       for (const c of probe.tex.used) if (!this.docs.has(`${c}_n`) && !/_n$/.test(c)) this.run('normal_map', { canvas: c }, 'agent');
     }
-    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv, socketNames, socketNotes } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
+    const { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv, socketNames, socketNotes } = assembleGLB(this, def, { normal, instances: !!a.instances, scale, up: a.up, atlas: a.atlas === undefined ? paletteOf(this, def) : !!a.atlas, ctmFile: path.basename(file).replace(/\.glb$/i, '.ctm.json'), file, args: a, ...(a.bump !== undefined ? { bump: a.bump } : {}) });
     // damage states / fracture: extra files next to the plain glb (which stays unchanged); built and
     // validated before anything is written, so a bad damage arg leaves the previous export intact
     let dmg = null;
@@ -1383,7 +1408,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     const r = sceneInstanceNodes(built, { mode: sceneMode, keep: zone ? zone.keep : null, meshBase: meshes.length });
     meshes.push(...r.meshes); nodes.push(...r.nodes);
     if (!nodes.length) throw new Error(zone ? `zone ${zone.name} has nothing in it` : 'model has no triangles to export');
-    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}) } };
+    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}), ...(built.scene.spec.environment ? { environment: built.scene.spec.environment } : {}) } };
     // a zone file carries the sockets of its own placements only
     if (zone && zone.keepPos && built.markers) built = { ...built, markers: built.markers.filter((k) => k.kind !== 'socket' || !k.data?.placement || zone.keepPos(k.pos)) };
     kitMeta.scene_sets = r.sets;

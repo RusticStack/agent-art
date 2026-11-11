@@ -47,6 +47,18 @@
       "types": "./types/sun.d.ts",
       "default": "./src/sun.js"
     },
+    "./environment": {
+      "types": "./types/environment.d.ts",
+      "default": "./src/environment.js"
+    },
+    "./envpresets": {
+      "types": "./types/envpresets.d.ts",
+      "default": "./src/envpresets.js"
+    },
+    "./envhaze": {
+      "types": "./types/envhaze.d.ts",
+      "default": "./src/envhaze.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
