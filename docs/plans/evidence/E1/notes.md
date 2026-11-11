@@ -44,9 +44,9 @@ flower greeble), the spike's other 17 component definitions unchanged (`docs/pla
 | All definitions | 334 lines | 263 lines (components 211 + planter 10 + scene 42); the fixes are not written, they are pasted from the check |
 | Calls | about 60 while iterating; 30 in the final script (19 component calls, 11 for the place) | 29: the same 19 component calls, 10 for the place (create, check, update, check, update, check, export, 3 previews) |
 | Objects | 35 placements, flowers copied inside each planter (greeble) | 834 objects: 28 placed, 6 repeat copies, 800 scattered flowers |
-| Triangles | 116,034 (plaza; 118,774 with the vista) | stored (unique) 40,612; drawn 95,694 including the 5 vista platforms |
+| Triangles | 116,034 (plaza; 118,774 with the vista) | stored (unique) 40,612; drawn 96,054 including the 5 vista platforms |
 | Flowers | 71k of 116k triangles, one copy per planter | one 60-triangle mesh, 800 GPU instances (48,000 drawn) |
-| glb | 2.8 MB (plaza, `instances:true`: shared meshes, one node per placement) | 1.82 MB (plaza + vista, EXT_mesh_gpu_instancing: one node per placed model) + `e1_plaza.scene.json` manifest |
+| glb | 2.8 MB (plaza, `instances:true`: shared meshes, one node per placement) | 1.75 MB (plaza + vista, EXT_mesh_gpu_instancing: one node per placed model) + `e1_plaza.scene.json` manifest |
 | Draw calls | 76 materials, one node per placement | 109 instanced (one per model and material), 82 if merged |
 | Problems found | by eye, two rounds of moving things (about 10 calls) | by `check` on the first draft: 8 overlaps, 1 floating lamp, 1 lamp off the deck, 2 objects standing on the promenade path; two rounds of printed fixes cleared all of them |
 
@@ -58,7 +58,7 @@ Honest notes:
   planter; benches touch the shelter and a cypress) plus lamp copies off the deck from my path. Every fix
   printed was checked in memory before it was printed; pasting them cleared the scene in two rounds.
 - Some printed fixes are legal but not what a designer would pick: one lamp copy is moved 17 m along the
-  deck, and the info sign is moved 6.5 m to get off the promenade (both sideways moves hit the landing
+  deck, and the info sign is moved 6.6 m to get off the promenade (both sideways moves hit the landing
   bridge). They pass the check; a human would probably delete the lamp and shorten the sign's move.
 - The trees under the canopy now move with their beds (objects `on` a moved object follow it), so the
   fix moves only the bed; the earlier version of this evidence moved both by hand.
