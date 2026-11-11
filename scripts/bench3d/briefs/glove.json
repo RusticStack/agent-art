@@ -132,7 +132,7 @@
   ],
   "detail_focus": "^hand|palm|knuckle",
   "critique": {
-    "class": "character",
+    "class": "fp_weapon",
     "style": "smooth"
   }
 }
