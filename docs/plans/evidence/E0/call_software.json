@@ -1,0 +1,11 @@
+{
+  "action": "preview", "name": "se_cloudy", "size": 448,
+  "shots": ["eye", "plan", "aerial"],
+  "views": [{ "pos": [1400, 58.4, 0], "look": [6000, -250, -700], "fov": 65, "label": "cloud sea" }],
+  "fog": { "color": "#f3c3bd", "start": 700, "end": 12000 },
+  "sky": { "top": "#c98aa8", "horizon": "#f3c3bd", "ground": "#f3c3bd" },
+  "figure": true,
+  "mood": { "ambient": 0.55, "ambient_color": "#ffd9e2", "gain": 1.2,
+    "key": { "dir": [0.6, 0.35, 0.45], "color": "#ffcfa6", "strength": 1.15 },
+    "fill": { "color": "#a9b8ff", "strength": 0.35 }, "rim": { "color": "#ff9e80", "strength": 0.8 } }
+}

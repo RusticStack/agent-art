@@ -170,7 +170,9 @@ async function main() {
         try {
           let r = await runner.run(op, args);
           if (r && r.image) r = saveImage(r, batchOutPath(outDir, it.out, i));
-          const short = JSON.stringify(r);
+          // (the file an item wrote leads the line: the line is cut at 300 characters and a long note,
+          // such as an export's texture_warning, must not push the path out of it)
+          const short = JSON.stringify(r && typeof r === 'object' && !Array.isArray(r) && typeof r.file === 'string' ? { file: r.file, ...r } : r);
           console.log(`[${i}] ${op} ok ${short.length > 300 ? short.slice(0, 300) + '…' : short}`);
         } catch (e) {
           failed++;

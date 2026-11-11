@@ -1,0 +1,1 @@
+{"action":"create","name":"ms_planter","origin":"bottom","parts":[{"type":"box","w":48,"h":20,"d":48,"color":"#6a6a70"},{"type":"box","w":40,"h":2,"d":40,"at":[0,20,0],"color":"#4a3020"}]}

@@ -177,7 +177,10 @@ export function bakeMasks(L, M, mesh, o) {
   const dirsA = coh.ao ? hemisphere(coh.ao.samples) : null, dirsC = hemisphere(8);
   const rays = M.filled * ((coh.ao ? coh.ao.samples : 0) + 8);
   const step = rays > (o.maxRays ?? 12e6) ? Math.ceil(Math.sqrt(rays / (o.maxRays ?? 12e6))) : 1;
+  let tick = 0;
   const sampleAt = (k) => {
+    // a hard deadline (o.deadline, epoch ms; set by art_model unwrap {do:"suggest"} trials) is checked every 256 texels
+    if (o.deadline && (++tick & 255) === 0 && Date.now() > o.deadline) throw Object.assign(new Error('unwrap: deadline reached'), { deadline: true });
     const i = k % W, j = (k - i) / W, F = L.facets[M.facet[k]];
     const p = M.posAt(k), P = [p[0] + anchor[0], p[1] + anchor[1], p[2] + anchor[2]], nn = M.nrmAt(k);
     const bvh = bvhFor(F.node);

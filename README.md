@@ -239,6 +239,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `characters` | Sprites and characters |
 | `animation` | Frame animation, tags, export |
 | `scenes` | Isometric and HD-2D scenes |
+| `places` | 3D places as scene documents: placement in metres, groups, scatter, overlap / floating / empty checks, instanced export |
 | `hires` | High-resolution pixel art (128 px to 2048 px) |
 | `minecraft` | Minecraft resource packs |
 | `rig` | `art_rig`: templates, poses, IK, weapons, depth |

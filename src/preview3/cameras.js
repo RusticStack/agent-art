@@ -34,14 +34,14 @@ const isFixed = (v) => v === 'fp' || (v && typeof v === 'object' && Array.isArra
  * A placed perspective camera (makeCamera "fp" / {pos, look, fov, up?}) in units.
  * @returns {{ cam: object, label: string }}
  */
-function fixedCam(spec, scale, b, opts = {}) {
+export function fixedCam(spec, scale, b, opts = {}) {
   const pos = spec === 'fp' ? [0, 0, 0] : spec.pos.map(Number);
   const look = spec === 'fp' ? [0, 0, -1] : (spec.look || [0, 0, 0]).map(Number);
   const zc = norm([pos[0] - look[0], pos[1] - look[1], pos[2] - look[2]]);
   const up = Math.abs(zc[1]) > 0.999 ? [0, 0, -1] : opts.up || [0, 1, 0];
   const xc = norm(cross(up, zc)), yc = cross(zc, xc);
   const fov = Number((spec === 'fp' ? undefined : spec.fov) ?? opts.fov ?? 60);
-  const far = Math.hypot(pos[0] - b.center[0], pos[1] - b.center[1], pos[2] - b.center[2]) + b.radius * 10;
+  const far = opts.far ?? Math.hypot(pos[0] - b.center[0], pos[1] - b.center[1], pos[2] - b.center[2]) + b.radius * 10;
   return { cam: { type: 'persp', fixed: true, basis: [xc, yc, zc], pos: units(pos, scale), fov, near: (opts.near ?? 0.5) / scale, far: far / scale }, label: spec === 'fp' ? 'fp' : spec.label || 'camera' };
 }
 

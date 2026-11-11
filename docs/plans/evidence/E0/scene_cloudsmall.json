@@ -1,0 +1,5 @@
+{"action":"create","name":"cloudsmall","style":"smooth","overwrite":true,"unwrap":false,"parts":[
+{"type":"box","w":20,"h":0.5,"d":14,"at":[0,-0.5,0],"texture":"#d9d6cf"},
+{"type":"box","w":2,"h":6,"d":2,"at":[5,0,-3],"texture":"#6a8fa8"},
+{"type":"box","w":1,"h":1,"d":1,"at":[-4,0,2],"texture":"#c97a4a"},
+{"type":"box","w":2000,"h":1,"d":2000,"at":[0,-120,0],"texture":"#fbe6ea"}]}

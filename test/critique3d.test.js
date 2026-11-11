@@ -1370,3 +1370,26 @@ test('P1.1 / P1.2: bevel:"auto" is not sharp; a shading-only soft corner still s
   assert.ok(soft.sharp_len > 0 && soft.silhouette_len === soft.sharp_len, JSON.stringify(soft));
   assert.equal(sharpOf([B({})]).silhouette_len, undefined);
 });
+
+// E1 / Q1 after the merge: a scene document is not critiqued (one line, points to check, no build);
+// a mirrored named assembly (Q1: "eng" + "eng_r") gives no false floating and no duplicate finding
+test('E1 scenes and Q1 mirrored assemblies: a scene says it is out of scope at once; eng / eng_r are judged once', () => {
+  const e = engine();
+  const S = { style: 'smooth', unwrap: false, overwrite: true };
+  e.run('model_create', { name: 'deck', ...S, class: 'structure', parts: [{ type: 'box', w: 200, h: 0.5, d: 200, color: '#dddddd' }] });
+  e.run('model_create', { name: 'flower', ...S, parts: [{ type: 'cylinder', r: 0.05, h: 0.3, segments: 5, color: '#ff66aa' }] });
+  e.run('model_create', { name: 'big', ...S, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'scatter', model: 'flower', on: 'deck', count: 3000, min_distance: 0.2, seed: 3 }] });
+  const t0 = performance.now();
+  const r = crit(e, 'big');
+  assert.ok(performance.now() - t0 < 1000, 'no build of thousands of instances');
+  assert.equal(r.verdict, 'not_scored');
+  assert.match(r.next, /is a scene .*art_model \{action:"check", name:"big"\}/);
+  const ship = (x) => ({ name: 'ship', ...S, class: 'vehicle_small', parts: [{ type: 'box', name: 'hull', w: 2, h: 1, d: 6, bevel: 'auto', color: '#667788' }, { type: 'engine', name: 'eng', at: [x, 0.5, 1], r: 0.3, len: 1.5, mirror: 'x' }] });
+  e.run('model_create', ship(1.3));
+  const rs = crit(e, 'ship', { full: true });
+  assert.deepEqual(rs.issues.filter((x) => x.severity !== 'info').map((x) => x.message), [], 'both engines touch the hull: nothing floats');
+  e.run('model_create', ship(1.4));
+  const fl = of(crit(e, 'ship', { full: true }), 'floating').filter((x) => x.severity !== 'info');
+  assert.equal(fl.length, 1, `one finding for the mirrored pair: ${JSON.stringify(fl.map((x) => x.message))}`);
+  assert.match(fl[0].fix, /\(all 2 copies\)/);
+});

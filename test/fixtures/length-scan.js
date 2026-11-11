@@ -409,6 +409,15 @@ export const SETTINGS_SCAN = [
   { scope: 'export.cull', file: 'proxies.js', fn: 'normCull', vars: ['c'] },
   { scope: 'export.cull.box', file: 'proxies.js', fn: 'normCull', vars: ['r', 'p'] },
   { scope: 'export.damage', file: 'damageops.js', fn: 'damageExport', vars: ['o'] },
+  // scene documents (package E1)
+  { scope: 'scene', file: 'scene/expand.js', fn: 'normSceneSpec', vars: ['s'] },
+  { scope: 'scene.path', file: 'scene/expand.js', fn: 'normPath', vars: ['pth'] },
+  { scope: 'scene.region', file: 'scene/expand.js', fn: 'normRegion', vars: ['rg'] },
+  { scope: 'scene.place', file: 'scene/expand.js', fn: 'normPlace', vars: ['o'] },
+  { scope: 'scene.transform', file: 'scene/expand.js', fn: 'localMatrix', vars: ['o'] },
+  { scope: 'scene.repeat', file: 'scene/expand.js', fn: 'normRepeat', vars: ['rp'] },
+  { scope: 'scene.repeat.kind', file: 'scene/expand.js', fn: 'repeatFrames', vars: ['s'] },
+  { scope: 'scene.scatter', file: 'scene/expand.js', fn: 'normScatter', vars: ['s'] },
 ];
 
 /**

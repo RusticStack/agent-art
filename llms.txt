@@ -41,6 +41,7 @@ Each is returned by `art_help {topic:"<name>"}` and is included in full in llms-
 - characters: characters and sprites
 - animation: frame animation, tags, export
 - scenes: 2.5D / HD-2D and isometric scenes
+- places: 3D places (plaza, hangar, district) as scene documents: placement in metres, groups, scatter, checks, instanced export
 - hires: high-resolution pixel art (128 px to 2048 px)
 - minecraft: Minecraft resource packs
 - rig: `art_rig` multi-view, multi-animation rigs

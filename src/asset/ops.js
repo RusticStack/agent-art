@@ -2,6 +2,7 @@
 // helpers). Adding an action: its spec in actions/<name>.js + one line in index.js, and its op here.
 import { runCritique } from './critique/index.js';
 import { toInternal } from '../model/style.js';
+import { isScene } from '../scene/expand.js';
 // the registry marks the read-only ops (asset_critique) in activity.js READ_ONLY when the engine loads
 import './index.js';
 
@@ -24,6 +25,9 @@ export function assetOps(I) {
     asset_critique(a) {
       if (a.style !== undefined && a.style !== 'pixel' && a.style !== 'smooth') throw new Error('critique: style must be "pixel" or "smooth" (judge the model as that style)');
       const def = I.getModel(this, a.name);
+      // an E1 scene (placements of other models) is not critiqued here: no build, one line saying so
+      // (scene critique proper is a later package; the scene's own checks are art_model check)
+      if (isScene(def)) return { model: a.name, style: a.style ?? def.style ?? 'pixel', score: null, scored: false, verdict: 'not_scored', issues: [], checked: [], skipped: [{ id: 'all', why: 'a scene document' }], next: `"${a.name}" is a scene (placements of other models): the critique judges one model, not a scene. Check the scene with art_model {action:"check", name:${JSON.stringify(a.name)}} and critique each placed model by its own name.` };
       if (a.offset !== undefined && !(Number.isInteger(Number(a.offset)) && Number(a.offset) >= 0)) throw new Error('critique: offset must be a whole number >= 0 (the issue to start the page at)');
       if (a.part !== undefined && a.part !== null) {
         const names = (def.parts || []).map((p, i) => (p && p.name !== undefined ? String(p.name) : String(i)));

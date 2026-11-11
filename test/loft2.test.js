@@ -77,11 +77,12 @@ test('frames: a spine that starts vertical, then levels out: no flip, the sectio
   assert.ok(maxFrameJump(F) < 1, `rotation-minimising (worst ${maxFrameJump(F)} deg)`);
   const last = F[F.length - 1];
   assert.ok(dot(last.N, [0, 1, 0]) > 0.999, `up on the level run = +y (${last.N})`);
-  // the old tube frame turns the same profile on its side (base behaviour, kept as the default)
+  // the old tube frame turned the same profile on its side; Q1 fixed that for a custom profile with no up (the profile takes the
+  // direction of the first bend), so the default is level too now; round tubes keep their old frame (test/q1.test.js)
   // up, then level along +x: the profile's width should lie across z
   const flat = (up) => { const m = build([{ type: 'tube', path: [[0, 0, 0], [0, 40, 0], [1, 40, 0], [80, 40, 0]], profile: [[-8, -1], [8, -1], [8, 1], [-8, 1]], ...(up ? { up } : {}) }]); const b = m.bounds(); return b.max[2] - b.min[2]; };
   const w0 = flat(null), w1 = flat('auto'), w2 = flat('world');
-  assert.ok(w0 < 4, `default tube: the 16 px wide profile stands on edge (z extent ${w0}; kept as the default)`);
+  assert.ok(w0 > 15, `default tube (Q1): the 16 px wide profile lies flat once the path levels out (z extent ${w0})`);
   assert.ok(w1 > 15 && w2 > 15, `up:"auto" / "world": the profile lies flat, 16 px across z (${w1}, ${w2})`);
   watertight(build([{ type: 'loft', spine: [[0, 0, 0], [0, 40, 0], [0, 60, 20], [0, 60, 80]], points: [[-8, -2], [8, -2], [8, 2], [-8, 2]] }]), 'vertical-start loft');
 });

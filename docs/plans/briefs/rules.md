@@ -37,7 +37,9 @@ Process rules
   file whole in the foreground, it takes over ten minutes); every other `test/*.test.js` in the background with
   output to a log file; `npm run check:ui`, `test:ui`, `check:build` when `web/` or `packages/three/` changed.
   Known flaky under load: three timing tests in `test/preview3-browser.test.js` (orphan kill, idle shutdown,
-  broken-page timing) and "ui token: source user ..."; rerun alone before reporting a failure there.
+  broken-page timing), "ui token: source user ..." and "fracture: total work budget with a clear error; unchanged
+  groups come from the cache" in `test/damage.test.js` (it failed once under load on `next/3d` and passes alone);
+  rerun alone before reporting a failure there.
 - Use `AGENT_ART_HOME` pointing at a fresh directory under `C:\dev-overflow\claude-tmp\<package id>\` for
   anything that runs the tool. Never touch `~/.agent-art`. Scratch files go under that same directory.
 - Visual work: produce before and after contact sheets (PNG) in `docs/plans/evidence/<package id>/`, look at
