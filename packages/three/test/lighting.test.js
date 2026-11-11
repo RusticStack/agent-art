@@ -92,6 +92,32 @@ describe('createLightingRig', () => {
     expect(rig.info()).toMatchObject({ key: false, lights: 0, shadows: false });
   });
 
+  it('apply() before update() fits the key light, shadow camera and ground to the scene, not to a unit sphere at the origin', () => {
+    const big = new Mesh(new BoxGeometry(20, 10, 20), new MeshStandardMaterial());
+    big.position.set(50, 5, 0);
+    scene.add(big);
+    const rig = createLightingRig('studio', { renderer: /** @type {any} */ (renderer), scene });
+    rig.apply();
+    const cam = /** @type {import('three').OrthographicCamera} */ (rig.keyLight?.shadow.camera);
+    expect(cam.right).toBeGreaterThan(15);   // 1.2 x the bounding-sphere radius (~15), not 1.2
+    expect(rig.keyLight?.target.position.x).toBeCloseTo(50);
+    const ground = /** @type {import('three').Mesh} */ (scene.children.find((o) => /** @type {any} */ (o).material?.type === 'ShadowMaterial'));
+    expect(ground.position.x).toBeCloseTo(50);
+    // an explicit update() wins and is not undone by the next apply()
+    rig.update(new Box3(new Vector3(-1, 0, -1), new Vector3(1, 2, 1)));
+    rig.apply();
+    expect(rig.keyLight?.target.position.x).toBeCloseTo(0);
+  });
+
+  it('apply() on an empty scene stays unfitted and fits on a later apply() once the scene has content', () => {
+    const rig = createLightingRig('studio', { renderer: /** @type {any} */ (renderer), scene });
+    rig.apply();
+    expect(rig.keyLight?.target.position.x).toBeCloseTo(0);
+    const m = model(); m.position.set(-30, 0, 0);
+    rig.apply();
+    expect(rig.keyLight?.target.position.x).toBeCloseTo(-30);
+  });
+
   it('resetGpu drops the environment and the shadow target; the next apply rebuilds them; a context restore does it by itself', () => {
     const rig = createLightingRig('studio', { renderer: /** @type {any} */ (renderer), scene });
     rig.apply();

@@ -94,6 +94,13 @@ describe('loadAsset', () => {
     await expect(loadAsset('/missing.glb')).rejects.toThrow('HTTP 404');
   });
 
+  it('request options (headers, credentials) reach fetch() with the load signal, which they cannot replace', async () => {
+    const f = okFetch(); vi.stubGlobal('fetch', f);
+    const ac = new AbortController(), other = new AbortController();
+    await loadAsset('/models/a.glb', { signal: ac.signal, fetch: { headers: { authorization: 'Bearer x' }, credentials: 'include', signal: other.signal } });
+    expect(f).toHaveBeenCalledWith('/models/a.glb', { headers: { authorization: 'Bearer x' }, credentials: 'include', signal: ac.signal });
+  });
+
   describe('abort and teardown', () => {
     it('an already aborted signal rejects before anything is fetched or parsed', async () => {
       const f = okFetch(); vi.stubGlobal('fetch', f);

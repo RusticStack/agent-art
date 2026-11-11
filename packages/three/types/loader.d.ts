@@ -81,4 +81,11 @@ export type LoadOptions = {
      * Resolve external resources of a buffer / Blob source against this path. Default ''.
      */
     basePath?: string | undefined;
+    /**
+     * Request options for a URL source (headers, credentials, mode, cache ...), passed to fetch() with
+     * the signal. A URL is fetched with fetch(), not three's FileLoader (which cannot be aborted), so THREE.Cache, a LoadingManager and
+     * GLTFLoader's setRequestHeader / setWithCredentials do not apply to the file itself: put headers and credentials here. Resources a
+     * .gltf references (external .bin, images) still go through GLTFLoader's own loaders.
+     */
+    fetch?: RequestInit | undefined;
 };

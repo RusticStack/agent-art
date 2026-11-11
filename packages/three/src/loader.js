@@ -48,6 +48,10 @@ import { peekState } from './registry.js';
  * @property {number} [anisotropy] Anisotropy for linear-filtered textures, capped at what the GPU allows. Default 8. Textures
  *   with a NEAREST sampler (every pixel-style file Agent Art writes) are never touched, so pixel-style output does not depend on it.
  * @property {string} [basePath] Resolve external resources of a buffer / Blob source against this path. Default ''.
+ * @property {RequestInit} [fetch] Request options for a URL source (headers, credentials, mode, cache ...), passed to fetch() with
+ *   the signal. A URL is fetched with fetch(), not three's FileLoader (which cannot be aborted), so THREE.Cache, a LoadingManager and
+ *   GLTFLoader's setRequestHeader / setWithCredentials do not apply to the file itself: put headers and credentials here. Resources a
+ *   .gltf references (external .bin, images) still go through GLTFLoader's own loaders.
  */
 
 const MIPMAP_NEAREST = [NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter];
@@ -113,7 +117,7 @@ function throwIfAborted(signal) { if (signal?.aborted) throw signal.reason ?? ab
  * @returns {Promise<ArrayBuffer>}
  */
 async function fetchBytes(url, opts) {
-  const res = await fetch(url, { signal: opts.signal });
+  const res = await fetch(url, opts.fetch ? { ...opts.fetch, signal: opts.signal } : { signal: opts.signal });
   if (!res.ok) throw new Error(`loadAsset: ${url}: HTTP ${res.status}`);
   const total = Number(res.headers.get('content-length')) || 0;
   if (!opts.onProgress || !res.body) {
