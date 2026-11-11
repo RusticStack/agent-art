@@ -997,6 +997,7 @@ const NO_TWIN = {
   // A1 archetypes: the output is always style:"smooth" (metres) and style:"pixel" is refused, so there is no pixel twin;
   // the metre test below ('A1 archetype numbers are metres') covers the lengths in choices
   asset_design: 'smooth only (pixel refused): see the A1 metre test', asset_vary: 'smooth only: re-designs from the recipe (A1 metre test)',
+  project_review: 'G1: a project name, a page offset, model names (the style check inside is twinned in test/projectstyle.test.js)', project_brief: 'G1: a project name (no model args)', project_update: 'G1: project fields only; models are read to count role-colour users when the style is removed', project_delete: 'G1: a project name; models are read to count role-colour users',
 };
 
 test('registry discovery: every model op, its args and its definition reads are classified', () => {

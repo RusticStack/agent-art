@@ -1,0 +1,9 @@
+{"action":"create","name":"supply_crate","style":"smooth","class":"prop","project":"outpost","unwrap":false,"origin":"bottom","parts":[
+ {"type":"box","name":"skid_l","w":0.08,"h":0.06,"d":0.62,"at":[-0.36,0,0],"texture":"@dark"},
+ {"type":"box","name":"skid_r","w":0.08,"h":0.06,"d":0.62,"at":[0.36,0,0],"texture":"@dark"},
+ {"type":"box","name":"body","w":0.9,"h":0.55,"d":0.6,"at":[0,0.06,0],"texture":"@base"},
+ {"type":"box","name":"lid","w":0.94,"h":0.08,"d":0.64,"at":[0,0.61,0],"texture":"@secondary"},
+ {"type":"box","name":"stripe","w":0.5,"h":0.07,"d":0.02,"at":[0,0.3,0.31],"texture":"@accent"},
+ {"type":"box","name":"handle_l","w":0.03,"h":0.05,"d":0.18,"at":[-0.465,0.4,0],"texture":"@secondary"},
+ {"type":"box","name":"handle_r","w":0.03,"h":0.05,"d":0.18,"at":[0.465,0.4,0],"texture":"@secondary"}
+]}

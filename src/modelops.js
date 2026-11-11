@@ -27,7 +27,7 @@ import { skinOps, skinCtx, skinnedOf, skinSamples, skinPosed, assembleSkinned, i
 import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, channelPreview } from './matops.js';
 import { V2_PRESETS } from './materials.js';
 import { meshOpsFor, loadBaked } from './meshops.js';
-import { expandDef } from './kitparts.js';
+import { expandDef, EXPAND_HOOKS } from './kitparts.js';
 import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
@@ -39,6 +39,9 @@ import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unw
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
 import { assetOps } from './asset/ops.js';
+import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, projectOf, contrastWording, cleanUnwrap } from './projectstyle.js';
+EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
+import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
@@ -58,9 +61,13 @@ function models(engine) {
   engine.models = new Map();
   for (const f of fs.readdirSync(modelDir(engine))) {
     if (!f.endsWith('.json')) continue;
-    try { const m = JSON.parse(fs.readFileSync(path.join(modelDir(engine), f), 'utf8')); engine.models.set(m.name, m); } catch (e) { process.stderr.write(`[agent-art] could not load model ${f}: ${e.message}\n`); }
+    try { const m = JSON.parse(fs.readFileSync(path.join(modelDir(engine), f), 'utf8')); engine.models.set(m.name, linkProjects(engine, m)); } catch (e) { process.stderr.write(`[agent-art] could not load model ${f}: ${e.message}\n`); }
   }
   return engine.models;
+}
+/** Models of project `name` whose parts use role colours ("@base", ...), by name (G1: style removal replies). */
+export function roleModels(engine, name) {
+  return [...models(engine).values()].filter((d) => d && d.project === name && roleRefs(d) > 0).map((d) => d.name).sort();
 }
 /** A stored model for an edit: a plant variant name (<model>.v2) is an error naming the base model to edit. */
 function storedModel(engine, name, action) {
@@ -75,6 +82,7 @@ function getModel(engine, name) {
 }
 function saveModel(engine, def, source, label) {
   def.updated = Date.now();
+  linkProjects(engine, def); // (G1: the expansion resolves it in its project)
   const file = path.join(modelDir(engine), `${def.name}.json`);
   fs.writeFileSync(file + '.tmp', JSON.stringify(def, null, 1));
   fs.renameSync(file + '.tmp', file);
@@ -227,9 +235,14 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
 const greebleKinds = (engine) => Object.fromEntries([...models(engine).values()].filter((m) => typeof m.greeble_kind === 'string').map((m) => [m.greeble_kind, m.name]));
 /** The buildModel context of a model (smooth: material lengths in internal units). */
 function buildCtx(engine, def, tex, opts = {}) {
-  return { tex, getModel: (n) => getModel(engine, n), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+  // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
+  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
 }
 function build(engine, def, opts = {}) {
+  // G1: a model in an art_project with a 3D style builds with its "@role" colours resolved, the
+  // project bevel on smooth parts without one and the project texel density (the same object back
+  // for every other model: nothing changes for them)
+  def = styledDef(engine, def);
   const tex = opts.tex || texResolver(engine, opts);
   // unwrap (one atlas for the model): every copy needs its own texels, so no instances / GPU instancing
   const uw = !!def.unwrap && !opts.noUnwrap;
@@ -765,6 +778,9 @@ export const MODEL_OPS = {
         : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      linkProjects(this, def);
+      // G1: a smooth model joining a clean project (wear "none") gets the default atlas without grime or edge wear
+      if (a0.unwrap === undefined && def.style === 'smooth' && projectOf(this, def)?.style.wear === 'none') def.unwrap = cleanUnwrap(def.unwrap);
       styleNotes = normStyle(def);
       def.created = Date.now();
       built = build(this, def);
@@ -795,9 +811,12 @@ export const MODEL_OPS = {
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
     const tnote = templateNote(def, s);
+    // G1: one line naming the project style applied (models outside a styled project: no line)
+    const ps = styleLine(this, def, s.triangles);
+    if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, def, w));
     const pv = variantsReply(def, built);
     if (allPlants(def)) next += `. Plants: scatter it in a scene {type:"scatter", models:{"${def.name}":1}, ..}; export {name, wind:true} writes the sway data for packages/three applyWind`;
-    return { model: def.name, ...partsBrief(s, def.name), ...(pv ? { plant_variants: pv } : {}), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
+    return { model: def.name, ...partsBrief(s, def.name), ...(pv ? { plant_variants: pv } : {}), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(ps ? { project_style: ps } : {}), next };
   },
   model_update(a0, source) {
     // scenes: undo:true (or a step count) restores the definition before the last update(s)
@@ -836,8 +855,10 @@ export const MODEL_OPS = {
     const uw = next.unwrap ? autoUnwrap(this, next, source, { built, force: !!a.unwrap }) : null;
     if (uw?.built) { next = uw.def; s = summary(next, uw.built, this); }
     const editNotes = PATCH_NOTES.splice(0);
+    const ps = styleLine(this, next, s.triangles);
+    if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
     const pv = variantsReply(next, built);
-    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}) };
+    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -1189,6 +1210,8 @@ export const MODEL_OPS = {
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
   ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
+  // art_project brief / review (G1, src/projectreview.js): the style brief and the set review
+  ...projectStyleOps({ models, getModel, build, preview: (engine, a) => MODEL_OPS.model_preview.call(engine, a) }),
 };
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units
@@ -1497,7 +1520,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const windPrims = args.wind ? windAttributes(meshes) : 0;
   if (args.wind) kitResult.wind = windPrims ? { primitives: windPrims, attribute: '_WIND [sway weight 0 base..1 top, flutter 0 trunk..1 foliage]', runtime: 'packages/three applyWind(scene)' } : 'no plant materials in this export: nothing written';
   if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
-  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
+  const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, ...(atlas ? atlasPalette(engine, def0) : {}), name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;
   return { glb, stats, built, info, rigClips, ctm, ctmNames, ext, v2, kit, uv: uvx, socketNames, socketNotes };

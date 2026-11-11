@@ -140,7 +140,10 @@ const needs = (def) => Array.isArray(def.parts) && (def.parts.some((p) => p && (
  * expand). Generated clips with the same name are merged (union of key times, each assembly's
  * offsets interpolated at the others' times).
  */
+/** Definition hooks run before every expansion (G1: projectstyle.js resolves a model in a styled project). */
+export const EXPAND_HOOKS = [];
 export function expandDef(def) {
+  for (const h of EXPAND_HOOKS) def = h(def);
   // style "smooth": metres -> internal units (fixed 32 per metre, model/style.js) first, once per stored def
   if (def && def.style === 'smooth' && !isInternal(def)) {
     if (!smoothCache.has(def)) smoothCache.set(def, expandDef(toInternal(def)));
