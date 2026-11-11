@@ -131,7 +131,14 @@ export function sweep(a, ctx) {
     return norm(add(tin, tout));
   });
   // rotation-minimising frames (double reflection would be overkill for these spans: parallel transport)
-  const up0 = a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
+  // a path that starts straight up has no world "up" for the section to face. Round tubes keep -Z (their bytes are
+  // unchanged); a custom profile takes the direction of the first bend, so the section is level (y up) once the path
+  // has turned away from vertical, the same as a path that started level. up:[x,y,z] overrides both.
+  let up0 = a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
+  if (!a.up && a.profile && Math.abs(T[0][1]) > 0.95) {
+    const bend = P.slice(1).map((p, i) => sub(p, P[i])).find((d) => len(d) > 1e-6 && Math.abs(norm(d)[1]) < 0.95);
+    if (bend) { const h = norm([bend[0], 0, bend[2]]); if (len(h) > 0.5) up0 = [-h[0], 0, -h[2]]; }
+  }
   let N0 = norm(sub(up0, mul(T[0], dot(up0, T[0]))));
   const F = [{ N: N0, B: cross(T[0], N0) }];
   for (let i = 1; i < n; i++) {

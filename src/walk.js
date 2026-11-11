@@ -230,6 +230,8 @@ export function walkAnalyze({ markers = [], closed, open, hulls = [], scale = 32
     if (H.openings && sh < P.hull_min - 0.01) out.metrics.push({ check: 'hull thickness', hull: H.id ?? H.name, value: U(sh), limit: PLAYER_M.hull_min, unit: 'm' });
     if (bad) out.hull_pokes.push({ hull: H.id ?? H.name ?? 'hull', vertices: n, outside: bad, worst_m: U(worst), at_m: at(wp) });
   }
+  // nothing to walk on is a problem, not a pass: the checks above only look at areas that exist
+  if (!areas.length) out.no_walkable_area = [{ problem: 'the model has no walkable area, so nothing was checked', need: 'a walk marker: a room / corridor / catwalk / stairs kit part (each adds one), or {type:"marker", kind:"walk", at:[x,y,z], dir:[0,0,1], data:{w:<px across>, d:<px deep>}} = a flat rectangle the player stands on (floor level, at least 0.7 m wide, with 2 m of headroom)' }];
   const problems = Object.values(out).reduce((s, l) => s + l.length, 0);
   return {
     ok: problems === 0, problems,

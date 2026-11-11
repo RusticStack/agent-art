@@ -1,5 +1,5 @@
 // Ship templates (art_model create {template:"fighter"|"dropship"|"hauler"|"capital_ring"}): a
-// complete ORIGINAL ship from a few parameters + a seed, built from the hull + assemblies kit, for
+// stock ship outline (every seed gives the same silhouette) from a few parameters + a seed, built from the hull + assemblies kit, for
 // agents to refine (set:{<part name>:{..}}, add, remove). Plus the sci-fi kit texture set and the
 // livery painter (paint masks, stripes, hazard, decals, faction marks, wear) mapped once over a hull.
 import { hullSurface } from './hull.js';
@@ -68,7 +68,7 @@ function gear(parts, S, at, o, rig, T, legs, clear) {
 }
 const notes = (kind, L, extra) => {
   const cls = shipClass(L);
-  return `${kind} template (ORIGINAL design, seeded): ${(L / 32).toFixed(1)} m, class ${cls} (budget ${SCALE_CLASSES[cls].triangles} tris LOD0, art_model budget {name}). +Z nose, gear contact at y=0. ${extra}. Refine with set:{<part name>:{..}}, add, remove; livery: art_model livery {name, canvas} then set:{hull:{texture:<canvas>, uv:"fit"}}; textures:"kit" uses art_model kit canvases. Static variant (LODs, impostor): export {static:true}.`;
+  return `${kind} template (a stock outline: every seed gives the same silhouette, the seed only moves a few proportions; change layout, wings, proportions or livery to make it your own, art_help {topic:"3d", section:"ship-kits"}): ${(L / 32).toFixed(1)} m, class ${cls} (budget ${SCALE_CLASSES[cls].triangles} tris LOD0, art_model budget {name}). +Z nose, gear contact at y=0. ${extra}. Refine with set:{<part name>:{..}}, add, remove; livery: art_model livery {name, canvas} then set:{hull:{texture:<canvas>, uv:"fit"}}; textures:"kit" uses art_model kit canvases. Static variant (LODs, impostor): export {static:true}.`;
 };
 
 // ---------- dropship ----------
@@ -176,7 +176,7 @@ export function capitalRingTemplate(o = {}) {
   }
   parts.push({ type: 'antenna', at: [0, y0 + 460, 0], h: 300, style: 'mast', texture: T.dark });
   parts.push({ type: 'light', at: [0, y0 + 40, 0], color: '#9ab8ff', intensity: 2, range: 1800, bulb: false });
-  return { parts, notes: `capital_ring template (ORIGINAL): ring module ${(2 * R / 32).toFixed(0)} m across, ${n} hull segments (one instanced segment arrayed radially), ${spokes} truss spokes, hub, 4 docking arms, 8 turrets, window bands. Class capital: export {split:true, lods:[1,0.4,0.15], impostor:true}; interior: art_model generate {kind:"interior", hull:<name>, part:"ring_segment"}.` };
+  return { parts, notes: `capital_ring template (stock outline, the same for every seed): ring module ${(2 * R / 32).toFixed(0)} m across, ${n} hull segments (one instanced segment arrayed radially), ${spokes} truss spokes, hub, 4 docking arms, 8 turrets, window bands. Class capital: export {split:true, lods:[1,0.4,0.15], impostor:true}; interior: art_model generate {kind:"interior", hull:<name>, part:"ring_segment"}.` };
 }
 
 export const SHIP_TEMPLATES = { gunship: gunshipTemplate, fighter: fighterTemplate, dropship: dropshipTemplate, hauler: haulerTemplate, capital_ring: capitalRingTemplate };

@@ -130,7 +130,7 @@ export function rigInfo(def, built, force = false) {
     const PT = rotT(P.R);
     const look = s.look === undefined || s.look === null ? [0, 0, -1] : vec3(s.look, 0, `socket "${key}" look`);
     if (!look.some((v) => v)) throw new Error(`socket "${key}": look must not be [0,0,0]`);
-    sockets.push({ name: `socket_${key}`, key, parent, world: W, t: rotApply(PT, [W[0] - P.joint[0], W[1] - P.joint[1], W[2] - P.joint[2]]), q: quatOfMat(matMul(PT, lookRotation(look, s.up ? vec3(s.up, 0, 'up') : undefined))) });
+    sockets.push({ name: `socket_${key}`, key, ...(s.exact === true ? { exact: true } : {}), parent, world: W, t: rotApply(PT, [W[0] - P.joint[0], W[1] - P.joint[1], W[2] - P.joint[2]]), q: quatOfMat(matMul(PT, lookRotation(look, s.up ? vec3(s.up, 0, 'up') : undefined))) });
   }
   return { root: def.name, nodes, byName, sockets, rigged: !!layout };
 }
@@ -342,10 +342,19 @@ export function angleMatrix({ yaw = 0, pitch = 0, roll = 0 } = {}, pivot = [0, 0
 
 // ---------- glTF scene of a rig ----------
 /**
+ * Export mode of socket node names from the export args: socket_prefix:true = "socket_<name>",
+ * socket_prefix:false = exactly <name>, unset = each socket decides (exact:true on the socket;
+ * default "socket_<name>", which older exports and consumers rely on).
+ */
+export const socketMode = (args) => (args && args.socket_prefix === true ? 'prefix' : args && args.socket_prefix === false ? 'exact' : undefined);
+/** Node name of a rig socket in the glTF (see socketMode). */
+export const socketNode = (s, mode) => (mode === 'exact' || (mode !== 'prefix' && s.exact) ? s.key : s.name);
+
+/**
  * Meshes + nodes + animations for writeGLB: root node (model name, unnamed parts' mesh) with the
  * node tree below it (rest TRS), sockets as empty child nodes, one animation per clip.
  */
-export function rigScene(def, info) {
+export function rigScene(def, info, opts = {}) {
   const meshes = [], nodes = [], index = new Map();
   for (const n of info.nodes) {
     index.set(n.name, nodes.length);
@@ -357,7 +366,9 @@ export function rigScene(def, info) {
   for (const n of info.nodes) if (n.parent !== null) nodes[index.get(n.parent)].children.push(index.get(n.name));
   for (const s of info.sockets) {
     index.set(s.name, nodes.length);
-    nodes.push({ name: s.name, translation: s.t, rotation: s.q, extras: { socket: s.key } });
+    const nm = socketNode(s, opts.sockets);
+    if (nm !== s.name && nodes.some((n) => n.name === nm)) throw new Error(`socket "${s.key}" exported under its exact name collides with the node "${nm}": rename the part or the socket, or export with socket_prefix:true (node socket_${s.key})`);
+    nodes.push({ name: nm, translation: s.t, rotation: s.q, extras: { socket: s.key } });
     nodes[index.get(s.parent)].children.push(index.get(s.name));
   }
   const animations = [], clips = {};
@@ -373,12 +384,12 @@ export function rigScene(def, info) {
 }
 
 /** Joint table for meta.json (units): Roblox Motor6D C0 = parent-space joint frame. */
-export function rigMeta(info, scale) {
+export function rigMeta(info, scale, opts = {}) {
   const f = (v) => +v.toFixed(6);
   return {
     root: info.root,
     nodes: info.nodes.map((n) => ({ name: n.name, parent: n.parent, translation: n.t.map((v) => f(v / scale)), rotation: n.q.map(f), triangles: n.mesh.triangles })),
-    sockets: info.sockets.map((s) => ({ name: s.name, parent: s.parent, translation: s.t.map((v) => f(v / scale)), rotation: s.q.map(f) })),
+    sockets: info.sockets.map((s) => ({ name: socketNode(s, opts.sockets), parent: s.parent, translation: s.t.map((v) => f(v / scale)), rotation: s.q.map(f) })),
     note: 'Rigid parts, no skinning. Each node = one part; translation/rotation are local to the parent node (glTF TRS). Roblox: one MeshPart per node, Motor6D Part0 = parent, Part1 = node, C0 = CFrame(translation) * rotation, C1 = identity. Sockets are empty nodes (attachments).',
   };
 }

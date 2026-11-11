@@ -174,6 +174,10 @@ export function expandDef(def) {
       const F = { t: placePoint(F0, local.t), R: mm(F0.R, local.R), s: F0.s * local.s };
       const N = q.name ?? null;
       if (N !== null && (typeof N !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(N))) throw new Error(`part ${i} (${q.type}): name must be 1-48 letters, digits, _ - .`);
+      // mirror: every piece gets its mirrored copy across the model's x / y / z = 0 plane (an unnamed assembly only:
+      // a named one is a rig node, and both sides would end up in one node)
+      const mir = q.mirror !== undefined && q.mirror !== null && q.mirror !== false ? [].concat(q.mirror) : null;
+      if (mir && N !== null) throw new Error(`part ${i} (${q.type}): mirror on a named assembly would put both sides in one rig node ("${N}"). Add a second ${q.type} with its own name at the mirrored position (at:[-x, y, z]), or drop the name to get an unnamed, mirrored copy (no rig node, no clips)`);
       const id = N ?? q.id ?? `${q.type}${i}`;
       const k = { node: (piece) => (N === null ? null : piece ? `${N}.${piece}` : N), rig: N !== null, grid, rnd: mulberry32((Number(q.seed ?? i + 1) * 2654435761) >>> 0 || 1), id, hullOf: (ref) => findHull(ref, i), surface: hullSurface };
       let r;
@@ -188,7 +192,8 @@ export function expandDef(def) {
           if (used.has(s2.name)) throw new Error(`part ${i} (${q.type}): node "${s2.name}" already exists (give the assembly another name)`);
           used.add(s2.name);
         }
-        for (const placed of [].concat(placeIn(F, s2, grid))) {
+        for (const placed0 of [].concat(placeIn(F, s2, grid))) {
+          const placed = mir ? { ...placed0, mirror: [...new Set([...(placed0.mirror !== undefined && placed0.mirror !== null && placed0.mirror !== false ? [].concat(placed0.mirror) : []), ...mir])] } : placed0;
           if (ASSEMBLIES[placed.type] || placed.on_hull) res.push(...expandOne(placed, i, depth + 1));
           else res.push(placed);
         }

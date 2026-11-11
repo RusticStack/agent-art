@@ -12,7 +12,7 @@ import { encodePNG } from './png.js';
 import { packImages } from './sheet.js';
 import { BAYER4 } from './util.js';
 import { normalizeWeapon3D, armsChains, solveHold3D, frameIssues3D, offsetOf } from './weapon3d.js';
-import { rigInfo, rigSummary, rigScene, rigMeta, resolveOffsets, clipKeys, sampleClip, posedWorld, angleMatrix, subtree, quatOfMat, nodeTRS } from './modelrig.js';
+import { rigInfo, rigSummary, rigScene, rigMeta, socketMode, socketNode, resolveOffsets, clipKeys, sampleClip, posedWorld, angleMatrix, subtree, quatOfMat, nodeTRS } from './modelrig.js';
 import { MODEL_TEMPLATES } from './modeltemplates.js';
 import { shipLengthHint } from './shipgen.js';
 import { normPBR, normBump, bumpNormal, mrTexture, heightFromData } from './surface.js';
@@ -26,7 +26,7 @@ import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
 import { WALK_KINDS, navMesh } from './walk.js';
-import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport } from './modelkit.js';
+import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport, shipClass, SCALE_CLASSES } from './modelkit.js';
 import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.js';
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
@@ -612,7 +612,8 @@ export const MODEL_OPS = {
       const { min, max } = s.bounds_px ?? s.bounds_m, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, tol = s.bounds_m ? 0.5 / UNITS_PER_METRE : 0.5;
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
-    return { model: def.name, ...partsBrief(s, def.name), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
+    const tnote = templateNote(def, s);
+    return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), next };
   },
   model_update(a0, source) {
     const a = withUnwrap(a0, false, models(this).get(a0.name));
@@ -950,7 +951,7 @@ export const MODEL_OPS = {
       units: { px_per_unit: scale, ...(isSmooth(def) ? { metres_per_unit: 1, internal_units_per_metre: scale, texel_density: def.texel_density, style: 'smooth', class: def.class } : {}), up: a.up === 'z' ? 'Z (root node rotated +90deg about X)' : 'Y (glTF standard)', front: a.up === 'z' ? '-Y' : '+Z', note: 'Z-up engines (Three.js with camera.up = Z): object.rotation.x = Math.PI / 2 maps glTF +Y up to +Z up, or export with up:"z"' },
       origin: built.origin, grid_px: Number(def.grid ?? 32), ...stats, instances: a.instances ? built.instances.length : undefined,
       parts: built.parts, baked: built.baked || undefined, ctm: ctmFile ? path.basename(ctmFile) : undefined,
-      ...(info ? { rig: { ...rigMeta(info, scale), clips: rigClips } } : {}),
+      ...(info ? { rig: { ...rigMeta(info, scale, { sockets: socketMode(a) }), clips: rigClips } } : {}),
       materials_note: (isSmooth(def) ? 'style smooth: LINEAR magnification + LINEAR_MIPMAP_LINEAR minification (three.js builds the mipmaps at load), REPEAT wrap; textures with filter:"nearest" keep a NEAREST sampler. ' : '') + 'NEAREST filters + REPEAT wrap; alphaMode MASK (cutoff 0.5) where the texture has transparency; BLEND (baseColorFactor alpha = opacity, extras.depthWrite false) for parts with opacity < 1 or glass, doubleSided for glass / double_sided; emissive from layer "emissive" / <canvas>_emissive; overlay materials (name overlay_*) sample TEXCOORD_1, strength = COLOR_0 alpha',
       ...(ext ? ext.meta : {}),
       ...(v2 ? v2.meta : {}),
@@ -961,9 +962,10 @@ export const MODEL_OPS = {
     const metaFile = file.replace(/\.glb$/i, '.meta.json');
     // smooth: world lengths under px-named keys are reported in metres (<key>_m)
     fs.writeFileSync(metaFile, JSON.stringify(isSmooth(def) ? metresReply(meta) : meta, null, 2));
-    const coh = exportCohesion(this, def, built);
+    const { warning: texWarning, ...cohRest } = exportCohesion(this, def, built) || {};
+    const coh = texWarning || cohRest.pass === false ? cohRest : null;
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
-    const reply = { file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => s.name) } : {}), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
+    const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: info.sockets.map((s) => socketNode(s, socketMode(a))) } : {}), ...socketHint(info, built, a), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}) };
     return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
@@ -1174,7 +1176,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
       const { node, ...rest } = k;
       return { ...rest, pos: [W[0] * l[0] + W[1] * l[1] + W[2] * l[2] + W[3], W[4] * l[0] + W[5] * l[1] + W[6] * l[2] + W[7], W[8] * l[0] + W[9] * l[1] + W[10] * l[2] + W[11]] };
     };
-    const sockets = [...pw.sockets].map(([name, s]) => ({ kind: 'socket', pos: s.pos, dir: s.forward, data: { socket: name.replace(/^socket_/, '') } }));
+    const sockets = [...pw.sockets].map(([name, s]) => ({ kind: 'socket', pos: s.pos, dir: s.forward, data: { socket: name.replace(/^socket_/, ''), ...(info.sockets.find((x) => x.name === name)?.exact ? { exact: true } : {}) } }));
     built = { ...built, mesh: pw.mesh, layout: null, markers: [...(built.markers || []).map(moved), ...sockets] };
     def = { ...def, sockets: undefined, clips: undefined, poses: undefined };
     info = null;
@@ -1184,7 +1186,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   let meshes = [], nodes = [], animations, rigClips, rigIndex = null;
   if (info) {
     // rig: one node (own mesh, local TRS) per named part, sockets as empty nodes, clips as animations
-    const rs = rigScene(def, info);
+    const rs = rigScene(def, info, { sockets: socketMode(args) });
     ({ meshes, nodes, animations } = rs);
     rigIndex = rs.index;
     rigClips = rs.clips;
@@ -1208,7 +1210,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const ctm = ctmUsed(built);
   const ctmNames = Object.keys(ctm);
   let extras = ctmNames.length ? { ctm: { file: ctmFile || `${def.name}.ctm.json`, tilesets: ctmNames } } : undefined;
-  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: info.sockets.map((s) => s.name), clips: Object.keys(rigClips) } };
+  if (info) extras = { ...(extras || {}), rig: { nodes: info.nodes.length, sockets: info.sockets.map((s) => socketNode(s, socketMode(args))), clips: Object.keys(rigClips) } };
   const uvx = uvExtras(engine, built);
   if (uvx) extras = { ...(extras || {}), uv: uvx };
   // surface / render-cost extras (only when asked for: plain exports are unchanged); side files are written by ext.after()
@@ -1229,7 +1231,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   }
   // lights + markers (plumes, hardpoints, doors, screens, spawns) as empty nodes with extras
   if (built.markers && built.markers.length) {
-    const r = addMarkerNodes(nodes, built.markers, scale, info ? { info, index: rigIndex } : null);
+    const r = addMarkerNodes(nodes, built.markers, scale, info ? { info, index: rigIndex } : null, { sockets: socketMode(args) });
     nodes = r.nodes;
     kitMeta.markers = { lights: r.lights, nodes: r.count, list: markerMeta(built.markers, scale), note: 'Empty nodes light_<n> (extras.light {type, color, intensity, range units, dir?, angle?}) and <kind>_<n> / socket_<name> (extras.marker). Place real lights sparingly: the biggest intensity x range first; emissive textures already glow.' };
     kitResult.markers = r.count; kitResult.lights = r.lights;
@@ -1271,18 +1273,66 @@ function uvExtras(engine, built) {
   const b = engine.docs.get(u.canvas)?.meta?.uv?.baked || {};
   return { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(built.def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, hash: u.hash, cohesion: b.passes || [] };
 }
+/** The cohesion report an export checks (multi-part textured models only), or null when it does not check the model. */
+function cohesionOf(engine, def, built) {
+  if (built.mesh.faces.length > 5000) return null;
+  const parts = new Set();
+  for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) parts.add(f.pi);
+  if (parts.size < 2 && !def.unwrap) return null;
+  const doc = built.unwrap?.canvas ? engine.docs.get(built.unwrap.canvas) : null;
+  return cohesionCheck(def, built, { anchor: anchorOf(def, built), atlasDoc: doc?.meta?.uv ? doc : null, full: true });
+}
 /** Export reply: the cohesion report when it fails (multi-part textured models only). */
 function exportCohesion(engine, def, built) {
   try {
-    if (built.mesh.faces.length > 5000) return null;
-    const parts = new Set();
-    for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) parts.add(f.pi);
-    if (parts.size < 2 && !def.unwrap) return null;
-    const doc = built.unwrap?.canvas ? engine.docs.get(built.unwrap.canvas) : null;
-    const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), atlasDoc: doc?.meta?.uv ? doc : null, full: true });
-    if (r.pass) return null;
-    return { pass: false, score: r.score, issues: r.issues.slice(0, 3).map((x) => `${x.id}: ${x.detail}`), fix: r.issues.find((x) => x.level === 'error')?.fix };
+    const r = cohesionOf(engine, def, built);
+    if (!r || r.pass) return null;
+    const warning = seamWarning(engine, def, built, r);
+    return { pass: false, score: r.score, issues: r.issues.slice(0, 3).map((x) => `${x.id}: ${x.detail}`), fix: r.issues.find((x) => x.level === 'error')?.fix, ...(warning ? { warning } : {}) };
   } catch { return null; }
+}
+const SHIP_TEMPLATES = new Set(['fighter', 'dropship', 'hauler', 'capital_ring']);
+/** Create reply for a ship template: it is a stock outline, and the triangles may be over the budget of its class. */
+function templateNote(def, s) {
+  if (!SHIP_TEMPLATES.has(def.template)) return null;
+  const size = s.bounds_px?.size, tris = s.triangles;
+  let note = `Stock ${def.template} outline: every seed gives the same silhouette. Make it yours by changing layout, wings, proportions and livery (art_help {topic:"3d", section:"ship-kits"}).`;
+  if (size && tris) {
+    const cls = shipClass(Math.max(size[0], size[2]), Number(def.scale ?? 32)), B = SCALE_CLASSES[cls].triangles;
+    if (tris > B) note += ` ${tris} triangles is over the ${cls} class budget of ${B} by ${tris - B} (${Math.round((tris / B) * 100)}%): lower hull rings / segments or greeble density (art_model budget {name:"${def.name}"} lists the costliest parts).`;
+  }
+  return note;
+}
+/**
+ * First line of the export reply when a texture seam sits on a visible face: what is wrong and the one call that
+ * clears it. Atlas models: per-part textures, tried on a copy first (the line only names a call that raises the
+ * score, and says by how much). Models without an atlas: unwrap (auto unwrap works up to 6000 triangles).
+ * Template ships over that limit: the flat-colour template. Anything else: null (the cohesion fix text stays).
+ */
+function seamWarning(engine, def, built, r) {
+  const seams = r.issues.filter((x) => x.id === 'front_seam');
+  if (!seams.length) return null;
+  const n = def.name, edges = seams.reduce((s, x) => s + (Number(/\((\d+) edge/.exec(x.detail)?.[1]) || 1), 0);
+  const where = [...new Set(seams.flatMap((x) => x.parts))].slice(0, 3).join(', ');
+  const head = `Texture seam on a visible face (${edges} edge${edges > 1 ? 's' : ''}${where ? `: ${where}` : ''}; cohesion score ${r.score}/100).`;
+  const atlas = !!(built.unwrap && built.unwrap.canvas && !built.unwrap.stale && !built.unwrap.missing);
+  let fix = null;
+  if (atlas) {
+    try {
+      // the same check the next export runs on the per-part build (null = nothing left to check: flat colours)
+      const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
+      if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) fix = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2}; the atlas contact shading and edge wear go away)`;
+    } catch { /* no trial result: fall through */ }
+  } else if (built.mesh.triangles <= 6000) fix = `art_model unwrap {name:"${n}"} (one atlas with the seams moved to the back)`;
+  if (!fix && SHIP_TEMPLATES.has(def.template)) fix =`art_model create {name:"${n}", template:"${def.template}", seed:<same>, length:<same>, textures:"flat", overwrite:true} (flat colours have no texture seams; edits made after create are lost)`;
+  return fix ? `${head} Fix: ${fix}, then export again.` : `${head} No single call clears it: fix the parts named above one by one (tile:true or wrap:"repeat" on them; cohesion.fix lists the options).`;
+}
+
+/** Export reply: how socket nodes are named, and how to get the exact name (rig sockets and socket markers). */
+function socketHint(info, built, a) {
+  if (socketMode(a)) return {};
+  const prefixed = (info?.sockets || []).some((s) => !s.exact) || (built.markers || []).some((k) => k.data?.socket && !k.data.exact);
+  return prefixed ? { socket_note: 'socket nodes are named socket_<name>; export socket_prefix:false (or exact:true on the socket) names them exactly <name>' } : {};
 }
 
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */

@@ -53,12 +53,14 @@ export function normBudget(v) {
  * Marker nodes (lights, plumes, hardpoints, doors, spawns, screens) for the glTF scene.
  * rig: {info, index (name -> node index)} parents node-bound markers under their node.
  */
-export function markerNodes(markers, scale, rig = null) {
+export function markerNodes(markers, scale, rig = null, opts = {}) {
   const out = [], counts = {};
   for (const k of markers) {
     const kind = k.kind || 'marker';
     const i = counts[kind] = (counts[kind] ?? -1) + 1;
-    const name = kind === 'light' ? `light_${i}` : `${k.data?.socket ? `socket_${k.data.socket}` : `${kind}_${i}`}`;
+    // socket markers: socket_<name>, or exactly <name> (data.exact:true, or export socket_prefix:false)
+    const exactSock = k.data?.socket && opts.sockets !== 'prefix' && (opts.sockets === 'exact' || k.data.exact === true);
+    const name = kind === 'light' ? `light_${i}` : `${k.data?.socket ? (exactSock ? String(k.data.socket) : `socket_${k.data.socket}`) : `${kind}_${i}`}`;
     const extras = kind === 'light'
       ? { light: { type: k.data.type, color: k.data.color, intensity: k.data.intensity, range: f6(k.data.range / scale), ...(k.data.angle !== undefined ? { angle: k.data.angle } : {}), ...(Array.isArray(k.data.size) ? { size: k.data.size.map((v) => f6(v / scale)) } : {}), ...(k.dir ? { dir: k.dir.map(f6) } : {}), ...(k.data.shadow !== undefined ? { shadow: k.data.shadow } : {}), ...(k.data.neon ? { neon: true } : {}) } }
       : { marker: kind, ...Object.fromEntries(Object.entries(k.data || {}).map(([a, b]) => [a, typeof b === 'number' && ['w', 'h', 'd', 'r', 'len'].includes(a) ? f6(b / scale) : b])), ...(k.dir ? { dir: k.dir.map(f6) } : {}) };
@@ -73,10 +75,11 @@ export function markerNodes(markers, scale, rig = null) {
   return out;
 }
 /** Append marker nodes to a node list (rig: under their node or the root; plain: scene roots). */
-export function addMarkerNodes(nodes, markers, scale, rig = null) {
-  const list = markerNodes(markers, scale, rig);
+export function addMarkerNodes(nodes, markers, scale, rig = null, opts = {}) {
+  const list = markerNodes(markers, scale, rig, opts);
   const next = nodes.slice();
   for (const { node, parent } of list) {
+    if (node.extras?.socket !== undefined && node.name === String(node.extras.socket) && next.some((n) => n.name === node.name)) throw new Error(`socket "${node.name}" exported under its exact name collides with the node "${node.name}": rename the part or the socket, or export with socket_prefix:true (node socket_${node.name})`);
     next.push(node);
     const pi = parent ?? (rig ? 0 : null);
     if (pi !== null) next[pi] = { ...next[pi], children: [...(next[pi].children || []), next.length - 1] };
@@ -213,7 +216,8 @@ export function budgetReport(def, built, { cls, scale = 32, lods = null } = {}) 
   const mesh = built.mesh;
   const instTris = built.instances.reduce((s, it) => s + it.mesh.triangles, 0);
   const tris = mesh.triangles + instTris;
-  const b = mesh.bounds(), size = b.max.map((v, i) => v - b.min[i]);
+  // a layout of placed models keeps them as instances: the size covers them at their placements
+  const b = (built.instances.length ? built.instances.reduce((acc, it) => acc.add(it.mesh.clone().transform(it.matrix)), mesh.clone()) : mesh).bounds(), size = b.max.map((v, i) => v - b.min[i]);
   const length = Math.max(size[0], size[2]);
   const isShip = def.parts.some((p) => p && p.type === 'hull') || /ship|fighter|dropship|hauler|capital/.test(def.template || '');
   const name = cls ?? (isShip ? shipClass(length, scale) : tris > 60000 ? 'district' : tris > 9000 ? 'building' : tris > 3500 ? 'room' : tris > 1600 ? 'kit_piece' : 'prop');
