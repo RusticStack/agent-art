@@ -1,6 +1,6 @@
 {
  "project": "clean_frontier",
- "brief": "STYLE clean_frontier r1 (rounded). Clean, bright, manufactured frontier tech: large calm ivory panels, graphite frames, teal glass, one small orange accent. Never rusty or abandoned.\nEvery model: art_model create {name, style:\"smooth\", class, project:\"outpost\", parts}; colour by role: texture:\"@base\".\nROLES: @base #e6e1d3, @secondary #3b4048, @accent #e8742a, @dark #23272d, @glass #4fb3bf, @emissive #8ff0ff, @warning #f2b632, @metal #9aa1a9.\nDO: @base on big calm surfaces, @secondary frames, @accent on 1%-15% of the surface (one spot), @glass with glass:true, @emissive only lights/screens; few large forms, detail at 1-2 focal areas.\nSHAPE: bevel soft (added where a part sets none); sections rounded_box, pill, chamfered_box; taper 0.1.\nPER CLASS tris/materials/details per m2/corner r: prop 8000/6/8/0.02 m; hero_prop 20000/8/12/0.012 m; fp_weapon 80000/8/40/0.004 m; vehicle_small 300000/10/12/0.08 m.\nDON'T: raw hex colours, rust, grime, broken edges, wear overlays, greebles over big faces.\nCHECK: art_asset critique {name} (style findings + fixes).",
+ "brief": "STYLE clean_frontier r1 (rounded). Clean, bright, manufactured frontier tech: large calm ivory panels, graphite frames,...\nEvery model: art_model create {name, style:\"smooth\", class, project:\"outpost\", parts}; colour by role: texture:\"@base\".\nROLES: @base #e6e1d3, @secondary #3b4048, @accent #e8742a, @dark #23272d, @trim #6b727b, @metal #9aa1a9, @marking #2c323a, @glass #4fb3bf, @emissive #8ff0ff, @warning #f2b632; plants @foliage @foliage_alt @blossom @bark.\nDO: @base on big calm surfaces (20%+), @secondary frames, @dark @trim @metal @marking @warning on details (each under 30%), @accent 1%-15% (one spot), @glass with glass:true, @emissive lights only. A prop: 6 materials, so 6 roles at most. Few large forms; detail at 1-2 focal areas.\nSHAPE: bevel soft (automatic: leave bevel unset); sections rounded_box, pill, chamfered_box; taper 0.1.\nPER CLASS tris/materials/details per m2/corner r: prop 8000/6/8/0.02 m; hero_prop 20000/8/12/0.012 m (more: brief {name, class}).\nWEAR none: no rust, grime, dirt, broken edges, wear overlays, kit_rust / kit_grime / kit_scratches.\nDON'T: raw hex colours, greebles over big faces. CHECK: art_asset critique {name}.",
  "crate.json": {
   "triangles": 1092,
   "project_style": "project \"outpost\" style clean_frontier r1: 7 @role colours, bevel soft on 7 parts, 1092/8000 triangles"
@@ -74,17 +74,17 @@
      "model": "scout_drone",
      "outside": true,
      "distance": 2.07,
-     "style_score": 71,
-     "why": "base share lower (0%), other roles higher"
+     "style_score": 68,
+     "why": "base share lower (0%), other roles higher; style score 68 (noise, role_use, materials)"
     }
    ],
-   "outlier_rule": "distance over max(0.3, 2 x median 0.17) from the set centre, or style score under 70",
+   "outlier_rule": "distance over max(0.3, 2 x median 0.17) from the set centre, or style score under 80",
    "not_critiqued": []
   },
   "models": [
    "info_terminal: style 100, distance 0.17; base 59% secondary 29% accent 2% dark 0%; off-palette 0%; L* 71; 0.25/m2 details (limit 3); 4 materials",
    "supply_crate: style 100, distance 0.17; base 57% secondary 33% accent 2% dark 8%; off-palette 0%; L* 63; 0/m2 details (limit 8); 4 materials",
-   "scout_drone (outside the project): style 71, distance 2.07; base 0% secondary 40% accent 0% dark 0%; off-palette 3%; L* 32; 5.17/m2 details (limit 2); 7 materials; findings: noise, materials, bevel"
+   "scout_drone (outside the project): style 68, distance 2.07; base 0% secondary 40% accent 0% dark 0%; off-palette 3%; L* 32; 5.17/m2 details (limit 2); 7 materials; findings: noise, role_use, materials"
   ],
   "sheet": "3 models, one 3/4 view each (iso), studio lighting, same backdrop; renderer three",
   "next": "critique the outliers first: art_asset {action:\"critique\", name:\"scout_drone\"}"
@@ -109,12 +109,12 @@
     {
      "model": "scout_drone",
      "outside": true,
-     "distance": 3.57,
-     "style_score": 61,
-     "why": "off-palette colour higher (57% of its surface), base share lower (0%); style score 61 (noise, value_range, materials)"
+     "distance": 2.89,
+     "style_score": 59,
+     "why": "base share lower (0%), lightness lower (L* 32); style score 59 (off_palette, noise, materials)"
     }
    ],
-   "outlier_rule": "distance over max(0.3, 2 x median 0.16) from the set centre, or style score under 70",
+   "outlier_rule": "distance over max(0.3, 2 x median 0.16) from the set centre, or style score under 80",
    "not_critiqued": [
     "info_terminal_orbital",
     "supply_crate_orbital"
@@ -123,7 +123,7 @@
   "models": [
    "info_terminal_orbital: style 100, distance 0.16; base 59% secondary 29% accent 2% dark 0%; off-palette 0%; L* 91; 0.25/m2 details (limit 2.4); 4 materials",
    "supply_crate_orbital: style 100, distance 0.16; base 57% secondary 33% accent 2% dark 8%; off-palette 0%; L* 85; 0/m2 details (limit 6.4); 4 materials",
-   "scout_drone (outside the project): style 61, distance 3.57; base 0% secondary 0% accent 0% dark 43%; off-palette 57%; L* 32; 5.17/m2 details (limit 1.6); 7 materials; findings: noise, value_range, materials"
+   "scout_drone (outside the project): style 59, distance 2.89; base 0% secondary 0% accent 0% dark 43%; off-palette 23%; L* 32; 5.17/m2 details (limit 1.6); 7 materials; findings: off_palette, noise, materials"
   ],
   "sheet": "3 models, one 3/4 view each (iso), studio lighting, same backdrop; renderer three",
   "next": "critique the outliers first: art_asset {action:\"critique\", name:\"scout_drone\"}; 2 models not critiqued since the last change (info_terminal_orbital, supply_crate_orbital)"
@@ -140,16 +140,31 @@
   "set": {
    "palette": {},
    "off_palette": "none",
-   "outliers": [],
-   "outlier_rule": "distance over max(0.3, 2 x median 0) from the set centre, or style score under 70",
+   "outliers": [
+    {
+     "model": "supply_crate_own",
+     "outside": true,
+     "distance": null,
+     "style_score": 66,
+     "why": "style score 66 (off_palette, accent_missing)"
+    },
+    {
+     "model": "scout_drone",
+     "outside": true,
+     "distance": null,
+     "style_score": 68,
+     "why": "style score 68 (noise, role_use, materials)"
+    }
+   ],
+   "outlier_rule": "distance over max(0.3, 2 x median 0) from the set centre, or style score under 80",
    "not_critiqued": []
   },
   "models": [
-   "supply_crate_own (outside the project): style 81; base 0% secondary 0% accent 0% dark 40%; off-palette 58%; L* 34; 0/m2 details (limit 8); 4 materials; findings: off_palette, accent_missing",
-   "info_terminal_own (outside the project): style 85; base 0% secondary 0% accent 0% dark 0%; off-palette 12%; L* 54; 0.25/m2 details (limit 3); 4 materials; findings: off_palette, accent_missing",
-   "scout_drone (outside the project): style 71; base 0% secondary 40% accent 0% dark 0%; off-palette 3%; L* 32; 5.17/m2 details (limit 2); 7 materials; findings: noise, materials, bevel"
+   "supply_crate_own (outside the project): style 66; base 0% secondary 0% accent 0% dark 40%; off-palette 58%; L* 34; 0/m2 details (limit 8); 4 materials; findings: off_palette, accent_missing",
+   "info_terminal_own (outside the project): style 85; base 0% secondary 0% accent 0% dark 0%; off-palette 12%; L* 54; 0.25/m2 details (limit 3); 4 materials; findings: role_use, off_palette, accent_missing",
+   "scout_drone (outside the project): style 68; base 0% secondary 40% accent 0% dark 0%; off-palette 3%; L* 32; 5.17/m2 details (limit 2); 7 materials; findings: noise, role_use, materials"
   ],
   "sheet": "3 models, one 3/4 view each (iso), studio lighting, same backdrop; renderer three",
-  "next": "no model of \"judge\" is judged yet, so there is no set to compare with: the style scores judge each model against the style alone"
+  "next": "critique the outliers first: art_asset {action:\"critique\", name:\"supply_crate_own\"}; no model of \"judge\" is judged yet, so there is no set to compare with: the style scores judge each model against the style alone"
  }
 }

@@ -1,8 +1,8 @@
-STYLE clean_frontier r1 (rounded). Clean, bright, manufactured frontier tech: large calm ivory panels, graphite frames, teal glass, one small orange accent. Never rusty or abandoned.
+STYLE clean_frontier r1 (rounded). Clean, bright, manufactured frontier tech: large calm ivory panels, graphite frames,...
 Every model: art_model create {name, style:"smooth", class, project:"outpost", parts}; colour by role: texture:"@base".
-ROLES: @base #e6e1d3, @secondary #3b4048, @accent #e8742a, @dark #23272d, @glass #4fb3bf, @emissive #8ff0ff, @warning #f2b632, @metal #9aa1a9.
-DO: @base on big calm surfaces, @secondary frames, @accent on 1%-15% of the surface (one spot), @glass with glass:true, @emissive only lights/screens; few large forms, detail at 1-2 focal areas.
-SHAPE: bevel soft (added where a part sets none); sections rounded_box, pill, chamfered_box; taper 0.1.
-PER CLASS tris/materials/details per m2/corner r: prop 8000/6/8/0.02 m; hero_prop 20000/8/12/0.012 m; fp_weapon 80000/8/40/0.004 m; vehicle_small 300000/10/12/0.08 m.
-DON'T: raw hex colours, rust, grime, broken edges, wear overlays, greebles over big faces.
-CHECK: art_asset critique {name} (style findings + fixes).
+ROLES: @base #e6e1d3, @secondary #3b4048, @accent #e8742a, @dark #23272d, @trim #6b727b, @metal #9aa1a9, @marking #2c323a, @glass #4fb3bf, @emissive #8ff0ff, @warning #f2b632; plants @foliage @foliage_alt @blossom @bark.
+DO: @base on big calm surfaces (20%+), @secondary frames, @dark @trim @metal @marking @warning on details (each under 30%), @accent 1%-15% (one spot), @glass with glass:true, @emissive lights only. A prop: 6 materials, so 6 roles at most. Few large forms; detail at 1-2 focal areas.
+SHAPE: bevel soft (automatic: leave bevel unset); sections rounded_box, pill, chamfered_box; taper 0.1.
+PER CLASS tris/materials/details per m2/corner r: prop 8000/6/8/0.02 m; hero_prop 20000/8/12/0.012 m (more: brief {name, class}).
+WEAR none: no rust, grime, dirt, broken edges, wear overlays, kit_rust / kit_grime / kit_scratches.
+DON'T: raw hex colours, greebles over big faces. CHECK: art_asset critique {name}.

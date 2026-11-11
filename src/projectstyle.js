@@ -20,6 +20,14 @@
 //                  surface by size tier), style.budgets {triangles, materials, draw_calls: {<class>: n}},
 //                  style.texel_density {<class>: px per m}.
 //   other          style.wear ("none" | "light" | "any"), style.naming {parts, sockets}, style.notes.
+//   plant roles    foliage, foliage_alt, blossom, bark (vegetation archetypes); a model's colours are matched
+//                  against them only when it uses one (usesPlants), so a green prop is not a "foliage" shade.
+//   helpers        rolesForKit(style, livery) = the 8 V1 ship roles (never throws on dark / warning);
+//                  styleShape(style, cls) = {language, bevel, bevel_spec, corner_radius_m, sections, taper};
+//                  NEUTRAL_ROLES = every role where there is no style. Archetypes and generators emit "@role"
+//                  strings, never baked hex, so a project style (or a new one) colours them at build.
+//   role caps      the style check's detail-role caps are class-aware (checks/style.js ROLE_CAPS /
+//                  roleCaps(cls): glass may cover 70% of a structure, 30% of a prop).
 //
 // Models: a model with project:"<name>" (and the project has a style) gets, at every build (preview,
 // critique, export), its "@role" / "@<livery>.<role>" colour strings resolved, the project's bevel
