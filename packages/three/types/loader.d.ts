@@ -1,0 +1,84 @@
+/**
+ * Load a glTF / glb. Rejects (and frees what it built) when `opts.signal` aborts or when `opts.renderer` is disposed
+ * while the load is in flight, so a torn-down view never receives, or leaks, an asset.
+ * @param {string | ArrayBuffer | ArrayBufferView | Blob} source A URL, the bytes of a .glb / .gltf, or a Blob.
+ * @param {LoadOptions} [opts]
+ * @returns {Promise<LoadedAsset>}
+ */
+export function loadAsset(source: string | ArrayBuffer | ArrayBufferView | Blob, opts?: LoadOptions): Promise<LoadedAsset>;
+/** @param {import('three/addons/loaders/GLTFLoader.js').GLTF} gltf @returns {AssetMeta} */
+export function readMeta(gltf: import("three/addons/loaders/GLTFLoader.js").GLTF): AssetMeta;
+export function isLinearFiltered(t: import("three").Texture): boolean;
+/**
+ * What an Agent Art file says about itself in `asset.extras`; every field is present only when the file has it.
+ * Other extras (px_per_unit, up ...) are kept in `extras`.
+ */
+export type AssetMeta = {
+    /**
+     * 'pixel' | 'smooth'
+     */
+    style?: string | undefined;
+    /**
+     * asset class (weapon, prop, ship ...)
+     */
+    class?: string | undefined;
+    /**
+     * texture pixels per metre
+     */
+    texel_density?: number | undefined;
+    /**
+     * unit of the geometry (metres in the smooth style)
+     */
+    units?: string | number | undefined;
+    /**
+     * asset.generator
+     */
+    generator?: string | undefined;
+    /**
+     * the raw asset.extras object ({} when absent)
+     */
+    extras: Record<string, unknown>;
+};
+export type LoadedAsset = {
+    scene: import("three").Group;
+    animations: import("three").AnimationClip[];
+    meta: AssetMeta;
+    /**
+     * The parsed glTF (parser.getDependency for textures a material does not reference).
+     */
+    gltf: import("three/addons/loaders/GLTFLoader.js").GLTF;
+    /**
+     * Dispose every geometry,
+     * material and texture of the scene once (plus `extraTextures` the caller took from the parser, except the `skip` set).
+     * Returns how many resources were disposed.
+     */
+    dispose: (extraTextures?: Iterable<import("three").Texture>, skip?: ReadonlySet<unknown>) => number;
+};
+export type LoadOptions = {
+    /**
+     * Used for anisotropy (renderer.capabilities) and, later, decoder support detection.
+     */
+    renderer?: import("three").WebGLRenderer | undefined;
+    /**
+     * Only for URLs.
+     */
+    onProgress?: ((e: {
+        loaded: number;
+        total: number;
+        lengthComputable: boolean;
+    }) => void) | undefined;
+    /**
+     * Abort the load: the promise rejects with the signal's reason (an AbortError). Aborting after the
+     * bytes arrived but before the parse finished also rejects, and the parsed scene is disposed, never handed out.
+     */
+    signal?: AbortSignal | undefined;
+    /**
+     * Anisotropy for linear-filtered textures, capped at what the GPU allows. Default 8. Textures
+     * with a NEAREST sampler (every pixel-style file Agent Art writes) are never touched, so pixel-style output does not depend on it.
+     */
+    anisotropy?: number | undefined;
+    /**
+     * Resolve external resources of a buffer / Blob source against this path. Default ''.
+     */
+    basePath?: string | undefined;
+};

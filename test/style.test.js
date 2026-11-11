@@ -735,6 +735,18 @@ const sha = (b) => (Buffer.isBuffer(b) ? b : Buffer.from(String(b))).toString('b
  */
 const BOX2 = (k) => [{ type: 'box', name: 'body', w: 40 * k, h: 30 * k, d: 20 * k, color: '#8a8478' }, { type: 'box', name: 'lid', parent: 'body', w: 40 * k, h: 4 * k, d: 20 * k, at: [0, 30 * k, 0], pivot: [0, 0, -10 * k], color: '#aa4444' }];
 const TWINS = {
+  // P1.3 rounded / curved 2D input: point radii, chamfers, Bezier / quad controls, corner_radius, tolerance
+  'model_create (rounded 2D)': (e, k, st) => {
+    const c = e.run('model_create', { name: 'r', unwrap: false, ...st, parts: [
+      { type: 'shape', points: [[0, 0], [40 * k, 0, 6 * k], [40 * k, 20 * k, { chamfer: 3 * k }], [30 * k, 30 * k], [10 * k, 30 * k, { bezier: [[24 * k, 36 * k], [16 * k, 36 * k]] }], [0, 20 * k, { r: 4 * k, n: 5 }]], d: 8 * k, tolerance: 0.5 * k, color: '#7a6a5a' },
+      { type: 'loft', points: [[-10 * k, -10 * k], [10 * k, -10 * k], [10 * k, 10 * k], [-10 * k, 10 * k, { quad: [0, 16 * k] }]], corner_radius: 3 * k, d: 30 * k, at: [60 * k, 0, 0], color: '#5a6a7a' },
+      { type: 'revolve', profile: [[0, 0], [10 * k, 0], [10 * k, 16 * k, 3 * k], [5 * k, 24 * k, 2 * k], [5 * k, 40 * k], [0, 40 * k]], segments: 16, corner_radius: 1 * k, at: [-40 * k, 0, 0], color: '#6a7a5a' },
+      { type: 'tube', path: [[0, 0, 0], [0, 10 * k, 40 * k], [20 * k, 10 * k, 70 * k]], curve: 'catmull', profile: [[-4 * k, -3 * k], [4 * k, -3 * k], [4 * k, 3 * k, { r: 1.5 * k }], [-4 * k, 3 * k]], corner_radius: 1.2 * k, tolerance: 0.25 * k, at: [0, 0, 40 * k], color: '#4a4f58' },
+      { type: 'sweep', path: [[0, 0, 0], [30 * k, 0, 0]], profile: [[0, 0], [6 * k, 0], [6 * k, 6 * k], [0, 6 * k]], spline: true, at: [0, 40 * k, 0], color: '#58504a' },
+      { type: 'dome', r: 20 * k, h: 12 * k, corner_radius: 2 * k, at: [0, 0, -60 * k], color: '#6a5a7a' },
+    ] });
+    return { g: worldGeo(exportGLB(e, 'r').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles]) } };
+  },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });
     const u1 = e.run('model_update', { name: 'm', set: { 0: { w: 50 * k, bevel: 2 * k } }, add: [{ type: 'cylinder', name: 'pipe', r: 6 * k, h: 20 * k, at: [0, 40 * k, 0], color: '#777777' }] });
@@ -1005,6 +1017,14 @@ test('probe item 12: docs: the tool description and the materials topic say metr
 });
 
 // ---------- round 5: the style switch converts every stored length (DEF_LENGTHS); scan blind spots ----------
+const ROUNDED_PARTS = (k) => [
+  { type: 'shape', points: [[0, 0], [40 * k, 0, 6 * k], [40 * k, 20 * k, { chamfer: 3 * k }], [30 * k, 30 * k], [10 * k, 30 * k, { bezier: [[24 * k, 36 * k], [16 * k, 36 * k]] }], [0, 20 * k, { r: 4 * k, n: 5 }]], d: 8 * k, tolerance: 0.5 * k, color: '#7a6a5a' },
+  { type: 'loft', points: [[-10 * k, -10 * k], [10 * k, -10 * k], [10 * k, 10 * k], [-10 * k, 10 * k, { quad: [0, 16 * k] }]], corner_radius: 3 * k, d: 30 * k, at: [60 * k, 0, 0], color: '#5a6a7a' },
+  { type: 'revolve', profile: [[0, 0], [10 * k, 0], [10 * k, 16 * k, 3 * k], [5 * k, 24 * k, 2 * k], [5 * k, 40 * k], [0, 40 * k]], segments: 16, corner_radius: 1 * k, at: [-40 * k, 0, 0], color: '#6a7a5a' },
+  { type: 'tube', path: [[0, 0, 0], [0, 10 * k, 40 * k], [20 * k, 10 * k, 70 * k]], curve: 'catmull', profile: [[-4 * k, -3 * k], [4 * k, -3 * k], [4 * k, 3 * k, { r: 1.5 * k }], [-4 * k, 3 * k]], corner_radius: 1.2 * k, tolerance: 0.25 * k, at: [0, 0, 40 * k], color: '#4a4f58' },
+  { type: 'sweep', path: [[0, 0, 0], [30 * k, 0, 0]], profile: [[0, 0], [6 * k, 0], [6 * k, 6 * k], [0, 6 * k]], spline: true, at: [0, 40 * k, 0], color: '#58504a' },
+  { type: 'dome', r: 20 * k, h: 12 * k, corner_radius: 2 * k, at: [0, 0, -60 * k], color: '#6a5a7a' },
+];
 /** A pixel model carrying every stored length kind of DEF_LENGTHS (rigid) + a skinned one (skeleton, skin). */
 function everyLengthModels(e) {
   e.run('create', { name: 'stone_h', width: 16 });
@@ -1033,7 +1053,7 @@ function everyLengthModels(e) {
   // + cull rooms (not exported with named parts or morphs)
   e.run('model_create', { name: 'nest', unwrap: false, parts: [{ type: 'model', model: 'base', at: [80, 0, 0] }, { type: 'model', model: 'base', at: [0, 16, 0], rotate: [0, 45, 0] }, { type: 'room', cell: 64, cells: [2, 1], h: 96, at: [0, 0, 120] }], cull: { rooms: [{ name: 'a', min: [-64, 0, 88], max: [0, 96, 152] }, { name: 'b', min: [0, 0, 88], max: [64, 96, 152] }], step: 4, probe: 8 } });
   // morphs: on an unrigged model (morph targets are not exported with named parts yet)
-  e.run('model_create', { name: 'mo', unwrap: false, parts: [{ type: 'box', id: 'b', w: 20, h: 10, d: 10, color: '#777777' }, { type: 'cylinder', id: 'c', r: 4, h: 12, at: [0, 10, 0], color: '#777777' }], morphs: { wide: { set: { b: { w: 60, at: [8, 0, 0] } } }, tall: { set: { c: { h: 30, r_top: 2 } } }, thick: { set: { 0: { d: 20 } } } } });
+  e.run('model_create', { name: 'mo', unwrap: false, parts: [{ type: 'box', id: 'b', w: 20, h: 10, d: 10, color: '#777777' }, { type: 'cylinder', id: 'c', r: 4, h: 12, at: [0, 10, 0], color: '#777777' }, ...ROUNDED_PARTS(1)], morphs: { wide: { set: { b: { w: 60, at: [8, 0, 0] } } }, tall: { set: { c: { h: 30, r_top: 2 } } }, thick: { set: { 0: { d: 20 } } } } });
   e.run('model_damage', { name: 'all', states: [{ name: 'hit', amount: 0.7, seed: 3, regions: [{ at: [0, 15, 10], r: 10 }] }] });
   e.run('model_create', { name: 'sk', unwrap: false, parts: [{ type: 'box', w: 10, h: 64, d: 10, at: [0, 32, 0], color: '#888888' }] });
   e.run('model_skeleton', { name: 'sk', skeleton: { bones: { a: { head: [0, 0, 0] }, b: { parent: 'a', head: [0, 32, 0] }, c: { parent: 'b', head: [0, 64, 0], tail: [0, 70, 0] } }, sockets: { top: { bone: 'c', at: [0, 66, 0] } }, constraints: [{ type: 'aim', bone: 'c', target: [0, 80, 20], weight: 0.5 }] } });
@@ -1116,3 +1136,4 @@ test('size warning: boolean cutters and hidden helper parts may be larger than t
   const mo = e.run('model_create', { name: 'mo', unwrap: false, style: 'smooth', parts: [{ type: 'box', id: 'b', w: 0.625, h: 0.3125, d: 0.3125, color: '#777777' }], morphs: { wide: { set: { b: { w: 1.875 } } } } });
   assert.ok(!(mo.warnings || []).some((w) => /METRES/.test(w)), JSON.stringify(mo.warnings));
 });
+

@@ -194,7 +194,9 @@ export function lengthWarning(def, sizeM) {
 const BOXLIKE = { w: 'n', h: 'n', d: 'n', res: 'n', bevel: 'bevel', broken: 'broken', insets: 'insets', rect: 'v', depth: 'n', greeble: 'greeble', greebles: 'greeble', simplify: 'n' };
 const GREEBLE = { w: 'n', d: 'n', size: 'v', height: 'v', grid: 'n', gap: 'n', margin: 'n', avoid: 'vv' };
 const CYL = { r: 'n', radius: 'n', h: 'n', r_top: 'n', r_bottom: 'n' };
-const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'vv' };
+// path2d: a rounded / curved 2D point list (P1.3: [x,y,r] | [x,y,{r, chamfer, bezier, quad, n, spline}]); corner_radius / tolerance: lengths
+const ROUND2D = { corner_radius: 'n', tolerance: 'n' };
+const SWEEP = { path: 'vv', from: 'v', to: 'v', sag: 'n', r: 'n', r_end: 'n', radius: 'n', radius_end: 'n', profile: 'path2d', ...ROUND2D };
 const PILLAR = { w: 'n', h: 'n', base: 'n', capital: 'n', flare: 'n', cap_h: 'n' };
 const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n', cell: 'n' }; // cell: the room's cell size (a number), not the [gx,gy,gz] placement
 const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
@@ -214,8 +216,8 @@ export const LENGTHS = {
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
-  shape: { points: 'vv', d: 'n', shift_end: 'v', about: 'v' },
-  loft: { points: 'vv', d: 'n', shift_end: 'v', about: 'v' },
+  shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
+  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
   extrude: { depth: 'canvas', min_depth: 'canvas' },
   lathe: { simplify: 'canvas' },
   tube: SWEEP, sweep: SWEEP,
@@ -223,8 +225,8 @@ export const LENGTHS = {
   hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n' },
   truss: { from: 'v', to: 'v', length: 'n', l: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
   beam: { from: 'v', to: 'v', s: 'n', size: 'n' },
-  revolve: { profile: 'vv' },
-  dome: { r: 'n', h: 'n' },
+  revolve: { profile: 'path2d', ...ROUND2D },
+  dome: { r: 'n', h: 'n', ...ROUND2D }, // corner_radius / tolerance reach its computed profile (dome builds through revolve)
   rock: { w: 'n', h: 'n', d: 'n' },
   wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n' },
   catwalk: { len: 'n', d: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
@@ -305,18 +307,18 @@ export const NOT_LENGTH = {
   vault: ['point', 'holes', 'solid', 'voxel'],
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
-  shape: ['plane', 'scale_end'],
-  loft: ['plane', 'scale_end'],
+  shape: ['plane', 'scale_end', 'spline', 'arc_segments'],
+  loft: ['plane', 'scale_end', 'spline', 'arc_segments'],
   balustrade: ['baluster'],
   box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)
   pillar: ['flat'], column: ['flat'],
-  sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile'],
+  sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile', 'spline', 'arc_segments'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
   hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture'], // inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
-  revolve: ['arc', 'inside', 'smooth', 'wrap'],
-  dome: ['rings', 'sphere', 'base', 'arc', 'inside', 'smooth', 'wrap', 'profile'], // profile: computed by dome (its own r / h)
+  revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments'], // spline: point indices / flag; arc_segments: a count
+  dome: ['rings', 'sphere', 'base', 'arc', 'inside', 'smooth', 'wrap', 'profile', 'spline', 'arc_segments'], // profile: computed by dome (its own r / h)
   rock: ['detail', 'flat_top', 'rough'],
   wing_panel: ['dihedral', 'root_cap', 'section'],
   catwalk: ['grate_color', 'kick', 'rail', 'rail_texture', 'rails', 'room'],
@@ -482,10 +484,13 @@ function conv(v, kind, k) {
     if (isNum(v)) return Number(v) * k;
     return v && typeof v === 'object' ? convFields(v, { scale: 'n', bias: 'n', tolerance: 'n' }, k) : v;
   }
+  if (kind === 'path2d') return Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? pt.map((x, i) => (i < 3 && isNum(x) ? Number(x) * k : i === 2 && x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, PATH2D_POINT, k) : x)) : pt)) : v;
   if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
   return v;
 }
+/** path2d point options: r / chamfer lengths, bezier / quad control points; n / segments (counts) and spline (flag) stay. */
+const PATH2D_POINT = { r: 'n', chamfer: 'n', bezier: 'vv', quad: 'v' };
 function convFields(o, table, k) {
   const out = { ...o };
   for (const [f, kind] of Object.entries(table)) if (out[f] !== undefined && kind !== 'canvas') out[f] = conv(out[f], kind, k);

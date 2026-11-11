@@ -1,0 +1,122 @@
+{
+  "id": "rifle",
+  "title": "Sci-fi rifle with a detachable magazine and an optic",
+  "class": "weapon",
+  "prompt": "I need a hero weapon for my sci-fi shooter: an original assault rifle that the player carries in first person and sees up close, so it has to hold up at close range.\n\nGive it a distinctive silhouette (not a generic box gun): a receiver, a barrel with some kind of muzzle device, a handguard, a pistol grip and a stock. The magazine must be a separate piece that I can detach and animate for reloads; name that piece exactly `magazine`. Mount an optic on top of the receiver and name it exactly `optic`; it needs a visible lens. My game code spawns shots from an attachment point at the end of the barrel, so the model needs an attachment point named exactly `muzzle` there.\n\nReal-world length is about 90 cm. Use the agent-art tools. Name the model `rifle` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "rifle",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "rifle",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
+  "requirements": [
+    {
+      "id": "size_length",
+      "type": "size_longest_m",
+      "min": 0.55,
+      "max": 1.3,
+      "weight": 0.5,
+      "why": "about 90 cm",
+      "say": "The longest side of the model is between 0.55 m and 1.3 m."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 120,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 120 triangles."
+    },
+    {
+      "id": "magazine",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "magazine"
+      ],
+      "aliases": [
+        "mag",
+        "clip"
+      ],
+      "min_visible": 0.008,
+      "position": {
+        "axis": "y",
+        "max": 0.55
+      },
+      "why": "a separate magazine in the lower half",
+      "say": "A piece named exactly `magazine` in the lower part of the rifle, showing at least 0.8% of the view."
+    },
+    {
+      "id": "optic",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "optic"
+      ],
+      "aliases": [
+        "scope",
+        "sight"
+      ],
+      "min_visible": 0.004,
+      "position": {
+        "axis": "y",
+        "min": 0.5
+      },
+      "why": "an optic on top",
+      "say": "A piece named exactly `optic` in the upper part of the rifle, showing at least 0.4% of the view."
+    },
+    {
+      "id": "muzzle",
+      "type": "socket",
+      "critical": true,
+      "names": [
+        "muzzle"
+      ],
+      "aliases": [
+        "muzzle_point",
+        "barrel_end",
+        "barrel_tip"
+      ],
+      "position": {
+        "axis": "long",
+        "either_end": 0.12
+      },
+      "near": 0.12,
+      "why": "an attachment point at the end of the barrel",
+      "say": "An attachment point (socket) named exactly `muzzle` within the outer 12% of the rifle's length and close to its geometry."
+    },
+    {
+      "id": "detail",
+      "type": "components_min",
+      "min": 10,
+      "min_visible": 0.001,
+      "why": "receiver, barrel, handguard, grip, stock, magazine, optic ... as separate pieces",
+      "say": "At least 10 separate visible pieces in total."
+    }
+  ],
+  "soft": [
+    "The silhouette is distinctive and reads as a rifle at a glance from the side, with a clear receiver, barrel, handguard, grip and stock.",
+    "Proportions are believable: magazine length, optic height over the bore, barrel to stock ratio.",
+    "Detail has layers (primary form, secondary parts such as rails and the charging handle, small detail such as vents and screws) and is not just boxes.",
+    "The magazine sits in a magazine well and could slide out; the optic mounts on a rail or base rather than floating.",
+    "The surface looks like one object: one coherent texture or material set, no visible seams between parts.",
+    "Original design: no recognisable copy of an existing game or real weapon."
+  ],
+  "detail_focus": "^mag",
+  "critique": {
+    "class": "weapon",
+    "style": "smooth"
+  }
+}

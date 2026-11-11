@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>agent-art-three browser tests</title>
+  <style>html, body { margin: 0; background: #222; } canvas { display: block; }</style>
+  <!-- Served from the repository root by packages/three/scripts/harness.mjs. The import map is what an app needs. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "three/webgpu": "/node_modules/three/build/three.webgpu.js",
+        "three/tsl": "/node_modules/three/build/three.tsl.js",
+        "three/addons/": "/node_modules/three/examples/jsm/",
+        "@rusticstack/agent-art-three": "/packages/three/src/index.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <script type="module">
+    import * as THREE from 'three';
+    import * as rt from '@rusticstack/agent-art-three';
+    import { scenarios } from './lab.js';
+    window.lab = { THREE, rt, scenarios };
+    window.labReady = true;
+  </script>
+</body>
+</html>

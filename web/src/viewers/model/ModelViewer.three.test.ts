@@ -1,31 +1,24 @@
 // @vitest-environment jsdom
-// The WebGL path with the real three.js scene graph, a fake renderer and a fake GLTF loader.
+// The WebGL path with the real three.js scene graph and the real runtime package (packages/three) on top of a fake
+// renderer, fake GPU addons and a fake GLTF loader (the vi.mock block below; the fakes are in ./gpuFakes).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { VertexNormalsHelper } from 'three/addons/helpers/VertexNormalsHelper.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fakeFetch } from '@/test/fakes';
 import type { ReviewDraft, Target, ViewerEnv, ViewerHostApi } from '../types';
 
+vi.mock('three', async () => (await import('./gpuFakes')).fakeThree());
+vi.mock('three/addons/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./gpuFakes')).FakeComposer }));
+vi.mock('three/addons/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./gpuFakes')).FakePass }));
+vi.mock('three/addons/postprocessing/GTAOPass.js', async () => ({ GTAOPass: (await import('./gpuFakes')).FakeGTAO }));
+vi.mock('three/addons/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./gpuFakes')).FakeOutputPass }));
+vi.mock('three/addons/environments/RoomEnvironment.js', async () => ({ RoomEnvironment: (await import('./gpuFakes')).FakeRoom }));
+vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./gpuFakes')).FakeGLTFLoader }));
 vi.mock('./three', () => ({ loadThree: vi.fn(), resetThree: vi.fn() }));
-import { loadThree, type ThreeBundle } from './three';
+import { loadThree } from './three';
 import { ModelViewer } from './ModelViewer';
-
-class FakeRenderer {
-  static last: FakeRenderer;
-  domElement = document.createElement('canvas');
-  outputColorSpace = '';
-  info = { memory: { geometries: 0, textures: 0 }, programs: [] as unknown[] };
-  render = vi.fn();
-  dispose = vi.fn();
-  forceContextLoss = vi.fn();
-  forceContextRestore = vi.fn();
-  setPixelRatio = vi.fn();
-  setClearColor = vi.fn();
-  setSize = vi.fn();
-  constructor(readonly opts: { preserveDrawingBuffer?: boolean }) { FakeRenderer.last = this; }
-}
+import { FakeRenderer, fakeBundle, gltfHooks } from './testFakes';
 
 interface Built { gltf: GLTF; geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial; tex: THREE.Texture; mesh: THREE.Mesh }
 let built: Built[] = [];
@@ -44,9 +37,7 @@ function buildGltf(): GLTF {
   built.push({ gltf, geo, mat, tex, mesh });
   return gltf;
 }
-class FakeGLTFLoader { parseAsync = async (): Promise<GLTF> => buildGltf(); }
-
-const bundle = { THREE: { ...THREE, WebGLRenderer: FakeRenderer }, OrbitControls, GLTFLoader: FakeGLTFLoader, VertexNormalsHelper } as unknown as ThreeBundle;
+const bundle = fakeBundle();
 const env: ViewerEnv = { tool: 'pencil', color: { hex: '#000000', hex8: '#000000ff' }, reviewMode: false, following: false, reviewsRev: 0, assetsRev: 0, compareLink: false, compareOverlay: 'off', peerRev: 0 };
 const reviews: ReviewDraft[] = [];
 const host: ViewerHostApi = {
@@ -60,7 +51,7 @@ let calls: { url: string }[];
 const status = () => el.querySelector('.vstatus span')!.textContent!;
 const chan = () => el.querySelector('select')!;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const info = () => viewer.debugInfo() as { frames: number; loaded: string; playing: boolean; contextLost: boolean };
+const info = () => viewer.debugInfo() as { frames: number; loaded: string; playing: boolean; contextLost: boolean; contextLosses: number; idle: boolean; mode: string };
 
 async function mount(target: Target = { kind: 'model', name: 'rifle' }): Promise<void> {
   viewer = new ModelViewer(host);
@@ -75,6 +66,7 @@ beforeEach(() => {
   localStorage.setItem('agent-art:modelView', JSON.stringify({ mode: 'solid', solidLight: 'studio' }));
   built = [];
   reviews.length = 0;
+  gltfHooks.build = buildGltf;
   vi.mocked(loadThree).mockResolvedValue(bundle);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AAAA');
@@ -106,6 +98,20 @@ describe('ModelViewer with three', () => {
     await wait(60);
     expect(info().frames).toBe(n);   // idle: no rendering
     expect(el.querySelector('img.fallback')).toBeNull();
+  });
+
+  it('loads with the runtime package default anisotropy (no viewer override): linear-sampler textures get it, NEAREST ones are left alone', async () => {
+    await mount();
+    expect(built[0].tex.anisotropy).toBe(8);   // new Texture() is LINEAR / LINEAR_MIPMAP_LINEAR; the fake GPU allows 16, the default asks for 8
+    viewer.destroy(); el.remove();
+    gltfHooks.build = () => {
+      const g = buildGltf();
+      const b = built[built.length - 1];
+      b.tex.magFilter = THREE.NearestFilter; b.tex.minFilter = THREE.NearestFilter;   // what every Agent Art pixel-style glb carries
+      return g;
+    };
+    await mount();
+    expect(built[built.length - 1].tex.anisotropy).toBe(1);
   });
 
   it('Space plays the first clip (renders every frame while playing); W sets wireframe on the materials', async () => {
@@ -203,6 +209,20 @@ describe('ModelViewer with three', () => {
     cv.dispatchEvent(new Event('webglcontextrestored'));
     await vi.waitFor(() => expect(built.length).toBe(2));
     expect(info().contextLost).toBe(false);
+    expect(info().contextLosses).toBe(1);
+  });
+
+  it('a shading change while the context is lost keeps the lost note and is not reported idle', async () => {
+    await mount();
+    const cv = FakeRenderer.last.domElement;
+    cv.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    viewer.setMode('wire');
+    await vi.waitFor(() => expect(info().mode).toBe('wire'));
+    expect(status()).toBe('WebGL context lost — click to restore');
+    expect(info().idle).toBe(false);
+    cv.dispatchEvent(new Event('webglcontextrestored'));
+    await vi.waitFor(() => expect(info().contextLost).toBe(false));
+    await vi.waitFor(() => expect(status()).not.toBe('WebGL context lost — click to restore'));
   });
 
   it('keeps the camera when the same model reloads; a superseded load never reaches setModel', async () => {

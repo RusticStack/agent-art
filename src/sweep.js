@@ -7,6 +7,7 @@ import { Mesh } from './model3d.js';
 import { triangulate } from './poly2d.js';
 import { trimStrips, normTrim } from './surface.js';
 import { curTexelScale } from './model/style.js';
+import { expandPath2D, reversePath2D, pathArea2D } from './path2d.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -87,11 +88,20 @@ export function sweepPath(a) {
 function section(a) {
   if (a.profile !== undefined) {
     if (!Array.isArray(a.profile) || a.profile.length < 3) throw new Error('profile must be [[x,y], ...] (3+ points, px; x = side, y = up of the section)');
+    // rounded corners / curved runs (path2d grammar); plain profiles keep the original path below
+    const ex0 = expandPath2D(a.profile, a, { closed: true, name: 'profile' });
+    if (!ex0.plain) {
+      const ex = pathArea2D(ex0) < 0 ? reversePath2D(ex0) : ex0;
+      return { pts: ex.pts, smooth: !!a.smooth_profile, ex };
+    }
     let pr = a.profile.map((p) => [Number(p[0]), Number(p[1])]);
     let ar = 0;
     for (let i = 0; i < pr.length; i++) { const p = pr[i], q = pr[(i + 1) % pr.length]; ar += p[0] * q[1] - q[0] * p[1]; }
     if (ar < 0) pr = pr.reverse();
     return { pts: pr, smooth: !!a.smooth_profile };
+  }
+  for (const k of ['corner_radius', 'spline', 'tolerance', 'arc_segments']) {
+    if (a[k] !== undefined && a[k] !== null && a[k] !== false && !(k === 'corner_radius' && Number(a[k]) === 0)) throw new Error(`${k} rounds the custom section "profile", but this ${a.type || 'tube'} has none (it uses the round section r / sides). Fix: add profile:[[x,y],...] to round it, or drop ${k}; smoothing the PATH is curve:"catmull"`);
   }
   const r = Number(a.r ?? a.radius ?? 2);
   if (!(r > 0)) throw new Error('"r" (radius px) must be > 0');
@@ -160,19 +170,25 @@ export function sweep(a, ctx) {
       const tin = segT((i - 1 + n) % n), tout = segT(i), d = sub(tout, tin);
       if (len(d) > 1e-6) { mdir = norm(sub(d, mul(tp, dot(d, tp)))); mk = 1 / Math.max(0.25, dot(tp, tout)); }
     }
-    return sec.pts.map(([x, y]) => {
+    const rg = sec.pts.map(([x, y], j) => {
       let o = add(mul(B, x * k), mul(N, y * k));
       if (mdir) o = add(o, mul(mdir, dot(o, mdir) * (mk - 1)));
       // section x = -B so the profile reads (side, up) looking along the path
-      return { p: add(P[i], o), r: norm(o) };
+      const v = { p: add(P[i], o), r: norm(o) };
+      // rounded section: smooth vertices carry the outline's own outward normal (2D tangent turned -90 deg)
+      if (sec.ex && sec.ex.smooth[j]) { const t = sec.ex.tan[j]; v.rn = add(mul(B, t[1]), mul(N, -t[0])); }
+      return v;
     });
+    rg.frame = { N, B }; // the (twisted) section frame: rounded sections take their facing from it
+    return rg;
   };
   const rings = P.map((_, i) => ring(i));
   // texture: plain wrap (u around, v world px along) or a trim strip across the section
   const trim = normTrim(a.trim);
   let tex, uvAt;
   const perim = [];
-  { let acc = 0; for (let j = 0; j <= ns; j++) { perim.push(acc); const p = sec.pts[j % ns], q = sec.pts[(j + 1) % ns]; acc += Math.hypot(q[0] - p[0], q[1] - p[1]); } }
+  if (sec.ex) perim.push(...sec.ex.s, sec.ex.total); // true arc length of a rounded section
+  else { let acc = 0; for (let j = 0; j <= ns; j++) { perim.push(acc); const p = sec.pts[j % ns], q = sec.pts[(j + 1) % ns]; acc += Math.hypot(q[0] - p[0], q[1] - p[1]); } }
   const circ = perim[ns], ts = curTexelScale(); // ts: texels per model unit (smooth: texel_density / 32)
   if (trim) {
     tex = ctx.tex(trim.sheet);
@@ -199,8 +215,15 @@ export function sweep(a, ctx) {
       // outward = away from the path
       const mid = mul(add(add(Q[0], Q[1]), add(Q[2], Q[3])), 0.25), axis = mul(add(P[i], P[i1]), 0.5);
       const out = norm(sub(mid, axis));
-      const nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
-      if (sec.smooth) Nv = [A[j].r, A[j1].r, B[j1].r, B[j].r];
+      let nominal = dot(fn, out) >= 0 ? fn : mul(fn, -1);
+      if (sec.ex) {
+        // rounded section: the facing is the profile's own outward edge normal (right on reflex walls too)
+        const p = sec.pts[j], q = sec.pts[j1], el = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ex_ = (q[0] - p[0]) / el, ey = (q[1] - p[1]) / el;
+        const o3 = (R) => add(mul(R.frame.B, ey), mul(R.frame.N, -ex_));
+        nominal = dot(fn, add(o3(A), o3(B))) >= 0 ? fn : mul(fn, -1);
+      }
+      if (sec.ex) { const vn = (R, q) => R[q].rn || (sec.smooth ? R[q].r : nominal); Nv = [vn(A, j), vn(A, j1), vn(B, j1), vn(B, j)]; }
+      else if (sec.smooth) Nv = [A[j].r, A[j1].r, B[j1].r, B[j].r];
       else Nv = nominal;
       const UV = [uvAt(j, la), uvAt(j + 1, la), uvAt(j + 1, lb), uvAt(j, lb)];
       const f = m.face(tex, Q, Nv, UV, nominal, 0);
@@ -219,5 +242,6 @@ export function sweep(a, ctx) {
       m.polygon(capT, R, nn, UV, tris, 0);
     }
   }
+  if (sec.ex && sec.ex.notes.length) m.notes = sec.ex.notes;
   return m;
 }

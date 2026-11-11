@@ -62,7 +62,13 @@ export default defineConfig({
   define: { __AGENT_ART_VERSION__: JSON.stringify(VERSION) },
   plugins: [svelte({ configFile: here('./svelte.config.js') }), devUiToken(), notices(), buildStamp()],
   resolve: {
-    alias: { '@': here('./web/src') },
+    // '@' is the web app. The runtime package (packages/three, @rusticstack/agent-art-three) is consumed from source:
+    // plain ESM + JSDoc, no build step, so a path alias is all the viewer, the tests and the bundler need (see packages/three/README.md).
+    alias: [
+      { find: /^@rusticstack\/agent-art-three$/, replacement: here('./packages/three/src/index.js') },
+      { find: /^@rusticstack\/agent-art-three\/(.+)$/, replacement: here('./packages/three/src') + '/$1.js' },
+      { find: '@', replacement: here('./web/src') },
+    ],
     conditions: process.env.VITEST ? ['browser'] : undefined,
   },
   build: {
@@ -78,8 +84,11 @@ export default defineConfig({
         // three.js core + the addons the 3D viewer uses: one lazy chunk, fetched when it first opens
         codeSplitting: {
           groups: [
-            // (plus our three-side model code: shading rig, clusters, disposal, channel shaders, Z pie; it only runs once three is loaded, see web/src/viewers/model/shadingRig.ts)
-            { name: 'three', test: /[\\/]node_modules[\\/]three[\\/]|[\\/]viewers[\\/]model[\\/](shadingRig|clusters|dispose|shaders|pie)\.ts$/, includeDependenciesRecursively: false },
+            // (plus our three-side code: the runtime package packages/three/src, except views.js which is pure maths the viewer also imports,
+            // and the viewer's shading rig, clusters, channel shaders, Z pie; they only run once three is loaded, see web/src/viewers/model/shadingRig.ts)
+            // NOT in it: the node-material layer (three/webgpu, three/tsl and the WebGLNodesHandler addon, ~2.4 MB unminified). Only
+            // createRenderer({ nodes: true }) imports it, dynamically, so it stays its own chunk the default viewer never fetches.
+            { name: 'three', test: /[\\/]node_modules[\\/]three[\\/](?!build[\\/]three\.(?:webgpu|tsl)|examples[\\/]jsm[\\/]tsl[\\/])|[\\/]packages[\\/]three[\\/]src[\\/](?!views\.js)|[\\/]viewers[\\/]model[\\/](shadingRig|clusters|shaders|pie)\.ts$/, includeDependenciesRecursively: false },
             // lazy graph libraries (Svelte Flow + its d3 parts; dagre): stable names for the budget script
             { name: 'graph-cards', test: /[\\/]node_modules[\\/](@xyflow|@svelte-put|d3-[a-z]+)[\\/]/, includeDependenciesRecursively: false },
             { name: 'graph-layout', test: /[\\/]node_modules[\\/]@dagrejs[\\/]/, includeDependenciesRecursively: false },
@@ -107,7 +116,8 @@ export default defineConfig({
   },
   test: {
     root: here('./web'),
-    include: ['**/*.test.ts'],
+    // web/ tests plus the runtime package's (packages/three/test, plain JS)
+    include: ['**/*.test.ts', '../packages/three/test/**/*.test.js'],
     environment: 'node',
     setupFiles: ['./src/test/setup.ts'],
   },

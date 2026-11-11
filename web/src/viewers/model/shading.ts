@@ -2,17 +2,9 @@
 // Material preview (room environment + Neutral tone mapping) and Rendered (sun, PCF soft shadows,
 // ground catcher, GTAO, baked AO / lightmaps, probes), with quality tiers and auto-degrade.
 // Pure helpers (tested on their own); ShadingRig, which owns every GPU resource it creates, is in ./shadingRig.
-// three is only imported as types; the runtime classes come from the lazy bundle (./three).
-import type * as ThreeNS from 'three';
-import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import type { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import type { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import type { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import type { LightProbeHelper } from 'three/addons/helpers/LightProbeHelper.js';
+// Nothing here imports three: the runtime lives in the lazy bundle (./three) and the runtime package (packages/three).
 import { store } from '@/lib/util/storage';
 import { needOf, needRank, type Need } from './channels';
-import type { ThreeBundle } from './three';
 
 // ---------------------------------------------------------------- settings
 export type ShadingMode = 'wire' | 'solid' | 'material' | 'rendered';
@@ -75,30 +67,6 @@ export function needFor(settings: Pick<ShadingSettings, 'mode' | 'baked'>, chann
   if (settings.mode === 'rendered' && settings.baked !== 'off') s = 'bake';
   const c = needOf(channel);
   return needRank(c) > needRank(s) ? c : s;
-}
-
-// ---------------------------------------------------------------- sun
-const lerpHex = (a: number, b: number, k: number): number => {
-  const ch = (s: number) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
-  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
-};
-/**
- * Sun for a time of day (6.0–18.0 h) and an extra rotation in degrees. Elevation 5°..75° (5° at 6 and 18 h),
- * azimuth sweeps east (90°) → south (0°, in front of the default camera) → west (270°) plus the rotation,
- * wrapped to [0, 360). Colour warms below 15° elevation; intensity 1.2..3.0.
- */
-export function sunDirection(timeOfDay: number, rotateDeg: number): { azimuth: number; elevation: number; color: number; intensity: number } {
-  const t = Math.max(6, Math.min(18, timeOfDay));
-  const elevation = 5 + 70 * Math.sin((Math.PI * (t - 6)) / 12);
-  const az = 90 - (180 * (t - 6)) / 12 + rotateDeg;
-  const azimuth = ((az % 360) + 360) % 360;
-  const k = Math.max(0, Math.min(1, (elevation - 5) / 10));   // fully warm at the 5° horizon, white from 15°
-  return { azimuth, elevation, color: lerpHex(0xffb070, 0xffffff, k), intensity: 1.2 + (1.8 * (elevation - 5)) / 70 };
-}
-/** Unit vector towards the sun (y up; azimuth from +Z towards +X, like the orbit maths). */
-export function sunVector(azimuthDeg: number, elevationDeg: number): { x: number; y: number; z: number } {
-  const a = (azimuthDeg * Math.PI) / 180, e = (elevationDeg * Math.PI) / 180;
-  return { x: Math.cos(e) * Math.sin(a), y: Math.sin(e), z: Math.cos(e) * Math.cos(a) };
 }
 
 // ---------------------------------------------------------------- quality

@@ -6,9 +6,17 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fakeFetch } from '@/test/fakes';
 import type { Target, ViewerEnv, ViewerHostApi } from '../types';
-import { FakeRenderer, fakeBundle, made } from './testFakes';
 
+// the runtime package (packages/three) runs for real on a fake renderer and fake GPU addons (fakes: ./gpuFakes)
+vi.mock('three', async () => (await import('./gpuFakes')).fakeThree());
+vi.mock('three/addons/postprocessing/EffectComposer.js', async () => ({ EffectComposer: (await import('./gpuFakes')).FakeComposer }));
+vi.mock('three/addons/postprocessing/RenderPass.js', async () => ({ RenderPass: (await import('./gpuFakes')).FakePass }));
+vi.mock('three/addons/postprocessing/GTAOPass.js', async () => ({ GTAOPass: (await import('./gpuFakes')).FakeGTAO }));
+vi.mock('three/addons/postprocessing/OutputPass.js', async () => ({ OutputPass: (await import('./gpuFakes')).FakeOutputPass }));
+vi.mock('three/addons/environments/RoomEnvironment.js', async () => ({ RoomEnvironment: (await import('./gpuFakes')).FakeRoom }));
+vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./gpuFakes')).FakeGLTFLoader }));
 vi.mock('./three', () => ({ loadThree: vi.fn(), resetThree: vi.fn() }));
+import { FakeRenderer, fakeBundle, gltfHooks, made } from './testFakes';
 import { loadThree } from './three';
 import { ModelViewer } from './ModelViewer';
 
@@ -26,8 +34,7 @@ function buildGltf(): GLTF {
   built.push({ gltf, mat, tex, mesh });
   return gltf;
 }
-class FakeGLTFLoader { parseAsync = async (): Promise<GLTF> => buildGltf(); }
-const bundle = fakeBundle({ GLTFLoader: FakeGLTFLoader as unknown as ReturnType<typeof fakeBundle>['GLTFLoader'] });
+const bundle = fakeBundle();
 
 const env: ViewerEnv = { tool: 'pencil', color: { hex: '#000000', hex8: '#000000ff' }, reviewMode: false, following: false, reviewsRev: 0, assetsRev: 0, compareLink: false, compareOverlay: 'off', peerRev: 0 };
 const host: ViewerHostApi = {
@@ -57,6 +64,7 @@ async function mount(target: Target = { kind: 'model', name: 'rifle' }): Promise
 beforeEach(() => {
   built = [];
   made.reset();
+  gltfHooks.build = buildGltf;
   localStorage.clear();
   vi.mocked(loadThree).mockResolvedValue(bundle);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);

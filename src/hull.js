@@ -85,6 +85,7 @@ export function makeSection(spec) {
   else if (typeof s === 'string') { if (!NAMED[s]) throw new Error(`hull section "${s}" unknown (${Object.keys(NAMED).join('|')}, a superellipse exponent, or {points:[[x,y],..] unit, chamfer?})`); s = NAMED[s]; }
   else if (!s || typeof s !== 'object') throw new Error('hull section must be a number, a name or {n | points}');
   if (s.points) {
+    if (Array.isArray(s.points) && s.points.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null)) throw new Error('hull section points are plain [x,y] pairs (unit square): a third value (a corner radius) is not supported here. Fix: use chamfer:<fraction> on the section to cut its corners, a superellipse exponent / name (round, pill, soft_box) for rounded sections; rounded hull sections arrive with a later package');
     let P = s.points.map((p) => [Number(p[0]), Number(p[1])]);
     if (P.length < 3 || P.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('hull section points must be [[x,y],...] (3+, unit -1..1, clockwise from the top centre)');
     // start at the top centre

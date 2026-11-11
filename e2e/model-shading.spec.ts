@@ -19,10 +19,23 @@ function diffShare(page: Page, a: string, b: string): Promise<number> {
     return n / (p.length / 4);
   }, [a, b]);
 }
-const settle = (page: Page) => page.waitForTimeout(350);
+/**
+ * Let the viewer redraw after an action (350 ms for the action to reach the render loop), then wait for the viewer's own
+ * readiness signal: `idle` is true only when the WebGL context is alive, no load is running and no render is pending.
+ * Software GL (SwiftShader) takes the context away right after page start in a fraction of the loads; the viewer recovers
+ * (webglcontextrestored reloads the model) but a screenshot taken meanwhile still shows the previous frame.
+ */
+let lossesReported = 0;
+async function settle(page: Page): Promise<void> {
+  await page.waitForTimeout(350);
+  await expect.poll(async () => (await dbg(page)).idle, { message: 'viewer idle: context alive, loaded, no render pending', timeout: 20_000 }).toBe(true);
+  const losses = Number((await dbg(page)).contextLosses ?? 0);
+  if (losses > lossesReported) { lossesReported = losses; console.log(`CONTEXT_LOSSES ${losses} (viewer recovered; settle waited for it)`); }
+}
 
 test.describe('3D viewport shading', () => {
   test.beforeEach(async ({ page }) => {
+    lossesReported = 0;
     await page.addInitScript(() => { try { if (!sessionStorage.getItem('e2e-shading')) { sessionStorage.setItem('e2e-shading', '1'); localStorage.removeItem('agent-art:modelView'); } } catch { /* ignore */ } });
   });
 

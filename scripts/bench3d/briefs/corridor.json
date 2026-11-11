@@ -1,0 +1,109 @@
+{
+  "id": "corridor",
+  "title": "Three-segment walkable ship corridor with a door",
+  "class": "environment",
+  "prompt": "I need a corridor section for the interior of a spaceship that players walk through in first person. It is built from three segments of the same length joined end to end, so level designers can reuse the pieces as modules.\n\nEach segment is about 4 m long and 3 m wide, with 2.8 m of headroom, so the whole section is about 12 m. Name the segments exactly `segment_1`, `segment_2` and `segment_3`. Each has a deck-plate floor, wall panels with trim, a ceiling with a pipe run or light strip, and visible structural ribs between segments. There is a doorway between segment 2 and segment 3 with a door that is its own piece (name it exactly `door`) so it can be slid open; the opening must be tall enough for a 1.8 m player to walk through. The floor must be one continuous walkable surface from end to end.\n\nUse the agent-art tools. Name the model `corridor` and export it as a .glb when you are happy with it.",
+  "deliverables": {
+    "models": [
+      {
+        "name": "corridor",
+        "role": "primary"
+      }
+    ],
+    "exports": [
+      {
+        "model": "corridor",
+        "format": "glb"
+      }
+    ]
+  },
+  "budget": {
+    "max_calls": 60,
+    "max_minutes": 40
+  },
+  "requirements": [
+    {
+      "id": "size_longest",
+      "type": "size_longest_m",
+      "min": 9,
+      "max": 16,
+      "weight": 0.5,
+      "why": "about 12 m",
+      "say": "The longest side of the model is between 9 m and 16 m."
+    },
+    {
+      "id": "size_height",
+      "type": "size_axis_m",
+      "axis": "y",
+      "min": 2.4,
+      "max": 4.5,
+      "weight": 0.5,
+      "why": "about 2.8 m of headroom",
+      "say": "The model is between 2.4 m and 4.5 m high."
+    },
+    {
+      "id": "triangles",
+      "type": "triangles",
+      "min": 200,
+      "weight": 0.5,
+      "why": "more than a few boxes",
+      "say": "The model has at least 200 triangles."
+    },
+    {
+      "id": "segments",
+      "type": "modules",
+      "critical": true,
+      "names": [
+        "segment_1",
+        "segment_2",
+        "segment_3"
+      ],
+      "aliases": [
+        "section_1",
+        "section_2",
+        "section_3"
+      ],
+      "min_len_m": 2.5,
+      "equal": 0.25,
+      "max_gap_m": 0.3,
+      "why": "three equal segments joined end to end",
+      "say": "Three pieces named exactly `segment_1`, `segment_2` and `segment_3`, each at least 2.5 m long along the corridor, within 25% of the same length, and no more than 0.3 m apart or overlapping."
+    },
+    {
+      "id": "door",
+      "type": "part",
+      "critical": true,
+      "names": [
+        "door"
+      ],
+      "subtree": true,
+      "min_visible": 0.01,
+      "why": "a door that is its own piece",
+      "say": "A piece named exactly `door`, showing at least 1% of the view from inside."
+    },
+    {
+      "id": "walkable",
+      "type": "walkable",
+      "critical": true,
+      "open": [
+        "door"
+      ],
+      "why": "one continuous walkable floor from end to end, door open",
+      "say": "A continuous floor you can walk along from one end to the other (a 1.8 m tall player, door counted as open)."
+    }
+  ],
+  "soft": [
+    "It reads as a ship interior corridor: deck floor, wall panels, trim, ceiling services, and ribs between segments.",
+    "The three segments are visibly the same module length and align without gaps or overlaps.",
+    "The door is in a framed doorway, tall enough to walk through, and could slide open without clipping.",
+    "Walls have depth (panels, recesses, trim) rather than being flat planes; lights or pipes give the ceiling interest.",
+    "Scale is right for a first-person player (a 1.8 m figure fits with headroom).",
+    "One coherent surface: consistent texture density across all segments, no seams or mismatched materials between modules."
+  ],
+  "detail_focus": "^door",
+  "critique": {
+    "class": "structure",
+    "style": "smooth"
+  },
+  "interior": true
+}

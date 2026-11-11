@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent-art-three: basic example</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #15171c; color: #c9ced8; font: 13px/1.4 system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #status { position: fixed; left: 12px; bottom: 10px; margin: 0; }
+  </style>
+  <!-- Static page, no framework, no build. Serve the repository root (any static server) and open
+       /packages/three/examples/basic/index.html?glb=/path/to/model.glb[&rig=studio|exterior_day|interior][&view=iso|front|back|right|left|top|bottom]
+       Add &nodes=1 to mount the node-material layer (it needs three/webgpu and three/tsl, mapped below).
+       This page runs from a checkout of the repository only (npm install first): the import map points at the repo's
+       node_modules and at the package source, and the page is not part of the published package. An app that installed
+       the package and three from npm maps the same names (three, three/addons/, three/webgpu, three/tsl and the package) to its own copies. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../../../../node_modules/three/build/three.module.js",
+        "three/webgpu": "../../../../node_modules/three/build/three.webgpu.js",
+        "three/tsl": "../../../../node_modules/three/build/three.tsl.js",
+        "three/addons/": "../../../../node_modules/three/examples/jsm/",
+        "@rusticstack/agent-art-three": "../../src/index.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <p id="status">loading…</p>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
