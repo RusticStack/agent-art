@@ -99,7 +99,7 @@ export const DETAILS = {
   iso_tile: { doc: 'Flat iso diamond with the iso_box positioning; inset:1 leaves grout gaps.', ex: { op: 'iso_tile', at: [0, 0, 0], tile: 32, origin: [64, 20], color: '#6a7a5a', inset: 1 } },
 };
 
-export const COMMON = 'Every command may set: layer, frame (frame-local coords), mask ("opaque" | "transparent" | color | "!<color>" | "layer:<name>" | "!layer:<name>"), blend ("replace" | "over"), symmetry ("x"|"y"|"xy").';
+export const COMMON = 'Every command may set: layer, frame (frame-local coords), mask (opaque|transparent|<color>|!<color>|layer:<name>|!layer:<name>), blend (replace|over), symmetry (x|y|xy).';
 
 /** art_draw description: compact signatures grouped by purpose. */
 export function drawDescription() {
@@ -113,7 +113,7 @@ export function drawDescription() {
   ];
   const lines = groups.map(([g, ops]) => `${g}: ` + ops.map((o) => `${o}{${SIGS[o][0]}}`).join(' '));
   return [
-    'Run drawing commands on a canvas as ONE atomic undo step. commands: [{"op":"rect","x":0,"y":0,"w":4,"h":4,"color":"#c33"}, ...] (each name{fields} below is {"op":"name", fields}). Pixels, origin top-left. Colors: #rgb #rrggbb #rrggbbaa, rgb(), hsl(), "transparent" or a palette key.',
+    'Run drawing commands on a canvas as ONE atomic undo step. commands: [{op:"rect",x:0,y:0,w:4,h:4,color:"#c33"}, ...] (each name{fields} below is {op:"name", fields}). Pixels, origin top-left. Colors: #rgb #rrggbb #rrggbbaa, rgb(), hsl(), "transparent" or a palette key.',
     COMMON,
     ...lines,
     'region = x?,y?,w?,h?. art_help {op:"<name>"} = full options + example; errors include usage.',
@@ -259,6 +259,7 @@ ROBLOX: same data as JSON (HttpService:JSONDecode or a ModuleScript). Sprites: S
 TOPICS['3d'] = `3D MODELS FROM PIXEL ART (art_model -> glTF .glb, HD-2D look)
 Pixel textures on low-poly meshes, NEAREST filtering, alpha MASK (BLEND for opacity/glass parts). Units = art px; export divides by scale (32 px = 1 unit). Y-up, +Z = front. Each builder's origin is bottom-centre (floor: top-centre; extrude/lathe: canvas meta.pivot). Model origin:"auto" (default) keeps part coordinates so kit pieces snap to the grid; for a standalone prop, ship or vehicle set origin:"bottom" (bbox centred on X/Z, bottom on y=0) or "center". Z-up engines (Sanctum Burn / Three.js camera.up=Z): object.rotation.x = Math.PI/2, or export {up:"z"}.
 WORKFLOW: 1. Paint tileable textures first (32x32 = one grid cell; art_help topic:"textures"). 2. One model per kit piece: art_model create {name, parts:[...]}. 3. art_model preview {name} (game = 38° pitch perspective like the game camera, plus front/side/top/iso; views:["game"], size:512 for a big diorama look). 4. update {set:{0:{h:96}}} / add / remove and re-preview. 5. export {name} -> exports/<name>.glb + <name>.meta.json (bounds, triangles, units).
+THREE.JS PREVIEW: preview {renderer:"three"} draws the same views / pose / clip sheet with three.js, the viewer's and a game's renderer (PBR materials, key-light shadows on a ground catcher, AO, tone mapping): judge materials and shadows there. Options: lighting:"studio"|"exterior_day"|"interior", background:"#rrggbb" (default transparent), size up to 2048; ao here is screen-space AO, on by default (ao:false = off; the software preview's ao:true bakes AO instead), and the reply's ao says what was applied. The reply's renderer says what drew it: "three (GPU)" | "three (software GL)" | "software (<why>)" (no browser: npm i playwright && npx playwright install chromium; channel / mood are software-only). renderer:"software" = the fast rasterizer (the default today).
 PARTS (every part: at:[x,y,z] px, cell:[gx,gy,gz] = x grid (32), turn:0-3 = 90° about y, rotate:[x,y,z] deg, scale, pivot:[x,y,z], mirror, array:{count, step:[x,y,z] | cell_step:[1,0,0], turn?, rotate?, about?}, opacity, glass, double_sided, hidden):
 TRANSFORM ORDER: scale, then rotate X then Y then Z (fixed axes, degrees), then turn, all about the part's own origin (local 0,0,0) or about pivot:[x,y,z] (local px, e.g. a door hinge or a wing root); then at + cell*grid. mirror:"x"|"y"|"z" (or a list = every combination) also emits the copy mirrored across the model's x=0 / y=0 / z=0 plane, winding and normals fixed (image-mapped faces show the mirrored image). array copies: rotate/turn k steps about the copy's own origin, or with about:[x,y,z] (model px) about that point = radial array (engine rings, rotor blades, turret ports).
 MATERIALS: opacity:0..1 (< 1 = glTF alphaMode BLEND, baseColorFactor alpha = opacity, texture alpha multiplies) and glass:true (BLEND, opacity 0.35 unless set, doubleSided, low roughness) for canopies, cockpit domes, visors, force fields. double_sided:true = doubleSided material. Translucent materials keep their own material (not atlased); engines draw them after opaque meshes without depth writes (material extras depthWrite:false), the preview blends them the same way.
