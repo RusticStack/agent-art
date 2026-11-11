@@ -271,7 +271,8 @@ export const LENGTHS = {
   god_ray: { w: 'n', h: 'n' },
   container: { w: 'n', h: 'n', d: 'n' },
   light: { range: 'n', size: 'v', bulb: 'n' },
-  marker: {},
+  // marker data: the lengths walk_check and the place previews read (walk / room / collider / trigger / door / ladder / lift / screen areas, plume radius); other data keys are names and flags
+  marker: { data: { w: 'n', d: 'n', h: 'n', r: 'n', len: 'n', rise: 'n', headroom: 'n', travel: 'n' } },
   // assemblies (kitparts.js, kitship.js, kitrooms.js)
   canopy: { len: 'n', length: 'n', w: 'n', h: 'n', sill: 'n' },
   engine: ENGINE, thruster: ENGINE,
@@ -386,7 +387,7 @@ export const NOT_LENGTH = {
   sign: ['bg', 'double'],
   fog_card: ['cross', 'dir', 'falloff', 'steps'],
   light: ['intensity', 'shadow', 'dir', 'cone', 'angle'],
-  marker: ['data', 'dir'],
+  marker: ['dir'],
   decal: ['bg', 'color2', 'dir', 'len', 'stencil'],
   canopy: ['cockpit', 'hinge', 'ribs', 'rings', 'seat', 'seat_scale'],
   engine: ['housing', 'nozzle', 'petal_flare', 'petals', 'straps'],

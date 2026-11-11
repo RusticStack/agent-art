@@ -789,6 +789,19 @@ const TWINS = {
     const sc = (r) => ({ bounds: r.bounds_m, tris: r.triangles, objects: r.objects, placed: r.scatter.map((x) => [x.placed, x.min_distance_m]), issues: r.issues });
     return { g: worldGeo(exportGLB(e, 's', { instances: false }).g), reply: { create: sc(c.scene), update: sc(u.scene), coverage: ck.coverage, plan: ck.plan.rows.join('|'), cell: ck.plan.cell_m, n: ck.issues.length } };
   },
+  // F1 marker data: w, d, h, headroom, rise, travel of walk / door / lift markers are lengths (metres in smooth), read by walk_check
+  model_walk_check: (e, k, st) => {
+    e.run('model_create', { name: 'w', unwrap: false, ...st, parts: [
+      { type: 'box', w: 128 * k, h: 4 * k, d: 192 * k, at: [0, -4 * k, 0], color: '#777777' },
+      { type: 'marker', kind: 'walk', at: [0, 0, 0], dir: [0, 0, 1], data: { w: 96 * k, d: 160 * k, headroom: 80 * k, room: 'deck' } },
+      { type: 'marker', kind: 'walk', at: [0, 6 * k, 140 * k], dir: [0, 0.2, 0.98], data: { w: 48 * k, d: 40 * k, kind: 'stairs', rise: 12 * k } },
+      { type: 'marker', kind: 'door', at: [0, 0, -80 * k], dir: [0, 0, 1], data: { door: 'd1', w: 40 * k, h: 80 * k } },
+      { type: 'marker', kind: 'lift', at: [30 * k, 0, 0], dir: [0, 0, 1], data: { travel: 64 * k, w: 24 * k, d: 24 * k } },
+    ] });
+    const r = e.run('model_walk_check', { name: 'w' });
+    assert.ok(r.areas.length >= 2 && r.areas[0].size_m[0] === 3 && r.areas[0].size_m[1] === 5, `the deck is 3 m x 5 m, got ${JSON.stringify(r.areas)}`);
+    return { reply: { areas: r.areas.map((a) => [a.name, a.kind, a.size_m, a.at_m]), counts: { areas: r.counts.areas, doors: r.counts.doors, lifts: r.counts.lifts }, metrics: (r.metrics || []).map((m) => [m.check, m.value, m.limit]), headroom: (r.headroom || []).length } };
+  },
   // P1.2 bevels: bevel {width} is a length on box (plain, taper, insets), cylinder / cone, shape / loft, tube / sweep, wing_panel
   'model_create (bevel)': (e, k, st) => {
     const B = (w, s = 2) => ({ width: w * k, segments: s });
@@ -1016,7 +1029,6 @@ const NO_TWIN = {
   fp_batch: 'names (fp models come through fpDef like fp_sweep)', fp_check: 'names', fp_kit: 'writes kit (pixel cm) models', fp_sweep2d: 'reads finished sweeps',
   model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',
   model_remesh: 'covered by model_boolean', model_decimate: 'covered by model_boolean', model_cluster_lod: 'units args (same numbers in both styles) like model_visibility',
-  model_walk_check: 'covered by model_generate (interior walk_check in the interior test)',
   model_check: 'needs an fp arms rig + gun; both go through unitDef in holdSetup, the same path model_render hold uses',
   project_review: 'G1: a project name, a page offset, model names (the style check inside is twinned in test/projectstyle.test.js)', project_brief: 'G1: a project name (no model args)', project_update: 'G1: project fields only; models are read to count role-colour users when the style is removed', project_delete: 'G1: a project name; models are read to count role-colour users',
 };
