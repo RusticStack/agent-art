@@ -543,7 +543,7 @@ test('tool schema: art_project brief / review, style and offset; help section pr
   const h = helpText({ topic: '3d', section: 'project-style' });
   assert.match(h, /^PROJECT STYLE/);
   assert.match(h, /Example: art_project \{action:"create", name:"outpost", style:"clean_frontier"\}/);
-  assert.ok(h.length < 6500, `section ${h.length} chars`);
+  assert.ok(h.length < 7200, `section ${h.length} chars`); // (with the E4 plants paragraph)
 });
 
 // ---------- V1 liveries read the project style (follow-up on src/shipkit.js) ----------
@@ -847,4 +847,34 @@ test('mutation guard: printed style fixes, applied, clear their finding; a verif
   const m = broken('judge_true');
   assert.ok(m.length >= 1, 'judge_true prints a fix that does not work');
   assert.ok(m.some((s) => /^noise noise/.test(s)) && m.some((s) => /^shade value_range: .*new accent_overused/.test(s)), m.join(' | '));
+});
+
+test('E4 plants in a styled project: defaults from the plant roles score clean on style; neon leaves are flagged and fixed to a plant role', () => {
+  const e = engine();
+  project(e);
+  const s = normProjectStyle('clean_frontier');
+  const mk = (name, parts) => e.run('model_create', { name, style: 'smooth', project: 'kit', unwrap: false, parts });
+  const tree = mk('sakura', [{ type: 'tree', kind: 'blossom', h: 5.5, seed: 3 }]);
+  assert.match(tree.materials.join(' '), new RegExp(`plant_blossom_${s.roles.blossom.slice(1)}`), 'the project blossom');
+  assert.match(tree.materials.join(' '), new RegExp(`plant_trunk_${s.roles.bark.slice(1)}`), 'the project bark');
+  mk('hedge', [{ type: 'hedge', path: [[-3, 0], [0, 1], [3, 0]], smooth: true, blossom: 0.3 }]);
+  const bed = mk('bed', [{ type: 'flower_bed', r: 1.3, kerb: true }]);
+  assert.match(bed.materials.join(' '), new RegExp(`plant_kerb_${s.roles.base.slice(1)}`), 'the kerb takes @base');
+  for (const n of ['sakura', 'hedge', 'bed']) {
+    const r = crit(e, n);
+    assert.ok(r.checked.includes('style'));
+    assert.deepEqual(styleOf(r).filter((x) => x.severity !== 'info').map((x) => x.message), [], `${n}: clean on style`);
+    assert.equal(r.metrics.style.off_share, 0);
+  }
+  // explicit colors win; "@foliage_alt" resolves inside colors
+  const own = mk('own', [{ type: 'tree', kind: 'broadleaf', h: 6, colors: { foliage: '@foliage_alt', trunk: '#6b5444' } }]);
+  assert.match(own.materials.join(' '), new RegExp(`plant_leaf_${s.roles.foliage_alt.slice(1)}`));
+  // an off-style plant: neon purple leaves
+  mk('neon', [{ type: 'tree', kind: 'broadleaf', h: 6, colors: { leaf: '#b000ff' } }]);
+  const n = crit(e, 'neon');
+  const [x] = kindOf(n, 'off_palette');
+  assert.ok(x && x.severity === 'error', JSON.stringify(styleOf(n).map((i) => i.message)));
+  applyFix(e, x);
+  assert.match(JSON.stringify(stored(e, 'neon').parts[0].colors), /"@foliage(_alt)?"/, 'leaves go to a plant role, not the base');
+  assert.equal(kindOf(crit(e, 'neon'), 'off_palette').length, 0);
 });

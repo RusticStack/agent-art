@@ -28,7 +28,7 @@
 import { NON_SOLID } from '../context.js';
 import { setCmd, cand, advice, nm } from '../fixes.js';
 import { CLASSES } from '../../../model/style.js';
-import { placeColour, paletteOf, activeRoles, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES, usesPlants } from '../../../projectstyle.js';
+import { placeColour, paletteOf, activeRoles, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES, usesPlants, PLANT_PART_TYPES } from '../../../projectstyle.js';
 
 export const STYLE_KINDS = ['off_palette', 'value_range', 'role_use', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel'];
 /** A detail is a shell whose largest side is under this share of the model's largest side. */
@@ -173,9 +173,13 @@ export default {
     const U = spec.units_per_metre;
     const want = st.shape?.bevel ?? 'crisp';
     // ---- surface by group (colour / material) and by part ----
+    // E4 plants: a ramp texture (plant_<role>_<hex>, shaded dark to light) is judged by its base colour, never as a
+    // texture; a bed's or pot's soil is earth, not paint (counted in the surface, not judged as a colour)
     const G = S.groups.map((g) => {
       const t = g.tex || {}, flat = t.width * t.height <= 1 && t.data;
-      return { g, hex: flat ? hexOf([t.data[0], t.data[1], t.data[2]]) : null, cols: flat ? null : dominant(t), textured: !flat, glass: !!t.material?.glass, emissive: !!t.emissive, pbr: t.pbr || null, area: 0, parts: new Map() };
+      const ramp = !flat && t.plant && /_([0-9a-f]{6})$/i.exec(String(t.name ?? ''));
+      const hex = flat ? hexOf([t.data[0], t.data[1], t.data[2]]) : ramp ? `#${ramp[1].toLowerCase()}` : null;
+      return { g, hex: t.plant === 'soil' ? null : hex, cols: flat || ramp ? null : dominant(t), textured: !flat && !ramp, plant: t.plant ?? null, glass: !!t.material?.glass, emissive: !!t.emissive, pbr: t.pbr || null, area: 0, parts: new Map() };
     });
     const partArea = new Map();
     let total = 0;
@@ -232,7 +236,7 @@ export default {
         b.area += c.area;
         const f = c.area / (x.area || 1);
         for (const [k, a] of x.parts) { b.parts.set(k, (b.parts.get(k) || 0) + a * f); if (x.textured) b.tex.add(k); }
-        b.glass ||= x.glass; b.emissive ||= x.emissive;
+        b.glass ||= x.glass; b.emissive ||= x.emissive; if (x.plant && x.plant !== 'kerb' && x.plant !== 'pot') b.plant = x.plant;
         byHex.set(c.hex, b);
         if (!pl.variant) { if (pl.dE > OFF_DE) offArea += c.area; else shadeArea += c.area; }
       }
@@ -258,7 +262,8 @@ export default {
       for (const b of list) {
         let role;
         const s = share(b.area), [, C] = lchOf(b.hex);
-        if (b.emissive) role = 'emissive';
+        if (b.plant) role = nearest(b.hex, b.plant === 'trunk' ? ['bark'] : b.plant === 'blossom' || b.plant === 'accent' ? ['blossom', 'accent'] : ['foliage', 'foliage_alt']).role; // a plant colour: its plant role
+        else if (b.emissive) role = 'emissive';
         else if (b.glass) role = 'glass';
         else if (b.pl.variant && !(big(b) && caps[b.pl.role] !== undefined)) role = b.pl.role;
         else if (big(b)) role = !nearestOnly && slots.length ? slots.shift() : nearest(b.hex, ['base', 'secondary']).role;
@@ -357,7 +362,9 @@ export default {
     // ---- role use: detail roles on large surfaces, too little base ----
     if (total) {
       const over = Object.entries(caps).filter(([r, cap]) => roleArea[r] / total > cap);
-      const lowBase = BASE_MIN_CLASSES.has(cls) && roleArea.base / total < BASE_MIN && !(offShare >= OFF_ERROR);
+      // (a plant is not a painted prop: no base minimum when plant geometry is most of the surface)
+      const plantArea = used.filter((x) => x.plant).reduce((s, x) => s + x.area, 0);
+      const lowBase = BASE_MIN_CLASSES.has(cls) && roleArea.base / total < BASE_MIN && !(offShare >= OFF_ERROR) && plantArea / total <= 0.5;
       if (over.length || lowBase) {
         const what = [...over.map(([r, cap]) => `@${r} covers ${pc(roleArea[r] / total)} (a detail role: ${pc(cap)} at most on a ${cls})`), ...(lowBase ? [`@base covers ${pc(roleArea.base / total)} (at least ${pc(BASE_MIN)} of a ${cls})`] : [])];
         const gen = () => {
@@ -381,7 +388,9 @@ export default {
     }
     // ---- accent share ----
     const accent = total ? roleArea.accent / total : 0;
-    if (total && accent < amin) {
+    // (a plant needs no accent spot: no finding when plant geometry is most of the surface)
+    const plantShare = total ? used.filter((x) => x.plant).reduce((s, x) => s + x.area, 0) / total : 0;
+    if (total && accent < amin && plantShare <= 0.5) {
       const gen = () => {
         // the smallest parts that are not glass, emissive or accent already, painted accent, whose share fits the range
         const cands = [];
@@ -455,7 +464,8 @@ export default {
       for (const c of ctx.components()) {
         if ((c.id & 255) === 0) ctx.tick();
         const q = c.q;
-        if (!q || q.hidden || NON_SOLID.has(q.type) || !c.bounds) continue;
+        // (leaves, blossom heads and tufts of a plant are its form, not surface greebles)
+        if (!q || q.hidden || NON_SOLID.has(q.type) || PLANT_PART_TYPES.has(q.type) || PLANT_PART_TYPES.has(q.p?.type) || !c.bounds) continue;
         const s = Math.max(...[0, 1, 2].map((k) => c.bounds.max[k] - c.bounds.min[k]));
         if (s < cut) { details++; const k = q.target ?? `@${q.label}`; owners.set(k, (owners.get(k) || 0) + 1); }
       }

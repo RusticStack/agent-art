@@ -5,7 +5,7 @@
 import { encodePNG } from './png.js';
 import { weld, applyP } from './model3d.js';
 
-const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
+const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, CLAMP = 33071, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
 
 const hasAlpha = (data) => { for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true; return false; };
 /**
@@ -225,7 +225,8 @@ export function writeGLB(scene, opts = {}) {
   const smoothSampling = opts.sampling === 'smooth', extraSampler = new Map();
   const samplerOf = (filter) => {
     if (!filter || filter === (smoothSampling ? 'linear' : 'nearest')) return 0;
-    if (!extraSampler.has(filter)) { json.samplers.push({ ...(filter === 'nearest' ? PIXEL_SAMPLER : SMOOTH_SAMPLER) }); extraSampler.set(filter, json.samplers.length - 1); }
+    // 'clamp' (plant ramps, E4): the style's filtering with CLAMP_TO_EDGE, so a UV pushed past the ramp end never wraps to its dark end
+    if (!extraSampler.has(filter)) { const base = filter === 'nearest' ? PIXEL_SAMPLER : filter === 'clamp' ? (smoothSampling ? SMOOTH_SAMPLER : PIXEL_SAMPLER) : SMOOTH_SAMPLER; json.samplers.push({ ...base, ...(filter === 'clamp' ? { wrapS: CLAMP, wrapT: CLAMP } : {}) }); extraSampler.set(filter, json.samplers.length - 1); }
     return extraSampler.get(filter);
   };
   const textureOf = (key, w, h, data, name, filter) => {
@@ -333,6 +334,8 @@ export function writeGLB(scene, opts = {}) {
         attributes.WEIGHTS_0 = acc(view(p.skin.w, ARRAY), FLOAT, vc, 'VEC4');
       }
       if (v2) v2.attributes(p, attributes, (arr, type) => acc(view(arr, ARRAY), FLOAT, vc, type));
+      // custom attributes (glTF "_NAME", e.g. the E4 plant _WIND) without the materials v2 hooks
+      else if (!p.overlay && p.vattr) for (const [k, a] of Object.entries(p.vattr)) if (k.startsWith('_')) attributes[k] = acc(view(a.data, ARRAY), FLOAT, vc, a.size === 4 ? 'VEC4' : a.size === 3 ? 'VEC3' : a.size === 2 ? 'VEC2' : 'SCALAR');
       if (uvdSet > 1) attributes[`TEXCOORD_${uvdSet}`] = acc(view(p.uvd, ARRAY), FLOAT, vc, 'VEC2');
       const prim = { attributes, indices: acc(view(I, ELEMENTS), big ? U32 : U16, I.length, 'SCALAR'), material: material(p.tex, !!p.overlay, !p.overlay && (!!opts.ao || !!(v2 && v2.bakedUV)) && !p.uv1), mode: 4 };
       if (p.morphs) {

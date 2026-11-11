@@ -47,6 +47,7 @@ import { previewRenderer } from './preview3/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
+import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError } from './plants/plants.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -68,9 +69,14 @@ function models(engine) {
 export function roleModels(engine, name) {
   return [...models(engine).values()].filter((d) => d && d.project === name && roleRefs(d) > 0).map((d) => d.name).sort();
 }
+/** A stored model for an edit: a plant variant name (<model>.v2) is an error naming the base model to edit. */
+function storedModel(engine, name, action) {
+  if (name && !models(engine).has(name)) { const e = variantEditError(name, (n) => models(engine).get(n), action); if (e) throw new Error(e); }
+  return getModel(engine, name);
+}
 function getModel(engine, name) {
   if (!name) throw new Error('model "name" is required');
-  const m = models(engine).get(name);
+  const m = models(engine).get(name) ?? plantVariant(name, (n) => models(engine).get(n)); // <plant model>.v<k>: a reseeded variant (E4)
   if (!m) throw new Error(`No model "${name}". Existing: ${[...models(engine).keys()].join(', ') || '(none)'}`);
   return m;
 }
@@ -266,6 +272,8 @@ const variantOf = (engine, def) => (spec) => {
 const r4 = (v) => +v.toFixed(3);
 const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
+// plants have their own budgets (detail sets them): the class range advice ("room for greebles") does not apply
+const PLANT_VERDICT = 'plant: detail:"low"|"medium"|"high" sets the triangles (parts[i].plant.budget)';
 function partsBrief(s, name) {
   if (s.scene) { const { parts: _p, ...rest } = s; return rest; } // scenes: placements are listed by name in scene
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -284,7 +292,9 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   const tris = mesh.triangles;
   const warnings = [];
   checkRig(def, built);
-  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris) : null;
+  // plant parts have their own budgets (detail): the class verdict counts the other parts only
+  const plantTris = (built.parts || []).reduce((t, p) => t + (p.plant ? p.triangles : 0), 0);
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris - plantTris) : null;
   if (smooth) {
     if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
     const sizeM = size.map((v) => toMetres(def, v));
@@ -306,7 +316,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
-    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: cb.verdict } }
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget
@@ -642,7 +652,7 @@ function sceneHash(engine, def) {
       for (const n of names) {
         if (typeof n !== 'string' || seen.has(n)) continue;
         seen.add(n);
-        const sub = models(engine).get(n);
+        const sub = models(engine).get(n) ?? plantVariant(n, (x) => models(engine).get(x));
         h.update(`|${n}|${sub ? JSON.stringify(sub) : '?'}`);
         if (sub) walk(sub.parts);
       }
@@ -754,6 +764,8 @@ export const MODEL_OPS = {
   model_create(a0, source) {
     // scenes: placed models stay instanced (no one-atlas unwrap); smooth scenes are sized as structures
     if (isScene(a0)) a0 = { unwrap: false, ...(a0.style === 'smooth' && a0.class === undefined ? { class: 'structure' } : {}), ...a0 };
+    // plants (E4): ramp-shaded and instanced, so no one-atlas unwrap; a tall smooth tree is sized as a structure
+    else if (allPlants(a0)) a0 = { unwrap: false, ...(a0.style === 'smooth' && a0.class === undefined && a0.parts.some(tallPlant) ? { class: 'structure' } : {}), ...a0 };
     const a = withUnwrap(a0, true);
     if (!NAME_RE.test(a.name || '')) throw new Error('model "name" must be 1-64 chars of letters, digits, _ - .');
     if (models(this).has(a.name) && !a.overwrite) throw new Error(`Model "${a.name}" exists (overwrite:true replaces it; art_model update changes it)`);
@@ -794,7 +806,7 @@ export const MODEL_OPS = {
     if (s.rig) next += `. Rig: pose {name, pose, parts:{<node>:{rot,at}}}, animate {name, clip, keys:[{pose|parts, t}]}, preview {name, clip, view:"fp"|"side"}, render {name, canvas, clip} = pixel sprites`;
     // origin "auto" keeps part coordinates (kit pieces snap to the grid); a standalone prop or vehicle
     // that is off-centre is easier to place in an engine with origin:"bottom"
-    if (def.origin === 'auto' && s.origin === 'parts' && !built.scene) {
+    if (def.origin === 'auto' && s.origin === 'parts' && !built.scene && !allPlants(def)) { // a plant stands on its own base point (a trunk that leans is off-centre on purpose)
       const { min, max } = s.bounds_px ?? s.bounds_m, cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2, tol = s.bounds_m ? 0.5 / UNITS_PER_METRE : 0.5;
       if (Math.abs(cx) > tol || Math.abs(cz) > tol || Math.abs(min[1]) > tol) next += `. Not centred (bbox centre x ${r4(cx)}, z ${r4(cz)}, bottom y ${r4(min[1])}): for a prop / ship / vehicle use update {name:"${def.name}", origin:"bottom"} (centre on X/Z, bottom on y=0)`;
     }
@@ -802,12 +814,14 @@ export const MODEL_OPS = {
     // G1: one line naming the project style applied (models outside a styled project: no line)
     const ps = styleLine(this, def, s.triangles);
     if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, def, w));
-    return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(ps ? { project_style: ps } : {}), next };
+    const pv = variantsReply(def, built);
+    if (allPlants(def)) next += `. Plants: scatter it in a scene {type:"scatter", models:{"${def.name}":1}, ..}; export {name, wind:true} writes the sway data for packages/three applyWind`;
+    return { model: def.name, ...partsBrief(s, def.name), ...(pv ? { plant_variants: pv } : {}), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(ps ? { project_style: ps } : {}), next };
   },
   model_update(a0, source) {
     // scenes: undo:true (or a step count) restores the definition before the last update(s)
     if (a0.undo) {
-      const cur = getModel(this, a0.name);
+      const cur = storedModel(this, a0.name, 'update');
       const h = popHistory(modelDir(this), a0.name, a0.undo === true ? 1 : a0.undo);
       if (!h) throw new Error(`undo: no earlier version of "${a0.name}" (scene updates are remembered, up to 20)`);
       const back = { ...h.def, created: cur.created ?? h.def.created };
@@ -817,7 +831,7 @@ export const MODEL_OPS = {
       return { model: back.name, undone: true, history_left: h.left, ...partsBrief(s, back.name) };
     }
     const a = withUnwrap(a0, false, models(this).get(a0.name));
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'update');
     // scenes: an unknown update field is an error (a typo would otherwise do nothing)
     if (isScene(def)) {
       if (a0.redo !== undefined) throw new Error('update: there is no redo (undo:true steps back one scene update; to go forward again, repeat the update)');
@@ -843,7 +857,8 @@ export const MODEL_OPS = {
     const editNotes = PATCH_NOTES.splice(0);
     const ps = styleLine(this, next, s.triangles);
     if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
-    return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
+    const pv = variantsReply(next, built);
+    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -854,7 +869,7 @@ export const MODEL_OPS = {
   },
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
-    const raw = getModel(this, a.name);
+    const raw = storedModel(this, a.name, 'pose');
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');
@@ -876,7 +891,7 @@ export const MODEL_OPS = {
   },
   /** Store an animation clip: keys [{pose|parts, t (s), ease?}], loop?, events?:[{t, name}], duration?. keys:null deletes it. */
   model_animate(a, source) {
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'animate');
     if (a.hold) return holdAnimate(this, def, a, source);
     if (def.skeleton) return skelAnimate(this, BASE, def, a, source);
     if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name (e.g. "reload_empty")');
@@ -1081,7 +1096,7 @@ export const MODEL_OPS = {
     return { models: [...models(this).values()].sort((x, y) => (y.updated || 0) - (x.updated || 0)).map((m) => ({ name: m.name, parts: m.parts.length, types: [...new Set(m.parts.map((p) => p.type))], project: m.project, updated: m.updated })), part_types: Object.keys(PART_DOCS) };
   },
   model_delete(a, source) {
-    const def0 = getModel(this, a.name);
+    const def0 = storedModel(this, a.name, 'delete');
     // the atlas canvas is user paint: it stays (named in the reply)
     const uvc = def0.unwrap && typeof def0.unwrap === 'object' && def0.unwrap.canvas ? def0.unwrap.canvas : `${a.name}_uv`;
     const kept = this.docs.get(uvc)?.meta?.uv?.model === a.name ? { atlas_kept: `${uvc} (art_canvas {canvas:"${uvc}", action:"delete"} removes it)` } : {};
@@ -1108,7 +1123,7 @@ export const MODEL_OPS = {
    * material (parts use it by material:"<name>"; a material named like a canvas applies to its faces).
    */
   model_material(a, source) {
-    const def = getModel(this, a.name);
+    const def = storedModel(this, a.name, 'material');
     const r = materialOp(def, a);
     if (r.list) {
       const built = build(this, def);
@@ -1501,6 +1516,9 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   meshes = meshes.map((m) => ({ ...m, groups: [...m.groups] })); // group iterators -> arrays (read twice below)
   const v2 = exportV2(def, built, args, { meshes, nodes, ext, scale, file, info });
   if (v2) meshes = v2.meshes;
+  // E4 plants: export {wind:true} writes _WIND = [sway weight, flutter] on plant primitives (packages/three applyWind)
+  const windPrims = args.wind ? windAttributes(meshes) : 0;
+  if (args.wind) kitResult.wind = windPrims ? { primitives: windPrims, attribute: '_WIND [sway weight 0 base..1 top, flutter 0 trunk..1 foliage]', runtime: 'packages/three applyWind(scene)' } : 'no plant materials in this export: nothing written';
   if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
   const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, ...(atlas ? atlasPalette(engine, def0) : {}), name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
@@ -1516,7 +1534,7 @@ function uvExtras(engine, built) {
 }
 /** The cohesion report an export checks (multi-part textured models only), or null when it does not check the model. */
 function cohesionOf(engine, def, built) {
-  if (built.mesh.faces.length > 5000) return null;
+  if (built.mesh.faces.length > 5000 || allPlants(def)) return null; // plants: shared ramp textures by design
   const parts = new Set();
   for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) parts.add(f.pi);
   if (parts.size < 2 && !def.unwrap) return null;

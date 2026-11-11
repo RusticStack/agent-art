@@ -332,6 +332,14 @@ export const LENGTHS = {
   ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
+  // E4 vegetation (src/plants): heights, widths, radii, ground lines and outlines
+  // (height / width: aliases of h / w)
+  tree: { h: 'n', w: 'n', r: 'n', height: 'n', width: 'n' },
+  shrub: { h: 'n', w: 'n', height: 'n', width: 'n' },
+  hedge: { h: 'n', w: 'n', height: 'n', width: 'n', path: 'vv' },
+  flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', height: 'n', width: 'n', outline: 'vv', kerb: { h: 'n', w: 'n' } },
+  grass: { h: 'n', w: 'n', height: 'n', width: 'n' },
+  potted_plant: { h: 'n', height: 'n', pot: { h: 'n', r: 'n' } },
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -414,6 +422,13 @@ export const NOT_LENGTH = {
   glazing: ['hull', 't', 'u', 'cols', 'rows'],
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
+  // E4 vegetation: degrees, counts, fractions, names, colours, flags
+  tree: ['lean', 'branches', 'age', 'fullness', 'blossom', 'detail', 'variants', 'palette', 'colors', 'shading'],
+  shrub: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'blossom'],
+  hedge: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'blossom', 'smooth'],
+  flower_bed: ['fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'kerb.color'],
+  grass: ['fullness', 'detail', 'variants', 'palette', 'colors', 'blades', 'shading'],
+  potted_plant: ['plant', 'fullness', 'detail', 'variants', 'palette', 'colors', 'shading', 'pot.color', 'pot.shape'],
   // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
   airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
   ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],
@@ -806,7 +821,7 @@ export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
   model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky', 'env'] }, // env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
-  model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
+  model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale', 'wind'] }, // scale: refused in smooth; wind: a flag (E4 plants)
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },

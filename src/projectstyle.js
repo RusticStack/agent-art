@@ -397,6 +397,31 @@ const MEMO = new WeakMap();
 const SKEY = new WeakMap();
 /** The style's content as a string (cached per stored style object). */
 function styleKey(st) { let k = SKEY.get(st); if (!k) { k = JSON.stringify(st); SKEY.set(st, k); } return k; }
+/** E4 plant part types (src/plants/plants.js PLANT_TYPES). */
+export const PLANT_PART_TYPES = new Set(['tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant']);
+/** Plant colors keys (src/plants: canonical name and its G1 alias) and the project role that fills each. */
+const PLANT_COLOR_ROLES = [['trunk', 'bark', 'bark'], ['leaf', 'foliage', 'foliage'], ['leaf_alt', 'foliage_alt', 'foliage_alt'], ['blossom', null, 'blossom']];
+/**
+ * A plant part in a styled project: colors default to the project's plant roles (bark, foliage, foliage_alt,
+ * blossom; a bed's second flower = the accent) unless the part names a palette or sets that colour itself
+ * (either name); kerb / pot without a colour take @base. Returns the part itself when nothing changes.
+ */
+function plantDefaults(q, roles) {
+  let out = q;
+  const edit = () => (out === q ? (out = { ...q }) : out);
+  if (q.palette === undefined) {
+    const own = q.colors && typeof q.colors === 'object' && !Array.isArray(q.colors) ? q.colors : null;
+    if (own || q.colors === undefined) {
+      const c = { ...(own || {}) };
+      for (const [k, alias, role] of PLANT_COLOR_ROLES) if (c[k] === undefined && (alias === null || c[alias] === undefined) && roles[role]) c[k] = roles[role];
+      if (c.accent === undefined && own?.blossom === undefined && roles.accent) c.accent = roles.accent;
+      edit().colors = c;
+    }
+  }
+  if (q.type === 'flower_bed' && (q.kerb === true || (q.kerb && typeof q.kerb === 'object' && !Array.isArray(q.kerb) && q.kerb.color === undefined))) edit().kerb = { ...(q.kerb === true ? {} : q.kerb), color: roles.base };
+  if (q.type === 'potted_plant' && (q.pot === undefined || (q.pot && typeof q.pot === 'object' && !Array.isArray(q.pot) && q.pot.color === undefined))) edit().pot = { ...(q.pot || {}), color: roles.base };
+  return out;
+}
 /** Kit assemblies with a glow colour (kitparts.js: engine and thruster nozzles, wing pod lights). */
 const GLOW_TYPES = new Set(['engine', 'thruster', 'wing']);
 /**
@@ -467,6 +492,9 @@ export function resolveDef(def, P) {
     let q = walk(p, res);
     // engine / thruster / wing-pod glow: the project's emissive (outside a project the kit's #7fd8ff stays)
     if (GLOW_TYPES.has(q.type) && (q.type !== 'wing' || q.vtol) && q.glow === undefined) { q = q === p ? { ...p } : q; q.glow = roles.emissive; }
+    // E4 plants: without a palette of their own they take the project's plant roles (explicit colors win), and
+    // a planter kerb / pot without a colour takes the base
+    if (PLANT_PART_TYPES.has(q.type)) { const pq = plantDefaults(q, roles); if (pq !== q) q = pq; }
     if (bev && BEVEL_PART_TYPES.has(q.type) && q.bevel === undefined && q.boolean === undefined && q.holes === undefined && q.broken === undefined && q.voxel === undefined && q.style === undefined && !q.hard) { q = q === p ? { ...p } : q; q.bevel = { ...bev }; nBev++; }
     return q;
   });
@@ -551,7 +579,7 @@ export function styledDef(engine, def) {
 }
 
 /** Does the model use a plant role (then plant colours count as project colours for it)? */
-export const usesPlants = (def) => /"@(?:[a-z][a-z0-9_]*\.)?(?:foliage|foliage_alt|blossom|bark)"/.test(JSON.stringify(def?.parts || []));
+export const usesPlants = (def) => (def?.parts || []).some((p) => p && PLANT_PART_TYPES.has(p.type)) || /"@(?:[a-z][a-z0-9_]*\.)?(?:foliage|foliage_alt|blossom|bark)"/.test(JSON.stringify(def?.parts || []));
 /** Raw colour strings of a definition's parts (not roles, not canvases): [{hex, part}]. */
 export function rawColours(def) {
   const out = [];

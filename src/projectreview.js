@@ -128,9 +128,10 @@ export function projectStyleOps(I) {
       };
       if (a.sheet !== undefined && a.sheet !== true && a.sheet !== false && a.sheet !== 'software') throw new Error(`review: sheet must be false (no contact sheet), "software" (the software preview) or true (the default), got ${JSON.stringify(a.sheet)}`);
       if (a.sheet === false) return { ...out, next: tail() };
-      // ---- contact sheet: the page's models, one camera angle, one lighting, one backdrop ----
+      // ---- contact sheet: the page's models, one camera angle, one lighting, one backdrop (a fixed neutral studio;
+      // env:null: never a scene's E6 environment, so every model is seen alike) ----
       const shots = page.map((r) => {
-        try { return Promise.resolve(I.preview(this, { name: r.d.name, views: ['iso'], size: SHEET_SIZE, lighting: 'studio', background: BACKDROP, ...(a.sheet === 'software' ? { renderer: 'software' } : {}) })).then((v) => ({ r, v }), (e) => ({ r, e })); } catch (e) { return Promise.resolve({ r, e }); }
+        try { return Promise.resolve(I.preview(this, { name: r.d.name, views: ['iso'], size: SHEET_SIZE, lighting: 'studio', background: BACKDROP, env: null, ...(a.sheet === 'software' ? { renderer: 'software' } : {}) })).then((v) => ({ r, v }), (e) => ({ r, e })); } catch (e) { return Promise.resolve({ r, e }); }
       });
       return Promise.all(shots).then((res) => {
         const items = [];

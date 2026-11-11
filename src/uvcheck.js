@@ -21,7 +21,7 @@ export const partLabel = (def, pi) => { if (pi === undefined || pi === null) ret
 function densities(mesh) {
   const faces = [];
   for (const g of mesh.groups.values()) {
-    if (g.overlay || !g.faces || g.tex.width * g.tex.height <= 1) continue;
+    if (g.overlay || !g.faces || g.tex.plant || g.tex.width * g.tex.height <= 1) continue; // plant ramps have no texel density
     const TW = g.tex.width, TH = g.tex.height;
     for (const f of g.faces) {
       let A3 = 0, A2 = 0;
@@ -158,7 +158,7 @@ function touching(built) {
 /** Textured parts (texture > 1x1) of a built model. */
 export function texturedParts(built) {
   const s = new Set();
-  for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) s.add(f.pi);
+  for (const g of built.mesh.groups.values()) if (!g.overlay && g.faces && !g.tex.plant && g.tex.width * g.tex.height > 1) for (const f of g.faces) if (f.pi !== undefined) s.add(f.pi); // plant ramps: no seams to fix (E4)
   return s;
 }
 
