@@ -330,3 +330,38 @@ test('review 8+9: segments works or errors; zero-length and self-crossing paths,
   assert.equal(w.h_m, 3.4);
   assert.equal(w.top_m, 3.52);
 });
+
+test('G1 project style: ring_plaza re-skins in clean_frontier and corporate_orbital and passes the style check; outside a project nothing changes', async () => {
+  const t = helpText({ topic: '3d', section: 'architecture' });
+  const lines = t.split('\n'), i = lines.findIndex((l) => l.startsWith('{"action":"create"'));
+  const create = JSON.parse(lines.slice(i, i + 5).join('\n'));
+  const e = engineAt('style');
+  const plain = await e.run('model_create', { ...create, name: 'rp_plain', unwrap: false });
+  const mats = {};
+  for (const preset of ['clean_frontier', 'corporate_orbital']) {
+    await e.run('project_create', { name: `p_${preset}`, style: preset });
+    const c = await e.run('model_create', { ...create, name: `rp_${preset}`, project: `p_${preset}`, unwrap: false });
+    mats[preset] = c.materials;
+    assert.equal(c.triangles, plain.triangles, `${preset}: same shapes`);
+    assert.notDeepEqual(c.materials, plain.materials, `${preset}: re-skinned`);
+    assert.ok(c.materials.some((m) => /_glass$/.test(m)), 'glass stays its own material');
+    const cr = await e.run('asset_critique', { name: `rp_${preset}` });
+    assert.equal(cr.verdict, 'pass', JSON.stringify(cr.issues.filter((x) => x.severity !== 'info')));
+    assert.ok(!cr.issues.some((x) => x.id === 'style' && x.severity !== 'info'), 'clean on the style check');
+  }
+  assert.notDeepEqual(mats.clean_frontier, mats.corporate_orbital, 'the two presets differ');
+  // outside a project: the E2 colours (and an explicit colour wins inside one)
+  assert.ok(plain.materials.includes('color__eeece6') && plain.materials.includes('color__2a9d98'));
+  const own = await e.run('model_create', { name: 'own', style: 'smooth', class: 'structure', project: 'p_clean_frontier', unwrap: false, parts: [{ type: 'kerb', r: 3, color: '#123456' }] });
+  assert.ok(own.materials.includes('color__123456'), 'an explicit colour wins over the role');
+});
+
+test('look: rib blades taper toward their lower edge; soffit:"beam" frames a flat underside', () => {
+  const r = built({ type: 'platform', shape: 'ring', r: 10, inner: 5, under: 'ribs', depth: 2 });
+  closedOutward(drawn(r), 'tapered ribs');
+  const b = built({ type: 'platform', r: 8, under: 'pylons', depth: 3, soffit: 'beam' });
+  closedOutward(drawn(b), 'soffit beam');
+  assert.ok(b.parts[0].triangles > built({ type: 'platform', r: 8, under: 'pylons', depth: 3 }).parts[0].triangles, 'the beam adds geometry');
+  assert.ok((built({ type: 'platform', r: 8, soffit: 'beam' }).parts[0].notes || []).some((n) => /keel has no flat underside/.test(n)), 'a keel says why there is no beam');
+  assert.throws(() => built({ type: 'platform', r: 8, soffit: 'coffer' }), /soffit must be "plain" \| "beam"/);
+});

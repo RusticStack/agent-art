@@ -391,14 +391,15 @@ export function lathe(m, tex, a, b, prof, sides) {
 /**
  * A side profile [[u, y], ..] (closed, any winding) extruded th across: the plane through O spanned by U
  * (horizontal) and world up, thickness along W. Ribs, fins, keels. ch > 0 chamfers the two flat faces'
- * rims by ch (45 degrees), so the blade has no razor edge.
+ * rims by ch (45 degrees), so the blade has no razor edge. taper(p) scales the thickness at profile point p
+ * (a member that thins toward its tip).
  */
-export function prism2d(m, tex, prof0, O, U, W, th, ch = 0) {
+export function prism2d(m, tex, prof0, O, U, W, th, ch = 0, taper = null) {
   const prof = area2(prof0) < 0 ? prof0.slice().reverse() : prof0;
   // a thin or folded profile takes a smaller chamfer (half its safe inset), never an inverted rim
   const c = ch > 0 ? Math.max(0, Math.min(ch, th * 0.4, maxOffset(prof) * 0.5)) : 0;
   const ins = c > 0 ? offsetPoly(prof, c) : prof;
-  const at = (p, w) => add(O, add(add(mul(U, p[0]), mul(Y, p[1])), mul(W, w)));
+  const at = (p, w) => add(O, add(add(mul(U, p[0]), mul(Y, p[1])), mul(W, taper ? w * taper(p) : w)));
   const tris = triangulate(prof);
   // the profile plane's own normal: U x Y; front face along +W when W agrees with it
   const pn = cross(U, Y), sgn = dot(pn, W) >= 0 ? 1 : -1;

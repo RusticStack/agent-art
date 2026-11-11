@@ -47,6 +47,8 @@ function edgesOf(a) {
   const b = a.bevel;
   if (b === undefined || b === null || b === 'auto' || b === true) return { mode: 'auto' };
   if (b === false || b === 0 || b === 'none') return { mode: 'off' };
+  // a project style's bevel (G1 styleBevel: {_auto, floor, rel}): the class rounding at the project's floor and share
+  if (typeof b === 'object' && b._auto) return { mode: 'auto', floor: Number(b.floor) || 0, rel: Number(b.rel) || 0 };
   if (typeof b === 'object') return { mode: 'w', w: numL(b.width, 0, 'bevel.width', { min: 0 }) };
   if (typeof b === 'string') throw new Error(`bevel must be "auto", a width, {width} or false (got ${JSON.stringify(b)})`);
   return { mode: 'w', w: numL(b, 0, 'bevel', { min: 0 }) };
@@ -55,7 +57,7 @@ function edgesOf(a) {
 function er(E, thin, dflt = 0) {
   if (E.mode === 'off') return Math.min(0.001 * U, thin * 0.05);
   if (E.mode === 'w') return Math.max(Math.min(E.w, 0.45 * thin), Math.min(0.001 * U, thin * 0.05));
-  return Math.min(Math.max(dflt, (AUTO_FLOOR_M[curClass()] ?? 0.006) * U), 0.45 * thin);
+  return Math.min(Math.max(dflt, E.floor ?? (AUTO_FLOOR_M[curClass()] ?? 0.006) * U, (E.rel ?? 0) * thin), 0.45 * thin);
 }
 /** Role textures of a part: main, accent, dark and a glass material (its own glTF material). */
 function roles(a, ctx, main = ARCH_COLORS.color) {
@@ -296,6 +298,18 @@ export function platform(a, ctx) {
     keelInfo = { depth_m: m3(depth), bottom_inset_m: m3(lastOff) };
   }
   layeredSolid(m, layers, { top: layers[0].tex === R.accent ? R.main : R.main, bottom: bottomTex });
+  // soffit:"beam": an accent ring beam under a flat underside, 0.5 m in from every edge (holes too), so the
+  // underside reads as framed, not a flat slab; a keel has no flat underside to frame
+  const soffit = oneOf(a.soffit, 'plain', ['plain', 'beam'], 'soffit');
+  if (soffit === 'beam') {
+    if (under === 'keel' && depth > 0) notes.push('soffit "beam": a keel has no flat underside to frame (under:"ribs" | "pylons" | "none" do)');
+    else {
+      const bwS = 0.3 * U, bhS = Math.min(0.3 * U, Math.max(0.12 * U, t * 0.4)), rb = er(E, bhS, 0.04 * U);
+      const loopsB = maxInset(base) > 0.9 * U ? offsetLoops(base, 0.5 * U) : [];
+      if (!loopsB.length) notes.push('soffit "beam": the deck is too narrow for a ring beam 0.5 m in from its edge');
+      for (const L of loopsB) vsweep(m, R.accent, L.map((q) => P3(q, -t + 0.01 * U)), () => rrect(bwS, bhS, rb, 2, -bhS / 2), { closed: true });
+    }
+  }
   // ribs / pylons under a flat underside (y = -t)
   const yU = -t;
   let memberInfo = null;
@@ -316,6 +330,8 @@ export function platform(a, ctx) {
     if (res.some((p) => p[1] === gY)) ribsGrounded = true;
     return res;
   };
+  // rib blades thin toward their lower edge (to 55 % of the root thickness at full depth): shaped members, not plates
+  const ribTaper = (q) => 1 - 0.45 * Math.max(0, Math.min(1, (yU - q[1]) / Math.max(1e-9, depth)));
   if (under === 'ribs' && depth > 0) {
     const rw = 0.22 * U, list = [];
     if (ringy) {
@@ -327,7 +343,7 @@ export function platform(a, ctx) {
         const prof2 = [[0, yU + 0.01 * U]];
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * wd; prof2.push([u, yU - depth * (0.3 + 0.7 * Math.sin((Math.PI * u) / wd))]); }
         prof2.push([wd, yU + 0.01 * U]);
-        prism2d(m, R.main, grounded(prof2), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U));
+        prism2d(m, R.main, grounded(prof2), mul(dir, r0), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U), ribTaper);
         list.push(ang);
       }
       memberInfo = { ribs: n, ...(ribsGrounded ? { grounded: true } : {}) };
@@ -351,7 +367,7 @@ export function platform(a, ctx) {
         for (let j = 0; j <= 8; j++) { const u = (j / 8) * Lr; prof2.push([u, yU - depth * (0.15 + 0.85 * Math.sin(((Math.PI / 2) * u) / Lr))]); }
         prof2.push([Lr, yU + 0.01 * U]);
         const dir = [D[0], 0, D[1]];
-        prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U));
+        prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U), ribTaper);
       }
       const hubY = yW - t > 0.05 * U && yU - depth * 1.08 < thr ? gY : yU - depth * 1.08;
       frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], hubY, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));

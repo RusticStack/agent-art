@@ -434,7 +434,7 @@ export const NOT_LENGTH = {
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
   // E2 curved architecture: shape words, degrees (arc, gaps, bank, twist), fractions (taper, glass_ratio, setbacks), counts, flags, colours
-  platform: ['shape', 'arc', 'edge', 'under', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
+  platform: ['shape', 'arc', 'edge', 'under', 'soffit', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
   arc_beam: ['arc', 'section', 'glass_color'],
   colonnade: ['arc', 'closed', 'curve', 'shaft', 'base', 'capital', 'beam', 'instanced', 'glass_color'],
   canopy_roof: ['arc', 'closed', 'curve', 'taper', 'bank', 'end', 'panels', 'underside', 'ribs', 'supports', 'side', 'support_every', 'glass_color'],
