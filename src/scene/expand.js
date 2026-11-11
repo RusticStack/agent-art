@@ -21,6 +21,7 @@ import { expandDef } from '../kitparts.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { knownOptions, nearestOption, unknownMessage } from '../model/options.js';
 import { resolveEnvironment } from '../preview3/envpresets.js';
+import { checkVista } from '../preview3/vistapresets.js';
 import { rng, pointInPoly, polyBounds, nearestOnPolyline, catmull, polylineSampler, meshTris, trisBounds, boxUnder, worldTriSet, heightAt, topFlags, withoutFlagged, walkQuads, worldQuads, walkHeightAt } from './geom.js';
 
 /** Placement fields that make a model part a scene placement (any of them, or a group / scatter part, or def.scene). */
@@ -46,7 +47,7 @@ function poly2(v, what) {
 }
 
 // ---------- known fields (unknown ones are errors with "did you mean") ----------
-const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment']);
+const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment', 'vista']);
 const PATH_KEYS = new Set(['name', 'points', 'width', 'spline', 'walkable']);
 const REGION_KEYS = new Set(['name', 'polygon', 'open']);
 const GROUP_KEYS = new Set(['type', 'name', 'id', 'at', 'cell', 'rotate', 'turn', 'yaw', 'scale', 'repeat', 'mirror', 'parts', 'hidden', 'notes', 'overrides']);
@@ -74,7 +75,7 @@ export function checkKeys(o, known, what) {
 
 // ---------- the scene block: ground, seed, paths, regions, zones, open ----------
 /** def.scene -> {ground, seed, paths:[{name, pts, width}], regions:[{name, poly}], zones:[{name, poly}], open:[{poly}|{path}]} (model units). */
-export function normSceneSpec(sc) {
+export function normSceneSpec(sc, roles = null) {
   const s = sc && typeof sc === 'object' && !Array.isArray(sc) ? sc : {};
   checkKeys(s, SCENE_KEYS, 'scene');
   const paths = [].concat(s.paths ?? []).map((pth, i) => normPath(pth, i));
@@ -93,7 +94,20 @@ export function normSceneSpec(sc) {
   }
   // environment (E6): a time of day for the runtime ({preset, ...overrides} or a preset name), checked here, written to the export
   const environment = s.environment === undefined || s.environment === null ? null : sceneEnvironment(s.environment);
-  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment };
+  // vista (E7): the far view for the runtime (clouds, skyline, traffic), checked here, written to the export with the project's colours
+  const vista = s.vista === undefined || s.vista === null || s.vista === false ? null : sceneVista(s.vista, num(s.seed, 1), roles);
+  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment, ...(vista ? { vista } : {}) };
+}
+/** scene.vista -> the block the export writes ({seed, ...}; skyline colours from the project roles where not given). */
+function sceneVista(v, seed, roles) {
+  try { checkVista(v); } catch (err) { throw new Error(`scene.${err.message.replace(/^a vista/, 'vista')}`); }
+  const spec = { seed, ...(v === true ? {} : v) };
+  if (roles && spec.skyline !== false) {
+    const sk = spec.skyline && typeof spec.skyline === 'object' ? spec.skyline : {};
+    const colors = { ...Object.fromEntries(['base', 'secondary', 'accent', 'glass'].filter((k) => roles[k]).map((k) => [k, roles[k]])), ...(sk.colors || {}) };
+    spec.skyline = { ...sk, colors };
+  }
+  return spec;
 }
 /** scene.environment -> the block the export writes ({preset | time, ...overrides}), validated by the runtime's own rules. */
 function sceneEnvironment(e) {
@@ -200,7 +214,7 @@ export function normScatter(s, i) {
  */
 export function planScene(def, upm = unitsPerMetre(def)) {
   const grid = Number(def.grid ?? 32);
-  const spec = normSceneSpec(def.scene);
+  const spec = normSceneSpec(def.scene, def._project_roles);
   const items = [], names = new Map(), counters = new Map(), scoped = new Map(), typed = new Set(), notes = [];
   const next = (key) => { const n = (counters.get(key) || 0) + 1; counters.set(key, n); return n; };
   /** soft = a group copy name (beds_2): kept only while no placement takes the name. */
