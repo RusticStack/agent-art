@@ -15,6 +15,13 @@
 //     (no false fails)
 //   - the expected outcome (expect[name]): the final verdict, at most `rounds` rounds, at least `cmds`
 //     verified commands applied
+//   - THE RIG RULE: no applied command moves, resizes, retypes or joins a rig-bound part (a rig node,
+//     a part with a parent, a socket / clip / pose target); a command on an arrayed / mirrored part
+//     says "all N copies"
+//   - only a command holds a runnable call: advice, unverified and not-examined fixes (and `next`
+//     when the first issue has no command) are words
+//   - no issue of the same part and copy grows after an applied command (its depth / gap / area /
+//     share up by more than 5% + a sampling slack)
 import { runTool } from '../../src/mcp.js';
 import { PART_DOCS, PART_COMMON } from '../../src/model3d.js';
 import { ASSEMBLIES } from '../../src/kitparts.js';
@@ -27,6 +34,22 @@ const bad = (r) => r.issues.filter((x) => x.severity === 'error' || x.severity =
 /** Every error / warning of a reply (shown or not): the progress counts. */
 const badCount = (r) => Object.values(r.progress || {}).reduce((s, p) => s + p.issues, 0);
 const centre = (b) => [0, 1, 2].map((k) => (b.mn[k] + b.mx[k]) / 2);
+/** Rig-bound part names of a stored model (the rule of fixes.js rigBound, from the definition). */
+const rigNames = (def) => {
+  const s = new Set();
+  const j = JSON.stringify([def.sockets ?? null, def.clips ?? null, def.poses ?? null]);
+  for (const p of def.parts || []) {
+    if (!p || p.name === undefined) continue;
+    if (p.parent !== undefined && p.parent !== null) { s.add(String(p.name)); s.add(String(p.parent)); }
+    if (j.includes(JSON.stringify(p.name))) s.add(String(p.name));
+  }
+  return s;
+};
+/** Fields a command may change on a rig-bound part (looks only). */
+const RIG_SAFE = new Set(['bevel', 'caps', 'color', 'material', 'texture', 'emissive', 'smooth']);
+const CALL = /art_model (update|remesh) \{/;
+const MAG = { interpenetration: 'depth', floating: 'gap', z_fighting: 'area', sharp_edges: 'share', open_mesh: 'open_len' };
+const issueKey = (x) => `${x.id}|${JSON.stringify(x.part ?? [...(x.parts || [])].map(String).sort())}|${JSON.stringify(x.copy ?? x.copies ?? null)}`;
 const sizeOf = (b) => Math.max(...[0, 1, 2].map((k) => b.mx[k] - b.mn[k]));
 
 /** relaxed JSON (bare keys) of the first art_model call in a fix text */
@@ -51,7 +74,7 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
     if (only && !only.includes(name)) continue;
     const fail = (msg) => fails.push(`${name}: ${msg}`);
     const parts = Array.isArray(m) ? m : m.parts, extra = Array.isArray(m) ? {} : m.extra || {};
-    let r = null, rounds = 0, cmds = 0, prev = null;
+    let r = null, rounds = 0, cmds = 0, prev = null, prevR = null;
     const scores = [], stated = new Set();
     try {
       make(e, name, parts, extra);
@@ -65,6 +88,20 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
         // the applied command's promise: this critique is its re-check
         if (prev && (r.score !== prev.verified.score_after || badCount(r) !== prev.verified.issues_after)) fail(`round ${rounds}: verified ${JSON.stringify(prev.verified)} but the re-critique shows score ${r.score}, ${badCount(r)} issues`);
         const top = bad(r)[0];
+        // only a command holds a runnable call
+        for (const x of r.issues) if (x.fix_kind !== 'command' && CALL.test(String(x.fix))) fail(`round ${rounds}: ${x.fix_kind} holds a call: ${String(x.fix).slice(0, 140)}`);
+        if (top && top.fix_kind !== 'command' && CALL.test(r.next)) fail(`round ${rounds}: next holds a call for an issue without a command`);
+        // no issue of the same part and copy grew after the last applied command
+        if (prevR) {
+          const slack = (r.metrics.floating?.tolerance ?? 0.16) / 4;
+          const before = new Map(bad(prevR).map((x) => [issueKey(x), x]));
+          for (const x of bad(r)) {
+            const b = before.get(issueKey(x)), k = MAG[x.id];
+            if (!b || typeof x.measure?.[k] !== 'number' || typeof b.measure?.[k] !== 'number') continue;
+            const sl = k === 'gap' || k === 'share' ? 1e-6 : slack;
+            if (x.measure[k] > b.measure[k] * 1.05 + sl) fail(`round ${rounds}: ${issueKey(x)} grew ${b.measure[k]} -> ${x.measure[k]}`);
+          }
+        }
         if (recheckAll) {
           for (const x of r.issues.filter((y) => y.fix_kind === 'command' && y !== top)) {
             const copy = `${name}__v`;
@@ -83,8 +120,12 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
         if (JSON.stringify(firstCall(top.fix)) !== JSON.stringify(JSON.parse(JSON.stringify(args)))) fail(`round ${rounds}: the fix text is not the apply call: ${top.fix.slice(0, 160)}`);
         // plain words first: what changes (and where to) before the call
         if (/^art_model/.test(top.fix) || !/^[a-z"]/.test(top.fix)) fail(`round ${rounds}: the command does not say what changes: ${top.fix.slice(0, 120)}`);
+        const rig = rigNames(e.models.get(name));
         for (const [k, patch] of Object.entries(args.set || {})) {
           if (patch === null) { fail(`round ${rounds}: a command deletes part ${k}`); continue; }
+          if (rig.has(String(k)) && Object.keys(patch).some((f) => !RIG_SAFE.has(f))) fail(`round ${rounds}: a command changes rig-bound ${k} (${Object.keys(patch).join(', ')})`);
+          const sp = e.models.get(name).parts.find((p, i) => p && (String(p.name) === k || String(i) === k));
+          if (sp && (sp.array || (sp.mirror !== undefined && sp.mirror !== null && sp.mirror !== false)) && !/all \d+ copies/.test(top.fix)) fail(`round ${rounds}: a command on arrayed / mirrored ${k} does not say "all N copies": ${top.fix.slice(0, 140)}`);
           const cur = e.run('model_info', { name }).parts_def.find((p, i) => p.name === k || String(i) === k);
           if (!cur) { fail(`part ${k} does not exist`); continue; }
           const type = patch.type ?? cur.type;
@@ -95,7 +136,7 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
         }
         await runTool(tool, args, call);
         cmds++; commands++;
-        prev = top;
+        prev = top; prevR = r;
         const h = JSON.stringify(e.models.get(name).parts);
         if (seen.has(h)) { fail(`round ${rounds} returns to an earlier state (a loop)`); break; }
         seen.add(h);
@@ -146,9 +187,11 @@ export async function runCorpus(e, corpus, { expect = {}, recheckAll = false, ma
         const full = crit(e, name, { full: true });
         const keptNames = full.issues.filter((x) => x.severity === 'info' && x.id === 'interpenetration').map((x) => new Set([...(x.parts || []), ...(x.similar?.parts || [])].map(String)));
         const kept = { has: (k) => { const [a, b] = k.split('|'); return keptNames.some((s) => s.has(a) && s.has(b)); } };
+        const keptFloat = new Set(full.issues.filter((x) => x.severity === 'info' && x.id === 'floating').flatMap((x) => [x.part, ...(x.parts || [])].map(String)));
         if (r.verdict === 'pass') {
           const o = oracle(after, getModel, tol);
-          if (o.detached.length) fail(`pass, but the oracle finds detached parts ${JSON.stringify(o.detached)}`);
+          const det = o.detached.filter((p) => !keptFloat.has(String(p)));
+          if (det.length) fail(`pass, but the oracle finds detached parts ${JSON.stringify(det)}`);
           const ov = o.overlaps.filter(([a, b]) => !kept.has(key(a, b)));
           if (ov.length) fail(`pass, but the oracle finds overlaps ${JSON.stringify(ov)}`);
           const zf = o.zfight.filter(([a, b]) => !kept.has(key(a, b)) && !o.overlaps.some(([c, d]) => key(c, d) === key(a, b)));

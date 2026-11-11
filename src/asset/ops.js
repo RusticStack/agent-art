@@ -16,7 +16,7 @@ export function critiqueBuild(I, engine, def, tex) {
   return { ...built, mesh, gpu: undefined };
 }
 
-/** I: {getModel(engine, name), build(engine, def, opts)} from modelops.js. */
+/** I: {getModel(engine, name), build(engine, def, opts), saveModel(engine, def, source, label)} from modelops.js. */
 export function assetOps(I) {
   return {
     /** art_asset critique {name, checks?, full?, offset?, part?, style?, class?, max_triangles?, budget_ms?} */
@@ -39,6 +39,20 @@ export function assetOps(I) {
       const r = runCritique(def, built, { ...a, started_at, build_ms, previous: this._critiqueProgress.get(key), rebuild: (d) => critiqueBuild(I, this, d, built.tex) });
       if (r.progress && !r.incomplete && a.offset === undefined && a.part === undefined) this._critiqueProgress.set(key, r.progress);
       return r;
+    },
+    /** art_asset allow {name, floating: [part names] | null}: kept on the model as critique.allow. */
+    asset_allow(a, source) {
+      const def = I.getModel(this, a.name);
+      if (a.floating !== null && !(Array.isArray(a.floating) && a.floating.every((s) => typeof s === 'string'))) throw new Error('allow: floating must be a list of part names (or null to clear)');
+      const names = (def.parts || []).map((p, i) => (p && p.name !== undefined ? String(p.name) : String(i)));
+      const bad = (a.floating || []).filter((s) => !names.includes(s));
+      if (bad.length) throw new Error(`allow: no part ${bad.map((s) => JSON.stringify(s)).join(', ')} in ${JSON.stringify(a.name)} (parts: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ', ...' : ''})`);
+      const next = { ...def };
+      const allow = { ...(def.critique?.allow || {}) };
+      if (a.floating === null || !a.floating.length) delete allow.floating; else allow.floating = [...new Set(a.floating)];
+      if (Object.keys(allow).length) next.critique = { ...(def.critique || {}), allow }; else delete next.critique;
+      I.saveModel(this, next, source, 'critique allow');
+      return { model: a.name, allow: next.critique?.allow ?? {}, next: `critique reports these parts as allowed by the author (no penalty): art_asset {action:"critique", name:${JSON.stringify(a.name)}}` };
     },
   };
 }

@@ -345,6 +345,125 @@ export const REVIEW3 = {
   ...ADV3,
 };
 
+// ---------- the fourth review's corpus (corpus4.mjs): rig parts, arrays, intended floating ----------
+const S4 = '#cccccc';
+/** Models the fourth review's models place (type:"model"): create these first. */
+export const SUBMODELS4 = {
+  screw4: [cyl3('shaft', [0, 0, 0], 0.5, 2.5, { bevel: 0.1 }), cyl3('cap', [0, 2.4, 0], 0.9, 0.6)],
+  bracket4: [box3('plate', [0, 0, 0], 6, 1, 6, { bevel: 0.2 }), { type: 'model', name: 's1', model: 'screw4', at: [-2, 0.2, -2] }, { type: 'model', name: 's2', model: 'screw4', at: [2, 0.2, 2] }],
+};
+const M4 = {
+  // 1. SMG: straight magazine seated 3 px deep, bolt (rig child) inside, barrel inserted 4 px, charging
+  // handle clip-animated through the receiver side, suppressor grazing the barrel tip 0.2 px, stock socket
+  smg: [
+    box3('receiver', [0, 0, 0], 6, 8, 30, { color: D, bevel: 0.5 }),
+    box3('magazine', [0, -11, 6], 3.5, 14, 6, { color: D, bevel: 0.4 }),
+    box3('bolt', [0, 4, -2], 2, 2, 12, { color: S4, bevel: 0.2, parent: 'receiver' }),
+    cyl3('barrel', [0, 4.5, 15], 1.1, 20, { rotate: [90, 0, 0], color: D }),
+    box3('charging_handle', [2.5, 5, -6], 4, 1.2, 1.2, { color: S4, bevel: 0.15 }),
+    cyl3('suppressor', [0, 4.5, 26.8], 1.8, 8, { rotate: [90, 0, 0], color: '#222222' }),
+    box3('grip', [0, -9, -9], 3.5, 10, 4.5, { rotate: [-18, 0, 0], color: D, bevel: 0.4 }),
+    box3('stock', [0, 1, -21], 4, 6, 12, { color: W, bevel: 0.5 }),
+    box3('sight', [0, 7.9, -8], 1.5, 2, 3, { color: D, bevel: 0.2 }),
+  ],
+  // 2. crate with bands wrapping it (array of 2) and handles sunk 0.3 px into the sides (mirrored)
+  crate_banded: [
+    box3('crate', [0, 0, 0], 20, 20, 20, { color: W, bevel: 0.6 }),
+    box3('band', [0, 3, 0], 20.6, 2, 20.6, { color: D, bevel: 0.2, array: { count: 2, step: [0, 12, 0] } }),
+    box3('handle', [10.7, 9, 0], 1.6, 2, 8, { color: D, bevel: 0.2, mirror: 'x' }),
+    box3('lid', [0, 20, 0], 20, 2, 20, { color: W, bevel: 0.4 }),
+  ],
+  // 3. door: frame, clip-animated panel inside the opening, hinges (array of 3) half in frame half in door
+  door_hinges: [
+    box3('frame_l', [-11, 0, 0], 2, 34, 4, { color: W, bevel: 0.3 }),
+    box3('frame_r', [11, 0, 0], 2, 34, 4, { color: W, bevel: 0.3 }),
+    box3('frame_top', [0, 34, 0], 24, 2, 4, { color: W, bevel: 0.3 }),
+    box3('panel', [0, 0.5, 0], 19.8, 33, 2, { color: '#996633', bevel: 0.2 }),
+    cyl3('hinge', [-10, 4, 1.2], 0.7, 3, { color: S4, array: { count: 3, step: [0, 12, 0] } }),
+    box3('knob', [8, 16, 1.3], 1, 1, 1, { color: S4, bevel: 0.1 }),
+  ],
+  // 4. character: parented limbs overlapping their sockets; belt flush with torso front (coplanar)
+  character: [
+    box3('pelvis', [0, 20, 0], 8, 4, 4, { color: '#333344', bevel: 0.4 }),
+    box3('torso', [0, 23.5, 0], 9, 11, 5, { color: '#4466aa', bevel: 0.5 }),
+    box3('head', [0, 34, 0], 6, 6, 6, { color: '#e0b090', bevel: 0.6, parent: 'torso' }),
+    box3('arm_l', [-6, 24, 0], 2.5, 10, 2.5, { color: '#4466aa', bevel: 0.3, parent: 'torso', pivot: [0, 10, 0], rotate: [0, 0, -8] }),
+    box3('arm_r', [6, 24, 0], 2.5, 10, 2.5, { color: '#4466aa', bevel: 0.3, parent: 'torso', pivot: [0, 10, 0], rotate: [0, 0, 8] }),
+    box3('leg_l', [-2, 0, 0], 3, 21, 3, { color: '#333344', bevel: 0.3, parent: 'pelvis' }),
+    box3('leg_r', [2.2, 0, 0], 3, 21, 3, { color: '#333344', bevel: 0.3, parent: 'pelvis' }),
+    box3('belt', [0, 23.5, 0.5], 9.2, 1.5, 4, { color: '#553311', bevel: 0 }),
+    box3('badge', [2, 30, 2.5], 1.5, 1.5, 0.4, { color: '#ffcc00' }),
+  ],
+  // 5. ship with arrayed ribs passing round the hull (hull through 8 rib rings) and antennas (array of
+  // 5) where only the first two sink into the dome
+  ship_ribs: [
+    box3('hull', [0, 0, 0], 20, 10, 60, { color: G3, bevel: 1 }),
+    box3('rib', [0, -0.5, -24], 21, 11, 1, { color: D, bevel: 0.2, array: { count: 7, step: [0, 0, 8] } }),
+    { type: 'revolve', name: 'dome', profile: [[0, 0], [5, 0], [4.33, 2.5], [2.5, 4.33], [0, 5]], segments: 16, at: [0, 10, 10], color: '#88aacc' },
+    box3('antenna', [-0.5, 13.5, 10], 0.6, 6, 0.6, { color: S4, array: { count: 5, step: [2.5, 0, 0] } }),
+    box3('fin', [0, 10, -26], 1.5, 8, 6, { color: G3, bevel: 0.3 }),
+  ],
+  // 6. deliberately floating: an orb with floating rune stones around it (some emissive)
+  floating_orb: [
+    box3('pedestal', [0, 0, 0], 10, 6, 10, { color: '#555566', bevel: 0.5 }),
+    { type: 'revolve', name: 'orb', profile: [[0, 0], [2.6, 1.5], [3, 3], [2.6, 4.5], [0, 6]], segments: 16, at: [0, 7, 0], color: '#66ccff' },
+    box3('rune', [6, 10, 0], 1.5, 2.5, 0.6, { color: '#aaccff', bevel: 0.1, array: { count: 4, rotate: [0, 90, 0], about: [0, 0, 0] } }),
+    box3('spark', [0, 16, 0], 0.8, 0.8, 0.8, { color: '#ffffaa', emissive: '#ffffaa' }),
+  ],
+  // 7. odd rotations: struts clipping a base and each other
+  odd_rot: [
+    box3('base', [0, 0, 0], 24, 4, 24, { color: G3, bevel: 0.5 }),
+    box3('strut_a', [5, 6, 3], 3, 14, 3, { rotate: [23, 41, -17], color: D, bevel: 0.3 }),
+    box3('strut_b', [-6, 5, -4], 2.5, 12, 2.5, { rotate: [-31, 12, 29], color: D, bevel: 0.3 }),
+    box3('beam', [0, 12, 0], 22, 2, 2, { rotate: [0, 37, 9], color: R, bevel: 0.25 }),
+  ],
+  // 8. nested models: a bracket (itself with nested screws) placed on a slab, one sunk 0.5 px
+  nested: [
+    box3('slab', [0, 0, 0], 24, 2, 12, { color: G3, bevel: 0.3 }),
+    { type: 'model', name: 'br1', model: 'bracket4', at: [-6, 2, 0] },
+    { type: 'model', name: 'br2', model: 'bracket4', at: [6, 1.5, 0] },
+  ],
+  // 9. fence: posts (array of 6) where only the first two sink into a rock
+  fence_rock: [
+    box3('ground', [0, -2, 0], 80, 2, 12, { color: '#556644' }),
+    box3('post', [-30, 0, 0], 2, 14, 2, { array: { count: 6, step: [12, 0, 0] }, color: W, bevel: 0.25 }),
+    box3('rock', [-24, 0, 0], 11, 6, 6, { color: '#777766', bevel: 1 }),
+    box3('rail', [0, 10, 1.4], 64, 1.5, 0.8, { color: W, bevel: 0.2 }),
+  ],
+  // 10. socketed magazine flush (coplanar) with the receiver bottom, clip-animated panel flush with its frame front
+  zf_socket: [
+    box3('receiver', [0, 0, 0], 6, 8, 30, { color: D, bevel: 0 }),
+    box3('mag', [0, -10, 5], 6, 10, 6, { color: D, bevel: 0 }),
+    box3('frame', [0, 0, 20], 24, 32, 3, { color: W, bevel: 0 }),
+    box3('panel', [0, 2, 20.5], 18, 26, 2, { color: '#996633', bevel: 0 }),
+  ],
+  // 11. merge:true with a beam through a block and a graze (H1: judge the built geometry)
+  merged_bits: [
+    box3('block', [0, 0, 0], 16, 16, 16, { bevel: 0.5 }),
+    box3('beam', [0, 6, 0], 40, 3, 3, { bevel: 0.3 }),
+    box3('cap', [0, 15.8, 0], 6, 2, 6, { bevel: 0.3 }),
+  ],
+  // 12. mirrored wings grazing the fuselage, engine pods (mirror) sunk into wing
+  plane_wings: [
+    box3('fuselage', [0, 0, 0], 6, 6, 40, { bevel: 1 }),
+    box3('wing', [10.8, 2, 0], 16, 1, 10, { mirror: 'x', bevel: 0.25 }),
+    cyl3('pod', [12, 0.4, 2], 1.5, 8, { rotate: [90, 0, 0], mirror: 'x' }),
+    box3('tail', [0, 6, -18], 1, 6, 4, { bevel: 0.2 }),
+  ],
+};
+const EXTRA4 = {
+  smg: { sockets: { stock_mount: { part: 'stock', at: [0, 4, -15] } }, clips: { cock: { keys: [{ t: 0, parts: { charging_handle: { at: [0, 0, 0] } } }, { t: 0.5, parts: { charging_handle: { at: [0, 0, -4] } } }] } } },
+  door_hinges: { clips: { open: { keys: [{ t: 0, parts: { panel: { rot: [0, 0, 0] } } }, { t: 1, parts: { panel: { rot: [0, -90, 0] } } }] } } },
+  character: { sockets: { hand_r: { part: 'arm_r', at: [0, 0, 0] } } },
+  zf_socket: { sockets: { mag_well: { part: 'mag', at: [0, 0, 0] } }, clips: { open: { keys: [{ t: 0, parts: { panel: { rot: [0, 0, 0] } } }, { t: 1, parts: { panel: { rot: [0, -90, 0] } } }] } } },
+  merged_bits: { merge: true },
+};
+/**
+ * The fourth review's corpus. ship_ribs: a bevel on the arrayed antennas makes copy 2's gap grow
+ * (the judge matches issues per copy: the label_judge mutant lets it through).
+ */
+export const REVIEW4 = Object.fromEntries(Object.entries(M4).map(([n, p]) => [n, EXTRA4[n] ? { parts: p, extra: EXTRA4[n] } : p]));
+
 /**
  * The expected outcome of every corpus model after the fix loop (critique3d-run.js): the final
  * verdict, at most `rounds` rounds, at least `cmds` verified commands applied, and the largest move of a
@@ -360,7 +479,7 @@ export const EXPECT = {
   beam_through: { verdict: 'pass', rounds: 1, cmds: 1 },
   plane_flush: { verdict: 'pass', rounds: 1, cmds: 1 },
   cut_pin: { verdict: 'fail', rounds: 0, cmds: 0 },
-  parented: { verdict: 'pass', rounds: 1, cmds: 1 },
+  parented: { verdict: 'pass', rounds: 0, cmds: 0 }, // the lid 0.5 px off its parent box is held by it (a rig joint): info, nothing to fix
   tube_through: { verdict: 'fail', rounds: 0, cmds: 0 },
   rims: { verdict: 'pass', rounds: 1, cmds: 1 },
   combined: { verdict: 'pass', rounds: 4, cmds: 4 },
@@ -403,22 +522,22 @@ export const EXPECT = {
   tower_gap: { verdict: 'pass', rounds: 1, cmds: 1 },
   gear_gap: { verdict: 'pass', rounds: 1, cmds: 1 },
   on_hull_float: { verdict: 'fail', rounds: 1, cmds: 1 },
-  radial_float: { verdict: 'pass', rounds: 2, cmds: 2 },
+  radial_float: { verdict: 'fail', rounds: 1, cmds: 1 }, // ends with advice: the floating radial ring is never snapped in (its at is the ring radius: a resize)
   union_stranded: { verdict: 'fail', rounds: 0, cmds: 0 },
   glass_sink: { verdict: 'needs_work', rounds: 0, cmds: 0 },
   rig_child_through: { verdict: 'pass', rounds: 0, cmds: 0 },
   wedged_lid: { verdict: 'pass', rounds: 2, cmds: 2 },
   rifle_basic: { verdict: 'pass', rounds: 15, cmds: 15, move: 0.4 }, // the floating scope group closes its gaps link by link: the mounts move 1 px (38% of their 2.6 px)
-  rifle_sockets: { verdict: 'pass', rounds: 4, cmds: 4, move: 0.45 }, // the barrel floats 10 px off the receiver along its own axis: closed by a floating fix (42% of its 24 px)
-  pistol: { verdict: 'pass', rounds: 7, cmds: 7 },
+  rifle_sockets: { verdict: 'pass', rounds: 2, cmds: 2, move: 0.45 }, // the barrel floats 10 px off the receiver along its own axis: closed by a floating fix (42% of its 24 px); the grip seated in the receiver (a rig node) is kept
+  pistol: { verdict: 'pass', rounds: 6, cmds: 6 },
   sword: { verdict: 'fail', rounds: 1, cmds: 1 },
   revolver_cylinder: { verdict: 'pass', rounds: 3, cmds: 3, move: 0.5 }, // the barrel floats 4.8 px in front of the frame along its axis: closed by a floating fix
-  crate_handles: { verdict: 'pass', rounds: 3, cmds: 3 },
+  crate_handles: { verdict: 'fail', rounds: 1, cmds: 1 }, // ends with advice: the latch clips the lid, which is a rig node (a parent): a clip is never moved and nothing is joined into a rig-bound part
   barrel_prop: { verdict: 'fail', rounds: 2, cmds: 2 },
   lamp_post: { verdict: 'pass', rounds: 6, cmds: 6 },
   table_set: { verdict: 'pass', rounds: 1, cmds: 1 },
   shelf_unit: { verdict: 'pass', rounds: 5, cmds: 5 },
-  character_limbs: { verdict: 'fail', rounds: 11, cmds: 11 }, // ends with advice: each foot shares the bottom plane of its leg (z-fight); both are rig nodes, so no move, and a box resize keeps its bottom
+  character_limbs: { verdict: 'fail', rounds: 4, cmds: 4 }, // ends with advice: the rig rule keeps every limb as it is (no move, resize or retype of a parented part); the arm cylinders stay sharp (a chamfered revolve would retype them)
   robot_mirrored: { verdict: 'pass', rounds: 2, cmds: 2 },
   creature_rot: { verdict: 'needs_work', rounds: 4, cmds: 4 },
   ship_small: { verdict: 'needs_work', rounds: 4, cmds: 4 },
@@ -443,7 +562,7 @@ export const EXPECT = {
   near_coplanar: { verdict: 'pass', rounds: 3, cmds: 3 },
   duplicate_parts: { verdict: 'pass', rounds: 1, cmds: 1 },
   tower_stack: { verdict: 'pass', rounds: 4, cmds: 4 },
-  fence: { verdict: 'pass', rounds: 2, cmds: 2 },
+  fence: { verdict: 'pass', rounds: 1, cmds: 1 },
   car_simple: { verdict: 'pass', rounds: 3, cmds: 3 },
   lantern_rig: { verdict: 'needs_work', rounds: 3, cmds: 3 },
   loft_blade: { verdict: 'fail', rounds: 0, cmds: 0 },
@@ -465,6 +584,18 @@ export const EXPECT = {
   tube_open_box: { verdict: 'fail', rounds: 0, cmds: 0 },
   hidden_inside_glass_less: { verdict: 'pass', rounds: 1, cmds: 1 },
   merge_overlap: { verdict: 'pass', rounds: 1, cmds: 1 },
+  smg: { verdict: 'pass', rounds: 4, cmds: 4 },
+  crate_banded: { verdict: 'pass', rounds: 1, cmds: 1 },
+  door_hinges: { verdict: 'needs_work', rounds: 1, cmds: 1 }, // ends with advice: the hinges clip the clip-animated panel (never joined, never moved)
+  character: { verdict: 'fail', rounds: 3, cmds: 3 }, // ends with advice: the belt clips the pelvis (a rig node): left to the author
+  ship_ribs: { verdict: 'fail', rounds: 1, cmds: 1 }, // ends with advice: the antenna bevel would grow copy 2's gap 9.8% (judged per copy): refused
+  floating_orb: { verdict: 'fail', rounds: 2, cmds: 2 },
+  odd_rot: { verdict: 'fail', rounds: 1, cmds: 1 },
+  nested: { verdict: 'needs_work', rounds: 0, cmds: 0 },
+  fence_rock: { verdict: 'pass', rounds: 2, cmds: 2 },
+  zf_socket: { verdict: 'fail', rounds: 4, cmds: 4 },
+  merged_bits: { verdict: 'pass', rounds: 1, cmds: 1 },
+  plane_wings: { verdict: 'pass', rounds: 2, cmds: 2 },
 };
 /** How many models of each corpus reach pass (at least). */
-export const EXPECT_PASSES = { first: 45, third: 38 };
+export const EXPECT_PASSES = { first: 44, third: 37, fourth: 5 };

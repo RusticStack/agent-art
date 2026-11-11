@@ -294,12 +294,14 @@ export function critiqueContext(def0, built, spec, opts = {}) {
     bounds: finite ? { min: lo, max: hi } : null,
     /** Call in long loops: past the deadline it throws BudgetStop (the check is then unfinished). */
     tick() { if ((++ticks & 255) === 0 && performance.now() > ctx.deadline) throw new BudgetStop(); },
+    /** The deadline now (for loops whose every step is costly: a fix search over many copies). */
+    due() { if (performance.now() > ctx.deadline) throw new BudgetStop(); },
     /** Per-part edges welded by position: [{a, b, pi, ts:[tri ids of that part on the edge], all? (every triangle on it, when parts share it)}]. */
     edges() {
       if (edges) return edges;
       const E = new Map();
       for (let t = 0; t < S.nt; t++) {
-        if ((t & 4095) === 0) ctx.tick();
+        if ((t & 4095) === 0) ctx.due();
         for (let k = 0; k < 3; k++) {
           const a = S.T[t * 3 + k], b = S.T[t * 3 + ((k + 1) % 3)], key = ekey(a, b, S.np);
           const l = E.get(key);
@@ -309,7 +311,7 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       const out = [];
       let n = 0;
       for (const [key, ts] of E) {
-        if ((++n & 4095) === 0) ctx.tick();
+        if ((++n & 4095) === 0) ctx.due();
         const a = Math.floor(key / S.np), b = key % S.np;
         if (ts.length === 1 || ts.every((t) => PI[t] === PI[ts[0]])) { out.push({ a, b, pi: PI[ts[0]], ts }); continue; }
         const by = new Map();
@@ -337,7 +339,7 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       const dir = (t, a, b) => { for (let k = 0; k < 3; k++) { const x = S.T[t * 3 + k], y = S.T[t * 3 + ((k + 1) % 3)]; if (x === a && y === b) return 1; if (x === b && y === a) return -1; } return 0; };
       let n = 0;
       for (const e of ctx.edges()) {
-        if ((++n & 4095) === 0) ctx.tick();
+        if ((++n & 4095) === 0) ctx.due();
         if (e.pi < 0) continue;
         const r = get(e.pi);
         if (e.ts.length === 1) { r.bnd.push(e); continue; }
@@ -418,6 +420,7 @@ export function critiqueContext(def0, built, spec, opts = {}) {
         if (src[i] !== s) continue;
         const copies = bparts.get(i)?.copies || 1;
         for (let k = 0; k < copies; k++) {
+          if ((k & 63) === 0) ctx.due();
           const a = transOf(def0, i, k), b = transOf(d1, i, k);
           if (!a || !b) return null;
           for (let c = 0; c < 3; c++) sum[c] += b[c] - a[c];

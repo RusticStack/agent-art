@@ -550,10 +550,10 @@ Parameters:
 
 ### art_asset
 
-High-level 3D workflow on art_model models. critique {name, checks?, full?, style?} = 3D geometry report: score 0-100 + issues, each with a fix (command + apply, or advice). Fix the first issue, re-run. art_help {topic:"asset"}.
+High-level 3D workflow on art_model models. critique {name, checks?, full?, style?} = geometry report: score + issues, each with a fix (command or advice); allow {name, floating} = parts meant to float. Fix the first issue, re-run. art_help {topic:"asset"}.
 
 Parameters:
-- action (string, required): one of critique
+- action (string, required): one of critique | allow
 - name (string): art_model model
 - checks (array of string): check ids (default all)
 - full (boolean): all issues (cap 24000 chars)
@@ -562,7 +562,8 @@ Parameters:
 - style (enum): one of pixel | smooth; judge as (default the model's)
 - class (string): thresholds: weapon|character|prop|ship|structure
 - max_triangles (integer): range 1..; skip a check above (400000)
-- budget_ms (integer): range 100..; time budget (4000)
+- budget_ms (integer): range 100..; time budget (8000)
+- floating (array of string|null): parts meant to float
 
 ### art_audio
 
@@ -1623,21 +1624,23 @@ Roblox: ParticleEmitter.Texture = the sheet (or <id>_straight.png for premultipl
 ### Topic: asset
 
 ASSET (art_asset): the high-level 3D workflow on top of art_model (models are built with art_model; art_asset judges and, later, drives them).
-Actions: critique (planned: archetype, detail, reference, texture_set, inspect).
+Actions: critique, allow (planned: archetype, detail, reference, texture_set, inspect).
 critique {name, checks?:[ids], full?, offset?, part?, style?:"pixel"|"smooth", class?, max_triangles?, budget_ms?}: geometry review of an art_model model (built without its UV atlas).
-Reply: {model, style, class, thresholds, score 0-100|null, verdict pass|needs_work|fail|incomplete|not_scored, issues:[{id, severity error|warning|info, part?|parts?, copy?|copies?, where?, measure, message, fix, fix_kind, apply?, verified?:{score_after, issues_after}, unverified?, similar?:{count, parts}}], more?:{<check>: not shown}, progress:{<check>: {issues, amount}}, metrics, checked, skipped, incomplete?, next}.
-FIXES ARE VERIFIED: each candidate edit is applied to a copy in memory, rebuilt and judged by every check; the first strictly better one (issue gone, nothing new, no other issue grows over 5%, score not lower) is fix_kind "command" (fix = the call in words then the exact call; apply = the same call; verified = what a re-critique shows). Else "advice" (what was tried, why refused; never a refused call); out of time: advice marked unverified. Moves keep the design: at most 25% of the part's size (a floating gap: its own size), a centred part stays centred, same face of the other part, rig nodes / socket / clip / pose targets never move. Mirror / array copies are judged one by one; a move maps back through mirror, array, assembly frames or on_hull lift; boolean parts joined to a moved part move with it.
+Reply: {model, style, class, thresholds, score 1-100|null, verdict pass|needs_work|fail|incomplete|not_scored, issues:[{id, severity error|warning|info, part?|parts?, copy?|copies?, where?, measure, message, fix, fix_kind, apply?, verified?:{score_after, issues_after}, similar?:{count, parts}}], more?:{<check>: after this page}, offset?, progress:{<check>: {issues, amount}}, metrics, checked, skipped, incomplete?, next}.
+FIXES ARE VERIFIED: each candidate edit is applied to a copy in memory, rebuilt and judged by every check; the first strictly better one (issue gone, nothing new, no other issue or copy grows over 5%, score not lower) is fix_kind "command" (the change in words, then the exact call; apply = the same call). Else "advice" (what was tried, why refused, in words). Out of time: "unverified" (the edit in words, never a call) or "not_examined"; next says to raise budget_ms.
+RIG RULE: a rig node, a part with a parent, a socket target, a clip or pose target is rig-bound: never moved, resized, retyped or joined; a fix changes its non-rig partner instead; an issue of rig-bound parts only is info, no penalty, with the reason. An arrayed / mirrored part is edited only when every copy changes alike, and the text says "all N copies". Moves keep the design: at most 25% of the part (a floating gap: its size), a centred part stays centred, same face of the other part.
 CHECKS (the model's units: px for pixel models, 32 px = 1 m, also when judged as smooth):
-- sharp_edges: per part: a part is sharp when over the class share (prop 30%) of its exposed hard-edge length is razor sharp (dihedral over the crease angle, split normals, no narrow bevel strip; concave and buried edges skipped). Other parts never dilute it; big parts are errors. Fix: bevel (box-like) or a chamfered revolve (cylinder, cone); else advice.
-- interpenetration: solid parts overlapping in volume without a boolean, confirmed on the triangles; merge:true models too (merge only drops touching faces). Overlaps thinner than the class tolerance with a short way out are designed sinks. Each overlap is classified: graze (way out along the contact normal < 15% of the part and < 10 cm): warning, moved out along that normal; seated (inserted / passing through, contained on two axes): a rig joint, rig node or assembly part is info "kept separate", two free opaque parts a low warning fixed by a union ("B stops being a separate part"), see-through parts info or advice; clip (the rest): design-keeping moves, then a union, else advice. Copies of one part overlapping: one warning.
-- floating: shells attached to nothing (exact triangle distance over the contact distance, prop 5 mm); lights, markers, cards, decals, neon, holograms may float. Fix: move the group to contact (or just past it); a gap wider than the group is advice.
-- z_fighting: faces of different parts in one plane overlapping over the class area; same facing = error; back to back only with a see-through part. Fix: offset either part.
-- open_mesh: parts that should be closed with open, non-manifold or flipped edges (T-junctions and merge-sealed edges are not holes). Fix: cap option, boolean_method:"robust", a whole revolve; remesh is advice.
-STYLE: pixel (default) keeps hard edges on purpose: geometry issues are info, score null, verdict not_scored. smooth: scored. style:"smooth" judges a pixel model as smooth.
-CLASSES: weapon, character, prop (default), ship (ship templates), structure, and the art_model budget classes (fighter, room, ...); an unknown class fails with the list.
-SCORE: each issue weighs 15 (error), 5 (warning), 0 (info); a sharp part by its size, a seated overlap 2; score = 100 x 85 / (85 + total): one error = 85, never 0, adding a defect lowers it, fixing one raises it. Verdict = the worst issue: error fail, warning needs_work, else pass. A check over max_triangles, failed or out of time: incomplete, score null, partial_score; next says how to run it. KIT ASSEMBLIES (landing_gear, turret, ...): what lies inside one copy is one kit_internal info line per type, not scored.
-SIZE: top 3 per check, alike issues grouped (x37 similar: names, one example fix), reply capped at 8000 chars (full:true 24000); offset:n pages, part:"name" filters; more counts the rest. budget_ms (4000) covers build, checks and verification.
+- sharp_edges: per part: sharp when over the class share (prop 30%) of its exposed hard-edge length is razor sharp (dihedral over the crease angle, no narrow bevel strip; concave and buried edges skipped); big parts are errors. Fix: bevel (box-like) or a chamfered revolve; else advice.
+- interpenetration: solid parts overlapping in volume without a boolean, confirmed on the triangles (merge:true too). Thin overlaps with a short way out are designed sinks. Classified: graze (way out along the contact normal < 15% of the part and < 10 cm): warning, moved out along that normal; seated (inserted / passing through): a rig joint or assembly part is info "kept separate", two free opaque parts a low warning fixed by a union; clip (the rest): a union, else advice (never a move). Union of an array says how many copies merge and overlap.
+- floating: shells attached to nothing (prop 5 mm); lights, markers, cards, decals may float; a gap to its own parent is the rig joint (info). Fix: move to touch, or the author's allow (art_asset allow {name, floating:[parts]}: info "allowed by the author", no penalty); never a resize.
+- z_fighting: faces of different parts in one plane over the class area; same facing = error; back to back only with a see-through part. Fix: offset or resize the non-rig part (the text names the face that moves).
+- open_mesh: parts that should be closed with open, non-manifold or flipped edges. Fix: cap option, boolean_method:"robust", a whole revolve; remesh is advice.
+STYLE: pixel (default) keeps hard edges on purpose: geometry issues are info, score null, verdict not_scored. style:"smooth" judges as smooth (scored).
+CLASSES: weapon, character, prop (default), ship, structure, and the art_model budget classes; an unknown class fails with the list.
+SCORE: each issue weighs 15 (error), 5 (warning), 0 (info); a sharp part by its size, a seated overlap 2; score = 100 x 85 / (85 + total), at least 1: adding a defect that changes no other issue never raises it, fixing one never lowers it. Verdict = the worst issue: error fail, warning needs_work, else pass. A check over max_triangles, failed or out of time: incomplete, score null, partial_score. KIT ASSEMBLIES: what lies inside one copy is a kit_internal info line, not scored.
+PAGES: one ordered list of issue lines (alike issues grouped: x37 similar); a page holds the top 3 per check (full:true all that fit) within 8000 chars (full 24000); offset:n starts at line n, more counts the lines after the page, next gives the next offset until none is left; part:"name" filters. budget_ms (8000) covers build, checks, fix search and verification.
 LOOP: critique -> apply the first command -> critique again (next shows progress per check); stop at advice.
+allow {name, floating:["orb","rune_ring"]|null}: the parts that float on purpose (a hovering orb, rune stones). Kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty. null clears the list.
 
 ### Topic: fp
 

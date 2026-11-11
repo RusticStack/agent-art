@@ -33,8 +33,8 @@ export function setCmd(ctx, set) {
 /** One part, one patch. */
 export const setFix = (ctx, target, patch) => setCmd(ctx, { [target]: patch });
 
-/** The remesh text (advice: it writes another model, which a critique of this one cannot verify). */
-export const remeshText = (ctx) => `art_model remesh {name:${js(ctx.def0.name)}, method:"cleanup", out:${js(`${ctx.def0.name}_closed`)}} (welds, fixes winding, fills holes up to 16 edges; writes a new baked model: critique that one)`;
+/** The remesh, in words (advice: it writes another model, which a critique of this one cannot verify; never a runnable call). */
+export const remeshText = (ctx) => `remesh a cleaned copy (art_model remesh, method cleanup, into a new model ${js(`${ctx.def0.name}_closed`)}: welds, fixes winding, fills holes up to 16 edges; it writes a new baked model, so critique that one)`;
 
 /**
  * Move copies of expanded parts by world vectors: moves = [{i, k, d}] (k = copy index). Each maps to
@@ -47,7 +47,19 @@ export function moveFix(ctx, moves, { cutters = true } = {}) {
   const all = moves.map(({ i, k, d }) => ({ i, k, d: d.map((v) => v * sc) }));
   if (cutters) for (const m of moves) for (const c of ctx.parts[m.i]?.merged || []) if (!all.some((x) => x.i === c)) all.push({ i: c, k: 0, d: m.d });
   const set = {};
-  for (const { i, k, d } of all) {
+  // many copies of one part moved alike: the first, second and last copy decide (an array's frames
+  // differ by a translation or a turn, and a turn shows up between any two of them)
+  const byPart = new Map();
+  for (const m of all) { const l = byPart.get(m.i) || []; l.push(m); byPart.set(m.i, l); }
+  const same = (a, b) => a.d.every((v, c) => Math.abs(v - b.d[c]) < 1e-12);
+  const pick = [];
+  for (const l of byPart.values()) {
+    if (l.length > 3 && l.every((m) => same(m, l[0]))) pick.push(l[0], l[1], l[l.length - 1]); else pick.push(...l);
+  }
+  all.length = 0; all.push(...pick);
+  for (const [j, { i, k, d }] of all.entries()) {
+    // (thousands of shells: the time budget holds here too)
+    if ((j & 31) === 0 && ctx.due) ctx.due();
     const ms = ctx.moveSet(i, k, d);
     if (!ms) return null;
     const prev = set[ms.target];
@@ -146,8 +158,76 @@ export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig 
   return null;
 }
 
-/** Parts a union must not swallow: rig nodes (parent links), socket / clip / pose targets. */
-export function rigBound(ctx, q) { return rigKind(ctx, q)?.why ?? null; }
+/**
+ * THE RIG RULE (every check and the critique's candidate gate use it). A part is RIG-BOUND when it is
+ * a rig node (other parts hang on it), has a parent, is a socket target, or a clip or pose target.
+ * The critique never emits a command that moves, resizes, retypes or unions a rig-bound part; a fix
+ * changes a non-rig-bound partner instead, and an issue whose parts are all rig-bound is info (no
+ * penalty, no command, a sentence saying why it was left). -> why (in words) | null.
+ */
+export function rigBound(ctx, q) { return q ? rigKind(ctx, q)?.why ?? null : null; }
+/** Every part in the list rig-bound? -> the sentence saying why the issue is left | null. */
+export function allRigBound(ctx, qs) {
+  const ws = qs.map((q) => [q, rigBound(ctx, q)]);
+  if (!ws.length || ws.some(([, w]) => !w)) return null;
+  return `left as it is: every part in it is rig-bound (${ws.map(([q, w]) => `${nm(q.label)}: ${w.replace(/^it /, '')}`).join('; ')}), and the critique never moves, resizes, retypes or joins a rig-bound part`;
+}
+/** Patch fields a command may change on a rig-bound part (looks only: no move, size, type or union). */
+const RIG_SAFE = new Set(['bevel', 'caps', 'color', 'material', 'texture', 'emissive', 'smooth']);
+/** How many copies (array / mirror) the stored part `target` makes (1 = none). */
+export function copiesOf(ctx, target) {
+  const s = /^\d+$/.test(String(target)) ? Number(target) : (ctx.def0.parts || []).findIndex((p) => p && p.name === target);
+  let n = 1;
+  for (const q of ctx.parts) if (q.src === s || (q.src === null && q.i === s)) n = Math.max(n, (ctx.built.parts || []).find((x) => x.i === q.i)?.copies || 1);
+  // (an assembly expands into parts of its own: count the stored part's array and mirror too)
+  const sp = (ctx.def0.parts || [])[s];
+  if (sp) {
+    const mir = [].concat(sp.mirror ?? []).filter((v) => v !== false && v !== null && v !== undefined).length;
+    n = Math.max(n, Math.max(1, Number(sp.array?.count) || 1) * 2 ** mir);
+  }
+  return n;
+}
+/**
+ * A move by d of part q's at moves every copy alike: all its copies are in the issue (nIn of them; a
+ * mirror copy moves mirrored, alike) and the array is not a turned one (radial: moving its at changes
+ * the radius, a resize of the ring). Marks the candidate (allCopies, the text
+ * "all N copies") and returns it; a candidate that does not qualify is returned unmarked (the gate
+ * refuses it).
+ */
+export function copiesAlike(ctx, c, q, d, nIn) {
+  const n = copiesOf(ctx, q.target);
+  if (!c || n <= 1) return c;
+  const sp = q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src] : q.p;
+  // (a mirror copy moves mirrored: alike, when it is in the issue too)
+  const turned = !!(sp?.array && (sp.array.rotate || sp.array.about || sp.array.radius));
+  if (nIn < n || turned) return c;
+  c.allCopies = true;
+  c.pre = c.pre.replace(/: $/, ` (all ${n} copies): `);
+  return c;
+}
+
+/**
+ * The gate every candidate command passes before it is verified (index.js): null when it may be
+ * offered, else why not (in words). Refused: a patch beyond RIG_SAFE on a rig-bound part; a placement
+ * patch (at, transform, lift) on an arrayed / mirrored part unless the check made sure every copy
+ * moves alike (cand.allCopies). Any edit of such a part says "all N copies" (added when missing).
+ */
+export function gateCandidate(ctx, c) {
+  for (const [t, patch] of Object.entries(c.f.apply?.args?.set || {})) {
+    if (!patch) continue;
+    const qs = ctx.parts.filter((q) => String(q.target) === String(t));
+    const changes = Object.keys(patch).filter((k) => !RIG_SAFE.has(k));
+    for (const q of qs) { const w = rigBound(ctx, q); if (w && changes.length) return `${nm(q.label)} is rig-bound (${w.replace(/^it /, '')}): the critique does not change its ${changes.join(', ')}`; }
+    const n = copiesOf(ctx, t);
+    if (n <= 1) continue;
+    // a placement (at, transform, lift) moves each copy through its own frame: only when the check
+    // made sure all copies move alike (allCopies); any other field changes every copy the same way
+    const placement = Object.keys(patch).some((k) => ['at', 'transform', 'on_hull', 'array', 'pivot', 'rotate'].includes(k));
+    if (placement && !c.allCopies) return `${nm(qs[0]?.label ?? t)} has ${n} copies (array / mirror) and this edit does not move all of them alike`;
+    if (!new RegExp(`all ${n} copies`).test(`${c.pre}${c.post}`)) c.post = `${c.post} (all ${n} copies of ${nm(qs[0]?.label ?? t)})`;
+  }
+  return null;
+}
 /**
  * How a part is bound to the rig: {kind: parent | is_parent | socket | clip | pose, why} | null.
  * parent / clip / pose: it moves on its own (animated); is_parent / socket: others hang on it.
@@ -176,11 +256,22 @@ export const seeThrough = (q) => !!(q.seeThrough || q.p?.transmission || (q.p?.m
 export function unionFix(ctx, A, B) {
   if (B.target === null || B.target === undefined || A.target === null || A.target === undefined) return { f: null, why: 'one of them is generated by an assembly' };
   if (seeThrough(A) || seeThrough(B)) return { f: null, why: `${nm(seeThrough(A) ? A.label : B.label)} is see-through (a union strips the walls between them)` };
+  // the rig rule: neither side of a union may be rig-bound
   const rb = rigKind(ctx, B);
   if (rb) return { f: null, rig: true, why: `${nm(B.label)} must stay a separate part: ${rb.why}` };
   const ra = rigKind(ctx, A);
-  if (ra && ['parent', 'clip', 'pose'].includes(ra.kind)) return { f: null, rig: true, why: `${nm(A.label)} moves on its own (${ra.why}): ${nm(B.label)} would start moving with it` };
+  if (ra) return { f: null, rig: true, why: `${nm(A.label)} is rig-bound (${ra.why.replace(/^it /, '')}): nothing is joined into it` };
   return { f: setFix(ctx, B.target, { boolean: 'union', target: A.target }), why: null };
+}
+/**
+ * A union candidate: an arrayed / mirrored B merges all its copies; the text says how many, and how
+ * many of them overlap A (n = copies in the overlap).
+ */
+export function unionCand(ctx, f, pre, post, alias, B, n) {
+  const c = cand(f, pre, post, alias);
+  const all = copiesOf(ctx, B.target);
+  if (c && all > 1) { c.allCopies = true; c.post = `${c.post} (all ${all} copies of ${nm(B.label)} are merged; ${Math.min(n, all)} of them overlap)`; }
+  return c;
 }
 
 const BOXY = new Set(['box', 'wall', 'floor', 'slab', 'ledge']);
@@ -239,7 +330,7 @@ export function chamferProfile(P, c0, maxChord) {
 export function bevelFix(ctx, q) {
   const p = q.p, t = q.type, w = bevelFor(ctx, q);
   if (q.assembly) return advice(`${nm(q.label)} is generated by ${q.assembly.type} assembly ${js(q.assembly.part)}: assemblies take no bevel option yet; accept it or replace the assembly part with your own bevelled boxes`);
-  if (t === 'model') return advice(`critique the placed model: art_asset {action:"critique", name:${js(p.model)}} and bevel its parts there`);
+  if (t === 'model') return advice(`critique the placed model ${js(p.model)} on its own (art_asset critique with that name) and bevel its parts there`);
   if (BOXY.has(t) || t === 'inset') {
     if (p.broken || p.holes) return advice(`ruined ${t} (broken / holes) takes no bevel: keep the broken edges, or bevel an intact copy`);
     // already bevelled: what stays sharp comes from booleans (hole rims, joined parts), which bevel does not reach

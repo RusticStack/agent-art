@@ -66,7 +66,7 @@ function closeFix(ctx, q, r) {
       cands.push(cand(setFix(ctx, q.target, { profile: [[0, rnd(ctx, a[1])], ...P.map((v) => v.map((x) => rnd(ctx, x))), [0, rnd(ctx, b[1])]] }), `close the profile of ${name} on the axis (a solid): `));
     }
   }
-  if (t === 'model') return { cands, advice: advice(`fix the placed model: art_asset {action:"critique", name:${JSON.stringify(p.model)}, checks:["open_mesh"]}`) };
+  if (t === 'model') return { cands, advice: advice(`fix the placed model ${JSON.stringify(p.model)}: critique it on its own (art_asset critique with that name, check open_mesh)`) };
   for (const c of q.merged.map((i) => ctx.parts[i]).filter((c) => c && c.p.boolean_method !== 'robust' && c.target !== null && c.target !== undefined)) cands.push(cand(setFix(ctx, c.target, { boolean_method: 'robust' }), `rebuild the boolean of ${nm(c.label)} into ${name} with the robust method: `, ' (the boolean result is open)'));
   return { cands, advice: adv(`${nm(q.label)} stays open with its own options: `) };
 }

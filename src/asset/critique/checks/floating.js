@@ -11,9 +11,14 @@
 // that vector (boolean parts joined to a moved part move with it), or the stranded shell's own part.
 // Gaps up to twice the contact distance are warnings, wider ones errors. A group made only of shells
 // of one kit assembly whose other shells are attached is the kit's business (not scored). Lights,
-// markers, fog cards / god rays, decals, neon and holograms may float.
+// markers, fog cards / god rays, decals, neon and holograms may float. Info, no penalty: parts the
+// author allowed to float (art_asset allow, kept on the model as critique.allow.floating), a part
+// with a parent a small gap (<= 25% of its size) from that parent (the rig joint), and a group of
+// rig-bound parts only (the rig rule: never moved). A move of an arrayed / mirrored part only when
+// every copy floats (none is in the body) and the array is not a turned one (its at is the ring's
+// radius): "all N copies". A floating fix is a move to touch or the allow, never a resize.
 import { NON_SOLID } from '../context.js';
-import { moveFix, advice, cand, nm, moveWords, landing, moveCheck } from '../fixes.js';
+import { moveFix, advice, cand, nm, moveWords, landing, moveCheck, allRigBound, copiesOf } from '../fixes.js';
 import { piecesDistance, enclosed } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -87,6 +92,33 @@ export default {
       const others = g.comps.length - 1;
       const second = near4.filter((x) => x !== best && x.b.q !== best.b.q).sort((a, b) => a.d - b.d)[0];
       const shellLabel = (c) => (c.raw !== null ? ctx.parts[c.raw]?.label ?? c.label : c.label);
+      const partsOf = [...new Set(g.comps.map((c) => (c.raw !== null ? ctx.parts[c.raw] : c.q)).filter(Boolean))];
+      const head = `${nm(shellLabel(best.c))}${best.c.n > 1 && best.c.k !== null ? ` (copy ${best.c.k} of ${best.c.n})` : ''}${best.c.raw !== null ? ` (a shell joined into ${nm(best.c.label)})` : ''}${others ? ` and ${others} shell${others === 1 ? '' : 's'} attached to it` : ''} float${others ? '' : 's'} ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)}`;
+      const base = {
+        part: shellLabel(best.c), ...(best.c.n > 1 && best.c.k !== null ? { copy: best.c.k } : {}), ...(others ? { parts: [...new Set(g.comps.map(shellLabel))].slice(0, 8) } : {}), where: { at: best.from },
+        measure: { gap, toward: best.b.label, direction: d.map((v) => v / (gap || 1)), group_parts: g.comps.length, ...(best.c.shells > 1 ? { shell_of: best.c.shells } : {}) },
+        _key: 'floating', _labels: [...new Set(g.comps.map(shellLabel))], _rank: -gap,
+      };
+      // floating on purpose: the author said so (art_asset allow {floating:[..]}, kept on the model)
+      const allowed = new Set([].concat(ctx.def0.critique?.allow?.floating || []).map(String));
+      if (partsOf.length && partsOf.every((q) => allowed.has(String(q.target ?? q.label)) || allowed.has(String(q.label)))) {
+        issues.push({ ...base, severity: 'info', message: `${head}: allowed by the author (it floats on purpose)`, fix: 'nothing to do: allowed by the author (the art_asset action "allow")', fix_kind: 'advice' });
+        continue;
+      }
+      // a part with a parent is held by it: a small gap to its own parent is the rig's joint, not floating
+      const parentOf = (q) => q.p?.parent ?? null;
+      const gb0 = { min: [0, 1, 2].map((k) => Math.min(...g.comps.map((c) => c.bounds.min[k]))), max: [0, 1, 2].map((k) => Math.max(...g.comps.map((c) => c.bounds.max[k]))) };
+      const gsize0 = Math.max(...[0, 1, 2].map((k) => gb0.max[k] - gb0.min[k]));
+      if (partsOf.every((q) => parentOf(q) !== null) && partsOf.some((q) => String(parentOf(q)) === String(best.b.q.p?.name ?? best.b.label)) && gap <= 0.25 * gsize0) {
+        issues.push({ ...base, severity: 'info', message: `${head}: held by its parent ${nm(best.b.label)} (a rig joint), not floating`, fix: `nothing to do: ${nm(shellLabel(best.c))} hangs on its parent ${nm(best.b.label)}; the small gap is the joint`, fix_kind: 'advice' });
+        continue;
+      }
+      // the rig rule: every part of the group rig-bound -> left as it is, said in words
+      const rigAll = allRigBound(ctx, partsOf);
+      if (rigAll) {
+        issues.push({ ...base, severity: 'info', message: `${head}: ${rigAll}`, fix: `nothing to do by the critique: ${rigAll}; if it should touch, move it by hand or mark it allowed (the art_asset action "allow" with floating)`, fix_kind: 'advice' });
+        continue;
+      }
       const gen = () => {
         // every shell of the group moves: a stranded joined shell moves its own (boolean) part
         const moves = (dv, cutters) => g.comps.map((c) => (c.raw !== null ? { i: c.raw, k: 0, d: dv } : { i: c.q.i, k: c.k, d: dv })).filter((m, j, a) => a.findIndex((x) => x.i === m.i && x.k === m.k) === j).map((m) => ({ ...m, cutters }));
@@ -94,30 +126,48 @@ export default {
         // the group's size: a gap wider than the group itself is not nudged shut (it may be meant)
         const gb = { min: [0, 1, 2].map((k) => Math.min(...g.comps.map((c) => c.bounds.min[k]))), max: [0, 1, 2].map((k) => Math.max(...g.comps.map((c) => c.bounds.max[k]))) };
         const gsize = Math.max(...[0, 1, 2].map((k) => gb.max[k] - gb.min[k]));
+        // an arrayed / mirrored part moves all its copies: only when every copy is in this group and
+        // the move is the same for all (no mirror flip along it, no turned array): "all N copies"
+        // every copy floats (none is part of the body: moving the at would drive an attached copy
+        // into the body or off it) and the array is not a turned one (its at is the ring's radius)
+        const tgt = (q) => String(q.target ?? q.assembly?.part ?? q.label);
+        const inBody = new Set(body.comps.map((c) => tgt(c.q)));
+        const allCopies = () => {
+          for (const q of partsOf) {
+            const t = q.target ?? q.assembly?.part;
+            if (t === null || t === undefined || copiesOf(ctx, t) <= 1) continue;
+            const sp = q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src] : q.p;
+            if (inBody.has(tgt(q)) || sp?.array?.rotate || sp?.array?.about || sp?.array?.radius) return null;
+          }
+          return true;
+        };
+        const nCopies = Math.max(1, ...partsOf.map((q) => { const t = q.target ?? q.assembly?.part; return t === null || t === undefined ? 1 : copiesOf(ctx, t); }));
+        const tag = (c, dv) => { if (c && nCopies > 1 && allCopies(dv)) { c.allCopies = true; c.pre = c.pre.replace(/: $/, ` (all ${nCopies} copies): `); } return c; };
         for (const [dv, to] of [[d, best.b], ...(second ? [[[0, 1, 2].map((k) => second.to[k] - second.from[k]), second.b]] : [])]) {
-          const why = moveCheck(ctx, { q: best.c.q, bounds: gb, label: shellLabel(best.c) }, dv, { other: to, frac: 1, size: gsize, rig: false });
+          ctx.due();
+          const why = moveCheck(ctx, { q: best.c.q, bounds: gb, label: shellLabel(best.c) }, dv, { other: to, frac: 1, size: gsize });
           if (why) { refused.push(why); continue; }
           const what = `${nm(shellLabel(best.c))}${others ? ` and the ${others} shell${others === 1 ? '' : 's'} attached to it` : ''}`;
           const main = best.c.raw !== null ? ctx.parts[best.c.raw] : best.c.q;
           const f1 = moveFix(ctx, moves(dv, true));
-          if (f1) cands.push(cand(f1, `move ${what} ${moveWords(ctx, dv)}${landing(f1, main?.target)} to touch ${nm(to.label)}: `));
+          if (f1) cands.push(tag(cand(f1, `move ${what} ${moveWords(ctx, dv)}${landing(f1, main?.target)} to touch ${nm(to.label)}: `), dv));
           const f2 = moveFix(ctx, moves(dv, false), { cutters: false });
-          if (f2 && (!f1 || f2.text !== f1.text)) cands.push(cand(f2, `move ${what} ${moveWords(ctx, dv)}${landing(f2, main?.target)} to touch ${nm(to.label)} (its joined parts stay): `));
+          if (f2 && (!f1 || f2.text !== f1.text)) cands.push(tag(cand(f2, `move ${what} ${moveWords(ctx, dv)}${landing(f2, main?.target)} to touch ${nm(to.label)} (its joined parts stay): `), dv));
           // just past contact: flush faces of a see-through part would fight for depth
           const L = Math.hypot(...dv), dz = L > 1e-12 ? dv.map((v) => v * (L + spec.zfight_offset) / L) : null;
           const f3 = dz ? moveFix(ctx, moves(dz, true)) : null;
-          if (f3) cands.push(cand(f3, `move ${what} ${moveWords(ctx, dz)}${landing(f3, main?.target)} to sit just inside ${nm(to.label)} (flush faces would fight for depth): `));
+          if (f3) cands.push(tag(cand(f3, `move ${what} ${moveWords(ctx, dz)}${landing(f3, main?.target)} to sit just inside ${nm(to.label)} (flush faces would fight for depth): `), dz));
         }
         const copies = best.c.n > 1 ? ` (it is copy ${best.c.k ?? '?'} of ${best.c.n}: its ${best.c.q.p.mirror ? 'mirror' : 'array'} copies move with it)` : '';
-        return { cands, advice: advice(`${nm(shellLabel(best.c))} floats ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)}${refused.length ? ` and no nudge keeps the design (${refused[0]})` : ''}: attach it by hand (it would move ${moveWords(ctx, d)}${copies}), or add a strut / bracket bridging the gap`) };
+        // a floating fix is a move to touch, or the allow; never a resize or a snapped radius
+        return { cands, advice: advice(`${nm(shellLabel(best.c))} floats ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)}${refused.length ? ` and no nudge keeps the design (${refused[0]})` : ''}: attach it by hand (it would move ${moveWords(ctx, d)}${copies}), add a strut / bracket bridging the gap, or, if it floats on purpose, mark it allowed (the art_asset action "allow" with floating ${JSON.stringify([String(main0?.target ?? shellLabel(best.c))])}: kept on the model, no penalty)`) };
       };
+      const main0 = best.c.raw !== null ? ctx.parts[best.c.raw] : best.c.q;
       issues.push({
-        severity: gap > 2 * tol ? 'error' : 'warning', part: shellLabel(best.c), ...(best.c.n > 1 && best.c.k !== null ? { copy: best.c.k } : {}), ...(others ? { parts: [...new Set(g.comps.map(shellLabel))].slice(0, 8) } : {}), where: { at: best.from },
-        measure: { gap, toward: best.b.label, direction: d.map((v) => v / (gap || 1)), group_parts: g.comps.length, ...(best.c.shells > 1 ? { shell_of: best.c.shells } : {}) },
-        message: `${nm(shellLabel(best.c))}${best.c.n > 1 && best.c.k !== null ? ` (copy ${best.c.k} of ${best.c.n})` : ''}${best.c.raw !== null ? ` (a shell joined into ${nm(best.c.label)})` : ''}${others ? ` and ${others} shell${others === 1 ? '' : 's'} attached to it` : ''} float${others ? '' : 's'} ${gap.toFixed(2)} ${spec.unit} from ${nm(best.b.label)} (attached to nothing)`,
+        ...base, severity: gap > 2 * tol ? 'error' : 'warning',
+        message: `${head} (attached to nothing)`,
         // the nearest first: a chain of floating parts is closed link by link, the closest one first
-        _key: 'floating', _labels: [...new Set(g.comps.map(shellLabel))], _gen: gen,
-        _rank: -gap,
+        _gen: gen,
       });
     }
     return { issues, kit, metrics: { tolerance: tol, parts: new Set(list.map((c) => c.q)).size, shells: list.length, groups: gl.length, pairs_tested: pairs, ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };

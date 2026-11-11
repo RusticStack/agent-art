@@ -923,7 +923,7 @@ export const MODEL_OPS = {
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned }),
-  ...assetOps({ getModel, build }), // art_asset (src/asset/ops.js)
+  ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
 };
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };

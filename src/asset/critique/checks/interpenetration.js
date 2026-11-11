@@ -16,26 +16,28 @@
 // one piece wholly inside the other; touching is not an overlap).
 //
 // Each overlap is classified before anything is proposed (geom.js contactMoves: the contact normals
-// and the way out along each):
+// and the way out along each). THE RIG RULE comes first, for every kind (fixes.js rigBound): when both
+// parts are rig-bound (a rig node, a part with a parent, a socket / clip / pose target) the overlap is
+// info "left as it is", no score, no command; a part overlapping its own parent is a rig joint (info).
 //   graze   the way out along the contact normal is under 15% of the part's extent along it and under
-//           10 cm: a warning, fixed by moving the part out ALONG THAT NORMAL to contact
+//           10 cm, and that move really frees it (a thin plate through a part is a clip): a warning,
+//           fixed by moving the part out ALONG THAT NORMAL to contact. Only a graze is ever moved.
 //   seated  one part is inserted into / passes through the other (contained on two axes, or wholly
-//           inside): by design. Rig nodes, socket / clip / pose targets and assembly parts: info
-//           "seated, kept separate" (no score, no command). Two opaque free parts: a low "hidden
-//           overlap" warning whose fix is a real union. A see-through part: info when an opaque part
-//           shows through it as designed (a trophy in a glass case), a warning with advice when it is
-//           hidden or a wall shows through it.
-//   clip    anything else (a corner clipping another part): short moves that keep the design, then a
-//           union; else advice.
-// A move is proposed only when it keeps the design (fixes.js moveCheck): at most 25% of the part's
-// extent along the move, a centred part stays centred, it stays on the same face of the other part,
-// rig nodes and socket / clip / pose targets do not move, an array / mirror part moves only when all
-// its copies are in the overlap (its at moves them all). A graze is one whose move along the normal
-// really frees it (a thin plate through a part is a clip). Pairs inside one kit assembly copy are the
-// kit's (info). Open shells make the inside test approximate: such pairs are at most warnings.
+//           inside): by design. A rig-bound or assembly part: info "seated, kept separate" (no score,
+//           no command). Two opaque free parts: a low "hidden overlap" warning whose fix is a real union.
+//           A see-through part: info when an opaque part shows through it as designed (a trophy in a
+//           glass case), a warning with advice when it is hidden or a wall shows through it.
+//   clip    anything else (a corner clipping another part): a union of two free opaque parts, else
+//           advice; never a move (a shove that large changes the design).
+// A graze move is proposed only when it keeps the design (fixes.js moveCheck): at most 25% of the
+// part's extent along the move, a centred part stays centred, it stays on the same face of the other
+// part, an array / mirror part moves only when all its copies are in the overlap (its at moves them
+// all: "all N copies"). A union of an arrayed part says how many copies merge and how many overlap.
+// Pairs inside one kit assembly copy are the kit's (info). Open shells make the inside test
+// approximate: such pairs are at most warnings.
 // Copies of one part overlapping each other are one issue per part. Consumed boolean cutters have no
 // shell (their faces belong to the target).
-import { moveFix, unionFix, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough } from '../fixes.js';
+import { moveFix, unionFix, unionCand, setFix, setCmd, advice, cand, nm, rnd, moveCheck, moveWords, dirName, landing, rigKind, seeThrough, allRigBound, copiesAlike } from '../fixes.js';
 import { piecesOverlap, separation, clearsWithin, enclosed, contactMoves, surfacesCross } from '../geom.js';
 import { HOOKS } from '../hooks.js';
 
@@ -148,11 +150,11 @@ export default {
         _key: `interpenetration|${[big.label, small.label].map(String).sort().join('|')}`, _labels: [big.label, small.label], _rank: r.volume,
       };
       const merged = ctx.def.merge ? ' (merge:true only drops the faces where parts touch: this overlap stays in the mesh)' : '';
-      if (cl.kind === 'seated') {
+      if (cl.kind === 'seated' || cl.kept) {
         issues.push({
           ...base, severity: cl.severity, ...(cl.weight !== undefined ? { _weight: cl.weight } : {}),
-          message: `${nm(small.label)} ${contained ? 'sits wholly inside' : 'is seated in'} ${nm(big.label)}${cl.best ? ` (${rnd(ctx, cl.best.s)} ${spec.unit} in, contact normal ${dirName(cl.best.n)})` : ''}: ${cl.why}${merged}`,
-          _gen: () => seatedCandidates(ctx, { big, small, cl }),
+          message: `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : cl.kind === 'clip' ? 'clips into' : contained ? 'sits wholly inside' : 'is seated in'} ${nm(big.label)}${cl.best ? ` (${rnd(ctx, cl.best.s)} ${spec.unit} in, contact normal ${dirName(cl.best.n)})` : ''}: ${cl.why}${merged}`,
+          _gen: () => seatedCandidates(ctx, { big, small, cl, n: new Set(h.list.map((x) => (x.A.q === small.q ? x.A.k : x.B.k) ?? 0)).size }),
         });
         continue;
       }
@@ -196,10 +198,14 @@ function classify(ctx, { big, small, r, contained, inside, eps }) {
   // enters it further along, so a short way out of the crossings is no graze)
   const graze = !contained && best && best.s < spec.graze_share * best.width && best.s < spec.graze
     && !piecesOverlap(S, big, small, best.n.map((v) => v * (best.s + spec.contact / 4)), inside, eps, spec.contact / 2, 400);
-  if (graze) return { kind: 'graze', best, moves };
   const tol = spec.contact;
   // an open surface (a plane or card through a part) cannot be seated or joined: a clip
-  if (r.open || !(contained || inserted(small, big, tol) || inserted(big, small, tol))) return { kind: 'clip', best, moves };
+  const kind = graze ? 'graze' : r.open || !(contained || inserted(small, big, tol) || inserted(big, small, tol)) ? 'clip' : 'seated';
+  // the rig rule (fixes.js rigBound), before anything else: both parts rig-bound -> left as it is
+  const rigAll = allRigBound(ctx, [small.q, big.q]);
+  if (rigAll) return { kind, best, moves, severity: 'info', kept: true, why: rigAll };
+  if (kind === 'graze') return { kind: 'graze', best, moves };
+  if (kind === 'clip') return { kind: 'clip', best, moves };
   // seated / inserted: by design; what (if anything) to do depends on the parts. Its axis is the
   // one it is inserted along (the axis it is not contained on), its normal the face it enters by
   const ins = [0, 1, 2].filter((k) => !within(small, big, k, tol) && !within(big, small, k, tol));
@@ -209,7 +215,8 @@ function classify(ctx, { big, small, r, contained, inside, eps }) {
   // a rig node, socket / clip / pose target stays a part; so does anything seated in an animated part
   const rs = rigKind(ctx, small.q), rb = rigKind(ctx, big.q);
   if (rs) return { ...out, severity: 'info', kept: true, why: `seated, kept separate: ${nm(small.label)} ${rs.why.replace(/^it /, '')}` };
-  if (rb && ['parent', 'clip', 'pose'].includes(rb.kind)) return { ...out, severity: 'info', kept: true, why: `seated, kept separate: ${nm(big.label)} moves on its own (${rb.why.replace(/^it /, '')})` };
+  // (nothing is joined into a rig-bound part either: the rig rule)
+  if (rb) return { ...out, severity: 'info', kept: true, why: `seated, kept separate: ${nm(big.label)} is rig-bound (${rb.why.replace(/^it /, '')}): nothing is joined into it` };
   if (small.q.target === null || small.q.target === undefined || big.q.target === null || big.q.target === undefined) {
     const a = small.q.assembly || big.q.assembly;
     return { ...out, severity: 'info', kept: true, why: `seated, kept separate: ${a ? (a.on_hull ? `placed on_hull by part ${JSON.stringify(a.part)} (an on_hull part cannot be joined; its lift sets how deep it sits)` : `made by ${a.type} assembly ${JSON.stringify(a.part)}`) : 'a generated part'}` };
@@ -223,7 +230,7 @@ function classify(ctx, { big, small, r, contained, inside, eps }) {
 }
 
 /** A seated pair: a union when both are opaque and free; what to do otherwise in words. */
-function seatedCandidates(ctx, { big, small, cl }) {
+function seatedCandidates(ctx, { big, small, cl, n = 1 }) {
   if (cl.kept) return { cands: [], advice: advice(`nothing to do: ${cl.why}`) };
   if (cl.hidden) return { cands: [], advice: advice(`${nm(small.label)} cannot be seen where it is: move it out of ${nm(big.label)} if it should show, or remove it if it is not needed`) };
   if (cl.cut) {
@@ -231,7 +238,7 @@ function seatedCandidates(ctx, { big, small, cl }) {
     return { cands: [], advice: advice(`cut an opening in ${nm(opaque.label)} where ${nm(glass.label)} passes: add a part shaped like ${nm(glass.label)} with boolean:"subtract", target:${JSON.stringify(String(opaque.q.target))}, so ${nm(opaque.label)} does not show through it`) };
   }
   const u = unionFix(ctx, big.q, small.q);
-  const cands = u.f ? [cand(u.f, `${nm(small.label)} is seated in ${nm(big.label)}: join them: `, ` (merges ${nm(small.label)} into ${nm(big.label)}: ${nm(small.label)} stops being a separate part; both keep their colours)`, { [small.label]: big.label })] : [];
+  const cands = u.f ? [unionCand(ctx, u.f, `${nm(small.label)} is seated in ${nm(big.label)}: join them: `, ` (merges ${nm(small.label)} into ${nm(big.label)}: ${nm(small.label)} stops being a separate part; both keep their colours)`, { [small.label]: big.label }, small.q, n)] : [];
   // a part bridging two others (a beam through two posts): joining it to one leaves it clipping the
   // other; join every free part it overlaps at once
   if (u.f) {
@@ -268,7 +275,7 @@ function fixCandidates(ctx, { big, small, r, cl, inside, eps, skin, list = [] })
     const why = moveCheck(ctx, pc, d, { other, copies: copiesOf(pc) });
     if (why) { refused.push(`${moveWords(ctx, d)} for ${nm(pc.label)}: ${why}`); return; }
     const f = moveFix(ctx, [{ i: pc.q.i, k: pc.k, d }]);
-    if (f) cands.push(cand(f, `move ${nm(pc.label)} ${moveWords(ctx, d)}${landing(f, pc.q.target)} ${how} ${nm(other.label)}: `));
+    if (f) cands.push(copiesAlike(ctx, cand(f, `move ${nm(pc.label)} ${moveWords(ctx, d)}${landing(f, pc.q.target)} ${how} ${nm(other.label)}: `), pc.q, d, copiesOf(pc).n));
   };
   // a graze moves out along its contact normal; a clip keeps the axis moves to true face contact
   // first (exact, on the triangles), then the contact normals
@@ -288,18 +295,19 @@ function fixCandidates(ctx, { big, small, r, cl, inside, eps, skin, list = [] })
       tryMove(big, small, d.map((v) => -v), 'off');
     }
   };
-  if (cl.kind === 'graze') { normals(); axes(); } else { axes(); normals(); }
+  // moves only for a shallow graze: a clip is joined or left to the author (a 25% shove changes the design)
+  if (cl.kind === 'graze') { normals(); axes(); }
   const u = !r.open ? unionFix(ctx, big.q, small.q) : { f: null, why: 'an open shell cannot be joined' };
   // the moves first (at most 6), the union always among the candidates
   cands.splice(u.f ? 6 : 8);
-  if (u.f) cands.push(cand(u.f, `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : 'clips into'} ${nm(big.label)}: join them: `, ` (merges ${nm(small.label)} into ${nm(big.label)}: ${nm(small.label)} stops being a separate part; both keep their colours)`, { [small.label]: big.label }));
+  if (u.f) cands.push(unionCand(ctx, u.f, `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : 'clips into'} ${nm(big.label)}: join them: `, ` (merges ${nm(small.label)} into ${nm(big.label)}: ${nm(small.label)} stops being a separate part; both keep their colours)`, { [small.label]: big.label }, small.q, copiesOf(small).n));
   // "remove it" only for a part that cannot be seen (wholly inside an opaque part): never a visible one
   const why = [...new Set(refused)].slice(0, 2);
   const adv = `${nm(small.label)} ${cl.kind === 'graze' ? 'grazes' : 'clips into'} ${nm(big.label)}`
     + `${why.length ? `; no move keeps the design (${why.join('; ')})` : ''}`
     + `${u.f ? '' : `; no union: ${u.why}`}`
     + `${small.q.assembly ? `; it is ${small.q.assembly.on_hull ? `placed on_hull by part ${JSON.stringify(small.q.assembly.part)} (its lift moves it)` : `generated by ${small.q.assembly.type} assembly ${JSON.stringify(small.q.assembly.part)}`}` : ''}`
-    + '; shorten, reshape or re-place one of them by hand';
+    + `; ${cl.kind === 'clip' ? 'a clip is not moved by the critique (a shove that large changes the design): ' : ''}shorten, reshape or re-place one of them by hand`;
   // clear_move: the shortest way out found (contact normal, or axis)
   const ways = [cl.best?.s, sep?.s].filter((v) => typeof v === 'number');
   return { cands: cands.filter(Boolean).slice(0, 8), advice: advice(adv), measure: { clear_move: ways.length ? Math.min(...ways) : null } };
@@ -318,7 +326,8 @@ function selfIssue(ctx, w, n) {
       const d = [0, 0, 0];
       d[a] = lo + hi > 0 ? -lo : -hi;
       const f = moveFix(ctx, [{ i: q.i, k: 0, d }]);
-      if (f) cands.push(cand(f, `move ${nm(q.label)} ${moveWords(ctx, d)}${landing(f, q.target)} so its mirror copies meet at the ${axes[0]} = 0 plane: `, ''));
+      // (both mirror copies are in this issue: they move alike, mirrored)
+      if (f) cands.push(copiesAlike(ctx, cand(f, `move ${nm(q.label)} ${moveWords(ctx, d)}${landing(f, q.target)} so its mirror copies meet at the ${axes[0]} = 0 plane: `, ''), q, d, Infinity));
     }
     return { cands, advice: advice(`${p.array ? 'widen array.step (or the radius about the centre) so the copies stop overlapping, or use fewer copies' : 'move the part off its mirror plane so the copies stop overlapping'}${q.assembly ? ` (generated by ${q.assembly.type} assembly ${JSON.stringify(q.assembly.part)})` : ''}`) };
   };

@@ -9,18 +9,28 @@
 // appears anywhere, no other issue grows (depth, gap, area, sharp or open length up by more than 5%),
 // the score does not drop. It carries verified:{score_after, issues_after}. When none is, the honest
 // advice (what was tried and why it was refused, in words: never a refused command); when the time
-// budget runs out first, the advice marked unverified. One budget (budget_ms) covers the checks and
-// the verification together.
+// budget runs out first, fix_kind "unverified" (the edit in words, never a runnable call) or
+// "not_examined" (no fix was looked for). One budget (budget_ms, default 8000) covers the build, the
+// checks, the fix search and the verification. Every candidate first passes fixes.js gateCandidate
+// (the rig rule; arrayed / mirrored parts only when all copies change alike, "all N copies").
+//
+// Pages: alike issues are grouped into units BEFORE fixes are looked for; the units form one stable
+// ordered list; a page is the units from offset that fit the page size and the size cap (at least
+// one while units remain); more counts only the units after the page, next points at the next offset
+// until none is left. Kit lines ride on the first page.
 //
 // Score: every issue weighs (15 per error, 5 per warning, 0 per info, or the check's own _weight:
 // a sharp part by its size, a hidden seated overlap 2); score = round(100 * K / (K + total)), K = 85:
-// one error = 85, never 0, every added issue lowers it and every fixed one raises it (no caps, no
-// shares of other parts). The verdict follows the worst issue left: any error fail, any warning
+// one error = 85, at least 1 (never 0 while something was built). An added issue that changes no
+// other issue lowers it, a fixed one raises it (no caps, no shares of other parts); an added part may
+// change other issues (it joins two floating parts, hides sharp edges, turns a graze into a seat),
+// and then the score follows what is left. The verdict follows the worst issue left: any error fail, any warning
 // needs_work, else pass.
 import { CHECKS, CHECK_IDS } from './checks/index.js';
 import { critiqueSpec, CLASSES } from './spec.js';
 import { critiqueContext } from './context.js';
 import { HOOKS } from './hooks.js';
+import { gateCandidate } from './fixes.js';
 
 /** Issue weights for the score (an issue's _weight overrides) and the score's half-way total. */
 export const SCORING = { error: 15, warning: 5, info: 0, k: 85 };
@@ -30,8 +40,8 @@ export const CHAR_CAP = 8000;
 export const FULL_CHAR_CAP = 24000;
 /** Alike issues (same check, severity, kind and part types) from this many on are one line: "x37 similar". */
 export const GROUP_MIN = 3;
-/** Default time budget (ms) of one critique call: checks plus fix verification. */
-export const BUDGET_MS = 4000;
+/** Default time budget (ms) of one critique call: the build, the checks, the fix search and verification (the ship templates take 2.7-3.9 s alone; 8 s leaves room for a loaded machine). */
+export const BUDGET_MS = 8000;
 /** Candidates tried per issue; growth of another issue's magnitude a fix may cause. */
 const MAX_CANDS = 8;
 const GROWTH = 0.05;
@@ -40,7 +50,7 @@ const RANK = { error: 0, warning: 1, info: 2 };
 const round = (v) => (typeof v === 'number' ? (Number.isInteger(v) ? v : Math.abs(v) >= 100 ? Math.round(v * 10) / 10 : Math.round(v * 1000) / 1000) : Array.isArray(v) ? v.map(round) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x)])) : v);
 
 /** The score of a total issue weight: 100 at 0, 85 at one error, falling ever more slowly, never 0. */
-export const scoreOf = (total) => Math.round((100 * SCORING.k) / (SCORING.k + Math.max(0, total)));
+export const scoreOf = (total) => Math.max(1, Math.round((100 * SCORING.k) / (SCORING.k + Math.max(0, total))));
 const weightOf = (x) => (x._weight ?? SCORING[x.severity] ?? 0);
 /** The size of an issue that a fix must not grow (per check). */
 const MAGNITUDE = { interpenetration: 'depth', floating: 'gap', z_fighting: 'area', sharp_edges: 'sharp_len', open_mesh: 'open_len' };
@@ -136,6 +146,8 @@ function evaluate(def0, built, opts, ids, deadline, lite) {
   for (const id of ids) {
     const C = CHECKS.find((c) => c.id === id);
     const tc = performance.now();
+    // past the deadline nothing more starts (applies() may build the pieces of a big model)
+    if (tc > deadline) { skipped.push({ id, why: `stopped at budget_ms ${spec.budget_ms} before it started (budget_ms raises it)` }); unfinished.push({ id, why: 'budget' }); continue; }
     let why;
     try { why = C.applies ? C.applies(ctx) : true; } catch (e) {
       if (!e.budget) throw e;
@@ -163,7 +175,9 @@ function evaluate(def0, built, opts, ids, deadline, lite) {
 }
 
 const labelsOf = (x, alias) => (x._labels || [x.part ?? x.parts]).map((l) => String(alias && alias[l] !== undefined ? alias[l] : l));
-const keyOf = (x, alias) => `${x.id}|${String(x._key || '').includes('|self|') ? 'self|' : ''}${labelsOf(x, alias).sort().join('|')}`;
+// one key per copy: a fix that grows the overlap or gap of any single copy is caught (copies of one
+// part are judged one by one)
+const keyOf = (x, alias) => `${x.id}|${String(x._key || '').includes('|self|') ? 'self|' : ''}${labelsOf(x, alias).sort().join('|')}|${HOOKS.mutant === 'label_judge' ? '' : JSON.stringify(x.copies ?? x.copy ?? null)}`;
 const bad = (x) => x.severity === 'error' || x.severity === 'warning';
 
 /**
@@ -185,15 +199,19 @@ function judge(before, after, target, alias) {
   // growth beyond 5% and a quarter of the contact distance (sampling noise of a rebuilt neighbour)
   const slack = (after.spec?.contact ?? 0) / 4 + 1e-6;
   const grew = (a, b) => {
-    const key = GROW[a.id], ma = magOf(a, key), mb = magOf(b, key), sl = key === 'share' ? 1e-6 : slack;
-    return ma !== null && mb !== null && ma > mb * (1 + GROWTH) + sl ? `${a.id} of ${labelsOf(a).join(' / ')} would grow (${key} ${round(mb)} -> ${round(ma)})` : null;
+    // (a floating gap is an exact triangle distance and a sharp share a ratio: no sampling slack)
+    const key = GROW[a.id], ma = magOf(a, key), mb = magOf(b, key), sl = key === 'share' || key === 'gap' ? 1e-6 : slack;
+    return ma !== null && mb !== null && ma > mb * (1 + GROWTH) + sl ? `${a.id} of ${labelsOf(a).join(' / ')}${a.copy !== undefined ? ` copy ${a.copy}` : a.copies ? ` copies ${a.copies.join(' / ')}` : ''} would grow (${key} ${round(mb)} -> ${round(ma)})` : null;
   };
   for (const a of A.filter(bad)) {
     if (a.id === 'floating') {
       const m = floatB.filter((f) => labelsOf(a).some((l) => f.set.has(l)));
       if (!m.length) return { ok: false, score_after, issues_after, why: `${a.id} of ${labelsOf(a).join(', ')} would appear` };
-      // the same floating group (it shares a part): its gap must not grow
-      if (m.every((f) => grew(a, f.b))) return { ok: false, score_after, issues_after, why: grew(a, m[0].b) };
+      // the same floating group: the same copy of the same part when there is one (copies are judged
+      // one by one), else any group sharing a part; its gap must not grow
+      const exact = HOOKS.mutant === 'label_judge' ? [] : m.filter((f) => (f.b.copy ?? null) === (a.copy ?? null) && String(f.b.part) === String(a.part));
+      const g = (exact.length ? exact : m).map((f) => grew(a, f.b)).find(Boolean);
+      if (exact.length ? g : m.every((f) => grew(a, f.b))) return { ok: false, score_after, issues_after, why: g ?? grew(a, m[0].b) };
       continue;
     }
     const b = prev.get(keyOf(a));
@@ -263,8 +281,8 @@ export function runCritique(def0, built, opts = {}) {
   const allUnits = [];
   for (const p of perUnits) p.units.forEach((u, j) => { u._j = j; allUnits.push(u); });
   allUnits.sort((a, b) => a._j - b._j || RANK[a.severity] - RANK[b.severity] || ids.indexOf(a.id) - ids.indexOf(b.id));
+  // the page holds at most this many units (full: as many as fit the size cap)
   const page = opts.full ? allUnits.length : TOP_N * Math.max(1, perUnits.filter((p) => p.units.length).length);
-  const shown = allUnits.slice(offset, offset + page);
   const countOf = (u) => (u._group ? u._group.length : 1);
   // ---- verification of the shown units' candidates ----
   let verifyBase = null, verified = 0, tried = 0, vms = 0, ranOut = false;
@@ -289,17 +307,31 @@ export function runCritique(def0, built, opts = {}) {
       return judge(vb, after, x, c.alias);
     } finally { const dt = performance.now() - tv; vms += dt; estimate = Math.max(estimate * 0.5, dt); }
   };
-  // the shown units get their candidates, in order; generation stops at the deadline too
-  for (const x of shown) {
+  // one unit's fix: its candidates, gated (the rig rule, the copies rule), verified in order; the
+  // search and the verification stop at the deadline (the issue stays, marked not examined /
+  // unverified, in words only)
+  const notExamined = (x) => { ranOut = true; Object.assign(x, { fix: `not examined for a fix: the time budget (${budget} ms) ran out first; a larger budget_ms examines it`, fix_kind: 'not_examined' }); };
+  const examine = (x) => {
+    if (x.fix_kind) return; // a check's own final line (info: nothing to do)
     let g = { cands: [], advice: null };
     if (x._gen) {
-      if (performance.now() > deadline) { ranOut = true; Object.assign(x, { fix: `unverified (time budget ${budget} ms ran out before a fix was looked for): re-run with a larger budget_ms`, fix_kind: 'advice', unverified: true }); continue; }
-      try { g = x._gen(); } catch (e) { g = { cands: [], advice: { kind: 'advice', text: e.budget ? 'the time budget ran out while looking for a fix' : `no fix: ${e.message}` } }; }
+      if (performance.now() > deadline) return notExamined(x);
+      try { g = x._gen(); } catch (e) {
+        if (e.budget) return notExamined(x);
+        g = { cands: [], advice: { kind: 'advice', text: `no fix: ${e.message}` } };
+      }
     }
     if (g.measure) x.measure = { ...x.measure, ...g.measure };
-    const cands = (g.cands || []).filter(Boolean).filter((c, j, a) => a.findIndex((y) => y.f.text === c.f.text) === j).slice(0, MAX_CANDS);
-    const fallback = g.advice || { kind: 'advice', text: 'no single edit was found' };
     const why = [];
+    const cands = [];
+    for (const c of (g.cands || []).filter(Boolean)) {
+      if (cands.some((y) => y.f.text === c.f.text)) continue;
+      const no = gateCandidate(ctx, c);
+      if (no) { why.push(`${candWords(c).slice(0, 110)}: ${no}`); continue; }
+      cands.push(c);
+    }
+    cands.splice(MAX_CANDS);
+    const fallback = g.advice || { kind: 'advice', text: 'no single edit was found' };
     let done = false, unverified = false;
     for (const c of cands) {
       const r = canVerify ? verify(c, x) : { unverified: true };
@@ -310,13 +342,16 @@ export function runCritique(def0, built, opts = {}) {
       }
       why.push(`${candWords(c).slice(0, 110)}: ${r.why}`);
     }
-    if (done) continue;
+    if (done) return;
     if (unverified) {
-      Object.assign(x, { fix: `unverified (${!opts.rebuild ? 'no rebuild to verify with' : HOOKS.mutant === 'no_verify' ? 'verification off' : base.unfinished.length ? 'the checks did not finish' : `time budget ${budget} ms ran out`}): try ${cands[0] ? `${cands[0].pre}${cands[0].f.text}${cands[0].post}` : fallback.text}`, fix_kind: 'advice', unverified: true });
-      continue;
+      const reason = !opts.rebuild ? 'no rebuild to verify with' : HOOKS.mutant === 'no_verify' ? 'verification off' : base.unfinished.length ? 'the checks did not finish' : `the time budget (${budget} ms) ran out`;
+      // words only: an unverified edit is never a runnable call
+      Object.assign(x, { fix: `unverified (${reason}): ${cands[0] ? `the edit to try: ${candWords(cands[0])}` : fallback.text}`, fix_kind: 'unverified' });
+      return;
     }
-    const tri = [...new Set(why)];    Object.assign(x, { fix: `${fallback.text}${tri.length ? ` (tried and refused: ${tri.slice(0, 3).join('; ')}${tri.length > 3 ? `; ${tri.length - 3} more` : ''})` : ''}`, fix_kind: 'advice' });
-  }
+    const tri = [...new Set(why)];
+    Object.assign(x, { fix: `${fallback.text}${tri.length ? ` (tried and refused: ${tri.slice(0, 3).join('; ')}${tri.length > 3 ? `; ${tri.length - 3} more` : ''})` : ''}`, fix_kind: 'advice' });
+  };
   // ---- kit-internal lines (one per assembly type, not scored) ----
   const kits = new Map();
   for (const k of base.kit) {
@@ -324,7 +359,14 @@ export function runCritique(def0, built, opts = {}) {
     r.instances.add(k.part); r.counts[k.what] = (r.counts[k.what] || 0) + k.n;
     kits.set(k.type, r);
   }
-  const kitLines = partFilter ? [] : [...kits].sort((a, b) => a[0].localeCompare(b[0])).map(([type, r]) => ({
+  const kitList = [...kits].sort((a, b) => a[0].localeCompare(b[0]));
+  // many kit types (a ship of a dozen assemblies): one line for all, so the page cap is spent on issues
+  const kitLines = partFilter ? [] : kitList.length > 3 ? [{
+    id: 'kit_internal', severity: 'info', part: 'kits',
+    measure: { types: kitList.length, instances: kitList.reduce((s, [, r]) => s + r.instances.size, 0) },
+    message: `kit-internal: inside ${kitList.length} kit assembly types (${kitList.map(([type, r]) => `${type} x${r.instances.size}: ${Object.entries(r.counts).map(([w, n]) => `${n} ${w}`).join(', ')}`).join('; ')}); the kits' business, not scored`,
+    fix: 'nothing to do in this model: these are inside the kit assemblies (later kit packages rebuild them); place each assembly so it meets the model cleanly', fix_kind: 'advice',
+  }] : kitList.map(([type, r]) => ({
     id: 'kit_internal', severity: 'info', part: type,
     measure: { instances: r.instances.size, ...Object.fromEntries(Object.entries(r.counts).map(([w, n]) => [w.replace(/ /g, '_'), n])) },
     message: `kit-internal: ${Object.entries(r.counts).map(([w, n]) => `${n} ${w}`).join(', ')} inside ${r.instances.size} ${type} assembl${r.instances.size === 1 ? 'y' : 'ies'}; the kit's business, not scored`,
@@ -343,8 +385,6 @@ export function runCritique(def0, built, opts = {}) {
     const out = round({ ...rest, ...(sim.similar ? { message: `x${_group.length} similar (${sim.similar.parts.length < _group.length - 1 ? `${sim.similar.parts.join(', ')}, ...` : sim.similar.parts.join(', ')}; this one shown): ${rest.message}` } : {}), ...sim, severity: pixel && CHECKS.find((c) => c.id === x.id)?.geometry ? 'info' : x.severity });
     return apply ? { ...out, apply } : out;
   };
-  const issues = [...shown].sort(cmdFirst).map(outIssue);
-  issues.push(...kitLines.map(round));
   // the verdict follows the worst issue of ALL (not only the shown ones)
   const every = base.per.flatMap((p) => p.issues);
   const errors = pixel ? 0 : every.filter((x) => x.severity === 'error').length, warnings = pixel ? 0 : every.filter((x) => x.severity === 'warning').length;
@@ -355,36 +395,46 @@ export function runCritique(def0, built, opts = {}) {
   const verdict = incomplete ? 'incomplete' : notScored ? 'not_scored' : errors ? 'fail' : warnings ? 'needs_work' : 'pass';
   const metrics = {};
   for (const p of base.per) { metrics[p.id] = round({ ...p.metrics, ...(p.penalty && !pixel ? { penalty: p.penalty } : {}) }); }
-  // what is not shown, per check (grouped issues count every member)
-  const more = {};
-  const shownSet = new Set(shown);
-  for (const u of allUnits) if (!shownSet.has(u)) more[u.id] = (more[u.id] || 0) + countOf(u);
   const progress = progressOf(base.per);
   const name = def0.name;
-  const out = {
-    model: name, style: spec.style, class: spec.class, thresholds: spec.known_class ? spec.group : `${spec.group} (class ${JSON.stringify(spec.class)} is not a known class; known: ${CLASSES.join(', ')})`,
-    score: notScored || incomplete ? null : sum, ...(notScored ? { scored: false } : {}), ...(incomplete && base.checked.length && !(pixel && base.geometryOnly) ? { partial_score: sum } : {}),
-    verdict, issues,
-    ...(Object.keys(more).length ? { more } : {}),
-    ...(offset ? { offset } : {}), ...(partFilter ? { part: partFilter } : {}),
-    progress: pixel ? undefined : progress,
-    metrics: { ...metrics, verify: round({ tried, verified, ms: Math.round(vms), ...(ranOut ? { budget_out: true } : {}) }), model: round({ triangles: ctx.soup.nt, parts: ctx.approx_parts ?? ctx.parts.filter((q) => q.tris.length).length, unit: spec.unit, size: ctx.bounds ? ctx.bounds.max.map((v, k) => v - ctx.bounds.min[k]) : [0, 0, 0], ...(Number.isFinite(opts.build_ms) ? { build_ms: Math.round(opts.build_ms) } : {}), ms: Math.round(performance.now() - t0) }) },
-    checked: base.checked, skipped: base.skipped, ...(incomplete ? { incomplete: base.unfinished.map((u) => u.id) } : {}),
-  };
-  if (pixel) delete out.progress;
   const since = !pixel && opts.previous ? sinceLast(opts.previous, progress) : '';
-  const hint = () => `${since}${nextHint(out, name, pixel, opts, base.unfinished, ctx.soup.nt, spec, ranOut, offset, shown.length)}`;
-  out.next = hint();
-  // the hard size cap (every mode): drop the last issues until the reply fits; they count in more
   const cap = opts.full ? FULL_CHAR_CAP : CHAR_CAP;
-  let dropped = 0;
-  while (out.issues.length > 1 && JSON.stringify(out).length > cap) {
-    const x = out.issues.pop();
-    dropped++;
-    if (x.id !== 'kit_internal') out.more = { ...(out.more || {}), [x.id]: (out.more?.[x.id] || 0) + 1 + (x.similar?.count || 0) };
-    out.next = `${since}${nextHint(out, name, pixel, opts, base.unfinished, ctx.soup.nt, spec, ranOut, offset, shown.length - dropped)}`;
+  // ---- the page: ONE ordered list of units (allUnits); this page is allUnits[offset, offset + n),
+  // n as many as fit the page size and the size cap (at least one while units remain); `more` counts
+  // the units after it, and `next` points at offset + n only when some are left ----
+  const reply = (shown) => {
+    const after = allUnits.slice(offset + shown.length);
+    const more = {};
+    for (const u of after) more[u.id] = (more[u.id] || 0) + countOf(u);
+    const issues = [...shown].sort(cmdFirst).map(outIssue);
+    // (kit lines are not units: they ride on the first page)
+    if (!offset) issues.push(...kitLines.map(round));
+    const out = {
+      model: name, style: spec.style, class: spec.class, thresholds: spec.known_class ? spec.group : `${spec.group} (class ${JSON.stringify(spec.class)} is not a known class; known: ${CLASSES.join(', ')})`,
+      score: notScored || incomplete ? null : sum, ...(notScored ? { scored: false } : {}), ...(incomplete && base.checked.length && !(pixel && base.geometryOnly) ? { partial_score: sum } : {}),
+      verdict, issues,
+      ...(Object.keys(more).length ? { more } : {}),
+      ...(offset ? { offset } : {}), ...(partFilter ? { part: partFilter } : {}),
+      progress: pixel ? undefined : progress,
+      metrics: { ...metrics, verify: round({ tried, verified, ms: Math.round(vms), ...(ranOut ? { budget_out: true } : {}) }), model: round({ triangles: ctx.soup.nt, parts: ctx.approx_parts ?? ctx.parts.filter((q) => q.tris.length).length, unit: spec.unit, size: ctx.bounds ? ctx.bounds.max.map((v, k) => v - ctx.bounds.min[k]) : [0, 0, 0], ...(Number.isFinite(opts.build_ms) ? { build_ms: Math.round(opts.build_ms) } : {}), ms: Math.round(performance.now() - t0) }) },
+      checked: base.checked, skipped: base.skipped, ...(incomplete ? { incomplete: base.unfinished.map((u) => u.id) } : {}),
+    };
+    if (pixel) delete out.progress;
+    out.next = `${since}${nextHint(out, name, pixel, opts, base.unfinished, ctx.soup.nt, spec, ranOut, offset, shown.length, after.length)}`;
+    return out;
+  };
+  const shown = [];
+  let out = reply(shown);
+  for (let j = offset; j < allUnits.length && shown.length < page; j++) {
+    const u = allUnits[j];
+    examine(u);
+    shown.push(u);
+    const o = reply(shown);
+    // over the cap: this unit opens the next page (unless the page would be empty)
+    if (JSON.stringify(o).length > cap && shown.length > 1) { shown.pop(); out = reply(shown); break; }
+    out = o;
   }
-  // a single issue still over the cap: shorten its text fields
+  // a single unit still over the cap: shorten its text fields
   if (JSON.stringify(out).length > cap && out.issues.length) {
     const x = out.issues[0];
     if (x.similar) x.similar.parts = x.similar.parts.slice(0, 3);
@@ -406,11 +456,12 @@ function sinceLast(prev, now) {
   return parts.length ? `Since the last critique: ${parts.join(', ')}. ` : same ? 'Since the last critique: no change. ' : '';
 }
 
-function nextHint(r, name, pixel, opts, unfinished, nt, spec, ranOut, offset, shownCount) {
+function nextHint(r, name, pixel, opts, unfinished, nt, spec, ranOut, offset, shownCount, left = 0) {
   const n = JSON.stringify(name);
+  // r.more counts only the units after this page: the next page starts right after it
   const hidden = Object.values(r.more || {}).reduce((s, v) => s + v, 0);
-  const nextOff = offset + Math.max(1, shownCount);
-  const tail = hidden ? ` ${hidden} more issue${hidden === 1 ? '' : 's'}: the next page is art_asset {action:"critique", name:${n}, offset:${nextOff}${opts.part !== undefined ? `, part:${JSON.stringify(String(opts.part))}` : ''}} (or part:"<name>" for one part's issues).` : '';
+  const nextOff = offset + shownCount;
+  const tail = hidden && left > 0 ? ` ${hidden} more issue${hidden === 1 ? '' : 's'}: the next page is art_asset {action:"critique", name:${n}, offset:${nextOff}${opts.part !== undefined ? `, part:${JSON.stringify(String(opts.part))}` : ''}} (or part:"<name>" for one part's issues).` : '';
   // never suggest a budget below the default
   const bigger = Math.min(600000, Math.max(BUDGET_MS, spec.budget_ms * 4));
   let run = '';

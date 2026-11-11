@@ -16,7 +16,7 @@
 // plane's normal instead (a socketed magazine, a clip-animated door panel). Each is verified before it
 // is shown.
 import { triNormal } from '../../../meshkit.js';
-import { moveFix, setFix, advice, cand, nm, moveWords, landing, moveCheck } from '../fixes.js';
+import { moveFix, setFix, advice, cand, nm, moveWords, landing, moveCheck, rigBound, allRigBound, copiesOf, copiesAlike } from '../fixes.js';
 
 const COS_PAR = Math.cos((3 * Math.PI) / 180);
 
@@ -104,28 +104,50 @@ export default {
           const why = moveCheck(ctx, pc, out(q), { other: q === A ? B : A, copies: { n: r.ks.get(q.i)?.size || 1, of: pc.n || 1 } });
           if (why) { refused.push(`${nm(q.label)}: ${why}`); continue; }
           const f = moveFix(ctx, [{ i: q.i, k: pc.k ?? (pc.n > 1 ? null : 0), d: out(q) }]);
-          if (f) cands.push(cand(f, `move ${nm(q.label)} ${moveWords(ctx, out(q))}${landing(f, q.target)} off the plane it shares with ${nm((q === A ? B : A).label)}: `));
+          if (f) cands.push(copiesAlike(ctx, cand(f, `move ${nm(q.label)} ${moveWords(ctx, out(q))}${landing(f, q.target)} off the plane it shares with ${nm((q === A ? B : A).label)}: `), q, out(q), r.ks.get(q.i)?.size || 1));
         }
-        // no move keeps the design: an unrotated box can change its size along the plane's normal
-        // instead (thinner or thicker by twice the offset; the verification keeps the one that works)
+        // no move keeps the design: an unrotated box that is NOT rig-bound (the rig rule: a socketed,
+        // parented or animated part is never resized) changes its size along the plane's normal instead.
+        // A box stands on its at: along y only its top face moves (the bottom stays); along x / z it is
+        // centred, so both side faces move. The text names the face that moves.
         if (!cands.length) for (const q of [small, other]) {
+          if (rigBound(ctx, q)) continue;
           const sp = q.src !== null && q.src !== undefined ? ctx.def0.parts[q.src] : null;
           if (!sp || sp.type !== 'box' || sp.rotate || sp.transform || q.target === null || q.target === undefined) continue;
           const k = [0, 1, 2].reduce((a, j) => (Math.abs(r.n[j]) > Math.abs(r.n[a]) ? j : a), 0);
           if (Math.abs(r.n[k]) < 0.999) continue;
           const dim = 'whd'[k], v = Number(sp[dim]);
-          if (!Number.isFinite(v)) continue;
-          for (const dv of [-2 * offset, 2 * offset]) {
-            const nv = Math.round((v + dv) * 1e4) / 1e4;
+          if (!Number.isFinite(v) || !q.bounds) continue;
+          // the face of q in the shared plane: its top / bottom (y) or a side (x, z)
+          const plane = r.at[k], top = Math.abs(q.bounds.max[k] - plane) <= Math.abs(q.bounds.min[k] - plane);
+          if (k === 1 && !top) continue; // the bottom face only moves with the box (a move, refused above)
+          const n = copiesOf(ctx, q.target), every = n > 1 ? (r.ks.get(q.i)?.size || 1) >= n : true;
+          if (!every) continue;
+          for (const sg of [-1, 1]) {
+            const dv = (k === 1 ? 1 : 2) * offset * sg, nv = Math.round((v + dv) * 1e4) / 1e4;
             if (nv <= 0) continue;
-            cands.push(cand(setFix(ctx, q.target, { [dim]: nv }), `make ${nm(q.label)} ${(2 * offset).toFixed(3)} ${spec.unit} ${dv < 0 ? 'thinner' : 'thicker'} along ${'xyz'[k]} (${dim} ${v} -> ${nv}) so its face leaves the plane it shares with ${nm((q === A ? B : A).label)}: `));
+            const face = k === 1 ? `the top face moves ${sg < 0 ? 'down' : 'up'} ${offset.toFixed(3)} ${spec.unit}; the bottom stays` : `both ${'xyz'[k]} side faces move ${sg < 0 ? 'in' : 'out'} ${offset.toFixed(3)} ${spec.unit}; the centre stays`;
+            const c = cand(setFix(ctx, q.target, { [dim]: nv }), `make ${nm(q.label)} ${dim} ${v} -> ${nv}${n > 1 ? ` (all ${n} copies)` : ''} (${face}) so its face leaves the plane it shares with ${nm((q === A ? B : A).label)}: `);
+            if (c && n > 1) c.allCopies = true;
+            cands.push(c);
           }
         }
         const words = refused.length === 2
-          ? `resize ${nm(small.label)} so its face sits ${offset.toFixed(3)} ${spec.unit} inside or outside ${nm(other.label)} (only one face shows there); no move keeps the design (${refused.join('; ')})`
+          ? `change the size of ${nm(small.label)} by hand so its face sits ${offset.toFixed(3)} ${spec.unit} inside or outside ${nm(other.label)} (only one face shows there); no move keeps the design (${refused.join('; ')})`
           : `offset ${nm(small.label)} ${offset.toFixed(3)} ${spec.unit} off the shared plane, or sink / shrink it so only one face shows${refused.length ? ` (${refused.join('; ')})` : ''}`;
         return { cands, advice: advice(words) };
       };
+      const rigAll = allRigBound(ctx, [A, B]);
+      if (rigAll) {
+        issues.push({
+          severity: 'info', parts: [A.label, B.label], where: { at: r.at },
+          measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },
+          message: `${nm(A.label)} and ${nm(B.label)} share a plane over ${r.area.toFixed(2)} ${spec.unit}^2: ${rigAll}`,
+          fix: `nothing to do by the critique: ${rigAll}; offset or resize one of them by hand if the flicker shows`, fix_kind: 'advice',
+          _key: `z_fighting|${[A.label, B.label].map(String).sort().join('|')}`, _labels: [A.label, B.label], _rank: r.area,
+        });
+        continue;
+      }
       issues.push({
         severity: same ? 'error' : 'warning', parts: [A.label, B.label], where: { at: r.at },
         measure: { area: r.area, distance: r.dist, facing: same ? 'same' : 'opposite' },

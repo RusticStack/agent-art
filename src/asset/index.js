@@ -13,9 +13,11 @@
 // ops.js. Reserved action names (later packages): archetype, detail, reference, texture_set, inspect.
 import { READ_ONLY } from '../activity.js';
 import critique from './actions/critique.js';
+import allow from './actions/allow.js';
 
 export const ACTIONS = [
   critique,
+  allow,
 ];
 export const RESERVED = ['archetype', 'detail', 'reference', 'texture_set', 'inspect'];
 

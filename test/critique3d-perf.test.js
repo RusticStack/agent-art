@@ -39,6 +39,27 @@ test('scale: wall time <= build + budget + slack at 10k / 150k / 1M triangles; t
   t.diagnostic(rows.join('\n'));
 });
 
+test('scale: the deadline covers the fix search (review 4 #2): a 5000-copy array on a ground, floating-only 2000 / 5000', (t) => {
+  const e = engine();
+  const arr = (n) => [{ type: 'box', name: 'ground', w: 2000, h: 2, d: 2000, at: [0, -2, 0], color: '#556644' }, { type: 'box', name: 'arr', w: 6, h: 6, d: 6, at: [-900, 0.5, 0], color: '#888888', array: { count: n, step: [0.36, 0, 0] } }];
+  const rows = [];
+  for (const [n, a] of [[5000, {}], [2000, { checks: ['floating'] }], [5000, { checks: ['floating'] }]]) {
+    e.run('model_create', { name: `a${n}`, parts: arr(n), unwrap: false, overwrite: true });
+    const t0 = performance.now();
+    const r = e.run('asset_critique', { name: `a${n}`, style: 'smooth', budget_ms: 4000, ...a });
+    const wall = performance.now() - t0, build = r.metrics.model.build_ms;
+    rows.push(`${n} ${JSON.stringify(a)}: wall ${Math.round(wall)} ms (build ${build}), ${r.verdict}, ${r.issues.map((x) => `${x.id}:${x.fix_kind}`).join(' ')}`);
+    assert.ok(wall <= build + 4000 + SLACK_MS, `${n} ${JSON.stringify(a)}: ${Math.round(wall)} ms > build ${build} + 4000 + ${SLACK_MS}`);
+    // what ran out of time is still reported, its fix marked (in words), and next says to raise the budget
+    for (const x of r.issues) {
+      assert.ok(['command', 'advice', 'unverified', 'not_examined'].includes(x.fix_kind), x.fix_kind);
+      if (x.fix_kind !== 'command') assert.doesNotMatch(x.fix, /art_model (update|remesh) \{/);
+    }
+    if (r.issues.some((x) => x.fix_kind === 'unverified' || x.fix_kind === 'not_examined')) assert.match(r.next, /budget_ms/);
+  }
+  t.diagnostic(rows.join('\n'));
+});
+
 test('scale: 300 alike cylinders are grouped ("x37 similar") and paged with offset / part', () => {
   const e = engine();
   e.run('model_create', { name: 'p', parts: MODELS['150k'](), unwrap: false });

@@ -4,4 +4,6 @@
 //   judge_true  the judge accepts every candidate
 //   short_moves every move stops 20% short
 //   blind       overlaps under 2 units and gaps under 3 units are not reported
+//   label_judge the judge matches issues by part label only, not per copy (a fix that grows one
+//               copy's gap or overlap passes)
 export const HOOKS = { mutant: null };
