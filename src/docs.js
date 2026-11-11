@@ -358,6 +358,25 @@ ARCHITECTURE (style:"smooth", metres, class:"structure": a designed place from a
  {"type":"stair_path","name":"stair","path":[[0,0,20.4],[0,3.2,13]]}]}
  {"action":"preview","name":"ring_plaza","shots":["eye","plan","aerial"],"figure":true}
  The ring stands on pylons 2.6 m long (3.2 - its 0.6 thickness) on the lower deck, so people walk under it; its railing opening (84..96 deg) faces +z, where the stair arrives. walk_check {name} passes: every deck, the stair and the ring are one walkable network.
+GROUND AND WATER (style:"smooth", metres, class:"structure": the surfaces of a place; paving, deck, planter_bed and pool take the outline of a platform: the same shape / r / w / d / inner / arc / points / corner_radius, or path + w for a strip):
+- paving {pattern:"grid"|"runs"|"herringbone"|"rings"|"radial"|"fan"|"rungs"|"none" (default fan on round outlines, grid on rectangles, runs on a path), pitch:1.2, joint:0.03, angle, border:0.3 (a band that follows the edge, inset:0.25 from it), bands:[[from, width]], accent_line:true, slab (its own field, 0.12 thick; default only on a path)}: joints and bands are thin raised strips (5-8 mm), no textures: bands and the border read from 50 m, the joints only at eye level. Over a platform it adds no field, so the platform's colour is the field. A fine pitch widens itself to 2400 triangles (a note says so).
+- deck {dir:0 (deg) | "follow" (planks bend with the outline) | "across" | "along" (on a path), plank_w:0.18, gap:0.012, board_len:3.6 (0 = whole length), border:0.2, plank_h:0.04, slab (a frame under the planks; default on a path: a bridge deck)}: planks are chamfered boards in two tones (one tone in a project: one material per role) with joints staggered per row (board_len:0 = whole length: far fewer shells for the style check's small-detail count); flat (a path's height is ignored); 4500 triangles at most.
+- planter_bed {h:0.45, kerb_w:0.2, soil_drop:0.07, bench:true (a seat outside the kerb), bench_w:0.42, seat_h}: a raised bed that follows its outline (a ring gets two kerbs). The soil top is body.soil {y_m, centre_m}: plants stand there (at:[x, y_m, z]) or scatter on the bed. Colliders keep people out (collider:false = none).
+- pool {depth:0.4, freeboard:0.1 (water below the rim), rim_w:0.28, sunk:true (below the deck, for a hole in a ring platform)} | channel {path | r + arc | length:8, w:0.8 (the water's width)} | fountain {r:2.5, tiers:2, jets:5, h}: walls, floor and a thin water slab; water_color, water_opacity:0.78, band (floor). The water is its own material (glTF extras.water; depth 0 shore .. 1 deepest in the _WATER vertex attribute). Runtime: import { applyWater } from "@rusticstack/agent-art-three/water" adds ripples, a sky tint and depth colour (tiers low | medium | high); the three.js preview uses it.
+- Colours by role (project style): paving color = @base, band = @secondary, line = @trim; deck color = @bark, dark = @trim; planter_bed color = @base, seat_color = @bark; basins color = @base, band = @secondary, water_color = @glass.
+- Example, a terrace with a pool and planters (create + preview, then walk_check {name}; plants stand on the soil tops 0.48 and 0.38 m):
+{"action":"create","name":"terrace","style":"smooth","class":"structure","parts":[
+ {"type":"platform","name":"base","shape":"rounded_rect","w":18,"d":12,"corner_radius":3,"thickness":0.6,"depth":3,"railing":"outer","post_every":2.4},
+ {"type":"paving","name":"paving","w":18,"d":12,"corner_radius":3,"inset":0.4,"pitch":1.4,"bands":[[2.4,0.12]]},
+ {"type":"pool","name":"pool","w":6.6,"d":3.4,"corner_radius":1.6,"at":[-3.2,0,-0.4]},
+ {"type":"deck","name":"patio","w":6,"d":5,"corner_radius":0.6,"at":[4.8,0,1.4],"board_len":0,"plank_w":0.22},
+ {"type":"planter_bed","name":"bed","w":9,"d":1.2,"corner_radius":0.5,"bench":true,"at":[-1.5,0,-4.6]},
+ {"type":"planter_bed","name":"round","shape":"circle","r":1,"at":[6.6,0,-3.9]},
+ {"type":"shrub","name":"shrub_a","h":0.8,"at":[-4.8,0.48,-4.6]},
+ {"type":"shrub","name":"shrub_b","h":0.8,"seed":2,"at":[-1.5,0.48,-4.6]},
+ {"type":"shrub","name":"shrub_c","h":0.8,"seed":4,"at":[1.8,0.48,-4.6]},
+ {"type":"tree","name":"tree","kind":"blossom","h":3.6,"at":[6.6,0.38,-3.9]}]}
+{"action":"preview","name":"terrace","shots":["eye","plan","aerial"],"figure":true,"env":"noon"}
 RENDER COST (export options; preview {ao, lod, morph} shows them):
 - bake_ao:true | {mode:"texture" (AO lightmap: occlusionTexture + TEXCOORD_1, one NEAREST chart per face, texel:2 px) | "vertex" (COLOR_0) | "both", samples:24, distance:24 px, strength:1, levels?} ray-casts hemispheres against the model (BVH): contact shadows in crevices, under greebles, in insets. Deterministic (same input = same bytes). Each LOD level bakes against itself into one shared lightmap.
 - lods:[1, 0.5, 0.2] (lod_mode:"nodes" (default: <name>_lods > <name>_LOD0..n, extras.distance) | "files" (<name>_lod1.glb, ...), lod_screen:{height:720, fov:70, px:1}): quadric edge collapse onto existing vertices that keeps every triangle's own UVs (flat regions stay pixel-exact), material borders and open borders, drops hidden faces between pieces, greebles from drop_lod, overlays from LOD 1. meta.lods.levels[i].distance = where that level's error falls under px screen pixels (three.js: lod.addLevel(node, node.userData.distance)).
@@ -615,6 +634,7 @@ export const TOPIC_SECTIONS = {
     ['curved-bodies', 'CURVED BODIES', 'loft v2 (sections along a bent spine), hull v2 (body presets, camber, asymmetric, branches), ribbon roofs; worked fuselage, canopy roof and thick wing examples'],
     ['places', 'SEEING A PLACE', 'preview shots (eye, plan, aerial, walk), fog, a camera-following sky, a 1.8 m scale figure, free cameras: judge a plaza / hangar / terrace as a player would'],
     ['architecture', 'ARCHITECTURE', 'curved architecture in metres: platform (rings, arcs, keels, pylons), canopy_roof, colonnade, arc_beam, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path; a ring plaza example'],
+    ['ground', 'GROUND AND WATER', 'paving (grid, runs, herringbone, rings, fan: joints and bands that follow an outline), deck planks, planter_bed (soil to plant on, bench), pool, channel, fountain with their own water material and the applyWater runtime; a terrace with a pool and planters example'],
     ['render-cost', 'RENDER COST', 'export options: bake_ao, lods, impostor, collision, occluder, stats, cull rooms'],
     ['mesh', 'MESH PROCESSING', 'boolean, remesh (voxel / quad), decimate, cluster_lod, visibility'],
     ['hard-surface-recipes', 'HARD-SURFACE RECIPES', 'worked examples: hull greebling, corridor module, pipe run, city block with LODs + impostor'],

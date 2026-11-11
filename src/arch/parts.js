@@ -31,7 +31,7 @@ export const ARCH_COLORS = { color: '#eeece6', accent: '#2a9d98', dark: '#3b424a
 // (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention), unless
 // it is another spelling of an option of this part (colour for color): that is a typo too.
 const SPELLING = { colour: 'color', grey: 'gray', centre: 'center', kerb_colour: 'kerb_color', rail_colour: 'rail_color', glass_colour: 'glass_color' };
-function check(a, type) {
+export function check(a, type) {
   const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
   const isTypo = (x) => !anyTypeOption(x.key, docs) || (SPELLING[x.key] && SPELLING[x.key] === x.near);
   const typo = u.filter(isTypo), other = u.filter((x) => !isTypo(x));
@@ -43,7 +43,7 @@ function check(a, type) {
  * prop 6 mm ..) or the part's own designed rounding when that is larger; a number | {width} = that width;
  * false | 0 | "none" = square edges. -> {mode, w}
  */
-function edgesOf(a) {
+export function edgesOf(a) {
   const b = a.bevel;
   if (b === undefined || b === null || b === 'auto' || b === true) return { mode: 'auto' };
   if (b === false || b === 0 || b === 'none') return { mode: 'off' };
@@ -54,7 +54,7 @@ function edgesOf(a) {
   return { mode: 'w', w: numL(b, 0, 'bevel', { min: 0 }) };
 }
 /** Edge radius for a member whose thinnest side is thin (dflt = the part's designed rounding). */
-function er(E, thin, dflt = 0) {
+export function er(E, thin, dflt = 0) {
   if (E.mode === 'off') return Math.min(0.001 * U, thin * 0.05);
   if (E.mode === 'w') return Math.max(Math.min(E.w, 0.45 * thin), Math.min(0.001 * U, thin * 0.05));
   return Math.min(Math.max(dflt, E.floor ?? (AUTO_FLOOR_M[curClass()] ?? 0.006) * U, (E.rel ?? 0) * thin), 0.45 * thin);
@@ -77,7 +77,7 @@ function members(m, proto, at, instanced, key) {
 }
 const tris = (m) => m.triangles + (m.gpu || []).reduce((s, g) => s + g.mesh.triangles * g.mats.length, 0);
 /** Plan path of a part: path:[[x,y,z],..] | r + arc (a circle arc at y 0) | the default. -> {pts, closed, ring?} */
-function partPath(a, type, def, opt = {}) {
+export function partPath(a, type, def, opt = {}) {
   const res = partPath0(a, type, def, opt);
   if (pathLength(res.pts, res.closed) < 0.01 * U) throw new Error(`${type}: the path has no length (its points coincide). Fix: give points at least a few cm apart, or r + arc`);
   if (opt.noCross) {
@@ -206,7 +206,7 @@ export function kerb(a, ctx) {
 // ---------- platform ----------
 const PLATFORM_SHAPES = ['circle', 'oval', 'rounded_rect', 'ring', 'arc', 'custom'];
 /** Plan region of a platform -> {loops:[outer CCW, holes CW], shape, ring?:{r, inner, A}, notes} */
-function platformRegion(a) {
+export function platformRegion(a) {
   const shape = oneOf(a.shape, a.points !== undefined ? 'custom' : 'circle', PLATFORM_SHAPES, 'shape');
   if (a.points !== undefined && shape !== 'custom') throw new Error('platform: points give a custom outline; drop shape (or shape:"custom")');
   const full = a.segments, notes = [];
@@ -231,7 +231,7 @@ function platformRegion(a) {
   return { shape, loops: [c.loop], notes: c.notes };
 }
 /** Offset a region inward, backing off when the outline would fold (non-convex outlines). */
-function safeOffset(loops, o) {
+export function safeOffset(loops, o) {
   let k = o;
   for (let t = 0; t < 8; t++) {
     const L = offsetLoops(loops, k);

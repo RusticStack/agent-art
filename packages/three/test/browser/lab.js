@@ -438,4 +438,76 @@ export const scenarios = {
     rt.disposeRenderer(renderer); canvas.remove();
     return out;
   },
+
+  /**
+   * Water (src/water.js, E3): a round pool (radial _water, a sandy floor under it) at each tier with a fixed clock.
+   * variant: plain | instanced (an InstancedMesh) | envBefore / envAfter (an E6 environment applied before / after applyWater).
+   * Returns shader error counts, pixel differences between tiers and times, and whether dispose gives the plain picture back.
+   * png: also returns a data URL per tier (for a look); w, h: the size.
+   */
+  async water({ variant = 'plain', png = false, w = 320, h = 240, tiers = ['low', 'medium', 'high'] } = {}) {
+    const { applyWater } = await import('../../src/water.js');
+    const { createEnvironment } = await import('@rusticstack/agent-art-three/environment');
+    document.querySelectorAll('canvas').forEach((c) => c.remove());
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; document.body.prepend(canvas);
+    const renderer = await rt.createRenderer({ canvas, preserveDrawingBuffer: true, pixelRatio: 1, antialias: false });
+    let shaderErrors = 0;
+    renderer.debug.onShaderError = () => { shaderErrors++; };
+    renderer.setSize(w, h, false);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xbcd4e6);
+    const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 200);
+    camera.position.set(0, 3.4, 7.5); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
+    scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6f7f55, 1.6));
+    const sun = new THREE.DirectionalLight(0xfff0d8, 2.6); sun.position.set(-3, 4.5, -5); scene.add(sun);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(18, 0.4, 18), new THREE.MeshStandardMaterial({ color: 0xcdb98a, roughness: 0.9 }));
+    floor.position.y = -0.7; scene.add(floor);
+    const grass = new THREE.Mesh(new THREE.BoxGeometry(18, 0.2, 5), new THREE.MeshStandardMaterial({ color: 0x6f9a4f, roughness: 0.9 }));
+    grass.position.set(0, -0.45, -6.5); scene.add(grass);
+    // the pool: _water 1 at the middle, 0 at the rim (a fan: linear along each radius)
+    const geo = new THREE.CircleGeometry(3.4, 64); geo.rotateX(-Math.PI / 2);
+    const p = geo.attributes.position, depth = new Float32Array(p.count);
+    for (let i = 0; i < p.count; i++) depth[i] = Math.max(0, 1 - Math.hypot(p.getX(i), p.getZ(i)) / 3.4);
+    geo.setAttribute('_water', new THREE.BufferAttribute(depth, 1));
+    const mat = new THREE.MeshStandardMaterial({ color: 0x2f8fb8, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.72, depthWrite: false });
+    mat.userData.water = true; mat.userData.opacity = 0.72;
+    let pool;
+    if (variant === 'instanced') { pool = new THREE.InstancedMesh(geo, mat, 1); pool.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0.4, 0, 0)); }
+    else pool = new THREE.Mesh(geo, mat);
+    pool.renderOrder = 1;
+    scene.add(pool);
+    const env = variant.startsWith('env') ? createEnvironment({ preset: 'noon', shadow: { on: false }, cloud_sea: { on: false } }, { tier: 'medium' }) : null;
+    if (variant === 'envBefore') env.apply(scene, renderer, camera);
+    const gl = renderer.getContext();
+    const snapGL = () => { const data = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data); return { data, width: w, height: h }; };
+    const settle = async () => { await renderer.compileAsync(scene, camera); for (let k = 0; k < 3; k++) { renderer.render(scene, camera); await raf(1); } renderer.render(scene, camera); };
+    const url = () => canvas.toDataURL('image/png');
+    const out = { variant, tiers: {}, png: {} };
+    await settle(); const plain = snapGL();
+    const frames = {};
+    for (const tier of tiers) {
+      const water = applyWater(scene, { tier, ...(env ? { environment: env } : {}) });
+      if (variant === 'envAfter' && tier === tiers[0]) env.apply(scene, renderer, camera);
+      water.update(2.0); await settle(); frames[tier] = snapGL();
+      if (png) out.png[tier] = url();
+      const again = (water.update(2.0), renderer.render(scene, camera), snapGL());
+      out.tiers[tier] = { meshes: water.meshes, materials: water.materials, repeat: diff(frames[tier], again), vsPlain: diff(plain, frames[tier]) };
+      if (tier === 'medium' || tiers.length === 1) {
+        water.update(5.0); renderer.render(scene, camera); const later = snapGL();
+        water.update(2.0); renderer.render(scene, camera); const back = snapGL();
+        out.tiers[tier].moved = diff(frames[tier], later); out.tiers[tier].backAtSameTime = diff(frames[tier], back);
+      }
+      if (tier === 'high' && png) { water.update(7.0); renderer.render(scene, camera); out.png.highLater = url(); }
+      water.dispose();
+      if (variant !== 'envAfter') { await settle(); out.tiers[tier].restored = diff(plain, snapGL()); }
+    }
+    out.lowVsMedium = tiers.length > 2 ? diff(frames.low, frames.medium) : null;
+    out.mediumVsHigh = tiers.length > 2 ? diff(frames.medium, frames.high) : null;
+    if (png) out.png.plain = (await settle(), url());
+    out.shaderErrors = shaderErrors;
+    out.lost = gl.isContextLost();
+    env?.dispose();
+    rt.disposeRenderer(renderer); canvas.remove();
+    return out;
+  },
 };

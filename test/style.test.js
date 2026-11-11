@@ -854,6 +854,26 @@ const TWINS = {
     ] });
     return { g: worldGeo(exportGLB(e, 'arch').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body]) } };
   },
+  // E3 ground and water: paving (outline, pitch, joint, border, inset, bands, slab_t), deck (plank_w, gap, board_len, border,
+  // plank_h, slab_t on an outline and on a path), planter_bed (outline, h, kerb_w, soil_drop, bench_w, seat_h), pool / channel /
+  // fountain (depth, freeboard, rim_w, floor_t, rim_h, path, length, r, h, jet_h)
+  'model_create (ground and water)': (e, k, st) => {
+    const c = e.run('model_create', { name: 'gw', unwrap: false, ...st, parts: [
+      { type: 'paving', shape: 'ring', r: 200 * k, inner: 90 * k, pitch: 40 * k, joint: 1 * k, border: 8 * k, inset: 6 * k, bands: [[40 * k, 4 * k]], slab_t: 4 * k, slab: true, pattern: 'fan' },
+      { type: 'paving', path: [[0, 0, 0], [150 * k, 0, 60 * k], [300 * k, 0, 0]], w: 80 * k, pitch: 30 * k, pattern: 'herringbone', at: [600 * k, 0, 0] },
+      { type: 'paving', w: 240 * k, d: 160 * k, corner_radius: 40 * k, angle: 20, pattern: 'runs', pitch: 40 * k, at: [-600 * k, 0, 0] },
+      { type: 'deck', w: 200 * k, d: 140 * k, corner_radius: 20 * k, plank_w: 6 * k, gap: 0.5 * k, board_len: 100 * k, border: 6 * k, inset: 3 * k, plank_h: 1.5 * k, slab: true, slab_t: 8 * k, dir: 15, at: [0, 0, 500 * k] },
+      { type: 'deck', path: [[0, 0, 0], [200 * k, 0, 100 * k], [400 * k, 0, 0]], w: 70 * k, plank_w: 6 * k, dir: 'along', at: [600 * k, 0, 500 * k] },
+      { type: 'planter_bed', w: 200 * k, d: 40 * k, corner_radius: 15 * k, h: 18 * k, kerb_w: 6 * k, soil_drop: 2 * k, bench: true, bench_w: 14 * k, seat_h: 14 * k, at: [-600 * k, 0, 500 * k] },
+      { type: 'planter_bed', shape: 'ring', r: 60 * k, inner: 30 * k, at: [-600 * k, 0, 800 * k] },
+      { type: 'pool', w: 200 * k, d: 100 * k, corner_radius: 40 * k, depth: 14 * k, freeboard: 3 * k, rim_w: 9 * k, floor_t: 4 * k, at: [0, 0, 900 * k] },
+      { type: 'pool', shape: 'ring', r: 100 * k, inner: 40 * k, sunk: true, rim_h: 2 * k, at: [600 * k, 0, 900 * k] },
+      { type: 'channel', path: [[0, 0, 0], [100 * k, 0, 60 * k], [200 * k, 0, 0]], w: 24 * k, rim_w: 6 * k, depth: 12 * k, at: [0, 0, 1300 * k] },
+      { type: 'channel', r: 150 * k, arc: 120, w: 30 * k, at: [600 * k, 0, 1300 * k] },
+      { type: 'fountain', r: 80 * k, tiers: 3, jets: 7, h: 70 * k, jet_h: 40 * k, depth: 14 * k, rim_w: 9 * k, at: [-600 * k, 0, 1300 * k] },
+    ] });
+    return { g: worldGeo(exportGLB(e, 'gw').g), reply: { create: replyM(c, st), parts: c.parts.map((x) => [x.type, x.triangles, x.body]) } };
+  },
   // E4 plants: tree h / w / r, shrub h / w, hedge path / h / w, flower_bed outline | w + d | r, h, kerb {h, w},
   // grass h / w, potted_plant h + pot {h, r}; the part reply's plant record (h_m, w_m, crown_m, kerb_m, pot_m)
   'model_create (plants)': (e, k, st) => {

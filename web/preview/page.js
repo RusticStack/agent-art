@@ -14,6 +14,7 @@
 import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShadowMaterial, Vector3, WebGLRenderTarget } from 'three';
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 import { createEnvironment } from '@rusticstack/agent-art-three/environment';
+import { applyWater } from '@rusticstack/agent-art-three/water';
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
 /** @typedef {{ type: 'persp', fixed?: boolean, basis: number[][], pos: number[], fov: number, near: number, far: number, offset?: number[] }} PerspCam */
@@ -185,6 +186,8 @@ async function render(job) {
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    /** @type {(() => void) | null} */
+    let unwater = null;
     try {
       scene.add(asset.scene);
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
@@ -193,6 +196,7 @@ async function render(job) {
         extras.push(ex);
         scene.add(ex.scene);
       }
+      unwater = addWater([asset.scene, ...extras.map((e) => e.scene)]);
       rig.setShadowCasters(extras.length ? [asset.scene, ...extras.map((e) => e.scene)] : asset.scene);
       rig.update(box);
       rig.apply();
@@ -219,6 +223,7 @@ async function render(job) {
       }
     } finally {
       scene.fog = null;
+      unwater?.();
       scene.remove(asset.scene);
       for (const ex of extras) { scene.remove(ex.scene); ex.dispose(); }
       rig.setShadowCasters(null);
@@ -236,6 +241,17 @@ async function render(job) {
     shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0,
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
+}
+
+/**
+ * Water (E3): the water surfaces under these roots, medium tier, a fixed clock (previews are deterministic). Returns the undo.
+ * @param {import('three').Object3D[]} roots @param {import('@rusticstack/agent-art-three/environment').Environment} [environment]
+ */
+function addWater(roots, environment) {
+  const waters = roots.map((o) => applyWater(o, { tier: 'medium', ...(environment ? { environment } : {}) }));
+  for (const w of waters) w.update(2.0);
+  // the environment let go of the clones first (it keeps the materials it hazed until untrack); the caller untracks the originals
+  return () => { for (const o of roots) environment?.untrack(o); for (const w of waters) w.dispose(); };
 }
 
 // ---------- env (E6): the same shots under a time-of-day environment ----------
@@ -328,6 +344,8 @@ async function renderEnv(job) {
         const key = JSON.stringify(job.envs[ei]);
         const { scene, env, catcher } = envStage(key, job.envs[ei]);
         for (const o of roots) scene.add(o);
+        /** @type {(() => void) | null} */
+        let unwater = null;
         try {
           const c = box.getCenter(new Vector3()), rad = Math.max(1, diag / 2);
           // one shadow map fitted to the model when it is small enough for crisp shadows; a big scene's shadow follows each camera
@@ -337,6 +355,7 @@ async function renderEnv(job) {
           catcher.position.set(c.x, box.min.y - diag * 1e-4, c.z);
           env.apply(scene, r, undefined, { shadowCasters: roots });
           env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
+          unwater = addWater(roots, env);
           let compiled = false;
           for (const [ci, e, i] of list) {
             if (e !== ei) continue;
@@ -364,6 +383,7 @@ async function renderEnv(job) {
           infos[env.params.name] = env.info();
         } finally {
           scene.fog = null;
+          unwater?.();
           for (const o of roots) { env.untrack(o); scene.remove(o); }
         }
       }

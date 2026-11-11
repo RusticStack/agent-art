@@ -269,7 +269,9 @@ export function writeGLB(scene, opts = {}) {
       m.alphaMode = 'BLEND';
       m.pbrMetallicRoughness.baseColorFactor = [1, 1, 1, spec.opacity];
       if (spec.glass && !pbr && !mrMap) { m.pbrMetallicRoughness.roughnessFactor = 0.1; }
-      m.extras = { transparent: true, depthWrite: false, opacity: spec.opacity, ...(spec.glass ? { glass: true } : {}), ...(spec.additive ? { blending: 'additive' } : {}) };
+      // E3 water (src/ground): packages/three applyWater finds it by extras.water; its depth rides in _WATER below
+      if (spec.water && !pbr && !mrMap) { m.pbrMetallicRoughness.roughnessFactor = 0.08; }
+      m.extras = { transparent: true, depthWrite: false, opacity: spec.opacity, ...(spec.glass ? { glass: true } : {}), ...(spec.water ? { water: true } : {}), ...(spec.additive ? { blending: 'additive' } : {}) };
     } else if (overlay || needsAlpha(t)) { m.alphaMode = 'MASK'; m.alphaCutoff = 0.5; }
     if (overlay) m.extras = { overlay: true };
     if (spec && spec.double_sided) m.doubleSided = true;
@@ -336,6 +338,8 @@ export function writeGLB(scene, opts = {}) {
       if (v2) v2.attributes(p, attributes, (arr, type) => acc(view(arr, ARRAY), FLOAT, vc, type));
       // custom attributes (glTF "_NAME", e.g. the E4 plant _WIND) without the materials v2 hooks
       else if (!p.overlay && p.vattr) for (const [k, a] of Object.entries(p.vattr)) if (k.startsWith('_')) attributes[k] = acc(view(a.data, ARRAY), FLOAT, vc, a.size === 4 ? 'VEC4' : a.size === 3 ? 'VEC3' : a.size === 2 ? 'VEC2' : 'SCALAR');
+      // E3 water: a basin's water (material.water "depth") carries the depth factor (0 rim .. 1 deepest) in the UV v of its faces; it leaves as _WATER
+      if (!p.overlay && p.tex.material && p.tex.material.water === 'depth') { const wd = new Float32Array(vc); for (let i = 0; i < vc; i++) wd[i] = Math.max(0, Math.min(1, p.uv[i * 2 + 1])); attributes._WATER = acc(view(wd, ARRAY), FLOAT, vc, 'SCALAR'); }
       if (uvdSet > 1) attributes[`TEXCOORD_${uvdSet}`] = acc(view(p.uvd, ARRAY), FLOAT, vc, 'VEC2');
       const prim = { attributes, indices: acc(view(I, ELEMENTS), big ? U32 : U16, I.length, 'SCALAR'), material: material(p.tex, !!p.overlay, !p.overlay && (!!opts.ao || !!(v2 && v2.bakedUV)) && !p.uv1), mode: 4 };
       if (p.morphs) {

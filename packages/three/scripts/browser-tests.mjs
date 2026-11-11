@@ -146,6 +146,22 @@ try {
     }
   }
 
+  if (want('water')) {
+    for (const [label, variant] of [['plain mesh', 'plain'], ['InstancedMesh', 'instanced'], ['environment applied before', 'envBefore'], ['environment applied after', 'envAfter']]) {
+      let p = await page(b);
+      let r = await run(p, 'water', { variant });
+      // a lost context (the GPU process reset under load) is not the helper's failure: one retry on a fresh page
+      if (r.lost) { console.log(`  (water ${label}: the WebGL context was lost during the run; retrying once)`); await p.close(); p = await page(b); r = await run(p, 'water', { variant }); }
+      const t = r.tiers;
+      check(`water (${label}): the context stayed up, no shader errors, no console errors`, !r.lost && r.shaderErrors === 0 && p.errors.length === 0, { r, errors: p.errors });
+      check(`water (${label}): every tier patches one mesh and one material and changes the picture`, ['low', 'medium', 'high'].every((k) => t[k].meshes === 1 && t[k].materials === 1 && t[k].vsPlain.n > 200), t);
+      check(`water (${label}): low, medium and high look different`, r.lowVsMedium.n > 50 && r.mediumVsHigh.n > 50, { lowVsMedium: r.lowVsMedium, mediumVsHigh: r.mediumVsHigh });
+      check(`water (${label}): medium is animated (two clock times differ) and deterministic (the same time twice gives the same pixels)`, t.medium.moved.n > 50 && t.medium.backAtSameTime.max === 0 && ['low', 'medium', 'high'].every((k) => t[k].repeat.max === 0), t);
+      if (variant !== 'envAfter') check(`water (${label}): dispose gives back the pixels of the plain material`, ['low', 'medium', 'high'].every((k) => t[k].restored.max <= 2), t);
+      await p.close();
+    }
+  }
+
   if (want('example')) {
     for (const q of ['', '&nodes=1']) {
       const p = await b.newPage({ viewport: { width: 640, height: 480 } });
