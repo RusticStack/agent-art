@@ -5,7 +5,7 @@ import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
 import { expandDef } from '../kitparts.js';
 import { matMul, mT, mS } from './math.js';
-import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale } from './style.js';
+import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, withBuildClass } from './style.js';
 import { Mesh } from './mesh.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
@@ -30,7 +30,7 @@ export function buildModel(def0, ctx) {
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
-  return ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx));
+  return withBuildClass(def, () => (ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx))));
 }
 function buildDef(def0, def, ctx) {
   if (!ctx.genAware && (def !== def0 || def.parts.some((p) => p && GEN_TYPES.has(p.type)))) ctx = withGen(ctx);
@@ -137,7 +137,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       partBounds[i] = pb;
-      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+      parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);

@@ -90,6 +90,20 @@ export function withTexelScale(ts, fn) {
   CURRENT_TS = ts;
   try { return fn(); } finally { CURRENT_TS = prev; }
 }
+// asset class of the model being built (P1.4: default segment counts of loft v2 / ribbon). Read from
+// def.class in both styles (pixel models default to "prop" like smooth ones), so pixel and smooth
+// twins pick the same counts.
+let CURRENT_CLASS = DEFAULT_CLASS;
+/** Asset class name of the model being built ("prop" outside builds or without a class). */
+export function curClass() { return CURRENT_CLASS; }
+/** Run fn with the asset class of def (restored afterwards, also on throw). */
+export function withBuildClass(def, fn) {
+  const name = def && def.class && CLASSES[def.class] ? def.class : DEFAULT_CLASS;
+  if (name === CURRENT_CLASS) return fn();
+  const prev = CURRENT_CLASS;
+  CURRENT_CLASS = name;
+  try { return fn(); } finally { CURRENT_CLASS = prev; }
+}
 
 // ---------- validation (create / update) ----------
 const fixUnits = 'smooth parts are in metres (a 30 cm box: {type:"box", w:0.3, h:0.2, d:1.0})';
@@ -218,12 +232,13 @@ export const LENGTHS = {
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
-  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D },
+  loft: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', ...ROUND2D, spine: 'spine', sections: 'loftsections', length: 'n', w: 'n', h: 'n', r: 'n', cap_length: 'n' },
+  ribbon: { path: 'spine', spine: 'spine', width: 'ncurve', thickness: 'ncurve', corner_radius: 'n' },
   extrude: { depth: 'canvas', min_depth: 'canvas' },
   lathe: { simplify: 'canvas' },
   tube: SWEEP, sweep: SWEEP,
   greeble: GREEBLE,
-  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n' },
+  hull: { length: 'n', width: 'n', height: 'n', plan: [1], profile: [1, 2], panel_lines: { every: 'n', width: 'n', depth: 'n' }, plates: 'plates', carve: { depth: 'n' }, inset: 'n', shell: 'n', plan_left: [1], spine: 'spine', camber: 'n', branches: 'branches' },
   truss: { from: 'v', to: 'v', length: 'n', l: 'n', w: 'n', h: 'n', bay: 'n', chord: 'n', brace: 'n' },
   beam: { from: 'v', to: 'v', s: 'n', size: 'n' },
   revolve: { profile: 'path2d', ...ROUND2D },
@@ -309,13 +324,14 @@ export const NOT_LENGTH = {
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
   shape: ['plane', 'scale_end', 'spline', 'arc_segments'],
-  loft: ['plane', 'scale_end', 'spline', 'arc_segments'],
+  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'crease', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios
+  ribbon: ['bank', 'end', 'taper', 'up', 'rings', 'samples', 'edge_segments', 'crease'], // bank: degrees; taper: fraction of the length
   balustrade: ['baluster'],
   box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)
   pillar: ['flat'], column: ['flat'],
   sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile', 'spline', 'arc_segments'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
-  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture'], // inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
+  hull: ['caps', 'crease', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'up'], // P1.4: preset shape words and fractions; inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
   revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments'], // spline: point indices / flag; arc_segments: a count
@@ -487,11 +503,19 @@ function conv(v, kind, k) {
   }
   if (kind === 'path2d') return Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? pt.map((x, i) => (i < 3 && isNum(x) ? Number(x) * k : i === 2 && x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, PATH2D_POINT, k) : x)) : pt)) : v;
   if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
+  // P1.4: spine = [[x,y,z],..] or {points, tangents (directions, kept), curve, closed}
+  if (kind === 'spine') return Array.isArray(v) ? conv(v, 'vv', k) : v && typeof v === 'object' ? { ...v, ...(v.points !== undefined ? { points: conv(v.points, 'vv', k) } : {}) } : v;
+  // a length or a length curve [[t, v, v2?], ..] (t is a fraction)
+  if (kind === 'ncurve') return isNum(v) ? Number(v) * k : Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map((x, i) => (i > 0 ? s(x) : x)) : r)) : v;
+  if (kind === 'loftsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, LOFT_SECTION, k) : x)) : v;
+  if (kind === 'branches') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, { ...LENGTHS.hull, at: 'v' }, k) : x)) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
   return v;
 }
 /** path2d point options: r / chamfer lengths, bezier / quad control points; n / segments (counts) and spline (flag) stay. */
 const PATH2D_POINT = { r: 'n', chamfer: 'n', bezier: 'vv', quad: 'v' };
+/** One loft v2 section: outline points and named-shape sizes, offset; at / scale / twist / n / thickness / camber are fractions, factors, degrees. */
+const LOFT_SECTION = { points: 'path2d', w: 'n', h: 'n', r: 'n', offset: 'v', corner_radius: 'n', radius: 'n', tolerance: 'n' };
 function convFields(o, table, k) {
   const out = { ...o };
   for (const [f, kind] of Object.entries(table)) if (out[f] !== undefined && kind !== 'canvas') out[f] = conv(out[f], kind, k);

@@ -1,0 +1,195 @@
+// P1.4: loft v2 (N sections along a spine), rotation-minimising frames, ribbons, tube up:"auto".
+// Every test here fails on the base commit (loft ignored sections / spine, ribbon did not exist,
+// tube rejected up:"auto", there was no frames module).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver } from '../src/modelops.js';
+import { manifoldStats } from '../src/csg.js';
+import { helpText } from '../src/docs.js';
+import { spineCurve, rmFrames, maxFrameJump } from '../src/model/frames.js';
+import { sectionOutline, resample } from '../src/model/sections.js';
+import { LOFT_SEGMENTS } from '../src/model/loft2.js';
+
+const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-loft2-')) });
+const built = (parts, extra = {}) => buildModel({ name: 't', parts, ...extra }, { tex: texResolver(E), getModel: () => { throw new Error('no'); } });
+const build = (parts, extra) => built(parts, extra).mesh;
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const watertight = (mesh, what) => { const s = manifoldStats(mesh); assert.deepEqual([s.open, s.nonManifold, s.flipped], [0, 0, 0], `${what}: closed, manifold, consistent winding (${JSON.stringify(s)})`); };
+/** Signed volume (positive = outward winding). */
+function volume(mesh) {
+  let v = 0;
+  for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+    const p = [0, 1, 2].map((k) => { const j = g.idx[i + k]; return [g.pos[j * 3], g.pos[j * 3 + 1], g.pos[j * 3 + 2]]; });
+    v += dot(p[0], [p[1][1] * p[2][2] - p[1][2] * p[2][1], p[1][2] * p[2][0] - p[1][0] * p[2][2], p[1][0] * p[2][1] - p[1][1] * p[2][0]]) / 6;
+  }
+  return v;
+}
+/** Triangles whose vertex normals disagree with the winding: must be 0. */
+function inward(mesh) {
+  let bad = 0;
+  for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+    const p = [0, 1, 2].map((k) => { const j = g.idx[i + k]; return [g.pos[j * 3], g.pos[j * 3 + 1], g.pos[j * 3 + 2]]; });
+    const u = p[1].map((x, c) => x - p[0][c]), w = p[2].map((x, c) => x - p[0][c]);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    for (let k = 0; k < 3; k++) { const j = g.idx[i + k]; if (dot([g.nrm[j * 3], g.nrm[j * 3 + 1], g.nrm[j * 3 + 2]], n) <= 0) { bad++; break; } }
+  }
+  return bad;
+}
+const faceList = (mesh) => { const out = []; for (const g of mesh.groups.values()) for (const f of g.faces || []) out.push({ f, g }); return out; };
+const vert = (g, i) => [g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]];
+
+const FUSE = { type: 'loft', spine: [[0, 0, 0], [0, 10, 40], [20, 30, 80]], sections: [{ shape: 'circle', r: 8 }, { at: 0.5, points: [[-6, -4], [6, -4], [6, 4, 2], [-6, 4]] }, { shape: 'rect', w: 10, h: 4, corner_radius: 1 }], caps: { start: 'round', end: 'point' } };
+
+test('loft v2: three sections with different point counts on a curved spine: watertight, outward, tagged, reported', () => {
+  const r = built([FUSE]);
+  watertight(r.mesh, 'fuselage loft');
+  assert.ok(volume(r.mesh) > 0, 'outward winding (positive volume)');
+  assert.equal(inward(r.mesh), 0, 'every vertex normal agrees with its triangle');
+  const regions = new Set(faceList(r.mesh).map(({ f }) => f.region));
+  assert.deepEqual([...regions].sort(), ['cap_end', 'cap_start', 'side']);
+  const sections = new Set(faceList(r.mesh).filter(({ f }) => f.region === 'side').map(({ f }) => f.section));
+  assert.deepEqual([...sections].sort(), [0, 1], 'side faces carry the section their span starts from (the last section only ends spans)');
+  assert.ok(faceList(r.mesh).every(({ f }) => f.region === 'cap_start' || f.region === 'cap_end' || Number.isInteger(f.ring)), 'ring ids on the side');
+  const b = r.parts[0].body;
+  assert.ok(b && b.watertight === true && b.triangles === r.mesh.triangles && b.length_m > 2.5 && b.length_m < 4, `body stats ${JSON.stringify(b)}`);
+  assert.deepEqual(b.max_section_m, [0.5, 0.5], 'the 16 px circle is the max section (0.5 m)');
+});
+
+test('loft v2: caps flat, round, point stay closed; open leaves both rims open; round reaches out by cap_length', () => {
+  for (const caps of ['flat', 'round', 'point']) watertight(build([{ type: 'loft', length: 40, shape: 'circle', r: 6, caps }]), `caps ${caps}`);
+  const open = build([{ type: 'loft', length: 40, shape: 'circle', r: 6, caps: 'open', around: 20 }]);
+  assert.equal(manifoldStats(open).open, 40, 'two open rims of 20 edges');
+  const round = build([{ type: 'loft', length: 40, shape: 'circle', r: 6, caps: 'round', cap_length: 9 }]).bounds();
+  assert.ok(Math.abs(round.max[2] - 29) < 1e-6 && Math.abs(round.min[2] + 29) < 1e-6, `round caps add 9 px each end (${round.min[2]}..${round.max[2]})`);
+  const point = build([{ type: 'loft', length: 40, shape: 'circle', r: 6, caps: { start: 'flat', end: 'point' } }]).bounds();
+  assert.ok(Math.abs(point.max[2] - 29) < 1e-6 && Math.abs(point.min[2] + 20) < 1e-6, 'point: 1.5 x the mean half size at the end, flat at the start');
+});
+
+test('frames: a spine that starts vertical, then levels out: no flip, the section up is world up on the level run', () => {
+  const C = spineCurve([[0, 0, 0], [0, 40, 0], [0, 60, 20], [0, 60, 80]]);
+  const S = Array.from({ length: 65 }, (_, k) => C.at(k / 64));
+  const F = rmFrames(S, { up: 'auto' });
+  assert.ok(maxFrameJump(F) < 1, `rotation-minimising (worst ${maxFrameJump(F)} deg)`);
+  const last = F[F.length - 1];
+  assert.ok(dot(last.N, [0, 1, 0]) > 0.999, `up on the level run = +y (${last.N})`);
+  // the old tube frame turns the same profile on its side (base behaviour, kept as the default)
+  // up, then level along +x: the profile's width should lie across z
+  const flat = (up) => { const m = build([{ type: 'tube', path: [[0, 0, 0], [0, 40, 0], [1, 40, 0], [80, 40, 0]], profile: [[-8, -1], [8, -1], [8, 1], [-8, 1]], ...(up ? { up } : {}) }]); const b = m.bounds(); return b.max[2] - b.min[2]; };
+  const w0 = flat(null), w1 = flat('auto'), w2 = flat('world');
+  assert.ok(w0 < 4, `default tube: the 16 px wide profile stands on edge (z extent ${w0}; kept as the default)`);
+  assert.ok(w1 > 15 && w2 > 15, `up:"auto" / "world": the profile lies flat, 16 px across z (${w1}, ${w2})`);
+  watertight(build([{ type: 'loft', spine: [[0, 0, 0], [0, 40, 0], [0, 60, 20], [0, 60, 80]], points: [[-8, -2], [8, -2], [8, 2], [-8, 2]] }]), 'vertical-start loft');
+});
+
+test('frames: looping spines (a vertical loop, a closed ring, a helix) never flip', () => {
+  const loop = spineCurve([[0, 0, 0], [0, 0, 60], [0, 40, 90], [0, 80, 60], [0, 40, 30], [0, 20, 120], [0, 20, 180]]);
+  for (const up of ['auto', 'world']) {
+    const F = rmFrames(Array.from({ length: 200 }, (_, k) => loop.at(k / 199)), { up });
+    assert.ok(maxFrameJump(F) < 12, `vertical loop, up ${up}: worst step ${maxFrameJump(F).toFixed(2)} deg`);
+  }
+  const ring = spineCurve({ points: [[0, 0, 0], [40, 40, 0], [0, 80, 0], [-40, 40, 0]], closed: true });
+  const F = rmFrames(Array.from({ length: 64 }, (_, k) => ring.at(k / 64)), { closed: true });
+  assert.ok(maxFrameJump(F) < 8, 'closed ring');
+  const m = build([{ type: 'loft', spine: { points: [[0, 0, 0], [40, 40, 0], [0, 80, 0], [-40, 40, 0]], closed: true }, shape: 'ellipse', w: 10, h: 6 }]);
+  watertight(m, 'closed ring loft (no caps)');
+  assert.ok(volume(m) > 0);
+  const helix = spineCurve(Array.from({ length: 13 }, (_, k) => [30 * Math.cos(k), 8 * k, 30 * Math.sin(k)]));
+  assert.ok(maxFrameJump(rmFrames(Array.from({ length: 120 }, (_, k) => helix.at(k / 119)))) < 6, 'helix');
+  watertight(build([{ type: 'loft', spine: Array.from({ length: 13 }, (_, k) => [30 * Math.cos(k), 8 * k, 30 * Math.sin(k)]), shape: 'rect', w: 8, h: 3 }]), 'helix loft');
+});
+
+test('sections: resampled to one count, aligned at the top centre, corners kept', () => {
+  const sq = sectionOutline({ points: [[-5, -5], [5, -5], [5, 5], [-5, 5]] });
+  assert.deepEqual(sq.pts[0], [0, 5], 'starts at the top centre');
+  const r = resample(sq, 16);
+  for (const c of [[-5, 5], [-5, -5], [5, -5], [5, 5]]) assert.ok(r.pts.some((p) => Math.hypot(p[0] - c[0], p[1] - c[1]) < 1e-9), `corner ${c} kept`);
+  const circ = resample(sectionOutline({ shape: 'circle', r: 5 }), 16);
+  assert.ok(Math.abs(circ.pts[0][0]) < 1e-9 && circ.pts[0][1] > 4.99, 'circle starts at the top too: no twist between the two');
+  // a clockwise outline is made counter-clockwise
+  const cw = sectionOutline({ points: [[-5, 5], [5, 5], [5, -5], [-5, -5]] });
+  let a = 0; for (let i = 0; i < cw.pts.length; i++) { const p = cw.pts[i], q = cw.pts[(i + 1) % cw.pts.length]; a += p[0] * q[1] - q[0] * p[1]; }
+  assert.ok(a > 0, 'CCW');
+  // straight loft of a square into a circle: column 0 stays at the top of every ring
+  const m = build([{ type: 'loft', length: 60, sections: [{ points: [[-5, -5], [5, -5], [5, 5], [-5, 5]] }, { shape: 'circle', r: 6 }], around: 16 }]);
+  watertight(m, 'square to circle');
+});
+
+test('loft v2: scale_along and twist curves, offsets, UVs along and around, deterministic', () => {
+  const m = build([{ type: 'loft', length: 100, shape: 'rect', w: 20, h: 4, scale_along: [[0, 1], [1, 0.5]], twist: 90, caps: 'flat' }]);
+  const end = faceList(m).find(({ f }) => f.region === 'cap_end');
+  const pts = Array.from({ length: end.f.vc }, (_, k) => vert(end.g, end.f.v + k));
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 9.9 && Math.max(...xs) - Math.min(...xs) < 2.1, 'end section: half size, turned 90 deg (10 tall, 2 wide)');
+  const off = build([{ type: 'loft', length: 40, sections: [{ shape: 'circle', r: 4 }, { shape: 'circle', r: 4, offset: [0, 10] }] }]).bounds();
+  assert.ok(Math.abs(off.max[1] - 14) < 1e-6, 'offset moves the far section up');
+  // v grows along the spine, u around
+  const side = faceList(m).filter(({ f }) => f.region === 'side');
+  for (const { f, g } of side.slice(0, 8)) { const v = [0, 1, 2, 3].map((k) => g.uv[(f.v + k) * 2 + 1]); assert.ok(v[3] > v[0] && v[2] > v[1], 'v along the spine'); }
+  const a = build([FUSE]), b = build([FUSE]);
+  for (const [k, g] of a.groups) assert.deepEqual(Array.from(b.groups.get(k).pos), Array.from(g.pos), 'same input, same positions');
+});
+
+test('loft v2: default counts follow the model class; around / rings override', () => {
+  const ring = (cls) => built([{ type: 'loft', length: 40, shape: 'circle', r: 6 }], cls ? { class: cls } : {}).parts[0].body.around;
+  assert.equal(ring(null), LOFT_SEGMENTS.prop[0]);
+  assert.equal(ring('vehicle_large'), LOFT_SEGMENTS.vehicle_large[0]);
+  assert.ok(LOFT_SEGMENTS.vehicle_large[0] > LOFT_SEGMENTS.prop[0]);
+  assert.equal(built([{ type: 'loft', length: 40, shape: 'circle', r: 6, around: 9 }]).parts[0].body.around, 9);
+});
+
+test('loft v2: errors name the fix; the old two-section loft is unchanged by the dispatch', () => {
+  assert.throws(() => build([{ type: 'loft', sections: [{ at: 0.6, shape: 'circle', r: 2 }, { at: 0.2, shape: 'circle', r: 2 }] }]), /sections must be in order of at/);
+  assert.throws(() => build([{ type: 'loft', sections: [{ r: 2 }] }]), /needs points.*or shape/);
+  assert.throws(() => build([{ type: 'loft', sections: [{ shape: 'blob' }] }]), /shape must be one of circle/);
+  assert.throws(() => build([{ type: 'loft', length: 9, shape: 'circle', caps: 'dome' }]), /caps must be flat\|round\|point\|open/);
+  assert.throws(() => build([{ type: 'loft', spine: [[0, 0, 0], [0, 0, 0]], shape: 'circle' }]), /the same point/);
+  // old loft: no sections / spine -> the shape builder, no body stats
+  const old = built([{ type: 'loft', points: [[-12, 0], [12, 0], [10, 10], [-10, 10]], d: 64, scale_end: [0.3, 0.4] }]);
+  assert.equal(old.parts[0].body, undefined);
+});
+
+test('loft v2: a spine that bends tighter than the section says the surface folds', () => {
+  const r = built([{ type: 'loft', spine: { points: [[0, 0, 0], [0, 0, 20], [4, 0, 22], [4, 0, 0]], curve: 'catmull' }, shape: 'circle', r: 10 }]);
+  assert.ok((r.parts[0].notes || []).some((n) => /bends tighter.*folds/.test(n)), JSON.stringify(r.parts[0].notes));
+});
+
+test('ribbon: varying width and thickness, level by default, closed ends, taper', () => {
+  const r = built([{ type: 'ribbon', path: [[-100, 60, 0], [0, 60, 0], [100, 60, 0]], width: [[0, 20], [0.5, 60], [1, 20]], thickness: 4 }]);
+  watertight(r.mesh, 'ribbon');
+  assert.ok(volume(r.mesh) > 0);
+  const b = r.mesh.bounds();
+  assert.ok(Math.abs(b.max[2] - b.min[2] - 60) < 0.5 && Math.abs(b.max[1] - b.min[1] - 4) < 1e-6, `60 wide at the middle, 4 thick (${JSON.stringify(b)})`);
+  assert.deepEqual(r.parts[0].body.max_section_m, [1.875, 0.125]);
+  // level: the top faces of a level path face up
+  const top = faceList(r.mesh).filter(({ f }) => f.region === 'side' && f.n[1] > 0.9);
+  assert.ok(top.length > 10, 'a flat top surface');
+  // a path that starts vertical still lies flat where it levels out (the SE canopy case)
+  const v = build([{ type: 'ribbon', path: [[0, 0, 0], [0, 60, 0], [10, 70, 0], [80, 70, 0]], width: 30, thickness: 3 }]);
+  watertight(v, 'vertical-start ribbon');
+  const lvl = faceList(v).filter(({ f, g }) => f.region === 'side' && vert(g, f.v)[0] > 40);
+  assert.ok(lvl.some(({ f }) => f.n[1] > 0.95), 'flat on the level run');
+  for (const end of ['taper', 'cut']) watertight(build([{ type: 'ribbon', path: [[0, 0, 0], [50, 10, 30], [100, 0, 0]], width: 30, thickness: 3, end }]), `end ${end}`);
+  assert.throws(() => build([{ type: 'ribbon', path: [[0, 0, 0], [10, 0, 0]], width: 0 }]), /width and thickness must be > 0/);
+});
+
+test('help: the curved-bodies section has the three worked examples and they build', () => {
+  const t = helpText({ topic: '3d', section: 'curved-bodies' });
+  for (const s of ['Fuselage with camber and a flat belly', 'Swept canopy roof on two supports', 'Thick swept wing from a hull', 'watertight']) assert.ok(t.includes(s), s);
+  const ex = [
+    { type: 'hull', id: 'body', length: 288, width: 72, height: 56, profile: 'teardrop', nose: 'round', tail: 'pointed', max_at: 0.6, belly: 0.8, camber: 10, nose_y: -0.3, panel_lines: { rings: [0.4, 0.7] } },
+    { type: 'canopy', on_hull: { hull: 'body', t: 0.72, u: 0 } },
+    { type: 'ribbon', path: [[-160, 120, 0], [0, 150, -40], [160, 120, 0]], width: [[0, 60], [0.5, 110], [1, 60]], thickness: 6, color: '#eceae4' },
+    { type: 'cylinder', r: 5, h: 120, at: [-150, 0, 0] }, { type: 'cylinder', r: 5, h: 120, at: [150, 0, 0] },
+    { type: 'hull', length: 140, width: 14, plan: [[0, 7], [1, 3]], profile: [[0, 40, -36], [1, 6, -14]], section: { n: 2, n_bottom: 1.2 }, rotate: [90, 0, 90], at: [90, 30, 0], mirror: 'x' },
+  ];
+  const r = built(ex);
+  const of = (t) => r.parts.filter((p) => p.type === t);
+  assert.ok(of('hull')[0].body.watertight && of('ribbon')[0].body.watertight, 'fuselage and roof are closed');
+  const wing = of('hull').at(-1); // the canopy assembly brings its own bubble hull
+  assert.ok(wing.triangles > 100 && wing.copies === 2, 'wing and its mirror');
+});

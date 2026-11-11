@@ -13,8 +13,21 @@
 // Walkable hulls: shell:<px> adds an inner skin (the hull gets a real wall thickness, so an
 // interior can live inside the same model) and openings:[{t:[a,b], u:[a,b]}] cut doorways,
 // hatches and canopy wells through both skins with rim walls that show the thickness.
+//
+// Hull v2 (P1.4; every option below is new, a hull without them builds exactly as before):
+// profile:"teardrop"|"pod"|"bullet"|"cylinder"|"wedge"|"box_soft"|"lifting_body" = a body preset with
+// nose / tail shape, max_at, belly, nose_y / tail_y (plan / sections given explicitly win); plan_left =
+// the -x half width (asymmetric plan); quadrant section exponents n_top / n_bottom / n_left /
+// n_bottom_left; rounded section points (P1.3 grammar); spine:[[x,y,z],..] (tail first) or camber:px =
+// a bent centreline with rotation-minimising frames (model/frames.js); branches:[{...hull, at, rotate,
+// mirror, join}] = more lofted bodies (booms, nacelles, pods) unioned with the main one.
 import { Mesh } from './model3d.js';
 import { curTexelScale } from './model/style.js';
+import { expandPath2D } from './path2d.js';
+import { spineCurve, rmFrames } from './model/frames.js';
+import { booleanMesh, manifoldStats } from './csg.js';
+import { partMatrix } from './model/placement.js';
+import { applyP } from './model/math.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -85,20 +98,30 @@ export function makeSection(spec) {
   else if (typeof s === 'string') { if (!NAMED[s]) throw new Error(`hull section "${s}" unknown (${Object.keys(NAMED).join('|')}, a superellipse exponent, or {points:[[x,y],..] unit, chamfer?})`); s = NAMED[s]; }
   else if (!s || typeof s !== 'object') throw new Error('hull section must be a number, a name or {n | points}');
   if (s.points) {
-    if (Array.isArray(s.points) && s.points.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null)) throw new Error('hull section points are plain [x,y] pairs (unit square): a third value (a corner radius) is not supported here. Fix: use chamfer:<fraction> on the section to cut its corners, a superellipse exponent / name (round, pill, soft_box) for rounded sections; rounded hull sections arrive with a later package');
+    // rounded / curved section points (P1.3 grammar, unit square): expanded to a polyline whose sharp
+    // corners stay grid columns (creases) and whose arcs and curves shade smooth
+    let smoothV = null;
+    if (Array.isArray(s.points) && (s.points.some((p) => Array.isArray(p) && p.length > 2 && p[2] !== undefined && p[2] !== null) || s.corner_radius || s.spline)) {
+      if (Number(s.chamfer ?? 0) > 0) throw new Error('hull section: use either chamfer or rounded points (r / corner_radius / spline), not both');
+      const ex = expandPath2D(s.points, { corner_radius: s.corner_radius, spline: s.spline, tolerance: s.tolerance ?? 0.01, arc_segments: s.arc_segments }, { closed: true, name: 'hull section points' });
+      s = { points: ex.pts };
+      smoothV = ex.smooth;
+    }
     let P = s.points.map((p) => [Number(p[0]), Number(p[1])]);
     if (P.length < 3 || P.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new Error('hull section points must be [[x,y],...] (3+, unit -1..1, clockwise from the top centre)');
     // start at the top centre
     if (!(Math.abs(P[0][0]) < 1e-9 && P[0][1] > 0)) {
       let k = 0; P.forEach((p, i) => { if (p[1] > P[k][1] + 1e-9 || (Math.abs(p[1] - P[k][1]) < 1e-9 && Math.abs(p[0]) < Math.abs(P[k][0]))) k = i; });
       P = [[0, P[k][1]], ...P.slice(k), ...P.slice(0, k)];
+      if (smoothV) smoothV = [true, ...smoothV.slice(k), ...smoothV.slice(0, k)];
     }
     P = chamferPoly(P, Number(s.chamfer ?? 0));
     const L = [0];
     for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; L.push(L[i] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
     const tot = L[P.length];
     return {
-      corners: L.slice(1, P.length).map((v) => v / tot),
+      // rounded sections: only the sharp vertices are crease columns (arcs and curves stay smooth)
+      corners: smoothV ? L.slice(1, P.length).filter((_, i) => !smoothV[i + 1]).map((v) => v / tot) : L.slice(1, P.length).map((v) => v / tot),
       at(u) {
         const d = (((u % 1) + 1) % 1) * tot;
         let i = 0;
@@ -109,6 +132,19 @@ export function makeSection(spec) {
     };
   }
   const n = Math.max(0.5, Number(s.n ?? 2.6)), nb = Math.max(0.5, Number(s.n_bottom ?? n));
+  // asymmetric quadrants (hull v2): n_top / n_bottom = the +x side (and the -x side unless given),
+  // n_left / n_bottom_left = the -x side's top and bottom
+  if (s.n_top !== undefined || s.n_left !== undefined || s.n_bottom_left !== undefined) {
+    const q = (v, d, k) => { const x = Number(v ?? d); if (!Number.isFinite(x)) throw new Error(`hull section ${k} must be a number (superellipse exponent: 2 round, 4 boxy, 1 diamond)`); return Math.max(0.5, x); };
+    const tr = q(s.n_top, n, 'n_top'), br = nb, tl = q(s.n_left, tr, 'n_left'), bl = q(s.n_bottom_left, s.n_left !== undefined && s.n_bottom === undefined ? tl : br, 'n_bottom_left');
+    return {
+      corners: [],
+      at(u) {
+        const ph = 2 * Math.PI * u, sn = Math.sin(ph), c = Math.cos(ph), e = c >= 0 ? (sn >= 0 ? tr : tl) : sn >= 0 ? br : bl;
+        return [Math.sign(sn) * Math.abs(sn) ** (2 / e), Math.sign(c) * Math.abs(c) ** (2 / e)];
+      },
+    };
+  }
   return {
     corners: [],
     at(u) {
@@ -123,8 +159,20 @@ export function makeSection(spec) {
  * Validate hull params and return the analytic surface: {L, z(t), t(z), point(t,u), normal(t,u),
  * frame(t,u) -> {pos, n, fwd, side}, halfWidthAt(t, y), extentAt(t) -> {w, top, bottom}}.
  */
-export function hullSurface(a) {
-  const L = fnum(a.length, 320, 'length');
+export function hullSurface(a0) {
+  // body preset (profile:"<name>"): plan / profile / sections defaults; explicit plan / sections win
+  const pre = typeof a0.profile === 'string' ? hullPreset(a0) : null;
+  const a = pre ? { ...a0, profile: pre.profile, plan: a0.plan ?? pre.plan, sections: a0.sections ?? (a0.section !== undefined ? undefined : pre.sections) } : a0;
+  // bent centreline (spine points tail first, or camber = bow up at mid-length): length = its arc length
+  let SP = null;
+  if (a.spine !== undefined || (a.camber !== undefined && Number(a.camber) !== 0)) {
+    const L0 = fnum(a.length, 320, 'length'), cam = fnum(a.camber, 0, 'camber');
+    const spec = a.spine !== undefined ? a.spine : Array.from({ length: 9 }, (_, k) => { const t = k / 8; return [0, cam * 4 * t * (1 - t), (t - 0.5) * L0]; });
+    const C = spineCurve(spec, 'hull spine');
+    const K = 256, samples = Array.from({ length: K + 1 }, (_, k) => C.at(k / K));
+    SP = { C, K, F: rmFrames(samples, { up: a.up ?? 'auto' }) };
+  }
+  const L = SP ? SP.C.length : fnum(a.length, 320, 'length');
   if (!(L > 0)) throw new Error('hull length must be > 0 px');
   const W = fnum(a.width, 96, 'width'), H = fnum(a.height, 48, 'height');
   const knots = (v, name, cols) => {
@@ -153,40 +201,56 @@ export function hullSurface(a) {
     return [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
   };
   const z = (t) => (t - 0.5) * L, tOf = (zz) => zz / L + 0.5;
-  const extentAt = (t) => { const top = ft(t), bottom = fb(t); return { w: Math.max(0, fw(t)), top, bottom: Math.min(top, bottom) }; };
-  const point = (t, u) => {
-    const { w, top, bottom } = extentAt(t), [sx, sy] = sectionAt(t, u);
-    return [w * sx, (top + bottom) / 2 + ((top - bottom) / 2) * sy, z(t)];
+  // asymmetric plan: plan_left = the -x half width (plan stays the +x side)
+  const fwl = a.plan_left !== undefined ? curve(knots(a.plan_left, 'plan_left', 2).map((k) => [k[0], Math.max(0, Number(k[1]))]), lin) : null;
+  const extentAt = (t) => { const top = ft(t), bottom = fb(t); return { w: Math.max(0, fw(t)), ...(fwl ? { wl: Math.max(0, fwl(t)) } : {}), top, bottom: Math.min(top, bottom) }; };
+  // local section point (x side, y up) at station t: the straight hull's x, y
+  const local = (t, u) => {
+    const e = extentAt(t), [sx, sy] = sectionAt(t, u);
+    return [(fwl && sx < 0 ? e.wl : e.w) * sx, (e.top + e.bottom) / 2 + ((e.top - e.bottom) / 2) * sy];
   };
-  const centre = (t) => { const { top, bottom } = extentAt(t); return [0, (top + bottom) / 2, z(t)]; };
+  // bent spine: the frame at t, interpolated between the precomputed rotation-minimising frames
+  const frameAt = SP ? (t) => {
+    const x = clamp01(t) * SP.K, i = Math.min(SP.K - 1, Math.floor(x)), f = x - i, A = SP.F[i], B = SP.F[i + 1];
+    const lerp = (p, q) => add(mul(p, 1 - f), mul(q, f));
+    const T = norm(lerp(A.T, B.T)), N0 = lerp(A.N, B.N), N = norm(sub(N0, mul(T, dot(N0, T))));
+    return { p: lerp(A.p, B.p), T, N, S: cross(N, T) };
+  } : null;
+  const point = SP ? (t, u) => { const [x, y] = local(t, u), f = frameAt(t); return add(f.p, add(mul(f.S, x), mul(f.N, y))); } : (t, u) => {
+    const { w, top, bottom } = extentAt(t), [sx, sy] = sectionAt(t, u);
+    return [(fwl && sx < 0 ? extentAt(t).wl : w) * sx, (top + bottom) / 2 + ((top - bottom) / 2) * sy, z(t)];
+  };
+  const centre = SP ? (t) => { const { top, bottom } = extentAt(t), f = frameAt(t); return add(f.p, mul(f.N, (top + bottom) / 2)); } : (t) => { const { top, bottom } = extentAt(t); return [0, (top + bottom) / 2, z(t)]; };
+  const axis = SP ? (t) => frameAt(t).T : () => [0, 0, 1];
   const normal = (t, u) => {
     const e = 1e-3, du = 1e-3;
     const pu = sub(point(t, u + du), point(t, u - du));
     let pt = sub(point(Math.min(1, t + e), u), point(Math.max(0, t - e), u));
-    if (len(pt) < 1e-9) pt = [0, 0, 1];
+    if (len(pt) < 1e-9) pt = SP ? axis(t) : [0, 0, 1];
     let n = norm(cross(pt, pu));
     const out = sub(point(t, u), centre(t));
-    if (len(n) < 1e-9) n = len(out) > 1e-9 ? norm(out) : [0, 0, t > 0.5 ? 1 : -1];
+    if (len(n) < 1e-9) n = len(out) > 1e-9 ? norm(out) : SP ? mul(axis(t), t > 0.5 ? 1 : -1) : [0, 0, t > 0.5 ? 1 : -1];
     if (dot(n, out) < 0) n = mul(n, -1);
     return n;
   };
   /** Surface frame for attaching parts: pos, n (outward), fwd (toward the nose, in the tangent plane), side = n x fwd (right-handed: side, n, fwd). */
   const frame = (t, u, lift = 0) => {
     const n = normal(t, u), p = add(point(t, u), mul(n, lift));
-    let f = sub([0, 0, 1], mul(n, n[2]));
+    const ax = SP ? axis(clamp01(t)) : [0, 0, 1];
+    let f = SP ? sub(ax, mul(n, dot(n, ax))) : sub([0, 0, 1], mul(n, n[2]));
     if (len(f) < 1e-6) f = sub([0, 1, 0], mul(n, n[1]));
     f = norm(f);
     return { pos: p, n, fwd: f, side: cross(n, f) };
   };
-  /** Inner half-width of the section at station t and height y (0 outside the section's height). */
+  /** Inner half-width of the section at station t and height y (0 outside the section's height; local section coordinates). */
   const halfWidthAt = (t, y) => {
     const { top, bottom } = extentAt(t);
     if (y <= bottom || y >= top) return 0;
     let best = 0;
     const N = 96;
-    let prev = point(t, 0);
+    let prev = local(t, 0);
     for (let k = 1; k <= N / 2; k++) {
-      const p = point(t, k / N);
+      const p = local(t, k / N);
       if ((prev[1] - y) * (p[1] - y) <= 0 && Math.abs(p[1] - prev[1]) > 1e-9) {
         const f = (y - prev[1]) / (p[1] - prev[1]);
         best = Math.max(best, prev[0] + (p[0] - prev[0]) * f);
@@ -196,7 +260,66 @@ export function hullSurface(a) {
     return best;
   };
   const knotT = [...new Set([...plan.map((k) => Number(k[0])), ...prof.map((k) => Number(k[0])), ...st.map((s) => s.t)])].filter((t) => t > 0 && t < 1);
-  return { L, z, tOf, point, normal, frame, halfWidthAt, extentAt, sectionAt, knotT, corners: st.flatMap((s) => s.sec.corners), stations: st };
+  return { L, z, tOf, point, normal, frame, halfWidthAt, extentAt, sectionAt, knotT, corners: st.flatMap((s) => s.sec.corners), stations: st, ...(SP || fwl || pre ? { v2: true, bent: !!SP, centre, axis, local, preset: pre ? a0.profile : undefined } : {}) };
+}
+
+// ---------- body presets (hull v2: profile:"<name>") ----------
+export const HULL_PRESETS = {
+  teardrop: { nose: 'round', tail: 'pointed', max_at: 0.62, n: 2.2, belly: 0 },
+  pod: { nose: 'round', tail: 'round', max_at: 0.5, n: 2.2, belly: 0 },
+  bullet: { nose: 'round', tail: 'flat', max_at: 0.45, plateau: 0.4, n: 2.2, belly: 0 },
+  cylinder: { nose: 'round', tail: 'round', max_at: 0.5, plateau: 0.64, n: 2, belly: 0 },
+  wedge: { nose: 'pointed', tail: 'flat', max_at: 0.3, n: 3, belly: 0.8, top_slope: true },
+  box_soft: { nose: 'blunt', tail: 'flat', max_at: 0.5, plateau: 0.56, n: 4, belly: 0.4 },
+  lifting_body: { nose: 'round', tail: 'flat', max_at: 0.32, n: 2.2, belly: 0.9, flat: true },
+};
+const ENDS = {
+  pointed: (s) => 1 - s ** 1.8,
+  round: (s) => Math.sqrt(Math.max(0, 1 - s * s)),
+  blunt: (s) => 0.5 + 0.5 * Math.sqrt(Math.max(0, 1 - s ** 2.4)),
+  flat: (s) => 0.88 + 0.12 * (1 - s ** 4),
+};
+/**
+ * Plan, profile and sections of a body preset: a0.profile names it; nose / tail (pointed|round|blunt|flat),
+ * max_at (t of the widest station), belly (0 round .. 1 flat), nose_y / tail_y (-1 low .. 1 high: where
+ * the tip sits), plateau (fraction of the length kept at full section). Width / height = the max section.
+ */
+export function hullPreset(a) {
+  const name = a.profile, P = HULL_PRESETS[name];
+  if (!P) throw new Error(`hull profile "${name}" is not a body preset (${Object.keys(HULL_PRESETS).join('|')}), or give profile as [[t, top, bottom], ...] px`);
+  const W = fnum(a.width, 96, 'width'), H = fnum(a.height, 48, 'height');
+  const end = (v, d, k) => { const x = v ?? d; if (!ENDS[x]) throw new Error(`hull ${k} must be ${Object.keys(ENDS).join('|')} (got ${JSON.stringify(v)})`); return ENDS[x]; };
+  const fn = end(a.nose, P.nose, 'nose'), ftl = end(a.tail, P.tail, 'tail');
+  const m = Math.max(0.05, Math.min(0.95, fnum(a.max_at, P.max_at, 'max_at')));
+  const belly = Math.max(0, Math.min(1, fnum(a.belly, P.belly, 'belly')));
+  const ny = Math.max(-1, Math.min(1, fnum(a.nose_y, 0, 'nose_y'))), ty = Math.max(-1, Math.min(1, fnum(a.tail_y, 0, 'tail_y')));
+  const pl = Math.max(0, Math.min(0.9, fnum(a.plateau, P.plateau ?? 0, 'plateau')));
+  // full section between m0 and m1 (the plateau, centred on max_at), the end shapes outside it
+  const m0 = Math.max(0.02, m - (pl * m)), m1 = Math.min(0.98, m + pl * (1 - m));
+  const f = (t) => (t >= m0 && t <= m1 ? 1 : t > m1 ? fn((t - m1) / (1 - m1)) : ftl((m0 - t) / m0));
+  const sTo = (t) => (t > m1 ? (t - m1) / (1 - m1) : t < m0 ? (m0 - t) / m0 : 0);
+  // stations: dense near the tips (sine spacing), plus the plateau ends
+  const T = new Set([0, 1, m0, m1]);
+  const n = 10;
+  for (let k = 1; k < n; k++) { const s = Math.sin((Math.PI / 2) * (k / n)); T.add(m1 + (1 - m1) * s); T.add(m0 - m0 * s); }
+  const ts = [...T].sort((x, y) => x - y).filter((t, i, A) => i === 0 || t - A[i - 1] > 1e-4);
+  const r2 = (v) => Math.round(v * 1e4) / 1e4;
+  const plan = ts.map((t) => [r2(t), r2((W / 2) * f(t))]);
+  const profile = ts.map((t) => {
+    const g = f(t), gb = g <= 0 ? 0 : g ** (1 - 0.75 * belly), s = sTo(t);
+    // centre line: the tip height moves with nose_y / tail_y, eased in from the plateau
+    const yc = H / 2 + (H / 2) * (t > m1 ? ny : t < m0 ? ty : 0) * s * s;
+    let top = yc + (H / 2) * g, bot = yc - (H / 2) * gb;
+    // wedge: a straight top sloping down to the nose (the plan closes the tip)
+    if (P.top_slope && t > m1) top = yc + (H / 2) * (1 - 0.85 * ((t - m1) / (1 - m1)));
+    // lifting body: a fuller top line over a flat belly
+    if (P.flat) top = yc + (H / 2) * g ** 0.8;
+    if (top < bot) top = bot;
+    return [r2(t), r2(top), r2(bot)];
+  });
+  const nTop = P.n, nBot = P.n + 8 * belly;
+  const sections = name === 'wedge' && a.belly === undefined ? [[0, 'wedge']] : [[0, nBot === nTop ? nTop : { n: nTop, n_bottom: nBot }]];
+  return { plan, profile, sections };
 }
 
 // ---------- relief features (panel lines, plates, mask carving) ----------
@@ -349,7 +472,8 @@ export function hull(a, ctx) {
   const uvOf = (tex, i, j) => {
     if (fit) return [j >= nu ? 1 : us[j], 1 - ts[i]];
     const half = arc[i][nu] / 2;
-    return [((arc[i][Math.min(j, nu)] - half) * tsc) / tex.width, (-P[i][j % nu][2] * tsc) / tex.height];
+    // bent spine: v runs along the spine's arc length (the straight hull's -z)
+    return [((arc[i][Math.min(j, nu)] - half) * tsc) / tex.width, ((S.bent ? -S.z(ts[i]) : -P[i][j % nu][2]) * tsc) / tex.height];
   };
   const m = new Mesh();
   for (let i = 0; i < nr - 1; i++) for (let j = 0; j < nu; j++) {
@@ -438,14 +562,14 @@ export function hull(a, ctx) {
           const q = [P[i][j], P[i][(j + 1) % nu], inn(i, j + 1), inn(i, j)];
           let n = norm(cross(sub(q[1], q[0]), sub(q[3], q[0])));
           if (len(n) < 1e-9) continue;
-          if (n[2] * nz < 0) n = mul(n, -1);
+          if ((S.bent ? dot(n, S.axis(ts[i])) : n[2]) * nz < 0) n = mul(n, -1);
           m.face(rimT, q, q.map(() => n), q.map((p) => [(p[0] * tsc) / rimT.width, (-p[1] * tsc) / rimT.height]), n, 0);
         } else {
-          const ring = us.map((_, j) => inn(i, j)), ctr = [0, (tp0 + bt0) / 2, ring[0][2]];
-          const n = [0, 0, -nz];
+          const ring = us.map((_, j) => inn(i, j)), ctr = S.bent ? S.centre(ts[i]) : [0, (tp0 + bt0) / 2, ring[0][2]];
+          const ax = S.bent ? S.axis(ts[i]) : null, n = S.bent ? mul(ax, -nz) : [0, 0, -nz];
           // one winding for the whole cap (from its total area), so it pairs with the inner skin's end ring
           let tot = 0;
-          for (let j = 0; j < nu; j++) tot += cross(sub(ring[(j + 1) % nu], ctr), sub(ring[j], ctr))[2];
+          for (let j = 0; j < nu; j++) { const c = cross(sub(ring[(j + 1) % nu], ctr), sub(ring[j], ctr)); tot += S.bent ? dot(c, ax) : c[2]; }
           const rev = tot * -nz < 0;
           for (let j = 0; j < nu; j++) {
             const tri = rev ? [ctr, ring[j], ring[(j + 1) % nu]] : [ctr, ring[(j + 1) % nu], ring[j]], gN = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
@@ -459,22 +583,82 @@ export function hull(a, ctx) {
     const ring = us.map((_, j) => P[i][j]);
     const { w, top, bottom } = S.extentAt(ts[i]);
     if (w < 0.25 || top - bottom < 0.25) continue;
-    const ctr = [0, (top + bottom) / 2, ring[0][2]];
-    const pts = [ctr, ...ring], n = [0, 0, nz];
+    const ctr = S.bent ? S.centre(ts[i]) : [0, (top + bottom) / 2, ring[0][2]];
+    const pts = [ctr, ...ring], n = S.bent ? mul(S.axis(ts[i]), nz) : [0, 0, nz];
     const tris = ring.map((_, j) => [0, j + 1, ((j + 1) % nu) + 1]);
     const tex = a.cap !== undefined ? ctx.tex(a.cap) : base;
     m.polygon(tex, pts, n, pts.map((p) => [(p[0] * tsc) / tex.width, (-p[1] * tsc) / tex.height]), tris, 0);
   }
   m.hullStats = { rings: nr, segments: nu, quads: (nr - 1) * nu, grooves: F.rings.length + F.seams.length, plates: F.plates.length, ...(shell ? { shell } : {}), ...(F.holes.length ? { openings: F.holes.map((h) => h.id) } : {}) };
-  return m;
+  if (!S.v2 && a.branches === undefined) return m;
+  // hull v2: branches (booms, nacelles, pods) joined to the main body, then the reply's body stats
+  let out = m;
+  const notes = [];
+  if (a.branches !== undefined) {
+    if (BRANCH_DEPTH > 2) throw new Error('hull branches nest too deep (a branch of a branch of a branch)');
+    for (const B of hullBranches(a)) {
+      let bm;
+      BRANCH_DEPTH++;
+      try { bm = hull(B.def, ctx); } catch (e) { throw new Error(`branches[${B.k}]: ${e.message}`); } finally { BRANCH_DEPTH--; }
+      bm.transform(B.M);
+      if (B.join === 'union') {
+        const before = out;
+        try { out = booleanMesh('union', out, bm, { method: 'robust' }); } catch (e) { out = before; out.add(bm); notes.push(`branch ${B.k}: union failed (${e.message}); kept as an intersecting body`); }
+      } else out.add(bm);
+    }
+    out.hullStats = m.hullStats;
+  }
+  let w = 0, h = 0, wt = 0;
+  for (const t of ts) { const e = S.extentAt(t), ww = e.w + (e.wl ?? e.w), hh = e.top - e.bottom; if (ww * hh > w * h) { w = ww; h = hh; wt = t; } }
+  const ms = manifoldStats(out), water = ms.open === 0 && ms.nonManifold === 0 && ms.flipped === 0;
+  const r4 = (v) => Math.round(v * 1e4) / 1e4;
+  out.bodyStats = { length_m: r4(S.L / 32), max_section_m: [r4(w / 32), r4(h / 32)], max_section_at: r4(wt), triangles: out.triangles, watertight: water, ...(S.preset ? { preset: S.preset } : {}), ...(a.branches !== undefined ? { branches: hullBranches(a).length } : {}) };
+  if (!water && !PT && !(a.caps === false || a.caps === 'nose' || a.caps === 'tail') && !F.holes.length) notes.push(`surface not watertight (open edges ${ms.open}, non-manifold ${ms.nonManifold}, flipped ${ms.flipped})`);
+  if (notes.length) out.notes = notes;
+  return out;
+}
+
+let BRANCH_DEPTH = 0;
+/**
+ * Expanded branch list of a hull: [{k, def (hull args, inheriting the main hull's textures), M (3x4
+ * placement: at, rotate, scale), join}]; mirror:"x" (or true) adds the mirrored copy right after.
+ */
+export function hullBranches(a) {
+  if (!Array.isArray(a.branches)) throw new Error('hull branches must be [{length, width, height, profile?, at:[x,y,z], rotate?, mirror?:"x", join?:"union"|"none"}, ...]');
+  const out = [];
+  a.branches.forEach((b, k) => {
+    if (!b || typeof b !== 'object') throw new Error(`branches[${k}] must be a hull {length, width, height, ...} with at / rotate`);
+    const join = b.join ?? 'union';
+    if (!['union', 'none'].includes(join)) throw new Error(`branches[${k}].join must be "union" (one closed surface) or "none" (bodies just intersect)`);
+    const def = { texture: a.texture, color: a.color, groove: a.groove, cap: a.cap, ...b };
+    for (const key of ['at', 'rotate', 'scale', 'mirror', 'join', 'branches']) delete def[key];
+    const M = partMatrix({ at: b.at, rotate: b.rotate, scale: b.scale });
+    out.push({ k, def, M, join });
+    if (b.mirror === true || b.mirror === 'x') out.push({ k: `${k}m`, def, M: [-M[0], -M[1], -M[2], -M[3], ...M.slice(4)], join });
+    else if (b.mirror !== undefined && b.mirror !== false) throw new Error(`branches[${k}].mirror must be "x" (or true): the copy mirrored across x = 0`);
+  });
+  return out;
 }
 
 /** Placement of a part on a hull surface: at + rotate (Euler X,Y,Z deg) with local +Y = surface normal, +Z = toward the nose. */
 export function hullPlacement(hullPart, spec) {
-  const S = hullSurface(hullPart);
+  // on a branch (hull v2): branch = index in the expanded list (a mirrored branch's copy comes next)
+  let B = null;
+  if (spec.branch !== undefined) {
+    const list = hullPart.branches ? hullBranches(hullPart) : [];
+    B = list[Number(spec.branch)];
+    if (!B) throw new Error(`on_hull.branch ${JSON.stringify(spec.branch)} is not a branch of that hull (0..${list.length - 1}; a mirrored branch counts twice, its copy right after it)`);
+  }
+  const S = hullSurface(B ? B.def : hullPart);
   const t = Number(spec.t ?? 0.5), u = Number(spec.u ?? 0);
   if (!Number.isFinite(t) || !Number.isFinite(u)) throw new Error('on_hull needs t (0 tail .. 1 nose) and u (0 top centre, 0.25 +x side, 0.5 keel, 0.75 -x side)');
-  const fr = S.frame(clamp01(t), u, Number(spec.lift ?? 0));
+  let fr = S.frame(clamp01(t), u, Number(spec.lift ?? 0));
+  if (B) {
+    // the branch's placement: position by the full matrix, axes by its rotation part (re-orthonormalised; a mirror keeps side = n x fwd)
+    const M = B.M, lin = (v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2], M[4] * v[0] + M[5] * v[1] + M[6] * v[2], M[8] * v[0] + M[9] * v[1] + M[10] * v[2]];
+    const n = norm(lin(fr.n)), f0 = lin(fr.fwd), fwd = norm(sub(f0, mul(n, dot(f0, n))));
+    fr = { pos: applyP(M, fr.pos), n, fwd, side: cross(n, fwd) };
+  }
   const off = hullPart.at ? hullPart.at.map(Number) : [0, 0, 0];
   // rotation matrix columns: local x = side, y = n, z = fwd
   const R = [[fr.side[0], fr.n[0], fr.fwd[0]], [fr.side[1], fr.n[1], fr.fwd[1]], [fr.side[2], fr.n[2], fr.fwd[2]]];

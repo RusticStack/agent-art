@@ -8,6 +8,7 @@ import { triangulate } from './poly2d.js';
 import { trimStrips, normTrim } from './surface.js';
 import { curTexelScale } from './model/style.js';
 import { expandPath2D, reversePath2D, pathArea2D } from './path2d.js';
+import { rmFrames } from './model/frames.js';
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -131,10 +132,15 @@ export function sweep(a, ctx) {
     return norm(add(tin, tout));
   });
   // rotation-minimising frames (double reflection would be overkill for these spans: parallel transport)
-  const up0 = a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
+  // up:"auto" | "world" (P1.4): the shared rotation-minimising frames (model/frames.js), seeded where
+  // the path is not vertical, so a path that starts straight up keeps the profile's up = world up once
+  // it levels out; "world" also keeps the section level along the whole path. Default (a vector or
+  // nothing): the original frames, unchanged.
+  const rm = a.up === 'auto' || a.up === 'world';
+  const up0 = rm ? [0, 1, 0] : a.up ? norm(v3(a.up, 'up')) : Math.abs(T[0][1]) > 0.95 ? [0, 0, -1] : [0, 1, 0];
   let N0 = norm(sub(up0, mul(T[0], dot(up0, T[0]))));
-  const F = [{ N: N0, B: cross(T[0], N0) }];
-  for (let i = 1; i < n; i++) {
+  const F = rm ? rmFrames(P.map((p, i) => ({ p, T: T[i] })), { up: a.up, closed }).map((f) => ({ N: f.N, B: cross(f.T, f.N) })) : [{ N: N0, B: cross(T[0], N0) }];
+  for (let i = rm ? n : 1; i < n; i++) {
     const t0 = T[i - 1], t1 = T[i], ax = cross(t0, t1), s = len(ax);
     let N = F[i - 1].N;
     if (s > 1e-9) N = rot(N, mul(ax, 1 / s), Math.atan2(s, dot(t0, t1)));
@@ -143,7 +149,7 @@ export function sweep(a, ctx) {
   }
   // closed loops: spread the frame mismatch at the seam evenly as extra twist
   let seamTwist = 0;
-  if (closed) {
+  if (closed && !rm) {
     const t0 = T[n - 1], t1 = T[0], ax = cross(t0, t1), s = len(ax);
     let N = F[n - 1].N;
     if (s > 1e-9) N = rot(N, mul(ax, 1 / s), Math.atan2(s, dot(t0, t1)));
