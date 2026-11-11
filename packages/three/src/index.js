@@ -10,6 +10,8 @@ export { createPostFX } from './postfx.js';
 export { frameObject } from './frame.js';
 export { disposeModel, disposeObject } from './dispose.js';
 export { sunDirection, sunVector } from './sun.js';
+// The environment (sky, sun, haze, clouds, bloom: E6) is a subpath only, '@rusticstack/agent-art-three/environment' (and
+// '/envpresets' for the data): the web viewer imports this root as one lazy namespace, so a root export would land in its chunk.
 
 /**
  * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
@@ -28,4 +30,9 @@ export { sunDirection, sunVector } from './sun.js';
  * @typedef {import('./postfx.js').AOOptions} AOOptions
  * @typedef {import('./frame.js').FrameView} FrameView
  * @typedef {import('./frame.js').FrameOptions} FrameOptions
+ * @typedef {import('./environment.js').Environment} Environment
+ * @typedef {import('./environment.js').EnvironmentOptions} EnvironmentOptions
+ * @typedef {import('./envpresets.js').EnvParams} EnvParams
+ * @typedef {import('./envpresets.js').EnvName} EnvName
+ * @typedef {import('./envpresets.js').EnvTier} EnvTier
  */

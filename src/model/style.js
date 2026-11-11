@@ -513,7 +513,7 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
-  scene: ['ground', 'seed'],
+  scene: ['ground', 'seed', 'environment'], // environment (E6): a preset + overrides for the runtime, its lengths are metres in every style
   'scene.path': ['name', 'spline', 'walkable'],
   'scene.region': ['name', 'open'],
   'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
@@ -804,7 +804,7 @@ const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
 const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
 export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
-  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky', 'env'] }, // env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
@@ -839,6 +839,9 @@ export const ACTION_ARGS = {
   // art_project brief / review (G1, src/projectreview.js): a project name, a class name, a page offset,
   // model names, a sheet flag; the review reads models but takes no lengths
   project_brief: { not: ['class', 'project'] },
+  // project update / delete read the project's models only to count those using role colours (style removed)
+  project_update: { not: ['description', 'notes', 'append_notes', 'meta', 'style', 'project'] },
+  project_delete: { not: ['delete_canvases', 'project'] },
   project_review: { not: ['offset', 'models', 'sheet', 'project'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },

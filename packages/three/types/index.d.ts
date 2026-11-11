@@ -60,6 +60,26 @@ export type FrameView = import("./frame.js").FrameView;
  * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
  */
 export type FrameOptions = import("./frame.js").FrameOptions;
+/**
+ * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
+ */
+export type Environment = import("./environment.js").Environment;
+/**
+ * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
+ */
+export type EnvironmentOptions = import("./environment.js").EnvironmentOptions;
+/**
+ * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
+ */
+export type EnvParams = import("./envpresets.js").EnvParams;
+/**
+ * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
+ */
+export type EnvName = import("./envpresets.js").EnvName;
+/**
+ * Types, for JSDoc consumers: `import('@rusticstack/agent-art-three').LoadedAsset` and so on.
+ */
+export type EnvTier = import("./envpresets.js").EnvTier;
 export { createRenderer, mountNodes, disposeRenderer } from "./renderer.js";
 export { contextState, onContextLost, onContextRestored, warmFrames, markFrame, registerBusy, isIdle, idleReport, whenIdle } from "./state.js";
 export { loadAsset, readMeta, isLinearFiltered, instanceStats } from "./loader.js";

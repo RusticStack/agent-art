@@ -89,8 +89,9 @@ export async function serve(glbs = {}) {
   return { port, close: () => server.close() };
 }
 
-/** Headless Chromium on software GL (the e2e suite's flags). Call browser.close() when done. */
-export async function launch() {
+/** Headless Chromium on software GL (the e2e suite's flags), or with gpu: full Chromium in new headless on the hardware GPU (frame timings). Call browser.close() when done. */
+export async function launch({ gpu = false } = {}) {
   const { chromium } = await import('@playwright/test');
+  if (gpu) return chromium.launch({ headless: true, channel: 'chromium' });
   return chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 }
