@@ -1,0 +1,114 @@
+{
+  "rung": "hardware",
+  "machine": "13th Gen Intel(R) Core(TM) i7-13700KF / win32 10.0.26300",
+  "node": "v26.13.0",
+  "tris": {
+    "small": 1052,
+    "gunship": 37784,
+    "fleet": 226704
+  },
+  "rows": [
+    {
+      "model": "small",
+      "triangles": 1052,
+      "three_same_ms": 98,
+      "three_after_edit_ms": 113,
+      "browser_ms": 40,
+      "software_after_edit_ms": 79,
+      "all": {
+        "same": [
+          103,
+          95,
+          92,
+          98,
+          101
+        ],
+        "edit": [
+          117,
+          110,
+          115,
+          108,
+          113
+        ],
+        "soft": [
+          130,
+          74,
+          79
+        ]
+      },
+      "png_bytes_three": 54677,
+      "png_bytes_software": 18742,
+      "renderer": "three (GPU)"
+    },
+    {
+      "model": "gunship",
+      "triangles": 37784,
+      "three_same_ms": 406,
+      "three_after_edit_ms": 953,
+      "browser_ms": 321,
+      "software_after_edit_ms": 523,
+      "all": {
+        "same": [
+          359,
+          406,
+          398,
+          417,
+          406
+        ],
+        "edit": [
+          967,
+          951,
+          953,
+          962,
+          885
+        ],
+        "soft": [
+          523,
+          1030,
+          378
+        ]
+      },
+      "png_bytes_three": 84075,
+      "png_bytes_software": 61605,
+      "renderer": "three (GPU)"
+    },
+    {
+      "model": "fleet",
+      "triangles": 226704,
+      "three_same_ms": 759,
+      "three_after_edit_ms": 1960,
+      "browser_ms": 557,
+      "software_after_edit_ms": 1206,
+      "all": {
+        "same": [
+          814,
+          759,
+          725,
+          771,
+          744
+        ],
+        "edit": [
+          3637,
+          2189,
+          1840,
+          1929,
+          1960
+        ],
+        "soft": [
+          1206,
+          1413,
+          1192
+        ]
+      },
+      "png_bytes_three": 36336,
+      "png_bytes_software": 27563,
+      "renderer": "three (GPU)"
+    }
+  ],
+  "gl": "ANGLE (AMD, AMD Radeon RX 9070 XT (0x00007550) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "kind": "hardware",
+  "page": "source",
+  "launch_ms": 775,
+  "cold_small": 1789,
+  "cold_renderer": "three (GPU)"
+}

@@ -1,0 +1,100 @@
+{
+  "gl": "ANGLE (AMD, AMD Radeon RX 9070 XT (0x00007550) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "kind": "hardware",
+  "page": "source",
+  "sheets": [
+    {
+      "file": "crate",
+      "args": {
+        "name": "crate"
+      },
+      "triangles": 92,
+      "software": {
+        "renderer": "software",
+        "bytes": 9943,
+        "ms": 181
+      },
+      "three": {
+        "renderer": "three (GPU)",
+        "bytes": 41063,
+        "ms": 2245
+      }
+    },
+    {
+      "file": "rifle",
+      "args": {
+        "name": "rifle"
+      },
+      "triangles": 148,
+      "software": {
+        "renderer": "software",
+        "bytes": 5060,
+        "ms": 87
+      },
+      "three": {
+        "renderer": "three (GPU)",
+        "bytes": 20176,
+        "ms": 241
+      }
+    },
+    {
+      "file": "canister-iso384",
+      "args": {
+        "name": "canister",
+        "views": [
+          "iso"
+        ],
+        "size": 384
+      },
+      "triangles": 200,
+      "software": {
+        "renderer": "software",
+        "bytes": 3134,
+        "ms": 443
+      },
+      "three": {
+        "renderer": "three (GPU)",
+        "bytes": 35444,
+        "ms": 314
+      }
+    },
+    {
+      "file": "gunship",
+      "args": {
+        "name": "gunship"
+      },
+      "triangles": 37784,
+      "software": {
+        "renderer": "software",
+        "bytes": 61605,
+        "ms": 1783
+      },
+      "three": {
+        "renderer": "three (GPU)",
+        "bytes": 84075,
+        "ms": 1590
+      }
+    },
+    {
+      "file": "gunship-game512",
+      "args": {
+        "name": "gunship",
+        "views": [
+          "game"
+        ],
+        "size": 512
+      },
+      "triangles": 37784,
+      "software": {
+        "renderer": "software",
+        "bytes": 91521,
+        "ms": 535
+      },
+      "three": {
+        "renderer": "three (GPU)",
+        "bytes": 122587,
+        "ms": 408
+      }
+    }
+  ]
+}

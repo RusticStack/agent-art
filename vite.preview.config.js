@@ -1,0 +1,35 @@
+// The headless preview page (P0.3) as one self-contained module: web/preview/page.js with three.js and the runtime
+// package (packages/three) bundled in -> dist/preview/page.js. A published install has no three (it is a dev
+// dependency) and no packages/, so this bundle is how `art_model preview {renderer:"three"}` gets them; a source
+// checkout serves the sources instead (src/preview3/page.js). Separate from the web UI build on purpose: nothing here
+// enters the viewer's chunks or their budgets. Run by `npm run build:ui`.
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vite';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+
+export default defineConfig({
+  root: here('./web/preview'),
+  publicDir: false,
+  logLevel: 'warn',
+  resolve: {
+    alias: [
+      { find: /^@rusticstack\/agent-art-three$/, replacement: here('./packages/three/src/index.js') },
+      { find: /^@rusticstack\/agent-art-three\/(.+)$/, replacement: here('./packages/three/src') + '/$1.js' },
+    ],
+  },
+  build: {
+    outDir: here('./dist/preview'),
+    emptyOutDir: true,
+    sourcemap: false,
+    minify: true,
+    copyPublicDir: false,
+    reportCompressedSize: false,
+    chunkSizeWarningLimit: 1200,
+    lib: { entry: here('./web/preview/page.js'), formats: ['es'], fileName: () => 'page.js' },
+    rolldownOptions: {
+      // keep /*! */ and @license notices (three.js is MIT)
+      output: { comments: { legal: true, annotation: false, jsdoc: false }, chunkFileNames: '[name]-[hash].js' },
+    },
+  },
+});

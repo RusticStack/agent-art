@@ -31,6 +31,8 @@ import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
+import { previewRenderer } from './preview3/options.js';
+import { threePreview } from './preview3/model.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -835,7 +837,9 @@ export const MODEL_OPS = {
   },
   model_preview(a, source) {
     const def = freshDef(this, getModel(this, a.name), source);
-    return { model: def.name, ...previewImage(this, def, a) };
+    // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
+    if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
+    return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
    * Materials v2 editor: material {name} lists presets, model materials and the textures in use;
@@ -925,6 +929,8 @@ export const MODEL_OPS = {
 };
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
+/** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
+const THREE_HELPERS = { build, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 
 // ---------- weapon handling (first-person): arms holding a gun model ----------
 /**

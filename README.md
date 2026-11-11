@@ -123,6 +123,8 @@ Low-poly glTF 2.0 `.glb` with pixel textures (HD-2D look, NEAREST filtering, 32 
 
 New models are unwrapped by default: `art_model create` bakes the model onto one UV atlas canvas `<name>_uv` (no seams on round parts, contact shading, worn edges, patterns and courses across parts) that you can paint directly or through a view, and update / preview / export keep it current. `unwrap:false` keeps per-part textures; models saved before keep theirs (`art_model unwrap {name}` converts one).
 
+`art_model preview {renderer:"three"}` renders the same views, poses and clip sheets with three.js in a headless browser: the web viewer's and a game's renderer, with PBR materials, shadows, ambient occlusion and tone mapping, so the agent judges what the player will see. It needs the optional browser (see [three.js preview](#threejs-preview-optional)); without one the reply carries the software image and says why.
+
 More: [docs/3d/README.md](docs/3d/README.md), [materials](docs/materials/README.md), [skinning](docs/skinning/README.md), [mesh processing](docs/meshproc/README.md).
 
 ### Damage and destruction
@@ -350,6 +352,26 @@ It is off by default, logs only argument shapes unless you ask for `full`, and n
 The workspace holds `canvases/*.json` (layers stored as PNG), `models/*.json` (3D model definitions), `projects/`, `exports/` and `packs/`, plus `graph.json` (asset graph and review notes), `reviews/` (review note crops), `ui-state.json` (hidden and pinned assets in the UI), `debug/` (usage logs, only with `--debug`), `trash/` (cleanup batches and single deletes, until emptied) and `config.json`. Since 0.3.0 there is no implicit fallback to a `./workspace` folder next to a source checkout, because it silently split work between clients started from different folders. If that folder exists, `serve` and `mcp` print a note; pass `--home ./workspace` to keep using it.
 
 `<workspace>/config.json` holds `cleanup.allow_paths` (folders outside `exports/` that cleanup may move files from) and `cleanup.trash_deletes` (`false` makes single deletes hard deletes again). Only the user sets them, in the file or in the web UI under Cleanup › Settings; the agent can read them with `art_cleanup config`.
+
+### three.js preview (optional)
+
+`art_model preview {renderer:"three"}` drives a headless Chromium through [Playwright](https://playwright.dev). Neither is a dependency: the server starts and every tool works without them, and the preview then returns the software image with `renderer: "software (no Playwright found ...)"`. To turn it on, install Playwright where Node can resolve it from Agent Art (next to it, or globally for a global install) and download its Chromium once:
+
+```sh
+npm i playwright            # or: npm i -g playwright (for a global agent-art)
+npx playwright install chromium
+```
+
+One browser per server process starts on the first three.js preview, stays warm (about 50-100 ms per preview of a small model on a GPU) and closes after two idle minutes and when the process exits. It prefers the hardware GPU and falls back to SwiftShader (software GL, slower; images differ slightly from the GPU's). The page, three.js and the model never touch the network: Playwright intercepts the page's requests and answers them from the server process (the page is `dist/preview/`, built with the web UI; a source checkout serves `web/preview/` and `packages/three/` directly). Same model and options give the same PNG bytes on the same machine and GPU kind.
+
+| Environment | Effect |
+| --- | --- |
+| `AGENT_ART_PREVIEW_BROWSER=none` | never start a browser (always the software image) |
+| `AGENT_ART_PREVIEW_BROWSER=hardware` / `swiftshader` | only GPU launches / only SwiftShader |
+| `AGENT_ART_PLAYWRIGHT` | a module name or folder to load Playwright from |
+| `AGENT_ART_PREVIEW_IDLE_MS` | idle time before the browser closes (120000) |
+| `AGENT_ART_PREVIEW_TIMEOUT_MS` | time budget per render, then the software image (30000) |
+| `AGENT_ART_PREVIEW_PAGES` | pages rendering at once (2, at most 4); further calls queue |
 
 ### ElevenLabs voice acting
 
