@@ -39,6 +39,24 @@ test('scale: wall time <= build + budget + slack at 10k / 150k / 1M triangles; t
   t.diagnostic(rows.join('\n'));
 });
 
+test('scale: the default budget (8000 ms) is a real limit: ~150k and ~1M triangles finish within about 10% of it, build included (review 6 L4)', (t) => {
+  const e = engine();
+  const rows = [];
+  for (const size of ['150k', '1m']) {
+    e.run('model_create', { name: size, parts: MODELS[size](), unwrap: false });
+    for (const a of [{}, { max_triangles: 2000000 }]) {
+      const t0 = performance.now();
+      const r = e.run('asset_critique', { name: size, style: 'smooth', ...a });
+      const wall = performance.now() - t0;
+      rows.push(`${size} ${JSON.stringify(a)}: wall ${Math.round(wall)} ms (build ${r.metrics.model.build_ms}), ${r.verdict}`);
+      // (the build itself cannot stop half way: a build longer than the budget is the floor)
+      const lim = Math.max(8000, r.metrics.model.build_ms) * 1.1;
+      assert.ok(wall <= lim, `${size} ${JSON.stringify(a)}: ${Math.round(wall)} ms > ${Math.round(lim)}`);
+    }
+  }
+  t.diagnostic(rows.join('\n'));
+});
+
 test('scale: the deadline covers the fix search (review 4 #2): a 5000-copy array on a ground, floating-only 2000 / 5000', (t) => {
   const e = engine();
   const arr = (n) => [{ type: 'box', name: 'ground', w: 2000, h: 2, d: 2000, at: [0, -2, 0], color: '#556644' }, { type: 'box', name: 'arr', w: 6, h: 6, d: 6, at: [-900, 0.5, 0], color: '#888888', array: { count: n, step: [0.36, 0, 0] } }];

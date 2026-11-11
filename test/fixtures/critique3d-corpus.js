@@ -544,17 +544,17 @@ export const EXPECT = {
   rifle_basic: { verdict: 'pass', rounds: 15, cmds: 15, move: 0.4 }, // the floating scope group closes its gaps link by link: the mounts move 1 px (38% of their 2.6 px)
   rifle_sockets: { verdict: 'pass', rounds: 5, cmds: 5, move: 0.45 }, // the barrel floats 10 px off the receiver along its own axis: closed by a floating fix (42% of its 24 px); 5b: the bare-parented parts are joined or moved normally (5 rounds)
   pistol: { verdict: 'pass', rounds: 6, cmds: 6 },
-  sword: { verdict: 'fail', rounds: 3, cmds: 3 },
+  sword: { verdict: 'fail', rounds: 4, cmds: 4, move: 0.5 }, // review 6 M1: the blade is the smaller group (volume): it moves 18.5 px (46% of its size) down to the guard, which closes the gap the old body choice could not
   revolver_cylinder: { verdict: 'pass', rounds: 3, cmds: 3, move: 0.5 }, // the barrel floats 4.8 px in front of the frame along its axis: closed by a floating fix
   crate_handles: { verdict: 'fail', rounds: 3, cmds: 3 }, // ends with advice: the latch clips the lid, which turns on a pivot of its own (rig-bound): a clip is never moved and nothing is joined into a rig-bound part
   barrel_prop: { verdict: 'fail', rounds: 2, cmds: 2 },
   lamp_post: { verdict: 'pass', rounds: 6, cmds: 6 },
   table_set: { verdict: 'pass', rounds: 2, cmds: 2 },
-  shelf_unit: { verdict: 'pass', rounds: 5, cmds: 5 },
+  shelf_unit: { verdict: 'pass', rounds: 4, cmds: 4 }, // review 6 L2: the see-through jar flush on its board is an overlay (no z-fight fix needed)
   character_limbs: { verdict: 'needs_work', rounds: 10, cmds: 10 }, // ends with advice: arm_l (own pivot) and its hand stay as they are; the bare-parented limbs are judged and fixed normally (5b); the arm cylinders stay sharp (a chamfered revolve would retype them)
   robot_mirrored: { verdict: 'pass', rounds: 2, cmds: 2 },
   creature_rot: { verdict: 'needs_work', rounds: 4, cmds: 4 },
-  ship_small: { verdict: 'needs_work', rounds: 5, cmds: 5 },
+  ship_small: { verdict: 'needs_work', rounds: 4, cmds: 4 }, // review 6 L2: the see-through cockpit flush on the fuselage is an overlay
   ship_arrays: { verdict: 'pass', rounds: 3, cmds: 3 },
   ship_hull_kit: { verdict: 'fail', rounds: 1, cmds: 1 },
   room_props: { verdict: 'needs_work', rounds: 8, cmds: 8 }, // P0.1 thresholds: the sharp edges are cleared; ends with advice on an overlap
@@ -567,7 +567,7 @@ export const EXPECT = {
   nested_twice: { verdict: 'needs_work', rounds: 2, cmds: 2 },
   turn_cells: { verdict: 'pass', rounds: 1, cmds: 1 },
   pivot_rot: { verdict: 'pass', rounds: 0, cmds: 0 }, // 5b: the door turns on a pivot of its own (rig-bound): its contact with the frame is kept (info)
-  glass_cabinet: { verdict: 'pass', rounds: 2, cmds: 2 },
+  glass_cabinet: { verdict: 'pass', rounds: 1, cmds: 1 }, // review 6 L2: the glass box flush on the base is an overlay
   glass_through_wall: { verdict: 'needs_work', rounds: 1, cmds: 1 },
   opacity_overlap: { verdict: 'needs_work', rounds: 1, cmds: 1 },
   thin_plates: { verdict: 'pass', rounds: 2, cmds: 2 },
@@ -578,7 +578,7 @@ export const EXPECT = {
   tower_stack: { verdict: 'pass', rounds: 4, cmds: 4 },
   fence: { verdict: 'pass', rounds: 1, cmds: 1 },
   car_simple: { verdict: 'pass', rounds: 3, cmds: 3 },
-  lantern_rig: { verdict: 'needs_work', rounds: 3, cmds: 3 },
+  lantern_rig: { verdict: 'needs_work', rounds: 1, cmds: 1 }, // review 6 L2: the glass flush between cap and bottom is an overlay
   loft_blade: { verdict: 'fail', rounds: 0, cmds: 0 },
   revolve_vase: { verdict: 'pass', rounds: 2, cmds: 2 },
   float_many: { verdict: 'fail', rounds: 5, cmds: 5 },
@@ -594,7 +594,7 @@ export const EXPECT = {
   sliver_cut: { verdict: 'pass', rounds: 0, cmds: 0 },
   rot_near_coplanar: { verdict: 'pass', rounds: 2, cmds: 2 },
   zclose: { verdict: 'pass', rounds: 1, cmds: 1 },
-  glass_coplanar: { verdict: 'pass', rounds: 2, cmds: 2 },
+  glass_coplanar: { verdict: 'pass', rounds: 1, cmds: 1 }, // review 6 L2: the glass box flush on A is an overlay
   tube_open_box: { verdict: 'fail', rounds: 0, cmds: 0 },
   hidden_inside_glass_less: { verdict: 'pass', rounds: 1, cmds: 1 },
   merge_overlap: { verdict: 'pass', rounds: 1, cmds: 1 },

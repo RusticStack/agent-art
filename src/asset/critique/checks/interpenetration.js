@@ -195,6 +195,12 @@ function classify(ctx, { big, small, r, contained, inside, eps }) {
     const [c, p] = child(small, big) ? [small, big] : [big, small];
     return { kind: 'seated', best, moves, severity: 'info', kept: true, why: `seated, kept separate: a rig joint (${nm(c.label)} hangs on ${nm(p.label)}; they overlap so no gap opens when it turns)` };
   }
+  // seated a little into its support: inserted (inside its box on two axes) and its way out no deeper
+  // than the class seat depth: by design, not a graze (a canopy set into the hull; review 6 L2)
+  // (it rests on its support: its way out is up, it sits on the other's top)
+  if (!r.open && !contained && best && best.n[1] > 0.7 && best.s <= spec.seat && inserted(small, big, spec.contact)) {
+    return { kind: 'seated', best, moves, severity: 'info', kept: true, why: `seated by design: ${lenU(ctx, best.s)} into its support, within the ${spec.class} seat depth (${lenU(ctx, spec.seat)})` };
+  }
   // (and the move frees it: a thin plate passing through a part leaves it at its crossing points and
   // enters it further along, so a short way out of the crossings is no graze)
   const graze = !contained && best && best.s < spec.graze_share * best.width && best.s < spec.graze

@@ -791,6 +791,7 @@ export const DEF_FIELDS = {
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
+    'critique', // art_asset allow: {allow:{floating:[part names]}} (names, no lengths)
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);

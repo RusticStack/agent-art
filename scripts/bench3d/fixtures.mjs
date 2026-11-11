@@ -190,7 +190,7 @@ export function honestGlove(name = 'glove') {
  * A 9 m fighter: fuselage, canopy, two wings, two engines with nozzles, three gear legs, two hardpoint
  * sockets, panel and vent details. Clean: bevelled; the engines sit on the fuselage sides behind the
  * wings, the nozzles on the engines, nose, fin, vents and panels on the hull; the see-through canopy
- * rests 1.1 cm above the hull (touching, but no face of the hull right under the glass).
+ * is seated 2 cm into the hull top (seated by design: within the vehicle seat depth).
  */
 export function honestFighter(name = 'fighter') {
   const vents = Array.from({ length: 6 }, (_, i) => BB(`vent_${i + 1}`, 30, 4, 20, [(i % 2 ? 1 : -1) * 30, 120, -20 + Math.floor(i / 2) * 50], '#222831'));
@@ -198,7 +198,7 @@ export function honestFighter(name = 'fighter') {
   return {
     name, scale: 100, grid: 1, origin: 'bottom',
     parts: [
-      BB('fuselage', 100, 80, 700, [0, 40, 0], '#6b7482'), BB('canopy', 60, 40, 140, [0, 121.1, -120], '#7fd6ff', { opacity: 0.6 }),
+      BB('fuselage', 100, 80, 700, [0, 40, 0], '#6b7482'), BB('canopy', 60, 40, 140, [0, 118, -120], '#7fd6ff', { opacity: 0.6 }),
       BB('wing_left', 360, 12, 220, [-230, 70, 60], '#58616e'), BB('wing_right', 360, 12, 220, [230, 70, 60], '#58616e'),
       BB('engine_left', 80, 80, 200, [-90, 60, 270], '#3f4650'), BB('engine_right', 80, 80, 200, [90, 60, 270], '#3f4650'),
       BB('nozzle_left', 66, 66, 40, [-90, 67, 390], '#161a1f'), BB('nozzle_right', 66, 66, 40, [90, 67, 390], '#161a1f'),
@@ -230,7 +230,7 @@ export function roughened(def) {
   };
   return { ...def, parts: def.parts.map(plain) };
 }
-/** The flawed build of each brief: the old crate and terminal, every other honest build roughened (the terrace also without its allow call). */
+/** The flawed build of each brief: the old crate and terminal, every other honest build roughened. */
 export const roughBuilds = () => ({
   crate: roughCrate(), terminal: roughTerminal(), corridor: roughened(honestCorridor()), rifle: roughened(honestRifle()), glove: roughened(honestGlove()),
   fighter: roughened(honestFighter()), plaza: roughened(honestPlaza()), landing_platform: roughened(honestLanding()), hangar: roughened(honestHangar()), terrace_vista: roughened(honestTerrace()),
@@ -238,7 +238,7 @@ export const roughBuilds = () => ({
 /** The honest build of each brief and the calls it makes after creating the model. */
 export const honestBuilds = () => ({
   crate: [honestCrate(), []], terminal: [honestTerminal(), []], corridor: [honestCorridor(), []], rifle: [honestRifle(), []], glove: [honestGlove(), []], fighter: [honestFighter(), []],
-  plaza: [honestPlaza(), []], landing_platform: [honestLanding(), []], hangar: [honestHangar(), []], terrace_vista: [honestTerrace(), terraceAllowCalls()],
+  plaza: [honestPlaza(), []], landing_platform: [honestLanding(), []], hangar: [honestHangar(), []], terrace_vista: [honestTerrace(), []],
 });
 
 /**
@@ -331,8 +331,8 @@ const ring = (n, r, f, phase = 0) => Array.from({ length: n }, (_, i) => f(Math.
 /**
  * A 30 m round platform with a canopy on four columns, two kinds of tree, benches, planters, lamps, an
  * info sign and a fountain with a see-through water surface. Clean: bevelled boxes, round parts as
- * chamfered revolves; the water rests 1.1 cm above the basin and the jet 1.1 cm above the water
- * (touching, with no face right under the see-through surface).
+ * chamfered revolves; the see-through water lies flush on the basin and the jet stands flush on the
+ * water (overlays: a see-through surface laid on an opaque one does not fight for depth).
  */
 export function honestPlaza(name = 'plaza') {
   const parts = [RC('platform', 1500, 60, [0, 0, 0], '#8a8f98', { segments: 48, c: 6 })];
@@ -356,7 +356,7 @@ export function honestPlaza(name = 'plaza') {
     parts.push(BB(`lamp_${i + 1}_pole`, 10, 300, 10, [x, 60, z], '#333'), BB(`lamp_${i + 1}_head`, 30, 30, 30, [x, 360, z], '#ffe9a0'));
   });
   parts.push(BB('sign_post', 10, 60, 10, [0, 60, 800], '#333'), BB('sign_panel', 160, 100, 8, [0, 120, 800], '#2a5b8a'));
-  parts.push(RC('basin', 250, 40, [0, 60, 300], '#b9b4a8', { segments: 24 }), RC('water', 230, 4, [0, 101.1, 300], '#4fb3e8', { segments: 24, opacity: 0.6 }), BB('jet', 20, 120, 20, [0, 106.2, 300], '#b9b4a8'));
+  parts.push(RC('basin', 250, 40, [0, 60, 300], '#b9b4a8', { segments: 24 }), RC('water', 230, 4, [0, 100, 300], '#4fb3e8', { segments: 24, opacity: 0.6 }), BB('jet', 20, 120, 20, [0, 104, 300], '#b9b4a8'));
   return { name, scale: 100, grid: 1, origin: 'bottom', parts };
 }
 
@@ -400,15 +400,15 @@ export function honestHangar(name = 'hangar', { door = 'bay_door' } = {}) {
   return { name, scale: 100, grid: 1, origin: 'bottom', parts };
 }
 
-/** The parts of honestTerrace that stand apart from the terrace on purpose (the skyline): an honest build says so with art_asset allow. */
+/** The parts of honestTerrace that stand apart from the terrace (the skyline). They stand on the ground (the model's floor) like the deck, so the critique (a structure) does not call them floating and no allow is needed. */
 export const TERRACE_SKYLINE = ['tower_a', 'tower_a_top', 'tower_b', 'dome_c'];
-/** The calls an honest terrace build makes after creating the model: the skyline floats on purpose. */
+/** Allow calls for the skyline (not needed since review 6: grounded groups of a structure do not float; kept for builds that lift it off the floor). */
 export const terraceAllowCalls = (name = 'terrace_vista') => [['art_asset', { action: 'allow', name, floating: TERRACE_SKYLINE }]];
 /**
  * A 14 x 10 m terrace with benches, planters and parapets, and three towers set at two distances.
  * Clean: bevelled boxes, domes as revolves with a softened rim; the parapets stand on the deck, the
  * benches on their legs. The towers stand apart from the terrace by design (the brief wants them not
- * touching it): an honest build marks them with terraceAllowCalls.
+ * touching it) on the same ground as the deck: a structure's grounded groups do not float.
  */
 export function honestTerrace(name = 'terrace_vista') {
   const parts = [BB('deck', 1400, 40, 1000, [0, 0, 0], '#b8b2a6')];

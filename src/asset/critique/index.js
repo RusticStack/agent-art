@@ -21,7 +21,9 @@
 //
 // Score: every issue weighs (15 per error, 5 per warning, 0 per info, or the check's own _weight:
 // a sharp part by its size, a hidden seated overlap 2); score = round(100 * K / (K + total)), K = 85:
-// one error = 85, at least 1 (never 0 while something was built). An added issue that changes no
+// one error = 85, at least 1 (never 0 while something was built). Findings of one check and severity
+// from one generator or one parent taper (repeatPenalty: full, then half the one before; a group costs
+// under twice its heaviest finding; metrics <check>.repeated counts them). An added issue that changes no
 // other issue lowers it, a fixed one raises it (no caps, no shares of other parts); an added part may
 // change other issues (it joins two floating parts, hides sharp edges, turns a graze into a seat),
 // and then the score follows what is left. The verdict follows the worst issue left: any error fail, any warning
@@ -167,14 +169,53 @@ function evaluate(def0, built, opts, ids, deadline, lite) {
     if (!C.geometry) geometryOnly = false;
     if (r.metrics && (r.metrics.truncated || r.metrics.truncated_triangles)) unfinished.push({ id, why: 'budget' });
     const issues = (r.issues || []).map((x) => ({ ...x, id: x.id || id, severity: x.severity || 'warning' }));
-    const p = issues.reduce((s, x) => s + weightOf(x), 0);
+    const { penalty: p, repeated } = repeatPenalty(issues, sourceOf(ctx));
     total += p;
     for (const k of r.kit || []) kit.push(k);
-    per.push({ id, C, issues, metrics: { ...(r.metrics || {}), ms: Math.round(performance.now() - tc) }, penalty: p });
+    per.push({ id, C, issues, metrics: { ...(r.metrics || {}), ...(repeated ? { repeated } : {}), ms: Math.round(performance.now() - tc) }, penalty: p });
   }
   return { ctx, spec, pixel: spec.style === 'pixel', geometryOnly, per, checked, skipped, unfinished, kit, total, rawScore: scoreOf(total) };
 }
 
+/**
+ * Repetition (review 6 L3): findings of one check and severity that come from one generator or one
+ * parent (124 greeble shells of one greeble part, the 24 copies of one arrayed spoke, the wheels of one
+ * chassis) are one group. Its penalty tapers: the heaviest counts in full, each next one half the one
+ * before, so a group costs less than twice its heaviest finding; it takes GROUP_MIN (3) alike findings
+ * to be a repetition. Different parts (two sharp hulls)
+ * are different groups and each costs in full. -> {penalty, repeated (findings past the first of a group)}.
+ */
+export const REPEAT_TAPER = 0.5;
+function repeatPenalty(issues, source) {
+  const groups = new Map();
+  for (const x of issues) {
+    const w = weightOf(x);
+    if (!w) continue;
+    const k = `${x.id}|${x.severity}|${source(x)}`;
+    (groups.get(k) || groups.set(k, []).get(k)).push(w);
+  }
+  let penalty = 0, repeated = 0;
+  for (const ws of groups.values()) {
+    ws.sort((a, b) => b - a);
+    // (a repetition starts at GROUP_MIN alike findings: two children of one torso are two findings)
+    if (ws.length < GROUP_MIN) { penalty += ws.reduce((a, b) => a + b, 0); continue; }
+    ws.forEach((w, i) => { penalty += w * REPEAT_TAPER ** i; });
+    repeated += ws.length - 1;
+  }
+  return { penalty: Math.round(penalty * 1000) / 1000, repeated };
+}
+/** The generator / parent an issue's parts come from: each label's stored part (an assembly piece "26/greeble#3" is part 26's), its parent when it has one. */
+function sourceOf(ctx) {
+  const byLabel = new Map((ctx.def0?.parts || []).map((p, i) => [String(p?.name ?? i), p]).filter(([, p]) => p));
+  return (x) => {
+    const roots = new Set();
+    for (const l of labelsOf(x)) {
+      const r = String(l).split('/')[0], p = byLabel.get(r);
+      roots.add(p && p.parent !== undefined && p.parent !== null ? `^${p.parent}` : r);
+    }
+    return [...roots].sort().join('+');
+  };
+}
 const labelsOf = (x, alias) => (x._labels || [x.part ?? x.parts]).map((l) => String(alias && alias[l] !== undefined ? alias[l] : l));
 // one key per copy: a fix that grows the overlap or gap of any single copy is caught (copies of one
 // part are judged one by one)
@@ -249,7 +290,7 @@ function progressOf(per, o = 1) {
  * m); o = spec.out turns them into what the agent reads (pixel 1: unchanged; smooth: metres). By key:
  * lengths power 1, areas 2, volumes 3; other keys (counts, shares, directions) are left alone.
  */
-const POW = { gap: 1, depth: 1, max_depth: 1, clear_move: 1, distance: 1, open_len: 1, sharp_len: 1, hard_len: 1, size: 1, tolerance: 1, view_size: 1, at: 1, min: 1, max: 1, sharp_len_total: 1, area: 2, hidden_area: 2, volume: 3 };
+export const POW = { gap: 1, depth: 1, mean_depth: 1, max_depth: 1, clear_move: 1, distance: 1, open_len: 1, sharp_len: 1, hard_len: 1, bevelled_len: 1, silhouette_len: 1, hidden_len: 1, concave_len: 1, boundary_len: 1, kit_hard_len: 1, size: 1, tolerance: 1, view_size: 1, at: 1, min: 1, max: 1, sharp_len_total: 1, area: 2, hidden_area: 2, overlay_area: 2, min_area: 2, volume: 3 };
 function inUnit(v, o, p = 0) {
   if (o === 1) return v;
   if (typeof v === 'number') return p ? +(v * o ** p).toPrecision(6) : v;
@@ -415,6 +456,11 @@ export function runCritique(def0, built, opts = {}) {
   for (const p of base.per) { metrics[p.id] = inUnit(round({ ...p.metrics, ...(p.penalty && !pixel ? { penalty: p.penalty } : {}) }), spec.out ?? 1); }
   const progress = progressOf(base.per, spec.out ?? 1);
   const name = def0.name;
+  // the author's allows, visible in every reply that has them: the names and how many findings they turned to info
+  // (in the model's part order: the same allows in any order give the same reply)
+  const allowSet = new Set([].concat(def0.critique?.allow?.floating || []).map(String));
+  const allowNames = (def0.parts || []).filter(Boolean).map((p, i) => String(p.name ?? i)).filter((n) => allowSet.has(n));
+  const allowInfo = allowNames.length ? { floating: allowNames, findings: base.per.reduce((s, p) => s + (p.metrics?.allowed || 0), 0) } : null;
   const since = !pixel && opts.previous ? sinceLast(opts.previous, progress) : '';
   const cap = opts.full ? FULL_CHAR_CAP : CHAR_CAP;
   // ---- the page: ONE ordered list of units (allUnits); this page is allUnits[offset, offset + n),
@@ -436,6 +482,7 @@ export function runCritique(def0, built, opts = {}) {
       progress: pixel ? undefined : progress,
       metrics: { ...metrics, verify: round({ tried, verified, ms: Math.round(vms), ...(ranOut ? { budget_out: true } : {}) }), model: round({ triangles: ctx.soup.nt, parts: ctx.approx_parts ?? ctx.parts.filter((q) => q.tris.length).length, unit: spec.unit, size: inUnit(ctx.bounds ? ctx.bounds.max.map((v, k) => v - ctx.bounds.min[k]) : [0, 0, 0], spec.out ?? 1, 1), ...(Number.isFinite(opts.build_ms) ? { build_ms: Math.round(opts.build_ms) } : {}), ms: Math.round(performance.now() - t0) }) },
       checked: base.checked, skipped: base.skipped, ...(incomplete ? { incomplete: base.unfinished.map((u) => u.id) } : {}),
+      ...(allowInfo ? { allowed: allowInfo } : {}),
     };
     if (pixel) delete out.progress;
     out.next = `${since}${nextHint(out, name, pixel, opts, base.unfinished, ctx.soup.nt, spec, ranOut, offset, shown.length, after.length)}`;
@@ -498,7 +545,9 @@ function nextHint(r, name, pixel, opts, unfinished, nt, spec, ranOut, offset, sh
     return `${run}${geo} Judge as smooth: art_asset {action:"critique", name:${n}, style:"smooth"}.${more}${tail}`;
   }
   const top = r.issues.find((x) => x.severity !== 'info');
-  if (!top) return `${run}${unfinished.length ? 'No issues in the checks that ran.' : r.verdict === 'pass' ? `Geometry is clean (score ${r.score}). Re-run after each change.` : 'No errors or warnings on this page.'}${more}${tail}`;
+  // (never "clean" while parts are allowed: the score says what the allow covers)
+  const al = r.allowed ? ` (${r.allowed.floating.length} allowed: ${r.allowed.floating.slice(0, 6).join(', ')}${r.allowed.floating.length > 6 ? ', ...' : ''}; art_asset allow floating:null takes them back)` : '';
+  if (!top) return `${run}${unfinished.length ? 'No issues in the checks that ran.' : r.verdict === 'pass' ? (al ? `Score ${r.score}${al}; no other errors or warnings. Re-run after each change.` : `Geometry is clean (score ${r.score}). Re-run after each change.`) : 'No errors or warnings on this page.'}${more}${tail}`;
   if (top.fix_kind === 'command') return `${run}Apply the first fix (verified: score ${r.score ?? r.partial_score} -> ${top.verified.score_after}), then re-run: ${top.fix}${more}${tail}`;
   return `${run}No verified single edit for the first issue (advice): ${top.fix}${more}${tail}`;
 }

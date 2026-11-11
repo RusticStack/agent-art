@@ -78,7 +78,8 @@ test('unionAll: a kitbashed ship (138k triangles) becomes one closed manifold sh
   assert.equal(rep.nonManifoldVertices, 0);
   assert.ok(r.stats.removed_triangles > 0, 'hidden interior faces removed');
   assert.ok(volume(r.mesh) < volume(big), 'overlaps counted once');
-  assert.ok(ms < 30000, `union_all took ${Math.round(ms)} ms`);
+  // (alone a few seconds; the limit leaves room for a machine loaded by parallel test files and other work)
+  assert.ok(ms < 60000, `union_all took ${Math.round(ms)} ms`);
 });
 
 test('csg booleanMesh: method auto keeps the BSP path (byte-identical) below the threshold', () => {

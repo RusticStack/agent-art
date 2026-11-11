@@ -118,7 +118,7 @@ export function critiqueContext(def0, built, spec, opts = {}) {
       src: s,
       consumed: !!rec.boolean, hidden: !!p?.hidden, merged: [],
       solid: !!tris.length && !rec.boolean && !NON_SOLID.has(type),
-      seeThrough: !!(p && (p.glass || p.double_sided || (p.opacity !== undefined && Number(p.opacity) < 1))),
+      seeThrough: !!(p && (p.glass || p.double_sided || (p.opacity !== undefined && Number(p.opacity) < 1) || (typeof p.material === 'string' && def?.materials?.[p.material]?.transmission))),
       _bvh: null, _matrix: undefined,
       get bvh() { if (!this._bvh) this._bvh = new TriBVH(S.P, S.T, this.tris); return this._bvh; },
       /** Placement matrix of the part (first copy; mirror / array copies are in the mesh). */

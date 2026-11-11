@@ -911,7 +911,9 @@ const TWINS = {
   // P0.6 art_asset critique: tolerances are metres, the reply and the fix calls are in the model's unit
   // (px | m): a floating handle, a crate sunk into the deck, sharp edges give the same issues and fixes
   asset_critique: (e, k, st) => {
-    e.run('model_create', { name: 'c', unwrap: false, ...st, parts: [
+    // (P1.1: the smooth normal pass shades a smooth model unlike a pixel one: the smooth twin takes
+    // normals:"flat" so both shade alike and only the units differ)
+    e.run('model_create', { name: 'c', unwrap: false, ...st, ...(st.style ? { normals: 'flat' } : {}), parts: [
       { type: 'box', name: 'deck', w: 20 * k, h: 2 * k, d: 12 * k, at: [0, 4 * k, 0], bevel: 0.3 * k, color: '#777777' },
       { type: 'box', name: 'handle', w: 1 * k, h: 8 * k, d: 1 * k, at: [-10.9 * k, 6 * k, 0], bevel: 0.2 * k, color: '#777777' },
       { type: 'box', name: 'crate', w: 8 * k, h: 6 * k, d: 8 * k, at: [0, 5.6 * k, 0], color: '#777777' },

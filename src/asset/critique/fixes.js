@@ -198,6 +198,22 @@ export function moveCheck(ctx, pc, d, { other = null, frac = MOVE_FRACTION, rig 
  * instead, and an issue whose parts are all rig-bound is info (no penalty, no command, a sentence
  * saying why it was left). Looks-only edits (RIG_SAFE) stay allowed. -> why (in words) | null.
  */
+/**
+ * The animated parent every part in the list rides on, when none of them moves by itself (no pivot,
+ * joint, skeleton node, clip or pose channel of its own) and they share one direct parent that is
+ * animated -> its name | null (review 6 M2: a rider's gap to its parent never closes).
+ */
+export function riderParentOf(ctx, qs) {
+  let parent = null;
+  for (const q of qs) {
+    const p = storedOf(ctx, q), k = p ? rigKind(ctx, q) : null;
+    if (!p || k?.kind !== 'animated_parent' || p.parent === undefined || p.parent === null) return null;
+    if (parent !== null && String(p.parent) !== parent) return null;
+    parent = String(p.parent);
+  }
+  const pp = parent !== null ? byName(ctx, parent) : null;
+  return pp && animatedBy(ctx, parent) ? parent : null;
+}
 export function rigBound(ctx, q) { return q ? rigKind(ctx, q)?.why ?? null : null; }
 /** Every part in the list rig-bound (or the two form a joint)? -> the sentence saying why the issue is left | null. */
 export function allRigBound(ctx, qs, { joints = true } = {}) {
@@ -256,7 +272,9 @@ export function gateCandidate(ctx, c) {
     if (!patch) continue;
     const qs = ctx.parts.filter((q) => String(q.target) === String(t));
     const changes = Object.keys(patch).filter((k) => !RIG_SAFE.has(k));
-    for (const q of qs) { const w = rigBound(ctx, q); if (w && changes.length) return `${nm(q.label)} is rig-bound (${w.replace(/^it /, '')}): the critique does not change its ${changes.join(', ')}`; }
+    // a rider (on an animated parent, not moving by itself) may move within its parent: it keeps riding
+    const riderMove = c.rider && changes.every((k) => k === 'at') && qs.every((q) => rigKind(ctx, q)?.kind === 'animated_parent');
+    for (const q of qs) { const w = rigBound(ctx, q); if (w && changes.length && !riderMove) return `${nm(q.label)} is rig-bound (${w.replace(/^it /, '')}): the critique does not change its ${changes.join(', ')}`; }
     const placement = Object.keys(patch).some((k) => ['at', 'transform', 'on_hull', 'array', 'pivot', 'rotate'].includes(k));
     // a static parent carries its children: not when one of them is rig-bound
     if (placement || patch.boolean) for (const q of qs) { const w = rigDescendant(ctx, q); if (w) return `${nm(q.label)}: ${w}`; }
@@ -277,12 +295,32 @@ const storedOf = (ctx, q) => q.p ?? (q.src !== null && q.src !== undefined ? ctx
 const nameOf = (ctx, q) => storedOf(ctx, q)?.name;
 /** Stored part by name (the model's parts). */
 const byName = (ctx, n) => (ctx.def0.parts || []).find((p) => p && p.name !== undefined && String(p.name) === String(n)) || null;
-const mentionsIn = (o, name) => !!o && JSON.stringify(o).includes(js(name));
-/** What animates the named part itself: clip | pose | constraint | mechanism | null. */
+/** Every name a structure refers to: its string values and its object keys, matched exactly (review 6 L1: a part named "keys" is not a clip target). */
+function namesIn(o, out = new Set()) {
+  if (typeof o === 'string') out.add(o);
+  else if (Array.isArray(o)) for (const x of o) namesIn(x, out);
+  else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { out.add(k); namesIn(v, out); }
+  return out;
+}
+const mentionsIn = (o, name) => !!o && namesIn(o).has(String(name));
+/** The nodes the clips / poses move: the part names of every key's parts (and of the pose a key names), parsed, not searched. */
+function channelTargets(ctx) {
+  if (ctx._channels) return ctx._channels;
+  const d = ctx.def0, poses = d.poses && typeof d.poses === 'object' ? d.poses : {};
+  const partsOf = (x) => (x && typeof x === 'object' && x.parts && typeof x.parts === 'object' && !Array.isArray(x.parts) ? Object.keys(x.parts) : []);
+  const clip = new Set(), pose = new Set();
+  for (const c of Object.values(d.clips && typeof d.clips === 'object' ? d.clips : {})) for (const k of Array.isArray(c?.keys) ? c.keys : []) {
+    for (const n of partsOf(k)) clip.add(n);
+    if (k && typeof k.pose === 'string') for (const n of partsOf(poses[k.pose])) clip.add(n);
+  }
+  for (const p of Object.values(poses)) for (const n of partsOf(p)) pose.add(n);
+  return (ctx._channels = { clip, pose });
+}
+/** What animates the named part itself (an exact channel target): clip | pose | constraint | mechanism | null. */
 function animatedBy(ctx, name) {
-  const d = ctx.def0;
-  if (mentionsIn(d.clips, name)) return { kind: 'clip', why: 'a clip animates it' };
-  if (mentionsIn(d.poses, name)) return { kind: 'pose', why: 'a pose moves it' };
+  const d = ctx.def0, ch = channelTargets(ctx);
+  if (ch.clip.has(String(name))) return { kind: 'clip', why: 'a clip animates it' };
+  if (ch.pose.has(String(name))) return { kind: 'pose', why: 'a pose moves it' };
   if (mentionsIn(d.constraints, name)) return { kind: 'constraint', why: 'a constraint drives it' };
   if (mentionsIn(d.mechanisms ?? d.mechanism, name)) return { kind: 'mechanism', why: 'a mechanism drives it' };
   return null;

@@ -18,13 +18,15 @@ import { CLASSES as STYLE_CLASSES, CLASS_NAMES, classSpec, isSmooth, UNITS_PER_M
  * zfight         coplanar faces closer than this fight for depth
  * zfight_area    overlap area (m^2) below which a coplanar overlap is ignored
  * sharp_share    smooth judgement: highest acceptable share of razor-sharp hard-edge length
+ * seat           a part resting in its support no deeper than this is seated by design, not a graze (a few
+ *                cm on vehicles and structures; the interpenetration tolerance on smaller classes)
  */
 const TOL = {
-  weapon: { contact: 0.001, interpen: 0.002, zfight: 0.0005, zfight_area: 0.003 ** 2, sharp_share: 0.25 },
-  character: { contact: 0.002, interpen: 0.005, zfight: 0.0005, zfight_area: 0.005 ** 2, sharp_share: 0.3 },
-  prop: { contact: 0.005, interpen: 0.01, zfight: 0.001, zfight_area: 0.01 ** 2, sharp_share: 0.3 },
-  ship: { contact: 0.02, interpen: 0.04, zfight: 0.002, zfight_area: 0.03 ** 2, sharp_share: 0.35 },
-  structure: { contact: 0.02, interpen: 0.05, zfight: 0.002, zfight_area: 0.05 ** 2, sharp_share: 0.4 },
+  weapon: { contact: 0.001, interpen: 0.002, zfight: 0.0005, zfight_area: 0.003 ** 2, sharp_share: 0.25, seat: 0.002 },
+  character: { contact: 0.002, interpen: 0.005, zfight: 0.0005, zfight_area: 0.005 ** 2, sharp_share: 0.3, seat: 0.005 },
+  prop: { contact: 0.005, interpen: 0.01, zfight: 0.001, zfight_area: 0.01 ** 2, sharp_share: 0.3, seat: 0.01 },
+  ship: { contact: 0.02, interpen: 0.04, zfight: 0.002, zfight_area: 0.03 ** 2, sharp_share: 0.35, seat: 0.06 },
+  structure: { contact: 0.02, interpen: 0.05, zfight: 0.002, zfight_area: 0.05 ** 2, sharp_share: 0.4, seat: 0.1 },
 };
 /** P0.1 class -> the tolerance group above. */
 const GROUP = { fp_weapon: 'weapon', hero_prop: 'prop', prop: 'prop', character: 'character', vehicle_small: 'ship', vehicle_large: 'ship', structure: 'structure', interior: 'structure' };
@@ -94,6 +96,7 @@ export function critiqueSpec(def, { style: so, class: co, diag = 0 } = {}) {
     bevel_width: m.bevel_width * U,
     contact: Math.max(m.contact * U, 1e-4 * diag),
     interpen: Math.max(m.interpen * U, 1e-3 * diag),
+    seat: Math.max(m.seat * U, 1e-3 * diag),
     zfight: Math.max(m.zfight * U, 1e-5 * diag),
     // the z_fighting fix offset: halfway between the z-fight distance and the contact distance, so the
     // moved face no longer fights and the part still touches (every class has contact >= 2 x zfight)

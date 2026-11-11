@@ -558,6 +558,10 @@ test('bench3d: the critique plug point: P0.6 shape, 0-100 scale, loud failures, 
   assert.equal(ok.verdict, 'needs_work');
   assert.deepEqual(ok.checks[0], { id: 'proportions', penalty: 4, metrics: { ratio: 1.2 } });
   assert.equal(ok.issues[0].part, 'lid');
+  // allows are carried into the run record (review 6 M1): the count and the names
+  assert.deepEqual(normaliseCritique({ verdict: 'pass', score: 100, allowed: { floating: ['tower_a', 'tower_b'], findings: 2 } }).allowed, { count: 2, names: ['tower_a', 'tower_b'] });
+  const line = renderTable([{ result: fakeResult({ formula_version: 3, critique_used: true, score: 90, composite: { gate: { pass: true }, requirements: { passed: 6, total: 8 }, formula_version: 3, critique_used: true, critique: 100 }, critique: { available: true, score: 100, allowed: { count: 2, names: ['tower_a', 'tower_b'] } } }) }]).split('\n').find((l) => l.startsWith('| crate'));
+  assert.match(line, /100 \(allowed 2: tower_a, tower_b\)/);
   for (const bad of [{ verdict: 'pass', score: 101 }, { verdict: 'pass', score: -1 }, { verdict: 'pass', score: NaN }, { verdict: 'pass', score: '80' }, { verdict: 'pass' }, { verdict: 'maybe', score: 50 }, null, { verdict: 'incomplete', score: 40 }]) assert.throws(() => normaliseCritique(bad), /critique/, JSON.stringify(bad));
   for (const v of ['incomplete', 'not_scored']) assert.equal(normaliseCritique({ verdict: v, score: null, incomplete: ['x'] }).score, null, v);
   // a failing or malformed critique throws (scoring then stops instead of silently scoring without it)
@@ -580,6 +584,50 @@ test('bench3d: the critique plug point: P0.6 shape, 0-100 scale, loud failures, 
   assert.equal(withC.quality, 48);
   assert.equal(composite({ checks: [{ gate: true, ok: false, id: 'x' }], requirements: reqs, critique: null, budget: { score: 100 } }).score, 0);
   assert.deepEqual(BANDS.map((b) => b[0]), [80, 60, 30, 0]);
+});
+
+test('bench3d: an incomplete critique never gives a better score: generous budget, one retry, unfinished checks count as failed, formula 3, flagged (review 6 H1)', { timeout: 300000 }, async () => {
+  const brief = JSON.parse(fs.readFileSync(path.join(repo, 'scripts', 'bench3d', 'briefs', 'crate.json'), 'utf8'));
+  const reqs = [{ id: 'a', ok: true, critical: true }, { id: 'b', ok: true }];
+  const comp = (critique) => composite({ checks: [], requirements: reqs, critique, budget: { score: 100 } });
+  // the bench passes 120 s, then retries once with 300 s when checks stopped at the budget
+  const seen = [];
+  const cap = { available: true, op: true, source: 'op:asset_critique' };
+  const slow = { run: async (op, a) => { seen.push(a.budget_ms); return seen.length === 1 ? { verdict: 'incomplete', score: null, partial_score: 90, checked: ['sharp_edges'], incomplete: ['floating'], skipped: [{ id: 'floating', why: 'stopped at budget_ms 120000 (budget_ms raises it)' }] } : { verdict: 'pass', score: 100, checked: ['sharp_edges', 'floating'] }; } };
+  const r1 = await runCritique(slow, 'm', brief, cap);
+  assert.deepEqual(seen, [120000, 300000]);
+  assert.equal(r1.score, 100);
+  assert.equal(r1.attempts.length, 2);
+  // a triangle limit is not retried (more time cannot finish it)
+  seen.length = 0;
+  const limited = { run: async (op, a) => { seen.push(a.budget_ms); return { verdict: 'incomplete', score: null, checked: [], incomplete: ['floating'], skipped: [{ id: 'floating', why: '2000000 triangles > limit 400000' }] }; } };
+  await runCritique(limited, 'm', brief, cap);
+  assert.deepEqual(seen, [120000]);
+  // the reviewer's case: the flawed crate, and the same crate plus 200 dense cylinders; tiny budgets
+  // force the critique to stay incomplete (the real budgets finish it, ~100 s on a loaded machine)
+  const e = new Engine({ home: fs.mkdtempSync(path.join(tmp, 'h1-')) });
+  const rough = F.roughCrate('heavy');
+  const dense = Array.from({ length: 200 }, (_, i) => ({ type: 'cylinder', name: `rivet_${i}`, r: 0.3, h: 2, segments: 125, at: [-15 + (i % 20) * 1.5, 2 + Math.floor(i / 20) * 1.4, 12.5], color: '#888888' }));
+  const out = {};
+  for (const [n, def] of [['flawed', F.roughCrate('flawed')], ['heavy', { ...rough, parts: [...rough.parts, ...dense] }]]) {
+    e.run('model_create', { ...def, name: n, unwrap: false, overwrite: true });
+    const c = await runCritique(e, n, brief, detectCritique(), n === 'heavy' ? [1500, 3000] : undefined);
+    out[n] = { c, k: comp(c) };
+  }
+  const { flawed, heavy } = out;
+  assert.equal(heavy.c.verdict, 'incomplete', JSON.stringify(heavy.c.skipped));
+  assert.equal(heavy.c.attempts.length, 2, 'retried once with a larger budget');
+  assert.equal(heavy.k.formula_version, 3, 'never formula 2 because of a timeout');
+  assert.equal(heavy.k.critique_used, true);
+  assert.equal(heavy.k.critique_incomplete, true);
+  assert.ok(heavy.k.critique_unfinished.length > 0);
+  assert.ok(heavy.k.score < flawed.k.score, `heavy ${heavy.k.score} (critique ${heavy.k.critique}) < flawed ${flawed.k.score} (critique ${flawed.k.critique})`);
+  // formula 2 only where no critique existed; a critique that scored nothing stops scoring
+  assert.equal(comp({ available: false, score: null }).formula_version, 2);
+  assert.throws(() => comp({ available: true, verdict: 'not_scored', score: null }), /no score/);
+  // the report shows it
+  const line = renderTable([{ result: fakeResult({ formula_version: 3, critique_used: true, score: heavy.k.score, composite: { ...heavy.k, gate: { pass: true }, requirements: { passed: 2, total: 2 } }, critique: heavy.c }) }]).split('\n').find((l) => l.startsWith('| crate'));
+  assert.match(line, /\| [\d.]+ \(1 of 1 incomplete: unfinished checks counted as failed\) \|/);
 });
 
 test('bench3d: engine stages run in a worker with a timeout (low)', async () => {

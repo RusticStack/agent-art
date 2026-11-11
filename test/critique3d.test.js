@@ -10,7 +10,7 @@ import { runTool, TOOLS } from '../src/mcp.js';
 import { helpText } from '../src/docs.js';
 import { READ_ONLY } from '../src/activity.js';
 import { CHECK_IDS } from '../src/asset/critique/checks/index.js';
-import { CHAR_CAP } from '../src/asset/critique/index.js';
+import { CHAR_CAP, POW } from '../src/asset/critique/index.js';
 import { critiqueSpec } from '../src/asset/critique/spec.js';
 import { scaleLengths, setLengths } from '../src/model/style.js';
 
@@ -280,11 +280,12 @@ test('gunship: every check runs in a few seconds with a capped, sane report', ()
   e.run('model_create', { name: 'g', template: 'gunship' });
   for (const style of ['pixel', 'smooth']) {
     const t0 = performance.now();
-    // (one deadline covers the build and the setup too; the suite runs test files in parallel, so the
-    // budget leaves room for a loaded machine: alone the checks take ~1.6 s of the default 4 s)
-    const r = e.run('asset_critique', { name: 'g', style, budget_ms: 12000 });
+    // (one deadline covers the build and the setup too; the suite runs test files in parallel and other
+    // work may load the machine, so the budget is 30 s: alone the checks take ~1.6 s; the deadline holds
+    // to about 10%)
+    const r = e.run('asset_critique', { name: 'g', style, budget_ms: 30000 });
     const ms = performance.now() - t0;
-    assert.ok(ms < 15000, `${style}: ${Math.round(ms)} ms`);
+    assert.ok(ms < 33000, `${style}: ${Math.round(ms)} ms`);
     assert.deepEqual(r.checked, CHECK_IDS, `${style}: all checks ran (skipped ${JSON.stringify(r.skipped)})`);
     assert.equal(r.class, 'vehicle_small', 'P0.1 class names (the gunship template is a small vehicle)');
     for (const id of CHECK_IDS) assert.ok(typeof r.metrics[id].ms === 'number');
@@ -1023,17 +1024,54 @@ test('review 4 #9: a union of an arrayed part says how many copies merge and how
   else assert.doesNotMatch(x.fix, /art_model update/);
 });
 
-test('allow: a part allowed to float is never the body: a terrace with a taller skyline tower placed apart is clean once the tower is allowed', () => {
+test('allow (review 6 M1): allows never pick the body, a finding belongs to the smaller group, a grounded skyline stands, allows are visible and bounded', async () => {
   const e = engine();
+  const call = async (op, a) => e.run(op, a);
   const b = (name, w, h, d, at) => ({ type: 'box', name, w, h, d, at, color: '#888888', bevel: Math.min(w, h, d) * 0.1 });
-  make(e, 'tv', [b('deck', 140, 4, 100, [0, 0, 0]), b('seat', 18, 1, 4.5, [0, 4, 0]), b('tower', 80, 600, 80, [700, 0, 0])]);
-  // without the allow the tower (the most surface) is the body and the deck group floats from it
-  const r0 = crit(e, 'tv', { checks: ['floating'] });
-  assert.ok(of(r0, 'floating').some((x) => x.severity !== 'info' && /deck/.test(x.message)), JSON.stringify(of(r0, 'floating').map((x) => x.message)));
+  // (a box stands on its at: the deck, the seat on it, and a tower standing on the same floor 700 px away)
+  const terrace = [b('deck', 140, 4, 100, [0, 0, 0]), b('seat', 18, 1, 4.5, [0, 4, 0]), b('tower', 80, 600, 80, [700, 0, 0])];
+  // a prop: the tower is the largest group (volume), so the deck group is the smaller one and floats;
+  // allowing the tower does not make the deck the body
+  make(e, 'tv', terrace);
+  const bad = (r) => of(r, 'floating').filter((x) => x.severity !== 'info');
+  assert.ok(bad(crit(e, 'tv', { checks: ['floating'] })).some((x) => /deck/.test(x.message)));
   e.run('asset_allow', { name: 'tv', floating: ['tower'] });
-  const r1 = crit(e, 'tv', { checks: ['floating'] });
-  assert.deepEqual(of(r1, 'floating').filter((x) => x.severity !== 'info').map((x) => x.message), [], 'the deck is the body now');
-  assert.match(of(r1, 'floating')[0].message, /"tower".*allowed by the author/);
+  assert.ok(bad(crit(e, 'tv', { checks: ['floating'] })).some((x) => /deck/.test(x.message) && x.severity === 'error'), 'allowing the larger group never silences the smaller');
+  // a structure: the deck and the tower both stand on the floor (the ground): nothing floats, no allow needed
+  make(e, 'tvs', terrace);
+  const rs = crit(e, 'tvs', { checks: ['floating'], class: 'structure' });
+  assert.deepEqual(of(rs, 'floating').map((x) => x.message), []);
+  assert.equal(rs.metrics.floating.grounded, 1);
+  // the reviewer's hull + wing: allowing the hull leaves the wing's error and warns about the share
+  const hull = box('hull', [0, 0, 0], { w: 64, h: 16, d: 32, bevel: 1.5 });
+  const fl = (n, x) => box(n, [x, 30, 0], { w: 6, h: 6, d: 6, bevel: 0.5 });
+  make(e, 'h', [hull, fl('wing', 0)]);
+  e.run('asset_allow', { name: 'h', floating: ['hull'] });
+  const rh = crit(e, 'h');
+  assert.ok(of(rh, 'floating').some((x) => x.severity === 'error' && x.part === 'wing'), JSON.stringify(of(rh, 'floating').map((x) => x.message)));
+  assert.ok(of(rh, 'floating').some((x) => x.severity === 'warning' && /1 of 2 parts .* allowed to float \(limit 25%\)/.test(x.message)));
+  // visibility: every reply lists the allowed parts (in part order), metrics count the allowed findings,
+  // a clean reply never says "Geometry is clean" while something is allowed
+  const bits = Array.from({ length: 12 }, (_, i) => box(`bit${i}`, [-28 + i * 5, 40, 0], { w: 1, h: 1, d: 1, bevel: 0.1 }));
+  const body = Array.from({ length: 40 }, (_, i) => box(`plate${i}`, [-30 + (i % 10) * 6, 0, Math.floor(i / 10) * 6 - 9], { w: 6, h: 2, d: 6, bevel: 0.5 }));
+  make(e, 'v', [...body, ...bits.slice(0, 2)]);
+  const al = JSON.parse((await runTool('art_asset', { action: 'allow', name: 'v', floating: ['bit1', 'bit0'] }, call))[0].text);
+  assert.deepEqual(al.previous, { floating: null });
+  assert.match(al.next, /The way back \(models keep no undo history\): art_asset \{action:"allow", name:"v", floating:null\}/);
+  const rv = crit(e, 'v', { checks: ['floating'] });
+  assert.equal(rv.verdict, 'pass', JSON.stringify(rv.issues.map((x) => x.message)));
+  assert.deepEqual(rv.allowed, { floating: ['bit0', 'bit1'], findings: 2 });
+  assert.equal(rv.metrics.floating.allowed, 2);
+  assert.doesNotMatch(rv.next, /Geometry is clean/);
+  assert.match(rv.next, /Score 100 \(2 allowed: bit0, bit1; art_asset allow floating:null takes them back\)/);
+  const back = JSON.parse((await runTool('art_asset', { action: 'allow', name: 'v', floating: null }, call))[0].text);
+  assert.deepEqual(back.previous, { floating: ['bit1', 'bit0'] });
+  const rb = crit(e, 'v', { checks: ['floating'] });
+  assert.equal(rb.allowed, undefined);
+  assert.equal(of(rb, 'floating').filter((x) => x.severity === 'error').length, 2, 'the way back restores the findings');
+  // with nothing allowed and nothing wrong the reply says clean
+  make(e, 'v2', body);
+  assert.match(crit(e, 'v2', { checks: ['floating'] }).next, /Geometry is clean/);
 });
 
 test('review 4 #8: floating on purpose: art_asset allow keeps it on the model; the critique shows it, no penalty; never a resize', async () => {
@@ -1050,10 +1088,12 @@ test('review 4 #8: floating on purpose: art_asset allow keeps it on the model; t
   assert.deepEqual(a.allow, { floating: ['orb'] });
   assert.deepEqual(e.models.get('orbm').critique, { allow: { floating: ['orb'] } }, 'kept on the model');
   const r1 = crit(e, 'orbm');
-  const f1 = of(r1, 'floating')[0];
+  const f1 = of(r1, 'floating').find((x) => x.part === 'orb' && !/parts .* allowed to float/.test(x.message));
   assert.equal(f1.severity, 'info');
   assert.match(f1.message, /allowed by the author/);
-  assert.equal(r1.metrics.floating.penalty, undefined);
+  // (1 of 2 parts allowed: over the 25% share, a warning; the floating error itself is gone)
+  assert.equal(r1.metrics.floating.penalty, 5);
+  assert.match(of(r1, 'floating').find((x) => x.severity === 'warning').message, /1 of 2 parts/);
   assert.ok(r1.score > r0.score);
   // null clears it
   await runTool('art_asset', { action: 'allow', name: 'orbm', floating: null }, call);
@@ -1146,7 +1186,9 @@ test('round 5b: rig-bound means articulating; a static prop whose parts all have
 test('P0.1 twins: five corpus models as pixel (32, 64, 512 px per metre) and smooth (texel_density 64, 512) give the same issues and equivalent fixes', async () => {
   const e = engine();
   const { REVIEW4 } = await import('./fixtures/critique3d-corpus.js');
-  const V = [['px32', { scale: 32 }, 1], ['px64', { scale: 64 }, 2], ['px512', { scale: 512 }, 16], ['sm64', { style: 'smooth', texel_density: 64 }, 1 / 32], ['sm512', { style: 'smooth', texel_density: 512 }, 1 / 32]];
+  // (P1.1: a smooth model gets the smooth normal pass and a pixel one keeps its faceted normals, so the
+  // shading differs by design; the smooth twins take normals:"flat" to shade like the pixel ones)
+  const V = [['px32', { scale: 32 }, 1], ['px64', { scale: 64 }, 2], ['px512', { scale: 512 }, 16], ['sm64', { style: 'smooth', texel_density: 64, normals: 'flat' }, 1 / 32], ['sm512', { style: 'smooth', texel_density: 512, normals: 'flat' }, 1 / 32]];
   // numbers in metres, kinds as text
   const near = (x, y, w) => {
     if (typeof x === 'number') return assert.ok(typeof y === 'number' && Math.abs(x - y) <= 2e-3 * Math.max(1e-3, Math.abs(x)), `${w}: ${x} vs ${y}`);
@@ -1177,4 +1219,154 @@ test('P0.1 twins: five corpus models as pixel (32, 64, 512 px per metre) and smo
     }
     for (const lab of ['px64', 'px512', 'sm64', 'sm512']) near(rows.px32, rows[lab], `${n} px32 vs ${lab}`);
   }
+});
+
+// M3 (review 6): every number of a critique reply is either converted to the model's unit (POW: lengths,
+// areas, volumes) or listed here as unitless. A new length that is not classified fails, and on a
+// pixel / smooth twin each classified metric is the pixel one / 32^power.
+const UNITLESS = new Set([
+  'score', 'partial_score', 'score_after', 'issues_after', 'issues', 'count', 'n', 'ms', 'build_ms', 'penalty', 'triangles', 'parts', 'shells', 'groups', 'pairs', 'pairs_tested',
+  'share', 'limit', 'crease_angle', 'hard_edges', 'sharp_edges', 'sharp_parts', 'candidate_pairs', 'tested', 'grid', 'overlapping', 'overlapping_pairs', 'graze', 'clip', 'seated', 'seated_kept',
+  'copies_compared', 'tried', 'verified', 'instances', 'types', 'copy', 'copies', 'offset', 'normal', 'direction', 'of_smaller', 'group_parts', 'edges', 'of_model_sharp',
+  'open_edges', 'non_manifold', 'flipped', 'checked', 'closed', 'open', 'allowed', 'allowed_parts', 'of_parts', 'share_parts', 'share_triangles', 'grounded', 'findings', 'repeated',
+]);
+/** progress.<check>.amount is converted by the check's magnitude (gap / depth / length: power 1, z_fighting area: 2). */
+const CONVERTED_PATHS = /^progress\.[a-z_]+\.amount$/;
+function numericLeaves(v, at = [], out = []) {
+  if (typeof v === 'number') out.push({ path: at.join('.'), key: [...at].reverse().find((k) => !/^\d+$/.test(k)) });
+  else if (Array.isArray(v)) v.forEach((x, i) => numericLeaves(x, [...at, String(i)], out));
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) numericLeaves(x, [...at, k], out);
+  return out;
+}
+const UNIT_PARTS = (m) => [
+  { type: 'box', name: 'deck', w: 20 * m, h: 2 * m, d: 12 * m, at: [0, 4 * m, 0], color: '#777777' },
+  { type: 'box', name: 'handle', w: 1 * m, h: 8 * m, d: 1 * m, at: [-10.9 * m, 6 * m, 0], color: '#777777' },
+  { type: 'box', name: 'crate', w: 8 * m, h: 6 * m, d: 8 * m, at: [0, 5.6 * m, 0], color: '#777777' },
+  { type: 'box', name: 'plate', w: 6 * m, h: 0.5 * m, d: 6 * m, at: [6 * m, 6 * m, 3 * m], color: '#777777' },
+  { type: 'box', name: 'plate2', w: 4 * m, h: 0.5 * m, d: 4 * m, at: [6 * m, 6 * m, 3 * m], color: '#777777' },
+  { type: 'revolve', name: 'band', profile: [[3 * m, 0], [3 * m, 2 * m]], segments: 16, at: [-5 * m, 6 * m, -3 * m], color: '#777777' },
+];
+test('units: every number of a critique reply is classified (length / area / volume converted, or unitless); pixel and smooth twins agree', () => {
+  const replies = {};
+  for (const [lab, smooth] of [['pixel', false], ['smooth', true]]) {
+    const e = engine();
+    make(e, 'u', UNIT_PARTS(smooth ? 1 / 32 : 1), smooth ? { style: 'smooth' } : {});
+    replies[lab] = crit(e, 'u', { full: true, budget_ms: 30000 });
+  }
+  const bad = [];
+  for (const [lab, r] of Object.entries(replies)) {
+    // (the fix calls are covered by the twin tests through setLengths)
+    for (const leaf of numericLeaves({ ...r, issues: r.issues.map(({ apply: _a, ...x }) => x) })) if (!(leaf.key in POW) && !UNITLESS.has(leaf.key) && !CONVERTED_PATHS.test(leaf.path)) bad.push(`${lab}: ${leaf.path}`);
+  }
+  assert.deepEqual([...new Set(bad)], [], 'classify these reply numbers: POW (src/asset/critique/index.js) for lengths / areas / volumes, else UNITLESS here');
+  // the metrics of both twins: each converted number is the pixel one / 32^power, unitless ones equal
+  const get = (o, p) => p.split('.').reduce((v, k) => v?.[k], o);
+  const px = new Set(numericLeaves(replies.pixel.metrics).map((l) => l.path));
+  let compared = 0;
+  const off = [];
+  for (const l of numericLeaves(replies.smooth.metrics)) {
+    if (!px.has(l.path) || /(^|\.)(ms|build_ms|penalty)$|^verify\./.test(l.path)) continue;
+    const want = get(replies.pixel.metrics, l.path) / 32 ** (POW[l.key] ?? 0), got = get(replies.smooth.metrics, l.path);
+    if (Math.abs(got - want) > 2e-3 * Math.abs(want) + 1e-9) off.push(`metrics.${l.path}: smooth ${got} vs pixel / 32^${POW[l.key] ?? 0} = ${want}`);
+    compared++;
+  }
+  assert.deepEqual(off, []);
+  assert.ok(compared > 20, `${compared} metrics compared`);
+});
+
+// review 6 M2 + L1: a part riding rigidly on an animated parent (no pivot or clip channel of its own)
+// keeps its gap forever: it floats relative to that parent, with a verified move; only parts that
+// articulate themselves get the joint tolerance. Clip targets are parsed, not searched ("keys").
+test('rig (review 6 M2, L1): a rider off its animated parent floats with a verified move; a joint of its own keeps the tolerance; clip channels match exactly', () => {
+  const e = engine();
+  const clip = (p) => ({ clips: { open: { keys: [{ t: 0, parts: { [p]: { rot: [0, 0, 0] } } }, { t: 1, parts: { [p]: { rot: [0, -90, 0] } } }] } } });
+  const frame = box('frame', [0, 0, 0], { w: 40, h: 64, d: 4 });
+  const door = box('door', [0, 2, 3], { w: 30, h: 50, d: 2, bevel: 0.3 });
+  const handle = (z, x = {}) => box('handle', [10, 2, z], { w: 2, h: 8, d: 2, bevel: 0.3, parent: 'door', ...x });
+  for (const [n, z] of [['A', 4 + 2 + 1], ['A2', 4 + 20 + 1]]) {
+    make(e, n, [frame, door, handle(z)], clip('door'));
+    const x = of(crit(e, n), 'floating').find((y) => y.part === 'handle');
+    assert.equal(x.severity, 'error', `${n}: ${x.message}`);
+    assert.match(x.message, /rides on its moving parent "door" without a pivot of its own: the gap never closes/);
+    assert.equal(x.fix_kind, 'command', `${n}: ${x.fix}`);
+    assert.match(x.fix, /to touch "door"/);
+    assert.ok(x.verified.issues_after < 99);
+    e.run('model_update', { name: n, set: x.apply.args.set });
+    assert.equal(of(crit(e, n), 'floating').filter((y) => y.severity !== 'info').length, 0, `${n}: the move closes it`);
+  }
+  // a handle with a pivot of its own articulates: the small gap is its joint (info)
+  make(e, 'C', [frame, door, handle(4 + 0.5 + 1, { pivot: [10, 2, 4] })], clip('door'));
+  assert.equal(of(crit(e, 'C'), 'floating').find((y) => y.part === 'handle').severity, 'info');
+  // a part named "keys" is not a clip target (the clip has "keys" in its structure, not as a channel)
+  const res = {};
+  for (const n of ['keys', 'keyz']) {
+    make(e, `E_${n}`, [frame, door, box(n, [0, 50, 10], { w: 4, h: 4, d: 4, bevel: 0.3 })], clip('door'));
+    const x = of(crit(e, `E_${n}`), 'floating').find((y) => y.part === n);
+    res[n] = [x.severity, x.fix_kind, x.message.replace(n, 'P')];
+  }
+  assert.deepEqual(res.keys, res.keyz);
+  assert.equal(res.keys[0], 'error');
+});
+
+// review 6 L2: natural placements pass: a see-through surface flush on its support and a decal flush
+// on its face are overlays, not z-fighting; a part seated a few centimetres into its support is seated
+test('natural placements (review 6 L2): flush water / glass and decals are overlays; a canopy seated a few cm is seated, not a graze', () => {
+  const e = engine();
+  const st = { style: 'smooth', class: 'vehicle_small' };
+  const hull = { type: 'box', name: 'hull', w: 1, h: 0.8, d: 7, at: [0, 0.4, 0], bevel: 'auto', color: '#667788' };
+  const canopy = (y) => ({ type: 'box', name: 'canopy', w: 0.6, h: 0.4, d: 1.4, at: [0, y, -1.2], bevel: 'auto', opacity: 0.6, color: '#7fd6ff' });
+  const res = {};
+  // (a box stands on its at: the hull top is at 1.2)
+  for (const [lab, y] of [['flush', 1.2], ['seated 2 cm', 1.18], ['seated 5 cm', 1.15], ['deep 30 cm', 0.9]]) {
+    make(e, 'f', [hull, canopy(y)], { ...st, overwrite: true });
+    const r = crit(e, 'f');
+    res[lab] = r.issues.filter((x) => x.severity !== 'info').map((x) => `${x.id}:${x.severity}`);
+  }
+  assert.deepEqual(res.flush, [], 'flush glass on the hull is an overlay');
+  assert.deepEqual(res['seated 2 cm'], []);
+  assert.deepEqual(res['seated 5 cm'], [], 'within the vehicle seat depth (6 cm): seated, not grazing');
+  assert.ok(res['deep 30 cm'].length > 0, 'a canopy sunk 30 cm is still reported');
+  // two opaque parts back to back are hidden contact; two see-through parts flush still fight
+  make(e, 'g', [{ ...hull, opacity: 0.5 }, { ...canopy(1.2) }], { ...st, overwrite: true });
+  assert.ok(of(crit(e, 'g'), 'z_fighting').some((x) => x.severity !== 'info'), 'glass on glass still fights');
+  // a decal flush on a face (same facing) is an overlay
+  make(e, 'd', [hull, { type: 'decal', name: 'mark', kind: 'arrow', at: [0, 0.8, 3.5], color: '#ffffff' }], { ...st, overwrite: true });
+  assert.equal(of(crit(e, 'd'), 'z_fighting').filter((x) => x.severity !== 'info').length, 0);
+});
+
+// review 6 L3: findings of one kind from one generator or one parent taper (full, then half the one
+// before): a group costs under twice its heaviest finding. Different parts each cost in full.
+test('repetition (review 6 L3): alike findings of one generator / parent taper; different parts still cost in full', () => {
+  const e = engine();
+  const deck = box('deck', [0, 0, 0], { w: 120, h: 4, d: 40, bevel: 0.4 });
+  // 20 copies of one arrayed stud, each floating 3 px above the deck
+  make(e, 'arr', [deck, box('stud', [-50, 7, 0], { w: 2, h: 2, d: 2, bevel: 0.2, array: { count: 20, step: [5, 0, 0] } })]);
+  const ra = crit(e, 'arr', { checks: ['floating'] });
+  assert.equal(ra.metrics.floating.repeated, 19);
+  assert.ok(ra.metrics.floating.penalty <= 2 * 15, `one generator: ${ra.metrics.floating.penalty}`);
+  assert.equal(ra.verdict, 'fail', 'the defect still costs');
+  // 20 separate parts floating the same way: each its own finding at full weight
+  make(e, 'sep', [deck, ...Array.from({ length: 20 }, (_, i) => box(`s${i}`, [-50 + i * 5, 7, 0], { w: 2, h: 2, d: 2, bevel: 0.2 }))]);
+  const rs = crit(e, 'sep', { checks: ['floating'] });
+  assert.equal(rs.metrics.floating.repeated, undefined);
+  assert.equal(rs.metrics.floating.penalty, 20 * 15);
+  assert.ok(rs.score < ra.score);
+  // children of one parent group too
+  make(e, 'kids', [deck, box('rack', [0, 30, 0], { w: 4, h: 4, d: 4, bevel: 0.4 }), ...Array.from({ length: 6 }, (_, i) => box(`k${i}`, [-50 + i * 5, 7, 0], { w: 2, h: 2, d: 2, bevel: 0.2, parent: 'rack' }))]);
+  const rk = crit(e, 'kids', { checks: ['floating'] });
+  assert.ok(rk.metrics.floating.repeated >= 5, JSON.stringify(rk.metrics.floating));
+});
+
+// P1.1 / P1.2 in the critique: bevel:"auto" and bevel strips are softened; a shading-only soft edge
+// (a high crease) is softened for shading, but a corner sharper than BEVEL_TURN keeps a hard silhouette
+test('P1.1 / P1.2: bevel:"auto" is not sharp; a shading-only soft corner still shows on the silhouette', () => {
+  const e = engine();
+  const B = (x) => ({ type: 'box', name: 'a', w: 0.5, h: 0.4, d: 0.3, color: '#888888', ...x });
+  const sharpOf = (parts, x = {}) => { make(e, 'p', parts, { style: 'smooth', class: 'prop', overwrite: true, ...x }); return crit(e, 'p', { checks: ['sharp_edges'] }).metrics.sharp_edges; };
+  assert.equal(sharpOf([B({ bevel: 'auto' })]).sharp_len, 0);
+  assert.equal(sharpOf([B({ bevel: 'auto', hard: true })]).sharp_len, 0, 'hard: its strips are still a bevel');
+  assert.equal(sharpOf([{ type: 'cylinder', name: 'a', r: 0.2, h: 0.5, segments: 24, bevel: 'auto', color: '#888888' }]).sharp_len, 0);
+  const soft = sharpOf([B({})], { crease: 180 });
+  assert.ok(soft.sharp_len > 0 && soft.silhouette_len === soft.sharp_len, JSON.stringify(soft));
+  assert.equal(sharpOf([B({})]).silhouette_len, undefined);
 });

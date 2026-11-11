@@ -57,7 +57,11 @@ export function assetOps(I) {
       if (a.floating === null || !a.floating.length) delete allow.floating; else allow.floating = [...new Set(a.floating)];
       if (Object.keys(allow).length) next.critique = { ...(def.critique || {}), allow }; else delete next.critique;
       I.saveModel(this, next, source, 'critique allow');
-      return { model: a.name, allow: next.critique?.allow ?? {}, next: `critique reports these parts as allowed by the author (no penalty): art_asset {action:"critique", name:${JSON.stringify(a.name)}}` };
+      // models keep no undo history: the reply says the way back (the list before, or null)
+      const before = def.critique?.allow?.floating ?? null;
+      const back = `art_asset {action:"allow", name:${JSON.stringify(a.name)}, floating:${JSON.stringify(before)}}`;
+      const n = next.critique?.allow?.floating?.length || 0;
+      return { model: a.name, allow: next.critique?.allow ?? {}, previous: { floating: before }, next: `${n ? `critique reports ${n} part${n === 1 ? '' : 's'} as allowed by the author (info, no penalty; every reply lists them, and allowing more than 25% of the parts or triangles is a warning)` : 'no part is allowed to float now'}: art_asset {action:"critique", name:${JSON.stringify(a.name)}}. The way back (models keep no undo history): ${back}${before ? '; floating:null clears every allow' : ''}.` };
     },
   };
 }

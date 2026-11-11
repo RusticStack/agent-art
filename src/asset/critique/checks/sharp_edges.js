@@ -6,7 +6,9 @@
 // A hard edge is BEVELLED when one of its two faces is a narrow strip, i.e. the face polygon reaches
 // no further than max(4 x class bevel width, 1/5 of the part's smallest side) from the edge line, and
 // the angle is at most BEVEL_TURN (a chamfer splits a corner; a 90 deg edge beside a thin side is a
-// plate rim, still sharp). Every other hard edge is SHARP. Edges buried inside another closed part or
+// plate rim, still sharp). Every other hard edge is SHARP. Smooth-shaded edges (round facets, P1.2 bevel
+// strips, P1.1 soft edges) are softened for shading and skipped, up to BEVEL_TURN: a sharper corner
+// softened only in its normals keeps a hard silhouette and is judged (metrics silhouette_len). Edges buried inside another closed part or
 // lying within the contact distance of another part (seams where parts meet) do not count: only the
 // outside of the asset is judged. A PART is sharp when the sharp share of its own exposed hard-edge
 // length is over the class limit: other parts never dilute it. Boundary (open) edges are counted
@@ -21,6 +23,7 @@ const DEG = 180 / Math.PI;
  * splits it unevenly (e.g. 18 + 72), still a bevel; a 90 deg edge beside a thin side is a plate rim.
  */
 export const BEVEL_TURN = 75;
+const COS_TURN = Math.cos(BEVEL_TURN / DEG);
 /** A part this share of the class reference distance across (or bigger) weighs fully. */
 export const SHARP_VIEW = 0.25;
 /** Score weight of a sharp part at full size (times its size share, at least 0.2). */
@@ -65,7 +68,7 @@ export default {
       return true;
     };
     const per = new Map();
-    let hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0, concave = 0;
+    let silhouette = 0, hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0, concave = 0;
     const kitEdges = new Map();
     let truncated = 0, ne = 0;
     const E = ctx.edges();
@@ -78,7 +81,11 @@ export default {
       if (e.ts.length !== 2) continue;
       const [t1, t2] = e.ts, n1 = unit(t1), n2 = unit(t2), c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
       if (c >= cosC) continue;
-      if (ang(cn(t1, e.a), cn(t2, e.a)) < 8 && ang(cn(t1, e.b), cn(t2, e.b)) < 8) continue; // smooth shaded
+      // smooth shaded (facets of a round part, P1.2 bevel strips, a P1.1 soft edge): softened for shading.
+      // A corner sharper than BEVEL_TURN with shading-only softening (no strip) still shows on the
+      // silhouette: it stays judged (review 6, P1.1)
+      const softShade = ang(cn(t1, e.a), cn(t2, e.a)) < 8 && ang(cn(t1, e.b), cn(t2, e.b)) < 8;
+      if (softShade && c >= COS_TURN) continue;
       // a concave edge (a valley: where a joined part meets its target, an inner corner) catches no
       // highlight and takes no bevel: not judged
       const far = (t) => { for (let k = 0; k < 3; k++) { const v = S.T[t * 3 + k]; if (v !== e.a && v !== e.b) return ctx.point(v); } return null; };
@@ -98,6 +105,7 @@ export default {
       per.set(e.pi, r);
       hard += L; r.hard += L; nHard++;
       if (isBevel) { bevelled += L; continue; }
+      if (softShade) silhouette += L;
       sharp += L; r.sharp += L; r.edges++; nSharp++;
       if (L > r.worst) { r.worst = L; r.at = mid; }
     }
@@ -124,7 +132,7 @@ export default {
     const kit = [...kitEdges].map(([k, n]) => { const [type, part] = k.split('|'); return { type, part, what: 'sharp edges', n }; });
     return {
       issues, kit,
-      metrics: { sharp_parts: sharpParts, share, limit: spec.sharp_share, crease_angle: spec.crease_angle, view_size: view, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, hidden_len: hidden, concave_len: concave, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
+      metrics: { sharp_parts: sharpParts, share, limit: spec.sharp_share, crease_angle: spec.crease_angle, view_size: view, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, ...(silhouette ? { silhouette_len: silhouette } : {}), hidden_len: hidden, concave_len: concave, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
     };
   },
 };

@@ -7,7 +7,8 @@
 // show when one part is see-through (glass, opacity, double_sided): otherwise they are the hidden
 // contact faces of parts resting on each other and are not reported. A same-facing overlap with a
 // closed solid part right in front of it (both faces covered, e.g. two parts standing on one deck)
-// is hidden too (metrics.hidden_area). Pairs whose total overlap area is below the class minimum are
+// is hidden too (metrics.hidden_area). A see-through part (glass, water) resting flush on an opaque one,
+// or a decal flush on its support, is an overlay (metrics.overlay_area), not a fight. Pairs whose total overlap area is below the class minimum are
 // ignored. Pairs that interpenetrate (ctx.overlapping, from that check) are left to it unless it keeps
 // them as designed (ctx.overlapKept: a socketed part flush with its seat still flickers), pairs inside
 // one kit assembly are the kit's. Fix candidates offset either part when the move keeps the design
@@ -39,7 +40,7 @@ export default {
       const p = [c[0] + n[0] * delta, c[1] + n[1] * delta, c[2] + n[2] * delta];
       return ctx.boxes().at(p).some((j) => parts[j].solid && topo.get(j)?.closed && ctx.inside(parts[j], p, true));
     };
-    let truncated = 0, t = 0, hiddenArea = 0;
+    let truncated = 0, t = 0, hiddenArea = 0, overlayArea = 0;
     for (; t < S.nt; t++) {
       if ((t & 1023) === 0 && performance.now() > ctx.deadline) { truncated = S.nt - t; break; }
       const pa = pi(t);
@@ -61,6 +62,9 @@ export default {
         if (!same && !parts[pa].seeThrough && !parts[pb].seeThrough) continue;
         const { area, c: cc } = clipArea(A, B, n);
         if (area <= 1e-9) continue;
+        // an overlay: a see-through surface (glass, water) resting flush on an opaque support (back to
+        // back), or a decal flush on one (same facing): materials of different kinds, laid on (review 6 L2)
+        if (overlay(parts[pa], parts[pb], same)) { overlayArea += area; continue; }
         // covered: a closed solid part sits right in front of the shared face (both faces hidden)
         if (same && covered(cc, n)) { hiddenArea += area; continue; }
         const key = pa < pb ? `${pa}|${pb}` : `${pb}|${pa}`;
@@ -157,7 +161,7 @@ export default {
         _rank: r.area,
       });
     }
-    return { issues, kit, metrics: { distance: eps, min_area: spec.zfight_area, pairs: pairs.size, hidden_area: hiddenArea, ...(suppressed ? { overlapping_pairs: suppressed } : {}), ...(truncated ? { truncated_triangles: truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };
+    return { issues, kit, metrics: { distance: eps, min_area: spec.zfight_area, pairs: pairs.size, hidden_area: hiddenArea, ...(overlayArea ? { overlay_area: overlayArea } : {}), ...(suppressed ? { overlapping_pairs: suppressed } : {}), ...(truncated ? { truncated_triangles: truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) } };
   },
 };
 
@@ -191,3 +195,13 @@ function clipArea(A, B, n) {
 const signed = (P) => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+/** The kind of a surface: decal, clear (glass, water, opacity / transmission) or opaque. */
+const kindOf = (q) => (q.type === 'decal' || q.p?.decal ? 'decal' : q.seeThrough ? 'clear' : 'opaque');
+/** A laid-on overlay, not a fight: one opaque part and one clear part back to back, or a decal on the same facing as its support. */
+function overlay(a, b, same) {
+  const ka = kindOf(a), kb = kindOf(b);
+  if (ka === kb || (ka !== 'opaque' && kb !== 'opaque')) return false;
+  const k = ka === 'opaque' ? kb : ka;
+  return same ? k === 'decal' : true;
+}
