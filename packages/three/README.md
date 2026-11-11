@@ -40,8 +40,8 @@ console.log(asset.meta.style, asset.meta.texel_density);            // from asse
 
 ## API
 
-All names are exported from the package root, except the environment (`/environment`, `/envpresets`, `/envhaze` only), the wind (`/wind` only) and the water (`/water` only); the public modules are also importable on their own
-(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`, `/environment`, `/envpresets`, `/wind`, `/water`). Nothing else is: the per-renderer
+All names are exported from the package root, except the environment (`/environment`, `/envpresets`, `/envhaze` only), the vista (`/vista`, `/vistapresets` only), the wind (`/wind` only) and the water (`/water` only); the public modules are also importable on their own
+(`/renderer`, `/state`, `/loader`, `/lighting`, `/postfx`, `/frame`, `/views`, `/dispose`, `/sun`, `/environment`, `/envpresets`, `/vista`, `/vistapresets`, `/wind`, `/water`). Nothing else is: the per-renderer
 record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and not in the `exports` map.
 
 | Function | What it does |
@@ -59,6 +59,8 @@ record (`registry.js`) and the AO noise helper (`aonoise.js`) are internal and n
 | `createEnvironment(preset \| { preset?, time?, ...overrides }, { tier?, time? })` (`/environment`) -> `{ apply(scene, renderer, camera?, { shadowCasters?, sky?, cloudSea? }), update(dt, camera?), set(overrides \| { time }), fit(box \| null), attachBloom(postfx), detachBloom(postfx), setCloudLayer(mesh \| null), track(root), untrack(root), info(), dispose(), params, sky, cloudSea, sun, fill, fog, group, hazeTerms, hazeUniforms }`, `HAZE_CHUNKS` | Sky, sun, shadow, haze, clouds, cloud sea, tone mapping, emissive boost and bloom for a time of day. See "Environment". |
 | `mountNodeHaze(env, renderer)`, `hazeColorFactor(env)`, `hazeFogNode(env)` (`/envhaze`) | The environment's haze for TSL node materials (renderer with `nodes: true`). |
 | `ENV_PRESETS`, `ENV_NAMES`, `ENV_TIERS`, `resolveEnvironment`, `applyOverrides`, `timeOfDay`, `envTier` (`/envpresets`) | The presets as plain data and the rules that resolve and check them (`/envpresets`, no three import). |
+| `createVista(scene, env?, { seed?, clear?, clouds?, skyline?, traffic?, tier?, bounds?, time? })` (`/vista`) -> `{ update(dt), info(), dispose(), params, layout, group, tier }` | The far view of a place: cloud banks, cumulus, a skyline of distant platforms and towers, traffic lights. See "Vista". |
+| `VISTA_DEFAULTS`, `VISTA_TIERS`, `VISTA_KINDS`, `resolveVista`, `checkVista`, `vistaDefaults`, `vistaLayout`, `vistaIntrusions`, `vistaTier` (`/vistapresets`) | The vista description, its checks, defaults per time of day and the seeded layout as plain data (no three import). |
 | `disposeModel`, `disposeObject`, `sunDirection`, `sunVector`, `readMeta`, `isLinearFiltered`, `mountNodes`, `disposeRenderer`, `RIG_NAMES` | Helpers. |
 
 ## Environment
@@ -149,6 +151,103 @@ Known gaps:
 - The cost on integrated GPUs is not measured (only a desktop GPU and software GL above).
 - Night needs emissive materials in the place (lamps, signs, windows): the boost strengthens them, it does not invent them.
 - No volumetric light shafts; no WebGPURenderer path (the sky and sea are `ShaderMaterial`s; a TSL port is needed there).
+
+## Vista
+
+`createVista` (subpath `@rusticstack/agent-art-three/vista`, not the root: it stays out of the web viewer's chunk) gives a
+place a far view, so it does not end at the edge of the deck:
+
+```js
+import { createVista } from '@rusticstack/agent-art-three/vista';
+const vista = createVista(scene, env, { ...place.meta.scene?.vista, tier: 'medium', bounds: place.scene });
+renderer.setAnimationLoop(() => { vista.update(1 / 60); env.update(1 / 60, camera); fx.render(); });
+// camera.far must pass vista.info().reach (about 1.8-2 km from the place's centre with the defaults)
+vista.dispose();   // the scene is as it was
+```
+
+What it adds (one `Group`, everything real geometry at its true distance, so parallax is right from any camera):
+
+- **Why geometry, not impostors**: the plan row says "impostors and low LODs"; the package uses real instanced low-poly
+  geometry instead. A structure is a few hundred triangles, so one instanced mesh per kind costs one draw call for all of
+  them, the same as an impostor atlas would; geometry keeps correct parallax and lighting from every camera (a free
+  camera can fly 200 m sideways and the view stays right), needs no baked textures (nothing to keep in step with the
+  project's colours or the time of day), and lights windows per floor at night. Impostors would only win at thousands
+  of structures, which no tier draws.
+- **Skyline**: distant floating platforms, canopy decks, glass towers, twin towers and spires, in the same design
+  language as Agent Art's architecture parts (a rounded deck with an accent band inset under its lip, a short faceted
+  keel with a lit ring, glass shafts with white fins and crowns, a sweeping roof). Five kinds, one instanced mesh each.
+  Every structure has its own proportions (taller or squatter above the deck, a deck stretched one way, per-instance
+  attributes in the vertex shader), and two neighbours in the near band never share a kind, so none read as copies.
+  Placement guarantees every 45-degree sector a share of the skyline on every tier (at least 2 structures on `low`,
+  3 on `medium`), then gathers the rest in five districts; three depth bands (`near` to `far` metres beyond the place's
+  edge) and three height layers (a quarter well above the place, most round its floor, some low over the sea), so the
+  view has layers rather than one strip on the horizon. Colours from `skyline.colors` (`base`, `secondary` (keels, lifted
+  toward the base), `accent`, `glass`, `window`); a scene in an Agent Art project exports its project roles there.
+  Windows and accent bands light up with `lights` (0..1, default from the environment: noon 0, golden hour 0.4, pink
+  dusk 0.8, night 1); windows are averaged where they get smaller than a pixel (no shimmer). Accents are inset or proud
+  by at least 3-4 % of the structure's scale, never coplanar: no depth fighting at a kilometre with near 0.1 m.
+- **Clouds**: banks sunk in the cloud sea (their base melts into the sea colour, so there is no contact line) and tall
+  cumulus on the horizon, beyond the farthest structure. Each is many small overlapping squashed icospheres with a
+  low-frequency wobble (a broken outline), smooth normals, wrap lighting from the sun, a silver lining toward it, and
+  edges that melt into the sky behind them. At night their shade is lifted toward the sky colour and their rims are
+  moonlit. They drift round the place at `clouds.drift` m/s on circles that never cross a structure: sea-bank tops
+  stay 6 m below every keel, cumulus stand outside the skyline's outer radius.
+- **Traffic and beacons**: short streaks along `traffic.lanes` lanes round the place (white ahead, red behind, a few
+  cyan; 6-14 px, drawn along the direction of travel on screen, so they do not read as stars), and blinking beacons on
+  the tallest tops; one `Points` draw.
+- **Depth**: every piece fades with distance into the sky colour behind it (the environment's own sky formula and
+  haze colour, at about 0.4 of its haze density), so the far band reads as silhouettes and the near band as solid.
+
+**Render order**: every vista mesh is opaque and writes depth, so it is drawn in three's opaque pass and never sorts
+against the place's glass, water or plants. The only transparent piece is the traffic and beacon points: additive,
+depth-tested, no depth write, so their order among other transparent objects does not change the picture. GTAO hides
+points (three's `GTAOPass`), the environment's cloud sea (transparent, depth-tested) covers the bottoms of the sea banks.
+Every vista object carries `userData.helper`, so `env.apply(.., { shadowCasters: scene })` and `env.track()` leave it alone.
+
+**With or without `createEnvironment`**: pass the environment and the vista shares its sky uniforms and follows
+`env.set()` (a day cycle turns the windows on, `lights` given explicitly stays fixed). Pass a preset name or resolved
+parameters instead (or nothing: `noon`) and it lights itself from them; there is then no flat cloud sea, only the banks.
+`update(dt)` ignores a step that is not a finite number (a paused tab's clock).
+
+**Description** (`scene.vista` in an Agent Art scene, exported to `<name>.scene.json` and `asset.extras.scene.vista`,
+read into `asset.meta.scene.vista`): `true`, or `{ seed, tier: 'medium', clear: 40, clouds: { banks: 'auto', cumulus: 6,
+near: 120, far: 1500, scale: 1, drift: 3 } | false, skyline: { count: 44, near: 160, far: 1150, height: 200, lights:
+'auto', colors } | false, traffic: { lanes: 3, count: 'auto', speed: 45, near: 90, far: 650 } | false }`. Lengths are
+metres. `tier` is the tier the Agent Art preview draws and createVista's default; the `tier` option wins. Unknown
+fields throw with the nearest name. `bounds` (a `Box3`, an `Object3D` or `{ min, max }`) is the place: nothing of the vista
+comes inside it grown by `clear` (`vistaIntrusions` checks a layout); without it the scene's own content (helpers and the
+environment left out) is measured. Same description, bounds and tier: the same layout and the same pixels.
+
+**Tiers** (`VISTA_TIERS`, the most each tier draws; a lower tier's skyline is a subset of a higher one's):
+
+| tier | structures | cloud banks | cumulus | traffic lights | lobes per cloud | lobe detail | draws | triangles (defaults) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| low | 20 | 10 | 3 | 16 | 6 | icosphere 0 (20 tris) | 7-8 | about 9k |
+| medium | 48 | 22 | 6 | 48 | 10 | icosphere 1 (80 tris) | 8 | about 37k |
+| high | 80 | 36 | 10 | 96 | 14 | icosphere 2 (320 tris) | 8 | about 87k |
+
+Draw calls are at most 8 (five skyline kinds, two cloud sets, one points draw), so the tiers differ in vertex work, not
+in calls. Fill cost: the skyline and clouds cover only the band round the horizon and are opaque (each pixel shaded
+once, no overdraw from blending); their fragment shaders evaluate the sky gradient once or twice and, on glass, a window
+hash; the streaks are a few pixels each. Measured with
+`node packages/three/scripts/browser-tests.mjs --only vistaPerf --perf [--gpu]` (the ~100k-triangle place, 1280 x 720,
+`pink_dusk`, PostFX with bloom, no AO, median of 30 frames each followed by a 1-pixel read), 2026-11-11, on a busy machine
+(other packages' test suites running):
+
+| | no vista | low | medium | high |
+| --- | --- | --- | --- | --- |
+| AMD RX 9070 XT (ANGLE D3D11) | 2.5 ms | 2.3 ms | 2.2 ms | 2.4 ms |
+| SwiftShader (software GL, CPU) | 98.3 ms | 97.8 ms | 93.3 ms | 103.8 ms |
+
+On both every tier is within the run-to-run noise of no vista (an earlier, quieter run: GPU 0.9 ms for all, SwiftShader
+66-70 ms). No integrated or mobile GPU was measured.
+
+Known gaps:
+- Clouds are opaque low-poly shapes, not volumes: no light through thin edges, no flying into them (X2's volumetric layer
+  is the follow-up). Up close the cumulus read as clustered puffs. A camera inside a bank sees its inside faces culled.
+- The skyline is generated, not modelled: five kinds with per-instance proportions; nothing of it is walkable or collides.
+- Traffic moves on circles round the place; it does not avoid structures.
+- No integrated or mobile GPU measured.
 
 ## Why `three >=0.184 <0.188`
 

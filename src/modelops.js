@@ -327,6 +327,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
     ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false }).summary } : {}),
+    ...(built.scene?.spec?.vista ? { vista: `far view set (clouds, skyline, traffic; seed ${built.scene.spec.vista.seed}): preview {name:"${def.name}", env:"pink_dusk"} draws it, with a "vista" shot looking out` } : {}),
   };
 }
 /**
@@ -1446,7 +1447,7 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     const r = sceneInstanceNodes(built, { mode: sceneMode, keep: zone ? zone.keep : null, meshBase: meshes.length });
     meshes.push(...r.meshes); nodes.push(...r.nodes);
     if (!nodes.length) throw new Error(zone ? `zone ${zone.name} has nothing in it` : 'model has no triangles to export');
-    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}), ...(built.scene.spec.environment ? { environment: built.scene.spec.environment } : {}) } };
+    sceneExtras = { scene: { mode: sceneMode, sets: r.sets.length, instances: r.sets.reduce((t, x) => t + x.count, 0), ...(zone ? { zone: zone.name } : {}), ...(built.scene.spec.environment ? { environment: built.scene.spec.environment } : {}), ...(built.scene.spec.vista ? { vista: built.scene.spec.vista } : {}) } };
     // a zone file carries the sockets of its own placements only
     if (zone && zone.keepPos && built.markers) built = { ...built, markers: built.markers.filter((k) => k.kind !== 'socket' || !k.data?.placement || zone.keepPos(k.pos)) };
     kitMeta.scene_sets = r.sets;

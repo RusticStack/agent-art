@@ -67,6 +67,14 @@
       "types": "./types/envhaze.d.ts",
       "default": "./src/envhaze.js"
     },
+    "./vista": {
+      "types": "./types/vista.d.ts",
+      "default": "./src/vista.js"
+    },
+    "./vistapresets": {
+      "types": "./types/vistapresets.d.ts",
+      "default": "./src/vistapresets.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

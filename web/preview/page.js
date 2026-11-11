@@ -15,6 +15,7 @@ import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, Or
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 import { createEnvironment } from '@rusticstack/agent-art-three/environment';
 import { applyWater } from '@rusticstack/agent-art-three/water';
+import { createVista } from '@rusticstack/agent-art-three/vista';
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
 /** @typedef {{ type: 'persp', fixed?: boolean, basis: number[][], pos: number[], fov: number, near: number, far: number, offset?: number[] }} PerspCam */
@@ -312,7 +313,8 @@ function maskCount(scene, camera, W, H, hide) {
 /**
  * render() for a job with `envs`: shots are [glb, cam, env]. The environment replaces the lighting rig: its sky,
  * sun shadow, fill, IBL, haze, clouds, cloud sea and bloom; orthographic views keep a transparent background (no sky).
- * @param {Job & { envs: object[], catcher?: boolean }} job
+ * A place with scene.vista (job.vista) gets the vista around it (packages/three/src/vista.js, its tier or medium, time 0) in its perspective views.
+ * @param {Job & { envs: object[], catcher?: boolean, vista?: object }} job
  */
 async function renderEnv(job) {
   const r = /** @type {import('three').WebGLRenderer} */ (renderer);
@@ -327,6 +329,8 @@ async function renderEnv(job) {
   const timing = { load: 0, draw: 0 };
   const infos = /** @type {Record<string, any>} */ ({});
   let emissive = 0;   // emissive materials in the models (a night environment needs some)
+  /** @type {any} */
+  let vistaInfo = null;
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
@@ -346,6 +350,8 @@ async function renderEnv(job) {
         for (const o of roots) scene.add(o);
         /** @type {(() => void) | null} */
         let unwater = null;
+        /** @type {ReturnType<typeof createVista> | null} */
+        let vista = null;
         try {
           const c = box.getCenter(new Vector3()), rad = Math.max(1, diag / 2);
           // one shadow map fitted to the model when it is small enough for crisp shadows; a big scene's shadow follows each camera
@@ -356,6 +362,8 @@ async function renderEnv(job) {
           env.apply(scene, r, undefined, { shadowCasters: roots });
           env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
           unwater = addWater(roots, env);
+          vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
+          if (vista) vistaInfo = vista.info();
           let compiled = false;
           for (const [ci, e, i] of list) {
             if (e !== ei) continue;
@@ -366,7 +374,10 @@ async function renderEnv(job) {
             if (fresh) { await env.attachBloom(fx); /** @type {any} */ (fxCache.get(fkey)).release = () => env.detachBloom(fx); }
             if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
             const persp = cam.type === 'persp';
-            place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000) } : cam, W, H);
+            // the far plane passes the vista's farthest point (the environment's sky dome sits at 0.9 of it)
+            const reach = vista && persp ? vista.info().reach / 0.85 + box.getCenter(new Vector3()).distanceTo(new Vector3(cam.pos[0], cam.pos[1], cam.pos[2])) : 0;
+            place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000, reach) } : cam, W, H);
+            if (vista) vista.group.visible = persp;
             env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
@@ -376,7 +387,7 @@ async function renderEnv(job) {
             markFrame(r);
             const px = new Uint8Array(W * H * 4);
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
+            const drawn = persp ? maskCount(scene, camera, W, H, vista ? [env.group, catcher, vista.group] : [env.group, catcher]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
             out[i] = { rgba: b64(px), drawn };
           }
@@ -384,6 +395,7 @@ async function renderEnv(job) {
         } finally {
           scene.fog = null;
           unwater?.();
+          vista?.dispose();
           for (const o of roots) { env.untrack(o); scene.remove(o); }
         }
       }
@@ -398,7 +410,7 @@ async function renderEnv(job) {
   const idleMs = performance.now() - ti;
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
-    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive,
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}),
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }
