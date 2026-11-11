@@ -29,14 +29,16 @@ const vertical = (n) => Math.abs(n[1]) <= 0.7;
 /** Ring fit per chart: {scale} when the pattern closes within fit_max, else a pattern-seam record. */
 export function ringFits(L, o) {
   const fits = new Map(), seams = [];
+  const ts = o.ts ?? 1; // texels per model unit (smooth: texel_density / 32): one texture period = T.width / ts units
   for (const c of L.charts) {
     if (!c.ring) continue;
     const F0 = L.facets[c.facets[0]], T = F0.src.tex;
     if (T.width * T.height <= 1 || !c.facets.every((fi) => Math.abs(L.facets[fi].n[1]) < 0.5)) continue;
-    const n = Math.max(1, Math.round(c.ring.L / T.width)), scale = (n * T.width) / c.ring.L;
-    const N = c.ring.N, rr = (k) => +((k * T.width) / (2 * N * Math.sin(Math.PI / N))).toFixed(2);
+    const per = T.width / ts;
+    const n = Math.max(1, Math.round(c.ring.L / per)), scale = (n * per) / c.ring.L;
+    const N = c.ring.N, rr = (k) => +((k * per) / (2 * N * Math.sin(Math.PI / N))).toFixed(2);
     if (o.fit !== false && Math.abs(scale - 1) <= o.fit_max) fits.set(c.id, scale);
-    else if (Math.abs(scale - 1) > 1e-6) seams.push({ island: c.id, pi: c.pi, L: +c.ring.L.toFixed(2), period: T.width, suggest_r: [rr(Math.max(1, n - 1)), rr(n), rr(n + 1)] });
+    else if (Math.abs(scale - 1) > 1e-6) seams.push({ island: c.id, pi: c.pi, L: +c.ring.L.toFixed(2), period: per, suggest_r: [rr(Math.max(1, n - 1)), rr(n), rr(n + 1)] });
   }
   return { fits, seams };
 }
@@ -57,6 +59,7 @@ export function bakeBase(L, M, o = {}) {
   const heightOf = (T) => { if (!hcache.has(T)) hcache.set(T, T.heightOf ? T.heightOf() : null); return hcache.get(T); };
   for (const F of L.facets) if (F.src.tex.normal && !F.src.tex.heightOf && F.src.tex.canvas) notes.add(`normal map of ${F.src.tex.canvas} not carried into the atlas: add a "height" layer to it`);
   const { fits, seams } = ringFits(L, o);
+  const ts = o.ts ?? 1; // pattern coords (model units) -> texture texels
   const tileOf = (F, T) => (T.width * T.height <= 1 ? 'color' : o.tile === 'island' || o.tile === 'uv' ? o.tile : (F.src.mode === 1 || F.src.mode === 2) && !F.src.ctm ? 'island' : 'uv');
   // bake.top: up faces that only got the side texture (faceTexer fallback) take the top texture
   const topOf = new Map();
@@ -79,11 +82,16 @@ export function bakeBase(L, M, o = {}) {
       let [S, Q] = M.st(k);
       const sc = fits.get(c.id);
       if (sc) S = c.ring.u0 + (S - c.ring.u0) * sc;
-      x = pmod(Math.floor(S), T.width); y = pmod(Math.floor(Q), T.height);
+      x = pmod(Math.floor(S * ts), T.width); y = pmod(Math.floor(Q * ts), T.height);
     }
     const p = (y * T.width + x) * 4;
-    color.set(T.data.subarray(p, p + 4), k * 4);
-    if (emissive && T.emissive) emissive.set(T.emissive.subarray(p, p + 4), k * 4);
+    // smooth (o.smooth): colour and emissive resampled bilinearly at the continuous coordinate (no texel snap)
+    const bl = o.smooth && mode !== 'color' ? bilinearAt(T, mode, M, k, c, fits, ts) : null;
+    if (bl) { color.set(bilinear(T.data, T.width, T.height, bl), k * 4); if (emissive && T.emissive) emissive.set(bilinear(T.emissive, T.width, T.height, bl), k * 4); }
+    else {
+      color.set(T.data.subarray(p, p + 4), k * 4);
+      if (emissive && T.emissive) emissive.set(T.emissive.subarray(p, p + 4), k * 4);
+    }
     if (pbr) {
       const mt = T.mr ? T.mr[p + 2] : Math.round((T.pbr?.metal ?? 0) * 255), rg = T.mr ? T.mr[p + 1] : Math.round((T.pbr?.rough ?? 1) * 255);
       pbr.metal.set([mt, mt, mt, 255], k * 4); pbr.rough.set([rg, rg, rg, 255], k * 4);
@@ -93,6 +101,26 @@ export function bakeBase(L, M, o = {}) {
   const mask = filledMask(M);
   for (const b of [color, emissive, pbr?.metal, pbr?.rough, height]) if (b) dilate(b, mask, W, H, L.pad);
   return { color, emissive, metal: pbr?.metal || null, rough: pbr?.rough || null, height, notes: [...notes], ring_fit: [...fits].map(([island, scale]) => ({ island, scale: +scale.toFixed(4) })), fits, pattern_seams: seams };
+}
+
+/** Continuous texel coordinate (texel centres at +0.5) of atlas texel k in texture T (smooth bakes). */
+function bilinearAt(T, mode, M, k, c, fits, ts) {
+  if (mode === 'uv') { const [u, v] = M.srcUV(k); return [u * T.width - 0.5, v * T.height - 0.5]; }
+  let [S, Q] = M.st(k);
+  const sc = fits.get(c.id);
+  if (sc) S = c.ring.u0 + (S - c.ring.u0) * sc;
+  return [S * ts - 0.5, Q * ts - 0.5];
+}
+/** Bilinear RGBA sample with wrap (REPEAT) at continuous texel coords [x, y]. */
+function bilinear(data, W, H, [x, y]) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const out = [0, 0, 0, 0];
+  for (const [dx, dy, w] of [[0, 0, (1 - fx) * (1 - fy)], [1, 0, fx * (1 - fy)], [0, 1, (1 - fx) * fy], [1, 1, fx * fy]]) {
+    if (!w) continue;
+    const p = (pmod(y0 + dy, H) * W + pmod(x0 + dx, W)) * 4;
+    for (let i = 0; i < 4; i++) out[i] += data[p + i] * w;
+  }
+  return out.map((v) => Math.round(v));
 }
 
 // ---------- 5.2 masks ----------
@@ -311,7 +339,7 @@ export function cohesionPalette(base, coh, { project, canvas, extra = [] } = {})
  * bands (checker only at band borders, no orphan texels); every texel ends in a palette colour.
  * Only texels that differ from the base are written.
  */
-export function composeCohesion(L, M, base, masks, courses, coh, palette, { overlays = [] } = {}) {
+export function composeCohesion(L, M, base, masks, courses, coh, palette, { overlays = [], smooth = false, ts = 1 } = {}) {
   const { W, H } = M, n = W * H, out = new Uint8ClampedArray(n * 4), cache = new Map();
   const sh = rgb(coh.shadow), hi = rgb(coh.highlight);
   const jc = courses && coh.courses?.color ? rgb(coh.courses.color) : null, jl = courses && coh.courses?.light ? rgb(coh.courses.light) : null;
@@ -328,7 +356,7 @@ export function composeCohesion(L, M, base, masks, courses, coh, palette, { over
       if (!m) continue;
       const p = M.posAt(k);
       if (m * (0.5 + vnoise(p, ov.noise, coh.seed + 13)) * ov.amount <= ov.threshold) continue;
-      const [S, Q] = M.st(k), T = ov.tex, q = (pmod(Math.floor(Q), T.height) * T.width + pmod(Math.floor(S), T.width)) * 4;
+      const [S, Q] = M.st(k), T = ov.tex, q = (pmod(Math.floor(Q * ts), T.height) * T.width + pmod(Math.floor(S * ts), T.width)) * 4;
       if (T.data[q + 3] >= 128) cc = [T.data[q], T.data[q + 1], T.data[q + 2]];
     }
     cols[k] = cc;
@@ -337,6 +365,7 @@ export function composeCohesion(L, M, base, masks, courses, coh, palette, { over
     const jv = courses ? courses.joint[k] : 0;
     kind[k] = masks.crease[k] || jv === 1 ? 1 : jv === 2 ? 2 : 0;
   }
+  if (smooth) return composeSmooth(L, M, base, masks, courses, coh, { cols, dark, kind, jc, jl, sh, hi });
   // 2. clean pixel-art shading: the darkening is smoothed inside its island (no per-texel AO speckle),
   // cut into a few value bands, texels that no neighbour shares (orphans) take the band around them,
   // and a 1 px checker marks band borders. Lines (creases, joints) are never touched.
@@ -395,6 +424,37 @@ export function composeCohesion(L, M, base, masks, courses, coh, palette, { over
     const best = nearestColor(pal, target[0], target[1], target[2], cache);
     if (best[0] === base[k * 4] && best[1] === base[k * 4 + 1] && best[2] === base[k * 4 + 2]) continue;
     out.set([best[0], best[1], best[2], 255], k * 4);
+  }
+  dilateWithin(out, M, L.pad);
+  return out;
+}
+/**
+ * Smooth style (minimal; the full smooth bake is package T3): the same darkening, light and lines,
+ * blurred 3x3 inside the island and written as continuous colour: no value bands, no checker
+ * dither, no palette lookup.
+ */
+function composeSmooth(L, M, base, masks, courses, coh, { cols, dark, kind, jc, jl, sh, hi }) {
+  const { W, H } = M, n = W * H, out = new Uint8ClampedArray(n * 4);
+  for (let k = 0; k < n; k++) {
+    const cc = cols[k];
+    if (cc === undefined) continue;
+    const i = k % W, j = (k - i) / W;
+    let s = 0, w = 0;
+    if (!kind[k]) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      const x = i + di, y = j + dj;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const q = y * W + x;
+      if (M.island[q] === M.island[k] && cols[q] !== undefined && !kind[q]) { s += dark[q]; w++; }
+    }
+    const d = w ? s / w : dark[k];
+    const light = coh.edges ? coh.edges.strength * masks.edge[k] : 0;
+    let target;
+    if (kind[k] === 1) target = courses && courses.joint[k] === 1 && jc ? jc : mix(cc, sh, 0.6);
+    else if (kind[k] === 2) target = jl || mix(cc, hi, 0.3);
+    else { target = mix(cc, sh, 0.7 * d); if (light > 0 && d < 0.35) target = mix(target, hi, 0.4 * light); }
+    const r = target.map((v) => Math.round(v));
+    if (r[0] === base[k * 4] && r[1] === base[k * 4 + 1] && r[2] === base[k * 4 + 2]) continue;
+    out.set([r[0], r[1], r[2], 255], k * 4);
   }
   dilateWithin(out, M, L.pad);
   return out;

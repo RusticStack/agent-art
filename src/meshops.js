@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
+import { isSmooth, unitsPerMetre } from './model/style.js';
 import { booleanMesh } from './csg.js';
 import { robustBoolean, unionAll } from './meshbool.js';
 import { voxelRemesh, quadRemesh, cleanupRemesh } from './remesh.js';
@@ -139,7 +140,9 @@ export function meshOpsFor(api) {
     const dir = modelDir(engine);
     fs.writeFileSync(path.join(dir, `${out}.mesh.bin.tmp`), packMesh(mesh));
     fs.renameSync(path.join(dir, `${out}.mesh.bin.tmp`), path.join(dir, `${out}.mesh.bin`));
-    const nd = { name: out, parts: [{ type: 'baked', mesh: out }], ...(def.scale !== undefined ? { scale: def.scale } : {}), ...(def.grid !== undefined ? { grid: def.grid } : {}), ...(def.project ? { project: def.project } : {}), baked: { from: def.name, ...info, at: Date.now() }, created: Date.now() };
+    // the result keeps the source's style, class and texel density (a smooth model stays smooth: metres, LINEAR)
+    const st = Object.fromEntries(['style', 'class', 'texel_density'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
+    const nd = { name: out, ...st, parts: [{ type: 'baked', mesh: out }], ...(def.scale !== undefined ? { scale: def.scale } : {}), ...(def.grid !== undefined ? { grid: def.grid } : {}), ...(def.project ? { project: def.project } : {}), baked: { from: def.name, ...info, at: Date.now() }, created: Date.now() };
     saveModel(engine, nd, source, `${info.action} ${def.name} -> ${out}`);
     return nd;
   };
@@ -202,7 +205,9 @@ export function meshOpsFor(api) {
       const A = sourceMesh(this, def);
       let res;
       if (a.with) {
-        const B = sourceMesh(this, getModel(this, a.with));
+        const wdef = getModel(this, a.with);
+        if ((isSmooth(def) || isSmooth(wdef)) && unitsPerMetre(def) !== unitsPerMetre(wdef)) throw new Error(`boolean: "${def.name}" and "${a.with}" use different units (${unitsPerMetre(def)} vs ${unitsPerMetre(wdef)} per metre): a smooth model meets a pixel model at scale 32 only (set the pixel model's scale to 32, or rebuild it in smooth)`);
+        const B = sourceMesh(this, wdef);
         const method = a.method ?? 'robust';
         res = method === 'bsp' ? { mesh: booleanMesh(op, A, B, { method: 'bsp' }), stats: { method: 'bsp' } } : robustBoolean(op, A, B);
       } else {
@@ -298,7 +303,7 @@ export function meshOpsFor(api) {
       // materials v2 (glass / neon / paint extensions, packing, tangents, vertex colours): same stage as model export
       const v2a = {}; for (const k of ['profile', 'packing', 'tangents', 'vertex_colors', 'uv2', 'uv3']) if (a[k] !== undefined) v2a[k] = a[k];
       const v2 = exportV2(def, built, v2a, { meshes, nodes, ext: null, scale, file, info: null });
-      const { glb, stats } = writeGLB({ meshes: v2 ? v2.meshes : meshes, nodes }, { scale, name: def.name, extras: { cluster_lod: { file: path.basename(clodFile), format: 'agent-art cluster LOD v1 (docs/meshproc/README.md)', clusters: dag.clusters.length, levels: dag.stats.levels } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : {}) });
+      const { glb, stats } = writeGLB({ meshes: v2 ? v2.meshes : meshes, nodes }, { scale, name: def.name, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), extras: { cluster_lod: { file: path.basename(clodFile), format: 'agent-art cluster LOD v1 (docs/meshproc/README.md)', clusters: dag.clusters.length, levels: dag.stats.levels } }, ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : {}) });
       if (v2) finishV2(v2, glb, stats);
       fs.writeFileSync(file, glb);
       if (v2) for (const [f, buf] of v2.side) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); }

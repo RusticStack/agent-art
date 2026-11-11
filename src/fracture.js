@@ -84,8 +84,8 @@ const cellVolume = (faces) => {
   return V;
 };
 const cellCenter = (faces) => { const pts = faces.flat(); return mul(pts.reduce(add, [0, 0, 0]), 1 / pts.length); };
-/** Cell polygons -> closed Mesh with the inside texture (planar world UVs, 1 texel = 1 px). */
-function cellMesh(faces, tex) {
+/** Cell polygons -> closed Mesh with the inside texture (planar world UVs, ts texels per unit: 1 in pixel). */
+function cellMesh(faces, tex, ts = 1) {
   const m = new Mesh();
   for (const F of faces) {
     let n = [0, 0, 0];
@@ -93,7 +93,7 @@ function cellMesh(faces, tex) {
     if (len(n) < 1e-9) continue;
     n = norm(n);
     const { t, b } = faceBasis(n);
-    m.face(tex, F, n, F.map((p) => [dot(p, t) / (tex.width || 1), -dot(p, b) / (tex.height || 1)]), n, 0);
+    m.face(tex, F, n, F.map((p) => [(dot(p, t) * ts) / (tex.width || 1), (-dot(p, b) * ts) / (tex.height || 1)]), n, 0);
   }
   return m;
 }
@@ -194,7 +194,7 @@ export function fracturePart(mesh0, opts) {
   const whole = meshVolume(mesh);
   if (!(whole.volume > 1e-6)) throw new Error(`fracture: part "${opts.name}" has no volume (inside-out or flat)`);
   const b = mesh.bounds();
-  const tex = opts.inside;
+  const tex = opts.inside, ts = Number(opts.ts ?? 1); // ts: the model's texels per unit (smooth: texel_density / 32)
   // debris cells are the parent's convex cell clipped by sub-cells, intersected with the ORIGINAL
   // part (one boolean per chunk): re-cutting a boolean result can leave T-junctions.
   const clipTo = (S, C) => {
@@ -217,7 +217,7 @@ export function fracturePart(mesh0, opts) {
     for (const C0 of cl) {
       const C = parentCell ? clipTo(C0, parentCell) : C0;
       if (!C) continue;
-      const m = booleanMesh('intersect', mesh, cellMesh(C, tex), { method: boolMethod });
+      const m = booleanMesh('intersect', mesh, cellMesh(C, tex, ts), { method: boolMethod });
       const v = meshVolume(m);
       if (!(v.volume > 1e-4)) continue;
       out.push({ mesh: m, volume_px3: v.volume, center: v.center, level, parent, cell: C });

@@ -85,7 +85,9 @@ export async function assetMetrics(engine, name, { exportDir, wantWalk = false, 
   out.parts = Array.isArray(I.parts) ? parts.length : I.parts?.count ?? 0;
   out.part_types = Object.fromEntries(Object.keys(partTypes).sort().map((k) => [k, partTypes[k]]));
   out.px_per_unit = scale;
-  out.size_m = I.size_units ? I.size_units.map(r3) : null;
+  // style smooth (P0.1): model_info gives size_m (metres) and texel_density (px per metre) instead of size_units
+  const smooth = I.style === 'smooth';
+  out.size_m = smooth && I.size_m ? I.size_m.map(r3) : I.size_units ? I.size_units.map(r3) : null;
   out.materials_built = Array.isArray(I.materials) ? I.materials.length : null;
   out.warnings = I.warnings || [];
   // rig: nodes with subtree triangles, sockets (socket_ prefix stripped), clips, poses
@@ -110,8 +112,13 @@ export async function assetMetrics(engine, name, { exportDir, wantWalk = false, 
   } else out.skeleton = null;
   const uw = unwrapState(I);
   out.unwrap = uw;
-  out.texel_density_per_m = uw.state === 'atlas' ? Math.round((uw.texel_px || 1) * scale * 100) / 100 : uw.state === 'per_part' || uw.state === 'none' ? scale : null;
-  out.texel_density_basis = 'texels per model px x px per metre (world-aligned textures give one texel per px; an atlas reports its texel_px)';
+  if (smooth) {
+    out.texel_density_per_m = uw.state === 'atlas' ? Number(I.unwrap?.px_per_metre ?? I.texel_density) : uw.state === 'per_part' || uw.state === 'none' ? Number(I.texel_density) : null;
+    out.texel_density_basis = 'style smooth: the model\'s texel_density (px per metre; an atlas reports its px_per_metre)';
+  } else {
+    out.texel_density_per_m = uw.state === 'atlas' ? Math.round((uw.texel_px || 1) * scale * 100) / 100 : uw.state === 'per_part' || uw.state === 'none' ? scale : null;
+    out.texel_density_basis = 'texels per model px x px per metre (world-aligned textures give one texel per px; an atlas reports its texel_px)';
+  }
   // budget class, draw calls, LOD estimate
   const b = await tryRun(engine, 'model_budget', { name });
   out.budget = b.ok ? { class: b.value.class, verdict: b.value.verdict, limit_triangles: b.value.budget?.triangles, draw_calls: b.value.draw_calls?.merged ?? null, materials: b.value.materials ?? null, advice: (b.value.advice || []).slice(0, 4) } : { error: b.error };

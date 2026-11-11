@@ -5,6 +5,7 @@ import { cellIndex, ctmTileFor, tileUV } from '../ctm.js';
 import { sub, cross, dot, len } from './math.js';
 import { Mesh } from './mesh.js';
 import { tileBasis } from './faces.js';
+import { curTexelScale } from './style.js';
 
 // ---------- overlays (grime, moss, blood, wear): decal shells with their own UV set ----------
 const OV_WHERE = ['all', 'bottom', 'top', 'corners', 'edges'];
@@ -30,6 +31,7 @@ function vnoise(p, cell, seed) {
 function applyOverlays(mesh, ctx) {
   const targets = mesh.faces.filter(({ f }) => f.ov && f.ov.length);
   if (!targets.length) return 0;
+  const ts = curTexelScale(); // texels per model unit (smooth: texel_density / 32)
   // continuous surfaces (same plane) give the extents for bottom/top/corner/edge gradients
   const planes = new Map(), pieces = new Map();
   const pkey = (g, f) => { const p = [g.pos[f.v * 3], g.pos[f.v * 3 + 1], g.pos[f.v * 3 + 2]]; return `${nk(f.n)}|${Math.round(dot(p, f.n) * 100)}`; };
@@ -105,7 +107,7 @@ function applyOverlays(mesh, ctx) {
       }
       const ouv = (p) => {
         const s = dot(p, t), q = -dot(p, b);
-        if (spec.map === 'world') return [s / (ot.width * scl), q / (ot.height * scl)];
+        if (spec.map === 'world') return [(s * ts) / (ot.width * scl), (q * ts) / (ot.height * scl)];
         return [(s - box.s0) / (box.s1 - box.s0 || 1), (q - box.q0) / (box.q1 - box.q0 || 1)];
       };
       const og = out.group(ot, true);
@@ -151,7 +153,8 @@ function applyOverlays(mesh, ctx) {
     for (const it of ctmOv) { const T = it.ot.ctm.tile; if (!byT.has(T)) byT.set(T, []); byT.get(T).push(it); }
     const all = mesh.faces;
     for (const [T, items] of byT) {
-      const idx = cellIndex(all, T, () => '*');
+      const Tw = T / ts; // world cell size (= T in pixel)
+      const idx = cellIndex(all, Tw, () => '*');
       const has = (c, from) => c && c.frags.some((fr) => fr.f.tag === from || fr.f.mat === from || fr.g.tex.ctm?.base === from);
       for (const c of idx.list) for (const fr of c.frags) for (const it of items) {
         if (fr.f !== it.f || has(c, it.spec.from)) continue;
@@ -161,7 +164,7 @@ function applyOverlays(mesh, ctx) {
         const poly = fr.poly;
         poly.forEach(([s, q, u0, v0]) => {
           og.pos.push(P.t[0] * s - P.b[0] * q + P.n[0] * (P.off + lift), P.t[1] * s - P.b[1] * q + P.n[1] * (P.off + lift), P.t[2] * s - P.b[2] * q + P.n[2] * (P.off + lift));
-          og.nrm.push(...P.n); og.uv.push(...tileUV(it.ot.ctm, it.ot, k, s - c.cu * T, q - c.cv * T)); og.uv0.push(u0, v0); og.alpha.push(1);
+          og.nrm.push(...P.n); og.uv.push(...tileUV(it.ot.ctm, it.ot, k, (s - c.cu * Tw) * ts, (q - c.cv * Tw) * ts)); og.uv0.push(u0, v0); og.alpha.push(1);
           (og.vnode || (og.vnode = [])).push(it.f.node ?? null);
         });
         for (let i = 1; i + 1 < poly.length; i++) {

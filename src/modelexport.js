@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
+import { isSmooth } from './model/style.js';
 import { encodePNG } from './png.js';
 import { Doc, Layer } from './doc.js';
 import { bakeAO, normAO } from './bake.js';
@@ -230,7 +231,7 @@ export function exportExtras(engine, def, built, a, { scale, file, info, meshes,
         const L = levels[l.level];
         if (a.lod_mode === 'files') {
           const lf = `${base}_lod${l.level}.glb`;
-          const sub = writeGLB({ meshes: [{ name: `${def.name}_LOD${l.level}`, groups: l.mesh.groups.values() }], nodes: [{ name: `${def.name}_LOD${l.level}`, mesh: 0, extras: { lod: l.level, distance: L.distance } }] }, { scale, up: a.up, name: `${def.name}_LOD${l.level}`, ...(glbOpts.ao ? { ao: glbOpts.ao } : {}) });
+          const sub = writeGLB({ meshes: [{ name: `${def.name}_LOD${l.level}`, groups: l.mesh.groups.values() }], nodes: [{ name: `${def.name}_LOD${l.level}`, mesh: 0, extras: { lod: l.level, distance: L.distance } }] }, { scale, up: a.up, name: `${def.name}_LOD${l.level}`, ...(glbOpts.ao ? { ao: glbOpts.ao } : {}), ...(isSmooth(def) ? { sampling: 'smooth' } : {}) });
           side.push([lf, sub.glb]);
           files.push(path.basename(lf));
           L.file = path.basename(lf);

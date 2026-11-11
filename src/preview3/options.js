@@ -9,14 +9,13 @@ export const THREE_MAX = 2048;
 
 /**
  * The renderer a model preview uses when the call does not name one. This is the ONE place that decides it.
- * TODO(P0.1): smooth-style models default to the three.js preview once the smooth style exists. P0.1 changes the
- * return below to: return def?.style === 'smooth' ? 'three' : 'software';
- * Pixel-style models stay on the software rasterizer (their output is byte-identical to before P0.3).
+ * Smooth-style models (P0.1: metres, linear textures) default to the three.js preview; pixel-style models stay on
+ * the software rasterizer (their output is byte-identical to before P0.3).
  * @param {object} def model definition
  * @returns {'three' | 'software'}
  */
-export function defaultPreviewRenderer(def) { // eslint-disable-line no-unused-vars
-  return 'software';
+export function defaultPreviewRenderer(def) {
+  return def?.style === 'smooth' ? 'three' : 'software';
 }
 
 /** renderer:"software" always forces the old path; "three" asks for the three.js preview; nothing = the default. */

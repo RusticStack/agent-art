@@ -12,6 +12,7 @@ import { renderViews } from './raster3d.js';
 import { packImages } from './sheet.js';
 import { bakeLighting, normLightmap, normThickness } from './lightbake.js';
 import { normAO } from './bake.js';
+import { texelScale } from './model/style.js';
 import { CHANNELS } from './shade2.js';
 
 const ROBLOX_TRIS = 20000, ROBLOX_TEX = 1024;
@@ -140,7 +141,7 @@ export function exportV2(def, built, args, { meshes, nodes, ext, scale, file, in
     meta.vertex_data = { attributes: mapping, note: 'COLOR_n are linear RGBA. paint = part paint colour (white default); masks = R wetness (part wetness), G AO (vertex AO when baked, else 1), B height 0..1 over the model, A 1. world = planar world units along the face axis (detail / triplanar masks), box = model bounds 0..1. three.js: COLOR_1 -> geometry.attributes.color_1, TEXCOORD_2 -> uv2 (custom shader attribute).' };
     result.vertex_data = mapping;
   }
-  const v2 = makeV2({ ...prof, scale, lightmap: glbOpts.lightmap, bent: glbOpts.bent, thickness: glbOpts.thickness });
+  const v2 = makeV2({ ...prof, scale, ts: texelScale(def), lightmap: glbOpts.lightmap, bent: glbOpts.bent, thickness: glbOpts.thickness });
   meta.materials_v2 = { profile: prof.profile, packing: prof.packing, tangents: prof.tangents, note: 'TANGENT = MikkTSpace-compatible (w = handedness, bitangent = cross(N, T) * w = image up). Extensions: see materials[].extensions; agent-art extras: lightMap, heightTexture, bentNormalTexture, thicknessTexture, detail, unityMaskTexture, emissiveAnimation. three.js hookups: docs/materials/README.md' };
   return { meshes, nodes, v2, glbOpts, meta, result, side };
 }

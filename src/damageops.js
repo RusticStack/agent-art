@@ -13,6 +13,7 @@ import { packImages } from './sheet.js';
 import { encodePNG } from './png.js';
 import { writeGLB } from './glb.js';
 import { expandDef } from './kitparts.js';
+import { isSmooth, texelScale, damageLengths, metresReply, UNITS_PER_METRE } from './model/style.js';
 import { exportV2, finishV2 } from './matops.js';
 import { ROBUST_THRESHOLD } from './csg.js';
 import { simplifyMesh, switchDistance } from './lod.js';
@@ -89,9 +90,9 @@ export function normFracture(v, def) {
 const FRACTURE_CACHE = new Map(), FRACTURE_CACHE_MAX = 32;
 const texDigest = (h, t) => { h.update(`|${t.key}|${t.width}x${t.height}|`); if (t.data) h.update(Buffer.from(t.data.buffer, t.data.byteOffset, t.data.byteLength)); };
 /** Content key of one fracture job: the part mesh (positions, normals, uvs, textures) + the group options. */
-function fractureKey(mesh, g, inside) {
+function fractureKey(mesh, g, inside, ts = 1) {
   const h = crypto.createHash('sha1');
-  h.update(JSON.stringify([g.pieces, g.method, g.seed, g.debris, g.group, g.boolean, ...(g.close !== 'auto' ? [g.close] : [])]));
+  h.update(JSON.stringify([g.pieces, g.method, g.seed, g.debris, g.group, g.boolean, ...(g.close !== 'auto' ? [g.close] : []), ...(ts !== 1 ? [ts] : [])]));
   texDigest(h, inside);
   for (const gr of mesh.groups.values()) {
     texDigest(h, gr.tex);
@@ -101,7 +102,7 @@ function fractureKey(mesh, g, inside) {
 }
 /** Fracture every group of a built model (budgeted; results cached in memory by content). -> [{...group, result}] */
 export function runFracture(built, def, groups) {
-  const soup = explode(built.mesh);
+  const soup = explode(built.mesh), ts = texelScale(def); // cut faces map at the model's texel density
   const jobs = groups.map((g) => {
     const faces = soup.faces.filter((F) => F.rec.pi === g.pi);
     if (!faces.length) throw new Error(`fracture "${g.group}": part ${g.pi} has no faces (hidden, consumed by a boolean, or a model instance)`);
@@ -112,11 +113,11 @@ export function runFracture(built, def, groups) {
   if (total > FRACTURE_BUDGET) throw new Error(`fracture: ${total} work units over the budget of ${FRACTURE_BUDGET} (sum over groups of (pieces + 3 x debris) x part triangles: ${jobs.map((j) => `${j.g.group} (${j.g.pieces}+3x${j.g.debris}) x ${j.mesh.triangles}`).join(', ')}): fewer pieces / debris / groups, or decimate the part first`);
   return jobs.map(({ g, mesh }) => {
     const inside = built.tex(g.inside);
-    const key = fractureKey(mesh, g, inside);
+    const key = fractureKey(mesh, g, inside, ts);
     let res = FRACTURE_CACHE.get(key);
     if (res) { FRACTURE_CACHE.delete(key); FRACTURE_CACHE.set(key, res); } // LRU touch
     else {
-      res = fracturePart(mesh, { pieces: g.pieces, method: g.method, seed: g.seed, inside, debris: g.debris, name: g.group, boolean: g.boolean, close: g.close });
+      res = fracturePart(mesh, { pieces: g.pieces, method: g.method, seed: g.seed, inside, debris: g.debris, name: g.group, boolean: g.boolean, close: g.close, ts });
       FRACTURE_CACHE.set(key, res);
       while (FRACTURE_CACHE.size > FRACTURE_CACHE_MAX) FRACTURE_CACHE.delete(FRACTURE_CACHE.keys().next().value);
     }
@@ -178,8 +179,9 @@ export function damageOps({ getModel, build, saveModel }) {
       }
       const input = { ...(def.damage || {}) };
       for (const k of DAMAGE_KEYS) if (a[k] !== undefined) { if (a[k] === null) delete input[k]; else input[k] = a[k]; }
-      const spec = normDamage(input);
       const xdef = expandDef(def); // kit parts expanded: part indices / names as the exporter sees them
+      // smooth: the stored input is metres, the built mesh internal units: validate and run the converted spec
+      const spec = normDamage(isSmooth(def) ? damageLengths(input, UNITS_PER_METRE) : input);
       const built = build(this, xdef);
       const t0 = performance.now();
       const states = spec.states.map((st) => ({ st, s: damageState(built, xdef, spec, st) }));
@@ -530,7 +532,7 @@ export function damageExport(engine, def, built, a, { file, scale, skinned = nul
     for (const g of fr) (g.parent ? S.nodes[gid.get(g.parent)] : S.nodes[fid]).children.push(gid.get(g.group));
     for (const n of S.nodes) if (n.children && !n.children.length) delete n.children;
   };
-  const glbOpts = { scale, up: a.up, name: def.name, ...(vertex ? { dmgAttr: vertex } : {}) };
+  const glbOpts = { scale, up: a.up, name: def.name, ...(vertex ? { dmgAttr: vertex } : {}), ...(isSmooth(def) ? { sampling: 'smooth' } : {}) };
   // materials v2 (#15): the damage glbs carry the same material extensions / packing / tangents,
   // vertex colour sets and extra UV sets as the plain export. The damage mask UVs take the first free
   // TEXCOORD after the AO / lightmap UVs (TEXCOORD_1) and uv2 / uv3, so baked AO, lightmaps and
@@ -649,7 +651,7 @@ export function damageExport(engine, def, built, a, { file, scale, skinned = nul
   manifest.fx_kinds = FX_KINDS;
   manifest.usage = 'three.js: gltf.scene.getObjectByName("<model>_<state>") per state (extras.visible = default visibility; toggle .visible). fx sockets: child nodes "<model>_<state>_fx_<kind>_<n>" (userData.fx = spark|smoke|fire|steam|leak|flicker; -Z = emit direction). Blend: intact mesh morphTargetInfluences[dict.damage] = blend and a shader that samples the mask on uv1 (threshold encoding above). Fracture: hide the part, show <model>_<group> chunks; each chunk node origin = centre of mass, userData.mass_kg, child *_collision = convex hull (hidden).';
   const ms = Math.round(performance.now() - t0);
-  side.push([`${base}.damage.json`, Buffer.from(JSON.stringify(manifest, null, 2))]);
+  side.push([`${base}.damage.json`, Buffer.from(JSON.stringify(isSmooth(def) ? metresReply(manifest) : manifest, null, 2))]); // smooth: px-named world lengths -> <key>_m
   return {
     after() { for (const [f, buf] of side) fs.writeFileSync(f, buf); },
     files: side.map(([f]) => f),

@@ -7,12 +7,14 @@ import { paintKitTextures, paintLivery } from './shipgen.js';
 import { interiorFromHull, miningColony, marketDistrict } from './layoutgen.js';
 import { expandDef } from './kitparts.js';
 import { budgetReport, SCALE_CLASSES } from './modelkit.js';
+import { isSmooth, CLASSES, CLASS_NAMES, classBudget, classSpec, scaleLengths, partToInternal, UNITS_PER_METRE, SETTING_LENGTHS } from './model/style.js';
 import { walkAnalyze } from './walk.js';
 
 /** Assemblies that open: walk_check builds them open (static, unnamed) to test passages. */
 const OPENABLE = new Set(['door', 'ramp', 'cargo_door', 'canopy', 'ring_door', 'airlock']);
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
+const INTERIOR_LENGTHS = Object.keys(SETTING_LENGTHS['generate.interior']);
 
 /**
  * livery stripes / hazard / decals / mark in their documented shapes; a JSON string (some MCP clients
@@ -108,7 +110,16 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         if (!H) throw new Error(`interior: "${shipName}" has no hull part`);
         const built = build(this, ship);
         const doors = (built.markers || []).filter((m) => m.kind === 'door');
-        const r = interiorFromHull(a.name, H, doors, { ...a, ship: shipName });
+        // smooth ship: the generator works on the internal hull (1/32 m units), so its length args
+        // (cell, deck_h, margin, floor_y, window_gap: metres) go in as internal units and everything it writes comes back in metres
+        const smooth = isSmooth(ship), K = UNITS_PER_METRE;
+        const ga = smooth ? { ...a, ...Object.fromEntries(INTERIOR_LENGTHS.filter((k) => a[k] !== undefined).map((k) => [k, Number(a[k]) * K])) } : a;
+        const r = interiorFromHull(a.name, H, doors, { ...ga, ship: shipName, ...(smooth ? { metres: true } : {}) });
+        if (smooth) {
+          const { scale: _s, ...d } = scaleLengths(r.def, 1 / K);
+          r.def = { ...d, style: 'smooth', ...(ship.class !== undefined ? { class: ship.class } : {}), ...(ship.texel_density !== undefined ? { texel_density: ship.texel_density } : {}) };
+          r.windows = r.windows.map((p) => partToInternal(p, 1 / K));
+        }
         save(r.def, 'interior generated');
         let windows = 0;
         // merge:true (default) also writes the interior into the ship itself (one model, parts tagged
@@ -126,6 +137,8 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         return { model: a.name, ship: shipName, merged_into_ship: a.merge !== false, triangles: ib.mesh.triangles, ...r.report, windows_on_ship: windows, next: `art_model preview {name:"${a.name}", views:["top","iso"], mood:true}; export {name:"${a.name}"} (cull rooms + auto portals)` };
       }
       if (kind === 'mining_colony' || kind === 'colony' || kind === 'market') {
+        // these generators write pixel models (px kit pieces): no silent downgrade of a smooth request
+        if (a.style === 'smooth' || a.class !== undefined || a.texel_density !== undefined) throw new Error(`generate ${kind} writes pixel models (px units, 32 px = 1 m; its args width / length / height / street are px): style:"smooth" is not available for it yet. Drop style / class / texel_density, or build the layout from smooth parts with art_model create`);
         const r = kind === 'market' ? marketDistrict(a.name, a) : miningColony(a.name, a);
         for (const m of r.models) save(m, 'kit piece generated');
         save(r.def, `${kind} generated`);
@@ -149,7 +162,9 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
       for (const H of x.parts.filter((p) => p && p.type === 'hull' && (p.shell || p.openings))) {
         const key = H.id ?? H.name;
         const inner = def.parts.filter((p) => p && p.inside !== undefined && p.inside === key).map((p) => { const q = { ...p }; delete q.parent; delete q.name; return q; });
-        hulls.push({ part: H, interior: inner.length ? build(this, { name: `${def.name}__interior`, parts: inner, grid: def.grid, scale: def.scale, origin: 'parts' }).mesh : null });
+        // the interior parts are in the ship's units (metres in smooth): build them in its style
+        const st = Object.fromEntries(['style', 'class', 'texel_density'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
+        hulls.push({ part: H, interior: inner.length ? build(this, { name: `${def.name}__interior`, parts: inner, grid: def.grid, scale: def.scale, origin: 'parts', ...st }).mesh : null });
       }
       const r = walkAnalyze({ markers: open.markers || [], closed: closed.mesh, open: open.mesh, hulls, scale: Number(def.scale ?? 32) });
       return { model: def.name, ...r, next: r.ok ? `art_model export {name:"${def.name}", walk:true} (navmesh + colliders + triggers)` : 'fix the listed problems (positions in metres), then walk_check again' };
@@ -158,8 +173,27 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
     model_budget(a) {
       const def = getModel(this, a.name);
       const built = build(this, def, { instances: true });
-      if (a.class !== undefined && !SCALE_CLASSES[a.class]) throw new Error(`class must be one of ${Object.keys(SCALE_CLASSES).join(', ')}`);
+      // smooth models: the asset class budget (model/style.js) unless a scale class is asked for by name
+      if (isSmooth(def) && (a.class === undefined || CLASSES[a.class])) return { model: def.name, ...smoothBudget(def, built, a) };
+      if (a.class !== undefined && !SCALE_CLASSES[a.class]) throw new Error(`class must be one of ${Object.keys(SCALE_CLASSES).join(', ')}${isSmooth(def) ? `, or a smooth asset class: ${CLASS_NAMES.join(', ')}` : ''}`);
       return { model: def.name, ...budgetReport(def, { ...built, def: built.def ?? def }, { cls: a.class, scale: Number(def.scale ?? 32), lods: a.lods }) };
     },
+  };
+}
+
+/** art_model budget on a smooth model: the class triangle range [low, high], plus the plain budget report's facts. */
+function smoothBudget(def, built, a) {
+  const d = a.class ? { ...def, class: a.class } : def;
+  const base = budgetReport(def, { ...built, def: built.def ?? def }, { cls: 'prop', scale: Number(def.scale), lods: a.lods });
+  const cb = classBudget(d, base.triangles), c = classSpec(d);
+  return {
+    style: 'smooth', class: c.name, class_note: c.note, budget: { triangles: cb.budget, draw_calls: null, texel_density: c.texel_density },
+    triangles: base.triangles, verdict: cb.verdict, level: cb.level, size_m: base.size_m,
+    lod_estimate: base.lod_estimate, draw_calls: base.draw_calls, materials: base.materials, top_parts: base.top_parts,
+    advice: [
+      cb.level === 'over' ? 'over the class range: lower segments, decimate {ratio}, move repeated pieces into instanced models, or pick a larger class' : null,
+      cb.level === 'under' ? 'under the class range: the budget allows more shape detail (segments, bevels, insets, greebles)' : null,
+      base.materials > 8 ? 'many materials: share textures or keep one atlas (unwrap)' : null,
+    ].filter(Boolean),
   };
 }

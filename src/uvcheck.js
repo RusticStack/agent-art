@@ -3,6 +3,7 @@
 // pattern seams, courses cut by part heights, missing contact shading, flat edges, atlas state.
 // Pure: works on a built model with or without an atlas.
 import { facetsOf } from './uvunwrap.js';
+import { isSmooth, isInternal, texelScale, UNITS_PER_METRE } from './model/style.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -50,7 +51,7 @@ function densityIssue(def, mesh) {
   if (per.size < 2 && cv <= 0.15) return null;
   const off = [...per].filter(([, p]) => { const r = p.s / p.a / med; return r < 0.8 || r > 1.25; }).map(([pi]) => partLabel(def, pi));
   if (cv <= 0.15 && !off.length) return null;
-  return { id: 'texel_density', level: 'error', parts: off.length ? off : [...per.keys()].map((pi) => partLabel(def, pi)), detail: `texel density varies (CV ${cv.toFixed(2)}; ${off.length ? `parts ${off.join(', ')} off the model median ${med.toFixed(2)} texel/px` : 'stretched faces'})`, fix: 'art_model unwrap {name} (uniform density), or per part: tile:true, wrap:"repeat", remove scale' };
+  return { id: 'texel_density', level: 'error', parts: off.length ? off : [...per.keys()].map((pi) => partLabel(def, pi)), detail: `texel density varies (CV ${cv.toFixed(2)}; ${off.length ? `parts ${off.join(', ')} off the model median ${isSmooth(def) ? `${(med * UNITS_PER_METRE).toFixed(1)} px per metre` : `${med.toFixed(2)} texel/px`}` : 'stretched faces'})`, fix: 'art_model unwrap {name} (uniform density), or per part: tile:true, wrap:"repeat", remove scale' };
 }
 
 /** Affine UV map of a facet (from its first triangle), extended past the facet. */
@@ -123,7 +124,7 @@ export function coursePeriod(T) {
   return rs.find(([, r]) => r >= best * 0.9)[0];
 }
 const texRef = (p) => (p ? p.side ?? p.texture ?? p.faces?.front ?? null : null);
-function courseCuts(def, built, anchor, skipParts) {
+function courseCuts(def, built, anchor, skipParts, ts = 1) {
   const cuts = [];
   const cache = new Map();
   let ph0 = null;
@@ -136,7 +137,7 @@ function courseCuts(def, built, anchor, skipParts) {
     try { T = built.tex(ref); } catch { return; }
     if (!T || T.ctm) return;
     if (!cache.has(T.key)) cache.set(T.key, coursePeriod(T));
-    const ph = cache.get(T.key);
+    const ph = cache.get(T.key) / ts; // texel period -> model units (= texels in pixel)
     if (!ph) return;
     const off = (y) => { const r = pmod(y, ph); return Math.min(r, ph - r); };
     const y0 = b.min[1] - anchor[1], y1 = b.max[1] - anchor[1];
@@ -174,6 +175,9 @@ export function cohesionCheck(def, built, ctx = {}) {
   if (uw?.missing) issues.push({ id: 'missing_atlas', level: 'error', parts: [], detail: `unwrap is set but canvas ${uw.canvas} has no atlas`, fix: `art_model unwrap {name:"${n}"}` });
   if (!full && faces > 5000) return finish(issues);
   const anchor = ctx.anchor;
+  // smooth: suggestions in metres (u = internal units per reported unit); ts = texels per internal unit
+  const smooth = isSmooth(def), u = smooth ? UNITS_PER_METRE : 1, ts = texelScale(def), unit = smooth ? ' m' : ' px';
+  const toInt = (x) => (smooth && !isInternal(def) ? x * UNITS_PER_METRE : x), out = (x, d = 2) => +(x / u).toFixed(smooth ? Math.max(d, 4) : d);
   const d = densityIssue(def, built.mesh);
   if (d) issues.push(d);
   if (full) {
@@ -182,19 +186,20 @@ export function cohesionCheck(def, built, ctx = {}) {
       const p = def.parts?.[pi] || {};
       let fix = `art_model unwrap {name:"${n}"} (seam moves to the back, ring fit closes it)`;
       const T = typeof built.tex === 'function' && texRef(p) ? (() => { try { return built.tex(texRef(p)); } catch { return null; } })() : null;
-      const rr = Number(p.r ?? p.radius ?? p.r_bottom);
+      const rr = toInt(Number(p.r ?? p.radius ?? p.r_bottom));
       if (T && T.width > 1 && rr > 0) {
-        const k = (2 * Math.PI * rr) / T.width, lo = Math.max(1, Math.floor(k)), hi = Math.ceil(k) === lo ? lo + 1 : Math.ceil(k);
-        fix += ` or r:${((lo * T.width) / (2 * Math.PI)).toFixed(2)} | r:${((hi * T.width) / (2 * Math.PI)).toFixed(2)} (circumference ${(2 * Math.PI * rr).toFixed(2)} px is not a multiple of ${T.width})`;
+        const k = (2 * Math.PI * rr * ts) / T.width, lo = Math.max(1, Math.floor(k)), hi = Math.ceil(k) === lo ? lo + 1 : Math.ceil(k);
+        if (!smooth) fix += ` or r:${((lo * T.width) / (2 * Math.PI)).toFixed(2)} | r:${((hi * T.width) / (2 * Math.PI)).toFixed(2)} (circumference ${(2 * Math.PI * rr).toFixed(2)} px is not a multiple of ${T.width})`;
+        else fix += ` or r:${out((lo * T.width) / (2 * Math.PI * ts))} | r:${out((hi * T.width) / (2 * Math.PI * ts))} (circumference ${out(2 * Math.PI * rr)} m = ${(2 * Math.PI * rr * ts).toFixed(1)} texels is not a multiple of ${T.width} texels)`;
       }
       issues.push({ id: 'front_seam', level: 'error', parts: [partLabel(def, pi)], detail: `texture seam on the visible front (${r.edges} edge${r.edges > 1 ? 's' : ''})`, fix });
     }
-    if (atlasOk && meta?.baked?.pattern_seams?.length) for (const s of meta.baked.pattern_seams) issues.push({ id: 'pattern_seam', level: 'warn', parts: [partLabel(def, s.pi)], detail: `ring of ${s.L} px does not close the ${s.period} px pattern (fit refused)`, fix: `r:${s.suggest_r.join(' | r:')} or unwrap:{bake:{fit_max:0.2}}` });
+    if (atlasOk && meta?.baked?.pattern_seams?.length) for (const s of meta.baked.pattern_seams) issues.push({ id: 'pattern_seam', level: 'warn', parts: [partLabel(def, s.pi)], detail: `ring of ${out(s.L)}${unit} does not close the ${out(s.period)}${unit} pattern (fit refused)`, fix: `r:${s.suggest_r.map((x) => out(x)).join(' | r:')} or unwrap:{bake:{fit_max:0.2}}` });
   }
   const coursed = new Set();
   if (atlasOk && meta?.baked?.courses) for (const pi of meta.baked.courses === true ? (def.parts || []).map((_, i) => i) : meta.baked.courses) coursed.add(pi);
-  const cc = courseCuts(def, built, anchor, coursed);
-  if (cc.cuts.length) issues.push({ id: 'course_cut', level: 'warn', parts: cc.cuts.map((pi) => partLabel(def, pi)), detail: `part heights cut the ${cc.ph} px courses of their texture`, fix: `set h / at.y to multiples of ${cc.ph}, or unwrap:{cohesion:{courses:{h:${cc.ph}}}} with a jointless stone texture` });
+  const cc = courseCuts(def, built, anchor, coursed, ts);
+  if (cc.cuts.length) issues.push({ id: 'course_cut', level: 'warn', parts: cc.cuts.map((pi) => partLabel(def, pi)), detail: `part heights cut the ${out(cc.ph)}${unit} courses of their texture`, fix: `set h / at.y to multiples of ${out(cc.ph)}, or unwrap:{cohesion:{courses:{h:${out(cc.ph)}}}} with a jointless stone texture` });
   const touch = touching(built);
   if (touch.length >= 2) {
     let flat = !atlasOk || !meta?.baked?.cohesion;
