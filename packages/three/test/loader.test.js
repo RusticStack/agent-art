@@ -1,12 +1,12 @@
 // loadAsset: the source kinds, asset.extras, "obey the file" for texture filters, anisotropy on linear textures, dispose.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BoxGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshStandardMaterial, NearestFilter, NearestMipmapNearestFilter, Group, Texture,
+  BoxGeometry, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshStandardMaterial, NearestFilter, NearestMipmapNearestFilter, Group, Texture,
 } from 'three';
 
 vi.mock('three/addons/loaders/GLTFLoader.js', async () => ({ GLTFLoader: (await import('./fakes.js')).FakeGLTFLoader }));
 import { FakeGLTFLoader } from './fakes.js';
-import { isLinearFiltered, loadAsset, readMeta } from '../src/loader.js';
+import { instanceStats, isLinearFiltered, loadAsset, readMeta } from '../src/loader.js';
 import { attachRenderer, detachRenderer } from '../src/registry.js';
 
 /** @type {{ nearest: Texture, linear: Texture, mip: Texture, nmip: Texture, mat: MeshStandardMaterial, geo: BoxGeometry, gltf: any }} */
@@ -160,6 +160,23 @@ describe('loadAsset', () => {
       const a = await loadAsset(new ArrayBuffer(8), { renderer: tracked() });
       expect(a.scene).toBe(b.gltf.scene);
     });
+  });
+
+  it('instancing: InstancedMesh placements count once stored and N times drawn; scene extras reach meta.scene', async () => {
+    FakeGLTFLoader.hooks.build = () => {
+      const g = build({ scene: { mode: 'gpu', sets: 2, instances: 7, zone: 'north' } });
+      const box = new BoxGeometry(1, 1, 1);   // 12 triangles
+      const inst = new InstancedMesh(box, new MeshStandardMaterial(), 6);
+      g.scene.add(inst);
+      g.scene.add(new Mesh(box, new MeshStandardMaterial()));   // a second user of the same geometry: stored once
+      return g;
+    };
+    const a = await loadAsset(new ArrayBuffer(8));
+    expect(a.meta.scene).toEqual({ mode: 'gpu', sets: 2, instances: 7, zone: 'north' });
+    // the build() box (12) + the instanced box (12, 6 copies) + the plain user of that box
+    expect(a.instancing).toEqual({ meshes: 3, instancedMeshes: 1, instances: 6, uniqueTriangles: 24, drawnTriangles: 12 + 72 + 12, drawCalls: 3 });
+    expect(instanceStats(new Group())).toEqual({ meshes: 0, instancedMeshes: 0, instances: 0, uniqueTriangles: 0, drawnTriangles: 0, drawCalls: 0 });
+    expect(readMeta(/** @type {any} */ ({ asset: { extras: { scene: { mode: 'gpu' } } } })).scene).toBeUndefined();   // incomplete: left out
   });
 
   it('dispose() frees geometry, material and textures once, and the extra textures it is given', async () => {

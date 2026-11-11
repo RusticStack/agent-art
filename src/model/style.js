@@ -204,6 +204,14 @@ const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
 const WING = { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', root_x: 'n', pod_r: 'n' };
 const TURRET = { r: 'n', h: 'n', barrel_len: 'n', barrel_r: 'n' };
 const LADDER = { h: 'n', w: 'n' };
+// scene documents (src/scene/expand.js normPlace / normRepeat / repeatFrames / normScatter / normSceneSpec):
+// gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
+// (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
+const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
+const SCENE_PLACE = { gap: 'n', facing: 'v', repeat: SCENE_REPEAT };
+const SCENE_GROUP = { parts: 'parts', repeat: SCENE_REPEAT };
+const SCENE_SCATTER = { min_distance: 'n', clearance: 'n', within: 'vv', avoid: 'scene.avoid', lift: 'n' };
+const SCENE_SPEC = { paths: 'scene.path', regions: 'scene.region', zones: 'scene.region' };
 export const LENGTHS = {
   // builders
   box: BOXLIKE, inset: BOXLIKE, wall: BOXLIKE, floor: BOXLIKE, slab: BOXLIKE, ledge: BOXLIKE, corner: BOXLIKE,
@@ -294,6 +302,8 @@ export const LENGTHS = {
   screen_arm: { reach: 'n', w: 'n', h: 'n' },
   locker_wall: { w: 'n', h: 'n', d: 'n', y: 'n' },
   portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
+  // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
+  model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -420,6 +430,15 @@ export const SETTING_LENGTHS = {
   'export.cull': { rooms: 'export.cull.box', portals: 'export.cull.box', step: 'n', probe: 'n' },
   'export.cull.box': { min: 'v', max: 'v' },
   'export.damage': { texel: 'n' }, // surface length per damage mask texel
+  // scene documents (src/scene/expand.js; converted through LENGTHS model / group / scatter and DEF_LENGTHS scene)
+  scene: SCENE_SPEC,
+  'scene.path': { points: 'vv', width: 'n' },
+  'scene.region': { polygon: 'vv' },
+  'scene.place': { at: 'v', ...SCENE_PLACE },
+  'scene.transform': { at: 'v', cell: 'cell' },
+  'scene.repeat': SCENE_REPEAT,
+  'scene.repeat.kind': { step: 'nv', r: 'n', spacing: 'n', offset: 'n', start: 'n' },
+  'scene.scatter': SCENE_SCATTER,
   // remesh / decimate / boolean / cluster_lod / visibility: in model units already (x scale in meshops)
   mesh_op: { voxel: 'units', max_error: 'units', weld: 'units', step: 'units', probe: 'units', distances: 'units', cells: 'units', occluder: 'units' },
 };
@@ -457,6 +476,14 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
+  scene: ['ground', 'seed'],
+  'scene.path': ['name', 'spline', 'walkable'],
+  'scene.region': ['name'],
+  'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
+  'scene.transform': ['rotate', 'scale', 'turn', 'yaw'],
+  'scene.repeat': ['jitter_turn', 'skip', 'seed'],
+  'scene.repeat.kind': ['count', 'angle', 'face', 'path', 'side'], // ring angle: degrees
+  'scene.scatter': ['name', 'models', 'model', 'count', 'density', 'scale_range', 'on', 'slope_max', 'turn', 'seed', 'walkable'], // density: per 100 m2
 };
 const SL = SETTING_LENGTHS;
 
@@ -487,6 +514,8 @@ function conv(v, kind, k) {
   }
   if (kind === 'path2d') return Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? pt.map((x, i) => (i < 3 && isNum(x) ? Number(x) * k : i === 2 && x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, PATH2D_POINT, k) : x)) : pt)) : v;
   if (kind === 'material') return v && typeof v === 'object' && !Array.isArray(v) ? materialLengths(v, k) : v;
+  if (kind === 'parts') return Array.isArray(v) ? v.map((p) => partToInternal(p, k)) : v; // a scene group's own parts
+  if (kind === 'scene.avoid') return Array.isArray(v) ? v.map((o) => (isObj(o) ? convFields(o, { circle: 'v', polygon: 'vv' }, k) : o)) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
   return v;
 }
@@ -561,7 +590,16 @@ export const DEF_LENGTHS = {
   materials: { expand: true, k: (v, k) => mapVals(v, (m) => materialLengths(m, k)) },
   morphs: { expand: false, k: (v, k, def) => mapVals(v, (m) => (isObj(m) && isObj(m.set) ? { ...m, set: setLengths(def.parts || [], m.set, k) } : m)) },
   unwrap: { expand: false, k: (v, k) => unwrapLengths(v, k) },
+  scene: { expand: true, k: (v, k) => sceneLengths(v, k) },
 };
+/** def.scene (package E1) lengths times k: path points and widths, region and zone polygons. */
+export function sceneLengths(sc, k) {
+  if (!isObj(sc)) return sc;
+  const out = { ...sc };
+  if (Array.isArray(sc.paths)) out.paths = sc.paths.map((p) => objK(p, SL['scene.path'], k));
+  for (const f of ['regions', 'zones']) if (Array.isArray(sc[f])) out[f] = sc[f].map((r) => objK(r, SL['scene.region'], k));
+  return out;
+}
 /**
  * Every length of a definition times k (k = 32: metres -> internal units; k = 1/32: pixel px ->
  * metres). Driven by DEF_LENGTHS: by default the fields an expanded definition converts (expand:
@@ -709,7 +747,7 @@ export const ACTION_ARGS = {
   model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3)
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
-  model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility'], self: ['hold'] },
+  model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
@@ -724,8 +762,8 @@ export const ACTION_ARGS = {
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
-  model_create: { self: ['unwrap'] }, // the definition itself is stored (metres)
-  model_update: { self: ['unwrap'] },
+  model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults
+  model_update: { self: ['unwrap'], not: ['undo'] }, // undo: steps (scene history)
   // interior: cell / deck_h / margin / floor_y / window_gap converted in kitops.js (SETTING_LENGTHS
   // generate.interior); mining_colony / market write pixel models (refused with style "smooth")
   model_generate: { not: ['style', 'class', 'texel_density'], self: ['hull', 'ship', 'merge', 'windows', 'textures', 'height', 'length', 'width', 'street', 'platforms', 'bridges', 'zones'] },

@@ -15,6 +15,7 @@ import { applyMaterial, partForSpec, applySurface, applyTrim, flattenGpu } from 
 import { partMatrix, mirrorMatrices, arrayMatrices, originShift, applyBooleans } from './placement.js';
 import { unit01, paintColor, placeLight, moveLight } from './lights.js';
 import { rigLayout } from './rig.js';
+import { isScene, expandScene } from '../scene/expand.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -26,11 +27,23 @@ export function buildModel(def0, ctx) {
   if (!def0 || !Array.isArray(def0.parts) || !def0.parts.length) throw new Error('model needs parts: [{type:"wall", ...}, ...]');
   // assemblies (ship parts, rooms, kit pieces) and on_hull placements expand to plain parts first
   // (smooth: metres -> internal units, fixed 32 per metre)
-  const def = expandDef(def0);
+  let def = expandDef(def0);
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
-  return ts === curTexelScale() ? buildDef(def0, def, ctx) : withTexelScale(ts, () => buildDef(def0, def, ctx));
+  const run = (fn) => (ts === curTexelScale() ? fn() : withTexelScale(ts, fn));
+  // scene documents (groups, scatter, relative placement): expanded to plain placements first;
+  // the placed models are built once and reused by the instanced build
+  let scene = null;
+  if (isScene(def)) {
+    const r = run(() => expandScene(def, ctx, buildModel, (n) => nestScale(def, ctx, n), unitsPerMetre(def)));
+    def = r.def; scene = r.scene;
+    ctx = { ...ctx, sceneBuilt: r.built };
+  }
+  const out = run(() => buildDef(def0, def, ctx));
+  if (scene && !ctx.nested && scene.markers.length) out.markers = [...(out.markers || []), ...scene.markers.map((k) => ({ ...k, pos: k.pos.map((v, q) => v + out.shift[q]) }))];
+  if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootKeys = [...out.mesh.groups.values()].filter((g) => g.idx.length).map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)); out.scene = scene; }
+  return out;
 }
 function buildDef(def0, def, ctx) {
   if (!ctx.genAware && (def !== def0 || def.parts.some((p) => p && GEN_TYPES.has(p.type)))) ctx = withGen(ctx);
@@ -52,8 +65,8 @@ function buildDef(def0, def, ctx) {
     try {
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
-      const M = partMatrix(p, grid);
-      let mats = mirrorMatrices(p, arrayMatrices(p, M, grid));
+      // scene placements (src/scene/expand.js) arrive with their matrices: one part per placed model
+      let mats = p._matrices ? p._matrices.slice() : mirrorMatrices(p, arrayMatrices(p, partMatrix(p, grid), grid));
       // a placed model in other units (a pixel model with scale != 32 inside smooth, or the reverse):
       // scaled so both are in metres; smooth and default pixel (32 px per metre) nest 1:1
       const nk = type === 'model' && p.model ? nestScale(def, ctx, p.model) : 1;
@@ -77,13 +90,13 @@ function buildDef(def0, def, ctx) {
         const subCtx = { ...ctx, stack: [...stack, def.name, p.model], instances: false, nested: true };
         if (ctx.instances && !ctx.nested && !(layout && layout.nodeOf[i] !== null)) {
           if (!instMeshes.has(p.model)) {
-            const sb = buildModel(sub, subCtx), built = sb.mesh;
+            const sb = ctx.sceneBuilt?.get(p.model) || buildModel(sub, subCtx), built = sb.mesh;
             if (sb.markers) built.markers = sb.markers.map(({ part, node, ...k }) => k);
             built.tagFaces({ ov: partOv.length || modelOv.length ? [...partOv, ...modelOv] : undefined });
             instMeshes.set(p.model, built);
           }
           const built = instMeshes.get(p.model);
-          for (const mm of mats) instances.push({ model: p.model, matrix: mm, mesh: built });
+          for (const [k, mm] of mats.entries()) instances.push({ model: p.model, matrix: mm, mesh: built, ...(p._names ? { name: p._names[k], walkable: p._walkable[k] } : {}) });
           if (built.markers) for (const mm of mats) markers.push(...transformMarkers(built.markers, mm).map((k) => ({ ...k, part: i, instance: p.model })));
           parts.push({ i, type, model: p.model, triangles: built.triangles * mats.length, copies: mats.length, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}) });
           return;
@@ -180,7 +193,7 @@ function buildDef(def0, def, ctx) {
 }
 
 /** Scale of a placed model into this model's units (1 = same style and density, as before). */
-function nestScale(def, ctx, name) {
+export function nestScale(def, ctx, name) {
   let sub;
   try { sub = ctx.getModel(name); } catch { return 1; }
   if (!sub || (!isSmooth(def) && !isSmooth(sub))) return 1;

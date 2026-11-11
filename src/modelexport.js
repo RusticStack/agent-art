@@ -424,3 +424,30 @@ export const MODEL_EXTRA_OPS = {
   },
 };
 
+
+// ---------- scene documents (src/scene): instanced placements ----------
+/**
+ * Scene placements -> one mesh per placed model and one node per (model, walkable) set: mode "gpu"
+ * = EXT_mesh_gpu_instancing (three.js InstancedMesh, one draw call per material), "nodes" = one node per
+ * placement sharing the mesh (engines without GPU instancing). keep(it) filters instances (zones).
+ * -> {meshes, nodes, sets:[{model, node, count, triangles}]}
+ */
+export function sceneInstanceNodes(built, { mode = 'gpu', keep = null, meshBase = 0 } = {}) {
+  const meshes = [], nodes = [], sets = [], meshOf = new Map(), bySet = new Map();
+  for (const it of built.instances) {
+    if (keep && !keep(it)) continue;
+    if (!meshOf.has(it.model)) { meshes.push({ name: it.model, groups: it.mesh.groups.values() }); meshOf.set(it.model, meshBase + meshes.length - 1); }
+    const key = `${it.model}|${it.walkable ? 1 : 0}`;
+    if (!bySet.has(key)) bySet.set(key, { model: it.model, walkable: !!it.walkable, mats: [], names: [], tris: it.mesh.triangles });
+    const s = bySet.get(key);
+    s.mats.push(it.matrix); s.names.push(it.name ?? `${it.model}_${s.mats.length}`);
+  }
+  for (const s of bySet.values()) {
+    const extras = { scene_model: s.model, instances: s.mats.length, names: s.names.slice(0, 200), ...(s.walkable ? { walkable: true } : {}) };
+    const name = `${s.model}${s.walkable ? '_walk' : ''}_set`;
+    if (mode === 'gpu') nodes.push({ ...gpuNode(name, meshOf.get(s.model), { mats: s.mats }, extras), extras });
+    else s.mats.forEach((M, k) => nodes.push({ name: s.names[k], mesh: meshOf.get(s.model), matrix: M, extras: { scene_model: s.model, ...(s.walkable ? { walkable: true } : {}) } }));
+    sets.push({ model: s.model, node: name, count: s.mats.length, triangles: s.tris, ...(s.walkable ? { walkable: true } : {}) });
+  }
+  return { meshes, nodes, sets };
+}

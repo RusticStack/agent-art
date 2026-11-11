@@ -25,7 +25,29 @@ import { peekState } from './registry.js';
  * @property {number} [texel_density] texture pixels per metre
  * @property {string | number} [units] unit of the geometry (metres in the smooth style)
  * @property {string} [generator] asset.generator
+ * @property {SceneMeta} [scene] a scene document (Agent Art places): how its placements were written
  * @property {Record<string, unknown>} extras the raw asset.extras object ({} when absent)
+ */
+
+/**
+ * asset.extras.scene of a scene document: placements written as instance sets.
+ * @typedef {object} SceneMeta
+ * @property {string} mode 'gpu' (EXT_mesh_gpu_instancing: three.js InstancedMesh) | 'nodes' (one node per placement)
+ * @property {number} sets instance sets (one per placed model)
+ * @property {number} instances placements in the file
+ * @property {string} [zone] the zone this file holds (per-zone export)
+ */
+
+/**
+ * What a loaded scene costs: GLTFLoader turns EXT_mesh_gpu_instancing nodes into InstancedMesh, so N placements of one
+ * model are one geometry and one draw call per material.
+ * @typedef {object} InstanceStats
+ * @property {number} meshes mesh objects (an InstancedMesh counts once)
+ * @property {number} instancedMeshes of them, InstancedMesh
+ * @property {number} instances placements drawn by the InstancedMeshes
+ * @property {number} uniqueTriangles triangles stored (each geometry once)
+ * @property {number} drawnTriangles triangles drawn (geometry x instances)
+ * @property {number} drawCalls draw calls (one per mesh and material group)
  */
 
 /**
@@ -33,6 +55,7 @@ import { peekState } from './registry.js';
  * @property {import('three').Group} scene
  * @property {import('three').AnimationClip[]} animations
  * @property {AssetMeta} meta
+ * @property {InstanceStats} instancing what the scene stores and draws (instancing counted honestly)
  * @property {import('three/addons/loaders/GLTFLoader.js').GLTF} gltf The parsed glTF (parser.getDependency for textures a material does not reference).
  * @property {(extraTextures?: Iterable<import('three').Texture>, skip?: ReadonlySet<unknown>) => number} dispose Dispose every geometry,
  *   material and texture of the scene once (plus `extraTextures` the caller took from the parser, except the `skip` set).
@@ -101,7 +124,7 @@ export async function loadAsset(source, opts = {}) {
   if (want > 1) setAnisotropy(gltf.scene, want);
   let disposed = false;
   return {
-    scene: gltf.scene, animations: gltf.animations ?? [], meta, gltf,
+    scene: gltf.scene, animations: gltf.animations ?? [], meta, gltf, instancing: instanceStats(gltf.scene),
     dispose: (extraTextures = [], skip = new Set()) => {
       if (disposed) return 0;   // once: a second call must not free what a new owner may hold
       disposed = true;
@@ -157,7 +180,32 @@ export function readMeta(gltf) {
   if (typeof extras.texel_density === 'number') meta.texel_density = extras.texel_density;
   if (typeof extras.units === 'string' || typeof extras.units === 'number') meta.units = extras.units;
   if (typeof gltf.asset?.generator === 'string') meta.generator = gltf.asset.generator;
+  const sc = /** @type {any} */ (extras.scene);
+  if (sc && typeof sc === 'object' && typeof sc.mode === 'string' && typeof sc.instances === 'number') meta.scene = { mode: sc.mode, sets: Number(sc.sets) || 0, instances: sc.instances, ...(typeof sc.zone === 'string' ? { zone: sc.zone } : {}) };
   return meta;
+}
+
+/**
+ * Count what a scene stores and draws; an InstancedMesh draws its geometry count times in one call per material.
+ * @param {import('three').Object3D} root
+ * @returns {InstanceStats}
+ */
+export function instanceStats(root) {
+  /** @type {Set<unknown>} */
+  const geos = new Set();
+  const out = { meshes: 0, instancedMeshes: 0, instances: 0, uniqueTriangles: 0, drawnTriangles: 0, drawCalls: 0 };
+  root.traverse((o) => {
+    const m = /** @type {any} */ (o);
+    if (!m.isMesh || !m.geometry) return;
+    const g = m.geometry, tris = (g.index ? g.index.count : (g.attributes?.position?.count ?? 0)) / 3;
+    const n = m.isInstancedMesh ? m.count : 1;
+    out.meshes++;
+    if (m.isInstancedMesh) { out.instancedMeshes++; out.instances += n; }
+    if (!geos.has(g)) { geos.add(g); out.uniqueTriangles += tris; }
+    out.drawnTriangles += tris * n;
+    out.drawCalls += Array.isArray(m.material) ? Math.max(1, g.groups?.length ?? 0) : 1;
+  });
+  return out;
 }
 
 /** @param {import('three').WebGLRenderer | undefined} renderer */

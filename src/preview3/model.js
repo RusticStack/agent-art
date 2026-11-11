@@ -153,6 +153,7 @@ function restModel(engine, def, a, h, scale) {
   // GPU-instanced greebles stay instances in the .glb; the camera fit sees them merged, like the software preview
   let mesh = r.built.mesh;
   if (r.built.gpu?.length) { mesh = mesh.clone(); for (const it of r.built.gpu) for (const M of it.mats) mesh.add(it.mesh.clone().transform(M)); }
+  if (r.built.scene && r.built.instances.length) { mesh = mesh.clone(); for (const it of r.built.instances) mesh.add(it.mesh.clone().transform(it.matrix)); } // scene placements: GPU instances in the glb
   const out = { glb: r.glb, mesh };
   cache.set(key, out);
   while (cache.size > 2) cache.delete(cache.keys().next().value);
