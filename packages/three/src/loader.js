@@ -36,6 +36,7 @@ import { peekState } from './registry.js';
  * @property {number} sets instance sets (one per placed model)
  * @property {number} instances placements in the file
  * @property {string} [zone] the zone this file holds (per-zone export)
+ * @property {Record<string, unknown>} [environment] the scene's time of day ({ preset, ...overrides }): pass it to createEnvironment()
  */
 
 /**
@@ -181,7 +182,7 @@ export function readMeta(gltf) {
   if (typeof extras.units === 'string' || typeof extras.units === 'number') meta.units = extras.units;
   if (typeof gltf.asset?.generator === 'string') meta.generator = gltf.asset.generator;
   const sc = /** @type {any} */ (extras.scene);
-  if (sc && typeof sc === 'object' && typeof sc.mode === 'string' && typeof sc.instances === 'number') meta.scene = { mode: sc.mode, sets: Number(sc.sets) || 0, instances: sc.instances, ...(typeof sc.zone === 'string' ? { zone: sc.zone } : {}) };
+  if (sc && typeof sc === 'object' && typeof sc.mode === 'string' && typeof sc.instances === 'number') meta.scene = { mode: sc.mode, sets: Number(sc.sets) || 0, instances: sc.instances, ...(typeof sc.zone === 'string' ? { zone: sc.zone } : {}), ...(sc.environment && typeof sc.environment === 'object' && !Array.isArray(sc.environment) ? { environment: sc.environment } : {}) };
   return meta;
 }
 
