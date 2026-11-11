@@ -16,6 +16,7 @@
 // scatter, DEF_LENGTHS scene).
 import { matMul, mT, mS, mRX, mRY, mRZ, applyP, vec3 } from '../model/math.js';
 import { unitsPerMetre } from '../model/style.js';
+import { groupFacts } from '../atlascount.js';
 import { expandDef } from '../kitparts.js';
 import { PART_DOCS, PART_COMMON } from '../model/registry.js';
 import { knownOptions, nearestOption, unknownMessage } from '../model/options.js';
@@ -419,7 +420,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     const groups = [...sb.mesh.groups.values()].filter((g) => g.idx.length);
     const sockets = new Map();
     for (const [n, s] of Object.entries(subSockets(sub) || {})) if (s && Array.isArray(s.at)) sockets.set(n, vec3(s.at).map((v) => v * nk));
-    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, texKeys: groups.map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)), sockets, nk, scene: isScene(sub), class: sub.class ?? null };
+    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, facts: groups.map(groupFacts), sockets, nk, scene: isScene(sub), class: sub.class ?? null };
     models.set(name, rec);
     if (ck) cache.set(ck, { sb, rec });
     if (rec.scene) sceneNote(name);

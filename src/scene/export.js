@@ -14,13 +14,13 @@ const PLACEMENTS_CAP = 1000;
  * Write the manifest (and zone files). assemble(zone) -> {glb, stats} for one zone (assembleGLB with
  * a zone filter). -> reply fields {scene_manifest, zones?}
  */
-export function sceneExport(def, built, { file, assemble, socketNames = null }) {
+export function sceneExport(def, built, { file, assemble, socketNames = null, atlas = {} }) {
   // socket node names as the export wrote them (exact in smooth, socket_<name> in pixel), in socket marker order
   const sockMarks = (built.markers || []).filter((k) => k.kind === 'socket' && k.data?.socket);
   const nodeOf = new Map(sockMarks.map((k, i) => [`${k.data.placement}|${k.data.model_socket}`, socketNames?.[i] ?? `socket_${k.data.socket}`]));
   const S = built.scene, upm = S.upm, m = (v) => r3(v / upm);
   const base = file.replace(/\.glb$/i, '');
-  const rep = sceneReport(built, def, { issues: false }).summary;
+  const rep = sceneReport(built, def, { issues: false, ...atlas }).summary;
   const zones = [];
   if (S.spec.zones.length && built.instances.length) { // zone files need the instanced build (not instances:false)
     const zoneAt = (x, z) => { const zn = S.spec.zones.find((q) => pointInPoly(x, z, q.poly)); return zn ? zn.name : 'rest'; };

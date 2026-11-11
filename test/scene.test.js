@@ -321,3 +321,34 @@ test('help: the places topic has the ten-step workflow, the call budget, and an 
   assert.ok(r.scene.objects > 130, `${r.scene.objects} objects`);
   assert.equal(r.scene.by_model.lamp, 12);
 });
+
+test('F1 draw-call estimate = what the export writes: primitives and materials, with and without the palette atlas', () => {
+  const e = engine(); kit(e);
+  const M = (v) => v / 32;
+  const POD = { type: 'hull', id: 'pod', name: 'pod', length: M(200), at: [0, M(50), 0], plan: [[0, M(10)], [0.2, M(26)], [0.6, M(28)], [0.85, M(18)], [1, M(4)]], profile: [[0, M(30), M(14)], [0.25, M(48), 0], [0.6, M(52), 0], [0.9, M(30), M(10)], [1, M(20), M(16)]], section: 'soft_box', color: '@base' };
+  e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_small', unwrap: false, livery: 'navy', parts: [POD, { type: 'ship_wing', name: 'wing', at: { anchor: 'pod.bottom' }, root_x: M(26), span: M(100), root: M(70), tip: M(28) }, { type: 'ship_canopy', name: 'canopy', at: { anchor: 'pod.top_front' }, len: M(50), w: M(28), h: M(16) }] });
+  const counts = (g) => ({ primitives: (g.json ?? g).meshes.reduce((s, m) => s + m.primitives.length, 0), materials: (g.json ?? g).materials.length });
+  const check = (name, extra, why) => {
+    const { r, g } = manifest(e, name, extra);
+    const got = counts(g);
+    assert.deepEqual({ instanced: r.draw_calls.instanced, merged: r.draw_calls.merged }, { instanced: got.primitives, merged: got.materials }, `${why}: export reply vs glb`);
+    return got;
+  };
+  // a scene with a liveried ship exports with the palette atlas: the create reply says the same as the glb
+  const c = e.run('model_create', { name: 'fleet', ...SC({ parts: [{ type: 'model', model: 'ship', name: 's1', at: [0, 0, 0] }, { type: 'model', model: 'ship', name: 's2', at: [8, 0, 0] }, { type: 'model', model: 'crate', name: 'c1', at: [-8, 0, 0] }] }) });
+  const atlasCounts = check('fleet', {}, 'atlas');
+  assert.deepEqual({ instanced: c.scene.draw_calls.instanced, merged: c.scene.draw_calls.merged }, { instanced: atlasCounts.primitives, merged: atlasCounts.materials }, 'create reply vs glb (atlas)');
+  assert.ok(atlasCounts.materials <= 3, `plain colours share the atlas: ${atlasCounts.materials} materials`);
+  // the same scene exported without the atlas: every colour is its own material, and the export reply says so
+  const off = check('fleet', { atlas: false }, 'no atlas');
+  assert.ok(off.materials > atlasCounts.materials, `${off.materials} > ${atlasCounts.materials}`);
+  // plain pieces: no atlas, a primitive per colour of each placed model
+  const p = e.run('model_create', { name: 'garden', ...SC({ parts: [{ type: 'model', model: 'tree', name: 't1', at: [3, 0, 0] }, { type: 'model', model: 'tree', name: 't2', at: [6, 0, 0] }, { type: 'model', model: 'bench', name: 'b', at: [0, 0, 5] }] }) });
+  const plain = check('garden', {}, 'plain');
+  assert.deepEqual({ instanced: p.scene.draw_calls.instanced, merged: p.scene.draw_calls.merged }, { instanced: plain.primitives, merged: plain.materials }, 'create reply vs glb (plain)');
+  // a styled project: atlas:true writes the project palette (every role swatch) too
+  e.run('project_create', { name: 'pf', style: 'clean_frontier' });
+  e.run('model_create', { name: 'pf_box', style: 'smooth', unwrap: false, project: 'pf', parts: [{ type: 'box', w: 1, h: 1, d: 1, texture: '@base' }, { type: 'box', w: 0.2, h: 0.2, d: 0.2, at: [0, 1, 0], texture: '@accent' }] });
+  e.run('model_create', { name: 'pf_scene', style: 'smooth', project: 'pf', scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'model', model: 'pf_box', name: 'a', at: [2, 0, 0] }] });
+  check('pf_scene', { atlas: true }, 'project palette atlas');
+});

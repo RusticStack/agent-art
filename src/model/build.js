@@ -18,6 +18,7 @@ import { partMatrix, mirrorMatrices, arrayMatrices, originShift, applyBooleans }
 import { unit01, paintColor, placeLight, moveLight } from './lights.js';
 import { rigLayout } from './rig.js';
 import { isScene, expandScene } from '../scene/expand.js';
+import { groupFacts } from '../atlascount.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -54,7 +55,7 @@ export function buildModel(def0, ctx) {
     if (out.mesh.triangles !== before) out.bevels.notes = [...(out.bevels.notes || []), `bevel:"auto" segments capped at ${cap}: ${before} triangles were over the ${classSpec(def).name} budget (${hi}); now ${out.mesh.triangles}`];
   }
   if (scene && !ctx.nested && scene.markers.length) out.markers = [...(out.markers || []), ...scene.markers.map((k) => ({ ...k, pos: k.pos.map((v, q) => v + out.shift[q]) }))];
-  if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootKeys = [...out.mesh.groups.values()].filter((g) => g.idx.length).map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)); out.scene = scene; }
+  if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
 }
 /**

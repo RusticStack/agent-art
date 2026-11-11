@@ -326,7 +326,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     ...(smooth ? exportSockets(def, built) : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
-    ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false }).summary } : {}),
+    ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false, ...sceneAtlas(engine, stored) }).summary } : {}),
   };
 }
 /**
@@ -579,6 +579,11 @@ function paletteOf(engine, def) {
   });
   return walk(def.parts);
 }
+/** Atlas options of a scene's draw-call estimate: what its export does (atlas: the export arg, else paletteOf; palette: the project's). */
+function sceneAtlas(engine, def, arg) {
+  const atlas = arg === undefined ? paletteOf(engine, def) : !!arg;
+  return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
+}
 /** Model-level options kept on create/update (besides name and parts). */
 export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface'];
 /**
@@ -638,7 +643,7 @@ function applyPatch(def, a) {
 const PATCH_NOTES = [];
 
 // ---------- scene checks: every printed fix is checked in memory first; results cached by content ----------
-const SCENE_CHECK_VERSION = 'e1.2';
+const SCENE_CHECK_VERSION = 'e1.3';
 const SCENE_CHECKS = new Map(); // model name -> {hash, rep, done}
 /** Content hash of a scene: its definition and every model it places (recursively). */
 function sceneHash(engine, def) {
@@ -679,7 +684,7 @@ function sceneRun(engine, def, { built = null, want = (r) => r.issues.slice(0, 3
   let fresh = false;
   if (!ent) {
     built = built || build(engine, def, { instances: true, sceneCache: cache });
-    ent = { hash, rep: sceneReport(built, def, { full: true }), done: new Map() };
+    ent = { hash, rep: sceneReport(built, def, { full: true, ...sceneAtlas(engine, def) }), done: new Map() };
     fresh = true;
   }
   const list = want(ent.rep);
@@ -1168,7 +1173,7 @@ export const MODEL_OPS = {
     }
     fs.writeFileSync(file, glb);
     // scenes: the stream manifest <name>.scene.json, and one glb per named zone
-    const sceneOut = built.scene ? sceneExport(def, built, { file, socketNames, assemble: (zone) => assembleGLB(this, def, { normal, scale, up: a.up, file, args: a, zone, ...(a.bump !== undefined ? { bump: a.bump } : {}) }) }) : null;
+    const sceneOut = built.scene ? sceneExport(def, built, { file, socketNames, atlas: sceneAtlas(this, def, a.atlas), assemble: (zone) => assembleGLB(this, def, { normal, scale, up: a.up, file, args: a, zone, ...(a.bump !== undefined ? { bump: a.bump } : {}) }) }) : null;
     if (ext) ext.after();
     if (v2) for (const [f, buf] of v2.side) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); }
     if (dmg) dmg.after();
