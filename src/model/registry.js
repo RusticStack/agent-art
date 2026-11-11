@@ -12,6 +12,7 @@ import { block, wedge, plane } from './box.js';
 import { cylinder, lathe } from './round.js';
 import { extrude, shape } from './outline.js';
 import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
+import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
 import { unknownOptions, unknownMessage } from './options.js';
 
@@ -31,6 +32,7 @@ export const BUILDERS = {
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
 BUILDERS.cone = (a, ctx) => cylinder({ r_top: 0, ...a }, ctx);
+BUILDERS.airfoil = airfoil;
 // loft v2 (P1.4) when the part has sections, a spine or a named section shape; the old two-section loft otherwise
 BUILDERS.loft = (a, ctx) => {
   if (a.sections !== undefined || a.spine !== undefined || a.shape !== undefined) return loft2(a, ctx);
@@ -84,6 +86,7 @@ export const PART_DOCS = {
   dome: 'r,h?:r,sphere?,rings?:4,segments?:12',
   rock: 'w?:64,h?:40,d?,seed?,detail?:1..3,rough?:0.25,flat_top?:0.15 (faceted boulder / outcrop for anchors)',
   wing_panel: 'span?:48,root?:40,tip?,sweep?,thick?:4,tip_thick?,dihedral?:0 (90 = fin),section?:hex|diamond|flat, bevel? (edges)',
+  airfoil: 'one lofted wing panel with a real section (ship_wing builds these): span,root,tip | chord:[[s,len]],sweep?:25 deg | le:[[s,z]],thickness?:0.11 (t/c, min 0.04),tip_thickness?,section?:symmetric|cambered|flat_bottom|lens|wedge|hex,dihedral?,twist?,tip_shape?:square|rounded|raked,tip_size?,s?:[s0,s1],c?:[c0,c1] (span / chord window)',
   catwalk: 'len?:96 (along z),w?:40,deck?:2,texture? (default see-through grate),rails?:both|left|right|none,rail_h?:34,post_every?:32,kick?:true',
   landing_pad: 'w?:192,h?:4,round?,mark?:"H"|"07",lights?:8,color?,line?,hazard?,light_color?',
   decal: 'kind?:text|logo|arrow|chevrons|stripes, text?, font?:3x5|5x7|7x9, px?:0.5 (model px per decal pixel), color?, color2? (stripes / second colour), bg?, dir?:left|right|up|down (arrow), count?:3 (chevrons), len? (stripes), stencil? (stencil bridges), glow? (emissive): one alpha-cut quad facing +z, place it 0.2 px off a surface',

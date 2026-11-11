@@ -29,4 +29,6 @@ export const CHECKS = [
   openMesh,
   style,
 ];
-export const CHECK_IDS = CHECKS.map((c) => c.id);
+/** The checks every model gets (the default list); ALL_CHECK_IDS adds the project-only style check. */
+export const ALL_CHECK_IDS = CHECKS.map((c) => c.id);
+export const CHECK_IDS = ALL_CHECK_IDS.filter((id) => id !== 'style');

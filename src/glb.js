@@ -48,7 +48,7 @@ export function referencedAlpha(tex, prims) {
 const pow2 = (v) => { let p = 1; while (p < v) p *= 2; return p; };
 
 /** Pack small image-mapped textures (UVs inside 0..1, or 1x1 colours) into one atlas. */
-function buildAtlas(meshes, maxSize = 256) {
+function buildAtlas(meshes, maxSize = 256, palette = null) {
   const users = new Map();
   for (const m of meshes) for (const p of m.prims) {
     const k = p.tex.key;
@@ -58,13 +58,19 @@ function buildAtlas(meshes, maxSize = 256) {
     if (p.overlay || p.tex.material || p.morphs || p.skin) { u.ok = false; continue; } // decal shells keep their own texture (TEXCOORD_1); glass/opacity keep their own material; morph targets / skin weights keep their own primitive
     if (p.tex.width * p.tex.height > 1) for (const v of p.uv) if (v < -1e-4 || v > 1 + 1e-4) { u.ok = false; break; }
   }
-  const items = [...users.values()].filter((u) => u.ok && u.tex.width <= maxSize && u.tex.height <= maxSize);
-  if (items.length < 2) return 0;
+  // G1 project palette (["#rrggbb", ..] in project role order): every role swatch at a fixed texel (rows of
+  // PAL_ROW cells of 3 px from the top-left), used or not, so every model of a project shares one layout
+  const PAL_ROW = 10;
+  const pal = (palette || []).map((hex) => { const u = users.get(`color:${hex}`); return u && u.ok ? u : { tex: { key: `color:${hex}`, width: 1, height: 1, data: Uint8ClampedArray.from([...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), 255]) }, prims: [] }; });
+  const items = [...users.values()].filter((u) => u.ok && u.tex.width <= maxSize && u.tex.height <= maxSize && !pal.includes(u));
+  if (items.length + pal.length < 2) return 0;
   items.sort((a, b) => b.tex.height - a.tex.height);
-  const area = items.reduce((s, u) => s + (u.tex.width + 2) * (u.tex.height + 2), 0);
-  const W = pow2(Math.max(Math.ceil(Math.sqrt(area)), ...items.map((u) => u.tex.width + 2)));
-  let x = 0, y = 0, rowH = 0;
-  for (const u of items) {
+  pal.forEach((u, i) => { u.x = (i % PAL_ROW) * 3; u.y = Math.floor(i / PAL_ROW) * 3; });
+  const area = [...pal, ...items].reduce((s, u) => s + (u.tex.width + 2) * (u.tex.height + 2), 0);
+  const W = pow2(Math.max(Math.ceil(Math.sqrt(area)), ...items.map((u) => u.tex.width + 2), pal.length ? PAL_ROW * 3 : 0));
+  let x = 0, y = pal.length ? Math.ceil(pal.length / PAL_ROW) * 3 : 0, rowH = 0;
+  items.unshift(...pal);
+  for (const u of items.slice(pal.length)) {
     const w = u.tex.width + 2, h = u.tex.height + 2;
     if (x + w > W) { x = 0; y += rowH; rowH = 0; }
     u.x = x; u.y = y; x += w; rowH = Math.max(rowH, h);
@@ -180,7 +186,7 @@ export function writeGLB(scene, opts = {}) {
   const scale = Number(opts.scale ?? 32);
   if (!(scale > 0)) throw new Error('scale (px per unit) must be > 0');
   const meshes = scene.meshes.map((m) => ({ name: m.name, prims: [...m.groups].filter((g) => g.idx.length).map(weld) }));
-  const atlased = opts.atlas ? buildAtlas(meshes) : 0;
+  const atlased = opts.atlas ? buildAtlas(meshes, 256, opts.palette ?? null) : 0;
 
   const bin = [];
   let binLen = 0;

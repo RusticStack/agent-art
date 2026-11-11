@@ -31,6 +31,7 @@ import { parseColor, toHex } from './color.js';
 import { CLASSES, CLASS_NAMES, isSmooth, UNITS_PER_METRE } from './model/style.js';
 import { AUTO_FLOOR_M, AUTO_REL, AUTO_SEGMENTS } from './model/bevel.js';
 import { nearestOption } from './model/options.js';
+import { SCHEMES, liveryCheck, VALUE_RULES } from './shipkit.js';
 
 export const STYLE_VERSION = 1;
 /** Colour roles (V1's livery roles base, secondary, accent, marking, emissive, trim, glass, metal are all here). */
@@ -124,12 +125,12 @@ export const PRESETS = {
     notes: 'Premium orbital corporate design: white and pale grey shells, blue trim lines, a thin gold accent, sleek tapered forms, very little surface detail.',
   }),
   industrial_utility: preset({
-    roles: { base: '#b4b8bc', secondary: '#2a2c2f', accent: '#f2c018', dark: '#1a1b1d', trim: '#7c8187', metal: '#8f959c', marking: '#111214', glass: '#8fb8c8', emissive: '#ffd35a', warning: '#e8611c' },
+    roles: { base: '#bdc1c5', secondary: '#2a2c2f', accent: '#f2c018', dark: '#1a1b1d', trim: '#7c8187', metal: '#8f959c', marking: '#111214', glass: '#8fb8c8', emissive: '#ffd35a', warning: '#e8611c' },
     language: 'industrial', bevel: 'chamfer', sections: ['chamfered_box', 'box', 'hex'], taper: 0, density: 1.6, corner: 0.25, accent_share: [0.01, 0.2], wear: 'light',
     notes: 'Clean working machinery: light grey housings, black frames, yellow safety accents, chamfered boxy forms, visible bolts and handles. Maintained, never rusty.',
   }),
   military_matte: preset({
-    roles: { base: '#7d8270', secondary: '#4a4f43', accent: '#c8321f', dark: '#24261f', trim: '#5f6457', metal: '#6e7378', marking: '#d9d6c4', glass: '#5c7a7a', emissive: '#ff8a3d', warning: '#e0b23a' },
+    roles: { base: '#383c30', secondary: '#959a85', accent: '#c8321f', dark: '#1e2019', trim: '#5f6457', metal: '#6e7378', marking: '#d9d6c4', glass: '#5c7a7a', emissive: '#ffa860', warning: '#e0b23a' },
     language: 'angular', bevel: 'chamfer', sections: ['chamfered_box', 'wedge', 'hex'], taper: 0.15, density: 1.3, corner: 0.25, accent_share: [0.01, 0.08],
     materials: {
       paint: { metal: [0, 0.2], rough: [0.6, 0.95], roles: PAINT },
@@ -139,13 +140,13 @@ export const PRESETS = {
       glass: { glass: true, opacity: [0.3, 0.7], metal: [0, 0.1], rough: [0, 0.25], roles: ['glass'] },
       emissive: { emissive: true, metal: [0, 0.1], rough: [0.3, 0.8], roles: ['emissive'] },
     },
-    notes: 'Matte military hardware: olive-grey plates, darker frames, a small red accent, angular chamfered forms, stencilled markings. Kept in service, not wrecked.',
+    notes: 'Matte military hardware: dark olive-grey plates, lighter grey-green frames, a small red accent, angular chamfered forms, stencilled markings. Kept in service, not wrecked.',
   }),
 };
 export const PRESET_NAMES = Object.keys(PRESETS);
 
 // ---------- validation ----------
-const TOP_KEYS = ['preset', 'roles', 'ranges', 'accent_share', 'liveries', 'materials', 'shape', 'density', 'budgets', 'texel_density', 'wear', 'naming', 'notes'];
+const TOP_KEYS = ['preset', 'roles', 'ranges', 'accent_share', 'liveries', 'materials', 'shape', 'density', 'budgets', 'texel_density', 'wear', 'naming', 'notes', 'contrast'];
 const SHAPE_KEYS = ['language', 'bevel', 'corner_radius_m', 'sections', 'taper'];
 const MATERIAL_KEYS = ['metal', 'rough', 'roles', 'glass', 'opacity', 'emissive'];
 const RANGE_KEYS = ['L', 'C', 'hue'];
@@ -283,6 +284,7 @@ export function normProjectStyle(input, prev = null) {
   }
   if (input.texel_density !== undefined) s.texel_density = classPatch(s.texel_density, input.texel_density, 'texel_density', (x, w) => num(x, `${w} (px per metre)`, 16, 8192));
   if (input.wear !== undefined) { nameOk(input.wear, WEAR, 'wear'); s.wear = input.wear; }
+  if (input.contrast !== undefined) { nameOk(input.contrast, ['check', 'accept'], 'contrast'); if (input.contrast === 'accept') s.contrast = 'accept'; else delete s.contrast; }
   if (input.naming !== undefined) { if (!isObj(input.naming)) throw new Error('style: naming must be {parts?, sockets?} (short text)'); keysOk(input.naming, NAMING_KEYS, 'naming'); for (const [k, v] of Object.entries(input.naming)) s.naming[k] = String(v).slice(0, 160); }
   if (input.notes !== undefined) {
     const n = String(input.notes ?? '');
@@ -298,6 +300,20 @@ export function normProjectStyle(input, prev = null) {
   return s;
 }
 
+/**
+ * V1's value / contrast rules (shipkit.js VALUE_RULES, the one source of the numbers) on the project roles
+ * and on every livery: [text with the fix as a style patch]. Empty when style.contrast is "accept".
+ */
+export function styleWarnings(s) {
+  if (s.contrast === 'accept') return [];
+  const out = [];
+  const tables = [[null, s.roles], ...Object.entries(s.liveries || {}).map(([n, L]) => [n, { ...s.roles, ...L.roles }])];
+  for (const [n, roles] of tables) for (const w of liveryCheck(roles)) {
+    const [role, hex] = Object.entries(w.fix)[0];
+    out.push(`${n ? `livery ${n}: ` : 'project '}${w.text.replace(/^livery /, '').split('. Fix:')[0]}. Fix: art_project update {style:{${n ? `liveries:{${n}:{roles:{${role}:"${hex}"}}}` : `roles:{${role}:"${hex}"}`}}} (or style:{contrast:"accept"} for a deliberate low-contrast look; rules: ${Object.entries(VALUE_RULES).map(([k, v]) => `${k} ${v}`).join(', ')})`);
+  }
+  return out;
+}
 /** Active role table: the project's roles, with a livery's roles over them. */
 export function rolesFor(style, livery = null) {
   return livery && style.liveries?.[livery] ? { ...style.roles, ...style.liveries[livery].roles } : { ...style.roles };
@@ -306,11 +322,11 @@ export function rolesFor(style, livery = null) {
  * Every colour the project names, for matching built colours to roles: [{hex, role, livery}] (active
  * table first, then every livery's own roles).
  */
-export function paletteOf(style, livery = null) {
+export function paletteOf(style, livery = null, active = null) {
   const out = [];
   const seen = new Set();
   const push = (hex, role, lv) => { const k = `${hex}|${role}`; if (seen.has(k)) return; seen.add(k); out.push({ hex, role, livery: lv }); };
-  for (const [role, hex] of Object.entries(rolesFor(style, livery))) push(hex, role, livery);
+  for (const [role, hex] of Object.entries(active ?? rolesFor(style, livery))) push(hex, role, livery);
   for (const [n, L] of Object.entries(style.liveries || {})) for (const [role, hex] of Object.entries(L.roles)) push(hex, role, n);
   return out;
 }
@@ -361,6 +377,21 @@ function badRole(ref, style, livery) {
 }
 const MEMO = new WeakMap();
 /**
+ * The role table a model builds with: the project roles; a project livery (livery:"<name>" or
+ * livery:{scheme:"<name>"}) over them; a V1 ship scheme named explicitly (livery:"navy") over them;
+ * explicit V1 role values (livery:{accent:"#.."}) win over all. -> {roles, livery (project livery
+ * name | null), scheme (a V1 scheme | null), dropScheme}.
+ */
+export function activeRoles(st, lv) {
+  const o = isObj(lv) ? lv : typeof lv === 'string' ? { scheme: lv } : {};
+  const name = typeof o.scheme === 'string' ? o.scheme : null;
+  const livery = name && st.liveries?.[name] ? name : null;
+  const scheme = !livery && name && SCHEMES[name] ? name : null;
+  const roles = { ...rolesFor(st, livery), ...(scheme ? SCHEMES[scheme] : {}) };
+  if (isObj(lv)) for (const k of ROLES) if (typeof lv[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(lv[k])) roles[k] = lv[k].toLowerCase();
+  return { roles, livery, scheme, dropScheme: !!(isObj(lv) && livery) };
+}
+/**
  * The definition as the build sees it in its project: role colours resolved (the model's livery,
  * livery:"<name>", over the project roles), the project's bevel on smooth bevel-able parts without
  * one, the project's texel density when the model sets none. The stored definition is not changed.
@@ -370,11 +401,12 @@ const MEMO = new WeakMap();
 export function resolveDef(def, P) {
   if (!P || !def || !Array.isArray(def.parts)) return { def, info: null };
   const st = P.style;
-  const livery = typeof def.livery === 'string' && st.liveries?.[def.livery] ? def.livery : null;
-  const key = `${P.name}|${st.revision}|${JSON.stringify(st.roles)}|${livery}`;
+  const key = `${P.name}|${st.revision}|${JSON.stringify(st.roles)}|${JSON.stringify(def.livery ?? null)}`;
   const hit = MEMO.get(def);
   if (hit && hit.key === key) return hit.out;
-  const roles = rolesFor(st, livery);
+  // (a definition resolved once keeps its table: its livery scheme was folded into _project_roles)
+  const act = def._project_roles ? { ...activeRoles(st, def.livery), roles: { ...def._project_roles }, dropScheme: false } : activeRoles(st, def.livery);
+  const { roles, livery } = act;
   let nRoles = 0;
   const used = new Set();
   const res = (s) => {
@@ -395,14 +427,40 @@ export function resolveDef(def, P) {
     if (bev && BEVEL_PART_TYPES.has(q.type) && q.bevel === undefined && q.boolean === undefined && q.holes === undefined && q.broken === undefined && q.voxel === undefined && q.style === undefined && !q.hard) { q = q === p ? { ...p } : q; q.bevel = { ...bev }; nBev++; }
     return q;
   });
-  const out = { ...def, parts };
+  // _project_roles: the active role table, read by V1's ship pass (shipkit.js liveryOf: the project as the
+  // default livery) and by the style check; a V1 livery object naming a project livery as its scheme
+  // keeps its explicit values without the scheme V1 does not know
+  const out = { ...def, parts, _project_roles: roles };
+  if (act.dropScheme) { const { scheme: _s, ...rest } = def.livery; out.livery = rest; } // eslint-disable-line no-unused-vars
   if (isObj(def.materials)) out.materials = walk(def.materials, res);
   let texel = null;
   if (smooth && def.texel_density === undefined && st.texel_density?.[cls] !== undefined && st.texel_density[cls] !== CLASSES[cls].texel_density) { out.texel_density = st.texel_density[cls]; texel = st.texel_density[cls]; }
-  const changed = nRoles || nBev || texel !== null || out.materials !== def.materials;
-  const r = { def: changed ? out : def, info: { project: P.name, preset: st.preset, revision: st.revision, livery, roles: nRoles, used: [...used].sort(), bevels: nBev, bevel: smooth ? (st.shape?.bevel ?? 'crisp') : null, texel } };
+  const r = { def: out, info: { project: P.name, preset: st.preset, revision: st.revision, livery: livery ?? act.scheme ?? null, roles: nRoles, used: [...used].sort(), bevels: nBev, bevel: smooth ? (st.shape?.bevel ?? 'crisp') : null, texel } };
   MEMO.set(def, { key, out: r });
   return r;
+}
+/**
+ * Export option for the palette atlas of a model in a styled project: {palette:[hex]} = every project role
+ * colour, then every livery's own colours, in a fixed order (glb.js puts each swatch at the same texel in
+ * every model of the project), or {} outside one.
+ */
+export function atlasPalette(engine, def) {
+  const P = projectOf(engine, def);
+  if (!P) return {};
+  return { palette: [...new Set(paletteOf(P.style).map((x) => x.hex))] };
+}
+/**
+ * Every stored model carries a link to its engine's projects (an enumerable symbol: JSON never sees it,
+ * copies and toInternal keep it), so the expansion (kitparts.js EXPAND_HOOKS: preExpand) resolves a model
+ * in a styled project on every path, not only through modelops build: V1's ship pass then sees the
+ * project roles (def._project_roles) and never an unresolved "@dark".
+ */
+export const PROJECTS = Symbol('agent-art.projects');
+export function linkProjects(engine, def) { if (def && typeof def === 'object' && engine?.projects) def[PROJECTS] = engine.projects; return def; }
+export function preExpand(def) {
+  if (!def || typeof def !== 'object' || !def[PROJECTS] || typeof def.project !== 'string') return def;
+  const p = def[PROJECTS].get(def.project);
+  return p && isObj(p.style) ? resolveDef(def, { name: p.name, style: p.style }).def : def;
 }
 /** resolveDef for a model in the engine (identity when it is in no styled project). */
 export function styledDef(engine, def) {
@@ -433,8 +491,8 @@ export const OFF_DE = 25;
  * variant = inside the range of its nearest role (a lighter or darker shade of it); else why says
  * what is out (L*, chroma or hue) and dE the distance to the nearest role.
  */
-export function placeColour(style, hex, livery = null) {
-  const pal = paletteOf(style, livery);
+export function placeColour(style, hex, livery = null, active = null) {
+  const pal = paletteOf(style, livery, active);
   const ex = pal.find((x) => x.hex === hex);
   if (ex) return { role: ex.role, livery: ex.livery, exact: true, variant: true, dE: 0 };
   let best = null;
@@ -465,8 +523,8 @@ export function styleLine(engine, def, triangles) {
   const budget = st.budgets.triangles[cls];
   if (isSmooth(def) && Number.isFinite(triangles)) bits.push(`${triangles}/${budget} triangles${triangles > budget ? ' (OVER the project budget)' : ''}`);
   const off = [];
-  for (const c of rawColours(def)) { const pc = placeColour(st, c.hex, info.livery); if (!pc.variant && !off.some((o) => o.hex === c.hex)) off.push({ ...c, near: pc.role }); }
-  if (typeof def.livery === 'string' && !info.livery) bits.push(`livery "${def.livery}" is not a project livery (${Object.keys(st.liveries).join(', ') || 'none'})`);
+  for (const c of rawColours(def)) { const pc = placeColour(st, c.hex, null, activeRoles(st, def.livery).roles); if (!pc.variant && !off.some((o) => o.hex === c.hex)) off.push({ ...c, near: pc.role }); }
+  if (typeof def.livery === 'string' && !info.livery) bits.push(`livery "${def.livery}" is neither a project livery (${Object.keys(st.liveries).join(', ') || 'none'}) nor a ship scheme`);
   const tail = off.length ? `; ${off.length} raw colour${off.length === 1 ? '' : 's'} off the palette (${off.slice(0, 3).map((o) => `${o.hex} on ${JSON.stringify(o.part)}, nearest @${o.near}`).join('; ')}): art_asset critique lists the fix` : '';
   return `project "${P.name}" style ${st.preset} r${st.revision}: ${bits.join(', ')}${tail}`;
 }

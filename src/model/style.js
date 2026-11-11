@@ -219,6 +219,8 @@ const ROOM = { h: 'n', openings: 'room_openings', core_r: 'n', cell: 'n' }; // c
 const ENGINE = { r: 'n', len: 'n', length: 'n', nozzle_len: 'n' };
 const WING = { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', root_x: 'n', pod_r: 'n' };
 const TURRET = { r: 'n', h: 'n', barrel_len: 'n', barrel_r: 'n' };
+// V1 ship parts (shipwing.js airfoil, kitship.js ship_*): chord / le knots [[s, length]] (s = span fraction)
+const AIRFOIL = { span: 'n', root: 'n', tip: 'n', chord: [1], le: [1], tip_size: 'n' };
 const LADDER = { h: 'n', w: 'n' };
 // scene documents (src/scene/expand.js normPlace / normRepeat / repeatFrames / normScatter / normSceneSpec):
 // gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
@@ -258,6 +260,7 @@ export const LENGTHS = {
   dome: { r: 'n', h: 'n', ...ROUND2D }, // corner_radius / tolerance reach its computed profile (dome builds through revolve)
   rock: { w: 'n', h: 'n', d: 'n' },
   wing_panel: { span: 'n', root: 'n', chord: 'n', tip: 'n', sweep: 'n', thick: 'n', tip_thick: 'n', bevel: 'bevel' },
+  airfoil: AIRFOIL,
   catwalk: { len: 'n', d: 'n', w: 'n', deck: 'n', rail_h: 'n', post_every: 'n' },
   landing_pad: { w: 'n', h: 'n' },
   decal: { px: 'n' },
@@ -322,6 +325,11 @@ export const LENGTHS = {
   screen_arm: { reach: 'n', w: 'n', h: 'n' },
   locker_wall: { w: 'n', h: 'n', d: 'n', y: 'n' },
   portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
+  ship_wing: { ...AIRFOIL, root_x: 'n' }, ship_fin: { ...AIRFOIL, root_x: 'n' },
+  ship_gear: { h: 'n', r: 'n', ground: 'n', ship_len: 'n', foot_size: 'n', door_w: 'n', door_d: 'n' },
+  gear_set: { ground: 'n', ship_len: 'n', r: 'n', legs: 'vv', cg: 'n' },
+  ship_engine: { r: 'n', len: 'n', nozzle_len: 'n', standoff: 'n' },
+  ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
 };
@@ -406,8 +414,15 @@ export const NOT_LENGTH = {
   glazing: ['hull', 't', 'u', 'cols', 'rows'],
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
+  // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
+  airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
+  ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],
+  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch'],
+  gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed'],
+  ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare'],
+  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull'],
 };
-for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
+for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */
 export function classified(type, key) {
   return !!(LENGTHS[type] && LENGTHS[type][key] !== undefined) || key in COMMON || NOT_LENGTH_COMMON.includes(key) || (NOT_LENGTH[type] || []).includes(key);
@@ -513,7 +528,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { at: 'v', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material' };
+export const COMMON = { at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material' };
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -521,6 +536,8 @@ function conv(v, kind, k) {
   const s = (x) => (isNum(x) ? Number(x) * k : x);
   if (kind === 'n') return isNum(v) ? Number(v) * k : v;
   if (kind === 'v' || kind === 'nv') return Array.isArray(v) ? v.map(s) : s(v);
+  // a placement: [x,y,z] | {anchor:"wing_l.tip", offset?:[x,y,z]} (shipkit.js anchors; the offset is a length)
+  if (kind === 'at') return Array.isArray(v) ? v.map(s) : v && typeof v === 'object' && Array.isArray(v.offset) ? { ...v, offset: v.offset.map(s) } : s(v);
   if (kind === 'vv') return Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map(s) : s(r))) : v;
   if (Array.isArray(kind)) return Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map((x, i) => (kind.includes(i) ? s(x) : x)) : r)) : v;
   if (kind === 'bevel') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? { ...v, ...(v.width !== undefined ? { width: s(v.width) } : {}) } : v;
@@ -817,7 +834,7 @@ export const ACTION_ARGS = {
   // counts and a time budget; no lengths in (the critique's own lengths are in the model's unit)
   // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
   // reply, the rebuild callback; never typed by the agent)
-  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at'] },
+  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle'] }, // projectStyle: G1, the model's project style (internal)
   asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
   // art_project brief / review (G1, src/projectreview.js): a project name, a page offset, model names,
   // a renderer, an image size in px, a sheet flag; the review reads models but takes no lengths
@@ -838,10 +855,12 @@ export const ACTION_ARGS = {
 export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
+    'livery', 'surface', // colour roles and the surface look (shipkit.js; livery may name a G1 project livery): no lengths
+    '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'critique', // art_asset allow: {allow:{floating:[part names], style:[finding kinds]}} (names, no lengths)
-    'livery', // G1: a project livery name (colour roles), no lengths
+    '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);

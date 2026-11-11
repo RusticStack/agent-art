@@ -28,7 +28,7 @@
 // change other issues (it joins two floating parts, hides sharp edges, turns a graze into a seat),
 // and then the score follows what is left. The verdict follows the worst issue left: any error fail, any warning
 // needs_work, else pass.
-import { CHECKS, CHECK_IDS } from './checks/index.js';
+import { CHECKS, CHECK_IDS, ALL_CHECK_IDS } from './checks/index.js';
 import { critiqueSpec } from './spec.js';
 import { CLASS_NAMES as CLASSES } from '../../model/style.js'; // (the P0.1 classes; older aliases are accepted, not listed)
 import { critiqueContext } from './context.js';
@@ -65,16 +65,16 @@ const GROW = { ...MAGNITUDE, sharp_edges: 'share' };
 export function checkIds(want) {
   if (want === undefined || want === null) return CHECK_IDS;
   const list = [].concat(want).flatMap((s) => String(s).split(',')).map((s) => s.trim()).filter(Boolean);
-  const bad = list.filter((id) => !CHECK_IDS.includes(id));
-  if (bad.length) throw new Error(`critique: unknown check ${bad.map((b) => `"${b}"`).join(', ')} (checks: ${CHECK_IDS.join(', ')})`);
+  const bad = list.filter((id) => !ALL_CHECK_IDS.includes(id));
+  if (bad.length) throw new Error(`critique: unknown check ${bad.map((b) => `"${b}"`).join(', ')} (checks: ${CHECK_IDS.join(', ')}) or "style" (a model in a styled art_project)`);
   if (!list.length) throw new Error(`critique: checks is empty (checks: ${CHECK_IDS.join(', ')})`);
-  return CHECK_IDS.filter((id) => list.includes(id));
+  return ALL_CHECK_IDS.filter((id) => list.includes(id));
 }
 
 /** The checks a critique runs by default: all, but the style check only for a smooth model in a styled project (G1). */
 export function defaultIds(def0, opts = {}) {
   const styled = !!opts.projectStyle && critiqueSpec(def0, { style: opts.style, class: opts.class }).style === 'smooth';
-  return styled ? CHECK_IDS : CHECK_IDS.filter((id) => id !== 'style');
+  return styled ? ALL_CHECK_IDS : CHECK_IDS;
 }
 
 /** The definition with an art_model update {set} applied (the same rules as art_model update). */

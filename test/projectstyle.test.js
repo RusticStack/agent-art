@@ -319,7 +319,8 @@ test('style check: texel density far off the project fails; the fix sets the pro
 
 test('every finding kind is documented and has a fixture above', () => {
   assert.deepEqual(STYLE_KINDS, ['off_palette', 'value_range', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel']);
-  const help = helpText({ topic: 'asset' });
+  const help = helpText({ topic: '3d', section: 'project-style' });
+  assert.match(helpText({ topic: "asset" }), /- style: art_help 3d project-style/);
   for (const k of STYLE_KINDS) assert.match(help, new RegExp(k), `asset help names ${k}`);
 });
 
@@ -437,5 +438,65 @@ test('tool schema: art_project brief / review, style and offset; help section pr
   const h = helpText({ topic: '3d', section: 'project-style' });
   assert.match(h, /^PROJECT STYLE/);
   assert.match(h, /Example: art_project \{action:"create", name:"outpost", style:"clean_frontier"\}/);
-  assert.ok(h.length < 4500, `section ${h.length} chars`);
+  assert.ok(h.length < 6500, `section ${h.length} chars`);
+});
+
+// ---------- V1 liveries read the project style (follow-up on src/shipkit.js) ----------
+test('V1 ship liveries: project roles are the default livery, a named scheme and explicit livery values win', async () => {
+  const { liveryOf, SCHEMES } = await import('../src/shipkit.js');
+  const s = normProjectStyle('clean_frontier');
+  // shipkit.js liveryOf: the project table as the default, explicit values over it
+  assert.equal(liveryOf(undefined, s.roles).roles.base, s.roles.base);
+  assert.equal(liveryOf(undefined, s.roles).scheme, 'project');
+  assert.equal(liveryOf({ accent: '#123456' }, s.roles).roles.accent, '#123456');
+  assert.equal(liveryOf('navy', s.roles).roles.base, SCHEMES.navy.base);
+  assert.equal(liveryOf(undefined).roles.base, SCHEMES.ivory.base, 'outside a project: as before');
+  const e = engine();
+  project(e, { preset: 'clean_frontier', liveries: { hauler: { roles: { accent: '#2f8fd0' } } } });
+  const ship = (name, extra = {}) => make(e, name, [
+    { type: 'hull', name: 'body', length: 6, width: 1.6, height: 1.2 },
+    { type: 'ship_wing', name: 'wing', at: [0, 0.3, 0], root_x: 0.6, span: 3, root: 2, tip: 0.8, mirror: 'x' },
+  ], { class: 'vehicle_small', ...extra });
+  const mats = (r) => r.materials.join(' ');
+  const a = ship('s1');
+  assert.match(mats(a), /e6e1d3/, 'the clean surface base is the project base');
+  assert.match(a.ship.livery, /^project: base #e6e1d3/);
+  assert.match(mats(ship('s2', { livery: 'hauler' })), /e6e1d3/);
+  const b = ship('s3', { livery: { scheme: 'hauler', base: '#f4f4f0' } });
+  assert.match(mats(b), /f4f4f0/, 'an explicit livery value wins');
+  assert.match(mats(ship('s4', { livery: 'navy' })), new RegExp(SCHEMES.navy.base.slice(1)), 'a named V1 scheme wins');
+  // the style check takes the model's explicit livery colours as its role colours (no contradiction)
+  const r = crit(e, 's3');
+  assert.equal(kindOf(r, 'off_palette').length + kindOf(r, 'value_range').length, 0, JSON.stringify(styleOf(r).map((x) => x.message)));
+});
+
+test('V1 contrast rule: one source of the numbers for project roles and liveries; contrast:"accept" silences it', () => {
+  const e = engine();
+  for (const n of PRESET_NAMES) assert.equal(e.run('project_create', { name: n, style: n }).style_warnings, undefined, `${n} passes V1's value rules`);
+  const w = e.run('project_create', { name: 'grey', style: { roles: { base: '#7a7a7a' } } }).style_warnings;
+  assert.ok(w.length >= 1, w.join(' | '));
+  assert.match(w[0], /^project base #7a7a7a \(L\* \d+\): only \d+ from the mid-grey backdrop.*Fix: art_project update \{style:\{roles:\{base:"#[0-9a-f]{6}"\}\}\}.*base_from_backdrop 25/);
+  assert.match(e.run('project_update', { name: 'grey', style: { liveries: { dim: { roles: { emissive: '#553311' } } } } }).style_warnings.join(' '), /livery dim: emissive/);
+  assert.equal(e.run('project_update', { name: 'grey', style: { contrast: 'accept' } }).style_warnings, undefined);
+});
+
+test('palette atlas: every model of a project puts each role swatch at the same texel', async () => {
+  const { parseGLB } = await import('../src/gltfcheck.js');
+  const e = engine();
+  project(e);
+  make(e, 'crate', crateParts());
+  make(e, 'pillar', [{ type: 'cylinder', name: 'p', r: 0.2, h: 1, texture: '@secondary' }, { type: 'box', name: 'cap', w: 0.5, h: 0.05, d: 0.5, at: [0, 1, 0], texture: '@warning' }]);
+  const atlasOf = (n) => {
+    const x = e.run('model_export', { name: n, atlas: true });
+    const g = parseGLB(fs.readFileSync(x.file));
+    return decodePNG(g.image(0));
+  };
+  const a = atlasOf('crate'), b = atlasOf('pillar');
+  const s = normProjectStyle('clean_frontier');
+  ROLES.forEach((role, i) => {
+    const px = (img) => { const o = ((Math.floor(i / 10) * 3 + 1) * img.width + (i % 10) * 3 + 1) * 4; return '#' + [0, 1, 2].map((k) => img.data[o + k].toString(16).padStart(2, '0')).join(''); };
+    assert.equal(px(a), s.roles[role], `crate ${role}`);
+    assert.equal(px(b), s.roles[role], `pillar ${role}`);
+  });
+  assert.equal(a.width, b.width);
 });

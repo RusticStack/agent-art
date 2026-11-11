@@ -24,7 +24,7 @@ import { Graph, GRAPH_OPS } from './graph.js';
 import { Reviews, REVIEW_OPS } from './review.js';
 import { Cleanup, CLEANUP_OPS } from './cleanup.js';
 import crypto from 'node:crypto';
-import { normProjectStyle, styleSummary } from './projectstyle.js';
+import { normProjectStyle, styleSummary, styleWarnings } from './projectstyle.js';
 
 /** The next step after a project style is set (G1). */
 const styleNext = (p) => `paste art_project {action:"brief", name:"${p.name}"} into each agent's prompt; models join with art_model create {..., style:"smooth", project:"${p.name}"} and colour parts "@base", "@accent" ...; art_project {action:"review", name:"${p.name}"} checks the set`;
@@ -297,7 +297,7 @@ const OPS = {
     if (a.style !== undefined && a.style !== null) p.style = normProjectStyle(a.style);
     this.projects.set(p.name, p);
     this.saveProject(p, source, 'project created');
-    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined, ...(p.style ? { next: styleNext(p) } : {}) };
+    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined, ...(p.style && styleWarnings(p.style).length ? { style_warnings: styleWarnings(p.style) } : {}), ...(p.style ? { next: styleNext(p) } : {}) };
   },
 
   project_update(a, source) {
@@ -311,7 +311,7 @@ const OPS = {
     if (a.style === null) delete p.style;
     else if (styled) p.style = normProjectStyle(a.style, p.style ?? null);
     this.saveProject(p, source, 'project updated');
-    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ...(styled && p.style ? { next: styleNext(p) } : {}) };
+    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ...(styled && p.style && styleWarnings(p.style).length ? { style_warnings: styleWarnings(p.style) } : {}), ...(styled && p.style ? { next: styleNext(p) } : {}) };
   },
 
   project_list() {

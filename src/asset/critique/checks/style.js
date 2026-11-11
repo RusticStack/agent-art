@@ -19,7 +19,7 @@
 import { NON_SOLID } from '../context.js';
 import { setCmd, cand, advice, nm } from '../fixes.js';
 import { CLASSES } from '../../../model/style.js';
-import { placeColour, paletteOf, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES } from '../../../projectstyle.js';
+import { placeColour, paletteOf, activeRoles, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES } from '../../../projectstyle.js';
 
 export const STYLE_KINDS = ['off_palette', 'value_range', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel'];
 /** A detail is a shell whose largest side is under this share of the model's largest side. */
@@ -92,7 +92,7 @@ export default {
   run(ctx) {
     const { soup: S, spec, parts, def0 } = ctx, P = ctx.project, st = P.style;
     const cls = CLASSES[spec.class] ? spec.class : 'prop';
-    const livery = typeof def0.livery === 'string' && st.liveries?.[def0.livery] ? def0.livery : null;
+    const act = activeRoles(st, def0.livery), livery = act.livery, active = def0._project_roles ?? act.roles;
     const allowed = new Set([].concat(def0.critique?.allow?.style || []).map(String));
     const U = spec.units_per_metre;
     // ---- surface by group (colour / material) and by part ----
@@ -141,7 +141,7 @@ export default {
     const byHex = new Map();
     for (const x of used) {
       if (x.textured || !x.hex) continue;
-      const pl = placeColour(st, x.hex, livery);
+      const pl = placeColour(st, x.hex, livery, active);
       const [L, C] = lchOf(x.hex);
       sumL += L * x.area; sumC += C * x.area;
       if (pl.variant) roleArea[pl.role] += x.area;
@@ -162,7 +162,7 @@ export default {
         // glass and glow only for glass and emissive surfaces); each is verified, the first that passes is the fix
         const special = used.some((x) => x.hex === b.hex && (x.glass || x.emissive));
         const big = share > st.accent_share[1];
-        const tries = paletteOf(st, livery).filter((x) => (special || !['glass', 'emissive'].includes(x.role)) && !(big && ['accent', 'warning'].includes(x.role)))
+        const tries = paletteOf(st, livery, active).filter((x) => (special || !['glass', 'emissive'].includes(x.role)) && !(big && ['accent', 'warning'].includes(x.role)))
           .map((x) => ({ x, d: deltaE(b.hex, x.hex) })).sort((p, q) => p.d - q.d).map(({ x }) => ref(x)).filter((v, i, l) => l.indexOf(v) === i);
         const order = [...(tries.includes(to) ? [to] : []), ...tries.filter((v) => v !== to)].slice(0, 3);
         const cands = [];
@@ -199,7 +199,7 @@ export default {
       if (push('accent_missing', 'warning', { measure: { accent_share: r2(accent), min: amin }, message: `accent ${st.roles.accent} covers ${pc(accent)} of the surface (project range ${pc(amin)}-${pc(amax)}): add one accent spot`, _gen: gen, _rank: amin - accent })) nAllowed++;
     } else if (total && accent > amax) {
       const gen = () => {
-        const acc = used.filter((x) => x.hex && placeColour(st, x.hex, livery).role === 'accent').flatMap((x) => [...x.parts]).sort((a, c) => c[1] - a[1]);
+        const acc = used.filter((x) => x.hex && placeColour(st, x.hex, livery, active).role === 'accent').flatMap((x) => [...x.parts]).sort((a, c) => c[1] - a[1]);
         const cands = [];
         for (const [k] of acc) {
           if (!fixable([k]).length) continue;
@@ -207,7 +207,7 @@ export default {
           if (!sp) continue;
           for (const to of ['@secondary', '@base']) {
             const set = {};
-            for (const x of used) if (x.hex && placeColour(st, x.hex, livery).role === 'accent' && x.parts.has(k)) { const patch = colourPatch(sp, x.hex, to); if (patch) Object.assign(set[k] || (set[k] = {}), patch); }
+            for (const x of used) if (x.hex && placeColour(st, x.hex, livery, active).role === 'accent' && x.parts.has(k)) { const patch = colourPatch(sp, x.hex, to); if (patch) Object.assign(set[k] || (set[k] = {}), patch); }
             if (Object.keys(set).length) cands.push(cand(setCmd(ctx, set), `repaint ${nm(k)} from the accent to ${to}: `));
           }
           if (cands.length >= 4) break;
@@ -224,7 +224,7 @@ export default {
         for (const b of byHex.values()) for (const k of fixable([...b.parts.keys()])) { const sp = storedPart(def0, k); const patch = sp && colourPatch({ ...sp, ...(set[k] || {}) }, b.hex, ref(b.pl)); if (patch) set[k] = { ...(set[k] || {}), ...patch }; }
         for (const x of used) {
           if (x.textured || !x.hex) continue;
-          const pl = placeColour(st, x.hex, livery);
+          const pl = placeColour(st, x.hex, livery, active);
           if (pl.exact || !pl.variant) continue;
           for (const k of fixable([...x.parts.keys()])) { const sp = storedPart(def0, k); const patch = sp && colourPatch({ ...sp, ...(set[k] || {}) }, x.hex, ref(pl)); if (patch) set[k] = { ...(set[k] || {}), ...patch }; }
         }

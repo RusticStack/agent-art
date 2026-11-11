@@ -32,7 +32,9 @@ function features(engine, I, def, P) {
   let f;
   try {
     const own = projectOf(engine, def);
-    const idef = toInternal(own ? resolveDef(def, own).def : def);
+    let idef = toInternal(own ? resolveDef(def, own).def : def);
+    // (a model of another project is judged against this one's roles, not its own project's)
+    if (own && own.name !== P.name) { idef = { ...idef }; delete idef._project_roles; }
     const built = critiqueBuild(I, engine, idef);
     // the style check alone, judged against the reviewing project (no fix search: the review shows no fixes)
     const r = runCritique(idef, built, { checks: ['style'], style: 'smooth', projectStyle: P, budget_ms: 6000 });
@@ -85,8 +87,9 @@ export function projectStyleOps(I) {
       for (const r of rows) if (!r.f.error && centre) r.dist = dist(r.f.vec, centre);
       const med = median(ok.map((r) => r.dist));
       const cut = Math.max(OUTLIER_MIN, 2 * med);
-      const outliers = rows.filter((r) => r.dist !== undefined && (r.dist > cut || r.f.style_score < 70)).sort((x, y) => y.dist - x.dist)
-        .map((r) => ({ model: r.d.name, ...(r.member ? {} : { outside: true }), distance: r2(r.dist), style_score: r.f.style_score, why: [whyFar(r.f, centre), r.f.style_score < 70 ? `style score ${r.f.style_score} (${[...new Set(r.f.findings)].join(', ')})` : ''].filter(Boolean).join('; ') || 'overall mix' }));
+      // (no member judged yet: no centre, so only the style score marks an outlier)
+      const outliers = rows.filter((r) => !r.f.error && ((r.dist !== undefined && r.dist > cut) || r.f.style_score < 70)).sort((x, y) => (y.dist ?? 0) - (x.dist ?? 0) || x.f.style_score - y.f.style_score)
+        .map((r) => ({ model: r.d.name, ...(r.member ? {} : { outside: true }), distance: r.dist !== undefined ? r2(r.dist) : null, style_score: r.f.style_score, why: [centre ? whyFar(r.f, centre) : '', r.f.style_score < 70 ? `style score ${r.f.style_score} (${[...new Set(r.f.findings)].join(', ')})` : ''].filter(Boolean).join('; ') || 'overall mix' }));
       // palette use across the members
       const palette = {};
       for (const k of ROLES) {
@@ -114,6 +117,7 @@ export function projectStyleOps(I) {
         if (outliers.length) hints.push(`critique the outliers first: art_asset {action:"critique", name:"${outliers[0].model}"}`);
         if (notCrit.length) hints.push(`${notCrit.length} model${notCrit.length === 1 ? '' : 's'} not critiqued since the last change (${notCrit.slice(0, 3).join(', ')})`);
         if (more > 0) hints.push(`next page: art_project {action:"review", name:"${p.name}", offset:${offset + page.length}}`);
+        if (!ok.length) hints.push(`no model of "${p.name}" is judged yet, so there is no set to compare with: the style scores judge each model against the style alone`);
         return hints.length ? hints.join('; ') : 'the set reads as one style; re-run after changes';
       };
       if (a.sheet === false) return { ...out, next: tail() };
