@@ -3,32 +3,58 @@
 // this check with the others; models outside a styled project never see it).
 //
 // Finding kinds (measure.kind; art_asset allow {name, kinds:[..]} turns a kind into info):
-//   off_palette     a colour farther than dE 25 from every project role colour (perceptual CIE Lab)
-//   value_range     a colour near a role but outside that role's L* (value) / chroma (saturation) / hue range
-//   accent_missing  the accent role covers less than accent_share[0] of the visible surface
+//   off_palette     colours farther than dE 25 from every project role colour (perceptual CIE Lab), judged
+//                   on their TOTAL share of the surface: an error at OFF_ERROR (15%) or more (weight 15 +
+//                   40 x share), a warning below. Textured parts count by their texture's dominant colours.
+//   value_range     shades within dE 25 of a role but outside its L* / chroma / hue range: a warning when
+//                   they cover over 5% of the surface together, info below
+//   role_use        a detail role (metal, trim, marking, glass) on over 30% of the surface (class-aware caps:
+//                   ROLE_CAPS), or base under 20% of a prop / hero_prop
+//   accent_missing  no accent (warning) or some accent under accent_share[0] (info)
 //   accent_overused the accent role covers more than accent_share[1]
-//   materials       more distinct materials (draw calls) than the class budget
+//   materials       more distinct materials (draw calls) than the class budget (an error over 1.5 x)
 //   material_range  a metal / roughness pair outside every material of the project set
 //   noise           small details (shells under 15% of the model's size) per m2 of bounding-box surface over the class limit
-//   wear            rust / grime / broken edges / wetness / wear overlays where the project forbids them (wear "none"; "light" forbids rust and broken)
+//   wear            rust / grime / broken edges / wetness / wear overlays / worn kit textures where the project
+//                   forbids them (an error under wear "none"; "light" forbids rust and broken)
 //   budget          triangles over the project budget for the class
-//   bevel           an explicit bevel two characters away from the project's (sharp on a soft project, round on an angular one)
+//   bevel           an explicit bevel two characters away from the project's (sharp on a soft project, round
+//                   on an angular one); an error once those parts cover over 25% of the surface
 //   texel           texel_density more than 2x off the project's for the class
 // Every finding offers candidate edits (role colours, a smaller greeble density, bevel:null = the project
-// default, ...) that the critique applies in memory, rebuilds and re-judges before it prints one.
+// default, ...) that the critique applies in memory, rebuilds and re-judges before it prints one. A model
+// that ignores the style (OFF_ERROR or more off the palette) gets one model-level fix first: every raw
+// colour to a suitable role by surface share and the project bevel on every part (styleMap).
 import { NON_SOLID } from '../context.js';
 import { setCmd, cand, advice, nm } from '../fixes.js';
 import { CLASSES } from '../../../model/style.js';
-import { placeColour, paletteOf, activeRoles, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES } from '../../../projectstyle.js';
+import { placeColour, paletteOf, activeRoles, deltaE, hexOf, lchOf, OFF_DE, BEVELS, BEVEL_PART_TYPES, TIERS, ROLES, usesPlants } from '../../../projectstyle.js';
 
-export const STYLE_KINDS = ['off_palette', 'value_range', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel'];
+export const STYLE_KINDS = ['off_palette', 'value_range', 'role_use', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel'];
 /** A detail is a shell whose largest side is under this share of the model's largest side. */
 export const DETAIL_SHARE = 0.15;
+/** Off-palette share of the surface (all off colours together) from which the finding is an error. */
+export const OFF_ERROR = 0.15;
+/** Value-range shades (near a role, outside its range) over this share together: a warning (else info). */
+export const SHADE_WARN = 0.05;
+/** Detail roles and the most of the surface each may cover, by class (glass may be large on a building). */
+export const ROLE_CAPS = { metal: 0.3, trim: 0.3, marking: 0.3, glass: 0.3 };
+const ROLE_CAPS_CLASS = { structure: { glass: 0.7 }, interior: { glass: 0.5 }, vehicle_large: { glass: 0.4 } };
+export const roleCaps = (cls) => ({ ...ROLE_CAPS, ...(ROLE_CAPS_CLASS[cls] || {}) });
+/** The base role covers at least this share of a prop / hero_prop. */
+export const BASE_MIN = 0.2;
+const BASE_MIN_CLASSES = new Set(['prop', 'hero_prop']);
+/** Sharp (or round-on-angular) parts covering over this share of the surface: an error. */
+export const BEVEL_ERROR = 0.25;
 const WEAR_RE = /rust|grime|dirt|grunge|worn|wear|scratch|moss|stain|soot|decay|corro|mud/i;
 const RUST_RE = /rust|corro|decay/i;
+/** Kit textures that are wear by nature (kit_rust, kit_grime, kit_scratches; kit_slab has worn edges). */
+const KIT_WEAR_RE = /^kit_(rust|grime|scratches|slab)(_[0-9a-f]{6})?$/i;
+const KIT_RUST_RE = /^kit_rust(_[0-9a-f]{6})?$/i;
 const COLOUR_RE = /^(#|rgb|hsl)/i;
 /** Fields whose strings are names, never colours (the same list as projectstyle.js resolution). */
 const SKIP = new Set(['name', 'id', 'parent', 'type', 'text', 'label', 'anchor', 'canvas', 'model', 'mesh', 'notes', 'tag', 'ctm_tag', 'target', 'clip', 'deploy_clip', 'font', 'kinds', 'models']);
+const TEX_FIELDS = ['texture', 'top', 'side', 'bottom'];
 const pc = (v) => `${Math.round(v * 1000) / 10}%`;
 const r2 = (v) => Math.round(v * 100) / 100;
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -48,6 +74,12 @@ function colourPatch(p, hex, ref) {
   for (const [k, v] of Object.entries(p)) { if (SKIP.has(k)) continue; const y = swapColour(v, hex, ref); if (y !== v) patch[k] = y; }
   return Object.keys(patch).length ? patch : null;
 }
+/** A textured part repainted in one role: its texture fields that name a texture (not a colour) become ref. */
+function texPatch(p, ref) {
+  const patch = {};
+  for (const f of TEX_FIELDS) if (typeof p[f] === 'string' && !COLOUR_RE.test(p[f]) && !p[f].startsWith('@')) patch[f] = ref;
+  return Object.keys(patch).length ? patch : null;
+}
 /** Paint a whole part in one role: every colour field, or texture when it has none. */
 function paintPatch(p, ref) {
   const patch = {};
@@ -63,8 +95,11 @@ function paintPatch(p, ref) {
 }
 /** Stored part (def0) of a fix target (a name or an index). */
 const storedPart = (def0, t) => (typeof t === 'number' || /^\d+$/.test(String(t)) ? def0.parts[Number(t)] : def0.parts.find((p) => p && (p.name === t || p.id === t)));
-/** Bevel character of an explicit bevel option (null: the project's default, or not set). */
-function bevelChar(b) {
+/**
+ * Bevel character of an explicit bevel option (null: the project's default, or not set). The one rule
+ * both this check and sharp_edges' styled fix use: segments 1 = chamfer, 2 = crisp, 3+ = soft.
+ */
+export function bevelChar(b) {
   if (b === undefined || b === null) return null;
   if (b === false || b === 0 || b === '0') return 'sharp';
   if (b === 'auto') return 'crisp';
@@ -78,10 +113,47 @@ function bevelChar(b) {
   }
   return null;
 }
+/** The bevel a part asks for: hard:true without an explicit bevel is sharp (every edge kept hard). */
+const partBevel = (p) => (p.hard === true && (p.bevel === undefined || (isObj(p.bevel) && p.bevel._style)) ? 0 : p.bevel);
+/** The edit that gives a part the project bevel back: its bevel option removed (and hard:true). */
+const bevelReset = (p) => ({ bevel: null, ...(p?.hard === true ? { hard: null } : {}) });
+/** Segments of a bevel of a character (bevelChar's inverse). */
+export const CHAR_SEGMENTS = { chamfer: 1, crisp: 2, soft: 3 };
+/** An explicit bevel that departs from the project's character by two steps or more (sharp on soft, round on angular). */
+export const bevelOdd = (b, want) => { const c = bevelChar(b); return !!c && Math.abs(BEVELS.indexOf(c) - BEVELS.indexOf(want)) >= 2; };
 /** A model-level edit (texel_density, overlays) as a verified-able command: idef = the internal patch. */
 function defCmd(ctx, patch, shown = patch) {
   const body = Object.entries(shown).map(([k, v]) => `${k}:${JSON.stringify(v)}`).join(', ');
   return { kind: 'command', text: `art_model update {name:${JSON.stringify(ctx.def0.name)}, ${body}}`, apply: { tool: 'art_model', args: { action: 'update', name: ctx.def0.name, ...shown } }, idef: patch };
+}
+/** Dominant colours of a texture (4-bit bins, opaque texels): [{hex, w}] covering 85% (at most 4). Cached. */
+const DOM = new WeakMap();
+function dominant(t) {
+  if (!t?.data || !(t.width * t.height > 1)) return [];
+  const hit = DOM.get(t.data);
+  if (hit) return hit;
+  const bins = new Map();
+  let n = 0;
+  const d = t.data, step = Math.max(1, Math.floor((t.width * t.height) / 65536));
+  for (let i = 0; i < t.width * t.height; i += step) {
+    const o = i * 4;
+    if (d[o + 3] < 128) continue;
+    const k = ((d[o] >> 4) << 8) | ((d[o + 1] >> 4) << 4) | (d[o + 2] >> 4);
+    const b = bins.get(k) || [0, 0, 0, 0];
+    b[0] += d[o]; b[1] += d[o + 1]; b[2] += d[o + 2]; b[3]++;
+    bins.set(k, b); n++;
+  }
+  const out = [];
+  let cov = 0;
+  for (const b of [...bins.values()].sort((x, y) => y[3] - x[3])) {
+    if (out.length >= 4 || cov >= 0.85) break;
+    out.push({ hex: hexOf([0, 1, 2].map((c) => Math.round(b[c] / b[3]))), w: b[3] / n });
+    cov += b[3] / n;
+  }
+  const s = out.reduce((a, x) => a + x.w, 0) || 1;
+  for (const x of out) x.w /= s;
+  DOM.set(t.data, out);
+  return out;
 }
 
 export default {
@@ -92,15 +164,18 @@ export default {
   run(ctx) {
     const { soup: S, spec, parts, def0 } = ctx, P = ctx.project, st = P.style;
     const cls = CLASSES[spec.class] ? spec.class : 'prop';
-    const act = activeRoles(st, def0.livery), livery = act.livery, active = def0._project_roles ?? act.roles;
+    // the palette: the project's table for the model's livery (explicit livery colours are judged like any
+    // raw colour: allowed when near a role); plant roles only on a model that uses one
+    const act = activeRoles(st, def0.livery, { explicit: false }), livery = act.livery, active = act.roles;
+    const plants = usesPlants(def0);
+    const place = (hex) => placeColour(st, hex, livery, active, { plants });
     const allowed = new Set([].concat(def0.critique?.allow?.style || []).map(String));
     const U = spec.units_per_metre;
+    const want = st.shape?.bevel ?? 'crisp';
     // ---- surface by group (colour / material) and by part ----
     const G = S.groups.map((g) => {
       const t = g.tex || {}, flat = t.width * t.height <= 1 && t.data;
-      let hex = null;
-      if (flat) hex = hexOf([t.data[0], t.data[1], t.data[2]]);
-      return { g, hex, textured: !flat, glass: !!t.material?.glass, emissive: !!t.emissive, pbr: t.pbr || null, area: 0, parts: new Map() };
+      return { g, hex: flat ? hexOf([t.data[0], t.data[1], t.data[2]]) : null, cols: flat ? null : dominant(t), textured: !flat, glass: !!t.material?.glass, emissive: !!t.emissive, pbr: t.pbr || null, area: 0, parts: new Map() };
     });
     const partArea = new Map();
     let total = 0;
@@ -125,63 +200,187 @@ export default {
         severity: allow ? 'info' : sev, ...x,
         measure: { kind, ...x.measure },
         message: allow ? `allowed by the author: ${x.message}` : x.message,
-        _key: `style|${kind}|${x._tag ?? ''}`, _labels: [...(x._parts || []), `#${kind}${x._tag ? `:${x._tag}` : ''}`],
+        // one stable key per kind (not per part list): a fix elsewhere (a bevel from sharp_edges, a part
+        // removed) that shrinks a finding is not judged as a new finding appearing
+        _key: `style|${kind}|${x._tag ?? ''}`, _labels: [`#${kind}${x._tag ? `:${x._tag}` : ''}`],
         ...(allow ? { fix: `allowed by the author (art_asset allow {name:${JSON.stringify(def0.name)}, kinds:null} takes it back)`, fix_kind: 'advice' } : { _gen: x._gen }),
         _rank: x._rank ?? 0,
+        ...(!allow && x._weight !== undefined ? { _weight: x._weight } : {}),
       });
-      delete issues[issues.length - 1]._tag; delete issues[issues.length - 1]._parts;
+      const last = issues[issues.length - 1];
+      delete last._tag; delete last._parts; if (allow) delete last._weight;
       return allow;
     };
     let nAllowed = 0;
     const fixable = (keys) => keys.filter((k) => typeof k === 'number' || !String(k).startsWith('@'));
     const words = (keys) => keys.slice(0, 4).map((k) => nm(k)).join(', ') + (keys.length > 4 ? ` and ${keys.length - 4} more` : '');
-    // ---- colours: each flat colour against the palette ----
+    // ---- colours: every flat colour and every textured part's dominant colours against the palette ----
     const roleArea = Object.fromEntries(ROLES.map((r) => [r, 0]));
-    let rawArea = 0, offArea = 0, sumL = 0, sumC = 0;
+    let rawArea = 0, offArea = 0, shadeArea = 0, sumL = 0, sumC = 0;
+    /** hex -> {hex, pl, area, parts: Map(key -> area), tex: Set(keys painted by a texture), glass, emissive} */
     const byHex = new Map();
     for (const x of used) {
-      if (x.textured || !x.hex) continue;
-      const pl = placeColour(st, x.hex, livery, active);
-      const [L, C] = lchOf(x.hex);
-      sumL += L * x.area; sumC += C * x.area;
-      if (pl.variant) roleArea[pl.role] += x.area;
-      if (!pl.exact) rawArea += x.area;
-      if (pl.variant) continue;
-      offArea += x.area;
-      const b = byHex.get(x.hex) || { hex: x.hex, pl, area: 0, parts: new Map() };
-      b.area += x.area;
-      for (const [k, a] of x.parts) b.parts.set(k, (b.parts.get(k) || 0) + a);
-      byHex.set(x.hex, b);
+      const cols = x.textured ? x.cols.map((c) => ({ hex: c.hex, area: x.area * c.w })) : x.hex ? [{ hex: x.hex, area: x.area }] : [];
+      for (const c of cols) {
+        const pl = place(c.hex);
+        const [L, C] = lchOf(c.hex);
+        sumL += L * c.area; sumC += C * c.area;
+        if (pl.variant) roleArea[pl.role] += c.area;
+        if (!pl.exact) rawArea += c.area;
+        if (pl.exact) continue;
+        const b = byHex.get(c.hex) || { hex: c.hex, pl, area: 0, parts: new Map(), tex: new Set(), glass: false, emissive: false };
+        b.area += c.area;
+        const f = c.area / (x.area || 1);
+        for (const [k, a] of x.parts) { b.parts.set(k, (b.parts.get(k) || 0) + a * f); if (x.textured) b.tex.add(k); }
+        b.glass ||= x.glass; b.emissive ||= x.emissive;
+        byHex.set(c.hex, b);
+        if (!pl.variant) { if (pl.dE > OFF_DE) offArea += c.area; else shadeArea += c.area; }
+      }
     }
+    const raws = [...byHex.values()].sort((a, c) => c.area - a.area || (a.hex < c.hex ? -1 : 1));
+    const offs = raws.filter((b) => !b.pl.variant && b.pl.dE > OFF_DE), shades = raws.filter((b) => !b.pl.variant && b.pl.dE <= OFF_DE);
     const ref = (pl) => (pl.livery && pl.livery !== livery ? `@${pl.livery}.${pl.role}` : `@${pl.role}`);
-    for (const b of [...byHex.values()].sort((a, c) => c.area - a.area || (a.hex < c.hex ? -1 : 1))) {
-      const share = total ? b.area / total : 0, keys = [...b.parts.keys()], kind = b.pl.dE > OFF_DE ? 'off_palette' : 'value_range';
-      const to = ref(b.pl);
-      const gen = () => {
-        // the nearest role colours in order (a big surface never becomes the accent or a warning colour;
-        // glass and glow only for glass and emissive surfaces); each is verified, the first that passes is the fix
-        const special = used.some((x) => x.hex === b.hex && (x.glass || x.emissive));
-        const big = share > st.accent_share[1];
-        const tries = paletteOf(st, livery, active).filter((x) => (special || !['glass', 'emissive'].includes(x.role)) && !(big && ['accent', 'warning'].includes(x.role)))
-          .map((x) => ({ x, d: deltaE(b.hex, x.hex) })).sort((p, q) => p.d - q.d).map(({ x }) => ref(x)).filter((v, i, l) => l.indexOf(v) === i);
-        const order = [...(tries.includes(to) ? [to] : []), ...tries.filter((v) => v !== to)].slice(0, 3);
-        const cands = [];
-        for (const role of order) {
-          const set = {};
-          for (const k of fixable(keys)) { const sp = storedPart(def0, k); const patch = sp && colourPatch(sp, b.hex, role); if (patch) set[k] = patch; }
-          if (Object.keys(set).length) cands.push(cand(setCmd(ctx, set), `use the project colour ${role} for ${b.hex} on ${words(Object.keys(set))}: `));
+    const caps = roleCaps(cls), [amin, amax] = st.accent_share;
+    const pal = paletteOf(st, livery, active, { plants });
+    const nearest = (hex, roles) => pal.filter((x) => roles.includes(x.role)).map((x) => ({ x, d: deltaE(hex, x.hex) })).sort((p, q) => p.d - q.d)[0]?.x;
+    /**
+     * A suitable role for each raw colour in list (largest first): a large surface (a share over the
+     * accent maximum) only becomes base or secondary (the first large one base, the next secondary when
+     * they are free); glass and glow surfaces keep glass / emissive; a small saturated colour becomes the
+     * accent while the accent stays in range; the rest their nearest role, never a detail role over its cap.
+     * nearestOnly: every colour to its nearest suitable role (no slots). -> Map(hex -> "@role").
+     */
+    const roleMap = (list, { nearestOnly = false } = {}) => {
+      const out = new Map(), share = (a) => (total ? a / total : 0);
+      const have = { ...roleArea };
+      const slots = ['base', 'secondary'].filter((r) => share(have[r]) < 0.1);
+      const big = (b) => share(b.area) > Math.max(amax, 0.1);
+      for (const b of list) {
+        let role;
+        const s = share(b.area), [, C] = lchOf(b.hex);
+        if (b.emissive) role = 'emissive';
+        else if (b.glass) role = 'glass';
+        else if (b.pl.variant && !(big(b) && caps[b.pl.role] !== undefined)) role = b.pl.role;
+        else if (big(b)) role = !nearestOnly && slots.length ? slots.shift() : nearest(b.hex, ['base', 'secondary']).role;
+        else if (!nearestOnly && C >= 30 && share(have.accent) + s <= amax) role = 'accent';
+        else {
+          const ok = ['base', 'secondary', 'dark', 'trim', 'metal', 'marking', ...(plants ? ['foliage', 'foliage_alt', 'blossom', 'bark'] : [])].filter((r) => caps[r] === undefined || share(have[r]) + s <= caps[r]);
+          role = nearest(b.hex, ok).role;
         }
-        if (!cands.length) return { cands: [], advice: advice(`paint ${words(keys)} with a project colour by hand (the colour ${b.hex} comes from a texture or a kit default, not a part field); nearest role ${to}`) };
-        return { cands, advice: advice(`use a project role colour instead of ${b.hex} on ${words(keys)} (nearest ${order.join(', ')})`) };
+        const x = role ? pal.find((y) => y.role === role) : null;
+        if (!x) continue;
+        if (slots.includes(role)) slots.splice(slots.indexOf(role), 1);
+        have[role] += b.area;
+        out.set(b.hex, ref(x));
+      }
+      return out;
+    };
+    /** The part edits that paint every colour of a role map: flat colour fields swapped, textured parts repainted. */
+    const mapSet = (map, list, set = {}) => {
+      for (const b of list) {
+        const to = map.get(b.hex);
+        if (!to) continue;
+        for (const k of fixable([...b.parts.keys()])) {
+          const sp = storedPart(def0, k);
+          if (!sp) continue;
+          const cur = { ...sp, ...(set[k] || {}) };
+          const patch = b.tex.has(k) ? null : colourPatch(cur, b.hex, to);
+          if (patch) { set[k] = { ...(set[k] || {}), ...patch }; continue; }
+          // a textured part: repainted in the role of its largest dominant colour
+          if (b.tex.has(k) && !set[k]?.texture) {
+            const top = raws.filter((y) => y.tex.has(k)).sort((p, q) => (q.parts.get(k) || 0) - (p.parts.get(k) || 0))[0];
+            const tp = texPatch(cur, map.get(top.hex) ?? to);
+            if (tp) set[k] = { ...(set[k] || {}), ...tp };
+          }
+        }
+      }
+      return set;
+    };
+    /** The project bevel on every part whose explicit bevel departs from it (bevel:null = the project's). */
+    const oddBevels = () => def0.parts.map((p, i) => [p, i]).filter(([p]) => isObj(p) && BEVEL_PART_TYPES.has(p.type) && p.boolean === undefined && bevelOdd(partBevel(p), want)).map(([p, i]) => p.name ?? i);
+    const styleMapCands = (list) => {
+      const map = roleMap(list), set = mapSet(map, list), odd = oddBevels();
+      const out = [];
+      const summary = [...map].slice(0, 4).map(([h, r]) => `${h} -> ${r}`).join(', ') + (map.size > 4 ? `, ${map.size - 4} more` : '');
+      // the project bevel on every odd part; then without the smallest ones (a bevel can change how a
+      // clipping part meets its neighbour, which the judge refuses)
+      const bySize = [...odd].sort((a, b) => (partArea.get(b) || 0) - (partArea.get(a) || 0));
+      for (let n = bySize.length; n >= 1 && out.length < 3; n--) {
+        const s2 = { ...set }, some = bySize.slice(0, n);
+        for (const k of some) s2[k] = { ...(s2[k] || {}), ...bevelReset(storedPart(def0, k)) };
+        out.push(cand(setCmd(ctx, s2), `the asset ignores the project style: every raw colour to a role by surface share (${summary}) and the project bevel (${want}) on ${words(some)}: `));
+      }
+      if (Object.keys(set).length) out.push(cand(setCmd(ctx, set), `the asset ignores the project style: every raw colour to a role by surface share (${summary}): `));
+      return out;
+    };
+    // ---- off palette: all off colours together ----
+    const offShare = total ? offArea / total : 0;
+    if (offs.length) {
+      const keys = [...new Set(offs.flatMap((b) => [...b.parts.keys()]))].map(String);
+      const gen = () => {
+        const cands = [];
+        // a model that ignores the style: the whole-model map first (every raw colour, the project bevel)
+        if (offShare >= OFF_ERROR) cands.push(...styleMapCands(raws));
+        // every off colour to a suitable role; then every off colour to its nearest suitable role
+        for (const o of [{}, { nearestOnly: true }]) { const set = mapSet(roleMap(offs, o), offs); if (Object.keys(set).length) cands.push(cand(setCmd(ctx, set), `use project colours for ${offs.slice(0, 3).map((b) => b.hex).join(', ')}${offs.length > 3 ? ` and ${offs.length - 3} more` : ''}: `)); }
+        if (offShare < OFF_ERROR) cands.push(...styleMapCands(raws));
+        const map = roleMap(offs);
+        return { cands, advice: advice(`paint ${words(keys)} with project role colours (${offs.slice(0, 4).map((b) => `${b.hex} -> ${map.get(b.hex) ?? ref(b.pl)}`).join(', ')}); a colour from a texture: texture:"@<role>" on the part`) };
       };
-      if (push(kind, share > 0.25 ? 'error' : 'warning', {
-        parts: keys.map(String), measure: { colour: b.hex, nearest: to, dE: r2(b.pl.dE), share: r2(share) },
-        message: kind === 'off_palette' ? `${b.hex} on ${pc(share)} of the surface is not a project colour (nearest ${to}, dE ${Math.round(b.pl.dE)})` : `${b.hex} on ${pc(share)} of the surface: ${b.pl.why}`,
-        _tag: b.hex, _parts: keys.map(String), _gen: gen, _rank: share,
+      if (push('off_palette', offShare >= OFF_ERROR ? 'error' : 'warning', {
+        parts: keys, measure: { share: r2(offShare), colours: offs.length, top: offs[0].hex, nearest: ref(offs[0].pl), dE: r2(offs[0].pl.dE) },
+        message: `${pc(offShare)} of the surface is off the project palette: ${offs.slice(0, 3).map((b) => `${b.hex} ${pc(b.area / total)} on ${words([...b.parts.keys()].slice(0, 2))} (nearest ${ref(b.pl)}, dE ${Math.round(b.pl.dE)})`).join('; ')}${offs.length > 3 ? `; ${offs.length - 3} more` : ''}`,
+        // (a model that ignores the style: this finding and its whole-model fix come first)
+        _gen: gen, _rank: offShare >= OFF_ERROR ? 100 + offShare : offShare, ...(offShare >= OFF_ERROR ? { _weight: 15 + 40 * offShare } : {}),
       })) nAllowed++;
     }
+    // ---- shades outside a role's range (within dE 25 of it) ----
+    const shadeShare = total ? shadeArea / total : 0;
+    if (shades.length) {
+      const keys = [...new Set(shades.flatMap((b) => [...b.parts.keys()]))].map(String);
+      const gen = () => {
+        // each shade to its own role, except a large surface near a detail role (base / secondary instead)
+        const own = new Map(shades.map((b) => [b.hex, ref(b.pl)])), alt0 = roleMap(shades);
+        for (const b of shades) if (caps[b.pl.role] !== undefined && b.area / (total || 1) > Math.max(amax, 0.1)) own.set(b.hex, alt0.get(b.hex));
+        const set = mapSet(own, shades);
+        const cands = Object.keys(set).length ? [cand(setCmd(ctx, set), `use the role colours themselves for ${shades.slice(0, 3).map((b) => `${b.hex} -> ${own.get(b.hex)}`).join(', ')}: `)] : [];
+        const alt = mapSet(roleMap(shades), shades);
+        if (Object.keys(alt).length) cands.push(cand(setCmd(ctx, alt), `use suitable roles for ${shades.slice(0, 3).map((b) => b.hex).join(', ')}: `));
+        return { cands, advice: advice(`use the role colours for ${shades.slice(0, 4).map((b) => `${b.hex} (${b.pl.why})`).join('; ')}`) };
+      };
+      if (push('value_range', shadeShare > SHADE_WARN ? 'warning' : 'info', {
+        parts: keys, measure: { share: r2(shadeShare), colours: shades.length, top: shades[0].hex },
+        message: `${pc(shadeShare)} of the surface in shades outside a role's range: ${shades.slice(0, 3).map((b) => `${b.hex} on ${pc(b.area / total)}: ${b.pl.why}`).join('; ')}`,
+        _gen: gen, _rank: shadeShare,
+      })) nAllowed++;
+    }
+    // ---- role use: detail roles on large surfaces, too little base ----
+    if (total) {
+      const over = Object.entries(caps).filter(([r, cap]) => roleArea[r] / total > cap);
+      const lowBase = BASE_MIN_CLASSES.has(cls) && roleArea.base / total < BASE_MIN && !(offShare >= OFF_ERROR);
+      if (over.length || lowBase) {
+        const what = [...over.map(([r, cap]) => `@${r} covers ${pc(roleArea[r] / total)} (a detail role: ${pc(cap)} at most on a ${cls})`), ...(lowBase ? [`@base covers ${pc(roleArea.base / total)} (at least ${pc(BASE_MIN)} of a ${cls})`] : [])];
+        const gen = () => {
+          // the largest surfaces in an over-used role (or the largest non-base surface) repainted @base
+          const cands = [];
+          const roleOf = (k) => used.filter((x) => x.parts.has(k) && x.hex).map((x) => place(x.hex)).find((pl) => pl.variant)?.role;
+          const bigParts = [...partArea].filter(([k]) => fixable([k]).length).sort((a, c) => c[1] - a[1]);
+          for (const [k] of bigParts) {
+            const r = roleOf(k);
+            if (!r || r === 'base' || r === 'glass' || r === 'emissive') continue;
+            if (!over.some(([o]) => o === r) && !lowBase) continue;
+            const sp = storedPart(def0, k);
+            const patch = sp && paintPatch(sp, '@base');
+            if (patch) cands.push(cand(setCmd(ctx, { [k]: patch }), `paint ${nm(k)} (${pc(partArea.get(k) / total)}, now @${r}) in @base: `));
+            if (cands.length >= 3) break;
+          }
+          return { cands, advice: advice(`large calm surfaces are @base (and @secondary); keep ${over.map(([r]) => `@${r}`).join(', ') || 'detail roles'} to details`) };
+        };
+        if (push('role_use', 'warning', { measure: { ...Object.fromEntries(over.map(([r]) => [r, r2(roleArea[r] / total)])), base: r2(roleArea.base / total) }, message: `${what.join('; ')}: the roles read wrong on this asset`, _gen: gen, _rank: over.length + (lowBase ? 1 : 0) })) nAllowed++;
+      }
+    }
     // ---- accent share ----
-    const accent = total ? roleArea.accent / total : 0, [amin, amax] = st.accent_share;
+    const accent = total ? roleArea.accent / total : 0;
     if (total && accent < amin) {
       const gen = () => {
         // the smallest parts that are not glass, emissive or accent already, painted accent, whose share fits the range
@@ -196,10 +395,10 @@ export default {
         }
         return { cands, advice: advice(`give one small, visible part (a handle, a stripe, a button) @accent: ${pc(amin)}-${pc(amax)} of the surface`) };
       };
-      if (push('accent_missing', 'warning', { measure: { accent_share: r2(accent), min: amin }, message: `accent ${st.roles.accent} covers ${pc(accent)} of the surface (project range ${pc(amin)}-${pc(amax)}): add one accent spot`, _gen: gen, _rank: amin - accent })) nAllowed++;
+      if (push('accent_missing', accent > 0 ? 'info' : 'warning', { measure: { accent_share: r2(accent), min: amin }, message: `accent ${st.roles.accent} covers ${pc(accent)} of the surface (project range ${pc(amin)}-${pc(amax)}): ${accent > 0 ? 'a little under the range' : 'add one accent spot'}`, _gen: gen, _rank: amin - accent })) nAllowed++;
     } else if (total && accent > amax) {
       const gen = () => {
-        const acc = used.filter((x) => x.hex && placeColour(st, x.hex, livery, active).role === 'accent').flatMap((x) => [...x.parts]).sort((a, c) => c[1] - a[1]);
+        const acc = used.filter((x) => x.hex && place(x.hex).role === 'accent').flatMap((x) => [...x.parts]).sort((a, c) => c[1] - a[1]);
         const cands = [];
         for (const [k] of acc) {
           if (!fixable([k]).length) continue;
@@ -207,7 +406,7 @@ export default {
           if (!sp) continue;
           for (const to of ['@secondary', '@base']) {
             const set = {};
-            for (const x of used) if (x.hex && placeColour(st, x.hex, livery, active).role === 'accent' && x.parts.has(k)) { const patch = colourPatch(sp, x.hex, to); if (patch) Object.assign(set[k] || (set[k] = {}), patch); }
+            for (const x of used) if (x.hex && place(x.hex).role === 'accent' && x.parts.has(k)) { const patch = colourPatch(sp, x.hex, to); if (patch) Object.assign(set[k] || (set[k] = {}), patch); }
             if (Object.keys(set).length) cands.push(cand(setCmd(ctx, set), `repaint ${nm(k)} from the accent to ${to}: `));
           }
           if (cands.length >= 4) break;
@@ -220,17 +419,13 @@ export default {
     const mBudget = Math.min(st.budgets.materials[cls], st.budgets.draw_calls?.[cls] ?? Infinity);
     if (used.length > mBudget) {
       const gen = () => {
-        const set = {};
-        for (const b of byHex.values()) for (const k of fixable([...b.parts.keys()])) { const sp = storedPart(def0, k); const patch = sp && colourPatch({ ...sp, ...(set[k] || {}) }, b.hex, ref(b.pl)); if (patch) set[k] = { ...(set[k] || {}), ...patch }; }
-        for (const x of used) {
-          if (x.textured || !x.hex) continue;
-          const pl = placeColour(st, x.hex, livery, active);
-          if (pl.exact || !pl.variant) continue;
-          for (const k of fixable([...x.parts.keys()])) { const sp = storedPart(def0, k); const patch = sp && colourPatch({ ...sp, ...(set[k] || {}) }, x.hex, ref(pl)); if (patch) set[k] = { ...(set[k] || {}), ...patch }; }
-        }
-        return { cands: Object.keys(set).length ? [cand(setCmd(ctx, set), 'use role colours only (each raw colour becomes its nearest role, fewer materials): ')] : [], advice: advice(`${used.length} materials is over the ${cls} budget of ${mBudget}: use fewer distinct colours (role colours only) and one material per role`) };
+        // every raw colour (off, shade or variant) to its role: fewer distinct colours
+        const map = new Map(raws.map((b) => [b.hex, b.pl.variant ? ref(b.pl) : null]));
+        for (const [h, r] of roleMap(raws.filter((b) => !b.pl.variant))) map.set(h, r);
+        const set = mapSet(map, raws);
+        return { cands: Object.keys(set).length ? [cand(setCmd(ctx, set), 'use role colours only (each raw colour becomes a role, fewer materials): ')] : [], advice: advice(`${used.length} materials is over the ${cls} budget of ${mBudget}: use fewer distinct colours (role colours only) and one material per role`) };
       };
-      if (push('materials', used.length > 2 * mBudget ? 'error' : 'warning', { measure: { materials: used.length, budget: mBudget }, message: `${used.length} materials (draw calls) for a ${cls}; the project budget is ${mBudget}`, _gen: gen, _rank: used.length - mBudget })) nAllowed++;
+      if (push('materials', used.length > 1.5 * mBudget ? 'error' : 'warning', { measure: { materials: used.length, budget: mBudget }, message: `${used.length} materials (draw calls) for a ${cls}; the project budget is ${mBudget}`, _gen: gen, _rank: used.length - mBudget })) nAllowed++;
     }
     // ---- material set: metal / roughness inside a project material ----
     const mats = Object.entries(st.materials || {}).filter(([, m]) => !m.glass && !m.emissive);
@@ -282,6 +477,9 @@ export default {
               }
               if (sp.array && Number(sp.array.count) > 3) cands.push(cand(setCmd(ctx, { [k]: { array: { ...sp.array, count: Math.max(2, Math.round(Number(sp.array.count) * f)) } } }), `fewer copies of ${nm(k)} (array count x${f}): `));
             }
+            // the greebles removed (a greeble part, or the greebles of a part): the clean style keeps big calm faces
+            if (sp.type === 'greeble') cands.push(cand(setCmd(ctx, { [k]: null }), `remove the greeble part ${nm(k)} (${owners.get(k)} small details): `));
+            for (const gk of ['greeble', 'greebles']) if (sp[gk] !== undefined) cands.push(cand(setCmd(ctx, { [k]: { [gk]: null } }), `remove the greebles on ${nm(k)}: `));
           }
           return { cands, advice: advice(`${details} small details on ${r2(areaM2)} m2 is busier than the ${st.preset} style allows: remove or merge small parts (most on ${words(top.map(([k]) => k))}) and gather detail at 1-2 focal areas`) };
         };
@@ -290,7 +488,7 @@ export default {
     }
     // ---- wear / rust / grime ----
     if (st.wear !== 'any') {
-      const re = st.wear === 'none' ? WEAR_RE : RUST_RE;
+      const re = st.wear === 'none' ? WEAR_RE : RUST_RE, kitRe = st.wear === 'none' ? KIT_WEAR_RE : KIT_RUST_RE;
       const set = {}, what = new Set(), manual = [];
       def0.parts.forEach((p, i) => {
         if (!isObj(p)) return;
@@ -298,21 +496,37 @@ export default {
         if (p.broken !== undefined && p.broken !== false && p.broken !== null) { patch.broken = null; what.add('broken edges'); }
         if (st.wear === 'none' && p.wetness !== undefined && p.wetness !== null && Number(p.wetness) > 0) { patch.wetness = null; what.add('wetness'); }
         if (Array.isArray(p.overlays) && p.overlays.some((o) => isObj(o) && re.test(String(o.texture ?? '')))) { const keep = p.overlays.filter((o) => !(isObj(o) && re.test(String(o.texture ?? '')))); patch.overlays = keep.length ? keep : null; what.add('wear overlays'); }
-        for (const f of ['texture', 'top', 'side', 'bottom']) if (typeof p[f] === 'string' && !COLOUR_RE.test(p[f]) && re.test(p[f])) { manual.push(`${nm(k)} ${f} "${p[f]}"`); what.add('worn textures'); }
+        for (const f of TEX_FIELDS) {
+          const v = p[f];
+          if (typeof v !== 'string' || COLOUR_RE.test(v) || v.startsWith('@')) continue;
+          if (kitRe.test(v)) {
+            // a worn kit texture: repainted in the role nearest its dominant colour (a large part: base or secondary)
+            const b = raws.filter((y) => y.tex.has(k) || y.tex.has(String(k))).sort((x, y) => y.area - x.area)[0];
+            // (a large part becomes the base, the large calm surface; a small one its nearest role)
+            const big = (partArea.get(k) || 0) / (total || 1) > Math.max(amax, 0.1);
+            const near = b && !big ? nearest(b.hex, ['base', 'secondary', 'dark', 'trim', 'metal']) : null;
+            patch[f] = near ? ref(near) : '@base';
+            what.add('worn kit textures');
+          } else if (re.test(v)) { manual.push(`${nm(k)} ${f} "${v}"`); what.add('worn textures'); }
+        }
         if (Object.keys(patch).length) set[k] = patch;
       });
       const modelOv = Array.isArray(def0.overlays) && def0.overlays.some((o) => isObj(o) && re.test(String(o.texture ?? '')));
       if (modelOv) what.add('model overlays');
-      if (def0.unwrap?.cohesion?.grime && st.wear === 'none') { manual.push('unwrap.cohesion.grime (the atlas grime pass)'); what.add('atlas grime'); }
+      const coh = isObj(def0.unwrap) && isObj(def0.unwrap.cohesion) ? def0.unwrap.cohesion : null;
+      const grime = st.wear === 'none' && coh && coh.grime !== undefined && coh.grime !== false && coh.grime !== null;
+      if (grime) what.add('atlas grime');
       if (what.size) {
         const keys = Object.keys(set);
         const gen = () => {
           const cands = [];
           if (keys.length) cands.push(cand(setCmd(ctx, set), `remove ${[...what].filter((w) => w !== 'worn textures' && w !== 'atlas grime' && w !== 'model overlays').join(', ')} (the project is clean): `));
           if (modelOv) { const keep = def0.overlays.filter((o) => !(isObj(o) && re.test(String(o.texture ?? '')))); const v = keep.length ? keep : null; cands.push(cand(defCmd(ctx, { overlays: v }), 'remove the wear overlays of the model (the project is clean): ')); }
+          // the atlas cohesion pass without its grime (and without edge wear) on a clean project
+          if (grime) { const u = { ...def0.unwrap, cohesion: { ...coh, grime: false, ...(isObj(coh.edges) ? { edges: { ...coh.edges, wear: 0 } } : {}) } }; cands.push(cand(defCmd(ctx, { unwrap: u }), 'bake the atlas without grime or edge wear (the project is clean): ')); }
           return { cands, advice: advice(`the ${st.preset} style has wear "${st.wear}": remove ${[...what].join(', ')}${manual.length ? ` (by hand: ${manual.slice(0, 3).join('; ')})` : ''}`) };
         };
-        if (push('wear', 'warning', { parts: keys, measure: { features: what.size }, message: `${[...what].join(', ')}${keys.length ? ` on ${words(keys)}` : ''}: the project style is clean (wear "${st.wear}"), never rusty or worn`, _parts: keys, _gen: gen, _rank: what.size })) nAllowed++;
+        if (push('wear', st.wear === 'none' ? 'error' : 'warning', { parts: keys, measure: { features: what.size }, message: `${[...what].join(', ')}${keys.length ? ` on ${words(keys)}` : ''}: the project style ${st.wear === 'none' ? 'is clean (wear "none"), never rusty or worn' : 'allows light wear only (no rust, corrosion or broken edges)'}`, _parts: keys, _gen: gen, _rank: what.size })) nAllowed++;
       }
     }
     // ---- triangle budget ----
@@ -330,17 +544,18 @@ export default {
       if (push('budget', nt > 2 * tBudget ? 'error' : 'warning', { measure: { triangles: nt, budget: tBudget }, message: `${nt} triangles; the project budget for a ${cls} is ${tBudget}`, _gen: gen, _rank: nt / tBudget })) nAllowed++;
     }
     // ---- bevel character ----
-    const want = st.shape?.bevel ?? 'crisp', wi = BEVELS.indexOf(want);
     const odd = [];
     def0.parts.forEach((p, i) => {
       if (!isObj(p) || !BEVEL_PART_TYPES.has(p.type) || p.boolean !== undefined) return;
-      const c = bevelChar(p.bevel);
-      if (c && Math.abs(BEVELS.indexOf(c) - wi) >= 2) odd.push({ k: p.name ?? i, c });
+      if (bevelOdd(partBevel(p), want)) odd.push({ k: p.name ?? i, c: bevelChar(partBevel(p)), p });
     });
-    if (odd.length) {
-      const keys = odd.map((o) => String(o.k));
-      const gen = () => ({ cands: [cand(setCmd(ctx, Object.fromEntries(odd.map((o) => [o.k, { bevel: null }]))), `take the project bevel (${want}) on ${words(keys)} (bevel:null): `)], advice: advice(`bevel ${words(keys)} like the rest of the project (${want})`) });
-      if (push('bevel', 'warning', { parts: keys, measure: { parts: odd.length }, message: `${words(keys)} ${odd.length === 1 ? 'is' : 'are'} bevelled ${[...new Set(odd.map((o) => o.c))].join(' / ')} where the project is ${want}`, _parts: keys, _gen: gen, _rank: odd.length })) nAllowed++;
+    // one finding per part (each fix verifies on its own); an error while those parts cover over
+    // BEVEL_ERROR of the surface together
+    const oddShare = total ? odd.reduce((s, o) => s + (partArea.get(o.k) || 0), 0) / total : 0;
+    for (const o of odd) {
+      const k = o.k, ps = total ? (partArea.get(k) || 0) / total : 0;
+      const gen = () => ({ cands: [cand(setCmd(ctx, { [k]: bevelReset(o.p) }), `take the project bevel (${want}) on ${nm(k)} (bevel:null): `)], advice: advice(`bevel ${nm(k)} like the rest of the project (${want}): remove its bevel option (bevel:null)`) });
+      if (push('bevel', oddShare > BEVEL_ERROR ? 'error' : 'warning', { parts: [String(k)], measure: { share: r2(ps), all_share: r2(oddShare) }, message: `${nm(k)} is bevelled ${o.c} where the project is ${want} (${pc(ps)} of the surface; ${odd.length} part${odd.length === 1 ? '' : 's'}, ${pc(oddShare)}, depart from the project bevel)`, _tag: String(k), _gen: gen, _rank: ps })) nAllowed++;
     }
     // ---- texel density ----
     const tdWant = st.texel_density?.[cls], td = Number(def0.texel_density);
@@ -354,7 +569,7 @@ export default {
       metrics: {
         project: P.name, preset: st.preset, revision: st.revision, ...(livery ? { livery } : {}),
         roles: Object.fromEntries(Object.entries(roleArea).filter(([, a]) => a > 0).map(([r, a]) => [r, share(a)])),
-        raw_share: share(rawArea), off_share: share(offArea), accent_share: share(roleArea.accent),
+        raw_share: share(rawArea), off_share: share(offArea), shade_share: share(shadeArea), accent_share: share(roleArea.accent),
         mean_L: total ? Math.round(sumL / total) : 0, mean_C: total ? Math.round(sumC / total) : 0,
         materials: used.length, materials_budget: mBudget, details, per_m2: r2(dens), detail_limit: limit, tier,
         triangles: nt, triangle_budget: tBudget, bevel: want, ...(Number.isFinite(td) ? { texel_density: td } : {}),

@@ -10,7 +10,7 @@ import { renderSheet, packImages } from './sheet.js';
 import { encodeGIF } from './gif.js';
 import { critiqueImage, critiqueFrames } from './critique.js';
 import { RIG_OPS } from './rigops.js';
-import { MODEL_OPS } from './modelops.js';
+import { MODEL_OPS, roleModels } from './modelops.js';
 import { FP_OPS } from './fpops.js';
 import { FP2D_OPS } from './fp2dops.js';
 import { LIB_OPS } from './libops.js';
@@ -27,6 +27,12 @@ import crypto from 'node:crypto';
 import { normProjectStyle, styleSummary, styleWarnings } from './projectstyle.js';
 
 /** The next step after a project style is set (G1). */
+/** What a removed project style does to the project's models that use role colours (one line, G1). */
+function roleUseNote(engine, name, what) {
+  const list = roleModels(engine, name);
+  if (!list.length) return `${what}: no model of "${name}" uses role colours`;
+  return `${what}: ${list.length} model${list.length === 1 ? '' : 's'} of "${name}" use${list.length === 1 ? 's' : ''} role colours (${list.slice(0, 5).join(', ')}${list.length > 5 ? ', ...' : ''}); they now build with the neutral default palette (art_help {topic:"3d", section:"project-style"}); a style set again re-skins them`;
+}
 const styleNext = (p) => `paste art_project {action:"brief", name:"${p.name}"} into each agent's prompt; models join with art_model create {..., style:"smooth", project:"${p.name}"} and colour parts "@base", "@accent" ...; art_project {action:"review", name:"${p.name}"} checks the set`;
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
@@ -308,10 +314,12 @@ const OPS = {
     if (a.meta) p.meta = { ...p.meta, ...a.meta };
     // G1: style patches the current style (preset:"x" starts again from a preset); null removes it
     const styled = a.style !== undefined;
-    if (a.style === null) delete p.style;
-    else if (styled) p.style = normProjectStyle(a.style, p.style ?? null);
+    let removed = null;
+    // (a deleted style leaves its revision behind: a style set again continues from it, never from 1)
+    if (a.style === null) { if (p.style) { p.style_revision = p.style.revision; delete p.style; removed = roleUseNote(this, p.name, 'the style is removed'); } }
+    else if (styled) { p.style = normProjectStyle(a.style, p.style ?? null, p.style_revision ?? 0); delete p.style_revision; }
     this.saveProject(p, source, 'project updated');
-    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ...(styled && p.style && styleWarnings(p.style).length ? { style_warnings: styleWarnings(p.style) } : {}), ...(styled && p.style ? { next: styleNext(p) } : {}) };
+    return { project: p.style ? { ...p, style: styleSummary(p.style) } : p, ...(removed ? { style_removed: removed } : {}), ...(styled && p.style && styleWarnings(p.style).length ? { style_warnings: styleWarnings(p.style) } : {}), ...(styled && p.style ? { next: styleNext(p) } : {}) };
   },
 
   project_list() {
@@ -331,6 +339,7 @@ const OPS = {
   project_delete(a, source) {
     const p = this.getProject(a.name ?? a.project);
     const docs = this.projectDocs(p.name);
+    const roleNote = p.style ? roleUseNote(this, p.name, 'the project is deleted') : null;
     if (a.delete_canvases) for (const d of docs) OPS.delete.call(this, { canvas: d.name }, source);
     else for (const d of docs) { d.project = null; this.scheduleSave(d); }
     // the project file goes to the trash (art_cleanup restore), unless cleanup.trash_deletes is false
@@ -341,7 +350,7 @@ const OPS = {
       const ev = { type: 'project', project: p.name, deleted: true, source, ts: Date.now() };
       this.emit('event', ev);
     }
-    return { deleted: p.name, canvases: a.delete_canvases ? docs.length : 0, ...(trash ? { trash } : {}) };
+    return { deleted: p.name, canvases: a.delete_canvases ? docs.length : 0, ...(trash ? { trash } : {}), ...(roleNote ? { style_removed: roleNote } : {}) };
   },
 
   meta(a, source) {

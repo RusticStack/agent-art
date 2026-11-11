@@ -35,11 +35,20 @@ import { SCHEMES, liveryCheck, VALUE_RULES } from './shipkit.js';
 
 export const STYLE_VERSION = 1;
 /** Colour roles (V1's livery roles base, secondary, accent, marking, emissive, trim, glass, metal are all here). */
-export const ROLES = ['base', 'secondary', 'accent', 'dark', 'trim', 'metal', 'marking', 'glass', 'emissive', 'warning'];
+export const ROLES = ['base', 'secondary', 'accent', 'dark', 'trim', 'metal', 'marking', 'glass', 'emissive', 'warning', 'foliage', 'foliage_alt', 'blossom', 'bark'];
+/** Plant roles (vegetation archetypes): judged only on models that use one, so a green prop is not a "foliage" shade. */
+export const PLANT_ROLES = new Set(['foliage', 'foliage_alt', 'blossom', 'bark']);
 export const ROLE_USE = {
   base: 'large calm surfaces', secondary: 'frames, second panels', accent: 'small highlights (handles, a stripe, buttons)', dark: 'recesses, vents, rubber',
   trim: 'edges and rails', metal: 'bare metal: hinges, pistons', marking: 'labels, numbers', glass: 'glass, lenses (glass:true)', emissive: 'lights, screens', warning: 'hazard / safety marks',
+  foliage: 'leaves', foliage_alt: 'second leaf tone', blossom: 'flowers', bark: 'trunks, stems',
 };
+/**
+ * Role colours where a model has no project style (no project, a project without a style, or the style
+ * deleted): V1's ivory ship scheme for its 8 roles (exactly what V1 resolves outside a project) plus
+ * neutral dark, warning and plant colours, so a role name always resolves.
+ */
+export const NEUTRAL_ROLES = { base: '#dcd8cc', secondary: '#3e4a5a', accent: '#e5622b', dark: '#25282d', trim: '#2a2f36', metal: '#8c939c', marking: '#1f242b', glass: '#9fd6ea', emissive: '#7fd8ff', warning: '#f0b429', foliage: '#5f9e4a', foliage_alt: '#93c45a', blossom: '#f2a7c3', bark: '#6b5444' };
 /** A1's style languages (the archetype engine reads style.shape.language). */
 export const LANGUAGES = ['angular', 'rounded', 'industrial', 'sleek'];
 /** Bevel characters, softest last: the default bevel a project gives smooth parts that set none. */
@@ -115,26 +124,26 @@ function preset(o) {
 /** Starting points (original; a project picks one and overrides any field). */
 export const PRESETS = {
   clean_frontier: preset({
-    roles: { base: '#e6e1d3', secondary: '#3b4048', accent: '#e8742a', dark: '#23272d', trim: '#6b727b', metal: '#9aa1a9', marking: '#2c323a', glass: '#4fb3bf', emissive: '#8ff0ff', warning: '#f2b632' },
+    roles: { base: '#e6e1d3', secondary: '#3b4048', accent: '#e8742a', dark: '#23272d', trim: '#6b727b', metal: '#9aa1a9', marking: '#2c323a', glass: '#4fb3bf', emissive: '#8ff0ff', warning: '#f2b632', foliage: '#5f9e4a', foliage_alt: '#93c45a', blossom: '#f2a7c3', bark: '#6b5444' },
     language: 'rounded', bevel: 'soft', sections: ['rounded_box', 'pill', 'chamfered_box'], taper: 0.1,
     notes: 'Clean, bright, manufactured frontier tech: large calm ivory panels, graphite frames, teal glass, one small orange accent. Never rusty or abandoned.',
   }),
   corporate_orbital: preset({
-    roles: { base: '#f3f5f7', secondary: '#c3cad3', accent: '#d4a32c', dark: '#26324a', trim: '#2f6fc0', metal: '#b5bcc6', marking: '#1d4f9a', glass: '#7fb2e5', emissive: '#bfe4ff', warning: '#ff9f1a' },
+    roles: { base: '#f3f5f7', secondary: '#c3cad3', accent: '#d4a32c', dark: '#26324a', trim: '#2f6fc0', metal: '#b5bcc6', marking: '#1d4f9a', glass: '#7fb2e5', emissive: '#bfe4ff', warning: '#ff9f1a', foliage: '#4fa86a', foliage_alt: '#9ccf6e', blossom: '#f5c6d8', bark: '#7a6a5a' },
     language: 'sleek', bevel: 'soft', sections: ['pill', 'rounded_box', 'round'], taper: 0.2, density: 0.8, corner: 1.25, accent_share: [0.01, 0.1],
     notes: 'Premium orbital corporate design: white and pale grey shells, blue trim lines, a thin gold accent, sleek tapered forms, very little surface detail.',
   }),
   industrial_utility: preset({
-    roles: { base: '#bdc1c5', secondary: '#2a2c2f', accent: '#f2c018', dark: '#1a1b1d', trim: '#7c8187', metal: '#8f959c', marking: '#111214', glass: '#8fb8c8', emissive: '#ffd35a', warning: '#e8611c' },
+    roles: { base: '#bdc1c5', secondary: '#2a2c2f', accent: '#f2c018', dark: '#1a1b1d', trim: '#7c8187', metal: '#8f959c', marking: '#111214', glass: '#8fb8c8', emissive: '#ffd35a', warning: '#e8611c', foliage: '#6b8f3e', foliage_alt: '#93a84f', blossom: '#e8c547', bark: '#5a4a3c' },
     language: 'industrial', bevel: 'chamfer', sections: ['chamfered_box', 'box', 'hex'], taper: 0, density: 1.6, corner: 0.25, accent_share: [0.01, 0.2], wear: 'light',
     notes: 'Clean working machinery: light grey housings, black frames, yellow safety accents, chamfered boxy forms, visible bolts and handles. Maintained, never rusty.',
   }),
   military_matte: preset({
-    roles: { base: '#383c30', secondary: '#959a85', accent: '#c8321f', dark: '#1e2019', trim: '#5f6457', metal: '#6e7378', marking: '#d9d6c4', glass: '#5c7a7a', emissive: '#ffa860', warning: '#e0b23a' },
+    roles: { base: '#383c30', secondary: '#959a85', accent: '#c8321f', dark: '#1e2019', trim: '#5f6457', metal: '#6e7378', marking: '#d9d6c4', glass: '#5c7a7a', emissive: '#ffa860', warning: '#e0b23a', foliage: '#4b5a32', foliage_alt: '#6f7a45', blossom: '#b8a65a', bark: '#4a3f33' },
     language: 'angular', bevel: 'chamfer', sections: ['chamfered_box', 'wedge', 'hex'], taper: 0.15, density: 1.3, corner: 0.25, accent_share: [0.01, 0.08],
     materials: {
       paint: { metal: [0, 0.2], rough: [0.6, 0.95], roles: PAINT },
-      metal: { metal: [0.7, 1], rough: [0.4, 0.75], roles: ['metal'] },
+      metal: { metal: [0.7, 1], rough: [0.3, 0.75], roles: ['metal'] }, // (rough 0.3+: the ship kit's bare_metal nozzles, 0.35, are in the set)
       polymer: { metal: [0, 0.1], rough: [0.55, 0.95], roles: ['dark', 'secondary'] },
       rubber: { metal: [0, 0.05], rough: [0.8, 1], roles: ['dark'] },
       glass: { glass: true, opacity: [0.3, 0.7], metal: [0, 0.1], rough: [0, 0.25], roles: ['glass'] },
@@ -200,15 +209,16 @@ export const rangeOf = (style, role, hex = style.roles[role]) => ({ ...defaultRa
  * Normalise a style request against the current style (null for a new one): a preset name, or
  * {preset?, <fields>}: preset starts again from it, the other fields patch (role colours, tables per
  * class, shape, materials, liveries merge key by key). Unknown keys fail with the nearest name. ->
- * the full stored style {version, revision, preset, ...}.
+ * the full stored style {version, revision, preset, ...}. last = the revision of a style deleted
+ * before (project.style_revision): revisions never restart, so caches keyed by revision stay right.
  */
-export function normProjectStyle(input, prev = null) {
+export function normProjectStyle(input, prev = null, last = 0) {
   if (typeof input === 'string') input = { preset: input };
   if (!isObj(input)) throw new Error(`style must be a preset name (${PRESET_NAMES.join(', ')}) or {preset?, roles?, liveries?, shape?, ...} (art_help {topic:"3d", section:"project-style"})`);
   keysOk(input, TOP_KEYS, '');
   if (input.preset !== undefined) nameOk(input.preset, PRESET_NAMES, 'preset');
   const base = input.preset !== undefined ? clone(PRESETS[input.preset]) : prev ? clone(prev) : clone(PRESETS.clean_frontier);
-  const s = { ...base, version: STYLE_VERSION, revision: (prev?.revision ?? 0) + 1, preset: input.preset ?? prev?.preset ?? 'clean_frontier' };
+  const s = { ...base, version: STYLE_VERSION, revision: Math.max(prev?.revision ?? 0, Number(last) || 0) + 1, preset: input.preset ?? prev?.preset ?? 'clean_frontier' };
   if (input.roles !== undefined) {
     if (!isObj(input.roles)) throw new Error(`style: roles must be {<role>: "#rrggbb"} (roles: ${ROLES.join(', ')})`);
     for (const [k, v] of Object.entries(input.roles)) { nameOk(k, ROLES, 'role'); s.roles[k] = colour(v, `roles.${k}`); }
@@ -322,10 +332,10 @@ export function rolesFor(style, livery = null) {
  * Every colour the project names, for matching built colours to roles: [{hex, role, livery}] (active
  * table first, then every livery's own roles).
  */
-export function paletteOf(style, livery = null, active = null) {
+export function paletteOf(style, livery = null, active = null, { plants = true } = {}) {
   const out = [];
   const seen = new Set();
-  const push = (hex, role, lv) => { const k = `${hex}|${role}`; if (seen.has(k)) return; seen.add(k); out.push({ hex, role, livery: lv }); };
+  const push = (hex, role, lv) => { const k = `${hex}|${role}`; if (seen.has(k) || (!plants && PLANT_ROLES.has(role))) return; seen.add(k); out.push({ hex, role, livery: lv }); };
   for (const [role, hex] of Object.entries(active ?? rolesFor(style, livery))) push(hex, role, livery);
   for (const [n, L] of Object.entries(style.liveries || {})) for (const [role, hex] of Object.entries(L.roles)) push(hex, role, n);
   return out;
@@ -376,20 +386,41 @@ function badRole(ref, style, livery) {
   return `unknown colour role "${ref}"${near && near !== word ? ` (did you mean "@${m && m[2] ? `${m[1]}.` : ''}${near}"?)` : m && m[2] && !lvs.includes(m[1]) ? ` (no livery "${m[1]}"; liveries: ${lvs.join(', ') || 'none'})` : ''}; roles: ${roles.map((r) => `@${r}`).join(' ')}${lvs.length ? `, or @<livery>.<role> (liveries: ${lvs.join(', ')})` : ''}${livery ? '' : ''}`;
 }
 const MEMO = new WeakMap();
+const SKEY = new WeakMap();
+/** The style's content as a string (cached per stored style object). */
+function styleKey(st) { let k = SKEY.get(st); if (!k) { k = JSON.stringify(st); SKEY.set(st, k); } return k; }
+/** Kit assemblies with a glow colour (kitparts.js: engine and thruster nozzles, wing pod lights). */
+const GLOW_TYPES = new Set(['engine', 'thruster', 'wing']);
 /**
  * The role table a model builds with: the project roles; a project livery (livery:"<name>" or
  * livery:{scheme:"<name>"}) over them; a V1 ship scheme named explicitly (livery:"navy") over them;
  * explicit V1 role values (livery:{accent:"#.."}) win over all. -> {roles, livery (project livery
  * name | null), scheme (a V1 scheme | null), dropScheme}.
  */
-export function activeRoles(st, lv) {
+export function activeRoles(st, lv, { explicit = true } = {}) {
   const o = isObj(lv) ? lv : typeof lv === 'string' ? { scheme: lv } : {};
   const name = typeof o.scheme === 'string' ? o.scheme : null;
   const livery = name && st.liveries?.[name] ? name : null;
   const scheme = !livery && name && SCHEMES[name] ? name : null;
   const roles = { ...rolesFor(st, livery), ...(scheme ? SCHEMES[scheme] : {}) };
-  if (isObj(lv)) for (const k of ROLES) if (typeof lv[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(lv[k])) roles[k] = lv[k].toLowerCase();
-  return { roles, livery, scheme, dropScheme: !!(isObj(lv) && livery) };
+  // explicit:false = the project's table only (the style check judges explicit livery colours like raw colours)
+  const own = {};
+  if (isObj(lv)) for (const k of ROLES) if (typeof lv[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(lv[k])) own[k] = lv[k].toLowerCase();
+  if (explicit) Object.assign(roles, own);
+  return { roles, livery, scheme, explicit: own, dropScheme: !!(isObj(lv) && livery), shadows: !!(livery && SCHEMES[livery]) };
+}
+/** The 8 V1 ship-kit roles (shipkit.js ROLES) from a project style and livery, for kit code that knows only those. */
+export function rolesForKit(style, livery = null) {
+  const r = style ? activeRoles(style, livery).roles : NEUTRAL_ROLES;
+  return Object.fromEntries(['base', 'secondary', 'accent', 'marking', 'emissive', 'trim', 'glass', 'metal'].map((k) => [k, r[k] ?? NEUTRAL_ROLES[k]]));
+}
+/**
+ * The shape language of a project for a class in one call: {language, bevel (character), bevel_spec
+ * (the bevel option smooth parts get, internal units; null = sharp), corner_radius_m, sections, taper}.
+ */
+export function styleShape(style, cls = 'prop') {
+  const c = CLASSES[cls] ? cls : 'prop', sh = style.shape || {};
+  return { language: sh.language, bevel: sh.bevel ?? 'crisp', bevel_spec: styleBevel(style, c), corner_radius_m: sh.corner_radius_m?.[c] ?? null, sections: sh.sections || [], taper: sh.taper ?? 0 };
 }
 /**
  * The definition as the build sees it in its project: role colours resolved (the model's livery,
@@ -401,7 +432,9 @@ export function activeRoles(st, lv) {
 export function resolveDef(def, P) {
   if (!P || !def || !Array.isArray(def.parts)) return { def, info: null };
   const st = P.style;
-  const key = `${P.name}|${st.revision}|${JSON.stringify(st.roles)}|${JSON.stringify(def.livery ?? null)}`;
+  // keyed by the definition's content too: a stored definition mutated in place (create sets unwrap:false
+  // after a failed atlas, update patches parts) never reads a stale resolution
+  const key = `${P.name}|${st.revision}|${styleKey(st)}|${JSON.stringify(def)}`;
   const hit = MEMO.get(def);
   if (hit && hit.key === key) return hit.out;
   // (a definition resolved once keeps its table: its livery scheme was folded into _project_roles)
@@ -424,6 +457,8 @@ export function resolveDef(def, P) {
   const parts = def.parts.map((p) => {
     if (!isObj(p)) return p;
     let q = walk(p, res);
+    // engine / thruster / wing-pod glow: the project's emissive (outside a project the kit's #7fd8ff stays)
+    if (GLOW_TYPES.has(q.type) && (q.type !== 'wing' || q.vtol) && q.glow === undefined) { q = q === p ? { ...p } : q; q.glow = roles.emissive; }
     if (bev && BEVEL_PART_TYPES.has(q.type) && q.bevel === undefined && q.boolean === undefined && q.holes === undefined && q.broken === undefined && q.voxel === undefined && q.style === undefined && !q.hard) { q = q === p ? { ...p } : q; q.bevel = { ...bev }; nBev++; }
     return q;
   });
@@ -458,9 +493,48 @@ export function atlasPalette(engine, def) {
 export const PROJECTS = Symbol('agent-art.projects');
 export function linkProjects(engine, def) { if (def && typeof def === 'object' && engine?.projects) def[PROJECTS] = engine.projects; return def; }
 export function preExpand(def) {
-  if (!def || typeof def !== 'object' || !def[PROJECTS] || typeof def.project !== 'string') return def;
-  const p = def[PROJECTS].get(def.project);
-  return p && isObj(p.style) ? resolveDef(def, { name: p.name, style: p.style }).def : def;
+  if (!def || typeof def !== 'object') return def;
+  if (def[PROJECTS] && typeof def.project === 'string') {
+    const p = def[PROJECTS].get(def.project);
+    if (p && isObj(p.style)) return resolveDef(def, { name: p.name, style: p.style }).def;
+  }
+  return neutralDef(def);
+}
+/** V1's own livery roles: outside a styled project V1's ship pass resolves these with the model's livery. */
+const KIT_ROLES = new Set(['base', 'secondary', 'accent', 'marking', 'emissive', 'trim', 'glass', 'metal']);
+/** A role string V1 does not resolve (dark, warning, plant roles, a project livery's @<livery>.<role>). */
+const NEUTRAL_RE = /"@(?:dark|warning|foliage|foliage_alt|blossom|bark|[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)"/;
+const NMEMO = new WeakMap();
+/**
+ * A definition without a project style: the role strings V1 does not know resolve to NEUTRAL_ROLES
+ * (a @<livery>.<role> of a deleted style to the neutral role); V1's 8 roles stay for V1 (its ivory scheme,
+ * the same colours, or the model's ship livery). Identity when there is nothing to resolve.
+ */
+export function neutralDef(def) {
+  if (!def || !Array.isArray(def.parts)) return def;
+  const js = JSON.stringify(def);
+  if (!NEUTRAL_RE.test(js)) return def;
+  const hit = NMEMO.get(def);
+  if (hit && hit.key === js) return hit.out;
+  const fn = (s) => {
+    const m = ROLE_RE.exec(s);
+    if (!m) return s;
+    const role = m[2] ?? m[1];
+    if (!m[2] && KIT_ROLES.has(role)) return s;
+    return NEUTRAL_ROLES[role] ?? s;
+  };
+  const out = { ...def, parts: def.parts.map((p) => (isObj(p) ? walk(p, fn) : p)) };
+  if (isObj(def.materials)) out.materials = walk(def.materials, fn);
+  NMEMO.set(def, { key: js, out });
+  return out;
+}
+/** Role strings ("@base", "@navy.accent") in a definition's parts and materials that name a known role. */
+export function roleRefs(def) {
+  let n = 0;
+  const fn = (s) => { const m = ROLE_RE.exec(s); if (m && ROLES.includes(m[2] ?? m[1])) n++; };
+  for (const p of def?.parts || []) if (isObj(p)) walkStrings(p, (s) => { if (s.startsWith('@')) fn(s); });
+  if (isObj(def?.materials)) walkStrings(def.materials, (s) => { if (s.startsWith('@')) fn(s); });
+  return n;
 }
 /** resolveDef for a model in the engine (identity when it is in no styled project). */
 export function styledDef(engine, def) {
@@ -468,6 +542,8 @@ export function styledDef(engine, def) {
   return P ? resolveDef(def, P).def : def;
 }
 
+/** Does the model use a plant role (then plant colours count as project colours for it)? */
+export const usesPlants = (def) => /"@(?:[a-z][a-z0-9_]*\.)?(?:foliage|foliage_alt|blossom|bark)"/.test(JSON.stringify(def?.parts || []));
 /** Raw colour strings of a definition's parts (not roles, not canvases): [{hex, part}]. */
 export function rawColours(def) {
   const out = [];
@@ -491,8 +567,8 @@ export const OFF_DE = 25;
  * variant = inside the range of its nearest role (a lighter or darker shade of it); else why says
  * what is out (L*, chroma or hue) and dE the distance to the nearest role.
  */
-export function placeColour(style, hex, livery = null, active = null) {
-  const pal = paletteOf(style, livery, active);
+export function placeColour(style, hex, livery = null, active = null, opts = {}) {
+  const pal = paletteOf(style, livery, active, opts);
   const ex = pal.find((x) => x.hex === hex);
   if (ex) return { role: ex.role, livery: ex.livery, exact: true, variant: true, dE: 0 };
   let best = null;
@@ -512,21 +588,48 @@ export function placeColour(style, hex, livery = null, active = null) {
 /** The one-line reply of create / update for a model in a styled project (null otherwise). */
 export function styleLine(engine, def, triangles) {
   const P = projectOf(engine, def);
-  if (!P) return null;
+  if (!P) {
+    // no project style: one note when the model names a project or uses a role V1 does not resolve
+    const n = roleRefs(def), named = typeof def?.project === 'string';
+    if (!n || (!named && !NEUTRAL_RE.test(JSON.stringify(def.parts || [])))) return null;
+    return `${named ? `project "${def.project}" has no 3D style: ` : ''}${n} @role colour${n === 1 ? '' : 's'} use the neutral default palette (${named ? `art_project update {name:"${def.project}", style:"clean_frontier"} gives the project's roles; ` : ''}art_help {topic:"3d", section:"project-style"})`;
+  }
   const { info } = resolveDef(def, P);
   const st = P.style, cls = def.class && CLASSES[def.class] ? def.class : 'prop';
   const bits = [];
   bits.push(info.roles ? `${info.roles} @role colour${info.roles === 1 ? '' : 's'}` : 'no @role colours');
-  if (info.livery) bits.push(`livery ${info.livery}`);
+  if (info.livery) bits.push(`livery ${info.livery}${st.liveries?.[info.livery] && SCHEMES[info.livery] ? ' (the project livery; it takes precedence over the ship scheme of the same name)' : ''}`);
   if (info.bevel) bits.push(info.bevels ? `bevel ${info.bevel} on ${info.bevels} part${info.bevels === 1 ? '' : 's'}` : `bevel ${info.bevel}`);
   if (info.texel) bits.push(`texel ${info.texel} px/m`);
   const budget = st.budgets.triangles[cls];
   if (isSmooth(def) && Number.isFinite(triangles)) bits.push(`${triangles}/${budget} triangles${triangles > budget ? ' (OVER the project budget)' : ''}`);
   const off = [];
-  for (const c of rawColours(def)) { const pc = placeColour(st, c.hex, null, activeRoles(st, def.livery).roles); if (!pc.variant && !off.some((o) => o.hex === c.hex)) off.push({ ...c, near: pc.role }); }
+  const plants = usesPlants(def);
+  for (const c of rawColours(def)) { const pc = placeColour(st, c.hex, null, activeRoles(st, def.livery, { explicit: false }).roles, { plants }); if (!pc.variant && !off.some((o) => o.hex === c.hex)) off.push({ ...c, near: pc.role }); }
   if (typeof def.livery === 'string' && !info.livery) bits.push(`livery "${def.livery}" is neither a project livery (${Object.keys(st.liveries).join(', ') || 'none'}) nor a ship scheme`);
   const tail = off.length ? `; ${off.length} raw colour${off.length === 1 ? '' : 's'} off the palette (${off.slice(0, 3).map((o) => `${o.hex} on ${JSON.stringify(o.part)}, nearest @${o.near}`).join('; ')}): art_asset critique lists the fix` : '';
   return `project "${P.name}" style ${st.preset} r${st.revision}: ${bits.join(', ')}${tail}`;
+}
+
+/**
+ * V1's contrast warning (shipkit.js liveryCheck: "livery <role> ... Fix: livery:{<role>:"#hex"}") for a model
+ * in a styled project, saying where the colour comes from: the model's own livery value (fix the model) or
+ * the project's roles / livery (fix the project for every model, or override this model). Other text as is.
+ */
+export function contrastWording(engine, def, text) {
+  const P = projectOf(engine, def);
+  if (!P || typeof text !== 'string' || !text.startsWith('livery ')) return text;
+  const role = /^livery (\w+) /.exec(text)?.[1], fix = /Fix: livery:\{(\w+):"(#[0-9a-fA-F]{6})"\}/.exec(text);
+  if (!role || !ROLES.includes(role)) return text;
+  if (isObj(def.livery) && typeof def.livery[role] === 'string') return `${text} [the colour is this model's own livery value: change it on the model]`;
+  const lv = activeRoles(P.style, def.livery).livery, hex = fix?.[2] ?? '#rrggbb';
+  return `${text} [the colour comes from the project "${P.name}" ${lv ? `livery ${lv}` : 'roles'}: art_project update {name:"${P.name}", style:{${lv ? `liveries:{${lv}:{roles:{${role}:"${hex}"}}}` : `roles:{${role}:"${hex}"}`}}} fixes every model; the livery fix above overrides this model only]`;
+}
+/** The default unwrap of a new smooth model in a project whose style has wear "none": no grime, no edge wear. */
+export function cleanUnwrap(unwrap) {
+  if (!isObj(unwrap) || !isObj(unwrap.cohesion)) return unwrap;
+  const c = unwrap.cohesion;
+  return { ...unwrap, cohesion: { ...c, grime: false, ...(isObj(c.edges) ? { edges: { ...c.edges, wear: 0 } } : {}) } };
 }
 
 // ---------- critique notes (the set review lists models not critiqued since their last change) ----------
@@ -565,18 +668,40 @@ const BRIEF_CLASSES = ['prop', 'hero_prop', 'fp_weapon', 'vehicle_small'];
  * roles, the numbers that matter per class, do and do not.
  */
 export const BRIEF_MAX = 1200;
+/** The wear rule in words (always in the brief). */
+export const wearRule = (w) => (w === 'none' ? 'WEAR none: no rust, grime, dirt, broken edges, wear overlays, kit_rust / kit_grime / kit_scratches.'
+  : w === 'light' ? 'WEAR light: light edge wear and scuffs only; no rust, corrosion, broken edges or heavy grime.' : 'WEAR any: weathering is allowed.');
+/** Paint roles the brief lists with their colours, in order (plant roles by name). */
+const BRIEF_ROLES = ['base', 'secondary', 'accent', 'dark', 'trim', 'metal', 'marking', 'glass', 'emissive', 'warning'];
+/**
+ * The brief, cut by priority until it fits BRIEF_MAX: the notes shorten first, then liveries go (the
+ * count stays: "+N liveries: art_project info"), then classes beyond the first, then the notes go.
+ * The roles, the do / wear / check rules and the asked class always stay.
+ */
 export function styleBrief(name, st, cls = null) {
-  const R = st.roles, classes = cls ? [cls] : BRIEF_CLASSES;
-  const lv = Object.keys(st.liveries);
-  const lines = [
-    `STYLE ${st.preset} r${st.revision} (${st.shape.language}). ${st.notes ? cut(st.notes, 170) : ''}`.trim(),
-    `Every model: art_model create {name, style:"smooth", class, project:"${name}", parts}; colour by role: texture:"@base".`,
-    `ROLES: ${['base', 'secondary', 'accent', 'dark', 'glass', 'emissive', 'warning', 'metal'].map((r) => `@${r} ${R[r]}`).join(', ')}.${lv.length ? ` Liveries: livery:"${lv.slice(0, 3).join('"|"')}".` : ''}`,
-    `DO: @base on big calm surfaces, @secondary frames, @accent on ${pct(st.accent_share[0])}-${pct(st.accent_share[1])} of the surface (one spot), @glass with glass:true, @emissive only lights/screens; few large forms, detail at 1-2 focal areas.`,
-    `SHAPE: bevel ${st.shape.bevel} (added where a part sets none); sections ${st.shape.sections.slice(0, 3).join(', ')}; taper ${st.shape.taper}.`,
-    `PER CLASS tris/materials/details per m2/corner r: ${classes.map((c) => `${c} ${st.budgets.triangles[c]}/${st.budgets.materials[c]}/${st.density[c].small}/${st.shape.corner_radius_m[c]} m`).join('; ')}.`,
-    `DON'T: raw hex colours${st.wear === 'none' ? ', rust, grime, broken edges, wear overlays' : ''}, greebles over big faces.`,
-    `CHECK: art_asset critique {name} (style findings + fixes).`,
-  ];
-  return lines.join('\n');
+  const R = st.roles, lv = Object.keys(st.liveries || {});
+  const c0 = cls || 'prop', mat = st.budgets.materials[c0];
+  const build = (notes, nLv, classes) => {
+    const more = lv.length - nLv;
+    return [
+      `STYLE ${st.preset} r${st.revision} (${st.shape.language}).${notes ? ` ${cut(st.notes, notes)}` : ''}`,
+      `Every model: art_model create {name, style:"smooth", class, project:"${name}", parts}; colour by role: texture:"@base".`,
+      `ROLES: ${BRIEF_ROLES.map((r) => `@${r} ${R[r]}`).join(', ')}; plants @foliage @foliage_alt @blossom @bark.${nLv ? ` Liveries: livery:"${lv.slice(0, nLv).join('"|"')}".` : ''}${more > 0 ? ` +${more} liver${more === 1 ? 'y' : 'ies'}: art_project info.` : ''}`,
+      `DO: @base on big calm surfaces (20%+), @secondary frames, @dark @trim @metal @marking @warning on details (each under 30%), @accent ${pct(st.accent_share[0])}-${pct(st.accent_share[1])} (one spot), @glass with glass:true, @emissive lights only. A ${c0}: ${mat} materials, so ${mat} roles at most. Few large forms; detail at 1-2 focal areas.`,
+      `SHAPE: bevel ${st.shape.bevel} (automatic: leave bevel unset)${secs ? `; sections ${st.shape.sections.slice(0, 3).join(', ')}` : ''}; taper ${st.shape.taper}.`,
+      `PER CLASS tris/materials/details per m2/corner r: ${classes.map((c) => `${c} ${st.budgets.triangles[c]}/${st.budgets.materials[c]}/${st.density[c].small}/${st.shape.corner_radius_m[c]} m`).join('; ')}${cls ? '' : ' (more: brief {name, class})'}.`,
+      wearRule(st.wear),
+      `DON'T: raw hex colours, greebles over big faces. CHECK: art_asset critique {name}.`,
+    ].join('\n');
+  };
+  let secs = true;
+  const classes = cls ? [cls] : BRIEF_CLASSES;
+  const notes = st.notes ? 170 : 0;
+  const tries = [[notes, Math.min(3, lv.length), classes], [notes ? 90 : 0, Math.min(3, lv.length), classes], [notes ? 90 : 0, Math.min(1, lv.length), classes], [notes ? 90 : 0, 0, classes],
+    [notes ? 90 : 0, 0, classes.slice(0, 2)], [0, 0, classes.slice(0, 2)], [0, 0, classes.slice(0, 1)]];
+  let out = '';
+  for (const [n, l, c] of tries) { out = build(n, l, c); if (out.length <= BRIEF_MAX) return out; }
+  secs = false;
+  out = build(0, 0, classes.slice(0, 1));
+  return out.length <= BRIEF_MAX ? out : out.slice(0, out.lastIndexOf(' ', BRIEF_MAX - 3)) + '...';
 }

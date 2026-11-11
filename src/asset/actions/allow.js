@@ -10,5 +10,5 @@ export default {
     kinds: { type: ['array', 'null'] }, // style finding kinds (checked by the op; the tool list stays short)
   },
   required: ['name'],
-  help: `allow {name, floating:["orb","rune_ring"]|null}: the parts that float on purpose (a hovering orb, rune stones). Kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty. null clears the list.`,
+  help: `allow {name, floating:["orb"]|null} (floating on purpose) or {name, kinds:["accent_missing"]|null} (style kinds kept): kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty; null clears.`,
 };

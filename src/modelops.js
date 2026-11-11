@@ -39,7 +39,7 @@ import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unw
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
 import { assetOps } from './asset/ops.js';
-import { styledDef, styleLine, atlasPalette, linkProjects, preExpand } from './projectstyle.js';
+import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, projectOf, contrastWording, cleanUnwrap } from './projectstyle.js';
 EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
@@ -62,6 +62,10 @@ function models(engine) {
     try { const m = JSON.parse(fs.readFileSync(path.join(modelDir(engine), f), 'utf8')); engine.models.set(m.name, linkProjects(engine, m)); } catch (e) { process.stderr.write(`[agent-art] could not load model ${f}: ${e.message}\n`); }
   }
   return engine.models;
+}
+/** Models of project `name` whose parts use role colours ("@base", ...), by name (G1: style removal replies). */
+export function roleModels(engine, name) {
+  return [...models(engine).values()].filter((d) => d && d.project === name && roleRefs(d) > 0).map((d) => d.name).sort();
 }
 function getModel(engine, name) {
   if (!name) throw new Error('model "name" is required');
@@ -762,6 +766,8 @@ export const MODEL_OPS = {
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
       linkProjects(this, def);
+      // G1: a smooth model joining a clean project (wear "none") gets the default atlas without grime or edge wear
+      if (a0.unwrap === undefined && def.style === 'smooth' && projectOf(this, def)?.style.wear === 'none') def.unwrap = cleanUnwrap(def.unwrap);
       styleNotes = normStyle(def);
       def.created = Date.now();
       built = build(this, def);
@@ -794,6 +800,7 @@ export const MODEL_OPS = {
     const tnote = templateNote(def, s);
     // G1: one line naming the project style applied (models outside a styled project: no line)
     const ps = styleLine(this, def, s.triangles);
+    if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, def, w));
     return { model: def.name, ...partsBrief(s, def.name), ...(tnote ? { template_note: tnote } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(def, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(ps ? { project_style: ps } : {}), next };
   },
   model_update(a0, source) {
@@ -834,6 +841,7 @@ export const MODEL_OPS = {
     if (uw?.built) { next = uw.def; s = summary(next, uw.built, this); }
     const editNotes = PATCH_NOTES.splice(0);
     const ps = styleLine(this, next, s.triangles);
+    if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
     return { model: next.name, ...partsBrief(s, next.name), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {

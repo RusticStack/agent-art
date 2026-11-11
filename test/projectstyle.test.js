@@ -10,8 +10,13 @@ import { Engine } from '../src/engine.js';
 import { TOOLS } from '../src/mcp.js';
 import { helpText } from '../src/docs.js';
 import { READ_ONLY } from '../src/activity.js';
-import { PRESETS, PRESET_NAMES, ROLES, normProjectStyle, placeColour, styleBrief, BRIEF_MAX, OFF_DE } from '../src/projectstyle.js';
-import { STYLE_KINDS } from '../src/asset/critique/checks/style.js';
+import * as PS from '../src/projectstyle.js';
+import { PRESETS, PRESET_NAMES, ROLES, normProjectStyle, placeColour, styleBrief, BRIEF_MAX, OFF_DE, NEUTRAL_ROLES, rolesForKit, styleShape, contrastWording } from '../src/projectstyle.js';
+import * as STYLE from '../src/asset/critique/checks/style.js';
+import { SCHEMES } from '../src/shipkit.js';
+const SCHEMES_IVORY = SCHEMES.ivory;
+import { STYLE_KINDS, OFF_ERROR, roleCaps } from '../src/asset/critique/checks/style.js';
+import { HOOKS } from '../src/asset/critique/hooks.js';
 import { decodePNG } from '../src/png.js';
 
 const engine = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'aa-g1-')) });
@@ -49,7 +54,9 @@ test('presets: every preset is valid, original, has the V1 roles and a brief und
     // the accent reads as another colour than the base (V1's contrast rule: dE 30)
     assert.ok(placeColour(s, s.roles.accent).exact);
     const b = styleBrief('kit', s);
-    assert.ok(b.length < BRIEF_MAX, `${n} brief ${b.length} chars`);
+    assert.ok(b.length <= BRIEF_MAX, `${n} brief ${b.length} chars`);
+    for (const r of ['trim', 'marking', 'metal', 'warning']) assert.match(b, new RegExp(`@${r} #[0-9a-f]{6}`), `${n} brief names @${r}`);
+    assert.match(b, /^WEAR (none|light|any): /m, `${n} brief has the wear rule`);
     assert.match(b, /@base #[0-9a-f]{6}/);
     assert.match(b, /prop \d+\/\d+\/[\d.]+\/[\d.]+ m/);
     assert.deepEqual(Object.keys(PRESETS[n].budgets.triangles).sort(), Object.keys(PRESETS[n].texel_density).sort());
@@ -95,6 +102,8 @@ test('style block: stored with the project, versioned, patched by update, null r
   assert.equal(info.style.revision, 3);
   e.run('project_update', { name: 'kit', style: null });
   assert.equal(JSON.parse(fs.readFileSync(path.join(e.home, 'projects', 'kit.json'), 'utf8')).style, undefined);
+  // the revision never restarts (caches keyed by it): a style set again continues from the deleted one
+  assert.equal(e.run('project_update', { name: 'kit', style: 'clean_frontier' }).project.style.revision, 4);
 });
 
 test('unknown keys and names fail with the nearest name', () => {
@@ -176,12 +185,87 @@ test('style check: off_palette fails, the verified fix makes it a role colour an
   const r = crit(e, 'm');
   const [x] = kindOf(r, 'off_palette');
   assert.ok(x, 'off_palette reported');
-  assert.equal(x.measure.colour, '#ff00ff');
+  assert.equal(x.measure.top, '#ff00ff');
   assert.ok(x.measure.dE > OFF_DE);
   assert.deepEqual(x.parts, ['frame']);
+  assert.equal(x.severity, x.measure.share >= OFF_ERROR ? 'error' : 'warning');
   applyFix(e, x);
   assert.match(stored(e, 'm').parts[1].texture, /^@/);
   assert.equal(kindOf(crit(e, 'm'), 'off_palette').length, 0, 'fixed');
+});
+
+test('severity: off-palette colours count together (15%+ is an error weighing 15 + 40 x share); the patchwork crate fails', () => {
+  const e = engine();
+  project(e);
+  // five raw colours, each 20% of the surface: no single colour dominates, together 100% off the palette
+  const cols = ['#556b2f', '#8b4513', '#4682b4', '#9932cc', '#2e8b57'];
+  make(e, 'patch', cols.map((c, i) => ({ type: 'box', name: `p${i}`, w: 0.3, h: 0.3, d: 0.3, at: [i * 0.3 - 0.6, 0, 0], texture: c })));
+  const r = crit(e, 'patch');
+  const [x] = kindOf(r, 'off_palette');
+  assert.equal(x.severity, 'error');
+  assert.ok(x.measure.share > 0.95 && x.measure.colours === 5, JSON.stringify(x.measure));
+  assert.equal(r.verdict, 'fail');
+  assert.ok(r.metrics.style.penalty >= 15 + 40 * 0.95, `penalty ${r.metrics.style.penalty}`);
+  // mutation guard: the threshold is the TOTAL share (each colour alone is 20%, over 15% but a doubled
+  // threshold of 30% on the total would still fail it; one colour at 10% alone is a warning, never an error)
+  assert.equal(OFF_ERROR, 0.15);
+  make(e, 'one', crateParts({ foot: '#ff00ff' }));
+  const [y] = kindOf(crit(e, 'one'), 'off_palette');
+  assert.ok(y.measure.share > OFF_ERROR && y.measure.share < 2 * OFF_ERROR, `fixture between the threshold and twice it: ${y.measure.share}`);
+  assert.equal(y.severity, 'error', 'a share between 15% and 30% is an error');
+  // raw colours near the palette stay fine: the "near" model scores 100
+  make(e, 'near', [{ type: 'box', name: 'body', w: 0.8, h: 0.5, d: 0.6, texture: '#ece6d6' }, { type: 'box', name: 'frame', w: 0.84, h: 0.06, d: 0.64, at: [0, 0.5, 0], texture: '#40454e' }, { type: 'box', name: 'stripe', w: 0.3, h: 0.08, d: 0.02, at: [0, 0.3, 0.31], texture: '#e07030' }]);
+  const n = crit(e, 'near');
+  assert.equal(n.metrics.style.penalty ?? 0, 0, JSON.stringify(styleOf(n).map((i) => i.message)));
+});
+
+test('role_use: a greyed beige read as @metal on a whole body, or ivory read as @marking, does not score 100', () => {
+  const e = engine();
+  project(e);
+  make(e, 'dirty', [{ type: 'box', name: 'body', w: 0.8, h: 0.5, d: 0.6, texture: '#a89f8a' }, { type: 'box', name: 'stripe', w: 0.3, h: 0.08, d: 0.02, at: [0, 0.3, 0.31], texture: '@accent' }]);
+  const r = crit(e, 'dirty');
+  const [x] = kindOf(r, 'role_use');
+  assert.ok(x, JSON.stringify(styleOf(r).map((i) => i.message)));
+  assert.ok(r.metrics.style.penalty > 0);
+  applyFix(e, x);
+  assert.equal(stored(e, 'dirty').parts[0].texture, '@base');
+  assert.equal(kindOf(crit(e, 'dirty'), 'role_use').length, 0);
+  // military: the ivory body of a clean_frontier model reads as @marking
+  const m = engine();
+  project(m, 'military_matte');
+  m.run('model_create', { name: 'ivory', style: 'smooth', project: 'kit', unwrap: false, parts: [{ type: 'box', name: 'body', w: 0.6, h: 0.5, d: 0.5, texture: '#e6e1d3' }, { type: 'box', name: 'btn', w: 0.12, h: 0.06, d: 0.02, at: [0, 0.3, 0.26], texture: '@accent' }] });
+  const v = crit(m, 'ivory');
+  assert.ok(kindOf(v, 'role_use').length, JSON.stringify(styleOf(v).map((i) => i.message)));
+  assert.ok(v.metrics.style.penalty > 0);
+  // class-aware caps: glass may be large on a structure
+  assert.equal(roleCaps('prop').glass, 0.3);
+  assert.ok(roleCaps('structure').glass > 0.5);
+});
+
+test('textured parts are colour-checked by their dominant colours; worn kit textures are wear (an error on a clean project)', () => {
+  const e = engine();
+  project(e);
+  make(e, 'rust', [{ type: 'box', name: 'body', w: 0.8, h: 0.5, d: 0.6, texture: 'kit_rust' }, { type: 'box', name: 'stripe', w: 0.3, h: 0.08, d: 0.02, at: [0, 0.3, 0.31], texture: '@accent' }]);
+  const r = crit(e, 'rust');
+  assert.ok(r.metrics.style.off_share > 0.5, `kit_rust counted off the palette: ${r.metrics.style.off_share}`);
+  const [w] = kindOf(r, 'wear');
+  assert.equal(w.severity, 'error');
+  assert.match(w.message, /worn kit textures/);
+  applyFix(e, w);
+  assert.match(stored(e, 'rust').parts[0].texture, /^@(base|secondary)$/, 'a large surface becomes base or secondary');
+  const r2 = crit(e, 'rust');
+  assert.equal(kindOf(r2, 'wear').length + kindOf(r2, 'off_palette').length, 0);
+});
+
+test('colour fixes never send a large surface to trim, marking, metal or glass', () => {
+  const e = engine();
+  project(e);
+  // a body in a grey nearest @trim (dE over 25 from base), a frame in brown
+  make(e, 'g', crateParts({ body: '#556b2f', frame: '#8b4513' }));
+  const [x] = kindOf(crit(e, 'g'), 'off_palette');
+  assert.equal(x.fix_kind, 'command');
+  const set = x.apply.args.set;
+  for (const [k, p] of Object.entries(set)) if (['body', 'frame'].includes(k) && p.texture) assert.match(p.texture, /^@(base|secondary)$/, `${k} -> ${p.texture}`);
 });
 
 test('style check: value_range (near a role, outside its range) fails; a shade inside the range passes', () => {
@@ -191,9 +275,14 @@ test('style check: value_range (near a role, outside its range) fails; a shade i
   const dark = '#2f8a94';
   const pl = placeColour(s, dark);
   assert.ok(!pl.variant && pl.dE <= OFF_DE, `fixture colour is near a role but out of range: ${JSON.stringify(pl)}`);
-  make(e, 'm', crateParts({ extra: [{ type: 'box', name: 'lens', w: 0.12, h: 0.12, d: 0.02, at: [0.25, 0.25, 0.31], texture: dark }] }));
+  // a small shade: info (under 5% of the surface)
+  make(e, 'small', crateParts({ extra: [{ type: 'box', name: 'lens', w: 0.12, h: 0.12, d: 0.02, at: [0.25, 0.25, 0.31], texture: dark }] }));
+  assert.equal(kindOf(crit(e, 'small'), 'value_range')[0].severity, 'info');
+  // the whole frame in it: a warning
+  make(e, 'm', crateParts({ frame: dark }));
   const [x] = kindOf(crit(e, 'm'), 'value_range');
   assert.ok(x, 'value_range reported');
+  assert.equal(x.severity, 'warning');
   assert.match(x.message, /too dark|too light|too saturated|too grey|another hue/);
   applyFix(e, x);
   assert.equal(kindOf(crit(e, 'm'), 'value_range').length, 0);
@@ -265,6 +354,7 @@ test('style check: wear on a clean project fails (broken, wetness), removing it 
   const [x] = kindOf(crit(e, 'm'), 'wear');
   assert.ok(x, 'wear reported');
   assert.match(x.message, /wetness/);
+  assert.equal(x.severity, 'error', 'wear on a wear "none" project is an error');
   applyFix(e, x);
   assert.equal(kindOf(crit(e, 'm'), 'wear').length, 0);
   e.run('project_update', { name: 'kit', style: { wear: 'any' } });
@@ -318,7 +408,7 @@ test('style check: texel density far off the project fails; the fix sets the pro
 });
 
 test('every finding kind is documented and has a fixture above', () => {
-  assert.deepEqual(STYLE_KINDS, ['off_palette', 'value_range', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel']);
+  assert.deepEqual(STYLE_KINDS, ['off_palette', 'value_range', 'role_use', 'accent_missing', 'accent_overused', 'materials', 'material_range', 'noise', 'wear', 'budget', 'bevel', 'texel']);
   const help = helpText({ topic: '3d', section: 'project-style' });
   assert.match(helpText({ topic: "asset" }), /- style: art_help 3d project-style/);
   for (const k of STYLE_KINDS) assert.match(help, new RegExp(k), `asset help names ${k}`);
@@ -366,11 +456,14 @@ test('set review: palette across the set, the outlier by style distance, not-cri
     { type: 'box', name: 'lid', w: 0.62, h: 0.08, d: 0.62, at: [0, 0.3, 0], texture: '#c0209a', bevel: 0 },
   ]);
   crit(e, 'crate');
-  const r = await e.run('project_review', { name: 'kit', renderer: 'software', size: 128 });
+  const r = await e.run('project_review', { name: 'kit', sheet: 'software' });
   assert.equal(r.assets, 4);
   assert.match(r.set.palette.base, /^3\/4 models/);
   assert.deepEqual(r.set.outliers.map((o) => o.model), ['odd']);
   assert.match(r.set.outliers[0].why, /off-palette colour higher/);
+  assert.match(r.set.outliers[0].why, /style score \d+ \(off_palette/, 'a style score under 80 is named');
+  assert.match(r.set.outlier_rule, /style score under 80/);
+  await assert.rejects(async () => e.run('project_review', { name: 'kit', sheet: 'big' }), /sheet must be false/);
   assert.deepEqual(r.set.not_critiqued, ['locker', 'odd', 'terminal']);
   assert.equal(r.models.length, 4);
   assert.match(r.models[0], /^crate: style \d+, distance [\d.]+; base \d+%/);
@@ -400,12 +493,23 @@ test('brief: compact, carries the roles and the per-class numbers, stays under t
   const e = engine();
   project(e, { preset: 'industrial_utility', notes: 'Long art direction. '.repeat(19).trim(), liveries: { hauler_corp: { roles: { accent: '#2f8fd0' } }, security_dept: { roles: { accent: '#d02f2f' } }, medical_unit: { roles: { accent: '#2fd07a' } } } });
   const b = e.run('project_brief', { name: 'kit' });
-  assert.ok(b.chars < BRIEF_MAX, `${b.chars} chars`);
+  assert.ok(b.chars <= BRIEF_MAX, `${b.chars} chars`);
   assert.equal(b.brief.length, b.chars);
   for (const r of ['base', 'secondary', 'accent', 'dark', 'glass', 'emissive', 'warning']) assert.match(b.brief, new RegExp(`@${r} #[0-9a-f]{6}`));
-  assert.match(b.brief, /livery:"hauler_corp"/);
+  assert.match(b.brief, /livery:"hauler_corp"|\+3 liveries: art_project info/, 'liveries listed, or counted when cut');
   assert.match(b.brief, /project:"kit"/);
-  assert.match(b.brief, /DON'T: raw hex colours, greebles/, 'light wear: no rust line');
+  assert.match(b.brief, /DON'T: raw hex colours, greebles/);
+  assert.match(b.brief, /^WEAR light: light edge wear and scuffs only; no rust, corrosion, broken edges/m, 'the wear rule says what light wear allows');
+  assert.match(b.brief, /@trim #[0-9a-f]{6}.*@marking #[0-9a-f]{6}/, 'every role a fix can propose');
+  assert.match(b.brief, /A prop: 6 materials, so 6 roles at most/, 'the material budget matches the roles a prop may use');
+  // the worst case: a 64-character project name, 400 characters of notes, five long livery names
+  const w = normProjectStyle({ preset: 'industrial_utility', notes: 'Long art direction. '.repeat(19).trim(), liveries: Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`livery_number_${i}_abcdefghijklmn`, { roles: { accent: '#ff0000' } }])) });
+  for (const c of [null, 'vehicle_large', 'structure', 'interior', 'character', 'fp_weapon']) {
+    const t = styleBrief('p'.repeat(64), w, c);
+    assert.ok(t.length <= BRIEF_MAX, `${c}: ${t.length}`);
+    assert.match(t, /^WEAR light/m);
+    assert.match(t, /\+\d+ liver(y|ies): art_project info/, 'dropped liveries are counted');
+  }
   const one = e.run('project_brief', { name: 'kit', class: 'vehicle_small' });
   assert.match(one.brief, /vehicle_small \d+\/10\//);
   assert.throws(() => e.run('project_brief', { name: 'nope' }), /No project "nope"/);
@@ -434,7 +538,8 @@ test('tool schema: art_project brief / review, style and offset; help section pr
   assert.ok(t.inputSchema.properties.action.enum.includes('brief'));
   assert.ok(t.inputSchema.properties.action.enum.includes('review'));
   assert.ok(t.inputSchema.properties.style);
-  assert.equal(t.inputSchema.properties.offset.type, 'integer');
+  // every option is in the schema text: brief {name, class?}, review {name, offset?, models?, sheet?}
+  assert.match(t.description, /brief \{name, class\?\}, review \{name, offset\?, models\?, sheet\?\}/);
   const h = helpText({ topic: '3d', section: 'project-style' });
   assert.match(h, /^PROJECT STYLE/);
   assert.match(h, /Example: art_project \{action:"create", name:"outpost", style:"clean_frontier"\}/);
@@ -465,7 +570,7 @@ test('V1 ship liveries: project roles are the default livery, a named scheme and
   const b = ship('s3', { livery: { scheme: 'hauler', base: '#f4f4f0' } });
   assert.match(mats(b), /f4f4f0/, 'an explicit livery value wins');
   assert.match(mats(ship('s4', { livery: 'navy' })), new RegExp(SCHEMES.navy.base.slice(1)), 'a named V1 scheme wins');
-  // the style check takes the model's explicit livery colours as its role colours (no contradiction)
+  // explicit livery colours are judged like raw colours: allowed when near a role (#f4f4f0 is a shade of @base)
   const r = crit(e, 's3');
   assert.equal(kindOf(r, 'off_palette').length + kindOf(r, 'value_range').length, 0, JSON.stringify(styleOf(r).map((x) => x.message)));
 });
@@ -494,9 +599,252 @@ test('palette atlas: every model of a project puts each role swatch at the same 
   const a = atlasOf('crate'), b = atlasOf('pillar');
   const s = normProjectStyle('clean_frontier');
   ROLES.forEach((role, i) => {
-    const px = (img) => { const o = ((Math.floor(i / 10) * 3 + 1) * img.width + (i % 10) * 3 + 1) * 4; return '#' + [0, 1, 2].map((k) => img.data[o + k].toString(16).padStart(2, '0')).join(''); };
+    // fixed UVs: swatch i at ((i % 10) * 3 + 1.5) / 32, (floor(i / 10) * 3 + 1.5) / 32, whatever the atlas size
+    const px = (img) => { const x = Math.floor((((i % 10) * 3 + 1.5) / 32) * img.width), y = Math.floor(((Math.floor(i / 10) * 3 + 1.5) / 32) * img.height); const o = (y * img.width + x) * 4; return '#' + [0, 1, 2].map((k) => img.data[o + k].toString(16).padStart(2, '0')).join(''); };
     assert.equal(px(a), s.roles[role], `crate ${role}`);
     assert.equal(px(b), s.roles[role], `pillar ${role}`);
   });
-  assert.equal(a.width, b.width);
+  assert.equal(a.width, a.height, 'square with a palette');
+  assert.equal(b.width, b.height);
+});
+
+// ---------- G1 review fixes ----------
+/** The reviewer's agent B: a cargo drone that ignores the brief (raw colours, sharp edges, greebles). */
+const DRONE = [
+  { type: 'box', name: 'hull', w: 1.2, h: 0.35, d: 0.8, at: [0, 0.6, 0], texture: '#556b2f', bevel: 0 },
+  { type: 'box', name: 'cargo_pod', w: 0.8, h: 0.3, d: 0.6, at: [0, 0.3, 0], texture: '#8b4513', bevel: 0 },
+  { type: 'cylinder', name: 'rotor', r: 0.25, h: 0.05, segments: 24, at: [0.7, 0.8, 0.5], texture: '#222222', array: { count: 4, rotate: [0, 90, 0], about: [0, 0, 0] } },
+  { type: 'box', name: 'arm', w: 0.9, h: 0.06, d: 0.08, at: [0.35, 0.72, 0.25], rotate: [0, 35, 0], texture: '#ffcc00', bevel: 0, array: { count: 4, rotate: [0, 90, 0], about: [0, 0, 0] } },
+  { type: 'box', name: 'nav_light', w: 0.06, h: 0.06, d: 0.06, at: [0, 0.8, 0.42], texture: '#ff0000' },
+  { type: 'greeble', name: 'top_detail', w: 1.0, d: 0.7, at: [0, 0.78, 0], density: 0.7, size: [0.03, 0.1], height: [0.01, 0.05], seed: 3, color: '#444444' },
+];
+const GEOM = ['type', 'w', 'h', 'd', 'r', 'at', 'rotate', 'array', 'segments'];
+
+test('convergence: following the printed fixes literally, the drone passes the style check in at most 4 fixes, nothing destroyed', () => {
+  const e = engine();
+  project(e, 'clean_frontier', 'outpost');
+  e.run('model_create', { name: 'cargo_drone', style: 'smooth', class: 'prop', project: 'outpost', origin: 'bottom', parts: DRONE });
+  const first = crit(e, 'cargo_drone');
+  assert.equal(first.verdict, 'fail');
+  const [off] = kindOf(first, 'off_palette');
+  assert.equal(off.severity, 'error');
+  // the whole-model fix is printed first (15%+ off the palette)
+  assert.equal(first.issues.find((x) => x.severity !== 'info'), off, 'the off-palette error leads');
+  assert.match(off.fix, /^the asset ignores the project style: every raw colour to a role by surface share/);
+  assert.match(off.fix, /the project bevel \(soft\)/);
+  let fixes = 0, r = first;
+  // the reviewer's loop: the first non-info issue, its command, until the style check is clean
+  while (styleOf(r).some((x) => x.severity !== 'info')) {
+    const top = r.issues.find((x) => x.severity !== 'info');
+    assert.equal(top.fix_kind, 'command', `fix ${fixes + 1}: ${top.id} ${top.message} -> ${top.fix}`);
+    const { action, ...args } = top.apply.args;
+    e.run(`model_${action}`, args);
+    fixes++;
+    assert.ok(fixes <= 4, `style clean within 4 fixes (left: ${styleOf(r).map((x) => x.message).join(' | ')})`);
+    r = crit(e, 'cargo_drone');
+  }
+  assert.equal(r.metrics.style.off_share, 0);
+  assert.ok(r.score > first.score + 20, `${first.score} -> ${r.score}`);
+  // nothing destroyed: every part but the greebles stays, with its geometry
+  const after = stored(e, 'cargo_drone');
+  for (const p of DRONE.filter((q) => q.type !== 'greeble')) {
+    const q = after.parts.find((x) => x.name === p.name);
+    assert.ok(q, `${p.name} kept`);
+    for (const k of GEOM) assert.deepEqual(q[k], p[k], `${p.name}.${k} unchanged`);
+  }
+  assert.ok(after.parts.every((p) => typeof p.texture !== 'string' || p.texture.startsWith('@')), 'every colour a role');
+});
+
+test('styled sharp_edges fix writes the project bevel character, and the style check agrees it is soft', () => {
+  const e = engine();
+  project(e);
+  make(e, 'm', crateParts({ bodyExtra: { bevel: 0 } }));
+  const r = crit(e, 'm', { checks: ['sharp_edges'] });
+  const x = r.issues.find((i) => i.id === 'sharp_edges' && i.part === 'body');
+  assert.ok(x, JSON.stringify(r.issues.map((i) => i.message)));
+  assert.deepEqual(x.apply.args.set.body, { bevel: null }, x.fix);
+  assert.match(x.fix, /the project bevel, soft/);
+  // a part without its own bevel that is still sharp gets {width, segments} of the project character
+  const { bevelChar, CHAR_SEGMENTS } = STYLE;
+  assert.equal(bevelChar({ width: 0.01, segments: CHAR_SEGMENTS.soft }), 'soft');
+  assert.equal(bevelChar({ width: 0.01, segments: CHAR_SEGMENTS.chamfer }), 'chamfer');
+  // hard:true counts as sharp on a soft project, and the fix drops it
+  make(e, 'h', crateParts({ bodyExtra: { hard: true } }));
+  const [b] = kindOf(crit(e, 'h'), 'bevel');
+  assert.ok(b, 'hard:true is a sharp part');
+  applyFix(e, b);
+  assert.equal(stored(e, 'h').parts[0].hard, undefined);
+  assert.equal(kindOf(crit(e, 'h'), 'bevel').length, 0);
+});
+
+test('severity: sharp parts over 25% of the surface, materials over 1.5x, some accent under the range', () => {
+  const e = engine();
+  project(e);
+  make(e, 'sharp', crateParts({ bodyExtra: { bevel: 0 } }));
+  assert.equal(kindOf(crit(e, 'sharp'), 'bevel')[0].severity, 'error', 'the body is most of the surface');
+  make(e, 'small', crateParts({ extra: [{ type: 'box', name: 'tag', w: 0.1, h: 0.05, d: 0.02, at: [-0.25, 0.1, 0.31], texture: '@marking', bevel: 0 }] }));
+  assert.equal(kindOf(crit(e, 'small'), 'bevel')[0].severity, 'warning');
+  // ten shades: 10 materials over a prop budget of 6 (1.5x = 9): an error
+  const shades = ['#e0dbcd', '#dcd7c9', '#d8d3c5', '#3f444c', '#43484f', '#9aa1a9', '#959ca4', '#e06a20', '#202429', '#d4cfc1'];
+  make(e, 'mats', shades.map((c, i) => ({ type: 'box', name: `p${i}`, w: 0.2, h: 0.2, d: 0.2, at: [i * 0.21, 0, 0], texture: c })));
+  assert.equal(kindOf(crit(e, 'mats'), 'materials')[0].severity, 'error');
+  // some accent, under the minimum: info
+  make(e, 'dot', crateParts({ stripe: '@secondary', extra: [{ type: 'box', name: 'led', w: 0.03, h: 0.03, d: 0.01, at: [0.3, 0.4, 0.305], texture: '@accent' }] }));
+  const [a] = kindOf(crit(e, 'dot'), 'accent_missing');
+  assert.equal(a.severity, 'info');
+});
+
+test('role names always resolve: without a project style @dark / @warning (nested too) use the neutral palette, with one note', () => {
+  const e = engine();
+  project(e, 'clean_frontier', 'p');
+  const parts = [
+    { type: 'box', name: 'body', w: 0.8, h: 0.5, d: 0.6, texture: '@base', greebles: [{ face: 'front', seed: 2, density: 0.5, size: [0.04, 0.06], texture: '@warning' }] },
+    { type: 'box', name: 'vent', w: 0.3, h: 0.1, d: 0.02, at: [0, 0.2, 0.31], texture: '@dark' },
+  ];
+  const c = e.run('model_create', { name: 'n', style: 'smooth', unwrap: false, project: 'p', parts });
+  assert.match(c.materials.join(' '), /f2b632/, 'nested @warning resolved to the project colour');
+  assert.match(c.materials.join(' '), /23272d/);
+  // style removed: the model still builds and exports, in the neutral colours; the reply counts it
+  const u = e.run('project_update', { name: 'p', style: null });
+  assert.match(u.style_removed, /1 model of "p" uses role colours \(n\); they now build with the neutral default palette/);
+  const x = e.run('model_export', { name: 'n' });
+  assert.ok(x.file && !x.error);
+  const i = e.run('model_info', { name: 'n' });
+  const m = i.materials.join(' ');
+  assert.match(m, new RegExp(NEUTRAL_ROLES.warning.slice(1)), 'nested @warning: neutral');
+  assert.match(m, new RegExp(NEUTRAL_ROLES.dark.slice(1)));
+  assert.match(m, new RegExp(NEUTRAL_ROLES.base.slice(1)));
+  const up = e.run('model_update', { name: 'n', set: { vent: { h: 0.12 } } });
+  assert.match(up.project_style, /^project "p" has no 3D style: 3 @role colours use the neutral default palette/);
+  // a model outside any project using @dark: the neutral colour, one note; V1's 8 roles stay V1's (ivory)
+  const f = e.run('model_create', { name: 'free', style: 'smooth', unwrap: false, parts: [{ type: 'box', name: 'b', w: 0.5, h: 0.5, d: 0.5, texture: '@dark' }] });
+  assert.match(f.materials.join(' '), new RegExp(NEUTRAL_ROLES.dark.slice(1)));
+  assert.match(f.project_style, /^1 @role colour use the neutral default palette/);
+  for (const k of ['base', 'secondary', 'accent', 'marking', 'emissive', 'trim', 'glass', 'metal']) assert.equal(NEUTRAL_ROLES[k], SCHEMES_IVORY[k], `${k}: V1's ivory`);
+  // project delete counts them too
+  e.run('project_update', { name: 'p', style: 'clean_frontier' });
+  const d = e.run('project_delete', { name: 'p' });
+  assert.match(d.style_removed, /1 model of "p" uses role colours/);
+});
+
+test('stale cache: a model mutated in place re-resolves (no unfixable atlas grime); clean projects store no grime', () => {
+  const e = engine();
+  project(e);
+  // default unwrap in a wear "none" project: no grime, no edge wear
+  e.run('model_create', { name: 'a', style: 'smooth', project: 'kit', parts: [{ type: 'box', name: 'body', w: 0.3, h: 0.3, d: 0.3, texture: '@base' }, { type: 'box', name: 'btn', w: 0.06, h: 0.06, d: 0.02, at: [0, 0.1, 0.16], texture: '@accent' }] });
+  const coh = stored(e, 'a').unwrap?.cohesion;
+  if (coh) { assert.equal(coh.grime, false); assert.equal(coh.edges?.wear ?? 0, 0); }
+  assert.equal(kindOf(crit(e, 'a'), 'wear').length, 0);
+  // an older model with grime in its unwrap: a verified command fix (not advice)
+  const p = new Map();
+  const { resolveDef } = PS;
+  const def = { name: 'z', style: 'smooth', project: 'kit', parts: [{ type: 'box', texture: '@base' }], unwrap: { cohesion: { grime: { strength: 0.5 } } } };
+  const P = { name: 'kit', style: e.projects.get('kit').style };
+  const r1 = resolveDef(def, P);
+  def.unwrap = false; // mutated in place, as create does after a failed atlas
+  const r2 = resolveDef(def, P);
+  assert.notEqual(r1, r2, 'a content change misses the cache');
+  assert.equal(r2.def.unwrap, false);
+  p.clear();
+  e.run('model_create', { name: 'g', style: 'smooth', project: 'kit', unwrap: { cohesion: { grime: { strength: 0.5 } } }, parts: [{ type: 'box', name: 'body', w: 0.3, h: 0.3, d: 0.3, texture: '@base' }, { type: 'box', name: 'btn', w: 0.06, h: 0.06, d: 0.02, at: [0, 0.1, 0.16], texture: '@accent' }] });
+  const w = kindOf(crit(e, 'g'), 'wear')[0];
+  if (stored(e, 'g').unwrap?.cohesion?.grime) {
+    assert.ok(w, 'grime reported');
+    assert.equal(w.fix_kind, 'command', w.fix);
+    applyFix(e, w);
+    assert.equal(kindOf(crit(e, 'g'), 'wear').length, 0);
+  }
+});
+
+test('review: the revision never restarts, so cached review figures follow a style deleted and set again', async () => {
+  const e = engine();
+  project(e, 'clean_frontier', 'p');
+  e.run('model_create', { name: 'm', style: 'smooth', unwrap: false, project: 'p', parts: [{ type: 'box', name: 'body', w: 0.6, h: 0.5, d: 0.5, texture: '#e6e1d3' }, { type: 'box', name: 'btn', w: 0.12, h: 0.06, d: 0.02, at: [0, 0.3, 0.26], texture: '@accent' }] });
+  const a = await e.run('project_review', { name: 'p', sheet: false });
+  assert.match(a.models[0], /style 100/);
+  e.run('project_update', { name: 'p', style: null });
+  const re = e.run('project_update', { name: 'p', style: 'military_matte' });
+  assert.equal(re.project.style.revision, 2);
+  const b = await e.run('project_review', { name: 'p', sheet: false });
+  assert.equal(b.style, 'military_matte r2');
+  assert.doesNotMatch(b.models[0], /style 100/, 'judged against the new style (the ivory body reads as @marking)');
+  assert.deepEqual(b.set.not_critiqued, ['m']);
+});
+
+test('ships: engine glow takes @emissive in a styled project (unchanged outside); explicit livery colours are checked; contrast wording', () => {
+  const e = engine();
+  project(e, { preset: 'clean_frontier', liveries: { navy: { roles: { accent: '#2f8fd0' } } } });
+  const eng = [{ type: 'box', name: 'body', w: 2, h: 0.6, d: 3, texture: '@base' }, { type: 'engine', name: 'eng', r: 0.3, len: 1.2, at: [0, 0.3, -1.8] }];
+  const s = e.run('model_create', { name: 's', style: 'smooth', class: 'vehicle_small', unwrap: false, project: 'kit', parts: eng });
+  assert.match(s.materials.join(' '), /8ff0ff/, 'the project emissive');
+  assert.doesNotMatch(s.materials.join(' '), /7fd8ff/);
+  const o = e.run('model_create', { name: 'o', style: 'smooth', class: 'vehicle_small', unwrap: false, parts: eng.map((p) => ({ ...p, texture: p.texture ? '#dcd8cc' : undefined })) });
+  assert.match(o.materials.join(' '), /7fd8ff/, 'outside a project: the kit glow');
+  // a project livery named like a ship scheme: the project livery wins and the reply says so
+  const n = e.run('model_create', { name: 'n', style: 'smooth', class: 'vehicle_small', unwrap: false, project: 'kit', livery: 'navy', parts: eng });
+  assert.match(n.project_style, /livery navy \(the project livery; it takes precedence over the ship scheme of the same name\)/);
+  // explicit livery colours are raw colours to the style check: far ones are reported
+  const POD = { type: 'hull', name: 'pod', length: 6, at: [0, 1.5, 0], plan: [[0, 0.3], [0.2, 0.8], [0.6, 0.9], [0.85, 0.6], [1, 0.1]], profile: [[0, 1, 0.4], [0.25, 1.5, 0], [0.6, 1.6, 0], [0.9, 1, 0.3], [1, 0.6, 0.5]], section: 'soft_box', color: '@base' };
+  e.run('model_create', { name: 'x', style: 'smooth', class: 'vehicle_small', unwrap: false, project: 'kit', livery: { base: '#d03080' }, parts: [POD] });
+  const r = crit(e, 'x');
+  assert.ok(kindOf(r, 'off_palette').length, JSON.stringify(styleOf(r).map((i) => i.message)));
+  // contrast wording: the project's colour or the model's own
+  const cw = contrastWording(e, { project: 'kit', livery: { base: '#808080' } }, 'livery base #808080 (L* 54): only 4 from the mid-grey backdrop. Fix: livery:{base:"#c1c1c1"} (L* 78)');
+  assert.match(cw, /this model's own livery value: change it on the model/);
+  const cp = contrastWording(e, { project: 'kit' }, 'livery secondary #3b4048 (L* 27): only 5 from the base. Fix: livery:{secondary:"#091018"} (L* 4)');
+  assert.match(cp, /comes from the project "kit" roles: art_project update \{name:"kit", style:\{roles:\{secondary:"#091018"\}\}\} fixes every model/);
+});
+
+test('seams: rolesForKit gives the 8 ship roles (dark / warning never throw), styleShape one call, plant roles per preset', () => {
+  const s = normProjectStyle('clean_frontier');
+  const k = rolesForKit(s);
+  assert.deepEqual(Object.keys(k).sort(), ['accent', 'base', 'emissive', 'glass', 'marking', 'metal', 'secondary', 'trim']);
+  assert.equal(k.base, s.roles.base);
+  assert.deepEqual(Object.keys(rolesForKit(null)).length, 8);
+  const sh = styleShape(s, 'prop');
+  assert.equal(sh.bevel, 'soft');
+  assert.equal(sh.language, 'rounded');
+  assert.equal(sh.bevel_spec.segments, 3);
+  assert.equal(sh.corner_radius_m, 0.02);
+  for (const n of PRESET_NAMES) for (const r of ['foliage', 'foliage_alt', 'blossom', 'bark']) assert.match(PRESETS[n].roles[r], /^#[0-9a-f]{6}$/, `${n} ${r}`);
+  // plant colours only count for a model that uses a plant role: an olive prop is not a "foliage" shade
+  assert.ok(placeColour(s, '#5a9a48').variant);
+  assert.ok(!placeColour(s, '#5a9a48', null, null, { plants: false }).variant);
+});
+
+test('mutation guard: printed style fixes, applied, clear their finding; a verifier that accepts everything is caught', () => {
+  /** A corpus where a first candidate can fail: thinning greebles x0.5 is not enough; a big shade of @trim mapped to @trim over-uses trim. */
+  const corpus = (e) => {
+    project(e);
+    make(e, 'noise', crateParts({ extra: [{ type: 'greeble', name: 'gr', w: 0.7, d: 0.5, at: [0, 0.5, 0], density: 0.9, size: [0.03, 0.06], height: [0.02, 0.04], seed: 4, color: '@dark' }] }));
+    // a dark shade of the accent on 11% of the surface beside 8% of accent: as the accent itself it over-uses it
+    make(e, 'shade', crateParts({ extra: [{ type: 'box', name: 'cap', w: 0.255, h: 0.255, d: 0.255, at: [0.6, 0, 0], texture: '@accent' }, { type: 'box', name: 'tank', w: 0.32, h: 0.32, d: 0.32, at: [-0.65, 0, 0], texture: '#b05000' }] }));
+    e.run('model_create', { name: 'drone', style: 'smooth', class: 'prop', project: 'kit', origin: 'bottom', parts: DRONE });
+    return ['noise', 'shade', 'drone'];
+  };
+  const broken = (mutant) => {
+    HOOKS.mutant = mutant;
+    try {
+      const e = engine(), bad = [];
+      for (const n of corpus(e)) {
+        const r = crit(e, n, { full: true });
+        const def0 = stored(e, n);
+        for (const x of styleOf(r).filter((i) => i.fix_kind === 'command' && i.severity !== 'info')) {
+          // each printed fix on the model as it was (greeble layouts follow the model name: same name)
+          e.run('model_create', { ...def0, overwrite: true });
+          const { action, ...args } = x.apply.args;
+          e.run(`model_${action}`, args);
+          const after = crit(e, n, { full: true });
+          const same = kindOf(after, x.measure.kind).filter((y) => y.severity !== 'info' && (x.measure.kind !== 'bevel' || y.parts?.[0] === x.parts?.[0]));
+          const fresh = styleOf(after).filter((y) => y.severity !== 'info' && !styleOf(r).some((z) => z.measure.kind === y.measure.kind));
+          if (same.length || fresh.length) bad.push(`${n} ${x.measure.kind}: ${same.map((y) => y.message).concat(fresh.map((y) => `new ${y.measure.kind}`)).join('; ')}`);
+        }
+      }
+      return bad;
+    } finally { HOOKS.mutant = null; }
+  };
+  assert.deepEqual(broken(null), [], 'every printed fix clears its finding and adds none');
+  const m = broken('judge_true');
+  assert.ok(m.length >= 1, 'judge_true prints a fix that does not work');
+  assert.ok(m.some((s) => /^noise noise/.test(s)) && m.some((s) => /^shade value_range: .*new accent_overused/.test(s)), m.join(' | '));
 });

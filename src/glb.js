@@ -58,43 +58,56 @@ function buildAtlas(meshes, maxSize = 256, palette = null) {
     if (p.overlay || p.tex.material || p.morphs || p.skin) { u.ok = false; continue; } // decal shells keep their own texture (TEXCOORD_1); glass/opacity keep their own material; morph targets / skin weights keep their own primitive
     if (p.tex.width * p.tex.height > 1) for (const v of p.uv) if (v < -1e-4 || v > 1 + 1e-4) { u.ok = false; break; }
   }
-  // G1 project palette (["#rrggbb", ..] in project role order): every role swatch at a fixed texel (rows of
-  // PAL_ROW cells of 3 px from the top-left), used or not, so every model of a project shares one layout
-  const PAL_ROW = 10;
+  // G1 project palette (["#rrggbb", ..] in project role order): every role swatch at FIXED UVs, used or
+  // not, so every model of a project shares one layout whatever its atlas size: the atlas is square and the
+  // palette strip fills rows of PAL_ROW cells, each 3/32 of the atlas wide, from the top-left (swatch i at
+  // u = ((i % PAL_ROW) * 3 + 1.5) / 32, v = (floor(i / PAL_ROW) * 3 + 1.5) / 32)
+  const PAL_ROW = 10, PAL_GRID = 32;
   const pal = (palette || []).map((hex) => { const u = users.get(`color:${hex}`); return u && u.ok ? u : { tex: { key: `color:${hex}`, width: 1, height: 1, data: Uint8ClampedArray.from([...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), 255]) }, prims: [] }; });
   const items = [...users.values()].filter((u) => u.ok && u.tex.width <= maxSize && u.tex.height <= maxSize && !pal.includes(u));
   if (items.length + pal.length < 2) return 0;
   items.sort((a, b) => b.tex.height - a.tex.height);
-  pal.forEach((u, i) => { u.x = (i % PAL_ROW) * 3; u.y = Math.floor(i / PAL_ROW) * 3; });
   const area = [...pal, ...items].reduce((s, u) => s + (u.tex.width + 2) * (u.tex.height + 2), 0);
-  const W = pow2(Math.max(Math.ceil(Math.sqrt(area)), ...items.map((u) => u.tex.width + 2), pal.length ? PAL_ROW * 3 : 0));
-  let x = 0, y = pal.length ? Math.ceil(pal.length / PAL_ROW) * 3 : 0, rowH = 0;
+  let W = pow2(Math.max(Math.ceil(Math.sqrt(area)), ...items.map((u) => u.tex.width + 2), pal.length ? PAL_GRID : 0));
+  let x, y, rowH, cell = 0;
+  const pack = () => {
+    cell = pal.length ? (3 * W) / PAL_GRID : 0;
+    pal.forEach((u, i) => { u.x = (i % PAL_ROW) * cell; u.y = Math.floor(i / PAL_ROW) * cell; u.cell = cell; });
+    x = 0; y = pal.length ? Math.ceil(pal.length / PAL_ROW) * cell : 0; rowH = 0;
+    for (const u of items) {
+      const w = u.tex.width + 2, h = u.tex.height + 2;
+      if (x + w > W) { x = 0; y += rowH; rowH = 0; }
+      u.x = x; u.y = y; x += w; rowH = Math.max(rowH, h);
+    }
+  };
+  pack();
+  // (with a palette the atlas is square: the strip's UVs then hold at every size)
+  if (pal.length) while (pow2(y + rowH) > W) { W *= 2; pack(); }
+  const H = pal.length ? W : pow2(y + rowH);
   items.unshift(...pal);
-  for (const u of items.slice(pal.length)) {
-    const w = u.tex.width + 2, h = u.tex.height + 2;
-    if (x + w > W) { x = 0; y += rowH; rowH = 0; }
-    u.x = x; u.y = y; x += w; rowH = Math.max(rowH, h);
-  }
-  const H = pow2(y + rowH);
   const anyE = items.some((u) => u.tex.emissive), anyN = items.some((u) => u.tex.normal), anyMR = items.some((u) => u.tex.mr || u.tex.pbr);
   const data = new Uint8ClampedArray(W * H * 4), emissive = anyE ? new Uint8ClampedArray(W * H * 4) : null, normal = anyN ? new Uint8ClampedArray(W * H * 4) : null;
   if (normal) for (let i = 0; i < normal.length; i += 4) normal.set([128, 128, 255, 255], i);
   // PBR on the atlas: per-item factors / maps become one metallicRoughness atlas (factors 1)
   const mr = anyMR ? new Uint8ClampedArray(W * H * 4) : null;
   if (mr) for (let i = 0; i < mr.length; i += 4) mr.set([255, 255, 0, 255], i);
+  const put = (u, s, d) => {
+    data.set(u.tex.data.subarray(s, s + 4), d);
+    if (emissive && u.tex.emissive) emissive.set(u.tex.emissive.subarray(s, s + 4), d);
+    if (normal && u.tex.normal) normal.set(u.tex.normal.subarray(s, s + 4), d);
+    if (mr) {
+      if (u.tex.mr) mr.set(u.tex.mr.subarray(s, s + 4), d);
+      else { const f = u.tex.pbr || { metal: 0, rough: 1 }; mr.set([255, Math.round(f.rough * 255), Math.round(f.metal * 255), 255], d); }
+    }
+  };
   for (const u of items) {
+    // a palette swatch fills its whole cell with its one texel
+    if (u.cell) { for (let yy = 0; yy < u.cell; yy++) for (let xx = 0; xx < u.cell; xx++) put(u, 0, ((u.y + yy) * W + u.x + xx) * 4); continue; }
     const { width: tw, height: th } = u.tex;
     // 1 px border copies the edge texels so nearest sampling never bleeds a neighbour
     for (let yy = -1; yy <= th; yy++) for (let xx = -1; xx <= tw; xx++) {
       const sx = Math.max(0, Math.min(tw - 1, xx)), sy = Math.max(0, Math.min(th - 1, yy));
-      const s = (sy * tw + sx) * 4, d = ((u.y + 1 + yy) * W + u.x + 1 + xx) * 4;
-      data.set(u.tex.data.subarray(s, s + 4), d);
-      if (emissive && u.tex.emissive) emissive.set(u.tex.emissive.subarray(s, s + 4), d);
-      if (normal && u.tex.normal) normal.set(u.tex.normal.subarray(s, s + 4), d);
-      if (mr) {
-        if (u.tex.mr) mr.set(u.tex.mr.subarray(s, s + 4), d);
-        else { const f = u.tex.pbr || { metal: 0, rough: 1 }; mr.set([255, Math.round(f.rough * 255), Math.round(f.metal * 255), 255], d); }
-      }
+      put(u, (sy * tw + sx) * 4, ((u.y + 1 + yy) * W + u.x + 1 + xx) * 4);
     }
   }
   const atlas = { key: 'atlas', name: 'atlas', width: W, height: H, data, emissive, normal, ...(mr ? { mr } : {}) };
@@ -102,6 +115,7 @@ function buildAtlas(meshes, maxSize = 256, palette = null) {
   for (const u of items) for (const p of u.prims) {
     const { width: tw, height: th } = u.tex;
     for (let i = 0; i < p.uv.length; i += 2) {
+      if (u.cell) { p.uv[i] = (u.x + u.cell / 2) / W; p.uv[i + 1] = (u.y + u.cell / 2) / H; continue; }
       if (tw * th === 1) { p.uv[i] = (u.x + 1.5) / W; p.uv[i + 1] = (u.y + 1.5) / H; continue; }
       p.uv[i] = (u.x + 1 + p.uv[i] * tw) / W;
       p.uv[i + 1] = (u.y + 1 + p.uv[i + 1] * th) / H;

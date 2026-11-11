@@ -18,6 +18,10 @@ for (const op of ['project_brief', 'project_review']) READ_ONLY.add(op);
 export const REVIEW_PAGE = 9;
 /** Outlier: style distance over this, and over twice the set's median distance. */
 export const OUTLIER_MIN = 0.3;
+/** Outlier too: a style score under this (a model far from the style itself, however the set looks). */
+export const OUTLIER_SCORE = 80;
+/** Contact sheet: one size and one backdrop for every model (the mid grey of the V1 contrast rules). */
+const SHEET_SIZE = 288, BACKDROP = '#767b84', BACK_RGB = [0x76, 0x7b, 0x84];
 const MAIN = ['base', 'secondary', 'accent', 'dark'];
 const pc = (v) => `${Math.round((v || 0) * 100)}%`;
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -26,7 +30,8 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.lengt
 /** Style features of one model judged against project P (cached by model version and style revision). */
 function features(engine, I, def, P) {
   if (!engine._styleFeat) engine._styleFeat = new Map();
-  const key = `${def.name}|${def.updated ?? ''}|${P.name}|${P.style.revision}`;
+  // (keyed by the style's revision, which never restarts, and its content: a style deleted and set again)
+  const key = `${def.name}|${def.updated ?? ''}|${P.name}|${P.style.revision}|${JSON.stringify(P.style)}`;
   const hit = engine._styleFeat.get(def.name);
   if (hit && hit.key === key) return hit.f;
   let f;
@@ -72,7 +77,7 @@ export function projectStyleOps(I) {
       const brief = styleBrief(p.name, p.style, a.class ?? null);
       return { project: p.name, style: `${p.style.preset} r${p.style.revision}`, brief, chars: brief.length, next: `paste the brief into every subagent's prompt (under ${BRIEF_MAX} characters); review the set with art_project {action:"review", name:"${p.name}"}` };
     },
-    /** art_project review {name, offset?, models?:[outside models to compare], renderer?, size?}. */
+    /** art_project review {name, offset?, models?:[outside models to compare], sheet?:false (no contact sheet) | "software" (the software preview)}. */
     project_review(a) {
       const p = this.getProject(a.name ?? a.project);
       if (!p.style) throw new Error(`project "${p.name}" has no 3D style: art_project update {name:"${p.name}", style:"clean_frontier"} first`);
@@ -88,8 +93,9 @@ export function projectStyleOps(I) {
       const med = median(ok.map((r) => r.dist));
       const cut = Math.max(OUTLIER_MIN, 2 * med);
       // (no member judged yet: no centre, so only the style score marks an outlier)
-      const outliers = rows.filter((r) => !r.f.error && ((r.dist !== undefined && r.dist > cut) || r.f.style_score < 70)).sort((x, y) => (y.dist ?? 0) - (x.dist ?? 0) || x.f.style_score - y.f.style_score)
-        .map((r) => ({ model: r.d.name, ...(r.member ? {} : { outside: true }), distance: r.dist !== undefined ? r2(r.dist) : null, style_score: r.f.style_score, why: [centre ? whyFar(r.f, centre) : '', r.f.style_score < 70 ? `style score ${r.f.style_score} (${[...new Set(r.f.findings)].join(', ')})` : ''].filter(Boolean).join('; ') || 'overall mix' }));
+      const far = (r) => r.dist !== undefined && r.dist > cut;
+      const outliers = rows.filter((r) => !r.f.error && (far(r) || r.f.style_score < OUTLIER_SCORE)).sort((x, y) => x.f.style_score - y.f.style_score || (y.dist ?? 0) - (x.dist ?? 0))
+        .map((r) => ({ model: r.d.name, ...(r.member ? {} : { outside: true }), distance: r.dist !== undefined ? r2(r.dist) : null, style_score: r.f.style_score, why: [far(r) && centre ? whyFar(r.f, centre) : '', r.f.style_score < OUTLIER_SCORE ? `style score ${r.f.style_score} (${[...new Set(r.f.findings)].join(', ')})` : ''].filter(Boolean).join('; ') || 'overall mix' }));
       // palette use across the members
       const palette = {};
       for (const k of ROLES) {
@@ -107,7 +113,7 @@ export function projectStyleOps(I) {
         project: p.name, style: `${p.style.preset} r${p.style.revision}`, assets: all.length, ...(extra.length ? { compared: extra.map((d) => d.name) } : {}),
         set: {
           palette, off_palette: offUsers.length ? `${offUsers.length}/${ok.length}: ${offUsers.slice(0, 6).map((r) => `${r.d.name} ${pc(r.f.off)}`).join(', ')}` : 'none',
-          outliers: outliers.slice(0, 10), outlier_rule: `distance over max(${OUTLIER_MIN}, 2 x median ${r2(med)}) from the set centre, or style score under 70`,
+          outliers: outliers.slice(0, 10), outlier_rule: `distance over max(${OUTLIER_MIN}, 2 x median ${r2(med)}) from the set centre, or style score under ${OUTLIER_SCORE}`,
           not_critiqued: notCrit.slice(0, 20), ...(notCrit.length > 20 ? { not_critiqued_more: notCrit.length - 20 } : {}),
         },
         models: page.map(line), ...(offset ? { offset } : {}), ...(more > 0 ? { more } : {}),
@@ -120,10 +126,11 @@ export function projectStyleOps(I) {
         if (!ok.length) hints.push(`no model of "${p.name}" is judged yet, so there is no set to compare with: the style scores judge each model against the style alone`);
         return hints.length ? hints.join('; ') : 'the set reads as one style; re-run after changes';
       };
+      if (a.sheet !== undefined && a.sheet !== true && a.sheet !== false && a.sheet !== 'software') throw new Error(`review: sheet must be false (no contact sheet), "software" (the software preview) or true (the default), got ${JSON.stringify(a.sheet)}`);
       if (a.sheet === false) return { ...out, next: tail() };
       // ---- contact sheet: the page's models, one camera angle, one lighting, one backdrop ----
       const shots = page.map((r) => {
-        try { return Promise.resolve(I.preview(this, { name: r.d.name, views: ['iso'], size: Math.max(96, Math.min(512, Number(a.size) || 288)), lighting: 'studio', background: '#767b84', ...(a.renderer ? { renderer: a.renderer } : {}) })).then((v) => ({ r, v }), (e) => ({ r, e })); } catch (e) { return Promise.resolve({ r, e }); }
+        try { return Promise.resolve(I.preview(this, { name: r.d.name, views: ['iso'], size: SHEET_SIZE, lighting: 'studio', background: BACKDROP, ...(a.sheet === 'software' ? { renderer: 'software' } : {}) })).then((v) => ({ r, v }), (e) => ({ r, e })); } catch (e) { return Promise.resolve({ r, e }); }
       });
       return Promise.all(shots).then((res) => {
         const items = [];
@@ -132,6 +139,13 @@ export function projectStyleOps(I) {
           if (e || !v?.image) continue;
           const buf = Buffer.isBuffer(v.image) ? v.image : Buffer.from(v.image, 'base64');
           const img = decodePNG(buf);
+          // one backdrop whatever the renderer (the software preview leaves the background transparent)
+          for (let i = 0; i < img.data.length; i += 4) {
+            const al = img.data[i + 3] / 255;
+            if (al >= 1) continue;
+            for (let c = 0; c < 3; c++) img.data[i + c] = Math.round(img.data[i + c] * al + BACK_RGB[c] * (1 - al));
+            img.data[i + 3] = 255;
+          }
           renderers.add(String(v.renderer || 'software').split(' (')[0]);
           items.push({ img: { width: img.width, height: img.height, data: img.data }, label: r.d.name.slice(0, 24), sub: r.f.error ? 'not judged' : `${r.member ? '' : 'OUTSIDE '}style ${r.f.style_score}` });
         }

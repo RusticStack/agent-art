@@ -836,10 +836,10 @@ export const ACTION_ARGS = {
   // reply, the rebuild callback; never typed by the agent)
   asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle'] }, // projectStyle: G1, the model's project style (internal)
   asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
-  // art_project brief / review (G1, src/projectreview.js): a project name, a page offset, model names,
-  // a renderer, an image size in px, a sheet flag; the review reads models but takes no lengths
+  // art_project brief / review (G1, src/projectreview.js): a project name, a class name, a page offset,
+  // model names, a sheet flag; the review reads models but takes no lengths
   project_brief: { not: ['class', 'project'] },
-  project_review: { not: ['offset', 'models', 'renderer', 'size', 'sheet', 'project'] },
+  project_review: { not: ['offset', 'models', 'sheet', 'project'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
