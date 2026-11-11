@@ -91,7 +91,11 @@ export function groupRows(items) {
       score: m((r) => r.score),
       gate_passes: rs.filter((r) => r.composite?.gate?.pass).length,
       req: m((r) => (r.composite?.requirements?.total ? (100 * r.composite.requirements.passed) / r.composite.requirements.total : null)),
-      critique: m((r) => r.critique?.score ?? null),
+      critique: m((r) => r.composite?.critique ?? r.critique?.score ?? null),
+      // runs whose critique did not finish (scored with the unfinished checks as failed) and the parts the runs allowed
+      critique_incomplete: rs.filter((r) => r.composite?.critique_incomplete).length,
+      allowed: [...new Set(rs.flatMap((r) => r.critique?.allowed?.names || []))],
+      allowed_n: m((r) => (r.critique ? r.critique.allowed?.count ?? 0 : null)),
       visual: stats(g.visuals.map((v) => overallOf(v))),
       vis: summarise(g.visuals),
       calls: m((r) => r.process?.calls),
@@ -184,7 +188,7 @@ export function renderTable(items, { baseline, sameness = true } = {}) {
     const ok = b && b.row;
     const d = (f) => (ok && !isBase ? delta(row[f].mean, b.row[f].mean) : '');
     const tag = isBase ? ' (baseline)' : '';
-    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')} | ${row.visual.n ? `${val(row.visual)}${row.visual.n < row.score.n ? ` (${row.visual.n} of ${row.score.n} judged)` : ''}${d('visual')}` : '-'} | ${samOf(row) ?? '-'} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} |`);
+    L.push(`| ${row.brief} | ${row.subject}${tag} | ${row.tool} | ${row.score.n}${row.score.n < 3 ? ' (n<3)' : ''} | ${val(row.score)}${d('score')} | ${range(row.score)} | ${row.score.sd ?? '-'} | ${row.gate_passes}/${row.score.n} | ${val(row.req)} | ${val(row.critique)}${d('critique')}${row.critique_incomplete ? ` (${row.critique_incomplete} of ${row.score.n} incomplete: unfinished checks counted as failed)` : ''}${row.allowed.length ? ` (allowed ${val(row.allowed_n)}: ${row.allowed.slice(0, 6).join(', ')}${row.allowed.length > 6 ? ', ...' : ''})` : ''} | ${row.visual.n ? `${val(row.visual)}${row.visual.n < row.score.n ? ` (${row.visual.n} of ${row.score.n} judged)` : ''}${d('visual')}` : '-'} | ${samOf(row) ?? '-'} | ${val(row.calls)}${d('calls')} | ${val(row.errors)} | ${fmtTok(row.tokens.mean)} | ${row.triangles.mean === null ? '-' : Math.round(row.triangles.mean)} | ${row.basis} |`);
     if (b && b.refused && !isBase) L.push(`| | | | | ${b.refused} | | | | | | | | | | | | |`);
   }
   if (!rows.length) L.push('| (no results) | | | | | | | | | | | | | | | | |');
@@ -245,7 +249,7 @@ export function compactResult(r, sheetName, visual = null) {
     critique_capability: r.critique_capability, flags: (r.flags || []).slice(0, 6),
     score: r.score, completion: r.score, band: r.band, composite: r.composite,
     visual: visual ? compactVisual(visual) : r.visual ?? null,
-    critique: r.critique ? { available: r.critique.available, score: r.critique.score ?? null, reason: r.critique.reason, verdict: r.critique.verdict, issues: (r.critique.issues || []).slice(0, 6) } : null,
+    critique: r.critique ? { available: r.critique.available, score: r.critique.score ?? null, ...(r.critique.partial_score !== undefined ? { partial_score: r.critique.partial_score } : {}), ...(r.critique.incomplete ? { incomplete: r.critique.incomplete } : {}), ...(r.critique.allowed ? { allowed: r.critique.allowed } : {}), reason: r.critique.reason, verdict: r.critique.verdict, issues: (r.critique.issues || []).slice(0, 6) } : null,
     requirements: r.requirements.map((q) => ({ id: q.id, ok: q.ok, critical: q.critical, measured: q.measured })),
     deliverables: r.deliverables.checks.map((c) => ({ id: c.id, ok: c.ok })),
     process: {

@@ -75,7 +75,7 @@ async function checkBriefsAndKinds(tmp, log) {
     const side = Math.max(...b.requirements.filter((r) => r.type === 'size_longest_m').map((r) => ((r.min ?? 0) + (r.max ?? r.min * 1.5)) / 2), 1);
     const plain = await evalDef(tmp, id, { name: 'plainbox', scale: 100, grid: 1, origin: 'bottom', parts: [box('body', side * 40, side * 30, side * 100, [0, 0, 0])] });
     assert.ok(plain.comp.requirements.critical_failed.length >= 1, `${id}: a plain box fails critical requirements`);
-    assert.ok(plain.comp.score < 30, `${id}: a plain box scores ${plain.comp.score}`);
+    assert.ok(plain.comp.score < F.threshold(plain.comp, 'gaming'), `${id}: a plain box scores ${plain.comp.score}`);
     log(`brief ${id}: honest 100, plain box ${plain.comp.score}`);
   }
   for (const t of ['instances', 'walkable_area', 'footprint_fill', 'overhead_cover', 'coverage', 'depth_layers']) assert.ok(used.has(t), `a new brief uses ${t}`);
@@ -88,7 +88,8 @@ async function checkBriefsAndKinds(tmp, log) {
   // footprint_fill: a square platform fills its box, a round one does not
   await fails('square platform', 'plaza', { ...plaza, parts: [box('platform', 3000, 60, 3000, [0, 0, 0]), ...plaza.parts.slice(1)] }, 'round_platform');
   // walkable_area: a platform too small, a deck blocked by a wall of boxes
-  await fails('small deck', 'plaza', { ...plaza, parts: [{ ...plaza.parts[0], r: 500 }, ...plaza.parts.slice(1)] }, 'deck');
+  // (a plain 5 m round platform in place of the honest 15 m one, which is a chamfered revolve)
+  await fails('small deck', 'plaza', { ...plaza, parts: [{ type: 'cylinder', name: 'platform', r: 500, h: 60, segments: 48, at: [0, 0, 0], color: '#8a8f98' }, ...plaza.parts.slice(1)] }, 'deck');
   const walls = Array.from({ length: 5 }, (_, i) => box(`wall_${i}`, 3000, 400, 400, [0, 60, -1300 + i * 600], '#555'));
   await fails('deck blocked by walls', 'plaza', add(plaza, ...walls), 'deck');
   // overhead_cover: no roof at all; a roof that is too low (1.2 m up)
