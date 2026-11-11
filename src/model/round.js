@@ -166,7 +166,14 @@ function bevelCylinder(m, o) {
   else Q.push({ p: [Rb, y0], n: sl, arc: false });
   if (fit && Rt > 0) rim([Rt, y1], [-sideU[0], -sideU[1]], [-1, 0], sl, [0, 1]);
   else Q.push({ p: [Rt, y1], n: sl, arc: false });
-  const vOf = (y) => (wrap === 'repeat' || (!wrap && tile) ? (-y * ts) / sideT.height : (y1 - y) / (h || 1));
+  // v along the profile: the body by y (as before), the bevel bands by their arc length, so a band keeps the
+  // body's texel density instead of squeezing the texture into its height
+  const Y = Q.map((q) => q.p[1]), iS = Math.max(0, Q.findIndex((q) => !q.arc));
+  const segL = (a, b) => Math.hypot(Q[b].p[0] - Q[a].p[0], Q[b].p[1] - Q[a].p[1]);
+  for (let k = iS - 1; k >= 0; k--) Y[k] = Y[k + 1] - segL(k, k + 1);
+  for (let k = iS + 1; k < Q.length; k++) Y[k] = Y[k - 1] + (Q[k - 1].arc ? segL(k - 1, k) : Q[k].p[1] - Q[k - 1].p[1]);
+  const Y0 = Y[0], Y1 = Y[Y.length - 1];
+  const vOf = (k) => (wrap === 'repeat' || (!wrap && tile) ? (-Y[k] * ts) / sideT.height : (Y1 - Y[k]) / (Y1 - Y0 || 1));
   const mode = wrap ? (wrap === 'repeat' ? 2 : 0) : tile ? (flat ? 1 : 2) : 0;
   for (let k = 0; k + 1 < Q.length; k++) {
     const A = Q[k], B = Q[k + 1];
@@ -181,7 +188,7 @@ function bevelCylinder(m, o) {
       let u0, u1;
       if (wrap) { u0 = reps * (j / N - uOff) + (wrap === 'once' ? 0.5 : 0); u1 = u0 + reps / N; }
       else { u0 = tile ? ((circ * j) / N) * ts / sideT.width : j / N; u1 = tile ? ((circ * (j + 1)) / N) * ts / sideT.width : (j + 1) / N; }
-      const f = m.face(sideT, P, N4, [[u0, vOf(A.p[1])], [u1, vOf(A.p[1])], [u1, vOf(B.p[1])], [u0, vOf(B.p[1])]], nominal, mode);
+      const f = m.face(sideT, P, N4, [[u0, vOf(k)], [u1, vOf(k)], [u1, vOf(k + 1)], [u0, vOf(k + 1)]], nominal, A.arc && mode === 2 ? 0 : mode); // a band keeps its arc-length v (mode 2 would remap v from y)
       if (A.arc) f.soft = true;
     }
   }
@@ -192,7 +199,7 @@ function bevelCylinder(m, o) {
     const uv = tile ? uvFace(P, n, t, true) : P.map((p) => [p[0] / (2 * r) + 0.5, (n[1] > 0 ? p[2] : -p[2]) / (2 * r) + 0.5]);
     m.polygon(t, P, n, uv, [...Array(N - 2).keys()].map((k) => [0, k + 1, k + 2]), tile ? 1 : 0);
   }
-  m.bevel = { width: fit ? fit.e : 0, segments: fit ? fit.seg : 0, ...(notes.length || !fit ? { notes: fit ? notes : ['bevel too small for this part: rims stay sharp'] } : {}) };
+  m.bevel = { width: fit ? fit.e : 0, segments: fit ? fit.seg : 0, ...(notes.length || !fit ? { notes: notes.length ? notes : ['bevel too small for this part: rims stay sharp'] } : {}) };
   return m;
 }
 

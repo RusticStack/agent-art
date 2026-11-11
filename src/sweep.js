@@ -136,7 +136,7 @@ export function sweep(a, ctx) {
     if (fit) {
       if (bevEnds.includes(0)) P[0] = add(P[0], mul(norm(sub(P[1], P[0])), fit.e));
       if (bevEnds.includes(n - 1)) P[n - 1] = add(P[n - 1], mul(norm(sub(P[n - 2], P[n - 1])), fit.e));
-    } else bevNotes.push('bevel too small for this part: ends stay sharp');
+    } else if (!bevNotes.length) bevNotes.push('bevel too small for this part: ends stay sharp');
   } else if (a.bevel !== undefined && a.bevel !== null && a.bevel !== false && (closed || !caps0)) bevelSpec(a.bevel); // validated; an open or closed end has no rim
   const segT = (i) => norm(sub(P[closed ? (i + 1) % n : Math.min(n - 1, i + 1)], P[closed ? i : Math.min(n - 2, i)]));
   // tangents: polyline corners use the bisector (mitre), smooth paths the central difference
@@ -256,10 +256,12 @@ export function sweep(a, ctx) {
     const prof = rimProfile(fit.e, fit.seg);
     for (const i of bevEnds) {
       const out = i === 0 ? mul(T[0], -1) : T[n - 1], k = taper === null ? 1 : 1 + (taper - 1) * (total ? L[i] / total : 0);
-      let prev = rings[i], prevP = P[i], prevL = i === 0 ? 0 : total;
+      let prev = rings[i], prevP = P[i], prevL = i === 0 ? 0 : total, arc = 0;
       for (let s = 1; s <= fit.seg; s++) {
         const r = prof[s], d = fit.e - r.back, at = add(P[i], mul(out, d)), pts = offsetPoly(sec.pts, r.o / (k || 1));
-        const R = ring(i, at, pts), l = i === 0 ? -d : total + d;
+        // v by the rim's arc length (the body's texel density), not its axial depth
+        arc += Math.hypot(r.back - prof[s - 1].back, r.o - prof[s - 1].o);
+        const R = ring(i, at, pts), l = i === 0 ? -arc : total + arc;
         if (i === 0) band(R, prev, at, prevP, l, prevL, true, out); else band(prev, R, prevP, at, prevL, l, true, out);
         prev = R; prevP = at; prevL = l;
         if (s === fit.seg) { capRing.set(i, R); capPts.set(i, pts); }

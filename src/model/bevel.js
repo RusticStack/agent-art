@@ -9,27 +9,46 @@
 import { add, sub, dot, len, norm } from './math.js';
 import { triangulateShape } from '../poly2d.js';
 
-/** Classes whose parts are seen up close get two segments from bevel:"auto"; others one. */
-const AUTO_SEGMENTS = { fp_weapon: 2, hero_prop: 2, character: 2 };
-/** bevel:"auto" from a class spec: width (internal units) and segments, sized per part by fitBevel. */
+// ---------- bevel:"auto" from the class and the part size ----------
+/** Relative width on the thinnest side of the part (capped at 12 %). */
+export const AUTO_REL = { fp_weapon: 0.10, hero_prop: 0.08, character: 0.06 };
+const AUTO_REL_DEFAULT = 0.05;
+/** Class floors in metres: no auto bevel is narrower (unless the part is too thin for it). */
+export const AUTO_FLOOR_M = { fp_weapon: 0.0012, hero_prop: 0.004, prop: 0.006, character: 0.003, vehicle_small: 0.012, vehicle_large: 0.03, structure: 0.03, interior: 0.006 };
+/** Segments once the width is 1.5 mm or more (one under that). */
+export const AUTO_SEGMENTS = { fp_weapon: 3, hero_prop: 3 };
+const AUTO_SEGMENTS_DEFAULT = 2;
+/** The narrowest strip a geometric bevel may have (metres): narrower ones collapse in the 0.1 mm weld. */
+export const MIN_STRIP_M = 0.0003;
+/** bevel:"auto" from a class spec: floor and relative term (sized per part by fitBevel), segments. */
 export function autoBevel(cls, unitsPerMetre) {
-  return { auto: true, width: cls.bevel_width_m * unitsPerMetre, segments: AUTO_SEGMENTS[cls.name] ?? 1, unit: unitsPerMetre };
+  return { _auto: true, floor: (AUTO_FLOOR_M[cls.name] ?? AUTO_FLOOR_M.prop) * unitsPerMetre, rel: AUTO_REL[cls.name] ?? AUTO_REL_DEFAULT, segments: AUTO_SEGMENTS[cls.name] ?? AUTO_SEGMENTS_DEFAULT, upm: unitsPerMetre };
 }
+// unit of the model being built (notes name it) and the segment cap of an over-budget rebuild
+let UNIT = { k: 1, name: 'px', upm: 32, segCap: 12 };
+/** Run fn with the bevel unit context: k = internal units per reported unit, name = "m" | "px". */
+export function withBevelUnit(u, fn) { const prev = UNIT; UNIT = { ...prev, ...u }; try { return fn(); } finally { UNIT = prev; } }
+const fmt = (v) => `${+(v / UNIT.k).toFixed(UNIT.name === 'm' ? 5 : 3)} ${UNIT.name}`;
+export const bevelFmt = fmt;
+
+const KEYS = ['width', 'segments'];
 const FIX = 'bevel must be a width (number), {width, segments?:1..12} or "auto" (width and segments from the asset class and part size)';
 /**
- * Parse a part's bevel option -> null (none) | {width, segments, legacy?, auto?}. A number is the old
- * single chamfer (legacy: true). "auto" outside buildModel (builders called directly) uses the prop class
- * default at 32 units per metre.
+ * Parse a part's bevel option -> null (none) | {width, segments, legacy?} | {auto, floor, rel, segments,
+ * upm}. A number is the old single chamfer (legacy: true). "auto" outside buildModel (builders called
+ * directly) uses the prop class at 32 units per metre.
  */
 export function bevelSpec(v) {
   if (v === undefined || v === null || v === false || v === 0 || v === '0') return null;
-  if (v === 'auto') return { auto: true, width: 0.003 * 32, segments: 1, unit: 32 };
+  if (v === 'auto') return toAuto(autoBevel({ name: 'prop' }, 32));
   if (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)))) {
     const w = Number(v);
     return w > 0 ? { width: w, segments: 1, legacy: true } : null; // <= 0: no bevel (as before)
   }
   if (typeof v === 'object' && !Array.isArray(v)) {
-    if (v.auto) return { auto: true, width: Number(v.width), segments: Math.round(Number(v.segments ?? 1)), unit: Number(v.unit ?? 32) };
+    if (v._auto) return toAuto(v);
+    const bad = Object.keys(v).filter((k) => !KEYS.includes(k));
+    if (bad.length) throw new Error(`bevel has unknown key${bad.length > 1 ? 's' : ''} ${bad.map((k) => JSON.stringify(k)).join(', ')}: the keys are width (a length) and segments (1..12), or use bevel:"auto"`);
     const w = Number(v.width), s = v.segments === undefined ? 1 : Number(v.segments);
     if (!Number.isFinite(w) || w < 0) throw new Error(`bevel.width must be a length >= 0 (metres in style "smooth"); got ${JSON.stringify(v.width)}. ${FIX}`);
     if (!Number.isInteger(s) || s < 1 || s > 12) throw new Error(`bevel.segments must be a whole number 1..12 (1 = flat chamfer); got ${JSON.stringify(v.segments)}`);
@@ -37,27 +56,34 @@ export function bevelSpec(v) {
   }
   throw new Error(`${FIX}; got ${JSON.stringify(v)}`);
 }
+const toAuto = (v) => ({ auto: true, floor: Number(v.floor), rel: Number(v.rel), segments: Math.round(Number(v.segments ?? 2)), upm: Number(v.upm ?? 32) });
 /**
- * Fit a bevel to a part: auto = max(class width, 2 % of the thinnest size), at most 12 %; an explicit width
- * is clamped to `max` (internal units) with a note. -> {e, seg, notes} or null (too small to build).
+ * Fit a bevel to a part. auto: max(class floor, rel x thinnest side), at most 12 % of it, segments from
+ * the class (1 under 1.5 mm, fewer when a strip would be under 0.3 mm, none under 0.3 mm). An explicit
+ * width is clamped to `max` (internal units) with a note; segments narrower than 0.3 mm are reduced, and a
+ * bevel narrower than one 0.3 mm strip is not built (note). -> {e, seg, notes} or null.
  */
 export function fitBevel(spec, thin, max, notes = []) {
   if (!spec) return null;
+  const upm = spec.upm || UNIT.upm, minStrip = MIN_STRIP_M * upm;
   let e = spec.width, seg = spec.segments;
   if (spec.auto) {
-    e = Math.min(Math.max(spec.width, 0.02 * thin), 0.12 * thin);
-    // a bevel under 1.5 mm reads as a highlight line: one segment is enough
-    if (e < 0.0015 * (spec.unit || 32)) seg = 1;
+    e = Math.min(Math.max(spec.floor, spec.rel * thin), 0.12 * thin);
+    if (e < 0.0015 * upm) seg = 1;
   }
   if (e > max) {
-    if (!spec.auto) notes.push(`bevel width ${fmt(spec.width, spec)} clamped to ${fmt(max, spec)} (the part is too thin: a wider bevel would overlap itself)`);
+    if (!spec.auto) notes.push(`bevel width ${fmt(spec.width)} clamped to ${fmt(max)} (the part is too thin: a wider bevel would overlap itself)`);
     e = max;
   }
-  if (!(e > 1e-4)) return null;
+  if (!(e >= minStrip)) {
+    if (e > 0) notes.push(spec.auto ? `no auto bevel: at most ${fmt(Math.max(0, e))} fits this part, under the ${fmt(minStrip)} a strip needs; edges keep a hard crease` : `bevel width ${fmt(e)} is under the ${fmt(minStrip)} a strip needs (it would collapse in the 0.1 mm weld): not built, edges keep a hard crease; use a wider bevel or none`);
+    return null;
+  }
+  const fits = Math.max(1, Math.floor(e / minStrip + 1e-9));
+  if (seg > fits) { if (!spec.auto) notes.push(`bevel segments ${seg} -> ${fits} (strips of ${fmt(e / seg)} are under the ${fmt(minStrip)} minimum)`); seg = fits; }
+  if (spec.auto && seg > UNIT.segCap) seg = Math.max(1, UNIT.segCap);
   return { e, seg: Math.max(1, Math.min(12, seg)), notes };
 }
-const fmt = (v, spec) => `${+(v / (spec.unit || 1)).toFixed(4)}${spec.unit ? ' m' : ''}`;
-
 // ---------- convex hexahedron (box, tapered box) ----------
 /** Face order of hexaFaces / FACE_NAMES: front (+z), back, right, left, top, bottom. */
 export const HEXA_FACES = [[3, 2, 6, 7], [1, 0, 4, 5], [2, 1, 5, 6], [0, 3, 7, 4], [4, 5, 6, 7], [0, 1, 2, 3]];

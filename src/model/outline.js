@@ -55,11 +55,9 @@ function extrude(a, ctx) {
       m.face(tex, P, n, P.map(uvOf));
     }
   }
-  // P1.2: a pixel silhouette has no outline to bevel: its side walls get a shading-only soft edge
-  if (bevelSpec(a.bevel)) {
-    for (const { f } of m.faces) if (Math.abs(f.n[2]) < 0.5) f.soft = true;
-    m.bevel = { width: 0, segments: 0, notes: ['extrude: no geometric bevel on a pixel silhouette; the side walls get a shading-only soft edge (for a real bevel use shape with points)'] };
-  }
+  // P1.2: a pixel silhouette has no outline to bevel; a shading-only soft edge would shade the whole thin
+  // wall as a gradient, so the walls stay hard and the reply says what to use instead
+  if (bevelSpec(a.bevel)) m.bevel = { width: 0, segments: 0, notes: ['extrude: no bevel on a pixel silhouette (its walls stay hard); for bevelled edges use shape with points and bevel'] };
   return m;
 }
 
@@ -275,7 +273,7 @@ function bevelShape(a, ex0, P, d, ft, tile, bev) {
   // a collapsed loft end (scale 0) has no rim to bevel: build it as before
   const fit = end.s[0] * end.s[1] > 0 ? fitBevel(bev, Math.min(d, 2 * room), Math.min(0.45 * d, 0.45 * room), notes) : null;
   if (!fit) {
-    notes.push(end.s[0] * end.s[1] > 0 ? 'bevel too small for this part: edges stay sharp' : 'no geometric bevel on a loft that ends in a line or point (scale_end 0): edges stay sharp');
+    if (!(end.s[0] * end.s[1] > 0) || !notes.length) notes.push(end.s[0] * end.s[1] > 0 ? 'bevel too small for this part: edges stay sharp' : 'no geometric bevel on a loft that ends in a line or point (scale_end 0): edges stay sharp');
     const plain = ex0.plain ? null : mapPath2D(ex0, (p) => (P.pre ? P.pre(p) : p), (v) => (P.pre ? P.pre(v) : v));
     const fl = (nl) => ft(P.fp(nl));
     if (plain) roundedLoft(local, pathArea2D(plain) < 0 ? reversePath2D(plain) : plain, z0, z1, fl, tile, end, id, about);

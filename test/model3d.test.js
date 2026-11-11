@@ -12,6 +12,7 @@ import { helpText } from '../src/docs.js';
 import { SKILLS } from '../src/skills.js';
 import { buildModel, BUILDERS } from '../src/model3d.js';
 import { texResolver } from '../src/modelops.js';
+import { manifoldStats } from '../src/csg.js';
 import { renderViews } from '../src/raster3d.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-3d-'));
@@ -380,7 +381,9 @@ test('wedge, tapered box, bevelled box, frustum and cone: closed, outward, exact
   assert.equal(bev.triangles, 44);
   assert.deepEqual(bev.bounds(), { min: [-8, 0, -8], max: [8, 16, 8] });
   // P1.2: bevel now combines with taper (the chamfer follows the tapered faces); taper + insets still cannot
-  assert.equal(build(e, [{ type: 'box', bevel: 2, taper: 0.5 }]).triangles, 44);
+  const bt = build(e, [{ type: 'box', bevel: 2, taper: 0.5 }]), bts = manifoldStats(bt);
+  assert.equal(bt.triangles, 44);
+  assert.deepEqual([bts.open, bts.nonManifold, bts.flipped], [0, 0, 0], 'bevel + taper: closed');
   assert.throws(() => build(e, [{ type: 'box', taper: 0.5, insets: [{ face: 'top', rect: [2, 2, 4, 4], depth: 1 }] }]), /cannot be combined/);
   // frustum + cone (exact N-gon volumes)
   const N = 12;

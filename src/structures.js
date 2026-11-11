@@ -255,7 +255,7 @@ export function wingPanel(a, ctx) {
     const notes = [], fit = fitBevel(bev, Math.min(th, Math.max(0.2, tth)), 0.45 * Math.min(th, Math.max(0.2, tth)), notes);
     const fr = fit && filletPolygon(R, fit.e, fit.seg), ft2 = fit && filletPolygon(T, fit.e, fit.seg);
     if (fr && fr.pts.length === ft2.pts.length) { R = fr.pts; T = ft2.pts; arc = fr.arc; }
-    else notes.push('bevel too small for this wing: edges stay sharp');
+    else if (!notes.length) notes.push('bevel too small for this wing: edges stay sharp');
     bevInfo = { width: arc ? fit.e : 0, segments: arc ? fit.seg : 0, ...(notes.length ? { notes } : {}) };
   }
   const place = (p, x) => [x * Math.cos(dih) - p[1] * Math.sin(dih), x * Math.sin(dih) + p[1] * Math.cos(dih), p[0]];

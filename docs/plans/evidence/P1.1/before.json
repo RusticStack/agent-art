@@ -30,6 +30,22 @@
       ]
     },
     {
+      "file": "union_box",
+      "model": "union_box",
+      "renderer": "three (GPU)",
+      "triangles": 210,
+      "parts": [
+        {
+          "type": "box",
+          "triangles": 210
+        },
+        {
+          "type": "box",
+          "triangles": 44
+        }
+      ]
+    },
+    {
       "file": "cyl16",
       "model": "cyl16",
       "renderer": "three (GPU)",

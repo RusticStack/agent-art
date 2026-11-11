@@ -2,7 +2,7 @@
 //   AGENT_ART_HOME=<temp dir> node docs/plans/evidence/P1.1/sheets.mjs <before|after> [out dir, default: this folder]
 // "before" runs the definitions the tool understood before P1.1 (number bevel = one chamfer, no bevel on cylinders,
 // insets, taper); "after" the same models with the P1.1 normal pass and P1.2 bevels. Writes <case>-<phase>.png
-// and <phase>.json (triangles per case). sheet.mjs then joins each before / after pair side by side.
+// and <phase>.json (triangles per case). Light background (#cfd2d6) so dark parts and shading seams read. sheet.mjs then joins each before / after pair side by side.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,20 +26,26 @@ e.run('model_create', { name: 'bool_box', ...S, class: 'prop', parts: [
   { type: 'box', w: 0.4, h: 0.2, d: 0.3, color: '#c9cdd4', material: 'painted_metal' },
   { type: 'cylinder', r: 0.07, h: 0.4, segments: 24, at: [0, -0.1, 0], boolean: 'subtract' },
 ] });
+// (b2) union of two bevelled boxes: the flat faces stay flat across the union, the bevels stay soft
+e.run('model_create', { name: 'union_box', ...S, class: 'prop', parts: [
+  { type: 'box', w: 0.4, h: 0.2, d: 0.3, color: '#c9cdd4', material: 'painted_metal', bevel: A ? { width: 0.02, segments: 3 } : 0.02 },
+  { type: 'box', w: 0.2, h: 0.3, d: 0.1, at: [0.1, 0.05, 0.05], color: '#c9cdd4', material: 'painted_metal', bevel: A ? { width: 0.01, segments: 2 } : 0.01, boolean: 'union' },
+] });
 // (c) 16-segment cylinder: round in smooth, faceted with normals:"flat"
 e.run('model_create', { name: 'cyl16', ...S, class: 'prop', parts: [
   { type: 'cylinder', r: 0.12, h: 0.3, segments: 16, color: '#9aa3ad', material: 'painted_metal', at: [-0.16, 0, 0] },
   { type: 'cylinder', r: 0.12, h: 0.3, segments: 16, color: '#9aa3ad', material: 'painted_metal', at: [0.16, 0, 0], ...(A ? { normals: 'flat' } : { flat: true }) },
 ] });
-// (d1) the kit rifle (fp kit gun "rifle", cm) switched to smooth (metres), bevel:"auto" on every box and cylinder after
+// (d1) the kit rifle (fp kit gun "rifle", cm) switched to smooth (metres), bevel:"auto" on every part that takes a bevel after
 const g = gunModel('rifle');
 e.run('model_create', { name: 'kit_rifle', unwrap: false, parts: g.parts, scale: g.scale, grid: g.grid, origin: g.origin, sockets: g.sockets, poses: g.poses });
 e.run('model_update', { name: 'kit_rifle', style: 'smooth', class: 'fp_weapon' });
 if (A) {
   const parts = e.run('model_info', { name: 'kit_rifle' }).parts_def;
   const set = {};
-  // parts that already had a number bevel keep it (now shaded as a soft edge); the rest get bevel:"auto"
-  parts.forEach((p, i) => { if (['box', 'cylinder'].includes(p.type) && p.bevel === undefined) set[i] = { bevel: 'auto' }; });
+  // every part type that takes a bevel gets bevel:"auto" (a number bevel it had is replaced)
+  const TAKES = ['box', 'inset', 'wall', 'floor', 'slab', 'ledge', 'cylinder', 'cone', 'prism', 'shape', 'loft', 'tube', 'sweep', 'wing_panel', 'hull'];
+  parts.forEach((p, i) => { if (TAKES.includes(p.type)) set[i] = { bevel: 'auto' }; });
   e.run('model_update', { name: 'kit_rifle', set });
 }
 // (d2) a prop: supply crate with recessed side panels, lid, handles, feet and a vent
@@ -56,6 +62,7 @@ e.run('model_create', { name: 'crate', ...S, class: 'prop', parts: [
 const cases = [
   ['bevel_box', { name: 'bevel_box', views: ['iso'], size: 512 }],
   ['bool_box', { name: 'bool_box', views: [{ pos: [0.5, 0.75, 0.6], look: [0, 0.1, 0] }], size: 512 }],
+  ['union_box', { name: 'union_box', views: [{ pos: [0.55, 0.5, 0.65], look: [0, 0.05, 0] }], size: 512 }],
   ['cyl16', { name: 'cyl16', views: ['front', 'iso'], size: 384 }],
   ['kit_rifle', { name: 'kit_rifle', views: ['side', 'iso'], size: 640 }],
   ['kit_rifle_close', { name: 'kit_rifle', views: [{ pos: [0.18, 0.12, 0.05], look: [0, 0.03, -0.06] }], size: 640 }],
@@ -64,10 +71,10 @@ const cases = [
 const report = { phase, cases: [] };
 try {
   for (const [file, a] of cases) {
-    const t = await e.run('model_preview', { ...a, renderer: 'three' });
+    const t = await e.run('model_preview', { ...a, renderer: 'three', background: '#cfd2d6' });
     fs.writeFileSync(path.join(out, `${file}-${phase}.png`), t.image);
     const info = e.run('model_info', { name: a.name });
-    report.cases.push({ file, model: a.name, renderer: t.renderer, triangles: info.triangles, parts: info.parts.map((p) => ({ type: p.type, triangles: p.triangles, ...(p.bevel ? { bevel: p.bevel } : {}), ...(p.notes ? { notes: p.notes } : {}) })), ...(info.normals ? { normals: info.normals } : {}) });
+    report.cases.push({ file, model: a.name, renderer: t.renderer, triangles: info.triangles, parts: info.parts.map((p) => ({ type: p.type, triangles: p.triangles, ...(p.bevel ? { bevel: p.bevel } : {}), ...(p.notes ? { notes: p.notes } : {}) })), ...(info.normals ? { normals: info.normals } : {}), ...(info.bevels ? { bevels: info.bevels } : {}) });
     console.error(`${file}: ${info.triangles} triangles (${t.renderer})`);
   }
   fs.writeFileSync(path.join(out, `${phase}.json`), JSON.stringify(report, null, 2) + '\n');

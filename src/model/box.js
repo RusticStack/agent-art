@@ -105,7 +105,8 @@ function bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev }) {
   if (fit) done = bevelHexa(C, fit.e, fit.seg, emit, faceIdx);
   if (!done) {
     const collapsed = taper && hexaMaxBevel(C) === 0;
-    notes.push(collapsed ? 'no geometric bevel on this taper (a face collapses to a line or point): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : insets.length && max <= 1e-4 ? 'no geometric bevel: an inset panel touches the box edge, so the edges stay sharp (move the panel in, or bevel a separate frame part)' : taper && fit ? 'no geometric bevel on this taper (a face collapses to a line or twists): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : 'bevel too small for this part: edges stay sharp');
+    const why = (collapsed ? 'no geometric bevel on this taper (a face collapses to a line or point): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : insets.length && max <= 1e-4 ? 'no geometric bevel: an inset panel touches the box edge, so the edges stay sharp (move the panel in, or bevel a separate frame part)' : taper && fit ? 'no geometric bevel on this taper (a face collapses to a line or twists): the edges stay sharp; use taper > 0, or a shape / loft with bevel' : notes.length ? '' : 'bevel too small for this part: edges stay sharp');
+    if (why) notes.push(why);
     m.groups.clear();
     if (insets.length) insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile);
     else if (taper) hexaFaces(m, C, ft, tile);

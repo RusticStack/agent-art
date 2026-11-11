@@ -686,7 +686,7 @@ const mul4 = (a, b) => { const o = new Array(16).fill(0); for (let i = 0; i < 4;
 const xf = (m, p) => [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
 /** World-space fingerprint of a glb (metres, 4 decimals): triangle corners, node positions, animation outputs, skins, material length factors. */
 function worldGeo(g) {
-  const J = g.json, corners = [], nodes = [], targets = [], uv0 = [];
+  const J = g.json, corners = [], nodes = [], targets = [], uv0 = [], tup = [], tupUV = [];
   const walk = (i, M) => {
     const nd = J.nodes[i], W = mul4(M, trs(nd));
     nodes.push(`${nd.name}:${[W[12], W[13], W[14]].map(R4).join(',')}`);
@@ -700,6 +700,14 @@ function worldGeo(g) {
       // per triangle corner (sorted): the mapping, independent of how many vertices the export weld merged
       // (the smooth normal pass makes more vertices identical, so the accessor itself may be shorter)
       if (p.attributes.TEXCOORD_0 !== undefined) { const U = g.accessor(p.attributes.TEXCOORD_0); uv0.push(Array.from(I, (k) => `${R4(U[k * 2])},${R4(U[k * 2 + 1])}`).sort().join(';')); }
+      // one tuple per corner: position | morph deltas (| uv), sorted together, so a uv or delta cannot swap corners unseen
+      const Ts = (p.targets || []).map((t) => g.accessor(t.POSITION)), U0 = p.attributes.TEXCOORD_0 !== undefined ? g.accessor(p.attributes.TEXCOORD_0) : null;
+      for (const k of I) {
+        const pos = (nd.skin !== undefined ? [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]] : xf(W, [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])).map(R4).join(',');
+        const mo = Ts.map((T) => xf(L, [T[k * 3], T[k * 3 + 1], T[k * 3 + 2]]).map(R4).join(',')).join('/');
+        tup.push(pos + '|' + mo);
+        tupUV.push(pos + '|' + mo + '|' + (U0 ? `${R4(U0[k * 2])},${R4(U0[k * 2 + 1])}` : ''));
+      }
     }
     for (const c of nd.children || []) walk(c, W);
   };
@@ -710,7 +718,7 @@ function worldGeo(g) {
   // (a texture-mapping number: it follows texel_density, so it is compared with the pixel twin only)
   const mats = (J.materials || []).map((m) => JSON.stringify({ v: m.extensions?.KHR_materials_volume, h: m.extras?.heightTexture && { scale: m.extras.heightTexture.scale, bias: m.extras.heightTexture.bias } }));
   const uvs = (J.materials || []).map((m) => JSON.stringify(m.extras?.heightTexture?.uv_per_unit ?? null));
-  return { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), targets: targets.sort().join('#'), uvs: uvs.sort().join('#') + '|' + uv0.sort().join('#') };
+  return { tris: corners.length / 3, corners: corners.sort().join(';'), nodes: nodes.sort().join('|'), anims: anims.join('#'), ibm: ibm.join('#'), mats: mats.sort().join('#'), targets: targets.sort().join('#'), tuples: tup.sort().join(';'), uvs: uvs.sort().join('#') + '|' + uv0.sort().join('#') + '|' + tupUV.sort().join(';') };
 }
 /** Reply numbers of a model summary (create / update / info) in metres: bounds, size, cells, rig joints and sockets. */
 function replyM(r, st) {
@@ -765,8 +773,11 @@ const TWINS = {
       { type: 'tube', path: [[0, 0, 0], [0, 20 * k, 0], [10 * k, 30 * k, 0]], r: 3 * k, sides: 12, bevel: B(1), at: [-40 * k, 30 * k, 0], color: '#4a4f58' },
       { type: 'wing_panel', span: 48 * k, root: 40 * k, thick: 4 * k, bevel: B(0.6), at: [0, 60 * k, 0], normals: 'flat', color: '#58504a' },
     ] });
-    const bev = c.parts.map((p) => (p.bevel ? [p.bevel.width_m ?? p.bevel.width_px / 32, p.bevel.segments, p.bevel.triangles_added, (p.bevel.notes || []).length] : null));
-    return { g: worldGeo(exportGLB(e, 'b').g), reply: { create: replyM(c, st), bevel: bev } };
+    // note text too: every length in a note carries its unit (m or px); compared in mm (0.1 mm) so both twins match
+    const mm = (s) => s.replace(/(-?\d+(?:\.\d+)?) (px|m)\b/g, (_, v, u) => `${((u === 'px' ? v / 32 : +v) * 1000).toFixed(1)} mm`);
+    const bev = c.parts.map((p) => (p.bevel ? [p.bevel.width_m ?? p.bevel.width_px / 32, p.bevel.segments, p.bevel.triangles_added, (p.bevel.notes || []).map(mm)] : null));
+    assert.ok(bev.some((b) => b && b[3].some((n) => /clamped to \d/.test(n))), 'the clamped box reports its width in a note');
+    return { g: worldGeo(exportGLB(e, 'b').g), reply: { create: replyM(c, st), bevel: bev, notes: (c.bevels?.notes || []).map(mm) } };
   },
   model_update: (e, k, st) => {
     e.run('model_create', { name: 'm', unwrap: false, ...st, parts: BOX2(k), sockets: { top: { part: 'body', at: [0, 30 * k, 0] } } });

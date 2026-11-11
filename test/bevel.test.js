@@ -132,39 +132,76 @@ test('sweep / tube ends: capped ends get a rim bevel, the path length is kept, o
   assert.equal(open.mesh.triangles, built([{ type: 'tube', path: [[0, 0, 0], [0, 20, 0]], r: 3, caps: false }]).mesh.triangles, 'no caps, no rim');
 });
 
-test('wing panel edges: section corners filleted along the span (wing assemblies pass bevel through V1)', () => {
+test('wing panel edges: section corners filleted along the span (the wing assembly does not pass bevel yet: a note says so)', () => {
   const w = built([{ type: 'wing_panel', span: 48, root: 40, thick: 4, bevel: { width: 0.6, segments: 2 } }]);
   watertight(w.mesh, 'wing');
   assert.ok(w.parts[0].bevel.triangles_added > 0 && softTris(w.mesh) > 0);
+  const asm = built([{ type: 'wing', span: 1.5, root: 1, thick: 0.1, bevel: 'auto' }], SM);
+  assert.match(asm.bevels.notes[0], /part 0 \(wing\): bevel is not passed into wing assemblies yet.*wing_panel/);
 });
 
-test('fallbacks: extrude and hull grooves get a shading-only soft edge and say so', () => {
+test('fallbacks: extrude keeps hard walls, hull grooves get a shading-only soft edge, unsupported parts say what to use', () => {
   E.run('create', { name: 'blob', width: 8, height: 8 });
   E.run('draw', { canvas: 'blob', commands: [{ op: 'rect', x: 1, y: 1, w: 6, h: 6, color: '#aa5533' }] });
   const x = built([{ type: 'extrude', canvas: 'blob', depth: 2, bevel: { width: 1, segments: 2 } }]);
-  assert.match(x.parts[0].bevel.notes[0], /shading-only soft edge/);
-  assert.equal(x.parts[0].bevel.triangles_added, 0);
+  assert.match(x.parts[0].bevel.notes[0], /no bevel on a pixel silhouette.*use shape with points and bevel/);
+  assert.equal(softTris(x.mesh), 0, 'walls stay hard: no gradient over the whole wall');
   const h = built([{ type: 'hull', length: 160, width: 48, height: 32, panel_lines: { every: 24 }, bevel: 'auto' }]);
   assert.match(h.parts[0].bevel.notes[0], /grooves get a shading-only soft edge/);
   assert.ok(softTris(h.mesh) > 0);
+  for (const [type, extra, want] of [['wedge', {}, /box with taper and bevel/], ['dome', { r: 8 }, /corner_radius/], ['rock', {}, /faceted on purpose/], ['revolve', { profile: [[0, 0], [8, 0], [8, 8], [0, 8]] }, /corner_radius/]]) {
+    const r = built([{ type, ...extra, bevel: { width: 1, segments: 2 } }]);
+    assert.match(r.parts[0].bevel.notes[0], new RegExp(`bevel is not supported on ${type}`), type);
+    assert.match(r.parts[0].bevel.notes[0], want, type);
+  }
 });
 
-test('bevel:"auto": width and segments from the class and the part size, in metres in the reply', () => {
+test('bevel:"auto": class floors and relative widths, segments, metres in the reply; never over the class budget', () => {
   const crate = built([{ type: 'box', w: 0.6, h: 0.4, d: 0.4, bevel: 'auto' }], SM);
-  // prop: max(3 mm, 2 % of the thinnest side 0.4 m = 8 mm), at most 12 % -> 8 mm, one segment
-  assert.deepEqual(crate.parts[0].bevel, { width_m: 0.008, segments: 1, triangles_added: 32 });
+  // prop: max(6 mm floor, 5 % of 0.4 m = 20 mm), at most 12 % -> 20 mm, 2 segments
+  assert.deepEqual(crate.parts[0].bevel, { width_m: 0.02, segments: 2, triangles_added: 24 * 2 + 8 * 4, auto: true });
+  assert.match(crate.bevels.budget_share, /^\+80 triangles = 1 % of the prop budget \(8000\)$/);
   const gun = built([{ type: 'box', w: 0.03, h: 0.05, d: 0.25, bevel: 'auto' }], { style: 'smooth', class: 'fp_weapon' });
-  // fp_weapon: 0.8 mm (> 2 % of 3 cm = 0.6 mm), under 1.5 mm: one segment
-  assert.equal(gun.parts[0].bevel.width_m, 0.0008);
-  assert.equal(gun.parts[0].bevel.segments, 1);
+  // fp_weapon: 10 % of 3 cm = 3 mm (> the 1.2 mm floor), 3 segments
+  assert.equal(gun.parts[0].bevel.width_m, 0.003);
+  assert.equal(gun.parts[0].bevel.segments, 3);
   const hero = built([{ type: 'box', w: 0.5, h: 0.5, d: 0.5, bevel: 'auto' }], { style: 'smooth', class: 'hero_prop' });
-  assert.equal(hero.parts[0].bevel.segments, 2, 'close-up classes get two segments');
+  assert.deepEqual([hero.parts[0].bevel.width_m, hero.parts[0].bevel.segments], [0.04, 3]);
+  const small = built([{ type: 'box', w: 0.02, h: 0.01, d: 0.02, bevel: 'auto' }], { style: 'smooth', class: 'fp_weapon' });
+  assert.deepEqual([small.parts[0].bevel.width_m, small.parts[0].bevel.segments], [0.0012, 1], 'the floor; under 1.5 mm one segment');
+  const ship = built([{ type: 'box', w: 4, h: 2, d: 6, bevel: 'auto' }], { style: 'smooth', class: 'vehicle_small' });
+  assert.equal(ship.parts[0].bevel.width_m, 0.1, '5 % of 2 m');
   // smooth widths are metres: 0.03 m on a 0.4 m box is 0.96 internal units, reported back as 0.03 m
   const m = built([{ type: 'box', w: 0.4, h: 0.3, d: 0.3, bevel: { width: 0.03, segments: 3 } }], SM);
   assert.equal(m.parts[0].bevel.width_m, 0.03);
   assert.deepEqual(m.mesh.bounds().max.map((v) => +(v / 32).toFixed(6)), [0.2, 0.3, 0.15]);
+  // over budget: 140 auto-bevelled boxes at 2 segments (92 triangles each = 12880) exceed prop's 8000;
+  // segments drop to 1 (44 each = 6160) and the summary says so
+  const many = [...Array(140).keys()].map((i) => ({ type: 'box', w: 0.3, h: 0.3, d: 0.3, at: [(i % 14) * 0.4, 0, Math.floor(i / 14) * 0.4], bevel: 'auto' }));
+  const b = built(many, SM);
+  assert.equal(b.mesh.triangles, 140 * 44);
+  assert.equal(b.parts[0].bevel.segments, 1);
+  assert.match(b.bevels.notes.join(' '), /segments capped at 1: 12880 triangles were over the prop budget \(8000\); now 6160/);
 });
 
+test('narrow bevels: strips under 0.3 mm are not built (they would collapse in the 0.1 mm weld)', () => {
+  const thin = built([{ type: 'box', w: 0.05, h: 0.0006, d: 0.05, bevel: 'auto' }], { style: 'smooth', class: 'fp_weapon' });
+  assert.equal(thin.parts[0].bevel.segments, 0);
+  assert.match(thin.parts[0].bevel.notes[0], /no auto bevel: at most 0\.00007 m fits this part, under the 0\.0003 m a strip needs/);
+  const ex = built([{ type: 'box', w: 0.1, h: 0.1, d: 0.1, bevel: { width: 0.0002, segments: 2 } }], SM);
+  assert.equal(ex.mesh.triangles, 12);
+  assert.match(ex.parts[0].bevel.notes[0], /bevel width 0\.0002 m is under the 0\.0003 m a strip needs .*not built/);
+  const fewer = built([{ type: 'box', w: 0.1, h: 0.1, d: 0.1, bevel: { width: 0.001, segments: 6 } }], SM);
+  assert.equal(fewer.parts[0].bevel.segments, 3);
+  assert.match(fewer.parts[0].bevel.notes[0], /bevel segments 6 -> 3 \(strips of 0\.00017 m are under the 0\.0003 m minimum\)/);
+});
+
+test('notes name the unit: metres in smooth, px in pixel', () => {
+  const s = built([{ type: 'box', w: 1.25, h: 0.0625, d: 0.625, bevel: { width: 0.09375, segments: 3 } }], SM);
+  assert.match(s.parts[0].bevel.notes[0], /^bevel width 0\.09375 m clamped to 0\.03122 m /);
+  const p = built([{ type: 'box', w: 40, h: 2, d: 20, bevel: { width: 3, segments: 3 } }]);
+  assert.match(p.parts[0].bevel.notes[0], /^bevel width 3 px clamped to 0\.999 px /);
+});
 test('pixel: the number chamfer on a box is the old one; a number on other parts stays ignored as before', () => {
   const old = built([{ type: 'box', w: 16, h: 16, d: 16, bevel: 2 }]);
   assert.equal(old.mesh.triangles, 44);
@@ -181,6 +218,7 @@ test('bad bevel input: errors say the fix', () => {
   assert.throws(() => built([{ type: 'box', bevel: { width: 2, segments: 40 } }]), /segments must be a whole number 1\.\.12/);
   assert.throws(() => built([{ type: 'cylinder', bevel: { width: -1 } }]), /bevel\.width must be a length >= 0/);
   assert.throws(() => built([{ type: 'box', bevel: 'round' }]), /bevel must be a width .*"auto"/);
+  assert.throws(() => built([{ type: 'box', bevel: { width: 2, segs: 3 } }]), /bevel has unknown key "segs": the keys are width .* and segments/);
   assert.equal(bevelSpec(0), null);
   assert.equal(bevelSpec(false), null);
 });

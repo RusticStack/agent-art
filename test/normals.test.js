@@ -173,3 +173,80 @@ test('pixel style: builder normals untouched, no normals reply; model and part o
   const ch = buildModel({ name: 't', style: 'smooth', class: 'character', parts: [{ type: 'box', w: 0.2, h: 0.2, d: 0.2 }] }, ctx());
   assert.equal(ch.normals.crease_deg, 40, 'default crease from the class');
 });
+
+/** Flat (non-bevel, planar) faces bent away from their face normal, max degrees. */
+function bentFlats(mesh) {
+  let worst = 0;
+  for (const g of mesh.groups.values()) for (const f of g.faces || []) {
+    if (f.soft || g.overlay) continue;
+    const p0 = P(g, f.v);
+    let planar = true;
+    for (let i = f.v; i < f.v + f.vc; i++) { const p = P(g, i); if (Math.abs((p[0] - p0[0]) * f.n[0] + (p[1] - p0[1]) * f.n[1] + (p[2] - p0[2]) * f.n[2]) > 1e-6) planar = false; }
+    if (!planar) continue;
+    for (let i = f.v; i < f.v + f.vc; i++) worst = Math.max(worst, deg(nrm(g, i), f.n));
+  }
+  return worst;
+}
+
+test('booleans of bevelled parts: flat faces stay exactly flat, no seams (union, difference, three-box union)', () => {
+  const A = { type: 'box', w: 0.4, h: 0.2, d: 0.3, bevel: { width: 0.02, segments: 3 } }, B = { type: 'box', w: 0.2, h: 0.3, d: 0.1, at: [0.1, 0.05, 0.05], bevel: { width: 0.01, segments: 2 } };
+  const cases = {
+    union: [A, { ...B, boolean: 'union' }],
+    difference: [A, { ...B, boolean: 'subtract' }],
+    three: [A, { ...B, boolean: 'union', target: 0 }, { type: 'box', w: 0.1, h: 0.1, d: 0.5, at: [-0.1, 0.12, 0], bevel: { width: 0.01, segments: 3 }, boolean: 'union', target: 0 }],
+  };
+  for (const [k, parts] of Object.entries(cases)) {
+    const b = built(parts);
+    assert.ok(bentFlats(b.mesh) < 1e-3, `${k}: flat faces flat (bent ${bentFlats(b.mesh)})`);
+    assert.equal(seams(b.mesh), 0, `${k}: no seams`);
+  }
+});
+
+test('crease 0 makes every edge hard, bevel strips included; hard:true does it for one part', () => {
+  const b = built([{ type: 'box', w: 0.4, h: 0.3, d: 0.3, bevel: { width: 0.03, segments: 3 }, crease: 0 }]);
+  const geo = (g, f) => { const a = P(g, f.v), b2 = P(g, f.v + 1), c = P(g, f.v + 2), u = b2.map((x, k) => x - a[k]), v = c.map((x, k) => x - a[k]); return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; };
+  for (const g of b.mesh.groups.values()) for (const f of g.faces) { const n = geo(g, f); for (let i = f.v; i < f.v + f.vc; i++) assert.ok(Math.min(deg(nrm(g, i), n), deg(nrm(g, i), n.map((x) => -x))) < 1e-4, 'every face flat (its own plane)'); }
+  const h = built([{ type: 'cylinder', r: 0.12, h: 0.3, segments: 16, hard: true }]);
+  for (const g of h.mesh.groups.values()) for (const f of g.faces) for (let i = f.v; i < f.v + f.vc; i++) assert.ok(deg(nrm(g, i), f.n) < 1e-6, 'hard part: flat facets');
+});
+
+test('decal overlays take the normal of the surface under them; a cone tip keeps slanted normals', () => {
+  E.run('create', { name: 'grime_n', width: 16, height: 16 });
+  E.run('draw', { canvas: 'grime_n', commands: [{ op: 'rect', x: 0, y: 0, w: 16, h: 16, color: '#30302880' }] });
+  const b = built([{ type: 'box', w: 0.4, h: 0.3, d: 0.3, bevel: { width: 0.03, segments: 3 }, overlays: [{ texture: 'grime_n', where: 'all', falloff: 3 }] }]);
+  const base = [], ov = [];
+  for (const g of b.mesh.groups.values()) for (let i = 0; i < g.pos.length / 3; i++) (g.overlay ? ov : base).push([P(g, i), nrm(g, i)]);
+  assert.ok(ov.length > 0);
+  let worst = 0;
+  for (const [p, n] of ov) {
+    let bd = Infinity, best = 180;
+    for (const [q, m] of base) { const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); if (d < bd - 1e-9) { bd = d; best = deg(n, m); } else if (Math.abs(d - bd) <= 1e-9) best = Math.min(best, deg(n, m)); }
+    worst = Math.max(worst, best);
+  }
+  assert.ok(worst < 1, `overlay vs surface normal (${worst} deg)`);
+  const c = built([{ type: 'cone', r: 0.05, h: 0.2, segments: 12 }]);
+  for (const g of c.mesh.groups.values()) for (let i = 0; i < g.pos.length / 3; i++) { const p = P(g, i); if (Math.hypot(p[0], p[2]) < 1e-6 && p[1] > 0) assert.ok(deg(nrm(g, i), [0, 1, 0]) > 60, 'tip: side normal, not straight up'); }
+});
+
+test('model settings: pixel model-level normals / crease get a note; model_boolean keeps them on the result', () => {
+  const r = E.run('model_create', { name: 'px_nm', normals: 'flat', crease: 20, parts: [{ type: 'box', w: 16, h: 16, d: 16 }] });
+  assert.ok(r.style_notes.some((s) => /normals applies to style:"smooth" only/.test(s)));
+  assert.ok(r.style_notes.some((s) => /crease applies to style:"smooth" only/.test(s)));
+  E.run('model_create', { name: 'sm_bool', style: 'smooth', normals: 'face_weighted', crease: 50, unwrap: false, parts: [{ type: 'box', w: 0.4, h: 0.4, d: 0.4, color: '#888888' }, { type: 'box', w: 0.2, h: 0.6, d: 0.2, at: [0.1, 0, 0], color: '#888888' }] });
+  E.run('model_boolean', { name: 'sm_bool', out: 'sm_bool_u' });
+  const info = E.run('model_info', { name: 'sm_bool_u' });
+  assert.deepEqual([info.options.normals, info.options.crease], ['face_weighted', 50]);
+  assert.equal(info.normals.mode, 'face_weighted');
+});
+
+test('performance: near-linear in triangles (typed arrays, integer grid)', () => {
+  const parts = (n) => { const out = []; const side = Math.ceil(Math.sqrt(n)); for (let i = 0; i < n; i++) { const x = (i % side) * 0.3, z = Math.floor(i / side) * 0.3; out.push({ type: 'box', w: 0.2, h: 0.15, d: 0.1, at: [x, 0, z], bevel: { width: 0.01, segments: 3 } }, { type: 'cylinder', r: 0.05, h: 0.2, segments: 32, at: [x, 0.3, z], bevel: { width: 0.01, segments: 3 } }); } return out; };
+  // best of a few runs: other processes load the machine (the minimum is the pass's own cost)
+  const time = (n, runs = 3) => { const b = built(parts(n), { ...SM, normals: 'source' }); let best = Infinity; for (let r = 0; r < runs; r++) { const t0 = performance.now(); normalPass(b.mesh, { crease: 35 }); best = Math.min(best, performance.now() - t0); } return [b.mesh.triangles, best]; };
+  time(20); // warm up
+  const [t1, ms1] = time(120), [t2, ms2] = time(480);
+  assert.ok(t2 > 3.5 * t1);
+  // 4x the triangles: well under quadratic (16x); a generous bound for loaded machines
+  assert.ok(ms2 < 12 * Math.max(ms1, 20), `${t1} tris ${ms1.toFixed(0)} ms, ${t2} tris ${ms2.toFixed(0)} ms`);
+  assert.ok(ms2 < 20000, `${t2} triangles in ${ms2.toFixed(0)} ms`);
+});

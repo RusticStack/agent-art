@@ -106,6 +106,8 @@ export function normStyle(def, { prev = null } = {}) {
   if (!smooth) {
     for (const k of ['class', 'texel_density']) if (def[k] !== undefined) { delete def[k]; notes.push(`${k} applies to style:"smooth" only (pixel: 1 px = 1 texel, ${PIXEL_PPU} px per unit): ignored, not stored`); }
     if (prev && isSmooth(prev) && prev.scale !== undefined && Number(def.scale) === Number(prev.scale)) delete def.scale; // leaving smooth: no stale scale
+    // P1.1: the normal pass runs in smooth only (kept, so a later switch to smooth uses them)
+    for (const k of ['normals', 'crease']) if (def[k] !== undefined && def[k] !== null && !(prev && prev[k] === def[k])) notes.push(`${k} applies to style:"smooth" only (the pixel style keeps each part's own normals): stored, used once the model is smooth`);
     const dens = (def.parts || []).map((p, i) => (p && typeof p === 'object' && p.type !== 'greeble' && p.density !== undefined ? i : -1)).filter((i) => i >= 0);
     if (dens.length) {
       def.parts = def.parts.map((p, i) => (dens.includes(i) ? (({ density, ...rest }) => rest)(p) : p));
@@ -297,7 +299,7 @@ export const LENGTHS = {
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
-export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror', 'normals', 'crease']; // normals: a mode; crease: degrees (P1.1)
+export const NOT_LENGTH_COMMON = ['type', 'name', 'id', 'parent', 'texture', 'textures', 'color', 'faces', 'top', 'bottom', 'side', 'cap', 'front', 'back', 'left', 'right', 'seed', 'segments', 'tile', 'style', 'glass', 'opacity', 'double_sided', 'hidden', 'canvas', 'frame', 'layer', 'region', 'overlay', 'sides', 'count', 'kind', 'dark', 'accent', 'glow', 'text', 'font', 'open', 'open_angle', 'pivot', 'at', 'density', 'texel_weight', 'px_size', 'clip', 'deploy_clip', 'duration', 'rotate', 'turn', 'scale', 'mirror', 'normals', 'crease', 'hard']; // normals: a mode; crease: degrees; hard: flag (P1.1)
 /** Per-type options that are not lengths (counts, degrees, factors, fractions, flags, textures, canvas pixels). */
 export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
