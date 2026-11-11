@@ -166,7 +166,7 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         const st = Object.fromEntries(['style', 'class', 'texel_density'].filter((k) => def[k] !== undefined).map((k) => [k, def[k]]));
         hulls.push({ part: H, interior: inner.length ? build(this, { name: `${def.name}__interior`, parts: inner, grid: def.grid, scale: def.scale, origin: 'parts', ...st }).mesh : null });
       }
-      const r = walkAnalyze({ markers: open.markers || [], closed: closed.mesh, open: open.mesh, hulls, scale: Number(def.scale ?? 32) });
+      const r = walkAnalyze({ markers: open.markers || [], closed: closed.mesh, open: open.mesh, hulls, scale: Number(def.scale ?? 32), smooth: isSmooth(def) });
       return { model: def.name, ...r, next: r.ok ? `art_model export {name:"${def.name}", walk:true} (navmesh + colliders + triggers)` : 'fix the listed problems (positions in metres), then walk_check again' };
     },
     /** art_model budget {name, class?, lods?}: triangle / draw-call / LOD report against a scale class. */

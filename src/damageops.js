@@ -18,7 +18,7 @@ import { exportV2, finishV2 } from './matops.js';
 import { ROBUST_THRESHOLD } from './csg.js';
 import { simplifyMesh, switchDistance } from './lod.js';
 import { normLods, normLodScreen } from './modelexport.js';
-import { rigInfo } from './modelrig.js';
+import { rigInfo, socketMode } from './modelrig.js';
 import { splitRig, addRig, transferSkin } from './damagerig.js';
 import { skinScene, splitByBones, ROBLOX_MAX_BONES } from './skin3d.js';
 import { validateGLB as validateSkinned } from './gltfvalidate.js';
@@ -300,7 +300,7 @@ export function damageExport(engine, def, built, a, { file, scale, skinned = nul
     if (!(fps >= 1 && fps <= 120)) throw new Error('fps must be 1..120');
     const maxBones = Math.round(Number(o.max_bones ?? a.max_bones ?? ROBLOX_MAX_BONES));
     if (!(maxBones >= 4 && maxBones <= 256)) throw new Error('max_bones must be 4..256 (Roblox: 50 bones per skinned MeshPart)');
-    skinBase = { sc: skinScene(def.name, SK, sk, { fps }), sk, bones: SK.bones.length, transfer: 0, maxBones, roblox: roblox ? { meshes: [], max_joints: 0, max_influences: 0 } : null, chunks: 0 };
+    skinBase = { sc: skinScene(def.name, SK, sk, { fps, sockets: socketMode(a, def) }), sk, bones: SK.bones.length, transfer: 0, maxBones, roblox: roblox ? { meshes: [], max_joints: 0, max_influences: 0 } : null, chunks: 0 };
   }
 
   // ---- scene builder (shared by nodes / files / blend)

@@ -1,0 +1,7 @@
+{
+  "action": "create", "name": "se_cloudy", "overwrite": true, "unwrap": false,
+  "parts": [
+    { "type": "model", "model": "se_scene" },
+    { "type": "box", "w": 60000, "h": 40, "d": 60000, "at": [0, -4340, 0], "texture": "#fbe6ea" }
+  ]
+}

@@ -164,8 +164,8 @@ test('anchors: reported in the reply (names) and info (positions, metres in smoo
   const cap = x.parts.find((p) => p.id === 'cap');
   assert.deepEqual(cap.at, A['wing_l.tip'], 'a plain part lands on the anchor');
   assert.equal(cap.color, SCHEMES.ivory.accent, 'roles resolve on any part');
-  assert.deepEqual(A['engine_r.mount'], [-A['engine_l.mount'][0], A['engine_l.mount'][1], A['engine_l.mount'][2]], 'mirror:"x" puts engine_r on wing_r');
-  assert.ok(Math.abs(A['engine_l.mount'][2] - (A['wing_l.top'][2] - 10)) < 1e-6, 'offset applied');
+  assert.deepEqual(A['engine_r.mount'], [-A['engine.mount'][0], A['engine.mount'][1], A['engine.mount'][2]], 'mirror:"x" puts the copy engine_r on wing_r');
+  assert.ok(Math.abs(A['engine.mount'][2] - (A['wing_l.top'][2] - 10)) < 1e-6, 'offset applied');
   assert.throws(() => expandDef({ parts: [POD, { type: 'box', at: { anchor: 'pod.tipp' } }] }), /pod has nose, tail, top/);
   assert.throws(() => expandDef({ parts: [{ type: 'box', at: { anchor: 'wing_l.tip' } }, { type: 'ship_wing', name: 'wing' }] }), /list the part it refers to first/);
   // replies: names in create, positions in info; smooth = metres
@@ -279,7 +279,7 @@ test('review 1: every nozzle sits on the nacelle axis touching its aft end, and 
     const p = { type: 'ship_engine', ...(named ? { name: 'eng' } : { id: 'eng' }), at: [30, 40, 0], mount: 'none', intake: 'none', detail: false, mirror: 'x', r, len, nozzle };
     const def = { livery: 'ivory', parts: [p] };
     const x = expandDef(def), A = x._expanded.ship.anchors, b = build(def.parts, { livery: 'ivory' });
-    for (const sd of ['_l', '_r']) {
+    for (const sd of ['', '_r']) { // the part at +x keeps its name, its mirrored copy is eng_r
       const c = A[`eng${sd}.center`], zB = c[2] - len / 2, side = (v) => Math.sign(v[0]) === Math.sign(c[0]);
       const V = groupVerts(b.mesh, (k) => k.startsWith(S.trim)).filter(side);
       const cx = V.reduce((s, v) => s + v[0], 0) / V.length, cy = (Math.min(...V.map((v) => v[1])) + Math.max(...V.map((v) => v[1]))) / 2;
@@ -320,12 +320,15 @@ test('review 2: a canopy on a sloping nose sits on the hull (no gap under the si
 
 test('review 3: mirror:"x" with anchors: a centre-line hull anchor gives two sides, a right-side anchor keeps _l on +x, older assemblies mirror without ship features', () => {
   const m1 = expandDef({ parts: [POD, { type: 'ship_engine', id: 'side', at: { anchor: 'pod.left' }, rotate: [0, 0, -90], mirror: 'x', r: 8, len: 30 }] }), A1 = m1._expanded.ship.anchors;
-  assert.ok(A1['side_l.mount'][0] > 0 && Math.abs(A1['side_l.mount'][0] + A1['side_r.mount'][0]) < 1e-6, `two sides: ${A1['side_l.mount']} / ${A1['side_r.mount']}`);
+  assert.ok(A1['side.mount'][0] > 0 && Math.abs(A1['side.mount'][0] + A1['side_r.mount'][0]) < 1e-6, `two sides: ${A1['side.mount']} / ${A1['side_r.mount']}`);
   const m2 = expandDef({ parts: [{ type: 'ship_wing', name: 'wing', span: 100 }, { type: 'ship_engine', id: 'pod', at: { anchor: 'wing_r.top' }, mirror: 'x' }] }), A2 = m2._expanded.ship.anchors;
-  assert.ok(A2['pod_l.mount'][0] > 0 && A2['pod_r.mount'][0] < 0, '_l is the +x side whichever anchor it was given');
+  assert.ok(A2['pod_l.mount'][0] > 0 && A2['pod.mount'][0] < 0, 'the copy is named by the side it lands on: _l on +x (the part keeps its name)');
+  assert.match(m2._expanded.notes.join(' '), /mirror x builds a second ship_engine "pod_l"/);
+  assert.match(expandDef({ parts: [{ type: 'ship_engine', name: 'mid', at: [0, 20, 0], mirror: 'x' }] })._expanded.notes.join(' '), /mirror x has no copy/);
   const hulls = (def) => expandDef(def).parts.filter((p) => p.type === 'hull' || p.type === 'cylinder').length;
   assert.equal(hulls({ parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }), hulls({ livery: 'ivory', parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }));
-  assert.ok(hulls({ parts: [{ type: 'engine', at: [20, 0, 0], mirror: 'x' }] }) >= 2 * hulls({ parts: [{ type: 'engine', at: [20, 0, 0] }] }));
+  const V = verts(build([{ type: 'engine', at: [20, 0, 0], mirror: 'x' }]).mesh), xs = V.map((v) => v[0]);
+  assert.ok(Math.min(...xs) < -10 && Math.abs(Math.min(...xs) + Math.max(...xs)) < 1e-6, 'an older assembly mirrors (kitparts) with no ship feature');
 });
 
 test('review 4: the stance uses the built centre of mass, reports the margin to the main legs and warns when the ship would tip', () => {

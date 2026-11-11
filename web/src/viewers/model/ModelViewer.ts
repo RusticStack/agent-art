@@ -182,7 +182,7 @@ export class ModelViewer extends BaseViewer {
     const cb = (lbl: string, title: string, checked = false) => toggle({ label: lbl, title, checked, onChange: () => this.applyToggles() });
     const w = cb('Wireframe', 'Wireframe overlay (W)'), c = cb('Clusters', 'Colour ~128-triangle clusters (spatially ordered meshlets, like art_model cluster_lod)');
     const n = cb('Normals', 'Vertex normals'), u = cb('UV checker', 'Replace textures with a UV checker');
-    const s = cb('Sockets', 'Socket nodes (socket_*) with axes', true), p = cb('Pivots', 'Part pivots (node origins)'), g = cb('Grid', 'Ground grid', true);
+    const s = cb('Sockets', 'Socket nodes (socket_* or exact-named, extras.socket) with axes', true), p = cb('Pivots', 'Part pivots (node origins)'), g = cb('Grid', 'Ground grid', true);
     this.wireCb = w.input; this.clusCb = c.input; this.normCb = n.input; this.uvCb = u.input; this.sockCb = s.input; this.pivCb = p.input; this.gridCb = g.input;
     this.clipSel = select({ title: 'Clip (glTF animation)', onChange: () => this.playClip() });
     this.playBtn = button({ icon: 'play', title: 'Play / pause clip (Space)', onClick: () => this.togglePlay() });
@@ -677,16 +677,18 @@ export class ModelViewer extends BaseViewer {
     const size = box.getSize(new THREE.Vector3()), diag = size.length() || 1;
     this.diag = diag;
     // helpers (children of the model's nodes, disposed with it)
-    const json = gltf.parser?.json as { nodes?: { name?: string }[] } | undefined;
+    const json = gltf.parser?.json as { nodes?: { name?: string; extras?: { socket?: unknown } }[] } | undefined;
     const nodeNames = (json?.nodes || []).map((nd) => nd.name).filter((x): x is string => !!x);
+    // socket nodes: socket_<name>, or exactly <name> when exported with socket_prefix:false / exact:true (extras.socket)
+    const exactSockets = new Set((json?.nodes || []).filter((nd) => nd.name && nd.extras?.socket !== undefined && !nd.name.startsWith('socket_')).map((nd) => nd.name as string));
     for (const nm of new Set(nodeNames)) {
       const o = model.getObjectByName(nm);
       if (!o) continue;
-      if (nm.startsWith('socket_')) {
+      if (nm.startsWith('socket_') || exactSockets.has(nm)) {
         const ax = new THREE.AxesHelper(diag * 0.08);
         (ax.material as ThreeNS.Material).depthTest = false; ax.renderOrder = 10; ax.userData.helper = true;
         o.add(ax);
-        this.sockets.push({ o, ax, name: nm.slice(7) });
+        this.sockets.push({ o, ax, name: nm.startsWith('socket_') ? nm.slice(7) : nm });
       } else if (o !== model) {
         const m = new THREE.Mesh(new THREE.SphereGeometry(diag * 0.012, 10, 8), new THREE.MeshBasicMaterial({ color: 0xf5a524, depthTest: false }));
         m.renderOrder = 11; m.userData.helper = true; m.castShadow = false;

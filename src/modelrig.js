@@ -130,7 +130,7 @@ export function rigInfo(def, built, force = false) {
     const PT = rotT(P.R);
     const look = s.look === undefined || s.look === null ? [0, 0, -1] : vec3(s.look, 0, `socket "${key}" look`);
     if (!look.some((v) => v)) throw new Error(`socket "${key}": look must not be [0,0,0]`);
-    sockets.push({ name: `socket_${key}`, key, parent, world: W, t: rotApply(PT, [W[0] - P.joint[0], W[1] - P.joint[1], W[2] - P.joint[2]]), q: quatOfMat(matMul(PT, lookRotation(look, s.up ? vec3(s.up, 0, 'up') : undefined))) });
+    sockets.push({ name: `socket_${key}`, key, ...(s.exact === true ? { exact: true } : {}), parent, world: W, t: rotApply(PT, [W[0] - P.joint[0], W[1] - P.joint[1], W[2] - P.joint[2]]), q: quatOfMat(matMul(PT, lookRotation(look, s.up ? vec3(s.up, 0, 'up') : undefined))) });
   }
   return { root: def.name, nodes, byName, sockets, rigged: !!layout };
 }
@@ -342,10 +342,72 @@ export function angleMatrix({ yaw = 0, pitch = 0, roll = 0 } = {}, pivot = [0, 0
 
 // ---------- glTF scene of a rig ----------
 /**
+ * Export mode of socket node names: socket_prefix:true = "socket_<name>" ('prefix'), socket_prefix:false = exactly <name>
+ * ('exact': an explicit request, so a clash with a part is an error). Unset: a smooth-style model (`def`) names every
+ * socket exactly ('smooth': no golden constrains it, and "a socket called muzzle" must come out as `muzzle`; a clash
+ * with a part is not an error there, that socket alone keeps socket_<name>); a pixel-style model lets each socket
+ * decide (exact:true on the socket; default "socket_<name>", which older exports, the damage golden and art_fp rely on).
+ */
+export const socketMode = (args, def) => (args && args.socket_prefix === true ? 'prefix' : args && args.socket_prefix === false ? 'exact' : def && isSmooth(def) ? 'smooth' : undefined);
+/** Does a socket with this exact flag get its exact name in this mode? */
+export const wantsExact = (mode, exact) => mode === 'exact' || mode === 'smooth' || (mode !== 'prefix' && exact === true);
+/** Is the exact name an explicit request (a clash is an error) rather than the smooth default? */
+const strictExact = (mode, exact) => mode === 'exact' || (mode !== 'prefix' && exact === true);
+/** Node name of a rig socket in the glTF when nothing clashes (see socketMode). */
+export const socketNode = (s, mode) => (wantsExact(mode, s.exact) ? s.key : s.name);
+
+/**
+ * The glTF node name of every socket of one export. entries: [{key, exact?, x?, instance?}] in node order (x = model x
+ * for telling a mirrored pair apart, instance = the layout instance a marker socket came from); taken: Map name ->
+ * kind ("part", "bone", "node", ...) of the nodes that are not sockets (a socket may not take their names).
+ * Exact names that clash:
+ *  - with a part / bone / node: the default (smooth) keeps socket_<key> for that socket alone; an explicit request is an
+ *    error that names the clashing node;
+ *  - with another socket of the same key (mirrored or repeated copies): distinct deterministic names: a mirror pair is
+ *    <key>_l (+x) / <key>_r (-x), copies from layout instances are <instance>_<key>, any other copy is <key>_2, <key>_3 ...
+ * Prefixed names (pixel style) are left as they always were. Returns {names, notes}; notes say what was renamed and why.
+ */
+export function resolveSocketNames(entries, mode, taken = new Map()) {
+  const notes = [], used = new Set(taken.keys());
+  const exact = entries.map((e) => wantsExact(mode, e.exact));
+  const names = entries.map((e, i) => (exact[i] ? e.key : `socket_${e.key}`));
+  entries.forEach((e, i) => { if (!exact[i]) used.add(names[i]); });
+  for (const i of entries.keys()) {
+    const e = entries[i], kind = exact[i] ? taken.get(e.key) : undefined;
+    if (kind === undefined) continue;
+    if (strictExact(mode, e.exact)) throw new Error(`socket "${e.key}" exported under its exact name collides with the ${kind} "${e.key}": rename the ${kind} or the socket, or export with socket_prefix:true (node socket_${e.key})`);
+    names[i] = `socket_${e.key}`;
+    notes.push(`${e.key} is also the name of a ${kind}, so that socket is the node ${names[i]}`);
+  }
+  // free(base): base itself, else base_2, base_3 ... (never a name in use)
+  const free = (base) => { let n = 2, c = base; while (used.has(c)) c = `${base}_${n++}`; used.add(c); return c; };
+  const groups = new Map();
+  for (const i of entries.keys()) if (exact[i]) { const g = groups.get(names[i]) || []; g.push(i); groups.set(names[i], g); }
+  for (const [base, g] of groups) {
+    const E = g.map((i) => entries[i]);
+    let out;
+    const x0 = E[0].x, x1 = E[1]?.x;
+    if (g.length === 1) out = [free(base)];
+    else if (g.length === 2 && Number.isFinite(x0) && Number.isFinite(x1) && Math.abs(x0 + x1) <= 1e-4 * (1 + Math.abs(x0)) && Math.abs(x0) > 1e-6) {
+      out = (x0 > 0 ? ['l', 'r'] : ['r', 'l']).map((s) => free(`${base}_${s}`));
+      notes.push(`${base} is a mirrored pair: the nodes are ${base}_l (+x) and ${base}_r (-x)`);
+    } else if (E.every((e) => e.instance)) {
+      out = E.map((e) => free(`${e.instance}_${base}`));
+      notes.push(`${base} comes from ${g.length} layout instances: the nodes are ${out.join(', ')}`);
+    } else {
+      out = E.map(() => free(base));
+      notes.push(`${base} has ${g.length} copies: the nodes are ${out.join(', ')}`);
+    }
+    g.forEach((i, k) => { names[i] = out[k]; });
+  }
+  return { names, notes };
+}
+
+/**
  * Meshes + nodes + animations for writeGLB: root node (model name, unnamed parts' mesh) with the
  * node tree below it (rest TRS), sockets as empty child nodes, one animation per clip.
  */
-export function rigScene(def, info) {
+export function rigScene(def, info, opts = {}) {
   const meshes = [], nodes = [], index = new Map();
   for (const n of info.nodes) {
     index.set(n.name, nodes.length);
@@ -355,11 +417,14 @@ export function rigScene(def, info) {
     nodes.push(node);
   }
   for (const n of info.nodes) if (n.parent !== null) nodes[index.get(n.parent)].children.push(index.get(n.name));
-  for (const s of info.sockets) {
+  // socket node names: exact where asked (smooth default), a clash with a part keeps socket_<name> for that socket alone
+  const taken = new Map(nodes.map((n) => [n.name, 'part']));
+  const sn = resolveSocketNames(info.sockets.map((s) => ({ key: s.key, exact: s.exact, x: s.world[0] })), opts.sockets, taken);
+  info.sockets.forEach((s, k) => {
     index.set(s.name, nodes.length);
-    nodes.push({ name: s.name, translation: s.t, rotation: s.q, extras: { socket: s.key } });
+    nodes.push({ name: sn.names[k], translation: s.t, rotation: s.q, extras: { socket: s.key } });
     nodes[index.get(s.parent)].children.push(index.get(s.name));
-  }
+  });
   const animations = [], clips = {};
   for (const [name, clip] of Object.entries(def.clips || {})) {
     const ck = clipKeys(def, info, clip);
@@ -369,16 +434,16 @@ export function rigScene(def, info) {
     if (channels.length) animations.push({ name, channels, extras });
     clips[name] = { ...extras, channels: channels.length };
   }
-  return { meshes, nodes, animations, index, clips };
+  return { meshes, nodes, animations, index, clips, socketNames: sn.names, socketNotes: sn.notes };
 }
 
 /** Joint table for meta.json (units): Roblox Motor6D C0 = parent-space joint frame. */
-export function rigMeta(info, scale) {
+export function rigMeta(info, scale, opts = {}) {
   const f = (v) => +v.toFixed(6);
   return {
     root: info.root,
     nodes: info.nodes.map((n) => ({ name: n.name, parent: n.parent, translation: n.t.map((v) => f(v / scale)), rotation: n.q.map(f), triangles: n.mesh.triangles })),
-    sockets: info.sockets.map((s) => ({ name: s.name, parent: s.parent, translation: s.t.map((v) => f(v / scale)), rotation: s.q.map(f) })),
+    sockets: info.sockets.map((s, k) => ({ name: opts.names?.[k] ?? socketNode(s, opts.sockets), parent: s.parent, translation: s.t.map((v) => f(v / scale)), rotation: s.q.map(f) })),
     note: 'Rigid parts, no skinning. Each node = one part; translation/rotation are local to the parent node (glTF TRS). Roblox: one MeshPart per node, Motor6D Part0 = parent, Part1 = node, C0 = CFrame(translation) * rotation, C1 = identity. Sockets are empty nodes (attachments).',
   };
 }

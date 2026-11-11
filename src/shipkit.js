@@ -1,6 +1,6 @@
 // Ship pass of the assembly expansion (kitparts.js expandDef calls it): the clean low-poly hull
 // surface (livery colour roles instead of painted kit panels), named anchors every ship part reports
-// (at:{anchor:"wing_l.tip"} places the next part on them), mirror:"x" on assemblies, livery regions
+// (at:{anchor:"wing_l.tip"} places the next part on them), mirror:"x" on ship parts, livery regions
 // on the main hull and the value / contrast check that keeps a ship readable at thumbnail size.
 //
 // Nothing here runs for a definition that uses none of it (shipNeeds), so older models expand and
@@ -156,7 +156,7 @@ export function drawCalls(groups) {
 export function shipNeeds(def) {
   if (!def || !Array.isArray(def.parts)) return false;
   if ((def.livery && typeof def.livery === 'object') || (typeof def.livery === 'string' && SCHEMES[def.livery]) || def.surface !== undefined || cleanSurface(def)) return true;
-  return def.parts.some((p) => p && (SHIP_TYPES.has(p.type) || isAnchorAt(p.at) || (p.mirror === 'x' && ASSEMBLIES[p.type]) || hasRole(p)));
+  return def.parts.some((p) => p && (SHIP_TYPES.has(p.type) || isAnchorAt(p.at) || hasRole(p)));
 }
 
 // ---------- host surfaces (canopy sills, gear bays, engine mounts sit on the hull under them) ----------
@@ -235,26 +235,25 @@ export const toWorld = (F, p) => [0, 1, 2].map((r) => F.t[r] + F.s * (F.R[r][0] 
 export const toLocal = (F, w) => { const d = [w[0] - F.t[0], w[1] - F.t[1], w[2] - F.t[2]]; return [0, 1, 2].map((c) => (F.R[0][c] * d[0] + F.R[1][c] * d[1] + F.R[2][c] * d[2]) / F.s); };
 
 // ---------- the pass ----------
-/** mirror:"x" on an assembly: two parts; each is named <name>_l or <name>_r by the side it lands on (+x = left). */
-function mirrorPart(p) {
+/**
+ * mirror:"x" on a ship part (one behaviour with kitparts' mirror on assemblies, Q1): the part keeps its
+ * name; the copy is a second, mirrored assembly named <name>_r when it lands on -x and <name>_l on +x
+ * (+x = left), with a number when that name is taken. Here the copy also mirrors the part itself
+ * (a left wing becomes a right wing) and lands on the mirror image of an anchor. Other assemblies and
+ * other axes are mirrored by kitparts.
+ */
+const MIRROR_X = (m) => m === 'x' || m === true || (Array.isArray(m) && m.length === 1 && m[0] === 'x');
+function mirrorPart(p, i, notes) {
+  if (p.mirror === true) notes.push(`part ${i} (${p.type}${p.name ? ` "${p.name}"` : ''}): mirror:true is read as mirror:"x" (write the axis)`);
+  const a = { ...p }; delete a.mirror;
+  if (p.type === 'ship_wing' && (p.side ?? 'both') === 'both') { notes.push(`part ${i} (ship_wing${p.name ? ` "${p.name}"` : ''}): mirror x adds nothing: side "both" builds both sides already`); return [a]; }
   const at = Array.isArray(p.at) ? p.at.map(Number) : isAnchorAt(p.at) ? p.at : [0, 0, 0];
-  const a = { ...p, _mpair: 'a' }; delete a.mirror;
-  const b = { ...a, _mirror: true, _mpair: 'b' };
+  const b = { ...a, _mirror: true, _mcopy: i };
   // the copy lands on the mirror image of the resolved point (an anchor is resolved first, then x is negated)
   b.at = Array.isArray(at) ? [-at[0], at[1] ?? 0, at[2] ?? 0] : { ...at, _flip: true };
   if (Array.isArray(p.rotate)) b.rotate = [Number(p.rotate[0] ?? 0), -Number(p.rotate[1] ?? 0), -Number(p.rotate[2] ?? 0)];
   if (p.on_hull && typeof p.on_hull === 'object') b.on_hull = { ...p.on_hull, u: 1 - Number(p.on_hull.u ?? 0) };
   return [a, b];
-}
-/** Name a mirrored copy by the side it landed on: x > 0 = _l, x < 0 = _r, x = 0: the first copy _l. */
-function nameSide(p) {
-  if (!p._mpair) return p;
-  const x = Array.isArray(p.at) ? Number(p.at[0]) : p.on_hull ? 0.5 - Number(p.on_hull.u ?? 0) : 0;
-  const s = x > 1e-9 ? 'l' : x < -1e-9 ? 'r' : p._mpair === 'a' ? 'l' : 'r';
-  const o = { ...p }; delete o._mpair;
-  if (o.name) o.name = `${o.name}_${s}`;
-  if (o.id !== undefined) o.id = `${o.id}_${s}`;
-  return o;
 }
 /** Livery regions (nose band, bands, spine stripe) as raised plates on the longest base-coloured hull. */
 function hullRegions(parts, L) {
@@ -286,7 +285,21 @@ export function shipBegin(def, helpers) {
   const clean = cleanSurface(def);
   const len = (v) => (helpers.metres ? `${r3(v / 32)} m` : `${Math.round(v * 100) / 100} px`);
   let parts = [];
-  for (const p of def.parts) parts.push(...(p && p.mirror === 'x' && ASSEMBLIES[p.type] && !(p.type === 'ship_wing' && (p.side ?? 'both') === 'both') ? mirrorPart(p) : [p]));
+  const notes = [], taken = new Set(def.parts.map((p) => p && p.name).filter(Boolean));
+  def.parts.forEach((p, i) => parts.push(...(p && SHIP_TYPES.has(p.type) && ASSEMBLIES[p.type] && MIRROR_X(p.mirror) ? mirrorPart(p, i, notes) : [p])));
+  /** Name the mirrored copy by the side it landed on (null: it sits on the mirror plane, no copy). */
+  const nameCopy = (p) => {
+    const i = p._mcopy, o = { ...p }; delete o._mcopy;
+    const x = Array.isArray(o.at) ? Number(o.at[0]) : o.on_hull ? 0.5 - Number(o.on_hull.u ?? 0) : 0;
+    const base = o.name ?? o.id ?? `${o.type}${i}`;
+    if (Math.abs(x) < 1e-9) { notes.push(`part ${i} (${o.type} "${base}"): mirror x has no copy: the part sits on the mirror plane`); return null; }
+    let n2 = `${base}${x < 0 ? '_r' : '_l'}`;
+    for (let k = 2; taken.has(n2); k++) n2 = `${base}${x < 0 ? '_r' : '_l'}${k}`;
+    taken.add(n2);
+    if (o.name) o.name = n2; else o.id = n2;
+    notes.push(`part ${i} (${o.type} "${base}"): mirror x builds a second ${o.type} "${n2}" at the mirrored position (mirrored, with its own anchors)`);
+    return o;
+  };
   parts = hullRegions(parts, L);
   const anchors = new Map(), reports = [];
   const resolve = (ref, i) => {
@@ -302,8 +315,8 @@ export function shipBegin(def, helpers) {
   };
   return {
     def: parts === def.parts ? def : { ...def, parts },
-    clean, livery: L, len,
-    at(p, i) { return nameSide(isAnchorAt(p.at) ? { ...p, at: resolve(p.at, i) } : p); },
+    clean, livery: L, len, notes,
+    at(p, i) { const q = isAnchorAt(p.at) ? { ...p, at: resolve(p.at, i) } : p; return q._mcopy !== undefined ? nameCopy(q) : q; },
     hull(q, i) {
       // anchors of a hull part: nose, tail, top, bottom, left, right, top_front, top_rear, keel_front, keel_rear
       const id = q.name ?? q.id ?? `hull${i}`;

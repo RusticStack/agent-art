@@ -759,9 +759,9 @@ const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
 const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
 export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
-  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3)
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky'] }, // damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
-  model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
+  model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale'] }, // scale: refused in smooth
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility'], self: ['hold'] },
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
@@ -807,11 +807,14 @@ export const DEF_FIELDS = {
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
+const shotK = (s, k) => (isObj(s) ? convFields(s, { height: 'n' }, k) : s);
 function argK(v, kind, k) {
   if (kind === 'offsets') return offsetsK(v, k);
   if (kind === 'camera') return cameraK(v, k);
   if (kind === 'cameras') return Array.isArray(v) ? v.map((c) => cameraK(c, k)) : cameraK(v, k);
   if (kind === 'cull') return cullK(v, k);
+  if (kind === 'shots') return Array.isArray(v) ? v.map((s) => shotK(s, k)) : shotK(v, k); // shots:["eye", {shot:"eye", height}]
+  if (kind === 'fog') return isObj(v) ? { ...convFields(v, { start: 'n', end: 'n', near: 'n', far: 'n' }, k), ...(isNum(v.density) ? { density: Number(v.density) / k } : {}) } : v; // density is per length: per metre -> per unit
   if (SL[kind]) { if (isNum(v)) { const f = Object.keys(SL[kind])[0]; return f ? Number(v) * k : v; } return objK(v, SL[kind], k); } // a number: the scope's first length (thickness: 0.02)
   return conv(v, kind, k);
 }

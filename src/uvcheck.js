@@ -14,8 +14,8 @@ const pmod = (a, n) => ((a % n) + n) % n;
 const addv3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const lum = (d, p) => (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) / 255;
 
-/** Display name of a part: its name, else its index. */
-export const partLabel = (def, pi) => (pi === undefined || pi === null ? 'model' : def.parts?.[pi]?.name ?? pi);
+/** A part by its name, else by type and index ("cylinder #3"), never a bare index. */
+export const partLabel = (def, pi) => { if (pi === undefined || pi === null) return 'model'; const p = def.parts?.[pi]; return p?.name ?? (p?.type ? `${p.type} #${pi}` : `part #${pi}`); };
 
 /** Per-face texel density (texels per px) of textured faces, area-weighted per part. */
 function densities(mesh) {

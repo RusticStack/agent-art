@@ -1,0 +1,8 @@
+{"action":"create","name":"corridor","style":"smooth","overwrite":true,"unwrap":false,"parts":[
+{"type":"box","w":2.5,"h":0.2,"d":30,"at":[0,-0.2,0],"texture":"#6d747c"},
+{"type":"box","w":0.2,"h":3,"d":30,"at":[-1.35,0,0],"texture":"#a3acb5"},
+{"type":"box","w":0.2,"h":3,"d":30,"at":[1.35,0,0],"texture":"#a3acb5"},
+{"type":"box","w":2.9,"h":0.2,"d":30,"at":[0,3,0],"texture":"#4c5259"},
+{"type":"box","w":0.4,"h":0.6,"d":0.4,"at":[0.8,0,6],"texture":"#d0a040"},
+{"type":"box","w":2.5,"h":3,"d":0.2,"at":[0,0,-15.1],"texture":"#405a70"}
+]}
