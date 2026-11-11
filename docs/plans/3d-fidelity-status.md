@@ -1,7 +1,7 @@
 # 3D fidelity: status
 
-Companion to `3d-fidelity.md`. Updated 2026-11-10. **Development is paused at the owner's request;
-resume only when the owner says so.**
+Companion to `3d-fidelity.md`. Updated 2026-11-11. Development was paused on 2026-11-10 and resumed
+by the owner on 2026-11-11; the four packages below were restarted from the state described.
 
 ## Merged into `next/3d` (tip `f45ba21` before this file)
 
