@@ -51,3 +51,35 @@ test('F1-A: sane metre markers get no note, in smooth and in pixel style', () =>
   assert.ok(!JSON.stringify(px).includes('marker lengths'));
   assert.equal(e.run('model_walk_check', { name: 'px' }).notes, undefined);
 });
+
+// ---- B / C: unwrap advice ----
+const many = (n) => Array.from({ length: n }, (_, i) => ({ type: 'box', w: 6, h: 6, d: 6, at: [(i % 25) * 8, 0, Math.floor(i / 25) * 8], color: '#8899aa' }));
+
+test('F1-B: a model over the automatic triangle limit keeps the unwrap advice that works, and the call works', () => {
+  const e = engine();
+  const r = e.run('model_create', { name: 'bigtri', parts: many(560) });
+  assert.match(r.unwrap_note, /automatic unwrap stops at 6000/);
+  assert.equal(r.unwrap?.missing, true, JSON.stringify(r.unwrap));
+  assert.match(r.cohesion, /atlas bigtri_uv is missing: art_model unwrap \{name:"bigtri"\}/);
+  const u = e.run('model_unwrap', { name: 'bigtri' }); // the advised call
+  assert.equal(u.canvas, 'bigtri_uv');
+});
+
+test('F1-B: advice that fails is not printed (a model whose atlas cannot hold its surface gets no unwrap line)', () => {
+  const e = engine();
+  const r = e.run('model_create', { name: 'huge', style: 'smooth', class: 'structure', parts: [{ type: 'box', w: 120, h: 2, d: 120, color: '#778' }, ...many(5).map((p) => ({ ...p, w: 1, h: 1, d: 1 }))] });
+  assert.ok(r.unwrap_note, JSON.stringify(Object.keys(r)));
+  assert.equal(r.unwrap, undefined);
+  assert.equal(r.cohesion, undefined);
+  assert.throws(() => e.run('model_unwrap', { name: 'huge' }), /texels do not fit/);
+});
+
+test('F1-B: unwrap:false is stored for an over-limit create, and a fresh session reports what this one does', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1b-'));
+  const e = new Engine({ home });
+  e.run('model_create', { name: 'bigtri2', parts: many(560) });
+  const here = e.run('model_export', { name: 'bigtri2', path: path.join(home, 'a.glb') });
+  const fresh = new Engine({ home }).run('model_export', { name: 'bigtri2', path: path.join(home, 'b.glb') });
+  assert.equal(JSON.stringify(here.cohesion), JSON.stringify(fresh.cohesion)); // no session-cache difference
+  assert.equal(e.run('model_info', { name: 'bigtri2' }).unwrap, undefined);
+});

@@ -186,14 +186,32 @@ export function applyUnwrap(engine, def, built, { isSkinned } = {}) {
   built.unwrap = { canvas: name, size: [L.W, L.H], texel: L.texel, islands: L.charts.length, hash: L.hash, fill: L.fill, baked: doc.meta.uv.baked || {} };
 }
 
+/**
+ * Would art_model unwrap {name} (default options, no triangle limit: that one is for the automatic unwrap) lay the
+ * model out? Tried in memory on the built mesh: the size test, then the real layout. Nothing is stored.
+ */
+function unwrapCallWorks(def, built) {
+  try {
+    const o = unwrapOpts(def, {});
+    if (sizeCheck(def, built.mesh, o, false, built)) return false;
+    const anchor = anchorOf(def, built), include = includer(def, o), topo = facetsOf(built.mesh, anchor, include);
+    if (!topo.facets.length || topo.facets.length > UNWRAP_LIMITS.facets) return false;
+    layoutOf(built.mesh, o, { anchor, include, topo });
+    return true;
+  } catch { return false; }
+}
+
 /** Short unwrap / cohesion fields for summary() (create / update / info replies). */
 export function unwrapSummary(def, built) {
   const out = {};
   const u = built.unwrap;
-  if (def.unwrap && u) {
+  // a model stored with unwrap:false whose build still reports a missing atlas (the automatic unwrap was skipped: over
+  // the automatic triangle limit, say): the advice art_model unwrap {name} is given when that call works (tried in memory)
+  const advise = !def.unwrap && u && u.missing ? unwrapCallWorks(def, built) : false;
+  if ((def.unwrap || advise) && u) {
     out.unwrap = u.canvas && !u.stale && !u.missing && !u.error ? { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, fill: u.fill, hash: u.hash } : { canvas: u.canvas, ...(u.stale ? { stale: true } : {}), ...(u.missing ? { missing: true } : {}), ...(u.error ? { error: u.error } : {}) };
   }
-  if (def.unwrap && u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
+  if ((def.unwrap || advise) && u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
   if (texturedParts(built).size < 2 || allPlants(def)) return out; // plants share ramp textures by design
   const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), full: false });
   if (!r.pass) out.cohesion = `detached look: ${r.issues.filter((x) => x.level === 'error').map((x) => x.id).join(', ')}; art_model unwrap {name:"${def.name}"} bakes one cohesive texture (check: unwrap:{do:"check"})`;
