@@ -44,6 +44,7 @@ EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its 
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
+import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
@@ -1233,11 +1234,20 @@ export const MODEL_OPS = {
   // art_project brief / review (G1, src/projectreview.js): the style brief and the set review
   ...projectStyleOps({ models, getModel, build, preview: (engine, a) => MODEL_OPS.model_preview.call(engine, a) }),
 };
+const ARG_CHECKED = new Set(['model_export', 'model_preview']);
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units
 for (const [op, fn] of Object.entries(MODEL_OPS)) {
   if (typeof fn !== 'function') continue;
-  const w = { [op](a, source) { return fn.call(this, smoothArgs(this, op, a), source); } }[op];
+  const w = {
+    [op](a, source) {
+      const notes = ARG_CHECKED.has(op) ? checkOpArgs(op, a) : null; // unknown args of export / preview (options.js)
+      const r = fn.call(this, smoothArgs(this, op, a), source);
+      if (!notes || !notes.length) return r;
+      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, notes: [...(x.notes || []), ...notes] } : x);
+      return r && typeof r.then === 'function' ? r.then(add) : add(r);
+    },
+  }[op];
   w.inner = fn; // the op itself (the length scan reads its source)
   MODEL_OPS[op] = w;
 }

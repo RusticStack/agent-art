@@ -9,11 +9,20 @@ import { expandDef } from './kitparts.js';
 import { budgetReport, SCALE_CLASSES } from './modelkit.js';
 import { isSmooth, CLASSES, CLASS_NAMES, classBudget, classSpec, scaleLengths, partToInternal, UNITS_PER_METRE, SETTING_LENGTHS } from './model/style.js';
 import { walkAnalyze } from './walk.js';
+import { splitKeys, ignoredNotes, unknownMessage } from './model/options.js';
 
 /** Assemblies that open: walk_check builds them open (static, unnamed) to test passages. */
 const OPENABLE = new Set(['door', 'ramp', 'cargo_door', 'canopy', 'ring_door', 'airlock']);
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
+/** Settings each generate kind reads (layoutgen.js), and the keys every kind takes. */
+const GENERATE_KEYS = {
+  interior: ['hull', 'ship', 'part', 'merge', 'windows', 'textures', 'seed', 'cell', 'deck_h', 'margin', 'floor_y', 'window_gap', 'window_color'],
+  mining_colony: ['seed', 'platforms', 'textures'],
+  market: ['seed', 'textures', 'length', 'width', 'height', 'street', 'bridges', 'zones'],
+};
+const GENERATE_COMMON = ['kind', 'name', 'overwrite', 'style', 'class', 'texel_density'];
+const GENERATE_ANY = new Set(Object.values(GENERATE_KEYS).flat());
 const INTERIOR_LENGTHS = Object.keys(SETTING_LENGTHS['generate.interior']);
 
 /**
@@ -99,6 +108,14 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
     model_generate(a, source) {
       const kind = a.kind;
       if (!NAME_RE.test(a.name || '')) throw new Error('generate needs name: "<new model>"');
+      // layout settings: a key of another kind of layout does nothing here (a note), any other key is a typo (an error)
+      const gen = GENERATE_KEYS[kind === 'colony' ? 'mining_colony' : kind];
+      let notes = [];
+      if (gen) {
+        const { typo, other } = splitKeys(a, new Set([...GENERATE_COMMON, ...gen]), (k) => GENERATE_ANY.has(k), (k) => k === 'action' || k === 'source');
+        if (typo.length) throw new Error(`${unknownMessage(typo, `generate ${kind}`)}. generate ${kind} takes ${gen.join(', ')} (and name, overwrite, style, class, texel_density)`);
+        notes = ignoredNotes(other, `generate ${kind}`);
+      }
       const exists = (n) => models(this).has(n);
       if (exists(a.name) && !a.overwrite) throw new Error(`Model "${a.name}" exists (overwrite:true replaces it and its kit pieces)`);
       const save = (d, label) => { d.created = d.created ?? Date.now(); saveModel(this, d, source, label); };
@@ -134,7 +151,7 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
           windows = a.windows !== false ? r.windows.length : 0;
         }
         const ib = build(this, r.def);
-        return { model: a.name, ship: shipName, merged_into_ship: a.merge !== false, triangles: ib.mesh.triangles, ...r.report, windows_on_ship: windows, next: `art_model preview {name:"${a.name}", views:["top","iso"], mood:true}; export {name:"${a.name}"} (cull rooms + auto portals)` };
+        return { model: a.name, ship: shipName, merged_into_ship: a.merge !== false, triangles: ib.mesh.triangles, ...r.report, windows_on_ship: windows, ...(notes.length ? { notes } : {}), next: `art_model preview {name:"${a.name}", views:["top","iso"], mood:true}; export {name:"${a.name}"} (cull rooms + auto portals)` };
       }
       if (kind === 'mining_colony' || kind === 'colony' || kind === 'market') {
         // these generators write pixel models (px kit pieces): no silent downgrade of a smooth request
@@ -144,7 +161,7 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
         save(r.def, `${kind} generated`);
         const b = build(this, r.def, { instances: true });
         const inst = b.instances.reduce((s, it) => s + it.mesh.triangles, 0);
-        return { model: a.name, kit_model_names: r.models.map((m) => m.name), triangles: b.mesh.triangles + inst, triangles_root: b.mesh.triangles, triangles_instanced: inst, ...r.report, next: `art_model export {name:"${a.name}", instances:true, collision:"boxes"}` };
+        return { model: a.name, kit_model_names: r.models.map((m) => m.name), triangles: b.mesh.triangles + inst, triangles_root: b.mesh.triangles, triangles_instanced: inst, ...r.report, ...(notes.length ? { notes } : {}), next: `art_model export {name:"${a.name}", instances:true, collision:"boxes"}` };
       }
       throw new Error('generate kind must be interior (with hull:<ship model>), mining_colony or market');
     },
