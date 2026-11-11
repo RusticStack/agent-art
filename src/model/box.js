@@ -93,7 +93,8 @@ function bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev }) {
     for (const s of insets) {
       const f = boxFaceFrame(s.face, w, h, d, y0);
       const r = s.rect || [f.fw / 4, f.fh / 4, f.fw / 2, f.fh / 2];
-      const room = Math.min(r[0], r[1], f.fw - r[0] - r[2], f.fh - r[1] - r[3]);
+      const c = s.depth > 0 && s.chamfer > 0 ? Math.min(s.chamfer, 0.9 * s.depth, 0.45 * Math.min(r[2], r[3])) : 0; // a chamfered rim takes its width of the face
+      const room = Math.min(r[0], r[1], f.fw - r[0] - r[2], f.fh - r[1] - r[3]) - c;
       if (room < max) max = room - 1e-3;
       fr.set(s.face, true);
     }

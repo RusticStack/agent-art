@@ -1,22 +1,32 @@
 // The form kit (A1): what an archetype calls to turn its layout into ordinary art_model parts in the
-// style language. An archetype says WHAT a form is (a housing with this side silhouette, a round
-// emitter on this axis, a plate on this face, a band at this joint) and its kind (shell, grip, control,
-// trim ...); the language says HOW: corner treatment, bevel, facet count, panel breaks, joins, detail
-// per size tier and the surface role (hence colour) of each kind.
+// style language. An archetype says WHAT a form is (a lofted shell through these stations, an oval
+// grip, a round emitter on this axis, a screen pod on this face, a band at this joint) and its kind
+// (shell, grip, control, trim ...); the language says HOW: section corners, plan taper, bevel family,
+// facet count, panel breaks and reveals, joins, detail per size tier and the surface role of each kind.
 //
 // Frame: metres, y up, +z front, x right; parts are smooth-style art_model parts (bottom-centre origins
 // as in art_model). Every number is rounded to 0.01 mm so a recipe gives the same bytes on every machine.
 //
-// Geometry rule (so the critique passes by construction): forms touch or abut (back-to-back faces),
-// never pass through each other; a sink is at most SINK (a seated join well under the prop tolerance).
-import { LANGUAGES, rolePalette, ROLES } from './languages.js';
+// Geometry rules (so the critique passes by construction, in every class the archetype is used as):
+//   - forms touch (back-to-back faces) or seat into each other by at most SINK, never pass through;
+//   - a surface detail (plate, rib, bolt, stripe, grille) stands proud by at least `proud` (from the
+//     z-fight tolerance of the strictest class) and claims its footprint on the face it sits on: a
+//     later detail that would overlap a claim is moved off it, trimmed around it or left out (so two
+//     details never share a plane: no flicker), unless it stacks fully on top of the claim;
+//   - parts that meet leave no gap: a designed gap is 0 (touching) or at least `gap` (clearly apart).
+// Colours: a form's colour is its role as "@role" (the ship kit roles, resolved by the model's livery or,
+// in a styled project, by the project style), or a colour for the two project roles the ship kit lacks
+// (dark, warning) outside a styled project.
+import { LANGUAGES, rolePalette, ROLES, ALL_ROLES } from './languages.js';
 import { CLASSES } from '../model/style.js';
+import { critiqueSpec } from '../asset/critique/spec.js';
 
 /** A blended join sinks one form into the other by this much (m): seated, under every class tolerance. */
-export const SINK = 0.0015;
+export const SINK = 0.0012;
 const R5 = (v) => Math.round(v * 1e5) / 1e5;
 const rnd = (x) => (typeof x === 'number' ? R5(x) : Array.isArray(x) ? x.map(rnd) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, rnd(v)])) : x);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
 
 /** Clip a polygon [{p:[a,b], k}] to the side of the line a(axis) = v where sign*(coord - v) >= 0. New vertices get kind "soft". */
 export function clipPoly(poly, axis, v, sign) {
@@ -30,7 +40,6 @@ export function clipPoly(poly, axis, v, sign) {
       out.push({ p: [A.p[0] + (B.p[0] - A.p[0]) * t, A.p[1] + (B.p[1] - A.p[1]) * t], k: 'soft' });
     }
   }
-  // drop repeated points
   return out.filter((q, i) => { const n = out[(i + 1) % out.length]; return out.length < 2 || Math.hypot(q.p[0] - n.p[0], q.p[1] - n.p[1]) > 1e-6; });
 }
 /** Remove vertices on a straight line between their neighbours (no corner to round there). */
@@ -65,33 +74,156 @@ export function sliceY(poly, z) {
   return lo === Infinity ? null : [lo, hi];
 }
 
+/**
+ * Loft stations of a housing: [{z, lo, hi, w}] from a side profile poly ([{p:[z,y], k, size}]) and a plan
+ * width w tapering to plan x w over the last `nose` metres. A station where the profile closes to a point
+ * keeps 30 % of the height (a loft needs a face there). The tail and nose ends get the language's corner
+ * (a chamfer: one station; a radius: three) shrinking top, bottom and sides by size x corner.size x the
+ * shorter side of the profile (size from the end vertices: 0.3 keeps a face big enough for a mount).
+ * The archetype's layout uses the same stations (top(z), the nose face), so mounts sit on the real shell.
+ * -> {stations, width(z), top(z), bottom(z), ends:{tail:{lo,hi,w}, nose:{lo,hi,w}}, corners (ends that got one)}
+ */
+export function stationsOf(poly, { w, plan = 1, nose = 0, lang, hold = [] }) {
+  const P = poly.map((q) => (Array.isArray(q) ? { p: [q[0], q[1]], k: 'lang' } : { k: 'lang', ...q }));
+  const b = polyBounds(P), len = b.max[0] - b.min[0], hgt = b.max[1] - b.min[1], short = Math.min(len, hgt);
+  const z0 = b.min[0], z1 = b.max[0], zt = z1 - nose;
+  const width = (z) => (plan >= 0.999 || nose <= 0 || z <= zt ? w : w * lerp(1, plan, (z - zt) / nose));
+  const zset = new Set(P.map((q) => R5(q.p[0])));
+  if (nose > 0 && plan < 0.999) zset.add(R5(zt));
+  const raw = (z) => { const s = sliceY(P, clamp(z, z0 + 1e-7, z1 - 1e-7)); let [lo, hi] = s; if (hi - lo < 0.3 * hgt) hi = lo + 0.3 * hgt; return { z, lo, hi, w: width(z) }; };
+  let st = [...zset].sort((a, c) => a - c).map(raw);
+  // end corners
+  const sizeAt = (zEnd, top) => {
+    const vs = P.filter((q) => Math.abs(q.p[0] - zEnd) < 1e-6);
+    if (!vs.length) return 0;
+    const v = vs.reduce((m, q) => ((top ? q.p[1] > m.p[1] : q.p[1] < m.p[1]) ? q : m));
+    return v.k === 'sharp' ? 0 : (v.size ?? 1);
+  };
+  const ends = {};
+  let corners = 0;
+  for (const [end, dir] of [[z0, 1], [z1, -1]]) {
+    const next = st.filter((s) => Math.abs(s.z - end) > 0.003).reduce((m, s) => Math.min(m, Math.abs(s.z - end)), Infinity); // a station within 3 mm of the end is a sliver: the corner replaces it
+    const base = raw(end);
+    const sizeT = sizeAt(end, true), sizeB = sizeAt(end, false);
+    let c = lang.corner.size * short * Math.max(sizeT, sizeB);
+    // the corner eases in over run x c (walls no steeper than about 28 degrees: a two-section loft's cap
+    // bevel stays clean); a radius is a convex ease, a chamfer a straight one
+    // where the profile itself already slopes at this end (a raked nose), the corner eases in longer so
+    // the two slopes together stay under about 0.45
+    const probe = Math.min(0.25 * len, 0.02), inner = raw(end + dir * probe);
+    const sRaw = Math.max(Math.abs(inner.hi - base.hi), Math.abs(inner.lo - base.lo)) / probe;
+    const allowed = Math.max(0.12, 0.45 - sRaw);
+    const run = lang.corner.kind === 'radius' ? Math.max(3.4, 0.77 / allowed) : Math.max(2.8, 1 / allowed);
+    c = Math.min(c, 0.8 * next / run, 0.4 * len / run, 0.3 * (base.hi - base.lo), 0.3 * base.w); // both ends fit, full section between
+    for (const [a, b] of hold) { const room = dir > 0 ? a - end : end - b; if (room > 0) c = Math.min(c, 0.95 * room / run); } // never into a held (flat) range
+    const ct = c * (sizeT / Math.max(sizeT, sizeB, 1e-9)), cb = c * (sizeB / Math.max(sizeT, sizeB, 1e-9)), cw = 0; // the plan stays square at the ends (the flanks stay flat to the end; the nose narrows by its plan taper)
+    if (c * run < 0.004) { ends[dir > 0 ? 'tail' : 'nose'] = base; continue; } // too small to see: a square end (its cap bevel is the corner)
+    const shrink = (s, f) => ({ ...s, lo: s.lo + cb * f, hi: s.hi - ct * f, w: s.w - 2 * cw * f });
+    const ds = lang.corner.kind === 'radius' ? [[0, 1], [0.35, 0.5], [1, 0]] : [[0, 1], [1, 0]];
+    st = st.filter((s) => Math.abs(s.z - end) > 1e-6 && Math.abs(s.z - end) > run * c * 1.001);
+    for (const [d, f] of ds) st.push(shrink(raw(end + dir * d * run * c), f));
+    ends[dir > 0 ? 'tail' : 'nose'] = shrink(base, 1);
+    corners++;
+  }
+  st.sort((a, c) => a.z - c.z);
+  // no sliver pieces: a station closer than 3 mm to the one before goes (the ends always stay)
+  st = st.filter((s, i) => i === 0 || i === st.length - 1 || (s.z - st[i - 1].z > 0.003 && st[st.length - 1].z - s.z > 0.003));
+  const at = (z) => {
+    if (z <= st[0].z) return st[0];
+    for (let i = 0; i + 1 < st.length; i++) if (z <= st[i + 1].z) { const t = (z - st[i].z) / (st[i + 1].z - st[i].z || 1); return { z, lo: lerp(st[i].lo, st[i + 1].lo, t), hi: lerp(st[i].hi, st[i + 1].hi, t), w: lerp(st[i].w, st[i + 1].w, t) }; }
+    return st[st.length - 1];
+  };
+  return { stations: st, width, at, top: (z) => at(z).hi, bottom: (z) => at(z).lo, ends, corners };
+}
+
+/** Join length along its axis for a language and joint section [a, b] (m): leave this between the two forms. */
+export function joinGapFor(lang, size) {
+  const how = lang.join, m = Math.min(size[0], size[1]);
+  return R5(how === 'blended' ? Math.max(0.004, 0.22 * m) : how === 'clamped' ? Math.max(0.006, 0.35 * m) : Math.max(0.003, 0.12 * m));
+}
+
+/** Tolerances of the classes a design must pass in (metres): the strictest of each. */
+export function tolerancesFor(classes) {
+  const t = { zfight: 0, contact: Infinity, interpen: Infinity, floor: 0 };
+  for (const c of classes) {
+    const s = critiqueSpec({ style: 'smooth' }, { class: c }), U = 32;
+    t.zfight = Math.max(t.zfight, s.zfight / U);
+    t.contact = Math.min(t.contact, s.contact / U);
+    t.interpen = Math.min(t.interpen, s.interpen / U);
+    t.floor = Math.max(t.floor, (CLASSES[c] || CLASSES.prop).bevel_width_m);
+  }
+  return t;
+}
+const FACE_AXIS = { top: [1, 1], bottom: [1, -1], front: [2, 1], back: [2, -1], right: [0, 1], left: [0, -1] };
+
+/** 3x3 rotation of an art_model rotate [x, y, z] (degrees, X then Y then Z). */
+export function rotMatrix(r = [0, 0, 0]) {
+  const [a, b, c] = r.map((d) => d * Math.PI / 180);
+  const X = [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]];
+  const Y = [[Math.cos(b), 0, Math.sin(b)], [0, 1, 0], [-Math.sin(b), 0, Math.cos(b)]];
+  const Z = [[Math.cos(c), -Math.sin(c), 0], [Math.sin(c), Math.cos(c), 0], [0, 0, 1]];
+  return mul(Z, mul(Y, X));
+}
+export const mul = (A, B) => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
+export const apply = (M, p) => [0, 1, 2].map((r) => M[r][0] * p[0] + M[r][1] * p[1] + M[r][2] * p[2]);
+/** art_model rotate [x, y, z] (degrees) of a 3x3 rotation. */
+export function eulerOf(M) {
+  const b = Math.asin(clamp(-M[2][0], -1, 1));
+  let a, c;
+  if (Math.abs(Math.cos(b)) > 1e-6) { a = Math.atan2(M[2][1], M[2][2]); c = Math.atan2(M[1][0], M[0][0]); } else { a = Math.atan2(-M[1][2], M[1][1]); c = 0; }
+  const d = (v) => { const x = Math.round(v * 180 / Math.PI * 1e4) / 1e4; return Object.is(x, -0) ? 0 : x; };
+  return [d(a), d(b), d(c)];
+}
+
 export class Forms {
   /**
-   * lang: a LANGUAGES id; palette: {role: "#rrggbb"} (rolePalette); cls: the asset class (bevel floor).
+   * language: a LANGUAGES id; palette: {role: "#rrggbb"} (rolePalette); cls: the asset class; classes:
+   * every class the design must pass in (tolerances); style: the project style seam (style.js styleFor)
+   * or null (bevel character, detail budget, styled = "@role" for every role).
    */
-  constructor({ language, palette = null, cls = 'prop' }) {
+  constructor({ language, palette = null, cls = 'prop', classes = null, style = null }) {
     if (!LANGUAGES[language]) throw new Error(`unknown language "${language}"`);
     this.language = language;
     this.L = LANGUAGES[language];
-    this.palette = rolePalette(palette);
+    this.style = style;
+    this.palette = rolePalette(palette, style?.roles ?? null);
     this.cls = cls;
-    this.floor = (CLASSES[cls] || CLASSES.prop).bevel_width_m;
+    this.classes = classes?.length ? classes : [cls];
+    this.tol = tolerancesFor(this.classes);
+    this.floor = this.tol.floor;
+    // a detail stands proud by at least this (clear of the strictest z-fight distance); stacked details too
+    this.proud = R5(Math.max(0.0012, 2.5 * this.tol.zfight));
+    this.gap = R5(Math.max(0.0015, 3 * this.tol.zfight));
+    this.budget = style?.detail ?? 1;
     this.parts = [];
     this.names = new Set();
     this.sockets = {};
-    this.stats = { large: 0, medium: 0, small: 0, joins: {}, corners: { chamfer: 0, radius: 0 }, breaks: 0 };
+    this.anchors = {};
+    this.claims = new Map();
+    this.shells = [];
+    this.seams = []; // shell junctions along z: {z, w (the cap bevel width either side)}: small details keep off them
+    this.stats = { large: 0, medium: 0, small: 0, joins: {}, corners: { chamfer: 0, radius: 0 }, breaks: 0, moved: 0, skipped: 0, insets: 0 };
   }
-  /** Surface role of a kind of form (shell, lower, frame, grip, control, trim, detail, glass, light) or a role name. */
-  role(kind) { return ROLES.includes(kind) ? kind : this.L.roles[kind] || 'base'; }
+  /** Surface role of a kind of form (shell, lower, frame, grip, control, trim, detail, glass, light, recess, hazard) or a role name. */
+  role(kind) { return ALL_ROLES.includes(kind) ? kind : this.L.roles[kind] || 'base'; }
+  /**
+   * The colour value of a role: "@role" for the eight ship kit roles (the model's livery resolves them at
+   * build: the project's roles in a styled project), the colour itself for dark and warning (no livery
+   * role yet; G1's project build will resolve "@dark" / "@warning" once it lands).
+   */
+  colour(role) { return ROLES.includes(role) ? `@${role}` : this.palette[role]; }
   /** {color, material} of a kind. */
-  paint(kind) { const r = this.role(kind); return { color: this.palette[r], material: this.L.finish[r] }; }
-  /** Bevel of a part whose thinnest side is thin (m): the language's character, at least the class floor. */
-  bevel(thin) {
-    const w = Math.min(Math.max(this.floor * 0.75, this.L.bevel.rel * thin), 0.3 * thin, 0.02);
-    return { width: R5(w), segments: Math.max(1, Math.min(this.L.bevel.segments, Math.floor(w / 0.00035))) };
+  paint(kind) { const r = this.role(kind); return { color: this.colour(r), material: this.L.finish[r] ?? 'painted_metal' }; }
+  /** Bevel of a part whose thinnest side is thin (m), in the language's chamfer family for its size tier, at least the class floor. */
+  bevel(thin, tier = 'medium') {
+    const ch = this.style?.bevel ?? null;
+    const rel = this.L.bevel.rel * (this.L.bevel.tiers?.[tier] ?? 1) * (ch ? ch.scale : 1);
+    const w = Math.min(Math.max(this.floor * 0.75, rel * thin), 0.3 * thin, 0.004 + 0.06 * thin, 0.02); // big forms: a bevel, not a melt
+    const segs = ch?.segments ?? this.L.bevel.segments;
+    return { width: R5(w), segments: Math.max(1, Math.min(segs, Math.floor(w / 0.00035))) };
   }
-  /** Detail count for a size tier: base x the language density (0..3), at least 0. */
-  density(tier, base = 1) { return Math.max(0, Math.round(base * (this.L.detail[tier] ?? 1))); }
+  /** Detail count for a size tier: base x the language density (0..3) x the project's detail budget, at least 0. */
+  density(tier, base = 1) { return Math.max(0, Math.round(base * (this.L.detail[tier] ?? 1) * (tier === 'large' ? 1 : this.budget))); }
   /** Rake (deg) scaled: k = how strongly this form follows the language rake (0..1). */
   rake(k = 1) { return this.L.rake * k; }
   /** Unique part name (adds _2, _3 ... on a clash). */
@@ -103,22 +235,80 @@ export class Forms {
     this.stats[tier] = (this.stats[tier] || 0) + 1;
     return p.name;
   }
-  socket(name, at, look = [0, 0, -1], part = undefined) { this.sockets[name] = rnd({ ...(part ? { part } : {}), at, look }); }
+  /** A socket: at, look (the way out), up, type (what plugs in: a sub-assembly's plug type). */
+  socket(name, at, look = [0, 0, -1], part = undefined, extra = {}) { this.sockets[name] = rnd({ ...(part ? { part } : {}), at, look, ...extra }); }
+  /** Name an anchor of a form ("part.anchor", as the ship kit's anchors) for later forms: at:{anchor:"body.nose"}. */
+  anchor(name, p) { this.anchors[name] = rnd(p); }
+  /** Anchors of a box-like extent: centre, top, bottom, front, back, left, right. */
+  anchorBox(n, min, max) {
+    const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
+    this.anchor(`${n}.centre`, c);
+    this.anchor(`${n}.top`, [c[0], max[1], c[2]]); this.anchor(`${n}.bottom`, [c[0], min[1], c[2]]);
+    this.anchor(`${n}.front`, [c[0], c[1], max[2]]); this.anchor(`${n}.back`, [c[0], c[1], min[2]]);
+    this.anchor(`${n}.right`, [max[0], c[1], c[2]]); this.anchor(`${n}.left`, [min[0], c[1], c[2]]);
+  }
+  /** A point, or {anchor:"part.anchor", offset?} resolved from this kit's anchors (null when the kit does not know it: the model's ship pass will). */
+  at(ref) {
+    if (Array.isArray(ref)) return ref;
+    if (ref && typeof ref === 'object' && typeof ref.anchor === 'string') {
+      const p = this.anchors[ref.anchor];
+      if (!p) return null;
+      const o = Array.isArray(ref.offset) ? ref.offset : [0, 0, 0];
+      return [p[0] + (o[0] || 0), p[1] + (o[1] || 0), p[2] + (o[2] || 0)];
+    }
+    throw new Error(`form kit: at must be [x,y,z] or {anchor:"part.anchor", offset?} (got ${JSON.stringify(ref)})`);
+  }
 
-  /** Language corners on a [z, y] polygon -> shape points ([a, b, r] | [a, b]). */
+  /** Is a small detail of half size half at z over a shell seam? */
+  onSeam(z, half) { return this.seams.some((s) => Math.abs(z - s.z) < half + s.w + 0.0006); }
+  /** A recessed inset with the kit's rim: a 45 degree chamfer (art_model insets chamfer), so the rim reads bevelled. */
+  rim(s) { return s.depth > 0 && s.chamfer === undefined ? { ...s, chamfer: R5(Math.max(0.0003, Math.min(0.4 * s.depth, 0.3 * Math.min(s.rect[0], s.rect[1])))) } : s; }
+
+  // ---------- surface details: claims (no two details share a plane) ----------
+  /** Plane key of a face at a coordinate. */
+  planeKey(face, coord) { const [ax, s] = FACE_AXIS[face]; return `${ax}${s > 0 ? '+' : '-'}${Math.round(coord * 2e4)}`; }
+  /** Footprints already claimed on a face plane that overlap rect [u0, v0, u1, v1] (with the designed gap). */
+  overlaps(face, coord, r) {
+    const g = this.gap;
+    return (this.claims.get(this.planeKey(face, coord)) || []).filter((c) => r[0] < c.r[2] + g && r[2] > c.r[0] - g && r[1] < c.r[3] + g && r[3] > c.r[1] - g);
+  }
+  claim(face, coord, r, top) {
+    const k = this.planeKey(face, coord);
+    if (!this.claims.has(k)) this.claims.set(k, []);
+    this.claims.get(k).push({ r, top });
+  }
+  /**
+   * Place a detail footprint on a face: -> the rect to use (moved along u off the claims when it can be,
+   * within [lo, hi] along u) or null (left out). A rect fully inside one claim stacks on it (stack: the
+   * claim's top) when stack is true.
+   */
+  place(face, coord, r, { lo = -Infinity, hi = Infinity, stack = false } = {}) {
+    let hit = this.overlaps(face, coord, r);
+    if (!hit.length) return { r, base: coord };
+    if (stack && hit.length === 1 && r[0] >= hit[0].r[0] && r[2] <= hit[0].r[2] && r[1] >= hit[0].r[1] && r[3] <= hit[0].r[3]) return { r, base: hit[0].top };
+    const w = r[2] - r[0];
+    for (let k = 1; k <= 40; k++) for (const s of [1, -1]) {
+      const d = s * k * Math.max(this.gap, w / 8), q = [r[0] + d, r[1], r[2] + d, r[3]];
+      if (q[0] < lo || q[2] > hi) continue;
+      hit = this.overlaps(face, coord, q);
+      if (!hit.length) { this.stats.moved++; return { r: q, base: coord }; }
+    }
+    this.stats.skipped++;
+    return null;
+  }
+
+  // ---------- profiles and sections ----------
+  /** Language corners on a [z, y] polygon -> shape points ([a, b, {r}] | [a, b]). */
   points(poly, bevelW = 0) {
     poly = dropCollinear(poly);
     const { min, max } = polyBounds(poly);
     const short = Math.min(max[0] - min[0], max[1] - min[1]);
-    // soft corners are wide enough for the part's cap bevel (the builder clamps a bevel to ~0.45 x the smallest corner)
     const soft0 = Math.max(this.floor, 0.012 * short), soft = R5(Math.max(soft0, Math.min(bevelW / 0.42, 0.06 * short)));
-    // merge corners closer than two soft radii (a clip next to a corner leaves a sliver edge whose arcs
-    // would be clamped to nothing: razor edges)
     const minEdge = 2.5 * soft0;
     for (let i = 0; poly.length > 3 && i < poly.length; i++) {
       const a = poly[i].p, b = poly[(i + 1) % poly.length].p;
       if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= minEdge) continue;
-      const drop = poly[i].k === 'soft' ? i : (i + 1) % poly.length; // keep the designed corner
+      const drop = poly[i].k === 'soft' ? i : (i + 1) % poly.length;
       poly = poly.filter((_, k) => k !== drop);
       i = -1;
     }
@@ -129,12 +319,12 @@ export class Forms {
       if (q.k === 'sharp') { out.push([P[0], P[1]]); continue; }
       if (q.k === 'soft') { out.push([P[0], P[1], { r: soft }]); continue; }
       const size = (q.size ?? 1) * this.L.corner.size * short;
-      if (this.L.corner.kind === 'radius') {
-        const A = poly[(i + n - 1) % n].p, B = poly[(i + 1) % n].p, room = 0.3 * Math.min(Math.hypot(A[0] - P[0], A[1] - P[1]), Math.hypot(B[0] - P[0], B[1] - P[1]));
-        out.push([P[0], P[1], { r: R5(Math.max(Math.min(size, room), Math.min(soft, room))) }]); this.stats.corners.radius++; continue; }
-      // a chamfer as two soft corners (a flat cut whose own edges are rounded: no razor edge)
       const A = poly[(i + n - 1) % n].p, B = poly[(i + 1) % n].p;
       const la = Math.hypot(A[0] - P[0], A[1] - P[1]), lb = Math.hypot(B[0] - P[0], B[1] - P[1]);
+      if (this.L.corner.kind === 'radius') {
+        const room = 0.3 * Math.min(la, lb);
+        out.push([P[0], P[1], { r: R5(Math.max(Math.min(size, room), Math.min(soft, room))) }]); this.stats.corners.radius++; continue;
+      }
       const c = Math.min(size, 0.42 * la, 0.42 * lb);
       if (c < 3 * soft) { out.push([P[0], P[1], { r: soft }]); continue; }
       out.push([P[0] + (A[0] - P[0]) / la * c, P[1] + (A[1] - P[1]) / la * c, { r: soft }]);
@@ -143,160 +333,444 @@ export class Forms {
     }
     return out;
   }
-  /** One profile piece as a shape part (plane zy, thickness w across x). */
+  /** One side-profile piece as a shape part (plane zy, thickness w across x). */
   piece(name, poly, { w, x = 0, kind = 'shell', tier = 'large', extra = {} }) {
     const b = polyBounds(poly);
     const thin = Math.min(w, b.max[0] - b.min[0], b.max[1] - b.min[1]);
-    const bevel = this.bevel(thin);
+    const bevel = this.bevel(thin, tier);
     return this.push({ type: 'shape', name, plane: 'zy', points: this.points(poly, bevel.width), d: w, at: [x, 0, 0], bevel, ...this.paint(kind), ...extra }, tier);
+  }
+  /**
+   * A cross-section outline [x, y] of width w and height h from y0, centred on x = 0, in the language's
+   * section: chamfered or rounded corners (corner size cs, the bottom corners scaled by bot), a crowned top
+   * (crown = arch height). seam: {top, bottom} sizes of a seam chamfer on the top / bottom edge.
+   */
+  section(w, h, y0, { cs = null, crown = 0, seamTop = 0, seamBottom = 0, bot = 1 } = {}) {
+    const S = this.L.section, short = Math.min(w, h);
+    const c = clamp(cs ?? S.size * short, this.floor, 0.32 * short), soft = R5(Math.max(this.floor, 0.04 * short));
+    const kind = S.kind;
+    const out = [];
+    const corner = (x, y, dx, dy, size) => { // dx, dy: the directions to the two neighbours
+      if (size <= soft * 1.2) { out.push([x, y, { r: soft }]); return; }
+      if (kind === 'radius') { out.push([x, y, { r: R5(size) }]); return; }
+      out.push([x + dx[0] * size, y + dx[1] * size, { r: soft }]);
+      out.push([x + dy[0] * size, y + dy[1] * size, { r: soft }]);
+    };
+    const yt = y0 + h - crown;
+    const cb = seamBottom || c * bot, ct = seamTop || c;
+    corner(-w / 2, y0, [0, 1], [1, 0], cb);
+    corner(w / 2, y0, [-1, 0], [0, 1], cb);
+    corner(w / 2, yt, [0, -1], [-1, 0], ct);
+    // a crown: points on a parabola from corner to corner, its peak exactly at y0 + h (mounts on the centre line touch it)
+    if (crown > 1e-4) for (const k of [0.62, 0.3, 0, -0.3, -0.62]) out.push([k * w / 2, yt + crown * (1 - k * k), { r: R5(Math.max(soft, 0.15 * w)) }]); // soft points: the cap bevel follows them
+    corner(-w / 2, yt, [1, 0], [0, -1], ct);
+    return out;
+  }
+  /**
+   * A lofted shell through stations [{z, lo, hi, w}] (z ascending): one two-section loft (shape plane xy
+   * with scale_end / shift_end) per interval, so the side profile, the plan taper and the section all
+   * show; the station planes are the panel seams (bevelled cap rims read as reveals).
+   * split: a y (clamshell) where the shell parts into an upper (kind) and a lower (kind "lower") loft
+   * with a seam chamfer; bands: z list where a clamped band (kind "frame") replaces gap-wide slices.
+   * Returns {names, at(z) -> {lo, hi, w}, flank(z0, z1) -> {x, y0, y1} | null}.
+   */
+  shell(name, { stations, x = 0, kind = 'shell', split = null, bands = [], crown = 0, flat = [], flush = [] }) {
+    const S = [...stations].sort((a, b) => a.z - b.z);
+    const at = (z) => {
+      if (z <= S[0].z) return S[0];
+      for (let i = 0; i + 1 < S.length; i++) if (z <= S[i + 1].z) { const t = (z - S[i].z) / (S[i + 1].z - S[i].z || 1); return { z, lo: lerp(S[i].lo, S[i + 1].lo, t), hi: lerp(S[i].hi, S[i + 1].hi, t), w: lerp(S[i].w, S[i + 1].w, t) }; }
+      return S[S.length - 1];
+    };
+    const names = [];
+    const gapOf = (z) => { const s = at(z); return clamp(0.06 * Math.min(s.w, s.hi - s.lo) * 3, 0.006, 0.05); };
+    // cut the station list at the bands (each band leaves out a slice of its width)
+    const cuts = bands.map((c) => (typeof c === 'number' ? { z: c, g: gapOf(c) } : c));
+    const zs = [...new Set([...S.map((s) => s.z), ...cuts.flatMap((c) => [c.z - c.g / 2, c.z + c.g / 2])].map(R5))].sort((a, b) => a - b);
+    const inBand = (za, zb) => cuts.some((c) => za >= c.z - c.g / 2 - 2e-5 && zb <= c.z + c.g / 2 + 2e-5);
+    const reveal = this.L.panels.reveal ?? 0.05;
+    const crownAt = (z) => (flat.some(([a, b]) => z >= a - 1e-6 && z <= b + 1e-6) ? 0 : crown);
+    let k = 0;
+    const loft = (nm, A, B, kd, opts) => {
+      const ha = A.hi - A.lo, hb = B.hi - B.lo;
+      const pts = this.section(A.w, ha, A.lo, { ...opts, crown: Math.min(opts.crownA ?? 0, 0.3 * ha) });
+      const thin = Math.min(A.w, ha, B.w, hb, B.z - A.z);
+      const bevel = this.bevel(thin, 'large');
+      // a steep piece (a nose corner on a raked top) gets one more bevel segment: its cap rim stays rounded
+      const steep = Math.max(Math.abs(B.hi - A.hi), Math.abs(B.lo - A.lo), Math.abs(B.w - A.w) / 2) / Math.max(1e-6, B.z - A.z);
+      if (steep > 0.5) bevel.segments = Math.max(bevel.segments, Math.min(bevel.segments + 1, Math.floor(bevel.width / 0.00035)));
+      const part = { type: 'shape', name: nm, plane: 'xy', points: pts, d: B.z - A.z, at: [x, 0, (A.z + B.z) / 2], bevel, ...this.paint(kd) };
+      this.seams.push({ z: A.z, w: bevel.width }, { z: B.z, w: bevel.width });
+      const sx = B.w / A.w, sy = hb / ha;
+      if (Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4 || Math.abs((B.lo + B.hi) / 2 - (A.lo + A.hi) / 2) > 1e-5) {
+        part.scale_end = [R5(sx), R5(sy)];
+        part.shift_end = [0, R5((B.lo + hb / 2) - (A.lo + ha / 2))];
+      }
+      return this.push(part, 'large');
+    };
+    for (let i = 0; i + 1 < zs.length; i++) {
+      const za = zs[i], zb = zs[i + 1];
+      if (zb - za < 1e-4 || inBand(za, zb)) continue;
+      const A = { ...at(za), z: za }, B = { ...at(zb), z: zb };
+      const nm = k ? `${name}_${k + 1}` : name;
+      const crownA = Math.min(crownAt(za), crownAt(zb)) > 0 ? crown : 0;
+      if (split !== null && split > Math.max(A.lo, B.lo) + 0.25 * Math.min(A.hi - A.lo, B.hi - B.lo) && split < Math.min(A.hi, B.hi) - 0.25 * Math.min(A.hi - A.lo, B.hi - B.lo)) {
+        const seam = R5(Math.max(this.floor, reveal * Math.min(A.w, A.hi - A.lo)));
+        names.push(loft(nm, { ...A, lo: split }, { ...B, lo: split }, kind, { crownA, seamBottom: seam, cs: null }));
+        names.push(loft(`${nm}_lower`, { ...A, hi: split }, { ...B, hi: split }, 'lower', { crownA: 0, seamTop: seam }));
+        this.stats.breaks++;
+      } else names.push(loft(nm, A, B, kind, { crownA }));
+      k++;
+    }
+    for (const [j, c] of cuts.entries()) {
+      const s = at(c.z), t = Math.max(0.002, 0.08 * Math.min(s.w, s.hi - s.lo));
+      const tt = flush.includes('top') ? 0 : t; // a mating face (a plugged sub-assembly) stays flush
+      names.push(this.push({ type: 'box', name: `${name}_band${j + 1}`, w: s.w + 2 * t, h: s.hi - s.lo + t + tt, d: c.g, at: [x, s.lo - t, c.z], bevel: this.bevel(c.g, 'medium'), ...this.paint('frame') }, 'large'));
+      for (const sd of [-1, 1]) this.claim(sd < 0 ? 'left' : 'right', x + sd * s.w / 2, [c.z - c.g / 2 - t, s.lo - t, c.z + c.g / 2 + t, s.hi + t], x + sd * (s.w / 2 + t));
+      this.claim('top', s.hi, [x - s.w / 2 - t, c.z - c.g / 2 - t, x + s.w / 2 + t, c.z + c.g / 2 + t], s.hi + t);
+      this.stats.breaks++;
+      this.stats.joins.clamped = (this.stats.joins.clamped || 0) + 1;
+    }
+    const z0 = S[0].z, z1 = S[S.length - 1].z;
+    this.anchor(`${name}.tail`, [x, (S[0].lo + S[0].hi) / 2, z0]);
+    this.anchor(`${name}.nose`, [x, (S[S.length - 1].lo + S[S.length - 1].hi) / 2, z1]);
+    const mid = at((z0 + z1) / 2);
+    this.anchor(`${name}.top`, [x, mid.hi, mid.z]); this.anchor(`${name}.bottom`, [x, mid.lo, mid.z]);
+    this.anchor(`${name}.left`, [x - mid.w / 2, (mid.lo + mid.hi) / 2, mid.z]); this.anchor(`${name}.right`, [x + mid.w / 2, (mid.lo + mid.hi) / 2, mid.z]);
+    const cutsZ = cuts;
+    const info = {
+      names, at, z0, z1,
+      /** The flat band of the flank over [za, zb]: {x (half width), y0, y1}, or null where the width changes or a band crosses. */
+      flank: (za, zb) => {
+        const a = at(za), b = at(zb);
+        if (Math.abs(a.w - b.w) > 1e-5) return null;
+        for (const s of S) if (s.z > za && s.z < zb && Math.abs(s.w - a.w) > 1e-5) return null;
+        if (cutsZ.some((c) => c.z + c.g / 2 > za && c.z - c.g / 2 < zb)) return null;
+        let lo = -Infinity, hi = Infinity;
+        for (const z of [za, zb, ...S.map((s) => s.z).filter((z) => z > za && z < zb)]) {
+          const s = at(z), short = Math.min(s.w, s.hi - s.lo), c = clamp(this.L.section.size * short, this.floor, 0.32 * short) * 1.05 + 0.0005;
+          lo = Math.max(lo, s.lo + c); hi = Math.min(hi, s.hi - (crownAt(z) ? crown : 0) - c);
+        }
+        if (split !== null) { /* the seam chamfer: keep details off it */ }
+        return hi - lo > 0.004 ? { x: a.w / 2 + x, y0: lo, y1: hi, w: a.w } : null;
+      },
+    };
+    this.shells.push(info);
+    return info;
   }
 
   /**
-   * A housing: a side silhouette (poly: [[z, y] | {p:[z,y], k:"sharp"|"soft"|"lang", size?}], clockwise
-   * or not) extruded w across x, broken into panels the language's way:
-   *   clamshell: upper shell (kind) over a lower shell (kind "lower") split at split_y (default 42 % up);
-   *   segments: cut along z every panels.every x the length, a band (kind "frame") in each gap;
-   *   none: one piece (+ a thin accent stripe along the side when stripe:true).
-   * Returns {names, poly, bounds, top(z), bottom(z)} for placing other forms.
+   * A housing from a side silhouette poly ([{p:[z,y], k, size}]) as a lofted shell: stations at the
+   * profile's corners, the width w tapering in plan to plan x w over the last `nose` metres, sections in
+   * the language. Panel breaks the language's way (clamshell split, clamped bands kept out of `keep` z
+   * ranges, or one piece plus a stripe low on the flank when stripe:true). flat: z ranges whose top stays
+   * flat (decks that carry a screen or a handle). hold: z ranges the end corners stay out of (pass the same
+   * to stationsOf when a layout reads the stations).
    */
-  housing(name, { poly, w, x = 0, kind = 'shell', split = null, split_y = null, stripe = false, breaks = null, keep = [] }) {
+  housing(name, { poly, w, x = 0, kind = 'shell', split_y = null, stripe = false, breaks = null, keep = [], plan = null, nose = 0, flat = [], crown = null, flush = [], hold = [] }) {
     const P = poly.map((q) => (Array.isArray(q) ? { p: [q[0], q[1]], k: 'lang' } : { k: 'lang', ...q }));
     const b = polyBounds(P), len = b.max[0] - b.min[0], hgt = b.max[1] - b.min[1];
-    const mode = split ?? this.L.panels.split;
-    const names = [];
-    if (mode === 'clamshell') {
-      const ys = split_y ?? b.min[1] + 0.42 * hgt;
-      const up = clipPoly(P, 1, ys, 1), lo = clipPoly(P, 1, ys, -1);
-      if (up.length >= 3 && lo.length >= 3) {
-        names.push(this.piece(name, up, { w, x, kind }));
-        names.push(this.piece(`${name}_lower`, lo, { w, x, kind: 'lower' }));
-        this.stats.breaks++;
-      } else names.push(this.piece(name, P, { w, x, kind }));
-    } else if (mode === 'segments') {
-      const n = Math.max(1, Math.round(1 / this.L.panels.every));
-      const gap = clamp(0.06 * len, 0.006, 0.05);
-      // bands keep out of the z ranges where other forms meet the housing (keep), shifted to the nearer edge
-      const free = (z) => keep.every(([a, c]) => z + gap < a || z - gap > c);
-      const cuts = [];
+    const pl = plan ?? this.L.plan ?? 1, zt = b.max[0] - nose;
+    const { stations: st0, width, at: atZ, corners } = stationsOf(P, { w, plan: pl, nose, lang: this.L, hold });
+    this.stats.corners[this.L.corner.kind === 'radius' ? 'radius' : 'chamfer'] += corners;
+    // flat decks start and end at stations, so the crown stops exactly there
+    const st = [...st0];
+    for (const z of flat.flat()) if (z > st0[0].z + 0.003 && z < st0[st0.length - 1].z - 0.003 && st.every((q) => Math.abs(q.z - z) > 0.003)) st.push({ ...atZ(z), z });
+    st.sort((p, q) => p.z - q.z);
+    const mode = this.L.panels.split;
+    let split = null, bands = [];
+    if (mode === 'clamshell' && hgt >= 0.03) split = split_y ?? b.min[1] + 0.42 * hgt; // a small housing stays one piece
+    else if (mode === 'segments') {
+      const n = Math.max(1, Math.round(1 / this.L.panels.every)), g = clamp(0.06 * len, 0.006, 0.05);
+      const free = (z) => keep.every(([a, c]) => z + g / 2 + 0.002 < a || z - g / 2 - 0.002 > c); // the band slice clears a kept range by 2 mm
       for (const z of breaks ?? Array.from({ length: n - 1 }, (_, i) => b.min[0] + len * (i + 1) / n)) {
         let best = null;
-        for (let k = 0; k <= 200; k++) for (const s of [1, -1]) { const zz = z + s * k * len / 400; if (best === null && zz > b.min[0] + 0.12 * len && zz < b.max[0] - 0.12 * len && free(zz) && cuts.every((q) => Math.abs(q - zz) > 3 * gap)) best = zz; }
-        if (best !== null) cuts.push(best);
+        for (let k = 0; k <= 200 && best === null; k++) for (const s of [1, -1]) { const zz = z + s * k * len / 400; if (best === null && zz > b.min[0] + 0.12 * len && zz < Math.min(b.max[0] - 0.12 * len, zt - g) && free(zz) && bands.every((q) => Math.abs(q - zz) > 3 * g)) best = zz; }
+        if (best !== null) bands.push(best);
       }
-      cuts.sort((p, q) => p - q);
-      let rest = P, k = 0;
-      for (const zc of cuts) {
-        const before = clipPoly(rest, 0, zc - gap / 2, -1);
-        const s = sliceY(P, zc);
-        if (before.length >= 3) names.push(this.piece(k ? `${name}_${k + 1}` : name, before, { w, x, kind }));
-        if (s) {
-          const t = Math.max(0.002, 0.08 * Math.min(w, s[1] - s[0]));
-          names.push(this.push({ type: 'box', name: `${name}_band${k + 1}`, w: w + 2 * t, h: s[1] - s[0] + 2 * t, d: gap, at: [x, s[0] - t, zc], bevel: this.bevel(gap), ...this.paint('frame') }, 'large'));
-          this.stats.breaks++;
-        }
-        rest = clipPoly(rest, 0, zc + gap / 2, 1);
-        k++;
-      }
-      if (rest.length >= 3) names.push(this.piece(k ? `${name}_${k + 1}` : name, rest, { w, x, kind }));
-      this.stats.joins.clamped = (this.stats.joins.clamped || 0) + cuts.length;
-    } else {
-      names.push(this.piece(name, P, { w, x, kind }));
-      if (stripe) {
-        const zs = [b.min[0] + 0.12 * len, b.max[0] - 0.3 * len];
-        const s0 = sliceY(P, zs[0]), s1 = sliceY(P, zs[1]);
-        if (s0 && s1) {
-          const yc = Math.max(s0[0], s1[0]) + 0.16 * hgt; // low on the flank, under vents and screens
-          const sh = Math.max(0.003, 0.08 * hgt);
-          for (const side of [-1, 1]) names.push(this.push({ type: 'box', name: `${name}_stripe_${side < 0 ? 'l' : 'r'}`, w: 0.002, h: sh, d: zs[1] - zs[0], at: [x + side * (w / 2 + 0.001), yc - sh / 2, (zs[0] + zs[1]) / 2], bevel: { width: 0.0007, segments: 1 }, ...this.paint('trim') }, 'medium'));
-        }
+      bands = bands.map((z) => ({ z, g }));
+      bands.sort((p, q) => p.z - q.z);
+    }
+    const info = this.shell(name, { stations: st, x, kind, split, bands, crown: flush.includes('top') ? 0 : crown ?? this.L.section.crown * hgt, flat, flush });
+    if (stripe && mode === 'none') {
+      const za = b.min[0] + 0.12 * len, zb = Math.min(b.max[0] - 0.3 * len, zt - 0.004);
+      const fl = zb > za ? info.flank(za, zb) : null;
+      if (fl) {
+        const sh = Math.max(0.003, Math.min(0.08 * hgt, 0.5 * (fl.y1 - fl.y0))), yc = fl.y0 + sh / 2 + 0.1 * (fl.y1 - fl.y0);
+        for (const side of [-1, 1]) this.strip(`${name}_stripe_${side < 0 ? 'l' : 'r'}`, { face: side < 0 ? 'left' : 'right', x: side * fl.x, z0: za, z1: zb, y: yc, h: sh });
       }
     }
-    return { names, poly: P, bounds: b, top: (z) => sliceY(P, z)?.[1] ?? null, bottom: (z) => sliceY(P, z)?.[0] ?? null };
+    return { ...info, poly: P, bounds: b, top: (z) => info.at(z).hi, bottom: (z) => info.at(z).lo, width };
+  }
+  /** A thin stripe along a side face from z0 to z1 at height y (centre), trimmed around claimed details (pieces). */
+  strip(name, { face, x, z0, z1, y, h, kind = 'trim' }) {
+    const coord = x, t = this.proud;
+    const blocked = (this.claims.get(this.planeKey(face, coord)) || []).filter((c) => c.r[1] < y + h / 2 + this.gap && c.r[3] > y - h / 2 - this.gap).map((c) => [c.r[0] - this.gap, c.r[2] + this.gap]).sort((a, b) => a[0] - b[0]);
+    const spans = [];
+    let z = z0;
+    for (const [a, c] of blocked) { if (a > z) spans.push([z, Math.min(a, z1)]); z = Math.max(z, c); }
+    if (z < z1) spans.push([z, z1]);
+    const s = FACE_AXIS[face][1];
+    const out = [];
+    spans.filter(([a, c]) => c - a > 0.01).forEach(([a, c], i) => {
+      out.push(this.push({ type: 'box', name: spans.length > 1 ? `${name}_${i + 1}` : name, w: t, h, d: c - a, at: [x + s * t / 2, y - h / 2, (a + c) / 2], bevel: { width: R5(Math.min(0.0006, 0.3 * t)), segments: 1 }, ...this.paint(kind) }, 'medium'));
+      this.claim(face, coord, [a, y - h / 2, c, y + h / 2], coord + s * t);
+    });
+    return out;
   }
 
-  /** A box form: w (x), h (y), d (z) with its bottom centre at at. kind sets the role; tier the detail tier. */
-  block(name, { w, h, d, at, kind = 'shell', tier = 'medium', rotate = null, taper = null, pivot = null }) {
-    const part = { type: 'box', name, w, h, d, at, bevel: this.bevel(Math.min(w, h, d)), ...this.paint(kind) };
+  /** A box form: w (x), h (y), d (z) with its bottom centre at at. insets: art_model box insets (recessed panels). */
+  block(name, { w, h, d, at, kind = 'shell', tier = 'medium', rotate = null, taper = null, pivot = null, insets = null }) {
+    const part = { type: 'box', name, w, h, d, at, bevel: this.bevel(Math.min(w, h, d), tier), ...this.paint(kind) };
     if (rotate) part.rotate = rotate;
     if (taper !== null && taper !== 1) part.taper = taper;
     if (pivot) part.pivot = pivot;
-    return this.push(part, tier);
+    if (insets?.length) { part.insets = insets.map((s) => this.rim(s)); this.stats.insets += insets.length; }
+    const n = this.push(part, tier);
+    if (!rotate) this.anchorBox(n, [at[0] - w / 2, at[1], at[2] - d / 2], [at[0] + w / 2, at[1] + h, at[2] + d / 2]);
+    return n;
+  }
+  /**
+   * An oval (rounded-rectangle) section of w (x) by d (z) extruded up h from its bottom centre at, lofted to
+   * scale x the section at the top and shifted [dx, dz] (a raked grip, a flared post). r: corner radius share.
+   */
+  oval(name, { at, w, d, h, scale = 1, shift = [0, 0], r = 0.48, kind = 'grip', tier = 'large', flare = null }) {
+    const m = Math.min(w, d), rr = R5(Math.max(Math.min(this.floor, 0.4 * m), r * m)); // the floor never rounds a thin side away
+    const pts = [[-w / 2, -d / 2, { r: rr }], [w / 2, -d / 2, { r: rr }], [w / 2, d / 2, { r: rr }], [-w / 2, d / 2, { r: rr }]];
+    const part = { type: 'shape', name, plane: 'xz', points: pts, d: h, at, bevel: this.bevel(Math.min(w, d, h) * (flare ? 1 : 1), tier), ...this.paint(kind) };
+    const sc = Array.isArray(scale) ? scale : [scale, scale];
+    if (Math.abs(sc[0] - 1) > 1e-4 || Math.abs(sc[1] - 1) > 1e-4 || shift[0] || shift[1]) { part.scale_end = sc; part.shift_end = shift; }
+    const n = this.push(part, tier);
+    this.anchor(`${n}.bottom`, at); this.anchor(`${n}.top`, [at[0] + shift[0], at[1] + h, at[2] + shift[1]]);
+    return n;
   }
   /**
    * A round form along an axis: from = the centre of its base, axis "x" | "y" | "z" | "-z" ..., length len,
-   * radius r (r_top for a frustum). Facets from the language (angular 8, rounded 20).
+   * radius r (r_top for a frustum). Facets from the language.
    */
   round(name, { from, axis = 'z', r, len, r_top = null, kind = 'trim', tier = 'medium', sides = null }) {
     const rot = { y: null, '-y': [180, 0, 0], z: [90, 0, 0], '-z': [-90, 0, 0], x: [0, 0, -90], '-x': [0, 0, 90] }[axis];
     if (rot === undefined) throw new Error(`round: axis must be x|y|z|-x|-y|-z (got ${axis})`);
     const seg = sides ?? this.L.sides;
-    const part = { type: 'cylinder', name, r, h: len, at: from, segments: seg, bevel: this.bevel(Math.min(2 * r, r_top === null ? Infinity : 2 * r_top + 0.25 * r, len)), ...this.paint(kind) };
+    const part = { type: 'cylinder', name, r, h: len, at: from, segments: seg, bevel: this.bevel(Math.min(2 * r, r_top === null ? Infinity : 2 * r_top + 0.25 * r, len), tier), ...this.paint(kind) };
     if (r_top !== null && r_top !== r) { part.r_bottom = r; part.r_top = r_top; delete part.r; }
     if (rot) part.rotate = rot;
-    return this.push(part, tier);
+    const n = this.push(part, tier);
+    const dir = { y: [0, 1, 0], '-y': [0, -1, 0], z: [0, 0, 1], '-z': [0, 0, -1], x: [1, 0, 0], '-x': [-1, 0, 0] }[axis];
+    this.anchor(`${n}.base`, from); this.anchor(`${n}.end`, from.map((v, k) => v + dir[k] * len));
+    return n;
   }
   /**
-   * A thin plate lying on a face: face "top" (normal +y) | "back" (-z) | "front" (+z) | "left" (-x) | "right" (+x);
-   * c = the point on the face where the plate's centre sits; size [a, b] across the face; t = thickness
-   * (out of the face). Screens, labels, access panels.
+   * A plate lying on a face: face top | bottom | front | back | left | right; c = the point on the face
+   * where its centre sits; size [a, b] across the face (a along z on the sides, x on top / front);
+   * t = thickness out of the face (at least `proud`). The footprint is claimed: a plate overlapping a
+   * claim is moved along the face (within range [lo, hi] of the first axis) or left out (returns null).
+   * recess: {depth, margin} sinks an inset panel into the plate's outer face (a screen well, a grille).
    */
-  plate(name, { face, c, size, t, kind = 'detail', tier = 'medium', tilt = 0 }) {
-    const [a, b] = size;
+  plate(name, { face, c, size, t, kind = 'detail', tier = 'medium', tilt = 0, range = null, stack = false, insets = null, claim = true }) {
+    let [a, b] = size;
+    if (!(a > 0.002 && b > 0.002)) { this.stats.skipped++; return null; }
+    // proud of the face, and a recess in it keeps its floor proud too (never level with the face below)
+    t = Math.max(t, this.proud, ...(insets || []).filter((q) => q.depth > 0).map((q) => q.depth + this.proud));
+    const [ax, s] = FACE_AXIS[face] || [];
+    if (ax === undefined) throw new Error(`plate: face must be top|bottom|front|back|left|right (got ${face})`);
+    const coord = c[ax];
+    // footprint (u along the first size axis, v along the second)
+    const u = face === 'left' || face === 'right' ? c[2] : c[0], v = face === 'top' || face === 'bottom' ? c[2] : c[1];
+    let base = coord;
+    if (claim && !tilt) {
+      const pl = this.place(face, coord, [u - a / 2, v - b / 2, u + a / 2, v + b / 2], { lo: range?.[0] ?? -Infinity, hi: range?.[1] ?? Infinity, stack });
+      if (!pl) return null;
+      const du = (pl.r[0] + pl.r[2]) / 2 - u;
+      c = face === 'left' || face === 'right' ? [c[0], c[1], c[2] + du] : [c[0] + du, c[1], c[2]];
+      base = pl.base;
+      this.claim(face, coord, pl.r, base + s * t);
+      if (base !== coord) c = c.map((q, k) => (k === ax ? base : q));
+    }
     let part;
     if (face === 'top') part = { type: 'box', w: a, h: t, d: b, at: [c[0], c[1], c[2]] };
     else if (face === 'bottom') part = { type: 'box', w: a, h: t, d: b, at: [c[0], c[1] - t, c[2]] };
-    else if (face === 'back' || face === 'front') {
-      const s = face === 'front' ? 1 : -1;
-      part = { type: 'box', w: a, h: b, d: t, at: [c[0], c[1] - b / 2, c[2] + s * t / 2] };
-    } else if (face === 'left' || face === 'right') {
-      const s = face === 'right' ? 1 : -1;
-      part = { type: 'box', w: t, h: b, d: a, at: [c[0] + s * t / 2, c[1] - b / 2, c[2]] };
-    } else throw new Error(`plate: face must be top|bottom|front|back|left|right (got ${face})`);
+    else if (face === 'back' || face === 'front') part = { type: 'box', w: a, h: b, d: t, at: [c[0], c[1] - b / 2, c[2] + s * t / 2] };
+    else part = { type: 'box', w: t, h: b, d: a, at: [c[0] + s * t / 2, c[1] - b / 2, c[2]] };
     if (tilt) part.rotate = [tilt, 0, 0];
-    return this.push({ name, ...part, bevel: this.bevel(Math.min(a, b, t)), ...this.paint(kind) }, tier);
+    const bevel = this.bevel(Math.min(a, b, t), tier);
+    if (insets?.length) { part.insets = insets.map((s) => this.rim(s)); this.stats.insets += insets.length; }
+    return this.push({ name, ...part, bevel, ...this.paint(kind) }, tier);
   }
   /**
-   * Fasteners (small tier): little round heads on a face at points, only when the language's small detail
-   * density allows (count scaled by it). face as in plate. Returns the names (maybe none).
+   * A pod set on a face with a recessed well in its outer face and a panel in the well (a screen, a
+   * gauge): bezel (kind frame) + panel (kind light / glass). tilt: degrees about x (a sloping deck) with
+   * n the outward normal. -> {names, centre} or null when it found no room.
    */
-  fasteners(name, { face, points, r = 0.003, t = 0.0015 }) {
-    const keep = this.density('small', 1) >= 2 ? points : this.density('small', 1) === 1 ? points.filter((_, i) => i % 2 === 0) : [];
-    const ax = { top: 'y', bottom: '-y', front: 'z', back: '-z', left: '-x', right: 'x' }[face];
-    return keep.map((p, i) => this.round(`${name}_${i + 1}`, { from: p, axis: ax, r, len: t, kind: 'detail', tier: 'small', sides: 8 }));
+  pod(name, { face, c, size, t = 0.004, depth = null, margin = null, kind = 'frame', panel = 'light', tilt = 0, n = null, range = null }) {
+    const [a, b] = size;
+    if (!(a > 0.008 && b > 0.008)) { this.stats.skipped++; return null; }
+    t = Math.max(t, 2.5 * this.proud);
+    const m = margin ?? clamp(0.12 * Math.min(a, b), 0.002, 0.012), dp = depth ?? R5(Math.max(this.proud, 0.4 * t));
+    // the well: on the bezel's outer face, the rect from its top-left as seen from outside (symmetric)
+    const outer = { top: 'top', bottom: 'bottom', front: 'front', back: 'back', left: 'left', right: 'right' }[face];
+    const insets = [{ face: outer, rect: [m, m, a - 2 * m, b - 2 * m], depth: dp }];
+    const bezel = this.plate(`${name}_bezel`, { face, c, size: [a, b], t, kind, tilt, range, insets });
+    if (!bezel) return null;
+    const B = this.parts[this.parts.length - 1];
+    // the panel lies on the well floor, a gap off its walls
+    const pt = Math.max(this.proud, 0.25 * dp), g = Math.max(this.gap, 0.0008);
+    const nn = n ?? { top: [0, 1, 0], bottom: [0, -1, 0], front: [0, 0, 1], back: [0, 0, -1], right: [1, 0, 0], left: [-1, 0, 0] }[face];
+    const lift = t - dp; // the well floor, out from the face
+    const cc = B.rotate ? [B.at[0] + nn[0] * lift, B.at[1] + nn[1] * lift, B.at[2] + nn[2] * lift] : null;
+    let panelPart;
+    const pa = a - 2 * m - 2 * g, pb = b - 2 * m - 2 * g;
+    if (!(pa > 0.002 && pb > 0.002)) return { names: [bezel], at: B.at };
+    if (face === 'top') panelPart = { type: 'box', w: pa, h: pt, d: pb, at: cc ?? [B.at[0], B.at[1] + lift, B.at[2]] };
+    else if (face === 'back' || face === 'front') { const s = face === 'front' ? 1 : -1; panelPart = { type: 'box', w: pa, h: pb, d: pt, at: [B.at[0], B.at[1] + m + g, B.at[2] - s * t / 2 + s * lift + s * pt / 2] }; }
+    else { const s = face === 'right' ? 1 : -1; panelPart = { type: 'box', w: pt, h: pb, d: pa, at: [B.at[0] - s * t / 2 + s * lift + s * pt / 2, B.at[1] + m + g, B.at[2]] }; }
+    if (B.rotate) panelPart.rotate = B.rotate;
+    const pn = this.push({ name: `${name}`, ...panelPart, bevel: this.bevel(Math.min(pa, pb, pt), 'small'), ...this.paint(panel) }, 'small');
+    return { names: [bezel, pn], at: B.at };
+  }
+  /** A vent grille: a plate on a face with `slots` recessed slots across its first size axis. */
+  grille(name, { face, c, size, t = null, slots = 4, kind = 'recess', range = null }) {
+    const [a, b] = size;
+    const m = clamp(0.12 * Math.min(a, b), 0.0015, 0.006);
+    const n = Math.max(1, Math.round(slots));
+    const sw = (a - 2 * m) / (2 * n - 1);
+    if (sw < 0.0012) return null;
+    const tt = Math.max(t ?? 0, 2.5 * this.proud), dp = R5(Math.max(this.proud, 0.45 * tt));
+    const insets = Array.from({ length: n }, (_, i) => ({ face, rect: [m + 2 * i * sw, m, sw, b - 2 * m], depth: dp }));
+    return this.plate(name, { face, c, size, t: tt, kind, insets, range });
   }
   /**
-   * Ribs or vent slats (small tier) on a side face (left/right) or the top: count bars across rect
-   * {a0, a1 (along z), b0, b1 (along y or x)}; density from the language.
+   * Fasteners (small tier): round heads on a face at points, only as dense as the language's small detail
+   * allows; each claims its footprint (heads that would land on another detail are left out).
+   */
+  fasteners(name, { face, points, r = 0.003, t = 0.0015, kind = 'detail', sides = 12, all = false, tier = 'small' }) {
+    const keepN = this.density('small', 1);
+    const keep = all || keepN >= 2 ? points : keepN === 1 ? points.filter((_, i) => i % 2 === 0) : [];
+    const ax = { top: 'y', bottom: '-y', front: 'z', back: '-z', left: '-x', right: 'x' }[face];
+    const [A] = FACE_AXIS[face];
+    const out = [];
+    let i = 0;
+    for (let p of keep) {
+      // a head that lands in a shell seam (the bevelled groove between two lofts) moves along z off it, or goes
+      const alongZ = face === 'left' || face === 'right' || face === 'top';
+      if (alongZ && this.onSeam(p[2], r)) { const q = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6].map((k) => p[2] + k * 0.002).find((z) => !this.onSeam(z, r)); if (q === undefined || !all) { if (q === undefined) { this.stats.skipped++; continue; } } p = [p[0], p[1], q]; this.stats.moved++; }
+      const u = face === 'left' || face === 'right' ? p[2] : p[0], v = face === 'top' || face === 'bottom' ? p[2] : p[1];
+      if (this.overlaps(face, p[A], [u - r, v - r, u + r, v + r]).length) { this.stats.skipped++; continue; }
+      this.claim(face, p[A], [u - r, v - r, u + r, v + r], p[A]);
+      out.push(this.round(all && points.length === 1 ? name : `${name}_${++i}`, { from: p, axis: ax, r, len: Math.max(t, this.proud), kind, tier, sides }));
+    }
+    return out;
+  }
+  /** A row of fasteners along a panel edge from p0 to p1 (count heads, inset from the ends). */
+  fastenerRow(name, { face, from, to, count = 3, r = 0.0028, t = 0.0015 }) {
+    const n = Math.max(1, Math.round(count * Math.max(0.5, this.L.detail.small) / 2));
+    const pts = Array.from({ length: n }, (_, i) => { const k = n === 1 ? 0.5 : (i + 0.5) / n; return from.map((v, j) => v + (to[j] - v) * k); });
+    return this.fasteners(name, { face, points: pts, r, t });
+  }
+  /**
+   * Ribs or vent slats (small tier) on a side face (left/right) or the top: count bars across z0..z1 at
+   * height y (bottom) with height h; density from the language. Ribs that land on a claim are left out.
    */
   ribs(name, { face, x = 0, y = 0, z0, z1, h, count, t = 0.0025, kind = 'detail' }) {
     const n = Math.max(0, Math.round(count * Math.max(0.5, this.L.detail.small) / 2));
     if (n < 1) return [];
+    t = Math.max(t, this.proud);
     const out = [], step = (z1 - z0) / n, bw = Math.max(0.002, 0.45 * step);
     for (let i = 0; i < n; i++) {
       const zc = z0 + step * (i + 0.5);
-      if (face === 'top') out.push(this.push({ type: 'box', name: `${name}_${i + 1}`, w: h, h: t, d: bw, at: [x, y, zc], bevel: this.bevel(Math.min(t, bw)), ...this.paint(kind) }, 'small'));
-      else { const s = face === 'right' ? 1 : -1; out.push(this.push({ type: 'box', name: `${name}_${i + 1}`, w: t, h, d: bw, at: [x + s * t / 2, y, zc], bevel: this.bevel(Math.min(t, bw)), ...this.paint(kind) }, 'small')); }
+      if (face === 'top') {
+        if (this.overlaps('top', y, [x - h / 2, zc - bw / 2, x + h / 2, zc + bw / 2]).length) { this.stats.skipped++; continue; }
+        this.claim('top', y, [x - h / 2, zc - bw / 2, x + h / 2, zc + bw / 2], y + t);
+        out.push(this.push({ type: 'box', name: `${name}_${i + 1}`, w: h, h: t, d: bw, at: [x, y, zc], bevel: this.bevel(Math.min(t, bw), 'small'), ...this.paint(kind) }, 'small'));
+      } else {
+        const s = face === 'right' ? 1 : -1;
+        if (this.onSeam(zc, bw / 2) || this.overlaps(face, x, [zc - bw / 2, y, zc + bw / 2, y + h]).length) { this.stats.skipped++; continue; }
+        this.claim(face, x, [zc - bw / 2, y, zc + bw / 2, y + h], x + s * t);
+        out.push(this.push({ type: 'box', name: `${name}_${i + 1}`, w: t, h, d: bw, at: [x + s * t / 2, y, zc], bevel: this.bevel(Math.min(t, bw), 'small'), ...this.paint(kind) }, 'small'));
+      }
     }
     return out;
   }
   /**
-   * A join between two forms in the language's way, around a point on an axis:
-   * blended -> nothing (the forms sink SINK into each other); stepped -> a thin collar plate;
-   * clamped -> a band. size = [w, h] of the joint section (across the axis). Returns the names.
+   * A cable or hose: a swept round section from a to b (each with the outward normal of its surface, so
+   * the ends meet the surfaces square), sagging by sag (m). r: radius.
    */
-  /** Length (m) a join of this section takes along its axis (0 when blended): leave this gap between the two forms. */
-  joinGap(size) {
-    const how = this.L.join, m = Math.min(size[0], size[1]);
-    return how === 'blended' ? 0 : R5(how === 'clamped' ? Math.max(0.006, 0.35 * m) : Math.max(0.003, 0.12 * m));
+  cable(name, { a, na, b, nb, r = 0.003, sag = 0.01, kind = 'recess' }) {
+    const e = Math.max(8 * r, 0.015); // bends wider than the section: the tube never folds into itself
+    const p1 = a.map((v, k) => v + na[k] * e), p2 = b.map((v, k) => v + nb[k] * e);
+    const span = Math.hypot(p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]);
+    if (span < 4 * e) { this.stats.skipped++; return null; } // too short to bend cleanly
+    sag = Math.min(sag, 0.3 * span); // a loose loop, never a kink
+    const mid = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 - sag, (p1[2] + p2[2]) / 2];
+    const path = [a, p1, mid, p2, b];
+    return this.push({ type: 'tube', name, path, curve: 'catmull', r, sides: Math.max(14, this.L.sides), segments: 28, ...this.paint(kind) }, 'small');
   }
-  join(name, { at, axis = 'y', size }) {
+  /** Length (m) a join of this section takes along its axis: leave this gap between the two forms. */
+  joinGap(size) { return joinGapFor(this.L, size); }
+  /**
+   * A join between two forms in the language's way, at a point on an axis (y: up, z: forward), for a joint
+   * section size [w, d] (y) or [w, h] (z), filling the join gap:
+   *   blended  a flared collar (the section grows toward the body: a fillet in a few facets);
+   *   stepped  a thin collar plate wider than the section;
+   *   clamped  a band around the joint.
+   */
+  join(name, { at, axis = 'y', size, oval = false, flat = true }) {
     const how = this.L.join;
     this.stats.joins[how] = (this.stats.joins[how] || 0) + 1;
-    if (how === 'blended') return [];
-    const [a, b] = size, t = how === 'clamped' ? Math.max(0.004, 0.12 * Math.min(a, b)) : Math.max(0.0025, 0.06 * Math.min(a, b));
-    const l = this.joinGap(size);
-    if (axis === 'y') return [this.push({ type: 'box', name, w: a + 2 * t, h: l, d: b + 2 * t, at: [at[0], at[1], at[2]], bevel: this.bevel(l), ...this.paint(how === 'clamped' ? 'frame' : 'trim') }, 'medium')];
-    if (axis === 'z') return [this.push({ type: 'box', name, w: a + 2 * t, h: b + 2 * t, d: l, at: [at[0], at[1] - b / 2 - t, at[2]], bevel: this.bevel(l), ...this.paint(how === 'clamped' ? 'frame' : 'trim') }, 'medium')];
+    const [a, b] = size, l = this.joinGap(size);
+    if (how === 'blended') {
+      if (axis === 'y') return [this.oval(name, { at: [at[0], at[1], at[2]], w: a, d: b, h: l, scale: flat ? 1.16 : 1, kind: 'shell', tier: 'medium', r: oval ? 0.48 : 0.3 })];
+      return [this.oval(name, { at, w: a, d: b, h: l, scale: 1.16, kind: 'shell', tier: 'medium' })];
+    }
+    const t = how === 'clamped' ? Math.max(0.004, 0.12 * Math.min(a, b)) : Math.max(0.0025, 0.06 * Math.min(a, b));
+    if (axis === 'y') return [this.push({ type: 'box', name, w: a + 2 * t, h: l, d: b + 2 * t, at: [at[0], at[1], at[2]], bevel: this.bevel(l, 'medium'), ...this.paint(how === 'clamped' ? 'frame' : 'trim') }, 'medium')];
+    if (axis === 'z') return [this.push({ type: 'box', name, w: a + 2 * t, h: b + 2 * t, d: l, at: [at[0], at[1] - b / 2 - t, at[2]], bevel: this.bevel(l, 'medium'), ...this.paint(how === 'clamped' ? 'frame' : 'trim') }, 'medium')];
     throw new Error('join: axis y or z');
+  }
+
+  // ---------- passthrough (any art_model part) ----------
+  /**
+   * Any art_model part or assembly (loft, hull, ship_wing, ship_engine, ship_gear, box with insets ...):
+   * the kit adds the role colour of kind (unless the part has a colour or texture), the language bevel for
+   * its tier on part types that take one (unless set), resolves at:{anchor} from this kit's anchors (an
+   * anchor it does not know is left to the model's ship pass) and claims nothing. -> the part name.
+   */
+  part(p, { kind = 'shell', tier = 'medium', thin = null } = {}) {
+    if (!p || typeof p !== 'object' || typeof p.type !== 'string') throw new Error('form kit part: needs {type, ...} (an art_model part)');
+    const q = { ...p, name: p.name ?? p.type };
+    if (q.at && !Array.isArray(q.at)) { const r = this.at(q.at); if (r) q.at = r; }
+    if (q.color === undefined && q.texture === undefined && q.faces === undefined) Object.assign(q, this.paint(kind));
+    else if (q.material === undefined) q.material = this.paint(kind).material;
+    const BEVELLED = new Set(['box', 'cylinder', 'cone', 'prism', 'shape', 'wing_panel']);
+    if (q.bevel === undefined && BEVELLED.has(q.type) && !(q.type === 'shape' && q.sections)) {
+      const t = thin ?? Math.min(...['w', 'h', 'd', 'r'].map((k) => (typeof q[k] === 'number' ? (k === 'r' ? 2 * q[k] : q[k]) : Infinity)));
+      if (Number.isFinite(t)) q.bevel = this.bevel(t, tier);
+    }
+    return this.push(q, tier);
+  }
+  /** Mirror a part across x = 0 (art_model mirror:"x": a copy at the mirrored position). */
+  mirror(name) {
+    const p = this.parts.find((q) => q.name === name);
+    if (!p) throw new Error(`form kit mirror: no part "${name}"`);
+    p.mirror = 'x';
+    return name;
+  }
+  /**
+   * Place the parts of a sub-assembly (another archetype built into its own kit) at a socket frame
+   * {at, R (3x3)}: every part's at and rotate are composed with the frame; names get the prefix.
+   */
+  adopt(sub, { at, R, prefix }) {
+    for (const p of sub.parts) {
+      const q = { ...p, name: this.name(`${prefix}_${p.name}`) };
+      const a = Array.isArray(p.at) ? p.at : [0, 0, 0];
+      q.at = rnd(apply(R, a).map((v, k) => v + at[k]));
+      const M = mul(R, rotMatrix(p.rotate || [0, 0, 0]));
+      const e = eulerOf(M);
+      if (e.some((v) => Math.abs(v) > 1e-6)) q.rotate = e; else delete q.rotate;
+      if (q.pivot) delete q.pivot; // sub-assemblies carry no animation pivots
+      this.parts.push(q);
+      this.names.add(q.name);
+    }
+    for (const [k, v] of Object.entries(sub.anchors)) this.anchors[`${prefix}.${k}`] = rnd(apply(R, v).map((x, i) => x + at[i]));
+    for (const t of ['large', 'medium', 'small']) this.stats[t] += sub.stats[t] || 0;
   }
 }

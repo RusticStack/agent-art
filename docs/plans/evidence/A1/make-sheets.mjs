@@ -1,4 +1,5 @@
-// A1 evidence: contact sheets of archetype designs (ten seeds per archetype per language, one vary family),
+// A1 evidence: contact sheets of archetype designs (ten seeds per archetype per language, one design in the
+// four languages side by side per archetype, one vary family),
 // rendered with the three.js preview (software fallback when no browser). Reproduce from the repo root:
 //   AGENT_ART_HOME=<fresh dir> node docs/plans/evidence/A1/make-sheets.mjs [renderer]
 import fs from 'node:fs';
@@ -48,13 +49,31 @@ async function family(arch, language) {
     const name = `${arch}_${language}_${s}`;
     const r = e.run('asset_design', { name, archetype: arch, choices: { language }, seed: s });
     const def = e.models.get(name), sl = def.archetype.resolved.slots;
-    const short = arch === 'handheld' ? `${s} ${sl.body} ${sl.grip} ${sl.emitter}` : `${s} ${sl.frame} ${sl.base} ${sl.modules.length}M`;
+    const short = arch === 'handheld' ? `${s} ${sl.body} ${sl.grip} ${sl.emitter}` : arch === 'power_cell' ? `${s} ${sl.cap} ${sl.contacts}` : `${s} ${sl.frame} ${sl.base} ${sl.modules.length}M`;
     items.push({ name, label: short });
-    lines.push(`${name}: ${JSON.stringify(sl)} critique ${r.critique.score} ${r.critique.verdict}${r.solver_moved ? `; moved ${r.solver_moved}` : ''}`);
+    lines.push(`${name}: ${JSON.stringify(sl)} critique ${r.critique.score} ${r.critique.verdict}${r.adjusted ? `; adjusted ${r.adjusted}` : ''}${r.checks ? `; checks ${r.checks}` : ''}`);
   }
   await sheet(`${arch}-${language}.png`, items);
 }
 for (const arch of ['handheld', 'equipment_rack']) for (const language of ['angular', 'industrial']) await family(arch, language);
+await family('power_cell', 'rounded');
+// one design in the four languages, side by side (only the language differs)
+const LANGS = ['angular', 'rounded', 'industrial', 'sleek'];
+const SAME = {
+  handheld: { body: 'wedge', grip: 'pistol', emitter: 'lens', screen: 'top', trigger: 'blade', cell: 'rear', vents: ['slats'], lights: 2, length: 0.24 },
+  equipment_rack: { frame: 'posts', base: 'feet', top: 'cap', modules: ['box', 'drawer', 'drawer', 'screen'], handles: 'bar', latches: 'clamp', height: 1.3 },
+  power_cell: { cap: 'round', contacts: 'pins', label: 'stripe', length: 0.1 },
+};
+for (const [arch, ch] of Object.entries(SAME)) {
+  const items = [];
+  for (const language of LANGS) {
+    const name = `four_${arch}_${language}`;
+    const r = e.run('asset_design', { name, archetype: arch, choices: { ...ch, language }, seed: 5 });
+    items.push({ name, label: language });
+    lines.push(`${name}: critique ${r.critique.score} ${r.critique.verdict}${r.checks ? `; checks ${r.checks}` : ''}`);
+  }
+  await sheet(`${arch}-4-languages.png`, items);
+}
 // a vary family: one designed scanner and its siblings keeping language, body and grip
 e.run('asset_design', { name: 'scanner', archetype: 'handheld', choices: { language: 'sleek', body: 'wedge', grip: 'pistol', emitter: 'dish', screen: 'top' }, seed: 4 });
 const v = e.run('asset_vary', { name: 'scanner', keep: ['language', 'body', 'grip'], count: 4 });

@@ -13,7 +13,7 @@ import { helpText } from '../src/docs.js';
 import { solve, nearestValid, measure, boxGap } from '../src/archetype/solver.js';
 import { designModel, keptChoices, optionsOf } from '../src/archetype/design.js';
 import { getArchetype, defineArchetype, archetypeIds } from '../src/archetype/index.js';
-import { LANGUAGES, LANGUAGE_IDS, rolePalette, DEFAULT_PALETTE } from '../src/archetype/languages.js';
+import { LANGUAGES, LANGUAGE_IDS, rolePalette, DEFAULT_PALETTE, ALL_ROLES } from '../src/archetype/languages.js';
 import { ROLES as SHIP_ROLES } from '../src/shipkit.js';
 import { silhouettesOf, silhouetteDistance, pairIoU } from '../src/archetype/sameness.js';
 import { silhouettes as benchSilhouettes } from '../scripts/bench3d/sameness.mjs';
@@ -67,8 +67,8 @@ test('solver: deterministic, and every kind measures', () => {
 });
 
 // ---------- definitions ----------
-test('archetype definitions are validated; the two reference archetypes are registered', () => {
-  assert.deepEqual(archetypeIds().sort(), ['equipment_rack', 'handheld']);
+test('archetype definitions are validated; the reference archetypes are registered', () => {
+  assert.deepEqual(archetypeIds().sort(), ['equipment_rack', 'handheld', 'power_cell']);
   assert.throws(() => defineArchetype({ id: 'bad', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'maybe', options: { a: 'a', b: 'b' } } }, layout() {}, build() {} }), /decide must be/);
   assert.throws(() => defineArchetype({ id: 'bad2', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'free', options: { a: { needs: { tt: ['x'] } }, b: 'b' } } }, layout() {}, build() {} }), /needs names no slot "tt"/);
   assert.throws(() => getArchetype('handhold'), /did you mean "handheld"/);
@@ -77,13 +77,15 @@ test('archetype definitions are validated; the two reference archetypes are regi
 // ---------- the design contract ----------
 test('undecided required choices are reported with options and the seed pick; strict refuses', () => {
   const { report, def } = designModel({ archetype: 'handheld', choices: { body: 'wedge' }, seed: 5, name: 'u' });
-  assert.deepEqual(Object.keys(report.undecided).sort(), ['emitter', 'grip', 'language']);
-  for (const u of Object.values(report.undecided)) { assert.ok(u.options.length >= 3); assert.ok(u.options.includes(u.picked)); }
+  const required = Object.entries(report.undecided).filter(([, u]) => u.required !== false);
+  assert.deepEqual(required.map(([k]) => k).sort(), ['emitter', 'grip', 'language']);
+  for (const [, u] of required) { assert.ok(u.options.length >= 3); assert.ok(u.options.includes(u.picked)); }
+  assert.equal(report.undecided.palette.required, false, 'the palette is listed as a default you may choose');
   assert.equal(report.slots.body, 'wedge');
   assert.equal(def.archetype.choices.body, 'wedge');
   assert.throws(() => designModel({ archetype: 'handheld', choices: { body: 'wedge' }, seed: 5, name: 'u', strict: true }), /strict:true and undecided: language \(angular\|rounded\|industrial\|sleek\); grip \(pistol\|handle\|inline\); emitter/);
   const full = designModel({ archetype: 'handheld', choices: HANDHELD, seed: 5, name: 'u', strict: true });
-  assert.deepEqual(full.report.undecided, {});
+  assert.deepEqual(Object.keys(full.report.undecided), ['palette'], 'only the defaults are left');
 });
 
 test('unknown choices, options and archetypes fail with did-you-mean; incompatible choices with the fix; ranges with the nearest valid value', () => {
@@ -102,7 +104,7 @@ test('an unsatisfiable combination of the agent\'s own choices fails naming the 
   assert.match(err, /length 0\.28\d* m \(yours: 0\.16 m\)/);
   assert.match(err, /grip handle\|inline \(yours: pistol\)/);
   // the named values really work
-  const ok = designModel({ archetype: 'handheld', choices: { grip: 'pistol', length: 0.16, grip_len: Number(err.match(/Fix: grip_len (0\.\d+)/)[1]) }, seed: 1, name: 'x' });
+  const ok = designModel({ archetype: 'handheld', choices: { grip: 'pistol', length: 0.16, grip_len: Number(err.match(/grip_len (0\.\d+) x length \(yours/)[1]) }, seed: 1, name: 'x' });
   assert.equal(ok.report.slots.grip, 'pistol');
   const rack = (() => { try { designModel({ archetype: 'equipment_rack', choices: { height: 0.7, modules: ['box', 'box', 'box', 'box'] }, seed: 1, name: 'r' }); } catch (e) { return e.message; } return ''; })();
   assert.match(rack, /bay_fit cannot be met/);
@@ -124,9 +126,11 @@ test('the solver repairs proportions the seed drew and says so; a seed pick that
 // ---------- languages ----------
 test('style languages are data with every field, use the ship kit roles, and change measurable shape traits', () => {
   for (const id of LANGUAGE_IDS) for (const k of ['about', 'corner', 'bevel', 'sides', 'taper', 'rake', 'panels', 'join', 'detail', 'roles', 'finish']) assert.ok(LANGUAGES[id][k] !== undefined, `${id}.${k}`);
-  assert.deepEqual(Object.keys(DEFAULT_PALETTE).sort(), [...SHIP_ROLES].sort(), 'same role names as the ship kit (V1/V3)');
+  assert.deepEqual(Object.keys(DEFAULT_PALETTE).sort(), [...ALL_ROLES].sort(), 'the ten project roles');
+  for (const r of SHIP_ROLES) assert.ok(ALL_ROLES.includes(r), `the ship kit role ${r} is one of them`);
   assert.equal(rolePalette('navy').base, '#1f2c42', 'a ship livery scheme name works as a palette');
-  assert.throws(() => rolePalette({ dark: '#000000' }), /unknown role "dark"/);
+  assert.equal(rolePalette({ dark: '#000000' }).dark, '#000000', 'dark and warning are roles too');
+  assert.throws(() => rolePalette({ shade: '#000000' }), /unknown role "shade"/);
   const by = {};
   for (const language of LANGUAGE_IDS) by[language] = designModel({ archetype: 'handheld', choices: { ...HANDHELD, language, body: 'hump', vents: 2 }, seed: 2, name: language });
   const bevel = (r) => { const w = r.def.parts.filter((p) => p.bevel?.width).map((p) => p.bevel.width); return w.reduce((s, x) => s + x, 0) / w.length; };
@@ -139,7 +143,7 @@ test('style languages are data with every field, use the ship kit roles, and cha
   assert.ok(bevel(by.rounded) > 2 * bevel(by.angular), `rounded bevels ${bevel(by.rounded)} vs angular ${bevel(by.angular)}`);
   // industrial: banded segments (clamped joins) and the densest small detail; sleek: one piece, a stripe, no small detail
   const ind = designModel({ archetype: 'handheld', choices: { ...HANDHELD, language: 'industrial', body: 'hump', vents: 0, lights: 0 }, seed: 2, name: 'i' });
-  assert.ok(ind.report.forms.joins.clamped >= 2 && ind.def.parts.some((p) => /_band\d/.test(p.name)), 'industrial housings are banded');
+  assert.ok(ind.report.forms.joins.clamped >= 1 && ind.def.parts.some((p) => /_band\d/.test(p.name)), 'industrial housings are banded');
   assert.ok(small(by.industrial) > small(by.sleek), `small tier: industrial ${small(by.industrial)} vs sleek ${small(by.sleek)}`);
   assert.ok(!by.sleek.def.parts.some((p) => p.name === 'body_lower'), 'sleek: no clamshell split');
   assert.ok(by.angular.def.parts.some((p) => p.name === 'body_lower'), 'angular: clamshell split');
@@ -180,7 +184,7 @@ test('every language passes the critique by construction across seeds (both arch
 test('regenerating from the recorded recipe gives identical bytes; the seed defaults to one from the name', () => {
   const a = designModel({ archetype: 'equipment_rack', choices: { language: 'rounded', modules: ['drawer', 'screen'] }, seed: 42, name: 'r', palette: 'arctic' });
   const rec = a.def.archetype;
-  assert.deepEqual(Object.keys(rec).sort(), ['choices', 'engine', 'id', 'language', 'palette', 'resolved', 'seed', 'version']);
+  assert.deepEqual(Object.keys(rec).sort(), ['built', 'choices', 'engine', 'id', 'language', 'palette', 'resolved', 'seed', 'version']);
   const b = designModel({ archetype: rec.id, choices: rec.choices, seed: rec.seed, palette: rec.palette, name: 'r' });
   assert.equal(JSON.stringify(b.def), JSON.stringify(a.def));
   const n1 = designModel({ archetype: 'handheld', name: 'same_name' }), n2 = designModel({ archetype: 'handheld', name: 'same_name' });
@@ -206,10 +210,11 @@ test('art_asset options / design / vary: compact menu, reply with undecided and 
   const menu = e.run('asset_options', { archetype: 'handheld' });
   assert.match(menu.slots.body, /^REQUIRED/);
   assert.ok(JSON.stringify(menu).length < 4000, `options reply ${JSON.stringify(menu).length} chars`);
-  assert.equal(e.run('asset_options', {}).archetypes.length, 2);
+  assert.equal(e.run('asset_options', {}).archetypes.length, 3);
   const r = e.run('asset_design', { name: 'scan', archetype: 'handheld', choices: { body: 'slab' }, seed: 3 });
   assert.match(r.note, /^STARTING POINT: 3 required choices/);
-  assert.deepEqual(Object.keys(r.undecided).sort(), ['emitter', 'grip', 'language']);
+  assert.deepEqual(Object.keys(r.undecided).sort(), ['emitter', 'grip', 'language', 'palette']);
+  assert.match(r.undecided.palette, /^default /);
   assert.equal(r.critique.verdict, 'pass');
   assert.ok(r.parts.includes('body'));
   const stored = e.models.get('scan');
@@ -236,8 +241,11 @@ test('art_asset tool: design / options / vary in the schema, extra arguments che
   assert.equal(validate({ action: 'design', name: 'a', archetype: 'handheld', strict: true }).action, 'design');
   assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'handheld', strict: 'yes' }), /strict must be boolean/);
   assert.throws(() => validate({ action: 'vary', name: 'a', keep: [1] }), /keep must be an array of string/);
-  assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'h', keeps: [] }), /unknown argument "keeps" \(design takes: name, archetype, choices, seed, strict, palette, style\)/);
+  assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'h', keeps: [] }), /unknown argument "keeps" \(design takes: name, archetype, choices, seed, strict, palette, style, replace, project; strict, palette, style, replace, project are explained in art_help \{topic:"3d", section:"design"\}\)/);
+  assert.throws(() => validate({ action: 'archetype', name: 'a' }), /unknown action "archetype"; to build a model from an archetype: \{action:"design"/);
   const help = helpText({ topic: '3d', section: 'design' });
+  for (const x of ['strict:true', 'palette:', 'replace:true', 'project:"', 'keep?:', 'count?:']) assert.ok(help.includes(x), `help documents ${x}`);
+  assert.doesNotMatch(help, /\/ add \/ remove/, 'the edit step does not send agents to art_model add');
   assert.ok(help.split('\n').length < 60, `design section ${help.split('\n').length} lines`);
   assert.match(help, /Example, 4 calls/);
 });

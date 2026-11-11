@@ -3,52 +3,53 @@
 // lowest point at y = 0.
 //
 // Slots: body (silhouette), grip (how the hand holds it), emitter (the working end), screen, trigger,
-// cell (power cell), vents, lights. Constraints: a pistol grip fits a hand, the trigger is within a
-// finger's reach of the web of the hand, a top handle leaves room for the hand, an inline body fits a
-// fist, the emitter fits the flat nose face, the screen is in sight of the user's eye (and not under the
-// handle), the mass sits over the hand, the fingers clear an under-slung cell.
+// cell (power cell: a power_cell sub-assembly plugged into a typed socket), vents, lights. Constraints:
+// a pistol grip fits a hand, the trigger is within a finger's reach of the web of the hand, a top handle
+// leaves room for the hand, an inline body fits a fist, the emitter fits the flat nose face, the screen
+// is in sight of the user's eye (and not under the handle), the mass sits over the hand, the fingers
+// clear an under-slung cell (the real cell body, across the sub-assembly boundary), the cell fits its bay.
 import { LANGUAGES } from '../languages.js';
-import { sliceY } from '../forms.js';
+import { stationsOf, joinGapFor, SINK } from '../forms.js';
 
 const rad = (d) => d * Math.PI / 180;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const box = (min, max) => ({ min, max });
 
-/** How far the raked nose top leans back (nr) and the tail top (tr). */
+/** How far the raked nose top leans back (nr): the language's rake, never steeper than SLOPE (a lofted shell's walls stay clean). The tail is square (its corner is the language's end corner). */
+const SLOPE = 0.35;
 function rakes(d) {
   const { H, fh, rake, L } = d;
-  return { nr: clamp((H - fh) * Math.tan(rad(rake)) + 0.1 * H, 0.04 * L, 0.32 * L), tr: clamp(H * Math.tan(rad(rake * 0.35)) * 0.6, 0.01 * L, 0.12 * L) };
+  return { nr: clamp(Math.max((H - fh) * Math.tan(rad(rake)) + 0.1 * H, (H - fh) / SLOPE), 0.04 * L, 0.5 * L), tr: 0 };
 }
-/** The straight top deck a screen can sit on: {za, ya, zb, yb} (before corner rounding). */
+/** The straight top deck a screen can sit on: {za, zb, y}. */
 function bodyDeck(ch, d) {
-  const { z0, z1, y0, H, fh, L } = d, { nr, tr } = rakes(d);
+  const { z0, z1, y0, H, L } = d, { nr, tr } = rakes(d);
   switch (ch.body) {
-    case 'wedge': return { za: z0, ya: y0 + H, zb: z0 + 0.32 * L, yb: y0 + H }; // the flat rear deck (the slope faces away from the eye)
-    case 'hump': return { za: z0 + tr, ya: y0 + H, zb: z0 + 0.48 * L - 0.5 * tr - 0.08 * L, yb: y0 + H };
-    case 'tube': return { za: z0 + 0.12 * L, ya: y0 + H, zb: z1 - 0.12 * L, yb: y0 + H };
-    default: return { za: z0 + tr, ya: y0 + H, zb: z1 - nr, yb: y0 + H };
+    case 'wedge': return { za: z0, zb: z0 + 0.32 * L, y: y0 + H };
+    case 'hump': return { za: z0 + tr, zb: z0 + 0.48 * L - Math.max(0.08 * L, (d.H - Math.max(d.fh, 0.6 * d.H)) / SLOPE), y: y0 + H };
+    case 'tube': return { za: z0 + 0.12 * L, zb: z1 - 0.12 * L, y: y0 + H };
+    default: return { za: z0 + tr, zb: z1 - nr, y: y0 + H };
   }
 }
 /** Body side silhouette [{p:[z,y], k, size}] for a body option. */
 function bodyPoly(ch, d) {
   const { z0, z1, y0, H, fh, L } = d;
   const { nr, tr } = rakes(d);
-  const face = { k: 'lang', size: 0.3 }; // corners next to the emitter's flat face stay small
-  const back = d.backMount ? { size: 0.3 } : {}; // a rear cell or screen keeps the back face flat
-  const top = d.deckMount ? { size: 0.3 } : {}; // a top screen keeps the deck flat
+  const face = { size: 0.3 }; // the nose face keeps room for the emitter
+  const back = d.backMount ? { size: 0.3 } : { size: 0.7 }; // a rear cell or screen keeps the back face big
   const P = (z, y, o = {}) => ({ p: [z, y], k: 'lang', ...o });
   switch (ch.body) {
     case 'wedge': {
       const hn = Math.max(fh, 0.5 * H);
-      return [P(z0, y0, back), P(z1, y0, face), P(z1, y0 + hn, face), P(z0 + 0.32 * L, y0 + H, top), P(z0, y0 + H, d.backMount || d.deckMount ? { size: 0.3 } : { size: 0.6 })];
+      return [P(z0, y0, back), P(z1, y0, face), P(z1, y0 + hn, face), P(z0 + 0.32 * L, y0 + H), P(z0, y0 + H, back)];
     }
     case 'hump': {
-      const hf = Math.max(fh, 0.6 * H), zm = z0 + 0.48 * L;
-      return [P(z0, y0), P(z1, y0, face), P(z1, y0 + fh, face), P(z1 - 0.6 * nr, y0 + hf), P(zm, y0 + hf, { size: 0.5 }), P(zm - 0.5 * tr - 0.08 * L, y0 + H, top), P(z0 + tr, y0 + H, d.backMount || d.deckMount ? { size: 0.3 } : {})].map((q, i) => (i === 0 ? { ...q, ...back } : q));
+      const hf = Math.max(fh, 0.6 * H), zm = z0 + 0.48 * L, rn = Math.min(Math.max(0.6 * nr, (hf - fh) / SLOPE), 0.3 * L), rh = Math.max(0.08 * L, (H - hf) / SLOPE);
+      return [P(z0, y0, back), P(z1, y0, face), P(z1, y0 + fh, face), P(z1 - rn, y0 + hf), P(zm, y0 + hf), P(zm - rh, y0 + H), P(z0 + tr, y0 + H, back)];
     }
     case 'tube': return [P(z0, y0, { k: 'sharp' }), P(z1, y0, { k: 'sharp' }), P(z1, y0 + H, { k: 'sharp' }), P(z0, y0 + H, { k: 'sharp' })];
     default: // slab
-      return [P(z0, y0, back), P(z1, y0, face), P(z1, y0 + fh, face), P(z1 - nr, y0 + H, top), P(z0 + tr, y0 + H, d.backMount || d.deckMount ? { size: 0.3 } : {})];
+      return [P(z0, y0, back), P(z1, y0, face), P(z1, y0 + fh, face), P(z1 - nr, y0 + H), P(z0 + tr, y0 + H, back)];
   }
 }
 
@@ -60,82 +61,109 @@ function layout(P, ch) {
   const gl = P.grip_len * L, ga = rad(P.grip_angle);
   const gd = clamp(0.17 * L, 0.03, 0.046), gw = clamp(0.65 * W, 0.024, 0.036);
   const pistol = ch.grip === 'pistol', handle = ch.grip === 'handle', inline = ch.grip === 'inline';
-  const joinGap = lang.join === 'blended' ? 0 : lang.join === 'clamped' ? Math.max(0.006, 0.35 * Math.min(gw, gd)) : Math.max(0.003, 0.12 * Math.min(gw, gd));
+  const joinGap = joinGapFor(lang, [gw, gd]);
   const pommel = pistol && lang.detail.medium >= 2 ? 0.006 : 0;
-  const y0 = pistol ? pommel + gl * Math.cos(ga) + joinGap : ch.cell === 'under' ? 0.6 * H * 0.5 : 0;
+  const cellH = 0.3 * H;
+  const y0 = pistol ? pommel + gl * Math.cos(ga) + joinGap : ch.cell === 'under' ? cellH + 0.004 : 0;
   const z0 = -L / 2, z1 = L / 2;
   const fh = tube ? H : clamp(P.nose_h * H, 0.3 * H, H);
   const d = { z0, z1, y0, H, W, fh, rake: lang.rake, L, backMount: ch.cell === 'rear' || ch.screen === 'rear', deckMount: ch.screen === 'top' };
   const poly = bodyPoly(ch, d);
-  const top = (z) => (tube ? y0 + H : sliceY(poly, clamp(z, z0 + 1e-6, z1 - 1e-6))?.[1] ?? y0 + H);
+  const nose = tube ? 0.3 * L : clamp(0.28 * L, 0.03, 0.09);
+  const S = tube ? null : stationsOf(poly, { w: W, plan: lang.plan, nose, lang });
+  // a tube is a straight barrel (mounts sit on it) and a nose cone over the last 30 %
+  const top = (z) => (tube ? y0 + H : S.top(clamp(z, z0, z1)));
   // the flat nose face and the emitter
-  const cornerNose = tube ? 0 : 0.3 * lang.corner.size * Math.min(L, H);
-  const faceR = tube ? H / 2 * (lang.taper < 1 ? Math.sqrt(lang.taper) : 1) - 0.004 : (fh - 2 * cornerNose) / 2 - 0.002;
-  const ye = tube ? y0 + H / 2 : y0 + fh / 2;
-  const er = P.emitter_size * Math.max(0.006, tube ? H / 2 : fh / 2);
+  const E = tube ? null : S.ends.nose;
+  const faceR = tube ? H / 2 * Math.sqrt(lang.taper) - 0.004 : Math.min(E.hi - E.lo, E.w) / 2 - 0.002;
+  const ye = tube ? y0 + H / 2 : (E.lo + E.hi) / 2;
+  const er = P.emitter_size * Math.max(0.006, tube ? H / 2 : Math.min(E.hi - E.lo, E.w) / 2);
   const el = P.emitter_len * L;
   const mountR = ch.emitter === 'dish' ? 0.55 * er : ch.emitter === 'probe' ? 0.6 * er : er;
-  // grip (pistol): parallelogram hanging from the body bottom, top at y0 - joinGap
+  const collarR = Math.min(1.16 * mountR, faceR);
+  // grip (pistol): an oval section raked back, top at gTop (the join fills gTop..y0)
   const zg = z0 + P.grip_at * L;
   const gTop = y0 - joinGap, gBot = gTop - gl * Math.cos(ga), back = gl * Math.sin(ga);
-  const grip = pistol ? [[zg - gd / 2, gTop], [zg + gd / 2, gTop], [zg + gd / 2 - back, gBot], [zg - gd / 2 - back, gBot]] : null;
+  const grip = pistol ? { top: [0, gTop, zg], bottom: [0, gBot, zg - back] } : null;
   // trigger
   const th = clamp(0.4 * (pistol ? gl : 0.06), 0.018, 0.03);
-  const zt = pistol ? zg + gd / 2 + P.trigger_gap : handle ? 0 : zg;
-  // top handle: two posts and a bar
-  const hl = P.handle_len * L, hz0 = clamp(zg - hl / 2, z0 + 0.02, z1 - hl - 0.02), hz1 = hz0 + hl;
+  // the blade keeps clear of the grip join (a band or collar wider than the grip)
+  const collarHalf = gd * 1.06 / 2 * (lang.join === 'blended' ? 1.16 : 1) + (lang.join === 'clamped' ? Math.max(0.004, 0.12 * Math.min(gw, gd)) : lang.join === 'stepped' ? Math.max(0.0025, 0.06 * Math.min(gw, gd)) : 0);
+  const zt = pistol ? Math.max(zg + gd / 2 + P.trigger_gap, zg + collarHalf + 0.0045 + 0.004) : handle ? 0 : zg;
+  // top handle: two flared posts and an oval bar
+  const hl = P.handle_len * L, hz0 = clamp(zg - hl / 2, z0 + 0.02, z1 - nose - hl - 0.004), hz1 = hz0 + hl;
   const post = clamp(0.1 * L, 0.014, 0.024);
-  const barY = Math.max(top(hz0), top(hz1)) + P.handle_h;
+  const barY = Math.max(top(hz0 + post / 2), top(hz1 - post / 2)) + P.handle_h;
   const barT = clamp(0.09 * L, 0.016, 0.026);
   const ztH = hz1 - post - 0.016;
-  // screen: on the straight top deck, clear of its rounded ends (tilted with a sloping deck)
-  const deck = bodyDeck(ch, d), cs = tube ? 0 : 1.15 * (d.deckMount ? 0.3 : 1) * lang.corner.size * Math.min(L, H) + 0.004;
-  const slope = Math.atan2(deck.ya - deck.yb, deck.zb - deck.za), dl = Math.hypot(deck.zb - deck.za, deck.yb - deck.ya);
-  const room = dl - 2 * cs;
+  // screen: a pod on the straight top deck, clear of its ends
+  const deck = bodyDeck(ch, d);
+  if (!tube) { while (deck.za < deck.zb && Math.abs(top(deck.za) - deck.y) > 1e-4) deck.za += 0.001; while (deck.zb > deck.za && Math.abs(top(deck.zb) - deck.y) > 1e-4) deck.zb -= 0.001; }
+  // a top handle's posts take their footprints out of the deck: the screen goes on the longest free stretch
+  if (handle && !tube) {
+    const pw = 1.3 * post + 0.008, cut = [[hz0 - 0.004, hz0 + pw], [hz1 - pw, hz1 + 0.004]];
+    let runs = [[deck.za, deck.zb]];
+    for (const [a, b] of cut) runs = runs.flatMap(([p, q]) => (b <= p || a >= q ? [[p, q]] : [[p, a], [b, q]].filter(([u, v]) => v - u > 1e-4)));
+    const best = runs.sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]))[0] || [deck.za, deck.za];
+    deck.za = best[0]; deck.zb = best[1];
+  }
+  const cs = 0.006;
+  const room = deck.zb - deck.za - 2 * cs;
   const sl = clamp(Math.min(0.32 * L, 0.9 * room), 0.02, 0.09);
-  const ss = cs + sl / 2 + Math.max(0, room - sl) * P.screen_at; // distance along the deck
-  const zs = deck.za + Math.cos(slope) * ss, ysd = deck.ya - Math.sin(slope) * ss;
+  const ss = cs + sl / 2 + Math.max(0, room - sl) * P.screen_at;
+  const zs = deck.za + ss;
+  const flank = (za, zb) => { // the flat band of a flank (conservative: the middle third of the section)
+    if (tube) return null;
+    let lo = -Infinity, hi = Infinity;
+    for (const z of [za, zb, ...S.stations.map((s) => s.z).filter((q) => q > za && q < zb)]) { const s = S.at(z), h = s.hi - s.lo; lo = Math.max(lo, s.lo + 0.34 * h); hi = Math.min(hi, s.hi - 0.34 * h - lang.section.crown * H); }
+    return hi - lo > 0.004 ? { y0: lo, y1: hi } : null;
+  };
   let screen = null;
-  if (ch.screen === 'top') screen = { c: [0, ysd, zs], n: [0, Math.cos(slope), Math.sin(slope)], tilt: slope * 180 / Math.PI, size: [Math.min(0.7 * W, 0.07), sl] };
-  else if (ch.screen === 'rear') screen = { c: [0, y0 + 0.5 * (tube ? H : Math.min(H, top(z0 + 0.001) - y0)), z0], n: [0, 0, -1], size: [0.66 * W, 0.5 * H] };
-  else if (ch.screen === 'side') screen = { c: [-W / 2, y0 + 0.52 * H, z0 + 0.38 * L], n: [-1, 0, 0], size: [0.3 * L, 0.42 * H] };
-  // power cell
-  const cl = P.cell_len * L, chH = 0.6 * H;
-  const cell = ch.cell === 'under' ? box([-0.4 * W, y0 - chH * 0.5, z1 - cl - 0.01], [0.4 * W, y0, z1 - 0.01]) : ch.cell === 'rear' ? box([-0.35 * W, y0 + 0.2 * H, z0 - 0.45 * cl], [0.35 * W, y0 + 0.8 * H, z0]) : null;
+  if (ch.screen === 'top') screen = { c: [0, deck.y, zs], n: [0, 1, 0], size: [Math.min(0.62 * W, 0.07), sl], face: 'top' };
+  else if (ch.screen === 'rear') { const T = tube ? { lo: y0, hi: y0 + H, w: W } : S.ends.tail; screen = { c: [0, (T.lo + T.hi) / 2, z0], n: [0, 0, -1], size: [Math.min(0.66 * W, 0.8 * T.w), Math.min(0.5 * H, 0.8 * (T.hi - T.lo))], face: 'back' }; }
+  const sideFl = ch.screen === 'side' ? flank(z0 + 0.23 * L, z0 + 0.53 * L) : null, sideRoom = tube ? H : sideFl ? sideFl.y1 - sideFl.y0 : 0;
+  if (ch.screen === 'side') { const zc = z0 + 0.38 * L, fl = sideFl; screen = { c: [-W / 2, fl ? (fl.y0 + fl.y1) / 2 : y0 + 0.5 * H, zc], n: [-1, 0, 0], size: [0.3 * L, fl ? Math.min(0.42 * H, fl.y1 - fl.y0) : 0.3 * H], face: 'left' }; }
+  // power cell bay (the sub-assembly's real body is placed at the socket and checked against it)
+  const cl = P.cell_len * L;
+  const bay = ch.cell === 'under' ? box([-0.42 * W, y0 - cellH - 0.003, z1 - nose - cl], [0.42 * W, y0, z1 - nose]) : ch.cell === 'rear' ? box([-0.4 * W, y0 + 0.1 * H, z0 - 0.5 * cl], [0.4 * W, y0 + 0.9 * H, z0]) : null;
+  const sockets = {};
+  if (ch.cell === 'under') sockets.cell_under = { at: [0, y0, (bay.min[2] + bay.max[2]) / 2], look: [0, -1, 0], up: [0, 0, 1], accepts: 'cell' };
+  if (ch.cell === 'rear') { const T = tube ? { lo: y0, hi: y0 + H } : S.ends.tail; sockets.cell_rear = { at: [0, (T.lo + T.hi) / 2, z0], look: [0, 0, -1], up: [0, -1, 0], accepts: 'cell' }; }
   // centre of mass: body, emitter, cell by volume (one density)
   const parts = [[L * H * W * 0.8, (z0 + z1) / 2, y0 + H / 2], [Math.PI * er * er * el, z1 + el / 2, ye]];
-  if (cell) parts.push([(cell.max[0] - cell.min[0]) * (cell.max[1] - cell.min[1]) * (cell.max[2] - cell.min[2]) * 2, (cell.min[2] + cell.max[2]) / 2, (cell.min[1] + cell.max[1]) / 2]);
+  if (bay) parts.push([(bay.max[0] - bay.min[0]) * (bay.max[1] - bay.min[1]) * (bay.max[2] - bay.min[2]) * 2, (bay.min[2] + bay.max[2]) / 2, (bay.min[1] + bay.max[1]) / 2]);
   const m = parts.reduce((s, x) => s + x[0], 0);
   const com = [0, parts.reduce((s, x) => s + x[0] * x[2], 0) / m, parts.reduce((s, x) => s + x[0] * x[1], 0) / m];
   const eye = ch.screen === 'side' ? [-0.4, y0 + H + 0.2, z0 - 0.2] : [0, y0 + H + 0.3, z0 - 0.38];
   const anchors = {
     'grip.web': pistol ? [0, gTop - 0.022 * Math.cos(ga), zg - gd / 2 - 0.022 * Math.sin(ga)] : [0, y0, zg],
-    'trigger.face': [0, (pistol ? gTop : barY) - th * 0.6, handle ? ztH : zt],
+    'trigger.face': [0, (pistol ? y0 : barY) - th * 0.6, handle ? ztH : zt],
     'user.eye': eye, 'screen.centre': screen ? screen.c : [0, y0 + H, 0],
   };
   const boxes = {
     'handle.bar': handle ? box([-post, barY, hz0], [post, barY + barT, hz1]) : box([0, -9, 0], [0, -9, 0]),
-    cell: cell || box([0, -9, 0], [0, -9, 0]),
+    'cell.bay': bay || box([0, -9, 0], [0, -9, 0]),
     'grip.fingers': box([-gw / 2, gTop - 0.75 * gl, zg + gd / 2], [gw / 2, gTop, zt + 0.012]),
   };
   // side zones: what sits on the flanks claims a z range; vents take the first free windows
-  const gz = Math.min(0.42 * L, 0.11), lightZ = z1 - 0.08 * L;
-  const side = [[z0, z0 + 0.06 * L + 0.008], [z1 - 0.1 * L - 0.008, z1]]; // bolts and corners
+  const gz = Math.min(0.42 * L, 0.11), lightZ = z1 - nose - 0.014;
+  const side = [[z0, z0 + 0.06 * L + 0.008], [z1 - nose - 0.006, z1]]; // the tail corner and the tapering nose
   if (inline && !tube) side.push([z0, z0 + 0.03 + gz]);
-  if ((ch.lights || []).length) side.push([lightZ - 0.014 * ch.lights.length - 0.01, lightZ + 0.01]);
-  const rockerZ = inline ? z0 + 0.03 + gz + 0.022 : pistol ? zg + 0.01 : zg;
+  if ((ch.lights || []).length) side.push([lightZ - 0.014 * ch.lights.length - 0.008, lightZ + 0.008]);
+  // the rocker needs a flat band of the flank: from its natural place, the nearest z that has one
+  let rockerZ = inline ? z0 + 0.03 + gz + 0.022 : pistol ? zg + 0.01 : zg;
+  if (ch.trigger === 'rocker' && !tube) for (let k = 0; k < 60; k++) { const z = rockerZ + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.004; if (z - 0.02 > z0 + 0.06 * L && z + 0.02 < z1 - nose && flank(z - 0.016, z + 0.016)) { rockerZ = z; break; } }
   if (ch.trigger === 'rocker') side.push([rockerZ - 0.022, rockerZ + 0.022]);
   if (ch.screen === 'side') side.push([z0 + 0.38 * L - 0.15 * L - 0.006, z0 + 0.38 * L + 0.15 * L + 0.006]);
   const ventPlan = [];
   const hits = (a, b) => side.some(([p, q]) => a < q && b > p);
   (ch.vents || []).forEach((kind, i) => {
     const vl = 0.2 * L;
-    for (let za = z0 + 0.06 * L; za + vl <= z1 - 0.06 * L; za += 0.01 * L) {
+    for (let za = z0 + 0.06 * L; za + vl <= z1 - nose - 0.008; za += 0.01 * L) {
       if (hits(za, za + vl)) continue;
-      const s0 = tube ? [y0, y0 + H] : sliceY(poly, za), s1 = tube ? s0 : sliceY(poly, za + vl);
-      const lo = Math.max(s0[0], s1[0]), hi = Math.min(s0[1], s1[1]), hh = hi - lo;
-      if (hh < 0.02) continue;
-      ventPlan.push({ i, kind, za, zb: za + vl, y: lo + (kind === 'fins' ? 0.5 : 0.2) * hh, h: (kind === 'fins' ? 0.32 : 0.4) * hh });
+      const fl = tube ? { y0: y0 + 0.3 * H, y1: y0 + 0.7 * H } : flank(za, za + vl);
+      if (!fl) continue;
+      ventPlan.push({ i, kind, za, zb: za + vl, y: fl.y0 + 0.08 * (fl.y1 - fl.y0), h: 0.84 * (fl.y1 - fl.y0) });
       side.push([za - 0.006, za + vl + 0.006]);
       break;
     }
@@ -145,12 +173,19 @@ function layout(P, ch) {
   if (pistol) mounts.push([zg - gd / 2 - gl * Math.sin(ga) - 0.01, Math.max(zg + gd / 2, zt + 0.012) + 0.01]);
   if (handle) mounts.push([hz0 - 0.008, hz0 + post + 0.008], [hz1 - post - 0.008, hz1 + 0.008]);
   if (screen && ch.screen === 'top') mounts.push([zs - screen.size[1] / 2 - 0.008, zs + screen.size[1] / 2 + 0.008]);
-  if (cell && ch.cell === 'under') mounts.push([cell.min[2] - 0.008, cell.max[2] + 0.008]);
-  if (ch.trigger === 'button' && !handle) { const zb = pistol ? zg + 0.004 : zg + 0.03; mounts.push([zb - 0.012, zb + 0.012]); }
+  if (bay && ch.cell === 'under') mounts.push([bay.min[2] - 0.008, bay.max[2] + 0.008]);
+  const zb0 = handle ? hz1 - 0.02 : pistol ? zg + 0.004 : zg + 0.03;
+  // on a tube the button keeps off the barrel joints (the rounded rims leave a groove there)
+  // the top button sits on the flat deck (a slope would leave it half sunk, half floating)
+  let zb = !tube && !handle && deck.zb - deck.za > 0.03 ? clamp(zb0, deck.za + 0.012, deck.zb - 0.012) : tube ? clamp(zb0, (inline ? z0 + Math.min(0.42 * L, 0.11) : z0) + 0.025, z1 - nose - 0.025) : zb0;
+  if (screen && ch.screen === 'top' && ch.trigger === 'button' && !handle && Math.abs(zb - zs) < sl / 2 + 0.012) zb = zs - sl / 2 - 0.012 > z0 + 0.02 ? zs - sl / 2 - 0.012 : zs + sl / 2 + 0.012;
+  if (ch.trigger === 'button' && !handle) mounts.push([zb - 0.012, zb + 0.012]);
+  // decks whose top stays flat (no crown): screens, posts, the top button
+  const flat = [...(handle ? [[hz0 - 0.004, hz0 + post + 0.004], [hz1 - post - 0.004, hz1 + 0.004]] : []), ...(screen && ch.screen === 'top' ? [[zs - sl / 2 - 0.004, zs + sl / 2 + 0.004]] : []), ...(ch.trigger === 'button' && !handle ? [[zb - 0.01, zb + 0.01]] : [])];
   return {
-    gz, lightZ, ventPlan, mounts, rockerZ,
-    L, H, W, y0, z0, z1, fh, poly, top, tube, ye, er, el, faceR, mountR, gl, ga, gd, gw, joinGap, pommel, grip, gTop, gBot, zg, th, zt,
-    hz0, hz1, hl, post, barY, barT, ztH, screen, room, cell, com, inline, pistol, handle,
+    gz, lightZ, ventPlan, mounts, rockerZ, nose, flank, flat, zb, S,
+    L, H, W, y0, z0, z1, fh, poly, top, tube, ye, er, el, faceR, mountR, collarR, gl, ga, gd, gw, joinGap, pommel, grip, gTop, gBot, zg, th, zt,
+    hz0, hz1, hl, post, barY, barT, ztH, screen, room, sideRoom, bay, cl, cellH, com, inline, pistol, handle, sockets,
     anchors, boxes, normals: { 'screen.centre': screen ? screen.n : [0, 1, 0] },
   };
 }
@@ -160,113 +195,129 @@ function build(F, P, ch, D) {
   const lang = F.L;
   // --- large forms: the body
   if (D.tube) {
-    const r = H / 2, rTop = r * Math.sqrt(lang.taper);
+    const r = H / 2, rTop = r * Math.sqrt(lang.taper), zn = z1 - D.nose, sides = Math.max(16, lang.sides);
+    let zb = z0;
     if (D.inline) { // a rubber grip section behind the shell
       const gLen = Math.min(0.42 * L, 0.11);
-      F.round('body_grip', { from: [0, ye, z0], axis: 'z', r, len: gLen, kind: 'grip', tier: 'large', sides: Math.max(12, lang.sides) });
-      F.round('body', { from: [0, ye, z0 + gLen], axis: 'z', r, r_top: rTop, len: L - gLen, kind: 'shell', tier: 'large', sides: Math.max(12, lang.sides) });
-    } else F.round('body', { from: [0, ye, z0], axis: 'z', r, r_top: rTop, len: L, kind: 'shell', tier: 'large', sides: Math.max(12, lang.sides) });
+      F.round('body_grip', { from: [0, ye, z0], axis: 'z', r, len: gLen, kind: 'grip', tier: 'large', sides });
+      zb = z0 + gLen;
+    }
+    F.round('body', { from: [0, ye, zb], axis: 'z', r, len: zn - zb, kind: 'shell', tier: 'large', sides });
+    F.round('body_nose', { from: [0, ye, zn], axis: 'z', r, r_top: rTop, len: z1 - zn, kind: lang.panels.split === 'clamshell' ? 'lower' : 'shell', tier: 'large', sides });
   } else {
-    F.housing('body', { poly: D.poly, w: W, stripe: lang.panels.split === 'none' && !D.ventPlan.length, keep: D.mounts });
+    F.housing('body', { poly: D.poly, w: W, nose: D.nose, keep: D.mounts, flat: D.flat });
+  }
+  // --- functional plates first (they claim the flanks before decoration)
+  if (D.screen) {
+    const s = D.screen, [a, b] = s.size;
+    F.pod('screen', { face: s.face, c: s.c, size: [a, b], t: 0.004, kind: 'frame', panel: 'light' });
+  }
+  if (D.inline && !D.tube) {
+    const gz = D.gz, zc = z0 + 0.025 + gz / 2, fl = D.flank(zc - gz / 2, zc + gz / 2);
+    if (fl) for (const side of ['left', 'right']) F.plate(`grip_${side === 'left' ? 'l' : 'r'}`, { face: side, c: [(side === 'left' ? -1 : 1) * W / 2, (fl.y0 + fl.y1) / 2, zc], size: [gz, fl.y1 - fl.y0], t: 0.003, kind: 'grip', tier: 'medium' });
+  }
+  if (ch.trigger === 'rocker') {
+    const fl = D.tube ? null : D.flank(D.rockerZ - 0.016, D.rockerZ + 0.016), hh = fl ? Math.min(0.012, fl.y1 - fl.y0) : 0.012;
+    const yc = fl ? (fl.y0 + fl.y1) / 2 : y0 + 0.6 * H;
+    F.plate('trigger', { face: 'left', c: [D.tube ? -H / 2 : -W / 2, yc, D.rockerZ], size: [0.03, hh], t: 0.004, kind: 'control' });
   }
   // --- grip
   if (D.pistol) {
-    F.piece('grip', D.grip.map(([z, y]) => ({ p: [z, y], k: 'lang', size: 0.6 })), { w: D.gw, kind: 'grip', tier: 'large' });
-    if (D.joinGap > 0) F.join('grip_collar', { at: [0, D.gTop, D.zg], axis: 'y', size: [D.gw, D.gd] });
-    if (D.pommel > 0) {
-      const zb = D.zg - Math.sin(D.ga) * D.gl;
-      F.block('grip_pommel', { w: D.gw + 0.004, h: D.pommel, d: D.gd + 0.006, at: [0, D.gBot - D.pommel, zb], kind: 'trim' });
-    }
+    const g = D.grip, back = g.top[2] - g.bottom[2];
+    F.oval('grip', { at: g.bottom, w: D.gw, d: D.gd, h: D.gTop - D.gBot, scale: [1, 1.06], shift: [0, back], r: 0.46, kind: 'grip', tier: 'large' });
+    F.join('grip_collar', { at: [0, D.gTop, D.zg], axis: 'y', size: [D.gw, D.gd * 1.06], oval: true, flat: !D.tube });
+    if (D.pommel > 0) F.oval('grip_pommel', { at: [0, D.gBot - D.pommel, g.bottom[2]], w: D.gw + 0.004, d: D.gd + 0.006, h: D.pommel, r: 0.42, kind: 'trim', tier: 'medium' });
   } else if (D.handle) {
-    const ph0 = D.barY - D.top(D.hz0 + D.post / 2), ph1 = D.barY - D.top(D.hz1 - D.post / 2);
-    F.block('handle_post_rear', { w: D.post, h: ph0, d: D.post, at: [0, D.top(D.hz0 + D.post / 2), D.hz0 + D.post / 2], kind: 'frame' });
-    F.block('handle_post_front', { w: D.post, h: ph1, d: D.post, at: [0, D.top(D.hz1 - D.post / 2), D.hz1 - D.post / 2], kind: 'frame' });
-    F.block('handle', { w: Math.max(D.post, 0.022), h: D.barT, d: D.hl, at: [0, D.barY, D.hz0 + D.hl / 2], kind: 'grip', tier: 'large' });
-  } else if (!D.tube) {
-    // inline: grip panels on both sides of the rear half
-    const gz = D.gz, gh = 0.5 * Math.min(H, D.fh), zc = z0 + 0.025 + gz / 2;
-    for (const side of ['left', 'right']) F.plate(`grip_${side === 'left' ? 'l' : 'r'}`, { face: side, c: [(side === 'left' ? -1 : 1) * W / 2, y0 + 0.45 * Math.min(H, D.fh), zc], size: [gz, gh], t: 0.003, kind: 'grip' });
+    // flared posts (a fillet into the body) under an oval bar
+    for (const [n, zc] of [['handle_post_rear', D.hz0 + D.post / 2], ['handle_post_front', D.hz1 - D.post / 2]]) {
+      const yb = Math.max(D.top(zc - 0.65 * D.post), D.top(zc), D.top(zc + 0.65 * D.post)) - SINK;
+      F.oval(n, { at: [0, yb, zc], w: D.post * 1.3, d: D.post * 1.3, h: D.barY - yb, scale: 1 / 1.3, r: 0.45, kind: 'frame', tier: 'medium' });
+    }
+    const bw = Math.max(D.post, 0.022), bt = D.barT;
+    const pts = [[-bw / 2, D.barY, { r: 0.45 * Math.min(bw, bt) }], [bw / 2, D.barY, { r: 0.45 * Math.min(bw, bt) }], [bw / 2, D.barY + bt, { r: 0.45 * Math.min(bw, bt) }], [-bw / 2, D.barY + bt, { r: 0.45 * Math.min(bw, bt) }]];
+    F.part({ type: 'shape', name: 'handle', plane: 'xy', points: pts, d: D.hl, at: [0, 0, D.hz0 + D.hl / 2] }, { kind: 'grip', tier: 'large', thin: Math.min(bw, bt) });
   }
-  // --- emitter (the working end)
+  // --- emitter (the working end): a collar where it meets the nose (the language's join), then the head
   const zf = z1, mount = { from: [0, ye, zf], axis: 'z' };
+  const collarL = Math.max(0.003, Math.min(0.012, 0.12 * el));
+  if (lang.join === 'blended') F.round('emitter_collar', { ...mount, r: D.collarR, r_top: D.mountR, len: collarL, kind: 'shell', tier: 'medium' });
+  else F.round('emitter_collar', { ...mount, r: D.collarR, len: collarL, kind: lang.join === 'clamped' ? 'frame' : 'trim', tier: 'medium' });
+  const zh = zf + collarL, head = { from: [0, ye, zh], axis: 'z' }, rest = Math.max(0.008, el - collarL);
   switch (ch.emitter) {
     case 'probe': {
-      const base = Math.max(0.01, 0.22 * el), rod = Math.max(0.0035, 0.16 * er);
-      F.round('emitter', { ...mount, r: D.mountR, r_top: 0.75 * D.mountR, len: base, kind: 'trim', tier: 'large' });
-      const rl = Math.max(0.01, el - base - 0.012); // the tip always sits after the rod
-      F.round('emitter_probe', { from: [0, ye, zf + base], axis: 'z', r: rod, len: rl, kind: 'frame' });
-      F.round('emitter_tip', { from: [0, ye, zf + base + rl], axis: 'z', r: 1.5 * rod, r_top: 0.6 * rod, len: 0.012, kind: 'control', tier: 'small' });
+      const base = Math.max(0.008, 0.22 * rest), rod = Math.max(0.0035, 0.16 * er);
+      F.round('emitter', { ...head, r: D.mountR, r_top: 0.75 * D.mountR, len: base, kind: 'trim', tier: 'large' });
+      const rl = Math.max(0.01, rest - base - 0.012);
+      F.round('emitter_probe', { from: [0, ye, zh + base], axis: 'z', r: rod, len: rl, kind: 'frame' });
+      F.round('emitter_tip', { from: [0, ye, zh + base + rl], axis: 'z', r: 1.5 * rod, r_top: 0.6 * rod, len: 0.012, kind: 'control', tier: 'small' });
       break;
     }
     case 'dish': {
-      const dl = Math.max(0.012, 0.55 * el);
-      F.round('emitter', { ...mount, r: D.mountR, r_top: 1.15 * er, len: dl, kind: 'trim', tier: 'large' });
-      F.round('emitter_core', { from: [0, ye, zf + dl], axis: 'z', r: 0.55 * er, len: 0.003, kind: 'light', tier: 'small' });
+      const dl = Math.max(0.012, 0.55 * rest);
+      F.round('emitter', { ...head, r: D.mountR, r_top: 1.15 * er, len: dl, kind: 'trim', tier: 'large' });
+      F.round('emitter_core', { from: [0, ye, zh + dl], axis: 'z', r: 0.55 * er, len: F.proud, kind: 'light', tier: 'small' });
       break;
     }
     case 'prongs': {
-      const bl = Math.max(0.01, 0.3 * el), off = 0.62 * er, pr = Math.max(0.003, 0.18 * er);
-      F.block('emitter', { w: 2 * er, h: 1.3 * er, d: bl, at: [0, ye - 0.65 * er, zf + bl / 2], kind: 'trim', tier: 'large' });
-      for (const s of [-1, 1]) F.round(`emitter_prong_${s < 0 ? 'l' : 'r'}`, { from: [s * off, ye, zf + bl], axis: 'z', r: pr, r_top: 0.6 * pr, len: Math.max(0.012, el - bl), kind: 'frame' });
-      F.round('emitter_core', { from: [0, ye, zf + bl], axis: 'z', r: 0.3 * er, len: 0.006, kind: 'light', tier: 'small' });
+      // prongs and core never touch: core 0.22, prongs 0.2 of the mount radius, a gap between
+      const bl = Math.max(0.01, 0.3 * rest), m = D.mountR, cr = Math.max(0.002, 0.22 * m), pr = Math.max(0.003, Math.min(0.18 * er, 0.2 * m)), off = Math.max(Math.min(0.62 * er, 0.8 * m - pr), cr + pr + 0.0012);
+      const bw = 2 * Math.max(0.8 * m, off + pr + 0.001), bh = Math.max(1.2 * m, 2 * pr + 0.004);
+      F.block('emitter', { w: bw, h: bh, d: bl, at: [0, ye - bh / 2, zh + bl / 2], kind: 'trim', tier: 'large' });
+      for (const s of [-1, 1]) F.round(`emitter_prong_${s < 0 ? 'l' : 'r'}`, { from: [s * off, ye, zh + bl], axis: 'z', r: pr, r_top: 0.6 * pr, len: Math.max(0.012, rest - bl), kind: 'frame' });
+      F.round('emitter_core', { from: [0, ye, zh + bl], axis: 'z', r: cr, len: 0.006, kind: 'light', tier: 'small' });
       break;
     }
     default: { // lens
-      const ll = Math.max(0.01, 0.6 * el), ring = lang.detail.medium >= 2 ? Math.max(0.004, 0.22 * ll) : 0;
-      F.round('emitter', { ...mount, r: er, len: ll - ring, kind: 'trim', tier: 'large' });
-      if (ring) F.round('emitter_ring', { from: [0, ye, zf + ll - ring], axis: 'z', r: er * 1.1, len: ring, kind: 'control', tier: 'medium' });
-      F.round('emitter_lens', { from: [0, ye, zf + ll], axis: 'z', r: 0.72 * er, len: 0.003, kind: 'glass', tier: 'small' });
+      const ll = Math.max(0.01, 0.6 * rest), ring = lang.detail.medium >= 2 ? Math.max(0.004, 0.22 * ll) : 0;
+      F.round('emitter', { ...head, r: er, len: ll - ring, kind: 'trim', tier: 'large' });
+      if (ring) F.round('emitter_ring', { from: [0, ye, zh + ll - ring], axis: 'z', r: er * 1.1, len: ring, kind: 'control', tier: 'medium' });
+      F.round('emitter_lens', { from: [0, ye, zh + ll], axis: 'z', r: 0.72 * er, len: F.proud, kind: 'glass', tier: 'small' });
     }
   }
   F.socket('emit', [0, ye, zf + el], [0, 0, 1]);
   // --- trigger
-  const ty = D.pistol ? D.gTop : D.barY;
+  const ty = D.pistol ? y0 : D.barY; // a pistol blade hangs from the body (the grip join is behind it)
   if (ch.trigger === 'blade' && (D.pistol || D.handle)) {
     const td = 0.009, tz = D.handle ? D.ztH : D.zt;
     F.piece('trigger', [{ p: [tz - td / 2, ty], k: 'soft' }, { p: [tz + td / 2, ty], k: 'soft' }, { p: [tz + td / 2 - 0.004, ty - D.th], k: 'lang', size: 2 }, { p: [tz - td / 2 - 0.006, ty - D.th * 0.85], k: 'lang', size: 2 }], { w: 0.008, kind: 'control', tier: 'medium', extra: { pivot: [0, ty, tz] } });
-  } else if (ch.trigger === 'rocker') {
-    const side = D.tube ? -H / 2 : -W / 2, zc = D.rockerZ;
-    F.plate('trigger', { face: 'left', c: [side, y0 + 0.6 * H, zc], size: [0.03, 0.012], t: 0.004, kind: 'control' });
-  } else {
-    const zb = D.handle ? D.hz1 - 0.02 : D.pistol ? D.zg + 0.004 : D.zg + 0.03;
-    const yb = D.handle ? D.barY + D.barT : D.top(zb);
-    F.round('trigger', { from: [0, yb, zb], axis: 'y', r: 0.0065, len: 0.004, kind: 'control', tier: 'medium' });
+  } else if (ch.trigger !== 'rocker') {
+    const zb = D.zb, yb = D.handle ? D.barY + D.barT : D.top(zb);
+    F.round('trigger', { from: [0, yb - (D.handle ? SINK : 0), zb], axis: 'y', r: 0.0065, len: 0.004 + (D.handle ? SINK : 0), kind: 'control', tier: 'medium' });
   }
   F.socket('grip', D.pistol ? [0, (D.gTop + D.gBot) / 2, D.zg - Math.sin(D.ga) * D.gl / 2] : D.handle ? [0, D.barY + D.barT / 2, (D.hz0 + D.hz1) / 2] : [0, y0 + H / 2, D.zg], [0, 0, 1]);
-  // --- screen
-  if (D.screen) {
-    const s = D.screen, [a, b] = s.size, bt = 0.003;
-    const face = s.n[1] > 0.5 ? 'top' : s.n[2] < -0.5 ? 'back' : 'left';
-    const tilt = s.tilt || 0;
-    F.plate('screen_bezel', { face, c: s.c, size: [a, b], t: bt, kind: 'frame', tilt });
-    const c2 = face === 'top' ? [s.c[0], s.c[1] + bt * s.n[1], s.c[2] + bt * s.n[2]] : face === 'back' ? [s.c[0], s.c[1], s.c[2] - bt] : [s.c[0] - bt, s.c[1], s.c[2]];
-    F.plate('screen', { face, c: c2, size: [a - 0.008, b - 0.008], t: 0.0015, kind: 'light', tilt });
-  }
-  // --- power cell
-  if (D.cell) {
-    const c = D.cell, w = c.max[0] - c.min[0], h = c.max[1] - c.min[1], d = c.max[2] - c.min[2];
-    F.block('cell', { w, h, d, at: [0, c.min[1], c.min[2] + d / 2], kind: 'secondary', tier: 'large' });
-    F.ribs('cell_band', { face: 'right', x: w / 2, y: c.min[1] + 0.2 * h, z0: c.min[2] + 0.15 * d, z1: c.max[2] - 0.15 * d, h: 0.6 * h, count: 2, kind: 'control' });
-  }
-  // --- vents (repeatable) and lights (small tier), in the side zones planned before the body
+  // --- vents (repeatable): sunk grilles (slats) or proud fins, in the side zones planned before the body
   for (const v of D.ventPlan) for (const side of ch.screen === 'side' ? ['right'] : ['left', 'right']) {
-    const x = (side === 'left' ? -1 : 1) * (D.tube ? H / 2 * 0.98 : W / 2);
-    F.ribs(`vent${v.i + 1}_${side === 'left' ? 'l' : 'r'}`, { face: side, x, y: v.y, z0: v.za, z1: v.zb, h: v.h, count: v.kind === 'fins' ? 6 : 4, t: v.kind === 'fins' ? 0.004 : 0.0025 });
+    const s = side === 'left' ? -1 : 1, x = s * (D.tube ? H / 2 * 0.98 : W / 2), tag = `vent${v.i + 1}_${side === 'left' ? 'l' : 'r'}`;
+    if (v.kind === 'slats' && !D.tube) F.grille(tag, { face: side, c: [x, v.y + v.h / 2, (v.za + v.zb) / 2], size: [v.zb - v.za, v.h], slots: 3 + F.density('small', 1) });
+    else F.ribs(tag, { face: side, x, y: v.y, z0: v.za, z1: v.zb, h: v.h, count: v.kind === 'fins' ? 6 : 4, t: v.kind === 'fins' ? 0.004 : 0.0025 });
   }
+  // --- status lights (small tier) on the left flank behind the nose taper, claimed
   (ch.lights || []).forEach((_, i) => {
-    // on the left flank near the nose, at mid-height of the body there (flat on every body)
-    const z = D.lightZ - i * 0.014, s = D.tube ? null : sliceY(D.poly, z), yl = D.tube ? ye : (s[0] + s[1]) / 2;
-    const xl = D.tube ? -((H / 2) * (1 - (1 - Math.sqrt(lang.taper)) * (z - z0) / L) - 0.0008) : -W / 2;
-    F.round(`light${i + 1}`, { from: [xl, yl, z], axis: '-x', r: 0.0035, len: 0.0025, kind: 'light', tier: 'small', sides: 8 });
-  });  // --- fasteners on the body side (industrial / angular)
-  if (!D.tube) F.fasteners('bolt', { face: 'right', points: [[W / 2, y0 + 0.2 * H, z0 + 0.06 * L], [W / 2, y0 + 0.2 * H, z1 - 0.1 * L], [W / 2, y0 + 0.75 * Math.min(H, D.fh), z1 - 0.1 * L], [W / 2, y0 + 0.75 * H, z0 + 0.06 * L]] });
+    const z = D.lightZ - i * 0.014;
+    if (D.tube) { F.fasteners(`light${i + 1}`, { face: 'left', points: [[-H / 2, ye, z]], r: 0.0035, t: 0.0025, kind: 'light', all: true, tier: 'small' }); return; }
+    const fl = D.flank(z - 0.004, z + 0.004);
+    if (fl) F.fasteners(`light${i + 1}`, { face: 'left', points: [[-W / 2, (fl.y0 + fl.y1) / 2, z]], r: 0.0035, t: 0.0025, kind: 'light', all: true, tier: 'small' });
+  });
+  // --- fasteners: a row along the lower flank edge (the language's small detail decides how many)
+  if (!D.tube) {
+    const fl = D.flank(z0 + 0.06 * L + 0.01, z1 - D.nose - 0.01);
+    if (fl) F.fastenerRow('bolt', { face: 'right', from: [W / 2, fl.y0 + 0.004, z0 + 0.06 * L + 0.012], to: [W / 2, fl.y0 + 0.004, z1 - D.nose - 0.012], count: 4 });
+  }
+  // --- a cable from the cell to the body (industrial: exposed services)
+  if (D.bay && ch.cell === 'rear' && lang.detail.small >= 3 && !D.tube) {
+    const cb = D.boxes['cell.body'], bx = cb.max[0], yc = (cb.min[1] + cb.max[1]) / 2, zc = (cb.min[2] + cb.max[2]) / 2;
+    // from the tail face beside the cell (the flanks keep their details) into the cell's side
+    const T = D.S.ends.tail, xa = Math.min(0.44 * W, W / 2 - 0.006);
+    if (xa > bx + 0.008) F.cable('cell_cable', { a: [xa, (T.lo + T.hi) / 2, z0], na: [0, 0, -1], b: [bx, yc, zc], nb: [1, 0, 0], r: 0.0025, sag: 0.004 });
+  }
 }
 
 export default {
   id: 'handheld',
-  version: 1,
+  version: 2,
   about: 'handheld device or tool: scanner, multitool, meter, cutter (about 0.15-0.32 m long)',
   class: 'hero_prop',
+  classes: ['hero_prop', 'fp_weapon'],
   drive: 'length',
   slots: {
     body: { decide: 'required', about: 'the housing silhouette', options: { slab: 'flat-sided block, raked nose', wedge: 'tall tail sloping to a low nose', hump: 'low nose deck, raised rear', tube: 'round barrel body' } },
@@ -274,8 +325,14 @@ export default {
     emitter: { decide: 'required', about: 'the working end', options: { lens: 'round lens in a collar', probe: 'thin rod with a tip', dish: 'flared cone', prongs: 'twin prongs with a core' } },
     screen: { decide: 'free', optional: true, about: 'display', options: { top: 'on the top deck', rear: 'on the back face', side: { about: 'on the left side', excludes: { grip: ['inline'] } } } },
     trigger: { decide: 'free', about: 'the control', options: { blade: { about: 'finger trigger', needs: { grip: ['pistol', 'handle'] } }, button: 'thumb button', rocker: { about: 'side rocker', excludes: { screen: ['side'] } } } },
-    cell: { decide: 'free', optional: true, about: 'power cell', options: { under: { about: 'slung under the nose', excludes: { body: ['tube'] } }, rear: { about: 'on the back', excludes: { screen: ['rear'] } } } },
-    vents: { decide: 'free', repeat: [0, 2], about: 'vent groups on both sides', options: { slats: 'low slots', fins: 'cooling fins' } },
+    cell: {
+      decide: 'free', optional: true, about: 'power cell (a power_cell sub-assembly)',
+      options: {
+        under: { about: 'slung under the nose', excludes: { body: ['tube'] }, sub: { archetype: 'power_cell', socket: 'cell_under', drive: (P, X) => ({ length: X.cl, width: 0.8 * X.W / X.cl, height: X.cellH / X.cl }) } },
+        rear: { about: 'on the back', excludes: { screen: ['rear'] }, sub: { archetype: 'power_cell', socket: 'cell_rear', drive: (P, X) => ({ length: 0.7 * X.H, width: 0.72 * X.W / (0.7 * X.H), height: 0.45 * X.cl / (0.7 * X.H) }) } },
+      },
+    },
+    vents: { decide: 'free', repeat: [0, 2], about: 'vent groups on both sides', options: { slats: 'sunk grille', fins: 'cooling fins' } },
     lights: { decide: 'free', repeat: [0, 3], about: 'status lights', options: { led: 'small glowing dot' } },
   },
   params: {
@@ -301,9 +358,12 @@ export default {
     { id: 'fist', kind: 'value', about: 'an inline body fits a fist (largest section side)', when: (ch) => ch.grip === 'inline', slots: ['grip', 'body'], free: ['height', 'width', 'length'], min: 0.02, max: 0.07, unit: 'm', value: (D) => Math.max(D.H, D.W) },
     { id: 'emitter_fit', kind: 'value', about: 'the emitter mount fits the flat nose face (spare radius)', slots: ['emitter', 'body'], free: ['emitter_size', 'nose_h', 'height'], min: 0, unit: 'm', value: (D) => D.faceR - D.mountR },
     { id: 'screen_sight', kind: 'sight', about: 'the screen faces the eye and nothing blocks it', when: (ch) => ch.screen !== 'none', slots: ['screen', 'grip'], eye: 'user.eye', target: 'screen.centre', block: ['handle.bar'], max: 65, free: ['screen_at', 'handle_len'] },
+    { id: 'screen_side_room', kind: 'value', about: 'the flank is tall enough for a side screen (flat band height)', when: (ch) => ch.screen === 'side', slots: ['screen', 'body'], free: ['height', 'nose_h', 'length'], min: 0.016, unit: 'm', value: (D) => D.sideRoom },
     { id: 'screen_room', kind: 'value', about: 'the top deck is long enough for a screen (straight deck length)', when: (ch) => ch.screen === 'top', slots: ['screen', 'body'], free: ['length', 'height'], min: 0.035, unit: 'm', value: (D) => D.room },
     { id: 'balance', kind: 'value', about: 'the mass sits over the hand (centre of mass to grip, x length)', when: (ch) => ch.grip === 'pistol', slots: ['grip', 'emitter', 'cell'], free: ['grip_at', 'emitter_len'], min: 0, max: 0.3, unit: 'x length', value: (D) => Math.abs(D.com[2] - D.zg) / D.L },
-    { id: 'finger_room', kind: 'clearance', about: 'the fingers clear an under-slung cell', when: (ch) => ch.grip === 'pistol' && ch.cell === 'under', slots: ['cell', 'grip'], a: 'cell', b: 'grip.fingers', min: 0.012, free: ['cell_len', 'trigger_gap'] },
+    // across the sub-assembly boundary: the real cell body (cell.body, from power_cell) against the fingers
+    { id: 'finger_room', kind: 'clearance', about: 'the fingers clear an under-slung cell', when: (ch) => ch.grip === 'pistol' && ch.cell === 'under', slots: ['cell', 'grip'], a: 'cell.body', b: 'grip.fingers', min: 0.012, free: ['cell_len', 'trigger_gap', 'grip_at'] },
+    { id: 'cell_fit', kind: 'fit', about: 'the power cell fits its bay', when: (ch) => ch.cell === 'under' || ch.cell === 'rear', slots: ['cell'], a: 'cell.body', b: 'cell.bay', min: 0, free: ['cell_len', 'height', 'width'] },
   ],
   example: { language: 'angular', body: 'slab', grip: 'pistol', emitter: 'lens' },
   layout,

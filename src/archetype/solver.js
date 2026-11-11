@@ -95,54 +95,117 @@ const snap = (spec, v) => {
 
 /**
  * Solve. params: {id: {min, max, step?}}; P0: starting values; fixed: Set of ids the agent set (never
- * moved); constraints: the active ones; layout(P) -> layout. -> {P, moved:[{param, from, to, for}],
- * failures:[{id, about, value, min, max, unit}]}
+ * moved); constraints: the active ones (soft:true = tried, never a failure); layout(P) -> layout.
+ * Stages, all deterministic (fixed orders, fixed grids, ties go to the smaller move):
+ *   1. repair one constraint at a time by the least move of one free number that breaks nothing else;
+ *   2. joint descent: every free number, coordinate by coordinate, minimising the total violation;
+ *   3. bounded backtracking: grids over pairs, then triples, of the free numbers of the failing
+ *      constraints and of the constraints that share a number with them (several numbers move
+ *      together); the satisfying point nearest the start wins; then stage 1 again to tidy up.
+ * -> {P, moved:[{param, from, to, for}], failures:[{id, about, value, min, max, unit}], soft:[ids missed]}
  */
 export function solve({ params, P0, fixed, constraints, layout, passes = 6, samples = 48 }) {
-  const P = { ...P0 };
-  const errs = (Q) => { const L = layout(Q); return constraints.map((c) => { const m = measure(c, L, Q); return { m, e: outside(m), n: outside(m) / scaleOf(m) }; }); };
+  let P = { ...P0 };
+  const errs = (Q) => { const L = layout(Q); return constraints.map((c) => { const m = measure(c, L, Q); const e = outside(m); return { m, e, n: e / scaleOf(m) * (c.soft ? 0.1 : 1) }; }); };
   const why = new Map(); // param -> constraint id that moved it last
-  for (let pass = 0; pass < passes; pass++) {
-    let changed = false, ok = true;
-    for (let ci = 0; ci < constraints.length; ci++) {
-      const c = constraints[ci];
-      const cur = errs(P);
-      if (cur[ci].e <= EPS) continue;
-      ok = false;
-      const others = (E) => E.reduce((s, x, i) => (i === ci ? s : s + x.n), 0);
-      const base = others(cur);
-      let best = null, partial = null;
-      for (const p of c.free || []) {
-        if (fixed.has(p) || !params[p]) continue;
-        const spec = params[p], span = spec.max - spec.min || 1;
-        const feasible = (v) => { const E = errs({ ...P, [p]: v }); return E[ci].e <= EPS && others(E) <= base + EPS ? E : null; };
-        let near = null;
-        for (let s = 0; s <= samples; s++) {
-          const v = snap(spec, spec.min + span * s / samples);
-          const E = errs({ ...P, [p]: v });
-          if (E[ci].e <= EPS && others(E) <= base + EPS) { if (!near || Math.abs(v - P[p]) < Math.abs(near - P[p])) near = v; }
-          else { const score = E[ci].n + others(E); if (!partial || score < partial.score - EPS) partial = { p, v, score }; }
+  const hardBad = (E) => E.some((x, i) => x.e > EPS && !constraints[i].soft);
+  const hardTotal = (E) => E.reduce((s, x, i) => s + (constraints[i].soft ? 0 : x.n), 0);
+  const total = (E) => E.reduce((s, x) => s + x.n, 0);
+  const usable = (p) => !fixed.has(p) && params[p];
+  const repair = () => {
+    for (let pass = 0; pass < passes; pass++) {
+      let changed = false, ok = true;
+      for (let ci = 0; ci < constraints.length; ci++) {
+        const c = constraints[ci];
+        const cur = errs(P);
+        if (cur[ci].e <= EPS) continue;
+        ok = false;
+        const others = (E) => E.reduce((s, x, i) => (i === ci ? s : s + x.n), 0);
+        const base = others(cur);
+        let best = null, partial = null;
+        for (const p of c.free || []) {
+          if (!usable(p)) continue;
+          const spec = params[p], span = spec.max - spec.min || 1;
+          const feasible = (v) => { const E = errs({ ...P, [p]: v }); return E[ci].e <= EPS && others(E) <= base + EPS ? E : null; };
+          let near = null;
+          for (let s = 0; s <= samples; s++) {
+            const v = snap(spec, spec.min + span * s / samples);
+            const E = errs({ ...P, [p]: v });
+            if (E[ci].e <= EPS && others(E) <= base + EPS) { if (near === null || Math.abs(v - P[p]) < Math.abs(near - P[p])) near = v; }
+            else { const score = E[ci].n + others(E); if (!partial || score < partial.score - EPS) partial = { p, v, score }; }
+          }
+          if (near === null) continue;
+          // refine toward the current value (the feasible set next to it is an interval)
+          let a = P[p], b = near;
+          if (!spec.step) for (let k = 0; k < 24; k++) { const m = (a + b) / 2; if (feasible(m)) b = m; else a = m; }
+          b = snap(spec, b);
+          if (!feasible(b)) b = near;
+          const d = Math.abs(b - P[p]) / span;
+          if (!best || d < best.d - EPS) best = { p, v: b, d };
         }
-        if (near === null) continue;
-        // refine toward the current value (the feasible set next to it is an interval)
-        let a = P[p], b = near;
-        if (!spec.step) for (let k = 0; k < 24; k++) { const m = (a + b) / 2; if (feasible(m)) b = m; else a = m; }
-        b = snap(spec, b);
-        if (!feasible(b)) b = near;
-        const d = Math.abs(b - P[p]) / span;
-        if (!best || d < best.d - EPS) best = { p, v: b, d };
+        if (best) { P[best.p] = best.v; why.set(best.p, c.id); changed = true; }
+        else if (partial && partial.score < cur[ci].n + others(cur) - 1e-4) { P[partial.p] = partial.v; why.set(partial.p, c.id); changed = true; }
       }
-      if (best) { P[best.p] = best.v; why.set(best.p, c.id); changed = true; }
-      else if (partial && partial.score < cur[ci].n + others(cur) - 1e-4) { P[partial.p] = partial.v; why.set(partial.p, c.id); changed = true; }
+      if (ok || !changed) break;
     }
-    if (ok || !changed) break;
+  };
+  repair();
+  // 2. joint descent over every free number the constraints name
+  if (hardBad(errs(P))) {
+    const free = [...new Set(constraints.flatMap((c) => c.free || []))].filter(usable);
+    for (let sweep = 0; sweep < 8; sweep++) {
+      let improved = false;
+      for (const p of free) {
+        const spec = params[p], span = spec.max - spec.min || 1, cur = total(errs(P));
+        let bestV = P[p], bestT = cur;
+        for (let s = 0; s <= 32; s++) {
+          const v = snap(spec, spec.min + span * s / 32), t = total(errs({ ...P, [p]: v }));
+          if (t < bestT - 1e-9 || (Math.abs(t - bestT) <= 1e-9 && Math.abs(v - P[p]) < Math.abs(bestV - P[p]))) { bestT = t; bestV = v; }
+        }
+        if (bestT < cur - 1e-9) { P[p] = bestV; why.set(p, why.get(p) ?? 'joint'); improved = true; }
+      }
+      if (!improved || !hardBad(errs(P))) break;
+    }
+    if (hardBad(errs(P))) repair();
+  }
+  // 3. bounded backtracking: pairs, then triples, on grids; the satisfying point nearest the start wins
+  for (const k of [2, 3]) {
+    const E = errs(P);
+    if (!hardBad(E)) break;
+    const bad = constraints.filter((c, i) => E[i].e > EPS && !c.soft);
+    const near1 = new Set(bad.flatMap((c) => c.free || []));
+    const ring = constraints.filter((c) => (c.free || []).some((p) => near1.has(p)));
+    const S = [...new Set([...bad, ...ring].flatMap((c) => c.free || []))].filter(usable);
+    if (S.length < k) continue;
+    const g = k === 2 ? 12 : 6;
+    const dist = (Q) => S.reduce((s, p) => s + Math.abs(Q[p] - P0[p]) / ((params[p].max - params[p].min) || 1), 0);
+    let best = { t: hardTotal(E), d: Infinity, Q: null };
+    const combos = [];
+    for (let i = 0; i < S.length; i++) for (let j = i + 1; j < S.length; j++) {
+      if (k === 2) combos.push([S[i], S[j]]); else for (let l = j + 1; l < S.length; l++) combos.push([S[i], S[j], S[l]]);
+    }
+    for (const ps of combos) {
+      const steps = ps.map((p) => Array.from({ length: g + 1 }, (_, s) => snap(params[p], params[p].min + (params[p].max - params[p].min) * s / g)));
+      const walk = (idx, Q) => {
+        if (idx === ps.length) {
+          const t = hardTotal(errs(Q)), d = dist(Q);
+          if (t < best.t - 1e-9 || (t <= best.t + 1e-9 && d < best.d - 1e-9)) best = { t, d, Q: { ...Q }, ps };
+          return;
+        }
+        for (const v of steps[idx]) { Q[ps[idx]] = v; walk(idx + 1, Q); }
+      };
+      walk(0, { ...P });
+    }
+    if (!best.Q) continue;
+    P = best.Q; for (const p of best.ps) why.set(p, bad[0].id);
+    repair();
   }
   const fin = errs(P);
-  const failures = constraints.map((c, i) => ({ c, ...fin[i] })).filter((x) => x.e > EPS).map(({ c, m }) => ({ id: c.id, about: c.about, value: m.value, min: m.min, max: m.max, unit: m.unit }));
+  const failures = constraints.map((c, i) => ({ c, ...fin[i] })).filter((x) => x.e > EPS && !x.c.soft).map(({ c, m }) => ({ id: c.id, about: c.about, value: m.value, min: m.min, max: m.max, unit: m.unit }));
+  const soft = constraints.filter((c, i) => c.soft && fin[i].e > EPS).map((c) => c.id);
   const moved = Object.keys(P0).filter((k) => Math.abs(P[k] - P0[k]) > 1e-9).map((k) => ({ param: k, from: P0[k], to: P[k], for: why.get(k) }));
-  return { P, moved, failures };
+  return { P, moved, failures, soft };
 }
-
 /**
  * Nearest values of a fixed param that let every constraint be met (the others free params re-solved).
  * -> value | null. Scans the range from the current value outwards.

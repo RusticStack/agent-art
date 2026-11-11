@@ -59,13 +59,14 @@ export function validate(a = {}) {
   const spec = ACTIONS.find((x) => x.action === a.action);
   if (!spec) {
     const soon = RESERVED.includes(a.action) ? ` ("${a.action}" is planned, not available yet)` : '';
-    throw new Error(`art_asset: ${a.action === undefined ? 'action is required' : `unknown action ${JSON.stringify(a.action)}`}${soon} (actions: ${ACTION_NAMES.join(', ')})`);
+    const hint = a.action === 'archetype' ? '; to build a model from an archetype: {action:"design", name, archetype, choices} (options lists the archetypes)' : '';
+    throw new Error(`art_asset: ${a.action === undefined ? 'action is required' : `unknown action ${JSON.stringify(a.action)}`}${soon}${hint} (actions: ${ACTION_NAMES.join(', ')})`);
   }
   const takes = [...Object.keys(spec.params), ...Object.keys(spec.extra || {})];
   for (const [k, v] of Object.entries(a)) {
     if (k === 'action' || v === undefined) continue;
     const p = spec.params[k] ?? spec.extra?.[k];
-    if (!p) throw new Error(`art_asset ${spec.action}: unknown argument "${k}" (${spec.action} takes: ${takes.join(', ')})`);
+    if (!p) throw new Error(`art_asset ${spec.action}: unknown argument "${k}" (${spec.action} takes: ${takes.join(', ')}${spec.extra ? `; ${Object.keys(spec.extra).join(', ')} are explained in art_help {topic:"3d", section:"design"}` : ''})`);
     if (!typeOk(p, v)) throw new Error(`art_asset ${spec.action}: ${k} must be ${describe(p)}${p.description ? ` (${p.description})` : ''}`);
     if (p.items && Array.isArray(v) && v.some((x) => !typeOk(p.items, x))) throw new Error(`art_asset ${spec.action}: ${k} must be an array of ${describe(p.items)}`);
     if (p.minimum !== undefined && v < p.minimum) throw new Error(`art_asset ${spec.action}: ${k} must be >= ${p.minimum}`);
