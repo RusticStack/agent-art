@@ -994,6 +994,7 @@ const NO_TWIN = {
   model_remesh: 'covered by model_boolean', model_decimate: 'covered by model_boolean', model_cluster_lod: 'units args (same numbers in both styles) like model_visibility',
   model_walk_check: 'covered by model_generate (interior walk_check in the interior test)',
   model_check: 'needs an fp arms rig + gun; both go through unitDef in holdSetup, the same path model_render hold uses',
+  project_review: 'G1: a project name, a page offset, model names (the style check inside is twinned in test/projectstyle.test.js)', project_brief: 'G1: a project name (no model args)', project_update: 'G1: project fields only; models are read to count role-colour users when the style is removed', project_delete: 'G1: a project name; models are read to count role-colour users',
 };
 
 test('registry discovery: every model op, its args and its definition reads are classified', () => {

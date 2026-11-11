@@ -1,0 +1,8 @@
+{"action":"create","name":"scout_drone","style":"smooth","class":"prop","unwrap":false,"origin":"bottom","parts":[
+ {"type":"box","name":"core","w":0.5,"h":0.18,"d":0.5,"at":[0,0.35,0],"texture":"#4a5260"},
+ {"type":"cylinder","name":"rotor_ring","r":0.16,"h":0.04,"segments":24,"at":[0.38,0.42,0.38],"texture":"#2b2f36","array":{"count":4,"rotate":[0,90,0],"about":[0,0,0]}},
+ {"type":"box","name":"arm","w":0.6,"h":0.04,"d":0.06,"at":[0.2,0.4,0.2],"rotate":[0,45,0],"texture":"#6b7480","array":{"count":4,"rotate":[0,90,0],"about":[0,0,0]}},
+ {"type":"cylinder","name":"eye","r":0.07,"h":0.08,"rotate":[90,0,0],"at":[0,0.33,0.27],"texture":"#ff2a2a"},
+ {"type":"greeble","name":"top_greebles","w":0.44,"d":0.44,"at":[0,0.44,0],"density":0.8,"size":[0.03,0.08],"height":[0.01,0.04],"seed":7,"color":"#3a404a"},
+ {"type":"box","name":"leg","w":0.03,"h":0.26,"d":0.03,"at":[0.18,0.13,0.18],"texture":"#2b2f36","bevel":0,"array":{"count":4,"rotate":[0,90,0],"about":[0,0,0]}}
+]}

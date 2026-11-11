@@ -66,11 +66,12 @@ const r0 = (v) => Math.round(v);
  * spine?, tips?, cowls?, contrast?:"check"|"accept"}. A string that is not a scheme name (a template's
  * livery canvas) counts as none.
  */
-export function liveryOf(livery) {
+export function liveryOf(livery, project = null) {
   const o = livery && typeof livery === 'object' && !Array.isArray(livery) ? livery : typeof livery === 'string' && SCHEMES[livery] ? { scheme: livery } : {};
-  const scheme = o.scheme ?? 'ivory';
-  if (!SCHEMES[scheme]) throw new Error(`livery scheme "${scheme}" is unknown: ${SCHEME_NAMES.join('|')} (or give the roles: livery:{base:"#dcd8cc", secondary, accent, marking, emissive})`);
-  const roles = { ...SCHEMES[scheme] };
+  // G1: in a styled art_project the project's roles (its livery applied) are the default; a named scheme and explicit role values still win
+  const scheme = o.scheme ?? (project ? 'project' : 'ivory');
+  if (!SCHEMES[scheme] && scheme !== 'project') throw new Error(`livery scheme "${scheme}" is unknown: ${SCHEME_NAMES.join('|')} (or give the roles: livery:{base:"#dcd8cc", secondary, accent, marking, emissive})`);
+  const roles = scheme === 'project' ? Object.fromEntries(ROLES.map((k) => [k, project[k] ?? SCHEMES.ivory[k]])) : { ...SCHEMES[scheme] };
   for (const k of ROLES) if (o[k] !== undefined) {
     if (typeof o[k] !== 'string' || !HEX.test(o[k])) throw new Error(`livery ${k} must be a colour "#rrggbb", got ${JSON.stringify(o[k])}`);
     roles[k] = o[k].toLowerCase();
@@ -281,7 +282,7 @@ const r3 = (v) => { const x = Math.round(v * 1000) / 1000; return Object.is(x, -
 export function shipBegin(def, helpers) {
   if (!shipNeeds(def)) return null;
   if (def.surface !== undefined && !SURFACES.includes(def.surface)) throw new Error(`surface must be ${SURFACES.map((s) => `"${s}"`).join(' or ')} ("clean": livery colours, no panel grid; "kit": the painted kit textures), got ${JSON.stringify(def.surface)}`);
-  const L = liveryOf(def.livery);
+  const L = liveryOf(def.livery, def._project_roles ?? null); // (G1: the project's role table, set by projectstyle.js resolveDef)
   const clean = cleanSurface(def);
   const len = (v) => (helpers.metres ? `${r3(v / 32)} m` : `${Math.round(v * 100) / 100} px`);
   let parts = [];

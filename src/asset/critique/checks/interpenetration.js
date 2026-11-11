@@ -124,7 +124,10 @@ export default {
     for (const [key, h] of hits) {
       if (performance.now() > ctx.deadline) { truncated += hits.size - hx; break; }
       hx++;
-      h.list.sort((a, b) => b.r.volume - a.r.volume || a.A.id - b.A.id);
+      // the largest overlap stands for the pair; copies of an array overlapping alike (volumes within 1%)
+      // tie on the lowest copy, so a rebuild with float noise (a bevel elsewhere) names the same copies
+      const vmax = Math.max(...h.list.map((x) => x.r.volume)) || 1, bucket = (x) => Math.round(x.r.volume / (0.01 * vmax));
+      h.list.sort((a, b) => bucket(b) - bucket(a) || (a.A.k ?? -1) - (b.A.k ?? -1) || (a.B.k ?? -1) - (b.B.k ?? -1) || b.r.volume - a.r.volume || a.A.id - b.A.id);
       const w = h.list[0], { r } = w;
       ctx.overlapping.add(`${w.A.q.i}|${w.B.q.i}`); ctx.overlapping.add(`${w.B.q.i}|${w.A.q.i}`);
       // two pieces of one kit assembly: the kit's business (one info line per kit type, not scored)

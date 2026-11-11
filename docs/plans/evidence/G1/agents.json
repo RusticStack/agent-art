@@ -1,0 +1,131 @@
+{
+ "create vending_kiosk": "project \"outpost\" style clean_frontier r1: 9 @role colours, bevel soft on 9 parts, 1404/8000 triangles",
+ "create cargo_drone": "project \"outpost\" style clean_frontier r1: no @role colours, bevel soft on 2 parts, 3254/8000 triangles; 4 raw colours off the palette (#556b2f on \"hull\", nearest @trim; #8b4513 on \"cargo_pod\", nearest @accent; #ffcc00 on \"arm\", nearest @warning): art_asset critique lists the fix",
+ "create med_cabinet": "project \"outpost\" style clean_frontier r1: 3 @role colours, bevel soft on 6 parts, 600/8000 triangles; 1 raw colour off the palette (#cc2222 on \"cross_v\", nearest @accent): art_asset critique lists the fix",
+ "first vending_kiosk": {
+  "score": 71,
+  "verdict": "fail",
+  "style": [],
+  "off_share": 0
+ },
+ "first cargo_drone": {
+  "score": 29,
+  "verdict": "fail",
+  "style": [
+   "error off_palette: 56.5% of the surface is off the project palette: #556b2f 36.5% on \"hull\" (nearest @trim, dE 41); #8b4513 19.8% on \"cargo_pod\" (nearest @accent, dE 33); #ff0000 0.2% on \"nav_light\" (nearest @accent, dE 41)"
+  ],
+  "off_share": 0.565
+ },
+ "first med_cabinet": {
+  "score": 88,
+  "verdict": "needs_work",
+  "style": [
+   "warning off_palette: 2.2% of the surface is off the project palette: #cc2222 2.2% on \"cross_v\", \"cross_h\" (nearest @accent, dE 32)",
+   "warning accent_missing: accent #e8742a covers 0% of the surface (project range 1%-15%): add one accent spot"
+  ],
+  "off_share": 0.022
+ },
+ "review_before": {
+  "project": "outpost",
+  "style": "clean_frontier r1",
+  "assets": 3,
+  "set": {
+   "palette": {
+    "base": "2/3 models, mean 76%",
+    "secondary": "2/3 models, mean 22%",
+    "accent": "1/3 models, mean 1%",
+    "dark": "2/3 models, mean 12%",
+    "metal": "1/3 models, mean 1%",
+    "glass": "1/3 models, mean 8%"
+   },
+   "off_palette": "2/3: cargo_drone 56%, med_cabinet 2%",
+   "outliers": [
+    {
+     "model": "cargo_drone",
+     "distance": 2.79,
+     "style_score": 43,
+     "why": "off-palette colour higher (56% of its surface), base share lower (0%); style score 43 (off_palette, noise, bevel)"
+    }
+   ],
+   "outlier_rule": "distance over max(0.3, 2 x median 0.87) from the set centre, or style score under 80",
+   "not_critiqued": []
+  },
+  "models": [
+   "cargo_drone: style 43, distance 2.79; base 0% secondary 11% accent 0% dark 20%; off-palette 56%; L* 39; 6.61/m2 details (limit 2); 8 materials; findings: off_palette, noise, bevel",
+   "med_cabinet: style 89, distance 0.87; base 97% secondary 1% accent 0% dark 0%; off-palette 2%; L* 92; 0.56/m2 details (limit 8); 5 materials; findings: off_palette, accent_missing",
+   "vending_kiosk: style 100, distance 0.35; base 55% secondary 33% accent 1% dark 3%; off-palette 0%; L* 65; 0.27/m2 details (limit 2); 6 materials"
+  ],
+  "sheet": "3 models, one 3/4 view each (iso), studio lighting, same backdrop; renderer three",
+  "next": "critique the outliers first: art_asset {action:\"critique\", name:\"cargo_drone\"}"
+ },
+ "fixes vending_kiosk": [
+  "floating: move \"tray\" 0.324392 m along [0,0.99,-0.16] to at [0,0.77,0.316813] to touch \"body\": art_model update {name:\"vending_kiosk\", set:{\"tray\":{at:[0,0.77,0.316813]}}",
+  "-> score 82 fail; style findings: 0",
+  "floating: move \"plinth\" 0.65 m up (+y) to at [0,0.69,0] to touch \"tray\": art_model update {name:\"vending_kiosk\", set:{\"plinth\":{at:[0,0.69,0]}}}",
+  "-> score 96 needs_work; style findings: 0",
+  "interpenetration/seated: \"front_frame\" is seated in \"body\" and overlaps \"stripe\": join them all: art_model update {name:\"vending_kiosk\", set:{\"front_frame\":{boolean:\"union\", target:\"bod",
+  "-> score 89 fail; style findings: 0",
+  "stop: sharp_edges advice"
+ ],
+ "last vending_kiosk": {
+  "score": 89,
+  "verdict": "fail",
+  "style": [
+   "info accent_missing: accent #e8742a covers 0.4% of the surface (project range 1%-15%): a little under the range"
+  ],
+  "off_share": 0
+ },
+ "fixes cargo_drone": [
+  "style/off_palette: the asset ignores the project style: every raw colour to a role by surface share (#556b2f -> @base, #222222 -> @dark, #8b4513 -> @secondary, #ffcc00 -> @accent,",
+  "-> score 52 fail; style findings: 1",
+  "style/noise: remove the greeble part \"top_detail\" (81 small details): art_model update {name:\"cargo_drone\", set:{\"top_detail\":null}}",
+  "-> score 62 fail; style findings: 0",
+  "interpenetration/clip: \"arm\" clips into \"hull\": join them: art_model update {name:\"cargo_drone\", set:{\"arm\":{boolean:\"union\", target:\"hull\"}}} (merges \"arm\" into \"hull\": \"arm\" stops b",
+  "-> score 65 fail; style findings: 0",
+  "stop: sharp_edges advice"
+ ],
+ "last cargo_drone": {
+  "score": 65,
+  "verdict": "fail",
+  "style": [],
+  "off_share": 0
+ },
+ "fixes med_cabinet": [
+  "style/off_palette: use project colours for #cc2222: art_model update {name:\"med_cabinet\", set:{\"cross_v\":{texture:\"@accent\"}, \"cross_h\":{texture:\"@accent\"}}}",
+  "-> score 98 needs_work; style findings: 0",
+  "interpenetration/seated: \"cross_h\" is seated in \"cross_v\": join them: art_model update {name:\"med_cabinet\", set:{\"cross_h\":{boolean:\"union\", target:\"cross_v\"}}} (merges \"cross_h\" into \"",
+  "-> score 99 needs_work; style findings: 0",
+  "stop: sharp_edges advice"
+ ],
+ "last med_cabinet": {
+  "score": 99,
+  "verdict": "needs_work",
+  "style": [],
+  "off_share": 0
+ },
+ "review_after": {
+  "project": "outpost",
+  "style": "clean_frontier r1",
+  "assets": 3,
+  "set": {
+   "palette": {
+    "base": "3/3 models, mean 66%",
+    "secondary": "2/3 models, mean 27%",
+    "accent": "2/3 models, mean 4%",
+    "dark": "2/3 models, mean 15%",
+    "glass": "1/3 models, mean 9%"
+   },
+   "off_palette": "none",
+   "outliers": [],
+   "outlier_rule": "distance over max(0.3, 2 x median 0.53) from the set centre, or style score under 80",
+   "not_critiqued": []
+  },
+  "models": [
+   "cargo_drone: style 100, distance 0.53; base 44% secondary 24% accent 6% dark 26%; off-palette 0%; L* 54; 0.08/m2 details (limit 2); 4 materials",
+   "med_cabinet: style 100, distance 0.96; base 97% secondary 1% accent 2% dark 0%; off-palette 0%; L* 92; 0.56/m2 details (limit 8); 5 materials",
+   "vending_kiosk: style 100, distance 0.18; base 57% secondary 29% accent 0% dark 4%; off-palette 0%; L* 66; 0.34/m2 details (limit 2); 6 materials"
+  ],
+  "sheet": "3 models, one 3/4 view each (iso), studio lighting, same backdrop; renderer three",
+  "next": "the set reads as one style; re-run after changes"
+ }
+}
