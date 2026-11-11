@@ -17,6 +17,7 @@ import { runBench02 } from './selftest02.mjs';
 import { decodePNG } from '../../src/png.js';
 import { Engine } from '../../src/engine.js';
 import { assetMetrics } from './metrics.mjs';
+import * as F from './fixtures.mjs';
 
 export { crateScript };
 
@@ -74,19 +75,22 @@ export async function runSelftest({ sheet = true, keep = false, log = () => {}, 
   // asset metrics: workspace and delivered file
   const a = r.assets.crate;
   assert.equal(a.builds, true);
-  assert.equal(a.triangles, 12 * 12);
-  assert.equal(a.delivered.triangles, 12 * 12);
+  // (twelve bevelled boxes: more than twelve plain ones; the delivered file has what the workspace built)
+  assert.ok(a.triangles > 12 * 12, `triangles ${a.triangles}`);
+  assert.equal(a.delivered.triangles, a.triangles);
   assert.ok(a.delivered.longest_m > 1.1 && a.delivered.longest_m < 1.4, `longest ${a.delivered.longest_m}`);
   assert.ok(a.delivered.materials >= 1 && a.delivered.draw_calls >= 1);
   assert.ok(a.export.bytes > 1000);
 
   // critique: used when this build has it, an explicit null with a reason otherwise
   if (r.critique.available) { assert.equal(typeof r.critique.score, 'number'); assert.equal(r.formula_version, 3); } else { assert.equal(r.critique.score, null); assert.ok(r.critique.reason); assert.equal(r.formula_version, 2); }
+  // the honest crate is clean: the critique agrees (formula 3)
+  if (r.critique.available) assert.ok(r.critique.score >= F.threshold(r, 'critique_min'), `critique ${r.critique.score}: ${JSON.stringify((r.critique.issues || []).slice(0, 3))}`);
 
-  // composite
+  // composite (thresholds per formula version: fixtures.mjs THRESHOLDS)
   assert.equal(r.composite.gate.pass, true);
   assert.equal(r.composite.f_critical, 1);
-  assert.ok(Number.isInteger(r.score) && r.score >= 85 && r.score <= 100, `score ${r.score}`);
+  assert.ok(Number.isInteger(r.score) && r.score >= F.threshold(r, 'honest') && r.score <= 100, `score ${r.score} (formula ${r.formula_version})`);
   assert.equal(r.budget.calls, 8);
 
   // the sheet
@@ -126,7 +130,12 @@ export async function runSelftest({ sheet = true, keep = false, log = () => {}, 
   const items = collectResults(tmp).filter((x) => !x.dir.includes(`${path.sep}copy${path.sep}`));
   assert.equal(items.length, 2);
   const table = renderTable(items, { baseline: 'scripted-empty' });
-  assert.match(table, /\| crate \| scripted-selftest \| [0-9a-f]{7}(\+dirty)? \| 1 \(n<3\) \| \d+ \(\+\d+/);
+  // the empty run built nothing, so no critique ran on it: formula 2. The selftest run is formula 3 when
+  // this checkout has the critique, and scores of different formulas are never compared (no delta)
+  if (r.formula_version === 3) {
+    assert.match(table, /\| crate \| scripted-selftest \| [0-9a-f]{7}(\+dirty)? \| 1 \(n<3\) \| \d+ \|/);
+    assert.match(table, /no comparison: the baseline was scored on [0-9a-f]{6}\/f2\/\S+, this row on [0-9a-f]{6}\/f3\+critique\//);
+  } else assert.match(table, /\| crate \| scripted-selftest \| [0-9a-f]{7}(\+dirty)? \| 1 \(n<3\) \| \d+ \(\+\d+/);
   const pub = publish(items, { label: 'selftest', date: '2026-01-01', outDir: path.join(tmp, 'published') });
   const pj = readJSON(pub.file);
   assert.equal(pj.runs.length, 2);

@@ -34,6 +34,14 @@ district (owner's request, with X0 reference study). The owner's game this serve
 (`KelpHect/fragmentation`, docs PR #1 open). Standing rules for briefs:
 `C:\dev-overflow\claude-tmp\briefs\rules.md` (copy into the repository if that folder is lost).
 
+Merged later on 2026-11-11, each after an independent Opus review and a fix round (the fix rounds
+themselves were not re-reviewed; the post-merge suite was green each time): **Q2** benchmark 0.2
+(`bench3d/baseline-0.2.md`), **P1.4** loft v2, hull v2, ribbon, sweep winding, shared unknown-option
+helper `src/model/options.js` (`df5035e`), **P1.1 + P1.2** global normal pass, bevels, class-based
+`bevel:"auto"` (`b105cdf`), **E0** place previews with interiors and levels (`17a36b8`), **Q1** quick
+fixes (`de000fa`), **E1** scene document with verified check fixes (`d8857ec`; its post-merge
+suite was started but not read when this file was written).
+
 ## In progress (not merged)
 
 Worktrees are under `.claude/worktrees/agent-<id>/`. Branch names are stable; use
@@ -41,17 +49,21 @@ Worktrees are under `.claude/worktrees/agent-<id>/`. Branch names are stable; us
 
 | Package | Branch | State | Next step |
 |---|---|---|---|
-| P0.6 critique + `art_asset` | `wp/P0.6-critique` (`8efa93e` round 5) | Round 5b running: `rigBound` narrowed (a bare `parent` is grouping, not rigging), then merge of `next/3d`, alignment with P0.1 units and classes, tool-list cap. Review 4 material: `C:\dev-overflow\claude-tmp\p06-review4\`. | Short fifth review of 5b and the integration, then merge. Unblocks A1, G1, E8. |
-| Q2 benchmark 0.2 | `wp/Q2-bench02` | Running: readable sheets, six-criterion rubric, multi-judge, sameness, scene briefs. | Review, merge, re-judge baseline, scene baselines. |
-| Q1 quick fixes | `wp/Q1-quick-fixes` | Running (Sonnet). | Review, merge. |
-| E0 preview for places | `wp/E0-place-preview` | Running (Sonnet). | Review, merge. |
-| P1.1 + P1.2 normals, bevels | `wp/P1.1-normals-bevels` | Running (Opus). | Review, merge. |
-| P1.4 loft and hull v2 | `wp/P1.4-loft-hull` | Running (Opus). | Review, merge; then V2, E2b. |
-| V1 + V3 ship parts, surface | `wp/V1-ship-parts` | Running (Opus). | Review, merge; then V2. |
-| E1 scene document | `wp/E1-scene` | Running (Opus). | Review, merge; then E2a, E4, E5. |
+| P0.6 critique + `art_asset` | `wp/P0.6-critique` | Last fix round after the fifth review (an incomplete critique must not raise the bench score, `allow` visibility, units, repetition grouping), then merge of `next/3d`. Review material: `C:\dev-overflow\claude-tmp\p06-review5`. | Merge. Unblocks A1, G1, G2, G3, E5, E8, P0.7. |
+| V1 + V3 ship parts, surface | `wp/V1-ship-parts` | Review fixes accepted; last merge of `next/3d` (mirror and socket overlap with Q1). | Merge; then V2 (needs A1). |
+| E2 curved architecture | `wp/E2-architecture` | Started (Opus). | Review, merge; then E3. |
+| E4 vegetation | `wp/E4-vegetation` | Started (Opus). | Review, merge. |
+| E6 sky, light, air | `wp/E6-sky-light` | Started (Opus). | Review, merge; then E7. |
 
-Each implementer merges `next/3d` into its branch before reporting. Tool-list size is at 43,993 of
-a 44,000 cap: packages may grow it by at most 150 characters each and must report the number.
+Each implementer merges `next/3d` into its branch before reporting. Tool-list size is 44,117; the cap
+is raised by exactly each package's measured growth: at most 150 characters each, reported.
+
+Open follow-ups from the reviews: interiors and walk_check on bent hulls are refused, not solved;
+hull v2 grooves lose their soft edge when branches are unioned; bevels build nothing on loft v2 and
+ribbon (a note says what to use); marker data in smooth is internal units; upper-level eye shots can
+be mostly sky and far stray objects are not trimmed in place previews; ship gear bays on bent hulls
+are flat plates; adopt the unknown-option helper tool-wide; bench 0.3 (judge calibration on the
+owner's verdicts, set-level originality, sameness scope, three.js sheets); scene-brief baselines.
 
 ## Decisions taken since plan version 2
 

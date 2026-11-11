@@ -21,6 +21,7 @@ import { processMetrics } from './process.mjs';
 import { snapshotHome, deliveredMetrics } from './metrics.mjs';
 import { deliverableChecks, geometryContext, evalRequirements, NEAR_FACTOR } from './checks.mjs';
 import { readModel } from './glbread.mjs';
+import { detectCritique, CRITIQUE_BUDGET_MS, CRITIQUE_RETRY_BUDGET_MS } from './critique.mjs';
 import { detailCamera, sheetFlags, rendererOf } from './sheet.mjs';
 import { runJob, DEFAULT_TIMEOUT_S } from './jobs.mjs';
 
@@ -30,6 +31,25 @@ export const FORMULA_VERSION = 2;
 export const FORMULA_WITH_CRITIQUE = 3;
 /** Documented in README.md. Changing them needs a new formula version and a re-score of old runs. */
 export const WEIGHTS = { critique_in_quality: 0.7, requirements_in_quality: 0.3, quality: 0.85, budget: 0.15, critical_weight: 2, critical_failure_factor: 0.5 };
+/** Formula 3, a critique that did not finish: each unfinished check counts as failed and halves the partial score (like a failed critical requirement). */
+export const UNFINISHED_CHECK_FACTOR = 0.5;
+
+/**
+ * The critique number formula 3 uses: {score, incomplete, unfinished}. score is null only when the
+ * scoring build has no critique (formula 2: runs recorded before the critique existed). A critique that
+ * ran out of time is never dropped: its partial score (100 when no check finished) times 0.5 per
+ * unfinished check. A critique that scored nothing (not_scored) is an error, not a silent fallback.
+ */
+export function critiqueScore(critique) {
+  if (!critique || !critique.available) return { score: null, incomplete: false, unfinished: [] };
+  if (typeof critique.score === 'number' && critique.verdict !== 'incomplete') return { score: clamp(critique.score, 0, 100), incomplete: false, unfinished: [] };
+  if (critique.verdict === 'incomplete') {
+    const unfinished = Array.isArray(critique.incomplete) && critique.incomplete.length ? critique.incomplete : String(critique.reason || '').replace(/^incomplete:\s*/, '').split(',').map((s) => s.trim()).filter(Boolean);
+    const partial = typeof critique.partial_score === 'number' ? clamp(critique.partial_score, 0, 100) : 100;
+    return { score: r2(partial * UNFINISHED_CHECK_FACTOR ** Math.max(1, unfinished.length)), incomplete: true, unfinished };
+  }
+  throw new Error(`the critique gave no score (verdict ${critique.verdict ?? '?'}${critique.reason ? `: ${critique.reason}` : ''}); scoring stops rather than drop to formula 2`);
+}
 /** Score bands (README.md): what a number means. */
 export const BANDS = [[80, 'strong'], [60, 'usable'], [30, 'weak'], [0, 'fail']];
 export const bandOf = (score) => (score === null || score === undefined ? null : BANDS.find(([min]) => score >= min)[1]);
@@ -51,7 +71,9 @@ export function budgetScore(process_, budget) {
  *   gate          every gate deliverable check passes (model builds, .glb written by the tool, valid, unmodified, current); else score 0
  *   requirements  weighted share of passing requirements (critical ones weigh 2), 0-100
  *   f_critical    0.5 ^ (number of failed critical requirements)
- *   critique      the geometry critique score (0-100) when both the engine has it and it ran, else null
+ *   critique      the geometry critique score (0-100) when the scoring engine has it, else null; a
+ *                 critique that did not finish counts (critiqueScore: partial score, unfinished checks
+ *                 as failed) and the row says critique_incomplete
  *   quality       critique used: 0.7 * critique + 0.3 * requirements; otherwise requirements
  *   budget        calls and minutes against the brief's budget (0-100)
  *   score         round(f_critical * (0.85 * quality + 0.15 * budget)), 0 when the gate fails
@@ -66,7 +88,7 @@ export function composite({ checks, requirements, critique, budget }) {
   const reqScore = total ? r2((100 * okW) / total) : 0;
   const failedCritical = requirements.filter((r) => r.critical && !r.ok);
   const fCritical = WEIGHTS.critical_failure_factor ** failedCritical.length;
-  const crit = critique && critique.available && typeof critique.score === 'number' ? clamp(critique.score, 0, 100) : null;
+  const { score: crit, incomplete: critIncomplete, unfinished } = critiqueScore(critique);
   const quality = crit !== null ? r2(WEIGHTS.critique_in_quality * crit + WEIGHTS.requirements_in_quality * reqScore) : reqScore;
   const b = budget.score ?? 100;
   const raw = fCritical * (WEIGHTS.quality * quality + WEIGHTS.budget * b);
@@ -79,6 +101,7 @@ export function composite({ checks, requirements, critique, budget }) {
     f_critical: fCritical,
     critique: crit,
     critique_used: crit !== null,
+    ...(critIncomplete ? { critique_incomplete: true, critique_unfinished: unfinished } : {}),
     quality,
     budget: b,
     score,
@@ -158,11 +181,14 @@ export async function scoreRun(runDir, opts = {}) {
     const exportArgs = Object.fromEntries(Object.entries(exportsBy).map(([k, v]) => [k, v.args || {}]));
     let ws;
     try {
-      ws = await runJob('workspace', { snap, names, exportDir, primary, wantWalk: false, brief, exportArgs }, { timeoutS });
+      // (the stage holds the critique and its one retry: its timeout leaves room for both)
+      ws = await runJob('workspace', { snap, names, exportDir, primary, wantWalk: false, brief, exportArgs }, { timeoutS: Math.max(timeoutS, (CRITIQUE_BUDGET_MS + CRITIQUE_RETRY_BUDGET_MS) / 1000 + 60) });
     } catch (e) {
       if (!e.timeout) throw e;
       flags.push(`scoring stage "workspace" ${e.message}`);
-      ws = { metrics: Object.fromEntries(names.map((n) => [n, { name: n, exists: true, builds: false, error: `scoring timed out after ${timeoutS} s` }])), critique: null, critique_error: null };
+      // a timed-out stage still had a critique when the build has one: it counts as unfinished, never as absent (formula 2)
+      const cap = detectCritique();
+      ws = { metrics: Object.fromEntries(names.map((n) => [n, { name: n, exists: true, builds: false, error: `scoring timed out after ${timeoutS} s` }])), critique: cap.available ? { available: true, source: cap.source, score: null, verdict: 'incomplete', reason: 'incomplete: the scoring stage timed out', incomplete: ['all checks'] } : null, critique_error: null };
     }
     if (ws.critique_error) throw new Error(`the geometry critique failed on the primary model (${ws.critique_error}); scoring stops rather than score without it silently`);
     const metricsByModel = ws.metrics;
