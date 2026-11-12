@@ -8,6 +8,7 @@ import { heightAt, worldTriSet, meshTris, pointInPoly, nearestOnPolyline, polyBo
 import { applyP } from '../../model/math.js';
 import { isSmooth } from '../../model/style.js';
 import { hexOf } from '../../projectstyle.js';
+import { partsContext } from './parts.js';
 
 const r2 = (v) => +(+v).toFixed(2);
 /** Stored units per internal unit: smooth scenes store metres, pixel scenes px. */
@@ -75,6 +76,7 @@ export function meshData(mesh, sb = null, nk = 1) {
     tcls, thex, hexes, colours, total, plantShare: total ? plantA / total : 0, emissive: total ? emA / total : 0,
     lights: markers.filter((k) => k.kind === 'light').length, walk: markers.filter((k) => k.kind === 'walk' && (k.data?.kind ?? 'walk') !== 'seat' && k.data?.w > 0 && k.data?.d > 0),
     floorY, floorArea: best, upArea: upA, types: new Set((sb?.parts || []).map((p) => p.type)),
+    seat: (sb?.parts || []).some((p) => p.body && p.body.bench), // (a planter bed with a bench part: seating)
   };
   MD.set(key, out);
   return out;
@@ -108,6 +110,8 @@ export const SCALE_CLASSES = [
   ['hedge', /hedge/i, 'height', [0.4, 2.4]],
   ['flower', /flower|grass|tuft/i, 'height', [0.03, 1.2]],
 ];
+/** The scale class row whose name pattern a text (a part's class, tag and name) matches, or undefined. */
+export const nameClass = (text) => (String(text).trim() ? SCALE_CLASSES.find((c) => c[1].test(text)) : undefined);
 /** The scale class of a placed model: its part types first (a tree part is a tree), then its names. */
 export function scaleClass(model, name, md) {
   const t = md.types;
@@ -147,6 +151,7 @@ export function placeContext(S, def, root = null) {
     else if (o.float && h < 0.03 * extent && extent > 150) kind = 'backdrop';
     else if (md.plantShare >= 0.5 || (sc && ['tree', 'shrub', 'hedge', 'flower'].includes(sc[0]))) kind = 'vegetation';
     else if (md.types.has('figure')) kind = 'figure';
+    else if (md.types.has('fountain') && !md.walk.length) kind = 'structure'; // (a basin with water is not a deck to walk on)
     else if ((md.walk.length || flatTop) && w * d >= 20) kind = 'deck';
     else if ((md.emissive >= 0.03 || md.lights) && h < 12 && w * d < 9) kind = 'light';
     else if (h >= 3 || w * d >= 9) kind = 'structure';
@@ -165,6 +170,11 @@ export function placeContext(S, def, root = null) {
   const near = objs.filter((x) => !x.far && x.kind !== 'backdrop');
   const P = { S, def, upm, m, k, objs, byName, scat, root, near, measures: {}, mdOf: (n) => modelData(S, n) };
   P.floor = floorGrid(P);
+  P.rp = partsContext(P); // (F2: what the root parts are)
+  // F2.B: a one-model place (parts only: no placed model, no scatter) is edited with art_model update on its parts; a
+  // place without scene paths gets no advice that names a path
+  P.solo = P.rp.list.length > 0 && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
+  P.paths = (S.spec.paths || []).length;
   P.landmarks = landmarks(P);
   P.entrances = entrances(P);
   return P;
@@ -275,6 +285,9 @@ function landmarks(P) {
   for (const [i, x] of cand.entries()) if (x.h >= thrOf(i)) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
   // tall clusters of the ground model(s) and root parts: triangles reaching 6 m over the floor, grouped on a 4 m grid
   for (const c of groundForms(P, 6, 4)) if (!(c.footprint < 6 && c.h < 10)) out.push({ ...c, name: `${c.of} (tall part at ${r2(m(c.x))}, ${r2(m(c.z))})`, cluster: true }); // (not a lone thin mast)
+  // F2: a fountain is a landmark by what it is (a placed model with a fountain part, or a root fountain part), not by its height
+  for (const x of cand) if (x.md.types.has('fountain') && !out.some((l) => l.name === x.name)) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
+  for (const l of P.rp.landmarks) if (!out.some((o) => Math.hypot(o.x - l.x, o.z - l.z) < 3 * P.upm)) out.push(l);
   out.sort((a, b) => b.h * Math.sqrt(b.footprint + 1) - a.h * Math.sqrt(a.footprint + 1) || (a.name < b.name ? -1 : 1));
   return out;
 }

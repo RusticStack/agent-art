@@ -14,6 +14,9 @@ export default defineConfig({
   logLevel: 'warn',
   resolve: {
     alias: [
+      // packages/three loads three's node-material handler with a dynamic import, which a bundler emits as a ~330 kB chunk
+      // even when it is never called; the preview page never uses node materials (see web/preview/no-nodes.js)
+      { find: /^three\/addons\/tsl\/WebGLNodesHandler\.js$/, replacement: here('./web/preview/no-nodes.js') },
       { find: /^@rusticstack\/agent-art-three$/, replacement: here('./packages/three/src/index.js') },
       { find: /^@rusticstack\/agent-art-three\/(.+)$/, replacement: here('./packages/three/src') + '/$1.js' },
     ],

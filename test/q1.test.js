@@ -475,9 +475,11 @@ test('cohesion suggest: over 4000 triangles the export does not claim "no re-unw
   assert.equal(Object.keys(r)[0], 'texture_warning');
   assert.match(r.texture_warning, /Fix: art_model unwrap \{name:"bigrifle", unwrap:\{do:"suggest"\}\}/);
   assert.doesNotMatch(r.texture_warning, /No re-unwrap clears this seam|unwrap:false/, 'the export tried nothing, so it claims nothing');
-  const t0 = Date.now();
+  // (F2: a virtual clock, 400 ms per reading, so the 2 s deadline is reached after a fixed number of readings, whatever the machine's speed)
+  let ticks = 0;
+  e.clock = () => 1e9 + 400 * ticks++;
   const s = e.run('model_unwrap', { name: 'bigrifle', unwrap: { do: 'suggest', seconds: 2 } });
-  assert.ok(Date.now() - t0 < 6000, `a 2 s deadline took ${Date.now() - t0} ms`);
+  assert.ok(ticks > 5 && ticks < 5000, `the deadline was read ${ticks} times`);
   assert.ok(Array.isArray(s.not_tried) && s.not_tried.length > 0, JSON.stringify(s));
   assert.ok(s.not_tried.every((x) => /deadline/.test(x)), s.not_tried.join('; '));
   assert.equal(s.suggest, null, 'no fix is named for the candidates that were not tried');
@@ -486,6 +488,7 @@ test('cohesion suggest: over 4000 triangles the export does not claim "no re-unw
   assert.deepEqual(trialDirs(e.home), []);
   // the same model with room to work: every candidate runs, or the rest is listed; the real atlas is untouched either way
   const before = JSON.stringify(e.run('model_info', { name: 'bigrifle' }).unwrap);
+  e.clock = () => 1e9; // (time stands still: nothing is ever late)
   const t = e.run('model_unwrap', { name: 'bigrifle', unwrap: { do: 'suggest', seconds: 40 } });
   assert.ok(t.tried.length >= 3, JSON.stringify(t));
   assert.equal(JSON.stringify(e.run('model_info', { name: 'bigrifle' }).unwrap), before);
