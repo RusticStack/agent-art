@@ -4,7 +4,7 @@
 // Run: node docs/plans/evidence/V3/ship-b-bulwark.mjs [quick|sheet]
 import fs from 'node:fs';
 import path from 'node:path';
-import { engine, quick, shipSheet, beautyShot, exportShip, OUT, SCRATCH } from './lib.mjs';
+import { engine, quick, shipSheet, beautyShot, exportShip, finish, OUT, SCRATCH } from './lib.mjs';
 
 const C = { plate: '#e3e1db', plate2: '#bfc3c8', dark: '#2c3138', mid: '#4a5059', accent: '#2f7fd8', glow: '#7fd0ff', warm: '#ffb45a', red: '#ff3030', green: '#30ff70', white: '#f4f4f0' };
 const glow = (color, strength = 5) => ({ emissive: { color, strength } });
@@ -34,8 +34,8 @@ function parts() {
   P.push({ type: 'box', w: 2.6, h: 0.08, d: 1.8, at: [-2.6, 1.42, 0.2], color: C.mid });
   P.push({ type: 'box', w: 0.06, h: 2.2, d: 1.6, at: [-1.8, 1.45, 0.2], color: '#d8dde2' });
   P.push({ type: 'box', w: 0.05, h: 0.06, d: 1.5, at: [-2.4, 3.6, 0.2], color: C.glow, material: glow(C.glow, 6) });
-  P.push({ type: 'plate', points: [[-3.9, 3.8, -0.65], [-3.9, 3.8, 1.05], [-5.3, 4.5, 1.05], [-5.3, 4.5, -0.65]], t: 0.1, chamfer: 0.04, color: C.plate, side: C.dark, toward: [-0.5, -1, 0] });
-  P.push({ type: 'stair_path', path: [[-6.4, 0, 0.2], [-3.75, 1.45, 0.2]], w: 1.3, riser: 0.18, tread: 0.32, railing: 'both', rail_h: 0.9, color: C.mid, rail_color: C.plate2 });
+  P.push({ type: 'plate', name: 'door', pivot: [-3.9, 3.8, 0.2], points: [[-3.9, 3.8, -0.65], [-3.9, 3.8, 1.05], [-5.3, 4.5, 1.05], [-5.3, 4.5, -0.65]], t: 0.1, chamfer: 0.04, color: C.plate, side: C.dark, toward: [-0.5, -1, 0] });
+  P.push({ type: 'stair_path', name: 'stairs', pivot: [-3.75, 1.45, 0.2], path: [[-6.4, 0, 0.2], [-3.75, 1.45, 0.2]], w: 1.3, riser: 0.18, tread: 0.32, railing: 'both', rail_h: 0.9, color: C.mid, rail_color: C.plate2 });
   // 3. sponsons: three stacked layers, light over dark, with the accent line; mirrored to starboard
   const at = (pts, x) => pts.map(([z, y]) => [x, y, z]);
   for (const sx of [1, -1]) P.push({ type: 'plate', points: at(SPON, 3.75 * sx), t: 0.42, chamfer: { w: 0.18, h: 0.12 }, color: C.mid, side: C.dark, toward: [sx, 0, 0], id: sx > 0 ? 'spon_r' : 'spon_l' });
@@ -81,8 +81,8 @@ function parts() {
     P.push({ type: 'box', w: 0.9, h: 0.3, d: 0.4, at: [0.75 * sx, 3.5, 8.3], rotate: [20, 0, 0], color: '#22262c' });
     P.push({ type: 'box', w: 0.7, h: 0.18, d: 0.02, at: [0.75 * sx, 3.62, 8.15], rotate: [20, 0, 0], color: C.glow, material: glow(C.glow, 3) });
   }
-  P.push({ type: 'facet', stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
-  P.push({ type: 'facet', stations: CANOPY, frame: { w: 0.09, lines: [0, 1, 3] }, color: C.dark });
+  P.push({ type: 'facet', name: 'canopy', pivot: [0, 4.45, 6.0], stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
+  P.push({ type: 'facet', parent: 'canopy', stations: CANOPY, frame: { w: 0.09, lines: [0, 1, 3] }, color: C.dark });
   // 8. chin turret under the nose
   P.push({ type: 'dome', r: 0.6, h: 0.5, rotate: [180, 0, 0], at: [0, 1.65, 9.2], segments: 10, color: C.mid });
   for (const sx of [1, -1]) P.push({ type: 'cylinder', r: 0.07, h: 1.6, rotate: [90, 0, 0], at: [0.18 * sx, 1.3, 10.0], segments: 8, color: C.dark });
@@ -105,7 +105,9 @@ function parts() {
   return P;
 }
 
-export const DEF = { name: 'bulwark', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() };
+export const DEF = finish({ name: 'bulwark', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() },
+  { canopy: [-40, 0, 0], sockets: { pilot_seat_l: [-0.75, 3.5, 7.0], pilot_seat_r: [0.75, 3.5, 7.0], door: [-3.8, 1.5, 0.2], engine_l: [-1.55, 2.4, -10.8], engine_r: [1.55, 2.4, -10.8], turret: [0, 1.2, 9.2], vtol_1: [1.7, 1.2, -6.5], vtol_2: [-1.7, 1.2, -6.5], vtol_3: [1.6, 1.2, 4.4], vtol_4: [-1.6, 1.2, 4.4] },
+    poses: { door_closed: { door: { rot: [0, 0, -60] }, stairs: { rot: [0, 0, 80] } } } });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
   const mode = process.argv[2] || 'quick';

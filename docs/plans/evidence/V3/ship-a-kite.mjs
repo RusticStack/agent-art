@@ -4,7 +4,7 @@
 // Run: node docs/plans/evidence/V3/ship-a-kite.mjs [quick|sheet]
 import fs from 'node:fs';
 import path from 'node:path';
-import { engine, quick, shipSheet, beautyShot, exportShip, OUT, SCRATCH } from './lib.mjs';
+import { engine, quick, shipSheet, beautyShot, exportShip, finish, OUT, SCRATCH } from './lib.mjs';
 
 const C = { plate: '#c3c7cc', plate2: '#9aa1aa', dark: '#2a2e35', mid: '#454b54', accent: '#e2582a', glow: '#58e1ff', glass: '#1d3a4a', red: '#ff3030', green: '#30ff70', white: '#f4f4f0' };
 const glow = (color, strength = 5) => ({ emissive: { color, strength } });
@@ -66,7 +66,7 @@ function parts() {
   // 5. engines: two rectangular nozzles cut into the tail of the spine, glowing cores and vanes deep inside
   for (const sx of [1, -1]) {
     P.push({ type: 'box', w: 0.92, h: 0.56, d: 1.5, at: [0.6 * sx, 1.36, -5.6], boolean: 'subtract', target: 'body' });
-    P.push({ type: 'box', w: 0.84, h: 0.48, d: 0.06, at: [0.6 * sx, 1.4, -4.88], color: C.glow, material: glow(C.glow, 9) });
+    P.push({ type: 'box', name: sx > 0 ? 'glow_r' : 'glow_l', w: 0.84, h: 0.48, d: 0.06, at: [0.6 * sx, 1.4, -4.88], color: C.glow, material: glow(C.glow, 9) });
     for (const dy of [0.14, 0.3]) P.push({ type: 'box', w: 0.86, h: 0.03, d: 0.4, at: [0.6 * sx, 1.36 + dy, -5.05], color: C.dark });
     P.push({ type: 'box', w: 0.03, h: 0.5, d: 0.4, at: [0.6 * sx, 1.38, -5.05], color: C.dark });
     P.push({ type: 'plate', points: [[0.12 * sx, 1.3, -5.52], [1.1 * sx, 1.3, -5.52], [1.1 * sx, 1.98, -5.52], [0.12 * sx, 1.98, -5.52]], t: 0.05, toward: [0, 0, -1], holes: [[[0.16 * sx, 1.34, -5.52], [1.04 * sx, 1.34, -5.52], [1.04 * sx, 1.94, -5.52], [0.16 * sx, 1.94, -5.52]]], color: C.accent, bottom: false });
@@ -86,12 +86,12 @@ function parts() {
   P.push({ type: 'dome', r: 0.16, h: 0.19, at: [0, 2.86, 1.16], color: '#d8d4cc' });
   P.push({ type: 'box', w: 0.7, h: 0.22, d: 0.3, at: [0, 2.68, 2.55], rotate: [25, 0, 0], color: '#22262c' });
   P.push({ type: 'box', w: 0.5, h: 0.12, d: 0.02, at: [0, 2.74, 2.4], rotate: [25, 0, 0], color: C.glow, material: glow(C.glow, 3) });
-  P.push({ type: 'facet', stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
-  P.push({ type: 'facet', stations: CANOPY, frame: { w: 0.07, lines: [0, 2] }, color: C.dark });
+  P.push({ type: 'facet', name: 'canopy', pivot: [0, 2.5, 0.1], stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
+  P.push({ type: 'facet', parent: 'canopy', stations: CANOPY, frame: { w: 0.07, lines: [0, 2] }, color: C.dark });
   // 8. landing gear: nose leg under the spine, mains under the wing roots (legs reach y = 0)
-  P.push({ type: 'ship_gear', id: 'gear_n', at: [0, 1.0, 4.3], foot: 'wheel' });
-  P.push({ type: 'ship_gear', id: 'gear_l', at: [2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
-  P.push({ type: 'ship_gear', id: 'gear_r', at: [-2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_n', at: [0, 1.0, 4.3], foot: 'wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_l', at: [2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_r', at: [-2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
   // 9. weapons in the wing root leading edge: barrels out of slots, and white nav light on the spine
   for (const sx of [1, -1]) {
     P.push({ type: 'box', w: 0.32, h: 0.18, d: 0.9, at: [2.05 * sx, Y0 - 0.09, 3.0], boolean: 'subtract', target: 'wing' });
@@ -108,7 +108,8 @@ function parts() {
   return P;
 }
 
-export const DEF = { name: 'kite', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() };
+export const DEF = finish({ name: 'kite', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() },
+  { canopy: [-55, 0, 0], gear: ['gear_n', 'gear_l', 'gear_r'], sockets: { pilot_seat: [0, 2.7, 1.2], engine_l: [-0.6, 1.4, -5.6], engine_r: [0.6, 1.4, -5.6], gun_l: [-2.05, 1.62, 3.1], gun_r: [2.05, 1.62, 3.1], nav_l: [-9.5, 0.34, -3.2], nav_r: [9.5, 0.34, -3.2] } });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
   const mode = process.argv[2] || 'quick';

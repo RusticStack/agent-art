@@ -5,7 +5,7 @@
 // Run: node docs/plans/evidence/V3/ship-c-tern.mjs [quick|sheet]
 import fs from 'node:fs';
 import path from 'node:path';
-import { engine, quick, shipSheet, beautyShot, exportShip, OUT, SCRATCH } from './lib.mjs';
+import { engine, quick, shipSheet, beautyShot, exportShip, finish, OUT, SCRATCH } from './lib.mjs';
 
 const C = { plate: '#dccca6', plate2: '#b8ab8c', dark: '#2b2f35', mid: '#474d55', accent: '#14a39e', glow: '#ffb060', glass: '#5c8fa8', red: '#ff3030', green: '#30ff70', white: '#f4f4f0', cargo: '#e8e6e0' };
 const glow = (color, strength = 5) => ({ emissive: { color, strength } });
@@ -51,8 +51,8 @@ function parts() {
   // 4. cargo pod clamped between the prongs under an exposed truss bridge
   P.push({ type: 'truss', from: [-PX + 0.9, 3.1, 3.4], to: [PX - 0.9, 3.1, 3.4], w: 0.5, h: 0.45, section: 'box', style: 'warren', bay: 0.6, chord: 0.07, brace: 0.05, color: C.mid });
   P.push({ type: 'truss', from: [-PX + 0.9, 2.85, 6.4], to: [PX - 0.9, 2.85, 6.4], w: 0.45, h: 0.4, section: 'box', style: 'warren', bay: 0.6, chord: 0.07, brace: 0.05, color: C.mid });
-  P.push({ type: 'box', w: 2.3, h: 1.45, d: 4.0, at: [0, 1.25, 5.0], color: C.cargo, bevel: 0.04 });
-  P.push({ type: 'box', w: 2.34, h: 0.12, d: 4.04, at: [0, 2.2, 5.0], color: C.accent });
+  P.push({ type: 'box', name: 'cargo', w: 2.3, h: 1.45, d: 4.0, at: [0, 1.25, 5.0], color: C.cargo, bevel: 0.04 });
+  P.push({ type: 'box', parent: 'cargo', w: 2.34, h: 0.12, d: 4.04, at: [0, 2.2, 5.0], color: C.accent });
   for (const z of [3.4, 6.4]) {
     P.push({ type: 'box', w: 2.5, h: 0.2, d: 0.3, at: [0, 2.7, z], color: C.dark });
     for (const sx of [1, -1]) P.push({ type: 'beam', from: [1.05 * sx, 2.7, z], to: [1.1 * sx, 1.9, z], s: 0.14, color: C.dark });
@@ -76,8 +76,8 @@ function parts() {
   }
   P.push({ type: 'box', w: 1.5, h: 0.28, d: 0.35, at: [0, 3.0, 2.75], rotate: [25, 0, 0], color: '#22262c' });
   P.push({ type: 'box', w: 1.2, h: 0.15, d: 0.02, at: [0, 3.12, 2.62], rotate: [25, 0, 0], color: C.glow, material: glow('#7fd0ff', 3) });
-  P.push({ type: 'facet', stations: CANOPY, glass: true, opacity: 0.45, color: C.glass, caps: false });
-  P.push({ type: 'facet', stations: CANOPY, frame: { w: 0.08, lines: [0, 1, 3] }, color: C.dark });
+  P.push({ type: 'facet', name: 'canopy', pivot: [0, 4.2, 0.9], stations: CANOPY, glass: true, opacity: 0.45, color: C.glass, caps: false });
+  P.push({ type: 'facet', parent: 'canopy', stations: CANOPY, frame: { w: 0.08, lines: [0, 1, 3] }, color: C.dark });
   // 7. sensor turret under the right prong tip, floodlights in the prong noses, prong-tip guards in accent
   P.push({ type: 'dome', r: 0.45, h: 0.45, rotate: [180, 0, 0], at: [PX, 1.36, 6.6], segments: 10, color: C.mid });
   P.push({ type: 'cylinder', r: 0.2, h: 0.12, rotate: [90, 0, 0], at: [PX, 1.08, 6.98], segments: 10, color: '#7fd0ff', material: glow('#7fd0ff', 4) });
@@ -86,14 +86,16 @@ function parts() {
     P.push({ type: 'plate', points: [[(PX - 0.3) * sx, 2.04, 7.4], [(PX + 0.3) * sx, 2.04, 7.4], [(PX + 0.4) * sx, 1.98, 6.4], [(PX - 0.4) * sx, 1.98, 6.4]], t: 0.06, color: C.accent, bottom: false });
   }
   // 8. landing gear: four pad legs under the prongs
-  for (const sx of [1, -1]) for (const z of [-4.2, 3.4]) P.push({ type: 'ship_gear', at: [PX * sx, 0.95, z], foot: 'pad' });
+  for (const sx of [1, -1]) for (const z of [-4.2, 3.4]) P.push({ type: 'ship_gear', name: `gear_${sx > 0 ? 'r' : 'l'}${z > 0 ? 'f' : 'a'}`, at: [PX * sx, 0.95, z], foot: 'pad' });
   // 9. side hatch on the bridge, strips of light along the prong shoulders, hull number
   for (const sx of [1, -1]) P.push({ type: 'box', w: 0.05, h: 0.05, d: 8.0, at: [(PX + 1.18) * sx, 2.02, -1.6], color: C.glow, material: glow(C.glow, 4) });
   P.push({ type: 'decal', text: 'TN-3', px: 0.07, color: C.dark, at: [PX + 1.27, 2.45, 1.5], rotate: [0, 90, 0] });
   return P;
 }
 
-export const DEF = { name: 'tern', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() };
+export const DEF = finish({ name: 'tern', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() },
+  { canopy: [-45, 0, 0], gear: ['gear_rf', 'gear_ra', 'gear_lf', 'gear_la'], sockets: { pilot_seat_l: [-0.5, 3.0, 1.5], pilot_seat_r: [0.5, 3.0, 1.5], cargo_clamp: [0, 2.6, 5.0], engine_l: [-2.35, 1.95, -6.3], engine_r: [2.35, 1.95, -6.3], sensor: [2.35, 0.95, 6.6] },
+    poses: { cargo_drop: { cargo: { at: [0, -1.2, 0] } } } });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
   const mode = process.argv[2] || 'quick';

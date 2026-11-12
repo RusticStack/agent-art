@@ -101,9 +101,26 @@ export async function beautyShot(e, name, { env = { preset: 'pink_dusk', sun: { 
   const im = img(r);
   return crop(im, Math.round(im.height * band[0]), Math.round(im.height * band[1]));
 }
+/**
+ * Finish a ship definition so it can be animated: sockets (empty nodes), poses and clips for the named moving
+ * parts. canopy: the open rotation [x,y,z] deg of the node "canopy"; gear: leg node names (retract = up 0.9 m).
+ */
+export function finish(def, { canopy, gear = [], sockets = {}, poses = {} } = {}) {
+  const P = { ...poses }, clips = {};
+  if (canopy) { P.canopy_open = { canopy: { rot: canopy } }; clips.canopy_open = { keys: [{ t: 0, pose: 'rest' }, { t: 1.4, pose: 'canopy_open', ease: 'smooth' }] }; }
+  if (gear.length) { P.gear_up = Object.fromEntries(gear.map((g) => [g, { at: [0, 0.9, 0], scale: 0.4 }])); clips.gear_retract = { keys: [{ t: 0, pose: 'rest' }, { t: 2.0, pose: 'gear_up', ease: 'smooth' }] }; }
+  for (const k of Object.keys(poses)) clips[k] = { keys: [{ t: 0, pose: 'rest' }, { t: 1.6, pose: k, ease: 'smooth' }] };
+  return {
+    ...def,
+    sockets: Object.fromEntries(Object.entries(sockets).map(([k, at]) => [k, { at, ...(k.startsWith('engine') ? { look: [0, 0, -1] } : k.startsWith('gun') || k === 'turret' ? { look: [0, 0, 1] } : {}) }])),
+    poses: Object.fromEntries(Object.entries(P).map(([k, parts]) => [k, { parts }])),
+    clips,
+  };
+}
 export async function exportShip(e, name) {
-  const r = await e.run('model_export', { name });
+  const r = await e.run('model_export', { name, atlas: true });
   const file = r.path || r.file || r.glb || (r.files && r.files[0]);
   const size = file && fs.existsSync(file) ? fs.statSync(file).size : null;
-  return { file, bytes: size, triangles: r.triangles ?? r.stats?.triangles, reply: Object.keys(r) };
+  if (file && fs.existsSync(file)) { fs.mkdirSync(path.join(OUT, 'glb'), { recursive: true }); fs.copyFileSync(file, path.join(OUT, 'glb', `${name}.glb`)); }
+  return { file: `glb/${name}.glb`, bytes: size, triangles: r.triangles, materials: r.materials, nodes: r.nodes };
 }
