@@ -17,6 +17,8 @@ import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
 import { sculpt } from './sculpt.js';
 import { build_hull } from './buildhull.js';
+import { shell, facetPlus } from './shell.js';
+import { layerPlates, roundedPlate } from './layers.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
@@ -57,7 +59,18 @@ export const BUILDERS = {
   tree, shrub, hedge, flower_bed, grass, potted_plant,
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
   sculpt, build_hull, // V3b sculpted surfaces and blueprint hulls (src/model/sculpt.js, buildhull.js)
+  shell, // W3 shell panels over a station body (src/model/shell.js)
 };
+// W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
+BUILDERS.plate = (a0, ctx) => {
+  const a = roundedPlate(a0); // W3: round / round_holes
+  if (a.layers === undefined || a.layers === null) return plate(a, ctx);
+  const [first, ...rest] = layerPlates(a), m = plate(first, ctx);
+  for (const L of rest) m.add(plate(L, ctx));
+  return m;
+};
+// W3: facet shells:[..] = shell panels over the facet's own stations, built with the body (one part); smooth / sharp
+BUILDERS.facet = (a, ctx) => facetPlus(a, ctx, facet);
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
 BUILDERS.cone = (a, ctx) => cylinder({ r_top: 0, ...a }, ctx);
@@ -141,9 +154,12 @@ export const PART_DOCS = {
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
   facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true',
-  sculpt: 'shapes:[{kind:body|hull|prism|ellipsoid|capsule|box|cylinder|half, .., op?:add|cut|intersect, blend?:0 (fillet radius of the join), color?, at?, rotate?, mirror?:"x"}, ..] (one continuous skin: smooth unions and cuts, crisp creases where blend is 0; custom normals), body {stations:[{z, w, top, bottom?, x?, y?, power?:2, power_bottom?}], lens?}, hull {path, blueprint?, round?, chine?, lens?, sections?}, prism {pts:[[u,v],..], plane:side|top|front, depth?}, ellipsoid {r}, capsule {from, to, r, r_end?}, box {size, radius?}, cylinder {r, h, r_end?}, half {normal}; voxel? (grid step, default size/160), max_error?, triangles?, feature_angle?:30, crease?:20, blueprint? (art_help 3d section blueprints)',
-  build_hull: 'blueprint (object or .json path), path:"<id>"|[ids or {id, round?, chine?, blend?, lens?}] (drawn in the top + side [+ front] views), mode?:faceted|smooth, cuts?:true|[ids], cut_blend?, round?:1 (0 boxy .. 1 ellipse), chine?:0..1, lens?, sections?:[{z, round?, chine?}], blend?, materials?:{shell, core, accent, glass, emissive}, samples?:64, voxel?, max_error?, triangles? (art_help 3d section blueprints)',
+  sculpt: 'shapes:[{kind:body|hull|prism|ellipsoid|capsule|box|cylinder|half, .., op?:add|cut|intersect, blend?:0 (fillet radius of the join), color?, at?, rotate?, mirror?:"x"}, ..] (one continuous skin: smooth unions and cuts, crisp creases where blend is 0; custom normals), body {stations:[{z, w, top, bottom?, x?, y?, power?:2, power_bottom?}], lens?}, hull {path, blueprint?, round?}, prism {pts:[[u,v],..], plane:side|top|front, depth?}, ellipsoid {r}, capsule {from, to, r, r_end?}, box {size, radius?}, cylinder {r, h, r_end?}, half {normal}; voxel? (grid step, default size/160), max_error?, triangles?, feature_angle?:30, crease?:20, blueprint? (art_help 3d section hulls)',
+  build_hull: 'blueprint (object or .json path), path:"<id>"|[ids or {id, blend?, round?}] (drawn in the top + side [+ front] views; blueprint.sections shape it), mode?:faceted|smooth, cuts?:true|[ids], cut_blend?, round?:1 (0 boxy .. 1 ellipse, when no sections and no front), section?:"round" (ignore the front outline), blend?, around?:48, layers?:true|{views, step, t, lift}, materials?:{shell, core, accent, glass, emissive}, samples?:64, voxel?, max_error?, triangles? (art_help 3d section hulls)',
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true',
+  facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
+  shell: 'stations (as facet), panels:[{z?:[z0,z1], strip?:[j0,j1], gap?, t?, inset?, chamfer?, color?, side?}] (cover plates lifted off the body: gap = lift, t = thickness, inset = seam to the next panel, chamfer = rim bevel; defaults scale with the body), rake?:[a, b] per panel (ends lean along z from top to bottom), smooth?, sharp?, hard?, half?:true',
+  plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r)',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
 };

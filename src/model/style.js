@@ -249,6 +249,9 @@ export const LENGTHS = {
   // V3b sculpt: shapes joined by smooth unions and cuts (src/model/sculpt.js)
   sculpt: { shapes: 'sculptshapes', voxel: 'n', max_error: 'n' },
   build_hull: { voxel: 'n', max_error: 'n', blend: 'n', cut_blend: 'n', sections: 'hullsections', path: 'hullpaths', paths: 'hullpaths' },
+  facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
+  shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
+  plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
@@ -374,10 +377,11 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
-  facet: ['half', 'caps', 'panels'], // V3: half = flag, panels = station / point index ranges + colours
+  facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
   sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
-  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle'], // V3b: round / chine = fractions
+  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers'], // V3b: layers = blueprint metres: round / chine = fractions
+  shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
   vault: ['point', 'holes', 'solid', 'voxel'],
@@ -643,6 +647,8 @@ function conv(v, kind, k) {
   if (kind === 'hullpaths') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { blend: 'n', sections: 'hullsections' }, k) : x)) : v && typeof v === 'object' ? convFields(v, { blend: 'n', sections: 'hullsections' }, k) : v;
   if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
+  if (kind === 'platelayers') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', rise: 'n', chamfer: 'chamfer', holes: 'vvv' }, k) : x)) : v;
+  if (kind === 'shellpanels') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'v', gap: 'n', t: 'n', inset: 'n', chamfer: 'n', rake: 'nv' }, k) : x)) : v;
   if (kind === 'facetframe') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', size: 'n' }, k) : v;
   if (kind === 'facetstations') return Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? [s(x[0]), conv(x[1], 'vv', k)] : x && typeof x === 'object' ? convFields(x, { z: 'n', points: 'vv' }, k) : x)) : v;
   if (kind === 'loftsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, LOFT_SECTION, k) : x)) : v;
@@ -943,6 +949,7 @@ export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'livery', 'surface', // colour roles and the surface look (shipkit.js; livery may name a G1 project livery): no lengths
+    'blueprint', // V3b / W3: the design sheet, metres by its own units (read by compare and the build_hull / sculpt parts)
     '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide

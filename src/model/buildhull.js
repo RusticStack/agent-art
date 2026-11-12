@@ -19,6 +19,7 @@ import { UNITS_PER_METRE } from './style.js';
 import { hullFrame } from './hullsec.js';
 import { uvFace } from './faces.js';
 import { triangulate } from '../poly2d.js';
+import { projectLayers } from './hulllayers.js';
 
 export const HULL_MATERIALS = { shell: '#c9ccd0', core: '#3a3f47', accent: '#d2602e', glass: '#5c8fa8', emissive: '#7fd8ff', dark: '#2a2e35', trim: '#8a9099' };
 const MODES = ['faceted', 'smooth'];
@@ -59,7 +60,7 @@ function extrusion(p, view, depth, ctx, tex, k) {
   return plate({ points: P.map(to3), t: t * k, grow: 'center', toward, ...(bev > 0 ? { chamfer: { w: bev, h: bev } } : {}), holes, color: tex, hard: true }, ctx);
 }
 
-export function build_hull(a, ctx) {
+function hullBody(a, ctx) {
   const bp = loadBlueprint(a.blueprint);
   const ids0 = pathList(a);
   const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
@@ -187,4 +188,45 @@ export function loftHull(bp, id, o, ctx, tex, k = UNITS_PER_METRE) {
     f.hard = true;
   }
   return { mesh: m, rings: R, around: M, creases, notes: fr.notes };
+}
+const LAYER_ROLE = { cut: 'dark', rim: 'trim', line: 'dark' };
+/** build_hull: the hull body, then (layers) the other paths of the views projected onto it. */
+export function build_hull(a, ctx) {
+  const m = hullBody(a, ctx);
+  if (a.layers === undefined || a.layers === false || a.layers === null) return m;
+  const bp = loadBlueprint(a.blueprint), L = a.layers === true ? {} : a.layers;
+  if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006}');
+  const mine = new Set(pathList(a).map((h) => h.id)), cuts = new Set(cutIds(a, bp));
+  const hullIds = new Set(viewPaths(bp, 'top').filter((p) => p && findPath(bp, 'side', p.id)).map((p) => p.id));
+  const only = Array.isArray(L.paths) ? new Set(L.paths) : null;
+  const mats = { ...HULL_MATERIALS, ...(a.materials || {}) };
+  const texCache = new Map();
+  const tex = (p, role) => {
+    let ref;
+    if (p.material !== undefined && role !== 'rim') ref = mats[p.material] ?? p.material;
+    else ref = mats[LAYER_ROLE[role]] ?? mats.shell;
+    if (p.material === 'emissive' && role !== 'rim') ref = `kit_glow_${String(mats.emissive).replace('#', '')}`;
+    if (!texCache.has(ref)) texCache.set(ref, ctx.tex(ref));
+    return texCache.get(ref);
+  };
+  const views = Array.isArray(L.views) ? L.views : VIEW_NAMES;
+  const notes = [];
+  let placed = 0, missed = [];
+  for (const v of views) {
+    const paths = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)))
+      .sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
+    if (!paths.length) continue;
+    // later layers stand on the earlier ones: each layer projects onto the hull plus what is placed so far
+    const byLayer = new Map();
+    for (const p of paths) { const k = Number(p.layer ?? 0); if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(p); }
+    let host = m.clone();
+    for (const [, list] of [...byLayer.entries()].sort((x, y) => x[0] - y[0])) {
+      const r = projectLayers(host, v, list, { k: UNITS_PER_METRE, t: L.t, lift: L.lift, step: L.step, tex });
+      m.add(r.mesh); host = host.add(r.mesh);
+      placed += r.placed; missed = missed.concat(r.missed);
+    }
+    notes.push(`${v} ${paths.length}`);
+  }
+  m.notes = [...(m.notes || []), `layers: ${placed} paths placed (${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}`];
+  return m;
 }

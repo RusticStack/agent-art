@@ -1,0 +1,380 @@
+// Blueprints (W3): an orthographic design sheet of closed vector paths in metres, per view, in layers;
+// the shared format of docs/plans (blueprint-spec): {units:"m", views:{side|top|front:{paths:[Path]}}},
+// Path = {id, pts:[[u,v] | {c:[u,v], r, a0, a1, n}], holes?, op:"add"|"cut"|"line", depth:[d0,d1]|w, bevel?,
+// round?:0..1, material?, group?, layer?}. Axes: length along Z (forward +Z), up +Y, lateral X.
+// side = (Z, Y) plane, depth along X; top = (Z, X), depth along Y; front = (X, Y), depth along Z.
+// Pure functions: normalise + validate, path -> art_model parts (build_layers), line paths -> thin raised
+// or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
+
+export const VIEWS = ['side', 'top', 'front'];
+export const OPS = ['add', 'cut', 'line'];
+/** Default colours per material role (override with materials:{role: "#hex" | {color, emissive?, metal?, rough?, glass?}}). */
+export const MATERIALS = {
+  shell: '#d6d8d4', shell2: '#b2b8be', core: '#2a2e35', mid: '#4b525c', steel: '#737a83', rubber: '#1c1f24', accent: '#e8642a',
+  glass: { color: '#5c8fa8', glass: true, opacity: 0.45 }, emissive: { color: '#5ee4ff', emissive: 5 }, warning: '#e8c040', label: '#f0eee6',
+};
+const ID_RE = /^[a-z][a-z0-9_]*$/;
+const fin = (x) => typeof x === 'number' && Number.isFinite(x);
+
+/** Expand a point list: [u,v] points and arcs {c:[u,v], r, a0, a1, n?} (degrees, counter-clockwise from +u). */
+export function expandPts(pts, where = 'pts') {
+  if (!Array.isArray(pts)) throw new Error(`${where} must be a list of [u,v] points (metres) or arcs {c:[u,v], r, a0, a1, n?}`);
+  const out = [];
+  pts.forEach((p, i) => {
+    if (Array.isArray(p)) {
+      if (p.length < 2 || !fin(p[0]) || !fin(p[1])) throw new Error(`${where}[${i}] must be [u, v] (two numbers, metres)`);
+      out.push([p[0], p[1]]);
+    } else if (p && typeof p === 'object' && Array.isArray(p.c)) {
+      const { c, r, a0, a1 } = p;
+      if (!fin(c[0]) || !fin(c[1]) || !fin(r) || r <= 0 || !fin(a0) || !fin(a1)) throw new Error(`${where}[${i}]: an arc is {c:[u,v], r (> 0), a0, a1 (degrees, counter-clockwise from +u), n?}`);
+      const span = a1 - a0, n = Math.max(1, Math.min(64, Math.round(p.n ?? Math.ceil(Math.abs(span) / 15))));
+      for (let k = 0; k <= n; k++) { const a = ((a0 + (span * k) / n) * Math.PI) / 180; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+    } else throw new Error(`${where}[${i}] must be [u, v] or an arc {c:[u,v], r, a0, a1}`);
+  });
+  // drop repeated points (an arc that starts where the last point ended) and a closing repeat
+  const q = out.filter((p, i) => i === 0 || Math.hypot(p[0] - out[i - 1][0], p[1] - out[i - 1][1]) > 1e-9);
+  if (q.length > 2 && Math.hypot(q[0][0] - q[q.length - 1][0], q[0][1] - q[q.length - 1][1]) < 1e-9) q.pop();
+  return q;
+}
+export const area2 = (P) => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
+export function inside(pt, P) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const a = P[i], b = P[j];
+    if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < ((b[0] - a[0]) * (pt[1] - a[1])) / (b[1] - a[1] || 1e-300) + a[0]) c = !c;
+  }
+  return c;
+}
+const segX = (p1, p2, p3, p4) => {
+  const d = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const d1 = d(p3, p4, p1), d2 = d(p3, p4, p2), d3 = d(p1, p2, p3), d4 = d(p1, p2, p4);
+  return ((d1 > 1e-15 && d2 < -1e-15) || (d1 < -1e-15 && d2 > 1e-15)) && ((d3 > 1e-15 && d4 < -1e-15) || (d3 < -1e-15 && d4 > 1e-15));
+};
+/** Index pairs of crossing edges of a closed loop (none = simple). */
+export function selfCrossings(P, max = 3) {
+  const n = P.length, out = [];
+  for (let i = 0; i < n && out.length < max; i++) for (let j = i + 2; j < n && out.length < max; j++) {
+    if (i === 0 && j === n - 1) continue;
+    if (segX(P[i], P[(i + 1) % n], P[j], P[(j + 1) % n])) out.push([i, j]);
+  }
+  return out;
+}
+const bbox = (P) => { const u = P.map((p) => p[0]), v = P.map((p) => p[1]); return [Math.min(...u), Math.min(...v), Math.max(...u), Math.max(...v)]; };
+
+/** Normalised path: pts / holes expanded, depth as [d0, d1], defaults filled. Throws with the fix. */
+export function normPath(p, view, i) {
+  const where = `views.${view}.paths[${i}]${p && p.id ? ` ("${p.id}")` : ''}`;
+  if (!p || typeof p !== 'object') throw new Error(`${where} must be an object {id, pts, op, depth, ..}`);
+  if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw new Error(`${where}: id must be snake_case (letters, digits, _; starts with a letter), got ${JSON.stringify(p.id)}`);
+  const op = p.op ?? 'add';
+  if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below) or "line" (linework); got ${JSON.stringify(p.op)}`);
+  const pts = expandPts(p.pts, `${where}.pts`);
+  if (pts.length < 3) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
+  const holes = (p.holes ?? []).map((h, k) => expandPts(h, `${where}.holes[${k}]`));
+  let depth = p.depth ?? (op === 'line' ? 0 : undefined);
+  if (fin(depth)) depth = [-depth / 2, depth / 2];
+  if (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] < depth[0]) throw new Error(`${where}: depth must be [d0, d1] (metres along the view axis, d0 <= d1) or one width w (= [-w/2, w/2])`);
+  if (op !== 'line' && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
+  const bevel = p.bevel ?? 0, round = p.round ?? 0;
+  if (!fin(bevel) || bevel < 0) throw new Error(`${where}: bevel must be a rim chamfer >= 0 (metres)`);
+  if (!fin(round) || round < 0 || round > 1) throw new Error(`${where}: round must be 0..1 (0 = slab, 1 = fully rounded section)`);
+  return { id: p.id, op, pts, holes, depth, bevel, round, material: p.material ?? (op === 'line' ? 'core' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, i };
+}
+/** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
+export function normBlueprint(bp) {
+  if (!bp || typeof bp !== 'object' || !bp.views || typeof bp.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
+  if (bp.units !== undefined && bp.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
+  const views = {};
+  const ids = new Set();
+  for (const [v, body] of Object.entries(bp.views)) {
+    if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')}`);
+    const list = Array.isArray(body) ? body : body?.paths;
+    if (!Array.isArray(list)) throw new Error(`blueprint views.${v} must be {paths:[..]}`);
+    const P = list.map((p, i) => normPath(p, v, i));
+    for (const p of P) { const k = `${v}:${p.id}`; if (ids.has(k)) throw new Error(`blueprint views.${v}: id "${p.id}" is used twice (ids are unique per view; the same id in two views means the same part)`); ids.add(k); }
+    views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
+  }
+  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null };
+}
+/** Validation report: counts and problems (each with the path id and the fix). */
+export function validate(bp) {
+  const problems = [];
+  let N;
+  try { N = normBlueprint(bp); } catch (e) { return { ok: false, problems: [e.message] }; }
+  const counts = {};
+  for (const [v, P] of Object.entries(N.views)) {
+    counts[v] = { paths: P.length, add: P.filter((p) => p.op === 'add').length, cut: P.filter((p) => p.op === 'cut').length, line: P.filter((p) => p.op === 'line').length };
+    for (const p of P) {
+      const x = selfCrossings(p.pts);
+      if (x.length) problems.push(`${v} "${p.id}": edges ${x[0][0]} and ${x[0][1]} cross (a self-intersecting outline); reorder the points`);
+      if (Math.abs(area2(p.pts)) < 1e-10) problems.push(`${v} "${p.id}": no area (all points on one line)`);
+      p.holes.forEach((h, k) => { if (!inside(h[0], p.pts)) problems.push(`${v} "${p.id}": hole ${k} is not inside the outline`); });
+      const t = p.depth[1] - p.depth[0];
+      if (t > 20) problems.push(`${v} "${p.id}": depth ${t} m looks wrong (metres)`);
+      if (p.op === 'add' && p.bevel > t / 2) problems.push(`${v} "${p.id}": bevel ${p.bevel} m is more than half the depth (${t} m); make it smaller`);
+      if (p.op === 'cut') {
+        const below = P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k)) && overlaps(q, p));
+        if (!below.length) problems.push(`${v} "${p.id}": a cut with nothing below it (no earlier add path overlaps it): give it a higher layer than the part it cuts`);
+      }
+    }
+  }
+  return { ok: !problems.length, counts, problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
+}
+function overlaps(a, b) {
+  const A = bbox(a.pts), B = bbox(b.pts);
+  const dz = a.depth, db = b.depth;
+  return A[0] < B[2] && B[0] < A[2] && A[1] < B[3] && B[1] < A[3] && dz[0] < db[1] && db[0] < dz[1];
+}
+
+// ---------- paths -> parts ----------
+const MAP = { // view -> plate plane, how a path point [u, v] maps to plate points, and the depth axis
+  side: { plane: 'zy', pt: ([u, v]) => [u, v], at: (d) => [d, 0, 0] },
+  top: { plane: 'xz', pt: ([u, v]) => [v, u], at: (d) => [0, d, 0] },
+  front: { plane: 'xy', pt: ([u, v]) => [u, v], at: (d) => [0, 0, d] },
+};
+/** A material role or colour -> part fields (color / material / glass). */
+export function materialFields(role, mats = {}) {
+  const m = { ...MATERIALS, ...(mats || {}) }[role] ?? (typeof role === 'string' && /^#[0-9a-f]{6}$/i.test(role) ? role : undefined);
+  if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
+  if (typeof m === 'string') return { color: m };
+  const out = { color: m.color ?? '#9aa0a8' };
+  if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
+  if (m.emissive) out.material = { emissive: { color: m.color, strength: Number(m.emissive) || 4 } };
+  else if (m.metal !== undefined || m.rough !== undefined) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}) };
+  return out;
+}
+/** The plate part of one add / cut path. */
+function plateOf(p, view, mats) {
+  const M = MAP[view], t = p.depth[1] - p.depth[0], mid = (p.depth[0] + p.depth[1]) / 2;
+  const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: p.pts.map(M.pt), at: M.at(mid), tag: p.id };
+  if (p.holes.length) part.holes = p.holes.map((h) => h.map(M.pt));
+  const ch = Math.max(p.bevel, p.round * t * 0.5);
+  if (ch > 0) part.chamfer = { w: Math.min(ch * (p.round > 0 ? 1.6 : 1), t * 4), h: Math.min(ch, t / 2 - 1e-6) };
+  if (p.round >= 0.35) Object.assign(part, { hard: false, normals: 'smooth', crease: 60 });
+  if (p.mirror) part.mirror = view === 'side' ? 'x' : view === 'top' ? 'y' : 'z';
+  if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
+  return part;
+}
+/**
+ * Parts of one view: add paths become chamfered plates (tagged with the path id), cut paths subtract from
+ * each earlier add path they overlap, groups become named nodes (first part named, the rest parented),
+ * line paths are left to linework. -> {parts, counts}.
+ */
+export function layerParts(N, view, mats = N.materials) {
+  const P = N.views[view];
+  if (!P) throw new Error(`the blueprint has no "${view}" view (views: ${Object.keys(N.views).join(', ')})`);
+  const parts = [], named = new Set(), counts = { add: 0, cut: 0, cutters: 0, line: 0 };
+  const groupFields = (g) => {
+    if (!g) return {};
+    if (named.has(g)) return { parent: g };
+    named.add(g);
+    const G = N.groups?.[g] ?? {};
+    return { name: g, ...(Array.isArray(G.pivot) ? { pivot: G.pivot } : {}), ...(G.parent ? { parent: G.parent } : {}) };
+  };
+  const addId = new Map();
+  for (const p of P) {
+    if (p.op === 'line') { counts.line++; continue; }
+    if (p.op === 'add') {
+      counts.add++;
+      const id = `${view === 'side' ? '' : `${view}_`}${p.id}`;
+      addId.set(p, id);
+      parts.push({ ...plateOf(p, view, mats), id, ...groupFields(p.group) });
+      continue;
+    }
+    counts.cut++;
+    const targets = P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k)) && overlaps(q, p));
+    for (const q of targets) { parts.push({ ...plateOf(p, view, mats), boolean: 'subtract', target: addId.get(q) }); counts.cutters++; }
+  }
+  return { parts, counts };
+}
+
+/** Stroke an open polyline into a closed outline of width w (square ends). */
+export function strokeLine(P, w) {
+  const L = [], R = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    const n = [(-dy / l) * (w / 2), (dx / l) * (w / 2)];
+    L.push([P[i][0] + n[0], P[i][1] + n[1]]); R.push([P[i][0] - n[0], P[i][1] - n[1]]);
+  }
+  return [...L, ...R.reverse()];
+}
+/**
+ * Linework parts of one view: every line path (and with rims, a seam ring inside every add path's rim) as a
+ * thin plate lying on the outer face of the topmost add path under its centre (both faces when that path
+ * is centred), raised by lift, or cut into it (sink). -> {parts, count, skipped:[ids]}.
+ */
+export function lineParts(N, view, o = {}) {
+  const P = N.views[view];
+  if (!P) throw new Error(`the blueprint has no "${view}" view`);
+  const mats = o.materials ?? N.materials;
+  const lift = o.lift ?? 0.0003, th = o.t ?? 0.0004, sink = o.sink ?? 0.0006;
+  const M = MAP[view], adds = P.filter((p) => p.op === 'add');
+  const parts = [], skipped = [];
+  const hostOf = (pt) => { let h = null; for (const q of adds) if (inside(pt, q.pts) && !q.holes.some((hh) => inside(pt, hh))) if (!h || q.layer > h.layer || (q.layer === h.layer && q.depth[1] >= h.depth[1])) h = q; return h; };
+  const emit = (id, loop, material, host, useSink, holes) => {
+    const faces = [host.depth[1]];
+    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(host.depth[0]);
+    for (const f of faces) {
+      const s = f >= 0 ? 1 : -1;
+      if (useSink) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
+      else parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f + s * (lift + th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...materialFields(material, mats), ...(host.group ? { parent: host.group } : {}) });
+    }
+  };
+  for (const p of adds) p.gid = `${view === 'side' ? '' : `${view}_`}${p.id}`;
+  let count = 0;
+  for (const p of P.filter((q) => q.op === 'line')) {
+    const c = p.pts.reduce((s, q) => [s[0] + q[0] / p.pts.length, s[1] + q[1] / p.pts.length], [0, 0]);
+    const host = hostOf(inside(c, p.pts) ? c : p.pts[0]);
+    if (!host) { skipped.push(p.id); continue; }
+    emit(p.id, p.pts, p.material, host, !!(o.sink_all || p.depth[1] < 0), p.holes.length ? p.holes : null);
+    count++;
+  }
+  if (o.rims) {
+    const w = typeof o.rims === 'number' ? o.rims : 0.0008;
+    for (const p of adds) {
+      if (p.pts.length < 3 || (p.depth[1] - p.depth[0]) < 0.004 || p.round >= 0.35) continue; // a rounded section has no flat face for a seam
+      const inner = insetLoop(p.pts, (p.bevel || 0) + w * 0.5), inner2 = insetLoop(p.pts, (p.bevel || 0) + w * 1.5);
+      if (!inner || !inner2) continue;
+      emit(`${p.id}_rim`, inner, o.rim_material ?? 'core', { ...p, gid: p.gid }, false, [inner2]);
+      count++;
+    }
+  }
+  return { parts, count, skipped };
+}
+function insetLoop(P, d) {
+  const N = P.length, s = area2(P) > 0 ? 1 : -1, out = [];
+  for (let i = 0; i < N; i++) {
+    const a = P[(i + N - 1) % N], b = P[i], c = P[(i + 1) % N];
+    const e0 = [b[0] - a[0], b[1] - a[1]], e1 = [c[0] - b[0], c[1] - b[1]], l0 = Math.hypot(...e0) || 1, l1 = Math.hypot(...e1) || 1;
+    const n0 = [(-e0[1] / l0) * s, (e0[0] / l0) * s], n1 = [(-e1[1] / l1) * s, (e1[0] / l1) * s];
+    const k = 1 + n0[0] * n1[0] + n0[1] * n1[1];
+    let mx = k > 1e-6 ? (n0[0] + n1[0]) / k : n0[0], my = k > 1e-6 ? (n0[1] + n1[1]) / k : n0[1];
+    const ml = Math.hypot(mx, my); if (ml > 3) { mx *= 3 / ml; my *= 3 / ml; }
+    out.push([b[0] + mx * d, b[1] + my * d]);
+  }
+  return Math.abs(area2(out)) > Math.abs(area2(P)) * 0.05 && Math.sign(area2(out)) === Math.sign(area2(P)) ? out : null;
+}
+
+// ---------- sheet raster ----------
+const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+function fillPoly(img, loops, col, tf) {
+  const { width: W, height: H, data } = img;
+  const L = loops.map((P) => P.map(tf));
+  let y0 = Infinity, y1 = -Infinity;
+  for (const P of L) for (const p of P) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  for (let y = Math.max(0, Math.floor(y0)); y <= Math.min(H - 1, Math.ceil(y1)); y++) {
+    const yc = y + 0.5, xs = [];
+    for (const P of L) for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; if ((a[1] > yc) !== (b[1] > yc)) xs.push(a[0] + ((yc - a[1]) * (b[0] - a[0])) / (b[1] - a[1])); }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) for (let x = Math.max(0, Math.round(xs[k])); x < Math.min(W, Math.round(xs[k + 1])); x++) { const o = (y * W + x) * 4; data[o] = col[0]; data[o + 1] = col[1]; data[o + 2] = col[2]; data[o + 3] = 255; }
+  }
+}
+function strokePoly(img, P, col, tf) {
+  const { width: W, height: H, data } = img;
+  const Q = P.map(tf);
+  for (let i = 0; i < Q.length; i++) {
+    const a = Q[i], b = Q[(i + 1) % Q.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])));
+    for (let k = 0; k <= n; k++) { const x = Math.round(a[0] + ((b[0] - a[0]) * k) / n), y = Math.round(a[1] + ((b[1] - a[1]) * k) / n); if (x >= 0 && y >= 0 && x < W && y < H) { const o = (y * W + x) * 4; data[o] = col[0]; data[o + 1] = col[1]; data[o + 2] = col[2]; data[o + 3] = 255; } }
+  }
+}
+/** Raster of one view: paths filled by material in build order, cuts in the backdrop, outlines dark. */
+export function sheetImage(N, view, { width = 1024, pad = 16, bg = '#3a3f47', outline = true, mats = N.materials } = {}) {
+  const P = N.views[view];
+  if (!P) throw new Error(`the blueprint has no "${view}" view`);
+  const all = P.flatMap((p) => p.pts);
+  const [u0, v0, u1, v1] = bbox(all);
+  const k = (width - 2 * pad) / Math.max(u1 - u0, 1e-9), height = Math.max(32, Math.round((v1 - v0) * k + 2 * pad));
+  const img = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+  const B = hex(bg);
+  for (let i = 0; i < width * height; i++) img.data.set([...B, 255], i * 4);
+  const tf = ([u, v]) => [pad + (u - u0) * k, height - pad - (v - v0) * k];
+  const colOf = (p) => { const f = materialFields(p.material, mats); return hex(f.color); };
+  const dark = [18, 20, 24];
+  for (const p of P) {
+    if (p.op === 'cut') { fillPoly(img, [p.pts, ...p.holes], B.map((c) => Math.round(c * 0.75)), tf); if (outline) strokePoly(img, p.pts, dark, tf); continue; }
+    fillPoly(img, [p.pts, ...p.holes], colOf(p), tf);
+    if (outline && p.op === 'add') { strokePoly(img, p.pts, dark, tf); for (const h of p.holes) strokePoly(img, h, dark, tf); }
+  }
+  return { ...img, scale_px_per_m: k, origin: [u0, v0] };
+}
+
+// ---------- trace (from_image) ----------
+/** Douglas-Peucker on a closed loop. */
+function simplify(P, eps) {
+  if (P.length < 4) return P;
+  const rdp = (pts) => {
+    if (pts.length < 3) return pts;
+    const a = pts[0], b = pts[pts.length - 1];
+    let best = -1, bi = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+      const d = l < 1e-12 ? Math.hypot(p[0] - a[0], p[1] - a[1]) : Math.abs(dy * p[0] - dx * p[1] + b[0] * a[1] - b[1] * a[0]) / l;
+      if (d > best) { best = d; bi = i; }
+    }
+    if (best <= eps) return [a, b];
+    const l = rdp(pts.slice(0, bi + 1)), r = rdp(pts.slice(bi));
+    return [...l.slice(0, -1), ...r];
+  };
+  // split at the point farthest from the first so the loop closes cleanly
+  let far = 0, fd = -1;
+  for (let i = 0; i < P.length; i++) { const d = Math.hypot(P[i][0] - P[0][0], P[i][1] - P[0][1]); if (d > fd) { fd = d; far = i; } }
+  const A = rdp(P.slice(0, far + 1)), Bq = rdp([...P.slice(far), P[0]]);
+  return [...A.slice(0, -1), ...Bq.slice(0, -1)];
+}
+/** Boundary loops of a binary mask (cell-edge tracing): -> loops in pixel corner coordinates. */
+function maskLoops(mask, W, H) {
+  const on = (x, y) => x >= 0 && y >= 0 && x < W && y < H && mask[y * W + x];
+  const edges = new Map(); // start "x,y" -> list of end points (directed edges, solid on the left)
+  const addE = (x0, y0, x1, y1) => { const k = `${x0},${y0}`; if (!edges.has(k)) edges.set(k, []); edges.get(k).push([x1, y1]); };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (!on(x, y)) continue;
+    if (!on(x, y - 1)) addE(x + 1, y, x, y);
+    if (!on(x, y + 1)) addE(x, y + 1, x + 1, y + 1);
+    if (!on(x - 1, y)) addE(x, y, x, y + 1);
+    if (!on(x + 1, y)) addE(x + 1, y + 1, x + 1, y);
+  }
+  const loops = [];
+  for (const [k0] of edges) {
+    while (edges.get(k0)?.length) {
+      const loop = [];
+      let k = k0;
+      for (let guard = 0; guard < W * H * 4; guard++) {
+        const list = edges.get(k);
+        if (!list || !list.length) break;
+        const [x, y] = list.pop();
+        loop.push(k.split(',').map(Number));
+        k = `${x},${y}`;
+        if (k === k0) break;
+      }
+      if (loop.length >= 4) loops.push(loop);
+    }
+  }
+  return loops;
+}
+/**
+ * Trace an image's silhouette into paths: pixels differing from the backdrop (alpha, or colour distance from
+ * the corner colour) are solid; -> the outer outlines (op add) with their holes, scaled so the image width
+ * is width_m metres, v up. Strong inner edges are not traced (draw those as line paths).
+ */
+export function traceImage(img, { width_m = 1, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04 } = {}) {
+  const { width: W, height: H, data } = img;
+  const c0 = [data[0], data[1], data[2], data[3]];
+  const useAlpha = c0[3] < 128;
+  const mask = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const o = i * 4;
+    mask[i] = useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
+  }
+  const k = width_m / W;
+  const loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
+  // nesting decides: a loop inside an even number of others is an outline, inside an odd number a hole
+  const mid = (L) => { const a = L[0], b = L[1]; return [(a[0] + b[0]) / 2 + 0.01, (a[1] + b[1]) / 2 + 0.013]; };
+  const depthOf = (L) => loops.filter((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(mid(L), M)).length;
+  const outers = loops.filter((L) => depthOf(L) % 2 === 0), holes = loops.filter((L) => depthOf(L) % 2 === 1);
+  const toM = (L) => L.map(([x, y]) => [Math.round(x * k * 1e5) / 1e5, Math.round((H - y) * k * 1e5) / 1e5]);
+  return outers.sort((a, b) => Math.abs(area2(b)) - Math.abs(area2(a))).map((L, i) => {
+    const hs = holes.filter((h) => inside(h[0], L));
+    return { id: `${prefix}_${i}`, op: 'add', depth, pts: toM(L), ...(hs.length ? { holes: hs.map(toM) } : {}) };
+  });
+}
