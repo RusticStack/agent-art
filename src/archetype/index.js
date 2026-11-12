@@ -35,6 +35,13 @@ import { placeSubs, subSlots } from './subs.js';
 import powerCell from './families/power_cell.js';
 import handheld from './families/handheld.js';
 import rack from './families/rack.js';
+// E5 set dressing (src/archetype/families/dressing/)
+import signage from './families/dressing/signage.js';
+import kiosk from './families/dressing/kiosk.js';
+import street from './families/dressing/street.js';
+import decor from './families/dressing/decor.js';
+import seating from './families/dressing/seating.js';
+import lighting from './families/dressing/lighting.js';
 
 const REG = new Map();
 const ID_RE = /^[a-z][a-z0-9_]{1,40}$/;
@@ -176,5 +183,5 @@ export function getArchetype(id) {
 export function archetypeIds() { return [...REG.keys()]; }
 
 // the reference families (A1). A2 / A3 / V2 / E5 add theirs here, one line each (a sub-assembly before its hosts).
-export const FAMILIES = [powerCell, handheld, rack];
+export const FAMILIES = [powerCell, handheld, rack, ...seating, ...lighting, ...signage, ...kiosk, ...street, ...decor];
 for (const f of FAMILIES) defineArchetype(f);

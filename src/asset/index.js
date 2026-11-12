@@ -19,6 +19,7 @@ import allow from './actions/allow.js';
 import design from './actions/design.js';
 import options from './actions/options.js';
 import vary from './actions/vary.js';
+import dress from './actions/dress.js';
 
 export const ACTIONS = [
   critique,
@@ -26,6 +27,7 @@ export const ACTIONS = [
   options,
   design,
   vary,
+  dress,
 ];
 export const RESERVED = ['detail', 'reference', 'texture_set', 'inspect'];
 

@@ -8,7 +8,7 @@ import { heightAt, worldTriSet, meshTris, pointInPoly, nearestOnPolyline, polyBo
 import { applyP } from '../../model/math.js';
 import { isSmooth } from '../../model/style.js';
 import { hexOf } from '../../projectstyle.js';
-import { partsContext } from './parts.js';
+import { partsContext, sizeFits } from './parts.js';
 
 const r2 = (v) => +(+v).toFixed(2);
 /** Stored units per internal unit: smooth scenes store metres, pixel scenes px. */
@@ -113,13 +113,15 @@ export const SCALE_CLASSES = [
 /** The scale class row whose name pattern a text (a part's class, tag and name) matches, or undefined. */
 export const nameClass = (text) => (String(text).trim() ? SCALE_CLASSES.find((c) => c[1].test(text)) : undefined);
 /** The scale class of a placed model: its part types first (a tree part is a tree), then its names. */
-export function scaleClass(model, name, md) {
+export function scaleClass(model, name, md, tag = null) {
   const t = md.types;
   if (t.has('tree')) return SCALE_CLASSES.find((c) => c[0] === 'tree');
   if (t.has('hedge')) return SCALE_CLASSES.find((c) => c[0] === 'hedge');
   if (t.has('shrub') || t.has('potted_plant')) return SCALE_CLASSES.find((c) => c[0] === 'shrub');
   if (t.has('flower_bed') || t.has('grass')) return null;
   if (t.has('figure')) return SCALE_CLASSES.find((c) => c[0] === 'figure');
+  // a set-dressing design says what it is (model.archetype.tag, E5): that word, not the names
+  if (tag) return nameClass(tag) ?? null;
   for (const c of SCALE_CLASSES) if (c[1].test(model) || (name && c[1].test(name))) return c;
   return null;
 }
@@ -141,7 +143,7 @@ export function placeContext(S, def, root = null) {
     const isGround = !!o.ground || (!!S.ground && o.groups.includes(S.ground));
     const rec = S.names.get(o.name) || {};
     const extent = Math.max(w, d);
-    const sc = scaleClass(o.model, o.name, md);
+    const sc = scaleClass(o.model, o.name, md, S.info(o.model)?.tag ?? null);
     // a deck: a walk area of its own, or most of its footprint one flat top people can step onto (a terrace, a pad)
     const s2 = Math.abs(o.M[0] * (o.M[5] * o.M[10] - o.M[6] * o.M[9]) - o.M[1] * (o.M[4] * o.M[10] - o.M[6] * o.M[8]) + o.M[2] * (o.M[4] * o.M[9] - o.M[5] * o.M[8])) ** (2 / 3);
     const topY = md.floorY === null ? null : applyP(o.M, [0, md.floorY, 0])[1];
@@ -156,7 +158,9 @@ export function placeContext(S, def, root = null) {
     else if ((md.emissive >= 0.03 || md.lights) && h < 12 && w * d < 9) kind = 'light';
     else if (h >= 3 || w * d >= 9) kind = 'structure';
     else kind = 'prop';
-    objs.push({ o, name: o.name, model: o.model, box, md, h, w, d, kind, sc, base: rec.kind === 'copy' ? rec.base : null, copy: rec.kind === 'copy', far: !!o.float && Math.hypot(...[0, 2].map((q) => m((box.min[q] + box.max[q]) / 2))) > 120 });
+    // (a name, class or tag counts only at the size of that thing, in world space: a 2 cm "bench" or a bench scaled to 0.01 is none)
+    const real = !sc || sizeFits(sc, { h, w, d });
+    objs.push({ o, name: o.name, model: o.model, box, md, h, w, d, kind, sc, real, base: rec.kind === 'copy' ? rec.base : null, copy: rec.kind === 'copy', far: !!o.float && Math.hypot(...[0, 2].map((q) => m((box.min[q] + box.max[q]) / 2))) > 120 });
   }
   const byName = new Map(objs.map((x) => [x.name, x]));
   // scatter instances: one record per scatter (kind by its first model)
@@ -173,7 +177,7 @@ export function placeContext(S, def, root = null) {
   P.rp = partsContext(P); // (F2: what the root parts are)
   // F2.B: a one-model place (parts only: no placed model, no scatter) is edited with art_model update on its parts; a
   // place without scene paths gets no advice that names a path
-  P.solo = P.rp.list.length > 0 && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
+  P.solo = P.rp.list.some((x) => !x.placed) && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
   P.paths = (S.spec.paths || []).length;
   P.landmarks = landmarks(P);
   P.entrances = entrances(P);
@@ -282,7 +286,8 @@ function landmarks(P) {
   // (each candidate against the others: a lone tower on a bare deck is a landmark)
   const thrOf = (i) => { const others = pool.filter((_, j) => j !== i); return Math.max(5, others.length ? 2 * percentile(others, 0.75) : 0); };
   const out = [];
-  for (const [i, x] of cand.entries()) if (x.h >= thrOf(i)) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
+  // (a street lamp is never the landmark, however tall: a row of them would compete; E5)
+  for (const [i, x] of cand.entries()) if (x.h >= thrOf(i) && x.sc?.[0] !== 'lamp') out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
   // tall clusters of the ground model(s) and root parts: triangles reaching 6 m over the floor, grouped on a 4 m grid
   for (const c of groundForms(P, 6, 4)) if (!(c.footprint < 6 && c.h < 10)) out.push({ ...c, name: `${c.of} (tall part at ${r2(m(c.x))}, ${r2(m(c.z))})`, cluster: true }); // (not a lone thin mast)
   // F2: a fountain is a landmark by what it is (a placed model with a fountain part, or a root fountain part), not by its height

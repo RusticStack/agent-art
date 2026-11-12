@@ -104,7 +104,7 @@ function masks(P) {
   // floor, pools and beds are features, not clutter
   const feat = new Uint8Array(N);
   for (const x of P.rp.feats) {
-    if (SOLID_CATS.has(x.cat) || isBodyPlant(x)) solidSet(P.root.ts.t, x.tris);
+    if (SOLID_CATS.has(x.cat) || isBodyPlant(x)) solidSet(x.t9 || P.root.ts.t, x.tris);
     for (const q of P.rp.cellsOf(x)) feat[q] = 1;
   }
   // the ground model's own forms (walls, columns, stairs, a canopy over the floor) make the floor around them a place
@@ -476,7 +476,8 @@ export function scale(P) {
   }
   for (const g of groups.values()) {
     const x = g.x, [cls, , how, [lo, hi]] = x.sc;
-    const v = measure(P, x, how);
+    let v = measure(P, x, how);
+    if (v === null && x.real === false) v = Math.max(0.005, x.h); // (E5: no seat or top to measure at that size: its whole height says it)
     if (v === null || (v >= lo && v <= hi)) continue;
     const off = v < lo ? lo / v : v / hi, target = v < lo ? lo * 1.08 : hi * 0.92, kk = target / v;
     // the scale edit: every placement of the group (copies through their repeat / typed name)
@@ -580,8 +581,10 @@ export function hierarchy(P) {
   }
   // dressing at human scale: seating, lights, props (plants count above); none of them = architecture or a test deck
   const SEAT = /bench|seat|sofa|couch/i, PROP = /kiosk|stall|booth|sign|info|planter|crate|bin|bollard|table|totem|fountain/i;
-  const seats = P.rp.seats > 0 || P.near.some((x) => x.sc?.[0] === 'bench' || x.md.seat) || P.scat.some((sc) => sc.models.some((m) => SEAT.test(m)));
-  const props = P.rp.props || P.near.some((x) => x.kind === 'prop' || (x.sc && PROP.test(x.sc[0])) || PROP.test(x.model)) || P.scat.some((sc) => sc.kind !== 'vegetation' && sc.models.some((m) => PROP.test(m)));
+  // (E5: a placed thing counts at a human size only: what its name claims at the size of that thing, else 25 cm or more)
+  const human = (x) => x.real !== false && Math.max(x.h, x.w, x.d) >= 0.25;
+  const seats = P.rp.seats > 0 || P.near.some((x) => human(x) && (x.sc?.[0] === 'bench' || x.md.seat)) || P.scat.some((sc) => sc.models.some((m) => SEAT.test(m)));
+  const props = P.rp.props || P.near.some((x) => human(x) && (x.kind === 'prop' || (x.sc && PROP.test(x.sc[0])) || PROP.test(x.model))) || P.scat.some((sc) => sc.kind !== 'vegetation' && sc.models.some((m) => PROP.test(m)));
   const missing = [!seats && 'seating', !lights.length && 'lights', !props && 'props (kiosks, signs, planters)'].filter(Boolean);
   P.measures.dressing = 3 - missing.length + (veg ? 1 : 0);
   if (!seats && !props && !lights.length && !veg) out.push({ check: 'hierarchy', kind: 'undressed', key: 'hierarchy|undressed', severity: 'error', weight: 30, message: 'nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place yet', suggest: `dress it in layers: planting and railings along ${lane(P)}, benches facing a tree or a view, lamps every 8-12 m, a kiosk with a sign${landClause(P)}` });
