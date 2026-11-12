@@ -247,8 +247,8 @@ export const LENGTHS = {
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates' },
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv' },
   // V3b sculpt: shapes joined by smooth unions and cuts (src/model/sculpt.js)
-  sculpt: { shapes: 'sculptshapes', voxel: 'n', max_error: 'n' },
-  build_hull: { voxel: 'n', max_error: 'n', blend: 'n', cut_blend: 'n', sections: 'hullsections', path: 'hullpaths', paths: 'hullpaths' },
+  sculpt: { shapes: 'sculptshapes', voxel: 'n', max_error: 'n', facet: 'n' },
+  build_hull: { voxel: 'n', max_error: 'n', facet: 'n', soften: 'n', blend: 'n', cut_blend: 'n', sections: 'hullsections', path: 'hullpaths', paths: 'hullpaths' },
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
@@ -379,8 +379,8 @@ export const NOT_LENGTH = {
   plane: ['facing'],
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
-  sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
-  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers'], // V3b: layers = blueprint metres: round / chine = fractions
+  sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease'], // V3b: blueprint = metres by its own units
+  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers', 'shade', 'crease', 'form'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],

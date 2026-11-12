@@ -362,7 +362,22 @@ function maskLoops(mask, W, H) {
  * the corner colour) are solid; -> the outer outlines (op add) with their holes, scaled so the image width
  * is width_m metres, v up. Strong inner edges are not traced (draw those as line paths).
  */
-export function traceImage(img, { width_m = 1, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04 } = {}) {
+export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keepHoles = true, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04 } = {}) {
+  const paths = traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth }).map((p) => (keepHoles === false && p.holes ? (({ holes: _h, ...q }) => q)(p) : p));
+  // size_m: the traced object's extent along u (a known length: "21.5 m long"), so the image's own margins do not matter;
+  // center: the object's bounding box centred on 0 (default with size_m); flip "u" | "v" | "uv" mirrors (a nose drawn to the left)
+  if (!paths.length) return paths;
+  const all = paths.flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
+  const b = [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))];
+  if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\'s length along the image width, metres)');
+  const s = size_m !== undefined ? Number(size_m) / Math.max(1e-9, b[2] - b[0]) : 1;
+  const c = center ?? size_m !== undefined ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [0, 0];
+  const f = String(flip || ''), fu = f.includes('u') ? -1 : 1, fv = f.includes('v') ? -1 : 1;
+  const r5 = (x) => Math.round(x * 1e5) / 1e5;
+  const map = (L) => { const M = L.map(([u, v]) => [r5((u - c[0]) * s * fu), r5((v - c[1]) * s * fv)]); return fu * fv < 0 ? M.reverse() : M; };
+  return paths.map((p) => ({ ...p, pts: map(p.pts), ...(p.holes ? { holes: p.holes.map(map) } : {}) }));
+}
+function traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth }) {
   const { width: W, height: H, data } = img;
   const c0 = [data[0], data[1], data[2], data[3]];
   const useAlpha = c0[3] < 128;
