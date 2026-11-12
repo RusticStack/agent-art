@@ -164,7 +164,7 @@ function longLayout(P0, ch, fam) {
   };
   const boxes = {
     'grip.fingers': box([-gw / 2 - 0.004, gBot + 0.01, zg + gd / 2 - 0.012], [gw / 2 + 0.004, gTop, zg + gd / 2 + 0.024]),
-    'grip.palm': box([-gw / 2 - 0.006, gBot, zg - gd / 2 - back - 0.018], [gw / 2 + 0.006, gTop, zg + gd / 2 + 0.024]),
+    'grip.palm': box([-gw / 2 - 0.006, gBot, zg - gd / 2 - back - 0.0225], [gw / 2 + 0.006, gTop, zg + gd / 2 + 0.024]),
     'well.pocket': mframe && !gfeed ? box([-mw / 2 - 0.0012, yWb - 0.0002, zm - md / 2 - 0.004], [mw / 2 + 0.0012, yWb + ins + 0.003, zm + md / 2 + 0.004]) : NONE,
   };
   const D = {
@@ -310,7 +310,7 @@ function receiverPoly(ch, D, form) {
   const rearTop = bull ? [P(0, yU1 - 0.2 * Hu, { size: 0.8 })] : ch0 ? [P(ch0, yU1, { k: 'soft' }), P(0, yU1 - ch0)] : form === 'swept' ? [P(0, yU1 - 0.08 * Hu, { size: 0.8 })] : [P(0, yU1)];
   const rear = stepped
     ? [P(zs + Math.max(step / 0.4, 0.012), yU1, { k: 'soft' }), P(zs, yU1 + step), P(bull ? 0.06 : 0, yU1 + step), ...(bull ? [P(0, yU1 + step - 0.25 * Hu)] : [])]
-    : [...(drop || form === 'swept' || form === 'slim' ? [P(zs, yU1, { k: 'soft' })] : []), ...rearTop];
+    : [...(drop || form === 'swept' || form === 'slim' ? [P(zs, yU1, { k: 'soft' })] : []), ...(bull ? [P(Math.max(0.02, D.deck[0] - 0.012), yU1, { k: 'soft' })] : []), ...rearTop]; // (a bullpup's butt end falls only behind its deck)
   let front;
   if (form === 'slim') {
     // one shell from the receiver to the handguard's nose: the underside steps down past the lower, the top
@@ -405,7 +405,7 @@ function longBuild(F, P0, ch, D, fam) {
   if (ch.receiver === 'split') {
     // (on the flat deck only: clear of a slab's rear chamfer and its front chamfer)
     const ct = D.deckY - yU1, z0 = Math.max(0.02 * Lr, (D.rearCh || 0) + 0.006), z1 = Math.min(0.95 * Lr, D.deck[1] + 0.008);
-    housingE(F, 'cover', { poly: [P(z0, yU1, { k: 'sharp' }), P(z1, yU1, { k: 'sharp' }), P(z1 - 0.01, yU1 + ct, { size: 0.7 }), P(z0, yU1 + ct, { size: 0.7 })], w: 0.86 * W, kind: 'frame', flush: ['top'], plan: 1, nose: 0, hold: [[D.zr0 - 0.004, D.zr1 + 0.004]] });
+    housingE(F, 'cover', { poly: [P(z0, yU1 - SINK, { k: 'sharp' }), P(z1, yU1 - SINK, { k: 'sharp' }), P(z1 - 0.01, yU1 + ct, { size: 0.7 }), P(z0, yU1 + ct, { size: 0.7 })], w: 0.86 * W, kind: 'frame', flush: ['top'], plan: 1, nose: 0, hold: [[D.zr0 - 0.004, D.zr1 + 0.004]] });
     moves.push({ part: 'cover', move: 'hinge', axis: [1, 0, 0], at: [0, yU1, z0], deg: 70, about: 'top cover opens up from the rear' });
   }
   // ---- top rail on the deck
