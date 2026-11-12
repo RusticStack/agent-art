@@ -1,0 +1,667 @@
+// FM1 form modelling: the author states the surface directly. Named 3D points (metres), faces as lists of point ids,
+// ridges that decide where facets meet sharp (hard) or blend (soft), several closed masses per model, mirror:"x".
+//
+// form = {mirror?:"x", points:{id:[x,y,z]}, masses:[{id, faces, ridges?, loft?, fan?, strip?, grid?, ops?, shade?,
+//   crease?, material?, group?, thickness?, wire?, boolean?, hidden?}], cameras?, picks?, edits?}
+// Pipeline per mass: generators -> faces -> ops (extrude / inset / subdivide / bevel) -> edits -> mirror -> winding
+// (consistent, outward) -> checks (open / non-manifold edges, self-intersections, non-planar faces) -> thickness ->
+// triangles with custom normals (hard / soft ridges, flat / smooth faces) -> booleans between masses -> wire tubes.
+import { Mesh } from './mesh.js';
+import { UNITS_PER_METRE } from './style.js';
+import { uvFace } from './faces.js';
+import { robustBoolean } from '../meshbool.js';
+import { HULL_MATERIALS } from './buildhull.js';
+
+const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
+export const MIRROR_TOL = 1e-5;
+
+// ---------- small vector helpers ----------
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+const unit = (a) => { const l = len(a); return l > 1e-15 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 0]; };
+const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+export const r4 = (x) => Math.round(x * 1e4) / 1e4;
+/** Newell normal (not normalised: its length is twice the area). */
+export function newell(P) {
+  const n = [0, 0, 0];
+  for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]); }
+  return n;
+}
+
+// ---------- names ----------
+/** Mirror twin of a point id: "<base>_l" <-> "<base>_r", anything else "<id>_m". */
+export function twinId(id) {
+  if (id.endsWith('_l')) return `${id.slice(0, -2)}_r`;
+  if (id.endsWith('_r')) return `${id.slice(0, -2)}_l`;
+  return `${id}_m`;
+}
+const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+function closest(id, names) {
+  let best = null, bd = Infinity;
+  for (const n of names) {
+    const d = lev(id, n);
+    if (d < bd) { bd = d; best = n; }
+  }
+  return best && bd <= Math.max(2, id.length / 3) ? best : null;
+}
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 6) return 99;
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = t; }
+  }
+  return d[b.length];
+}
+
+// ---------- normalise ----------
+/**
+ * Points of a form with their mirror twins: {P: Map id -> [x,y,z] (metres), twin: Map id -> twin id, mirror}.
+ * extra: points solved elsewhere (picks), merged before the twins are made.
+ */
+export function formPoints(form, extra = null) {
+  if (!form || typeof form !== 'object') throw new Error('form must be an object {points:{id:[x,y,z]}, masses:[{id, faces}]} (metres; art_help {topic:"3d", section:"form"})');
+  const mirror = form.mirror === undefined || form.mirror === null || form.mirror === false ? null : form.mirror;
+  if (mirror !== null && mirror !== 'x') throw new Error(`form mirror must be "x" (points with x > 0 get a twin at -x) or left out; got ${JSON.stringify(form.mirror)}`);
+  const pts = form.points ?? {};
+  if (typeof pts !== 'object' || Array.isArray(pts)) throw new Error('form points must be an object {"<id>": [x, y, z], ..} in metres');
+  const P = new Map();
+  const put = (id, v, where) => {
+    if (!ID_RE.test(id)) throw new Error(`${where}: point id ${JSON.stringify(id)} must be 1-64 letters, digits or _ . : -`);
+    if (!Array.isArray(v) || v.length !== 3 || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) throw new Error(`${where} "${id}" must be [x, y, z] in metres; got ${JSON.stringify(v)}`);
+    const q = v.slice();
+    if (mirror && Math.abs(q[0]) < EPS_X) q[0] = 0;
+    P.set(id, q);
+  };
+  for (const [id, v] of Object.entries(pts)) put(id, v, 'form points');
+  if (extra) for (const [id, v] of extra) put(id, v, 'solved point');
+  const twin = new Map();
+  if (mirror) makeTwins(P, twin);
+  return { P, twin, mirror };
+}
+/** Twins of every point with x > 0: an existing point at the mirrored position, else a new "<twinId>". */
+function makeTwins(P, twin) {
+  const key = (p) => `${Math.round(p[0] / MIRROR_TOL)},${Math.round(p[1] / MIRROR_TOL)},${Math.round(p[2] / MIRROR_TOL)}`;
+  const at = new Map();
+  for (const [id, p] of P) if (!at.has(key(p))) at.set(key(p), id);
+  for (const [id, p] of [...P]) {
+    if (twin.has(id)) continue;
+    if (p[0] === 0) { twin.set(id, id); continue; }
+    if (p[0] < 0) continue;
+    const m = [-p[0], p[1], p[2]], hit = at.get(key(m));
+    let t = hit;
+    if (t === undefined) {
+      t = twinId(id);
+      while (P.has(t)) t = `${t}_m`;
+      P.set(t, m); at.set(key(m), t);
+      (twin.made ??= new Set()).add(t);
+    }
+    twin.set(id, t); twin.set(t, id);
+  }
+}
+
+const SHADES = ['flat', 'smooth', 'auto'];
+function shadeOf(v, where) {
+  if (v === undefined || v === null) return undefined;
+  if (!SHADES.includes(v)) throw new Error(`${where} shade must be "flat" (facets), "smooth" (blended, hard ridges stay sharp) or "auto" (sharp where faces meet steeper than crease); got ${JSON.stringify(v)}`);
+  return v;
+}
+function idList(v, where, P, min = 2) {
+  if (!Array.isArray(v) || v.length < min) throw new Error(`${where} must be a list of at least ${min} point ids`);
+  for (const id of v) if (typeof id !== 'string' || !P.has(id)) {
+    const c = typeof id === 'string' ? closest(id, P.keys()) : null;
+    throw new Error(`${where} uses ${JSON.stringify(id)}: no such point${c ? ` (did you mean "${c}"?)` : ''}; add it to form.points (metres) or fix the id`);
+  }
+  return v.slice();
+}
+
+/**
+ * One mass as polygons: {id, polys:[{ids, id, mat, group, shade}], ridges:[{ids, crease, id}], ...options}.
+ * P is extended in place by generated points (grid rows, ops). Mirroring is NOT done here (mirrorMass).
+ */
+export function massPolys(M, P, mi = 0) {
+  if (!M || typeof M !== 'object') throw new Error(`form masses[${mi}] must be an object {id, faces:[[ids], ..]}`);
+  const mid = M.id ?? (mi === 0 ? 'form' : `mass${mi}`);
+  if (typeof mid !== 'string' || !/^[a-z0-9_]{1,48}$/.test(mid)) throw new Error(`form masses[${mi}].id must be snake_case (a-z 0-9 _); got ${JSON.stringify(M.id)}`);
+  const where = `mass "${mid}"`;
+  const polys = [], ridges = [];
+  let auto = 0;
+  const addPoly = (ids, o = {}, src) => {
+    const clean = ids.filter((x, i) => x !== ids[(i + 1) % ids.length]);
+    if (clean.length < 3 || new Set(clean).size < clean.length) throw new Error(`${where} ${src}: a face needs 3+ different points in order; got [${ids.join(', ')}]`);
+    polys.push({ ids: clean, id: o.id ?? `${mid}.f${auto++}`, mat: o.material ?? M.material, group: o.group ?? M.group, shade: shadeOf(o.shade, `${where} ${src}`) });
+  };
+  (M.faces ?? []).forEach((f, i) => {
+    const src = `faces[${i}]`;
+    if (Array.isArray(f)) addPoly(idList(f, `${where} ${src}`, P, 3), {}, src);
+    else if (f && typeof f === 'object') addPoly(idList(f.pts, `${where} ${src}.pts`, P, 3), f, src);
+    else throw new Error(`${where} ${src} must be [ids] or {pts:[ids], id?, material?, group?, shade?}`);
+  });
+  (M.loft ?? []).forEach((L, i) => {
+    const src = `loft[${i}]`;
+    if (!L || !Array.isArray(L.loops) || L.loops.length < 2) throw new Error(`${where} ${src} must be {loops:[[ids], [ids], ..]} (2+ loops with the same point count)`);
+    const loops = L.loops.map((lp, j) => idList(lp, `${where} ${src}.loops[${j}]`, P, 2));
+    const n = loops[0].length, closed = L.closed ?? true;
+    if (loops.some((lp) => lp.length !== n)) throw new Error(`${where} ${src}: every loop needs the same point count (${loops.map((lp) => lp.length).join(' / ')}); use strip for different counts`);
+    for (let j = 0; j + 1 < loops.length; j++) for (let q = 0; q < (closed ? n : n - 1); q++) {
+      const a = loops[j], b = loops[j + 1], q1 = (q + 1) % n;
+      addPoly([a[q], a[q1], b[q1], b[q]], { material: L.material, shade: L.shade, group: L.group }, src);
+    }
+    if (L.caps && closed && n >= 3) { addPoly(loops[0].slice().reverse(), { material: L.material }, `${src} cap`); addPoly(loops[loops.length - 1].slice(), { material: L.material }, `${src} cap`); }
+  });
+  (M.fan ?? []).forEach((F, i) => {
+    const src = `fan[${i}]`;
+    if (!F || typeof F.c !== 'string') throw new Error(`${where} ${src} must be {c:"<centre id>", loop:[ids], closed?}`);
+    idList([F.c], `${where} ${src}.c`, P, 1);
+    const lp = idList(F.loop, `${where} ${src}.loop`, P, 2), n = lp.length;
+    for (let q = 0; q < (F.closed ? n : n - 1); q++) addPoly([F.c, lp[q], lp[(q + 1) % n]], { material: F.material, shade: F.shade }, src);
+  });
+  (M.strip ?? []).forEach((S, i) => {
+    const src = `strip[${i}]`;
+    const a = idList(S && S.a, `${where} ${src}.a`, P, 1), b = idList(S && S.b, `${where} ${src}.b`, P, 1);
+    let x = 0, y = 0;
+    while (x < a.length - 1 || y < b.length - 1) {
+      const advA = y >= b.length - 1 || (x < a.length - 1 && len(sub(P.get(a[x + 1]), P.get(b[y]))) <= len(sub(P.get(a[x]), P.get(b[y + 1]))));
+      if (advA) { addPoly([a[x], a[x + 1], b[y]], { material: S.material, shade: S.shade }, src); x++; } else { addPoly([a[x], b[y + 1], b[y]], { material: S.material, shade: S.shade }, src); y++; }
+    }
+  });
+  (M.grid ?? []).forEach((G, i) => {
+    const src = `grid[${i}]`;
+    const a = idList(G && G.a, `${where} ${src}.a`, P, 2), b = idList(G && G.b, `${where} ${src}.b`, P, 2);
+    if (a.length !== b.length) throw new Error(`${where} ${src}: a and b need the same point count (${a.length} / ${b.length})`);
+    const n = Math.max(1, Math.min(32, Math.round(Number(G.n ?? 1)))), bulge = Number(G.bulge ?? 0);
+    const cen = centroidOf(P);
+    const rows = [a];
+    for (let r = 1; r <= n; r++) {
+      const t = r / (n + 1), row = [];
+      for (let q = 0; q < a.length; q++) {
+        const A = P.get(a[q]), B = P.get(b[q]);
+        let p = lerp(A, B, t);
+        if (bulge) p = add(p, mul(unit(sub(p, cen)), bulge * Math.sin(Math.PI * t)));
+        const id = `${a[0]}_${b[0]}_g${r}_${q}`;
+        P.set(id, p); row.push(id);
+      }
+      rows.push(row);
+    }
+    rows.push(b);
+    for (let r = 0; r + 1 < rows.length; r++) for (let q = 0; q + 1 < a.length; q++) addPoly([rows[r][q], rows[r][q + 1], rows[r + 1][q + 1], rows[r + 1][q]], { material: G.material, shade: G.shade }, src);
+  });
+  (M.ridges ?? []).forEach((R, i) => {
+    const src = `ridges[${i}]`;
+    const ids = Array.isArray(R) ? idList(R, `${where} ${src}`, P) : idList(R && R.pts, `${where} ${src}.pts`, P);
+    const crease = Array.isArray(R) ? 'hard' : R.crease ?? 'hard';
+    if (crease !== 'hard' && crease !== 'soft') throw new Error(`${where} ${src}.crease must be "hard" (sharp) or "soft" (smooth across); got ${JSON.stringify(crease)}`);
+    ridges.push({ ids, crease, id: (!Array.isArray(R) && R.id) || `${mid}.r${i}` });
+  });
+  const out = { id: mid, polys, ridges, shade: shadeOf(M.shade, where) ?? 'flat', crease: Number(M.crease ?? 30), material: M.material, group: M.group, thickness: M.thickness, wire: M.wire, boolean: M.boolean, hidden: !!M.hidden, mirror: M.mirror };
+  if (!(out.crease >= 0 && out.crease <= 180)) throw new Error(`${where} crease must be 0..180 degrees`);
+  (M.ops ?? []).forEach((op, i) => applyOp(out, P, op, `${where} ops[${i}]`));
+  return out;
+}
+function centroidOf(P) { const c = [0, 0, 0]; for (const p of P.values()) { c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; } return mul(c, 1 / Math.max(1, P.size)); }
+
+// ---------- ops (also used by direct edits) ----------
+function findPoly(m, fid, where) {
+  const i = m.polys.findIndex((p) => p.id === fid);
+  if (i < 0) {
+    const c = closest(String(fid), m.polys.map((p) => p.id));
+    throw new Error(`${where}: no face "${fid}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}; give the face an id ({pts, id}) or use the ids the form reply lists`);
+  }
+  return i;
+}
+const polyNormal = (P, ids) => unit(newell(ids.map((id) => P.get(id))));
+let opSeq = 0;
+function freshId(P, base) { let id = base, k = 0; while (P.has(id)) id = `${base}_${++k}`; return id; }
+/** Apply one op ({extrude|inset|subdivide|bevel|..}) to a mass in place. */
+export function applyOp(m, P, op, where) {
+  if (!op || typeof op !== 'object') throw new Error(`${where} must be an object, e.g. {extrude:"<face id>", d:0.05}`);
+  if (op.extrude !== undefined) {
+    const i = findPoly(m, op.extrude, where), f = m.polys[i], d = Number(op.d ?? op.distance);
+    if (!Number.isFinite(d)) throw new Error(`${where}: extrude needs d (metres along the face normal; negative = into the mass)`);
+    const n = polyNormal(P, f.ids), top = f.ids.map((id, k) => { const nid = freshId(P, `${f.id}_x${k}`); P.set(nid, add(P.get(id), mul(n, d))); return nid; });
+    const sides = f.ids.map((a, k) => { const b = f.ids[(k + 1) % f.ids.length]; return { ids: [a, b, top[(k + 1) % top.length], top[k]], id: `${f.id}_s${k}`, mat: op.side_material ?? f.mat, group: f.group, shade: f.shade }; });
+    m.polys.splice(i, 1, { ...f, ids: top }, ...sides);
+    if (op.ridge !== false) m.ridges.push({ ids: [...f.ids, f.ids[0]], crease: 'hard', id: `${f.id}_rb` }, { ids: [...top, top[0]], crease: 'hard', id: `${f.id}_rt` });
+    return m;
+  }
+  if (op.inset !== undefined) {
+    const i = findPoly(m, op.inset, where), f = m.polys[i], w = Number(op.w ?? op.width), d = Number(op.d ?? 0);
+    if (!(w > 0)) throw new Error(`${where}: inset needs w > 0 (metres in from the face edge)`);
+    const Q = f.ids.map((id) => P.get(id)), n = polyNormal(P, f.ids), N = Q.length;
+    const inner = f.ids.map((id, k) => {
+      const a = Q[(k + N - 1) % N], b = Q[k], c = Q[(k + 1) % N];
+      const e1 = unit(sub(b, a)), e2 = unit(sub(c, b));
+      const in1 = unit(cross(n, e1)), in2 = unit(cross(n, e2));
+      const bis = unit(add(in1, in2)), s = Math.max(0.2, dot(bis, in1));
+      const nid = freshId(P, `${f.id}_i${k}`);
+      P.set(nid, add(add(b, mul(bis, w / s)), mul(n, -d)));
+      return nid;
+    });
+    const ring = f.ids.map((a, k) => ({ ids: [a, f.ids[(k + 1) % N], inner[(k + 1) % N], inner[k]], id: `${f.id}_w${k}`, mat: op.rim_material ?? f.mat, group: f.group, shade: f.shade }));
+    m.polys.splice(i, 1, { ...f, ids: inner, mat: op.material ?? f.mat }, ...ring);
+    if (op.ridge !== false) m.ridges.push({ ids: [...inner, inner[0]], crease: 'hard', id: `${f.id}_ri` });
+    return m;
+  }
+  if (op.subdivide !== undefined || op.split !== undefined) {
+    const fid = op.subdivide ?? op.split, i = findPoly(m, fid, where), f = m.polys[i];
+    const a = f.ids.indexOf(op.from), b = f.ids.indexOf(op.to);
+    if (a < 0 || b < 0 || a === b || (a + 1) % f.ids.length === b || (b + 1) % f.ids.length === a) throw new Error(`${where}: subdivide needs from / to = two corners of face "${fid}" that are not neighbours (corners: ${f.ids.join(', ')})`);
+    const ring = (s, e) => { const o = []; for (let k = s; ; k = (k + 1) % f.ids.length) { o.push(f.ids[k]); if (k === e) break; } return o; };
+    m.polys.splice(i, 1, { ...f, ids: ring(a, b), id: `${f.id}a` }, { ...f, ids: ring(b, a), id: `${f.id}b` });
+    m.ridges.push({ ids: [op.from, op.to], crease: op.crease ?? 'hard', id: `${f.id}_rs` });
+    return m;
+  }
+  if (op.bevel !== undefined) return bevelEdge(m, P, op, where);
+  throw new Error(`${where}: unknown op ${JSON.stringify(Object.keys(op))}; ops are extrude {extrude:"<face>", d}, inset {inset:"<face>", w, d?}, subdivide {subdivide:"<face>", from, to}, bevel {bevel:["a","b"], w}`);
+}
+/** Chamfer the edge a-b between its two faces by w: each face loses a strip of width w, a new face fills the gap. */
+function bevelEdge(m, P, op, where) {
+  const e = op.bevel, w = Number(op.w ?? op.width);
+  if (!Array.isArray(e) || e.length !== 2) throw new Error(`${where}: bevel must be ["a", "b"] (the two point ids of one edge)`);
+  if (!(w > 0)) throw new Error(`${where}: bevel needs w > 0 (metres)`);
+  const [a, b] = e;
+  const fs = m.polys.map((p, i) => [p, i]).filter(([p]) => { const k = p.ids.indexOf(a); return k >= 0 && (p.ids[(k + 1) % p.ids.length] === b || p.ids[(k + p.ids.length - 1) % p.ids.length] === b); });
+  if (fs.length !== 2) throw new Error(`${where}: edge ${a}-${b} must sit between exactly two faces (found ${fs.length})`);
+  const A = P.get(a), B = P.get(b), dir = unit(sub(B, A));
+  // new corner of face F at point v: along F's other edge at v when it leaves the a-b line, else in-plane perpendicular
+  const moved = (F, v) => {
+    const k = F.ids.indexOf(v), nb = [F.ids[(k + 1) % F.ids.length], F.ids[(k + F.ids.length - 1) % F.ids.length]].find((x) => x !== a && x !== b);
+    const V = P.get(v);
+    if (nb) {
+      const t = sub(P.get(nb), V), perp = sub(t, mul(dir, dot(t, dir))), pl = len(perp);
+      if (pl > 1e-9) return add(V, mul(t, Math.min(0.95, w / pl)));
+    }
+    const n = polyNormal(P, F.ids), inw = unit(cross(n, dir));
+    const c = centroidOf(new Map(F.ids.map((id) => [id, P.get(id)])));
+    return add(V, mul(dot(sub(c, V), inw) > 0 ? inw : mul(inw, -1), w));
+  };
+  const nid = {};
+  fs.forEach(([F], s) => { for (const v of [a, b]) { const id = freshId(P, `${v}_b${s}_${opSeq++}`); P.set(id, moved(F, v)); nid[`${s}${v}`] = id; } });
+  fs.forEach(([F, i], s) => { m.polys[i] = { ...F, ids: F.ids.map((x) => (x === a ? nid[`${s}${a}`] : x === b ? nid[`${s}${b}`] : x)) }; });
+  // faces at the ends: a (or b) becomes the two new points, ordered to follow the faces they border
+  for (const v of [a, b]) {
+    for (let i = 0; i < m.polys.length; i++) {
+      const p = m.polys[i];
+      if (fs.some(([, j]) => j === i)) continue;
+      const k = p.ids.indexOf(v);
+      if (k < 0) continue;
+      const prev = p.ids[(k + p.ids.length - 1) % p.ids.length];
+      const f0has = fs[0][0].ids.includes(prev);
+      const pair = f0has ? [nid[`0${v}`], nid[`1${v}`]] : [nid[`1${v}`], nid[`0${v}`]];
+      m.polys[i] = { ...p, ids: [...p.ids.slice(0, k), ...pair, ...p.ids.slice(k + 1)] };
+    }
+  }
+  m.polys.push({ ids: [nid[`0${a}`], nid[`0${b}`], nid[`1${b}`], nid[`1${a}`]], id: `${fs[0][0].id}_bv${opSeq++}`, mat: op.material ?? fs[0][0].mat, group: fs[0][0].group, shade: op.shade });
+  m.ridges = m.ridges.map((r) => ({ ...r, ids: r.ids.filter((x) => x !== a && x !== b) })).filter((r) => r.ids.length >= 2);
+  return m;
+}
+
+// ---------- mirror ----------
+/** Mirror the polygons and ridges of a mass across x = 0 (twins made on demand); duplicates are dropped. */
+export function mirrorMass(m, P, twin) {
+  makeTwins(P, twin);
+  const key = (ids) => [...ids].sort().join('|');
+  const seen = new Set(m.polys.map((p) => key(p.ids)));
+  const out = [];
+  for (const p of m.polys) {
+    const t = p.ids.map((id) => twin.get(id) ?? id);
+    if (t.every((x, i) => x === p.ids[i])) continue;
+    const k = key(t);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ ...p, ids: t.reverse(), id: `${p.id}_m` });
+  }
+  m.polys.push(...out);
+  const rk = new Set(m.ridges.map((r) => key(r.ids)));
+  for (const r of [...m.ridges]) {
+    const t = r.ids.map((id) => twin.get(id) ?? id), k = key(t);
+    if (rk.has(k)) continue;
+    rk.add(k); m.ridges.push({ ...r, ids: t, id: `${r.id}_m` });
+  }
+  return m;
+}
+
+// ---------- topology: winding, edges, checks ----------
+const ek = (a, b) => (a < b ? `${a}\u0001${b}` : `${b}\u0001${a}`);
+/** Edge -> [{p (poly index), a, b (directed as in the poly)}]. */
+function edgeMap(polys) {
+  const E = new Map();
+  polys.forEach((p, pi) => p.ids.forEach((a, k) => { const b = p.ids[(k + 1) % p.ids.length], key = ek(a, b); const L = E.get(key); const r = { p: pi, a, b }; if (L) L.push(r); else E.set(key, [r]); }));
+  return E;
+}
+/**
+ * Make the winding consistent across shared edges (flood fill), then outward per closed shell (signed volume).
+ * Returns {flipped (faces turned), components, open, nonManifold}.
+ */
+export function orient(m, P) {
+  const polys = m.polys, E = edgeMap(polys), n = polys.length;
+  const nb = Array.from({ length: n }, () => []);
+  for (const L of E.values()) if (L.length === 2) { nb[L[0].p].push([L[1].p, L[0].a === L[1].a]); nb[L[1].p].push([L[0].p, L[0].a === L[1].a]); }
+  const flip = new Int8Array(n).fill(-1), comp = new Int32Array(n).fill(-1);
+  let nc = 0, conflicts = 0;
+  for (let s = 0; s < n; s++) {
+    if (flip[s] >= 0) continue;
+    flip[s] = 0; comp[s] = nc;
+    const st = [s];
+    while (st.length) {
+      const i = st.pop();
+      for (const [j, same] of nb[i]) {
+        const want = same ? 1 - flip[i] : flip[i];
+        if (flip[j] < 0) { flip[j] = want; comp[j] = nc; st.push(j); } else if (flip[j] !== want) conflicts++;
+      }
+    }
+    nc++;
+  }
+  polys.forEach((p, i) => { if (flip[i]) p.ids.reverse(); });
+  // outward: positive signed volume per component (open shells: majority facing away from the centroid)
+  const vol = new Float64Array(nc), cen = centroidOf(P);
+  polys.forEach((p, i) => {
+    const Q = p.ids.map((id) => P.get(id));
+    for (let k = 1; k + 1 < Q.length; k++) vol[comp[i]] += dot(Q[0], cross(Q[k], Q[k + 1]));
+    void cen;
+  });
+  let turned = 0;
+  polys.forEach((p, i) => { const f = flip[i] ^ (vol[comp[i]] < 0 ? 1 : 0); if (vol[comp[i]] < 0) p.ids.reverse(); if (f) turned++; });
+  const E2 = edgeMap(polys), open = [], nonManifold = [];
+  for (const [key, L] of E2) { if (L.length === 1) open.push(key.split('\u0001')); else if (L.length > 2) nonManifold.push(key.split('\u0001')); }
+  return { flipped: turned, components: nc, open, nonManifold, conflicts: conflicts / 2 };
+}
+
+/** Triangles of a polygon (indices into ids): quads on the shorter diagonal, n-gons ear-clipped from ids[0]. */
+export function triangulatePoly(Q) {
+  const N = Q.length;
+  if (N === 3) return [[0, 1, 2]];
+  if (N === 4) return len(sub(Q[0], Q[2])) <= len(sub(Q[1], Q[3])) * (1 + 1e-9) ? [[0, 1, 2], [0, 2, 3]] : [[0, 1, 3], [1, 2, 3]];
+  const n = unit(newell(Q)), ax = Math.abs(n[0]) > Math.abs(n[1]) ? (Math.abs(n[0]) > Math.abs(n[2]) ? 0 : 2) : Math.abs(n[1]) > Math.abs(n[2]) ? 1 : 2;
+  const u = (ax + 1) % 3, v = (ax + 2) % 3, sg = n[ax] >= 0 ? 1 : -1;
+  const p2 = Q.map((q) => [q[u], q[v] * sg]);
+  const idx = Array.from({ length: N }, (_, i) => i), out = [];
+  const cr = (a, b, c) => (p2[b][0] - p2[a][0]) * (p2[c][1] - p2[a][1]) - (p2[b][1] - p2[a][1]) * (p2[c][0] - p2[a][0]);
+  let guard = 0;
+  while (idx.length > 3 && guard++ < N * N) {
+    let cut = false;
+    for (let i = 0; i < idx.length; i++) {
+      const a = idx[(i + idx.length - 1) % idx.length], b = idx[i], c = idx[(i + 1) % idx.length];
+      if (cr(a, b, c) <= 1e-14) continue;
+      let inside = false;
+      for (const q of idx) {
+        if (q === a || q === b || q === c) continue;
+        if (cr(a, b, q) >= 0 && cr(b, c, q) >= 0 && cr(c, a, q) >= 0) { inside = true; break; }
+      }
+      if (inside) continue;
+      out.push([a, b, c]); idx.splice(i, 1); cut = true; break;
+    }
+    if (!cut) break;
+  }
+  if (idx.length === 3) out.push([idx[0], idx[1], idx[2]]);
+  else for (let i = 1; i + 1 < idx.length; i++) out.push([idx[0], idx[i], idx[i + 1]]); // degenerate fallback: fan
+  return out;
+}
+
+/** Segment p-q against triangle a,b,c (strict interior). */
+function segTri(p, q, a, b, c) {
+  const e1 = sub(b, a), e2 = sub(c, a), d = sub(q, p), h = cross(d, e2), det = dot(e1, h);
+  if (Math.abs(det) < 1e-14) return false;
+  const f = 1 / det, s = sub(p, a), u = f * dot(s, h);
+  if (u <= 1e-7 || u >= 1 - 1e-7) return false;
+  const qq = cross(s, e1), v = f * dot(d, qq);
+  if (v <= 1e-7 || u + v >= 1 - 1e-7) return false;
+  const t = f * dot(e2, qq);
+  return t > 1e-7 && t < 1 - 1e-7;
+}
+/** Pairs of triangles (no shared point) that cross each other: [{a: face id, b: face id}], at most max. */
+export function selfIntersections(tris, max = 12) {
+  // tris: [{ids:[3], P:[3 pts], face}]
+  if (!tris.length) return [];
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (const t of tris) for (const p of t.P) for (let c = 0; c < 3; c++) { if (p[c] < mn[c]) mn[c] = p[c]; if (p[c] > mx[c]) mx[c] = p[c]; }
+  const cell = Math.max(1e-6, Math.cbrt(((mx[0] - mn[0]) * (mx[1] - mn[1]) * (mx[2] - mn[2]) || 1e-9) / Math.max(1, tris.length)) * 1.5, Math.max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 128);
+  const G = new Map(), out = [], seen = new Set();
+  tris.forEach((t, i) => {
+    const lo = [0, 1, 2].map((c) => Math.floor((Math.min(t.P[0][c], t.P[1][c], t.P[2][c]) - mn[c]) / cell));
+    const hi = [0, 1, 2].map((c) => Math.floor((Math.max(t.P[0][c], t.P[1][c], t.P[2][c]) - mn[c]) / cell));
+    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = `${x},${y},${z}`; const L = G.get(k); if (L) L.push(i); else G.set(k, [i]); }
+  });
+  for (const L of G.values()) {
+    for (let x = 0; x < L.length; x++) for (let y = x + 1; y < L.length; y++) {
+      const i = L[x], j = L[y], A = tris[i], B = tris[j];
+      if (A.ids.some((id) => B.ids.includes(id))) continue;
+      const pk = i < j ? `${i},${j}` : `${j},${i}`;
+      if (seen.has(pk)) continue;
+      seen.add(pk);
+      const hit = [0, 1, 2].some((k) => segTri(A.P[k], A.P[(k + 1) % 3], B.P[0], B.P[1], B.P[2])) || [0, 1, 2].some((k) => segTri(B.P[k], B.P[(k + 1) % 3], A.P[0], A.P[1], A.P[2]));
+      if (hit) { out.push({ a: A.face, b: B.face }); if (out.length >= max) return out; }
+    }
+  }
+  return out;
+}
+
+// ---------- thickness ----------
+/** An open shell becomes a closed solid t metres thick (pushed against the face normals); the rim is closed. */
+function thicken(m, P, t, open) {
+  if (!open.length) return 0;
+  const vn = new Map();
+  for (const p of m.polys) { const n = newell(p.ids.map((id) => P.get(id))); for (const id of p.ids) vn.set(id, add(vn.get(id) ?? [0, 0, 0], n)); }
+  const back = new Map();
+  for (const [id, n] of vn) { const bid = freshId(P, `${id}_t`); P.set(bid, sub(P.get(id), mul(unit(n), t))); back.set(id, bid); }
+  const inner = m.polys.map((p) => ({ ...p, ids: p.ids.map((id) => back.get(id)).reverse(), id: `${p.id}_t` }));
+  const E = edgeMap(m.polys), rim = [];
+  for (const L of E.values()) if (L.length === 1) { const { a, b, p } = L[0]; rim.push({ ids: [b, a, back.get(a), back.get(b)], id: `${m.id}.rim${rim.length}`, mat: m.polys[p].mat, group: m.polys[p].group }); }
+  m.polys.push(...inner, ...rim);
+  return rim.length;
+}
+
+// ---------- shading + mesh ----------
+/** Which polygon edges are hard: ridges, flat faces, auto crease. -> function(edgeKey, pi, pj) */
+function hardness(m, P, normals) {
+  const ridge = new Map();
+  for (const r of m.ridges) for (let k = 0; k + 1 < r.ids.length; k++) ridge.set(ek(r.ids[k], r.ids[k + 1]), r.crease);
+  const cc = Math.cos((m.crease * Math.PI) / 180);
+  return (key, pi, pj) => {
+    const r = ridge.get(key);
+    if (r === 'hard') return true;
+    const si = m.polys[pi].shade ?? m.shade, sj = m.polys[pj].shade ?? m.shade;
+    if (r === 'soft') return !!(m.polys[pi].shade === 'flat' || m.polys[pj].shade === 'flat');
+    if (si === 'flat' || sj === 'flat') return true;
+    if (si === 'auto' || sj === 'auto') return dot(normals[pi], normals[pj]) < cc;
+    return false;
+  };
+}
+/**
+ * Triangles with custom normals for one oriented mass, into mesh (internal units k). texOf(mat) -> texture.
+ * Returns the triangle list [{ids, P, face}] (metres) for the checks.
+ */
+function emitMass(m, P, mesh, texOf, k, tag) {
+  const normals = m.polys.map((p) => unit(newell(p.ids.map((id) => P.get(id)))));
+  const hard = hardness(m, P, normals), E = edgeMap(m.polys);
+  // corner smoothing groups: union-find over (poly, corner)
+  const base = []; let nCorner = 0;
+  for (const p of m.polys) { base.push(nCorner); nCorner += p.ids.length; }
+  const par = Int32Array.from({ length: nCorner }, (_, i) => i);
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const cornerOf = (pi, id) => base[pi] + m.polys[pi].ids.indexOf(id);
+  for (const [key, L] of E) {
+    if (L.length !== 2) continue;
+    const [x, y] = L;
+    if (hard(key, x.p, y.p)) continue;
+    for (const id of [x.a, x.b]) { const a = find(cornerOf(x.p, id)), b = find(cornerOf(y.p, id)); if (a !== b) par[a] = b; }
+  }
+  const gsum = new Map(), gsize = new Map();
+  m.polys.forEach((p, pi) => p.ids.forEach((id, c) => {
+    const Q = p.ids.map((q) => P.get(q)), a = Q[(c + Q.length - 1) % Q.length], b = Q[c], d = Q[(c + 1) % Q.length];
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(unit(sub(a, b)), unit(sub(d, b))))));
+    const r = find(base[pi] + c);
+    gsum.set(r, add(gsum.get(r) ?? [0, 0, 0], mul(normals[pi], ang || 1e-6)));
+    gsize.set(r, (gsize.get(r) ?? 0) + 1);
+  }));
+  const tris = [];
+  m.polys.forEach((p, pi) => {
+    const Q = p.ids.map((id) => P.get(id)), T = triangulatePoly(Q), tex = texOf(p.mat);
+    const g = mesh.group(tex), v0 = g.pos.length / 3, i0 = g.idx.length, n0 = normals[pi];
+    const flat = (p.shade ?? m.shade) === 'flat';
+    const UVs = uvFace(Q.map((q) => mul(q, k)), n0, tex);
+    let vc = 0;
+    for (const t of T) {
+      const tn = unit(cross(sub(Q[t[1]], Q[t[0]]), sub(Q[t[2]], Q[t[0]])));
+      if (len(tn) < 0.5) continue;
+      for (const c of t) {
+        const r = find(base[pi] + c), grouped = gsize.get(r) > 1;
+        const nn = grouped ? unit(gsum.get(r)) : flat ? tn : n0;
+        g.pos.push(Q[c][0] * k, Q[c][1] * k, Q[c][2] * k); g.nrm.push(nn[0], nn[1], nn[2]); g.uv.push(UVs[c][0], UVs[c][1]);
+      }
+      g.idx.push(v0 + vc, v0 + vc + 1, v0 + vc + 2); vc += 3;
+      tris.push({ ids: t.map((c) => p.ids[c]), P: t.map((c) => Q[c]), face: p.id });
+    }
+    g.faces.push({ v: v0, vc, i: i0, ic: g.idx.length - i0, n: n0.slice(), mode: 0, nm: 'source', form: tag, form_face: p.id, ...(p.group ? { group: p.group } : {}) });
+  });
+  return tris;
+}
+/** Every unique edge of a mass (or only its ridges) as 6-sided tubes of radius r (metres). */
+function wireMesh(m, P, r, tex, k, ridgesOnly) {
+  const out = new Mesh(), seen = new Set(), segs = [];
+  const addSeg = (a, b) => { const key = ek(a, b); if (!seen.has(key)) { seen.add(key); segs.push([P.get(a), P.get(b)]); } };
+  if (ridgesOnly) for (const rd of m.ridges) for (let i = 0; i + 1 < rd.ids.length; i++) addSeg(rd.ids[i], rd.ids[i + 1]);
+  else for (const p of m.polys) p.ids.forEach((a, i) => addSeg(a, p.ids[(i + 1) % p.ids.length]));
+  const S = 6;
+  for (const [A, B] of segs) {
+    const d = unit(sub(B, A));
+    if (len(d) < 0.5) continue;
+    const t1 = unit(cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), t2 = cross(d, t1);
+    const ring = (C) => Array.from({ length: S }, (_, i) => { const a = (2 * Math.PI * i) / S; return add(C, add(mul(t1, Math.cos(a) * r), mul(t2, Math.sin(a) * r))); });
+    const RA = ring(A), RB = ring(B);
+    for (let i = 0; i < S; i++) {
+      const j = (i + 1) % S, Q = [RA[i], RA[j], RB[j], RB[i]].map((q) => mul(q, k));
+      const mid = mul(add(RA[i], RA[j]), 0.5), n = unit(sub(mid, A));
+      const Nv = [RA[i], RA[j], RB[j], RB[i]].map((q, x) => unit(sub(q, x < 2 ? A : B)));
+      const f = out.face(tex, Q, Nv, uvFace(Q, n, tex), n);
+      f.nm = 'source';
+    }
+  }
+  return { mesh: out, segments: segs.length };
+}
+
+/** Role colours: the hull roles, the blueprint's materials, the part's materials. */
+function materialRef(a, bp, mat) {
+  const mats = { ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([kk, v]) => [kk, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) };
+  if (a.texture !== undefined || a.color !== undefined) return a.texture ?? a.color;
+  return mats[mat] ?? (typeof mat === 'string' && /^#|^kit_/.test(mat) ? mat : mats.shell);
+}
+
+/**
+ * Build a whole form: {masses:[{id, polys, ridges, mesh, tris, report}], P, twin}. opts: {only (mass ids), extraPoints,
+ * edits (fn(model) applied after ops, before mirror), checks (default true)}.
+ */
+export function buildForm(form, opts = {}) {
+  const { P, twin, mirror } = formPoints(form, opts.extraPoints);
+  const list = Array.isArray(form.masses) ? form.masses : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
+  if (!list.length) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
+  const ids = new Set();
+  const masses = list.map((M, i) => {
+    const m = massPolys(M, P, i);
+    if (ids.has(m.id)) throw new Error(`form mass id "${m.id}" is used twice`);
+    ids.add(m.id);
+    return m;
+  });
+  if (opts.edits) opts.edits({ masses, P, twin });
+  // twins made from a point follow it (edits may have moved the point)
+  if (mirror && twin.made) for (const t of twin.made) { const s = twin.get(t), p = s && P.get(s); if (p && p[0] > 0) P.set(t, [-p[0], p[1], p[2]]); }
+  for (const m of masses) if (mirror && m.mirror !== false) mirrorMass(m, P, twin);
+  for (const m of masses) {
+    if (!m.polys.length) throw new Error(`form mass "${m.id}" has no faces: add faces:[[ids], ..] or a loft / fan / strip / grid`);
+    const o = orient(m, P);
+    let rim = 0;
+    if (m.thickness !== undefined && m.thickness !== null) {
+      const t = Number(m.thickness);
+      if (!(t > 0)) throw new Error(`form mass "${m.id}" thickness must be > 0 metres`);
+      rim = thicken(m, P, t, o.open);
+      if (rim) Object.assign(o, orient(m, P), { thickened: rim });
+    }
+    m.topo = o;
+  }
+  return { masses, P, twin, mirror };
+}
+function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
+
+/** Non-planar faces: max distance of a corner from the best plane, over tol metres. */
+function nonPlanar(m, P, tol = 0.002) {
+  const out = [];
+  for (const p of m.polys) {
+    if (p.ids.length < 4 || /_m$/.test(p.id)) continue;
+    const Q = p.ids.map((id) => P.get(id)), n = unit(newell(Q)), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
+    const dev = Math.max(...Q.map((q) => Math.abs(dot(sub(q, c), n))));
+    if (dev > tol) out.push({ face: p.id, off_m: r4(dev) });
+  }
+  return out;
+}
+
+/** The structured check of one built mass (the form action's reply). */
+export function massReport(m, P, tris, checks = true) {
+  const o = m.topo, fix = [];
+  const rep = { mass: m.id, faces: m.polys.length, triangles: tris.length, ridges: m.ridges.length };
+  if (o.open.length) { rep.open_edges = o.open.length; rep.open_sample = o.open.slice(0, 6).map((e) => e.join('-')); fix.push(`close the open edges (${rep.open_sample.slice(0, 3).join(', ')}..): add faces over them, or thickness:<m> for a deliberate open shell`); }
+  if (o.nonManifold.length) { rep.non_manifold = o.nonManifold.length; rep.non_manifold_sample = o.nonManifold.slice(0, 6).map((e) => e.join('-')); fix.push(`edges shared by 3+ faces (${rep.non_manifold_sample.slice(0, 3).join(', ')}): remove the duplicate face or split the mass in two`); }
+  if (o.conflicts) { rep.winding_conflicts = o.conflicts; fix.push('some faces cannot agree on a side (a Moebius-like fold or a duplicated face): check the faces around the open / non-manifold edges'); }
+  if (o.flipped) rep.flipped = o.flipped;
+  if (checks) {
+    const si = selfIntersections(tris);
+    if (si.length) { rep.self_intersections = si.map((x) => `${x.a} x ${x.b}`); fix.push(`faces cross each other (${rep.self_intersections.slice(0, 2).join('; ')}): move the points of one face or split the mass`); }
+    const np = nonPlanar(m, P);
+    if (np.length) rep.non_planar = np.slice(0, 6);
+  }
+  if (fix.length) rep.fix = fix;
+  rep.closed = !o.open.length && !o.nonManifold.length;
+  return rep;
+}
+
+/** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
+export function formPart(a, ctx) {
+  const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : undefined);
+  if (!form) throw new Error('form part needs form:{points, masses} or a model blueprint with a form (art_model form {name, form:{..}} stores it)');
+  const only = a.mass === undefined ? null : new Set(Array.isArray(a.mass) ? a.mass : [a.mass]);
+  const built = buildForm(form, { extraPoints: a._solved ? new Map(Object.entries(a._solved)) : null, edits: a._edits || null });
+  return formMesh(built, a, ctx, only);
+}
+/** Mesh of a built form (booleans and wires applied); notes carry the short report. */
+export function formMesh(built, a, ctx, only = null) {
+  const k = UNITS_PER_METRE, bp = a.blueprint && typeof a.blueprint === 'object' ? a.blueprint : null;
+  const texOf = (mat) => ctx.tex(materialRef(a, bp, mat));
+  const meshes = new Map(), reports = [];
+  for (const m of built.masses) {
+    if (only && !only.has(m.id) && !built.masses.some((x) => x.boolean && x.boolean.with === m.id && only.has(x.id))) continue;
+    const mesh = new Mesh(), tris = emitMass(m, built.P, mesh, texOf, k, m.id);
+    meshes.set(m.id, mesh);
+    const rep = massReport(m, built.P, tris, a.checks !== false && tris.length <= 20000);
+    reports.push(rep);
+    m.tris = tris;
+  }
+  // booleans between masses: {op, with:"<mass id>"} (the other mass is consumed when it is hidden)
+  for (const m of built.masses) {
+    if (!m.boolean || !meshes.has(m.id)) continue;
+    const b = m.boolean, other = meshes.get(b.with);
+    if (!other) throw new Error(`form mass "${m.id}" boolean.with must name another mass (got ${JSON.stringify(b.with)}; masses: ${built.masses.map((x) => x.id).join(', ')})`);
+    if (!['subtract', 'union', 'intersect'].includes(b.op ?? 'subtract')) throw new Error(`form mass "${m.id}" boolean.op must be subtract, union or intersect`);
+    meshes.set(m.id, robustBoolean(b.op ?? 'subtract', meshes.get(m.id), other).mesh);
+  }
+  const out = new Mesh();
+  let wires = 0;
+  for (const m of built.masses) {
+    if (!meshes.has(m.id) || m.hidden || (only && !only.has(m.id))) continue;
+    out.add(meshes.get(m.id));
+    if (m.wire !== undefined && m.wire !== null && m.wire !== false) {
+      const wr = typeof m.wire === 'object' ? m.wire : { r: m.wire };
+      const r = Number(wr.r ?? 0.01);
+      if (!(r > 0)) throw new Error(`form mass "${m.id}" wire must be a tube radius in metres (or {r, ridges?:true, material?})`);
+      const w = wireMesh(m, built.P, r, texOf(wr.material ?? 'emissive'), k, !!wr.ridges);
+      out.add(w.mesh); wires += w.segments;
+    }
+  }
+  out.tagFaces({});
+  const bad = reports.filter((r) => r.fix);
+  out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
+  out.formReport = reports;
+  return out;
+}

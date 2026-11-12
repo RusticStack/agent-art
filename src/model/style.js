@@ -398,6 +398,7 @@ export const NOT_LENGTH = {
   bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas'], // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
   sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease', 'relax'], // T2: relax = passes; // V3b: blueprint = metres by its own units
+  form: ['form', 'blueprint', 'mass', 'checks', 'materials'], // FM1: form = metres by definition (like blueprint); mass = ids
   build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers', 'shade', 'crease', 'form'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
@@ -940,6 +941,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
+  model_form: { self: ['form', 'merge', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class'] }, // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
   model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary'] }, // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas'] }, // W3d: atlas = a flag
