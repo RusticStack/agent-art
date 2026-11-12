@@ -271,7 +271,8 @@ export const LENGTHS = {
   god_ray: { w: 'n', h: 'n' },
   container: { w: 'n', h: 'n', d: 'n' },
   light: { range: 'n', size: 'v', bulb: 'n' },
-  marker: {},
+  // marker data: the lengths walk_check and the place previews read (walk / room / collider / trigger / door / ladder / lift / screen areas, plume radius); other data keys are names and flags
+  marker: { data: { w: 'n', d: 'n', h: 'n', r: 'n', len: 'n', rise: 'n', headroom: 'n', travel: 'n' } },
   // assemblies (kitparts.js, kitship.js, kitrooms.js)
   canopy: { len: 'n', length: 'n', w: 'n', h: 'n', sill: 'n' },
   engine: ENGINE, thruster: ENGINE,
@@ -393,7 +394,7 @@ export const NOT_LENGTH = {
   sign: ['bg', 'double'],
   fog_card: ['cross', 'dir', 'falloff', 'steps'],
   light: ['intensity', 'shadow', 'dir', 'cone', 'angle'],
-  marker: ['data', 'dir'],
+  marker: ['dir'],
   decal: ['bg', 'color2', 'dir', 'len', 'stencil'],
   canopy: ['cockpit', 'hinge', 'ribs', 'rings', 'seat', 'seat_scale'],
   engine: ['housing', 'nozzle', 'petal_flare', 'petals', 'straps'],
@@ -441,18 +442,18 @@ export const NOT_LENGTH = {
   screen_arm: ['angle', 'tilt', 'yaw', 'screen'],
   locker_wall: ['label', 'slots', 'covers', 'cols'],
   // E2 curved architecture: shape words, degrees (arc, gaps, bank, twist), fractions (taper, glass_ratio, setbacks), counts, flags, colours
-  platform: ['shape', 'arc', 'edge', 'under', 'soffit', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
-  arc_beam: ['arc', 'section', 'glass_color'],
-  colonnade: ['arc', 'closed', 'curve', 'shaft', 'base', 'capital', 'beam', 'instanced', 'glass_color'],
-  canopy_roof: ['arc', 'closed', 'curve', 'taper', 'bank', 'end', 'panels', 'underside', 'ribs', 'supports', 'side', 'support_every', 'glass_color'],
-  curved_wall: ['arc', 'closed', 'curve', 'coping', 'glass_color'],
-  glass_tower: ['plan', 'glass_ratio', 'taper', 'twist', 'setbacks', 'crown', 'fins', 'core', 'glass_color', 'spline', 'arc_segments'],
-  railing: ['arc', 'closed', 'curve', 'infill', 'gaps', 'instanced', 'glass_color'],
-  kerb: ['arc', 'closed', 'curve', 'glass_color'],
-  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
-  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'threshold', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  platform: ['shape', 'arc', 'edge', 'under', 'soffit', 'taper', 'ribs', 'railing', 'infill', 'gaps', 'rail_color', 'edge_color', 'walkable', 'instanced', 'glass_color', 'spline', 'arc_segments'],
+  arc_beam: ['arc', 'section', 'edge_color', 'glass_color'],
+  colonnade: ['arc', 'closed', 'curve', 'shaft', 'base', 'capital', 'beam', 'edge_color', 'instanced', 'glass_color'],
+  canopy_roof: ['arc', 'closed', 'curve', 'taper', 'bank', 'end', 'panels', 'underside', 'edge_color', 'ribs', 'supports', 'side', 'support_every', 'glass_color'],
+  curved_wall: ['arc', 'closed', 'curve', 'coping', 'edge_color', 'glass_color'],
+  glass_tower: ['plan', 'glass_ratio', 'taper', 'twist', 'setbacks', 'crown', 'fins', 'core', 'edge_color', 'glass_color', 'spline', 'arc_segments'],
+  railing: ['arc', 'closed', 'curve', 'infill', 'gaps', 'instanced', 'edge_color', 'glass_color'],
+  kerb: ['arc', 'closed', 'curve', 'edge_color', 'glass_color'],
+  ramp_path: ['arc', 'closed', 'curve', 'kerbs', 'edge_color', 'base', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
+  stair_path: ['arc', 'closed', 'curve', 'max_steps', 'base', 'threshold', 'edge_color', 'railing', 'infill', 'rail_color', 'walkable', 'instanced', 'glass_color'],
   // E3 ground and water: shape words, degrees (arc, angle, dir), counts, flags, colours
-  paving: ['shape', 'arc', 'curve', 'closed', 'pattern', 'angle', 'accent_line', 'slab', 'walkable', 'band', 'line', 'spline', 'arc_segments'],
+  paving: ['shape', 'arc', 'curve', 'closed', 'pattern', 'angle', 'accent_line', 'slab', 'tint', 'walkable', 'color2', 'band', 'line', 'spline', 'arc_segments'],
   deck: ['shape', 'arc', 'curve', 'closed', 'dir', 'slab', 'walkable', 'color2', 'spline', 'arc_segments'],
   planter_bed: ['shape', 'arc', 'curve', 'closed', 'bench', 'collider', 'seat_color', 'soil_color', 'spline', 'arc_segments'],
   pool: ['shape', 'arc', 'sunk', 'collider', 'band', 'water_color', 'water_opacity', 'spline', 'arc_segments'],
@@ -564,7 +565,7 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
-  scene: ['ground', 'seed', 'environment', 'vista'], // environment (E6): a preset + overrides for the runtime; vista (E7): the far view (clouds, skyline, traffic): their lengths are metres in every style
+  scene: ['ground', 'seed', 'environment', 'vista', 'intent'], // intent (E8): what the place is meant to be (a word); environment (E6): a preset + overrides for the runtime; vista (E7): the far view (clouds, skyline, traffic): their lengths are metres in every style
   'scene.path': ['name', 'spline', 'walkable'],
   'scene.region': ['name', 'open'],
   'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
@@ -885,7 +886,7 @@ export const ACTION_ARGS = {
   // counts and a time budget; no lengths in (the critique's own lengths are in the model's unit)
   // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
   // reply, the rebuild callback; never typed by the agent)
-  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle'] }, // projectStyle: G1, the model's project style (internal)
+  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle', 'plan'] }, // projectStyle: G1, the model's project style (internal)
   asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
   // art_project brief / review (G1, src/projectreview.js): a project name, a class name, a page offset,
   // model names, a sheet flag; the review reads models but takes no lengths
@@ -968,11 +969,12 @@ export function styleReply(def) {
 }
 /**
  * Triangle verdict against the class budget (smooth). -> {class, budget:[low, high], triangles, verdict, level}
- * level: "under" (room for detail), "within", "over".
+ * level: "under" (room for detail), "within", "over". detail:false leaves the "room for detail (bevels, segments,
+ * greebles)" advice out (plants and scenes have their own budgets).
  */
-export function classBudget(def, tris) {
+export function classBudget(def, tris, { detail = true } = {}) {
   const c = classSpec(def), [lo, hi] = c.triangle_budget;
   const level = tris > hi ? 'over' : tris < lo ? 'under' : 'within';
-  const verdict = level === 'over' ? `over the ${c.name} budget by ${tris - hi} triangles (${Math.round((tris / hi) * 100)}% of ${hi})` : level === 'under' ? `under the ${c.name} range (${lo}-${hi}): room for detail (bevels, segments, greebles)` : `within the ${c.name} budget (${lo}-${hi})`;
+  const verdict = level === 'over' ? `over the ${c.name} budget by ${tris - hi} triangles (${Math.round((tris / hi) * 100)}% of ${hi})` : level === 'under' ? `under the ${c.name} range (${lo}-${hi})${detail ? ': room for detail (bevels, segments, greebles)' : ''}` : `within the ${c.name} budget (${lo}-${hi})`;
   return { class: c.name, budget: [lo, hi], triangles: tris, verdict, level };
 }

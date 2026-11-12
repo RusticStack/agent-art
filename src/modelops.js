@@ -19,7 +19,8 @@ import { shipLengthHint } from './shipgen.js';
 import { normPBR, normBump, bumpNormal, mrTexture, heightFromData } from './surface.js';
 import { exportExtras, previewExtras, wantsExtras, MODEL_EXTRA_OPS, sceneInstanceNodes } from './modelexport.js';
 import { isScene, checkKeys } from './scene/expand.js';
-import { sceneReport, sceneBrief, sceneCheck, sceneState, settleFixes, pageIssues } from './scene/report.js';
+import { sceneReport, sceneBrief, sceneCheck, sceneState, settleFixes, pageIssues, fixClean } from './scene/report.js';
+import { placeCritique, placePage, placePlanImage, CRITIQUE_VERSION } from './scene/critique/index.js';
 import { sceneSet, sceneRemoveAll, sceneKnows, pushHistory, popHistory, dropHistory, historyFile } from './scene/edit.js';
 import { sceneExpand } from './model/build.js';
 import { sceneExport } from './scene/export.js';
@@ -32,7 +33,7 @@ import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
 import { isKitRef, kitTexture } from './kittex.js';
 import { bakeAO } from './bake.js';
-import { WALK_KINDS, navMesh } from './walk.js';
+import { WALK_KINDS, navMesh, markerLengthNotes } from './walk.js';
 import { addMarkerNodes, markerMeta, splitScene, materialize, sceneTriangles, sceneDrawCalls, normBudget, ROBLOX_TRIS, moodOpts, budgetReport, shipClass, SCALE_CLASSES } from './modelkit.js';
 import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.js';
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap, unwrapOpts } from './uvops.js';
@@ -42,12 +43,13 @@ import { assetOps } from './asset/ops.js';
 import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, projectOf, contrastWording, cleanUnwrap } from './projectstyle.js';
 EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
 import { projectStyleOps } from './projectreview.js';
-import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
+import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
+import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
-import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError } from './plants/plants.js';
+import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError, variantCount } from './plants/plants.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -274,6 +276,18 @@ const r6 = (v) => +v.toFixed(6);
 /** create / update replies: over 64 parts (ship templates) the per-part list becomes counts per type + the heaviest parts; art_model info has every part. */
 // plants have their own budgets (detail sets them): the class range advice ("room for greebles") does not apply
 const PLANT_VERDICT = 'plant: detail:"low"|"medium"|"high" sets the triangles (parts[i].plant.budget)';
+/** Draw-call and instance counts a scene reply warns about (a game budget, not a class range). */
+const SCENE_DRAW_CALLS = 150, SCENE_OBJECTS = 3000;
+/** Verdict of a scene: its numbers, over when the triangles drawn pass the class budget, advice on draw calls and instances. Never detail (greeble) advice. */
+function sceneVerdict(rep, cb) {
+  const hi = cb.budget[1], drawn = rep.triangles.drawn, dc = rep.draw_calls.instanced;
+  const facts = `${rep.objects} objects, ${drawn} triangles drawn (${rep.triangles.unique} unique), ${dc} draw calls`;
+  if (drawn > hi) return `scene: ${facts}: over the ${cb.class} budget by ${drawn - hi} triangles drawn (${Math.round((drawn / hi) * 100)}% of ${hi}); fewer placements, lower-poly models, or zones that stream`;
+  const adv = [];
+  if (dc > SCENE_DRAW_CALLS) adv.push(`${dc} draw calls is many: share materials between the models (export atlas:true) or merge small pieces`);
+  if (rep.objects > SCENE_OBJECTS) adv.push(`${rep.objects} objects is many: repeat / scatter placements are GPU-instanced (one draw per model); split the place into zones that stream`);
+  return `scene: ${facts}; within the ${cb.class} budget of ${hi} triangles drawn${adv.length ? `; ${adv.join('; ')}` : ''}`;
+}
 function partsBrief(s, name) {
   if (s.scene) { const { parts: _p, ...rest } = s; return rest; } // scenes: placements are listed by name in scene
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -294,9 +308,12 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   checkRig(def, built);
   // plant parts have their own budgets (detail): the class verdict counts the other parts only
   const plantTris = (built.parts || []).reduce((t, p) => t + (p.plant ? p.triangles : 0), 0);
-  const smooth = isSmooth(def), cb = smooth ? classBudget(def, tris - plantTris) : null;
+  // a scene is judged on what it draws (objects, triangles drawn, draw calls), not on a per-piece detail range
+  const scRep = built.scene ? sceneReport(built, stored, { issues: false, ...(engine ? sceneAtlas(engine, stored) : {}) }).summary : null;
+  const smooth = isSmooth(def), cb = smooth ? classBudget(def, scRep ? scRep.triangles.drawn : tris - plantTris, { detail: !scRep && !plantTris }) : null;
+  if (scRep && cb) cb.verdict = sceneVerdict(scRep, cb);
   if (smooth) {
-    if (cb.level === 'over') warnings.push(`${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
+    if (cb.level === 'over') warnings.push(scRep ? `${cb.verdict}` : `${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
     const sizeM = size.map((v) => toMetres(def, v));
     const sw = tris ? sizeWarning(def, sizeM) : null;
     if (sw) warnings.push(sw);
@@ -326,7 +343,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     ...(smooth ? exportSockets(def, built) : {}),
     ...(def.skeleton ? { skeleton: skeletonInfo(def) } : {}),
     ...unwrapSummary(def, built),
-    ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false }).summary } : {}),
+    ...(built.scene ? { scene: engine ? sceneBrief(sceneRun(engine, stored, { built, want: (r) => r.issues.slice(0, 3) }), stored) : sceneReport(built, stored, { issues: false, ...sceneAtlas(engine, stored) }).summary } : {}),
     ...(built.scene?.spec?.vista ? { vista: `far view set (clouds, skyline, traffic; seed ${built.scene.spec.vista.seed}): preview {name:"${def.name}", env:"pink_dusk"} draws it, with a "vista" shot looking out` } : {}),
   };
 }
@@ -580,6 +597,11 @@ function paletteOf(engine, def) {
   });
   return walk(def.parts);
 }
+/** Atlas options of a scene's draw-call estimate: what its export does (atlas: the export arg, else paletteOf; palette: the project's). */
+function sceneAtlas(engine, def, arg) {
+  const atlas = arg === undefined ? paletteOf(engine, def) : !!arg;
+  return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
+}
 /** Model-level options kept on create/update (besides name and parts). */
 export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface'];
 /**
@@ -639,7 +661,7 @@ function applyPatch(def, a) {
 const PATCH_NOTES = [];
 
 // ---------- scene checks: every printed fix is checked in memory first; results cached by content ----------
-const SCENE_CHECK_VERSION = 'e1.2';
+const SCENE_CHECK_VERSION = 'e1.3+e8.2'; // e1.3: scatter prefers walk surfaces (F1); e8: check fixes never move an object further than a designer would
 const SCENE_CHECKS = new Map(); // model name -> {hash, rep, done}
 /** Content hash of a scene: its definition and every model it places (recursively). */
 function sceneHash(engine, def) {
@@ -680,7 +702,7 @@ function sceneRun(engine, def, { built = null, want = (r) => r.issues.slice(0, 3
   let fresh = false;
   if (!ent) {
     built = built || build(engine, def, { instances: true, sceneCache: cache });
-    ent = { hash, rep: sceneReport(built, def, { full: true }), done: new Map() };
+    ent = { hash, rep: sceneReport(built, def, { full: true, ...sceneAtlas(engine, def) }), done: new Map() };
     fresh = true;
   }
   const list = want(ent.rep);
@@ -698,6 +720,39 @@ function sceneRun(engine, def, { built = null, want = (r) => r.issues.slice(0, 3
     try { fs.mkdirSync(path.dirname(sceneCacheFile(engine, def.name)), { recursive: true }); fs.writeFileSync(sceneCacheFile(engine, def.name), JSON.stringify({ hash, rep: ent.rep, done: [...ent.done] })); } catch { /* the cache is optional */ }
   }
   return ent.rep;
+}
+// ---------- E8: the place critique (art_asset critique on a scene, src/scene/critique/), cached by content ----------
+const PLACE_CRITIQUES = new Map(); // model name -> {hash, res}
+const critiqueCacheFile = (engine, name) => path.join(engine.home, 'cache', 'scene-critique', `${name}.json`);
+/** art_asset critique {name, offset?, plan?} on a scene: a page of the critique (the plan image with plan:true). */
+function placeCritiqueRun(engine, def, a = {}) {
+  const P0 = projectOf(engine, def);
+  // (the library names too: the constructive fixes pick plants, lamps, benches and landmarks from it)
+  const hash = `${CRITIQUE_VERSION}|${sceneHash(engine, def)}|${P0 ? JSON.stringify(P0.style) : ''}|${[...models(engine).keys()].sort().join(',')}`;
+  let res = null;
+  const mem = PLACE_CRITIQUES.get(def.name);
+  if (mem && mem.hash === hash) res = mem.res;
+  if (!res && !a.plan) { try { const d = JSON.parse(fs.readFileSync(critiqueCacheFile(engine, def.name), 'utf8')); if (d.hash === hash) res = d.res; } catch { /* none */ } }
+  const upm = unitsPerMetre(def);
+  if (!res || a.plan) {
+    const cache = new Map();
+    const built = build(engine, def, { instances: true, sceneCache: cache });
+    // (the first three hard issues with their fixes settled, as art_model check prints them: the critique tells a
+    // fixable check from one that needs a hand edit)
+    const rep = sceneRun(engine, def, { built });
+    const hardTop = (rep.issues || []).slice(0, 3).map((x) => ({ issue: x.issue, a: x.a ?? x.name ?? null, b: x.b ?? null, depth_m: x.depth_m ?? null, fix: !!x.fix, hint: x.hint ?? null }));
+    const tex = texResolver(engine, {});
+    const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
+    const before = sceneState(built.scene, def);
+    const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    const { _views, ...keep } = full;
+    res = JSON.parse(JSON.stringify(keep));
+    PLACE_CRITIQUES.set(def.name, { hash, res });
+    try { fs.mkdirSync(path.dirname(critiqueCacheFile(engine, def.name)), { recursive: true }); fs.writeFileSync(critiqueCacheFile(engine, def.name), JSON.stringify({ hash, res })); } catch { /* the cache is optional */ }
+    if (a.plan) { const img = placePlanImage(full, 512); return { ...placePage(res, def, upm, a.offset), image: encodePNG(img.width, img.height, img.data) }; }
+  }
+  return placePage(res, def, upm, a.offset);
 }
 const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source']);
 
@@ -786,6 +841,7 @@ export const MODEL_OPS = {
       def.created = Date.now();
       built = build(this, def);
       styleNotes.push(...(expandDef(def)._expanded?.notes ?? []));
+      if (isSmooth(def) && !built.scene) styleNotes.push(...markerLengthNotes(built.markers, built.mesh, UNITS_PER_METRE));
     } catch (e) {
       if (!hint) throw e;
       const [first, ...usage] = String(e.message).split('\n'); // before the usage block
@@ -794,7 +850,7 @@ export const MODEL_OPS = {
     }
     // new models: one cohesive atlas; unsupported or too big = per-part textures (unwrap:false) + one note
     const uw = def.unwrap ? autoUnwrap(this, def, source, { create: true, force: true }) : null;
-    if (uw?.note) def.unwrap = false;
+    if (uw?.note) def = { ...def, unwrap: false }; // a copy: the expanded definitions cached per object still carry the unwrap
     else if (uw?.built) { def = uw.def; built = uw.built; }
     const s = summary(def, built, this);
     // a new model under an old name must not undo into the old one; overwriting a scene keeps the old one for undo
@@ -849,6 +905,7 @@ export const MODEL_OPS = {
     const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
     const built = build(this, next);
     styleNotes.push(...(expandDef(next)._expanded?.notes ?? []));
+    if (isSmooth(next) && !built.scene) styleNotes.push(...markerLengthNotes(built.markers, built.mesh, UNITS_PER_METRE));
     let s = summary(next, built, this);
     if (isScene(def) || built.scene) pushHistory(modelDir(this), def); // undo:true restores it
     saveModel(this, next, source, 'model updated');
@@ -1169,7 +1226,7 @@ export const MODEL_OPS = {
     }
     fs.writeFileSync(file, glb);
     // scenes: the stream manifest <name>.scene.json, and one glb per named zone
-    const sceneOut = built.scene ? sceneExport(def, built, { file, socketNames, assemble: (zone) => assembleGLB(this, def, { normal, scale, up: a.up, file, args: a, zone, ...(a.bump !== undefined ? { bump: a.bump } : {}) }) }) : null;
+    const sceneOut = built.scene ? sceneExport(def, built, { file, socketNames, atlas: sceneAtlas(this, def, a.atlas), assemble: (zone) => assembleGLB(this, def, { normal, scale, up: a.up, file, args: a, zone, ...(a.bump !== undefined ? { bump: a.bump } : {}) }) }) : null;
     if (ext) ext.after();
     if (v2) for (const [f, buf] of v2.side) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); }
     if (dmg) dmg.after();
@@ -1210,15 +1267,24 @@ export const MODEL_OPS = {
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
-  ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
+  ...assetOps({ getModel, build, saveModel, placeCritique: placeCritiqueRun }), // art_asset (src/asset/ops.js); E8: scenes get the place critique
   // art_project brief / review (G1, src/projectreview.js): the style brief and the set review
   ...projectStyleOps({ models, getModel, build, preview: (engine, a) => MODEL_OPS.model_preview.call(engine, a) }),
 };
+const ARG_CHECKED = new Set(['model_export', 'model_preview']);
 // smooth models: every op converts its length args (style.js ACTION_ARGS) from metres at this one
 // boundary, so no op body sees metres where it expects model units
 for (const [op, fn] of Object.entries(MODEL_OPS)) {
   if (typeof fn !== 'function') continue;
-  const w = { [op](a, source) { return fn.call(this, smoothArgs(this, op, a), source); } }[op];
+  const w = {
+    [op](a, source) {
+      const notes = ARG_CHECKED.has(op) ? checkOpArgs(op, a) : null; // unknown args of export / preview (options.js)
+      const r = fn.call(this, smoothArgs(this, op, a), source);
+      if (!notes || !notes.length) return r;
+      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, notes: [...(x.notes || []), ...notes] } : x);
+      return r && typeof r.then === 'function' ? r.then(add) : add(r);
+    },
+  }[op];
   w.inner = fn; // the op itself (the length scan reads its source)
   MODEL_OPS[op] = w;
 }
@@ -1697,5 +1763,5 @@ function socketHint(info, built, a, def, renamed = []) {
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
 function unwrapNote(def, note) {
   if (!isSmooth(def)) return note;
-  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package`;
 }

@@ -18,6 +18,8 @@ import { partMatrix, mirrorMatrices, arrayMatrices, originShift, applyBooleans }
 import { unit01, paintColor, placeLight, moveLight } from './lights.js';
 import { rigLayout } from './rig.js';
 import { isScene, expandScene } from '../scene/expand.js';
+import { groupFacts } from '../atlascount.js';
+import { NON_WALK_TOP } from '../scene/geom.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -54,7 +56,7 @@ export function buildModel(def0, ctx) {
     if (out.mesh.triangles !== before) out.bevels.notes = [...(out.bevels.notes || []), `bevel:"auto" segments capped at ${cap}: ${before} triangles were over the ${classSpec(def).name} budget (${hi}); now ${out.mesh.triangles}`];
   }
   if (scene && !ctx.nested && scene.markers.length) out.markers = [...(out.markers || []), ...scene.markers.map((k) => ({ ...k, pos: k.pos.map((v, q) => v + out.shift[q]) }))];
-  if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootKeys = [...out.mesh.groups.values()].filter((g) => g.idx.length).map((g) => (g.overlay ? `ov:${g.tex.key}` : g.tex.key)); out.scene = scene; }
+  if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
 }
 /**
@@ -155,8 +157,8 @@ function buildDef(def0, def, ctx) {
         applySurface(local, p, ctx);
         if (p.trim !== undefined) applyTrim(local, p, ctx);
         if (!ctx.nested) for (const { f } of local.faces) f.pi = i; // owning part (skin weights)
-        local.tagFaces({ pid: ids.n++, tag: p.ctm_tag ?? p.tag, ov: partOv.length ? partOv : undefined, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow });
-        if (local.gpu) for (const pr of local.gpu) { applyMaterial(pr.mesh, p, ctx); applySurface(pr.mesh, p, ctx); pr.mesh.tagFaces({ pid: ids.n++, tag: p.ctm_tag ?? p.tag, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow }); }
+        local.tagFaces({ pid: ids.n++, pty: NON_WALK_TOP.has(type) ? type : undefined, tag: p.ctm_tag ?? p.tag, ov: partOv.length ? partOv : undefined, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow });
+        if (local.gpu) for (const pr of local.gpu) { applyMaterial(pr.mesh, p, ctx); applySurface(pr.mesh, p, ctx); pr.mesh.tagFaces({ pid: ids.n++, pty: NON_WALK_TOP.has(type) ? type : undefined, tag: p.ctm_tag ?? p.tag, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow }); }
         if (!firstTex && (type === 'extrude' || type === 'lathe')) firstTex = ctx.tex(p.canvas ? imageRef(p) : p.profile ?? p.texture);
       }
       if (layout && layout.nodeOf[i] !== null) for (const { f } of local.faces) f.node = layout.nodeOf[i];

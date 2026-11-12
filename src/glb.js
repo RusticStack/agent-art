@@ -4,6 +4,7 @@
 // normal textures. glTF is Y-up, metres = units (px / scale). up:"z" adds a +90° X root rotation.
 import { encodePNG } from './png.js';
 import { weld, applyP } from './model3d.js';
+import { atlasUsable } from './atlascount.js';
 
 const NEAREST = 9728, LINEAR = 9729, LINEAR_MIPMAP_LINEAR = 9987, REPEAT = 10497, CLAMP = 33071, FLOAT = 5126, U16 = 5123, U32 = 5125, ARRAY = 34962, ELEMENTS = 34963;
 
@@ -55,8 +56,7 @@ function buildAtlas(meshes, maxSize = 256, palette = null) {
     if (!users.has(k)) users.set(k, { tex: p.tex, prims: [], ok: true });
     const u = users.get(k);
     u.prims.push(p);
-    if (p.overlay || p.tex.material || p.morphs || p.skin) { u.ok = false; continue; } // decal shells keep their own texture (TEXCOORD_1); glass/opacity keep their own material; morph targets / skin weights keep their own primitive
-    if (p.tex.width * p.tex.height > 1) for (const v of p.uv) if (v < -1e-4 || v > 1 + 1e-4) { u.ok = false; break; }
+    if (!atlasUsable(p)) u.ok = false; // decal shells keep their own texture (TEXCOORD_1); glass/opacity keep their own material; morph targets / skin weights keep their own primitive; image UVs must sit inside 0..1 (atlascount.js: the rule the scene draw-call estimate shares)
   }
   // G1 project palette (["#rrggbb", ..] in project role order): every role swatch at FIXED UVs, used or
   // not, so every model of a project shares one layout whatever its atlas size: the atlas is square and the

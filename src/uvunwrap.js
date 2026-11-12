@@ -425,7 +425,7 @@ export function buildCharts(topo, o) {
 // ---------- packing ----------
 const pow2 = (v) => { let p = 1; while (p < v) p *= 2; return p; };
 /** Upright shelf packing (no rotation, no rescale) into the smallest power-of-two atlas <= maxSize. */
-export function packIslands(charts, { pad, max_size: maxSize, texel, texel_factor: factor }) {
+export function packIslands(charts, { pad, max_size: maxSize, texel, texel_factor: factor }, quiet = false) {
   const cells = charts.map((c) => ({ c, w: c.w + 2 * pad, h: c.h + 2 * pad }));
   const ord = [...cells].sort((a, b) => b.h - a.h || b.w - a.w || a.c.id - b.c.id);
   const widest = Math.max(1, ...cells.map((c) => c.w));
@@ -444,14 +444,100 @@ export function packIslands(charts, { pad, max_size: maxSize, texel, texel_facto
     if (!best || W * H < best.W * best.H || (W * H === best.W * best.H && (sq(cand) < sq(best) || (sq(cand) === sq(best) && W < best.W)))) best = cand;
   }
   if (!best) {
+    if (quiet) return null;
     const area = cells.reduce((s, c) => s + c.w * c.h, 0);
     // smooth (factor = the texel the agent typed, a factor of texel_density): the density in px per metre
     const at = factor !== undefined ? `${+(32 / texel).toFixed(1)} px per metre` : `texel ${texel} px`;
-    throw new Error(`unwrap: ${area} texels do not fit ${maxSize}x${maxSize} at ${at}. Fix: unwrap:{max_size:${Math.min(2048, maxSize * 2)}} | {texel:${(factor ?? texel) * 2}} |${pad > 1 ? ` {pad:1} (less padding per island) |` : ''} parts:[..] (unwrap the hero parts, the rest stays tiled)`);
+    throw new Error(`unwrap: ${area} texels do not fit ${maxSize}x${maxSize} at ${at}. Fix: ${fitFixes(charts, { pad, max_size: maxSize, texel, texel_factor: factor }).join(' | ')}`);
   }
   let used = 0;
   for (const c of charts) { const [x, y] = best.pos.get(c.id); c.rect = [x + pad, y + pad, c.w, c.h]; used += c.w * c.h; }
   return { W: best.W, H: best.H, fill: +(used / (best.W * best.H)).toFixed(3) };
+}
+
+// ---------- what to do when the charts do not fit ----------
+/** Charts re-sized for a coarser texel (k times bigger) -> do they pack into maxSize? -> {W, H} | null */
+function packsAt(charts, o, k, maxSize = o.max_size) {
+  const t = o.texel * k;
+  const cs = charts.map((c) => {
+    if (!c.bb) return { id: c.id, w: Math.max(1, Math.ceil(c.w / k)), h: Math.max(1, Math.ceil(c.h / k)) }; // sizes only (no geometry to re-measure)
+    const ox = Math.floor(c.bb[0] / t + 1e-6) * t, oy = Math.floor(c.bb[1] / t + 1e-6) * t;
+    return { id: c.id, w: Math.max(1, Math.ceil((c.bb[2] - ox) / t - 1e-6)), h: Math.max(1, Math.ceil((c.bb[3] - oy) / t - 1e-6)) };
+  });
+  const pk = packIslands(cs, { ...o, max_size: maxSize }, true);
+  return pk ? { W: pk.W, H: pk.H } : null;
+}
+/** v rounded up (or down) to 2 significant digits. */
+function nice(v, up) {
+  const e = 10 ** (Math.floor(Math.log10(v)) - 1);
+  return +((up ? Math.ceil(v / e - 1e-9) : Math.floor(v / e + 1e-9)) * e).toPrecision(2);
+}
+/**
+ * Fixes for charts that do not fit, each CHECKED by packing the charts again with it before it is returned: a coarser
+ * texel (unwrap:{texel}, or texel_density when the texel alone cannot get there), a bigger atlas, leaving the biggest parts
+ * out, unwrap:false (per-part textures), or splitting the part. Several fixes, best first; unwrap:false always works.
+ * o: {pad, max_size, texel (model units per atlas texel), texel_factor (as typed; smooth only)}.
+ */
+export function fitFixes(charts, o) {
+  const smooth = o.texel_factor !== undefined, f0 = o.texel_factor ?? o.texel, out = [];
+  const ppm = (k) => +(32 / (o.texel * k)).toFixed(1);
+  const dens0 = smooth ? (f0 * 32) / o.texel : 0; // texel_density now
+  // 1. a coarser texel: the smallest listed factor that packs, written as the number to type (texel 1e-3..8)
+  let kOk = null;
+  for (const k of [1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256, 1024, 4096]) if (packsAt(charts, o, k)) { kOk = k; break; }
+  let done = false;
+  if (kOk !== null) {
+    const typed = nice(f0 * kOk, true);
+    if (typed <= 8) {
+      const k = typed / f0, pk = packsAt(charts, o, k);
+      if (pk) { out.push(`unwrap:{texel:${typed}} (${smooth ? `${ppm(k)} px per metre` : `texel ${typed} px`}, packs into ${pk.W}x${pk.H})`); done = true; }
+    }
+    // 2. smooth: the texel cannot go that coarse (8 at most), so lower the density of the model itself
+    if (!done && smooth) {
+      const d = nice(dens0 / kOk, false);
+      if (d >= 16) { const pk = packsAt(charts, o, dens0 / d); if (pk) { out.push(`texel_density:${d} (update {name, texel_density:${d}}: ${d} px per metre, packs into ${pk.W}x${pk.H})`); done = true; } }
+    }
+    // 2b. smooth: a lower density AND the coarsest texel (8): the atlas then holds density / 8 px per metre (2 px per metre at the 16 floor)
+    if (!done && smooth) {
+      const ppm0 = 32 / o.texel, target = ppm0 / kOk; // atlas px per metre now, and the most that still packs
+      const d = nice(8 * target, false), at = d / 8;
+      if (d >= 16 && d < dens0) { const pk = packsAt(charts, o, ppm0 / at); if (pk) { out.push(`texel_density:${d} and unwrap:{texel:8} (update {name, texel_density:${d}}, then unwrap {name, unwrap:{texel:8}}: ${+at.toFixed(1)} px per metre in the atlas, packs into ${pk.W}x${pk.H})`); done = true; } }
+    }
+  }
+  // 3. a bigger atlas at the same density
+  if (o.max_size < 2048) { const pk = packsAt(charts, o, 1, 2048); if (pk) out.push(`unwrap:{max_size:2048} (packs into ${pk.W}x${pk.H} at this density)`); }
+  // 3b. less padding around each island
+  if (o.pad > 1) { const pk = packIslands(charts.map((c) => ({ id: c.id, w: c.w, h: c.h })), { ...o, pad: 1 }, true); if (pk) out.push(`unwrap:{pad:1} (less padding per island, packs into ${pk.W}x${pk.H} at this density)`); }
+  // 4. leave the biggest parts out of the atlas (they keep their per-part textures)
+  const byPart = new Map();
+  for (const c of charts) { if (c.pi === undefined || c.pi === null) continue; byPart.set(c.pi, (byPart.get(c.pi) || 0) + c.w * c.h); }
+  if (byPart.size > 1) {
+    const order = [...byPart].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+    // leaving more parts out only ever helps: the smallest n that packs, by bisection
+    const packsWithout = (n) => { const ex = new Set(order.slice(0, n)); return !!packIslands(charts.filter((c) => !ex.has(c.pi)).map((c) => ({ id: c.id, w: c.w, h: c.h })), o, true); };
+    let lo = 1, hi = order.length - 1;
+    if (packsWithout(hi)) {
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (packsWithout(mid)) hi = mid; else lo = mid + 1; }
+      // a long list of indices is not advice: past 8 parts it is a rule (the n parts with the most surface) plus the first few
+      const n = lo, lab = (pi) => (o.label ? o.label(pi) : pi), ix = order.slice(0, n);
+      out.push(n <= 8 ? `unwrap:{exclude:[${ix.join(', ')}]} (the biggest part${n > 1 ? 's keep' : ' keeps'} per-part textures, the rest packs)`
+        : `unwrap:{exclude:[..]} with the ${n} parts of most surface (the biggest: ${ix.slice(0, 6).map(lab).join(', ')}, ..) left out: they keep per-part textures and the rest packs`);
+    }
+  }
+  // 5. per-part textures: nothing to pack
+  out.push('unwrap:false (per-part textures, tiled at the model density)');
+  // 6. split the biggest chart's part into n pieces along its longer side, checked by packing all the charts again with
+  // the pieces. It only helps when the surface in all would fit and one chart is what is too big; more than about
+  // 8 pieces is not a fix an agent would make, so it is not offered
+  if (!done && charts.length) {
+    const big = charts.reduce((a, c) => (c.w * c.h > a.w * a.h ? c : a), charts[0]), rest = charts.filter((c) => c !== big).map((c) => ({ id: c.id, w: c.w, h: c.h }));
+    for (let n = 2; n <= 8; n++) {
+      const long = big.w >= big.h, len = Math.ceil((long ? big.w : big.h) / n), other = long ? big.h : big.w;
+      const pieces = Array.from({ length: n }, (_, i) => ({ id: -1 - i, w: long ? len : other, h: long ? other : len }));
+      if (packIslands([...rest, ...pieces], o, true)) { const lab = big.pi !== undefined && big.pi !== null ? `part ${o.label ? o.label(big.pi) : big.pi}` : 'the biggest part'; out.push(`split ${lab} into ${n} pieces (separate parts, each about ${pieces[0].w}x${pieces[0].h} texels at this density: with them everything packs)`); break; }
+    }
+  }
+  return out;
 }
 
 // ---------- layout ----------

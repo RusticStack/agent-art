@@ -4,7 +4,7 @@ export default {
   action: 'critique',
   op: 'asset_critique',
   readOnly: true,
-  summary: 'critique {name} = geometry score + issues, each with a fix',
+  summary: 'critique {name} = geometry score + issues, each with a fix (a scene: art_help places)',
   // (defaults, caps and the class list are in the help: the tool list stays short)
   params: {
     name: { type: 'string', description: 'art_model model' },
@@ -16,6 +16,7 @@ export default {
     class: { type: 'string', description: 'asset class' },
     max_triangles: { type: 'integer', minimum: 1 },
     budget_ms: { type: 'integer', minimum: 100 },
+    plan: { type: 'boolean', description: 'scene: plan image' },
   },
   required: ['name'],
   help: `critique {name, checks?:[ids], full?, offset?, part?, style?:"pixel"|"smooth", class?, max_triangles?, budget_ms?}: geometry review of an art_model model (built without its UV atlas). Defaults: every check, the top issues per check, style = the model's, class = the model's, max_triangles 400000 per check, budget_ms 8000.

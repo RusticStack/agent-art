@@ -2,7 +2,7 @@
 // bakes (uvbake), cohesion check (uvcheck), canvas I/O with paint preservation, projection painting
 // from an orthographic view, and the build() hook that swaps the unwrapped faces onto the atlas.
 import { Doc, Layer } from './doc.js';
-import { normUnwrap, storedUnwrap, layoutOf, texelMap, regroup, facetsOf, geoKey, dilate, fnv } from './uvunwrap.js';
+import { normUnwrap, storedUnwrap, layoutOf, texelMap, regroup, facetsOf, buildCharts, fitFixes, UNWRAP_LIMITS, geoKey, dilate, fnv } from './uvunwrap.js';
 import { bakeBase, bakeMasks, bakeCourses, cohesionPalette, composeCohesion, guideImage } from './uvbake.js';
 import { cohesionCheck, partLabel, texturedParts } from './uvcheck.js';
 import { renderViews, makeCamera, renderCamera, resolveView } from './raster3d.js';
@@ -114,7 +114,7 @@ export const defaultUnwrap = () => ({ cohesion: { ao: { strength: 1 }, contact: 
 /** Automatic unwrap (create / update / preview) skips models over this many atlas triangles. */
 export const AUTO_UNWRAP = { triangles: 6000 };
 /** Cheap size test before any layout: triangles (automatic only) and surface texels vs max_size^2. -> reason or null */
-function sizeCheck(def, mesh, o, auto) {
+function sizeCheck(def, mesh, o, auto, built = null) {
   const include = includer(def, o);
   let tris = 0, area = 0;
   for (const g of mesh.groups.values()) {
@@ -134,8 +134,21 @@ function sizeCheck(def, mesh, o, auto) {
   const texels = Math.round(area / (o.texel * o.texel));
   // smooth: o.texel is internal units (1/32 m) per atlas texel: report the density in px per metre
   const at = isSmooth(def) ? `${+(UNITS_PER_METRE / o.texel).toFixed(1)} px per metre` : `texel ${o.texel} px`;
-  if (texels > o.max_size * o.max_size) return `${texels} texels do not fit ${o.max_size}x${o.max_size} at ${at}`;
+  if (texels > o.max_size * o.max_size) return `${texels} texels do not fit ${o.max_size}x${o.max_size} at ${at}. Fix: ${sizeFixes(def, mesh, o, built, tris).join(' | ')}`;
   return null;
+}
+/**
+ * What to do about a model that does not fit the atlas, each fix checked by packing the real charts with it
+ * (uvunwrap.js fitFixes). A mesh over the layout's facet limit is not laid out here: only unwrap:false is offered.
+ */
+function sizeFixes(def, mesh, o, built, tris) {
+  if (tris <= UNWRAP_LIMITS.facets) {
+    try {
+      const topo = facetsOf(mesh, built ? anchorOf(def, built) : [0, 0, 0], includer(def, o));
+      if (topo.facets.length) return fitFixes(buildCharts(topo, o).charts, { ...o, label: (pi) => partLabel(def, pi) });
+    } catch { /* fall through to the one fix that needs no layout */ }
+  }
+  return ['unwrap:false (per-part textures, tiled at the model density)'];
 }
 /** Layout failures per model def (a def is replaced on every save): builds do not retry a failed layout. */
 const failed = new WeakMap();
@@ -162,7 +175,7 @@ export function applyUnwrap(engine, def, built, { isSkinned } = {}) {
   const known = failed.get(def);
   if (known) { built.unwrap = { error: known, canvas: name }; return; }
   try {
-    const big = sizeCheck(def, built.mesh, o, false);
+    const big = sizeCheck(def, built.mesh, o, false, built);
     if (big) throw new Error(`unwrap: ${big}`);
     L = cachedLayout(engine, def, built, o);
   } catch (e) { failed.set(def, e.message); built.unwrap = { error: e.message, canvas: name }; return; }
@@ -173,14 +186,32 @@ export function applyUnwrap(engine, def, built, { isSkinned } = {}) {
   built.unwrap = { canvas: name, size: [L.W, L.H], texel: L.texel, islands: L.charts.length, hash: L.hash, fill: L.fill, baked: doc.meta.uv.baked || {} };
 }
 
+/**
+ * Would art_model unwrap {name} (default options, no triangle limit: that one is for the automatic unwrap) lay the
+ * model out? Tried in memory on the built mesh: the size test, then the real layout. Nothing is stored.
+ */
+function unwrapCallWorks(def, built) {
+  try {
+    const o = unwrapOpts(def, {});
+    if (sizeCheck(def, built.mesh, o, false, built)) return false;
+    const anchor = anchorOf(def, built), include = includer(def, o), topo = facetsOf(built.mesh, anchor, include);
+    if (!topo.facets.length || topo.facets.length > UNWRAP_LIMITS.facets) return false;
+    layoutOf(built.mesh, o, { anchor, include, topo });
+    return true;
+  } catch { return false; }
+}
+
 /** Short unwrap / cohesion fields for summary() (create / update / info replies). */
 export function unwrapSummary(def, built) {
   const out = {};
   const u = built.unwrap;
-  if (def.unwrap && u) {
+  // a model stored with unwrap:false whose build still reports a missing atlas (the automatic unwrap was skipped: over
+  // the automatic triangle limit, say): the advice art_model unwrap {name} is given when that call works (tried in memory)
+  const advise = !def.unwrap && u && u.missing ? unwrapCallWorks(def, built) : false;
+  if ((def.unwrap || advise) && u) {
     out.unwrap = u.canvas && !u.stale && !u.missing && !u.error ? { canvas: u.canvas, size: u.size, texel_px: u.texel, ...(isSmooth(def) ? { px_per_metre: +(UNITS_PER_METRE / u.texel).toFixed(1) } : {}), islands: u.islands, fill: u.fill, hash: u.hash } : { canvas: u.canvas, ...(u.stale ? { stale: true } : {}), ...(u.missing ? { missing: true } : {}), ...(u.error ? { error: u.error } : {}) };
   }
-  if (u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
+  if ((def.unwrap || advise) && u && (u.stale || u.missing)) { out.cohesion = `atlas ${u.canvas} is ${u.stale ? `stale${u.textures ? ' (part textures changed)' : ''}` : 'missing'}: art_model unwrap {name:"${def.name}"}`; return out; }
   if (texturedParts(built).size < 2 || allPlants(def)) return out; // plants share ramp textures by design
   const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), full: false });
   if (!r.pass) out.cohesion = `detached look: ${r.issues.filter((x) => x.level === 'error').map((x) => x.id).join(', ')}; art_model unwrap {name:"${def.name}"} bakes one cohesive texture (check: unwrap:{do:"check"})`;
@@ -371,9 +402,12 @@ export function uvOps(I) {
         const doc = this.docs.get(name);
         const nested = (def.parts || []).map((p, i) => (p?.type === 'model' && p.model && (() => { try { return !!getModel(this, p.model).unwrap; } catch { return false; } })() ? i : -1)).filter((i) => i >= 0);
         const r = cohesionCheck(def, built, { anchor: anchorOf(def, built), atlasDoc: doc?.meta?.uv ? doc : null, full: true, front: o.front, nested });
-        const why = def.unwrap === false && !blocked ? (sizeCheck(def, built.mesh, unwrapOpts(def, {}), true) || ((def.parts || []).some((p) => p?.type === 'model') ? 'layout of placed models' : null)) : null;
+        const why = def.unwrap === false && !blocked ? (sizeCheck(def, built.mesh, unwrapOpts(def, {}), true, built) || ((def.parts || []).some((p) => p?.type === 'model') ? 'layout of placed models' : null)) : null;
         const off = (blocked && `unwrap ${blocked}`) || (def.unwrap === false ? `unwrap:false${why ? ` (${why})` : ''}` : built.unwrap?.error ? built.unwrap.error.replace(/^unwrap: /, '') : null);
-        if (off) r.issues.push({ id: 'unwrap_off', level: 'info', parts: [], detail: `per-part textures: ${off}`, fix: blocked ? 'none yet' : def.unwrap === false ? `art_model unwrap {name:"${def.name}"}` : 'unwrap:{texel:2} | {parts:[..]} | {method:"box"}' });
+        // a size problem carries its own checked fixes (". Fix: a | b"): those are the fix, not an unwrap call that would fail the same way
+        const fi = off ? String(off).indexOf('. Fix: ') : -1, wrapped = fi >= 0 && String(off).startsWith('unwrap:false (');
+        const sizeFix = fi >= 0 ? String(off).slice(fi + 7, wrapped ? -1 : undefined) : null, offText = fi >= 0 ? `${String(off).slice(0, fi)}${wrapped ? ')' : ''}` : off;
+        if (off) r.issues.push({ id: 'unwrap_off', level: 'info', parts: [], detail: `per-part textures: ${offText}`, fix: blocked ? 'none yet' : sizeFix ? sizeFix : def.unwrap === false ? `art_model unwrap {name:"${def.name}"}` : 'unwrap:{texel:2} | {parts:[..]} | {method:"box"}' });
         return { model: def.name, cohesion: r };
       }
       if (blocked) throw new Error(`unwrap: ${blocked}${def.skeleton ? ': unwrap before skinning is planned' : ''}`);
@@ -470,8 +504,15 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
         if (b.unwrap?.error) return off(b.unwrap.error.replace(/^unwrap: /, '')); // a failed layout is not retried
       }
       const plain = build(engine, def, { noUnwrap: true });
-      const big = sizeCheck(def, plain.mesh, o, true);
-      if (big) return off(big);
+      const big = sizeCheck(def, plain.mesh, o, true, plain);
+      if (big) {
+        // over the automatic triangle limit: say what the full call does (tried in memory), not a guessed texel
+        if (/^\d+ triangles \(automatic unwrap stops/.test(big)) {
+          const full = sizeCheck(def, plain.mesh, o, false, plain);
+          return off(`${big}${full ? `; art_model unwrap {name:"${def.name}"} does not fit either: ${full}` : unwrapCallWorks(def, plain) ? `; art_model unwrap {name:"${def.name}"} bakes the atlas anyway (checked: it lays out)` : ''}`);
+        }
+        return off(big);
+      }
       const L = cachedLayout(engine, def, plain, o), M = texelMap(L);
       const r = bakeSteps(engine, def, spec, { ...o, do: 'all' }, source, { plain, L, M });
       return { def: r.def, built: r.built, ms: Math.round(performance.now() - t0) };

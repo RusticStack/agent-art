@@ -321,3 +321,105 @@ test('help: the places topic has the ten-step workflow, the call budget, and an 
   assert.ok(r.scene.objects > 130, `${r.scene.objects} objects`);
   assert.equal(r.scene.by_model.lamp, 12);
 });
+
+test('F1 scatter prefers walk-tagged surfaces and never lands on roofs or crowns unless on names the object', () => {
+  const e = engine();
+  const S = { style: 'smooth', unwrap: false };
+  e.run('model_create', { name: 'hall', ...S, class: 'structure', parts: [{ type: 'platform', name: 'deck', r: 8, thickness: 0.5 }, { type: 'canopy_roof', name: 'roof', span: 12, h: 4, supports: 'masts' }] });
+  e.run('model_create', { name: 'slab', ...S, class: 'structure', parts: [{ type: 'box', w: 16, h: 0.5, d: 16, color: '#dddddd' }, { type: 'canopy_roof', name: 'roof', span: 12, h: 4, supports: 'masts', at: [0, 0.5, 0] }] });
+  e.run('model_create', { name: 'pot', ...S, parts: [{ type: 'box', w: 0.5, h: 0.4, d: 0.5, color: '#886644' }] });
+  const potY = (ground, extra) => {
+    const r = e.run('model_create', { name: `s_${ground}`, style: 'smooth', overwrite: true, scene: { ground, seed: 1 }, parts: [{ type: 'model', model: ground, name: ground }, { type: 'scatter', name: 'pots', model: 'pot', count: 30, min_distance: 0.8, ...extra }] });
+    const ex = e.run('model_export', { name: `s_${ground}`, path: path.join(tmp(), `${ground}.glb`), instances: false });
+    const j = parseGLB(fs.readFileSync(ex.file)).json;
+    const mi = j.materials.findIndex((m) => /886644/.test(m.name || ''));
+    const a = j.accessors[j.meshes.flatMap((m) => m.primitives).find((p) => p.material === mi).attributes.POSITION];
+    return { top: a.max[1], r: r.scene };
+  };
+  // a ground with walk areas: pots stand on the deck (0.4 m pots on y 0), not on the canopy roof (4 m up)
+  for (const extra of [{}, { on: 'below' }]) {
+    const { top, r } = potY('hall', extra);
+    assert.ok(top < 0.5, `pots on the deck, top at ${top} m ${JSON.stringify(extra)}`);
+    assert.equal(r.scatter[0].placed, 30);
+    assert.ok((r.notes || []).some((n) => /scatter pots: placed on the walk-tagged surfaces of hall/.test(n) && /on:"<name>"/.test(n)), JSON.stringify(r.notes));
+  }
+  // no walk areas: the roof is left out all the same, and the note says so
+  const s = potY('slab', {});
+  assert.ok(s.top < 1, `pots on the slab, top at ${s.top} m`);
+  assert.ok((s.r.notes || []).some((n) => /placed on the top surfaces \(roofs, crowns and tower tops of slab left out\)/.test(n)), JSON.stringify(s.r.notes));
+  // naming the object puts pots on any surface of it, roof included, as before (and no note)
+  const named = potY('slab', { on: 'slab' });
+  assert.ok(named.top > 4, `on:"slab" still reaches the roof: ${named.top}`);
+  assert.equal(named.r.notes, undefined);
+  // a ground without walk areas or roofs: no change and no note
+  e.run('model_create', { name: 'flat', ...S, class: 'structure', parts: [{ type: 'box', w: 16, h: 0.5, d: 16, color: '#dddddd' }] });
+  const f = potY('flat', {});
+  assert.ok(f.top < 1.5 && f.r.notes === undefined, JSON.stringify(f.r.notes));
+});
+
+test('F1 scene and plant replies carry no prop detail advice: scenes are judged on objects, triangles drawn and draw calls', () => {
+  const e = engine(); kit(e);
+  const c = e.run('model_create', { name: 'g', ...SC({ parts: [{ type: 'model', model: 'bench', name: 'b1', at: [2, 0, 0] }, { type: 'model', model: 'bench', name: 'b2', at: [4, 0, 0] }] }) });
+  assert.doesNotMatch(c.budget.verdict, /room for detail|greeble/);
+  assert.match(c.budget.verdict, /^scene: 3 objects, \d+ triangles drawn \(\d+ unique\), \d+ draw calls; within the structure budget of 1000000 triangles drawn$/);
+  // over the class budget: the advice is about placements, not segments
+  e.run('model_create', { name: 'ball', style: 'smooth', unwrap: false, parts: [{ type: 'cylinder', r: 0.5, h: 1, segments: 200, color: '#aa7744' }] });
+  const o = e.run('model_create', { name: 'heavy', ...SC({ parts: [{ type: 'model', model: 'ball', name: 'x', at: [3, 0, 0], repeat: { row: { count: 40, step: 0.5 } } }] }), class: 'prop' });
+  assert.match(o.budget.verdict, /over the prop budget by \d+ triangles drawn/);
+  assert.ok(o.warnings.some((w) => /fewer placements, lower-poly models/.test(w)) && !o.warnings.some((w) => /lower segments, decimate|greeble/.test(w)), JSON.stringify(o.warnings));
+  // a plant next to other parts: no greeble advice either (a plain prop keeps its advice)
+  const p = e.run('model_create', { name: 'pot', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.5, d: 1, color: '#ffffff' }, { type: 'tree', name: 't', at: [0, 0.5, 0] }] });
+  assert.doesNotMatch(p.budget.verdict, /greeble|room for detail/);
+  const b = e.run('model_create', { name: 'plain', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1, h: 0.5, d: 1, color: '#ffffff' }] });
+  assert.match(b.budget.verdict, /room for detail \(bevels, segments, greebles\)/);
+});
+
+test('F1 draw-call estimate = what the export writes: primitives and materials, with and without the palette atlas', () => {
+  const e = engine(); kit(e);
+  const M = (v) => v / 32;
+  const POD = { type: 'hull', id: 'pod', name: 'pod', length: M(200), at: [0, M(50), 0], plan: [[0, M(10)], [0.2, M(26)], [0.6, M(28)], [0.85, M(18)], [1, M(4)]], profile: [[0, M(30), M(14)], [0.25, M(48), 0], [0.6, M(52), 0], [0.9, M(30), M(10)], [1, M(20), M(16)]], section: 'soft_box', color: '@base' };
+  e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_small', unwrap: false, livery: 'navy', parts: [POD, { type: 'ship_wing', name: 'wing', at: { anchor: 'pod.bottom' }, root_x: M(26), span: M(100), root: M(70), tip: M(28) }, { type: 'ship_canopy', name: 'canopy', at: { anchor: 'pod.top_front' }, len: M(50), w: M(28), h: M(16) }] });
+  const counts = (g) => ({ primitives: (g.json ?? g).meshes.reduce((s, m) => s + m.primitives.length, 0), materials: (g.json ?? g).materials.length });
+  const check = (name, extra, why) => {
+    const { r, g } = manifest(e, name, extra);
+    const got = counts(g);
+    assert.deepEqual({ instanced: r.draw_calls.instanced, merged: r.draw_calls.merged }, { instanced: got.primitives, merged: got.materials }, `${why}: export reply vs glb`);
+    return got;
+  };
+  // a scene with a liveried ship exports with the palette atlas: the create reply says the same as the glb
+  const c = e.run('model_create', { name: 'fleet', ...SC({ parts: [{ type: 'model', model: 'ship', name: 's1', at: [0, 0, 0] }, { type: 'model', model: 'ship', name: 's2', at: [8, 0, 0] }, { type: 'model', model: 'crate', name: 'c1', at: [-8, 0, 0] }] }) });
+  const atlasCounts = check('fleet', {}, 'atlas');
+  assert.deepEqual({ instanced: c.scene.draw_calls.instanced, merged: c.scene.draw_calls.merged }, { instanced: atlasCounts.primitives, merged: atlasCounts.materials }, 'create reply vs glb (atlas)');
+  assert.ok(atlasCounts.materials <= 3, `plain colours share the atlas: ${atlasCounts.materials} materials`);
+  // the same scene exported without the atlas: every colour is its own material, and the export reply says so
+  const off = check('fleet', { atlas: false }, 'no atlas');
+  assert.ok(off.materials > atlasCounts.materials, `${off.materials} > ${atlasCounts.materials}`);
+  // plain pieces: no atlas, a primitive per colour of each placed model
+  const p = e.run('model_create', { name: 'garden', ...SC({ parts: [{ type: 'model', model: 'tree', name: 't1', at: [3, 0, 0] }, { type: 'model', model: 'tree', name: 't2', at: [6, 0, 0] }, { type: 'model', model: 'bench', name: 'b', at: [0, 0, 5] }] }) });
+  const plain = check('garden', {}, 'plain');
+  assert.deepEqual({ instanced: p.scene.draw_calls.instanced, merged: p.scene.draw_calls.merged }, { instanced: plain.primitives, merged: plain.materials }, 'create reply vs glb (plain)');
+  // a styled project: atlas:true writes the project palette (every role swatch) too
+  e.run('project_create', { name: 'pf', style: 'clean_frontier' });
+  e.run('model_create', { name: 'pf_box', style: 'smooth', unwrap: false, project: 'pf', parts: [{ type: 'box', w: 1, h: 1, d: 1, texture: '@base' }, { type: 'box', w: 0.2, h: 0.2, d: 0.2, at: [0, 1, 0], texture: '@accent' }] });
+  e.run('model_create', { name: 'pf_scene', style: 'smooth', project: 'pf', scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'model', model: 'pf_box', name: 'a', at: [2, 0, 0] }] });
+  check('pf_scene', { atlas: true }, 'project palette atlas');
+});
+
+test('F1 review: the draw-call estimate in a scene that mixes atlas and textured (non-atlas) models equals the exported primitives and materials', () => {
+  const e = engine(); kit(e);
+  const M = (v) => v / 32;
+  e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_small', unwrap: false, livery: 'navy', parts: [{ type: 'hull', id: 'pod', name: 'pod', length: M(200), at: [0, M(50), 0], plan: [[0, M(10)], [0.2, M(26)], [0.6, M(28)], [0.85, M(18)], [1, M(4)]], profile: [[0, M(30), M(14)], [0.25, M(48), 0], [0.6, M(52), 0], [0.9, M(30), M(10)], [1, M(20), M(16)]], section: 'soft_box', color: '@base' }] });
+  // textured pieces (built-in kit textures, a glass pane, a painted colour): none of these can share the palette atlas
+  e.run('model_create', { name: 'wall', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 4, h: 3, d: 0.3, texture: 'kit_concrete' }, { type: 'box', w: 1, h: 1, d: 0.1, at: [0, 1, 0.2], texture: 'kit_glass' }] });
+  e.run('model_create', { name: 'sign', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1.5, h: 0.6, d: 0.1, texture: 'kit_hazard' }] });
+  e.run('model_create', { name: 'mixed', ...SC({ parts: [{ type: 'model', model: 'ship', name: 's1', at: [0, 0, 0] }, { type: 'model', model: 'wall', name: 'w1', at: [8, 0, 0] }, { type: 'model', model: 'wall', name: 'w2', at: [8, 0, 6] }, { type: 'model', model: 'sign', name: 'g1', at: [-8, 0, 0] }, { type: 'model', model: 'crate', name: 'c1', at: [-8, 0, 6] }] }) });
+  const counts = (g) => ({ primitives: g.json.meshes.reduce((s, m) => s + m.primitives.length, 0), materials: g.json.materials.length });
+  for (const [extra, why] of [[{}, 'default'], [{ atlas: false }, 'atlas off'], [{ atlas: true }, 'atlas on']]) {
+    const { r, g } = manifest(e, 'mixed', extra);
+    const got = counts(g);
+    assert.deepEqual({ instanced: r.draw_calls.instanced, merged: r.draw_calls.merged }, { instanced: got.primitives, merged: got.materials }, `${why}: export reply vs glb`);
+  }
+  const c = e.run('model_info', { name: 'mixed' });
+  const exp = manifest(e, 'mixed', {});
+  assert.deepEqual({ instanced: c.scene.draw_calls.instanced, merged: c.scene.draw_calls.merged }, { instanced: counts(exp.g).primitives, merged: counts(exp.g).materials }, 'info reply vs glb');
+});

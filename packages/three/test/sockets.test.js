@@ -2,7 +2,7 @@
 // node exactly (smooth style) or with the prefix (pixel style), through extras.socket (userData.socket).
 import { describe, expect, it } from 'vitest';
 import { BoxGeometry, Group, Mesh, Object3D } from 'three';
-import { findSocket, listSockets } from '../src/sockets.js';
+import { findSocket, findSockets, listSockets } from '../src/sockets.js';
 
 /** @param {string} name @param {unknown} [socket] */
 const node = (name, socket) => { const o = new Object3D(); o.name = name; if (socket !== undefined) o.userData.socket = socket; return o; };
@@ -58,6 +58,40 @@ describe('findSocket: exact node name first, only real sockets', () => {
     expect(findSocket(s, 'plume_r')).toBe(r);
     expect(findSocket(s, 'plume')).toBe(l);
     expect(listSockets(s).map((x) => x.name)).toEqual(['plume_l', 'plume_r']);
+  });
+});
+
+/** A mirrored pair as the export writes it now: unique socket names, the shared key in socket_group. */
+const pair = (key, ...order) => order.map((side) => { const o = node(`${key}_${side}`, `${key}_${side}`); o.userData.socket_group = key; return o; });
+
+describe('socket groups (mirrored pairs export unique names and extras.socket_group)', () => {
+  it('findSocket on the shared name returns the first of the group, _l before _r whatever the file order', () => {
+    const [r, l] = pair('hp_wing', 'r', 'l');
+    const s = scene(node('body'), r, l);
+    expect(findSocket(s, 'hp_wing')).toBe(l);
+    expect(findSocket(s, 'socket_hp_wing')).toBe(l);
+    expect(findSocket(s, 'hp_wing_r')).toBe(r);
+    expect(findSocket(s, 'hp_wing_l')).toBe(l);
+  });
+  it('findSockets returns the whole group in that order, a single socket as a list of one, and [] when unknown', () => {
+    const [r, l] = pair('hp_wing', 'r', 'l');
+    const m = node('muzzle', 'muzzle');
+    const s = scene(r, m, l);
+    expect(findSockets(s, 'hp_wing')).toEqual([l, r]);
+    expect(findSockets(s, 'muzzle')).toEqual([m]);
+    expect(findSockets(s, 'hp_wing_r')).toEqual([r]);
+    expect(findSockets(s, 'nope')).toEqual([]);
+  });
+  it('repeated sockets (_2, _3) order by name after _l and _r', () => {
+    const mk = (n) => { const o = node(n, n); o.userData.socket_group = 'vent'; return o; };
+    const a = mk('vent_3'), b = mk('vent_2'), c = mk('vent_l');
+    const s = scene(a, b, c);
+    expect(findSockets(s, 'vent')).toEqual([c, b, a]);
+    expect(findSocket(s, 'vent')).toBe(c);
+  });
+  it('listSockets reports the group; a plain socket is its own group', () => {
+    const s = scene(...pair('hp_wing', 'l', 'r'), node('muzzle', 'muzzle'));
+    expect(listSockets(s).map((x) => [x.name, x.group])).toEqual([['hp_wing_l', 'hp_wing'], ['hp_wing_r', 'hp_wing'], ['muzzle', 'muzzle']]);
   });
 });
 

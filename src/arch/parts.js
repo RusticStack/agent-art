@@ -30,7 +30,7 @@ export const ARCH_COLORS = { color: '#eeece6', accent: '#2a9d98', dark: '#3b424a
 // A key no part type knows is a typo: an error naming the nearest option. A key another part type uses
 // (canvas, points on a colonnade) does nothing here: a note in the reply (the loft v2 convention), unless
 // it is another spelling of an option of this part (colour for color): that is a typo too.
-const SPELLING = { colour: 'color', grey: 'gray', centre: 'center', kerb_colour: 'kerb_color', rail_colour: 'rail_color', glass_colour: 'glass_color' };
+const SPELLING = { colour: 'color', edge_colour: 'edge_color', grey: 'gray', centre: 'center', kerb_colour: 'kerb_color', rail_colour: 'rail_color', glass_colour: 'glass_color' };
 export function check(a, type) {
   const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
   const isTypo = (x) => !anyTypeOption(x.key, docs) || (SPELLING[x.key] && SPELLING[x.key] === x.near);
@@ -62,7 +62,7 @@ export function er(E, thin, dflt = 0) {
 /** Role textures of a part: main, accent, dark and a glass material (its own glTF material). */
 function roles(a, ctx, main = ARCH_COLORS.color) {
   const glassTex = ctx.tex(a.glass_color ?? ARCH_COLORS.glass);
-  return { main: ctx.tex(a.texture ?? a.color ?? main), accent: ctx.tex(a.accent ?? ARCH_COLORS.accent), dark: ctx.tex(a.dark ?? ARCH_COLORS.dark), glassTex };
+  return { main: ctx.tex(a.texture ?? a.color ?? main), accent: ctx.tex(a.accent ?? ARCH_COLORS.accent), edge: ctx.tex(a.edge_color ?? a.accent ?? ARCH_COLORS.accent), dark: ctx.tex(a.dark ?? ARCH_COLORS.dark), glassTex };
 }
 /** Faces built into gm become the glass material (translucent, double-sided). */
 function addGlass(m, gm, ctx) { if (gm.triangles) m.add(applyMaterial(gm, { glass: true }, ctx)); }
@@ -258,8 +258,8 @@ export function platform(a, ctx) {
   if (edge === 'flat') prof = [[0, 0, R.main], [0, -t]];
   else if (edge === 'chamfer') { const c = Math.min(0.1 * U, t * 0.3); prof = [[c, 0, R.main], [0, -c, R.main], [0, -t]]; }
   else if (edge === 'round') { const rr = Math.min(0.15 * U, t * 0.4); prof = [0, 1, 2, 3].map((k) => { const f = (k / 3) * (Math.PI / 2); return [rr * (1 - Math.sin(f)), -rr * (1 - Math.cos(f)), R.main]; }); prof.push([0, -t]); }
-  else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = numL(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.accent], [ld, -t]]; }
-  else { const kc = Math.min(kh * 0.4, kw * 0.3); prof = [[kw, 0, R.accent], [kw, kh, R.accent], [kc, kh, R.accent], [0, kh - kc, R.main], [0, -t]]; }
+  else if (edge === 'lip') { const lt = Math.min(0.18 * U, t * 0.35), ld = numL(a.lip, 0.12 * U, 'lip', { min: 0 }); prof = [[0, 0, R.main], [0, -lt, R.main], [ld, -lt, R.edge], [ld, -t]]; }
+  else { const kc = Math.min(kh * 0.4, kw * 0.3); prof = [[kw, 0, R.edge], [kw, kh, R.edge], [kc, kh, R.edge], [0, kh - kc, R.main], [0, -t]]; }
   // a default edge (no lip / kerb_w given) shrinks to fit a small platform, and says so; a given one is an error
   const pin = Math.max(...prof.map((p) => p[0]));
   if (pin >= mi * 0.9 && (edge === 'lip' ? a.lip === undefined : edge === 'kerb' ? a.kerb_w === undefined : true)) {
@@ -294,10 +294,10 @@ export function platform(a, ctx) {
       layers.push({ y: -t - depth * Math.sin(f), loops: so.loops, tex: R.main, o: so.off });
     }
     if (lastOff < oF * 0.95 - 1e-6) notes.push(`keel: the outline folds when shrunk further, so the keel narrows only to ${bevelFmt(lastOff)} in from the edge (a rounder outline tapers more)`);
-    bottomTex = R.accent;
+    bottomTex = R.edge;
     keelInfo = { depth_m: m3(depth), bottom_inset_m: m3(lastOff) };
   }
-  layeredSolid(m, layers, { top: layers[0].tex === R.accent ? R.main : R.main, bottom: bottomTex });
+  layeredSolid(m, layers, { top: R.main, bottom: bottomTex });
   // soffit:"beam": an accent ring beam under a flat underside, 0.5 m in from every edge (holes too), so the
   // underside reads as framed, not a flat slab; a keel has no flat underside to frame
   const soffit = oneOf(a.soffit, 'plain', ['plain', 'beam'], 'soffit');
@@ -370,7 +370,7 @@ export function platform(a, ctx) {
         prism2d(m, R.main, grounded(prof2), P3(B), dir, [-dir[2], 0, dir[0]], rw, er(E, rw, 0.04 * U), ribTaper);
       }
       const hubY = yW - t > 0.05 * U && yU - depth * 1.08 < thr ? gY : yU - depth * 1.08;
-      frustum(m, R.accent, [C[0], yU + 0.01 * U, C[1]], [C[0], hubY, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
+      frustum(m, R.edge, [C[0], yU + 0.01 * U, C[1]], [C[0], hubY, C[1]], hubR, hubR * 0.55, Math.max(12, Math.min(24, arcSegs(hubR, 2 * Math.PI))));
       memberInfo = { ribs: n, hub_r_m: m3(hubR), ...(ribsGrounded ? { grounded: true } : {}) };
     }
   } else if (under === 'pylons' && depth > 0) {
@@ -387,7 +387,7 @@ export function platform(a, ctx) {
     const pr = Math.max(0.3 * U, Math.min(0.8 * U, mi * 0.05)), sides = 12;
     const proto = new Mesh();
     const Lp = depth + 0.06 * U, tf = Math.max(0, depth - 0.4 * U) / Lp;
-    lathe(proto, R.main, [0, 0.01 * U, 0], [0, -depth - 0.05 * U, 0], [[pr * 2.2, 0, R.main], [pr, Math.min(0.8 * U / Lp, tf * 0.5), R.main], [pr * 0.85, tf, R.accent], [pr * 1.25, tf, R.accent], [pr * 1.4, 1]], sides);
+    lathe(proto, R.main, [0, 0.01 * U, 0], [0, -depth - 0.05 * U, 0], [[pr * 2.2, 0, R.main], [pr, Math.min(0.8 * U / Lp, tf * 0.5), R.main], [pr * 0.85, tf, R.edge], [pr * 1.25, tf, R.edge], [pr * 1.4, 1]], sides);
     members(m, proto, at, !!a.instanced, 'pylon');
     memberInfo = { pylons: at.length, pylon_r_m: m3(pr), pylon_length_m: m3(depth) };
   }
@@ -460,19 +460,19 @@ function columnMesh(R, o) {
   const c = new Mesh(), cr = o.cr, h = o.h, sides = Math.max(8, Math.min(16, arcSegs(cr, 2 * Math.PI, o.segments)));
   const bh = o.base === 'none' ? 0 : Math.min(0.25 * U, h * 0.06), ch = o.capital === 'none' ? 0 : Math.min(0.35 * U, h * 0.08);
   if (o.shaft === 'square') {
-    if (o.base !== 'none') beamBox(c, R.accent, [0, 0, 0], [0, bh, 0], cr * 3, cr * 3, [0, 0, 1]);
+    if (o.base !== 'none') beamBox(c, R.edge, [0, 0, 0], [0, bh, 0], cr * 3, cr * 3, [0, 0, 1]);
     beamBox(c, R.main, [0, bh, 0], [0, h - ch, 0], cr * 2, cr * 2, [0, 0, 1]);
     if (o.capital !== 'none') beamBox(c, R.main, [0, h - ch, 0], [0, h, 0], cr * 2.8, cr * 2.8, [0, 0, 1]);
     return c;
   }
   // round / tapered shaft: one closed solid of revolution (base, shaft, capital); square base or capital as boxes
   const top = o.shaft === 'taper' ? cr * 0.82 : cr, prof = [];
-  if (o.base === 'round') prof.push([cr * 1.6, 0, R.accent], [cr * 1.45, bh / h, R.accent], [cr, bh / h, R.main]);
+  if (o.base === 'round') prof.push([cr * 1.6, 0, R.edge], [cr * 1.45, bh / h, R.edge], [cr, bh / h, R.main]);
   else prof.push([cr, bh / h, R.main]);
   prof.push([top, (h - ch) / h, R.main]);
   if (o.capital === 'flare') prof.push([cr * 1.75, 1]);
   lathe(c, R.main, [0, 0, 0], [0, h, 0], prof, sides);
-  if (o.base === 'square') beamBox(c, R.accent, [0, 0, 0], [0, bh, 0], cr * 3, cr * 3, [0, 0, 1]);
+  if (o.base === 'square') beamBox(c, R.edge, [0, 0, 0], [0, bh, 0], cr * 3, cr * 3, [0, 0, 1]);
   if (o.capital === 'square') beamBox(c, R.main, [0, h - ch, 0], [0, h, 0], cr * 2.8, cr * 2.8, [0, 0, 1]);
   return c;
 }
@@ -597,8 +597,8 @@ export function canopy_roof(a, ctx) {
         const top = W(f, x, yLow(s, x) - rh), foot = [top[0], 0, top[2]];
         if (top[1] < 0.6 * U) { notes.push(`support at ${r3(s)} along the canopy skipped: the roof is only ${bevelFmt(top[1])} above the ground there`); continue; }
         const Lm = top[1] + 0.02 * U, q = (v) => v / Lm, end = [top[0], Lm, top[2]];
-        if (sup === 'masts') lathe(m, R.main, foot, end, [[0.3 * U, 0, R.accent], [0.22 * U, q(0.3 * U), R.accent], [0.16 * U, q(0.3 * U), R.main], [0.11 * U, q(Lm - 0.35 * U), R.main], [0.22 * U, 1]], 12);
-        else lathe(m, R.main, foot, end, [[0.38 * U, 0, R.accent], [0.34 * U, q(0.25 * U), R.accent], [0.24 * U, q(0.25 * U), R.main], [0.24 * U, 1]], 14);
+        if (sup === 'masts') lathe(m, R.main, foot, end, [[0.3 * U, 0, R.edge], [0.22 * U, q(0.3 * U), R.edge], [0.16 * U, q(0.3 * U), R.main], [0.11 * U, q(Lm - 0.35 * U), R.main], [0.22 * U, 1]], 12);
+        else lathe(m, R.main, foot, end, [[0.38 * U, 0, R.edge], [0.34 * U, q(0.25 * U), R.edge], [0.24 * U, q(0.25 * U), R.main], [0.24 * U, 1]], 14);
         nSup++;
       }
     }
@@ -653,7 +653,7 @@ export function curved_wall(a, ctx) {
       for (const [y0, y1] of bands) { prism2d(m, R.dark, rect(-th * 0.35, th * 0.35, y0, y1), p, S, T, mw, Math.min(er(E, mw, 0.02 * U), mw * 0.25)); nM++; }
     }
   }
-  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; const rc = er(E, 0.12 * U, 0.03 * U); notes.push(...vsweep(m, R.accent, pts, () => rrect(2 * cw, 0.12 * U, rc, 2, h + 0.06 * U), { closed, soft: rc }).notes); }
+  if (a.coping !== false) { const cw = th / 2 + 0.04 * U; const rc = er(E, 0.12 * U, 0.03 * U); notes.push(...vsweep(m, R.edge, pts, () => rrect(2 * cw, 0.12 * U, rc, 2, h + 0.06 * U), { closed, soft: rc }).notes); }
   addGlass(m, gm, ctx);
   m.bodyStats = { kind: 'curved_wall', length_m: m3(L), h_m: m3(h), ...(a.coping !== false ? { coping_m: 0.12, top_m: m3(h + 0.12 * U) } : {}), thickness_m: m3(th), window_bands_m: bands.map(([p, q]) => [m3(p), m3(q)]), mullions: nM, closed, triangles: m.triangles };
   if (notes.length) m.notes = [...new Set(notes)];
@@ -805,7 +805,7 @@ export function ramp_path(a, ctx) {
   for (let i = 1; i < pts.length; i++) { const dy = pts[i][1] - pts[i - 1][1], dh = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]); if (dh > 1e-9) maxSlope = Math.max(maxSlope, Math.atan2(Math.abs(dy), dh) / D2R); }
   if (maxSlope > 15) notes.push(`steepest part ${r3(maxSlope)} deg: steep for a walkway (games keep ramps under 15 deg, accessible ramps under 5). Fix: a longer path or stair_path`);
   const lat = (p, i, off) => { const a0 = pts[Math.max(0, i - 1)], b0 = pts[Math.min(pts.length - 1, i + 1)], S = norm(cross(Y, norm(sub(b0, a0)))); return add(p, mul(S, off)); };
-  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.accent, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => rrect(0.2 * U, 0.14 * U, er(E, 0.14 * U, 0.03 * U), 2, 0.05 * U), { soft: er(E, 0.14 * U, 0.03 * U) }).notes);
+  if (a.kerbs) for (const sd of [1, -1]) notes.push(...vsweep(m, R.edge, pts.map((p, i) => lat(p, i, sd * (w / 2 - 0.1 * U))), () => rrect(0.2 * U, 0.14 * U, er(E, 0.14 * U, 0.03 * U), 2, 0.05 * U), { soft: er(E, 0.14 * U, 0.03 * U) }).notes);
   const rail = a.railing === true ? 'both' : oneOf(a.railing, 'none', ['none', 'both', 'left', 'right'], 'railing');
   if (rail !== 'none') for (const sd of rail === 'both' ? [1, -1] : rail === 'right' ? [1] : [-1]) railingInto(m, roles({ ...a, color: a.rail_color ?? ARCH_COLORS.metal }, ctx), ctx, pts.map((p, i) => lat(p, i, sd * (w / 2 - (a.kerbs ? 0.1 : 0.08) * U))), false, railOpts(a));
   if (a.walkable !== false) {
@@ -946,7 +946,7 @@ export function stair_path(a, ctx) {
   const plate = a.threshold !== false;
   if (plate) {
     const fe = plan(Lp), A = [fe.p[0] - fe.t[0] * 0.05 * U, yOff + y, fe.p[1] - fe.t[1] * 0.05 * U], B = [fe.p[0] + fe.t[0] * 0.5 * U, yOff + y, fe.p[1] + fe.t[1] * 0.5 * U];
-    vsweep(m, R.accent, [A, B], () => rrect(w, 0.012 * U, 0.005 * U, 1, 0.0065 * U), {});
+    vsweep(m, R.edge, [A, B], () => rrect(w, 0.012 * U, 0.005 * U, 1, 0.0065 * U), {});
   }
   // railings along the nosing line, posts standing on the treads
   const rail = a.railing === true ? 'both' : oneOf(a.railing, H > 0.6 * U ? 'both' : 'none', ['none', 'both', 'left', 'right'], 'railing');
