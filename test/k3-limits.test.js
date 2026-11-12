@@ -148,3 +148,40 @@ test('K3 A (C9): fingers drawn point by point in the hand sheet, beside the nume
   const hand = buildModel({ ...def, skeleton: undefined, skin: undefined, parts: [def.parts.find((p) => p.id === 'fig:hand_l')] }, { tex: texResolver(e), getModel: (n) => modelDefs(e).get(n) }).mesh;
   assert.ok(hand.groups.size > 0);
 });
+
+test('K3 A (benchmark gaps): worn _l plates mirror to _r, on:"<limb>" validates in a figure blueprint, finger_r', async () => {
+  const { normFigure } = await import('../src/model/figure.js');
+  const bp = puppet({ hands: [{ id: 'hand_l', joint: 'wrist_l', style: 'five', finger_r: 0.02 }] });
+  bp.views.front.paths.push({ id: 'thigh_l', on: 'leg_l', pts: box(0.04, 0.6, 0.16, 0.8), depth: [0, 0.4], t: 0.02, bevel: 0.006 });
+  const e = engine();
+  const v = e.run('model_blueprint', { name: 'mw', blueprint: bp, sheet: false });
+  assert.equal(v.ok, true, JSON.stringify(v.problems));
+  const F = normFigure(bp);
+  assert.ok(F.pieces.has('thigh_r'), 'mirrored worn plate');
+  assert.equal(F.pieces.get('thigh_r').spec.on, 'leg_r');
+  e.run('model_figure', { name: 'mw', skin: false });
+  const def = modelDefs(e).get('mw');
+  const mesh = (id) => buildModel({ ...def, skeleton: undefined, skin: undefined, parts: [def.parts.find((p) => p.id === `fig:${id}`)] }, { tex: texResolver(e), getModel: (n) => modelDefs(e).get(n) }).mesh;
+  const L = mesh('thigh_l').bounds(), R = mesh('thigh_r').bounds();
+  assert.ok(Math.abs(L.min[0] + R.max[0]) < 0.01 * K && Math.abs(L.max[0] + R.min[0]) < 0.01 * K, 'mirror image across x = 0');
+  assert.equal(openEdges(mesh('thigh_r')), 0);
+  assert.equal(F.hands.find((h) => h.id === 'hand_l').fingers[0].r, 0.02);
+  assert.throws(() => normFigure(puppet({ hands: [{ id: 'hand_l', joint: 'wrist_l', finger_r: 0 }] })), /finger_r must be > 0/);
+});
+
+test('K3 B (L9): a profile chamfer follows a tight curve at full size instead of being eased', async () => {
+  const { bpShape } = await import('../src/model/bpshapemesh.js');
+  const e = engine();
+  const tex = texResolver(e);
+  // a narrow ellipse 0.2 x 0.04 m: its ends curve tighter (r 0.004 m) than the 0.012 m chamfer
+  const pts = Array.from({ length: 48 }, (_, i) => { const a = (i / 48) * 2 * Math.PI; return [0.1 * Math.cos(a) * K, 0.02 * Math.sin(a) * K]; });
+  const c = 0.012 * K;
+  const m = bpShape({ view: 'side', points: pts, depth: [0, 0.04 * K], stations: [[0, c, c, c, c], [c, 0, 0, 0, 0], [0.04 * K, 0, 0, 0, 0]], color: '#8090a0' }, { tex });
+  assert.ok(!(m.notes || []).some((n) => /eased/.test(n)), JSON.stringify(m.notes));
+  assert.ok((m.notes || []).some((n) => /followed the curve/.test(n)), JSON.stringify(m.notes));
+  assert.equal(openEdges(m), 0);
+  // the depth-0 face is inset by the whole chamfer at the middle of the long side: its top at 0.02 - 0.012 m
+  let top = -Infinity;
+  for (const g of m.groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (Math.abs(g.pos[i]) < 1e-6) top = Math.max(top, g.pos[i + 1]);
+  assert.ok(Math.abs(top / K - 0.008) < 0.0008, `face top ${top / K} m`);
+});

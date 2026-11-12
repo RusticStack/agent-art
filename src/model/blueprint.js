@@ -137,6 +137,9 @@ export function normBlueprint(bp0) {
     for (const p of P) { const k = `${v}:${p.id}`; if (ids.has(k)) throw new Error(`blueprint views.${v}: id "${p.id}" is used twice (ids are unique per view; the same id in two views means the same part)`); ids.add(k); }
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
+  // K3: in a figure blueprint on:"<piece>" names a figure piece (a limb, hand or foot has no path); the figure lays
+  // those paths on the body itself, so they are not placed on a host path here
+  if (bp.figure) for (const P of Object.values(views)) for (const p of P) if (p._place && !p._place.stamp && p._place.on !== undefined && p._place.through_to === undefined) { p._place = null; if (!p.depth) p.depth = [-1, 1]; }
   resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
   const back = folded.back ? { back: folded.back.map((p, i) => normPath(p, 'front', i)), backIds: folded.backIds } : {};
   return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats, ...back };

@@ -16,7 +16,7 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | tool added (wp/T2-hulls-fx-gaps: placed path tilt:true; test/t2-layers.test.js); to verify in the test phase |
-| L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
+| L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | fixed (wp/K3-final-limits: a station that folds is offset edge by edge with merging (src/model/offsetweighted.js), so the chamfer keeps its full size along tight curves; easing only as the last resort; test "K3 B (L9)") |
 | L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | partly (wp/T2-hulls-fx-gaps): taper is now a smooth curve with 3+ stations or {at} (test/t2-layers.test.js); intersect still uses the robust boolean |
 | L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
 | L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | fixed (wp/K1-leftover-limits: cavity faces rebuilt as a ramp gradient into their concave creases; wear runs again after a cut; test "K1 D (L12)") |
@@ -122,6 +122,8 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | C8 | No facial expressions and no back view in the figure sheet. | fixed (wp/K3-final-limits: views.back on any blueprint, folded into the front view, back panel in the sheet, joint back:[u,y]; figure.expressions = 7 skin shapes round the mouth and eyes; tests "K3 A (C8)" in test/k3-limits.test.js) |
 | C9 | Fingers are set by numbers, not drawn one by one; the wrist lock holds position only, not rotation. | fixed (wp/K3-final-limits: lock holds the wrist rotation too, rotate:false = old; ik goal q; fingers.<f>.pts drawn in the hand sheet; tests "K3 A (C9)") |
 | C10 | A bevelled armour plate whose projection misses the body is left out (with a note); helmet rim bevels follow the host facets, so coarse hosts give coarse chamfers. | open |
+| C12 | Marine benchmark against prowler-marines-bay (K3, private, `C:\dev-overflow\claude-tmp\k3\benchmark\`): a helmet shell follows the head mass, so it reads as a round dome (no angular helmet form of its own); a visor cut shows streaky glass over the head inside; finger tubes read thin even with finger_r; the preview lights the back view so dark that back plates are hard to judge. | open |
+| C13 | Worn paths were not mirrored _l -> _r and on:"<limb>" failed blueprint validation (placement read it as a host path). | fixed (wp/K3-final-limits; test "K3 A (benchmark gaps)") |
 | C11 | An open groove needs at least three points. | fixed (wp/T2-hulls-fx-gaps: 2-point open grooves validate; test/t2-layers.test.js) |
 
 ## Earlier generator work (parked, not merged)

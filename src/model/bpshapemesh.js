@@ -7,6 +7,7 @@ import { uvFace } from './faces.js';
 import { triangulateShape } from '../poly2d.js';
 import { robustBoolean } from '../meshbool.js';
 import { offsetEdges, loopOk, taperFn, taperCurved, area2, mul, insideLoop } from './bpshape.js';
+import { weightedCollapse } from './offsetweighted.js';
 /** Extra points on every edge so no edge spans more than st along u (collinear: the outline is unchanged). */
 function resampleU(P, st) {
   const out = [];
@@ -15,6 +16,20 @@ function resampleU(P, st) {
 }
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
+/** Per-edge inset of a loop (the offsetEdges rule: top / bottom / front / back weighted by the edge normal). */
+function edgeInsets(L, [top, bottom, front, back]) {
+  return L.map((a, i) => {
+    const b = L[(i + 1) % L.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = [(b[1] - a[1]) / l, -(b[0] - a[0]) / l];
+    return n[1] * n[1] * (n[1] > 0 ? top : bottom) + n[0] * n[0] * (n[0] > 0 ? front : back);
+  });
+}
+/** A loop without repeated neighbours (merged offset points). */
+function uniq(L) {
+  const out = [];
+  for (const q of L) { const p = out[out.length - 1]; if (!p || Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-9) out.push(q); }
+  while (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 1e-9) out.pop();
+  return out;
+}
 // ---------- builder (internal units) ----------
 const AX = { side: { u: 2, v: 1, d: 0 }, top: { u: 2, v: 0, d: 1 }, front: { u: 0, v: 1, d: 2 } };
 function newell(P) {
@@ -71,9 +86,21 @@ function shapeMesh(a, ctx) {
   const to3 = ([u, v], x) => { const q = [0, 0, 0]; q[ax.u] = u; q[ax.v] = v; q[ax.d] = sc ? mid + (x - mid) * sc(u) : x; return q; };
   const dir = (u2, d) => { const q = [0, 0, 0]; q[ax.u] = u2[0]; q[ax.v] = u2[1]; q[ax.d] = d; return q; };
   const notes = [];
+  let merged = 0;
   // station loops (outer + holes), each edge pulled in by its inset; a station that folds is eased back
   const rings = S.map(([x, ...ins0]) => {
     let ins = ins0.map((v) => Math.max(0, v || 0)), k = 0, O, Hs;
+    // K3 (L9): a station whose plain inset folds (a tight curve, a narrow outline) is offset edge by edge with
+    // merging (weightedCollapse), so the chamfer keeps its size and follows the curve; easing is the last resort
+    {
+      const O1 = offsetEdges(P, ins), H1 = H.map((h) => offsetEdges(h, ins));
+      const good = (o, hs) => loopOk(o, P) && hs.every((h, i) => loopOk(h, H[i]) && h.every((q) => insideLoop(q, o)) && o.every((q) => !insideLoop(q, h)));
+      if (!good(O1, H1)) {
+        const wc = (L) => { const D = weightedCollapse(L, edgeInsets(L, ins)); return L.map((q, i) => [q[0] + D[i][0], q[1] + D[i][1]]); };
+        const O2 = wc(P), H2 = H.map(wc);
+        if (good(uniq(O2), H2.map(uniq))) { merged += O2.length - uniq(O2).length; return { x, loops: [O2, ...H2] }; }
+      }
+    }
     for (; k < 6; k++) {
       O = offsetEdges(P, ins); Hs = H.map((h) => offsetEdges(h, ins));
       if (loopOk(O, P) && Hs.every((h, i) => loopOk(h, H[i]) && h.every((q) => insideLoop(q, O)) && O.every((q) => !insideLoop(q, h)))) break;
@@ -96,7 +123,7 @@ function shapeMesh(a, ctx) {
   }
   // caps at both ends (planar: a taper is linear in u)
   for (const [ring, s] of [[rings[0], -1], [rings[rings.length - 1], 1]]) {
-    const [O, ...Hs] = ring.loops;
+    const [O, ...Hs] = ring.loops.map(uniq);
     const key = (q) => `${q[0].toFixed(9)},${q[1].toFixed(9)}`, back = new Map();
     for (const L of ring.loops) for (const q of L) back.set(key(q), to3(q, ring.x));
     const r = triangulateShape({ outer: O, holes: Hs });
@@ -107,6 +134,7 @@ function shapeMesh(a, ctx) {
     const f = m.polygon(tex, pts3, n, uvFace(pts3, n, tex, true), r.tris, 1);
     if (hard) f.hard = true;
   }
+  if (merged) notes.push(`profile followed the curve: ${merged} inset point${merged > 1 ? 's' : ''} met where the outline is tighter than the inset`);
   if (notes.length) m.notes = notes.slice(0, 3);
   return m;
 }

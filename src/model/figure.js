@@ -219,6 +219,13 @@ export function normFigure(bp) {
       addPiece(t, 'shell', { ...s, id: t, on, mirrored: s.id }, s.bone && twinName(s.bone) && joints.has(twinName(s.bone)) ? twinName(s.bone) : pieces.get(on[0]).bone, s.id);
     }
   }
+  // K3: a worn path whose id ends _l gets its _r twin on the mirrored piece (x mirrored), like the other figure items
+  if (mirror) for (const w of [...worn.values()]) {
+    const t = twinName(w.id);
+    if (!t || worn.has(t) || !twinName(w.on)) continue;
+    const flip = (view, L) => (view === 'side' ? L : L.map((q) => (Array.isArray(q) ? (view === 'front' ? [-q[0], q[1]] : [q[0], -q[1]]) : q)).reverse());
+    worn.set(t, { ...w, id: t, on: twinName(w.on), bone: w.bone && twinName(w.bone) ? twinName(w.bone) : w.bone, mirrorOf: w.id, paths: w.paths.map(({ view, path }) => ({ view, path: { ...path, id: t, on: twinName(w.on), pts: flip(view, path.pts), ...(view === 'side' && Array.isArray(path.depth) ? { depth: [-Number(path.depth[1]), -Number(path.depth[0])] } : {}), ...(Array.isArray(path.holes) ? { holes: path.holes.map((h) => flip(view, h)) } : {}) } })) });
+  }
   for (const w of worn.values()) {
     if (!pieces.has(w.on)) { problems.push(`path ${w.id}: on "${w.on}" is not a figure piece (pieces: ${[...pieces.keys()].join(', ')})`); continue; }
     if (pieces.has(w.id)) throw new Error(`path ${w.id}: its id is also a figure piece; give the worn path its own id`);
@@ -325,6 +332,8 @@ function handJoints(h, joints) {
     for (let k = 1; k < P.length; k++) if (len(sub(P[k], P[k - 1])) < 1e-3) throw new Error(`${where}.pts: points ${k - 1} and ${k} are the same; each finger segment needs a length`);
     return P;
   };
+  // K3: finger_r = one radius for every finger (gloved, chunky hands); a finger's own r still wins
+  if (h.finger_r !== undefined) { const fr = Number(h.finger_r); if (!(fr > 0)) throw new Error(`hand ${h.id}.finger_r must be > 0 (metres)`); for (const d of defs) if (!d.flat) d.r = fr; }
   for (const d of defs) {
     const fo = FG[d.n] || {};
     const P = drawn(fo, d.seg, `hand ${h.id}.fingers.${d.n}`);
