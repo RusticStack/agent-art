@@ -12,7 +12,7 @@ import { materialFields } from '../model/blueprint.js';
 import { kitParts } from './kit.js';
 import { archMats } from './building.js';
 import { r4 } from './facade.js';
-import { lightParts } from './lights.js';
+import { lightParts, roomAtmosphere } from './lights.js';
 import { pushOut } from './liner.js';
 
 export const HULL_SIDES = ['left', 'right', 'top', 'front', 'back'];
@@ -62,7 +62,7 @@ export function normHullRoom(id, r, bp, H = null) {
     const w = `${where}.openings[${k}]`;
     if (!o || !HULL_SIDES.includes(o.side)) throw new Error(`${w} must be {side: ${HULL_SIDES.join('|')}, z? (metres along the hull: left / right / top), x? (front / back / top), w, h, sill?:0 (0 = a door), glass?, through?}`);
     const isTop = o.side === 'top', sill = isTop ? 0 : o.sill ?? (o.kind === 'window' ? 0.9 : 0);
-    return { side: o.side, z: fin(o.z) ? o.z : zm, x: fin(o.x) ? o.x : (fr.box(zm).xl + fr.box(zm).xr) / 2, w: num(o.w, isTop ? 0.8 : sill > 0 ? 1.0 : 0.9, `${w}.w`), h: num(o.h, isTop ? 0.8 : sill > 0 ? 0.7 : 1.9, `${w}.h`), sill, frame: o.frame ?? 0.05, glass: o.glass ?? (!isTop && sill > 0), through: o.through };
+    return { side: o.side, z: fin(o.z) ? o.z : zm, x: fin(o.x) ? o.x : (fr.box(zm).xl + fr.box(zm).xr) / 2, w: num(o.w, isTop ? 0.8 : sill > 0 ? 1.0 : 0.9, `${w}.w`), h: num(o.h, isTop ? 0.8 : sill > 0 ? 0.7 : 1.9, `${w}.h`), sill, frame: o.frame ?? 0.05, glass: o.glass ?? (!isTop && sill > 0), through: o.through, shaft: !!o.shaft };
   });
   const xs = Im.map((p) => p[0]);
   return { id, hull: true, inside_of: hid, raw: r, wall_t: t, liner_t: lt, floor, h: top === null ? r4(y1 - floor) : r.h, top, za, zb, zs, ring, inner, fr, openings, lights: r.lights ?? 'auto', pts: [[Math.min(...xs), za], [Math.max(...xs), za], [Math.max(...xs), zb], [Math.min(...xs), zb]].map((p) => p.map(r4)) };
@@ -145,6 +145,16 @@ export function hullRoomParts(Rm, bp, { hulls = new Map() } = {}) {
   }
   const lp = lightParts(L, { pid, y: floor, h: Rm.h, ceilAt, A: raw.atmosphere ?? {}, floorCol: F(raw.floor_material ?? 'floor').color ?? '#808080', color: raw.light_color, room: Rm });
   parts.push(...lp.parts); counts.lights = lp.count;
+  // T1 (B9): room bounce / haze fill / interior marker, and light shafts in through windows and hatches
+  const A = raw.atmosphere ?? {}, S = A.shafts && typeof A.shafts === 'object' ? A.shafts : {}, xsI = Rm.inner((za + zb) / 2).map((p) => p[0]);
+  parts.push(...roomAtmosphere({ pid, box: [Math.min(...xsI), za, Math.max(...xsI), zb], y: floor, h: Rm.h, A, floorCol: F(raw.floor_material ?? 'floor').color ?? '#808080', lights: lp.lights }));
+  Rm.openings.forEach((o, j) => {
+    if (!(o.shaft || (A.shafts && (o.glass || o.side === 'top')))) return;
+    const s = o.side === 'left' ? 1 : o.side === 'right' ? -1 : 0, cx = (Rm.fr.box(o.z).xl + Rm.fr.box(o.z).xr) / 2;
+    if (o.side === 'front' || o.side === 'back') return;
+    const at = o.side === 'top' ? [o.x, ceilAt([o.x, o.z]), o.z] : [spanAt(Rm.inner(o.z), floor + o.sill + o.h)?.[s > 0 ? 1 : 0] ?? cx, floor + o.sill + o.h, o.z];
+    parts.push({ type: 'god_ray', id: `${pid}_shaft${j}`, w: r4(o.w), h: r4(Math.min(Rm.h, o.side === 'top' ? Rm.h : o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: Array.isArray(S.dir) ? S.dir : o.side === 'top' ? [0, -1, 0] : [-s, -0.6, 0], at: at.map(r4) });
+  });
   const it = kitParts(raw.items ?? [], { y: floor, mats, prefix: `${pid}_it`, where: `rooms.${pid}.items` });
   parts.push(...it.parts); counts.items = it.count;
   return { parts, counts, lights: lp.lights, cameras: it.cameras, notes };

@@ -122,3 +122,25 @@ test('t1 P10: plan compare also checks footprint positions, zone coverage, plan 
   assert.ok(s2.offset_m[0] < -0.8 && Math.abs(s2.offset_m[1]) < 0.3, JSON.stringify(s2)); // the built shed lies to -x of the drawn one
   assert.equal(c2.points.missing.length, 1);
 });
+
+test('t1 B9: interior light: strip area lights, room bounce fill, coloured haze fill, door shafts, interior marker for the runtime', async () => {
+  const { normRoom, roomParts } = await import('../src/arch/room.js');
+  const Rm = normRoom('lab', { pts: sq(0, 0, 5, 4), h: 2.6, floor: { material: '#806040' }, openings: [{ edge: 0, at: 1, w: 0.9, shaft: true }, { edge: 1, at: 2, sill: 0.9, h: 1 }],
+    lights: [{ kind: 'strip', path: [[0.5, 2], [4.5, 2]], as: 'area', color: '#80c0ff', intensity: 2 }, { kind: 'panel', at: [2.5, 1], color: '#ffd090' }],
+    atmosphere: { bounce: 'room', haze: { fill: true, color: '#405080', density: 0.08 }, shafts: { color: '#ffe0b0' } } });
+  const { shareOpenings } = await import('../src/arch/room.js'); shareOpenings([Rm]);
+  const r = roomParts(Rm, {});
+  const strip = r.parts.find((p) => p.id === 'lab_light0_0');
+  assert.ok(strip && strip.kind === 'area' && strip.size[0] === 4 && strip.color === '#80c0ff', JSON.stringify(strip));
+  const fill = r.parts.find((p) => p.id === 'lab_bounce_fill');
+  assert.ok(fill.kind === 'area' && fill.dir[1] === 1 && fill.intensity > 0 && fill.size[0] === 5, JSON.stringify(fill));
+  assert.ok(r.parts.some((p) => p.id === 'lab_haze_fill' && p.color === '#405080' && p.type === 'fog_card'));
+  assert.equal(r.parts.filter((p) => p.type === 'god_ray').length, 2, 'the window (shafts:{..}) and the door (shaft:true)');
+  assert.ok(!r.parts.some((p) => /_light\d+_bounce$/.test(p.id) ), 'bounce:"room" replaces the per-light bounce');
+  const mk = r.parts.find((p) => p.type === 'marker');
+  assert.equal(mk.kind, 'interior'); assert.equal(mk.data.haze.color, '#405080'); assert.ok(mk.data.bounce.intensity === fill.intensity && mk.data.box.length === 6);
+  const { buildModel } = await import('../src/model3d.js');
+  const b = buildModel({ name: 'lab', style: 'smooth', class: 'structure', parts: r.parts, unwrap: false }, ctx());
+  assert.ok(b.lights.some((L) => L.kind === 'area' && L.size && Math.abs(L.size[0] / L.size[1] - 4 / 0.08) < 1), 'the strip exports as one long area light');
+  assert.ok((b.markers ?? []).some((m) => m.kind === 'interior'), 'the interior marker reaches the export');
+});

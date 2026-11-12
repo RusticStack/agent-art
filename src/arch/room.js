@@ -8,7 +8,7 @@ import { offsetOutline } from '../place/plan.js';
 import { chainOf, elevationParts, r4 } from './facade.js';
 import { kitParts } from './kit.js';
 import { archMats } from './building.js';
-import { lightParts } from './lights.js';
+import { lightParts, roomAtmosphere } from './lights.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -200,10 +200,11 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   const lp = lightParts(L, { pid, y, h, ceilAt: () => ceilY, A, floorCol, color: raw.light_color, room: Rm });
   parts.push(...lp.parts); lightsOut.push(...lp.lights); counts.lights += lp.count;
   // light shafts through windows (shaft:true on an opening, or atmosphere.shafts)
-  for (const o of ops.filter((x) => !x.door && (x.shaft || A.shafts))) {
+  for (const o of ops.filter((x) => x.shaft || (A.shafts && !x.door))) { // T1: a door with shaft:true gets one too
     const g = o.seg, c = [g.A[0] + g.d[0] * (o.u - g.s0), g.A[1] + g.d[1] * (o.u - g.s0)], S = A.shafts === true || !A.shafts ? {} : A.shafts;
-    parts.push({ type: 'god_ray', id: `${pid}_shaft_${o.edge}_${r4(o.at)}`.replace(/\./g, 'p'), w: r4(o.w), h: r4(Math.min(h, o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: [r4(g.n[0]), -0.6, r4(g.n[1])], at: [r4(c[0]), r4(y + o.sill + o.h), r4(c[1])] });
+    parts.push({ type: 'god_ray', id: `${pid}_shaft_${o.edge}_${r4(o.at)}`.replace(/\./g, 'p'), w: r4(o.w), h: r4(Math.min(h, o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: Array.isArray(S.dir) ? S.dir : [r4(g.n[0]), -0.6, r4(g.n[1])], at: [r4(c[0]), r4(y + o.sill + o.h), r4(c[1])] });
   }
+  { const xs = Rm.pts.map((p) => p[0]), zs = Rm.pts.map((p) => p[1]); parts.push(...roomAtmosphere({ pid, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], y, h, A, floorCol, lights: lightsOut })); } // T1: room bounce, haze fill, interior marker
   // items at plan points
   const it = kitParts(raw.items ?? [], { y, mats, prefix: `${pid}_it`, where: `rooms.${Rm.id}.items` });
   parts.push(...it.parts); counts.items = it.count;
