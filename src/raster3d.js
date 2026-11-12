@@ -43,13 +43,14 @@ function project(groups, v, center, radius) {
   return { out, box: [minX, maxX, minY, maxY], view: zc, eye: v.perspective ? cam : [center[0] + zc[0] * 1e6, center[1] + zc[1] * 1e6, center[2] + zc[2] * 1e6] };
 }
 
-function raster(groups, proj, k, cx, cy, S, view, extra) {
+function raster(groups, proj, k, cx, cy, S0, view, extra) {
+  const [SW, SH] = Array.isArray(S0) ? S0 : [S0, S0];
   const screen = proj.map(({ X, Y, Z, W }) => {
     const n = X.length, sx = new Float32Array(n), sy = new Float32Array(n);
-    for (let i = 0; i < n; i++) { sx[i] = S / 2 + (X[i] - cx) * k; sy[i] = S / 2 - (Y[i] - cy) * k; }
+    for (let i = 0; i < n; i++) { sx[i] = SW / 2 + (X[i] - cx) * k; sy[i] = SH / 2 - (Y[i] - cy) * k; }
     return { sx, sy, Z, W };
   });
-  return rasterCore(groups, screen, S, S, extra ? { ...extra, ...(view ? { view } : {}) } : view ? { view } : {});
+  return rasterCore(groups, screen, SW, SH, extra ? { ...extra, ...(view ? { view } : {}) } : view ? { view } : {});
 }
 
 /**
@@ -334,15 +335,18 @@ const D2R = Math.PI / 180;
  */
 export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
   const margin = opts.margin ?? Math.max(2, Math.round(Math.min(IW, IH) * 0.06));
-  const persp = (pos, zc, fov, label) => {
-    const up = Math.abs(zc[1]) > 0.999 ? [0, 0, -1] : opts.up || [0, 1, 0];
+  const persp = (pos, zc, fov, label, up0 = null, off = null) => {
+    // FM1: up (roll) and offset [ox, oy] (principal point shift, fractions of the image) of a fitted camera
+    const up = Math.abs(zc[1]) > 0.999 && !up0 ? [0, 0, -1] : up0 || opts.up || [0, 1, 0];
     const xc = norm(cross(up, zc)), yc = cross(zc, xc), f = IH / 2 / Math.tan((fov / 2) * D2R), near = opts.near ?? 0.5;
+    const cx = IW / 2 + (off ? Number(off[0]) * IW : 0), cy = IH / 2 - (off ? Number(off[1]) * IH : 0);
+    const hx = Math.max(cx, IW - cx), hy = Math.max(cy, IH - cy);
     return {
-      perspective: true, label, pos, basis: [xc, yc, zc], near, fov, focal: f, half: [IW / 2 / f, IH / 2 / f],
+      perspective: true, label, pos, basis: [xc, yc, zc], near, fov, focal: f, half: [hx / f, hy / f],
       project(p) {
         const q = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]], zd = -dot(q, zc);
         const z = Math.max(1e-3, zd);
-        return [IW / 2 + (dot(q, xc) / z) * f, IH / 2 - (dot(q, yc) / z) * f, 1 / z, 1 / z, zd < near];
+        return [cx + (dot(q, xc) / z) * f, cy - (dot(q, yc) / z) * f, 1 / z, 1 / z, zd < near];
       },
     };
   };
@@ -350,7 +354,7 @@ export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
   if (typeof spec === 'object' && Array.isArray(spec.pos)) {
     const pos = spec.pos.map(Number), look = (spec.look || [0, 0, 0]).map(Number);
     const zc = norm([pos[0] - look[0], pos[1] - look[1], pos[2] - look[2]]);
-    return persp(pos, zc, Number(spec.fov ?? 60), spec.label || 'camera');
+    return persp(pos, zc, Number(spec.fov ?? 60), spec.label || 'camera', Array.isArray(spec.up) ? norm(spec.up.map(Number)) : null, Array.isArray(spec.offset) ? spec.offset : null);
   }
   const v = resolveView(spec);
   const yr = v.yaw * D2R, pr = v.pitch * D2R;
@@ -537,38 +541,42 @@ export function skyImage(IW, IH, sky, cam = {}) {
  * horizon, ground}, follows the camera) apply to perspective views only; without them the images are the
  * same bytes as before.
  */
-export function renderViewItems(groups, { views = ['game', 'front', 'side', 'top', 'iso'], size = 192, raster: extra0 = null, render = null, fog = null, sky = null } = {}) {
+export function renderViewItems(groups, { views = ['game', 'front', 'side', 'top', 'iso'], size = 192, raster: extra0 = null, render = null, fog = null, sky = null, bounds = null } = {}) {
   // raster options: materials v2 (raster: channel / lightmap shading) and ships & structures (render: mood lights, sky)
   const extra = extra0 || render ? { ...(render || {}), ...(extra0 || {}) } : null;
-  const S = Math.max(32, Math.min(1024, Math.round(size)));
+  // FM1: size:[w, h] renders every view at that aspect ratio (a reference image's); a number keeps the square
+  const IW = Math.max(32, Math.min(2048, Math.round(Array.isArray(size) ? size[0] : size))), IH = Math.max(32, Math.min(2048, Math.round(Array.isArray(size) ? size[1] : size)));
+  const S = Math.min(1024, Math.min(IW, IH));
   // "fp" / {pos, look, fov}: a placed camera (first-person viewmodels), not fitted to the model
   const isCam = (v) => v === 'fp' || (v && typeof v === 'object' && Array.isArray(v.pos));
   const vs = views.map((v) => (isCam(v) ? { cam: v, label: v === 'fp' ? 'fp' : v.label || 'camera', perspective: true } : resolveView(v)));
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   // the bounds only frame the fitted (named) views: placed cameras skip the pass over every vertex
-  if (vs.some((v) => !v.cam)) for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
+  if (bounds) { for (let k = 0; k < 3; k++) { min[k] = bounds.min[k]; max[k] = bounds.max[k]; } } // FM1: frame on named parts
+  else if (vs.some((v) => !v.cam)) for (const g of groups) for (let i = 0; i < g.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], g.pos[i + k]); max[k] = Math.max(max[k], g.pos[i + k]); }
   else if (groups.some((g) => g.pos.length)) min.fill(0), max.fill(0);
   if (min[0] === Infinity) throw new Error('model has no triangles to preview');
   const center = min.map((v, i) => (v + max[i]) / 2);
   const radius = Math.max(1e-3, Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2);
   const margin = Math.max(4, Math.round(S * 0.06));
-  const projs = vs.map((v) => (v.cam ? null : project(groups, v, center, radius)));
-  const fit = (box) => (S - 2 * margin) / Math.max(1e-6, box[1] - box[0], box[3] - box[2]);
+  const cornerG = bounds ? [{ pos: [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [i & 1 ? max[0] : min[0], i & 2 ? max[1] : min[1], i & 4 ? max[2] : min[2]]) }] : null;
+  const projs = vs.map((v) => { if (v.cam) return null; const p = project(groups, v, center, radius); if (cornerG) p.box = project(cornerG, v, center, radius).box; return p; }); // FM1: frame = the named parts' box
+  const fit = (box) => Math.min((IW - 2 * margin) / Math.max(1e-6, box[1] - box[0], IW === IH ? box[3] - box[2] : 0), (IH - 2 * margin) / Math.max(1e-6, box[3] - box[2], IW === IH ? box[1] - box[0] : 0));
   const orthoK = Math.min(...projs.filter((_, i) => !vs[i].perspective).map((p) => fit(p.box)), Infinity);
   // fog and the following sky go to perspective views only; with neither, the options are passed on untouched
   const withAtmosphere = (opts, zc, fov) => {
     if (!fog && !sky) return opts;
-    return { ...(opts || {}), ...(fog ? { fog } : {}), ...(sky && (!opts || opts.bg !== null) ? { bgImage: skyImage(S, S, sky, { pitch: cameraPitch(zc), fov }) } : {}) };
+    return { ...(opts || {}), ...(fog ? { fog } : {}), ...(sky && (!opts || opts.bg !== null) ? { bgImage: skyImage(IW, IH, sky, { pitch: cameraPitch(zc), fov }) } : {}) };
   };
   const items = vs.map((v, i) => {
     if (v.cam) {
-      const cam = makeCamera(v.cam, S, S, [], { fov: v.cam.fov });
-      return { img: renderCamera(groups, cam, S, S, withAtmosphere(extra || {}, cam.basis[2], cam.fov)), label: v.label, sub: v.cam === 'fp' ? '60 DEG EYE' : null };
+      const cam = makeCamera(v.cam, IW, IH, [], { fov: v.cam.fov });
+      return { img: renderCamera(groups, cam, IW, IH, withAtmosphere(extra || {}, cam.basis[2], cam.fov)), label: v.label, sub: v.cam === 'fp' ? '60 DEG EYE' : null };
     }
     const { out, box } = projs[i];
     const k = v.perspective || !Number.isFinite(orthoK) ? fit(box) : orthoK;
     const o = extra ? { ...extra, eye: projs[i].eye } : null;
-    const img = raster(groups, out, k, (box[0] + box[1]) / 2, (box[2] + box[3]) / 2, S, projs[i].view, v.perspective ? withAtmosphere(o, projs[i].view, v.fov) : o);
+    const img = raster(groups, out, k, (box[0] + box[1]) / 2, (box[2] + box[3]) / 2, [IW, IH], projs[i].view, v.perspective ? withAtmosphere(o, projs[i].view, v.fov) : o);
     return { img, label: v.label, sub: v.perspective ? `${v.pitch} DEG PERSP` : v.label === 'iso' ? 'ORTHO 3/4' : null };
   });
   return { items, S };

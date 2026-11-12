@@ -105,3 +105,27 @@ export function tileBudget(env = process.env) {
   const t = Number(env.AGENT_ART_PREVIEW_TIMEOUT_MS);
   return 15e6 * (Number.isFinite(t) && t > 0 ? t / 30000 : 1);
 }
+
+/** FM1: preview size:[w,h] | width + height | aspect (w/h), frame:[part ids] (fit the views to those parts), and notes on view keys it does not read. */
+const VIEW_KEYS = new Set(['view', 'yaw', 'pitch', 'perspective', 'fov', 'label', 'pos', 'look', 'up', 'offset', 'size', 'fov_axis']);
+export function previewViewOpts(a, built) {
+  const notes = [];
+  let size;
+  if (Array.isArray(a.size)) { if (a.size.length !== 2 || a.size.some((v) => !(Number(v) >= 16))) throw new Error('preview size must be a number (square) or [width, height] pixels (16..2048)'); size = a.size.map(Number); }
+  else if (a.width !== undefined || a.height !== undefined) { const w = Number(a.width ?? a.height), h = Number(a.height ?? a.width); if (!(w >= 16 && h >= 16)) throw new Error('preview width / height must be pixels (16..2048)'); size = [w, h]; }
+  else if (a.aspect !== undefined) { const r = Number(a.aspect), s = Number(a.size ?? 512); if (!(r > 0.1 && r < 10)) throw new Error('preview aspect must be width / height, e.g. 1.79 for a 1568 x 875 image'); size = r >= 1 ? [s, Math.round(s / r)] : [Math.round(s * r), s]; }
+  for (const v of [...(Array.isArray(a.views) ? a.views : []), ...(a.view !== undefined ? [a.view] : [])]) if (v && typeof v === 'object') {
+    const bad = Object.keys(v).filter((k) => !VIEW_KEYS.has(k));
+    if (bad.length) notes.push(`view keys ${bad.join(', ')} are not read: a view is a name, {yaw, pitch, perspective?, fov?} (framed to the model) or a placed camera {pos, look, fov (vertical deg), up?, offset?}; distance comes from pos`);
+  }
+  let bounds = null;
+  if (a.frame !== undefined) {
+    const want = Array.isArray(a.frame) ? a.frame : [a.frame], parts = built.parts || [], pb = built.partBounds || [];
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    let hit = 0;
+    parts.forEach((p, i) => { if (!pb[i] || !want.some((w) => w === i || (p && (w === p.id || w === p.name)))) return; hit++; for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pb[i].min[k]); max[k] = Math.max(max[k], pb[i].max[k]); } });
+    if (!hit) throw new Error(`preview frame must name parts of the model (index, id or name); none of ${JSON.stringify(want)} matched`);
+    bounds = { min, max };
+  }
+  return { size, bounds, notes };
+}

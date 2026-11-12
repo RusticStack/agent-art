@@ -22,7 +22,7 @@ import { previewExtrasMesh } from '../modelexport.js';
 import { viewCameras, frameCamera, fixedCam, boundsOf } from './cameras.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
 import { skyImage, cameraPitch } from '../raster3d.js';
-import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
+import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget, previewViewOpts } from './options.js';
 import { previewService, PreviewError } from './service.js';
 import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote, envNightNote } from './env.js';
 import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
@@ -68,10 +68,12 @@ function corners(meshes) {
 function plan(engine, def, a, h, smooth = false) {
   const scale = Number(def.scale ?? 32);
   if (wantsPlace(a)) placeGuard(a);
-  const views = (mesh, glb, vlist, size, reply) => {
-    const S = threeSize(size, (vlist?.length === 1 ? 384 : 192));
-    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, S, scale);
-    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, triangles: mesh.triangles } };
+  const views = (mesh, glb, vlist, size, reply, built0 = null) => {
+    // FM1: size:[w,h] / width + height / aspect, frame:[part ids], notes on view keys no camera reads
+    const vo = previewViewOpts(a, built0 || {});
+    const S = threeSize(size, (vlist?.length === 1 ? 384 : 192)), [W, H] = vo.size ? vo.size.map((v) => threeSize(v, S)) : [S, S];
+    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, vo.bounds ? { bounds: vo.bounds } : {});
+    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
   };
   const damage = a.damage !== undefined && a.damage !== null;
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
@@ -86,7 +88,7 @@ function plan(engine, def, a, h, smooth = false) {
     const r = restModel(engine, def, a, h, scale);
     if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
     const mb = r.mesh.bounds();
-    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
+    return { ...views(r.mesh, r.glb, a.views ?? (a.view !== undefined ? [a.view] : undefined), Array.isArray(a.size) ? undefined : a.size, {}, { partBounds: r.built?.partBounds, parts: def.parts }), vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (damage) {

@@ -2,6 +2,7 @@
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { formOpsFor } from './formops.js';
+import { previewViewOpts } from './preview3/options.js';
 import { provideModelDefs } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
@@ -514,8 +515,9 @@ function previewImage(engine, def, a) {
     const r = renderPlaceSoftware(pg, P, { size: placeSize(a), render, views: placeViews(a), ppm });
     return { image: r.image, views: r.views, triangles: filtered ? filtered.triangles : built.mesh.triangles, ...P.info, ms: Math.round(performance.now() - t0) };
   }
-  const img = renderViews(groups, { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
-  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ms: Math.round(performance.now() - t0) };
+  const vo = previewViewOpts(a, { partBounds: built.partBounds, parts: def.parts });
+  const img = renderViews(groups, { views: a.views ?? (a.view !== undefined ? [a.view] : undefined), size: vo.size ?? (Array.isArray(a.size) ? undefined : a.size) ?? (a.views?.length === 1 || a.view !== undefined ? 384 : 192), ...(vo.size && (a.views ?? [a.view]).length === 1 ? { labels: false } : {}), ...(vo.bounds ? { bounds: vo.bounds } : {}), ...(render ? { render } : {}) });
+  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}), ms: Math.round(performance.now() - t0) };
 }
 
 // ---------- sprite renders: quantize, dither, outline ----------
@@ -862,6 +864,8 @@ export const MODEL_OPS = {
         : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      // FM1: overwrite keeps the stored blueprint (and its form) unless a new one is given
+      if (a.overwrite && def.blueprint === undefined && models(this).get(a.name)?.blueprint !== undefined) def.blueprint = models(this).get(a.name).blueprint;
       linkProjects(this, def);
       // G1: a smooth model joining a clean project (wear "none") gets the default atlas without grime or edge wear
       if (a0.unwrap === undefined && def.style === 'smooth' && projectOf(this, def)?.style.wear === 'none') def.unwrap = cleanUnwrap(def.unwrap);

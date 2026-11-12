@@ -23,6 +23,8 @@ import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { comparePlace } from './place/ops.js';
 import { compareArch, ARCH_VIEWS } from './arch/drawcheck.js';
 import { packImages } from './sheet.js';
+import { loadImage, overlayImage } from './formops.js';
+import { fitPairs, camOf } from './model/formcam.js';
 import { renderMeshViz, idTex } from './meshviz.js';
 import { switchDistance } from './lod.js';
 import { normCull } from './proxies.js';
@@ -358,7 +360,7 @@ export function meshOpsFor(api) {
       const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
       const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;
       const T3 = a.edges === false ? null : meshTris3(built.mesh, k, shift), S3 = T3 ? featureSegs(T3, Number(a.edge_angle ?? 30)) : null;
-      if (a.perspective) { const T = T3 ?? meshTris3(built.mesh, k, shift); return comparePerspective(this, def, a, T, S3 ?? featureSegs(T), exportPath); }
+      if (a.perspective) { const T = T3 ?? meshTris3(built.mesh, k, shift); return comparePerspective(this, def, a, T, S3 ?? featureSegs(T), exportPath, shift, k); }
       if (!images && refBp === undefined) throw new Error('compare needs blueprint (the object or its .json path; a model with build_hull parts uses theirs) or image (a PNG path, with views:["side"|"top"|"front"])');
       const bp = images ? null : loadBlueprint(refBp);
       // T1: built rooms and buildings against their drawing (plan + every wall; src/arch/drawcheck.js)
@@ -375,9 +377,7 @@ export function meshOpsFor(api) {
           const file = images[v];
           if (typeof file !== 'string') throw new Error(`compare image: no image for the ${v} view (image:{${v}:"<png path>"})`);
           const fp = this.resolvePath ? this.resolvePath(file, this.exportDir) : path.resolve(file);
-          if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
-          if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
-          ref = { image: decodePNG(fs.readFileSync(fp)) };
+          ref = { image: loadImage(this, fp) };
         } else ref = { bp };
         if (images && a.fit === 'box') ref.fit = 'box';
         const r = compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size });
@@ -432,22 +432,41 @@ function paintEdges(img, ME, RE, W, H) {
  * V3d: compare {name, image:"photo.png", perspective:true, fov?, yaw?, pitch?, size?, path?}: fit a perspective camera so
  * the model's silhouette overlays the photo; IoU, inner-edge agreement, regions that differ (fractions of the image).
  */
-function comparePerspective(engine, def, a, T3, S3, exportPath) {
-  if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png path>" (one perspective photo or render of the object)');
-  const fp = engine.resolvePath ? engine.resolvePath(a.image, engine.exportDir) : path.resolve(a.image);
-  if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
-  if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
-  const img = decodePNG(fs.readFileSync(fp));
-  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size, edge_weight: a.edge_weight });
-  if (r.skipped) throw new Error(`compare perspective: ${r.skipped}`);
+function comparePerspective(engine, def, a, T3, S3, exportPath, shift = [0, 0, 0], k = 1) {
+  if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png or jpg path>" (one perspective photo or render of the object)');
+  const img = loadImage(engine, a.image);
+  // FM1: mask (an image: light = the object) and roi [x0, y0, x1, y1] (fractions) keep floors and backdrops out of the fit
+  let mask = null;
+  if (a.mask !== undefined) {
+    const m = loadImage(engine, a.mask);
+    if (m.width !== img.width || m.height !== img.height) throw new Error(`compare mask must have the image's size (${img.width} x ${img.height}); got ${m.width} x ${m.height}`);
+    mask = new Uint8Array(m.width * m.height);
+    for (let q = 0; q < mask.length; q++) mask[q] = m.data[q * 4] + m.data[q * 4 + 1] + m.data[q * 4 + 2] > 384 ? 1 : 0;
+  }
+  if (a.roi !== undefined && !(Array.isArray(a.roi) && a.roi.length === 4 && a.roi.every((v) => Number(v) >= 0 && Number(v) <= 1))) throw new Error('compare roi must be [x0, y0, x1, y1] fractions of the image (0..1, from its top left)');
+  let r;
+  if (Array.isArray(a.pairs)) {
+    // FM1: marked correspondences {image:[u,v] px, world:[x,y,z] m}: a direct camera solve (no silhouette needed)
+    const fit = fitPairs(a.pairs.map((p, i) => { if (!Array.isArray(p?.image) || !Array.isArray(p?.world)) throw new Error(`compare pairs[${i}] must be {image:[u,v] pixels, world:[x,y,z] metres}`); return { image: p.image.map(Number), world: p.world.map(Number) }; }), img.width, img.height, null, { fov: a.fov });
+    const cam = camOf(fit.camera), ov = overlayImage(img, cam, T3, { masses: [], P: new Map() }, { labels: false, wire: false, size: 640, roi: a.roi });
+    r = { camera: { ...fit.camera, distance_m: +Math.hypot(...fit.camera.pos.map((v, i) => v - fit.camera.look[i])).toFixed(3) }, confidence: fit.confidence, rms_px: fit.rms_px, errors_px: fit.errors_px, ...(fit.note ? { confidence_note: fit.note } : {}), img: ov.img, edges: ov.diff, regions: [], iou: null, ms: 0 };
+  } else {
+    r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size, edge_weight: a.edge_weight, roi: a.roi, mask, hint_tol: a.hint_tol });
+    if (r.skipped) throw new Error(`compare perspective: ${r.skipped}`);
+  }
   const png = encodePNG(r.img.width, r.img.height, r.img.data);
   const file = exportPath(engine, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');
   fs.writeFileSync(file, png);
-  const view = { yaw: r.camera.yaw, pitch: r.camera.pitch, perspective: true, fov: r.camera.fov };
+  // a placed camera preview reproduces exactly: model coordinates (the build's origin shift added), vertical fov, offset, up
+  const sh = shift.map((v) => v / k), c = r.camera;
+  const view = { pos: c.pos.map((v, i) => +(v + sh[i]).toFixed(4)), look: c.look.map((v, i) => +(v + sh[i]).toFixed(4)), up: c.up, fov: c.fov, offset: c.offset };
+  const sc = Math.min(1, 1024 / Math.max(img.width, img.height)), size = [Math.round(img.width * sc), Math.round(img.height * sc)];
+  const low = r.confidence === 'low';
   return {
-    model: def.name, against: 'image (perspective camera fit)', camera: r.camera, iou: r.iou, edges: r.edges, regions: r.regions,
+    model: def.name, against: Array.isArray(a.pairs) ? 'image (camera from marked pairs)' : 'image (perspective camera fit)', confidence: r.confidence, ...(r.confidence_note ? { confidence_note: r.confidence_note } : {}),
+    camera: c, ...(r.rms_px !== undefined ? { rms_px: r.rms_px, errors_px: r.errors_px } : {}), ...(r.iou !== null ? { iou: r.iou } : {}), edges: r.edges, regions: r.regions,
     overlay: file, legend: 'photo dimmed; red = model only, blue = photo only; inner edges: white = both, yellow = model only, cyan = photo only; regions x / y = fractions of the image from its top left',
-    preview_view: view, ms: r.ms, image: png,
-    next: r.iou >= 0.9 ? `silhouette matches (IoU ${r.iou}); ${r.edges.hint}` : `IoU ${r.iou}: fix the largest region first (or pass yaw / pitch / fov if the camera fit looks wrong in the overlay); render the same angle with preview views:[${JSON.stringify(view)}]`,
+    preview_view: view, preview_size: size, ms: r.ms, image: png,
+    next: low ? `low confidence (${r.confidence_note || 'see the overlay'}): do not trust this camera; mark 6+ pairs {image:[u,v], world:[x,y,z]} (compare pairs) or pass yaw / pitch / fov / roi` : r.iou !== null && r.iou < 0.9 ? `IoU ${r.iou}: fix the largest region first; render this exact camera with preview {views:[preview_view], size:${JSON.stringify(size)}}` : `render this exact camera with preview {name, views:[preview_view], size:${JSON.stringify(size)}}; ${r.edges && r.edges.hint ? r.edges.hint : ''}`,
   };
 }

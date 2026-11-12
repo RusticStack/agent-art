@@ -19,6 +19,8 @@ const isLine = (p) => p && typeof p.id === 'string' && p.id.startsWith(LN);
 /** Ids get the build marker; boolean targets follow. */
 const mark = (parts, pre) => parts.map((p, i) => ({ ...p, id: p.id !== undefined ? `${pre}${p.id}` : `${pre}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
+/** FM1: a path id drawn in the top and the side view (a hull mass: the ship / vehicle route). */
+const multiView = (bp) => { const ids = (v) => new Set(((bp.views && bp.views[v] && (Array.isArray(bp.views[v]) ? bp.views[v] : bp.views[v].paths)) || []).map((p) => p && p.id)); const t = ids('top'); return [...ids('side')].some((id) => id && t.has(id)); };
 
 function stored(engine, name) {
   if (!name) throw new Error('model "name" is required (the model the blueprint belongs to)'); // K2: was no model "undefined"
@@ -115,7 +117,7 @@ export const BLUEPRINT_OPS = {
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : bp.figure ? `figure {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
+      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : bp.figure ? `figure {name:"${a.name}"}` : multiView(bp) ? `create {name:"${a.name}", style:"smooth", overwrite:true, parts:[{type:"build_hull", path:"<an id drawn in top + side>"}]} (a volume), or build_layers {name:"${a.name}", view:"side"} (plates)` : `build_layers {name:"${a.name}", view:"side"}`}` };
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
