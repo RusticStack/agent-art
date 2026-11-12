@@ -19,7 +19,7 @@
 //     are triangulated without degenerate fans and points are welded (tolerance ~1e-6 of the size)
 // Attributes: each output corner takes its source triangle's affine UV / normal / colour map
 // (world-tiled pixel textures stay exact), skin = nearest source corner.
-import { Mesh } from './model3d.js';
+import { Mesh } from './model/mesh.js'; // INT1: direct (model3d.js re-exports registry: import cycle, see meshkit.js)
 import { soupOf, TriBVH, edgeMap, ekey, meshFromTris, attrsAt, pointOf, orient3d, soupBounds, sub3, cross3, dot3, norm3, len3 } from './meshkit.js';
 import { Arrangement, triSegment, coplanarSegments, splitTriangle } from './arrange.js';
 
