@@ -258,7 +258,7 @@ export async function threePreview(engine, def0, a, h) {
   const p = plan(engine, def, a, h, smooth);
   if (envs && p.vista && p.vistaBox) vistaShot(p, envs, wantsPlace(a));
   if (p.vistaAsked && envs && !p.labels.some((l) => l.label === 'vista')) noVistaShot(p);
-  if (envs) envPlan(p, envs, wantsPlace(a), a);
+  if (envs) envPlan(p, envs, wantsPlace(a), a, o.background);
   else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
   let res;
@@ -352,13 +352,14 @@ const rgbOf = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
  * column per time of day when there are several), the page job carries the env specs instead of the fog, and the
  * reply names the environment. Orthographic views get the env's horizon behind them (a plan keeps its backdrop).
  */
-function envPlan(p, envs, place, a) {
+function envPlan(p, envs, place, a, background = null) {
   const n = envs.length, shots = [], labels = [], post = [];
   p.shots.forEach(([g, c], i) => envs.forEach((e, k) => {
     shots.push([g, c, k]);
     labels.push(n > 1 ? { label: p.labels[i].label, sub: e.label.toUpperCase() } : p.labels[i]);
     const po = p.post && p.post[i];
-    post.push(po && po.plan ? po : { env: p.cams[c].type === 'persp' ? [0, 0, 0] : rgbOf(e.params.sky.horizon) });
+    // X1: a background works with every look and env: the sky is left out of the shot and the background goes behind it
+    post.push(po && po.plan ? po : { env: background ?? (p.cams[c].type === 'persp' ? [0, 0, 0] : rgbOf(e.params.sky.horizon)) });
   }));
   // the page draws every tile of a call in one go: keep what fits its time, in order
   const tris = Math.max(1, p.reply.triangles || 1), maxTiles = Math.max(n, Math.floor(tileBudget() / tris));
@@ -371,7 +372,7 @@ function envPlan(p, envs, place, a) {
   p.shots = shots; p.labels = labels; p.post = post;
   if (n > 1) { p.single = false; p.pack = { columns: n }; }
   const { fog: _f, ...job } = p.job || {};
-  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}), ...(p.leaves ? { leaves: p.leaves } : {}) };
+  p.job = { ...job, envs: envs.map((e) => e.spec), ...(background ? { backdrop: true } : {}), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}), ...(p.leaves ? { leaves: p.leaves } : {}) };
   const reply = { ...p.reply, env: envReply(envs), ...(p.vista ? { vista: 'clouds, skyline and traffic around the place (scene.vista, tier medium)' } : {}) };
   if (place || a.lighting !== undefined) reply.lighting = `env ${envs.map((e) => e.label).join(', ')} (sky, sun and shadow, haze, clouds; ${a.lighting !== undefined ? `lighting:"${a.lighting}" is not used with env` : 'replaces the lighting rig'})`;
   delete reply.fog;

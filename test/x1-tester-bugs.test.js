@@ -15,6 +15,8 @@ import { archMats } from '../src/arch/building.js';
 import { meshTris3, silhouetteImage } from '../src/model/compare2.js';
 import { encodePNG, decodePNG } from '../src/png.js';
 import { textStrokes } from '../src/model/bpdecal.js';
+import { backgroundOf, backgroundAt } from '../src/preview3/options.js';
+import { envList } from '../src/preview3/env.js';
 
 const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-x1-')) });
 const ctx = () => ({ tex: texResolver(E), getModel: (n) => modelDefs(E).get(n) });
@@ -261,4 +263,20 @@ test('X1 #14b: round on a drawn hull path is noted; a line across a round part i
   assert.ok(modelDefs(E).get('drumgun').parts.some((p) => p.type === 'bp_decal' && p.tag === 'band' && p.relief), 'the band bends with the drum');
   const rv = E.run('model_blueprint', { name: 'drumgun', review: true, sheet: false });
   assert.match(rv.review.hints[0], /side view: tag lies inside the round part drum .*buried in 3D; give it on:"drum"/);
+});
+
+test('X1 #15: background (a colour or a gradient with a direction) works with every look; env sky takes one colour', async () => {
+  assert.deepEqual(backgroundOf('#102030'), [16, 32, 48]);
+  const g = backgroundOf({ from: '#000000', to: '#ffffff', dir: 'down' });
+  assert.deepEqual(backgroundAt(g, 0, 0, 10, 11).map(Math.round), [0, 0, 0]);
+  assert.deepEqual(backgroundAt(g, 0, 10, 10, 11).map(Math.round), [255, 255, 255]);
+  assert.throws(() => backgroundOf({ from: '#000000', to: '#ffffff', dir: 'sideways' }), /dir must be one of down, up, left, right/);
+  assert.deepEqual(envList({ preset: 'hangar', sky: '#223344' })[0].params.sky, { zenith: '#223344', horizon: '#223344', ground: '#223344' });
+  E.run('model_create', { name: 'bgbox', style: 'smooth', parts: [{ type: 'box', w: 1, h: 1, d: 1, color: '#808080' }] });
+  for (const look of ['hangar', 'studio']) {
+    const r = await E.run('model_preview', { name: 'bgbox', renderer: 'three', look, views: [{ yaw: 30, pitch: 20 }], size: 128, background: { from: '#ff0000', to: '#0000ff', dir: 'down' } });
+    const im = decodePNG(Buffer.from(r.image)), px = (x, y) => [...im.data.slice((y * im.width + x) * 4, (y * im.width + x) * 4 + 3)];
+    const top = px(Math.floor(im.width / 2), 14), bot = px(Math.floor(im.width / 2), im.height - 30);
+    assert.ok(top[0] > 150 && top[2] < 120 && bot[2] > top[2] + 60, `${look}: top ${top} bottom ${bot}`);
+  }
 });

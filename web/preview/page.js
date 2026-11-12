@@ -346,7 +346,7 @@ function maskCount(scene, camera, W, H, hide) {
  * render() for a job with `envs`: shots are [glb, cam, env]. The environment replaces the lighting rig: its sky,
  * sun shadow, fill, IBL, haze, clouds, cloud sea and bloom; orthographic views keep a transparent background (no sky).
  * A place with scene.vista (job.vista) gets the vista around it (packages/three/src/vista.js, its tier or medium, time 0) in its perspective views.
- * @param {Job & { envs: object[], catcher?: boolean, vista?: object }} job
+ * @param {Job & { envs: object[], catcher?: boolean, vista?: object, backdrop?: boolean }} job
  */
 async function renderEnv(job) {
   const r = /** @type {import('three').WebGLRenderer} */ (renderer);
@@ -429,14 +429,15 @@ async function renderEnv(job) {
             const reach = vista && persp ? vista.info().reach / 0.85 + box.getCenter(new Vector3()).distanceTo(new Vector3(cam.pos[0], cam.pos[1], cam.pos[2])) : 0;
             place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000, reach) } : cam, W, H);
             if (vista) vista.group.visible = persp;
-            env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
+            const sky = persp && !job.backdrop;   // X1: background given: no sky, the shot stays transparent there
+            env.apply(scene, r, camera, { sky, cloudSea: sky });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
             if (job.facet_sky) {
               if (!facet) { const { createFacetSky } = await import('@rusticstack/agent-art-three/skyfacets'); facet = createFacetSky(job.facet_sky, { environment: env }); scene.add(facet.group); }
-              facet.group.visible = persp;
+              facet.group.visible = persp && !job.backdrop;
               facet.update(persp ? camera : undefined);
-              if (!persp) env.sky.visible = false;
+              if (!persp || job.backdrop) env.sky.visible = false;
             }
             await withPost(/** @type {any} */ (fxCache.get(fkey)), job, scene, camera, sunDirOf(env.params.sun));
             holo?.update(HOLO_T, camera);
