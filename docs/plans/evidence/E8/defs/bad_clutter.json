@@ -1,0 +1,6 @@
+{"action":"create","name":"bad_clutter","style":"smooth","scene":{"ground":"deck","seed":2,"paths":[{"name":"walk","points":[[-19,0],[19,0]],"width":2}]},"parts":[
+ {"type":"model","model":"e8_deck","name":"deck"},
+ {"type":"scatter","name":"crates","model":"e8_crate","count":220,"min_distance":1.1,"seed":3},
+ {"type":"scatter","name":"benches","model":"e8_bench","count":70,"min_distance":1.4,"seed":4},
+ {"type":"scatter","name":"kiosks","model":"e8_kiosk","count":14,"min_distance":3,"seed":5},
+ {"type":"scatter","name":"trees","models":{"e8_tree":1},"count":30,"min_distance":2,"seed":6}]}

@@ -19,7 +19,8 @@ import { shipLengthHint } from './shipgen.js';
 import { normPBR, normBump, bumpNormal, mrTexture, heightFromData } from './surface.js';
 import { exportExtras, previewExtras, wantsExtras, MODEL_EXTRA_OPS, sceneInstanceNodes } from './modelexport.js';
 import { isScene, checkKeys } from './scene/expand.js';
-import { sceneReport, sceneBrief, sceneCheck, sceneState, settleFixes, pageIssues } from './scene/report.js';
+import { sceneReport, sceneBrief, sceneCheck, sceneState, settleFixes, pageIssues, fixClean } from './scene/report.js';
+import { placeCritique, placePage, placePlanImage, CRITIQUE_VERSION } from './scene/critique/index.js';
 import { sceneSet, sceneRemoveAll, sceneKnows, pushHistory, popHistory, dropHistory, historyFile } from './scene/edit.js';
 import { sceneExpand } from './model/build.js';
 import { sceneExport } from './scene/export.js';
@@ -42,12 +43,12 @@ import { assetOps } from './asset/ops.js';
 import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, projectOf, contrastWording, cleanUnwrap } from './projectstyle.js';
 EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
 import { projectStyleOps } from './projectreview.js';
-import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE } from './model/style.js';
+import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer } from './preview3/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
-import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError } from './plants/plants.js';
+import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError, variantCount } from './plants/plants.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -639,7 +640,7 @@ function applyPatch(def, a) {
 const PATCH_NOTES = [];
 
 // ---------- scene checks: every printed fix is checked in memory first; results cached by content ----------
-const SCENE_CHECK_VERSION = 'e1.2';
+const SCENE_CHECK_VERSION = 'e1.2+e8.2'; // e8: check fixes never move an object further than a designer would
 const SCENE_CHECKS = new Map(); // model name -> {hash, rep, done}
 /** Content hash of a scene: its definition and every model it places (recursively). */
 function sceneHash(engine, def) {
@@ -698,6 +699,39 @@ function sceneRun(engine, def, { built = null, want = (r) => r.issues.slice(0, 3
     try { fs.mkdirSync(path.dirname(sceneCacheFile(engine, def.name)), { recursive: true }); fs.writeFileSync(sceneCacheFile(engine, def.name), JSON.stringify({ hash, rep: ent.rep, done: [...ent.done] })); } catch { /* the cache is optional */ }
   }
   return ent.rep;
+}
+// ---------- E8: the place critique (art_asset critique on a scene, src/scene/critique/), cached by content ----------
+const PLACE_CRITIQUES = new Map(); // model name -> {hash, res}
+const critiqueCacheFile = (engine, name) => path.join(engine.home, 'cache', 'scene-critique', `${name}.json`);
+/** art_asset critique {name, offset?, plan?} on a scene: a page of the critique (the plan image with plan:true). */
+function placeCritiqueRun(engine, def, a = {}) {
+  const P0 = projectOf(engine, def);
+  // (the library names too: the constructive fixes pick plants, lamps, benches and landmarks from it)
+  const hash = `${CRITIQUE_VERSION}|${sceneHash(engine, def)}|${P0 ? JSON.stringify(P0.style) : ''}|${[...models(engine).keys()].sort().join(',')}`;
+  let res = null;
+  const mem = PLACE_CRITIQUES.get(def.name);
+  if (mem && mem.hash === hash) res = mem.res;
+  if (!res && !a.plan) { try { const d = JSON.parse(fs.readFileSync(critiqueCacheFile(engine, def.name), 'utf8')); if (d.hash === hash) res = d.res; } catch { /* none */ } }
+  const upm = unitsPerMetre(def);
+  if (!res || a.plan) {
+    const cache = new Map();
+    const built = build(engine, def, { instances: true, sceneCache: cache });
+    // (the first three hard issues with their fixes settled, as art_model check prints them: the critique tells a
+    // fixable check from one that needs a hand edit)
+    const rep = sceneRun(engine, def, { built });
+    const hardTop = (rep.issues || []).slice(0, 3).map((x) => ({ issue: x.issue, a: x.a ?? x.name ?? null, b: x.b ?? null, depth_m: x.depth_m ?? null, fix: !!x.fix, hint: x.hint ?? null }));
+    const tex = texResolver(engine, {});
+    const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
+    const before = sceneState(built.scene, def);
+    const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    const { _views, ...keep } = full;
+    res = JSON.parse(JSON.stringify(keep));
+    PLACE_CRITIQUES.set(def.name, { hash, res });
+    try { fs.mkdirSync(path.dirname(critiqueCacheFile(engine, def.name)), { recursive: true }); fs.writeFileSync(critiqueCacheFile(engine, def.name), JSON.stringify({ hash, res })); } catch { /* the cache is optional */ }
+    if (a.plan) { const img = placePlanImage(full, 512); return { ...placePage(res, def, upm, a.offset), image: encodePNG(img.width, img.height, img.data) }; }
+  }
+  return placePage(res, def, upm, a.offset);
 }
 const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source']);
 
@@ -1210,7 +1244,7 @@ export const MODEL_OPS = {
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
-  ...assetOps({ getModel, build, saveModel }), // art_asset (src/asset/ops.js)
+  ...assetOps({ getModel, build, saveModel, placeCritique: placeCritiqueRun }), // art_asset (src/asset/ops.js); E8: scenes get the place critique
   // art_project brief / review (G1, src/projectreview.js): the style brief and the set review
   ...projectStyleOps({ models, getModel, build, preview: (engine, a) => MODEL_OPS.model_preview.call(engine, a) }),
 };

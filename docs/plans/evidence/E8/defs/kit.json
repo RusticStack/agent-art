@@ -1,0 +1,15 @@
+[
+ {"action":"create","name":"e8_deck","style":"smooth","class":"structure","parts":[{"type":"platform","shape":"rounded_rect","w":40,"d":30,"thickness":0.8,"depth":4,"railing":"outer"}]},
+ {"action":"create","name":"e8_tree","style":"smooth","parts":[{"type":"tree","kind":"blossom","h":5.5,"seed":3,"variants":3}]},
+ {"action":"create","name":"e8_bench","style":"smooth","parts":[
+   {"type":"box","name":"seat","w":1.8,"h":0.08,"d":0.5,"at":[0,0.4,0],"color":"#b07c50"},
+   {"type":"box","name":"legs","w":0.08,"h":0.4,"d":0.45,"at":[-0.8,0,0],"color":"#3b424a","mirror":"x"},
+   {"type":"box","name":"back","w":1.8,"h":0.4,"d":0.06,"at":[0,0.5,-0.24],"color":"#b07c50"}]},
+ {"action":"create","name":"e8_lamp","style":"smooth","parts":[
+   {"type":"cylinder","name":"pole","r":0.06,"h":4.2,"segments":8,"color":"#3b424a"},
+   {"type":"box","name":"head","w":0.5,"h":0.12,"d":0.5,"at":[0,4.2,0],"color":"#ffe0b0","material":{"emissive":{"color":"#ffd59a","strength":4}}}]},
+ {"action":"create","name":"e8_crate","style":"smooth","parts":[{"type":"box","w":0.9,"h":0.9,"d":0.9,"color":"#c8662d"}]},
+ {"action":"create","name":"e8_kiosk","style":"smooth","parts":[
+   {"type":"box","name":"body","w":2.4,"h":2.6,"d":2,"color":"#e9e6df"},
+   {"type":"box","name":"band","w":2.5,"h":0.25,"d":2.1,"at":[0,2.6,0],"color":"#2a9d98"}]}
+]

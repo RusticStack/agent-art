@@ -557,7 +557,7 @@ Parameters:
 
 ### art_asset
 
-On art_model models: critique {name} = geometry score + issues, each with a fix; allow {name, floating} = parts meant to float. art_help {topic:"asset"}.
+On art_model models: critique {name} = geometry score + issues, each with a fix (a scene: art_help places); allow {name, floating} = parts meant to float. art_help {topic:"asset"}.
 
 Parameters:
 - action (string, required): one of critique | allow
@@ -570,6 +570,7 @@ Parameters:
 - class (string): asset class
 - max_triangles (integer): range 1..
 - budget_ms (integer): range 100..
+- plan (boolean): scene: plan image
 - floating (array of string|null): part names
 - kinds (array|null)
 
@@ -1015,7 +1016,19 @@ A scene is an art_model model whose parts place other models. Budget: a plaza in
 8. Every create / update reply has scene: objects by model, bounds and ground in metres, triangles unique (stored) and drawn, draw calls, issues with their fix (each fix was applied in memory and re-checked first: apply it as given). check {name, page?} = every issue + coverage per quadrant + suggestions + a plan map. Unknown fields are errors.
 9. Edit by name, no resend: update {name, set:{<name>:{at|move:[dx,dy,dz]|yaw|model|on|..}}, remove:[<name>], add:[..]}; a copy (shrub_2) is edited or removed on its own, the base name edits every copy; what stands on a moved object moves with it; update {name, undo:true} reverts the last update.
 10. export {name}: one glb, placements as EXT_mesh_gpu_instancing sets (three.js InstancedMesh; instances:false = merged; profile roblox|minimal = a node each), <name>.scene.json manifest (bounds, sets, paths, regions, walkable, environment), with scene.zones one <name>.<zone>.glb per zone.
-Issues: overlap (also one hidden inside another), floating, sunk, off_ground, on_path, scatter_short, scatter_cap; an issue without a fix says why. Suggestions (not issues): empty quadrants.
+Issues: overlap (also one hidden inside another), floating, sunk, off_ground, on_path, scatter_short, scatter_cap; an issue without a fix says why (a move far beyond the object's size is never a fix: a lamp is not moved 17 m). Suggestions (not issues): empty quadrants.
+IS MY PLACE GOOD? (art_asset critique on a scene)
+1. Create the pieces, then the scene. art_model check {name}: hard errors first; apply its fixes.
+2. art_asset {action:"critique", name}: score 0-100, findings ranked (n), measures, a text plan and next.
+3. Plan (top view, north = -z up; origin_m and cell_m map at_m onto it): . floor, = path, o open, # structure, + roof, ^ raised, T plant, t scattered plants, * scatter, h seat, b prop, l lamp, @ landmark, E entrance, 1-9 = finding n.
+Intent: scene.intent:"plaza"|"street"|"avenue"|"orchard"|"garden"|"terrace"|"market"|"landing" judges the place as that (a street needs no landmark, an orchard keeps its rows).
+4. A finding with fix was applied in memory first (with the other printed fixes): the scene check and every plan check ran again, nothing new appeared, a nudge stays within 2 m or twice the object's size, and an added row, grove or landmark raised the score. Apply them as given in one art_model update {name, ...fix} (merge their set, add and remove), then critique again.
+A bare deck with a landmark is still a test deck: the score asks for layers (planting and railings along the paths, seating groups under trees, kiosks, one landmark, a skyline beyond).
+5. A finding with suggest has no single safe edit: do what it says (a landmark, a tree group, lamps along the path), then critique again.
+6. Look: art_model preview {name, shots:["eye","plan"], figure:true} (walk shots: shots:[{shot:"walk", frames:4}]); critique {name, plan:true} returns the plan image with each finding ringed.
+7. Stop at about 80 with no error, or after two rounds without a verified fix.
+Checks: layout (empty floor, clutter, open areas, things on roofs, stair landings, things far from paths), repetition (grids, rows of trees, variants, mirror symmetry), scale (bench seat, lamp, railing, door, canopy clearance, trees, next to the 1.8 m figure), hierarchy (large / medium / small forms, one or two landmarks, levels, plants, lights), palette (the project roles and accent share, else one main colour, one secondary, a small accent), composition (the preview's eye shots: sky / floor / things, dead shots, a focal point), sightline (the landmark from each entrance), circulation (entrances reach the landmark and the seats, dead-end paths, path width, stairs without a ramp).
+Pages: offset:n (about 2,500 characters each); the result is cached until the scene or a placed model changes.
 Time of day (sky, sun shadows, haze, clouds, bloom): preview {name, env:"pink_dusk"|"times"}; scene.environment stores one for the export. Details: art_help {topic:"3d", section:"time-of-day"}.
 Example: {"action":"create","name":"plaza","style":"smooth","scene":{"ground":"deck","paths":[{"name":"walk","points":[[-18,0],[18,0]],"width":3}]},"parts":[
  {"type":"model","model":"platform","name":"deck"},
