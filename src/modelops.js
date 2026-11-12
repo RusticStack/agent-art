@@ -4,6 +4,7 @@ import { BLUEPRINT_OPS } from './blueprintops.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
 import { poseState } from './skeleton3d.js';
+import { PLACE_OPS } from './place/ops.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -799,6 +800,7 @@ function ctmUsed(built) {
 export const MODEL_OPS = {
   ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
   ...FIGURE_OPS, // O1: figure (src/figureops.js)
+  ...PLACE_OPS, // P1: build_place from a place plan (src/place/ops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
