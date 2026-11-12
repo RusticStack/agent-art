@@ -11,7 +11,7 @@
 // expand.accept:true stores them. masses:true proposes sculpt masses from the views' outlines (one per mass, the same id
 // in top and side) so a mass does not need its own hand-drawn path.
 import { insetLoop2 } from './layers.js';
-import { traceImage } from './blueprint.js';
+import { traceImage, normBlueprint } from './blueprint.js';
 import { splitMasses } from './bpinner.js';
 
 export const RECIPES = ['panel_lines', 'edge_stamps', 'vents', 'hatches', 'greebles'];
@@ -78,7 +78,12 @@ export function expandProposals(bp, opts = {}) {
     } else place = { on: host.id };
     const occ = [];
     const free = (R) => occ.every((o) => R[2] <= o[0] || R[0] >= o[2] || R[3] <= o[1] || R[1] >= o[3]);
-    const fits = (R, loop) => [[R[0], R[1]], [R[2], R[1]], [R[2], R[3]], [R[0], R[3]], [(R[0] + R[2]) / 2, (R[1] + R[3]) / 2]].every((q) => inside(q, loop));
+    // X1: the host's holes (windows, cut-outs) are not surface: nothing is proposed over them (with a small margin)
+    const holes = (Array.isArray(host.holes) ? host.holes : []).filter((H) => Array.isArray(H) && H.length >= 3 && H.every((q) => Array.isArray(q))).map((H) => { const hb = bbox(H); return [hb[0] - small * 0.5, hb[1] - small * 0.5, hb[2] + small * 0.5, hb[3] + small * 0.5]; });
+    const offHoles = (R) => holes.every((o) => R[2] <= o[0] || R[0] >= o[2] || R[3] <= o[1] || R[1] >= o[3]);
+    const fits = (R, loop) => offHoles(R) && [[R[0], R[1]], [R[2], R[1]], [R[2], R[3]], [R[0], R[3]], [(R[0] + R[2]) / 2, (R[1] + R[3]) / 2]].every((q) => inside(q, loop));
+    // X1: rivet-type stamps capped by the host's size class (small < 0.3 m, medium < 1.5 m, large)
+    const boltCap = Math.round((Lh < 0.3 ? 8 : Lh < 1.5 ? 24 : 48) * Math.min(1.5, density));
     const push = (recipe, path) => { out.push({ view, recipe, path }); counts[recipe] = (counts[recipe] ?? 0) + 1; };
     const ring = insetLoop2(host.pts, Math.max(0.02 * Sh, small * 0.5)) || host.pts;
     const inner = insetLoop2(host.pts, Math.max(0.08 * Sh, small * 1.5)) || ring;
@@ -99,13 +104,13 @@ export function expandProposals(bp, opts = {}) {
         const n = Math.max(0, Math.round(((long ? b[2] - b[0] : b[3] - b[1]) / Math.max(1e-6, long ? b[3] - b[1] : b[2] - b[0])) * 0.8 * density));
         for (let i = 1; i <= n; i++) {
           const t = (i + (rnd() - 0.5) * 0.2) / (n + 1);
-          if (long) { const c = b[0] + (b[2] - b[0]) * t, s = spanAt(ring, c); if (s) push(recipe, { id: uid(`${host.id}_seam`), op: 'groove', open: true, pts: [[r4(c), r4(s[0])], [r4(c), r4(s[1])]], w, ...place }); }
-          else { const c = b[1] + (b[3] - b[1]) * t, s = spanAt(ring.map(([x, y]) => [y, x]), c); if (s) push(recipe, { id: uid(`${host.id}_seam`), op: 'groove', open: true, pts: [[r4(s[0]), r4(c)], [r4(s[1]), r4(c)]], w, ...place }); }
+          if (long) { const c = b[0] + (b[2] - b[0]) * t, s = spanAt(ring, c); if (s && offHoles([c - w, s[0], c + w, s[1]])) push(recipe, { id: uid(`${host.id}_seam`), op: 'groove', open: true, pts: [[r4(c), r4(s[0])], [r4(c), r4(s[1])]], w, ...place }); }
+          else { const c = b[1] + (b[3] - b[1]) * t, s = spanAt(ring.map(([x, y]) => [y, x]), c); if (s && offHoles([s[0], c - w, s[1], c + w])) push(recipe, { id: uid(`${host.id}_seam`), op: 'groove', open: true, pts: [[r4(s[0]), r4(c)], [r4(s[1]), r4(c)]], w, ...place }); }
         }
       } else if (recipe === 'edge_stamps') {
         const bolts = insetLoop2(host.pts, Math.max(0.04 * Sh, small)) || ring;
         const step = Math.max(small * 2.5, (0.1 * Lh) / density);
-        const pts = along(bolts, step).slice(0, 80);
+        const pts = along(bolts, step).filter((q) => offHoles([q[0] - small * 0.3, q[1] - small * 0.3, q[0] + small * 0.3, q[1] + small * 0.3])).slice(0, boltCap);
         pts.forEach((q, i) => push(recipe, { stamp: 'bolt', at: q.map(r4), params: { r: r4(Math.max(0.002, small * 0.22)) }, id_prefix: uid(`${host.id}_bolt${i}`), ...place }));
       } else if (recipe === 'vents') {
         const n = Math.max(1, Math.round((1 + Math.floor(rnd() * 2)) * density));
@@ -131,7 +136,27 @@ export function expandProposals(bp, opts = {}) {
       }
     }
   }
-  return { proposals: out, counts, hosts };
+  // X1: every proposal must validate with the drawing (a stamp whose anchor misses its host's face is dropped, never stored)
+  const ok = validOnly(bp, out);
+  const dropped = out.length - ok.length;
+  const counts2 = {};
+  for (const { recipe } of ok) counts2[recipe] = (counts2[recipe] ?? 0) + 1;
+  return { proposals: ok, counts: counts2, hosts, ...(dropped ? { dropped } : {}) };
+}
+/** The proposals that validate with the blueprint: the whole set first, then the culprit named by each error is dropped. */
+function validOnly(bp, list) {
+  let cur = list.slice();
+  const owner = (id) => cur.findIndex(({ path }) => path.id === id || (path.id_prefix && (id === path.id_prefix || id.startsWith(`${path.id_prefix}_`))));
+  for (let n = 0; n < 400 && cur.length; n++) {
+    try { normBlueprint(acceptProposals(bp, cur)); return cur; } catch (e) {
+      const m = /"([^"]+)"/.exec(String(e.message)), i = m ? owner(m[1]) : -1;
+      if (i < 0) break;
+      cur.splice(i, 1);
+    }
+  }
+  // an error no proposal is named in: keep the ones that validate one by one
+  try { normBlueprint(bp); } catch { return cur; }
+  return cur.filter((p) => { try { normBlueprint(acceptProposals(bp, [p])); return true; } catch { return false; } });
 }
 
 /** Merge proposals into a blueprint copy (each into its view's paths). */

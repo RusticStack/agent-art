@@ -14,6 +14,7 @@ import { helpText } from '../src/docs.js';
 import { archMats } from '../src/arch/building.js';
 import { meshTris3, silhouetteImage } from '../src/model/compare2.js';
 import { encodePNG, decodePNG } from '../src/png.js';
+import { textStrokes } from '../src/model/bpdecal.js';
 
 const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-x1-')) });
 const ctx = () => ({ tex: texResolver(E), getModel: (n) => modelDefs(E).get(n) });
@@ -191,3 +192,43 @@ test('X1 #9 #12: perspective compare isolates the object in a photo (box / backd
   assert.throws(() => E.run('model_compare', { name: 'wedge', image: file, perspective: true, backdrop: 'grey' }), /backdrop must be "#rrggbb"/);
 });
 function boxOfSil(sil, W, H) { let x0 = W, y0 = H, x1 = 0, y1 = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (sil.data[(y * W + x) * 4] > 100) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }
+
+test('X1 #10: expand proposals always validate, keep off holes, and cap bolts by size class', () => {
+  // a long receiver-like frame with a big window, a grip and a barrel (neutral made-up shapes)
+  const frame = { id: 'frame', pts: sq(0, 0, 0.9, 0.16), holes: [sq(0.3, 0.04, 0.6, 0.12)], depth: 0.05 };
+  const bp = { units: 'm', views: { side: { paths: [frame, { id: 'grip', pts: [[0.2, 0], [0.28, 0], [0.24, -0.14], [0.16, -0.14]], depth: 0.04 }, { id: 'barrel', pts: sq(0.9, 0.06, 1.4, 0.1), depth: 0.03 }] } } };
+  E.run('model_blueprint', { name: 'lmgx', blueprint: bp, sheet: false });
+  for (const seed of [1, 2, 3, 4]) {
+    const r = E.run('model_blueprint', { name: 'lmgx', expand: { seed, list: true }, sheet: false });
+    const props = r.proposals;
+    const bolts = props.filter((p) => p.stamp === 'bolt');
+    assert.ok(bolts.length <= 24 * 3, `seed ${seed}: ${bolts.length} bolts`);
+    for (const p of props.filter((q) => q.view === 'side' && (q.pts || q.at))) {
+      const pts = p.pts ?? [p.at];
+      const inHole = pts.some(([u, v]) => u > 0.3 + 1e-6 && u < 0.6 - 1e-6 && v > 0.04 + 1e-6 && v < 0.12 - 1e-6);
+      assert.ok(!inHole, `seed ${seed}: ${p.recipe} ${p.id ?? p.id_prefix} over the window`);
+    }
+    const s = E.run('model_blueprint', { name: `lmgx${seed}`, blueprint: bp, expand: { seed, accept: true }, sheet: false });
+    assert.ok(s.stored, `seed ${seed}: ${JSON.stringify(s).slice(0, 300)}`);
+  }
+});
+
+// X1 #11: the built-in decal font, every glyph on its 5 x 7 lattice (row 0 = the top; "#" = the stroke passes within
+// 0.3 grid units). A glyph that changes shape must change here too, on purpose.
+const GLYPH_TABLE = {"0":".###./#...#/##..#/#.#.#/#..##/#...#/.###.","1":"..#../..#../.##../..#../..#../..#../.###.","2":".###./#...#/....#/...#./..#../.#.../#####","3":".###./#...#/....#/.###./....#/#...#/.###.","4":"...#./..##./.#.#./#####/...#./...#./...#.","5":"#####/#..../#..../####./....#/....#/####.","6":".####/#..../#..../#####/#...#/#...#/.###.","7":"#####/...../...../...#./...../...../..#..","8":".###./#...#/#...#/.###./#...#/#...#/.###.","9":".###./#...#/#...#/#####/....#/....#/.###.","A":"...../.###./...../#...#/#####/#...#/#...#","B":"####./#...#/#...#/####./#...#/#...#/####.","C":"####./#...#/#..../#..../#..../#...#/####.","D":"###../#..#./#...#/#...#/#...#/#..#./###..","E":"#####/#..../#..../####./#..../#..../#####","F":"#####/#..../#..../####./#..../#..../#....","G":"####./#...#/#..../#.###/#...#/#...#/#####","H":"#...#/#...#/#...#/#####/#...#/#...#/#...#","I":".###./..#../..#../..#../..#../..#../.###.","J":"....#/....#/....#/....#/....#/#...#/.###.","K":"#...#/#..#./#.#../##.../#.#../#..#./#...#","L":"#..../#..../#..../#..../#..../#..../#####","M":"#...#/##.##/##.##/#.#.#/#...#/#...#/#...#","N":"#...#/##..#/##..#/#.#.#/#..##/#..##/#...#","O":".###./#...#/#...#/#...#/#...#/#...#/.###.","P":"####./#...#/#...#/####./#..../#..../#....","Q":".###./#...#/#...#/#...#/#...#/#..#./.####","R":"####./#...#/#...#/####./#..#./#..#./#...#","S":".###./#...#/#..../.###./....#/#...#/.###.","T":"#####/..#../..#../..#../..#../..#../..#..","U":"#...#/#...#/#...#/#...#/#...#/#...#/.###.","V":"#...#/...../...../.#.#./...../...../..#..","W":"#...#/#...#/...../..#../...../.#.#./.#.#.","X":"#...#/.#.#./.#.#./..#../.#.#./.#.#./#...#","Y":"#...#/.#.#./.#.#./..#../..#../..#../..#..","Z":"#####/...#./...#./..#../.#.../.#.../#####","-":"...../...../...../.###./...../...../.....",".":"...../...../...../...../...../..#../..#..","/":"....#/...#./...#./..#../.#.../.#.../#....",":":"...../..#../..#../..#../..#../...../.....","<":"...#./..#../.#.../#..../.#.../..#../...#.",">":"#..../.#.../...#./....#/...#./.#.../#....","+":"...../...../..#../.###./..#../...../.....","!":"..#../..#../..#../..#../..#../..#../..#..","#":".#.#./.#.#./#####/.#.#./#####/.#.#./.#.#.","%":"#...#/#..#./...#./..#../.#.../.#..#/#...#","_":"...../...../...../...../...../...../#####","=":"...../...../#####/...../#####/...../....."};
+test('X1 #11: every glyph of the decal font matches the reference table; 9 and 6 no longer read as S', () => {
+  const seg = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1e-12, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dy * t); };
+  const dist = (S, p) => Math.min(...S.flatMap((st) => (st.length === 1 ? [Math.hypot(p[0] - st[0][0], p[1] - st[0][1])] : st.slice(1).map((b, i) => seg(p, st[i], b)))));
+  const strokes = (ch) => textStrokes(ch).strokes.map((st) => st.map(([x, y]) => [x * 6, y * 6]));
+  for (const [ch, ref] of Object.entries(GLYPH_TABLE)) {
+    const S = strokes(ch), rows = [];
+    for (let y = 6; y >= 0; y--) { let r = ''; for (let x = 0; x < 5; x++) r += dist(S, [x, y]) < 0.3 ? '#' : '.'; rows.push(r); }
+    assert.equal(rows.join('/'), ref, `glyph ${ch}`);
+  }
+  // distinct at a fine raster (stroke 0.9 units wide): no two glyphs nearly the same, the look-alikes well apart
+  const fine = (ch) => { const S = strokes(ch), M = new Uint8Array(25 * 35); for (let y = 0; y < 35; y++) for (let x = 0; x < 25; x++) M[y * 25 + x] = dist(S, [x / 5 - 0.4, y / 5 - 0.4]) < 0.45 ? 1 : 0; return M; };
+  const iou = (a, b) => { let i = 0, u = 0; for (let q = 0; q < a.length; q++) { if (a[q] && b[q]) i++; if (a[q] || b[q]) u++; } return i / (u || 1); };
+  const F = Object.fromEntries(Object.keys(GLYPH_TABLE).map((c) => [c, fine(c)])), K = Object.keys(F);
+  for (let i = 0; i < K.length; i++) for (let j = i + 1; j < K.length; j++) assert.ok(iou(F[K[i]], F[K[j]]) < 0.91, `${K[i]} and ${K[j]} look alike`);
+  for (const [a, b] of [['9', 'S'], ['6', 'S'], ['5', 'S'], ['8', 'B'], ['2', 'Z'], ['1', 'I'], ['0', 'O'], ['6', 'G'], ['9', '8']]) assert.ok(iou(F[a], F[b]) < 0.86, `${a} vs ${b}: ${iou(F[a], F[b]).toFixed(3)}`);
+});

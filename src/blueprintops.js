@@ -65,7 +65,7 @@ export const BLUEPRINT_OPS = {
       const keep = r.proposals.filter(({ recipe, path }) => !drop.has(path.id ?? path.id_prefix) && (x.accept === true || (Array.isArray(x.accept) && x.accept.includes(recipe))));
       const expanded = acceptProposals(base, x.accept ? keep : r.proposals);
       const withMasses = ms.length ? { ...expanded, views: { ...expanded.views, top: { ...expanded.views.top, paths: [...(expanded.views.top?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.top.pts, depth: m.top.depth }))] }, side: { ...expanded.views.side, paths: [...(expanded.views.side?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.side.pts, depth: m.side.depth }))] } } } : expanded;
-      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
+      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(r.dropped ? { dropped_invalid: r.dropped } : {}), ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
       if (!x.accept) {
         const sh = a.sheet === false ? {} : sheetReply(this, a.name, withMasses, a);
         return { model: a.name, stored: false, expand: summary, ...(x.list ? { proposals: r.proposals.map(({ view, recipe, path }) => ({ view, recipe, ...path })) } : {}), ...sh, next: `look at the sheet (proposals drawn in); expand {..same, accept:true} stores them all, accept:["panel_lines", ..] only those recipes, drop:["<id>", ..] leaves some out, another seed gives another layout${ms.length ? `; masses: build_hull path:[${ms.map((m) => `"${m.id}"`).join(', ')}] with blend` : ''}` };
