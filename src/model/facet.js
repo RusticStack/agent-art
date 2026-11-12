@@ -82,8 +82,10 @@ function capFace(m, tex, P3, n, hard, holes3 = []) {
 }
 
 // ---------- facet ----------
+// default (no stations): a 1 m faceted block, so every builder builds with no options
+const DEF_STATIONS = [{ z: -16, points: [[0, 16], [12, 12], [16, 0], [12, -4], [0, -4]] }, { z: 16, points: [[0, 10], [8, 8], [12, 0], [8, -4], [0, -4]] }];
 function stationList(a) {
-  const st = a.stations;
+  const st = a.stations ?? DEF_STATIONS;
   if (!Array.isArray(st) || st.length < 2) throw new Error('facet needs stations: [{z, points:[[x,y],..]}, ..] (2 or more; points = the +x half from the top centre round to the bottom centre). Example: stations:[{z:-2, points:[[0,0.5],[0.8,0],[0,-0.4]]}, {z:2, points:[[0,0.2],[0.1,0],[0,-0.1]]}]');
   return st.map((s, k) => {
     const o = Array.isArray(s) ? { z: s[0], points: s[1] } : s;
@@ -237,8 +239,8 @@ function loopPoints(list, a, what) {
 }
 /** plate builder: a slab from an outline, chamfered rim, holes. */
 export function plate(a, ctx) {
-  let P = loopPoints(a.points, a, 'points');
-  const planar2 = a.points[0].length < 3;
+  let P = loopPoints(a.points ?? [[-16, -16], [16, -16], [16, 16], [-16, 16]], a, 'points'); // default: a 1 m square plate
+  const planar2 = !a.points || a.points[0].length < 3;
   // the normal: the outline's own, turned toward `toward`, or by rule (up; away from x = 0; front)
   let n = norm(newell(P));
   if (len(newell(P)) < 1e-9) throw new Error('plate points have no area (all on one line)');
