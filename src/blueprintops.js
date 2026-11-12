@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
-import { reviewBlueprint } from './model/bpreview.js';
+import { reviewBlueprint as reviewBp } from './model/bpreview.js';
+import { depthData, depthReview } from './model/bpsection.js';
 import { perspectiveOutlines } from './model/bpperspective.js';
 import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
@@ -41,6 +42,22 @@ function writeParts(engine, name, keep, made, extra = {}) {
   const parts = [...(def?.parts ?? []).filter(keep), ...made];
   if (!def) return engine.run('model_create', { name, style: 'smooth', class: 'fp_weapon', normals: 'flat', unwrap: false, parts, ...extra });
   return engine.run('model_update', { name, parts, ...extra });
+}
+/** HS1 (D): the 2D review plus the depth review (review:"depth" adds the per-part lateral table and generated top / front outlines). */
+function reviewBlueprint(bp, mode = true) {
+  const r = reviewBp(bp);
+  let N;
+  try { N = normBlueprint(bp); } catch { return r; }
+  if (!N.views.side) return r;
+  const dd = depthData(N, 'side'), warnings = depthReview(N, 'side');
+  return { ...r, depth: mode === 'depth' ? { ...dd, warnings } : { layering: dd.layering, warnings, more: 'review:"depth" adds the lateral extent per part and generated top / front outlines' } };
+}
+/** HS1 (D): depth layering of a build: distinct outer depth planes per region; a flat build is called out. */
+function layeringReply(N, views) {
+  if (!views.includes('side') || !N.views.side) return {};
+  const L = depthData(N, 'side').layering;
+  const flat = L.regions > 0 && (L.flat_regions > L.regions / 2 || L.planes_avg < 1.6);
+  return { depth: { planes_avg: L.planes_avg, flat_regions: `${L.flat_regions}/${L.regions}`, ...(flat ? { flat: 'most of the side shows one depth plane: give parts sections, a wrap, x spans at different depths or steps (blueprint {name, review:"depth"})' } : {}) } };
 }
 const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
@@ -110,7 +127,7 @@ export const BLUEPRINT_OPS = {
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
+      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review) } : {}) };
       const nextBuild = buildStep(bp, a.name);
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
@@ -120,7 +137,7 @@ export const BLUEPRINT_OPS = {
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
     const rep = withPlan(validate(def.blueprint), def.blueprint);
-    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}), next: rep.ok ? `${a.review ? 'act on the hints (send the blueprint again), or ' : ''}${buildStep(def.blueprint, a.name)}` : 'fix the problems (each names the path) and send the blueprint again' }; // K2: the next step
+    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint, a.review) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}), next: rep.ok ? `${a.review ? 'act on the hints (send the blueprint again), or ' : ''}${buildStep(def.blueprint, a.name)}` : 'fix the problems (each names the path) and send the blueprint again' }; // K2: the next step
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
   model_build_layers(a) {
@@ -133,7 +150,7 @@ export const BLUEPRINT_OPS = {
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
-    return { model: a.name, built: counts, parts: made.length, ...brief(r), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    return { model: a.name, built: counts, parts: made.length, ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {

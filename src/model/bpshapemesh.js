@@ -54,7 +54,7 @@ export function bpShape(a, ctx) {
   if (m.notes) out.notes = m.notes;
   return out;
 }
-function shapeMesh(a, ctx) {
+export function shapeMesh(a, ctx) {
   const view = a.view ?? 'side', ax = AX[view];
   if (!ax) throw new Error('bp_shape view must be "side", "top" or "front"');
   const pt2 = (q, w) => { if (!Array.isArray(q) || q.length < 2 || !fin(Number(q[0])) || !fin(Number(q[1]))) throw new Error(`bp_shape ${w} must be [[u, v], ..]`); return [Number(q[0]), Number(q[1])]; };

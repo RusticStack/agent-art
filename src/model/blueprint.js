@@ -9,6 +9,8 @@
 import { normFigure } from './figure.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
+import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops } from './bpsection.js';
+import { insetLoopSafe2 } from './layers.js';
 import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
@@ -69,24 +71,46 @@ export function selfCrossings(P, max = 3) {
 const bbox = (P) => { const u = P.map((p) => p[0]), v = P.map((p) => p[1]); return [Math.min(...u), Math.min(...v), Math.max(...u), Math.max(...v)]; };
 
 /** Normalised path: pts / holes expanded, depth as [d0, d1], defaults filled. Throws with the fix. */
-export function normPath(p, view, i, free = null) {
+export function normPath(p, view, i, free = null, defs = {}) {
   const where = `views.${view}.paths[${i}]${p && p.id ? ` ("${p.id}")` : ''}`;
   if (!p || typeof p !== 'object') throw new Error(`${where} must be an object {id, pts, op, depth, ..}`);
   if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw new Error(`${where}: id must be snake_case (letters, digits, _; starts with a letter), got ${JSON.stringify(p.id)}`);
   const op = p.op ?? 'add';
   if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below), "line" (linework), "decal" (crisp texture: lettering, stripes, markings) or "groove" (a seam channel on a hull skin); got ${JSON.stringify(p.op)}`);
+  // HS1: rods and stacks draw their own outline; x / x_at / x_w and side (no host) give the lateral span
+  let rs = null;
+  if (p.rod !== undefined || p.stack !== undefined) {
+    if (p.rod !== undefined && p.stack !== undefined) throw new Error(`${where}: give rod or stack, not both`);
+    if (op !== 'add') throw new Error(`${where}: rod and stack are add paths`);
+    rs = rodStack(p, where);
+    if (p.pts === undefined) p = { ...p, pts: rodOutline(rs) };
+  }
+  const lat = lateralDepth(p, view, where);
+  if (lat) {
+    const { side: _s, x: _x, x_at: _xa, x_w: _xw, ...rest } = p;
+    p = { ...(p.side !== undefined && p.on === undefined && p.through_to === undefined && p.proud === undefined && p.sunk === undefined ? rest : { ...rest, side: p.side }), depth: lat.depth, ...(lat.mirror ? { mirror: true } : {}) };
+  }
+  if (rs) { const d = p.depth, m = fin(d) ? 0 : Array.isArray(d) && d.every(fin) ? (d[0] + d[1]) / 2 : 0; p = { ...p, depth: [m - rs.R, m + rs.R] }; }
+  const sections = normSections(p.sections, where, p.wall);
+  const wrap = normWrap(p.wrap, where);
+  if (sections && wrap) throw new Error(`${where}: a wrap takes its section from its core; leave sections out`);
+  if ((sections || wrap) && (p.profile !== undefined || p.taper !== undefined || p.revolve)) throw new Error(`${where}: sections / wrap replace profile, taper and revolve; use one of them`);
+  if (p.section_of !== undefined && (view !== 'front' || typeof p.section_of !== 'string')) throw new Error(`${where}: section_of:"<side path id>" is for front-view paths (the drawn outline becomes that side part's cross-section)`);
   const pts = expandPts(p.pts, `${where}.pts`);
   if (pts.length < (op === 'groove' && p.open === true ? 2 : 3)) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
   const holes = (p.holes ?? []).map((h, k) => expandPts(h, `${where}.holes[${k}]`));
   const rv = p.revolve !== undefined && p.revolve !== false && p.revolve !== null;
   // W3d: a part placed on a host (on / through_to) or trimming another view's part (intersect) may leave depth out
   const placed = p.on !== undefined || p.through_to !== undefined;
-  let depth = p.depth ?? (op === 'line' || op === 'decal' || rv ? 0 : placed || free?.has(p.id) ? null : undefined);
+  let depth = p.depth ?? (op === 'line' || op === 'decal' || rv ? 0 : placed || free?.has(p.id) || sections || p.section_of !== undefined ? null : undefined);
+  if (wrap) depth = null; // HS1: a wrap's lateral extent comes from its core (resolveSections)
   if (fin(depth)) depth = [-depth / 2, depth / 2];
   if (placed && op !== 'line' && op !== 'decal' && !rv && p.through_to === undefined) depth = null;
   if (depth !== null && (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] < depth[0])) throw new Error(`${where}: depth must be [d0, d1] (metres along the view axis, d0 <= d1) or one width w (= [-w/2, w/2])`);
   if (depth !== null && op !== 'line' && op !== 'decal' && !rv && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
-  const bevel = p.bevel ?? 0, round = p.round ?? 0;
+  // HS1 (E): edge = {w, segments} on the path, or the blueprint's edge as the default bevel of every path without one
+  const edge = normEdge(p.edge ?? (p.bevel === undefined && op !== 'line' && op !== 'decal' && op !== 'groove' ? defs.edge : undefined), where);
+  const bevel = p.bevel ?? edge?.w ?? 0, round = p.round ?? 0;
   if (!fin(bevel) || bevel < 0) throw new Error(`${where}: bevel must be a rim chamfer >= 0 (metres)`);
   if (!fin(round) || round < 0 || round > 1) throw new Error(`${where}: round must be 0..1 (0 = slab, 1 = fully rounded section)`);
   const shade = p.shade ?? 'auto';
@@ -113,7 +137,7 @@ export function normPath(p, view, i, free = null) {
   if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
   const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
@@ -126,16 +150,81 @@ export function normBlueprint(bp0) {
   // W3d: paths that trim another view's part (intersect) may leave their depth out
   const free = {};
   for (const body of Object.values(bp.views)) for (const p of (Array.isArray(body) ? body : body?.paths) ?? []) for (const w of p && p.intersect ? [].concat(p.intersect) : []) (free[w] ??= new Set()).add(p.id);
+  for (const p of (Array.isArray(bp.views.front) ? bp.views.front : bp.views.front?.paths) ?? []) if (p && typeof p.section_of === 'string') (free.side ??= new Set()).add(p.section_of); // HS1: the side part of a front section
+  const defs = { edge: normEdge(bp.edge, 'blueprint') }; // HS1 (E): the model-level edge bevel
   for (const [v, body] of Object.entries(bp.views)) {
     if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')}`);
     const list = Array.isArray(body) ? body : body?.paths;
     if (!Array.isArray(list)) throw new Error(`blueprint views.${v} must be {paths:[..]}`);
-    const P = list.map((p, i) => normPath(p, v, i, free[v]));
+    const P = list.map((p, i) => normPath(p, v, i, free[v], defs));
     for (const p of P) { const k = `${v}:${p.id}`; if (ids.has(k)) throw new Error(`blueprint views.${v}: id "${p.id}" is used twice (ids are unique per view; the same id in two views means the same part)`); ids.add(k); }
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
+  bindSections(views); // HS1: front-view sections bound to side parts, lateral extents from sections
   resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
+  wrapDepths(views); // HS1: a wrap's lateral extent from its core
   return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats };
+}
+/** HS1: the normalised depth / section fields of a path (only the ones it uses). */
+function hsFields(p, where, { sections, wrap, rs, edge, holes, auto }) {
+  const out = {};
+  if (sections) out.sections = sections;
+  if (wrap) out.wrap = wrap;
+  if (rs) out.rs = rs;
+  if (edge && edge.segments > 1) out.edgeSeg = edge.segments;
+  if (auto) out.edgeAuto = true;
+  const frame = normFrame(p.frame, where, holes), staged = normStaged(p.staged, where);
+  if ((frame || staged) && (p.op ?? 'add') !== 'add') throw new Error(`${where}: frame and staged are for add paths`);
+  if (frame && (sections || wrap || rs || p.revolve)) throw new Error(`${where}: frame builds its own rails; leave sections / wrap / rod / revolve out`);
+  if (frame) out.frame = frame;
+  if (staged) out.staged = staged;
+  if (p.section_of !== undefined) {
+    if (p.at !== undefined && !(fin(p.at) && p.at >= 0 && p.at <= 1)) throw new Error(`${where}: at must be 0..1 (where along the side part this section sits)`);
+    out.sec = { of: p.section_of, at: p.at, u: p.u, fit: p.fit, soft: p.soft, hard: p.hard };
+  }
+  return out;
+}
+/**
+ * HS1 (B): front-view paths with section_of become cross-sections of their side part (absolute x and y; trimmed by
+ * the side outline); a sectioned part with no depth takes its lateral extent from its sections.
+ */
+function bindSections(views) {
+  for (const q of views.front ?? []) {
+    if (!q.sec) continue;
+    const host = (views.side ?? []).find((s) => s.id === q.sec.of && (s.op === 'add' || s.op === 'cut'));
+    if (!host) throw new Error(`views.front "${q.id}": section_of "${q.sec.of}" is not an add or cut path in the side view`);
+    if (host.revolve || host.wrap) throw new Error(`views.front "${q.id}": section_of "${q.sec.of}": that part is revolved or a wrap; draw sections on a plain part`);
+    const s = normSections([{ pts: q.pts, at: q.sec.at, u: q.sec.u, fit: q.sec.fit === true, soft: q.sec.soft, hard: q.sec.hard, _absX: true }], `views.front "${q.id}"`)[0];
+    host.sections = [...(host.sections ?? []), s];
+    q.shaper = true;
+    const us = host.pts.map((z) => z[0]);
+    q.depth = [Math.min(...us), Math.max(...us)];
+  }
+  for (const P of Object.values(views)) for (const p of P) if (p.wrap && !p.depth) p.depth = [-0.001, 0.001]; // set by wrapDepths
+  for (const [v, P] of Object.entries(views)) for (const p of P) {
+    if (!p.sections) continue;
+    if (p.depth && p.cx === undefined) { p.cx = (p.depth[0] + p.depth[1]) / 2; continue; }
+    if (p.depth || p._place) { if (p._place) p._place.w = Math.max(...p.sections.map((s) => s.w ?? 0)) || p._place.w; continue; }
+    let lo = Infinity, hi = -Infinity;
+    for (const s of p.sections) {
+      const xs = s.pts ? (s.open ? [...s.pts.map((z) => z[0] - s.wall), ...s.pts.map((z) => z[0] + s.wall)] : s.pts.map((z) => z[0])) : fin(s.w) ? [-s.w / 2, s.w / 2] : null;
+      if (!xs) throw new Error(`views.${v} "${p.id}": section shape "${s.shape}" needs w (its lateral width) when the path has no depth / x`);
+      lo = Math.min(lo, ...xs); hi = Math.max(hi, ...xs);
+    }
+    p.cx = 0;
+    p.depth = [lo, hi];
+  }
+}
+/** HS1 (C): a wrap's depth = its core's lateral extent grown by gap + t (after the core is placed). */
+function wrapDepths(views) {
+  for (const [v, P] of Object.entries(views)) for (const p of P) {
+    if (!p.wrap) continue;
+    const core = P.find((q) => q.id === p.wrap.over && q.op === 'add' && q !== p);
+    if (!core) throw new Error(`views.${v} "${p.id}": wrap over "${p.wrap.over}" is not another add path in the ${v} view`);
+    if (core.wrap) throw new Error(`views.${v} "${p.id}": wrap over "${core.id}": that part is a wrap itself; wrap the core`);
+    const R = wrapRings(p, core, p.wrap.gap, p.wrap.gap + p.wrap.t), xs = R.flatMap((r) => r.loop.map((z) => z[0]));
+    p.depth = [Math.min(...xs), Math.max(...xs)];
+  }
 }
 /** Validation report: counts and problems (each with the path id and the fix). */
 export function validate(bp) {
@@ -155,7 +244,7 @@ export function validate(bp) {
       p.holes.forEach((h, k) => { if (!inside(h[0], p.pts)) problems.push(`${v} "${p.id}": hole ${k} is not inside the outline`); });
       const t = p.depth[1] - p.depth[0];
       if (t > 20) problems.push(`${v} "${p.id}": depth ${t} m looks wrong (metres)`);
-      if (p.op === 'add' && p.bevel > t / 2) problems.push(`${v} "${p.id}": bevel ${p.bevel} m is more than half the depth (${t} m); make it smaller`);
+      if (p.op === 'add' && p.bevel > t / 2 && !p.edgeAuto && !p.sections && !p.wrap) problems.push(`${v} "${p.id}": bevel ${p.bevel} m is more than half the depth (${t} m); make it smaller`);
       if (p.op === 'cut') {
         const below = P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k)) && overlaps(q, p));
         if (!below.length) problems.push(`${v} "${p.id}": a cut with nothing below it (no earlier add path overlaps it): give it a higher layer than the part it cuts`);
@@ -271,9 +360,102 @@ function tiltedPlate(p, view, mats) {
   if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
   return part;
 }
+// ---------- HS1: sections, wraps, frames, rods / stacks, staged recesses ----------
+const MIRROR = { side: 'x', top: 'y', front: 'z' };
+const wide = (d, k = 0.05) => [d[0] - k, d[1] + k];
+/** A sectioned path -> one bp_loft part (trimmed by its outline when the outline is not one vertical run everywhere). */
+function loftPart(p, view, mats) {
+  const { rings, soft, trim } = sectionRings(p, p.bevel);
+  const part = { type: 'bp_loft', view, rings: ringRows(rings), tag: p.id };
+  if (soft.some(Boolean)) part.soft = soft.map(Number);
+  if (trim) { const xs = rings.flatMap((r) => r.loop.map((q) => q[0])); part.fit = [{ view, points: p.pts, ...(p.holes.length ? { holes: p.holes } : {}), depth: wide([Math.min(...xs), Math.max(...xs)]) }]; }
+  if (p.mirror) part.mirror = MIRROR[view];
+  if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
+  return part;
+}
+/** One plain plate from an outline, holes and a depth span (the path's bevel, edge segments, shade, mirror, material). */
+function slab(p, view, mats, pts, holes, depth, bevel = p.bevel) {
+  const M = MAP[view], t = depth[1] - depth[0];
+  const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: pts.map(M.pt), at: M.at((depth[0] + depth[1]) / 2), tag: p.id };
+  if (holes.length) part.holes = holes.map((h) => h.map(M.pt));
+  if (bevel > 0) part.chamfer = { w: Math.min(bevel, halfWidth(pts) * 0.8, t * 4), h: Math.min(bevel, t / 2 - 1e-6) };
+  if (p.edgeSeg > 1 && part.chamfer) part.rim_segments = p.edgeSeg;
+  if (p.shade === 'flat') part.normals = 'flat';
+  if (p.mirror) part.mirror = MIRROR[view];
+  return { ...part, ...materialFields(p.material, mats) };
+}
+/** Parts of a wrap, frame, rod or stack path, or null for any other path. */
+function hsParts(p, view, mats, P) {
+  if (p.wrap) {
+    const core = P.find((q) => q.id === p.wrap.over && q.op === 'add' && q !== p), W = p.wrap;
+    const mk = (a, b, pts, cham) => {
+      const rings = wrapRings({ ...p, pts }, core, a, b, cham), xs = rings.flatMap((r) => r.loop.map((q) => q[0]));
+      return { type: 'bp_loft', view, rings: ringRows(rings), fit: [{ view, points: pts, ...(p.holes.length ? { holes: p.holes } : {}), depth: wide([Math.min(...xs), Math.max(...xs)]) }], tag: p.id, ...materialFields(p.material, mats) };
+    };
+    if (W.edge === 'step') {
+      const ip = insetLoopSafe2(p.pts, W.step), ok = ip.length >= 3 && Math.abs(area2(ip)) > Math.abs(area2(p.pts)) * 0.05 && Math.sign(area2(ip)) === Math.sign(area2(p.pts));
+      return ok ? [mk(W.gap, W.gap + W.t / 2, p.pts, 0), { ...mk(W.gap + W.t / 2 - 0.0001, W.gap + W.t, ip, 0), sub: 'step' }] : [mk(W.gap, W.gap + W.t, p.pts, 0)];
+    }
+    return [mk(W.gap, W.gap + W.t, p.pts, W.edge === 'chamfer' ? W.t * 0.6 : 0)];
+  }
+  if (p.frame) {
+    const F = p.frame, d = p.depth, mid = (d[0] + d[1]) / 2, t = d[1] - d[0], bev = F.bevel ?? p.bevel;
+    const pts = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts;
+    const ring = insetLoop(pts, F.w);
+    if (!ring) throw new Error(`path "${p.id}": frame w ${F.w} m is too wide for the outline; make it smaller`);
+    const grown = p.holes.map((h) => insetLoop(h, -F.inner_w) ?? h);
+    const it = F.inner === undefined ? t : fin(F.inner) ? F.inner : F.inner[1] - F.inner[0];
+    const idep = F.inner === undefined ? d : fin(F.inner) ? [mid - F.inner / 2, mid + F.inner / 2] : F.inner;
+    const out = [slab(p, view, mats, pts, [ring], d, bev)];
+    p.holes.forEach((h, k) => out.push({ ...slab(p, view, mats, grown[k], [h], idep, bev), sub: `inner${k}` }));
+    const web = F.web ?? Math.min(t, it) * 0.5;
+    if (web > 0) {
+      const wo = insetLoop(pts, Math.max(0, F.w - 0.0005)) ?? ring, wh = p.holes.map((h) => insetLoop(h, -Math.max(0, F.inner_w - 0.0005)) ?? h);
+      out.push({ ...slab(p, view, mats, wo, wh, [mid - web / 2, mid + web / 2], 0), sub: 'web' });
+    }
+    return out;
+  }
+  if (p.rs) {
+    const mid = (p.depth[0] + p.depth[1]) / 2, f = TO3[view], out = [];
+    const smooth = p.shade !== 'flat';
+    p.rs.segs.forEach((g, k) => {
+      const tube = (a, b, r, extra = {}) => ({ type: 'tube', from: f(mid, ...a), to: f(mid, ...b), r, caps: g.caps !== false, tag: p.id, ...materialFields(p.material, mats), ...(p.mirror ? { mirror: MIRROR[view] } : {}), ...extra });
+      const round = { normals: smooth ? 'smooth' : 'flat', ...(smooth ? { crease: p.crease ?? 50 } : {}) };
+      if (g.kind === 'hex') out.push({ ...tube(g.a, g.b, g.r, { sides: 6, normals: 'flat' }), sub: `s${k}` });
+      else if (g.kind === 'cone') out.push({ ...tube(g.a, g.b, g.r, { sides: g.sides ?? 16, r_end: Math.max(g.r2, 1e-4), ...round }), sub: `s${k}` });
+      else if (g.kind === 'knurl') { // a core with raised rings: reads as a knurled grip at any distance
+        const l = Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]), n = Math.max(2, Math.min(24, Math.round(l / Math.max(g.r * 0.45, 0.001))));
+        out.push({ ...tube(g.a, g.b, g.r * 0.9, { sides: g.sides ?? 16, ...round }), sub: `s${k}` });
+        for (let j = 0; j < n; j++) { const t0 = (j + 0.2) / n, t1 = (j + 0.8) / n, at = (t) => [g.a[0] + (g.b[0] - g.a[0]) * t, g.a[1] + (g.b[1] - g.a[1]) * t]; out.push({ ...tube(at(t0), at(t1), g.r, { sides: g.sides ?? 16, normals: 'flat' }), sub: `s${k}_${j}` }); }
+      } else out.push({ ...tube(g.a, g.b, g.r, { sides: g.sides ?? 16, ...round }), sub: `s${k}` });
+    });
+    return out;
+  }
+  return null;
+}
+/** HS1 (C): the cutters of a staged recess: each stage pulled in from the one before and sunk deeper (through = a window). */
+function stagedCutters(p, view, id, mats) {
+  const M = MAP[view], base = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, t = p.depth[1] - p.depth[0];
+  const faces = [p.depth[1]];
+  if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
+  const out = [], S = stageLoops(base, p.staged);
+  for (const f of faces) {
+    const s = f >= 0 ? 1 : -1;
+    S.forEach(({ loop, depth }, k) => {
+      const through = depth >= t - 1e-9, dd = through ? t + 0.004 : depth;
+      out.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: loop.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_stage${k}`, ...cutTone(p, mats) });
+      if (k === S.length - 1 && !through && p.staged.material) {
+        const fl = insetLoop(loop, 0.0002);
+        if (fl) out.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_stage_floor${s > 0 ? '' : '_b'}`, ...materialFields(p.staged.material, mats), ...(p.group ? { parent: p.group } : {}) });
+      }
+    });
+  }
+  return out;
+}
 /** The plate part of one add / cut path (a revolve part for a revolved path). */
 function plateOf(p, view, mats) {
   if (p.revolve) return revolveOf(p, view, mats);
+  if (p.sections) return loftPart(p, view, mats); // HS1: cross-sections along the length
   if (p.profile || p.taper || p.fit) { // W3d: a shaped volume (profile across the depth, taper, other views)
     const ptsOf = (q) => (q.gap > 0 ? insetLoop(q.pts, q.gap / 2) ?? q.pts : q.pts), holesOf = (q) => q.holes.map((h) => (q.gap > 0 ? insetLoop(h, -q.gap / 2) ?? h : h));
     const part = shapePart(p, view, ptsOf, holesOf);
@@ -292,6 +474,7 @@ function plateOf(p, view, mats) {
     part.chamfer = { w: Math.min(r, maxW, t * 4), h: Math.min(r, t / 2 - 1e-6) };
     part.rim_segments = Math.max(2, Math.min(6, Math.ceil(p.round * 5)));
   } else if (p.bevel > 0) part.chamfer = { w: Math.min(p.bevel, maxW, t * 4), h: Math.min(p.bevel, t / 2 - 1e-6) };
+  if (p.edgeSeg > 1 && !(p.round > 0) && part.chamfer) part.rim_segments = p.edgeSeg; // HS1 (E): a rounded edge
   if (p.steps) part.layers = p.steps.map((s) => ({ inset: s.inset, rise: s.rise ?? t * 0.12, ...(s.material ? { color: materialFields(s.material, mats).color } : {}) }));
   const smooth = p.shade === 'smooth' || (p.shade === 'auto' && p.round >= 0.35);
   if (smooth) Object.assign(part, { hard: false, normals: 'smooth', crease: p.crease ?? (p.round >= 0.35 ? 60 : 40) });
@@ -330,7 +513,10 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
       counts.add++;
       const id = `${view === 'side' ? '' : `${view}_`}${p.id}`;
       addId.set(p, id);
-      parts.push({ ...plateOf(p, view, mats), id, ...groupFields(p.group) });
+      const hs = hsParts(p, view, mats, P); // HS1: wraps, frames, rods and stacks build several parts
+      if (hs) hs.forEach(({ sub, ...q }, k) => parts.push({ ...q, id: k ? `${id}_${sub ?? k}` : id, ...(k ? (p.group ? { parent: p.group } : {}) : groupFields(p.group)) }));
+      else parts.push({ ...plateOf(p, view, mats), id, ...groupFields(p.group) });
+      if (p.staged && !p.revolve) { const cs = stagedCutters(p, view, id, mats); parts.push(...cs); counts.cutters += cs.length; }
       if (p.pocket && !p.revolve) { // W3c: a recess inset from the rim, cut into the outer face(s), optional floor material
         const inner = insetLoop(p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, p.pocket.inset);
         if (inner) {
