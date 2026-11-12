@@ -156,7 +156,7 @@ export function normBlueprint(bp0) {
   for (const p of (Array.isArray(bp.views.front) ? bp.views.front : bp.views.front?.paths) ?? []) if (p && typeof p.section_of === 'string') (free.side ??= new Set()).add(p.section_of); // HS1: the side part of a front section
   const defs = { edge: normEdge(bp.edge, 'blueprint') }; // HS1 (E): the model-level edge bevel
   for (const [v, body] of Object.entries(bp.views)) {
-    if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')}`);
+    if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')} (and back: drawn from behind, folded into front)`); // K3: back is a view now
     const list = Array.isArray(body) ? body : body?.paths;
     if (!Array.isArray(list)) throw new Error(`blueprint views.${v} must be {paths:[..]}`);
     const P = list.map((p, i) => normPath(p, v, i, free[v], defs));

@@ -39,7 +39,11 @@ test('blueprint data: arcs expand, depth normalises, errors name the path and th
   assert.deepEqual(N.views.side.map((p) => p.id).slice(-1), ['window'], 'build order by layer');
   assert.throws(() => normBlueprint({ views: { side: { paths: [{ id: 'Bad Id', pts: [[0, 0], [1, 0], [0, 1]], depth: 1 }] } } }), /snake_case/);
   assert.throws(() => normBlueprint({ views: { side: { paths: [{ id: 'a', pts: [[0, 0], [1, 0], [0, 1]], depth: [1, 0] }] } } }), /d0 <= d1/);
-  assert.throws(() => normBlueprint({ views: { back: { paths: [] } } }), /views are side, top, front/);
+  assert.throws(() => normBlueprint({ views: { left: { paths: [] } } }), /views are side, top, front \(and back/);
+  // K3 (C8): back is a view drawn from behind; it is folded into front (x mirrored) instead of being refused
+  const B = normBlueprint({ views: { back: { paths: [{ id: 'plate', pts: [[0.1, 0], [0.3, 0], [0.3, 0.2]], depth: 0.02 }] } } });
+  assert.ok(B.views.front && B.views.front.some((p) => p.id === 'plate'), 'the back path lands in the front view');
+  assert.ok(B.views.front.find((p) => p.id === 'plate').pts.every((q) => q[0] <= 0), 'x mirrored (the drawing\'s right is the figure\'s right)');
   const v = validate({ views: { side: { paths: [{ id: 'bow', pts: [[0, 0], [1, 1], [1, 0], [0, 1]], depth: 0.1 }, { id: 'c', op: 'cut', pts: [[5, 5], [6, 5], [6, 6]], depth: 0.1 }] } } });
   assert.equal(v.ok, false);
   assert.match(v.problems.join(' '), /"bow": edges .* cross/);
