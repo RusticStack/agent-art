@@ -114,8 +114,10 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
     assert.ok(c.materials.length <= 12, `${preset}: ${c.materials.length} materials ${c.materials.join(' ')}`);
     const cr = e.run('asset_critique', { name: `tz_${preset}` });
     assert.ok(!(cr.issues || []).some((x) => x.id === 'style' && x.measure?.kind === 'materials'), `${preset}: no materials finding`);
-    // a ground part never keeps a plain material next to the paving strip of the same colour
-    for (const m of c.materials) if (/_pave$/.test(m)) assert.ok(!c.materials.includes(m.replace(/_pave$/, '')), `${preset}: ${m} has a plain twin`);
+    // a ground part at paving level never keeps a plain material next to the paving strip of the same colour (D: what lies under water, the pool, keeps its own)
+    const dry = e.run('model_create', { ...create, parts: create.parts.filter((p) => p.type !== 'pool'), name: `tz_dry_${preset}`, project: `p_${preset}`, unwrap: false });
+    for (const m of dry.materials) if (/_pave$/.test(m)) assert.ok(!dry.materials.includes(m.replace(/_pave$/, '')), `${preset}: ${m} has a plain twin`);
+    assert.ok(c.materials.filter((m) => /_pave$/.test(m) && c.materials.includes(m.replace(/_pave$/, ''))).length <= 1, `${preset}: only the pool keeps a plain twin: ${c.materials.join(' ')}`);
   }
   // a non-ground part of the same colour keeps its plain material (no polygon offset on a wall)
   const r = e.run('model_create', { name: 'tz_wall', style: 'smooth', class: 'structure', overwrite: true, unwrap: false, parts: [
@@ -125,6 +127,30 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
   ] });
   assert.ok(r.materials.includes('color__6b727b') && r.materials.includes('color__6b727b_pave'), r.materials.join(' '));
   assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
+});
+
+// ---------- D: the strip material (polygon offset -4 steps) is never put on what lies under water or under a plate ----------
+test('F2.D a pool floor or a platform top under a plate keeps its plain material (no polygon offset); an edge at paving level still shares the strip', () => {
+  const e = new Engine({ home: tmp() });
+  const C = '#3b4048', paving = { type: 'paving', shape: 'circle', r: 6, color: '#c9c6bf', line: C, pattern: 'grid' };
+  const run = (name, parts) => {
+    const c = e.run('model_create', { name, style: 'smooth', class: 'structure', unwrap: false, overwrite: true, parts });
+    const g = parseGLB(fs.readFileSync(e.run('model_export', { name }).file));
+    return { names: c.materials, pave: Object.fromEntries(g.json.materials.map((m) => [m.name, m.extras?.pave ?? 0])) };
+  };
+  // the strips of the paving are level 2; a pool of the same colour keeps a plain material next to them
+  const pool = run('d_pool', [paving, { type: 'pool', shape: 'circle', r: 2, color: C, band: C, at: [10, 0, 0] }]);
+  assert.equal(pool.pave.color__3b4048_pave, 2);
+  assert.equal(pool.pave.color__3b4048, 0, `the pool floor is plain: ${pool.names.join(' ')}`);
+  // the same for a fountain basin and a channel
+  const wet = run('d_wet', [paving, { type: 'fountain', r: 2, at: [10, 0, 0], water_color: C, band: C }, { type: 'channel', path: [[0, 0, 8], [6, 0, 8]], w: 0.8, color: C, at: [0, 0, 8] }]);
+  assert.equal(wet.pave.color__3b4048, 0, wet.names.join(' '));
+  // a platform whose top has the strip colour lies under the plate: plain; only its edge in that colour takes the strip
+  const top = run('d_top', [paving, { type: 'platform', shape: 'circle', r: 6, color: C, edge_color: C }]);
+  assert.equal(top.pave.color__3b4048, 0, `the platform top is under the plate: ${top.names.join(' ')}`);
+  const edge = run('d_edge', [paving, { type: 'platform', shape: 'circle', r: 6, edge_color: C }]);
+  assert.ok(!edge.names.includes('color__3b4048') && edge.pave.color__3b4048_pave === 2, `the edge shares the strip: ${edge.names.join(' ')}`);
+  // no extra cost on the styled terrace of the help: still 12 materials (test F2.5)
 });
 
 // ---------- A: a name is a claim, checked against the size of the thing ----------
