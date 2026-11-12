@@ -18,6 +18,7 @@ export default {
     style: { enum: ['pixel', 'smooth'] },
     replace: { type: 'boolean' },
     project: { type: 'string' },
+    preview: { type: 'boolean' },
   },
   required: ['name', 'archetype'],
   help: 'options / design / vary: models from archetypes (art_help {topic:"3d", section:"design"}).',

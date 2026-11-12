@@ -305,17 +305,12 @@ function build(F, P, ch, D) {
     // prongs and core never touch: core 0.22, prongs 0.2 of the mount radius, a gap between
     const bl = Math.max(0.01, 0.3 * rest), m = D.mountR, cr = Math.max(0.002, 0.22 * m), pr = Math.max(0.003, Math.min(0.18 * er, 0.2 * m)), off = Math.max(Math.min(0.62 * er, 0.8 * m - pr), cr + pr + 0.0012);
     const bw = 2 * Math.max(0.8 * m, off + pr + 0.001), bh = Math.max(1.2 * m, 2 * pr + 0.004), pl = Math.max(0.012, rest - bl);
-    if (F.style?.styled) {
-      // in a styled project the block and its two tines are ONE fork (a top-view outline, 2 prongs thick):
-      // one part, one name, and one detail where three would be
+    {
+      // the block and its two tines are ONE fork (a top-view outline, 2 prongs thick), styled or not (A2: one
+      // physical form, one part): one name, and one detail where three would be
       const t = Math.max(2 * pr, 0.55 * bh), z0f = zh, z1f = zh + bl, z2f = z1f + pl, q = 0.6 * pr, rr = { r: Math.min(0.4 * pr, 0.002) };
       const pts = [[-bw / 2, z0f], [bw / 2, z0f], [bw / 2, z1f, rr], [off + pr, z1f], [off + q, z2f, rr], [off - q, z2f, rr], [off - pr, z1f, rr], [-(off - pr), z1f, rr], [-(off - q), z2f, rr], [-(off + q), z2f, rr], [-(off + pr), z1f], [-bw / 2, z1f, rr]];
       F.part({ type: 'shape', name: 'emitter', plane: 'xz', points: pts, d: t, at: [0, ye - t / 2, 0] }, { kind: 'trim', tier: 'large', thin: Math.min(t, 2 * pr) });
-    } else {
-      F.block('emitter', { w: bw, h: bh, d: bl, at: [0, ye - bh / 2, zh + bl / 2], kind: 'trim', tier: 'large' });
-      // the two prongs are one part (mirrored: one name to edit or recolour)
-      F.round('emitter_prongs', { from: [off, ye, zh + bl], axis: 'z', r: pr, r_top: 0.6 * pr, len: pl, kind: 'frame' });
-      F.mirror('emitter_prongs');
     }
     F.round('emitter_core', { from: [0, ye, zh + bl], axis: 'z', r: cr, len: 0.006, kind: 'light', tier: 'small' });
   }

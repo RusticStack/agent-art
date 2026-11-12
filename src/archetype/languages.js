@@ -25,7 +25,8 @@
 //   detail   forms per size tier (D10): {large, medium, small}, 0 = none, 3 = dense (small = fasteners,
 //            ribs, vents; medium = plates, guards, lights; large = the housing breaks themselves)
 //   roles    surface role of each kind of form: shell, lower, frame, grip, control, trim, detail, glass,
-//            light, recess, hazard (the archetype names the kind; the language picks the role)
+//            light, recess, hazard; weapons (A2) add barrel, mag, rail, furniture (stock, lower frame) and
+//            switch (levers and knobs that are not the line's accent) (the archetype names the kind; the language picks the role)
 //   finish   material preset per role (PBR roughness / metalness through art_model's material presets)
 import { ROLES, SCHEMES, SCHEME_NAMES } from '../shipkit.js';
 
@@ -57,7 +58,7 @@ export const LANGUAGES = {
     join: 'stepped',
     profile: { post: 'chamfer', cap: 'chamfer', foot: 'frustum', front: 'bands' },
     detail: { large: 2, medium: 2, small: 1 },
-    roles: { shell: 'base', lower: 'secondary', frame: 'secondary', grip: 'dark', control: 'accent', trim: 'trim', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning' },
+    roles: { shell: 'base', lower: 'secondary', frame: 'secondary', grip: 'dark', control: 'accent', trim: 'trim', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'secondary', rail: 'trim', furniture: 'secondary', switch: 'trim' },
     finish: { base: 'painted_metal', secondary: 'painted_metal', accent: 'painted_metal', trim: 'rubber', ...FINISH },
   },
   rounded: {
@@ -73,7 +74,7 @@ export const LANGUAGES = {
     join: 'blended',
     profile: { post: 'round', cap: 'pillow', foot: 'dome', front: 'well' },
     detail: { large: 1, medium: 1, small: 0 },
-    roles: { shell: 'base', lower: 'base', frame: 'secondary', grip: 'secondary', control: 'accent', trim: 'secondary', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning' },
+    roles: { shell: 'base', lower: 'base', frame: 'secondary', grip: 'secondary', control: 'accent', trim: 'secondary', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'secondary', rail: 'secondary', furniture: 'secondary', switch: 'secondary' },
     finish: { base: 'plastic', secondary: 'plastic', accent: 'plastic', trim: 'rubber', ...FINISH },
   },
   industrial: {
@@ -89,7 +90,7 @@ export const LANGUAGES = {
     join: 'clamped',
     profile: { post: 'channel', cap: 'plate', foot: 'pad', front: 'bolted' },
     detail: { large: 2, medium: 3, small: 3 },
-    roles: { shell: 'base', lower: 'secondary', frame: 'trim', grip: 'dark', control: 'accent', trim: 'metal', detail: 'metal', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning' },
+    roles: { shell: 'base', lower: 'secondary', frame: 'trim', grip: 'dark', control: 'accent', trim: 'metal', detail: 'metal', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'secondary', rail: 'trim', furniture: 'trim', switch: 'metal' },
     finish: { base: 'painted_metal', secondary: 'painted_metal', accent: 'painted_metal', trim: 'bare_metal', ...FINISH },
   },
   sleek: {
@@ -105,7 +106,7 @@ export const LANGUAGES = {
     join: 'blended',
     profile: { post: 'lens', cap: 'swept', foot: 'blade', front: 'reveal' },
     detail: { large: 1, medium: 1, small: 0 },
-    roles: { shell: 'base', lower: 'base', frame: 'base', grip: 'dark', control: 'accent', trim: 'accent', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning' },
+    roles: { shell: 'base', lower: 'base', frame: 'base', grip: 'dark', control: 'accent', trim: 'accent', detail: 'secondary', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'dark', rail: 'secondary', furniture: 'dark', switch: 'secondary' },
     finish: { base: 'painted_metal', secondary: 'painted_metal', accent: 'painted_metal', trim: 'rubber', ...FINISH },
   },
 };

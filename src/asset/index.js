@@ -80,10 +80,16 @@ export const ASSET_TOOL = {
   // (the loop, fix kinds and options are in the help topic: the tool list stays short)
   description: `On art_model models: ${ACTIONS.map((a) => a.summary).filter(Boolean).join('; ')}. art_help {topic:"asset"}.`,
   inputSchema: inputSchema(),
-  run: (call, a) => {
+  run: async (call, a) => {
     const spec = validate(a);
     const { action, ...rest } = a;
-    return call(spec.op, rest);
+    const r = await call(spec.op, rest);
+    // design preview:true: the reply carries an image (the three.js view the op names: a 3/4 view, plus a
+    // first-person view from behind the grip for a weapon)
+    if (!r?.preview_views) return r;
+    const { preview_views: views, ...reply } = r;
+    const v = await call('model_preview', { name: a.name, renderer: 'three', views, size: 360 });
+    return { ...reply, image: v.image, views: v.views };
   },
 };
 

@@ -6,6 +6,10 @@ export default {
   summary: '',
   params: {
     archetype: { type: 'string' },
+  },
+  // (detail:true, every number and constraint explained, is a checked extra kept out of the tool schema:
+  // art_help {topic:"3d", section:"design"})
+  extra: {
     detail: { type: 'boolean' },
   },
   help: '', // covered by design's line and the 3d section design

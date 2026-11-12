@@ -40,6 +40,7 @@ import { CLASSES, CLASS_NAMES, isSmooth, UNITS_PER_METRE } from './model/style.j
 import { AUTO_FLOOR_M, AUTO_REL, AUTO_SEGMENTS } from './model/bevel.js';
 import { nearestOption } from './model/options.js';
 import { SCHEMES, liveryCheck, VALUE_RULES } from './shipkit.js';
+import { checkLine, LINES } from './archetype/lines.js';
 
 export const STYLE_VERSION = 1;
 /** Colour roles (V1's livery roles base, secondary, accent, marking, emissive, trim, glass, metal are all here). */
@@ -163,7 +164,7 @@ export const PRESETS = {
 export const PRESET_NAMES = Object.keys(PRESETS);
 
 // ---------- validation ----------
-const TOP_KEYS = ['preset', 'roles', 'ranges', 'accent_share', 'liveries', 'materials', 'shape', 'density', 'budgets', 'texel_density', 'wear', 'naming', 'notes', 'contrast'];
+const TOP_KEYS = ['preset', 'roles', 'ranges', 'accent_share', 'liveries', 'materials', 'shape', 'density', 'budgets', 'texel_density', 'wear', 'naming', 'notes', 'contrast', 'lines'];
 const SHAPE_KEYS = ['language', 'bevel', 'corner_radius_m', 'sections', 'taper'];
 const MATERIAL_KEYS = ['metal', 'rough', 'roles', 'glass', 'opacity', 'emissive'];
 const RANGE_KEYS = ['L', 'C', 'hue'];
@@ -262,6 +263,20 @@ export function normProjectStyle(input, prev = null, last = 0) {
       if (v.note !== undefined) L.note = String(v.note).slice(0, 120);
       s.liveries[n] = L;
     }
+  }
+  // A2 manufacturer lines (src/archetype/lines.js): {<name>: {language, cut, rail, accent, bias?, prefer?, about?}};
+  // null removes one; a style without lines stores none (the presets are unchanged)
+  if (input.lines !== undefined) {
+    if (!isObj(input.lines)) throw new Error('style: lines must be {<name>: {language, cut, rail, accent, bias?, prefer?, about?}} (art_help {topic:"3d", section:"weapons"})');
+    const out = { ...(s.lines || {}) };
+    for (const [n, v] of Object.entries(input.lines)) {
+      if (v === null) { delete out[n]; continue; }
+      if (LINES[n]) throw new Error(`style: "${n}" is a built-in line (${Object.keys(LINES).join(', ')}); give yours another name`);
+      const bad = checkLine(n, v);
+      if (bad.length) throw new Error(`style: ${bad.join('; ')}`);
+      out[n] = clone(v);
+    }
+    if (Object.keys(out).length) s.lines = out; else delete s.lines;
   }
   if (input.materials !== undefined) {
     if (!isObj(input.materials)) throw new Error('style: materials must be {<name>: {metal:[a,b], rough:[a,b], roles?, glass?, opacity?, emissive?}}');

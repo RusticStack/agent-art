@@ -31,6 +31,23 @@ export function modelDescriptor(engine, name) {
   return DESC_OF(engine, engine.run('model_info', { name }) && engine.models.get(name));
 }
 
+/**
+ * Preview views for design preview:true: a 3/4 view, plus (a model with a grip_r socket: a weapon) a
+ * first-person view from behind the grip and a little right, about 0.4 m from the sight, looking down the
+ * sight line. Socket positions are model space; the preview centres the model on x/z and stands it on y = 0.
+ */
+export function previewViews(engine, name) {
+  const m = engine.models.get(name), S = m?.sockets || {};
+  if (!S.grip_r) return ['iso'];
+  const PB = Object.values(modelPartBounds(engine, name));
+  const mn = [0, 1, 2].map((k) => Math.min(...PB.map((b) => b.min[k]))), mx = [0, 1, 2].map((k) => Math.max(...PB.map((b) => b.max[k])));
+  const sh = [-(mn[0] + mx[0]) / 2, -mn[1], -(mn[2] + mx[2]) / 2];
+  const at = (k) => S[k].at.map((q, i) => r3(q + sh[i]));
+  const g = at('grip_r'), sy = S.sight ? at('sight')[1] : g[1] + 0.06;
+  const fp = { pos: [r3(g[0] + 0.12), r3(sy + 0.08), r3(g[2] - 0.32)], look: [r3(g[0] - 0.01), r3(sy - 0.035), r3(g[2] + 0.35)], fov: 55, label: 'first person' };
+  return ['iso', fp];
+}
+
 let BOUNDS_OF = null;
 /** Bounds (metres) of every part of a stored model as built: {<part name>: {min, max}}. */
 export function modelPartBounds(engine, name) {
@@ -400,6 +417,7 @@ export function archetypeOps(I) {
       else if (near) reply.nearest = `${near.model} at distance ${near.distance}`;
       if (made.replaced) reply.replaced = existing.edits ? `yes (replace:true; hand edits dropped: ${existing.edits.text})` : true;
       reply.next = `art_model preview {name:"${a.name}", renderer:"three"}; edit parts by name with art_model update {name:"${a.name}", set:{<part>:{..}}}; art_asset {action:"vary", name:"${a.name}", keep:[..]} makes siblings`;
+      if (a.preview) reply.preview_views = previewViews(this, a.name);
       // a styled design that still fails (its detail density): a step that works, tried before it is shown
       if (made.critique.verdict !== 'pass' && made.def.project) {
         const A = getArchetype(report.archetype), crit = judgeAll(this, made.def, A.classes);

@@ -45,6 +45,7 @@ import { LANGUAGES, rolePalette, ROLES, ALL_ROLES } from './languages.js';
 import { CLASSES } from '../model/style.js';
 import { critiqueSpec } from '../asset/critique/spec.js';
 import { projectMaterial } from './style.js';
+import { WEAPON_FORMS } from './formsweapon.js';
 
 /** A blended join sinks one form into the other by this much (m): seated, under every class tolerance. */
 export const SINK = 0.0012;
@@ -492,7 +493,7 @@ export class Forms {
    * cut into the same part (the section steps in), not a slice. Returns {names, at(z) -> {lo, hi, w},
    * flank(z0, z1) -> {x, y0, y1} | null}.
    */
-  shell(name, { stations, x = 0, kind = 'shell', split = null, bands = [], crown = 0, flat = [], flush = [] }) { // eslint-disable-line no-unused-vars
+  shell(name, { stations, x = 0, kind = 'shell', split = null, bands = [], crown = 0, flat = [], flush = [], cmax = Infinity }) { // eslint-disable-line no-unused-vars
     const S = [...stations].sort((a, b) => a.z - b.z);
     const at = (z) => {
       if (z <= S[0].z) return S[0];
@@ -563,7 +564,7 @@ export class Forms {
       { ...full(z1 - bw), z: z1 - bw, i: 0 }, ...ends.slice().reverse().map((e) => ({ ...full(z1), z: z1 - e.dz, i: e.i, end: S[S.length - 1] })),
     ].filter((s, k, A) => k === 0 || s.z - A[k - 1].z > 1e-5);
     const endInset = (s, hOf) => (s.i > 0 ? s.i * Math.min(1, (0.25 * Math.min(hOf(s.end), s.end.w)) / bw) : 0);
-    const cFull = (s) => clamp(this.L.section.size * Math.min(s.w, s.hi - s.lo), this.floor, 0.32 * Math.min(s.w, s.hi - s.lo));
+    const cFull = (s) => clamp(this.L.section.size * Math.min(s.w, s.hi - s.lo), this.floor, Math.min(cmax, 0.32 * Math.min(s.w, s.hi - s.lo)));
     const part = (nm, kd, secOf) => {
       const sections = ringAt.map((s) => ({ at: R5(clamp((s.z - z0) / len, 0, 1)), points: secOf(s) }));
       return this.push({ type: 'loft', name: nm, length: R5(len), at: [x, 0, R5((z0 + z1) / 2)], sections, resample: false, rings: 1, ...this.paint(kd) }, 'large'); // (rings: only at the stations)
@@ -602,7 +603,7 @@ export class Forms {
         if (cuts.some((c) => c.z + c.g / 2 > za && c.z - c.g / 2 < zb)) return null;
         let lo = -Infinity, hi = Infinity;
         for (const z of [za, zb, ...S.map((s) => s.z).filter((z) => z > za && z < zb)]) {
-          const s = at(z), short = Math.min(s.w, s.hi - s.lo), c = clamp(this.L.section.size * short, this.floor, 0.32 * short) * 1.05 + 0.0005;
+          const s = at(z), short = Math.min(s.w, s.hi - s.lo), c = clamp(this.L.section.size * short, this.floor, Math.min(cmax, 0.32 * short)) * 1.05 + 0.0005;
           lo = Math.max(lo, s.lo + c); hi = Math.min(hi, s.hi - (crownAt(z) ? crown : 0) - c);
         }
         // a clamshell seam groove crosses the band: the larger side of it
@@ -625,9 +626,10 @@ export class Forms {
    * ranges, or one piece plus a stripe low on the flank when stripe:true). flat: z ranges whose top stays
    * flat (decks that carry a screen or a handle). hold: z ranges the end corners stay out of (pass the same
    * to stationsOf when a layout reads the stations). grooves: z list of extra grooves (a form drawn into the
-   * same part, e.g. a cell's end cap: one part, a groove where the cap ends).
+   * same part, e.g. a cell's end cap: one part, a groove where the cap ends). plain: one piece, no seam or
+   * bands. cmax: the largest section corner (m), so a cut (a magazine well) stays on a flat face.
    */
-  housing(name, { poly, w, x = 0, kind = 'shell', split_y = null, stripe = false, breaks = null, keep = [], plan = null, nose = 0, flat = [], crown = null, flush = [], hold = [], grooves = [] }) {
+  housing(name, { poly, w, x = 0, kind = 'shell', split_y = null, stripe = false, breaks = null, keep = [], plan = null, nose = 0, flat = [], crown = null, flush = [], hold = [], grooves = [], plain = false, cmax = Infinity }) {
     const P = poly.map((q) => (Array.isArray(q) ? { p: [q[0], q[1]], k: 'lang' } : { k: 'lang', ...q }));
     const b = polyBounds(P), len = b.max[0] - b.min[0], hgt = b.max[1] - b.min[1];
     const pl = plan ?? this.L.plan ?? 1, zt = b.max[0] - nose;
@@ -637,7 +639,7 @@ export class Forms {
     const st = [...st0];
     for (const z of flat.flat()) if (z > st0[0].z + 0.003 && z < st0[st0.length - 1].z - 0.003 && st.every((q) => Math.abs(q.z - z) > 0.003)) st.push({ ...atZ(z), z });
     st.sort((p, q) => p.z - q.z);
-    const mode = this.L.panels.split;
+    const mode = plain ? 'none' : this.L.panels.split; // (plain: no clamshell seam, no bands: a form whose profile changes height a lot)
     let split = null, bands = [];
     if (mode === 'clamshell' && hgt >= 0.03) split = split_y ?? b.min[1] + 0.42 * hgt; // a small housing stays one piece
     else if (mode === 'segments') {
@@ -654,7 +656,7 @@ export class Forms {
     // grooves: z where a form of its own is drawn into the same part (a cell's cap): a groove, no slice
     for (const z of grooves) bands.push({ z, g: clamp(0.04 * Math.min(len, hgt), 0.004, 0.012) });
     bands.sort((p, q) => p.z - q.z);
-    const info = this.shell(name, { stations: st, x, kind, split, bands, crown: flush.includes('top') ? 0 : crown ?? this.L.section.crown * hgt, flat, flush });
+    const info = this.shell(name, { stations: st, x, kind, split, bands, crown: flush.includes('top') ? 0 : crown ?? this.L.section.crown * hgt, flat, flush, cmax });
     if (stripe && mode === 'none') {
       const za = b.min[0] + 0.12 * len, zb = Math.min(b.max[0] - 0.3 * len, zt - 0.004);
       const fl = zb > za ? info.flank(za, zb) : null;
@@ -1011,6 +1013,7 @@ export class Forms {
   adopt(sub, { at, R, prefix }) {
     for (const p of sub.parts) {
       const q = { ...p, name: this.name(`${prefix}_${p.name}`) };
+      if (typeof q.target === 'string') q.target = `${prefix}_${q.target}`; // a cutter of the sub cuts the sub's own part
       const a = Array.isArray(p.at) ? p.at : [0, 0, 0];
       q.at = rnd(apply(R, a).map((v, k) => v + at[k]));
       const M = mul(R, rotMatrix(p.rotate || [0, 0, 0]));
@@ -1024,3 +1027,5 @@ export class Forms {
     for (const t of ['large', 'medium', 'small']) this.stats[t] += sub.stats[t] || 0;
   }
 }
+// the weapon tier (A2, formsweapon.js): cut, cutFace, rail, barrel, collar, lever, strip
+Object.assign(Forms.prototype, WEAPON_FORMS);

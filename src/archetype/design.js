@@ -19,6 +19,7 @@ import { solve, measure } from './solver.js';
 import { draw, seedFromName, hashStr } from './rng.js';
 import { placeSubs, subSlots } from './subs.js';
 import { detailBudget } from './style.js';
+import { lineSpec, lineNames } from './lines.js';
 import { nearestOption } from '../model/options.js';
 
 /** Bumped when a change to the engine changes what a recipe builds (recipes record it). */
@@ -35,6 +36,8 @@ function specOf(A, p) {
 const unitOf = (A, p) => { const { spec, drive } = specOf(A, p), u = spec.unit; return u === `x ${drive}` ? `x ${drive}` : u || ''; };
 const fmtVal = (A, p, v) => { const u = unitOf(A, p); return `${r4(v)}${u === 'm' ? ' m' : u === 'deg' ? ' deg' : u && u !== 'count' ? ` ${u}` : ''}`; };
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
+/** A part-name pattern with * wildcards ("magazine_*") as a whole-name RegExp. */
+const globRe = (g) => new RegExp(`^${String(g).split('*').map((t) => t.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
 /** Help pointer every choices error ends with (the extras too). */
 const EXTRAS = 'extras: strict:true refuses undecided choices, palette:"<scheme>"|{role:"#rrggbb"}, replace:true overwrites, project:"<name>" takes its style';
 
@@ -66,12 +69,13 @@ function conflictText(A, s, a, t, b) {
 export function readChoices(A, choices) {
   if (choices === undefined || choices === null) choices = {};
   if (!isObj(choices)) throw new Error(`design: choices must be an object {language, <slot>: option, <param>: number} (art_asset {action:"options", archetype:"${A.id}"} lists them)`);
-  const known = ['language', ...Object.keys(A.slots), ...Object.keys(A.params)];
+  const known = ['language', 'line', ...Object.keys(A.slots), ...Object.keys(A.params)];
   const out = { language: null, slots: {}, params: {} };
   const errs = [];
   for (const [k, v] of Object.entries(choices)) {
     if (v === undefined || v === null) continue;
     if (!known.includes(k)) { errs.push(`unknown choice "${k}"${near(k, known)}`); continue; }
+    if (k === 'line') { if (typeof v !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(v.trim().toLowerCase())) errs.push(`line must be a line name (${lineNames().join(', ')}, or a project's own)`); else out.line = v.trim().toLowerCase(); continue; }
     if (k === 'language') {
       const l = languageId(v);
       if (!l) errs.push(`unknown language ${JSON.stringify(v)}${near(typeof v === 'string' ? v.toLowerCase() : v, LANGUAGE_IDS)} (languages: ${LANGUAGE_IDS.join(', ')})`);
@@ -140,7 +144,10 @@ function claimSub(F, S) {
 function resolve(A, C, seed, force = {}, retry = 0, lang0 = null) {
   const ch = {}, by = {};
   ch.language = C.language ?? lang0 ?? LANGUAGE_IDS[Math.floor(draw(seed, 'language') * LANGUAGE_IDS.length)];
-  by.language = C.language ? 'you' : lang0 ? 'project' : 'seed';
+  by.language = C.language ? 'you' : C.lineSpec?.language && lang0 === C.lineSpec.language ? 'line' : lang0 ? 'project' : 'seed';
+  // the line signature (A2): a named line, or (for archetypes that read signatures) the language's own line
+  const line = C.lineSpec ?? (A.signature ? lineSpec(null, null, ch.language) : null);
+  if (line) { const { implicit, ...sig } = line; ch.sig = sig; }
   const picked = Object.fromEntries(Object.entries(C.slots).filter(([, v]) => typeof v === 'string'));
   let X = Math.abs(Math.trunc(seed)), radix = 0;
   for (const [s, S] of Object.entries(A.slots)) {
@@ -150,6 +157,9 @@ function resolve(A, C, seed, force = {}, retry = 0, lang0 = null) {
     if (!alts.length) throw new Error(`design ${A.id}: no ${s} option goes with your other choices (${Object.entries(picked).map(([t, b]) => `${t} "${b}"`).join(', ')}): change one of them`);
     let i;
     if (radix < 2) { i = X % alts.length; X = Math.floor(X / alts.length); radix++; } else i = Math.floor(draw(seed, `slot:${s}`) * alts.length);
+    // a named line's preferred option: the seed takes it half the time (the line's signature, not every design)
+    const pref = C.lineSpec?.prefer?.[s];
+    if (pref && alts.includes(pref) && !force[s] && draw(seed, `prefer:${s}`) < 0.5) i = alts.indexOf(pref);
     ch[s] = picked[s] = force[s] && alts.includes(force[s]) ? force[s] : alts[i]; by[s] = 'seed';
   }
   for (const [s, S] of Object.entries(A.slots)) {
@@ -166,6 +176,9 @@ function resolve(A, C, seed, force = {}, retry = 0, lang0 = null) {
   for (const [p, spec] of Object.entries(A.params)) {
     if (C.params[p] !== undefined) { P[p] = C.params[p]; by[p] = 'you'; continue; }
     P[p] = drawParam(spec, seed, retry ? `param:${p}:retry${retry}` : `param:${p}`); by[p] = 'seed';
+    // the line's proportion bias pushes the draw toward one end (never the agent's own numbers)
+    const b = ch.sig?.bias?.[p];
+    if (b && !spec.step) P[p] = Math.round((b > 0 ? P[p] + b * 0.7 * (spec.max - P[p]) : P[p] + b * 0.7 * (P[p] - spec.min)) * 1e6) / 1e6;
   }
   // sub-assemblies: their own seed (from this seed and the slot), the host's language; their numbers
   // join P as "<slot>.<param>" (the ones the host drives are set by the host's layout)
@@ -177,6 +190,7 @@ function resolve(A, C, seed, force = {}, retry = 0, lang0 = null) {
     for (const [s, S] of Object.entries(B.slots)) {
       if (S.repeat) { const n = S.repeat[0] + Math.floor(draw(sseed, `count:${s}`) * (S.repeat[1] - S.repeat[0] + 1)); sch[s] = Array.from({ length: n }, (_, i) => Object.keys(S.options)[Math.floor(draw(sseed, `kind:${s}:${i}`) * Object.keys(S.options).length)]); continue; }
       const alts = Object.keys(S.options).filter((o) => compatWith(B, s, o, sch));
+      if (spec.choices?.[s] !== undefined) { sch[s] = spec.choices[s]; continue; } // the host option names the sub's kind
       sch[s] = alts[Xs % alts.length]; Xs = Math.floor(Xs / alts.length) + Math.floor(draw(sseed, `slot:${s}`) * 7);
     }
     subs[slot] = { A: B, ch: sch, seed: sseed };
@@ -361,7 +375,13 @@ export function designModel(a) {
     throw new Error(`design ${A.id}: strict:true and undecided: ${Object.entries(undecided).map(([s, u]) => `${s} (${u.options.join('|')})`).join('; ')}. Choose them in choices, or leave strict out and the seed picks (listed in the reply).`);
   }
   const fixed = new Set(Object.keys(C.params));
-  const lang0 = style?.language ?? null;
+  // a named line (built in, or the project's style.lines): its language is the default, its signature shapes the design
+  if (C.line) {
+    const projLines = style?.style?.lines ?? null, L = lineSpec(C.line, projLines);
+    if (!L) throw new Error(`design ${A.id}: unknown line "${C.line}"${near(C.line, lineNames(projLines))} (lines: ${lineNames(projLines).join(', ')}; a project adds its own with art_project update {style:{lines:{<name>:{language, cut, rail, accent}}}})`);
+    C.lineSpec = L;
+  }
+  const lang0 = C.lineSpec?.language ?? style?.language ?? null;
   const { R, sol, adjusted } = attempt(A, C, seed, fixed, lang0, a.fit?.swap || {});
   if (sol.failures.length) throw failureError(A, C, R, sol, seed, lang0);
   for (const s of Object.keys(undecided)) undecided[s].picked = Array.isArray(R.ch[s]) ? R.ch[s].join(', ') : R.ch[s];
@@ -386,9 +406,13 @@ export function designModel(a) {
     F.adopt(F2, { at: S.at, R: S.R, prefix: slot });
     // the mating frame stays on the model as a typed socket (a later swap of the sub plugs in there)
     const pl = S.A.plug;
-    F.socket(slot, S.at, apply(S.R, pl.look), undefined, { up: apply(S.R, pl.up), type: pl.type });
+    // (a host that names a socket like the slot keeps its own: a weapon's "sight" is the sight line, its mount is optic_rail)
+    if (!F.sockets[slot]) F.socket(slot, S.at, apply(S.R, pl.look), undefined, { up: apply(S.R, pl.up), type: pl.type });
+    else { const ms = A.slots[slot].options[R.ch[slot]].sub.socket; if (F.sockets[ms]) F.sockets[ms] = { ...F.sockets[ms], accepts: pl.type }; }
     subsResolved[slot] = { id: S.A.id, slots: Object.fromEntries(Object.keys(S.A.slots).map((s) => [s, S.ch[s]])) };
   }
+  // a family's finish (A2): what depends on the adopted attachments (sockets at a muzzle device's front, accent rules)
+  if (typeof A.finish === 'function') A.finish(F, sol.P, R.ch, L);
   // the style fit (ops.js, styled projects only): parts left out and parts repainted so the design keeps the
   // project's limits (role shares, accent range, detail density, triangle budget); stored in the recipe
   const fit = a.fit && (a.fit.drop?.length || Object.keys(a.fit.paint || {}).length || a.fit.lod || Object.keys(a.fit.swap || {}).length) ? a.fit : null;
@@ -407,7 +431,7 @@ export function designModel(a) {
   const recipe = {
     id: A.id, version: A.version, engine: ENGINE_VERSION, language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
     ...(palette ? { palette } : {}), ...(style ? { style: { project: style.project, revision: style.revision } } : {}),
-    resolved, ...(fit ? { fit } : {}), built: builtHash({ parts: F.parts, sockets }),
+    resolved, ...(fit ? { fit } : {}), ...(F.rig ? { rig: { ...F.rig, ...(F.rig.moves ? { moves: F.rig.moves.filter((m) => F.parts.some((p) => p.name === m.part || (m.parts && !p.boolean && globRe(m.parts).test(p.name)))) } : {}) } } : {}), built: builtHash({ parts: F.parts, sockets }),
   };
   const def = {
     name: a.name, style: 'smooth', class: A.class, origin: 'bottom', parts: F.parts,
@@ -482,13 +506,14 @@ export function editsOf(model, project = null) {
  */
 export function keptChoices(recipe, keep) {
   const A = getArchetype(recipe.id);
-  const names = ['language', 'palette', 'proportions', ...Object.keys(A.slots), ...Object.keys(A.params)];
+  const names = ['language', 'line', 'palette', 'proportions', ...Object.keys(A.slots), ...Object.keys(A.params)];
   const list = keep ?? Object.keys(recipe.choices || {});
-  if (!Array.isArray(list) || list.some((k) => typeof k !== 'string')) throw new Error('vary: keep must be a list of trait names (slots, params, "language", "palette", "proportions")');
+  if (!Array.isArray(list) || list.some((k) => typeof k !== 'string')) throw new Error('vary: keep must be a list of trait names (slots, params, "language", "line", "palette", "proportions")');
   for (const k of list) if (!names.includes(k)) throw new Error(`vary: unknown trait "${k}" to keep${near(k, names)} (traits: ${names.join(', ')})`);
   const choices = {};
   for (const k of list) {
     if (k === 'language') choices.language = recipe.language;
+    else if (k === 'line') { if (recipe.choices?.line) choices.line = recipe.choices.line; }
     else if (k === 'proportions') for (const p of Object.keys(A.params)) choices[p] = recipe.resolved.params[p];
     else if (A.slots[k]) { const v = recipe.resolved.slots[k]; choices[k] = Array.isArray(v) ? [...v] : v; }
     else if (A.params[k]) choices[k] = recipe.resolved.params[k];

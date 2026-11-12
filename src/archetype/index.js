@@ -35,6 +35,8 @@ import { placeSubs, subSlots } from './subs.js';
 import powerCell from './families/power_cell.js';
 import handheld from './families/handheld.js';
 import rack from './families/rack.js';
+import { ATTACHMENTS } from './families/weapon_attachments.js';
+import { WEAPONS } from './families/weapons.js';
 
 const REG = new Map();
 const ID_RE = /^[a-z][a-z0-9_]{1,40}$/;
@@ -72,6 +74,7 @@ export function defineArchetype(A, { engine = null } = {}) {
       if (!REG.has(v.sub.archetype)) bad(`slot ${s} option ${o}: sub archetype "${v.sub.archetype}" is not registered (register it first)`);
       else if (!REG.get(v.sub.archetype).plug) bad(`slot ${s} option ${o}: "${v.sub.archetype}" has no plug (a sub-assembly needs plug {type, anchor, look, up})`);
       if (typeof v.sub.socket !== 'string') bad(`slot ${s} option ${o}: sub needs socket (the host layout's socket name)`);
+      if (v.sub.choices !== undefined && REG.has(v.sub.archetype)) for (const [cs, co] of Object.entries(v.sub.choices)) if (!REG.get(v.sub.archetype).slots[cs]?.options?.[co]) bad(`slot ${s} option ${o}: sub.choices ${cs} "${co}" is not an option of ${v.sub.archetype}`);
       if (v.sub.drive !== undefined && typeof v.sub.drive !== 'function') bad(`slot ${s} option ${o}: sub.drive must be a function (P, X) -> {param: value}`);
     }
     slots[s] = { ...spec, options };
@@ -149,7 +152,7 @@ function dryRun(A, bad) {
       X = A.layout(P, ch);
       if (!isObj(X)) throw new Error('layout must return an object');
       const subs = {};
-      for (const { slot, spec } of subSlots(A, ch)) { const B = REG.get(spec.archetype); if (!B) continue; subs[slot] = { A: B, ch: { ...firstChoices(B), language: ch.language }, P: midParams(B) }; }
+      for (const { slot, spec } of subSlots(A, ch)) { const B = REG.get(spec.archetype); if (!B) continue; subs[slot] = { A: B, ch: { ...firstChoices(B), ...(spec.choices || {}), language: ch.language }, P: midParams(B) }; }
       placeSubs(A, P, ch, X, subs, (id) => REG.get(id));
     } catch (e) { bad(`${where}: the layout failed: ${e.message}`); continue; }
     for (const c of A.constraints) {
@@ -159,6 +162,7 @@ function dryRun(A, bad) {
     try {
       const F = new Forms({ language: ch.language, cls: A.class, classes: A.classes });
       A.build(F, P, ch, X);
+      if (typeof A.finish === 'function') A.finish(F, P, ch, X);
       if (!F.parts.length) bad(`${where}: the build made no parts`);
       for (const p of F.parts) if (JSON.stringify(p).includes('null')) { bad(`${where}: part "${p.name}" has a missing number (NaN or null)`); break; }
     } catch (e) { bad(`${where}: the build failed: ${e.message}`); }
@@ -176,5 +180,5 @@ export function getArchetype(id) {
 export function archetypeIds() { return [...REG.keys()]; }
 
 // the reference families (A1). A2 / A3 / V2 / E5 add theirs here, one line each (a sub-assembly before its hosts).
-export const FAMILIES = [powerCell, handheld, rack];
+export const FAMILIES = [powerCell, handheld, rack, ...ATTACHMENTS, ...WEAPONS];
 for (const f of FAMILIES) defineArchetype(f);
