@@ -30,6 +30,7 @@ function grid(images, gap = 8) {
 /** Write parts into the model: the earlier build of the same kind is replaced, everything else kept. */
 function writeParts(engine, name, keep, made, extra = {}) {
   const def = modelDefs(engine).get(name);
+  if (def && def.style !== 'smooth') throw new Error(`model "${name}" is in the pixel style; a blueprint builds parts in metres: use a new name, or update {name, style:"smooth"} first`);
   const parts = [...(def?.parts ?? []).filter(keep), ...made];
   if (!def) return engine.run('model_create', { name, style: 'smooth', class: 'fp_weapon', normals: 'flat', unwrap: false, parts, ...extra });
   return engine.run('model_update', { name, parts, ...extra });

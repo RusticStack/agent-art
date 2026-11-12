@@ -887,6 +887,10 @@ export const ACTION_ARGS = {
   model_weights: { lengths: { views: 'cameras' }, not: ['bone'] },
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
+  // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class'] },
+  model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
+  model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all'] },
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
   model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults
@@ -935,6 +939,7 @@ export const DEF_FIELDS = {
     '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
+    'blueprint', // W3: metres by its own units:"m" (blueprintops.js writes metre parts); never converted
     'critique', // art_asset allow: {allow:{floating:[part names], style:[finding kinds]}} (names, no lengths)
     'archetype', // art_asset design recipe: {id, version, language, seed, choices, palette, resolved}: always metres (smooth only), rebuilt by the archetype, never scaled
     '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
