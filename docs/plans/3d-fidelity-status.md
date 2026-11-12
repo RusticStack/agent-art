@@ -1,18 +1,47 @@
 # 3D fidelity: status
 
-Companion to `3d-fidelity.md` (now version 4). Updated 2026-11-12 against `next/3d` tip `74243ec`;
-the previous update was at `4482b81` (2026-11-11). Development was paused on 2026-11-10 and resumed
+Companion to `3d-fidelity.md` (now version 4). Updated 2026-11-12 (K2) against `next/3d` tip `e9a38c5`;
+the previous updates were at `74243ec` and `4482b81`. Development was paused on 2026-11-10 and resumed
 by the owner on 2026-11-11. Sections below keep their history; the first section is the current state.
 Numbers marked "not verified" were not checked against git or a log when this file was written.
 
-## Current state (2026-11-12, `next/3d` tip `74243ec`)
+## Current state (2026-11-12, `next/3d` tip `e9a38c5`)
+
+**Nothing in the 3D toolset has yet been tested against the reference images.** The owner's order
+(2026-11-12) is to build every tool first and test after: the packages below were verified only with
+unit tests on neutral made-up shapes and small smoke renders. No hero asset, recreation, look gate or
+weak-model trial has been run on the merged toolset.
+
+Merged since `74243ec` (`git log --first-parent 74243ec..next/3d`, oldest first; plan-only commits
+that update `3d-known-limits.md` are left out):
+
+| Package | Merge | What landed |
+|---|---|---|
+| Plan v4 | `c2db1c8` | Target-first hero assets, general operations over archetypes, organic and strategy-style packages |
+| E5 | `ede8e10` | Set dressing: `art_asset dress`, dressing families as presets, lamp pools and night lighting, hologram and leaves helpers |
+| U1 | `c10c92a` | HUD and UI tools: `art_hud` vector layouts, checks, crisp render, layout / atlas / runtime export, first-person composition guide |
+| V3d (with V3, V3b, V3c, W3, W3c) | `fbf7fa1` | Blueprints (paths per view), `build_layers`, linework, stamps, revolve, `build_hull`, compare (edges, perspective fit), blueprint review, hull detail (recesses, plates, grooves, vents, glazing), presentation looks |
+| W3d | `6a546bc` | Shaped cross-sections (volumes), host placement, form-following wear, material library, curved decals and atlas, dark-on-dark tracing |
+| O2 + FX1 | `3937241` | Characters from turnaround sheets (`figure`: body, skeleton, skin; first-person arms, armour, hands, faces); faceted 3D effects, particles, faceted sky, post-processing |
+| P1 + B1 | `65ba101` | Places and vegetation from a drawn plan (`build_place`); buildings and rooms from drawings; cockpit and console kit |
+| T1 | `fb7e4da` | Rooms inside hulls, room / building / plan comparison, interior lighting, mirrored elevations, moving facade groups, joined rooms |
+| T2 | `20f0a2e` | Hull skin clip / glass / shade / relax, grooves in slabs, tilt, tracing inner edges, mass split and perspective, blueprint expand, rock scatter, socket-bound effects, soft smoke, HUD schema |
+| T3 | `e9a38c5` | Stamp railings, terraced relief, fold-free trunks, leaf cards and petals, skyline / crowd / hologram plan layers, roofs on any footprint, curved facades, runtime interior helper |
+
+In flight: K1 leftover limits (`wp/K1-leftover-limits`) and K2 help consolidation
+(`wp/K2-help-consolidation`: one entry path in `art_help {topic:"3d"}`, option aliases, the help audit in
+`docs/plans/evidence/K2/`). T1-T3 and K1-K2 are package names, not the T and K rows of the plan.
+The plan's clashing IDs were made unique: V3s (version 3 hull surface), SG1 (strategy-style check),
+OP1 (op-set consolidation). Known limits to fix later: `docs/plans/3d-known-limits.md`.
+
+## State at `74243ec` (2026-11-12, history)
 
 Merged since the previous update (`git log --first-parent 4482b81..next/3d`, oldest first):
 
 | Package | Merge | Date | What landed |
 |---|---|---|---|
 | P0.6 | `c157ac0` | 2026-11-11 | Model critique with verified fixes, `art_asset` (critique, allow), bench3d formula 3 |
-| V1 + V3 (v3 hull surface) | `2ff9b48` | 2026-11-11 | Ship parts with volume (airfoil wings, fins, gear, engines, canopy, anchors), liveries, clean surface, palette atlas export |
+| V1 + V3s (v3 hull surface) | `2ff9b48` | 2026-11-11 | Ship parts with volume (airfoil wings, fins, gear, engines, canopy, anchors), liveries, clean surface, palette atlas export |
 | E6 | `1ab1fab` | 2026-11-11 | Runtime environment (sky, sun shadows, haze, clouds, cloud sea, time-of-day presets), `env` in previews, scene environment block |
 | E4 | `d90df0c` | 2026-11-11 | Vegetation (trees, shrubs, hedges, flower beds, grass, potted plants; variants, detail levels, instancing; wind helper) |
 | G1 | `57fc11e` | 2026-11-11 | Project style (roles, liveries, presets, style check with verified fixes, set review, brief); ship liveries and plants read the project style |
@@ -58,7 +87,7 @@ Open items:
 
 Owner quality verdicts (these override any score):
 
-- E7 vista sheet: "nowhere close to orison ... looks like you're testing the tools".
+- E7 vista sheet: "nowhere close to [the city reference] ... looks like you're testing the tools".
 - V2 ships: "random blobs with thrusters"; "very far ... even for a low poly version".
 - Archetypes: "making into specific archetypes"; tools "can't be the constraint it should always be
   capable of hand building new things with high quality, not only via templates".
@@ -66,8 +95,9 @@ Owner quality verdicts (these override any score):
   textured, with proper cockpits and interiors; weapons fully animated, with attachments.
 - "we are going on the correct direction now" (hand-built hero approach).
 
-Next: plan version 4 (D18-D23, Phase H). Hero packages V3 and W3 finish first, then O1 (after the
-survey), S1 strategy-style check, and R1 op-set consolidation (existing archetypes become presets).
+Next (as written at `74243ec`): plan version 4 (D18-D23, Phase H). Hero packages V3 and W3 finish first,
+then O1 (after the survey), SG1 strategy-style check, and OP1 op-set consolidation (existing archetypes
+become presets). Superseded on 2026-11-12 by the owner's order to build all tools first (see above).
 Standing brief rules: `C:\dev-overflow\claude-tmp\briefs\rules.md`.
 
 ## Merged into `next/3d` (tip `f45ba21` before this file; history up to `4482b81`)
@@ -97,8 +127,8 @@ Also merged 2026-11-11: spikes **SV** (ships) and **SE** (places), **P0.3** head
 preview (fix round after review, not re-reviewed; gunship after edit 491 ms), **P0.1** smooth style
 (five review rounds; three.js preview is the default for smooth). Plan additions the same day:
 D15 call budgets, D16 enforced project style, D17 weapons lane (Phase G), E0, Phase X showcase
-district (owner's request, with X0 reference study). The owner's game this serves is Fragmentation
-(`KelpHect/fragmentation`, docs PR #1 open). Standing rules for briefs:
+district (owner's request, with X0 reference study). The owner's game this serves is in
+`KelpHect/fragmentation` (docs PR #1 open). Standing rules for briefs:
 `C:\dev-overflow\claude-tmp\briefs\rules.md` (copy into the repository if that folder is lost).
 
 Merged later on 2026-11-11, each after an independent Opus review and a fix round (the fix rounds
