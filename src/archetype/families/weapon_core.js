@@ -304,6 +304,7 @@ function receiverPoly(ch, D, form) {
   const zs = D.deck[1], stepped = ch.receiver === 'stepped';
   const drop = ch.receiver === 'sloped' ? clamp(0.32 * Hu, 0.008, 0.02) : 0, fy = yU1 - drop;
   const ch0 = form === 'slab' && !bull ? clamp(0.22 * Hu, 0.008, 0.016) : 0; // the slab's chamfered rear top
+  D.rearCh = ch0;
   const rearTop = bull ? [P(0, yU1 - 0.2 * Hu, { size: 0.8 })] : ch0 ? [P(ch0, yU1, { k: 'soft' }), P(0, yU1 - ch0)] : form === 'swept' ? [P(0, yU1 - 0.08 * Hu, { size: 0.8 })] : [P(0, yU1)];
   const rear = stepped
     ? [P(zs + Math.max(step / 0.4, 0.012), yU1, { k: 'soft' }), P(zs, yU1 + step), P(bull ? 0.06 : 0, yU1 + step), ...(bull ? [P(0, yU1 + step - 0.25 * Hu)] : [])]
@@ -400,7 +401,8 @@ function longBuild(F, P0, ch, D, fam) {
   const lower = housingE(F, 'lower', { poly: lpoly, w: Wl, kind: 'furniture', flush: ['top'], plain: true, cmax: cmaxL, hold: holdL, keep: [[D.zg - 0.04, D.zt + 0.04], [D.zw0 - 0.01, D.zw1 + 0.01]], plan: 1, nose: 0 });
   // ---- the split receiver's top cover: a thin shell on the upper deck (the secondary role)
   if (ch.receiver === 'split') {
-    const ct = D.deckY - yU1, z0 = 0.02 * Lr, z1 = 0.95 * Lr;
+    // (on the flat deck only: clear of a slab's rear chamfer and its front chamfer)
+    const ct = D.deckY - yU1, z0 = Math.max(0.02 * Lr, (D.rearCh || 0) + 0.006), z1 = Math.min(0.95 * Lr, D.deck[1] + 0.008);
     housingE(F, 'cover', { poly: [P(z0, yU1, { k: 'sharp' }), P(z1, yU1, { k: 'sharp' }), P(z1 - 0.01, yU1 + ct, { size: 0.7 }), P(z0, yU1 + ct, { size: 0.7 })], w: 0.86 * W, kind: 'frame', flush: ['top'], plan: 1, nose: 0, hold: [[D.zr0 - 0.004, D.zr1 + 0.004]] });
     moves.push({ part: 'cover', move: 'hinge', axis: [1, 0, 0], at: [0, yU1, z0], deg: 70, about: 'top cover opens up from the rear' });
   }
@@ -612,11 +614,13 @@ function longBuild(F, P0, ch, D, fam) {
   // (a top rail fuses on a chamfered section only: a rounded deck is narrower than the rail's base)
   const railFuse = lang.section.kind === 'chamfer';
   if (railFuse) seat(F, 'rail_top', [0, -1, 0]);
-  seat(F, 'rail_bottom', [0, 1, 0]); seat(F, 'rail_r', [-1, 0, 0]); seat(F, 'rail_l', [1, 0, 0]);
+  seat(F, 'rail_bottom', [0, 1, 0]);
   seat(F, 'plate_r', [-1, 0, 0]); seat(F, 'plate_l', [1, 0, 0]);
-  fuse(F, 'upper', ...(railFuse ? ['rail_top'] : []), 'plate_l', 'plate_r', 'tube');
+  // (a split receiver's rail rides on its top cover and opens with it)
+  if (railFuse) fuse(F, ch.receiver === 'split' ? 'cover' : 'upper', 'rail_top');
+  fuse(F, 'upper', 'plate_l', 'plate_r');
   fuse(F, 'lower', 'latch_mag', 'fastener_pin');
-  fuse(F, F.parts.some((p) => p.name === 'handguard') ? 'handguard' : 'upper', 'rail_l', 'rail_r', 'rail_bottom', 'front_sight', 'handle');
+  fuse(F, F.parts.some((p) => p.name === 'handguard') ? 'handguard' : 'upper', 'rail_bottom', 'front_sight', 'handle');
   if (D.bull) fuse(F, 'upper', 'butt');
   // (a folding stock is a swept frame: its pad stays its own part, a union with a sweep leaves razor seams)
   fuse(F, 'stock', ...(D.stock === 'folding' ? [] : ['butt']), 'cheek');
