@@ -236,8 +236,7 @@ function housingE(F, name, o) { return F.housing(name, { ...o, poly: easeProfile
 function fuse(F, host, ...names) {
   F.fuses ||= [];
   if (!F.parts.some((p) => p.name === host && !p.boolean)) return;
-  const SKIP = process.env.A2B_SKIP ? new RegExp(process.env.A2B_SKIP) : null; // TEMP
-  for (const n of names) if (n && !(SKIP && SKIP.test(n)) && n !== host && F.parts.some((p) => p.name === n && !p.boolean) && !F.fuses.some(([m]) => m === n)) F.fuses.push([n, host]);
+  for (const n of names) if (n && n !== host && F.parts.some((p) => p.name === n && !p.boolean) && !F.fuses.some(([m]) => m === n)) F.fuses.push([n, host]);
 }
 /**
  * Seat a box or a profile part that lies ON a face (a plate, a stripe, a rail) d into its host along dir
@@ -627,19 +626,6 @@ function longBuild(F, P0, ch, D, fam) {
   F.rig = { handling: 'long', grips: { grip_main: 'grip_r', grip_support: 'grip_l', stock: 'stock_shoulder', muzzle: 'muzzle', optic: 'sight', mag: 'magazine' }, moves };
 }
 
-/** A path without its near-straight corners (under 4 degrees): a fillet there would fold the sweep. */
-function straighten(path) {
-  const out = [path[0]];
-  for (let i = 1; i < path.length - 1; i++) {
-    const a = out[out.length - 1], b = path[i], c = path[i + 1];
-    const u = b.map((v, k) => v - a[k]), v = c.map((q, k) => q - b[k]), lu = Math.hypot(...u), lv = Math.hypot(...v);
-    if (lu < 1e-9 || lv < 1e-9) continue;
-    const cos = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (lu * lv);
-    if (cos < Math.cos(rad(4))) out.push(b);
-  }
-  out.push(path[path.length - 1]);
-  return out;
-}
 
 /** Where the ejection port (or an energy gun's vent and glow) sits along the upper: {pz (rear), pl (length)}. */
 function portZ(D) { const Lr = D.Lr; return { pz: clamp(Math.max(D.zt + 0.02, 0.48 * Lr), 0.3 * Lr, 0.7 * Lr), pl: clamp(0.2 * Lr, 0.04, 0.075) }; }
