@@ -15,6 +15,11 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | L5 | Each decal gets its own texture and material; no shared decal atlas. | in progress (wp/W3d-volume-tools) |
 | L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | in progress (wp/W3d-volume-tools) |
 | L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | in progress (wp/W3d-volume-tools) |
+| L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | open |
+| L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
+| L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | open |
+| L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
+| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | open |
 
 ## Hulls and sculpted masses (ships, vehicles, large forms)
 
