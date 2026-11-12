@@ -28,6 +28,8 @@ Branch `wp/FM1-form-modelling` (from `next/3d`). Schema written to `briefs/bluep
 - fm1-form 12, fm1-camera 5, fm1-edit 4: pass. v3d-*, t2-*, blueprint*, llms, style, tokens, quality, k1-limits, k2-help,
   model3d: pass after the fixes listed in the commits. Limits golden by name: pass. build:ui, vitest, check:ui, check:build:
   ok (lazy viewers 54.5 / 55 kB unchanged; web/ and packages/three untouched).
+- Full suite (every file but test/limits.test.js): 1306 tests, 1303 pass, 2 fail (both kit-kind tests, fixed after and re-run green:
+  b1-arch, t3-places). t3-places B8 now skips kind "form" like "model" (it places authored masses, no own bevel).
 - Tool list cap 47060 -> 47131 (+71: the action enum entry "form" and one description phrase).
 - Cost: a 280-face mirrored pod is 5.4k characters with loft, 8.5k with every face written (about 1.5k / 2.4k tokens).
 
