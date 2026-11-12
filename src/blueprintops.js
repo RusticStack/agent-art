@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
+import { drawFigureOverlay, figureViewPoints } from './figureops.js';
+import { FIGURE_MATERIALS } from './model/figure.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -103,7 +105,8 @@ export const BLUEPRINT_OPS = {
 function sheetReply(engine, name, bp, a) {
   const N = normBlueprint(bp);
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
-  const ims = views.map((v) => sheetImage(N, v, { width: a.size ?? 1024 }));
+  // O1: a figure's joint markers and bones are drawn over its views
+  const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: a.size ?? 1024, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: a.size ?? 1024 })));
   const g = grid(ims);
   return { image: encodePNG(g.width, g.height, g.data), sheet: views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m) })) };
 }

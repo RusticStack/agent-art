@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
+import { FIGURE_OPS, figurePose } from './figureops.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -794,6 +795,7 @@ function ctmUsed(built) {
 
 export const MODEL_OPS = {
   ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
+  ...FIGURE_OPS, // O1: figure (src/figureops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
@@ -939,6 +941,7 @@ export const MODEL_OPS = {
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
     const raw = storedModel(this, a.name, 'pose');
+    if (raw.skeleton && (a.sheet !== undefined || a.grip !== undefined || a.ik !== undefined)) return figurePose(this, BASE, raw, a, source); // O1: pose from a drawing
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');

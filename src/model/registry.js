@@ -17,6 +17,7 @@ import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
 import { sculpt } from './sculpt.js';
 import { build_hull } from './buildhull.js';
+import { figure } from './figure.js';
 import { shell, facetPlus } from './shell.js';
 import { layerPlates, roundedPlate } from './layers.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
@@ -60,6 +61,7 @@ export const BUILDERS = {
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
   sculpt, build_hull, // V3b sculpted surfaces and blueprint hulls (src/model/sculpt.js, buildhull.js)
   shell, // W3 shell panels over a station body (src/model/shell.js)
+  figure_piece: figure, // O1 characters / creatures from a turnaround sheet (src/model/figure.js)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
 BUILDERS.plate = (a0, ctx) => {
@@ -160,6 +162,7 @@ export const PART_DOCS = {
   facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
   shell: 'stations (as facet), panels:[{z?:[z0,z1], strip?:[j0,j1], gap?, t?, inset?, chamfer?, color?, side?}] (cover plates lifted off the body: gap = lift, t = thickness, inset = seam to the next panel, chamfer = rim bevel; defaults scale with the body), rake?:[a, b] per panel (ends lean along z from top to bottom), smooth?, sharp?, hard?, half?:true',
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r)',
+  figure_piece: 'piece:"<id>" (a mass, limb, hand, foot, shell or worn path of blueprint.figure), blueprint? (default: the model blueprint; art_model figure writes these parts): art_help 3d section figures',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
 };

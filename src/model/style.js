@@ -380,6 +380,7 @@ export const NOT_LENGTH = {
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
   sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
+  figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
   build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
@@ -892,7 +893,8 @@ export const ACTION_ARGS = {
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale', 'wind'] }, // scale: refused in smooth; wind: a flag (E4 plants)
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
-  model_pose: { stored: ['parts', 'bones'], not: ['base'] },
+  model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik'] }, // O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
+  model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'] }, // O1: everything it reads is in the blueprint (metres by its own units)
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
   model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path'] }, // V3b: blueprint / image = metres by their own units, size = px
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },

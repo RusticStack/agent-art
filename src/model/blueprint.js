@@ -6,6 +6,8 @@
 // Pure functions: normalise + validate, path -> art_model parts (build_layers), line paths -> thin raised
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
+import { normFigure } from './figure.js';
+
 export const VIEWS = ['side', 'top', 'front'];
 export const OPS = ['add', 'cut', 'line'];
 /** Default colours per material role (override with materials:{role: "#hex" | {color, emissive?, metal?, rough?, glass?}}). */
@@ -121,6 +123,8 @@ export function validate(bp) {
       }
     }
   }
+  // O1: the turnaround sheet (joint markers, limbs, masses, hands, feet, shells)
+  if (bp.figure !== undefined) { try { const F = normFigure(bp); counts.figure = { joints: F.joints.size, pieces: F.pieces.size }; problems.push(...F.problems); } catch (e) { problems.push(`figure: ${e.message}`); } }
   return { ok: !problems.length, counts, problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
 }
 function overlaps(a, b) {
@@ -284,10 +288,10 @@ function strokePoly(img, P, col, tf) {
   }
 }
 /** Raster of one view: paths filled by material in build order, cuts in the backdrop, outlines dark. */
-export function sheetImage(N, view, { width = 1024, pad = 16, bg = '#3a3f47', outline = true, mats = N.materials } = {}) {
+export function sheetImage(N, view, { width = 1024, pad = 16, bg = '#3a3f47', outline = true, mats = N.materials, fit = [] } = {}) {
   const P = N.views[view];
   if (!P) throw new Error(`the blueprint has no "${view}" view`);
-  const all = P.flatMap((p) => p.pts);
+  const all = [...P.flatMap((p) => p.pts), ...fit]; // fit: extra points the raster must hold (O1 joint markers)
   const [u0, v0, u1, v1] = bbox(all);
   const k = (width - 2 * pad) / Math.max(u1 - u0, 1e-9), height = Math.max(32, Math.round((v1 - v0) * k + 2 * pad));
   const img = { width, height, data: new Uint8ClampedArray(width * height * 4) };
