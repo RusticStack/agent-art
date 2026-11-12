@@ -1,6 +1,7 @@
 // Part placement: transform matrix, mirror and array copies, model origin, boolean parts (moved
 // from model3d.js).
 import { booleanMesh } from '../csg.js';
+import { formWear } from './wearform.js';
 import { matMul, mT, mS, mRX, mRY, mRZ, vec3 } from './math.js';
 
 // ---------- transforms + assembly ----------
@@ -86,6 +87,7 @@ function applyBooleans(def, placed, parts, mesh) {
     if (j < 0) throw new Error(`part ${i}: boolean target "${k}" is not a part index, id or name`);
     return j;
   };
+  const cutTargets = new Set();
   def.parts.forEach((p, i) => {
     if (!p || p.boolean === undefined || p.boolean === null || p.hidden || !placed[i]) return;
     const op = p.boolean;
@@ -94,11 +96,15 @@ function applyBooleans(def, placed, parts, mesh) {
     if (t === i || !placed[t]) throw new Error(`part ${i}: boolean target ${t} is not a placed part (instanced models and consumed cutters cannot be targets)`);
     const before = placed[t].triangles;
     placed[t] = booleanMesh(op, placed[t], placed[i], p.boolean_method ? { method: p.boolean_method } : {});
+    cutTargets.add(t);
     placed[i] = null;
     parts[parts.findIndex((x) => x.i === i)].boolean = { op, target: t };
     const pt = parts.find((x) => x.i === t);
     if (pt) { pt.triangles = placed[t].triangles; pt.boolean_result = { before, after: placed[t].triangles }; }
   });
+  // K1 (L12): wear {edges / cavity / streaks} on a part that was cut runs again on the cut result, so the faces the cut
+  // made (pocket floors and walls) are worn by their form too
+  for (const t of cutTargets) { const w = def.parts[t]?.wear; if (placed[t] && w && typeof w === 'object' && (w.edges || w.cavity || w.streaks)) placed[t] = formWear(placed[t], w); }
   for (const m of placed) if (m) mesh.add(m);
 }
 

@@ -186,3 +186,27 @@ test('K1 C: compare views:["rooms"] compares a room inside a hull (plan, sides, 
   assert.equal(w.view, 'room cabin left side');
   assert.ok(w.iou < 0.9 && w.regions.some((g) => /missing/.test(g.what)), JSON.stringify(w));
 });
+
+// ---------- D: cavity wear as a gradient into corners, also on faces made by cuts (L12) ----------
+test('K1 D (L12): cavity wear is a gradient into the concave creases, faces made by a cut are worn too, the mesh stays closed', () => {
+  const slab = (wear) => [
+    { type: 'plate', id: 'slab', points: [[-0.3, -0.2], [0.3, -0.2], [0.3, 0.2], [-0.3, 0.2]], t: 0.1, wear },
+    { type: 'box', w: 0.2, h: 0.1, d: 0.15, at: [0, 0.06, 0], boolean: 'subtract', target: 'slab' },
+  ];
+  const b = buildModel({ name: 't', style: 'smooth', class: 'prop', parts: slab({ cavity: 1, seed: 1 }), unwrap: false }, bctx());
+  const ramp = [...b.mesh.groups.values()].find((g) => /cavramp/.test(g.tex.key));
+  assert.ok(ramp && ramp.faces.length >= 5, 'the pocket floor and walls (made by the cut) take the cavity ramp');
+  const us = []; for (let i = 0; i < ramp.uv.length; i += 2) us.push(ramp.uv[i]);
+  assert.ok(Math.min(...us) < 0.05 && Math.max(...us) > 0.9, `u runs from the corner (dark) to the base colour: ${Math.min(...us).toFixed(3)}..${Math.max(...us).toFixed(3)}`);
+  const s = manifoldStats(b.mesh);
+  assert.deepEqual([s.open, s.flipped], [0, 0], `closed after the gradient faces: ${JSON.stringify(s)}`);
+  // the floor: its middle is lighter than its edge (a vertex in the middle has a larger u)
+  const floorY = Math.min(...Array.from({ length: ramp.pos.length / 3 }, (_, i) => ramp.pos[i * 3 + 1]));
+  const onFloor = Array.from({ length: ramp.pos.length / 3 }, (_, i) => i).filter((i) => Math.abs(ramp.pos[i * 3 + 1] - floorY) < 1e-6);
+  const centre = onFloor.reduce((bst, i) => (Math.hypot(ramp.pos[i * 3], ramp.pos[i * 3 + 2]) < Math.hypot(ramp.pos[bst * 3], ramp.pos[bst * 3 + 2]) ? i : bst));
+  assert.ok(ramp.uv[centre * 2] > 0.5, `floor middle lighter (u ${ramp.uv[centre * 2]})`);
+  // gradient:false keeps the old whole-face darkening
+  const flat = buildModel({ name: 't', style: 'smooth', class: 'prop', parts: slab({ cavity: 1, seed: 1, gradient: false }), unwrap: false }, bctx());
+  const keys = [...flat.mesh.groups.values()].map((g) => g.tex.key);
+  assert.ok(keys.some((k) => /:cavity$/.test(k)) && !keys.some((k) => /cavramp/.test(k)), keys.join(' '));
+});

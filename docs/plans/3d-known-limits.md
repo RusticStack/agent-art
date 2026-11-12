@@ -19,7 +19,7 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
 | L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | partly (wp/T2-hulls-fx-gaps): taper is now a smooth curve with 3+ stations or {at} (test/t2-layers.test.js); intersect still uses the robust boolean |
 | L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
-| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | open |
+| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | fixed (wp/K1-leftover-limits: cavity faces rebuilt as a ramp gradient into their concave creases; wear runs again after a cut; test "K1 D (L12)") |
 | L13 | A plate with both `layers` and `chamfer` could leave open edges (16 on an 8-point chamfered rectangle): the rim offset turned short edges inside out. | fixed (wp/K1-leftover-limits: offsets merge collapsing edges, chamfer capped by the hole gap; test "K1 A" in test/k1-limits.test.js, 480 outline x layers x chamfer x grow x rim cases) |
 
 ## Hulls and sculpted masses (ships, vehicles, large forms)
