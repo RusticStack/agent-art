@@ -253,10 +253,10 @@ function plateOf(p, view, mats) {
  * each earlier add path they overlap, groups become named nodes (first part named, the rest parented),
  * line paths are left to linework. -> {parts, counts}.
  */
-export function layerParts(N, view, mats = N.materials) {
+export function layerParts(N, view, mats = N.materials, named = new Set()) {
   const P = N.views[view];
   if (!P) throw new Error(`the blueprint has no "${view}" view (views: ${Object.keys(N.views).join(', ')})`);
-  const parts = [], named = new Set(), counts = { add: 0, cut: 0, cutters: 0, line: 0 };
+  const parts = [], counts = { add: 0, cut: 0, cutters: 0, line: 0 }; // named: groups already a node (shared across views)
   const groupFields = (g) => {
     if (!g) return {};
     if (named.has(g)) return { parent: g };

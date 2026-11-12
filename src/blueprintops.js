@@ -81,8 +81,8 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const views = a.views ?? [a.view ?? 'side'];
-    const made = [], counts = {};
-    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
+    const made = [], counts = {}, named = new Set();
+    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }, named); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
