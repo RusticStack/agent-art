@@ -201,6 +201,25 @@ export function massPolys(M, P, mi = 0) {
   const out = { id: mid, polys, ridges, shade: shadeOf(M.shade, where) ?? 'flat', crease: Number(M.crease ?? 30), material: M.material, group: M.group, thickness: M.thickness, wire: M.wire, boolean: M.boolean, hidden: !!M.hidden, mirror: M.mirror };
   if (!(out.crease >= 0 && out.crease <= 180)) throw new Error(`${where} crease must be 0..180 degrees`);
   (M.ops ?? []).forEach((op, i) => applyOp(out, P, op, `${where} ops[${i}]`));
+  // E: detail on named faces: recess (walls + floor), plate (raised, with its own rim), frame (a bevelled frame round a
+  // recessed pane: glazing, screens, vents behind); shell / pipe / rail / groove are added after the mass is built (formMesh)
+  out.detail = [];
+  (M.detail ?? []).forEach((d, i) => {
+    const w = `${where} detail[${i}]`;
+    if (!d || typeof d !== 'object') throw new Error(`${w} must be {recess|plate|frame:"<face id>", ..} or {shell:[face ids] | pipe | rail | groove:[point ids], ..}`);
+    const face = d.recess ?? d.plate ?? d.frame;
+    if (face !== undefined) {
+      const inset = Number(d.w ?? d.inset ?? 0.02), depth = Number(d.d ?? d.depth ?? d.rise ?? 0.02);
+      if (!(inset > 0) || !(depth > 0)) throw new Error(`${w}: w (inset from the face edge) and d (depth / rise) must be > 0 metres`);
+      applyOp(out, P, { inset: face, w: inset, ...(d.frame_material ? { rim_material: d.frame_material } : {}) }, w);
+      applyOp(out, P, { extrude: face, d: d.plate !== undefined ? depth : -depth, ...(d.wall_material ? { side_material: d.wall_material } : {}) }, w);
+      const f = out.polys.find((p) => p.id === face);
+      f.mat = d.material ?? (d.plate !== undefined ? f.mat : d.frame !== undefined ? 'glass' : 'dark');
+      return;
+    }
+    if (d.shell || d.pipe || d.rail || d.groove) { out.detail.push(d); return; }
+    throw new Error(`${w}: use recess / plate / frame:"<face id>" or shell:[face ids] / pipe / rail / groove:[point ids]`);
+  });
   return out;
 }
 function centroidOf(P) { const c = [0, 0, 0]; for (const p of P.values()) { c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; } return mul(c, 1 / Math.max(1, P.size)); }
@@ -558,7 +577,7 @@ function materialRef(a, bp, mat) {
  */
 export function buildForm(form, opts = {}) {
   const { P, twin, mirror } = formPoints(form, opts.extraPoints);
-  const list = Array.isArray(form.masses) ? form.masses : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
+  const list = Array.isArray(form.masses) ? form.masses : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'detail', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
   if (!list.length) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
   const ids = new Set();
   const masses = list.map((M, i) => {
@@ -618,6 +637,92 @@ export function massReport(m, P, tris, checks = true) {
   return rep;
 }
 
+// ---------- E: detail on a built mass ----------
+function vertexNormals(m, P) {
+  const vn = new Map();
+  for (const p of m.polys) { const n = newell(p.ids.map((id) => P.get(id))); for (const id of p.ids) vn.set(id, add(vn.get(id) ?? [0, 0, 0], n)); }
+  for (const [id, n] of vn) vn.set(id, unit(n));
+  return vn;
+}
+/** A profile swept along a point chain: rings framed by the surface normal (up) and the chain tangent; capped. */
+function sweepChain(Q, N, profile, tex, k) {
+  const out = new Mesh(), R = [];
+  for (let i = 0; i < Q.length; i++) {
+    const a = Q[Math.max(0, i - 1)], b = Q[Math.min(Q.length - 1, i + 1)], t = unit(sub(b, a));
+    let up = sub(N[i], mul(t, dot(N[i], t)));
+    if (len(up) < 1e-6) up = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    up = unit(up);
+    const side = cross(t, up);
+    R.push(profile.map(([s, u]) => add(Q[i], add(mul(side, s), mul(up, u)))));
+  }
+  const n = profile.length;
+  for (let i = 0; i + 1 < R.length; i++) {
+    const mid = mul(add(Q[i], Q[i + 1]), 0.5);
+    for (let j = 0; j < n; j++) {
+      const j1 = (j + 1) % n, F = [R[i][j], R[i][j1], R[i + 1][j1], R[i + 1][j]];
+      const c = mul(F.reduce(add, [0, 0, 0]), 0.25), nn = unit(sub(c, mid));
+      const S = F.map((p) => mul(p, k)), f = out.face(tex, S, nn, uvFace(S, nn, tex), nn);
+      f.nm = 'source'; f.hard = true;
+    }
+  }
+  for (const [ring, dir] of [[R[0], sub(Q[0], Q[1])], [R[R.length - 1], sub(Q[Q.length - 1], Q[Q.length - 2])]]) {
+    const nn = unit(dir), S = ring.map((p) => mul(p, k)), f = out.face(tex, S, nn, uvFace(S, nn, tex), nn);
+    f.nm = 'source';
+  }
+  return out;
+}
+function chainOf(m, built, ids, where) {
+  if (!Array.isArray(ids) || ids.length < 2) throw new Error(`${where} needs a chain of 2+ point ids`);
+  for (const id of ids) if (!built.P.has(id)) throw new Error(`${where}: no point "${id}"`);
+  const chains = [ids];
+  if (built.mirror) { const t = ids.map((id) => built.twin.get(id) ?? id); if (t.some((x, i) => x !== ids[i])) chains.push(t); }
+  return chains;
+}
+/** One mesh-level detail on mass m's mesh. -> the new mesh */
+function massDetail(m, built, mesh, d, texOf, k) {
+  const P = built.P, vn = vertexNormals(m, P), where = `mass "${m.id}" detail`;
+  if (d.shell) {
+    const want = new Set((Array.isArray(d.shell) ? d.shell : [d.shell]).flatMap((id) => [id, `${id}_m`]));
+    const sel = m.polys.filter((p) => want.has(p.id));
+    if (!sel.length) throw new Error(`${where} shell: none of ${JSON.stringify(d.shell)} is a face of "${m.id}"`);
+    const gap = Number(d.gap ?? 0.01), t = Number(d.t ?? 0.02);
+    const sn = new Map();
+    for (const p of sel) { const n = newell(p.ids.map((id) => P.get(id))); for (const id of p.ids) sn.set(id, add(sn.get(id) ?? [0, 0, 0], n)); }
+    const map = new Map();
+    for (const [id, n] of sn) { const nid = `${m.id}_sh_${id}`; P.set(nid, add(P.get(id), mul(unit(n), gap + t))); map.set(id, nid); }
+    const sm = { id: `${m.id}_shell`, polys: sel.map((p) => ({ ...p, ids: p.ids.map((id) => map.get(id)), id: `${p.id}_sh`, mat: d.material ?? p.mat })), ridges: [], shade: m.shade, crease: m.crease };
+    const o = orient(sm, P);
+    thicken(sm, P, t, o.open);
+    orient(sm, P);
+    const add2 = new Mesh();
+    emitMass(sm, P, add2, texOf, k, sm.id);
+    return mesh.add(add2);
+  }
+  const along = d.pipe ?? d.rail ?? d.groove;
+  const chains = chainOf(m, built, along, `${where} ${d.pipe ? 'pipe' : d.rail ? 'rail' : 'groove'}`);
+  let out = mesh;
+  for (const ids of chains) {
+    const Q = ids.map((id) => P.get(id)), N = ids.map((id) => vn.get(id) ?? [0, 1, 0]);
+    if (d.pipe) {
+      const r = Number(d.r ?? 0.02), n = Math.max(3, Math.min(32, Math.round(Number(d.sides ?? 8)))), lift = Number(d.lift ?? r);
+      const prof = Array.from({ length: n }, (_, i) => [Math.cos((2 * Math.PI * i) / n) * r, lift + Math.sin((2 * Math.PI * i) / n) * r]);
+      out = out.add(sweepChain(Q, N, prof, texOf(d.material ?? 'trim'), k));
+    } else if (d.rail) {
+      const w = Number(d.w ?? 0.03), h = Number(d.h ?? 0.02), b = Number(d.bevel ?? Math.min(w, h) * 0.2);
+      const prof = [[-w / 2, -0.002], [w / 2, -0.002], [w / 2, h - b], [w / 2 - b, h], [-w / 2 + b, h], [-w / 2, h - b]];
+      out = out.add(sweepChain(Q, N, prof, texOf(d.material ?? 'trim'), k));
+    } else {
+      const w = Number(d.w ?? 0.01), dd = Number(d.d ?? 0.01);
+      const prof = [[-w / 2, -dd], [w / 2, -dd], [w / 2, dd], [-w / 2, dd]];
+      // extend the cutter a little past both ends so the channel runs out cleanly
+      const Q2 = [add(Q[0], mul(unit(sub(Q[0], Q[1])), w)), ...Q, add(Q[Q.length - 1], mul(unit(sub(Q[Q.length - 1], Q[Q.length - 2])), w))];
+      const cutter = sweepChain(Q2, [N[0], ...N, N[N.length - 1]], prof, texOf(d.material ?? 'dark'), k);
+      out = robustBoolean('subtract', out, cutter).mesh;
+    }
+  }
+  return out;
+}
+
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
 export function formPart(a, ctx) {
   const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : undefined);
@@ -640,6 +745,12 @@ export function formMesh(built, a, ctx, only = null) {
     reports.push(rep);
     m.tris = tris;
   }
+  // E: mesh-level detail: shell (offset face set with a gap), pipe / rail along point chains, groove (cut channel)
+  let detailN = 0;
+  for (const m of built.masses) {
+    if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
+    for (const d of m.detail) { meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k)); detailN++; }
+  }
   // booleans between masses: {op, with:"<mass id>"} (the other mass is consumed when it is hidden)
   for (const m of built.masses) {
     if (!m.boolean || !meshes.has(m.id)) continue;
@@ -651,8 +762,9 @@ export function formMesh(built, a, ctx, only = null) {
   const out = new Mesh();
   let wires = 0;
   for (const m of built.masses) {
-    if (!meshes.has(m.id) || m.hidden || (only && !only.has(m.id))) continue;
-    out.add(meshes.get(m.id));
+    if (!meshes.has(m.id) || (only ? !only.has(m.id) : m.hidden)) continue; // hidden: a cutter, or a mass placed by a room item / a part naming it
+    const wireOnly = m.wire && typeof m.wire === 'object' && m.wire.only;
+    if (!wireOnly) out.add(meshes.get(m.id));
     if (m.wire !== undefined && m.wire !== null && m.wire !== false) {
       const wr = typeof m.wire === 'object' ? m.wire : { r: m.wire };
       const r = Number(wr.r ?? 0.01);
@@ -663,7 +775,7 @@ export function formMesh(built, a, ctx, only = null) {
   }
   out.tagFaces({});
   const bad = reports.filter((r) => r.fix);
-  out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
+  out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${detailN ? `; ${detailN} details` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
   out.formReport = reports;
   return out;
 }

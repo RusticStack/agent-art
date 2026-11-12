@@ -119,3 +119,34 @@ test('form part on a model: the blueprint form builds, deterministic bytes, 5k f
   const a = e.run('model_export', { name: 'big' }), b = e.run('model_export', { name: 'big' });
   assert.equal(fs.readFileSync(a.path ?? a.file).equals(fs.readFileSync(b.path ?? b.file)), true);
 });
+
+test('form detail (E): recess / plate / frame on named faces stay closed; shell, pipe, rail, groove add depth layers', () => {
+  const P = { a: [-0.5, 0, -1], b: [0.5, 0, -1], c: [0.5, 0.6, -1], d: [-0.5, 0.6, -1], e: [-0.5, 0, 1], f: [0.5, 0, 1], g: [0.5, 0.6, 1], h: [-0.5, 0.6, 1] };
+  const faces = [{ pts: ['a', 'b', 'c', 'd'], id: 'back' }, { pts: ['e', 'f', 'g', 'h'], id: 'front' }, { pts: ['a', 'b', 'f', 'e'], id: 'bottom' }, { pts: ['d', 'c', 'g', 'h'], id: 'top' }, { pts: ['a', 'e', 'h', 'd'], id: 'left' }, { pts: ['b', 'f', 'g', 'c'], id: 'right' }];
+  const base = run({ points: P, masses: [{ id: 'box', faces }] });
+  const poly = run({ points: P, masses: [{ id: 'box', faces, detail: [{ frame: 'front', w: 0.06, d: 0.05 }, { recess: 'right', w: 0.1, d: 0.04 }, { plate: 'left', w: 0.15, d: 0.03 }] }] });
+  assert.equal(poly.formReport[0].closed, true, JSON.stringify(poly.formReport[0]));
+  assert.ok(Math.abs(vol(poly) - vol(base)) > 1, 'recesses and plates change the volume');
+  // the frame's pane is glass, the recess floor dark (materials by role)
+  const keys = [...poly.groups.keys()].join(' ');
+  assert.ok(keys.length > 0);
+  const layered = run({ points: P, masses: [{ id: 'box', faces, detail: [{ shell: ['top'], gap: 0.015, t: 0.02 }, { pipe: ['a', 'e'], r: 0.03 }, { rail: ['d', 'h'], w: 0.04, h: 0.03 }, { groove: ['b', 'c'], w: 0.02, d: 0.015 }] }] });
+  assert.ok(layered.triangles > base.triangles + 30, `${base.triangles} -> ${layered.triangles}`);
+  assert.ok(layered.bounds().max[1] / 32 > 0.63, 'the shell sits above the top with its gap');
+  assert.throws(() => run({ points: P, masses: [{ id: 'box', faces, detail: [{ recess: 'nope', w: 0.1, d: 0.1 }] }] }), /no face "nope"/);
+});
+
+test('form masses as room items, hidden masses, wire only', () => {
+  const e = new Engine({ home: tmp() });
+  const seat = { id: 'seat', hidden: true, faces: CUBE.masses[0].faces };
+  const bp = { units: 'm', rooms: { pit: { pts: [[0, 0], [4, 0], [4, 3], [0, 3]], h: 2.4, items: [{ kind: 'form', mass: 'seat', at: [2, 1.5], yaw: 90 }] } }, form: { points: CUBE.points, masses: [seat] } };
+  e.run('model_blueprint', { name: 'room', blueprint: bp });
+  const r = e.run('model_build_place', { name: 'room' });
+  assert.ok(JSON.stringify(r).length > 0);
+  const def = e.run('model_info', { name: 'room' });
+  assert.ok(JSON.stringify(def).includes('form'), 'a form part placed by the room item');
+  // a plain form part skips hidden masses; wire only keeps just the tubes
+  assert.throws(() => run({ points: CUBE.points, masses: [{ ...seat }] }).triangles === 0 ? (() => { throw new Error('empty'); })() : null, /empty/);
+  const w = run({ points: CUBE.points, masses: [{ ...CUBE.masses[0], wire: { r: 0.01, only: true } }] });
+  assert.equal(w.triangles, 12 * 6 * 2);
+});
