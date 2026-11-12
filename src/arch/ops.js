@@ -68,7 +68,7 @@ export function archSheets(bp, { width = 1024, views } = {}) {
     for (const b of A.B) b.tiers.forEach((t) => zones.push({ id: `${b.id}_${t.id}`, kind: 'building', pts: t.pts, h: t.y1 }));
     for (const m of A.R) {
       zones.push({ id: `room_${m.id}`, kind: 'level', pts: m.pts, h: m.floor });
-      for (const it of m.raw.items ?? []) if (Array.isArray(it.at)) points.push({ kind: 'prop', at: it.at });
+      // DS1: items are drawn as built (their part boxes, labelled) in the rooms plan the blueprint sheet adds; no identical circles here
     }
     try { const im = planSheet({ plan: { zones, points } }, { width, textPixels }); images.push(im); info.push({ view: 'plan (buildings, rooms)', buildings: A.B.length, rooms: A.R.length, px_per_m: r3(im.scale_px_per_m) }); } catch (e) { info.push({ view: 'plan (buildings, rooms)', error: e.message }); }
   }
