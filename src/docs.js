@@ -10,6 +10,7 @@ import './kitrooms.js';
 import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
+import { HUD_TEXT, HUD_SECTIONS } from './hud/index.js';
 import { ASSET_TOPIC } from './asset/index.js';
 import { DESIGN_SECTION } from './archetype/help.js';
 import { DRESSING_SECTION } from './scene/dresshelp.js';
@@ -597,7 +598,7 @@ MATERIALS V2: the mask channels are meant to drive material blends (scorch -> ro
 
 SPRITES: art_draw damage {amount, seed, kinds?:[scratches,dents,holes,cracks,scorch], on?:[plate colours], palette?, mirror?, region?} paints damage onto existing pixel art using only palette colours; same seed = same relative spots in every frame / view (armour plates, helmets, 2D props).`;
 
-Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS, { asset: ASSET_TOPIC });
+Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS, { asset: ASSET_TOPIC, hud: HUD_TEXT });
 
 TOPICS.fp = `FIRST-PERSON VIEWMODELS (art_fp, the fp v2 runtime contract)
 Nothing is baked: arms are animated once per handling class; guns, magazines, attachments and items are sprite sweeps the game turns and snaps at runtime.
@@ -710,6 +711,8 @@ export const TOPIC_SECTIONS = {
     ['export', 'EXPORT (art_model export)', 'export profiles, ORM packing, lightmaps, probes, bent normals, vertex colours, recipes']],
   library: [['weapons', 'RUNTIME WEAPON LAYERS', 'runtime weapon layers (handling classes, weapon, conform, weapon_sheet, batch weapon:"runtime", composite, weapon_check) and gltf export']],
 };
+
+TOPIC_SECTIONS.hud = HUD_SECTIONS; // art_hud (src/hud/help.js)
 
 /** {core, sections:[{id, text}]} of a topic (sections empty when it has none). */
 export function topicParts(topic) {
