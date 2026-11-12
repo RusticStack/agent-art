@@ -378,8 +378,8 @@ export const LENGTHS = {
   relief: { points: 'path2d', w: 'n', d: 'n', pitch: 'n', depth: 'n', guide: 'vv', origin: 'v', tile: 'nv', joint: 'n', step: 'n', thickness: 'n', inlays: 'vvv', rise: 'n' },
   marking: { path: 'vv', w: 'n', d: 'n', points: 'path2d', holes: 'vvv', r: 'n', dash: 'nv', size: 'n', lift: 'n', t: 'n' },
   branching: { paths: 'vvv', r: 'n', r_tip: 'n', length: 'n' },
-  foliage: { points: 'vv', size: 'nv' },
-  drawn_tree: { trunk: 'vv', h: 'n', r: 'n', r_top: 'n', limbs: 'vvv', length: 'n', r_tip: 'n', crown: 'n' },
+  foliage: { points: 'vv', size: 'nv', card_size: 'n' },
+  drawn_tree: { trunk: 'vv', h: 'n', r: 'n', r_top: 'n', limbs: 'vvv', length: 'n', r_tip: 'n', crown: 'n', card_size: 'n' },
   rock_stack: { size: 'n', sizes: 'nv' },
   tufts: { points: 'path2d', r: 'n', h: 'n', w: 'n', d: 'n' },
   liner: { stations: 'facetstations', t: 'n' }, // T1: a hull room's lining (src/arch/liner.js)
@@ -513,8 +513,8 @@ export const NOT_LENGTH = {
   relief: ['pattern', 'angle', 'profile', 'levels', 'jitter', 'tilt', 'inlay_color', 'color2', 'walkable'],
   marking: ['arc', 'rot'],
   branching: ['levels', 'split', 'spread', 'shrink', 'rise', 'section', 'twist', 'shading', 'plant'],
-  foliage: ['blobs', 'tones', 'level', 'squash', 'role', 'color2', 'leaf', 'leaf2', 'shading'],
-  drawn_tree: ['flare', 'twist', 'lobes', 'levels', 'split', 'spread', 'shrink', 'rise', 'blobs', 'tones', 'level', 'squash', 'role', 'leaf', 'leaf2', 'moss', 'moss_color', 'foliage', 'shading', 'color2'],
+  foliage: ['blobs', 'tones', 'level', 'squash', 'role', 'color2', 'leaf', 'leaf2', 'shading', 'cards', 'card'],
+  drawn_tree: ['flare', 'twist', 'lobes', 'levels', 'split', 'spread', 'shrink', 'rise', 'blobs', 'tones', 'level', 'squash', 'role', 'leaf', 'leaf2', 'moss', 'moss_color', 'foliage', 'shading', 'color2', 'cards', 'card'],
   rock_stack: ['shrink', 'squash', 'offset', 'detail', 'color2'],
   tufts: ['density', 'blades', 'color2'],
   liner: ['solid'],
@@ -625,7 +625,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material' };
+export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' } }; // T3 (B5): dir is a direction
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -929,7 +929,7 @@ export const ACTION_ARGS = {
   model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
   model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight'] }, // T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
-  model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out'] }, // P1: the plan is metres by its own units
+  model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out', 'intent'] }, // T3: intent = the scene intent; // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there

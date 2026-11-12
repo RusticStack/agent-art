@@ -9,6 +9,7 @@ import { chainOf, elevationParts, r4 } from './facade.js';
 import { kitParts } from './kit.js';
 import { archMats } from './building.js';
 import { lightParts, roomAtmosphere } from './lights.js';
+import { offsetEdges, slabOffsets } from './joinslab.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -45,6 +46,7 @@ export function shareOpenings(R) {
     A.segOf = (e) => A.chain.segs.find((g) => (same(g.A, A.pts[e]) && same(g.B, A.pts[(e + 1) % A.pts.length])) || (same(g.B, A.pts[e]) && same(g.A, A.pts[(e + 1) % A.pts.length])));
     A.shared = new Map(); // segment index -> [[u0, u1]] stretches whose wall another room builds
     A.joined = new Map(); // segment index -> [[u0, u1]] stretches open to a touching room (T1)
+    A.joinedLater = new Map(); // T3: the same, only where this room comes after the other (its slab pulls back there)
   }
   R.forEach((A, ia) => R.forEach((B, ib) => {
     if (ia === ib) return;
@@ -58,7 +60,7 @@ export function shareOpenings(R) {
       if (dist < 0.4 * tt || dist > 1.6 * tt) {
         if (Math.abs(dist) < 0.02 && g.d[0] * q.d[0] + g.d[1] * q.d[1] < 0) {
           // T1 (B7): rooms that touch are joined: neither builds a wall on the touching stretch (one opening, one space)
-          if ((A.raw.join ?? 'open') === 'open' && (B.raw.join ?? 'open') === 'open') { A.joined.set(kg, [...(A.joined.get(kg) ?? []), [g.s0 + lo, g.s0 + hi]]); if (ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: joined by an opening ${r4(hi - lo)} m wide (for a wall with a door, leave ${tt} m between their outlines)`); }
+          if ((A.raw.join ?? 'open') === 'open' && (B.raw.join ?? 'open') === 'open') { A.joined.set(kg, [...(A.joined.get(kg) ?? []), [g.s0 + lo, g.s0 + hi]]); if (ia > ib) A.joinedLater.set(kg, [...(A.joinedLater.get(kg) ?? []), [g.s0 + lo, g.s0 + hi]]); if (ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: joined by an opening ${r4(hi - lo)} m wide (for a wall with a door, leave ${tt} m between their outlines)`); }
           else if (ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: leave the wall thickness (${tt} m) between their outlines (join:"wall" is set, so they are not joined)`);
         }
         return;
@@ -161,7 +163,7 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   const ops = Rm.openings.map((o) => { const g = Rm.segOf(o.edge); return { ...o, seg: g, u: g.s0 + o.at }; });
   for (const o of ops) if (o.at - o.w / 2 < -1e-6 || o.at + o.w / 2 > o.seg.s1 - o.seg.s0 + 1e-6) notes.push(`room "${Rm.id}": opening on edge ${o.edge} at ${o.at} runs past the wall (length ${r4(o.seg.s1 - o.seg.s0)} m)`);
   // floor and ceiling slabs over the walls
-  const outer = offsetOutline(Rm.pts, t).map((p) => p.map(r4));
+  const outer = (Rm.joinedLater?.size ? offsetEdges(Rm.pts, slabOffsets(Rm, t)) : offsetOutline(Rm.pts, t)).map((p) => p.map(r4)); // T3: joined rooms' slabs meet edge to edge
   const zones = (raw.floor?.zones ?? []).map((z, k) => ({ ...z, pts: expandPts(z.pts, `rooms.${Rm.id}.floor.zones[${k}].pts`) }));
   const sunk = zones.filter((z) => fin(z.h) && z.h < 0);
   parts.push({ type: 'plate', plane: 'xz', id: `${pid}_floor`, points: outer, t: raw.floor_t ?? 0.2, grow: 'in', at: [0, r4(y), 0], ...(sunk.length ? { holes: sunk.map((z) => z.pts.map((p) => p.map(r4))) } : {}), ...F(raw.floor?.material ?? 'floor') });

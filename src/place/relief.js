@@ -11,6 +11,7 @@ import { outlineOf, chamferSlab, PLACE_COLORS } from './parts.js';
 import { strokeLine } from '../model/blueprint.js';
 import { textPixels } from '../structures.js';
 import { shadeHex } from '../ground/roles.js';
+import { insets } from '../ground/geom.js';
 
 export const RELIEF_PATTERNS = ['ridges', 'follow', 'rings', 'tiles', 'panels', 'steps', 'noise', 'flat'];
 const D2R = Math.PI / 180;
@@ -127,8 +128,9 @@ export function relief(a, ctx) {
     const n = jitter ? jitter * hashN(x / U, z / U, seed) * 0.5 : 0;
     return th + depth * (h + n) + tilt[0] * x + tilt[1] * z;
   };
+  if (pattern === 'steps' && prof === 'square') return terraceSteps(a, ctx, loop, { pitch, depth, th, nLev, notes, tilt }); // T3 (P11)
   // sample grid: rectilinear in the (u, v) frame for straight patterns, with the pattern's breakpoints on the grid
-  const step = numL(a.step, Math.min(pitch / (prof === 'round' ? 4 : 2), 0.35 * U), 'step', { gt: 0.01 * U });
+  const step =numL(a.step, Math.min(pitch / (prof === 'round' ? 4 : 2), 0.35 * U), 'step', { gt: 0.01 * U });
   const UV = loop.map(toUV), u0 = Math.min(...UV.map((q) => q[0])), u1 = Math.max(...UV.map((q) => q[0])), v0 = Math.min(...UV.map((q) => q[1])), v1 = Math.max(...UV.map((q) => q[1]));
   let us, vs;
   const coarse = Math.max(step, pattern === 'ridges' ? Math.min(pitch * 1.5, 0.5 * U) : step);
@@ -203,6 +205,30 @@ export function relief(a, ctx) {
   }
   if (a.walkable !== false) m.markers = walkRects([loop], th + depth * 0.5, { margin: 0.25 * U, room: 'relief' });
   m.bodyStats = { kind: 'relief', pattern, pitch_m: m3(pitch), depth_m: m3(depth), facets: tris.length, inlays: inl, area_m2: r3(Math.abs(area2(loop)) / (U * U)), triangles: m.triangles };
+  return finish(m, notes);
+}
+
+/**
+ * T3 (P11): square steps as true terraces. Each step is the outline pulled in by k x pitch (mitred offsets, so the risers
+ * follow the drawn edge exactly: straight, vertical, no grid jag), stacked as chamfered slabs. A step whose inset no
+ * longer fits ends the stack (noted). tilt and jitter do not apply to steps.
+ */
+function terraceSteps(a, ctx, loop, { pitch, depth, th, nLev, notes, tilt }) {
+  const IN = insets([loop]), m = new Mesh();
+  const top = ctx.tex(a.color ?? PLACE_COLORS.top), side = ctx.tex(a.color2 ?? a.color ?? PLACE_COLORS.side);
+  const rise = depth / nLev, ch = Math.min(rise * 0.3, 0.006 * U, pitch * 0.2);
+  if (tilt[0] || tilt[1]) notes.push('steps: tilt does not apply to square steps (each step is level)');
+  let y0 = 0, made = 0, risers = 0;
+  for (let k = 0; k <= nLev; k++) {
+    const d = k * pitch, y1 = th + rise * k;
+    const L = k === 0 ? { ok: true, loops: [loop] } : d < 0.97 * IN.mi ? IN.at(d) : { ok: false };
+    if (!L.ok || !L.loops?.length || L.loops[0].length < 3 || Math.abs(area2(L.loops[0])) < 1e-4) { notes.push(`steps: ${nLev - k + 1} inner step(s) do not fit this outline at pitch ${m3(pitch)} m; left out`); break; }
+    chamferSlab(m, ccw(L.loops[0]), y0, y1, k === 0 ? Math.min(ch, th * 0.3) : ch, top, side);
+    risers += L.loops[0].length; made++;
+    y0 = y1 - 0.002 * U; // each step stands on the one below (a sliver of overlap: no crack)
+  }
+  if (a.walkable !== false) m.markers = walkRects([loop], th + depth * 0.5, { margin: 0.25 * U, room: 'relief' });
+  m.bodyStats = { kind: 'relief', pattern: 'steps', pitch_m: m3(pitch), depth_m: m3(depth), steps: made, risers, area_m2: r3(Math.abs(area2(loop)) / (U * U)), triangles: m.triangles };
   return finish(m, notes);
 }
 

@@ -111,26 +111,127 @@ const ITEMS = {
     for (let i = 0; i < n; i++) { const x = -w / 2 + (i + 0.5) * (w / n); out.push(cyl(0.012, 0.012, [x, y, 0.026], M('frame'), { rotate: [90, 0, 0], segments: 8 }), cyl(0.004, 0.04, [x, y + 0.012, 0.045], M('trim'), { rotate: [i % 2 ? 60 : 120, 0, 0], segments: 6 })); }
     return out;
   },
-  handle(o, M) { const w = o.w ?? 0.3, y = o.y ?? 1.2, r = o.r ?? 0.014; return [{ type: 'tube', path: R([[-w / 2, y, 0], [-w / 2, y, 0.06], [w / 2, y, 0.06], [w / 2, y, 0]]), r, sides: 8, at: [0, 0, 0], ...M('trim') }]; },
+  handle(o, M) { const w = o.w ?? 0.3, y = o.y ?? 1.2, r = o.r ?? 0.014; return [{ type: 'tube', path: R([[-w / 2, y, 0], [-w / 2, y, 0.06], [w / 2, y, 0.06], [w / 2, y, 0]]), r, sides: 10, at: [0, 0, 0], normals: 'smooth', ...M('trim') }, ...[-1, 1].map((s) => pl('xy', rect(-0.025, -0.035, 0.025, 0.035, 0.01), 0.012, [s * w / 2, y, 0.006], M('frame'), { chamfer: 0.003 }))]; }, // T3: smooth bar, bevelled foot plates
   holo(o, M) {
     const w = o.w ?? 0.8, h = o.h ?? 0.6, y = o.y ?? 0.9, col = o.color ?? '#5ee4ff';
     return [cyl(o.r ?? 0.3, 0.06, [0, y, 0], M('frame'), { segments: 16 }), cyl((o.r ?? 0.3) * 0.7, 0.012, [0, y + 0.036, 0], M('screen'), { segments: 16 }),
       { type: 'holo', w, h, text: o.text ?? '', color: col, opacity: o.opacity ?? 0.6, at: [0, r4(y + 0.08 + h / 2), 0] },
       { type: 'fog_card', w: r4((o.r ?? 0.3) * 2), h: r4(h + 0.1), falloff: 'beam', color: col, opacity: 0.18, at: [0, r4(y + 0.14 + h), 0] }];
   },
-  desk(o, M) { const w = o.w ?? 1.4, d = o.d ?? 0.7, h = o.h ?? 0.75; return [pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.02), 0.04, [0, h - 0.02, 0], M(o.material ?? 'panel'), { chamfer: 0.008 }), ...[-1, 1].map((s) => pl('zy', rect(-d / 2 + 0.03, 0, d / 2 - 0.03, h - 0.04), 0.04, [s * (w / 2 - 0.04), 0, 0], M('frame')))]; },
-  bench(o, M) { const w = o.w ?? 1.6, d = o.d ?? 0.45, h = o.h ?? 0.45; return [pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.03), 0.06, [0, h - 0.03, 0], M('cushion'), { chamfer: { w: 0.02, h: 0.02 }, normals: 'flat' }), ...[-1, 1].map((s) => pl('zy', rect(-d / 2 + 0.05, 0, d / 2 - 0.05, h - 0.06), 0.06, [s * (w / 2 - 0.12), 0, 0], M('frame')))]; },
-  locker(o, M) { const w = o.w ?? 0.5, d = o.d ?? 0.5, h = o.h ?? 1.9, out = [pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.01), h, [0, h / 2, 0], M(o.material ?? 'panel'), { chamfer: 0.01 })]; out.push(pl('xy', rect(-w / 2 + 0.03, 0.05, w / 2 - 0.03, h - 0.05, 0.02), 0.01, [0, 0, d / 2 + 0.005], M('frame'), { chamfer: 0.004 }), ...[0.75, 0.85].map((v) => pl('xy', rect(-w / 2 + 0.08, h * v, w / 2 - 0.08, h * v + 0.015), 0.006, [0, 0, d / 2 + 0.012], M('interior')))); return out; },
-  crate(o, M) { const s = o.size ?? 0.8; return [pl('xz', rect(-s / 2, -s / 2, s / 2, s / 2, 0.04), s * 0.8, [0, s * 0.4, 0], M(o.material ?? 'panel'), { chamfer: 0.03, layers: [{ inset: 0.06, rise: 0.01 }] })]; },
+  // T3 (B8): furniture and roof pieces with bevelled, faceted form; smooth shading only where a surface is round
+  // (tubes, tanks, dishes, hubs). Sizes in metres, every one an option; style picks a variant.
+  desk(o, M) {
+    const w = o.w ?? 1.4, d = o.d ?? 0.7, h = o.h ?? 0.75, t = 0.035, side = o.style === 'frame' ? 0.05 : 0.03, out = [];
+    out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.02), t, [0, h - t / 2, 0], M(o.material ?? 'panel'), { chamfer: { w: 0.008, h: 0.006 }, normals: 'flat' }));
+    out.push(pl('xy', rect(-w / 2 + 0.02, h - t - 0.05, w / 2 - 0.02, h - t), 0.02, [0, 0, d / 2 - 0.03], M('trim'), { chamfer: 0.004 })); // front lip
+    if (o.style === 'frame') for (const s of [-1, 1]) for (const z of [-1, 1]) out.push(cyl(0.022, h - t, [s * (w / 2 - 0.06), (h - t) / 2, z * (d / 2 - 0.06)], M('frame'), { segments: 10, normals: 'smooth' }));
+    else for (const s of [-1, 1]) out.push(pl('zy', rect(-d / 2 + 0.03, 0, d / 2 - 0.03, h - t, 0.015), side, [s * (w / 2 - 0.04), 0, 0], M('frame'), { chamfer: 0.006 }));
+    out.push(pl('xy', rect(-w / 2 + 0.08, h * 0.35, w / 2 - 0.08, h - t - 0.02, 0.01), 0.018, [0, 0, -d / 2 + 0.06], M('frame'), { chamfer: 0.004 })); // modesty panel
+    out.push(cyl(0.03, 0.012, [w / 2 - 0.15, h + 0.001, -d / 2 + 0.12], M('interior'), { segments: 14, normals: 'smooth' })); // cable grommet
+    const nd = o.drawers ?? (o.style === 'frame' ? 0 : 2);
+    for (let i = 0; i < nd; i++) {
+      const y1 = h - t - 0.04 - i * 0.16, y0 = y1 - 0.14;
+      out.push(pl('xy', rect(w / 2 - 0.46, y0, w / 2 - 0.08, y1, 0.012), 0.02, [0, 0, d / 2 - 0.05], M(o.material ?? 'panel'), { chamfer: 0.005 }));
+      out.push(pl('xy', rect(w / 2 - 0.33, y1 - 0.045, w / 2 - 0.21, y1 - 0.03, 0.005), 0.012, [0, 0, d / 2 - 0.032], M('trim'), { chamfer: 0.003 }));
+    }
+    return out;
+  },
+  bench(o, M) {
+    const w = o.w ?? 1.6, d = o.d ?? 0.45, h = o.h ?? 0.45, out = [];
+    if (o.style === 'slats') {
+      const n = Math.max(3, Math.round(d / 0.09)), sw = (d - 0.02 * (n - 1)) / n;
+      for (let i = 0; i < n; i++) { const z0 = -d / 2 + i * (sw + 0.02); out.push(pl('xz', rect(-w / 2, z0, w / 2, z0 + sw, 0.01), 0.035, [0, h - 0.0175, 0], M(o.material ?? 'panel'), { chamfer: { w: 0.006, h: 0.006 }, normals: 'flat' })); }
+      out.push(...[-1, 1].map((s) => pl('xz', rect(-0.03, -d / 2 + 0.03, 0.03, d / 2 - 0.03), 0.04, [s * (w / 2 - 0.15), h - 0.055, 0], M('frame'))));
+    } else out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.03), 0.06, [0, h - 0.03, 0], M('cushion'), { chamfer: { w: 0.02, h: 0.02 }, normals: 'flat' }));
+    if (o.style === 'tube') for (const s of [-1, 1]) out.push({ type: 'tube', path: R([[s * (w / 2 - 0.12), 0, -d / 2 + 0.06], [s * (w / 2 - 0.12), h - 0.07, -d / 2 + 0.06], [s * (w / 2 - 0.12), h - 0.07, d / 2 - 0.06], [s * (w / 2 - 0.12), 0, d / 2 - 0.06]]), r: 0.02, sides: 10, at: [0, 0, 0], normals: 'smooth', ...M('frame') });
+    else out.push(...[-1, 1].map((s) => pl('zy', [[-d / 2 + 0.06, 0], [d / 2 - 0.06, 0], [d / 2 - 0.08, h - 0.06], [-d / 2 + 0.08, h - 0.06]], 0.06, [s * (w / 2 - 0.12), 0, 0], M('frame'), { chamfer: 0.008 })));
+    return out;
+  },
+  locker(o, M) {
+    const w = o.w ?? 0.5, d = o.d ?? 0.5, h = o.h ?? 1.9, doors = o.doors ?? (w > 0.7 ? 2 : 1), out = [];
+    out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.01), h - 0.08, [0, 0.08 + (h - 0.08) / 2, 0], M(o.material ?? 'panel'), { chamfer: 0.01 }));
+    out.push(pl('xz', rect(-w / 2 + 0.02, -d / 2 + 0.03, w / 2 - 0.02, d / 2 - 0.03), 0.08, [0, 0.04, 0], M('interior'))); // plinth
+    const dw = (w - 0.05) / doors;
+    for (let k = 0; k < doors; k++) {
+      const x0 = -w / 2 + 0.025 + k * dw, x1 = x0 + dw - 0.008;
+      out.push(pl('xy', rect(x0, 0.12, x1, h - 0.04, 0.012), 0.012, [0, 0, d / 2 + 0.006], M('frame'), { chamfer: 0.004 }));
+      for (let v = 0; v < 3; v++) out.push(pl('xy', rect(x0 + 0.05, h - 0.2 - v * 0.035, x1 - 0.05, h - 0.185 - v * 0.035, 0.004), 0.006, [0, 0, d / 2 + 0.014], M('interior'))); // vent slots
+      const hx = k % 2 ? x0 + 0.04 : x1 - 0.04;
+      out.push(pl('xy', rect(hx - 0.012, h * 0.5 - 0.08, hx + 0.012, h * 0.5 + 0.08, 0.008), 0.02, [0, 0, d / 2 + 0.02], M('trim'), { chamfer: 0.004 }));
+    }
+    return out;
+  },
+  crate(o, M) {
+    const s = o.size ?? 0.8, hh = s * 0.8, c = Math.min(0.12, s * 0.15), out = [pl('xz', rect(-s / 2, -s / 2, s / 2, s / 2, 0.04), hh, [0, hh / 2, 0], M(o.material ?? 'panel'), { chamfer: 0.03 }), pl('xz', rect(-s / 2 + 0.06, -s / 2 + 0.06, s / 2 - 0.06, s / 2 - 0.06, 0.03), 0.02, [0, hh + 0.008, 0], M(o.material ?? 'panel'), { chamfer: 0.006 })];
+    // corner caps (bevelled angle plates) and two bands
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const top of [0, 1]) out.push(pl('xz', [[0, 0], [c, 0], [c, 0.02], [0.02, 0.02], [0.02, c], [0, c]].map(([u, v]) => [sx * (s / 2 + 0.008 - u), sz * (s / 2 + 0.008 - v)]), 0.06, [0, top ? hh - 0.03 : 0.03, 0], M('frame'), { chamfer: 0.004 }));
+    if (o.bands !== false) for (const y of [hh * 0.33, hh * 0.67]) out.push(pl('xz', rect(-s / 2 - 0.006, -s / 2 - 0.006, s / 2 + 0.006, s / 2 + 0.006, 0.02), 0.03, [0, y, 0], M('frame'), { holes: [rect(-s / 2 + 0.01, -s / 2 + 0.01, s / 2 - 0.01, s / 2 - 0.01)], chamfer: 0.003 }));
+    return out;
+  },
   // roof kit
-  hvac(o, M) { const s = o.size ?? 2; return [pl('xz', rect(-s / 2, -s * 0.35, s / 2, s * 0.35, s * 0.04), s * 0.45, [0, s * 0.225, 0], M('roof'), { chamfer: s * 0.02 }), ...[-1, 1].map((k) => cyl(s * 0.16, 0.05, [k * s * 0.22, s * 0.45 + 0.025, 0], M('interior'), { segments: 16 }))]; },
-  vent(o, M) { const s = o.size ?? 1; return [cyl(s * 0.12, s * 0.6, [0, s * 0.3, 0], M('frame')), cyl(s * 0.22, s * 0.06, [0, s * 0.63, 0], M('frame'), { r_top: s * 0.08 })]; },
-  tank(o, M) { const s = o.size ?? 2; return [cyl(s / 2, s, [0, s * 0.5 + 0.2, 0], M('trim'), { segments: 16 }), ...[0, 90, 180, 270].map((a) => pl('xz', rect(-0.05, -0.05, 0.05, 0.05), 0.2, [Math.cos((a * Math.PI) / 180) * s * 0.35, 0.1, Math.sin((a * Math.PI) / 180) * s * 0.35], M('frame')))]; },
-  antenna(o, M) { const s = o.size ?? 1; return [pl('xz', rect(-0.15, -0.15, 0.15, 0.15), 0.1, [0, 0.05, 0], M('frame')), cyl(0.025, s * 3, [0, s * 1.5 + 0.1, 0], M('trim'), { segments: 6 }), cyl(0.04, 0.05, [0, s * 3 + 0.12, 0], M('glow'), { segments: 8 })]; },
-  housing(o, M) { const s = o.size ?? 3; return [pl('xz', rect(-s / 2, -s * 0.35, s / 2, s * 0.35, 0.05), 2.6, [0, 1.3, 0], M('wall'), { chamfer: 0.03 }), pl('xy', rect(-0.5, 0, 0.5, 2.1), 0.04, [0, 0, s * 0.35 + 0.02], M('frame'))]; },
-  solar(o, M) { const s = o.size ?? 2; return [pl('xz', rect(-s / 2, -s * 0.3, s / 2, s * 0.3, 0.02), 0.04, [0, 0.6, 0], M('screen'), { rotate: [20, 0, 0], chamfer: 0.01 }), ...[-1, 1].map((k) => pl('xz', rect(-0.04, -0.04, 0.04, 0.04), 0.6, [k * s * 0.4, 0.3, 0], M('frame')))]; },
-  dish(o, M) { const s = o.size ?? 1.5; return [cyl(0.08, 0.8, [0, 0.4, 0], M('frame')), cyl(s / 2, s * 0.15, [0, 0.9, 0], M('trim'), { r_bottom: s * 0.1, rotate: [-35, 0, 0], segments: 16 })]; },
-};
+  hvac(o, M) {
+    const s = o.size ?? 2, w = s, d = s * 0.7, h = s * 0.45, out = [pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, s * 0.04), h, [0, h / 2, 0], M('roof'), { chamfer: s * 0.02, normals: 'flat' })];
+    for (const k of [-1, 1]) {
+      const fx = k * s * 0.22, r = s * 0.16;
+      out.push(cyl(r + 0.03, 0.05, [fx, h + 0.025, 0], M('frame'), { segments: 20, normals: 'smooth', bevel: { width: 0.01, segments: 1 } }));
+      out.push(cyl(r, 0.03, [fx, h + 0.04, 0], M('interior'), { segments: 20 }));
+      out.push(cyl(r * 0.25, 0.06, [fx, h + 0.06, 0], M('frame'), { segments: 12, normals: 'smooth' })); // hub
+      for (const a of [0, 60, 120]) out.push(pl('xz', rect(-r * 0.95, -0.012, r * 0.95, 0.012), 0.01, [fx, h + 0.072, 0], M('frame'), { rotate: [0, a, 0] })); // guard bars
+    }
+    const n = Math.max(3, Math.round(d / 0.08)); // louvres on the long sides
+    for (const sz of [-1, 1]) for (let i = 0; i < n; i++) out.push(pl('xy', rect(-w * 0.4, 0, w * 0.4, 0.035), 0.012, [0, h * 0.2 + i * (h * 0.6) / n, sz * (d / 2 + 0.01)], M('frame'), { rotate: [sz * 35, 0, 0] }));
+    return out;
+  },
+  vent(o, M) {
+    const s = o.size ?? 1, r = s * 0.12;
+    return [pl('xz', rect(-r * 1.6, -r * 1.6, r * 1.6, r * 1.6, r * 0.3), 0.05, [0, 0.025, 0], M('frame'), { chamfer: 0.01 }),
+      cyl(r, s * 0.5, [0, 0.05 + s * 0.25, 0], M('frame'), { segments: 14, normals: 'smooth' }),
+      cyl(r * 1.9, s * 0.08, [0, 0.05 + s * 0.54, 0], M('frame'), { r_bottom: r * 1.1, segments: 14, normals: 'smooth' }),
+      cyl(r * 2.1, s * 0.03, [0, 0.05 + s * 0.6, 0], M('frame'), { r_top: r * 0.6, segments: 14, normals: 'smooth', bevel: { width: 0.005, segments: 1 } })]; // a mushroom vent: stack, flared mouth, rain hat
+  },
+  tank(o, M) {
+    const s = o.size ?? 2, r = s / 2, out = [cyl(r, s, [0, s * 0.5 + 0.2, 0], M('trim'), { segments: 24, normals: 'smooth' }), cyl(r, s * 0.18, [0, s + 0.2 + s * 0.09, 0], M('trim'), { r_top: r * 0.35, segments: 24, normals: 'smooth' })];
+    for (const y of [0.25, 0.75]) out.push(cyl(r + 0.02, 0.06, [0, 0.2 + s * y, 0], M('frame'), { segments: 24, normals: 'smooth' })); // bands
+    out.push(...[0, 90, 180, 270].map((a) => pl('xz', rect(-0.06, -0.06, 0.06, 0.06, 0.015), 0.22, [Math.cos((a * Math.PI) / 180) * r * 0.7, 0.11, Math.sin((a * Math.PI) / 180) * r * 0.7], M('frame'), { chamfer: 0.01 })));
+    out.push(pl('xz', rect(-r * 0.85, -r * 0.85, r * 0.85, r * 0.85, r * 0.3), 0.06, [0, 0.17, 0], M('frame'), { chamfer: 0.012 })); // saddle plate
+    return out;
+  },
+  antenna(o, M) {
+    const s = o.size ?? 1, H = s * 3, out = [pl('xz', rect(-0.15, -0.15, 0.15, 0.15, 0.03), 0.1, [0, 0.05, 0], M('frame'), { chamfer: 0.015 })];
+    const seg = [0.035, 0.026, 0.018];
+    seg.forEach((r, i) => out.push(cyl(r, H / 3, [0, 0.1 + H / 6 + (i * H) / 3, 0], M('trim'), { segments: 8, normals: 'smooth' })));
+    for (const k of [0.45, 0.75]) out.push(pl('xz', rect(-s * 0.3, -0.01, s * 0.3, 0.01), 0.02, [0, 0.1 + H * k, 0], M('trim'), { chamfer: 0.004 })); // cross bars
+    out.push(cyl(0.04, 0.05, [0, H + 0.12, 0], M('glow'), { segments: 8 }));
+    return out;
+  },
+  housing(o, M) {
+    const s = o.size ?? 3, d = s * 0.7, hh = o.h ?? 2.6, out = [pl('xz', rect(-s / 2, -d / 2, s / 2, d / 2, 0.05), hh, [0, hh / 2, 0], M('wall'), { chamfer: 0.03 })];
+    out.push(pl('xz', rect(-s / 2 - 0.08, -d / 2 - 0.08, s / 2 + 0.08, d / 2 + 0.08, 0.06), 0.1, [0, hh + 0.05, 0], M('trim'), { chamfer: { w: 0.03, h: 0.03 } })); // cap
+    out.push(pl('xy', rect(-0.5, 0, 0.5, 2.1, 0.01), 0.04, [0, 0, d / 2 + 0.02], M('frame'), { chamfer: 0.008 }), pl('xy', rect(-0.4, 2.2, 0.4, 2.3, 0.02), 0.1, [0, 0, d / 2 + 0.05], M('trim'), { chamfer: 0.01 })); // door + canopy
+    return out;
+  },
+  solar(o, M) {
+    const s = o.size ?? 2, w = s, d = s * 0.6, tilt = o.tilt ?? 20, out = [];
+    out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.02), 0.05, [0, 0.6, 0], M('frame'), { rotate: [tilt, 0, 0], chamfer: 0.01 }));
+    const nx = Math.max(2, Math.round(w / 0.35)), nz = Math.max(2, Math.round(d / 0.35)), cw = (w - 0.06) / nx, cd = (d - 0.06) / nz;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) { // cells: separate panes with a gap (geometry, not paint)
+      const u = -w / 2 + 0.03 + i * cw, v = -d / 2 + 0.03 + j * cd, c = Math.cos((tilt * Math.PI) / 180), sn = Math.sin((tilt * Math.PI) / 180), zc = v + cd / 2;
+      out.push(pl('xz', rect(u + 0.008, -cd / 2 + 0.008, u + cw - 0.008, cd / 2 - 0.008), 0.012, [0, 0.6 + 0.03 * c + zc * sn, zc * c - 0.03 * sn], M('screen'), { rotate: [tilt, 0, 0] }));
+    }
+    out.push(...[-1, 1].map((k) => pl('xz', rect(-0.04, -0.04, 0.04, 0.04, 0.01), 0.6, [k * w * 0.4, 0.3, 0], M('frame'), { chamfer: 0.008 })));
+    return out;
+  },
+  dish(o, M) {
+    const s = o.size ?? 1.5, el = o.elevation ?? 35, r = s / 2, out = [];
+    out.push(pl('xz', rect(-0.25, -0.25, 0.25, 0.25, 0.05), 0.08, [0, 0.04, 0], M('frame'), { chamfer: 0.015 }));
+    out.push(cyl(0.08, 0.8, [0, 0.48, 0], M('frame'), { segments: 12, normals: 'smooth' }));
+    out.push(cyl(r, s * 0.15, [0, 0.95, 0], M('trim'), { r_bottom: s * 0.1, rotate: [-el, 0, 0], segments: 24, normals: 'smooth' }));
+    const ax = [0, Math.sin((el * Math.PI) / 180) * 0, 0], dir = [0, Math.cos((el * Math.PI) / 180), Math.sin((el * Math.PI) / 180)];
+    const feed = [0, 0.95 + s * 0.08 + dir[1] * r * 0.8, dir[2] * r * 0.8];
+    out.push({ type: 'tube', path: R([[ax[0], 0.95 + s * 0.06, 0], feed]), r: 0.015, sides: 8, at: [0, 0, 0], normals: 'smooth', ...M('frame') });
+    out.push(cyl(0.05, 0.1, feed, M('frame'), { r_top: 0.03, rotate: [-el, 0, 0], segments: 10, normals: 'smooth' }));
+    return out;
+  },};
 export const KIT_KINDS = [...Object.keys(ITEMS), 'model'];
 
 /**

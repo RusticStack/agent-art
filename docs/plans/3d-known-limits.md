@@ -75,13 +75,13 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | # | Limit | Status |
 |---|---|---|
 | P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | tool added (building tools, merged); to verify in the test phase |
-| P8 | No skyline, crowds or holograms driven by the plan. | open |
-| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | open (both sets are now merged; fences not yet switched to stamps) |
+| P8 | No skyline, crowds or holograms driven by the plan. | tool added (wp/T3-places-roofs; test "t3 P8"): plan skyline / crowd zones, holo points; to verify in the test phase |
+| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | fixed (wp/T3-places-roofs; test "t3 P9") |
 | P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | fixed (wp/T1-interiors-places d70d2df; test "t1 P10") |
-| P11 | Ground relief steps come out jagged. | open |
-| P12 | Tight bends in a drawn trunk or branch fold faces. | open |
-| P13 | Foliage has no leaf cards or petals. | open |
-| P14 | The path from a drawn plan into the existing set-dressing design is untested. | open |
+| P11 | Ground relief steps come out jagged. | fixed (wp/T3-places-roofs; test "t3 P11"): square steps are terraces; tri / round step profiles still sample a grid |
+| P12 | Tight bends in a drawn trunk or branch fold faces. | fixed (wp/T3-places-roofs; test "t3 P12"); a hairpin narrower than the tube still self-intersects |
+| P13 | Foliage has no leaf cards or petals. | fixed (wp/T3-places-roofs; test "t3 P13") |
+| P14 | The path from a drawn plan into the existing set-dressing design is untested. | fixed (wp/T3-places-roofs; test "t3 P14"): build_place marks the model a scene |
 
 ## Buildings and interiors (reported by the building tools package)
 
@@ -90,12 +90,12 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | B1 | No comparison of a built room or building against its drawing. | fixed (wp/T1-interiors-places d70d2df; test "t1 B1") |
 | B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2") |
 | B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7") |
-| B4 | Pitched, hipped and shell roofs need a box footprint. | open |
-| B5 | Curved facades are split into straight segments. | open |
-| B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the runtime animation itself is not tested |
-| B7 | Rooms that touch only get a warning; they are not joined automatically. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the overlapping floor slabs at the join are not merged |
-| B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | open |
-| B9 | Interior lighting and haze are partly done; what remains is not written down. | fixed (wp/T1-interiors-places e2710d0; test "t1 B9"; inventory in evidence/T1/notes.md); a packages/three helper for area lights and per-room fog is still missing |
+| B4 | Pitched, hipped and shell roofs need a box footprint. | fixed (wp/T3-places-roofs; tests "t3 B4"): straight-skeleton roofs on any footprint |
+| B5 | Curved facades are split into straight segments. | fixed (wp/T3-places-roofs; test "t3 B5"): arc runs are one segment bent onto the circle (arc_wrap); far versions and decals stay per chord |
+| B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); runtime play added and unit-tested (wp/T3-places-roofs, /interior open + update) |
+| B7 | Rooms that touch only get a warning; they are not joined automatically. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); slabs meet edge to edge where a whole edge is joined (wp/T3-places-roofs; test "t3 T1 gap"); a partly joined edge still overlaps |
+| B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | partly fixed (wp/T3-places-roofs; test "t3 B8"): furniture and roof pieces re-formed (bevels, flat / smooth per surface, sizes and style options); cockpit pieces (seat, stick, throttle, console) unchanged |
+| B9 | Interior lighting and haze are partly done; what remains is not written down. | fixed (wp/T1-interiors-places e2710d0; test "t1 B9"; inventory in evidence/T1/notes.md); the packages/three helper is added (wp/T3-places-roofs, /interior; package test interior.test.js) |
 
 ## Characters and organic forms (reported by wp/O1-organic-tools)
 
