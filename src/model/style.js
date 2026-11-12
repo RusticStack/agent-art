@@ -894,11 +894,11 @@ export const ACTION_ARGS = {
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale', 'wind'] }, // scale: refused in smooth; wind: a flag (E4 plants)
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
-  model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
-  model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik'] }, // O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
-  model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'] }, // O1: everything it reads is in the blueprint (metres by its own units)
+  model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget', 'lock'] }, // retarget.scale: skelAnimate; O2: lock at = metres, read by figurehands.js withLocks (keys stay metres)
+  model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
+  model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch'] }, // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose'] }, // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there
@@ -909,7 +909,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class'] },
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review'] }, // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all'] },
   model_skin: { stored: ['skin'] },
