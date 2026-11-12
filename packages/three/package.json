@@ -51,6 +51,14 @@
       "types": "./types/wind.d.ts",
       "default": "./src/wind.js"
     },
+    "./water": {
+      "types": "./types/water.d.ts",
+      "default": "./src/water.js"
+    },
+    "./paving": {
+      "types": "./types/paving.d.ts",
+      "default": "./src/paving.js"
+    },
     "./environment": {
       "types": "./types/environment.d.ts",
       "default": "./src/environment.js"
