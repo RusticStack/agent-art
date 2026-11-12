@@ -14,6 +14,8 @@ import { m3, num, numL, count, oneOf, arcSegs, arcPts, pathLength, layeredSolid,
 import { stream, curtain, insets, bandSolid, rimSolid, slab, stripBox, clipSeg, clipOut, waterSlab, stripLoop, planAt, planLen, colliderRows, chamBand, plateSides, toneRings, toneStripes, stripeCutPts, capUp, isConvex, pairOf, selfGap, clipConvex, prism } from './geom.js';
 import { contrast, deriveTone, shadeHex, luminance, MIN_CONTRAST } from './roles.js';
 import { mT } from '../model/math.js';
+import { curTexelScale } from '../model/style.js';
+import { fineTex, settsPerTile, FINE_PX, FINE_SETT_M, FINE_MIN_TPM, FINE_AREA_M2 } from './fine.js';
 
 const U = UPM;
 const D2R = Math.PI / 180;
@@ -208,7 +210,20 @@ export function paving(a, ctx) {
   const fieldC = a.color ?? GROUND_COLORS.color, fh = hexOf(fieldC);
   const pick = (v, d) => (v !== undefined ? v : fh && contrast(d, fh) < MIN_CONTRAST ? deriveTone(fh) : d);
   const toneB = a.color2 ?? (fh && tint > 0 ? shadeHex(fh, luminance(fh) > 0.2 ? 1 - tint : 1 + tint * 2) : null);
-  const T = { field: paveTex(ctx, ctx.tex(fieldC), 1), band: paveTex(ctx, ctx.tex(pick(a.band, GROUND_COLORS.band))), line: paveTex(ctx, ctx.tex(pick(a.line, GROUND_COLORS.line))), accent: paveTex(ctx, ctx.tex(a.accent ?? GROUND_COLORS.accent)) };
+  // the fine pattern (setts in a tiling texture on the plate): on by default for a large plate in the smooth style, fine:<m> / true asks for it, fine:false is off
+  const tpm = curTexelScale() * U, fineAsked = a.fine !== undefined && a.fine !== false && a.fine !== 0;
+  let fineSett = null;
+  if (a.fine === undefined || a.fine === true || a.fine === false || a.fine === 0 || typeof a.fine === 'number') {
+    const want = a.fine === undefined ? areaOf(base) / (U * U) >= FINE_AREA_M2 : fineAsked;
+    if (want && slabOn && !tiny && fh && tpm >= FINE_MIN_TPM) fineSett = typeof a.fine === 'number' ? numL(a.fine, FINE_SETT_M * U, 'fine', { min: 0.08 * U, max: 1.5 * U }) : FINE_SETT_M * U;
+    else if (fineAsked) notes.push(`fine: ${!slabOn ? 'slab:false has no plate to carry it' : tiny ? 'this outline is too small for a pattern' : !fh ? 'the field colour is a texture, not a colour' : 'the pixel style (and a texel_density under 128) has no fine pattern'}`);
+  } else throw new Error('fine must be a sett size (a length), true or false');
+  const fineOf = (c) => {
+    if (!fineSett || !hexOf(c)) return ctx.tex(c);
+    const tile = FINE_PX / tpm, n = settsPerTile(fineSett / U, tile);   // tile: metres per texture tile (world UV: texels per metre = tpm)
+    return fineTex(ctx, hexOf(c), n, 0.012 / (tile / n));   // 12 mm joints between setts
+  };
+  const T = { field: paveTex(ctx, fineOf(fieldC), 1), band: paveTex(ctx, ctx.tex(pick(a.band, GROUND_COLORS.band))), line: paveTex(ctx, ctx.tex(pick(a.line, GROUND_COLORS.line))), accent: paveTex(ctx, ctx.tex(a.accent ?? GROUND_COLORS.accent)) };
   const yb = slabOn ? T0 - 0.001 * U : -0.004 * U, yt = T0 + PAT, ch = 0.002 * U, cPlate = Math.min(0.005 * U, slabT * 0.3);
   const budget = budgetFor(base), toned = slabOn && !tiny && pattern !== 'none' && toneB && tint > 0;
   const bandRegions = pb.flatMap((b) => base.map((_, k) => pairOf(IN.at(b.from), IN.at(b.to), k)));
@@ -221,7 +236,7 @@ export function paving(a, ctx) {
     const polar = pattern === 'rings' || pattern === 'fan', stripes = toneStripesOf(pattern, path, reg, angle, cell);
     // the plate and its top: one tone, or alternate rings / rows
     if (slabOn) {
-      const T2 = toned && fieldOk ? paveTex(ctx, ctx.tex(toneB), 1) : null;
+      const T2 = toned && fieldOk ? paveTex(ctx, fineOf(toneB), 1) : null;
       const striped = T2 && stripes && !polar && base.length === 1 && isConvex(base[0]);
       const top = plateSides(m, IN, base, yPlate, T0, cPlate, T.field, striped ? stripeCutPts(stripes.c, stripes.n, stripes.cuts) : null);
       if (!top) slab(m, T.field, base, yPlate, T0, T.field);

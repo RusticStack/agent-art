@@ -871,10 +871,11 @@ const TWINS = {
   // plank_h, slab_t on an outline and on a path), planter_bed (outline, h, kerb_w, soil_drop, bench_w, seat_h), pool / channel /
   // fountain (depth, freeboard, rim_w, floor_t, rim_h, path, length, r, h, jet_h)
   'model_create (ground and water)': (e, k, st) => {
+    // fine:false: the fine sett pattern is a texture (its resolution follows texel_density), so a model with a large plate has one more material at 512 than at 32: it is tested in test/f2.test.js
     const c = e.run('model_create', { name: 'gw', unwrap: false, ...st, parts: [
-      { type: 'paving', shape: 'ring', r: 200 * k, inner: 90 * k, pitch: 40 * k, joint: 1 * k, border: 8 * k, inset: 6 * k, bands: [[40 * k, 4 * k]], slab_t: 4 * k, slab: true, pattern: 'fan' },
-      { type: 'paving', path: [[0, 0, 0], [150 * k, 0, 60 * k], [300 * k, 0, 0]], w: 80 * k, pitch: 30 * k, pattern: 'herringbone', at: [600 * k, 0, 0] },
-      { type: 'paving', w: 240 * k, d: 160 * k, corner_radius: 40 * k, angle: 20, pattern: 'runs', pitch: 40 * k, at: [-600 * k, 0, 0] },
+      { type: 'paving', shape: 'ring', r: 200 * k, inner: 90 * k, pitch: 40 * k, joint: 1 * k, border: 8 * k, inset: 6 * k, bands: [[40 * k, 4 * k]], slab_t: 4 * k, slab: true, pattern: 'fan', fine: false },
+      { type: 'paving', path: [[0, 0, 0], [150 * k, 0, 60 * k], [300 * k, 0, 0]], w: 80 * k, pitch: 30 * k, pattern: 'herringbone', at: [600 * k, 0, 0], fine: false },
+      { type: 'paving', w: 240 * k, d: 160 * k, corner_radius: 40 * k, angle: 20, pattern: 'runs', pitch: 40 * k, at: [-600 * k, 0, 0], fine: false },
       { type: 'deck', w: 200 * k, d: 140 * k, corner_radius: 20 * k, plank_w: 6 * k, gap: 0.5 * k, board_len: 100 * k, border: 6 * k, inset: 3 * k, plank_h: 1.5 * k, slab: true, slab_t: 8 * k, dir: 15, at: [0, 0, 500 * k] },
       { type: 'deck', path: [[0, 0, 0], [200 * k, 0, 100 * k], [400 * k, 0, 0]], w: 70 * k, plank_w: 6 * k, dir: 'along', at: [600 * k, 0, 500 * k] },
       { type: 'planter_bed', w: 200 * k, d: 40 * k, corner_radius: 15 * k, h: 18 * k, kerb_w: 6 * k, soil_drop: 2 * k, bench: true, bench_w: 14 * k, seat_h: 14 * k, at: [-600 * k, 0, 500 * k] },

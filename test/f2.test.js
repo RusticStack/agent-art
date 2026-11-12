@@ -11,6 +11,8 @@ import { ASSET_TOOL, ASSET_TOPIC } from '../src/asset/index.js';
 import { DESIGN_SECTION } from '../src/archetype/help.js';
 import { setPreviewService } from '../src/preview3/service.js';
 import { normShots } from '../src/placeview.js';
+import { parseGLB } from '../src/gltfcheck.js';
+import { decodePNG } from '../src/png.js';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-f2-'));
@@ -123,6 +125,53 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
   ] });
   assert.ok(r.materials.includes('color__6b727b') && r.materials.includes('color__6b727b_pave'), r.materials.join(' '));
   assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
+});
+
+// ---------- item 6: the fine pattern of a paving plate ----------
+test('F2.6 a large paving plate carries a fine sett pattern: a mean-true tiling texture, a darker joint, the same triangles, still a paving plate; small plates and the pixel style are unchanged', () => {
+  const e = new Engine({ home: tmp() });
+  const mk = (name, parts, extra = {}) => e.run('model_create', { name, style: 'smooth', class: 'structure', unwrap: false, overwrite: true, parts, ...extra });
+  const glbOf = (name) => parseGLB(fs.readFileSync(e.run('model_export', { name }).file));
+  const imageOf = (g, m) => decodePNG(g.image(m.pbrMetallicRoughness.baseColorTexture.index));
+  const FIELD = '#c9c6bf', big = { type: 'paving', shape: 'circle', r: 12, color: FIELD, pattern: 'grid' };
+  const on = mk('f_on', [big]), off = mk('f_off', [{ ...big, fine: false }]);
+  assert.equal(on.triangles, off.triangles, 'no extra geometry');
+  const plate = (g) => g.json.materials.filter((m) => m.extras?.pave === 1);
+  const g1 = glbOf('f_on'), g0 = glbOf('f_off');
+  assert.ok(plate(g1).length >= 1 && plate(g1).every((m) => m.extras.pave === 1), 'still marked as a paving plate (polygon offset)');
+  assert.ok(g1.json.materials.filter((m) => m.extras?.pave === 2).length >= 1, 'the strips are still marked');
+  assert.equal(imageOf(g0, plate(g0)[0]).width, 1, 'fine:false = the flat plate it was');
+  const img = imageOf(g1, plate(g1)[0]);
+  assert.equal(img.width, 512);
+  // mean colour = the field colour, the jitter is a few percent, the joints are darker than any sett
+  const want = [0xc9, 0xc6, 0xbf], mean = [0, 0, 0], n = img.width * img.height;
+  const lum = new Float32Array(n);
+  for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) mean[c] += img.data[i * 4 + c] / n; lum[i] = img.data[i * 4 + 1]; }
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(mean[c] - want[c]) < 1.2, `mean ${mean.map((v) => v.toFixed(1))} vs ${want}`);
+  const sorted = Float32Array.from(lum).sort(), q = (p) => sorted[Math.floor(p * (n - 1))];
+  assert.ok(q(0.5) / want[1] > 0.96 && q(0.5) / want[1] < 1.06, `median ${q(0.5)}`);
+  assert.ok((q(0.9) - q(0.1)) / want[1] > 0.02 && (q(0.9) - q(0.1)) / want[1] < 0.12, `spread ${(q(0.9) - q(0.1)).toFixed(1)}: a few percent`);
+  assert.ok(q(0.005) < q(0.1) - 8, `joints are darker (${q(0.005)} against ${q(0.1)})`);
+  // deterministic
+  mk('f_on2', [big]);
+  assert.deepEqual(imageOf(glbOf('f_on2'), plate(glbOf('f_on2'))[0]).data, img.data, 'same input, same texture');
+  // small plates: off by default, true asks for it, a length sets the sett size; a bad value says so
+  const small = { type: 'paving', shape: 'circle', r: 3, color: FIELD };
+  assert.equal(imageOf(glbOf((mk('f_s0', [small]), 'f_s0')), plate(glbOf('f_s0'))[0]).width, 1, 'a small plate stays flat');
+  mk('f_s1', [{ ...small, fine: true }]);
+  assert.equal(imageOf(glbOf('f_s1'), plate(glbOf('f_s1'))[0]).width, 512);
+  const k = mk('f_s2', [{ ...small, fine: 0.2 }]);
+  assert.ok(!(k.parts[0].notes || []).some((s) => /fine/.test(s)), JSON.stringify(k.parts[0].notes));
+  assert.throws(() => mk('f_bad', [{ ...small, fine: 'big' }]), /fine must be/);
+  assert.throws(() => mk('f_bad', [{ ...small, fine: 0.01 }]), /fine/);
+  // a strips-only paving has no plate: asking says why; the pixel style has no fine pattern and says so
+  const strips = mk('f_strip', [{ ...big, slab: false, fine: true }]);
+  assert.ok((strips.parts[0].notes || []).some((s) => /fine: slab:false/.test(s)), JSON.stringify(strips.parts[0].notes));
+  const px = e.run('model_create', { name: 'f_px', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384, fine: true }] });
+  assert.ok((px.parts[0].notes || []).some((s) => /fine: the pixel style/.test(s)), JSON.stringify(px.parts[0].notes));
+  const pxBig = e.run('model_create', { name: 'f_px2', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384 }] });
+  const pxOff = e.run('model_create', { name: 'f_px3', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384, fine: false }] });
+  assert.deepEqual(pxBig.materials, pxOff.materials, 'the pixel style is unchanged by default');
 });
 
 // ---------- item 8: the vista as a named shot ----------
