@@ -92,7 +92,7 @@ count as dressed)"; "nothing at human scale: no seating, plants, lights or props
 deck, not a place yet"; "no focal point in 3 eye shots"; "flat: one level and every object in 2 height bands".
 Measures: used 0.07, solid 0, vegetation 0, lights 0, dressing 0. The paving counts as floor (walk_m2 1292, nothing
 blocked, the pools and beds are NOT counted as clutter), but the benches, trees, shrubs, fountain and beds are parts
-of the one model, and the scene critique only classifies placed objects (scene add / scatter / model parts), so the
+of the one model, and the scene critique only classifies placed objects (scene add and scatter of other models), so the
 whole model reads as one root structure and nothing in it is dressing. This is E8's reading of a single-model
 plaza, not something a ground part can tag its way out of; a plaza built as a scene (benches, trees, kiosks placed
 or scattered from their own models on the paving) is what it scores. Not changed.
