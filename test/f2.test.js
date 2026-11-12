@@ -159,6 +159,59 @@ test('F2.A names, classes and tiny typed parts do not count as dressing: the gam
   assert.ok(!real.all.some((f) => f.check === 'scale'), 'no scale finding for real sizes');
 });
 
+// ---------- B: a one-model place gets advice that fits it ----------
+test('F2.B one-model places: the landmark it has is recognised, no advice names a path it lacks, and the fixes are parts added to the model, printed only when verified', () => {
+  const e = new Engine({ home: tmp() });
+  const { action: _a, ...plaza } = rd(PLAZA);
+  const deck = plaza.parts.find((p) => p.name === 'deck'), paving = plaza.parts.find((p) => p.name === 'paving');
+  const fountain = { type: 'fountain', name: 'fountain', r: 3.2, tiers: 2, jets: 5, at: [0, 0.03, 0] };
+  const S = { style: 'smooth', class: 'structure', overwrite: true, scene: { intent: 'plaza' } };
+  const make = (name, parts, scene = S.scene) => { e.run('model_create', { name, ...S, scene, parts }); return critiqueAll(e, name); };
+  const words = (c) => `${c.all.map((f) => `${f.message} ${f.suggest ?? ''} ${f.note ?? ''} ${f.fix_note ?? ''}`).join(' | ')} ${c.r.next}`;
+  const PATHY = /main path|along:\{path|repeat:\{along|along the paths|beside the path/;
+  // the plaza: it has a landmark (the fountain); nothing names a path; the fixes add parts
+  e.run('model_create', { ...plaza, name: 'b_plaza', overwrite: true });
+  const one = critiqueAll(e, 'b_plaza');
+  assert.ok(one.r.measures.landmarks >= 1);
+  assert.ok(!PATHY.test(words(one)), words(one).match(PATHY)?.[0]);
+  assert.ok(!/one landmark/.test(words(one)), 'it has one');
+  const fixed = one.all.filter((f) => f.fix);
+  assert.ok(fixed.length >= 1, 'a verified edit for the empty plaza');
+  for (const f of fixed) {
+    assert.ok(Array.isArray(f.fix.add) && f.fix.add.length <= 3 && !f.fix.set && !f.fix.remove, JSON.stringify(f.fix).slice(0, 200));
+    for (const p of f.fix.add) assert.ok(p.type && p.name && Array.isArray(p.at), JSON.stringify(p));
+  }
+  // pasted together as the next action says, the model builds clean and the score rises (it was 86)
+  assert.match(one.r.next, /apply the fixes of finding/);
+  e.run('model_update', { name: 'b_plaza', add: fixed.flatMap((f) => f.fix.add) });
+  assert.equal(e.run('model_check', { name: 'b_plaza' }).pass, true);
+  const after = critiqueAll(e, 'b_plaza');
+  assert.ok(after.r.score >= one.r.score + 5, `${one.r.score} -> ${after.r.score}`);
+  if (fixed.some((f) => /lamp/.test(f.fix_note))) assert.ok(after.r.measures.lights >= 8, `lights ${after.r.measures.lights}`);
+  // a bare deck: no landmark, no path: the advice says where (the focal point), the edits are a ring of the model's trees, lamps, a hero tree
+  const bare = make('b_bare', [deck, paving]);
+  assert.ok(!PATHY.test(words(bare)), words(bare).match(PATHY)?.[0]);
+  const lm = bare.all.find((f) => /no landmark/.test(f.message));
+  assert.ok(lm && (/focal point of the floor/.test(lm.suggest ?? '') || lm.fix), JSON.stringify(lm));
+  assert.ok(bare.all.filter((f) => f.fix).length >= 2, 'a ring of trees and lamps are verified edits');
+  assert.ok(bare.all.filter((f) => f.fix).every((f) => f.fix.add.every((p) => ['tree', 'shrub', 'cylinder', 'light', 'box'].includes(p.type))));
+  e.run('model_update', { name: 'b_bare', add: [...new Map(bare.all.filter((f) => f.fix).flatMap((f) => f.fix.add).map((p) => [p.name, p])).values()] });
+  assert.ok(critiqueAll(e, 'b_bare').r.score > bare.r.score + 8, 'the bare deck is better with the printed edits');
+  // nothing can be verified (the floor is declared open): worded suggestions that name real options, no path, no landmark asked for
+  const open = { intent: 'plaza', open: [[[-21, -21], [21, -21], [21, 21], [-21, 21]]] };
+  const oak = { type: 'tree', name: 'oak_1', kind: 'blossom', h: 3.6, seed: 5, at: [0, 0.03, 12] };
+  const stuck = make('b_open', [deck, paving, fountain, oak], open);
+  assert.ok(stuck.all.every((f) => !f.fix), 'no verified edit on an open floor');
+  assert.ok(!PATHY.test(words(stuck)), words(stuck).match(PATHY)?.[0]);
+  assert.ok(!/one landmark/.test(words(stuck)), 'the fountain is the landmark');
+  const lamps = stuck.all.find((f) => /no lights|no seating, no lights/.test(f.message));
+  assert.ok(lamps && /array:\{count, rotate:\[0,deg,0\], about:/.test(lamps.suggest) && /bulb:true/.test(lamps.suggest), JSON.stringify(lamps));
+  const few = stuck.all.find((f) => /^plants cover/.test(f.message));
+  if (few) assert.match(few.suggest, /copy oak_1 with a new at and seed/);
+  const bareStuck = make('b_open_bare', [deck, paving], open);
+  assert.match(bareStuck.all.find((f) => /no plants at all/.test(f.message)).suggest, /\{type:"tree", kind:"blossom", h:3\.6, at:\[x,0,z\]\}.*array:\{count/);
+});
+
 // ---------- item 6: the fine pattern of a paving plate ----------
 test('F2.6 a large paving plate carries a fine sett pattern: a mean-true tiling texture, a darker joint, the same triangles, still a paving plate; small plates and the pixel style are unchanged', () => {
   const e = new Engine({ home: tmp() });

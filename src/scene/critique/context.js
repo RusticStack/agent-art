@@ -171,6 +171,10 @@ export function placeContext(S, def, root = null) {
   const P = { S, def, upm, m, k, objs, byName, scat, root, near, measures: {}, mdOf: (n) => modelData(S, n) };
   P.floor = floorGrid(P);
   P.rp = partsContext(P); // (F2: what the root parts are)
+  // F2.B: a one-model place (parts only: no placed model, no scatter) is edited with art_model update on its parts; a
+  // place without scene paths gets no advice that names a path
+  P.solo = P.rp.list.length > 0 && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
+  P.paths = (S.spec.paths || []).length;
   P.landmarks = landmarks(P);
   P.entrances = entrances(P);
   return P;

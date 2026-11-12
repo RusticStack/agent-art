@@ -745,7 +745,9 @@ function placeCritiqueRun(engine, def, a = {}) {
     const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
     const before = sceneState(built.scene, def);
     const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
-    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    // (a one-model place is edited on its parts: the model is built again, root parts included)
+    const rebuild = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { built: build(engine, d, { instances: true, sceneCache: new Map() }), def: d }; } finally { PATCH_NOTES.length = n; } };
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, rebuild, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
     const { _views, ...keep } = full;
     res = JSON.parse(JSON.stringify(keep));
     PLACE_CRITIQUES.set(def.name, { hash, res });

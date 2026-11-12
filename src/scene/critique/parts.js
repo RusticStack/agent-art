@@ -34,6 +34,39 @@ export function triParts(mesh) {
   return out;
 }
 
+/** Triangle number at which each (non overlay) mesh group starts in meshTris order. */
+function groupStarts(mesh) {
+  const out = []; let n = 0;
+  for (const g of mesh.groups.values()) { if (g.overlay) continue; out.push(n); n += g.idx.length / 3; }
+  return out;
+}
+/**
+ * The centres [x, z] (mean of the triangles) of the copies of a part that has array / mirror copies: the clones of a part
+ * are appended one after the other to each material group, so the part's triangles in a group split into equal blocks.
+ * null when it does not split evenly (the part then counts as one thing at its box centre).
+ */
+function copyCentres(list, copies, starts, t9) {
+  if (copies < 2 || copies > 256) return null;
+  const sum = Array.from({ length: copies }, () => [0, 0, 0]);
+  let a = 0;
+  while (a < list.length) {
+    let g = 0;
+    while (g + 1 < starts.length && list[a] >= starts[g + 1]) g++;
+    const end = g + 1 < starts.length ? starts[g + 1] : Infinity;
+    let b = a;
+    while (b < list.length && list[b] < end) b++;
+    const L = b - a;
+    if (L % copies) return null;
+    const per = L / copies;
+    for (let j = 0; j < L; j++) {
+      const o = list[a + j] * 9, s = sum[Math.floor(j / per)];
+      s[0] += (t9[o] + t9[o + 3] + t9[o + 6]) / 3; s[1] += (t9[o + 2] + t9[o + 5] + t9[o + 8]) / 3; s[2]++;
+    }
+    a = b;
+  }
+  return sum.every((s) => s[2]) ? sum.map((s) => [s[0] / s[2], s[1] / s[2]]) : null;
+}
+
 /**
  * What a root part is. p = the part's stored fields, dim = {h, w, d} in metres, byName(text) -> a scale class row or
  * undefined (the names and classes of context.js SCALE_CLASSES). -> {cat, plant?, seat?}
@@ -113,7 +146,7 @@ function sizeIssue(sc, dim) {
 export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
   const parts = built.def && built.def.parts;
   if (!parts || !built.mesh) return [];
-  const pidx = triParts(built.mesh);
+  const pidx = triParts(built.mesh), starts = groupStarts(built.mesh);
   if (pidx.length * 9 !== tris9.length) return [];
   const per = new Map();
   for (let t = 0; t < pidx.length; t++) { const i = pidx[t]; if (i < 0) continue; let l = per.get(i); if (!l) per.set(i, (l = [])); l.push(t); }
@@ -137,7 +170,8 @@ export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
     // a light: a light part, or a part with a share of emissive surface that is not a glowing building
     // (a speck of emissive paint is not a light: 0.05 m2 of glowing surface at least)
     const light = c.cat === 'light' || (area > 0 && em / area >= 0.02 && em / (upm * upm) >= 0.05 && dim.h < 12 && dim.w * dim.d < 400);
-    out.push({ i, type: p.type, name: p.name !== undefined ? String(p.name) : `${p.type} ${i}`, spec: p, ...c, seat: !!c.seat, light, tris: Int32Array.from(list), box: { min, max }, h: r2(dim.h), w: r2(dim.w), d: r2(dim.d), copies, area: area / (upm * upm) });
+    const centres = copies > 1 ? copyCentres(list, copies, starts, tris9) : null;
+    out.push({ i, type: p.type, ...(centres ? { centres } : {}), name: p.name !== undefined ? String(p.name) : `${p.type} ${i}`, spec: p, ...c, seat: !!c.seat, light, tris: Int32Array.from(list), box: { min, max }, h: r2(dim.h), w: r2(dim.w), d: r2(dim.d), copies, area: area / (upm * upm) });
   }
   return out;
 }
@@ -211,7 +245,7 @@ export function partsContext(P) {
     if (x.cat === 'plant') for (const q of rp.cellsOf(x)) vegCells.add(q);
     if (x.cat === 'water' || x.cat === 'fountain') rp.water++;
     if (x.cat === 'fountain' || x.cat === 'bed' || x.cat === 'prop' || x.cat === 'seat') rp.props = true;
-    if (x.light && x.type !== 'light') rp.lights.push(centre(x));
+    if (x.light && x.type !== 'light') rp.lights.push(...(x.centres || [centre(x)]));
     const flat = x.cat === 'water' || x.cat === 'bed' || x.type === 'flower_bed' || x.type === 'grass';
     rp.items.push({ size: flat || x.copies > 1 ? x.h : Math.max(x.h, x.w, x.d), h: x.h, kind: x.cat === 'plant' ? 'vegetation' : 'prop' });
     // (a landmark is big for its place: a footprint of 12 m2 and 0.8% of the floor at least)
