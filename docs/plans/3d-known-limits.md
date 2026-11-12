@@ -87,12 +87,12 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| C1 | No first-person arms built from the figure drawing. | in progress (wp/O2-character-tools) |
-| C2 | Armour pieces are plain shells; no layered plates, trims or straps at the quality of the references. | in progress (wp/O2-character-tools) |
-| C3 | Hands are simple; no finger poses that lock onto a grip. | in progress (wp/O2-character-tools) |
-| C4 | Heads and faces are not modelled beyond a basic mass. | in progress (wp/O2-character-tools) |
-| C5 | Body masses lack muscle and cloth form. | in progress (wp/O2-character-tools) |
-| C6 | No comparison of a built figure against its drawing. | in progress (wp/O2-character-tools) |
+| C1 | No first-person arms built from the figure drawing. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
+| C2 | Armour pieces are plain shells; no layered plates, trims or straps at the quality of the references. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
+| C3 | Hands are simple; no finger poses that lock onto a grip. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
+| C4 | Heads and faces are not modelled beyond a basic mass. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
+| C5 | Body masses lack muscle and cloth form. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
+| C6 | No comparison of a built figure against its drawing. | tool added (wp/O2-character-tools, merged 3937241); to verify in the test phase |
 
 ## Effects and atmosphere (reported by wp/FX1-effects-tools)
 
@@ -103,6 +103,11 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | F3 | Smoke is opaque chunky puffs or glowing additive pieces; no soft or volumetric smoke, no raymarched fog, no true motion blur. | open |
 | F4 | The post-processing helper must be attached again after a graphics context restore. | open |
 | F5 | Effects were not tuned for looks; tuning waits for the test phase. | open |
+| C7 | The 3D first-person arms are handed off as a skinned model; the first-person tool still draws its own sprite arms. Weapons for them must be smooth-style. | open |
+| C8 | No facial expressions and no back view in the figure sheet. | open |
+| C9 | Fingers are set by numbers, not drawn one by one; the wrist lock holds position only, not rotation. | open |
+| C10 | A bevelled armour plate whose projection misses the body is left out (with a note); helmet rim bevels follow the host facets, so coarse hosts give coarse chamfers. | open |
+| C11 | An open groove needs at least three points. | open |
 
 ## Earlier generator work (parked, not merged)
 
@@ -118,4 +123,5 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
 | X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
 | X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | in progress (wp/B1-building-interior-tools, wp/FX1-effects-tools) |
+| X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | open |
 | X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |
