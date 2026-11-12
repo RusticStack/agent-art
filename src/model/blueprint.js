@@ -9,7 +9,7 @@
 import { normFigure } from './figure.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
-import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
+import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
 
@@ -188,14 +188,17 @@ export function materialFields(role, mats = {}) {
   if (typeof m === 'string') return { color: m };
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
-  if (m.emissive) out.material = { emissive: { color: m.color, strength: Number(m.emissive) || 4 } };
-  else if (m.wear || m.edges || m.cavity || m.streaks) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5 };
-  else if (m.metal !== undefined || m.rough !== undefined) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}) };
+  const v2 = libV2(m);   // RL1: clearcoat / anisotropy / transmission / ior / sheen from a library entry or a role
+  const worn = m.wear || m.edges || m.cavity || m.streaks || m.grime || m.dust || m.flank || m.scuffs;
+  if (m.emissive) out.material = { emissive: libEmissive(m), ...(typeof m.emissive === 'object' && m.rough !== undefined ? { rough: m.rough } : {}), ...v2 };
+  else if (worn) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5, ...v2 };
+  else if (m.metal !== undefined || m.rough !== undefined || Object.keys(v2).length) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}), ...v2 };
   // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
-  if (m.wear || m.edges || m.cavity || m.streaks) {
-    for (const k of ['wear', 'edges', 'cavity', 'streaks']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+  if (worn) {
+    for (const k of ['wear', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+    if (m.scale !== undefined && !(fin(m.scale) && m.scale > 0 && m.scale <= 50)) throw new Error(`material "${role}": scale must be metres 0..50 (the grime pattern's size; 0.6 = default)`);
     out.wear = { amount: m.wear ?? 0, seed: fin(m.seed) ? m.seed : 1 };
-    for (const k of ['edges', 'cavity', 'streaks']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js)
+    for (const k of ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs', 'scale']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js); RL1: grime, dust, flank, scuffs, scale
   }
   return out;
 }

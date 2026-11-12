@@ -168,3 +168,33 @@ test('three preview: bay draws a dark hangar floor (not in the model\'s pixels);
     assert.ok(tones.size >= 4, `tone steps ${tones.size}`);
   } finally { setPreviewService(old); await s.close(); }
 });
+
+test('material library (B): new materials carry their reflection fields into part materials; build_layers lists what each role applied', async () => {
+  const { MATERIAL_LIBRARY, libPart } = await import('../src/model/matlib.js');
+  const { materialFields } = await import('../src/model/blueprint.js');
+  for (const k of ['satin_white', 'dark_anodised', 'gunmetal', 'gold_metal', 'chrome', 'matte_polymer', 'tinted_glass', 'screen', 'lamp']) assert.ok(MATERIAL_LIBRARY[k], k);
+  assert.deepEqual(libPart('satin_white').material.clearcoat, { factor: 0.45, rough: 0.22 });
+  assert.equal(libPart('tinted_glass').material.transmission.attenuation.color, '#d9a35a');
+  assert.equal(libPart('screen').material.emissive.holo.content, 'glyphs');
+  assert.ok(libPart('matte_polymer').material.sheen);
+  // the old entries give the same fields as before (no v2 keys)
+  assert.deepEqual(libPart('painted_metal'), { color: '#8c949c', material: { metal: 0.3, rough: 0.48 }, wear: { amount: 0.25, seed: 1, edges: 0.45, cavity: 0.35 } });
+  assert.deepEqual(materialFields('hull', { hull: { lib: 'emissive' } }), { color: '#5ee4ff', material: { emissive: { color: '#5ee4ff', strength: 5 } } });
+  assert.equal(materialFields('hull', { hull: { lib: 'gold_metal', rough: 0.4 } }).material.rough, 0.4);
+  assert.throws(() => materialFields('hull', { hull: { lib: 'satin_white', grime: 2 } }), /grime must be 0..1/);
+  const e = new Engine({ home: tmp() });
+  const oct = (x) => Array.from({ length: 8 }, (_, k) => { const a = (k / 8) * Math.PI * 2; return [+(x + Math.cos(a) * 0.2).toFixed(4), +(Math.sin(a) * 0.2).toFixed(4)]; });
+  e.run('model_blueprint', { name: 'm', blueprint: { units: 'm', views: { side: { paths: [
+    { id: 'a', pts: oct(0), op: 'add', depth: [-0.05, 0.05], bevel: 0.01, material: 'satin_white' },
+    { id: 'b', pts: oct(0.5), op: 'add', depth: [-0.05, 0.05], bevel: 0.01, material: 'tinted_glass' },
+    { id: 'c', pts: oct(1), op: 'add', depth: [-0.05, 0.05], bevel: 0.01, material: 'screen' },
+  ] } } } });
+  const r = e.run('model_build_layers', { name: 'm' });
+  assert.match(r.materials.satin_white, /^#e4e6e8 metal 0.05 rough 0.34 clearcoat 0.45; wear 0.2 edges 0.35 cavity 0.3$/);
+  assert.match(r.materials.tinted_glass, /transmission 0.82 tint #d9a35a/);
+  assert.match(r.materials.screen, /emissive 2.4 \+ glyphs graphic/);
+  // the glb carries the extensions
+  const g = parseGLB(fs.readFileSync(e.run('model_export', { name: 'm', profile: 'three' }).file));
+  const used = new Set(g.json.extensionsUsed || []);
+  for (const x of ['KHR_materials_clearcoat', 'KHR_materials_transmission', 'KHR_materials_emissive_strength']) assert.ok(used.has(x), x);
+});
