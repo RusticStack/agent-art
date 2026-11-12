@@ -14,6 +14,8 @@
 import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Scene, ShadowMaterial, Vector3, WebGLRenderTarget } from 'three';
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 import { createEnvironment } from '@rusticstack/agent-art-three/environment';
+import { applyWater } from '@rusticstack/agent-art-three/water';
+import { applyPaving } from '@rusticstack/agent-art-three/paving';
 import { createVista } from '@rusticstack/agent-art-three/vista';
 import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
@@ -192,6 +194,8 @@ async function render(job) {
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
     const holo = applyHolograms(asset.scene);
+    /** @type {(() => void) | null} */
+    let unwater = null;
     try {
       scene.add(asset.scene);
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
@@ -200,6 +204,7 @@ async function render(job) {
         extras.push(ex);
         scene.add(ex.scene);
       }
+      unwater = addWater([asset.scene, ...extras.map((e) => e.scene)]);
       rig.setShadowCasters(extras.length ? [asset.scene, ...extras.map((e) => e.scene)] : asset.scene);
       rig.update(box);
       rig.apply();
@@ -228,6 +233,7 @@ async function render(job) {
     } finally {
       scene.fog = null;
       holo.dispose();
+      unwater?.();
       scene.remove(asset.scene);
       for (const ex of extras) { scene.remove(ex.scene); ex.dispose(); }
       rig.setShadowCasters(null);
@@ -245,6 +251,18 @@ async function render(job) {
     shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0,
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
+}
+
+/**
+ * Water (E3): the water surfaces under these roots, medium tier, a fixed clock (previews are deterministic). Returns the undo.
+ * @param {import('three').Object3D[]} roots @param {import('@rusticstack/agent-art-three/environment').Environment} [environment]
+ */
+function addWater(roots, environment) {
+  const waters = roots.map((o) => applyWater(o, { tier: 'medium', ...(environment ? { environment } : {}) }));
+  const pavings = roots.map((o) => applyPaving(o));   // the pattern strips of a paving get a polygon offset: no flicker at distance
+  for (const w of waters) w.update(2.0);
+  // the environment let go of the clones first (it keeps the materials it hazed until untrack); the caller untracks the originals
+  return () => { for (const o of roots) environment?.untrack(o); for (const w of waters) w.dispose(); for (const p of pavings) p.dispose(); };
 }
 
 // ---------- env (E6): the same shots under a time-of-day environment ----------
@@ -347,6 +365,8 @@ async function renderEnv(job) {
         const key = JSON.stringify(job.envs[ei]);
         const { scene, env, catcher } = envStage(key, job.envs[ei]);
         for (const o of roots) scene.add(o);
+        /** @type {(() => void) | null} */
+        let unwater = null;
         /** @type {ReturnType<typeof createVista> | null} */
         let vista = null;
         try {
@@ -358,6 +378,7 @@ async function renderEnv(job) {
           catcher.position.set(c.x, box.min.y - diag * 1e-4, c.z);
           env.apply(scene, r, undefined, { shadowCasters: roots });
           env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
+          unwater = addWater(roots, env);
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
           let compiled = false;
@@ -391,6 +412,7 @@ async function renderEnv(job) {
           infos[env.params.name] = env.info();
         } finally {
           scene.fog = null;
+          unwater?.();
           vista?.dispose();
           for (const o of roots) { env.untrack(o); scene.remove(o); }
         }

@@ -1,0 +1,11 @@
+{"action":"create","name":"terrace","style":"smooth","class":"structure","parts":[
+ {"type":"platform","name":"base","shape":"rounded_rect","w":18,"d":12,"corner_radius":3,"thickness":0.6,"depth":3,"railing":"outer","post_every":2.4},
+ {"type":"paving","name":"paving","w":18,"d":12,"corner_radius":3,"inset":0.4,"pitch":1.4,"bands":[[2.4,0.12]]},
+ {"type":"pool","name":"pool","w":6.6,"d":3.4,"corner_radius":1.6,"at":[-3.2,0,-0.4]},
+ {"type":"deck","name":"patio","w":6,"d":5,"corner_radius":0.6,"at":[4.8,0,1.4],"board_len":0,"plank_w":0.22},
+ {"type":"planter_bed","name":"bed","w":9,"d":1.2,"corner_radius":0.5,"bench":true,"at":[-1.5,0,-4.6]},
+ {"type":"planter_bed","name":"round","shape":"circle","r":1,"at":[6.6,0,-3.9]},
+ {"type":"shrub","name":"shrub_a","h":0.8,"at":[-4.8,0.48,-4.6]},
+ {"type":"shrub","name":"shrub_b","h":0.8,"seed":2,"at":[-1.5,0.48,-4.6]},
+ {"type":"shrub","name":"shrub_c","h":0.8,"seed":4,"at":[1.8,0.48,-4.6]},
+ {"type":"tree","name":"tree","kind":"blossom","h":3.6,"at":[6.6,0.38,-3.9]}]}

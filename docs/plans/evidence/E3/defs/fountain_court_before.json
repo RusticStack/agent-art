@@ -1,0 +1,19 @@
+{"action":"create","name":"fountain_court_before","style":"smooth","class":"structure","parts":[
+ {"type":"platform","name":"court","shape":"circle","r":13,"thickness":0.5,"depth":2.5,"railing":"outer","post_every":3.2},
+ {"type":"cylinder","name":"fountain","r":3,"h":0.6,"color":"#27c4d6","at":[0,0.3,0]},
+ {"type":"cylinder","name":"stem","r":0.3,"h":3.2,"color":"#c9ccd0","at":[0,1.6,0]},
+ {"type":"box","name":"rill","w":5.35,"d":0.9,"h":0.12,"color":"#27c4d6","at":[5.7,0.06,0]},
+ {"type":"platform","name":"bed_n","shape":"arc","r":11,"inner":9.7,"arc":[215,325],"thickness":0.5,"depth":0,"under":"none","color":"#6b5a48"},
+ {"type":"platform","name":"bed_s","shape":"arc","r":11,"inner":9.7,"arc":[35,145],"thickness":0.5,"depth":0,"under":"none","color":"#6b5a48"},
+ {"type":"box","name":"dais","w":3,"d":6,"h":0.08,"color":"#b98f63","at":[-7,0.04,0]},
+ {"type":"shrub","name":"shrub_n230","h":0.8,"seed":1,"at":[-6.65,0.5,-7.93]},
+ {"type":"tree","name":"tree_n250","kind":"blossom","h":3.4,"seed":2,"at":[-3.54,0.5,-9.73]},
+ {"type":"shrub","name":"shrub_n270","h":0.8,"seed":3,"at":[0,0.5,-10.35]},
+ {"type":"tree","name":"tree_n290","kind":"blossom","h":3.4,"seed":4,"at":[3.54,0.5,-9.73]},
+ {"type":"shrub","name":"shrub_n310","h":0.8,"seed":5,"at":[6.65,0.5,-7.93]},
+ {"type":"shrub","name":"shrub_s50","h":0.8,"seed":6,"at":[6.65,0.5,7.93]},
+ {"type":"tree","name":"tree_s70","kind":"blossom","h":3.4,"seed":7,"at":[3.54,0.5,9.73]},
+ {"type":"shrub","name":"shrub_s90","h":0.8,"seed":11,"at":[0,0.5,10.35]},
+ {"type":"tree","name":"tree_s110","kind":"blossom","h":3.4,"seed":9,"at":[-3.54,0.5,9.73]},
+ {"type":"shrub","name":"shrub_s130","h":0.8,"seed":10,"at":[-6.65,0.5,7.93]}
+]}
