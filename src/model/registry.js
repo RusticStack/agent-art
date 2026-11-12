@@ -142,7 +142,7 @@ export const PART_DOCS = {
   neon: 'text+font?:5x7|3x5|7x9 | canvas (1 px strokes) | strokes:[[[x,y],..]], px?:4 (model px per glyph pixel), r?:0.9, sides?:6, color, backing?:true (emissive tubes + a light marker)',
   sign: 'text,h?:24,w?,d?:4,color?,bg?,font?,frame?,double? (lit sign box: emissive text face)',
   holo: 'w?:32,h?:24,text?,color?,opacity?:0.7 (additive hologram card, double-sided)',
-  fx: 'kind:smoke|dust|explosion|exhaust|trail|flash|sparks|tracer|ripple|debris|embers, t?:0 (s; preview fx_time sets every fx), dir?, path?:[[x,y,z],..] (smoke trail), count?, life?, size?|[birth,death], length?, radius?, speed?, spread?:0..1, gravity?, drag?, spin?, hot?, ramp?:[colours, hot first], blend?:solid|additive, shape?:puff|rock|cone|spike|shard|streak|tile, seed? (chunky faceted pieces + an fx marker for the runtime: art_help 3d section fx3d)',
+  fx: 'kind?:smoke|dust|explosion|exhaust|trail|flash|sparks|tracer|ripple|debris|embers, t?:0 (s; preview fx_time sets every fx), dir?, path?:[[x,y,z],..] (smoke trail), count?, life?, size?|[birth,death], length?, radius?, speed?, spread?:0..1, gravity?, drag?, spin?, hot?, ramp?:[colours, hot first], blend?:solid|additive, shape?:puff|rock|cone|spike|shard|streak|tile, seed? (chunky faceted pieces + an fx marker for the runtime: art_help 3d section fx3d)',
   fog_card: 'w?:48,h?:96 (hangs down from y=0),cross?:2,falloff?:radial|vertical|beam,color?,opacity?:0.35,steps?:5,dir? (additive fake volumetric)',
   god_ray: 'fog_card with falloff:"beam" (light shaft)',
   marker: 'kind:"spawn"|"door"|"nav"|...,data?:{},dir? (empty node + extras.marker)',

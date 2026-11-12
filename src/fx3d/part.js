@@ -7,7 +7,7 @@
 import { Mesh } from '../model/mesh.js';
 import { glowTex } from '../structures.js';
 import { UNITS_PER_METRE } from '../model/style.js';
-import { resolveFX, fxInstances, fxShapeTriangles, FX_STRIDE, FX_KIND_NAMES } from './fxsim.js';
+import { resolveFX, fxInstances, fxShapeTriangles, FX_STRIDE } from './fxsim.js';
 
 /** Length fields of an fx part (internal units in the builder; metres in the marker). */
 export const FX_LENGTHS = ['at', 'path', 'speed', 'gravity', 'size', 'length', 'radius', 'radius_spawn', 'range'];
@@ -28,8 +28,9 @@ function markerSpec(a) {
  * ramp?, blend?, shape?, seed?, loop?}: the effect's pieces at time t as flat-shaded geometry (one material per ramp
  * colour; additive pieces are emissive, unlit and double-sided).
  */
-export function fxPart(a, ctx) {
-  if (a.kind === undefined) throw new Error(`fx needs kind: ${FX_KIND_NAMES.join(' | ')} (art_help {topic:"3d", section:"fx3d"})`);
+export function fxPart(a0, ctx) {
+  // no kind: a smoke column (every part type builds from its defaults); a wrong kind is an error naming the list
+  const a = a0.kind === undefined ? { ...a0, kind: 'smoke' } : a0;
   const unknown = Object.keys(a).filter((k) => !FX_KEYS.has(k) && !['name', 'id', 'parent', 'material', 'rotate', 'turn', 'scale', 'mirror', 'hidden', 'cell', 'transform', 'array', 'on_hull', 'rotate_about', 'paint_zones', 'displace', 'overlays', 'texel_weight', 'at'].includes(k));
   const fx = resolveFX({ ...a, at: [0, 0, 0] }, UNITS_PER_METRE);
   const buf = new Float32Array(fx.count * FX_STRIDE);

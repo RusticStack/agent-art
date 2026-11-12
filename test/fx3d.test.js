@@ -123,11 +123,12 @@ test('fx part: chunky geometry at t, one material per ramp colour, a marker in m
   assert.deepEqual([...built({ type: 'fx', kind: 'debris', t: 0.5 }).mesh.groups.values()].map((g) => g.pos), [...built({ type: 'fx', kind: 'debris', t: 0.5 }).mesh.groups.values()].map((g) => g.pos));
 });
 
-test('fx part: a dead moment and an unknown option are notes; a missing kind is an error', () => {
+test('fx part: a dead moment and an unknown option are notes; no kind is smoke, a wrong kind an error', () => {
   const r = built({ type: 'fx', kind: 'flash', t: 3 });
   assert.equal(r.mesh.triangles, 0);
   assert.match(JSON.stringify(r.parts ?? r), /no live piece at t 3 s/);
-  assert.throws(() => built({ type: 'fx' }), /fx needs kind: smoke/);
+  assert.ok(built({ type: 'fx' }).mesh.triangles > 0);
+  assert.throws(() => built({ type: 'fx', kind: 'fire' }), /kind must be one of smoke/);
 });
 
 test('preview options: fx_time sets every fx part, facet_sky brings its env, post is checked', () => {
