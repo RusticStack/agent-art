@@ -8,7 +8,7 @@
 //
 // Anatomy (part names; every one is ONE physical form): upper (receiver or slide), lower (receiver lower,
 // magazine well, pistol frame), grip, trigger, trigger_guard, handguard (shroud or pump), barrel, stock,
-// butt (pad), rail_top / rail_bottom / rail_l / rail_r, front_sight, selector, charging_handle, bolt,
+// butt (pad), rail_top / rail_bottom / rail_l / rail_r, front_sight, selector, charging_handle, bolt_carrier,
 // latch_mag, cover (a split receiver's top cover), handle (carry handle), tube (shotgun tube magazine),
 // coils (energy), plus the attachments named <slot>_<part> (sight_tube, muzzle_body, magazine_body ...).
 // Cut-ins are cutters named cut_<what> (ports, vents, serrations, wells, lightening cuts): consumed by the
@@ -368,8 +368,8 @@ function longBuild(F, P0, ch, D, fam) {
       F.cutFace('upper', { face: 'right', c: pc, size: [pl, ph], depth, shape: 'rect', name: 'cut_port' });
       // the bolt face inside the port (metal), seated on the port floor: it moves
       const bx = fl.x - depth;
-      F.block('bolt', { w: 0.004, h: 0.62 * ph, d: 0.55 * pl, at: [bx + 0.002, pc[1] - 0.31 * ph, pc[2] - 0.08 * pl], kind: 'barrel', tier: 'medium', pivot: [bx, pc[1], pc[2]] });
-      moves.push({ part: 'bolt', move: 'slide', axis: [0, 0, -1], travel: R5(0.8 * pl), about: 'bolt cycles back on each shot' });
+      F.block('bolt_carrier', { w: 0.004, h: 0.62 * ph, d: 0.55 * pl, at: [bx + 0.002, pc[1] - 0.31 * ph, pc[2] - 0.08 * pl], kind: 'barrel', tier: 'medium', pivot: [bx, pc[1], pc[2]] });
+      moves.push({ part: 'bolt_carrier', move: 'slide', axis: [0, 0, -1], travel: R5(0.8 * pl), about: 'bolt cycles back on each shot' });
       F.socket('eject', [fl.x, pc[1], pc[2]], norm([1, 0.45, -0.15]), undefined, { up: [0, 1, 0] });
     } else {
       F.strip('glow_r', { target: 'upper', face: 'right', c: [fl.x, pc[1] + 0.2 * ph, pc[2]], len: pl * 1.4, w: clamp(0.22 * ph, 0.003, 0.006) });

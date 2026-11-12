@@ -73,7 +73,7 @@ test('solver: deterministic, and every kind measures', () => {
 
 // ---------- definitions ----------
 test('archetype definitions are validated; the reference archetypes are registered', () => {
-  assert.deepEqual(archetypeIds().sort(), ['equipment_rack', 'handheld', 'power_cell']);
+  assert.deepEqual(archetypeIds().sort(), ['energy_rifle', 'equipment_rack', 'handheld', 'lmg', 'pistol', 'power_cell', 'rifle', 'shotgun', 'smg', 'sniper', 'weapon_magazine', 'weapon_muzzle', 'weapon_sight', 'weapon_underbarrel']); // A2 adds the weapon families and their attachments
   assert.throws(() => defineArchetype({ id: 'bad', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'maybe', options: { a: 'a', b: 'b' } } }, layout() {}, build() {} }), /decide must be/);
   assert.throws(() => defineArchetype({ id: 'bad2', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'free', options: { a: { needs: { tt: ['x'] } }, b: 'b' } } }, layout() {}, build() {} }), /needs names no slot "tt"/);
   assert.throws(() => getArchetype('handhold'), /did you mean "handheld"/);
@@ -223,7 +223,7 @@ test('art_asset options / design / vary: compact menu, reply with undecided and 
   const menu = e.run('asset_options', { archetype: 'handheld' });
   assert.match(menu.slots.body, /^REQUIRED/);
   assert.ok(JSON.stringify(menu).length < 4000, `options reply ${JSON.stringify(menu).length} chars`);
-  assert.equal(e.run('asset_options', {}).archetypes.length, 3);
+  assert.equal(e.run('asset_options', {}).archetypes.length, 14); // A1 3 + A2 weapons (7 families, 4 attachments)
   const r = e.run('asset_design', { name: 'scan', archetype: 'handheld', choices: { body: 'slab' }, seed: 3 });
   assert.match(r.note, /^STARTING POINT: 3 required choices/);
   assert.deepEqual(Object.keys(r.undecided).sort(), ['emitter', 'grip', 'language', 'palette']);
@@ -254,7 +254,7 @@ test('art_asset tool: design / options / vary in the schema, extra arguments che
   assert.equal(validate({ action: 'design', name: 'a', archetype: 'handheld', strict: true }).action, 'design');
   assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'handheld', strict: 'yes' }), /strict must be boolean/);
   assert.throws(() => validate({ action: 'vary', name: 'a', keep: [1] }), /keep must be an array of string/);
-  assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'h', keeps: [] }), /unknown argument "keeps" \(design takes: name, archetype, choices, seed, strict, palette, style, replace, project; strict, palette, style, replace, project are explained in art_help \{topic:"3d", section:"design"\}\)/);
+  assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'h', keeps: [] }), /unknown argument "keeps" \(design takes: name, archetype, choices, seed, strict, palette, style, replace, project, preview; strict, palette, style, replace, project, preview are explained in art_help \{topic:"3d", section:"design"\}\)/);
   assert.throws(() => validate({ action: 'archetype', name: 'a' }), /unknown action "archetype"; to build a model from an archetype: \{action:"design"/);
   const help = helpText({ topic: '3d', section: 'design' });
   for (const x of ['strict:true', 'palette:', 'replace:true', 'project:"', 'keep?:', 'count?:']) assert.ok(help.includes(x), `help documents ${x}`);

@@ -90,6 +90,9 @@ function soften(pts, s, n) {
 const grow = (pts, a, b, d) => pts.map(([x, y]) => [R7(x * (a + 2 * d) / a), R7(y * (b + 2 * d) / b)]);
 
 export const WEAPON_FORMS = {
+  /** Bevel segments for the kit's small fixed-width bevels: 1, or the project's bevel character in a styled project. */
+  bevelSegs() { return this.style?.bevel ? this.bevel(0.004, 'small').segments : 1; },
+
   /** The cut shape a line's signature asks for (the archetype sets this.sig.cut), else the default. */
   cutShape(fallback = 'rect') { return this.sig?.cut ?? fallback; },
 
@@ -164,7 +167,7 @@ export const WEAPON_FORMS = {
     for (let pass = 0; pass < 3; pass++) T = T.filter((q, i, A) => { if (i === 0 || i === A.length - 1) return true; const a0 = A[i - 1], c0 = A[i + 1]; return Math.abs((q[0] - a0[0]) * (c0[1] - a0[1]) - (q[1] - a0[1]) * (c0[0] - a0[0])) > 1e-10; });
     const rr = R5(Math.min(0.0008, 0.45 * Math.min(h - gy, groove * p), st === 'segment' ? 0.48 * (h - low) : Infinity));
     const pts = [[0, 0, { r: rr, n: 3 }], [len, 0, { r: rr, n: 3 }], ...T.map(([z, y]) => [R5(z), R5(y), { r: rr, n: 3 }])];
-    const bevel = { width: R5(Math.max(0.0003, Math.min(0.0004, 0.43 * rr))), segments: 1 }; // (a shape bevel stays under 0.45 x its smallest corner radius)
+    const bevel = { width: R5(Math.max(0.0003, Math.min(0.0004, 0.43 * rr))), segments: this.bevelSegs() }; // (a shape bevel stays under 0.45 x its smallest corner radius)
     const paint = this.paint(kind);
     let part;
     if (face === 'top') part = { type: 'shape', plane: 'zy', points: pts.map((q) => [R5(q[0] + at[2]), R5(q[1] + at[1]), ...(q[2] ? [q[2]] : [])]), d: w, at: [at[0], 0, 0] };
@@ -208,7 +211,7 @@ export const WEAPON_FORMS = {
     const ca = Math.cos(angle * Math.PI / 180), sa = Math.sin(angle * Math.PI / 180);
     // hub round at at (z, y), the tab reaching len along angle (0 = toward -z, the rear)
     const pts = [[-w / 2, -w / 2], [len, -w * 0.32], [len, w * 0.32], [-w / 2, w / 2]].map(([u, v]) => [R5(at[2] - u * ca - v * sa), R5(at[1] - u * sa + v * ca), { r: R5(r * 0.9) }]);
-    const part = { type: 'shape', name, plane: 'zy', points: pts, d: t, at: [R5(at[0] + s * t / 2), 0, 0], bevel: { width: R5(Math.min(0.0005, 0.25 * t)), segments: 1 }, ...this.paint(kind) };
+    const part = { type: 'shape', name, plane: 'zy', points: pts, d: t, at: [R5(at[0] + s * t / 2), 0, 0], bevel: { width: R5(Math.min(0.0005, 0.25 * t)), segments: this.bevelSegs() }, ...this.paint(kind) };
     if (pivot) part.pivot = [R5(at[0] + s * t / 2), R5(at[1]), R5(at[2])];
     return this.push(part, 'small');
   },
@@ -225,7 +228,7 @@ export const WEAPON_FORMS = {
     let part;
     if (face === 'left' || face === 'right') part = { type: 'box', w: lift, h: axis === 'z' ? bw : bl, d: axis === 'z' ? bl : bw, at: [R5(floor[0] + n[0] * lift / 2), R5(floor[1] - (axis === 'z' ? bw : bl) / 2), R5(floor[2])] };
     else part = { type: 'box', w: axis === 'z' ? bw : bl, h: lift, d: axis === 'z' ? bl : bw, at: [R5(floor[0]), R5(face === 'top' ? floor[1] : floor[1] - lift), R5(floor[2])] };
-    return this.push({ name, ...part, bevel: { width: R5(Math.max(0.0003, Math.min(0.0004, 0.3 * Math.min(bw, lift)))), segments: 1 }, ...this.paint('light') }, 'small');
+    return this.push({ name, ...part, bevel: { width: R5(Math.max(0.0003, Math.min(0.0004, 0.3 * Math.min(bw, lift)))), segments: this.bevelSegs() }, ...this.paint('light') }, 'small');
   },
 };
 

@@ -193,7 +193,8 @@ export function archetypeOps(I) {
     return null;
   };
   /** Parts a fit may leave out, in order (small surface details only; never a form, a grip, a trigger, a screen). */
-  const DROPPABLE = [/bolt|fastener/, /_key\d*(_|$)|^key/, /light|lamp|led/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/];
+  // (A2: a weapon's moving bolt_carrier / bolt_handle / bolt_knob and a clamp are not details)
+  const DROPPABLE = [/bolt(?!_(carrier|handle|knob))|fastener/, /_key\d*(_|$)|^key/, /light|glow|(^|_)lamps?(_|\d|$)|led|^underbarrel_(lens|switch)$/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/];
   const roleOf = (p) => (typeof p.color === 'string' && p.color.startsWith('@') ? p.color.slice(1) : null);
   /** One round of the fit: a new fit, or null when the design keeps every limit. */
   const fitRound = (def, ev, fit0, A) => {

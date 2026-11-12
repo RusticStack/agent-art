@@ -230,7 +230,8 @@ function magLayout(P0, ch) {
   const curve = k === 'curved' ? P0.curve : 0;
   const lean = Math.tan(curve * Math.PI / 180) * L; // the bottom moves forward by this (a curved mag)
   const bp = k === 'cell' ? 0.012 : 0.006;
-  return { L, w, d, ins, drumR, lean, bp, anchors: { mount: [0, 0, 0], base: [0, -L, lean] }, boxes: { body: box([-Math.max(w, k === 'drum' ? 0.06 : w) / 2, -L - (k === 'drum' ? drumR : 0), -d / 2 - 0.002], [Math.max(w, 0.0) / 2, 0, d / 2 + lean + 0.002]), top: box([-w / 2, -ins, -d / 2], [w / 2, 0, d / 2]) } };
+  // (partsOf top: none: the inserted top is a layout box, not the parts: the parts run on below the well)
+  return { L, w, d, ins, drumR, lean, bp, partsOf: { top: [] }, anchors: { mount: [0, 0, 0], base: [0, -L, lean] }, boxes: { body: box([-Math.max(w, k === 'drum' ? 0.06 : w) / 2, -L - (k === 'drum' ? drumR : 0), -d / 2 - 0.002], [Math.max(w, 0.0) / 2, 0, d / 2 + lean + 0.002]), top: box([-w / 2, -ins, -d / 2], [w / 2, 0, d / 2]) } };
 }
 function magBuild(F, P0, ch, D) {
   const { L, w, d, ins, lean, bp } = D, k = ch.kind;

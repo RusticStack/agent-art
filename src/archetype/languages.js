@@ -90,7 +90,7 @@ export const LANGUAGES = {
     join: 'clamped',
     profile: { post: 'channel', cap: 'plate', foot: 'pad', front: 'bolted' },
     detail: { large: 2, medium: 3, small: 3 },
-    roles: { shell: 'base', lower: 'secondary', frame: 'trim', grip: 'dark', control: 'accent', trim: 'metal', detail: 'metal', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'secondary', rail: 'trim', furniture: 'trim', switch: 'metal' },
+    roles: { shell: 'base', lower: 'secondary', frame: 'trim', grip: 'dark', control: 'accent', trim: 'metal', detail: 'metal', glass: 'glass', light: 'emissive', recess: 'dark', hazard: 'warning', barrel: 'metal', mag: 'secondary', rail: 'trim', furniture: 'secondary', switch: 'metal' },
     finish: { base: 'painted_metal', secondary: 'painted_metal', accent: 'painted_metal', trim: 'bare_metal', ...FINISH },
   },
   sleek: {

@@ -37,7 +37,7 @@ Families: pistol, smg, rifle, shotgun, sniper, lmg, energy_rifle. options {arche
 - Attachments are small archetypes (weapon_sight, weapon_muzzle, weapon_underbarrel, weapon_magazine) chosen in their slot; they take the gun's language and line. Swap one: design again with that slot changed, or vary with keep:[every other slot].
 - Lines (manufacturers): choices.line:"vanguard" (angular, hex cuts, full rails, accent selector) | "meridian" (rounded, round cuts, flush rails, accent charging handle) | "forgeworks" (industrial, rectangular cuts, segmented rails, accent magazine) | "halcyon" (sleek, slot cuts, flush rails, accent stripe). A project defines its own: art_project update {style:{lines:{<name>:{language, cut, rail, accent, bias?, prefer?}}}}. vary keep:["line"] keeps a maker's look; the seed changes the silhouette.
 - Sockets (every family, model space; look = the way it faces): muzzle (front of the bore or device, +z), sight (the eye point, +z), optic_rail (rail top, up), underbarrel (down), magazine (the well floor, along the magazine), grip_r and grip_l (the hands), stock_shoulder (the butt, -z), eject (the port, out right), charging_handle.
-- Moving parts are separate parts with a pivot (trigger, slide, bolt, charging_handle, magazine_*, bolt_handle, pump); the recipe's rig.moves gives each one's axis and travel or angle.
+- Moving parts are separate parts with a pivot (trigger, slide, bolt_carrier, charging_handle, magazine_*, bolt_handle, pump); recipe rig.moves: axis and travel or angle.
 - preview:true on design returns an image: a 3/4 view and a first-person view from behind the grip.
 Example, 4 calls (a rifle with an optic and a sibling):
   art_asset {action:"options", archetype:"rifle"}
