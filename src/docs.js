@@ -780,7 +780,7 @@ export const TOPIC_SECTIONS = {
     ['forms', 'FORM DESIGN', 'any hard-surface form from a big idea: facet (station outlines, plate layers, edge frames), plate, cuts, paint_zones; the 7-step procedure'],
     ['hulls', 'HULLS FROM BLUEPRINTS', 'build_hull from top / side / front paths (faceted, smooth sections with creases, blended skins, facets), shade, sections, compare (IoU vs drawing or image), sculpt'],
     ['blueprint', 'BLUEPRINT (', 'draw first: blueprint (paths per view in metres, layers, depth, bevel, cut, line, groups, sheet, review, expand, from_image trace), build_layers, linework, volumes, stamps, decals, wear'],
-    ['sheet', 'DESIGN SHEETS', 'design sheets: any number of views (angles, perspective, seat eye, room walls from inside, sections, details, exploded, cut-away), underlays, concept paint (shaded and facet fills, brushes, line kinds, shadows, glow, glass, swatches) on layers, review and compare against the paint, patch'],
+    ['sheet', 'DESIGN SHEETS', 'views from any camera (rooms from inside, sections, details), underlays, painted shading and brushes, review / compare against the paint, patch'],
     ['rigs', 'RIGS & CLIPS', 'rigid-part rigs: named parts, sockets, pose, animate clips, fp_arms / fp_rifle / fp_pistol templates, first-person weapon example'],
     ['sprites', 'PRE-RENDERED SPRITES', 'render a model to pixel sprites (angles, sweeps, socket anchors), arms holding a gun (hold), pre-rendered FP weapon example'],
     ['skinning', 'SKINNING', 'skeletal skinning: skeleton, skin weights, bone pose / animate, retarget, glTF skin export (roblox profile)'],

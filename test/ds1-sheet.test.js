@@ -60,6 +60,8 @@ test('A form (shared with FM1): faces lit by their normal in any view, ridges, m
   const bp = { units: 'm', views: {}, form: { points: { a: [0.2, 0.5, -1], b: [0.2, 0.5, 1], c: [0, 0.7, 1], d: [0, 0.7, -1] }, faces: [['a', 'b', 'c', 'd'], ['a', 'zz', 'b']], ridges: [['a', 'b']], mirror: true }, sheet: { views: { front: { cam: 'front' }, q3: { cam: { yaw: 40, pitch: 30 } } } } };
   const F = formOf(bp);
   assert.equal(F.faces.length, 2); assert.equal(F.ridges.length, 2); assert.equal(F.missing, 1);
+  const M = formOf({ form: { mirror: 'x', points: { a: [0.2, 0, 0], b: [0.2, 0, 1], c: [0, 0.3, 1] }, masses: [{ id: 'hull', faces: [{ pts: ['a', 'b', 'c'], id: 'top' }], ridges: [{ ids: ['a', 'b'], crease: 'hard' }] }] } });
+  assert.deepEqual([M.faces.length, M.ridges.length, M.faces[0].id], [2, 2, 'top']); // FM1 masses, mirror:"x"
   const r = renderSheet(bp, { width: 1024 });
   const c = r.L.cells[0], v = r.rendered.get('front');
   let painted = 0; for (let i = 0; i < c.W * c.H; i++) if (v.rgba[i * 4] > 120) painted++;

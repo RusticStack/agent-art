@@ -53,8 +53,12 @@ export function formOf(bp) {
   const pt = (id) => { if (Array.isArray(id) && id.length === 3 && id.every(fin)) return id; const p = P[id]; if (Array.isArray(p) && p.length >= 3 && p.slice(0, 3).every(fin)) return p.slice(0, 3); missing++; return null; };
   const ids = (e) => (Array.isArray(e) ? e : e && typeof e === 'object' ? (e.pts ?? e.ids ?? e.points ?? []) : []);
   const faces = [], ridges = [];
-  (Array.isArray(F.faces) ? F.faces : []).forEach((f, i) => { const q = ids(f).map(pt); if (q.length >= 3 && q.every(Boolean)) faces.push({ id: (f && f.id) ?? String(i), group: f?.group ?? null, material: f?.material ?? null, pts: q }); });
-  (Array.isArray(F.ridges) ? F.ridges : []).forEach((r) => { const q = ids(r).map(pt).filter(Boolean); if (q.length >= 2) ridges.push(q); });
+  // faces / ridges at the top, or per mass (FM1: masses:[{id, faces, ridges, material?, group?, hidden?}])
+  const lists = [{ faces: F.faces, ridges: F.ridges, pre: '' }, ...(Array.isArray(F.masses) ? F.masses.filter((M) => M && !M.hidden).map((M, mi) => ({ faces: M.faces, ridges: M.ridges, pre: `${M.id ?? `m${mi}`}.`, material: M.material, group: M.group })) : [])];
+  for (const Ls of lists) {
+    (Array.isArray(Ls.faces) ? Ls.faces : []).forEach((f, i) => { const q = ids(f).map(pt); if (q.length >= 3 && q.every(Boolean)) faces.push({ id: (f && f.id) ?? `${Ls.pre}${i}`, group: f?.group ?? Ls.group ?? null, material: f?.material ?? Ls.material ?? null, pts: q }); });
+    (Array.isArray(Ls.ridges) ? Ls.ridges : []).forEach((r) => { const q = ids(r).map(pt).filter(Boolean); if (q.length >= 2) ridges.push(q); });
+  }
   if (F.mirror) {
     const m = (q) => [-q[0], q[1], q[2]], off = (q) => Math.abs(q[0]) > 1e-6;
     for (const f of [...faces]) if (f.pts.some(off)) faces.push({ ...f, id: `${f.id}_m`, pts: f.pts.map(m).reverse() });
