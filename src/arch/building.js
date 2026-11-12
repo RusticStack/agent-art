@@ -159,7 +159,7 @@ function roofParts(B, t, mats) {
 }
 
 /** The chains of one tier: drawn facades first, then plain walls on the edges no facade covers. */
-function tierChains(B, t) {
+export function tierChains(B, t) {
   const n = t.pts.length, covered = new Set(), out = [];
   for (const f of B.facades.filter((q) => q.tier === t.i)) {
     if (!f.edges) { for (let i = 0; i < n; i++) covered.add(i); } else for (let i = f.edges[0]; ; i = (i + 1) % n) { covered.add(i); if (i === f.edges[1]) break; }

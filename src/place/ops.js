@@ -142,8 +142,9 @@ export function comparePlace(engine, def, built, k, bp, a, exportPath) {
   const worst = r.zones[0];
   return {
     model: def.name, against: 'plan', views: [{ view: 'plan', score: r.score, tolerance_m: r.tolerance_m, zones: r.zones.slice(0, 16), regions: r.regions }],
+    footprints: r.footprints.slice(0, 12), coverage: r.coverage.slice(0, 12), points: r.points, ...(r.sights.length ? { sights: r.sights } : {}), // T1 (P10)
     overlay: file, legend: 'grey = top height matches the plan, red = model higher or extra, blue = model lower or missing; plan outlines dark', image: png,
-    next: r.score >= 0.95 ? 'the heights match the plan (score >= 0.95): judge the look in a preview' : `fix ${worst ? `${worst.kind} "${worst.id}" (match ${worst.match})` : 'the plan'} first: the regions list says where the model is higher, lower or extra (x, z in metres)`,
+    next: r.score >= 0.95 ? `the heights match the plan (score >= 0.95)${r.footprints.some((f) => !f.found || Math.hypot(...(f.offset_m ?? [0, 0])) > 0.5) ? '; a footprint is off (footprints: offset_m)' : ''}${r.sights.some((s) => !s.clear) ? '; a sight line is blocked (sights: blocked_at)' : ''}: judge the look in a preview` : `fix ${worst ? `${worst.kind} "${worst.id}" (match ${worst.match})` : 'the plan'} first: the regions list says where the model is higher, lower or extra (x, z in metres)`,
   };
 }
 export { normPlan };

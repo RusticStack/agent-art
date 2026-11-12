@@ -6,6 +6,7 @@
 import { normPlan, baseOf, endsOf, plen, pointAt } from './plan.js';
 import { inside } from '../model/blueprint.js';
 import { NON_WALK_TOP } from '../scene/geom.js';
+import { planChecks } from './plancheck.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 const SKIP = new Set([...NON_WALK_TOP, 'drawn_tree', 'foliage', 'branching', 'tufts', 'fence', 'railing', 'light']);
@@ -133,6 +134,7 @@ export function comparePlan(bp, mesh, k, shift, { size = 480, tolerance = 0.1 } 
     view: 'plan', score: comp ? r2(ok / comp) : 0, tolerance_m: tolerance, px_m: r2(s),
     zones: [...per.values()].map((r) => ({ id: r.id, kind: r.kind, match: r2(r.ok / Math.max(1, r.n)) })).sort((a, b) => a.match - b.match),
     regions: reg.slice(0, 10), img: { width: W, height: H, data },
+    ...planChecks(P, mesh, k, shift), // T1: footprint positions, zone coverage, points, sight lines
   };
 }
 export { pointAt };
