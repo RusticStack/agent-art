@@ -300,12 +300,12 @@ export function applySkinDetail(m, view, paths, o) {
       if (r.glass) glass.add(r.glass);
     }
     if (ok) placed++;
-    // X1: a recess on a steep flank (the skin turned far from the view axis) can leave slivers of skin at its rim: say so
-    if (ok && op === 'cut' && Array.isArray(p.pts)) { const h = cast(sides[0][0], sides[0][1]), ax = VIEW_AXES[view].d; let lo = 1; for (const q of p.pts) if (Array.isArray(q)) { const r = h(q); if (r) lo = Math.min(lo, Math.abs(r.n[ax])); } if (lo < 0.5) steep.push(`${p.id} (${Math.round((Math.acos(lo) * 180) / Math.PI)} deg)`); }
     // a plate or recess that is partly off the skin or spans two masses falls back to the flat sheets (placed in
     // pieces where the skin is under it, as before V3d); a groove reports why
     else if (op !== 'groove') handled.delete(p.id);
     else missed.push(`${p.id}: ${why || 'nothing of the skin under it'} (check its ${'xyz'[VIEW_AXES[view].d]} depth and that it lies over the hull)`);
+    // X1: a recess on a steep flank (the skin turned far from the view axis) can leave slivers of skin at its rim: say so
+    if (ok && op === 'cut' && Array.isArray(p.pts)) { const h = cast(sides[0][0], sides[0][1]), ax = VIEW_AXES[view].d; let lo = 1; for (const q of p.pts) if (Array.isArray(q)) { const r = h(q); if (r) lo = Math.min(lo, Math.abs(r.n[ax])); } if (lo < 0.5) steep.push(`${p.id} (${Math.round((Math.acos(lo) * 180) / Math.PI)} deg)`); }
   }
   let mesh = m, note = null;
   if (nCut) {
