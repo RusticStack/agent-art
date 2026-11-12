@@ -426,3 +426,44 @@ test('three.js preview: mood stays software-only, plain previews are unchanged (
     assert.equal(rec.jobs.length, 1, 'the mood call never reached the browser');
   } finally { setPreviewService(old); }
 });
+
+// ---------- F1: upper-level eye shots that are mostly sky; strays far from the place ----------
+test('F1 eye shots on an upper level that look out over nothing are re-aimed toward the centre of mass (or dropped) with a note', () => {
+  const e = new Engine({ home: tmp() });
+  const S = { style: 'smooth', unwrap: false };
+  // a 24 m terrace on a column, 20 m over a plaza of crates: a level look from it sees sky
+  const crates = [[-8, -8], [-4, 6], [3, -5], [6, 7], [-9, 4], [0, 0], [9, -9]].map(([x, z]) => ({ type: 'box', w: 1.5, h: 1, d: 1.5, at: [x, 0.3, z], color: '#aa7744' }));
+  e.run('model_create', { name: 'terrace', ...S, class: 'structure', parts: [{ type: 'box', w: 40, h: 0.3, d: 40, color: '#cccccc' }, ...crates, { type: 'cylinder', r: 0.8, h: 20, at: [8, 0.3, 8], color: '#999999' }, { type: 'box', w: 24, h: 0.3, d: 24, at: [8, 20.3, 8], color: '#bbbbbb' }] });
+  const r = e.run('model_preview', { name: 'terrace', shots: [{ shot: 'eye', count: 4 }], size: 96, renderer: 'software' });
+  const eyes = shotsOf(r, 'eye'), up = eyes.map((s, i) => [s, i]).filter(([s]) => s.level === 2);
+  assert.ok(up.length >= 1, `an eye stands on the terrace (levels ${eyes.map((s) => s.level)})`);
+  for (const [s, i] of up) {
+    assert.ok(r.views[i].pixels >= 0.5 * 96 * 96, `${s.label}: the upper eye sees the place, not sky (${r.views[i].pixels} of ${96 * 96} px drawn)`);
+    assert.equal(s.aim, 'mass centre');
+    const pitch = Math.atan2(s.look[1] - s.pos[1], Math.hypot(s.look[0] - s.pos[0], s.look[2] - s.pos[2])) * 180 / Math.PI;
+    assert.ok(pitch < -5, `${s.label} looks down toward the mass (${pitch.toFixed(1)} deg)`);
+  }
+  assert.match(r.notes.join('\n'), /eye on level 2: the view was mostly sky \(\d+%\), re-aimed toward the centre of mass/);
+  // lower levels are untouched: no note for them
+  assert.equal(r.notes.filter((n) => /^eye on level/.test(n)).length, up.length);
+});
+
+test('F1 a deck with one small crate 500 m away: the crate is left out of the framing with a note, whatever the vertex count', () => {
+  const e = new Engine({ home: tmp() });
+  const S = { style: 'smooth', unwrap: false };
+  const deck = { type: 'box', w: 20, h: 0.3, d: 20, color: '#cccccc' }, crate = { type: 'box', w: 0.5, h: 0.5, d: 0.5, at: [500, 0, 0], color: '#aa7744' };
+  const benches = Array.from({ length: 40 }, (_, i) => ({ type: 'box', w: 1.2, h: 0.5, d: 0.5, at: [-8 + (i % 8) * 2, 0.3, -8 + Math.floor(i / 8) * 3], color: '#887766' }));
+  for (const [name, parts] of [['yard_small', [deck, { type: 'box', w: 3, h: 2, d: 3, at: [4, 0.3, 4], color: '#887766' }, crate]], ['yard_big', [deck, ...benches, crate]]]) {
+    e.run('model_create', { name, ...S, class: 'structure', parts });
+    const r = e.run('model_preview', { name, shots: ['eye', 'plan', 'aerial'], size: 96, renderer: 'software' });
+    assert.ok(r.place.footprint_max[0] <= 12 && r.place.footprint_min[0] >= -12, `${name}: the footprint is the deck, not 500 m (${JSON.stringify(r.place.footprint_max)})`);
+    assert.match(r.notes.join('\n'), /1 small part more than 3 footprint widths from the place \(x 500, z 0 m\) left out of the framing/, name);
+    const aerial = shotsOf(r, 'aerial')[0];
+    assert.ok(Math.hypot(...aerial.pos) < 120, `${name}: the aerial frames the deck (camera ${JSON.stringify(aerial.pos)})`);
+    for (const s of shotsOf(r, 'eye')) assert.ok(Math.abs(s.pos[0]) < 12 && Math.abs(s.pos[2]) < 12, `${name}: ${s.label} stands on the deck`);
+  }
+  // a crate beside the deck is part of the place: no note
+  e.run('model_create', { name: 'yard_near', ...S, class: 'structure', parts: [deck, { ...crate, at: [14, 0, 0] }] });
+  const near = e.run('model_preview', { name: 'yard_near', shots: ['aerial'], size: 96, renderer: 'software' });
+  assert.ok(!(near.notes || []).some((n) => /small part/.test(n)), JSON.stringify(near.notes));
+});

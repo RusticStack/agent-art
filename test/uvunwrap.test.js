@@ -556,3 +556,59 @@ test('default path golden: create bakes the same atlas (layout hash + base / coh
     assert.deepEqual([d.meta.uv.hash, h.digest('hex').slice(0, 16)], [hash, rgba], m);
   }
 });
+
+// F1 item 9: a part too big for the 1024 atlas used to be answered with advice that failed the same way
+// (unwrap {texel:2}, an unwrap call that errors "texels do not fit"): every fix printed is now one that works.
+/** The fixes after "Fix: " in a message, split at " | ". */
+const fixesOf = (msg) => { const m = String(msg).match(/Fix: (.+?)(?:\. Smooth model:|$)/s); return m ? m[1].split(' | ') : []; };
+test('F1 a part too big for the atlas: every fix the reply prints works when tried', () => {
+  const e = new Engine({ home: tmp() });
+  const box = (w, d, extra = {}) => ({ style: 'smooth', class: 'structure', texel_density: 256, parts: [{ type: 'box', w, h: 0.3, d, texture: '#889988' }], ...extra });
+  const tried = new Set();
+  for (const [name, w] of [['mid', 8], ['lrg', 30], ['huge', 200]]) {
+    const c = e.run('model_create', { name, ...box(w, w) });
+    assert.ok(c.unwrap_note, `${name}: falls back to per-part textures`);
+    assert.equal(c.cohesion, undefined, `${name}: no unwrap call is advised for a model that has no atlas`);
+    assert.equal(c.unwrap, undefined);
+    assert.doesNotMatch(c.unwrap_note, /\{texel:2\}/, 'the old guess (half the density) is not repeated');
+    const fixes = fixesOf(c.unwrap_note);
+    assert.ok(fixes.length >= 1 && fixes.includes('unwrap:false (per-part textures, tiled at the model density)'), `${name}: ${c.unwrap_note}`);
+    for (const f of fixes) {
+      const w2 = `${name}_${tried.size}`;
+      e.run('model_create', { name: w2, ...box(w, w) });
+      let m;
+      if ((m = f.match(/^unwrap:\{texel:([\d.]+)\}/))) { const r = e.run('model_unwrap', { name: w2, unwrap: { texel: Number(m[1]) } }); assert.ok(r.unwrap || r.canvas, f); }
+      else if ((m = f.match(/^texel_density:(\d+) and unwrap:\{texel:(\d+)\}/))) { e.run('model_update', { name: w2, texel_density: Number(m[1]), unwrap: true }); const r = e.run('model_unwrap', { name: w2, unwrap: { texel: Number(m[2]) } }); assert.ok(r.unwrap || r.canvas, f); } // F1 review C: below the single-step floor
+      else if ((m = f.match(/^texel_density:(\d+)/))) { e.run('model_update', { name: w2, texel_density: Number(m[1]), unwrap: true }); const r = e.run('model_unwrap', { name: w2 }); assert.ok(r.unwrap || r.canvas, f); }
+      else if ((m = f.match(/^unwrap:\{max_size:(\d+)\}/))) { const r = e.run('model_unwrap', { name: w2, unwrap: { max_size: Number(m[1]) } }); assert.ok(r.unwrap || r.canvas, f); }
+      else if (/^unwrap:false/.test(f)) { e.run('model_update', { name: w2, unwrap: false }); }
+      else if (/^split (the part|part )/.test(f)) { /* a count: checked by the packing it was derived from */ }
+      else assert.fail(`unrecognised fix: ${f}`);
+      tried.add(f);
+    }
+  }
+  assert.ok([...tried].some((f) => /^unwrap:\{texel:/.test(f)), 'a model needing a coarser texel gets the number');
+  assert.ok([...tried].some((f) => /^texel_density:/.test(f)), 'a model needing a lower density gets that number');
+  // the unwrap call itself names fixes that work too; the check lists the same ones as its fix
+  assert.throws(() => e.run('model_unwrap', { name: 'huge' }), (err) => /texels do not fit 1024x1024 at 256 px per metre\. Fix: .*unwrap:false/.test(err.message) &&!/\{texel:2\}/.test(err.message));
+  const chk = e.run('model_unwrap', { name: 'mid', unwrap: { do: 'check' } }).cohesion.issues.find((i) => i.id === 'unwrap_off');
+  assert.match(chk.fix, /^unwrap:\{texel:\d/);
+  assert.doesNotMatch(chk.detail, /Fix:/);
+});
+
+test('F1 pixel style: the same fixes, in texel px, and each works', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_create', { name: 'px', parts: [{ type: 'box', w: 1400, h: 8, d: 1400, texture: '#889988' }] });
+  const info = e.run('model_info', { name: 'px' });
+  const note = e.run('model_create', { name: 'px2', unwrap: true, parts: [{ type: 'box', w: 1400, h: 8, d: 1400, texture: '#889988' }], overwrite: true }).unwrap_note;
+  assert.ok(info && note, 'a note for the oversized pixel model');
+  const fixes = fixesOf(note);
+  assert.ok(fixes.some((f) => /^unwrap:\{texel:\d/.test(f)), note);
+  for (const f of fixes) {
+    const m = f.match(/^unwrap:\{texel:([\d.]+)\}/);
+    if (!m) continue;
+    e.run('model_create', { name: 'px3', unwrap: true, parts: [{ type: 'box', w: 1400, h: 8, d: 1400, texture: '#889988' }], overwrite: true });
+    const r = e.run('model_unwrap', { name: 'px3', unwrap: { texel: Number(m[1]) } });
+    assert.ok(r.unwrap || r.canvas, f);
+  }
+});

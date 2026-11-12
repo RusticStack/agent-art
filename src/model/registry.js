@@ -14,11 +14,26 @@ import { extrude, shape } from './outline.js';
 import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from './architecture.js';
 import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
-import { unknownOptions, unknownMessage } from './options.js';
+import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
 import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/plants.js';
 
+/**
+ * Keys the sweep builder (src/sweep.js) reads that no table names: the aliases of r / r_end / sides and the rounding
+ * options of a custom profile. Everything else it reads is in PART_DOCS.tube, LENGTHS.sweep or NOT_LENGTH.sweep.
+ */
+const SWEEP_READS = new Set(['radius', 'radius_end', 'segments_around', 'smooth_profile', 'corner_radius', 'spline', 'tolerance', 'arc_segments']);
+/** Sweeps and tubes: a key no part type knows is an error naming the nearest option; one another type uses is a note. */
+function checkedSweep(a, ctx) {
+  const docs = { PART_DOCS, PART_COMMON }, what = a.type === 'sweep' ? 'sweep' : 'tube';
+  const known = new Set([...knownOptions(what, docs), ...SWEEP_READS]);
+  const { typo, other } = splitKeys(a, known, (k) => anyTypeOption(k, docs));
+  if (typo.length) throw new Error(`${unknownMessage(typo, what)}. Options: art_help {topic:"3d"} (tube)`);
+  const m = sweep(a, ctx);
+  if (other.length) m.notes = [...ignoredNotes(other, what), ...(m.notes || [])];
+  return m;
+}
 export const BUILDERS = {
   platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path, // E2 curved architecture (src/arch)
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
@@ -30,7 +45,7 @@ export const BUILDERS = {
   ledge: block({ w: 32, h: 4, d: 12, color: '#a8a296' }),
   pillar: pillar(false),
   column: pillar(true),
-  sweep, tube: sweep, greeble,
+  sweep: checkedSweep, tube: checkedSweep, greeble,
   hull, truss, beam, revolve, dome, rock, wing_panel: wingPanel, catwalk, landing_pad: landingPad, neon, sign: signBox, holo, fog_card: fogCard, light, marker, container, decal,
   // E4 vegetation (src/plants): one call per plant kind
   tree, shrub, hedge, flower_bed, grass, potted_plant,
@@ -43,11 +58,16 @@ BUILDERS.airfoil = airfoil;
 BUILDERS.loft = (a, ctx) => {
   if (a.sections !== undefined || a.spine !== undefined || a.shape !== undefined) return loft2(a, ctx);
   // the old loft: a misspelt loft v2 option (sectons, spne) would silently build the old loft instead
-  const typo = unknownOptions(a, 'loft', { PART_DOCS, PART_COMMON }, LOFT_V2_KEYS);
-  if (typo.length) throw new Error(unknownMessage(typo, 'loft'));
-  return shape({ scale_end: 0.5, ...a }, ctx);
+  const docs = { PART_DOCS, PART_COMMON };
+  const { typo, other } = splitKeys(a, knownOptions('loft', docs), (k) => anyTypeOption(k, docs));
+  if (typo.length) throw new Error(`${unknownMessage(typo, 'loft')}. The two-section loft takes points, d, scale_end, shift_end, about, plane; sections / spine / shape start loft v2: art_help {topic:"3d", section:"curved-bodies"}`);
+  const m = shape({ scale_end: 0.5, ...a }, ctx);
+  const v2 = OLD_LOFT_IGNORES.filter((k) => a[k] !== undefined).map((k) => ({ key: k, near: null }));
+  const notes = [...ignoredNotes(other, 'loft'), ...v2.map((x) => `option "${x.key}" belongs to loft v2 (give sections, spine or shape) and does nothing on the two-section loft (points + d)`)];
+  if (notes.length) m.notes = [...notes, ...(m.notes || [])];
+  return m;
 };
-const LOFT_V2_KEYS = new Set(['sections', 'spine', 'shape', 'scale_along', 'twist', 'caps', 'up', 'around', 'rings', 'cap_length', 'length', 'resample']);
+const OLD_LOFT_IGNORES = ['scale_along', 'twist', 'around', 'rings', 'cap_length', 'resample'];
 BUILDERS.ribbon = ribbon;
 // baked: a processed mesh stored by art_model boolean / remesh / decimate (<models>/<mesh>.mesh.bin).
 // Not in BUILDERS: it needs the model store (ctx.baked), like type "model".

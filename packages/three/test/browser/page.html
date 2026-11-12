@@ -15,7 +15,9 @@
         "@rusticstack/agent-art-three": "/packages/three/src/index.js",
         "@rusticstack/agent-art-three/environment": "/packages/three/src/environment.js",
         "@rusticstack/agent-art-three/envpresets": "/packages/three/src/envpresets.js",
-        "@rusticstack/agent-art-three/envhaze": "/packages/three/src/envhaze.js"
+        "@rusticstack/agent-art-three/envhaze": "/packages/three/src/envhaze.js",
+        "@rusticstack/agent-art-three/vista": "/packages/three/src/vista.js",
+        "@rusticstack/agent-art-three/vistapresets": "/packages/three/src/vistapresets.js"
       }
     }
   </script>
@@ -26,7 +28,8 @@
     import * as rt from '@rusticstack/agent-art-three';
     import { scenarios } from './lab.js';
     import { envScenarios } from './envlab.js';
-    window.lab = { THREE, rt, scenarios: { ...scenarios, ...envScenarios } };
+    import { vistaScenarios } from './vistalab.js';
+    window.lab = { THREE, rt, scenarios: { ...scenarios, ...envScenarios, ...vistaScenarios } };
     window.labReady = true;
   </script>
 </body>

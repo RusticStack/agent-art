@@ -1,0 +1,5 @@
+[
+ {"action":"create","name":"ring_plaza_place","style":"smooth","scene":{"ground":"plaza","seed":1},"parts":[{"type":"model","model":"ring_plaza","name":"plaza"}]},
+ {"action":"create","name":"tower_terrace_place","style":"smooth","scene":{"ground":"terrace","seed":1},"parts":[{"type":"model","model":"tower_terrace","name":"terrace"}]},
+ {"action":"create","name":"garden_plaza_place","style":"smooth","scene":{"ground":"plaza","seed":1},"parts":[{"type":"model","model":"garden_plaza","name":"plaza"}]}
+]

@@ -1,0 +1,541 @@
+{
+ "rev": "1e578bf",
+ "table": [
+  {
+   "place": "E1 plaza (as authored, before its check fixes)",
+   "model": "e1_raw",
+   "score": 71,
+   "verdict": "fail",
+   "findings": 3,
+   "errors": 1,
+   "warnings": 0,
+   "fixes": 0,
+   "top": [
+    "check: art_model check finds 12 hard issues (overlap 8, floating 1, off_ground 1, on_path 2): they come first"
+   ],
+   "ms": 2807,
+   "chars": 2302
+  },
+  {
+   "place": "E1 plaza (after its check fixes)",
+   "model": "e1_plaza",
+   "score": 100,
+   "verdict": "pass",
+   "findings": 2,
+   "errors": 0,
+   "warnings": 0,
+   "fixes": 0,
+   "top": [],
+   "ms": 1792,
+   "chars": 2121
+  },
+  {
+   "place": "E1 market street (after its check fixes)",
+   "model": "ms_scene",
+   "score": 65,
+   "verdict": "fail",
+   "findings": 8,
+   "errors": 1,
+   "warnings": 4,
+   "fixes": 0,
+   "top": [
+    "layout: cluttered: things stand on 51% of the floor off the paths and 13% of it has 2 m free around; people need clear",
+    "hierarchy: no seating, no lights: people need somewhere to sit and light to see by",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 731,
+   "chars": 2358
+  },
+  {
+   "place": "E1 landing platform (after its check fixes)",
+   "model": "lp_scene",
+   "score": 63,
+   "verdict": "needs_work",
+   "findings": 7,
+   "errors": 0,
+   "warnings": 6,
+   "fixes": 1,
+   "top": [
+    "layout: 1 thing people walk to stand over 6 m from every path: booth (kiosk, 19.25 m)",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (44% floor, 48% sky, 8% things); eye 2 nothing but ",
+    "hierarchy: no seating, no lights: people need somewhere to sit and light to see by"
+   ],
+   "ms": 707,
+   "chars": 2133
+  },
+  {
+   "place": "E2 ring plaza",
+   "model": "ring_plaza_place",
+   "score": 59,
+   "verdict": "fail",
+   "findings": 10,
+   "errors": 1,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "hierarchy: nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place ",
+    "layout: the floor is mostly empty: 61% of 1460 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small"
+   ],
+   "ms": 965,
+   "chars": 2353
+  },
+  {
+   "place": "E2 tower terrace",
+   "model": "tower_terrace_place",
+   "score": 60,
+   "verdict": "fail",
+   "findings": 7,
+   "errors": 1,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "hierarchy: nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place ",
+    "layout: the floor is mostly empty: 56% of 858 m2 is more than 1.5 m from anything (paths and open areas do not count a",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small"
+   ],
+   "ms": 1201,
+   "chars": 2309
+  },
+  {
+   "place": "E2 Sonnet garden plaza",
+   "model": "garden_plaza_place",
+   "score": 57,
+   "verdict": "fail",
+   "findings": 9,
+   "errors": 1,
+   "warnings": 3,
+   "fixes": 0,
+   "top": [
+    "hierarchy: nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place ",
+    "layout: the floor is mostly empty: 67% of 1605 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "hierarchy: no medium forms (1.2-6 m): no kiosks, shelters, trees or signs between the big and the small"
+   ],
+   "ms": 1047,
+   "chars": 2255
+  },
+  {
+   "place": "E4 garden (help example)",
+   "model": "garden",
+   "score": 71,
+   "verdict": "needs_work",
+   "findings": 8,
+   "errors": 0,
+   "warnings": 4,
+   "fixes": 1,
+   "top": [
+    "hierarchy: no seating, no lights, no props (kiosks, signs, planters): people need somewhere to sit and light to see by",
+    "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 870,
+   "chars": 2267
+  },
+  {
+   "place": "bad: empty",
+   "model": "bad_empty",
+   "score": 49,
+   "verdict": "fail",
+   "findings": 11,
+   "errors": 1,
+   "warnings": 5,
+   "fixes": 0,
+   "top": [
+    "layout: a bare test deck, not a place yet: 94% of 1090 m2 is more than 1.5 m from anything (paths and open areas do no",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (47% floor, 47% sky, 6% things); eye 2 nothing but ",
+    "hierarchy: no seating, no lights, no props (kiosks, signs, planters): people need somewhere to sit and light to see by"
+   ],
+   "ms": 705,
+   "chars": 2324
+  },
+  {
+   "place": "bad: clutter",
+   "model": "bad_clutter",
+   "score": 60,
+   "verdict": "fail",
+   "findings": 10,
+   "errors": 1,
+   "warnings": 6,
+   "fixes": 2,
+   "top": [
+    "layout: cluttered: things stand on 53% of the floor off the paths and 1% of it has 2 m free around (11 of 18 8 m block",
+    "hierarchy: no lights: people need somewhere to sit and light to see by",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 1243,
+   "chars": 2417
+  },
+  {
+   "place": "bad: lamp_grid",
+   "model": "bad_lamp_grid",
+   "score": 45,
+   "verdict": "fail",
+   "findings": 14,
+   "errors": 1,
+   "warnings": 11,
+   "fixes": 1,
+   "top": [
+    "check: art_model check finds 7 hard issues (on_path 7): they come first",
+    "layout: the floor is mostly empty: 46% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "layout: 14 things people walk to stand over 6 m from every path: lamp_1 (lamp, 8.5 m), lamp_2 (lamp, 8.5 m), lamp_29 ("
+   ],
+   "ms": 1042,
+   "chars": 2238
+  },
+  {
+   "place": "review: r_bare",
+   "model": "r_bare",
+   "score": 40,
+   "verdict": "fail",
+   "findings": 13,
+   "errors": 2,
+   "warnings": 7,
+   "fixes": 0,
+   "top": [
+    "layout: a bare test deck, not a place yet: 100% of 1090 m2 is more than 1.5 m from anything (paths and open areas do n",
+    "hierarchy: nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place ",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (47% floor, 50% sky, 2% things); eye 2 nothing but "
+   ],
+   "ms": 879,
+   "chars": 2408
+  },
+  {
+   "place": "review: r_corner",
+   "model": "r_corner",
+   "score": 52,
+   "verdict": "fail",
+   "findings": 9,
+   "errors": 1,
+   "warnings": 6,
+   "fixes": 2,
+   "top": [
+    "layout: a bare test deck, not a place yet: 89% of 1090 m2 is more than 1.5 m from anything (paths and open areas do no",
+    "composition: 3 of 3 eye shots are dead: eye 1 nothing but floor and sky (47% floor, 48% sky, 5% things); eye 2 nothing but ",
+    "hierarchy: no lights: people need somewhere to sit and light to see by"
+   ],
+   "ms": 902,
+   "chars": 2299
+  },
+  {
+   "place": "review: r_good",
+   "model": "r_good",
+   "score": 83,
+   "verdict": "fail",
+   "findings": 1,
+   "errors": 1,
+   "warnings": 0,
+   "fixes": 0,
+   "top": [
+    "check: art_model check finds 2 hard issues (overlap 2): they come first"
+   ],
+   "ms": 1444,
+   "chars": 1878
+  },
+  {
+   "place": "review: r_clutter",
+   "model": "r_clutter",
+   "score": 63,
+   "verdict": "fail",
+   "findings": 7,
+   "errors": 2,
+   "warnings": 2,
+   "fixes": 1,
+   "top": [
+    "check: art_model check finds 4 hard issues (overlap 4): they come first",
+    "layout: cluttered: things stand on 39% of the floor off the paths and 6% of it has 2 m free around (2 of 18 8 m blocks",
+    "sightline: from walk end the landmark tower is hidden by benches (scatter) 2.82 m ahead: the first view on arrival is a b"
+   ],
+   "ms": 1309,
+   "chars": 2453
+  },
+  {
+   "place": "review: r_sym",
+   "model": "r_sym",
+   "score": 66,
+   "verdict": "needs_work",
+   "findings": 8,
+   "errors": 0,
+   "warnings": 5,
+   "fixes": 1,
+   "top": [
+    "layout: the floor is mostly empty: 67% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "layout: 3 things people walk to stand over 6 m from every path: kiosk (kiosk, 7.5 m), kiosk_mx (kiosk, 7.5 m), kiosk_m",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ],
+   "ms": 974,
+   "chars": 2414
+  },
+  {
+   "place": "review: r_multi",
+   "model": "r_multi",
+   "score": 56,
+   "verdict": "fail",
+   "findings": 15,
+   "errors": 1,
+   "warnings": 6,
+   "fixes": 2,
+   "top": [
+    "check: art_model check finds 3 hard issues (overlap 1, floating 2): they come first",
+    "layout: the floor is mostly empty: 65% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "layout: 2 things people walk to stand over 6 m from every path: bench2 (bench, 11.49 m), kiosk (kiosk, 12.5 m)"
+   ],
+   "ms": 1258,
+   "chars": 2476
+  },
+  {
+   "place": "review: r_meh_a",
+   "model": "r_meh_a",
+   "score": 57,
+   "verdict": "fail",
+   "findings": 10,
+   "errors": 1,
+   "warnings": 6,
+   "fixes": 3,
+   "top": [
+    "check: art_model check finds 1 hard issue (overlap 1): no verified fix, a hand edit",
+    "layout: the floor is mostly empty: 56% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count ",
+    "hierarchy: no seating, no props (kiosks, signs, planters): people need somewhere to sit and light to see by"
+   ],
+   "ms": 1090,
+   "chars": 2406
+  },
+  {
+   "place": "review: r_meh_b",
+   "model": "r_meh_b",
+   "score": 57,
+   "verdict": "fail",
+   "findings": 8,
+   "errors": 2,
+   "warnings": 3,
+   "fixes": 1,
+   "top": [
+    "check: art_model check finds 2 hard issues (off_ground 2): they come first",
+    "layout: a bare test deck, not a place yet: 73% of 1090 m2 is more than 1.5 m from anything (paths and open areas do no",
+    "layout: 7 things people walk to stand over 6 m from every path: kiosk (kiosk, 6.5 m), benches_3 (bench, 7.49 m), bench"
+   ],
+   "ms": 1330,
+   "chars": 2399
+  }
+ ],
+ "rounds": {
+  "bad_clutter": [
+   {
+    "round": 1,
+    "score": 60,
+    "verdict": "fail",
+    "next": "apply the fixes of finding 1, 6 (verified) in one call: art_model {action:\"update\", name:\"bad_clutter\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"bad_clutter\"}",
+    "fixes": [
+     "1 layout: every scatter thinned to a third",
+     "6 repetition: trees mixes 3 variants of e8_tree"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 79,
+    "verdict": "needs_work",
+    "next": "no verified edit: follow finding 1 (lamps along the paths (repeat:{along:{path, spacing:8}})), then critique again; look with art_model {action:\"preview\", name:\"bad_clutter\", shots:[\"eye\",\"plan\"], fig",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 79,
+    "verdict": "needs_work",
+    "left": [
+     "hierarchy: no lights: people need somewhere to sit and light to see by",
+     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+     "hierarchy: no large forms (6 m or more): nothing frames the place",
+     "hierarchy: few kinds of things: 4 (e8_bench, e8_crate, e8_kiosk, e8_tree); a dense, layered place mixes six or more"
+    ]
+   }
+  ],
+  "bad_lamp_grid": [
+   {
+    "round": 1,
+    "score": 45,
+    "verdict": "fail",
+    "next": "fix the hard issues first: art_model {action:\"check\", name:\"bad_lamp_grid\"}, then critique again",
+    "fixes": [
+     "2 layout: a lamp every 9 m on both sides of walk"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 53,
+    "verdict": "needs_work",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"bad_lamp_grid\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"bad_lamp_grid\"",
+    "fixes": [
+     "1 layout: a lamp every 9 m on both sides of walk"
+    ]
+   },
+   {
+    "round": 3,
+    "score": 55,
+    "verdict": "needs_work",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"bad_lamp_grid\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"bad_lamp_grid\"",
+    "fixes": [
+     "1 layout: a bench every 11 m on the left of walk, facing it"
+    ]
+   },
+   {
+    "round": "final",
+    "score": 56,
+    "verdict": "needs_work",
+    "left": [
+     "layout: the floor is mostly empty: 41% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count as dressed",
+     "layout: 14 things people walk to stand over 6 m from every path: lamp_1 (lamp, 8.5 m), lamp_2 (lamp, 8.5 m), lamp_29 (lamp, 8.5 ",
+     "composition: 2 of 3 eye shots are dead: eye 2 nothing but floor and sky (37% floor, 56% sky, 7% things); eye 3 nothing but floor and ",
+     "composition: no focal point in 3 eye shots: nothing near the centre or a thirds point stands out by size, colour or light (the larges",
+     "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+     "hierarchy: no large forms (6 m or more): nothing frames the place",
+     "hierarchy: no plants at all: a garden district needs green",
+     "hierarchy: few kinds of things: 2 (e8_bench, e8_lamp); a dense, layered place mixes six or more",
+     "repetition: lamp: 35 identical e8_lamp on a grid over 36.06 m: a lattice reads as a warehouse, not a place"
+    ]
+   },
+   {
+    "round": 1,
+    "score": 47,
+    "verdict": "fail",
+    "next": "fix the hard issues first: art_model {action:\"check\", name:\"bad_lamp_grid\"}, then critique again",
+    "fixes": [
+     "2 layout: se_tower as the landmark at [9, 10.5], where walk points"
+    ],
+    "after": "the grid suggestion"
+   },
+   {
+    "round": 2,
+    "score": 52,
+    "verdict": "fail",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"bad_lamp_grid\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"bad_lamp_grid\"",
+    "fixes": [
+     "1 layout: se_tower as the landmark at [9, 10.5], where walk points"
+    ],
+    "after": "the grid suggestion"
+   },
+   {
+    "round": "final",
+    "score": 73,
+    "verdict": "needs_work",
+    "left": [
+     "layout: the floor is mostly empty: 58% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count as dressed",
+     "hierarchy: no plants at all: a garden district needs green",
+     "hierarchy: few kinds of things: 3 (e8_bench, e8_lamp, se_tower); a dense, layered place mixes six or more"
+    ],
+    "after": "the grid suggestion"
+   }
+  ],
+  "r_meh_a": [
+   {
+    "round": 1,
+    "score": 57,
+    "verdict": "fail",
+    "next": "finding 1 needs a hand edit (move trees (3 instances) about 0.8 m clear of lamps_1, lamps_12, lamps_6 by hand: art_model {action:\"update\", name:\"r_meh_a\", set:{\"trees\":{move:[dx,0,dz]}}}, or remove on",
+    "fixes": [
+     "2 layout: a lamp every 9 m on both sides of walk",
+     "3 hierarchy: a bench every 11 m on the left of walk, facing it",
+     "4 hierarchy: se_tower as the landmark at [7.72, 12.11], where walk points"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 78,
+    "verdict": "fail",
+    "next": "finding 1 needs a hand edit (move trees (10 instances) about 0.8 m clear of landmark, lamps_1, lamps_12, lamps_6, walk_benches_1, walk_lamps_1, walk_lamps_4, walk_lamps_8 by hand: art_model {action:\"u",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 78,
+    "verdict": "fail",
+    "left": [
+     "check: art_model check finds 1 hard issue (overlap 1): no verified fix, a hand edit",
+     "layout: the floor is mostly empty: 45% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count as dressed",
+     "hierarchy: few kinds of things: 4 (e8_bench, e8_lamp, e8_tree, se_tower); a dense, layered place mixes six or more"
+    ]
+   }
+  ],
+  "r_meh_b": [
+   {
+    "round": 1,
+    "score": 57,
+    "verdict": "fail",
+    "next": "fix the hard issues first: art_model {action:\"check\", name:\"r_meh_b\"}, then critique again",
+    "fixes": [
+     "2 layout: plants 6 e8_tree (variants) along the left edge of walk"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 64,
+    "verdict": "fail",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"r_meh_b\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"r_meh_b\"} again; loo",
+    "fixes": [
+     "1 layout: plants 6 e8_tree (variants) along the left edge of walk"
+    ]
+   },
+   {
+    "round": 3,
+    "score": 80,
+    "verdict": "needs_work",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"r_meh_b\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"r_meh_b\"} again; loo",
+    "fixes": [
+     "1 layout: a bench every 11 m on the left of walk, facing it"
+    ]
+   },
+   {
+    "round": 4,
+    "score": 83,
+    "verdict": "needs_work",
+    "next": "no verified edit: follow finding 1 (dress it in layers: planting and railings along the paths (foreground), seating groups under trees, kiosks and planters (midground), one landmark where the main pat",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 83,
+    "verdict": "needs_work",
+    "left": [
+     "layout: the floor is mostly empty: 49% of 1090 m2 is more than 1.5 m from anything (paths and open areas do not count as dressed",
+     "layout: 6 things people walk to stand over 6 m from every path: kiosk (kiosk, 6.5 m), benches_2 (bench, 7.01 m), benches_3 (benc",
+     "hierarchy: few kinds of things: 4 (e8_bench, e8_kiosk, e8_tree, se_tower); a dense, layered place mixes six or more"
+    ]
+   }
+  ],
+  "r_corner": [
+   {
+    "round": 1,
+    "score": 52,
+    "verdict": "fail",
+    "next": "apply the fixes of finding 1, 4 (verified) in one call: art_model {action:\"update\", name:\"r_corner\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"r_corner\"} again",
+    "fixes": [
+     "1 layout: plants 6 e8_tree (variants) along the left edge of walk",
+     "4 hierarchy: se_tower as the landmark at [13, -7.5], where walk points"
+    ]
+   },
+   {
+    "round": 2,
+    "score": 84,
+    "verdict": "needs_work",
+    "next": "apply the fixes of finding 1 (verified) in one call: art_model {action:\"update\", name:\"r_corner\", ...fix} (merge their set / add / remove), then art_asset {action:\"critique\", name:\"r_corner\"} again; l",
+    "fixes": [
+     "1 layout: plants 6 e8_tree (variants) along the right edge of walk"
+    ]
+   },
+   {
+    "round": 3,
+    "score": 93,
+    "verdict": "needs_work",
+    "next": "no verified edit: follow finding 1 (add what is missing at hand and eye height: flowers and shrubs under the trees, planters, signs, lamps, a kiosk, railings along the edges), then critique again; loo",
+    "fixes": []
+   },
+   {
+    "round": "final",
+    "score": 93,
+    "verdict": "needs_work",
+    "left": [
+     "hierarchy: few kinds of things: 4 (e8_bench, e8_crate, e8_tree, se_tower); a dense, layered place mixes six or more"
+    ]
+   }
+  ]
+ }
+}

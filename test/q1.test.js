@@ -526,14 +526,14 @@ test('cohesion warning: a clean model has none', () => {
 
 test('wording: walk_check units in smooth, parts named in the seam warning, socket names listed by create and info', () => {
   const e = eng();
-  // smooth: marker data is not metres, and the hint says what it is
+  // smooth: marker data is metres (F1), and the hint says so
   e.run('model_create', { name: 'bare', style: 'smooth', class: 'interior', unwrap: false, parts: [{ type: 'box', w: 4, h: 0.1, d: 6, color: '#777' }] });
   const need = e.run('model_walk_check', { name: 'bare' }).no_walkable_area[0].need;
-  assert.match(need, /data:\{w:<units across>, d:<units deep>\}/);
-  assert.match(need, /Marker data is not in metres even in the smooth style: 32 units = 1 m, so a 3 m x 5 m floor is w:96, d:160/);
+  assert.match(need, /data:\{w:<metres across>, d:<metres deep>\}/);
+  assert.match(need, /Marker data is in metres in the smooth style: a 3 m x 5 m floor is w:3, d:5/);
   assert.doesNotMatch(need, /<px/);
-  // and that is what the marker really takes: w:96, d:160 is a 3 m x 5 m floor
-  e.run('model_create', { name: 'deck', style: 'smooth', class: 'interior', unwrap: false, parts: [{ type: 'box', w: 4, h: 0.1, d: 6, color: '#777' }, { type: 'marker', kind: 'walk', at: [0, 0.05, 0], dir: [0, 0, 1], data: { w: 96, d: 160 } }] });
+  // and that is what the marker really takes: w:3, d:5 is a 3 m x 5 m floor
+  e.run('model_create', { name: 'deck', style: 'smooth', class: 'interior', unwrap: false, parts: [{ type: 'box', w: 4, h: 0.1, d: 6, color: '#777' }, { type: 'marker', kind: 'walk', at: [0, 0.05, 0], dir: [0, 0, 1], data: { w: 3, d: 5 } }] });
   assert.deepEqual(e.run('model_walk_check', { name: 'deck' }).areas[0].size_m, [3, 5]);
   assert.match(e.run('model_walk_check', { name: 'bare' }).no_walkable_area[0].need, /^a walk marker/);
   // pixel: unchanged

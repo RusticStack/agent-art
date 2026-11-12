@@ -1,0 +1,4 @@
+{"action":"create","name":"bad_lamp_grid","style":"smooth","scene":{"ground":"deck","seed":3,"paths":[{"name":"walk","points":[[-19,0],[19,0]],"width":3}]},"parts":[
+ {"type":"model","model":"e8_deck","name":"deck"},
+ {"type":"model","model":"e8_lamp","name":"lamp","at":[0,0,0],"repeat":{"grid":{"count":[7,5],"step":[5,5]}}},
+ {"type":"group","name":"seats","mirror":["x","z"],"parts":[{"type":"model","model":"e8_bench","name":"bench","at":[8,0,4]}]}]}

@@ -47,9 +47,17 @@ export function assetOps(I) {
     asset_critique(a) {
       if (a.style !== undefined && a.style !== 'pixel' && a.style !== 'smooth') throw new Error('critique: style must be "pixel" or "smooth" (judge the model as that style)');
       const def = I.getModel(this, a.name);
-      // an E1 scene (placements of other models) is not critiqued here: no build, one line saying so
-      // (scene critique proper is a later package; the scene's own checks are art_model check)
-      if (isScene(def)) return { model: a.name, style: a.style ?? def.style ?? 'pixel', score: null, scored: false, verdict: 'not_scored', issues: [], checked: [], skipped: [{ id: 'all', why: 'a scene document' }], next: `"${a.name}" is a scene (placements of other models): the critique judges one model, not a scene. Check the scene with art_model {action:"check", name:${JSON.stringify(a.name)}} and critique each placed model by its own name.` };
+      // an E1 scene (placements of other models): the place critique (E8, src/scene/critique/), its hard errors stay
+      // with art_model check; without the place critique wired (I.placeCritique) the old one-line reply
+      if (isScene(def)) {
+        if (I.placeCritique) {
+          const bad = ['checks', 'full', 'part', 'style', 'class', 'max_triangles', 'budget_ms'].filter((k) => a[k] !== undefined);
+          if (bad.length) throw new Error(`critique: ${bad.join(', ')} judge one model; a scene takes name, offset and plan (art_help {topic:"places"})`);
+          return I.placeCritique(this, def, a);
+        }
+        return { model: a.name, style: a.style ?? def.style ?? 'pixel', score: null, scored: false, verdict: 'not_scored', issues: [], checked: [], skipped: [{ id: 'all', why: 'a scene document' }], next: `"${a.name}" is a scene (placements of other models): the critique judges one model, not a scene. Check the scene with art_model {action:"check", name:${JSON.stringify(a.name)}} and critique each placed model by its own name.` };
+      }
+      if (a.plan !== undefined) throw new Error('critique: plan (the annotated plan image) is for scenes; a model has art_model preview');
       if (a.offset !== undefined && !(Number.isInteger(Number(a.offset)) && Number(a.offset) >= 0)) throw new Error('critique: offset must be a whole number >= 0 (the issue to start the page at)');
       if (a.part !== undefined && a.part !== null) {
         const names = (def.parts || []).map((p, i) => (p && p.name !== undefined ? String(p.name) : String(i)));
