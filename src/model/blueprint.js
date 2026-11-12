@@ -85,6 +85,7 @@ export function normPath(p, view, i) {
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp) {
+  if (bp && typeof bp === 'object' && bp.views === undefined && (bp.plan || bp.elevations)) bp = { ...bp, views: {} }; // P1: a place plan needs no side / top / front view
   if (!bp || typeof bp !== 'object' || !bp.views || typeof bp.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
   if (bp.units !== undefined && bp.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
   const views = {};

@@ -25,6 +25,10 @@ import { ARCH_DOCS } from '../arch/docs.js';
 import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/plants.js';
 import { paving, deck, planter_bed, pool, channel, fountain } from '../ground/parts.js';
 import { GROUND_DOCS } from '../ground/docs.js';
+import { terrace, fence } from '../place/parts.js';
+import { relief, marking } from '../place/relief.js';
+import { branching, foliage, drawn_tree, rock_stack, tufts } from '../place/vegetation.js';
+import { PLACE_DOCS } from '../place/docs.js';
 
 /**
  * Keys the sweep builder (src/sweep.js) reads that no table names: the aliases of r / r_end / sides and the rounding
@@ -60,6 +64,7 @@ export const BUILDERS = {
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
   sculpt, build_hull, // V3b sculpted surfaces and blueprint hulls (src/model/sculpt.js, buildhull.js)
   shell, // W3 shell panels over a station body (src/model/shell.js)
+  terrace, fence, relief, marking, branching, foliage, drawn_tree, rock_stack, tufts, // P1 place parts (src/place)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
 BUILDERS.plate = (a0, ctx) => {
@@ -162,10 +167,11 @@ export const PART_DOCS = {
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r)',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
+  ...PLACE_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
-const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant', 'planter_bed']);
+const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant', 'planter_bed', 'drawn_tree', 'foliage', 'tufts', 'branching']);
 export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds copies mirrored across the model x / y / z = 0 plane; a named assembly also gets a second one called <name>_r / _l at the mirrored position)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}|paint_zones?:[{y_below?, y_above?, x_*?, z_*?, color}] (recolour faces by region, part coordinates)';
 
 export { bakedPart, GEN_TYPES };

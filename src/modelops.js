@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
+import { PLACE_OPS } from './place/ops.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -794,6 +795,7 @@ function ctmUsed(built) {
 
 export const MODEL_OPS = {
   ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
+  ...PLACE_OPS, // P1: build_place from a place plan (src/place/ops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).

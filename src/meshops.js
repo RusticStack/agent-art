@@ -19,6 +19,7 @@ import { exportV2, finishV2 } from './matops.js';
 import { encodePNG, decodePNG } from './png.js';
 import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
+import { comparePlace } from './place/ops.js';
 import { packImages } from './sheet.js';
 import { renderMeshViz, idTex } from './meshviz.js';
 import { switchDistance } from './lod.js';
@@ -356,6 +357,8 @@ export function meshOpsFor(api) {
       const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;
       if (!images && refBp === undefined) throw new Error('compare needs blueprint (the object or its .json path; a model with build_hull parts uses theirs) or image (a PNG path, with views:["side"|"top"|"front"])');
       const bp = images ? null : loadBlueprint(refBp);
+      // P1: a place plan is compared as a height map from above (src/place/ops.js)
+      if (bp && bp.plan && (Array.isArray(a.views) ? a.views.includes('plan') : !bp.views)) return comparePlace(this, def, built, k, bp, a, exportPath);
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
       const size = Math.max(64, Math.min(1024, Math.round(Number(a.size ?? 480)) || 480));
       const res = [];

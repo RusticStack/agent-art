@@ -13,6 +13,7 @@ import { FX_TOPICS } from './fx/docs.js';
 import { ASSET_TOPIC } from './asset/index.js';
 import { DESIGN_SECTION } from './archetype/help.js';
 import { DRESSING_SECTION } from './scene/dresshelp.js';
+import { PLACE_SECTION } from './place/docs.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -573,6 +574,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
 TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp.js)
+TOPICS['3d'] += `\n${PLACE_SECTION}`; // P1 place blueprints (src/place/docs.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -710,7 +712,8 @@ export const TOPIC_SECTIONS = {
     ['plants', 'PLANTS', 'trees (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: one call each, seeds and variants, detail levels, palettes, wind; a 6-call garden example'],
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example'],
     ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
-    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js']],
+    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js'],
+    ['place', 'PLACE BLUEPRINTS', 'draw a place top-down: plan zones (levels, ramps, stairs, walls, railings, planters, water, walks, buildings, relief, markings, fills), points (trees, rocks, lights), elevations; checks; build_place; compare views:["plan"] (heights); terrace, fence, relief, marking, drawn_tree, foliage, branching, rock_stack, tufts']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],
