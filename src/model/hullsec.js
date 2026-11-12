@@ -58,7 +58,7 @@ function densify({ P, C, smooth }, per = 8) {
  * The section as M points in the unit box (-1..1), counter-clockwise, starting at the top centre, with crease flags.
  * Samples are spread by arc length between creases, so creases land on sample points (feature lines stay lines).
  */
-export function sampleSection(spec, M = 48, what = 'section') {
+export function sampleSection(spec, M = 48, what = 'section', share = null) {
   let { P, C } = densify(sectionControl(spec, what));
   const b = bboxOf(P), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, hx = (b[2] - b[0]) / 2 || 1, hy = (b[3] - b[1]) / 2 || 1;
   P = P.map(([x, y]) => [(x - cx) / hx, (y - cy) / hy]);
@@ -73,14 +73,15 @@ export function sampleSection(spec, M = 48, what = 'section') {
   const anchors = [0, ...C.map((c, i) => (c && i > 0 ? i : -1)).filter((i) => i > 0), n];
   // samples per span between anchors, by length (at least 1 each)
   const spans = anchors.slice(0, -1).map((a, q) => ({ a, b: anchors[q + 1], len: cum[anchors[q + 1]] - cum[a] }));
-  let counts = spans.map((s) => Math.max(1, Math.round((s.len / L) * M)));
+  const frac = share && share.length === spans.length ? share : spans.map((s) => s.len / L);
+  let counts = frac.map((f) => Math.max(1, Math.round(f * M)));
   let tot = counts.reduce((x, y) => x + y, 0);
   while (tot > M) { const i = counts.indexOf(Math.max(...counts)); if (counts[i] <= 1) break; counts[i]--; tot--; }
-  while (tot < M) { let i = 0, best = -1; spans.forEach((s, q) => { const r = s.len / counts[q]; if (r > best) { best = r; i = q; } }); counts[i]++; tot++; }
+  while (tot < M) { let i = 0, best = -1; frac.forEach((f, q) => { const r = f / counts[q]; if (r > best) { best = r; i = q; } }); counts[i]++; tot++; }
   const at = (d) => { let i = 0; while (i < n - 1 && cum[i + 1] < d) i++; const t = seg[i] ? (d - cum[i]) / seg[i] : 0, a = P[i], q = P[(i + 1) % n]; return [a[0] + (q[0] - a[0]) * t, a[1] + (q[1] - a[1]) * t]; };
   const out = [], crease = [];
   spans.forEach((s, q) => { for (let k = 0; k < counts[q]; k++) { out.push(at(cum[s.a] + ((cum[s.b] - cum[s.a]) * k) / counts[q])); crease.push(k === 0 && C[s.a % n]); } });
-  return { pts: out, crease, creases: crease.filter(Boolean).length };
+  return { pts: out, crease, creases: crease.filter(Boolean).length, fractions: spans.map((s) => s.len / L) };
 }
 
 /**
@@ -103,7 +104,14 @@ export function hullFrame(bp, id, o = {}) {
     st = [front && o.section !== 'round' ? { z: z0, pts: front.pts, crease: front.crease ?? [] } : { z: z0, shape: r >= 1 ? 'ellipse' : 'superellipse', exp: 2 + (1 - r) * 8 }];
     notes.push(front && o.section !== 'round' ? 'section: the front outline at every station (blueprint.sections changes it along the hull)' : `section: ${r >= 1 ? 'ellipse' : `superellipse (round ${r})`} at every station (blueprint.sections changes it)`);
   }
-  const stations = st.map((s, i) => ({ z: Number(s.z), ...sampleSection(s, M, `sections.${id}[${i}]`) })).sort((a, b) => a.z - b.z);
+  let stations = st.map((s, i) => ({ z: Number(s.z), ...sampleSection(s, M, `sections.${id}[${i}]`) }));
+  // the same crease count everywhere: one shared split of the samples, so the crease lines run the whole length
+  const nc = stations[0].fractions.length;
+  if (stations.length > 1 && nc > 1 && stations.every((s) => s.fractions.length === nc)) {
+    const avg = Array.from({ length: nc }, (_, q) => stations.reduce((x, s) => x + s.fractions[q], 0) / stations.length);
+    stations = st.map((s, i) => ({ z: Number(s.z), ...sampleSection(s, M, `sections.${id}[${i}]`, avg) }));
+  }
+  stations.sort((a, b) => a.z - b.z);
   if (stations.some((s) => !Number.isFinite(s.z))) throw new Error(`blueprint sections.${id}: every station needs z (metres along the hull)`);
   // a crease line runs between two stations only when both have the same crease pattern
   const box = (z) => { const zz = Math.min(z1 - 1e-6, Math.max(z0 + 1e-6, z)); const xs = spanAt(T, zz) || [0, 0], ys = spanAt(S, zz) || [0, 0]; return { xl: xs[0], xr: xs[1], yb: ys[0], yt: ys[1] }; };

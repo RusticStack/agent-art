@@ -4,8 +4,9 @@
 //   cut  -> a recess panel: a dark inset sheet flush with the skin, its rim a thin raised lip (structure paths drawn
 //           inside it at a higher layer stand on it)
 //   line -> a thin strip (seam, vent slot, marking, glow strip)
-// The path's depth picks the face: the skin is hit by a ray coming from depth[1] toward depth[0] (top view
-// depth [0, 9] = the upper skin; side view [0, 9] = the +x flank); mirror:true repeats it on the opposite face.
+// The path's depth picks the face: the skin is hit by a ray coming from the end of the depth range farther from 0
+// (top view depth [1, 3] = the upper skin; side view [0.5, 6] = the +x flank; front view [-8, -6] = the rear);
+// mirror:true repeats it on the opposite face (the -x flank, the underside, the front).
 import { Mesh } from './mesh.js';
 import { soupOf, TriBVH, triNormal } from '../meshkit.js';
 import { triangulate } from '../poly2d.js';
@@ -51,14 +52,14 @@ export function projectLayers(hull, view, paths, o) {
     const op = p.op ?? 'add';
     const t = (op === 'line' ? Number(p.t ?? o.t_line ?? 0.006) : op === 'cut' ? 0.002 : Number(p.t ?? o.t ?? 0.03)) * k;
     const lift = Number(p.lift ?? o.lift ?? (op === 'line' ? 0.004 : 0.006)) * k;
-    const sides = p.mirror ? [dep, [-dep[1], -dep[0]]] : [dep];
+    const s0 = Math.abs(dep[1]) >= Math.abs(dep[0]) ? -1 : 1;
+    const sides = p.mirror ? [[dep[0], dep[1], s0], [-dep[1], -dep[0], -s0]] : [[dep[0], dep[1], s0]];
     const { tris, loop } = fineTris(loopPoints(p.pts, `${view} ${p.id}`), Number(o.step ?? 0.25));
     let hitAny = false;
-    for (const [d0, d1] of sides) {
-      const dir = [0, 0, 0]; dir[ax.d] = d1 > d0 ? -1 : 1;
-      const from = Math.max(d0, d1) * k + 0.5 * k, len = Math.abs(d1 - d0) * k + 1.0 * k;
-      const startD = dir[ax.d] < 0 ? Math.max(d0, d1) * k + 0.5 * k : Math.min(d0, d1) * k - 0.5 * k;
-      void from;
+    for (const [d0, d1, sgn] of sides) {
+      const dir = [0, 0, 0]; dir[ax.d] = sgn;
+      const len = Math.abs(d1 - d0) * k + 1.0 * k;
+      const startD = sgn < 0 ? Math.max(d0, d1) * k + 0.5 * k : Math.min(d0, d1) * k - 0.5 * k;
       const cache = new Map();
       const hit = (uv) => {
         const key = `${uv[0].toFixed(5)},${uv[1].toFixed(5)}`;
@@ -76,11 +77,16 @@ export function projectLayers(hull, view, paths, o) {
         return r;
       };
       const tex = o.tex(p, op);
+      // two neighbouring samples that land on different surfaces (a step along the ray much longer than the step
+      // across) are not joined: a plate never bridges a gap between two masses
+      const gapMax = 2.5 * Number(o.step ?? 0.25) * k;
+      const jump = (x, y) => Math.abs((x.q[ax.d] - y.q[ax.d])) > gapMax;
       const up = (h, a) => [h.q[0] + h.n[0] * a, h.q[1] + h.n[1] * a, h.q[2] + h.n[2] * a];
       let any = false;
       for (const tri of tris) {
         const H = tri.map(hit);
         if (H.some((x) => !x)) continue;
+        if (jump(H[0], H[1]) || jump(H[1], H[2]) || jump(H[2], H[0])) continue;
         any = true;
         const Q = H.map((h) => up(h, lift + t)), N = H.map((h) => h.n);
         const nom = [0, 1, 2].map((q) => N[0][q] + N[1][q] + N[2][q]);
@@ -98,7 +104,7 @@ export function projectLayers(hull, view, paths, o) {
       }
       for (let i = 0; i < ring.length; i++) {
         const a = hit(ring[i]), b = hit(ring[(i + 1) % ring.length]);
-        if (!a || !b) continue;
+        if (!a || !b || jump(a, b)) continue;
         const Q = [up(a, -0.004 * k), up(b, -0.004 * k), up(b, lift + t), up(a, lift + t)];
         const e = [Q[1][0] - Q[0][0], Q[1][1] - Q[0][1], Q[1][2] - Q[0][2]], nn = [(a.n[0] + b.n[0]) / 2, (a.n[1] + b.n[1]) / 2, (a.n[2] + b.n[2]) / 2];
         // outward: edge x skin normal points away from a counter-clockwise outline (the projection may flip it)

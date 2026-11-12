@@ -16,12 +16,15 @@ import { sculpt } from './sculpt.js';
 import { robustBoolean } from '../meshbool.js';
 import { loadBlueprint, findPath, loopPoints, pathDepth, bboxOf, viewPaths, VIEW_AXES, VIEW_NAMES } from './bpread.js';
 import { UNITS_PER_METRE } from './style.js';
+import { MATERIALS as BP_MATERIALS } from './blueprint.js';
 import { hullFrame } from './hullsec.js';
 import { uvFace } from './faces.js';
 import { triangulate } from '../poly2d.js';
 import { projectLayers } from './hulllayers.js';
 
-export const HULL_MATERIALS = { shell: '#c9ccd0', core: '#3a3f47', accent: '#d2602e', glass: '#5c8fa8', emissive: '#7fd8ff', dark: '#2a2e35', trim: '#8a9099' };
+/** Colours of the blueprint material roles (the blueprint's own materials and the part's override them). */
+export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
+const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
 const MODES = ['faceted', 'smooth'];
 
 function pathList(a) {
@@ -38,7 +41,7 @@ function pathList(a) {
 function texOf(a, ctx, p) { return ctx.tex(refOf(a, p)); }
 function refOf(a, p) {
   if (a.texture !== undefined || a.color !== undefined) return a.texture ?? a.color;
-  const mats = { ...HULL_MATERIALS, ...(a.materials || {}) }, m = p && p.material;
+  const mats = matsOf(a, a._bp), m = p && p.material;
   return mats[m] ?? (typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
 }
 function cutIds(a, bp) {
@@ -60,8 +63,8 @@ function extrusion(p, view, depth, ctx, tex, k) {
   return plate({ points: P.map(to3), t: t * k, grow: 'center', toward, ...(bev > 0 ? { chamfer: { w: bev, h: bev } } : {}), holes, color: tex, hard: true }, ctx);
 }
 
-function hullBody(a, ctx) {
-  const bp = loadBlueprint(a.blueprint);
+function hullBody(a0, ctx) {
+  const bp = loadBlueprint(a0.blueprint), a = { ...a0, _bp: bp };
   const ids0 = pathList(a);
   const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
   if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens); got ${JSON.stringify(mode)}`);
@@ -199,7 +202,7 @@ export function build_hull(a, ctx) {
   const mine = new Set(pathList(a).map((h) => h.id)), cuts = new Set(cutIds(a, bp));
   const hullIds = new Set(viewPaths(bp, 'top').filter((p) => p && findPath(bp, 'side', p.id)).map((p) => p.id));
   const only = Array.isArray(L.paths) ? new Set(L.paths) : null;
-  const mats = { ...HULL_MATERIALS, ...(a.materials || {}) };
+  const mats = matsOf(a, bp);
   const texCache = new Map();
   const tex = (p, role) => {
     let ref;

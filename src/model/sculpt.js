@@ -141,8 +141,8 @@ function hullShape(bp, id, o, i, k = 32) {
     tab.push({ cx, hx, cy, hy, P: c.pts.map(([u, v]) => [cx + u * hx, cy + v * hy]) });
   }
   const Z0 = fr.z0 * k, Z1 = fr.z1 * k;
-  let wx = 0, ylo = Infinity, yhi = -Infinity;
-  for (const t of tab) { wx = Math.max(wx, Math.abs(t.cx) + t.hx); ylo = Math.min(ylo, t.cy - t.hy); yhi = Math.max(yhi, t.cy + t.hy); }
+  let xlo = Infinity, xhi = -Infinity, ylo = Infinity, yhi = -Infinity;
+  for (const t of tab) { xlo = Math.min(xlo, t.cx - t.hx); xhi = Math.max(xhi, t.cx + t.hx); ylo = Math.min(ylo, t.cy - t.hy); yhi = Math.max(yhi, t.cy + t.hy); }
   return {
     d: (p) => {
       const t = tab[Math.max(0, Math.min(Q, Math.round((p[2] / k - za) / dz)))];
@@ -150,7 +150,7 @@ function hullShape(bp, id, o, i, k = 32) {
       const dd = Math.max(Z0 - p[2], p[2] - Z1);
       return Math.min(Math.max(d2, dd), 0) + Math.hypot(Math.max(d2, 0), Math.max(dd, 0));
     },
-    box: [[-wx, ylo, Z0], [wx, yhi, Z1]],
+    box: [[xlo, ylo, Z0], [xhi, yhi, Z1]],
   };
 }function prismShape(s, i, k) {
   const view = s.plane ?? s.view ?? 'side';
@@ -246,9 +246,16 @@ export function compileShapes(a, ctx) {
     const ref = s.texture ?? s.color;
     out.push({ d, op, blend, box, tex: s._tex ?? (ref !== undefined ? ctx.tex(ref) : null), kind: s.kind ?? 'ellipsoid' });
   });
+  // a shape's distance is at least its box distance: skip the exact evaluation when the box alone shows the
+  // shape cannot change the result (most points of the grid are far from most shapes)
+  const boxD = (b, p) => { let s = 0; for (let q = 0; q < 3; q++) { const d = Math.max(b[0][q] - p[q], 0, p[q] - b[1][q]); s += d * d; } return Math.sqrt(s); };
   const field = (p) => {
     let f = Infinity;
     for (const s of out) {
+      if (s.box && f !== Infinity) {
+        const bd = boxD(s.box, p);
+        if (s.op === 'add' ? bd - f > s.blend : s.op === 'cut' ? bd + f > s.blend : false) continue;
+      }
       const g = s.d(p);
       if (s.op === 'add') f = f === Infinity ? g : smin(f, g, s.blend);
       else if (s.op === 'cut') f = smax(f, -g, s.blend);
