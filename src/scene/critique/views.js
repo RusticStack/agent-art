@@ -103,11 +103,12 @@ export function renderIds(P, V, cam) {
   };
   const rgbOf = (hex) => parseInt(hex.slice(1), 16);
   /** One triangle set: t = world corners, md = its model data, kind = the object's kind, oid = its id. */
-  const drawSet = (t, md, kind, oid, floorish, topY = null, sel = null) => {
+  const drawSet = (t, md, kind, oid, floorish, topY = null, sel = null, bias = 0) => {
     const rgbs = md.hexes.map(rgbOf);
     for (let k = 0, n9 = sel ? sel.length : t.length / 9; k < n9; k++) {
       const ti = sel ? sel[k] : k, o = ti * 9;
       const A =cam3(t[o], t[o + 1], t[o + 2]), B = cam3(t[o + 3], t[o + 4], t[o + 5]), C = cam3(t[o + 6], t[o + 7], t[o + 8]);
+      if (bias) { A[2] -= bias; B[2] -= bias; C[2] -= bias; } // (drawn over its own copy in a placed ground model)
       if (A[2] < near && B[2] < near && C[2] < near) continue;
       const tc = md.tcls[ti] ?? 0;
       let code, tid = oid;
@@ -145,12 +146,14 @@ export function renderIds(P, V, cam) {
   // the root parts: the floor and the architecture as one id; plants, fountains, pools, beds, seating and props (F2) each
   // their own, so the largest of them can be the focal point of a shot
   const feats = P.rp.feats.filter((x) => x.cat !== 'water'), partId0 = clusterId + clusters.length; // (a pool or a rill is floor, not a thing to look at)
+  // (E5: the features inside a placed ground model get their own ids, drawn a hair nearer than the ground object's copy)
+  feats.forEach((x, j) => { if (x.t9 && x.md9) drawSet(x.t9, x.md9, x.cat === 'plant' ? 'vegetation' : x.cat === 'fountain' ? 'structure' : 'prop', partId0 + j, false, null, x.tris, 0.01 * upm); });
   if (P.root && P.root.ts) {
     const t = P.root.ts.t, isFeat = new Uint8Array(t.length / 9), rest = [];
-    for (const x of feats) for (const k of x.tris) isFeat[k] = 1;
+    for (const x of feats) if (!x.t9) for (const k of x.tris) isFeat[k] = 1;
     for (let k = 0; k < isFeat.length; k++) if (!isFeat[k]) rest.push(k);
-    drawSet(t, P.root.md, 'structure', rootId, true, null, feats.length ? rest : null);
-    feats.forEach((x, j) => drawSet(t, P.root.md, x.cat === 'plant' ? 'vegetation' : x.cat === 'fountain' ? 'structure' : 'prop', partId0 + j, false, null, x.tris));
+    drawSet(t, P.root.md, 'structure', rootId, true, null, feats.some((x) => !x.t9) ? rest : null);
+    feats.forEach((x, j) => !x.t9 && drawSet(t, P.root.md, x.cat === 'plant' ? 'vegetation' : x.cat === 'fountain' ? 'structure' : 'prop', partId0 + j, false, null, x.tris));
   }
   return { depth, id, cls, col, nObj, nSc, rootId, clusterId, clusters, partId0, feats };
 }

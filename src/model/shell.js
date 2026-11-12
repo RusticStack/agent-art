@@ -288,7 +288,10 @@ export function shell(a, ctx) {
   for (const k of ['gap', 't', 'inset', 'chamfer', 'color', 'side', 'texture']) if (a[k] !== undefined) base[k] = a[k];
   return shellPanels(S, remapStrips(a.panels ?? [{}], map), base, ctx, a.half !== false);
 }
-function smoothed(a) {
+// default (no stations): a 1 m block body (as facet), so every builder builds with no options
+const DEF_STATIONS = [{ z: -16, points: [[0, 16], [12, 12], [16, 0], [12, -4], [0, -4]] }, { z: 16, points: [[0, 10], [8, 8], [12, 0], [8, -4], [0, -4]] }];
+function smoothed(a0) {
+  const a = a0.stations === undefined ? { ...a0, stations: DEF_STATIONS } : a0;
   if ((a.smooth === undefined || a.smooth === null || a.smooth === 0) && a.sharp === undefined) return { stations: a.stations, map: (j) => j };
   if (!Array.isArray(a.stations) || a.stations.length < 2) return { stations: a.stations, map: (j) => j }; // the reader names the fix
   return smoothStations(a.stations, a.smooth ?? 0, a.sharp, a.half !== false);

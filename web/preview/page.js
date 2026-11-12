@@ -17,6 +17,12 @@ import { createEnvironment } from '@rusticstack/agent-art-three/environment';
 import { applyWater } from '@rusticstack/agent-art-three/water';
 import { applyPaving } from '@rusticstack/agent-art-three/paving';
 import { createVista } from '@rusticstack/agent-art-three/vista';
+import { applyHolograms } from '@rusticstack/agent-art-three/holo';
+import { createLeaves } from '@rusticstack/agent-art-three/leaves';
+import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
+
+/** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
+const HOLO_T = 1.3, LEAF_T = 7;
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
 /** @typedef {{ type: 'persp', fixed?: boolean, basis: number[][], pos: number[], fov: number, near: number, far: number, offset?: number[] }} PerspCam */
@@ -188,6 +194,7 @@ async function render(job) {
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    const holo = applyHolograms(asset.scene);
     /** @type {(() => void) | null} */
     let unwater = null;
     try {
@@ -211,6 +218,7 @@ async function render(job) {
         place(camera, cam, W, H);
         scene.fog = fog && cam.type === 'persp' ? fog : null;   // fog is a depth effect: orthographic views have none
         rig.apply({ ground: !cam.fixed });   // a placed camera (first-person) has no floor under the model
+        holo.update(HOLO_T, camera);
         const td = performance.now();
         // compile the asset's programs once (in parallel where the driver can); the other views reuse them
         if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
@@ -225,6 +233,7 @@ async function render(job) {
       }
     } finally {
       scene.fog = null;
+      holo.dispose();
       unwater?.();
       scene.remove(asset.scene);
       for (const ex of extras) { scene.remove(ex.scene); ex.dispose(); }
@@ -333,15 +342,30 @@ async function renderEnv(job) {
   let emissive = 0;   // emissive materials in the models (a night environment needs some)
   /** @type {any} */
   let vistaInfo = null;
+  /** @type {any} */
+  let lampInfo = null;
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    /** @type {ReturnType<typeof applyHolograms> | null} */
+    let holo = null;
+    /** @type {ReturnType<typeof createLeaves> | null} */
+    let leaves = null;
+    /** @type {ReturnType<typeof createLamps> | null} */
+    let lamps = null;
     try {
       for (const gi of job.extras || []) extras.push(await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] }));
       const roots = [asset.scene, ...extras.map((x) => x.scene)];
+      holo = applyHolograms(asset.scene);
+      leaves = job.leaves ? createLeaves(asset.scene, { ...job.leaves, wind: 0.6 * (job.leaves.wind ?? 1) }) : null;
+      leaves?.update(LEAF_T);
+      // the place's lamps (light parts): warm pools on the floor and a few real lights near the camera, by the
+      // environment's darkness (none at noon); found before the env stage adds anything
+      lamps = createLamps(asset.scene, { tier: 'medium', level: 0 });
+      if (!lamps.lamps.length) { lamps.dispose(); lamps = null; }
       asset.scene.traverse((o) => { for (const m of /** @type {any[]} */ ([]).concat(/** @type {any} */ (o).material ?? [])) if (m.emissive && m.emissive.getHex() && (m.emissiveIntensity ?? 1) > 0) emissive++; });
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
       const diag = box.getSize(new Vector3()).length() || 1;
@@ -366,6 +390,8 @@ async function renderEnv(job) {
           unwater = addWater(roots, env);
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
+          lamps?.setLevel(lampLevel(env.params));
+          if (lamps) lampInfo = lamps.info();
           let compiled = false;
           for (const [ci, e, i] of list) {
             if (e !== ei) continue;
@@ -383,6 +409,8 @@ async function renderEnv(job) {
             env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
+            holo?.update(HOLO_T, camera);
+            lamps?.update(camera);
             const td = performance.now();
             if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
             fx.render();
@@ -402,6 +430,9 @@ async function renderEnv(job) {
         }
       }
     } finally {
+      holo?.dispose();
+      leaves?.dispose();
+      lamps?.dispose();
       for (const ex of extras) ex.dispose();
       asset.dispose();
     }
@@ -412,7 +443,7 @@ async function renderEnv(job) {
   const idleMs = performance.now() - ti;
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
-    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}),
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}), ...(lampInfo ? { lamps: lampInfo } : {}),
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }

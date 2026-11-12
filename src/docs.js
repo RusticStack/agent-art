@@ -12,6 +12,7 @@ import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
 import { ASSET_TOPIC } from './asset/index.js';
 import { DESIGN_SECTION } from './archetype/help.js';
+import { DRESSING_SECTION } from './scene/dresshelp.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -476,7 +477,7 @@ HULLS FROM BLUEPRINTS (volumes from the top + side [+ front] drawing, sections, 
 BLUEPRINT (design in 2D first, then build; metres; one sheet per view):
 - Why: a detailed side drawing (100-300 paths for a hero prop: shell plates, windows onto the mechanism, bolts, vents, rails, grip texture, labels, glow) reads as designed; blind 3D coordinates read as random shapes. Draw first, look at the sheet, fix the drawing, then build.
 - blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}, top?, front?}, sockets?, groups?:{<group>:{pivot}}, materials?:{<role>:"#hex"|{color, emissive?, glass?}}}} stores and validates it and returns the sheet image (sheet:false = no image); {name} = counts and problems; {name, from_image:{canvas|path, width_m, view?, tolerance?, depth?}} traces an orthographic image's silhouette (outlines + holes) into paths.
-- Path {id (snake_case, unique per view; becomes the part id and face tag), pts:[[u,v] | {c:[u,v], r, a0, a1, n?}], holes?, op:"add"|"cut"|"line", depth:[d0,d1] | w (= [-w/2, w/2]), bevel?:0.002, round?:0..1, material?:shell|shell2|core|mid|steel|rubber|accent|glass|emissive|warning|label|"#hex", group? (a moving part / attachment: a named node), layer?:0 (build order), mirror?:true (a one-sided depth on both faces)}. Axes: forward +Z, up +Y, lateral X. side = (Z, Y), depth along X; top = (Z, X), depth along Y; front = (X, Y), depth along Z.
+- Path {id (snake_case, unique per view; becomes the part id and face tag), pts:[[u,v] | {c:[u,v], r, a0, a1, n?}], holes?, op:"add"|"cut"|"line", depth:[d0,d1] | w (= [-w/2, w/2]), bevel?:0.002, round?:0..1, shade?:flat|smooth|auto (+ crease?:deg: smooth on barrels, rings, grips with hard edges at the crease; flat facets on chosen surfaces; auto = smooth when round >= 0.35), material?:shell|shell2|core|mid|steel|rubber|accent|glass|emissive|warning|label|"#hex", group? (a moving part / attachment: a named node), layer?:0 (build order), mirror?:true (a one-sided depth on both faces)}. Axes: forward +Z, up +Y, lateral X. side = (Z, Y), depth along X; top = (Z, X), depth along Y; front = (X, Y), depth along Z.
 - Layer depth for the hard-surface look: core [-0.022, 0.022], shell proud of it [-0.026, 0.026] with bevel 0.0015, a recess op:"cut" depth [0.018, 0.03] mirror:true (a window: put the mechanism paths inside it at a smaller depth), small parts (bolts, pins, buttons) as add paths at depth [0.026, 0.029] mirror:true.
 - build_layers {name, view?:"side", materials?} = every add path a bevelled plate over its depth (round >= 0.35 shades smooth), every cut subtracts from the add paths it overlaps that come before it, groups become nodes; a rebuild replaces the last build and keeps hand-made parts. linework {name, view?, rims?:true|w, lift?, t?, sink?} = every line path (a thin closed shape: a seam, vent slot, label, glow strip; strokes come from pts) as a thin plate on the outer face of the topmost part under it (both faces of a centred part), emissive material glows; rims adds a dark seam ring inside every part's rim.
 - Minimal: blueprint {name:"crate", blueprint:{units:"m", views:{side:{paths:[{id:"body", pts:[[0,0],[0.6,0],[0.6,0.4],[0,0.4]], depth:0.4, bevel:0.01, material:"core"}, {id:"lid", pts:[[0.02,0.3],[0.58,0.3],[0.58,0.38],[0.02,0.38]], depth:0.42, bevel:0.004, layer:1}, {id:"label", op:"line", pts:[[0.2,0.12],[0.4,0.12],[0.4,0.2],[0.2,0.2]], material:"warning"}]}}}}, then build_layers {name:"crate"}, linework {name:"crate"}.
@@ -571,6 +572,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   renderer.setAnimationLoop((t) => { env.update(1 / 60, camera); fx.render(); });
   // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
+TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -707,7 +709,8 @@ export const TOPIC_SECTIONS = {
     ['project-style', 'PROJECT STYLE', 'one look per project: presets, colour roles ("@base"), liveries, bevel and budgets per class, the style brief for subagents, the set review with a contact sheet'],
     ['plants', 'PLANTS', 'trees (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: one call each, seeds and variants, detail levels, palettes, wind; a 6-call garden example'],
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example'],
-    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings']],
+    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
+    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],

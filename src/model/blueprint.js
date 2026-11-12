@@ -78,7 +78,10 @@ export function normPath(p, view, i) {
   const bevel = p.bevel ?? 0, round = p.round ?? 0;
   if (!fin(bevel) || bevel < 0) throw new Error(`${where}: bevel must be a rim chamfer >= 0 (metres)`);
   if (!fin(round) || round < 0 || round > 1) throw new Error(`${where}: round must be 0..1 (0 = slab, 1 = fully rounded section)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, material: p.material ?? (op === 'line' ? 'core' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, i };
+  const shade = p.shade ?? 'auto';
+  if (!['flat', 'smooth', 'auto'].includes(shade)) throw new Error(`${where}: shade must be "flat" (faceted), "smooth" (hard only at the crease angle) or "auto" (smooth when round >= 0.35)`);
+  if (p.crease !== undefined && (!fin(p.crease) || p.crease < 0 || p.crease > 180)) throw new Error(`${where}: crease must be an angle 0..180 (degrees: edges sharper than it stay hard)`);
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, i };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp) {
@@ -150,7 +153,9 @@ function plateOf(p, view, mats) {
   if (p.holes.length) part.holes = p.holes.map((h) => h.map(M.pt));
   const ch = Math.max(p.bevel, p.round * t * 0.5);
   if (ch > 0) part.chamfer = { w: Math.min(ch * (p.round > 0 ? 1.6 : 1), t * 4), h: Math.min(ch, t / 2 - 1e-6) };
-  if (p.round >= 0.35) Object.assign(part, { hard: false, normals: 'smooth', crease: 60 });
+  const smooth = p.shade === 'smooth' || (p.shade === 'auto' && p.round >= 0.35);
+  if (smooth) Object.assign(part, { hard: false, normals: 'smooth', crease: p.crease ?? (p.round >= 0.35 ? 60 : 40) });
+  else if (p.shade === 'flat') Object.assign(part, { normals: 'flat' });
   if (p.mirror) part.mirror = view === 'side' ? 'x' : view === 'top' ? 'y' : 'z';
   if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
   return part;

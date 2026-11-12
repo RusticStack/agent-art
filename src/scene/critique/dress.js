@@ -37,10 +37,13 @@ export function dressKit(P, library = [], variants = () => 1) {
   const vegOwn = new Set([...P.near.filter((x) => x.kind === 'vegetation').map((x) => x.model), ...P.scat.filter((sc) => sc.kind === 'vegetation').flatMap((sc) => sc.models)].map((m) => m.replace(/\.v\d+$/, '')));
   const plants = [...vegOwn].sort().concat(byOwn(PLANT).filter((m) => !vegOwn.has(m)));
   const lampOwn = P.near.filter((x) => x.kind === 'light' && LAMP.test(x.model)).map((x) => x.model).sort()[0];
+  // E5: a set-dressing design of the library (its archetype) before a model that only has the right name
+  const fam = (id) => lib.filter((d) => d.archetype === id).map((d) => d.name).sort()[0] ?? null;
+  const seatOwn = [...own].filter((m) => SEAT.test(m)).sort()[0];
   return {
     plants: [...new Set(plants)].slice(0, 3).map((name) => ({ name, variants: variants(name) })),
-    lamp: lampOwn ?? byOwn(LAMP)[0] ?? null,
-    bench: byOwn(SEAT)[0] ?? null,
+    lamp: lampOwn ?? fam('street_lamp') ?? byOwn(LAMP)[0] ?? null,
+    bench: seatOwn ?? fam('bench') ?? byOwn(SEAT)[0] ?? null,
     tall: byOwn(TALL, (m) => !PLANT.test(m) && !GROUNDISH.test(m)).slice(0, 2),
   };
 }
@@ -272,8 +275,13 @@ const plantSpec = (P, kind) => {
   return { ...s, seed: (Number(src.seed) || 0) + 40 };
 };
 
+/** The set-dressing lamp and bench of the library (models designed from the street_lamp / bench archetypes), by name. */
+export function soloKit(library) {
+  const fam = (id) => library.filter((d) => d.archetype === id && !d.scene).map((d) => d.name).sort()[0] ?? null;
+  return { lamp: fam('street_lamp'), bench: fam('bench') };
+}
 /** Constructive candidates of a one-model place, per finding kind (same shape as dressCands; every one has root: true). */
-export function soloCands(P, rect) {
+export function soloCands(P, rect, kit = {}) {
   const out = {}, def = P.def, put = (kinds, c) => { for (const kd of kinds) (out[kd] ||= []).push({ ...c, grow: true, root: true }); };
   // (lanes: the row of trees, shrubs and benches is one; the lamps have theirs)
   const nm = (b) => fresh(def, b);
@@ -289,16 +297,28 @@ export function soloCands(P, rect) {
     const own = P.rp.list.some((x) => x.plant === kind), parts = putParts(P, plan, plantSpec(P, kind), nm(`edge_${kind}s`));
     put(SOLO_PLANT_KINDS, { lane: 'edge', fix: { add: parts }, note: `${count(parts)} ${kind}s ${plan.ring ? 'in a ring' : 'in a row'} ${ins} m in from the edge of the floor${own ? ` (the model's own ${kind})` : ''}` });
   }
+  // a set-dressing lamp or bench of the library (art_asset design, E5) is placed as a model, one per point, facing the
+  // middle of the floor; without one the parts below stand in for it
+  const famParts = (plan, model, base) => {
+    const pts = plan.pts, [mx, mz] = plan.ring ? [plan.ring.cx, plan.ring.cz] : [pts.reduce((t, p) => t + p[0], 0) / pts.length, pts.reduce((t, p) => t + p[1], 0) / pts.length];
+    return putParts(P, { ring: null, pts }, { type: 'model', model }, base).map((p) => ({ ...p, at: [p.at[0], 0, p.at[2]], facing: [r2(mx * P.k), r2(mz * P.k)] }));
+  };
   // lamps: a post and a light part on top, 0.7 m in (trees stand 2.4 m or more in: their crowns clear the posts) from the edge
   const lp = edgePlan(P, 0.7, 9);
-  if (lp) {
+  if (lp && kit.lamp) {
+    const parts = famParts(lp, kit.lamp, nm('edge_lamp'));
+    put(['no_lights', 'dark_corners', 'dressing', 'undressed', 'empty'], { lane: 'lamps', fix: { add: parts }, note: `${parts.length} ${kit.lamp} lamps 0.7 m in from the edge of the floor` });
+  } else if (lp) {
     const post = putParts(P, lp, { type: 'cylinder', r: 0.07, h: 3.6, color: '#3b4048' }, nm('edge_pole'));
     const lit = putParts(P, lp, { type: 'light', kind: 'point', bulb: true, color: '#ffe2ad' }, nm('edge_lamp'), 3.6);
     put(['no_lights', 'dark_corners', 'dressing', 'undressed', 'empty'], { lane: 'lamps', fix: { add: [...post, ...lit] }, note: `${count(post)} lamps (a post with a light on top) 0.7 m in from the edge of the floor` });
   }
   // benches: boxes named bench, long side along the edge
   const bp = edgePlan(P, 2.4, 7);
-  if (bp) {
+  if (bp && kit.bench) {
+    const parts = famParts(bp, kit.bench, nm('edge_bench'));
+    put(P.rp.seats ? ['empty'] : ['dressing', 'undressed', 'empty'], { lane: 'edge', fix: { add: parts }, note: `${parts.length} ${kit.bench} benches 2.4 m in from the edge of the floor, facing in` });
+  } else if (bp) {
     const parts = putParts(P, bp, { type: 'box', w: 0.5, h: 0.45, d: 1.6, color: '#8d6e4f' }, nm('edge_bench'), 0.225);
     put(P.rp.seats ? ['empty'] : ['dressing', 'undressed', 'empty'], { lane: 'edge', fix: { add: parts }, note: `${count(parts)} benches 2.4 m in from the edge of the floor` });
   }

@@ -19,6 +19,28 @@ sheet judged by eye before building; plain orthographic sheet + one presentation
 trial (Haiku and Sonnet, about 30 calls each, unseen design, help text only; save their sheets and renders),
 (4) report. Items 1-7 below that are not in this list are DROPPED until the owner has seen (2) and (3).
 
+TARGET LOOK (coordinator, latest; overrides every triangle guide above; see blueprint-spec.md "TARGET LOOK"
+and the 11 owner images in `low-poly-reference\` at the repo root, read-only, never committed; I have NOT
+looked at them): no triangle cap (30k-150k per weapon); every panel, plate step, bolt, vent, rail tooth,
+spring, cable, trigger and sight is real bevelled geometry from the blueprint and stamps (`line` paths only
+for decals, lettering, hazard stripes, wear: so `linework` needs a texture / decal path, which it does not
+have yet: today it makes thin geometry); curved parts deliberately faceted with flat shading; PBR materials
+with subtle wear and crisp high-res decals; presentation render from V3b's general preview option (do not
+duplicate). Then the one proof pistol, side by side with the closest target image (outside the repo), with
+a plain statement of how far it is; then the weak-model trial.
+
+ORDER (owner, LATEST, overrides the SKILL and trial items below): tools first. Scope = the ops (blueprint,
+stamps, build_layers, linework, per-surface shading, materials / decals) with tests and help, plus the one
+pistol ONLY as the working test that the ops reach the target look (no polish beyond proving or disproving
+the ops). Do NOT write the skill or run the Haiku / Sonnet trials now. Report what the ops can and cannot
+do against the target images, and every tool gap hit.
+
+SKILL (deferred by ORDER; spec "Skills are a deliverable"): write skill `blueprint-weapon` served by
+`art_help {skill}` (steps, what to draw first, proportions in metres, which stamp for which detail, shading
+and materials, reading compare output, common mistakes, one compact worked example; under ~6,000 chars).
+Run the Haiku / Sonnet trial once with the skill and once without; report both. Not started (it needs
+stamps first). Shading per path is DONE: `shade:"flat"|"smooth"|"auto"` + `crease` (test in w3-blueprint).
+
 Not done, in this order:
 A. Stamps (spec lines 46-52): `blueprint.stamps = {name: {paths, params}}`; instances in a view
    `{stamp, at, rot, scale, mirror, params, id_prefix, depth?, material?}`; `repeat: {n, step} | {along, n}`

@@ -237,6 +237,11 @@ export function texResolver(engine, { normal = false, bump = null } = {}) {
 /** Models registered as greeble pieces (greeble_kind:"<kind>"). */
 const greebleKinds = (engine) => Object.fromEntries([...models(engine).values()].filter((m) => typeof m.greeble_kind === 'string').map((m) => [m.greeble_kind, m.name]));
 /** The buildModel context of a model (smooth: material lengths in internal units). */
+/** E5: a placed ground model built on its own for the place critique (its parts read like a one-model place's). */
+export const subBuilder = (engine) => ({
+  def: (n) => { try { return getModel(engine, n); } catch { return null; } },
+  build: (n) => build(engine, getModel(engine, n), { instances: true, noUnwrap: true }),
+});
 function buildCtx(engine, def, tex, opts = {}) {
   // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
   return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
@@ -735,6 +740,7 @@ function placeCritiqueRun(engine, def, a = {}) {
   if (mem && mem.hash === hash) res = mem.res;
   if (!res && !a.plan) { try { const d = JSON.parse(fs.readFileSync(critiqueCacheFile(engine, def.name), 'utf8')); if (d.hash === hash) res = d.res; } catch { /* none */ } }
   const upm = unitsPerMetre(def);
+  if (res && a.scoreOnly) return res.score;
   if (!res || a.plan) {
     const cache = new Map();
     const built = build(engine, def, { instances: true, sceneCache: cache });
@@ -748,7 +754,8 @@ function placeCritiqueRun(engine, def, a = {}) {
     const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
     // (a one-model place is edited on its parts: the model is built again, root parts included)
     const rebuild = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { built: build(engine, d, { instances: true, sceneCache: new Map() }), def: d }; } finally { PATCH_NOTES.length = n; } };
-    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, rebuild, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d), ...(d.archetype?.id ? { archetype: d.archetype.id } : {}) })), ...(a.scoreOnly ? {} : { expandFix, rebuild }), subBuild: subBuilder(engine), checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    if (a.scoreOnly) return full.score; // (E5 dress: the score alone, no fixes verified, nothing cached)
     const { _views, ...keep } = full;
     res = JSON.parse(JSON.stringify(keep));
     PLACE_CRITIQUES.set(def.name, { hash, res });

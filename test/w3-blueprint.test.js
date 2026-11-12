@@ -105,3 +105,20 @@ test('sheet and from_image: a traced render round-trips the silhouette', () => {
   assert.ok(Math.abs(w - 0.42) < 0.01, `traced width ${w} m vs 0.42 m drawn`);
   assert.equal(validate({ units: 'm', views: { side: { paths } } }).ok, true);
 });
+
+test('shade per path: flat facets, smooth with a crease, auto from round; errors', () => {
+  const sq = [[0, 0], [0.1, 0], [0.1, 0.05], [0, 0.05]];
+  const N = normBlueprint({ units: 'm', views: { side: { paths: [
+    { id: 'a', pts: sq, depth: 0.02, shade: 'flat' },
+    { id: 'b', pts: sq, depth: 0.02, shade: 'smooth', crease: 30, layer: 1 },
+    { id: 'c', pts: sq, depth: 0.02, round: 0.5, layer: 2 },
+    { id: 'd', pts: sq, depth: 0.02, layer: 3 },
+  ] } } });
+  const P = Object.fromEntries(layerParts(N, 'side').parts.map((p) => [p.id, p]));
+  assert.equal(P.a.normals, 'flat');
+  assert.deepEqual([P.b.hard, P.b.normals, P.b.crease], [false, 'smooth', 30]);
+  assert.deepEqual([P.c.hard, P.c.crease], [false, 60]);
+  assert.equal(P.d.normals, undefined, 'auto on a slab keeps the model shading');
+  assert.throws(() => normBlueprint({ views: { side: { paths: [{ id: 'x', pts: sq, depth: 0.02, shade: 'glossy' }] } } }), /\("x"\): shade must be "flat"/);
+  assert.throws(() => normBlueprint({ views: { side: { paths: [{ id: 'x', pts: sq, depth: 0.02, crease: 400 }] } } }), /crease must be an angle/);
+});
