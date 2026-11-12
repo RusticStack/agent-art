@@ -209,3 +209,49 @@ test('t3 B5: an arc in the footprint is one curved facade segment; its parts ben
   const flat = buildingParts(normBuilding('c', { tiers: [{ pts, h: 3.5 }], curve: false }), { units: 'm' });
   assert.ok(!flat.parts.some((p) => p.arc_wrap));
 });
+
+import { normRoom, shareOpenings, roomParts } from '../src/arch/room.js';
+import { offsetEdges } from '../src/arch/joinslab.js';
+test('t3 T1 gap: joined rooms\' floor and ceiling slabs meet edge to edge (no overlap)', () => {
+  const A = normRoom('a', { pts: sq(0, 0, 4, 3) }), C = normRoom('c', { pts: sq(4, 0, 7, 3) });
+  shareOpenings([A, C]);
+  const slab = (r, k) => r.parts.find((p) => p.id.endsWith(`_${k}`)).points;
+  const ra = roomParts(A, {}), rc = roomParts(C, {});
+  for (const k of ['floor', 'ceiling']) {
+    const xa = slab(ra, k).map((p) => p[0]), xc = slab(rc, k).map((p) => p[0]);
+    assert.ok(Math.abs(Math.max(...xa) - Math.min(...xc)) < 1e-6, `${k}: a ends at ${Math.max(...xa)}, c starts at ${Math.min(...xc)}`);
+    assert.ok(Math.min(...xa) < -0.1 && Math.max(...xc) > 7.1, `${k}: the outer edges still carry the walls`);
+  }
+  // per-edge offsets: a square pushed out on three edges and pulled in on one
+  const P = offsetEdges(sq(0, 0, 2, 2), [0.1, 0.1, -0.1, 0.1]);
+  assert.deepEqual(P.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), [[-0.1, -0.1], [2.1, -0.1], [2.1, 1.9], [-0.1, 1.9]]);
+});
+
+import { kitParts, KIT_KINDS } from '../src/arch/kit.js';
+import { archMats } from '../src/arch/building.js';
+test('t3 B8: kit pieces build closed, bevelled, sized by their options, with flat and smooth surfaces', () => {
+  const mats = archMats({});
+  const kinds = KIT_KINDS.filter((k) => k !== 'model' && k !== 'holo');
+  const modes = new Set();
+  for (const kind of kinds) {
+    const r = kitParts([{ kind, at: [0, 0] }], { mats });
+    assert.ok(r.parts.some((p) => p.chamfer !== undefined || p.bevel !== undefined), `${kind}: bevelled edges`);
+    for (const p of r.parts) if (p.normals) modes.add(p.normals);
+    const b = build(r.parts);
+    const s = manifoldStats(b.mesh);
+    assert.equal(s.flipped, 0, `${kind}: consistently wound`);
+    assert.equal(s.open, 0, `${kind}: closed`);
+  }
+  assert.ok(modes.has('flat') && modes.has('smooth'), 'mixed shading across the kit');
+  // sizes follow the options (metres)
+  const size = (item) => { const bb = build(kitParts([{ at: [0, 0], ...item }], { mats }).parts).mesh.bounds(); return [0, 1, 2].map((i) => (bb.max[i] - bb.min[i]) / K); };
+  const desk = size({ kind: 'desk', w: 1.8, d: 0.8, h: 0.72 });
+  assert.ok(Math.abs(desk[0] - 1.8) < 0.01 && Math.abs(desk[1] - 0.72) < 0.02 && Math.abs(desk[2] - 0.8) < 0.03, `desk ${desk}`);
+  const tank = size({ kind: 'tank', size: 3 });
+  assert.ok(Math.abs(tank[0] - 3.04) < 0.05 && tank[1] > 3.5, `tank ${tank}`);
+  // style variants are real alternatives
+  const n = (item) => kitParts([{ at: [0, 0], ...item }], { mats }).parts.length;
+  assert.ok(n({ kind: 'bench', style: 'slats' }) > n({ kind: 'bench' }));
+  assert.ok(kitParts([{ kind: 'bench', at: [0, 0], style: 'tube' }], { mats }).parts.some((p) => p.type === 'tube'));
+  assert.ok(n({ kind: 'locker', w: 0.9 }) > n({ kind: 'locker' }), 'a wide locker gets two doors');
+});
