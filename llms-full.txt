@@ -1228,6 +1228,7 @@ MATERIALS: opacity:0..1 (< 1 = glTF alphaMode BLEND, baseColorFactor alpha = opa
 - neon {text+font?:5x7|3x5|7x9 | canvas (1 px strokes) | strokes:[[[x,y],..]], px?:4 (model px per glyph pixel), r?:0.9, sides?:6, color, backing?:true (emissive tubes + a light marker)}
 - sign {text,h?:24,w?,d?:4,color?,bg?,font?,frame?,double? (lit sign box: emissive text face)}
 - holo {w?:32,h?:24,text?,color?,opacity?:0.7 (additive hologram card, double-sided)}
+- fx {kind:smoke|dust|explosion|exhaust|trail|flash|sparks|tracer|ripple|debris|embers, t?:0 (s; preview fx_time sets every fx), dir?, path?:[[x,y,z],..] (smoke trail), count?, life?, size?|[birth,death], length?, radius?, speed?, spread?:0..1, gravity?, drag?, spin?, hot?, ramp?:[colours, hot first], blend?:solid|additive, shape?:puff|rock|cone|spike|shard|streak|tile, seed? (chunky faceted pieces + an fx marker for the runtime: art_help 3d section fx3d)}
 - fog_card {w?:48,h?:96 (hangs down from y=0),cross?:2,falloff?:radial|vertical|beam,color?,opacity?:0.35,steps?:5,dir? (additive fake volumetric)}
 - god_ray {fog_card with falloff:"beam" (light shaft)}
 - marker {kind:"spawn"|"door"|"nav"|...,data?:{},dir? (empty node + extras.marker)}
@@ -1654,6 +1655,34 @@ Lights: warm emissive lenses and an art_model light part (exported as light_<n> 
 Night in three.js: import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps'; const lamps = createLamps(scene, {tier:"medium"}); lamps.setLevel(lampLevel(envParams)) (1 at night, 0 at noon); each frame lamps.update(camera) (warm pools on the floor for every lamp, real lights for the nearest).
 Holograms: material {emissive:{strength, holo:{content:"glyphs"|"bars"|"rings"|"map"|"arrow"|"ticker", seed, scroll, flicker, billboard}}} with opacity < 1. In three.js: import { applyHolograms } from '@rusticstack/agent-art-three/holo'; const holo = applyHolograms(scene); each frame holo.update(t, camera); holo.dispose() puts the materials back.
 Falling petals / leaves: scene.leaves:true | {kind:"auto"|"petals"|"leaves", density:0..3, tier, wind:0..3}. In three.js: import { createLeaves } from '@rusticstack/agent-art-three/leaves'; const leaves = createLeaves(scene, place.meta.scene?.leaves); each frame leaves.update(t).
+FX AND ATMOSPHERE (3D, faceted low-poly look)
+3D effects are a part type, so they sit in a model like any part and render in previews; the same numbers play live in three.js. art_fx makes 2D flipbook sprites instead.
+Part {type:"fx", kind, t?:0, ...} (metres and seconds in style "smooth"):
+  smoke     chunky grey puffs rising, hot core first. path:[[x,y,z],..] = a trail left behind (oldest at the first point): a missile's smoke.
+  dust      low beige puffs. explosion: a burst of puffs, glowing core turning to dark smoke (life 1.6 s).
+  exhaust   glowing cone + bright core along dir (default -z): engines. length 1.6, radius 0.25.
+  trail     bundle of long glowing streaks along dir (default -z): engine streaks. length 6, spread 0.2 (bundle radius).
+  flash     muzzle star burst along dir (default +z): spikes + core, life 0.09 s: use t 0.02-0.05.
+  sparks    glowing shards flying out and falling (gravity 9.8). debris: tumbling rocks. embers: rising glowing bits.
+  tracer    bolts flying along dir (+z) at speed 120 m/s, length 3, range 120. ripple: shield hit, hex tiles spreading over a sphere of radius 1.5 around the hit point (dir = surface normal).
+Common options: count, life (s), loop, size or [at birth, at death], length, radius, speed, spread 0..1 (cone around dir), gravity, drag, spin, hot 0..1 (share of life in the hot colours), ramp:["#fff1c0","#ff9a48","#6a625c"] (hot first), blend solid|additive, shape puff|rock|cone|spike|shard|streak|tile, seed. Placement (at, rotate) as on any part.
+  e.g. art_model update {name:"ship", add:[{type:"fx", kind:"exhaust", at:[0,0.4,-3.1], length:2.5}]}
+       {type:"fx", kind:"smoke", path:[[0,0,0],[2,3,-25]], size:[0.4,1.8], t:0.5}
+Still frame for evidence: art_model preview {name, fx_time:0.03} sets t of every fx part (the stored model keeps its own t).
+The glb gets a node per fx part with extras {marker:"fx", fx:{..metres}, dir}: createFXFromModel(asset.scene) plays them.
+
+Faceted sky: preview {facet_sky:"dusk"|"golden"|"day"|"night"|"storm"} (or {preset, clouds:{count, layers, color, shade, band:[deg,deg], size}, zenith, horizon, sun:{glow, size}, haze:{bands, color}, stars}). Low-poly gradient dome, flat angular cloud shapes in layers lit from the sun side, sun disc + glow, stars, haze bands. Without env it brings its own (dusk = pink_dusk, golden = golden_hour, day = noon, night, storm = overcast); with env the disc sits where that env's sun is.
+Camera look: preview {post:{grade:"warm"|"dusk"|"cool"|"teal_orange"|"night"|"bleach"|{preset, saturation, contrast, temperature, lift, gamma, gain}, vignette:0..1, dof:{focus:metres, aperture?:0.002, max_blur?:0.01}, shafts:0..2 (light shafts from the env sun), streaks:0..1 (speed lines)}}. Off unless asked; three.js preview only. Fog and haze colour: env:{haze:{color, density, height, falloff}}. Bloom: env:{bloom:{strength, radius, threshold}}.
+  e.g. preview {name:"ship", facet_sky:"dusk", post:{grade:"dusk", vignette:0.4, dof:{focus:12}, shafts:0.5}, fx_time:0.4}
+
+three.js runtime ('@rusticstack/agent-art-three/...', metres, seconds; each is a separate import):
+  /fx         createFX(parent, {kind, ...}) -> {update(t), restart(t), dispose}; attachFX(asset.scene, {engine:{kind:"exhaust"}, muzzle:{kind:"flash"}}) by socket name (a group like engine gives engine_l and engine_r a copy); createFXFromModel(asset.scene). One InstancedMesh per effect, no allocation per frame.
+  /particles  createParticles(parent, {kind:"embers"|"sparks"|"dust"|"snow"|"rain"|"petals"|"leaves", volume:{min,max}|{center,size}, direction, wind, density, color}): GPU-moved, wraps inside the volume; parent = a socket or the scene.
+  /leaves     createLeaves(root, {volume:{min,max}}) also works with no tree crowns.
+  /skyfacets  createFacetSky("dusk", {environment}) -> group; update(camera) each frame.
+  /grade      attachGrade(postfx, {grade, vignette, dof, shafts, streaks}, {scene, camera, sunDir}) -> {update(camera), set, setFocus, detach}.
+  /fxsim      the shared maths (resolveFX, fxInstances, facetSkyData, resolvePost) for your own renderer.
+Not yet: volumetric (raymarched) fog, true motion blur, GPU collisions for sparks.
 
 ### Topic: materials
 

@@ -14,6 +14,7 @@ import { HUD_TEXT, HUD_SECTIONS } from './hud/index.js';
 import { ASSET_TOPIC } from './asset/index.js';
 import { DESIGN_SECTION } from './archetype/help.js';
 import { DRESSING_SECTION } from './scene/dresshelp.js';
+import { FX3D_SECTION } from './fx3d/help.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -583,6 +584,7 @@ PRESENTATION LOOK (look): a beauty shot of a model
 - In the game: import { createStudio } from '@rusticstack/agent-art-three/studio'; const studio = createStudio('hangar'); studio.stage(scene, renderer, { models: ship, camera }); const fx = createPostFX({ renderer, scene, camera }); await studio.attach(fx); each frame studio.update(dt, camera); fx.render(); studio.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
 TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp.js)
+TOPICS['3d'] += `\n${FX3D_SECTION}`; // F1 faceted 3D effects, sky, camera look (src/fx3d/help.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -720,7 +722,8 @@ export const TOPIC_SECTIONS = {
     ['plants', 'PLANTS', 'trees (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: one call each, seeds and variants, detail levels, palettes, wind; a 6-call garden example'],
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example; look:"studio"|"hangar"|"dusk" beauty shots'],
     ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
-    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js']],
+    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js'],
+    ['fx3d', 'FX AND ATMOSPHERE (3D', 'fx part: faceted smoke trails, explosions, exhaust, engine streaks, muzzle flash, sparks, tracers, shield ripple, debris; preview fx_time, facet_sky (low-poly sky), post (grade, vignette, depth of field, light shafts, streaks); three.js fx / particles / skyfacets / grade']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],
