@@ -1,7 +1,8 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
-import { provideModelDefs } from './modelstore.js';
+import { sheetCamera } from './model/dsheet.js';
+import { provideModelDefs, provideModelBuild } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
 import { poseState } from './skeleton3d.js';
@@ -1309,7 +1310,7 @@ for (const [op, fn] of Object.entries(MODEL_OPS)) {
   const w = {
     [op](a, source) {
       const notes = ARG_CHECKED.has(op) ? checkOpArgs(op, a) : null; // unknown args of export / preview (options.js)
-      const r = fn.call(this, smoothArgs(this, op, a), source);
+      const r = fn.call(this, smoothArgs(this, op, op === 'model_preview' ? sheetViews(this, a) : a), source);
       if (!notes || !notes.length) return r;
       const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, notes: [...(x.notes || []), ...notes] } : x);
       return r && typeof r.then === 'function' ? r.then(add) : add(r);
@@ -1317,6 +1318,13 @@ for (const [op, fn] of Object.entries(MODEL_OPS)) {
   }[op];
   w.inner = fn; // the op itself (the length scan reads its source)
   MODEL_OPS[op] = w;
+}
+/** DS1: preview views:["sheet:<id>"] = the camera of that design-sheet view (metres, before the unit conversion). */
+function sheetViews(engine, a) {
+  if (!a || !Array.isArray(a.views) || !a.views.some((v) => typeof v === 'string' && v.startsWith('sheet:'))) return a;
+  const def = models(engine).get(a.name);
+  if (!def?.blueprint) throw new Error(`views "sheet:<id>" need a stored blueprint with a sheet: model "${a.name}" has none`);
+  return { ...a, views: a.views.map((v) => (typeof v === 'string' && v.startsWith('sheet:') ? sheetCamera(def.blueprint, v.slice(6)) : v)) };
 }
 function smoothArgs(engine, op, a) {
   if (!a || typeof a.name !== 'string') return a;
@@ -1483,7 +1491,7 @@ function holdAnimate(engine, def, a, source) {
 export function modelDefs(engine) {
   return models(engine);
 }
-provideModelDefs(modelDefs); // blueprintops.js / figureops.js read the store through src/modelstore.js (X5)
+provideModelDefs(modelDefs); provideModelBuild((engine, def) => build(engine, def)); // DS1: design sheets render the built model; blueprintops.js / figureops.js read the store through src/modelstore.js (X5)
 
 /** Small game-camera thumbnail (PNG Buffer) of a model definition, for the UI. */
 export function modelThumbnail(engine, def, size = 128) {
