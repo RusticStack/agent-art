@@ -56,6 +56,8 @@ export const SETS = {
     { piece: 'lamp', rule: 'along', spacing: 2.6, offset: 0.9 },
     { piece: 'totem', rule: 'entrance', max: 3 },
     { piece: 'bollard_light', rule: 'entrance_pair', max: 3 },
+    { piece: 'bench', rule: 'focal_ring', count: 6, from: 4.5 },
+    { piece: 'path_light', rule: 'focal_ring', count: 12, from: 3.5, phase: 0.26 },
     { piece: 'bench', rule: 'between', offset: 1.6, every: 1 },
     { piece: 'bin', rule: 'beside', of: 'bench', every: 2 },
     { piece: 'info_kiosk', rule: 'entrance', max: 1, aside: 4.5 },
@@ -229,7 +231,7 @@ export function planSet(P, set, avail, opts = {}) {
           if ((R.side !== 'both' && ln.path && sides.length === 2 && (k % 2 === (s > 0 ? 1 : 0)))) continue; // staggered on a path unless both
           let nx = -p.dz * s, nz = p.dx * s;
           if (!ln.path && nx * (focal[0] - p.x) + nz * (focal[1] - p.z) < 0) { nx = -nx; nz = -nz; } // a walk without a path: the inner side is toward the focal point
-          const off = ln.ring ? 0 : ln.half + U(R.offset ?? 0.8);
+          const off = ln.ring ? 0 : ln.half + U(Math.max(R.offset ?? 0.8, pc.r + 0.35)); // clear of the path edge whatever its footprint
           const x = p.x + nx * off, z = p.z + nz * off;
           if (tryAt(R.piece, x, z, ln.ring ? focal : [p.x, p.z], [[0, 0], [p.dx * 0.8, p.dz * 0.8], [-p.dx * 0.8, -p.dz * 0.8]])) lampSpots.push({ x, z, dx: p.dx, dz: p.dz, nx, nz, line: li });
         }
@@ -244,7 +246,7 @@ export function planSet(P, set, avail, opts = {}) {
         const off = U(R.offset ?? 1);
         const x = (a.x + b.x) / 2 + a.nx * off, z = (a.z + b.z) / 2 + a.nz * off;
         const face = lines[a.line]?.path ? [(a.x + b.x) / 2 - a.nx * U(3), (a.z + b.z) / 2 - a.nz * U(3)] : focal;
-        tryAt(R.piece, x, z, face, NUDGE);
+        if (!tryAt(R.piece, x, z, face, NUDGE) && !lines[a.line]?.path) tryAt(R.piece, (a.x + b.x) / 2 - a.nx * off, (a.z + b.z) / 2 - a.nz * off, focal, NUDGE); // (a walk without a path: the other side)
       }
     } else if (R.rule === 'beside') {
       const of = groups[R.of] || [];
@@ -265,6 +267,16 @@ export function planSet(P, set, avail, opts = {}) {
           ? tryAt(R.piece, base[0] + sx * w, base[1] + sz * w, [base[0] - dx * U(6), base[1] - dz * U(6)], NUDGE) || tryAt(R.piece, base[0] - sx * w, base[1] - sz * w, [base[0] - dx * U(6), base[1] - dz * U(6)], NUDGE)
           : [1, -1].map((s) => tryAt(R.piece, e.x + dx * U(1.2) + sx * U(1.8) * s, e.z + dz * U(1.2) + sz * U(1.8) * s, [e.x - dx * U(4), e.z - dz * U(4)], NUDGE)).some(Boolean);
         if (ok) c++;
+      }
+    } else if (R.rule === 'focal_ring') {
+      // a ring round the focal point (a fountain, a sculpture): the smallest radius where most of the ring is free; facing it
+      const cnt = R.count ?? 6;
+      for (let rad = (R.from ?? 4); rad <= (R.to ?? 14); rad += 0.75) {
+        const spots = Array.from({ length: cnt }, (_, i) => { const a = ((i + 0.5) / cnt) * Math.PI * 2 + (R.phase ?? 0); return [focal[0] + Math.cos(a) * U(rad), focal[1] + Math.sin(a) * U(rad)]; });
+        const ok = spots.filter(([x, z]) => free(x, z, pc.r));
+        if (ok.length < Math.ceil(0.6 * cnt)) continue;
+        for (const [x, z] of ok) tryAt(R.piece, x, z, focal);
+        break;
       }
     } else if (R.rule === 'focal') {
       // near the focal point, offset toward the main entrance (a secondary landmark people meet at)

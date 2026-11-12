@@ -55,8 +55,8 @@ test('hologram marker: material emissive.holo writes glTF extras.hologram; a wro
 });
 
 function place(e, extra = {}) {
-  e.run('model_create', { name: 'deck', style: 'smooth', parts: [{ type: 'box', w: 30, h: 0.4, d: 24, color: '#d8d4ca' }] });
-  e.run('model_create', { name: 'pl', style: 'smooth', scene: { ground: 'deck', seed: 1, paths: [{ name: 'walk', points: [[-15, 0], [15, 0]], width: 3 }], ...extra }, parts: [{ type: 'model', model: 'deck', name: 'deck' }] });
+  e.run('model_create', { name: 'deck', overwrite: true, style: 'smooth', parts: [{ type: 'box', w: 30, h: 0.4, d: 24, color: '#d8d4ca' }] });
+  e.run('model_create', { name: 'pl', overwrite: true, style: 'smooth', scene: { ground: 'deck', seed: 1, paths: [{ name: 'walk', points: [[-15, 0], [15, 0]], width: 3 }], ...extra }, parts: [{ type: 'model', model: 'deck', name: 'deck' }] });
 }
 
 test('scene.leaves: stored, checked, written to the export manifest', () => {

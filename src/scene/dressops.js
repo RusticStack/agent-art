@@ -52,7 +52,7 @@ export function dressOps(I) {
       const add = [], names = {};
       for (const [k, list] of Object.entries(plan.groups)) {
         if (!list.length) continue;
-        const g = fresh(`${prefix}_${k}s`);
+        const g = fresh(`${prefix}_${/(ch|sh|s|x)$/.test(k) ? `${k}es` : `${k}s`}`);
         names[g] = k;
         add.push({ type: 'group', name: g, parts: list.map((p, i) => ({ type: 'model', model: modelNameOf(prefix, k), name: fresh(`${g}_${i + 1}`), at: [p.at[0], 0, p.at[1]], facing: p.facing })) });
       }
