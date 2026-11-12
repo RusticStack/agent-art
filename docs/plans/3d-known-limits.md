@@ -94,6 +94,16 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | C5 | Body masses lack muscle and cloth form. | in progress (wp/O2-character-tools) |
 | C6 | No comparison of a built figure against its drawing. | in progress (wp/O2-character-tools) |
 
+## Effects and atmosphere (reported by wp/FX1-effects-tools)
+
+| # | Limit | Status |
+|---|---|---|
+| F1 | No general rock, asteroid or debris scatter operation; only the planet tool's asteroid fields and a tumbling-debris effect. | open |
+| F2 | A model definition cannot bind an effect to a socket by name; binding happens in the runtime only. | open |
+| F3 | Smoke is opaque chunky puffs or glowing additive pieces; no soft or volumetric smoke, no raymarched fog, no true motion blur. | open |
+| F4 | The post-processing helper must be attached again after a graphics context restore. | open |
+| F5 | Effects were not tuned for looks; tuning waits for the test phase. | open |
+
 ## Earlier generator work (parked, not merged)
 
 | # | Limit | Status |
