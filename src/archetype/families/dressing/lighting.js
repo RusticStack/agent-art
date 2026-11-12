@@ -6,9 +6,9 @@
 // Every luminaire is an emissive part (role emissive, found by the night presets) with an art_model light
 // part at it (a light marker: the scene critique counts it as a light, the game gets a real light).
 // Frame: metres, y up, the light falls on the +z side (the path a row of lamps faces), the floor at y = 0.
-import { SINK, HUMAN, clamp, box, post, footing, glowStrength, bar, cap, hood, weight } from './common.js';
+import { SINK, HUMAN, clamp, box, post, footing, glowStrength, warmGlow, WARM, bar, cap, hood, weight } from './common.js';
 
-const LIGHT = '#ffe2bc';
+const LIGHT = WARM;
 
 // ---------------------------------------------------------------- street_lamp
 function lampLayout(P, ch) {
@@ -36,23 +36,29 @@ function luminaire(F, n, ch, X, x, z, yTop, scale = 1) {
   const hw = X.hw * scale, hh = X.headH * scale, y0 = yTop - hh;
   if (ch.head === 'lantern') {
     const capH = 0.22 * hh, lr = 0.3 * hw;
-    hood(F, `${n}_cap`, { at: [x, yTop - capH, z], w: 0.8 * hw, h: capH });
+    hood(F, `${n}_cap`, { at: [x, yTop - capH, z], w: 0.8 * hw, h: capH, kind: 'control' }); // the head band (accent)
     const lens = F.round(`${n}_lens`, { from: [x, y0 + 0.12 * hh, z], axis: 'y', r: lr, len: hh - capH - 0.12 * hh, r_top: F.language === 'sleek' ? 0.8 * lr : null, kind: 'light', tier: 'medium' });
-    glowStrength(F, lens, 2.6);
+    warmGlow(F, lens, 2.6);
     hood(F, `${n}_foot`, { at: [x, y0, z], w: 0.7 * hw, h: 0.12 * hh, kind: 'trim', up: true });
   } else if (ch.head === 'disc') {
     const r = hw / 2;
-    F.head(`${n}_hood`, { from: [x, y0, z], axis: 'y', profile: [[0, 0], [r, 0], [r, 0.22 * hh], [0.42 * r, hh], [0, hh]], kind: 'shell', tier: 'medium', fillet: 0.004 });
-    glowStrength(F, F.round(`${n}_lens`, { from: [x, y0, z], axis: '-y', r: 0.78 * r, len: Math.max(0.006, 2 * F.proud), kind: 'light', tier: 'small' }), 3);
+    // the hood's rim is the head band (accent), the hood rising from it
+    const rb = 0.22 * hh;
+    F.head(`${n}_rim`, { from: [x, y0, z], axis: 'y', profile: [[0, 0], [r, 0], [r, rb], [0, rb]], kind: 'control', tier: 'small', fillet: 0.004 });
+    F.head(`${n}_hood`, { from: [x, y0 + rb - SINK, z], axis: 'y', profile: [[0, 0], [r, 0], [0.42 * r, hh - rb + SINK], [0, hh - rb + SINK]], kind: 'shell', tier: 'medium', fillet: 0.004 });
+    warmGlow(F, F.round(`${n}_lens`, { from: [x, y0, z], axis: '-y', r: 0.78 * r, len: Math.max(0.006, 2 * F.proud), kind: 'light', tier: 'small' }), 3);
   } else if (ch.head === 'ring') {
     // a hub with a halo: the hub hangs from the bar, a light ring stands proud under a wide flat saucer
     const r = hw / 2, t = 0.45 * hh;
     F.head(`${n}_saucer`, { from: [x, y0 + 0.5 * hh, z], axis: 'y', profile: [[0, 0], [r, 0], [r, t], [0.3 * r, hh * 0.5], [0, hh * 0.5]], kind: 'shell', tier: 'medium', fillet: 0.003 });
-    F.oval(`${n}_hub`, { at: [x, y0 + 0.5 * hh - 0.5 * hh, z], w: 0.36 * r, d: 0.36 * r, h: 0.5 * hh + SINK, scale: 1, r: 0.48, kind: 'trim', tier: 'small' });
-    glowStrength(F, F.head(`${n}_halo`, { from: [x, y0 + 0.5 * hh - 0.012, z], axis: 'y', profile: [[0.55 * r, 0], [0.96 * r, 0], [0.96 * r, 0.012], [0.55 * r, 0.012]], kind: 'light', tier: 'small', fillet: 0.001 }), 3);
+    F.oval(`${n}_hub`, { at: [x, y0 + 0.5 * hh - 0.5 * hh, z], w: 0.36 * r, d: 0.36 * r, h: 0.5 * hh + SINK, scale: 1, r: 0.48, kind: 'control', tier: 'small' });
+    // the halo: a closed swept ring under the saucer (a revolve of an annulus does not close its mesh)
+    const hr = 0.72 * r, yh = y0 + 0.5 * hh - 0.006 + SINK;
+    const ring = Array.from({ length: 8 }, (_, i) => { const a = (i * Math.PI) / 4; return [Math.round((x + hr * Math.cos(a)) * 1e4) / 1e4, Math.round(yh * 1e4) / 1e4, Math.round((z + hr * Math.sin(a)) * 1e4) / 1e4]; });
+    warmGlow(F, F.sweep(`${n}_halo`, { path: ring, closed: true, w: 0.012, h: 0.34 * r, side: [0, 1, 0], fr: 0.36 * hr, kind: 'light', tier: 'small' }), 3);
   } else { // blade: a flat luminaire, its lit lens the whole underside, the housing on top of it
     const d = 1.2 * hw, w = 0.42 * hw, lt = clamp(0.25 * hh, 0.012, 0.025);
-    glowStrength(F, F.oval(`${n}_lens`, { at: [x, y0, z], w, d, h: lt, r: F.language === 'angular' || F.language === 'industrial' ? 0.2 : 0.48, kind: 'light', tier: 'small' }), 3);
+    warmGlow(F, F.oval(`${n}_lens`, { at: [x, y0, z], w, d, h: lt, r: F.language === 'angular' || F.language === 'industrial' ? 0.2 : 0.48, kind: 'light', tier: 'small' }), 3);
     F.oval(`${n}_blade`, { at: [x, y0 + lt, z], w, d, h: hh - lt, scale: [0.84, 0.92], r: F.language === 'angular' || F.language === 'industrial' ? 0.2 : 0.48, kind: 'shell', tier: 'medium' });
   }
   F.part({ type: 'light', name: `${n}_light`, kind: 'point', at: [x, y0 - 0.05, z], color: LIGHT, intensity: 1.2, range: Math.round(2.6 * X.H * 10) / 10 }, { kind: 'light', tier: 'small' });
@@ -93,7 +99,14 @@ function lampBuild(F, P, ch, X) {
   } else if (ch.type === 'double_arm') {
     // a gull wing: level over the pole and over each luminaire, rising between
     const yr = yb + X.rise, zc = Math.max(0.5 * p + 0.05, 0.3 * zL);
-    bar(F, 'arm', { path: [[0, yr, -end], [0, yr, -zL], [0, yb, -zc], [0, yb, zc], [0, yr, zL], [0, yr, end]], w: bt, h: bt, fr, kind: 'frame' });
+    // the wing in the language: tips swept up past the heads (sleek), a crest fin over the pole (angular), a ball
+    // finial over the pole (rounded), a saddle block over the pole (industrial)
+    const L0 = F.language, kick = L0 === 'sleek' ? [[0, yr + 0.22 * reach, end + 0.18 * reach]] : [];
+    bar(F, 'arm', { path: [...kick.map(([a, b, c]) => [a, b, -c]), [0, yr, -end], [0, yr, -zL], [0, yb, -zc], [0, yb, zc], [0, yr, zL], [0, yr, end], ...kick], w: bt, h: bt, fr, kind: 'frame' });
+    const ya = yb + bt / 2 - SINK;
+    if (L0 === 'angular') F.part({ type: 'shape', name: 'crest', plane: 'zy', points: [[-0.8 * zc, 0], [0.8 * zc, 0], [0, 0.5 * zc + 0.1]].map(([a, b]) => [Math.round(a * 1e4) / 1e4, Math.round(b * 1e4) / 1e4, { r: 0.006 }]), d: 0.5 * bt, at: [0, ya, 0] }, { kind: 'frame', tier: 'small', thin: 0.5 * bt });
+    else if (L0 === 'rounded') F.dome('finial', { at: [0, ya, 0], r: 0.3 * bt, h: 1.2 * bt + 0.05, kind: 'control', tier: 'small' });
+    else if (L0 === 'industrial') F.block('saddle', { w: 0.8 * bt, h: 0.6 * bt + 0.06, d: 1.4 * zc, at: [0, ya, 0], kind: 'frame', tier: 'small' });
     for (const s of [-1, 1]) luminaire(F, `head_${s < 0 ? 'b' : 'f'}`, ch, X, 0, s * reach, X.yHead);
   } else if (ch.type === 'arc') {
     // ONE mast arching over toward +z from the base: the luminaire under its level tip
@@ -110,14 +123,14 @@ function lampBuild(F, P, ch, X) {
   } else { // post_top: the luminaire stands on the pole
     const hh = X.headH, hw = X.hw;
     if (ch.head === 'lantern' || ch.head === 'ring') {
-      glowStrength(F, F.round('lens', { from: [0, top, 0], axis: 'y', r: 0.3 * hw, len: 0.78 * hh, r_top: F.language === 'sleek' ? 0.2 * hw : null, kind: 'light', tier: 'medium' }), 2.6);
-      hood(F, 'cap', { at: [0, top + 0.78 * hh, 0], w: 0.82 * hw, h: 0.22 * hh, top: ch.head === 'ring' ? 0.8 : 0.5 });
+      warmGlow(F, F.round('lens', { from: [0, top, 0], axis: 'y', r: 0.3 * hw, len: 0.78 * hh, r_top: F.language === 'sleek' ? 0.2 * hw : null, kind: 'light', tier: 'medium' }), 2.6);
+      hood(F, 'cap', { at: [0, top + 0.78 * hh, 0], w: 0.82 * hw, h: 0.22 * hh, top: ch.head === 'ring' ? 0.8 : 0.5, kind: 'control' });
     } else if (ch.head === 'disc') {
-      glowStrength(F, F.round('lens', { from: [0, top, 0], axis: 'y', r: 0.24 * hw, len: 0.6 * hh, kind: 'light', tier: 'medium' }), 2.6);
+      warmGlow(F, F.round('lens', { from: [0, top, 0], axis: 'y', r: 0.24 * hw, len: 0.6 * hh, kind: 'light', tier: 'medium' }), 2.6);
       hood(F, 'hood', { at: [0, top + 0.6 * hh, 0], w: hw, h: 0.4 * hh, top: 0.3 });
     } else {
-      glowStrength(F, post(F, 'lens', { base: [0, top, 0], h: 0.75 * hh, w: 0.36 * hw, d: 0.36 * hw, kind: 'light', tier: 'medium' }), 2.6);
-      hood(F, 'cap', { at: [0, top + 0.75 * hh, 0], w: 0.6 * hw, h: 0.25 * hh, top: 0.6 });
+      warmGlow(F, post(F, 'lens', { base: [0, top, 0], h: 0.75 * hh, w: 0.36 * hw, d: 0.36 * hw, kind: 'light', tier: 'medium' }), 2.6);
+      hood(F, 'cap', { at: [0, top + 0.75 * hh, 0], w: 0.6 * hw, h: 0.25 * hh, top: 0.6, kind: 'control' });
     }
     F.part({ type: 'light', name: 'head_light', kind: 'point', at: [0, top + 0.4 * hh, 0], color: LIGHT, intensity: 1.2, range: Math.round(2.6 * H * 10) / 10 }, { kind: 'light', tier: 'small' });
   }
@@ -127,7 +140,7 @@ function lampBuild(F, P, ch, X) {
 const streetLamp = {
   id: 'street_lamp',
   dress: 'light', // E5: the set-dressing kind (seating, light, sign, kiosk, barrier, utility, shelter, decor, landing, hologram), stored on the model as archetype.dress
-  version: 1,
+  version: 2,
   about: 'tall street lamp for paths and plazas (3.5-8 m): one arm, two arms, an arching mast, a lantern on the post, or a catenary beam between two posts; lit luminaire + light marker',
   class: 'prop',
   drive: 'height',
@@ -166,7 +179,7 @@ function pathBuild(F, P, ch, X) {
   if (ch.type === 'strip') {
     // a light strip for an edge or a step nose: a low housing with a lit face toward +z (or up)
     const d = clamp(0.6 * H, 0.04, 0.08), L = X.len, dep = Math.max(0.004, F.proud * 2), tl = Math.max(0.003, F.proud), s = 0.002;
-    const lensFront = (y, h, w) => glowStrength(F, F.plate('lens', { face: 'front', c: [0, y, d / 2], size: [w, h], t: Math.max(0.003, F.proud), kind: 'light', tier: 'small' }), 2.4);
+    const lensFront = (y, h, w) => warmGlow(F, F.plate('lens', { face: 'front', c: [0, y, d / 2], size: [w, h], t: Math.max(0.003, F.proud), kind: 'light', tier: 'small' }), 2.4);
     if (F.language === 'angular') {
       // a chamfered nosing: the top slopes back, the lit band on the vertical front
       F.part({ type: 'shape', name: 'housing', plane: 'zy', points: [[-d / 2, 0, s], [d / 2, 0, s], [d / 2, 0.6 * H, s], [-d / 2 + 0.25 * d, H, s], [-d / 2, H, s]], d: L, at: [0, 0, 0] }, { kind: 'lower', tier: 'large', thin: Math.min(d, H) });
@@ -183,7 +196,7 @@ function pathBuild(F, P, ch, X) {
       lensFront(0.32 * H, 0.38 * H, 0.96 * L);
     } else {
       F.block('housing', { w: L, h: H, d, at: [0, 0, 0], kind: 'lower', tier: 'large', insets: [{ face: 'front', rect: [0.02, 0.25 * H, L - 0.04, 0.5 * H], depth: dep }] });
-      glowStrength(F, F.block('lens', { w: L - 0.05, h: 0.5 * H - 0.006, d: tl, at: [0, 0.25 * H + 0.003, d / 2 - dep + tl / 2], kind: 'light', tier: 'small' }), 2.4);
+      warmGlow(F, F.block('lens', { w: L - 0.05, h: 0.5 * H - 0.006, d: tl, at: [0, 0.25 * H + 0.003, d / 2 - dep + tl / 2], kind: 'light', tier: 'small' }), 2.4);
       if (ch.cap !== 'flat') for (const s2 of [-1, 1]) F.block(`end_${s2 < 0 ? 'l' : 'r'}`, { w: 0.02, h: H, d: d + 0.006, at: [s2 * (L / 2 + 0.01), 0, 0], kind: 'control', tier: 'small' });
     }
     // an accent tag on the right end face (flat in these languages)
@@ -198,13 +211,13 @@ function pathBuild(F, P, ch, X) {
       // a round puck on the wall, its domed face ringed by a lit disc
       const R = Math.min(bw, H) / 2, dd = 0.8 * bd, yc = H / 2;
       F.head('puck', { from: [0, yc, 0], profile: [[0, 0], [R, 0], [R, 0.5 * dd], [0.8 * R, dd], [0, dd]], kind: 'shell', tier: 'medium', fillet: Math.min(0.01, 0.2 * dd) });
-      glowStrength(F, F.round('lens', { from: [0, yc, dd - SINK], axis: 'z', r: 0.6 * R, len: Math.max(0.006, 2 * F.proud), kind: 'light', tier: 'small' }), 2.8);
+      warmGlow(F, F.round('lens', { from: [0, yc, dd - SINK], axis: 'z', r: 0.6 * R, len: Math.max(0.006, 2 * F.proud), kind: 'light', tier: 'small' }), 2.8);
       F.plate('tag', { face: 'front', c: [0, yc + 0.7 * R, dd], size: [0.22 * R, 0.08 * R], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
     } else if (F.language === 'sleek') {
       // a slim vertical blade, lit through a band across its middle
       const bwS = 0.42 * bw, y1 = 0.36 * H, y2 = 0.66 * H;
       F.oval('blade', { at: [0, 0, bd / 2], w: bwS, d: bd, h: y1, r: 0.48, kind: 'shell', tier: 'medium' });
-      glowStrength(F, F.oval('lens', { at: [0, y1, bd / 2], w: 0.92 * bwS, d: 0.92 * bd, h: y2 - y1, r: 0.48, kind: 'light', tier: 'medium' }), 2.8);
+      warmGlow(F, F.oval('lens', { at: [0, y1, bd / 2], w: 0.92 * bwS, d: 0.92 * bd, h: y2 - y1, r: 0.48, kind: 'light', tier: 'medium' }), 2.8);
       F.oval('blade_top', { at: [0, y2, bd / 2], w: bwS, d: bd, h: H - y2, r: 0.48, kind: 'shell', tier: 'medium' });
       F.plate('tag', { face: 'top', c: [0, H, bd / 2], size: [0.4 * bwS, 0.3 * bd], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
     } else if (F.language === 'angular') {
@@ -212,26 +225,34 @@ function pathBuild(F, P, ch, X) {
       const zw = 0.025, y0 = 0.35 * H;
       F.part({ type: 'shape', name: 'plate', plane: 'xy', points: [[-bw / 2, 0, s], [bw / 2, 0, s], [bw / 2, 0.82 * H, s], [0.3 * bw, H, s], [-0.3 * bw, H, s], [-bw / 2, 0.82 * H, s]], d: zw, at: [0, 0, zw / 2] }, { kind: 'lower', tier: 'medium', thin: zw });
       F.part({ type: 'shape', name: 'hood', plane: 'zy', points: [[zw - SINK, y0, s], [zw + bd, y0, s], [zw + 0.3 * bd, 0.78 * H, s], [zw - SINK, 0.78 * H, s]], d: 0.8 * bw, at: [0, 0, 0] }, { kind: 'shell', tier: 'medium', thin: Math.min(bd, 0.4 * H) });
-      glowStrength(F, F.plate('lens', { face: 'bottom', c: [0, y0, zw + bd / 2], size: [0.6 * bw, 0.7 * bd], t: Math.max(0.004, F.proud), kind: 'light', tier: 'small', claim: false }), 2.8);
+      warmGlow(F, F.plate('lens', { face: 'bottom', c: [0, y0, zw + bd / 2], size: [0.6 * bw, 0.7 * bd], t: Math.max(0.004, F.proud), kind: 'light', tier: 'small', claim: false }), 2.8);
       F.plate('tag', { face: 'front', c: [0, 0.88 * H, zw], size: [0.3 * bw, 0.025], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
     } else {
       // industrial: a bolted plate and a box hood, lit underneath
       F.block('plate', { w: bw, h: H, d: 0.025, at: [0, 0, 0.0125], kind: 'lower', tier: 'medium' });
       F.block('hood', { w: 0.86 * bw, h: 0.65 * H - 0.02, d: bd, at: [0, 0.35 * H, 0.025 + bd / 2 - SINK], kind: 'shell', tier: 'medium' });
-      glowStrength(F, F.plate('lens', { face: 'bottom', c: [0, 0.35 * H, 0.025 + bd / 2 - SINK], size: [0.66 * bw, 0.7 * bd], t: Math.max(0.004, F.proud), kind: 'light', tier: 'small', claim: false }), 2.8);
+      warmGlow(F, F.plate('lens', { face: 'bottom', c: [0, 0.35 * H, 0.025 + bd / 2 - SINK], size: [0.66 * bw, 0.7 * bd], t: Math.max(0.004, F.proud), kind: 'light', tier: 'small', claim: false }), 2.8);
       F.plate('tag', { face: 'front', c: [0, 0.35 * H + 0.7 * (0.65 * H - 0.02), 0.025 + bd - SINK], size: [0.34 * bw, 0.02], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
     }
+    // the stub pier it is mounted on (behind z = 0): it stands alone at a step or a bed edge; set against a real wall
+    // the pier reads as the wall's own pilaster
+    const pw = Math.max(1.3 * bw, 0.22), pd = 0.12, ph = H + clamp(0.25 * H, 0.06, 0.12);
+    F.block('pier', { w: pw, h: ph, d: pd, at: [0, 0, -pd / 2 + SINK], kind: 'lower', tier: 'large' });
+    F.block('pier_cap', { w: pw + 0.04, h: 0.04, d: pd + 0.04, at: [0, ph - SINK, -pd / 2 + SINK], kind: 'trim', tier: 'medium' });
     F.part({ type: 'light', name: 'wall_light', kind: 'spot', at: [0, 0.3 * H, 0.1 + bd], dir: [0, -1, 0.4], color: LIGHT, intensity: 0.8, range: 6 }, { kind: 'light', tier: 'small' });
     F.socket('wall', [0, H / 2, 0], [0, 0, -1]);
     return;
   }
   if (ch.type === 'uplight') {
     // a ground uplight: a flush ring with a lens looking up (lights a tree, a wall, a sculpture)
-    footing(F, 'ring', { w: 2.2 * w, h: 0.4 * H, kind: 'shell' });
-    glowStrength(F, F.round('lens', { from: [0, 0.4 * H - SINK, 0], axis: 'y', r: 0.6 * w, len: 0.6 * H, r_top: 0.48 * w, kind: 'light', tier: 'medium' }), 3);
-    // an accent tab on the ring's flat top, in front of the lens
+    // the body is the ring; the lens sits nearly flush inside a raised glare collar (it never reads as a cone)
+    const rh = 0.75 * H;
+    footing(F, 'ring', { w: 2.2 * w, h: rh, kind: 'shell' });
+    F.round('collar', { from: [0, rh - SINK, 0], axis: 'y', r: 0.58 * w, len: 0.25 * H + SINK, kind: 'trim', tier: 'small' });
+    warmGlow(F, F.round('lens', { from: [0, H, 0], axis: 'y', r: 0.46 * w, len: Math.max(0.004, F.proud), kind: 'light', tier: 'small' }), 3);
+    // an accent tab on the ring's flat top, in front of the collar
     const tz = F.language === 'sleek' ? 0.64 * w : 0.78 * w, tw = F.language === 'sleek' ? 0.05 * w : 0.1 * w;
-    F.plate('tag', { face: 'top', c: [0, 0.4 * H, tz], size: [0.2 * w, tw], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
+    F.plate('tag', { face: 'top', c: [0, rh, tz], size: [0.3 * w, tw], t: Math.max(0.004, F.proud), kind: 'control', tier: 'small' });
     F.part({ type: 'light', name: 'up_light', kind: 'spot', at: [0, H + 0.05, 0], dir: [0, 1, 0], color: LIGHT, intensity: 1, range: 8 }, { kind: 'light', tier: 'small' });
     return;
   }
@@ -242,13 +263,13 @@ function pathBuild(F, P, ch, X) {
     const stem = 0.45 * w, hoodH = clamp(0.18 * H, 0.05, 0.12), lensH = clamp(0.1 * H, 0.03, 0.07);
     post(F, 'stem', { base: [0, baseH - SINK, 0], h: H - hoodH - lensH - baseH + SINK - 0.016, w: stem, top: 0.85, kind: 'frame' });
     F.round('collar', { from: [0, H - hoodH - lensH - 0.016, 0], axis: 'y', r: 0.3 * w, len: 0.016, kind: 'control', tier: 'small' });
-    glowStrength(F, F.round('lens', { from: [0, H - hoodH - lensH, 0], axis: 'y', r: 0.6 * w, len: lensH, r_top: 0.7 * w, kind: 'light', tier: 'medium' }), 2.6);
+    warmGlow(F, F.round('lens', { from: [0, H - hoodH - lensH, 0], axis: 'y', r: 0.6 * w, len: lensH, r_top: 0.7 * w, kind: 'light', tier: 'medium' }), 2.6);
     F.head('hood', { from: [0, H - hoodH, 0], axis: 'y', profile: [[0, 0], [ch.cap === 'flat' ? 0.95 * w : 1.1 * w, 0], [ch.cap === 'flat' ? 0.95 * w : 1.1 * w, 0.25 * hoodH], [0.4 * w, hoodH], [0, hoodH]], kind: 'shell', tier: 'medium', fillet: 0.003 });
   } else {
     const lensH = clamp(0.14 * H, 0.08, 0.16), capH = clamp(0.07 * H, 0.03, 0.08), y1 = H - capH - lensH;
     post(F, 'post', { base: [0, baseH - SINK, 0], h: y1 - baseH + SINK, w, kind: 'shell' });
     post(F, 'band', { base: [0, y1, 0], h: 0.014, w: 0.95 * w, kind: 'control', tier: 'small' });
-    glowStrength(F, post(F, 'lens', { base: [0, y1 + 0.014, 0], h: lensH - 0.014, w: 0.86 * w, kind: 'light', tier: 'medium' }), 2.6);
+    warmGlow(F, post(F, 'lens', { base: [0, y1 + 0.014, 0], h: lensH - 0.014, w: 0.86 * w, kind: 'light', tier: 'medium' }), 2.6);
     if (ch.cap === 'flat') post(F, 'cap', { base: [0, H - capH, 0], h: capH, w: 1.04 * w, kind: 'frame', tier: 'medium' });
     else F.oval('cap', { at: [0, H - capH, 0], w: 1.04 * w, d: 1.04 * w, h: capH, scale: 0.7, r: F.language === 'industrial' ? 0.12 : 0.48, kind: 'frame', tier: 'medium' });
   }
@@ -257,7 +278,7 @@ function pathBuild(F, P, ch, X) {
 const pathLight = {
   id: 'path_light',
   dress: 'light',
-  version: 1,
+  version: 2,
   about: 'low light: bollard light, mushroom path light, ground uplight, wall light or a light strip for edges and steps (0.05-1.1 m)',
   class: 'prop',
   drive: 'height',

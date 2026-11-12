@@ -6,7 +6,7 @@
 //   board    a large display board on two legs (2-4.5 m)
 // Content is abstract: lit glyph rows, bars and a screen (no real text or logos). Frame: metres, y up, the
 // readable face toward +z, the floor at y = 0.
-import { SINK, clamp, chamferRect, cap, glowStrength } from './common.js';
+import { SINK, clamp, chamferRect, cap, footing, bar, glowStrength } from './common.js';
 
 /**
  * A slab in the language: w (x) by d (z) standing h tall on at. angular: chamfered corners; industrial: a box;
@@ -93,8 +93,10 @@ function build(F, P, ch, X) {
   } else if (ch.type === 'hanging') {
     const ph = clamp(0.45 * H, 0.28, 0.55), mt = 0.035;
     face(F, 'panel', { at: [0, 0, 0], w: W, d: D, h: ph, kind: 'shell' });
-    slab(F, 'mount', { at: [0, H - mt, 0], w: 0.4 * W, d: 0.12, h: mt, kind: 'frame', tier: 'medium' });
-    for (const s of [-1, 1]) F.round(`rod_${s < 0 ? 'l' : 'r'}`, { from: [s * 0.16 * W, ph - SINK, 0], axis: 'y', r: 0.012, len: H - mt - ph + 2 * SINK, kind: 'frame', tier: 'small', sides: 12 });
+    slab(F, 'mount', { at: [0, H - mt, 0], w: (F.language === 'angular' ? 0.75 : 0.4) * W, d: 0.12, h: mt, kind: 'frame', tier: 'medium' });
+    // the hangers in the language: one central stem (sleek), wide-set rods under a long mount (angular), two rods
+    if (F.language === 'sleek') F.round('rod', { from: [0, ph - SINK, 0], axis: 'y', r: 0.018, len: H - mt - ph + 2 * SINK, kind: 'frame', tier: 'small', sides: 12 });
+    else for (const s of [-1, 1]) F.round(`rod_${s < 0 ? 'l' : 'r'}`, { from: [s * (F.language === 'angular' ? 0.32 : 0.16) * W, ph - SINK, 0], axis: 'y', r: 0.012, len: H - mt - ph + 2 * SINK, kind: 'frame', tier: 'small', sides: 12 });
     const fw = flatW(F, W, D) - 0.03;
     if (ch.screen === 'screen') { F.pod('screen', { face: 'front', c: [0.12 * fw, ph / 2, D / 2], size: [0.62 * fw, 0.7 * ph], t: 0.014, kind: 'frame', panel: 'light' }); glowStrength(F, 'screen', 2.2); }
     glyphs(F, 'glyph', { x: ch.screen === 'screen' ? -0.32 * fw : 0, y: 0.72 * ph, z: D / 2, w: ch.screen === 'screen' ? 0.28 * fw : 0.8 * fw, n: 3, step: 0.22 * ph, h: 0.1 * ph, seed: 1 });
@@ -110,31 +112,63 @@ function build(F, P, ch, X) {
     if (ch.edge === 'crown') F.plate('tab', { face: 'top', c: [0, H, D / 2], size: [0.4 * fw, 0.6 * D], t: 0.012, kind: 'control', tier: 'small' });
     F.socket('wall', [0, H / 2, 0], [0, 0, -1]);
   } else if (ch.type === 'blade') {
-    const pw = 0.12, ph = 0.06, capH = 0.06;
-    slab(F, 'foot', { at: [0, 0, 0], w: 0.3, d: 0.3, h: ph, kind: 'lower', tier: 'medium' });
-    slab(F, 'post', { at: [0, ph - SINK, 0], w: pw, d: pw, h: H - capH - ph + SINK, kind: 'frame', r: 0.2 });
-    slab(F, 'cap', { at: [0, H - capH, 0], w: pw + 0.03, d: pw + 0.03, h: capH, kind: 'control', tier: 'medium', r: 0.2 });
-    const n = ch.screen === 'glyphs' ? 3 : 2, bh = 0.22, t = 0.04, L = W;
+    // the post in the language: a footing (pyramid, drum, square plate or low cone), an accent collar under a
+    // language top (raked wedge, dome, overhanging slab, forward visor)
+    const Lg = F.language, pw = Lg === 'sleek' ? 0.1 : 0.12, ph = { angular: 0.1, rounded: 0.1, industrial: 0.05, sleek: 0.05 }[Lg];
+    const capH = Lg === 'industrial' ? 0.06 : 0.12, colH = 0.05, yc = H - capH - colH;
+    footing(F, 'foot', { at: [0, 0, 0], w: Lg === 'sleek' ? 0.26 : 0.32, h: ph });
+    slab(F, 'post', { at: [0, ph - SINK, 0], w: pw, d: pw, h: yc - ph + 2 * SINK, kind: 'frame', r: Lg === 'sleek' ? 0.5 : 0.2 });
+    slab(F, 'collar', { at: [0, yc, 0], w: pw + 0.03, d: pw + 0.03, h: colH, kind: 'control', tier: 'small', r: Lg === 'sleek' ? 0.5 : 0.2 });
+    topCap(F, 'cap', { at: [0, H - capH - SINK, 0], w: pw + 0.03, d: pw + 0.03, h: capH + SINK, kind: 'frame' });
+    // the blades in the language: a raked point (angular), a pill end (rounded), a square end under a flange
+    // (industrial), a long swept point (sleek)
+    const n = ch.screen === 'glyphs' ? 3 : 2, bh = Lg === 'sleek' ? 0.2 : 0.22, t = 0.04, L = W;
+    const tip = { angular: 0.3 * L, rounded: bh / 2, industrial: 0.04 * L, sleek: 0.4 * L }[Lg];
     for (let i = 0; i < n; i++) {
-      const s = i % 2 ? -1 : 1, y0 = H - capH - 0.12 - (i + 1) * (bh + 0.1), x0 = s * (pw / 2 - SINK);
-      const tip = F.language === 'sleek' ? 0.35 * L : F.language === 'industrial' ? 0.12 * L : 0.2 * L;
-      const rr = F.language === 'rounded' ? 0.03 : 0.006;
-      let pts = [[0, 0], [L - tip, 0], [L, bh / 2], [L - tip, bh], [0, bh]].map(([x, y]) => [Math.round(s * x * 1e4) / 1e4, y, { r: rr }]);
+      const s = i % 2 ? -1 : 1, y0 = yc - 0.12 - (i + 1) * (bh + 0.1), x0 = s * (pw / 2 - SINK), q = { r: 0.006 };
+      const base = Lg === 'angular' ? [[0, 0, q], [L - tip, 0, q], [L, bh, q], [0, bh, q]]
+        : Lg === 'rounded' ? [[0, 0, { r: 0.03 }], [L, 0, { r: bh / 2 - 0.01 }], [L, bh, { r: bh / 2 - 0.01 }], [0, bh, { r: 0.03 }]]
+          : Lg === 'industrial' ? [[0, 0, q], [L - tip, 0, q], [L, tip, q], [L, bh, q], [0, bh, q]]
+            : [[0, 0, q], [L - tip, 0, q], [L, 0.6 * bh, q], [L - tip + 0.06, bh, q], [0, bh, q]];
+      let pts = base.map(([x, y, o]) => [Math.round(s * x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, o]);
       if (s < 0) pts = pts.reverse();
       F.part({ type: 'shape', name: `blade_${i + 1}`, plane: 'xy', points: pts, d: t, at: [x0, y0, 0] }, { kind: i === 0 ? 'shell' : 'lower', tier: 'medium', thin: t });
+      if (Lg === 'industrial') F.block(`flange_${i + 1}`, { w: L - SINK, h: 0.03, d: t + 0.02, at: [x0 + s * (L / 2 - SINK), y0 + bh - SINK, 0], kind: 'frame', tier: 'small' });
       const g = F.plate(`glyph_${i + 1}`, { face: 'front', c: [x0 + s * 0.42 * (L - tip), y0 + bh / 2, t / 2], size: [0.6 * (L - tip), 0.3 * bh], t: Math.max(0.003, F.proud), kind: 'light', tier: 'small' });
       if (g) glowStrength(F, g, 2.2);
     }
   } else { // board
-    const lw = { angular: 0.16, rounded: 0.2, industrial: 0.18, sleek: 0.1 }[F.language], ph = clamp(0.5 * H, 1.1, 2.2), capH = 0.08, top = H - capH, pb = top - ph;
-    for (const s of [-1, 1]) {
-      const x = s * (W / 2 + lw / 2), n = s < 0 ? 'l' : 'r';
-      slab(F, `foot_${n}`, { at: [x, 0, 0], w: lw + 0.12, d: 0.42, h: 0.06, kind: 'lower', tier: 'medium', r: 0.25 });
-      slab(F, `leg_${n}`, { at: [x, 0.06 - SINK, 0], w: lw, d: D + 0.06, h: top - 0.06 + SINK, kind: 'frame', r: F.language === 'sleek' ? 0.3 : 0.2 });
+    // the stand in the language: A-frame legs (angular), one central pedestal (rounded), braced square legs
+    // (industrial), one tube looped over the top (sleek)
+    const Lg = F.language, lw = { angular: 0.14, rounded: 0, industrial: 0.18, sleek: 0.08 }[Lg], ph = clamp(0.5 * H, 1.1, 2.2), capH = 0.08;
+    const top = Lg === 'sleek' ? H - lw : H - capH, pb = top - ph, band = ch.edge === 'band';
+    if (Lg === 'angular') for (const s of [-1, 1]) {
+      const a = 0.24, b = D / 2 + 0.02, rd = (z, y) => [Math.round(z * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, { r: 0.006 }];
+      F.part({ type: 'shape', name: `leg_${s < 0 ? 'l' : 'r'}`, plane: 'zy', points: [rd(-a, 0), rd(a, 0), rd(b, top), rd(-b, top)], d: lw, at: [s * (W / 2 + lw / 2), 0, 0] }, { kind: 'frame', tier: 'medium', thin: lw });
+    } else if (Lg === 'rounded') {
+      footing(F, 'foot', { at: [0, 0, 0], w: 0.56, d: 0.56, h: 0.08 });
+      F.oval('pedestal', { at: [0, 0.08 - SINK, 0], w: 0.26, d: 0.18, h: pb - 0.08 + 2 * SINK, r: 0.5, kind: 'frame', tier: 'medium' });
+    } else if (Lg === 'industrial') {
+      for (const s of [-1, 1]) {
+        const x = s * (W / 2 + lw / 2), n = s < 0 ? 'l' : 'r';
+        F.block(`foot_${n}`, { w: lw + 0.12, d: 0.42, h: 0.06, at: [x, 0, 0], kind: 'lower', tier: 'medium' });
+        F.block(`leg_${n}`, { w: lw, d: D + 0.06, h: top - 0.06 + SINK, at: [x, 0.06 - SINK, 0], kind: 'frame', tier: 'medium' });
+      }
+      F.block('stretcher', { w: W + 2 * SINK, h: 0.08, d: 0.08, at: [0, 0.4 * pb, 0], kind: 'frame', tier: 'small' });
+    } else {
+      // a round tube up from each foot and over the top, behind the board (the board's back rests on it)
+      const x = W / 2, zt = -(D / 2 + lw / 2) + SINK, fh = 0.05, y0 = fh + lw / 2 - SINK;
+      for (const s of [-1, 1]) footing(F, `foot_${s < 0 ? 'l' : 'r'}`, { at: [s * x, 0, zt], w: 0.2, h: fh });
+      bar(F, 'loop', { path: [[-x, y0, zt], [-x, top, zt], [x, top, zt], [x, y0, zt]], w: lw, h: lw, side: [0, 0, 1], fr: 0.15, kind: 'frame', tier: 'medium' });
+      if (band) F.plate('header', { face: 'front', c: [0, top - 0.06, D / 2], size: [0.9 * W, 0.07], t: 0.012, kind: 'control', tier: 'small' });
     }
-    F.block('panel', { w: W + 2 * SINK, h: ph, d: D, at: [0, pb, 0], kind: 'shell', tier: 'large' });
-    if (F.language === 'sleek' || F.language === 'angular') topCap(F, 'cap', { at: [0, top, 0], w: W + 2 * lw + 0.04, d: D + 0.1, h: 1.6 * capH, kind: ch.edge === 'band' ? 'control' : 'frame' });
-    else slab(F, 'cap', { at: [0, top, 0], w: W + 2 * lw + 0.04, d: D + 0.1, h: capH, kind: ch.edge === 'band' ? 'control' : 'frame', tier: 'medium', r: 0.3 });
+    F.block('panel', { w: W + (Lg === 'rounded' ? 0 : 2 * SINK), h: ph, d: D, at: [0, pb, 0], kind: 'shell', tier: 'large' });
+    if (Lg !== 'sleek') {
+      // the header cap over the board (and the legs), the accent when the edge is a band
+      const cw = Lg === 'rounded' ? W + 0.06 : W + 2 * lw + 0.04;
+      if (Lg === 'angular') topCap(F, 'cap', { at: [0, top, 0], w: cw, d: D + 0.1, h: 1.6 * capH, kind: band ? 'control' : 'frame' });
+      else slab(F, 'cap', { at: [0, top, 0], w: cw, d: D + 0.1, h: capH, kind: band ? 'control' : 'frame', tier: 'medium', r: 0.3 });
+    }
     const sw = 0.86 * W, sh = 0.7 * ph;
     F.pod('screen', { face: 'front', c: [0, pb + 0.55 * ph, D / 2], size: [sw, sh], t: 0.02, kind: 'frame', panel: 'light' });
     glowStrength(F, 'screen', 2.2);
@@ -147,7 +181,7 @@ function build(F, P, ch, X) {
 const wayfinding = {
   id: 'wayfinding',
   dress: 'sign',
-  version: 1,
+  version: 2,
   about: 'wayfinding and signage: totem with a lit screen, hanging sign, wall plaque, directional blade sign on a post, large display board; abstract lit glyph rows, no text',
   class: 'prop',
   drive: 'height',

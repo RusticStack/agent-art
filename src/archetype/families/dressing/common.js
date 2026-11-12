@@ -108,6 +108,18 @@ export function holoMark(F, name, { content = 'glyphs', seed = 1, strength = 2.2
   return name;
 }
 
+/** Warm white (about 3000 K): luminaires that light people and paving (cyan stays for holograms and accent strips). */
+export const WARM = '#ffdcaa';
+/**
+ * A lamp lens or a light under a roof: glowStrength with the emission tinted warm white (material
+ * emissive.color). The part keeps its role colour by day (the project palette); at night it glows warm.
+ */
+export function warmGlow(F, name, strength) {
+  const p = F.parts.find((q) => q.name === name);
+  if (p) p.material = { preset: 'emissive_panel', emissive: { strength, color: WARM } };
+  return name;
+}
+
 /** A thin glowing strip (a light line along an edge): a block of kind light at a strength. */
 export function strip(F, name, { w, h, d, at, strength = 2.5, tier = 'small' }) {
   const n = F.block(name, { w, h, d, at, kind: 'light', tier });

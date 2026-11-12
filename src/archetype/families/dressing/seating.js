@@ -94,14 +94,30 @@ function back(F, X) {
   F.part({ type: 'shape', name: 'back', plane: 'zy', points: [[z0, yb, 0.002], [z0 + bt, yb, 0.002], [z0 + bt - lean, yt, rt], [z0 - lean, yt, rt]].map(R), d: L - (F.language === 'rounded' ? 0.04 : 0), at: [cx, 0, 0] }, { kind: F.language === 'sleek' ? 'shell' : 'lower', tier: 'large', thin: bt });
 }
 
-/** Arm rests standing on the seat top at both ends. */
+/**
+ * Arm rests at both ends: two uprights standing on the seat top and a broad arm pad across them (the pad is the
+ * accent: a hand-sized surface people rest on). The pad in the language: a rounded / lens pill, a chamfered bar, a
+ * square bar.
+ */
 function arms(F, X) {
-  const { Ys, D, x0, x1, wb } = X, h = 0.22, w = Math.max(0.035, 0.9 * wb);
-  // (on a slatted seat the feet stand on the middle of slats 2 and 4, never over a gap)
+  const { Ys, D, x0, x1, wb } = X, h = 0.22, w = Math.max(0.03, 0.75 * wb), pw = 0.075, ph = 0.035;
+  // (on a slatted seat the uprights stand on the middle of slats 2 and 4, never over a gap)
   const sw = (D - 3 * 0.014) / 4, zs = F.language === 'industrial' ? [-D / 2 + 1 * (sw + 0.014) + sw / 2, -D / 2 + 3 * (sw + 0.014) + sw / 2] : [-0.22 * D, 0.36 * D];
-  for (const [s, x] of [[-1, x0 + 0.04 + w / 2], [1, x1 - 0.04 - w / 2]]) {
-    bar(F, `arm_${s < 0 ? 'l' : 'r'}`, { capStart: 'flat', capEnd: 'flat', path: [[x, Ys - SINK, zs[0]], [x, Ys + h, zs[0]], [x, Ys + h, zs[1]], [x, Ys - SINK, zs[1]]], w, h: w, fr: 0.06, kind: 'control', tier: 'medium' });
+  const pz0 = zs[0] - 0.05, pz1 = zs[1] + 0.07, pl = pz1 - pz0, pc = (pz0 + pz1) / 2;
+  for (const [s, x] of [[-1, x0 + 0.04 + pw / 2], [1, x1 - 0.04 - pw / 2]]) {
+    const n = `arm_${s < 0 ? 'l' : 'r'}`;
+    // one upright per arm (two each made the bench read noisy in the calm presets): under the pad's middle, or on
+    // slat 4 of a slatted seat
+    F.round(`${n}_post`, { from: [x, Ys - SINK, F.language === 'industrial' ? zs[1] : pc], axis: 'y', r: Math.max(w / 2, 0.022), len: h - ph + 2 * SINK, kind: 'frame', tier: 'small' });
+    if (F.language === 'rounded' || F.language === 'sleek') F.oval(n, { at: [x, Ys + h - ph, pc], w: pw, d: pl, h: ph, r: 0.48, kind: 'control', tier: 'medium' });
+    else if (F.language === 'angular') F.part({ type: 'shape', name: n, plane: 'zy', points: [[pz0, 0], [pz1, 0], [pz1, 0.6 * ph], [pz1 - 0.04, ph], [pz0, ph]].map(([zz, yy]) => [R4(zz), R4(yy), { r: 0.004 }]), d: pw, at: [x, Ys + h - ph, 0] }, { kind: 'control', tier: 'medium', thin: ph });
+    else F.block(n, { w: pw, h: ph, d: pl, at: [x, Ys + h - ph, pc], kind: 'control', tier: 'medium' });
   }
+}
+/** Accent end caps on a straight seat's two ends (a plate over each end face of the seat section). */
+function endCaps(F, X) {
+  const { D, t, yu, x0, x1 } = X;
+  for (const [s, x] of [[-1, x0], [1, x1]]) F.plate(`end_cap_${s < 0 ? 'l' : 'r'}`, { face: s < 0 ? 'left' : 'right', c: [x, yu + t / 2, 0], size: [0.8 * D, 0.7 * t], t: 0.008, kind: 'control', tier: 'small', claim: false });
 }
 
 /** The glowing strip under the seat's front edge (night: the bench floats on light). */
@@ -117,25 +133,32 @@ function underGlow(F, X, x0 = X.x0, x1 = X.x1, z = X.D / 2 - 0.025, y = X.yu) {
   if (n) glowStrength(F, n, 2.4);
 }
 
-/** Planter boxes at the ends with a shrub each. */
+/** Planter boxes at the ends: the box, an accent band round it under the rim, the rim, a low soil mound and a socket for real planting. */
 function planters(F, X) {
-  const { L, PL, ends, Ys } = X, h = Ys + 0.14, d = Math.max(X.D + 0.08, PL * 0.9);
+  // the box's height over the seat is the language: a tall tub (rounded), a mid box (industrial), a low box (angular, sleek)
+  const { L, PL, ends, Ys } = X, h = Ys + ({ angular: 0.14, rounded: 0.36, industrial: 0.28, sleek: 0.16 }[F.language] ?? 0.14), d = Math.max(X.D + 0.08, PL * 0.9), bandH = 0.06, rimH = 0.04, hb = h - bandH - rimH;
   const at = ends === 2 ? [-1, 1] : [1];
+  const box = (n, cx, y0, hh, grow, kind, tier) => {
+    const w = PL + grow, dd = d + grow;
+    if (F.language === 'rounded') return F.oval(n, { at: [cx, y0, 0], w, d: dd, h: hh, r: 0.42, kind, tier });
+    if (F.language === 'sleek') return F.oval(n, { at: [cx, y0, 0], w, d: dd, h: hh, r: 0.22, kind, tier });
+    // (a thin chamfered extrusion reads razor sharp: the angular band and rim are bevelled blocks)
+    if (F.language === 'industrial' || hh < 0.12) return F.block(n, { w, h: hh, d: dd, at: [cx, y0, 0], kind, tier });
+    return F.part({ type: 'shape', name: n, plane: 'xz', points: [[-w / 2, -dd / 2], [w / 2, -dd / 2], [w / 2, dd / 2], [-w / 2, dd / 2]].map(([x, z]) => [R4(x), R4(z), { chamfer: 0.06 }]), d: hh, at: [cx, y0, 0] }, { kind, tier, thin: Math.min(w, hh) });
+  };
   for (const s of at) {
     const cx = s * (L / 2 - PL / 2), n = `planter_${s < 0 ? 'l' : 'r'}`;
-    if (F.language === 'rounded') F.oval(n, { at: [cx, 0, 0], w: PL, d, h, r: 0.42, kind: 'shell', tier: 'large' });
-    else if (F.language === 'sleek') F.oval(n, { at: [cx, 0, 0], w: PL, d, h, r: 0.22, kind: 'shell', tier: 'large' });
-    else if (F.language === 'industrial') F.block(n, { w: PL, h, d, at: [cx, 0, 0], kind: 'shell', tier: 'large', insets: [{ face: 'front', rect: [0.04, 0.05, PL - 0.08, h - 0.16], depth: 0.012 }] });
-    else F.part({ type: 'shape', name: n, plane: 'xz', points: [[-PL / 2, -d / 2], [PL / 2, -d / 2], [PL / 2, d / 2], [-PL / 2, d / 2]].map(([x, z]) => [R4(x), R4(z), { chamfer: 0.06 }]), d: h, at: [cx, 0, 0] }, { kind: 'shell', tier: 'large', thin: PL });
-    // a clipped topiary dome on it (leaf green); in a styled project a low soil mound in the dark role instead
-    // (the style check judges plant colours only on plant parts, and plant parts read razor sharp in a prop:
-    // scatter real plants into the planter in the scene)
-    const r = 0.38 * Math.min(PL, d), styled = !!F.style?.styled;
-    const n2 = F.dome(`topiary_${s < 0 ? 'l' : 'r'}`, { at: [cx, h - SINK, 0], r: styled ? 0.46 * Math.min(PL, d) : r, h: styled ? 0.18 * r : (F.language === 'sleek' ? 1.6 : F.language === 'angular' ? 0.8 : 1.1) * r, kind: styled ? 'recess' : 'shell', tier: 'large', sides: F.language === 'angular' || F.language === 'industrial' ? 10 : null });
-    if (!styled) { const p = F.parts.find((q) => q.name === n2); p.color = '#5f9e4a'; p.material = { metal: 0, rough: 0.85 }; }
+    // the box, the accent band (the planting's frame), the rim; the planting itself is placed by the scene at the
+    // socket "planting" (art_asset dress puts real potted plants or shrubs there: plant parts inside a prop read
+    // razor sharp and off palette), a low soil mound shows meanwhile
+    box(n, cx, 0, hb, 0, 'shell', 'large');
+    box(`${n}_band`, cx, hb - SINK, bandH + SINK, 0.02, 'control', 'small');
+    box(`${n}_rim`, cx, hb + bandH - SINK, rimH + SINK, 0.03, 'shell', 'small');
+    const r = 0.44 * Math.min(PL, d);
+    F.dome(`soil_${s < 0 ? 'l' : 'r'}`, { at: [cx, h - SINK, 0], r, h: 0.16 * r, kind: 'recess', tier: 'medium' });
+    F.socket(s > 0 ? 'planting' : 'planting_l', [R4(cx), R4(h + 0.16 * r - 0.02), 0], [0, 1, 0]);
   }
 }
-
 /** A curved (annular sector) outline in xz: radius rIn..rOut, angle -th/2..th/2, arc centre at [0, R]. */
 function sector(R0, rIn, rOut, th, n = 16) {
   const p = (phi, r) => [R4(r * Math.sin(phi)), R4(R0 - r * Math.cos(phi))];
@@ -148,8 +171,10 @@ function sector(R0, rIn, rOut, th, n = 16) {
 function curved(F, P, ch, X) {
   const { R: R0, D, t, yu, theta, wb, a } = X, rIn = R0 - D / 2, rOut = R0 + D / 2;
   const corner = F.language === 'rounded' ? 0.4 * t : F.language === 'sleek' ? 0.06 : 0.02;
+  // (the arc's facets: an angular bench is a few straight runs, the others a smooth arc)
+  const NF = F.language === 'angular' ? 4 : Math.round(clamp(theta / 0.16, 5, 10));
   const mk = (name, r0, r1, kind = 'shell') => {
-    const pts = sector(R0, r0, r1, theta, Math.round(clamp(theta / 0.16, 5, 10))).map(([x, z], i, A) => (i === 0 || i === A.length / 2 - 1 || i === A.length / 2 || i === A.length - 1 ? [x, z, { r: corner }] : [x, z]));
+    const pts = sector(R0, r0, r1, theta, NF).map(([x, z], i, A) => (i === 0 || i === A.length / 2 - 1 || i === A.length / 2 || i === A.length - 1 ? [x, z, { r: corner }] : [x, z]));
     return F.part({ type: 'shape', name, plane: 'xz', points: pts, d: t, at: [0, yu, 0] }, { kind, tier: 'large', thin: Math.min(t, r1 - r0) });
   };
   if (F.language === 'industrial') { const g = 0.014, n = 3, sw = (D - (n - 1) * g) / n; for (let i = 0; i < n; i++) mk(`seat_plank_${i + 1}`, rIn + i * (sw + g), rIn + i * (sw + g) + sw); }
@@ -173,7 +198,7 @@ function curved(F, P, ch, X) {
   });
   if (ch.glow === 'underlight') {
     // a round glowing rod along the arc under the outer edge (its top touching the seat underside)
-    const rr = rOut - 0.03, h = 0.014, th = 0.86 * theta;
+    const rr = rOut * Math.cos(theta / (2 * NF)) - 0.03, h = 0.014, th = 0.86 * theta;
     const path = Array.from({ length: 9 }, (_, i) => { const phi = -th / 2 + (th * i) / 8; return [R4(rr * Math.sin(phi)), R4(yu - h / 2 + SINK), R4(R0 - rr * Math.cos(phi))]; });
     glowStrength(F, bar(F, 'glow_strip', { path, w: h, h: 0.022, side: [0, 1, 0], fr: 0.5, kind: 'light', tier: 'small' }), 2.4);
   }
@@ -216,6 +241,7 @@ function build(F, P, ch, X) {
   straightSupports(F, P, ch, X);
   if (ch.type === 'straight') back(F, X);
   if (ch.arms === 'ends' && ['straight', 'backless', 'lounge'].includes(ch.type)) arms(F, X);
+  else if (ch.type === 'straight' || ch.type === 'backless') endCaps(F, X);
   if (ch.glow === 'underlight') underGlow(F, X);
   F.socket('seat', [0, X.Ys, 0], [0, 1, 0]);
 }
@@ -224,12 +250,12 @@ const NOT_WALL = { type: ['seat_wall'] };
 export default [{
   id: 'bench',
   dress: 'seating',
-  version: 1,
+  version: 2,
   about: 'bench and seating: straight with a back, curved along an arc, backless, between planters, a reclined lounge seat or a seat wall; seat 0.42-0.48 m, people face +z',
   class: 'prop',
   drive: 'length',
   slots: {
-    type: { decide: 'required', about: 'the seat form', options: { straight: 'bench with a back', curved: 'backless bench following an arc (radius)', backless: 'backless bench', planter_end: 'backless bench between planter boxes with shrubs', lounge: 'one bent shell reclined 22 degrees', seat_wall: 'low wall with a seat cap' } },
+    type: { decide: 'required', about: 'the seat form', options: { straight: 'bench with a back', curved: 'backless bench following an arc (radius)', backless: 'backless bench', planter_end: 'backless bench between planter boxes (sockets "planting" and "planting_l" on the soil tops for plants)', lounge: 'one bent shell reclined 22 degrees', seat_wall: 'low wall with a seat cap' } },
     support: { decide: 'free', about: 'what holds the seat', options: { legs: { about: 'leg frames', excludes: NOT_WALL }, plinth: 'a solid plinth (the wall of a seat wall)', cantilever: { about: 'C frames', excludes: NOT_WALL }, sled: { about: 'closed sled loops', excludes: NOT_WALL } } },
     arms: { decide: 'free', about: 'arm rests', options: { none: 'no arms', ends: { about: 'arm rests at both ends', excludes: { type: ['curved', 'planter_end', 'seat_wall'] } } } },
     glow: { decide: 'free', about: 'light under the seat', options: { underlight: 'a glowing strip under the front edge', none: 'unlit' } },

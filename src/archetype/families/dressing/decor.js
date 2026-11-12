@@ -17,6 +17,8 @@ const R4 = (v) => Math.round(v * 1e4) / 1e4;
 /** Half the post's x extent (a lens post is slimmer across x). */
 const halfX = (F, w) => (POST[F.language] === 'lens' ? 0.35 * w : w / 2);
 const LIGHT = '#bff4ff';
+/** Warm white (about 3000 K) for luminaires that light people and paving; cyan stays for holograms. */
+const WARM = '#ffdcaa';
 
 /**
  * A flat-topped slab (plinth, body, base) w (x) by d (z), h tall from at: round -> a turned drum (fillet rim);
@@ -56,32 +58,84 @@ function plinth(F, ch, X, w, h) {
   if (ch.accent === 'glow') glowStrength(F, n, 2.4);
   return h + t;
 }
+/** A closed outline of n points round [cx, cy] in a vertical plane (the language's ring shape). -> [[u, v]] */
+function ringOutline(F, R, cx, cy) {
+  const L = F.language;
+  // angular: a hexagon standing on a corner; industrial: a square on a corner (a diamond); sleek: a tall ellipse; rounded: a circle
+  const n = L === 'angular' ? 6 : L === 'industrial' ? 4 : 8, sx = L === 'sleek' ? 0.62 : 1;
+  return Array.from({ length: n }, (_, j) => { const a = (2 * Math.PI * j) / n; return [R4(cx + sx * R * Math.sin(a)), R4(cy - R * Math.cos(a))]; });
+}
+/** The sculpture's plinth light: a warm lens set in the plinth top at the front, a spot aimed up at the piece. */
+function plinthLight(F, w, y) {
+  const z = 0.46 * w;
+  glowStrength(F, F.block('uplight', { w: 0.12, h: 0.02, d: 0.04, at: [0, y - SINK, z], kind: 'light', tier: 'small' }), 2.6);
+  F.part({ type: 'light', name: 'uplight_lamp', kind: 'spot', at: [0, y + 0.04, z], dir: [0, 1, -0.45], cone: 40, color: WARM, intensity: 0.8, range: 5 }, { kind: 'light', tier: 'small' });
+}
 function sculpture(F, ch, X) {
-  const { H, ws } = X, k = lw(F);
-  const yT = plinth(F, ch, X, ws * 0.8 * lw(F), X.plinthH * (F.language === 'sleek' ? 0.7 : F.language === 'industrial' ? 1.3 : 1)), hs = H - yT, pw = 0.42 * ws * 0.8 * lw(F); // the piece stands within the accent disc
+  const { H, ws } = X, k = lw(F), L = F.language;
+  const w = ws * 0.8 * k, ph = X.plinthH * (L === 'sleek' ? 0.7 : L === 'industrial' ? 1.3 : 1);
+  const yT = plinth(F, ch, X, w, ph), hs = H - yT, r0 = 0.42 * w; // the piece stands within the accent disc (radius r0)
+  plinthLight(F, w, ph);
   if (ch.motif === 'ring') {
-    // two upright rings side by side (front one larger): a gate-like abstract
+    // two upright rings in the language's outline, the second smaller and turned across the first: an open gate
     const t = clamp(0.05 * hs, 0.04, 0.09) * k, d = clamp(0.06 * hs, 0.05, 0.12);
-    for (const [i, R0, z] of [[1, 0.46 * hs, 0.22 * pw], [2, 0.32 * hs, -0.3 * pw]]) {
-      const R = R0 - t / 2, cy = yT + R + t / 2 - SINK;
-      const pts = Array.from({ length: 24 }, (_, j) => { const a = (2 * Math.PI * j) / 24; return [R4(R * Math.sin(a)), R4(cy - R * Math.cos(a)), R4(z)]; });
-      F.sweep(`ring_${i}`, { path: pts, closed: true, w: d, h: t, side: [0, 0, 1], fr: 0.01, kind: i === 1 ? 'shell' : 'frame', tier: 'large' });
+    for (const [i, R0, z, yaw] of [[1, 0.46 * hs, 0.35 * r0, 0], [2, 0.3 * hs, -0.6 * r0, L === 'sleek' ? 26 : 20]]) {
+      const R = R0 - t / 2, c = Math.cos((yaw * Math.PI) / 180), s = Math.sin((yaw * Math.PI) / 180);
+      const fr = (L === 'rounded' ? 0.36 : L === 'sleek' ? 0.24 : 0.12) * R;
+      // (the fillet lifts the bottom corner off its vertex by fr (1 / sin(half the corner angle) - 1): the ring sits down by that)
+      const o = ringOutline(F, R, 0, 0), half = Math.atan2(Math.abs(o[1][0] - o[0][0]), Math.abs(o[1][1] - o[0][1])), lift = fr * (1 / Math.sin(half) - 1);
+      const cy = yT + R + t / 2 - SINK - lift;
+      const pts = ringOutline(F, R, 0, cy).map(([u, v]) => [R4(u * c), v, R4(z - u * s)]);
+      F.sweep(`ring_${i}`, { path: pts, closed: true, w: d, h: t, side: [R4(s), 0, R4(c)], fr, kind: i === 1 ? 'shell' : 'frame', tier: 'large' });
     }
   } else if (ch.motif === 'ribbon') {
-    // a ribbon rising in an S and curling over: wide across x, thin in its bending plane (it bends like a strip)
-    const h = clamp(0.035 * hs, 0.03, 0.06) * k, w = Math.min(0.85 * pw, 0.3 * hs);
-    bar(F, 'ribbon', { capStart: 'flat', path: [[0, yT - SINK, 0], [0, yT + 0.2 * hs, 0], [0, yT + 0.45 * hs, 0.32 * ws], [0, yT + 0.72 * hs, -0.25 * ws], [0, yT + 0.98 * hs, 0.3 * ws]], w, h, fr: 0.3 * hs, kind: 'shell', tier: 'large' });
-  } else {
-    // a stack of three tilted blocks, each turned on the one below and a little smaller
-    let y = yT - SINK, s = 1.5 * pw;
-    for (let i = 0; i < 3; i++) {
-      const h = (hs / 3) * (i === 2 ? 1.1 : 0.9), yaw = [12, -28, 20][i] * (F.language === 'sleek' ? 1.6 : 1);
-      const pts = F.language === 'rounded' || F.language === 'sleek'
-        ? [[-s / 2, -s / 2], [s / 2, -s / 2], [s / 2, s / 2], [-s / 2, s / 2]].map(([u, v]) => [R4(u), R4(v), { r: R4(0.3 * s) }])
-        : chamferRect(s, 0.7 * s, F.language === 'angular' ? 0.3 : 0.06, Math.max(0.002, 0.02 * s));
-      F.part({ type: 'shape', name: `block_${i + 1}`, plane: 'xz', points: pts, d: h, at: [0, y, 0], rotate: [0, yaw, 0] }, { kind: i === 1 ? 'frame' : 'shell', tier: 'large', thin: Math.min(h, 0.7 * s) });
-      y += h - SINK; s *= 0.68;
+    // a ribbon rising off the plinth: a folded zigzag (angular), a curl that loops back (rounded), a stepped
+    // strap (industrial), a tall leaning flame (sleek); wide across x, thin in its bending plane
+    const h = clamp(0.035 * hs, 0.03, 0.06) * k, wr = Math.min(0.85 * r0 * 2, 0.3 * hs), y0 = yT - SINK, a = 0.32 * ws;
+    const P = {
+      angular: [[0, y0, 0], [0, yT + 0.25 * hs, 0], [0, yT + 0.42 * hs, a], [0, yT + 0.62 * hs, -0.6 * a], [0, yT + 0.8 * hs, a], [0, yT + 0.98 * hs, -0.2 * a]],
+      rounded: [[0, y0, 0], [0, yT + 0.3 * hs, 0], [0, yT + 0.62 * hs, 1.1 * a], [0, yT + 0.95 * hs, 0.2 * a], [0, yT + 0.72 * hs, -0.7 * a], [0, yT + 0.5 * hs, -0.2 * a]],
+      industrial: [[0, y0, 0], [0, yT + 0.35 * hs, 0], [0, yT + 0.35 * hs, 0.8 * a], [0, yT + 0.68 * hs, 0.8 * a], [0, yT + 0.68 * hs, -0.6 * a], [0, yT + 0.98 * hs, -0.6 * a]],
+      sleek: [[0, y0, 0], [0, yT + 0.3 * hs, 0.15 * a], [0, yT + 0.65 * hs, 0.75 * a], [0, yT + 0.98 * hs, 1.5 * a]],
+    }[L] ?? [];
+    bar(F, 'ribbon', { capStart: 'flat', path: P, w: wr, h, fr: L === 'angular' || L === 'industrial' ? 0.06 * hs : 0.28 * hs, kind: 'shell', tier: 'large' });
+  } else if (ch.motif === 'stack') {
+    // a twisted stack: slabs turning a little more on each one below (angular triangles, rounded pebbles set
+    // off-centre, industrial plates on spacers, sleek thin lenses turning fast)
+    const n = L === 'industrial' ? 4 : 6, gap = L === 'industrial' ? 0.35 : 0, step = hs / (n + gap * (n - 1));
+    let y = yT - SINK, s = 2 * r0 * (L === 'sleek' ? 1.3 : L === 'industrial' ? 0.92 : 1.1);
+    for (let i = 0; i < n; i++) {
+      const hh = step * (L === 'sleek' ? 0.55 : 1), yaw = (L === 'sleek' ? 26 : L === 'angular' ? 20 : 14) * i, dx = L === 'rounded' ? R4((i % 2 ? 1 : -1) * 0.08 * s) : 0;
+      const nm = `block_${i + 1}`, kind = i % 2 ? 'frame' : 'shell';
+      if (L === 'sleek' || L === 'rounded') {
+        // (an oval part: its rims take the bevel a shape's caps do not)
+        F.oval(nm, { at: [dx, y, 0], w: s, d: (L === 'sleek' ? 0.26 : 0.8) * s, h: hh, r: 0.48, kind, tier: 'large' });
+        F.parts[F.parts.length - 1].rotate = [0, yaw, 0];
+      } else {
+        const sh = L === 'angular' ? [[0, -0.6 * s], [0.52 * s, 0.3 * s], [-0.52 * s, 0.3 * s]].map(([u, v]) => [R4(u), R4(v), { r: R4(0.06 * s) }]) : chamferRect(s, s, 0.05, Math.max(0.002, 0.02 * s));
+        F.part({ type: 'shape', name: nm, plane: 'xz', points: sh, d: hh, at: [dx, y, 0], rotate: [0, yaw, 0] }, { kind, tier: 'large', thin: hh });
+      }
+      y += hh - SINK;
+      if (L === 'sleek' && i + 1 < n) { F.round(`spine_${i + 1}`, { from: [0, y, 0], axis: 'y', r: 0.06 * s, len: step * 0.45 + 2 * SINK, kind: 'frame', tier: 'small' }); y += step * 0.45; }
+      if (gap && i + 1 < n) { F.round(`spacer_${i + 1}`, { from: [0, y, 0], axis: 'y', r: 0.12 * s, len: gap * step + 2 * SINK, kind: 'frame', tier: 'small' }); y += gap * step; }
+      s *= L === 'sleek' ? 0.92 : 0.84;
     }
+  } else {
+    // fins: blades standing round the centre at rising heights (angular sharp spikes, rounded leaves, industrial
+    // stepped plates, sleek crescents)
+    const n = L === 'industrial' ? 4 : L === 'sleek' ? 3 : 5, t = clamp(0.03 * hs, 0.03, 0.05) * k;
+    for (let i = 0; i < n; i++) {
+      const hh = hs * (0.55 + 0.45 * ((i * 3) % n) / Math.max(1, n - 1)), wf = r0 * (L === 'sleek' ? 1.1 : 0.95), yaw = (360 * i) / n;
+      const prof = {
+        angular: [[0, 0], [wf, 0], [0.25 * wf, hh], [0, hh]],
+        rounded: [[0, 0, { r: 0.4 * wf }], [wf, 0.15 * hh, { r: 0.8 * wf }], [0.3 * wf, hh, { r: 0.3 * wf }], [0, hh]],
+        industrial: [[0, 0], [wf, 0], [wf, 0.55 * hh], [0.5 * wf, 0.55 * hh], [0.5 * wf, hh], [0, hh]],
+        sleek: [[0, 0], [0.8 * wf, 0, { r: 0.2 * wf }], [1.3 * wf, 0.6 * hh, { r: 0.6 * wf }], [0.9 * wf, hh], [0.5 * wf, 0.55 * hh, { r: 0.4 * wf }], [0, 0.15 * hh]],
+      }[L] ?? [];
+      const hr = 0.18 * r0 - SINK, pts = prof.map(([u, v, o]) => [R4(u + hr), R4(v), o ?? { r: 0.004 }]);
+      F.part({ type: 'shape', name: `fin_${i + 1}`, plane: 'xy', points: pts, d: t, at: [0, yT - SINK, 0], rotate: [0, R4(yaw), 0] }, { kind: i % 2 ? 'frame' : 'shell', tier: 'large', thin: t });
+    }
+    F.round('fin_hub', { from: [0, yT - SINK, 0], axis: 'y', r: 0.18 * r0, len: 0.4 * hs, kind: 'control', tier: 'medium' });
   }
 }
 function mast(F, ch, X, flag) {
@@ -92,15 +146,19 @@ function mast(F, ch, X, flag) {
     const top = H - finH;
     post(F, 'pole', { base: [0, 0.05 - SINK, 0], h: top - 0.05 + 2 * SINK, w: p, kind: 'frame' });
     hood(F, 'finial', { at: [0, top + SINK, 0], w: 1.6 * p, h: finH, top: 0.3, kind: 'control' });
-    // the flag on the pole's +x side, hanging from just under the finial (its back edge seated on the pole)
-    const fw = clamp(0.32 * H, 1, 2) * (F.language === 'sleek' ? 1.15 : 1), fh = 0.62 * fw, t = 0.018, x0 = halfX(F, p) - SINK, y0 = top - 0.04 - fh;
-    if (ch.motif === 'ribbon') { // a swallowtail
-      const pts = [[0, 0], [fw, 0], [0.72 * fw, 0.5 * fh], [fw, fh], [0, fh]].map(([x, y]) => [R4(x), R4(y), { r: 0.01 }]);
-      F.part({ type: 'shape', name: 'flag', plane: 'xy', points: pts, d: t, at: [x0, y0, 0] }, { kind: 'shell', tier: 'large', thin: t });
-    } else {
-      F.block('flag', { w: fw, h: fh, d: t, at: [x0 + fw / 2, y0, 0], kind: 'shell', tier: 'large' });
-      if (ch.motif === 'stack') for (const s of [-1, 1]) F.plate(`stripe_${s < 0 ? 'b' : 'f'}`, { face: s < 0 ? 'back' : 'front', c: [x0 + 0.55 * fw, y0 + 0.5 * fh, s * t / 2], size: [0.8 * fw, 0.1 * fh], t: 0.004, kind: 'control', tier: 'medium' });
-    }
+    // the flag on the pole's +x side, hanging from just under the finial (its back edge seated on the pole), waving:
+    // a cloth swept along a wave that grows away from the pole and droops at the fly end. The language: sharp folds
+    // (angular), a long soft wave (rounded), a stiff short flag (industrial), a long thin pennant (sleek)
+    const L = F.language, fw = clamp(0.32 * H, 1, 2) * (L === 'sleek' ? 1.3 : L === 'industrial' ? 0.85 : 1), fh = (L === 'sleek' ? 0.42 : L === 'industrial' ? 0.7 : 0.62) * fw, t = Math.max(0.03, 0.032 * fw), x0 = halfX(F, p) - SINK + t / 2, y0 = top - 0.04 - fh; // (the round cap reaches t / 2 back into the pole)
+    const amp = ({ angular: 0.1, rounded: 0.08, industrial: 0.03, sleek: 0.12 }[L] ?? 0.08) * fw, fr = L === 'angular' && ch.motif !== 'stack' ? 0.06 * fw : 0.3 * fw, droop = (L === 'industrial' ? 0.02 : 0.08) * fh;
+    const at = (u) => [R4(x0 + fw * u), R4(-droop * u * u), R4(amp * Math.sin(u * Math.PI * 1.5) * u)];
+    const cloth = (n, u0, u1, yb, h, kind) => bar(F, n, { path: Array.from({ length: 5 }, (_, i) => { const [x, dy, z] = at(u0 + ((u1 - u0) * i) / 4); return [x, R4(yb + h / 2 + dy), z]; }), w: h, h: t, side: [0, 1, 0], fr, kind, tier: 'large' });
+    if (ch.motif === 'ribbon') { // a split pennant: two streamers from the pole, the lower one shorter
+      cloth('flag', 0, 1, y0 + 0.54 * fh, 0.46 * fh, 'shell');
+      cloth('flag_lower', 0, 0.8, y0, 0.46 * fh, 'frame');
+    } else if (ch.motif === 'stack') { // three bands, the middle one the accent
+      for (const [i, n, kind] of [[0, 'flag', 'shell'], [1, 'stripe', 'control'], [2, 'flag_top', 'shell']]) cloth(n, 0, 1, y0 + (i * fh) / 3 + 0.012, fh / 3 - 0.024, kind); // (a slit between the bands: touching edges graze)
+    } else cloth('flag', 0, 1, y0, fh, 'shell');
     return;
   }
   // banner mast: an arm across the top (both ways for two banners), banners hanging under it
@@ -114,12 +172,23 @@ function mast(F, ch, X, flag) {
   const two = ch.motif === 'ring', zs = two ? [-1, 1] : [1];
   const end = reach + 0.08, back = two ? -end : -0.5 * p;
   bar(F, 'arm', { path: [[0, top + bt / 2, back], [0, top + bt / 2, end]], w: bt, h: bt, kind: 'frame' });
-  const bw = reach - 0.5 * p - 0.08, bh = clamp(0.42 * H, 1.4, 3), t = 0.02;
+  hood(F, 'finial', { at: [0, top + bt - SINK, 0], w: 1.4 * p, h: clamp(0.02 * H, 0.06, 0.12), top: 0.35, kind: 'control', tier: 'small' });
+  const bw = reach - 0.5 * p - 0.08, bh = clamp(0.42 * H, 1.4, 3), t = 0.03, L = F.language;
   for (const s of zs) {
     const zc = s * (0.5 * p + 0.06 + bw / 2), n = `banner${two ? (s < 0 ? '_b' : '_f') : ''}`;
-    F.block(n, { w: t, h: bh, d: bw, at: [0, top + SINK - bh, zc], kind: 'shell', tier: 'large' });
-    if (ch.motif === 'ribbon') F.block(`${n}_weight`, { w: 0.04, h: 0.03, d: bw, at: [0, top + SINK - bh - 0.03 + SINK, zc], kind: 'frame', tier: 'small' });
-    for (const sx of [-1, 1]) F.plate(`${n}_mark_${sx < 0 ? 'l' : 'r'}`, { face: sx < 0 ? 'left' : 'right', c: [sx * t / 2, top - 0.3 * bh, zc], size: [0.6 * bw, 0.05 * bh], t: 0.004, kind: 'control', tier: 'small' });
+    if (L === 'industrial') {
+      // a stiff banner: a flat sheet with a weight bar and two marks
+      F.block(n, { w: t, h: bh, d: bw, at: [0, top + SINK - bh, zc], kind: 'shell', tier: 'large' });
+      F.block(`${n}_weight`, { w: 0.05, h: 0.04, d: bw, at: [0, top + SINK - bh - 0.04 + SINK, zc], kind: 'frame', tier: 'small' });
+      for (const sx of [-1, 1]) F.plate(`${n}_mark_${sx < 0 ? 'l' : 'r'}`, { face: sx < 0 ? 'left' : 'right', c: [sx * t / 2, top - 0.3 * bh, zc], size: [0.6 * bw, 0.05 * bh], t: 0.004, kind: 'control', tier: 'small' });
+      continue;
+    }
+    // a cloth banner hanging from the arm and bellying out in the wind (sleek: a sail sweeping out at the foot);
+    // its foot weighted by a bar (ribbon) or free
+    const b = ({ angular: 0.06, rounded: 0.1, sleek: 0.1 }[L] ?? 0.08) * bh, y1 = top + SINK - t / 2; // (the round cap reaches t / 2 up into the arm)
+    const path = L === 'sleek' ? [[0, y1, zc], [0.2 * b, y1 - 0.45 * bh, zc], [b, y1 - 0.8 * bh, zc], [2 * b, y1 - bh, zc]] : L === 'angular' ? [[0, y1, zc], [b, y1 - 0.35 * bh, zc], [0.2 * b, y1 - 0.7 * bh, zc], [b, y1 - bh, zc]] : [[0, y1, zc], [b, y1 - 0.5 * bh, zc], [0, y1 - bh, zc]];
+    bar(F, n, { path: path.map((q) => q.map(R4)), w: bw, h: t, side: [0, 0, 1], fr: L === 'angular' ? 0.12 * bh : 0.5 * bh, kind: 'shell', tier: 'large' });
+    if (ch.motif === 'ribbon') { const e = path[path.length - 1]; bar(F, `${n}_weight`, { path: [[e[0], R4(e[1] - t / 2 - 0.02 + SINK), R4(zc - bw / 2)], [e[0], R4(e[1] - t / 2 - 0.02 + SINK), R4(zc + bw / 2)]], w: 0.04, h: 0.04, side: [0, 1, 0], kind: 'frame', tier: 'small' }); }
   }
 }
 function dataPillar(F, ch, X) {
@@ -149,18 +218,18 @@ function dataPillar(F, ch, X) {
     F.pod('screen', { face: 'front', c: [0, ch.motif === 'ribbon' ? baseH + 0.2 + b / 2 : yc, d / 2], size: [ch.motif === 'ribbon' ? 0.6 * a : a, b], t: 0.012, kind: 'frame', panel: 'light' });
     glowStrength(F, 'screen', 2.2);
   }
-  F.part({ type: 'light', name: 'pillar_glow', kind: 'point', at: [0, yc, d / 2 + 0.3], color: LIGHT, intensity: 0.4, range: 4 }, { kind: 'light', tier: 'small' });
+  F.part({ type: 'light', name: 'pillar_glow', kind: 'point', at: [0, yc, d / 2 + 0.3], color: WARM, intensity: 0.4, range: 4 }, { kind: 'light', tier: 'small' });
 }
 const decor = {
   id: 'decor',
   dress: 'decor',
-  version: 1,
+  version: 2,
   about: 'plaza decor: an abstract sculpture on a plinth, a banner mast, a flag, a clock / data pillar with light bands',
   class: 'prop',
   drive: 'height',
   slots: {
     type: { decide: 'required', about: 'the piece', options: { sculpture: 'abstract sculpture on a plinth (1.6-3.5 m)', banner_mast: 'mast with hanging banners (3.5-7 m)', flag: 'flag pole (3-6 m)', data_pillar: 'clock / data pillar with light bands (1.8-3.2 m)' } },
-    motif: { decide: 'free', about: 'the form: sculpture rings | ribbon | tilted stack; banners two | one weighted | one with a pole band; flag plain | swallowtail | striped; pillar dial | data strip | two bands and a screen', options: { ring: 'rings / two banners / plain flag / round dial', ribbon: 'ribbon / weighted banner / swallowtail / data strip', stack: 'tilted stack / banner and band / striped flag / two bands and a screen' } },
+    motif: { decide: 'free', about: 'the form: sculpture rings | ribbon | twisted stack | fins; banners two | one weighted | one with a pole band; flag plain | swallowtail | striped; pillar dial | data strip | two bands and a screen', options: { ring: 'rings / two banners / plain flag / round dial', ribbon: 'ribbon / weighted banner / swallowtail / data strip', stack: 'twisted stack / banner and band / striped flag / two bands and a screen', fin: { about: 'a crown of fins (sculpture)', needs: { type: ['sculpture'] } } } },
     base: { decide: 'free', about: 'the plinth (sculpture)', options: { block: 'a block in the language', drum: 'a turned drum', stepped: 'two steps' } },
     accent: { decide: 'free', about: 'between plinth and piece (sculpture)', options: { glow: 'a light ring', band: 'an accent band', none: 'nothing' } },
   },
@@ -204,11 +273,21 @@ function padBuild(F, P, ch, X) {
   }
   if (ch.type === 'marking') {
     // a marking set on a dark mat: chevrons (ribbed), dashes (panelled) or corner brackets (banded)
-    const L = S, Wm = clamp(0.25 * S, 0.5, 1.4) * k * lp.w, mt = 0.012, t = 0.004;
-    if (F.language === 'industrial') F.block('mat', { w: Wm, h: mt, d: L, at: [0, 0, 0], kind: 'recess', tier: 'large' });
-    else F.part({ type: 'shape', name: 'mat', plane: 'xz', points: F.language === 'angular' ? chamferRect(Wm, L, 0.1, 0.004) : [[-Wm / 2, -L / 2], [Wm / 2, -L / 2], [Wm / 2, L / 2], [-Wm / 2, L / 2]].map(([x, z]) => [R4(x), R4(z), { r: R4((F.language === 'sleek' ? 0.2 : 0.1) * Wm) }]), d: mt, at: [0, 0, 0] }, { kind: 'recess', tier: 'large', thin: mt });
+    // the mat's section in the language: a plain mat with edge ticks (angular), studs along both edges (rounded),
+    // kerbs standing beside both long edges (industrial), a mat raised on a wider base plate (sleek)
+    const L = S, Wm = clamp(0.25 * S, 0.5, 1.4) * k * lp.w, mt0 = 0.012, t = 0.004, Lg = F.language, mb = Lg === 'sleek' ? 0.012 : 0, mt = mb + mt0;
+    const matPts = (w, l, rr) => [[-w / 2, -l / 2], [w / 2, -l / 2], [w / 2, l / 2], [-w / 2, l / 2]].map(([x, z]) => [R4(x), R4(z), { r: R4(rr) }]);
+    if (mb) F.part({ type: 'shape', name: 'base', plane: 'xz', points: matPts(Wm + 0.2, L + 0.2, 0.2 * Wm + 0.1), d: mb, at: [0, 0, 0] }, { kind: 'lower', tier: 'large', thin: mb });
+    if (Lg === 'industrial') F.block('mat', { w: Wm, h: mt0, d: L, at: [0, 0, 0], kind: 'recess', tier: 'large' });
+    else F.part({ type: 'shape', name: 'mat', plane: 'xz', points: Lg === 'angular' ? chamferRect(Wm, L, 0.1, 0.004) : matPts(Wm, L, (Lg === 'sleek' ? 0.2 : 0.1) * Wm), d: mt0, at: [0, mb ? mb - SINK : 0, 0] }, { kind: 'recess', tier: 'large', thin: mt0 });
     const shape = (n, pts) => F.part({ type: 'shape', name: n, plane: 'xz', points: pts.map(([x, z]) => [R4(x), R4(z), { r: 0.004 }]), d: t, at: [0, mt, 0] }, { kind: 'hazard', tier: 'medium', thin: t });
-    for (const s of [-1, 1]) F.block(`tick_${s < 0 ? 'l' : 'r'}`, { w: 0.04 * Wm, h: t, d: 0.3 * L, at: [s * 0.455 * Wm, mt, 0], kind: 'control', tier: 'small' });
+    if (Lg === 'industrial') for (const s of [-1, 1]) F.block(`kerb_${s < 0 ? 'l' : 'r'}`, { w: 0.06, h: mt0 + 0.03, d: L, at: [s * (Wm / 2 + 0.03 - SINK), 0, 0], kind: 'control', tier: 'medium' });
+    else if (Lg === 'rounded') {
+      // two soft bumpers beside each long edge, pressed against the mat (a few long ones: a row of studs was
+      // heavy and noisy)
+      for (const s of [-1, 1]) for (const [i, zc] of [[1, -0.25 * L], [2, 0.25 * L]]) F.oval(`bumper_${s < 0 ? 'l' : 'r'}_${i}`, { at: [R4(s * (Wm / 2 + 0.04 - SINK)), 0, R4(zc)], w: 0.08, d: R4(0.24 * L), h: 0.04, r: 0.48, kind: 'control', tier: 'medium' });
+    }
+    else for (const s of [-1, 1]) F.block(`tick_${s < 0 ? 'l' : 'r'}`, { w: 0.04 * Wm, h: t, d: 0.3 * L, at: [s * 0.455 * Wm, mt, 0], kind: 'control', tier: 'small' });
     if (pat === 'ribbed') {
       const n = Math.max(2, Math.round(L / 1.1)), step = L / n, a = 0.18 * Wm;
       for (let i = 0; i < n; i++) { const z = -L / 2 + step * (i + 0.5), x = 0.38 * Wm; shape(`chevron_${i + 1}`, [[-x, z - 0.25 * step], [0, z + 0.15 * step], [x, z - 0.25 * step], [x, z - 0.25 * step + a], [0, z + 0.15 * step + a], [-x, z - 0.25 * step + a]]); }
@@ -225,20 +304,44 @@ function padBuild(F, P, ch, X) {
   if (ch.type === 'crate') {
     const L = S, Wd = Math.min(W, 1.2 * L) * k * lp.w, H = clamp(X.Hr * L, 0.4, 1.4) * lp.h;
     const m = clamp(0.08 * Math.min(Wd, H), 0.03, 0.08), dp = Math.max(0.006, 2 * F.proud);
-    const ins = pat === 'panelled' ? ['front', 'back'].map((face) => ({ face, rect: [m, m, Wd - 2 * m, H - 2 * m], depth: dp })).concat(['left', 'right'].map((face) => ({ face, rect: [m, m, L - 2 * m, H - 2 * m], depth: dp }))) : [];
-    F.block('body', { w: Wd, h: H, d: L, at: [0, 0, 0], kind: 'shell', tier: 'large', insets: ins });
-    if (pat === 'banded') for (const z of [-0.3 * L, 0.3 * L]) for (const s of [-1, 1]) F.plate(`strap_${z < 0 ? 'b' : 'f'}_${s < 0 ? 'l' : 'r'}`, { face: s < 0 ? 'left' : 'right', c: [s * Wd / 2, H / 2, z], size: [0.08 * L, H], t: 0.006, kind: 'frame', tier: 'medium' });
-    if (pat === 'ribbed') for (const s of [-1, 1]) F.ribs(`rib_${s < 0 ? 'l' : 'r'}`, { face: s < 0 ? 'left' : 'right', x: s * Wd / 2, y: 0.15 * H, z0: -0.4 * L, z1: 0.4 * L, h: 0.7 * H, count: 6, t: 0.01, kind: 'frame' });
-    slab(F, 'lid', { at: [0, H - SINK, 0], w: Wd - 2 * m, d: L - 2 * m, h: F.language === 'sleek' ? 0.08 : F.language === 'rounded' ? 0.06 : 0.03, round: false, kind: 'frame', tier: 'medium' });
-    F.plate('label', { face: 'front', c: [0, 0.62 * H, L / 2 + (pat === 'panelled' ? -dp : 0)], size: [0.4 * Wd, 0.14 * H], t: 0.004, kind: 'hazard', tier: 'small', claim: pat !== 'panelled' });
-    for (const s of [-1, 1]) F.plate(`latch_${s < 0 ? 'l' : 'r'}`, { face: 'front', c: [s * 0.36 * Wd, 0.85 * H, L / 2 + (pat === 'panelled' ? -dp : 0)], size: [0.07, 0.08], t: 0.014, kind: 'control', tier: 'small', claim: pat !== 'panelled' });
+    // the body in the language: a box on two skids (industrial), a chamfered case under a raked lid (angular), a
+    // soft case under a domed lid (rounded), a slim case floating on a recessed plinth (sleek)
+    const Lg = F.language, cr = { angular: 0.12, rounded: 0.2, sleek: 0.1 }[Lg] ?? 0, c0 = cr * Math.min(Wd, L);
+    const yb = Lg === 'industrial' ? 0.08 : Lg === 'sleek' ? 0.07 : 0, Hb = H - yb;
+    if (Lg === 'industrial') for (const s of [-1, 1]) F.block(`skid_${s < 0 ? 'l' : 'r'}`, { w: 0.1, h: yb + SINK, d: L, at: [s * 0.36 * Wd, 0, 0], kind: 'recess', tier: 'medium' });
+    if (Lg === 'sleek') F.oval('plinth', { at: [0, 0, 0], w: 0.8 * Wd, d: 0.8 * L, h: yb + SINK, r: cr, kind: 'recess', tier: 'medium' });
+    const ins = pat === 'panelled' && !cr ? ['front', 'back'].map((face) => ({ face, rect: [m, m, Wd - 2 * m, Hb - 2 * m], depth: dp })).concat(['left', 'right'].map((face) => ({ face, rect: [m, m, L - 2 * m, Hb - 2 * m], depth: dp }))) : [];
+    if (!cr) F.block('body', { w: Wd, h: Hb, d: L, at: [0, yb, 0], kind: 'shell', tier: 'large', insets: ins });
+    else if (Lg === 'angular') F.part({ type: 'shape', name: 'body', plane: 'xz', points: chamferRect(Wd, L, cr, 0.004), d: Hb, at: [0, yb, 0] }, { kind: 'shell', tier: 'large', thin: Math.min(Wd, L, Hb) });
+    else F.oval('body', { at: [0, yb, 0], w: Wd, d: L, h: Hb, r: cr, kind: 'shell', tier: 'large' });
+    // on a curved or chamfered case the side details keep to the flat middle of each face
+    const zf = Math.min(0.4 * L, L / 2 - c0 - 0.02), zs = Math.min(0.3 * L, L / 2 - c0 - 0.06), xf = Wd / 2 - c0 - 0.02;
+    if (pat === 'banded') for (const z of [-zs, zs]) for (const s of [-1, 1]) F.plate(`strap_${z < 0 ? 'b' : 'f'}_${s < 0 ? 'l' : 'r'}`, { face: s < 0 ? 'left' : 'right', c: [s * Wd / 2, yb + Hb / 2, z], size: [0.08 * L, Hb], t: 0.006, kind: 'frame', tier: 'medium' });
+    if (pat === 'ribbed') for (const s of [-1, 1]) F.ribs(`rib_${s < 0 ? 'l' : 'r'}`, { face: s < 0 ? 'left' : 'right', x: s * Wd / 2, y: yb + 0.15 * Hb, z0: -zf, z1: zf, h: 0.7 * Hb, count: 6, t: 0.01, kind: 'frame' });
+    // a curved case shows its panels as raised plates (insets need a box)
+    const pz = pat === 'panelled' && cr ? 0.008 : 0;
+    if (pz) for (const s of [-1, 1]) F.plate(`panel_${s < 0 ? 'b' : 'f'}`, { face: s < 0 ? 'back' : 'front', c: [0, yb + Hb / 2, s * L / 2], size: [2 * xf, Hb - 2 * m], t: pz, kind: 'trim', tier: 'medium' });
+    const lt = { angular: 0.03, rounded: 0.12, industrial: 0.03, sleek: 0.05 }[Lg] ?? 0.03, lw0 = Wd - 2 * m, ld = L - 2 * m;
+    if (Lg === 'angular') F.part({ type: 'shape', name: 'lid', plane: 'zy', points: [[-ld / 2, 0], [ld / 2, 0], [ld / 2, 0.03], [-ld / 2, 0.03 + 0.18 * ld]].map(([z, y]) => [R4(z), R4(y), { r: 0.006 }]), d: lw0, at: [0, H - SINK, 0] }, { kind: 'frame', tier: 'medium', thin: 0.03 });
+    else if (Lg === 'rounded') cap(F, 'lid', { at: [0, H - SINK, 0], w: lw0, d: ld, h: lt, top: 0.85, kind: 'frame', tier: 'medium' });
+    else slab(F, 'lid', { at: [0, H - SINK, 0], w: Lg === 'sleek' ? Wd + 0.04 : lw0, d: Lg === 'sleek' ? L + 0.04 : ld, h: lt, round: false, kind: 'frame', tier: 'medium' });
+    const zl = L / 2 + (ins.length ? -dp : pz);
+    F.plate('label', { face: 'front', c: [0, yb + 0.62 * Hb, zl], size: [Math.min(0.4 * Wd, 2 * xf - 0.04), 0.14 * Hb], t: 0.004, kind: 'hazard', tier: 'small', claim: !ins.length });
+    const lx = cr ? Math.min(0.18 * Wd + 0.035, xf - 0.04) : 0.36 * Wd;
+    for (const s of [-1, 1]) F.plate(`latch_${s < 0 ? 'l' : 'r'}`, { face: 'front', c: [s * lx, yb + 0.85 * Hb, zl], size: [0.07, 0.08], t: 0.014, kind: 'control', tier: 'small', claim: !ins.length });
     return;
   }
   if (ch.type === 'cart') {
     // a service cart: chassis on four wheels, a tank (ribbed), a tool box (panelled) or a flat bed with rails (banded)
     const L = S, Wd = clamp(0.5 * S, 0.6, 1) * k, r = clamp(0.12 * L, 0.1, 0.18) * lp.w, y0 = 0.8 * r, chH = clamp(0.15 * L, 0.14, 0.24) * lp.h, top = y0 + chH;
-    F.block('chassis', { w: Wd, h: chH, d: L, at: [0, y0, 0], kind: 'frame', tier: 'large' });
-    for (const [sx, sz, n] of [[-1, -1, 'bl'], [1, -1, 'br'], [-1, 1, 'fl'], [1, 1, 'fr']]) F.round(`wheel_${n}`, { from: [sx * (Wd / 2 - SINK), r, sz * 0.32 * L], axis: sx < 0 ? '-x' : 'x', r, len: 0.08, kind: 'recess', tier: 'medium', sides: Math.max(16, F.L.sides) });
+    // the chassis in the language: a raked nose (angular), a soft tub (rounded), a box with bumpers fore and aft
+    // (industrial), a slim slab (sleek)
+    const Lg = F.language, wz = Lg === 'rounded' ? 0.26 : 0.32;
+    if (Lg === 'angular') F.part({ type: 'shape', name: 'chassis', plane: 'zy', points: [[-L / 2, 0], [0.38 * L, 0], [L / 2, 0.55 * chH], [L / 2, chH], [-L / 2, chH]].map(([z, y]) => [R4(z), R4(y), { r: 0.008 }]), d: Wd, at: [0, y0, 0] }, { kind: 'frame', tier: 'large', thin: chH });
+    else if (Lg === 'rounded') F.oval('chassis', { at: [0, y0, 0], w: Wd, d: L, h: chH, r: 0.2, kind: 'frame', tier: 'large' });
+    else F.block('chassis', { w: Wd, h: chH, d: L, at: [0, y0, 0], kind: 'frame', tier: 'large' });
+    if (Lg === 'industrial') for (const s of [-1, 1]) F.block(`bumper_${s < 0 ? 'b' : 'f'}`, { w: 0.9 * Wd, h: 0.6 * chH, d: 0.08, at: [0, y0 + 0.2 * chH, s * (L / 2 + 0.04 - SINK)], kind: 'control', tier: 'medium' });
+    for (const [sx, sz, n] of [[-1, -1, 'bl'], [1, -1, 'br'], [-1, 1, 'fl'], [1, 1, 'fr']]) F.round(`wheel_${n}`, { from: [sx * (Wd / 2 - SINK), r, sz * wz * L], axis: sx < 0 ? '-x' : 'x', r, len: 0.08, kind: 'recess', tier: 'medium', sides: Math.max(16, F.L.sides) });
     if (pat === 'ribbed') {
       F.oval('tank', { at: [0, top - SINK, -0.08 * L], w: 0.84 * Wd, d: 0.66 * L, h: clamp(0.4 * L, 0.45, 0.75), r: 0.48, kind: 'shell', tier: 'large' });
       F.plate('tank_band', { face: 'top', c: [0, top - SINK + clamp(0.4 * L, 0.45, 0.75), -0.08 * L], size: [0.3 * Wd, 0.3 * L], t: 0.008, kind: 'hazard', tier: 'small', claim: false });
@@ -246,7 +349,9 @@ function padBuild(F, P, ch, X) {
       const bh = clamp(0.35 * L, 0.4, 0.6), m = 0.04;
       F.block('toolbox', { w: 0.9 * Wd, h: bh, d: 0.6 * L, at: [0, top - SINK, -0.12 * L], kind: 'shell', tier: 'large', insets: [{ face: 'front', rect: [m, m, 0.9 * Wd - 2 * m, 0.45 * bh - m], depth: 0.008 }, { face: 'front', rect: [m, 0.55 * bh, 0.9 * Wd - 2 * m, 0.45 * bh - m], depth: 0.008 }] });
     } else for (const s of [-1, 1]) bar(F, `rail_${s < 0 ? 'l' : 'r'}`, { capStart: 'flat', capEnd: 'flat', path: [[s * 0.42 * Wd, top - SINK, -0.4 * L], [s * 0.42 * Wd, top + 0.25, -0.4 * L], [s * 0.42 * Wd, top + 0.25, 0.2 * L], [s * 0.42 * Wd, top - SINK, 0.2 * L]], w: 0.035, h: 0.035, side: [1, 0, 0], fr: 0.06, kind: 'frame' });
-    bar(F, 'handle', { capStart: 'flat', path: [[0, top - SINK, 0.45 * L], [0, top + 0.5, 0.5 * L], [0, top + 0.62, 0.62 * L]], w: 0.04, h: 0.04, fr: 0.12, kind: 'control' });
+    // the handle in the language: a loop over the front (rounded), a raked tiller (the others)
+    if (Lg === 'rounded') bar(F, 'handle', { capStart: 'flat', capEnd: 'flat', path: [[-0.28 * Wd, top - SINK, 0.42 * L], [-0.28 * Wd, top + 0.55, 0.42 * L], [0.28 * Wd, top + 0.55, 0.42 * L], [0.28 * Wd, top - SINK, 0.42 * L]], w: 0.04, h: 0.04, side: [0, 0, 1], fr: 0.12, kind: 'control' });
+    else bar(F, 'handle', { capStart: 'flat', path: [[0, top - SINK, 0.45 * L], [0, top + 0.5, 0.5 * L], [0, top + 0.62, 0.62 * L]], w: 0.04, h: 0.04, fr: 0.12, kind: 'control' });
     return;
   }
   if (ch.type === 'chocks') {
@@ -277,14 +382,31 @@ function padBuild(F, P, ch, X) {
   // pad_barrier: a jersey barrier (banded), a solid panel on feet (ribbed), a frame with rails (panelled)
   const L = S, H = clamp(X.Hr * 1.3, 0.8, 1.15);
   if (pat === 'banded') {
-    const d = 0.55 * k * lp.w, prof = [[-d / 2, 0], [d / 2, 0], [0.22 * d, 0.25 * H], [0.16 * d, H], [-0.16 * d, H], [-0.22 * d, 0.25 * H]].map(([z, y]) => [R4(z), R4(y), { r: 0.01 }]);
+    // the section in the language: a faceted jersey (angular), a soft hump (rounded), an inverted T with a deep
+    // web (industrial), a leaning fin (sleek); the glow and the accent end caps ride its flat top
+    const d = 0.55 * k * lp.w, q = (r) => ({ r });
+    const PROF = {
+      angular: [[-d / 2, 0], [d / 2, 0], [0.22 * d, 0.25 * H], [0.16 * d, H], [-0.16 * d, H], [-0.22 * d, 0.25 * H]],
+      rounded: [[-d / 2, 0, q(0.02)], [d / 2, 0, q(0.02)], [0.3 * d, 0.55 * H, q(0.25 * d)], [0.18 * d, H, q(0.05 * d)], [-0.18 * d, H, q(0.05 * d)], [-0.3 * d, 0.55 * H, q(0.25 * d)]],
+      industrial: [[-d / 2, 0], [d / 2, 0], [d / 2, 0.2 * H], [0.16 * d, 0.3 * H], [0.16 * d, H], [-0.16 * d, H], [-0.16 * d, 0.3 * H], [-d / 2, 0.2 * H]],
+      sleek: [[-d / 2, 0], [d / 2, 0], [0.12 * d, H], [-0.26 * d, H]],
+    };
+    const zt = F.language === 'sleek' ? -0.07 * d : 0;
+    const prof = (PROF[F.language] || PROF.angular).map(([z, y, o]) => [R4(z), R4(y), o ?? { r: 0.01 }]);
     F.part({ type: 'shape', name: 'barrier', plane: 'zy', points: prof, d: L, at: [0, 0, 0] }, { kind: 'shell', tier: 'large', thin: 0.3 * d });
-    glowStrength(F, F.block('top_glow', { w: 0.6 * L, h: 0.02, d: 0.2 * d, at: [0, H - SINK, 0], kind: 'light', tier: 'small' }), 2.6);
-    for (const s of [-1, 1]) F.block(`end_${s < 0 ? 'l' : 'r'}`, { w: 0.12 * L, h: 0.02, d: 0.26 * d, at: [s * 0.4 * L, H - SINK, 0], kind: 'control', tier: 'small' });
+    glowStrength(F, F.block('top_glow', { w: 0.6 * L, h: 0.02, d: 0.16 * d, at: [0, H - SINK, zt], kind: 'light', tier: 'small' }), 2.6);
+    for (const s of [-1, 1]) F.block(`end_${s < 0 ? 'l' : 'r'}`, { w: 0.12 * L, h: 0.02, d: 0.2 * d, at: [s * 0.4 * L, H - SINK, zt], kind: 'control', tier: 'small' });
     return;
   }
   const fh = 0.08, t = 0.06 * k * lp.w;
-  for (const s of [-1, 1]) F.block(`foot_${s < 0 ? 'l' : 'r'}`, { w: 0.12, h: fh, d: 0.5, at: [s * 0.38 * L, 0, 0], kind: 'recess', tier: 'medium' });
+  // the feet in the language: square sled feet (industrial), chamfered sled feet (angular), turned discs (rounded,
+  // sleek)
+  for (const s of [-1, 1]) {
+    const n = `foot_${s < 0 ? 'l' : 'r'}`, at = [s * 0.38 * L, 0, 0];
+    if (F.language === 'industrial') F.block(n, { w: 0.12, h: fh, d: 0.5, at, kind: 'recess', tier: 'medium' });
+    else if (F.language === 'angular') F.part({ type: 'shape', name: n, plane: 'zy', points: [[-0.3, 0], [0.3, 0], [0.08, fh], [-0.08, fh]].map(([z, y]) => [R4(z), R4(y), { r: 0.006 }]), d: 0.12, at }, { kind: 'recess', tier: 'medium', thin: fh });
+    else footing(F, n, { at, w: F.language === 'sleek' ? 0.34 : 0.44, h: fh, kind: 'recess' });
+  }
   if (pat === 'ribbed') {
     F.block('panel', { w: L, h: H - fh, d: t, at: [0, fh - SINK, 0], kind: 'shell', tier: 'large' });
     for (const [i, f] of [[1, 0.3], [2, 0.62]]) for (const s of [-1, 1]) F.plate(`hazard_${i}_${s < 0 ? 'b' : 'f'}`, { face: s < 0 ? 'back' : 'front', c: [0, fh + f * (H - fh), s * t / 2], size: [0.92 * L, 0.12 * (H - fh)], t: 0.004, kind: 'hazard', tier: 'medium' });
@@ -300,7 +422,7 @@ function padBuild(F, P, ch, X) {
 const padKit = {
   id: 'pad_kit',
   dress: 'landing',
-  version: 1,
+  version: 2,
   about: 'landing pad and hangar dressing: pad edge light, pad marking set, cargo crate, service cart, wheel chocks, portable pad barrier',
   class: 'prop',
   drive: 'size',
@@ -325,30 +447,59 @@ function holoLayout(P, ch) {
   const H = P.height, W = P.width;
   return { H, S: H, W, anchors: {}, boxes: {}, normals: {}, com: [0, 0.3 * H, 0], support: { min: [-W / 2, -W / 2], max: [W / 2, W / 2] } };
 }
-function emitter(F, ch, w, h, name = 'emitter') {
-  if (ch.emitter === 'disc') return slab(F, name, { w, d: w, h, round: true, kind: 'lower', tier: 'large' });
+function emitter(F, ch, w, h, name = 'emitter', minTop = 0) {
+  if (ch.emitter === 'disc') {
+    // a turned disc whose rim is the language: a chamfer (angular), a soft shoulder (rounded), a step
+    // (industrial), a low cone (sleek); its flat top never narrower than what stands on it (minTop)
+    const R = w / 2, tf = { angular: 0.8, rounded: 0.85, industrial: 0.75, sleek: 0.55 }[F.language] ?? 1, t = Math.min(R, Math.max(tf * R, minTop + 0.01));
+    const prof = F.language === 'industrial' ? [[0, 0], [R, 0], [R, 0.55 * h], [t, 0.55 * h], [t, h], [0, h]]
+      : F.language === 'sleek' ? [[0, 0], [R, 0], [R, 0.15 * h], [t, h], [0, h]]
+        : [[0, 0], [R, 0], [R, (F.language === 'rounded' ? 0.6 : 0.5) * h], [t, h], [0, h]];
+    return F.head(name, { from: [0, 0, 0], axis: 'y', profile: prof.map(([a, b]) => [R4(a), R4(b)]), kind: 'lower', tier: 'large', fillet: Math.min(0.012, 0.2 * h, 0.1 * R) });
+  }
   if (ch.emitter === 'ring') return footing(F, name, { w, h, kind: 'lower', tier: 'large' });
   return slab(F, name, { w, d: 0.7 * w, h, kind: 'lower', tier: 'large' });
+}
+/**
+ * The beam's collar on the emitter in the language: a raised turned boss (rounded), a thin collar ring (the
+ * others). Returns its height (the beam starts on its flat top).
+ */
+function collar(F, y, r) {
+  if (F.language === 'rounded') { const h = 0.05, R = 1.1 * r; F.head('collar', { from: [0, y - SINK, 0], axis: 'y', profile: [[0, 0], [R4(R), 0], [R4(R), R4(0.3 * h)], [R4(0.55 * R), h], [0, h]], kind: 'control', tier: 'small', fillet: 0.006 }); return h - SINK; }
+  F.round('collar', { from: [0, y - SINK, 0], axis: 'y', r, len: 0.012 + SINK, kind: 'control', tier: 'small', sides: 20 });
+  return 0.012;
 }
 function holoBuild(F, P, ch, X) {
   const { H, W } = X, k = lw(F), content = ch.content, seed = Math.round(1000 * (P.width % 0.1)) + 3;
   const light = (y) => F.part({ type: 'light', name: 'holo_glow', kind: 'point', at: [0, y, 0.3], color: LIGHT, intensity: 0.5, range: 5 }, { kind: 'light', tier: 'small' });
   if (ch.type === 'panel') {
-    const bh = clamp(0.075 * H, 0.13, 0.2), pw = W * (F.language === 'sleek' ? 1.15 : 1), ph = clamp(0.32 * H, 0.45, 0.9), y1 = H - ph;
+    const bh = clamp(0.075 * H, 0.13, 0.2) * (F.language === 'industrial' ? 1.5 : 1), pw = W * (F.language === 'sleek' ? 1.15 : 1), ph = clamp(0.32 * H, 0.45, 0.9), y1 = H - ph;
     emitter(F, ch, 0.62 * pw * Math.max(k, 0.9), bh);
-    F.round('collar', { from: [0, bh - SINK, 0], axis: 'y', r: 0.2 * 0.62 * pw * Math.max(k, 0.9), len: 0.012 + SINK, kind: 'control', tier: 'small', sides: 20 });
+    const ct = collar(F, bh, 0.2 * 0.62 * pw * Math.max(k, 0.9));
     const rh = 0.035, yr = y1 - rh, beam = clamp(0.012 * k, 0.01, 0.018);
-    glowStrength(F, F.round('beam', { from: [0, bh + 0.012 - SINK, 0], axis: 'y', r: beam, len: yr - bh - 0.012 + 2 * SINK, kind: 'light', tier: 'small', sides: 12 }), 2.4);
+    glowStrength(F, F.round('beam', { from: [0, bh + ct - SINK, 0], axis: 'y', r: beam, len: yr - bh - ct + 2 * SINK, kind: 'light', tier: 'small', sides: 12 }), 2.4);
     glowStrength(F, F.block('rail', { w: 0.9 * pw, h: rh, d: 0.04, at: [0, yr, 0], kind: 'light', tier: 'small' }), 2.4);
-    holoMark(F, F.block('screen', { w: pw, h: ph + SINK, d: 0.012, at: [0, y1 - SINK, 0], kind: 'light', tier: 'medium' }), { content, seed, scroll: content === 'bars' ? 0.2 : 0 });
+    // the screen's outline in the language: a clipped top (angular), a rounded top (rounded), a leaning
+    // parallelogram (sleek), a plain rectangle (industrial); the bottom edge always sits flat on the rail
+    const x = pw / 2, h = ph + SINK, c = 0.28 * Math.min(h, pw), o = { r: 0.004 };
+    const SP = {
+      angular: [[-x, 0, o], [x, 0, o], [x, h - c, o], [x - c, h, o], [-x + c, h, o], [-x, h - c, o]],
+      rounded: [[-x, 0, { r: 0.02 }], [x, 0, { r: 0.02 }], [x, h, { r: c }], [-x, h, { r: c }]],
+      sleek: [[-x, 0, o], [x, 0, o], [x + 0.2 * h, h, o], [-x + 0.2 * h, h, o]],
+    };
+    const scr = SP[F.language] ? F.part({ type: 'shape', name: 'screen', plane: 'xy', points: SP[F.language].map(([a, b, q]) => [R4(a), R4(b), q]), d: 0.012, at: [0, y1 - SINK, 0] }, { kind: 'light', tier: 'medium', thin: 0.012 })
+      : F.block('screen', { w: pw, h, d: 0.012, at: [0, y1 - SINK, 0], kind: 'light', tier: 'medium' });
+    holoMark(F, scr, { content, seed, scroll: content === 'bars' ? 0.2 : 0 });
     light(y1 + ph / 2);
     return;
   }
   if (ch.type === 'ad_column') {
     const D = clamp(W, 0.6, 1.4) * k, bh = clamp(0.08 * H, 0.15, 0.25), capH = clamp(0.06 * H, 0.1, 0.18), ch0 = H - bh - capH;
-    emitter(F, { emitter: ch.emitter === 'block' ? 'disc' : ch.emitter }, 1.18 * D, bh);
-    holoMark(F, F.round('column', { from: [0, bh - SINK, 0], axis: 'y', r: D / 2, len: ch0 + 2 * SINK, kind: 'light', tier: 'large', sides: 24 }), { content, seed, scroll: 0.25 });
-    hood(F, 'crown', { at: [0, H - capH, 0], w: 1.12 * D, h: capH, top: 0.7, kind: 'shell' });
+    emitter(F, { emitter: ch.emitter === 'block' ? 'disc' : ch.emitter }, 1.18 * D, bh, 'emitter', D / 2);
+    // the column in the language: a tapering column under a small crown (sleek), straight for the others
+    const tp = F.language === 'sleek' ? 0.72 : 1;
+    holoMark(F, F.round('column', { from: [0, bh - SINK, 0], axis: 'y', r: D / 2, r_top: tp !== 1 ? tp * D / 2 : null, len: ch0 + 2 * SINK, kind: 'light', tier: 'large', sides: 24 }), { content, seed, scroll: 0.25 });
+    hood(F, 'crown', { at: [0, H - capH, 0], w: 1.12 * tp * D, h: capH, top: 0.7, kind: 'shell' });
     F.round('crown_stud', { from: [0, H - SINK, 0], axis: 'y', r: 0.2 * D, len: 0.05 + SINK, kind: 'control', tier: 'small', sides: 20 });
     light(H / 2);
     return;
@@ -375,18 +526,27 @@ function holoBuild(F, P, ch, X) {
     return;
   }
   // waypoint: a ground emitter, a light beam and a floating diamond marker turning to face the viewer
-  const ew = clamp(0.6 * W, 0.35, 0.8) * k, eh = 0.08, mh = clamp(0.3 * H, 0.4, 0.8), mw = 0.62 * mh, y1 = H - mh;
+  const ew = clamp(0.6 * W, 0.35, 0.8) * k, eh = F.language === 'industrial' ? 0.14 : 0.08, mh = clamp(0.3 * H, 0.4, 0.8), mw = 0.62 * mh, y1 = H - mh;
   emitter(F, { emitter: ch.emitter === 'block' ? 'ring' : ch.emitter }, ew, eh);
-  F.round('collar', { from: [0, eh - SINK, 0], axis: 'y', r: 0.12 * ew, len: 0.012 + SINK, kind: 'control', tier: 'small', sides: 20 });
-  glowStrength(F, F.round('beam', { from: [0, eh + 0.012 - SINK, 0], axis: 'y', r: 0.018, len: y1 - eh - 0.012 + 2 * SINK, kind: 'light', tier: 'small', sides: 12 }), 2.4);
-  const pts = [[-0.04, 0], [0.04, 0], [mw / 2, 0.45 * mh], [0.04, mh], [-0.04, mh], [-mw / 2, 0.45 * mh]].map(([x, y]) => [R4(x), R4(y), { r: 0.006 }]);
+  const ct = collar(F, eh, 0.12 * ew);
+  glowStrength(F, F.round('beam', { from: [0, eh + ct - SINK, 0], axis: 'y', r: 0.018, len: y1 - eh - ct + 2 * SINK, kind: 'light', tier: 'small', sides: 12 }), 2.4);
+  // the marker in the language: a diamond (angular), a soft shield (rounded), a flat-topped pin pointing down
+  // (industrial), a slim tall drop (sleek); a short flat foot on the beam in every one
+  const h2 = 0.5 * mw, rr = { r: 0.22 * mw };
+  const MK = {
+    angular: [[-0.04, 0], [0.04, 0], [h2, 0.45 * mh], [0.04, mh], [-0.04, mh], [-h2, 0.45 * mh]],
+    rounded: [[-0.04, 0], [0.04, 0], [h2, 0.4 * mh, rr], [h2, 0.82 * mh, rr], [0.2 * mw, mh], [-0.2 * mw, mh], [-h2, 0.82 * mh, rr], [-h2, 0.4 * mh, rr]],
+    industrial: [[-0.04, 0], [0.04, 0], [h2, 0.4 * mh], [h2, mh], [-h2, mh], [-h2, 0.4 * mh]],
+    sleek: [[-0.03, 0], [0.03, 0], [0.32 * mw, 0.55 * mh], [0, mh], [-0.32 * mw, 0.55 * mh]],
+  };
+  const pts = (MK[F.language] || MK.angular).map(([x, y, q]) => [R4(x), R4(y), q ?? { r: 0.006 }]);
   holoMark(F, F.part({ type: 'shape', name: 'marker', plane: 'xy', points: pts, d: 0.014, at: [0, y1, 0] }, { kind: 'light', tier: 'medium', thin: 0.014 }), { content: 'arrow', seed, billboard: true });
   light(y1 + mh / 2);
 }
 const hologram = {
   id: 'hologram',
   dress: 'hologram',
-  version: 1,
+  version: 2,
   about: 'hologram and screen: a floating panel on an emitter, a cylinder ad column, a projector with a light cone, a ticker ring on a post, a waypoint marker (see-through animated content via @rusticstack/agent-art-three/holo)',
   class: 'prop',
   drive: 'height',
