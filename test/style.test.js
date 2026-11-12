@@ -1030,6 +1030,9 @@ const NO_TWIN = {
   model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',
   model_remesh: 'covered by model_boolean', model_decimate: 'covered by model_boolean', model_cluster_lod: 'units args (same numbers in both styles) like model_visibility',
   model_check: 'needs an fp arms rig + gun; both go through unitDef in holdSetup, the same path model_render hold uses',
+  // A1 archetypes: the output is always style:"smooth" (metres) and style:"pixel" is refused, so there is no pixel twin;
+  // the metre test below ('A1 archetype numbers are metres') covers the lengths in choices
+  asset_design: 'smooth only (pixel refused): see the A1 metre test', asset_vary: 'smooth only: re-designs from the recipe (A1 metre test)',
   project_review: 'G1: a project name, a page offset, model names (the style check inside is twinned in test/projectstyle.test.js)', project_brief: 'G1: a project name (no model args)', project_update: 'G1: project fields only; models are read to count role-colour users when the style is removed', project_delete: 'G1: a project name; models are read to count role-colour users',
 };
 
@@ -1350,4 +1353,25 @@ test('style switch keeps the real size of placed models in other units (pixel pa
     e.run('model_update', { name: parent, style: 'pixel' }); // back to pixel at the default scale 32
     sameGeo(g0, worldGeo(exportGLB(e, parent).g), `${parent} smooth -> pixel`, false);
   }
+});
+
+// A1 archetypes: every number in choices is the archetype's own unit (metres, degrees, ratios) and the output
+// is always smooth (metres), so a length typed in metres lands as metres in the model; pixel is refused.
+test('A1 archetype numbers are metres: a 0.24 m handheld and a 1.2 m rack measure that in the stored model', () => {
+  assert.deepEqual(ACTION_ARGS.asset_design.self, ['choices']);
+  const e = engine();
+  const h = e.run('asset_design', { name: 'h', archetype: 'handheld', choices: { language: 'industrial', body: 'slab', grip: 'inline', emitter: 'lens', length: 0.24, emitter_len: 0.2 }, seed: 1 });
+  assert.equal(h.units, 'metres');
+  const def = e.models.get('h');
+  assert.equal(def.style, 'smooth');
+  const body = def.parts.find((p) => p.name === 'body' || p.name === 'body_2');
+  // the body is one loft v2 along z (it spans at.z +- length / 2)
+  const zs = def.parts.filter((p) => p.type === 'loft' && /^body/.test(p.name)).flatMap((p) => [p.at[2] - p.length / 2, p.at[2] + p.length / 2]);
+  assert.ok(Math.abs(Math.max(...zs) - Math.min(...zs) - 0.24) < 1e-6, `body length ${Math.max(...zs) - Math.min(...zs)} m`);
+  assert.ok(body);
+  e.run('asset_design', { name: 'r', archetype: 'equipment_rack', choices: { language: 'angular', height: 1.2, top: 'open' }, seed: 1 });
+  const info = e.run('model_info', { name: 'r' });
+  const size = info.bounds_m?.size ?? info.size_m;
+  assert.ok(Math.abs(size[1] - 1.2) < 0.005, `rack height ${size[1]} m`);
+  assert.throws(() => e.run('asset_design', { name: 'p', archetype: 'handheld', style: 'pixel' }), /style:"smooth"/);
 });

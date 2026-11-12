@@ -5,6 +5,7 @@ import { toInternal } from '../model/style.js';
 import { isScene } from '../scene/expand.js';
 import { projectOf, resolveDef, noteCritique } from '../projectstyle.js';
 import { STYLE_KINDS } from './critique/checks/style.js';
+import { archetypeOps } from '../archetype/ops.js';
 // the registry marks the read-only ops (asset_critique) in activity.js READ_ONLY when the engine loads
 import './index.js';
 
@@ -41,6 +42,7 @@ function allowStyle(I, engine, def, a, source) {
 /** I: {getModel(engine, name), build(engine, def, opts), saveModel(engine, def, source, label)} from modelops.js. */
 export function assetOps(I) {
   return {
+    ...archetypeOps(I), // options / design / vary (A1, src/archetype/)
     /** art_asset critique {name, checks?, full?, offset?, part?, style?, class?, max_triangles?, budget_ms?} */
     asset_critique(a) {
       if (a.style !== undefined && a.style !== 'pixel' && a.style !== 'smooth') throw new Error('critique: style must be "pixel" or "smooth" (judge the model as that style)');

@@ -268,8 +268,14 @@ export function loft2(a, ctx) {
   const at = list.map((s, k) => (s.at !== undefined ? fnum(s.at, 0, `sections[${k}].at`) : list.length === 1 ? 0 : k / (list.length - 1)));
   for (let k = 0; k < at.length; k++) { if (at[k] < 0 || at[k] > 1) throw new Error(`sections[${k}].at must be 0..1 along the spine (got ${at[k]})`); if (k && at[k] <= at[k - 1]) throw new Error(`sections must be in order of at (sections[${k}].at ${at[k]} <= ${at[k - 1]})`); }
   const corners = Math.max(...outlines.map((o) => o.sharp.filter(Boolean).length));
-  const M = cnt(a.around, Math.min(256, Math.max(aroundD, 2 * corners + 4)), 3, 256, 'around');
-  const rs = outlines.map((o) => resample(o, M));
+  // resample:false (opt-in): the sections already match point for point (same count, point k of one is
+  // point k of the next), so no arc-length resampling; small corners keep every point the author gave
+  const keep = a.resample === false;
+  if (a.resample !== undefined && typeof a.resample !== 'boolean') throw new Error(`loft resample must be true or false (got ${JSON.stringify(a.resample)})`);
+  if (keep) for (let k = 1; k < outlines.length; k++) if (outlines[k].pts.length !== outlines[0].pts.length) throw new Error(`loft resample:false needs every section to have the same point count after corners are expanded (sections[0] has ${outlines[0].pts.length}, sections[${k}] has ${outlines[k].pts.length}). Fix: give each section the same points, or drop resample:false`);
+  if (keep && a.around !== undefined && Number(a.around) !== outlines[0].pts.length) throw new Error(`loft around ${a.around} does nothing with resample:false (the sections have ${outlines[0].pts.length} points). Fix: drop around`);
+  const M = keep ? outlines[0].pts.length : cnt(a.around, Math.min(256, Math.max(aroundD, 2 * corners + 4)), 3, 256, 'around');
+  const rs = keep ? outlines.map((o) => ({ pts: o.pts, sharp: o.sharp })) : outlines.map((o) => resample(o, M));
   // per-section scale / twist / offset, then curves along the spine
   const secScale = list.map((s, k) => { const v = s.scale ?? 1; const x = [].concat(v, v).slice(0, 2).map((q) => fnum(q, 1, `sections[${k}].scale`)); if (x.some((q) => q < 0)) throw new Error(`sections[${k}].scale must be >= 0`); return x; });
   const secTwist = list.map((s, k) => fnum(s.twist, 0, `sections[${k}].twist`));

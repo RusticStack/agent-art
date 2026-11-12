@@ -347,7 +347,7 @@ test('limits: a check above max_triangles is skipped with the reason', () => {
 test('art_asset tool: registered, typed, helpful errors, help topic', async () => {
   const t = TOOLS.find((x) => x.name === 'art_asset');
   assert.ok(t);
-  assert.deepEqual(t.inputSchema.properties.action.enum, ['critique', 'allow']);
+  assert.deepEqual(t.inputSchema.properties.action.enum, ['critique', 'allow', 'options', 'design', 'vary']); // A1 added options / design / vary
   assert.ok(READ_ONLY.has('asset_critique'));
   assert.ok(!READ_ONLY.has('asset_allow'), 'allow writes the model');
   const e = engine();
@@ -356,9 +356,9 @@ test('art_asset tool: registered, typed, helpful errors, help topic', async () =
   const out = await runTool('art_asset', { action: 'critique', name: 'ov', checks: ['floating'] }, call);
   assert.equal(JSON.parse(out[0].text).model, 'ov');
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', checks: ['nope'] }, call), /unknown check "nope" \(checks: sharp_edges, interpenetration, floating, z_fighting, open_mesh\)/);
-  await assert.rejects(runTool('art_asset', { action: 'polish', name: 'ov' }, call), /unknown action "polish" \(actions: critique, allow\)/);
+  await assert.rejects(runTool('art_asset', { action: 'polish', name: 'ov' }, call), /unknown action "polish" \(actions: critique, allow, options, design, vary\)/);
   await assert.rejects(runTool('art_asset', { action: 'reference', name: 'ov' }, call), /"reference" is planned/);
-  await assert.rejects(runTool('art_asset', { name: 'ov' }, call), /action is required \(actions: critique, allow\)/);
+  await assert.rejects(runTool('art_asset', { name: 'ov' }, call), /action is required \(actions: critique, allow, options, design, vary\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, offset, part, style, class, max_triangles, budget_ms, plan\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', part: 'Q' }, call), /no part "Q" in "ov" \(parts: A, B\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', offset: -1 }, call), /offset/);

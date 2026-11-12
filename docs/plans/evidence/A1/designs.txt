@@ -1,0 +1,63 @@
+handheld_angular_1: {"body":"wedge","grip":"pistol","emitter":"lens","screen":"none","trigger":"rocker","cell":"none","vents":[],"lights":["led"]} critique 100 pass; adjusted grip_len 0.4446 -> 0.405 x length (grip_hand)
+handheld_angular_2: {"body":"hump","grip":"pistol","emitter":"prongs","screen":"side","trigger":"blade","cell":"rear","vents":[],"lights":["led"]} critique 100 pass; adjusted nose_h 0.4833 -> 0.8088 ratio (screen_side_room); grip_len 0.573 -> 0.4838 x length (grip_hand); emitter_size 0.9451 -> 0.8667 ratio (emitter_fit); cell_len 0.2043 -> 0.2365 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_angular_3: {"body":"tube","grip":"pistol","emitter":"prongs","screen":"side","trigger":"button","cell":"none","vents":["slats"],"lights":["led"]} critique 100 pass; adjusted grip_len 0.4341 -> 0.405 x length (grip_hand); grip_at 0.1966 -> 0.2133 ratio (balance)
+handheld_angular_4: {"body":"slab","grip":"handle","emitter":"lens","screen":"rear","trigger":"button","cell":"under","vents":[],"lights":[]} critique 100 pass; adjusted handle_len 0.5092 -> 0.618 x length (hand_room); cell_len 0.4229 -> 0.2792 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_angular_5: {"body":"wedge","grip":"handle","emitter":"probe","screen":"side","trigger":"blade","cell":"under","vents":[],"lights":["led"]} critique 100 pass; adjusted width 0.1773 -> 0.3 x length (cell_fit); handle_len 0.492 -> 0.5656 x length (hand_room); cell_len 0.3879 -> 0.2848 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_angular_6: {"body":"hump","grip":"handle","emitter":"prongs","screen":"top","trigger":"blade","cell":"rear","vents":[],"lights":["led"]} critique 100 pass; adjusted length 0.2099 -> 0.2667 m (screen_room); height 0.353 -> 0.2625 x length (screen_room); nose_h 0.5149 -> 0.9 ratio (joint); handle_len 0.783 -> 0.7719 x length (hand_room); checks cell_fit 0 m (measured on the built parts)
+handheld_angular_7: {"body":"tube","grip":"handle","emitter":"dish","screen":"rear","trigger":"button","cell":"none","vents":["fins","slats"],"lights":[]} critique 100 pass
+handheld_angular_8: {"body":"slab","grip":"inline","emitter":"lens","screen":"none","trigger":"button","cell":"none","vents":[],"lights":[]} critique 100 pass; adjusted length 0.3185 -> 0.2567 m (fist)
+handheld_angular_9: {"body":"wedge","grip":"inline","emitter":"lens","screen":"rear","trigger":"button","cell":"none","vents":["fins"],"lights":["led","led"]} critique 100 pass; adjusted length 0.26 -> 0.1933 m (fist)
+handheld_angular_10: {"body":"hump","grip":"inline","emitter":"dish","screen":"rear","trigger":"button","cell":"none","vents":["slats","fins"],"lights":["led","led"]} critique 100 pass; adjusted length 0.2609 -> 0.1915 m (fist)
+handheld_industrial_1: {"body":"wedge","grip":"pistol","emitter":"lens","screen":"none","trigger":"rocker","cell":"none","vents":[],"lights":["led"]} critique 100 pass; adjusted grip_len 0.4446 -> 0.405 x length (grip_hand)
+handheld_industrial_2: {"body":"hump","grip":"pistol","emitter":"prongs","screen":"side","trigger":"blade","cell":"rear","vents":[],"lights":["led"]} critique 100 pass; adjusted nose_h 0.4833 -> 0.8156 ratio (screen_side_room); grip_len 0.573 -> 0.4838 x length (grip_hand); emitter_size 0.9451 -> 0.8903 ratio (emitter_fit); cell_len 0.2043 -> 0.2365 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_industrial_3: {"body":"tube","grip":"pistol","emitter":"prongs","screen":"side","trigger":"button","cell":"none","vents":["slats"],"lights":["led"]} critique 100 pass; adjusted grip_len 0.4341 -> 0.405 x length (grip_hand); grip_at 0.1966 -> 0.2133 ratio (balance)
+handheld_industrial_4: {"body":"slab","grip":"handle","emitter":"lens","screen":"rear","trigger":"button","cell":"under","vents":[],"lights":[]} critique 100 pass; adjusted handle_len 0.5092 -> 0.618 x length (hand_room); cell_len 0.4229 -> 0.2792 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_industrial_5: {"body":"wedge","grip":"handle","emitter":"probe","screen":"side","trigger":"blade","cell":"under","vents":[],"lights":["led"]} critique 100 pass; adjusted width 0.1773 -> 0.3 x length (cell_fit); handle_len 0.492 -> 0.5656 x length (hand_room); cell_len 0.3879 -> 0.2848 x length (cell_fit); checks cell_fit 0 m (measured on the built parts)
+handheld_industrial_6: {"body":"hump","grip":"handle","emitter":"prongs","screen":"top","trigger":"blade","cell":"rear","vents":[],"lights":["led"]} critique 100 pass; adjusted length 0.2099 -> 0.2667 m (screen_room); height 0.353 -> 0.2042 x length (screen_room); nose_h 0.5149 -> 0.8719 ratio (joint); handle_len 0.783 -> 0.7719 x length (hand_room); checks cell_fit 0 m (measured on the built parts)
+handheld_industrial_7: {"body":"tube","grip":"handle","emitter":"dish","screen":"rear","trigger":"button","cell":"none","vents":["fins","slats"],"lights":[]} critique 100 pass
+handheld_industrial_8: {"body":"slab","grip":"inline","emitter":"lens","screen":"none","trigger":"button","cell":"none","vents":[],"lights":[]} critique 100 pass; adjusted length 0.3185 -> 0.2567 m (fist)
+handheld_industrial_9: {"body":"wedge","grip":"inline","emitter":"lens","screen":"rear","trigger":"button","cell":"none","vents":["fins"],"lights":["led","led"]} critique 100 pass; adjusted length 0.26 -> 0.1933 m (fist)
+handheld_industrial_10: {"body":"hump","grip":"inline","emitter":"dish","screen":"rear","trigger":"button","cell":"none","vents":["slats","fins"],"lights":["led","led"]} critique 100 pass; adjusted length 0.2609 -> 0.1915 m (fist)
+equipment_rack_angular_1: {"frame":"cage","base":"feet","top":"cap","modules":["box","screen","drawer"],"handles":"pull","latches":"clamp"} critique 100 pass
+equipment_rack_angular_2: {"frame":"shell","base":"feet","top":"cap","modules":["drawer","box","panel","screen","screen","screen"],"handles":"pull","latches":"none"} critique 100 pass
+equipment_rack_angular_3: {"frame":"tube","base":"feet","top":"handles","modules":["shelf","panel","screen","shelf","screen"],"handles":"none","latches":"none"} critique 100 pass; adjusted height 1.5212 -> 1.3 m (carry)
+equipment_rack_angular_4: {"frame":"posts","base":"casters","top":"handles","modules":["drawer","shelf"],"handles":"pull","latches":"clamp"} critique 100 pass; adjusted height 1.4633 -> 1.3 m (carry)
+equipment_rack_angular_5: {"frame":"cage","base":"casters","top":"cap","modules":["panel","screen"],"handles":"pull","latches":"none"} critique 100 pass; adjusted base_h 0.0575 -> 0.0671 m (wheel_size)
+equipment_rack_angular_6: {"frame":"shell","base":"casters","top":"handles","modules":["drawer","screen","shelf","box"],"handles":"recessed","latches":"clamp"} critique 100 pass; adjusted height 1.6944 -> 1.3 m (carry)
+equipment_rack_angular_7: {"frame":"tube","base":"casters","top":"open","modules":["panel","drawer"],"handles":"recessed","latches":"none"} critique 100 pass
+equipment_rack_angular_8: {"frame":"posts","base":"skids","top":"handles","modules":["panel"],"handles":"none","latches":"none"} critique 100 pass; adjusted height 1.0218 -> 0.9836 m (bay_fill)
+equipment_rack_angular_9: {"frame":"cage","base":"skids","top":"handles","modules":["box"],"handles":"pull","latches":"none"} critique 100 pass; adjusted height 1.7304 -> 1.3 m (carry)
+equipment_rack_angular_10: {"frame":"shell","base":"skids","top":"cap","modules":["shelf"],"handles":"bar","latches":"clamp"} critique 100 pass; adjusted height 1.7762 -> 1.3229 m (bay_fill)
+equipment_rack_industrial_1: {"frame":"cage","base":"feet","top":"cap","modules":["box","screen","drawer"],"handles":"pull","latches":"clamp"} critique 100 pass
+equipment_rack_industrial_2: {"frame":"shell","base":"feet","top":"cap","modules":["drawer","box","panel","screen","screen","screen"],"handles":"pull","latches":"none"} critique 100 pass
+equipment_rack_industrial_3: {"frame":"tube","base":"feet","top":"handles","modules":["shelf","panel","screen","shelf","screen"],"handles":"none","latches":"none"} critique 100 pass; adjusted height 1.5212 -> 1.3 m (carry)
+equipment_rack_industrial_4: {"frame":"posts","base":"casters","top":"handles","modules":["drawer","shelf"],"handles":"pull","latches":"clamp"} critique 100 pass; adjusted height 1.4633 -> 1.3 m (carry)
+equipment_rack_industrial_5: {"frame":"cage","base":"casters","top":"cap","modules":["panel","screen"],"handles":"pull","latches":"none"} critique 100 pass; adjusted base_h 0.0575 -> 0.0671 m (wheel_size)
+equipment_rack_industrial_6: {"frame":"shell","base":"casters","top":"handles","modules":["drawer","screen","shelf","box"],"handles":"recessed","latches":"clamp"} critique 100 pass; adjusted height 1.6944 -> 1.3 m (carry)
+equipment_rack_industrial_7: {"frame":"tube","base":"casters","top":"open","modules":["panel","drawer"],"handles":"recessed","latches":"none"} critique 100 pass
+equipment_rack_industrial_8: {"frame":"posts","base":"skids","top":"handles","modules":["panel"],"handles":"none","latches":"none"} critique 100 pass; adjusted height 1.0218 -> 1.0085 m (bay_fill)
+equipment_rack_industrial_9: {"frame":"cage","base":"skids","top":"handles","modules":["box"],"handles":"pull","latches":"none"} critique 100 pass; adjusted height 1.7304 -> 1.3 m (carry)
+equipment_rack_industrial_10: {"frame":"shell","base":"skids","top":"cap","modules":["shelf"],"handles":"bar","latches":"clamp"} critique 100 pass; adjusted height 1.7762 -> 1.3782 m (bay_fill)
+power_cell_rounded_1: {"cap":"tab","contacts":"pins","label":"stripe"} critique 100 pass
+power_cell_rounded_2: {"cap":"none","contacts":"pins","label":"none"} critique 100 pass
+power_cell_rounded_3: {"cap":"round","contacts":"plate","label":"stripe"} critique 100 pass
+power_cell_rounded_4: {"cap":"tab","contacts":"plate","label":"stripe"} critique 100 pass
+power_cell_rounded_5: {"cap":"none","contacts":"plate","label":"none"} critique 100 pass
+power_cell_rounded_6: {"cap":"round","contacts":"pins","label":"stripe"} critique 100 pass
+power_cell_rounded_7: {"cap":"tab","contacts":"pins","label":"none"} critique 100 pass
+power_cell_rounded_8: {"cap":"none","contacts":"pins","label":"none"} critique 100 pass
+power_cell_rounded_9: {"cap":"round","contacts":"plate","label":"none"} critique 100 pass
+power_cell_rounded_10: {"cap":"tab","contacts":"plate","label":"none"} critique 100 pass
+four_handheld_angular: critique 100 pass; checks cell_fit 0 m (measured on the built parts)
+four_handheld_rounded: critique 100 pass; checks cell_fit 0 m (measured on the built parts)
+four_handheld_industrial: critique 100 pass; checks cell_fit 0 m (measured on the built parts)
+four_handheld_sleek: critique 100 pass; checks cell_fit 0 m (measured on the built parts)
+four_equipment_rack_angular: critique 100 pass
+four_equipment_rack_rounded: critique 100 pass
+four_equipment_rack_industrial: critique 100 pass
+four_equipment_rack_sleek: critique 100 pass
+four_power_cell_angular: critique 100 pass
+four_power_cell_rounded: critique 100 pass
+four_power_cell_industrial: critique 100 pass
+four_power_cell_sleek: critique 100 pass
+vary scanner: [{"model":"scanner_v1","seed":5,"changed":"emitter probe; screen rear; trigger blade; cell under; lights [led]","critique":"100 pass","distance_to_source":0.339},{"model":"scanner_v2","seed":6,"changed":"screen rear; trigger blade; cell none; lights [led]","critique":"100 pass","distance_to_source":0.368},{"model":"scanner_v3","seed":7,"changed":"emitter prongs; screen rear; cell under; vents [fins,slats]","critique":"100 pass","distance_to_source":0.289},{"model":"scanner_v4","seed":8,"changed":"emitter lens; screen side; trigger blade; cell none","critique":"100 pass","distance_to_source":0.304}] closest scanner_v1 / scanner_v2 at 0.212

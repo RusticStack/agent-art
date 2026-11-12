@@ -557,10 +557,10 @@ Parameters:
 
 ### art_asset
 
-On art_model models: critique {name} = geometry score + issues, each with a fix (a scene: art_help places); allow {name, floating} = parts meant to float. art_help {topic:"asset"}.
+On art_model models: critique {name} = geometry score + issues, each with a fix (a scene: art_help places); allow {name, floating} = parts meant to float; design {archetype, choices, seed}. art_help {topic:"asset"}.
 
 Parameters:
-- action (string, required): one of critique | allow
+- action (string, required): one of critique | allow | options | design | vary
 - name (string): art_model model
 - checks (array of string): check ids
 - full (boolean): all issues
@@ -573,6 +573,10 @@ Parameters:
 - plan (boolean): scene: plan image
 - floating (array of string|null): part names
 - kinds (array|null)
+- archetype (string)
+- detail (boolean)
+- choices (object)
+- seed (integer)
 
 ### art_audio
 
@@ -1170,7 +1174,7 @@ MATERIALS: opacity:0..1 (< 1 = glTF alphaMode BLEND, baseColorFactor alpha = opa
 - balustrade {w?:32,h?:16,d?:6,rail?:3,count?,baluster?:<profile canvas for lathe>}
 - roof {w?:32 (ridge length),d?:32 (span),h?:16 (rise),style?:gable|shed, texture (slopes),side (gables)}
 - rubble {w?:32,d?:32,count?:8,size?:[3,8],seed?,flatness?,tilt?}
-- box {w,h,d (default texture size), texture|faces|top|side, tile?:true, broken?, holes?, taper?:s|[sx,sy] (front +z face scaled about its centre: noses), bevel?:px | {width, segments} | "auto" (rounded edges+corners; art_help 3d section normals), insets?:[{face,rect,depth,texture?,side?}] (taper or insets, not both)}
+- box {w,h,d (default texture size), texture|faces|top|side, tile?:true, broken?, holes?, taper?:s|[sx,sy] (front +z face scaled about its centre: noses), bevel?:px | {width, segments} | "auto" (rounded edges+corners; art_help 3d section normals), insets?:[{face,rect,depth,texture?,side?,chamfer?}] (taper or insets, not both; chamfer: a 45 deg rim on a recess)}
 - wedge {w?:32,h?:16,d?:32, top_w?:w, top_d?:0 (0 = ridge), shift?:[x,z] (top centre; default flush with the back face = ramp sloping down to the front), texture|faces}
 - inset {box (w,h,d,texture|faces) with one panel: face?:front|back|left|right|top|bottom, rect:[u,v,w,h] px from the face top-left as seen from outside, depth?:2 (> 0 recess, < 0 raised), panel?:<texture> (panel floor, fitted once), inset_side? (panel walls); more panels: insets:[{face,rect,depth,texture,side}]}
 - cylinder {r?,h?,r_top?,r_bottom? (frustum; 0 = cone point),segments?:12,flat?,texture|side,cap|top|bottom, tile?:true, wrap?:once|repeat (once = one copy round, centred on +z; repeat = repeat?:n copies, seamless), u_offset?:0 (turns, + = toward +x), bevel?:{width, segments}|"auto" (rims)}
@@ -1178,7 +1182,7 @@ MATERIALS: opacity:0..1 (< 1 = glTF alphaMode BLEND, baseColorFactor alpha = opa
 - prism {cylinder with segments:6 flat}
 - plane {texture,w?,h? (texture size), facing?:front|up, double_sided?, tile?}
 - shape {points:[[x,y,r?],...] (r = corner radius; [x,y,{r,n,chamfer,bezier,spline}], n = arc segments of that corner),corner_radius?,spline?:true|[i..],tolerance?,d?:8,plane?:xy (outline x,y; depth z centred)|xz (outline x,z; height y from 0)|zy (side profile [z,y]; thickness x centred), scale_end?:[sx,sy] + shift_end?:[x,y] + about?:[x,y] (loft: far cross-section scaled; xy far = +z front, xz = top, zy = -x), texture|faces, bevel?:{width, segments}|"auto" (cap rims)}
-- loft {shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose. Loft v2 (any section count, bent spine): spine?:[[x,y,z],..]|{points,curve?,tangents?,closed?}, sections:[{at?:0..1, points|shape:circle|ellipse|rect|superellipse|airfoil|teardrop, w?, h?, r?, scale?, twist?, offset?:[x,y]}], scale_along?|twist? (number, [start, end, ..] evenly spaced, or [[t,v],..]; plain scale = placement), caps?:flat|round|point|open|{start,end}, up?:auto|world|[x,y,z], around?, rings?, length? (no spine): art_help 3d section curved-bodies. bevel?:{width, segments}|"auto" on the two-section loft only (cap rims)}
+- loft {shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose. Loft v2 (any section count, bent spine): spine?:[[x,y,z],..]|{points,curve?,tangents?,closed?}, sections:[{at?:0..1, points|shape:circle|ellipse|rect|superellipse|airfoil|teardrop, w?, h?, r?, scale?, twist?, offset?:[x,y]}], scale_along?|twist? (number, [start, end, ..] evenly spaced, or [[t,v],..]; plain scale = placement), caps?:flat|round|point|open|{start,end}, up?:auto|world|[x,y,z], around?, resample?:false (sections matched point for point, no arc-length resampling), rings?, length? (no spine): art_help 3d section curved-bodies. bevel?:{width, segments}|"auto" on the two-section loft only (cap rims)}
 - ribbon {path:[[x,y,z],..] (or spine), width?:48|[w0, w1, ..]|[[t,w],..], thickness?:6|[t0, t1, ..]|[[t,th],..], corner_radius? (edge round, default thickness/2), up?:world, bank?:deg|[[t,deg],..], end?:round|taper|cut, taper?:0.15: roofs, canopies, bands}
 - extrude {canvas,frame?,layer?,region?,depth?:4,center?:true, depth_map?:<canvas> (luminance = thickness, voxel relief), levels?, invert?, min_depth?:1, mode?:voxel}
 - lathe {canvas (right-half profile),axis?:0,segments?:12,smooth?,simplify?:0.75 px (0 = exact pixel steps),texture?,wrap?,cap?}
@@ -1511,6 +1515,34 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   const fx = createPostFX({ renderer, scene, camera, ao: false }); await env.attachBloom(fx);
   renderer.setAnimationLoop((t) => { env.update(1 / 60, camera); fx.render(); });
   // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.
+DESIGN FROM AN ARCHETYPE (art_asset options / design / vary: a designed smooth model in a few calls; style:"smooth", metres; the pixel style has none):
+An archetype is a menu of design decisions (slots, options, numbers) with proportions and fit solved for you. Its output is an ordinary art_model model you edit freely: a starting point, never a finished asset.
+1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
+   - REQUIRED slots (and language) are the design decisions. Leave one out and the seed picks it: the reply lists it under undecided with its options and says STARTING POINT. strict:true refuses instead.
+   - free slots: the seed picks them unless you do (seed_picked in the reply). Optional slots take "none". Some options are sub-assemblies (a handheld's cell is a power_cell, plugged into a typed socket).
+   - repeatable slots (vents, lights, modules): a count (2), one option ("drawer"), a list (["box","drawer","screen"], bottom to top) or {kind, count}.
+   - numbers: a range each; "x length" = a fraction of the driving size (length, height), the rest metres, degrees or ratios. Leave them out unless they matter: the seed draws them.
+   - languages (any case): angular (chamfered sections, raked faces, crisp bevels), rounded (pillowed, domed, soft bevels), industrial (channel posts, bolted plates, pads, dense detail), sleek (lens sections, strong rake, swept caps, one reveal). A language changes the form, not only colours.
+2. DESIGN: art_asset {action:"design", name, archetype, choices:{language, <slot>:<option>, <number>:<value>}, seed?}
+   - seed: any whole number; leave it out and it comes from the name. Different seeds change what you left free at silhouette level, not 2 % jitter. The reply's size says what the driving size is and whether the seed drew it.
+   - constraints are solved for you (grip fits a hand, trigger in finger reach, screen in sight, cell fits its bay, modules fit the frame, the rack does not tip ...): numbers you left free are moved, the seed's numbers re-drawn or a seed pick swapped; adjusted lists each change. Your own numbers and options are never changed.
+   - checks: the box constraints measured again on the built parts (e.g. "finger_room 0.0141 m").
+   - when your own choices cannot work, the error names every failing measure and every route that works (each one tried), e.g. "set grip_len 0.53; or set length 0.28 m; or grip handle|inline". An option that does not go with another fails with the fix; misspelt slots, options and numbers say "did you mean"; all problems come in one reply.
+   - Reply: parts (names to edit, grouped by assembly: {"module3": "module3, module3_handle, module3_bolt (x6)"}; one physical form is one part, "(x6)" = one part with 6 copies), critique {score, verdict} (designs pass the geometry critique by construction), undecided (with palette and the module stack as defaults you may choose), seed_picked, adjusted, checks, sameness: "within 0.06 of your previous design X" (design distance 0..1: shape and layout, size-free; under 0.1 is the same design).
+   EXTRA ARGUMENTS (not in the schema; design takes them, vary takes keep / count / replace):
+   - strict:true refuses to let the seed pick a required choice (lists them instead).
+   - palette: {base, secondary, accent, marking, emissive, trim, glass, metal, dark, warning: "#rrggbb"} (any subset) or a scheme name ("ivory", "sand", "arctic", "navy", "graphite", "olive"); default neutral greys with one muted accent. The language decides which role each part gets; parts carry "@role" colours.
+   - project:"<art_project name>": in a project with a 3D style (art_project style) the project's language is the default (your choices.language still wins for form, never for colour); every part is an "@role" colour the project resolves at build (no livery; a palette is not used; a new project style re-skins the design); its bevel character and material sets apply. The design is then fitted to the project's style limits: roles, accent and materials by repainting; triangles by lighter bevels; detail density by construction (one part per physical form) and by leaving out small surface details (bolts, lights, keys, ribs, latches, vents, labels, cables) or swapping a SEED pick for fewer, larger parts (rack feet -> runners), never your own choices. The reply's fit lists every repaint, part left out and swap; if the design still misses a limit (your own choices can keep too many small parts), critique says so and next names a step that works. The recipe stores the style revision and the fit.
+   - replace:true: the name holds a hand-made model, or a design with hand edits since it was designed: without it the call refuses and names the edits (pick another name, or replace:true drops them). A design without edits is replaced silently.
+3. EDIT: a plain art_model model. art_model {action:"update", name, set:{<part>:{..}}} changes parts by name; preview, export. Your edits are yours: design never overwrites them without replace:true, and vary carries colour / material edits to the siblings (reported as source_edits).
+4. VARY: art_asset {action:"vary", name, keep?:["language","body", ...], count?:3 (1..8), seed?, replace?} = siblings <name>_v1.. (the next free names) that keep the named traits (slots, numbers, "language", "palette", "proportions" = every number) and re-roll the rest. All or nothing: a seed that cannot be met is skipped for the next one (skipped says which), and nothing is written unless every sibling can be. Each sibling line says what changed, its critique and its design distance from the source; closest_pair warns when two came out alike.
+Example, 4 calls (a scanner family):
+  art_asset {action:"options", archetype:"handheld"}
+  art_asset {action:"design", name:"scanner", archetype:"handheld", choices:{language:"angular", body:"wedge", grip:"pistol", emitter:"dish", screen:"top"}, seed:4}
+  art_model {action:"update", name:"scanner", set:{emitter:{color:"#e5622b"}}}
+  art_asset {action:"vary", name:"scanner", keep:["language","grip"], count:3}
+Then art_model {action:"preview", name:"scanner", renderer:"three"} to look, art_asset {action:"critique", name} after bigger edits.
+New archetypes (code, src/archetype/families): defineArchetype validates the whole definition and builds its example; testFamily(engine, id, {seeds, classes}) in src/archetype/testkit.js designs it over seeds x languages and critiques every class.
 
 ### Topic: materials
 
@@ -1815,8 +1847,8 @@ Roblox: ParticleEmitter.Texture = the sheet (or <id>_straight.png for premultipl
 
 ### Topic: asset
 
-ASSET (art_asset): the high-level 3D workflow on top of art_model (models are built with art_model; art_asset judges and, later, drives them).
-Actions: critique, allow (planned: archetype, detail, reference, texture_set, inspect).
+ASSET (art_asset): the high-level 3D workflow on art_model models.
+Actions: critique, allow, options, design, vary.
 critique {name, checks?:[ids], full?, offset?, part?, style?:"pixel"|"smooth", class?, max_triangles?, budget_ms?}: geometry review of an art_model model (built without its UV atlas). Defaults: every check, the top issues per check, style = the model's, class = the model's, max_triangles 400000 per check, budget_ms 8000.
 UNITS: lengths in the reply and fix calls are in the model's own unit, named: px for pixel models (scale px per metre, 32 by default), metres for style:"smooth" models. Tolerances are in metres: a model and its smooth twin get the same issues and fixes.
 Reply: {model, style, class, thresholds, score 1-100|null, verdict pass|needs_work|fail|incomplete|not_scored, issues:[{id, severity error|warning|info, part?|parts?, copy?|copies?, where?, measure, message, fix, fix_kind, apply?, verified?:{score_after, issues_after}, similar?:{count, parts}}], more?:{<check>: after this page}, offset?, progress:{<check>: {issues, amount}}, metrics, checked, skipped, incomplete?, next}.
@@ -1835,6 +1867,7 @@ SCORE: each issue weighs 15 (error), 5 (warning), 0 (info); a sharp part by its 
 PAGES: one ordered list of issue lines (alike issues grouped: x37 similar); a page holds the top 3 per check (full:true all that fit) within 8000 chars (full 24000); offset:n starts at line n, more counts the lines after the page, next gives the next offset until none is left; part:"name" filters. budget_ms (8000) covers build, checks, fix search and verification.
 LOOP: critique, apply the first command, critique again (next shows progress per check); stop at advice.
 allow {name, floating:["orb"]|null} (floating on purpose) or {name, kinds:["accent_missing"]|null} (style kinds kept): kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty; null clears.
+options / design / vary: models from archetypes (art_help {topic:"3d", section:"design"}).
 
 ### Topic: fp
 
