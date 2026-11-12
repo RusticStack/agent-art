@@ -19,4 +19,16 @@ Branch `wp/U1-hud-tools` from `next/3d`. Tools only (owner order: build all tool
 
 ## Status
 
-All items implemented. Tests: `test/hud.test.js` (17 tests, neutral made-up layouts).
+All items A-E implemented and committed. Nothing outstanding in scope.
+
+Validation: `test/hud.test.js` 17 tests (neutral made-up layouts: geometry, exact coverage of fractional rects, layout at several sizes and aspect ratios, bindings, every check, ops, export, the exported runtime imported from the export folder and compared with the in-process display list, guide metrics); `test/quality.test.js` (cap 45910, tool list +144); `test/style.test.js` 68 pass; `test/llms.test.js` (README rows, topic line, llms-full regenerated); full suite minus limits: 1137 of 1140 pass (one fixed afterwards: README / llms.txt rows; one is the known "ui token" flake needing `npm run build:ui`; one skipped). Limits golden by name: 1 of 1 pass.
+
+Smoke renders looked at once (not iterated): a neutral sample layout at 1920x1080 over a gradient backdrop (text crisp, glow, cut corners, bars, counter, list, portrait placeholder, compass), the guide overlay on a synthetic weapon block, and the atlas sheet. Files are in `C:\dev-overflow\claude-tmp\u1\` (smoke2.png, render3.png, guide3.png), not committed.
+
+## Known gaps (also in the help topic, section limits)
+
+- No animation: a HUD is a still layout. Games animate by changing data values per frame; no tweens or curves in the document.
+- No localisation tooling; the built-in font is Latin only (capitals, digits, punctuation, accents). Other scripts need a CSS font, which only canvas / DOM draws; PNG previews and the atlas show boxes.
+- Flat panels: rotate / skew only, no perspective tilt, no blur-behind, no 9-slice for notched panels, JPG inputs must be PNG.
+- The guide measures a weapon layer with a transparent background; it needs art_fp composite output (or any RGBA PNG), it does not render the weapon itself.
+- The atlas stores static pieces only (panels, portrait frames, frames up to 640 px, rules, icons); text, counters, bars, pips and the compass are drawn at runtime.
