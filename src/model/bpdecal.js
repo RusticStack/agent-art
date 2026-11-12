@@ -238,8 +238,8 @@ function wearTextures(base, amount, seed) {
   const E = 8, edge = new Uint8ClampedArray(E * E * 4), metal = new Uint8ClampedArray(E * E * 4);
   for (let i = 0; i < E * E; i++) { edge.set([lift(col[0]), lift(col[1]), lift(col[2]), 255], i * 4); metal.set([230, 230, 230, Math.round(255 * Math.min(1, amount))], i * 4); }
   const out = {
-    face: { ...base, key: `${key}:f`, name: `${base.name || 'wear'}_wear`, imageKey: undefined, width: N, height: N, data: face, roughData: rough, gen: true },
-    edge: { ...base, key: `${key}:e`, name: `${base.name || 'wear'}_edge`, imageKey: undefined, width: E, height: E, data: edge, metalData: metal, gen: true },
+    face: { ...base, key: `${key}:f`, name: `${base.name || 'wear'}_wear`, imageKey: undefined, width: N, height: N, data: face, roughData: rough, gen: true, wearRoot: base.wearRoot ?? base }, // X1: wearRoot = the plain texture (form wear variants are shared through it)
+    edge: { ...base, key: `${key}:e`, name: `${base.name || 'wear'}_edge`, imageKey: undefined, width: E, height: E, data: edge, metalData: metal, gen: true, wearRoot: base.wearRoot ?? base, wornEdge: true },
   };
   NOISE.set(key, out);
   return out;

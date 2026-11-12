@@ -232,3 +232,33 @@ test('X1 #11: every glyph of the decal font matches the reference table; 9 and 6
   for (let i = 0; i < K.length; i++) for (let j = i + 1; j < K.length; j++) assert.ok(iou(F[K[i]], F[K[j]]) < 0.91, `${K[i]} and ${K[j]} look alike`);
   for (const [a, b] of [['9', 'S'], ['6', 'S'], ['5', 'S'], ['8', 'B'], ['2', 'Z'], ['1', 'I'], ['0', 'O'], ['6', 'G'], ['9', '8']]) assert.ok(iou(F[a], F[b]) < 0.86, `${a} vs ${b}: ${iou(F[a], F[b]).toFixed(3)}`);
 });
+
+test('X1 #13: painted-metal wear and form wear share their variants (no wear-of-wear materials)', () => {
+  const roles = { shell: { color: '#c8ccd0', wear: 0.4, edges: 0.5, cavity: 0.5 }, core: { color: '#40464e', wear: 0.3, edges: 0.4, cavity: 0.6 }, accent: { color: '#d07030', wear: 0.5, edges: 0.6, cavity: 0.4 } };
+  const paths = [];
+  ['shell', 'core', 'accent'].forEach((m, i) => { for (let k = 0; k < 4; k++) paths.push({ id: `p${i}_${k}`, pts: sq(k * 0.3, i * 0.2, k * 0.3 + 0.25, i * 0.2 + 0.15), depth: [-0.03 - 0.01 * k, 0.03 + 0.01 * k], bevel: 0.006, material: m, ...(k ? { layer: k } : {}) }); });
+  paths.push({ id: 'pocket', op: 'cut', pts: sq(0.05, 0.03, 0.2, 0.12), depth: [0.01, 0.05] });
+  E.run('model_blueprint', { name: 'worn', blueprint: { units: 'm', materials: roles, views: { side: { paths } } }, sheet: false });
+  E.run('model_build_layers', { name: 'worn' });
+  const mats = E.run('model_info', { name: 'worn' }).materials;
+  assert.ok(!mats.some((m) => /_wear_(edgewear|cavity|cavramp|streak)|_edge_(edgewear|cavity|cavramp)/.test(m)), mats.join(', '));
+  assert.ok(mats.length <= 3 * 6, `${mats.length} materials for 3 worn roles: ${mats.join(', ')}`);
+});
+
+test('X1 #14b: round on a drawn hull path is noted; a line across a round part is laid as a bending decal; review warns about a buried part', () => {
+  const bp = { units: 'm', views: { top: { paths: [{ id: 'pod', pts: sq(-1, -0.3, 1, 0.3), depth: [0, 0.6] }] }, side: { paths: [{ id: 'pod', pts: sq(-1, 0, 1, 0.6), depth: [-0.3, 0.3], round: 0.6 }] } } };
+  E.run('model_create', { name: 'podr', style: 'smooth', blueprint: bp, parts: [{ type: 'build_hull', id: 'pod', path: 'pod', mode: 'facets' }] });
+  const info = E.run('model_info', { name: 'podr' });
+  assert.match(JSON.stringify(info.parts), /round on the drawn path pod is a build_layers plate option and does not shape a hull in a facets build/);
+  const gun = { units: 'm', views: { side: { paths: [
+    { id: 'drum', pts: sq(0, 0, 0.3, 0.2), depth: [-0.1, 0.1], revolve: true },
+    { id: 'band', op: 'line', pts: sq(0.14, 0, 0.16, 0.2), material: 'warning' },
+    { id: 'tag', pts: sq(0.05, 0.08, 0.1, 0.12), depth: [-0.02, 0.02] }] } } };
+  E.run('model_blueprint', { name: 'drumgun', blueprint: gun, sheet: false });
+  E.run('model_build_layers', { name: 'drumgun' });
+  const lw = E.run('model_linework', { name: 'drumgun' });
+  assert.deepEqual(lw.wrapped_as_decals, ['band']);
+  assert.ok(modelDefs(E).get('drumgun').parts.some((p) => p.type === 'bp_decal' && p.tag === 'band' && p.relief), 'the band bends with the drum');
+  const rv = E.run('model_blueprint', { name: 'drumgun', review: true, sheet: false });
+  assert.match(rv.review.hints[0], /side view: tag lies inside the round part drum .*buried in 3D; give it on:"drum"/);
+});

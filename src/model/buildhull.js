@@ -243,6 +243,12 @@ const ROLE_FIXED = new Set(['rim', 'wall', 'interior', 'frame', 'glass']);
 /** build_hull: the hull body, then (layers) the other paths of the views projected onto it. */
 export function build_hull(a, ctx) {
   let m = hullBody(a, ctx);
+  // X1: a drawn hull path's own round (a build_layers plate option) does not shape the hull: say so and name the option that does
+  {
+    const bp0 = loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel), list = pathList(a);
+    const odd = list.filter((h) => h.round === undefined && a.round === undefined && VIEW_NAMES.some((v) => { const p = findPath(bp0, v, h.id); return p && p.round !== undefined; })).map((h) => h.id);
+    if (odd.length) m.notes = [...(m.notes || []), `round on the drawn path${odd.length > 1 ? 's' : ''} ${odd.join(', ')} is a build_layers plate option and does not shape a hull${(a.mode ?? '') === 'faceted' || a.mode === undefined ? '' : ` in a ${a.mode} build`}; round the hull with the part's round:0..1 (or path:[{id:"${odd[0]}", round:0.6}]) in smooth / facets mode`];
+  }
   if (a.layers === undefined || a.layers === false || a.layers === null) return m;
   const bp = expandStamps(loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel)).bp, L = a.layers === true ? {} : a.layers;
   if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006, detail?:false}');
