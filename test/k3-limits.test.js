@@ -185,3 +185,12 @@ test('K3 B (L9): a profile chamfer follows a tight curve at full size instead of
   for (const g of m.groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (Math.abs(g.pos[i]) < 1e-6) top = Math.max(top, g.pos[i + 1]);
   assert.ok(Math.abs(top / K - 0.008) < 0.0008, `face top ${top / K} m`);
 });
+
+test('K3 D: budget and export replies state the next step', () => {
+  const e = engine();
+  e.run('model_create', { name: 'blk', style: 'smooth', class: 'prop', unwrap: false, parts: [{ type: 'box', w: 0.2, h: 0.1, d: 0.3 }] });
+  const b = e.run('model_budget', { name: 'blk' });
+  assert.match(b.next, /export \{name:"blk"\}/);
+  const x = e.run('model_export', { name: 'blk' });
+  assert.match(x.next, /blk\.glb/);
+});
