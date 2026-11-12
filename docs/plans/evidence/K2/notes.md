@@ -30,5 +30,9 @@ Not done / limits:
 - Blueprint path keys (inside the blueprint) are not aliased; only top-level part keys are.
 - Material role names (blueprint roles vs project-style roles) are documented as different, not mapped.
 
-Validation: see the final report (tests run, counts). Before the report: merge `next/3d` again (K1 lands
-first), regenerate `llms-full.txt`, rerun the validation and the full suite.
+Validation (at `c41ee5b`, `next/3d` still `e9a38c5`; K1 had not merged yet, so no second merge was made):
+full suite (all test files except limits, concurrency 2) 1277 tests, 1275 pass, 1 skipped, 1 fail = the
+known-flaky "idle shutdown" in `test/preview3-browser.test.js`, which passes alone; limits golden by name
+1/1 pass; `npm run build:ui` ok; `npm run docs:llms` regenerated; tool-list cap 47060 unchanged.
+When K1 merges: `git merge next/3d`, keep both sides (K1 adds option lines to help; K2 moved the 3d core
+into section `basics` and added `ALSO READ` to the parts section), `npm run docs:llms`, rerun the suite.
