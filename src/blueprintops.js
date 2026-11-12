@@ -54,7 +54,7 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced' });
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px });
       traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0) };
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
       bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };

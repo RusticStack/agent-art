@@ -28,7 +28,7 @@ export const KESTREL = {
       { id: 'grip', pts: [[0.05, 0.012], [0.034, -0.092], [0.03, -0.096], [-0.022, -0.096], [-0.026, -0.09], [-0.006, -0.01], [-0.02, 0.012], [-0.016, 0.024], [-0.004, 0.026]], depth: 2 * W.grip, round: 0.35, material: 'core' },
       { id: 'guard', pts: [[0.048, 0.012], [0.1, 0.012], [0.108, 0.004], [0.11, -0.008], [0.104, -0.017], [0.07, -0.017], [0.05, -0.007]], holes: [[[0.056, 0.007], [0.058, -0.003], [0.07, -0.011], [0.098, -0.011], [0.102, -0.006], [0.1, 0.002], [0.096, 0.007]]], depth: 0.016, bevel: 0.0015, material: 'core' },
       { id: 'beavertail', pts: [[-0.022, 0.014], [-0.004, 0.014], [-0.004, 0.03], [-0.018, 0.026]], depth: 0.02, round: 0.6, material: 'core', layer: 0.5 },
-      { id: 'spring_window', op: 'cut', pts: [[0.12, 0.018], [0.166, 0.018], [0.166, 0.031], [0.12, 0.031]], depth: [0.006, 0.02], mirror: true, layer: 2 },
+      { id: 'spring_window', op: 'cut', pts: [[0.12, 0.018], [0.166, 0.018], [0.166, 0.031], [0.12, 0.031]], depth: [0.0035, 0.02], mirror: true, layer: 2 },
       { stamp: 'spring', at: [0.121, 0.0245], depth: [-0.005, 0.005], params: { len: 0.044, r: 0.0042, coils: 9, wire: 0.0011 }, id_prefix: 'recoil_spring', layer: 3 },
       { id: 'guide_rod', pts: [[0.118, 0.0228], [0.168, 0.0228], [0.168, 0.0262], [0.118, 0.0262]], revolve: true, segments: 16, material: 'steel', layer: 3 },
       { stamp: 'rail', at: [0.112, 0.012], scale: [1, -1], depth: [-0.009, 0.009], params: { len: 0.06, h: 0.003, tooth: 0.0025, pitch: 0.0075 }, id_prefix: 'rail', layer: 1 },
@@ -63,7 +63,7 @@ export const KESTREL = {
       { id: 'nose_cap', pts: [[0.168, 0.058], [0.186, 0.058], [0.192, 0.0615], [0.185, 0.0675], [0.168, 0.0675]], depth: proud(W.slide, 0.0011), mirror: true, bevel: 0.0004, material: 'shell2', group: 'slide', layer: 1.5 },
       { id: 'end_plate', pts: [[-0.0035, 0.038], [-0.0015, 0.038], [-0.0015, 0.064], [-0.0035, 0.063]], depth: 0.02, bevel: 0.0004, material: 'shell2', group: 'slide', layer: 1.5 },
       { id: 'port', op: 'cut', pts: [[0.128, 0.054], [0.154, 0.054], [0.154, 0.068], [0.128, 0.068]], depth: [0.004, 0.02], layer: 2 },
-      { id: 'front_window', op: 'cut', pts: [[0.158, 0.041], [0.181, 0.041], [0.183, 0.055], [0.16, 0.055]], depth: [0.008, 0.02], mirror: true, layer: 2 },
+      { id: 'front_window', op: 'cut', pts: [[0.158, 0.041], [0.181, 0.041], [0.183, 0.055], [0.16, 0.055]], depth: [0.0045, 0.02], mirror: true, layer: 2 },
       { id: 'barrel', pts: [[0.11, 0.044], [0.205, 0.044], [0.205, 0.058], [0.11, 0.058]], revolve: true, bevel: 0.0008, segments: 32, material: 'steel', group: 'slide', layer: 3 },
       { id: 'chamber', pts: [[0.126, 0.042], [0.156, 0.042], [0.156, 0.06], [0.126, 0.06]], revolve: true, bevel: 0.001, segments: 32, material: 'steel', group: 'slide', layer: 3 },
       { id: 'bore', op: 'cut', pts: [[0.199, 0.0475], [0.21, 0.0475], [0.21, 0.0545], [0.199, 0.0545]], revolve: true, segments: 24, layer: 4 },
@@ -118,10 +118,10 @@ console.log(JSON.stringify({ build_ms: Date.now() - t0, calls: s.stats.calls, re
 const ortho = [];
 for (const k of ['left', 'right', 'top']) ortho.push(await view(s, 'kestrel', VIEWS[k], 900));
 savePNG(path.join(OUTDIR, 'kestrel-ortho.png'), grid(ortho, 1));
-// presentation: the best existing preview settings (three.js PBR, studio light, AO, shadows, dark backdrop, env reflections)
-const pres = await s.render('art_model', { action: 'preview', name: 'kestrel', renderer: 'three', size: 1400, views: [{ yaw: -128, pitch: 16, perspective: true, fov: 24 }], lighting: 'studio', background: '#1b1d21', env: process.env.ENV || undefined });
+// presentation: V3c preview look (environment reflections, key / fill / rim, soft shadows, AO, bloom, dark studio)
+const pres = await s.render('art_model', { action: 'preview', name: 'kestrel', renderer: 'three', size: 1400, views: [{ yaw: -128, pitch: 16, perspective: true, fov: 24 }], look: process.env.LOOK || 'studio' });
 savePNG(path.join(OUTDIR, 'kestrel-presentation.png'), pres);
-const close = await s.render('art_model', { action: 'preview', name: 'kestrel', renderer: 'three', size: 1000, views: [{ yaw: 62, pitch: 12, perspective: true, fov: 22 }], lighting: 'studio', background: '#1b1d21' });
+const close = await s.render('art_model', { action: 'preview', name: 'kestrel', renderer: 'three', size: 1000, views: [{ yaw: 62, pitch: 12, perspective: true, fov: 22 }], look: process.env.LOOK || 'studio' });
 savePNG(path.join(OUTDIR, 'kestrel-rear34.png'), close);
 await s.call('art_model', { action: 'export', name: 'kestrel' }).catch((e) => console.log('export', e.message));
 console.log('done', Date.now() - t0, 'ms');

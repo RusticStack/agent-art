@@ -491,23 +491,54 @@ function maskLoops(mask, W, H) {
  * the corner colour) are solid; -> the outer outlines (op add) with their holes, scaled so the image width
  * is width_m metres, v up. Strong inner edges are not traced (draw those as line paths).
  */
-export function traceImage(img, { width_m = 1, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04 } = {}) {
+export function traceImage(img0, { width_m = 1, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0 } = {}) {
+  // W3c (photo references): crop:[x0,y0,x1,y1] px, flip (mirror left-right), backdrop:"#rrggbb" (else the corner
+  // colour), select:"dark"|"light" + threshold (luma 0..255: solid = darker / lighter, for textured backdrops),
+  // keep:n (the n largest outlines only), fill_holes_px (holes smaller than this area are filled),
+  // bands:[luma, ..] (regions inside the silhouette darker than each luma, traced as op "line" layout paths).
+  const img = cropFlip(img0, crop, flip);
   const { width: W, height: H, data } = img;
-  const c0 = [data[0], data[1], data[2], data[3]];
-  const useAlpha = c0[3] < 128;
+  const c0 = backdrop ? [...hex(backdrop), 255] : [data[0], data[1], data[2], data[3]];
+  const useAlpha = !backdrop && !select && c0[3] < 128;
+  const luma = (o) => 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
   const mask = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) {
     const o = i * 4;
-    mask[i] = useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
+    mask[i] = select === 'dark' ? (luma(o) < threshold ? 1 : 0) : select === 'light' ? (luma(o) > threshold ? 1 : 0)
+      : useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
   }
   const k = width_m / W;
-  const loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
+  let loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
+  if (fill_holes_px > 0) loops = loops.filter((L) => !(area2(L) < 0 && Math.abs(area2(L)) < fill_holes_px) && !(Math.abs(area2(L)) < fill_holes_px && loops.some((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(L[0], M) && loops.filter((Q) => Q !== M && Math.abs(area2(Q)) > Math.abs(area2(M)) && inside(M[0], Q)).length % 2 === 0)));
+  const out = traceLoops(loops, { W, H, k, prefix, depth, keep });
+  if (Array.isArray(bands) && out.length) {
+    const sil = out.slice(0, keep ?? out.length).map((p) => p.pts.map(([u, v]) => [u / k, H - v / k]));
+    bands.forEach((t, bi) => {
+      const m2 = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (mask[i] && luma(i * 4) < t && sil.some((S) => inside([x + 0.5, y + 0.5], S))) m2[i] = 1; }
+      const L2 = maskLoops(m2, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px && !selfCrossings(L, 1).length); // layout only: a loop simplified into a crossing is dropped
+      out.push(...traceLoops(L2, { W, H, k, prefix: `${prefix}_band${bi}`, depth: 0 }).filter((p) => !selfCrossings(p.pts, 1).length).map((p) => ({ ...p, op: 'line', material: bi % 2 ? 'mid' : 'core' })));
+    });
+  }
+  return out;
+}
+/** A cropped and / or mirrored copy of an RGBA image. */
+function cropFlip(img, crop, flip) {
+  if (!crop && !flip) return img;
+  const [x0, y0, x1, y1] = crop ? crop.map((v) => Math.round(v)) : [0, 0, img.width, img.height];
+  const w = Math.max(1, Math.min(img.width, x1) - Math.max(0, x0)), h = Math.max(1, Math.min(img.height, y1) - Math.max(0, y0));
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.max(0, x0) + (flip ? w - 1 - x : x), o = ((Math.max(0, y0) + y) * img.width + sx) * 4; data.set(img.data.subarray(o, o + 4), (y * w + x) * 4); }
+  return { width: w, height: h, data };
+}
+/** Pixel loops -> paths: outlines (even nesting) with their holes (odd nesting), metres, v up. */
+function traceLoops(loops, { W, H, k, prefix, depth, keep }) {
   // nesting decides: a loop inside an even number of others is an outline, inside an odd number a hole
   const mid = (L) => { const a = L[0], b = L[1]; return [(a[0] + b[0]) / 2 + 0.01, (a[1] + b[1]) / 2 + 0.013]; };
   const depthOf = (L) => loops.filter((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(mid(L), M)).length;
   const outers = loops.filter((L) => depthOf(L) % 2 === 0), holes = loops.filter((L) => depthOf(L) % 2 === 1);
   const toM = (L) => L.map(([x, y]) => [Math.round(x * k * 1e5) / 1e5, Math.round((H - y) * k * 1e5) / 1e5]);
-  return outers.sort((a, b) => Math.abs(area2(b)) - Math.abs(area2(a))).map((L, i) => {
+  return outers.sort((a, b) => Math.abs(area2(b)) - Math.abs(area2(a))).slice(0, keep ?? Infinity).map((L, i) => {
     const hs = holes.filter((h) => inside(h[0], L));
     return { id: `${prefix}_${i}`, op: 'add', depth, pts: toM(L), ...(hs.length ? { holes: hs.map(toM) } : {}) };
   });
