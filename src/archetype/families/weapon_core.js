@@ -347,7 +347,7 @@ function longBuild(F, P0, ch, D, fam) {
     // (a grip-feed grip ends flat with a 2 mm chamfer ring, the magazine riding inside it; else a domed pommel)
     const gf = D.gfeed && D.mframe;
     const prof = [...(gf ? [[0, 0.93], [0.002 / h, 1.04]] : [[0, 1.04]]), [0.08, 1.04], [0.2, 1.0], ...swell, ...J].sort((a, b) => a[0] - b[0]).filter((q, i, A) => i === 0 || q[0] - A[i - 1][0] > 1e-3);
-    F.column('grip', { base: [0, yb, D.zg - D.back], h, w: D.gw, d: D.gd, max_w: 1.2 * D.gw, neck: { from: Math.max(0.5, tTop - 0.12), w: Math.min(D.gw, Wl - 2 * clamp(lang.section.size * Math.min(Wl, D.Hl), F.floor, 0.32 * Math.min(Wl, D.Hl)) * 1.05 - 0.003) }, lean: [0, D.back], lean_h: D.gTop - yb, profile: prof, cap: 0.008, ...(gf ? { caps: { start: 'flat', end: 'flat' } } : {}), kind: 'grip', tier: 'large' });
+    F.column('grip', { base: [0, yb, D.zg - D.back], h, w: D.gw, d: D.gd, max_w: 1.2 * D.gw, neck: { from: Math.max(0.5, tTop - 0.12), w: Math.max(0.6 * D.gw, Math.min(D.gw, Wl - 2 * Math.min(cmaxL, clamp(lang.section.size * Math.min(Wl, D.Hl), F.floor, 0.32 * Math.min(Wl, D.Hl))) * 1.05 - 0.003)) }, lean: [0, D.back], lean_h: D.gTop - yb, profile: prof, cap: 0.008, ...(gf ? { caps: { start: 'flat', end: 'flat' } } : {}), kind: 'grip', tier: 'large' });
     F.stats.joins[lang.join] = (F.stats.joins[lang.join] || 0) + 1;
   }
   // ---- magazine well (a real pocket the magazine sits in)
@@ -392,7 +392,7 @@ function longBuild(F, P0, ch, D, fam) {
   {
     // (behind a bolt handle's sweep zone on a bolt-action: the handle comes out of the bare flank)
     const z0 = (fam.boltAction ? 0.25 : 0.1) * Lr, z1 = Math.min(0.42 * Lr, D.zt - 0.005), sfl = z1 - z0 > 0.04 ? upper.flank(z0, z1) : null;
-    if (sfl && sfl.y1 - sfl.y0 > 0.016) for (const face of ['left', 'right']) F.plate(`plate_${face === 'right' ? 'r' : 'l'}`, { face, c: [face === 'right' ? sfl.x : -sfl.x, sfl.y0 + 0.45 * (sfl.y1 - sfl.y0), (z0 + z1) / 2], size: [z1 - z0, 0.62 * (sfl.y1 - sfl.y0)], t: 0.0022, kind: 'frame', tier: 'medium' });
+    if (sfl && sfl.y1 - sfl.y0 > 0.016) for (const face of ['left', 'right']) F.plate(`plate_${face === 'right' ? 'r' : 'l'}`, { face, c: [face === 'right' ? sfl.x : -sfl.x, sfl.y0 + 0.45 * (sfl.y1 - sfl.y0), (z0 + z1) / 2], size: [z1 - z0, 0.62 * (sfl.y1 - sfl.y0)], t: 0.0022, kind: 'frame', tier: 'medium', range: [z0, z1] });
   }
   // ---- side panel line on the upper (a groove following its flank; angular and industrial lines)
   if (lang.panels.split !== 'none' && lang.detail.medium >= 2) {
@@ -533,7 +533,8 @@ function buildStock(F, P0, ch, D, fam) {
   const stock = housingE(F, 'stock', { poly, w: Ws, kind: 'furniture', plan: 1, nose: 0, plain: true, keep: [[zB, zB + 0.03]] });
   // the butt pad: on the stock's rear face, the grip (rubber) role
   const T = { lo: botB, hi: topB - 0.006 };
-  F.block('butt', { w: 0.9 * Ws, h: 0.9 * (T.hi - T.lo), d: bp, at: [0, T.lo + 0.05 * (T.hi - T.lo), zB - bp / 2 + SINK], kind: 'grip', tier: 'medium' });
+  // (a recoil pad over the whole rear face, 1 mm proud all round: the stock's end rim sits against it)
+  F.block('butt', { w: Ws + 0.002, h: T.hi - T.lo + 0.002, d: bp, at: [0, T.lo - 0.001, zB - bp / 2 + SINK], kind: 'grip', tier: 'medium' });
   // a cheek riser (marksman families): a raised comb on the stock top
   if (fam.cheek) {
     const z0 = zB + 0.06, z1 = Math.min(-0.06, z0 + 0.12);
