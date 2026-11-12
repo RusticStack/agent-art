@@ -112,7 +112,7 @@ export function normPath(p, view, i, free = null) {
   if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
   const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...shapeFields(p, where) };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
@@ -147,9 +147,10 @@ export function validate(bp) {
     const dc = P.filter((p) => p.op === 'decal').length;
     if (dc) counts[v].decal = dc;
     for (const p of P) {
-      const x = selfCrossings(p.pts);
+      const openLine = p.op === 'groove' && p.open; // T2 (C11): an open groove is a polyline (2+ points), not an outline
+      const x = openLine ? [] : selfCrossings(p.pts);
       if (x.length) problems.push(`${v} "${p.id}": edges ${x[0][0]} and ${x[0][1]} cross (a self-intersecting outline); reorder the points`);
-      if (Math.abs(area2(p.pts)) < 1e-10) problems.push(`${v} "${p.id}": no area (all points on one line)`);
+      if (!openLine && Math.abs(area2(p.pts)) < 1e-10) problems.push(`${v} "${p.id}": no area (all points on one line)`);
       p.holes.forEach((h, k) => { if (!inside(h[0], p.pts)) problems.push(`${v} "${p.id}": hole ${k} is not inside the outline`); });
       const t = p.depth[1] - p.depth[0];
       if (t > 20) problems.push(`${v} "${p.id}": depth ${t} m looks wrong (metres)`);
@@ -252,6 +253,23 @@ function cutTone(q, mats) {
   const k = f.wear?.cavity ? 1 - 0.38 * f.wear.cavity : 1;
   return { color: k === 1 ? f.color : '#' + [1, 3, 5].map((i) => Math.round(parseInt(f.color.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('') };
 }
+/**
+ * T2 (L8): a part placed with tilt:true: its outline projected along the view axis onto the plane fitted to the host's
+ * face (so its drawing stays exact in the view), thickness along that plane's normal.
+ */
+const TO3 = { side: (d, u, v) => [d, v, u], top: (d, u, v) => [v, d, u], front: (d, u, v) => [u, v, d] };
+function tiltedPlate(p, view, mats) {
+  const T = p.tilt, f = TO3[view], D = (u, v) => T.a + T.b * u + T.c * v;
+  const pts = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts;
+  const n = f(T.s, -T.s * T.b, -T.s * T.c), l = Math.hypot(...n);
+  const part = { type: 'plate', grow: 'center', t: T.t, points: pts.map(([u, v]) => f(D(u, v), u, v)), toward: n.map((x) => x / l), tag: p.id };
+  if (p.holes.length) part.holes = p.holes.map((h) => (p.gap > 0 ? insetLoop(h, -p.gap / 2) ?? h : h).map(([u, v]) => f(D(u, v), u, v)));
+  if (p.bevel > 0) part.chamfer = { w: Math.min(p.bevel, halfWidth(pts) * 0.8, T.t * 4), h: Math.min(p.bevel, T.t / 2 - 1e-6) };
+  if (p.shade === 'flat') part.normals = 'flat';
+  if (p.mirror) part.mirror = view === 'side' ? 'x' : view === 'top' ? 'y' : 'z';
+  if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
+  return part;
+}
 /** The plate part of one add / cut path (a revolve part for a revolved path). */
 function plateOf(p, view, mats) {
   if (p.revolve) return revolveOf(p, view, mats);
@@ -262,6 +280,7 @@ function plateOf(p, view, mats) {
     if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
     return part;
   }
+  if (p.tilt) return tiltedPlate(p, view, mats);
   const M = MAP[view], t = p.depth[1] - p.depth[0], mid = (p.depth[0] + p.depth[1]) / 2;
   const pts = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts;
   const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: pts.map(M.pt), at: M.at(mid), tag: p.id };
@@ -298,7 +317,13 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
   };
   const addId = new Map();
   for (const p of P) {
-    if (p.op === 'line' || p.op === 'decal' || p.op === 'groove') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; } // V3d: grooves are hull-skin detail (build_hull layers)
+    if (p.op === 'groove') { // T2 (H8): a groove cuts a channel into the faces of the earlier add paths under it
+      counts.groove = (counts.groove ?? 0) + 1;
+      const cs = grooveCutters(p, view, P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k))), addId, mats);
+      parts.push(...cs); counts.cutters += cs.length;
+      continue;
+    }
+    if (p.op === 'line' || p.op === 'decal') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; }
     if (p.shaper) { counts.trims = (counts.trims ?? 0) + 1; continue; } // W3d: built into the part it trims (intersect)
     if (p.op === 'add') {
       counts.add++;
@@ -328,6 +353,35 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     for (const q of targets) { parts.push({ ...plateOf(p, view, mats), boolean: 'subtract', target: addId.get(q), ...cutTone(q, mats) }); counts.cutters++; }
   }
   return { parts, counts };
+}
+
+/**
+ * T2 (H8): the cutters of a groove on slab parts: the line stroked w wide (open:true = a polyline; else a closed ring),
+ * a plate 2 x sink thick centred on every face of each earlier add path it overlaps whose depth lies in the groove's
+ * depth (none: the outer face); profile "v" (default) narrows the floor by a chamfer, "u" keeps straight walls.
+ */
+function grooveCutters(p, view, below, addId, mats) {
+  const w = Number(p.w ?? 0.004), sink = Number(p.sink ?? w * 0.6), M = MAP[view];
+  let pts, holes = [];
+  if (p.open) pts = strokeLine(p.pts, w);
+  else { pts = insetLoop(p.pts, -w / 2); const h = insetLoop(p.pts, w / 2); if (h) holes = [h]; }
+  if (!pts) return [];
+  const out = [];
+  for (const q of below) {
+    if (q.revolve || !addId.has(q)) continue;
+    const B = bbox(pts), Q = bbox(q.pts);
+    if (!(B[0] < Q[2] && Q[0] < B[2] && B[1] < Q[3] && Q[1] < B[3])) continue;
+    const eps = 1e-6;
+    let faces = [q.depth[0], q.depth[1]].filter((f) => f >= p.depth[0] - eps && f <= p.depth[1] + eps);
+    if (!faces.length) faces = [q.depth[1]];
+    for (const f of faces) {
+      const part = { type: 'plate', plane: M.plane, grow: 'center', t: 2 * sink, points: pts.map(M.pt), at: M.at(f), boolean: 'subtract', target: addId.get(q), tag: p.id, ...cutTone(q, mats) };
+      if (holes.length) part.holes = holes.map((h) => h.map(M.pt));
+      if (p.profile !== 'u') part.chamfer = { w: Math.min(w * 0.45, sink * 2), h: sink * 0.95 };
+      out.push(part);
+    }
+  }
+  return out;
 }
 
 /**

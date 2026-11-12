@@ -25,6 +25,7 @@ import { triangulate } from '../poly2d.js';
 import { projectLayers } from './hulllayers.js';
 import { applySkinDetail } from './skindetail.js';
 import { expandStamps } from './stamps.js';
+import { applyMaterial } from './surfaces.js';
 
 /** Colours of the blueprint material roles (the blueprint's own materials and the part's override them). */
 export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
@@ -109,7 +110,7 @@ function hullBody(a0, ctx) {
       const d = pathDepth(p);
       shapes.push({ kind: 'prism', plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth: d ? d.map((x) => x * k) : null, op: 'cut', blend: num(a.cut_blend, 0, 'cut_blend'), ...(p.material ? { _tex: texOf(a, ctx, p) } : {}) });
     }
-    const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, color: a.color, texture: a.texture, ...(facet ? { facet } : {}), ...(a.shade !== undefined ? { shade: a.shade } : {}) }, ctx);
+    const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, ...(a.relax !== undefined ? { relax: a.relax } : {}), color: a.color, texture: a.texture, ...(facet ? { facet } : {}), ...(a.shade !== undefined ? { shade: a.shade } : {}) }, ctx);
     m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
     return m;
   }
@@ -280,7 +281,8 @@ export function build_hull(a, ctx) {
     }
     tried += paths.length; notes.push(`${v} ${paths.length}`);
   }
-  m.add(glass);
+  // T2 (H7): the glazing panes get their own transparent glass material (a group of their own in the same part)
+  m.add(glass.triangles ? applyMaterial(glass, { glass: true, opacity: Number(L.glass_opacity ?? 0.35) }, ctx) : glass);
   m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}`];
   return m;
 }
