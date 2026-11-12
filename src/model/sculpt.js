@@ -384,7 +384,7 @@ const SKIP = new Set(['color', 'texture', '_tex', 'name', 'id', 'material']);
 /** Cache key of the geometry inputs (a blueprint file adds its modification time). */
 function geoKey(a) {
   const files = [];
-  const s = JSON.stringify(a, (k, v) => { if (SKIP.has(k)) return undefined; if (k === 'blueprint' && typeof v === 'string') { try { files.push(fs.statSync(v).mtimeMs); } catch { files.push(0); } } return v; });
+  const s = JSON.stringify(Object.assign({}, a), (k, v) => { if (SKIP.has(k)) return undefined; if (k === 'blueprint' && typeof v === 'string') { try { files.push(fs.statSync(v).mtimeMs); } catch { files.push(0); } } return v; });
   return `${s}|${files.join(',')}|${curTexelScale()}`;
 }
 const GEO = { key: 'sculpt:geo', name: 'sculpt', width: 1, height: 1, data: Uint8ClampedArray.from([200, 200, 200, 255]) };
