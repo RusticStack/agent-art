@@ -2,7 +2,7 @@
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { sheetCamera } from './model/dsheet.js';
-import { formOpsFor } from './formops.js';
+import { formOpsFor, loadImage as loadPhoto } from './formops.js';
 import { previewViewOpts } from './preview3/options.js';
 import { provideModelDefs, provideModelBuild } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
@@ -61,7 +61,8 @@ import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { withStage, stageSoftwareNote, checkPresentation } from './preview3/stage.js';
 import { normFacetTone, applyFacetTone } from './model/facettone.js';
-import { matchPreview } from './preview3/lookmatch.js';
+import { matchPreview, lightFromShading } from './preview3/lookmatch.js';
+import { meshTris3 } from './model/compare2.js';
 import { resolveEnvironment } from './preview3/envpresets.js';
 import { loadImage } from './hud/io.js';
 import { MATERIAL_LIBRARY, libMaterial } from './model/matlib.js';
@@ -554,7 +555,9 @@ function previewImage(engine, def, a) {
     const ppm = Number(def.scale ?? 32);
     const filtered = placeFilter(def, built, a), pg = filtered ? groupsOf(filtered) : groups;
     const P = placeSetup(pg, built.markers || [], a, { ppm, smooth, buildFigure: figureBuilder(engine) });
-    const r = renderPlaceSoftware(pg, P, { size: placeSize(a), render, views: placeViews(a), ppm });
+    // INT4: size:[w,h] / width + height / aspect (a fitted camera with a set or env) keeps its frame; only the size is read here
+    const wh = previewViewOpts({ size: a.size, width: a.width, height: a.height, aspect: a.aspect }, {}).size;
+    const r = renderPlaceSoftware(pg, P, { size: wh ?? placeSize(a), render, views: placeViews(a), ppm });
     return { image: r.image, views: r.views, triangles: filtered ? filtered.triangles : built.mesh.triangles, ...P.info, ms: Math.round(performance.now() - t0) };
   }
   const vo = previewViewOpts(a, { partBounds: built.partBounds, parts: def.parts });
@@ -1553,12 +1556,18 @@ provideModelDefs(modelDefs); provideModelBuild((engine, def) => build(engine, de
  */
 async function matchLook(engine, a0, source) {
   const a1 = a0.look === undefined && (a0.env === undefined || a0.env === null) ? { ...a0, look: 'showroom' } : a0;
-  const ref = loadImage(engine, a0.match, 'match');
+  // INT4: a .jpg / .jpeg reference goes through FM1's decoder (baseline JPEG); PNG paths and canvas names as before
+  const ref = typeof a0.match === 'string' && /\.jpe?g$/i.test(a0.match) ? loadPhoto(engine, a0.match) : loadImage(engine, a0.match, 'match');
   const stored = getModel(engine, a1.name);
   const a = withFxPreview(withLook(withStage({ ...a1, match: undefined }, stored)));
   const def = withFxTime(freshDef(engine, stored, source), a.fx_time);
   const base = resolveEnvironment(a.env && typeof a.env === 'object' && !Array.isArray(a.env) ? a.env : a.env ?? 'studio');
-  const r = await matchPreview(a, (args) => threePreview(engine, def, args, THREE_HELPERS), () => ref, base);
+  // INT4: a placed camera (compare perspective's preview_view, FM1's fitted camera): the key light from the model's shading
+  const v0 = (a.views ?? (a.view !== undefined ? [a.view] : []))[0];
+  const fitted = v0 && typeof v0 === 'object' && Array.isArray(v0.pos) && Array.isArray(v0.look);
+  // the call's lengths are already internal units here (style conversion at the op's entry): the mesh is read unscaled
+  const fitLight = fitted ? (img) => lightFromShading(meshTris3(build(engine, def).mesh, 1), v0, img) : null;
+  const r = await matchPreview(a, (args) => threePreview(engine, def, args, THREE_HELPERS), () => ref, base, fitLight);
   const W = r.before.width, H = r.before.height, refImg = { width: W, height: H, data: resampleRef(r.ref, W, H) };
   const sheet = packImages([{ img: refImg, label: 'reference' }, { img: r.before, label: 'before' }, { img: r.afterImg, label: 'after (matched)' }], { labels: true, checker: false, columns: 3 });
   const { image: _i, views: _v, ...rest } = r.after;
