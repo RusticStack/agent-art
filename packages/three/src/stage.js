@@ -105,10 +105,10 @@ function poolTexture(N = 64) {
 
 /**
  * Direct light specular on a floor is a glare spot from every low light (a rim light behind the model lights up half the
- * floor): keep 8 % of it; the environment's reflections (the softbox panels) stay. @param {MeshPhysicalMaterial} m
+ * floor): none of it; the environment's reflections (the softbox panels) stay. @param {MeshStandardMaterial} m
  */
 function floorSpecular(m) {
-  m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', 'reflectedLight.directSpecular *= 0.08;\n#include <aomap_fragment>'); };
+  m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', 'reflectedLight.directSpecular *= 0.0;\n#include <aomap_fragment>'); };
   m.customProgramCacheKey = () => 'agent-art-set-floor';
 }
 
@@ -151,7 +151,7 @@ export function createSet(spec, opts = {}) {
     geo.setAttribute('uv', new BufferAttribute(uv, 2));
     // a sealed floor reflects softly: a weak specular (no big glare from a low rim light behind the model), the
     // environment's panels still show as soft streaks
-    const mat = own(new MeshPhysicalMaterial({ map: tex, roughness: p.rough, metalness: p.metal, side: DoubleSide, envMapIntensity: 0.8 }));
+    const mat = own(new MeshPhysicalMaterial({ map: tex, roughness: p.rough, metalness: p.metal, side: DoubleSide, envMapIntensity: 0.45 }));
     floorSpecular(mat);
     const floor = new Mesh(geo, mat);
     floor.name = 'set_floor'; floor.position.set(c.x, y, c.z); floor.receiveShadow = p.shadow;
@@ -185,6 +185,7 @@ export function createSet(spec, opts = {}) {
     // texture row 0 = z -E (the plane's v runs from +z to -z after the rotation): flip v
     const uv = geo.getAttribute('uv'); for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));
     const mat = own(new MeshStandardMaterial({ map: own(markingTexture(marks, E)), transparent: true, roughness: Math.min(1, p.rough + 0.15), metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    floorSpecular(mat);
     const mesh = new Mesh(geo, mat);
     mesh.name = 'set_markings'; mesh.position.set(c.x, y + rad * 2e-4, c.z); mesh.receiveShadow = p.shadow; mesh.renderOrder = 1;
     group.add(mesh);

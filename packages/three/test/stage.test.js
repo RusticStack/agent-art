@@ -24,13 +24,13 @@ describe('createSet', () => {
     expect(names(createSet('void', { bounds }).group)).toEqual([]);
     expect(names(createSet({ kind: 'studio', contact: 0 }, { bounds }).group)).toEqual(['set_backdrop']);
   });
-  it('the floor keeps 8 % of direct specular (no glare from a low rim light); shadow off is honoured; dispose detaches', () => {
+  it('the floor drops direct specular (no glare from a low rim light); shadow off is honoured; dispose detaches', () => {
     const h = createSet({ kind: 'hangar_floor', shadow: false }, { bounds });
     const floor = /** @type {Mesh} */ (h.group.children[0]);
     expect(floor.receiveShadow).toBe(false);
     const sh = { fragmentShader: ShaderLib.physical.fragmentShader, vertexShader: '', uniforms: {} };
     /** @type {any} */ (floor.material).onBeforeCompile(sh, null);
-    expect(sh.fragmentShader).toContain('reflectedLight.directSpecular *= 0.08;');
+    expect(sh.fragmentShader).toContain('reflectedLight.directSpecular *= 0.0;');
     const parent = new Group(); parent.add(h.group);
     h.dispose();
     expect(parent.children.length).toBe(0);

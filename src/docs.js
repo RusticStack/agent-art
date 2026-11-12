@@ -17,6 +17,7 @@ import { DRESSING_SECTION } from './scene/dresshelp.js';
 import { FX3D_SECTION } from './fx3d/help.js';
 import { PLACE_SECTION } from './place/docs.js';
 import { BUILDING_SECTION, INTERIOR_SECTION } from './arch/bdocs.js';
+import { RENDER_LOOK_SECTION } from './preview3/lookhelp.js';
 import { estimateTokens } from './usage.js';
 import { ROUTE_3D, LESS_USED_3D } from './model/help3d.js'; // K2: the one entry path and the less-used option names
 
@@ -625,7 +626,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
 
 PRESENTATION LOOK (look): a beauty shot of a model
 - preview {name, look:"hangar", views:[{yaw:35, pitch:20, perspective:true, fov:30}], size:1200} lights the model the way the target renders do: a dark neutral backdrop, a bright key light with soft shadows on a contact catcher, a fill, a rim light from behind that outlines the form, softbox panels the surfaces reflect (painted metal and glass read), screen-space AO in recesses, bloom on emissives, brighter exposure. No haze, clouds or sun disc.
-- Looks: studio (neutral grey, the default choice for judging form), hangar (darker, cool rim, strong overhead softboxes), dusk (warm low key, blue rim). A look is an env preset: look:"hangar", env:{rim:{intensity:3}, softbox:{intensity:6}} overrides fields on top (same fields as env, plus rim {color, intensity, azimuth, elevation} and softbox {color, intensity}; both also work on the time-of-day presets, off there by default).
+- Looks: studio (neutral grey, the default choice for judging form), hangar (darker, cool rim, strong overhead softboxes), dusk (warm low key, blue rim), showroom and bay (facet-readable, with a set: section render-look). A look is an env preset: look:"hangar", env:{rim:{intensity:3}, softbox:{intensity:6}} overrides fields on top (same fields as env, plus rim {color, intensity, azimuth, elevation} and softbox {color, intensity}; both also work on the time-of-day presets, off there by default).
 - Judge shape and materials with a look, not with the grey orthographic sheet. Orthographic views get no backdrop (transparent).
 - In the game: import { createStudio } from '@rusticstack/agent-art-three/studio'; const studio = createStudio('hangar'); studio.stage(scene, renderer, { models: ship, camera }); const fx = createPostFX({ renderer, scene, camera }); await studio.attach(fx); each frame studio.update(dt, camera); fx.render(); studio.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
@@ -633,6 +634,7 @@ TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp
 TOPICS['3d'] += `\n${FX3D_SECTION}`; // F1 faceted 3D effects, sky, camera look (src/fx3d/help.js)
 TOPICS['3d'] += `\n${PLACE_SECTION}`; // P1 place blueprints (src/place/docs.js)
 TOPICS['3d'] += `\n${BUILDING_SECTION}\n${INTERIOR_SECTION}`; // B1 buildings and interiors (src/arch/bdocs.js)
+TOPICS['3d'] += `\n${RENDER_LOOK_SECTION}`; // RL1 surface and light (src/preview3/lookhelp.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -776,7 +778,8 @@ export const TOPIC_SECTIONS = {
     ['fx3d', 'FX AND ATMOSPHERE (3D', 'fx part (smoke, explosion, exhaust, streaks, muzzle flash, sparks, tracers, shield ripple, debris), fx_time, facet_sky, post (grade, vignette, dof, shafts, streaks); three.js fx / particles'],
     ['place', 'PLACE BLUEPRINTS', 'top-down plan zones (levels, ramps, stairs, walls, railings, planters, water, walks, buildings, relief, markings), points, elevations, checks, build_place, compare plan; parts terrace, fence, relief, marking, drawn_tree, foliage, branching, rock_stack, tufts'],
     ['building', 'BUILDINGS FROM DRAWINGS', 'footprints + facade elevations: tiers (setbacks, cantilevers, terraces), facades from stamps and repeat, windows, roofs (flat, gable, hip, shell, dome), columns, far lod'],
-    ['interior', 'INTERIORS FROM DRAWINGS', 'rooms from a plan: shell, doors and windows, wall panels, ribs, trims, floor relief, ceiling, lights, haze, light shafts, cockpit and console kit (seat, stick, throttle, pedals, console, screens, buttons, switches, holo), seat eye camera']],
+    ['interior', 'INTERIORS FROM DRAWINGS', 'rooms from a plan: shell, doors and windows, wall panels, ribs, trims, floor relief, ceiling, lights, haze, light shafts, cockpit and console kit (seat, stick, throttle, pedals, console, screens, buttons, switches, holo), seat eye camera'],
+    ['render-look', 'RENDER LOOK (surface and light)', 'looks showroom / bay, set, light rig, reflective materials, grime, seams, facet_tone, match a reference look, glb presentation']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],
