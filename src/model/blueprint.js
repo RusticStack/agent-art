@@ -233,7 +233,7 @@ export function lineParts(N, view, o = {}) {
   if (o.rims) {
     const w = typeof o.rims === 'number' ? o.rims : 0.0008;
     for (const p of adds) {
-      if (p.pts.length < 3 || (p.depth[1] - p.depth[0]) < 0.004) continue;
+      if (p.pts.length < 3 || (p.depth[1] - p.depth[0]) < 0.004 || p.round >= 0.35) continue; // a rounded section has no flat face for a seam
       const inner = insetLoop(p.pts, (p.bevel || 0) + w * 0.5), inner2 = insetLoop(p.pts, (p.bevel || 0) + w * 1.5);
       if (!inner || !inner2) continue;
       emit(`${p.id}_rim`, inner, o.rim_material ?? 'core', { ...p, gid: p.gid }, false, [inner2]);
