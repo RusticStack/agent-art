@@ -723,9 +723,12 @@ function massDetail(m, built, mesh, d, texOf, k) {
   return out;
 }
 
+const DEFAULT_FORM = { mirror: 'x', points: { nose: [0, 0.1, 0.5], top: [0, 0.25, -0.1], tail_t: [0, 0.2, -0.5], bot: [0, 0, -0.1], tail_b: [0, 0, -0.5], cheek_l: [0.2, 0.12, 0], hip_l: [0.24, 0.12, -0.5] },
+  masses: [{ id: 'form', faces: [['nose', 'cheek_l', 'top'], ['top', 'cheek_l', 'hip_l', 'tail_t'], ['nose', 'bot', 'cheek_l'], ['bot', 'tail_b', 'hip_l', 'cheek_l'], ['tail_t', 'hip_l', 'tail_b']], ridges: [['nose', 'cheek_l', 'hip_l']] }] };
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
 export function formPart(a, ctx) {
-  const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : undefined);
+  // with no form (and no blueprint) a small faceted wedge, like build_hull's default
+  const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : a.blueprint === undefined ? DEFAULT_FORM : undefined);
   if (!form) throw new Error('form part needs form:{points, masses} or a model blueprint with a form (art_model form {name, form:{..}} stores it)');
   const only = a.mass === undefined ? null : new Set(Array.isArray(a.mass) ? a.mass : [a.mass]);
   // points solved from picks (the form action stores them in form.solved) and the stored direct edits replay here
