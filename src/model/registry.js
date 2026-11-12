@@ -22,6 +22,7 @@ import { shell, facetPlus } from './shell.js';
 import { layerPlates, roundedPlate } from './layers.js';
 import { bpDecal, applyWear } from './bpdecal.js';
 import { bpShape } from './bpshapemesh.js';
+import { bpLoft } from './bploftmesh.js';
 import { formWear } from './wearform.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
@@ -90,6 +91,7 @@ BUILDERS.plate = (a0, ctx) => {
 };
 BUILDERS.bp_decal = bpDecal; // W3c: blueprint decals (src/model/bpdecal.js)
 // W3d: shaped blueprint volumes (profile stations, taper, intersect with other views; src/model/bpshape.js)
+BUILDERS.bp_loft = (a, ctx) => { const m = bpLoft(a, ctx); return a.wear ? formWear(applyWear(m, a.wear, { side: [1, 0, 0], top: [0, 1, 0], front: [0, 0, 1] }[a.view ?? 'side'] ?? [1, 0, 0]), typeof a.wear === 'object' ? a.wear : {}) : m; }; // HS1
 BUILDERS.bp_shape = (a, ctx) => { const m = bpShape(a, ctx); return a.wear ? formWear(applyWear(m, a.wear, { side: [1, 0, 0], top: [0, 1, 0], front: [0, 0, 1] }[a.view ?? 'side'] ?? [1, 0, 0]), typeof a.wear === 'object' ? a.wear : {}) : m; };
 // W3d: a revolved part takes wear {edges, cavity, streaks} too (blueprint revolve paths)
 BUILDERS.revolve = (a, ctx) => { const m = revolve(a, ctx); return a.wear && typeof a.wear === 'object' ? formWear(m, a.wear) : m; };
@@ -186,6 +188,7 @@ export const PART_DOCS = {
   facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
   shell: 'stations (as facet), panels:[{z?:[z0,z1], strip?:[j0,j1], gap?, t?, inset?, chamfer?, color?, side?}] (cover plates lifted off the body: gap = lift, t = thickness, inset = seam to the next panel, chamfer = rim bevel; defaults scale with the body), rake?:[a, b] per panel (ends lean along z from top to bottom), smooth?, sharp?, hard?, half?:true',
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r), rim_segments?:1 (n > 1 = a rounded rim profile), wear?:{amount 0..1, seed} (painted-metal smudges, worn bevels)',
+  bp_loft: 'view:side|top|front, rings:[[u, x0, y0, x1, y1, ..]..] (cross-section loops along u, same point count), soft?:[0|1 per point], fit?:[{view, points, holes?, depth}] (intersected), wear?: a lofted part (written by blueprint build_layers: sections / wrap)',
   bp_shape: 'view:side|top|front, points:[[u,v]..], holes?, depth:[d0,d1], stations?:[[x, top, bottom, front, back]..] (edge insets at depth x), taper?:[s0,s1], fit?:[{view, points, holes?, depth, stations?, taper?}] (intersected), wear?: a shaped volume (written by blueprint build_layers: profile / taper / intersect)',
   bp_decal: 'plane:zy|xz|xy, size:[w,h], px:[W,H] (texture pixels), flip? (faces the negative axis), shapes:[{pts (0..1), holes?, color, pattern?:hazard, color2?}], text:[{s, box:[u0,v0,u1,v1] (0..1), color, align?, rot?, flip?}], glow?, relief?:{n:[nu,nv], h:[..]} (a grid following a curved face) | atlas:{px, shapes, text, glow?} + quads:[{plane, size, at, flip?, uv, relief?}] (decals sharing one texture): a crisp vector decal (written by blueprint linework)',
   figure_piece: 'piece:"<id>" (a mass, limb, hand, foot, shell or worn path of blueprint.figure), blueprint? (default: the model blueprint; art_model figure writes these parts): art_help 3d section figures',

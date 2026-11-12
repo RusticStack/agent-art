@@ -288,15 +288,15 @@ export function shapeFields(p, where) {
   }
   for (const k of ['on', 'through_to']) if (p[k] !== undefined && (typeof p[k] !== 'string' || !p[k])) throw new Error(`${where}: ${k} must be a path id in the same view`);
   if (p.side !== undefined && !(p.side in SIDES)) throw new Error(`${where}: side must be "+" | "right" (the +depth face), "-" | "left" or "both"`);
-  for (const k of ['proud', 'sunk']) if (p[k] !== undefined && (!fin(p[k]) || p[k] < 0)) throw new Error(`${where}: ${k} must be >= 0 metres`);
-  if (p.on === undefined && p.through_to === undefined && (p.side !== undefined || p.proud !== undefined || p.sunk !== undefined)) throw new Error(`${where}: side / proud / sunk place a part on a host: add on:"<host path id>"`);
+  for (const k of ['proud', 'sunk', 'standoff']) if (p[k] !== undefined && (!fin(p[k]) || p[k] < 0)) throw new Error(`${where}: ${k} must be >= 0 metres`);
+  if (p.on === undefined && p.through_to === undefined && (p.side !== undefined || p.proud !== undefined || p.sunk !== undefined || p.standoff !== undefined)) throw new Error(`${where}: proud / sunk / standoff place a part on a host: add on:"<host path id>" (side alone moves a part with a lateral span: x:[x0, x1] + side:"left"|"right"|"both")`);
   if (p._on && typeof p._on === 'object' && typeof p._on.on === 'string') { // a stamp instance's path: shifted onto the host face at the anchor
     if (p._on.side !== undefined && !(p._on.side in SIDES)) throw new Error(`${where}: side must be "+" | "right", "-" | "left" or "both"`);
     out._place = { stamp: true, on: p._on.on, side: p._on.side, sunk: p._on.sunk, at: p._on.at };
     return out;
   }
   if (p.tilt !== undefined && typeof p.tilt !== 'boolean') throw new Error(`${where}: tilt must be true (the part follows the slope of its host's face) or false`);
-  if (p.on !== undefined || p.through_to !== undefined) out._place = { on: p.on, through_to: p.through_to, side: p.side, proud: p.proud, sunk: p.sunk, tilt: p.tilt === true, w: fin(p.depth) ? p.depth : Array.isArray(p.depth) && fin(p.depth[0]) && fin(p.depth[1]) ? p.depth[1] - p.depth[0] : undefined };
+  if (p.on !== undefined || p.through_to !== undefined) out._place = { on: p.on, through_to: p.through_to, side: p.side, proud: p.proud, sunk: p.sunk, standoff: p.standoff, tilt: p.tilt === true, w: fin(p.depth) ? p.depth : Array.isArray(p.depth) && fin(p.depth[0]) && fin(p.depth[1]) ? p.depth[1] - p.depth[0] : undefined };
   return out;
 }
 const bboxOf = (P) => { const u = P.map((q) => q[0]), v = P.map((q) => q[1]); return [Math.min(...u), Math.min(...v), Math.max(...u), Math.max(...v)]; };
@@ -371,6 +371,7 @@ export function resolveShapes(views) {
       let a, b;
       if (p.revolve) { const R = p.depth ? (p.depth[1] - p.depth[0]) / 2 : 0, m = hi + (pl.proud ?? 0) - (pl.sunk ?? 0); a = m - R; b = m + R; }
       else if (p.op === 'cut') { b = hi + 0.01; a = lo - (pl.sunk ?? pl.w ?? 0.003); }
+      else if (pl.standoff > 0) { a = hi + pl.standoff; b = a + (pl.proud ?? pl.w ?? 0.003); } // HS1: stands off the face by a gap
       else { b = hi + (pl.proud ?? pl.w ?? 0.003) - (pl.sunk ?? 0); a = Math.min(lo - 0.0005, b - 0.0005); }
       p.depth = s > 0 ? [a, b] : [-b, -a];
       if (s0 === 0) p.mirror = true;
