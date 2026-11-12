@@ -369,21 +369,30 @@ export function perspectiveFit(T, S, img, opts = {}) {
   const minN = Math.max(4, uni * 0.003);
   const toF = (rg, what) => ({ what, x: [r3(rg.x0 / W1), r3((rg.x1 + 1) / W1)], y: [r3(rg.y0 / H1), r3((rg.y1 + 1) / H1)], area_pct: +((100 * rg.n) / (W1 * H1)).toFixed(2) });
   const regs = [...regions(extra, W1, H1).filter((r) => r.n >= minN).map((r) => ({ ...toF(r, 'model extra here'), n: r.n })), ...regions(miss, W1, H1).filter((r) => r.n >= minN).map((r) => ({ ...toF(r, 'model missing here'), n: r.n }))].sort((a, b) => b.n - a.n).slice(0, 8).map(({ n, ...r }) => r);
-  // overlay: the photo dimmed, model-only red, photo-only blue, matched inner edges white, model-only edges yellow, photo-only edges cyan
-  const out = { width: W1, height: H1, data: new Uint8ClampedArray(W1 * H1 * 4) };
-  const dA = dilate(ME, W1, H1, 2), dB = dilate(RE, W1, H1, 2);
-  for (let y = 0; y < H1; y++) for (let x = 0; x < W1; x++) {
-    const q = y * W1 + x, o = (Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / H1)) * img.width + Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / W1))) * 4;
+  // overlay: the photo dimmed, model-only red, photo-only blue, matched inner edges white, model-only edges yellow, photo-only edges cyan.
+  // X1: drawn at overlay px (default 1024 on the long side; the scores above stay at the fit grid) with each region's box outlined
+  const [W2, H2] = at(Math.max(256, Math.min(2048, Number(opts.overlay ?? 1024)))), B2 = downMask(img, W2, H2), pr2 = perspProject(cam, c, W2, H2);
+  const R2 = rasterZ(T, pr2, W2, H2), A2 = R2.mask;
+  const ME2 = innerOnly(edgeMask(S, pr2, W2, H2, R2.z, R * 0.01), A2, B2, W2, H2), RE2 = innerOnly(imageEdges(img, W2, H2, B2), A2, B2, W2, H2);
+  const out = { width: W2, height: H2, data: new Uint8ClampedArray(W2 * H2 * 4) };
+  const dA = dilate(ME2, W2, H2, 2), dB = dilate(RE2, W2, H2, 2);
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
+    const q = y * W2 + x, o = (Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / H2)) * img.width + Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / W2))) * 4;
     let col = [img.data[o] * 0.35, img.data[o + 1] * 0.35, img.data[o + 2] * 0.35];
-    if (A[q] && !B1[q]) col = [232, 84, 60]; else if (B1[q] && !A[q]) col = [60, 142, 232]; else if (A[q]) col = [col[0] + 60, col[1] + 64, col[2] + 70];
-    if (ME[q]) col = dB[q] ? [255, 255, 255] : [250, 210, 60]; else if (RE[q] && !dA[q]) col = [60, 230, 230];
+    if (A2[q] && !B2[q]) col = [232, 84, 60]; else if (B2[q] && !A2[q]) col = [60, 142, 232]; else if (A2[q]) col = [col[0] + 60, col[1] + 64, col[2] + 70];
+    if (ME2[q]) col = dB[q] ? [255, 255, 255] : [250, 210, 60]; else if (RE2[q] && !dA[q]) col = [60, 230, 230];
     out.data.set([col[0], col[1], col[2], 255], q * 4);
   }
-  const [xc, , zc] = basis(cam.yaw, cam.pitch, cam.roll);
+  regs.forEach((rg, i) => { // the region boxes, numbered by their order in the reply (1 px outline, 2 px corner tick)
+    const X0 = Math.round(rg.x[0] * W2), X1 = Math.min(W2 - 1, Math.round(rg.x[1] * W2) - 1), Y0 = Math.round(rg.y[0] * H2), Y1 = Math.min(H2 - 1, Math.round(rg.y[1] * H2) - 1), col = rg.what === 'model extra here' ? [255, 150, 120, 255] : [140, 190, 255, 255];
+    for (let x = X0; x <= X1; x++) for (const y of [Y0, Y1]) out.data.set(col, (y * W2 + x) * 4);
+    for (let y = Y0; y <= Y1; y++) for (const x of [X0, X1]) out.data.set(col, (y * W2 + x) * 4);
+    for (let k = 0; k <= i && k < 8; k++) for (let d = 0; d < 2; d++) { const x = X0 + 2 + k * 4, y = Y0 + 2 + d; if (x <= X1 && y <= Y1) out.data.set(col, (y * W2 + x) * 4); }
+  });  const [xc, , zc] = basis(cam.yaw, cam.pitch, cam.roll);
   const eye = c.map((v, i) => v + zc[i] * cam.dist);
   return {
     camera: { yaw: r3(cam.yaw), pitch: r3(cam.pitch), roll: r3(cam.roll), fov: r3(cam.fov), distance_m: r3(cam.dist), pos: eye.map(r3), look: c.map(r3), offset: [r3(cam.ox), r3(cam.oy)] },
-    iou: +iou.toFixed(4), edges: { ...edges, hint: edgeHint(edges) }, regions: regs, img: out, grid: [W1, H1], candidates: cands.length, ms: Math.round(performance.now() - t0),
+    iou: +iou.toFixed(4), edges: { ...edges, hint: edgeHint(edges) }, regions: regs, img: out, grid: [W1, H1], overlay_px: [W2, H2], candidates: cands.length, ms: Math.round(performance.now() - t0),
     _right: xc,
   };
 }

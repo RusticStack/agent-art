@@ -12,6 +12,8 @@ import { UNITS_PER_METRE as K } from '../src/model/style.js';
 import { kitParts, KIT_OPTIONS } from '../src/arch/kit.js';
 import { helpText } from '../src/docs.js';
 import { archMats } from '../src/arch/building.js';
+import { meshTris3, silhouetteImage } from '../src/model/compare2.js';
+import { encodePNG, decodePNG } from '../src/png.js';
 
 const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-x1-')) });
 const ctx = () => ({ tex: texResolver(E), getModel: (n) => modelDefs(E).get(n) });
@@ -148,3 +150,44 @@ test('X1 #14a: create overwrite:true keeps the stored blueprint; the blueprint r
   const w = E.run('model_blueprint', { name: 'gun', blueprint: { units: 'm', views: { side: { paths: [{ id: 'frame', pts: sq(0, 0, 0.5, 0.1), depth: 0.05 }] } } }, sheet: false });
   assert.match(w.next, /^build_layers/, `a side-only drawing still goes to build_layers: ${w.next}`);
 });
+
+test('X1 #7: drawing compare scores only what the drawing describes; other parts are listed apart', () => {
+  const bp = { units: 'm', views: { top: { paths: [{ id: 'body', pts: sq(-2, -0.5, 2, 0.5), depth: [0, 1] }] }, side: { paths: [{ id: 'body', pts: sq(-2, 0, 2, 1), depth: [-0.5, 0.5] }] } } };
+  E.run('model_create', { name: 'pod', style: 'smooth', blueprint: bp, parts: [{ type: 'build_hull', id: 'body', path: 'body' }, { type: 'box', id: 'crate', w: 1, h: 1, d: 1, at: [0, 0, 3] }] });
+  const r = E.run('model_compare', { name: 'pod' });
+  assert.ok(r.views.every((v) => v.iou > 0.95), JSON.stringify(r.views.map((v) => v.iou)));
+  assert.deepEqual(r.not_in_drawing.ids, ['crate']);
+  const all = E.run('model_compare', { name: 'pod', all: true });
+  assert.ok(all.views.find((v) => v.view === 'side').iou < 0.9 && !all.not_in_drawing, 'all:true compares everything as before');
+});
+
+test('X1 #9 #12: perspective compare isolates the object in a photo (box / backdrop) and draws a 1024 px overlay whose regions sit on differing pixels', () => {
+  E.run('model_create', { name: 'wedge', style: 'smooth', parts: [{ type: 'box', w: 2, h: 0.6, d: 0.8 }, { type: 'box', w: 0.6, h: 0.5, d: 0.6, at: [0.5, 0.6, 0] }] });
+  const T = meshTris3(buildModel(modelDefs(E).get('wedge'), ctx()).mesh, K);
+  const W = 400, H = 300, sil = silhouetteImage(T, { yaw: 30, pitch: 20, fov: 35, dist: 4.5 }, W, H);
+  // the "photo": a strong left-to-right backdrop gradient, the object in light grey
+  const ph = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4) };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const q = y * W + x, on = sil.data[q * 4] > 100, g = Math.round(20 + 200 * (x / W));
+    ph.data.set(on ? [205, 208, 214, 255] : [g, g, g, 255], q * 4);
+  }
+  const file = path.join(E.exportDir ?? os.tmpdir(), 'x1-photo.png');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, encodePNG(W, H, ph.data));
+  const raw = E.run('model_compare', { name: 'wedge', image: file, perspective: true, yaw: 30, pitch: 20, fov: 35 }), rawOv = decodePNG(fs.readFileSync(raw.overlay));
+  const ib = boxOfSil(sil, W, H), pad = 12;
+  const iso = E.run('model_compare', { name: 'wedge', image: file, perspective: true, yaw: 30, pitch: 20, fov: 35, box: [ib[0] - pad, ib[1] - pad, ib[2] + pad, ib[3] + pad] });
+  assert.ok(iso.mask && iso.iou > raw.iou + 0.05 && iso.iou > 0.95, `masked ${iso.iou} vs raw ${raw.iou} ${JSON.stringify(iso.mask)}`);
+  // the overlay: 1024 px on the long side; each region box holds pixels of its colour (red extra / blue missing)
+  const ov = rawOv;
+  assert.equal(Math.max(ov.width, ov.height), 1024);
+  assert.ok(raw.regions.length > 0);
+  for (const rg of raw.regions) {
+    const x0 = Math.round(rg.x[0] * ov.width) + 2, x1 = Math.round(rg.x[1] * ov.width) - 3, y0 = Math.round(rg.y[0] * ov.height) + 4, y1 = Math.round(rg.y[1] * ov.height) - 3;
+    let hit = 0, n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const o = (y * ov.width + x) * 4, d = ov.data; n++; if (rg.what === 'model extra here' ? d[o] === 232 && d[o + 1] === 84 : d[o] === 60 && d[o + 1] === 142) hit++; }
+    assert.ok(n === 0 || hit / n > 0.2, `${rg.what} ${JSON.stringify(rg)}: ${hit} of ${n} px differ`);
+  }
+  assert.throws(() => E.run('model_compare', { name: 'wedge', image: file, perspective: true, backdrop: 'grey' }), /backdrop must be "#rrggbb"/);
+});
+function boxOfSil(sil, W, H) { let x0 = W, y0 = H, x1 = 0, y1 = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (sil.data[(y * W + x) * 4] > 100) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }

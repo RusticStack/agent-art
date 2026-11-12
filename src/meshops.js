@@ -17,10 +17,12 @@ import { manifoldReport, hausdorff, meshFromTris } from './meshkit.js';
 import { writeGLB } from './glb.js';
 import { exportV2, finishV2 } from './matops.js';
 import { encodePNG, decodePNG } from './png.js';
-import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
+import { compareView, projectMesh, row as cmpRow, drawingSplit, subMesh } from './model/compare.js';
+import { expandDef } from './kitparts.js';
 import { meshTris3, featureSegs, orthoEdgeScore, edgeHint, perspectiveFit, dilate } from './model/compare2.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { expandStamps } from './model/stamps.js';
+import { segmentObject } from './model/bptrace.js';
 import { comparePlace } from './place/ops.js';
 import { compareArch, ARCH_VIEWS } from './arch/drawcheck.js';
 import { packImages } from './sheet.js';
@@ -367,6 +369,10 @@ export function meshOpsFor(api) {
       // P1: a place plan is compared as a height map from above (src/place/ops.js)
       if (bp && bp.plan && (Array.isArray(a.views) ? a.views.includes('plan') : !bp.views)) return comparePlace(this, def, built, k, bp, a, exportPath);
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
+      // X1: against a drawing, only the parts built from it count; the others are listed apart (not "model extra")
+      const split = !images && a.all !== true ? drawingSplit(expandDef(def).parts) : null;
+      const cmpMesh = split && split.other.length ? subMesh(built.mesh, split.keep) : built.mesh;
+      const T3d = split && split.other.length && T3 ? meshTris3(cmpMesh, k, shift) : T3, S3d = T3d === T3 ? S3 : featureSegs(T3d, Number(a.edge_angle ?? 30));
       const size = Math.max(64, Math.min(1024, Math.round(Number(a.size ?? 480)) || 480));
       const res = [];
       let bpx = null;
@@ -382,10 +388,10 @@ export function meshOpsFor(api) {
           ref = { image: decodePNG(fs.readFileSync(fp)) };
         } else ref = { bp: bpx ?? (bpx = expandStamps(bp).bp) }; // X1: stamps are paths too (they used to fail as "side undefined")
         if (images && a.fit === 'box') ref.fit = 'box';
-        const r = compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size });
+        const r = compareView(v, projectMesh(cmpMesh, v, k, shift), ref, { size });
         // V3d: inner-edge agreement (model creases vs the drawn lines / the photo's strong edges), painted on the overlay
-        if (r.img && T3) {
-          const e = orthoEdgeScore(v, T3, S3, r._frame, r._A, r._B, ref);
+        if (r.img && T3d) {
+          const e = orthoEdgeScore(v, T3d, S3d, r._frame, r._A, r._B, ref);
           r.edges = { f1: e.f1, precision: e.precision, recall: e.recall, model_px: e.model_px, ref_px: e.ref_px, hint: edgeHint(e) };
           paintEdges(r.img, e.ME, e.RE, r._frame.W, r._frame.H);
         }
@@ -401,6 +407,7 @@ export function meshOpsFor(api) {
       return {
         model: def.name, against: images ? 'image' : 'blueprint',
         views: res.map(({ img, _frame, _A, _B, ...r }) => r),
+        ...(split && split.other.length ? { not_in_drawing: { parts: split.other.length, ids: split.other.slice(0, 8), note: 'parts the drawing does not describe (room and place parts, hand-made parts) are left out of the IoU; all:true compares everything; rooms: compare {views:["rooms"]}' } } : {}),
         overlay: file, legend: 'grey = both, red = model only (extra), blue = drawing only (missing); a 1 m grid when it fits; inner edges: white = both, yellow = model only, cyan = reference only',
         image: png,
         next: worst.iou >= 0.95 ? 'every view matches (IoU >= 0.95): judge the detail by eye (preview)' : `fix the ${worst.view} view first (IoU ${worst.iou}): the regions list says where the model is extra or missing`,
@@ -434,13 +441,41 @@ function paintEdges(img, ME, RE, W, H) {
  * V3d: compare {name, image:"photo.png", perspective:true, fov?, yaw?, pitch?, size?, path?}: fit a perspective camera so
  * the model's silhouette overlays the photo; IoU, inner-edge agreement, regions that differ (fractions of the image).
  */
+/**
+ * X1: the object's pixels of a photo, from the from_image options: box:[x0,y0,x1,y1] / seed:[x,y] / tolerance / edge
+ * (the backdrop modelled as a smooth colour field, src/model/bptrace.js), or backdrop:"#rrggbb" (+ tolerance), or
+ * select:"dark"|"light" (+ threshold, luma 0..255). -> {img: the photo with alpha 0 off the object, info} | null (no option given)
+ */
+function isolateObject(img, a) {
+  const { width: W, height: H, data } = img, M = new Uint8Array(W * H);
+  let method;
+  if (a.box !== undefined || a.seed !== undefined || a.edge !== undefined || (a.tolerance !== undefined && a.backdrop === undefined)) {
+    M.set(segmentObject(img, { box: a.box, seed: a.seed, tolerance: a.tolerance ?? 30, edge: a.edge ?? 60 }).mask); method = 'box / seed (backdrop colour field)';
+  } else if (a.backdrop !== undefined) {
+    if (typeof a.backdrop !== 'string' || !/^#[0-9a-f]{6}$/i.test(a.backdrop)) throw new Error('compare backdrop must be "#rrggbb" (the photo\'s background colour); or give box / seed');
+    const b = [1, 3, 5].map((i) => parseInt(a.backdrop.slice(i, i + 2), 16)), tol = Number(a.tolerance ?? 60);
+    for (let q = 0; q < W * H; q++) M[q] = Math.abs(data[q * 4] - b[0]) + Math.abs(data[q * 4 + 1] - b[1]) + Math.abs(data[q * 4 + 2] - b[2]) > tol ? 1 : 0;
+    method = `colour distance from ${a.backdrop} > ${tol}`;
+  } else if (a.select === 'dark' || a.select === 'light') {
+    const th = Number(a.threshold ?? 100);
+    for (let q = 0; q < W * H; q++) { const L = 0.299 * data[q * 4] + 0.587 * data[q * 4 + 1] + 0.114 * data[q * 4 + 2]; M[q] = (a.select === 'dark' ? L < th : L > th) ? 1 : 0; }
+    method = `${a.select} pixels (luma threshold ${th})`;
+  } else return null;
+  let n = 0;
+  const out = { width: W, height: H, data: new Uint8ClampedArray(data) };
+  for (let q = 0; q < W * H; q++) { out.data[q * 4 + 3] = M[q] ? 255 : 0; n += M[q]; }
+  if (n < 16) throw new Error(`compare: the mask (${method}) holds no object; widen the box, move the seed or change tolerance`);
+  return { img: out, info: { method, object_pct: +((100 * n) / (W * H)).toFixed(1) } };
+}
 function comparePerspective(engine, def, a, T3, S3, exportPath) {
   if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png path>" (one perspective photo or render of the object)');
   const fp = engine.resolvePath ? engine.resolvePath(a.image, engine.exportDir) : path.resolve(a.image);
   if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
   if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
-  const img = decodePNG(fs.readFileSync(fp));
-  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size, edge_weight: a.edge_weight });
+  const img0 = decodePNG(fs.readFileSync(fp));
+  // X1: isolate the object in a photo (the from_image options); the fit then sees a transparent backdrop
+  const iso = isolateObject(img0, a), img = iso ? iso.img : img0;
+  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size, edge_weight: a.edge_weight, overlay: a.overlay });
   if (r.skipped) throw new Error(`compare perspective: ${r.skipped}`);
   const png = encodePNG(r.img.width, r.img.height, r.img.data);
   const file = exportPath(engine, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');
@@ -449,7 +484,7 @@ function comparePerspective(engine, def, a, T3, S3, exportPath) {
   return {
     model: def.name, against: 'image (perspective camera fit)', camera: r.camera, iou: r.iou, edges: r.edges, regions: r.regions,
     overlay: file, legend: 'photo dimmed; red = model only, blue = photo only; inner edges: white = both, yellow = model only, cyan = photo only; regions x / y = fractions of the image from its top left',
-    preview_view: view, ms: r.ms, image: png,
+    preview_view: view, ms: r.ms, image: png, overlay_px: r.overlay_px, ...(iso ? { mask: iso.info } : {}),
     next: r.iou >= 0.9 ? `silhouette matches (IoU ${r.iou}); ${r.edges.hint}` : `IoU ${r.iou}: fix the largest region first (or pass yaw / pitch / fov if the camera fit looks wrong in the overlay); render the same angle with preview views:[${JSON.stringify(view)}]`,
   };
 }
