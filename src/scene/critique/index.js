@@ -11,7 +11,8 @@
 // (nothing new, nothing lost that it does not name), every plan check runs again (its finding is gone, no new finding
 // appears), and it is a designer's edit: a nudge bounded by the object's size (2 m or twice its size), a scale, a
 // jitter on a repeat, variants, an avoid on a scatter. Anything else is a worded suggestion.
-import { worldTriSet, meshTris } from '../geom.js';
+import { worldTriSet, meshTris, trisBounds } from '../geom.js';
+import { applyP } from '../../model/math.js';
 import { placeContext, meshData, TC, nameClass } from './context.js';
 import { rootPartFacts } from './parts.js';
 import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palette } from './plan.js';
@@ -61,10 +62,54 @@ export function rootOf(built, upm = 32) {
   return { ts, md, parts, lightMarkers };
 }
 
+/**
+ * E5: what stands inside a placed ground or deck model counts like the root parts of a one-model place. Each ground /
+ * deck placement's model is built on its own (subBuild(name) -> an instances build with part indices), its root part
+ * facts (F2 rootPartFacts, with their size gates) are moved by the placement and merged with the scene's own root.
+ * -> a root record like rootOf's, or the scene's root unchanged when nothing is placed as ground.
+ */
+const SUB_ROOTS = new Map();
+export function placeRoot(built, subBuild, upm = built.scene?.upm ?? 32) {
+  const own = rootOf(built, upm), S = built.scene;
+  if (!subBuild || !S || !S.objects) return own;
+  const grounds = S.objects.filter((o) => (!!o.ground || (!!S.ground && o.groups.includes(S.ground))) && !o.float).slice(0, 8);
+  if (!grounds.length) return own;
+  const placed = [], lights = [];
+  for (const o of grounds) {
+    let sub;
+    try {
+      const def = subBuild.def(o.model);
+      const key = def ? `${o.model}|${JSON.stringify(def)}` : null;
+      sub = key && SUB_ROOTS.get(key);
+      if (!sub) {
+        const b = subBuild.build(o.model);
+        sub = b ? rootOf(b, upm) : null;
+        if (key && sub) { SUB_ROOTS.set(key, sub); if (SUB_ROOTS.size > 8) SUB_ROOTS.delete(SUB_ROOTS.keys().next().value); }
+      }
+    } catch { sub = null; }
+    if (!sub || !sub.parts.length) continue;
+    // the sub model's triangles in scene space: its nest scale, the placement matrix, then lined up with the placed box
+    const nk = S.info(o.model).nk || 1, src = sub.ts.t, t = new Float64Array(src.length);
+    for (let i = 0; i < src.length; i += 3) { const q = applyP(o.M, [src[i] * nk, src[i + 1] * nk, src[i + 2] * nk]); t[i] = q[0]; t[i + 1] = q[1]; t[i + 2] = q[2]; }
+    const tb = trisBounds(t), ob = S.boxOf(o), d = [0, 1, 2].map((k) => (ob.min[k] + ob.max[k]) / 2 - (tb.min[k] + tb.max[k]) / 2);
+    if (d.some((v) => Math.abs(v) > 1e-6)) for (let i = 0; i < t.length; i += 3) { t[i] += d[0]; t[i + 1] += d[1]; t[i + 2] += d[2]; }
+    const mv = (x, z) => { const q = applyP(o.M, [x * nk, 0, z * nk]); return [q[0] + d[0], q[2] + d[2]]; };
+    for (const p of sub.parts) {
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (const k of p.tris) for (let v = 0; v < 9; v += 3) for (let q = 0; q < 3; q++) { const w = t[k * 9 + v + q]; if (w < min[q]) min[q] = w; if (w > max[q]) max[q] = w; }
+      // (t9: the triangles its tris index; the scene's own root mesh does not hold them, the ground object draws them)
+      placed.push({ ...p, i: `${o.name}/${p.i}`, name: `${o.name}/${p.name}`, t9: t, md9: sub.md, box: { min, max }, ...(p.centres ? { centres: p.centres.map(([x, z]) => mv(x, z)) } : {}), placed: o.name });
+    }
+    for (const [x, z] of sub.lightMarkers || []) lights.push(mv(x, z));
+  }
+  if (!placed.length) return own;
+  return own ? { ...own, parts: [...own.parts, ...placed], lightMarkers: [...own.lightMarkers, ...lights] } : { ts: null, md: null, parts: placed, lightMarkers: lights, placedOnly: true };
+}
+
 /** A model edit applied in memory and built again: {S, def, root} (env.rebuild(fix) -> {built, def}). */
 function rebuilt(env, fix) {
   const r = env.rebuild(fix);
-  return { S: r.built.scene, def: r.def, root: rootOf(r.built, r.built.scene.upm) };
+  return { S: r.built.scene, def: r.def, root: placeRoot(r.built, env.subBuild, r.built.scene.upm) };
 }
 /**
  * The whole critique of a built scene. env: {built (instances build: scene, mesh, instances, markers), def (stored),
@@ -75,7 +120,7 @@ function rebuilt(env, fix) {
 export function placeCritique(env) {
   const t0 = performance.now();
   const { built, def } = env, S = built.scene;
-  const root = rootOf(built, S.upm);
+  const root = placeRoot(built, env.subBuild, S.upm);
   const P = placeContext(S, def, root);
   const opts = { style: env.style || null, variants: env.variants };
   const findings = planFindings(P, opts);

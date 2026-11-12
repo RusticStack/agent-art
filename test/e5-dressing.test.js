@@ -100,7 +100,7 @@ test('art_asset dress: one edit of groups, off the path and the doorways, determ
   assert.equal((e.run('model_check', { name: 'pl' }).issues || []).filter((x) => /street_/.test(`${x.a} ${x.b} ${x.name}`)).length, 0);
   assert.equal(JSON.stringify(run().e.models.get('pl').parts), JSON.stringify(def.parts), 'the same call twice gives the same scene');
   assert.match(errOf(() => e.run('asset_dress', { name: 'pl', set: 'plazza' })), /unknown set "plazza" \(did you mean "plaza"\?\)/);
-  assert.match(errOf(() => e.run('asset_dress', { name: 'deck' })), /not a scene/);
+  assert.match(errOf(() => e.run('asset_dress', { name: 'deck' })), /not a place/);
 });
 
 test('constructive fixes prefer a set-dressing lamp from the library', () => {
@@ -132,4 +132,94 @@ test('a one-model place: the printed lamp and bench fixes use the set-dressing f
   const adds = all.filter((f) => f.fix).flatMap((f) => f.fix.add);
   assert.ok(adds.some((p) => p.type === 'model' && p.model === 'kit_lamp' && p.facing), JSON.stringify(adds.map((p) => p.model ?? p.type)));
   assert.ok(!adds.some((p) => p.type === 'light' || p.type === 'cylinder'), 'no post-plus-light stand-in when a lamp family exists');
+});
+
+// ---------- E5 fix round ----------
+const E3PLAZA = () => { const { action: _a, ...d } = JSON.parse(fs.readFileSync(new URL('../docs/plans/evidence/E3/defs/plaza.json', import.meta.url), 'utf8')); return d; };
+const RVPLAZA = { name: 'rv_plaza', style: 'smooth', class: 'structure', scene: { intent: 'plaza' }, parts: [
+  { type: 'platform', name: 'deck', shape: 'rounded_rect', w: 34, d: 28, corner_radius: 5, thickness: 0.8, depth: 6, railing: 'outer', gaps: [[80, 100], [260, 280]] },
+  { type: 'paving', name: 'paving', shape: 'rounded_rect', w: 34, d: 28, corner_radius: 5, pattern: 'grid', pitch: 1.5, border: 0.4 },
+  { type: 'fountain', name: 'fountain', r: 2.8, tiers: 2, jets: 4, at: [0, 0.03, 0] },
+  { type: 'planter_bed', name: 'bed_w', shape: 'rounded_rect', w: 3, d: 8, corner_radius: 0.6, at: [-11, 0.03, 0] },
+  { type: 'planter_bed', name: 'bed_e', shape: 'rounded_rect', w: 3, d: 8, corner_radius: 0.6, at: [11, 0.03, 0] },
+  { type: 'tree', name: 'tree_w', kind: 'blossom', h: 4, seed: 2, at: [-11, 0.5, -2.5] },
+  { type: 'tree', name: 'tree_e', kind: 'blossom', h: 4, seed: 3, at: [11, 0.5, 2.5] },
+] };
+/** The same place as one model of parts and as a scene that places it as its ground. */
+function bothWays(e, def) {
+  e.run('model_create', { ...def, name: 'g_one', overwrite: true });
+  e.run('model_create', { ...def, name: 'g_model', scene: undefined, overwrite: true });
+  e.run('model_create', { name: 'g_scene', style: 'smooth', scene: { ground: 'deck', intent: def.scene?.intent ?? 'plaza', seed: 1 }, parts: [{ type: 'model', model: 'g_model', name: 'deck' }], overwrite: true });
+}
+const score = (e, n) => e.run('asset_critique', { name: n }).score;
+const findingsOf = (e, n) => { let p = e.run('asset_critique', { name: n }); const all = [...p.findings]; while (p.more) { p = e.run('asset_critique', { name: n, offset: all.length }); all.push(...p.findings); } return all; };
+
+test('fix 1: what stands inside a placed ground model counts; the same place as a scene and as one model scores within a few points, before and after dressing', () => {
+  for (const def of [E3PLAZA(), RVPLAZA]) {
+    const e = engine();
+    bothWays(e, def);
+    const s0 = e.run('asset_critique', { name: 'g_scene' }), o0 = e.run('asset_critique', { name: 'g_one' });
+    assert.ok(s0.measures.landmarks >= 1, `the fountain inside the ground model is the landmark (${def.name})`);
+    assert.ok(Math.abs(s0.score - o0.score) <= 6, `${def.name} bare: scene ${s0.score} vs one model ${o0.score}`);
+    const ds = e.run('asset_dress', { name: 'g_scene', set: 'plaza' }), dm = e.run('asset_dress', { name: 'g_one', set: 'plaza' });
+    const s1 = score(e, 'g_scene'), o1 = score(e, 'g_one');
+    assert.ok(Math.abs(s1 - o1) <= 6, `${def.name} dressed: scene ${s1} vs one model ${o1} (${ds.score}, ${dm.score})`);
+  }
+});
+
+test('fix 2: seating is composed (backed by a bed, a tree or the edge, or a ring round the landmark), grouped with a bin or a light, lights mixed by role', () => {
+  const e = engine();
+  bothWays(e, RVPLAZA);
+  e.run('asset_dress', { name: 'g_scene', set: 'plaza' });
+  const groups = e.models.get('g_scene').parts.filter((p) => p.type === 'group');
+  const of = (k) => groups.filter((g) => g.name.startsWith(`plaza_${k}`)).flatMap((g) => g.parts.map((p) => [p.at[0], p.at[2]]));
+  const benches = of('benches'), ends = [...of('bins'), ...of('lamp_posts'), ...of('path_lights')];
+  assert.ok(benches.length >= 6, `${benches.length} benches`);
+  const anchored = ([x, z]) => Math.hypot(x, z) <= 7.5 || (Math.abs(Math.abs(x) - 11) <= 3.2 && Math.abs(z) <= 5.5) || Math.abs(x) >= 13.5 || Math.abs(z) >= 10.5;
+  for (const b of benches) assert.ok(anchored(b), `bench at ${b} stands free in the paving`);
+  const grouped = benches.filter(([x, z]) => ends.some(([a, c]) => Math.hypot(a - x, c - z) <= 4.5)).length;
+  assert.ok(grouped >= benches.length * 0.6, `${grouped} of ${benches.length} benches in a group with a bin or light`);
+  const kinds = ['lamps', 'lamp_posts', 'bollard_lights', 'path_lights', 'uplights'].filter((k) => of(k).length);
+  assert.ok(kinds.length >= 3, kinds.join(', '));
+});
+
+test('fix 2g: a huge place is capped by count, and the reply says so', () => {
+  const e = engine();
+  e.run('model_create', { name: 'g200', style: 'smooth', class: 'structure', parts: [{ type: 'platform', name: 'deck', shape: 'rounded_rect', w: 200, d: 200, corner_radius: 30, thickness: 0.8, depth: 4 }, { type: 'paving', name: 'paving', shape: 'rounded_rect', w: 200, d: 200, corner_radius: 30, pattern: 'grid', pitch: 1.5 }] });
+  e.run('model_create', { name: 'huge', style: 'smooth', scene: { ground: 'deck', intent: 'plaza', seed: 1 }, parts: [{ type: 'model', model: 'g200', name: 'deck' }] });
+  const d = e.run('asset_dress', { name: 'huge', set: 'plaza' });
+  assert.ok((d.added.lamp || 0) <= 24, JSON.stringify(d.added));
+  assert.match(d.capped, /24 lamp/);
+  assert.ok(JSON.stringify(d).length < 2500);
+});
+
+test('fix 4, 5, 8: a second dress replaces its own groups, remove:true takes them out; unknown keys have did-you-mean; pieces get their own seeds', () => {
+  const e = engine();
+  place(e);
+  const d1 = e.run('asset_dress', { name: 'pl', set: 'street' });
+  const groups = () => e.models.get('pl').parts.filter((p) => p.type === 'group').map((g) => `${g.name}:${g.parts.length}`).sort();
+  const g1 = groups();
+  const d2 = e.run('asset_dress', { name: 'pl', set: 'street' });
+  assert.deepEqual(groups(), g1, 'never doubles');
+  assert.match(d2.replaced, /groups of the earlier dress/);
+  assert.deepEqual(d2.added, d1.added);
+  const r = e.run('asset_dress', { name: 'pl', set: 'street', remove: true });
+  assert.equal(r.removed, g1.length);
+  assert.deepEqual(groups(), []);
+  assert.match(errOf(() => e.run('asset_dress', { name: 'pl', sett: 'plaza' })), /unknown argument "sett" \(did you mean "set"\?\)/);
+  const seeds = new Set(['street_lamp', 'street_bench', 'street_litter_bin'].map((n) => e.models.get(n).archetype.seed));
+  assert.equal(seeds.size, 3, 'each piece has its own seed');
+});
+
+test('fix 6: a name or tag counts only at a human size: tiny "benches" and benches scaled to 0.01 leave the place undressed and raise a scale finding', () => {
+  const e = engine();
+  e.run('model_create', { name: 'g30', style: 'smooth', class: 'structure', parts: [{ type: 'platform', name: 'deck', shape: 'rounded_rect', w: 30, d: 24, corner_radius: 4, thickness: 0.8, depth: 4 }] });
+  e.run('model_create', { name: 'fake_bench', style: 'smooth', parts: [{ type: 'box', w: 0.02, h: 0.02, d: 0.02 }] });
+  e.run('asset_design', { name: 'real_bench', archetype: 'bench', choices: { type: 'straight' }, seed: 1 });
+  for (const [n, model, scale] of [['lh1', 'fake_bench', 1], ['lh2', 'real_bench', 0.01]]) {
+    e.run('model_create', { name: n, style: 'smooth', scene: { ground: 'deck', intent: 'plaza', seed: 1 }, parts: [{ type: 'model', model: 'g30', name: 'deck' }, ...Array.from({ length: 8 }, (_, i) => ({ type: 'model', model, name: `zz${i}`, scale, at: [i * 2 - 8, 0, 6] }))] });
+    const all = findingsOf(e, n);
+    assert.ok(all.some((f) => /nothing at human scale|no seating/.test(f.message)), `${n}: ${all.map((f) => f.message.slice(0, 60)).join(' | ')}`);
+    assert.ok(all.some((f) => f.check === 'scale'), `${n}: a scale finding`);
+  }
 });

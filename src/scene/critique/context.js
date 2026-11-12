@@ -8,7 +8,7 @@ import { heightAt, worldTriSet, meshTris, pointInPoly, nearestOnPolyline, polyBo
 import { applyP } from '../../model/math.js';
 import { isSmooth } from '../../model/style.js';
 import { hexOf } from '../../projectstyle.js';
-import { partsContext } from './parts.js';
+import { partsContext, sizeFits } from './parts.js';
 
 const r2 = (v) => +(+v).toFixed(2);
 /** Stored units per internal unit: smooth scenes store metres, pixel scenes px. */
@@ -158,7 +158,9 @@ export function placeContext(S, def, root = null) {
     else if ((md.emissive >= 0.03 || md.lights) && h < 12 && w * d < 9) kind = 'light';
     else if (h >= 3 || w * d >= 9) kind = 'structure';
     else kind = 'prop';
-    objs.push({ o, name: o.name, model: o.model, box, md, h, w, d, kind, sc, base: rec.kind === 'copy' ? rec.base : null, copy: rec.kind === 'copy', far: !!o.float && Math.hypot(...[0, 2].map((q) => m((box.min[q] + box.max[q]) / 2))) > 120 });
+    // (a name, class or tag counts only at the size of that thing, in world space: a 2 cm "bench" or a bench scaled to 0.01 is none)
+    const real = !sc || sizeFits(sc, { h, w, d });
+    objs.push({ o, name: o.name, model: o.model, box, md, h, w, d, kind, sc, real, base: rec.kind === 'copy' ? rec.base : null, copy: rec.kind === 'copy', far: !!o.float && Math.hypot(...[0, 2].map((q) => m((box.min[q] + box.max[q]) / 2))) > 120 });
   }
   const byName = new Map(objs.map((x) => [x.name, x]));
   // scatter instances: one record per scatter (kind by its first model)
@@ -175,7 +177,7 @@ export function placeContext(S, def, root = null) {
   P.rp = partsContext(P); // (F2: what the root parts are)
   // F2.B: a one-model place (parts only: no placed model, no scatter) is edited with art_model update on its parts; a
   // place without scene paths gets no advice that names a path
-  P.solo = P.rp.list.length > 0 && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
+  P.solo = P.rp.list.some((x) => !x.placed) && !P.scat.length && !P.near.some((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind));
   P.paths = (S.spec.paths || []).length;
   P.landmarks = landmarks(P);
   P.entrances = entrances(P);

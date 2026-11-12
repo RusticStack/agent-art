@@ -19,9 +19,12 @@ const PIECES = {
   lamp_double: { archetype: 'street_lamp', choices: { type: 'double_arm', height: 6.5 }, r: 0.5, h: 6.5 },
   bollard_light: { archetype: 'path_light', choices: { type: 'bollard', height: 0.95 }, r: 0.25 },
   path_light: { archetype: 'path_light', choices: { type: 'mushroom', height: 0.7 }, r: 0.3 },
-  bench: { archetype: 'bench', choices: { type: 'straight', length: 1.9 }, r: 1.1 },
-  bench_planter: { archetype: 'bench', choices: { type: 'planter_end' }, r: 1.6 },
-  lounge: { archetype: 'bench', choices: { type: 'lounge' }, r: 1.1 },
+  uplight: { archetype: 'path_light', choices: { type: 'uplight' }, r: 0.25 },
+  bench: { archetype: 'bench', choices: { type: 'straight', length: 1.9 }, r: 1.1, fp: [2.1, 0.8] },
+  bench_planter: { archetype: 'bench', choices: { type: 'planter_end' }, r: 1.6, fp: [3.2, 1.0] },
+  lounge: { archetype: 'bench', choices: { type: 'lounge' }, r: 1.1, fp: [2.1, 1.1] },
+  queue_rail: { archetype: 'barrier', choices: { type: 'queue_rail' }, r: 1.2, fp: [2.4, 0.5] },
+  canopy: { archetype: 'shelter', choices: { type: 'canopy' }, r: 2.2, fp: [4.2, 2.6] },
   bin: { archetype: 'utility', choices: { type: 'bin' }, r: 0.4 },
   recycling: { archetype: 'utility', choices: { type: 'recycling' }, r: 0.8 },
   totem: { archetype: 'wayfinding', choices: { type: 'totem' }, r: 0.6 },
@@ -43,75 +46,83 @@ const PIECES = {
   pad_barrier: { archetype: 'pad_kit', choices: { type: 'pad_barrier' }, r: 1 },
 };
 /** The model name of a piece in a set (the suffix is what the critique's scale classes read). */
-const MODEL_NAME = { lamp: 'lamp', lamp_post: 'lamp_post', lamp_double: 'lamp_twin', bollard_light: 'bollard_light', path_light: 'path_glow', bench: 'bench', bench_planter: 'bench_planter', lounge: 'lounge_seat', bin: 'litter_bin', recycling: 'recycling', totem: 'totem', blade_sign: 'sign_blade', info_kiosk: 'info_kiosk', vending: 'vending_kiosk', shop_kiosk: 'shop_kiosk', terminal: 'terminal', holo_column: 'holo_column', holo_panel: 'holo_panel', sculpture: 'sculpture', banner: 'banner_mast', planter: 'planter', bollard: 'bollard', parasol: 'parasol', crate: 'cargo_crate', cart: 'service_cart', pad_light: 'pad_light', pad_barrier: 'pad_barrier' };
+const MODEL_NAME = { uplight: 'uplight', queue_rail: 'queue_rail', canopy: 'canopy_shelter', lamp: 'lamp', lamp_post: 'lamp_post', lamp_double: 'lamp_twin', bollard_light: 'bollard_light', path_light: 'path_glow', bench: 'bench', bench_planter: 'bench_planter', lounge: 'lounge_seat', bin: 'litter_bin', recycling: 'recycling', totem: 'totem', blade_sign: 'sign_blade', info_kiosk: 'info_kiosk', vending: 'vending_kiosk', shop_kiosk: 'shop_kiosk', terminal: 'terminal', holo_column: 'holo_column', holo_panel: 'holo_panel', sculpture: 'sculpture', banner: 'banner_mast', planter: 'planter', bollard: 'bollard', parasol: 'parasol', crate: 'cargo_crate', cart: 'service_cart', pad_light: 'pad_light', pad_barrier: 'pad_barrier' };
 
 /**
- * The sets: what goes where, in order (earlier rules claim space first). rule: along (lamps or lights on the circulation,
- * spacing in x of the piece height or metres), between (between the lamps, on the outer side, facing), beside (next to
- * another rule's pieces), entrance (one per entrance, to its side), entrance_pair (both sides), focal (near the landmark /
- * centre), cluster (a group in the largest bare stretch), edge (along the floor edge, facing out to the view).
+ * The sets: what goes where, in order (earlier rules claim space first). A set builds a place in layers:
+ *   circulation light: along (tall lamps on the main walks, spaced by their height, at most max);
+ *   nodes: seat_nodes (rooms of benches backed by a bed, a tree or the edge, or a ring round the landmark, each with a bin,
+ *     a light and greenery), entrance + entrance_pair (a totem and a pair of bollard lights at each way in), frontage (a
+ *     kiosk with a shelter and a queue rail by the main entrance);
+ *   light hierarchy: feature_lights (low lights round the landmark), tree_uplights, the node lights;
+ *   and the older line rules: between (between the lamps, facing the walk), beside, focal, cluster, edge.
+ * palette: the set's accent (trims) and the hologram tint; the families put the accent role on a real trim.
  */
 export const SETS = {
-  plaza: { language: 'sleek', rules: [
-    { piece: 'lamp', rule: 'along', spacing: 2.6, offset: 0.9 },
+  plaza: { language: 'sleek', palette: { accent: '#e2733a' }, holo: '#5ad8e6', rules: [
+    { piece: 'lamp', rule: 'along', spacing: 3.2, offset: 0.9, max: 24, per: 110 },
     { piece: 'totem', rule: 'entrance', max: 3 },
     { piece: 'bollard_light', rule: 'entrance_pair', max: 3 },
-    { piece: 'bench', rule: 'focal_ring', count: 6, from: 4.5 },
-    { piece: 'path_light', rule: 'focal_ring', count: 12, from: 3.5, phase: 0.26 },
-    { piece: 'bench', rule: 'between', offset: 1.6, every: 1 },
-    { piece: 'bin', rule: 'beside', of: 'bench', every: 2 },
-    { piece: 'info_kiosk', rule: 'entrance', max: 1, aside: 4.5 },
+    { piece: 'bench', rule: 'seat_nodes', ring: 4, per: 120, min: 3, max: 8, anchors: ['ring', 'bed', 'tree', 'edge'], bin: 'bin', light: 'lamp_post', green: 'planter' },
+    { piece: 'path_light', rule: 'feature_lights', count: 4 },
+    { piece: 'uplight', rule: 'tree_uplights' },
+    { piece: 'info_kiosk', rule: 'frontage', shelter: 'parasol', rail: 'queue_rail' },
     { piece: 'holo_column', rule: 'focal', count: 1 },
-    { piece: 'planter', rule: 'edge', spacing: 9, max: 6 },
-    { piece: 'parasol', rule: 'cluster', count: 3 },
   ] },
-  street: { language: 'angular', rules: [
-    { piece: 'lamp', rule: 'along', spacing: 2.8, offset: 0.7, side: 'both' },
+  street: { language: 'angular', palette: { accent: '#d9a21b' }, holo: '#7ad1ff', rules: [
+    { piece: 'lamp', rule: 'along', spacing: 2.8, offset: 0.7, side: 'both', max: 30 },
     { piece: 'bench', rule: 'between', offset: 1.4, every: 2 },
     { piece: 'bin', rule: 'beside', of: 'bench', every: 1 },
     { piece: 'blade_sign', rule: 'entrance', max: 2 },
     { piece: 'bollard', rule: 'entrance_pair', max: 2 },
-    { piece: 'vending', rule: 'between', offset: 1.6, every: 4, skip: 1 },
+    { piece: 'vending', rule: 'frontage', shelter: 'canopy', rail: 'queue_rail' },
+    { piece: 'uplight', rule: 'tree_uplights' },
   ] },
-  avenue: { language: 'sleek', rules: [
-    { piece: 'lamp_double', rule: 'along', spacing: 2.6, offset: 0.9, side: 'both' },
+  avenue: { language: 'sleek', palette: { accent: '#16a3a0' }, holo: '#9be7ff', rules: [
+    { piece: 'lamp_double', rule: 'along', spacing: 2.6, offset: 0.9, side: 'both', max: 30 },
     { piece: 'bench', rule: 'between', offset: 1.6, every: 1 },
     { piece: 'bin', rule: 'beside', of: 'bench', every: 2 },
+    { piece: 'planter', rule: 'between', offset: 0.9, every: 2, skip: 1 },
+    { piece: 'canopy', rule: 'between', offset: 3.2, every: 4, skip: 2 },
     { piece: 'banner', rule: 'between', offset: 0.9, every: 3, skip: 1 },
+    { piece: 'shop_kiosk', rule: 'frontage', shelter: 'parasol', rail: 'queue_rail' },
     { piece: 'totem', rule: 'entrance', max: 2 },
+    { piece: 'bench', rule: 'seat_nodes', per: 400, min: 1, max: 3, anchors: ['bed', 'tree', 'edge'], bin: 'bin', light: 'path_light', green: 'planter' },
+    { piece: 'uplight', rule: 'tree_uplights' },
     { piece: 'holo_panel', rule: 'focal', count: 1 },
   ] },
-  market: { language: 'industrial', rules: [
-    { piece: 'lamp_post', rule: 'along', spacing: 3, offset: 0.8 },
+  market: { language: 'industrial', palette: { accent: '#d4572a' }, holo: '#ffb35c', rules: [
+    { piece: 'lamp_post', rule: 'along', spacing: 3, offset: 0.8, max: 24 },
     { piece: 'shop_kiosk', rule: 'between', offset: 2.8, every: 1 },
     { piece: 'parasol', rule: 'cluster', count: 4 },
     { piece: 'crate', rule: 'beside', of: 'shop_kiosk', every: 2 },
     { piece: 'bin', rule: 'beside', of: 'parasol', every: 3 },
     { piece: 'blade_sign', rule: 'entrance', max: 2 },
+    { piece: 'bench', rule: 'seat_nodes', per: 300, min: 1, max: 3, bin: 'bin', light: 'path_light', green: 'planter' },
     { piece: 'holo_panel', rule: 'focal', count: 1 },
   ] },
-  terrace: { language: 'rounded', rules: [
+  terrace: { language: 'rounded', palette: { accent: '#c8553d' }, holo: '#8fe3d0', rules: [
     { piece: 'path_light', rule: 'edge', spacing: 5, max: 14, inset: 1 },
-    { piece: 'lounge', rule: 'edge', spacing: 7, max: 6, inset: 2.6, face: 'out' },
-    { piece: 'planter', rule: 'edge', spacing: 9, max: 5, inset: 1.2 },
-    { piece: 'lamp_post', rule: 'along', spacing: 3, offset: 0.9 },
+    { piece: 'lounge', rule: 'seat_nodes', per: 120, min: 2, max: 5, anchors: ['edge', 'bed', 'tree'], benches: 2, edgeIn: 1.6, bin: 'bin', light: 'lamp_post', green: 'planter' },
+    { piece: 'lamp_post', rule: 'along', spacing: 3, offset: 0.9, max: 16 },
     { piece: 'parasol', rule: 'cluster', count: 3 },
     { piece: 'totem', rule: 'entrance', max: 1 },
+    { piece: 'uplight', rule: 'tree_uplights' },
   ] },
-  landing: { language: 'industrial', rules: [
+  landing: { language: 'industrial', palette: { accent: '#e8b020' }, holo: '#7cf0a8', rules: [
     { piece: 'pad_light', rule: 'edge', spacing: 3, max: 24, inset: 0.6 },
-    { piece: 'lamp_double', rule: 'along', spacing: 2.6, offset: 1 },
+    { piece: 'lamp_double', rule: 'along', spacing: 2.6, offset: 1, max: 16 },
     { piece: 'terminal', rule: 'entrance', max: 2 },
     { piece: 'pad_barrier', rule: 'entrance_pair', max: 2 },
     { piece: 'crate', rule: 'cluster', count: 5 },
     { piece: 'cart', rule: 'cluster', count: 1 },
     { piece: 'holo_panel', rule: 'focal', count: 1 },
   ] },
-  garden: { language: 'rounded', rules: [
-    { piece: 'path_light', rule: 'along', spacing: 5, offset: 0.6, metres: true, side: 'both' },
-    { piece: 'lamp_post', rule: 'along', spacing: 3.2, offset: 1 },
-    { piece: 'bench_planter', rule: 'between', offset: 1.8, every: 1 },
-    { piece: 'bin', rule: 'beside', of: 'bench_planter', every: 3 },
+  garden: { language: 'rounded', palette: { accent: '#c99a2e' }, holo: '#a8f0c0', rules: [
+    { piece: 'path_light', rule: 'along', spacing: 5, offset: 0.6, metres: true, side: 'both', max: 24 },
+    { piece: 'lamp_post', rule: 'along', spacing: 3.2, offset: 1, max: 12 },
+    { piece: 'bench_planter', rule: 'seat_nodes', per: 150, min: 2, max: 5, benches: 1, anchors: ['tree', 'bed', 'edge'], bin: 'bin' },
+    { piece: 'uplight', rule: 'tree_uplights' },
     { piece: 'sculpture', rule: 'focal', count: 1 },
     { piece: 'totem', rule: 'entrance', max: 1 },
   ] },
@@ -120,8 +131,10 @@ export const SET_NAMES = Object.keys(SETS);
 /** Intent -> set (orchard dresses like a garden). */
 export const SET_OF_INTENT = { plaza: 'plaza', street: 'street', avenue: 'avenue', market: 'market', terrace: 'terrace', landing: 'landing', garden: 'garden', orchard: 'garden' };
 /** The pieces a set uses (archetype ids). */
-export const setArchetypes = (set) => [...new Set(SETS[set].rules.map((r) => PIECES[r.piece].archetype))];
+export const setPieces = (set) => [...new Set(SETS[set].rules.flatMap((r) => [r.piece, r.bin, r.light, r.green, r.shelter, r.rail].filter(Boolean)))];
+export const setArchetypes = (set) => [...new Set(setPieces(set).map((k) => PIECES[k].archetype))];
 export const pieceOf = (k) => PIECES[k];
+export const PIECE_ORDER = Object.keys(PIECES);
 export const modelNameOf = (prefix, k) => `${prefix}_${MODEL_NAME[k]}`;
 
 /**
@@ -162,28 +175,58 @@ export function planSet(P, set, avail, opts = {}) {
     return best;
   };
   const cellOf = (x, z) => { const i = Math.floor((x - F.x0) / F.c), j = Math.floor((z - F.z0) / F.c); return i < 0 || j < 0 || i >= F.nx || j >= F.nz ? -1 : j * F.nx + i; };
-  /** Can a piece of radius r (m) stand at (x, z)? Flat floor under all of it (no roof, no step), off paths and doorways, clear of what stands there. */
-  const free = (x, z, rm, { pathOk = false } = {}) => {
-    const r = U(rm);
-    const pts = [[x, z], [x + r, z], [x - r, z], [x, z + r], [x, z - r], [x + 0.7 * r, z + 0.7 * r], [x - 0.7 * r, z - 0.7 * r], [x + 0.7 * r, z - 0.7 * r], [x - 0.7 * r, z + 0.7 * r]];
+  // footprints are oriented rectangles {x, z, hw, hd, ux, uz} (internal units; u = the local x axis, the long side); a
+  // round piece is a square of its radius. Overlap: the separating axis test with a margin.
+  const shapeOf = (piece, x, z, face) => {
+    const pc = PIECES[piece];
+    if (!pc.fp) return { x, z, hw: U(pc.r), hd: U(pc.r), ux: 1, uz: 0 };
+    const fx = face[0] - x, fz = face[1] - z, L = Math.hypot(fx, fz) || 1; // (the front, +z of the model, toward the facing point)
+    return { x, z, hw: U(pc.fp[0] / 2), hd: U(pc.fp[1] / 2), ux: fz / L, uz: -fx / L };
+  };
+  const overlaps = (a, b, gap) => {
+    for (const [ax, az] of [[a.ux, a.uz], [-a.uz, a.ux], [b.ux, b.uz], [-b.uz, b.ux]]) {
+      const ra = a.hw * Math.abs(a.ux * ax + a.uz * az) + a.hd * Math.abs(-a.uz * ax + a.ux * az);
+      const rb = b.hw * Math.abs(b.ux * ax + b.uz * az) + b.hd * Math.abs(-b.uz * ax + b.ux * az);
+      if (Math.abs((b.x - a.x) * ax + (b.z - a.z) * az) > ra + rb + gap) return false;
+    }
+    return true;
+  };
+  const boxShape = (b) => ({ x: (b.min[0] + b.max[0]) / 2, z: (b.min[2] + b.max[2]) / 2, hw: (b.max[0] - b.min[0]) / 2, hd: (b.max[2] - b.min[2]) / 2, ux: 1, uz: 0 });
+  // the root parts of the place (its own and those inside a placed ground model): beds, a fountain, trunks, walls stand in the way
+  // (by the plan cells they cover, not their boxes: a ring-shaped bed or an arc of columns leaves its middle free)
+  const blockedCells = new Set();
+  for (const x of P.rp?.list || []) {
+    if (['floor', 'steps', 'trim', 'detail'].includes(x.cat)) continue;
+    if (x.cat === 'plant' && x.plant === 'tree') { for (const [tx, tz] of x.centres || [[(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2]]) blocks.push({ min: [tx - U(0.45), 0, tz - U(0.45)], max: [tx + U(0.45), 0, tz + U(0.45)] }); continue; }
+    if (x.box.min[1] - (F.base ?? 0) > U(2.2)) continue; // (a roof overhead: its posts are other parts)
+    for (const q of P.rp.cellsOf(x)) blockedCells.add(q);
+  }
+  const blockShapes = blocks.map(boxShape);
+  /** Can a footprint stand there? Flat floor under all of it (no roof, no step), off paths, walks and doorways, clear of what stands there. */
+  const freeShape = (s, { pathOk = false } = {}) => {
+    const vx = -s.uz, vz = s.ux, pts = [];
+    for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) pts.push([s.x + s.ux * s.hw * a + vx * s.hd * b, s.z + s.uz * s.hw * a + vz * s.hd * b]);
     let y0 = null;
     for (const [px, pz] of pts) {
       const q = cellOf(px, pz);
       if (q < 0 || Number.isNaN(F.floor[q])) return false;
       if (!pathOk && F.path[q]) return false;
-      if (F.open[q]) return false;
+      if (F.open[q] || blockedCells.has(q)) return false;
       const h = topAt(px, pz);
       if (!h || h.up < 0.97) return false;
       if (!(F.levels[q] || []).some((l) => Math.abs(l - h.y) < 0.08 * upm)) return false; // under a roof or a canopy
       if (y0 === null) y0 = h.y; else if (Math.abs(h.y - y0) > 0.05 * upm) return false;
+      for (const p of paths) if (nearestOnPolyline(px, pz, p.pts).d < p.width / 2 + U(0.25)) return false;
+      for (const ln of walks) if (nearestOnPolyline(px, pz, ln.pts).d < ln.half) return false; // (the main walks stay clear)
     }
-    for (const p of paths) if (nearestOnPolyline(x, z, p.pts).d < p.width / 2 + r + U(0.25)) return false;
-    for (const e of ents) if (Math.hypot(e.x - x, e.z - z) < U(2.2) + r) return false;
-    for (const b of blocks) if (x + r > b.min[0] - U(0.3) && x - r < b.max[0] + U(0.3) && z + r > b.min[2] - U(0.3) && z - r < b.max[2] + U(0.3)) return false;
-    for (const p of placed) if (Math.hypot(p.x - x, p.z - z) < p.r + r + U(0.35)) return false;
+    const R0 = Math.max(s.hw, s.hd);
+    for (const e of ents) if (Math.hypot(e.x - s.x, e.z - s.z) < U(2.2) + R0) return false;
+    for (const b of blockShapes) if (overlaps(s, b, U(0.25))) return false;
+    for (const p of placed) if (overlaps(s, p, U(0.3))) return false;
     return true;
   };
-  const take = (x, z, rm) => placed.push({ x, z, r: U(rm) });
+  const free = (x, z, rm, o) => freeShape({ x, z, hw: U(rm), hd: U(rm), ux: 1, uz: 0 }, o);
+  const walks = []; // (the spines from the entrances: kept clear of seating; filled below)
   // --- circulation lines (internal units): scene paths, else spines from the entrances to the focal point and a ring
   const lines = [];
   for (const p of paths) lines.push({ pts: p.pts, half: p.width / 2, path: true });
@@ -203,7 +246,7 @@ export function planSet(P, set, avail, opts = {}) {
   // no scene paths: the walks people take anyway: a ring inside the floor edge and spines from each entrance toward the focal point
   if (!lines.length) {
     if (outer.length > 5) { const k = Math.max(0.55, 1 - U(opts.ringInset ?? 3.2) / (outer.reduce((t, p) => t + p.d, 0) / outer.length)); const pts = outer.map((p) => [cx + (p.x - cx) * k, cz + (p.z - cz) * k]); lines.push({ pts: [...pts, pts[0]], half: 0, path: false, ring: true }); }
-    for (const e of ents) if (!e.zone) { const dx = focal[0] - e.x, dz = focal[1] - e.z, L = Math.hypot(dx, dz) || 1, end = Math.max(0, L - U(5)); lines.push({ pts: [[e.x, e.z], [e.x + (dx / L) * end, e.z + (dz / L) * end]], half: U(1.2), path: false }); }
+    for (const e of ents) if (!e.zone) { const dx = focal[0] - e.x, dz = focal[1] - e.z, L = Math.hypot(dx, dz) || 1, end = Math.max(0, L - U(5)); const sp = { pts: [[e.x, e.z], [e.x + (dx / L) * end, e.z + (dz / L) * end]], half: U(1.2), path: false, spine: true }; lines.push(sp); walks.push(sp); }
   }
   const perim = outer.reduce((s, p, i) => s + Math.hypot(p.x - outer[(i + 1) % outer.length].x, p.z - outer[(i + 1) % outer.length].z), 0);
   /** Points every `step` (internal) along a polyline, with the direction. */
@@ -218,20 +261,93 @@ export function planSet(P, set, avail, opts = {}) {
     return out;
   };
   const groups = {};
-  const put = (piece, x, z, face) => { (groups[piece] ||= []).push({ at: [r2(m(x)), r2(m(z))], facing: [r2(m(face[0])), r2(m(face[1]))] }); take(x, z, PIECES[piece].r); };
+  let total = 0;
+  // (capped by counts only, never by the clock: the same call gives the same place)
+  const cap = opts.maxPieces ?? 160;
+  const capped = new Set();
+  const full = (piece) => {
+    if (total >= cap) { capped.add(`${cap} pieces in all`); return true; }
+    if ((groups[piece]?.length || 0) >= (opts.perPiece ?? 40)) { capped.add(`${opts.perPiece ?? 40} ${piece}`); return true; }
+    return false;
+  };
+  const put = (piece, x, z, face) => {
+    const top = topAt(x, z);
+    (groups[piece] ||= []).push({ at: [r2(m(x)), r2(m(z))], facing: [r2(m(face[0])), r2(m(face[1]))], y: top ? r2(m(top.y)) : 0 });
+    placed.push(shapeOf(piece, x, z, face)); total++;
+  };
   /** Try a spot and small nudges along / across; -> placed or not. */
   const tryAt = (piece, x, z, face, nudge = [[0, 0]], o = {}) => {
-    for (const [a, b] of nudge) { const px = x + U(a), pz = z + U(b); if (free(px, pz, PIECES[piece].r, o)) { put(piece, px, pz, typeof face === 'function' ? face(px, pz) : face); return true; } }
+    if (full(piece)) return false;
+    for (const [a, b] of nudge) {
+      const px = x + U(a), pz = z + U(b), f = typeof face === 'function' ? face(px, pz) : face;
+      if (freeShape(shapeOf(piece, px, pz, f), o)) { put(piece, px, pz, f); return true; }
+    }
     return false;
   };
   const NUDGE = [[0, 0], [0.6, 0], [-0.6, 0], [0, 0.6], [0, -0.6], [1.2, 0], [-1.2, 0], [0, 1.2], [0, -1.2]];
   const lampSpots = []; // {x, z, dx, dz, side, line}
+  // what the place already has to compose around: its floor area, beds, trees (own parts, placed, scattered)
+  let nfl = 0;
+  for (let q = 0; q < F.floor.length; q++) if (!Number.isNaN(F.floor[q])) nfl++;
+  const floorM2 = (nfl * F.c * F.c) / (upm * upm);
+  const ctr = (b) => [(b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2];
+  const bedCells = new Set();
+  for (const x of P.rp?.list || []) if (x.cat === 'bed') for (const q of P.rp.cellsOf(x)) bedCells.add(q);
+  const bedEdge = [];
+  for (const q of bedCells) {
+    const i = q % F.nx, j = Math.floor(q / F.nx);
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const ii = i + di, jj = j + dj, k = jj * F.nx + ii; if (ii >= 0 && jj >= 0 && ii < F.nx && jj < F.nz && !bedCells.has(k) && !Number.isNaN(F.floor[k])) bedEdge.push(k); }
+  }
+  bedEdge.sort((a, b) => a - b);
+  const trees = [];
+  for (const x of P.rp?.list || []) if (x.cat === 'plant' && x.plant === 'tree') for (const [tx, tz] of x.centres || [ctr(x.box)]) trees.push({ x: tx, z: tz });
+  for (const x of P.near) if (x.kind === 'vegetation' && x.h >= 2.5) { const [tx, tz] = ctr(x.box); trees.push({ x: tx, z: tz }); }
+  for (const sc of P.scat || []) for (const q of sc.s.inst) { const lb = S.info(q.model).lb, s = Math.hypot(q.M[0], q.M[4], q.M[8]) || 1; if (sc.kind === 'vegetation' && m((lb.max[1] - lb.min[1]) * s) >= 2.5) trees.push({ x: q.M[3], z: q.M[11] }); }
+  /** Where seating groups can go, best first: backs to a bed, a ring round the landmark, by a tree, at the floor edge facing the view. */
+  const seatAnchors = (R, fp) => {
+    const out = [], dep = U(fp[1] / 2 + 0.4);
+    // (beds of any shape, a ring or an arc included: the floor cells along a bed, the outward normal from the bed cells
+    // next to them; the spots that face the landmark first, 6 m apart)
+    const bedSpots = [];
+    for (const q of bedEdge) {
+      const i = q % F.nx, j = Math.floor(q / F.nx), x = F.x0 + (i + 0.5) * F.c, z = F.z0 + (j + 0.5) * F.c;
+      let nx = 0, nz = 0;
+      for (let di = -2; di <= 2; di++) for (let dj = -2; dj <= 2; dj++) { const ii = i + di, jj = j + dj; if (ii >= 0 && jj >= 0 && ii < F.nx && jj < F.nz && bedCells.has(jj * F.nx + ii)) { nx -= di; nz -= dj; } }
+      const L = Math.hypot(nx, nz);
+      if (!L) continue;
+      nx /= L; nz /= L;
+      const toF = Math.hypot(focal[0] - x, focal[1] - z) || 1, score = (nx * (focal[0] - x) + nz * (focal[1] - z)) / toF;
+      bedSpots.push({ kind: 'bed', x: x + nx * (dep - F.c / 2), z: z + nz * (dep - F.c / 2), ux: -nz, uz: nx, fx: nx, fz: nz, room: U(2 * fp[0] + 1), score });
+    }
+    bedSpots.sort((a, b) => b.score - a.score || a.x - b.x || a.z - b.z);
+    const kept = [];
+    for (const s of bedSpots) if (kept.every((k) => Math.hypot(k.x - s.x, k.z - s.z) >= U(6))) kept.push(s);
+    out.push(...kept);
+    if (lm && R.ring) out.push({ kind: 'ring', x: focal[0], z: focal[1], rad: U(Math.sqrt(lm.footprint || 9) / 2 * 1.15 + 2.6), count: R.ring, a0: 0.4 });
+    for (const t of trees) {
+      const dx = focal[0] - t.x, dz = focal[1] - t.z, L = Math.hypot(dx, dz) || 1;
+      out.push({ kind: 'tree', x: t.x + (dx / L) * U(1.8), z: t.z + (dz / L) * U(1.8), ux: -dz / L, uz: dx / L, fx: dx / L, fz: dz / L, room: U(2 * fp[0] + 0.5) });
+    }
+    if (outer.length > 5) {
+      const n = Math.max(4, Math.round(m(perim) / 9));
+      for (let i = 0; i < n; i++) {
+        const p = outer[Math.floor((i / n) * outer.length)], dx = cx - p.x, dz = cz - p.z, L = Math.hypot(dx, dz) || 1;
+        out.push({ kind: 'edge', x: p.x + (dx / L) * U((R.edgeIn ?? 1.4) + fp[1] / 2), z: p.z + (dz / L) * U((R.edgeIn ?? 1.4) + fp[1] / 2), ux: -dz / L, uz: dx / L, fx: -dx / L, fz: -dz / L, room: U(2 * fp[0] + 0.5) });
+      }
+    }
+    const order = R.anchors || ['bed', 'ring', 'tree', 'edge'];
+    return out.filter((a) => order.includes(a.kind)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  };
   for (const R of S0.rules) {
     if (!avail(R.piece)) { notes.push(`${R.piece}: no model`); continue; }
     const pc = PIECES[R.piece], h = opts.heights?.[R.piece] ?? pc.h ?? 1;
     if (R.rule === 'along') {
-      const step = U(R.metres ? R.spacing : Math.max(6, R.spacing * h));
+      let step = U(R.metres ? R.spacing : Math.max(6, R.spacing * h));
       const L = lines;
+      // (a huge place: at most R.max of them, spaced wider)
+      const run = L.reduce((t, ln) => t + ln.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - ln.pts[i - 1][0], p[1] - ln.pts[i - 1][1]) : 0), 0) * (R.side === 'both' || ln.path ? 2 : 1), 0);
+      const mx = Math.min(R.max ?? Infinity, R.per ? Math.max(4, Math.round(floorM2 / R.per)) : Infinity); // (per: one per that many m2)
+      if (mx < Infinity && run / step > mx) { step = run / mx; if (mx === R.max) capped.add(`${R.max} ${R.piece} (spaced ${r2(m(step))} m)`); }
       for (const [li, ln] of L.entries()) {
         const sides = R.side === 'both' || ln.path ? [1, -1] : [1];
         for (const s of sides) for (const [k, p] of along(ln.pts, step).entries()) {
@@ -285,6 +401,74 @@ export function planSet(P, set, avail, opts = {}) {
         for (const [x, z] of ok) tryAt(R.piece, x, z, focal);
         break;
       }
+    } else if (R.rule === 'seat_nodes') {
+      // rooms of seating: a row of benches backed by a bed, a tree or the floor edge (or a deliberate ring round the
+      // landmark), facing the landmark or the view, with a bin at one end, a light at the other and greenery behind
+      const want = Math.max(R.min ?? 2, Math.min(R.max ?? 6, Math.round(floorM2 / (R.per ?? 220))));
+      const fp = pc.fp || [2 * pc.r, 2 * pc.r], step = U(fp[0] + 0.45);
+      const nodes = [];
+      let made = 0;
+      for (const A of seatAnchors(R, fp)) {
+        if (made >= want || full(R.piece)) break;
+        if (nodes.some((q) => Math.hypot(q.x - A.x, q.z - A.z) < U(R.gap ?? 7))) continue;
+        if (A.kind === 'ring') {
+          // (the ring: count benches round the landmark, a light between every other pair)
+          let k = 0;
+          for (let i = 0; i < A.count; i++) { const a = A.a0 + (i / A.count) * Math.PI * 2, x = A.x + Math.cos(a) * A.rad, z = A.z + Math.sin(a) * A.rad; if (tryAt(R.piece, x, z, [A.x, A.z], [[0, 0]])) k++; }
+          if (R.light && avail(R.light)) for (let i = 0; i < A.count; i += 2) { const a = A.a0 + ((i + 0.5) / A.count) * Math.PI * 2; tryAt(R.light, A.x + Math.cos(a) * A.rad, A.z + Math.sin(a) * A.rad, [A.x, A.z], [[0, 0]]); }
+          if (k) { made++; nodes.push(A); }
+          continue;
+        }
+        const n = Math.max(1, Math.min(R.benches ?? 2, A.room ? Math.floor(A.room / step) : 2)), got = [];
+        for (let i = 0; i < n; i++) {
+          const o = (i - (n - 1) / 2) * step, x = A.x + A.ux * o, z = A.z + A.uz * o;
+          if (tryAt(R.piece, x, z, [x + A.fx * U(3), z + A.fz * U(3)], [[0, 0], [A.fx * 0.25, A.fz * 0.25]])) got.push([x, z]);
+        }
+        if (!got.length) continue;
+        made++; nodes.push(A);
+        const half = ((n - 1) / 2) * step + U(fp[0] / 2 + 0.35), face = [A.x + A.fx * U(3), A.z + A.fz * U(3)];
+        const end = (s, d) => [A.x + A.ux * (half + U(d)) * s, A.z + A.uz * (half + U(d)) * s];
+        if (R.bin && avail(R.bin)) { const [x, z] = end(1, PIECES[R.bin].r); tryAt(R.bin, x, z, face, [[0, 0], [A.ux * 0.4, A.uz * 0.4]]); }
+        if (R.light && avail(R.light)) { const [x, z] = end(-1, PIECES[R.light].r); tryAt(R.light, x, z, face, [[0, 0], [-A.ux * 0.4, -A.uz * 0.4], [-A.fx * 0.6, -A.fz * 0.6]]); }
+        if (R.green && avail(R.green) && A.kind !== 'bed' && A.kind !== 'tree') {
+          // (greenery behind the row: the benches have their backs to planting)
+          const d = U(fp[1] / 2 + PIECES[R.green].r + 0.35);
+          for (const s of got.length > 1 ? [-0.5, 0.5] : [0]) tryAt(R.green, A.x - A.fx * d + A.ux * step * s, A.z - A.fz * d + A.uz * step * s, face, [[0, 0], [-A.fx * 0.3, -A.fz * 0.3]]);
+        }
+      }
+      if (made < want) notes.push(`${R.piece}: ${made} of ${want} seating groups fitted`);
+    } else if (R.rule === 'tree_uplights') {
+      // an uplight at the foot of every tree, on the side people look from
+      // (a tree in a bed: the first free spot outward, at the bed's edge, aimed at the crown)
+      for (const t of trees) {
+        if (full(R.piece)) break;
+        const dx = focal[0] - t.x, dz = focal[1] - t.z, L = Math.hypot(dx, dz) || 1;
+        for (const d of [0.9, 1.4, 1.9, 2.4, 3]) if (tryAt(R.piece, t.x + (dx / L) * U(d), t.z + (dz / L) * U(d), [t.x, t.z], [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]])) break;
+      }
+    } else if (R.rule === 'feature_lights') {
+      // low lights round the landmark (a fountain, a sculpture) at its four diagonals
+      if (!lm) continue;
+      const rad = Math.max(lm.w ?? 0, lm.d ?? 0, Math.sqrt(lm.footprint || 4)) / 2 + (R.out ?? 1.1);
+      for (let i = 0; i < (R.count ?? 4); i++) {
+        const a = Math.PI / 4 + (i / (R.count ?? 4)) * Math.PI * 2;
+        for (let d = 0; d <= 3; d += 0.5) if (tryAt(R.piece, focal[0] + Math.cos(a) * U(rad + d), focal[1] + Math.sin(a) * U(rad + d), focal, [[0, 0]])) break;
+      }
+    } else if (R.rule === 'frontage') {
+      // a frontage by the main entrance (or a building's door): the kiosk, a shelter beside it and a queue rail in front
+      const e = ents[0];
+      if (!e) continue;
+      const dir = e.dir || [cx - e.x, cz - e.z], L = Math.hypot(dir[0], dir[1]) || 1, dx = dir[0] / L, dz = dir[1] / L, sx = -dz, sz = dx;
+      let done = false;
+      for (const aside of [R.aside ?? 5, 7, 3.6, 9]) for (const s of [1, -1]) for (const ahead of [4, 6, 8, 11]) {
+        if (done) break;
+        const kx = e.x + dx * U(ahead) + sx * U(aside) * s, kz = e.z + dz * U(ahead) + sz * U(aside) * s, face = [kx - sx * U(4) * s, kz - sz * U(4) * s];
+        if (!tryAt(R.piece, kx, kz, face, [[0, 0]])) continue;
+        done = true;
+        const fx = -sx * s, fz = -sz * s;
+        if (R.shelter && avail(R.shelter)) tryAt(R.shelter, kx + dx * U(3.2), kz + dz * U(3.2), face, [[0, 0], [dx * 0.6, dz * 0.6], [fx * 0.8, fz * 0.8]]);
+        if (R.rail && avail(R.rail)) tryAt(R.rail, kx + fx * U(2.2) - dx * U(1.4), kz + fz * U(2.2) - dz * U(1.4), [kx + fx * U(2.2) - dx * U(1.4) + dx * U(3), kz + fz * U(2.2) - dz * U(1.4) + dz * U(3)], [[0, 0], [fx * 0.4, fz * 0.4]]);
+      }
+      if (!done) notes.push(`${R.piece}: no room for a frontage by the main entrance`);
     } else if (R.rule === 'focal') {
       // near the focal point, offset toward the main entrance (a secondary landmark people meet at)
       const e = ents[0], toward = e ? [e.x - focal[0], e.z - focal[1]] : [1, 0], L = Math.hypot(...toward) || 1;
@@ -333,5 +517,5 @@ export function planSet(P, set, avail, opts = {}) {
       }
     }
   }
-  return { groups, lines: lines.length, ring: outer.length, notes, focal: [r2(m(focal[0])), r2(m(focal[1]))] };
+  return { groups, lines: lines.length, ring: outer.length, notes, capped: [...capped], floor_m2: Math.round(floorM2), focal: [r2(m(focal[0])), r2(m(focal[1]))] };
 }

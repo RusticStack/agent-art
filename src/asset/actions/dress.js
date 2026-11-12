@@ -14,6 +14,7 @@ export default {
     prefix: { type: 'string' },
     project: { type: 'string' },
     replace: { type: 'boolean' },
+    remove: { type: 'boolean' },
   },
   required: ['name'],
   help: 'dress {set}: 3d dressing', // (the asset topic is near its 6000-char cap: the recipe is art_help {topic:"3d", section:"dressing"})
