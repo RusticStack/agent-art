@@ -7,6 +7,8 @@ import { expandPts, area2, selfCrossings, inside, strokeLine, materialFields, MA
 import { offsetOutline } from '../place/plan.js';
 import { chainOf, chainPoint, elevationParts, placePart, clipU, edgeDist, r4 } from './facade.js';
 import { kitParts } from './kit.js';
+import { footprintRoof, isRect } from './roofs.js';
+import { curveChain } from './curvechain.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -41,7 +43,7 @@ function normRoof(r, where, top) {
   if (!PARAPETS.includes(pa.style ?? 'solid')) throw new Error(`${where}: parapet style must be ${PARAPETS.join(', ')}`);
   const pitch = R.pitch ?? 30;
   if (!fin(pitch) || pitch <= 0 || pitch >= 75) throw new Error(`${where}: pitch must be 1..74 degrees`);
-  return { kind, parapet: { style: pa.style ?? 'solid', h: pa.h ?? (pa.style === 'solid' || pa.style === undefined ? 0.6 : 1.05), material: pa.material }, pitch, overhang: R.overhang ?? 0.4, ridge: R.ridge ?? 'long', rise: R.rise, segments: R.segments, t: R.t ?? 0.18, material: R.material ?? 'roof', kit: R.kit ?? [] };
+  return { kind, parapet: { style: pa.style ?? 'solid', h: pa.h ?? (pa.style === 'solid' || pa.style === undefined ? 0.6 : 1.05), material: pa.material }, pitch, overhang: R.overhang ?? 0.4, ridge: R.ridge ?? 'long', rise: R.rise, segments: R.segments, t: R.t ?? 0.18, material: R.material ?? 'roof', kit: R.kit ?? [], ...(R.gables !== undefined ? { gables: R.gables } : {}) };
 }
 /** Normalised building. Throws with the fix. */
 export function normBuilding(id, b) {
@@ -80,14 +82,14 @@ export function normBuilding(id, b) {
     if (f.edges !== undefined && (!Array.isArray(f.edges) || f.edges.length !== 2 || !f.edges.every((e) => Number.isInteger(e) && e >= 0 && e < n))) throw new Error(`${w}: edges must be [i0, i1] (edge i runs from footprint point i to i+1; 0..${n - 1}; i1 may wrap past the end)`);
     const fid = f.id ?? `f${k}`;
     if (!ID_RE.test(fid)) throw new Error(`${w}: id must be snake_case`);
-    return { id: fid, tier: ti, edges: f.edges ?? null, paths: f.paths, per_storey: !!f.per_storey, depth: f.depth, groups: f.groups };
+    return { id: fid, tier: ti, edges: f.edges ?? null, paths: f.paths, per_storey: !!f.per_storey, depth: f.depth, groups: f.groups, segments: f.segments, curve: f.curve };
   });
   const columns = (b.columns ?? []).map((c, k) => {
     const w = `${where}.columns[${k}]`;
     if (!c || typeof c !== 'object' || (!Array.isArray(c.at) && !c.along)) throw new Error(`${w} must be {at:[[x,z],..] | along:{tier?, edges?, every, offset?}, r?, h?, shape?:"round"|"square", beam?}`);
     return { ...c, r: c.r ?? 0.22, shape: c.shape ?? 'round' };
   });
-  return { id, at, storey, wall_t, base, tiers, facades, columns, glass: b.glass ?? true, lod: b.lod };
+  return { id, at, storey, wall_t, base, tiers, facades, columns, glass: b.glass ?? true, lod: b.lod, curve: b.curve, segments: b.segments };
 }
 
 /** Problems of a building (soft checks, each with the fix). */
@@ -110,6 +112,7 @@ const plate3 = (pts, t, toward, fields, extra = {}) => ({ type: 'plate', points:
 function roofParts(B, t, mats) {
   const R = t.roof, out = [], F = materialFields(R.material, mats);
   if (R.kind === 'flat' || R.kind === 'none') return out;
+  if (R.kind !== 'dome' && (!isRect(t.pts) || R.gables !== undefined)) { const fr = footprintRoof(`${B.id}_${t.id}`, t, R, mats, B.wall_t); if (fr) return fr.parts; } // T3 (B4): any footprint
   const P = t.pts, e = [P[1][0] - P[0][0], P[1][1] - P[0][1]], el = Math.hypot(...e), ax = [e[0] / el, e[1] / el], cr = [-ax[1], ax[0]];
   const al = P.map((p) => p[0] * ax[0] + p[1] * ax[1]), ac = P.map((p) => p[0] * cr[0] + p[1] * cr[1]);
   let [a0, a1, c0, c1] = [Math.min(...al), Math.max(...al), Math.min(...ac), Math.max(...ac)];
@@ -195,7 +198,8 @@ export function buildingParts(B, bp, { far = false, idPrefix = '' } = {}) {
       }
       if (T.core) { const c = offsetOutline(T.pts, -Math.min(3, t + 2.4)); if (Math.abs(area2(c)) > 1 && !selfCrossings(c, 1).length && c.every((p) => inside(p, T.pts))) parts.push(plateXZ(c, T.y0 + 0.01, T.h - 0.32, materialFields('interior', mats), { id: `${pid}_${T.id}_core` })); }
     }
-    for (const { f, chain } of tierChains(B, T)) {
+    for (const { f, chain: ch0 } of tierChains(B, T)) {
+      const chain = far || B.curve === false || f?.curve === false ? ch0 : curveChain(ch0, { segments: f?.segments ?? B.segments }); // T3 (B5)
       const fid = f ? `${pid}_${f.id}` : `${pid}_${T.id}_w${parts.length}`;
       if (far) { parts.push(...farFacade(B, T, f, chain, fid, mats, bp)); counts.facades += f ? 1 : 0; continue; }
       const wallH = T.h + (pa.style === 'solid' ? pa.h : 0);

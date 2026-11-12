@@ -169,7 +169,8 @@ export function elevationParts(o) {
       if (!q.parent || !String(q.parent).startsWith(`${id}_`)) delete r.parent;
       if (!q.name || !String(q.name).startsWith(`${id}_`)) delete r.name;
       if (Array.isArray(r.pivot)) r.pivot = r.pivot.map((v, i) => r4(v - (q.at?.[i] ?? 0))); // the group pivot is drawn in elevation metres; parts pivot about local points
-      parts.push(placePart(r, g.yaw, T));
+      const placed = placePart(r, g.yaw, T);
+      parts.push(g.arc ? { ...placed, arc_wrap: { c: g.arc.c.map(r4), from: g.arc.from.map(r4), dir: g.arc.dir.map(r4), step: r4(g.arc.step) } } : placed); // T3 (B5): bent along the arc
     }
   });
   return { parts, counts, notes };

@@ -144,3 +144,68 @@ test('t3 P14: a plan-built place is a scene that art_asset dress takes', () => {
   E.run('model_build_place', { name: 'sq_t3' });
   assert.ok(modelDefs(E).get('sq_t3').parts.some((p) => p.type === 'group' && p.name.startsWith('plaza_')));
 });
+
+import { normBuilding, buildingParts } from '../src/arch/building.js';
+import { skeleton, liftFaces } from '../src/arch/skeleton.js';
+import { footprintRoof, roofSpeeds } from '../src/arch/roofs.js';
+import { chainOf } from '../src/arch/facade.js';
+import { curveChain } from '../src/arch/curvechain.js';
+const ELL = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 10], [0, 10]];
+const a2 = (P) => P.reduce((s, p, i) => s + p[0] * P[(i + 1) % P.length][1] - P[(i + 1) % P.length][0] * p[1], 0) / 2;
+
+test('t3 B4: the straight skeleton covers any footprint with planar faces at the pitch', () => {
+  const shapes = { ell: ELL, u: [[0, 0], [12, 0], [12, 8], [9, 8], [9, 3], [3, 3], [3, 8], [0, 8]], hex: Array.from({ length: 6 }, (_, i) => [5 * Math.cos(i * Math.PI / 3), 5 * Math.sin(i * Math.PI / 3)]), tee: [[0, 0], [12, 0], [12, 4], [8, 4], [8, 10], [4, 10], [4, 4], [0, 4]] };
+  for (const [name, P] of Object.entries(shapes)) {
+    const s = skeleton(P, P.map(() => 1)), F = liftFaces(s.strips, (t) => t * 0.5);
+    assert.equal(F.length, P.length, `${name}: one face per edge`);
+    const area = F.reduce((sum, f) => sum + Math.abs(a2(f.pts.map((p) => [p[0], p[2]]))), 0);
+    assert.ok(Math.abs(area - a2(P)) < 1e-6, `${name}: faces cover the footprint (${area} vs ${a2(P)})`);
+    for (const f of F) {
+      const a = P[f.e], b = P[(f.e + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+      for (const p of f.pts) assert.ok(Math.abs(p[1] - 0.5 * ((p[0] - a[0]) * n[0] + (p[2] - a[1]) * n[1])) < 1e-6, `${name}: face ${f.e} is the plane of its edge`);
+    }
+  }
+  // hexagon hip: the apex at tan(pitch) x the apothem
+  const hexB = normBuilding('h', { tiers: [{ pts: shapes.hex, h: 3 }], roof: { kind: 'hip', pitch: 30, overhang: 0 } });
+  const top = Math.max(...buildingParts(hexB, { units: 'm' }).parts.filter((p) => /_roof\d+$/.test(p.id)).flatMap((p) => p.points.map((q) => q[1])));
+  assert.ok(Math.abs(top - (3 + Math.tan(Math.PI / 6) * 5 * Math.cos(Math.PI / 6))) < 1e-3, `hip apex ${top}`);
+});
+
+test('t3 B4: gable, hip and shell roofs on an L-shaped footprint build closed plates; gable ends get walls', () => {
+  assert.deepEqual(roofSpeeds(ELL, 'gable'), [1, 0, 1, 1, 0, 1], 'the two wing ends are gables');
+  assert.deepEqual(roofSpeeds(ELL, 'gable', [0]), [0, 1, 1, 1, 1, 1]);
+  assert.throws(() => roofSpeeds(ELL, 'gable', [9]), /edge indices 0\.\.5/);
+  const T = { pts: ELL, y1: 3.5, material: 'wall' };
+  const g = footprintRoof('g', T, { kind: 'gable', pitch: 35, overhang: 0.4, t: 0.18, material: 'roof' }, { roof: '#888888', wall: '#cccccc' }, 0.3);
+  assert.deepEqual([g.faces, g.gables], [4, 2]);
+  const walls = g.parts.filter((p) => /gable/.test(p.id));
+  for (const w of walls) assert.ok(w.points.every((q) => q[1] >= 3.5 - 1e-6) && Math.max(...w.points.map((q) => q[1])) > 4.8, 'a gable wall stands on the eaves up to the ridge');
+  const h = footprintRoof('h', T, { kind: 'hip', pitch: 30, overhang: 0.4, t: 0.18, material: 'roof' }, { roof: '#888888' }, 0.3);
+  assert.deepEqual([h.faces, h.gables], [6, 0]);
+  const sh = footprintRoof('s', T, { kind: 'shell', segments: 6, overhang: 0.3, t: 0.12, material: 'roof' }, { roof: '#888888', wall: '#cccccc' }, 0.3);
+  assert.ok(sh.faces >= 4 * 5, `shell bands ${sh.faces}`);
+  for (const r of [g, h, sh]) closed(build(r.parts).mesh, 'roof plates');
+  // a rectangle keeps the box roof (same ids as before)
+  const R = buildingParts(normBuilding('r', { tiers: [{ pts: sq(0, 0, 8, 4), h: 3 }], roof: { kind: 'gable' } }), { units: 'm' }).parts.map((p) => p.id);
+  assert.ok(R.includes('r_t0_roof_a') && R.includes('r_t0_gable_a'));
+});
+
+test('t3 B5: an arc in the footprint is one curved facade segment; its parts bend onto the true circle', () => {
+  const pts = [[0, 0], [10, 0], { c: [10, 6], r: 6, a0: -90, a1: 90, n: 6 }, [0, 12]];
+  const B = normBuilding('c', { tiers: [{ pts, h: 3.5 }], facades: { front: { edges: [1, 6], segments: 30, paths: [{ id: 'win', op: 'cut', pts: [[0.6, 0.9], [1.8, 0.9], [1.8, 2.6], [0.6, 2.6]], depth: [-0.5, 0.1], repeat: { n: 8, step: [2.2, 0] } }] } } });
+  const ch = curveChain(chainOf(B.tiers[0].pts, { edges: [1, 6] }));
+  assert.equal(ch.segs.length, 1, 'six chords become one arc');
+  assert.ok(Math.abs(ch.segs[0].s1 - ch.segs[0].s0 - Math.PI * 6) < 1e-6, 'u runs along the arc length');
+  const r = buildingParts(B, { units: 'm' }), wall = r.parts.find((p) => p.id === 'c_front_wall0');
+  assert.ok(wall.arc_wrap && wall.holes.length === 8, 'one wall with the 8 windows, bent');
+  const m = build([wall]).mesh;
+  closed(m, 'curved wall');
+  // every vertex on the outer face lies on the circle (the chords were up to r(1 - cos 15 deg) = 0.2 m inside it)
+  const radii = tris(m).flat().map((p) => Math.hypot(p[0] - 10, p[2] - 6));
+  assert.ok(Math.max(...radii) < 6 + 1e-3 && Math.max(...radii) > 6 - 1e-3, `outer radius ${Math.max(...radii)}`);
+  const outer = tris(m).flat().filter((p) => Math.abs(Math.hypot(p[0] - 10, p[2] - 6) - 6) < 1e-3);
+  assert.ok(new Set(outer.map((p) => Math.round(Math.atan2(p[2] - 6, p[0] - 10) * 1e4))).size > 30, 'the outer face lies on the circle at 30+ angles, not only at the 7 footprint corners');
+  // curve:false keeps the straight panels
+  const flat = buildingParts(normBuilding('c', { tiers: [{ pts, h: 3.5 }], curve: false }), { units: 'm' });
+  assert.ok(!flat.parts.some((p) => p.arc_wrap));
+});

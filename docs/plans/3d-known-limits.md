@@ -90,8 +90,8 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | B1 | No comparison of a built room or building against its drawing. | fixed (wp/T1-interiors-places d70d2df; test "t1 B1") |
 | B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2") |
 | B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7") |
-| B4 | Pitched, hipped and shell roofs need a box footprint. | open |
-| B5 | Curved facades are split into straight segments. | open |
+| B4 | Pitched, hipped and shell roofs need a box footprint. | fixed (wp/T3-places-roofs; tests "t3 B4"): straight-skeleton roofs on any footprint |
+| B5 | Curved facades are split into straight segments. | fixed (wp/T3-places-roofs; test "t3 B5"): arc runs are one segment bent onto the circle (arc_wrap); far versions and decals stay per chord |
 | B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the runtime animation itself is not tested |
 | B7 | Rooms that touch only get a warning; they are not joined automatically. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the overlapping floor slabs at the join are not merged |
 | B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | open |
