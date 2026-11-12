@@ -366,7 +366,7 @@ GROUND AND WATER (style:"smooth", metres, class:"structure": the surfaces of a p
 - Colours by role (project style): paving color = @base, band = @secondary, line = @trim; deck color = @bark, dark = @trim; planter_bed color = @base, seat_color = @bark; basins color = @base, band = @secondary, water_color = @glass.
 - Example, a terrace with a pool and planters (create + preview, then walk_check {name}; plants stand on the soil tops 0.48 and 0.38 m):
 {"action":"create","name":"terrace","style":"smooth","class":"structure","parts":[
- {"type":"platform","name":"base","shape":"rounded_rect","w":18,"d":12,"corner_radius":3,"thickness":0.6,"depth":3,"railing":"outer","post_every":2.4},
+ {"type":"platform","name":"base","shape":"rounded_rect","w":18,"d":12,"corner_radius":3,"thickness":0.6,"depth":3},
  {"type":"paving","name":"paving","w":18,"d":12,"corner_radius":3,"inset":0.4,"pitch":1.4,"bands":[[2.4,0.12]]},
  {"type":"pool","name":"pool","w":6.6,"d":3.4,"corner_radius":1.6,"at":[-3.2,0,-0.4]},
  {"type":"deck","name":"patio","w":6,"d":5,"corner_radius":0.6,"at":[4.8,0,1.4],"board_len":0,"plank_w":0.22},
@@ -374,8 +374,7 @@ GROUND AND WATER (style:"smooth", metres, class:"structure": the surfaces of a p
  {"type":"planter_bed","name":"round","shape":"circle","r":1,"at":[6.6,0,-3.9]},
  {"type":"shrub","name":"shrub_a","h":0.8,"at":[-4.8,0.48,-4.6]},
  {"type":"shrub","name":"shrub_b","h":0.8,"seed":2,"at":[-1.5,0.48,-4.6]},
- {"type":"shrub","name":"shrub_c","h":0.8,"seed":4,"at":[1.8,0.48,-4.6]},
- {"type":"tree","name":"tree","kind":"blossom","h":3.6,"at":[6.6,0.38,-3.9]}]}
+ {"type":"shrub","name":"shrub_c","h":0.8,"seed":4,"at":[1.8,0.48,-4.6]}]}
 {"action":"preview","name":"terrace","shots":["eye","plan","aerial"],"figure":true,"env":"noon"}
 RENDER COST (export options; preview {ao, lod, morph} shows them):
 - bake_ao:true | {mode:"texture" (AO lightmap: occlusionTexture + TEXCOORD_1, one NEAREST chart per face, texel:2 px) | "vertex" (COLOR_0) | "both", samples:24, distance:24 px, strength:1, levels?} ray-casts hemispheres against the model (BVH): contact shadows in crevices, under greebles, in insets. Deterministic (same input = same bytes). Each LOD level bakes against itself into one shared lightmap.

@@ -44,7 +44,7 @@ import { Color, Vector2, Vector3, Vector4 } from 'three';
  */
 /**
  * @typedef {object} WaterControl
- * @property {(seconds: number) => void} update Set the water clock and re-read the environment (call once per frame).
+ * @property {(seconds: number) => void} update Set the water clock and re-read the environment (call once per frame). The clock is ABSOLUTE seconds (the ripples and the drift are a function of it, not accumulated steps): pass the same time and you get the same water; a NaN or an Infinity is ignored (the clock keeps its last value).
  * @property {(o: Omit<WaterOptions, 'tier'>) => void} set Change any option except the tier live.
  * @property {() => void} dispose Put the original materials back and free the clones.
  * @property {number} meshes Meshes with water.
@@ -56,6 +56,8 @@ const TIERS = ['low', 'medium', 'high'];
 const REFLECT = { low: 0, medium: 0.35, high: 0.6 };
 const SKY = { horizon: 0xbcd4e6, zenith: 0x5b8fd0, sunColor: 0xfff0d8, sun: [0.5, 0.55, 0.3] };
 const WHITE = new Color(1, 1, 1);
+/** A finite number clamped to [lo, hi]; anything else (NaN, an Infinity, a string) keeps the old value. */
+const fin = (/** @type {any} */ v, /** @type {number} */ lo, /** @type {number} */ hi, /** @type {number} */ keep) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : keep);
 
 /** Value noise (x) with its slope (yz); the slope of one layer in world metres. */
 const NOISE = /* glsl */ `
@@ -150,8 +152,8 @@ export function applyWater(root, opts = {}) {
   const tier = TIERS.indexOf(tierName);
   const st = { environment: opts.environment ?? null, sky: { ...opts.sky }, shallow: opts.shallow, deep: opts.deep };
   const u = {
-    uAATime: { value: 0 }, uAASpeed: { value: opts.speed ?? 1 }, uAAStrength: { value: opts.strength ?? 1 },
-    uAAReflect: { value: opts.reflect ?? REFLECT[/** @type {'low' | 'medium' | 'high'} */ (tierName)] }, uAAFresnel: { value: opts.fresnel ?? 1 },
+    uAATime: { value: 0 }, uAASpeed: { value: fin(opts.speed, 0, 20, 1) }, uAAStrength: { value: fin(opts.strength, 0, 2, 1) },
+    uAAReflect: { value: fin(opts.reflect, 0, 1, REFLECT[/** @type {'low' | 'medium' | 'high'} */ (tierName)]) }, uAAFresnel: { value: fin(opts.fresnel, 0, 4, 1) },
     uAAHorizon: { value: new Color() }, uAAZenith: { value: new Color() }, uAASunDir: { value: new Vector3(0, 1, 0) }, uAASunColor: { value: new Color() },
   };
   const tmp = new Color();
@@ -218,12 +220,13 @@ export function applyWater(root, opts = {}) {
   st.environment?.track(root);   // the haze goes onto the clones (the originals may be hazed, the clones are new)
   const count = meshes.length;
   return {
-    update(seconds) { u.uAATime.value = seconds; if (st.environment) refresh(); },
+    update(seconds) { if (Number.isFinite(seconds)) u.uAATime.value = seconds; if (st.environment) refresh(); },
     set(o) {
-      if (o.strength !== undefined) u.uAAStrength.value = o.strength;
-      if (o.speed !== undefined) u.uAASpeed.value = o.speed;
-      if (o.reflect !== undefined) u.uAAReflect.value = o.reflect;
-      if (o.fresnel !== undefined) u.uAAFresnel.value = o.fresnel;
+      // a NaN or an Infinity (a failed division, a paused clock) is ignored, a number outside its range is clamped: the shader never sees either
+      if (o.strength !== undefined) u.uAAStrength.value = fin(o.strength, 0, 2, u.uAAStrength.value);
+      if (o.speed !== undefined) u.uAASpeed.value = fin(o.speed, 0, 20, u.uAASpeed.value);
+      if (o.reflect !== undefined) u.uAAReflect.value = fin(o.reflect, 0, 1, u.uAAReflect.value);
+      if (o.fresnel !== undefined) u.uAAFresnel.value = fin(o.fresnel, 0, 4, u.uAAFresnel.value);
       if (o.environment !== undefined) { st.environment = o.environment; st.environment?.track(root); }
       if (o.sky) st.sky = { ...st.sky, ...o.sky };
       refresh();

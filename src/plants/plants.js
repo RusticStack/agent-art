@@ -332,6 +332,11 @@ export function shrub(a, ctx) {
   const m = new Mesh();
   const blobs = shrubBlobs(m, leaf, o, [0, 0, 0], (y) => clamp01(y / H) * 0.6);
   if (o.blossom > 0) specks(m, bt, blobs, o, (y) => clamp01(y / H) * 0.6);
+  // the lowest blob bottoms out 2-5 cm above the ground line (the flattened, roughened underside): sink the whole shrub so
+  // its lowest point is the ground line, and a shrub placed at the soil top touches the soil instead of floating over it
+  let low = Infinity;
+  for (const g of m.groups.values()) for (let i = 1; i < g.pos.length; i += 3) low = Math.min(low, g.pos[i]);
+  if (low > 1e-6 && Number.isFinite(low)) m.transform(mT(0, -low, 0));
   if (optNotes.length) m.notes = optNotes;
   return finish(m, 'shrub', o, { kind: 'shrub', colors: { ...pickColors(col, ['leaf', ...(o.blossom > 0 ? ['blossom'] : [])]), palette: col.palette } });
 }
@@ -396,9 +401,12 @@ export function hedge(a, ctx) {
   if (style === 'clipped') {
     const rr = Math.min(Wd * 0.3, H * 0.28), nr = { low: 1, medium: 2, high: 3 }[o.detail];
     const smooth = a.smooth === true;
-    // a clipped box: a slight bevel at the foot, rounded shoulders and a crowned top
-    const sec = [[-Wd / 2, 0], [Wd / 2, 0], [Wd / 2, H * 0.06], [Wd * 0.47, H, { r: rr, n: nr }], [0, H * 1.04], [-Wd * 0.47, H, { r: rr, n: nr }], [-Wd / 2, H * 0.06]];
-    m = loft2({ spine: { points: path, curve: smooth ? 'catmull' : 'linear' }, sections: [{ points: sec }], caps: 'flat', up: 'world', around: { low: 8, medium: 12, high: 16 }[o.detail], rings: Math.max(smooth ? (path.length - 1) * 3 : 1, Math.round(L / ({ low: 1.2, medium: 0.6, high: 0.35 }[o.detail] * U))), texture: leaf }, ctx);
+    // a clipped box: a chamfered foot (a 90 degree foot edge is razor sharp to the critique), rounded shoulders and a crowned top;
+    // the two ends step in by a chamfer too (extra sections ec from each end), so no end edge is a razor either
+    const f = Math.min(0.09 * U, Wd * 0.125, H * 0.1), ec = Math.min(0.06 * U, L * 0.2, Wd * 0.15, H * 0.1);
+    const sec = [[-Wd / 2 + f, 0], [Wd / 2 - f, 0], [Wd / 2, f], [Wd * 0.47, H, { r: rr, n: nr }], [0, H * 1.04], [-Wd * 0.47, H, { r: rr, n: nr }], [-Wd / 2, f]];
+    const endSc = [1 - (2 * ec) / Wd, 1 - (2 * ec) / (H * 1.04)], endOff = [0, ec], sections = [{ points: sec, scale: endSc, offset: endOff, at: 0 }, { points: sec, at: ec / L }, { points: sec, at: 1 - ec / L }, { points: sec, scale: endSc, offset: endOff, at: 1 }];
+    m = loft2({ spine: { points: path, curve: smooth ? 'catmull' : 'linear' }, sections, caps: 'flat', up: 'world', around: { low: 16, medium: 22, high: 28 }[o.detail], rings: Math.max(smooth ? (path.length - 1) * 3 : 1, Math.round(L / ({ low: 1.2, medium: 0.6, high: 0.35 }[o.detail] * U))), texture: leaf }, ctx);
     // a living clipped surface: every vertex nudged by a hash of its position (shared corners move alike,
     // so the shell stays closed); then ramp shading by the height above the ground and the wind weight in v
     const amp = { low: 0, medium: 0.04, high: 0.035 }[o.detail] * U * o.full;
@@ -407,7 +415,16 @@ export function hedge(a, ctx) {
     for (const g of m.groups.values()) for (let i = 0; i < g.pos.length / 3; i++) {
       const p = [g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]];
       const gy = ground(p[0], p[2]), hgt = p[1] - gy;
-      if (amp > 0 && hgt > H * 0.08) { g.pos[i * 3] += 2 * amp * hs(p, 1); g.pos[i * 3 + 1] += (hgt > H * 0.8 ? 2 : 0.6) * amp * hs(p, 2); g.pos[i * 3 + 2] += 2 * amp * hs(p, 3); }
+      if (amp > 0 && hgt > H * 0.08) {
+        const d0 = planDist(path, p[0], p[2]);
+        // the living surface fades out over the end chamfers (a nudge as big as the chamfer would fold it into a razor)
+        const ke = Math.max(0, Math.min(1, (Math.min(d0.s, L - d0.s) - ec * 1.01) / (2 * ec))), am = amp * ke;
+        g.pos[i * 3] += 2 * am * hs(p, 1); g.pos[i * 3 + 1] += (hgt > H * 0.8 ? 2 : 0.6) * am * hs(p, 2); g.pos[i * 3 + 2] += 2 * am * hs(p, 3);
+        // the living surface never swells past the hedge's own width (it would push into a kerb or a neighbour): a vertex that
+        // would end up farther from the path than half w (and than it was) is pulled back to that distance
+        const d1 = planDist(path, g.pos[i * 3], g.pos[i * 3 + 2]), lim = Math.max(d0.d, Wd / 2);
+        if (d1.d > lim && d1.d > 1e-9) { const k = lim / d1.d; g.pos[i * 3] = d1.q[0] + (g.pos[i * 3] - d1.q[0]) * k; g.pos[i * 3 + 2] = d1.q[1] + (g.pos[i * 3 + 2] - d1.q[1]) * k; }
+      }
       const h2 = g.pos[i * 3 + 1] - gy, ny = g.nrm[i * 3 + 1];
       const [u, v] = uvOf(0.12 + 0.55 * clamp01(h2 / H) + 0.25 * Math.max(0, ny) - 0.2 * Math.max(0, -ny), wind(h2));
       g.uv[i * 2] = u; g.uv[i * 2 + 1] = v;
@@ -441,6 +458,11 @@ export function hedge(a, ctx) {
       blobs.push({ ...b, g });
     }
     if (o.blossom > 0) specks(m, bt, blobs, o, wind);
+    // the blobs' flattened undersides end above the ground line: sink the row so its lowest point is the lowest path point
+    let low = Infinity;
+    for (const g of m.groups.values()) for (let i = 1; i < g.pos.length; i += 3) low = Math.min(low, g.pos[i]);
+    const dy = low - Math.min(...path.map((p) => p[1]));
+    if (Number.isFinite(dy) && dy > 1e-6) m.transform(mT(0, -dy, 0));
   }
   if (optNotes.length) m.notes = optNotes;
   return finish(m, 'hedge', o, { kind: o.kind, colors: { ...pickColors(col, ['leaf', ...(o.blossom > 0 ? ['blossom'] : [])]), palette: col.palette }, length_m: r4(L / U) });
@@ -465,6 +487,17 @@ function groundAt(path, x, z) {
     if (d < best) { best = d; y = a[1] + (b[1] - a[1]) * t; }
   }
   return y;
+}
+/** Nearest point q of the path seen from above to (x, z) and its distance d. */
+function planDist(path, x, z) {
+  let best = { d: Infinity, q: [path[0][0], path[0][2]], s: 0 }, acc = 0;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], dx = b[0] - a[0], dz = b[2] - a[2], l2 = dx * dx + dz * dz;
+    const t = l2 > 0 ? Math.min(1, Math.max(0, ((x - a[0]) * dx + (z - a[2]) * dz) / l2)) : 0, qx = a[0] + dx * t, qz = a[2] + dz * t, d = Math.hypot(x - qx, z - qz);
+    if (d < best.d) best = { d, q: [qx, qz], s: acc + Math.sqrt(l2) * t };
+    acc += Math.sqrt(l2);
+  }
+  return best;
 }
 /** A clipped hedge path must not turn back on itself (the box would fold through itself): an error with the fix. */
 function pathCheck(path, w) {

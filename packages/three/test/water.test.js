@@ -149,6 +149,22 @@ describe('applyWater', () => {
     w.dispose();
   });
 
+  it('NaN and Infinity never reach the shader: update ignores them (the clock is absolute, the last good time stays), set ignores or clamps them', () => {
+    const m = new Mesh(pool(), waterMat(0.6));
+    const w = applyWater(m, { strength: Number.NaN, speed: Infinity, reflect: 7 });
+    const u = compile(/** @type {any} */ (m.material)).uniforms;
+    expect([u.uAAStrength.value, u.uAASpeed.value, u.uAAReflect.value, u.uAAFresnel.value]).toEqual([1, 1, 1, 1]);   // not finite: the default; over its range: clamped
+    w.update(12.5);
+    for (const bad of [Number.NaN, Infinity, -Infinity]) { w.update(bad); expect(u.uAATime.value).toBe(12.5); }
+    w.update(3);   // an absolute clock: going back in time is fine
+    expect(u.uAATime.value).toBe(3);
+    w.set({ strength: Number.NaN, speed: -Infinity, reflect: Infinity, fresnel: 99 });
+    expect([u.uAAStrength.value, u.uAASpeed.value, u.uAAReflect.value, u.uAAFresnel.value]).toEqual([1, 1, 1, 4]);
+    w.set({ strength: 9, speed: -2, reflect: -1 });
+    expect([u.uAAStrength.value, u.uAASpeed.value, u.uAAReflect.value]).toEqual([2, 0, 0]);
+    w.dispose();
+  });
+
   it('the sky comes from explicit values, or live from an environment; explicit values win', () => {
     const m = new Mesh(pool(), waterMat());
     const env = createEnvironment('noon');

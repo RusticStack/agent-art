@@ -15,6 +15,7 @@ import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, Or
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 import { createEnvironment } from '@rusticstack/agent-art-three/environment';
 import { applyWater } from '@rusticstack/agent-art-three/water';
+import { applyPaving } from '@rusticstack/agent-art-three/paving';
 import { createVista } from '@rusticstack/agent-art-three/vista';
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
@@ -250,9 +251,10 @@ async function render(job) {
  */
 function addWater(roots, environment) {
   const waters = roots.map((o) => applyWater(o, { tier: 'medium', ...(environment ? { environment } : {}) }));
+  const pavings = roots.map((o) => applyPaving(o));   // the pattern strips of a paving get a polygon offset: no flicker at distance
   for (const w of waters) w.update(2.0);
   // the environment let go of the clones first (it keeps the materials it hazed until untrack); the caller untracks the originals
-  return () => { for (const o of roots) environment?.untrack(o); for (const w of waters) w.dispose(); };
+  return () => { for (const o of roots) environment?.untrack(o); for (const w of waters) w.dispose(); for (const p of pavings) p.dispose(); };
 }
 
 // ---------- env (E6): the same shots under a time-of-day environment ----------

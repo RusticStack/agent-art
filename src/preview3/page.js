@@ -35,7 +35,7 @@ export function pageAssets(env = process.env) {
   const useSource = want === 'source' || (want !== 'bundle' && hasSource);
   if (useSource) {
     if (!hasSource) return { error: 'preview page sources missing (web/preview, packages/three, node_modules/three)' };
-    const map = { imports: { three: '/m/three/build/three.module.js', 'three/webgpu': '/m/three/build/three.webgpu.js', 'three/tsl': '/m/three/build/three.tsl.js', 'three/addons/': '/m/three/examples/jsm/', '@rusticstack/agent-art-three': '/pkg/index.js', '@rusticstack/agent-art-three/environment': '/pkg/environment.js', '@rusticstack/agent-art-three/envpresets': '/pkg/envpresets.js', '@rusticstack/agent-art-three/vista': '/pkg/vista.js', '@rusticstack/agent-art-three/vistapresets': '/pkg/vistapresets.js', '@rusticstack/agent-art-three/water': '/pkg/water.js' } };
+    const map = { imports: { three: '/m/three/build/three.module.js', 'three/webgpu': '/m/three/build/three.webgpu.js', 'three/tsl': '/m/three/build/three.tsl.js', 'three/addons/': '/m/three/examples/jsm/', '@rusticstack/agent-art-three': '/pkg/index.js', '@rusticstack/agent-art-three/environment': '/pkg/environment.js', '@rusticstack/agent-art-three/envpresets': '/pkg/envpresets.js', '@rusticstack/agent-art-three/vista': '/pkg/vista.js', '@rusticstack/agent-art-three/vistapresets': '/pkg/vistapresets.js', '@rusticstack/agent-art-three/water': '/pkg/water.js', '@rusticstack/agent-art-three/paving': '/pkg/paving.js' } };
     return { mode: 'source', roots: { '/app/': src.app, '/pkg/': src.pkg, '/m/three/': three }, html: page(`<script type="importmap">${JSON.stringify(map)}</script>`, '/app/page.js') };
   }
   if (!hasBundle) return { error: 'preview bundle missing (npm run build:ui builds dist/preview)' };

@@ -274,6 +274,8 @@ export function writeGLB(scene, opts = {}) {
       m.extras = { transparent: true, depthWrite: false, opacity: spec.opacity, ...(spec.glass ? { glass: true } : {}), ...(spec.water ? { water: true } : {}), ...(spec.additive ? { blending: 'additive' } : {}) };
     } else if (overlay || needsAlpha(t)) { m.alphaMode = 'MASK'; m.alphaCutoff = 0.5; }
     if (overlay) m.extras = { overlay: true };
+    // E3 paving: a paving's slab (pave 1) and pattern strips (pave 2: border, bands, joints) are marked so a runtime gives them a polygon offset (packages/three applyPaving)
+    if (spec && spec.pave) m.extras = { ...(m.extras || {}), pave: spec.pave === 1 ? 1 : 2 };
     if (spec && spec.double_sided) m.doubleSided = true;
     if (t.emissive) { m.emissiveTexture = texture(t.emissiveKey ?? ik + '#e', t.width, t.height, t.emissive, name + '_emissive'); m.emissiveFactor = [1, 1, 1]; }
     if (t.normal) m.normalTexture = texture(t.normalKey ?? ik + '#n', t.width, t.height, t.normal, name + '_normal');
