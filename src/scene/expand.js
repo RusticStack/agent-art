@@ -451,7 +451,7 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
     const groups = [...sb.mesh.groups.values()].filter((g) => g.idx.length);
     const sockets = new Map();
     for (const [n, s] of Object.entries(subSockets(sub) || {})) if (s && Array.isArray(s.at)) sockets.set(n, vec3(s.at).map((v) => v * nk));
-    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, facts: groups.map(groupFacts), tops: topFlags(sb.mesh), walk: walkQuads(sb.markers, nk), sockets, nk, scene: isScene(sub), class: sub.class ?? null };
+    const rec = { name, tris, lb: trisBounds(tris), triangles: sb.mesh.triangles, groups: groups.length, facts: groups.map(groupFacts), tops: topFlags(sb.mesh), walk: walkQuads(sb.markers, nk), sockets, nk, scene: isScene(sub), class: sub.class ?? null, ...(sub.archetype?.tag ? { tag: sub.archetype.tag } : {}) };
     models.set(name, rec);
     if (ck) cache.set(ck, { sb, rec });
     if (rec.scene) sceneNote(name);

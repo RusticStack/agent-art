@@ -11,9 +11,12 @@ import { Engine } from '../src/engine.js';
 import { getArchetype } from '../src/archetype/index.js';
 import { testFamily } from '../src/archetype/testkit.js';
 import { PRESET_NAMES } from '../src/projectstyle.js';
-import { dressKit } from '../src/scene/critique/dress.js';
+import { dressKit, soloKit } from '../src/scene/critique/dress.js';
 import { nearestOnPolyline } from '../src/scene/geom.js';
 import { helpText } from '../src/docs.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver } from '../src/modelops.js';
+import { placeContext } from '../src/scene/critique/context.js';
 
 const engine = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'aa-e5-')) });
 const errOf = (f) => { try { f(); } catch (e) { return e.message; } return ''; };
@@ -37,6 +40,16 @@ test('a design records its dressing kind; lamps carry a light marker and an emis
   e.run('asset_design', { name: 'lamp', archetype: 'street_lamp', choices: { type: 'single_arm', language: 'sleek' }, seed: 2 });
   const m = e.models.get('lamp');
   assert.equal(m.archetype.dress, 'light');
+  assert.equal(m.archetype.tag, 'lamp');
+  // the tag, not the name, says what a placed design is to the place critique
+  e.run('asset_design', { name: 'zz_glowpost', archetype: 'street_lamp', choices: { type: 'post_top' }, seed: 1 });
+  e.run('asset_design', { name: 'zz_kiosk_like', archetype: 'kiosk', choices: { type: 'vending' }, seed: 1 });
+  e.run('model_create', { name: 'deck', style: 'smooth', parts: [{ type: 'box', w: 20, h: 0.4, d: 20, color: '#d8d4ca' }] });
+  e.run('model_create', { name: 'sq', style: 'smooth', scene: { ground: 'deck' }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'model', model: 'zz_glowpost', name: 'a1', at: [4, 0, 4] }, { type: 'model', model: 'zz_kiosk_like', name: 'a2', at: [-4, 0, -4] }] });
+  const built = buildModel(e.models.get('sq'), { getModel: (n) => e.models.get(n), tex: texResolver(e), instances: true });
+  const P = placeContext(built.scene, e.models.get('sq'), null);
+  assert.equal(P.objs.find((x) => x.name === 'a1').sc?.[0], 'lamp');
+  assert.equal(P.objs.find((x) => x.name === 'a2').sc ?? null, null, 'a vending unit is no kiosk (its name says kiosk)');
   assert.ok(m.parts.some((p) => p.type === 'light'));
   assert.ok(m.parts.some((p) => p.material?.emissive?.strength >= 2));
   assert.match(errOf(() => e.run('asset_design', { name: 'x', archetype: 'path_light', choices: { type: 'bollard', height: 0.3 } })), /bollard_height cannot be met.*Fix: height/);
@@ -102,4 +115,21 @@ test('help: the dressing section shows a 3-call plaza', () => {
   const text = helpText({ topic: '3d', section: 'dressing' });
   assert.match(text, /Dress a plaza in 3 calls/);
   assert.match(text, /art_asset \{action:"dress"/);
+});
+
+test('a one-model place: the printed lamp and bench fixes use the set-dressing families of the library', () => {
+  assert.deepEqual(soloKit([{ name: 'b', archetype: 'bench' }, { name: 'a', archetype: 'bench' }, { name: 'pl', archetype: 'street_lamp', scene: true }]), { lamp: null, bench: 'a' });
+  const e = engine();
+  const plaza = JSON.parse(fs.readFileSync(new URL('../docs/plans/evidence/E3/defs/plaza.json', import.meta.url), 'utf8'));
+  const deck = plaza.parts.find((p) => p.name === 'deck'), paving = plaza.parts.find((p) => p.name === 'paving');
+  e.run('asset_design', { name: 'kit_lamp', archetype: 'street_lamp', choices: { type: 'single_arm', height: 5 }, seed: 1 });
+  e.run('asset_design', { name: 'kit_bench', archetype: 'bench', choices: { type: 'straight' }, seed: 1 });
+  e.run('model_create', { name: 'bare', style: 'smooth', class: 'structure', scene: { intent: 'plaza' }, parts: [deck, paving] });
+  const all = [];
+  let r = e.run('asset_critique', { name: 'bare' });
+  all.push(...(r.findings || []));
+  while (r.more) { r = e.run('asset_critique', { name: 'bare', offset: all.length }); all.push(...r.findings); }
+  const adds = all.filter((f) => f.fix).flatMap((f) => f.fix.add);
+  assert.ok(adds.some((p) => p.type === 'model' && p.model === 'kit_lamp' && p.facing), JSON.stringify(adds.map((p) => p.model ?? p.type)));
+  assert.ok(!adds.some((p) => p.type === 'light' || p.type === 'cylinder'), 'no post-plus-light stand-in when a lamp family exists');
 });

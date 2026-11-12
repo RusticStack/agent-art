@@ -113,13 +113,15 @@ export const SCALE_CLASSES = [
 /** The scale class row whose name pattern a text (a part's class, tag and name) matches, or undefined. */
 export const nameClass = (text) => (String(text).trim() ? SCALE_CLASSES.find((c) => c[1].test(text)) : undefined);
 /** The scale class of a placed model: its part types first (a tree part is a tree), then its names. */
-export function scaleClass(model, name, md) {
+export function scaleClass(model, name, md, tag = null) {
   const t = md.types;
   if (t.has('tree')) return SCALE_CLASSES.find((c) => c[0] === 'tree');
   if (t.has('hedge')) return SCALE_CLASSES.find((c) => c[0] === 'hedge');
   if (t.has('shrub') || t.has('potted_plant')) return SCALE_CLASSES.find((c) => c[0] === 'shrub');
   if (t.has('flower_bed') || t.has('grass')) return null;
   if (t.has('figure')) return SCALE_CLASSES.find((c) => c[0] === 'figure');
+  // a set-dressing design says what it is (model.archetype.tag, E5): that word, not the names
+  if (tag) return nameClass(tag) ?? null;
   for (const c of SCALE_CLASSES) if (c[1].test(model) || (name && c[1].test(name))) return c;
   return null;
 }
@@ -141,7 +143,7 @@ export function placeContext(S, def, root = null) {
     const isGround = !!o.ground || (!!S.ground && o.groups.includes(S.ground));
     const rec = S.names.get(o.name) || {};
     const extent = Math.max(w, d);
-    const sc = scaleClass(o.model, o.name, md);
+    const sc = scaleClass(o.model, o.name, md, S.info(o.model)?.tag ?? null);
     // a deck: a walk area of its own, or most of its footprint one flat top people can step onto (a terrace, a pad)
     const s2 = Math.abs(o.M[0] * (o.M[5] * o.M[10] - o.M[6] * o.M[9]) - o.M[1] * (o.M[4] * o.M[10] - o.M[6] * o.M[8]) + o.M[2] * (o.M[4] * o.M[9] - o.M[5] * o.M[8])) ** (2 / 3);
     const topY = md.floorY === null ? null : applyP(o.M, [0, md.floorY, 0])[1];

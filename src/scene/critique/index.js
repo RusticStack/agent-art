@@ -17,7 +17,7 @@ import { rootPartFacts } from './parts.js';
 import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palette } from './plan.js';
 import { mergedScene, viewContext, composition, sightlines, circulation } from './views.js';
 import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
-import { dressKit, dressCands, soloCands, anchorsOf, mergeFixes } from './dress.js';
+import { dressKit, dressCands, soloCands, soloKit, anchorsOf, mergeFixes } from './dress.js';
 
 export const CRITIQUE_VERSION = 'e8.6';
 export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation'];
@@ -86,7 +86,7 @@ export function placeCritique(env) {
   // finding's own candidates
   if (env.expandFix) {
     // (a one-model place has no placements to add to: its edits add parts to the model, rebuilt in memory)
-    const dc = P.solo ? (env.rebuild ? soloCands(P, P._bare || null) : {}) : dressCands(P, dressKit(P, env.library || [], env.variants || (() => 1)), P._bare || null);
+    const dc = P.solo ? (env.rebuild ? soloCands(P, P._bare || null, soloKit(env.library || [])) : {}) : dressCands(P, dressKit(P, env.library || [], env.variants || (() => 1)), P._bare || null);
     for (const f of findings) if (dc[f.kind]) f.cands = [...(f.cands || []), ...dc[f.kind]];
   }
   // the view checks: the merged scene, its walk areas and the eye cameras of the place preview

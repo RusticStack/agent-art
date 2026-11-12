@@ -114,6 +114,27 @@ export function strip(F, name, { w, h, d, at, strength = 2.5, tier = 'small' }) 
   return glowStrength(F, n, strength);
 }
 
+/**
+ * The tag a set-dressing design carries (model.archetype.tag): a word the place critique reads as its scale class
+ * (src/scene/critique/context.js SCALE_CLASSES), chosen only where the type always sits in that class's size range, so
+ * a designed piece counts as what it is whatever it is called. Other types get their own word (no class: it counts by
+ * its size and glow). -> string | null
+ */
+const TAGS = {
+  street_lamp: () => 'lamp',
+  path_light: (t) => (t === 'bollard' ? 'bollard' : 'path_light'),
+  bench: (t) => (t === 'lounge' ? 'lounger' : 'bench'),
+  wayfinding: (t) => (t === 'totem' || t === 'blade' || t === 'board' ? 'sign' : t === 'hanging' ? 'hanging_panel' : 'plaque'),
+  kiosk: (t) => (t === 'info' || t === 'shop_front' ? 'kiosk' : t === 'vending' ? 'vending_unit' : 'terminal'),
+  barrier: (t) => (t === 'bollard' ? 'bollard' : t === 'planter' ? 'planter' : t === 'queue_rail' ? 'queue_rail' : 'glass_barrier'),
+  utility: (t) => (t === 'bin' || t === 'recycling' ? 'bin' : t),
+  shelter: () => 'shelter',
+  decor: (t) => t,
+  pad_kit: (t) => (t === 'crate' ? 'crate' : t === 'cart' ? 'service_trolley' : t),
+  hologram: () => 'hologram',
+};
+export const dressTag = (id, type) => (TAGS[id] ? TAGS[id](type) ?? null : null);
+
 /** An arc of n + 1 points [x, z] of radius r from angle a0 to a1 (degrees, 0 = +z, 90 = +x) around [cx, cz]. */
 export function arcPts(r, a0, a1, n, cx = 0, cz = 0) {
   return Array.from({ length: n + 1 }, (_, i) => { const a = ((a0 + ((a1 - a0) * i) / n) * Math.PI) / 180; return [R4(cx + r * Math.sin(a)), R4(cz + r * Math.cos(a))]; });
