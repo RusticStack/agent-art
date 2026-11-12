@@ -24,6 +24,7 @@ import { groupFacts } from '../atlascount.js';
 import { NON_WALK_TOP } from '../scene/geom.js';
 import { sharePaveStrips } from '../ground/share.js';
 import { wrapMesh, wrapFrame } from '../arch/wrap.js';
+import { liningWrapMesh } from '../arch/liningwrap.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -183,6 +184,7 @@ function buildDef(def0, def, ctx) {
         if (k > 0 && type !== 'model') for (const { f } of c.faces) f.pid = ids.n++;
         c.transform(mm);
         if (p.arc_wrap) wrapMesh(c, wrapFrame(p.arc_wrap)); // T3 (B5): curved facades
+        if (p.lining_wrap) { const L = def.parts.find((q) => q && q.type === 'liner' && q.id === p.lining_wrap.liner); if (L && Array.isArray(L.stations)) liningWrapMesh(c, p.lining_wrap, L.stations); } // X1: wall detail on a hull room's lining
         // never report a broken part as built: any non-finite vertex is an error
         for (const g of c.groups.values()) for (let q = 0; q < g.pos.length; q++) if (!Number.isFinite(g.pos[q])) throw new Error(`built geometry has a non-finite coordinate (NaN): check the numbers in this part (sizes, scale, rotate, at)`);
         into.add(c); tris += c.triangles;

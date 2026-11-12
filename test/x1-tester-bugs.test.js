@@ -1,0 +1,116 @@
+// X1: bugs three outside testers hit with the shipped 3D tools, each a regression test built from the reported call
+// (neutral made-up shapes only).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver, modelDefs } from '../src/modelops.js';
+import { UNITS_PER_METRE as K } from '../src/model/style.js';
+import { kitParts, KIT_OPTIONS } from '../src/arch/kit.js';
+import { helpText } from '../src/docs.js';
+import { archMats } from '../src/arch/building.js';
+
+const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-x1-')) });
+const ctx = () => ({ tex: texResolver(E), getModel: (n) => modelDefs(E).get(n) });
+const sq = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+
+/** Every triangle of a built mesh, in metres (optionally only the faces of parts whose index passes keep). */
+function tris(mesh) {
+  const out = [];
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    const P = (i) => [g.pos[i * 3] / K, g.pos[i * 3 + 1] / K, g.pos[i * 3 + 2] / K];
+    for (let i = 0; i < g.idx.length; i += 3) out.push([P(g.idx[i]), P(g.idx[i + 1]), P(g.idx[i + 2])]);
+  }
+  return out;
+}
+function hits(T, o, d) {
+  const out = [];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dt = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const [a, b, c] of T) {
+    const e1 = sub(b, a), e2 = sub(c, a), p = cr(d, e2), det = dt(e1, p);
+    if (Math.abs(det) < 1e-12) continue;
+    const s = sub(o, a), u = dt(s, p) / det; if (u < 0 || u > 1) continue;
+    const q = cr(s, e1), v = dt(d, q) / det; if (v < 0 || u + v > 1) continue;
+    const t = dt(e2, q) / det; if (t > 1e-6) out.push(t);
+  }
+  return out.sort((x, y) => x - y);
+}
+
+// a long hull with a rounded section (front view) so the lining curves
+const HULL = (rooms) => ({ units: 'm', views: {
+  top: { paths: [{ id: 'hull', pts: [[-4, -1.6], [4, -1.6], [4, 1.6], [-4, 1.6]], depth: [0, 3.2] }] },
+  side: { paths: [{ id: 'hull', pts: [[-4, 0], [4, 0], [4, 3.2], [-4, 3.2]], depth: [-1.6, 1.6] }] } }, rooms });
+
+test('X1 #1: a room inside a hull builds panels, ribs, trims and drawn walls on the lining', () => {
+  const room = { inside_of: 'hull', z: [-3, 3], floor: 0.6, panels: { w: 0.5 }, ribs: { every: 0.6 }, trims: [{ v: 0.9 }], walls: [{ side: 'left', paths: [{ id: 'box1', pts: sq(1, 0.4, 1.6, 1.0), depth: [0, 0.05] }] }] };
+  E.run('model_blueprint', { name: 'pit', blueprint: HULL({ pit: room }), sheet: false });
+  E.run('model_update', { name: 'pit', parts: [{ type: 'build_hull', id: 'hull', path: 'hull', mode: 'smooth', round: 1 }] });
+  const b = E.run('model_build_place', { name: 'pit' });
+  const c = b.built['room pit'];
+  assert.ok(c.panels > 10 && c.ribs >= 8 && c.trims >= 2 && c.walls >= 1, JSON.stringify(c));
+  const def = modelDefs(E).get('pit');
+  assert.ok(def.parts.some((p) => p.lining_wrap && /panel/.test(p.id ?? '')), 'side panels are bent onto the lining');
+  // the bare room for comparison: the same call without the detail
+  E.run('model_blueprint', { name: 'pit0', blueprint: HULL({ pit: { inside_of: 'hull', z: [-3, 3], floor: 0.6 } }), sheet: false });
+  E.run('model_update', { name: 'pit0', parts: [{ type: 'build_hull', id: 'hull', path: 'hull', mode: 'smooth', round: 1 }] });
+  E.run('model_build_place', { name: 'pit0' });
+  const T = tris(buildModel(def, ctx()).mesh), T0 = tris(buildModel(modelDefs(E).get('pit0'), ctx()).mesh);
+  assert.ok(T.length > T0.length + 500, `${T.length} vs ${T0.length} triangles`);
+  // from the room's middle toward the left lining at two heights (the lining curves between them): the first hit is
+  // a panel standing a few cm off the lining, never floating in the room and never buried behind it
+  for (const y of [1.2, 1.9]) for (const z of [-1.3, 0.75]) {
+    const o = [0, y, z], lin = hits(T0, o, [1, 0, 0])[0], got = hits(T, o, [1, 0, 0])[0];
+    assert.ok(got < lin - 0.005 && got > lin - 0.08, `y ${y} z ${z}: panel at ${got?.toFixed(3)} vs lining ${lin?.toFixed(3)}`);
+  }
+  // a rib crosses the roof: straight up from the floor between two panels the ribs make the first hit lower
+  const up = hits(T, [0.5, 1, 0], [0, 1, 0])[0], up0 = hits(T0, [0.5, 1, 0], [0, 1, 0])[0];
+  assert.ok(up < up0 - 0.05, `rib under the roof: ${up} vs ${up0}`);
+});
+
+test('X1 #2: room walls with one edge build (used to crash with "Invalid array length")', () => {
+  E.run('model_blueprint', { name: 'repro_walls', blueprint: { units: 'm', rooms: { r: { pts: [[0, 0], [3, 0], [3, 2], [0, 2]], h: 2.4, walls: [{ edges: [1], paths: [{ id: 'box1', pts: [[0.5, 0.5], [1, 0.5], [1, 1], [0.5, 1]] }] }] } } }, sheet: false });
+  const r = E.run('model_build_place', { name: 'repro_walls' });
+  assert.ok(r.parts > 5, JSON.stringify(r).slice(0, 300));
+  assert.ok(modelDefs(E).get('repro_walls').parts.some((p) => /box1/.test(p.id ?? '')), 'the drawn box is built');
+  E.run('model_blueprint', { name: 'bad_walls', blueprint: { units: 'm', rooms: { r: { pts: [[0, 0], [3, 0], [3, 2], [0, 2]], walls: [{ edges: [1, 2, 3], paths: [] }] } } }, sheet: false });
+  assert.throws(() => E.run('model_build_place', { name: 'bad_walls' }), /walls\[0\]\.edges must be one edge i, \[i\] or a run \[i0, i1\]/);
+});
+
+test('X1 #3: kit option errors name the item, the field and the type; cushion:true = the default cushion', () => {
+  const mats = archMats({});
+  assert.ok(kitParts([{ kind: 'seat', at: [0, 0], cushion: true }], { mats }).parts.length > 5);
+  assert.throws(() => kitParts([{ kind: 'seat', at: [0, 0], cushion: 5 }], { mats, where: 'rooms.r.items' }), /rooms\.r\.items\[0\] \(seat\)\.cushion must be a material role/);
+  assert.throws(() => kitParts([{ kind: 'stick', at: [0, 0], grip: 'big' }], { mats }), /\(stick\)\.grip must be a scale factor > 0/);
+  assert.throws(() => kitParts([{ kind: 'seat', at: [0, 0], cushion: 'nope' }], { mats }), /kit\[0\] \(seat\): material "nope" is not a role/);
+  const n = kitParts([{ kind: 'stick', at: [0, 0], grip: 1.2, colour: 'x' }], { mats }).notes;
+  assert.ok(n.some((s) => /colour is not an option.*stick takes style, h, lean, grip/.test(s)), n.join('; '));
+  for (const [kind, O] of Object.entries(KIT_OPTIONS)) assert.ok(Object.keys(O).length, `${kind} lists its options`);
+  assert.match(helpText({ topic: '3d', section: 'interior' }), /seat: style pilot\|simple, .*cushion mat/, 'help lists the kit option types');
+});
+
+test('X1 #4: build_hull layers:true keeps op:"decal" paths as decals (no plate over the text)', () => {
+  const views = (extra) => ({ top: { paths: [{ id: 'hull', pts: [[-2, -0.6], [2, -0.6], [2, 0.6], [-2, 0.6]], depth: [0, 1.2] }] },
+    side: { paths: [{ id: 'hull', pts: [[-2, 0], [2, 0], [2, 1.2], [-2, 1.2]], depth: [-0.6, 0.6] }, { id: 'vent', op: 'cut', pts: sq(-1.5, 0.3, -1, 0.6), depth: [0.3, 0.8] }, ...extra] } });
+  const tag = { id: 'tag', op: 'decal', pts: sq(0, 0.4, 1, 0.8), depth: [0.3, 0.8], text: 'AB 90', material: 'warning' };
+  const tri = (bp) => { E.run('model_blueprint', { name: 'dec', blueprint: { units: 'm', views: bp }, sheet: false }); E.run('model_create', { name: 'decm', style: 'smooth', overwrite: true, blueprint: { units: 'm', views: bp }, parts: [{ type: 'build_hull', id: 'hull', path: 'hull', layers: true }] }); return E.run('model_info', { name: 'decm' }); };
+  const a = tri(views([])), b = tri(views([tag]));
+  assert.equal(b.triangles, a.triangles, 'the decal adds no layer plate');
+  assert.match(JSON.stringify(b.parts), /1 decal path left as decals \(build them with the linework action\)/);
+  assert.match(helpText({ topic: '3d', section: 'hulls' }), /layers:\{paths:\["vent","rail"\]\} lays only those path ids/);
+});
+
+test('X1 #5: part material {color, emissive} is accepted; a blueprint role with emissive glows on build_hull', () => {
+  E.run('model_create', { name: 'orb', style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, material: { color: '#ff8800', emissive: { strength: 3 } } }] });
+  const info = E.run('model_info', { name: 'orb' });
+  assert.ok(info.materials.some((m) => /ff8800/.test(m)), JSON.stringify(info.materials));
+  assert.throws(() => E.run('model_create', { name: 'orb2', style: 'smooth', parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#00ff00', material: { color: '#ff8800' } }] }), /color is given twice .*keep one: \{color:"#rrggbb", material:\{emissive:\{strength:3\}\}\}/);
+  const bp = { units: 'm', materials: { core_glow: { color: '#33ccff', emissive: 3 } }, views: {
+    top: { paths: [{ id: 'orb', pts: sq(-0.3, -0.3, 0.3, 0.3), material: 'core_glow' }] }, side: { paths: [{ id: 'orb', pts: sq(-0.3, 0, 0.3, 0.6), material: 'core_glow' }] } } };
+  E.run('model_create', { name: 'orb3', style: 'smooth', blueprint: bp, parts: [{ type: 'build_hull', id: 'orb', path: 'orb' }] });
+  const m = buildModel(modelDefs(E).get('orb3'), ctx()).mesh;
+  assert.ok([...m.groups.values()].some((g) => /kit_glow_33ccff/.test(g.tex.key) && g.tex.emissive), [...m.groups.values()].map((g) => g.tex.key).join(', '));
+});

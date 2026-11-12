@@ -31,6 +31,13 @@ import { applyMaterial } from './surfaces.js';
 export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
 const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
 const MODES = ['faceted', 'smooth', 'facets'];
+/** X1: a role that glows: "emissive", or a blueprint material {color, emissive} (the part's materials override). -> "kit_glow_<hex>" | null */
+function glowRef(role, mats, bp) {
+  if (typeof role !== 'string') return null;
+  const def = bp && bp.materials && bp.materials[role];
+  const glows = role === 'emissive' || (def && typeof def === 'object' && def.emissive);
+  return glows && typeof mats[role] === 'string' && /^#[0-9a-f]{6}$/i.test(mats[role]) ? `kit_glow_${mats[role].slice(1)}` : null;
+}
 
 /** With no options build_hull builds a small default: a 2 m wedge drawn in the top and side views. */
 const DEFAULT_BP = { units: 'm', views: { top: { paths: [{ id: 'hull', pts: [[-1, -0.4], [1, -0.15], [1, 0.15], [-1, 0.4]] }] }, side: { paths: [{ id: 'hull', pts: [[-1, 0], [1, 0], [1, 0.25], [-1, 0.6]] }] } } };
@@ -49,7 +56,8 @@ function texOf(a, ctx, p) { return ctx.tex(refOf(a, p)); }
 function refOf(a, p) {
   if (a.texture !== undefined || a.color !== undefined) return a.texture ?? a.color;
   const mats = matsOf(a, a._bp), m = p && p.material;
-  return mats[m] ?? (typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
+  if (m !== 'emissive') { const g = glowRef(m, mats, a._bp); if (g) return g; }
+  return mats[m] ??(typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
 }
 function cutIds(a, bp) {
   if (a.cuts === undefined || a.cuts === null || a.cuts === false) return [];
@@ -249,16 +257,19 @@ export function build_hull(a, ctx) {
     if (own !== undefined && !ROLE_FIXED.has(role)) ref = mats[own] ?? own;
     else ref = mats[LAYER_ROLE[role]] ?? mats.shell;
     if (own === 'emissive' && !ROLE_FIXED.has(role)) ref = `kit_glow_${String(mats.emissive).replace('#', '')}`;
+    else if (own !== undefined && !ROLE_FIXED.has(role)) ref = glowRef(own, mats, bp) ?? ref; // X1: a blueprint role with emissive glows
     if (!texCache.has(ref)) texCache.set(ref, ctx.tex(ref));
     return texCache.get(ref);
   };
   const views = Array.isArray(L.views) ? L.views : VIEW_NAMES;
   const detail = L.detail !== false, glass = new Mesh(), extra = [];
   const notes = [];
-  let placed = 0, tried = 0, missed = [];
+  let placed = 0, tried = 0, missed = [], decals = 0;
   for (const v of views) {
-    const paths = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)))
-      .sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
+    const cand = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)));
+    // X1: decals stay decals (linework builds them as crisp decal quads); a layer plate would hide the decal's text
+    decals += cand.filter((p) => p.op === 'decal').length;
+    const paths = cand.filter((p) => p.op !== 'decal').sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
     if (!paths.length) continue;
     // later layers stand on the earlier ones: each layer projects onto the hull plus what is placed so far
     const byLayer = new Map();
@@ -283,6 +294,6 @@ export function build_hull(a, ctx) {
   }
   // T2 (H7): the glazing panes get their own transparent glass material (a group of their own in the same part)
   m.add(glass.triangles ? applyMaterial(glass, { glass: true, opacity: Number(L.glass_opacity ?? 0.35) }, ctx) : glass);
-  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}`];
+  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}${decals ? `; ${decals} decal path${decals > 1 ? 's' : ''} left as decals (build them with the linework action)` : ''}`];
   return m;
 }
