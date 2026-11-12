@@ -3,11 +3,12 @@
 // windows as holes with frames and glass), wall panels, ribs and trim bands, floor zones (raised / sunk) and floor relief
 // (the P1 relief part), a ceiling grid, light fixtures (emissive + real light parts for the runtime), haze cards, light
 // shafts through windows, kit items at plan points (src/arch/kit.js) and wall elevations drawn like facades.
-import { expandPts, area2, selfCrossings, inside, strokeLine, materialFields } from '../model/blueprint.js';
+import { expandPts, area2, selfCrossings, inside, materialFields } from '../model/blueprint.js';
 import { offsetOutline } from '../place/plan.js';
 import { chainOf, elevationParts, r4 } from './facade.js';
 import { kitParts } from './kit.js';
 import { archMats } from './building.js';
+import { lightParts } from './lights.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -196,29 +197,8 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
     if (!L.length) { const c = Rm.pts.reduce((s, p) => [s[0] + p[0] / Rm.pts.length, s[1] + p[1] / Rm.pts.length], [0, 0]); L.push({ kind: 'panel', at: c }); }
   }
   const ceilY = y + h - (C.grid ? (C.grid.t ?? 0.08) : 0);
-  L.forEach((Ld, j) => {
-    const kind = Ld.kind ?? 'panel', col = Ld.color ?? raw.light_color ?? '#fff4dc', inten = Ld.intensity ?? 1.5, lamp = { color: col, material: { emissive: { color: col, strength: Ld.glow ?? 5 } } };
-    const id = `${pid}_light${j}`, ly = fin(Ld.y) ? y + Ld.y : ceilY;
-    if (kind === 'strip') {
-      const path = Ld.path ?? [Ld.at, Ld.at], sw = Ld.w ?? 0.08;
-      parts.push({ type: 'plate', plane: 'xz', id: `${id}_strip`, points: strokeLine(path, sw).map((p) => p.map(r4)), t: 0.02, grow: 'in', at: [0, r4(ly), 0], ...lamp });
-      for (let i = 0; i + 1 < path.length; i++) {
-        const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(len / 1.5));
-        for (let k = 0; k < n; k++) { const s = (k + 0.5) / n, p = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]; parts.push({ type: 'light', id: `${id}_${i}_${k}`, kind: 'point', color: col, intensity: r4(inten * 0.6), range: Ld.range ?? 5, at: [r4(p[0]), r4(ly - 0.06), r4(p[1])] }); lightsOut.push({ kind: 'point', at: [r4(p[0]), r4(ly - 0.06), r4(p[1])], color: col }); }
-      }
-    } else {
-      const [sx, sz] = [].concat(Ld.size ?? (kind === 'panel' ? 0.6 : 0.16)).concat(Ld.size?.[1] ?? Ld.size ?? (kind === 'panel' ? 0.6 : 0.16));
-      const p = Ld.at;
-      if (kind === 'panel') parts.push({ type: 'plate', plane: 'xz', id: `${id}_lamp`, points: [[-sx / 2, -sz / 2], [sx / 2, -sz / 2], [sx / 2, sz / 2], [-sx / 2, sz / 2]].map(([a, c]) => [r4(p[0] + a), r4(p[1] + c)]), t: 0.02, grow: 'in', at: [0, r4(ly), 0], chamfer: 0.004, ...lamp });
-      else parts.push({ type: 'cylinder', id: `${id}_lamp`, r: r4(sx / 2), h: 0.06, segments: 12, at: [r4(p[0]), r4(ly - 0.03), r4(p[1])], ...lamp });
-      const lk = kind === 'panel' ? 'area' : kind === 'spot' ? 'spot' : 'point';
-      parts.push({ type: 'light', id, kind: lk, color: col, intensity: inten, range: Ld.range ?? Math.max(4, h * 2), at: [r4(p[0]), r4(ly - 0.05), r4(p[1])], ...(lk === 'area' ? { size: [r4(sx), r4(sz)], dir: [0, -1, 0] } : lk === 'spot' ? { dir: [0, -1, 0], cone: Ld.cone ?? 40 } : {}) });
-      lightsOut.push({ kind: lk, at: [r4(p[0]), r4(ly - 0.05), r4(p[1])], color: col });
-      if (A.haze) { const Hz = A.haze === true ? {} : A.haze; parts.push({ type: 'fog_card', id: `${id}_haze`, w: r4(Math.max(sx, sz) * 1.6), h: r4(ly - y - 0.05), falloff: 'beam', color: Hz.color ?? col, opacity: Hz.opacity ?? 0.12, at: [r4(p[0]), r4(ly - 0.03), r4(p[1])] }); }
-      if (A.bounce) { parts.push({ type: 'light', id: `${id}_bounce`, kind: 'point', color: mix(col, floorCol), intensity: r4(inten * (A.bounce === true ? 0.25 : A.bounce)), range: Math.max(3, h * 1.5), at: [r4(p[0]), r4(y + 0.3), r4(p[1])] }); lightsOut.push({ kind: 'point', at: [r4(p[0]), r4(y + 0.3), r4(p[1])], color: mix(col, floorCol), bounce: true }); }
-    }
-    counts.lights++;
-  });
+  const lp = lightParts(L, { pid, y, h, ceilAt: () => ceilY, A, floorCol, color: raw.light_color, room: Rm });
+  parts.push(...lp.parts); lightsOut.push(...lp.lights); counts.lights += lp.count;
   // light shafts through windows (shaft:true on an opening, or atmosphere.shafts)
   for (const o of ops.filter((x) => !x.door && (x.shaft || A.shafts))) {
     const g = o.seg, c = [g.A[0] + g.d[0] * (o.u - g.s0), g.A[1] + g.d[1] * (o.u - g.s0)], S = A.shafts === true || !A.shafts ? {} : A.shafts;
@@ -229,4 +209,3 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   parts.push(...it.parts); counts.items = it.count;
   return { parts, counts, lights: lightsOut, cameras: it.cameras, notes };
 }
-const mix = (a, b) => { const p = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16)); const A = p(a), B = p(b); return `#${A.map((v, i) => Math.round(v * 0.5 + B[i] * 0.5).toString(16).padStart(2, '0')).join('')}`; };

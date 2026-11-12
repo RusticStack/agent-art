@@ -34,6 +34,7 @@ import { terrace, fence } from '../place/parts.js';
 import { relief, marking } from '../place/relief.js';
 import { branching, foliage, drawn_tree, rock_stack, tufts } from '../place/vegetation.js';
 import { PLACE_DOCS } from '../place/docs.js';
+import { T1_BUILDERS, T1_DOCS } from '../arch/t1parts.js';
 
 /**
  * Keys the sweep builder (src/sweep.js) reads that no table names: the aliases of r / r_end / sides and the rounding
@@ -72,6 +73,7 @@ export const BUILDERS = {
   figure_piece: figure, // O1 characters / creatures from a turnaround sheet (src/model/figure.js)
   fx: fxPart, // F1 faceted 3D effects frozen at time t (src/fx3d/part.js)
   terrace, fence, relief, marking, branching, foliage, drawn_tree, rock_stack, tufts, // P1 place parts (src/place)
+  ...T1_BUILDERS, // T1 interiors and places (src/arch/t1parts.js)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
 BUILDERS.plate = (a0, ctx) => {
@@ -187,6 +189,7 @@ export const PART_DOCS = {
   ...ARCH_DOCS,
   ...GROUND_DOCS,
   ...PLACE_DOCS,
+  ...T1_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
