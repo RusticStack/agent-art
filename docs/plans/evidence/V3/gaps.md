@@ -1,5 +1,8 @@
 # V3 gaps: the general operation set, design guidance, costs, the weak-model trial, ratings
 
+> Round two (V3b) changed method to blueprints (design in 2D, build_hull, compare): see `docs/plans/evidence/V3b/notes.md`.
+> The `*-vs-reference.jpg` sheets were removed (third-party images); `sbs.py` now writes them outside the repository.
+
 Branch: `wp/V3-hero-ships` (from `next/3d` 74243ec).
 
 The four ships are built only from general modelling operations. No ship-specific code was added to the
