@@ -168,12 +168,12 @@ function hullShape(bp, id, o, i, k = 32) {
     box: [lo, hi],
   };
 }
-function shapeLocal(s, i, a) {
+function shapeLocal(s, i, a, ctx) {
   const kind = s.kind ?? 'ellipsoid';
   if (kind === 'body') return bodyShape(s, i);
   if (kind === 'hull') {
     if (typeof s.path !== 'string') throw new Error(`sculpt shapes[${i}] (hull) needs path: "<blueprint path id>" (drawn in the top and side views of the part's blueprint)`);
-    return hullShape(loadBlueprint(s.blueprint ?? a.blueprint), s.path, s, i);
+    return hullShape(loadBlueprint(s.blueprint ?? a.blueprint, null, ctx && ctx.getModel), s.path, s, i);
   }
   if (kind === 'prism') return prismShape(s, i, 1);
   if (kind === 'ellipsoid') {
@@ -220,7 +220,7 @@ export function compileShapes(a, ctx) {
     const op = s.op ?? 'add';
     if (!OPS.includes(op)) throw new Error(`sculpt shapes[${i}].op must be "add" (smooth union), "cut" (carve away) or "intersect" (keep the overlap); got ${JSON.stringify(op)}`);
     if (i === 0 && op !== 'add') throw new Error('sculpt shapes[0] must be op "add" (the first shape is the start of the surface; cuts come after)');
-    const L = shapeLocal(s, i, a);
+    const L = shapeLocal(s, i, a, ctx);
     if (L.half && op === 'add') throw new Error(`sculpt shapes[${i}]: a half space cannot be added (it is endless); use op:"cut" or "intersect"`);
     const at = v3(s.at, [0, 0, 0], `shapes[${i}].at`), R = s.rotate !== undefined ? rotMat(v3(s.rotate, null, `shapes[${i}].rotate`)) : null;
     const blend = num(s.blend, 0, `shapes[${i}].blend`);

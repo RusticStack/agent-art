@@ -64,7 +64,7 @@ function extrusion(p, view, depth, ctx, tex, k) {
 }
 
 function hullBody(a0, ctx) {
-  const bp = loadBlueprint(a0.blueprint), a = { ...a0, _bp: bp };
+  const bp = loadBlueprint(a0.blueprint, null, ctx.getModel), a = { ...a0, _bp: bp };
   const ids0 = pathList(a);
   const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
   if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens); got ${JSON.stringify(mode)}`);
@@ -197,7 +197,7 @@ const LAYER_ROLE = { cut: 'dark', rim: 'trim', line: 'dark' };
 export function build_hull(a, ctx) {
   const m = hullBody(a, ctx);
   if (a.layers === undefined || a.layers === false || a.layers === null) return m;
-  const bp = loadBlueprint(a.blueprint), L = a.layers === true ? {} : a.layers;
+  const bp = loadBlueprint(a.blueprint, null, ctx.getModel), L = a.layers === true ? {} : a.layers;
   if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006}');
   const mine = new Set(pathList(a).map((h) => h.id)), cuts = new Set(cutIds(a, bp));
   const hullIds = new Set(viewPaths(bp, 'top').filter((p) => p && findPath(bp, 'side', p.id)).map((p) => p.id));
@@ -214,7 +214,7 @@ export function build_hull(a, ctx) {
   };
   const views = Array.isArray(L.views) ? L.views : VIEW_NAMES;
   const notes = [];
-  let placed = 0, missed = [];
+  let placed = 0, tried = 0, missed = [];
   for (const v of views) {
     const paths = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)))
       .sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
@@ -228,8 +228,8 @@ export function build_hull(a, ctx) {
       m.add(r.mesh); host = host.add(r.mesh);
       placed += r.placed; missed = missed.concat(r.missed);
     }
-    notes.push(`${v} ${paths.length}`);
+    tried += paths.length; notes.push(`${v} ${paths.length}`);
   }
-  m.notes = [...(m.notes || []), `layers: ${placed} paths placed (${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}`];
+  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}`];
   return m;
 }

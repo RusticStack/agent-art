@@ -11,7 +11,7 @@ export const VIEW_NAMES = Object.keys(VIEW_AXES);
 
 const cache = new Map();
 /** Resolve a blueprint reference: an object, a .json file path (read again when it changes), or {blueprint}. */
-export function loadBlueprint(ref, baseDir = null) {
+export function loadBlueprint(ref, baseDir = null, byName = null) {
   if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
     const bp = ref.views ? ref : ref.blueprint && ref.blueprint.views ? ref.blueprint : null;
     if (!bp) throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top:{..}, front:{..}}} (or a path to such a .json file)');
@@ -20,7 +20,11 @@ export function loadBlueprint(ref, baseDir = null) {
   if (typeof ref !== 'string' || !ref) throw new Error('blueprint is missing: give the blueprint object, or the path of its .json file');
   const file = path.isAbsolute(ref) || !baseDir ? path.resolve(ref) : path.resolve(baseDir, ref);
   let st;
-  try { st = fs.statSync(file); } catch { throw new Error(`blueprint file not found: ${file} (give an absolute path to the .json, or the blueprint object inline)`); }
+  try { st = fs.statSync(file); } catch {
+    // not a file: the name of a model that stores a blueprint (the blueprint action)
+    if (byName && /^[\w.-]+$/.test(ref)) { let d = null; try { d = byName(ref); } catch { d = null; } if (d && d.blueprint) return loadBlueprint(d.blueprint); }
+    throw new Error(`blueprint not found: ${ref} is neither a .json file nor a model with a stored blueprint (give the blueprint object, an absolute path to its .json, or the name of the model the blueprint action stored it on; inside that model build_hull needs no blueprint at all)`);
+  }
   const hit = cache.get(file);
   if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.bp;
   let bp;

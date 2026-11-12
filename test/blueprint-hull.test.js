@@ -128,7 +128,7 @@ test('build_hull layers: plates, recesses and lines laid onto the skin; mirror; 
   const plain = e.run('model_create', { name: 'p0', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: bp, path: 'body', samples: 24, around: 24 }] });
   const r = e.run('model_create', { name: 'p1', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: bp, path: 'body', samples: 24, around: 24, layers: { step: 0.3 } }] });
   const note = r.parts[0].notes.join(' ');
-  assert.match(note, /layers: 6 paths placed \(top 6, side 1\)/, note);
+  assert.match(note, /layers: 6 of 7 paths placed \(tried per view: side 1, top 6\)/, note);
   assert.match(note, /nowhere: nothing of the skin under it/);
   assert.ok(r.triangles > plain.triangles + 100, `${plain.triangles} -> ${r.triangles}`);
   // plates stand on the skin: the model grows by about t + lift on top, not by the 2 m gap to the pod
@@ -145,5 +145,5 @@ test('compare reads a blueprint file and says what to fix', () => {
   // a round section is not the drawn diamond front: compare points at the front view
   assert.ok(x.side > 0.97 && x.top > 0.97 && x.front < 0.9, JSON.stringify(x));
   assert.match(c.next, /front view/);
-  assert.throws(() => e.run('model_create', { name: 'g2', style: 'smooth', parts: [{ type: 'build_hull', blueprint: path.join(path.dirname(file), 'none.json'), path: 'hull' }] }), /blueprint file not found/);
+  assert.throws(() => e.run('model_create', { name: 'g2', style: 'smooth', parts: [{ type: 'build_hull', blueprint: path.join(path.dirname(file), 'none.json'), path: 'hull' }] }), /blueprint not found/);
 });
