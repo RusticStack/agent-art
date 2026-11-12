@@ -578,10 +578,11 @@ test('F1 a part too big for the atlas: every fix the reply prints works when tri
       e.run('model_create', { name: w2, ...box(w, w) });
       let m;
       if ((m = f.match(/^unwrap:\{texel:([\d.]+)\}/))) { const r = e.run('model_unwrap', { name: w2, unwrap: { texel: Number(m[1]) } }); assert.ok(r.unwrap || r.canvas, f); }
+      else if ((m = f.match(/^texel_density:(\d+) and unwrap:\{texel:(\d+)\}/))) { e.run('model_update', { name: w2, texel_density: Number(m[1]), unwrap: true }); const r = e.run('model_unwrap', { name: w2, unwrap: { texel: Number(m[2]) } }); assert.ok(r.unwrap || r.canvas, f); } // F1 review C: below the single-step floor
       else if ((m = f.match(/^texel_density:(\d+)/))) { e.run('model_update', { name: w2, texel_density: Number(m[1]), unwrap: true }); const r = e.run('model_unwrap', { name: w2 }); assert.ok(r.unwrap || r.canvas, f); }
       else if ((m = f.match(/^unwrap:\{max_size:(\d+)\}/))) { const r = e.run('model_unwrap', { name: w2, unwrap: { max_size: Number(m[1]) } }); assert.ok(r.unwrap || r.canvas, f); }
       else if (/^unwrap:false/.test(f)) { e.run('model_update', { name: w2, unwrap: false }); }
-      else if (/^split the part/.test(f)) { /* a count: checked by the packing it was derived from */ }
+      else if (/^split (the part|part )/.test(f)) { /* a count: checked by the packing it was derived from */ }
       else assert.fail(`unrecognised fix: ${f}`);
       tried.add(f);
     }
@@ -589,7 +590,7 @@ test('F1 a part too big for the atlas: every fix the reply prints works when tri
   assert.ok([...tried].some((f) => /^unwrap:\{texel:/.test(f)), 'a model needing a coarser texel gets the number');
   assert.ok([...tried].some((f) => /^texel_density:/.test(f)), 'a model needing a lower density gets that number');
   // the unwrap call itself names fixes that work too; the check lists the same ones as its fix
-  assert.throws(() => e.run('model_unwrap', { name: 'huge' }), (err) => /texels do not fit 1024x1024 at 256 px per metre\. Fix: unwrap:false/.test(err.message) && !/\{texel:2\}/.test(err.message));
+  assert.throws(() => e.run('model_unwrap', { name: 'huge' }), (err) => /texels do not fit 1024x1024 at 256 px per metre\. Fix: .*unwrap:false/.test(err.message) &&!/\{texel:2\}/.test(err.message));
   const chk = e.run('model_unwrap', { name: 'mid', unwrap: { do: 'check' } }).cohesion.issues.find((i) => i.id === 'unwrap_off');
   assert.match(chk.fix, /^unwrap:\{texel:\d/);
   assert.doesNotMatch(chk.detail, /Fix:/);

@@ -74,6 +74,40 @@ test('F1-B: advice that fails is not printed (a model whose atlas cannot hold it
   assert.throws(() => e.run('model_unwrap', { name: 'huge' }), /texels do not fit/);
 });
 
+test('F1-C: the unwrap_note of a model over the triangle limit prints no guess: every fix is one that works when applied', () => {
+  const e = engine();
+  const def = JSON.parse(fs.readFileSync(new URL('../docs/plans/evidence/E2/defs/ring_plaza.json', import.meta.url), 'utf8'));
+  delete def.action;
+  const r = e.run('model_create', def);
+  const note = r.unwrap_note;
+  assert.match(note, /automatic unwrap stops at 6000/);
+  assert.doesNotMatch(note, /\{texel:2\}|half the density|pieces/);
+  // the printed density fix, applied literally: update the density, then the texel, and the call lays out
+  const m = note.match(/texel_density:(\d+) and unwrap:\{texel:8\} \(update.*?: ([\d.]+) px per metre in the atlas/);
+  assert.ok(m, note);
+  e.run('model_update', { name: def.name, texel_density: Number(m[1]) });
+  const u = e.run('model_unwrap', { name: def.name, unwrap: { texel: 8 } });
+  assert.equal(u.canvas, `${def.name}_uv`);
+  assert.equal(u.px_per_metre, Number(m[2]));
+});
+
+test('F1-C: a fix that lists more than about 8 parts is a rule, not 30 indices; a split is offered only up to 8 pieces and only when it packs', async () => {
+  const { fitFixes } = await import('../src/uvunwrap.js');
+  const o = { pad: 2, max_size: 256, texel: 1 };
+  const charts = Array.from({ length: 40 }, (_, i) => ({ id: i, pi: i, w: 60, h: 60 }));
+  const fixes = fitFixes(charts, o);
+  assert.ok(fixes.some((f) => /^unwrap:\{exclude:\[\.\.\]\} with the \d+ parts of most surface/.test(f)), fixes.join(' | '));
+  assert.ok(!fixes.some((f) => /exclude:\[\d+(, \d+){8,}\]/.test(f)), fixes.join(' | '));
+  // one long chart: the coarser texel is the fix (a split is the last resort, only when the texel cannot get there)
+  const long = fitFixes([{ id: 0, pi: 0, w: 3000, h: 100 }], { pad: 1, max_size: 1024, texel: 1 });
+  assert.match(long[0], /^unwrap:\{texel:3\}/);
+  assert.ok(!long.some((f) => /^split/.test(f)), long.join(' | '));
+  // a huge surface: no split (it would be hundreds of pieces)
+  const huge = fitFixes(Array.from({ length: 6 }, (_, i) => ({ id: i, pi: i, w: 20000, h: 20000 })), o);
+  assert.ok(!huge.some((f) => /^split/.test(f)), huge.join(' | '));
+  assert.ok(huge.some((f) => /^unwrap:false/.test(f)));
+});
+
 test('F1-B: unwrap:false is stored for an over-limit create, and a fresh session reports what this one does', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1b-'));
   const e = new Engine({ home });

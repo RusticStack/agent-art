@@ -1729,5 +1729,5 @@ function socketHint(info, built, a, def, renamed = []) {
 /** Per-part fallback note of the automatic unwrap; smooth models say what it means for their density. */
 function unwrapNote(def, note) {
   if (!isSmooth(def)) return note;
-  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package${/texel:|texels do not fit/.test(note) ? '' : ' (or try unwrap:{texel:2} = half the density, or a lower texel_density)'}`;
+  return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package`;
 }

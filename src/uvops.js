@@ -145,7 +145,7 @@ function sizeFixes(def, mesh, o, built, tris) {
   if (tris <= UNWRAP_LIMITS.facets) {
     try {
       const topo = facetsOf(mesh, built ? anchorOf(def, built) : [0, 0, 0], includer(def, o));
-      if (topo.facets.length) return fitFixes(buildCharts(topo, o).charts, o);
+      if (topo.facets.length) return fitFixes(buildCharts(topo, o).charts, { ...o, label: (pi) => partLabel(def, pi) });
     } catch { /* fall through to the one fix that needs no layout */ }
   }
   return ['unwrap:false (per-part textures, tiled at the model density)'];
@@ -505,7 +505,14 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
       }
       const plain = build(engine, def, { noUnwrap: true });
       const big = sizeCheck(def, plain.mesh, o, true, plain);
-      if (big) return off(big);
+      if (big) {
+        // over the automatic triangle limit: say what the full call does (tried in memory), not a guessed texel
+        if (/^\d+ triangles \(automatic unwrap stops/.test(big)) {
+          const full = sizeCheck(def, plain.mesh, o, false, plain);
+          return off(`${big}${full ? `; art_model unwrap {name:"${def.name}"} does not fit either: ${full}` : unwrapCallWorks(def, plain) ? `; art_model unwrap {name:"${def.name}"} bakes the atlas anyway (checked: it lays out)` : ''}`);
+        }
+        return off(big);
+      }
       const L = cachedLayout(engine, def, plain, o), M = texelMap(L);
       const r = bakeSteps(engine, def, spec, { ...o, do: 'all' }, source, { plain, L, M });
       return { def: r.def, built: r.built, ms: Math.round(performance.now() - t0) };
