@@ -41,3 +41,5 @@ loft / wrap / frame / rod / staged parts), `src/model/bpshape.js` (standoff, sid
 (export shapeMesh), `src/model/registry.js`, `src/model/style.js` (bp_loft lengths), `src/blueprintops.js` (review and
 reply), `src/docs.js` (DEPTH line, depth wording), `src/model/help3d.js` (weapon route), `llms-full.txt`.
 Tool-list size unchanged (cap 47060, growth 0).
+
+Validation (branch head, next/3d c3aedc5 merged: already up to date): hs1-depth 9/9; w3d-volume, t2-layers, blueprint-hull, blueprint-v3c, k1-limits, w3-blueprint, w3c-stamps, style 120/120; k2-help, quality, tokens, llms, model3d green; limits corpus by name 1/1; npm run docs:llms regenerated; build:ui ok. Full suite (107 files, every test file but test/limits.test.js, concurrency 2, log C:\dev-overflow\claude-tmp\hs1\suite.log): 1294 tests, 1293 pass, 0 fail, 1 skipped.
