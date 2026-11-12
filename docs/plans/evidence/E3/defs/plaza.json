@@ -1,0 +1,23 @@
+{ "action": "create", "name": "plaza", "style": "smooth", "class": "structure", "scene": { "intent": "plaza" }, "parts": [
+{"type": "platform", "name": "deck", "shape": "circle", "r": 22, "thickness": 0.8, "depth": 9 }, 
+{"type": "paving", "name": "paving", "shape": "circle", "r": 22, "pattern": "rings", "pitch": 2, "border": 0.4, "bands": [[6, 0.25], [14, 0.25]] }, 
+{"type": "fountain", "name": "fountain", "r": 3.2, "tiers": 2, "jets": 5, "at": [0, 0.03, 0] }, 
+{"type": "channel", "name": "rill", "path": [[3.3, 0.03, 0], [9, 0.03, 1], [18, 0.03, 0]], "w": 0.6, "rim_w": 0.18 }, 
+{"type": "planter_bed", "name": "bed_n", "shape": "arc", "r": 15.2, "inner": 13.4, "arc": [205, 335], "bench": true, "at": [0, 0.03, 0] }, 
+{"type": "planter_bed", "name": "bed_s", "shape": "arc", "r": 15.2, "inner": 13.4, "arc": [25, 155], "bench": true, "at": [0, 0.03, 0] }, 
+{"type": "deck", "name": "dais", "shape": "circle", "r": 3.2, "slab_t": 0.15, "at": [-18, 0.03, 0] }, 
+{"type": "shrub", "name": "shrub_n215", "h": 0.8, "seed": 1, "at": [-11.71, 0.51, -8.2] }, 
+{"type": "tree", "name": "tree_n235", "kind": "blossom", "h": 3.6, "seed": 2, "at": [-8.2, 0.51, -11.71] }, 
+{"type": "shrub", "name": "shrub_n255", "h": 0.8, "seed": 3, "at": [-3.7, 0.51, -13.81] }, 
+{"type": "shrub", "name": "shrub_n275", "h": 0.8, "seed": 4, "at": [1.25, 0.51, -14.25] }, 
+{"type": "tree", "name": "tree_n295", "kind": "blossom", "h": 3.6, "seed": 5, "at": [6.04, 0.51, -12.96] }, 
+{"type": "shrub", "name": "shrub_n315", "h": 0.8, "seed": 6, "at": [10.11, 0.51, -10.11] }, 
+{"type": "shrub", "name": "shrub_n330", "h": 0.8, "seed": 7, "at": [12.38, 0.51, -7.15] }, 
+{"type": "shrub", "name": "shrub_s30", "h": 0.8, "seed": 8, "at": [12.38, 0.51, 7.15] }, 
+{"type": "tree", "name": "tree_s45", "kind": "blossom", "h": 3.6, "seed": 9, "at": [10.11, 0.51, 10.11] }, 
+{"type": "shrub", "name": "shrub_s65", "h": 0.8, "seed": 10, "at": [6.04, 0.51, 12.96] }, 
+{"type": "shrub", "name": "shrub_s85", "h": 0.8, "seed": 11, "at": [1.25, 0.51, 14.25] }, 
+{"type": "tree", "name": "tree_s105", "kind": "blossom", "h": 3.6, "seed": 12, "at": [-3.7, 0.51, 13.81] }, 
+{"type": "shrub", "name": "shrub_s125", "h": 0.8, "seed": 13, "at": [-8.2, 0.51, 11.71] }, 
+{"type": "shrub", "name": "shrub_s145", "h": 0.8, "seed": 14, "at": [-11.71, 0.51, 8.2] }]
+}

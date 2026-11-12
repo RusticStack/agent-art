@@ -64,9 +64,24 @@ vec3 aaFar(vec3 col, vec3 dir, float d, float k) {
 const LIGHT_PARS = /* glsl */ `
 uniform vec3 uLightDir; uniform float uSunI; uniform vec3 uAmbSky; uniform vec3 uAmbGround; uniform float uAmbI; uniform float uLights; uniform float uTime;`;
 
+/**
+ * The tone a district's windows are lit in: the project's window (emissive) colour, and four districts leaning toward its accent or
+ * glass colour (same brightness), so a dusk skyline is not one warm colour. District 0 is the plain window colour.
+ * @param {{ window: string, accent: string, glass: string }} c @param {number} k @returns {[number, number, number]}
+ */
+export function districtWindow(c, k) {
+  const base = new Color(c.window), lum = (/** @type {Color} */ q) => 0.2126 * q.r + 0.7152 * q.g + 0.0722 * q.b;
+  const [role, amount] = DISTRICT_TONES[((k % 5) + 5) % 5];
+  const out = role ? base.clone().lerp(new Color(c[role]), amount) : base.clone();
+  const m = Math.max(0.7, Math.min(1.6, lum(base) / Math.max(1e-4, lum(out))));
+  return [out.r * m, out.g * m, out.b * m];
+}
+/** @type {[('accent' | 'glass' | null), number][]} */
+const DISTRICT_TONES = [[null, 0], ['accent', 0.5], ['glass', 0.7], ['accent', 0.9], ['glass', 0.35]];
+
 const SKYLINE_VERTEX = /* glsl */ `
-attribute vec3 aColor; attribute float aGlow; attribute vec3 aShape;
-varying vec3 vColor; varying float vGlow; varying vec3 vWorld; varying vec3 vNormalW; varying vec3 vLocal; varying vec3 vInst;
+attribute vec3 aColor; attribute float aGlow; attribute vec3 aShape; attribute vec3 aWin;
+varying vec3 vWin; varying vec3 vColor; varying float vGlow; varying vec3 vWorld; varying vec3 vNormalW; varying vec3 vLocal; varying vec3 vInst;
 void main() {
   mat4 im = instanceMatrix;
   // each structure's own proportions (aShape: height stretch above the deck, plan stretch x, z), so no two read as copies
@@ -84,14 +99,14 @@ void main() {
   #endif
   vColor = aColor * (0.93 + 0.14 * vInst.r);
   vGlow = aGlow;
+  vWin = aWin;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
 const SKYLINE_FRAGMENT = /* glsl */ `
 ${SKY_PARS}
 ${LIGHT_PARS}
-uniform vec3 uWindow;
-varying vec3 vColor; varying float vGlow; varying vec3 vWorld; varying vec3 vNormalW; varying vec3 vLocal; varying vec3 vInst;
+varying vec3 vWin; varying vec3 vColor; varying float vGlow; varying vec3 vWorld; varying vec3 vNormalW; varying vec3 vLocal; varying vec3 vInst;
 float aaHash3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 void main() {
   vec3 n = normalize(vNormalW);
@@ -109,7 +124,7 @@ void main() {
     win = mix(on * band, vInst.g * 0.6, clamp(fwidth(fl) * 1.2, 0.0, 1.0));
   }
   col = aaFar(col, -V, d, 1.0);
-  col += win * uWindow * uLights * 2.4 * exp(-uHazeDensity * 0.45 * d);
+  col += win * vWin * uLights * 2.4 * exp(-uHazeDensity * 0.45 * d);
   if (vGlow > 1.5) col += vColor * uLights * 1.1 * exp(-uHazeDensity * 0.45 * d);   // accent bands glow at dusk and night
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
@@ -477,7 +492,7 @@ export function createVista(scene, env = null, options = {}) {
     // the keel in the secondary colour lifted toward the base: light, not one heavy dark cone
     const keel = new Color(params.skyline.colors.secondary).lerp(new Color(params.skyline.colors.base), 0.35);
     const C = [lin(params.skyline.colors.base), [keel.r, keel.g, keel.b], lin(params.skyline.colors.accent), lin(params.skyline.colors.glass)];
-    const mat = new ShaderMaterial({ name: 'agent-art vista skyline', uniforms: { ...common, uWindow: { value: new Color(params.skyline.colors.window) } }, vertexShader: SKYLINE_VERTEX, fragmentShader: SKYLINE_FRAGMENT, fog: false });
+    const mat = new ShaderMaterial({ name: 'agent-art vista skyline', uniforms: { ...common }, vertexShader: SKYLINE_VERTEX, fragmentShader: SKYLINE_FRAGMENT, fog: false });
     materials.push(mat);
     for (const kind of Object.keys(VISTA_KINDS)) {
       const items = layout.skyline.filter((s) => s.kind === kind);
@@ -487,6 +502,9 @@ export function createVista(scene, env = null, options = {}) {
       const shape = new Float32Array(items.length * 3);
       items.forEach((it, i) => shape.set([it.hs, it.ex, it.ez], i * 3));
       g.setAttribute('aShape', new InstancedBufferAttribute(shape, 3));
+      const win = new Float32Array(items.length * 3);
+      items.forEach((it, i) => win.set(districtWindow(params.skyline.colors, it.district ?? 0), i * 3));
+      g.setAttribute('aWin', new InstancedBufferAttribute(win, 3));
       const mesh = new InstancedMesh(g, mat, items.length);
       mesh.name = `vista_${kind}`; mesh.frustumCulled = false; mesh.userData.helper = true;
       items.forEach((it, i) => {

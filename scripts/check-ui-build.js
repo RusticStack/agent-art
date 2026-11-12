@@ -31,7 +31,7 @@ export const BUDGETS = {
   cssTotal: 20,
   distTotalRaw: 1.8 * 1024, // kB raw
   icons: 60,
-  previewRaw: 1.2 * 1024, // kB raw, dist/preview (P0.3 headless preview page: three + packages/three bundled, plus the lazy node-material chunk); 1129 kB measured
+  previewRaw: 0.95 * 1024, // kB raw, dist/preview (P0.3 headless preview page: three + packages/three bundled; the node-material handler is stubbed out, web/preview/no-nodes.js, F2); 890.6 kB measured (was 1224.6 of 1228.8 with the lazy node chunk), the same 9% headroom as the 1129 -> 1228.8 it had
 };
 const PREVIEW = path.join(ROOT, 'dist', 'preview');
 // Strings that only a lazy library contains; none may appear in an initial chunk.
@@ -203,6 +203,7 @@ function checkPreview() {
     const b = fs.readFileSync(path.join(PREVIEW, f));
     raw += b.length;
     if (!/^[\w.-]+\.js$/.test(f)) fail(`unexpected file in dist/preview: ${f}`);
+    if (/^WebGLNodesHandler-/.test(f)) fail(`dist/preview carries the node-material chunk ${f}: the preview never uses node materials (vite.preview.config.js stubs it, web/preview/no-nodes.js)`);
     const code = b.toString('utf8');
     if (code.includes('sourceMappingURL')) fail(`sourceMappingURL in dist/preview/${f}`);
     if (/\b(?:import|from)\s*\(?\s*["']https?:/.test(code)) fail(`dist/preview/${f} imports from another origin`);

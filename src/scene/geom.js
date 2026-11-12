@@ -93,9 +93,9 @@ export function meshTris(mesh) {
 }
 /**
  * Part types whose surfaces nothing should be scattered on unless the scatter names the object: roofs, crowns,
- * tower tops. build.js tags every face of such a part (face.pty) so the scene code can leave it out.
+ * tower tops, and the water surfaces of E3 (pool, channel, fountain: a shrub stands on the floor beside a pool, not on its water). build.js tags every face of such a part (face.pty) so the scene code can leave it out.
  */
-export const NON_WALK_TOP = new Set(['canopy_roof', 'roof', 'tree', 'shrub', 'hedge', 'glass_tower']);
+export const NON_WALK_TOP = new Set(['canopy_roof', 'roof', 'tree', 'shrub', 'hedge', 'glass_tower', 'pool', 'channel', 'fountain']);
 /**
  * Per-triangle flags in meshTris order (1 = a face of a NON_WALK_TOP part), or null when the mesh has none.
  */

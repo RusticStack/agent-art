@@ -1,0 +1,10 @@
+{"action":"create","name":"terrace_before","style":"smooth","class":"structure","parts":[
+ {"type":"platform","name":"base","shape":"rounded_rect","w":18,"d":12,"corner_radius":3,"thickness":0.6,"depth":3,"railing":"outer","post_every":2.4},
+ {"type":"box","name":"pool","w":6.6,"d":3.4,"h":0.12,"color":"#27c4d6","at":[-3.2,0.06,-0.4]},
+ {"type":"box","name":"patio","w":6,"d":5,"h":0.08,"color":"#b98f63","at":[4.8,0.04,1.4]},
+ {"type":"box","name":"bed","w":9,"d":1.2,"h":0.5,"color":"#6b5a48","at":[-1.5,0.25,-4.6]},
+ {"type":"cylinder","name":"round","r":1,"h":0.4,"color":"#6b5a48","at":[6.6,0.2,-3.9]},
+ {"type":"shrub","name":"shrub_a","h":0.8,"at":[-4.8,0.5,-4.6]},
+ {"type":"shrub","name":"shrub_b","h":0.8,"seed":2,"at":[-1.5,0.5,-4.6]},
+ {"type":"shrub","name":"shrub_c","h":0.8,"seed":4,"at":[1.8,0.5,-4.6]},
+ {"type":"tree","name":"tree","kind":"blossom","h":3.6,"at":[6.6,0.4,-3.9]}]}
