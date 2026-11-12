@@ -275,7 +275,7 @@ export function applySkinDetail(m, view, paths, o) {
   const k = o.k, step = Number(o.step ?? 0.25), gapMax = 2.5 * step * k;
   const cast = skinCaster(m, view, k);
   const cutters = new Mesh(), adds = new Mesh(), glass = new Mesh();
-  const missed = [], handled = new Set(), clipped = [];
+  const missed = [], handled = new Set(), clipped = [], steep = [];
   let placed = 0, nCut = 0;
   for (const p of paths) {
     const op = p.op ?? 'add';
@@ -300,6 +300,8 @@ export function applySkinDetail(m, view, paths, o) {
       if (r.glass) glass.add(r.glass);
     }
     if (ok) placed++;
+    // X1: a recess on a steep flank (the skin turned far from the view axis) can leave slivers of skin at its rim: say so
+    if (ok && op === 'cut' && Array.isArray(p.pts)) { const h = cast(sides[0][0], sides[0][1]), ax = VIEW_AXES[view].d; let lo = 1; for (const q of p.pts) if (Array.isArray(q)) { const r = h(q); if (r) lo = Math.min(lo, Math.abs(r.n[ax])); } if (lo < 0.5) steep.push(`${p.id} (${Math.round((Math.acos(lo) * 180) / Math.PI)} deg)`); }
     // a plate or recess that is partly off the skin or spans two masses falls back to the flat sheets (placed in
     // pieces where the skin is under it, as before V3d); a groove reports why
     else if (op !== 'groove') handled.delete(p.id);
@@ -314,6 +316,7 @@ export function applySkinDetail(m, view, paths, o) {
   }
   mesh = mesh.add(adds);
   if (clipped.length) note = [note, `clipped to the skin: ${clipped.slice(0, 4).join(', ')} (no bevel, steps, slats or glazing on a clipped piece)`].filter(Boolean).join('; ');
+  if (steep.length) note = [note, `recesses on a steep flank (skin turned past 60 deg from the ${view} view): ${steep.slice(0, 4).join(', ')}: their rims may leave slivers of skin; draw them in the view that faces that flank, or keep them where the skin faces the view`].filter(Boolean).join('; ');
   return { mesh, glass, placed, missed, handled, note };
 }
 

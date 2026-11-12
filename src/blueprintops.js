@@ -42,7 +42,7 @@ function writeParts(engine, name, keep, made, extra = {}) {
   if (!def) return engine.run('model_create', { name, style: 'smooth', class: 'fp_weapon', normals: 'flat', unwrap: false, parts, ...extra });
   return engine.run('model_update', { name, parts, ...extra });
 }
-const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
+const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.wear ? { wear: r.wear } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
 export const BLUEPRINT_OPS = {
   /**

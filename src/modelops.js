@@ -56,6 +56,7 @@ import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
+import { MATERIAL_LIBRARY, libMaterial } from './model/matlib.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError, variantCount } from './plants/plants.js';
 
@@ -316,6 +317,26 @@ function partsBrief(s, name) {
   const heaviest = [...s.parts].sort((x, y) => (y.triangles || 0) - (x.triangles || 0)).slice(0, 5);
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
+const WEAR_KEYS = ['wear', 'edges', 'cavity', 'streaks'];
+/**
+ * X1: which blueprint materials carry wear (their own keys or a library material's defaults) and whether the built parts
+ * got it: build_layers plates take it; a build_hull skin takes the role colour only. -> null when no role has wear.
+ */
+function wearReport(def) {
+  const bp = def.blueprint;
+  if (!bp || typeof bp !== 'object') return null;
+  const roles = {}, settings = (m) => { const s = {}; for (const k of WEAR_KEYS) if (m && Number(m[k]) > 0) s[k] = Number(m[k]); return Object.keys(s).length ? s : null; };
+  for (const [role, m] of Object.entries(bp.materials || {})) {
+    let spec = m;
+    try { if (typeof m === 'string' && Object.hasOwn(MATERIAL_LIBRARY, m)) spec = libMaterial(m); else if (m && typeof m === 'object' && m.lib !== undefined) spec = libMaterial(m.lib, m); } catch { continue; }
+    const s = settings(spec);
+    if (s) roles[role] = s;
+  }
+  for (const v of Object.values(bp.views || {})) for (const p of (v && v.paths) || []) if (p && typeof p.material === 'string' && !roles[p.material] && !(bp.materials || {})[p.material] && Object.hasOwn(MATERIAL_LIBRARY, p.material)) { const s = settings(MATERIAL_LIBRARY[p.material]); if (s) roles[p.material] = s; }
+  if (!Object.keys(roles).length) return null;
+  const parts = (def.parts || []).filter((p) => p && !p.hidden), worn = parts.filter((p) => p.wear !== undefined).length, hulls = parts.filter((p) => p.type === 'build_hull').length;
+  return { roles, parts_with_wear: worn, ...(hulls ? { note: `${hulls} build_hull part${hulls > 1 ? 's take' : ' takes'} the role colours only (no wear on the skin); wear shows on build_layers plates` } : !worn ? { note: 'no built part carries wear yet: build_layers applies it' } : {}) };
+}
 const FX_CARDS = new Set(['fog_card', 'god_ray']);
 /** Bounds without the faces of fx cards (fog_card, god_ray): null when there are none, or nothing else. */
 function solidBounds(mesh, def) {
@@ -365,6 +386,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
+    ...(smooth && wearReport(stored) ? { wear: wearReport(stored) } : {}), // X1: the wear each blueprint material asks for and where it went
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
     ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), ...(bSolid ? { size_with_fx_m: bAll.max.map((v, i) => r6(toMetres(def, v - bAll.min[i]))) } : {}), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }

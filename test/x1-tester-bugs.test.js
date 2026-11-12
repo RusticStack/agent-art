@@ -280,3 +280,15 @@ test('X1 #15: background (a colour or a gradient with a direction) works with ev
     assert.ok(top[0] > 150 && top[2] < 120 && bot[2] > top[2] + 60, `${look}: top ${top} bottom ${bot}`);
   }
 });
+
+test('X1 #16: a recess on a steep flank is reported; the reply lists the wear each blueprint material asks for and where it went', () => {
+  const views = { top: { paths: [{ id: 'pod', pts: sq(-1, -0.3, 1, 0.3), depth: [0, 0.6] }] }, side: { paths: [{ id: 'pod', pts: sq(-1, 0, 1, 0.6), depth: [-0.3, 0.3] },
+    { id: 'slot', op: 'cut', pts: sq(-0.2, 0.52, 0.2, 0.585), depth: [0, 0.5] }, { id: 'hatch', op: 'cut', pts: sq(0.3, 0.2, 0.6, 0.4), depth: [0, 0.5] }] } };
+  E.run('model_create', { name: 'steep', style: 'smooth', blueprint: { units: 'm', materials: { shell: 'painted_metal' }, views }, parts: [{ type: 'build_hull', id: 'pod', path: 'pod', mode: 'smooth', round: 1, layers: true }] });
+  const info = E.run('model_info', { name: 'steep' });
+  const notes = JSON.stringify(info.parts);
+  assert.match(notes, /recesses on a steep flank \(skin turned past 60 deg from the side view\): slot \(\d+ deg\)/);
+  assert.doesNotMatch(notes, /hatch \(\d+ deg\)/, 'a recess where the skin faces the view is fine');
+  assert.deepEqual(info.wear.roles.shell, { wear: 0.25, edges: 0.45, cavity: 0.35 });
+  assert.match(info.wear.note, /build_hull part takes the role colours only/);
+});

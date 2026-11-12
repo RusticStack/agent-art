@@ -26,15 +26,20 @@ import { projectLayers } from './hulllayers.js';
 import { applySkinDetail } from './skindetail.js';
 import { expandStamps } from './stamps.js';
 import { applyMaterial } from './surfaces.js';
+import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
 
 /** Colours of the blueprint material roles (the blueprint's own materials and the part's override them). */
 export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
-const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
+// X1: a role given as a library material ("painted_metal" or {lib, ..}) takes that material's colour (it used to be read as a canvas name)
+const roleColor = (v) => { try { if (typeof v === 'string') return Object.hasOwn(MATERIAL_LIBRARY, v) ? libMaterial(v).color : v; if (v && typeof v === 'object') return v.lib !== undefined ? libMaterial(v.lib, v).color : v.color; } catch { /* an unknown library name: left as given */ } return typeof v === 'string' ? v : v && v.color; };
+const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, roleColor(v)])), ...(a.materials || {}) });
 const MODES = ['faceted', 'smooth', 'facets'];
 /** X1: a role that glows: "emissive", or a blueprint material {color, emissive} (the part's materials override). -> "kit_glow_<hex>" | null */
 function glowRef(role, mats, bp) {
   if (typeof role !== 'string') return null;
-  const def = bp && bp.materials && bp.materials[role];
+  const raw = bp && bp.materials && bp.materials[role];
+  let def = raw;
+  try { def = typeof raw === 'string' && Object.hasOwn(MATERIAL_LIBRARY, raw) ? libMaterial(raw) : raw && typeof raw === 'object' && raw.lib !== undefined ? libMaterial(raw.lib, raw) : raw; } catch { /* unknown library name */ }
   const glows = role === 'emissive' || (def && typeof def === 'object' && def.emissive);
   return glows && typeof mats[role] === 'string' && /^#[0-9a-f]{6}$/i.test(mats[role]) ? `kit_glow_${mats[role].slice(1)}` : null;
 }
