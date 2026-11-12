@@ -21,6 +21,7 @@ const mark = (parts, pre) => parts.map((p, i) => ({ ...p, id: p.id !== undefined
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 
 function stored(engine, name) {
+  if (!name) throw new Error('model "name" is required (the model the blueprint belongs to)'); // K2: was no model "undefined"
   const def = modelDefs(engine).get(name);
   if (!def) throw new Error(`no model "${name}": blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}} creates it`);
   return def;
@@ -110,16 +111,16 @@ export const BLUEPRINT_OPS = {
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
       const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
-      const nextBuild = (bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
+      const nextBuild = buildStep(bp, a.name);
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
+      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : bp.figure ? `figure {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
     const rep = withPlan(validate(def.blueprint), def.blueprint);
-    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
+    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}), next: rep.ok ? `${a.review ? 'act on the hints (send the blueprint again), or ' : ''}${buildStep(def.blueprint, a.name)}` : 'fix the problems (each names the path) and send the blueprint again' }; // K2: the next step
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
   model_build_layers(a) {
@@ -137,13 +138,13 @@ export const BLUEPRINT_OPS = {
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {
     const def = stored(this, a.name);
-    if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet`);
+    if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const v = a.view ?? 'side';
     const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
-    return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res) };
+    return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
   },
 };
 function sheetReply(engine, name, bp, a) {
@@ -157,4 +158,11 @@ function sheetReply(engine, name, bp, a) {
   if (!ims.length) return { sheet: [] };
   const g = grid(ims);
   return { image: encodePNG(g.width, g.height, g.data), sheet: info };
+}
+
+/** K2: the call that builds a stored blueprint (place, figure or layered parts). */
+function buildStep(bp, name) {
+  if (bp.plan || bp.buildings || bp.rooms) return `build_place {name:"${name}"} builds the place`;
+  if (bp.figure) return `figure {name:"${name}"} builds the body, skeleton and skin`;
+  return `build_layers {name:"${name}", view:"side"} builds plates (a build_hull part builds volumes from the top + side paths); linework {name} adds the line paths`;
 }

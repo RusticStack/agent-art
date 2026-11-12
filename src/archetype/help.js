@@ -2,6 +2,7 @@
 // contract for agents. Kept here (light, no imports) so docs.js only appends it.
 export const DESIGN_SECTION = `DESIGN FROM AN ARCHETYPE (art_asset options / design / vary: a designed smooth model in a few calls; style:"smooth", metres; the pixel style has none):
 An archetype is a menu of design decisions (slots, options, numbers) with proportions and fit solved for you. Its output is an ordinary art_model model you edit freely: a starting point, never a finished asset.
+When to use it (handheld, equipment_rack, power_cell): a fast stand-in or a family of variants in 2-3 calls. Draw a blueprint instead (art_help {topic:"3d"}: handheld / weapon) when the look must match a reference or no slot gives the shape.
 1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
    - REQUIRED slots (and language) are the design decisions. Leave one out and the seed picks it: the reply lists it under undecided with its options and says STARTING POINT. strict:true refuses instead.
    - free slots: the seed picks them unless you do (seed_picked in the reply). Optional slots take "none". Some options are sub-assemblies (a handheld's cell is a power_cell, plugged into a typed socket).
