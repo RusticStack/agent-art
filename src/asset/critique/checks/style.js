@@ -461,14 +461,24 @@ export default {
       areaM2 = 2 * (ext[0] * ext[1] + ext[1] * ext[2] + ext[2] * ext[0]);
       const cut = DETAIL_SHARE * M * U;
       const owners = new Map();
+      // (A2b, fp_weapon: a held weapon is read at the hand's scale, whatever its length: the small tier's
+      // limit, so the allowance grows with the gun's length through its bounding-box surface; its working parts
+      // (a pivot of their own: trigger, selector, bolt, magazine) and the parts of its socketed attachments
+      // (sight_, muzzle_, underbarrel_, magazine_ of a designed weapon) are its function, counted apart)
+      const weapon = cls === 'fp_weapon';
+      const subs = weapon ? Object.keys(def0.archetype?.resolved?.subs || {}) : [];
+      const working = weapon ? new Set(def0.parts.filter((p) => isObj(p) && !p.boolean && (p.pivot || subs.some((k) => String(p.name || '').startsWith(`${k}_`)))).map((p) => p.name)) : new Set();
+      let functional = 0;
       for (const c of ctx.components()) {
         if ((c.id & 255) === 0) ctx.tick();
         const q = c.q;
         // (leaves, blossom heads and tufts of a plant are its form, not surface greebles)
         if (!q || q.hidden || NON_SOLID.has(q.type) || PLANT_PART_TYPES.has(q.type) || PLANT_PART_TYPES.has(q.p?.type) || !c.bounds) continue;
         const s = Math.max(...[0, 1, 2].map((k) => c.bounds.max[k] - c.bounds.min[k]));
-        if (s < cut) { details++; const k = q.target ?? `@${q.label}`; owners.set(k, (owners.get(k) || 0) + 1); }
+        if (s < cut && working.has(q.label)) functional++;
+        else if (s < cut) { details++; const k = q.target ?? `@${q.label}`; owners.set(k, (owners.get(k) || 0) + 1); }
       }
+      if (weapon) tier = 'small';
       limit = st.density[cls]?.[tier] ?? 0;
       dens = areaM2 > 0 ? details / Math.max(areaM2, 0.01) : 0;
       if (dens > limit && details > 3) {
@@ -493,7 +503,7 @@ export default {
           }
           return { cands, advice: advice(`${details} small details on ${r2(areaM2)} m2 is busier than the ${st.preset} style allows: remove or merge small parts (most on ${words(top.map(([k]) => k))}) and gather detail at 1-2 focal areas`) };
         };
-        if (push('noise', dens > 2.5 * limit ? 'error' : 'warning', { parts: top.slice(0, 12).map(([k]) => String(k)), measure: { details, per_m2: r2(dens), limit, tier }, message: `${details} small details (${r2(dens)} per m2 of its bounding-box surface; ${cls} ${tier} limit ${limit}): noisy for a ${st.preset} style`, _parts: top.slice(0, 12).map(([k]) => String(k)), _gen: gen, _rank: dens / (limit || 1) })) nAllowed++;
+        if (push('noise', dens > 2.5 * limit ? 'error' : 'warning', { parts: top.slice(0, 12).map(([k]) => String(k)), measure: { details, per_m2: r2(dens), limit, tier, ...(weapon ? { working: functional } : {}) }, message: `${details} small details (${r2(dens)} per m2 of its bounding-box surface; ${cls} ${tier} limit ${limit}): noisy for a ${st.preset} style`, _parts: top.slice(0, 12).map(([k]) => String(k)), _gen: gen, _rank: dens / (limit || 1) })) nAllowed++;
       }
     }
     // ---- wear / rust / grime ----

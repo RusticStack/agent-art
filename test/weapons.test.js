@@ -162,16 +162,45 @@ test('help: the weapons section is under 2,500 characters with a 4-call example 
   assert.equal(e.models.get('ar1').archetype.resolved.slots.sight, 'scope');
 });
 
+// ---------- the style check's weapon-aware detail density (A2b) ----------
+test('style noise, fp_weapon: read at the hand scale with working parts apart; a hand-made 1.2 m rifle with 40 random greebles still fails', () => {
+  const e = engine();
+  e.run('project_create', { name: 'p', style: 'clean_frontier' });
+  const body = [
+    { type: 'box', name: 'receiver', w: 0.05, h: 0.08, d: 0.36, at: [0, 0, 0.18] },
+    { type: 'box', name: 'barrel', w: 0.022, h: 0.022, d: 0.56, at: [0, 0.03, 0.64] },
+    { type: 'box', name: 'stock', w: 0.04, h: 0.1, d: 0.3, at: [0, -0.02, -0.15] },
+    { type: 'box', name: 'trigger', w: 0.006, h: 0.02, d: 0.008, at: [0, -0.02, 0.12], pivot: [0, 0, 0.12] },
+  ];
+  // 40 greebles scattered over the receiver and barrel tops (a fixed pseudo-random walk: the same bytes every run)
+  let s = 7;
+  const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  const greebles = Array.from({ length: 40 }, (_, i) => ({ type: 'box', name: `g${i}`, w: 0.006 + 0.01 * rnd(), h: 0.004 + 0.006 * rnd(), d: 0.006 + 0.012 * rnd(), at: [(rnd() - 0.5) * 0.03, i % 2 ? 0.08 : 0.041, i % 2 ? 0.02 + 0.32 * rnd() : 0.4 + 0.5 * rnd()] }));
+  const noise = (parts) => {
+    e.run('model_create', { name: 'm', style: 'smooth', project: 'p', parts, unwrap: false, overwrite: true });
+    return e.run('asset_critique', { name: 'm', class: 'fp_weapon' }).issues.find((i) => i.measure?.kind === 'noise');
+  };
+  assert.equal(noise(body), undefined, 'the plain rifle (one working trigger) is calm');
+  const n = noise([...body, ...greebles]);
+  assert.ok(n, 'forty greebles on a 1.2 m rifle are noise');
+  assert.equal(n.measure.tier, 'small', 'a held weapon is read at the hand scale');
+  assert.equal(n.measure.working, 1, 'the trigger (a pivot of its own) is counted apart');
+  assert.ok(n.measure.details >= 40);
+});
+
 // ---------- critique and style by construction ----------
-// (plain: every language passes the fp_weapon critique, built checks hold, languages change form. Inside the G1
-// presets every design is made and fitted; the style check still finds residue (mostly detail density, noise)
-// that docs/plans/evidence/A2/coverage.md lists exactly: here the presets must design without errors.)
-for (const id of FAMILIES) {
-  test(`testFamily ${id}: every language passes the fp_weapon critique; inside every preset it designs`, () => {
+// (plain: every language passes the fp_weapon critique, built checks hold, languages change form; inside every
+// G1 preset the design passes the critique with the style check too: zero findings. One language per family
+// here, rotating so the seven families cover all four; the full 12 seeds x 4 languages x (plain + 4 presets)
+// sweep is test/weapons-sweep.test.js, run with AA_SLOW=1, and its numbers are in docs/plans/evidence/A2.)
+const LANGS = ['angular', 'rounded', 'industrial', 'sleek'];
+for (const [k, id] of FAMILIES.entries()) {
+  test(`testFamily ${id}: every language passes the fp_weapon critique; inside every preset too (style check included)`, () => {
     const r = testFamily(engine(), id, { seeds: 1 });
     assert.deepEqual(r.failures, []);
     assert.equal(r.designs, 4);
-    const s = testFamily(engine(), id, { seeds: 1, presets: PRESET_NAMES, languages: ['angular'] });
-    assert.deepEqual(s.failures.filter((x) => /design failed|on the built parts|does not rebuild/.test(x)), []);
+    assert.ok(r.languageDistance.min > 0.03, `${id}: the four lines read apart in shape (min ${r.languageDistance.min})`);
+    const s = testFamily(engine(), id, { seeds: [2, 2], presets: PRESET_NAMES, languages: [LANGS[k % 4]] });
+    assert.deepEqual(s.failures, []);
   });
 }

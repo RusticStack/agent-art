@@ -234,7 +234,29 @@ function housingE(F, name, o) { return F.housing(name, { ...o, poly: easeProfile
 function fuse(F, host, ...names) {
   F.fuses ||= [];
   if (!F.parts.some((p) => p.name === host && !p.boolean)) return;
-  for (const n of names) if (n && n !== host && F.parts.some((p) => p.name === n && !p.boolean) && !F.fuses.some(([m]) => m === n)) F.fuses.push([n, host]);
+  const SKIP = process.env.A2B_SKIP ? new RegExp(process.env.A2B_SKIP) : null; // TEMP
+  for (const n of names) if (n && !(SKIP && SKIP.test(n)) && n !== host && F.parts.some((p) => p.name === n && !p.boolean) && !F.fuses.some(([m]) => m === n)) F.fuses.push([n, host]);
+}
+/**
+ * Seat a box or a profile part that lies ON a face (a plate, a stripe, a rail) d into its host along dir
+ * (the way into the host): its base grows into the host, its outer face stays where it was. A union of two
+ * forms that only touch (coplanar faces) is fragile; a seated one is clean.
+ */
+function seat(F, name, dir, d = 0.0006) {
+  const p = F.parts.find((q) => q.name === name && !q.boolean);
+  if (!p) return;
+  const k = dir[0] ? 0 : dir[1] ? 1 : 2, s = dir[k];
+  if (p.type === 'box') {
+    const dim = ['w', 'h', 'd'][k];
+    p[dim] = R5(p[dim] + d);
+    if (k === 1) { if (s < 0) p.at = [p.at[0], R5(p.at[1] - d), p.at[2]]; }
+    else p.at = p.at.map((v, i) => (i === k ? R5(v + (s * d) / 2) : v));
+  } else if (p.type === 'shape' && Array.isArray(p.points)) {
+    const j = p.plane === 'zy' ? (k === 1 ? 1 : -1) : p.plane === 'xz' ? (k === 0 ? 0 : -1) : -1;
+    if (j < 0) return;
+    const ext = s < 0 ? Math.min(...p.points.map((q) => q[j])) : Math.max(...p.points.map((q) => q[j]));
+    p.points = p.points.map((q) => (Math.abs(q[j] - ext) < 1e-9 ? q.map((v, i) => (i === j ? R5(v + s * d) : v)) : q));
+  }
 }
 function applyFuses(F) {
   const hostOf = new Map(F.fuses || []);
@@ -295,8 +317,9 @@ function receiverPoly(ch, D, form) {
     const rk = clamp(Math.tan(rad(lang.rake)) * 0.6 * (D.hTop - hb), 0.006, 0.05);
     front = [P(zb0, yU0, { k: 'soft' }), P(zb0 + Math.max(0.02, 2 * (yU0 - hb)), hb, { k: 'soft' }), P(zN - 0.3 * (zN - Lr), hb, { k: 'soft' }), P(zN, nB, { size: 0.5 }), P(zN, nT - rk * 0.4, { size: 0.5 }), P(zN - rk, nT, { k: 'soft' })];
   } else if (form === 'slab') {
-    const c = clamp(0.5 * Hu, 0.01, 0.032);
-    front = [P(Lr, yU0), P(Lr, fy - 0.55 * Hu, { size: 0.6 }), P(Lr - c, fy, { size: 0.6 })];
+    // (the front face keeps the barrel's chamber collar below its chamfer when the barrel starts at the receiver)
+    const c = clamp(0.5 * Hu, 0.01, 0.032), fl = Math.min(fy - 0.012, Math.max(fy - 0.55 * Hu, 1.45 * D.br + 0.005));
+    front = [P(Lr, yU0), P(Lr, fl, { size: 0.6 }), P(Lr - c * (fy - fl) / (0.55 * Hu), fy, { size: 0.6 })];
   } else if (form === 'frame') front = [P(Lr, yU0), P(Lr, fy, { size: 0.5 })];
   else { // swept: the front rounds over and falls toward the handguard's top line
     const f = clamp(0.16 * Hu, 0.006, 0.014);
@@ -431,7 +454,7 @@ function longBuild(F, P0, ch, D, fam) {
     ventRow(F, 'pump', { z0: pz0 + 0.015, z1: pz1 - 0.015, yc: pyc - 0.15 * ph, h: 0.25 * ph, x: (2 * D.tubeR + 0.014) / 2, depth: 0.0018, shape: 'slot', pitchK: 2.2 });
     moves.push({ part: 'pump', move: 'slide', axis: [0, 0, -1], travel: 0.075, about: 'pump forend racks back and forward' });
     // (the clamp: a band round the tube, its bore 0.2 mm off the tube: it touches, it is not sunk)
-    F.collar('clamp', { at: [0, D.tubeY, tz1 - 0.027], r: D.tubeR + 0.0035, len: 0.014, r_in: D.tubeR + 0.0002, kind: 'frame', tier: 'medium' });
+    F.collar('clamp', { at: [0, D.tubeY, tz1 - 0.027], r: D.tubeR + 0.0035, len: 0.014, r_in: D.tubeR - 0.0004, kind: 'frame', tier: 'medium' });
     void pump;
   }
   // ---- grip: ONE raked column with the language's join into the lower's flat underside
@@ -586,11 +609,17 @@ function longBuild(F, P0, ch, D, fam) {
   if (D.mframe) moves.push({ part: 'magazine', move: 'slide', axis: D.mframe.a, travel: R5(D.ins + 0.02), about: 'drops out along the magazine socket look', parts: 'magazine_*' });
   // ---- furniture into its hosts (applied in weaponFinish): the receiver is one form with its rails,
   // plates, pins and grip; the handguard with its rails, sight post and handle; the stock with its pad
-  fuse(F, 'upper', 'rail_top', 'plate_l', 'plate_r', 'glow_r', 'glow_l', 'hinge', 'tube');
+  // (a top rail fuses on a chamfered section only: a rounded deck is narrower than the rail's base)
+  const railFuse = lang.section.kind === 'chamfer';
+  if (railFuse) seat(F, 'rail_top', [0, -1, 0]);
+  seat(F, 'rail_bottom', [0, 1, 0]); seat(F, 'rail_r', [-1, 0, 0]); seat(F, 'rail_l', [1, 0, 0]);
+  seat(F, 'plate_r', [-1, 0, 0]); seat(F, 'plate_l', [1, 0, 0]);
+  fuse(F, 'upper', ...(railFuse ? ['rail_top'] : []), 'plate_l', 'plate_r', 'tube');
   fuse(F, 'lower', 'latch_mag', 'fastener_pin');
-  fuse(F, F.parts.some((p) => p.name === 'handguard') ? 'handguard' : 'upper', 'rail_l', 'rail_r', 'rail_bottom', 'front_sight', 'handle', 'glow_hand_l', 'glow_hand_r');
+  fuse(F, F.parts.some((p) => p.name === 'handguard') ? 'handguard' : 'upper', 'rail_l', 'rail_r', 'rail_bottom', 'front_sight', 'handle');
   if (D.bull) fuse(F, 'upper', 'butt');
-  fuse(F, 'stock', 'butt', 'cheek');
+  // (a folding stock is a swept frame: its pad stays its own part, a union with a sweep leaves razor seams)
+  fuse(F, 'stock', ...(D.stock === 'folding' ? [] : ['butt']), 'cheek');
   fuse(F, 'barrel', 'coils');
   fuse(F, 'tube', 'clamp');
   fuse(F, 'bolt_handle', 'bolt_knob');
@@ -646,9 +675,12 @@ function buildStock(F, P0, ch, D, fam) {
     // a hinge block on the receiver's rear face and ONE swept frame loop folded straight back
     const hz = -0.014;
     F.block('hinge', { w: 0.7 * W, h: 0.75 * D.Hu, d: 0.014 + SINK, at: [0, yU0 + 0.1 * D.Hu, hz / 2 + SINK / 2], kind: 'frame', tier: 'medium' });
-    const t = 0.007, zf = hz - 0.001, yt = yU1 - 0.01 - t / 2, yb = yU0 + 0.012 + t / 2, z1 = zB + t / 2;
-    // (both ends leave the hinge straight back for 2 cm: the end caps lie flat in the hinge's rear face)
-    F.sweep('stock', { path: straighten([[0, yt, zf + SINK], [0, yt, zf - 0.03], [0, topB - t / 2, z1], [0, botB + t / 2, z1], [0, yb, zf - 0.04], [0, yb, zf + SINK]]), w: Math.min(0.014, 0.5 * Ws), h: t, fr: 0.012, kind: 'furniture', tier: 'large', closed: false });
+    // (A2b: ONE lofted frame, seated 1.2 mm into the hinge, opened by a through cut: the old swept wire left
+    // razor rims at its corners)
+    const wF = Math.min(0.016, 0.5 * Ws), zf = hz + 0.0012, yt = yU1 - 0.014, yb = yU0 + 0.012;
+    const fst = housingE(F, 'stock', { poly: [P(zf, yb, { k: 'sharp' }), P(zB, botB, { size: 0.5 }), P(zB, topB, { size: 0.5 }), P(zf, yt, { k: 'sharp' })], w: wF, kind: 'furniture', plan: 1, nose: 0, plain: true });
+    const ca = zB + 0.013, cb = hz - 0.03, ffl = cb - ca > 0.04 ? fst.flank(ca, cb) : null;
+    if (ffl && ffl.y1 - ffl.y0 > 0.03) F.cut('stock', { at: [ffl.x, (ffl.y0 + ffl.y1) / 2, (ca + cb) / 2], dir: [-1, 0, 0], up: [0, 1, 0], size: [cb - ca, ffl.y1 - ffl.y0 - 0.014], depth: 2 * ffl.x, shape: 'rect', through: true, name: 'cut_stock' });
     F.block('butt', { w: 0.7 * Ws, h: Hb, d: bp, at: [0, botB, zB - bp / 2 + SINK], kind: 'grip', tier: 'medium' });
     return;
   }
@@ -704,11 +736,11 @@ function pistolBuild(F, P0, ch, D, fam) {
   // down into the nose; frame = a square block with two windows through it; slim = a long raked, tapering nose
   const form = formOf(ch), Hs = D.Hu;
   let rk = clamp(Math.tan(rad(lang.rake)) * 0.5 * Hs, 0.003, 0.45 * Hs), spoly;
-  if (form === 'slab') { rk = clamp(0.6 * Hs, 0.01, 0.022); const c = clamp(0.3 * Hs, 0.006, 0.01); spoly = [P(0, yU0, { size: 0.4 }), P(Lsl, yU0, { size: 0.5 }), P(Lsl, yU1 - 0.62 * Hs, { size: 0.4 }), P(Lsl - rk, yU1, { size: 0.4 }), P(c, yU1, { k: 'soft' }), P(0, yU1 - c, { size: 0.4 })]; }
+  if (form === 'slab') { rk = clamp(0.6 * Hs, 0.01, 0.022); const c = clamp(0.3 * Hs, 0.006, 0.01); spoly = [P(0, yU0, { size: 0.4 }), P(Lsl, yU0, { size: 0.5 }), P(Lsl, yU1 - 0.62 * Hs, { size: 0.4 }), P(Lsl - rk, yU1, { size: 0.4 }), P(0, yU1, { size: 0.4 })]; void c; }
   else if (form === 'swept') spoly = [P(0, yU0, { size: 0.6 }), P(Lsl, yU0, { size: 0.8 }), P(Lsl, yU1 - 0.4 * Hs, { size: 0.9 }), P(Lsl - 0.35 * Hs, yU1 - 0.14 * Hs, { k: 'soft' }), P(0.66 * Lsl, yU1, { k: 'soft' }), P(0.07 * Lsl, yU1, { k: 'soft' }), P(0, yU1 - 0.08 * Hs, { size: 0.8 })];
   else if (form === 'frame') { rk = 0.003; spoly = [P(0, yU0, { size: 0.3 }), P(Lsl, yU0, { size: 0.3 }), P(Lsl, yU1, { size: 0.3 }), P(0, yU1, { size: 0.3 })]; }
   else { rk = clamp(Math.tan(rad(lang.rake + 8)) * 0.6 * Hs, 0.006, 0.6 * Hs); spoly = [P(0, yU0, { size: 0.4 }), P(Lsl, yU0, { size: 0.5 }), P(Lsl, yU1 - 0.62 * Hs, { size: 0.5 }), P(Lsl - rk, yU1, { k: 'soft' }), P(0, yU1, { size: 0.6 })]; }
-  const slide = housingE(F, 'slide', { poly: spoly, w: W, kind: 'shell', flush: ['top'], plan: form === 'slim' ? 0.78 : 1, nose: form === 'slim' ? 0.3 * Lsl : 0, hold: [[0.08 * Lsl, 0.8 * Lsl]], keep: [[0, 0.3 * Lsl]] });
+  const slide = housingE(F, 'slide', { poly: spoly, w: W, kind: 'shell', flush: ['top'], plan: 1, nose: 0, hold: [[0.08 * Lsl, 0.8 * Lsl]], keep: [[0, 0.3 * Lsl]] });
   F.parts.find((p) => p.name === 'slide').pivot = [0, 0, 0];
   moves.push({ part: 'slide', move: 'slide', axis: [0, 0, -1], travel: R5(clamp(0.18 * Lsl, 0.025, 0.04)), about: 'recoils back on each shot, locks back on empty' });
   // ---- frame: under the slide, the furniture role, a dust cover with a rail at the front
@@ -783,8 +815,9 @@ function pistolBuild(F, P0, ch, D, fam) {
   F.socket('optic_rail', [0, yU1, D.sightZ], [0, 1, 0], undefined, { up: [0, 0, 1] });
   F.socket('magazine', D.mframe.floor, D.mframe.a, undefined, { up: D.mframe.up });
   moves.push({ part: 'magazine', move: 'slide', axis: D.mframe.a, travel: R5(D.ins + 0.02), about: 'drops out of the grip along the magazine socket look', parts: 'magazine_*' });
-  fuse(F, 'slide', 'front_sight', 'glow_l', 'glow_r');
-  fuse(F, 'frame', 'grip', 'trigger_guard', 'rail_bottom');
+  fuse(F, 'slide', 'front_sight');
+  seat(F, 'rail_bottom', [0, 1, 0]);
+  fuse(F, 'frame', 'rail_bottom');
   F.rig = { handling: 'pistol', grips: { grip_main: 'grip_r', grip_support: 'grip_l', muzzle: 'muzzle', optic: 'sight', mag: 'magazine' }, moves };
   void fam;
 }
@@ -816,6 +849,7 @@ export function weaponFinish(F, P0, ch, D) {
     }
   }
   // one physical form, one part: the furniture fuses into its hosts, every attachment into its own body
+  seat(F, 'stripe_r', [-1, 0, 0]); seat(F, 'stripe_l', [1, 0, 0]);
   fuse(F, D.pistol ? 'slide' : 'upper', 'stripe_l', 'stripe_r');
   for (const pre of ['underbarrel']) {
     const own = F.parts.filter((p) => p.name.startsWith(`${pre}_`) && !p.boolean && !/lens|glass/.test(p.name));
