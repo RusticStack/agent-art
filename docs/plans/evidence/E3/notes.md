@@ -59,3 +59,40 @@ Sheets: `terrace_noon.png`, `terrace_dusk.png`, `terrace_close.png`, `terrace_be
   10 %): the styled test asks for `accent:"@base"` on the platform.
 - A small-detail count (style check `noise`) counts every connected shell: planks are shells, so a deck with
   `board_len:0` and a wide plank costs fewer than the default staggered boards.
+
+## Fix round: the large ring plaza (run_plaza.mjs, sheets/plaza_*.png)
+
+A 44 m disc (concentric paving with a border and two bands, a central two-tier fountain with a rill, two curved beds
+with benches, 7 trees and shrubs on each, a raised deck dais). 31,988 triangles (paving 12,504 of a 26,672 budget).
+Each sheet: eye level, close, aerial (a free camera 110 m up), 50 m, and the dais at eye level; unstyled and in
+clean_frontier and corporate_orbital, at noon and pink_dusk. Every sheet was viewed.
+
+What reads: from 50 m and from the aerial the plaza is a designed surface in all three looks: alternating tone rings,
+a border, two bands, joints at every ring, the beds with their benches, the fountain and its rill, the dais as warm
+wood (dark wood in clean_frontier). corporate_orbital is no longer all white: the bands are the trim blue and the
+rings alternate two cool greys. The default tone step is now 9 % (it was 5 %, too faint to carry a 44 m field).
+
+What does not:
+- At eye level the field in front of the camera is two flat tones with a thin joint line: a 2 m wide ring is
+  simply a pale floor from 1.7 m. The band is the only thing that reads there. A real plaza would carry furniture
+  and planting across the floor (see the E8 critique below).
+- At pink_dusk the sky and the haze flatten the pale field; the rings read at 50 m but only just at eye level.
+- The aerial free camera has a near plane of 0.1 m, so its depth buffer is coarse at 110 m: the dais boards are
+  partly covered by the paving strips there (the polygon offset pulls them forward). The named `aerial` shot (near
+  1 m) is clean (checked with go-style `shots:["aerial"]`). The runtime offset is now units only (factor 0,
+  units -2 per level), which removed the same smear at 50 m; anything lying only a few centimetres above a strip
+  can still be covered beyond ~100 m with a coarse depth buffer: the dais stands 15 cm up for that reason
+  (documented in packages/three/README.md).
+- The first dais (flush, 1.2 cm plate) vanished into the paving at 110 m: a deck laid straight on paving needs
+  `slab_t` ~0.15 for far views.
+
+E8 scene critique (art_asset critique) on the three plazas: score 46 (unstyled) / 45 / 45, verdict fail. Verbatim:
+"a bare test deck, not a place yet: 93% of 1499 m2 is more than 1.5 m from anything (paths and open areas do not
+count as dressed)"; "nothing at human scale: no seating, plants, lights or props. This is architecture or a test
+deck, not a place yet"; "no focal point in 3 eye shots"; "flat: one level and every object in 2 height bands".
+Measures: used 0.07, solid 0, vegetation 0, lights 0, dressing 0. The paving counts as floor (walk_m2 1292, nothing
+blocked, the pools and beds are NOT counted as clutter), but the benches, trees, shrubs, fountain and beds are parts
+of the one model, and the scene critique only classifies placed objects (scene add / scatter / model parts), so the
+whole model reads as one root structure and nothing in it is dressing. This is E8's reading of a single-model
+plaza, not something a ground part can tag its way out of; a plaza built as a scene (benches, trees, kiosks placed
+or scattered from their own models on the paving) is what it scores. Not changed.
