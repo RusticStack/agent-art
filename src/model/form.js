@@ -11,6 +11,7 @@ import { UNITS_PER_METRE } from './style.js';
 import { uvFace } from './faces.js';
 import { robustBoolean } from '../meshbool.js';
 import { HULL_MATERIALS } from './buildhull.js';
+import { applyEdit } from './formedit.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
@@ -622,7 +623,8 @@ export function formPart(a, ctx) {
   const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : undefined);
   if (!form) throw new Error('form part needs form:{points, masses} or a model blueprint with a form (art_model form {name, form:{..}} stores it)');
   const only = a.mass === undefined ? null : new Set(Array.isArray(a.mass) ? a.mass : [a.mass]);
-  const built = buildForm(form, { extraPoints: a._solved ? new Map(Object.entries(a._solved)) : null, edits: a._edits || null });
+  // points solved from picks (the form action stores them in form.solved) and the stored direct edits replay here
+  const built = buildForm(form, { extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `form.edits[${j}]`)) : null });
   return formMesh(built, a, ctx, only);
 }
 /** Mesh of a built form (booleans and wires applied); notes carry the short report. */
