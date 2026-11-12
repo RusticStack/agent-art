@@ -374,7 +374,7 @@ export const NOT_LENGTH = {
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
   shape: ['plane', 'scale_end', 'spline', 'arc_segments'],
-  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios
+  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist', 'resample'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios; resample = flag (A1)
   ribbon: ['bank', 'end', 'taper', 'up', 'rings', 'samples', 'edge_segments'], // crease: NOT_LENGTH_COMMON; bank: degrees; taper: fraction of the length
   balustrade: ['baluster'],
   box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)
@@ -594,7 +594,7 @@ function conv(v, kind, k) {
   if (Array.isArray(kind)) return Array.isArray(v) ? v.map((r) => (Array.isArray(r) ? r.map((x, i) => (kind.includes(i) ? s(x) : x)) : r)) : v;
   if (kind === 'bevel') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? { ...v, ...(v.width !== undefined ? { width: s(v.width) } : {}) } : v;
   if (kind === 'broken') return v && typeof v === 'object' ? { ...v, ...(v.step !== undefined ? { step: s(v.step) } : {}), ...(v.amount !== undefined ? { amount: s(v.amount) } : {}) } : v;
-  if (kind === 'insets') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { rect: 'v', depth: 'n' }, k) : x)) : v;
+  if (kind === 'insets') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { rect: 'v', depth: 'n', chamfer: 'n' }, k) : x)) : v;
   if (kind === 'greeble') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, GREEBLE, k) : x)) : v && typeof v === 'object' ? convFields(v, GREEBLE, k) : v;
   if (kind === 'plates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { lift: 'n' }, k) : x)) : v;
   if (kind === 'boxes') return Array.isArray(v) ? v.map((o) => (o && typeof o === 'object' ? convFields(o, { min: 'v', max: 'v' }, k) : o)) : v;
@@ -895,6 +895,12 @@ export const ACTION_ARGS = {
   project_update: { not: ['description', 'notes', 'append_notes', 'meta', 'style', 'project'] },
   project_delete: { not: ['delete_canvases', 'project'] },
   project_review: { not: ['offset', 'models', 'sheet', 'project'] },
+  // A1 archetypes (src/archetype/ops.js): names, a seed, flags, a palette, trait names, a count. choices are
+  // converted by the archetype itself: its numbers are metres, degrees or ratios by definition (the
+  // output is always style:"smooth"; style:"pixel" is refused), so nothing is scaled here
+  asset_design: { self: ['choices'], not: ['archetype', 'seed', 'strict', 'palette', 'style', 'replace', 'project'] },
+  asset_options: { not: ['archetype'] },
+  asset_vary: { not: ['keep', 'count', 'seed', 'replace'] },
   // art_fp: names, degrees and flags; a smooth gun / item is converted to its cm twin in fpops.js fpDef
   fp_batch: { not: ['classes', 'contact', 'default_skin', 'guns', 'skins', 'variants'] },
   fp_check: { not: ['classes', 'limit'] },
@@ -915,6 +921,7 @@ export const DEF_FIELDS = {
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide
     'critique', // art_asset allow: {allow:{floating:[part names], style:[finding kinds]}} (names, no lengths)
+    'archetype', // art_asset design recipe: {id, version, language, seed, choices, palette, resolved}: always metres (smooth only), rebuilt by the archetype, never scaled
     '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };

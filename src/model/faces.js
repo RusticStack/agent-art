@@ -130,11 +130,14 @@ function normInsets(a) {
   return list.map((s, k) => {
     if (!s || typeof s !== 'object') throw new Error(`insets[${k}] must be {face, rect:[u,v,w,h], depth, texture?}`);
     const r = s.rect;
-    if (r === undefined || r === null) return { face: s.face ?? 'front', rect: null, depth: num(s.depth, 2, 'depth'), texture: s.texture, side: s.side, tile: s.tile };
+    // chamfer (opt-in): a recess rim cut at 45 degrees this deep, so the rim reads bevelled, not razor sharp
+    const ch = s.chamfer === undefined || s.chamfer === null ? {} : { chamfer: num(s.chamfer, 0, 'chamfer') };
+    if (ch.chamfer !== undefined && !(ch.chamfer >= 0)) throw new Error('inset chamfer must be >= 0 (the rim chamfer of a recess)');
+    if (r === undefined || r === null) return { face: s.face ?? 'front', rect: null, depth: num(s.depth, 2, 'depth'), texture: s.texture, side: s.side, tile: s.tile, ...ch };
     if (!Array.isArray(r) || r.length !== 4 || r.some((v) => !Number.isFinite(Number(v)))) throw new Error(`inset rect must be [u,v,w,h] px on the face (top-left as seen from outside), got ${JSON.stringify(r)}`);
     const depth = num(s.depth, 2, 'depth');
     if (!depth) throw new Error('inset depth must be non-zero (> 0 recess, < 0 raised panel)');
-    return { face: s.face ?? 'front', rect: r.map(Number), depth, texture: s.texture, side: s.side, tile: s.tile };
+    return { face: s.face ?? 'front', rect: r.map(Number), depth, texture: s.texture, side: s.side, tile: s.tile, ...ch };
   });
 }
 /**
@@ -162,7 +165,8 @@ function insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile = true, margin = 0,
     const fr = boxFaceFrame(face, w, h, d, y0), list = byFace.get(face) || [], t = ft(fr.n);
     // face minus the recess holes: split on every hole edge, keep the cells outside the holes and
     // greedy-merge them into rectangles (holes may touch the face border or each other)
-    const holes = list.filter((s) => s.depth > 0).map((s) => s.rect);
+    const cham = (s) => (s.depth > 0 && s.chamfer > 0 ? Math.min(s.chamfer, 0.9 * s.depth, 0.45 * Math.min(s.rect[2], s.rect[3])) : 0);
+    const holes = list.filter((s) => s.depth > 0).map((s) => { const c = cham(s), [u, v, pw, ph] = s.rect; return [u - c, v - c, pw + 2 * c, ph + 2 * c]; });
     if (!holes.length) {
       const P = [fr.at(m0, m0), fr.at(mu(fr), m0), fr.at(mu(fr), mv(fr)), fr.at(m0, mv(fr))];
       m.face(t, P, fr.n, uvFace(P, fr.n, t, tile), null, mode);
@@ -184,10 +188,15 @@ function insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile = true, margin = 0,
       m.face(pt, F, fr.n, ptile ? uvFace(F, fr.n, pt, true) : [[0, 0], [1, 0], [1, 1], [0, 1]], null, ptile ? 1 : 0);
       if (k < 0) { const B = [fr.at(u, v, 0), fr.at(u, v + ph, 0), fr.at(u + pw, v + ph, 0), fr.at(u + pw, v, 0)], nb = fr.n.map((x) => -x); m.face(t, B, nb, uvFace(B, nb, t, tile), null, mode); }
       // walls: recess walls face the panel centre, raised walls face away from it
-      const sg = k > 0 ? -1 : 1;
-      const edges = [[[u, v], [u + pw, v], fr.dn.map((x) => -x)], [[u + pw, v], [u + pw, v + ph], fr.r], [[u + pw, v + ph], [u, v + ph], fr.dn], [[u, v + ph], [u, v], fr.r.map((x) => -x)]];
-      for (const [[ua, va], [ub, vb], out] of edges) {
-        const W = [fr.at(ua, va, 0), fr.at(ub, vb, 0), fr.at(ub, vb, k), fr.at(ua, va, k)], n = out.map((x) => x * sg);
+      const sg = k > 0 ? -1 : 1, c = cham(s);
+      const edges = [[[u, v], [u + pw, v], fr.dn.map((x) => -x), [-1, -1], [1, -1]], [[u + pw, v], [u + pw, v + ph], fr.r, [1, -1], [1, 1]], [[u + pw, v + ph], [u, v + ph], fr.dn, [1, 1], [-1, 1]], [[u, v + ph], [u, v], fr.r.map((x) => -x), [-1, 1], [-1, -1]]];
+      for (const [[ua, va], [ub, vb], out, ga, gb] of edges) {
+        if (c > 0) { // the chamfered rim: from the grown rect on the face down to the rect at depth c
+          const R = [fr.at(ua + ga[0] * c, va + ga[1] * c, 0), fr.at(ub + gb[0] * c, vb + gb[1] * c, 0), fr.at(ub, vb, c), fr.at(ua, va, c)];
+          const nc = [0, 1, 2].map((q) => fr.n[q] - out[q]), l = Math.hypot(...nc), ncu = nc.map((x) => x / l);
+          m.face(st, R, ncu, uvFace(R, ncu, st, true), null, 1).edge = true;
+        }
+        const W = [fr.at(ua, va, c), fr.at(ub, vb, c), fr.at(ub, vb, k), fr.at(ua, va, k)], n = out.map((x) => x * sg);
         m.face(st, W, n, uvFace(W, n, st, true), null, 1).edge = true;
       }
     }
