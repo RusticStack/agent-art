@@ -14,7 +14,7 @@ export const RUNTIME_FILES = () => fs.readdirSync(RUNTIME_DIR).filter((f) => f.e
 const glowMargin = (e, nd) => { const g = e.glow === false ? 0 : e.glow ?? nd.theme.glow; return g ? Math.ceil(g * 12 * 2.6) + 2 : 2; };
 
 /** Static pieces of a document (panels, portrait frames, frames, rules, icons), one render each. */
-function pieces(nd, lay) {
+function pieces(nd, lay, skipped) {
   const out = new Map(); // key -> {key, doc, w, h, m, slice?, tint?, uses:[ids]}
   const S = lay.S;
   for (const n of lay.all) {
@@ -32,6 +32,7 @@ function pieces(nd, lay) {
     else if (n.type === 'rule') { el = { type: 'rule', size: [w, h] }; for (const k of ['color', 'line', 'dash', 'ends', 'end', 'glow']) if (e[k] !== undefined) el[k] = e[k]; }
     else if (n.type === 'icon') { el = { type: 'icon', icon: e.icon, size: w, color: '#ffffff', glow: false }; if (e.filled) el.filled = true; if (e.line !== undefined) el.line = e.line; tint = true; }
     if (!el) continue;
+    if (n.type !== 'panel' && n.type !== 'portrait' && Math.max(w, h) > 640) { skipped.push(n.id); continue; } // a screen-sized frame is cheaper to draw than to store
     const key0 = JSON.stringify(el), found = [...out.values()].find((p) => p.sig === key0);
     if (found) { found.uses.push(n.id); continue; }
     const m = n.type === 'icon' ? 1 : glowMargin(e, nd);
@@ -74,7 +75,7 @@ export function exportHud(engine, name, doc, a) {
   let atlasInfo = null;
   if (a.atlas !== false) {
     const lay = layoutDoc(nd, nd.canvas[0], nd.canvas[1]);
-    const ps = pieces(nd, lay);
+    const skipped = [], ps = pieces(nd, lay, skipped);
     if (ps.length) {
       const { list, W, H } = packShelf(ps);
       const H4 = Math.ceil(H / 4) * 4;
@@ -92,7 +93,7 @@ export function exportHud(engine, name, doc, a) {
       const aj = { version: 1, generator: 'agent-art art_hud', image: `${name}.atlas.png`, size: [W, H4], scale: 'pieces are drawn at canvas px (scale 1); scale them by the HUD scale S', note: 'a piece cell is w x h with the shape starting `inset` px inside; slice (when present) is the 9-slice border from the shape edge; tint:true pieces are white and meant to be tinted', pieces: meta, uses };
       write(`${name}.atlas.json`, JSON.stringify(aj, null, 1));
       layout.atlas = `${name}.atlas.json`;
-      atlasInfo = { image: `${name}.atlas.png`, size: `${W}x${H4}`, pieces: list.length, elements_covered: Object.keys(uses).length };
+      atlasInfo = { image: `${name}.atlas.png`, size: `${W}x${H4}`, pieces: list.length, elements_covered: Object.keys(uses).length, ...(skipped.length ? { skipped_large: skipped } : {}) };
     }
   }
   write(`${name}.hud.json`, JSON.stringify(layout, null, 1));
