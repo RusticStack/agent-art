@@ -1,6 +1,53 @@
 # W3 gaps, ops and handover
 
-## HANDOVER (read first)
+## HANDOVER W3c (read first; branch wp/W3c-blueprint-tools, merged next/3d and wp/V3c-target-look)
+
+Done (tools only, general, tested in test/w3c-stamps.test.js, help in art_help 3d section blueprint, format in
+the spec under "W3c additions"):
+- Stamps: blueprint.stamps (user stamps, "$param" expressions, d0 / d1), instances (at, rot, scale, mirror,
+  params, id_prefix, depth, material, layer, both, group, shade), repeat {n, step} | {along, n, orient}, and a
+  built-in library of 14 (bolt, vent, grille, rail, ribs, knurl, panel, hinge, cable, label, readout, ring,
+  spring, truss): src/model/stamps.js, expanded at the top of normBlueprint(). All produce geometry.
+- Geometry: revolve paths (true round parts and bores, chamfered profile, smooth with crease 50 or flat),
+  round = a real rounded rim (plate rim_segments), gap (seams), steps (raised plate steps), pocket (recess
+  with floor material); groups shared across views in one build_layers call.
+- Decals: op "decal" (fill, hazard pattern, stroke-font text, both faces read correctly, 6000 px/m, linear
+  filtered): src/model/bpdecal.js, part type bp_decal. Material wear (role wear 0..1): smudged faces, worn
+  bevels (plate wear).
+- from_image for photos: crop, flip, backdrop, select dark|light + threshold, keep, fill_holes_px, bands.
+- First person: documented wrapper (model part turned 180 degrees, grip at the origin). Not run through
+  art_fp sweep in this package.
+- Ops board: w3c-ops.mjs (every stamp). Kestrel pistol (original, ops test): w3c-pistol.mjs, 122 expanded
+  paths from 22 stamp instances + plain paths, 25.7k triangles, 3 build calls, request 11,130 chars
+  (blueprint 10,975 with stamps vs 38,604 as plain paths: 3.5x smaller), replies 1,053 chars.
+- Tool list growth: 0 (cap stays 46035 from V3c).
+
+NOT done (owner changed the test asset twice late in the package): the fidelity benchmark of the green LMG in
+low-poly-reference\csr22-lmg-green-lowpoly.jpg. Only a first trace was run (files under
+C:\dev-overflow\claude-tmp\w3c\benchmark\, never commit). Finding: the target is a 3/4 PERSPECTIVE photo of a
+dark object on a dark vignetted backdrop. Colour-distance and luma tracing merges the backdrop gradient into
+the silhouette and drops the dark grip and stock, and no orthographic side shape can be traced from it.
+Next agent: trace the flat side photo demeco-lmg-atv.jpg (Downloads\convert image\jpg) with crop, flip and
+keep:1 for the true side outline at about 1.1 m, then draw the inner layout by hand with stamps, build, and
+compare a look:"studio" render at the target's camera against the target image.
+
+Tool gaps found (for the next tool round, most important first):
+1. Cross-section shaping in build_layers: every side-view path is a slab of constant section (bevel or round
+   rim only). The targets' parts are faceted volumes: chamfered top edges, tapered sides, multi-plane
+   receivers. Needs a per-path section ({profile across depth: chamfer top/bottom by w, taper}) or a combination
+   with build_hull sections. This is the largest visible difference.
+2. from_image cannot separate a dark object from a dark gradient backdrop (needs edge or region-growing
+   segmentation from a seed point) and cannot use perspective photos.
+3. Decals sit only on flat faces at the host's top depth (or top step); not on revolved, rounded or chamfered
+   surfaces, and not projected across several parts.
+4. Wear is a tiling noise plus bevel tint; no curvature- or cavity-based edge wear, no AO-driven grime.
+5. Thin one-sided parts (depth proud of a face) must be placed by hand at the host's half width; a
+   "sit on host face" depth mode (depth:{on:"<path id>", h}) would remove most depth arithmetic.
+6. Cut windows: the pocket floor hides inner parts unless the cut depth reaches past them; a "through to the
+   inner parts" cut mode would help.
+7. Many materials (24 on the pistol): decals each have their own texture; an atlas of decals per model.
+
+## HANDOVER W3 (older)
 
 My context is well past 60 %, so I stopped after the ops and hand the hero blueprints to a fresh agent.
 
