@@ -178,6 +178,8 @@ export function orthoEdgeScore(view, T, S, frame, A, B, ref) {
 }
 export function edgeHint(e) {
   if (!e || (!e.model_px && !e.ref_px)) return 'no inner edges on either side';
+  if (!e.ref_px) return 'the reference has no inner lines (a plain silhouette): only the IoU counts';
+  if (!e.model_px) return 'the model has no visible inner creases: add the plates, recesses and grooves the reference shows';
   if (e.recall < 0.5) return 'many drawn / photographed inner lines have no model edge: add the plates, recesses and grooves there';
   if (e.precision < 0.5) return 'many model creases are not in the reference: soften or remove them';
   return 'the inner lines mostly agree';
