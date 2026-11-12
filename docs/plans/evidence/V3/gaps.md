@@ -237,3 +237,19 @@ Not done:
 - The Heron is not decimated in the shipped glb (wish 1).
 - Tern and Heron have no painted textures.
 - The interior of Kite, Tern and Heron is the cockpit only.
+
+## 9. Against the survey's priority list (`claude-tmp/research/3d-mcp-survey.md`)
+
+The V3 op names say nothing about sci-fi: facet, plate, holes, paint_zones. A Civilization-style building
+(stepped roof facets, timber plates, window holes, a coloured base zone) uses the same calls.
+
+| Survey item | State after V3 | Next step |
+|---|---|---|
+| 1. Multi-station loft along a spine | Existed (loft v2). `facet` adds its creased twin, with the stations given as z plus a half outline. | Allow `facet` stations along a bent spine (now z only). |
+| 2. Selector-based inset / extrude / bevel on faces | Partly: `facet.plates` and `facet.panels` select faces by station and point range, but only on facets. | A general `faces:{where:"top"\|"normal>0.7"\|"largest"}` selector feeding plate / inset / extrude on any part. This would retire most hand-placed plates (Kite wing plates). |
+| 3. Bevel plus custom normals | facet and plate faces are hard by default, and `crease` / `normals` exist. Plate chamfers are geometric. | Chamfer weights into face-weighted normals for plate rims. |
+| 4. Panel lines carried by trim strips | Done by hand here: painted plate textures with seams, world-tiled at 64 px/m. The breaks between plates are real gaps. | A `texture_kit` action plus seams aligned to each plate's own outline (UVs per plate, not world tiling). |
+| 5. Anchor and relation placement | Not done for facet / plate: every socket and plate point was computed in the scripts. This is the biggest token sink for a weak model. | Expose anchors on facet stations (`body.station2.chine`) and allow plate points given as anchors, so the engine does the arithmetic. |
+| 6. Spatial lint after create / update | Not done. The Sonnet trial would have caught its wing size from it ("ship_wing span measured from root_x"). | A short lint in the create reply: floating parts, parts buried more than 90 %, a gear contact not at y = 0, a canopy over solid with nothing seen inside. |
+| 10. Edit by id | Exists (update set by index or id). | Accept part names in `set`. |
+| 14. Consolidated vocabulary | The new ops reuse common names: `color`, `side`, `top`, `bottom`, `holes`, `mirror`. | Document facet span / strip as inclusive and say in the help that `frame` replaces the solid (glazing and frame are two parts). |
