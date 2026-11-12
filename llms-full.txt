@@ -574,7 +574,6 @@ Parameters:
 - floating (array of string|null): part names
 - kinds (array|null)
 - archetype (string)
-- detail (boolean)
 - choices (object)
 - seed (integer)
 
@@ -1543,7 +1542,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.
 DESIGN FROM AN ARCHETYPE (art_asset options / design / vary: a designed smooth model in a few calls; style:"smooth", metres; the pixel style has none):
 An archetype is a menu of design decisions (slots, options, numbers) with proportions and fit solved for you. Its output is an ordinary art_model model you edit freely: a starting point, never a finished asset.
-1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
+1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell; the weapons: art_help {topic:"3d", section:"weapons"}) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
    - REQUIRED slots (and language) are the design decisions. Leave one out and the seed picks it: the reply lists it under undecided with its options and says STARTING POINT. strict:true refuses instead.
    - free slots: the seed picks them unless you do (seed_picked in the reply). Optional slots take "none". Some options are sub-assemblies (a handheld's cell is a power_cell, plugged into a typed socket).
    - repeatable slots (vents, lights, modules): a count (2), one option ("drawer"), a list (["box","drawer","screen"], bottom to top) or {kind, count}.
@@ -1557,6 +1556,7 @@ An archetype is a menu of design decisions (slots, options, numbers) with propor
    - Reply: parts (names to edit, grouped by assembly: {"module3": "module3, module3_handle, module3_bolt (x6)"}; one physical form is one part, "(x6)" = one part with 6 copies), critique {score, verdict} (designs pass the geometry critique by construction), undecided (with palette and the module stack as defaults you may choose), seed_picked, adjusted, checks, sameness: "within 0.06 of your previous design X" (design distance 0..1: shape and layout, size-free; under 0.1 is the same design).
    EXTRA ARGUMENTS (not in the schema; design takes them, vary takes keep / count / replace):
    - strict:true refuses to let the seed pick a required choice (lists them instead).
+   - preview:true returns an image of the design (a 3/4 view; a weapon adds a first-person view). options takes detail:true: what each number and constraint means.
    - palette: {base, secondary, accent, marking, emissive, trim, glass, metal, dark, warning: "#rrggbb"} (any subset) or a scheme name ("ivory", "sand", "arctic", "navy", "graphite", "olive"); default neutral greys with one muted accent. The language decides which role each part gets; parts carry "@role" colours.
    - project:"<art_project name>": in a project with a 3D style (art_project style) the project's language is the default (your choices.language still wins for form, never for colour); every part is an "@role" colour the project resolves at build (no livery; a palette is not used; a new project style re-skins the design); its bevel character and material sets apply. The design is then fitted to the project's style limits: roles, accent and materials by repainting; triangles by lighter bevels; detail density by construction (one part per physical form) and by leaving out small surface details (bolts, lights, keys, ribs, latches, vents, labels, cables) or swapping a SEED pick for fewer, larger parts (rack feet -> runners), never your own choices. The reply's fit lists every repaint, part left out and swap; if the design still misses a limit (your own choices can keep too many small parts), critique says so and next names a step that works. The recipe stores the style revision and the fit.
    - replace:true: the name holds a hand-made model, or a design with hand edits since it was designed: without it the call refuses and names the edits (pick another name, or replace:true drops them). A design without edits is replaced silently.
@@ -1569,6 +1569,18 @@ Example, 4 calls (a scanner family):
   art_asset {action:"vary", name:"scanner", keep:["language","grip"], count:3}
 Then art_model {action:"preview", name:"scanner", renderer:"three"} to look, art_asset {action:"critique", name} after bigger edits.
 New archetypes (code, src/archetype/families): defineArchetype validates the whole definition and builds its example; testFamily(engine, id, {seeds, classes}) in src/archetype/testkit.js designs it over seeds x languages and critiques every class.
+WEAPONS FROM ARCHETYPES (art_asset design; class fp_weapon; metres, +z = forward out of the muzzle):
+Families: pistol, smg, rifle, shotgun, sniper, lmg, energy_rifle. options {archetype} lists each one's slots: receiver (slab|stepped|sloped|split), barrel (short|standard|long), muzzle, stock (solid|skeletal|folding|none), grip (raked|upright|ergo), magazine (box|curved|drum|cell|tube|pistol), layout (conventional|bullpup|grip_feed), sight (iron|reflex|holo|scope), underbarrel (grip|angled|light|bipod), handguard, feed (ballistic|energy). Ergonomics are solved for you: grip_hand, trigger_reach, length_of_pull, sight_line, mag_clear, support_reach, balance, overall_length.
+- Attachments are small archetypes (weapon_sight, weapon_muzzle, weapon_underbarrel, weapon_magazine) chosen in their slot; they take the gun's language and line. Swap one: design again with that slot changed, or vary with keep:[every other slot].
+- Lines (manufacturers): choices.line:"vanguard" (angular, hex cuts, full rails, accent selector) | "meridian" (rounded, round cuts, flush rails, accent charging handle) | "forgeworks" (industrial, rectangular cuts, segmented rails, accent magazine) | "halcyon" (sleek, slot cuts, flush rails, accent stripe). A project defines its own: art_project update {style:{lines:{<name>:{language, cut, rail, accent, bias?, prefer?}}}}. vary keep:["line"] keeps a maker's look; the seed changes the silhouette.
+- Sockets (every family, model space; look = the way it faces): muzzle (front of the bore or device, +z), sight (the eye point, +z), optic_rail (rail top, up), underbarrel (down), magazine (the well floor, along the magazine), grip_r and grip_l (the hands), stock_shoulder (the butt, -z), eject (the port, out right), charging_handle.
+- Moving parts are separate parts with a pivot (trigger, slide, bolt, charging_handle, magazine_*, bolt_handle, pump); the recipe's rig.moves gives each one's axis and travel or angle.
+- preview:true on design returns an image: a 3/4 view and a first-person view from behind the grip.
+Example, 4 calls (a rifle with an optic and a sibling):
+  art_asset {action:"options", archetype:"rifle"}
+  art_asset {action:"design", name:"ar1", archetype:"rifle", choices:{language:"angular", line:"vanguard", receiver:"stepped", stock:"solid", sight:"scope", magazine:"box"}, preview:true}
+  art_asset {action:"vary", name:"ar1", keep:["line", "sight", "magazine"], count:1}
+  art_model {action:"preview", name:"ar1_v1", renderer:"three"}
 
 ### Topic: materials
 
