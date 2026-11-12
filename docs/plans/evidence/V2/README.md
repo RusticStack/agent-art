@@ -16,7 +16,8 @@ All sheets are three.js previews. The studio sheets use the mid-grey backdrop.
 - `liveries.png`: one light fighter in the four style presets.
 - `pad-noon.png` and `pad-pink_dusk.png`: a hauler and a light fighter on a pad with the 1.8 m figure.
 - `cockpit-fp.png`: a first-person view from the pilot seat of a light fighter and a hauler.
-- `matrix.log`: the critique matrix (see below).
+- The critique matrix log is not committed, because `*.log` is git-ignored. It is in the scratch folder:
+  `C:\dev-overflow\claude-tmp\V2\mx_<role>.log`, with a copy in this folder as `matrix.log`.
 
 ## Honest assessment
 
