@@ -210,6 +210,25 @@ function checkPreview() {
   }
   if (raw > BUDGETS.previewRaw * KB) fail(`dist/preview ${kb(raw)} kB raw > ${BUDGETS.previewRaw} kB`);
   console.log(`preview bundle ${kb(raw)} / ${BUDGETS.previewRaw} kB raw`);
+  const files = Object.fromEntries(walk(PREVIEW).map((f) => [f, fs.readFileSync(path.join(PREVIEW, f), 'utf8')]));
+  const p = previewLoad(files);
+  for (const f of p.initial) if (PREVIEW_LAZY.some((re) => re.test(f))) fail(`dist/preview/${f} is loaded with the page: it must stay behind a dynamic import (web/preview/page.js)`);
+  console.log(`preview initial ${kb(p.initialBytes)} kB, lazy ${kb(p.lazyBytes)} kB raw (lazy: ${p.lazy.join(', ')})`);
+}
+/** INT3: chunks of dist/preview that only some jobs use (RL1 /stage: set / light / match / presentation). */
+export const PREVIEW_LAZY = [/^stage-/];
+/** INT3: what page.js loads up front (its static import closure) and what it fetches only on demand. files: {name: code}. */
+export function previewLoad(files, entry = 'page.js') {
+  const initial = new Set(), todo = [entry];
+  while (todo.length) {
+    const f = todo.pop();
+    if (initial.has(f) || files[f] === undefined) continue;
+    initial.add(f);
+    for (const s of staticImports(files[f])) todo.push(path.posix.normalize(path.posix.join(path.posix.dirname(f), s)));
+  }
+  const lazy = Object.keys(files).filter((f) => !initial.has(f)).sort();
+  const size = (L) => L.reduce((n, f) => n + Buffer.byteLength(files[f]), 0);
+  return { initial: [...initial].sort(), lazy, initialBytes: size([...initial]), lazyBytes: size(lazy) };
 }
 
 /**
