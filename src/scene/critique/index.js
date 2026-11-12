@@ -12,7 +12,8 @@
 // appears), and it is a designer's edit: a nudge bounded by the object's size (2 m or twice its size), a scale, a
 // jitter on a repeat, variants, an avoid on a scatter. Anything else is a worded suggestion.
 import { worldTriSet, meshTris } from '../geom.js';
-import { placeContext, meshData } from './context.js';
+import { placeContext, meshData, TC, nameClass } from './context.js';
+import { rootPartFacts } from './parts.js';
 import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palette } from './plan.js';
 import { mergedScene, viewContext, composition, sightlines, circulation } from './views.js';
 import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
@@ -48,11 +49,16 @@ export function byIntent(P, findings) {
   return findings;
 }
 /** The root parts of a built scene as a triangle set (scene coordinates), or null. */
-export function rootOf(built) {
+export function rootOf(built, upm = 32) {
   if (!built.mesh || !built.mesh.triangles) return null;
   const t = meshTris(built.mesh), sh = built.shift || [0, 0, 0];
   if (sh.some((v) => v)) for (let i = 0; i < t.length; i += 3) { t[i] -= sh[0]; t[i + 1] -= sh[1]; t[i + 2] -= sh[2]; }
-  return { ts: worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]), md: meshData(built.mesh) };
+  const ts = worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]), md = meshData(built.mesh);
+  // F2: what the root parts are (part types, sizes), so a place built as one model is judged by what is in it
+  const parts = rootPartFacts(built, ts.t, md.tcls, TC.emissive, upm, nameClass);
+  // (the light parts that have no triangles keep a light marker)
+  const lightMarkers = (built.markers || []).filter((k) => k.kind === 'light' && !k.instance && k.pos).map((k) => [k.pos[0] - sh[0], k.pos[2] - sh[2]]);
+  return { ts, md, parts, lightMarkers };
 }
 
 /**
@@ -64,7 +70,7 @@ export function rootOf(built) {
 export function placeCritique(env) {
   const t0 = performance.now();
   const { built, def } = env, S = built.scene;
-  const root = rootOf(built);
+  const root = rootOf(built, S.upm);
   const P = placeContext(S, def, root);
   const opts = { style: env.style || null, variants: env.variants };
   const findings = planFindings(P, opts);

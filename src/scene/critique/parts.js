@@ -1,0 +1,188 @@
+// Place critique, part 1b (package F2): what the PARTS of a model are. A plaza built as one art_model model (a platform,
+// paving, a fountain, planter beds with benches, trees and shrubs) has no placed objects, so the plan checks of plan.js
+// saw a bare deck. Here every root part of the scene is classified by its part type (plants, ground, architecture, kit
+// and generic parts by a class / tag / name, else by size), read from the faces' part index (face.pi) and the part's
+// triangles, and summed into the facts the checks count: seating, vegetation, water, lights, landmarks, levels and the
+// floor each part dresses. Paving and deck are a dressed floor finish (not objects); pools, channels and beds are
+// features (they dress the floor but are not clutter).
+//
+// Everything here reads the expanded scene's root mesh only, so a fix applied in memory (which changes placements, not
+// root parts) keeps the same facts.
+
+export const PLANT_PARTS = new Set(['tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant']);
+/** Plants that stand in the way at human height (a flower bed or grass does not). */
+const BODY_PLANTS = new Set(['tree', 'shrub', 'hedge', 'potted_plant']);
+const FLOOR_PARTS = new Set(['paving', 'deck', 'platform']);
+const STRUCTURE_PARTS = new Set(['canopy_roof', 'colonnade', 'glass_tower', 'curved_wall', 'arc_beam', 'vault', 'arch', 'pillar', 'column', 'truss', 'roof']);
+/** Categories that dress the floor around them (the used mask), and the ones that stand in the way (the solid mask). */
+export const USED_CATS = new Set(['plant', 'bed', 'water', 'fountain', 'seat', 'prop', 'light', 'railing']);
+export const SOLID_CATS = new Set(['seat', 'prop', 'light', 'railing']);
+
+const r2 = (v) => +(+v).toFixed(2);
+
+/** Part index of every triangle of a mesh in meshTris order (-1: none). */
+export function triParts(mesh) {
+  let n = 0;
+  for (const g of mesh.groups.values()) if (!g.overlay) n += g.idx.length / 3;
+  const out = new Int32Array(n).fill(-1);
+  let o = 0;
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    for (const f of g.faces || []) if (f.pi !== undefined && f.pi >= 0) for (let t = f.i / 3; t < (f.i + f.ic) / 3; t++) out[o + t] = f.pi;
+    o += g.idx.length / 3;
+  }
+  return out;
+}
+
+/**
+ * What a root part is. p = the part's stored fields, dim = {h, w, d} in metres, byName(text) -> a scale class row or
+ * undefined (the names and classes of context.js SCALE_CLASSES). -> {cat, plant?, seat?}
+ * cat: plant | floor | bed | water | fountain | railing | steps | structure | light | seat | prop | trim | detail
+ */
+export function classifyPart(p, dim, byName) {
+  const t = p.type;
+  if (PLANT_PARTS.has(t)) return { cat: 'plant', plant: t };
+  if (t === 'fountain') return { cat: 'fountain' };
+  if (t === 'pool' || t === 'channel') return { cat: 'water' };
+  if (t === 'planter_bed') return { cat: 'bed', seat: !!p.bench };
+  if (FLOOR_PARTS.has(t)) return { cat: 'floor' };
+  if (t === 'railing' || t === 'balustrade') return { cat: 'railing' };
+  if (t === 'kerb') return { cat: 'trim' };
+  if (t === 'ramp_path' || t === 'stair_path' || t === 'stairs' || t === 'catwalk') return { cat: 'steps' };
+  if (STRUCTURE_PARTS.has(t)) return { cat: 'structure' };
+  if (t === 'light' || t === 'neon') return { cat: 'light' };
+  if (t === 'decal' || t === 'god_ray' || t === 'fog_card' || t === 'marker') return { cat: 'detail' };
+  // kit and generic parts: a class or tag, else the name, else the size
+  const sc = byName(`${p.class ?? ''} ${p.tag ?? ''} ${p.name ?? ''}`);
+  if (sc) {
+    const c = sc[0];
+    if (c === 'bench') return { cat: 'seat', seat: true };
+    if (c === 'lamp') return { cat: 'light' };
+    if (c === 'railing') return { cat: 'railing' };
+    if (c === 'planter') return { cat: 'bed', seat: false };
+    if (['tree', 'shrub', 'hedge'].includes(c)) return { cat: 'plant', plant: c };
+    if (c === 'flower') return { cat: 'plant', plant: 'flower_bed' };
+    if (c === 'canopy') return { cat: 'structure' };
+    if (c === 'figure') return { cat: 'detail' };
+    if (['table', 'kiosk', 'sign', 'crate', 'bin', 'bollard', 'door'].includes(c)) return { cat: 'prop' };
+  }
+  if (Math.max(dim.h, dim.w, dim.d) < 0.4) return { cat: 'detail' };
+  if (dim.h < 0.6 && dim.w * dim.d >= 12) return { cat: 'floor' };
+  if (dim.h >= 3 || dim.w * dim.d >= 9) return { cat: 'structure' };
+  return { cat: 'prop' };
+}
+
+/**
+ * The root parts of a built scene: [{i, type, name, spec, cat, plant?, seat, light, tris (Int32Array of triangle
+ * numbers in meshTris order), box (scene units), h, w, d (metres), copies, area (m2 of triangles)}].
+ * tris9 = the root triangles in scene coordinates (9 numbers each, internal units), tcls/emissive = the triangle class
+ * array of context.js meshData and the code of an emissive triangle.
+ */
+export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
+  const parts = built.def && built.def.parts;
+  if (!parts || !built.mesh) return [];
+  const pidx = triParts(built.mesh);
+  if (pidx.length * 9 !== tris9.length) return [];
+  const per = new Map();
+  for (let t = 0; t < pidx.length; t++) { const i = pidx[t]; if (i < 0) continue; let l = per.get(i); if (!l) per.set(i, (l = [])); l.push(t); }
+  const rec = new Map((built.parts || []).map((r) => [r.i, r]));
+  const out = [];
+  for (const [i, list] of [...per].sort((a, b) => a[0] - b[0])) {
+    const p = parts[i];
+    if (!p || !p.type || p.hidden) continue;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    let area = 0, em = 0;
+    for (const t of list) {
+      const o = t * 9;
+      for (let k = 0; k < 9; k += 3) for (let q = 0; q < 3; q++) { const v = tris9[o + k + q]; if (v < min[q]) min[q] = v; if (v > max[q]) max[q] = v; }
+      const ux = tris9[o + 3] - tris9[o], uy = tris9[o + 4] - tris9[o + 1], uz = tris9[o + 5] - tris9[o + 2], vx = tris9[o + 6] - tris9[o], vy = tris9[o + 7] - tris9[o + 1], vz = tris9[o + 8] - tris9[o + 2];
+      const a = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+      area += a; if (tcls && tcls[t] === emissive) em += a;
+    }
+    const dim = { h: (max[1] - min[1]) / upm, w: (max[0] - min[0]) / upm, d: (max[2] - min[2]) / upm };
+    const c = classifyPart(p, dim, byName);
+    const copies = rec.get(i)?.copies ?? 1;
+    // a light: a light part, or a part with a share of emissive surface that is not a glowing building
+    const light = c.cat === 'light' || (area > 0 && em / area >= 0.02 && dim.h < 12 && dim.w * dim.d < 400);
+    out.push({ i, type: p.type, name: p.name !== undefined ? String(p.name) : `${p.type} ${i}`, spec: p, ...c, seat: !!c.seat, light, tris: Int32Array.from(list), box: { min, max }, h: r2(dim.h), w: r2(dim.w), d: r2(dim.d), copies, area: area / (upm * upm) });
+  }
+  return out;
+}
+
+// ---------- the place facts of the parts ----------
+/** Unique plan cells (ints) that triangles `ids` of the triangle array t touch, sampled at half a cell. */
+function sampleCells(t, ids, F) {
+  const h0 = F.c / 2, seen = new Set();
+  for (const k of ids) {
+    const o = k * 9;
+    const L = Math.max(Math.hypot(t[o + 3] - t[o], t[o + 4] - t[o + 1], t[o + 5] - t[o + 2]), Math.hypot(t[o + 6] - t[o], t[o + 7] - t[o + 1], t[o + 8] - t[o + 2]), Math.hypot(t[o + 6] - t[o + 3], t[o + 7] - t[o + 4], t[o + 8] - t[o + 5]));
+    const n = Math.max(1, Math.min(40, Math.ceil(L / h0)));
+    for (let a = 0; a <= n; a++) for (let b = 0; b <= n - a; b++) {
+      const u = a / n, v = b / n, w = 1 - u - v;
+      const i = Math.floor((t[o] * w + t[o + 3] * u + t[o + 6] * v - F.x0) / F.c), j = Math.floor((t[o + 2] * w + t[o + 5] * u + t[o + 8] * v - F.z0) / F.c);
+      if (i >= 0 && j >= 0 && i < F.nx && j < F.nz) seen.add(j * F.nx + i);
+    }
+  }
+  return Int32Array.from(seen);
+}
+export const isBodyPlant = (x) => x.cat === 'plant' && BODY_PLANTS.has(x.plant);
+/** A short key for the kind of thing a part is (the variety count). */
+function kindKey(x) {
+  if (x.plant) return x.plant;
+  if (x.cat === 'bed') return 'planter_bed';
+  if (x.cat === 'fountain' || x.cat === 'water') return x.type;
+  if (x.cat === 'seat') return 'bench';
+  if (x.cat === 'light') return 'lamp';
+  return String(x.name).replace(/[\s_.-]*\d+$/, '').toLowerCase() || x.type;
+}
+
+/**
+ * The facts of the root parts for the plan checks: P.rp = {list (all parts), feats (parts that dress the floor), cellsOf(x)
+ * (plan cells a part covers), seats, vegM2, water, lights [[x, z]], landmarks, levels (heights), kinds (Set), items
+ * [{size, h, kind}] (m), props}. Needs P.floor.
+ */
+export function partsContext(P) {
+  const R = P.root, list = (R && R.parts) || [];
+  const { upm, floor: F } = P;
+  const rp = { list, feats: [], cellsOf: () => new Int32Array(0), seats: 0, vegM2: 0, water: 0, lights: [], landmarks: [], levels: [], kinds: new Set(), items: [], props: false };
+  if (!list.length || !R.ts) return rp;
+  const t = R.ts.t, sig = `${F.x0}|${F.z0}|${F.c}|${F.nx}|${F.nz}`;
+  const cache = (R._cov ||= new Map());
+  let G = cache.get(sig);
+  if (!G) cache.set(sig, (G = new Map()));
+  rp.cellsOf = (x) => { let c = G.get(x.i); if (!c) G.set(x.i, (c = sampleCells(t, x.tris, F))); return c; };
+  const cm2 = (F.c * F.c) / (upm * upm), centre = (x) => [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2];
+  const vegCells = new Set(), ys = [];
+  for (const x of list) {
+    if (x.cat === 'floor' || x.cat === 'steps') {
+      // the levels of the floor parts: tops of at least 6 m2 of up-facing surface (0.1 m bins); a stair run reaches its top
+      if (x.cat === 'steps') { if (x.box.max[1] - x.box.min[1] >= 0.5 * upm) ys.push(x.box.max[1]); continue; }
+      const bins = new Map();
+      for (const k of x.tris) {
+        const o = k * 9, ux = t[o + 3] - t[o], uy = t[o + 4] - t[o + 1], uz = t[o + 5] - t[o + 2], vx = t[o + 6] - t[o], vy = t[o + 7] - t[o + 1], vz = t[o + 8] - t[o + 2];
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, L = Math.hypot(nx, ny, nz);
+        if (!L || ny / L < 0.85) continue;
+        const key = Math.round((t[o + 1] + t[o + 4] + t[o + 7]) / 3 / (0.1 * upm));
+        bins.set(key, (bins.get(key) || 0) + L / 2);
+      }
+      for (const [key, a] of bins) if (a / (upm * upm) >= 6) ys.push(key * 0.1 * upm);
+      continue;
+    }
+    if (!USED_CATS.has(x.cat)) continue;
+    rp.feats.push(x);
+    rp.kinds.add(kindKey(x));
+    if (x.seat) { rp.seats++; if (x.cat === 'bed') rp.kinds.add('bench'); }
+    if (x.cat === 'plant') for (const q of rp.cellsOf(x)) vegCells.add(q);
+    if (x.cat === 'water' || x.cat === 'fountain') rp.water++;
+    if (x.cat === 'fountain' || x.cat === 'bed' || x.cat === 'prop' || x.cat === 'seat') rp.props = true;
+    if (x.light && x.type !== 'light') rp.lights.push(centre(x));
+    const flat = x.cat === 'water' || x.cat === 'bed' || x.type === 'flower_bed' || x.type === 'grass';
+    rp.items.push({ size: flat || x.copies > 1 ? x.h : Math.max(x.h, x.w, x.d), h: x.h, kind: x.cat === 'plant' ? 'vegetation' : 'prop' });
+    if (x.cat === 'fountain') rp.landmarks.push({ name: x.name, x: centre(x)[0], z: centre(x)[1], top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: '(root part)', part: true });
+  }
+  // lights of light parts: their markers (a light part without a bulb has no triangles)
+  for (const k of R.lightMarkers || []) rp.lights.push(k);
+  rp.vegM2 = vegCells.size * cm2;
+  rp.levels = ys.sort((a, b) => a - b);
+  return rp;
+}

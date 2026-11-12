@@ -1,0 +1,79 @@
+// F2: review follow-ups, second batch. One section per item.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+
+const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-f2-'));
+const rd = (f) => JSON.parse(fs.readFileSync(path.join(REPO, f), 'utf8'));
+const critiqueAll = (e, name) => {
+  const r = e.run('asset_critique', { name });
+  const all = [...(r.findings || [])];
+  for (let p = r; p.more;) { p = e.run('asset_critique', { name, offset: all.length }); all.push(...p.findings); }
+  return { r, all };
+};
+
+// ---------- item 1: the place critique sees inside a model ----------
+const PLAZA = 'docs/plans/evidence/E3/defs/plaza.json';
+/** The E3 plaza as one model (all parts at the root) and as a scene of placed models. */
+function plazas(e) {
+  const { action: _a, ...d } = rd(PLAZA);
+  e.run('model_create', { ...d, name: 'plaza_one', overwrite: true });
+  const byName = (n) => d.parts.find((p) => p.name === n);
+  const strip = (p) => { const { at: _at, name: _n, ...q } = p; return q; };
+  const mk = (name, parts) => e.run('model_create', { name, style: 'smooth', class: 'prop', overwrite: true, parts });
+  mk('pz_ground', [byName('deck'), byName('paving'), byName('rill'), byName('dais')].map(({ at, ...q }) => (q.type === 'deck' ? { ...q, at } : q)));
+  mk('pz_fountain', [{ ...strip(byName('fountain')), at: [0, 0, 0] }]);
+  mk('pz_bed_n', [{ ...strip(byName('bed_n')), at: [0, 0, 0] }]);
+  mk('pz_bed_s', [{ ...strip(byName('bed_s')), at: [0, 0, 0] }]);
+  mk('pz_tree', [{ type: 'tree', kind: 'blossom', h: 3.6, seed: 2 }]);
+  mk('pz_shrub', [{ type: 'shrub', h: 0.8, seed: 1 }]);
+  const placed = d.parts.filter((p) => p.type === 'tree' || p.type === 'shrub').map((p) => ({ type: 'model', model: p.type === 'tree' ? 'pz_tree' : 'pz_shrub', name: p.name, at: [p.at[0], p.at[2]], float: true }));
+  e.run('model_create', {
+    name: 'plaza_placed', style: 'smooth', class: 'structure', overwrite: true, scene: { intent: 'plaza', ground: 'ground' },
+    parts: [{ type: 'model', model: 'pz_ground', name: 'ground' }, { type: 'model', model: 'pz_fountain', name: 'fountain', at: [0, 0] }, { type: 'model', model: 'pz_bed_n', name: 'bed_n', at: [0, 0] }, { type: 'model', model: 'pz_bed_s', name: 'bed_s', at: [0, 0] }, ...placed],
+  });
+}
+
+test('F2.1 a plaza built as ONE model is judged by what is in it, and scores like the same plaza placed as models', () => {
+  const e = new Engine({ home: tmp() });
+  plazas(e);
+  const one = critiqueAll(e, 'plaza_one'), placed = critiqueAll(e, 'plaza_placed');
+  assert.equal(one.r.kind, 'place');
+  // it was 45-46 "a bare test deck, not a place yet ... nothing at human scale ... flat"
+  assert.ok(!one.all.some((f) => /bare test deck|nothing at human scale|^flat/.test(f.message)), one.all.map((f) => f.message).join(' | '));
+  const m = one.r.measures;
+  assert.ok(m.used > 0.3 && m.vegetation > 0.02 && m.dressing >= 3 && m.landmarks >= 1 && m.kinds >= 6, JSON.stringify(m));
+  assert.ok(one.r.score >= 75, `one-model plaza ${one.r.score}`);
+  assert.ok(Math.abs(one.r.score - placed.r.score) <= 5, `one model ${one.r.score} vs placed ${placed.r.score}`);
+  // the facts it found: seating (beds with a bench), vegetation, a fountain landmark, no lights (so it says so)
+  assert.ok(one.all.some((f) => /no lights/.test(f.message)), 'honest about the missing lights');
+  assert.ok(!one.all.some((f) => /no seating/.test(f.message)));
+  // a pool and beds are features, not clutter
+  assert.ok(m.solid < 0.1 && !one.all.some((f) => f.check === 'layout' && /cluttered/.test(f.message)), JSON.stringify(m));
+});
+
+test('F2.1 a bare one-model deck is still a bare deck; lights count; art_asset critique on a non-scene structure says how to get the place critique', () => {
+  const e = new Engine({ home: tmp() });
+  const bare = { name: 'bare_one', style: 'smooth', class: 'structure', overwrite: true, scene: { intent: 'plaza' }, parts: [{ type: 'platform', name: 'deck', shape: 'circle', r: 20, thickness: 0.8, depth: 9 }, { type: 'paving', name: 'paving', shape: 'circle', r: 20, pattern: 'rings', pitch: 2 }] };
+  e.run('model_create', bare);
+  assert.ok(critiqueAll(e, 'bare_one').all.some((f) => /bare test deck|nothing at human scale/.test(f.message)), 'paving and a platform alone are not a dressed place');
+  // lamps as light parts count as light sources
+  e.run('model_create', { ...bare, name: 'lit_one', parts: [...bare.parts, { type: 'light', name: 'lamp_a', at: [4, 3, 0], color: '#ffd9a0' }, { type: 'light', name: 'lamp_b', at: [-4, 3, 0], color: '#ffd9a0' }] });
+  assert.ok(critiqueAll(e, 'lit_one').r.measures.lights >= 2, JSON.stringify(critiqueAll(e, 'lit_one').r.measures));
+  // a non-scene structure with walk areas: the model critique plus the way to the place critique
+  const { action: _a, scene: _s, ...d } = rd(PLAZA);
+  e.run('model_create', { ...d, name: 'plaza_ns', overwrite: true });
+  const r = e.run('asset_critique', { name: 'plaza_ns' });
+  assert.notEqual(r.kind, 'place');
+  assert.match(r.place, /scene:\{intent:"plaza"\}/);
+  assert.match(r.next, /judge it as a place too/);
+  e.run('model_update', { name: 'plaza_ns', scene: { intent: 'plaza' } });
+  assert.equal(e.run('asset_critique', { name: 'plaza_ns' }).kind, 'place');
+  // an ordinary prop gets no such line
+  e.run('model_create', { name: 'crate_f2', style: 'smooth', class: 'prop', overwrite: true, parts: [{ type: 'box', size: [0.6, 0.6, 0.6], at: [0, 0.3, 0] }] });
+  assert.equal(e.run('asset_critique', { name: 'crate_f2' }).place, undefined);
+});
