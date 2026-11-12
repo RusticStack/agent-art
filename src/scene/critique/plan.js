@@ -474,6 +474,22 @@ export function scale(P) {
     out.push({ check: 'scale', kind: 'scale', key: `scale|${x.model}|${g.s.toFixed(3)}`, severity: off > 1.25 ? 'warning' : 'info', at: [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2], measure: { class: cls, [`${how}_m`]: r2(v), range_m: [lo, hi] },
       message: `${x.model} (${cls}${g.list.length > 1 ? `, ${g.list.length} placed` : ''}): ${SCALE_WORDS[how]} ${r2(v)} m, a ${cls} is ${lo}-${hi} m next to the 1.8 m figure`, cands, suggest: `scale the placements by ${r2(kk)}, or fix the ${x.model} model itself` });
   }
+  // F2: root parts that claim to be something (a name, class or tag, a fountain, a pool, a plant part) at the wrong size do not
+  // count as that thing (parts.js); they are reported here, once per name stem
+  const seen = new Set();
+  for (const x of (P.rp && P.rp.list) || []) {
+    const q = x.issue;
+    if (!q) continue;
+    const stem = `${q.cls}|${String(x.name).replace(/[\s_.-]*\d+$/, '')}`;
+    if (seen.has(stem)) continue;
+    seen.add(stem);
+    const unit = q.unit || 'm', off = q.hi && q.v > q.hi ? q.v / q.hi : q.v > 0 ? q.lo / q.v : 99;
+    const fmt = (v) => (unit === 'm' && v < 1 ? `${Math.round(v * 100)} cm` : `${r2(v)} ${unit}`);
+    out.push({ check: 'scale', kind: 'scale', key: `scale|part|${stem}`, severity: off > 1.25 ? 'warning' : 'info', at: [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2],
+      measure: { class: q.cls, [`${q.what}_${unit}`]: q.v, range: q.hi ? [q.lo, q.hi] : [q.lo, null], part: x.name },
+      message: `${x.name} (${x.type}): ${q.cls === x.type || q.cls === 'planter' || q.what === 'footprint' ? '' : `named ${q.cls} but `}${q.what} ${fmt(q.v)}; ${q.hi ? `a ${q.cls} is ${q.lo}-${q.hi} m` : `a ${q.cls} is at least ${fmt(q.lo)}`}. It does not count as a ${q.cls}`,
+      cands: [], suggest: `resize ${x.name} to a real ${q.cls} (${q.what} ${q.hi ? `${q.lo}-${q.hi} m` : `${fmt(q.lo)} or more`}), or rename it` });
+  }
   // scattered models (trees, shrubs) by their size and the scatter's scale range
   for (const sc of P.scat) {
     for (const mm of sc.models) {

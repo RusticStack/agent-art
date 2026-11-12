@@ -41,10 +41,12 @@ export function triParts(mesh) {
  */
 export function classifyPart(p, dim, byName) {
   const t = p.type;
-  if (PLANT_PARTS.has(t)) return { cat: 'plant', plant: t };
-  if (t === 'fountain') return { cat: 'fountain' };
-  if (t === 'pool' || t === 'channel') return { cat: 'water' };
-  if (t === 'planter_bed') return { cat: 'bed', seat: !!p.bench };
+  if (PLANT_PARTS.has(t)) return plantOk(t, dim) ? { cat: 'plant', plant: t } : { cat: 'detail', issue: { cls: t, what: 'height', v: r2(dim.h), lo: PLANT_MIN_H[t] } };
+  const foot = dim.w * dim.d;
+  // a feature of a place has a size of one: a 2 m fountain, a 30 cm bed or a pool under 2 m2 is a detail (the scale check says so)
+  if (t === 'fountain') return foot >= MIN_FOUNTAIN_M2 ? { cat: 'fountain' } : { cat: 'detail', issue: { cls: 'fountain', what: 'footprint', v: r2(foot), lo: MIN_FOUNTAIN_M2, unit: 'm2' } };
+  if (t === 'pool' || t === 'channel') return foot >= MIN_POOL_M2 ? { cat: 'water' } : { cat: 'detail', issue: { cls: t, what: 'footprint', v: r2(foot), lo: MIN_POOL_M2, unit: 'm2' } };
+  if (t === 'planter_bed') return foot >= MIN_BED_M2 ? { cat: 'bed', seat: !!p.bench } : { cat: 'detail', issue: { cls: 'planter', what: 'footprint', v: r2(foot), lo: MIN_BED_M2, unit: 'm2' } };
   if (FLOOR_PARTS.has(t)) return { cat: 'floor' };
   if (t === 'railing' || t === 'balustrade') return { cat: 'railing' };
   if (t === 'kerb') return { cat: 'trim' };
@@ -54,7 +56,11 @@ export function classifyPart(p, dim, byName) {
   if (t === 'decal' || t === 'god_ray' || t === 'fog_card' || t === 'marker') return { cat: 'detail' };
   // kit and generic parts: a class or tag, else the name, else the size
   const sc = byName(`${p.class ?? ''} ${p.tag ?? ''} ${p.name ?? ''}`);
-  if (sc) {
+  let issue = null;
+  if (sc && !sizeFits(sc, dim)) {
+    // a name, class or tag is a claim: it counts only at the size of that thing (SCALE_CLASSES), else it is reported under the scale check
+    if (STRONG.has(sc[0])) issue = { cls: sc[0], ...sizeIssue(sc, dim) };
+  } else if (sc) {
     const c = sc[0];
     if (c === 'bench') return { cat: 'seat', seat: true };
     if (c === 'lamp') return { cat: 'light' };
@@ -66,10 +72,36 @@ export function classifyPart(p, dim, byName) {
     if (c === 'figure') return { cat: 'detail' };
     if (['table', 'kiosk', 'sign', 'crate', 'bin', 'bollard', 'door'].includes(c)) return { cat: 'prop' };
   }
-  if (Math.max(dim.h, dim.w, dim.d) < 0.4) return { cat: 'detail' };
-  if (dim.h < 0.6 && dim.w * dim.d >= 12) return { cat: 'floor' };
-  if (dim.h >= 3 || dim.w * dim.d >= 9) return { cat: 'structure' };
-  return { cat: 'prop' };
+  const by = (cat) => ({ cat, ...(issue ? { issue } : {}) });
+  if (Math.max(dim.h, dim.w, dim.d) < 0.4) return by('detail');
+  if (dim.h < 0.6 && dim.w * dim.d >= 12) return by('floor');
+  if (dim.h >= 3 || dim.w * dim.d >= 9) return by('structure');
+  return by('prop');
+}
+
+/** Least footprints (m2) of a fountain, a pool or channel and a planter bed before they are features of a place. */
+export const MIN_FOUNTAIN_M2 = 5, MIN_POOL_M2 = 2, MIN_BED_M2 = 0.5;
+/** The least height of a typed plant part (80% of the SCALE_CLASSES minimum). */
+const PLANT_MIN_H = { tree: 2, shrub: 0.24, hedge: 0.32, potted_plant: 0.24, flower_bed: 0, grass: 0 };
+const plantOk = (t, dim) => dim.h >= (PLANT_MIN_H[t] ?? 0);
+/** Classes whose misfit is reported (the rest only fail to count: a part called "board" or "info" is often something else). */
+const STRONG = new Set(['bench', 'lamp', 'tree', 'shrub', 'hedge', 'planter', 'railing', 'canopy', 'kiosk', 'table']);
+/** The least plan size (m, the longer side) of each class: a bench is a seat length, a tree has a crown. */
+const MIN_PLAN = { bench: 0.8, table: 0.5, tree: 0.8, shrub: 0.3, hedge: 1, railing: 1, planter: 0.4, flower: 0.3, canopy: 2, kiosk: 0.8, crate: 0.2, bin: 0.2, sign: 0.2, door: 0.6 };
+/** The height band of a class as a part's whole height: a bench with a back rest, a table top, a canopy with its roof; 10% slack. */
+function band(sc) {
+  const [, , how, [lo, hi]] = sc;
+  return how === 'seat' ? [lo * 0.9, 1.5] : how === 'top' ? [lo * 0.9, hi * 1.1] : how === 'clear' ? [lo * 0.9, hi * 1.4] : [lo * 0.9, hi * 1.1];
+}
+function sizeFits(sc, dim) {
+  const [lo, hi] = band(sc);
+  return dim.h >= lo && dim.h <= hi && Math.max(dim.w, dim.d) >= (MIN_PLAN[sc[0]] ?? 0);
+}
+function sizeIssue(sc, dim) {
+  const [lo, hi] = band(sc), plan = Math.max(dim.w, dim.d);
+  if (dim.h < lo) return { what: 'height', v: r2(dim.h), lo: r2(sc[3][0]), hi: sc[3][1] };
+  if (dim.h > hi) return { what: 'height', v: r2(dim.h), lo: r2(sc[3][0]), hi: sc[3][1] };
+  return { what: 'length', v: r2(plan), lo: MIN_PLAN[sc[0]], hi: null };
 }
 
 /**
@@ -103,7 +135,8 @@ export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
     const c = classifyPart(p, dim, byName);
     const copies = rec.get(i)?.copies ?? 1;
     // a light: a light part, or a part with a share of emissive surface that is not a glowing building
-    const light = c.cat === 'light' || (area > 0 && em / area >= 0.02 && dim.h < 12 && dim.w * dim.d < 400);
+    // (a speck of emissive paint is not a light: 0.05 m2 of glowing surface at least)
+    const light = c.cat === 'light' || (area > 0 && em / area >= 0.02 && em / (upm * upm) >= 0.05 && dim.h < 12 && dim.w * dim.d < 400);
     out.push({ i, type: p.type, name: p.name !== undefined ? String(p.name) : `${p.type} ${i}`, spec: p, ...c, seat: !!c.seat, light, tris: Int32Array.from(list), box: { min, max }, h: r2(dim.h), w: r2(dim.w), d: r2(dim.d), copies, area: area / (upm * upm) });
   }
   return out;
@@ -151,7 +184,10 @@ export function partsContext(P) {
   let G = cache.get(sig);
   if (!G) cache.set(sig, (G = new Map()));
   rp.cellsOf = (x) => { let c = G.get(x.i); if (!c) G.set(x.i, (c = sampleCells(t, x.tris, F))); return c; };
-  const cm2 = (F.c * F.c) / (upm * upm), centre = (x) => [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2];
+  const cm2 = (F.c * F.c) / (upm * upm);
+  let nfl = 0;
+  for (let q = 0; q < F.floor.length; q++) if (!Number.isNaN(F.floor[q])) nfl++;
+  const floorM2 = nfl * cm2, centre = (x) => [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2];
   const vegCells = new Set(), ys = [];
   for (const x of list) {
     if (x.cat === 'floor' || x.cat === 'steps') {
@@ -178,7 +214,8 @@ export function partsContext(P) {
     if (x.light && x.type !== 'light') rp.lights.push(centre(x));
     const flat = x.cat === 'water' || x.cat === 'bed' || x.type === 'flower_bed' || x.type === 'grass';
     rp.items.push({ size: flat || x.copies > 1 ? x.h : Math.max(x.h, x.w, x.d), h: x.h, kind: x.cat === 'plant' ? 'vegetation' : 'prop' });
-    if (x.cat === 'fountain') rp.landmarks.push({ name: x.name, x: centre(x)[0], z: centre(x)[1], top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: '(root part)', part: true });
+    // (a landmark is big for its place: a footprint of 12 m2 and 0.8% of the floor at least)
+    if (x.cat === 'fountain' && x.w * x.d >= Math.max(12, 0.008 * floorM2)) rp.landmarks.push({ name: x.name, x: centre(x)[0], z: centre(x)[1], top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: '(root part)', part: true });
   }
   // lights of light parts: their markers (a light part without a bulb has no triangles)
   for (const k of R.lightMarkers || []) rp.lights.push(k);

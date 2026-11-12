@@ -127,6 +127,38 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
   assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
 });
 
+// ---------- A: a name is a claim, checked against the size of the thing ----------
+test('F2.A names, classes and tiny typed parts do not count as dressing: the gamed bare deck scores at the bare level, real parts of the same names count', () => {
+  const e = new Engine({ home: tmp() });
+  const { action: _a, ...plaza } = rd(PLAZA);
+  const deck = plaza.parts.find((p) => p.name === 'deck'), paving = plaza.parts.find((p) => p.name === 'paving');
+  const S = { style: 'smooth', class: 'structure', overwrite: true, scene: { intent: 'plaza' } };
+  const make = (name, extra) => { e.run('model_create', { name, ...S, parts: [deck, paving, ...extra] }); return critiqueAll(e, name); };
+  const bare = make('a_bare', []);
+  const gamed = make('a_gamed', [
+    { type: 'box', name: 'bench', w: 0.02, h: 0.02, d: 0.02, at: [5, 0.05, 5], color: '#888888' },
+    { type: 'box', name: 'glow', w: 0.02, h: 0.02, d: 0.02, at: [-5, 0.05, 5], color: '#ffffff', emissive: 1 },
+    { type: 'box', name: 'x', class: 'lamp', w: 0.3, h: 0.3, d: 0.3, at: [-5, 0.05, -5], color: '#999999' },
+    { type: 'fountain', name: 'f', r: 1.0, tiers: 1, jets: 1, at: [0, 0.03, 0] },
+    { type: 'box', name: 'tree', w: 0.1, h: 0.1, d: 0.1, at: [8, 0.05, 0] },
+  ]);
+  assert.ok(gamed.r.score <= bare.r.score, `gamed ${gamed.r.score} vs bare ${bare.r.score}`);
+  const ids = (c) => c.all.map((f) => f.message);
+  assert.ok(ids(gamed).some((m) => /nothing at human scale/.test(m)), 'still undressed');
+  assert.ok(ids(gamed).some((m) => /no plants at all/.test(m)), 'still no plants');
+  assert.ok(ids(gamed).some((m) => /no landmark/.test(m)), 'no landmark from a 2 m fountain');
+  for (const re of [/bench \(box\): named bench but height 2 cm/, /x \(box\): named lamp but height 30 cm/, /tree \(box\): named tree but height 10 cm/, /f \(fountain\): footprint 4 m2/]) assert.ok(ids(gamed).some((m) => re.test(m)), `${re}: ${ids(gamed).filter((m) => /counts|does not count/.test(m)).join(' | ')}`);
+  // the same names at real sizes count
+  const real = make('a_real', [
+    { type: 'box', name: 'bench', w: 1.6, h: 0.45, d: 0.5, at: [5, 0.225, 5], color: '#888888' },
+    { type: 'box', name: 'lamp', w: 0.2, h: 4, d: 0.2, at: [-5, 2, 5], color: '#999999' },
+    { type: 'box', name: 'tree', w: 1.5, h: 4, d: 1.5, at: [8, 2, 0], color: '#3c7a3c' },
+  ]);
+  assert.ok(!ids(real).some((m) => /nothing at human scale|no plants at all/.test(m)), ids(real).join(' | '));
+  assert.ok(real.r.score > gamed.r.score + 5, `real ${real.r.score} vs gamed ${gamed.r.score}`);
+  assert.ok(!real.all.some((f) => f.check === 'scale'), 'no scale finding for real sizes');
+});
+
 // ---------- item 6: the fine pattern of a paving plate ----------
 test('F2.6 a large paving plate carries a fine sett pattern: a mean-true tiling texture, a darker joint, the same triangles, still a paving plate; small plates and the pixel style are unchanged', () => {
   const e = new Engine({ home: tmp() });
