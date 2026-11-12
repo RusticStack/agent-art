@@ -64,13 +64,13 @@ export const BLUEPRINT_OPS = {
       const rep = withPlan(validate(bp), bp);
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
-      if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? (bp.plan ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
+      if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
       const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep };
-      const nextBuild = bp.plan ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
+      const nextBuild = (bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then ${bp.plan ? `build_place {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
+      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);

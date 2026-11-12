@@ -12,6 +12,7 @@ import { textPixels } from '../structures.js';
 import { encodePNG } from '../png.js';
 import { pieceOf, modelNameOf, PIECE_ORDER } from '../scene/dressing.js';
 import { archetypeIds } from '../archetype/index.js';
+import { hasArch, archParts, withArch, archSheets } from '../arch/ops.js';
 
 const PL = 'pl:';
 const isPl = (p) => p && typeof p.id === 'string' && p.id.startsWith(PL);
@@ -19,6 +20,7 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
 
 /** The blueprint report with the plan's checks merged in. */
 export function withPlan(rep, bp) {
+  rep = withArch(rep, bp); // B1: buildings and rooms
   if (!bp || typeof bp !== 'object' || (!bp.plan && !bp.elevations)) return rep;
   const p = validatePlan(bp);
   return { ...rep, ok: rep.ok && p.ok, counts: { ...(rep.counts ?? {}), plan: p.counts }, ...(p.levels ? { levels: p.levels } : {}), problems: [...(rep.problems ?? []), ...p.problems].slice(0, 20), ...(p.warnings?.length ? { warnings: p.warnings } : {}) };
@@ -39,6 +41,8 @@ export function planSheets(bp, { width = 1024, views } = {}) {
       images.push(im); info.push({ view: `elevation ${id}`, paths: paths.length, px_per_m: r3(im.scale_px_per_m) });
     } catch (e) { info.push({ view: `elevation ${id}`, error: e.message }); }
   }
+  const ar = archSheets(bp, { width, views }); // B1: buildings, rooms, facade elevations
+  images.push(...ar.images); info.push(...ar.info);
   return { images, info };
 }
 
@@ -75,11 +79,15 @@ export const PLACE_OPS = {
     const def = modelDefs(this).get(a.name);
     if (!def) throw new Error(`no model "${a.name}": blueprint {name, blueprint:{units:"m", plan:{zones:[..], points:[..]}}} creates it (art_help {topic:"3d", section:"place"})`);
     const bp = def.blueprint;
-    if (!bp || !bp.plan) throw new Error(`model "${a.name}" has no plan: blueprint {name, blueprint:{units:"m", plan:{zones:[{id:"plaza", kind:"level", pts:[[x,z],..], h:0}]}}} first`);
+    if (!bp || (!bp.plan && !hasArch(bp))) throw new Error(`model "${a.name}" has no plan, buildings or rooms: blueprint {name, blueprint:{units:"m", plan:{zones:[{id:"plaza", kind:"level", pts:[[x,z],..], h:0}]}}} first (buildings: art_help {topic:"3d", section:"building"}; rooms: section "interior")`);
     if (def.style !== 'smooth') throw new Error(`model "${a.name}" is in the pixel style; a place plan builds in metres: use a new name`);
-    const rep = validatePlan(bp);
+    const rep = withArch(bp.plan ? validatePlan(bp) : { ok: true, problems: [] }, bp);
     if (!rep.ok && !a.force) return { model: a.name, built: false, problems: rep.problems, next: 'fix the plan (blueprint {name, blueprint}) and build again; force:true builds it anyway' };
-    const { parts, counts, fills, notes, plan } = placeParts(bp);
+    if (a.lod === 'far') return buildFar(this, a, bp);
+    if (a.lod !== undefined) throw new Error('lod must be "far" (the skyline version of the buildings, written to <name>_far)');
+    const { parts, counts, fills, notes, plan, arch } = bp.plan ? placeParts(bp) : { parts: [], counts: {}, fills: [], notes: [], plan: null, arch: [] };
+    const ar = hasArch(bp) ? archParts(bp, { zones: arch }) : null; // B1: buildings and rooms
+    if (ar) { parts.push(...ar.parts); Object.assign(counts, ar.counts); notes.push(...ar.notes); }
     const made = parts.map((p) => ({ ...p, id: `${PL}${p.id}`, ...(p.target !== undefined ? { target: `${PL}${p.target}` } : {}) }));
     // fills: design the dress pieces they need (once; reused after), then place them
     const fillNotes = [];
@@ -105,10 +113,24 @@ export const PLACE_OPS = {
     return {
       model: a.name, built: counts, parts: made.length, triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}),
       ...(notes.length || fillNotes.length ? { notes: [...notes, ...fillNotes].slice(0, 16) } : {}), ...(rep.warnings?.length ? { warnings: rep.warnings } : {}), ...(r.warnings ? { model_warnings: r.warnings } : {}),
-      next: `preview {name:"${a.name}", renderer:"three", shots:["aerial","eye"]}; compare {name:"${a.name}", views:["plan"]} checks the heights against the plan`,
+      ...(ar?.lights.length ? { lights: { count: ar.lights.length, kinds: countBy(ar.lights.map((l) => l.kind)), runtime: 'light parts export as light_<n> nodes (extras.light); haze and shafts are additive cards in the glb' } } : {}),
+      ...(ar?.cameras.length ? { cameras: ar.cameras.slice(0, 4) } : {}),
+      next: ar?.cameras.length ? `preview {name:"${a.name}", renderer:"three", views:[${JSON.stringify(ar.cameras[0])}]} = the seat eye view` : bp.plan ? `preview {name:"${a.name}", renderer:"three", shots:["aerial","eye"]}; compare {name:"${a.name}", views:["plan"]} checks the heights against the plan` : `preview {name:"${a.name}", renderer:"three", shots:["aerial","eye"]}; build_place {name:"${a.name}", lod:"far"} = the skyline version`,
     };
   },
 };
+const countBy = (L) => L.reduce((o, k) => ((o[k] = (o[k] ?? 0) + 1), o), {});
+/** build_place {lod:"far"}: the buildings' skyline version (masses, roofs, facades painted on decals) into <name>_far. */
+function buildFar(engine, a, bp) {
+  if (!bp.buildings) throw new Error('lod:"far" needs blueprint.buildings (rooms have no far version)');
+  const P = bp.plan ? placeParts(bp) : { arch: [] };
+  const r0 = archParts({ ...bp, rooms: undefined }, { zones: P.arch, far: true });
+  const out = a.out ?? `${a.name}_far`, parts = r0.parts.map((p) => ({ ...p, id: `${PL}${p.id}` }));
+  if (!modelDefs(engine).get(out)) engine.run('model_create', { name: out, style: 'smooth', class: 'structure', normals: 'flat', unwrap: false, parts });
+  else engine.run('model_update', { name: out, parts: [...(modelDefs(engine).get(out).parts ?? []).filter((p) => !isPl(p)), ...parts] });
+  const r = engine.run('model_info', { name: out });
+  return { model: out, from: a.name, built: r0.counts, parts: parts.length, triangles: r.triangles ?? r.tris, next: `preview {name:"${out}", renderer:"three"}; export {name:"${out}"} for the skyline` };
+}
 
 /** compare {views:["plan"]} on a place: the height map check. Called by model_compare. */
 export function comparePlace(engine, def, built, k, bp, a, exportPath) {

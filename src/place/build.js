@@ -34,7 +34,7 @@ function groundAt(P, at, on) {
  */
 export function placeParts(bp) {
   const P = normPlan(bp.plan);
-  const parts = [], counts = {}, notes = [], fills = [];
+  const parts = [], counts = {}, notes = [], fills = [], arch = [];
   const add = (z, part) => { parts.push(part); counts[z.kind] = (counts[z.kind] ?? 0) + 1; };
   for (const z of P.zones) {
     const base = baseOf(P, z);
@@ -85,7 +85,8 @@ export function placeParts(bp) {
         add(z, { type, id: z.id, ...(z.pts ? { points: z.pts.map((p) => p.map(r4)) } : { path: z.path.map((p) => P3(p, 0)), w: z.w }), at: [0, r4(base), 0], ...(type === 'paving' ? { slab_t: 0.02, ...pick(z, ['pattern', 'pitch']) } : {}), ...pick(z, ['color']) });
         break;
       }
-      case 'building': add(z, { type: 'plate', id: z.id, points: z.pts.map((p) => p.map(r4)), plane: 'xz', t: z.h, grow: 'out', chamfer: 0.04, color: z.color ?? '#c9cdd2', at: [0, r4(base), 0] }); break;
+      case 'building': if (bp.buildings?.[z.building ?? z.id]) { arch.push({ zone: z, base }); counts.building = (counts.building ?? 0) + 1; break; } // B1: a drawn building (src/arch)
+        add(z, { type: 'plate', id: z.id, points: z.pts.map((p) => p.map(r4)), plane: 'xz', t: z.h, grow: 'out', chamfer: 0.04, color: z.color ?? '#c9cdd2', at: [0, r4(base), 0] }); break;
       case 'relief': add(z, { type: 'relief', id: z.id, points: z.pts.map((p) => p.map(r4)), at: [0, r4(base), 0], ...pick(z, RELIEF_KEYS) }); break;
       case 'marking': add(z, { type: 'marking', id: z.id, ...(z.pts ? { points: z.pts.map((p) => p.map(r4)) } : { path: z.path.map((p) => p.map(r4)), w: z.w }), at: [0, r4(base), 0], ...pick(z, ['dash', 'color', 'lift', 'holes']) }); break;
       case 'fill': fills.push({ zone: z, base }); counts.fill = (counts.fill ?? 0) + 1; break;
@@ -107,7 +108,7 @@ export function placeParts(bp) {
     else if (p.kind === 'model') parts.push({ type: 'model', id: p.id, model: p.model, at, ...(p.yaw ? { yaw: p.yaw } : {}), float: true });
     counts[p.kind] = (counts[p.kind] ?? 0) + 1;
   }
-  return { parts: parts.map((q) => Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined))), counts, fills, notes, plan: P };
+  return { parts: parts.map((q) => Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined))), counts, fills, notes, plan: P, arch };
 }
 
 /**

@@ -14,6 +14,7 @@ import { ASSET_TOPIC } from './asset/index.js';
 import { DESIGN_SECTION } from './archetype/help.js';
 import { DRESSING_SECTION } from './scene/dresshelp.js';
 import { PLACE_SECTION } from './place/docs.js';
+import { BUILDING_SECTION, INTERIOR_SECTION } from './arch/bdocs.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -587,6 +588,7 @@ PRESENTATION LOOK (look): a beauty shot of a model
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
 TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp.js)
 TOPICS['3d'] += `\n${PLACE_SECTION}`; // P1 place blueprints (src/place/docs.js)
+TOPICS['3d'] += `\n${BUILDING_SECTION}\n${INTERIOR_SECTION}`; // B1 buildings and interiors (src/arch/bdocs.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -725,7 +727,9 @@ export const TOPIC_SECTIONS = {
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example; look:"studio"|"hangar"|"dusk" beauty shots'],
     ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
     ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js'],
-    ['place', 'PLACE BLUEPRINTS', 'draw a place top-down: plan zones (levels, ramps, stairs, walls, railings, planters, water, walks, buildings, relief, markings, fills), points (trees, rocks, lights), elevations; checks; build_place; compare views:["plan"] (heights); terrace, fence, relief, marking, drawn_tree, foliage, branching, rock_stack, tufts']],
+    ['place', 'PLACE BLUEPRINTS', 'draw a place top-down: plan zones (levels, ramps, stairs, walls, railings, planters, water, walks, buildings, relief, markings, fills), points (trees, rocks, lights), elevations; checks; build_place; compare views:["plan"] (heights); terrace, fence, relief, marking, drawn_tree, foliage, branching, rock_stack, tufts'],
+    ['building', 'BUILDINGS FROM DRAWINGS', 'buildings from footprints and facade elevations: tiers (setbacks, cantilevers, terraces), facades from stamps and repeat (bays, mullions, spandrels, balconies, signs), windows with glass, roofs (flat + parapet + roof kit, gable, hip, shell, dome), columns and arcades, far skyline version (lod:"far")'],
+    ['interior', 'INTERIORS FROM DRAWINGS', 'rooms from a plan: inward shell, doors and windows (shared walls), wall panels, ribs, trims, wall elevations, floor zones and relief, ceiling grid, lights (emissive + runtime lights), haze, bounce, light shafts, cockpit and console kit (seat, stick, throttle, pedals, console, screens, buttons, switches, holo), seat eye camera']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],

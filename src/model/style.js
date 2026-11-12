@@ -917,7 +917,7 @@ export const ACTION_ARGS = {
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
   model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'tolerance'] }, // V3b: blueprint / image = metres by their own units, size = px; P1: tolerance = plan metres (views:["plan"])
-  model_build_place: { not: ['force', 'fills', 'prefix'] }, // P1: the plan is metres by its own units
+  model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out'] }, // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there
