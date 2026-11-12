@@ -127,7 +127,13 @@ test('layout: clutter everywhere fails with a verified thinning; applied, the cl
 
 test('layout: grass scattered over a canopy lands on its top; the verified avoid keeps it on the deck', () => {
   const e = kit();
-  place(e, 'roofgrass', [{ type: 'scatter', name: 'grass', model: 'se_flower', count: 400, min_distance: 0.5, seed: 4 }]);
+  // F1 (scatter prefers walk-tagged surfaces and leaves roofs and crowns out): grass over the ring plaza no longer reaches its
+  // canopy by default, which is the better placement; the finding still fires where a raised top is an ordinary surface
+  // (a mezzanine slab 3 m up on posts, no walk area tagged), so the check is exercised there
+  place(e, 'ringgrass', [{ type: 'scatter', name: 'grass', model: 'se_flower', count: 400, min_distance: 0.5, seed: 4 }]);
+  assert.ok(!critique(e, 'ringgrass').has('layout', /sit on tops nobody walks on/), 'default grass stays off the canopy');
+  e.run('model_create', { name: 'mezz', ...SM, unwrap: false, overwrite: true, class: 'structure', parts: [{ type: 'box', w: 30, h: 0.5, d: 24, color: '#cccccc' }, { type: 'box', w: 12, h: 0.3, d: 12, at: [0, 3.2, 0], color: '#bbbbbb' }, ...[[-5, -5], [5, -5], [-5, 5], [5, 5]].map(([x, z]) => ({ type: 'box', w: 0.4, h: 3, d: 0.4, at: [x, 0.5, z], color: '#999999' }))] });
+  e.run('model_create', { name: 'roofgrass', ...SM, unwrap: false, overwrite: true, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'mezz', name: 'deck' }, { type: 'scatter', name: 'grass', model: 'se_flower', count: 300, min_distance: 0.5, seed: 4 }] });
   const bad = critique(e, 'roofgrass');
   const f = bad.has('layout', /sit on tops nobody walks on/);
   assert.ok(f, bad.all.map((x) => x.message).join('; '));
