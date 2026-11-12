@@ -126,7 +126,7 @@ function band(sc) {
   const [, , how, [lo, hi]] = sc;
   return how === 'seat' ? [lo * 0.9, 1.5] : how === 'top' ? [lo * 0.9, hi * 1.1] : how === 'clear' ? [lo * 0.9, hi * 1.4] : [lo * 0.9, hi * 1.1];
 }
-function sizeFits(sc, dim) {
+export function sizeFits(sc, dim) {
   const [lo, hi] = band(sc);
   return dim.h >= lo && dim.h <= hi && Math.max(dim.w, dim.d) >= (MIN_PLAN[sc[0]] ?? 0);
 }
@@ -212,12 +212,13 @@ export function partsContext(P) {
   const R = P.root, list = (R && R.parts) || [];
   const { upm, floor: F } = P;
   const rp = { list, feats: [], cellsOf: () => new Int32Array(0), seats: 0, vegM2: 0, water: 0, lights: [], landmarks: [], levels: [], kinds: new Set(), items: [], props: false };
-  if (!list.length || !R.ts) return rp;
-  const t = R.ts.t, sig = `${F.x0}|${F.z0}|${F.c}|${F.nx}|${F.nz}`;
+  if (!list.length || (!R.ts && !R.placedOnly)) return rp;
+  // (a part inside a placed ground model (E5) carries its own triangles, t9)
+  const t0 = R.ts ? R.ts.t : null, sig = `${F.x0}|${F.z0}|${F.c}|${F.nx}|${F.nz}`;
   const cache = (R._cov ||= new Map());
   let G = cache.get(sig);
   if (!G) cache.set(sig, (G = new Map()));
-  rp.cellsOf = (x) => { let c = G.get(x.i); if (!c) G.set(x.i, (c = sampleCells(t, x.tris, F))); return c; };
+  rp.cellsOf = (x) => { let c = G.get(x.i); if (!c) G.set(x.i, (c = sampleCells(x.t9 || t0, x.tris, F))); return c; };
   const cm2 = (F.c * F.c) / (upm * upm);
   let nfl = 0;
   for (let q = 0; q < F.floor.length; q++) if (!Number.isNaN(F.floor[q])) nfl++;
@@ -227,7 +228,7 @@ export function partsContext(P) {
     if (x.cat === 'floor' || x.cat === 'steps') {
       // the levels of the floor parts: tops of at least 6 m2 of up-facing surface (0.1 m bins); a stair run reaches its top
       if (x.cat === 'steps') { if (x.box.max[1] - x.box.min[1] >= 0.5 * upm) ys.push(x.box.max[1]); continue; }
-      const bins = new Map();
+      const bins = new Map(), t = x.t9 || t0;
       for (const k of x.tris) {
         const o = k * 9, ux = t[o + 3] - t[o], uy = t[o + 4] - t[o + 1], uz = t[o + 5] - t[o + 2], vx = t[o + 6] - t[o], vy = t[o + 7] - t[o + 1], vz = t[o + 8] - t[o + 2];
         const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, L = Math.hypot(nx, ny, nz);

@@ -73,7 +73,7 @@ test('solver: deterministic, and every kind measures', () => {
 
 // ---------- definitions ----------
 test('archetype definitions are validated; the reference archetypes are registered', () => {
-  assert.deepEqual(archetypeIds().sort(), ['equipment_rack', 'handheld', 'power_cell']);
+  assert.deepEqual(archetypeIds().sort(), ['barrier', 'bench', 'decor', 'equipment_rack', 'handheld', 'hologram', 'kiosk', 'pad_kit', 'path_light', 'power_cell', 'shelter', 'street_lamp', 'utility', 'wayfinding']); // E5 added the set-dressing families
   assert.throws(() => defineArchetype({ id: 'bad', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'maybe', options: { a: 'a', b: 'b' } } }, layout() {}, build() {} }), /decide must be/);
   assert.throws(() => defineArchetype({ id: 'bad2', about: 'x', class: 'prop', drive: 'size', params: { size: { min: 1, max: 2, unit: 'm' } }, slots: { sl: { decide: 'free', options: { a: { needs: { tt: ['x'] } }, b: 'b' } } }, layout() {}, build() {} }), /needs names no slot "tt"/);
   assert.throws(() => getArchetype('handhold'), /did you mean "handheld"/);
@@ -223,7 +223,7 @@ test('art_asset options / design / vary: compact menu, reply with undecided and 
   const menu = e.run('asset_options', { archetype: 'handheld' });
   assert.match(menu.slots.body, /^REQUIRED/);
   assert.ok(JSON.stringify(menu).length < 4000, `options reply ${JSON.stringify(menu).length} chars`);
-  assert.equal(e.run('asset_options', {}).archetypes.length, 3);
+  assert.equal(e.run('asset_options', {}).archetypes.length, 14); // A1's 3 and E5's 11 set-dressing families
   const r = e.run('asset_design', { name: 'scan', archetype: 'handheld', choices: { body: 'slab' }, seed: 3 });
   assert.match(r.note, /^STARTING POINT: 3 required choices/);
   assert.deepEqual(Object.keys(r.undecided).sort(), ['emitter', 'grip', 'language', 'palette']);
@@ -249,7 +249,7 @@ test('art_asset options / design / vary: compact menu, reply with undecided and 
 
 test('art_asset tool: design / options / vary in the schema, extra arguments checked but not in the schema', () => {
   const t = TOOLS.find((x) => x.name === 'art_asset');
-  assert.deepEqual(t.inputSchema.properties.action.enum, ['critique', 'allow', 'options', 'design', 'vary']);
+  assert.deepEqual(t.inputSchema.properties.action.enum, ['critique', 'allow', 'options', 'design', 'vary', 'dress']); // E5 added dress
   assert.ok(!t.inputSchema.properties.strict && !t.inputSchema.properties.keep, 'extras stay out of the tool list');
   assert.equal(validate({ action: 'design', name: 'a', archetype: 'handheld', strict: true }).action, 'design');
   assert.throws(() => validate({ action: 'design', name: 'a', archetype: 'handheld', strict: 'yes' }), /strict must be boolean/);

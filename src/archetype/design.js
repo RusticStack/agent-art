@@ -20,6 +20,7 @@ import { draw, seedFromName, hashStr } from './rng.js';
 import { placeSubs, subSlots } from './subs.js';
 import { detailBudget } from './style.js';
 import { nearestOption } from '../model/options.js';
+import { dressTag } from './families/dressing/common.js';
 
 /** Bumped when a change to the engine changes what a recipe builds (recipes record it). */
 export const ENGINE_VERSION = 2;
@@ -405,7 +406,7 @@ export function designModel(a) {
   const roles = rolePalette(palette, null);
   const livery = style?.styled ? null : Object.fromEntries(ROLES.map((r) => [r, roles[r]]));
   const recipe = {
-    id: A.id, version: A.version, engine: ENGINE_VERSION, language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
+    id: A.id, version: A.version, engine: ENGINE_VERSION, ...(A.dress ? { dress: A.dress, ...(dressTag(A.id, R.ch.type) ? { tag: dressTag(A.id, R.ch.type) } : {}) } : {}), language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
     ...(palette ? { palette } : {}), ...(style ? { style: { project: style.project, revision: style.revision } } : {}),
     resolved, ...(fit ? { fit } : {}), built: builtHash({ parts: F.parts, sockets }),
   };

@@ -60,8 +60,9 @@ export function normV2(v, base = {}) {
   if (em !== undefined && em !== true && em !== false && em !== null) {
     const o = typeof em === 'number' ? { strength: em } : em;
     if (typeof o !== 'object' || Array.isArray(o)) throw new Error('material emissive must be true, a strength number or {color?, strength?, animate?}');
-    only(o, ['color', 'strength', 'animate', 'mask'], 'emissive');
+    only(o, ['color', 'strength', 'animate', 'mask', 'holo'], 'emissive');
     const e = { strength: pos(o.strength ?? 1, 'emissive.strength', 1000) };
+    if (o.holo !== undefined && o.holo !== null && o.holo !== false) e.holo = holoSpec(o.holo);
     if (o.color !== undefined) e.color = lin3(o.color, 'emissive.color');
     if (o.mask === false) e.mask = false;
     if (o.animate !== undefined && o.animate !== null && o.animate !== false) {
@@ -71,7 +72,7 @@ export function normV2(v, base = {}) {
       if (!FLICKER.includes(a.mode)) throw new Error(`emissive.animate.mode must be one of ${FLICKER.join(', ')}`);
       e.animate = { mode: a.mode, hz: pos(a.hz ?? (a.mode === 'pulse' ? 0.5 : a.mode === 'strobe' ? 2 : 12), 'animate.hz', 120), min: unit(a.min ?? (a.mode === 'pulse' ? 0.35 : 0.2), 'animate.min'), max: pos(a.max ?? 1, 'animate.max', 10), seed: Math.round(Number(a.seed ?? 1)) || 1, ...(a.mode === 'strobe' ? { duty: unit(a.duty ?? 0.15, 'animate.duty') } : {}) };
     }
-    if (e.strength !== 1 || e.color || e.animate || e.mask === false) out.emissive = e;
+    if (e.strength !== 1 || e.color || e.animate || e.mask === false || e.holo) out.emissive = e;
   }
   const cc = pick('clearcoat');
   if (cc !== undefined && cc !== false && cc !== null) { const o = objOf(cc, 'clearcoat', 'factor'); only(o, ['factor', 'rough'], 'clearcoat'); out.clearcoat = { factor: unit(o.factor ?? 1, 'clearcoat.factor'), rough: unit(o.rough ?? 0.1, 'clearcoat.rough') }; }
@@ -109,6 +110,16 @@ export function normV2(v, base = {}) {
   return Object.keys(out).length ? out : null;
 }
 export const v2Key = (v2) => (v2 ? `|v2:${JSON.stringify(v2)}` : '');
+/** E5 hologram marker: emissive.holo true | content name | {content, seed, scroll, flicker, billboard} -> normalized (glTF extras.hologram). */
+export const HOLO_CONTENT = ['glyphs', 'bars', 'rings', 'map', 'arrow', 'ticker'];
+function holoSpec(h) {
+  const o = h === true ? {} : typeof h === 'string' ? { content: h } : h;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`emissive.holo must be true, a content name (${HOLO_CONTENT.join('|')}) or {content, seed?, scroll?, flicker?, billboard?}`);
+  only(o, ['content', 'seed', 'scroll', 'flicker', 'billboard'], 'emissive.holo');
+  const content = o.content ?? 'glyphs';
+  if (!HOLO_CONTENT.includes(content)) throw new Error(`emissive.holo.content must be one of ${HOLO_CONTENT.join(', ')} (got ${JSON.stringify(content)})`);
+  return { content, seed: Math.round(Number(o.seed ?? 1)) || 1, scroll: Number(pos(o.scroll ?? 0, 'holo.scroll', 10)), flicker: unit(o.flicker ?? 0.08, 'holo.flicker'), ...(o.billboard ? { billboard: true } : {}) };
+}
 
 // ---------- texture builders ----------
 const lum = (d, p) => (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
@@ -288,7 +299,8 @@ export function attachVertexData(groups, { colors, uv2, uv3, bounds, scale }) {
 }
 
 // ---------- the v2 glTF writer hooks ----------
-const flickerDoc = 'three.js: const base = mat.emissiveIntensity; each frame mat.emissiveIntensity = base * emissiveLevel(anim, clock.elapsedTime) (docs/materials/README.md). pulse = min + (max-min) * (0.5 - 0.5 cos(2 pi hz t)); strobe = max while frac(hz t) < duty else min; flicker / sputter = seeded hash per 1/hz step (sputter drops to 0 sometimes).';
+const holoDoc = "three.js: import { applyHolograms } from '@rusticstack/agent-art-three/holo'; const holo = applyHolograms(scene); each frame holo.update(clock.elapsedTime, camera) (additive scanlines, flicker, scroll, fresnel edge, generated content).";
+const flickerDoc ='three.js: const base = mat.emissiveIntensity; each frame mat.emissiveIntensity = base * emissiveLevel(anim, clock.elapsedTime) (docs/materials/README.md). pulse = min + (max-min) * (0.5 - 0.5 cos(2 pi hz t)); strobe = max while frac(hz t) < duty else min; flicker / sputter = seeded hash per 1/hz step (sputter drops to 0 sometimes).';
 
 /**
  * Build the writer hooks for writeGLB. o: {profile, packing, tangents, scale, ts? (texels per model
@@ -345,6 +357,7 @@ export function makeV2(o) {
           if (!m.emissiveTexture && !e.color) m.emissiveTexture = texture(`${ik}#self`, t.width, t.height, t.data, name + '_emissive');
           if (e.strength !== 1) ext('KHR_materials_emissive_strength', { emissiveStrength: f5(e.strength) });
           if (e.animate) extras('emissiveAnimation', { ...e.animate, base_strength: e.strength, usage: flickerDoc });
+          if (e.holo) extras('hologram', { ...e.holo, usage: holoDoc });
           info.emissive = { strength: e.strength, ...(e.color ? { color: e.color } : {}), ...(e.animate ? { animate: e.animate.mode } : {}) };
         }
         if (v2.clearcoat) ext('KHR_materials_clearcoat', { clearcoatFactor: v2.clearcoat.factor, clearcoatRoughnessFactor: v2.clearcoat.rough });

@@ -1,9 +1,76 @@
 # 3D fidelity: status
 
-Companion to `3d-fidelity.md`. Updated 2026-11-11. Development was paused on 2026-11-10 and resumed
-by the owner on 2026-11-11; the four packages below were restarted from the state described.
+Companion to `3d-fidelity.md` (now version 4). Updated 2026-11-12 against `next/3d` tip `74243ec`;
+the previous update was at `4482b81` (2026-11-11). Development was paused on 2026-11-10 and resumed
+by the owner on 2026-11-11. Sections below keep their history; the first section is the current state.
+Numbers marked "not verified" were not checked against git or a log when this file was written.
 
-## Merged into `next/3d` (tip `f45ba21` before this file)
+## Current state (2026-11-12, `next/3d` tip `74243ec`)
+
+Merged since the previous update (`git log --first-parent 4482b81..next/3d`, oldest first):
+
+| Package | Merge | Date | What landed |
+|---|---|---|---|
+| P0.6 | `c157ac0` | 2026-11-11 | Model critique with verified fixes, `art_asset` (critique, allow), bench3d formula 3 |
+| V1 + V3 (v3 hull surface) | `2ff9b48` | 2026-11-11 | Ship parts with volume (airfoil wings, fins, gear, engines, canopy, anchors), liveries, clean surface, palette atlas export |
+| E6 | `1ab1fab` | 2026-11-11 | Runtime environment (sky, sun shadows, haze, clouds, cloud sea, time-of-day presets), `env` in previews, scene environment block |
+| E4 | `d90df0c` | 2026-11-11 | Vegetation (trees, shrubs, hedges, flower beds, grass, potted plants; variants, detail levels, instancing; wind helper) |
+| G1 | `57fc11e` | 2026-11-11 | Project style (roles, liveries, presets, style check with verified fixes, set review, brief); ship liveries and plants read the project style |
+| E2 | `19d3bf0` | 2026-11-11 | Curved architecture (platform, arc beam, colonnade, canopy roof, curved wall, glass tower, railing, kerb, ramp, stair), walk areas, project style roles |
+| E7 | `1035d63` | 2026-11-11 | Vista (cloud sea banks and cumulus, seeded skyline, traffic streaks), `scene.vista`, `/vista` runtime helper, vista shot in place previews |
+| E8 | `ea73b97` | 2026-11-12 | Scene critique (score, ranked findings, verified and constructive fixes, text plan map, `scene.intent`, open-area budget) |
+| F1 | `ef06c5f` | 2026-11-12 | Review follow-ups (socket group lookup, lighter styled architecture, marker lengths in metres, draw-call estimate, scene advice, scatter on walk surfaces, unknown-option convention, place preview framing, verified unwrap advice) |
+| A1 | `0b541cd` | 2026-11-12 | Archetype engine (constraint solver, design languages, form kit, sub-assemblies, sameness; `art_asset` options / design / vary; families handheld, equipment_rack, power_cell) |
+| E3 | `e292d8e` | 2026-11-12 | Ground and water (paving, deck, planter beds, pool, channel, fountain; water export marker and `/water` helper), plant base fixes |
+| F2 | `74243ec` | 2026-11-12 | Follow-ups (place critique sees parts inside a model, fine paving pattern, deterministic unwrap deadline test, preview bundle without the node-material chunk, options detail out of the schema, vista shot / clear lanes / district window tones) |
+
+Checks at the tip: the last post-merge suite was reported as 1099 pass, 0 fail, 1 skipped, and the
+limits golden passes (figures reported by the orchestrator; not verified here, no log was read). The
+tool-list cap in `test/quality.test.js` is 45,721 characters (verified in the file, F2.7 measurement).
+
+In flight (worktrees under `.claude/worktrees/agent-<id>/`; use `git worktree list`):
+
+| Package | Branch | State |
+|---|---|---|
+| E5 set dressing | `wp/E5-set-dressing` (tip `35ceda2`) | Fix round, narrowed to scene-level items (avenues, lamps, benches, dress scoring speed). Not merged. |
+| V3 hero ships (v4) | `wp/V3-hero-ships` (tip `9d97f4b`) | Running. Four original hero ships, cockpits, one walkable interior, Sonnet trial, `gaps.md`. |
+| W3 hero weapons (v4) | `wp/W3-hero-weapons` (tip `b73d343`, a V3 commit; no W3 commit of its own seen) | Running. Five original hero weapons, attachments, fire / reload animation, first person with arms. Worktree state not inspected. |
+| MCP survey | no branch | Running. Report will be at `C:\dev-overflow\claude-tmp\research\3d-mcp-survey.md` (pending). |
+
+Parked, not merged (owner decision 2026-11-12, plan D19):
+
+| Package | Branch | Why |
+|---|---|---|
+| V2 ship archetype | `wp/V2-ship-archetype` (tip `4b68922`) | Output rejected by the owner ("random blobs with thrusters"). Handover: `docs/plans/evidence/V2/handover.md` on that branch. |
+| A2b weapons | `wp/A2b-weapons` (tip `180d97f`) | Archetype route de-prioritised in favour of hand-built hero weapons (W3). README on that branch judges it against the owner's ship test. |
+
+Open items:
+
+- Rounded hedge and `flower_bed` fail `sharp_edges` (74 % and 56-84 % of hard-edge length against a 30 %
+  limit). No change kept; the recommended fix (a), treat plant parts by silhouette folds only, and the
+  later geometry fix (b) are in `docs/plans/evidence/F2/notes.md`. Whether (a) has since landed: not verified.
+- Critique score calibration: 100 means "no defect", not "good". Scores must not close a look item (plan D23).
+- Viewer chunk sizes are near their caps (the three chunk was 223.8 of 225 KiB gzip when P0.2 merged;
+  F2 removed the node-material chunk from the preview bundle; current sizes not verified).
+- Evidence PNG weight in `docs/plans/evidence/` keeps growing (size not measured).
+- Older follow-ups below (bent-hull interiors, hull v2 groove edges, bevels on loft v2 and ribbon, bench
+  0.3, scene-brief baselines) were not re-checked in this update.
+
+Owner quality verdicts (these override any score):
+
+- E7 vista sheet: "nowhere close to orison ... looks like you're testing the tools".
+- V2 ships: "random blobs with thrusters"; "very far ... even for a low poly version".
+- Archetypes: "making into specific archetypes"; tools "can't be the constraint it should always be
+  capable of hand building new things with high quality, not only via templates".
+- Low poly does not mean less detail or simple shapes: ships as complex as the references, fully
+  textured, with proper cockpits and interiors; weapons fully animated, with attachments.
+- "we are going on the correct direction now" (hand-built hero approach).
+
+Next: plan version 4 (D18-D23, Phase H). Hero packages V3 and W3 finish first, then O1 (after the
+survey), S1 strategy-style check, and R1 op-set consolidation (existing archetypes become presets).
+Standing brief rules: `C:\dev-overflow\claude-tmp\briefs\rules.md`.
+
+## Merged into `next/3d` (tip `f45ba21` before this file; history up to `4482b81`)
 
 | Package | What landed |
 |---|---|
@@ -42,7 +109,7 @@ helper `src/model/options.js` (`df5035e`), **P1.1 + P1.2** global normal pass, b
 fixes (`de000fa`), **E1** scene document with verified check fixes (`d8857ec`; its post-merge
 suite was started but not read when this file was written).
 
-## In progress (not merged)
+## In progress as of 2026-11-11 (history; P0.6, V1 + V3, E2, E4, E6 are all merged, see the current state above)
 
 Worktrees are under `.claude/worktrees/agent-<id>/`. Branch names are stable; use
 `git worktree list` to find the directory.
@@ -76,8 +143,12 @@ owner's verdicts, set-level originality, sameness scope, three.js sheets); scene
 - `test/limits.test.js` takes over ten minutes as a whole file: run the golden by name
   (`--test-name-pattern="limits corpus"`), never the whole file in the foreground.
 - Agent worktrees start from `main`; briefs must tell the agent to branch from `next/3d`.
+- 2026-11-12, plan version 4: D18 target first, tool second; D19 general operations are the product,
+  archetypes are optional presets (V2 and A2b parked); D20 plural form languages; D21 calls and sizes
+  reported per asset with a weak-model trial; D22 definition of done; D23 look gates judged against
+  the owner's references.
 
-## Queued after the above
+## Queued after the above (superseded on 2026-11-12 by the version 4 order in plan section 8.5)
 
 Order is plan section 8.5 (version 3): Q1 once P0.1 is merged; then form (P1.1, P1.2, P1.4, P1.5,
 A1, V1-V3, E1, E2, E5) to Milestone F; then places (E3, E4, E6-E10, A3, P0.5, P0.7) to Milestone E;
