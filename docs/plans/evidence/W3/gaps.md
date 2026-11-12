@@ -29,7 +29,13 @@ with subtle wear and crisp high-res decals; presentation render from V3b's gener
 duplicate). Then the one proof pistol, side by side with the closest target image (outside the repo), with
 a plain statement of how far it is; then the weak-model trial.
 
-SKILL (coordinator, latest; spec "Skills are a deliverable"): write skill `blueprint-weapon` served by
+ORDER (owner, LATEST, overrides the SKILL and trial items below): tools first. Scope = the ops (blueprint,
+stamps, build_layers, linework, per-surface shading, materials / decals) with tests and help, plus the one
+pistol ONLY as the working test that the ops reach the target look (no polish beyond proving or disproving
+the ops). Do NOT write the skill or run the Haiku / Sonnet trials now. Report what the ops can and cannot
+do against the target images, and every tool gap hit.
+
+SKILL (deferred by ORDER; spec "Skills are a deliverable"): write skill `blueprint-weapon` served by
 `art_help {skill}` (steps, what to draw first, proportions in metres, which stamp for which detail, shading
 and materials, reading compare output, common mistakes, one compact worked example; under ~6,000 chars).
 Run the Haiku / Sonnet trial once with the skill and once without; report both. Not started (it needs
