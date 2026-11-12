@@ -52,11 +52,16 @@ export function fxGeometry(shape, seed = 1) {
 export function createFX(parent, spec, opts = {}) {
   const fx = resolveFX(spec, opts.unit ?? 1);
   const add = fx.blend === 'additive', hotSplit = !add && fx.hot > 0, gain = opts.intensity ?? 1.6;
+  const soft = add ? 0 : Math.max(0, Math.min(1, Number(/** @type {any} */ (spec).soft === true ? 0.6 : /** @type {any} */ (spec).soft) || 0));
   const geo = fxGeometry(fx.shape, fx.seed);
   const mat = add
     ? new MeshBasicMaterial({ blending: AdditiveBlending, transparent: true, depthWrite: false, side: DoubleSide, toneMapped: false })
-    : new MeshStandardMaterial({ flatShading: true, roughness: 0.92, metalness: 0 });
+    : new MeshStandardMaterial({ flatShading: true, roughness: 0.92, metalness: 0, ...(soft > 0 ? { transparent: true, opacity: 1 - 0.35 * soft, depthWrite: false } : {}) });
   const mesh = new InstancedMesh(geo, mat, fx.count);
+  // soft:0..1 (solid pieces): a faded core plus a fainter, larger shell per piece, so the edge of a puff is soft
+  const shellMat = soft > 0 ? new MeshStandardMaterial({ flatShading: true, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.3 * soft, depthWrite: false }) : null;
+  const shell = shellMat ? new InstancedMesh(geo, shellMat, fx.count) : null;
+  if (shell) { shell.name = `fx_${fx.kind}_soft`; shell.frustumCulled = false; }
   mesh.name = `fx_${fx.kind}`;
   mesh.frustumCulled = false;
   const glowMat = hotSplit ? new MeshBasicMaterial({ toneMapped: false }) : null;
@@ -67,17 +72,18 @@ export function createFX(parent, spec, opts = {}) {
   group.userData.aaFX = true;
   group.add(mesh);
   if (glow) group.add(glow);
+  if (shell) group.add(shell);
   parent.add(group);
   // per-frame scratch, made once
   const buf = new Float32Array(fx.count * FX_STRIDE), m4 = new Matrix4(), p = new Vector3(), s = new Vector3(), q = new Quaternion(), c = new Color();
-  for (let i = 0; i < fx.count; i++) { mesh.setColorAt(i, c.setRGB(0, 0, 0)); glow?.setColorAt(i, c); }
+  for (let i = 0; i < fx.count; i++) { mesh.setColorAt(i, c.setRGB(0, 0, 0)); glow?.setColorAt(i, c); shell?.setColorAt(i, c); }
   let start = 0, last = 0;
   /** @param {number} t */
   const update = (t) => {
     if (!Number.isFinite(t)) return mesh.count + (glow ? glow.count : 0);
     last = t;
     fxInstances(fx, Math.max(0, t - start), buf);
-    let a = 0, b = 0;
+    let a = 0, b = 0, d = 0;
     for (let i = 0; i < fx.count; i++) {
       const o = i * FX_STRIDE, al = buf[o + 13];
       if (!(buf[o + 3] > 0 && buf[o + 5] > 0) || al < 0.02) continue;
@@ -86,17 +92,21 @@ export function createFX(parent, spec, opts = {}) {
       const isHot = hotSplit && glow && (t - start) >= 0 && fxHotAt(buf, o, fx);
       const k = add ? al * gain : isHot ? gain : 1;
       c.setRGB(buf[o + 10] * k, buf[o + 11] * k, buf[o + 12] * k);
-      if (isHot && glow) { glow.setMatrixAt(b, m4); glow.setColorAt(b, c); b++; } else { mesh.setMatrixAt(a, m4); mesh.setColorAt(a, c); a++; }
+      if (isHot && glow) { glow.setMatrixAt(b, m4); glow.setColorAt(b, c); b++; } else {
+        mesh.setMatrixAt(a, m4); mesh.setColorAt(a, c); a++;
+        if (shell) { m4.compose(p, q, s.multiplyScalar(1 + 0.35 * soft)); shell.setMatrixAt(d, m4); shell.setColorAt(d, c); d++; }
+      }
     }
     mesh.count = a; mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     if (glow) { glow.count = b; glow.instanceMatrix.needsUpdate = true; if (glow.instanceColor) glow.instanceColor.needsUpdate = true; }
+    if (shell) { shell.count = d; shell.instanceMatrix.needsUpdate = true; if (shell.instanceColor) shell.instanceColor.needsUpdate = true; }
     return a + b;
   };
   update(fx.t);
   return {
     update, group, mesh, glow, spec: fx,
     restart(seconds) { start = seconds ?? last; update(start); },
-    dispose() { group.removeFromParent(); geo.dispose(); mat.dispose(); glowMat?.dispose(); mesh.dispose(); glow?.dispose(); },
+    dispose() { group.removeFromParent(); geo.dispose(); mat.dispose(); glowMat?.dispose(); shellMat?.dispose(); mesh.dispose(); glow?.dispose(); shell?.dispose(); },
   };
 }
 
@@ -158,10 +168,12 @@ export function createFXFromModel(root, opts = {}) {
   /** @type {FXControl[]} */ const effects = [];
   /** @type {Group[]} */ const mounts = [];
   for (const n of found) {
-    const m = metricMount(n);
-    mounts.push(m);
     const ud = n.userData;
-    effects.push(createFX(m, { ...ud.fx, at: [0, 0, 0], ...(Array.isArray(ud.dir) ? { dir: ud.dir } : {}) }, opts));
+    // an fx part bound to a socket by name plays on that socket (and follows it when the socket moves)
+    const sock = typeof ud.fx.socket === 'string' ? findSockets(root, ud.fx.socket)[0] : null;
+    const m = metricMount(sock ?? n);
+    mounts.push(m);
+    effects.push(createFX(m, { ...ud.fx, at: [0, 0, 0], ...(Array.isArray(ud.dir) && !sock ? { dir: ud.dir } : {}) }, opts));
   }
   return fxSet(effects, [], mounts);
 }

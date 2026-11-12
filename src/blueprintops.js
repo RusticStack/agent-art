@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
 import { reviewBlueprint } from './model/bpreview.js';
+import { perspectiveOutlines } from './model/bpperspective.js';
+import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
@@ -50,6 +52,26 @@ export const BLUEPRINT_OPS = {
     if (!a.name) throw new Error('blueprint needs name (the model the blueprint belongs to)');
     let bp = a.blueprint;
     let traced = null;
+    // T2 (D6, H5): expand a sparse drawing: proposals from named recipes (+ masses from the outlines); accept stores them
+    if (a.expand !== undefined && a.expand !== false && a.expand !== null) {
+      const x = a.expand === true ? {} : a.expand;
+      if (typeof x !== 'object') throw new Error('expand must be true or {seed?, recipes?:[panel_lines, edge_stamps, vents, hatches, greebles], views?, density?:1, masses?:true|{top, side, neck}, accept?:true|[recipes], drop?:[ids]}');
+      const base = bp ?? modelDefs(this).get(a.name)?.blueprint;
+      if (!base) throw new Error(`model "${a.name}" has no blueprint: send blueprint {..} with expand, or store one first`);
+      const r = expandProposals(base, x);
+      const ms = x.masses ? proposeMasses(base, x.masses === true ? {} : x.masses) : [];
+      const drop = new Set(Array.isArray(x.drop) ? x.drop : []);
+      const keep = r.proposals.filter(({ recipe, path }) => !drop.has(path.id ?? path.id_prefix) && (x.accept === true || (Array.isArray(x.accept) && x.accept.includes(recipe))));
+      const expanded = acceptProposals(base, x.accept ? keep : r.proposals);
+      const withMasses = ms.length ? { ...expanded, views: { ...expanded.views, top: { ...expanded.views.top, paths: [...(expanded.views.top?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.top.pts, depth: m.top.depth }))] }, side: { ...expanded.views.side, paths: [...(expanded.views.side?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.side.pts, depth: m.side.depth }))] } } } : expanded;
+      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
+      if (!x.accept) {
+        const sh = a.sheet === false ? {} : sheetReply(this, a.name, withMasses, a);
+        return { model: a.name, stored: false, expand: summary, ...(x.list ? { proposals: r.proposals.map(({ view, recipe, path }) => ({ view, recipe, ...path })) } : {}), ...sh, next: `look at the sheet (proposals drawn in); expand {..same, accept:true} stores them all, accept:["panel_lines", ..] only those recipes, drop:["<id>", ..] leaves some out, another seed gives another layout${ms.length ? `; masses: build_hull path:[${ms.map((m) => `"${m.id}"`).join(', ')}] with blend` : ''}` };
+      }
+      bp = withMasses;
+      a = { ...a, expand_summary: { ...summary, accepted: keep.length } };
+    }
     if (a.from_image) {
       const f = a.from_image;
       let img;
@@ -58,21 +80,36 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, holes: f.holes, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px, box: f.box, seed: f.seed, edge: f.edge });
+      // T2 (D2): a perspective photo: camera from vanishing lines, the outline rectified onto the view, with a confidence
+      if (f.perspective !== undefined && f.perspective !== false && f.perspective !== null) {
+        const pr = perspectiveOutlines(img, f, view, (im, o) => traceImage(im, { tolerance: f.tolerance, backdrop: f.backdrop, select: f.select, threshold: f.threshold, box: f.box, seed: f.seed, edge: f.edge, simplify_px: f.simplify_px, min_area_px: f.min_area_px, prefix: f.prefix ?? 'traced', ...o }));
+        const r4p = (P) => P.map((q) => q.map((x) => Math.round(x * 1000) / 1000));
+        traced = { view, perspective: { ...(pr.camera ? { camera: pr.camera, confidence: pr.confidence } : {}), lines: pr.lines, detected: pr.detected, ...(pr.candidates ? { candidates: Object.fromEntries(Object.entries(pr.candidates).filter(([v]) => v !== view).map(([v, c]) => [v, { pts: r4p(c.pts) }])) } : {}) } };
+        if (!pr.reliable && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: pr.why, next: 'mark the vanishing lines yourself (perspective:{lines:{x:[[x0,y0,x1,y1],..] along the length, z:[..] across}}), use a straighter photo, or draw the outline by hand; force:true stores it anyway' };
+        if (pr.why.length) traced.warnings = pr.why;
+        const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
+        const own = [{ id: `${f.prefix ?? 'traced'}_0`, op: 'add', depth: f.depth ?? 0.04, pts: pr.candidates[view].pts }];
+        bp = { ...prev, views: { ...prev.views, [view]: { paths: own.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      }
+      if (!traced) {
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, holes: f.holes, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px, box: f.box, seed: f.seed, edge: f.edge, inner: f.inner, split: f.split });
       const rp = paths.report;
-      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0), ...(rp ? { reliable: rp.reliable, solid: rp.solid, border: rp.border, ...(rp.contrast !== undefined ? { contrast: rp.contrast } : {}) } : {}) };
+      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0), ...(rp ? { reliable: rp.reliable, solid: rp.solid, border: rp.border, ...(rp.contrast !== undefined ? { contrast: rp.contrast } : {}) } : {}), ...(paths.masses !== undefined ? { masses: paths.masses } : {}) };
+      // T2 (D3): inner edges are candidates (not stored unless accept_inner:true): the author keeps, drops or edits them
+      if (paths.inner) { traced.inner = paths.inner.slice(0, 16).map((p) => ({ id: p.id, ...(p.open ? { open: true } : {}), pts: p.pts.map((q) => q.map((x) => Math.round(x * 1000) / 1000)), strength: p.strength })); traced.inner_count = paths.inner.length; traced.inner_next = f.accept_inner ? 'stored as op groove paths; edit or delete them' : 'add the ones you want to the view as {op:\"groove\"|\"add\"|\"cut\", ..} paths (accept_inner:true stores all as grooves)'; }
       // W3d: a box / seed trace that cannot be trusted is not stored (force:true stores it); a plain trace only warns
-      if (rp && !rp.reliable && (f.box !== undefined || f.seed !== undefined) && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: rp.why, next: 'fix the trace (box, seed, tolerance, edge) and run from_image again; force:true stores it anyway. A perspective photo cannot give an orthographic outline: trace a straight side view, or draw the outline by hand' };
+      if (rp && !rp.reliable && (f.box !== undefined || f.seed !== undefined) && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: rp.why, next: 'fix the trace (box, seed, tolerance, edge) and run from_image again; force:true stores it anyway. A perspective photo: from_image perspective:true (or perspective:{lines}) rectifies it' };
       if (rp && !rp.reliable) traced.warnings = rp.why;
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
-      bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.accept_inner && paths.inner ? paths.inner.map(({ strength: _s, ...p }) => p) : [], f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      }
     }
     if (bp !== undefined) {
       const rep = withPlan(validate(bp), bp);
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
+      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
       const nextBuild = (bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };

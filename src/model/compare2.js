@@ -43,7 +43,7 @@ export function featureSegs(T, angle = 30) {
 }
 
 /** Depth raster of projected triangles (x, y px; z = distance from the viewer). -> {mask, z} */
-function rasterZ(T, project, W, H) {
+function rasterZ(T, project, W, H, ids = null) {
   const mask = new Uint8Array(W * H), z = new Float32Array(W * H).fill(Infinity);
   const nt = T.length / 9;
   for (let t = 0; t < nt; t++) {
@@ -61,7 +61,7 @@ function rasterZ(T, project, W, H) {
       if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
       const q = y * W + x, zz = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
       mask[q] = 1;
-      if (zz < z[q]) z[q] = zz;
+      if (zz < z[q]) { z[q] = zz; if (ids) ids[q] = t; }
     }
   }
   return { mask, z };
@@ -260,6 +260,22 @@ export function silhouetteImage(T, cam, W, H) {
   for (let q = 0; q < W * H; q++) data.set(M[q] ? [210, 214, 220, 255] : [20, 22, 26, 255], q * 4);
   return { width: W, height: H, data };
 }
+/** T2 (D7 tests and quick references): the model's perspective render with flat Lambert shading per triangle (inner edges show). */
+export function shadedImage(T, cam, W, H, light = [0.4, 0.8, 0.45]) {
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < T.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], T[i + c]); mx[c] = Math.max(mx[c], T[i + c]); }
+  const c = mn.map((v, i) => (v + mx[i]) / 2), ids = new Int32Array(W * H).fill(-1);
+  const M = rasterZ(T, perspProject({ roll: 0, ox: 0, oy: 0, ...cam }, c, W, H), W, H, ids).mask;
+  const ll = Math.hypot(...light), data = new Uint8ClampedArray(W * H * 4);
+  for (let q = 0; q < W * H; q++) {
+    if (!M[q] || ids[q] < 0) { data.set([20, 22, 26, 255], q * 4); continue; }
+    const o = ids[q] * 9, u = [T[o + 3] - T[o], T[o + 4] - T[o + 1], T[o + 5] - T[o + 2]], v = [T[o + 6] - T[o], T[o + 7] - T[o + 1], T[o + 8] - T[o + 2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], nl = Math.hypot(...n) || 1;
+    const k = 70 + 170 * Math.abs((n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / (nl * ll));
+    data.set([k, k * 1.02, k * 1.05, 255], q * 4);
+  }
+  return { width: W, height: H, data };
+}
 function downMask(img, W, H) {
   const full = cleanMask(imageMask(img), img.width, img.height), M = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) M[y * W + x] = full[Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / H)) * img.width + Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / W))];
@@ -318,12 +334,30 @@ export function perspectiveFit(T, S, img, opts = {}) {
   // refine the best few at a finer grid: yaw, pitch, roll, fov, distance, offset
   const [W1, H1] = at(Math.max(160, Math.min(640, Number(opts.size ?? 320)))), B1 = downMask(img, W1, H1);
   let best = null;
-  for (const cd of cands.slice(0, 4)) {
+  // T2 (D7): the mirror twins of the two best (yaw -> -yaw, 180 - yaw, 180 + yaw) are refined too: a symmetric model has
+  // near-equal silhouettes there, and the inner edges (not the silhouette) tell them apart
+  const ew = Number.isFinite(Number(opts.edge_weight)) ? Math.max(0, Number(opts.edge_weight)) : 0.35;
+  const seeds = cands.slice(0, 4);
+  if (ew > 0 && !Number.isFinite(Number(opts.yaw))) for (const cd of cands.slice(0, 1)) for (const [y, p] of [[-cd.cam.yaw, cd.cam.pitch], [180 - cd.cam.yaw, -cd.cam.pitch], [180 - cd.cam.yaw, cd.cam.pitch]]) {
+    const cam = place({ ...cd.cam, yaw: ((y % 360) + 360) % 360, pitch: p }, W0, H0, ib0);
+    if (!seeds.some((q) => Math.abs(q.cam.yaw - cam.yaw) < 1 && Math.abs(q.cam.pitch - cam.pitch) < 1)) seeds.push({ cam, iou: score(cam, W0, H0, B0) });
+  }
+  const RE1 = ew > 0 ? imageEdges(img, W1, H1, B1) : null, refined = [];
+  for (const cd of seeds) {
     const toCam = (x) => ({ yaw: x[0], pitch: x[1], roll: x[2], fov: Math.max(5, Math.min(100, x[3])), dist: Math.max(R * 1.05, x[4]), ox: x[5], oy: x[6] });
     const x0 = [cd.cam.yaw, cd.cam.pitch, 0, cd.cam.fov, cd.cam.dist, cd.cam.ox, cd.cam.oy];
     const r = climb((x) => score(toCam(x), W1, H1, B1), x0, [6, 6, 3, Number.isFinite(Number(opts.fov)) ? 0 : 8, cd.cam.dist * 0.08, 0.02, 0.02], 4);
-    if (!best || r.score > best.score) best = { cam: toCam(r.x), score: r.score };
+    refined.push({ cam: toCam(r.x), score: r.score });
   }
+  for (const r of refined) {
+    r.total = r.score;
+    if (!RE1) continue;
+    const prr = perspProject(r.cam, c, W1, H1), rz = rasterZ(T, prr, W1, H1);
+    const f1 = edgeAgreement(innerOnly(edgeMask(S, prr, W1, H1, rz.z, R * 0.01), rz.mask, B1, W1, H1), innerOnly(RE1, rz.mask, B1, W1, H1), W1, H1, 2).f1;
+    r.total = r.score + ew * f1;
+  }
+  const top = Math.max(...refined.map((r) => r.score));
+  for (const r of refined) if (r.score >= top - 0.03 && (!best || r.total > best.total)) best = r;
   const cam = best.cam, pr = perspProject(cam, c, W1, H1);
   const { mask: A, z } = rasterZ(T, pr, W1, H1);
   const iou = iouOf(A, B1);

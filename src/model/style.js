@@ -280,6 +280,7 @@ export const LENGTHS = {
   holo: { w: 'n', h: 'n' },
   fog_card: { w: 'n', h: 'n' },
   fx: { path: 'vv', speed: 'n', gravity: 'n', size: 'nv', length: 'n', radius: 'n', radius_spawn: 'n', range: 'n' }, // F1 faceted 3D effects (src/fx3d/part.js)
+  rock_scatter: { size: 'nv', r: 'nv', box: 'v', h: 'n' }, // T2 (F1) src/fx3d/scatter.js
   god_ray: { w: 'n', h: 'n' },
   container: { w: 'n', h: 'n', d: 'n' },
   light: { range: 'n', size: 'v', bulb: 'n' },
@@ -396,7 +397,7 @@ export const NOT_LENGTH = {
   bp_shape: ['view', 'taper', 'wear'], // W3d: taper = depth scale factors; wear = 0..1 + seed
   bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas'], // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
-  sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease'], // V3b: blueprint = metres by its own units
+  sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease', 'relax'], // T2: relax = passes; // V3b: blueprint = metres by its own units
   build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers', 'shade', 'crease', 'form'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
@@ -424,7 +425,8 @@ export const NOT_LENGTH = {
   neon: ['backing', 'backing_color', 'spacing', 'strokes'],
   sign: ['bg', 'double'],
   fog_card: ['cross', 'dir', 'falloff', 'steps'],
-  fx: ['life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape'], // seconds, a direction, 0..1 amounts, colours, names
+  fx: ['life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape', 'soft', 'socket'], // seconds, a direction, 0..1 amounts, colours, names
+  rock_scatter: ['layout', 'kind', 'count', 'variants', 'spacing', 'colors', 'detail'], // T2: names, counts, colours, flags
   light: ['intensity', 'shadow', 'dir', 'cone', 'angle'],
   marker: ['dir'],
   decal: ['bg', 'color2', 'dir', 'len', 'stencil'],
@@ -926,7 +928,7 @@ export const ACTION_ARGS = {
   model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
   model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance'] }, // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight'] }, // T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
   model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out'] }, // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
@@ -938,7 +940,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review'] }, // V3d: review = flag
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary'] }, // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas'] }, // W3d: atlas = a flag
   model_skin: { stored: ['skin'] },

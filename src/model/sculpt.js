@@ -21,6 +21,7 @@ import { curTexelScale } from './style.js';
 import { num } from './args.js';
 import { uvFace } from './faces.js';
 import { soupOf, pointOf } from '../meshkit.js';
+import { relaxSkin, skinLumpiness } from './skinrelax.js';
 import { simplifySoup } from '../simplify.js';
 import { loadBlueprint, loopPoints, bboxOf, polyDist, VIEW_AXES } from './bpread.js';
 import { hullFrame } from './hullsec.js';
@@ -522,6 +523,10 @@ export function sculpt(a, ctx) {
     const l = Math.hypot(gx, gy, gz);
     return l > 1e-12 ? [gx / l, gy / l, gz / l] : null;
   };
+  // T2 (H3): relax:n evens out a lumpy (blended) skin: n passes of tangential smoothing pulled back onto the surface
+  const relax = a.relax === undefined || a.relax === null || a.relax === false ? 0 : a.relax === true ? 3 : Math.round(num(a.relax, 0, 'relax'));
+  if (!(relax >= 0 && relax <= 20)) throw new Error('sculpt relax must be 0..20 (passes that even out a lumpy skin; true = 3)');
+  if (relax > 0) G.P = relaxSkin(G.P, geo0.tris, field, { iterations: relax, featureDeg: num(a.feature_angle, 30, 'feature_angle'), h });
   const crease = Math.cos(num(a.crease, 20, 'crease') * D2R);
   const base = ctx.tex(a.texture ?? a.color ?? '#b9bec5');
   const m = new Mesh();
@@ -584,6 +589,8 @@ export function sculpt(a, ctx) {
   const FN = geo0.tris.map(fnOf);
   for (const L of eAdj.values()) { if (L.length !== 2 || !FN[L[0]] || !FN[L[1]]) continue; const c = Math.max(-1, Math.min(1, FN[L[0]][0] * FN[L[1]][0] + FN[L[0]][1] * FN[L[1]][1] + FN[L[0]][2] * FN[L[1]][2])), ang = Math.acos(c) / D2R; if (ang < 40) { bendSum += ang; bendN++; } }
   m.normalNoise = bendN ? +(bendSum / bendN).toFixed(2) : 0;
-  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''}${facet > 0 ? `, facets about ${+(facet / 32).toFixed(2)} m` : ''}; shade ${shade}; normal noise ${m.normalNoise} deg)`];
+  // T2 (D8): lumpiness = planes against the field gradient (does not rise with few triangles; see skinrelax.js)
+  m.lumpiness = skinLumpiness(G.P, geo0.tris, grad);
+  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''}${facet > 0 ? `, facets about ${+(facet / 32).toFixed(2)} m` : ''}; shade ${shade}; normal noise ${m.normalNoise} deg, lumpiness ${m.lumpiness} deg${relax ? `, relax ${relax}` : ''})`];
   return m;
 }

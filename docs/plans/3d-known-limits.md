@@ -15,9 +15,9 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | L5 | Each decal gets its own texture and material; no shared decal atlas. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
-| L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | open |
+| L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | tool added (wp/T2-hulls-fx-gaps: placed path tilt:true; test/t2-layers.test.js); to verify in the test phase |
 | L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
-| L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | open |
+| L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | partly (wp/T2-hulls-fx-gaps): taper is now a smooth curve with 3+ stations or {at} (test/t2-layers.test.js); intersect still uses the robust boolean |
 | L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
 | L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | open |
 
@@ -27,32 +27,32 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 |---|---|---|
 | H1 | Layers on a hull are thin sheets: no sunk recesses with walls and floor, no thick bevelled plates with shadow gaps, no grooved seams, no slatted vents, no framed glazing. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
 | H2 | A mass built from view outlines has no curvature across a view (a straight side outline gives a flat top); only the first path is supported. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
-| H3 | The blended skin can shade lumpy; not measured or fixed. | open (now measured in build notes; not fixed) |
+| H3 | The blended skin can shade lumpy; not measured or fixed. | partly (wp/T2-hulls-fx-gaps): measured (lumpiness) and relax:n lowers it about 15-20 % on a test skin; default unchanged |
 | H4 | Blended hull builds take 22 to 78 seconds. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase (62 s to about 20 s, 117 s to about 18 s; cached rebuild under 1 s) |
-| H5 | Sculpted masses still need one hand-drawn path per mass with sections. | open |
-| H6 | A plate or recess that runs off the skin or spans two masses falls back to a flat sheet. | open |
-| H7 | Glazing on a hull is a glass-coloured face group, not a transparent pane (needs per-group materials). | open |
-| H8 | Grooves are skipped when building layered slab parts. | open |
-| H9 | Per-path flat or smooth shading inside hull layers is not available. | open |
+| H5 | Sculpted masses still need one hand-drawn path per mass with sections. | tool added (wp/T2-hulls-fx-gaps: blueprint expand masses; test/t2-expand.test.js); to verify in the test phase |
+| H6 | A plate or recess that runs off the skin or spans two masses falls back to a flat sheet. | fixed (wp/T2-hulls-fx-gaps: clipped to the skin, one piece per mass; test/t2-hull.test.js) |
+| H7 | Glazing on a hull is a glass-coloured face group, not a transparent pane (needs per-group materials). | fixed (wp/T2-hulls-fx-gaps: glass material group; test/t2-hull.test.js) |
+| H8 | Grooves are skipped when building layered slab parts. | fixed (wp/T2-hulls-fx-gaps: groove cutters on slab faces; test/t2-layers.test.js) |
+| H9 | Per-path flat or smooth shading inside hull layers is not available. | fixed (wp/T2-hulls-fx-gaps: shade on hull layer paths; test/t2-hull.test.js) |
 
 ## Drawing sheets, tracing and comparison
 
 | # | Limit | Status |
 |---|---|---|
 | D1 | Image tracing cannot separate a dark object from a dark backdrop and returns a merged blob without warning. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
-| D2 | Image tracing does not handle perspective photos. | open |
-| D3 | Image tracing does not find inner edges or split one outline into masses. | open (not reached by wp/V3d-hull-detail) |
+| D2 | Image tracing does not handle perspective photos. | tool added (wp/T2-hulls-fx-gaps: from_image perspective, marked or detected lines, confidence, refusal; test/t2-trace.test.js); line detection is weak (needs 3+ edges per family) |
+| D3 | Image tracing does not find inner edges or split one outline into masses. | tool added (wp/T2-hulls-fx-gaps: from_image inner / split; test/t2-trace.test.js); to verify in the test phase |
 | D4 | Comparison scores silhouettes only: no inner-line score, no perspective image with a fitted camera, weak auto-fit on photos. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
 | D5 | No design check on the 2D sheet before building (empty views, boxy shapes, no size variety, bare masses). | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
-| D6 | Weak models write sparse drawings (38 and 103 shapes in one trial against several hundred needed); drawing richness is the limit, not tool use. | open (stamps help; skills and the design check are the next levers) |
-| D7 | The perspective camera fit uses the silhouette only; a symmetric model can come back mirrored, and a busy photo backdrop needs a cut-out image. | open |
-| D8 | The skin noise number also rises with low triangle counts, so it is not a clean lumpiness score. | open |
+| D6 | Weak models write sparse drawings (38 and 103 shapes in one trial against several hundred needed); drawing richness is the limit, not tool use. | tool added (wp/T2-hulls-fx-gaps: blueprint expand recipes; test/t2-expand.test.js); weak-model effect not measured yet |
+| D7 | The perspective camera fit uses the silhouette only; a symmetric model can come back mirrored, and a busy photo backdrop needs a cut-out image. | fixed for the mirror case (wp/T2-hulls-fx-gaps: mirror twins chosen by inner edges; test/t2-trace.test.js); busy backdrops still need a cut-out |
+| D8 | The skin noise number also rises with low triangle counts, so it is not a clean lumpiness score. | fixed (wp/T2-hulls-fx-gaps: lumpiness measure; test/t2-hull.test.js) |
 
 ## HUD and UI
 
 | # | Limit | Status |
 |---|---|---|
-| U1 | 14 less-used arguments of the HUD tool are not declared in its schema; a client that strips undeclared arguments would drop them. | open |
+| U1 | 14 less-used arguments of the HUD tool are not declared in its schema; a client that strips undeclared arguments would drop them. | fixed (wp/T2-hulls-fx-gaps: declared without types, tool list +160; test/t2-fx.test.js) |
 | U2 | HUD layouts are still frames; no transitions or animation curves. | open |
 | U3 | Built-in font covers Latin capitals, digits, punctuation and accents only. | open |
 | U4 | Panels are flat: no perspective tilt, no blur-behind, no nine-slice for notched panels. | open |
@@ -112,16 +112,16 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| F1 | No general rock, asteroid or debris scatter operation; only the planet tool's asteroid fields and a tumbling-debris effect. | open |
-| F2 | A model definition cannot bind an effect to a socket by name; binding happens in the runtime only. | open |
-| F3 | Smoke is opaque chunky puffs or glowing additive pieces; no soft or volumetric smoke, no raymarched fog, no true motion blur. | open |
-| F4 | The post-processing helper must be attached again after a graphics context restore. | open |
+| F1 | No general rock, asteroid or debris scatter operation; only the planet tool's asteroid fields and a tumbling-debris effect. | tool added (wp/T2-hulls-fx-gaps: part rock_scatter; test/t2-fx.test.js) |
+| F2 | A model definition cannot bind an effect to a socket by name; binding happens in the runtime only. | fixed (wp/T2-hulls-fx-gaps: fx socket:"<name>", runtime mounts on the socket; test/t2-fx.test.js, packages/three/test/t2-fx.test.js) |
+| F3 | Smoke is opaque chunky puffs or glowing additive pieces; no soft or volumetric smoke, no raymarched fog, no true motion blur. | partly (wp/T2-hulls-fx-gaps: soft:0..1 faded core + shell, model and runtime); no raymarched fog or motion blur |
+| F4 | The post-processing helper must be attached again after a graphics context restore. | fixed (wp/T2-hulls-fx-gaps: grade re-attaches on restore; packages/three/test/t2-fx.test.js) |
 | F5 | Effects were not tuned for looks; tuning waits for the test phase. | open |
 | C7 | The 3D first-person arms are handed off as a skinned model; the first-person tool still draws its own sprite arms. Weapons for them must be smooth-style. | open |
 | C8 | No facial expressions and no back view in the figure sheet. | open |
 | C9 | Fingers are set by numbers, not drawn one by one; the wrist lock holds position only, not rotation. | open |
 | C10 | A bevelled armour plate whose projection misses the body is left out (with a note); helmet rim bevels follow the host facets, so coarse hosts give coarse chamfers. | open |
-| C11 | An open groove needs at least three points. | open |
+| C11 | An open groove needs at least three points. | fixed (wp/T2-hulls-fx-gaps: 2-point open grooves validate; test/t2-layers.test.js) |
 
 ## Earlier generator work (parked, not merged)
 
