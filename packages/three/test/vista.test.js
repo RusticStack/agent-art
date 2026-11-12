@@ -108,6 +108,29 @@ describe('vista layout, review fixes', () => {
       expect(hits, `seed ${seed} ${tier}`).toBe(0);
     }
   });
+  // F2.E: the structures a traffic lane moved (along their bearing, to the clear side) or dropped are in the layout the clouds are
+  // checked against: the same sampling over the layouts with traffic, and the count of the structures that moved says it covers some
+  it('F2.E clouds never meet a structure the lane step moved: every 20 s over two hours, 12 seeds, 3 tiers, 2 drift speeds, 2 places', () => {
+    const places = [{ min: [-22, -9.8, -22], max: [22, 9.35, 22] }, { min: [-400, -20, -300], max: [380, 120, 420] }];
+    let moved = 0, layouts = 0, hits = 0;
+    for (const b of places) for (let seed = 1; seed <= 12; seed++) for (const tier of ['low', 'medium', 'high']) for (const drift of [6, 20]) {
+      const p = resolveVista({ seed, clouds: { drift } });
+      const L = vistaLayout(p, b, { tier }), off = vistaLayout(resolveVista({ seed, clouds: { drift }, traffic: { count: 0 } }), b, { tier });
+      const at = new Map(off.skyline.map((s) => [`${s.kind}|${s.prio}`, s]));
+      for (const s of L.skyline) { const o = at.get(`${s.kind}|${s.prio}`); if (o && (o.x !== s.x || o.z !== s.z)) moved++; }
+      layouts++;
+      const [cx, cz] = L.centre;
+      const solids = L.skyline.map((s) => { const K = VISTA_KINDS[s.kind]; return { x: s.x, z: s.z, r: K.r * s.s * Math.max(s.ex, s.ez), y0: s.y + K.y0 * s.s, y1: s.y + K.y1 * s.hs * s.s }; });
+      for (let t = 0; t <= 7200; t += 20) for (const c of L.clouds) {
+        const d = Math.hypot(c.x - cx, c.z - cz), a = Math.atan2(c.z - cz, c.x - cx) + (drift * t) / d;
+        const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d, r = Math.max(c.sx, c.sz) / 2 * 1.05;
+        for (const s of solids) if (c.y + c.sy * 1.05 > s.y0 && c.y < s.y1 && Math.hypot(x - s.x, z - s.z) < r + s.r) hits++;
+      }
+    }
+    expect(layouts).toBe(144);
+    expect(moved, 'the layouts include structures that a lane moved').toBeGreaterThan(100);
+    expect(hits).toBe(0);
+  });
   it('tier is part of the description (the preview draws it) and is checked', () => {
     expect(resolveVista({ tier: 'low' }).tier).toBe('low');
     expect(resolveVista(true).tier).toBe('medium');
