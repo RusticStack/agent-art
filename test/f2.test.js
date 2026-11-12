@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Engine } from '../src/engine.js';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
@@ -76,4 +77,19 @@ test('F2.1 a bare one-model deck is still a bare deck; lights count; art_asset c
   // an ordinary prop gets no such line
   e.run('model_create', { name: 'crate_f2', style: 'smooth', class: 'prop', overwrite: true, parts: [{ type: 'box', size: [0.6, 0.6, 0.6], at: [0, 0.3, 0] }] });
   assert.equal(e.run('asset_critique', { name: 'crate_f2' }).place, undefined);
+});
+
+// ---------- item 3: the preview bundle does not carry three's node-material handler ----------
+test('F2.3 the headless preview bundle has no node-material chunk and stays inside its budget', () => {
+  const out = tmp();
+  const r = spawnSync(process.execPath, [path.join(REPO, 'node_modules/vite/bin/vite.js'), 'build', '-c', 'vite.preview.config.js', '--outDir', out, '--emptyOutDir'], { cwd: REPO, encoding: 'utf8', timeout: 240000 });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`.slice(-600));
+  const files = fs.readdirSync(out);
+  assert.ok(files.includes('page.js'));
+  assert.deepEqual(files.filter((f) => /WebGLNodesHandler/.test(f)), []);
+  const raw = files.reduce((s, f) => s + fs.statSync(path.join(out, f)).size, 0) / 1024;
+  const budget = Number(/previewRaw:\s*([\d.]+) \* 1024/.exec(fs.readFileSync(path.join(REPO, 'scripts/check-ui-build.js'), 'utf8'))[1]) * 1024;
+  assert.ok(raw < budget && raw < 1000, `preview bundle ${raw.toFixed(1)} kB, budget ${budget.toFixed(1)}`);
+  // the stub is what the alias points at, and it says why it is not there
+  assert.match(fs.readFileSync(path.join(REPO, 'web/preview/no-nodes.js'), 'utf8'), /not part of the headless preview bundle/);
 });
