@@ -15,7 +15,13 @@ guide. That rework was not started in this branch. What the next agent should do
    - "cut" layers must sink. Option A: turn cut paths into sculpt `prism` cuts with a small blend (a real recess with
      filleted rims). Option B: inset the skin faces.
    - Use W3's `linework` only for the finest lines.
-3. **Deliberately faceted curved skins with flat shading.**
+3. **Mixed shading per surface (owner correction).** Smooth with hard feature lines where a form should read sleek;
+   flat facets on chosen surfaces (canopy, some hull panels); crisp planar hard-surface parts.
+   - Add `shade:"flat"|"smooth"|"auto"` plus a crease angle per path, per build_hull part and per face group.
+   - In the loft (`loftHull`) and sculpt emitters: flat means corner normal = face normal; smooth keeps the field /
+     surface normal; auto splits at the crease angle. In the layers: per path.
+   - Faceted mode is already flat.
+   - Background for the item below:
    - The loft path is already a set of facets: `around` sets the facet count. Add a per-part `normals:"flat"`
      option in the loft / sculpt emitters. They now force `nm:"source"`, so a part's `normals` setting is ignored
      for them. That is the one-line fix to make next.
@@ -28,6 +34,21 @@ guide. That rework was not started in this branch. What the next agent should do
      and an AO + contact-shadow check, so the three.js runtime gets it too.
 6. **Side by side.** Compare with `white-fighter-hangar-lowpoly.jpg` OUTSIDE the repo
    (`C:/dev-overflow/claude-tmp/v3b/side-by-side/`), then the weak-model trial again (`trial/brief.md`, `at.mjs`).
+
+Latest owner order ("ORDER": tools first). Next work is items 1-3 and 5 as ops with tests and help text (per-surface
+shading, bevelled projected layers with sunk cuts, the hangar preview preset). Use the ship only to prove or disprove
+the ops. Items 4, 6 and 7 are deferred.
+7. **(Deferred) Skill `blueprint-vehicle` (spec "Skills are a deliverable"): NOT written.** Serve it through `art_help {skill}`
+   (src/skills.js), under about 6,000 characters. Content:
+   - the steps: masses, then sections, then layers / plates, then stamps, then decals;
+   - proportion rules in metres;
+   - shading and material choices;
+   - how to read compare (fix the lowest IoU first; "extra" plates on an edge);
+   - the common mistakes from both trials: build_hull is a part, overwrite / update after the blueprint action,
+     equal crease counts, flank depth that hits a boom first, plates outside the outline;
+   - one compact worked example.
+
+   Then rerun the trial with and without the skill and report both.
 
 How far the Skua is from that look (my estimate before any rework): the silhouette and layout are there, but the
 surface is the opposite of the target:

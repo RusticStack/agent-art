@@ -27,8 +27,10 @@ export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIAL
 const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
 const MODES = ['faceted', 'smooth'];
 
+/** With no options build_hull builds a small default: a 2 m wedge drawn in the top and side views. */
+const DEFAULT_BP = { units: 'm', views: { top: { paths: [{ id: 'hull', pts: [[-1, -0.4], [1, -0.15], [1, 0.15], [-1, 0.4]] }] }, side: { paths: [{ id: 'hull', pts: [[-1, 0], [1, 0], [1, 0.25], [-1, 0.6]] }] } } };
 function pathList(a) {
-  const raw = a.path ?? a.paths;
+  const raw = a.path ?? a.paths ?? (a.blueprint === undefined ? 'hull' : undefined);
   const list = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
   if (!list.length) throw new Error('build_hull needs path: "<blueprint path id>" (a path drawn with the same id in the top and side views, optionally the front view), or a list of ids');
   return list.map((x, i) => {
@@ -64,7 +66,7 @@ function extrusion(p, view, depth, ctx, tex, k) {
 }
 
 function hullBody(a0, ctx) {
-  const bp = loadBlueprint(a0.blueprint, null, ctx.getModel), a = { ...a0, _bp: bp };
+  const bp = loadBlueprint(a0.blueprint ?? DEFAULT_BP, null, ctx.getModel), a = { ...a0, _bp: bp };
   const ids0 = pathList(a);
   const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
   if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens); got ${JSON.stringify(mode)}`);
@@ -197,7 +199,7 @@ const LAYER_ROLE = { cut: 'dark', rim: 'trim', line: 'dark' };
 export function build_hull(a, ctx) {
   const m = hullBody(a, ctx);
   if (a.layers === undefined || a.layers === false || a.layers === null) return m;
-  const bp = loadBlueprint(a.blueprint, null, ctx.getModel), L = a.layers === true ? {} : a.layers;
+  const bp = loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel), L = a.layers === true ? {} : a.layers;
   if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006}');
   const mine = new Set(pathList(a).map((h) => h.id)), cuts = new Set(cutIds(a, bp));
   const hullIds = new Set(viewPaths(bp, 'top').filter((p) => p && findPath(bp, 'side', p.id)).map((p) => p.id));
