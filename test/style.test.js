@@ -1048,6 +1048,7 @@ const TWINS = {
 };
 /** Ops whose args are not lengths at all (nothing to twin); every other model op needs a TWINS case. */
 const NO_TWIN = {
+  model_compare: 'metres only (a blueprint or an image; the reply is IoU and regions in metres): no length arguments to twin',
   model_blueprint: 'metres only (blueprint units "m"; a new model is smooth): no pixel twin', model_build_layers: 'metres only, like model_blueprint (parts written in metres)', model_linework: 'metres only, like model_blueprint',
   model_info: 'name only', model_list: 'no model args', model_delete: 'name only', model_livery: 'paints a canvas from the hull (no length args)', model_budget: 'class / lod ratios (counts)',
   fp_batch: 'names (fp models come through fpDef like fp_sweep)', fp_check: 'names', fp_kit: 'writes kit (pixel cm) models', fp_sweep2d: 'reads finished sweeps',
