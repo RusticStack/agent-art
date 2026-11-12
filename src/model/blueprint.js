@@ -141,7 +141,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
-  if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms || bp0.form || bp0.sheet)) bp0 = { ...bp0, views: {} }; // DS1: a form or a design sheet alone needs no named view // P1 / B1: a place plan, buildings or rooms need no side / top / front view
+  if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms || bp0.form || bp0.sheet)) bp0 = { ...bp0, views: {} }; // DS1 / FM1: a form or a design sheet alone needs no named view // P1 / B1: a place plan, buildings or rooms need no side / top / front view
   if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
   if (bp0.units !== undefined && bp0.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
   const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first

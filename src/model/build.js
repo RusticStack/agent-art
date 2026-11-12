@@ -100,7 +100,7 @@ function buildDef(def0, def, ctx) {
     try {
       p = surfacePart(p, def, smooth);
       // V3b: build_hull / sculpt without a blueprint use the model's own (blueprint action)
-      if ((type === 'build_hull' || type === 'sculpt' || type === 'figure_piece') && p.blueprint === undefined && (def.blueprint ?? def0.blueprint) !== undefined) p = { ...p, blueprint: def.blueprint ?? def0.blueprint };
+      if ((type === 'build_hull' || type === 'sculpt' || type === 'figure_piece' || (type === 'form' && p.form === undefined)) && p.blueprint === undefined && (def.blueprint ?? def0.blueprint) !== undefined) p = { ...p, blueprint: def.blueprint ?? def0.blueprint };
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN

@@ -124,7 +124,9 @@ function hullBody(a0, ctx) {
       shapes.push({ kind: 'prism', plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth: d ? d.map((x) => x * k) : null, op: 'cut', blend: num(a.cut_blend, 0, 'cut_blend'), ...(p.material ? { _tex: texOf(a, ctx, p) } : {}) });
     }
     const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, ...(a.relax !== undefined ? { relax: a.relax } : {}), color: a.color, texture: a.texture, ...(facet ? { facet } : {}), ...(a.shade !== undefined ? { shade: a.shade } : {}) }, ctx);
-    m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
+    // FM1: a path's own round is read by build_layers only; say so instead of ignoring it silently
+    const pr = ids.filter((h) => VIEW_NAMES.some((v) => { const p = findPath(bp, v, h.id); return p && p.round !== undefined && p.round !== 0; }) && h.round === undefined && a.round === undefined).map((h) => h.id);
+    m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(pr.length ? [`path round on ${pr.join(', ')} is not used by build_hull (build_layers reads it): set round on the part or path:[{id, round}]`] : []), ...(m.notes || [])];
     return m;
   }
   // faceted: intersection of each path's extrusions, then the cuts

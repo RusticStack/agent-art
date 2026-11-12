@@ -295,7 +295,7 @@ const ITEMS = {
     out.push(cyl(0.05, 0.1, feed, M('frame'), { r_top: 0.03, rotate: [-el, 0, 0], segments: 10, normals: 'smooth' }));
     return out;
   },};
-export const KIT_KINDS = [...Object.keys(ITEMS), 'model'];
+export const KIT_KINDS = [...Object.keys(ITEMS), 'model', 'form']; // FM1: form = a mass of the model's blueprint form placed as an item
 
 // X1: the option types of every kit item (checked before building, listed in help). m = metres > 0, deg = degrees,
 // x = a scale factor > 0, n = a whole number, f = 0..1, bool = true / false, mat = a material role, library material
@@ -358,6 +358,12 @@ export function kitParts(items, { y = 0, at = [0, 0], mats, prefix = 'kit', wher
     const id = o.id ?? `${o.kind}${i}`, x = o.at[0] + at[0], z = o.at[1] + at[1], y0 = y + (fin(o.y0) ? o.y0 : 0);
     const yaw = Array.isArray(o.face) ? yawToward(o.face[0] + at[0] - x, o.face[1] + at[1] - z) : fin(o.yaw) ? o.yaw : 0;
     if (o.kind === 'model') { parts.push({ type: 'model', id: `${prefix}_${id}`, model: o.model, at: R([x, y0, z]), ...(yaw ? { yaw } : {}), float: true }); return; }
+    // FM1: {kind:"form", mass:"<id>"|[ids]}: a mass of the model's blueprint form (drawn about its own origin) placed here
+    if (o.kind === 'form') {
+      // no mass: the form's visible masses (or the small default form when the blueprint has none)
+      parts.push(placePart({ type: 'form', ...(o.mass !== undefined ? { mass: o.mass } : {}), id: `${prefix}_${id}` }, yaw, [x, y0, z]));
+      return;
+    }
     const { q, unknown } = checkKit(o, w);
     if (unknown.length) notes.push(`${w} (${o.kind}): ${unknown.join(', ')} ${unknown.length > 1 ? 'are not options' : 'is not an option'}, ignored (${o.kind} takes ${Object.keys(KIT_OPTIONS[o.kind] ?? {}).join(', ') || 'no options'})`);
     let made;

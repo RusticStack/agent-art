@@ -2,6 +2,8 @@
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { sheetCamera } from './model/dsheet.js';
+import { formOpsFor } from './formops.js';
+import { previewViewOpts } from './preview3/options.js';
 import { provideModelDefs, provideModelBuild } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
@@ -555,8 +557,9 @@ function previewImage(engine, def, a) {
     const r = renderPlaceSoftware(pg, P, { size: placeSize(a), render, views: placeViews(a), ppm });
     return { image: r.image, views: r.views, triangles: filtered ? filtered.triangles : built.mesh.triangles, ...P.info, ms: Math.round(performance.now() - t0) };
   }
-  const img = renderViews(groups, { views: a.views, size: a.size ?? (a.views?.length === 1 ? 384 : 192), ...(render ? { render } : {}) });
-  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ms: Math.round(performance.now() - t0) };
+  const vo = previewViewOpts(a, { partBounds: built.partBounds, parts: def.parts });
+  const img = renderViews(groups, { views: a.views ?? (a.view !== undefined ? [a.view] : undefined), size: vo.size ?? (Array.isArray(a.size) ? undefined : a.size) ?? (a.views?.length === 1 || a.view !== undefined ? 384 : 192), ...(vo.size && (a.views ?? [a.view]).length === 1 ? { labels: false } : {}), ...(vo.bounds ? { bounds: vo.bounds } : {}), ...(render ? { render } : {}) });
+  return { image: encodePNG(img.width, img.height, img.data), views: img.views, triangles: built.mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}), ms: Math.round(performance.now() - t0) };
 }
 
 // ---------- sprite renders: quantize, dither, outline ----------
@@ -903,7 +906,7 @@ export const MODEL_OPS = {
         : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
-      // X1: overwrite keeps the stored blueprint unless a new one is given (build_hull parts read it)
+      // X1 / FM1: overwrite keeps the stored blueprint (and its form) unless a new one is given (build_hull and form parts read it)
       const old = a.overwrite && a.blueprint === undefined ? models(this).get(a.name) : null;
       if (old && old.blueprint !== undefined && def.blueprint === undefined) def.blueprint = old.blueprint;
       linkProjects(this, def);
@@ -1341,6 +1344,7 @@ export const MODEL_OPS = {
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
+  ...formOpsFor({ build }), // FM1: form {name, form|merge|edit|undo|to_form|overlay} (src/formops.js)
   ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n), posed: (engine, def, pose) => posedBuilt(engine, def, pose) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),

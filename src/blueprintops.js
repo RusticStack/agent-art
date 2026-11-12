@@ -26,6 +26,7 @@ const isLine = (p) => p && typeof p.id === 'string' && p.id.startsWith(LN);
 /** Ids get the build marker; boolean targets follow. */
 const mark = (parts, pre) => parts.map((p, i) => ({ ...p, id: p.id !== undefined ? `${pre}${p.id}` : `${pre}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
+/** FM1: a path id drawn in the top and the side view (a hull mass: the ship / vehicle route). */
 
 function stored(engine, name) {
   if (!name) throw new Error('model "name" is required (the model the blueprint belongs to)'); // K2: was no model "undefined"
