@@ -46,7 +46,7 @@ import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, 
 EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
-import { previewRenderer } from './preview3/options.js';
+import { previewRenderer, withLook } from './preview3/options.js';
 import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
@@ -245,7 +245,7 @@ export const subBuilder = (engine) => ({
 });
 function buildCtx(engine, def, tex, opts = {}) {
   // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
-  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), cacheDir: engine.home ? path.join(engine.home, 'cache') : null, ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
 }
 function build(engine, def, opts = {}) {
   // G1: a model in an art_project with a 3D style builds with its "@role" colours resolved, the
@@ -1182,7 +1182,8 @@ export const MODEL_OPS = {
     this.emit('event', { type: 'model', model: a.name, deleted: true, source, ts: Date.now() });
     return { deleted: a.name, ...kept };
   },
-  model_preview(a, source) {
+  model_preview(a0, source) {
+    const a = withLook(a0);   // look:"hangar" = env:{preset:"hangar"} (a presentation look)
     const def = freshDef(this, getModel(this, a.name), source);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));

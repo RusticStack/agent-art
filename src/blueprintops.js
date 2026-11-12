@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
+import { reviewBlueprint } from './model/bpreview.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
@@ -56,7 +57,7 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced' });
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, flip: f.flip, holes: f.holes, simplify_px: f.simplify_px, min_area_px: f.min_area_px, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, bands: f.bands, fill_holes_px: f.fill_holes_px });
       traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0) };
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
       bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
@@ -66,7 +67,7 @@ export const BLUEPRINT_OPS = {
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'fp_weapon', normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep };
+      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
       if (a.sheet === false) return { ...out, next: `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths` };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
@@ -75,7 +76,7 @@ export const BLUEPRINT_OPS = {
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
     const rep = validate(def.blueprint);
-    return { model: a.name, ...rep, ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
+    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
   model_build_layers(a) {
@@ -83,8 +84,8 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const views = a.views ?? [a.view ?? 'side'];
-    const made = [], counts = {};
-    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
+    const made = [], counts = {}, named = new Set();
+    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }, named); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);

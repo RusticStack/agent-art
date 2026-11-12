@@ -48,7 +48,8 @@ export function projectLayers(hull, view, paths, o) {
     const dep = pathDepth(p);
     if (!dep) { missed.push(`${p.id}: no depth (give depth:[d0, d1] on the side of the skin it sits on)`); continue; }
     const op = p.op ?? 'add';
-    const t = (op === 'line' ? Number(p.t ?? o.t_line ?? 0.006) : op === 'cut' ? 0.002 : Number(p.t ?? o.t ?? 0.03)) * k;
+    if (op === 'groove') { missed.push(`${p.id}: a groove needs layers detail (leave detail:false out)`); continue; }
+    const t =(op === 'line' ? Number(p.t ?? o.t_line ?? 0.006) : op === 'cut' ? 0.002 : Number(p.t ?? o.t ?? 0.03)) * k;
     const lift = Number(p.lift ?? o.lift ?? (op === 'line' ? 0.004 : 0.006)) * k;
     const s0 = Math.abs(dep[1]) >= Math.abs(dep[0]) ? -1 : 1;
     const sides = p.mirror ? [[dep[0], dep[1], s0], [-dep[1], -dep[0], -s0]] : [[dep[0], dep[1], s0]];

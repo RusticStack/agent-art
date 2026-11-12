@@ -153,6 +153,28 @@ Known gaps:
 - Night needs emissive materials in the place (lamps, signs, windows): the boost strengthens them, it does not invent them.
 - No volumetric light shafts; no WebGPURenderer path (the sky and sea are `ShaderMaterial`s; a TSL port is needed there).
 
+## Studio looks
+
+`@rusticstack/agent-art-three/studio` shows one model the way a beauty render does. It is the setup behind the tool's
+`preview {look:"studio" | "hangar" | "dusk"}`.
+
+```js
+import { createPostFX } from '@rusticstack/agent-art-three';
+import { createStudio } from '@rusticstack/agent-art-three/studio';
+const studio = createStudio('hangar');                       // or { preset: 'hangar', rim: { intensity: 3 } }
+studio.stage(scene, renderer, { models: ship, camera });     // backdrop, key / fill / rim, softbox IBL, shadows, catcher
+const fx = createPostFX({ renderer, scene, camera });
+await studio.attach(fx);                                     // bloom on emissives, AO radius fitted to the model
+renderer.setAnimationLoop(() => { studio.update(1 / 60, camera); fx.render(); });
+```
+
+- A look is an environment preset (`LOOK_PRESETS` in `envpresets.js`): a dark gradient backdrop, the sun as a key light
+  with soft shadows and no disc, a hemisphere fill, a rim light from behind, softbox panels in the IBL (a large one above
+  toward the key, two side strips, a low kicker), no haze or clouds, bloom only above HDR 3 to 3.5 (emissives, the hottest highlights).
+- `rim` {color, intensity, azimuth, elevation} and `softbox` {color, intensity} are environment fields; the time-of-day
+  presets keep them at intensity 0, so their renders do not change. `createEnvironment('hangar')` works too.
+- `studio.catcher` is a shadow-only plane under the model (strength `createStudio(look, { catcher: 0.45 })`).
+
 ## Vista
 
 `createVista` (subpath `@rusticstack/agent-art-three/vista`, not the root: it stays out of the web viewer's chunk) gives a

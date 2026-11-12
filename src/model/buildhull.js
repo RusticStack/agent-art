@@ -7,6 +7,8 @@
 //     round 0..1 (boxy .. ellipse), chine 0..1 (where the section is widest; default from the front view), lens
 //     (a crisp chine line), sections:[{z, round?, chine?}] (change them along the body); several paths are joined
 //     with blend (fillet radius) into one skin; voxel / max_error / triangles control the mesh.
+//   facets: the smooth skin decimated to big irregular flat-shaded facets (the faceted low-poly look): facet (m, default
+//     1) sets their size, feature_angle keeps feature lines; shade:"flat"|"smooth"|"auto" + crease (deg) picks the normals.
 //   cuts: path ids (or true = every op:"cut" path of the blueprint) carved through their depth; cut_blend rounds the
 //     rim in smooth mode. Colours come from each path's material (materials:{shell, core, accent, glass, emissive}).
 import { Mesh } from './mesh.js';
@@ -21,11 +23,13 @@ import { hullFrame } from './hullsec.js';
 import { uvFace } from './faces.js';
 import { triangulate } from '../poly2d.js';
 import { projectLayers } from './hulllayers.js';
+import { applySkinDetail } from './skindetail.js';
+import { expandStamps } from './stamps.js';
 
 /** Colours of the blueprint material roles (the blueprint's own materials and the part's override them). */
 export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
 const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
-const MODES = ['faceted', 'smooth'];
+const MODES = ['faceted', 'smooth', 'facets'];
 
 /** With no options build_hull builds a small default: a 2 m wedge drawn in the top and side views. */
 const DEFAULT_BP = { units: 'm', views: { top: { paths: [{ id: 'hull', pts: [[-1, -0.4], [1, -0.15], [1, 0.15], [-1, 0.4]] }] }, side: { paths: [{ id: 'hull', pts: [[-1, 0], [1, 0], [1, 0.25], [-1, 0.6]] }] } } };
@@ -69,11 +73,13 @@ function hullBody(a0, ctx) {
   const bp = loadBlueprint(a0.blueprint ?? DEFAULT_BP, null, ctx.getModel), a = { ...a0, _bp: bp };
   const ids0 = pathList(a);
   const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
-  if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens); got ${JSON.stringify(mode)}`);
+  if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens) or "facets" (the sculpted skin cut into big flat facets of about facet:1 m); got ${JSON.stringify(mode)}`);
   const ids = ids0, k = UNITS_PER_METRE;
+  // facets: the sculpted skin (smooth mode, blends and sections) decimated to big flat-shaded facets of about facet m
+  const facet = a.facet !== undefined && a.facet !== null && a.facet !== false ? num(a.facet, 0, 'facet') : mode === 'facets' ? k : 0;
   const cuts = cutIds(a, bp);
   const blended = ids.some((h, i) => i > 0 && Number(h.blend ?? a.blend ?? 0) > 0) || Number(a.cut_blend ?? 0) > 0;
-  if (mode === 'smooth' && !blended) {
+  if (mode === 'smooth' && !blended && !facet && a.shade === undefined) {
     // section loft per hull: exact outlines, sections between, crease lines hard, the rest smooth
     let mesh = new Mesh();
     const notes = [];
@@ -86,9 +92,15 @@ function hullBody(a0, ctx) {
     mesh.notes = [`build_hull smooth: ${notes.join(' | ')}${cuts.length ? `; cuts ${cuts.join(', ')}` : ''}`];
     return mesh;
   }
-  if (mode === 'smooth') {
-    const shapes = ids.map((h, i) => {
+  if (mode === 'smooth' || mode === 'facets') {
+    const shapes = ids.flatMap((h, i) => {
       const p = findPath(bp, 'top', h.id) || findPath(bp, 'side', h.id);
+      if ((h.form ?? (i === 0 ? a.form : undefined)) === 'views') {
+        // V3d: one compound shape, so any path (not only the first) can be a views mass and blend into the others
+        const crown = Number(h.crown ?? a.crown ?? 0);
+        if (!(crown >= 0 && crown <= 1)) throw new Error(`build_hull path "${h.id}": crown must be 0..1 (0 = the plain visual hull; 0.3-1 = curved across the view: boxy .. round sections, or the blueprint sections / front outline)`);
+        return { ...viewsForm(bp, h.id, num(h.soften ?? a.soften, 0, 'soften'), texOf(a, ctx, p), k, crown > 0 ? { kind: 'hull', path: h.id, blueprint: bp, round: crown, chine: h.chine ?? a.chine, lens: h.lens ?? a.lens, sections: h.sections, samples: a.samples } : null), blend: i === 0 ? 0 : h.blend ?? a.blend ?? 0 };
+      }
       return { kind: 'hull', path: h.id, blueprint: bp, round: h.round ?? a.round, chine: h.chine ?? a.chine, lens: h.lens ?? a.lens, sections: h.sections ?? (i === 0 ? a.sections : undefined), samples: a.samples, blend: i === 0 ? 0 : h.blend ?? a.blend ?? 0, _tex: texOf(a, ctx, p) };
     });
     for (const id of cuts) for (const v of VIEW_NAMES) {
@@ -97,8 +109,8 @@ function hullBody(a0, ctx) {
       const d = pathDepth(p);
       shapes.push({ kind: 'prism', plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth: d ? d.map((x) => x * k) : null, op: 'cut', blend: num(a.cut_blend, 0, 'cut_blend'), ...(p.material ? { _tex: texOf(a, ctx, p) } : {}) });
     }
-    const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, color: a.color, texture: a.texture }, ctx);
-    m.notes = [`build_hull smooth: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
+    const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, color: a.color, texture: a.texture, ...(facet ? { facet } : {}), ...(a.shade !== undefined ? { shade: a.shade } : {}) }, ctx);
+    m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
     return m;
   }
   // faceted: intersection of each path's extrusions, then the cuts
@@ -131,6 +143,28 @@ function hullBody(a0, ctx) {
   for (const { f } of mesh.faces) f.hard = true;
   mesh.notes = [`build_hull faceted: ${notes.join('; ')}${cuts.length ? `; cuts ${cuts.join(', ')}` : ''}`];
   return mesh;
+}
+
+/**
+ * form "views": the mass is the intersection of its outlines pushed through the other views' extents (the visual hull of
+ * the drawing: every silhouette exact, also for a mass with pods, arms or a fin in one outline), as sculpt prisms so the
+ * skin can blend, be cut and be reduced to facets; soften (internal units) rounds the edges where two views meet.
+ */
+function viewsForm(bp, id, soften, tex, k, crownHull = null) {
+  const vs = VIEW_NAMES.map((v) => [v, findPath(bp, v, id)]).filter(([, p]) => p);
+  if (vs.length < 2) throw new Error(`blueprint path "${id}" is drawn in ${vs.map(([v]) => v).join(', ') || 'no view'}; form "views" needs it in at least two views`);
+  const ext = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
+  for (const [v, p] of vs) {
+    const ax = VIEW_AXES[v], b = bboxOf(loopPoints(p.pts, `${v} ${id}`));
+    ext[ax.u] = [Math.min(ext[ax.u][0], b[0]), Math.max(ext[ax.u][1], b[2])];
+    ext[ax.v] = [Math.min(ext[ax.v][0], b[1]), Math.max(ext[ax.v][1], b[3])];
+  }
+  const prisms = vs.map(([v, p]) => {
+    const ax = VIEW_AXES[v], e = ext[ax.d], pad = 0.02 * (e[1] - e[0] || 1);
+    const depth = Number.isFinite(e[0]) ? [(e[0] - pad) * k, (e[1] + pad) * k] : null;
+    return { plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth };
+  });
+  return { kind: 'views', prisms, soften, ...(crownHull ? { crown_hull: crownHull } : {}), op: 'add', _tex: tex };
 }
 
 /** Subtract each cut path's extrusion (through its depth, or through the whole hull). */
@@ -194,13 +228,15 @@ export function loftHull(bp, id, o, ctx, tex, k = UNITS_PER_METRE) {
   }
   return { mesh: m, rings: R, around: M, creases, notes: fr.notes };
 }
-const LAYER_ROLE = { cut: 'dark', rim: 'trim', line: 'dark' };
+const LAYER_ROLE = { cut: 'dark', rim: 'trim', line: 'dark', floor: 'dark', wall: 'dark', interior: 'dark', groove: 'dark', slat: 'trim', frame: 'trim', glass: 'glass' };
+// V3d: roles whose colour is fixed by the role (the path's material colours its floor, plate or groove only)
+const ROLE_FIXED = new Set(['rim', 'wall', 'interior', 'frame', 'glass']);
 /** build_hull: the hull body, then (layers) the other paths of the views projected onto it. */
 export function build_hull(a, ctx) {
-  const m = hullBody(a, ctx);
+  let m = hullBody(a, ctx);
   if (a.layers === undefined || a.layers === false || a.layers === null) return m;
-  const bp = loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel), L = a.layers === true ? {} : a.layers;
-  if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006}');
+  const bp = expandStamps(loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel)).bp, L = a.layers === true ? {} : a.layers;
+  if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006, detail?:false}');
   const mine = new Set(pathList(a).map((h) => h.id)), cuts = new Set(cutIds(a, bp));
   const hullIds = new Set(viewPaths(bp, 'top').filter((p) => p && findPath(bp, 'side', p.id)).map((p) => p.id));
   const only = Array.isArray(L.paths) ? new Set(L.paths) : null;
@@ -208,13 +244,15 @@ export function build_hull(a, ctx) {
   const texCache = new Map();
   const tex = (p, role) => {
     let ref;
-    if (p.material !== undefined && role !== 'rim') ref = mats[p.material] ?? p.material;
+    const own = role === 'slat' ? (p.slats && p.slats.material) : role === 'frame' ? (p.glaze && p.glaze.frame_material) : p.material;
+    if (own !== undefined && !ROLE_FIXED.has(role)) ref = mats[own] ?? own;
     else ref = mats[LAYER_ROLE[role]] ?? mats.shell;
-    if (p.material === 'emissive' && role !== 'rim') ref = `kit_glow_${String(mats.emissive).replace('#', '')}`;
+    if (own === 'emissive' && !ROLE_FIXED.has(role)) ref = `kit_glow_${String(mats.emissive).replace('#', '')}`;
     if (!texCache.has(ref)) texCache.set(ref, ctx.tex(ref));
     return texCache.get(ref);
   };
   const views = Array.isArray(L.views) ? L.views : VIEW_NAMES;
+  const detail = L.detail !== false, glass = new Mesh(), extra = [];
   const notes = [];
   let placed = 0, tried = 0, missed = [];
   for (const v of views) {
@@ -224,14 +262,25 @@ export function build_hull(a, ctx) {
     // later layers stand on the earlier ones: each layer projects onto the hull plus what is placed so far
     const byLayer = new Map();
     for (const p of paths) { const k = Number(p.layer ?? 0); if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(p); }
-    let host = m.clone();
     for (const [, list] of [...byLayer.entries()].sort((x, y) => x[0] - y[0])) {
-      const r = projectLayers(host, v, list, { k: UNITS_PER_METRE, t: L.t, lift: L.lift, step: L.step, tex });
-      m.add(r.mesh); host = host.add(r.mesh);
+      let rest = list;
+      if (detail) {
+        // V3d: cuts sunk into the skin (recess, vent, glazing, groove) and plates with thickness and bevels
+        const keep = m.notes;
+        const r = applySkinDetail(m, v, list, { k: UNITS_PER_METRE, t: L.t, step: L.step, tex, depthOf: pathDepth });
+        m = r.mesh; m.notes = keep; glass.add(r.glass);
+        placed += r.placed; missed = missed.concat(r.missed);
+        if (r.note) extra.push(r.note);
+        rest = list.filter((p) => !r.handled.has(p.id));
+      }
+      if (!rest.length) continue;
+      const r = projectLayers(m, v, rest, { k: UNITS_PER_METRE, t: L.t, lift: L.lift, step: L.step, tex });
+      m.add(r.mesh);
       placed += r.placed; missed = missed.concat(r.missed);
     }
     tried += paths.length; notes.push(`${v} ${paths.length}`);
   }
-  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}`];
+  m.add(glass);
+  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}`];
   return m;
 }
