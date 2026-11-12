@@ -9,6 +9,8 @@ import { Engine } from '../src/engine.js';
 import { helpText } from '../src/docs.js';
 import { ASSET_TOOL, ASSET_TOPIC } from '../src/asset/index.js';
 import { DESIGN_SECTION } from '../src/archetype/help.js';
+import { setPreviewService } from '../src/preview3/service.js';
+import { normShots } from '../src/placeview.js';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-f2-'));
@@ -121,6 +123,43 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
   ] });
   assert.ok(r.materials.includes('color__6b727b') && r.materials.includes('color__6b727b_pave'), r.materials.join(' '));
   assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
+});
+
+// ---------- item 8: the vista as a named shot ----------
+class Rec {
+  constructor() { this.jobs = []; }
+  async render(glbs, opts) { this.jobs.push({ glbs, opts }); return { shots: opts.shots.map(() => ({ rgba: new Uint8Array(opts.width * opts.height * 4), drawn: 0 })), info: { kind: 'gpu' }, ao: 'off', ms: {} }; }
+}
+function vistaPlace(e, scene = { vista: { seed: 2 } }) {
+  const S = { style: 'smooth', unwrap: false };
+  e.run('model_create', { name: 'deck', ...S, overwrite: true, class: 'structure', parts: [{ type: 'box', w: 20, h: 0.5, d: 20, color: '#dddddd' }] });
+  e.run('model_create', { name: 'crate', ...S, overwrite: true, parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#886644' }] });
+  e.run('model_create', { name: 'sc', ...S, overwrite: true, scene: { ground: 'deck', ...scene }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'model', model: 'crate', at: [1, 0, 1], on: 'deck' }] });
+}
+test('F2.8 shots:["vista"] is the far view alone, named like the other shots; without env or a vista it says why', async () => {
+  const rec = new Rec(), old = setPreviewService(rec);
+  try {
+    const e = new Engine({ home: tmp() });
+    vistaPlace(e);
+    const r = await e.run('model_preview', { name: 'sc', shots: ['vista'], size: 64, env: 'pink_dusk' });
+    assert.deepEqual(r.views.map((v) => v.view), ['vista'], JSON.stringify(r.views));
+    assert.equal(rec.jobs.at(-1).opts.cams.length, 1);
+    assert.ok(rec.jobs.at(-1).opts.vista, 'the page job carries the vista');
+    // next to other shots it is one more tile, once
+    const both = await e.run('model_preview', { name: 'sc', shots: ['eye', 'vista'], size: 64, env: 'pink_dusk' });
+    assert.equal(both.views.filter((v) => v.view === 'vista').length, 1);
+    assert.ok(both.views.some((v) => /^eye/.test(v.view)));
+    // without env: an error when it is the only shot, a note next to others
+    await assert.rejects(() => e.run('model_preview', { name: 'sc', shots: ['vista'], size: 64, renderer: 'three' }), /needs the time of day|drawn with the time of day|add env/);
+    const note = await e.run('model_preview', { name: 'sc', shots: ['eye', 'vista'], size: 64, renderer: 'three' });
+    assert.ok((note.notes || []).some((n) => /"vista" is skipped: it needs env/.test(n)), JSON.stringify(note.notes));
+    // a place without scene.vista
+    vistaPlace(e, {});
+    await assert.rejects(() => e.run('model_preview', { name: 'sc', shots: ['vista'], size: 64, env: 'noon' }), /no scene\.vista/);
+    const none = await e.run('model_preview', { name: 'sc', shots: ['eye', 'vista'], size: 64, env: 'noon' });
+    assert.ok((none.notes || []).some((n) => /"vista" is skipped: this model has no scene\.vista/.test(n)), JSON.stringify(none.notes));
+    assert.throws(() => normShots(['vista', { shot: 'vista', count: 2 }]), /count is for eye shots/);
+  } finally { setPreviewService(old); }
 });
 
 // ---------- item 7: options detail is a checked extra, not a schema property ----------

@@ -1,4 +1,14 @@
 /**
+ * The tone a district's windows are lit in: the project's window (emissive) colour, and four districts leaning toward its accent or
+ * glass colour (same brightness), so a dusk skyline is not one warm colour. District 0 is the plain window colour.
+ * @param {{ window: string, accent: string, glass: string }} c @param {number} k @returns {[number, number, number]}
+ */
+export function districtWindow(c: {
+    window: string;
+    accent: string;
+    glass: string;
+}, k: number): [number, number, number];
+/**
  * Put a vista around a place.
  * @param {import('three').Scene} scene
  * @param {import('./environment.js').Environment | EnvParams | string | Record<string, any> | null} [env] The environment it sits in:
