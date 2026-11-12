@@ -15,6 +15,8 @@ import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from '.
 import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
+import { shell, facetPlus } from './shell.js';
+import { layerPlates } from './layers.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
@@ -54,7 +56,17 @@ export const BUILDERS = {
   // E4 vegetation (src/plants): one call per plant kind
   tree, shrub, hedge, flower_bed, grass, potted_plant,
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
+  shell, // W3 shell panels over a station body (src/model/shell.js)
 };
+// W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
+BUILDERS.plate = (a, ctx) => {
+  if (a.layers === undefined || a.layers === null) return plate(a, ctx);
+  const [first, ...rest] = layerPlates(a), m = plate(first, ctx);
+  for (const L of rest) m.add(plate(L, ctx));
+  return m;
+};
+// W3: facet shells:[..] = shell panels over the facet's own stations, built with the body (one part); smooth / sharp
+BUILDERS.facet = (a, ctx) => facetPlus(a, ctx, facet);
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
 BUILDERS.cone = (a, ctx) => cylinder({ r_top: 0, ...a }, ctx);
@@ -137,8 +149,9 @@ export const PART_DOCS = {
   grass: 'h|height?:0.35, w|width?:0.25 (spread), blades? (count), fullness?, detail?, seed?, palette?, colors?, color?, shading? (one tuft; scatter it)',
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
-  facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true',
-  plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true',
+  facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
+  shell: 'stations (as facet), panels:[{z?:[z0,z1], strip?:[j0,j1], gap?, t?, inset?, chamfer?, color?, side?}] (cover plates lifted off the body: gap = lift, t = thickness, inset = seam to the next panel, chamfer = rim bevel; defaults scale with the body), rake?:[a, b] per panel (ends lean along z from top to bottom), smooth?, sharp?, hard?, half?:true',
+  plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise)',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
 };
