@@ -17,6 +17,7 @@ import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
 import { sculpt } from './sculpt.js';
 import { build_hull } from './buildhull.js';
+import { figure } from './figure.js';
 import { shell, facetPlus } from './shell.js';
 import { layerPlates, roundedPlate } from './layers.js';
 import { bpDecal, applyWear } from './bpdecal.js';
@@ -63,6 +64,7 @@ export const BUILDERS = {
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
   sculpt, build_hull, // V3b sculpted surfaces and blueprint hulls (src/model/sculpt.js, buildhull.js)
   shell, // W3 shell panels over a station body (src/model/shell.js)
+  figure_piece: figure, // O1 characters / creatures from a turnaround sheet (src/model/figure.js)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
 BUILDERS.plate = (a0, ctx) => {
@@ -173,6 +175,7 @@ export const PART_DOCS = {
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r), rim_segments?:1 (n > 1 = a rounded rim profile), wear?:{amount 0..1, seed} (painted-metal smudges, worn bevels)',
   bp_shape: 'view:side|top|front, points:[[u,v]..], holes?, depth:[d0,d1], stations?:[[x, top, bottom, front, back]..] (edge insets at depth x), taper?:[s0,s1], fit?:[{view, points, holes?, depth, stations?, taper?}] (intersected), wear?: a shaped volume (written by blueprint build_layers: profile / taper / intersect)',
   bp_decal: 'plane:zy|xz|xy, size:[w,h], px:[W,H] (texture pixels), flip? (faces the negative axis), shapes:[{pts (0..1), holes?, color, pattern?:hazard, color2?}], text:[{s, box:[u0,v0,u1,v1] (0..1), color, align?, rot?, flip?}], glow?, relief?:{n:[nu,nv], h:[..]} (a grid following a curved face) | atlas:{px, shapes, text, glow?} + quads:[{plane, size, at, flip?, uv, relief?}] (decals sharing one texture): a crisp vector decal (written by blueprint linework)',
+  figure_piece: 'piece:"<id>" (a mass, limb, hand, foot, shell or worn path of blueprint.figure), blueprint? (default: the model blueprint; art_model figure writes these parts): art_help 3d section figures',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
 };

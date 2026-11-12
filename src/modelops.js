@@ -1,6 +1,9 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
+import { FIGURE_OPS, figurePose } from './figureops.js';
+import { withLocks } from './figurehands.js';
+import { poseState } from './skeleton3d.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -794,6 +797,7 @@ function ctmUsed(built) {
 
 export const MODEL_OPS = {
   ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
+  ...FIGURE_OPS, // O1: figure (src/figureops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
@@ -939,6 +943,7 @@ export const MODEL_OPS = {
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
     const raw = storedModel(this, a.name, 'pose');
+    if (raw.skeleton && (a.sheet !== undefined || a.grip !== undefined || a.ik !== undefined || a.hands !== undefined)) return figurePose(this, BASE, raw, a, source); // O1: pose from a drawing (O2: hand shapes)
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');
@@ -962,6 +967,7 @@ export const MODEL_OPS = {
   model_animate(a, source) {
     const def = storedModel(this, a.name, 'animate');
     if (a.hold) return holdAnimate(this, def, a, source);
+    if (def.skeleton && a.lock !== undefined) { const L = withLocks(def, a); return { ...skelAnimate(this, BASE, def, L.args, source), locks: L.locks }; } // O2: hand locks
     if (def.skeleton) return skelAnimate(this, BASE, def, a, source);
     if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name (e.g. "reload_empty")');
     const clips = { ...(def.clips || {}) };
@@ -1275,7 +1281,7 @@ export const MODEL_OPS = {
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
-  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n) }),
+  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n), posed: (engine, def, pose) => posedBuilt(engine, def, pose) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
@@ -1332,6 +1338,13 @@ function restyled(def, to, getDef = () => null, notes = []) {
 }
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
+/** O2: the built model with its mesh skinned into a stored pose (compare a figure in a matching pose). */
+function posedBuilt(engine, def, pose) {
+  if (!def.skin || !def.skeleton) throw new Error(`pose: model "${def.name}" has no skin (figure {name} or skin {name} first)`);
+  const built = build(engine, def), { S, sk } = skinnedOf(skinCtx(BASE, engine, built), def, built);
+  if (pose !== 'rest' && !S.poses[pose]) throw new Error(`pose: unknown pose "${pose}" (poses: ${Object.keys(S.poses).join(', ') || 'none'})`);
+  return { ...built, mesh: skinPosed(S, sk, poseState(S, pose === 'rest' ? {} : { pose })).mesh };
+}
 /** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
 const THREE_HELPERS = { build, placeFilter, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 
