@@ -314,7 +314,7 @@ function stepCohesion(engine, def, L, M, o, doc, built) {
   const base = layerOf(doc, 'base').data;
   // per-node occluders only when parts can move (poses / clips): a static named-part prop bakes contact across parts
   const moves = !!(def.poses && Object.keys(def.poses).length) || !!(def.clips && Object.keys(def.clips).length);
-  const masks = bakeMasks(L, M, built.mesh, { cohesion: coh, perNode: !!built.layout && moves && !coh.across_nodes, deadline: engine.deadline });
+  const masks = bakeMasks(L, M, built.mesh, { cohesion: coh, perNode: !!built.layout && moves && !coh.across_nodes, deadline: engine.deadline, clock: engine.clock });
   let courses = null, coursed = false;
   if (coh.courses) {
     const only = partSet(def, coh.courses.parts, 'courses.parts');
@@ -473,7 +473,7 @@ function uvCore({ getModel, saveModel, build, isSkinned }) {
     const baked = [];
     let br = null;
     // engine.deadline (epoch ms) is only set on the throwaway engine of an unwrap {do:"suggest"} trial
-    const late = () => { if (engine.deadline && Date.now() > engine.deadline) throw Object.assign(new Error('unwrap: deadline reached'), { deadline: true }); };
+    const late = () => { if (engine.deadline && (engine.clock ? engine.clock() : Date.now()) > engine.deadline) throw Object.assign(new Error('unwrap: deadline reached'), { deadline: true }); };
     late();
     if (steps.includes('bake')) { br = stepBake(engine, def, L, M, o, doc, plain); baked.push('base'); late(); }
     if (steps.includes('cohesion')) { const r = stepCohesion(engine, def, L, M, o, doc, plain); if (r) baked.push('cohesion'); }
