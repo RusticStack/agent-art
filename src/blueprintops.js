@@ -7,6 +7,7 @@ import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
 import { reviewBlueprint } from './model/bpreview.js';
 import { perspectiveOutlines } from './model/bpperspective.js';
+import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
@@ -51,6 +52,26 @@ export const BLUEPRINT_OPS = {
     if (!a.name) throw new Error('blueprint needs name (the model the blueprint belongs to)');
     let bp = a.blueprint;
     let traced = null;
+    // T2 (D6, H5): expand a sparse drawing: proposals from named recipes (+ masses from the outlines); accept stores them
+    if (a.expand !== undefined && a.expand !== false && a.expand !== null) {
+      const x = a.expand === true ? {} : a.expand;
+      if (typeof x !== 'object') throw new Error('expand must be true or {seed?, recipes?:[panel_lines, edge_stamps, vents, hatches, greebles], views?, density?:1, masses?:true|{top, side, neck}, accept?:true|[recipes], drop?:[ids]}');
+      const base = bp ?? modelDefs(this).get(a.name)?.blueprint;
+      if (!base) throw new Error(`model "${a.name}" has no blueprint: send blueprint {..} with expand, or store one first`);
+      const r = expandProposals(base, x);
+      const ms = x.masses ? proposeMasses(base, x.masses === true ? {} : x.masses) : [];
+      const drop = new Set(Array.isArray(x.drop) ? x.drop : []);
+      const keep = r.proposals.filter(({ recipe, path }) => !drop.has(path.id ?? path.id_prefix) && (x.accept === true || (Array.isArray(x.accept) && x.accept.includes(recipe))));
+      const expanded = acceptProposals(base, x.accept ? keep : r.proposals);
+      const withMasses = ms.length ? { ...expanded, views: { ...expanded.views, top: { ...expanded.views.top, paths: [...(expanded.views.top?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.top.pts, depth: m.top.depth }))] }, side: { ...expanded.views.side, paths: [...(expanded.views.side?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.side.pts, depth: m.side.depth }))] } } } : expanded;
+      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
+      if (!x.accept) {
+        const sh = a.sheet === false ? {} : sheetReply(this, a.name, withMasses, a);
+        return { model: a.name, stored: false, expand: summary, ...(x.list ? { proposals: r.proposals.map(({ view, recipe, path }) => ({ view, recipe, ...path })) } : {}), ...sh, next: `look at the sheet (proposals drawn in); expand {..same, accept:true} stores them all, accept:["panel_lines", ..] only those recipes, drop:["<id>", ..] leaves some out, another seed gives another layout${ms.length ? `; masses: build_hull path:[${ms.map((m) => `"${m.id}"`).join(', ')}] with blend` : ''}` };
+      }
+      bp = withMasses;
+      a = { ...a, expand_summary: { ...summary, accepted: keep.length } };
+    }
     if (a.from_image) {
       const f = a.from_image;
       let img;
@@ -88,7 +109,7 @@ export const BLUEPRINT_OPS = {
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
+      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
       const nextBuild = (bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
