@@ -1,0 +1,2143 @@
+{
+ "families": {
+  "bench": [
+   {
+    "name": "bench_straight_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_straight_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_straight_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_straight_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_curved_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_curved_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_curved_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_curved_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_backless_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_backless_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_backless_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_backless_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_planter_end_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_planter_end_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_planter_end_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_planter_end_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_lounge_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_lounge_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_lounge_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_lounge_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_seat_wall_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_seat_wall_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_seat_wall_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_seat_wall_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "bench_straight_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_straight_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_straight_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_straight_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_curved_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_curved_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_curved_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_curved_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_backless_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_backless_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_backless_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_backless_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_planter_end_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_planter_end_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_planter_end_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_planter_end_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_lounge_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_lounge_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_lounge_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_lounge_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_seat_wall_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_seat_wall_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_seat_wall_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "bench_seat_wall_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "street_lamp": [
+   {
+    "name": "street_lamp_single_arm_angular",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_single_arm_rounded",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_single_arm_industrial",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_single_arm_sleek",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_double_arm_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_double_arm_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_double_arm_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_double_arm_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_arc_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_arc_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_arc_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_arc_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_post_top_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_post_top_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_post_top_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_post_top_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_catenary_angular",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_catenary_rounded",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_catenary_industrial",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_catenary_sleek",
+    "critique": "85 fail",
+    "triangles": null
+   },
+   {
+    "name": "street_lamp_single_arm_clean_frontier",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_single_arm_corporate_orbital",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_single_arm_industrial_utility",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_single_arm_military_matte",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_double_arm_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_double_arm_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_double_arm_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_double_arm_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_arc_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_arc_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_arc_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_arc_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_post_top_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_post_top_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_post_top_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_post_top_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "street_lamp_catenary_clean_frontier",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_catenary_corporate_orbital",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_catenary_industrial_utility",
+    "critique": "85 fail"
+   },
+   {
+    "name": "street_lamp_catenary_military_matte",
+    "critique": "85 fail"
+   }
+  ],
+  "path_light": [
+   {
+    "name": "path_light_bollard_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_bollard_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_bollard_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_bollard_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_mushroom_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_mushroom_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_mushroom_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_mushroom_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_uplight_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_uplight_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_uplight_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_uplight_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_wall_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_wall_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_wall_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_wall_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_strip_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_strip_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_strip_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_strip_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "path_light_bollard_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_bollard_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_bollard_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_bollard_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_mushroom_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_mushroom_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_mushroom_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_mushroom_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_uplight_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_uplight_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_uplight_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_uplight_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_wall_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_wall_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_wall_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_wall_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_strip_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_strip_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_strip_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "path_light_strip_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "wayfinding": [
+   {
+    "name": "wayfinding_totem_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_totem_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_totem_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_totem_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_hanging_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_hanging_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_hanging_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_hanging_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_plaque_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_plaque_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_plaque_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_plaque_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_blade_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_blade_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_blade_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_blade_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_board_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_board_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_board_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_board_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "wayfinding_totem_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_totem_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_totem_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_totem_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_hanging_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_hanging_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_hanging_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_hanging_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_plaque_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_plaque_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_plaque_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_plaque_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_blade_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_blade_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_blade_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_blade_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_board_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_board_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_board_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "wayfinding_board_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "kiosk": [
+   {
+    "name": "kiosk_info_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_info_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_info_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_info_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_vending_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_vending_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_vending_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_vending_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_shop_front_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_shop_front_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_shop_front_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_shop_front_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_terminal_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_terminal_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_terminal_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_terminal_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "kiosk_info_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_info_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_info_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_info_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_vending_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_vending_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_vending_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_vending_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_shop_front_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_shop_front_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_shop_front_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_shop_front_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_terminal_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_terminal_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_terminal_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "kiosk_terminal_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "barrier": [
+   {
+    "name": "barrier_bollard_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_bollard_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_bollard_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_bollard_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_planter_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_planter_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_planter_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_planter_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_queue_rail_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_queue_rail_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_queue_rail_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_queue_rail_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_glass_infill_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_glass_infill_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_glass_infill_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_glass_infill_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "barrier_bollard_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_bollard_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_bollard_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_bollard_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_planter_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_planter_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_planter_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_planter_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_queue_rail_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_queue_rail_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_queue_rail_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_queue_rail_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_glass_infill_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_glass_infill_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_glass_infill_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "barrier_glass_infill_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "utility": [
+   {
+    "name": "utility_bin_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_bin_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_bin_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_bin_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_recycling_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_recycling_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_recycling_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_recycling_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_service_post_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_service_post_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_service_post_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_service_post_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_vent_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_vent_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_vent_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_vent_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_hatch_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_hatch_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_hatch_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_hatch_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "utility_bin_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_bin_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_bin_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_bin_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_recycling_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_recycling_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_recycling_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_recycling_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_service_post_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_service_post_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_service_post_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_service_post_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_vent_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_vent_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_vent_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_vent_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_hatch_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_hatch_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_hatch_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "utility_hatch_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "shelter": [
+   {
+    "name": "shelter_canopy_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_canopy_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_canopy_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_canopy_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_pergola_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_pergola_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_pergola_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_pergola_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_parasol_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_parasol_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_parasol_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_parasol_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "shelter_canopy_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_canopy_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_canopy_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_canopy_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_pergola_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_pergola_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_pergola_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_pergola_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_parasol_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_parasol_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_parasol_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "shelter_parasol_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "decor": [
+   {
+    "name": "decor_sculpture_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_sculpture_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_sculpture_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_sculpture_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_banner_mast_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_banner_mast_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_banner_mast_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_banner_mast_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_flag_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_flag_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_flag_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_flag_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_data_pillar_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_data_pillar_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_data_pillar_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_data_pillar_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "decor_sculpture_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_sculpture_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_sculpture_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_sculpture_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_banner_mast_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_banner_mast_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_banner_mast_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_banner_mast_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_flag_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_flag_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_flag_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_flag_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_data_pillar_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_data_pillar_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_data_pillar_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "decor_data_pillar_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "pad_kit": [
+   {
+    "name": "pad_kit_pad_light_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_light_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_light_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_light_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_marking_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_marking_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_marking_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_marking_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_crate_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_crate_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_crate_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_crate_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_cart_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_cart_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_cart_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_cart_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_chocks_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_chocks_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_chocks_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_chocks_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_barrier_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_barrier_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_barrier_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_barrier_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "pad_kit_pad_light_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_light_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_light_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_light_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_marking_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_marking_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_marking_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_marking_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_crate_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_crate_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_crate_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_crate_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_cart_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_cart_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_cart_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_cart_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_chocks_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_chocks_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_chocks_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_chocks_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_barrier_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_barrier_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_barrier_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "pad_kit_pad_barrier_military_matte",
+    "critique": "100 pass"
+   }
+  ],
+  "hologram": [
+   {
+    "name": "hologram_panel_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_panel_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_panel_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_panel_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ad_column_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ad_column_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ad_column_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ad_column_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_projector_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_projector_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_projector_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_projector_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ticker_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ticker_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ticker_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_ticker_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_waypoint_angular",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_waypoint_rounded",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_waypoint_industrial",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_waypoint_sleek",
+    "critique": "100 pass",
+    "triangles": null
+   },
+   {
+    "name": "hologram_panel_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_panel_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_panel_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_panel_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ad_column_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ad_column_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ad_column_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ad_column_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_projector_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_projector_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_projector_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_projector_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ticker_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ticker_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ticker_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_ticker_military_matte",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_waypoint_clean_frontier",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_waypoint_corporate_orbital",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_waypoint_industrial_utility",
+    "critique": "100 pass"
+   },
+   {
+    "name": "hologram_waypoint_military_matte",
+    "critique": "100 pass"
+   }
+  ]
+ },
+ "places": {
+  "e3_ring_plaza": {
+   "set": "plaza",
+   "before": 53,
+   "after": 77,
+   "verdict": "needs_work",
+   "dress_ms": 10039,
+   "reply_chars": 950,
+   "added": {
+    "lamp": 11,
+    "totem": 3,
+    "bollard_light": 5,
+    "bench": 13,
+    "path_light": 11,
+    "bin": 7,
+    "info_kiosk": 1,
+    "holo_column": 1,
+    "planter": 6,
+    "parasol": 3
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 164672,
+    "draw_calls": {
+     "instanced": 18,
+     "merged": 8
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "composition: no focal point in 3 eye shots: nothing near the centre or a thirds point stands out by size, colour or light (the largest, plaza_lamps_4, fills 6% ",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
+    "hierarchy: no plants at all: a garden district needs green",
+    "palette: no accent: no small saturated colour marks the places to look at"
+   ]
+  },
+  "e2_ring_plaza": {
+   "set": "plaza",
+   "before": 59,
+   "after": 89,
+   "verdict": "needs_work",
+   "dress_ms": 6277,
+   "reply_chars": 907,
+   "added": {
+    "lamp": 14,
+    "totem": 3,
+    "bollard_light": 6,
+    "bench": 12,
+    "path_light": 8,
+    "bin": 6,
+    "info_kiosk": 1,
+    "holo_column": 1,
+    "planter": 6
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 148870,
+    "draw_calls": {
+     "instanced": 12,
+     "merged": 3
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "hierarchy: no plants at all: a garden district needs green",
+    "circulation: 2 levels (0 to 3 m) joined by stairs only: no step-free way up",
+    "palette: no accent: no small saturated colour marks the places to look at"
+   ]
+  },
+  "e2_tower_terrace": {
+   "set": "terrace",
+   "before": 60,
+   "after": 89,
+   "verdict": "needs_work",
+   "dress_ms": 6920,
+   "reply_chars": 795,
+   "added": {
+    "path_light": 14,
+    "lounge": 6,
+    "planter": 3,
+    "lamp_post": 7,
+    "parasol": 3,
+    "totem": 1
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 114840,
+    "draw_calls": {
+     "instanced": 8,
+     "merged": 2
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "hierarchy: no plants at all: a garden district needs green",
+    "palette: no accent: no small saturated colour marks the places to look at"
+   ]
+  },
+  "e4_garden": {
+   "set": "garden",
+   "before": 71,
+   "after": 78,
+   "verdict": "needs_work",
+   "dress_ms": 3905,
+   "reply_chars": 651,
+   "added": {
+    "path_light": 6,
+    "lamp_post": 1
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 29008,
+    "draw_calls": {
+     "instanced": 8,
+     "merged": 1
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "hierarchy: no seating, no props (kiosks, signs, planters): people need somewhere to sit and light to see by",
+    "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
+    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ]
+  }
+ },
+ "sweep": {
+  "bench": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.026983462959174545,
+    "mean": 0.15259214221530126
+   },
+   "ms": 60601
+  },
+  "street_lamp": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.03556735861518508,
+    "mean": 0.17422598883994123
+   },
+   "ms": 55595
+  },
+  "path_light": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.0876546188021612,
+    "mean": 0.22244177763444611
+   },
+   "ms": 13520
+  },
+  "wayfinding": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.024480062724002074,
+    "mean": 0.08979064907091096
+   },
+   "ms": 24301
+  },
+  "kiosk": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.011950154045072684,
+    "mean": 0.10455820232074206
+   },
+   "ms": 27293
+  },
+  "barrier": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.020455590184194565,
+    "mean": 0.10165856357971995
+   },
+   "ms": 23559
+  },
+  "utility": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.027886981522348045,
+    "mean": 0.0996728860285643
+   },
+   "ms": 25618
+  },
+  "shelter": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.032490409801015564,
+    "mean": 0.18326381754143595
+   },
+   "ms": 43711
+  },
+  "decor": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.05944321362456369,
+    "mean": 0.1609450646701439
+   },
+   "ms": 26629
+  },
+  "pad_kit": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.012505047270264094,
+    "mean": 0.10812875454505365
+   },
+   "ms": 21682
+  },
+  "hologram": {
+   "designs": 240,
+   "critiques": 240,
+   "failures": [],
+   "language_distance": {
+    "min": 0.03101028539578175,
+    "mean": 0.13036147620543556
+   },
+   "ms": 15989
+  }
+ }
+}
