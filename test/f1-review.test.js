@@ -108,6 +108,56 @@ test('F1-C: a fix that lists more than about 8 parts is a rule, not 30 indices; 
   assert.ok(huge.some((f) => /^unwrap:false/.test(f)));
 });
 
+// ---- E: scatter surfaces ----
+import crypto from 'node:crypto';
+import { parseGLB } from '../src/gltfcheck.js';
+test('F1-E: planters on a walkable roof terrace still work; plants under a canopy stay on the floor below', () => {
+  const e = engine();
+  const S2 = { style: 'smooth', unwrap: false };
+  const topOf = (sceneName, colour) => {
+    const ex = e.run('model_export', { name: sceneName, path: path.join(os.tmpdir(), `f1e-${sceneName}-${process.pid}.glb`), instances: false });
+    const j = parseGLB(fs.readFileSync(ex.file)).json;
+    const mi = j.materials.findIndex((m) => new RegExp(colour, 'i').test(m.name || ''));
+    const prims = j.meshes.flatMap((m) => m.primitives).filter((p) => p.material === mi);
+    return Math.max(...prims.map((p) => j.accessors[p.attributes.POSITION].max[1]));
+  };
+  // a 12 m tower whose flat top is a walkable terrace (walk area tagged at its top)
+  e.run('model_create', { name: 'tower', ...S2, class: 'structure', parts: [{ type: 'box', w: 16, h: 12, d: 16, color: '#dddddd' }, { type: 'marker', kind: 'walk', at: [0, 12, 0], dir: [0, 0, 1], data: { w: 14, d: 14 } }] });
+  e.run('model_create', { name: 'planter', ...S2, parts: [{ type: 'box', w: 0.5, h: 0.4, d: 0.5, color: '#886644' }] });
+  for (const extra of [{}, { on: 'below' }]) {
+    const r = e.run('model_create', { name: 'terrace', style: 'smooth', overwrite: true, scene: { ground: 'tower', seed: 1 }, parts: [{ type: 'model', model: 'tower', name: 'tower' }, { type: 'scatter', name: 'pots', model: 'planter', count: 12, min_distance: 1.5, ...extra }] });
+    assert.equal(r.scene.scatter[0].placed, 12, JSON.stringify(extra));
+    const top = topOf('terrace', '886644');
+    assert.ok(top > 12 && top < 12.6, `planters stand on the terrace (top ${top} m) ${JSON.stringify(extra)}`);
+  }
+  // plants under a canopy: a platform deck with a canopy roof 4 m up; the trees (h 2) stay on the deck
+  e.run('model_create', { name: 'hall', ...S2, class: 'structure', parts: [{ type: 'platform', name: 'deck', r: 8, thickness: 0.5 }, { type: 'canopy_roof', name: 'roof', span: 12, h: 4, supports: 'masts' }] });
+  e.run('model_create', { name: 'sapling', ...S2, parts: [{ type: 'tree', kind: 'blossom', h: 2, seed: 3 }] });
+  e.run('model_create', { name: 'courtyard', style: 'smooth', scene: { ground: 'hall', seed: 2 }, parts: [{ type: 'model', model: 'hall', name: 'hall' }, { type: 'scatter', name: 'trees', model: 'sapling', count: 10, min_distance: 1.5 }] });
+  const ex = e.run('model_export', { name: 'courtyard', path: path.join(os.tmpdir(), `f1e-court-${process.pid}.glb`), instances: false });
+  const j = parseGLB(fs.readFileSync(ex.file)).json;
+  const sap = e.run('model_info', { name: 'sapling' });
+  const treeTop = (sap.bounds_m ?? sap.bounds_px).max[1];
+  // every accessor of the scene whose max y is above the canopy plane belongs to the roof or the masts, not to a sapling; the trees' own top is treeTop over the deck
+  const top = Math.max(...j.meshes.flatMap((m) => m.primitives).filter((p) => /tree|leaf|crown|trunk|blossom/i.test(j.materials[p.material]?.name || '')).map((p) => j.accessors[p.attributes.POSITION].max[1]), 0);
+  assert.ok(top > 0 && top < 0.6 + treeTop + 0.1, `saplings stand on the deck (top ${top} m, sapling ${treeTop} m)`);
+});
+
+test('F1-E: the E4 garden example exports byte-identically to before F1 (scatter on a plain lawn is untouched)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1e-'));
+  const e = new Engine({ home });
+  const D = fs.readFileSync(new URL('../src/docs.js', import.meta.url), 'utf8');
+  const calls = D.slice(D.indexOf('Example, a small garden in 6 calls:')).split('\n').slice(1, 7).map((l) => JSON.parse(l.trim().replace(/`;$/, '')));
+  const h = (b) => crypto.createHash('sha256').update(b).digest('hex').slice(0, 16);
+  let glb;
+  for (const { action, ...a } of calls) {
+    if (action === 'preview') continue;
+    if (action === 'export') glb = h(fs.readFileSync(e.run('model_export', { ...a, path: path.join(home, 'garden.glb') }).file));
+    else e.run('model_create', a);
+  }
+  assert.equal(glb, 'a6a55ba19d502309'); // measured on the commit before F1 (19d3bf0)
+});
+
 // ---- D: strays are judged by connection, not by shared vertices ----
 const preview = (e, name) => e.run('model_preview', { name, shots: ['eye', 'plan', 'aerial'], size: 80, renderer: 'software' });
 const strayNote = (r) => (r.notes || []).filter((n) => /small parts? more than 3 footprint widths/.test(n));
