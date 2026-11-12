@@ -633,7 +633,7 @@ export function lineParts(N, view, o = {}) {
   const mats = o.materials ?? N.materials;
   const lift = o.lift ?? 0.0003, th = o.t ?? 0.0004, sink = o.sink ?? 0.0006;
   const M = MAP[view], adds = P.filter((p) => p.op === 'add');
-  const parts = [], skipped = [];
+  const parts = [], skipped = [], wrapped = [];
   const hostOf = (pt) => { let h = null; for (const q of adds) if (inside(pt, q.pts) && !q.holes.some((hh) => inside(pt, hh))) if (!h || q.layer > h.layer || (q.layer === h.layer && q.depth[1] >= h.depth[1])) h = q; return h; };
   // RL1: contrast 0..1 = panel lines in the host's own paint, darkened by contrast x 0.6 (0.15 = a faint seam on light
   // paint); a sunk line also gets a floor in that tone at the bottom of its groove. Not given = the line's own material.
@@ -657,13 +657,15 @@ export function lineParts(N, view, o = {}) {
     const c = p.pts.reduce((s, q) => [s[0] + q[0] / p.pts.length, s[1] + q[1] / p.pts.length], [0, 0]);
     const host = hostOf(inside(c, p.pts) ? c : p.pts[0]);
     if (!host) { skipped.push(p.id); continue; }
+    // X1: a raised line on a round or shaped host would stand off its curved face as a flat strip: it goes on as a decal that bends with the face
+    if ((host.revolve || host.profile || host.taper) && !(o.sink_all || p.depth[1] < 0)) { wrapped.push({ ...p, op: 'decal', deco: { ...(p.deco ?? {}), fill: true, host: host.id } }); continue; }
     emit(p.id, p.pts, p.material, host, !!(o.sink_all || p.depth[1] < 0), p.holes.length ? p.holes : null);
     count++;
   }
   // W3c: decal paths -> crisp textured quads on the host face(s) (lettering, hazard stripes, markings)
   const PLANE = { side: 'zy', top: 'xz', front: 'xy' }[view], READ = view === 'side' ? -1 : 1; // the face the sheet is seen from
   const res = o.res ?? 6000, dlift = o.decal_lift ?? 0.00015, decals = [];
-  for (const p of P.filter((q) => q.op === 'decal')) {
+  for (const p of [...P.filter((q) => q.op === 'decal'), ...wrapped]) {
     const [u0, v0, u1, v1] = bbox(p.pts), w = u1 - u0, h = v1 - v0, c = [(u0 + u1) / 2, (v0 + v1) / 2];
     const host = p.deco.host ? adds.find((q) => q.id === p.deco.host) : hostOf(inside(c, p.pts) ? c : p.pts[0]);
     if (!host) { skipped.push(p.id); continue; }
@@ -715,7 +717,7 @@ export function lineParts(N, view, o = {}) {
       count++;
     }
   }
-  return { parts, count, skipped };
+  return { parts, count, skipped, ...(wrapped.length ? { wrapped: wrapped.map((p) => p.id) } : {}) };
 }
 function insetLoop(P, d) {
   const N = P.length, s = area2(P) > 0 ? 1 : -1, out = [];

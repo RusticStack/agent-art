@@ -9,6 +9,7 @@ import { Mesh } from './mesh.js';
 import { hash3 } from '../util.js';
 
 // ---------- stroke font (grid 0..4 x 0..6; '|' separates strokes, points "xy") ----------
+// X1: 6 and 9 are a closed bowl with a flat stroke (their old hooks read as S); every glyph is checked against a table in test/x1-tester-bugs.test.js
 const GLYPHS = {
   A: '00 03 15 35 43 40|02 42', B: '00 06 36 45 44 33 03|33 42 41 30 00', C: '45 36 06 00 30 41', D: '00 06 26 44 42 20 00',
   E: '40 00 06 46|03 33', F: '00 06 46|03 33', G: '45 36 06 00 40 43 23', H: '00 06|40 46|03 43', I: '10 30|20 26|16 36',
@@ -16,7 +17,7 @@ const GLYPHS = {
   P: '00 06 36 45 44 33 03', Q: '10 01 05 16 36 45 42 30 10|31 40', R: '00 06 36 45 44 33 03|23 40', S: '01 10 30 41 42 33 13 04 05 16 36 45',
   T: '06 46|20 26', U: '06 01 10 30 41 46', V: '06 20 46', W: '06 10 23 30 46', X: '00 46|06 40', Y: '06 23 46|23 20', Z: '06 46 00 40',
   0: '10 01 05 16 36 45 41 30 10|14 32', 1: '14 26 20|10 30', 2: '05 16 36 45 44 00 40', 3: '05 16 36 45 44 33 13|33 42 41 30 10 01', 4: '30 36 03 43',
-  5: '46 06 03 33 42 41 30 00', 6: '45 36 16 05 01 10 30 41 42 33 03', 7: '06 46 20', 8: '13 04 05 16 36 45 44 33 13 02 01 10 30 41 42 33', 9: '01 10 30 41 45 36 16 05 04 13 43',
+  5: '46 06 03 33 42 41 30 00', 6: '46 16 05 01 10 30 41 43 03', 7: '06 46 20', 8: '13 04 05 16 36 45 44 33 13 02 01 10 30 41 42 33', 9: '43 03 05 16 36 45 41 30 10',
   '-': '13 33', '.': '20 21', '/': '00 46', ':': '22 23|24 25', '<': '36 03 30', '>': '06 43 00', '+': '13 33|22 24', '!': '22 26|20 21', '#': '10 16|30 36|02 42|04 44', '%': '00 46|05 06|40 41', '_': '00 40', '=': '02 42|04 44', ' ': '',
 };
 const ADV = 6, H0 = 6; // advance and cap height in grid units
@@ -237,8 +238,8 @@ function wearTextures(base, amount, seed) {
   const E = 8, edge = new Uint8ClampedArray(E * E * 4), metal = new Uint8ClampedArray(E * E * 4);
   for (let i = 0; i < E * E; i++) { edge.set([lift(col[0]), lift(col[1]), lift(col[2]), 255], i * 4); metal.set([230, 230, 230, Math.round(255 * Math.min(1, amount))], i * 4); }
   const out = {
-    face: { ...base, key: `${key}:f`, name: `${base.name || 'wear'}_wear`, imageKey: undefined, width: N, height: N, data: face, roughData: rough, gen: true },
-    edge: { ...base, key: `${key}:e`, name: `${base.name || 'wear'}_edge`, imageKey: undefined, width: E, height: E, data: edge, metalData: metal, gen: true },
+    face: { ...base, key: `${key}:f`, name: `${base.name || 'wear'}_wear`, imageKey: undefined, width: N, height: N, data: face, roughData: rough, gen: true, wearRoot: base.wearRoot ?? base }, // X1: wearRoot = the plain texture (form wear variants are shared through it)
+    edge: { ...base, key: `${key}:e`, name: `${base.name || 'wear'}_edge`, imageKey: undefined, width: E, height: E, data: edge, metalData: metal, gen: true, wearRoot: base.wearRoot ?? base, wornEdge: true },
   };
   NOISE.set(key, out);
   return out;

@@ -627,7 +627,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' } }; // T3 (B5): dir is a direction
+export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' }, lining_wrap: { x0: 'n', step: 'n' } }; // T3 (B5): dir is a direction
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -930,7 +930,7 @@ export const ACTION_ARGS = {
   model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
   model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight'] }, // T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight', 'all', 'box', 'seed', 'edge', 'backdrop', 'select', 'threshold', 'overlay'] }, // X1: all flag; box / seed / overlay = image px, edge / threshold = gradient / luma levels, backdrop colour, select word; T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
   model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out', 'intent'] }, // T3: intent = the scene intent; // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },

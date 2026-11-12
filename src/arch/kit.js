@@ -297,12 +297,59 @@ const ITEMS = {
   },};
 export const KIT_KINDS = [...Object.keys(ITEMS), 'model'];
 
+// X1: the option types of every kit item (checked before building, listed in help). m = metres > 0, deg = degrees,
+// x = a scale factor > 0, n = a whole number, f = 0..1, bool = true / false, mat = a material role, library material
+// or "#rrggbb" (true = the item's default), text = a string or a list of lines, color = "#rrggbb", list = one of the words.
+export const KIT_OPTIONS = {
+  seat: { style: ['pilot', 'simple'], w: 'm', d: 'm', seat_h: 'm', back_h: 'm', tilt: 'deg', cushion: 'mat', bolsters: 'bool', headrest: 'bool', arms: 'bool', eye: 'm' },
+  stick: { style: ['centre', 'center', 'side'], h: 'm', lean: 'deg', grip: 'x' },
+  throttle: { l: 'm', levers: 'n', set: 'f' },
+  pedals: { style: ['plain', 'bar'], spread: 'm', angle: 'deg' },
+  console: { w: 'm', d: 'm', h: 'm', top: 'm', material: 'mat', cheeks: 'bool', lip: 'bool', screens: 'n', text: 'text', buttons: 'buttons', seed: 'n' },
+  screen: { w: 'm', h: 'm', y: 'm', tilt: 'deg', bezel: 'm', material: 'mat', text: 'text', text_color: 'color' },
+  buttons: { w: 'm', h: 'm', y: 'm', tilt: 'deg', cols: 'n', rows: 'n', lit: 'f', seed: 'n', style: ['square', 'round'] },
+  switches: { n: 'n', w: 'm', y: 'm', style: ['toggle', 'rocker'], guards: 'bool' },
+  handle: { w: 'm', y: 'm', r: 'm' },
+  holo: { w: 'm', h: 'm', y: 'm', r: 'm', color: 'color', text: 'text', opacity: 'f' },
+  desk: { w: 'm', d: 'm', h: 'm', style: ['panel', 'frame'], material: 'mat', drawers: 'n' },
+  bench: { w: 'm', d: 'm', h: 'm', style: ['pad', 'slats', 'tube'], material: 'mat' },
+  locker: { w: 'm', d: 'm', h: 'm', doors: 'n', material: 'mat' },
+  crate: { size: 'm', material: 'mat', bands: 'bool' },
+  hvac: { size: 'm' }, vent: { size: 'm' }, tank: { size: 'm' }, antenna: { size: 'm' },
+  housing: { size: 'm', h: 'm' }, solar: { size: 'm', tilt: 'deg' }, dish: { size: 'm', elevation: 'deg' },
+};
+const KIT_COMMON = ['kind', 'at', 'y0', 'yaw', 'face', 'id', 'model'];
+const TYPE_TEXT = { m: 'a number of metres > 0', deg: 'a number of degrees', x: 'a scale factor > 0 (1 = default size)', n: 'a whole number >= 0', f: 'a number 0..1', bool: 'true or false', mat: 'a material role, a library material or "#rrggbb" (true = the default)', text: 'a string or a list of lines', color: 'a "#rrggbb" colour', buttons: 'false or {cols?, rows?, style?:"square"|"round"}' };
+/** One line per kit item: its options and their types (help). */
+export const kitOptionsDoc = () => Object.entries(KIT_OPTIONS).map(([k, O]) => `${k}: ${Object.entries(O).map(([f, t]) => `${f} ${Array.isArray(t) ? t.join('|') : t}`).join(', ')}`).join('; ');
+/** Check one item's options; mat:true becomes the default. Throws naming the item, the field and the accepted type. */
+function checkKit(o, w) {
+  const O = KIT_OPTIONS[o.kind] ?? {}, q = { ...o };
+  for (const [f, t] of Object.entries(O)) {
+    const v = o[f];
+    if (v === undefined || v === null) continue;
+    const bad = () => new Error(`${w} (${o.kind}).${f} must be ${Array.isArray(t) ? `one of ${t.join(', ')}` : TYPE_TEXT[t]} (got ${JSON.stringify(v)})`);
+    if (Array.isArray(t)) { if (!t.includes(v)) throw bad(); continue; }
+    if (t === 'mat') { if (v === true) delete q[f]; else if (typeof v !== 'string' && !(v && typeof v === 'object' && v.lib !== undefined)) throw bad(); continue; }
+    if (t === 'bool') { if (typeof v !== 'boolean') throw bad(); continue; }
+    if (t === 'text') { if (typeof v !== 'string' && typeof v !== 'number' && !(Array.isArray(v) && v.every((s) => typeof s === 'string' || typeof s === 'number'))) throw bad(); continue; }
+    if (t === 'color') { if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw bad(); continue; }
+    if (t === 'buttons') { if (v !== false && v !== true && !(v && typeof v === 'object' && !Array.isArray(v))) throw bad(); if (v === true) delete q[f]; continue; }
+    if (!fin(v)) throw bad();
+    if ((t === 'm' || t === 'x') && !(v > 0)) throw bad();
+    if (t === 'n' && !(Number.isInteger(v) && v >= 0)) throw bad();
+    if (t === 'f' && !(v >= 0 && v <= 1)) throw bad();
+  }
+  const unknown = Object.keys(o).filter((k) => !O[k] && !KIT_COMMON.includes(k));
+  return { q, unknown };
+}
+
 /**
  * Parts of placed kit items. items: [{kind, at:[x,z], y?, yaw? | face?:[x,z], id?, ...params}].
  * ctx = {y (floor height), at?:[ox,oz] (offset of every at), mats, prefix, where}. -> {parts, count, cameras}
  */
 export function kitParts(items, { y = 0, at = [0, 0], mats, prefix = 'kit', where = 'kit' } = {}) {
-  const parts = [], cameras = [];
+  const parts = [], cameras = [], notes = [];
   const M = (role) => materialFields(role, mats);
   (items ?? []).forEach((o, i) => {
     const w = `${where}[${i}]`;
@@ -311,7 +358,10 @@ export function kitParts(items, { y = 0, at = [0, 0], mats, prefix = 'kit', wher
     const id = o.id ?? `${o.kind}${i}`, x = o.at[0] + at[0], z = o.at[1] + at[1], y0 = y + (fin(o.y0) ? o.y0 : 0);
     const yaw = Array.isArray(o.face) ? yawToward(o.face[0] + at[0] - x, o.face[1] + at[1] - z) : fin(o.yaw) ? o.yaw : 0;
     if (o.kind === 'model') { parts.push({ type: 'model', id: `${prefix}_${id}`, model: o.model, at: R([x, y0, z]), ...(yaw ? { yaw } : {}), float: true }); return; }
-    const made = ITEMS[o.kind](o, M);
+    const { q, unknown } = checkKit(o, w);
+    if (unknown.length) notes.push(`${w} (${o.kind}): ${unknown.join(', ')} ${unknown.length > 1 ? 'are not options' : 'is not an option'}, ignored (${o.kind} takes ${Object.keys(KIT_OPTIONS[o.kind] ?? {}).join(', ') || 'no options'})`);
+    let made;
+    try { made = ITEMS[o.kind](q, M); } catch (e) { throw new Error(`${w} (${o.kind}): ${e.message}`); }
     made.forEach((p, k) => parts.push(placePart({ ...p, id: `${prefix}_${id}_${k}` }, yaw, [x, y0, z])));
     if (o.kind === 'seat') {
       const s = Math.sin((yaw * Math.PI) / 180), c = Math.cos((yaw * Math.PI) / 180), eh = y0 + (o.seat_h ?? 0.48) + (o.eye ?? 0.74);
@@ -319,5 +369,5 @@ export function kitParts(items, { y = 0, at = [0, 0], mats, prefix = 'kit', wher
       cameras.push({ label: `eye ${id}`, pos: R(eye), look: R([eye[0] + s * 4, eh - 0.35, eye[2] + c * 4]), fov: 75 });
     }
   });
-  return { parts, count: (items ?? []).length, cameras };
+  return { parts, count: (items ?? []).length, cameras, notes };
 }

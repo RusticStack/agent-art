@@ -14,6 +14,7 @@ import { archMats } from './building.js';
 import { r4 } from './facade.js';
 import { lightParts, roomAtmosphere } from './lights.js';
 import { pushOut, slopeOffsets } from './liner.js';
+import { hullWallDetail } from './inhulldetail.js';
 
 export const HULL_SIDES = ['left', 'right', 'top', 'front', 'back'];
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -139,6 +140,11 @@ export function hullRoomParts(Rm, bp, { hulls = new Map() } = {}) {
       if (o.glass) parts.push({ type: 'plate', id: `${id}_glass`, points: rect(r4(z)), t: 0.012, grow: 'center', toward: [0, 0, s], ...F('glass') });
     }
   });
+  // X1: panels, trims, ribs and drawn wall elevations on the lining (they used to be dropped silently)
+  if (raw.panels || raw.ribs || raw.trims?.length || raw.walls?.length) {
+    const det = hullWallDetail(Rm, bp, mats, { pid, clampRing: (z) => clamp(Rm.inner(z)), liner: `${pid}_shell` });
+    parts.push(...det.parts); notes.push(...det.notes); Object.assign(counts, det.counts);
+  }
   // lights along the roof line, kit items on the floor
   const ceilAt = (p) => { const s = spanAt(Rm.inner(Math.min(zb, Math.max(za, p[1]))), p[0], 0); return Math.min(top ?? Infinity, s ? s[1] : floor + 2) - 0.04; };
   let L = Rm.lights === false ? [] : Array.isArray(Rm.lights) ? Rm.lights : [];
@@ -159,7 +165,7 @@ export function hullRoomParts(Rm, bp, { hulls = new Map() } = {}) {
     parts.push({ type: 'god_ray', id: `${pid}_shaft${j}`, w: r4(o.w), h: r4(Math.min(Rm.h, o.side === 'top' ? Rm.h : o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: Array.isArray(S.dir) ? S.dir : o.side === 'top' ? [0, -1, 0] : [-s, -0.6, 0], at: at.map(r4) });
   });
   const it = kitParts(raw.items ?? [], { y: floor, mats, prefix: `${pid}_it`, where: `rooms.${pid}.items` });
-  parts.push(...it.parts); counts.items = it.count;
+  parts.push(...it.parts); counts.items = it.count; notes.push(...it.notes);
   return { parts, counts, lights: lp.lights, cameras: it.cameras, notes };
 }
 

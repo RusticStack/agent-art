@@ -78,6 +78,18 @@ export function shareOpenings(R) {
   }));
   return notes;
 }
+/**
+ * X1: a wall elevation's edges: undefined (every wall), one edge i (a number or [i]) = [i, i], or [i0, i1].
+ * Throws with the accepted forms (a one-element list used to crash with "Invalid array length").
+ */
+export function wallEdges(edges, n, where) {
+  if (edges === undefined || edges === null) return undefined;
+  const ok = (e) => Number.isInteger(e) && e >= 0 && e < n;
+  if (ok(edges)) return [edges, edges];
+  if (Array.isArray(edges) && edges.length === 1 && ok(edges[0])) return [edges[0], edges[0]];
+  if (Array.isArray(edges) && edges.length === 2 && edges.every(ok)) return edges;
+  throw new Error(`${where}.edges must be one edge i, [i] or a run [i0, i1] (edge i runs from point i to i+1; 0..${n - 1}; got ${JSON.stringify(edges)})`);
+}
 const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
 /** u intervals of [a, b] minus a list of [u0, u1]. */
 function minus(a, b, cuts) {
@@ -186,7 +198,7 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   counts.panels = r.parts.filter((p) => /_panel\d/.test(p.id ?? '')).length; counts.ribs = r.parts.filter((p) => /_rib\d/.test(p.id ?? '')).length;
   for (const [j, W] of (raw.walls ?? []).entries()) {
     if (!W || !Array.isArray(W.paths)) throw new Error(`rooms.${Rm.id}.walls[${j}] must be {edges?:[i0,i1], paths:[..]} (u from the left end seen from inside, v up from the floor, depth + into the room)`);
-    const e = chainOf(Rm.pts, { edges: W.edges, facing: 'in' });
+    const e = chainOf(Rm.pts, { edges: wallEdges(W.edges, Rm.pts.length, `rooms.${Rm.id}.walls[${j}]`), facing: 'in' });
     const q = elevationParts({ id: `${pid}_w${j}`, paths: W.paths, stamps: bp.stamps, materials: mats, chain: e, base: y, depth: W.depth ?? [0, 0.04], wall_t: t, groups: W.groups });
     parts.push(...q.parts); notes.push(...q.notes); counts.holes += q.counts.holes; counts.booleans += q.counts.booleans;
   }
@@ -224,6 +236,6 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   { const xs = Rm.pts.map((p) => p[0]), zs = Rm.pts.map((p) => p[1]); parts.push(...roomAtmosphere({ pid, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], y, h, A, floorCol, lights: lightsOut })); } // T1: room bounce, haze fill, interior marker
   // items at plan points
   const it = kitParts(raw.items ?? [], { y, mats, prefix: `${pid}_it`, where: `rooms.${Rm.id}.items` });
-  parts.push(...it.parts); counts.items = it.count;
+  parts.push(...it.parts); counts.items = it.count; notes.push(...it.notes);
   return { parts, counts, lights: lightsOut, cameras: it.cameras, notes };
 }

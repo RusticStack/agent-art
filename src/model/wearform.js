@@ -247,12 +247,13 @@ export function formWear(mesh, wear) {
   const out = new Mesh();
   for (const g of mesh.groups.values()) {
     if (g.overlay || !g.faces) { out.groups.set(g.overlay ? `ov:${g.tex.key}` : g.tex.key, g); continue; }
-    const base = g.tex.wearBase ?? g.tex, V = variants(base, o);
+    // X1: variants of the plain texture under any painted-metal wear (wearRoot): a smudged face and its plain twin share them
+    const base = g.tex.wearBase ?? g.tex, V = variants(base.wearRoot ?? base, o);
     for (const f of g.faces) {
       const r = kinds.get(f), k = r?.kind;
       if (k === 'cavity' && o.cavity && grad && r.cav.length && gradientFace(out.group(V.ramp), g, f, r.cav, r.width, reach)) continue;
-      let tex = k === 'edge' && o.edges ? V.edge : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? V.streak : base;
-      if (tex === base && (V.grime || V.dust || V.flank)) {   // RL1: plain faces take the grime family
+      let tex = k === 'edge' && o.edges ? (base.wornEdge ? base : V.edge) : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? V.streak : base;
+      if (tex === base && !(k === 'edge' && o.edges && base.wornEdge) && (V.grime || V.dust || V.flank)) {   // X1: a texture with its own worn edge keeps it   // RL1: plain faces take the grime family
         const n = f.n || [0, 1, 0];
         if (V.dust && n[1] > 0.65) tex = V.dust;
         else if (V.flank && Math.abs(n[1]) < 0.5 && faceY(g, f) < low) tex = V.flank;

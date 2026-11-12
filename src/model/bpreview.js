@@ -1,7 +1,7 @@
 // blueprint review (V3d): the 2D design check before any 3D exists. Counts per view and kind, empty views, the share
 // of boxy paths, the size hierarchy, silhouette complexity, masses with no detail on them, symmetry, and concrete
 // "add X here" hints with the bare regions in metres. Short output for weak models.
-import { VIEW_NAMES, loopPoints, inPoly } from './bpread.js';
+import { VIEW_NAMES, loopPoints, inPoly, pathDepth } from './bpread.js';
 import { expandStamps } from './stamps.js';
 import { area2 } from '../poly2d.js';
 
@@ -100,6 +100,26 @@ export function reviewBlueprint(bp0) {
     const has = VIEW_NAMES.some((v) => { const m = loops[v].find((q) => q.id === id); return m && loops[v].some((q) => q.id !== id && !massIds.has(q.id) && inPoly(m.P, (q.b[0] + q.b[2]) / 2, (q.b[1] + q.b[3]) / 2)); });
     if (!has) hints.push(`mass ${id} has no detail paths in any view: draw its plates, recesses and seams`);
   }
+  // X1: a part drawn inside a round (revolve) part's radius is buried in 3D though the sheet shows it: warn first
+  const buried = [];
+  for (const v of VIEW_NAMES) {
+    const raw = ((bp.views && bp.views[v] && bp.views[v].paths) || []).filter((p) => p && Array.isArray(p.pts));
+    for (const r of raw.filter((p) => p.revolve && (p.op ?? 'add') === 'add')) {
+      let RP, rd; try { RP = loopPoints(r.pts, r.id); rd = pathDepth(r); } catch { continue; }
+      const vs = RP.map((q) => q[1]), ax = (r.revolve && r.revolve.axis) ?? (Math.min(...vs) + Math.max(...vs)) / 2, mid = rd ? (rd[0] + rd[1]) / 2 : 0;
+      const radius = (u) => { let R = 0, hit = false; for (let i = 0; i < RP.length; i++) { const a = RP[i], b = RP[(i + 1) % RP.length]; if ((a[0] - u) * (b[0] - u) > 0 || a[0] === b[0]) continue; hit = true; R = Math.max(R, Math.abs(a[1] + ((b[1] - a[1]) * (u - a[0])) / (b[0] - a[0]) - ax)); } return hit ? R : null; };
+      for (const q of raw) {
+        if (q === r || q.revolve || q.on !== undefined || !['add', 'line'].includes(q.op ?? 'add')) continue;
+        let QP, qd; try { QP = loopPoints(q.pts, q.id); qd = pathDepth(q); } catch { continue; }
+        if (!qd || QP.length < 3) continue;
+        const b = bbox(QP), probe = [...QP, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]], reach = Math.max(Math.abs(qd[0] - mid), Math.abs(qd[1] - mid));
+        let need = Infinity;
+        const inside = probe.every(([u, w]) => { const R = radius(u); if (R === null || Math.abs(w - ax) >= R) return false; need = Math.min(need, Math.sqrt(R * R - (w - ax) * (w - ax))); return reach < need - 1e-4; });
+        if (inside) buried.push(`${v} view: ${q.id} lies inside the round part ${r.id} (it reaches ${r2(reach)} m from its axis, the surface is ${r2(need)} m out there): it is buried in 3D; give it on:"${r.id}" or depth past ${r2(mid + need)} m`);
+      }
+    }
+  }
+  hints.unshift(...buried.slice(0, 4));
   const symmetry_pct = symN ? Math.round((100 * sym) / symN) : null;
   if (symmetry_pct !== null && symN >= 4 && symmetry_pct < 60) hints.push(`top / front detail is ${symmetry_pct} % symmetric: mirror:true or a copy on the other side, unless the design is meant to be asymmetric`);
   return { views, boxy_pct, sizes, symmetry_pct, hints: hints.slice(0, 10), ...(hints.length > 10 ? { more_hints: hints.length - 10 } : {}) };

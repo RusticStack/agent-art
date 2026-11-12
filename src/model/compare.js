@@ -20,6 +20,28 @@ export function projectMesh(mesh, view, k, shift = [0, 0, 0]) {
   }
   return out;
 }
+// X1: what a drawing describes. Parts built from the blueprint (build_layers / linework "bp:" ids, build_hull, sculpt,
+// bp_shape, bp_decal) are compared; room and place parts ("pl:"), lights, markers, fx cards and hand-made parts are
+// listed apart instead of counting as "model extra". With no drawing part at all everything is compared (as before).
+const DRAWN_TYPES = new Set(['build_hull', 'sculpt', 'bp_shape', 'bp_decal', 'figure_piece']);
+const NEVER = new Set(['light', 'marker', 'fog_card', 'god_ray']);
+export function drawingSplit(parts = []) {
+  const drawn = (p) => p && !p.hidden && (DRAWN_TYPES.has(p.type) || (typeof p.id === 'string' && /^bp(_line)?:/.test(p.id)));
+  if (!parts.some(drawn)) return null;
+  const keep = parts.map((p) => drawn(p)), other = parts.map((p, i) => (!keep[i] && p && !p.hidden && !NEVER.has(p.type) ? p.id ?? `${p.type} ${i}` : null)).filter((x) => x !== null);
+  return { keep, other };
+}
+/** A view of a mesh with only the faces of the kept part indices (enough for projectMesh / meshTris3). */
+export function subMesh(mesh, keep) {
+  const groups = new Map();
+  for (const [k, g] of mesh.groups) {
+    if (g.overlay || !g.faces) { groups.set(k, g); continue; }
+    const idx = [];
+    for (const f of g.faces) if (f.pi === undefined || keep[f.pi]) for (let i = f.i; i < f.i + f.ic; i++) idx.push(g.idx[i]);
+    groups.set(k, { overlay: false, pos: g.pos, idx });
+  }
+  return { groups };
+}
 /** Fill triangles into a W x H mask over the box [u0, v0] + scale m/px (v up). */
 function rasterTris(tris, W, H, u0, v0, s, flipU = false) {
   const M = new Uint8Array(W * H);

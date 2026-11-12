@@ -55,15 +55,34 @@ export function threeOptions(a = {}) {
   const lighting = a.lighting ?? 'studio';
   if (!LIGHTINGS.includes(lighting)) throw new Error(`lighting must be one of ${LIGHTINGS.join(', ')} (three.js preview rigs), got ${JSON.stringify(lighting)}`);
   let background = null;
-  if (a.background !== undefined && a.background !== null && a.background !== 'transparent') {
-    const c = parseColor(String(a.background));
-    if (!c) throw new Error(`background must be a colour ("#20232a") or "transparent", got ${JSON.stringify(a.background)}`);
-    background = [c[0], c[1], c[2]];
-  }
+  if (a.background !== undefined && a.background !== null && a.background !== 'transparent') background = backgroundOf(a.background);
   // ao: screen-space GTAO (the viewer's Rendered mode); on unless ao:false
   return { lighting, ao: a.ao !== false, background };
 }
 
+export const GRADIENT_DIRS = ['down', 'up', 'left', 'right'];
+/**
+ * X1: background = a colour ("#20232a") or a gradient {from, to, dir?:"down"} (dir = the way it runs from `from` to `to`:
+ * down = top to bottom). -> [r, g, b] | {from:[r,g,b], to:[r,g,b], dir}. Works with every look and env (the sky is left out).
+ */
+export function backgroundOf(v) {
+  const col = (x, what) => { const c = parseColor(String(x)); if (!c) throw new Error(`background ${what} must be a colour ("#20232a"), got ${JSON.stringify(x)}`); return [c[0], c[1], c[2]]; };
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    if (v.from === undefined || v.to === undefined) throw new Error('background gradient must be {from:"#rrggbb", to:"#rrggbb", dir?:"down"|"up"|"left"|"right"}');
+    const dir = v.dir ?? 'down';
+    if (!GRADIENT_DIRS.includes(dir)) throw new Error(`background dir must be one of ${GRADIENT_DIRS.join(', ')} (the way from runs to to), got ${JSON.stringify(dir)}`);
+    return { from: col(v.from, 'from'), to: col(v.to, 'to'), dir };
+  }
+  const c = parseColor(String(v));
+  if (!c) throw new Error(`background must be a colour ("#20232a"), a gradient {from, to, dir?} or "transparent", got ${JSON.stringify(v)}`);
+  return [c[0], c[1], c[2]];
+}
+/** The background colour at pixel (x, y) of a W x H image: a solid [r,g,b] or a gradient. */
+export function backgroundAt(bg, x, y, W, H) {
+  if (Array.isArray(bg)) return bg;
+  const t = bg.dir === 'down' ? y / Math.max(1, H - 1) : bg.dir === 'up' ? 1 - y / Math.max(1, H - 1) : bg.dir === 'right' ? x / Math.max(1, W - 1) : 1 - x / Math.max(1, W - 1);
+  return [0, 1, 2].map((i) => bg.from[i] + (bg.to[i] - bg.from[i]) * t);
+}
 /** Per-view edge in px for the three.js preview (the software rules, up to THREE_MAX). */
 export const threeSize = (v, dflt) => Math.max(32, Math.min(THREE_MAX, Math.round(Number(v ?? dflt) || dflt)));
 
@@ -79,10 +98,10 @@ export function shotImage(rgba, width, height, background = null) {
     for (let x = 0; x < width * 4; x += 4) {
       const r = src[so + x], g = src[so + x + 1], b = src[so + x + 2], al = src[so + x + 3];
       if (background) {
-        const k = 1 - al / 255;
-        out[d + x] = Math.round(Math.min(255, r + background[0] * k));
-        out[d + x + 1] = Math.round(Math.min(255, g + background[1] * k));
-        out[d + x + 2] = Math.round(Math.min(255, b + background[2] * k));
+        const k = 1 - al / 255, bg = Array.isArray(background) ? background : backgroundAt(background, x / 4, y, width, height);
+        out[d + x] = Math.round(Math.min(255, r + bg[0] * k));
+        out[d + x + 1] = Math.round(Math.min(255, g + bg[1] * k));
+        out[d + x + 2] = Math.round(Math.min(255, b + bg[2] * k));
         out[d + x + 3] = 255;
       } else if (al) {
         out[d + x] = Math.min(255, Math.round((r * 255) / al));
