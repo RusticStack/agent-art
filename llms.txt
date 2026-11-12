@@ -58,6 +58,7 @@ Each is returned by `art_help {topic:"<name>"}` and is included in full in llms-
 - perception: reading the audio analysis
 - planets: `art_planet` planets and space
 - fx: `art_fx` combat effects
+- hud: `art_hud` HUD / UI vector layouts
 - fp: `art_fp` first-person viewmodels
 - graph: `art_graph` asset graph
 - cleanup: `art_cleanup` retiring assets

@@ -155,6 +155,10 @@ Seeded, deterministic pixel-art flipbooks (muzzle flashes per view with first-pe
 
 More: [docs/fx/README.md](docs/fx/README.md).
 
+### HUD and UI: `art_hud`
+
+Draw a HUD as a resolution-independent vector layout: panels with cut corners and notches, frames, text in a built-in angular stroke font, 24 icons plus your own paths, bars, segmented bars, pip rows, big-digit counters, objective lists, portrait frames, a scrolling compass and crosshairs, all driven by a theme (palette tokens, line weight, corner cut, glow) and named data fields. `check` finds text overflow, overlap, elements outside the safe margin, low contrast and inconsistent sizes with a fix for each; `render` writes crisp transparent PNGs at any resolution (or over a screenshot); `export` writes a layout JSON, an atlas with 9-slice hints and a dependency-free canvas 2D reference renderer; `guide` marks where the weapon, hands and HUD sit in a first-person frame and measures how much of the screen centre the weapon covers. Help: `art_help {topic:"hud"}`.
+
 ### Planets and space: `art_planet`
 
 Planets you can see from orbit and land on, all sampled from one seeded field so every view agrees: orbit maps and cube faces, cube-sphere LODs, quadtree tiles, clouds, rings and an atmosphere shell; original star systems; matching landing-zone terrain with splat maps, instanced props and colony anchors; rock and asteroid kits; nebula skyboxes and space FX sprites. Every texture is at most 1024 px, for three.js and Roblox.
@@ -214,6 +218,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `art_asset` | High-level 3D workflow on `art_model` models: `critique` scores the geometry 0-100 (sharp edges, interpenetration, floating parts, z-fighting, open shells), every issue with a fix (an exact `art_model` call with a structured `apply`, applied and re-checked in memory before it is shown, or labelled advice); `allow` marks parts that float on purpose (kept on the model, no penalty); `options` / `design` / `vary` build an editable smooth model from an archetype menu (slots, style languages, seeds, solved fit; undecided choices named) and siblings that keep chosen traits; `dress` places a named set (plaza, street, avenue, market, terrace, landing, garden) of set-dressing designs on a scene in one edit | `critique`, `allow`, `options`, `design`, `vary`, `dress` |
 | `art_fp` | First-person viewmodels: arms per handling class, gun / magazine / attachment / item sweeps, composite and check; hand-drawn 2D sources | `kit` `sweep` `batch` `composite` `check` `paint` `template` `anchors` `sweep2d` `trace` |
 | `art_fx` | Combat effect flipbooks with engine metadata | `make` `batch` `preview` `list` `export` |
+| `art_hud` | HUD / UI as a vector layout: elements, theme, bindings, review checks, transparent PNG renders, layout JSON + atlas + canvas runtime, first-person composition guide | `set` `put` `remove` `get` `list` `check` `render` `export` `guide` |
 | `art_planet` | Planets, star systems, landing-zone terrain, rocks, asteroids, skyboxes, space FX | `planet` `system` `terrain` `rocks` `asteroids` `skybox` `fx` `info` |
 | `art_audio` | Sound effects, music, mixing and mastering; analysis images, listener reports and critiques; ElevenLabs voice acting; WAV / mp3 / ogg / opus export | `sfx` `instrument` `generate` `song` `render` `analyze` `critique` `compare` `import` `voice` `voices` `export` `list` `info` `delete` |
 | `art_graph` | Asset graph: relations, tags, notes and nested groups; compact `summary` / `query` | `summary` `query` `find` `path` `link` `unlink` `tag` `note` `group` |
@@ -256,6 +261,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `perception` | How to read the analysis image and listener report |
 | `planets` | `art_planet`: every option |
 | `fx` | `art_fx`: types, metadata, three.js and Roblox runtime |
+| `hud` | `art_hud`: elements, theme, data bindings, checks, export, first-person guide |
 | `fp` | `art_fp`: fp v2 contract, sweeps, clips, 2D sources |
 | `graph` | `art_graph` relations and queries |
 | `cleanup` | `art_cleanup` selectors, safety, restore |
