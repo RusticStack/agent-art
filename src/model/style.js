@@ -280,6 +280,7 @@ export const LENGTHS = {
   holo: { w: 'n', h: 'n' },
   fog_card: { w: 'n', h: 'n' },
   fx: { path: 'vv', speed: 'n', gravity: 'n', size: 'nv', length: 'n', radius: 'n', radius_spawn: 'n', range: 'n' }, // F1 faceted 3D effects (src/fx3d/part.js)
+  rock_scatter: { size: 'nv', r: 'nv', box: 'v', h: 'n' }, // T2 (F1) src/fx3d/scatter.js
   god_ray: { w: 'n', h: 'n' },
   container: { w: 'n', h: 'n', d: 'n' },
   light: { range: 'n', size: 'v', bulb: 'n' },
@@ -423,7 +424,8 @@ export const NOT_LENGTH = {
   neon: ['backing', 'backing_color', 'spacing', 'strokes'],
   sign: ['bg', 'double'],
   fog_card: ['cross', 'dir', 'falloff', 'steps'],
-  fx: ['life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape'], // seconds, a direction, 0..1 amounts, colours, names
+  fx: ['life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape', 'soft', 'socket'], // seconds, a direction, 0..1 amounts, colours, names
+  rock_scatter: ['layout', 'kind', 'count', 'variants', 'spacing', 'colors', 'detail'], // T2: names, counts, colours, flags
   light: ['intensity', 'shadow', 'dir', 'cone', 'angle'],
   marker: ['dir'],
   decal: ['bg', 'color2', 'dir', 'len', 'stencil'],

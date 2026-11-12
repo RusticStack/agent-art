@@ -30,6 +30,7 @@ import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/p
 import { paving, deck, planter_bed, pool, channel, fountain } from '../ground/parts.js';
 import { GROUND_DOCS } from '../ground/docs.js';
 import { fxPart } from '../fx3d/part.js';
+import { scatterPart } from '../fx3d/scatter.js';
 import { terrace, fence } from '../place/parts.js';
 import { relief, marking } from '../place/relief.js';
 import { branching, foliage, drawn_tree, rock_stack, tufts } from '../place/vegetation.js';
@@ -71,6 +72,7 @@ export const BUILDERS = {
   shell, // W3 shell panels over a station body (src/model/shell.js)
   figure_piece: figure, // O1 characters / creatures from a turnaround sheet (src/model/figure.js)
   fx: fxPart, // F1 faceted 3D effects frozen at time t (src/fx3d/part.js)
+  rock_scatter: scatterPart, // T2 (F1): rocks / asteroids / debris scattered (src/fx3d/scatter.js)
   terrace, fence, relief, marking, branching, foliage, drawn_tree, rock_stack, tufts, // P1 place parts (src/place)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
@@ -160,7 +162,8 @@ export const PART_DOCS = {
   neon: 'text+font?:5x7|3x5|7x9 | canvas (1 px strokes) | strokes:[[[x,y],..]], px?:4 (model px per glyph pixel), r?:0.9, sides?:6, color, backing?:true (emissive tubes + a light marker)',
   sign: 'text,h?:24,w?,d?:4,color?,bg?,font?,frame?,double? (lit sign box: emissive text face)',
   holo: 'w?:32,h?:24,text?,color?,opacity?:0.7 (additive hologram card, double-sided)',
-  fx: 'kind?:smoke|dust|explosion|exhaust|trail|flash|sparks|tracer|ripple|debris|embers, t?:0 (s; preview fx_time sets every fx), dir?, path?:[[x,y,z],..] (smoke trail), count?, life?, size?|[birth,death], length?, radius?, speed?, spread?:0..1, gravity?, drag?, spin?, hot?, ramp?:[colours, hot first], blend?:solid|additive, shape?:puff|rock|cone|spike|shard|streak|tile, seed? (chunky faceted pieces + an fx marker for the runtime: art_help 3d section fx3d)',
+  fx: 'kind?:smoke|dust|explosion|exhaust|trail|flash|sparks|tracer|ripple|debris|embers, t?:0 (s; preview fx_time sets every fx), dir?, path?:[[x,y,z],..] (smoke trail), count?, life?, size?|[birth,death], length?, radius?, speed?, spread?:0..1, gravity?, drag?, spin?, hot?, ramp?:[colours, hot first], blend?:solid|additive, shape?:puff|rock|cone|spike|shard|streak|tile, seed?, soft?:0..1 (faded core + soft shell), socket?:<model socket> (chunky faceted pieces + an fx marker for the runtime: art_help 3d section fx3d)',
+  rock_scatter: 'layout?:ground|field|ring, count?:24, size?:[min,max] m, r?:4 m | [r0,r1] (ring), box?:[w,(h,)d], h? (ring thickness), kind?:mix|boulder|rock|slab|shard|pebble|potato|binary|cratered, variants?:6, spacing?:true, colors?:[..], detail?:0..2, seed? (faceted rocks, asteroids, debris)',
   fog_card: 'w?:48,h?:96 (hangs down from y=0),cross?:2,falloff?:radial|vertical|beam,color?,opacity?:0.35,steps?:5,dir? (additive fake volumetric)',
   god_ray: 'fog_card with falloff:"beam" (light shaft)',
   marker: 'kind:"spawn"|"door"|"nav"|...,data?:{},dir? (empty node + extras.marker)',

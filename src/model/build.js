@@ -15,6 +15,7 @@ import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } fr
 import { normOverlay } from './overlays.js';
 import { finalize } from './finalize.js';
 import { applyMaterial, partForSpec, applySurface, applyTrim, flattenGpu } from './surfaces.js';
+import { bindFxSockets } from '../fx3d/socket.js';
 import { partMatrix, mirrorMatrices, arrayMatrices, originShift, applyBooleans } from './placement.js';
 import { unit01, paintColor, placeLight, moveLight } from './lights.js';
 import { rigLayout } from './rig.js';
@@ -33,7 +34,7 @@ export function buildModel(def0, ctx) {
   if (!def0 || !Array.isArray(def0.parts) || !def0.parts.length) throw new Error('model needs parts: [{type:"wall", ...}, ...]');
   // assemblies (ship parts, rooms, kit pieces) and on_hull placements expand to plain parts first
   // (smooth: metres -> internal units, fixed 32 per metre)
-  let def = expandDef(def0);
+  let def = bindFxSockets(expandDef(def0)); // T2 (F2): fx parts bound to a socket by name
   // texture density enters only through the texel scale (texels per model unit: 1 in pixel,
   // texel_density / 32 in smooth), read by the world-UV sites of the builders and finalize
   const ts = texelScale(def);
