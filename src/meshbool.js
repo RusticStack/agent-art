@@ -45,6 +45,9 @@ function booleanSolids(S, solidOf, nSolids, keep, opts = {}) {
   const E = edgeMap(T, np);
   const closed = new Uint8Array(nSolids).fill(1);
   for (const l of E.values()) if (l.length === 1) closed[solidOf[l[0]]] = 0;
+  // V3d: opts.closed = solids treated as closed although a few edges are open (hairline cracks left by an earlier
+  // boolean): their inside test (three-ray majority winding) still holds
+  if (Array.isArray(opts.closed)) for (const j of opts.closed) if (j >= 0 && j < nSolids) closed[j] = 1;
   const tp = (t) => [pointOf(P, T[t * 3]), pointOf(P, T[t * 3 + 1]), pointOf(P, T[t * 3 + 2])];
   const planeOf = (t) => { const [a, b, c] = tp(t), n = norm3(cross3(sub3(b, a), sub3(c, a))); return [n, dot3(n, a)]; };
   const planes = new Array(nt);

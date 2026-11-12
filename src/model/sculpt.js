@@ -14,6 +14,8 @@
 //     cylinder  {r, h, r_end?} (axis y, centred)                               half {normal:[x,y,z]} (the side the normal points to)
 //   Faces take the colour of the shape whose surface they lie on (a cut with a colour paints its own walls).
 import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { Mesh } from './mesh.js';
 import { curTexelScale } from './style.js';
 import { num } from './args.js';
@@ -23,7 +25,7 @@ import { simplifySoup } from '../simplify.js';
 import { loadBlueprint, loopPoints, bboxOf, polyDist, VIEW_AXES } from './bpread.js';
 import { hullFrame } from './hullsec.js';
 
-const KINDS = ['body', 'hull', 'prism', 'ellipsoid', 'capsule', 'box', 'cylinder', 'half'];
+const KINDS = ['body', 'hull', 'prism', 'views', 'ellipsoid', 'capsule', 'box', 'cylinder', 'half'];
 const OPS = ['add', 'cut', 'intersect'];
 const D2R = Math.PI / 180;
 const isArr3 = (v) => Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(Number(x)));
@@ -176,6 +178,18 @@ function shapeLocal(s, i, a, ctx) {
     return hullShape(loadBlueprint(s.blueprint ?? a.blueprint, null, ctx && ctx.getModel), s.path, s, i);
   }
   if (kind === 'prism') return prismShape(s, i, 1);
+  if (kind === 'views') {
+    // V3d: the visual hull of a drawing as ONE shape (each view's outline pushed through the others' extents,
+    // intersected with soften as the fillet), optionally intersected with the section loft (crown: curvature across
+    // a view, so a straight outline does not give a flat top); being one shape it can be added / blended anywhere
+    const parts = (Array.isArray(s.prisms) ? s.prisms : []).map((q, j) => prismShape(q, `${i}.${j}`, 1));
+    if (parts.length < 2) throw new Error(`sculpt shapes[${i}] (views) needs prisms: two or more {plane, pts, depth} (the outline in each view)`);
+    if (s.crown_hull) parts.push(hullShape(loadBlueprint(s.crown_hull.blueprint), s.crown_hull.path, s.crown_hull, i));
+    const kb = Math.max(0, Number(s.soften) || 0);
+    const lo = [-Infinity, -Infinity, -Infinity], hi = [Infinity, Infinity, Infinity];
+    for (const q of parts) for (let c = 0; c < 3; c++) { lo[c] = Math.max(lo[c], q.box[0][c]); hi[c] = Math.min(hi[c], q.box[1][c]); }
+    return { d: (p) => { let f = parts[0].d(p); for (let q = 1; q < parts.length; q++) f = smax(f, parts[q].d(p), kb); return f; }, box: [lo, hi] };
+  }
   if (kind === 'ellipsoid') {
     const r = Array.isArray(s.r) ? v3(s.r, null, `shapes[${i}].r`) : [1, 1, 1].map(() => num(s.r, 0.5 * 32, `shapes[${i}].r`));
     if (r.some((x) => x <= 0)) throw new Error(`sculpt shapes[${i}] (ellipsoid): r must be > 0`);
@@ -321,7 +335,15 @@ export function contour(field, bounds, h, maxPoints = 16e6) {
     const l = Math.hypot(gx, gy, gz);
     return l > 1e-12 ? [gx / l, gy / l, gz / l] : [0, 0, 0];
   };
+  // an edge's crossing is shared by the four cells around it: computed once (V3d build time)
+  const xcache = new Map();
   const crossing = (a, idx) => {
+    const ck = I(idx[0], idx[1], idx[2]) * 3 + a;
+    let got = xcache.get(ck);
+    if (!got) { got = crossing0(a, idx); xcache.set(ck, got); }
+    return got;
+  };
+  const crossing0 = (a, idx) => {
     const p0 = P(...idx), e1 = idx.slice(); e1[a]++;
     let f0 = F[I(...idx)], f1 = F[I(...e1)];
     let t0 = 0, t1 = 1, t = f0 / (f0 - f1);
@@ -388,12 +410,43 @@ export function contour(field, bounds, h, maxPoints = 16e6) {
 }
 
 const GEO_CACHE = new Map();
+// error samples kept per triangle while simplifying (V3d build time: bounded work per collapse)
+const SAMPLE_CAP = 48;
 const SKIP = new Set(['color', 'texture', '_tex', 'name', 'id', 'material']);
 /** Cache key of the geometry inputs (a blueprint file adds its modification time). */
 function geoKey(a) {
   const files = [];
   const s = JSON.stringify(Object.assign({}, a), (k, v) => { if (SKIP.has(k)) return undefined; if (k === 'blueprint' && typeof v === 'string') { try { files.push(fs.statSync(v).mtimeMs); } catch { files.push(0); } } return v; });
   return `${s}|${files.join(',')}|${curTexelScale()}`;
+}
+// V3d (build time): the contoured + simplified geometry also persists under <home>/cache/sculpt, keyed by a hash of its
+// inputs, so a rebuild in a new session (or after a layer / colour change) skips contouring. Inputs that name a model
+// or a file (blueprint:"<name>") are not cached on disk (their content is not in the key).
+const DISK_VER = 'v3d-1';
+const diskFile = (ctx, key) => {
+  if (!ctx || !ctx.cacheDir || /"blueprint":"/.test(key)) return null;
+  return path.join(ctx.cacheDir, 'sculpt', `${crypto.createHash('sha1').update(`${DISK_VER}|${key}`).digest('hex')}.json`);
+};
+function diskGet(ctx, key) {
+  const f = diskFile(ctx, key);
+  if (!f) return null;
+  try {
+    const o = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (o.key !== key) return null;
+    const b = Buffer.from(o.P, 'base64'), P = new Float64Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+    const flat = o.tris, tris = [];
+    for (let q = 0; q < flat.length; q += 3) tris.push([flat[q], flat[q + 1], flat[q + 2]]);
+    return { P: o.Ptype === 'array' ? Array.from(P) : P, tris, dcTris: o.dcTris };
+  } catch { return null; }
+}
+function diskPut(ctx, key, geo) {
+  const f = diskFile(ctx, key);
+  if (!f) return;
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    const P = Float64Array.from(geo.P);
+    fs.writeFileSync(f, JSON.stringify({ key, Ptype: Array.isArray(geo.P) ? 'array' : 'f64', P: Buffer.from(P.buffer).toString('base64'), tris: geo.tris.flat(), dcTris: geo.dcTris }));
+  } catch { /* a cache that cannot be written is only slower */ }
 }
 const GEO = { key: 'sculpt:geo', name: 'sculpt', width: 1, height: 1, data: Uint8ClampedArray.from([200, 200, 200, 255]) };
 
@@ -415,7 +468,8 @@ export function sculpt(a, ctx) {
   // the contoured + simplified geometry is cached by its inputs (colours excluded): a create builds a model more
   // than once (reply, preview, export), and contouring + simplifying a hull takes seconds
   const key = geoKey(a);
-  let geo0 = GEO_CACHE.get(key);
+  let geo0 = GEO_CACHE.get(key) ?? diskGet(ctx, key);
+  if (geo0 && !GEO_CACHE.has(key)) GEO_CACHE.set(key, geo0);
   if (!geo0) {
     const t0 = performance.now();
     const { V, F } = contour(S.field, S.bounds, h);
@@ -429,21 +483,34 @@ export function sculpt(a, ctx) {
       g.idx.push(base, base + 1, base + 2);
       g.faces.push({ v: base, vc: 3, i: i0, ic: 3, n: [0, 1, 0], mode: 0 });
     }
-    const G = soupOf(geo);
-    let r = simplifySoup(G, { maxError: maxErr, featureAngle: fa, seams: false });
-    if (target && r.tris.length > target) r = simplifySoup(G, { maxError: Infinity, target, featureAngle: fa, seams: false });
+    let G = soupOf(geo);
+    let r = simplifySoup(G, { maxError: maxErr, featureAngle: fa, seams: false, sampleCap: SAMPLE_CAP });
+    // V3d (build time): a further pass starts from the error-bounded result, not again from every contour triangle
+    const again = (o) => {
+      const g2m = new Mesh(), g2 = g2m.group(GEO);
+      for (const t of r.tris) {
+        const base = g2.pos.length / 3, i0 = g2.idx.length;
+        for (const id of t.p) { const q = pointOf(G.P, id); g2.pos.push(q[0], q[1], q[2]); g2.nrm.push(0, 1, 0); g2.uv.push(0, 0); }
+        g2.idx.push(base, base + 1, base + 2);
+        g2.faces.push({ v: base, vc: 3, i: i0, ic: 3, n: [0, 1, 0], mode: 0 });
+      }
+      G = soupOf(g2m);
+      r = simplifySoup(G, o);
+    };
+    if (target && r.tris.length > target) again({ maxError: Infinity, target, featureAngle: fa, seams: false, sampleCap: SAMPLE_CAP });
     if (facet > 0) {
       // facets: decimate the smooth skin to about one triangle per facet-sized patch (an equilateral triangle of edge
       // facet), keeping feature lines; the facets are then flat-shaded (big deliberate planes that catch the light)
       let area = 0;
       for (const t of r.tris) { const [p, q, s] = t.p.map((id) => pointOf(G.P, id)); const u = q.map((v, k) => v - p[k]), w = s.map((v, k) => v - p[k]); area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2; }
       const want = Math.max(8, Math.round(area / (0.433 * facet * facet)));
-      if (r.tris.length > want) r = simplifySoup(G, { maxError: facet * 0.08, target: want, featureAngle: fa, seams: false });   // never further than 8 % of a facet from the smooth form
+      if (r.tris.length > want) again({ maxError: facet * 0.08, target: want, featureAngle: fa, seams: false, sampleCap: SAMPLE_CAP }); // within 8 % of a facet (+ max_error) of the smooth form
     }
     if (process.env.AGENT_ART_SCULPT_DEBUG) process.stderr.write(`[sculpt] contour ${Math.round(t1 - t0)} ms, simplify ${Math.round(performance.now() - t1)} ms\n`);
     geo0 = { P: G.P, tris: r.tris.map((t) => t.p), dcTris: F.length };
     GEO_CACHE.set(key, geo0);
     if (GEO_CACHE.size > 24) GEO_CACHE.delete(GEO_CACHE.keys().next().value);
+    diskPut(ctx, key, geo0);
   }
   const G = { P: geo0.P }, r = { tris: geo0.tris.map((p) => ({ p })) }, dcTris = geo0.dcTris;
   // faces: colour of the shape whose surface they lie on; corner normals from the field (custom normals)
@@ -508,6 +575,15 @@ export function sculpt(a, ctx) {
     const f = m.face(tex, Pp, N, uvFace(Pp, fn, tex, true), fn, 1);
     f.nm = 'source';
   }
-  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''}${facet > 0 ? `, facets about ${+(facet / 32).toFixed(2)} m` : ''}; shade ${shade})`];
+  // V3d: normal noise = the mean bend between neighbouring triangles (edges under 40 deg; creases excluded): a lumpy
+  // blended skin reads several degrees here, a clean one under 2-3 deg at the same size
+  const fnOf = (t) => { const [A, B, C] = t.map((id) => pointOf(G.P, id)); const u = B.map((v, q) => v - A[q]), w = C.map((v, q) => v - A[q]); const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], l = Math.hypot(...n); return l > 1e-12 ? n.map((v) => v / l) : null; };
+  const eAdj = new Map();
+  geo0.tris.forEach((t, ti) => { for (let q = 0; q < 3; q++) { const a0 = t[q], b0 = t[(q + 1) % 3], key = a0 < b0 ? `${a0}_${b0}` : `${b0}_${a0}`; const L = eAdj.get(key); if (L) L.push(ti); else eAdj.set(key, [ti]); } });
+  let bendSum = 0, bendN = 0;
+  const FN = geo0.tris.map(fnOf);
+  for (const L of eAdj.values()) { if (L.length !== 2 || !FN[L[0]] || !FN[L[1]]) continue; const c = Math.max(-1, Math.min(1, FN[L[0]][0] * FN[L[1]][0] + FN[L[0]][1] * FN[L[1]][1] + FN[L[0]][2] * FN[L[1]][2])), ang = Math.acos(c) / D2R; if (ang < 40) { bendSum += ang; bendN++; } }
+  m.normalNoise = bendN ? +(bendSum / bendN).toFixed(2) : 0;
+  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''}${facet > 0 ? `, facets about ${+(facet / 32).toFixed(2)} m` : ''}; shade ${shade}; normal noise ${m.normalNoise} deg)`];
   return m;
 }
