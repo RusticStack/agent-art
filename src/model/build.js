@@ -9,6 +9,7 @@ import { isSmooth, unitsPerMetre, texelScale, curTexelScale, withTexelScale, wit
 import { normalPass, normMode, normCrease } from './normals.js';
 import { autoBevel, bevelSpec, withBevelUnit } from './bevel.js';
 import { Mesh } from './mesh.js';
+import { paintZones } from './facet.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
 import { normOverlay } from './overlays.js';
@@ -89,6 +90,8 @@ function buildDef(def0, def, ctx) {
     const type = p.type;
     try {
       p = surfacePart(p, def, smooth);
+      // V3b: build_hull / sculpt without a blueprint use the model's own (blueprint action)
+      if ((type === 'build_hull' || type === 'sculpt') && p.blueprint === undefined && (def.blueprint ?? def0.blueprint) !== undefined) p = { ...p, blueprint: def.blueprint ?? def0.blueprint };
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
@@ -133,6 +136,7 @@ function buildDef(def0, def, ctx) {
         local = subBuilt.mesh;
         for (const L of subBuilt.lights || []) for (const mm of mats) lights.push(moveLight(L, mm, i));
         if (subBuilt.markers) local.markers = subBuilt.markers.map(({ part, node, ...k }) => k);
+        if (p.paint_zones !== undefined) paintZones(local, p.paint_zones, ctx); // V3: colour by region (form breaks)
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
         if (smooth) normalTags(local, p, type);
@@ -154,6 +158,7 @@ function buildDef(def0, def, ctx) {
         else if (smooth && BOXLIKE.has(type) && typeof p.bevel === 'number' && p.bevel > 0) for (const { f } of local.faces) if (f.edge && f.greeble === undefined) f.soft = true; // the number chamfer reads as a soft edge
         if (smooth) normalTags(local, p, type);
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
+        if (p.paint_zones !== undefined) paintZones(local, p.paint_zones, ctx); // V3: colour by region (form breaks)
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
         if (p.trim !== undefined) applyTrim(local, p, ctx);

@@ -109,6 +109,7 @@ test('style helpers: styleOf, classSpec, fixed units, internal conversion', () =
   assert.equal(partDensity({ type: 'greeble', density: 0.4 }), 1, 'greeble density is coverage');
 });
 
+const BPH = { units: 'm', views: { top: { paths: [{ id: 'h', pts: [[-2, -0.5], [2, -0.3], [2, 0.3], [-2, 0.5]] }, { id: 'p', pts: [[-1, 0.6], [1, 0.6], [1, 1.2], [-1, 1.2]] }] }, side: { paths: [{ id: 'h', pts: [[-2, 0], [2, 0], [2, 0.6], [-2, 0.8]] }, { id: 'p', pts: [[-1, 0.1], [1, 0.1], [1, 0.5], [-1, 0.5]] }, { id: 'c', op: 'cut', pts: [[-0.5, 0.5], [0.5, 0.5], [0.5, 1], [-0.5, 1]], depth: 0.4 }] } }, sections: { h: [{ z: -2, shape: 'rect' }, { z: 2, shape: 'ellipse' }] } };
 test('every option a builder or assembly reads is classified as length or not length', () => {
   // a new numeric option must be added to LENGTHS (converted from metres in smooth) or to
   // NOT_LENGTH (counts, degrees, factors, ...) in src/model/style.js: no silent unconverted length
@@ -122,9 +123,9 @@ test('every option a builder or assembly reads is classified as length or not le
     try { run(px); } catch { /* defaults may throw past the reads; the reads are what matter */ }
     return keys;
   };
-  const extra = { extrude: { canvas: 'prof' }, lathe: { canvas: 'prof' }, sweep: { from: [0, 0, 0], to: [10, 0, 0] }, tube: { from: [0, 0, 0], to: [10, 0, 0] }, beam: { from: [0, 0, 0], to: [10, 0, 0] }, revolve: { profile: [[4, 0], [4, 8]] }, shape: { points: [[0, 0], [8, 0], [8, 8]] }, loft: { points: [[0, 0], [8, 0], [8, 8]] }, neon: { text: 'A' }, sign: { text: 'A' } };
+  const extra = { extrude: { canvas: 'prof' }, lathe: { canvas: 'prof' }, sweep: { from: [0, 0, 0], to: [10, 0, 0] }, tube: { from: [0, 0, 0], to: [10, 0, 0] }, beam: { from: [0, 0, 0], to: [10, 0, 0] }, revolve: { profile: [[4, 0], [4, 8]] }, shape: { points: [[0, 0], [8, 0], [8, 8]] }, loft: { points: [[0, 0], [8, 0], [8, 8]] }, neon: { text: 'A' }, sign: { text: 'A' }, facet: { stations: [{ z: 0, points: [[0, 8], [8, 0], [0, -8]] }, { z: 16, points: [[0, 4], [4, 0], [0, -4]] }], plates: [{}], panels: [{ color: '#888888' }] }, plate: { points: [[0, 0], [16, 0], [16, 16]], chamfer: 2, holes: [[[4, 2], [8, 2], [8, 6]]] }, build_hull: { blueprint: BPH, path: 'h' } };
   // a few variants reach options read only on other branches
-  const variants = { cylinder: [{ wrap: 'repeat' }, { wrap: 'once' }], box: [{ bevel: 2 }, { taper: 0.5 }], tube: [{ path: [[0, 0, 0], [8, 0, 0], [8, 8, 0]] }, { trim: 'x:y' }], hull: [{ uv: 'fit' }], arch: [{ style: 'solid' }] };
+  const variants = { build_hull: [{ mode: 'faceted', cuts: true }, { path: ['h', { id: 'p', blend: 8 }], voxel: 4, cut_blend: 2, cuts: ['c'] }], facet: [{ frame: { w: 2 } }], plate: [{ points: [[0, 0, 0], [16, 0, 0], [16, 16, 4]], toward: [0, 0, 1] }], cylinder: [{ wrap: 'repeat' }, { wrap: 'once' }], box: [{ bevel: 2 }, { taper: 0.5 }], tube: [{ path: [[0, 0, 0], [8, 0, 0], [8, 8, 0]] }, { trim: 'x:y' }], hull: [{ uv: 'fit' }], arch: [{ style: 'solid' }] };
   const missing = [];
   const check = (kind, type, keys) => { for (const k of keys) if (!classified(type, k)) missing.push(`${kind} ${type}.${k}`); };
   for (const [t, b] of Object.entries(BUILDERS)) {
@@ -160,6 +161,8 @@ test('density independence: the same metres definition gives the same geometry a
     array_mirror_boolean: { parts: [{ type: 'box', w: 0.1, h: 0.1, d: 0.1, at: [2, 0, 0], array: { count: 3, step: [0, 0.2, 0] }, mirror: 'x' }, { type: 'box', w: 1, h: 1, d: 1, id: 'a' }, { type: 'cylinder', r: 0.2, h: 2, at: [0, -0.5, 0], boolean: 'subtract', target: 'a' }] },
     assemblies: { parts: [{ type: 'engine', r: 0.3, len: 1.2 }, { type: 'wing', span: 3, root: 1.5, thick: 0.1, at: [0, 0, 3] }, { type: 'landing_gear', h: 0.8, r: 0.05, at: [0, 0, -3] }, { type: 'cargo_door', w: 1.5, d: 2, thick: 0.05, at: [5, 0, 0] }] },
     rig: rig,
+    sculpt_build_hull: { parts: [{ type: 'build_hull', blueprint: BPH, path: 'h' }, { type: 'build_hull', blueprint: BPH, path: 'h', mode: 'faceted', cuts: true, at: [3, 0, 0] }, { type: 'sculpt', at: [6, 0, 0], voxel: 0.08, max_error: 0.02, shapes: [{ kind: 'body', stations: [{ z: -1, w: 0.3, top: 0.2 }, { z: 1, w: 0.05, top: 0.05 }] }, { kind: 'capsule', from: [0, 0, 0], to: [0.8, 0, -0.5], r: 0.1, r_end: 0.06, blend: 0.1 }, { kind: 'prism', plane: 'side', pts: [[-0.3, 0.1], [0.3, 0.1], [0.3, 0.4]], depth: 0.2, op: 'cut' }, { kind: 'box', size: [0.2, 0.2, 0.2], radius: 0.03, at: [0, -0.2, 0], op: 'cut' }] }] },
+    facet_plate: { parts: [{ type: 'facet', id: 'b', stations: [{ z: -1, points: [[0, 0.5], [0.4, 0.2], [0, 0]] }, [1, [[0, 0.3], [0.2, 0.1], [0, 0.05]]]], plates: [{ span: [0, 1], strip: [0, 1], inset: 0.03, t: 0.02, chamfer: { w: 0.01, h: 0.01 } }], paint_zones: [{ y_below: 0.1, color: '#303030' }] }, { type: 'facet', at: [2, 0, 0], stations: [{ z: 0, points: [[0, 0.5], [0.4, 0.2]] }, { z: 1, points: [[0, 0.4], [0.3, 0.2]] }], frame: { w: 0.03 } }, { type: 'plate', at: [0, 1, 0], points: [[0, 0], [1, 0], [1, 1], [0, 1]], t: [0.1, 0.05, 0.05, 0.1], chamfer: 0.02, grow: 'center', holes: [[[0.3, 0.3], [0.6, 0.3], [0.6, 0.6], [0.3, 0.6]]] }, { type: 'plate', points: [[0, 0, 3], [1, 0.2, 3], [1, 1, 3]], t: 0.05, chamfer: { w: 0.02 } }] },
   };
   for (const [name, def] of Object.entries(CASES)) {
     const runs = [64, 512, 4096].map((td) => {
@@ -1045,6 +1048,8 @@ const TWINS = {
 };
 /** Ops whose args are not lengths at all (nothing to twin); every other model op needs a TWINS case. */
 const NO_TWIN = {
+  model_compare: 'metres only (a blueprint or an image; the reply is IoU and regions in metres): no length arguments to twin',
+  model_blueprint: 'metres only (blueprint units "m"; a new model is smooth): no pixel twin', model_build_layers: 'metres only, like model_blueprint (parts written in metres)', model_linework: 'metres only, like model_blueprint',
   model_info: 'name only', model_list: 'no model args', model_delete: 'name only', model_livery: 'paints a canvas from the hull (no length args)', model_budget: 'class / lod ratios (counts)',
   fp_batch: 'names (fp models come through fpDef like fp_sweep)', fp_check: 'names', fp_kit: 'writes kit (pixel cm) models', fp_sweep2d: 'reads finished sweeps',
   model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',

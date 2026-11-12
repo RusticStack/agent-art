@@ -1,5 +1,6 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
+import { BLUEPRINT_OPS } from './blueprintops.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -44,7 +45,7 @@ import { styledDef, styleLine, atlasPalette, linkProjects, preExpand, roleRefs, 
 EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its project resolves it
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
-import { previewRenderer } from './preview3/options.js';
+import { previewRenderer, withLook } from './preview3/options.js';
 import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
@@ -243,7 +244,7 @@ export const subBuilder = (engine) => ({
 });
 function buildCtx(engine, def, tex, opts = {}) {
   // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
-  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), cacheDir: engine.home ? path.join(engine.home, 'cache') : null, ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
 }
 function build(engine, def, opts = {}) {
   // G1: a model in an art_project with a 3D style builds with its "@role" colours resolved, the
@@ -608,7 +609,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -792,6 +793,7 @@ function ctmUsed(built) {
 }
 
 export const MODEL_OPS = {
+  ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
@@ -1177,7 +1179,8 @@ export const MODEL_OPS = {
     this.emit('event', { type: 'model', model: a.name, deleted: true, source, ts: Date.now() });
     return { deleted: a.name, ...kept };
   },
-  model_preview(a, source) {
+  model_preview(a0, source) {
+    const a = withLook(a0);   // look:"hangar" = env:{preset:"hangar"} (a presentation look)
     const def = freshDef(this, getModel(this, a.name), source);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));

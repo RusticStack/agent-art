@@ -91,6 +91,10 @@
       "types": "./types/lamps.d.ts",
       "default": "./src/lamps.js"
     },
+    "./studio": {
+      "types": "./types/studio.d.ts",
+      "default": "./src/studio.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

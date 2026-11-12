@@ -69,6 +69,10 @@ export type Environment = {
      */
     cloudSea: Mesh;
     sun: DirectionalLight;
+    /**
+     * The rim light (params.rim; hidden at intensity 0, no shadow).
+     */
+    rim: DirectionalLight;
     fill: HemisphereLight;
     /**
      * The haze (scene.fog while applied). Height falloff and sun glow are added to built-in materials.

@@ -12,8 +12,8 @@
 // Presets and tiers are plain data (envpresets.js). The sky and the cloud layer are one ShaderMaterial on WebGLRenderer
 // (the runtime's renderer, S2 decision C); X2's volumetric clouds can replace `env.clouds` (see setCloudLayer()).
 import {
-  ACESFilmicToneMapping, AgXToneMapping, BackSide, Box3, CircleGeometry, Color, CustomBlending, DirectionalLight, FogExp2, Group, HemisphereLight, Mesh,
-  NeutralToneMapping, NoToneMapping, OneFactor, PCFShadowMap, PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, ZeroFactor,
+  ACESFilmicToneMapping, AgXToneMapping, BackSide, Box3, CircleGeometry, Color, CustomBlending, DirectionalLight, DoubleSide, FogExp2, Group, HemisphereLight, Mesh,
+  MeshBasicMaterial, NeutralToneMapping, NoToneMapping, OneFactor, PCFShadowMap, PlaneGeometry, PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, ZeroFactor,
 } from 'three';
 import { onContextRestored } from './state.js';
 import { sunVector } from './sun.js';
@@ -44,6 +44,7 @@ import { applyOverrides, envTier, resolveEnvironment } from './envpresets.js';
  * @property {Mesh} sky The sky dome (gradient, sun, clouds, stars). Drawn first, never writes depth.
  * @property {Mesh} cloudSea The cloud-sea plane (hidden when params.cloud_sea.on is false).
  * @property {DirectionalLight} sun
+ * @property {DirectionalLight} rim The rim light (params.rim; hidden at intensity 0, no shadow).
  * @property {HemisphereLight} fill
  * @property {FogExp2} fog The haze (scene.fog while applied). Height falloff and sun glow are added to built-in materials.
  * @property {(scene: Scene, renderer: import('three').WebGLRenderer, camera?: import('three').Camera, opts?: ApplyOptions) => void} apply
@@ -200,6 +201,31 @@ export const HAZE_CHUNKS = Object.freeze({ parsVertex: HAZE_PARS_VERTEX, vertex:
 /** Materials this module patched: material -> how to undo it. @type {WeakMap<object, { own: boolean, prev: any, ownKey: boolean, prevKey: any, env: object }>} */
 const patched = new WeakMap();
 
+/**
+ * The studio panels the IBL sees (params.softbox): a large softbox above toward the key light (the sun), a long strip on
+ * each side and a low kicker opposite the key. Linear colours above 1 (the PMREM targets are half float). None at
+ * intensity 0. The caller adds them to the PMREM scene and disposes them.
+ * @param {EnvParams} p @returns {Mesh[]}
+ */
+function softboxes(p) {
+  const k = p.softbox?.intensity ?? 0;
+  if (!(k > 0)) return [];
+  const base = new Color().set(p.softbox.color);
+  // [azimuth offset from the key, elevation, width, height, strength]
+  const layout = [[0, 62, 0.9, 0.55, 1], [-95, 18, 0.16, 0.8, 0.55], [95, 18, 0.16, 0.8, 0.55], [180, 6, 1.1, 0.12, 0.3]];
+  return layout.map(([da, el, w, h, f]) => {
+    const mat = new MeshBasicMaterial({ color: base.clone().multiplyScalar(k * f), side: DoubleSide, toneMapped: false, depthTest: false, depthWrite: false });
+    const mesh = new Mesh(new PlaneGeometry(w, h), mat);
+    const v = sunVector(p.sun.azimuth + da, el);
+    mesh.position.set(v.x * 0.8, v.y * 0.8, v.z * 0.8);
+    mesh.lookAt(0, 0, 0);
+    mesh.renderOrder = 1;
+    mesh.frustumCulled = false;
+    mesh.updateMatrixWorld();
+    return mesh;
+  });
+}
+
 /** Merge override objects one level deep. @param {Record<string, any>} a @param {Record<string, any>} b */
 const mergeOver = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = v && typeof v === 'object' && !Array.isArray(v) && o[k] && typeof o[k] === 'object' ? { ...o[k], ...v } : v; return o; };
 /** @param {any} o */
@@ -253,11 +279,14 @@ export function createEnvironment(input = 'noon', opts = {}) {
   sun.name = 'env_sun';
   const fill = new HemisphereLight(0xffffff, 0x444444, 1);
   fill.name = 'env_fill';
+  const rim = new DirectionalLight(0xffffff, 0);
+  rim.name = 'env_rim';
+  rim.visible = false;
   const fog = new FogExp2(0xffffff, 0.003);
   const group = new Group();
   group.name = 'agent-art environment';
   group.userData.helper = true;
-  group.add(sky, cloudSea, sun, sun.target, fill);
+  group.add(sky, cloudSea, sun, sun.target, fill, rim, rim.target);
 
   const hazeUniforms = {
     uAaHazeStart: { value: 0 }, uAaHazeBase: { value: 0 }, uAaHazeFalloff: { value: 0 },
@@ -273,6 +302,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
   let saved = null;
   /** @type {import('three').WebGLRenderTarget | null} */ let envRT = null;
   let envDirty = true, dead = false, showSky = true, showSea = true, pmremBuilds = 0;
+  /** What the softboxes in the IBL were built from. @type {string | null} */ let softboxSig = null;
   /** @type {() => void} */ let unsubscribe = () => {};
   /** Materials patched for haze by this environment. @type {Set<import('three').Material>} */
   const hazed = new Set();
@@ -357,6 +387,17 @@ export function createEnvironment(input = 'noon', opts = {}) {
     fill.color.set(p.ambient.sky);
     fill.groundColor.set(p.ambient.ground);
     fill.intensity = p.ambient.intensity;
+    // rim: a direction only (no shadow), hidden at 0 so the time-of-day presets render exactly as before
+    const rv = sunVector(p.rim.azimuth, p.rim.elevation);
+    rim.color.set(p.rim.color);
+    rim.intensity = p.rim.intensity;
+    rim.visible = p.rim.intensity > 0;
+    rim.position.set(rv.x * 100, rv.y * 100, rv.z * 100);
+    rim.target.position.set(0, 0, 0);
+    rim.updateMatrixWorld(); rim.target.updateMatrixWorld();
+    // the softboxes live in the IBL: a change re-filters it on the next apply()
+    const sb = `${p.softbox.intensity}|${p.softbox.color}|${p.sun.azimuth}|${p.sun.elevation}`;
+    if (sb !== softboxSig) { if (softboxSig !== null) envDirty = true; softboxSig = sb; }
     // haze
     fog.color.set(p.haze.color);
     fog.density = p.haze.density;
@@ -443,13 +484,17 @@ export function createEnvironment(input = 'noon', opts = {}) {
     m.uniforms = { ...skyMaterial.uniforms, uSunDisc: { value: 0 }, uCloudsOn: { value: 0 }, uStars: { value: 0 } };
     const dome = new Mesh(skyGeometry, m);
     dome.frustumCulled = false;
+    dome.renderOrder = -1;
     s.add(dome);
+    const boxes = softboxes(params);
+    for (const b of boxes) s.add(b);
     try {
       const pm = new PMREMGenerator(renderer);
       envRT = pm.fromScene(s, 0.04);
       pm.dispose();
     } catch { envRT = null; }
     m.dispose();
+    for (const b of boxes) { b.geometry.dispose(); /** @type {MeshBasicMaterial} */ (b.material).dispose(); }
     envDirty = false;
     return envRT?.texture ?? null;
   };
@@ -512,7 +557,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
   /** @type {Environment} */
   const api = {
     get params() { return params; },
-    tier: tierName, group, sky, cloudSea, sun, fill, fog,
+    tier: tierName, group, sky, cloudSea, sun, rim, fill, fog,
     apply(sc, r, camera, o = {}) {
       if (dead) return;
       if (scene && scene !== sc) throw new Error('createEnvironment: this environment is applied to another scene; dispose() it or create one per scene');
@@ -631,7 +676,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
       if (renderer && saved) { renderer.toneMapping = saved.toneMapping; renderer.toneMappingExposure = saved.exposure; renderer.shadowMap.enabled = saved.shadows; renderer.shadowMap.type = saved.shadowType; }
       envRT?.dispose(); envRT = null;
       sun.shadow.map?.dispose(); sun.shadow.map = null;
-      sun.dispose(); fill.dispose();
+      sun.dispose(); rim.dispose(); fill.dispose();
       skyGeometry.dispose(); skyMaterial.dispose(); seaGeometry.dispose(); seaMaterial.dispose();
       scene = null; renderer = null;
     },
