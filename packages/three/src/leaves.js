@@ -130,7 +130,7 @@ export function createLeaves(root, opts = {}) {
   mesh.userData.aaLeaves = true;
   root.add(mesh);
   return {
-    update(seconds) { mat.uniforms.uTime.value = seconds; },
+    update(seconds) { if (Number.isFinite(seconds)) mat.uniforms.uTime.value = seconds; }, // (NaN / Infinity keep the last frame)
     count: n,
     sources: pts.length,
     mesh,

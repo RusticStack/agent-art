@@ -25,6 +25,11 @@ import { ShaderMaterial, Color, Vector3, Box3, UniformsLib, UniformsUtils, Doubl
  */
 
 export const HOLO_CONTENT = ['glyphs', 'bars', 'rings', 'map', 'arrow', 'ticker'];
+/**
+ * The renderOrder of a hologram surface: after the opaque scene and after glass, water and the vista (renderOrder 0;
+ * three sorts those back to front among themselves), so a hologram glows over what stands behind it.
+ */
+export const HOLO_RENDER_ORDER = 10;
 const VERT = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
@@ -98,6 +103,8 @@ export function applyHolograms(root, opts = {}) {
   const made = [];
   /** @type {{ mesh: any, q: import('three').Quaternion }[]} */
   const boards = [];
+  /** @type {Map<any, number>} */
+  const renders = new Map();
   let skipped = 0;
   root.updateMatrixWorld(true);
   root.traverse((o) => {
@@ -140,15 +147,26 @@ ${FRAG}`,
       return mat;
     });
     mesh.material = Array.isArray(mesh.material) ? mats : mats[0];
+    // drawn after the opaque scene and after other see-through surfaces (glass, water, the vista's haze cards): a
+    // hologram glows over what is behind it; restored on dispose
+    renders.set(mesh, mesh.renderOrder);
+    mesh.renderOrder = Math.max(mesh.renderOrder, HOLO_RENDER_ORDER);
     if (list.length === 1 && list[0].userData.hologram.billboard) boards.push({ mesh, q: mesh.quaternion.clone() });
   });
-  const v = new Vector3(), w = new Vector3();
+  const w = new Vector3(), c = new Vector3();
   return {
     update(seconds, camera) {
-      for (const m of made) m.uniforms.uTime.value = tier === 'low' ? 0 : seconds;
-      if (camera) for (const { mesh } of boards) {
-        mesh.getWorldPosition(v); camera.getWorldPosition(w);
-        mesh.rotation.set(0, Math.atan2(w.x - v.x, w.z - v.z), 0);
+      // (a clock that is not a finite number keeps the last frame: NaN would blank every shader)
+      if (Number.isFinite(seconds)) for (const m of made) m.uniforms.uTime.value = tier === 'low' ? 0 : seconds;
+      if (!camera) return;
+      camera.getWorldPosition(w);
+      if (!(Number.isFinite(w.x) && Number.isFinite(w.y) && Number.isFinite(w.z))) return;
+      for (const { mesh } of boards) {
+        // the camera in the board's parent frame: the yaw is a local rotation, so a rotated parent is undone first
+        c.copy(w);
+        if (mesh.parent) { mesh.parent.updateWorldMatrix(true, false); mesh.parent.worldToLocal(c); }
+        const dx = c.x - mesh.position.x, dz = c.z - mesh.position.z;
+        if (dx * dx + dz * dz > 1e-12 && Number.isFinite(dx) && Number.isFinite(dz)) mesh.rotation.set(0, Math.atan2(dx, dz), 0);
       }
     },
     meshes: before.size,
@@ -157,6 +175,8 @@ ${FRAG}`,
     dispose() {
       for (const [mesh, b] of before) mesh.material = b.material;
       for (const { mesh, q } of boards) mesh.quaternion.copy(q);
+      for (const [mesh, ro] of renders) mesh.renderOrder = ro;
+      renders.clear();
       for (const m of made) m.dispose();
       before.clear(); made.length = 0; boards.length = 0;
     },

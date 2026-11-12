@@ -3,7 +3,7 @@
 // The shaders on a GPU are drawn by the headless preview (test/e5-dressing.test.js renders a place).
 import { describe, expect, it } from 'vitest';
 import { BoxGeometry, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Vector3 } from 'three';
-import { applyHolograms, HOLO_CONTENT } from '../src/holo.js';
+import { applyHolograms, HOLO_CONTENT, HOLO_RENDER_ORDER } from '../src/holo.js';
 import { createLeaves } from '../src/leaves.js';
 
 const holoMat = (hologram) => { const m = new MeshStandardMaterial({ transparent: true, opacity: 0.6 }); m.userData.hologram = hologram; return m; };
@@ -48,6 +48,50 @@ describe('applyHolograms', () => {
     h.dispose();
     expect(card.rotation.y).toBeCloseTo(0, 6);
   });
+  it('a billboard under a rotated parent still faces the camera (the yaw is in the parent frame)', () => {
+    const card = new Mesh(new BoxGeometry(1, 1, 0.02), holoMat({ content: 'arrow', billboard: true }));
+    const parent = new Group(); parent.rotation.y = Math.PI / 2; parent.position.set(2, 0, 0); parent.add(card);
+    const root = new Group(); root.add(parent);
+    const h = applyHolograms(root), cam = new PerspectiveCamera();
+    cam.position.set(2, 1, 10); cam.updateMatrixWorld();
+    h.update(1, cam);
+    root.updateMatrixWorld(true);
+    // the card's local +z, in world space, points at the camera
+    const front = new Vector3(0, 0, 1).transformDirection(card.matrixWorld);
+    const to = cam.position.clone().sub(card.getWorldPosition(new Vector3())).setY(0).normalize();
+    expect(front.dot(to)).toBeGreaterThan(0.999);
+    h.dispose();
+  });
+  it('NaN or Infinity in update keeps the last good state', () => {
+    const card = new Mesh(new BoxGeometry(1, 1, 0.02), holoMat({ content: 'arrow', billboard: true }));
+    const root = new Group(); root.add(card);
+    const h = applyHolograms(root), cam = new PerspectiveCamera();
+    cam.position.set(5, 1, 0); cam.updateMatrixWorld();
+    h.update(2, cam);
+    const u = /** @type {any} */ (card.material).uniforms;
+    h.update(Number.NaN, cam);
+    h.update(Number.POSITIVE_INFINITY);
+    expect(u.uTime.value).toBe(2);
+    cam.position.set(Number.NaN, 0, 0); cam.updateMatrixWorld();
+    h.update(3, cam);
+    expect(card.rotation.y).toBeCloseTo(Math.PI / 2, 3);
+    expect(Number.isFinite(card.rotation.y)).toBe(true);
+    h.dispose();
+  });
+  it('holograms draw after glass, water and the vista (renderOrder), restored on dispose', () => {
+    const glassMat = new MeshStandardMaterial({ transparent: true, opacity: 0.3 });
+    const glass = new Mesh(new BoxGeometry(4, 3, 0.05), glassMat), water = new Mesh(new BoxGeometry(6, 0.02, 6), new MeshStandardMaterial({ transparent: true, opacity: 0.8 }));
+    const screen = new Mesh(new BoxGeometry(1.6, 0.9, 0.02), holoMat({ content: 'glyphs' }));
+    const root = new Group(); root.add(glass, water, screen);
+    const h = applyHolograms(root);
+    expect(screen.renderOrder).toBe(HOLO_RENDER_ORDER);
+    expect(screen.renderOrder).toBeGreaterThan(glass.renderOrder);
+    expect(screen.renderOrder).toBeGreaterThan(water.renderOrder);
+    expect(HOLO_RENDER_ORDER).toBeGreaterThan(0); // the vista and the cloud sea draw at 0 or below (environment.js: -1, -1e9)
+    expect(/** @type {any} */ (screen.material).transparent).toBe(true);
+    h.dispose();
+    expect(screen.renderOrder).toBe(0);
+  });
 });
 
 /** A "tree": trunk + a blossom crown material named as the exporter names it. */
@@ -77,6 +121,8 @@ describe('createLeaves', () => {
     const b = createLeaves(root, { tier: 'low', seed: 7 });
     expect(Array.from(b.mesh.geometry.attributes.aOrigin.array.slice(0, 6))).toEqual(o1);
     b.update(3);
+    expect(b.mesh.material.uniforms.uTime.value).toBe(3);
+    b.update(Number.NaN); b.update(Number.NEGATIVE_INFINITY);
     expect(b.mesh.material.uniforms.uTime.value).toBe(3);
     b.dispose();
   });

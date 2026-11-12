@@ -87,6 +87,10 @@
       "types": "./types/leaves.d.ts",
       "default": "./src/leaves.js"
     },
+    "./lamps": {
+      "types": "./types/lamps.d.ts",
+      "default": "./src/lamps.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

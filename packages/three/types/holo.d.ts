@@ -18,6 +18,11 @@ export function applyHolograms(root: import("three").Object3D, opts?: {
  * @property {() => void} dispose Put the original materials back and free what applyHolograms made.
  */
 export const HOLO_CONTENT: string[];
+/**
+ * The renderOrder of a hologram surface: after the opaque scene and after glass, water and the vista (renderOrder 0;
+ * three sorts those back to front among themselves), so a hologram glows over what stands behind it.
+ */
+export const HOLO_RENDER_ORDER: 10;
 export type HoloTier = "low" | "medium" | "high";
 export type HoloControl = {
     /**
