@@ -462,7 +462,11 @@ export function hedge(a, ctx) {
     let low = Infinity;
     for (const g of m.groups.values()) for (let i = 1; i < g.pos.length; i += 3) low = Math.min(low, g.pos[i]);
     const dy = low - Math.min(...path.map((p) => p[1]));
-    if (Number.isFinite(dy) && dy > 1e-6) m.transform(mT(0, -dy, 0));
+    if (Number.isFinite(dy) && dy > 1e-6) {
+      m.transform(mT(0, -dy, 0));
+      // the sway weight follows the height above the ground line: the sunk row weighs the same shift less
+      for (const g of m.groups.values()) for (let i = 1; i < g.uv.length; i += 2) g.uv[i] = Math.max(0, g.uv[i] - (dy / H) * 0.25);
+    }
   }
   if (optNotes.length) m.notes = optNotes;
   return finish(m, 'hedge', o, { kind: o.kind, colors: { ...pickColors(col, ['leaf', ...(o.blossom > 0 ? ['blossom'] : [])]), palette: col.palette }, length_m: r4(L / U) });

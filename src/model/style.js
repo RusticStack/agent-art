@@ -456,7 +456,7 @@ export const NOT_LENGTH = {
   paving: ['shape', 'arc', 'curve', 'closed', 'pattern', 'angle', 'accent_line', 'slab', 'tint', 'walkable', 'color2', 'band', 'line', 'spline', 'arc_segments'],
   deck: ['shape', 'arc', 'curve', 'closed', 'dir', 'slab', 'walkable', 'color2', 'spline', 'arc_segments'],
   planter_bed: ['shape', 'arc', 'curve', 'closed', 'bench', 'collider', 'seat_color', 'soil_color', 'spline', 'arc_segments'],
-  pool: ['shape', 'arc', 'sunk', 'collider', 'band', 'water_color', 'water_opacity', 'spline', 'arc_segments'],
+  pool: ['shape', 'arc', 'curve', 'closed', 'sunk', 'collider', 'band', 'water_color', 'water_opacity', 'spline', 'arc_segments'],
   channel: ['arc', 'curve', 'closed', 'sunk', 'collider', 'band', 'water_color', 'water_opacity'],
   fountain: ['tiers', 'jets', 'sunk', 'collider', 'band', 'water_color', 'water_opacity'],
   // E4 vegetation: degrees, counts, fractions, names, colours, flags

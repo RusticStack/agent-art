@@ -155,7 +155,7 @@ test('F1-E: the E4 garden example exports byte-identically to before F1 (scatter
     if (action === 'export') glb = h(fs.readFileSync(e.run('model_export', { ...a, path: path.join(home, 'garden.glb') }).file));
     else e.run('model_create', a);
   }
-  assert.equal(glb, 'a6a55ba19d502309'); // measured on the commit before F1 (19d3bf0)
+  assert.equal(glb, '52d5cd576998b62b'); // was a6a55ba19d502309 (measured before F1, 19d3bf0); E3 fix round: the garden's shrubs and clipped hedge now stand on the ground line (base shift) and the hedge ends are chamfered, nothing else moved
 });
 
 // ---- D: strays are judged by connection, not by shared vertices ----
