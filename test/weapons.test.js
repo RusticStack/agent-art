@@ -143,7 +143,7 @@ test('design preview:true returns an image (a 3/4 and a first-person view); opti
   assert.ok(!('detail' in ASSET_TOOL.inputSchema.properties), 'detail is out of the schema');
   const o = await ASSET_TOOL.run(call, { action: 'options', archetype: 'rifle', detail: true });
   assert.ok(JSON.stringify(o).length > JSON.stringify(await ASSET_TOOL.run(call, { action: 'options', archetype: 'rifle' })).length);
-  await assert.rejects(ASSET_TOOL.run(call, { action: 'options', detial: true }), /unknown argument "detial"/);
+  assert.throws(() => ASSET_TOOL.run(call, { action: 'options', detial: true }), /unknown argument "detial"/);
 });
 
 test('help: the weapons section is under 2,500 characters with a 4-call example from nothing to a rifle with an optic and a sibling', () => {
