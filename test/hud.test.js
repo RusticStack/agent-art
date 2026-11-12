@@ -396,11 +396,21 @@ test('art_hud guide: weapon coverage of the centre and HUD elements, errors name
 // ---- tool wiring ----
 test('art_hud tool: short schema, routes to the ops, help topic with sections', async () => {
   const tool = TOOLS.find((t) => t.name === 'art_hud');
-  assert.ok(tool && JSON.stringify(tool).length < 400, `${JSON.stringify(tool).length} chars`);
+  assert.ok(tool && JSON.stringify(tool).length < 1000, `${JSON.stringify(tool).length} chars`);
+  const props = tool.inputSchema.properties;
+  assert.deepEqual(props.action.enum, ['set', 'put', 'remove', 'get', 'list', 'check', 'render', 'export', 'guide']);
+  assert.deepEqual(tool.inputSchema.required, ['action']);
+  for (const k of ['name', 'elements', 'element', 'id', 'theme', 'data', 'size', 'sizes', 'over', 'bg', 'debug', 'out', 'layer', 'sight', 'place']) assert.ok(props[k], `schema declares ${k}`);
   let called = null;
   await tool.run((op, a) => { called = op; return {}; }, { action: 'check', name: 'x' });
   assert.equal(called, 'hud_check');
-  assert.throws(() => tool.run(() => ({}), { action: 'draw' }), /unknown action "draw" \(actions: set, put/);
+  assert.throws(() => tool.run(() => ({}), { action: 'draw' }), /unknown action "draw" \(actions: set, put, remove, get, list, check, render, export, guide/);
+  assert.throws(() => tool.run(() => ({}), {}), /action is required \(actions: set, put/);
+  // an unknown argument names the valid ones for that action
+  const e = new Engine({ home: tmp(), cwd: tmp() });
+  e.run('hud_set', { name: 'x', elements: [] });
+  assert.throws(() => e.run('hud_render', { name: 'x', resolution: [640, 360] }), /unknown argument "resolution" \(render takes: name, size, sizes, scale, over, bg, data, debug, out;/);
+  assert.throws(() => e.run('hud_guide', { name: 'x', weapon: 'a.png' }), /unknown argument "weapon" \(guide takes: name, size, layer, place, sight, weapon_box, reticle, over, out, data;/);
   const core = helpText({ topic: 'hud' });
   assert.match(core, /MORE \(art_help \{topic:"hud"/);
   assert.match(helpText({ topic: 'hud', section: 'limits' }), /no animation/);

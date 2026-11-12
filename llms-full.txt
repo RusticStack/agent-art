@@ -580,9 +580,26 @@ Parameters:
 
 ### art_hud
 
-HUD layouts, action: set put remove get list check render export guide
+HUD / UI layouts. art_help hud
 
-Parameters: none
+Parameters:
+- action (string, required): one of set | put | remove | get | list | check | render | export | guide
+- name (string)
+- elements (array)
+- element (object)
+- id (string)
+- parent (string)
+- theme (object)
+- data (object)
+- size (array|string)
+- sizes (array)
+- over (string)
+- bg (string)
+- debug (boolean)
+- out (string)
+- layer (string): guide: weapon PNG
+- sight (array)
+- place (object)
 
 ### art_audio
 
