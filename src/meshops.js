@@ -18,6 +18,7 @@ import { writeGLB } from './glb.js';
 import { exportV2, finishV2 } from './matops.js';
 import { encodePNG, decodePNG } from './png.js';
 import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
+import { meshTris3, featureSegs, orthoEdgeScore, edgeHint, perspectiveFit, dilate } from './model/compare2.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { packImages } from './sheet.js';
 import { renderMeshViz, idTex } from './meshviz.js';
@@ -354,6 +355,8 @@ export function meshOpsFor(api) {
       const shift = built.shift || [0, 0, 0];
       const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
       const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;
+      const T3 = a.edges === false ? null : meshTris3(built.mesh, k, shift), S3 = T3 ? featureSegs(T3, Number(a.edge_angle ?? 30)) : null;
+      if (a.perspective) { const T = T3 ?? meshTris3(built.mesh, k, shift); return comparePerspective(this, def, a, T, S3 ?? featureSegs(T), exportPath); }
       if (!images && refBp === undefined) throw new Error('compare needs blueprint (the object or its .json path; a model with build_hull parts uses theirs) or image (a PNG path, with views:["side"|"top"|"front"])');
       const bp = images ? null : loadBlueprint(refBp);
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
@@ -370,7 +373,15 @@ export function meshOpsFor(api) {
           if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
           ref = { image: decodePNG(fs.readFileSync(fp)) };
         } else ref = { bp };
-        res.push(compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size }));
+        if (images && a.fit === 'box') ref.fit = 'box';
+        const r = compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size });
+        // V3d: inner-edge agreement (model creases vs the drawn lines / the photo's strong edges), painted on the overlay
+        if (r.img && T3) {
+          const e = orthoEdgeScore(v, T3, S3, r._frame, r._A, r._B, ref);
+          r.edges = { f1: e.f1, precision: e.precision, recall: e.recall, model_px: e.model_px, ref_px: e.ref_px, hint: edgeHint(e) };
+          paintEdges(r.img, e.ME, e.RE, r._frame.W, r._frame.H);
+        }
+        res.push(r);
       }
       const done = res.filter((r) => r.img);
       if (!done.length) throw new Error(`compare: nothing to compare (${res.map((r) => r.skipped).join('; ')})`);
@@ -381,8 +392,8 @@ export function meshOpsFor(api) {
       const worst = done.reduce((m, r) => (r.iou < m.iou ? r : m));
       return {
         model: def.name, against: images ? 'image' : 'blueprint',
-        views: res.map(({ img, ...r }) => r),
-        overlay: file, legend: 'grey = both, red = model only (extra), blue = drawing only (missing); a 1 m grid when it fits',
+        views: res.map(({ img, _frame, _A, _B, ...r }) => r),
+        overlay: file, legend: 'grey = both, red = model only (extra), blue = drawing only (missing); a 1 m grid when it fits; inner edges: white = both, yellow = model only, cyan = reference only',
         image: png,
         next: worst.iou >= 0.95 ? 'every view matches (IoU >= 0.95): judge the detail by eye (preview)' : `fix the ${worst.view} view first (IoU ${worst.iou}): the regions list says where the model is extra or missing`,
       };
@@ -402,3 +413,35 @@ export function meshOpsFor(api) {
 /** Occluder boxes as a mesh (for previews). */
 export const occluderMesh = (boxes, tex) => meshFromTris(boxTris(boxes).map((p) => ({ p, g: 0, f: { mat: 'occluder' } })), [{ tex }]);
 export { uniformCut };
+
+/** V3d: paint inner edges on a compare overlay: white = both, yellow = model only, cyan = reference only. */
+function paintEdges(img, ME, RE, W, H) {
+  const dA = dilate(ME, W, H, 2), dB = dilate(RE, W, H, 2);
+  for (let q = 0; q < W * H; q++) {
+    if (ME[q]) img.data.set(dB[q] ? [255, 255, 255, 255] : [250, 210, 60, 255], q * 4);
+    else if (RE[q] && !dA[q]) img.data.set([60, 230, 230, 255], q * 4);
+  }
+}
+/**
+ * V3d: compare {name, image:"photo.png", perspective:true, fov?, yaw?, pitch?, size?, path?}: fit a perspective camera so
+ * the model's silhouette overlays the photo; IoU, inner-edge agreement, regions that differ (fractions of the image).
+ */
+function comparePerspective(engine, def, a, T3, S3, exportPath) {
+  if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png path>" (one perspective photo or render of the object)');
+  const fp = engine.resolvePath ? engine.resolvePath(a.image, engine.exportDir) : path.resolve(a.image);
+  if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
+  if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
+  const img = decodePNG(fs.readFileSync(fp));
+  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size });
+  if (r.skipped) throw new Error(`compare perspective: ${r.skipped}`);
+  const png = encodePNG(r.img.width, r.img.height, r.img.data);
+  const file = exportPath(engine, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');
+  fs.writeFileSync(file, png);
+  const view = { yaw: r.camera.yaw, pitch: r.camera.pitch, perspective: true, fov: r.camera.fov };
+  return {
+    model: def.name, against: 'image (perspective camera fit)', camera: r.camera, iou: r.iou, edges: r.edges, regions: r.regions,
+    overlay: file, legend: 'photo dimmed; red = model only, blue = photo only; inner edges: white = both, yellow = model only, cyan = photo only; regions x / y = fractions of the image from its top left',
+    preview_view: view, ms: r.ms, image: png,
+    next: r.iou >= 0.9 ? `silhouette matches (IoU ${r.iou}); ${r.edges.hint}` : `IoU ${r.iou}: fix the largest region first (or pass yaw / pitch / fov if the camera fit looks wrong in the overlay); render the same angle with preview views:[${JSON.stringify(view)}]`,
+  };
+}

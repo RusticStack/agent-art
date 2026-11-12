@@ -244,7 +244,7 @@ export const subBuilder = (engine) => ({
 });
 function buildCtx(engine, def, tex, opts = {}) {
   // (a placed model in a styled project builds as its project resolves it: G1 projectstyle.js)
-  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
+  return { tex, getModel: (n) => styledDef(engine, getModel(engine, n)), greebleKinds: () => greebleKinds(engine), baked: (n) => loadBaked(modelDir(engine), n), cacheDir: engine.home ? path.join(engine.home, 'cache') : null, ...(def.materials ? { materials: isSmooth(def) ? expandDef(def).materials : def.materials } : {}), ...(opts.sceneCache ? { sceneCache: opts.sceneCache } : {}) };
 }
 function build(engine, def, opts = {}) {
   // G1: a model in an art_project with a 3D style builds with its "@role" colours resolved, the

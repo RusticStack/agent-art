@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
+import { reviewBlueprint } from './model/bpreview.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 
 const BP = 'bp:', LN = 'bp_line:';
@@ -68,7 +69,7 @@ export const BLUEPRINT_OPS = {
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'fp_weapon', normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep };
+      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
       if (a.sheet === false) return { ...out, next: `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths` };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
@@ -77,7 +78,7 @@ export const BLUEPRINT_OPS = {
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
     const rep = validate(def.blueprint);
-    return { model: a.name, ...rep, ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
+    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
   model_build_layers(a) {

@@ -1,0 +1,105 @@
+# 3D toolset: known limits to fix
+
+Running list of limits reported by the tool packages. Tools are being built first; fixing and testing against the target images happens afterwards. Add to this list whenever a package reports a limit; strike an entry only when a test proves it fixed.
+
+Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
+
+## Layered parts from drawings (weapons, tools, panels)
+
+| # | Limit | Status |
+|---|---|---|
+| L1 | Every side-view path builds a constant-thickness slab; only the rim can be bevelled. No chamfered tops, tapers or shaped cross-sections. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L2 | Small parts need their depth worked out by hand; no "sit on this part's face" placement. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L3 | A cut window only shows inner parts if its depth is set past them by hand. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L4 | Decals only land on flat faces, not on revolved, rounded or chamfered ones. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L5 | Each decal gets its own texture and material; no shared decal atlas. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | open |
+| L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
+| L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | open |
+| L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
+| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | open |
+
+## Hulls and sculpted masses (ships, vehicles, large forms)
+
+| # | Limit | Status |
+|---|---|---|
+| H1 | Layers on a hull are thin sheets: no sunk recesses with walls and floor, no thick bevelled plates with shadow gaps, no grooved seams, no slatted vents, no framed glazing. | in progress (wp/V3d-hull-detail) |
+| H2 | A mass built from view outlines has no curvature across a view (a straight side outline gives a flat top); only the first path is supported. | in progress (wp/V3d-hull-detail) |
+| H3 | The blended skin can shade lumpy; not measured or fixed. | in progress (wp/V3d-hull-detail) |
+| H4 | Blended hull builds take 22 to 78 seconds. | in progress (wp/V3d-hull-detail) |
+| H5 | Sculpted masses still need one hand-drawn path per mass with sections. | open |
+
+## Drawing sheets, tracing and comparison
+
+| # | Limit | Status |
+|---|---|---|
+| D1 | Image tracing cannot separate a dark object from a dark backdrop and returns a merged blob without warning. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| D2 | Image tracing does not handle perspective photos. | open |
+| D3 | Image tracing does not find inner edges or split one outline into masses. | in progress (wp/V3d-hull-detail) |
+| D4 | Comparison scores silhouettes only: no inner-line score, no perspective image with a fitted camera, weak auto-fit on photos. | in progress (wp/V3d-hull-detail) |
+| D5 | No design check on the 2D sheet before building (empty views, boxy shapes, no size variety, bare masses). | in progress (wp/V3d-hull-detail) |
+| D6 | Weak models write sparse drawings (38 and 103 shapes in one trial against several hundred needed); drawing richness is the limit, not tool use. | open (stamps help; skills and the design check are the next levers) |
+
+## HUD and UI
+
+| # | Limit | Status |
+|---|---|---|
+| U1 | 14 less-used arguments of the HUD tool are not declared in its schema; a client that strips undeclared arguments would drop them. | open |
+| U2 | HUD layouts are still frames; no transitions or animation curves. | open |
+| U3 | Built-in font covers Latin capitals, digits, punctuation and accents only. | open |
+| U4 | Panels are flat: no perspective tilt, no blur-behind, no nine-slice for notched panels. | open |
+| U5 | Screenshot inputs must be PNG. | open |
+| U6 | The first-person composition guide needs a transparent weapon layer and does not render the weapon itself. | open |
+
+## Places, scene critique and set dressing
+
+| # | Limit | Status |
+|---|---|---|
+| P1 | Scene critique gives 100 to almost every dressed place; it measures "no defect found", not "looks good". Needs calibration against the target images. | open |
+| P2 | One scene-versus-model tolerance was loosened from 6 to 8; two ways of measuring the same floor differ by about 50 square metres. | open |
+| P3 | Layout is decided by rules, not by a drawn plan; places come out as mostly empty paving with small pieces. | in progress (wp/P1-place-tools) |
+| P4 | The lamp nearest the camera blooms into a large flare at night and dusk. | open |
+| P5 | Rounded hedge and flower bed fail the sharp-edges check (notes in `docs/plans/evidence/F2/notes.md`). | open |
+| P6 | Critique scores between quality tiers are only 1 to 3 points apart. | open |
+
+### Places from a drawn plan (reported by wp/P1-place-tools)
+
+| # | Limit | Status |
+|---|---|---|
+| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | in progress (wp/B1-building-interior-tools) |
+| P8 | No skyline, crowds or holograms driven by the plan. | open |
+| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | in progress (wp/B1-building-interior-tools merges both) |
+| P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | open |
+| P11 | Ground relief steps come out jagged. | open |
+| P12 | Tight bends in a drawn trunk or branch fold faces. | open |
+| P13 | Foliage has no leaf cards or petals. | open |
+| P14 | The path from a drawn plan into the existing set-dressing design is untested. | open |
+
+## Characters and organic forms (reported by wp/O1-organic-tools)
+
+| # | Limit | Status |
+|---|---|---|
+| C1 | No first-person arms built from the figure drawing. | in progress (wp/O2-character-tools) |
+| C2 | Armour pieces are plain shells; no layered plates, trims or straps at the quality of the references. | in progress (wp/O2-character-tools) |
+| C3 | Hands are simple; no finger poses that lock onto a grip. | in progress (wp/O2-character-tools) |
+| C4 | Heads and faces are not modelled beyond a basic mass. | in progress (wp/O2-character-tools) |
+| C5 | Body masses lack muscle and cloth form. | in progress (wp/O2-character-tools) |
+| C6 | No comparison of a built figure against its drawing. | in progress (wp/O2-character-tools) |
+
+## Earlier generator work (parked, not merged)
+
+| # | Limit | Status |
+|---|---|---|
+| G1 | The ship generator (wp/V2-ship-archetype) and weapon generator (wp/A2b-weapons) produce lofted bodies with parts attached; the look-carrying operations are locked inside family code. Reusable parts are listed in each branch's handover. | open (re-express as presets over the general operations) |
+| G2 | Merged archetype families (handheld, rack, power cell, set dressing) have the same weakness. | open |
+
+## Cross-cutting
+
+| # | Limit | Status |
+|---|---|---|
+| X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
+| X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
+| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | in progress (wp/B1-building-interior-tools, wp/FX1-effects-tools) |
+| X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |

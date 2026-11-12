@@ -2,6 +2,7 @@
 // against a reference image (auto-fitted), as a match number (IoU), the regions that differ (in metres) and an
 // overlay image. The model is rasterised in software from its triangles: exact, fast, no renderer needed.
 import { VIEW_AXES, VIEW_NAMES, viewPaths, loopPoints, pathDepth, inPoly, bboxOf } from './bpread.js';
+import { cleanMask, climb } from './compare2.js';
 
 const BG = [24, 26, 31], BOTH = [150, 156, 166], EXTRA = [232, 84, 60], MISS = [60, 142, 232], GRID = [44, 47, 54];
 
@@ -41,7 +42,7 @@ function rasterTris(tris, W, H, u0, v0, s, flipU = false) {
 export function blueprintLoops(bp, view) {
   const adds = [], cuts = [];
   for (const p of viewPaths(bp, view)) {
-    if (!p || p.op === 'line') continue;
+    if (!p || p.op === 'line' || p.op === 'groove') continue;
     const L = { P: loopPoints(p.pts, `${view} ${p.id}`), H: (Array.isArray(p.holes) ? p.holes : []).map((h) => loopPoints(h)) };
     if (p.op === 'cut') { if (p.through) cuts.push(L); } else adds.push(L);
   }
@@ -70,7 +71,7 @@ function rasterLoops({ adds, cuts }, W, H, u0, v0, s) {
   return M;
 }
 /** Connected regions (4-neighbour) of a mask -> [{n, x0, y0, x1, y1}] largest first. */
-function regions(M, W, H) {
+export function regions(M, W, H) {
   const seen = new Uint8Array(W * H), out = [], st = [];
   for (let i = 0; i < W * H; i++) {
     if (!M[i] || seen[i]) continue;
@@ -130,8 +131,10 @@ export function compareView(view, tris, ref, { size = 480 } = {}) {
     const img = ref.image;
     const k = Math.min(1, size / Math.max(img.width, img.height));
     W = Math.max(8, Math.round(img.width * k)); H = Math.max(8, Math.round(img.height * k));
-    const full = imageMask(img), Mi = new Uint8Array(W * H);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) Mi[y * W + x] = full[Math.min(img.height - 1, Math.floor((y + 0.5) / k)) * img.width + Math.min(img.width - 1, Math.floor((x + 0.5) / k))];
+    const full = imageMask(img), Mi0 = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) Mi0[y * W + x] = full[Math.min(img.height - 1, Math.floor((y + 0.5) / k)) * img.width + Math.min(img.width - 1, Math.floor((x + 0.5) / k))];
+    // V3d: the photo's main shape only (specks and shadow islands dropped, pinholes filled)
+    const Mi = ref.raw ? Mi0 : cleanMask(Mi0, W, H);
     const ib = maskBox(Mi, W, H);
     if (!ib) return { view, skipped: 'the image has no shape that differs from its border colour' };
     const mb = [Infinity, Infinity, -Infinity, -Infinity];
@@ -148,7 +151,15 @@ export function compareView(view, tris, ref, { size = 480 } = {}) {
       for (let q = 0; q < W * H; q++) { if (M[q] && B[q]) i++; if (M[q] || B[q]) un++; }
       if (i / (un || 1) > best) { best = i / (un || 1); A = M; flip = fl; }
     }
-    fit = { m_per_px: r3(s / k), flipped: flip, note: `image fitted to the model's ${view} box (uniform scale, centred${flip ? ', mirrored left-right' : ''})` };
+    // V3d: refine scale and offset by IoU (a photo's shadows and margins move its box; the shape decides)
+    let method = 'box';
+    if (ref.fit !== 'box') {
+      const tf = flip ? tris.map((t) => t.map(([u, v]) => [2 * cu - u, v])) : tris;
+      const iouAt = (x) => { const M = rasterTris(tf, W, H, x[1], x[2], x[0]); let i = 0, un = 0; for (let q = 0; q < W * H; q++) { if (M[q] && B[q]) i++; if (M[q] || B[q]) un++; } return i / (un || 1); };
+      const r = climb(iouAt, [s, u0, v0], [s * 0.04, s * 3, s * 3], 3);
+      if (r.score > best + 1e-4) { [s, u0, v0] = r.x; A = rasterTris(tf, W, H, u0, v0, s); method = 'box + IoU search'; }
+    }
+    fit = { m_per_px: r3(s / k), flipped: flip, method, note: `image fitted to the model's ${view} box (uniform scale${method === 'box' ? ', centred' : ', then moved and scaled to the best overlap'}${flip ? ', mirrored left-right' : ''})` };
   }
   let inter = 0, uni = 0;
   const extra = new Uint8Array(W * H), miss = new Uint8Array(W * H);
@@ -167,7 +178,9 @@ export function compareView(view, tris, ref, { size = 480 } = {}) {
     const c = A[q] && B[q] ? BOTH : A[q] ? EXTRA : B[q] ? MISS : onGrid ? GRID : BG;
     img.data.set([c[0], c[1], c[2], 255], q * 4);
   }
-  return { view, iou: +iou.toFixed(4), plane: `${names[0]} right, ${names[1]} up (m)`, regions: diffs, ...(fit ? { fit } : {}), img };
+  // _frame / _A / _B: the grid, for the inner-edge score (meshops strips them from the reply)
+  const cuF = fit ? (() => { let lo = Infinity, hi = -Infinity; for (const t of tris) for (const [u] of t) { lo = Math.min(lo, u); hi = Math.max(hi, u); } return (lo + hi) / 2; })() : 0;
+  return { view, iou: +iou.toFixed(4), plane: `${names[0]} right, ${names[1]} up (m)`, regions: diffs, ...(fit ? { fit } : {}), img, _frame: { W, H, u0, v0, s, flip, cu: cuF }, _A: A, _B: B };
 }
 
 /** Side by side with a gap (dark fill). */

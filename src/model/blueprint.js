@@ -12,7 +12,7 @@ import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 
 export const VIEWS = ['side', 'top', 'front'];
-export const OPS = ['add', 'cut', 'line', 'decal'];
+export const OPS = ['add', 'cut', 'line', 'decal', 'groove']; // V3d: groove = a seam channel on a build_hull skin (layers)
 /** Default colours per material role (override with materials:{role: "#hex" | {color, emissive?, metal?, rough?, glass?}}). */
 export const MATERIALS = {
   shell: '#d6d8d4', shell2: '#b2b8be', core: '#2a2e35', mid: '#4b525c', steel: '#737a83', rubber: '#1c1f24', accent: '#e8642a',
@@ -72,9 +72,9 @@ export function normPath(p, view, i, free = null) {
   if (!p || typeof p !== 'object') throw new Error(`${where} must be an object {id, pts, op, depth, ..}`);
   if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw new Error(`${where}: id must be snake_case (letters, digits, _; starts with a letter), got ${JSON.stringify(p.id)}`);
   const op = p.op ?? 'add';
-  if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below), "line" (linework) or "decal" (crisp texture: lettering, stripes, markings); got ${JSON.stringify(p.op)}`);
+  if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below), "line" (linework), "decal" (crisp texture: lettering, stripes, markings) or "groove" (a seam channel on a hull skin); got ${JSON.stringify(p.op)}`);
   const pts = expandPts(p.pts, `${where}.pts`);
-  if (pts.length < 3) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
+  if (pts.length < (op === 'groove' && p.open === true ? 2 : 3)) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
   const holes = (p.holes ?? []).map((h, k) => expandPts(h, `${where}.holes[${k}]`));
   const rv = p.revolve !== undefined && p.revolve !== false && p.revolve !== null;
   // W3d: a part placed on a host (on / through_to) or trimming another view's part (intersect) may leave depth out
@@ -294,7 +294,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
   };
   const addId = new Map();
   for (const p of P) {
-    if (p.op === 'line' || p.op === 'decal') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; }
+    if (p.op === 'line' || p.op === 'decal' || p.op === 'groove') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; } // V3d: grooves are hull-skin detail (build_hull layers)
     if (p.shaper) { counts.trims = (counts.trims ?? 0) + 1; continue; } // W3d: built into the part it trims (intersect)
     if (p.op === 'add') {
       counts.add++;
@@ -586,7 +586,7 @@ export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keep
   // center: the object's bounding box centred on 0 (default with size_m); flip "u" | "v" | "uv" mirrors (a nose drawn to the left)
   const report = paths.report;
   if (!paths.length) return Object.assign(paths, report ? { report } : {});
-  const all = paths.flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
+  const all = paths.filter((p) => p.op !== 'line').flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
   const b = [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))];
   if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\'s length along the image width, metres)');
   const s = size_m !== undefined ? Number(size_m) / Math.max(1e-9, b[2] - b[0]) : 1;

@@ -900,7 +900,7 @@ export const ACTION_ARGS = {
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path'] }, // V3b: blueprint / image = metres by their own units, size = px
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch'] }, // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there
@@ -911,7 +911,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class'] },
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review'] }, // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas'] }, // W3d: atlas = a flag
   model_skin: { stored: ['skin'] },

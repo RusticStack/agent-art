@@ -14,29 +14,33 @@
 //  - link condition (stays manifold), no flipped / collapsed triangles
 import { soupOf, meshFromTris, pointOf, closestOnTri, ekey } from './meshkit.js';
 
+// binary min-heap of [cost, u, v, su, sv] entries (ties: lower u, then lower v); one array of entries, so a swap
+// moves one reference (V3d build time; same order as the five-array heap it replaces)
+const lessE = (A, B) => A[0] < B[0] || (A[0] === B[0] && (A[1] < B[1] || (A[1] === B[1] && A[2] < B[2])));
 class Heap {
-  constructor() { this.c = []; this.u = []; this.v = []; this.su = []; this.sv = []; }
-  get size() { return this.c.length; }
-  less(a, b) { const C = this.c; return C[a] < C[b] || (C[a] === C[b] && (this.u[a] < this.u[b] || (this.u[a] === this.u[b] && this.v[a] < this.v[b]))); }
-  sw(a, b) { for (const A of [this.c, this.u, this.v, this.su, this.sv]) { const t = A[a]; A[a] = A[b]; A[b] = t; } }
+  constructor() { this.h = []; }
+  get size() { return this.h.length; }
   push(c, u, v, su, sv) {
-    this.c.push(c); this.u.push(u); this.v.push(v); this.su.push(su); this.sv.push(sv);
-    let i = this.c.length - 1;
-    while (i > 0) { const p = (i - 1) >> 1; if (!this.less(i, p)) break; this.sw(i, p); i = p; }
+    const H = this.h, e = [c, u, v, su, sv];
+    let i = H.length;
+    H.push(e);
+    while (i > 0) { const p = (i - 1) >> 1; if (!lessE(e, H[p])) break; H[i] = H[p]; i = p; }
+    H[i] = e;
   }
   pop() {
-    const top = [this.c[0], this.u[0], this.v[0], this.su[0], this.sv[0]];
-    const last = this.c.length - 1;
-    if (last > 0) this.sw(0, last);
-    for (const A of [this.c, this.u, this.v, this.su, this.sv]) A.pop();
-    let i = 0;
-    for (;;) {
-      const l = 2 * i + 1, r = l + 1;
-      let m = i;
-      if (l < this.c.length && this.less(l, m)) m = l;
-      if (r < this.c.length && this.less(r, m)) m = r;
-      if (m === i) break;
-      this.sw(i, m); i = m;
+    const H = this.h, top = H[0], last = H.pop();
+    const n = H.length;
+    if (n > 0) {
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = -1, me = last;
+        if (l < n && lessE(H[l], me)) { m = l; me = H[l]; }
+        if (r < n && lessE(H[r], me)) { m = r; me = H[r]; }
+        if (m < 0) break;
+        H[i] = me; i = m;
+      }
+      H[i] = last;
     }
     return top;
   }
@@ -68,6 +72,7 @@ export function simplifySoup(S, opts = {}) {
   const featureCos = opts.featureAngle > 0 ? Math.cos((opts.featureAngle * Math.PI) / 180) : -2;
   const seams = opts.seams !== false, attrW = Number(opts.attrWeight ?? 1);
   const locked = opts.locked || null;
+  const sampleCap = opts.sampleCap > 0 ? Math.floor(opts.sampleCap) : 0;
   const pos = (i) => pointOf(P, i);
   // triangle records
   const T = ids.map((t, q) => {
@@ -154,8 +159,8 @@ export function simplifySoup(S, opts = {}) {
     return Math.max(0, s);
   };
   const groupsAt = (i) => new Set(live(i).map((ti) => T[ti].g));
-  const ver = new Map();
-  const vOf = (i) => ver.get(i) || 0;
+  const ver = new Int32Array(np + 1);
+  const vOf = (i) => ver[i];
   const attrPenalty = (u, v) => {
     if (!(attrW > 0) || (!S.C && !S.SJ)) return 0;
     const sh = live(u).find((ti) => T[ti].p.includes(v));
@@ -249,12 +254,18 @@ export function simplifySoup(S, opts = {}) {
       incOf(v).push(ti);
     }
     if (reassign) for (const [q, bi] of reassign) T[bi].s.push(q[0], q[1], q[2]);
+    // sampleCap (opt-in, V3d build time): a triangle carrying more samples than the cap keeps every second one, so a
+    // long run of collapses on a big smooth surface does not test thousands of samples per step
+    if (reassign && sampleCap) for (const ti of new Set(reassign.map((x) => x[1]))) {
+      const s = T[ti].s;
+      if (s.length > sampleCap * 3) { const k = []; for (let q = 0; q < s.length; q += 6) k.push(s[q], s[q + 1], s[q + 2]); T[ti].s = k; }
+    }
     if (worst > maxErr) maxErr = worst;
     const qu = Q.get(u), qv = qOf(v);
     if (qu) for (let k = 0; k < 10; k++) qv[k] += qu[k];
     for (const w of nu) if (constrained.has(ekey(u, w, np))) constrained.add(ekey(v, w, np));
     inc.set(u, []);
-    ver.set(u, vOf(u) + 1); ver.set(v, vOf(v) + 1);
+    ver[u]++; ver[v]++;
     qem = Math.max(qem, Math.sqrt(cost));
     collapses++;
     for (const w of nb(v)) { pushEdge(v, w); pushEdge(w, v); }

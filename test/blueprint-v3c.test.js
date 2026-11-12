@@ -58,10 +58,11 @@ test('form "views": the visual hull of the drawing as a sculpted skin (facets), 
     front: { paths: [{ id: 'ship', pts: [[-3, 0.1], [3, 0.1], [3, 0.6], [0.6, 1.2], [-0.6, 1.2], [-3, 0.6]] }] },
   } };
   const r = e.run('model_create', { name: 'v', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: BP, path: 'ship', form: 'views', mode: 'facets', facet: 0.6, soften: 0.1, voxel: 0.08 }] });
-  assert.match(r.parts[0].notes.join(' '), /sculpt: 3 shapes/);
+  assert.match(r.parts[0].notes.join(' '), /sculpt: 1 shapes/); // V3d: the views mass is one compound shape
   const x = ious(e.run('model_compare', { name: 'v' }));
   for (const v of ['top', 'side', 'front']) assert.ok(x[v] >= 0.9, JSON.stringify(x));
-  assert.throws(() => e.run('model_create', { name: 'v2', style: 'smooth', parts: [{ type: 'build_hull', blueprint: BP, path: ['ship', { id: 'ship', form: 'views' }], mode: 'facets' }] }), /form "views" only on the first path/);
+  // V3d: a views mass on any path (it was first-path only)
+  assert.ok(e.run('model_create', { name: 'v2', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: BP, path: ['ship', { id: 'ship', form: 'views', blend: 0.1 }], mode: 'facets', voxel: 0.12 }] }).triangles > 0);
 });
 
 test('from_image: size_m scales the traced object to a known length, centred; flip mirrors; holes:false drops holes', async () => {
