@@ -25,11 +25,15 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| H1 | Layers on a hull are thin sheets: no sunk recesses with walls and floor, no thick bevelled plates with shadow gaps, no grooved seams, no slatted vents, no framed glazing. | in progress (wp/V3d-hull-detail) |
-| H2 | A mass built from view outlines has no curvature across a view (a straight side outline gives a flat top); only the first path is supported. | in progress (wp/V3d-hull-detail) |
-| H3 | The blended skin can shade lumpy; not measured or fixed. | in progress (wp/V3d-hull-detail) |
-| H4 | Blended hull builds take 22 to 78 seconds. | in progress (wp/V3d-hull-detail) |
+| H1 | Layers on a hull are thin sheets: no sunk recesses with walls and floor, no thick bevelled plates with shadow gaps, no grooved seams, no slatted vents, no framed glazing. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
+| H2 | A mass built from view outlines has no curvature across a view (a straight side outline gives a flat top); only the first path is supported. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
+| H3 | The blended skin can shade lumpy; not measured or fixed. | open (now measured in build notes; not fixed) |
+| H4 | Blended hull builds take 22 to 78 seconds. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase (62 s to about 20 s, 117 s to about 18 s; cached rebuild under 1 s) |
 | H5 | Sculpted masses still need one hand-drawn path per mass with sections. | open |
+| H6 | A plate or recess that runs off the skin or spans two masses falls back to a flat sheet. | open |
+| H7 | Glazing on a hull is a glass-coloured face group, not a transparent pane (needs per-group materials). | open |
+| H8 | Grooves are skipped when building layered slab parts. | open |
+| H9 | Per-path flat or smooth shading inside hull layers is not available. | open |
 
 ## Drawing sheets, tracing and comparison
 
@@ -37,10 +41,12 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 |---|---|---|
 | D1 | Image tracing cannot separate a dark object from a dark backdrop and returns a merged blob without warning. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | D2 | Image tracing does not handle perspective photos. | open |
-| D3 | Image tracing does not find inner edges or split one outline into masses. | in progress (wp/V3d-hull-detail) |
-| D4 | Comparison scores silhouettes only: no inner-line score, no perspective image with a fitted camera, weak auto-fit on photos. | in progress (wp/V3d-hull-detail) |
-| D5 | No design check on the 2D sheet before building (empty views, boxy shapes, no size variety, bare masses). | in progress (wp/V3d-hull-detail) |
+| D3 | Image tracing does not find inner edges or split one outline into masses. | open (not reached by wp/V3d-hull-detail) |
+| D4 | Comparison scores silhouettes only: no inner-line score, no perspective image with a fitted camera, weak auto-fit on photos. | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
+| D5 | No design check on the 2D sheet before building (empty views, boxy shapes, no size variety, bare masses). | tool added (wp/V3d-hull-detail, merged fbf7fa1); to verify in the test phase |
 | D6 | Weak models write sparse drawings (38 and 103 shapes in one trial against several hundred needed); drawing richness is the limit, not tool use. | open (stamps help; skills and the design check are the next levers) |
+| D7 | The perspective camera fit uses the silhouette only; a symmetric model can come back mirrored, and a busy photo backdrop needs a cut-out image. | open |
+| D8 | The skin noise number also rises with low triangle counts, so it is not a clean lumpiness score. | open |
 
 ## HUD and UI
 
