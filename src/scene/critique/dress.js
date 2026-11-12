@@ -107,8 +107,9 @@ export function dressCands(P, kit, rect) {
       for (const kd of ['empty', 'undressed', 'empty_area', 'no_plants']) put(kd, c);
     }
   }
-  // a landmark where the main path points (its far end, off to the side): the tallest models the place or library has
-  if (kit.tall.length) {
+  // a landmark where the main path points (its far end, off to the side), only while the place has none: the tallest
+  // models the place or library has
+  if (kit.tall.length && !P.landmarks.length) {
     const end = main ? main.pts[main.pts.length - 1] : rect ? [rect.cx, rect.cz] : null;
     if (end) {
       const prev = main ? main.pts[main.pts.length - 2] : [end[0] - 1, end[1]];

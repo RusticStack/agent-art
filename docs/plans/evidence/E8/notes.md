@@ -1,85 +1,144 @@
-# E8 evidence: the place critique
+# E8 evidence: the place critique (after the fix round)
 
 Driver: `node docs/plans/evidence/E8/run.mjs <fresh AGENT_ART_HOME>`. Every call goes through the agent-art CLI.
 Outputs: replies in `replies.txt`, the table and fix rounds in `scores.json`, sheets in `sheets/`
 (three.js renderer, env "noon", figure on, shots eye / plan / aerial).
 
+The reviewer's eight places are stored in `defs/review_places.json`. The tests use the same fixtures:
+`test/scene-critique-order.test.js` (ordering, the fix loop) and `test/scene-critique.test.js`.
+
 ## Scores
 
-| place | score | verdict | top findings (not info) |
+| place | score | verdict | eye tier |
 |---|---|---|---|
-| E1 plaza, as authored | 85 | fail | art_model check: 12 hard issues (overlap 8, floating 1, off_ground 1, on_path 2) |
-| E1 plaza, after its check fixes | 94 | needs_work | not reachable from the entrances: landmark tower, benches (see the landing pad below) |
-| E1 market street, after its check fixes | 71 | fail | cluttered: 51% of the floor off the paths covered, 13% has 2 m free; no landmark; no large form |
-| E1 landing platform, after its check fixes | 72 | needs_work | the booth stands 19 m from every path; 3 of 3 eye shots dead; no landmark |
-| E2 ring plaza (bare architecture) | 85 | needs_work | 61% of 1460 m2 empty; no medium forms; no plants |
-| E2 tower terrace (bare) | 85 | needs_work | 56% of 858 m2 empty; no medium forms; no plants |
-| E2 Sonnet garden plaza (bare) | 85 | needs_work | 67% of 1605 m2 empty; no medium forms; no plants |
-| E4 garden (help example) | 87 | needs_work | flat (2 height bands, no canopy); no landmark |
-| bad: empty deck, one tree | 56 | fail | 94% empty; 3 of 3 eye shots dead; flat |
-| bad: clutter | 65 | fail | 53% covered, 1% with 2 m free; no landmark; no large form |
-| bad: lamp grid | 54 | fail | check: 7 on_path; 14 lamps 8.5 m from every path; 2 of 3 eye shots dead; 35 identical lamps on a grid |
+| E1 plaza, after its check fixes | 100 | pass | 1 |
+| reviewer r_good (composed small plaza) | 83 | fail (2 overlaps, verified check fixes) | 1 |
+| E4 garden (help example) | 71 | needs_work | 2 |
+| E1 plaza, as authored (12 hard issues) | 71 | fail | (not ranked: a correctness case) |
+| reviewer r_sym (mirrored, one of each) | 66 | needs_work | 2 |
+| E1 market street | 65 | fail (clutter: stalls are placed objects, no verified thinning) | 2 |
+| E1 landing platform | 63 | needs_work | 3 |
+| reviewer r_clutter | 63 | fail | 4 |
+| E2 tower terrace (bare) | 60 | fail | 4 |
+| bad: clutter | 60 | fail | 4 |
+| E2 ring plaza (bare) | 59 | fail | 4 |
+| E2 Sonnet garden plaza (bare) | 57 | fail | 4 |
+| reviewer r_meh_a (trees, lamps, no seating) | 57 | fail | 3 |
+| reviewer r_meh_b (tower, benches, bare deck) | 57 | fail | 4 |
+| reviewer r_multi (two levels, sparse) | 56 | fail | 3 |
+| reviewer r_corner (a pile in one corner) | 52 | fail | 5 |
+| bad: empty | 49 | fail | 5 |
+| bad: lamp grid | 45 | fail | 4 |
+| reviewer r_bare | 40 | fail | 5 |
 
-Each critique took 0.9 to 4.5 s cold and 2,101 to 2,475 characters on page 1.
-The 5,000-instance test place takes about 2.2 s.
+### The eye tiers
+
+I set the tiers by looking at each place's sheet (eye shots and aerial) before reading the new scores:
+- the reviewer's renders in `C:\dev-overflow\claude-tmp\e8-review\out\`;
+- the E8 sheets;
+- fresh renders of the market street, landing platform, garden and bare ring plaza.
+
+The reviewer's own eye table was not in their output folder, so these tiers are mine.
+
+| tier | meaning |
+|---|---|
+| T1 | composed and dressed |
+| T2 | dressed, with one weakness |
+| T3 | sparse or repetitive |
+| T4 | bare architecture, barren, or cluttered |
+| T5 | bare decks |
+
+r_meh_a was a close call between T2 and T3. I put it in T3 because the reviewer named it mediocre.
+
+### The rule the ordering test enforces
+
+Every place scores above every place two tiers below it, and every bare E2 deck scores below both the market street and the landing platform. Both hold:
+- T2's lowest (65) is above T4's highest (63).
+- T3's lowest (56) is above T5's highest (52).
+- The bare decks (57 to 60) are below the market street (65) and the landing platform (63).
+- r_meh_b, a bare deck with one tower, scores 57. After its check fixes it scores 69, against r_good's 83, and is not a pass.
+
+### Honest notes on the ordering
+
+- The margins between adjacent tiers are thin, 1 to 3 points. Inside a tier, the order is not meaningful.
+- The E1 plaza scores 100. It is the densest, most layered place here, but 100 says "no defect found", not "meets the owner's bar". It has no far skyline (`scene.vista`), and the critique does not ask for one.
+- r_good fails only because of two overlaps that the check fixes with verified moves. Its score after those fixes would be in the 90s.
+
+## What changed the order
+
+| change | effect |
+|---|---|
+| empty weight | `70 x (0.6 - used)` below 0.6, an error below 0.3 with the message "a bare test deck, not a place yet". It used to drop from about 27 to 5 at used = 0.2. |
+| paths and open areas | No longer count as dressed floor. |
+| new `undressed` error (weight 30) | No seating, plants, lights or props: "architecture or a test deck". |
+| new `dressing` warning | 4 per missing category: seating, lights, props. |
+| new `variety` warning | Fewer than six kinds of things: 3 per missing kind. Without it, r_corner after its fixes (one tree species, a tower, crates) scored 100. |
+| no plants | Weight 10. |
+| art_model check finding | `15 + min(20, 2 x (n - 1))`. |
+| landmark threshold | A candidate is compared with the others only. A lone tower used to need twice its own height. |
+| declared open floor | Counts as dressed up to 35% of the floor; 50% for a plaza framed by things at its edge with a landmark in it. Beyond that, an `open_large` warning. The empty-area suggestion offers `open` only within that budget. Marking a bare deck open no longer raises its score: the test checks the score is not above the bare deck's plus 3 points. |
 
 ## Fixes followed literally
 
-The rule: one `art_model update` per round with every verified fix merged, then critique again.
+The rule: in each round, do what `next` says.
+- `art_model check` rounds when the check has verified fixes.
+- Otherwise, one `art_model update` with every printed fix merged (set, add and remove).
 
-- **bad_clutter**: 65 fail, then 87 needs_work.
-  - Round 1 fixes: "every scatter thinned to a third" (crates 220 to 66, benches 21, kiosks 4, trees 9) and "trees mixes 3 variants".
-  - Left: no landmark, no large form. Both are worded suggestions with no automatic edit.
-  - Sheets: `bad_clutter_before.png`, `bad_clutter_after.png`, `bad_clutter_plan_after.png`. Before: crates wall-to-wall at eye level. After: a walkable grove with benches and crates spread out, and you can see across it.
-- **bad_lamp_grid**: 54, then 63, then 63.
-  - Round 1 had no verified fix. The check's own on_path fixes ran; the score went to 63.
-  - The grid has no verified fix: lining the path with the lamps leaves the deck empty, and the check refuses that. Its suggestion was followed as written: `repeat:{along:{path:"walk", spacing:5, side:"both"}}`.
-  - The grid finding goes, but "mostly empty" replaces it, so the score stays 63.
-  - Sheets: `bad_lamp_grid_before.png` (a 7 x 5 lattice of identical lamps), `bad_lamp_grid_after.png` (two rows along the walk and an empty deck). The critique is honest here: the place is tidier but still empty.
+Before and after sheets are in `sheets/`.
 
-## Ordering, judged from the sheets
+| place | scores by round | what was printed and applied |
+|---|---|---|
+| r_corner | 52 → 84 → 93 | a row of `e8_tree` with variants along the left edge of `walk`, then the right edge; `se_tower` as the landmark where `walk` points |
+| r_meh_a | 57 → 78 | lamps every 9 m on both sides of `walk`, benches every 11 m facing it, `se_tower` where the path points |
+| r_meh_b | 57 → 64 → 80 → 83 | check fixes, then planting along `walk`, then benches |
+| bad_clutter | 60 → 79 | every scatter thinned to a third; tree variants |
+| bad_lamp_grid | 45 → 53 → 55 → 56 | lamps along the path, benches (see below) |
 
-What holds:
-- The bad places are lowest: lamp grid 54, empty 56, clutter 65.
-- The best-dressed place, the E1 plaza (`e1_plaza.png`: tower, canopy, trees, benches, landing pad), is highest at 94.
-- The bad places fail for the reason you can see in the sheet: an empty deck, crates everywhere, a lattice of lamps.
+- **r_corner** (`r_corner_before.png`, `r_corner_after.png`): before, a bare deck with a pile of crates and trees in one corner. After, a tower with two rows of trees along the walk. Better by eye. The rows read like an orchard, and the critique still says "few kinds of things".
+- **r_meh_a** (`r_meh_a_before.png`, `r_meh_a_after.png`): after, it has seating, light and a focal tower. It stays "fail" because one tree/lamp overlap has no verified fix. `next` words the hand edit and moves on to the verified fixes.
+- **r_meh_b** (`r_meh_b_before.png`, `r_meh_b_after.png`): a planted edge and seating appear. Still sparse, and the critique still says "mostly empty".
+- **bad_clutter** (`bad_clutter_before.png`, `bad_clutter_after.png`): crates wall to wall become a walkable grove.
+- **bad_lamp_grid**: the grid finding has no verified fix. Lining the path with the lamps removes the grid but leaves an emptier deck, and the score would drop, so the fix is refused. The driver then follows the grid suggestion by hand (lamps along the path). The score falls to 47, as it should, and the next printed fixes bring it to 73 (`bad_lamp_grid_before.png`, `bad_lamp_grid_after.png`).
 
-What is doubtful:
-- The three bare E2 decks score 85, above the dressed E1 market street (71) and landing platform (72).
-  - The bare decks lose only 5 per warning ("empty", "no plants", "no medium forms"). The market street takes a clutter error (15 + weight).
-  - Seen side by side, a dressed street is a better place than an empty ring. The empty-deck weight is probably too light for 50 to 70% empty floors. A designer would rank them the other way.
-  - I left the weights as they are and report it here instead of tuning them to this table.
-- bad_clutter after its fixes scores 87, level with the garden.
-  - It now passes layout, but it has no landmark and no large form, which costs only 10.
-  - The score is defensible for "walkable, no hierarchy", but the 85 to 94 band is narrow.
-- An E1 plaza with 12 hard check issues still scores 85 (one check error, weight 15). The verdict is "fail" and the next action is "fix the hard issues first", so the reply steers correctly, but the number alone hides it.
+No place's score went down between rounds once every printed fix had to raise the score. The earlier run had a 58 → 53 dip: the grid-to-line fix removed its own finding but exposed empty floor.
 
-## The landing pad
+## The landing pad: corrected
 
-E1's own `art_model check` fix rounds move the landing pad 4.9 m to clear an overlap with a lamp. That is a legal fix that passes the check: the pad stays on its support. But the pad leaves the bridge, and the critique of the fixed plaza reports "not reachable from the entrances: landmark tower, ...".
-
-A designer would move the lamp, not the pad. E8's long-move rule covers moves beyond max(2 m, 2 x size) plus the overlap depth. This move falls inside it, because the pad is large. The test suite keeps this as a known finding: the circulation test asserts that the fixed plaza is flagged, and that the authored plaza has no circulation warning.
-
-## Calibration changes made after looking at the sheets
-
-The first clutter fix thinned trees and benches and left the 220 crates. The after sheet still looked cluttered, yet the score passed it.
-
-Two causes:
-- The solid mask marked a tree with a crown above head height as the size of its crown.
-- Clutter was judged only by the covered share, and 0.34 slipped under the 0.35 threshold.
+The first E8 report said the E1 check moved the landing pad. That was a regression caused by E8, not by E1:
+- On next/3d, the check moves the lamp by -4.87 m.
+- E8's long-move rule refused that lamp move. The next candidate, "the other one moves the other way", then moved the pad by +4.87 m off its bridge.
 
 Now:
-- A scattered model counts with its body-height footprint (0.2 to 1.9 m), taken from its own triangles.
-- Clutter also uses the share of off-path floor with 2 m free around (no body-height thing within 1 m). Under 0.2 is a warning; under 0.1 is an error.
-- Values: bad_clutter 0.01, market street 0.13, E1 plaza 0.41, garden 0.72, open decks 0.99 to 1.
+- An overlap fix moves only the smaller object, and only when that object is not fixed in place. Fixed in place means:
+  - the ground;
+  - a walk surface (walkable, or a model with walk areas; seat markers do not count);
+  - a support of 40 m² or more that other placements or scatters stand on;
+  - a piece that others are placed next to or on.
+- The "other one" candidate is gone.
+- After the nudges comes the named removal of one copy of a repeat ("removes this one copy (se_lamp_row_1_1) of its repeat").
+
+In the E1 plaza, the lamp copy gives way, the pad stays on its bridge, and the critique reports no unreachable target. The check moves the planter beds 2.4 m with their trees to clear the canopy.
+
+The test asserts:
+- no check fix touches `landing`;
+- the fixed plaza has no circulation warning;
+- a lamp 17 m off the deck gets its copy removed, never a long move.
+
+## Speed
+
+On an idle run, the 5,000-instance place takes about 1.2 s wall clock and 2.0 s of process CPU time, page 1 2,433 characters. CPU time exceeds wall time because of the engine's helper threads.
+
+The test bounds CPU time below 5 s, which other processes do not inflate, and wall time below 10 s. Per-place critiques in the evidence run took 0.7 to 2.8 s cold.
 
 ## Every changed line in src/scene/ outside src/scene/critique/
 
-- `src/scene/expand.js` 736: the scene record gains `subs: built` (the placed models' builds, read by the critique), plus a one-line comment.
-- `src/scene/report.js`:
-  - `settleFixes` tracks `far`, the longest move refused as not a designer's nudge. The note then says "a move of X m was left out (too far for a designer's nudge: move it by hand or remove it)". Lines 128, 137-138, 143.
-  - `passes` is split: `localCheck(before, S2, def, fix, mayLose)` (the local re-check, unchanged logic, with an optional `mayLose` list of renewed names), new `longMove(x, fix, S2, def)` and new export `fixClean(before, S2, def, fix, mayLose)` for the critique's fix verification.
-  - `passes` refuses a move longer than max(2 m, 2 x the object's size), plus the overlap depth (overlap), the path width and the object's size (on_path), or 2 m (off_ground). It then runs the same checks as before.
-  - Lines 150-200.
+`src/scene/expand.js`:
+- The scene record gains `subs: built`, plus a comment line.
+- `SCENE_KEYS` gains `intent`, and the new export `SCENE_INTENTS` lists the allowed values.
+- `normSceneSpec` validates `intent` and returns it only when it is set. Specs without an intent are unchanged.
 
-Everything else in src/scene/ is new under `src/scene/critique/`: context, plan, views, map, index.
+`src/scene/report.js`:
+- `settleFixes` tracks `far`; the note then reads "a move of X m was left out".
+- `localCheck`, `longMove` and the exported `fixClean` (the first E8 commit).
+- `overlapIssue`: the "the other one moves the other way" candidate is removed. The mover's candidates are guarded by the new `fixedInPlace`. A copy of a repeat may be removed, named in the note.
+- The new `fixedInPlace(S, o, pair)`.

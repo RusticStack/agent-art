@@ -6,7 +6,8 @@
 // 1. The existing evidence places: the E1 plaza, market street and landing platform (after art_model check's own fix
 //    rounds, as E1 left them; the plaza also as authored), the E2 ring plaza, tower terrace and Sonnet garden plaza (each placed as the ground of
 //    a one-line scene), the E4 garden from the help. 2. Three bad places made the way a weak model would (defs/): an
-//    empty deck with one tree, clutter everywhere, a symmetric grid of identical lamps. 3. On two of them, the printed
+//    empty deck with one tree, clutter everywhere, a symmetric grid of identical lamps; and the reviewer's eight
+//    (defs/review_places.json). 3. On two bad ones and the reviewer's three mediocre ones, the printed
 //    fixes followed literally (one update per round with every verified fix), with before / after sheets (three.js,
 //    env "noon"); the lamp grid has no verified fix for its grid, so its top suggestion is followed as written.
 import fs from 'node:fs';

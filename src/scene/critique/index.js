@@ -18,7 +18,7 @@ import { mergedScene, viewContext, composition, sightlines, circulation } from '
 import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
 import { dressKit, dressCands, anchorsOf, mergeFixes } from './dress.js';
 
-export const CRITIQUE_VERSION = 'e8.3';
+export const CRITIQUE_VERSION = 'e8.5';
 export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation'];
 const WEIGHT = { error: 15, warning: 5, info: 0 };
 /** A finding that may replace a heavier one after a fix (new key -> the key it follows). */
@@ -126,6 +126,8 @@ export function placeCritique(env) {
         if (same && W(same) >= W(f)) { why.push('the finding stays'); continue; }
         if (W2 >= Wacc) { why.push('no better overall'); continue; }
       } else if (keys2.has(f.key)) { why.push('the finding stays'); continue; }
+      // (every printed fix raises the score: a lamp grid turned into a line must not leave an emptier place behind)
+      else if (f2.reduce((t, x) => t + W(x), 0) > W0 - (W(f) > 0 ? 1 : 0)) { why.push('no better overall'); continue; }
       // (a new note, info only, does not refuse a fix: thinning a cluttered deck may leave an empty stretch to fill)
       // (a lighter successor is not new: "no seating, no lights" after "nothing at human scale" is dressed)
       const base = c.grow ? keysAcc : keys0;
