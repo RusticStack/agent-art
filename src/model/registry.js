@@ -47,7 +47,7 @@ BUILDERS.loft = (a, ctx) => {
   if (typo.length) throw new Error(unknownMessage(typo, 'loft'));
   return shape({ scale_end: 0.5, ...a }, ctx);
 };
-const LOFT_V2_KEYS = new Set(['sections', 'spine', 'shape', 'scale_along', 'twist', 'caps', 'up', 'around', 'rings', 'cap_length', 'length']);
+const LOFT_V2_KEYS = new Set(['sections', 'spine', 'shape', 'scale_along', 'twist', 'caps', 'up', 'around', 'rings', 'cap_length', 'length', 'resample']);
 BUILDERS.ribbon = ribbon;
 // baked: a processed mesh stored by art_model boolean / remesh / decimate (<models>/<mesh>.mesh.bin).
 // Not in BUILDERS: it needs the model store (ctx.baked), like type "model".
@@ -78,7 +78,7 @@ export const PART_DOCS = {
   prism: 'cylinder with segments:6 flat',
   plane: 'texture,w?,h? (texture size), facing?:front|up, double_sided?, tile?',
   shape: 'points:[[x,y,r?],...] (r = corner radius; [x,y,{r,n,chamfer,bezier,spline}], n = arc segments of that corner),corner_radius?,spline?:true|[i..],tolerance?,d?:8,plane?:xy (outline x,y; depth z centred)|xz (outline x,z; height y from 0)|zy (side profile [z,y]; thickness x centred), scale_end?:[sx,sy] + shift_end?:[x,y] + about?:[x,y] (loft: far cross-section scaled; xy far = +z front, xz = top, zy = -x), texture|faces, bevel?:{width, segments}|"auto" (cap rims)',
-  loft: 'shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose. Loft v2 (any section count, bent spine): spine?:[[x,y,z],..]|{points,curve?,tangents?,closed?}, sections:[{at?:0..1, points|shape:circle|ellipse|rect|superellipse|airfoil|teardrop, w?, h?, r?, scale?, twist?, offset?:[x,y]}], scale_along?|twist? (number, [start, end, ..] evenly spaced, or [[t,v],..]; plain scale = placement), caps?:flat|round|point|open|{start,end}, up?:auto|world|[x,y,z], around?, rings?, length? (no spine): art_help 3d section curved-bodies. bevel?:{width, segments}|"auto" on the two-section loft only (cap rims)',
+  loft: 'shape with scale_end (default 0.5): points (rounded corners as in shape),d,plane?,scale_end?:[sx,sy],shift_end?,about? (default bbox centre); e.g. a hull narrowing toward the nose. Loft v2 (any section count, bent spine): spine?:[[x,y,z],..]|{points,curve?,tangents?,closed?}, sections:[{at?:0..1, points|shape:circle|ellipse|rect|superellipse|airfoil|teardrop, w?, h?, r?, scale?, twist?, offset?:[x,y]}], scale_along?|twist? (number, [start, end, ..] evenly spaced, or [[t,v],..]; plain scale = placement), caps?:flat|round|point|open|{start,end}, up?:auto|world|[x,y,z], around?, resample?:false (sections matched point for point, no arc-length resampling), rings?, length? (no spine): art_help 3d section curved-bodies. bevel?:{width, segments}|"auto" on the two-section loft only (cap rims)',
   ribbon: 'path:[[x,y,z],..] (or spine), width?:48|[w0, w1, ..]|[[t,w],..], thickness?:6|[t0, t1, ..]|[[t,th],..], corner_radius? (edge round, default thickness/2), up?:world, bank?:deg|[[t,deg],..], end?:round|taper|cut, taper?:0.15: roofs, canopies, bands',
   extrude: 'canvas,frame?,layer?,region?,depth?:4,center?:true, depth_map?:<canvas> (luminance = thickness, voxel relief), levels?, invert?, min_depth?:1, mode?:voxel',
   lathe: 'canvas (right-half profile),axis?:0,segments?:12,smooth?,simplify?:0.75 px (0 = exact pixel steps),texture?,wrap?,cap?',

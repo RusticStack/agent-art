@@ -61,7 +61,7 @@ export function testFamily(engine, id, opts = {}) {
     if (!project) for (let i = 0; i < descs.length; i++) for (let j = i + 1; j < descs.length; j++) {
       const r = designDistance(descs[i].d, descs[j].d), d = (WEIGHTS.silhouette * r.silhouette + WEIGHTS.mass * r.mass) / (WEIGHTS.silhouette + WEIGHTS.mass);
       langDist.push(d);
-      if (d < minLanguage) failures.push(`${id} seed ${s}: ${descs[i].language} and ${descs[j].language} read the same in shape (distance ${d.toFixed(3)} < ${minLanguage})`);
+      if (d < minLanguage) failures.push(`${id} seed ${s}: ${descs[i].language} and ${descs[j].language} read the same in shape (distance ${d.toFixed(3)} < ${minLanguage}): the language shapes housing() / shell() (section corners, rake, plan taper, crown, panel breaks), column() and sweep() (section corners), round() (facets), block() / plate() / oval() (bevel width and segments) and join(); build the big forms with those (F.part passthrough keeps only the bevel)`);
     }
     if (!opts.keep) for (const x of descs) engine.run('model_delete', { name: x.name });
   }

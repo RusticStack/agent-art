@@ -6,6 +6,7 @@ export default {
   summary: '',
   params: {
     archetype: { type: 'string' },
+    detail: { type: 'boolean' },
   },
   help: '', // covered by design's line and the 3d section design
 };

@@ -71,7 +71,7 @@ function postSection(kind, p, sx, soft) {
 function build(F, P, ch, X) {
   const { W, D, p, bh, yTop, railT, deckT, wi, z0, z1 } = X;
   const prof = F.L.profile;
-  const px = W / 2 - p / 2, pz = D / 2 - p / 2, ph = yTop - railT - bh; // posts stop under the top rail ring
+  const px = W / 2 - p / 2, pz = D / 2 - p / 2, ph = yTop - railT - bh; // posts stop under the top rail ring (its filleted corners leave the post heads' outer corners showing)
   const soft = Math.max(0.002, 0.06 * p);
   // --- frame: four posts in the language's section, a deck, top rails
   for (const [sx, sz, n] of CORNERS) {
@@ -81,8 +81,9 @@ function build(F, P, ch, X) {
   }
   const postIn = ch.frame !== 'tube' && prof.post === 'lens' ? 0.36 * p : p / 2; // the post's inner half-width
   F.block('deck', { w: 2 * (px - postIn + SINK), h: deckT, d: D, at: [0, bh, 0], kind: 'frame', tier: 'large' });
-  for (const [sz, n] of [[1, 'front'], [-1, 'back']]) F.block(`rail_top_${n}`, { w: W, h: railT, d: p, at: [0, yTop - railT, sz * pz], kind: 'frame' });
-  for (const [sx, n] of [[-1, 'l'], [1, 'r']]) F.block(`rail_top_${n}`, { w: p, h: railT, d: D - 2 * p, at: [sx * px, yTop - railT, 0], kind: 'frame' });
+  // the top rails: ONE closed ring over the post heads (its corners filleted), not four bars
+  const ry = yTop - railT / 2;
+  F.sweep('rail_top', { path: [[-px, ry, -pz], [px, ry, -pz], [px, ry, pz], [-px, ry, pz]], closed: true, w: railT, h: p, side: [0, 1, 0], fr: 0.6 * p, kind: 'frame', tier: 'large' });
   if (ch.frame === 'cage') X.bays.slice(0, -1).forEach((b, i) => { for (const [sx, n] of [[-1, 'l'], [1, 'r']]) F.block(`rail_${i + 1}_${n}`, { w: p, h: 0.6 * p, d: D - 2 * p, at: [sx * px, b.y0 + b.h - 0.3 * p, 0], kind: 'frame' }); });
   if (ch.frame === 'shell') for (const [sx, n] of [[-1, 'l'], [1, 'r']]) {
     const sh = X.y2 - X.y1;
@@ -99,7 +100,7 @@ function build(F, P, ch, X) {
       const bd = clamp(0.06 * d, 0.012, 0.03), bz = z0 + Math.max(0.03, 0.12 * d);
       F.block(`${n}_back`, { w, h: h - t, d: bd, at: [0, b.y0 + t, bz + bd / 2], kind: 'lower' });
       F.block(`${n}_lip`, { w, h: 0.025, d: 0.012, at: [0, b.y0 + t, ff - 0.006], kind: 'trim' });
-      const cw = Math.min(0.5 * wi, 0.3), chh = Math.min(0.6 * (h - t), 0.25);
+      const cw = F.style?.styled ? Math.min(1.2 * wi, Math.max(Math.min(0.5 * wi, 0.3), 0.16 * X.H)) : Math.min(0.5 * wi, 0.3), chh = Math.min(0.6 * (h - t), 0.25);
       const cd = Math.min(0.6 * d, z1 - 0.04 - (bz + bd + 0.01), 0.35);
       const m = clamp(0.12 * Math.min(cw, chh), 0.01, 0.03);
       F.block(`${n}_cargo`, { w: cw, h: chh, d: cd, at: [-0.35 * wi, b.y0 + t, bz + bd + 0.01 + cd / 2], kind: 'accent', insets: [{ face: 'front', rect: [m, m, cw - 2 * m, chh - 2 * m], depth: Math.max(F.proud, 0.006) }] });
@@ -127,7 +128,8 @@ function build(F, P, ch, X) {
     }
     // handles on drawer / box fronts (proud, at least the kit's proud distance)
     if ((b.kind === 'drawer' || b.kind === 'box') && ch.handles !== 'none') {
-      const hw = Math.min(0.8 * wi, 0.22), hy = b.kind === 'drawer' ? yc : yc + 0.25 * fh;
+      // (in a styled project a bar handle reads as one calm form: at least 0.16 of the rack's height, within the front)
+      const hw = F.style?.styled ? Math.min(1.6 * wi - 2 * mg, Math.max(Math.min(0.8 * wi, 0.22), 0.16 * X.H)) : Math.min(0.8 * wi, 0.22), hy = b.kind === 'drawer' ? yc : yc + 0.25 * fh;
       if (ch.handles === 'recessed') F.plate(`${n}_handle`, { face: 'front', ...on([0, hy, ff], F.proud), size: [hw, Math.min(0.035, 0.3 * fh)], kind: 'recess', insets: [{ face: 'front', rect: [0.006, 0.006, hw - 0.012, Math.min(0.035, 0.3 * fh) - 0.012], depth: Math.max(0.8 * F.proud, 0.001) }].filter((q) => q.rect[2] > 0.004 && q.rect[3] > 0.004) });
       else if (ch.handles === 'pull') F.plate(`${n}_handle`, { face: 'front', ...on([0, hy, ff], 0.022), size: [0.05, Math.min(0.03, 0.25 * fh)], kind: 'control' });
       else F.plate(`${n}_handle`, { face: 'front', ...on([0, hy, ff], 0.02), size: [hw, Math.min(0.022, 0.2 * fh)], kind: 'control' });
@@ -150,30 +152,36 @@ function build(F, P, ch, X) {
     const plateT = clamp(0.25 * bh, 0.008, 0.02), r = (bh - plateT) / 2;
     for (const [sx, sz, n] of CORNERS) {
       const cx = sx * (px + sp / 2), cz = sz * (pz + sp / 2), mw = Math.max(1.3 * p, 2.4 * r * 0.6) + sp;
-      F.block(`caster_${n}_mount`, { w: mw, h: plateT, d: Math.max(1.3 * p, 1.2 * r) + sp, at: [cx, bh - plateT, cz], kind: 'trim' });
-      F.round(`caster_${n}`, { from: [cx - 0.35 * r, r, cz], axis: 'x', r, len: 0.7 * r, kind: 'recess', sides: Math.max(16, F.L.sides) });
+      // ONE part per caster: the mount plate and the wheel in its yoke as one side profile (z, y), as wide as
+      // the mount (it reaches under its post)
+      const md = Math.max(1.3 * p, 1.2 * r) + sp, yk = 0.62 * r, out = [[-md / 2, bh, { r: 0.004 }], [-md / 2, 2 * r, { r: 0.003 }], [-yk, 2 * r]];
+      for (let k = 0; k <= 12; k++) { const a = (-0.75 + 1.5 * k / 12) * Math.PI; out.push([r * Math.sin(a), r - r * Math.cos(a)]); } // the wheel, from the left of the yoke under and round to its right
+      out.push([yk, 2 * r], [md / 2, 2 * r, { r: 0.003 }], [md / 2, bh, { r: 0.004 }]);
+      F.part({ type: 'shape', name: `caster_${n}`, plane: 'zy', points: out.map(([z, y, o]) => (o ? [z + cz, y, o] : [z + cz, y])), d: Math.max(0.7 * r, mw), at: [cx, 0, 0] }, { kind: 'recess', tier: 'medium', thin: Math.min(0.7 * r, mw) });
     }
   } else if (ch.base === 'skids') {
     for (const [sx, n] of [[-1, 'l'], [1, 'r']]) F.block(`skid_${n}`, { w: 1.3 * p + sp, h: bh, d: D + 2 * sp, at: [sx * (px + sp / 2), 0, 0], kind: 'trim', tier: 'large' });
   } else if (ch.base === 'plinth') {
     F.block('plinth', { w: W - 0.04, h: bh, d: D - 0.04, at: [0, 0, 0], kind: 'recess', tier: 'large' });
   } else {
-    // a wide spread stands the foot on an outrigger pad; the foot itself stays under its post
-    const out = sp > 0.15 * p, pt0 = out ? clamp(0.3 * bh, 0.008, 0.02) : 0;
+    // ONE part per foot. A wide spread stands it on an outrigger: one leaning foot from a wide pad out at
+    // the corner up to under its post
+    const out = sp > 0.15 * p;
     const fw = out ? 1.4 * p : 1.4 * p + sp;
     for (const [sx, sz, n] of CORNERS) {
-      let at = [sx * (px + sp / 2), 0, sz * (pz + sp / 2)];
+      const at = [sx * (px + sp / 2), 0, sz * (pz + sp / 2)];
       if (out) {
         const pw = 1.4 * p + sp + 0.02;
-        F.oval(`foot_${n}_pad`, { at, w: pw, d: pw, h: pt0, scale: 1 - 0.6 * pt0 / pw, r: 0.3, kind: 'recess', tier: 'medium' });
-        at = [sx * px, pt0 - SINK, sz * pz];
+        // (a level loft: every section flat, the bottom and top edges quarter rounds in 3 steps)
+        const bw = Math.min(0.006, 0.1 * pw, 0.25 * X.bh), prof3 = [0, 1, 2, 3].map((k) => { const th = (k / 3) * Math.PI / 2; return [bw * (1 - Math.cos(th)) / X.bh, 1 - 2 * bw * (1 - Math.sin(th)) / pw]; });
+        F.column(`foot_${n}`, { base: at, h: X.bh, w: pw, d: pw, lean: [-sx * sp / 2, -sz * sp / 2], rings: 1, ease: false, profile: [...prof3, ...[3, 2, 1, 0].map((k) => { const th = (k / 3) * Math.PI / 2; return [1 - bw * (1 - Math.cos(th)) / X.bh, fw / pw - 2 * bw * (1 - Math.sin(th)) / pw]; })], caps: 'flat', kind: prof.foot === 'pad' ? 'recess' : 'trim', tier: 'medium' });
+        continue;
       }
       const bh = X.bh - at[1];
       if (prof.foot === 'dome') F.round(`foot_${n}`, { from: at, axis: 'y', r: fw / 2, r_top: 0.62 * fw / 2, len: bh, kind: 'trim', sides: Math.max(16, F.L.sides) });
-      else if (prof.foot === 'pad') { // a levelling foot: a pad, a stem, the post's own bottom
-        const pt = out ? 0 : clamp(0.3 * bh, 0.008, 0.02); // on an outrigger the outrigger is the pad
-        if (!out) F.round(`foot_${n}`, { from: at, axis: 'y', r: fw / 2, len: pt, kind: 'recess', sides: 16 });
-        F.round(`foot_${n}_stem`, { from: [at[0], at[1] + pt, at[2]], axis: 'y', r: Math.max(0.006, 0.18 * fw), len: bh - pt, kind: 'metal', sides: 16 });
+      else if (prof.foot === 'pad') { // a levelling foot: the pad and its stem turned as one part
+        const pt = clamp(0.3 * bh, 0.008, 0.02), sr = Math.max(0.006, 0.18 * fw);
+        F.head(`foot_${n}`, { from: at, axis: 'y', profile: [[0, 0], [fw / 2, 0], [fw / 2, pt], [sr, pt + Math.min(0.006, 0.3 * (bh - pt))], [sr, bh], [0, bh]], kind: 'recess', tier: 'medium' });
       } else if (prof.foot === 'blade') F.oval(`foot_${n}`, { at, w: 0.6 * fw, d: 1.6 * fw, h: bh, scale: [1, 0.8], shift: [0, -sz * 0.1 * fw], r: 0.48, kind: 'trim', tier: 'medium' });
       else F.oval(`foot_${n}`, { at, w: fw, d: fw, h: bh, scale: 0.72, r: 0.18, kind: 'trim', tier: 'medium' }); // frustum
     }
@@ -193,8 +201,9 @@ function build(F, P, ch, X) {
   } else if (ch.top === 'handles') {
     const ht = clamp(0.6 * p, 0.018, 0.03), hh = 0.05;
     for (const [sx, n] of [[-1, 'l'], [1, 'r']]) {
-      for (const [sz, m] of [[1, 'f'], [-1, 'b']]) F.oval(`carry_${n}_post_${m}`, { at: [sx * px, yTop - 0.0012, sz * D / 5], w: 1.3 * ht, d: 1.3 * ht, h: hh + 0.0012, scale: 1 / 1.3, r: prof.post === 'chamfer' || prof.post === 'channel' ? 0.2 : 0.46, kind: 'trim', tier: 'medium' });
-      F.part({ type: 'shape', name: `carry_${n}`, plane: 'xy', points: [[-ht / 2, yTop + hh, { r: 0.4 * ht }], [ht / 2, yTop + hh, { r: 0.4 * ht }], [ht / 2, yTop + hh + ht, { r: 0.4 * ht }], [-ht / 2, yTop + hh + ht, { r: 0.4 * ht }]].map(([x, y, o]) => [x, y, o]), d: 2 * D / 5 + 1.3 * ht, at: [sx * px, 0, 0] }, { kind: 'control', tier: 'medium', thin: ht });
+      // ONE part per handle: both posts and the bar swept along one path, the bends filleted
+      const yb = yTop - SINK, yc = yTop + hh + ht / 2, hz = Math.max(D / 5, Math.min(0.36 * D, pz - p / 2 - ht)); // (a long grip: two hands, and one calm form)
+      F.sweep(`carry_${n}`, { path: [[sx * px, yb, hz], [sx * px, yc, hz], [sx * px, yc, -hz], [sx * px, yb, -hz]], w: ht, h: ht, fr: Math.min(0.5 * hh, 0.02), kind: 'control', tier: 'medium' });
     }
   }
   F.socket('floor', [0, 0, 0], [0, -1, 0]);
@@ -233,6 +242,8 @@ export default {
     // soft: tried, never a failure (a seed's tall frame shrinks to a short stack; the agent's height stays)
     { id: 'bay_fill', soft: true, kind: 'value', about: 'a short stack gets a frame sized to it (empty bay at the top)', slots: ['modules'], free: ['height'], max: 0.12, unit: 'm', value: (X) => X.openBay },
   ],
+  // in a styled project whose detail limit needs fewer, larger parts the fit may swap these SEED picks
+  calm: { base: { feet: 'skids', casters: 'skids' }, handles: { pull: 'bar' } },
   example: { language: 'industrial', frame: 'posts', base: 'casters', modules: ['box', 'drawer', 'drawer', 'screen'] },
   layout,
   build,

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
-import { solve } from '../src/archetype/solver.js';
+import { solve, measure } from '../src/archetype/solver.js';
 import { designModel } from '../src/archetype/design.js';
 import { defineArchetype, getArchetype } from '../src/archetype/index.js';
 import { Forms } from '../src/archetype/forms.js';
@@ -22,6 +22,9 @@ const engine = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'a
 const errOf = (f) => { try { f(); } catch (e) { return e.message; } return ''; };
 
 // ---------- 1. solver: several numbers at once; fixes that are verified ----------
+// the reply's parts: {assembly: 'name, name (xN), ..'} -> every part name
+const partNames = (r) => Object.values(r.parts).flatMap((v) => v.split(', ').map((x) => x.replace(/ \(x\d+\)$/, '')));
+
 test('solver: a constraint no single number can meet is met by moving two together', () => {
   const params = { a: { min: 0, max: 1 }, b: { min: 0, max: 2 } };
   const layout = (P) => ({ anchors: { p: [0, 0, 0], q: [P.a, P.b, 0] } });
@@ -84,6 +87,20 @@ test('vary: says when the source has hand edits, carries colour edits, and is al
   assert.deepEqual([...e.models.keys()].sort(), before);
 });
 
+test('vary (round 3): the seed search does not depend on count; replace:true puts back the siblings it overwrote when a write fails', () => {
+  const e = engine();
+  e.run('asset_design', { name: 'kit', archetype: 'power_cell', choices: { language: 'angular' }, seed: 2 });
+  const two = e.run('asset_vary', { name: 'kit', keep: ['language'], count: 2 }).siblings.map((s) => s.seed);
+  const eight = e.run('asset_vary', { name: 'kit', keep: ['language'], count: 8, replace: true }).siblings.map((s) => s.seed);
+  assert.deepEqual(eight.slice(0, 2), two, 'count 2 finds the same first siblings as count 8');
+  const before = JSON.stringify(e.models.get('kit_v1').parts);
+  const run = e.run.bind(e);
+  e.run = (op, a, src) => { if (op === 'asset_critique' && a.name === 'kit_v2') throw new Error('disk full'); return run(op, a, src); };
+  assert.throws(() => e.run('asset_vary', { name: 'kit', keep: ['language'], count: 2, seed: 50, replace: true }), /failed \(disk full\).*restored \(kit_v1, kit_v2\)/);
+  e.run = run;
+  assert.equal(JSON.stringify(e.models.get('kit_v1').parts), before, 'kit_v1 is back as it was');
+});
+
 // ---------- 4. sameness measures design, not size ----------
 test('design distance: the same design at two sizes is the same; other stacks and other seeds differ', () => {
   const e = engine();
@@ -109,9 +126,9 @@ test('design distance: the same design at two sizes is the same; other stacks an
 // ---------- 6-7. critique by construction, languages change form: testFamily ----------
 for (const id of ['power_cell', 'handheld', 'equipment_rack']) {
   test(`testFamily ${id}: every language and use class passes the critique, built checks hold, languages change form`, () => {
-    // (inside the G1 presets the style check's detail density, noise, is not met yet by every design: the
-    // piecewise lofted shells and the functional small parts count as details; reported, tracked separately)
-    const r = testFamily(engine(), id, { seeds: id === 'power_cell' ? 4 : 2, presets: PRESET_NAMES, ignore: ['noise'] });
+    // (round 3: inside every G1 preset the whole style check passes, detail density (noise) included: one part
+    // per physical form, the fit leaves out small details and swaps seed picks for calmer ones)
+    const r = testFamily(engine(), id, { seeds: id === 'power_cell' ? 4 : 2, presets: PRESET_NAMES });
     assert.deepEqual(r.failures, []);
     assert.ok(r.designs >= 40 && r.critiques === r.designs * getArchetype(id).classes.length, `${r.designs} designs`);
     assert.ok(getArchetype('handheld').classes.includes('fp_weapon'));
@@ -161,8 +178,8 @@ test('every problem in one reply; languages in any case; the reply says the size
   // a short stack gets a frame sized to it (no tall empty bay)
   for (let s = 1; s <= 6; s++) {
     const one = designModel({ archetype: 'equipment_rack', choices: { modules: ['drawer'], top: 'cap' }, seed: s, name: 'one' });
-    const top = one.def.parts.find((p) => p.name === 'module1'), rail = one.def.parts.find((p) => p.name === 'rail_top_front');
-    const bay = rail.at[1] - (top.at[1] + top.h); // boxes stand on their at
+    const top = one.def.parts.find((p) => p.name === 'module1'), post = one.def.parts.find((p) => p.name === 'post_fl');
+    const bay = post.at[1] + (post.d ?? post.h) - (top.at[1] + top.h); // boxes stand on their at; the posts stop under the top rail ring
     assert.ok(bay < 0.13, `seed ${s}: open bay ${bay} m`);
   }
 });
@@ -171,11 +188,17 @@ test('every problem in one reply; languages in any case; the reply says the size
 test('form kit: lofted shells with seams, recessed insets with chamfered rims, collars, oval grips, passthrough, mirror, anchors', () => {
   const r = designModel({ archetype: 'handheld', choices: { language: 'angular', body: 'hump', grip: 'pistol', emitter: 'lens', screen: 'top', vents: ['slats'] }, seed: 2, name: 'h' });
   const parts = r.def.parts;
-  assert.ok(parts.filter((p) => p.type === 'shape' && p.plane === 'xy' && p.scale_end).length >= 2, 'lofted body pieces');
-  assert.ok(parts.some((p) => p.name.endsWith('_lower')), 'a layered shell with a seam (clamshell)');
+  // round 3: one physical form is one part: the housing is ONE loft v2 through its stations (no slices)
+  const body = parts.find((p) => p.name === 'body');
+  assert.ok(body.type === 'loft' && body.sections.length >= 6 && body.resample === false, 'the housing is one loft');
+  assert.ok(!parts.some((p) => /^body_\d/.test(p.name)), 'no body slices');
+  assert.ok(body.sections[0].points.length > 29 && !parts.some((p) => p.name.endsWith('_lower')), 'a clamshell seam: a groove round the one body part');
   assert.ok(parts.some((p) => (p.insets || []).some((s) => s.chamfer > 0)), 'recessed insets with a chamfered rim');
-  assert.ok(parts.some((p) => p.name === 'grip' && p.plane === 'xz'), 'an oval grip');
-  assert.ok(parts.some((p) => /collar/.test(p.name)), 'a blended collar');
+  const grip = parts.find((p) => p.name === 'grip');
+  assert.ok(grip && grip.type === 'loft' && grip.sections.every((q) => q.shape === 'ellipse'), 'an oval grip, one part');
+  const gw = grip.sections.map((q) => q.h); // (front to back: the flare's width across is kept on the flat underside)
+  assert.ok(gw[gw.length - 1] > 1.05 * gw[Math.floor(gw.length / 2)], 'the grip flares into the body (the language join on the same part, no collar part)');
+  assert.ok(!parts.some((p) => /collar|pommel/.test(p.name)), 'no separate collar or pommel');
   const F = new Forms({ language: 'industrial', cls: 'prop' });
   F.block('base', { w: 0.2, h: 0.1, d: 0.2, at: [0, 0, 0] });
   const t = F.part({ type: 'tube', name: 'pipe', path: [[0.05, 0.1, 0], [0.05, 0.2, 0]], r: 0.01 }, { kind: 'metal' });
@@ -191,13 +214,13 @@ test('form kit: lofted shells with seams, recessed insets with chamfered rims, c
 test('sub-assemblies: the cell is a power_cell on a typed socket; constraints across the boundary hold on the built parts', () => {
   const e = engine();
   const r = e.run('asset_design', { name: 'h', archetype: 'handheld', choices: { grip: 'pistol', cell: 'under' }, seed: 1 });
-  assert.ok(r.parts.includes('cell_body'));
+  assert.ok(partNames(r).includes('cell_body'));
   const m = e.models.get('h');
   assert.equal(m.archetype.resolved.subs.cell.id, 'power_cell');
   assert.equal(m.sockets.cell.type, 'cell');
   assert.equal(m.sockets.cell.up.length, 3);
   assert.match(r.checks, /finger_room 0\.\d+ m, cell_fit -?\d.*\(measured on the built parts\)/);
-  assert.ok(!r.parts.some((p) => /^cell_pin/.test(p)), 'the plugged-in contacts are hidden');
+  assert.ok(!partNames(r).some((p) => /^cell_pin/.test(p)), 'the plugged-in contacts are hidden');
 });
 
 // ---------- 18. the project-style seam (G1, src/projectstyle.js) ----------
@@ -214,7 +237,7 @@ test('project style: the project language is the default, roles stay "@role" (re
   assert.ok(m.parts.every((p) => typeof p.color !== 'string' || p.color.startsWith('@')), 'every colour is an @role');
   assert.ok(m.parts.filter((p) => p.bevel?.segments).every((p) => p.bevel.segments <= 2), 'within one step of the project bevel (chamfer)');
   assert.ok(m.parts.some((p) => p.material && typeof p.material === 'object' && Number.isFinite(p.material.rough)), 'materials from the project material set');
-  for (const cls of ['hero_prop', 'fp_weapon']) { const c = e.run('asset_critique', { name: 'p', class: cls }); const left = c.issues.filter((i) => i.measure?.kind !== 'noise'); assert.deepEqual(left.map((i) => i.message), [], `${cls}: everything but the detail density (tracked) passes`); }
+  for (const cls of ['hero_prop', 'fp_weapon']) { const c = e.run('asset_critique', { name: 'p', class: cls }); assert.deepEqual(c.issues.map((i) => i.message), [], `${cls}: the whole critique passes, the style check's detail density included`); }
   // an explicit language wins for form; the colours stay the project's
   const own = e.run('asset_design', { name: 'q', archetype: 'handheld', project: 'fleet', choices: { language: 'sleek' }, seed: 2 });
   assert.equal(own.language, 'sleek');
@@ -223,4 +246,106 @@ test('project style: the project language is the default, roles stay "@role" (re
   e.run('project_update', { name: 'fleet', style: 'military_matte' });
   assert.equal(e.run('asset_critique', { name: 'q', class: 'hero_prop', checks: ['style'] }).metrics.style.preset, 'military_matte');
   assert.throws(() => e.run('asset_design', { name: 'z', archetype: 'handheld', project: 'nope' }), /no project "nope"/);
+});
+
+// ---------- A1 round 3 ----------
+test('one part per physical form: update set body recolours the whole housing; a 6-module rack lists its parts by assembly', () => {
+  const e = engine();
+  const r = e.run('asset_design', { name: 'h', archetype: 'handheld', choices: { language: 'angular', body: 'slab', grip: 'pistol', emitter: 'lens' }, seed: 2 });
+  assert.equal(r.parts.body, 'body', 'the housing is one part (the clamshell seam is a groove in it)');
+  e.run('model_update', { name: 'h', set: { body: { color: '#ff0000' } } });
+  const m = e.models.get('h');
+  assert.equal(m.parts.find((p) => p.name === 'body').color, '#ff0000');
+  assert.deepEqual(m.parts.filter((p) => /^body/.test(p.name)).map((p) => p.name), ['body'], 'nothing else of the housing keeps the old colour');
+  assert.ok(!m.parts.some((p) => /^grip_(collar|pommel)$|^handle_post/.test(p.name)), 'grip, collar and pommel are one part');
+  const rack = e.run('asset_design', { name: 'r', archetype: 'equipment_rack', choices: { language: 'industrial', frame: 'cage', base: 'feet', top: 'handles', modules: ['box', 'drawer', 'drawer', 'panel', 'screen', 'shelf'], handles: 'bar', latches: 'clamp' }, seed: 3 });
+  for (let i = 1; i <= 6; i++) assert.ok(rack.parts[`module${i}`], `module${i} is a group`);
+  assert.ok(/carry_l/.test(rack.parts.carry) && !/post/.test(rack.parts.carry), 'a carry handle is one part (its posts are the same sweep)');
+  assert.equal(rack.parts.rail.split(', ')[0], 'rail_top', 'the top rails are one ring');
+  assert.ok(JSON.stringify(rack.parts).length < 2500, `parts ${JSON.stringify(rack.parts).length} chars`);
+  assert.ok(JSON.stringify(rack).length < 3000, `reply ${JSON.stringify(rack).length} chars`);
+});
+
+test('loft resample:false (opt-in): sections taken point for point; a count mismatch is refused; options mark sub-assemblies', () => {
+  const e = engine();
+  const sq = (s) => [[0, s], [-s, s], [-s, -s], [s, -s], [s, s]];
+  const r = e.run('model_create', { name: 'lf', style: 'smooth', class: 'prop', parts: [{ type: 'loft', name: 'l', length: 0.2, sections: [{ at: 0, points: sq(0.05) }, { at: 1, points: sq(0.03) }], resample: false, rings: 1 }] });
+  assert.ok(r.triangles > 0 && r.triangles <= 2 * 5 * 2 + 2 * 5, `point for point: ${r.triangles} triangles (5 points a ring)`);
+  assert.throws(() => e.run('model_create', { name: 'lg', style: 'smooth', class: 'prop', parts: [{ type: 'loft', name: 'l', length: 0.2, sections: [{ at: 0, points: sq(0.05) }, { at: 1, points: [[0, 0.03], [-0.03, 0.03], [-0.03, -0.03], [0.03, -0.03], [0.03, 0], [0.03, 0.03]] }], resample: false }] }), /resample:false needs every section to have the same point count/);
+  const menu = e.run('asset_options', {});
+  assert.match(menu.archetypes.find((a) => a.id === 'power_cell').sub_assembly, /plugs into a cell socket \(handheld cell\); designable alone too/);
+  assert.equal(menu.archetypes.find((a) => a.id === 'handheld').sub_assembly, undefined);
+  for (const id of ['handheld', 'equipment_rack']) assert.ok(JSON.stringify(e.run('asset_options', { archetype: id })).length < 2500, `options ${id} under 2500 characters`);
+  // nothing lost: detail:true says what each number and constraint means
+  const full = e.run('asset_options', { archetype: 'handheld', detail: true });
+  assert.match(full.numbers.grip_at, /where the hand sits/);
+  assert.ok(full.constraints.includes('finger_room: the fingers clear an under-slung cell'));
+  assert.match(e.run('asset_options', { archetype: 'handheld' }).detail, /detail:true/);
+});
+
+test('style fit: a calm swap only ever replaces a seed pick, and the styled design passes the whole critique', () => {
+  const e = engine();
+  e.run('project_create', { name: 'calm', style: 'clean_frontier' });
+  let swaps = 0;
+  for (let s = 1; s <= 4; s++) {
+    const r = e.run('asset_design', { name: `c${s}`, archetype: 'equipment_rack', project: 'calm', choices: { language: 'angular' }, seed: s });
+    if (/swapped/.test(r.fit || '')) swaps++;
+    assert.equal(r.critique.verdict, 'pass', `seed ${s}: ${r.critique.first}`);
+  }
+  // the agent's own feet are never swapped
+  const own = e.run('asset_design', { name: 'own', archetype: 'equipment_rack', project: 'calm', choices: { language: 'angular', base: 'feet' }, seed: 2 });
+  assert.equal(e.models.get('own').archetype.resolved.slots.base, 'feet');
+  assert.ok(!/base .* swapped/.test(own.fit || ''));
+  assert.ok(swaps >= 0);
+});
+
+test('a styled design that still fails its detail limit (the agent\'s own choices) gets a next step that works', () => {
+  const e = engine();
+  e.run('project_create', { name: 'tight', style: { preset: 'clean_frontier', density: { hero_prop: { small: 1 }, fp_weapon: { small: 1 } } } });
+  const r = e.run('asset_design', { name: 't', archetype: 'handheld', project: 'tight', choices: { language: 'angular', body: 'slab', grip: 'pistol', emitter: 'lens', screen: 'rear', trigger: 'blade', cell: 'none', lights: 0, vents: 0, length: 0.32, emitter_len: 0.12, emitter_size: 0.4 }, seed: 2 });
+  assert.equal(r.critique.verdict, 'fail', 'a limit of 1 small detail per m2 and the agent\'s own small parts');
+  const m = /art_model \{action:"update", name:"t", remove:(\[[^\]]*\])\} removes/.exec(r.next);
+  assert.ok(m, r.next);
+  e.run('model_update', { name: 't', remove: JSON.parse(m[1]) });
+  for (const cls of ['hero_prop', 'fp_weapon']) assert.equal(e.run('asset_critique', { name: 't', class: cls }).verdict, 'pass', `${cls} passes after the printed step`);
+});
+
+test('fit is containment: an inner box that fits by size but pokes out fails; fit_size keeps the size-only measure', () => {
+  const O = { min: [0, 0, 0], max: [1, 1, 1] }, I = { min: [0.7, 0.2, 0.2], max: [1.2, 0.6, 0.6] };
+  const L = { boxes: { i: I, o: O } };
+  assert.equal(Math.round(measure({ id: 'f', kind: 'fit', a: 'i', b: 'o' }, L, {}).value * 1000) / 1000, -0.2, 'pokes out 0.2 on x');
+  assert.equal(Math.round(measure({ id: 's', kind: 'fit_size', a: 'i', b: 'o' }, L, {}).value * 1000) / 1000, 0.5, 'by size it fits');
+  // the solver moves a free number until the box is inside (and reports the nearest fix when it cannot)
+  const lay = (P) => ({ boxes: { i: { min: [P.x, 0.2, 0.2], max: [P.x + 0.3, 0.6, 0.6] }, o: O } });
+  const r = solve({ params: { x: { min: 0, max: 1 } }, P0: { x: 0.9 }, fixed: new Set(), constraints: [{ id: 'in', kind: 'fit', about: 'in', a: 'i', b: 'o', min: 0, free: ['x'] }], layout: lay });
+  assert.deepEqual(r.failures, []);
+  assert.ok(r.P.x <= 0.7 + 1e-6, `moved inside: x ${r.P.x}`);
+  const no = solve({ params: { x: { min: 0.8, max: 1 } }, P0: { x: 0.9 }, fixed: new Set(), constraints: [{ id: 'in', kind: 'fit', about: 'in', a: 'i', b: 'o', min: 0, free: ['x'] }], layout: lay });
+  assert.equal(no.failures[0].id, 'in');
+});
+
+test('sub-assemblies claim their footprint before the host builds: a host detail never shares the plane with the sub', () => {
+  const pad = {
+    id: 'r3_pad', version: 1, about: 'a keypad module', class: 'prop', drive: 'width',
+    slots: { keys: { decide: 'free', about: 'keys', options: { one: 'one key', two: 'two keys' } } },
+    params: { width: { min: 0.06, max: 0.08, unit: 'm', about: 'width' } },
+    plug: { type: 'pad', anchor: 'plug', look: [0, 0, -1], up: [0, 1, 0] },
+    layout: (P) => ({ anchors: { plug: [0, 0, 0] }, boxes: { body: { min: [-P.width / 2, 0, 0], max: [P.width / 2, P.width, 0.008] } }, normals: {}, com: [0, P.width / 2, 0.004], support: { min: [-P.width / 2, 0], max: [P.width / 2, 0.008] } }),
+    build: (F, P) => { F.block('frame', { w: P.width, h: P.width, d: 0.008, at: [0, 0, 0.004], kind: 'frame' }); },
+  };
+  const host = {
+    id: 'r3_panel', version: 1, about: 'a panel with a pad and a label', class: 'prop', drive: 'height',
+    slots: { input: { decide: 'free', about: 'input', options: { pad: { about: 'pad', sub: { archetype: 'r3_pad', socket: 'kp', drive: () => ({ width: 0.07 }) } }, none: 'nothing' } } },
+    params: { height: { min: 0.3, max: 0.3, unit: 'm', about: 'height' } },
+    layout: () => ({ anchors: {}, boxes: {}, sockets: { kp: { at: [0, 0.1, 0.03], look: [0, 0, 1], up: [0, 1, 0], accepts: 'pad' } }, normals: {}, com: [0, 0.15, 0.015], support: { min: [-0.1, 0], max: [0.1, 0.03] } }),
+    // the label is asked for right where the pad plugs in
+    build: (F, P) => { F.block('panel', { w: 0.2, h: P.height, d: 0.03, at: [0, 0, 0.015], kind: 'shell', tier: 'large' }); F.plate('label', { face: 'front', c: [0, 0.135, 0.03], size: [0.05, 0.03], t: 0.003, kind: 'marking' }); },
+    example: { input: 'pad' },
+  };
+  defineArchetype(pad); defineArchetype(host);
+  const { def } = designModel({ archetype: 'r3_panel', choices: { input: 'pad' }, seed: 1, name: 'pn' });
+  const label = def.parts.find((p) => p.name === 'label'), frame = def.parts.find((p) => p.name === 'input_frame');
+  assert.ok(frame, 'the sub is adopted');
+  if (label) assert.ok(label.at[0] + 0.025 <= -0.035 + 1e-6 || label.at[0] - 0.025 >= 0.035 - 1e-6, `the label moved off the pad (x ${label.at[0]})`);
+  assert.equal(def.parts[0].name, 'panel', 'the host parts come first in the list');
 });

@@ -366,7 +366,7 @@ export const NOT_LENGTH = {
   stairs: ['riser', 'steps', 'tread'],
   rubble: ['flatness', 'tilt'],
   shape: ['plane', 'scale_end', 'spline', 'arc_segments'],
-  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios
+  loft: ['plane', 'scale_end', 'spline', 'arc_segments', 'around', 'rings', 'samples', 'caps', 'up', 'shape', 'n', 'thickness', 'camber', 'scale_along', 'twist', 'resample'], // P1.4 loft v2: counts, flags, factors, degrees; thickness / camber = airfoil ratios; resample = flag (A1)
   ribbon: ['bank', 'end', 'taper', 'up', 'rings', 'samples', 'edge_segments'], // crease: NOT_LENGTH_COMMON; bank: degrees; taper: fraction of the length
   balustrade: ['baluster'],
   box: ['holes', 'taper', 'panel', 'panel_tile', 'face', 'inset_side', 'inset_texture', 'plane', 'voxel'], // plane: "xz" | "xy"; voxel: ruins as voxels (flag)

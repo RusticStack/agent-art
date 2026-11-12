@@ -120,6 +120,20 @@ const drawParam = (spec, seed, key) => {
 };
 
 /**
+ * Claim a placed sub-assembly's footprint on the host face it mates with (the socket's look is the way out
+ * of that face): its world box (the union of the sub layout's boxes) projected on the face. Host details
+ * placed after it keep off it (forms.js place / overlaps).
+ */
+function claimSub(F, S) {
+  const look = S.socket?.look, b = S.box;
+  if (!look || !b) return;
+  const k = [0, 1, 2].reduce((m, i) => (Math.abs(look[i]) > Math.abs(look[m]) ? i : m), 0), s = look[k] > 0 ? 1 : -1;
+  const face = [['left', 'right'], ['bottom', 'top'], ['back', 'front']][k][s > 0 ? 1 : 0];
+  const r = face === 'left' || face === 'right' ? [b.min[2], b.min[1], b.max[2], b.max[1]] : face === 'top' || face === 'bottom' ? [b.min[0], b.min[2], b.max[0], b.max[2]] : [b.min[0], b.min[1], b.max[0], b.max[1]];
+  F.claim(face, S.socket.at[k], r, s > 0 ? b.max[k] : b.min[k]);
+}
+
+/**
  * Resolve every decision: -> {ch, P, by:{slot|param|language: "you"|"seed"|"project"}, subs:{slot: {A, ch}}}.
  * retry k > 0 re-draws the seed's numbers. lang0: the project's default language (or null).
  */
@@ -200,7 +214,7 @@ function solveFor(A, R, fixed) {
 function limitsOf(c) {
   switch (c.kind) {
     case 'reach': return { min: c.min ?? 0, max: c.max ?? Infinity, unit: 'm' };
-    case 'clearance': case 'fit': return { min: c.min ?? 0, max: Infinity, unit: 'm' };
+    case 'clearance': case 'fit': case 'fit_size': return { min: c.min ?? 0, max: Infinity, unit: 'm' };
     case 'align': case 'symmetry': return { min: 0, max: c.max ?? 0.001, unit: 'm' };
     case 'sight': return { min: 0, max: c.max ?? 45, unit: 'deg' };
     case 'support': return { min: c.min ?? 0.1, max: Infinity, unit: 'ratio' };
@@ -216,12 +230,13 @@ const RETRIES = 4;
  *   3. still failing: the seed-picked options the failing constraint rests on are swapped (fixed order).
  * The agent's own choices never change. -> {R, sol, adjusted:[{slot, from, to, for} | {redraw, for}]}
  */
-function attempt(A, C, seed, fixed, lang0 = null) {
-  let R = resolve(A, C, seed, {}, 0, lang0), sol = solveFor(A, R, fixed);
+// swap: seed picks the style fit replaced (a calm swap, ops.js fitRound); never a slot the agent chose
+function attempt(A, C, seed, fixed, lang0 = null, swap = {}) {
+  let R = resolve(A, C, seed, swap, 0, lang0), sol = solveFor(A, R, fixed);
   const adjusted = [];
   if (sol.failures.length) {
     for (let k = 1; k <= RETRIES; k++) {
-      const R2 = resolve(A, C, seed, {}, k, lang0), sol2 = solveFor(A, R2, fixed);
+      const R2 = resolve(A, C, seed, swap, k, lang0), sol2 = solveFor(A, R2, fixed);
       if (!sol2.failures.length) { adjusted.push({ redraw: k, for: sol.failures.map((f) => f.id).join(', ') }); R = R2; sol = sol2; break; }
     }
   }
@@ -231,7 +246,7 @@ function attempt(A, C, seed, fixed, lang0 = null) {
     for (const s of (c.slots || []).filter((x) => R.by[x] === 'seed' && !A.slots[x].repeat)) {
       for (const o of Object.keys(A.slots[s].options)) {
         if (o === R.ch[s]) continue;
-        const force = { ...Object.fromEntries(adjusted.filter((x) => x.slot).map((x) => [x.slot, x.to])), [s]: o };
+        const force = { ...swap, ...Object.fromEntries(adjusted.filter((x) => x.slot).map((x) => [x.slot, x.to])), [s]: o };
         for (let k = 0; k <= RETRIES && !fixedUp; k++) {
           const R2 = resolve(A, C, seed, force, k, lang0);
           if (R2.ch[s] !== o) break;
@@ -347,7 +362,7 @@ export function designModel(a) {
   }
   const fixed = new Set(Object.keys(C.params));
   const lang0 = style?.language ?? null;
-  const { R, sol, adjusted } = attempt(A, C, seed, fixed, lang0);
+  const { R, sol, adjusted } = attempt(A, C, seed, fixed, lang0, a.fit?.swap || {});
   if (sol.failures.length) throw failureError(A, C, R, sol, seed, lang0);
   for (const s of Object.keys(undecided)) undecided[s].picked = Array.isArray(R.ch[s]) ? R.ch[s].join(', ') : R.ch[s];
   // the defaults the agent can also choose (listed, never refused by strict)
@@ -356,12 +371,18 @@ export function designModel(a) {
   const L = sol.layout(sol.P);
   const forms = { language: R.ch.language, palette, cls: A.class, classes: A.classes, style: style ? { ...style, detail: detailBudget(style, A.class) } : null, lod: a.fit?.lod ?? 0 };
   const F = new Forms(forms);
-  A.build(F, sol.P, R.ch, L);
-  // sub-assemblies: built in their own kit, then placed on their socket
-  const subsResolved = {};
-  for (const [slot, S] of Object.entries(L.subs || {})) {
+  // sub-assemblies: built in their own kit FIRST, and their footprint on the host face they mate with is
+  // claimed before the host builds (host details keep off it: no detail coplanar with a sub's part); their
+  // parts join the model after the host's (the part list reads host first)
+  const subKits = Object.entries(L.subs || {}).map(([slot, S]) => {
     const F2 = new Forms({ ...forms, cls: S.A.class });
     S.A.build(F2, S.P, S.ch, S.L);
+    claimSub(F, S);
+    return [slot, S, F2];
+  });
+  A.build(F, sol.P, R.ch, L);
+  const subsResolved = {};
+  for (const [slot, S, F2] of subKits) {
     F.adopt(F2, { at: S.at, R: S.R, prefix: slot });
     // the mating frame stays on the model as a typed socket (a later swap of the sub plugs in there)
     const pl = S.A.plug;
@@ -370,7 +391,7 @@ export function designModel(a) {
   }
   // the style fit (ops.js, styled projects only): parts left out and parts repainted so the design keeps the
   // project's limits (role shares, accent range, detail density, triangle budget); stored in the recipe
-  const fit = a.fit && (a.fit.drop?.length || Object.keys(a.fit.paint || {}).length || a.fit.lod) ? a.fit : null;
+  const fit = a.fit && (a.fit.drop?.length || Object.keys(a.fit.paint || {}).length || a.fit.lod || Object.keys(a.fit.swap || {}).length) ? a.fit : null;
   if (fit) {
     const drop = new Set(fit.drop || []);
     F.parts = F.parts.filter((p) => !drop.has(p.name));
@@ -411,7 +432,7 @@ export function designModel(a) {
     return own ? own.map((n) => `${slot}_${n}`).filter((n) => partNames.includes(n)) : partNames.filter((n) => n.startsWith(`${slot}_`));
   };
   const side = (b) => { const parts = boxParts(b); return { box: b, ...(parts && parts.length ? { parts } : {}), layout: L.boxes?.[b] }; };
-  const checks = (sol.constraints || []).filter((c) => ['clearance', 'fit'].includes(c.kind)).map((c) => ({ id: c.id, kind: c.kind, a: side(c.a), b: side(c.b), min: c.min ?? 0, ...(c.axes ? { axes: c.axes } : {}), about: c.about }));
+  const checks = (sol.constraints || []).filter((c) => ['clearance', 'fit', 'fit_size'].includes(c.kind)).map((c) => ({ id: c.id, kind: c.kind, a: side(c.a), b: side(c.b), min: c.min ?? 0, ...(c.axes ? { axes: c.axes } : {}), about: c.about }));
   return { def, report: { archetype: A.id, language: R.ch.language, seed, by: R.by, undecided, size, ...(adjusted.length ? { adjusted } : {}), moved, params: resolved.params, slots: resolved.slots, forms: F.stats, checks, partsOf: L.partsOf || {} } };
 }
 
@@ -475,21 +496,32 @@ export function keptChoices(recipe, keep) {
   return { choices, palette: list.includes('palette') || recipe.palette ? recipe.palette ?? null : null, keep: list };
 }
 
-/** Compact menu of an archetype (options {archetype}), or the list of archetypes. */
-export function optionsOf(id) {
-  if (id === undefined || id === null) return { archetypes: archetypeIds().map((k) => { const A = getArchetype(k); return { id: k, about: A.about, class: A.class }; }), languages: Object.fromEntries(LANGUAGE_IDS.map((l) => [l, LANGUAGES[l].about])), next: 'art_asset {action:"options", archetype:"<id>"} lists its slots' };
+/**
+ * Compact menu of an archetype (options {archetype}), or the list of archetypes. detail:true adds what each
+ * number and constraint means (the compact menu lists their ranges and ids only, to stay short).
+ */
+export function optionsOf(id, detail = false) {
+  if (id === undefined || id === null) {
+    // a sub-assembly (an archetype with a plug) is listed as a choice of its own only when it can be designed
+    // alone (standalone, the default); it says what it plugs into
+    const hosts = (k) => archetypeIds().flatMap((h) => Object.entries(getArchetype(h).slots).flatMap(([s, S]) => Object.values(S.options).some((o) => o?.sub?.archetype === k) ? [`${h} ${s}`] : []));
+    const ids = archetypeIds(), alone = ids.filter((k) => { const A = getArchetype(k); return !A.plug || A.standalone !== false; });
+    const subOnly = ids.filter((k) => !alone.includes(k));
+    return { archetypes: alone.map((k) => { const A = getArchetype(k); const h = A.plug ? hosts(k) : []; return { id: k, about: A.about, class: A.class, ...(A.plug ? { sub_assembly: `plugs into a ${A.plug.type} socket${h.length ? ` (${h.join(', ')})` : ''}; designable alone too` } : {}) }; }), ...(subOnly.length ? { sub_assemblies: `${subOnly.join(', ')}: parts of other designs (a slot option), not designed alone` } : {}), languages: Object.fromEntries(LANGUAGE_IDS.map((l) => [l, LANGUAGES[l].about])), next: 'art_asset {action:"options", archetype:"<id>"} lists its slots' };
+  }
   const A = getArchetype(id);
   const slots = {};
   for (const [s, S] of Object.entries(A.slots)) {
     const opts = Object.entries(S.options).map(([o, v]) => `${o}${v.about ? `: ${v.about}` : ''}${v.needs ? ` (needs ${Object.entries(v.needs).map(([t, l]) => `${t} ${l.join('|')}`).join(', ')})` : ''}`);
     slots[s] = `${S.decide === 'required' ? 'REQUIRED' : 'free'}${S.repeat ? `, ${S.repeat[0]}-${S.repeat[1]} of them (a count, an option, or a list)` : ''}${S.about ? ` - ${S.about}` : ''}: ${opts.join('; ')}`;
   }
-  const params = Object.fromEntries(Object.entries(A.params).map(([p, s]) => [p, `${s.min}-${s.max} ${unitOf(A, p)}${s.about ? ` (${s.about})` : ''}`]));
+  const params = Object.fromEntries(Object.entries(A.params).map(([p, s]) => [p, `${s.min}-${s.max} ${unitOf(A, p)}${detail && s.about ? ` (${s.about})` : ''}`]));
   return {
     archetype: A.id, about: A.about, class: A.class, style: 'smooth (metres)',
-    language: `REQUIRED: ${LANGUAGE_IDS.map((l) => `${l}: ${LANGUAGES[l].about}`).join('; ')}`,
+    language: `REQUIRED: ${LANGUAGE_IDS.join('|')} (what each looks like: art_asset {action:"options"})`,
     slots, numbers: params,
-    constraints: (A.constraints || []).map((c) => `${c.id}: ${c.about}`),
+    constraints: detail ? (A.constraints || []).map((c) => `${c.id}: ${c.about}`) : (A.constraints || []).map((c) => c.id).join(', '),
+    ...(detail ? {} : { detail: `art_asset {action:"options", archetype:"${A.id}", detail:true} says what each number and constraint means` }),
     ...(A.example ? { example: { action: 'design', name: `my_${A.id}`, archetype: A.id, choices: A.example, seed: 1 } } : {}),
     next: `art_asset {action:"design", name, archetype:"${A.id}", choices:{language, <slot>:<option>, <number>:<value>}, seed}: undecided REQUIRED choices are picked by the seed and listed`,
   };

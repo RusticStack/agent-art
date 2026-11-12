@@ -24,13 +24,16 @@ function layout(P, ch) {
 function build(F, P, ch, X) {
   const { L, W, H, capT } = X;
   // the casing: a short lofted shell along z (the language's section and end corners)
-  const poly = [[-L / 2 + capT, 0], [L / 2, 0], [L / 2, H], [-L / 2 + capT, H]].map(([z, y]) => ({ p: [z, y], k: 'lang', size: 0.5 }));
+  // (plugged into a host in a styled project the end cap is drawn into the casing: one part, a groove where
+  // the cap ends: on a host the cap is a small detail the style counts; alone it stays its own accent part)
+  const oneCap = !!F.style?.styled && !!X.plugged && capT > 0, zc = oneCap ? -L / 2 : -L / 2 + capT;
+  const poly = [[zc, 0], [L / 2, 0], [L / 2, H], [zc, H]].map(([z, y]) => ({ p: [z, y], k: 'lang', size: 0.5 }));
   // the contacts stand on a flat deck free of panel breaks (the crown and the bands stay off it)
   const dz = Math.max(0.22 * L, 0.15 * L + 0.006), deck = [-dz, dz];
   // (the label band too: panel breaks stay out of it, so it stays centred)
   const keep = [...(X.plugged ? [] : [deck]), ...(ch.label === 'stripe' ? [[-0.15 * L - 0.006, 0.15 * L + 0.006]] : [])]; // the band's slice edge stays clear of the label and its bevel
-  F.housing('body', { poly, w: W, kind: 'detail', nose: 0, plan: 1, flush: X.plugged ? ['top'] : [], keep, ...(X.plugged ? {} : { flat: [deck], hold: [deck] }) });
-  if (capT > 0) {
+  F.housing('body', { poly, w: W, kind: 'detail', nose: 0, plan: 1, flush: X.plugged ? ['top'] : [], keep, grooves: oneCap ? [-L / 2 + Math.max(capT, 0.12 * L, 0.014)] : [], ...(X.plugged ? {} : { flat: [deck], hold: [deck] }) }); // (the cap groove clear of the end's own round)
+  if (capT > 0 && !oneCap) {
     const cw = 0.86 * W, chh = 0.86 * H;
     if (ch.cap === 'tab') F.block('cap', { w: cw, h: chh, d: capT, at: [0, (H - chh) / 2, -L / 2 + capT / 2], kind: 'control', tier: 'medium' });
     else F.oval('cap', { at: [0, (H - chh) / 2, -L / 2 + capT / 2], w: cw, d: capT, h: chh, scale: [1, 1], r: 0.3, kind: 'trim', tier: 'medium' });

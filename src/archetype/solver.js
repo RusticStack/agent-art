@@ -10,7 +10,11 @@
 //   reach      a, b anchors: distance in [min, max] (m)                    grip web to trigger
 //   clearance  a, b boxes: gap >= min (m; negative = overlap)              fingers between grip and cell
 //   align      a, b anchors, axis 0|1|2: |a - b| <= max (m)                sight line height
-//   fit        a (inner box) in b (outer box) on axes: smallest spare >= min (m)    magazine in its well
+//   fit        a (inner box) INSIDE b (outer box) on axes: the smallest margin from a face of a to the
+//              matching face of b, min(b.max - a.max, a.min - b.min), >= min (m; negative = it pokes
+//              out by that much)                                         magazine in its well
+//   fit_size   a's size against b's size on axes (wherever a sits): smallest spare >= min (m)   a part
+//              that must be able to go in, placed elsewhere
 //   sight      eye, target anchors, target normal (normals[target]), block:[boxes]: angle (deg) between the
 //              normal and the way to the eye <= max; 180 when a block box is in the way   screen sight line
 //   support    the centre of mass (com) over the support area (support {min:[x,z], max:[x,z]}): distance
@@ -19,7 +23,7 @@
 //   value      value(layout, params) -> number in [min, max]               any other measure
 // Layout: {anchors:{n:[x,y,z]}, boxes:{n:{min:[..], max:[..]}}, normals:{n:[x,y,z]}, com:[x,y,z], support}.
 
-export const KINDS = ['reach', 'clearance', 'align', 'fit', 'sight', 'support', 'symmetry', 'value'];
+export const KINDS = ['reach', 'clearance', 'align', 'fit', 'fit_size', 'sight', 'support', 'symmetry', 'value'];
 const EPS = 1e-6;
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -35,6 +39,13 @@ export function boxGap(A, B) {
   }
   return sep > 0 ? sep : -pen;
 }
+// (to 10 micrometres: a sub-assembly sized to its bay sits flush on a side, and the residue of its numbers
+// being snapped to 6 decimals, then placed, is not a poke out)
+const nm = (v) => Math.round(v * 1e5) / 1e5 + 0;
+/** Containment margin of box I in box O on axes: min over the axes of min(O.max - I.max, I.min - O.min) (< 0: I pokes out). */
+export function fitMargin(I, O, axes = [0, 1, 2]) { return nm(Math.min(...axes.map((k) => Math.min(O.max[k] - I.max[k], I.min[k] - O.min[k])))); }
+/** Size spare of box I against box O on axes: min over the axes of (O size - I size), wherever I sits. */
+export function fitSpare(I, O, axes = [0, 1, 2]) { return Math.min(...axes.map((k) => (O.max[k] - O.min[k]) - (I.max[k] - I.min[k]))); }
 /** Does the segment p -> q pass through box B (slab test)? */
 export function segmentHitsBox(p, q, B) {
   let t0 = 0, t1 = 1;
@@ -60,10 +71,9 @@ export function measure(c, L, P) {
     case 'reach': return { value: len(sub(need(L, 'anchors', c.a, c), need(L, 'anchors', c.b, c))), min: c.min ?? 0, max: c.max ?? Infinity, unit: 'm' };
     case 'clearance': return { value: boxGap(need(L, 'boxes', c.a, c), need(L, 'boxes', c.b, c)), min: c.min ?? 0, max: Infinity, unit: 'm' };
     case 'align': return { value: Math.abs(need(L, 'anchors', c.a, c)[c.axis] - need(L, 'anchors', c.b, c)[c.axis]), min: 0, max: c.max ?? 0.001, unit: 'm' };
-    case 'fit': {
+    case 'fit': case 'fit_size': {
       const I = need(L, 'boxes', c.a, c), O = need(L, 'boxes', c.b, c);
-      const spare = Math.min(...(c.axes || [0, 1, 2]).map((k) => (O.max[k] - O.min[k]) - (I.max[k] - I.min[k])));
-      return { value: spare, min: c.min ?? 0, max: Infinity, unit: 'm' };
+      return { value: (c.kind === 'fit' ? fitMargin : fitSpare)(I, O, c.axes), min: c.min ?? 0, max: Infinity, unit: 'm' };
     }
     case 'sight': {
       const eye = need(L, 'anchors', c.eye, c), t = need(L, 'anchors', c.target, c), n = need(L, 'normals', c.target, c);

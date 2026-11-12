@@ -38,10 +38,13 @@ function block(defaults) {
     const m = new Mesh();
     if (!a.broken && !a.holes) {
       const tile = a.tile !== false, insets = normInsets(a), bev = bevelSpec(a.bevel);
+      // (A1: a chamfer is the rim of a recess; on a raised panel it does nothing: say so in the reply)
+      const chNotes = insets.filter((s) => s.depth < 0 && s.chamfer > 0).map((s) => `inset chamfer does nothing on a raised panel (${s.face} face, depth ${s.depth} < 0): it cuts the rim of a recess (depth > 0). Fix: drop chamfer, or give the panel its own bevel as a separate part`);
+      const noted = (mm) => { if (chNotes.length) mm.notes = [...(mm.notes || []), ...chNotes]; return mm; };
       const taper = a.taper === undefined || a.taper === null ? null : [].concat(a.taper, a.taper).slice(0, 2).map((v) => num(v, 1, 'taper'));
       if (taper && insets.length) throw new Error('taper and insets cannot be combined on one box (use separate parts; bevel combines with either)');
       // P1.2: {width, segments} / "auto", and a bevel on a tapered or inset box (the number-only chamfer below stays as it was)
-      if (bev && (!bev.legacy || taper || insets.length)) return bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev });
+      if (bev && (!bev.legacy || taper || insets.length)) return noted(bevelBlock(m, a, ctx, { w, h, d, y0, ft, tile, insets, taper, bev }));
       const bevel = bev ? bev.width : 0;
       if (taper) {
         if (taper.some((v) => v < 0)) throw new Error('taper scales must be >= 0');
@@ -55,7 +58,7 @@ function block(defaults) {
       } else if (insets.length) insetBoxFaces(m, w, h, d, y0, ft, insets, ctx, tile);
       else boxFaces(m, [-w / 2, y0, -d / 2], [w / 2, y0 + h, d / 2], ft, tile);
       if (a.greeble || a.greebles) faceGreebles(m, a, ctx, w, h, d, y0, bevel);
-      return m;
+      return noted(m);
     }
     const plane = a.plane ?? (h <= d && h <= w ? 'xz' : 'xy');
     const [PW, PH, thick, edges] = plane === 'xz' ? [w, d, h, ['top', 'bottom', 'left', 'right']] : [w, h, d, ['top']];

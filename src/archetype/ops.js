@@ -5,7 +5,7 @@ import { silhouettesOfMesh } from './sameness.js';
 import { descriptorOfMesh, designDistance as descDistance } from './descriptor.js';
 import { toInternal, normStyle } from '../model/style.js';
 import { styleFor } from './style.js';
-import { boxGap } from './solver.js';
+import { boxGap, fitMargin, fitSpare } from './solver.js';
 import { getArchetype, setExampleJudge } from './index.js';
 import { runCritique } from '../asset/critique/index.js';
 import { projectOf as g1ProjectOf, resolveDef } from '../projectstyle.js';
@@ -14,6 +14,8 @@ import { projectOf as g1ProjectOf, resolveDef } from '../projectstyle.js';
 export const NEAR = 0.1;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const MAX_VARY = 8;
+/** Seeds vary tries, whatever the count (4 per sibling at the most siblings, plus 8). */
+const VARY_TRIES = 4 * MAX_VARY + 8;
 const MAX_COMPARE = 24;
 
 let SIL_OF = null, DESC_OF = null;
@@ -62,7 +64,7 @@ export function builtChecks(checks, bounds) {
   for (const c of checks || []) {
     const A = boxOf(c.a), B = boxOf(c.b);
     if (!A || !B) continue;
-    const value = c.kind === 'fit' ? Math.min(...(c.axes || [0, 1, 2]).map((k) => (B.max[k] - B.min[k]) - (A.max[k] - A.min[k]))) : boxGap(A, B);
+    const value = c.kind === 'fit' ? fitMargin(A, B, c.axes) : c.kind === 'fit_size' ? fitSpare(A, B, c.axes) : boxGap(A, B);
     out.push({ id: c.id, kind: c.kind, value: r4(value), min: c.min, ok: value >= c.min - 0.0005, about: c.about, built: [c.a, c.b].filter((x) => x.parts).map((x) => x.box) });
   }
   return out;
@@ -147,12 +149,38 @@ export function archetypeOps(I) {
     const L0 = [0, 1, 2].map((a) => Math.min(...[...lo.values()].map((l) => l[a]))), H0 = [0, 1, 2].map((a) => Math.max(...[...hi.values()].map((h) => h[a])));
     return { per, area, tris, size, extent: Math.max(...[0, 1, 2].map((a) => H0[a] - L0[a])), style: P.style };
   };
+  /** Full critique of a def in memory as its project builds it (styled) or plain: -> verdict per class. */
+  const judgeAll = (engine, def, classes) => {
+    const P = g1ProjectOf(engine, def);
+    const { archetype, ...d } = JSON.parse(JSON.stringify(def)); // eslint-disable-line no-unused-vars
+    normStyle(d);
+    const idef = toInternal(P ? resolveDef(d, P).def : d);
+    const built = I.build(engine, idef, { noUnwrap: true });
+    return classes.map((cls) => runCritique(idef, built, { class: cls, ...(P ? { projectStyle: P } : {}), budget_ms: 6000, started_at: performance.now(), build_ms: 0 }));
+  };
+  /**
+   * A step that works for a design that fails its project's detail density (your own choices kept too many
+   * small parts): the fewest of the named small parts whose removal makes every class pass, tried in
+   * memory (smallest first, up to 4). -> {parts} or null.
+   */
+  const verifiedTrim = (engine, def, A, crit) => {
+    const owners = [...new Set(crit.flatMap((c) => c.issues.filter((i) => i.measure?.kind === 'noise').flatMap((i) => i.parts || [])))];
+    if (!owners.length) return null;
+    const B = modelPartBounds(engine, def.name), size = (n) => (B[n] ? Math.max(...[0, 1, 2].map((k) => B[n].max[k] - B[n].min[k])) : Infinity);
+    const order = owners.filter((n) => def.parts.some((p) => p.name === n)).sort((a, b) => size(a) - size(b) || (a < b ? -1 : 1));
+    for (let k = 1; k <= Math.min(4, order.length); k++) {
+      const drop = new Set(order.slice(0, k));
+      const res = judgeAll(engine, { ...def, parts: def.parts.filter((p) => !drop.has(p.name)) }, A.classes);
+      if (res.every((r) => r.verdict === 'pass')) return { parts: [...drop] };
+    }
+    return null;
+  };
   /** Parts a fit may leave out, in order (small surface details only; never a form, a grip, a trigger, a screen). */
   const DROPPABLE = [/bolt|fastener/, /_key\d*(_|$)|^key/, /light|lamp|led/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/];
   const roleOf = (p) => (typeof p.color === 'string' && p.color.startsWith('@') ? p.color.slice(1) : null);
   /** One round of the fit: a new fit, or null when the design keeps every limit. */
   const fitRound = (def, ev, fit0, A) => {
-    const fit = { paint: { ...fit0.paint }, drop: [...fit0.drop], ...(fit0.lod ? { lod: fit0.lod } : {}) };
+    const fit = { paint: { ...fit0.paint }, drop: [...fit0.drop], ...(fit0.lod ? { lod: fit0.lod } : {}), ...(fit0.swap ? { swap: { ...fit0.swap } } : {}) };
     const st = ev.style, classes = Object.keys(ev.per);
     const parts = def.parts.filter((p) => ev.area.has(p.name));
     const total = parts.reduce((s, p) => s + ev.area.get(p.name), 0) || 1;
@@ -182,13 +210,17 @@ export function archetypeOps(I) {
     const target = Math.min(amax * 0.6, Math.max(amin * 2, (amin + amax) / 3));
     for (let k = 0; k < 4 && share('accent') < amin * 1.2; k++) {
       const need = target - share('accent');
-      const cand = parts.filter((q) => !['accent', 'base', ...KEEP].includes(role(q)) && !fit.drop.includes(q.name) && ev.area.get(q.name) / total <= amax * 0.7 - share('accent'))
+      // (a part well inside the range first; with none, any that keeps the accent at most at the top of it)
+      const room = (k) => parts.filter((q) => !['accent', 'base', ...KEEP].includes(role(q)) && !fit.drop.includes(q.name) && ev.area.get(q.name) / total <= amax * k - share('accent'));
+      const cand = (room(0.7).length ? room(0.7) : room(0.98))
         .sort((a, b) => Math.abs(ev.area.get(a.name) / total - need) - Math.abs(ev.area.get(b.name) / total - need) || (a.name < b.name ? -1 : 1))[0];
       if (!cand) break;
       repaint(cand, 'accent');
     }
     for (const p of parts.filter((q) => role(q) === 'accent').sort((a, b) => ev.area.get(b.name) - ev.area.get(a.name))) {
       if (share('accent') <= amax * 0.8) break;
+      // (never the accent that keeps the share in range: inside the top fifth of it beats none at all)
+      if (share('accent') <= amax && share('accent') - ev.area.get(p.name) / total < amin) continue;
       repaint(p, 'secondary');
     }
     // 3b. more materials (draw calls) than the class budget: the smallest detail role takes its neighbour's
@@ -207,7 +239,8 @@ export function archetypeOps(I) {
     const M = ev.extent;
     let overDetails = 0, overTris = 0;
     for (const { m } of Object.values(ev.per)) {
-      if (m.detail_limit !== undefined && m.per_m2 > 0) overDetails = Math.max(overDetails, m.details - Math.floor(0.9 * m.detail_limit * m.details / m.per_m2));
+      // (the style check passes at or under the limit, or with 3 small details or fewer: whichever is more)
+      if (m.detail_limit !== undefined && m.per_m2 > 0) overDetails = Math.max(overDetails, m.details - Math.max(3, Math.floor(0.98 * m.detail_limit * m.details / m.per_m2)));
       if (m.triangle_budget) overTris = Math.max(overTris, m.triangles - Math.floor(0.95 * m.triangle_budget));
     }
     if (overDetails > 0 || overTris > 0) {
@@ -215,14 +248,27 @@ export function archetypeOps(I) {
       const cands = parts.filter((p) => order(p) >= 0 && !fit.drop.includes(p.name)).sort((a, b) => order(a) - order(b) || (ev.size.get(a.name) - ev.size.get(b.name)) || (a.name < b.name ? -1 : 1));
       for (const p of cands) {
         if (overDetails <= 0 && overTris <= 0) break;
-        const small = ev.size.get(p.name) < 0.15 * M;
+        // (copies: an arrayed or mirrored detail counts each copy; its own size is a copy's, not the row's)
+        const copies = (p.array?.count > 1 ? p.array.count : 1) * (p.mirror ? 2 : 1);
+        const small = copies > 1 || ev.size.get(p.name) < 0.15 * M;
         if (overDetails > 0 && !small && overTris <= 0) continue;
         fit.drop.push(p.name); changed = true;
-        if (small) overDetails -= p.mirror ? 2 : 1;
-        overTris -= (ev.tris.get(p.name) || 0) * (p.mirror ? 2 : 1);
+        if (small) overDetails -= copies;
+        overTris -= ev.tris.get(p.name) || 0;
+      }
+      // still too many small details with every droppable one gone: a calm swap of a SEED pick (A.calm: fewer,
+      // larger parts, e.g. four feet -> two runners); the agent's own choices are never swapped
+      if (overDetails > 0 && A?.calm) {
+        const rec = def.archetype || {};
+        for (const [slot, alts] of Object.entries(A.calm)) {
+          const cur = rec.resolved?.slots?.[slot];
+          if (rec.choices?.[slot] !== undefined || fit.swap?.[slot] || typeof cur !== 'string' || !alts[cur]) continue;
+          fit.swap = { ...(fit.swap || {}), [slot]: alts[cur] }; changed = true;
+          break;
+        }
       }
       // still over the triangle budget: fewer bevel segments (within the project bevel), then fewer sides
-      if (overTris > 0 && (fit.lod ?? 0) < 2) { fit.lod = (fit.lod ?? 0) + 1; changed = true; }
+      if (overTris > 0 && (fit.lod ?? 0) < 3) { fit.lod = (fit.lod ?? 0) + 1; changed = true; }
     }
     return changed ? fit : null;
   };
@@ -240,7 +286,7 @@ export function archetypeOps(I) {
       fit = next;
       out = designModel({ ...args, fit });
     }
-    if (fit.drop.length || Object.keys(fit.paint).length || fit.lod) out.report.fit = fit;
+    if (fit.drop.length || Object.keys(fit.paint).length || fit.lod || Object.keys(fit.swap || {}).length) out.report.fit = fit;
     return out;
   };
   /** The project a design belongs to (its style shapes the design: styleFor in style.js). */
@@ -298,12 +344,18 @@ export function archetypeOps(I) {
     ...(report.adjusted || []).map((x) => (x.slot ? `${x.slot} ${x.from} -> ${x.to} (${x.for})` : `the seed's numbers re-drawn, retry ${x.redraw} (${x.for})`)),
     ...report.moved.map((m) => `${m.param} ${m.from} -> ${m.to}${m.unit && m.unit !== 'count' ? ` ${m.unit}` : ''} (${m.for})`),
   ].join('; ');
-  const summaryOf = (def) => def.parts.map((p) => p.name);
+  // the part names grouped by assembly (the name before its first _: module3_handle -> module3), each group one
+  // string; an arrayed part shows its copies (bolt (x6): one part, one name to edit)
+  const summaryOf = (def) => {
+    const G = {};
+    for (const p of def.parts) (G[p.name.split('_')[0]] ||= []).push(p.array?.count > 1 ? `${p.name} (x${p.array.count})` : p.name);
+    return Object.fromEntries(Object.entries(G).map(([k, v]) => [k, v.join(', ')]));
+  };
   const show = (v) => (Array.isArray(v) ? (v.length ? `[${v.join(',')}]` : 'none') : v);
 
   return {
-    /** art_asset options {archetype?} */
-    asset_options(a) { return optionsOf(a.archetype); },
+    /** art_asset options {archetype?, detail?} */
+    asset_options(a) { return optionsOf(a.archetype, a.detail === true); },
 
     /** art_asset design {name, archetype, choices?, seed?, strict?, palette?, style?, replace?} */
     asset_design(a, source) {
@@ -312,6 +364,7 @@ export function archetypeOps(I) {
       const existing = guard(this, a.name, a.replace, 'design');
       let A0 = null;
       try { A0 = getArchetype(a.archetype); } catch { A0 = null; } // an unknown id fails in designModel with the list
+      if (A0?.plug && A0.standalone === false) throw new Error(`design: ${A0.id} is a sub-assembly (it plugs into a ${A0.plug.type} socket) and is not designed alone. Choose it in its host's slot (art_asset {action:"options"} lists the archetypes)`);
       if (A0) judgeExample(this, A0);
       const { def, report } = designFitted(this, { archetype: a.archetype, choices: a.choices, seed: a.seed, strict: a.strict, palette: a.palette, name: a.name, project: projectOf(this, a) });
       const made = make(this, def, source, `design ${report.archetype}`, existing);
@@ -341,12 +394,18 @@ export function archetypeOps(I) {
       if (seedPicked.length) reply.seed_picked = seedPicked.join('; ');
       const adj = adjustedText(report);
       if (adj) reply.adjusted = adj;
-      if (report.fit) reply.fit = `fitted to the project style: ${[...Object.entries(report.fit.paint).map(([p, r]) => `${p} @${r}`), ...(report.fit.drop.length ? [`left out ${report.fit.drop.join(', ')}`] : []), ...(report.fit.lod ? [`lighter (level ${report.fit.lod}: fewer bevel segments${report.fit.lod > 1 ? ' and sides' : ''})`] : [])].join('; ')}`;
+      if (report.fit) reply.fit = `fitted to the project style: ${[...Object.entries(report.fit.paint).map(([p, r]) => `${p} @${r}`), ...Object.entries(report.fit.swap || {}).map(([s, o]) => `${s} ${o} (the seed's ${s} swapped for fewer, larger parts)`), ...(report.fit.drop.length ? [`left out ${report.fit.drop.join(', ')}`] : []), ...(report.fit.lod ? [`lighter (level ${report.fit.lod}: fewer bevel segments${report.fit.lod > 2 ? ', sides and loft rings' : report.fit.lod > 1 ? ' and sides' : ''})`] : [])].join('; ')}`;
       if (a.palette && a.project && def.livery === undefined) reply.palette = 'not used: the project style colours the roles (art_project update {style} changes them)';
       if (near && near.distance < NEAR) reply.sameness = `within ${near.distance} of your previous design "${near.model}" (design distance 0..1; under ${NEAR} is the same design): change a slot, or vary {name:"${near.model}"} keeps a family deliberately`;
       else if (near) reply.nearest = `${near.model} at distance ${near.distance}`;
       if (made.replaced) reply.replaced = existing.edits ? `yes (replace:true; hand edits dropped: ${existing.edits.text})` : true;
       reply.next = `art_model preview {name:"${a.name}", renderer:"three"}; edit parts by name with art_model update {name:"${a.name}", set:{<part>:{..}}}; art_asset {action:"vary", name:"${a.name}", keep:[..]} makes siblings`;
+      // a styled design that still fails (its detail density): a step that works, tried before it is shown
+      if (made.critique.verdict !== 'pass' && made.def.project) {
+        const A = getArchetype(report.archetype), crit = judgeAll(this, made.def, A.classes);
+        const t = crit.some((c) => c.issues.some((i) => i.measure?.kind === 'noise')) ? verifiedTrim(this, made.def, A, crit) : null;
+        if (t) reply.next = `art_model {action:"update", name:"${a.name}", remove:${JSON.stringify(t.parts)}} removes ${t.parts.join(', ')}: the small details your choices add over the project style's detail limit (tried: every class then passes). Or design again with fewer small options.`;
+      }
       return reply;
     },
 
@@ -371,10 +430,12 @@ export function archetypeOps(I) {
         const n = `${a.name}_v${k}`, x = at(this, n);
         if (!x || (a.replace && x.designed && !x.edits)) names.push(n);
       }
-      // 2. design all in memory; seeds that cannot be met are skipped (next seed), and named
+      // 2. design all in memory; seeds that cannot be met are skipped (next seed), and named. The seed
+      // search has one budget whatever the count (count 2 searches as far as count 8: the same seeds give
+      // the same siblings)
       const plans = [], skipped = [];
       let seed = base;
-      for (let tries = 0; plans.length < count && tries < count * 4 + 8; tries++) {
+      for (let tries = 0; plans.length < count && tries < VARY_TRIES; tries++) {
         seed++;
         try { plans.push({ seed, ...designFitted(this, { archetype: recipe.id, choices: kept.choices, seed, palette: kept.palette, name: names[plans.length], project: projectOf(this, src) }) }); }
         catch (e) { skipped.push(`seed ${seed}: ${e.message.replace(/^design [a-z_]+: /, '').split('. Fix:')[0]}`); }
@@ -391,21 +452,29 @@ export function archetypeOps(I) {
         }
         if (edits.text && !edits.parts.length) notCarried.push(edits.text);
       }
-      // 4. write; a failure removes what this call made
+      // 4. write; a failure removes what this call made and puts back a sibling it replaced (replace:true)
       const out = [], made = [];
       try {
         for (const p of plans) {
           const ex = at(this, p.def.name);
+          const prev = ex ? JSON.parse(JSON.stringify(I.getModel(this, p.def.name))) : null;
+          const w = { name: p.def.name, fresh: !ex, prev, def: null };
+          made.push(w); // (before the write: a write that fails half way is undone too)
           const m = make(this, p.def, source, `vary ${a.name}`, ex);
-          made.push({ def: m.def, fresh: !ex });
+          w.def = m.def;
           const report = p.report;
           const changed = Object.keys(report.slots).filter((s) => JSON.stringify(report.slots[s]) !== JSON.stringify(recipe.resolved.slots[s])).map((s) => `${s} ${show(report.slots[s])}`);
           if (report.language !== recipe.language) changed.unshift(`language ${report.language}`);
           out.push({ model: p.def.name, seed: p.seed, changed: changed.join('; ') || 'proportions only', critique: `${m.critique.score} ${m.critique.verdict}`, distance_to_source: r3(designDistance(this, src, m.def)) });
         }
       } catch (e) {
-        for (const m of made) if (m.fresh) { try { this.run('model_delete', { name: m.def.name }, source); } catch { /* keep going */ } }
-        throw new Error(`vary: writing sibling ${made.length + 1} of ${plans.length} failed (${e.message}); the siblings this call made were removed`);
+        const back = [];
+        for (const m of made) {
+          try {
+            if (m.fresh) { if (at(this, m.name)) this.run('model_delete', { name: m.name }, source); } else { I.saveModel(this, m.prev, source, `vary ${a.name}: restored`); back.push(m.name); }
+          } catch { /* keep going */ }
+        }
+        throw new Error(`vary: writing sibling ${made.length} of ${plans.length} failed (${e.message}); the siblings this call made were removed${back.length ? `, the ones it replaced restored (${back.join(', ')})` : ''}`);
       }
       let minPair = null;
       const all = [src, ...made.map((m) => m.def)];

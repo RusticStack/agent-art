@@ -14,6 +14,11 @@
 //   layout(P, ch) -> {anchors, boxes, normals, com, support, sockets?, ...anything build needs},
 //   build(F, P, ch, L) -> void (adds parts and sockets through the form kit F, forms.js),
 //   plug?: {type, anchor, look, up}  (a sub-assembly: how it plugs into a host socket, subs.js),
+//   calm?: {<slot>: {<option>: <option>}}  (swaps the style fit may make to a SEED pick when a styled project's
+//                                     detail limit needs fewer, larger parts: rack feet -> skids; an agent's
+//                                     own choice is never swapped, the reply's fit names each swap)
+//   standalone?: false               (a sub-assembly that is only ever part of another design: not listed
+//                                     by options as a choice of its own, and design refuses it alone)
 //   example: {choices} (shown by options; must design)
 // })
 // Slot order matters: the first free slots get the seed's most visible variation (silhouette first).

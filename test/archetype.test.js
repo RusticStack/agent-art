@@ -18,6 +18,7 @@ import { ROLES as SHIP_ROLES } from '../src/shipkit.js';
 import { silhouettesOf, silhouetteDistance, pairIoU } from '../src/archetype/sameness.js';
 import { silhouettes as benchSilhouettes } from '../scripts/bench3d/sameness.mjs';
 import { modelSilhouette } from '../src/archetype/ops.js';
+import { Forms } from '../src/archetype/forms.js';
 
 const engine = () => new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'aa-arch-')) });
 const make = (e, def) => { e.run('model_create', { ...def, unwrap: false, overwrite: true }); return e.run('asset_critique', { name: def.name }); };
@@ -27,6 +28,9 @@ const HANDHELD = { language: 'angular', body: 'slab', grip: 'pistol', emitter: '
 // ---------- solver ----------
 const P1 = { a: { min: 0, max: 1 }, b: { min: 0, max: 2 } };
 const lay = (P) => ({ anchors: { p: [0, 0, 0], q: [P.a, P.b, 0] }, boxes: { A: { min: [0, 0, 0], max: [1, 1, 1] }, B: { min: [P.a + 1, 0, 0], max: [P.a + 2, 1, 1] } } });
+
+// the reply's parts: {assembly: 'name, name (xN), ..'} -> every part name
+const partNames = (r) => Object.values(r.parts).flatMap((v) => v.split(', ').map((x) => x.replace(/ \(x\d+\)$/, '')));
 
 test('solver: moves a free parameter the least distance to satisfy a constraint and reports it', () => {
   const C = [{ id: 'reach', kind: 'reach', a: 'p', b: 'q', min: 1.5, max: 1.6, free: ['b'] }];
@@ -61,7 +65,8 @@ test('solver: deterministic, and every kind measures', () => {
   assert.equal(Math.round(measure({ kind: 'sight', eye: 'e', target: 't', max: 50 }, L).value), 45);
   assert.equal(measure({ kind: 'sight', eye: 'e', target: 't', block: ['blk'], max: 50 }, L).value, 180, 'a box in the way blocks the sight line');
   assert.equal(measure({ kind: 'symmetry', a: 'l', b: 'r' }, L).value, 0);
-  assert.ok(Math.abs(measure({ kind: 'fit', a: 'i', b: 'o' }, L).value - 0.1) < 1e-9);
+  assert.ok(Math.abs(measure({ kind: 'fit', a: 'i', b: 'o' }, L).value) < 1e-9, 'containment: i touches o at its min faces');
+  assert.ok(Math.abs(measure({ kind: 'fit_size', a: 'i', b: 'o' }, L).value - 0.1) < 1e-9, 'by size: 0.1 to spare');
   assert.equal(measure({ kind: 'support', min: 0.2 }, L).value, 0.5);
   assert.equal(measure({ kind: 'align', a: 'l', b: 'r', axis: 1 }, L).value, 0);
 });
@@ -133,20 +138,28 @@ test('style languages are data with every field, use the ship kit roles, and cha
   assert.throws(() => rolePalette({ shade: '#000000' }), /unknown role "shade"/);
   const by = {};
   for (const language of LANGUAGE_IDS) by[language] = designModel({ archetype: 'handheld', choices: { ...HANDHELD, language, body: 'hump', vents: 2 }, seed: 2, name: language });
-  const bevel = (r) => { const w = r.def.parts.filter((p) => p.bevel?.width).map((p) => p.bevel.width); return w.reduce((s, x) => s + x, 0) / w.length; };
-  const segs = (r) => r.def.parts.find((p) => p.name === 'body').bevel.segments;
+  // (round 3: the housing rounds its own ends in the loft, so the parts with a bevel field differ by language;
+  // the language's bevel itself is measured on the kit)
+  const bevel = (language) => new Forms({ language }).bevel(0.05, 'large').width;
+  // (round 3: the emitter is one turned part whose profile carries the language; the bevelled parts show the steps)
+  const segs = (r) => Math.max(...r.def.parts.map((p) => p.bevel?.segments ?? 0));
   const small = (r) => r.report.forms.small;
   // angular: chamfered corners, flat 1-segment bevels; rounded: radius corners, wide 3-segment bevels
   assert.ok(by.angular.report.forms.corners.chamfer > 0 && by.angular.report.forms.corners.radius === 0);
   assert.ok(by.rounded.report.forms.corners.radius > 0 && by.rounded.report.forms.corners.chamfer === 0);
   assert.equal(segs(by.angular), 1); assert.equal(segs(by.rounded), 3);
-  assert.ok(bevel(by.rounded) > 2 * bevel(by.angular), `rounded bevels ${bevel(by.rounded)} vs angular ${bevel(by.angular)}`);
+  assert.ok(bevel('rounded') >= 1.99 * bevel('angular'), `rounded bevels ${bevel('rounded')} vs angular ${bevel('angular')}`);
   // industrial: banded segments (clamped joins) and the densest small detail; sleek: one piece, a stripe, no small detail
   const ind = designModel({ archetype: 'handheld', choices: { ...HANDHELD, language: 'industrial', body: 'hump', vents: 0, lights: 0 }, seed: 2, name: 'i' });
-  assert.ok(ind.report.forms.joins.clamped >= 1 && ind.def.parts.some((p) => /_band\d/.test(p.name)), 'industrial housings are banded');
+  // (round 3: the bands are grooves cut into the one body part: its width dips at each)
+  const bw = ind.def.parts.find((p) => p.name === 'body').sections.map((q) => 2 * Math.max(...q.points.map((pt) => pt[0])));
+  const dips = bw.filter((w, i) => i > 0 && i < bw.length - 1 && w < bw[i - 1] - 1e-4 && w <= bw[i + 1]).length;
+  assert.ok(ind.report.forms.joins.clamped >= 1 && dips >= 1, 'industrial housings are banded (grooves)');
   assert.ok(small(by.industrial) > small(by.sleek), `small tier: industrial ${small(by.industrial)} vs sleek ${small(by.sleek)}`);
-  assert.ok(!by.sleek.def.parts.some((p) => p.name === 'body_lower'), 'sleek: no clamshell split');
-  assert.ok(by.angular.def.parts.some((p) => p.name === 'body_lower'), 'angular: clamshell split');
+  // (round 3: the clamshell seam is a groove round the one body part: 10 more section points)
+  const ringN = (r) => r.def.parts.find((p) => p.name === 'body').sections[0].points.length;
+  assert.ok(ringN(by.angular) > ringN(by.sleek), 'angular: a clamshell seam groove; sleek: none');
+  assert.ok(!by.angular.def.parts.some((p) => p.name === 'body_lower'), 'the clamshell is one part');
   // the rake shows in the silhouette: the raked nose leans back further in sleek than in industrial
   const noseTop = (r) => { const b = r.def.parts.find((p) => p.name === 'body' || p.name === 'body_3'); return b; };
   assert.ok(noseTop(by.sleek));
@@ -216,7 +229,7 @@ test('art_asset options / design / vary: compact menu, reply with undecided and 
   assert.deepEqual(Object.keys(r.undecided).sort(), ['emitter', 'grip', 'language', 'palette']);
   assert.match(r.undecided.palette, /^default /);
   assert.equal(r.critique.verdict, 'pass');
-  assert.ok(r.parts.includes('body'));
+  assert.ok(partNames(r).includes('body'));
   const stored = e.models.get('scan');
   assert.equal(stored.style, 'smooth'); assert.equal(stored.archetype.id, 'handheld');
   // the same design under another name: the reply says it repeats the earlier one

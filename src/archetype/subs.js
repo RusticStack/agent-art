@@ -64,7 +64,7 @@ export function placeSubs(A, P, ch, X, state, getArchetype) {
     X.boxes = X.boxes || {}; X.anchors = X.anchors || {};
     for (const [k, b] of Object.entries(SL.boxes || {})) X.boxes[`${slot}.${k}`] = boxOf(R, at, b);
     for (const [k, p] of Object.entries(SL.anchors || {})) X.anchors[`${slot}.${k}`] = apply(R, p).map((v, i) => v + at[i]);
-    X.subs[slot] = { A: B, ch: st.ch, P: SP, L: SL, at, R, driven: Object.keys(driven).filter((k) => B.params[k]) };
+    X.subs[slot] = { A: B, ch: st.ch, P: SP, L: SL, at, R, socket, box: Object.values(SL.boxes || {}).map((b) => boxOf(R, at, b)).reduce((u, b) => (u ? { min: u.min.map((v, k) => Math.min(v, b.min[k])), max: u.max.map((v, k) => Math.max(v, b.max[k])) } : b), null), driven: Object.keys(driven).filter((k) => B.params[k]) };
   }
   return X;
 }

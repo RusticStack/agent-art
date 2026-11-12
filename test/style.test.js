@@ -1343,13 +1343,13 @@ test('style switch keeps the real size of placed models in other units (pixel pa
 test('A1 archetype numbers are metres: a 0.24 m handheld and a 1.2 m rack measure that in the stored model', () => {
   assert.deepEqual(ACTION_ARGS.asset_design.self, ['choices']);
   const e = engine();
-  const h = e.run('asset_design', { name: 'h', archetype: 'handheld', choices: { language: 'industrial', body: 'slab', grip: 'inline', emitter: 'lens', length: 0.24, emitter_len: 0.1 }, seed: 1 });
+  const h = e.run('asset_design', { name: 'h', archetype: 'handheld', choices: { language: 'industrial', body: 'slab', grip: 'inline', emitter: 'lens', length: 0.24, emitter_len: 0.2 }, seed: 1 });
   assert.equal(h.units, 'metres');
   const def = e.models.get('h');
   assert.equal(def.style, 'smooth');
   const body = def.parts.find((p) => p.name === 'body' || p.name === 'body_2');
-  // the body is lofted along z in pieces (plane xy: each piece spans at.z +- d / 2)
-  const zs = def.parts.filter((p) => p.type === 'shape' && p.plane === 'xy' && /^body/.test(p.name)).flatMap((p) => [p.at[2] - p.d / 2, p.at[2] + p.d / 2]);
+  // the body is one loft v2 along z (it spans at.z +- length / 2)
+  const zs = def.parts.filter((p) => p.type === 'loft' && /^body/.test(p.name)).flatMap((p) => [p.at[2] - p.length / 2, p.at[2] + p.length / 2]);
   assert.ok(Math.abs(Math.max(...zs) - Math.min(...zs) - 0.24) < 1e-6, `body length ${Math.max(...zs) - Math.min(...zs)} m`);
   assert.ok(body);
   e.run('asset_design', { name: 'r', archetype: 'equipment_rack', choices: { language: 'angular', height: 1.2, top: 'open' }, seed: 1 });
