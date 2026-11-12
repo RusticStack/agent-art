@@ -1,5 +1,41 @@
 # V3b: blueprint hulls, compare, one proof ship, weak-model trial
 
+## Handover (context limit reached; the TARGET LOOK rework is NOT started)
+
+The owner's verdict on the Skua sheet was "still very far ... trying to do it way too much low poly". A new
+TARGET LOOK section in the spec and 11 target images (`low-poly-reference/`, read-only) override the triangle
+guide. That rework was not started in this branch. What the next agent should do, based on what I learned:
+1. **No triangle cap (150k-600k).** Raise the layer detail: `layers:{step:0.1}` and a finer skin (`voxel` 0.03,
+   `max_error` 0.003). Contouring cost grows as 1/voxel^2: about 80 s at 0.03 m. The `sculpt` cache keeps
+   rebuilds cheap within one process.
+2. **Panels, steps, vents, intakes, nozzles and the canopy frame must be bevelled geometry, not texture.**
+   - Projected layers (`src/model/hulllayers.js`) are flat-topped slabs with vertical walls. They need a chamfered
+     rim: offset the top loop inward by `bevel` before projecting, and add the bevel band.
+   - They also need a height per path that reads at distance (0.05-0.3 m).
+   - "cut" layers must sink. Option A: turn cut paths into sculpt `prism` cuts with a small blend (a real recess with
+     filleted rims). Option B: inset the skin faces.
+   - Use W3's `linework` only for the finest lines.
+3. **Deliberately faceted curved skins with flat shading.**
+   - The loft path is already a set of facets: `around` sets the facet count. Add a per-part `normals:"flat"`
+     option in the loft / sculpt emitters. They now force `nm:"source"`, so a part's `normals` setting is ignored
+     for them. That is the one-line fix to make next.
+4. **PBR with subtle wear, crisp high-res decals.** Not started. The hull uses plain colours per role plus a
+   `material {metal, rough}`.
+5. **Presentation as a general preview option.**
+   - The current beauty shot is an `env` override (`BEAUTY_ENV` in `skua.mjs`: dark sky dome for reflections, sun
+     shadow, bloom) on a platform. It works through the existing preview `env`, but it is not a named preset.
+   - Add a `hangar` preset in both `src/preview3/envpresets.js` and `packages/three/src/envpresets.js`, with tests,
+     and an AO + contact-shadow check, so the three.js runtime gets it too.
+6. **Side by side.** Compare with `white-fighter-hangar-lowpoly.jpg` OUTSIDE the repo
+   (`C:/dev-overflow/claude-tmp/v3b/side-by-side/`), then the weak-model trial again (`trial/brief.md`, `at.mjs`).
+
+How far the Skua is from that look (my estimate before any rework): the silhouette and layout are there, but the
+surface is the opposite of the target:
+- big smooth faces with thin painted-looking plates, where the target has dense bevelled geometry;
+- matte single-colour roles, where the target has PBR with wear and crisp decals.
+
+About 2-3/10 against the target images.
+
 Branch `wp/V3b-hero-ships` (from `wp/V3-hero-ships`, merged `next/3d` and `wp/W3-hero-weapons`).
 Method: `C:/dev-overflow/claude-tmp/briefs/blueprint-spec.md` (design in 2D, build from the drawing, compare).
 Scope after the owner's cut: `compare`, `build_hull` with sections, one proof asset, the weak-model trial.
@@ -66,7 +102,20 @@ model name (now accepted); the blueprint action creates the model (help says: th
 outline does not shape the hull (said); crease lines need equal crease counts (said); the layers count (now "placed
 of tried").
 
-**Sonnet:** see section 5 (filled in when it finished).
+**Sonnet:** 21 tool calls, 7 failed (blueprint action given a file path; create on an existing name; a class name;
+preview yaw / pitch; `blueprint {name}` before storing; 2 calls hit a syntax error in `bpread.js` while I was editing
+it during the trial: my fault, not the tool's design). 26.9 k request / 41.7 k reply characters. 103 paths (14 hull
+ids in three views, 41 layer paths). IoU side 0.985, top 0.999, front 0.963. 26.3 k triangles. Images:
+`trial/sonnet-*.jpg`. Its own rating 7/10; mine 4/10: a clean, readable shuttle with a sectioned body, plates, seams
+and glow strips; the pods are hexagonal boxes, the cockpit coarse, the recess panels ragged at their edges.
+Help problems it reported: no create example (added to the help); the blueprint action does not take a file path
+(W3's op: reported, not changed); preview options are only in the 3d help; crease lines need every station to use pts
+with the same crease count (said); compare counts plates on silhouette edges (said); the sheet draws underside paths
+over the top view (W3's sheet).
+
+**What the trial says about the foundation:** both weak models reached IoU >= 0.95 in every view within the budget,
+so build_hull + sections + compare are usable without source code. Neither came near reference density (38 and 103
+paths against 401 in the proof), so the next lever is stamps and a richer layer vocabulary, not more hull options.
 
 ## 4. Fresh-eyes verdict (Sonnet, given only the beauty render and two reference renders)
 
