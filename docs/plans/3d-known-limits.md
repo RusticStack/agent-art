@@ -8,13 +8,13 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| L1 | Every side-view path builds a constant-thickness slab; only the rim can be bevelled. No chamfered tops, tapers or shaped cross-sections. | in progress (wp/W3d-volume-tools) |
-| L2 | Small parts need their depth worked out by hand; no "sit on this part's face" placement. | in progress (wp/W3d-volume-tools) |
-| L3 | A cut window only shows inner parts if its depth is set past them by hand. | in progress (wp/W3d-volume-tools) |
-| L4 | Decals only land on flat faces, not on revolved, rounded or chamfered ones. | in progress (wp/W3d-volume-tools) |
-| L5 | Each decal gets its own texture and material; no shared decal atlas. | in progress (wp/W3d-volume-tools) |
-| L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | in progress (wp/W3d-volume-tools) |
-| L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | in progress (wp/W3d-volume-tools) |
+| L1 | Every side-view path builds a constant-thickness slab; only the rim can be bevelled. No chamfered tops, tapers or shaped cross-sections. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L2 | Small parts need their depth worked out by hand; no "sit on this part's face" placement. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L3 | A cut window only shows inner parts if its depth is set past them by hand. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L4 | Decals only land on flat faces, not on revolved, rounded or chamfered ones. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L5 | Each decal gets its own texture and material; no shared decal atlas. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L6 | Wear is tiling noise plus a bevel tint; nothing follows edges or recesses. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
+| L7 | The hand-off of a drawing-built model to the first-person view is documented but has not been run end to end. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | L8 | A part placed on a sloped face sits flat at the deepest point under it; it is not tilted to the slope. | open |
 | L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
 | L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | open |
@@ -35,7 +35,7 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| D1 | Image tracing cannot separate a dark object from a dark backdrop and returns a merged blob without warning. | in progress (wp/W3d-volume-tools) |
+| D1 | Image tracing cannot separate a dark object from a dark backdrop and returns a merged blob without warning. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |
 | D2 | Image tracing does not handle perspective photos. | open |
 | D3 | Image tracing does not find inner edges or split one outline into masses. | in progress (wp/V3d-hull-detail) |
 | D4 | Comparison scores silhouettes only: no inner-line score, no perspective image with a fitted camera, weak auto-fit on photos. | in progress (wp/V3d-hull-detail) |
