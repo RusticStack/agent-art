@@ -1,5 +1,47 @@
 # W3 gaps, ops and handover
 
+## HANDOVER W3d (read first; branch wp/W3d-volume-tools from wp/W3c-blueprint-tools, wp/V3c-target-look merged)
+
+Tools only (no target recreation). Tests: test/w3d-volume.test.js (neutral shapes). Help: art_help 3d section
+blueprint (VOLUMES, PLACEMENT, decals, wear, material library, from_image) and the materials topic.
+Done, closing the W3c gap list:
+- A. Shaped cross-sections (gap 1): path `profile` (presets chamfer, chamfer_top, chamfer_bottom, wedge, crowned,
+  hex, octagon, d; per-edge sizes top / bottom / front / back as m or {w, h, n}; per-face d0 / d1 overrides or
+  false; explicit stations [[f, inset]]), `taper:[s_back, s_front]`, `intersect:"top"|"front"` (same id in that
+  view trims the part by the robust boolean; that path needs no depth and is not built on its own). Built as part
+  type bp_shape (src/model/bpshapemesh.js; profile maths and blueprint side in src/model/bpshape.js): station loops
+  with edge-wise insets lofted and capped, closed, flat facets (shade:"smooth" for sleek). Plain paths unchanged.
+- B. Placement (gaps 5, 6): `on:"<host>"` + side "+"|"-"|"both" + proud / sunk on the host's actual face (slab,
+  steps, profile, taper, revolve); stamp instances take on / side / sunk (whole stamp moved, layering kept);
+  cut `through_to:"<inner id>"` (window down to that part's face, not cutting it), pocket + through_to.
+  Cuts and pockets now leave the cut part's colour on their walls (darker with cavity wear), not default grey.
+- D. Wear by form (gap 4): material role keys edges / cavity / streaks (src/model/wearform.js: faces classified by
+  convex / concave creases, scale free; plate, bp_shape and revolve parts). Shared material library
+  src/model/matlib.js (painted_metal, bare_metal, polymer, rubber, glass, emissive, anodised; libMaterial,
+  libPart for other packages); blueprint material:"bare_metal" or role {lib, ..overrides}.
+- C. Decals (gaps 3, 7): on revolved / profiled / tapered hosts a decal is a grid projected along the view axis
+  (relief heights, lifted by the chord sag); linework {atlas:true} packs every decal of a view into one
+  power-of-two texture (one material; separate glow atlas), one part per moving group.
+- E. from_image (gap 2): box:[x0,y0,x1,y1] + seed:[x,y] px + tolerance + edge: backdrop fitted as a quadratic
+  colour field outside the box (vignettes and gradients), Sobel edges, seed component, pinholes filled, real holes
+  kept (src/model/bptrace.js). Every trace returns reliable / solid / border / contrast; an unreliable box / seed
+  trace is not stored (force:true stores it) and the reply says perspective photos are out of scope.
+- F. art_fp sweep with a blueprint-built shaped handheld via the documented wrapper: works (grip anchored on one
+  pixel in every cell). What broke: the help showed sockets as bare names; fixed the help ({grip:{at:[..]}}) and the
+  socket error now gives the fix (src/modelrig.js, one line).
+Cannot do / remaining gaps (next tool round):
+1. A part on a sloped face sits flat at the deepest point under it (not tilted to the slope).
+2. Profile insets are per edge direction of the drawing; a part whose top edge is curved gets a uniform-direction
+   chamfer, not one normal to the local edge on strongly curved outlines; big insets on narrow outlines are eased
+   (the reply notes it).
+3. intersect uses the robust boolean (crisp, exact) but costs time on parts with many points; taper is linear only.
+4. Decals project along the view axis only: no wrap past the silhouette (bands round a tube need two decals or
+   the other view); no decals across several parts in one piece.
+5. Cavity wear is per face (a whole pocket floor darkens), not a gradient toward the corner; true AO stays the
+   preview ao / export bake_ao option. Booleans after the build (cut paths) are not classified by form wear;
+   their walls take a darker tone of the cut part instead.
+6. from_image still traces silhouettes only (no inner edges as geometry); perspective photos are out of scope.
+
 ## HANDOVER W3c (read first; branch wp/W3c-blueprint-tools, merged next/3d and wp/V3c-target-look)
 
 Done (tools only, general, tested in test/w3c-stamps.test.js, help in art_help 3d section blueprint, format in

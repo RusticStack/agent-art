@@ -252,7 +252,8 @@ export const LENGTHS = {
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
-  bp_decal: { size: 'nv' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions)
+  bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
+  bp_shape: { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv', fit: 'bpfits' }, // W3d: shaped volume (stations: [x, insets..] all lengths)
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
@@ -380,7 +381,8 @@ export const NOT_LENGTH = {
   plane: ['facing'],
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
-  bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow'], // W3c: px = texture pixels; shapes / text in 0..1 of the quad
+  bp_shape: ['view', 'taper', 'wear'], // W3d: taper = depth scale factors; wear = 0..1 + seed
+  bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas'], // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease'], // V3b: blueprint = metres by its own units
   build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers', 'shade', 'crease', 'form'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
@@ -400,7 +402,7 @@ export const NOT_LENGTH = {
   hull: ['caps', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'up'], // P1.4: preset shape words and fractions; inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
-  revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments'], // spline: point indices / flag; arc_segments: a count
+  revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments', 'wear'], // spline: point indices / flag; arc_segments: a count
   dome: ['rings', 'sphere', 'base', 'arc', 'inside', 'smooth', 'wrap', 'profile', 'spline', 'arc_segments'], // profile: computed by dome (its own r / h)
   rock: ['detail', 'flat_top', 'rough'],
   wing_panel: ['dihedral', 'root_cap', 'section'],
@@ -649,6 +651,8 @@ function conv(v, kind, k) {
   if (kind === 'hullpaths') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { blend: 'n', sections: 'hullsections' }, k) : x)) : v && typeof v === 'object' ? convFields(v, { blend: 'n', sections: 'hullsections' }, k) : v;
   if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
+  if (kind === 'bpquads') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { size: 'nv', at: 'v', relief: { h: 'nv' } }, k) : x)) : v; // W3d: bp_decal atlas quads
+  if (kind === 'bpfits') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv' }, k) : x)) : v; // W3d: bp_shape fit
   if (kind === 'platelayers') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', rise: 'n', chamfer: 'chamfer', holes: 'vvv' }, k) : x)) : v;
   if (kind === 'shellpanels') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'v', gap: 'n', t: 'n', inset: 'n', chamfer: 'n', rake: 'nv' }, k) : x)) : v;
   if (kind === 'facetframe') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', size: 'n' }, k) : v;
@@ -909,7 +913,7 @@ export const ACTION_ARGS = {
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
   model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review'] }, // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
-  model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all'] },
+  model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas'] }, // W3d: atlas = a flag
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
   model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults

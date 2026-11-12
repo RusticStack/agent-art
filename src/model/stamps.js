@@ -358,6 +358,9 @@ export function expandStamps(bp) {
       let depth = item.depth;
       if (fin(depth)) depth = [-depth / 2, depth / 2];
       if (depth !== undefined && (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] <= depth[0])) throw new Error(`${where}: depth must be [d0, d1] (d1 > d0) or one width`);
+      // W3d: on:"<host id>" = the stamp is built from depth 0 up (its own thickness, or proud) and moved onto the host's face at its anchor
+      const onHost = item.on !== undefined ? { on: item.on, side: item.side, sunk: item.sunk ?? 0 } : null;
+      if (onHost) depth = [0, depth ? depth[1] - depth[0] : item.proud ?? 0.003];
       const prefix = item.id_prefix ?? item.id ?? `${name}${(counter[name] = (counter[name] ?? 0) + 1)}`;
       if (typeof prefix !== 'string' || !ID_RE.test(prefix)) throw new Error(`${where}: id_prefix must be snake_case (got ${JSON.stringify(prefix)})`);
       let local;
@@ -385,6 +388,7 @@ export function expandStamps(bp) {
           if (item.group !== undefined && q.group === undefined) q.group = item.group;
           if (item.shade !== undefined && p.shade === undefined) q.shade = item.shade;
           if (q.host !== undefined) q.host = `${base}_${q.host}`;
+          if (onHost) q._on = { ...onHost, at: pos };
           delete q.repeat;
           push(q);
         }

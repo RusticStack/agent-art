@@ -130,20 +130,69 @@ export function decalRaster(W, H, shapes = [], text = []) {
 
 /** bp_decal builder: {plane:"zy"|"xz"|"xy", size:[w,h], flip?, px:[W,H], shapes, text, glow?} -> one textured quad. */
 export function bpDecal(a) {
+  if (Array.isArray(a.quads)) return atlasDecal(a); // W3d: several quads sharing one atlas texture
   const [w, h] = Array.isArray(a.size) ? a.size.map(Number) : [Number(a.size) || 1, Number(a.size) || 1];
   if (!(w > 0) || !(h > 0)) throw new Error('bp_decal size must be [w, h] > 0');
   const [W, H] = Array.isArray(a.px) ? a.px.map((x) => Math.max(4, Math.min(2048, Math.round(x)))) : [256, 256];
   const key = `bpd:${JSON.stringify([W, H, a.shapes ?? [], a.text ?? [], !!a.glow])}`;
   const data = decalRaster(W, H, a.shapes ?? [], a.text ?? []);
   const t = { key, name: `decal_${hashStr(key)}`, width: W, height: H, data, gen: true, decal: true, ...(a.glow ? { emissive: data } : {}) };
+  const m = new Mesh();
+  if (a.relief) { quadGrid(m, t, { plane: a.plane, size: [w, h], flip: a.flip, relief: a.relief }, [0, 0, 1, 1], [0, 0, 0]); return m; }
   // quad in the plane: u along the first plane axis, v along the second; normal on the third (flip = negative)
   const pl = a.plane ?? 'zy', s = a.flip ? -1 : 1;
   const P2 = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]];
   const to3 = pl === 'zy' ? ([u, v]) => [0, v, u] : pl === 'xz' ? ([u, v]) => [v, 0, u] : ([u, v]) => [u, v, 0];
   const n = pl === 'zy' ? [s, 0, 0] : pl === 'xz' ? [0, s, 0] : [0, 0, s];
-  const m = new Mesh();
   const f = m.face(t, P2.map(to3), [n, n, n, n], [[0, 1], [1, 1], [1, 0], [0, 0]], n, 0);
   f.hard = true;
+  return m;
+}
+const AXIS = { zy: 0, xz: 1, xy: 2 };
+/**
+ * One decal quad as a grid that follows a curved host (W3d): relief {n:[nu, nv], h:[(nu+1)(nv+1) offsets along the
+ * plane normal, row by row from the bottom]}; uv = [u0, v0, u1, v1] of the texture (v up); at = the quad centre.
+ */
+function quadGrid(m, t, q, uv, at) {
+  const [w, h] = Array.isArray(q.size) ? q.size.map(Number) : [Number(q.size) || 1, Number(q.size) || 1];
+  const pl = q.plane ?? 'zy', ax = AXIS[pl] ?? 0, s = q.flip ? -1 : 1;
+  const to3 = pl === 'zy' ? (u, v, d) => [d, v, u] : pl === 'xz' ? (u, v, d) => [v, d, u] : (u, v, d) => [u, v, d];
+  const R = q.relief && Array.isArray(q.relief.n) ? q.relief : { n: [1, 1], h: [0, 0, 0, 0] };
+  const nu = Math.max(1, Math.min(64, Math.round(R.n[0]))), nv = Math.max(1, Math.min(64, Math.round(R.n[1])));
+  const H = Array.isArray(R.h) && R.h.length === (nu + 1) * (nv + 1) ? R.h.map(Number) : new Array((nu + 1) * (nv + 1)).fill(0);
+  const P = (i, j) => { const p = to3(-w / 2 + (w * i) / nu, -h / 2 + (h * j) / nv, H[j * (nu + 1) + i]); return [p[0] + at[0], p[1] + at[1], p[2] + at[2]]; };
+  const UV = (i, j) => [uv[0] + ((uv[2] - uv[0]) * i) / nu, 1 - (uv[1] + ((uv[3] - uv[1]) * j) / nv)];
+  const nrm = (i, j) => { // from the neighbouring heights (central differences), pointing to the decal's side
+    const hx = (H[j * (nu + 1) + Math.min(nu, i + 1)] - H[j * (nu + 1) + Math.max(0, i - 1)]) / ((w / nu) * (Math.min(nu, i + 1) - Math.max(0, i - 1)));
+    const hy = (H[Math.min(nv, j + 1) * (nu + 1) + i] - H[Math.max(0, j - 1) * (nu + 1) + i]) / ((h / nv) * (Math.min(nv, j + 1) - Math.max(0, j - 1)));
+    const g = to3(-hx * s, -hy * s, s), l = Math.hypot(...g);
+    return g.map((x) => x / l);
+  };
+  const n0 = [0, 0, 0]; n0[ax] = s;
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+    const C = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+    const f = m.face(t, C.map(([x, y]) => P(x, y)), C.map(([x, y]) => nrm(x, y)), C.map(([x, y]) => UV(x, y)), n0, 0);
+    f.hard = nu * nv === 1;
+  }
+}
+const ATLAS = new Map();
+/** bp_decal with quads (W3d): {atlas:{px:[W,H], shapes, text, glow?}, quads:[{plane, size, at, flip?, uv:[u0,v0,u1,v1], relief?}]}. */
+function atlasDecal(a) {
+  const A = a.atlas ?? {};
+  const [W, H] = Array.isArray(A.px) ? A.px.map((x) => Math.max(4, Math.min(4096, Math.round(x)))) : [256, 256];
+  const key = `bpa:${JSON.stringify([W, H, A.shapes ?? [], A.text ?? [], !!A.glow])}`;
+  let t = ATLAS.get(key);
+  if (!t) {
+    const data = decalRaster(W, H, A.shapes ?? [], A.text ?? []);
+    t = { key, name: `decal_atlas_${hashStr(key)}`, width: W, height: H, data, gen: true, decal: true, ...(A.glow ? { emissive: data } : {}) };
+    if (ATLAS.size > 16) ATLAS.clear();
+    ATLAS.set(key, t);
+  }
+  const m = new Mesh();
+  for (const [i, q] of a.quads.entries()) {
+    if (!q || !Array.isArray(q.uv) || q.uv.length !== 4) throw new Error(`bp_decal quads[${i}] needs uv:[u0,v0,u1,v1] (its cell in the atlas)`);
+    quadGrid(m, t, q, q.uv.map(Number), Array.isArray(q.at) ? q.at.map(Number) : [0, 0, 0]);
+  }
   return m;
 }
 function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
