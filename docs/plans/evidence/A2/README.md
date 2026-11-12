@@ -74,6 +74,31 @@ Most designs sit under the class floor: the floor is not an error outside a styl
 
 **Not reached:** 7/10 on any family. What moved it: construction now differs by line, proportions are bolder, the colour blocking is consistent. What holds it back is form vocabulary (fluted and sculpted forms, armour plates layered over the receiver, built-in drums) and the 1:12 length-to-height ratio of a real long gun, which reads thin at sheet size.
 
+## Against the owner's ship test ("random blobs with thrusters")
+
+Judged by eye on the after sheets against: one silhouette idea readable as a black shape, flat faceted planes
+with hard chamfers, layered construction (light shell plates over a darker recessed mechanism, gaps, steps,
+cutouts), functional parts built into the body, colour following panel breaks.
+
+- Silhouette: the slab and frame lines have one idea each (stepped wedge shroud; open frame). The swept and
+  slim lines read as a long smooth tube; in black most long guns are still "a long bar with a grip, a
+  magazine and a stock".
+- Faceting: angular and industrial are flat planes with chamfers; rounded and sleek are round lofts, which is
+  exactly what the test rejects.
+- Layering: missing. Every receiver is one solid loft with recesses cut in; there is no light shell over a dark
+  mechanism, no visible gap or step between a cover plate and the frame (the forgeworks plates are the only
+  layer).
+- Built-in parts: magazines, sights, muzzles and bipods are attachments hung in sockets; drums and cells read
+  bolted on.
+- Colour: base / furniture / trim / one accent holds, but colour follows parts, not panel breaks.
+
+Ratings against that bar are lower than the table above: about 4 for the swept and slim long guns, 5 for slab
+and frame long guns, 5-6 for pistols and smgs. The generator approach is the limit here, not its numbers: one
+lofted receiver plus socketed parts cannot produce layered hard-surface construction by tuning. The better
+method is two or three hand-made hero weapons (a rifle, a pistol, an smg) built as layered shells over a
+mechanism core, then generalising their construction into the form kit (a shell-over-core receiver builder,
+panel breaks that drive colour, built-in magazine housings).
+
 ## Critique coverage
 
 See `coverage.md`.
