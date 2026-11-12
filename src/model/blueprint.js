@@ -7,6 +7,7 @@
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
 import { normFigure } from './figure.js';
+import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
 import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
@@ -120,7 +121,9 @@ export function normBlueprint(bp0) {
   if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms)) bp0 = { ...bp0, views: {} }; // P1 / B1: a place plan, buildings or rooms need no side / top / front view
   if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
   if (bp0.units !== undefined && bp0.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
-  const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first
+  // K3 (C8): views.back (stamps expanded where drawn) is folded into the front view; the sheet keeps its own panel
+  const folded = foldBack(bp0.views.back !== undefined ? { ...bp0, views: { ...bp0.views, back: expandStamps({ stamps: bp0.stamps, views: { back: bp0.views.back } }).bp.views.back } } : bp0);
+  const { bp, stats } = expandStamps(folded.bp); // W3c: stamps and repeats -> plain paths first
   const views = {};
   const ids = new Set();
   // W3d: paths that trim another view's part (intersect) may leave their depth out
@@ -135,7 +138,8 @@ export function normBlueprint(bp0) {
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
   resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
-  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats };
+  const back = folded.back ? { back: folded.back.map((p, i) => normPath(p, 'front', i)), backIds: folded.backIds } : {};
+  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats, ...back };
 }
 /** Validation report: counts and problems (each with the path id and the fix). */
 export function validate(bp) {

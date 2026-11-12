@@ -119,8 +119,8 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | F4 | The post-processing helper must be attached again after a graphics context restore. | fixed (wp/T2-hulls-fx-gaps: grade re-attaches on restore; packages/three/test/t2-fx.test.js) |
 | F5 | Effects were not tuned for looks; tuning waits for the test phase. | open |
 | C7 | The 3D first-person arms are handed off as a skinned model; the first-person tool still draws its own sprite arms. Weapons for them must be smooth-style. | open |
-| C8 | No facial expressions and no back view in the figure sheet. | open |
-| C9 | Fingers are set by numbers, not drawn one by one; the wrist lock holds position only, not rotation. | open |
+| C8 | No facial expressions and no back view in the figure sheet. | fixed (wp/K3-final-limits: views.back on any blueprint, folded into the front view, back panel in the sheet, joint back:[u,y]; figure.expressions = 7 skin shapes round the mouth and eyes; tests "K3 A (C8)" in test/k3-limits.test.js) |
+| C9 | Fingers are set by numbers, not drawn one by one; the wrist lock holds position only, not rotation. | fixed (wp/K3-final-limits: lock holds the wrist rotation too, rotate:false = old; ik goal q; fingers.<f>.pts drawn in the hand sheet; tests "K3 A (C9)") |
 | C10 | A bevelled armour plate whose projection misses the body is left out (with a note); helmet rim bevels follow the host facets, so coarse hosts give coarse chamfers. | open |
 | C11 | An open groove needs at least three points. | fixed (wp/T2-hulls-fx-gaps: 2-point open grooves validate; test/t2-layers.test.js) |
 

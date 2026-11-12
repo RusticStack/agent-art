@@ -147,8 +147,26 @@ export const BLUEPRINT_OPS = {
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
   },
 };
+/**
+ * K3 (C8): the sheet's views with a back panel: the front view without the folded back paths, and a back view (seen
+ * from behind: u = -x) = a figure's body outlines mirrored + the paths drawn in views.back.
+ */
+function sheetViews(N, bp) {
+  const ids = N.backIds ?? new Set();
+  const views = { ...N.views };
+  if (views.front) { const f = views.front.filter((p) => !ids.has(p.id)); if (f.length) views.front = f; else delete views.front; }
+  if (N.back || bp.figure) {
+    const raw = (Array.isArray(bp.views?.front) ? bp.views.front : bp.views?.front?.paths) ?? [];
+    const worn = new Set(raw.filter((p) => p && typeof p.on === 'string').map((p) => p.id));
+    const mx = (L) => L.map(([x, y]) => [-x, y]).reverse();
+    const body = bp.figure ? (views.front ?? []).filter((p) => !worn.has(p.id) && p.op === 'add').map((p) => ({ ...p, pts: mx(p.pts), holes: p.holes.map(mx) })) : [];
+    const back = [...body, ...(N.back ?? [])];
+    if (back.length || bp.figure) views.back = back;
+  }
+  return { ...N, views };
+}
 function sheetReply(engine, name, bp, a) {
-  const N = normBlueprint(bp);
+  const N = sheetViews(normBlueprint(bp), bp);
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
   // O1: a figure's joint markers and bones are drawn over its views
   const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: a.size ?? 1024, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: a.size ?? 1024 })));
