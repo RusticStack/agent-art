@@ -249,14 +249,19 @@ test('F2.6 a large paving plate carries a fine sett pattern: a mean-true tiling 
   assert.ok(!(k.parts[0].notes || []).some((s) => /fine/.test(s)), JSON.stringify(k.parts[0].notes));
   assert.throws(() => mk('f_bad', [{ ...small, fine: 'big' }]), /fine must be/);
   assert.throws(() => mk('f_bad', [{ ...small, fine: 0.01 }]), /fine/);
-  // a strips-only paving has no plate: asking says why; the pixel style has no fine pattern and says so
+  // a strips-only paving has no plate: asking says why
   const strips = mk('f_strip', [{ ...big, slab: false, fine: true }]);
   assert.ok((strips.parts[0].notes || []).some((s) => /fine: slab:false/.test(s)), JSON.stringify(strips.parts[0].notes));
-  const px = e.run('model_create', { name: 'f_px', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384, fine: true }] });
-  assert.ok((px.parts[0].notes || []).some((s) => /fine: the pixel style/.test(s)), JSON.stringify(px.parts[0].notes));
-  const pxBig = e.run('model_create', { name: 'f_px2', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384 }] });
-  const pxOff = e.run('model_create', { name: 'f_px3', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384, fine: false }] });
-  assert.deepEqual(pxBig.materials, pxOff.materials, 'the pixel style is unchanged by default');
+  // C: the decision is by area only: the same model has the same materials at every texel density and in the pixel style; the texture follows the density
+  const at = (td) => e.run('model_create', { name: 'f_td' + td, style: 'smooth', texel_density: td, class: 'structure', unwrap: false, overwrite: true, parts: [big] });
+  const base = at(32).materials;
+  assert.ok(base.some((m) => /_fine/.test(m)), base.join(', '));
+  for (const td of [64, 128, 256, 512, 2048]) assert.deepEqual(at(td).materials, base, 'texel_density ' + td);
+  const px = e.run('model_create', { name: 'f_px', overwrite: true, parts: [{ type: 'paving', shape: 'circle', r: 384, color: FIELD, pattern: 'grid' }] });
+  assert.deepEqual(px.materials, base, 'the pixel style has the materials of the 32 px/m twin');
+  const wOf = (td) => { at(td); const g = glbOf('f_td' + td); return imageOf(g, plate(g)[0]).width; };
+  assert.deepEqual([32, 64, 256, 512, 2048].map(wOf), [64, 128, 512, 1024, 1024], 'the tile is about 2.4 m at every density (up to 1024 px)');
+  assert.deepEqual(at(32).triangles, at(2048).triangles, 'no geometry change');
 });
 
 // ---------- item 8: the vista as a named shot ----------

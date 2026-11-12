@@ -6,12 +6,14 @@
 import { genTex } from '../structures.js';
 import { parseColor } from '../color.js';
 
-/** Texture size in pixels (one tile). */
-export const FINE_PX = 512;
+/** The tile is about this many metres across, drawn at the model's texel density (a power of two between the two sizes in pixels). */
+export const FINE_TILE_M = 2.4, FINE_MIN_PX = 64, FINE_MAX_PX = 1024;
+/** Texture size in pixels (one tile) for a texel density (texels per metre): the same pattern in metres at every density. */
+export const fineSize = (tpm) => Math.max(FINE_MIN_PX, Math.min(FINE_MAX_PX, 2 ** Math.round(Math.log2(Math.max(1, FINE_TILE_M * tpm)))));
 /** Tone jitter per sett (a fraction of the field colour, both ways), the low-frequency cloud, and the joint's darkening. */
 export const FINE_JITTER = 0.035, FINE_CLOUD = 0.014, FINE_JOINT = 0.86;
-/** The default sett size (m) and the least texel density (texels per metre) a fine pattern is worth drawing at. */
-export const FINE_SETT_M = 0.3, FINE_MIN_TPM = 128;
+/** The default sett size (m). */
+export const FINE_SETT_M = 0.3;
 /** A paving plate of this area (m2) or more has the fine pattern by default (fine:false turns it off, fine:<m> or true asks for it). */
 export const FINE_AREA_M2 = 60;
 
@@ -37,12 +39,12 @@ export const settsPerTile = (settM, tileM) => Math.max(2, 2 * Math.round(tileM /
 /**
  * The fine texture of a plain field colour: n x n setts per tile in running bond. -> a generated texture
  * ({key, name, width, height, data, gen}) with the mean colour of `hex`; cached in ctx per colour and layout.
- * @param {any} ctx @param {string} hex "#rrggbb" @param {number} n setts per tile side (even) @param {number} jointFr joint width as a fraction of a sett
+ * @param {any} ctx @param {string} hex "#rrggbb" @param {number} n setts per tile side (even) @param {number} jointFr joint width as a fraction of a sett @param {number} [px] tile size in pixels (fineSize)
  */
-export function fineTex(ctx, hex, n, jointFr) {
+export function fineTex(ctx, hex, n, jointFr, px = 512) {
   const [R, G, B] = parseColor(hex);
   const jf = Math.round(jointFr * 1000) / 1000;
-  return genTex(ctx, `pave_fine_${hex.slice(1).toLowerCase()}_${n}_${jf}`, FINE_PX, FINE_PX, (d, w, h) => {
+  return genTex(ctx, `pave_fine_${hex.slice(1).toLowerCase()}_${n}_${jf}_${px}`, px, px, (d, w, h) => {
     const s = w / n, jw = Math.max(2, jf * s), seed = parseInt(hex.slice(1), 16) & 0xffff;
     const f = new Float32Array(w * h);
     let sum = 0;
