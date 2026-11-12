@@ -196,7 +196,7 @@ export function materialFields(role, mats = {}) {
   // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
   if (worn) {
     for (const k of ['wear', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
-    if (m.scale !== undefined && !(fin(m.scale) && m.scale > 0 && m.scale <= 50)) throw new Error(`material "${role}": scale must be metres 0..50 (the grime pattern's size; 0.6 = default)`);
+    if (m.scale !== undefined && !(fin(m.scale) && m.scale > 0 && m.scale <= 50)) throw new Error(`material "${role}": scale must be metres 0..50 (the grime pattern's size; 1.2 = default)`);
     out.wear = { amount: m.wear ?? 0, seed: fin(m.seed) ? m.seed : 1 };
     for (const k of ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs', 'scale']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js); RL1: grime, dust, flank, scuffs, scale
   }
@@ -449,13 +449,20 @@ export function lineParts(N, view, o = {}) {
   const M = MAP[view], adds = P.filter((p) => p.op === 'add');
   const parts = [], skipped = [];
   const hostOf = (pt) => { let h = null; for (const q of adds) if (inside(pt, q.pts) && !q.holes.some((hh) => inside(pt, hh))) if (!h || q.layer > h.layer || (q.layer === h.layer && q.depth[1] >= h.depth[1])) h = q; return h; };
+  // RL1: contrast 0..1 = panel lines in the host's own paint, darkened by contrast x 0.6 (0.15 = a faint seam on light
+  // paint); a sunk line also gets a floor in that tone at the bottom of its groove. Not given = the line's own material.
+  const contrast = o.contrast === undefined || o.contrast === null ? null : Number(o.contrast);
+  if (contrast !== null && !(contrast >= 0 && contrast <= 1)) throw new Error(`linework contrast must be 0..1 (0.15 = faint seams on light paint), got ${JSON.stringify(o.contrast)}`);
+  const seamOf = (host) => { const f = materialFields(host.material, mats), k = 1 - 0.6 * contrast, c = f.color.match(/^#([0-9a-f]{6})$/i) ? f.color : '#9aa0a8'; return { ...f, color: `#${[1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('')}` }; };
   const emit = (id, loop, material, host, useSink, holes) => {
     const faces = [host.depth[1]];
     if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(host.depth[0]);
     for (const f of faces) {
       const s = f >= 0 ? 1 : -1;
-      if (useSink) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
-      else parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f + s * (lift + th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...materialFields(material, mats), ...(host.group ? { parent: host.group } : {}) });
+      if (useSink) {
+        parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
+        if (contrast !== null) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f - s * (sink - th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...seamOf(host), ...(host.group ? { parent: host.group } : {}) });
+      } else parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f + s * (lift + th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...(contrast !== null ? seamOf(host) : materialFields(material, mats)), ...(host.group ? { parent: host.group } : {}) });
     }
   };
   for (const p of adds) p.gid = `${view === 'side' ? '' : `${view}_`}${p.id}`;

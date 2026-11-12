@@ -153,7 +153,7 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const v = a.view ?? 'side';
-    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
+    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, contrast: a.contrast, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step

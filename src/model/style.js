@@ -942,7 +942,7 @@ export const ACTION_ARGS = {
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
   model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary'] }, // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
-  model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas'] }, // W3d: atlas = a flag
+  model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
   model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults

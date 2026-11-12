@@ -169,6 +169,54 @@ test('three preview: bay draws a dark hangar floor (not in the model\'s pixels);
   } finally { setPreviewService(old); await s.close(); }
 });
 
+/** One bevelled block (1.8 x 0.9 x 1 m) with a material role, built from a blueprint. */
+function block(e, name, material) {
+  e.run('model_blueprint', { name, blueprint: { units: 'm', materials: { paint: material }, views: { side: { paths: [{ id: 'a', pts: [[0, 0], [1.6, 0], [1.8, 0.4], [1.6, 0.9], [0, 0.9], [-0.15, 0.45]], op: 'add', depth: [-0.5, 0.5], bevel: 0.04, material: 'paint' }] } } } });
+  return e.run('model_build_layers', { name });
+}
+/** Mean absolute luminance difference of two same-size images over pixels where either is opaque (0..255). */
+function lumDiff(a, b) {
+  let s = 0, n = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    if (a.data[i + 3] < 128 && b.data[i + 3] < 128) continue;
+    const la = 0.2126 * a.data[i] + 0.7152 * a.data[i + 1] + 0.0722 * a.data[i + 2], lb = 0.2126 * b.data[i] + 0.7152 * b.data[i + 1] + 0.0722 * b.data[i + 2];
+    s += Math.abs(la - lb); n++;
+  }
+  return { mean: s / Math.max(1, n), n };
+}
+
+test('wear (C): grime / dust / flank / scuffs change the rendered block by at least 2 levels on average at about 50 px per metre; amount 0 changes nothing; deterministic', () => {
+  const e = new Engine({ home: tmp() });
+  const shot = (name) => decodePNG(Buffer.from(e.run('model_preview', { name, renderer: 'software', views: [{ yaw: 20, pitch: 25 }], size: 128 }).image));
+  block(e, 'clean', { lib: 'satin_white' });
+  block(e, 'zero', { lib: 'satin_white', grime: 0, dust: 0, flank: 0, scuffs: 0 });
+  const r = block(e, 'worn', { lib: 'satin_white', grime: 0.6, dust: 0.5, flank: 0.6, scuffs: 0.5, scale: 1.2 });
+  block(e, 'worn2', { lib: 'satin_white', grime: 0.6, dust: 0.5, flank: 0.6, scuffs: 0.5, scale: 1.2 });
+  assert.match(r.materials.paint, /grime 0.6 dust 0.5 flank 0.6 scuffs 0.5 \(grime scale 1.2 m\)/);
+  const clean = shot('clean'), zero = shot('zero'), worn = shot('worn');
+  assert.equal(Buffer.compare(Buffer.from(clean.data), Buffer.from(zero.data)), 0, 'amount 0 = the clean image, byte for byte');
+  const d = lumDiff(clean, worn);
+  assert.ok(d.n > 2000, `the block covers the frame (${d.n} px)`);
+  assert.ok(d.mean >= 2, `wear changes the block by ${d.mean.toFixed(2)} levels on average (>= 2)`);
+  assert.equal(Buffer.compare(Buffer.from(worn.data), Buffer.from(shot('worn2').data)), 0, 'same seed, same image');
+  assert.throws(() => block(e, 'bad', { lib: 'satin_white', grime: 0.5, scale: 0 }), /scale must be metres 0..50/);
+});
+
+test('panel lines (C): linework contrast draws seams in the host paint, darkened (0.15 = faint); sunk seams get a toned floor', async () => {
+  const { normBlueprint, lineParts } = await import('../src/model/blueprint.js');
+  const bp = { units: 'm', materials: { paint: '#e0e0e0' }, views: { side: { paths: [
+    { id: 'a', pts: [[0, 0], [1, 0], [1, 0.5], [0, 0.5]], op: 'add', depth: [-0.1, 0.1], material: 'paint' },
+    { id: 's', pts: [[0.1, 0.24], [0.9, 0.24], [0.9, 0.26], [0.1, 0.26]], op: 'line', material: 'accent' },
+  ] } } };
+  const N = normBlueprint(bp);
+  const raised = lineParts(N, 'side', { contrast: 0.15 }).parts;
+  assert.ok(raised.length >= 1 && raised.every((p) => p.color === '#cccccc'), JSON.stringify(raised.map((p) => p.color)));
+  const sunk = lineParts(N, 'side', { contrast: 0.15, sink_all: true }).parts;
+  assert.equal(sunk.filter((p) => p.boolean === 'subtract').length, sunk.filter((p) => p.color === '#cccccc').length);
+  assert.notEqual(lineParts(N, 'side', {}).parts[0].color, '#cccccc', 'no contrast: the line keeps its own material');
+  assert.throws(() => lineParts(N, 'side', { contrast: 2 }), /contrast must be 0..1/);
+});
+
 test('material library (B): new materials carry their reflection fields into part materials; build_layers lists what each role applied', async () => {
   const { MATERIAL_LIBRARY, libPart } = await import('../src/model/matlib.js');
   const { materialFields } = await import('../src/model/blueprint.js');
