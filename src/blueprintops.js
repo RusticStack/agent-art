@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
 import { modelDefs } from './modelops.js';
 import { reviewBlueprint } from './model/bpreview.js';
+import { perspectiveOutlines } from './model/bpperspective.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
@@ -58,14 +59,29 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, holes: f.holes, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px, box: f.box, seed: f.seed, edge: f.edge });
+      // T2 (D2): a perspective photo: camera from vanishing lines, the outline rectified onto the view, with a confidence
+      if (f.perspective !== undefined && f.perspective !== false && f.perspective !== null) {
+        const pr = perspectiveOutlines(img, f, view, (im, o) => traceImage(im, { tolerance: f.tolerance, backdrop: f.backdrop, select: f.select, threshold: f.threshold, box: f.box, seed: f.seed, edge: f.edge, simplify_px: f.simplify_px, min_area_px: f.min_area_px, prefix: f.prefix ?? 'traced', ...o }));
+        const r4p = (P) => P.map((q) => q.map((x) => Math.round(x * 1000) / 1000));
+        traced = { view, perspective: { ...(pr.camera ? { camera: pr.camera, confidence: pr.confidence } : {}), lines: pr.lines, detected: pr.detected, ...(pr.candidates ? { candidates: Object.fromEntries(Object.entries(pr.candidates).filter(([v]) => v !== view).map(([v, c]) => [v, { pts: r4p(c.pts) }])) } : {}) } };
+        if (!pr.reliable && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: pr.why, next: 'mark the vanishing lines yourself (perspective:{lines:{x:[[x0,y0,x1,y1],..] along the length, z:[..] across}}), use a straighter photo, or draw the outline by hand; force:true stores it anyway' };
+        if (pr.why.length) traced.warnings = pr.why;
+        const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
+        const own = [{ id: `${f.prefix ?? 'traced'}_0`, op: 'add', depth: f.depth ?? 0.04, pts: pr.candidates[view].pts }];
+        bp = { ...prev, views: { ...prev.views, [view]: { paths: own.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      }
+      if (!traced) {
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, holes: f.holes, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px, box: f.box, seed: f.seed, edge: f.edge, inner: f.inner, split: f.split });
       const rp = paths.report;
-      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0), ...(rp ? { reliable: rp.reliable, solid: rp.solid, border: rp.border, ...(rp.contrast !== undefined ? { contrast: rp.contrast } : {}) } : {}) };
+      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0), ...(rp ? { reliable: rp.reliable, solid: rp.solid, border: rp.border, ...(rp.contrast !== undefined ? { contrast: rp.contrast } : {}) } : {}), ...(paths.masses !== undefined ? { masses: paths.masses } : {}) };
+      // T2 (D3): inner edges are candidates (not stored unless accept_inner:true): the author keeps, drops or edits them
+      if (paths.inner) { traced.inner = paths.inner.slice(0, 16).map((p) => ({ id: p.id, ...(p.open ? { open: true } : {}), pts: p.pts.map((q) => q.map((x) => Math.round(x * 1000) / 1000)), strength: p.strength })); traced.inner_count = paths.inner.length; traced.inner_next = f.accept_inner ? 'stored as op groove paths; edit or delete them' : 'add the ones you want to the view as {op:\"groove\"|\"add\"|\"cut\", ..} paths (accept_inner:true stores all as grooves)'; }
       // W3d: a box / seed trace that cannot be trusted is not stored (force:true stores it); a plain trace only warns
-      if (rp && !rp.reliable && (f.box !== undefined || f.seed !== undefined) && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: rp.why, next: 'fix the trace (box, seed, tolerance, edge) and run from_image again; force:true stores it anyway. A perspective photo cannot give an orthographic outline: trace a straight side view, or draw the outline by hand' };
+      if (rp && !rp.reliable && (f.box !== undefined || f.seed !== undefined) && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: rp.why, next: 'fix the trace (box, seed, tolerance, edge) and run from_image again; force:true stores it anyway. A perspective photo: from_image perspective:true (or perspective:{lines}) rectifies it' };
       if (rp && !rp.reliable) traced.warnings = rp.why;
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
-      bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.accept_inner && paths.inner ? paths.inner.map(({ strength: _s, ...p }) => p) : [], f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
+      }
     }
     if (bp !== undefined) {
       const rep = withPlan(validate(bp), bp);

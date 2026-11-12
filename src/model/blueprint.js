@@ -11,6 +11,7 @@ import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
 import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
+import { innerEdges, splitMasses } from './bpinner.js';
 
 export const VIEWS = ['side', 'top', 'front'];
 export const OPS = ['add', 'cut', 'line', 'decal', 'groove']; // V3d: groove = a seam channel on a build_hull skin (layers)
@@ -640,10 +641,11 @@ export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keep
   const raw = traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, ...photo, flip: flip === true });
   const paths = raw.map((p) => (keepHoles === false && p.holes ? (({ holes: _h, ...q }) => q)(p) : p));
   paths.report = raw.report;
+  const extras = { ...(raw.inner ? { inner: raw.inner } : {}), ...(raw.masses !== undefined ? { masses: raw.masses } : {}) };
   // size_m: the traced object's extent along u (a known length: "21.5 m long"), so the image's own margins do not matter;
   // center: the object's bounding box centred on 0 (default with size_m); flip "u" | "v" | "uv" mirrors (a nose drawn to the left)
   const report = paths.report;
-  if (!paths.length) return Object.assign(paths, report ? { report } : {});
+  if (!paths.length) return Object.assign(paths, report ? { report } : {}, extras);
   const all = paths.filter((p) => p.op !== 'line').flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
   const b = [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))];
   if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\'s length along the image width, metres)');
@@ -654,9 +656,11 @@ export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keep
   const map = (L) => { const M = L.map(([u, v]) => [r5((u - c[0]) * s * fu), r5((v - c[1]) * s * fv)]); return fu * fv < 0 ? M.reverse() : M; };
   const out = paths.map((p) => ({ ...p, pts: map(p.pts), ...(p.holes ? { holes: p.holes.map(map) } : {}) }));
   if (report) out.report = report;
+  if (extras.inner) out.inner = extras.inner.map((p) => ({ ...p, pts: map(p.pts) }));
+  if (extras.masses !== undefined) out.masses = extras.masses;
   return out;
 }
-function traceImageRaw(img0, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0, box, seed, edge }) {
+function traceImageRaw(img0, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0, box, seed, edge, inner, split }) {
   // W3c (photo references): crop:[x0,y0,x1,y1] px, flip (mirror left-right), backdrop:"#rrggbb" (else the corner
   // colour), select:"dark"|"light" + threshold (luma 0..255: solid = darker / lighter, for textured backdrops),
   // keep:n (the n largest outlines only), fill_holes_px (holes smaller than this area are filled),
@@ -686,7 +690,26 @@ function traceImageRaw(img0, { width_m, tolerance, simplify_px, min_area_px, pre
   if (fill_holes_px > 0) loops = loops.filter((L) => !(area2(L) < 0 && Math.abs(area2(L)) < fill_holes_px) && !(Math.abs(area2(L)) < fill_holes_px && loops.some((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(L[0], M) && loops.filter((Q) => Q !== M && Math.abs(area2(Q)) > Math.abs(area2(M)) && inside(M[0], Q)).length % 2 === 0)));
   const out = traceLoops(loops, { W, H, k, prefix, depth, keep });
   out.report = traceReport(img, mask, seg ? seg.box : [0, 0, W, H], seg ? seg.field : null);
-  if (Array.isArray(bands) && out.length) {
+  // T2 (D3): split:true | {neck (m), boxes:[[x0,y0,x1,y1] px]} = the silhouette as several masses (one add path each)
+  if (split !== undefined && split !== false && split !== null) {
+    const sp = split === true ? {} : split;
+    if (typeof sp !== 'object' || (sp.neck !== undefined && !(Number(sp.neck) > 0)) || (sp.boxes !== undefined && (!Array.isArray(sp.boxes) || sp.boxes.some((b) => !Array.isArray(b) || b.length !== 4 || !b.every(fin))))) throw new Error('from_image split must be true (split at narrow necks), {neck: m (necks narrower than 2 x neck split)} or {boxes:[[x0,y0,x1,y1] px, ..]} (one mass per box)');
+    const bx = sp.boxes ? sp.boxes.map((b) => { const a = toImg([b[0], b[1]]), c = toImg([b[2], b[3]]); return [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[0], c[0]) + 1, Math.max(a[1], c[1]) + 1]; }) : undefined;
+    const masses = splitMasses(mask, W, H, { neck: sp.neck !== undefined ? Number(sp.neck) / k : undefined, boxes: bx, min_px: Math.max(min_area_px, 20) });
+    if (masses.length > 1) {
+      const mp = masses.map((m, i) => { const L = maskLoops(m, W, H).map((Q) => simplify(Q, simplify_px)).filter((Q) => Q.length >= 3 && Math.abs(area2(Q)) >= min_area_px); const t = traceLoops(L, { W, H, k, prefix: `${prefix}_mass${i}`, depth, keep: 1 })[0]; return t ? { ...t, id: `${prefix}_mass${i}` } : null; }).filter(Boolean);
+      const rep = out.report;
+      out.splice(0, out.length, ...mp);
+      out.report = rep;
+    }
+    out.masses = out.length;
+  }
+  // T2 (D3): inner:true | {threshold, min_px} = strong inner edges as layer candidates (open seams / closed panels)
+  if (inner !== undefined && inner !== false && inner !== null) {
+    const io = inner === true ? {} : inner;
+    const r5 = (x) => Math.round(x * 1e5) / 1e5;
+    out.inner = innerEdges(img, mask, { threshold: io.threshold, min_px: io.min_px, simplify_px }).map((c, i) => ({ id: `${prefix}_edge${i}`, op: 'groove', ...(c.closed ? {} : { open: true }), pts: c.pts.map(([x, y]) => [r5(x * k), r5((H - y) * k)]), depth, w: r5(Math.max(2 * k, 0.002)), strength: c.strength }));
+  }  if (Array.isArray(bands) && out.length) {
     const sil = out.slice(0, keep ?? out.length).map((p) => p.pts.map(([u, v]) => [u / k, H - v / k]));
     bands.forEach((t, bi) => {
       const m2 = new Uint8Array(W * H);
