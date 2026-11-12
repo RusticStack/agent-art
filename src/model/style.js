@@ -377,7 +377,7 @@ export const NOT_LENGTH = {
   facet: ['half', 'caps', 'panels'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
   sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
-  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'triangles', 'feature_angle'], // V3b: round / chine = fractions
+  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle'], // V3b: round / chine = fractions
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
   vault: ['point', 'holes', 'solid', 'voxel'],
