@@ -11,7 +11,7 @@ import { resolveFX, fxInstances, fxShapeTriangles, FX_STRIDE } from './fxsim.js'
 
 /** Length fields of an fx part (internal units in the builder; metres in the marker). */
 export const FX_LENGTHS = ['at', 'path', 'speed', 'gravity', 'size', 'length', 'radius', 'radius_spawn', 'range'];
-const FX_KEYS = new Set(['type', 'kind', 'count', 'life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape', 'seed', ...FX_LENGTHS]);
+const FX_KEYS = new Set(['type', 'kind', 'count', 'life', 'loop', 't', 'dir', 'spread', 'drag', 'spin', 'hot', 'ramp', 'blend', 'shape', 'seed', 'soft', 'socket', ...FX_LENGTHS]); // T2: soft (F3), socket (F2)
 
 /** The spec for the runtime: the part's own fx fields, lengths in metres. */
 function markerSpec(a) {
@@ -37,6 +37,10 @@ export function fxPart(a0, ctx) {
   fxInstances(fx, fx.t, buf);
   const shape = fxShapeTriangles(fx.shape, fx.seed);
   const add = fx.blend === 'additive', mats = new Map();
+  // T2 (F3): soft:0..1 (or true = 0.6) on solid pieces: a faded core and a fainter larger shell per piece (alpha steps of 1/8)
+  const soft = add ? 0 : Math.max(0, Math.min(1, a.soft === true ? 0.6 : Number(a.soft) || 0));
+  const q8 = (x) => Math.max(0.125, Math.round(x * 8) / 8);
+  const fade = (T, op) => (op >= 1 ? T : { ...T, key: `|fxs${op}`, material: { opacity: op, glass: false, double_sided: false, blend: true } });
   const matFor = (stop, alpha) => {
     const hex = fx.rampHex[stop], hot = !add && fx.hot > 0 && stop < fx.ramp.length / 2;
     const key = `${hex}|${add ? Math.round(alpha * 4) : hot ? 'h' : 's'}`;
@@ -58,16 +62,16 @@ export function fxPart(a0, ctx) {
     // nearest ramp stop to the piece's colour
     let stop = 0, best = Infinity;
     fx.ramp.forEach((c, k) => { const dd = (c[0] - buf[o + 10]) ** 2 + (c[1] - buf[o + 11]) ** 2 + (c[2] - buf[o + 12]) ** 2; if (dd < best) { best = dd; stop = k; } });
-    const T = matFor(stop, al);
+    const T0 = matFor(stop, al), T = soft ? fade(T0, q8((1 - 0.35 * soft) * al)) : T0;
     const rot = (x, y, z) => {
       // v' = q v q*
       const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
       return [ix * qw + iw * -qx + iy * -qz - iz * -qy, iy * qw + iw * -qy + iz * -qx - ix * -qz, iz * qw + iw * -qz + ix * -qy - iy * -qx];
     };
-    for (let v = 0; v < P.length; v += 9) {
-      const tri = [0, 3, 6].map((k) => { const r = rot(P[v + k] * sx, P[v + k + 1] * sy, P[v + k + 2] * sz); return [r[0] + px, r[1] + py, r[2] + pz]; });
+    for (const [TT, k0] of soft ? [[T, 1], [fade(T0, q8(0.3 * soft * al)), 1 + 0.35 * soft]] : [[T, 1]]) for (let v = 0; v < P.length; v += 9) {
+      const tri = [0, 3, 6].map((k) => { const r = rot(P[v + k] * sx * k0, P[v + k + 1] * sy * k0, P[v + k + 2] * sz * k0); return [r[0] + px, r[1] + py, r[2] + pz]; });
       const nl = rot(N[v] / sx, N[v + 1] / sy, N[v + 2] / sz), l = Math.hypot(nl[0], nl[1], nl[2]) || 1, n = nl.map((x) => x / l);
-      m.face(T, tri, n, [[0, 0], [1, 0], [0, 1]], n, 0);
+      m.face(TT, tri, n, [[0, 0], [1, 0], [0, 1]], n, 0);
     }
   }
   // the part's placement (at, rotate, ...) moves the geometry and this marker together

@@ -167,8 +167,30 @@ export function profileStations(prof, depth) {
 export function taperFn(taper, pts) {
   if (!taper) return null;
   const us = pts.map((q) => q[0]), u0 = Math.min(...us), u1 = Math.max(...us);
-  return (u) => { const f = u1 - u0 > 1e-12 ? Math.max(0, Math.min(1, (u - u0) / (u1 - u0))) : 0; return taper[0] + (taper[1] - taper[0]) * f; };
+  const T = taperStations(taper);
+  return (u) => { const f = u1 - u0 > 1e-12 ? Math.max(0, Math.min(1, (u - u0) / (u1 - u0))) : 0; return taperAt(T, f); };
 }
+/** T2 (L10): taper stations [[f 0..1, s], ..]: [s0, s1] = linear; [s0, s1, s2, ..] = evenly spaced, smooth; {at:[[f, s], ..]}. */
+export function taperStations(taper) {
+  if (Array.isArray(taper)) return taper.map((s, i) => [taper.length > 1 ? i / (taper.length - 1) : 0, s]);
+  return taper.at.slice().sort((a, b) => a[0] - b[0]);
+}
+/** The scale at f: linear for two stations, a monotone smooth curve (Catmull-Rom, clamped to the neighbours) for more. */
+export function taperAt(T, f) {
+  if (T.length === 1) return T[0][1];
+  if (f <= T[0][0]) return T[0][1];
+  if (f >= T[T.length - 1][0]) return T[T.length - 1][1];
+  let i = 0;
+  while (i + 2 < T.length && f > T[i + 1][0]) i++;
+  const [f0, s0] = T[i], [f1, s1] = T[i + 1], t = (f - f0) / Math.max(1e-12, f1 - f0);
+  if (T.length === 2) return s0 + (s1 - s0) * t;
+  const sp = i > 0 ? T[i - 1][1] : s0, sn = i + 2 < T.length ? T[i + 2][1] : s1;
+  const m0 = (s1 - sp) / 2, m1 = (sn - s0) / 2, t2 = t * t, t3 = t2 * t;
+  const v = (2 * t3 - 3 * t2 + 1) * s0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * s1 + (t3 - t2) * m1;
+  return Math.max(Math.min(s0, s1), Math.min(Math.max(s0, s1), v));
+}
+/** A taper that is not a straight line in u (more than two stations). */
+export const taperCurved = (taper) => !!taper && (!Array.isArray(taper) || taper.length > 2);
 
 // ---------- host faces (placement, through_to, conforming decals; metres) ----------
 /** Station loops of a path (outer only), cached on the path. */
@@ -229,13 +251,34 @@ export function faceDepthAt(host, [u, v], sign = 1) {
 
 // ---------- blueprint fields (metres) ----------
 const SIDES = { '+': 1, right: 1, '-': -1, left: -1, both: 0 };
+/**
+ * T2 (L8): the plane d = a + b u + c v (signed depth) through a host's face under an outline: least squares over a grid
+ * of points inside the outline (and its corners). -> {a, b, c, rms} | null (fewer than 3 points over the host).
+ */
+export function facePlane(host, P, s) {
+  const bb = bboxOf(P), Q = [...P];
+  for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) { const q = [bb[0] + ((bb[2] - bb[0]) * (i + 0.5)) / 9, bb[1] + ((bb[3] - bb[1]) * (j + 0.5)) / 9]; if (insideLoop(q, P)) Q.push(q); }
+  const S = Q.map((q) => [q, faceDepthAt(host, q, s)]).filter(([, d]) => d !== null);
+  if (S.length < 3) return null;
+  const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0];
+  for (const [[u, v], d] of S) { const x = [1, u, v]; for (let i = 0; i < 3; i++) { r[i] += x[i] * d; for (let j = 0; j < 3; j++) M[i][j] += x[i] * x[j]; } }
+  const det = (A) => A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+  const D = det(M);
+  if (Math.abs(D) < 1e-18) return null;
+  const sol = [0, 1, 2].map((k) => det(M.map((row, i) => row.map((x, j) => (j === k ? r[i] : x)))) / D);
+  const rms = Math.sqrt(S.reduce((acc, [[u, v], d]) => acc + (sol[0] + sol[1] * u + sol[2] * v - d) ** 2, 0) / S.length);
+  return { a: sol[0], b: sol[1], c: sol[2], rms };
+}
+
 /** Shape and placement fields of one raw path (types only; resolved by resolveShapes once every view is read). */
 export function shapeFields(p, where) {
   const out = {};
-  if (p.profile !== undefined && p.profile !== null && p.profile !== false) out._profile = p.profile;
+  if (p.profile !== undefined && p.profile !== null && p.profile !== false && p.op !== 'groove') out._profile = p.profile; // a groove's profile is "v" | "u"
   if (p.taper !== undefined && p.taper !== null) {
     const t = fin(p.taper) ? [1, p.taper] : p.taper;
-    if (!Array.isArray(t) || t.length !== 2 || !t.every((x) => fin(x) && x > 0 && x <= 4)) throw new Error(`${where}: taper must be [s_back, s_front] (the depth scaled at the outline's -u and +u ends, factors 0..4; one number s = [1, s])`);
+    const okS = (x) => fin(x) && x > 0 && x <= 4;
+    const good = Array.isArray(t) ? t.length >= 2 && t.length <= 16 && t.every(okS) : !!t && typeof t === 'object' && Array.isArray(t.at) && t.at.length >= 2 && t.at.every((q) => Array.isArray(q) && q.length === 2 && fin(q[0]) && q[0] >= 0 && q[0] <= 1 && okS(q[1]));
+    if (!good) throw new Error(`${where}: taper must be [s_back, s_front] (the depth scaled at the outline's -u and +u ends, factors 0..4; one number s = [1, s]), [s0, s1, s2, ..] (evenly spaced along u, a smooth curve) or {at:[[f 0..1, s], ..]}`);
     out.taper = t;
   }
   if (p.intersect !== undefined && p.intersect !== null) {
@@ -252,7 +295,8 @@ export function shapeFields(p, where) {
     out._place = { stamp: true, on: p._on.on, side: p._on.side, sunk: p._on.sunk, at: p._on.at };
     return out;
   }
-  if (p.on !== undefined || p.through_to !== undefined) out._place = { on: p.on, through_to: p.through_to, side: p.side, proud: p.proud, sunk: p.sunk, w: fin(p.depth) ? p.depth : Array.isArray(p.depth) && fin(p.depth[0]) && fin(p.depth[1]) ? p.depth[1] - p.depth[0] : undefined };
+  if (p.tilt !== undefined && typeof p.tilt !== 'boolean') throw new Error(`${where}: tilt must be true (the part follows the slope of its host's face) or false`);
+  if (p.on !== undefined || p.through_to !== undefined) out._place = { on: p.on, through_to: p.through_to, side: p.side, proud: p.proud, sunk: p.sunk, tilt: p.tilt === true, w: fin(p.depth) ? p.depth : Array.isArray(p.depth) && fin(p.depth[0]) && fin(p.depth[1]) ? p.depth[1] - p.depth[0] : undefined };
   return out;
 }
 const bboxOf = (P) => { const u = P.map((q) => q[0]), v = P.map((q) => q[1]); return [Math.min(...u), Math.min(...v), Math.max(...u), Math.max(...v)]; };
@@ -316,6 +360,14 @@ export function resolveShapes(views) {
       const ys = samples.map((q) => faceDepthAt(host, q, s)).filter((x) => x !== null).map((x) => s * x);
       if (!ys.length) throw new Error(`${W(v, p)}: not over its host "${pl.on}" in the drawing; move it inside the host's outline (or name the host it sits on)`);
       const lo = Math.min(...ys), hi = Math.max(...ys);
+      // T2 (L8): tilt:true = the part follows the host face's slope (a plane fitted to the face under its outline)
+      if (pl.tilt && !p.revolve && p.op === 'add') {
+        const fit = facePlane(host, p.pts, s);
+        if (fit) {
+          const w = pl.proud ?? pl.w ?? 0.003, emb = 0.0005;
+          p.tilt = { b: fit.b, c: fit.c, a: fit.a + s * (w / 2 - emb / 2 - (pl.sunk ?? 0)), t: w + emb, s, rms: fit.rms };
+        }
+      }
       let a, b;
       if (p.revolve) { const R = p.depth ? (p.depth[1] - p.depth[0]) / 2 : 0, m = hi + (pl.proud ?? 0) - (pl.sunk ?? 0); a = m - R; b = m + R; }
       else if (p.op === 'cut') { b = hi + 0.01; a = lo - (pl.sunk ?? pl.w ?? 0.003); }
@@ -357,8 +409,8 @@ export function shapePart(p, view, ptsOf, holesOf) {
   const part = { type: 'bp_shape', view, points: ptsOf(p), depth: p.depth.slice(), stations: profileStations(p.profile, p.depth), tag: p.id };
   const H = holesOf(p);
   if (H.length) part.holes = H;
-  if (p.taper) part.taper = p.taper.slice();
-  if (p.fit) part.fit = p.fit.map(({ q, w }) => ({ view: w, points: ptsOf(q), ...(holesOf(q).length ? { holes: holesOf(q) } : {}), depth: q.depth.slice(), stations: profileStations(q.profile, q.depth), ...(q.taper ? { taper: q.taper.slice() } : {}) }));
+  if (p.taper) part.taper = Array.isArray(p.taper) ? p.taper.slice() : { at: p.taper.at.map((q) => q.slice()) };
+  if (p.fit) part.fit = p.fit.map(({ q, w }) => ({ view: w, points: ptsOf(q), ...(holesOf(q).length ? { holes: holesOf(q) } : {}), depth: q.depth.slice(), stations: profileStations(q.profile, q.depth), ...(q.taper ? { taper: Array.isArray(q.taper) ? q.taper.slice() : { at: q.taper.at.map((x) => x.slice()) } } : {}) }));
   if (p.shade === 'smooth') Object.assign(part, { hard: false, normals: 'smooth', crease: p.crease ?? 40 });
   else if (p.shade === 'flat') part.normals = 'flat';
   return part;

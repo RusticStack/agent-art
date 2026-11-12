@@ -18,6 +18,7 @@ import { insetLoop2 } from './layers.js';
 import { loopPoints, VIEW_AXES } from './bpread.js';
 import { uvFace } from './faces.js';
 import { robustBoolean } from '../meshbool.js';
+import { skinPieces, pieceSolid } from './skinclip.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -274,7 +275,7 @@ export function applySkinDetail(m, view, paths, o) {
   const k = o.k, step = Number(o.step ?? 0.25), gapMax = 2.5 * step * k;
   const cast = skinCaster(m, view, k);
   const cutters = new Mesh(), adds = new Mesh(), glass = new Mesh();
-  const missed = [], handled = new Set();
+  const missed = [], handled = new Set(), clipped = [];
   let placed = 0, nCut = 0;
   for (const p of paths) {
     const op = p.op ?? 'add';
@@ -287,9 +288,13 @@ export function applySkinDetail(m, view, paths, o) {
     let ok = false, why = '';
     for (const [d, sgn] of sides) {
       const hit = cast(d, sgn);
-      const r = buildOne(p, op, hit, { ...o, step, gapMax }, k);
+      let r = buildOne(p, op, hit, { ...o, step, gapMax }, k);
+      // T2 (H6): partly off the skin or over two masses: the parts of the outline on the skin, one piece per mass
+      if (r.miss && op !== 'groove' && p.clip !== false) { const c = clippedOne(p, op, hit, { ...o, step, gapMax }, k); if (!c.miss) { r = c; clipped.push(`${p.id} (${c.pieces} piece${c.pieces > 1 ? 's' : ''}, ${Math.round(c.kept * 100)} % on the skin)`); } }
       if (r.miss) { why = r.miss; continue; }
       ok = true;
+      // T2 (H9): shade:"flat"|"smooth" on the path sets its faces' normals inside the hull ("auto" keeps the default)
+      for (const x of [r.cut, r.add, r.glass]) if (x) shadeFaces(x, p);
       if (r.cut) { cutters.add(r.cut); nCut++; }
       if (r.add) adds.add(r.add);
       if (r.glass) glass.add(r.glass);
@@ -308,7 +313,36 @@ export function applySkinDetail(m, view, paths, o) {
     } catch (e) { note = `cuts not sunk (${e.message}); they are left out`; }
   }
   mesh = mesh.add(adds);
+  if (clipped.length) note = [note, `clipped to the skin: ${clipped.slice(0, 4).join(', ')} (no bevel, steps, slats or glazing on a clipped piece)`].filter(Boolean).join('; ');
   return { mesh, glass, placed, missed, handled, note };
+}
+
+/** T2 (H9): a path's shade on its built faces: flat = every facet its own plane, smooth = joined up to crease (deg). */
+export function shadeFaces(mesh, p) {
+  const s = p.shade;
+  if (s !== 'flat' && s !== 'smooth') return mesh;
+  for (const g of mesh.groups.values()) for (const f of g.faces) {
+    if (s === 'flat') { f.nm = 'flat'; f.hard = true; } else { f.nm = 'smooth'; f.hard = false; f.crease = Number.isFinite(Number(p.crease)) && p.crease !== null ? Number(p.crease) : 40; }
+  }
+  return mesh;
+}
+
+/** T2 (H6): a cut or plate clipped to the skin under it (pieces per mass), as closed solids. */
+function clippedOne(p, op, hit, o, k) {
+  const P = loopPoints(p.pts, p.id);
+  const holes = (Array.isArray(p.holes) ? p.holes : []).map((h, i) => loopPoints(h, `${p.id} holes[${i}]`));
+  const outer = p.gap ? insetLoop2(P, num0(p.gap, 0) / 2) : P;
+  const r = skinPieces(outer, holes, hit, o);
+  if (r.miss || !r.pieces.length) return { miss: r.miss || 'nothing of the skin under it' };
+  const tex = (role) => pathTex(p, o, role), m = new Mesh();
+  if (op === 'cut') {
+    const sink = num0(p.sink, 0.06) * k;
+    for (const L of r.pieces) m.add(pieceSolid(r.sh, r.H, L, -sink, 0.04 * k, hit.ax, { top: tex('wall'), bottom: tex('floor'), wall: tex('wall') }));
+    return { cut: m, pieces: r.pieces.length, kept: r.kept };
+  }
+  const t = num0(p.t, o.t ?? 0.03), base = num0(p.lift, 0);
+  for (const L of r.pieces) m.add(pieceSolid(r.sh, r.H, L, (base - 0.01) * k, (base + t) * k, hit.ax, { top: tex('add'), bottom: tex('add'), wall: tex('add') }));
+  return { add: m, pieces: r.pieces.length, kept: r.kept };
 }
 
 function buildOne(p, op, hit, o, k) {

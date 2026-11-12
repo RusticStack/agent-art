@@ -438,7 +438,7 @@ function comparePerspective(engine, def, a, T3, S3, exportPath) {
   if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
   if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
   const img = decodePNG(fs.readFileSync(fp));
-  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size });
+  const r = perspectiveFit(T3, S3, img, { fov: a.fov, yaw: a.yaw, pitch: a.pitch, size: a.size, edge_weight: a.edge_weight });
   if (r.skipped) throw new Error(`compare perspective: ${r.skipped}`);
   const png = encodePNG(r.img.width, r.img.height, r.img.data);
   const file = exportPath(engine, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');

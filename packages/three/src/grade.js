@@ -9,9 +9,10 @@
 //   const grade = await attachGrade(fx, { grade: 'dusk', vignette: 0.4, dof: { focus: 8 }, shafts: 0.6 }, { scene, camera, sunDir: [0.4, 0.2, -0.9] });
 //   loop: grade.update(camera); fx.render();
 //   grade.detach();   // before fx.dispose()
-// After a context restore the PostFX rebuilds its composer: call attachGrade again.
+// After a context restore the PostFX rebuilds its composer; the grade puts fresh passes on the new one by itself.
 import { Color, Vector2, Vector3 } from 'three';
 import { GRADE_NAMES, GRADE_PRESETS, resolvePost } from './fxsim.js';
+import { onContextRestored } from './state.js';
 
 export { GRADE_NAMES, GRADE_PRESETS, resolvePost };
 
@@ -75,16 +76,25 @@ export async function attachGrade(fx, post, opts = {}) {
   if (!params) throw new Error('attachGrade: no settings');
   const { ShaderPass } = await import('three/addons/postprocessing/ShaderPass.js');
   /** @type {any} */ let bokeh = null;
+  /** @type {any} */ let Bokeh = null;
   if (params.dof) {
     if (!opts.scene || !opts.camera) throw new Error('attachGrade dof needs { scene, camera } in the third argument');
-    const { BokehPass } = await import('three/addons/postprocessing/BokehPass.js');
-    bokeh = new BokehPass(opts.scene, opts.camera, { focus: params.dof.focus, aperture: params.dof.aperture, maxblur: params.dof.max_blur });
+    Bokeh = (await import('three/addons/postprocessing/BokehPass.js')).BokehPass;
   }
-  const pass = new ShaderPass(GradeShader);
-  const u = pass.uniforms;
-  const composer = fx.composer, before = () => Math.max(0, composer.passes.length - 1);   // before the OutputPass
-  if (bokeh) composer.insertPass(bokeh, before());
-  composer.insertPass(pass, before());
+  /** @type {any} */ let pass = null;
+  /** @type {any} */ let u = null;
+  /** @type {any} */ let composer = null;
+  const before = () => Math.max(0, composer.passes.length - 1);   // before the OutputPass
+  // (re)make the passes on the PostFX's current composer: after a context restore the old ones belong to the lost context
+  const insert = () => {
+    composer = fx.composer;
+    pass = new ShaderPass(GradeShader); u = pass.uniforms;
+    const d = /** @type {any} */ (params).dof;
+    bokeh = Bokeh && d ? new Bokeh(/** @type {any} */ (opts.scene), /** @type {any} */ (opts.camera), { focus: d.focus, aperture: d.aperture, maxblur: d.max_blur }) : null;
+    if (bokeh) composer.insertPass(bokeh, before());
+    composer.insertPass(pass, before());
+  };
+  insert();
   const sun = opts.sunDir ? new Vector3(...opts.sunDir).normalize() : null, tmp = new Vector3();
   const apply = () => {
     const g = /** @type {any} */ (params).grade;
@@ -95,6 +105,8 @@ export async function attachGrade(fx, post, opts = {}) {
     if (bokeh && params?.dof) { bokeh.uniforms.focus.value = params.dof.focus; bokeh.uniforms.aperture.value = params.dof.aperture; bokeh.uniforms.maxblur.value = params.dof.max_blur; }
   };
   apply();
+  const r = /** @type {any} */ (composer).renderer;
+  const unsubscribe = r ? onContextRestored(r, () => { insert(); apply(); grade.update(opts.camera); }) : () => {};
   /** @type {Grade} */
   const grade = {
     get params() { return params; },
@@ -110,6 +122,7 @@ export async function attachGrade(fx, post, opts = {}) {
       u.uSun.value.set(tmp.x * 0.5 + 0.5, tmp.y * 0.5 + 0.5);
     },
     detach() {
+      unsubscribe();
       composer.removePass(pass); pass.dispose();
       if (bokeh) { composer.removePass(bokeh); bokeh.dispose(); }
     },

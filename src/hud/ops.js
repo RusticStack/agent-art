@@ -19,7 +19,7 @@ export const HUD_ACTIONS = ['set', 'put', 'remove', 'get', 'list', 'check', 'ren
 for (const a of ['get', 'list', 'check', 'guide']) READ_ONLY.add(`hud_${a}`);
 for (const a of ['render', 'export', 'guide']) EXPORTS.add(`hud_${a}`);
 
-const ARGS = {
+export const ARGS = { // every argument of each action (T2 U1: all are declared in the art_hud schema)
   set: ['name', 'canvas', 'safe', 'fit', 'theme', 'data', 'icons', 'elements', 'replace'],
   put: ['name', 'element', 'elements', 'parent', 'before'],
   remove: ['name', 'id', 'ids', 'all'],

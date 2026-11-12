@@ -12,6 +12,9 @@ Part {type:"fx", kind, t?:0, ...} (metres and seconds in style "smooth"):
 Common options: count, life (s), loop, size or [at birth, at death], length, radius, speed, spread 0..1 (cone around dir), gravity, drag, spin, hot 0..1 (share of life in the hot colours), ramp:["#fff1c0","#ff9a48","#6a625c"] (hot first), blend solid|additive, shape puff|rock|cone|spike|shard|streak|tile, seed. Placement (at, rotate) as on any part.
   e.g. art_model update {name:"ship", add:[{type:"fx", kind:"exhaust", at:[0,0.4,-3.1], length:2.5}]}
        {type:"fx", kind:"smoke", path:[[0,0,0],[2,3,-25]], size:[0.4,1.8], t:0.5}
+soft:0..1 (or true = 0.6) on solid effects (smoke, dust, explosion): each puff is a faded core plus a fainter larger shell, so its edge reads soft while the pieces stay faceted; the runtime plays it the same way.
+socket:"muzzle" binds the part to a model socket by name: it is built at the socket (its at, and its dir unless given), and the runtime mounts the live effect on that socket node (it follows the socket).
+Rocks, asteroids, debris: part {type:"rock_scatter", layout?:"ground"|"field"|"ring", count?:24, size?:[min,max] m, r?:4 (disc / sphere radius) | [r0,r1] (ring), box?:[w,(h,)d], h? (ring thickness), kind?:"mix"|boulder|rock|slab|shard|pebble|potato|binary|cratered, variants?:6, spacing?:true, colors?, detail?:0..2, seed?}: the planet tool's faceted rock shapes, many small and few large, ground rocks half sunk and turned, field / ring rocks tumbled. The notes say how many fitted.
 Still frame for evidence: art_model preview {name, fx_time:0.03} sets t of every fx part (the stored model keeps its own t).
 The glb gets a node per fx part with extras {marker:"fx", fx:{..metres}, dir}: createFXFromModel(asset.scene) plays them.
 
@@ -24,6 +27,6 @@ three.js runtime ('@rusticstack/agent-art-three/...', metres, seconds; each is a
   /particles  createParticles(parent, {kind:"embers"|"sparks"|"dust"|"snow"|"rain"|"petals"|"leaves", volume:{min,max}|{center,size}, direction, wind, density, color}): GPU-moved, wraps inside the volume; parent = a socket or the scene.
   /leaves     createLeaves(root, {volume:{min,max}}) also works with no tree crowns.
   /skyfacets  createFacetSky("dusk", {environment}) -> group; update(camera) each frame.
-  /grade      attachGrade(postfx, {grade, vignette, dof, shafts, streaks}, {scene, camera, sunDir}) -> {update(camera), set, setFocus, detach}.
+  /grade      attachGrade(postfx, {grade, vignette, dof, shafts, streaks}, {scene, camera, sunDir}) -> {update(camera), set, setFocus, detach}; after a context restore it puts its passes on the new composer itself.
   /fxsim      the shared maths (resolveFX, fxInstances, facetSkyData, resolvePost) for your own renderer.
 Not yet: volumetric (raymarched) fog, true motion blur, GPU collisions for sparks.`;
