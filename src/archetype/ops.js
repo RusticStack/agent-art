@@ -44,7 +44,11 @@ export function previewViews(engine, name) {
   const sh = [-(mn[0] + mx[0]) / 2, -mn[1], -(mn[2] + mx[2]) / 2];
   const at = (k) => S[k].at.map((q, i) => r3(q + sh[i]));
   const g = at('grip_r'), sy = S.sight ? at('sight')[1] : g[1] + 0.06;
-  const fp = { pos: [r3(g[0] + 0.12), r3(sy + 0.08), r3(g[2] - 0.32)], look: [r3(g[0] - 0.01), r3(sy - 0.035), r3(g[2] + 0.35)], fov: 55, label: 'first person' };
+  // (a pistol is held out at arm's length, the eye a little above its sight line: lower and further back)
+  const pistol = m.archetype?.rig?.handling === 'pistol';
+  const fp = pistol
+    ? { pos: [r3(g[0] + 0.07), r3(sy + 0.04), r3(g[2] - 0.34)], look: [r3(g[0] - 0.005), r3(sy - 0.012), r3(g[2] + 0.3)], fov: 50, label: 'first person' }
+    : { pos: [r3(g[0] + 0.12), r3(sy + 0.08), r3(g[2] - 0.32)], look: [r3(g[0] - 0.01), r3(sy - 0.035), r3(g[2] + 0.35)], fov: 55, label: 'first person' };
   return ['iso', fp];
 }
 

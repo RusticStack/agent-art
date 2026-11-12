@@ -22,7 +22,7 @@ function longConstraints(f) {
     { id: 'grip_hand', kind: 'value', about: 'the grip fits a hand (length)', slots: ['grip'], free: ['grip_len'], min: 0.085, max: 0.125, unit: 'm', value: (D) => D.gl },
     { id: 'trigger_reach', kind: 'reach', about: 'the trigger is within a finger of the web of the hand', slots: ['grip'], a: 'grip.web', b: 'trigger.face', min: 0.05, max: 0.08, free: ['trigger_gap', 'grip_angle'] },
     { id: 'length_of_pull', kind: 'value', about: 'trigger to butt fits a shoulder (length of pull)', when: (ch) => ch.stock !== 'none' || ch.layout === 'bullpup', slots: ['stock', 'layout'], free: ['stock_len', 'grip_at', 'receiver_len'], min: f.lop?.[0] ?? 0.3, max: f.lop?.[1] ?? 0.38, unit: 'm', value: (D) => D.lop },
-    { id: 'sight_line', kind: 'value', about: 'the sight line sits above the bore (height)', when: (ch) => ch.sight && ch.sight !== 'none', slots: ['sight', 'receiver'], free: ['receiver_h'], min: 0.03, max: 0.115, unit: 'm', value: (D) => D.anchors['sight.eye']?.[1] ?? D.deckY + 0.02 },
+    { id: 'sight_line', kind: 'value', about: 'the sight line sits above the bore (height)', when: (ch) => ch.sight && ch.sight !== 'none', slots: ['sight', 'receiver'], free: ['receiver_h'], min: 0.03, max: 0.135, unit: 'm', value: (D) => D.anchors['sight.eye']?.[1] ?? D.deckY + 0.02 },
     { id: 'mag_clear', kind: 'clearance', about: 'the magazine clears the fingers of the grip hand', when: (ch) => ch.layout !== 'bullpup' && ch.layout !== 'grip_feed' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine', 'layout'], a: 'magazine.body', b: 'grip.fingers', min: 0.008, free: ['mag_gap', 'trigger_gap', 'mag_angle'] },
     { id: 'palm_clear', kind: 'clearance', about: 'a bullpup magazine clears the heel of the grip hand', when: (ch) => ch.layout === 'bullpup' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine', 'layout'], a: 'magazine.body', b: 'grip.palm', min: 0.0045, free: ['mag_gap', 'grip_angle'] },
     { id: 'mag_fit', kind: 'fit', about: 'the magazine top sits inside its well', when: (ch) => ch.layout !== 'grip_feed' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine'], a: 'magazine.top', b: 'well.pocket', min: -0.0005, axes: [0, 1], free: ['mag_angle'] },
@@ -37,15 +37,15 @@ function longParams(f) {
   return {
     length: { min: f.len[0], max: f.len[1], unit: 'm', about: 'butt to barrel tip' },
     receiver_len: { min: f.recv[0], max: f.recv[1], unit: 'x length', about: 'receiver length (a bullpup adds its stock)' },
-    receiver_h: { min: f.rh?.[0] ?? 0.05, max: f.rh?.[1] ?? 0.072, unit: 'm', about: 'upper receiver height' },
-    lower_h: { min: 0.026, max: 0.042, unit: 'm', about: 'lower receiver height' },
-    width: { min: f.w?.[0] ?? 0.032, max: f.w?.[1] ?? 0.046, unit: 'm', about: 'receiver width' },
+    receiver_h: { min: f.rh?.[0] ?? 0.062, max: f.rh?.[1] ?? 0.086, unit: 'm', about: 'upper receiver height' },
+    lower_h: { min: 0.03, max: 0.046, unit: 'm', about: 'lower receiver height' },
+    width: { min: f.w?.[0] ?? 0.042, max: f.w?.[1] ?? 0.056, unit: 'm', about: 'receiver width' },
     stock_len: { min: f.stock?.[0] ?? 0.17, max: f.stock?.[1] ?? 0.3, unit: 'm', about: 'stock length behind the receiver' },
-    butt_h: { min: 0.11, max: 0.16, unit: 'm', about: 'butt height' },
+    butt_h: { min: 0.12, max: 0.17, unit: 'm', about: 'butt height' },
     barrel_out: { min: 0, max: 1, unit: 'ratio', about: 'exposed barrel within its length class' },
     barrel_r: { min: f.br[0], max: f.br[1], unit: 'm', about: 'barrel radius' },
-    hand_h: { min: 0.85, max: 1.15, unit: 'ratio', about: 'handguard height / receiver height' },
-    hand_w: { min: 0.82, max: 1.1, unit: 'ratio', about: 'handguard width / receiver width' },
+    hand_h: { min: 0.95, max: 1.2, unit: 'ratio', about: 'handguard height / receiver height' },
+    hand_w: { min: 0.92, max: 1.12, unit: 'ratio', about: 'handguard width / receiver width' },
     grip_len: { min: 0.088, max: 0.122, unit: 'm', about: 'pistol grip length' },
     grip_angle: { min: 12, max: 24, unit: 'deg', about: 'grip rake' },
     grip_at: { min: 0, max: 1, unit: 'ratio', about: 'grip position within its layout range' },
@@ -107,9 +107,9 @@ export const pistol = {
   },
   params: {
     length: { min: 0.17, max: 0.24, unit: 'm', about: 'slide rear to barrel crown' },
-    receiver_h: { min: 0.024, max: 0.034, unit: 'm', about: 'slide height' },
-    lower_h: { min: 0.016, max: 0.024, unit: 'm', about: 'frame height under the slide' },
-    width: { min: 0.022, max: 0.03, unit: 'm', about: 'slide width' },
+    receiver_h: { min: 0.03, max: 0.04, unit: 'm', about: 'slide height' },
+    lower_h: { min: 0.018, max: 0.026, unit: 'm', about: 'frame height under the slide' },
+    width: { min: 0.026, max: 0.034, unit: 'm', about: 'slide width' },
     grip_len: { min: 0.082, max: 0.11, unit: 'm', about: 'grip length' },
     grip_angle: { min: 12, max: 22, unit: 'deg', about: 'grip rake' },
     grip_at: { min: 0, max: 1, unit: 'ratio', about: 'grip position along the frame' },
@@ -132,41 +132,41 @@ export const pistol = {
 
 export const smg = longFamily({
   id: 'smg', about: 'submachine gun / PDW: compact, short barrel, folding or no stock (about 0.42-0.65 m)',
-  len: [0.42, 0.65], recv: [0.36, 0.48], rh: [0.046, 0.064], br: [0.006, 0.009], stock: [0.15, 0.24], magDepth: 0.036, mag: [0.07, 0.16], minHand: 0.06, lop: [0.26, 0.38], support: [0.08, 0.34], bullpupAdd: 0.16,
+  len: [0.42, 0.65], recv: [0.38, 0.5], rh: [0.058, 0.078], br: [0.0075, 0.0105], stock: [0.15, 0.24], magDepth: 0.036, mag: [0.07, 0.16], minHand: 0.06, lop: [0.26, 0.38], support: [0.08, 0.34], bullpupAdd: 0.16,
   stocks: ['folding', 'skeletal', 'none'], layouts: ['conventional', 'grip_feed'], barrels: ['short', 'standard'],
   mags: ['box', 'curved', 'cell'], sights: ['iron', 'reflex', 'holo'], muzzles: ['flash', 'can', 'comp', 'emitter'], unders: ['grip', 'angled', 'light'],
   example: { language: 'industrial', receiver: 'slab', stock: 'folding', sight: 'reflex', layout: 'conventional', magazine: 'box', feed: 'ballistic' },
 });
 export const rifle = longFamily({
   id: 'rifle', about: 'rifle: carbine to battle rifle by its numbers (about 0.72-1.05 m)',
-  len: [0.72, 0.98], recv: [0.28, 0.38], br: [0.007, 0.011], magDepth: 0.06, mag: [0.1, 0.19],
+  len: [0.72, 0.98], recv: [0.32, 0.42], br: [0.0085, 0.0125], magDepth: 0.06, mag: [0.1, 0.19],
   stocks: ['solid', 'skeletal', 'folding'], mags: ['box', 'curved', 'drum', 'cell'], sights: ['iron', 'reflex', 'holo', 'scope'],
   muzzles: ['brake', 'flash', 'can', 'cage', 'emitter'], unders: ['grip', 'angled', 'light', 'bipod'],
   example: { language: 'angular', receiver: 'stepped', stock: 'solid', sight: 'reflex', layout: 'conventional', magazine: 'box', feed: 'ballistic', handguard: 'railed' },
 });
 export const shotgun = longFamily({
   id: 'shotgun', about: 'shotgun: pump with a tube magazine, or a box-fed combat shotgun (about 0.8-1.05 m)',
-  len: [0.8, 1.02], recv: [0.28, 0.36], rh: [0.056, 0.076], w: [0.036, 0.05], br: [0.01, 0.014], magDepth: 0.07, mag: [0.09, 0.15], minHand: 0.05,
+  len: [0.8, 1.02], recv: [0.3, 0.38], rh: [0.068, 0.09], w: [0.046, 0.06], br: [0.012, 0.016], magDepth: 0.07, mag: [0.09, 0.15], minHand: 0.05,
   stocks: ['solid', 'skeletal', 'folding', 'none'], mags: ['tube', 'box', 'drum'], sights: ['iron', 'reflex', 'holo'], muzzles: ['brake', 'flash'], unders: ['light', 'grip'],
   feeds: ['ballistic'], feed: 'ballistic', barrels: ['short', 'standard'],
   example: { language: 'rounded', receiver: 'slab', stock: 'solid', sight: 'iron', layout: 'conventional', magazine: 'tube', underbarrel: 'none', handguard: 'shroud' },
 });
 export const sniper = longFamily({
   id: 'sniper', about: 'sniper / marksman rifle: long barrel, scope, cheek riser, bolt or semi (about 1.05-1.32 m)',
-  len: [1.05, 1.32], recv: [0.24, 0.32], br: [0.009, 0.013], magDepth: 0.05, mag: [0.06, 0.11], cheek: true, boltAction: true, lop: [0.32, 0.4], support: [0.18, 0.6],
+  len: [1.05, 1.32], recv: [0.26, 0.34], br: [0.011, 0.015], magDepth: 0.05, mag: [0.06, 0.11], cheek: true, boltAction: true, lop: [0.32, 0.4], support: [0.18, 0.6],
   stocks: ['solid', 'skeletal'], mags: ['box', 'cell'], sights: ['scope', 'holo', 'iron'], sightOptional: false, muzzles: ['brake', 'can', 'flash', 'emitter'], unders: ['bipod', 'grip'], barrels: ['standard', 'long'],
   example: { language: 'angular', receiver: 'slab', stock: 'skeletal', sight: 'scope', layout: 'conventional', magazine: 'box', feed: 'ballistic', underbarrel: 'bipod' },
 });
 export const lmg = longFamily({
   id: 'lmg', about: 'light machine gun: heavy barrel, drum or box, top cover, bipod (about 0.95-1.18 m)',
-  len: [0.95, 1.15], recv: [0.32, 0.4], rh: [0.062, 0.08], w: [0.04, 0.054], br: [0.009, 0.012], magDepth: 0.075, mag: [0.09, 0.16], heavy: true, handle: true, support: [0.16, 0.6],
+  len: [0.95, 1.15], recv: [0.34, 0.42], rh: [0.076, 0.098], w: [0.052, 0.066], br: [0.011, 0.015], magDepth: 0.075, mag: [0.09, 0.16], heavy: true, handle: true, support: [0.16, 0.6],
   receivers: ['split', 'slab', 'stepped'], stocks: ['solid', 'skeletal'], layouts: ['conventional'], handguards: ['shroud', 'railed'], barrels: ['standard', 'long'],
   mags: ['drum', 'box', 'cell'], sights: ['iron', 'reflex', 'holo'], muzzles: ['flash', 'brake', 'emitter'], unders: ['bipod', 'grip'],
   example: { language: 'industrial', receiver: 'split', stock: 'solid', sight: 'iron', magazine: 'drum', feed: 'ballistic', underbarrel: 'bipod' },
 });
 export const energy = longFamily({
   id: 'energy_rifle', about: 'energy weapon: cell-fed, coils, glowing strips, emitter muzzle (about 0.58-0.95 m)',
-  len: [0.58, 0.95], recv: [0.3, 0.42], br: [0.008, 0.012], magDepth: 0.05, mag: [0.06, 0.12], feeds: ['energy'], feed: 'energy', support: [0.12, 0.5],
+  len: [0.58, 0.95], recv: [0.34, 0.46], br: [0.01, 0.014], magDepth: 0.05, mag: [0.06, 0.12], feeds: ['energy'], feed: 'energy', support: [0.12, 0.5],
   stocks: ['skeletal', 'solid', 'folding', 'none'], mags: ['cell'], magOptional: true, sights: ['reflex', 'holo', 'scope', 'iron'], muzzles: ['emitter', 'cage'], unders: ['grip', 'angled', 'light'],
   example: { language: 'sleek', receiver: 'sloped', stock: 'skeletal', sight: 'holo', layout: 'conventional', handguard: 'slim' },
 });

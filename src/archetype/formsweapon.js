@@ -224,10 +224,11 @@ export const WEAPON_FORMS = {
     const g = Math.max(0.0006, 0.18 * w), lift = depth - Math.max(0.0005, 0.3 * depth); // the bar stays under the surface: it glows from inside the channel
     const bw = w - 2 * g, bl = len - 2 * g - w * 0.6;
     if (!(bw > 0.0008 && bl > 0.002)) return null;
-    const floor = c.map((v, k) => v - n[k] * depth);
+    // (the bar's back sinks 0.3 mm into the channel floor: fused into its host it is one connected form)
+    const sk = 0.0003, floor = c.map((v, k) => v - n[k] * (depth + sk)), lf = lift + sk;
     let part;
-    if (face === 'left' || face === 'right') part = { type: 'box', w: lift, h: axis === 'z' ? bw : bl, d: axis === 'z' ? bl : bw, at: [R5(floor[0] + n[0] * lift / 2), R5(floor[1] - (axis === 'z' ? bw : bl) / 2), R5(floor[2])] };
-    else part = { type: 'box', w: axis === 'z' ? bw : bl, h: lift, d: axis === 'z' ? bl : bw, at: [R5(floor[0]), R5(face === 'top' ? floor[1] : floor[1] - lift), R5(floor[2])] };
+    if (face === 'left' || face === 'right') part = { type: 'box', w: lf, h: axis === 'z' ? bw : bl, d: axis === 'z' ? bl : bw, at: [R5(floor[0] + n[0] * lf / 2), R5(floor[1] - (axis === 'z' ? bw : bl) / 2), R5(floor[2])] };
+    else part = { type: 'box', w: axis === 'z' ? bw : bl, h: lf, d: axis === 'z' ? bl : bw, at: [R5(floor[0]), R5(face === 'top' ? floor[1] : floor[1] - lf), R5(floor[2])] };
     return this.push({ name, ...part, bevel: { width: R5(Math.max(0.0003, Math.min(0.0004, 0.3 * Math.min(bw, lift)))), segments: this.bevelSegs() }, ...this.paint('light') }, 'small');
   },
 };
