@@ -21,6 +21,10 @@ const area2 = (P) => { let s = 0; for (let i = 0; i < P.length; i++) { const a =
 export function bpLoft(a, ctx) {
   const view = a.view ?? 'side', ax = AX[view];
   if (!ax) throw new Error('bp_loft view must be "side", "top" or "front"');
+  if (a.rings === undefined) { // a hand-written part with no rings: points (or a unit square) as one section, 8 long
+    const S = Array.isArray(a.points) && a.points.length >= 3 ? a.points.map((q) => [Number(q[0]), Number(q[1])]) : [[0, 0], [1, 0], [1, 1], [0, 1]];
+    a = { ...a, rings: [[0, ...S.flat()], [Number(a.length ?? 8), ...S.flat()]] };
+  }
   if (!Array.isArray(a.rings) || a.rings.length < 2) throw new Error('bp_loft rings must be 2 or more [u, x0, y0, x1, y1, ..] rows');
   let R = a.rings.map((r, i) => {
     if (!Array.isArray(r) || r.length < 7 || r.length % 2 !== 1 || !r.every((x) => fin(Number(x)))) throw new Error(`bp_loft rings[${i}] must be [u, x0, y0, x1, y1, ..] (3 or more points)`);
