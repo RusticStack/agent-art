@@ -39,15 +39,14 @@ function over(im, bg) {
   for (let i = 0; i < im.data.length; i += 4) { const a = im.data[i + 3] / 255; for (let k = 0; k < 3; k++) d[i + k] = Math.round(im.data[i + k] * a + bg[k] * (1 - a)); d[i + 3] = 255; }
   return { width: im.width, height: im.height, data: d };
 }
-/** Black silhouette on white from a render over magenta (shadowed magenta is still background). */
-function silhouette(im) {
-  const d = new Uint8ClampedArray(im.data.length);
-  for (let i = 0; i < im.data.length; i += 4) {
-    const r = im.data[i], g = im.data[i + 1], b = im.data[i + 2];
-    const bg = r > g + 30 && b > g + 30;
-    const s = bg ? 236 : 0; d[i] = d[i + 1] = d[i + 2] = s; d[i + 3] = 255;
+/** Black silhouette on white: a pixel is background when it changes between a magenta and a green backdrop. */
+function silhouette(a, b) {
+  const d = new Uint8ClampedArray(a.data.length);
+  for (let i = 0; i < a.data.length; i += 4) {
+    const diff = Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]);
+    const s = diff > 90 ? 236 : 0; d[i] = d[i + 1] = d[i + 2] = s; d[i + 3] = 255;
   }
-  return { width: im.width, height: im.height, data: d };
+  return { width: a.width, height: a.height, data: d };
 }
 export const save = (file, im) => fs.writeFileSync(path.join(OUT, file), encodePNG(im.width, im.height, im.data));
 
@@ -71,7 +70,8 @@ export async function shipSheet(e, name, file, { size = 420, beauty = null } = {
   for (const v of VIEWS) shots.push(img(await e.run('model_preview', { name, renderer: 'three', size, views: [v], lighting: 'studio', background: '#777777' })));
   const lit = shots;
   const sil = [];
-  for (const i of [2, 3, 4]) sil.push(silhouette(img(await e.run('model_preview', { name, renderer: 'three', size, views: [VIEWS[i]], lighting: 'studio', background: '#ff00ff', ao: false }))));
+  const sh = (i, bg) => e.run('model_preview', { name, renderer: 'three', size, views: [VIEWS[i]], lighting: 'studio', background: bg, ao: false }).then(img);
+  for (const i of [2, 3, 4]) sil.push(silhouette(await sh(i, '#ff00ff'), await sh(i, '#00ff00')));
   const rows = [...lit, ...sil];
   let sheet = grid(rows, 3);
   if (beauty) sheet = grid([sheet, beauty], 1);
