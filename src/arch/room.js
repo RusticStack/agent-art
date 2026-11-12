@@ -3,11 +3,12 @@
 // windows as holes with frames and glass), wall panels, ribs and trim bands, floor zones (raised / sunk) and floor relief
 // (the P1 relief part), a ceiling grid, light fixtures (emissive + real light parts for the runtime), haze cards, light
 // shafts through windows, kit items at plan points (src/arch/kit.js) and wall elevations drawn like facades.
-import { expandPts, area2, selfCrossings, inside, strokeLine, materialFields } from '../model/blueprint.js';
+import { expandPts, area2, selfCrossings, inside, materialFields } from '../model/blueprint.js';
 import { offsetOutline } from '../place/plan.js';
 import { chainOf, elevationParts, r4 } from './facade.js';
 import { kitParts } from './kit.js';
 import { archMats } from './building.js';
+import { lightParts, roomAtmosphere } from './lights.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -28,7 +29,7 @@ export function normRoom(id, r) {
     if (!o || !Number.isInteger(o.edge) || o.edge < 0 || o.edge >= pts.length || !fin(o.at)) throw new Error(`${w} must be {edge (0..${pts.length - 1}: point i to i+1), at (metres from the wall's left end seen from inside, to the opening's centre), w, h, sill?:0 (0 = a door)}`);
     const sill = o.sill ?? (o.kind === 'window' ? 0.9 : 0), oh = o.h ?? (sill > 0 ? 1.2 : 2.1), ow = num(o.w, sill > 0 ? 1.2 : 0.9, `${w}.w`);
     if (sill + oh > h + 1e-9) throw new Error(`${w}: sill ${sill} + h ${oh} is taller than the room (${h} m)`);
-    return { edge: o.edge, at: o.at, w: ow, h: oh, sill, frame: o.frame ?? 0.06, glass: o.glass ?? sill > 0, door: sill <= 1e-9, shaft: !!o.shaft };
+    return { edge: o.edge, at: o.at, w: ow, h: oh, sill, frame: o.frame ?? 0.06, glass: o.glass ?? sill > 0, door: sill <= 1e-9, shaft: !!o.shaft, leaf: o.leaf ?? false };
   });
   const lights = r.lights ?? 'auto';
   if (lights !== 'auto' && lights !== false && !Array.isArray(lights)) throw new Error(`${where}.lights must be "auto", false or [{kind: ${LIGHT_KINDS.join('|')}, at?:[x,z], path?:[[x,z],..], size?, color?, intensity?}]`);
@@ -43,6 +44,7 @@ export function shareOpenings(R) {
     A.chain = chainOf(A.pts, { facing: 'in' });
     A.segOf = (e) => A.chain.segs.find((g) => (same(g.A, A.pts[e]) && same(g.B, A.pts[(e + 1) % A.pts.length])) || (same(g.B, A.pts[e]) && same(g.A, A.pts[(e + 1) % A.pts.length])));
     A.shared = new Map(); // segment index -> [[u0, u1]] stretches whose wall another room builds
+    A.joined = new Map(); // segment index -> [[u0, u1]] stretches open to a touching room (T1)
   }
   R.forEach((A, ia) => R.forEach((B, ib) => {
     if (ia === ib) return;
@@ -53,7 +55,14 @@ export function shareOpenings(R) {
       const u = (p) => (p[0] - g.A[0]) * g.d[0] + (p[1] - g.A[1]) * g.d[1];
       const lo = Math.max(0, Math.min(u(q.A), u(q.B))), hi = Math.min(g.s1 - g.s0, Math.max(u(q.A), u(q.B)));
       if (hi - lo < 0.05) return;
-      if (dist < 0.4 * tt || dist > 1.6 * tt) { if (Math.abs(dist) < 0.02 && g.d[0] * q.d[0] + g.d[1] * q.d[1] < 0 && ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: leave the wall thickness (${tt} m) between their outlines`); return; }
+      if (dist < 0.4 * tt || dist > 1.6 * tt) {
+        if (Math.abs(dist) < 0.02 && g.d[0] * q.d[0] + g.d[1] * q.d[1] < 0) {
+          // T1 (B7): rooms that touch are joined: neither builds a wall on the touching stretch (one opening, one space)
+          if ((A.raw.join ?? 'open') === 'open' && (B.raw.join ?? 'open') === 'open') { A.joined.set(kg, [...(A.joined.get(kg) ?? []), [g.s0 + lo, g.s0 + hi]]); if (ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: joined by an opening ${r4(hi - lo)} m wide (for a wall with a door, leave ${tt} m between their outlines)`); }
+          else if (ia < ib) notes.push(`rooms "${A.id}" and "${B.id}" touch: leave the wall thickness (${tt} m) between their outlines (join:"wall" is set, so they are not joined)`);
+        }
+        return;
+      }
       if (ib < ia) A.shared.set(kg, [...(A.shared.get(kg) ?? []), [g.s0 + lo, g.s0 + hi]]); // the earlier room builds the wall
       for (const o of B.openings.filter((x) => !x.copy)) {
         const qs = B.segOf(o.edge);
@@ -83,7 +92,8 @@ function wallPaths(Rm, g, k, ops, mats) {
   const span = (o, pad = 0) => [o.u - o.w / 2 - pad, o.u + o.w / 2 + pad];
   const wm = raw.wall_material ?? 'panel';
   // the wall: full-height pieces between doors (minus stretches another room builds), lintels over doors, window holes
-  const pieces = minus(g.s0 - e0, g.s1 + e1, [...doors.map((o) => span(o)), ...(Rm.shared.get(Rm.chain.segs.indexOf(g)) ?? [])]);
+  const open = Rm.joined?.get(Rm.chain.segs.indexOf(g)) ?? []; // T1: stretches joined to a touching room
+  const pieces = minus(g.s0 - e0, g.s1 + e1, [...doors.map((o) => span(o)), ...(Rm.shared.get(Rm.chain.segs.indexOf(g)) ?? []), ...open]);
   pieces.forEach(([a, b], j) => {
     const holes = wins.filter((o) => span(o)[0] > a + 0.01 && span(o)[1] < b - 0.01).map((o) => rectP(span(o)[0], o.sill, span(o)[1], o.sill + o.h));
     out.push({ id: `wall${k}_${j}`, pts: rectP(a, 0, b, h), holes, depth: [-t, 0], material: wm, layer: -5 });
@@ -92,6 +102,7 @@ function wallPaths(Rm, g, k, ops, mats) {
     const [a, b] = span(o);
     if (o.h < h - 0.01 && !(Rm.shared.get(Rm.chain.segs.indexOf(g)) ?? []).some(([s0, s1]) => a >= s0 - 1e-6 && b <= s1 + 1e-6)) out.push({ id: `lintel${k}_${j}`, pts: rectP(a, o.h, b, h), depth: [-t, 0], material: wm, layer: -5 });
     out.push({ id: `sill${k}_${j}`, pts: rectP(a, -0.02, b, 0.006), depth: [-t, 0], material: 'trim', layer: -4 });
+    if (o.leaf) out.push({ id: `leaf${k}_${j}`, pts: rectP(a + 0.004, 0.008, b - 0.004, o.h - 0.004), depth: [-t / 2 - 0.02, -t / 2 + 0.02], material: raw.door_material ?? 'frame', bevel: 0.006, group: `door${k}_${j}`, layer: 2 }); // T1 (B6): a door leaf, its own node
   });
   // frames round every opening (proud of the inner face)
   mine.forEach((o, j) => {
@@ -101,7 +112,7 @@ function wallPaths(Rm, g, k, ops, mats) {
     out.push({ id: `frame${k}_${j}`, pts: o.door ? outer.reverse() : outer, ...(o.door ? {} : { holes: [rectP(a, o.sill, b, o.sill + o.h)] }), depth: [-t - 0.01, 0.035], material: raw.frame_material ?? 'frame', bevel: 0.008, layer: 2 });
     if (o.glass && !o.door) out.push({ id: `glass${k}_${j}`, pts: rectP(a, o.sill, b, o.sill + o.h), depth: [-t / 2 - 0.008, -t / 2 + 0.008], material: 'glass', layer: 2 });
   });
-  const blocked = (u0, u1, v0, v1) => mine.some((o) => { const [a, b] = span(o, o.frame + 0.02), top = o.sill + o.h + o.frame + 0.02, bot = o.door ? -1 : o.sill - o.frame - 0.02; return u1 > a && u0 < b && v1 > bot && v0 < top; });
+  const blocked = (u0, u1, v0, v1) => open.some(([a, b]) => u1 > a && u0 < b) || mine.some((o) => { const [a, b] = span(o, o.frame + 0.02), top = o.sill + o.h + o.frame + 0.02, bot = o.door ? -1 : o.sill - o.frame - 0.02; return u1 > a && u0 < b && v1 > bot && v0 < top; });
   // panels: a grid of chamfered plates with seams, skipping openings
   if (raw.panels) {
     const P = raw.panels === true ? {} : raw.panels, pw = P.w ?? 1.2, gap = P.gap ?? 0.02, v0 = P.from ?? 0.15, v1 = P.to ?? h - 0.1, ph = P.h ?? v1 - v0, pt = P.t ?? 0.03;
@@ -124,12 +135,17 @@ function wallPaths(Rm, g, k, ops, mats) {
   for (const [j, T] of (raw.trims ?? []).entries()) {
     const v0 = T.v ?? 0, th = T.h ?? 0.12, tt = T.t ?? 0.03;
     const cuts = mine.filter((o) => (o.door ? 0 : o.sill - o.frame) < v0 + th && o.sill + o.h + o.frame > v0).map((o) => span(o, o.frame));
-    minus(g.s0, g.s1, cuts).forEach(([a, b], i) => out.push({ id: `trim${k}_${j}_${i}`, pts: rectP(a, v0, b, v0 + th), depth: [0, tt], material: T.material ?? 'trim', bevel: Math.min(0.01, tt * 0.4), layer: 4 }));
+    minus(g.s0, g.s1, [...cuts, ...open]).forEach(([a, b], i) => out.push({ id: `trim${k}_${j}_${i}`, pts: rectP(a, v0, b, v0 + th), depth: [0, tt], material: T.material ?? 'trim', bevel: Math.min(0.01, tt * 0.4), layer: 4 }));
   }
   return out;
 }
 
-/** Spans of a polygon on the line across = c (local axes): [[a0, a1], ..]. */
+/** The door leaves' groups: {door<k>_<j>: {pivot:[hinge u, 0, -t/2]}} (hinge on the left end seen from inside, leaf:"right" the other). */
+function leafGroups(Rm, ops) {
+  const out = {};
+  Rm.chain.segs.forEach((g, k) => ops.filter((o) => o.seg === g && o.door).forEach((o, j) => { if (o.leaf) out[`door${k}_${j}`] = { pivot: [r4(o.leaf === 'right' ? o.u + o.w / 2 : o.u - o.w / 2), 0, r4(-Rm.wall_t / 2)] }; }));
+  return out;
+}/** Spans of a polygon on the line across = c (local axes): [[a0, a1], ..]. */
 function scan(Q, c) {
   const xs = [];
   for (let i = 0; i < Q.length; i++) { const a = Q[i], b = Q[(i + 1) % Q.length]; if ((a[1] > c) !== (b[1] > c)) xs.push(a[0] + ((c - a[1]) * (b[0] - a[0])) / (b[1] - a[1])); }
@@ -162,14 +178,14 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
   });
   if (raw.ceiling !== false) parts.push({ type: 'plate', plane: 'xz', id: `${pid}_ceiling`, points: outer, t: raw.ceiling_t ?? 0.15, grow: 'out', at: [0, r4(y + h), 0], ...F(raw.ceiling?.material ?? 'ceiling') });
   // walls: generated paths per segment + the drawn wall elevations
-  const r = elevationParts({ id: pid, paths: [], materials: mats, chain: Rm.chain, base: y, extra: (g, k) => wallPaths(Rm, g, k, ops, mats) });
+  const r = elevationParts({ id: pid, paths: [], materials: mats, chain: Rm.chain, base: y, wall_t: t, groups: leafGroups(Rm, ops), extra: (g, k) => wallPaths(Rm, g, k, ops, mats) });
   parts.push(...r.parts); notes.push(...r.notes);
   counts.walls = Rm.chain.segs.length; counts.holes += r.counts.holes; counts.booleans += r.counts.booleans;
   counts.panels = r.parts.filter((p) => /_panel\d/.test(p.id ?? '')).length; counts.ribs = r.parts.filter((p) => /_rib\d/.test(p.id ?? '')).length;
   for (const [j, W] of (raw.walls ?? []).entries()) {
     if (!W || !Array.isArray(W.paths)) throw new Error(`rooms.${Rm.id}.walls[${j}] must be {edges?:[i0,i1], paths:[..]} (u from the left end seen from inside, v up from the floor, depth + into the room)`);
     const e = chainOf(Rm.pts, { edges: W.edges, facing: 'in' });
-    const q = elevationParts({ id: `${pid}_w${j}`, paths: W.paths, stamps: bp.stamps, materials: mats, chain: e, base: y, depth: W.depth ?? [0, 0.04] });
+    const q = elevationParts({ id: `${pid}_w${j}`, paths: W.paths, stamps: bp.stamps, materials: mats, chain: e, base: y, depth: W.depth ?? [0, 0.04], wall_t: t, groups: W.groups });
     parts.push(...q.parts); notes.push(...q.notes); counts.holes += q.counts.holes; counts.booleans += q.counts.booleans;
   }
   // ceiling grid in the frame of the first wall
@@ -196,37 +212,16 @@ export function roomParts(Rm, bp, { idPrefix = '' } = {}) {
     if (!L.length) { const c = Rm.pts.reduce((s, p) => [s[0] + p[0] / Rm.pts.length, s[1] + p[1] / Rm.pts.length], [0, 0]); L.push({ kind: 'panel', at: c }); }
   }
   const ceilY = y + h - (C.grid ? (C.grid.t ?? 0.08) : 0);
-  L.forEach((Ld, j) => {
-    const kind = Ld.kind ?? 'panel', col = Ld.color ?? raw.light_color ?? '#fff4dc', inten = Ld.intensity ?? 1.5, lamp = { color: col, material: { emissive: { color: col, strength: Ld.glow ?? 5 } } };
-    const id = `${pid}_light${j}`, ly = fin(Ld.y) ? y + Ld.y : ceilY;
-    if (kind === 'strip') {
-      const path = Ld.path ?? [Ld.at, Ld.at], sw = Ld.w ?? 0.08;
-      parts.push({ type: 'plate', plane: 'xz', id: `${id}_strip`, points: strokeLine(path, sw).map((p) => p.map(r4)), t: 0.02, grow: 'in', at: [0, r4(ly), 0], ...lamp });
-      for (let i = 0; i + 1 < path.length; i++) {
-        const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(len / 1.5));
-        for (let k = 0; k < n; k++) { const s = (k + 0.5) / n, p = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]; parts.push({ type: 'light', id: `${id}_${i}_${k}`, kind: 'point', color: col, intensity: r4(inten * 0.6), range: Ld.range ?? 5, at: [r4(p[0]), r4(ly - 0.06), r4(p[1])] }); lightsOut.push({ kind: 'point', at: [r4(p[0]), r4(ly - 0.06), r4(p[1])], color: col }); }
-      }
-    } else {
-      const [sx, sz] = [].concat(Ld.size ?? (kind === 'panel' ? 0.6 : 0.16)).concat(Ld.size?.[1] ?? Ld.size ?? (kind === 'panel' ? 0.6 : 0.16));
-      const p = Ld.at;
-      if (kind === 'panel') parts.push({ type: 'plate', plane: 'xz', id: `${id}_lamp`, points: [[-sx / 2, -sz / 2], [sx / 2, -sz / 2], [sx / 2, sz / 2], [-sx / 2, sz / 2]].map(([a, c]) => [r4(p[0] + a), r4(p[1] + c)]), t: 0.02, grow: 'in', at: [0, r4(ly), 0], chamfer: 0.004, ...lamp });
-      else parts.push({ type: 'cylinder', id: `${id}_lamp`, r: r4(sx / 2), h: 0.06, segments: 12, at: [r4(p[0]), r4(ly - 0.03), r4(p[1])], ...lamp });
-      const lk = kind === 'panel' ? 'area' : kind === 'spot' ? 'spot' : 'point';
-      parts.push({ type: 'light', id, kind: lk, color: col, intensity: inten, range: Ld.range ?? Math.max(4, h * 2), at: [r4(p[0]), r4(ly - 0.05), r4(p[1])], ...(lk === 'area' ? { size: [r4(sx), r4(sz)], dir: [0, -1, 0] } : lk === 'spot' ? { dir: [0, -1, 0], cone: Ld.cone ?? 40 } : {}) });
-      lightsOut.push({ kind: lk, at: [r4(p[0]), r4(ly - 0.05), r4(p[1])], color: col });
-      if (A.haze) { const Hz = A.haze === true ? {} : A.haze; parts.push({ type: 'fog_card', id: `${id}_haze`, w: r4(Math.max(sx, sz) * 1.6), h: r4(ly - y - 0.05), falloff: 'beam', color: Hz.color ?? col, opacity: Hz.opacity ?? 0.12, at: [r4(p[0]), r4(ly - 0.03), r4(p[1])] }); }
-      if (A.bounce) { parts.push({ type: 'light', id: `${id}_bounce`, kind: 'point', color: mix(col, floorCol), intensity: r4(inten * (A.bounce === true ? 0.25 : A.bounce)), range: Math.max(3, h * 1.5), at: [r4(p[0]), r4(y + 0.3), r4(p[1])] }); lightsOut.push({ kind: 'point', at: [r4(p[0]), r4(y + 0.3), r4(p[1])], color: mix(col, floorCol), bounce: true }); }
-    }
-    counts.lights++;
-  });
+  const lp = lightParts(L, { pid, y, h, ceilAt: () => ceilY, A, floorCol, color: raw.light_color, room: Rm });
+  parts.push(...lp.parts); lightsOut.push(...lp.lights); counts.lights += lp.count;
   // light shafts through windows (shaft:true on an opening, or atmosphere.shafts)
-  for (const o of ops.filter((x) => !x.door && (x.shaft || A.shafts))) {
+  for (const o of ops.filter((x) => x.shaft || (A.shafts && !x.door))) { // T1: a door with shaft:true gets one too
     const g = o.seg, c = [g.A[0] + g.d[0] * (o.u - g.s0), g.A[1] + g.d[1] * (o.u - g.s0)], S = A.shafts === true || !A.shafts ? {} : A.shafts;
-    parts.push({ type: 'god_ray', id: `${pid}_shaft_${o.edge}_${r4(o.at)}`.replace(/\./g, 'p'), w: r4(o.w), h: r4(Math.min(h, o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: [r4(g.n[0]), -0.6, r4(g.n[1])], at: [r4(c[0]), r4(y + o.sill + o.h), r4(c[1])] });
+    parts.push({ type: 'god_ray', id: `${pid}_shaft_${o.edge}_${r4(o.at)}`.replace(/\./g, 'p'), w: r4(o.w), h: r4(Math.min(h, o.h * 1.8)), color: S.color ?? '#fff1d0', opacity: S.opacity ?? 0.22, dir: Array.isArray(S.dir) ? S.dir : [r4(g.n[0]), -0.6, r4(g.n[1])], at: [r4(c[0]), r4(y + o.sill + o.h), r4(c[1])] });
   }
+  { const xs = Rm.pts.map((p) => p[0]), zs = Rm.pts.map((p) => p[1]); parts.push(...roomAtmosphere({ pid, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], y, h, A, floorCol, lights: lightsOut })); } // T1: room bounce, haze fill, interior marker
   // items at plan points
   const it = kitParts(raw.items ?? [], { y, mats, prefix: `${pid}_it`, where: `rooms.${Rm.id}.items` });
   parts.push(...it.parts); counts.items = it.count;
   return { parts, counts, lights: lightsOut, cameras: it.cameras, notes };
 }
-const mix = (a, b) => { const p = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16)); const A = p(a), B = p(b); return `#${A.map((v, i) => Math.round(v * 0.5 + B[i] * 0.5).toString(16).padStart(2, '0')).join('')}`; };

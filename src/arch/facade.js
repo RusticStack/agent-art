@@ -28,7 +28,7 @@ export function eulerOf(M) {
 }
 /** A part moved into place: turned by yaw degrees about +y (local +z -> [sin yaw, cos yaw]), then moved by T. */
 export function placePart(p, yaw, T) {
-  if (p.pivot || p.array || p.turn || p.cell) throw new Error(`part "${p.id ?? p.type}": pivot / array / turn / cell cannot be placed on a plan line; give plain at / rotate`);
+  if (p.array || p.turn || p.cell) throw new Error(`part "${p.id ?? p.type}": array / turn / cell cannot be placed on a plan line; give plain at / rotate`); // a pivot is local: it turns with the part (T1)
   const W = rotM([0, yaw, 0]), at = app3(W, p.at ?? [0, 0, 0]);
   const out = { ...p, at: [r4(at[0] + T[0]), r4(at[1] + T[1]), r4(at[2] + T[2])] };
   const rot = eulerOf(mul3(W, rotM(p.rotate ?? [0, 0, 0])));
@@ -125,37 +125,40 @@ function holesFromCuts(P) {
 export function elevationParts(o) {
   const { id, chain, base = 0 } = o, mats = o.materials ?? null, notes = [];
   const defDepth = o.depth ?? [0, 0.06];
-  const raw = (o.paths ?? []).map((p) => (p && typeof p === 'object' && p.depth === undefined && !p.revolve ? { ...p, depth: defDepth } : p));
+  const raw = (o.paths ?? []).map((p) => (p && typeof p === 'object' && p.depth === undefined && !p.revolve ? { ...p, depth: defDepth } : p)).map((p) => (p && typeof p === 'object' && p.both !== undefined ? (({ both, ...q }) => (both ? { ...q, mirror: true } : q))(p) : p));
   let P = raw.length ? normBlueprint({ units: 'm', views: { front: { paths: raw } }, stamps: o.stamps, materials: mats }).views.front : [];
-  if (P.some((p) => p.mirror)) { notes.push(`${id}: mirror / both is ignored on an elevation (it has one face); draw the inner face in the other wall's elevation`); P = P.map((p) => ({ ...p, mirror: false })); }
+  // T1 (B3): mirror / both = the same path on the wall's other face too (depth reflected through the wall's middle; wall_t)
+  if (P.some((p) => p.mirror)) { const t = o.wall_t ?? 0; P = P.flatMap((p) => (!p.mirror ? [p] : p.op === 'cut' && p.depth[0] <= -t + 1e-9 && p.depth[1] >= -1e-9 ? [{ ...p, mirror: false }] : [{ ...p, mirror: false }, { ...p, id: `${p.id}_in`, mirror: false, depth: [-t - p.depth[1], -t - p.depth[0]], k: (p.k ?? 0) + 0.5 }])); } // a cut through the whole wall is already on both faces
   if (o.per_storey && o.per_storey.n > 1) { // the drawing of one storey, repeated up the tier
     const { n, h } = o.per_storey, out = [];
     for (let f = 0; f < n; f++) for (const p of P) out.push({ ...p, id: f ? `${p.id}_f${f}` : p.id, pts: p.pts.map(([u, v]) => [u, v + f * h]), holes: p.holes.map((H) => H.map(([u, v]) => [u, v + f * h])), k: p.k + f * 1e4 });
     P = out;
   }
   const parts = [], counts = { paths: P.length, segments: chain.segs.length, holes: 0, booleans: 0, decals: 0 };
+  const named = new Set(), groups = Object.fromEntries(Object.entries(o.groups ?? {}).map(([g, G]) => [`${id}_${g}`, G])); // group pivots: [u, v, depth] on the elevation
   const spans = new Map(P.map((p) => { const b = bbox(p.pts); return [p, chain.segs.filter((g) => b[2] > g.s0 + 1e-6 && b[0] < g.s1 - 1e-6).length]; }));
   chain.segs.forEach((g, k) => {
     let sub = [];
     for (const p of P) {
       const b = bbox(p.pts);
       if (b[2] <= g.s0 + 1e-6 || b[0] >= g.s1 - 1e-6) continue;
-      if (p.revolve) { const cu = (b[0] + b[2]) / 2; if (cu >= g.s0 && cu < g.s1) sub.push({ ...p, group: null }); continue; }
-      if (b[0] >= g.s0 - 1e-6 && b[2] <= g.s1 + 1e-6) { sub.push({ ...p, group: null }); continue; }
+      const grp = p.group ? `${id}_${p.group}` : null; // T1 (B6): groups stay: one named node per group (doors, shutters, hatches move)
+      if (p.revolve) { const cu = (b[0] + b[2]) / 2; if (cu >= g.s0 && cu < g.s1) sub.push({ ...p, group: grp }); continue; }
+      if (b[0] >= g.s0 - 1e-6 && b[2] <= g.s1 + 1e-6) { sub.push({ ...p, group: grp }); continue; }
       const pts = clipU(p.pts, g.s0, g.s1);
       if (pts.length < 3 || Math.abs(area2(pts)) < 1e-8) continue;
       const holes = p.holes.map((h) => clipU(h, g.s0, g.s1)).filter((h) => h.length >= 3 && Math.abs(area2(h)) > 1e-8);
-      sub.push({ ...p, id: spans.get(p) > 1 ? `${p.id}_s${k}` : p.id, pts, holes, group: null });
+      sub.push({ ...p, id: spans.get(p) > 1 ? `${p.id}_s${k}` : p.id, pts, holes, group: grp });
     }
-    if (o.extra) sub.push(...o.extra(g, k).map((p, i) => ({ ...normPath(p, 'front', i), k: -1000 + i })));
+    if (o.extra) sub.push(...o.extra(g, k).map((p, i) => { const q = normPath(p, 'front', i); return { ...q, group: q.group ? `${id}_${q.group}` : null, k: -1000 + i }; }));
     if (!sub.length) return;
     sub.sort((a, b) => a.layer - b.layer || a.k - b.k);
     const hc = holesFromCuts(sub);
     sub = hc.paths;
     counts.holes += hc.made.length;
     if (o.glass) for (const { cut, targets } of hc.made) if (targets.some((q) => (o.glass_on ? o.glass_on(q.id) : true))) sub.push({ ...normPath({ id: `${cut.id}_glass`, pts: cut.pts, depth: o.glass.depth, material: o.glass.material ?? 'glass' }, 'front', 0), k: 1e6 });
-    const NN = { views: { front: sub }, materials: mats, groups: null };
-    const lp = layerParts(NN, 'front', mats);
+    const NN = { views: { front: sub }, materials: mats, groups };
+    const lp = layerParts(NN, 'front', mats, named);
     counts.booleans += lp.counts.cutters;
     let made = lp.parts;
     if (sub.some((p) => p.op === 'line' || p.op === 'decal')) { const ln = lineParts(NN, 'front', { materials: mats }); made = made.concat(ln.parts); counts.decals += ln.count; }
@@ -163,7 +166,9 @@ export function elevationParts(o) {
     const T = [g.A[0] - g.d[0] * g.s0, base, g.A[1] - g.d[1] * g.s0];
     for (const q of made) {
       const r = { ...q, ...(q.id ? { id: ren(q.id) } : {}), ...(q.target ? { target: ren(q.target) } : {}) };
-      delete r.parent; delete r.name;
+      if (!q.parent || !String(q.parent).startsWith(`${id}_`)) delete r.parent;
+      if (!q.name || !String(q.name).startsWith(`${id}_`)) delete r.name;
+      if (Array.isArray(r.pivot)) r.pivot = r.pivot.map((v, i) => r4(v - (q.at?.[i] ?? 0))); // the group pivot is drawn in elevation metres; parts pivot about local points
       parts.push(placePart(r, g.yaw, T));
     }
   });

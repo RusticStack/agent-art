@@ -381,6 +381,7 @@ export const LENGTHS = {
   drawn_tree: { trunk: 'vv', h: 'n', r: 'n', r_top: 'n', limbs: 'vvv', length: 'n', r_tip: 'n', crown: 'n' },
   rock_stack: { size: 'n', sizes: 'nv' },
   tufts: { points: 'path2d', r: 'n', h: 'n', w: 'n', d: 'n' },
+  liner: { stations: 'facetstations', t: 'n' }, // T1: a hull room's lining (src/arch/liner.js)
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -514,6 +515,7 @@ export const NOT_LENGTH = {
   drawn_tree: ['flare', 'twist', 'lobes', 'levels', 'split', 'spread', 'shrink', 'rise', 'blobs', 'tones', 'level', 'squash', 'role', 'leaf', 'leaf2', 'moss', 'moss_color', 'foliage', 'shading', 'color2'],
   rock_stack: ['shrink', 'squash', 'offset', 'detail', 'color2'],
   tufts: ['density', 'blades', 'color2'],
+  liner: ['solid'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */

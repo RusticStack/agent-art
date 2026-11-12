@@ -13,6 +13,7 @@ import { encodePNG } from '../png.js';
 import { pieceOf, modelNameOf, PIECE_ORDER } from '../scene/dressing.js';
 import { archetypeIds } from '../archetype/index.js';
 import { hasArch, archParts, withArch, archSheets } from '../arch/ops.js';
+import { hullsOf } from '../arch/inhull.js';
 
 const PL = 'pl:';
 const isPl = (p) => p && typeof p.id === 'string' && p.id.startsWith(PL);
@@ -86,9 +87,9 @@ export const PLACE_OPS = {
     if (a.lod === 'far') return buildFar(this, a, bp);
     if (a.lod !== undefined) throw new Error('lod must be "far" (the skyline version of the buildings, written to <name>_far)');
     const { parts, counts, fills, notes, plan, arch } = bp.plan ? placeParts(bp) : { parts: [], counts: {}, fills: [], notes: [], plan: null, arch: [] };
-    const ar = hasArch(bp) ? archParts(bp, { zones: arch }) : null; // B1: buildings and rooms
+    const ar = hasArch(bp) ? archParts(bp, { zones: arch, hulls: hullsOf(def.parts) }) : null; // B1: buildings and rooms (T1: rooms inside a build_hull part)
     if (ar) { parts.push(...ar.parts); Object.assign(counts, ar.counts); notes.push(...ar.notes); }
-    const made = parts.map((p) => ({ ...p, id: `${PL}${p.id}`, ...(p.target !== undefined ? { target: `${PL}${p.target}` } : {}) }));
+    const made = parts.map(({ keep_target, ...p }) => ({ ...p, id: `${PL}${p.id}`, ...(p.target !== undefined ? { target: keep_target ? p.target : `${PL}${p.target}` } : {}) })); // keep_target: a cutter of a hand-made part (T1)
     // fills: design the dress pieces they need (once; reused after), then place them
     const fillNotes = [];
     const prefix = a.prefix ?? 'place', ids = new Set(archetypeIds());
@@ -141,8 +142,9 @@ export function comparePlace(engine, def, built, k, bp, a, exportPath) {
   const worst = r.zones[0];
   return {
     model: def.name, against: 'plan', views: [{ view: 'plan', score: r.score, tolerance_m: r.tolerance_m, zones: r.zones.slice(0, 16), regions: r.regions }],
+    footprints: r.footprints.slice(0, 12), coverage: r.coverage.slice(0, 12), points: r.points, ...(r.sights.length ? { sights: r.sights } : {}), // T1 (P10)
     overlay: file, legend: 'grey = top height matches the plan, red = model higher or extra, blue = model lower or missing; plan outlines dark', image: png,
-    next: r.score >= 0.95 ? 'the heights match the plan (score >= 0.95): judge the look in a preview' : `fix ${worst ? `${worst.kind} "${worst.id}" (match ${worst.match})` : 'the plan'} first: the regions list says where the model is higher, lower or extra (x, z in metres)`,
+    next: r.score >= 0.95 ? `the heights match the plan (score >= 0.95)${r.footprints.some((f) => !f.found || Math.hypot(...(f.offset_m ?? [0, 0])) > 0.5) ? '; a footprint is off (footprints: offset_m)' : ''}${r.sights.some((s) => !s.clear) ? '; a sight line is blocked (sights: blocked_at)' : ''}: judge the look in a preview` : `fix ${worst ? `${worst.kind} "${worst.id}" (match ${worst.match})` : 'the plan'} first: the regions list says where the model is higher, lower or extra (x, z in metres)`,
   };
 }
 export { normPlan };

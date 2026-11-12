@@ -21,6 +21,7 @@ import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
 import { meshTris3, featureSegs, orthoEdgeScore, edgeHint, perspectiveFit, dilate } from './model/compare2.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { comparePlace } from './place/ops.js';
+import { compareArch, ARCH_VIEWS } from './arch/drawcheck.js';
 import { packImages } from './sheet.js';
 import { renderMeshViz, idTex } from './meshviz.js';
 import { switchDistance } from './lod.js';
@@ -360,6 +361,8 @@ export function meshOpsFor(api) {
       if (a.perspective) { const T = T3 ?? meshTris3(built.mesh, k, shift); return comparePerspective(this, def, a, T, S3 ?? featureSegs(T), exportPath); }
       if (!images && refBp === undefined) throw new Error('compare needs blueprint (the object or its .json path; a model with build_hull parts uses theirs) or image (a PNG path, with views:["side"|"top"|"front"])');
       const bp = images ? null : loadBlueprint(refBp);
+      // T1: built rooms and buildings against their drawing (plan + every wall; src/arch/drawcheck.js)
+      if (bp && Array.isArray(a.views) && a.views.some((v) => ARCH_VIEWS.includes(v))) return compareArch(this, def, built, k, bp, a, exportPath);
       // P1: a place plan is compared as a height map from above (src/place/ops.js)
       if (bp && bp.plan && (Array.isArray(a.views) ? a.views.includes('plan') : !bp.views)) return comparePlace(this, def, built, k, bp, a, exportPath);
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
