@@ -19,6 +19,25 @@ import { mulberry32 } from './util.js';
 import { ASSEMBLIES, ASSEMBLY_DOCS, registerAssembly } from './assemblies.js';
 import { isInternal, toInternal } from './model/style.js';
 import { shipBegin, shipNeeds } from './shipkit.js';
+import { PART_DOCS, PART_COMMON } from './model/registry.js';
+import { knownOptions, anyTypeOption, splitKeys, ignoredNotes, unknownMessage } from './model/options.js';
+
+/**
+ * Options of an assembly part as typed: the ones its usage line (ASSEMBLY_DOCS), the style tables (LENGTHS /
+ * NOT_LENGTH, kept complete by the scan in test/style.test.js) and the common part options name, plus what the ship
+ * pass reads (anchors, livery, side). A key no part type or assembly knows is a typo: an error naming the nearest
+ * option; one that another part type or assembly reads does nothing here: a note. -> notes
+ */
+const ASSEMBLY_EXTRA = ['anchor', 'anchors', 'livery', 'role', 'roles', 'region', 'regions'];
+function checkAssembly(q, i) {
+  const docs = { PART_DOCS: ASSEMBLY_DOCS, PART_COMMON }, partDocs = { PART_DOCS, PART_COMMON };
+  const known = new Set([...knownOptions(q.type, docs, 'asm:'), ...ASSEMBLY_EXTRA]);
+  const { typo, other } = splitKeys(q, known, (k) => anyTypeOption(k, docs, 'asm:') || anyTypeOption(k, partDocs));
+  const who = `${q.type}${q.name ? ` "${q.name}"` : ''}`;
+  if (typo.length) throw new Error(`part ${i} (${q.type}): ${unknownMessage(typo, who)}
+usage: ${q.type} {${ASSEMBLY_DOCS[q.type] || ''}}`);
+  return ignoredNotes(other, who).map((n) => `part ${i}: ${n}`);
+}
 
 // ---------- small matrix helpers (3x3 rows) ----------
 const D2R = Math.PI / 180;
@@ -215,6 +234,7 @@ export function expandDef(def) {
     };
     for (const q of list) {
       if (!ASSEMBLIES[q.type]) { if (ship && depth === 0 && q.type === 'hull') ship.hull(q, i); res.push(q); continue; }
+      if (depth === 0) notes.push(...checkAssembly(q, i));
       const F0 = q._frame || { t: [0, 0, 0], R: I3, s: 1 };
       const local = frameOf({ ...q, at: q.at, cell: q.cell }, grid);
       // assembly frame = on_hull frame * own transform

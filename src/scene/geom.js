@@ -91,6 +91,70 @@ export function meshTris(mesh) {
   }
   return out;
 }
+/**
+ * Part types whose surfaces nothing should be scattered on unless the scatter names the object: roofs, crowns,
+ * tower tops. build.js tags every face of such a part (face.pty) so the scene code can leave it out.
+ */
+export const NON_WALK_TOP = new Set(['canopy_roof', 'roof', 'tree', 'shrub', 'hedge', 'glass_tower']);
+/**
+ * Per-triangle flags in meshTris order (1 = a face of a NON_WALK_TOP part), or null when the mesh has none.
+ */
+export function topFlags(mesh) {
+  let n = 0, any = false;
+  for (const g of mesh.groups.values()) if (!g.overlay) n += g.idx.length / 3;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    for (const f of g.faces || []) if (f.pty !== undefined) { any = true; for (let t = f.i / 3; t < (f.i + f.ic) / 3; t++) out[o + t] = 1; }
+    o += g.idx.length / 3;
+  }
+  return any ? out : null;
+}
+/** The triangles of a corner array (9 numbers each) whose flag is 0. */
+export function withoutFlagged(tris, flags) {
+  const keep = [];
+  for (let k = 0; k < flags.length; k++) if (!flags[k]) for (let q = 0; q < 9; q++) keep.push(tris[k * 9 + q]);
+  return Float64Array.from(keep);
+}
+/**
+ * Walk areas of a built model (walk markers, as placewalk.js reads them) as local quads {pts (4 corners)}; nk scales
+ * a nested model. Vertical quads (no top) are left out.
+ */
+export function walkQuads(markers, nk = 1) {
+  const out = [];
+  for (const k of markers || []) {
+    if (k.kind !== 'walk' || (k.data?.kind ?? 'walk') === 'seat' || !(k.data?.w > 0 && k.data?.d > 0) || !(k.pos || k.at)) continue;
+    const f = k.dir || [0, 0, 1], fl = Math.hypot(...f) || 1, F = f.map((v) => v / fl);
+    let S = [F[2], 0, -F[0]]; // cross([0, 1, 0], F)
+    const sl = Math.hypot(...S);
+    S = sl < 1e-6 ? [1, 0, 0] : S.map((v) => v / sl);
+    const N = [F[1] * S[2] - F[2] * S[1], F[2] * S[0] - F[0] * S[2], F[0] * S[1] - F[1] * S[0]];
+    if (Math.abs(N[1]) < 0.2) continue;
+    const c = (k.pos || k.at).map((v) => v * nk), w = k.data.w * nk, d = k.data.d * nk;
+    out.push({ pts: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [0, 1, 2].map((i) => c[i] + (S[i] * a * w) / 2 + (F[i] * b * d) / 2)) });
+  }
+  return out;
+}
+/** Walk quads under a 3x4 matrix -> world quads {pts, poly (x, z), n (unit normal)}. */
+export function worldQuads(quads, M) {
+  return quads.map(({ pts }) => {
+    const P = pts.map((p) => applyP(M, p));
+    const u = [0, 1, 2].map((i) => P[1][i] - P[0][i]), v = [0, 1, 2].map((i) => P[3][i] - P[0][i]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], nl = Math.hypot(...n) || 1;
+    return { pts: P, poly: P.map((p) => [p[0], p[2]]), n: n.map((x) => x / nl) };
+  });
+}
+/** Highest walk-quad surface under (x, z): {y, up} or null. */
+export function walkHeightAt(wq, x, z) {
+  let best = null;
+  for (const q of wq) {
+    if (!pointInPoly(x, z, q.poly) || Math.abs(q.n[1]) < 1e-6) continue;
+    const y = q.pts[0][1] - (q.n[0] * (x - q.pts[0][0]) + q.n[2] * (z - q.pts[0][2])) / q.n[1];
+    if (!best || y > best.y) best = { y, up: Math.abs(q.n[1]) };
+  }
+  return best;
+}
 /** Local bounds of a corner array: {min, max} (zero box when empty). */
 export function trisBounds(t) {
   if (!t.length) return { min: [0, 0, 0], max: [0, 0, 0] };

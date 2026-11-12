@@ -10,6 +10,7 @@
 import { boxOverlap, surfacePoints, largestRect, nearestOnPolyline, pointInPoly, heightAt, insideSolid, boxHash } from './geom.js';
 import { isSmooth } from '../model/style.js';
 import { SCATTER_CAP } from './expand.js';
+import { exportCounts } from '../atlascount.js';
 
 const TOL_OVERLAP_M = 0.03, TOL_FLOAT_M = 0.05, REACH_M = 1.5, EMPTY_SHARE = 0.15, PAGE = 12, OVERLAP_CAP = 200, MIN_QUAD_M = 12, MAX_CANDS = 8;
 /** Sinking into the support that still counts as seated (metres), by the placed model's class. */
@@ -36,13 +37,16 @@ export function sceneReport(built, def, opts = {}) {
   for (const s of scat) for (const q of s.inst) byModel[q.model] = (byModel[q.model] || 0) + 1;
   const scattered = scat.reduce((a, s) => a + s.inst.length, 0);
   // ---- triangles and draw calls: one mesh per placed model (unique) x its placements (drawn)
-  let unique = S.rootTriangles, drawn = S.rootTriangles, dcInst = S.rootKeys.length;
-  const keys = new Set(S.rootKeys);
+  // draw calls = what the export writes: one primitive per material of each placed model's mesh (and the root parts'),
+  // with the palette atlas (opts.atlas: a scene that places a liveried ship, or export atlas:true) all plain colours are one
+  let unique = S.rootTriangles, drawn = S.rootTriangles;
+  const meshFacts = S.rootFacts?.length ? [S.rootFacts] : [];
   for (const [name, n] of Object.entries(byModel)) {
     const mi = S.models.get(name);
-    unique += mi.triangles; drawn += mi.triangles * n; dcInst += mi.groups;
-    for (const kk of mi.texKeys) keys.add(kk);
+    unique += mi.triangles; drawn += mi.triangles * n;
+    if (mi.facts.length) meshFacts.push(mi.facts);
   }
+  const dc = exportCounts(meshFacts, { atlas: !!opts.atlas, palette: opts.palette ?? null });
   // ---- bounds (all objects and scatter instances, plus the root parts)
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   const grow = (b) => { for (let q = 0; q < 3; q++) { if (b.min[q] < min[q]) min[q] = b.min[q]; if (b.max[q] > max[q]) max[q] = b.max[q]; } };
@@ -55,7 +59,7 @@ export function sceneReport(built, def, opts = {}) {
     by_model: byModel,
     bounds_m: { min: min.map((v) => r2(m(v))), max: max.map((v) => r2(m(v))), size: max.map((v, q) => r2(m(v - min[q]))) },
     triangles: { unique, drawn, note: 'unique = one mesh per placed model (what the glb stores); drawn = every placement (what the GPU draws)' },
-    draw_calls: { instanced: dcInst, merged: keys.size },
+    draw_calls: { instanced: dc.primitives, merged: dc.materials },
     ...(scat.length ? { scatter: scat.map((s) => ({ name: s.name, placed: s.inst.length, requested: s.requested, ...(s.asked > s.requested ? { asked: s.asked, cap: SCATTER_CAP } : {}), on: s.on, rejected: s.rejected, min_distance_m: r2(m(s.min_distance)) })) } : {}),
     ...(S.notes.length ? { notes: S.notes } : {}),
   };

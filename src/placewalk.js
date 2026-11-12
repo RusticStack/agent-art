@@ -18,7 +18,7 @@ const pct = (arr, p) => arr[Math.min(arr.length - 1, Math.max(0, Math.round(p * 
  * 25 times that of everything else and it lies clear above or below it (a ground the scene stands on is not one).
  * Marks their vertices in `back`; returns [{min, max}] (px).
  */
-function findBackdrops(groups, bases, n, ppm, back) {
+function findBackdrops(groups, bases, n, ppm, back, comp = null) {
   const parent = new Int32Array(n);
   for (let i = 0; i < n; i++) parent[i] = i;
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
@@ -52,6 +52,7 @@ function findBackdrops(groups, bases, n, ppm, back) {
     let c = rootIdx[r];
     if (c < 0) { c = rootIdx[r] = mn.length; mn.push([Infinity, Infinity, Infinity]); mx.push([-Infinity, -Infinity, -Infinity]); }
   }
+  if (comp) { comp.of = (i) => rootIdx[find(i)]; comp.mn = mn; comp.mx = mx; }
   groups.forEach((g, gi) => {
     const base = bases[gi], P = g.pos;
     for (let i = 0, nv = P.length / 3; i < nv; i++) {
@@ -88,20 +89,79 @@ function findBackdrops(groups, bases, n, ppm, back) {
 }
 
 /**
+ * Strays: small parts far from the rest (one crate 500 m from a deck). Whatever the vertex count, a part whose size is
+ * under a fifth of the biggest part's and whose box lies more than 3 footprint-widths (of the bigger parts together)
+ * from them is left out of the framing, the mass and the floors. Marks their vertices in `back`; returns [{min, max}] (px).
+ */
+function findStrays(n, ppm, back, comp, quads = []) {
+  const { of, mn, mx } = comp, nC = mn.length, cnt = new Int32Array(nC);
+  for (let i = 0; i < n; i++) if (!back[i]) cnt[of(i)]++;
+  const ext = (c) => [mx[c][0] - mn[c][0], mx[c][1] - mn[c][1], mx[c][2] - mn[c][2]];
+  const diag = new Float64Array(nC);
+  let maxD = 0;
+  for (let c = 0; c < nC; c++) if (cnt[c]) { const e = ext(c); diag[c] = Math.hypot(e[0], e[1], e[2]); if (diag[c] > maxD) maxD = diag[c]; }
+  if (!(maxD > 0)) return [];
+  const core = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
+  for (let c = 0; c < nC; c++) if (cnt[c] && diag[c] >= 0.2 * maxD) for (const [d, k] of [[0, 0], [1, 2]]) { core.min[d] = Math.min(core.min[d], mn[c][k]); core.max[d] = Math.max(core.max[d], mx[c][k]); }
+  const width = Math.max(core.max[0] - core.min[0], core.max[1] - core.min[1], 4 * ppm);
+  // Connected parts: parts whose boxes touch or overlap (within half a metre) are one structure, chained through bridges,
+  // stairs and walkways built from separate parts; a walk area (a quad) joins the parts it lies on. A structure that holds a
+  // big part, or is big itself, is part of the place: only a small structure far from the core is a stray.
+  const tol = 0.5 * ppm, live = [];
+  for (let c = 0; c < nC; c++) if (cnt[c]) live.push(c);
+  const boxes = live.map((c) => ({ mn: mn[c], mx: mx[c] })).concat(quads);
+  const par = boxes.map((_, i) => i), fnd = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const byX = boxes.map((_, i) => i).sort((a, b) => boxes[a].mn[0] - boxes[b].mn[0]);
+  let active = [];
+  for (const i of byX) {
+    const B = boxes[i];
+    active = active.filter((j) => boxes[j].mx[0] + tol >= B.mn[0]);
+    for (const j of active) {
+      const A = boxes[j];
+      if (A.mn[1] - tol <= B.mx[1] && B.mn[1] - tol <= A.mx[1] && A.mn[2] - tol <= B.mx[2] && B.mn[2] - tol <= A.mx[2]) { const a = fnd(i), b = fnd(j); if (a !== b) par[b] = a; }
+    }
+    active.push(i);
+  }
+  const groups = new Map();
+  live.forEach((c, k) => { const r = fnd(k); let g = groups.get(r); if (!g) groups.set(r, g = { cs: [], mn: [Infinity, Infinity, Infinity], mx: [-Infinity, -Infinity, -Infinity], big: false }); g.cs.push(c); for (let d = 0; d < 3; d++) { g.mn[d] = Math.min(g.mn[d], mn[c][d]); g.mx[d] = Math.max(g.mx[d], mx[c][d]); } if (diag[c] >= 0.2 * maxD) g.big = true; });
+  const out = [], flagged = new Uint8Array(nC);
+  for (const g of groups.values()) {
+    if (g.big || Math.hypot(g.mx[0] - g.mn[0], g.mx[1] - g.mn[1], g.mx[2] - g.mn[2]) >= 0.2 * maxD) continue;
+    const gx = Math.max(0, core.min[0] - g.mx[0], g.mn[0] - core.max[0]), gz = Math.max(0, core.min[1] - g.mx[2], g.mn[2] - core.max[1]);
+    if (Math.hypot(gx, gz) > 3 * width) for (const c of g.cs) { flagged[c] = 1; out.push({ min: mn[c].slice(), max: mx[c].slice() }); }
+  }
+  if (out.length) for (let i = 0; i < n; i++) if (flagged[of(i)]) back[i] = 1;
+  return out;
+}
+
+/**
  * The core of the scene: a footprint box trimmed of backdrops and outliers (a vista platform far away or a cloud sea
  * does not shrink the plaza in every shot), the mass centre (area-weighted triangle centres, ground planes left out),
  * the tallest point and the base level of the core. Units px.
  */
-export function analyse(groups, ppm = 32) {
+export function analyse(groups, ppm = 32, markers = null) {
   let n = 0;
   const bases = [];
   for (const g of groups) { bases.push(n); n += g.pos.length / 3; }
   if (!n) throw new Error('model has no triangles to preview');
   const back = new Uint8Array(n);
-  const backdrops = findBackdrops(groups, bases, n, ppm, back);
+  const comp = {};
+  const backdrops = findBackdrops(groups, bases, n, ppm, back, comp);
+  let strays = [];
+  if (comp.of) {
+    let live = 0;
+    for (let i = 0; i < n; i++) if (!back[i]) live++;
+    // the walk areas (tagged floors) join the parts they lie on: anything on a walk area is part of the place
+    const quads = (markers || []).filter((k) => k.kind === 'walk' && (k.data?.kind ?? 'walk') !== 'seat' && k.data?.w > 0 && k.data?.d > 0 && (k.pos || k.at)).map((k) => {
+      const q = quadOf(k), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      for (const p of q) for (let d = 0; d < 3; d++) { mn[d] = Math.min(mn[d], p[d]); mx[d] = Math.max(mx[d], p[d]); }
+      return { mn, mx };
+    });
+    if (live) strays = findStrays(n, ppm, back, comp, quads);
+  }
   let m = 0;
   for (let i = 0; i < n; i++) if (!back[i]) m++;
-  if (!m) { back.fill(0); backdrops.length = 0; m = n; }
+  if (!m) { back.fill(0); backdrops.length = 0; strays.length = 0; m = n; }
   const X = new Float32Array(m), Y = new Float32Array(m), Z = new Float32Array(m);
   let k = 0;
   groups.forEach((g, gi) => { const base = bases[gi]; for (let i = 0; i < g.pos.length; i += 3) if (!back[base + i / 3]) { X[k] = g.pos[i]; Y[k] = g.pos[i + 1]; Z[k] = g.pos[i + 2]; k++; } });
@@ -135,7 +195,7 @@ export function analyse(groups, ppm = 32) {
     }
   });
   mass = wsum > 0 ? mass.map((v) => v / wsum) : [(box.min[0] + box.max[0]) / 2, (y0 + y1) / 2, (box.min[1] + box.max[1]) / 2];
-  return { box, full, y0, y1, span, diag, mass, tall, centre: [(box.min[0] + box.max[0]) / 2, (y0 + y1) / 2, (box.min[1] + box.max[1]) / 2], back, bases, backdrops, ppm };
+  return { box, full, y0, y1, span, diag, mass, tall, centre: [(box.min[0] + box.max[0]) / 2, (y0 + y1) / 2, (box.min[1] + box.max[1]) / 2], back, bases, backdrops, strays, ppm };
 }
 
 // ---------- a lighter copy of the scene for probes and rays ----------
@@ -147,7 +207,7 @@ export function analyse(groups, ppm = 32) {
 export function proxyGroups(groups, an, budget = 90000) {
   let total = 0;
   for (const g of groups) total += g.idx.length / 3;
-  if (total <= budget && !an.backdrops.length) return groups;
+  if (total <= budget && !an.backdrops.length && !(an.strays && an.strays.length)) return groups;
   const area = (P, a, b, c) => { const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2], vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2]; return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2; };
   // the area above which a triangle is always kept: the quantile that leaves half the budget to the large ones
   let T = 0;
@@ -610,7 +670,34 @@ export function eyeShots(ctx, count, eyeH) {
   if (pool.length > 1 && count > 1 && chosen.length) take(cands.find((q) => q.ai !== chosen[0].ai && q.score >= 0.4 * cands[0].score && apart(q, 0.08 * diag, 0, 0)));
   if (targets.length > 1 && count > 1) take(cands.find((q) => q.ti === 1 && !chosen.includes(q) && apart(q, 0.12 * diag, 0, 45)));
   for (const [dmin, amin, bmin] of [[0.18 * diag, 55, 70], [0.18 * diag, 55, 0], [0.18 * diag, 0, 0], [0.08 * diag, 0, 0], [0.04 * diag, 0, 0]]) while (chosen.length < count) { const q = cands.find((o) => !chosen.includes(o) && apart(o, dmin, amin, bmin)); if (!q) break; chosen.push(q); }
-  return chosen.map((q, i) => ({ shot: 'eye', label: `eye ${i + 1}`, kind: 'persp', pos: [q.x, q.ey, q.z], look: [q.tx, q.ly, q.tz], fov: FOV.eye, aim: q.tname, floor: q.y, area: q.A, sub: `EYE ${+(eyeH / ppm).toFixed(1)} M` }));
+  // an eye on an upper level that looks out over nothing (a terrace over a plaza: the aim is level, the place is far below)
+  // is turned to the centre of mass; if even that sees mostly sky the shot is dropped
+  const notes = [];
+  const lowest = Math.min(...W.areas.map((a) => a.mid)), SKY = 0.6;
+  for (const q of chosen.slice()) {
+    if (q.y <= lowest + 0.5 * ppm) continue;
+    const pr = probe(proxy, [q.x, q.ey, q.z], [q.tx, q.ly, q.tz], FOV.eye, ppm);
+    if (pr.sky <= SKY) continue;
+    const m = an.mass, D = Math.hypot(m[0] - q.x, m[2] - q.z), at = `level ${levelOf(W, q.y)}`;
+    // toward the centre of mass: straight at it, or no steeper than 35, 22 or 12 degrees down (a steep look from a terrace
+    // sees little but the terrace floor); the try with the least sky (and floor underfoot) wins
+    let aimed = null, best = Infinity;
+    if (D >= minD) for (const maxDown of [null, 35, 22, 12]) {
+      const ly = maxDown === null ? m[1] : Math.max(m[1], q.ey - D * Math.tan(maxDown * D2R)), look = [m[0], ly, m[2]];
+      const pr2 = probe(proxy, [q.x, q.ey, q.z], look, FOV.eye, ppm), sc = pr2.sky + 0.5 * pr2.near;
+      if (pr2.sky <= SKY && pr2.near <= 0.6 && sc < best) { best = sc; aimed = look; }
+    }
+    if (aimed) {
+      Object.assign(q, { tx: aimed[0], ly: aimed[1], tz: aimed[2], tname: 'mass centre' });
+      notes.push(`eye on ${at}: the view was mostly sky (${Math.round(100 * pr.sky)}%), re-aimed toward the centre of mass`);
+    } else {
+      chosen.splice(chosen.indexOf(q), 1);
+      notes.push(`eye on ${at}: dropped, it sees mostly sky (${Math.round(100 * pr.sky)}%) and so does the centre of mass: add a free camera in views from there if you want it`);
+    }
+  }
+  const out = chosen.map((q, i) => ({ shot: 'eye', label: `eye ${i + 1}`, kind: 'persp', pos: [q.x, q.ey, q.z], look: [q.tx, q.ly, q.tz], fov: FOV.eye, aim: q.tname, floor: q.y, area: q.A, sub: `EYE ${+(eyeH / ppm).toFixed(1)} M` }));
+  out.notes = notes;
+  return out;
 }
 
 /**
