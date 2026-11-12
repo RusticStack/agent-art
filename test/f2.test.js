@@ -7,6 +7,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Engine } from '../src/engine.js';
 import { helpText } from '../src/docs.js';
+import { ASSET_TOOL, ASSET_TOPIC } from '../src/asset/index.js';
+import { DESIGN_SECTION } from '../src/archetype/help.js';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-f2-'));
@@ -119,4 +121,17 @@ test('F2.5 a ground part\'s plain strip takes the paving strip material of its c
   ] });
   assert.ok(r.materials.includes('color__6b727b') && r.materials.includes('color__6b727b_pave'), r.materials.join(' '));
   assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
+});
+
+// ---------- item 7: options detail is a checked extra, not a schema property ----------
+test('F2.7 art_asset options takes detail:true without it being in the tool schema; the help names it', () => {
+  const schema = JSON.stringify(ASSET_TOOL.inputSchema);
+  assert.ok(!/"detail"/.test(schema), 'detail is not in the art_asset schema');
+  assert.match(ASSET_TOPIC + DESIGN_SECTION, /options detail:true/);
+  const e = new Engine({ home: tmp() });
+  const full = ASSET_TOOL.run((op, a) => e.run(op, a), { action: 'options', archetype: 'handheld', detail: true });
+  const compact = ASSET_TOOL.run((op, a) => e.run(op, a), { action: 'options', archetype: 'handheld' });
+  assert.ok(JSON.stringify(full).length > JSON.stringify(compact).length, 'detail:true still adds the explanation');
+  assert.throws(() => ASSET_TOOL.run(() => ({}), { action: 'options', detail: 'yes' }), /detail must be/);
+  assert.throws(() => ASSET_TOOL.run(() => ({}), { action: 'options', verbose: true }), /unknown argument "verbose" \(options takes: archetype, detail/);
 });
