@@ -12,7 +12,27 @@ Branch `wp/W3-hero-weapons` (from `next/3d`, with `wp/V3-hero-ships` round one m
   plate `round` (`test/w3-shell.test.js`, 9 tests).
 - Tool list +137 characters (cap 45721 -> 45858). llms-full.txt regenerated.
 
-Not done (next agent):
+SCOPE NOW (coordinator, after the owner's scope cut; see blueprint-spec.md "foundation before hero assets"):
+only (1) blueprint, build_layers, linework AND STAMPS with tests and help, (2) one original pistol proof at
+>= 120 expanded paths using stamps (report expanded count and request characters with / without stamps;
+sheet judged by eye before building; plain orthographic sheet + one presentation render), (3) the weak-model
+trial (Haiku and Sonnet, about 30 calls each, unseen design, help text only; save their sheets and renders),
+(4) report. Items 1-7 below that are not in this list are DROPPED until the owner has seen (2) and (3).
+
+Not done, in this order:
+A. Stamps (spec lines 46-52): `blueprint.stamps = {name: {paths, params}}`; instances in a view
+   `{stamp, at, rot, scale, mirror, params, id_prefix, depth?, material?}`; `repeat: {n, step} | {along, n}`
+   on any path or instance; a built-in library (bolt head, vent slot row, grille, rail segment, rib row, knurl
+   band, chamfered panel, hinge, cable run between two points, label plate, readout window, emissive ring,
+   spring, truss bay). Where: expand stamps to plain paths at the top of `normBlueprint()` in
+   `src/model/blueprint.js` (everything after it already works on plain paths); params as numbers
+   substituted in the stamp's paths (a library stamp can be a function of its params). Validation reports
+   the expanded count. Tests in `test/w3-blueprint.test.js`, help in the `blueprint` section of src/docs.js.
+B. `from_image` round trip proof (spec: render one of your own models orthographically -> trace -> rebuild
+   -> compare). The trace itself is tested (sheet -> trace -> width within 1 cm, holes kept).
+C. The pistol proof, then the weak-model trial.
+
+Older list (mostly dropped for now):
 1. Three hero weapons as blueprints at reference complexity (pistol; SMG or rifle with a skeletal stock and
    exposed mechanism; sniper or LMG): side view >= 120 paths each plus a top view. Render the sheet
    (`blueprint {name, blueprint}` returns it), judge the 2D drawing alone, iterate, then `build_layers` +
