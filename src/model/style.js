@@ -371,6 +371,16 @@ export const LENGTHS = {
   flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', height: 'n', width: 'n', outline: 'vv', kerb: { h: 'n', w: 'n' } },
   grass: { h: 'n', w: 'n', height: 'n', width: 'n' },
   potted_plant: { h: 'n', height: 'n', pot: { h: 'n', r: 'n' } },
+  // P1 place parts (src/place): outlines, paths, heights, widths, pitches, radii, drawn centrelines and branches
+  terrace: { points: 'path2d', w: 'n', d: 'n', h: 'n', bevel: 'n', kerb_h: 'n', kerb_w: 'n', clad_w: 'n', clad_t: 'n', openings: 'vv' },
+  fence: { path: 'vv', h: 'n', post_every: 'n', post_w: 'n', rail_w: 'n', slat_w: 'n', gap: 'n', slat_t: 'n' },
+  relief: { points: 'path2d', w: 'n', d: 'n', pitch: 'n', depth: 'n', guide: 'vv', origin: 'v', tile: 'nv', joint: 'n', step: 'n', thickness: 'n', inlays: 'vvv', rise: 'n' },
+  marking: { path: 'vv', w: 'n', d: 'n', points: 'path2d', holes: 'vvv', r: 'n', dash: 'nv', size: 'n', lift: 'n', t: 'n' },
+  branching: { paths: 'vvv', r: 'n', r_tip: 'n', length: 'n' },
+  foliage: { points: 'vv', size: 'nv' },
+  drawn_tree: { trunk: 'vv', h: 'n', r: 'n', r_top: 'n', limbs: 'vvv', length: 'n', r_tip: 'n', crown: 'n' },
+  rock_stack: { size: 'n', sizes: 'nv' },
+  tufts: { points: 'path2d', r: 'n', h: 'n', w: 'n', d: 'n' },
 };
 /** Options read by every builder / assembly that are not lengths. */
 // (clip / deploy_clip: clip names; duration: seconds)
@@ -494,6 +504,16 @@ export const NOT_LENGTH = {
   gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed'],
   ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare'],
   ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull'],
+  // P1 place parts: shape words, degrees (angle, spread, twist, rot, arc), counts, fractions and factors, ratios (tilt: rise per metre), flags, colours
+  terrace: ['edge', 'walkable', 'side_color', 'edge_color'],
+  fence: ['closed', 'style', 'rails', 'post_color'],
+  relief: ['pattern', 'angle', 'profile', 'levels', 'jitter', 'tilt', 'inlay_color', 'color2', 'walkable'],
+  marking: ['arc', 'rot'],
+  branching: ['levels', 'split', 'spread', 'shrink', 'rise', 'section', 'twist', 'shading', 'plant'],
+  foliage: ['blobs', 'tones', 'level', 'squash', 'role', 'color2', 'leaf', 'leaf2', 'shading'],
+  drawn_tree: ['flare', 'twist', 'lobes', 'levels', 'split', 'spread', 'shrink', 'rise', 'blobs', 'tones', 'level', 'squash', 'role', 'leaf', 'leaf2', 'moss', 'moss_color', 'foliage', 'shading', 'color2'],
+  rock_stack: ['shrink', 'squash', 'offset', 'detail', 'color2'],
+  tufts: ['density', 'blades', 'color2'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */
@@ -904,7 +924,8 @@ export const ACTION_ARGS = {
   model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
   model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose'] }, // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance'] }, // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
+  model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out'] }, // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there

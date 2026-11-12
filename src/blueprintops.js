@@ -9,6 +9,7 @@ import { reviewBlueprint } from './model/bpreview.js';
 import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
+import { withPlan, planSheets } from './place/ops.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -67,19 +68,20 @@ export const BLUEPRINT_OPS = {
       bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
     }
     if (bp !== undefined) {
-      const rep = validate(bp);
+      const rep = withPlan(validate(bp), bp);
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
-      if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'fp_weapon', normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
+      if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
       const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp) } : {}) };
-      if (a.sheet === false) return { ...out, next: `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths` };
+      const nextBuild = (bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"} builds the place` : `build_layers {name:"${a.name}", view:"side"} builds it; linework {name} adds the line paths`;
+      if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then build_layers {name:"${a.name}", view:"side"}` };
+      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
-    const rep = validate(def.blueprint);
+    const rep = withPlan(validate(def.blueprint), def.blueprint);
     return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}) };
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
@@ -112,6 +114,10 @@ function sheetReply(engine, name, bp, a) {
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
   // O1: a figure's joint markers and bones are drawn over its views
   const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: a.size ?? 1024, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: a.size ?? 1024 })));
+  const info = views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m) }));
+  const pl = planSheets(bp, { width: a.size ?? 1024, views: a.views }); // P1: the plan and the wall elevations
+  ims.push(...pl.images); info.push(...pl.info);
+  if (!ims.length) return { sheet: [] };
   const g = grid(ims);
-  return { image: encodePNG(g.width, g.height, g.data), sheet: views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m) })) };
+  return { image: encodePNG(g.width, g.height, g.data), sheet: info };
 }
