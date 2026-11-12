@@ -75,19 +75,22 @@ export async function attachGrade(fx, post, opts = {}) {
   let params = resolvePost(post) ?? resolvePost({});
   if (!params) throw new Error('attachGrade: no settings');
   const { ShaderPass } = await import('three/addons/postprocessing/ShaderPass.js');
-  /** @type {any} */ let bokeh = null, Bokeh = null;
+  /** @type {any} */ let bokeh = null;
+  /** @type {any} */ let Bokeh = null;
   if (params.dof) {
     if (!opts.scene || !opts.camera) throw new Error('attachGrade dof needs { scene, camera } in the third argument');
     Bokeh = (await import('three/addons/postprocessing/BokehPass.js')).BokehPass;
   }
-  /** @type {any} */ let pass = null, u = null, composer = null;
+  /** @type {any} */ let pass = null;
+  /** @type {any} */ let u = null;
+  /** @type {any} */ let composer = null;
   const before = () => Math.max(0, composer.passes.length - 1);   // before the OutputPass
   // (re)make the passes on the PostFX's current composer: after a context restore the old ones belong to the lost context
   const insert = () => {
     composer = fx.composer;
     pass = new ShaderPass(GradeShader); u = pass.uniforms;
     const d = /** @type {any} */ (params).dof;
-    bokeh = Bokeh && d ? new Bokeh(opts.scene, opts.camera, { focus: d.focus, aperture: d.aperture, maxblur: d.max_blur }) : null;
+    bokeh = Bokeh && d ? new Bokeh(/** @type {any} */ (opts.scene), /** @type {any} */ (opts.camera), { focus: d.focus, aperture: d.aperture, maxblur: d.max_blur }) : null;
     if (bokeh) composer.insertPass(bokeh, before());
     composer.insertPass(pass, before());
   };
