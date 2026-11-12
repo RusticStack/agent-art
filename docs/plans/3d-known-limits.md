@@ -19,7 +19,8 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | L9 | Profile chamfers follow four edge directions, so strongly curved outlines get an approximate chamfer; large insets on narrow outlines are reduced. | open |
 | L10 | Trimming a part by a second view uses a slow mesh boolean; taper is linear only. | partly (wp/T2-hulls-fx-gaps): taper is now a smooth curve with 3+ stations or {at} (test/t2-layers.test.js); intersect still uses the robust boolean |
 | L11 | Decals project along the view axis only: nothing wraps past the silhouette and one decal cannot span several parts. | open |
-| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | open |
+| L12 | Cavity wear darkens a whole face, not a gradient into the corner; faces made by cuts are not classified. | fixed (wp/K1-leftover-limits: cavity faces rebuilt as a ramp gradient into their concave creases; wear runs again after a cut; test "K1 D (L12)") |
+| L13 | A plate with both `layers` and `chamfer` could leave open edges (16 on an 8-point chamfered rectangle): the rim offset turned short edges inside out. | fixed (wp/K1-leftover-limits: offsets merge collapsing edges, chamfer capped by the hole gap; test "K1 A" in test/k1-limits.test.js, 480 outline x layers x chamfer x grow x rim cases) |
 
 ## Hulls and sculpted masses (ships, vehicles, large forms)
 
@@ -88,13 +89,13 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | # | Limit | Status |
 |---|---|---|
 | B1 | No comparison of a built room or building against its drawing. | fixed (wp/T1-interiors-places d70d2df; test "t1 B1") |
-| B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2") |
+| B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2"); the wall and lining keep their thickness along the true skin normal where the hull slopes along its length, and compare views:["rooms"] covers hull rooms (wp/K1-leftover-limits; tests "K1 C") |
 | B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7") |
 | B4 | Pitched, hipped and shell roofs need a box footprint. | fixed (wp/T3-places-roofs; tests "t3 B4"): straight-skeleton roofs on any footprint |
 | B5 | Curved facades are split into straight segments. | fixed (wp/T3-places-roofs; test "t3 B5"): arc runs are one segment bent onto the circle (arc_wrap); far versions and decals stay per chord |
 | B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); runtime play added and unit-tested (wp/T3-places-roofs, /interior open + update) |
 | B7 | Rooms that touch only get a warning; they are not joined automatically. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); slabs meet edge to edge where a whole edge is joined (wp/T3-places-roofs; test "t3 T1 gap"); a partly joined edge still overlaps |
-| B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | partly fixed (wp/T3-places-roofs; test "t3 B8"): furniture and roof pieces re-formed (bevels, flat / smooth per surface, sizes and style options); cockpit pieces (seat, stick, throttle, console) unchanged |
+| B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | fixed (wp/T3-places-roofs; test "t3 B8"): furniture and roof pieces re-formed (bevels, flat / smooth per surface, sizes and style options); cockpit pieces re-formed (wp/K1-leftover-limits; test "K1 B"): seat (pilot / simple, bolsters, headrest), stick (centre / side, grip), throttle (1-3 levers), pedals (pedals / bar), console (cheeks, padded lip, service panel), screen (bezel ring, recessed glass), buttons (square / round), switches (toggle / rocker), holo (faceted emitter) |
 | B9 | Interior lighting and haze are partly done; what remains is not written down. | fixed (wp/T1-interiors-places e2710d0; test "t1 B9"; inventory in evidence/T1/notes.md); the packages/three helper is added (wp/T3-places-roofs, /interior; package test interior.test.js) |
 
 ## Characters and organic forms (reported by wp/O1-organic-tools)
@@ -137,5 +138,5 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
 | X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
 | X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | tools added (merged); to verify in the test phase |
-| X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | open |
+| X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | fixed (wp/K1-leftover-limits: leaf modules arch/units.js, plants/v3.js, modelstore.js; test/k1-imports.test.js loads all src modules alone) |
 | X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |

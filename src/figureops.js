@@ -3,7 +3,7 @@
 // (bones = joints, IK per limb chain) and the skin (heat weights on the body, rigid on worn / shell parts).
 // Also: pose from a drawn key-pose sheet (joint markers solved to bone rotations, IK targets, hands gripping a bar)
 // with a compare of the posed model against the drawing, and the joint / bone overlay of the turnaround sheet.
-import { modelDefs } from './modelops.js';
+import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { normFigure, figureSkeleton, figureSummary, markerPos, FIGURE_K, lameFrame } from './model/figure.js';
 import { resolveSkeleton, poseState, solvePoseState, qFromTo, qConj, qRot, eulerOfQuat } from './skeleton3d.js';
 import { qMul, quatOfMat } from './modelrig.js';

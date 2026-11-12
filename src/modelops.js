@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
+import { provideModelDefs } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
 import { poseState } from './skeleton3d.js';
@@ -1482,6 +1483,7 @@ function holdAnimate(engine, def, a, source) {
 export function modelDefs(engine) {
   return models(engine);
 }
+provideModelDefs(modelDefs); // blueprintops.js / figureops.js read the store through src/modelstore.js (X5)
 
 /** Small game-camera thumbnail (PNG Buffer) of a model definition, for the UI. */
 export function modelThumbnail(engine, def, size = 128) {

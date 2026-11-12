@@ -3,7 +3,7 @@
 // hand-made part), designs the pieces fill zones need (the E5 dress pieces, art_asset design) and places them along the
 // drawn path or over the drawn area.
 import fs from 'node:fs';
-import { modelDefs } from '../modelops.js';
+import { modelDefs } from '../modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { validatePlan, planSheet, normPlan, plen, pointAt, offsetOutline, levelAt } from './plan.js';
 import { placeParts } from './build.js';
 import { comparePlan } from './compare.js';

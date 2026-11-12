@@ -3,6 +3,8 @@
 // curve (stairs), boxes, frusta, extruded side profiles, walk rectangles, segment counts per class.
 // Everything is in internal units (32 per metre in both styles). Every solid here is closed and wound
 // outward: faces are oriented by an explicit outward direction, never by luck.
+import { UPM } from './units.js'; // first: a leaf, ready before the import cycle through loft2 -> registry (X5)
+export { UPM };
 import { triangulate, triangulateShape, area2, pointInPoly } from '../poly2d.js';
 import { add, sub, mul, dot, cross, len, norm, spineCurve, rmFrames } from '../model/frames.js';
 import { loftCore } from '../model/loft2.js';
@@ -10,7 +12,6 @@ import { curClass } from '../model/style.js';
 import { offsetPoly, maxOffset, bevelFmt } from '../model/bevel.js';
 import { expandPath2D } from '../path2d.js';
 
-export const UPM = 32; // internal units per metre
 export const Y = [0, 1, 0];
 const D2R = Math.PI / 180;
 const UV0 = (n) => Array.from({ length: n }, () => [0, 0]);

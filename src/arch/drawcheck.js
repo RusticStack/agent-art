@@ -58,6 +58,44 @@ function cmp(label, tris2, adds, cuts, size) {
 const planTris = (T) => T.map((t) => t.map((p) => [p[0], -p[2]])); // from above: x right, z down (the plan sheet)
 const planLoop = (P) => P.map(([x, z]) => [x, -z]);
 
+/**
+ * K1: a room inside a hull against its drawing (the hull's inner offset between z0..z1, its floor and its openings).
+ * Views: plan (the lining and floor from above against the inner outline's widest span at every station), the left
+ * and right sides (the half of the lining on that side seen square on, against the inner outline's height band
+ * along z, side openings as holes) and the two end bulkheads (against the inner section there, end openings as holes).
+ */
+function hullRoomViews(m, built, parts, k, shift, size) {
+  const pre = (q) => (s) => s.endsWith(`_${q}`) && s.includes(m.id);
+  const T = partTris(built.mesh, parts, k, shift, (s) => s.includes(m.id) && /_(shell|floor|bulkhead_(front|back))$/.test(s));
+  if (!T.length) return { skipped: 'no built parts: build_place {name} first' };
+  const lo = m.floor - 0.02, hi = m.top === null ? Infinity : m.top + 0.02;
+  const zs = [];
+  for (let i = 0; i <= 48; i++) zs.push(m.za + ((m.zb - m.za) * i) / 48);
+  const band = (z) => { const P = m.inner(z).map(([x, y]) => [x, Math.min(hi, Math.max(lo, y))]); return { x0: Math.min(...P.map((p) => p[0])), x1: Math.max(...P.map((p) => p[0])), y0: Math.min(...P.map((p) => p[1])), y1: Math.max(...P.map((p) => p[1])), P }; };
+  const B = zs.map(band), lt = m.liner_t;
+  // plan: x right, z down; the lining's outer face is liner_t outside the inner outline
+  const plan = [...zs.map((z, i) => [B[i].x0 - lt, -z]), ...zs.map((z, i) => [B[i].x1 + lt, -z]).reverse()];
+  const views = [cmp(`room ${m.id} plan`, planTris(T), [plan], [], size)];
+  const cx = (B[24].x0 + B[24].x1) / 2;
+  const shell = partTris(built.mesh, parts, k, shift, pre('shell'));
+  for (const [side, sg] of [['left', 1], ['right', -1]]) {
+    // seen from that side: u = z (left: from the back, right: mirrored so u runs left to right as seen), v = y
+    const flip = sg > 0 ? (z) => -z : (z) => z;
+    const half = shell.filter((t) => (t[0][0] + t[1][0] + t[2][0]) / 3 * sg > cx * sg).map((t) => t.map((p) => [flip(p[2]), p[1]]));
+    const draw = [...zs.map((z, i) => [flip(z), B[i].y0 - lt]), ...zs.map((z, i) => [flip(z), B[i].y1 + lt]).reverse()]; // the lining's outer face
+    const holes = m.openings.filter((o) => o.side === side).map((o) => { const u0 = flip(o.z - o.w / 2), u1 = flip(o.z + o.w / 2); return rect(Math.min(u0, u1), m.floor + o.sill, Math.max(u0, u1), m.floor + o.sill + o.h); });
+    views.push(cmp(`room ${m.id} ${side} side`, half, [draw], holes, size));
+  }
+  for (const [side, z, sg] of [['back', m.za, -1], ['front', m.zb, 1]]) {
+    const E = partTris(built.mesh, parts, k, shift, pre(`bulkhead_${side}`)).map((t) => t.map((p) => [sg > 0 ? p[0] : -p[0], p[1]]));
+    if (!E.length) continue;
+    const P = band(z).P.map(([x, y]) => [sg > 0 ? x : -x, y]);
+    const holes = m.openings.filter((o) => o.side === side).map((o) => { const a = sg > 0 ? o.x : -o.x; return rect(a - o.w / 2, m.floor + o.sill, a + o.w / 2, m.floor + o.sill + o.h); });
+    views.push(cmp(`room ${m.id} ${side} end`, E, [P], holes, size));
+  }
+  return { views };
+}
+
 /** Compare every room and building (or the ones named in a.only). -> reply */
 export function compareArch(engine, def, built, k, bp, a, exportPath) {
   if (!hasArch(bp)) throw new Error('compare views:["rooms"|"buildings"] needs blueprint.rooms or blueprint.buildings (and build_place {name} first)');
@@ -68,7 +106,7 @@ export function compareArch(engine, def, built, k, bp, a, exportPath) {
   const only = Array.isArray(a.only) ? new Set(a.only) : null;
   if (want.has('rooms')) for (const m of R) {
     if (only && !only.has(m.id)) continue;
-    if (m.hull) { out.push({ room: m.id, skipped: 'a room inside a hull: compare the hull views (compare {name, views:["side","top"]})' }); continue; }
+    if (m.hull) { const v = hullRoomViews(m, built, parts, k, shift, size); out.push(v.views ? { room: m.id, views: v.views } : { room: m.id, skipped: v.skipped }); continue; }
     const pre = `pl:${m.id}_`, T = partTris(built.mesh, parts, k, shift, (id) => id.startsWith(pre));
     if (!T.length) { out.push({ room: m.id, skipped: 'no built parts: build_place {name} first' }); continue; }
     const views = [cmp(`room ${m.id} plan`, planTris(T), [planLoop(offsetOutline(m.pts, m.wall_t))], [], size)];

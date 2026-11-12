@@ -24,6 +24,7 @@ import { num } from './args.js';
 import { uvFace } from './faces.js';
 import { triangulate, triangulateShape, area2 } from '../poly2d.js';
 import { beamFaces } from '../structures.js';
+import { collapseOffset } from './offsetloop.js';
 
 const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -209,6 +210,15 @@ function insetLoop(P, d) {
 }
 
 // ---------- plate ----------
+/** A loop without repeated neighbouring points (the same array when there are none). */
+function uniqLoop(P) {
+  let span = 0;
+  for (const p of P) span = Math.max(span, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+  const tol = 1e-9 * Math.max(1, span); // merged offset points differ only by rounding
+  const same = (p, q) => Math.abs(p[0] - q[0]) <= tol && Math.abs(p[1] - q[1]) <= tol && Math.abs(p[2] - q[2]) <= tol;
+  if (!P.some((p, i) => same(p, P[(i + 1) % P.length]))) return P;
+  return P.filter((p, i) => !same(p, P[(i + 1) % P.length]));
+}
 /** Inward miter offset of a CCW 2D loop by d per vertex (d may vary per point); miter limited to 3 d. */
 function offset2(P, d) {
   const N = P.length, out = [];
@@ -280,15 +290,25 @@ export function plate(a, ctx) {
   const lift = (p, d2, h) => add(add(p, add(mul(u, d2[0]), mul(v, d2[1]))), mul(n, h));
   const center = side === 'center';
   // layers of one loop: [displacement2D per point, height per point]
+  // K1: a rim chamfer wider than the material between a hole and the outline would push the hole's chamfer
+  // through the outer one (open edges): cap it at 0.45 x the narrowest gap between the loops
+  let wGap = Infinity;
+  if (holes.length && cw > 0) {
+    const segD = (p, a2, b2) => { const e = [b2[0] - a2[0], b2[1] - a2[1]], l = e[0] * e[0] + e[1] * e[1]; const t = l > 0 ? Math.max(0, Math.min(1, ((p[0] - a2[0]) * e[0] + (p[1] - a2[1]) * e[1]) / l)) : 0; return Math.hypot(p[0] - a2[0] - e[0] * t, p[1] - a2[1] - e[1] * t); };
+    const loopD = (A, B) => { let d = Infinity; for (const p of A) for (let i = 0; i < B.length; i++) d = Math.min(d, segD(p, B[i], B[(i + 1) % B.length])); return d; };
+    const L2s = [P2, ...holes.map((h) => h.H2)];
+    for (let i = 0; i < L2s.length; i++) for (let j = i + 1; j < L2s.length; j++) wGap = Math.min(wGap, loopD(L2s[i], L2s[j]), loopD(L2s[j], L2s[i]));
+    wGap *= 0.45;
+  }
   const layersOf = (L2, Tl) => {
     const tMin = Math.min(...Tl);
-    const w = Math.min(cw, tMin * 4), hh = Math.min(chh, center ? tMin / 2 : tMin);
-    const off = offset2(L2, L2.map(() => w)), zero = L2.map(() => [0, 0]);
+    const w = Math.min(cw, tMin * 4, wGap), hh = Math.min(chh, center ? tMin / 2 : tMin);
+    const off = collapseOffset(L2, w, offset2(L2, L2.map(() => w))), zero = L2.map(() => [0, 0]); // K1: short edges merge instead of turning over
     // W3c: rim_segments n > 1 = a rounded rim (quarter-circle chamfer profile in n steps) instead of one flat chamfer
     const rs = Math.max(1, Math.min(12, Math.round(Number(a.rim_segments) || 1)));
     if (rs > 1 && w > 0 && hh > 0) {
       const arc = (top) => Array.from({ length: rs + 1 }, (_, k) => {
-        const th = (Math.PI / 2) * (k / rs), d = offset2(L2, L2.map(() => w * (1 - Math.cos(th)))), dh = hh * (1 - Math.sin(th));
+        const th = (Math.PI / 2) * (k / rs), wk = w * (1 - Math.cos(th)), d = collapseOffset(L2, wk, offset2(L2, L2.map(() => wk))), dh = hh * (1 - Math.sin(th));
         return [d, Tl.map((t) => (top ? t / 2 - dh : -t / 2 + dh))];
       });
       if (center) return [...arc(false).reverse(), ...arc(true)];
@@ -314,13 +334,13 @@ export function plate(a, ctx) {
       const out = norm(add(mul(u, e[1]), mul(v, -e[0]))); // right of a counter-clockwise run = outward (a clockwise hole: into the hole)
       const g = newell([A, B, C, D]);
       if (len(g) < 1e-9) continue;
-      flatFace(m, sideT, [A, B, C, D], out, hard);
+      flatFace(m, sideT, uniqLoop([A, B, C, D]), out, hard);
     }
   }
-  // top and bottom faces (with the hole loops)
+  // top and bottom faces (with the hole loops); points merged by the offset are one cap corner
   const last = built[0].length - 1;
-  capFace(m, topT, built[0][last], n, hard, built.slice(1).map((b) => b[last]));
-  if (a.bottom !== false) capFace(m, botT, built[0][0], mul(n, -1), hard, built.slice(1).map((b) => b[0]));
+  capFace(m, topT, uniqLoop(built[0][last]), n, hard, built.slice(1).map((b) => uniqLoop(b[last])));
+  if (a.bottom !== false) capFace(m, botT, uniqLoop(built[0][0]), mul(n, -1), hard, built.slice(1).map((b) => uniqLoop(b[0])));
   return m;
 }
 

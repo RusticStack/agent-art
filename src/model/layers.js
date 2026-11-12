@@ -6,6 +6,7 @@
 import { add, sub, cross, dot, len, norm } from './math.js';
 import { num } from './args.js';
 import { area2 } from '../poly2d.js';
+import { collapseOffset, offsetFolds } from './offsetloop.js';
 
 const fin = (x) => Number.isFinite(Number(x)) && x !== null && x !== '' && typeof x !== 'boolean';
 
@@ -26,16 +27,33 @@ export function insetLoop2(P, d) {
   }
   return out;
 }
+/**
+ * insetLoop2 that never turns an edge inside out (K1): when the plain miter inset would reverse a short edge
+ * (a layer inset larger than a chamfered corner or a dense curve can take), the edge's points merge instead and
+ * the loop comes back with fewer points.
+ */
+export function insetLoopSafe2(P, d) {
+  const plain = insetLoop2(P, d);
+  const D = plain.map((q, i) => [q[0] - P[i][0], q[1] - P[i][1]]);
+  if (!(d > 0) || !offsetFolds(P, D)) return plain;
+  const ccw = area2(P) > 0, Q = ccw ? P : P.slice().reverse();
+  const off = collapseOffset(Q, d);
+  const out = [];
+  Q.forEach((p, i) => { const q = [p[0] + off[i][0], p[1] + off[i][1]], l = out[out.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) out.push(q); });
+  while (out.length > 3 && out[0][0] === out[out.length - 1][0] && out[0][1] === out[out.length - 1][1]) out.pop();
+  return ccw ? out : out.reverse();
+}
 /** Inset an outline given as plate points (2D on a plane, or 3D close to flat). */
-function insetPoints(points, d) {
-  if (points[0].length < 3) return insetLoop2(points.map((p) => [Number(p[0]), Number(p[1])]), d);
+function insetPoints(points, d, safe = true) {
+  const inset2 = safe ? insetLoopSafe2 : insetLoop2; // one thickness per point keeps the point count
+  if (points[0].length < 3) return inset2(points.map((p) => [Number(p[0]), Number(p[1])]), d);
   const P = points.map((p) => p.map(Number));
   let n = [0, 0, 0];
   for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); }
   if (len(n) < 1e-12) throw new Error('plate layers: the outline has no area');
   n = norm(n);
   const u = norm(cross(Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], n)), v = cross(n, u), c = P[0];
-  const L = insetLoop2(P.map((p) => [dot(sub(p, c), u), dot(sub(p, c), v)]), d);
+  const L = inset2(P.map((p) => [dot(sub(p, c), u), dot(sub(p, c), v)]), d);
   return L.map(([x, y]) => add(c, add(u.map((q) => q * x), v.map((q) => q * y))));
 }
 
@@ -119,7 +137,7 @@ export function layerPlates(a) {
     const rise = num(L.rise ?? (Array.isArray(tl) ? Math.min(...tl) : tl) * 0.12, 1, `layers[${i}].rise`);
     if (inset <= 0 || rise <= 0) throw new Error(`plate layers[${i}]: inset and rise must be > 0 (inset pulls the layer in from the one below, rise lifts it above it)`);
     if (!Array.isArray(pts) || pts.length < 3 || pts.some((p) => !Array.isArray(p) || !p.every(fin))) throw new Error('plate layers need the plate points: [[u,v],..] on a plane or [[x,y,z],..]');
-    pts = insetPoints(pts, inset);
+    pts = insetPoints(pts, inset, !Array.isArray(tl));
     holes = Array.isArray(L.holes) ? L.holes : Array.isArray(holes) ? holes.map((h) => insetPoints(h, -inset)) : undefined;
     const add2 = both ? 2 * rise : rise;
     tl = Array.isArray(tl) ? tl.map((t) => t + add2) : tl + add2;

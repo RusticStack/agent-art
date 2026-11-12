@@ -4,7 +4,7 @@
 // every hand-made part.
 import fs from 'node:fs';
 import { encodePNG, decodePNG } from './png.js';
-import { modelDefs } from './modelops.js';
+import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { reviewBlueprint } from './model/bpreview.js';
 import { perspectiveOutlines } from './model/bpperspective.js';
 import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';

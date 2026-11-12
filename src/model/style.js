@@ -517,7 +517,7 @@ export const NOT_LENGTH = {
   drawn_tree: ['flare', 'twist', 'lobes', 'levels', 'split', 'spread', 'shrink', 'rise', 'blobs', 'tones', 'level', 'squash', 'role', 'leaf', 'leaf2', 'moss', 'moss_color', 'foliage', 'shading', 'color2', 'cards', 'card'],
   rock_stack: ['shrink', 'squash', 'offset', 'detail', 'color2'],
   tufts: ['density', 'blades', 'color2'],
-  liner: ['solid'],
+  liner: ['solid', 'true_normal'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */
