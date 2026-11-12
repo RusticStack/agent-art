@@ -32,6 +32,7 @@ const IMG_CACHE = new Map();
 export function loadImage(engine, file) {
   if (typeof file !== 'string') throw new Error('image must be a path to a .png or .jpg file');
   const fp = engine && engine.resolvePath ? engine.resolvePath(file, engine.exportDir) : path.resolve(file);
+  if (!/\.(png|jpe?g)$/i.test(fp)) throw new Error(`image must be a PNG or JPEG (got ${path.basename(fp)}): convert it first`);
   if (!fs.existsSync(fp)) throw new Error(`image not found: ${fp}`);
   const st = fs.statSync(fp), key = `${fp}|${st.mtimeMs}|${st.size}`;
   let img = IMG_CACHE.get(key);

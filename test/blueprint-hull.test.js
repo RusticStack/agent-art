@@ -109,7 +109,7 @@ test('compare against an image: auto-fit, mirrored when that fits better', () =>
   assert.ok(c.views[0].iou >= 0.95, JSON.stringify(c.views[0]));
   assert.equal(c.views[0].fit.flipped, true);
   assert.ok(Math.abs(c.views[0].fit.m_per_px - 0.025) < 0.002, JSON.stringify(c.views[0].fit));
-  assert.throws(() => e.run('model_compare', { name: 'w', image: path.join(dir, 'x.jpg'), views: ['side'] }), /must be a PNG/);
+  assert.throws(() => e.run('model_compare', { name: 'w', image: path.join(dir, 'x.gif'), views: ['side'] }), /must be a PNG or JPEG/); // FM1: JPEG references are read now
 });
 
 test('build_hull layers: plates, recesses and lines laid onto the skin; mirror; no bridge between masses; misses named', () => {
