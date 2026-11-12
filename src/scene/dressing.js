@@ -351,7 +351,18 @@ export function planSet(P, set, avail, opts = {}) {
         out.push({ kind: 'edge', x: p.x + (dx / L) * U((R.edgeIn ?? 1.4) + fp[1] / 2), z: p.z + (dz / L) * U((R.edgeIn ?? 1.4) + fp[1] / 2), ux: -dz / L, uz: dx / L, fx: -dx / L, fz: -dz / L, room: U(2 * fp[0] + 0.5) });
       }
     }
-    const order = R.anchors || ['bed', 'ring', 'tree', 'edge'];
+    // (last: open floor on a 3 m grid, nearest the middle first, facing the landmark: a terrace with no bed, tree or
+    // usable edge still gets its seating)
+    const step3 = Math.max(1, Math.round(U(3) / F.c)), open = [];
+    for (let j = 0; j < F.nz; j += step3) for (let i = 0; i < F.nx; i += step3) {
+      const q = j * F.nx + i;
+      if (Number.isNaN(F.floor[q])) continue;
+      const x = F.x0 + (i + 0.5) * F.c, z = F.z0 + (j + 0.5) * F.c, dx = focal[0] - x, dz = focal[1] - z, L = Math.hypot(dx, dz) || 1;
+      open.push({ kind: 'open', x, z, ux: -dz / L, uz: dx / L, fx: dx / L, fz: dz / L, room: U(2 * fp[0] + 0.5), d: Math.hypot(x - cx, z - cz) });
+    }
+    open.sort((a, b) => a.d - b.d || a.x - b.x || a.z - b.z);
+    out.push(...open);
+    const order = [...(R.anchors || ['bed', 'ring', 'tree', 'edge']), 'open'];
     return out.filter((a) => order.includes(a.kind)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   };
   for (const R of S0.rules) {
@@ -428,6 +439,7 @@ export function planSet(P, set, avail, opts = {}) {
       let made = 0;
       for (const A of seatAnchors(R, fp)) {
         if (made >= want || full(R.piece)) break;
+        if (A.kind === 'open' && made >= Math.min(2, want)) break; // (open floor only when the anchored groups are too few)
         if (nodes.some((q) => Math.hypot(q.x - A.x, q.z - A.z) < U(R.gap ?? 7))) continue;
         if (A.kind === 'ring') {
           // (the ring: count benches round the landmark, a light between every other pair)

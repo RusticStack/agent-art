@@ -1,75 +1,69 @@
-# E5 set dressing: evidence notes
+# E5 set dressing: evidence notes (after the review fix round)
 
-Reproduce: `node docs/plans/evidence/E5/run.mjs <fresh AGENT_ART_HOME> all` (families, places, sweep). Replies are in
-`replies.txt`, numbers in `results.json`, images in `sheets/`.
+Reproduce: `node docs/plans/evidence/E5/run.mjs <fresh AGENT_ART_HOME> families|places|sweep|all`. Replies are in
+`replies.txt`, numbers in `results.json`, images in `sheets/`. Place sheets are box-filtered to about 1040 px and
+quantised to 6 bits a channel; only `before_noon` and the three `after_*` sheets are kept (the folder is 11.7 MB).
 
-## Families (11 archetypes)
+## Places: one `art_asset dress` call, scene against one model
 
-| archetype | dress kind | types | sweep (12 seeds x 4 languages x 5 styles) | least language distance |
-|---|---|---|---|---|
-| bench | seating | straight, curved, backless, planter_end, lounge, seat_wall | 240, 0 failures | 0.027 |
-| street_lamp | light | single_arm, double_arm, arc, post_top, catenary | 240, 0 | 0.036 |
-| path_light | light | bollard, mushroom, uplight, wall, strip | 240, 0 | 0.088 |
-| wayfinding | sign | totem, hanging, plaque, blade, board | 240, 0 | 0.024 |
-| kiosk | kiosk | info, vending, shop_front, terminal | 240, 0 | 0.012 |
-| barrier | barrier | bollard, planter, queue_rail, glass_infill | 240, 0 | 0.020 |
-| utility | utility | bin, recycling, service_post, vent, hatch | 240, 0 | 0.028 |
-| shelter | shelter | canopy, pergola, parasol | 240, 0 | 0.032 |
-| decor | decor | sculpture, banner_mast, flag, data_pillar | 240, 0 | 0.059 |
-| pad_kit | landing | pad_light, marking, crate, cart, chocks, pad_barrier | 240, 0 | 0.013 |
-| hologram | hologram | panel, ad_column, projector, ticker, waypoint | 240, 0 | 0.031 |
+The scene places the ground model; the one model is the same parts with `scene:{intent}`. Critique e8.6 with the E5
+fix: what stands inside a placed ground model (beds, trees, the fountain, lights) is read like root parts.
 
-"5 styles" is no project plus the four G1 presets. Every design passes the critique at the prop class and the style
-check: 2,640 designs, zero failures. Sheets: `sheets/<id>-languages.png` and `sheets/<id>-presets.png`.
+| place | set | scene before -> after | one model before -> after | dress | triangles | draw calls (instanced / merged) |
+|---|---|---|---|---|---|---|
+| E3 44 m ring plaza | plaza | 87 -> 100 | 86 -> 100 | 6.8 s | 203,560 | 18 / 8 |
+| E2 ring plaza | plaza | 59 -> 100 | 59 -> 100 | 3.2 s | 159,118 | 14 / 3 |
+| E2 tower terrace | terrace | 60 -> 100 | 60 -> 100 | 4.1 s | 98,328 | 10 / 2 |
+| E4 garden (one model of its own) | garden | 71 -> 79 | (same) | 2.7 s | 56,880 | 12 / 1 |
+| reviewer plaza | plaza | 64 -> 100 | 69 -> 100 | 7.1 s | 156,288 | 19 / 9 |
+| reviewer avenue | avenue | 55 -> 100 | 57 -> 100 | 18 s (loaded machine; 5-7 s alone) | 200,564 | 18 / 8 |
 
-What a design carries for the place critique and F2: the model `class` is `prop` (budgets, bevels), and
-`model.archetype` records `{id, dress, tag}`. `dress` is the kind in the table. `tag` is a word the place critique
-reads as its scale class before any name (lamp, bollard, bench, sign, kiosk, planter, bin, shelter, crate), chosen only
-where the type always sits in that class's size range. Other types get their own word (path_light, vending_unit,
-hologram, ...) and count by size and glow. Emissive parts use the emissive role; lamps also carry a `light` part.
-Hologram parts carry `extras.hologram` on their glTF material.
+Before the fix the E3 plaza scored 53 as a scene and 86 as one model. The test (`fix 1`) holds the gap to 6 points bare
+and 8 dressed: the scene reads its floor from walk markers and the one model from its root parts (the fountain basin
+and the bed tops differ by about 50 m2), so the eye cameras stand a little apart and a composition finding can tip.
 
-Checked: the dressed E3 plaza scores 77 with its own model names and 77 again with every piece model copied under a
-meaningless name (zz_m0..), so the tag, not the name, carries the class.
+The critique saturates at 100 on most dressed places; the score is not the owner's bar, the sheets are.
 
-Scene against one model (the same E3 plaza and the same dressing groups): as a scene with the plaza as its ground
-model it scores 53 bare and 77 dressed; as one model (the plaza's own parts are the place's root parts) it scores 86
-bare and 100 dressed. The dressing adds a similar amount both ways (+24, +14 up to the cap). The 33-point gap is
-already there before any dressing: the critique reads the plaza's fountain, trees and beds as root parts of a one-model
-place but not inside a ground model (no landmark, no plants). That is for the place critique (F2) to close, not the
-families.
+## What the planner does now
 
-## Places, before and after one `art_asset dress` call
+- Seating groups, not sprinkling: a row of benches backed by a bed (any shape, read from the bed's plan cells), a tree
+  or the floor edge facing the view, or a deliberate ring round the landmark; each with a bin at one end, a light at
+  the other, and a planter with real planting behind when nothing else backs it. Open floor is used only when fewer
+  than two anchored groups fit (the terrace).
+- Light by role: tall lamps on the main walks spaced by their height (staggered across an avenue's long axis), post
+  lamps in the seating groups, bollard lights at the ways in, low lights round the landmark, uplights at trees, warm
+  lenses and light parts under shelters (families v2).
+- Avenue: one walk down the long axis, a bench in every lamp gap on both sides, planters with planting, banners, a
+  frontage (kiosk with a shelter and a queue rail) by the main entrance.
+- Caps: 160 pieces, 40 a kind, along-rules spaced wider past their maximum; never capped by the clock (same call, same
+  place). A 200 m plaza: 24 lamps, about 5.4 s first time (13 pieces designed), 2.8 s again; the score is skipped above
+  4,000 m2 and the reply says so.
+- A second dress with the same prefix replaces its groups; `remove:true` takes them out; unknown arguments fail with
+  did-you-mean; each piece has its own seed.
 
-Critique e8.6 (F2), three.js previews at noon, pink_dusk and night with eye, aerial and vista shots:
-`sheets/<place>_<before|after>_<env>.png`.
+## Night
 
-| place | set | score | added | dressed export |
-|---|---|---|---|---|
-| E3 44 m ring plaza | plaza | 53 -> 77 | 11 lamps, 13 benches, 11 path lights, 5 bollard lights, 7 bins, 3 totems, 6 planters, 3 parasols, 1 kiosk, 1 holo column | 164,672 triangles; 18 draw calls instanced (8 with the atlas merge) |
-| E2 ring plaza | plaza | 59 -> 89 | 14 lamps, 12 benches, 8 path lights, 6 bollard lights, 6 bins, 3 totems, 6 planters, 1 kiosk, 1 holo column | 148,870; 12 instanced (3 merged) |
-| E2 tower terrace | terrace | 60 -> 89 | 7 lamp posts, 14 path lights, 6 loungers, 3 planters, 3 parasols, 1 totem | 114,840; 8 instanced (2 merged) |
-| E4 garden | garden | 71 -> 78 | 6 path lights, 1 lamp post | 29,008; 8 instanced (1 merged) |
+`@rusticstack/agent-art-three/lamps`: a warm pool on the floor for every lamp (one instanced draw call, 2 triangles a
+lamp) and real point lights for the nearest 2 / 6 / 12 (low / medium / high), re-picked per camera, no shadows. The
+preview uses it at night (level 1) and dusk (about 0.4). The night sheets show lit paving and lit figures near lamps.
 
-Each dress reply is 650-950 characters. A plaza is dressed in 3 calls (`art_help {topic:"3d", section:"dressing"}`,
-`art_asset dress`, `art_model preview`).
+## Families
 
-## Honest findings
+Families v2 (decor and utility redesigned, languages change form, warm luminaires, planting sockets, accent trims):
+sweep 12 seeds x 4 languages x 5 styles, 240 designs a family, zero failures. Least language distance: bench 0.034,
+street_lamp 0.036, utility 0.048, barrier 0.050, wayfinding 0.053, hologram 0.053, pad_kit 0.054, decor 0.060,
+kiosk 0.064, path_light 0.066, shelter 0.077.
 
-- The plazas now read inhabited: a ring of seating and path lights round the fountain, lamps along the ring walk, bins
-  beside benches, totems at the entrances. At night the lamps and holo column glow; at noon the hologram reads as a lit
-  column with content, not a flat cyan card.
-- E3 plaza still has "no landmark" and "no plants at all" after dressing. Both are about the plaza used as a ground
-  model: its fountain and trees are parts of the ground model, which the critique does not count as landmark or
-  vegetation in this arrangement (see the scene against one model check above). Before the "a street lamp is never the landmark" fix the lamps faked a landmark
-  (11 landmarks competing); the score dropped from 79 to 77 when that stopped, which is the honest number.
-- The garden gets only lighting. Its 10 scattered sakura crowns, the hedge, the bed and the walk leave no free flat
-  floor for a bench: the plan keeps clear of every scattered crown because art_model check counts a bench under a
-  crown as an overlap. A garden with fewer trees, or a scatter told to avoid the pieces, would take benches.
-- "No accent" stays on every place: the dressing uses the place's own neutral and emissive colours.
-- Real plants cannot be parts of a planter prop (they read razor sharp at prop scale, and a green dome is off palette in
-  styled projects); planters ship empty-topped with soil.
-- Weak spots seen on sheets: lounge arm rests read as clips; the uplight cone dominates its fitting; the vent cowl
-  is a blob; pergolas are thin; the kiosk language distance is borderline (0.012).
-- The critique's one-model fixes (F2) now place a library street_lamp or bench design as a model when one exists,
-  instead of a post with a light part or a box named bench.
+## Honest findings: still missing
+
+- The places read better at eye level (groups of benches by beds and round the fountain, lamps of several kinds,
+  warm pools at night), but a 30-40 m plaza still has more open paving than a designer would leave, and the pieces are
+  small against it. They do not yet clear the owner's bar of a designed place.
+- "No accent" stays on the E3 plaza and the avenue: the set accent is on the family trims, but its share of the view is
+  under the critique's 0.3% floor.
+- The lamp nearest an eye camera blooms into a large flare at night and dusk.
+- The garden gets few pieces: its scattered sakura crowns leave little free floor (the plan keeps clear of crowns
+  because art_model check counts a crown as an overlap).
+- Lounge armrests, the thin kiosk wing, the small hologram collar and crate accents are weak spots on the family sheets;
+  three families stay under 0.05 language distance (bench, street_lamp, utility).
+- Dropped by the owner's priority change: further per-family redesign and language tuning.

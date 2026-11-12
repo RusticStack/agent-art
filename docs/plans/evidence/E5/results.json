@@ -221,22 +221,22 @@
   "street_lamp": [
    {
     "name": "street_lamp_single_arm_angular",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_single_arm_rounded",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_single_arm_industrial",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_single_arm_sleek",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
@@ -301,39 +301,39 @@
    },
    {
     "name": "street_lamp_catenary_angular",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_catenary_rounded",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_catenary_industrial",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_catenary_sleek",
-    "critique": "85 fail",
+    "critique": "100 pass",
     "triangles": null
    },
    {
     "name": "street_lamp_single_arm_clean_frontier",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_single_arm_corporate_orbital",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_single_arm_industrial_utility",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_single_arm_military_matte",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_double_arm_clean_frontier",
@@ -385,19 +385,19 @@
    },
    {
     "name": "street_lamp_catenary_clean_frontier",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_catenary_corporate_orbital",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_catenary_industrial_utility",
-    "critique": "85 fail"
+    "critique": "100 pass"
    },
    {
     "name": "street_lamp_catenary_military_matte",
-    "critique": "85 fail"
+    "critique": "100 pass"
    }
   ],
   "path_light": [
@@ -1898,27 +1898,32 @@
  "places": {
   "e3_ring_plaza": {
    "set": "plaza",
-   "before": 53,
-   "after": 77,
-   "verdict": "needs_work",
-   "dress_ms": 10039,
-   "reply_chars": 950,
+   "before": 87,
+   "after": 100,
+   "one_model": {
+    "before": 86,
+    "after": 100
+   },
+   "capped": null,
+   "verdict": "pass",
+   "dress_ms": 6764,
+   "reply_chars": 1022,
    "added": {
-    "lamp": 11,
+    "lamp": 10,
     "totem": 3,
     "bollard_light": 5,
-    "bench": 13,
-    "path_light": 11,
-    "bin": 7,
+    "bench": 17,
+    "lamp_post": 5,
+    "bin": 3,
+    "path_light": 4,
+    "uplight": 2,
     "info_kiosk": 1,
-    "holo_column": 1,
-    "planter": 6,
-    "parasol": 3
+    "holo_column": 1
    },
    "check_issues": 0,
    "scene": null,
    "export": {
-    "triangles": 164672,
+    "triangles": 203560,
     "draw_calls": {
      "instanced": 18,
      "merged": 8
@@ -1927,104 +1932,202 @@
     "sets": null
    },
    "findings_after": [
-    "composition: no focal point in 3 eye shots: nothing near the centre or a thirds point stands out by size, colour or light (the largest, plaza_lamps_4, fills 6% ",
-    "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)",
-    "hierarchy: no plants at all: a garden district needs green",
     "palette: no accent: no small saturated colour marks the places to look at"
    ]
   },
   "e2_ring_plaza": {
    "set": "plaza",
    "before": 59,
-   "after": 89,
-   "verdict": "needs_work",
-   "dress_ms": 6277,
-   "reply_chars": 907,
+   "after": 100,
+   "one_model": {
+    "before": 59,
+    "after": 100
+   },
+   "capped": null,
+   "verdict": "pass",
+   "dress_ms": 3196,
+   "reply_chars": 1051,
    "added": {
-    "lamp": 14,
+    "lamp": 9,
     "totem": 3,
     "bollard_light": 6,
-    "bench": 12,
-    "path_light": 8,
+    "bench": 9,
     "bin": 6,
+    "lamp_post": 6,
+    "planter": 3,
+    "path_light": 4,
     "info_kiosk": 1,
     "holo_column": 1,
-    "planter": 6
+    "planting": 3
    },
    "check_issues": 0,
    "scene": null,
    "export": {
-    "triangles": 148870,
+    "triangles": 159118,
     "draw_calls": {
-     "instanced": 12,
+     "instanced": 14,
      "merged": 3
     },
     "instances": null,
     "sets": null
    },
    "findings_after": [
-    "hierarchy: no plants at all: a garden district needs green",
     "circulation: 2 levels (0 to 3 m) joined by stairs only: no step-free way up",
-    "palette: no accent: no small saturated colour marks the places to look at"
+    "composition: eye-level balance: eye 2 little to look at (15%) (a good eye shot: 5-55% sky, 10-50% floor, 25%+ things)",
+    "composition: 1 of 3 eye shots are dead: eye 1 nothing but floor and sky (40% floor, 51% sky, 9% things)",
+    "hierarchy: plants cover 0% of the floor"
    ]
   },
   "e2_tower_terrace": {
    "set": "terrace",
    "before": 60,
-   "after": 89,
-   "verdict": "needs_work",
-   "dress_ms": 6920,
-   "reply_chars": 795,
+   "after": 100,
+   "one_model": {
+    "before": 60,
+    "after": 100
+   },
+   "capped": null,
+   "verdict": "pass",
+   "dress_ms": 4100,
+   "reply_chars": 968,
    "added": {
-    "path_light": 14,
-    "lounge": 6,
-    "planter": 3,
-    "lamp_post": 7,
-    "parasol": 3,
-    "totem": 1
+    "path_light": 11,
+    "lounge": 2,
+    "bin": 2,
+    "lamp_post": 8,
+    "planter": 1,
+    "parasol": 1,
+    "totem": 1,
+    "planting": 1
    },
    "check_issues": 0,
    "scene": null,
    "export": {
-    "triangles": 114840,
+    "triangles": 98328,
     "draw_calls": {
-     "instanced": 8,
+     "instanced": 10,
      "merged": 2
     },
     "instances": null,
     "sets": null
    },
    "findings_after": [
-    "hierarchy: no plants at all: a garden district needs green",
+    "composition: eye-level balance: eye 3 little floor (6%) (a good eye shot: 5-55% sky, 10-50% floor, 25%+ things)",
+    "hierarchy: plants cover 0% of the floor",
     "palette: no accent: no small saturated colour marks the places to look at"
    ]
   },
   "e4_garden": {
    "set": "garden",
    "before": 71,
-   "after": 78,
+   "after": 79,
+   "one_model": null,
+   "capped": null,
    "verdict": "needs_work",
-   "dress_ms": 3905,
-   "reply_chars": 651,
+   "dress_ms": 2652,
+   "reply_chars": 878,
    "added": {
-    "path_light": 6,
-    "lamp_post": 1
+    "path_light": 7,
+    "lamp_post": 1,
+    "bench_planter": 2,
+    "bin": 1,
+    "uplight": 3,
+    "planting": 2
    },
    "check_issues": 0,
    "scene": null,
    "export": {
-    "triangles": 29008,
+    "triangles": 56880,
     "draw_calls": {
-     "instanced": 8,
+     "instanced": 12,
      "merged": 1
     },
     "instances": null,
     "sets": null
    },
    "findings_after": [
-    "hierarchy: no seating, no props (kiosks, signs, planters): people need somewhere to sit and light to see by",
+    "layout: 3 things people walk to stand over 6 m from every path: garden_bins_1 (bin, 6.36 m), garden_bench_planters_2 (bench, 6.61 m), garden_bench_planters_1 (b",
     "hierarchy: flat: one level and every object in 2 height bands (bands 0-1.2, 1.2-3, 3-8, 8+ m), no canopy",
     "hierarchy: no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)"
+   ]
+  },
+  "rv_plaza_s": {
+   "set": "plaza",
+   "before": 64,
+   "after": 100,
+   "one_model": {
+    "before": 69,
+    "after": 100
+   },
+   "capped": null,
+   "verdict": "pass",
+   "dress_ms": 7100,
+   "reply_chars": 1012,
+   "added": {
+    "lamp": 7,
+    "totem": 3,
+    "bollard_light": 4,
+    "bench": 11,
+    "lamp_post": 8,
+    "bin": 6,
+    "path_light": 4,
+    "uplight": 1,
+    "info_kiosk": 1,
+    "holo_column": 1
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 156288,
+    "draw_calls": {
+     "instanced": 19,
+     "merged": 9
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "composition: eye-level balance: eye 1 little to look at (15%); eye 3 little to look at (12%) (a good eye shot: 5-55% sky, 10-50% floor, 25%+ things)"
+   ]
+  },
+  "rv_avenue_s": {
+   "set": "avenue",
+   "before": 55,
+   "after": 100,
+   "one_model": {
+    "before": 57,
+    "after": 100
+   },
+   "capped": null,
+   "verdict": "pass",
+   "dress_ms": 18462,
+   "reply_chars": 1055,
+   "added": {
+    "lamp_double": 9,
+    "bench": 9,
+    "bin": 2,
+    "banner": 2,
+    "shop_kiosk": 1,
+    "totem": 2,
+    "path_light": 1,
+    "planter": 1,
+    "holo_panel": 1,
+    "planting": 1
+   },
+   "check_issues": 0,
+   "scene": null,
+   "export": {
+    "triangles": 200564,
+    "draw_calls": {
+     "instanced": 18,
+     "merged": 8
+    },
+    "instances": null,
+    "sets": null
+   },
+   "findings_after": [
+    "hierarchy: plants cover 0% of the floor",
+    "palette: no accent: no small saturated colour marks the places to look at"
    ]
   }
  },
