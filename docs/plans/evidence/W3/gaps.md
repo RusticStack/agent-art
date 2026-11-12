@@ -29,6 +29,12 @@ with subtle wear and crisp high-res decals; presentation render from V3b's gener
 duplicate). Then the one proof pistol, side by side with the closest target image (outside the repo), with
 a plain statement of how far it is; then the weak-model trial.
 
+SKILL (coordinator, latest; spec "Skills are a deliverable"): write skill `blueprint-weapon` served by
+`art_help {skill}` (steps, what to draw first, proportions in metres, which stamp for which detail, shading
+and materials, reading compare output, common mistakes, one compact worked example; under ~6,000 chars).
+Run the Haiku / Sonnet trial once with the skill and once without; report both. Not started (it needs
+stamps first). Shading per path is DONE: `shade:"flat"|"smooth"|"auto"` + `crease` (test in w3-blueprint).
+
 Not done, in this order:
 A. Stamps (spec lines 46-52): `blueprint.stamps = {name: {paths, params}}`; instances in a view
    `{stamp, at, rot, scale, mirror, params, id_prefix, depth?, material?}`; `repeat: {n, step} | {along, n}`
