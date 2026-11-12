@@ -6,8 +6,10 @@
 // Pure functions: normalise + validate, path -> art_model parts (build_layers), line paths -> thin raised
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
+import { expandStamps } from './stamps.js';
+
 export const VIEWS = ['side', 'top', 'front'];
-export const OPS = ['add', 'cut', 'line'];
+export const OPS = ['add', 'cut', 'line', 'decal'];
 /** Default colours per material role (override with materials:{role: "#hex" | {color, emissive?, metal?, rough?, glass?}}). */
 export const MATERIALS = {
   shell: '#d6d8d4', shell2: '#b2b8be', core: '#2a2e35', mid: '#4b525c', steel: '#737a83', rubber: '#1c1f24', accent: '#e8642a',
@@ -67,26 +69,49 @@ export function normPath(p, view, i) {
   if (!p || typeof p !== 'object') throw new Error(`${where} must be an object {id, pts, op, depth, ..}`);
   if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw new Error(`${where}: id must be snake_case (letters, digits, _; starts with a letter), got ${JSON.stringify(p.id)}`);
   const op = p.op ?? 'add';
-  if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below) or "line" (linework); got ${JSON.stringify(p.op)}`);
+  if (!OPS.includes(op)) throw new Error(`${where}: op must be "add" (solid), "cut" (removes from what is below), "line" (linework) or "decal" (crisp texture: lettering, stripes, markings); got ${JSON.stringify(p.op)}`);
   const pts = expandPts(p.pts, `${where}.pts`);
   if (pts.length < 3) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
   const holes = (p.holes ?? []).map((h, k) => expandPts(h, `${where}.holes[${k}]`));
-  let depth = p.depth ?? (op === 'line' ? 0 : undefined);
+  const rv = p.revolve !== undefined && p.revolve !== false && p.revolve !== null;
+  let depth = p.depth ?? (op === 'line' || op === 'decal' || rv ? 0 : undefined);
   if (fin(depth)) depth = [-depth / 2, depth / 2];
   if (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] < depth[0]) throw new Error(`${where}: depth must be [d0, d1] (metres along the view axis, d0 <= d1) or one width w (= [-w/2, w/2])`);
-  if (op !== 'line' && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
+  if (op !== 'line' && op !== 'decal' && !rv && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
   const bevel = p.bevel ?? 0, round = p.round ?? 0;
   if (!fin(bevel) || bevel < 0) throw new Error(`${where}: bevel must be a rim chamfer >= 0 (metres)`);
   if (!fin(round) || round < 0 || round > 1) throw new Error(`${where}: round must be 0..1 (0 = slab, 1 = fully rounded section)`);
   const shade = p.shade ?? 'auto';
   if (!['flat', 'smooth', 'auto'].includes(shade)) throw new Error(`${where}: shade must be "flat" (faceted), "smooth" (hard only at the crease angle) or "auto" (smooth when round >= 0.35)`);
   if (p.crease !== undefined && (!fin(p.crease) || p.crease < 0 || p.crease > 180)) throw new Error(`${where}: crease must be an angle 0..180 (degrees: edges sharper than it stay hard)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, i };
+  // W3c: revolve (a round part from its side outline), gap (panel seam), steps (raised plate steps), pocket (inset recess)
+  let revolve = null;
+  if (p.revolve !== undefined && p.revolve !== false && p.revolve !== null) {
+    if (op !== 'add' && op !== 'cut') throw new Error(`${where}: revolve is for add and cut paths`);
+    const r = p.revolve === true ? {} : p.revolve;
+    if (!r || typeof r !== 'object' || (r.axis !== undefined && !fin(r.axis))) throw new Error(`${where}: revolve must be true (axis through the outline's middle) or {axis: v (metres), segments?}`);
+    const segs = r.segments ?? p.segments ?? (shade === 'flat' ? 12 : 32);
+    if (!fin(segs) || segs < 3 || segs > 96) throw new Error(`${where}: segments must be 3..96 (round steps)`);
+    revolve = { axis: r.axis ?? null, segments: Math.round(segs) };
+    // the round part's own extent across the view: the centre of the given depth (0 by default) +- the radius
+    const vs = pts.map((q) => q[1]), ax = revolve.axis ?? (Math.min(...vs) + Math.max(...vs)) / 2, Rm = Math.max(...vs.map((x) => Math.abs(x - ax))), m = (depth[0] + depth[1]) / 2;
+    depth = [m - Rm, m + Rm];
+  }
+  const gap = p.gap ?? 0;
+  if (!fin(gap) || gap < 0) throw new Error(`${where}: gap must be >= 0 metres (the seam to the next panel: the outline shrinks by gap/2)`);
+  const steps = p.steps ?? null;
+  if (steps !== null && (!Array.isArray(steps) || steps.some((s) => !s || !fin(s.inset) || s.inset <= 0 || (s.rise !== undefined && (!fin(s.rise) || s.rise <= 0))))) throw new Error(`${where}: steps must be [{inset, rise?, material?}] (each step the outline pulled in by inset and raised by rise, metres)`);
+  const pocket = p.pocket ?? null;
+  if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || !fin(pocket.depth) || pocket.depth <= 0)) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres)`);
+  const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
+  if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
-export function normBlueprint(bp) {
-  if (!bp || typeof bp !== 'object' || !bp.views || typeof bp.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
-  if (bp.units !== undefined && bp.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
+export function normBlueprint(bp0) {
+  if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
+  if (bp0.units !== undefined && bp0.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
+  const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first
   const views = {};
   const ids = new Set();
   for (const [v, body] of Object.entries(bp.views)) {
@@ -97,7 +122,7 @@ export function normBlueprint(bp) {
     for (const p of P) { const k = `${v}:${p.id}`; if (ids.has(k)) throw new Error(`blueprint views.${v}: id "${p.id}" is used twice (ids are unique per view; the same id in two views means the same part)`); ids.add(k); }
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
-  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null };
+  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats };
 }
 /** Validation report: counts and problems (each with the path id and the fix). */
 export function validate(bp) {
@@ -107,6 +132,8 @@ export function validate(bp) {
   const counts = {};
   for (const [v, P] of Object.entries(N.views)) {
     counts[v] = { paths: P.length, add: P.filter((p) => p.op === 'add').length, cut: P.filter((p) => p.op === 'cut').length, line: P.filter((p) => p.op === 'line').length };
+    const dc = P.filter((p) => p.op === 'decal').length;
+    if (dc) counts[v].decal = dc;
     for (const p of P) {
       const x = selfCrossings(p.pts);
       if (x.length) problems.push(`${v} "${p.id}": edges ${x[0][0]} and ${x[0][1]} cross (a self-intersecting outline); reorder the points`);
@@ -121,7 +148,7 @@ export function validate(bp) {
       }
     }
   }
-  return { ok: !problems.length, counts, problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
+  return { ok: !problems.length, counts, ...(N.stamps ? { stamps: N.stamps } : {}), problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
 }
 function overlaps(a, b) {
   const A = bbox(a.pts), B = bbox(b.pts);
@@ -143,16 +170,77 @@ export function materialFields(role, mats = {}) {
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
   if (m.emissive) out.material = { emissive: { color: m.color, strength: Number(m.emissive) || 4 } };
+  else if (m.wear) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5 };
   else if (m.metal !== undefined || m.rough !== undefined) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}) };
+  // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
+  if (m.wear) {
+    if (!fin(m.wear) || m.wear < 0 || m.wear > 1) throw new Error(`material "${role}": wear must be 0..1 (0.3 = subtle)`);
+    out.wear = { amount: m.wear, seed: fin(m.seed) ? m.seed : 1 };
+  }
   return out;
 }
-/** The plate part of one add / cut path. */
+/** Half the narrowest width of an outline, roughly (2 area / perimeter): the most a rim can inset. */
+const halfWidth = (P) => { let per = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); } return (2 * Math.abs(area2(P))) / (per || 1); };
+/** Clip a closed loop to v >= axis (Sutherland-Hodgman). */
+function clipAbove(P, axis) {
+  const out = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length], ia = a[1] >= axis - 1e-12, ib = b[1] >= axis - 1e-12;
+    if (ia) out.push(a);
+    if (ia !== ib) { const t = (axis - a[1]) / (b[1] - a[1]); out.push([a[0] + (b[0] - a[0]) * t, axis]); }
+  }
+  return out;
+}
+/** Cut every corner off the axis by b (a chamfered profile), keeping corners that sit on the axis. */
+function chamferCorners(P, b, axis) {
+  if (!(b > 0)) return P;
+  const out = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[(i + P.length - 1) % P.length], c = P[i], d = P[(i + 1) % P.length];
+    if (Math.abs(c[1] - axis) < 1e-9) { out.push(c); continue; }
+    const la = Math.hypot(a[0] - c[0], a[1] - c[1]), ld = Math.hypot(d[0] - c[0], d[1] - c[1]);
+    const e0 = [(a[0] - c[0]) / (la || 1), (a[1] - c[1]) / (la || 1)], e1 = [(d[0] - c[0]) / (ld || 1), (d[1] - c[1]) / (ld || 1)];
+    if (e0[0] * e1[0] + e0[1] * e1[1] < -0.94) { out.push(c); continue; } // nearly straight: no corner
+    const k = Math.min(b, la * 0.45, ld * 0.45);
+    out.push([c[0] + e0[0] * k, c[1] + e0[1] * k], [c[0] + e1[0] * k, c[1] + e1[1] * k]);
+  }
+  return out;
+}
+/** A revolved path -> a revolve part about a line parallel to the view's u axis at v = axis. */
+function revolveOf(p, view, mats) {
+  const vs = p.pts.map((q) => q[1]), axis = p.revolve.axis ?? (Math.min(...vs) + Math.max(...vs)) / 2;
+  let H = clipAbove(p.pts, axis);
+  if (H.length < 3) throw new Error(`path "${p.id}": revolve needs an outline on the far side of its axis (v > ${axis})`);
+  H = chamferCorners(H, p.bevel, axis);
+  let prof = H.map(([u, v]) => [Math.max(0, v - axis), u]);
+  if (area2(prof) < 0) prof = prof.reverse(); // counter-clockwise in (r, along): outward normals
+  // start on the axis when the outline touches it (an open profile from axis to axis), else close the loop
+  const k = prof.findIndex((q, i) => q[0] < 1e-9 && prof[(i + 1) % prof.length][0] > 1e-9);
+  prof = k >= 0 ? [...prof.slice(k), ...prof.slice(0, k)] : [...prof, prof[0]];
+  if (k >= 0) { while (prof.length > 2 && prof[prof.length - 1][0] < 1e-9 && prof[prof.length - 2][0] < 1e-9) prof.pop(); }
+  const mid = (p.depth[0] + p.depth[1]) / 2;
+  const R = { side: [[90, 0, 0], [mid, axis, 0]], top: [[90, 0, 0], [axis, mid, 0]], front: [[0, 0, -90], [0, axis, mid]] }[view];
+  const smooth = p.shade !== 'flat';
+  const part = { type: 'revolve', profile: prof, segments: p.revolve.segments, smooth, rotate: R[0], at: R[1], tag: p.id };
+  Object.assign(part, smooth ? { normals: 'smooth', crease: p.crease ?? 50 } : { normals: 'flat' });
+  if (p.mirror) part.mirror = view === 'side' ? 'x' : view === 'top' ? 'y' : 'z';
+  if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
+  return part;
+}
+/** The plate part of one add / cut path (a revolve part for a revolved path). */
 function plateOf(p, view, mats) {
+  if (p.revolve) return revolveOf(p, view, mats);
   const M = MAP[view], t = p.depth[1] - p.depth[0], mid = (p.depth[0] + p.depth[1]) / 2;
-  const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: p.pts.map(M.pt), at: M.at(mid), tag: p.id };
-  if (p.holes.length) part.holes = p.holes.map((h) => h.map(M.pt));
-  const ch = Math.max(p.bevel, p.round * t * 0.5);
-  if (ch > 0) part.chamfer = { w: Math.min(ch * (p.round > 0 ? 1.6 : 1), t * 4), h: Math.min(ch, t / 2 - 1e-6) };
+  const pts = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts;
+  const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: pts.map(M.pt), at: M.at(mid), tag: p.id };
+  if (p.holes.length) part.holes = p.holes.map((h) => (p.gap > 0 ? insetLoop(h, -p.gap / 2) ?? h : h).map(M.pt));
+  const maxW = halfWidth(pts) * 0.8;
+  if (p.round > 0) { // W3c: a true rounded rim (quarter-circle profile), radius round x half the depth
+    const r = Math.max(p.bevel, (p.round * t) / 2);
+    part.chamfer = { w: Math.min(r, maxW, t * 4), h: Math.min(r, t / 2 - 1e-6) };
+    part.rim_segments = Math.max(2, Math.min(6, Math.ceil(p.round * 5)));
+  } else if (p.bevel > 0) part.chamfer = { w: Math.min(p.bevel, maxW, t * 4), h: Math.min(p.bevel, t / 2 - 1e-6) };
+  if (p.steps) part.layers = p.steps.map((s) => ({ inset: s.inset, rise: s.rise ?? t * 0.12, ...(s.material ? { color: materialFields(s.material, mats).color } : {}) }));
   const smooth = p.shade === 'smooth' || (p.shade === 'auto' && p.round >= 0.35);
   if (smooth) Object.assign(part, { hard: false, normals: 'smooth', crease: p.crease ?? (p.round >= 0.35 ? 60 : 40) });
   else if (p.shade === 'flat') Object.assign(part, { normals: 'flat' });
@@ -165,10 +253,10 @@ function plateOf(p, view, mats) {
  * each earlier add path they overlap, groups become named nodes (first part named, the rest parented),
  * line paths are left to linework. -> {parts, counts}.
  */
-export function layerParts(N, view, mats = N.materials) {
+export function layerParts(N, view, mats = N.materials, named = new Set()) {
   const P = N.views[view];
   if (!P) throw new Error(`the blueprint has no "${view}" view (views: ${Object.keys(N.views).join(', ')})`);
-  const parts = [], named = new Set(), counts = { add: 0, cut: 0, cutters: 0, line: 0 };
+  const parts = [], counts = { add: 0, cut: 0, cutters: 0, line: 0 }; // named: groups already a node (shared across views)
   const groupFields = (g) => {
     if (!g) return {};
     if (named.has(g)) return { parent: g };
@@ -178,12 +266,28 @@ export function layerParts(N, view, mats = N.materials) {
   };
   const addId = new Map();
   for (const p of P) {
-    if (p.op === 'line') { counts.line++; continue; }
+    if (p.op === 'line' || p.op === 'decal') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; }
     if (p.op === 'add') {
       counts.add++;
       const id = `${view === 'side' ? '' : `${view}_`}${p.id}`;
       addId.set(p, id);
       parts.push({ ...plateOf(p, view, mats), id, ...groupFields(p.group) });
+      if (p.pocket && !p.revolve) { // W3c: a recess inset from the rim, cut into the outer face(s), optional floor material
+        const inner = insetLoop(p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, p.pocket.inset);
+        if (inner) {
+          const M = MAP[view], faces = [p.depth[1]];
+          if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
+          for (const f of faces) {
+            const s = f >= 0 ? 1 : -1, dd = Math.min(p.pocket.depth, (p.depth[1] - p.depth[0]) * 0.9);
+            parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: inner.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_pocket` });
+            counts.cutters++;
+            if (p.pocket.material) {
+              const fl = insetLoop(inner, 0.0002);
+              if (fl) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_floor${s > 0 ? '' : '_b'}`, ...materialFields(p.pocket.material, mats), ...(p.group ? { parent: p.group } : {}) });
+            }
+          }
+        }
+      }
       continue;
     }
     counts.cut++;
@@ -233,6 +337,31 @@ export function lineParts(N, view, o = {}) {
     const host = hostOf(inside(c, p.pts) ? c : p.pts[0]);
     if (!host) { skipped.push(p.id); continue; }
     emit(p.id, p.pts, p.material, host, !!(o.sink_all || p.depth[1] < 0), p.holes.length ? p.holes : null);
+    count++;
+  }
+  // W3c: decal paths -> crisp textured quads on the host face(s) (lettering, hazard stripes, markings)
+  const PLANE = { side: 'zy', top: 'xz', front: 'xy' }[view], READ = view === 'side' ? -1 : 1; // the face the sheet is seen from
+  const res = o.res ?? 6000, dlift = o.decal_lift ?? 0.00015;
+  for (const p of P.filter((q) => q.op === 'decal')) {
+    const [u0, v0, u1, v1] = bbox(p.pts), w = u1 - u0, h = v1 - v0, c = [(u0 + u1) / 2, (v0 + v1) / 2];
+    const host = p.deco.host ? adds.find((q) => q.id === p.deco.host) : hostOf(inside(c, p.pts) ? c : p.pts[0]);
+    if (!host) { skipped.push(p.id); continue; }
+    const unit = (L) => L.map(([u, v]) => [(u - u0) / (w || 1), (v - v0) / (h || 1)]);
+    const fill = materialFields(p.material, mats);
+    const shapes = p.deco.fill ? [{ pts: unit(p.pts), ...(p.holes.length ? { holes: p.holes.map(unit) } : {}), color: fill.color, ...(p.deco.pattern ? { pattern: p.deco.pattern, color2: p.deco.color2 ?? '#16181c' } : {}) }] : [];
+    let W = Math.max(8, Math.round(w * res)), H = Math.max(8, Math.round(h * res));
+    const k = Math.min(1, 1024 / Math.max(W, H)); W = Math.max(8, Math.round(W * k)); H = Math.max(8, Math.round(H * k));
+    const top = host.revolve ? null : host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);
+    if (top === null) { skipped.push(p.id); continue; }
+    const faces = [top];
+    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(-top + (host.mirror ? 0 : host.depth[0] + host.depth[1]));
+    for (const f of faces) {
+      const s = f >= 0 ? 1 : -1;
+      const text = p.deco.text ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ }] : [];
+      const ctr = M.pt(c), at = M.at(f + s * dlift);
+      const pos = view === 'side' ? [at[0], ctr[1], ctr[0]] : view === 'top' ? [ctr[0], at[1], ctr[1]] : [ctr[0], ctr[1], at[2]];
+      parts.push({ type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes, text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}) });
+    }
     count++;
   }
   if (o.rims) {
@@ -362,38 +491,71 @@ function maskLoops(mask, W, H) {
  * the corner colour) are solid; -> the outer outlines (op add) with their holes, scaled so the image width
  * is width_m metres, v up. Strong inner edges are not traced (draw those as line paths).
  */
-export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keepHoles = true, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04 } = {}) {
-  const paths = traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth }).map((p) => (keepHoles === false && p.holes ? (({ holes: _h, ...q }) => q)(p) : p));
+export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keepHoles = true, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04, backdrop, select, threshold, keep, crop, bands, fill_holes_px } = {}) {
+  // flip:true mirrors the image before tracing (W3c); flip "u" | "v" | "uv" mirrors the traced paths (V3c)
+  const imgFlip = flip === true, f = typeof flip === 'string' ? flip : '';
+  const paths = traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, backdrop, select, threshold, keep, crop, flip: imgFlip, bands, fill_holes_px }).map((p) => (keepHoles === false && p.holes ? (({ holes: _h, ...q }) => q)(p) : p));
   // size_m: the traced object's extent along u (a known length: "21.5 m long"), so the image's own margins do not matter;
-  // center: the object's bounding box centred on 0 (default with size_m); flip "u" | "v" | "uv" mirrors (a nose drawn to the left)
+  // center: the object's bounding box centred on 0 (default with size_m)
   if (!paths.length) return paths;
-  const all = paths.flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
+  const all = paths.filter((p) => p.op !== 'line').flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
   const b = [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))];
-  if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\'s length along the image width, metres)');
+  if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\x27s length along the image width, metres)');
   const s = size_m !== undefined ? Number(size_m) / Math.max(1e-9, b[2] - b[0]) : 1;
   const c = center ?? size_m !== undefined ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [0, 0];
-  const f = String(flip || ''), fu = f.includes('u') ? -1 : 1, fv = f.includes('v') ? -1 : 1;
+  const fu = f.includes('u') ? -1 : 1, fv = f.includes('v') ? -1 : 1;
   const r5 = (x) => Math.round(x * 1e5) / 1e5;
   const map = (L) => { const M = L.map(([u, v]) => [r5((u - c[0]) * s * fu), r5((v - c[1]) * s * fv)]); return fu * fv < 0 ? M.reverse() : M; };
   return paths.map((p) => ({ ...p, pts: map(p.pts), ...(p.holes ? { holes: p.holes.map(map) } : {}) }));
 }
-function traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth }) {
+function traceImageRaw(img0, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0 }) {
+  // W3c (photo references): crop:[x0,y0,x1,y1] px, flip (mirror left-right), backdrop:"#rrggbb" (else the corner
+  // colour), select:"dark"|"light" + threshold (luma 0..255: solid = darker / lighter, for textured backdrops),
+  // keep:n (the n largest outlines only), fill_holes_px (holes smaller than this area are filled),
+  // bands:[luma, ..] (regions inside the silhouette darker than each luma, traced as op "line" layout paths).
+  const img = cropFlip(img0, crop, flip);
   const { width: W, height: H, data } = img;
-  const c0 = [data[0], data[1], data[2], data[3]];
-  const useAlpha = c0[3] < 128;
+  const c0 = backdrop ? [...hex(backdrop), 255] : [data[0], data[1], data[2], data[3]];
+  const useAlpha = !backdrop && !select && c0[3] < 128;
+  const luma = (o) => 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
   const mask = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) {
     const o = i * 4;
-    mask[i] = useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
+    mask[i] = select === 'dark' ? (luma(o) < threshold ? 1 : 0) : select === 'light' ? (luma(o) > threshold ? 1 : 0)
+      : useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
   }
   const k = width_m / W;
-  const loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
+  let loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
+  if (fill_holes_px > 0) loops = loops.filter((L) => !(area2(L) < 0 && Math.abs(area2(L)) < fill_holes_px) && !(Math.abs(area2(L)) < fill_holes_px && loops.some((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(L[0], M) && loops.filter((Q) => Q !== M && Math.abs(area2(Q)) > Math.abs(area2(M)) && inside(M[0], Q)).length % 2 === 0)));
+  const out = traceLoops(loops, { W, H, k, prefix, depth, keep });
+  if (Array.isArray(bands) && out.length) {
+    const sil = out.slice(0, keep ?? out.length).map((p) => p.pts.map(([u, v]) => [u / k, H - v / k]));
+    bands.forEach((t, bi) => {
+      const m2 = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (mask[i] && luma(i * 4) < t && sil.some((S) => inside([x + 0.5, y + 0.5], S))) m2[i] = 1; }
+      const L2 = maskLoops(m2, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px && !selfCrossings(L, 1).length); // layout only: a loop simplified into a crossing is dropped
+      out.push(...traceLoops(L2, { W, H, k, prefix: `${prefix}_band${bi}`, depth: 0 }).filter((p) => !selfCrossings(p.pts, 1).length).map((p) => ({ ...p, op: 'line', material: bi % 2 ? 'mid' : 'core' })));
+    });
+  }
+  return out;
+}
+/** A cropped and / or mirrored copy of an RGBA image. */
+function cropFlip(img, crop, flip) {
+  if (!crop && !flip) return img;
+  const [x0, y0, x1, y1] = crop ? crop.map((v) => Math.round(v)) : [0, 0, img.width, img.height];
+  const w = Math.max(1, Math.min(img.width, x1) - Math.max(0, x0)), h = Math.max(1, Math.min(img.height, y1) - Math.max(0, y0));
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.max(0, x0) + (flip ? w - 1 - x : x), o = ((Math.max(0, y0) + y) * img.width + sx) * 4; data.set(img.data.subarray(o, o + 4), (y * w + x) * 4); }
+  return { width: w, height: h, data };
+}
+/** Pixel loops -> paths: outlines (even nesting) with their holes (odd nesting), metres, v up. */
+function traceLoops(loops, { W, H, k, prefix, depth, keep }) {
   // nesting decides: a loop inside an even number of others is an outline, inside an odd number a hole
   const mid = (L) => { const a = L[0], b = L[1]; return [(a[0] + b[0]) / 2 + 0.01, (a[1] + b[1]) / 2 + 0.013]; };
   const depthOf = (L) => loops.filter((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(mid(L), M)).length;
   const outers = loops.filter((L) => depthOf(L) % 2 === 0), holes = loops.filter((L) => depthOf(L) % 2 === 1);
   const toM = (L) => L.map(([x, y]) => [Math.round(x * k * 1e5) / 1e5, Math.round((H - y) * k * 1e5) / 1e5]);
-  return outers.sort((a, b) => Math.abs(area2(b)) - Math.abs(area2(a))).map((L, i) => {
+  return outers.sort((a, b) => Math.abs(area2(b)) - Math.abs(area2(a))).slice(0, keep ?? Infinity).map((L, i) => {
     const hs = holes.filter((h) => inside(h[0], L));
     return { id: `${prefix}_${i}`, op: 'add', depth, pts: toM(L), ...(hs.length ? { holes: hs.map(toM) } : {}) };
   });

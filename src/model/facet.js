@@ -284,6 +284,16 @@ export function plate(a, ctx) {
     const tMin = Math.min(...Tl);
     const w = Math.min(cw, tMin * 4), hh = Math.min(chh, center ? tMin / 2 : tMin);
     const off = offset2(L2, L2.map(() => w)), zero = L2.map(() => [0, 0]);
+    // W3c: rim_segments n > 1 = a rounded rim (quarter-circle chamfer profile in n steps) instead of one flat chamfer
+    const rs = Math.max(1, Math.min(12, Math.round(Number(a.rim_segments) || 1)));
+    if (rs > 1 && w > 0 && hh > 0) {
+      const arc = (top) => Array.from({ length: rs + 1 }, (_, k) => {
+        const th = (Math.PI / 2) * (k / rs), d = offset2(L2, L2.map(() => w * (1 - Math.cos(th)))), dh = hh * (1 - Math.sin(th));
+        return [d, Tl.map((t) => (top ? t / 2 - dh : -t / 2 + dh))];
+      });
+      if (center) return [...arc(false).reverse(), ...arc(true)];
+      return [[zero, Tl.map(() => 0)], ...arc(true).map(([d, h], k) => [d, Tl.map((t, i) => h[i] + t / 2)])];
+    }
     if (center) return [[off, Tl.map((t) => -t / 2)], [zero, Tl.map((t) => -t / 2 + hh)], [zero, Tl.map((t) => t / 2 - hh)], [off, Tl.map((t) => t / 2)]];
     return [[zero, Tl.map(() => 0)], [zero, Tl.map((t) => t - hh)], [off, Tl.map((t) => t)]];
   };

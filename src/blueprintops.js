@@ -54,7 +54,7 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, flip: f.flip, holes: f.holes, simplify_px: f.simplify_px, min_area_px: f.min_area_px, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced' });
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, flip: f.flip, holes: f.holes, simplify_px: f.simplify_px, min_area_px: f.min_area_px, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, bands: f.bands, fill_holes_px: f.fill_holes_px });
       traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0) };
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
       bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
@@ -81,8 +81,8 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const views = a.views ?? [a.view ?? 'side'];
-    const made = [], counts = {};
-    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
+    const made = [], counts = {}, named = new Set();
+    for (const v of views) { const r = layerParts(N, v, { ...(N.materials ?? {}), ...(a.materials ?? {}) }, named); made.push(...mark(r.parts, BP)); counts[v] = r.counts; }
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
