@@ -29,6 +29,13 @@ Gaps (not done or partial):
 - The look's floor drops direct specular entirely (a low rim light made half the floor glow blue); reflections of the
   softbox panels stay (envMapIntensity 0.45).
 
+## Validation (after the last code commit; next/3d had no new commits, so no merge was needed)
+- Full node suite (every test file except test/limits.test.js, concurrency 2): 1298 tests, 1297 pass, 0 fail, 1 skipped.
+- Limits golden by name: pass. test/rl1-look.test.js: 15 tests (3 need the browser; they ran).
+- vitest: 91 files, 992 tests pass. check:ui ok (types/ up to date). build:ui + check:build ok: preview bundle
+  966.9 / 972.8 kB raw (was 942.3: the /stage chunk), lazy viewers 54.5 / 55 kB (unchanged; nothing added there).
+- Tool list: unchanged, the quality cap stays `size <= 47060` (all new detail is in help text).
+
 ## Smoke renders (looked at, scratch first; sheets committed here)
 - `looks-before-after.png`: neutral probe (nine-sided pod, bevelled plate, fin). hangar (before): near-white top facets
   with almost the same value on a navy backdrop. showroom: top facets step white -> light grey -> blue grey, no clipped
