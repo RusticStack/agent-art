@@ -39,6 +39,7 @@ import rack from './families/rack.js';
 import signage from './families/dressing/signage.js';
 import kiosk from './families/dressing/kiosk.js';
 import street from './families/dressing/street.js';
+import decor from './families/dressing/decor.js';
 import seating from './families/dressing/seating.js';
 import lighting from './families/dressing/lighting.js';
 
@@ -182,5 +183,5 @@ export function getArchetype(id) {
 export function archetypeIds() { return [...REG.keys()]; }
 
 // the reference families (A1). A2 / A3 / V2 / E5 add theirs here, one line each (a sub-assembly before its hosts).
-export const FAMILIES = [powerCell, handheld, rack, ...seating, ...lighting, ...signage, ...kiosk, ...street];
+export const FAMILIES = [powerCell, handheld, rack, ...seating, ...lighting, ...signage, ...kiosk, ...street, ...decor];
 for (const f of FAMILIES) defineArchetype(f);
