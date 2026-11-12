@@ -66,3 +66,60 @@ test('K1 A: the safe offset leaves the plain miter offset untouched and merges e
   const distinct = new Set(Q.map((q) => q.map((x) => x.toFixed(6)).join(','))).size;
   assert.ok(distinct <= 6, `corner points merged (${distinct} distinct)`);
 });
+
+// ---------- B: cockpit kit pieces ----------
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver, modelDefs } from '../src/modelops.js';
+import { manifoldStats } from '../src/csg.js';
+import { UNITS_PER_METRE as K } from '../src/model/style.js';
+import { kitParts } from '../src/arch/kit.js';
+import { archMats } from '../src/arch/building.js';
+
+const E = new Engine({ home: fs.mkdtempSync(path.join(process.env.AGENT_ART_TMP || os.tmpdir(), 'agent-art-k1-')) });
+const bctx = () => ({ tex: texResolver(E), getModel: (n) => modelDefs(E).get(n) });
+const build = (parts) => buildModel({ name: 't', style: 'smooth', class: 'structure', parts, unwrap: false }, bctx());
+
+test('K1 B: cockpit kit pieces in every style build closed, bevelled, mixed flat / smooth, sized by their options', () => {
+  const mats = archMats({});
+  const cases = [
+    { kind: 'seat' }, { kind: 'seat', style: 'simple' }, { kind: 'seat', headrest: false, bolsters: false, arms: false },
+    { kind: 'stick' }, { kind: 'stick', style: 'side' }, { kind: 'throttle' }, { kind: 'throttle', levers: 2, set: 0 },
+    { kind: 'pedals' }, { kind: 'pedals', style: 'bar', angle: 20 }, { kind: 'console' }, { kind: 'console', buttons: { style: 'round' }, lip: false, cheeks: false },
+    { kind: 'screen', text: ['NAV'] }, { kind: 'screen', bezel: 0.04 }, { kind: 'buttons' }, { kind: 'buttons', style: 'round' },
+    { kind: 'switches' }, { kind: 'switches', style: 'rocker' }, { kind: 'holo' },
+  ];
+  const modes = new Set();
+  for (const item of cases) {
+    const label = JSON.stringify(item);
+    const parts = kitParts([{ at: [0, 0], ...item }], { mats }).parts;
+    assert.ok(parts.some((p) => p.chamfer !== undefined || p.bevel !== undefined), `${label}: bevelled edges`);
+    for (const p of parts) if (p.normals) modes.add(p.normals);
+    // every solid part on its own is closed and consistently wound (cards and decals are sheets on purpose)
+    for (const p of parts.filter((q) => !['holo', 'fog_card', 'bp_decal'].includes(q.type))) {
+      const s = manifoldStats(build([p]).mesh);
+      assert.deepEqual([s.open, s.flipped], [0, 0], `${label} part ${p.id} (${p.type}) closed: ${JSON.stringify(s)}`);
+    }
+  }
+  assert.ok(modes.has('flat') && modes.has('smooth'), 'flat facets and smooth round parts');
+  const size = (item) => { const bb = build(kitParts([{ at: [0, 0], ...item }], { mats }).parts.filter((p) => !['holo', 'fog_card', 'bp_decal'].includes(p.type))).mesh.bounds(); return [0, 1, 2].map((i) => (bb.max[i] - bb.min[i]) / K); };
+  const seat = size({ kind: 'seat', w: 0.6, arms: false }), seatTall = size({ kind: 'seat', w: 0.6, arms: false, back_h: 1.0 });
+  assert.ok(Math.abs(seat[0] - 0.6) < 0.02, `seat width ${seat[0]}`);
+  assert.ok(seatTall[1] - seat[1] > 0.15, `back_h raises the seat (${seat[1]} -> ${seatTall[1]})`);
+  assert.ok(seat[1] > 1.1 && seat[1] < 1.6, `pilot seat about 1.1-1.6 m tall (${seat[1]})`);
+  const stick = size({ kind: 'stick', h: 0.7 });
+  assert.ok(Math.abs(stick[1] - 0.7) < 0.06, `stick height ${stick[1]}`);
+  const con = size({ kind: 'console', w: 1.6, h: 0.8, top: 1.1, lip: false });
+  assert.ok(Math.abs(con[0] - 1.6) < 0.06 && Math.abs(con[1] - 1.1) < 0.05, `console ${con}`);
+  const ped = size({ kind: 'pedals', spread: 0.5 });
+  assert.ok(Math.abs(ped[0] - 0.7) < 0.03, `pedal base follows spread (${ped[0]})`);
+  // style variants are real alternatives
+  const n = (item) => kitParts([{ at: [0, 0], ...item }], { mats }).parts.length;
+  assert.ok(n({ kind: 'seat' }) > n({ kind: 'seat', style: 'simple' }), 'pilot seat has bolsters and a headrest');
+  assert.ok(n({ kind: 'throttle', levers: 2 }) > n({ kind: 'throttle' }), 'two levers');
+  assert.ok(kitParts([{ kind: 'pedals', at: [0, 0], style: 'bar' }], { mats }).parts.some((p) => p.type === 'tube'), 'rudder bar');
+  assert.ok(kitParts([{ kind: 'buttons', at: [0, 0], style: 'round' }], { mats }).parts.some((p) => p.type === 'cylinder'), 'round caps');
+});

@@ -13,84 +13,133 @@ const pl = (plane, pts, t, at, F, extra = {}) => ({ type: 'plate', plane, points
 const rect = (u0, v0, u1, v1, c = 0) => (c > 0 ? [[u0 + c, v0], [u1 - c, v0], [u1, v0 + c], [u1, v1 - c], [u1 - c, v1], [u0 + c, v1], [u0, v1 - c], [u0, v0 + c]] : [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
 const cyl = (r, h, at, F, extra = {}) => ({ type: 'cylinder', r: r4(r), h: r4(h), segments: extra.segments ?? 12, at: R(at), ...F, ...extra });
 
-/** A screen on a plane through `at`, tilted back by tilt degrees: bezel + emissive glass + optional text decal. */
+const D2R = Math.PI / 180;
+/** A point in a plane tilted back by tilt degrees about x through `at`: u across, v up the plane, n out of it. */
+const onTilt = (at, tilt, v, n) => [at[0], at[1] + Math.cos(tilt * D2R) * v + Math.sin(tilt * D2R) * n, at[2] - Math.sin(tilt * D2R) * v + Math.cos(tilt * D2R) * n];
+/** A screen on a plane through `at`, tilted back by tilt degrees: a framed bezel (chamfered ring), recessed emissive glass, a back housing, optional text decal. */
 function screenParts(w, h, at, tilt, M, o = {}) {
-  const rot = [-tilt, 0, 0], out = [];
-  out.push(pl('xy', rect(-w / 2 - 0.02, -h / 2 - 0.02, w / 2 + 0.02, h / 2 + 0.02, 0.01), 0.02, at, M('frame'), { rotate: rot, chamfer: 0.006 }));
-  const off = (d) => [at[0], at[1] + Math.sin((tilt * Math.PI) / 180) * d, at[2] + Math.cos((tilt * Math.PI) / 180) * d];
-  out.push(pl('xy', rect(-w / 2, -h / 2, w / 2, h / 2), 0.004, off(0.011), M(o.material ?? 'screen'), { rotate: rot }));
+  const rot = [-tilt, 0, 0], out = [], b = Math.max(0.006, Math.min(Number(o.bezel) || 0.02, Math.min(w, h) * 0.25));
+  const off = (d) => onTilt(at, tilt, 0, d);
+  out.push(pl('xy', rect(-w / 2 + 0.01, -h / 2 + 0.01, w / 2 - 0.01, h / 2 - 0.01, 0.01), 0.024, off(-0.012), M('frame'), { rotate: rot, chamfer: 0.006, normals: 'flat' })); // back housing
+  out.push(pl('xy', rect(-w / 2 - b, -h / 2 - b, w / 2 + b, h / 2 + b, Math.min(b, 0.012)), 0.016, off(0.006), M('frame'), { rotate: rot, holes: [rect(-w / 2, -h / 2, w / 2, h / 2)], chamfer: { w: Math.min(0.006, b * 0.4), h: 0.004 }, normals: 'flat' })); // bezel
+  out.push(pl('xy', rect(-w / 2, -h / 2, w / 2, h / 2), 0.004, off(0.004), M(o.material ?? 'screen'), { rotate: rot })); // glass, recessed in the bezel
   const lines = o.text == null ? [] : [].concat(o.text).map(String).slice(0, 8);
   if (lines.length) {
     const lh = 1 / Math.max(3, lines.length + 1), color = o.text_color ?? '#e9fbff';
-    out.push({ type: 'bp_decal', plane: 'xy', size: [r4(w * 0.94), r4(h * 0.9)], px: [Math.max(16, Math.min(1024, Math.round(w * 2400))), Math.max(16, Math.min(1024, Math.round(h * 2400)))], shapes: [], text: lines.map((s, i) => ({ s, box: [0.04, r4(1 - (i + 1) * lh - 0.02), 0.96, r4(1 - i * lh - 0.04)], color, align: 'left' })), glow: true, at: R(off(0.0145)), rotate: rot });
+    out.push({ type: 'bp_decal', plane: 'xy', size: [r4(w * 0.94), r4(h * 0.9)], px: [Math.max(16, Math.min(1024, Math.round(w * 2400))), Math.max(16, Math.min(1024, Math.round(h * 2400)))], shapes: [], text: lines.map((s, i) => ({ s, box: [0.04, r4(1 - (i + 1) * lh - 0.02), 0.96, r4(1 - i * lh - 0.04)], color, align: 'left' })), glow: true, at: R(off(0.0065)), rotate: rot });
   }
   return out;
 }
-/** A grid of small buttons on a strip (local frame of the strip: centre `at`, tilted back by tilt). */
-function buttonParts(cols, rows, w, h, at, tilt, M, lit = 0.25, seed = 1) {
-  const out = [], s = Math.min(w / cols, h / rows) * 0.62, rot = [-tilt, 0, 0], co = Math.cos((tilt * Math.PI) / 180), si = Math.sin((tilt * Math.PI) / 180);
+/** A grid of small buttons on a strip (centre `at`, tilted back by tilt): bevelled square caps or round caps. */
+function buttonParts(cols, rows, w, h, at, tilt, M, lit = 0.25, seed = 1, style = 'square') {
+  const out = [], s = Math.min(w / cols, h / rows) * 0.62, rot = [-tilt, 0, 0];
   let k = seed;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     k = (k * 1103515245 + 12345) % 2147483648;
-    const u = -w / 2 + (c + 0.5) * (w / cols), v = -h / 2 + (r + 0.5) * (h / rows);
-    out.push(pl('xy', rect(-s / 2, -s / 2, s / 2, s / 2, s * 0.15), 0.012, [at[0] + u, at[1] + v * co + si * 0.006, at[2] - v * si + co * 0.006], (k / 2147483648) < lit ? M('glow') : M('frame'), { rotate: rot, chamfer: 0.002 }));
+    const u = -w / 2 + (c + 0.5) * (w / cols), v = -h / 2 + (r + 0.5) * (h / rows), F = (k / 2147483648) < lit ? M('glow') : M('frame');
+    const p = onTilt(at, tilt, v, 0.006);
+    if (style === 'round') out.push(cyl(s / 2, 0.012, [at[0] + u, p[1], p[2]], F, { rotate: [90 - tilt, 0, 0], segments: 10, normals: 'smooth', bevel: { width: Math.min(0.002, s * 0.1), segments: 1 } }));
+    else out.push(pl('xy', rect(-s / 2, -s / 2, s / 2, s / 2, s * 0.15), 0.012, [at[0] + u, p[1], p[2]], F, { rotate: rot, chamfer: { w: Math.min(0.003, s * 0.12), h: 0.003 }, normals: 'flat' }));
   }
   return out;
 }
 
 const ITEMS = {
+  // K1 (B8): cockpit pieces with bevelled, faceted form; smooth shading only on round parts (columns, shafts,
+  // pivots, round caps). Sizes in metres, every one an option; style picks a variant. General starting shapes.
   seat(o, M) {
-    const w = o.w ?? 0.56, sh = o.seat_h ?? 0.48, bh = o.back_h ?? 0.8, tilt = o.tilt ?? 12, d = o.d ?? 0.52, out = [];
-    out.push(pl('xz', rect(-0.2, -0.2, 0.2, 0.2, 0.04), 0.08, [0, 0.04, -0.05], M('frame'), { chamfer: 0.015 }));
-    out.push(cyl(0.05, sh - 0.14, [0, 0.08 + (sh - 0.14) / 2, -0.05], M('frame')));
-    out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.03), 0.05, [0, sh - 0.06, 0], M('frame'), { chamfer: 0.01 }));
-    // faceted cushions: chamfered plates with a stepped crown, flat shaded
-    out.push(pl('xz', rect(-w / 2 + 0.03, -d / 2 + 0.03, w / 2 - 0.03, d / 2, 0.06), 0.07, [0, sh, 0], M(o.cushion ?? 'cushion'), { chamfer: { w: 0.03, h: 0.025 }, layers: [{ inset: 0.05, rise: 0.025 }], normals: 'flat' }));
-    const bz = -d / 2 + 0.02, rot = [-tilt, 0, 0];
-    out.push(pl('xy', rect(-w / 2, 0, w / 2, bh, 0.04), 0.05, [0, sh + 0.02, bz - 0.04], M('frame'), { rotate: rot, chamfer: 0.01 }));
-    out.push(pl('xy', rect(-w / 2 + 0.04, 0.04, w / 2 - 0.04, bh - 0.04, 0.07), 0.07, [0, sh + 0.02, bz + 0.02], M(o.cushion ?? 'cushion'), { rotate: rot, chamfer: { w: 0.03, h: 0.025 }, layers: [{ inset: 0.05, rise: 0.02 }], normals: 'flat' }));
-    const ht = Math.sin((tilt * Math.PI) / 180) * (bh + 0.14);
-    out.push(pl('xy', rect(-0.14, 0, 0.14, 0.2, 0.05), 0.08, [0, sh + 0.02 + Math.cos((tilt * Math.PI) / 180) * (bh + 0.04), bz - ht], M(o.cushion ?? 'cushion'), { rotate: rot, chamfer: { w: 0.025, h: 0.02 }, normals: 'flat' }));
+    const style = o.style ?? 'pilot', pilot = style !== 'simple';
+    const w = o.w ?? 0.54, sh = o.seat_h ?? 0.46, bh = o.back_h ?? 0.78, tilt = o.tilt ?? 14, d = o.d ?? 0.5, out = [];
+    const cush = M(o.cushion ?? 'cushion'), fr = M('frame'), rot = [-tilt, 0, 0];
+    // pedestal: a bevelled foot, a round column, a chamfered seat pan
+    out.push(pl('xz', rect(-0.22, -0.24, 0.22, 0.2, 0.06), 0.06, [0, 0.03, -0.04], fr, { chamfer: { w: 0.02, h: 0.015 }, normals: 'flat' }));
+    out.push(cyl(0.05, sh - 0.145, [0, 0.06 + (sh - 0.145) / 2, -0.04], fr, { segments: 12, normals: 'smooth' }));
+    out.push(pl('xz', rect(-w / 2, -d / 2, w / 2, d / 2, 0.03), 0.05, [0, sh - 0.06, 0], fr, { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }));
+    // cushion: a chamfered plate with a stepped crown (flat shaded facets)
+    out.push(pl('xz', rect(-w / 2 + 0.03, -d / 2 + 0.03, w / 2 - 0.03, d / 2, 0.06), 0.07, [0, sh, 0], cush, { chamfer: { w: 0.03, h: 0.025 }, layers: [{ inset: 0.05, rise: 0.025 }], normals: 'flat' }));
+    if (pilot && o.bolsters !== false) for (const s of [-1, 1]) // side bolsters: wedges that rise toward the back
+      out.push(pl('zy', [[d / 2 - 0.02, sh - 0.01], [-d / 2 + 0.04, sh - 0.01], [-d / 2 + 0.05, sh + 0.1], [d / 2 - 0.06, sh + 0.06]], 0.07, [s * (w / 2 - 0.035), 0, 0], cush, { chamfer: { w: 0.018, h: 0.015 }, normals: 'flat' }));
+    // back: a shell, a stepped cushion, bolsters and a headrest, all tilted back by tilt
+    const B = [0, sh + 0.02, -d / 2 + 0.02];
+    out.push(pl('xy', rect(-w / 2, 0, w / 2, bh, 0.05), 0.05, onTilt(B, tilt, 0, -0.06), fr, { rotate: rot, chamfer: { w: 0.014, h: 0.012 }, normals: 'flat' }));
+    out.push(pl('xy', rect(-w / 2 + 0.04, 0.04, w / 2 - 0.04, bh - 0.04, 0.07), 0.07, B, cush, { rotate: rot, chamfer: { w: 0.03, h: 0.025 }, layers: [{ inset: 0.05, rise: 0.02 }], normals: 'flat' }));
+    if (pilot && o.bolsters !== false) for (const s of [-1, 1])
+      out.push(pl('xy', [[s * (w / 2 - 0.1), 0.05], [s * (w / 2 - 0.01), 0.05], [s * (w / 2 - 0.02), bh * 0.72], [s * (w / 2 - 0.1), bh * 0.66]], 0.1, onTilt(B, tilt, 0, 0.03), cush, { rotate: rot, chamfer: { w: 0.02, h: 0.02 }, normals: 'flat' }));
+    if (pilot ? o.headrest !== false : o.headrest === true) {
+      out.push(pl('xy', rect(-0.15, bh + 0.04, 0.15, bh + 0.25, 0.05), 0.08, onTilt(B, tilt, 0, 0.0), cush, { rotate: rot, chamfer: { w: 0.025, h: 0.02 }, layers: [{ inset: 0.03, rise: 0.012 }], normals: 'flat' }));
+      for (const s of [-1, 1]) out.push(pl('xy', rect(s * 0.08 - 0.015, bh - 0.06, s * 0.08 + 0.015, bh + 0.06), 0.025, onTilt(B, tilt, 0, -0.04), fr, { rotate: rot, chamfer: 0.005 }));
+    } else {
+      const ht = Math.sin(tilt * D2R) * (bh + 0.14);
+      out.push(pl('xy', rect(-0.14, 0, 0.14, 0.2, 0.05), 0.08, [0, sh + 0.02 + Math.cos(tilt * D2R) * (bh + 0.04), B[2] - ht], cush, { rotate: rot, chamfer: { w: 0.025, h: 0.02 }, normals: 'flat' }));
+    }
     if (o.arms !== false) for (const s of [-1, 1]) {
-      out.push(pl('zy', rect(-d / 2 + 0.04, sh + 0.17, d / 2 - 0.06, sh + 0.23, 0.02), 0.07, [s * (w / 2 + 0.05), 0, 0], M('cushion'), { chamfer: 0.01, normals: 'flat' }));
-      out.push(pl('zy', rect(-d / 2 + 0.06, sh - 0.06, -d / 2 + 0.12, sh + 0.17), 0.04, [s * (w / 2 + 0.05), 0, 0], M('frame')));
+      out.push(pl('zy', rect(-d / 2 + 0.04, sh + 0.17, d / 2 - 0.06, sh + 0.23, 0.02), 0.07, [s * (w / 2 + 0.05), 0, 0], cush, { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }));
+      out.push(pl('zy', [[-d / 2 + 0.05, sh - 0.06], [-d / 2 + 0.14, sh - 0.06], [-d / 2 + 0.12, sh + 0.17], [-d / 2 + 0.06, sh + 0.17]], 0.04, [s * (w / 2 + 0.05), 0, 0], fr, { chamfer: 0.006 }));
     }
     return out;
   },
   stick(o, M) {
-    const h = o.h ?? 0.62, lean = o.lean ?? 8, out = [];
-    out.push(cyl(0.075, 0.07, [0, 0.035, 0], M('frame'), { r_top: 0.045, segments: 10 }));
-    out.push(cyl(0.016, h - 0.2, [0, 0.07 + (h - 0.2) / 2, 0], M('frame'), { rotate: [lean, 0, 0], segments: 8 }));
-    const top = [0, 0.07 + (h - 0.2) * Math.cos((lean * Math.PI) / 180), (h - 0.2) * Math.sin((lean * Math.PI) / 180)];
-    out.push(cyl(0.03, 0.14, [top[0], top[1] + 0.07, top[2]], M('cushion'), { r_bottom: 0.025, segments: 8, rotate: [lean, 0, 0], normals: 'flat' }));
-    out.push(pl('xz', rect(-0.035, -0.04, 0.035, 0.045, 0.012), 0.035, [top[0], top[1] + 0.155, top[2] + 0.01], M('frame'), { chamfer: 0.006 }));
-    out.push(cyl(0.008, 0.01, [top[0] - 0.015, top[1] + 0.177, top[2] + 0.015], M('glow'), { segments: 8 }));
-    out.push(pl('zy', [[0.02, 0.06], [0.05, 0.075], [0.05, 0.09], [0.02, 0.09]].map(([z, y]) => [z + top[2], y + top[1]]), 0.012, [0, 0, 0], M('frame')));
+    const side = o.style === 'side', h = o.h ?? (side ? 0.3 : 0.62), lean = o.lean ?? (side ? 4 : 8), g = o.grip ?? 1, out = [];
+    let y0;
+    if (side) { // side stick: a bevelled housing with a padded wrist rest behind the grip
+      out.push(pl('xz', rect(-0.07, -0.2, 0.07, 0.1, 0.02), 0.09, [0, 0.045, 0], M('frame'), { chamfer: { w: 0.015, h: 0.012 }, normals: 'flat' }));
+      out.push(pl('xz', rect(-0.06, -0.19, 0.06, -0.06, 0.03), 0.03, [0, 0.105, 0], M('cushion'), { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }));
+      y0 = 0.09;
+    } else { // centre stick: a bevelled base plate and a faceted boot
+      out.push(pl('xz', rect(-0.12, -0.12, 0.12, 0.12, 0.035), 0.03, [0, 0.015, 0], M('frame'), { chamfer: { w: 0.01, h: 0.008 }, normals: 'flat' }));
+      out.push(cyl(0.085, 0.08, [0, 0.07, 0], M('interior'), { r_top: 0.035, segments: 8, normals: 'flat' }));
+      y0 = 0.11;
+    }
+    const L = Math.max(0.04, h - y0 - 0.16 * g), c = Math.cos(lean * D2R), s = Math.sin(lean * D2R);
+    out.push(cyl(0.015, L, [0, y0 + (L / 2) * c, (L / 2) * s], M('trim'), { rotate: [lean, 0, 0], segments: 10, normals: 'smooth' }));
+    out.push(cyl(0.022, 0.02, [0, y0 + 0.01 * c, 0.01 * s], M('frame'), { rotate: [lean, 0, 0], segments: 10, normals: 'smooth', bevel: { width: 0.003, segments: 1 } })); // gimbal collar
+    const top = [0, y0 + L * c, L * s];
+    // the grip: a side-view profile (palm swell, thumb rest, a forward hook) as a chamfered faceted slab
+    const prof = [[-0.03, 0], [0.025, 0], [0.034, 0.05], [0.027, 0.11], [0.04, 0.14], [0.012, 0.162], [-0.034, 0.152], [-0.042, 0.085]].map(([z, y]) => [top[2] + z * g, top[1] + y * g]);
+    out.push(pl('zy', prof, 0.046 * g, [0, 0, 0], M('cushion'), { chamfer: { w: 0.01 * g, h: 0.008 * g }, normals: 'flat' }));
+    out.push(pl('zy', [[0.03, 0.06], [0.05, 0.07], [0.05, 0.096], [0.033, 0.1]].map(([z, y]) => [top[2] + z * g, top[1] + y * g]), 0.012 * g, [0, 0, 0], M('trim'), { chamfer: 0.002 })); // trigger
+    out.push(cyl(0.009 * g, 0.012, [-0.012 * g, top[1] + 0.162 * g, top[2] - 0.004 * g], M('glow'), { segments: 8, normals: 'smooth' })); // hat
+    out.push(pl('xz', rect(0.004, -0.02, 0.022, 0.0, 0.004), 0.008, [0, top[1] + 0.158 * g, top[2]].map((v, i) => (i === 0 ? 0 : v)), M('frame'), { chamfer: 0.002 })); // thumb button pad
     return out;
   },
   throttle(o, M) {
-    const out = [], l = o.l ?? 0.3;
-    out.push(pl('xz', rect(-0.06, -l / 2, 0.06, l / 2, 0.015), 0.06, [0, 0.03, 0], M('frame'), { chamfer: 0.008 }));
-    out.push(pl('xz', rect(-0.008, -l / 2 + 0.03, 0.008, l / 2 - 0.03), 0.004, [0, 0.062, 0], M('interior')));
-    out.push(pl('zy', [[-0.02, 0.06], [0.02, 0.06], [0.05, 0.2], [0.01, 0.2]], 0.02, [0, 0, 0], M('frame'), { chamfer: 0.004 }));
-    out.push(pl('zy', rect(-0.01, 0.2, 0.09, 0.25, 0.015), 0.07, [0, 0, 0], M('cushion'), { chamfer: 0.008, normals: 'flat' }));
-    out.push(...buttonParts(2, 1, 0.05, 0.02, [0, 0.255, 0.04], 90, M, 0.5, 7));
+    const out = [], l = o.l ?? 0.3, n = Math.max(1, Math.min(3, Math.round(o.levers ?? 1))), w = 0.1 + 0.06 * n, set = Math.max(0, Math.min(1, o.set ?? 0.6));
+    out.push(pl('xz', rect(-w / 2, -l / 2, w / 2, l / 2, 0.02), 0.07, [0, 0.035, 0], M('frame'), { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }));
+    const xs = Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * 0.06);
+    out.push(pl('xz', rect(-w / 2 + 0.014, -l / 2 + 0.014, w / 2 - 0.014, l / 2 - 0.014, 0.012), 0.012, [0, 0.074, 0], M('panel'), { holes: xs.map((x) => rect(x - 0.007, -l / 2 + 0.035, x + 0.007, l / 2 - 0.035)), chamfer: 0.003, normals: 'flat' })); // top cover with slots
+    out.push(pl('xz', rect(-w / 2 + 0.02, -l / 2 + 0.03, w / 2 - 0.02, l / 2 - 0.03), 0.004, [0, 0.066, 0], M('interior'))); // dark slot floor
+    const z0 = -l / 2 + 0.045 + set * (l - 0.09);
+    xs.forEach((x, i) => {
+      out.push(pl('zy', [[-0.01, 0.06], [0.01, 0.06], [0.05, 0.19], [0.03, 0.2]].map(([z, y]) => [z + z0, y]), 0.014, [x, 0, 0], M('trim'), { chamfer: 0.003 }));
+      const hw = n === 1 ? 0.08 : 0.05;
+      out.push(pl('zy', rect(0.015 + z0, 0.185, 0.115 + z0, 0.245, 0.018), hw, [x, 0, 0], M('cushion'), { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }));
+      out.push(...buttonParts(2, 1, 0.05, 0.02, [x, 0.25, z0 + 0.065], 90, M, 0.5, 7 + i, 'round'));
+    });
     return out;
   },
   pedals(o, M) {
-    const out = [], sp = o.spread ?? 0.36;
+    const out = [], sp = o.spread ?? 0.36, ang = o.angle ?? 35, bar = o.style === 'bar';
+    const s0 = Math.sin(ang * D2R), c0 = Math.cos(ang * D2R);
+    out.push(pl('xz', rect(-sp / 2 - 0.1, -0.22, sp / 2 + 0.1, 0.1, 0.03), 0.04, [0, 0.02, 0], M('interior'), { chamfer: { w: 0.01, h: 0.008 }, normals: 'flat' }));
+    if (bar) out.push({ type: 'tube', path: R([[-sp / 2 - 0.06, 0.1, -0.02], [sp / 2 + 0.06, 0.1, -0.02]]), r: 0.018, sides: 10, at: [0, 0, 0], normals: 'smooth', ...M('trim') });
     for (const s of [-1, 1]) {
-      out.push(pl('xy', rect(-0.06, 0, 0.06, 0.24, 0.02), 0.02, [s * sp / 2, 0.06, 0], M('frame'), { rotate: [-35, 0, 0], chamfer: 0.004 }));
-      out.push(pl('zy', rect(-0.16, 0, 0.0, 0.05), 0.03, [s * sp / 2, 0, 0], M('frame')));
+      const x = (s * sp) / 2;
+      out.push(cyl(0.02, 0.1, [x, 0.06, 0], M('trim'), { rotate: [0, 0, 90], segments: 10, normals: 'smooth' })); // hinge pin
+      for (const k of [-1, 1]) out.push(pl('zy', [[-0.04, 0.04], [0.03, 0.04], [0.02, 0.09], [-0.03, 0.09]], 0.012, [x + k * 0.056, 0, 0], M('frame'), { chamfer: 0.003 })); // hinge cheeks
+      // the pedal: a plate with a stepped tread and a heel lip, tilted back by angle about the hinge
+      out.push(pl('xy', rect(-0.06, 0, 0.06, 0.25, 0.02), 0.018, [x, 0.06, 0.015], M('frame'), { rotate: [-ang, 0, 0], chamfer: { w: 0.005, h: 0.004 }, layers: [{ inset: 0.012, rise: 0.004 }], normals: 'flat' }));
+      out.push(pl('xy', rect(-0.06, 0, 0.06, 0.03, 0.008), 0.03, [x, 0.06 + 0.012 * s0, 0.015 + 0.012 * c0], M('trim'), { rotate: [-ang, 0, 0], chamfer: 0.004 })); // heel lip
     }
-    out.push(pl('xz', rect(-sp / 2 - 0.08, -0.2, sp / 2 + 0.08, 0.08, 0.02), 0.04, [0, 0.02, 0], M('interior'), { chamfer: 0.008 }));
     return out;
   },
   console(o, M) {
     const w = o.w ?? 1.2, d = o.d ?? 0.55, h = o.h ?? 0.74, top = o.top ?? h + 0.32, out = [];
     const zf = d / 2, zb = -d / 2, zr = zb + Math.min(0.14, d * 0.3);
-    out.push(pl('zy', [[zf, 0.05], [zf, h], [zr, top], [zb, top], [zb, 0.05]], w, [0, 0, 0], M(o.material ?? 'panel'), { chamfer: 0.015, normals: 'flat' }));
-    out.push(pl('zy', [[zf - 0.06, 0], [zf - 0.06, 0.06], [zb + 0.04, 0.06], [zb + 0.04, 0]], w - 0.04, [0, 0, 0], M('interior')));
+    const body = [[zf, 0.08], [zf, h], [zr, top], [zb, top], [zb, 0.08]];
+    out.push(pl('zy', body, w, [0, 0, 0], M(o.material ?? 'panel'), { chamfer: { w: 0.015, h: 0.012 }, normals: 'flat' }));
+    out.push(pl('zy', [[zf - 0.07, 0], [zf - 0.07, 0.09], [zb + 0.04, 0.09], [zb + 0.04, 0]], w - 0.04, [0, 0, 0], M('interior'), { chamfer: 0.004 })); // recessed kick plinth
+    if (o.cheeks !== false) for (const s of [-1, 1]) out.push(pl('zy', body.map(([z, y]) => [z + (z > 0 ? 0.008 : -0.004), y + (y > 0.5 ? 0.01 : -0.02)]), 0.024, [s * (w / 2 + 0.006), 0, 0], M('trim'), { chamfer: { w: 0.008, h: 0.006 }, normals: 'flat' })); // end cheeks
+    if (o.lip !== false) out.push({ type: 'tube', path: R([[-w / 2 + 0.02, h + 0.004, zf + 0.004], [w / 2 - 0.02, h + 0.004, zf + 0.004]]), r: 0.022, sides: 12, at: [0, 0, 0], normals: 'smooth', ...M('cushion') }); // padded front edge
     // the angled face: screens on its upper part, button rows below
     const len = Math.hypot(zf - zr, top - h), tilt = 90 - (Math.atan2(top - h, zf - zr) * 180) / Math.PI;
     const P = (s, lift = 0) => { const k = s / len, n = [0, (zf - zr) / len, (top - h) / len]; return [0, h + (top - h) * k + n[1] * lift, zf - (zf - zr) * k + n[2] * lift]; };
@@ -98,25 +147,39 @@ const ITEMS = {
     const texts = [].concat(o.text ?? []);
     for (let i = 0; i < n; i++) {
       const c = P(len * 0.66, 0.012);
-      out.push(...screenParts(sw, sh, [-w / 2 + 0.06 + sw / 2 + i * (sw + 0.06), c[1], c[2]], tilt, M, { text: texts[i] }));
+      out.push(...screenParts(sw, sh, [-w / 2 + 0.06 + sw / 2 + i * (sw + 0.06), c[1], c[2]], tilt, M, { text: texts[i], bezel: 0.018 }));
     }
-    if (o.buttons !== false) { const c = P(len * 0.2, 0.004); out.push(...buttonParts(o.buttons?.cols ?? Math.round(w / 0.06), o.buttons?.rows ?? 2, w - 0.16, len * 0.22, c, tilt, M, 0.3, (o.seed ?? 1) * 31)); }
-    out.push(pl('xy', rect(-w / 2 + 0.02, 0.08, w / 2 - 0.02, h - 0.06, 0.02), 0.012, [0, 0, zf + 0.006], M('trim'), { chamfer: 0.004 }));
+    if (o.buttons !== false) { const c = P(len * 0.2, 0.004); out.push(...buttonParts(o.buttons?.cols ?? Math.round(w / 0.06), o.buttons?.rows ?? 2, w - 0.16, len * 0.22, c, tilt, M, 0.3, (o.seed ?? 1) * 31, o.buttons?.style)); }
+    out.push(pl('xy', rect(-w / 2 + 0.03, 0.12, w / 2 - 0.03, h - 0.06, 0.02), 0.012, [0, 0, zf + 0.006], M('trim'), { chamfer: { w: 0.004, h: 0.003 }, layers: [{ inset: 0.02, rise: 0.003 }], normals: 'flat' })); // front service panel
     return out;
   },
   screen(o, M) { const h = o.h ?? 0.4, y = o.y ?? 1.4; return screenParts(o.w ?? 0.6, h, [0, y, 0.03], o.tilt ?? 0, M, o); },
-  buttons(o, M) { const w = o.w ?? 0.4, h = o.h ?? 0.2, y = o.y ?? 1.1, tilt = o.tilt ?? 0; return [pl('xy', rect(-w / 2, -h / 2, w / 2, h / 2, 0.01), 0.02, [0, y, 0.01], M('panel'), { rotate: [-tilt, 0, 0], chamfer: 0.004 }), ...buttonParts(o.cols ?? 6, o.rows ?? 3, w - 0.04, h - 0.04, [0, y, 0.02], tilt, M, o.lit ?? 0.25, o.seed ?? 3)]; },
+  buttons(o, M) {
+    const w = o.w ?? 0.4, h = o.h ?? 0.2, y = o.y ?? 1.1, tilt = o.tilt ?? 0;
+    return [pl('xy', rect(-w / 2, -h / 2, w / 2, h / 2, 0.01), 0.02, [0, y, 0.01], M('panel'), { rotate: [-tilt, 0, 0], chamfer: { w: 0.005, h: 0.004 }, layers: [{ inset: 0.008, rise: 0.003 }], normals: 'flat' }),
+      ...buttonParts(o.cols ?? 6, o.rows ?? 3, w - 0.04, h - 0.04, [0, y, 0.026], tilt, M, o.lit ?? 0.25, o.seed ?? 3, o.style)];
+  },
   switches(o, M) {
-    const n = o.n ?? 6, w = o.w ?? 0.36, y = o.y ?? 1.1, out = [pl('xy', rect(-w / 2, -0.05, w / 2, 0.05, 0.01), 0.02, [0, y, 0.01], M('panel'), { chamfer: 0.004 })];
-    for (let i = 0; i < n; i++) { const x = -w / 2 + (i + 0.5) * (w / n); out.push(cyl(0.012, 0.012, [x, y, 0.026], M('frame'), { rotate: [90, 0, 0], segments: 8 }), cyl(0.004, 0.04, [x, y + 0.012, 0.045], M('trim'), { rotate: [i % 2 ? 60 : 120, 0, 0], segments: 6 })); }
+    const n = o.n ?? 6, w = o.w ?? 0.36, y = o.y ?? 1.1, rocker = o.style === 'rocker';
+    const out = [pl('xy', rect(-w / 2, -0.05, w / 2, 0.05, 0.01), 0.02, [0, y, 0.01], M('panel'), { chamfer: { w: 0.005, h: 0.004 }, normals: 'flat' })];
+    if (!rocker && o.guards !== false) for (const s of [-1, 1]) out.push(pl('xz', rect(-w / 2 + 0.01, 0.02, w / 2 - 0.01, 0.06, 0.006), 0.008, [0, y + s * 0.036, 0], M('frame'), { chamfer: 0.002 })); // guard rails
+    for (let i = 0; i < n; i++) {
+      const x = -w / 2 + (i + 0.5) * (w / n);
+      if (rocker) out.push(pl('xy', rect(x - 0.012, -0.022, x + 0.012, 0.022, 0.004), 0.012, [0, y, 0.026], i % 2 ? M('glow') : M('frame'), { rotate: [i % 2 ? 8 : -8, 0, 0], chamfer: { w: 0.003, h: 0.003 }, normals: 'flat' }));
+      else out.push(cyl(0.012, 0.012, [x, y, 0.026], M('frame'), { rotate: [90, 0, 0], segments: 10, normals: 'smooth' }), cyl(0.004, 0.04, [x, y + 0.012, 0.045], M('trim'), { r_top: 0.0055, rotate: [i % 2 ? 60 : 120, 0, 0], segments: 6, normals: 'smooth' }));
+    }
     return out;
   },
   handle(o, M) { const w = o.w ?? 0.3, y = o.y ?? 1.2, r = o.r ?? 0.014; return [{ type: 'tube', path: R([[-w / 2, y, 0], [-w / 2, y, 0.06], [w / 2, y, 0.06], [w / 2, y, 0]]), r, sides: 10, at: [0, 0, 0], normals: 'smooth', ...M('trim') }, ...[-1, 1].map((s) => pl('xy', rect(-0.025, -0.035, 0.025, 0.035, 0.01), 0.012, [s * w / 2, y, 0.006], M('frame'), { chamfer: 0.003 }))]; }, // T3: smooth bar, bevelled foot plates
   holo(o, M) {
-    const w = o.w ?? 0.8, h = o.h ?? 0.6, y = o.y ?? 0.9, col = o.color ?? '#5ee4ff';
-    return [cyl(o.r ?? 0.3, 0.06, [0, y, 0], M('frame'), { segments: 16 }), cyl((o.r ?? 0.3) * 0.7, 0.012, [0, y + 0.036, 0], M('screen'), { segments: 16 }),
+    const w = o.w ?? 0.8, h = o.h ?? 0.6, y = o.y ?? 0.9, col = o.color ?? '#5ee4ff', r = o.r ?? 0.3;
+    const c = r * 0.4142; // octagon corner cut
+    return [pl('xz', rect(-r, -r, r, r, c), 0.06, [0, y, 0], M('frame'), { chamfer: { w: 0.012, h: 0.01 }, normals: 'flat' }), // faceted emitter base
+      cyl(r * 0.78, 0.016, [0, y + 0.036, 0], M('trim'), { segments: 20, normals: 'smooth', bevel: { width: 0.003, segments: 1 } }),
+      cyl(r * 0.62, 0.012, [0, y + 0.046, 0], M('screen'), { segments: 20, normals: 'smooth' }),
+      ...[0, 120, 240].map((a) => pl('xz', rect(-0.012, -0.012, 0.012, 0.012, 0.004), 0.05, [r4(Math.cos(a * D2R) * r * 0.86), y + 0.055, r4(Math.sin(a * D2R) * r * 0.86)], M('frame'), { chamfer: 0.003 })), // emitter prongs
       { type: 'holo', w, h, text: o.text ?? '', color: col, opacity: o.opacity ?? 0.6, at: [0, r4(y + 0.08 + h / 2), 0] },
-      { type: 'fog_card', w: r4((o.r ?? 0.3) * 2), h: r4(h + 0.1), falloff: 'beam', color: col, opacity: 0.18, at: [0, r4(y + 0.14 + h), 0] }];
+      { type: 'fog_card', w: r4(r * 2), h: r4(h + 0.1), falloff: 'beam', color: col, opacity: 0.18, at: [0, r4(y + 0.14 + h), 0] }];
   },
   // T3 (B8): furniture and roof pieces with bevelled, faceted form; smooth shading only where a surface is round
   // (tubes, tanks, dishes, hubs). Sizes in metres, every one an option; style picks a variant.
