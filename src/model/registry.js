@@ -15,6 +15,8 @@ import { arch, vault, stairs, roof, corner, pillar, balustrade, rubble } from '.
 import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
+import { sculpt } from './sculpt.js';
+import { build_hull } from './buildhull.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
@@ -54,6 +56,7 @@ export const BUILDERS = {
   // E4 vegetation (src/plants): one call per plant kind
   tree, shrub, hedge, flower_bed, grass, potted_plant,
   facet, plate, // V3 faceted hard surface (src/model/facet.js)
+  sculpt, build_hull, // V3b sculpted surfaces and blueprint hulls (src/model/sculpt.js, buildhull.js)
 };
 BUILDERS.god_ray = (a, ctx) => fogCard({ falloff: 'beam', w: 32, h: 128, opacity: 0.3, ...a }, ctx);
 BUILDERS.prism = (a, ctx) => cylinder({ segments: 6, flat: true, ...a }, ctx);
@@ -138,6 +141,8 @@ export const PART_DOCS = {
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
   facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true',
+  sculpt: 'shapes:[{kind:body|hull|prism|ellipsoid|capsule|box|cylinder|half, .., op?:add|cut|intersect, blend?:0 (fillet radius of the join), color?, at?, rotate?, mirror?:"x"}, ..] (one continuous skin: smooth unions and cuts, crisp creases where blend is 0; custom normals), body {stations:[{z, w, top, bottom?, x?, y?, power?:2, power_bottom?}], lens?}, hull {path, blueprint?, round?, chine?, lens?, sections?}, prism {pts:[[u,v],..], plane:side|top|front, depth?}, ellipsoid {r}, capsule {from, to, r, r_end?}, box {size, radius?}, cylinder {r, h, r_end?}, half {normal}; voxel? (grid step, default size/160), max_error?, triangles?, feature_angle?:30, crease?:20, blueprint? (art_help 3d section blueprints)',
+  build_hull: 'blueprint (object or .json path), path:"<id>"|[ids or {id, round?, chine?, blend?, lens?}] (drawn in the top + side [+ front] views), mode?:faceted|smooth, cuts?:true|[ids], cut_blend?, round?:1 (0 boxy .. 1 ellipse), chine?:0..1, lens?, sections?:[{z, round?, chine?}], blend?, materials?:{shell, core, accent, glass, emissive}, samples?:64, voxel?, max_error?, triangles? (art_help 3d section blueprints)',
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true',
   ...ARCH_DOCS,
   ...GROUND_DOCS,

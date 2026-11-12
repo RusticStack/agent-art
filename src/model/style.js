@@ -246,6 +246,9 @@ export const LENGTHS = {
   // V3 faceted hard surface (src/model/facet.js)
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates' },
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv' },
+  // V3b sculpt: shapes joined by smooth unions and cuts (src/model/sculpt.js)
+  sculpt: { shapes: 'sculptshapes', voxel: 'n', max_error: 'n' },
+  build_hull: { voxel: 'n', max_error: 'n', blend: 'n', cut_blend: 'n', sections: 'hullsections', path: 'hullpaths', paths: 'hullpaths' },
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
@@ -373,6 +376,8 @@ export const NOT_LENGTH = {
   plane: ['facing'],
   facet: ['half', 'caps', 'panels'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
+  sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
+  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'triangles', 'feature_angle'], // V3b: round / chine = fractions
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
   vault: ['point', 'holes', 'solid', 'voxel'],
@@ -630,6 +635,13 @@ function conv(v, kind, k) {
   if (kind === 'vvv') return Array.isArray(v) ? v.map((x) => conv(x, 'vv', k)) : v;
   if (kind === 'chamfer') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', h: 'n' }, k) : v;
   if (kind === 'paintzones') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { x_above: 'n', x_below: 'n', y_above: 'n', y_below: 'n', z_above: 'n', z_below: 'n' }, k) : x)) : v;
+  // V3b: blueprint-style points ([u,v] or arcs {c, r, a0, a1, n}); sculpt shapes; build_hull sections and path entries
+  if (kind === 'bppts') return Array.isArray(v) ? v.map((p) => (Array.isArray(p) ? p.map(s) : p && typeof p === 'object' ? convFields(p, { c: 'v', r: 'n' }, k) : p)) : v;
+  if (kind === 'bpholes') return Array.isArray(v) ? v.map((h) => conv(h, 'bppts', k)) : v;
+  if (kind === 'sculptstations') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'n', w: 'n', top: 'n', bottom: 'n', h: 'n', x: 'n', y: 'n' }, k) : x)) : v;
+  if (kind === 'hullsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'n' }, k) : x)) : v;
+  if (kind === 'hullpaths') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { blend: 'n', sections: 'hullsections' }, k) : x)) : v && typeof v === 'object' ? convFields(v, { blend: 'n', sections: 'hullsections' }, k) : v;
+  if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
   if (kind === 'facetframe') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', size: 'n' }, k) : v;
   if (kind === 'facetstations') return Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? [s(x[0]), conv(x[1], 'vv', k)] : x && typeof x === 'object' ? convFields(x, { z: 'n', points: 'vv' }, k) : x)) : v;
@@ -641,6 +653,8 @@ function conv(v, kind, k) {
 /** path2d point options: r / chamfer lengths, bezier / quad control points; n / segments (counts) and spline (flag) stay. */
 const PATH2D_POINT = { r: 'n', chamfer: 'n', bezier: 'vv', quad: 'v' };
 /** One loft v2 section: outline points and named-shape sizes, offset; at / scale / twist / n / thickness / camber are fractions, factors, degrees. */
+/** V3b sculpt shape fields that are lengths (power, round, chine, normal, kind, op are not). */
+const SCULPT_SHAPE = { at: 'v', blend: 'n', stations: 'sculptstations', r: 'nv', r_end: 'n', from: 'v', to: 'v', size: 'nv', radius: 'n', h: 'n', pts: 'bppts', holes: 'bpholes', depth: 'nv', sections: 'hullsections' };
 const LOFT_SECTION = { points: 'path2d', w: 'n', h: 'n', r: 'n', offset: 'v', corner_radius: 'n', radius: 'n', tolerance: 'n' };
 function convFields(o, table, k) {
   const out = { ...o };
@@ -874,6 +888,7 @@ export const ACTION_ARGS = {
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path'] }, // V3b: blueprint / image = metres by their own units, size = px
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there

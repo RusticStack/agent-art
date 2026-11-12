@@ -16,7 +16,9 @@ import { occluderBoxes, cellsAndPortals, boxTris, cellIndexOf } from './visibili
 import { manifoldReport, hausdorff, meshFromTris } from './meshkit.js';
 import { writeGLB } from './glb.js';
 import { exportV2, finishV2 } from './matops.js';
-import { encodePNG } from './png.js';
+import { encodePNG, decodePNG } from './png.js';
+import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
+import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { packImages } from './sheet.js';
 import { renderMeshViz, idTex } from './meshviz.js';
 import { switchDistance } from './lod.js';
@@ -342,6 +344,49 @@ export function meshOpsFor(api) {
       return res;
     },
     /** visibility {name, path?, cells?:[{name, min, max}] (units), step?, depth?, occluder?:{voxel?, max_boxes?} | false} */
+    /**
+     * compare {name, blueprint? (object | .json path; default the model's own), image? (PNG path, or {side|top|front:
+     * path}), views?, size?, path? (overlay PNG)}: the model's orthographic silhouette per view against the drawing
+     * (or the auto-fitted image): IoU, the regions that differ in metres, an overlay image.
+     */
+    model_compare(a) {
+      const def = getModel(this, a.name), built = build(this, def), k = unitsPerMetre(def);
+      const shift = built.shift || [0, 0, 0];
+      const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
+      const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;
+      if (!images && refBp === undefined) throw new Error('compare needs blueprint (the object or its .json path; a model with build_hull parts uses theirs) or image (a PNG path, with views:["side"|"top"|"front"])');
+      const bp = images ? null : loadBlueprint(refBp);
+      const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
+      const size = Math.max(64, Math.min(1024, Math.round(Number(a.size ?? 480)) || 480));
+      const res = [];
+      for (const v of views) {
+        if (!CMP_VIEWS.includes(v)) throw new Error(`compare views are side, top and front; got ${JSON.stringify(v)}`);
+        let ref;
+        if (images) {
+          const file = images[v];
+          if (typeof file !== 'string') throw new Error(`compare image: no image for the ${v} view (image:{${v}:"<png path>"})`);
+          const fp = this.resolvePath ? this.resolvePath(file, this.exportDir) : path.resolve(file);
+          if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
+          if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
+          ref = { image: decodePNG(fs.readFileSync(fp)) };
+        } else ref = { bp };
+        res.push(compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size }));
+      }
+      const done = res.filter((r) => r.img);
+      if (!done.length) throw new Error(`compare: nothing to compare (${res.map((r) => r.skipped).join('; ')})`);
+      const sheet = cmpRow(done.map((r) => r.img));
+      const png = encodePNG(sheet.width, sheet.height, sheet.data);
+      const file = exportPath(this, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');
+      fs.writeFileSync(file, png);
+      const worst = done.reduce((m, r) => (r.iou < m.iou ? r : m));
+      return {
+        model: def.name, against: images ? 'image' : 'blueprint',
+        views: res.map(({ img, ...r }) => r),
+        overlay: file, legend: 'grey = both, red = model only (extra), blue = drawing only (missing); a 1 m grid when it fits',
+        image: png,
+        next: worst.iou >= 0.95 ? 'every view matches (IoU >= 0.95): judge the detail by eye (preview)' : `fix the ${worst.view} view first (IoU ${worst.iou}): the regions list says where the model is extra or missing`,
+      };
+    },
     model_visibility(a) {
       const def = getModel(this, a.name), scale = scaleOf(def), t0 = performance.now();
       const built = build(this, def);

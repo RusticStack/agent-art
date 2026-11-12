@@ -1,0 +1,190 @@
+// build_hull (V3b): a volume from the same path id drawn in 2 or 3 views of a blueprint (top + side [+ front]).
+//
+// build_hull {blueprint, path:"<id>"|["<id>", {id, round?, chine?, blend?}, ..], mode?:"faceted"|"smooth", cuts?, ..}
+//   faceted (default): the exact intersection of the path's extrusions (each view's outline pushed through its depth,
+//     rims chamfered by the path's bevel): flat facets meeting on creases, and every view's silhouette is the drawing.
+//   smooth: one sculpted surface whose section at each z spans the top view's width and the side view's height;
+//     round 0..1 (boxy .. ellipse), chine 0..1 (where the section is widest; default from the front view), lens
+//     (a crisp chine line), sections:[{z, round?, chine?}] (change them along the body); several paths are joined
+//     with blend (fillet radius) into one skin; voxel / max_error / triangles control the mesh.
+//   cuts: path ids (or true = every op:"cut" path of the blueprint) carved through their depth; cut_blend rounds the
+//     rim in smooth mode. Colours come from each path's material (materials:{shell, core, accent, glass, emissive}).
+import { Mesh } from './mesh.js';
+import { num } from './args.js';
+import { plate } from './facet.js';
+import { sculpt } from './sculpt.js';
+import { robustBoolean } from '../meshbool.js';
+import { loadBlueprint, findPath, loopPoints, pathDepth, bboxOf, viewPaths, VIEW_AXES, VIEW_NAMES } from './bpread.js';
+import { UNITS_PER_METRE } from './style.js';
+import { hullFrame } from './hullsec.js';
+import { uvFace } from './faces.js';
+import { triangulate } from '../poly2d.js';
+
+export const HULL_MATERIALS = { shell: '#c9ccd0', core: '#3a3f47', accent: '#d2602e', glass: '#5c8fa8', emissive: '#7fd8ff', dark: '#2a2e35', trim: '#8a9099' };
+const MODES = ['faceted', 'smooth'];
+
+function pathList(a) {
+  const raw = a.path ?? a.paths;
+  const list = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+  if (!list.length) throw new Error('build_hull needs path: "<blueprint path id>" (a path drawn with the same id in the top and side views, optionally the front view), or a list of ids');
+  return list.map((x, i) => {
+    if (typeof x === 'string') return { id: x };
+    if (x && typeof x === 'object' && typeof x.id === 'string') return x;
+    throw new Error(`build_hull path[${i}] must be an id string or {id, round?, chine?, blend?}`);
+  });
+}
+/** Texture of a path: part colour > materials[path.material] > the default palette > shell. */
+function texOf(a, ctx, p) { return ctx.tex(refOf(a, p)); }
+function refOf(a, p) {
+  if (a.texture !== undefined || a.color !== undefined) return a.texture ?? a.color;
+  const mats = { ...HULL_MATERIALS, ...(a.materials || {}) }, m = p && p.material;
+  return mats[m] ?? (typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
+}
+function cutIds(a, bp) {
+  if (a.cuts === undefined || a.cuts === null || a.cuts === false) return [];
+  if (a.cuts === true) { const s = new Set(); for (const v of VIEW_NAMES) for (const p of viewPaths(bp, v)) if (p && p.op === 'cut' && p.id) s.add(p.id); return [...s]; }
+  if (!Array.isArray(a.cuts) || a.cuts.some((x) => typeof x !== 'string')) throw new Error('build_hull cuts must be true (every op:"cut" path) or a list of path ids');
+  return a.cuts;
+}
+
+/** The extrusion of one view's path through its depth (internal units), a closed slab with chamfered rims. */
+function extrusion(p, view, depth, ctx, tex, k) {
+  const ax = VIEW_AXES[view];
+  const P = loopPoints(p.pts, `${view} ${p.id}`);
+  const mid = (depth[0] + depth[1]) / 2, t = depth[1] - depth[0];
+  const to3 = ([u, v]) => { const q = [0, 0, 0]; q[ax.u] = u * k; q[ax.v] = v * k; q[ax.d] = mid * k; return q; };
+  const toward = [0, 0, 0]; toward[ax.d] = 1;
+  const bev = Math.max(0, Number(p.bevel ?? 0)) * k;
+  const holes = (Array.isArray(p.holes) ? p.holes : []).map((h, i) => loopPoints(h, `${view} ${p.id} holes[${i}]`).map(to3));
+  return plate({ points: P.map(to3), t: t * k, grow: 'center', toward, ...(bev > 0 ? { chamfer: { w: bev, h: bev } } : {}), holes, color: tex, hard: true }, ctx);
+}
+
+export function build_hull(a, ctx) {
+  const bp = loadBlueprint(a.blueprint);
+  const ids0 = pathList(a);
+  const mode = a.mode ?? (bp.sections && ids0.some((h) => bp.sections[h.id]) ? 'smooth' : 'faceted');
+  if (!MODES.includes(mode)) throw new Error(`build_hull mode must be "faceted" (the exact intersection of the views: flat facets, creases) or "smooth" (one sculpted skin; round, chine, lens); got ${JSON.stringify(mode)}`);
+  const ids = ids0, k = UNITS_PER_METRE;
+  const cuts = cutIds(a, bp);
+  const blended = ids.some((h, i) => i > 0 && Number(h.blend ?? a.blend ?? 0) > 0) || Number(a.cut_blend ?? 0) > 0;
+  if (mode === 'smooth' && !blended) {
+    // section loft per hull: exact outlines, sections between, crease lines hard, the rest smooth
+    let mesh = new Mesh();
+    const notes = [];
+    for (const h of ids) {
+      const p = findPath(bp, 'top', h.id) || findPath(bp, 'side', h.id);
+      const r = loftHull(bp, h.id, { round: h.round ?? a.round, samples: a.samples, around: a.around, section: a.section }, ctx, texOf(a, ctx, p), k);
+      mesh.add(r.mesh); notes.push(`${h.id}: ${r.rings} stations x ${r.around} around, ${r.creases} crease lines; ${r.notes.join('; ')}`);
+    }
+    mesh = cutAll(mesh, cuts, bp, a, ctx, ids, k);
+    mesh.notes = [`build_hull smooth: ${notes.join(' | ')}${cuts.length ? `; cuts ${cuts.join(', ')}` : ''}`];
+    return mesh;
+  }
+  if (mode === 'smooth') {
+    const shapes = ids.map((h, i) => {
+      const p = findPath(bp, 'top', h.id) || findPath(bp, 'side', h.id);
+      return { kind: 'hull', path: h.id, blueprint: bp, round: h.round ?? a.round, chine: h.chine ?? a.chine, lens: h.lens ?? a.lens, sections: h.sections ?? (i === 0 ? a.sections : undefined), samples: a.samples, blend: i === 0 ? 0 : h.blend ?? a.blend ?? 0, _tex: texOf(a, ctx, p) };
+    });
+    for (const id of cuts) for (const v of VIEW_NAMES) {
+      const p = findPath(bp, v, id);
+      if (!p) continue;
+      const d = pathDepth(p);
+      shapes.push({ kind: 'prism', plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth: d ? d.map((x) => x * k) : null, op: 'cut', blend: num(a.cut_blend, 0, 'cut_blend'), ...(p.material ? { _tex: texOf(a, ctx, p) } : {}) });
+    }
+    const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, color: a.color, texture: a.texture }, ctx);
+    m.notes = [`build_hull smooth: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
+    return m;
+  }
+  // faceted: intersection of each path's extrusions, then the cuts
+  const out = new Mesh();
+  const notes = [];
+  for (const h of ids) {
+    const vs = VIEW_NAMES.map((v) => [v, findPath(bp, v, h.id)]).filter(([, p]) => p);
+    if (vs.length < 2) throw new Error(`blueprint path "${h.id}" is drawn in ${vs.map(([v]) => v).join(', ') || 'no view'}; build_hull needs it in at least two views (top + side, optionally front)`);
+    // the full extent of every axis from the views that see it (for paths without a depth)
+    const ext = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
+    for (const [v, p] of vs) {
+      const ax = VIEW_AXES[v], b = bboxOf(loopPoints(p.pts, `${v} ${h.id}`));
+      ext[ax.u] = [Math.min(ext[ax.u][0], b[0]), Math.max(ext[ax.u][1], b[2])];
+      ext[ax.v] = [Math.min(ext[ax.v][0], b[1]), Math.max(ext[ax.v][1], b[3])];
+    }
+    let acc = null;
+    const tex = refOf(a, vs[0][1]);
+    for (const [v, p] of vs) {
+      const ax = VIEW_AXES[v];
+      const pad = 0.05 * (ext[ax.d][1] - ext[ax.d][0] || 1);
+      const depth = pathDepth(p) ?? (Number.isFinite(ext[ax.d][0]) ? [ext[ax.d][0] - pad, ext[ax.d][1] + pad] : null);
+      if (!depth) throw new Error(`blueprint path "${h.id}" in the ${v} view needs depth: [d0, d1] (no other view gives its ${'xyz'[ax.d]} extent)`);
+      const e = extrusion(p, v, depth, ctx, tex, k);
+      acc = acc ? robustBoolean('intersect', acc, e).mesh : e;
+    }
+    out.add(acc);
+    notes.push(`${h.id}: ${vs.map(([v]) => v).join(' x ')}`);
+  }
+  const mesh = cutAll(out, cuts, bp, a, ctx, ids, k);
+  for (const { f } of mesh.faces) f.hard = true;
+  mesh.notes = [`build_hull faceted: ${notes.join('; ')}${cuts.length ? `; cuts ${cuts.join(', ')}` : ''}`];
+  return mesh;
+}
+
+/** Subtract each cut path's extrusion (through its depth, or through the whole hull). */
+function cutAll(mesh, cuts, bp, a, ctx, ids, k) {
+  for (const id of cuts) for (const v of VIEW_NAMES) {
+    const p = findPath(bp, v, id);
+    if (!p) continue;
+    const bb = mesh.bounds(), ax = VIEW_AXES[v];
+    const depth = pathDepth(p) ?? [bb.min[ax.d] / k - 1, bb.max[ax.d] / k + 1];
+    mesh = robustBoolean('subtract', mesh, extrusion(p, v, depth, ctx, p.material ? refOf(a, p) : refOf(a, findPath(bp, 'side', ids[0].id)), k)).mesh;
+  }
+  return mesh;
+}
+
+/**
+ * Section loft of one hull (internal units): rings at the frame's stations, the section curve scaled into the box
+ * of the top / side outlines; corner normals from the surface (custom normals), split at crease points.
+ */
+export function loftHull(bp, id, o, ctx, tex, k = UNITS_PER_METRE) {
+  const fr = hullFrame(bp, id, o);
+  const rings = fr.zs.map((z) => {
+    const b = fr.box(z), c = fr.curve(z), cx = (b.xl + b.xr) / 2, hx = (b.xr - b.xl) / 2, cy = (b.yb + b.yt) / 2, hy = (b.yt - b.yb) / 2;
+    return { P: c.pts.map(([u, v]) => [(cx + u * hx) * k, (cy + v * hy) * k, z * k]), C: c.crease, size: Math.max(hx, hy) };
+  });
+  const R = rings.length, M = fr.M;
+  const sub3 = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+  const crs = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const nrm = (v) => { const l = Math.hypot(...v); return l > 1e-12 ? v.map((x) => x / l) : null; };
+  // normal at ring r, column i, with the around tangent from side: 0 = both neighbours, -1 = previous, +1 = next
+  const N = (r, i, side) => {
+    for (const rr of [r, r + 1, r - 1, r + 2, r - 2]) {
+      if (rr < 0 || rr >= R || rings[rr].size < 1e-6) continue;
+      const P = rings[rr].P, prev = P[(i + M - 1) % M], next = P[(i + 1) % M], here = P[i];
+      const ta = side < 0 ? sub3(here, prev) : side > 0 ? sub3(next, here) : sub3(next, prev);
+      const a = rings[Math.max(0, rr - 1)].P[i], b = rings[Math.min(R - 1, rr + 1)].P[i];
+      const n = nrm(crs(ta, sub3(b, a)));
+      if (n) return n;
+    }
+    return [0, 1, 0];
+  };
+  const m = new Mesh();
+  let creases = 0;
+  for (let r = 0; r + 1 < R; r++) for (let i = 0; i < M; i++) {
+    const j = (i + 1) % M;
+    const A = rings[r].P[i], B = rings[r].P[j], Cc = rings[r + 1].P[j], D = rings[r + 1].P[i];
+    const ci = rings[r].C[i] && rings[r + 1].C[i], cj = rings[r].C[j] && rings[r + 1].C[j];
+    const nA = N(r, i, ci ? 1 : 0), nD = N(r + 1, i, ci ? 1 : 0), nB = N(r, j, cj ? -1 : 0), nC = N(r + 1, j, cj ? -1 : 0);
+    const nom = nrm([0, 1, 2].map((q) => nA[q] + nB[q] + nC[q] + nD[q])) || [0, 1, 0];
+    const Q = [A, B, Cc, D], NN = [nA, nB, nC, nD];
+    const f = m.face(tex, Q, NN, uvFace(Q, nom, tex, true), nom, 1);
+    f.nm = 'source';
+  }
+  for (let i = 0; i < M; i++) if (rings.every((g) => g.C[i])) creases++;
+  // end caps where the outline ends in a face (not a point)
+  for (const [r, dir] of [[0, -1], [R - 1, 1]]) {
+    if (rings[r].size * k < 1e-3) continue;
+    const P = rings[r].P, tris = triangulate(P.map((p) => [p[0], p[1]]));
+    if (!tris.length) continue;
+    const f = m.polygon(tex, P, [0, 0, dir], uvFace(P, [0, 0, dir], tex, true), tris, 1);
+    f.hard = true;
+  }
+  return { mesh: m, rings: R, around: M, creases, notes: fr.notes };
+}
