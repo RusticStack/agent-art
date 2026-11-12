@@ -12,17 +12,18 @@
 // appears), and it is a designer's edit: a nudge bounded by the object's size (2 m or twice its size), a scale, a
 // jitter on a repeat, variants, an avoid on a scatter. Anything else is a worded suggestion.
 import { worldTriSet, meshTris } from '../geom.js';
-import { placeContext, meshData } from './context.js';
+import { placeContext, meshData, TC, nameClass } from './context.js';
+import { rootPartFacts } from './parts.js';
 import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palette } from './plan.js';
 import { mergedScene, viewContext, composition, sightlines, circulation } from './views.js';
 import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
-import { dressKit, dressCands, anchorsOf, mergeFixes } from './dress.js';
+import { dressKit, dressCands, soloCands, anchorsOf, mergeFixes } from './dress.js';
 
-export const CRITIQUE_VERSION = 'e8.5';
+export const CRITIQUE_VERSION = 'e8.6';
 export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation'];
 const WEIGHT = { error: 15, warning: 5, info: 0 };
 /** A finding that may replace a heavier one after a fix (new key -> the key it follows). */
-const SUCCESSOR = { 'hierarchy|dressing': 'hierarchy|undressed', 'hierarchy|few_plants': 'hierarchy|no_plants' };
+const SUCCESSOR = { 'hierarchy|dressing': 'hierarchy|undressed', 'hierarchy|few_plants': 'hierarchy|no_plants', 'hierarchy|variety': 'hierarchy|undressed' };
 const SEV = { error: 0, warning: 1, info: 2 };
 const ORDER = ['check', 'layout', 'circulation', 'composition', 'sightline', 'hierarchy', 'scale', 'repetition', 'palette'];
 const CHAR_CAP = 2500;
@@ -48,13 +49,23 @@ export function byIntent(P, findings) {
   return findings;
 }
 /** The root parts of a built scene as a triangle set (scene coordinates), or null. */
-export function rootOf(built) {
+export function rootOf(built, upm = 32) {
   if (!built.mesh || !built.mesh.triangles) return null;
   const t = meshTris(built.mesh), sh = built.shift || [0, 0, 0];
   if (sh.some((v) => v)) for (let i = 0; i < t.length; i += 3) { t[i] -= sh[0]; t[i + 1] -= sh[1]; t[i + 2] -= sh[2]; }
-  return { ts: worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]), md: meshData(built.mesh) };
+  const ts = worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]), md = meshData(built.mesh);
+  // F2: what the root parts are (part types, sizes), so a place built as one model is judged by what is in it
+  const parts = rootPartFacts(built, ts.t, md.tcls, TC.emissive, upm, nameClass);
+  // (the light parts that have no triangles keep a light marker)
+  const lightMarkers = (built.markers || []).filter((k) => k.kind === 'light' && !k.instance && k.pos).map((k) => [k.pos[0] - sh[0], k.pos[2] - sh[2]]);
+  return { ts, md, parts, lightMarkers };
 }
 
+/** A model edit applied in memory and built again: {S, def, root} (env.rebuild(fix) -> {built, def}). */
+function rebuilt(env, fix) {
+  const r = env.rebuild(fix);
+  return { S: r.built.scene, def: r.def, root: rootOf(r.built, r.built.scene.upm) };
+}
 /**
  * The whole critique of a built scene. env: {built (instances build: scene, mesh, instances, markers), def (stored),
  * style (project style | null), variants(name) -> count, hard ({<issue>: n} of art_model check | 'none'), expandFix(fix)
@@ -64,7 +75,7 @@ export function rootOf(built) {
 export function placeCritique(env) {
   const t0 = performance.now();
   const { built, def } = env, S = built.scene;
-  const root = rootOf(built);
+  const root = rootOf(built, S.upm);
   const P = placeContext(S, def, root);
   const opts = { style: env.style || null, variants: env.variants };
   const findings = planFindings(P, opts);
@@ -74,7 +85,8 @@ export function placeCritique(env) {
   // constructive fixes (dress.js): planting, lamps, benches, a grove, a landmark, a pile spread out; tried after the
   // finding's own candidates
   if (env.expandFix) {
-    const dc = dressCands(P, dressKit(P, env.library || [], env.variants || (() => 1)), P._bare || null);
+    // (a one-model place has no placements to add to: its edits add parts to the model, rebuilt in memory)
+    const dc = P.solo ? (env.rebuild ? soloCands(P, P._bare || null) : {}) : dressCands(P, dressKit(P, env.library || [], env.variants || (() => 1)), P._bare || null);
     for (const f of findings) if (dc[f.kind]) f.cands = [...(f.cands || []), ...dc[f.kind]];
   }
   // the view checks: the merged scene, its walk areas and the eye cameras of the place preview
@@ -95,9 +107,9 @@ export function placeCritique(env) {
   }
   findings.sort((a, b) => SEV[a.severity] - SEV[b.severity] || ORDER.indexOf(a.check) - ORDER.indexOf(b.check) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // settle the fixes: the first candidate that passes every test is printed; time-bounded
-  const budget = env.budgetMs ?? 2500, ts = performance.now();
+  const budget = env.budgetMs ?? (P.solo ? 12000 : 2500), ts = performance.now();
   let tried = 0, verified = 0;
-  const addNames = new Set(), chosen = new Map(), anchors = [], gap = 8 * P.upm * P.k;
+  const addNames = new Set(), lanes = new Set(), chosen = new Map(), anchors = [], gap = 8 * P.upm * P.k;
   // (constructive edits are judged on top of the ones already chosen: the agent pastes them together)
   const acc = []; let Wacc = W0, keysAcc = new Set(keys0);
   for (const f of findings) {
@@ -109,16 +121,19 @@ export function placeCritique(env) {
       const js = JSON.stringify(c.fix), names = (c.fix.add || []).map((p) => p.name);
       if (chosen.has(js)) { why.push(`the fix of finding ${chosen.get(js)} covers it`); continue; }
       if (names.some((n) => addNames.has(n))) continue;
+      // (a one-model place: plants, seats and the like stand in one row along the edge; lamps in theirs)
+      if (c.lane && lanes.has(c.lane)) { why.push('the same row as another printed edit'); continue; }
       // (two dressing edits never land on the same spot: applied together they would collide)
-      const an = anchorsOf(c.fix);
+      const an = c.root ? [] : anchorsOf(c.fix);
       if (an.some(([x, z]) => anchors.some(([a, b]) => Math.hypot(a - x, b - z) < gap))) { why.push('too close to another printed edit'); continue; }
       tried++;
       let r;
       const trial = c.grow && acc.length ? mergeFixes([...acc, c.fix]) : c.fix;
-      try { r = env.expandFix(trial); } catch (e) { why.push(String(e.message).slice(0, 80)); continue; }
-      const clean = env.checkClean(r.S, trial, c.mayLose);
+      // (a model edit rebuilds the model: its root parts are read again; the scene check has nothing to say about parts)
+      try { r = c.root ? rebuilt(env, trial) : env.expandFix(trial); } catch (e) { why.push(String(e.message).slice(0, 80)); continue; }
+      const clean = c.root ? true : env.checkClean(r.S, trial, c.mayLose);
       if (clean !== true) { why.push(clean); continue; }
-      const P2 = placeContext(r.S, r.def, root);
+      const P2 = placeContext(r.S, r.def, r.root || root);
       const f2 = planFindings(P2, opts), keys2 = new Set(f2.map((x) => x.key));
       if (c.grow) {
         // a constructive edit: the place must score better, its own finding must go or weigh less
@@ -135,7 +150,7 @@ export function placeCritique(env) {
       if (fresh.length) { why.push(`new: ${fresh[0].split('|').slice(0, 2).join(' ')}`); continue; }
       f.fix = c.fix; if (c.note) f.fix_note = c.note;
       chosen.set(js, f.n ?? findings.indexOf(f) + 1); for (const n of names) addNames.add(n);
-      anchors.push(...an);
+      anchors.push(...an); if (c.lane) lanes.add(c.lane);
       if (c.grow) { f.grow = true; acc.push(c.fix); Wacc = f2.reduce((t, x) => t + W(x), 0); keysAcc = new Set([...keysAcc, ...keys2]); }
       verified++;
       break;
@@ -150,7 +165,10 @@ export function placeCritique(env) {
     if (withFix.length < 2 || !withFix.some((f) => f.grow)) break;
     const all = mergeFixes(withFix.map((f) => f.fix));
     let ok;
-    try { const r = env.expandFix(all); ok = env.checkClean(r.S, all, withFix.flatMap((f) => f.mayLose || [])); } catch (e) { ok = String(e.message).slice(0, 80); }
+    try {
+      if (P.solo) { rebuilt(env, all); ok = true; } // (model edits: they must build together)
+      else { const r = env.expandFix(all); ok = env.checkClean(r.S, all, withFix.flatMap((f) => f.mayLose || [])); }
+    } catch (e) { ok = String(e.message).slice(0, 80); }
     if (ok === true) break;
     const last = withFix.filter((f) => f.grow).pop();
     last.note = `its edit clashes with the other printed fixes applied together (${ok}): apply it after them, then critique again`; delete last.fix; delete last.fix_note; verified--;

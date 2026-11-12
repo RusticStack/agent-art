@@ -4,6 +4,8 @@
 // the critique's score rises, no new warning appears and art_model check stays clean (src/scene/critique/index.js).
 // Models come from the place itself first (its plants, lamps, benches), then from the library; nothing is invented.
 
+import { cellAt } from './context.js';
+
 const r2 = (v) => +(+v).toFixed(2);
 const MAX_ADDED = 40;
 const PLANT = /tree|shrub|bush|hedge|flower|grass|plant|fern|palm|cypress|blossom/i;
@@ -158,4 +160,161 @@ export function mergeFixes(fixes) {
     if (f.remove) u.remove = [...(u.remove || []), ...f.remove];
   }
   return u;
+}
+
+// ---------- F2.B: a one-model place is dressed with parts ----------
+// A place built as one art_model model has no placed objects and no scene paths, so the constructive edits above do not
+// apply. Here the edit is one `art_model update` that adds parts: a ring (or a row) of the model's own tree or shrub part
+// along the edge of the walk area, lamps (a post and a light part), benches (boxes named bench), a hero tree as the
+// landmark. A ring is one part with a radial array, so the edit stays short. Each candidate is applied in memory (the
+// model is rebuilt) and printed only when the score rises, like the scene fixes (src/scene/critique/index.js).
+const MAX_RING = 24, MAX_PTS = 8;
+const KEEP = ['type', 'kind', 'h', 'height', 'w', 'width', 'r', 'fullness', 'age', 'palette', 'colors', 'color', 'detail', 'shading', 'blossom', 'style'];
+const SOLO_PLANT_KINDS = ['empty', 'undressed', 'no_plants', 'few_plants'];
+
+/**
+ * Distance to the outside of the floor, in metres, per plan cell (0 outside). Outside = the cells without a floor that
+ * reach the border of the grid: a hole in the floor (a pool, a fountain basin) is no edge of the walk area.
+ */
+function edgeMetres(F, upm) {
+  const { nx, nz } = F, d = new Float32Array(nx * nz), R2 = Math.SQRT2, out = new Uint8Array(nx * nz), stack = [];
+  const seed = (q) => { if (Number.isNaN(F.floor[q]) && !out[q]) { out[q] = 1; stack.push(q); } };
+  for (let i = 0; i < nx; i++) { seed(i); seed((nz - 1) * nx + i); }
+  for (let j = 0; j < nz; j++) { seed(j * nx); seed(j * nx + nx - 1); }
+  while (stack.length) {
+    const q = stack.pop(), i = q % nx, j = (q - i) / nx;
+    if (i > 0) seed(q - 1);
+    if (i < nx - 1) seed(q + 1);
+    if (j > 0) seed(q - nx);
+    if (j < nz - 1) seed(q + nx);
+  }
+  for (let q = 0; q < d.length; q++) d[q] = out[q] ? 0 : 1e9;
+  const at = (i, j) => (i < 0 || j < 0 || i >= nx || j >= nz ? 0 : d[j * nx + i]);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const q = j * nx + i; if (d[q]) d[q] = Math.min(d[q], at(i - 1, j) + 1, at(i, j - 1) + 1, at(i - 1, j - 1) + R2, at(i + 1, j - 1) + R2); }
+  for (let j = nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) { const q = j * nx + i; if (d[q]) d[q] = Math.min(d[q], at(i + 1, j) + 1, at(i, j + 1) + 1, at(i + 1, j + 1) + R2, at(i - 1, j + 1) + R2); }
+  return d.map((v) => (v ? Math.max(0, v - 0.5) * F.c / upm : 0));
+}
+/**
+ * Where a ring or a row of things goes: `ins` metres in from the edge of the walk area, about `spacing` m apart, on cells
+ * nobody uses (nothing within 1.5 m, no declared open area). -> {ring:{cx, cz, r, n, step (rad), phi}, pts:[[x, z]] (internal)}
+ * or null. A circular floor gives a ring (one radial array), else single points along the contour.
+ */
+function edgePlan(P, ins, spacing) {
+  const F = P.floor, { upm } = P, dm = (F._dm ||= edgeMetres(F, upm)), used = P._masks ? P._masks.used : new Uint8Array(F.nx * F.nz);
+  const cm = F.c / upm, cell = [];
+  let sx = 0, sz = 0, n = 0;
+  for (let q = 0; q < dm.length; q++) {
+    if (Number.isNaN(F.floor[q])) continue;
+    const x = F.x0 + ((q % F.nx) + 0.5) * F.c, z = F.z0 + (Math.floor(q / F.nx) + 0.5) * F.c;
+    sx += x; sz += z; n++;
+    if (Math.abs(dm[q] - ins) <= 0.75 * cm) cell.push([x, z, q]);
+  }
+  if (!n || cell.length < 8) return null;
+  const cx = sx / n, cz = sz / n;
+  const ok = (x, z) => { const q = cellAt(F, x, z); return q >= 0 && !Number.isNaN(F.floor[q]) && dm[q] >= ins - 0.9 * cm && dm[q] <= ins + 1.5 * cm && !used[q] && !F.open[q] && !F.path[q]; };
+  const rs = cell.map(([x, z]) => Math.hypot(x - cx, z - cz)), rm = rs.reduce((t, v) => t + v, 0) / rs.length;
+  const sd = Math.sqrt(rs.reduce((t, v) => t + (v - rm) ** 2, 0) / rs.length);
+  if (sd < 0.4 * upm && rm >= 4 * upm && cell.length >= 12) {
+    const N = Math.max(3, Math.min(MAX_RING, Math.round((2 * Math.PI * rm) / (spacing * upm)))), step = (2 * Math.PI) / N;
+    // (the phase with most free points; a blocked point (a channel, a bed) leaves a gap, the ring is then arcs)
+    let best = null;
+    for (let j = 0; j < 4; j++) {
+      const phi = (j * step) / 4, pts = Array.from({ length: N }, (_, k) => [cx + rm * Math.cos(phi - k * step), cz + rm * Math.sin(phi - k * step)]);
+      const free = pts.map(([x, z]) => ok(x, z)), nfree = free.filter(Boolean).length;
+      if (!best || nfree > best.nfree) best = { phi, pts, free, nfree };
+      if (nfree === N) break;
+    }
+    if (best.nfree < 3 || best.nfree < 0.6 * N) return null;
+    return { ring: { cx, cz, r: rm, n: N, step, phi: best.phi, free: best.free }, pts: best.pts.filter((_, k) => best.free[k]) };
+  }
+  // any other floor: points along the contour, by angle around the centre, spaced
+  const pts = [];
+  for (const [x, z] of cell.sort((a, b) => Math.atan2(a[1] - cz, a[0] - cx) - Math.atan2(b[1] - cz, b[0] - cx) || a[0] - b[0])) {
+    if (pts.length >= MAX_PTS) break;
+    if (ok(x, z) && pts.every(([a, b]) => Math.hypot(a - x, b - z) >= spacing * upm)) pts.push([x, z]);
+  }
+  return pts.length >= 3 ? { ring: null, pts } : null;
+}
+const baseY = (P, pts) => {
+  const ys = pts.map(([x, z]) => P.floor.floor[cellAt(P.floor, x, z)]).filter((v) => v !== undefined && !Number.isNaN(v)).sort((a, b) => a - b);
+  return ys.length ? ys[ys.length >> 1] : 0;
+};
+/** The part(s) that put `spec` on the plan: one radial array for a ring, else one part per point. dy: metres above the floor. */
+function putParts(P, plan, spec, base, dy = 0) {
+  const k = P.k, y = r2((baseY(P, plan.pts) + dy * P.upm) * k);
+  if (plan.ring) {
+    // one radial array per run of free points (a gap where something blocks the ring; at most 3 runs)
+    const { cx, cz, r, n, step, phi, free } = plan.ring, runs = [];
+    const first = free.findIndex((v) => !v); // (start the walk at a gap, so no run wraps)
+    let open = false;
+    for (let t = 0; t < n; t++) {
+      const kk = first < 0 ? t : (first + t) % n;
+      if (!free[kk]) { open = false; continue; }
+      if (open) runs[runs.length - 1].len++;
+      else runs.push({ k0: kk, len: 1 });
+      open = true;
+    }
+    const parts = runs.slice(0, 3).map((run, i) => {
+      const a = phi - run.k0 * step, p = { ...spec, name: runs.length > 1 ? `${base}_${i + 1}` : base, at: [r2((cx + r * Math.cos(a)) * k), y, r2((cz + r * Math.sin(a)) * k)] };
+      if (run.len > 1) p.array = { count: run.len, rotate: [0, r2((step * 180) / Math.PI), 0], about: [r2(cx * k), 0, r2(cz * k)] };
+      return p;
+    });
+    return parts;
+  }
+  return plan.pts.map(([x, z], i) => ({ ...spec, name: `${base}_${i + 1}`, ...(spec.seed !== undefined ? { seed: spec.seed + i } : {}), at: [r2(x * k), y, r2(z * k)] }));
+}
+const plantSpec = (P, kind) => {
+  const own = P.rp.list.find((x) => x.plant === kind);
+  if (!own) return kind === 'tree' ? { type: 'tree', kind: 'blossom', h: 3.6, seed: 41 } : { type: 'shrub', h: 0.8, seed: 41 };
+  // (the stored part, in the units of the stored model: the built copy of the part is in internal units)
+  const src = P.def.parts[own.i] || {};
+  const s = Object.fromEntries(Object.entries(src).filter(([key]) => KEEP.includes(key)));
+  return { ...s, seed: (Number(src.seed) || 0) + 40 };
+};
+
+/** Constructive candidates of a one-model place, per finding kind (same shape as dressCands; every one has root: true). */
+export function soloCands(P, rect) {
+  const out = {}, def = P.def, put = (kinds, c) => { for (const kd of kinds) (out[kd] ||= []).push({ ...c, grow: true, root: true }); };
+  // (lanes: the row of trees, shrubs and benches is one; the lamps have theirs)
+  const nm = (b) => fresh(def, b);
+  const count = (parts) => parts.reduce((t, p) => t + (p.array ? p.array.count : 1), 0);
+  // the model's own trees, then shrubs: a ring or row in from the edge
+  const hasTree = P.rp.list.some((x) => x.plant === 'tree'), hasShrub = P.rp.list.some((x) => x.plant === 'shrub');
+  // (a few distances in from the edge: crowns that touch the trees already there merge into one form, which the checks read as a flatter place)
+  for (const [kind, ins, sp] of [['tree', 2.4, 5.5], ['tree', 2.8, 5.5], ['tree', 4, 5.5], ['shrub', 2.4, 3]]) {
+    if (kind === 'shrub' && !hasShrub && hasTree) continue;
+    if (kind === 'tree' && !hasTree && hasShrub && ins !== 2.4) continue;
+    const plan = edgePlan(P, ins, sp);
+    if (!plan) continue;
+    const own = P.rp.list.some((x) => x.plant === kind), parts = putParts(P, plan, plantSpec(P, kind), nm(`edge_${kind}s`));
+    put(SOLO_PLANT_KINDS, { lane: 'edge', fix: { add: parts }, note: `${count(parts)} ${kind}s ${plan.ring ? 'in a ring' : 'in a row'} ${ins} m in from the edge of the floor${own ? ` (the model's own ${kind})` : ''}` });
+  }
+  // lamps: a post and a light part on top, 0.7 m in (trees stand 2.4 m or more in: their crowns clear the posts) from the edge
+  const lp = edgePlan(P, 0.7, 9);
+  if (lp) {
+    const post = putParts(P, lp, { type: 'cylinder', r: 0.07, h: 3.6, color: '#3b4048' }, nm('edge_pole'));
+    const lit = putParts(P, lp, { type: 'light', kind: 'point', bulb: true, color: '#ffe2ad' }, nm('edge_lamp'), 3.6);
+    put(['no_lights', 'dark_corners', 'dressing', 'undressed', 'empty'], { lane: 'lamps', fix: { add: [...post, ...lit] }, note: `${count(post)} lamps (a post with a light on top) 0.7 m in from the edge of the floor` });
+  }
+  // benches: boxes named bench, long side along the edge
+  const bp = edgePlan(P, 2.4, 7);
+  if (bp) {
+    const parts = putParts(P, bp, { type: 'box', w: 0.5, h: 0.45, d: 1.6, color: '#8d6e4f' }, nm('edge_bench'), 0.225);
+    put(P.rp.seats ? ['empty'] : ['dressing', 'undressed', 'empty'], { lane: 'edge', fix: { add: parts }, note: `${count(parts)} benches 2.4 m in from the edge of the floor` });
+  }
+  // a hero tree as the landmark, in the largest bare stretch (else at the centre of the floor)
+  if (!P.landmarks.length) {
+    const k = P.k, F = P.floor;
+    let x = rect ? rect.cx : null, z = rect ? rect.cz : null;
+    if (x === null) {
+      let sx = 0, sz = 0, n = 0;
+      for (let q = 0; q < F.floor.length; q++) if (!Number.isNaN(F.floor[q])) { sx += F.x0 + ((q % F.nx) + 0.5) * F.c; sz += F.z0 + (Math.floor(q / F.nx) + 0.5) * F.c; n++; }
+      if (n) { x = (sx / n) * k; z = (sz / n) * k; }
+    }
+    if (x !== null) {
+      const y = r2(baseY(P, [[x / k, z / k]]) * k);
+      put(['no_landmark', 'flat', 'no_large', 'undressed', 'empty'], { fix: { add: [{ type: 'tree', name: nm('hero_tree'), kind: 'broadleaf', h: 9, w: 7, seed: 7, at: [r2(x), y, r2(z)] }] }, note: `a hero tree (9 m) at [${r2(x)}, ${r2(z)}] as the landmark` });
+    }
+  }
+  return out;
 }
