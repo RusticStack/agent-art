@@ -1,0 +1,109 @@
+// V3 hero ships: shared build / sheet / export helpers. Each ship script (ship-*.mjs) builds a parts list
+// in metres (style "smooth") and calls the real art_model actions through the engine (model_create,
+// model_preview, model_export), exactly what an agent calls through MCP or `agent-art tool art_model`.
+// Usage from a ship script: const r = await runShip(def, { sheet: true, beauty: true });
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const repo = path.resolve(here, '../../../..');
+const { Engine } = await import(pathToFileURL(path.join(repo, 'src/engine.js')).href);
+const { encodePNG, decodePNG } = await import(pathToFileURL(path.join(repo, 'src/png.js')).href);
+export const OUT = here;
+export const SCRATCH = process.env.V3_SCRATCH || 'C:/dev-overflow/claude-tmp/v3/run';
+
+const img = (r) => decodePNG(Buffer.isBuffer(r.image) ? r.image : Buffer.from(r.image, 'base64'));
+/** Paste images into a grid (cols per row), gap px, dark fill. */
+export function grid(images, cols, gap = 6, fill = [24, 26, 31, 255]) {
+  const rows = Math.ceil(images.length / cols);
+  const cw = Math.max(...images.map((i) => i.width)), chs = Array.from({ length: rows }, (_, r) => Math.max(...images.slice(r * cols, r * cols + cols).map((i) => i.height)));
+  const W = cols * cw + (cols - 1) * gap, H = chs.reduce((s, h) => s + h, 0) + (rows - 1) * gap;
+  const out = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < W * H; i++) out.set(fill, i * 4);
+  let y0 = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const im = images[r * cols + c];
+      if (!im) continue;
+      const x0 = c * (cw + gap);
+      for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) out.set(im.data.subarray((y * im.width + x) * 4, (y * im.width + x) * 4 + 4), ((y0 + y) * W + x0 + x) * 4);
+    }
+    y0 += chs[r] + gap;
+  }
+  return { width: W, height: H, data: out };
+}
+/** Over a flat backdrop (an image rendered with a transparent background). */
+function over(im, bg) {
+  const d = new Uint8ClampedArray(im.data.length);
+  for (let i = 0; i < im.data.length; i += 4) { const a = im.data[i + 3] / 255; for (let k = 0; k < 3; k++) d[i + k] = Math.round(im.data[i + k] * a + bg[k] * (1 - a)); d[i + 3] = 255; }
+  return { width: im.width, height: im.height, data: d };
+}
+/** Black silhouette on white from a render over magenta (shadowed magenta is still background). */
+function silhouette(im) {
+  const d = new Uint8ClampedArray(im.data.length);
+  for (let i = 0; i < im.data.length; i += 4) {
+    const r = im.data[i], g = im.data[i + 1], b = im.data[i + 2];
+    const bg = r > g + 30 && b > g + 30;
+    const s = bg ? 236 : 0; d[i] = d[i + 1] = d[i + 2] = s; d[i + 3] = 255;
+  }
+  return { width: im.width, height: im.height, data: d };
+}
+export const save = (file, im) => fs.writeFileSync(path.join(OUT, file), encodePNG(im.width, im.height, im.data));
+
+export function engine(tag) {
+  const home = path.join(SCRATCH, tag);
+  fs.mkdirSync(home, { recursive: true });
+  return new Engine({ home });
+}
+
+const VIEWS = [
+  { label: '3/4 front', yaw: 35, pitch: 22, perspective: true, fov: 28 },
+  { label: '3/4 rear', yaw: 215, pitch: 22, perspective: true, fov: 28 },
+  { label: 'side', yaw: 90, pitch: 0 },
+  { label: 'top', yaw: 0, pitch: 90 },
+  { label: 'front', yaw: 0, pitch: 0 },
+  { label: 'underside', yaw: 0, pitch: -90 },
+];
+/** The ship sheet: six views (each fitted alone) over mid grey, a silhouette row (side, top, front), optional beauty shot. */
+export async function shipSheet(e, name, file, { size = 420, beauty = null } = {}) {
+  const shots = [];
+  for (const v of VIEWS) shots.push(img(await e.run('model_preview', { name, renderer: 'three', size, views: [v], lighting: 'studio', background: '#777777' })));
+  const lit = shots;
+  const sil = [];
+  for (const i of [2, 3, 4]) sil.push(silhouette(img(await e.run('model_preview', { name, renderer: 'three', size, views: [VIEWS[i]], lighting: 'studio', background: '#ff00ff', ao: false }))));
+  const rows = [...lit, ...sil];
+  let sheet = grid(rows, 3);
+  if (beauty) sheet = grid([sheet, beauty], 1);
+  save(file, sheet);
+  return sheet;
+}
+/** Small quick look while iterating (two views). */
+export const VIEWSET = VIEWS;
+export async function quick(e, name, file, size = 520, views = [VIEWS[0], VIEWS[1], VIEWS[2], VIEWS[4]]) {
+  const shots = [];
+  for (const v of views) shots.push(img(await e.run('model_preview', { name, renderer: 'three', size, views: [v], lighting: 'studio', background: '#777777' })));
+  const g = grid(shots, 2);
+  fs.writeFileSync(file, encodePNG(g.width, g.height, g.data));
+  return g;
+}
+/** Beauty shot: the ship placed on a pad in a place model, at an env preset, from a camera {pos, look, fov}. */
+/** Rows y0..y0+h of an image. */
+export function crop(im, y0, h) { return { width: im.width, height: h, data: im.data.slice(y0 * im.width * 4, (y0 + h) * im.width * 4) }; }
+export async function beautyShot(e, name, { env = { preset: 'pink_dusk', sun: { elevation: 11 } }, cam, size = 1308, extra = [], band = [0.22, 0.56] } = {}) {
+  const place = `${name}_scene`;
+  await e.run('model_create', { name: place, style: 'smooth', class: 'structure', overwrite: true, unwrap: false, parts: [
+    { type: 'platform', shape: 'rounded_rect', w: 46, d: 40, thickness: 0.6, at: [0, -0.6, 0], edge: 'chamfer', under: 'none', color: '#5d636b', accent: '#e0a040' },
+    { type: 'model', model: name },
+    ...extra,
+  ] });
+  const r = await e.run('model_preview', { name: place, renderer: 'three', size, views: [{ label: 'beauty', ...cam }], env });
+  const im = img(r);
+  return crop(im, Math.round(im.height * band[0]), Math.round(im.height * band[1]));
+}
+export async function exportShip(e, name) {
+  const r = await e.run('model_export', { name });
+  const file = r.path || r.file || r.glb || (r.files && r.files[0]);
+  const size = file && fs.existsSync(file) ? fs.statSync(file).size : null;
+  return { file, bytes: size, triangles: r.triangles ?? r.stats?.triangles, reply: Object.keys(r) };
+}

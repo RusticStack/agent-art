@@ -243,6 +243,9 @@ export const LENGTHS = {
   roof: { w: 'n', d: 'n', h: 'n' },
   rubble: { w: 'n', d: 'n', size: 'v' },
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
+  // V3 faceted hard surface (src/model/facet.js)
+  facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates' },
+  plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv' },
   cylinder: CYL, cone: CYL, prism: CYL,
   plane: { w: 'n', h: 'n' },
   shape: { points: 'path2d', d: 'n', shift_end: 'v', about: 'v', bevel: 'bevel', ...ROUND2D },
@@ -368,6 +371,8 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
+  facet: ['half', 'caps', 'panels'], // V3: half = flag, panels = station / point index ranges + colours
+  plate: ['plane', 'grow', 'toward'], // V3: toward = a direction
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
   vault: ['point', 'holes', 'solid', 'voxel'],
@@ -622,6 +627,11 @@ function conv(v, kind, k) {
     if (v.every((r) => Array.isArray(r))) return v.map((r) => r.map((x, i) => (i > 0 ? s(x) : x)));
     return v;
   }
+  if (kind === 'vvv') return Array.isArray(v) ? v.map((x) => conv(x, 'vv', k)) : v;
+  if (kind === 'chamfer') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', h: 'n' }, k) : v;
+  if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
+  if (kind === 'facetframe') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', size: 'n' }, k) : v;
+  if (kind === 'facetstations') return Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? [s(x[0]), conv(x[1], 'vv', k)] : x && typeof x === 'object' ? convFields(x, { z: 'n', points: 'vv' }, k) : x)) : v;
   if (kind === 'loftsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, LOFT_SECTION, k) : x)) : v;
   if (kind === 'branches') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? convFields(x, { ...LENGTHS.hull, at: 'v' }, k) : x)) : v;
   if (kind && typeof kind === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? convFields(v, kind, k) : v;
