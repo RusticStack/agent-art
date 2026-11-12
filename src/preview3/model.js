@@ -85,7 +85,7 @@ function plan(engine, def, a, h, smooth = false) {
     const r = restModel(engine, def, a, h, scale);
     if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
     const mb = r.mesh.bounds();
-    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
+    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (damage) {
@@ -199,7 +199,7 @@ function placePlan(engine, def, a, h, r, scale, smooth) {
     fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
   };
   const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
-  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null, vistaBox: job.fit, floorM: (P.info?.place?.floor_level ?? 0) };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: job.fit, floorM: (P.info?.place?.floor_level ?? 0) };
 }
 
 /**
@@ -362,7 +362,7 @@ function envPlan(p, envs, place, a) {
   p.shots = shots; p.labels = labels; p.post = post;
   if (n > 1) { p.single = false; p.pack = { columns: n }; }
   const { fog: _f, ...job } = p.job || {};
-  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}) };
+  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}), ...(p.leaves ? { leaves: p.leaves } : {}) };
   const reply = { ...p.reply, env: envReply(envs), ...(p.vista ? { vista: 'clouds, skyline and traffic around the place (scene.vista, tier medium)' } : {}) };
   if (place || a.lighting !== undefined) reply.lighting = `env ${envs.map((e) => e.label).join(', ')} (sky, sun and shadow, haze, clouds; ${a.lighting !== undefined ? `lighting:"${a.lighting}" is not used with env` : 'replaces the lighting rig'})`;
   delete reply.fog;

@@ -405,7 +405,7 @@ export function designModel(a) {
   const roles = rolePalette(palette, null);
   const livery = style?.styled ? null : Object.fromEntries(ROLES.map((r) => [r, roles[r]]));
   const recipe = {
-    id: A.id, version: A.version, engine: ENGINE_VERSION, language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
+    id: A.id, version: A.version, engine: ENGINE_VERSION, ...(A.dress ? { dress: A.dress } : {}), language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
     ...(palette ? { palette } : {}), ...(style ? { style: { project: style.project, revision: style.revision } } : {}),
     resolved, ...(fit ? { fit } : {}), built: builtHash({ parts: F.parts, sockets }),
   };

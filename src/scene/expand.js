@@ -47,7 +47,7 @@ function poly2(v, what) {
 }
 
 // ---------- known fields (unknown ones are errors with "did you mean") ----------
-const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment', 'vista', 'intent']);
+const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment', 'vista', 'intent', 'leaves']);
 /** scene.intent (E8): what the place is meant to be; the place critique judges it by that (a street needs no landmark). */
 export const SCENE_INTENTS = ['plaza', 'street', 'avenue', 'orchard', 'garden', 'terrace', 'market', 'landing'];
 const PATH_KEYS = new Set(['name', 'points', 'width', 'spline', 'walkable']);
@@ -98,8 +98,22 @@ export function normSceneSpec(sc, roles = null) {
   const environment = s.environment === undefined || s.environment === null ? null : sceneEnvironment(s.environment);
   // vista (E7): the far view for the runtime (clouds, skyline, traffic), checked here, written to the export with the project's colours
   const vista = s.vista === undefined || s.vista === null || s.vista === false ? null : sceneVista(s.vista, num(s.seed, 1), roles);
+  // leaves (E5): falling petals / leaves from the tree crowns in the runtime (packages/three leaves)
+  const leaves = s.leaves === undefined || s.leaves === null || s.leaves === false ? null : sceneLeaves(s.leaves, num(s.seed, 1));
   if (s.intent !== undefined && s.intent !== null && !SCENE_INTENTS.includes(s.intent)) throw new Error(`scene.intent must be one of ${SCENE_INTENTS.join(', ')} (got ${JSON.stringify(s.intent)})`);
-  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment, ...(vista ? { vista } : {}), ...(s.intent ? { intent: s.intent } : {}) };
+  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment, ...(vista ? { vista } : {}), ...(leaves ? { leaves } : {}), ...(s.intent ? { intent: s.intent } : {}) };
+}
+/** scene.leaves: true | {kind?:auto|petals|leaves, density?:0..3, tier?:low|medium|high, wind?:0..3} -> the export block (seeded). */
+const LEAVES_KEYS = new Set(['kind', 'density', 'tier', 'wind']);
+export function sceneLeaves(v, seed) {
+  const o = v === true ? {} : v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  const usage = 'scene.leaves must be true or {kind?:"auto"|"petals"|"leaves", density?:0..3, tier?:"low"|"medium"|"high", wind?:0..3}';
+  if (!o) throw new Error(`${usage} (got ${JSON.stringify(v)})`);
+  checkKeys(o, LEAVES_KEYS, 'scene.leaves');
+  if (o.kind !== undefined && !['auto', 'petals', 'leaves'].includes(o.kind)) throw new Error(`scene.leaves.kind must be auto, petals or leaves (got ${JSON.stringify(o.kind)})`);
+  if (o.tier !== undefined && !['low', 'medium', 'high'].includes(o.tier)) throw new Error(`scene.leaves.tier must be low, medium or high (got ${JSON.stringify(o.tier)})`);
+  for (const k of ['density', 'wind']) if (o[k] !== undefined && !(typeof o[k] === 'number' && o[k] >= 0 && o[k] <= 3)) throw new Error(`scene.leaves.${k} must be a number 0..3 (got ${JSON.stringify(o[k])})`);
+  return { seed, kind: o.kind ?? 'auto', density: o.density ?? 1, ...(o.tier ? { tier: o.tier } : {}), ...(o.wind !== undefined ? { wind: o.wind } : {}) };
 }
 /** scene.vista -> the block the export writes ({seed, ...}; skyline colours from the project roles where not given). */
 function sceneVista(v, seed, roles) {

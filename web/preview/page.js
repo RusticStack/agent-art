@@ -15,6 +15,11 @@ import { Box3, Fog, FogExp2, Matrix4, Mesh, MeshBasicMaterial, NoToneMapping, Or
 import { contextState, createLightingRig, createPostFX, createRenderer, loadAsset, markFrame, whenIdle } from '@rusticstack/agent-art-three';
 import { createEnvironment } from '@rusticstack/agent-art-three/environment';
 import { createVista } from '@rusticstack/agent-art-three/vista';
+import { applyHolograms } from '@rusticstack/agent-art-three/holo';
+import { createLeaves } from '@rusticstack/agent-art-three/leaves';
+
+/** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
+const HOLO_T = 1.3, LEAF_T = 7;
 
 /** @typedef {{ type: 'ortho', basis: number[][], pos: number[], left: number, right: number, top: number, bottom: number, near: number, far: number }} OrthoCam */
 /** @typedef {{ type: 'persp', fixed?: boolean, basis: number[][], pos: number[], fov: number, near: number, far: number, offset?: number[] }} PerspCam */
@@ -186,6 +191,7 @@ async function render(job) {
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    const holo = applyHolograms(asset.scene);
     try {
       scene.add(asset.scene);
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
@@ -206,6 +212,7 @@ async function render(job) {
         place(camera, cam, W, H);
         scene.fog = fog && cam.type === 'persp' ? fog : null;   // fog is a depth effect: orthographic views have none
         rig.apply({ ground: !cam.fixed });   // a placed camera (first-person) has no floor under the model
+        holo.update(HOLO_T, camera);
         const td = performance.now();
         // compile the asset's programs once (in parallel where the driver can); the other views reuse them
         if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
@@ -220,6 +227,7 @@ async function render(job) {
       }
     } finally {
       scene.fog = null;
+      holo.dispose();
       scene.remove(asset.scene);
       for (const ex of extras) { scene.remove(ex.scene); ex.dispose(); }
       rig.setShadowCasters(null);
@@ -321,9 +329,16 @@ async function renderEnv(job) {
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    /** @type {ReturnType<typeof applyHolograms> | null} */
+    let holo = null;
+    /** @type {ReturnType<typeof createLeaves> | null} */
+    let leaves = null;
     try {
       for (const gi of job.extras || []) extras.push(await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] }));
       const roots = [asset.scene, ...extras.map((x) => x.scene)];
+      holo = applyHolograms(asset.scene);
+      leaves = job.leaves ? createLeaves(asset.scene, { ...job.leaves, wind: 0.6 * (job.leaves.wind ?? 1) }) : null;
+      leaves?.update(LEAF_T);
       asset.scene.traverse((o) => { for (const m of /** @type {any[]} */ ([]).concat(/** @type {any} */ (o).material ?? [])) if (m.emissive && m.emissive.getHex() && (m.emissiveIntensity ?? 1) > 0) emissive++; });
       const box = job.fit ? new Box3(new Vector3(...job.fit.min), new Vector3(...job.fit.max)) : new Box3().setFromObject(asset.scene);
       const diag = box.getSize(new Vector3()).length() || 1;
@@ -362,6 +377,7 @@ async function renderEnv(job) {
             env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
+            holo?.update(HOLO_T, camera);
             const td = performance.now();
             if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
             fx.render();
@@ -380,6 +396,8 @@ async function renderEnv(job) {
         }
       }
     } finally {
+      holo?.dispose();
+      leaves?.dispose();
       for (const ex of extras) ex.dispose();
       asset.dispose();
     }

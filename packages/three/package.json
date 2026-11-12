@@ -71,6 +71,14 @@
       "types": "./types/vistapresets.d.ts",
       "default": "./src/vistapresets.js"
     },
+    "./holo": {
+      "types": "./types/holo.d.ts",
+      "default": "./src/holo.js"
+    },
+    "./leaves": {
+      "types": "./types/leaves.d.ts",
+      "default": "./src/leaves.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
