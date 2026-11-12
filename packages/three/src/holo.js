@@ -95,26 +95,28 @@ export function applyHolograms(root, opts = {}) {
   /** @type {Map<any, { material: any }>} */
   const before = new Map();
   /** @type {any[]} */
-  const made = [], boards = [];
+  const made = [];
+  /** @type {{ mesh: any, q: import('three').Quaternion }[]} */
+  const boards = [];
   let skipped = 0;
   root.updateMatrixWorld(true);
   root.traverse((o) => {
     const mesh = /** @type {any} */ (o);
     if (!mesh.isMesh) return;
     const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    if (!list.some((m) => m?.userData?.hologram)) return;
-    if (list.some((m) => m.isNodeMaterial)) { skipped++; return; }
+    if (!list.some((/** @type {any} */ m) => m?.userData?.hologram)) return;
+    if (list.some((/** @type {any} */ m) => m.isNodeMaterial)) { skipped++; return; }
     before.set(mesh, { material: mesh.material });
     const g = mesh.geometry;
     if (!g.boundingBox) g.computeBoundingBox();
     const bb = /** @type {Box3} */ (g.boundingBox), size = bb.getSize(new Vector3());
     const ax = [size.x, size.y, size.z], order = [0, 1, 2].sort((a, b) => ax[b] - ax[a]);
     const cyl = Math.abs(size.x - size.z) < 0.25 * Math.max(size.x, size.z) && Math.min(size.x, size.z) > 0.3 * size.y;
-    const unit = (k) => new Vector3(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0);
+    const unit = (/** @type {number} */ k) => new Vector3(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0);
     // u along the larger horizontal-ish axis, v up when y is one of the two
     const [a, b] = order[1] === 1 ? [order[0], 1] : order[0] === 1 ? [order[1], 1] : [order[0], order[1]];
     const aspect = cyl ? [Math.PI * size.x, size.y] : [ax[a], ax[b]];
-    const mats = list.map((m) => {
+    const mats = list.map((/** @type {any} */ m) => {
       const hd = m.userData?.hologram;
       if (!hd) return m;
       const content = Math.max(0, HOLO_CONTENT.indexOf(hd.content ?? 'glyphs'));

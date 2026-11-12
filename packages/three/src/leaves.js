@@ -68,7 +68,7 @@ void main() {
 }`;
 const COUNT = { low: 120, medium: 360, high: 900 };
 /** mulberry32 */
-const rng = (s) => () => { s |= 0; s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const rng = (/** @type {number} */ s) => () => { s |= 0; s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
 /**
  * Petals or leaves falling from the tree crowns under root (the mesh is added to root).
@@ -87,7 +87,7 @@ export function createLeaves(root, opts = {}) {
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const g = mesh.geometry, pos = g.attributes.position;
     if (!pos) return;
-    mats.forEach((mat, mi) => {
+    mats.forEach((/** @type {any} */ mat, /** @type {number} */ mi) => {
       const mm = /^plant_(blossom|leaf)_([0-9a-f]{6})/i.exec(mat?.name ?? '');
       if (!mm) return;
       const groups = Array.isArray(mesh.material) ? g.groups.filter((/** @type {any} */ gr) => gr.materialIndex === mi) : [{ start: 0, count: g.index ? g.index.count : pos.count }];

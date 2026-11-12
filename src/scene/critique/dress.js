@@ -35,10 +35,13 @@ export function dressKit(P, library = [], variants = () => 1) {
   const vegOwn = new Set([...P.near.filter((x) => x.kind === 'vegetation').map((x) => x.model), ...P.scat.filter((sc) => sc.kind === 'vegetation').flatMap((sc) => sc.models)].map((m) => m.replace(/\.v\d+$/, '')));
   const plants = [...vegOwn].sort().concat(byOwn(PLANT).filter((m) => !vegOwn.has(m)));
   const lampOwn = P.near.filter((x) => x.kind === 'light' && LAMP.test(x.model)).map((x) => x.model).sort()[0];
+  // E5: a set-dressing design of the library (its archetype) before a model that only has the right name
+  const fam = (id) => lib.filter((d) => d.archetype === id).map((d) => d.name).sort()[0] ?? null;
+  const seatOwn = [...own].filter((m) => SEAT.test(m)).sort()[0];
   return {
     plants: [...new Set(plants)].slice(0, 3).map((name) => ({ name, variants: variants(name) })),
-    lamp: lampOwn ?? byOwn(LAMP)[0] ?? null,
-    bench: byOwn(SEAT)[0] ?? null,
+    lamp: lampOwn ?? fam('street_lamp') ?? byOwn(LAMP)[0] ?? null,
+    bench: seatOwn ?? fam('bench') ?? byOwn(SEAT)[0] ?? null,
     tall: byOwn(TALL, (m) => !PLANT.test(m) && !GROUNDISH.test(m)).slice(0, 2),
   };
 }
