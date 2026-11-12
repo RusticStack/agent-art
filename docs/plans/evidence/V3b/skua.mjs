@@ -26,8 +26,8 @@ export const DEF = {
   blueprint: BP,
   parts: [
     // one sculpted skin: the fuselage with its sections, arms and booms blended in with fillets, the spine fairing
-    { type: 'build_hull', name: 'hull', path: ['body', { id: 'arm_r', blend: 0.55 }, { id: 'arm_l', blend: 0.55 }, { id: 'boom_r', blend: 0.3 }, { id: 'boom_l', blend: 0.3 }, { id: 'spine', blend: 0.12 }], mode: 'smooth', voxel: 0.06, layers: { step: 0.22 } },
-    { type: 'build_hull', name: 'canopy', path: 'canopy', mode: 'smooth', glass: true, opacity: 0.55, layers: { paths: CANOPY_LAYERS, step: 0.2 } },
+    { type: 'build_hull', name: 'hull', path: ['body', { id: 'arm_r', blend: 0.55 }, { id: 'arm_l', blend: 0.55 }, { id: 'boom_r', blend: 0.3 }, { id: 'boom_l', blend: 0.3 }, { id: 'spine', blend: 0.12 }], mode: 'smooth', voxel: 0.06, max_error: 0.01, layers: { step: 0.32 } },
+    { type: 'build_hull', name: 'canopy', path: 'canopy', mode: 'smooth', samples: 28, around: 32, glass: true, opacity: 0.55, layers: { paths: CANOPY_LAYERS, step: 0.2 } },
     { type: 'build_hull', path: ['fin_r', 'fin_l'], mode: 'faceted' },
     { type: 'build_hull', name: 'gear', path: GEAR, mode: 'faceted' },
   ],
@@ -48,7 +48,7 @@ const t0 = performance.now();
 const c = e.run('model_create', DEF);
 const tBuild = performance.now() - t0;
 const notes = (c.parts || []).map((p) => p.notes).filter(Boolean);
-console.log(JSON.stringify({ triangles: c.triangles, size_m: c.size_m, ms: Math.round(tBuild), counts: counts(BP), notes }).slice(0, 2500));
+console.log(JSON.stringify({ part_tris: (c.parts || []).map((p) => p.triangles), triangles: c.triangles, size_m: c.size_m, ms: Math.round(tBuild), counts: counts(BP), notes }).slice(0, 2500));
 const cmp = e.run('model_compare', { name: 'skua', path: path.join(SCR, 'skua.compare.png') });
 console.log(JSON.stringify(cmp.views.map((v) => ({ view: v.view, iou: v.iou, regions: (v.regions || []).slice(0, 3) }))));
 const mode = process.argv[2] || 'quick';
@@ -66,7 +66,7 @@ if (mode === 'quick') {
     { type: 'platform', shape: 'rounded_rect', w: 40, d: 36, thickness: 0.4, at: [0, -0.4, 0], edge: 'chamfer', under: 'none', color: '#2c2f35', accent: '#c8a040' },
     { type: 'model', model: 'skua' },
   ] });
-  const b = img(await e.run('model_preview', { name: 'skua_scene', renderer: 'three', size: 1600, views: [{ label: 'beauty', pos: [-15.5, 6.2, 17.5], look: [0.4, 1.2, 0.2], fov: 36 }], env: BEAUTY_ENV }));
+  const b = img(await e.run('model_preview', { name: 'skua_scene', renderer: 'three', size: 1600, views: [{ label: 'beauty', pos: [-18.5, 6.6, 20.5], look: [0.6, 1.1, -0.8], fov: 34 }], env: BEAUTY_ENV }));
   save(path.join(here, 'skua-beauty.png'), crop(b, Math.round(b.height * 0.18), Math.round(b.height * 0.64)));
   fs.copyFileSync(path.join(SCR, 'skua.compare.png'), path.join(here, 'skua-compare.png'));
   const x = e.run('model_export', { name: 'skua' });

@@ -12,7 +12,7 @@ const home = process.env.V3B_HOME || 'C:/dev-overflow/claude-tmp/v3b/run/sheet';
 fs.mkdirSync(home, { recursive: true });
 const e = new Engine({ home });
 const bp = skuaBlueprint();
-const r = e.run('model_blueprint', { name: 'skua_bp', blueprint: bp, force: true, size: 1400 });
+const r = e.run('model_blueprint', { name: 'skua_bp', blueprint: bp, force: true, size: Number(process.env.SHEET_PX || 1400) });
 const out = process.argv[2] || path.join(home, 'skua-sheet.png');
 if (r.image) fs.writeFileSync(out, Buffer.isBuffer(r.image) ? r.image : Buffer.from(r.image, 'base64'));
 const { image, ...rest } = r;

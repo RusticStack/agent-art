@@ -145,8 +145,9 @@ function hullShape(bp, id, o, i, k = 32) {
   for (const t of tab) { xlo = Math.min(xlo, t.cx - t.hx); xhi = Math.max(xhi, t.cx + t.hx); ylo = Math.min(ylo, t.cy - t.hy); yhi = Math.max(yhi, t.cy + t.hy); }
   return {
     d: (p) => {
-      const t = tab[Math.max(0, Math.min(Q, Math.round((p[2] / k - za) / dz)))];
-      const d2 = polyDist(t.P, p[0], p[1]);
+      // linear between the two nearest tabulated stations: a step in z would show as a seam in the normals
+      const f = Math.max(0, Math.min(Q, (p[2] / k - za) / dz)), q0 = Math.min(Q - 1, Math.floor(f)), r = f - q0;
+      const d2 = polyDist(tab[q0].P, p[0], p[1]) * (1 - r) + polyDist(tab[q0 + 1].P, p[0], p[1]) * r;
       const dd = Math.max(Z0 - p[2], p[2] - Z1);
       return Math.min(Math.max(d2, dd), 0) + Math.hypot(Math.max(d2, 0), Math.max(dd, 0));
     },
@@ -460,7 +461,9 @@ export function sculpt(a, ctx) {
     // corner normal: the field gradient at the corner, or (across a crease) just inside this face
     const N = Pp.map((p, q) => {
       const gv = vg(ids[q], p);
-      const inner = grad(p.map((v, k) => v + (c[k] - v) * 0.35));
+      // just inside this face (under one voxel from the corner): differs from the corner's gradient only at a real crease
+      const dl = Math.hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]) || 1, st = Math.min(0.35, (0.8 * h) / dl);
+      const inner = grad(p.map((v, k) => v + (c[k] - v) * st));
       const pick = inner && gv && gv[0] * inner[0] + gv[1] * inner[1] + gv[2] * inner[2] < crease ? inner : gv || inner || fn;
       return pick[0] * fn[0] + pick[1] * fn[1] + pick[2] * fn[2] < 0.2 ? fn : pick;
     });

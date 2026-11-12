@@ -33,8 +33,8 @@ export function skuaBlueprint() {
   add(top, { id: 'body', pts: sym(BODY_TOP), material: 'shell' });
   add(side, { id: 'body', pts: P([[8.4, 1.32], [7.4, 1.56], [6.2, 1.82], [4.8, 2.1], [3.4, 2.32], [1.6, 2.44], [-0.6, 2.5], [-3, 2.48], [-5.2, 2.4], [-6.8, 2.28], [-7.6, 2.2], [-7.6, 1.2], [-6.6, 1.02], [-4.6, 0.82], [-2.4, 0.66], [0, 0.6], [2.2, 0.64], [4.2, 0.76], [6, 0.94], [7.4, 1.14]]), material: 'shell' });
   // booms: x 3.9..5.4, intake face at z 2.6, nozzle at z -6.9
-  const BOOM_HALF = (s) => P([[2.9, s * 4.12], [2.2, s * 3.9], [1.0, s * 3.76], [-1.2, s * 3.72], [-3.4, s * 3.76], [-5.0, s * 3.9], [-6.2, s * 4.06], [-6.9, s * 4.16], [-6.9, s * 5.04], [-6.2, s * 5.16], [-5.0, s * 5.34], [-3.4, s * 5.5], [-1.2, s * 5.52], [1.0, s * 5.42], [2.2, s * 5.26], [2.9, s * 5.06]]);
-  const BOOM_SIDE = P([[2.9, 1.06], [2.6, 2.1], [1.6, 2.3], [-0.6, 2.4], [-3.4, 2.38], [-5.2, 2.26], [-6.4, 2.12], [-6.9, 2.02], [-6.9, 1.1], [-6.4, 1.0], [-5.2, 0.9], [-3.4, 0.82], [-0.6, 0.8], [1.6, 0.88], [2.4, 0.96]]);
+  const BOOM_HALF = (s) => P([[2.9, s * 3.98], [2.2, s * 3.84], [1.0, s * 3.76], [-1.2, s * 3.72], [-3.4, s * 3.76], [-5.0, s * 3.9], [-6.2, s * 4.0], [-6.9, s * 4.06], [-6.9, s * 5.16], [-6.2, s * 5.22], [-5.0, s * 5.34], [-3.4, s * 5.5], [-1.2, s * 5.52], [1.0, s * 5.44], [2.2, s * 5.36], [2.9, s * 5.26]]);
+  const BOOM_SIDE = P([[2.9, 1.02], [2.9, 2.12], [1.6, 2.3], [-0.6, 2.4], [-3.4, 2.38], [-5.2, 2.26], [-6.4, 2.14], [-6.9, 2.1], [-6.9, 1.02], [-6.4, 0.98], [-5.2, 0.9], [-3.4, 0.82], [-0.6, 0.8], [1.6, 0.88], [2.6, 0.98]]);
   for (const [id, s] of [['boom_r', 1], ['boom_l', -1]]) { add(top, { id, pts: s > 0 ? BOOM_HALF(1) : flipV(BOOM_HALF(1)), material: 'shell' }); add(side, { id, pts: BOOM_SIDE, material: 'shell' }); }
   // arms: swept, from the body shoulder to the inner boom flank; a thin lens in the side view
   const ARM = P([[-0.4, 0.7], [-2.4, 4.3], [-4.9, 4.3], [-4.7, 0.7]]);
@@ -113,6 +113,19 @@ export function skuaBlueprint() {
     for (let q = 0; q < 7; q++) add(top, { id: `boom_${n}_shroud_fin_${q}`, op: 'line', pts: L(rect(-6.7 + q * 0.22, -6.62 + q * 0.22, 4.18, 5.02)), depth: [1.5, 3], material: 'dark', layer: 2 });
     add(top, { id: `boom_${n}_glow`, op: 'line', pts: L(rect(-4.9, 0.4, 4.6, 4.66)), depth: [1.5, 3], material: 'emissive', layer: 3 });
   }
+  // ---------- underside (top view paths seen from below: depth [-1, 0.95] = a ray from below) ----------
+  const D_UNDER = [-1, 0.95];
+  for (let i = 0; i < 6; i++) { const a = 5.8 - i * 2.1, b = a - 1.85; add(top, { id: `keel_plate_${i}`, pts: panel(b, a, -0.55, 0.55, 0.08), depth: D_UNDER, t: 0.012, lift: 0.003, material: i % 2 ? 'shell2' : 'mid', layer: 1 }); add(top, { id: `keel_plate_${i}_seam`, op: 'line', pts: rect(b + 0.1, a - 0.1, -0.015, 0.015), depth: D_UNDER, material: 'dark', layer: 2 }); }
+  add(top, { id: 'nose_bay', op: 'cut', pts: panel(4.7, 6.1, -0.22, 0.22, 0.04), depth: D_UNDER, material: 'dark', layer: 2 });
+  add(top, { id: 'weapon_bay', op: 'cut', pts: panel(-3.6, 0.4, -0.42, 0.42, 0.08), depth: D_UNDER, material: 'dark', layer: 2 });
+  for (let q = 0; q < 2; q++) add(top, { id: `weapon_store_${q}`, pts: rect(-3.4, 0.1, -0.3 + q * 0.38, -0.08 + q * 0.38), depth: D_UNDER, t: 0.02, lift: 0.003, material: q ? 'steel' : 'accent', layer: 3 });
+  for (const s of [1, -1]) {
+    const L = (pts) => (s > 0 ? P(pts) : flipV(P(pts))), n = s > 0 ? 'r' : 'l';
+    for (let i = 0; i < 4; i++) { const a = 2.4 - i * 2.2, b = a - 2.0; add(top, { id: `boom_${n}_belly_${i}`, pts: L(panel(b, a, 4.18, 5.06, 0.08)), depth: [-1, 0.95], t: 0.03, material: i % 2 ? 'mid' : 'shell2', layer: 1 }); }
+    add(top, { id: `boom_${n}_gear_door`, op: 'cut', pts: L(panel(-2.3, -0.9, 4.38, 4.86, 0.04)), depth: [-1, 0.95], material: 'dark', layer: 2 });
+    for (let q = 0; q < 6; q++) add(top, { id: `boom_${n}_belly_vent_${q}`, op: 'line', pts: L(rect(-4.4 - q * 0.18, -4.32 - q * 0.18, 4.3, 4.94)), depth: [-1, 0.95], material: 'dark', layer: 2 });
+    add(top, { id: `arm_${n}_under`, pts: L([[-1.0, 1.4], [-2.4, 3.6], [-4.2, 3.6], [-4.0, 1.4]]), depth: [0.6, 1.62], t: 0.025, material: 'mid', layer: 1 });
+  }
   // body panel seams across the top (lines), a nose marking and the accent stripe
   for (let q = 0; q < 9; q++) { const z0 = 7.6 - q * 0.33; const w = 0.1 + q * 0.08; add(top, { id: `nose_seam_${q}`, op: 'line', pts: rect(z0, z0 + 0.02, -w, w), depth: D_TOP, material: 'dark', layer: 2 }); }
   add(top, { id: 'nose_stripe', op: 'line', pts: P([[8.0, -0.04], [6.0, -0.04], [6.0, 0.04], [8.0, 0.04]]), depth: D_TOP, material: 'accent', layer: 2 });
@@ -135,8 +148,8 @@ export function skuaBlueprint() {
   FL.forEach(([a, b], i) => {
     const [blo, bhi] = inBody(b, a);
     const yt = Math.min(lerp(1.98, 2.28, Math.min(1, i / 3)) - (i > 4 ? 0.06 : 0), bhi - 0.08), yb = Math.max(lerp(1.0, 0.78, Math.min(1, i / 3)), blo + 0.04);
-    add(side, { id: `flank_${i}_upper`, pts: panel(b, a, 1.6, Math.min(yt, i === 2 || i === 3 ? 2.02 : yt), 0.07), depth: D_SIDE, t: 0.03, mirror: true, material: i % 2 ? 'shell2' : 'shell', layer: 1 });
-    add(side, { id: `flank_${i}_lower`, pts: panel(b, a, yb + 0.06, 1.3, 0.07), depth: D_SIDE, t: 0.03, mirror: true, material: 'shell2', layer: 1 });
+    add(side, { id: `flank_${i}_upper`, pts: panel(b, a, Math.min(1.6, yt - 0.22), Math.min(yt, i === 2 || i === 3 ? 2.02 : yt), 0.07), depth: D_SIDE, t: 0.03, mirror: true, material: i % 2 ? 'shell2' : 'shell', layer: 1 });
+    add(side, { id: `flank_${i}_lower`, pts: panel(b, a, Math.min(yb + 0.06, 1.1), 1.3, 0.07), depth: D_SIDE, t: 0.03, mirror: true, material: 'shell2', layer: 1 });
     if (i >= 1 && i <= 5) add(side, { id: `flank_${i}_step`, pts: panel(b + 0.25, a - 0.25, 1.66, 1.92, 0.05), depth: D_SIDE, t: 0.025, mirror: true, material: 'shell', layer: 2 });
   });
   for (let q = 0; q < 8; q++) { const z0 = -3.3 - q * 0.2; add(side, { id: `flank_vent_${q}`, op: 'line', pts: rect(z0, z0 + 0.09, 0.98, 1.22), depth: D_SIDE, mirror: true, material: 'dark', layer: 3 }); }
@@ -165,26 +178,26 @@ export function skuaBlueprint() {
 
   // ---------- front view: intakes on the boom faces, the nose sensor, nozzles behind (back) ----------
   for (const s of [1, -1]) {
-    const x = s * 4.6, n = s > 0 ? 'r' : 'l';
-    const hex = (r, k = 0.86) => Array.from({ length: 6 }, (_, i) => { const a = (Math.PI / 3) * i + Math.PI / 6; return [r3(x + r * Math.cos(a)), r3(1.57 + r * k * Math.sin(a))]; });
-    add(front, { id: `intake_${n}`, op: 'cut', pts: hex(0.62), depth: [2.0, 3.2], material: 'dark', layer: 1 });
-    add(front, { id: `intake_${n}_rim`, pts: hex(0.7), holes: [hex(0.6)], depth: [2.0, 3.2], t: 0.04, material: 'core', layer: 2 });
-    add(front, { id: `intake_${n}_fan`, pts: [{ c: [x, 1.57], r: 0.4, a0: 0, a1: 360, n: 18 }], depth: [2.0, 3.2], t: 0.015, material: 'mid', layer: 2 });
+    const x = s * 4.62, n = s > 0 ? 'r' : 'l';
+    const hex = (r, k = 0.95) => Array.from({ length: 6 }, (_, i) => { const a = (Math.PI / 3) * i; return [r3(x + r * Math.cos(a)), r3(1.57 + r * k * Math.sin(a))]; });
+    add(front, { id: `intake_${n}`, op: 'cut', pts: hex(0.54), depth: [2.0, 3.2], material: 'dark', layer: 1 });
+    add(front, { id: `intake_${n}_rim`, pts: hex(0.6), holes: [hex(0.52)], depth: [2.0, 3.2], t: 0.04, material: 'core', layer: 2 });
+    add(front, { id: `intake_${n}_fan`, pts: [{ c: [x, 1.57], r: 0.36, a0: 0, a1: 360, n: 18 }], depth: [2.0, 3.2], t: 0.015, material: 'mid', layer: 2 });
     for (let q = 0; q < 8; q++) { const a = (Math.PI / 4) * q; add(front, { id: `intake_${n}_blade_${q}`, op: 'line', pts: P([[x + 0.08 * Math.cos(a), 1.57 + 0.08 * Math.sin(a)], [x + 0.38 * Math.cos(a + 0.2), 1.57 + 0.38 * Math.sin(a + 0.2)], [x + 0.38 * Math.cos(a + 0.32), 1.57 + 0.38 * Math.sin(a + 0.32)], [x + 0.08 * Math.cos(a + 0.25), 1.57 + 0.08 * Math.sin(a + 0.25)]]), depth: [2.0, 3.2], material: 'steel', layer: 3 }); }
     add(front, { id: `intake_${n}_hub`, pts: [{ c: [x, 1.57], r: 0.09, a0: 0, a1: 360, n: 10 }], depth: [2.0, 3.2], t: 0.05, material: 'steel', layer: 4 });
     // nozzles at the rear face (back:true)
-    add(front, { id: `nozzle_${n}`, op: 'cut', pts: [{ c: [x, 1.55], r: 0.4, a0: 0, a1: 360, n: 20 }], depth: [-7.4, -6.4], material: 'dark', layer: 1 });
-    add(front, { id: `nozzle_${n}_core`, op: 'line', pts: [{ c: [x, 1.55], r: 0.26, a0: 0, a1: 360, n: 18 }], depth: [-7.4, -6.4], material: 'emissive', layer: 2 });
-    add(front, { id: `nozzle_${n}_ring`, pts: [{ c: [x, 1.55], r: 0.48, a0: 0, a1: 360, n: 24 }], holes: [[{ c: [x, 1.55], r: 0.41, a0: 360, a1: 0, n: 24 }]], depth: [-7.4, -6.4], t: 0.05, material: 'steel', layer: 2 });
-    for (let q = 0; q < 12; q++) { const a = (Math.PI / 6) * q; add(front, { id: `nozzle_${n}_petal_${q}`, op: 'line', pts: P([[x + 0.3 * Math.cos(a), 1.55 + 0.3 * Math.sin(a)], [x + 0.39 * Math.cos(a), 1.55 + 0.39 * Math.sin(a)], [x + 0.39 * Math.cos(a + 0.15), 1.55 + 0.39 * Math.sin(a + 0.15)], [x + 0.3 * Math.cos(a + 0.15), 1.55 + 0.3 * Math.sin(a + 0.15)]]), depth: [-7.4, -6.4], material: 'dark', layer: 3 }); }
+    add(front, { id: `nozzle_${n}`, op: 'cut', pts: [{ c: [x, 1.56], r: 0.38, a0: 0, a1: 360, n: 20 }], depth: [-7.4, -6.4], material: 'dark', layer: 1 });
+    add(front, { id: `nozzle_${n}_core`, op: 'line', pts: [{ c: [x, 1.56], r: 0.25, a0: 0, a1: 360, n: 18 }], depth: [-7.4, -6.4], material: 'emissive', layer: 2 });
+    add(front, { id: `nozzle_${n}_ring`, pts: [{ c: [x, 1.56], r: 0.47, a0: 0, a1: 360, n: 24 }], holes: [[{ c: [x, 1.56], r: 0.39, a0: 360, a1: 0, n: 24 }]], depth: [-7.4, -6.4], t: 0.05, material: 'steel', layer: 2 });
+    for (let q = 0; q < 12; q++) { const a = (Math.PI / 6) * q; add(front, { id: `nozzle_${n}_petal_${q}`, op: 'line', pts: P([[x + 0.28 * Math.cos(a), 1.56 + 0.28 * Math.sin(a)], [x + 0.37 * Math.cos(a), 1.56 + 0.37 * Math.sin(a)], [x + 0.37 * Math.cos(a + 0.15), 1.56 + 0.37 * Math.sin(a + 0.15)], [x + 0.28 * Math.cos(a + 0.15), 1.56 + 0.28 * Math.sin(a + 0.15)]]), depth: [-7.4, -6.4], material: 'dark', layer: 3 }); }
   }
   // front outlines of the masses (what the ship looks like head on)
-  const FB = [[0, 2.54], [-0.72, 2.52], [-1.2, 2.3], [-1.46, 1.9], [-1.48, 1.66], [-1.38, 1.06], [-1.0, 0.72], [-0.4, 0.6], [0.4, 0.6], [1.0, 0.72], [1.38, 1.06], [1.48, 1.66], [1.46, 1.9], [1.2, 2.3], [0.72, 2.52]];
+  const FB = [[0, 2.54], [-0.72, 2.52], [-1.2, 2.3], [-1.46, 1.9], [-1.5, 1.66], [-1.46, 1.0], [-1.12, 0.68], [-0.4, 0.6], [0.4, 0.6], [1.12, 0.68], [1.46, 1.0], [1.5, 1.66], [1.46, 1.9], [1.2, 2.3], [0.72, 2.52]];
   front.unshift({ id: 'body', pts: P(FB), material: 'shell' });
   for (const s of [1, -1]) {
     const n = s > 0 ? 'r' : 'l', cx = s * 4.62;
-    front.unshift({ id: `boom_${n}`, pts: P(Array.from({ length: 16 }, (_, i) => { const a = (2 * Math.PI * i) / 16, c = Math.cos(a), sn = Math.sin(a); return [cx + 0.9 * Math.sign(c) * Math.pow(Math.abs(c), 0.8), 1.6 + 0.8 * Math.sign(sn) * Math.pow(Math.abs(sn), 0.8)]; })), material: 'shell' });
-    const ARMF = [[0.9, 2.45], [1.25, 2.22], [1.7, 2.07], [3.3, 2.04], [3.8, 2.2], [4.1, 2.3], [4.1, 1.2], [3.8, 1.38], [3.2, 1.46], [2.0, 1.46], [1.3, 1.32], [0.95, 1.0]];
+    front.unshift({ id: `boom_${n}`, pts: P(Array.from({ length: 16 }, (_, i) => { const a = (2 * Math.PI * i) / 16, c = Math.cos(a), sn = Math.sin(a); return [cx + 0.96 * Math.sign(c) * Math.pow(Math.abs(c), 0.8), 1.6 + 0.8 * Math.sign(sn) * Math.pow(Math.abs(sn), 0.8)]; })), material: 'shell' });
+    const ARMF = [[0.9, 2.5], [1.3, 2.34], [1.85, 2.1], [3.5, 2.04], [3.9, 2.16], [4.1, 2.28], [4.1, 1.2], [3.8, 1.4], [3.2, 1.5], [2.0, 1.5], [1.3, 1.36], [0.95, 1.0]];
     front.unshift({ id: `arm_${n}`, pts: P(ARMF.map(([u, v]) => [s * u, v])), material: 'shell' });
   }
   front.unshift({ id: 'canopy', pts: P(Array.from({ length: 14 }, (_, i) => { const a = (2 * Math.PI * i) / 14; return [0.56 * Math.cos(a), 2.48 + 0.48 * Math.sin(a)]; })), material: 'glass' });

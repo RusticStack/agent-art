@@ -8,34 +8,32 @@
 // (top view depth [1, 3] = the upper skin; side view [0.5, 6] = the +x flank; front view [-8, -6] = the rear);
 // mirror:true repeats it on the opposite face (the -x flank, the underside, the front).
 import { Mesh } from './mesh.js';
-import { soupOf, TriBVH, triNormal } from '../meshkit.js';
+import { soupOf, TriBVH, triNormal, attrsAt } from '../meshkit.js';
 import { triangulate } from '../poly2d.js';
 import { loopPoints, pathDepth, VIEW_AXES } from './bpread.js';
 import { uvFace } from './faces.js';
 
 const area2 = (P) => { let a = 0; for (let i = 0, j = P.length - 1; i < P.length; j = i++) a += P[j][0] * P[i][1] - P[i][0] * P[j][1]; return a / 2; };
 
-/** Triangulate a loop, then split every triangle n x n (n from the longest edge and the step g). */
+/**
+ * Triangulate a loop, then split every triangle at the midpoint of its longest edge until no edge is longer than g
+ * (a long thin strip gets cut across only, a big plate into small triangles; shared edges split at the same points).
+ */
 function fineTris(P, g) {
   let L = P;
   if (area2(L) < 0) L = L.slice().reverse();
-  const T = triangulate(L);
-  let maxE = 0;
-  for (const [a, b, c] of T) for (const [p, q] of [[a, b], [b, c], [c, a]]) maxE = Math.max(maxE, Math.hypot(L[p][0] - L[q][0], L[p][1] - L[q][1]));
-  const n = Math.max(1, Math.min(10, Math.ceil(maxE / g)));
   const out = [];
-  for (const [a, b, c] of T) {
-    const A = L[a], B = L[b], C = L[c];
-    const at = (i, j) => { const s = i / n, t = j / n; return [A[0] + (B[0] - A[0]) * s + (C[0] - A[0]) * t, A[1] + (B[1] - A[1]) * s + (C[1] - A[1]) * t]; };
-    for (let i = 0; i < n; i++) for (let j = 0; i + j < n; j++) {
-      out.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
-      if (i + j + 1 < n) out.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
-    }
-  }
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const split = (A, B, C, depth) => {
+    const e = [d(A, B), d(B, C), d(C, A)], m = Math.max(...e);
+    if (m <= g || depth > 14) { out.push([A, B, C]); return; }
+    if (e[0] === m) { const M = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; split(A, M, C, depth + 1); split(M, B, C, depth + 1); }
+    else if (e[1] === m) { const M = [(B[0] + C[0]) / 2, (B[1] + C[1]) / 2]; split(A, B, M, depth + 1); split(A, M, C, depth + 1); }
+    else { const M = [(C[0] + A[0]) / 2, (C[1] + A[1]) / 2]; split(A, B, M, depth + 1); split(M, B, C, depth + 1); }
+  };
+  for (const [a, b, c] of triangulate(L)) split(L[a], L[b], L[c], 0);
   return { tris: out, loop: L };
-}
-
-/**
+}/**
  * Project the given paths of one view onto the hull mesh (internal units). paths: blueprint paths (add | cut | line)
  * with depth. o: {k (units per metre), t, lift, step, tex(path, role)}. -> {mesh, placed, missed}
  */
@@ -69,9 +67,13 @@ export function projectLayers(hull, view, paths, o) {
         bvh.ray(org, dir, len, (tri, tt) => { if (tt < best) { best = tt; bt = tri; } });
         let r = null;
         if (bt >= 0) {
-          let n = triNormal(S.P, S.T, bt); const l = Math.hypot(...n) || 1; n = n.map((x) => x / l);
-          if (n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2] > 0) n = n.map((x) => -x);
-          r = { q: [org[0] + dir[0] * best, org[1] + dir[1] * best, org[2] + dir[2] * best], n };
+          let g = triNormal(S.P, S.T, bt); const l = Math.hypot(...g) || 1; g = g.map((x) => x / l);
+          if (g[0] * dir[0] + g[1] * dir[1] + g[2] * dir[2] > 0) g = g.map((x) => -x);
+          const q = [org[0] + dir[0] * best, org[1] + dir[1] * best, org[2] + dir[2] * best];
+          // the skin's own (interpolated) normal: plates shade like the surface under them, not per triangle
+          let n = attrsAt(S, bt, q).n;
+          if (!n || !n.every(Number.isFinite) || n[0] * g[0] + n[1] * g[1] + n[2] * g[2] < 0.3) n = g;
+          r = { q, n };
         }
         cache.set(key, r);
         return r;
@@ -96,7 +98,7 @@ export function projectLayers(hull, view, paths, o) {
       if (!any) continue;
       hitAny = true;
       // side walls along the outline (resampled at the same step), hard
-      const step = Number(o.step ?? 0.25);
+      const step = 1.6 * Number(o.step ?? 0.25); // the rim is low: a coarser run than the top follows the skin well enough
       const ring = [];
       for (let i = 0; i < loop.length; i++) {
         const A = loop[i], B = loop[(i + 1) % loop.length], n = Math.max(1, Math.ceil(Math.hypot(B[0] - A[0], B[1] - A[1]) / step));
