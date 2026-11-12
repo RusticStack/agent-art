@@ -9,10 +9,16 @@ import { reviewBlueprint as reviewBp } from './model/bpreview.js';
 import { depthData, depthReview } from './model/bpsection.js';
 import { perspectiveOutlines } from './model/bpperspective.js';
 import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';
-import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
+import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS, materialFields } from './model/blueprint.js';
+import { describeFields } from './model/matlib.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
 import { withPlan, planSheets } from './place/ops.js';
+import { buildModel } from './modelstore.js';
+import { renderSheet, reviewSheet, checkSheet } from './model/dsheet.js';
+import { patchBlueprint } from './model/bppatch.js';
+import { meshTris3 } from './model/compare2.js';
+import { unitsPerMetre } from './model/style.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -59,6 +65,17 @@ function layeringReply(N, views) {
   const flat = L.regions > 0 && (L.flat_regions > L.regions / 2 || L.planes_avg < 1.6);
   return { depth: { planes_avg: L.planes_avg, flat_regions: `${L.flat_regions}/${L.regions}`, ...(flat ? { flat: 'most of the side shows one depth plane: give parts sections, a wrap, x spans at different depths or steps (blueprint {name, review:"depth"})' } : {}) } };
 }
+/**
+ * RL1: what each material role of the built paths applied (colour, metal, rough, clearcoat ..., wear keys), so the
+ * author sees that a library material and its wear took effect: {materials:{<role>:"<summary>"}}.
+ */
+function materialsApplied(N, views, mats) {
+  const roles = new Set();
+  for (const v of views) for (const p of [].concat(N.views?.[v]?.paths ?? N.views?.[v] ?? [])) if (p.op !== 'line' && p.material) roles.add(p.material);
+  const out = {};
+  for (const role of [...roles].slice(0, 16)) { try { out[role] = describeFields(materialFields(role, mats)); } catch { /* reported by the build */ } }
+  return Object.keys(out).length ? { materials: out } : {};
+}
 const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
 export const BLUEPRINT_OPS = {
@@ -70,6 +87,14 @@ export const BLUEPRINT_OPS = {
     if (!a.name) throw new Error('blueprint needs name (the model the blueprint belongs to)');
     let bp = a.blueprint;
     let traced = null;
+    // DS1: a patch changes the stored blueprint by id (add / set / remove items, put keys) without sending it again
+    if (a.patch !== undefined) {
+      const base = bp ?? modelDefs(this).get(a.name)?.blueprint;
+      if (!base) throw new Error(`model "${a.name}" has no blueprint to patch: send blueprint {..} once first`);
+      const p = patchBlueprint(base, a.patch);
+      bp = p.bp;
+      a = { ...a, patched: p.changed };
+    }
     // T2 (D6, H5): expand a sparse drawing: proposals from named recipes (+ masses from the outlines); accept stores them
     if (a.expand !== undefined && a.expand !== false && a.expand !== null) {
       const x = a.expand === true ? {} : a.expand;
@@ -123,11 +148,11 @@ export const BLUEPRINT_OPS = {
       }
     }
     if (bp !== undefined) {
-      const rep = withPlan(validate(bp), bp);
+      const rep = withSheet(withPlan(validate(bp), bp), bp);
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review) } : {}) };
+      const out = { model: a.name, stored: true, ...(a.patched ? { patched: a.patched } : {}), ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review), ...sheetReview(this, a.name, bp) } : {}) };
       const nextBuild = buildStep(bp, a.name);
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
@@ -136,8 +161,8 @@ export const BLUEPRINT_OPS = {
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
-    const rep = withPlan(validate(def.blueprint), def.blueprint);
-    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint, a.review) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}), next: rep.ok ? `${a.review ? 'act on the hints (send the blueprint again), or ' : ''}${buildStep(def.blueprint, a.name)}` : 'fix the problems (each names the path) and send the blueprint again' }; // K2: the next step
+    const rep = withSheet(withPlan(validate(def.blueprint), def.blueprint), def.blueprint);
+    return { model: a.name, ...rep, ...(a.review ? { review: reviewBlueprint(def.blueprint, a.review), ...sheetReview(this, a.name, def.blueprint) } : {}), ...(a.sheet ? sheetReply(this, a.name, def.blueprint, a) : {}), next: rep.ok ? `${a.review ? 'act on the hints (send the blueprint again), or ' : ''}${buildStep(def.blueprint, a.name)}` : 'fix the problems (each names the path) and send the blueprint again' }; // K2: the next step
   },
   /** build_layers {name, view?:"side", materials?}: the view's add / cut paths -> parts (replaces the last build). */
   model_build_layers(a) {
@@ -150,7 +175,7 @@ export const BLUEPRINT_OPS = {
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
-    return { model: a.name, built: counts, parts: made.length, ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {
@@ -158,23 +183,83 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const v = a.view ?? 'side';
-    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
+    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, contrast: a.contrast, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
   },
 };
 function sheetReply(engine, name, bp, a) {
+  // DS1: a design sheet (blueprint.sheet, or sheet:{..} on the call): free cameras, concept paint, underlays
+  if (bp.sheet !== undefined || (a.sheet && typeof a.sheet === 'object')) return designReply(engine, name, bp, a);
   const N = normBlueprint(bp);
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
+  // DS1: the views share one scale (a narrow front view is no longer blown up to the full width)
+  const size = a.size ?? 1024, ext = (v) => { const us = N.views[v].flatMap((p) => p.pts.map((q) => q[0])); return Math.max(1e-6, Math.max(...us) - Math.min(...us)); };
+  const k = bp.figure ? null : Math.min(...views.map((v) => (size - 32) / ext(v)));
+  const widthOf = (v) => (k ? Math.max(96, Math.round(ext(v) * k + 32)) : size);
   // O1: a figure's joint markers and bones are drawn over its views
-  const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: a.size ?? 1024, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: a.size ?? 1024 })));
+  const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: size, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: widthOf(v) })));
   const info = views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m) }));
-  const pl = planSheets(bp, { width: a.size ?? 1024, views: a.views }); // P1: the plan and the wall elevations
+  const pl = planSheets(bp, { width: size, views: a.views }); // P1: the plan and the wall elevations
   ims.push(...pl.images); info.push(...pl.info);
+  // DS1: rooms are also drawn from inside: the plan with each item as built, a wall elevation per room, the seat eyes
+  if (bp.rooms && !a.views) { try { const r = renderSheet({ ...bp, sheet: roomSheet(bp) }, { width: size }); ims.push({ width: r.width, height: r.height, data: r.data }); info.push(...r.views.map((x) => ({ view: x.view, px_per_m: x.px_per_m }))); } catch (e) { info.push({ view: 'rooms (inside)', error: e.message }); } }
   if (!ims.length) return { sheet: [] };
   const g = grid(ims);
   return { image: encodePNG(g.width, g.height, g.data), sheet: info };
+}
+/** DS1: sheet problems join the validation report. */
+function withSheet(rep, bp) {
+  const p = checkSheet(bp);
+  return p.length ? { ...rep, ok: false, problems: [...(rep.problems ?? []), ...p] } : rep;
+}
+/** DS1: review of the concept paint against the construction (only for a sheet with paint). */
+function sheetReview(engine, name, bp) {
+  if (!bp.sheet || !Object.values(bp.sheet.views ?? {}).some((v) => v?.paint?.length)) return {};
+  try { return { sheet_review: reviewSheet(bp, { T: modelTris(engine, name) }) }; } catch (e) { return { sheet_review: [{ error: e.message }] }; }
+}
+/** DS1: the default inside views of a blueprint's rooms. */
+function roomSheet(bp) {
+  const views = { rooms_plan: { cam: 'top', label: 'ROOMS PLAN' } };
+  for (const [id, r] of Object.entries(bp.rooms ?? {})) {
+    views[`${id}_wall0`.replace(/[^a-z0-9_]/g, '_')] = { cam: { room: id, wall: 0 } };
+    (r?.items ?? []).forEach((it, i) => { if (it && it.kind === 'seat' && Array.isArray(it.at)) views[`eye_${it.id ?? `seat${i}`}`.replace(/[^a-z0-9_]/g, '_')] = { cam: { eye: it.id ?? `seat${i}`, fov: 75 } }; });
+  }
+  return { views, width: 1024 };
+}
+/** DS1: the design sheet reply: the contact image (or one view, larger), the views listing with cameras. */
+function designReply(engine, name, bp, a) {
+  const o = a.sheet && typeof a.sheet === 'object' ? a.sheet : {};
+  const sh = bp.sheet ?? {};
+  const T = needsModel(sh, o) ? modelTris(engine, name) : null;
+  const r = renderSheet(bp.sheet === undefined ? { ...bp, sheet: {} } : bp, { T, images: underlays(engine, sh), only: o.view ?? null, width: o.size ?? (o.view ? 2048 : undefined), show: o.show });
+  const ims = [{ width: r.width, height: r.height, data: r.data }], info = [...r.views];
+  if (!o.view) { const pl = planSheets(bp, { width: 1024, views: a.views }); ims.push(...pl.images); info.push(...pl.info); }
+  const g = ims.length > 1 ? grid(ims) : ims[0];
+  const png = encodePNG(g.width, g.height, g.data);
+  let file;
+  if (o.path) { file = engine.resolvePath ? engine.resolvePath(o.path, engine.exportDir) : o.path; fs.writeFileSync(file, png); }
+  return { image: png, sheet: info, sheet_px: [g.width, g.height], ...(file ? { sheet_file: file } : {}), ...(T === null && needsModel(sh, o) ? { sheet_note: 'underlay "model" / cut lines need a built model: build it, then render the sheet again' } : {}) };
+}
+const needsModel = (sh, o) => o.model === true || Object.values(sh.views ?? {}).some((v) => v && (v.underlay === 'model' || v.underlay?.model || v.section || v.cut));
+/** Triangles (metres) of the built model, or null. */
+export function modelTris(engine, name) {
+  const def = modelDefs(engine).get(name);
+  if (!def || !(def.parts ?? []).some((p) => p && !p.hidden)) return null;
+  try { const b = buildModel(engine, def); return b?.mesh ? meshTris3(b.mesh, unitsPerMetre(def), b.shift || [0, 0, 0]) : null; } catch { return null; }
+}
+/** Underlay images of a sheet: PNG paths and canvases by name. */
+export function underlays(engine, sh) {
+  const out = {};
+  for (const v of Object.values(sh.views ?? {})) {
+    const u = v?.underlay; if (!u || typeof u !== 'object') continue;
+    try {
+      if (u.canvas) { const d = engine.docs.get(u.canvas); if (d) out[u.canvas] = { width: d.width, height: d.height, data: d.composite() }; }
+      else if (u.image) { const fp = engine.resolvePath ? engine.resolvePath(u.image, engine.exportDir) : u.image; out[u.image] = decodePNG(fs.readFileSync(fp)); }
+    } catch { /* reported as a view note */ }
+  }
+  return out;
 }
 
 /** K2: the call that builds a stored blueprint (place, figure or layered parts). */

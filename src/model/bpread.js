@@ -13,7 +13,7 @@ const cache = new Map();
 /** Resolve a blueprint reference: an object, a .json file path (read again when it changes), or {blueprint}. */
 export function loadBlueprint(ref, baseDir = null, byName = null) {
   if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
-    const bp = ref.views || ref.plan || ref.rooms || ref.buildings ? ref : ref.blueprint && (ref.blueprint.views || ref.blueprint.plan) ? ref.blueprint : null; // P1: a place blueprint may have only a plan (T1: or only rooms / buildings)
+    const bp = ref.views || ref.plan || ref.rooms || ref.buildings || ref.sheet || ref.form ? ref : ref.blueprint && (ref.blueprint.views || ref.blueprint.plan) ? ref.blueprint : null; // P1: a place blueprint may have only a plan (T1: or only rooms / buildings)
     if (!bp) throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top:{..}, front:{..}}} (or a path to such a .json file)');
     return bp;
   }

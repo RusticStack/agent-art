@@ -1,0 +1,187 @@
+// @ts-check
+// Presentation stages (RL1) as plain data: a set (what the model stands on or in front of) and a light rig (named
+// extra lights), validated with the errors a weak model can act on. Pure (no three import): the tool's Node side
+// (src/preview3/stagepresets.js is a byte-identical copy), an exported model's extras and a game read the same numbers.
+// Lengths are metres; angles degrees (azimuth 0 = +Z, 90 = +X, like sun.js); colours '#rrggbb'.
+
+/** @typedef {'hangar_floor' | 'studio' | 'pad' | 'void'} SetKind */
+/**
+ * @typedef {object} Marking A painted floor marking (metres, floor plane x / z, centred on the model's footprint).
+ * @property {'line' | 'box' | 'ring' | 'stripe'} kind line = a straight stripe from..to; box = a rectangle outline
+ *   (at, size [w, d]); ring = a circle outline (at, r); stripe = hazard stripes inside a box (at, size, color2).
+ * @property {number[]} [from] @property {number[]} [to] @property {number[]} [at] @property {number[]} [size]
+ * @property {number} [r] @property {number} [w] Line width (m). @property {string} [color] @property {string} [color2]
+ */
+/**
+ * @typedef {object} SetParams
+ * @property {SetKind} kind
+ * @property {string} color Floor / backdrop colour.
+ * @property {string} seam Panel seam colour (hangar_floor) or the backdrop's far colour (studio: the gradient's dark end).
+ * @property {number} panel Floor panel size (m; hangar_floor, pad).
+ * @property {number} rough Floor roughness 0..1 (lower = sharper reflections of the lights).
+ * @property {number} metal Floor metalness 0..1.
+ * @property {number} size Floor or backdrop radius (m); 0 = fitted (8 x the model's radius, at least 12 m).
+ * @property {boolean} shadow The floor takes the model's shadow (false = no floor shadow).
+ * @property {number} contact Contact darkening under the model 0..1 (a soft dark pool, the ground AO).
+ * @property {Marking[]} markings Painted markings ([] = none; null in the input = the kind's defaults).
+ */
+/**
+ * @typedef {object} LightParams One extra light of a light rig.
+ * @property {string} name
+ * @property {'directional' | 'point' | 'spot'} kind
+ * @property {number} azimuth Direction toward a directional light (deg).
+ * @property {number} elevation
+ * @property {number[] | null} at Position of a point / spot light, metres in model space.
+ * @property {number[] | null} aim What a spot light points at (default the model centre).
+ * @property {string} color
+ * @property {number} intensity Directional: like the env sun (2-4 = a key). Point / spot: candela-like (10-200).
+ * @property {number} range Point / spot falloff distance (m; 0 = no limit).
+ * @property {number} cone Spot cone (deg, full angle).
+ * @property {boolean} shadow Casts soft shadows (at most two lights do).
+ * @property {number} softness Shadow softness (PCF radius, texels).
+ */
+
+export const SET_KINDS = /** @type {readonly SetKind[]} */ (['hangar_floor', 'studio', 'pad', 'void']);
+/** Each set kind's defaults. markings null = the kind's default markings (fitted to the model footprint). */
+export const SET_PRESETS = {
+  hangar_floor: { color: '#2a2d31', seam: '#141618', panel: 2, rough: 0.45, metal: 0, size: 0, shadow: true, contact: 0.55, markings: null },
+  studio: { color: '#3a3d42', seam: '#121315', panel: 0, rough: 0.85, metal: 0, size: 0, shadow: true, contact: 0.45, markings: [] },
+  pad: { color: '#25282c', seam: '#16181a', panel: 1, rough: 0.45, metal: 0, size: 0, shadow: true, contact: 0.5, markings: null },
+  void: { color: '#000000', seam: '#000000', panel: 0, rough: 1, metal: 0, size: 0, shadow: false, contact: 0, markings: [] },
+};
+const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings'];
+const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2'];
+const MARK_KINDS = ['line', 'box', 'ring', 'stripe'];
+const LIGHT_KINDS = ['directional', 'point', 'spot'];
+const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness'];
+export const MAX_LIGHTS = 8;
+const HEX = /^#[0-9a-f]{6}$/i;
+const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
+/** @param {string} what @param {unknown} v @param {number} lo @param {number} hi */
+const num = (what, v, lo, hi) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) throw new Error(`${what} must be a number ${lo}..${hi}, got ${JSON.stringify(v)}`); return v; };
+/** @param {string} what @param {unknown} v */
+const hex = (what, v) => { if (typeof v !== 'string' || !HEX.test(v)) throw new Error(`${what} must be a colour like "#2a2d31", got ${JSON.stringify(v)}`); return v.toLowerCase(); };
+/** @param {string} what @param {unknown} v @param {number} n */
+const vec = (what, v, n) => { if (!Array.isArray(v) || v.length !== n || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) throw new Error(`${what} must be [${n === 2 ? 'x, z' : 'x, y, z'}] in metres, got ${JSON.stringify(v)}`); return v.slice(); };
+/** @param {string} what @param {Record<string, unknown>} o @param {string[]} fields */
+const known = (what, o, fields) => { for (const k of Object.keys(o)) if (!fields.includes(k)) throw new Error(`${what} has no "${k}"; fields: ${fields.join(', ')}`); };
+
+/** The default markings of a kind, fitted to a footprint half-size [hx, hz] (metres). @param {SetKind} kind @param {number[]} half */
+export function defaultMarkings(kind, half) {
+  const hx = Math.max(0.5, half[0]), hz = Math.max(0.5, half[1]);
+  if (kind === 'hangar_floor') return [
+    { kind: 'box', at: [0, 0], size: [hx * 2.6, hz * 2.6], w: Math.max(0.06, hx * 0.04), color: '#c9a640' },
+    { kind: 'line', from: [-hx * 1.9, hz * 1.55], to: [hx * 1.9, hz * 1.55], w: Math.max(0.1, hx * 0.07), color: '#a3302b' },
+    { kind: 'stripe', at: [0, -hz * 1.55], size: [hx * 1.4, Math.max(0.25, hz * 0.12)], color: '#c9a640', color2: '#1b1c1e' },
+  ];
+  if (kind === 'pad') { const r = Math.max(hx, hz) * 1.35; return [{ kind: 'ring', at: [0, 0], r, w: Math.max(0.06, r * 0.03), color: '#c9a640' }, { kind: 'ring', at: [0, 0], r: r * 0.55, w: Math.max(0.04, r * 0.02), color: '#d8dade' }]; }
+  return [];
+}
+
+/**
+ * A set: a kind name or {kind, ...overrides}; null / false = none. Unknown kinds and fields throw with the valid ones.
+ * @param {unknown} input @returns {SetParams | null}
+ */
+export function resolveSet(input) {
+  if (input === undefined || input === null || input === false) return null;
+  const o = typeof input === 'string' ? { kind: input } : isObj(input) ? /** @type {Record<string, any>} */ ({ ...input }) : null;
+  if (!o) throw new Error(`set must be ${SET_KINDS.join(' | ')} or {kind, ...}, got ${JSON.stringify(input)}`);
+  known('set', o, SET_FIELDS);
+  const kind = o.kind ?? 'hangar_floor';
+  if (!SET_KINDS.includes(kind)) throw new Error(`set kind must be one of ${SET_KINDS.join(', ')}, got ${JSON.stringify(kind)}`);
+  const p = /** @type {any} */ ({ kind, ...JSON.parse(JSON.stringify(SET_PRESETS[/** @type {SetKind} */ (kind)])) });
+  if (o.color !== undefined) p.color = hex('set.color', o.color);
+  if (o.seam !== undefined) p.seam = hex('set.seam', o.seam);
+  if (o.panel !== undefined) p.panel = num('set.panel (m)', o.panel, 0, 100);
+  if (o.rough !== undefined) p.rough = num('set.rough', o.rough, 0, 1);
+  if (o.metal !== undefined) p.metal = num('set.metal', o.metal, 0, 1);
+  if (o.size !== undefined) p.size = num('set.size (m)', o.size, 0, 5000);
+  if (o.contact !== undefined) p.contact = num('set.contact', o.contact, 0, 1);
+  if (o.shadow !== undefined) { if (typeof o.shadow !== 'boolean') throw new Error('set.shadow must be true or false (false = no floor shadow)'); p.shadow = o.shadow; }
+  if (o.markings !== undefined) {
+    if (o.markings === false) p.markings = [];
+    else if (o.markings !== null) {
+      if (!Array.isArray(o.markings)) throw new Error('set.markings must be a list like [{kind:"line", from:[-3,2], to:[3,2], w:0.15, color:"#c9a640"}] (or false for none)');
+      if (o.markings.length > 32) throw new Error(`set.markings takes at most 32 markings, got ${o.markings.length}`);
+      p.markings = o.markings.map((/** @type {any} */ m, /** @type {number} */ i) => {
+        const w = `set.markings[${i}]`;
+        if (!isObj(m)) throw new Error(`${w} must be {kind:"line"|"box"|"ring"|"stripe", ...}`);
+        known(w, m, MARK_FIELDS);
+        if (!MARK_KINDS.includes(m.kind)) throw new Error(`${w}.kind must be one of ${MARK_KINDS.join(', ')}, got ${JSON.stringify(m.kind)}`);
+        const out = /** @type {any} */ ({ kind: m.kind, w: m.w === undefined ? 0.12 : num(`${w}.w (m)`, m.w, 0.005, 20), color: m.color === undefined ? '#c9a640' : hex(`${w}.color`, m.color) });
+        if (m.kind === 'line') { out.from = vec(`${w}.from`, m.from, 2); out.to = vec(`${w}.to`, m.to, 2); }
+        else { out.at = m.at === undefined ? [0, 0] : vec(`${w}.at`, m.at, 2); }
+        if (m.kind === 'ring') out.r = num(`${w}.r (m)`, m.r, 0.01, 2000);
+        if (m.kind === 'box' || m.kind === 'stripe') out.size = vec(`${w}.size [w, d]`, m.size, 2);
+        if (m.kind === 'stripe') out.color2 = m.color2 === undefined ? '#1b1c1e' : hex(`${w}.color2`, m.color2);
+        return out;
+      });
+    }
+  }
+  return p;
+}
+
+/** Direction toward azimuth / elevation (deg) as a unit [x, y, z]. @param {number} az @param {number} el */
+export const dirOf = (az, el) => { const a = (az * Math.PI) / 180, e = (el * Math.PI) / 180; return [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)]; };
+
+/**
+ * A light rig: one light or a list. Each light {name?, kind?:"directional"|"point"|"spot", azimuth?, elevation? |
+ * dir?:[x,y,z] (toward the light), at?:[x,y,z] m (point / spot), aim?, color?, intensity?, range? m, cone? deg,
+ * shadow?, softness?}. -> LightParams[] (names filled: key, fill, rim, light3 ..).
+ * @param {unknown} input @returns {LightParams[]}
+ */
+export function resolveLights(input) {
+  if (input === undefined || input === null || input === false) return [];
+  const list = Array.isArray(input) ? input : [input];
+  if (list.length > MAX_LIGHTS) throw new Error(`light takes at most ${MAX_LIGHTS} lights, got ${list.length}`);
+  const names = new Set();
+  return list.map((l, i) => {
+    const w = `light[${i}]`;
+    if (!isObj(l)) throw new Error(`${w} must be {kind:"directional"|"point"|"spot", azimuth, elevation | at:[x,y,z], color, intensity}`);
+    const o = /** @type {Record<string, any>} */ (l);
+    known(w, o, LIGHT_FIELDS);
+    const kind = o.kind ?? (o.at !== undefined && o.at !== null ? 'point' : 'directional');
+    if (!LIGHT_KINDS.includes(kind)) throw new Error(`${w}.kind must be one of ${LIGHT_KINDS.join(', ')}, got ${JSON.stringify(kind)}`);
+    const name = o.name === undefined ? ['key', 'fill', 'rim'][i] ?? `light${i + 1}` : String(o.name);
+    if (names.has(name)) throw new Error(`${w}: two lights are named "${name}"; give each its own name`);
+    names.add(name);
+    let az = 0, el = 45;
+    if (o.dir !== undefined) {
+      const d = vec(`${w}.dir`, o.dir, 3), L = Math.hypot(d[0], d[1], d[2]);
+      if (!(L > 0)) throw new Error(`${w}.dir must not be [0,0,0]`);
+      el = (Math.asin(d[1] / L) * 180) / Math.PI; az = ((((Math.atan2(d[0], d[2]) * 180) / Math.PI) % 360) + 360) % 360;
+    }
+    if (o.azimuth !== undefined) az = num(`${w}.azimuth (deg)`, o.azimuth, -720, 720);
+    if (o.elevation !== undefined) el = num(`${w}.elevation (deg)`, o.elevation, -90, 90);
+    const at = o.at === undefined || o.at === null ? null : vec(`${w}.at`, o.at, 3);
+    if (kind !== 'directional' && !at) throw new Error(`${w}: a ${kind} light needs at:[x,y,z] (metres, model space)`);
+    return {
+      name, kind, azimuth: +az.toFixed(3), elevation: +el.toFixed(3), at, aim: o.aim === undefined || o.aim === null ? null : vec(`${w}.aim`, o.aim, 3),
+      color: o.color === undefined ? '#ffffff' : hex(`${w}.color`, o.color),
+      intensity: o.intensity === undefined ? (kind === 'directional' ? 1.5 : 40) : num(`${w}.intensity`, o.intensity, 0, 10000),
+      range: o.range === undefined ? 0 : num(`${w}.range (m)`, o.range, 0, 10000),
+      cone: o.cone === undefined ? 40 : num(`${w}.cone (deg)`, o.cone, 1, 179),
+      shadow: o.shadow === undefined ? false : !!o.shadow,
+      softness: o.softness === undefined ? 3 : num(`${w}.softness`, o.softness, 0, 20),
+    };
+  });
+}
+
+/** The set and lights a look brings when the call names none (look:"bay" stands the model on a hangar floor). */
+export const LOOK_STAGES = /** @type {Record<string, { set?: string, light?: object[] }>} */ ({
+  showroom: { set: 'studio', light: [{ name: 'kicker', azimuth: 110, elevation: 12, color: '#9fb6e0', intensity: 0.9 }] },
+  bay: { set: 'hangar_floor', light: [{ name: 'bounce', azimuth: 200, elevation: -25, color: '#6f7f99', intensity: 0.5 }] },
+});
+
+/**
+ * A presentation block for an exported model or scene manifest: {look?, set?, light?} with each part validated
+ * (look is checked by the caller against the look names). -> {look, set, light} with resolved set and lights.
+ * @param {unknown} input
+ */
+export function resolvePresentation(input) {
+  if (input === undefined || input === null) return null;
+  if (!isObj(input)) throw new Error('presentation must be {look?:"bay", set?:"hangar_floor"|{..}, light?:[..]}');
+  const o = /** @type {Record<string, any>} */ (input);
+  known('presentation', o, ['look', 'env', 'set', 'light']);
+  return { ...(o.look !== undefined ? { look: o.look } : {}), ...(o.env !== undefined ? { env: o.env } : {}), ...(o.set !== undefined ? { set: resolveSet(o.set) } : {}), ...(o.light !== undefined ? { light: resolveLights(o.light) } : {}) };
+}

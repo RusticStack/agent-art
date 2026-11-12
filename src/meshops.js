@@ -21,6 +21,8 @@ import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
 import { meshTris3, featureSegs, orthoEdgeScore, edgeHint, perspectiveFit, dilate } from './model/compare2.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
 import { comparePlace } from './place/ops.js';
+import { compareSheet } from './model/dsheet.js';
+import { underlays } from './blueprintops.js';
 import { compareArch, ARCH_VIEWS } from './arch/drawcheck.js';
 import { packImages } from './sheet.js';
 import { renderMeshViz, idTex } from './meshviz.js';
@@ -365,6 +367,16 @@ export function meshOpsFor(api) {
       if (bp && Array.isArray(a.views) && a.views.some((v) => ARCH_VIEWS.includes(v))) return compareArch(this, def, built, k, bp, a, exportPath);
       // P1: a place plan is compared as a height map from above (src/place/ops.js)
       if (bp && bp.plan && (Array.isArray(a.views) ? a.views.includes('plan') : !bp.views)) return comparePlace(this, def, built, k, bp, a, exportPath);
+      // DS1: views:["sheet:<id>"] = the model from a design-sheet view's camera against its painted concept (and image underlay)
+      if (bp && Array.isArray(a.views) && a.views.some((v) => typeof v === 'string' && v.startsWith('sheet:'))) {
+        const ids = a.views.filter((v) => typeof v === 'string' && v.startsWith('sheet:')).map((v) => v.slice(6));
+        const r = compareSheet(bp, T3 ?? meshTris3(built.mesh, k, shift), ids, { size: a.size, images: underlays(this, bp.sheet ?? {}) });
+        const png = encodePNG(r.image.width, r.image.height, r.image.data);
+        const file = exportPath(this, def, { path: a.path ?? `${def.name}.compare.png` }, '.png');
+        fs.writeFileSync(file, png);
+        const worst = r.views.reduce((m, x) => (x.iou + x.tone < m.iou + m.tone ? x : m));
+        return { model: def.name, against: 'design sheet', views: r.views, overlay: file, legend: 'per view: painted concept | model from the same camera | overlay (grey both, blue painted only, red model only; edges white both, yellow model only, cyan paint only)', image: png, next: `${worst.view}: ${worst.hint}` };
+      }
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
       const size = Math.max(64, Math.min(1024, Math.round(Number(a.size ?? 480)) || 480));
       const res = [];

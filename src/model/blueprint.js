@@ -11,7 +11,7 @@ import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
-import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
+import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
 
@@ -141,7 +141,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
-  if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms)) bp0 = { ...bp0, views: {} }; // P1 / B1: a place plan, buildings or rooms need no side / top / front view
+  if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms || bp0.form || bp0.sheet)) bp0 = { ...bp0, views: {} }; // DS1: a form or a design sheet alone needs no named view // P1 / B1: a place plan, buildings or rooms need no side / top / front view
   if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
   if (bp0.units !== undefined && bp0.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
   const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first
@@ -277,14 +277,17 @@ export function materialFields(role, mats = {}) {
   if (typeof m === 'string') return { color: m };
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
-  if (m.emissive) out.material = { emissive: { color: m.color, strength: Number(m.emissive) || 4 } };
-  else if (m.wear || m.edges || m.cavity || m.streaks) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5 };
-  else if (m.metal !== undefined || m.rough !== undefined) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}) };
+  const v2 = libV2(m);   // RL1: clearcoat / anisotropy / transmission / ior / sheen from a library entry or a role
+  const worn = m.wear || m.edges || m.cavity || m.streaks || m.grime || m.dust || m.flank || m.scuffs;
+  if (m.emissive) out.material = { emissive: libEmissive(m), ...(typeof m.emissive === 'object' && m.rough !== undefined ? { rough: m.rough } : {}), ...v2 };
+  else if (worn) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5, ...v2 };
+  else if (m.metal !== undefined || m.rough !== undefined || Object.keys(v2).length) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}), ...v2 };
   // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
-  if (m.wear || m.edges || m.cavity || m.streaks) {
-    for (const k of ['wear', 'edges', 'cavity', 'streaks']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+  if (worn) {
+    for (const k of ['wear', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+    if (m.scale !== undefined && !(fin(m.scale) && m.scale > 0 && m.scale <= 50)) throw new Error(`material "${role}": scale must be metres 0..50 (the grime pattern's size; 1.2 = default)`);
     out.wear = { amount: m.wear ?? 0, seed: fin(m.seed) ? m.seed : 1 };
-    for (const k of ['edges', 'cavity', 'streaks']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js)
+    for (const k of ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs', 'scale']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js); RL1: grime, dust, flank, scuffs, scale
   }
   return out;
 }
@@ -632,13 +635,20 @@ export function lineParts(N, view, o = {}) {
   const M = MAP[view], adds = P.filter((p) => p.op === 'add');
   const parts = [], skipped = [];
   const hostOf = (pt) => { let h = null; for (const q of adds) if (inside(pt, q.pts) && !q.holes.some((hh) => inside(pt, hh))) if (!h || q.layer > h.layer || (q.layer === h.layer && q.depth[1] >= h.depth[1])) h = q; return h; };
+  // RL1: contrast 0..1 = panel lines in the host's own paint, darkened by contrast x 0.6 (0.15 = a faint seam on light
+  // paint); a sunk line also gets a floor in that tone at the bottom of its groove. Not given = the line's own material.
+  const contrast = o.contrast === undefined || o.contrast === null ? null : Number(o.contrast);
+  if (contrast !== null && !(contrast >= 0 && contrast <= 1)) throw new Error(`linework contrast must be 0..1 (0.15 = faint seams on light paint), got ${JSON.stringify(o.contrast)}`);
+  const seamOf = (host) => { const f = materialFields(host.material, mats), k = 1 - 0.6 * contrast, c = f.color.match(/^#([0-9a-f]{6})$/i) ? f.color : '#9aa0a8'; return { ...f, color: `#${[1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('')}` }; };
   const emit = (id, loop, material, host, useSink, holes) => {
     const faces = [host.depth[1]];
     if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(host.depth[0]);
     for (const f of faces) {
       const s = f >= 0 ? 1 : -1;
-      if (useSink) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
-      else parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f + s * (lift + th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...materialFields(material, mats), ...(host.group ? { parent: host.group } : {}) });
+      if (useSink) {
+        parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
+        if (contrast !== null) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f - s * (sink - th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...seamOf(host), ...(host.group ? { parent: host.group } : {}) });
+      } else parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f + s * (lift + th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...(contrast !== null ? seamOf(host) : materialFields(material, mats)), ...(host.group ? { parent: host.group } : {}) });
     }
   };
   for (const p of adds) p.gid = `${view === 'side' ? '' : `${view}_`}${p.id}`;

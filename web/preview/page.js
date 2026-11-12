@@ -365,6 +365,11 @@ async function renderEnv(job) {
   let vistaInfo = null;
   /** @type {any} */
   let lampInfo = null;
+  // RL1: a presentation set (floor, backdrop, markings, contact pool) and extra named lights, from their own module
+  /** @type {any} */
+  const stageMod = job.set || job.lights ? await import('@rusticstack/agent-art-three/stage') : null;
+  /** @type {any} */
+  let setInfo = null;
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
@@ -401,15 +406,21 @@ async function renderEnv(job) {
         let vista = null;
         /** F1: the faceted sky (facet_sky) for this environment. @type {any} */
         let facet = null;
+        /** RL1: set and light rig. @type {any} */
+        let set = null;
+        /** @type {any} */
+        let rig = null;
         try {
           const c = box.getCenter(new Vector3()), rad = Math.max(1, diag / 2);
           // one shadow map fitted to the model when it is small enough for crisp shadows; a big scene's shadow follows each camera
           const big = diag > 200;
-          catcher.visible = !!job.catcher && !big;
+          catcher.visible = !!job.catcher && !big && !job.set;
           catcher.scale.set(rad * 8, rad * 8, 1);
           catcher.position.set(c.x, box.min.y - diag * 1e-4, c.z);
           env.apply(scene, r, undefined, { shadowCasters: roots });
-          env.fit(big ? null : job.catcher ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
+          env.fit(big ? null : job.catcher || job.set ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
+          if (stageMod && job.set) { set = stageMod.createSet(job.set, { bounds: box }); scene.add(set.group); setInfo = set.info(); }
+          if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); }
           unwater = addWater(roots, env);
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
@@ -429,6 +440,7 @@ async function renderEnv(job) {
             const reach = vista && persp ? vista.info().reach / 0.85 + box.getCenter(new Vector3()).distanceTo(new Vector3(cam.pos[0], cam.pos[1], cam.pos[2])) : 0;
             place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000, reach) } : cam, W, H);
             if (vista) vista.group.visible = persp;
+            set?.show(persp);   // the set is a perspective backdrop: orthographic views stay transparent
             env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
@@ -447,7 +459,7 @@ async function renderEnv(job) {
             markFrame(r);
             const px = new Uint8Array(W * H * 4);
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
+            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
             out[i] = { rgba: b64(px), drawn };
           }
@@ -457,6 +469,8 @@ async function renderEnv(job) {
           unwater?.();
           vista?.dispose();
           facet?.dispose();
+          set?.dispose();
+          rig?.dispose();
           for (const o of roots) { env.untrack(o); scene.remove(o); }
         }
       }
@@ -474,7 +488,7 @@ async function renderEnv(job) {
   const idleMs = performance.now() - ti;
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
-    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}), ...(lampInfo ? { lamps: lampInfo } : {}),
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}), ...(lampInfo ? { lamps: lampInfo } : {}), ...(setInfo ? { set: setInfo } : {}),
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }
