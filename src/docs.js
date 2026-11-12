@@ -17,6 +17,7 @@ import { DRESSING_SECTION } from './scene/dresshelp.js';
 import { FX3D_SECTION } from './fx3d/help.js';
 import { PLACE_SECTION } from './place/docs.js';
 import { BUILDING_SECTION, INTERIOR_SECTION } from './arch/bdocs.js';
+import { RENDER_LOOK_SECTION } from './preview3/lookhelp.js';
 import { estimateTokens } from './usage.js';
 import { ROUTE_3D, LESS_USED_3D } from './model/help3d.js'; // K2: the one entry path and the less-used option names
 
@@ -644,7 +645,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
 
 PRESENTATION LOOK (look): a beauty shot of a model
 - preview {name, look:"hangar", views:[{yaw:35, pitch:20, perspective:true, fov:30}], size:1200} lights the model the way the target renders do: a dark neutral backdrop, a bright key light with soft shadows on a contact catcher, a fill, a rim light from behind that outlines the form, softbox panels the surfaces reflect (painted metal and glass read), screen-space AO in recesses, bloom on emissives, brighter exposure. No haze, clouds or sun disc.
-- Looks: studio (neutral grey, the default choice for judging form), hangar (darker, cool rim, strong overhead softboxes), dusk (warm low key, blue rim). A look is an env preset: look:"hangar", env:{rim:{intensity:3}, softbox:{intensity:6}} overrides fields on top (same fields as env, plus rim {color, intensity, azimuth, elevation} and softbox {color, intensity}; both also work on the time-of-day presets, off there by default).
+- Looks: studio (neutral grey, the default choice for judging form), hangar (darker, cool rim, strong overhead softboxes), dusk (warm low key, blue rim), showroom and bay (facet-readable, with a set: section render-look). A look is an env preset: look:"hangar", env:{rim:{intensity:3}, softbox:{intensity:6}} overrides fields on top (same fields as env, plus rim {color, intensity, azimuth, elevation} and softbox {color, intensity}; both also work on the time-of-day presets, off there by default).
 - Judge shape and materials with a look, not with the grey orthographic sheet. Orthographic views get no backdrop (transparent).
 - In the game: import { createStudio } from '@rusticstack/agent-art-three/studio'; const studio = createStudio('hangar'); studio.stage(scene, renderer, { models: ship, camera }); const fx = createPostFX({ renderer, scene, camera }); await studio.attach(fx); each frame studio.update(dt, camera); fx.render(); studio.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
@@ -652,6 +653,7 @@ TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp
 TOPICS['3d'] += `\n${FX3D_SECTION}`; // F1 faceted 3D effects, sky, camera look (src/fx3d/help.js)
 TOPICS['3d'] += `\n${PLACE_SECTION}`; // P1 place blueprints (src/place/docs.js)
 TOPICS['3d'] += `\n${BUILDING_SECTION}\n${INTERIOR_SECTION}`; // B1 buildings and interiors (src/arch/bdocs.js)
+TOPICS['3d'] += `\n${RENDER_LOOK_SECTION}`; // RL1 surface and light (src/preview3/lookhelp.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -761,42 +763,43 @@ art_canvas/art_model/art_audio/art_project delete also move the files to the tra
  */
 export const TOPIC_SECTIONS = {
   '3d': [
-    ['basics', '3D MODELS FROM PIXEL ART', 'units, origin, the pixel-style workflow (create, update, info, list, delete, preview, check, budget, export), the three.js preview, transform order, unknown options, the material library, glass'],
+    ['basics', '3D MODELS FROM PIXEL ART', 'units, origin, pixel-style workflow (create, update, info, list, delete, preview, check, budget, export), three.js preview, transform order, unknown options, material library, glass'],
     ['parts', '- floor {', 'every part type and its args: floor wall corner pillar column ledge slab arch vault stairs roof balustrade rubble box wedge inset cylinder cone prism shape loft extrude lathe tube greeble hull truss beam catwalk landing_pad container rock decal bp_decal liner neon sign holo plane bp_shape fog_card god_ray marker light figure_piece rock_scatter ...; less-used options'],
     ['textures', 'TEXTURES:', 'texture / faces / region, world UVs, unwrap (one UV atlas per model), ruins (broken, holes), overlays (grime, moss), CTM, layouts / dioramas'],
-    ['recipes', 'RECIPES:', 'worked examples: gothic arch kit, floor + walls, HD-2D prop, lathed urn, chain, marble CTM, spaceship hull, engine ring, moss'],
+    ['recipes', 'RECIPES:', 'examples: gothic arch kit, floor + walls, HD-2D prop, lathed urn, chain, marble CTM, spaceship hull, engine ring, moss'],
     ['hard-surface', 'HARD-SURFACE DETAIL', 'PBR materials, height + normal maps, greebles, tubes / sweeps, trim sheets, boolean / merge / morphs, shadows'],
     ['rounded-2d', 'ROUNDED 2D INPUT', 'rounded corners and curved runs in shape / loft / revolve / tube profiles: [x,y,r], corner_radius, chamfer, spline, bezier, tolerance; smooth shading across arcs'],
     ['curved-bodies', 'CURVED BODIES', 'loft v2 (sections along a bent spine), hull v2 (presets, camber, asymmetric, branches), ribbon roofs; fuselage, canopy roof, thick wing examples'],
-    ['places', 'SEEING A PLACE', 'preview shots (eye, plan, aerial, walk), fog, sky, 1.8 m scale figure, free cameras: judge a place as a player would'],
-    ['architecture', 'ARCHITECTURE', 'curved architecture in metres: platform (rings, arcs, keels, pylons), canopy_roof, colonnade, arc_beam, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path; ring plaza example'],
-    ['ground', 'GROUND AND WATER', 'paving (grid, runs, herringbone, rings, fan), deck, planter_bed, pool, channel, fountain, water material and applyWater; terrace example'],
+    ['places', 'SEEING A PLACE', 'preview shots (eye, plan, aerial, walk), fog, sky, 1.8 m scale figure, free cameras'],
+    ['architecture', 'ARCHITECTURE', 'curved, in metres: platform (rings, arcs, keels, pylons), canopy_roof, colonnade, arc_beam, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path; ring plaza example'],
+    ['ground', 'GROUND AND WATER', 'paving (grid, runs, herringbone, rings, fan), deck, planter_bed, pool, channel, fountain, water material, applyWater; terrace example'],
     ['render-cost', 'RENDER COST', 'export options: bake_ao, lods, impostor, collision, occluder, stats, cull rooms'],
     ['mesh', 'MESH PROCESSING', 'boolean, remesh (voxel / quad), decimate, cluster_lod, visibility'],
-    ['hard-surface-recipes', 'HARD-SURFACE RECIPES', 'worked examples: hull greebling, corridor module, pipe run, city block with LODs + impostor'],
+    ['hard-surface-recipes', 'HARD-SURFACE RECIPES', 'examples: hull greebling, corridor module, pipe run, city block with LODs + impostor'],
     ['ships', 'SHIPS + STRUCTURES', 'hull {plan, profile, sections, panel_lines, plates}, on_hull placement (bent, preset, asymmetric or branched hulls: curved-bodies)'],
-    ['assemblies', '- Assemblies', 'assembly parts: canopy engine thruster wing landing_gear turret, corridor room door airlock bridge, tank crane silo, market_stall crate barrel terminal ...'],
+    ['assemblies', '- Assemblies', 'canopy engine thruster wing landing_gear turret, corridor room door airlock bridge, tank crane silo, market_stall crate barrel terminal ...'],
     ['ship-kits', '- Templates: create', 'ship templates (fighter dropship hauler capital_ring gunship), kit textures, livery, generate interiors, walk_check, budgets, mood previews'],
     ['ship-parts', 'SHIP PARTS WITH VOLUME', 'ship_wing (airfoil, sweep, dihedral, tips, control surfaces), ship_fin, ship_engine (nacelle on a mount), ship_canopy (framed glazing, cockpit), gear_set (level stance); anchors at:{anchor}; livery roles + value rule; surface clean'],
-    ['forms', 'FORM DESIGN', 'any hard-surface form from a big idea: facet (station outlines, plate layers, edge frames), plate, cuts, paint_zones; the 7-step procedure'],
+    ['forms', 'FORM DESIGN', 'hard-surface forms from a big idea: facet (station outlines, plate layers, edge frames), plate, cuts, paint_zones; 7-step procedure'],
     ['hulls', 'HULLS FROM BLUEPRINTS', 'build_hull from top / side / front paths (faceted, smooth sections with creases, blended skins, facets), shade, sections, compare (IoU vs drawing or image), sculpt'],
     ['blueprint', 'BLUEPRINT (', 'draw first: blueprint (paths per view in metres, layers, depth, bevel, cut, line, groups, sheet, review, expand, from_image trace), build_layers, linework, volumes, stamps, decals, wear'],
     ['sheet', 'DESIGN SHEETS', 'views from any camera (rooms from inside, sections, details), underlays, painted shading and brushes, review / compare against the paint, patch'],
     ['rigs', 'RIGS & CLIPS', 'rigid-part rigs: named parts, sockets, pose, animate clips, fp_arms / fp_rifle / fp_pistol templates, first-person weapon example'],
-    ['sprites', 'PRE-RENDERED SPRITES', 'render a model to pixel sprites (angles, sweeps, socket anchors), arms holding a gun (hold), pre-rendered FP weapon example'],
-    ['skinning', 'SKINNING', 'skeletal skinning: skeleton, skin weights, bone pose / animate, retarget, glTF skin export (roblox profile)'],
+    ['sprites', 'PRE-RENDERED SPRITES', 'a model to pixel sprites (angles, sweeps, socket anchors), arms holding a gun (hold), FP weapon example'],
+    ['skinning', 'SKINNING', 'skeleton, skin weights, bone pose / animate, retarget, glTF skin export (roblox profile)'],
     ['figures', 'FIGURES FROM TURNAROUND SHEETS', 'characters and creatures from front + side: joint markers, limbs, masses, hands, feet, shells, worn plates; figure = body + skeleton + skin; pose from a drawn key pose, IK, grips'],
     ['smooth', 'SMOOTH STYLE', 'style:"smooth": metres, texel_density, asset classes and triangle budgets, extrude / lathe px_size, linear mipmapped textures, filter:"nearest", mixing styles'],
     ['normals', 'NORMALS AND BEVELS', 'smooth normal pass (crease, normals smooth | face_weighted | flat | source) and bevel {width, segments} | "auto" on box, cylinder, shape, loft, tube, wing_panel'],
-    ['project-style', 'PROJECT STYLE', 'one look per project: presets, colour roles ("@base"), liveries, bevel and budgets per class, the style brief for subagents, set review'],
+    ['project-style', 'PROJECT STYLE', 'one look per project: presets, colour roles ("@base"), liveries, bevel and budgets per class, style brief for subagents, set review'],
     ['plants', 'PLANTS', 'tree (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: seeds, variants, detail levels, palettes, wind; garden example'],
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk"|"times": sky, sun shadows, haze, clouds, bloom, presets, stored environment, scene.vista; look:"studio"|"hangar"|"dusk" shots'],
-    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
-    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; 11 dressing archetypes; holograms and petals in three.js'],
+    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a smooth prop from slots and style languages, constraints, seeds, siblings'],
+    ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms on a place in one call; 11 archetypes; holograms and petals in three.js'],
     ['fx3d', 'FX AND ATMOSPHERE (3D', 'fx part (smoke, explosion, exhaust, streaks, muzzle flash, sparks, tracers, shield ripple, debris), fx_time, facet_sky, post (grade, vignette, dof, shafts, streaks); three.js fx / particles'],
     ['place', 'PLACE BLUEPRINTS', 'top-down plan zones (levels, ramps, stairs, walls, railings, planters, water, walks, buildings, relief, markings), points, elevations, checks, build_place, compare plan; parts terrace, fence, relief, marking, drawn_tree, foliage, branching, rock_stack, tufts'],
     ['building', 'BUILDINGS FROM DRAWINGS', 'footprints + facade elevations: tiers (setbacks, cantilevers, terraces), facades from stamps and repeat, windows, roofs (flat, gable, hip, shell, dome), columns, far lod'],
-    ['interior', 'INTERIORS FROM DRAWINGS', 'rooms from a plan: shell, doors and windows, wall panels, ribs, trims, floor relief, ceiling, lights, haze, light shafts, cockpit and console kit (seat, stick, throttle, pedals, console, screens, buttons, switches, holo), seat eye camera']],
+    ['interior', 'INTERIORS FROM DRAWINGS', 'rooms from a plan: shell, doors, windows, wall panels, ribs, trims, floor relief, ceiling, lights, haze, shafts, cockpit kit (seat, stick, throttle, pedals, console, screens, buttons, switches, holo), seat eye camera'],
+    ['render-look', 'RENDER LOOK (surface and light)', 'looks showroom / bay, set, light rig, reflective materials, grime, seams, facet_tone, match a reference look, glb presentation']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],

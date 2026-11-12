@@ -24,6 +24,8 @@ import { groupFacts } from '../atlascount.js';
 import { NON_WALK_TOP } from '../scene/geom.js';
 import { sharePaveStrips } from '../ground/share.js';
 import { wrapMesh, wrapFrame } from '../arch/wrap.js';
+import { normFacetTone, applyFacetTone } from './facettone.js';
+import { checkPresentation } from '../preview3/stage.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -60,6 +62,10 @@ export function buildModel(def0, ctx) {
     if (out.mesh.triangles !== before) out.bevels.notes = [...(out.bevels.notes || []), `bevel:"auto" segments capped at ${cap}: ${before} triangles were over the ${classSpec(def).name} budget (${hi}); now ${out.mesh.triangles}`];
   }
   if (scene && !ctx.nested && scene.markers.length) out.markers = [...(out.markers || []), ...scene.markers.map((k) => ({ ...k, pos: k.pos.map((v, q) => v + out.shift[q]) }))];
+  // RL1: facet_tone = per-facet value variation in vertex colour (the hand-shaded facet look), on the finished mesh
+  const tone = !ctx.nested ? normFacetTone(def0.facet_tone) : null;
+  if (!ctx.nested && def0.presentation) checkPresentation(def0.presentation);   // RL1: look / set / light for the preview and the glb extras
+  if (tone) out.facetTone = applyFacetTone(out.mesh, tone);
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
 }

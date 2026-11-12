@@ -9,7 +9,8 @@ import { reviewBlueprint as reviewBp } from './model/bpreview.js';
 import { depthData, depthReview } from './model/bpsection.js';
 import { perspectiveOutlines } from './model/bpperspective.js';
 import { expandProposals, acceptProposals, proposeMasses } from './model/bpexpand.js';
-import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS } from './model/blueprint.js';
+import { normBlueprint, validate, layerParts, lineParts, sheetImage, traceImage, VIEWS, materialFields } from './model/blueprint.js';
+import { describeFields } from './model/matlib.js';
 import { drawFigureOverlay, figureViewPoints } from './figureops.js';
 import { FIGURE_MATERIALS } from './model/figure.js';
 import { withPlan, planSheets } from './place/ops.js';
@@ -63,6 +64,17 @@ function layeringReply(N, views) {
   const L = depthData(N, 'side').layering;
   const flat = L.regions > 0 && (L.flat_regions > L.regions / 2 || L.planes_avg < 1.6);
   return { depth: { planes_avg: L.planes_avg, flat_regions: `${L.flat_regions}/${L.regions}`, ...(flat ? { flat: 'most of the side shows one depth plane: give parts sections, a wrap, x spans at different depths or steps (blueprint {name, review:"depth"})' } : {}) } };
+}
+/**
+ * RL1: what each material role of the built paths applied (colour, metal, rough, clearcoat ..., wear keys), so the
+ * author sees that a library material and its wear took effect: {materials:{<role>:"<summary>"}}.
+ */
+function materialsApplied(N, views, mats) {
+  const roles = new Set();
+  for (const v of views) for (const p of [].concat(N.views?.[v]?.paths ?? N.views?.[v] ?? [])) if (p.op !== 'line' && p.material) roles.add(p.material);
+  const out = {};
+  for (const role of [...roles].slice(0, 16)) { try { out[role] = describeFields(materialFields(role, mats)); } catch { /* reported by the build */ } }
+  return Object.keys(out).length ? { materials: out } : {};
 }
 const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
@@ -163,7 +175,7 @@ export const BLUEPRINT_OPS = {
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
-    return { model: a.name, built: counts, parts: made.length, ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {
@@ -171,7 +183,7 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet: blueprint {name, blueprint} first`);
     const N = normBlueprint(def.blueprint);
     const v = a.view ?? 'side';
-    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
+    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, contrast: a.contrast, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step

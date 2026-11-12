@@ -1,0 +1,60 @@
+// art_model preview options of package RL1 (pure, unit-tested): set (what the model stands on or in front of: a hangar
+// floor, a seamless studio backdrop, a landing pad, nothing) and light (extra named lights: a kicker, a bounce, warm
+// pools inside a cockpit). Drawn by packages/three/src/stage.js on the page; ./stagepresets.js is a byte-identical copy
+// of packages/three/src/stagepresets.js (test/rl1-look.test.js keeps them equal). A model's stored
+// presentation {look, set, light} is the preview default and is written to the exported glb (asset extras).
+import { resolveSet, resolveLights, resolvePresentation, LOOK_STAGES, SET_KINDS } from './stagepresets.js';
+import { LOOK_NAMES } from './envpresets.js';
+
+export { SET_KINDS, LOOK_STAGES };
+
+/** The look a set brings when the call names no look or env. */
+const SET_LOOK = { hangar_floor: 'bay', pad: 'bay', studio: 'showroom', void: 'showroom' };
+
+/**
+ * Fill set / light from the look's stage and from the model's stored presentation, and check them. Runs before
+ * withLook (it needs the look name). def = the model definition (its presentation is the default).
+ * -> the args with set / light resolved (or absent), and look added when a set needs one.
+ */
+export function withStage(a = {}, def = null) {
+  const pres = def && def.presentation ? checkPresentation(def.presentation) : null;
+  const none = (k) => a[k] === undefined;
+  let out = a;
+  if (pres && none('look') && none('env') && none('set') && none('light')) {
+    out = { ...a, ...(pres.look !== undefined ? { look: pres.look } : {}), ...(pres.env !== undefined ? { env: pres.env } : {}), ...(pres.set ? { set: pres.set } : {}), ...(pres.light ? { light: pres.light } : {}) };
+  }
+  const stage = typeof out.look === 'string' ? LOOK_STAGES[out.look] : null;
+  if (stage && out.set === undefined && stage.set) out = { ...out, set: stage.set };
+  if (stage && out.light === undefined && stage.light) out = { ...out, light: stage.light };
+  if (out.set === undefined && out.light === undefined) return out;
+  const set = resolveSet(out.set), lights = resolveLights(out.light);
+  const next = { ...out };
+  if (set) next.set = set; else delete next.set;
+  if (lights.length) next.light = lights; else delete next.light;
+  // a set or rig is drawn with a look: the set's look when the call gives neither look nor env
+  if ((set || lights.length) && next.look === undefined && (next.env === undefined || next.env === null)) next.look = set ? SET_LOOK[set.kind] : 'showroom';
+  return next;
+}
+
+/** model.presentation {look?, env?, set?, light?}: checked (look against the look names). */
+export function checkPresentation(p) {
+  const r = resolvePresentation(p);
+  if (r && r.look !== undefined && !LOOK_NAMES.includes(r.look)) throw new Error(`presentation.look must be one of ${LOOK_NAMES.join(', ')}, got ${JSON.stringify(r.look)}`);
+  return r;
+}
+
+/** The page job fields: {set, lights} when asked. */
+export function stageJob(a = {}) {
+  return { ...(a.set ? { set: a.set } : {}), ...(a.light && a.light.length ? { lights: a.light } : {}) };
+}
+
+/** Reply fields: what set and lights were drawn (from the page's info when it came back). */
+export function stageReply(a = {}, info = null) {
+  const out = {};
+  if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
+  if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}`).join('; ');
+  return out;
+}
+
+/** The note when set / light reach the software preview. */
+export const stageSoftwareNote = 'set and light are drawn by the three.js preview only (renderer:"three" with a browser); the software image has neither';

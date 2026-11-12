@@ -57,6 +57,11 @@ import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
+import { withStage, stageSoftwareNote, checkPresentation } from './preview3/stage.js';
+import { normFacetTone, applyFacetTone } from './model/facettone.js';
+import { matchPreview } from './preview3/lookmatch.js';
+import { resolveEnvironment } from './preview3/envpresets.js';
+import { loadImage } from './hud/io.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError, variantCount } from './plants/plants.js';
 
@@ -624,7 +629,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -1199,11 +1204,14 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a0, source) {
-    const a = withFxPreview(withLook(a0));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
-    const def = withFxTime(freshDef(this, getModel(this, a.name), source), a.fx_time);
+    if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
+    const stored = getModel(this, a0.name);
+    // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
+    const a = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const def = withFxTime(freshDef(this, stored, source), a.fx_time);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
-    if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note
+    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}) }; }   // env (E6) on the software preview: its nearest mood, with a note
     return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
@@ -1493,6 +1501,26 @@ export function modelDefs(engine) {
 }
 provideModelDefs(modelDefs); provideModelBuild((engine, def) => build(engine, def)); // DS1: design sheets render the built model; blueprintops.js / figureops.js read the store through src/modelstore.js (X5)
 
+/**
+ * preview {match:"<reference.png>", ...} (RL1 E): render the current look, estimate the reference's look (key light,
+ * colour, exposure, contrast, backdrop, bloom), render again with it; the image is reference | before | after, the
+ * reply carries the settings to keep and both measured differences.
+ */
+async function matchLook(engine, a0, source) {
+  const a1 = a0.look === undefined && (a0.env === undefined || a0.env === null) ? { ...a0, look: 'showroom' } : a0;
+  const ref = loadImage(engine, a0.match, 'match');
+  const stored = getModel(engine, a1.name);
+  const a = withFxPreview(withLook(withStage({ ...a1, match: undefined }, stored)));
+  const def = withFxTime(freshDef(engine, stored, source), a.fx_time);
+  const base = resolveEnvironment(a.env && typeof a.env === 'object' && !Array.isArray(a.env) ? a.env : a.env ?? 'studio');
+  const r = await matchPreview(a, (args) => threePreview(engine, def, args, THREE_HELPERS), () => ref, base);
+  const W = r.before.width, H = r.before.height, refImg = { width: W, height: H, data: resampleRef(r.ref, W, H) };
+  const sheet = packImages([{ img: refImg, label: 'reference' }, { img: r.before, label: 'before' }, { img: r.afterImg, label: 'after (matched)' }], { labels: true, checker: false, columns: 3 });
+  const { image: _i, views: _v, ...rest } = r.after;
+  return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: r.look_match, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
+}
+const resampleRef = (img, w, h) => { const out = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / w)), sy = Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / h)); out.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4); out[(y * w + x) * 4 + 3] = 255; } return out; };
+
 /** Small game-camera thumbnail (PNG Buffer) of a model definition, for the UI. */
 export function modelThumbnail(engine, def, size = 128) {
   return previewImage(engine, def, { views: ['game'], size }).image;
@@ -1542,6 +1570,9 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     // rig: one node (own mesh, local TRS) per named part, sockets as empty nodes, clips as animations
     const rs = rigScene(def, info, { sockets: socketMode(args, def) });
     ({ meshes, nodes, animations } = rs);
+    // RL1: facet_tone on each rig node's mesh (the node meshes are split from the parts, without the built mesh's tone)
+    const tone = normFacetTone(def0.facet_tone);
+    if (tone) meshes = meshes.map((m) => { const groups = [...m.groups]; applyFacetTone({ groups: new Map(groups.map((g, i) => [i, g])) }, tone); return { ...m, groups }; });
     rigIndex = rs.index;
     rigClips = rs.clips;
     socketNames = rs.socketNames;
@@ -1633,6 +1664,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const windPrims = args.wind ? windAttributes(meshes) : 0;
   if (args.wind) kitResult.wind = windPrims ? { primitives: windPrims, attribute: '_WIND [sway weight 0 base..1 top, flutter 0 trunk..1 foliage]', runtime: 'packages/three applyWind(scene)' } : 'no plant materials in this export: nothing written';
   if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
+  // RL1: the presentation (look, set, light) rides in asset.extras: packages/three createStudio + createSet + createLightRig rebuild it
+  if (def0.presentation) extras = { ...(extras || {}), presentation: checkPresentation(def0.presentation) };
   const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, ...(atlas ? atlasPalette(engine, def0) : {}), name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;

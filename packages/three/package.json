@@ -115,6 +115,14 @@
       "types": "./types/skyfacets.d.ts",
       "default": "./src/skyfacets.js"
     },
+    "./stage": {
+      "types": "./types/stage.d.ts",
+      "default": "./src/stage.js"
+    },
+    "./stagepresets": {
+      "types": "./types/stagepresets.d.ts",
+      "default": "./src/stagepresets.js"
+    },
     "./grade": {
       "types": "./types/grade.d.ts",
       "default": "./src/grade.js"

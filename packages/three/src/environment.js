@@ -213,6 +213,13 @@ function softboxes(p) {
   const base = new Color().set(p.softbox.color);
   // [azimuth offset from the key, elevation, width, height, strength]
   const layout = [[0, 62, 0.9, 0.55, 1], [-95, 18, 0.16, 0.8, 0.55], [95, 18, 0.16, 0.8, 0.55], [180, 6, 1.1, 0.12, 0.3]];
+  // RL1: softbox.panels adds that many smaller panels around the dome (golden-angle azimuths, a fixed elevation and
+  // strength pattern): flat facets facing different ways then reflect different values. 0 / absent = the four above only.
+  const n = Math.max(0, Math.min(24, Math.round(p.softbox?.panels ?? 0)));
+  for (let i = 0; i < n; i++) {
+    const h = (i * 0.6180339887) % 1, g = (i * 0.7548776662 + 0.31) % 1;
+    layout.push([(i * 137.508) % 360, 8 + 70 * g, 0.12 + 0.3 * h, 0.08 + 0.25 * (1 - h), 0.2 + 0.8 * ((i * 0.5698402910 + 0.17) % 1)]);
+  }
   return layout.map(([da, el, w, h, f]) => {
     const mat = new MeshBasicMaterial({ color: base.clone().multiplyScalar(k * f), side: DoubleSide, toneMapped: false, depthTest: false, depthWrite: false });
     const mesh = new Mesh(new PlaneGeometry(w, h), mat);
@@ -396,7 +403,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
     rim.target.position.set(0, 0, 0);
     rim.updateMatrixWorld(); rim.target.updateMatrixWorld();
     // the softboxes live in the IBL: a change re-filters it on the next apply()
-    const sb = `${p.softbox.intensity}|${p.softbox.color}|${p.sun.azimuth}|${p.sun.elevation}`;
+    const sb = `${p.softbox.intensity}|${p.softbox.color}|${p.sun.azimuth}|${p.sun.elevation}|${p.softbox.panels ?? 0}`;
     if (sb !== softboxSig) { if (softboxSig !== null) envDirty = true; softboxSig = sb; }
     // haze
     fog.color.set(p.haze.color);

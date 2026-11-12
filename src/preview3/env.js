@@ -118,7 +118,7 @@ export function envSoftwareArgs(a, env, ppm) {
   return {
     ...rest,
     sky: a.sky ?? { top: p.sky.zenith, horizon: p.sky.horizon, ground: p.sky.ground },
-    fog: a.fog ?? { color: p.haze.color, density: p.haze.density / ppm },
+    ...(a.fog !== undefined || p.haze.density > 0 ? { fog: a.fog ?? { color: p.haze.color, density: p.haze.density / ppm } } : {}),   // RL1: a look has no haze (density 0): no fog, not an error
     mood: a.mood ?? mood,
   };
 }

@@ -31,10 +31,11 @@
  *   camera (or the fitted bounds), PCF softness in texels.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
- * @property {{ color: string, intensity: number }} softbox Studio light panels seen only in reflections (the IBL): a
- *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
+ * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
+ *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
  */
-/** @typedef {'studio' | 'hangar' | 'dusk'} LookName */
+/** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 
 /** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
 export const ENV_PRESETS = {
@@ -111,7 +112,7 @@ export const ENV_NAMES = /** @type {readonly EnvName[]} */ (Object.keys(ENV_PRES
 /** The fields the time-of-day presets leave off (rim light and softboxes: off). */
 const EXTRA_DEFAULTS = {
   rim: { color: '#ffffff', intensity: 0, azimuth: 215, elevation: 25 },
-  softbox: { color: '#ffffff', intensity: 0 },
+  softbox: { color: '#ffffff', intensity: 0, panels: 0 },
 };
 
 /**
@@ -166,6 +167,39 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 60, softness: 3 },
     rim: { color: '#9fb4ff', intensity: 2.4, azimuth: 70, elevation: 22 },
     softbox: { color: '#ffd9c0', intensity: 2.5 },
+  },
+  // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
+  // ACES tone mapping at a lower exposure keeps a white painted hull below clipping. showroom = a weapon or prop on a
+  // dark seamless backdrop (preview default set "studio"); bay = a vehicle on a dark hangar floor (default set "hangar_floor").
+  showroom: {
+    sky: { zenith: '#16181b', horizon: '#2b2e33', ground: '#1c1e21' },
+    sun: { azimuth: 320, elevation: 38, color: '#fff3e4', intensity: 3.0, size: 0, glow: 0 },
+    ambient: { sky: '#b9c6d8', ground: '#2a2724', intensity: 0.18 },
+    ibl: 0.4,
+    haze: { color: '#2b2e33', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
+    clouds: { coverage: 0, color: '#ffffff', shade: '#ffffff', opacity: 0, speed: 0, scale: 1, layers: 0 },
+    cloud_sea: { on: false, height: -60, color: '#2b2e33', shade: '#1c1e21', coverage: 0, scale: 1, speed: 0, radius: 2500 },
+    stars: 0, exposure: 0.95, tone: 'aces',
+    bloom: { strength: 0.35, radius: 0.15, threshold: 3.5 },
+    emissive: 1.6,
+    shadow: { on: true, distance: 60, softness: 4 },
+    rim: { color: '#cfdcff', intensity: 2.8, azimuth: 160, elevation: 30 },
+    softbox: { color: '#ffffff', intensity: 1.8, panels: 10 },
+  },
+  bay: {
+    sky: { zenith: '#0d0f12', horizon: '#23272d', ground: '#15171a' },
+    sun: { azimuth: 25, elevation: 52, color: '#fff1df', intensity: 3.4, size: 0, glow: 0 },
+    ambient: { sky: '#a9bad3', ground: '#2b2a29', intensity: 0.18 },
+    ibl: 0.4,
+    haze: { color: '#23272d', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
+    clouds: { coverage: 0, color: '#ffffff', shade: '#ffffff', opacity: 0, speed: 0, scale: 1, layers: 0 },
+    cloud_sea: { on: false, height: -60, color: '#23272d', shade: '#15171a', coverage: 0, scale: 1, speed: 0, radius: 2500 },
+    stars: 0, exposure: 0.9, tone: 'aces',
+    bloom: { strength: 0.4, radius: 0.15, threshold: 3.5 },
+    emissive: 1.8,
+    shadow: { on: true, distance: 80, softness: 5 },
+    rim: { color: '#9fc0ff', intensity: 3.0, azimuth: 205, elevation: 18 },
+    softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14 },
   },
 };
 /** The look names, for pickers and error messages. */
