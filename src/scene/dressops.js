@@ -58,14 +58,17 @@ export function dressOps(I) {
       }
       if (!add.length) return { model: a.name, set, added: 0, notes: plan.notes, ...(fails.length ? { design_failed: fails.slice(0, 3) } : {}), next: 'nothing fitted: the place has no free flat floor off its paths (art_asset critique {name} shows the plan)' };
       this.run('model_update', { name: a.name, add });
+      const placedNames = new Set(add.flatMap((g) => g.parts.map((p) => p.name)));
       // 4. what art_model check flags among the added pieces goes (two rounds)
       let removed = 0;
       for (let round = 0; round < 2; round++) {
         const c = this.run('model_check', { name: a.name });
         const flagged = new Set();
         const mine = (n) => typeof n === 'string' && Object.keys(names).some((g) => n.startsWith(`${g}_`));
-        for (const x of c.issues || []) for (const n of [x.a, x.b, x.name, ...(x.names || [])]) if (mine(n)) flagged.add(n);
+        // (an issue may list several names in one string: "a, b, .. (13)"; only names this edit placed and that are still there go)
+        for (const x of c.issues || []) for (const v of [x.a, x.b, x.name, ...(x.names || [])]) for (const n of String(v ?? '').split(/,\s*/).map((s) => s.replace(/ \(.*$/, '').trim())) if (placedNames.has(n) && mine(n)) flagged.add(n);
         if (!flagged.size) break;
+        for (const n of flagged) placedNames.delete(n);
         this.run('model_update', { name: a.name, remove: [...flagged] });
         removed += flagged.size;
       }

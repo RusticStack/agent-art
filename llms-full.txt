@@ -557,10 +557,10 @@ Parameters:
 
 ### art_asset
 
-On art_model models: critique {name} = geometry score + issues, each with a fix (a scene: art_help places); allow {name, floating} = parts meant to float; design {archetype, choices, seed}. art_help {topic:"asset"}.
+On art_model models: critique {name} = geometry score + issues, each with a fix (a scene: art_help places); allow {name, floating} = parts meant to float; design {archetype, choices, seed}; dress {set}. art_help {topic:"asset"}.
 
 Parameters:
-- action (string, required): one of critique | allow | options | design | vary
+- action (string, required): one of critique | allow | options | design | vary | dress
 - name (string): art_model model
 - checks (array of string): check ids
 - full (boolean): all issues
@@ -576,6 +576,7 @@ Parameters:
 - archetype (string)
 - choices (object)
 - seed (integer)
+- set (string)
 
 ### art_audio
 
@@ -1570,6 +1571,18 @@ Example, 4 calls (a scanner family):
   art_asset {action:"vary", name:"scanner", keep:["language","grip"], count:3}
 Then art_model {action:"preview", name:"scanner", renderer:"three"} to look, art_asset {action:"critique", name} after bigger edits.
 New archetypes (code, src/archetype/families): defineArchetype validates the whole definition and builds its example; testFamily(engine, id, {seeds, classes}) in src/archetype/testkit.js designs it over seeds x languages and critiques every class.
+SET DRESSING (lamps, benches, signs, kiosks, holograms: a place that looks lived in)
+Dress a plaza in 3 calls:
+  1. art_asset {action:"dress", name:"<scene>", set:"plaza"}: designs the pieces it needs (models <set>_lamp, <set>_bench, <set>_totem ...; reused on the next call) and places them in ONE update: lamps along the walks spaced by their height, benches between them facing the walk or the landmark, a bin by every other bench, a totem and two bollard lights at each entrance, a kiosk by the main entrance, a hologram near the focal point, parasols in the biggest bare stretch. Never on a path, in a doorway, under a roof or on a step; art_model check runs after and anything it flags is taken out. Reply: what was added, the critique score before -> after, the group names.
+  2. One piece of your own: art_asset {action:"design", name:"plaza_bench", archetype:"bench", choices:{type:"curved", language:"sleek"}, replace:true} (same name: every placement updates), or add a model by hand.
+  3. art_asset {action:"critique", name:"<scene>"}; look with art_model preview {name, env:"pink_dusk", shots:["eye","aerial"]}.
+Sets: plaza, street, avenue, market, terrace, landing, garden (default: scene.intent, else plaza). Extras: seed, language (angular|rounded|industrial|sleek; default per set, or the project's), prefix (model names), project, replace:true (design the pieces again).
+Edit by group: art_model update {name, set:{"plaza_lamps":{..}}} moves or swaps all lamps; remove:["plaza_benches_3"] one piece.
+Archetypes (art_asset options lists slots and numbers; each has type plus free slots, metres, the 1.8 m figure's scale):
+  bench (straight, curved, backless, planter_end, lounge, seat_wall) | street_lamp (single_arm, double_arm, arc, post_top, catenary) | path_light (bollard, mushroom, uplight, wall, strip) | wayfinding (totem, hanging, plaque, blade, board) | kiosk (info, vending, shop_front, terminal) | barrier (bollard, planter, queue_rail, glass_infill) | utility (bin, recycling, service_post, vent, hatch) | shelter (canopy, pergola, parasol) | decor (sculpture, banner_mast, flag, data_pillar) | pad_kit (pad_light, marking, crate, cart, chocks, pad_barrier) | hologram (panel, ad_column, projector, ticker, waypoint).
+Lights carry the emissive role (night presets make them glow) and an art_model light part. Every design records its kind (archetype.dress: seating, light, sign, kiosk, barrier, utility, shelter, decor, landing, hologram).
+Holograms: material {emissive:{strength, holo:{content:"glyphs"|"bars"|"rings"|"map"|"arrow"|"ticker", seed, scroll, flicker, billboard}}} with opacity < 1 on any part. In three.js: import { applyHolograms } from '@rusticstack/agent-art-three/holo'; const holo = applyHolograms(scene); each frame holo.update(t, camera); holo.dispose() puts the materials back.
+Falling petals / leaves: scene.leaves:true | {kind:"auto"|"petals"|"leaves", density:0..3, tier:"low"|"medium"|"high", wind:0..3} (exported in the manifest; preview env draws them). In three.js: import { createLeaves } from '@rusticstack/agent-art-three/leaves'; const leaves = createLeaves(scene, place.meta.scene?.leaves); each frame leaves.update(t).
 
 ### Topic: materials
 
@@ -1875,7 +1888,7 @@ Roblox: ParticleEmitter.Texture = the sheet (or <id>_straight.png for premultipl
 ### Topic: asset
 
 ASSET (art_asset): the high-level 3D workflow on art_model models.
-Actions: critique, allow, options, design, vary.
+Actions: critique, allow, options, design, vary, dress.
 critique {name, checks?:[ids], full?, offset?, part?, style?:"pixel"|"smooth", class?, max_triangles?, budget_ms?}: geometry review of an art_model model (built without its UV atlas). Defaults: every check, the top issues per check, style = the model's, class = the model's, max_triangles 400000 per check, budget_ms 8000.
 UNITS: lengths in the reply and fix calls are in the model's own unit, named: px for pixel models (scale px per metre, 32 by default), metres for style:"smooth" models. Tolerances are in metres: a model and its smooth twin get the same issues and fixes.
 Reply: {model, style, class, thresholds, score 1-100|null, verdict pass|needs_work|fail|incomplete|not_scored, issues:[{id, severity error|warning|info, part?|parts?, copy?|copies?, where?, measure, message, fix, fix_kind, apply?, verified?:{score_after, issues_after}, similar?:{count, parts}}], more?:{<check>: after this page}, offset?, progress:{<check>: {issues, amount}}, metrics, checked, skipped, incomplete?, next}.
@@ -1895,6 +1908,7 @@ PAGES: one ordered list of issue lines (alike issues grouped: x37 similar); a pa
 LOOP: critique, apply the first command, critique again (next shows progress per check); stop at advice.
 allow {name, floating:["orb"]|null} (floating on purpose) or {name, kinds:["accent_missing"]|null} (style kinds kept): kept on the model (critique:{allow}); critique reports them as info "allowed by the author", no penalty; null clears.
 options / design / vary: models from archetypes (art_help {topic:"3d", section:"design"}).
+dress {set}: 3d dressing
 
 ### Topic: fp
 

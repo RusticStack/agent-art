@@ -16,5 +16,5 @@ export default {
     replace: { type: 'boolean' },
   },
   required: ['name'],
-  help: 'dress {name, set:"plaza"|"street"|"avenue"|"market"|"terrace"|"landing"|"garden"}: lamps, benches, bins, signs, kiosks and more placed on a scene in one edit (art_help {topic:"3d", section:"dressing"}).',
+  help: 'dress {set}: 3d dressing', // (the asset topic is near its 6000-char cap: the recipe is art_help {topic:"3d", section:"dressing"})
 };
