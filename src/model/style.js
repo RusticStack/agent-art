@@ -591,7 +591,7 @@ export const SETTING_NOT_LENGTH = {
   'skeleton.offset': ['rot', 'scale'],
   'skeleton.clip': ['duration', 'loop', 'ease', 'close_ease', 'events', 'fps', 'retarget'],
   'skeleton.key': ['t', 'ease', 'pose', 'morphs'],
-  'skeleton.key.ik': ['weight', 'pole', 'bone'],
+  'skeleton.key.ik': ['weight', 'pole', 'bone', 'q'],
   'skeleton.plant': ['chains'],
   'skeleton.cable': ['bones', 'chain', 'id', 'sides', 'texture', 'curve', 'segments'],
   skin: ['method', 'parts', 'rigid', 'smooth', 'falloff', 'exclude', 'subdivide', 'heat'], // falloff: an exponent

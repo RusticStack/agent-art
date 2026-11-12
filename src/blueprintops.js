@@ -190,10 +190,28 @@ export const BLUEPRINT_OPS = {
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...(r.wrapped ? { wrapped_as_decals: r.wrapped.slice(0, 10), wrapped_why: 'a raised line on a round or shaped part is laid as a decal that bends with its face (a flat strip would stand off it); sink:true cuts it in instead' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
   },
 };
+/**
+ * K3 (C8): the sheet's views with a back panel: the front view without the folded back paths, and a back view (seen
+ * from behind: u = -x) = a figure's body outlines mirrored + the paths drawn in views.back.
+ */
+function sheetViews(N, bp) {
+  const ids = N.backIds ?? new Set();
+  const views = { ...N.views };
+  if (views.front) { const f = views.front.filter((p) => !ids.has(p.id)); if (f.length) views.front = f; else delete views.front; }
+  if (N.back || bp.figure) {
+    const raw = (Array.isArray(bp.views?.front) ? bp.views.front : bp.views?.front?.paths) ?? [];
+    const worn = new Set(raw.filter((p) => p && typeof p.on === 'string').map((p) => p.id));
+    const mx = (L) => L.map(([x, y]) => [-x, y]).reverse();
+    const body = bp.figure ? (views.front ?? []).filter((p) => !worn.has(p.id) && p.op === 'add').map((p) => ({ ...p, pts: mx(p.pts), holes: p.holes.map(mx) })) : [];
+    const back = [...body, ...(N.back ?? [])];
+    if (back.length || bp.figure) views.back = back;
+  }
+  return { ...N, views };
+}
 function sheetReply(engine, name, bp, a) {
   // DS1: a design sheet (blueprint.sheet, or sheet:{..} on the call): free cameras, concept paint, underlays
   if (bp.sheet !== undefined || (a.sheet && typeof a.sheet === 'object')) return designReply(engine, name, bp, a);
-  const N = normBlueprint(bp);
+  const N = sheetViews(normBlueprint(bp), bp);
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
   // DS1: the views share one scale (a narrow front view is no longer blown up to the full width)
   const size = a.size ?? 1024, ext = (v) => { const us = N.views[v].flatMap((p) => p.pts.map((q) => q[0])); return Math.max(1e-6, Math.max(...us) - Math.min(...us)); };

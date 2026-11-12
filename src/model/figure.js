@@ -16,6 +16,7 @@ import { MATERIALS as BP_MATERIALS } from './blueprint.js';
 import { wornPlate, isBevelPlate, lameMeshes } from './armor.js';
 import { applySkinDetail } from './skindetail.js';
 import { pathDepth } from './bpread.js';
+import { foldBack, backMarker } from './backview.js';
 
 const K = UNITS_PER_METRE;
 const NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -49,6 +50,7 @@ const vec3 = (v, where) => {
 /** 3D position of a joint marker: x from front (or top), y from front (or side), z from side (or top). */
 export function markerPos(j, where, fallback = null) {
   if (Array.isArray(j)) return vec3(j, where);
+  j = backMarker(j); // K3 (C8): back:[u, y] seen from behind
   if (!j || typeof j !== 'object') throw new Error(`${where} must be {front?:[x,y], side?:[z,y], top?:[z,x]} or [x,y,z]`);
   const f = j.front !== undefined ? vec2(j.front, `${where}.front`) : null, s = j.side !== undefined ? vec2(j.side, `${where}.side`) : null, t = j.top !== undefined ? vec2(j.top, `${where}.top`) : null;
   if (!f && !s && !t && !fallback) throw new Error(`${where} needs front:[x,y] and/or side:[z,y] (top:[z,x]): where the joint is drawn`);
@@ -66,6 +68,7 @@ export function markerPos(j, where, fallback = null) {
  * (with the fix); soft issues go to problems.
  */
 export function normFigure(bp) {
+  bp = foldBack(bp).bp; // K3 (C8): worn / carved paths drawn in views.back land on the back of the piece
   const F = bp && bp.figure;
   if (!F || typeof F !== 'object') throw new Error('blueprint has no figure: add figure:{joints:{<name>:{parent?, front:[x,y], side:[z,y]}}, limbs:[{id, chain:[joints]}], masses:[{id, bone}], hands?, feet?} (art_help {topic:"3d", section:"figures"})');
   const mirror = F.mirror !== false, problems = [];
@@ -216,6 +219,13 @@ export function normFigure(bp) {
       addPiece(t, 'shell', { ...s, id: t, on, mirrored: s.id }, s.bone && twinName(s.bone) && joints.has(twinName(s.bone)) ? twinName(s.bone) : pieces.get(on[0]).bone, s.id);
     }
   }
+  // K3: a worn path whose id ends _l gets its _r twin on the mirrored piece (x mirrored), like the other figure items
+  if (mirror) for (const w of [...worn.values()]) {
+    const t = twinName(w.id);
+    if (!t || worn.has(t) || !twinName(w.on)) continue;
+    const flip = (view, L) => (view === 'side' ? L : L.map((q) => (Array.isArray(q) ? (view === 'front' ? [-q[0], q[1]] : [q[0], -q[1]]) : q)).reverse());
+    worn.set(t, { ...w, id: t, on: twinName(w.on), bone: w.bone && twinName(w.bone) ? twinName(w.bone) : w.bone, mirrorOf: w.id, paths: w.paths.map(({ view, path }) => ({ view, path: { ...path, id: t, on: twinName(w.on), pts: flip(view, path.pts), ...(view === 'side' && Array.isArray(path.depth) ? { depth: [-Number(path.depth[1]), -Number(path.depth[0])] } : {}), ...(Array.isArray(path.holes) ? { holes: path.holes.map((h) => flip(view, h)) } : {}) } })) });
+  }
   for (const w of worn.values()) {
     if (!pieces.has(w.on)) { problems.push(`path ${w.id}: on "${w.on}" is not a figure piece (pieces: ${[...pieces.keys()].join(', ')})`); continue; }
     if (pieces.has(w.id)) throw new Error(`path ${w.id}: its id is also a figure piece; give the worn path its own id`);
@@ -312,8 +322,29 @@ function handJoints(h, joints) {
     for (const v of fo.segs) out.push(out[out.length - 1] + v / tot);
     return out;
   };
+  // K3 (C9): a finger drawn point by point in the hand sheet (the hand laid flat, metres from the wrist joint:
+  // u across the palm toward the thumb, v along the hand, optional w out of the palm): pts = joints + tip
+  const handPt = (q) => add(add(W, mul(rd, Number(q[0]))), add(mul(f, Number(q[1])), mul(p, Number(q[2] ?? 0))));
+  const drawn = (fo, n, where) => {
+    if (fo.pts === undefined) return null;
+    if (!Array.isArray(fo.pts) || fo.pts.length !== n + 1 || !fo.pts.every((q) => Array.isArray(q) && (q.length === 2 || q.length === 3) && q.every(fin))) throw new Error(`${where}.pts must be ${n + 1} points [u, v] (or [u, v, w]) in the hand sheet: the ${n} joints from the knuckle out, then the tip (metres from the wrist; u toward the thumb, v along the hand)`);
+    const P = fo.pts.map(handPt);
+    for (let k = 1; k < P.length; k++) if (len(sub(P[k], P[k - 1])) < 1e-3) throw new Error(`${where}.pts: points ${k - 1} and ${k} are the same; each finger segment needs a length`);
+    return P;
+  };
+  // K3: finger_r = one radius for every finger (gloved, chunky hands); a finger's own r still wins
+  if (h.finger_r !== undefined) { const fr = Number(h.finger_r); if (!(fr > 0)) throw new Error(`hand ${h.id}.finger_r must be > 0 (metres)`); for (const d of defs) if (!d.flat) d.r = fr; }
   for (const d of defs) {
     const fo = FG[d.n] || {};
+    const P = drawn(fo, d.seg, `hand ${h.id}.fingers.${d.n}`);
+    if (P) {
+      if (fo.r !== undefined) d.r = Number(fo.r);
+      const names = [];
+      for (let k = 0; k < d.seg; k++) { const nm = `${h.id}_${d.n}${k}`; names.push(nm); put(nm, P[k], k ? names[k - 1] : h.joint); }
+      joints.get(names[names.length - 1]).tail = P[d.seg];
+      fingers.push({ name: d.n, joints: names, tip: P[d.seg], r: d.r, rd: d.flat ? T / 2.2 : d.r * 0.9, flat: !!d.flat, drawn: true });
+      continue;
+    }
     const ang = ((spread * (d.o / maxO) + Number(fo.spread ?? 0)) * Math.PI) / 180;
     const dirF = nrm(add(mul(f, Math.cos(ang)), mul(rd, Math.sin(ang))));
     const cum = fracs(fo, d.seg, `hand ${h.id}.fingers.${d.n}`);
@@ -327,8 +358,9 @@ function handJoints(h, joints) {
   // thumb: from the heel of the palm on the thumb side, angled out
   const tb = add(add(W, mul(f, 0.14 * L)), add(mul(rd, 0.32 * Wd), mul(p, 0.25 * T)));
   const td = nrm(add(mul(f, 0.62), mul(rd, 0.78))), tl = 0.42 * L * Number(FG.thumb?.len ?? 1), tn = [];
-  for (let k = 0; k < 2; k++) { const nm = `${h.id}_thumb${k}`; tn.push(nm); put(nm, add(tb, mul(td, (tl * k) / 2)), k ? tn[0] : h.joint); }
-  const ttip = add(tb, mul(td, tl));
+  const TP = drawn(FG.thumb || {}, 2, `hand ${h.id}.fingers.thumb`);
+  for (let k = 0; k < 2; k++) { const nm = `${h.id}_thumb${k}`; tn.push(nm); put(nm, TP ? TP[k] : add(tb, mul(td, (tl * k) / 2)), k ? tn[0] : h.joint); }
+  const ttip = TP ? TP[2] : add(tb, mul(td, tl));
   joints.get(tn[1]).tail = ttip;
   const thumb = { name: 'thumb', joints: tn, tip: ttip, r: Wd / (style === 'five' ? 7.5 : 6), rd: Wd / (style === 'five' ? 8.5 : 7) };
   joints.get(h.joint).tail = K0;

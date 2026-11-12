@@ -7,6 +7,7 @@
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
 import { normFigure } from './figure.js';
+import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops } from './bpsection.js';
@@ -144,7 +145,9 @@ export function normBlueprint(bp0) {
   if (bp0 && typeof bp0 === 'object' && bp0.views === undefined && (bp0.plan || bp0.elevations || bp0.buildings || bp0.rooms || bp0.form || bp0.sheet)) bp0 = { ...bp0, views: {} }; // DS1 / FM1: a form or a design sheet alone needs no named view // P1 / B1: a place plan, buildings or rooms need no side / top / front view
   if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top?, front?}} (art_help {topic:"3d", section:"blueprint"})');
   if (bp0.units !== undefined && bp0.units !== 'm') throw new Error('blueprint units must be "m" (metres)');
-  const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first
+  // K3 (C8): views.back (stamps expanded where drawn) is folded into the front view; the sheet keeps its own panel
+  const folded = foldBack(bp0.views.back !== undefined ? { ...bp0, views: { ...bp0.views, back: expandStamps({ stamps: bp0.stamps, views: { back: bp0.views.back } }).bp.views.back } } : bp0);
+  const { bp, stats } = expandStamps(folded.bp); // W3c: stamps and repeats -> plain paths first
   const views = {};
   const ids = new Set();
   // W3d: paths that trim another view's part (intersect) may leave their depth out
@@ -161,9 +164,13 @@ export function normBlueprint(bp0) {
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
   bindSections(views); // HS1: front-view sections bound to side parts, lateral extents from sections
+  // K3: in a figure blueprint on:"<piece>" names a figure piece (a limb, hand or foot has no path); the figure lays
+  // those paths on the body itself, so they are not placed on a host path here
+  if (bp.figure) for (const P of Object.values(views)) for (const p of P) if (p._place && !p._place.stamp && p._place.on !== undefined && p._place.through_to === undefined) { p._place = null; if (!p.depth) p.depth = [-1, 1]; }
   resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
   wrapDepths(views); // HS1: a wrap's lateral extent from its core
-  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats };
+  const back = folded.back ? { back: folded.back.map((p, i) => normPath(p, 'front', i, null, defs)), backIds: folded.backIds } : {};
+  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats, ...back };
 }
 /** HS1: the normalised depth / section fields of a path (only the ones it uses). */
 function hsFields(p, where, { sections, wrap, rs, edge, holes, auto }) {

@@ -191,9 +191,11 @@ export function kitOps({ getModel, saveModel, build, models, autoUnwrap = () => 
       const def = getModel(this, a.name);
       const built = build(this, def, { instances: true });
       // smooth models: the asset class budget (model/style.js) unless a scale class is asked for by name
-      if (isSmooth(def) && (a.class === undefined || CLASSES[a.class])) return { model: def.name, ...smoothBudget(def, built, a) };
+      // K3 (D): the reply states the next step
+      const next = `fix what the advice names (update {name:"${def.name}", parts}), then budget again; within budget: export {name:"${def.name}"}`;
+      if (isSmooth(def) && (a.class === undefined || CLASSES[a.class])) return { model: def.name, ...smoothBudget(def, built, a), next };
       if (a.class !== undefined && !SCALE_CLASSES[a.class]) throw new Error(`class must be one of ${Object.keys(SCALE_CLASSES).join(', ')}${isSmooth(def) ? `, or a smooth asset class: ${CLASS_NAMES.join(', ')}` : ''}`);
-      return { model: def.name, ...budgetReport(def, { ...built, def: built.def ?? def }, { cls: a.class, scale: Number(def.scale ?? 32), lods: a.lods }) };
+      return { model: def.name, ...budgetReport(def, { ...built, def: built.def ?? def }, { cls: a.class, scale: Number(def.scale ?? 32), lods: a.lods }), next };
     },
   };
 }

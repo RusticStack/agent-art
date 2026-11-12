@@ -1340,6 +1340,8 @@ export const MODEL_OPS = {
     const coh = texWarning || cohRest.pass === false ? cohRest : null;
     const uvNote = uv && a.bake_ao && uv.cohesion.includes('ao') ? `AO is already painted into ${uv.canvas}; bake_ao adds engine AO on top: use strength 0.5 or drop it` : null;
     const reply = { ...(texWarning ? { texture_warning: texWarning } : {}), file, meta: metaFile, ...(isSmooth(def) ? styleReply(def) : {}), ...(ctmFile ? { ctm: ctmFile } : {}), ...(uv ? { unwrap: { canvas: uv.canvas, size: uv.size } } : {}), ...(coh ? { cohesion: coh } : {}), ...(uvNote ? { unwrap_note: uvNote } : {}), bytes: glb.length, triangles: stats.triangles, vertices: stats.vertices, materials: stats.materials, nodes: stats.nodes, bounds_units: stats.bounds, atlased: stats.atlased, ...(info ? { animations: Object.keys(rigClips), sockets: socketNames } : socketNames?.length ? { sockets: socketNames } : {}), ...socketHint(info, built, a, def, socketNotes), ...(ext ? ext.result : {}), ...(v2 ? v2.result : {}), ...(kit ? kit.result : {}), ...(dmg ? dmg.result : {}), ...(sceneOut || {}) };
+    // K3 (D): the last step still states what to do next
+    if (reply.next === undefined) reply.next = `load ${path.basename(file)} in the game (three.js GLTFLoader; the meta file lists sockets and clips); after a change, export {name:"${def.name}"} again (same path overwrites)`;
     return isSmooth(def) ? metresReply(reply) : reply;
   },
   ...MODEL_EXTRA_OPS,
