@@ -13,6 +13,7 @@ import { loadBlueprint, loopPoints, VIEW_AXES } from './bpread.js';
 import { projectLayers } from './hulllayers.js';
 import { UNITS_PER_METRE } from './style.js';
 import { MATERIALS as BP_MATERIALS } from './blueprint.js';
+import { wornPlate, isBevelPlate, lameMeshes } from './armor.js';
 
 const K = UNITS_PER_METRE;
 const NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -167,6 +168,33 @@ export function normFigure(bp) {
     common(s, where);
     shells.push(s);
   }
+  // O2: segmented joint armour (lames) and straps round a joint; hard attachments on bones (pouches, boxes, models)
+  const lames = [];
+  for (const [i, L0] of list(F.lames, 'lames').entries()) {
+    const where = `figure.lames[${i}]`;
+    if (!L0 || typeof L0.id !== 'string' || typeof L0.joint !== 'string') throw new Error(`${where} must be {id, joint:"<elbow|knee|shoulder..>", n?:3, len?:0.05, overlap?:0.3, t?:0.006, arc?:220, gap?:0.004, offset?, face?:[x,y,z], r?, material?}`);
+    const make = (L, mirrorOf = null) => {
+      const G = lameFrame(bp, { joints, limbs }, L);
+      lames.push(G);
+      const n = Math.max(1, Math.round(Number(L.n ?? 3)));
+      for (let q = 0; q < n; q++) addPiece(n === 1 ? L.id : `${L.id}_${q}`, 'lame', { ...L, G, q, rigid: true }, null, mirrorOf);
+    };
+    needJoint(L0.joint, `${where}.joint`);
+    make(L0);
+    const t = twinName(L0.id);
+    if (mirror && t && twinName(L0.joint) && joints.has(twinName(L0.joint)) && !list(F.lames, 'lames').some((x) => x && x.id === t)) make({ ...L0, id: t, joint: twinName(L0.joint), ...(L0.face ? { face: mirX(L0.face) } : {}) }, L0.id);
+  }
+  for (const pc of pieces.values()) if (pc.kind === 'lame') { const n = Math.max(1, Math.round(Number(pc.spec.n ?? 3))), mid = (n - 1) / 2, s = (pc.spec.q - mid) * Number(pc.spec.len ?? 0.05) * (1 - Math.max(0, Math.min(0.9, Number(pc.spec.overlap ?? 0.3)))) + Number(pc.spec.offset ?? 0); pc.bone = s < 0 ? pc.spec.G.parentBone : pc.spec.G.childBone; }
+  for (const [i, A0] of list(F.attach, 'attach').entries()) {
+    const where = `figure.attach[${i}]`;
+    if (!A0 || typeof A0.id !== 'string' || typeof A0.bone !== 'string' || A0.at === undefined) throw new Error(`${where} must be {id, bone:"<joint>", at:[x,y,z] | {front, side} (metres), size?:[w,h,d], bevel?, rot?:[x,y,z] deg, model?:"<model>", material?}`);
+    needJoint(A0.bone, `${where}.bone`);
+    const at = markerPos(A0.at, `${where}.at`).slice(0, 3);
+    if (A0.size !== undefined && !(Array.isArray(A0.size) && A0.size.length === 3 && A0.size.every((v) => fin(v) && v > 0))) throw new Error(`${where}.size must be [w, h, d] metres (> 0)`);
+    addPiece(A0.id, 'attach', { ...A0, at, rigid: true }, A0.bone);
+    const t = twinName(A0.id);
+    if (mirror && t && !list(F.attach, 'attach').some((x) => x && x.id === t)) addPiece(t, 'attach', { ...A0, id: t, at: mirX(at), bone: twinName(A0.bone) && joints.has(twinName(A0.bone)) ? twinName(A0.bone) : A0.bone, ...(A0.rot ? { rot: [A0.rot[0], -A0.rot[1], -A0.rot[2]] } : {}), rigid: true }, twinName(A0.bone) && joints.has(twinName(A0.bone)) ? twinName(A0.bone) : A0.bone, A0.id);
+  }
   // worn plates: view paths with on:"<piece>"
   const worn = new Map();
   for (const v of ['front', 'side', 'top']) for (const p of bp.views?.[v]?.paths || []) if (p && typeof p.on === 'string') {
@@ -177,6 +205,7 @@ export function normFigure(bp) {
   for (const s of shells) {
     for (const o of [].concat(s.on)) if (!pieces.has(o)) throw new Error(`shell ${s.id}: on "${o}" is not a piece (pieces: ${[...pieces.keys()].join(', ')})`);
     addPiece(s.id, 'shell', s, s.bone ? needJoint(s.bone, `shell ${s.id}.bone`) : pieces.get([].concat(s.on)[0]).bone);
+    if (s.visor && s.visor.glass !== false) { if (!Array.isArray(s.visor.pts)) throw new Error(`shell ${s.id}: visor must be {pts:[[x,y],..] (front view outline of the opening), glass?:true, t?:0.003}`); addPiece(`${s.id}_glass`, 'shell', { ...s, id: `${s.id}_glass`, glassOf: s.id, rigid: true }, pieces.get(s.id).bone); }
     const t = twinName(s.id);
     if (mirror && t && !shells.some((x) => x.id === t) && [].concat(s.on).every((o) => pieces.has(twinName(o) ?? o))) {
       const on = [].concat(s.on).map((o) => twinName(o) ?? o);
@@ -191,6 +220,29 @@ export function normFigure(bp) {
   // masses without a bone: the joint nearest to their drawn centre
   for (const pc of pieces.values()) if (pc.kind === 'mass' && !pc.bone) pc.bone = nearestJoint(joints, massCentre(bp, pc.mirrorOf ? pieces.get(pc.mirrorOf).spec : pc.spec, !!pc.mirrorOf));
   return { joints, limbs, masses, hands, feet, shells, worn, pieces, problems, ground, mirror };
+}
+/** Where a lame set sits (metres): the joint, the parent / child bone directions, the limb radius, the face direction. */
+function lameFrame(bp, F, L) {
+  const j = F.joints.get(L.joint);
+  const limb = F.limbs.find((l) => l.chain.includes(L.joint));
+  const idx = limb ? limb.chain.indexOf(L.joint) : -1;
+  const childName = limb && idx + 1 < limb.chain.length ? limb.chain[idx + 1] : [...F.joints.values()].find((c) => c.parent === L.joint)?.name;
+  const J = j.pos, P = j.parent ? F.joints.get(j.parent).pos : null, C = childName ? F.joints.get(childName).pos : j.tail ?? null;
+  if (!P && !C) throw new Error(`lames ${L.id}: joint ${L.joint} has no parent and no child (lames sit on a bend between two bones)`);
+  const a = P ? nrm(sub(J, P)) : nrm(sub(C, J)), b = C ? nrm(sub(C, J)) : a;
+  let r = L.r;
+  if (r === undefined) {
+    if (!limb) throw new Error(`lames ${L.id}: joint ${L.joint} is on no limb; give r (metres: the radius of what they wrap)`);
+    const R = limbRadii(bp, F, limb); r = (R.W[idx] + R.D[idx]) / 2;
+  }
+  if (!(fin(Number(r)) && r > 0)) throw new Error(`lames ${L.id}: r must be > 0 (metres)`);
+  let face = L.face ? nrm(vec3(L.face, `lames ${L.id}.face`)) : null;
+  if (!face && P && C) { const ax = nrm(sub(C, P)), d = sub(J, P), perp = sub(d, mul(ax, dot(d, ax))); if (len(perp) > 1e-3) face = nrm(perp); }
+  if (!face) {
+    const ys = [...F.joints.values()].filter((q) => q.from === 'drawn').map((q) => q.pos[1]);
+    face = j.pole ? nrm(j.pole) : J[1] < (Math.min(...ys) + Math.max(...ys)) / 2 ? [0, 0, 1] : [0, 0, -1];
+  }
+  return { J, a, b, r: Number(r), face, parentBone: j.parent ?? L.joint, childBone: L.joint };
 }
 function nearestJoint(joints, c) {
   let best = null, bd = Infinity;
@@ -523,11 +575,20 @@ function footMesh(ft, tex, o) {
   return m;
 }
 
-/** Offset shell over host meshes: outer at gap + t, inner at gap, rims on open borders; keep clips faces by region. */
-function shellMesh(hosts, s, tex) {
-  const gap = Number(s.gap ?? 0.006) * K, t = Number(s.t ?? 0.01) * K;
+/**
+ * Offset shell over host meshes: outer at gap + t, inner at gap, rims on open borders; keep clips faces by region.
+ * O2: bevel = the outer rim chamfered (the outer border pulled in along the surface, a 45-degree face down to the
+ * wall); visor:{pts (front view [x, y] outline)} = front-facing faces inside it are cut out (the rims close the
+ * opening); the glass twin (glassOf) keeps only those faces, thin, just inside the opening.
+ */
+function shellMesh(hosts, s, tex, rimTex = tex) {
+  const glass = !!s.glassOf;
+  const gap = Number(glass ? (s.gap ?? 0.006) + 0.35 * (s.t ?? 0.01) : s.gap ?? 0.006) * K, t = Number(glass ? s.visor?.t ?? 0.003 : s.t ?? 0.01) * K;
+  const bev = glass ? 0 : Math.max(0, Math.min(Number(s.bevel ?? 0) * K, t * 0.8));
   const keep = s.keep || null;
   const box = keep?.box ? keep.box.map((p) => mul(p, K)) : null;
+  const visor = s.visor?.pts ? loopPoints(s.visor.pts, `shell ${s.id} visor`) : null;
+  const inVisor = (c, fn) => visor && fn[2] > 0.25 * len(fn) && insidePoly([c[0] / K, c[1] / K], visor);
   const inKeep = (c) => {
     if (!keep) return true;
     if (fin(keep.above) && c[1] < keep.above * K) return false;
@@ -546,36 +607,73 @@ function shellMesh(hosts, s, tex) {
       if (len(fn) < 1e-12) continue;
       const c = mul(add(add(P[0], P[1]), P[2]), 1 / 3);
       if (!inKeep(c)) continue;
-      tris.push(P);
       for (const p of P) { const k = key(p); acc.set(k, add(acc.get(k) || [0, 0, 0], fn)); }
+      if (visor && inVisor(c, fn) !== glass) continue;
+      if (glass && !visor) continue;
+      tris.push(P);
     }
   }
-  if (!tris.length) throw new Error(`shell ${s.id}: keep leaves no surface of ${[].concat(s.on).join(', ')} (check keep above / below / box, metres)`);
+  if (!tris.length) throw new Error(`shell ${s.id}: ${glass ? 'the visor outline covers no front-facing face of the shell (draw visor.pts in the front view over the face)' : 'keep leaves no surface'} of ${[].concat(s.on).join(', ')} (check keep above / below / box, visor, metres)`);
   const vn = (p) => nrm(acc.get(key(p)));
   const off = (p, d) => add(p, mul(vn(p), d));
+  // open border edges (and, for the bevel, each border point's inward direction along the surface)
+  const edges = new Map();
+  for (const P of tris) for (let q = 0; q < 3; q++) {
+    const a = key(P[q]), b = key(P[(q + 1) % 3]), ek = a < b ? `${a}|${b}` : `${b}|${a}`;
+    const e = edges.get(ek); if (e) e.n++; else edges.set(ek, { n: 1, a: P[q], b: P[(q + 1) % 3], out: nrm(sub(mul(add(P[q], P[(q + 1) % 3]), 0.5), mul(add(add(P[0], P[1]), P[2]), 1 / 3))) });
+  }
+  const inward = new Map();
+  if (bev > 0) for (const e of edges.values()) if (e.n === 1) for (const p of [e.a, e.b]) { const k = key(p); inward.set(k, add(inward.get(k) || [0, 0, 0], mul(e.out, -1))); }
+  const outer = (p) => { const w = inward.get(key(p)); if (!w) return off(p, gap + t); const n = vn(p), tw = nrm(sub(w, mul(n, dot(w, n)))); return add(off(p, gap + t), mul(tw, bev)); };
   const m = new Mesh();
   const sh = s.shade ?? 'flat';
-  const edges = new Map();
   for (const P of tris) {
-    const O = P.map((p) => off(p, gap + t)), I = P.map((p) => off(p, gap));
-    const no = nrm(cross(sub(O[1], O[0]), sub(O[2], O[0])));
+    const O = P.map(outer), I = P.map((p) => off(p, gap));
+    let no = nrm(cross(sub(O[1], O[0]), sub(O[2], O[0])));
+    if (!len(no)) no = vn(P[0]);
     if (sh === 'smooth') { const f = m.face(tex, O, O.map((_, q) => vn(P[q])), uvFace(O, no, tex, true), no, 1); f.nm = 'source'; }
     else { const f = m.face(tex, O, no, uvFace(O, no, tex, true), no, 1); f.hard = true; }
     const ni = mul(no, -1);
     const fi = m.face(tex, I, ni, uvFace(I, ni, tex, true), ni, 1); fi.hard = true;
-    for (let q = 0; q < 3; q++) {
-      const a = key(P[q]), b = key(P[(q + 1) % 3]), ek = a < b ? `${a}|${b}` : `${b}|${a}`;
-      const e = edges.get(ek); if (e) e.n++; else edges.set(ek, { n: 1, a: P[q], b: P[(q + 1) % 3], out: nrm(sub(mul(add(P[q], P[(q + 1) % 3]), 0.5), mul(add(add(P[0], P[1]), P[2]), 1 / 3))) });
-    }
   }
   let rims = 0;
   for (const e of edges.values()) if (e.n === 1) {
-    const Q = [off(e.a, gap), off(e.b, gap), off(e.b, gap + t), off(e.a, gap + t)];
-    const f = m.face(tex, Q, e.out, uvFace(Q, e.out, tex, true), e.out, 1); f.hard = true; rims++;
+    const top = bev > 0 ? gap + t - bev : gap + t;
+    const Q = [off(e.a, gap), off(e.b, gap), off(e.b, top), off(e.a, top)];
+    const f = m.face(rimTex, Q, e.out, uvFace(Q, e.out, rimTex, true), e.out, 1); f.hard = true; rims++;
+    if (bev > 0) {
+      const C = [off(e.a, top), off(e.b, top), outer(e.b), outer(e.a)];
+      const cn = nrm(add(e.out, vn(e.a)));
+      const fc = m.face(rimTex, C, cn, uvFace(C, cn, rimTex, true), cn, 1); fc.hard = true;
+    }
   }
-  m.notes = [`shell ${s.id}: ${tris.length} faces over ${[].concat(s.on).join(', ')}, ${r4(t / K)} m thick, ${r4(gap / K)} m gap, ${rims} rim edges`];
+  m.notes = [`shell ${s.id}: ${tris.length} faces over ${[].concat(s.on).join(', ')}, ${r4(t / K)} m thick, ${r4(gap / K)} m gap, ${rims} rim edges${bev ? `, ${r4(bev / K)} m bevel` : ''}`];
   return m;
 }
+function insidePoly(pt, P) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < ((b[0] - a[0]) * (pt[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c; }
+  return c;
+}
+/** A hard attachment (pouch, box, mag pouch): a chamfered box size [w, h, d] at a point, turned by rot (deg XYZ). */
+function attachMesh(A, tex) {
+  const [w, h, d] = (A.size ?? [0.08, 0.1, 0.04]).map((v) => (v * K) / 2);
+  const b = Math.min(Number(A.bevel ?? 0.004) * K, w * 0.6, h * 0.6, d * 0.6);
+  // a box with chamfered vertical edges as a swept octagon (bottom -> top), caps flat
+  const ring = [[w - b, -d], [w, -d + b], [w, d - b], [w - b, d], [-w + b, d], [-w, d - b], [-w, -d + b], [-w + b, -d]];
+  const rings = [[-h, 0], [-h + b, 1], [h - b, 1], [h, 0]].map(([y, full]) => ring.map(([x, z]) => { const sx = full ? 1 : (w - b) / w, sz = full ? 1 : (d - b) / d; return [x * sx, y, z * sz]; }));
+  const R = rotXYZ(A.rot ?? [0, 0, 0]), at = mul(A.at, K);
+  const tr = (p) => add(mvR(R, p), at);
+  const m = skinRings(new Mesh(), tex, rings.map((r) => r.map(tr)), rings.map((r) => tr([0, r[0][1], 0])), { shade: 'flat', caps: ['flat', 'flat'], axis: [mvR(R, [0, 1, 0]), mvR(R, [0, 1, 0])] });
+  m.notes = [`attach ${A.id}: ${(A.size ?? [0.08, 0.1, 0.04]).join(' x ')} m on ${A.bone}`];
+  return m;
+}
+const rotXYZ = ([x, y, z]) => {
+  const r = (d) => (d * Math.PI) / 180, [cx, sx, cy, sy, cz, sz] = [Math.cos(r(x)), Math.sin(r(x)), Math.cos(r(y)), Math.sin(r(y)), Math.cos(r(z)), Math.sin(r(z))];
+  // R = Rz Ry Rx
+  return [[cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx], [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx], [-sy, cy * sx, cy * cx]];
+};
+const mvR = (R, p) => [dot(R[0], p), dot(R[1], p), dot(R[2], p)];
 
 // ---------- the part type ----------
 const figCache = new WeakMap();
@@ -604,10 +702,13 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
   else if (pc.kind === 'limb') m = limbMesh(bp, F, { shade: o.shade, ...pc.spec }, tex(pc.spec.material, 'suit'));
   else if (pc.kind === 'hand') m = handMesh(pc.spec, tex(pc.spec.material, 'glove'), o);
   else if (pc.kind === 'foot') m = footMesh(pc.spec, tex(pc.spec.material, 'boot'), o);
-  else if (pc.kind === 'shell') m = shellMesh([].concat(pc.spec.on).map((h) => pieceMesh(bp, F, h, ctx, memo)), pc.spec, tex(pc.spec.material, 'armor'));
+  else if (pc.kind === 'shell') m = shellMesh([].concat(pc.spec.on).map((h) => pieceMesh(bp, F, h, ctx, memo)), pc.spec, tex(pc.spec.glassOf ? pc.spec.visor?.material ?? 'visor' : pc.spec.material, 'armor'), tex(pc.spec.rim_material ?? pc.spec.material, 'armor'));
+  else if (pc.kind === 'lame') { const all = lameMeshes({ ...pc.spec, ...pc.spec.G }, K, tex(pc.spec.material, 'armor')); m = all[pc.spec.q].mesh; m.notes = [`lame ${id}: ${all.length} bands at ${pc.spec.joint}, bound to ${pc.bone}`]; }
+  else if (pc.kind === 'attach') m = attachMesh(pc.spec, tex(pc.spec.material, 'strap'));
   else {
     const host = pieceMesh(bp, F, pc.spec.on, ctx, memo), out = new Mesh(), notes = [];
     for (const { view, path } of pc.spec.paths) {
+      if (isBevelPlate(path)) { const r = wornPlate(host, view, path, { k: K, step: Number(bp.figure.step ?? 0.02), tex: (mat) => tex(mat, 'armor') }); out.add(r.mesh); notes.push(...r.missed); continue; }
       const r = projectLayers(host, view, [{ ...path, op: path.op ?? 'add' }], { k: K, t: 0.012, lift: 0.002, step: Number(bp.figure.step ?? 0.02), tex: (p, role) => tex(role === 'rim' ? 'strap' : p.material, role === 'cut' ? 'strap' : 'armor') });
       out.add(r.mesh); notes.push(...r.missed);
     }
@@ -665,7 +766,10 @@ export function figureSkeleton(F) {
     pole = len(pole) > 1e-4 ? nrm(pole) : F.joints.get(l.chain[1]).pole ?? (P[0][1] < midY ? [0, 0, 1] : [0, 0, -1]);
     ik[l.id] = { bones: l.chain.slice(), pole: pole.map(r4) };
   }
-  return { bones, ik };
+  // O2: hard attachments are sockets too (a game mounts its own item there)
+  const sockets = {};
+  for (const pc of F.pieces.values()) if (pc.kind === 'attach') sockets[pc.id] = { bone: pc.bone, at: pc.spec.at.map(r4) };
+  return { bones, ik, ...(Object.keys(sockets).length ? { sockets } : {}) };
 }
 
 /** Joints (and pieces) of a figure for a reply: counts and generated names. */

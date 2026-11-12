@@ -26,7 +26,7 @@ const qN = (q) => { const l = Math.hypot(...q) || 1; return q.map((v) => v / l);
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 const FIG = 'fig:';
 const isFig = (p) => p && typeof p.id === 'string' && p.id.startsWith(FIG);
-const RIGID_KINDS = new Set(['worn', 'shell']);
+const RIGID_KINDS = new Set(['worn', 'shell', 'lame', 'attach']);
 
 function storedFigure(engine, name) {
   const def = modelDefs(engine).get(name);
@@ -323,14 +323,14 @@ export const FIGURE_OPS = {
     const only = a.pieces === undefined ? null : new Set([].concat(a.pieces));
     if (only) for (const id of only) if (!F.pieces.has(id)) throw new Error(`pieces: "${id}" is not a figure piece (pieces: ${[...F.pieces.keys()].join(', ')})`);
     const list = [...F.pieces.values()].filter((p) => !only || only.has(p.id));
-    const made = list.map((p) => ({ type: 'figure_piece', piece: p.id, id: `${FIG}${p.id}`, ...(RIGID_KINDS.has(p.kind) || p.spec.rigid ? { bone: p.bone } : {}) }));
+    const made = list.map((p) => ({ type: 'figure_piece', piece: p.id, id: `${FIG}${p.id}`, ...(RIGID_KINDS.has(p.kind) || p.spec.rigid ? { bone: p.bone } : {}), ...(p.spec.glassOf ? { glass: true, opacity: 0.45 } : {}) }));
     if (def.skin) this.run('model_skin', { name: a.name, skin: null });
     const parts = [...def.parts.filter((p) => !isFig(p) && !(p && p.id === 'bp:placeholder')), ...made];
     const up = this.run('model_update', { name: a.name, parts, ...(def.class === 'fp_weapon' && a.class === undefined ? { class: 'character' } : a.class !== undefined ? { class: a.class } : {}) });
     const out = { model: a.name, ...figureSummary(F), parts: made.length, triangles: up.triangles, ...(F.problems.length ? { problems: F.problems.slice(0, 10) } : {}) };
     if (a.skeleton !== false) {
       const sk = figureSkeleton(F);
-      const r = this.run('model_skeleton', { name: a.name, skeleton: { ...sk, ...(def.skeleton?.sockets ? { sockets: def.skeleton.sockets } : {}) } });
+      const r = this.run('model_skeleton', { name: a.name, skeleton: { ...sk, ...(sk.sockets || def.skeleton?.sockets ? { sockets: { ...(sk.sockets || {}), ...(def.skeleton?.sockets || {}) } } : {}) } });
       out.skeleton = { bones: r.skeleton.bones, ik: r.skeleton.ik };
       if (a.skin !== false) {
         const deform = made.filter((p) => p.bone === undefined).map((p) => p.id);

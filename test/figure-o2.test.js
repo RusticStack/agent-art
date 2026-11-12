@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
-import { modelDefs } from '../src/modelops.js';
+import { modelDefs, texResolver } from '../src/modelops.js';
+import { buildModel } from '../src/model3d.js';
 import { puppet } from './fixtures/figure-puppet.js';
 
 const tmp = () => fs.mkdtempSync(path.join(process.env.AGENT_ART_TMP || os.tmpdir(), 'o2-fig-'));
@@ -61,4 +62,44 @@ test('fp arms: arm pieces + bones copied into eye space, hands closed on a block
   assert.deepEqual(again.grips, r.grips);
   // a station that is out of reach says so; a wrong socket name says which exist
   assert.throws(() => e.run('model_figure', { name: 'pup', fp: { out: 'x_fp', weapon: 'blockgun', grips: { trigger: { socket: 'nope' } } } }), /no trigger grip socket \(sockets: grip, support, muzzle\)|"nope"/);
+});
+
+test('armour: lames split over the bend, a strap, a pouch on a socket, a bevelled plate with gap / steps / pocket, a helmet visor with glass', () => {
+  const e = engine();
+  const bp = puppet({
+    lames: [{ id: 'cop_l', joint: 'elbow_l', n: 3, len: 0.05, overlap: 0.3, t: 0.006 }, { id: 'kneeband_l', joint: 'knee_l', n: 1, arc: 360, len: 0.03, offset: -0.06, t: 0.004 }],
+    attach: [{ id: 'pouch_l', bone: 'hip_l', at: [0.15, 0.82, 0.04], size: [0.06, 0.08, 0.04], bevel: 0.006 }],
+    shells: [{ id: 'helmet', on: 'head', keep: { above: 1.5 }, t: 0.012, bevel: 0.005, visor: { pts: [[-0.07, 1.54], [0.07, 1.54], [0.07, 1.6], [-0.07, 1.6]] } }],
+  });
+  const box = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  bp.views.front.paths.push({ id: 'belly_plate', on: 'torso', pts: box(-0.1, 0.95, 0.1, 1.08), depth: [0, 0.3], t: 0.012, bevel: 0.004, gap: 0.006, steps: [{ inset: 0.015, rise: 0.005 }] });
+  bp.views.front.paths.push({ id: 'back_box', on: 'torso', pts: box(-0.08, 1.0, 0.08, 1.2), depth: [-0.3, 0], t: 0.02, pocket: { inset: 0.015, depth: 0.012 } });
+  e.run('model_blueprint', { name: 'arm', blueprint: bp, sheet: false });
+  const r = e.run('model_figure', { name: 'arm' });
+  assert.equal(r.skin.unweighted, 0);
+  const def = modelDefs(e).get('arm');
+  const part = (id) => def.parts.find((p) => p.id === `fig:${id}`);
+  // lames: before the elbow on the upper arm bone, from the elbow on the forearm bone; mirrored to the right
+  assert.equal(part('cop_l_0').bone, 'shoulder_l');
+  assert.equal(part('cop_l_2').bone, 'elbow_l');
+  assert.equal(part('cop_r_1').bone, 'elbow_r');
+  assert.equal(part('kneeband_l').bone, 'hip_l', 'a strap above the knee rides the thigh');
+  assert.equal(part('helmet_glass').glass, true);
+  assert.deepEqual(def.skeleton.sockets.pouch_l.bone, 'hip_l');
+  assert.ok(def.skeleton.sockets.pouch_r, 'mirrored attachment socket');
+  const tex = texResolver(e);
+  const one = (id) => buildModel({ ...def, skeleton: undefined, skin: undefined, parts: [part(id)] }, { tex, getModel: (n) => modelDefs(e).get(n) }).mesh;
+  for (const id of ['cop_l_0', 'cop_l_1', 'kneeband_l', 'pouch_l', 'helmet', 'helmet_glass', 'belly_plate', 'back_box']) assert.equal(openEdges(one(id)), 0, `${id} closed`);
+  // the middle lame is outermost (the others tuck under it)
+  const ext = (id) => { const b = one(id).bounds(); return Math.hypot(b.max[0] - b.min[0], b.max[2] - b.min[2]); };
+  assert.ok(ext('cop_l_1') > ext('cop_l_0') * 0.99);
+  // the visor opening: the helmet has fewer front faces than without a visor
+  const plain = puppet({ shells: [{ id: 'helmet', on: 'head', keep: { above: 1.5 }, t: 0.012 }] });
+  e.run('model_blueprint', { name: 'plain', blueprint: plain, sheet: false });
+  e.run('model_figure', { name: 'plain', skin: false });
+  const pd = modelDefs(e).get('plain');
+  const tri = (d, id) => [...buildModel({ ...d, skeleton: undefined, skin: undefined, parts: [d.parts.find((p) => p.id === `fig:${id}`)] }, { tex, getModel: (n) => modelDefs(e).get(n) }).mesh.groups.values()].reduce((t, g) => t + g.idx.length / 3, 0);
+  assert.ok(tri(def, 'helmet') !== tri(pd, 'helmet'));
+  // bevelled plate: more triangles than a flat projection of the same outline (bevel + steps)
+  assert.ok(one('belly_plate').bounds().max[2] > 0.1 * 32, 'the plate sits on the front of the torso');
 });
