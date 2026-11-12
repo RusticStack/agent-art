@@ -6,7 +6,13 @@ import { add, sub, dot, len, norm } from './math.js';
 import { uvFace } from './faces.js';
 import { triangulateShape } from '../poly2d.js';
 import { robustBoolean } from '../meshbool.js';
-import { offsetEdges, loopOk, taperFn, area2, mul, insideLoop } from './bpshape.js';
+import { offsetEdges, loopOk, taperFn, taperCurved, area2, mul, insideLoop } from './bpshape.js';
+/** Extra points on every edge so no edge spans more than st along u (collinear: the outline is unchanged). */
+function resampleU(P, st) {
+  const out = [];
+  for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], n = Math.max(1, Math.ceil(Math.abs(b[0] - a[0]) / st)); for (let k = 0; k < n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]); }
+  return out;
+}
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 // ---------- builder (internal units) ----------
@@ -55,7 +61,9 @@ function shapeMesh(a, ctx) {
   let P = (a.points ?? []).map((q) => pt2(q, 'points'));
   if (P.length < 3) throw new Error('bp_shape points must be 3 or more [u, v] (the outline in its view)');
   if (area2(P) < 0) P = P.reverse();
-  const H = (a.holes ?? []).map((h) => { const Q = h.map((q) => pt2(q, 'holes')); return area2(Q) > 0 ? Q.reverse() : Q; });
+  let H = (a.holes ?? []).map((h) => { const Q = h.map((q) => pt2(q, 'holes')); return area2(Q) > 0 ? Q.reverse() : Q; });
+  // T2 (L10): a curved taper: the outline gets points every 1/24 of its length along u, so walls and caps follow the curve
+  if (taperCurved(a.taper)) { const us = P.map((q) => q[0]), st = (Math.max(...us) - Math.min(...us)) / 24; if (st > 0) { P = resampleU(P, st); H = H.map((h) => resampleU(h, st)); } }
   const depth = Array.isArray(a.depth) ? a.depth.map(Number) : [-Number(a.depth ?? 1) / 2, Number(a.depth ?? 1) / 2];
   if (!(depth[1] > depth[0])) throw new Error('bp_shape depth must be [d0, d1] with d1 > d0');
   const S = Array.isArray(a.stations) && a.stations.length >= 2 ? a.stations.map((r) => r.map(Number)).sort((p, q) => p[0] - q[0]) : [[depth[0], 0, 0, 0, 0], [depth[1], 0, 0, 0, 0]];

@@ -61,3 +61,11 @@ test('F3: soft smoke: faded cores and fainter larger shells (alpha materials), s
   const ex = built({ type: 'fx', kind: 'exhaust', soft: 1 });
   assert.ok([...ex.mesh.groups.values()].every((g) => g.tex.material?.additive));
 });
+
+test('U1: every art_hud argument is declared in its schema (a client that strips undeclared arguments keeps them)', async () => {
+  const { HUD_TOOL } = await import('../src/hud/index.js');
+  const { ARGS } = await import('../src/hud/ops.js');
+  const props = Object.keys(HUD_TOOL.inputSchema.properties);
+  const missing = [...new Set(Object.values(ARGS).flat())].filter((k) => !props.includes(k));
+  assert.deepEqual(missing, []);
+});

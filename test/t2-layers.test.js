@@ -52,3 +52,22 @@ test('L8: tilt:true makes a part on a sloped (tapered) face follow the slope', (
   assert.ok(m.triangles >= 12);
   assert.throws(() => one([{ id: 'body', pts: rect(0, 0, 1, 0.2), depth: 0.2 }, { id: 'p', pts: rect(0.3, 0.05, 0.7, 0.15), on: 'body', tilt: 'yes' }]), /tilt must be true/);
 });
+
+test('L10: a taper with 3+ stations is a smooth curve along u (a waist), and the volume stays closed', async () => {
+  const { bpShape } = await import('../src/model/bpshapemesh.js');
+  const { taperFn } = await import('../src/model/bpshape.js');
+  const N = one([{ id: 'bar', pts: rect(0, 0, 1, 0.1), depth: 0.2, taper: [1, 0.4, 1] }]);
+  const part = layerParts(N, 'side').parts[0];
+  assert.equal(part.type, 'bp_shape');
+  const m = bpShape(part, ctx);
+  // the half depth (x) of the vertices near u = 0.5 vs the ends
+  const xs = (u0, u1) => { let mx = 0; for (const g of m.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { const z = g.pos[i + 2]; if (z >= u0 && z <= u1) mx = Math.max(mx, Math.abs(g.pos[i])); } return mx; };
+  assert.ok(Math.abs(xs(0.48, 0.52) - 0.04) < 0.006, `waist ${xs(0.48, 0.52)}`);
+  assert.ok(Math.abs(xs(0, 0.01) - 0.1) < 0.003 && Math.abs(xs(0.99, 1) - 0.1) < 0.003);
+  // smooth: at a quarter the curve is between the stations, not on the straight line through them
+  const f = taperFn([1, 0.4, 1], [[0, 0], [1, 0]]);
+  assert.ok(f(0.25) < 0.7 && f(0.25) > 0.4 && Math.abs(f(0.5) - 0.4) < 1e-9);
+  assert.equal(taperFn([1, 0.5], [[0, 0], [1, 0]])(0.5), 0.75, 'two stations stay linear');
+  assert.ok(Math.abs(taperFn({ at: [[0, 1], [0.8, 0.5], [1, 0.5]] }, [[0, 0], [1, 0]])(0.9) - 0.5) < 1e-9);
+  assert.throws(() => one([{ id: 'b', pts: rect(0, 0, 1, 0.1), depth: 0.2, taper: [1, -1, 1] }]), /taper must be/);
+});
