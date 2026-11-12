@@ -54,11 +54,26 @@ export function envTier(tier?: EnvTier | string): {
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
  * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
  *   camera (or the fitted bounds), PCF softness in texels.
+ * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
+ *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
+ * @property {{ color: string, intensity: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
  */
-/** @type {Record<EnvName, Omit<EnvParams, 'name'>>} */
-export const ENV_PRESETS: Record<EnvName, Omit<EnvParams, "name">>;
+/** @typedef {'studio' | 'hangar' | 'dusk'} LookName */
+/** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
+export const ENV_PRESETS: Record<EnvName, Omit<EnvParams, "name" | "rim" | "softbox">>;
 /** The preset names, for pickers and error messages. */
 export const ENV_NAMES: readonly EnvName[];
+/**
+ * Presentation looks: a model shown the way a beauty shot shows it. A dark neutral backdrop (the sky gradient), a clear
+ * key light with soft shadows (the sun, no disc), a fill, a rim light from behind, softbox panels the surfaces reflect,
+ * bloom on emissives and a brighter exposure; no haze, clouds or cloud sea. Use one as an environment preset
+ * (createEnvironment('hangar'), env:"hangar") or through createStudio() in './studio.js'. Overridable field by field.
+ * @type {Record<LookName, Omit<EnvParams, 'name'>>}
+ */
+export const LOOK_PRESETS: Record<LookName, Omit<EnvParams, "name">>;
+/** The look names, for pickers and error messages. */
+export const LOOK_NAMES: readonly LookName[];
 /**
  * Performance tiers: what each costs is measured in the package README ("Environment"). medium is the default and is
  * safe for WebGL 2 on integrated graphics.
@@ -181,4 +196,23 @@ export type EnvParams = {
         distance: number;
         softness: number;
     };
+    /**
+     * A light from behind that
+     * outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
+     */
+    rim: {
+        color: string;
+        intensity: number;
+        azimuth: number;
+        elevation: number;
+    };
+    /**
+     * Studio light panels seen only in reflections (the IBL): a
+     * large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
+     */
+    softbox: {
+        color: string;
+        intensity: number;
+    };
 };
+export type LookName = "studio" | "hangar" | "dusk";

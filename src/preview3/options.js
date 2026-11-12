@@ -1,5 +1,6 @@
 // Preview renderer choice and the options of the three.js preview. Pure (no browser, no three): unit-tested.
 import { parseColor } from '../color.js';
+import { LOOK_NAMES } from './envpresets.js';
 
 export const RENDERERS = ['three', 'software'];
 /** The runtime package's rig names (packages/three/src/lighting.js RIG_NAMES; Node cannot import that module, it imports three). */
@@ -16,6 +17,20 @@ export const THREE_MAX = 2048;
  */
 export function defaultPreviewRenderer(def) {
   return def?.style === 'smooth' ? 'three' : 'software';
+}
+
+/**
+ * look:"studio" | "hangar" | "dusk" = a presentation look (a dark neutral backdrop, key / fill / rim lights, softbox
+ * reflections, soft shadows on a contact catcher, AO, bloom). It is an environment preset (envpresets.js LOOK_PRESETS),
+ * so it becomes env:{preset:<look>} and env overrides still apply on top: look:"hangar", env:{rim:{intensity:3}}.
+ */
+export function withLook(a = {}) {
+  if (a.look === undefined || a.look === null) return a;
+  if (!LOOK_NAMES.includes(a.look)) throw new Error(`look must be one of ${LOOK_NAMES.join(', ')} (presentation lighting), got ${JSON.stringify(a.look)}`);
+  const env = a.env;
+  if (env !== undefined && env !== null && (typeof env !== 'object' || Array.isArray(env))) throw new Error('look with env: env must be an object of overrides ({rim:{intensity:3}}), not a preset or a list; use one of look or env');
+  const { look, ...rest } = a;
+  return { ...rest, env: { ...(env || {}), preset: look } };
 }
 
 /** renderer:"software" always forces the old path; "three" asks for the three.js preview; nothing = the default. */

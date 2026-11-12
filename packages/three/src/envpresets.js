@@ -29,9 +29,14 @@
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
  * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
  *   camera (or the fitted bounds), PCF softness in texels.
+ * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
+ *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
+ * @property {{ color: string, intensity: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
  */
+/** @typedef {'studio' | 'hangar' | 'dusk'} LookName */
 
-/** @type {Record<EnvName, Omit<EnvParams, 'name'>>} */
+/** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
 export const ENV_PRESETS = {
   noon: {
     sky: { zenith: '#3d82d6', horizon: '#cfe3f4', ground: '#a9bccd' },
@@ -102,6 +107,71 @@ export const ENV_PRESETS = {
 
 /** The preset names, for pickers and error messages. */
 export const ENV_NAMES = /** @type {readonly EnvName[]} */ (Object.keys(ENV_PRESETS));
+
+/** The fields the time-of-day presets leave off (rim light and softboxes: off). */
+const EXTRA_DEFAULTS = {
+  rim: { color: '#ffffff', intensity: 0, azimuth: 215, elevation: 25 },
+  softbox: { color: '#ffffff', intensity: 0 },
+};
+
+/**
+ * Presentation looks: a model shown the way a beauty shot shows it. A dark neutral backdrop (the sky gradient), a clear
+ * key light with soft shadows (the sun, no disc), a fill, a rim light from behind, softbox panels the surfaces reflect,
+ * bloom on emissives and a brighter exposure; no haze, clouds or cloud sea. Use one as an environment preset
+ * (createEnvironment('hangar'), env:"hangar") or through createStudio() in './studio.js'. Overridable field by field.
+ * @type {Record<LookName, Omit<EnvParams, 'name'>>}
+ */
+export const LOOK_PRESETS = {
+  studio: {
+    sky: { zenith: '#23262c', horizon: '#3f434b', ground: '#2a2c31' },
+    sun: { azimuth: 40, elevation: 48, color: '#fff7ee', intensity: 2.4, size: 0, glow: 0 },
+    ambient: { sky: '#d3dbe6', ground: '#3a3c42', intensity: 0.55 },
+    ibl: 0.75,
+    haze: { color: '#3f434b', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
+    clouds: { coverage: 0, color: '#ffffff', shade: '#ffffff', opacity: 0, speed: 0, scale: 1, layers: 0 },
+    cloud_sea: { on: false, height: -60, color: '#3f434b', shade: '#2a2c31', coverage: 0, scale: 1, speed: 0, radius: 2500 },
+    stars: 0, exposure: 1.0, tone: 'neutral',
+    bloom: { strength: 0.35, radius: 0.35, threshold: 2.2 },
+    emissive: 1.6,
+    shadow: { on: true, distance: 60, softness: 3 },
+    rim: { color: '#dfe9ff', intensity: 2.2, azimuth: 215, elevation: 28 },
+    softbox: { color: '#ffffff', intensity: 3.5 },
+  },
+  hangar: {
+    sky: { zenith: '#15181d', horizon: '#343a44', ground: '#1d2025' },
+    sun: { azimuth: 30, elevation: 62, color: '#fff4e6', intensity: 2.6, size: 0, glow: 0 },
+    ambient: { sky: '#c3cfdf', ground: '#30333a', intensity: 0.5 },
+    ibl: 0.85,
+    haze: { color: '#343a44', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
+    clouds: { coverage: 0, color: '#ffffff', shade: '#ffffff', opacity: 0, speed: 0, scale: 1, layers: 0 },
+    cloud_sea: { on: false, height: -60, color: '#343a44', shade: '#1d2025', coverage: 0, scale: 1, speed: 0, radius: 2500 },
+    stars: 0, exposure: 1.0, tone: 'neutral',
+    bloom: { strength: 0.4, radius: 0.35, threshold: 2.2 },
+    emissive: 1.8,
+    shadow: { on: true, distance: 60, softness: 3.5 },
+    rim: { color: '#a9c8ff', intensity: 2.6, azimuth: 200, elevation: 20 },
+    softbox: { color: '#f4f8ff', intensity: 4.5 },
+  },
+  dusk: {
+    sky: { zenith: '#2a2740', horizon: '#8a6672', ground: '#2c2630' },
+    sun: { azimuth: 250, elevation: 16, color: '#ffbf8a', intensity: 3.6, size: 0, glow: 0 },
+    ambient: { sky: '#9ea7dc', ground: '#3d3340', intensity: 0.8 },
+    ibl: 0.8,
+    haze: { color: '#8a6672', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
+    clouds: { coverage: 0, color: '#ffffff', shade: '#ffffff', opacity: 0, speed: 0, scale: 1, layers: 0 },
+    cloud_sea: { on: false, height: -60, color: '#8a6672', shade: '#2c2630', coverage: 0, scale: 1, speed: 0, radius: 2500 },
+    stars: 0, exposure: 1.05, tone: 'neutral',
+    bloom: { strength: 0.45, radius: 0.35, threshold: 2.0 },
+    emissive: 1.8,
+    shadow: { on: true, distance: 60, softness: 3 },
+    rim: { color: '#9fb4ff', intensity: 2.4, azimuth: 70, elevation: 22 },
+    softbox: { color: '#ffd9c0', intensity: 2.5 },
+  },
+};
+/** The look names, for pickers and error messages. */
+export const LOOK_NAMES = /** @type {readonly LookName[]} */ (Object.keys(LOOK_PRESETS));
+/** Every field an environment has (the shape overrides are checked against). */
+const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS };
 
 /**
  * Performance tiers: what each costs is measured in the package README ("Environment"). medium is the default and is
@@ -174,7 +244,7 @@ export function timeOfDay(hour) {
   while (i < KEYS.length - 2 && KEYS[i + 1][0] <= h) i++;
   const [h0, n0] = KEYS[i], [h1, n1] = KEYS[i + 1];
   const t = h1 > h0 ? (h - h0) / (h1 - h0) : 0;
-  const p = /** @type {EnvParams} */ ({ name: `time ${+h.toFixed(2)}`, ...mixParams(clone(ENV_PRESETS[n0]), clone(ENV_PRESETS[n1]), t) });
+  const p = /** @type {EnvParams} */ ({ name: `time ${+h.toFixed(2)}`, ...mixParams(clone(ENV_PRESETS[n0]), clone(ENV_PRESETS[n1]), t), ...clone(EXTRA_DEFAULTS) });
   // the light: the sun from 5 to 20 h, the moon (the night preset's colour, size and strength) the rest of the night. Both
   // follow their own elevation paths and are 4 degrees below the horizon at the hand-over, where the light, the sky glow and
   // the haze's sun glow are all zero: nothing jumps (the environment fades the light in from -1 to 3 degrees).
@@ -229,10 +299,12 @@ export function resolveEnvironment(input = 'noon') {
     base = timeOfDay(time);
   } else {
     const p = preset ?? 'noon';
-    if (!(p in ENV_PRESETS)) { const m = nearest(String(p), ENV_NAMES); throw new Error(`unknown environment preset "${p}"${m ? ` (did you mean "${m}"?)` : ''}; presets: ${ENV_NAMES.join(', ')}`); }
-    base = /** @type {EnvParams} */ ({ name: p, ...clone(ENV_PRESETS[/** @type {EnvName} */ (p)]) });
+    const all = [...ENV_NAMES, ...LOOK_NAMES];
+    if (!(p in ENV_PRESETS) && !(p in LOOK_PRESETS)) { const m = nearest(String(p), all); throw new Error(`unknown environment preset "${p}"${m ? ` (did you mean "${m}"?)` : ''}; presets: ${ENV_NAMES.join(', ')}; looks: ${LOOK_NAMES.join(', ')}`); }
+    const src = p in LOOK_PRESETS ? LOOK_PRESETS[/** @type {LookName} */ (p)] : ENV_PRESETS[/** @type {EnvName} */ (p)];
+    base = /** @type {EnvParams} */ ({ name: p, ...clone(EXTRA_DEFAULTS), ...clone(src) });
   }
-  checkShape(over, ENV_PRESETS.noon, 'environment');
+  checkShape(over, SHAPE, 'environment');
   return merge(base, over);
 }
 
@@ -243,8 +315,8 @@ export function resolveEnvironment(input = 'noon') {
 export function applyOverrides(params, overrides) {
   if (!isObj(overrides)) throw new Error(`overrides must be an object like { sun: { elevation: 6 } }, got ${JSON.stringify(overrides)}`);
   const { name: _n, ...over } = overrides;
-  checkShape(over, ENV_PRESETS.noon, 'environment');
-  return merge(clone(params), over);
+  checkShape(over, SHAPE, 'environment');
+  return merge({ ...clone(EXTRA_DEFAULTS), ...clone(params) }, over);
 }
 
 /**
