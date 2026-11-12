@@ -217,6 +217,51 @@ test('panel lines (C): linework contrast draws seams in the host paint, darkened
   assert.throws(() => lineParts(N, 'side', { contrast: 2 }), /contrast must be 0..1/);
 });
 
+test('look match (E): measures a made-up image (backdrop gradient, object, light side, warm highlight, bloom) and turns it into env settings', async () => {
+  const { measureImage, lookFromMeasures, histDistance, lookDifference, kelvinOf } = await import('../src/preview3/lookmatch.js');
+  // 96 x 96: a vertical backdrop gradient, a disc lit from the right with a warm tint
+  const W = 96, H = 96, data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, t = y / (H - 1), bg = 60 - 30 * t, dx = x - 48, dy = y - 48;
+    if (dx * dx + dy * dy < 30 * 30) { const k = 0.35 + 0.6 * ((dx / 30) * 0.5 + 0.5); data.set([255 * k, 205 * k, 160 * k, 255], i); }
+    else data.set([bg, bg + 4, bg + 10, 255], i);
+  }
+  const img = { width: W, height: H, data };
+  const m = measureImage(img);
+  assert.ok(m.backdrop.gradient > 0.05, 'top lighter than bottom');
+  assert.ok(m.object_share > 0.25 && m.object_share < 0.4, `object share ${m.object_share}`);
+  assert.ok(m.light_screen.x > 0.8, `lit from the right: ${JSON.stringify(m.light_screen)}`);
+  assert.ok(m.highlight.kelvin < 4500, `warm highlight ${m.highlight.kelvin} K`);
+  assert.ok(kelvinOf([255, 255, 255]) > 6000);
+  const { env, notes } = lookFromMeasures(m, { ...m, exposure: { ...m.exposure, mean: m.exposure.mean / 2 } }, resolveEnvironment('showroom'), { yaw: 0, pitch: 0 });
+  assert.ok(env.sun.azimuth > 30 && env.sun.azimuth < 180, `key toward screen right of a camera at yaw 0: ${env.sun.azimuth}`);
+  assert.ok(env.exposure > resolveEnvironment('showroom').exposure, 'the reference is brighter: exposure up');
+  assert.deepEqual(Object.keys(env.sky), ['zenith', 'horizon', 'ground']);
+  assert.match(notes[0], /no camera fit/);
+  assert.equal(histDistance(img, img), 0);
+  const d = lookDifference(img, img);
+  assert.deepEqual([d.histogram, d.region_mean], [0, 0]);
+});
+
+test('look match (E): with a browser, a reference rendered under another look is matched closer than the starting look', { skip: skip || false }, async () => {
+  const s = new RenderService(), old = setPreviewService(s);
+  try {
+    const e = new Engine({ home: tmp() });
+    probe(e);
+    const refR = await e.run('model_preview', { name: 'probe', views: VIEW, size: 160, look: 'showroom', set: 'void', env: { sun: { azimuth: 120, elevation: 20, color: '#ffb070' }, exposure: 1.5, sky: { zenith: '#40464e', horizon: '#5a6068', ground: '#30343a' } } });
+    const file = path.join(tmp(), 'ref.png');
+    fs.writeFileSync(file, Buffer.from(refR.image));
+    const r = await e.run('model_preview', { name: 'probe', views: VIEW, size: 160, look: 'showroom', set: 'void', match: file });
+    const m = r.look_match;
+    assert.ok(m.settings.sun && m.settings.sky && m.settings.exposure, JSON.stringify(m.settings));
+    assert.ok(m.after.region_mean < m.before.region_mean * 0.6, `regions ${m.before.region_mean} -> ${m.after.region_mean}`);
+    assert.ok(m.after.histogram < m.before.histogram, `histogram ${m.before.histogram} -> ${m.after.histogram}`);
+    assert.match(r.next, /keep the look/);
+    const img = decodePNG(Buffer.from(r.image));
+    assert.ok(img.width > img.height * 2, 'reference | before | after');
+  } finally { setPreviewService(old); await s.close(); }
+});
+
 test('material library (B): new materials carry their reflection fields into part materials; build_layers lists what each role applied', async () => {
   const { MATERIAL_LIBRARY, libPart } = await import('../src/model/matlib.js');
   const { materialFields } = await import('../src/model/blueprint.js');
