@@ -138,5 +138,5 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
 | X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
 | X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | tools added (merged); to verify in the test phase |
-| X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | open |
+| X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | fixed (wp/K1-leftover-limits: leaf modules arch/units.js, plants/v3.js, modelstore.js; test/k1-imports.test.js loads all src modules alone) |
 | X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |

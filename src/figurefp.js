@@ -5,7 +5,7 @@
 // eye lands on the origin; the skeleton is the same bones in that space. With a weapon, the weapon is placed like
 // art_fp places a gun (its grip at a handling station: hip / ads-like / low ..., eye-space cm table), and both hands
 // close on its grip and support sockets with the arm IK (pose "hold").
-import { modelDefs } from './modelops.js';
+import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { normFigure, figureSkeleton } from './model/figure.js';
 import { isSmooth } from './model/style.js';
 import { STATIONS } from './fpclips.js';

@@ -8,22 +8,12 @@
 // attribute on request (export wind:true; src/plants/plants.js windAttributes). Canopy vertex normals
 // are bent outward from the crown centre so a crown shades as one soft volume; f.nm = "source"
 // keeps them through the smooth normal pass.
+import { U, add, sub, mul, dot, cross, len, norm, lerp, mix3, clamp01, v3 } from './v3.js'; // first: a leaf, ready before the import cycle through structures (X5)
 import { mulberry32 } from '../util.js';
 import { parseColor, toHex } from '../color.js';
 import { genTex } from '../structures.js';
 
-export const U = 32; // internal units per metre (both styles: pixel defaults to 32 px per metre)
-const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a, d = [0, 1, 0]) => { const l = len(a); return l > 1e-12 ? [a[0] / l, a[1] / l, a[2] / l] : d; };
-const lerp = (a, b, t) => a + (b - a) * t;
-const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
-export const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
-export const v3 = { add, sub, mul, dot, cross, len, norm, mix3 };
+export { U, clamp01, v3 };
 
 // ---------- seeded randomness ----------
 /** Seeded generator for one purpose of one plant (seed + a salt string): same input, same numbers. */
