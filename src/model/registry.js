@@ -18,6 +18,8 @@ import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } 
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
 import { tree, shrub, hedge, flower_bed, grass, potted_plant } from '../plants/plants.js';
+import { paving, deck, planter_bed, pool, channel, fountain } from '../ground/parts.js';
+import { GROUND_DOCS } from '../ground/docs.js';
 
 /**
  * Keys the sweep builder (src/sweep.js) reads that no table names: the aliases of r / r_end / sides and the rounding
@@ -36,6 +38,7 @@ function checkedSweep(a, ctx) {
 }
 export const BUILDERS = {
   platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path, // E2 curved architecture (src/arch)
+  paving, deck, planter_bed, pool, channel, fountain, // E3 ground and water (src/ground)
   extrude, lathe, plane, cylinder, arch, vault, stairs, roof, corner, rubble, shape, balustrade, wedge,
   box: block({ fromTexture: true }),
   inset: block({ fromTexture: true }),
@@ -133,10 +136,11 @@ export const PART_DOCS = {
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
   ...ARCH_DOCS,
+  ...GROUND_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
-const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant']);
+const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant', 'planter_bed']);
 export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds copies mirrored across the model x / y / z = 0 plane; a named assembly also gets a second one called <name>_r / _l at the mirrored position)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}';
 
 export { bakedPart, GEN_TYPES };

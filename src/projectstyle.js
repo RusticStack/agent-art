@@ -21,7 +21,8 @@
 //                  style.texel_density {<class>: px per m}.
 //   other          style.wear ("none" | "light" | "any"), style.naming {parts, sockets}, style.notes.
 //   plant roles    foliage, foliage_alt, blossom, bark (vegetation archetypes); a model's colours are matched
-//                  against them only when it uses one (usesPlants), so a green prop is not a "foliage" shade.
+//                  against them only when it uses one (usesPlants: a plant part, a deck, a planter_bed with a bench), so a
+//                  green prop is not a "foliage" shade.
 //   helpers        rolesForKit(style, livery) = the 8 V1 ship roles (never throws on dark / warning);
 //                  styleShape(style, cls) = {language, bevel, bevel_spec, corner_radius_m, sections, taper};
 //                  NEUTRAL_ROLES = every role where there is no style. Archetypes and generators emit "@role"
@@ -40,6 +41,7 @@ import { CLASSES, CLASS_NAMES, isSmooth, UNITS_PER_METRE } from './model/style.j
 import { AUTO_FLOOR_M, AUTO_REL, AUTO_SEGMENTS } from './model/bevel.js';
 import { nearestOption } from './model/options.js';
 import { SCHEMES, liveryCheck, VALUE_RULES } from './shipkit.js';
+import { GROUND_PART_TYPES, groundDefaults } from './ground/roles.js';
 
 export const STYLE_VERSION = 1;
 /** Colour roles (V1's livery roles base, secondary, accent, marking, emissive, trim, glass, metal are all here). */
@@ -535,6 +537,8 @@ export function resolveDef(def, P) {
     if (PLANT_PART_TYPES.has(q.type)) { const pq = plantDefaults(q, roles); if (pq !== q) q = pq; }
     // E2 architecture: role colours and the project bevel character where the part sets none
     if (ARCH_PART_TYPES.has(q.type)) { const aq = archDefaults(q, roles, bev, smooth && (st.shape?.bevel ?? 'crisp') === 'sharp'); if (aq !== q) { q = aq; if (aq.bevel !== p.bevel) nBev++; } }
+    // E3 ground and water: role colours (paving band = secondary, deck boards = bark, water = glass) and the bevel character
+    if (GROUND_PART_TYPES.has(q.type)) { const gq = groundDefaults(q, roles, bev, smooth && (st.shape?.bevel ?? 'crisp') === 'sharp'); if (gq !== q) { q = gq; if (gq.bevel !== p.bevel) nBev++; } }
     if (bev && BEVEL_PART_TYPES.has(q.type) && q.bevel === undefined && q.boolean === undefined && q.holes === undefined && q.broken === undefined && q.voxel === undefined && q.style === undefined && !q.hard) { q = q === p ? { ...p } : q; q.bevel = { ...bev }; nBev++; }
     return q;
   });
@@ -619,7 +623,7 @@ export function styledDef(engine, def) {
 }
 
 /** Does the model use a plant role (then plant colours count as project colours for it)? */
-export const usesPlants = (def) => (def?.parts || []).some((p) => p && PLANT_PART_TYPES.has(p.type)) || /"@(?:[a-z][a-z0-9_]*\.)?(?:foliage|foliage_alt|blossom|bark)"/.test(JSON.stringify(def?.parts || []));
+export const usesPlants = (def) => (def?.parts || []).some((p) => p && (PLANT_PART_TYPES.has(p.type) || p.type === 'deck' || (p.type === 'planter_bed' && p.bench))) || /"@(?:[a-z][a-z0-9_]*\.)?(?:foliage|foliage_alt|blossom|bark)"/.test(JSON.stringify(def?.parts || []));
 /** Raw colour strings of a definition's parts (not roles, not canvases): [{hex, part}]. */
 export function rawColours(def) {
   const out = [];

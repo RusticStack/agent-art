@@ -359,6 +359,16 @@ export function findWalkable(groups, markers, an, ppm) {
   if (tagged) {
     for (const k of quads) { const q = quadOf(k); for (const t of [[0, 1, 2], [0, 2, 3]]) rasterTri(q[t[0]][0], q[t[0]][1], q[t[0]][2], q[t[1]][0], q[t[1]][1], q[t[1]][2], q[t[2]][0], q[t[2]][1], q[t[2]][2], grid, (ix, iz, y) => { push(fl, iz * grid.nx + ix, y); }); }
   }
+  // collider markers (a pool, a planter, a fountain: kind "collider" boxes) take their footprint out of a tagged floor where
+  // they stand higher than a step (0.3 m) above it and start below head height
+  const blk = [];
+  if (tagged) {
+    for (const k of markers || []) {
+      if (k.kind !== 'collider' || !(k.data?.w > 0 && k.data?.d > 0) || !(k.pos || k.at)) continue;
+      const q = quadOf(k), c0 = k.pos || k.at, hh = Number(k.data.h) || 0, yLo = c0[1] - hh / 2, yHi = c0[1] + hh / 2;
+      for (const t of [[0, 1, 2], [0, 2, 3]]) rasterTri(q[t[0]][0], 0, q[t[0]][2], q[t[1]][0], 0, q[t[1]][2], q[t[2]][0], 0, q[t[2]][2], grid, (ix, iz) => { (blk[iz * grid.nx + ix] || (blk[iz * grid.nx + ix] = [])).push([yLo, yHi]); });
+    }
+  }
   let curNy = 0, curPlant = false;
   const hit = (ix, iz, y) => {   // one callback for every triangle (no allocation per triangle)
     const i = iz * grid.nx + ix;
@@ -393,6 +403,7 @@ export function findWalkable(groups, markers, an, ppm) {
     for (const y of F) if (!uniq.length || y - uniq[uniq.length - 1] > 0.05 * ppm) uniq.push(y);
     const keep = [];
     for (const y of uniq) {
+      if (blk[i] && blk[i].some(([lo, hi]) => hi > y + 0.3 * ppm && lo < y + head)) continue;
       if (!tagged) {
         if (y < minY) continue;
         if (uniq.some((f) => f > y + 0.03 * ppm && f <= y + thin)) continue;
