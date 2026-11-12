@@ -144,3 +144,37 @@ test('t1 B9: interior light: strip area lights, room bounce fill, coloured haze 
   assert.ok(b.lights.some((L) => L.kind === 'area' && L.size && Math.abs(L.size[0] / L.size[1] - 4 / 0.08) < 1), 'the strip exports as one long area light');
   assert.ok((b.markers ?? []).some((m) => m.kind === 'interior'), 'the interior marker reaches the export');
 });
+
+test('t1 B3 B6 B7: elevations on both faces, moving groups (door leaves, facade shutters), touching rooms joined', async () => {
+  const { normRoom, shareOpenings, roomParts } = await import('../src/arch/room.js');
+  const { normBuilding, buildingParts } = await import('../src/arch/building.js');
+  const { buildModel } = await import('../src/model3d.js');
+  // B3: a facade plate with both:true is built on the outer face and, reflected through the wall, on the inner face
+  const B = normBuilding('blk', { tiers: [{ pts: sq(0, 0, 6, 4), storeys: 1 }], wall_t: 0.3, facades: [{ id: 'f', edges: [0, 0], groups: { shutter: { pivot: [1, 1, 0.05] } },
+    paths: [{ id: 'band', pts: rect(0.5, 2.6, 5.5, 2.8), depth: [0, 0.05], both: true }, { id: 'sh', pts: rect(1, 1, 1.8, 2.2), depth: [0.02, 0.06], group: 'shutter' }] }] });
+  const bp = buildingParts(B, {});
+  const out = bp.parts.find((p) => p.id === 'blk_f_band'), inn = bp.parts.find((p) => p.id === 'blk_f_band_in');
+  assert.ok(out && inn, bp.parts.map((p) => p.id).filter((i) => /band/.test(i)).join());
+  assert.ok(Math.abs(Math.abs(out.at[2] - inn.at[2]) - 0.35) < 0.06, `the two faces are a wall apart: ${out.at} / ${inn.at}`);
+  assert.ok(!bp.notes.some((n) => /mirror/.test(n)));
+  // B6: the facade group is one named node with its pivot
+  const sh = bp.parts.filter((p) => p.name === 'blk_f_shutter' || p.parent === 'blk_f_shutter');
+  assert.ok(sh.length >= 1 && sh.some((p) => p.name === 'blk_f_shutter' && Array.isArray(p.pivot)), JSON.stringify(sh.map((p) => [p.id, p.name, p.parent, p.pivot])));
+  // B6 + B7: a door leaf on its hinge; two rooms that touch share one open stretch and no wall there
+  const A = normRoom('a', { pts: sq(0, 0, 4, 3), openings: [{ edge: 3, at: 1.5, w: 0.9, leaf: 'right' }] }), C = normRoom('c', { pts: sq(4, 0, 7, 3) });
+  const notes = shareOpenings([A, C]);
+  assert.ok(notes.some((n) => /joined by an opening 3 m wide/.test(n)), notes.join(' | '));
+  const ra = roomParts(A, {}), rc = roomParts(C, {});
+  const leaf = ra.parts.find((p) => p.name === 'a_door3_0');
+  assert.ok(leaf && Array.isArray(leaf.pivot), 'door leaf node with a pivot');
+  const walls = (parts) => parts.filter((p) => /_wall\d+_\d+$/.test(p.id)).length;
+  const A0 = normRoom('a', { pts: sq(0, 0, 4, 3), openings: [{ edge: 3, at: 1.5, w: 0.9, leaf: 'right' }] }), C0 = normRoom('c', { pts: sq(4, 0, 7, 3) }); shareOpenings([A0]); shareOpenings([C0]);
+  assert.equal(walls(ra.parts) - walls(roomParts(A0, {}).parts), 1, 'room a: the wall on the touching side becomes two corner stubs');
+  const m = buildModel({ name: 'j', style: 'smooth', class: 'structure', parts: [...ra.parts, ...rc.parts, ...bp.parts].filter((p) => p.type !== 'light'), unwrap: false }, ctx());
+  assert.ok(m.mesh.triangles > 500);
+  const mr = buildModel({ name: 'j2', style: 'smooth', class: 'structure', parts: [...ra.parts, ...rc.parts].filter((p) => p.type !== 'light'), unwrap: false }, ctx());
+  const ray = hits(tris(mr.mesh), [2, 1.4, 1.5], [1, 0, 0]);
+  assert.ok(ray[0] > 4.8, `from room a the first wall straight ahead is room c's far wall: ${ray[0]}`);
+  const wall = normRoom('w', { pts: sq(4, 0, 7, 3), join: 'wall' });
+  assert.ok(shareOpenings([normRoom('a2', { pts: sq(0, 0, 4, 3) }), wall]).some((n) => /join:"wall"/.test(n)));
+});

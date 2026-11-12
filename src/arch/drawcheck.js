@@ -76,6 +76,7 @@ export function compareArch(engine, def, built, k, bp, a, exportPath) {
     m.chain.segs.forEach((g, i) => {
       const e0 = g.ext0 ? m.wall_t : 0, e1 = g.ext1 ? m.wall_t : 0, u0 = g.s0 - e0, u1 = g.s1 + e1;
       const holes = m.openings.filter((o) => m.segOf(o.edge) === g).map((o) => { const u = g.s0 + o.at; return o.door ? rect(u - o.w / 2, -1e-3, u + o.w / 2, o.h) : rect(u - o.w / 2, o.sill, u + o.w / 2, o.sill + o.h); });
+      for (const [a0, a1] of m.joined?.get(i) ?? []) holes.push(rect(a0, -1e-3, a1, m.h + 1e-3)); // open to a touching room
       views.push(cmp(`room ${m.id} wall ${i}`, wallTris(W, g, m.floor, -m.wall_t - 0.05, 0.15, u0, u1, m.h), [rect(u0, 0, u1, m.h)], holes, size));
     });
     out.push({ room: m.id, views });

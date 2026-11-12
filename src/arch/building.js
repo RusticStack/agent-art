@@ -80,7 +80,7 @@ export function normBuilding(id, b) {
     if (f.edges !== undefined && (!Array.isArray(f.edges) || f.edges.length !== 2 || !f.edges.every((e) => Number.isInteger(e) && e >= 0 && e < n))) throw new Error(`${w}: edges must be [i0, i1] (edge i runs from footprint point i to i+1; 0..${n - 1}; i1 may wrap past the end)`);
     const fid = f.id ?? `f${k}`;
     if (!ID_RE.test(fid)) throw new Error(`${w}: id must be snake_case`);
-    return { id: fid, tier: ti, edges: f.edges ?? null, paths: f.paths, per_storey: !!f.per_storey, depth: f.depth };
+    return { id: fid, tier: ti, edges: f.edges ?? null, paths: f.paths, per_storey: !!f.per_storey, depth: f.depth, groups: f.groups };
   });
   const columns = (b.columns ?? []).map((c, k) => {
     const w = `${where}.columns[${k}]`;
@@ -210,7 +210,7 @@ export function buildingParts(B, bp, { far = false, idPrefix = '' } = {}) {
         }
         return out;
       };
-      const r = elevationParts({ id: fid, paths: f ? f.paths : [], stamps: bp.stamps, materials: mats, chain, base: T.y0, depth: f?.depth, extra, glass: B.glass ? { depth: [-t / 2 - 0.01, -t / 2 + 0.01] } : null, glass_on: (id) => /^wall\d+$/.test(id), per_storey: f?.per_storey ? { n: T.storeys, h: T.sh } : null });
+      const r = elevationParts({ id: fid, paths: f ? f.paths : [], stamps: bp.stamps, materials: mats, chain, base: T.y0, depth: f?.depth, extra, wall_t: t, groups: f?.groups, glass: B.glass ? { depth: [-t / 2 - 0.01, -t / 2 + 0.01] } : null, glass_on: (id) => /^wall\d+$/.test(id), per_storey: f?.per_storey ? { n: T.storeys, h: T.sh } : null });
       parts.push(...r.parts); notes.push(...r.notes);
       if (f) counts.facades++;
       counts.holes += r.counts.holes; counts.booleans += r.counts.booleans; counts.decals += r.counts.decals;
