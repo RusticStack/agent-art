@@ -1050,7 +1050,7 @@ const TWINS = {
 const NO_TWIN = {
   model_figure: 'metres only (O1: everything comes from the blueprint figure, a smooth model; a pixel model is refused): no length arguments to twin',
   model_compare: 'metres only (a blueprint or an image; the reply is IoU and regions in metres): no length arguments to twin',
-  model_blueprint: 'metres only (blueprint units "m"; a new model is smooth): no pixel twin', model_build_layers: 'metres only, like model_blueprint (parts written in metres)', model_linework: 'metres only, like model_blueprint', model_build_place: 'metres only, like model_blueprint (a place plan in metres; a pixel model is refused)',
+  model_form: 'metres only (a form is metres by definition, like a blueprint; a new model is smooth): no pixel twin', model_blueprint: 'metres only (blueprint units "m"; a new model is smooth): no pixel twin', model_build_layers: 'metres only, like model_blueprint (parts written in metres)', model_linework: 'metres only, like model_blueprint', model_build_place: 'metres only, like model_blueprint (a place plan in metres; a pixel model is refused)',
   model_info: 'name only', model_list: 'no model args', model_delete: 'name only', model_livery: 'paints a canvas from the hull (no length args)', model_budget: 'class / lod ratios (counts)',
   fp_batch: 'names (fp models come through fpDef like fp_sweep)', fp_check: 'names', fp_kit: 'writes kit (pixel cm) models', fp_sweep2d: 'reads finished sweeps',
   model_animate: 'covered by model_pose and model_skeleton', model_skin: 'covered by model_skeleton',

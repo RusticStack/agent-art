@@ -433,7 +433,7 @@ function paintEdges(img, ME, RE, W, H) {
  * the model's silhouette overlays the photo; IoU, inner-edge agreement, regions that differ (fractions of the image).
  */
 function comparePerspective(engine, def, a, T3, S3, exportPath, shift = [0, 0, 0], k = 1) {
-  if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png or jpg path>" (one perspective photo or render of the object)');
+  if (typeof a.image !== 'string') throw new Error('compare perspective:true needs image:"<png path>" (or a .jpg: one perspective photo or render of the object)');
   const img = loadImage(engine, a.image);
   // FM1: mask (an image: light = the object) and roi [x0, y0, x1, y1] (fractions) keep floors and backdrops out of the fit
   let mask = null;
@@ -459,7 +459,10 @@ function comparePerspective(engine, def, a, T3, S3, exportPath, shift = [0, 0, 0
   fs.writeFileSync(file, png);
   // a placed camera preview reproduces exactly: model coordinates (the build's origin shift added), vertical fov, offset, up
   const sh = shift.map((v) => v / k), c = r.camera;
-  const view = { pos: c.pos.map((v, i) => +(v + sh[i]).toFixed(4)), look: c.look.map((v, i) => +(v + sh[i]).toFixed(4)), up: c.up, fov: c.fov, offset: c.offset };
+  const zd = c.pos.map((v, i) => v - c.look[i]), zl = Math.hypot(...zd) || 1;
+  const view = { pos: c.pos.map((v, i) => +(v + sh[i]).toFixed(4)), look: c.look.map((v, i) => +(v + sh[i]).toFixed(4)), up: c.up, fov: c.fov, offset: c.offset,
+    // the earlier angle form stays readable (yaw / pitch about the look point; a placed camera reads pos / look)
+    yaw: +(((Math.atan2(zd[0], zd[2]) * 180) / Math.PI + 360) % 360).toFixed(2), pitch: +((Math.asin(zd[1] / zl) * 180) / Math.PI).toFixed(2), perspective: true };
   const sc = Math.min(1, 1024 / Math.max(img.width, img.height)), size = [Math.round(img.width * sc), Math.round(img.height * sc)];
   const low = r.confidence === 'low';
   return {
