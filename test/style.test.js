@@ -122,9 +122,9 @@ test('every option a builder or assembly reads is classified as length or not le
     try { run(px); } catch { /* defaults may throw past the reads; the reads are what matter */ }
     return keys;
   };
-  const extra = { extrude: { canvas: 'prof' }, lathe: { canvas: 'prof' }, sweep: { from: [0, 0, 0], to: [10, 0, 0] }, tube: { from: [0, 0, 0], to: [10, 0, 0] }, beam: { from: [0, 0, 0], to: [10, 0, 0] }, revolve: { profile: [[4, 0], [4, 8]] }, shape: { points: [[0, 0], [8, 0], [8, 8]] }, loft: { points: [[0, 0], [8, 0], [8, 8]] }, neon: { text: 'A' }, sign: { text: 'A' } };
+  const extra = { extrude: { canvas: 'prof' }, lathe: { canvas: 'prof' }, sweep: { from: [0, 0, 0], to: [10, 0, 0] }, tube: { from: [0, 0, 0], to: [10, 0, 0] }, beam: { from: [0, 0, 0], to: [10, 0, 0] }, revolve: { profile: [[4, 0], [4, 8]] }, shape: { points: [[0, 0], [8, 0], [8, 8]] }, loft: { points: [[0, 0], [8, 0], [8, 8]] }, neon: { text: 'A' }, sign: { text: 'A' }, facet: { stations: [{ z: 0, points: [[0, 8], [8, 0], [0, -8]] }, { z: 16, points: [[0, 4], [4, 0], [0, -4]] }], plates: [{}], panels: [{ color: '#888888' }] }, plate: { points: [[0, 0], [16, 0], [16, 16]], chamfer: 2, holes: [[[4, 2], [8, 2], [8, 6]]] } };
   // a few variants reach options read only on other branches
-  const variants = { cylinder: [{ wrap: 'repeat' }, { wrap: 'once' }], box: [{ bevel: 2 }, { taper: 0.5 }], tube: [{ path: [[0, 0, 0], [8, 0, 0], [8, 8, 0]] }, { trim: 'x:y' }], hull: [{ uv: 'fit' }], arch: [{ style: 'solid' }] };
+  const variants = { facet: [{ frame: { w: 2 } }], plate: [{ points: [[0, 0, 0], [16, 0, 0], [16, 16, 4]], toward: [0, 0, 1] }], cylinder: [{ wrap: 'repeat' }, { wrap: 'once' }], box: [{ bevel: 2 }, { taper: 0.5 }], tube: [{ path: [[0, 0, 0], [8, 0, 0], [8, 8, 0]] }, { trim: 'x:y' }], hull: [{ uv: 'fit' }], arch: [{ style: 'solid' }] };
   const missing = [];
   const check = (kind, type, keys) => { for (const k of keys) if (!classified(type, k)) missing.push(`${kind} ${type}.${k}`); };
   for (const [t, b] of Object.entries(BUILDERS)) {
@@ -160,6 +160,7 @@ test('density independence: the same metres definition gives the same geometry a
     array_mirror_boolean: { parts: [{ type: 'box', w: 0.1, h: 0.1, d: 0.1, at: [2, 0, 0], array: { count: 3, step: [0, 0.2, 0] }, mirror: 'x' }, { type: 'box', w: 1, h: 1, d: 1, id: 'a' }, { type: 'cylinder', r: 0.2, h: 2, at: [0, -0.5, 0], boolean: 'subtract', target: 'a' }] },
     assemblies: { parts: [{ type: 'engine', r: 0.3, len: 1.2 }, { type: 'wing', span: 3, root: 1.5, thick: 0.1, at: [0, 0, 3] }, { type: 'landing_gear', h: 0.8, r: 0.05, at: [0, 0, -3] }, { type: 'cargo_door', w: 1.5, d: 2, thick: 0.05, at: [5, 0, 0] }] },
     rig: rig,
+    facet_plate: { parts: [{ type: 'facet', id: 'b', stations: [{ z: -1, points: [[0, 0.5], [0.4, 0.2], [0, 0]] }, [1, [[0, 0.3], [0.2, 0.1], [0, 0.05]]]], plates: [{ span: [0, 1], strip: [0, 1], inset: 0.03, t: 0.02, chamfer: { w: 0.01, h: 0.01 } }], paint_zones: [{ y_below: 0.1, color: '#303030' }] }, { type: 'facet', at: [2, 0, 0], stations: [{ z: 0, points: [[0, 0.5], [0.4, 0.2]] }, { z: 1, points: [[0, 0.4], [0.3, 0.2]] }], frame: { w: 0.03 } }, { type: 'plate', at: [0, 1, 0], points: [[0, 0], [1, 0], [1, 1], [0, 1]], t: [0.1, 0.05, 0.05, 0.1], chamfer: 0.02, grow: 'center', holes: [[[0.3, 0.3], [0.6, 0.3], [0.6, 0.6], [0.3, 0.6]]] }, { type: 'plate', points: [[0, 0, 3], [1, 0.2, 3], [1, 1, 3]], t: 0.05, chamfer: { w: 0.02 } }] },
   };
   for (const [name, def] of Object.entries(CASES)) {
     const runs = [64, 512, 4096].map((td) => {

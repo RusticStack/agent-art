@@ -106,3 +106,18 @@ test('smooth: curves through the stations and the outline points, sharp points s
   assert.ok(m.triangles > built([{ type: 'facet', stations: S }]).mesh.triangles * 4, 'more facets');
   assert.throws(() => built([{ type: 'facet', stations: S, smooth: 12 }]), /smooth must be 0\.\.8/);
 });
+
+test('plate round: corners become arcs that stay inside the outline; per-point radii; errors', async () => {
+  const { roundLoop2 } = await import('../src/model/layers.js');
+  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const r = roundLoop2(sq, 2);
+  assert.ok(r.length >= 12, 'arcs added');
+  assert.ok(r.every(([x, y]) => x >= -1e-9 && x <= 10 + 1e-9 && y >= -1e-9 && y <= 10 + 1e-9), 'inside the square');
+  assert.ok(r.some(([x, y]) => Math.abs(x - 10 + 2 * (1 - Math.SQRT1_2)) < 1e-6 && Math.abs(y - 2 * (1 - Math.SQRT1_2)) < 1e-6), 'the arc mid-point of a 2 radius corner');
+  const one = roundLoop2(sq, [0, 3, 0, 0]);
+  assert.deepEqual(one[0], [0, 0], 'radius 0 keeps the corner');
+  const m = built([{ type: 'plate', plane: 'zy', grow: 'center', t: 2, points: sq, round: 3, holes: [[[3, 3], [7, 3], [7, 7], [3, 7]]] }]).mesh;
+  closed(m, 'rounded plate with a rounded hole');
+  assert.throws(() => built([{ type: 'plate', plane: 'zy', points: sq, round: [1, 2] }]), /one radius per point/);
+  assert.throws(() => built([{ type: 'plate', plane: 'zy', points: sq, round: -1 }]), /radius >= 0/);
+});

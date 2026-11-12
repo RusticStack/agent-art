@@ -4,9 +4,12 @@
 // Run: node docs/plans/evidence/V3/ship-a-kite.mjs [quick|sheet]
 import fs from 'node:fs';
 import path from 'node:path';
-import { engine, quick, shipSheet, beautyShot, exportShip, OUT, SCRATCH } from './lib.mjs';
+import { engine, quick, shipSheet, beautyShot, exportShip, finish, textureKit, insideViews, OUT, SCRATCH } from './lib.mjs';
 
-const C = { plate: '#c3c7cc', plate2: '#9aa1aa', dark: '#2a2e35', mid: '#454b54', accent: '#e2582a', glow: '#58e1ff', glass: '#1d3a4a', red: '#ff3030', green: '#30ff70', white: '#f4f4f0' };
+// plate / structure roles are textures painted with art_draw (seams, sub-panels, fasteners); hex kept for decals
+export const prepare = (e) => textureKit(e, { plate: '#c3c7cc', dark: '#2a2e35', mid: '#454b54', accent: '#e2582a', glow: '#58e1ff', prefix: 'kt' });
+const HEX_DARK = '#2a2e35';
+const C = { plate: 'kt_plate', plate2: 'kt_plate2', dark: 'kt_dark', mid: 'kt_mid', screen: 'kt_screen', deck: 'kt_deck', accent: '#e2582a', glow: '#58e1ff', glass: '#1d3a4a', red: '#ff3030', green: '#30ff70', white: '#f4f4f0' };
 const glow = (color, strength = 5) => ({ emissive: { color, strength } });
 const Y0 = 1.62; // wing mid-plane
 // wing half outline [x, z] (+z = nose), mirrored for the full core plate
@@ -66,7 +69,7 @@ function parts() {
   // 5. engines: two rectangular nozzles cut into the tail of the spine, glowing cores and vanes deep inside
   for (const sx of [1, -1]) {
     P.push({ type: 'box', w: 0.92, h: 0.56, d: 1.5, at: [0.6 * sx, 1.36, -5.6], boolean: 'subtract', target: 'body' });
-    P.push({ type: 'box', w: 0.84, h: 0.48, d: 0.06, at: [0.6 * sx, 1.4, -4.88], color: C.glow, material: glow(C.glow, 9) });
+    P.push({ type: 'box', name: sx > 0 ? 'glow_r' : 'glow_l', w: 0.84, h: 0.48, d: 0.06, at: [0.6 * sx, 1.4, -4.88], color: C.glow, material: glow(C.glow, 9) });
     for (const dy of [0.14, 0.3]) P.push({ type: 'box', w: 0.86, h: 0.03, d: 0.4, at: [0.6 * sx, 1.36 + dy, -5.05], color: C.dark });
     P.push({ type: 'box', w: 0.03, h: 0.5, d: 0.4, at: [0.6 * sx, 1.38, -5.05], color: C.dark });
     P.push({ type: 'plate', points: [[0.12 * sx, 1.3, -5.52], [1.1 * sx, 1.3, -5.52], [1.1 * sx, 1.98, -5.52], [0.12 * sx, 1.98, -5.52]], t: 0.05, toward: [0, 0, -1], holes: [[[0.16 * sx, 1.34, -5.52], [1.04 * sx, 1.34, -5.52], [1.04 * sx, 1.94, -5.52], [0.16 * sx, 1.94, -5.52]]], color: C.accent, bottom: false });
@@ -84,14 +87,22 @@ function parts() {
   P.push({ type: 'box', w: 0.5, h: 0.5, d: 0.14, at: [0, 2.6, 0.95], rotate: [-12, 0, 0], color: '#3b3f46' });
   P.push({ type: 'box', w: 0.26, h: 0.14, d: 0.1, at: [0, 3.0, 0.9], color: C.accent });
   P.push({ type: 'dome', r: 0.16, h: 0.19, at: [0, 2.86, 1.16], color: '#d8d4cc' });
-  P.push({ type: 'box', w: 0.7, h: 0.22, d: 0.3, at: [0, 2.68, 2.55], rotate: [25, 0, 0], color: '#22262c' });
-  P.push({ type: 'box', w: 0.5, h: 0.12, d: 0.02, at: [0, 2.74, 2.4], rotate: [25, 0, 0], color: C.glow, material: glow(C.glow, 3) });
-  P.push({ type: 'facet', stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
-  P.push({ type: 'facet', stations: CANOPY, frame: { w: 0.07, lines: [0, 2] }, color: C.dark });
+  P.push({ type: 'box', w: 0.86, h: 0.3, d: 0.4, at: [0, 2.6, 2.6], rotate: [22, 0, 0], color: '#22262c' });
+  for (const [dx, w] of [[-0.27, 0.24], [0, 0.26], [0.27, 0.24]]) P.push({ type: 'box', w, h: 0.17, d: 0.02, at: [dx, 2.78, 2.4], rotate: [22, 0, 0], color: C.screen, material: { emissive: { strength: 1.5 } } });
+  P.push({ type: 'box', w: 0.34, h: 0.02, d: 0.24, at: [0, 3.02, 2.62], rotate: [-30, 0, 0], color: '#9fe8ff', opacity: 0.35 });
+  P.push({ type: 'cylinder', r: 0.022, h: 0.32, at: [0, 2.62, 1.62], rotate: [10, 0, 0], segments: 6, color: '#202226' });
+  P.push({ type: 'box', w: 0.06, h: 0.08, d: 0.06, at: [0, 2.94, 1.67], color: '#202226' });
+  for (const sx of [1, -1]) {
+    P.push({ type: 'box', w: 0.14, h: 0.22, d: 0.9, at: [0.34 * sx, 2.5, 1.7], color: '#30343a' });
+    P.push({ type: 'box', w: 0.1, h: 0.02, d: 0.5, at: [0.34 * sx, 2.73, 1.8], color: C.screen, material: { emissive: { strength: 1.2 } } });
+    P.push({ type: 'box', w: 0.05, h: 0.12, d: 0.08, at: [0.34 * sx, 2.73, 1.5], color: C.accent });
+  }
+  P.push({ type: 'facet', name: 'canopy', pivot: [0, 2.5, 0.1], stations: CANOPY, glass: true, opacity: 0.45, color: '#5c8fa8', caps: false });
+  P.push({ type: 'facet', parent: 'canopy', stations: CANOPY, frame: { w: 0.07, lines: [0, 2] }, color: C.dark });
   // 8. landing gear: nose leg under the spine, mains under the wing roots (legs reach y = 0)
-  P.push({ type: 'ship_gear', id: 'gear_n', at: [0, 1.0, 4.3], foot: 'wheel' });
-  P.push({ type: 'ship_gear', id: 'gear_l', at: [2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
-  P.push({ type: 'ship_gear', id: 'gear_r', at: [-2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_n', at: [0, 1.0, 4.3], foot: 'wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_l', at: [2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
+  P.push({ type: 'ship_gear', name: 'gear_r', at: [-2.3, bot(2.3), -1.6], foot: 'twin_wheel' });
   // 9. weapons in the wing root leading edge: barrels out of slots, and white nav light on the spine
   for (const sx of [1, -1]) {
     P.push({ type: 'box', w: 0.32, h: 0.18, d: 0.9, at: [2.05 * sx, Y0 - 0.09, 3.0], boolean: 'subtract', target: 'wing' });
@@ -104,15 +115,17 @@ function parts() {
   P.push({ type: 'cone', r: 0.17, h: 0.45, rotate: [90, 0, 0], at: [0, 1.2, 1.6], segments: 8, color: C.accent });
   P.push({ type: 'truss', from: [0, 1.36, -1.4], to: [0, 1.36, 1.8], w: 0.9, h: 0.12, section: 'flat', style: 'x', bay: 0.6, chord: 0.04, brace: 0.03, color: C.mid });
   // tail number area: light block on the spine rear with dark stencil
-  P.push({ type: 'decal', text: 'K-07', px: 0.03, color: C.dark, at: [0.98, 2.3, -3.6], rotate: [0, 90, -38] });
+  P.push({ type: 'decal', text: 'K-07', px: 0.03, color: HEX_DARK, at: [0.98, 2.3, -3.6], rotate: [0, 90, -38] });
   return P;
 }
 
-export const DEF = { name: 'kite', style: 'smooth', class: 'vehicle_small', normals: 'flat', unwrap: false, overwrite: true, parts: parts() };
+export const DEF = finish({ name: 'kite', style: 'smooth', class: 'vehicle_small', texel_density: 64, normals: 'flat', unwrap: false, overwrite: true, parts: parts() },
+  { canopy: [-55, 0, 0], gear: ['gear_n', 'gear_l', 'gear_r'], sockets: { pilot_seat: [0, 2.7, 1.2], engine_l: [-0.6, 1.4, -5.6], engine_r: [0.6, 1.4, -5.6], gun_l: [-2.05, 1.62, 3.1], gun_r: [2.05, 1.62, 3.1], nav_l: [-9.5, 0.34, -3.2], nav_r: [9.5, 0.34, -3.2] } });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
   const mode = process.argv[2] || 'quick';
   const e = engine('kite');
+  await prepare(e);
   const c = await e.run('model_create', DEF);
   console.log(JSON.stringify({ triangles: c.triangles, size_m: c.size_m, warnings: c.warnings, parts: c.parts && (Array.isArray(c.parts) ? c.parts.map((p, i) => p.notes && [i, p.notes]).filter(Boolean) : c.parts.notes) }));
   fs.writeFileSync(path.join(OUT, 'kite.json'), JSON.stringify(DEF) + '\n');
@@ -120,6 +133,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
   else {
     const beauty = await beautyShot(e, 'kite', { cam: { pos: [-23, 6.5, 22], look: [0, 1.0, 0], fov: 40 } });
     await shipSheet(e, 'kite', 'kite-sheet.png', { beauty });
+    await insideViews(e, 'kite', 'kite-cockpit.png', [{ label: 'pilot eye', pos: [0, 3.02, 1.42], look: [0, 2.72, 5], fov: 80 }, { label: 'cockpit from above the nose', pos: [0.9, 3.9, 3.7], look: [0, 2.55, 1.5], fov: 60 }]);
     console.log(JSON.stringify(await exportShip(e, 'kite')));
   }
   process.exit(0);

@@ -16,7 +16,7 @@ import { airfoil } from '../shipwing.js';
 import { loft2, ribbon } from './loft2.js';
 import { facet, plate } from './facet.js';
 import { shell, facetPlus } from './shell.js';
-import { layerPlates } from './layers.js';
+import { layerPlates, roundedPlate } from './layers.js';
 import { unknownMessage, knownOptions, splitKeys, ignoredNotes, anyTypeOption } from './options.js';
 import { platform, arc_beam, colonnade, canopy_roof, curved_wall, glass_tower, railing, kerb, ramp_path, stair_path } from '../arch/parts.js';
 import { ARCH_DOCS } from '../arch/docs.js';
@@ -59,7 +59,8 @@ export const BUILDERS = {
   shell, // W3 shell panels over a station body (src/model/shell.js)
 };
 // W3: plate layers:[..] = stepped layers from the plate's own outline (src/model/layers.js)
-BUILDERS.plate = (a, ctx) => {
+BUILDERS.plate = (a0, ctx) => {
+  const a = roundedPlate(a0); // W3: round / round_holes
   if (a.layers === undefined || a.layers === null) return plate(a, ctx);
   const [first, ...rest] = layerPlates(a), m = plate(first, ctx);
   for (const L of rest) m.add(plate(L, ctx));
@@ -149,15 +150,15 @@ export const PART_DOCS = {
   grass: 'h|height?:0.35, w|width?:0.25 (spread), blades? (count), fullness?, detail?, seed?, palette?, colors?, color?, shading? (one tuft; scatter it)',
   potted_plant: 'plant?:shrub|grass|flowers|blossom|broadleaf|conifer|cypress|palm, h|height? (total; 1.1 m, trees 2.6), pot?:{h, r, color, shape:round|square}, fullness?, detail?, seed?, palette?, colors?, color?, shading?',
   light: 'light for baked lighting and the game (no geometry unless bulb): kind?:point|area|spot, color?:"#ffffff", intensity?:1, range?:128 px, size?:[w,h] (area), dir?:[0,-1,0] (area / spot facing), cone?|angle?:45 deg (spot), bulb?:false|true|px (tiny emissive box), shadow?; placed like any part (at, array, mirror); also exported as node light_<n> with extras.light',
-  facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
+  facet: 'stations:[{z, points:[[x,y],..], color?}, ..] (body outlines along z: the +x half from the top centre round to the bottom centre, same point count on every station; flat faces between them), half?:true (false = points go all the way round), caps?:true, cap? (end texture), top|bottom|side|faces (by facing), panels?:[{span:[k0,k1], strip:[j0,j1], color}] (paint between stations k0..k1, outline points j0..j1), plates?:[{span, strip, inset?, t?, chamfer?, color}] (raised plates on those faces, gaps on the creases), frame?:<bar size>|{w, stations?, lines?, color?} (bars on the edges instead of the solid: canopy frames), hard?:true, shells?:[..shell panels..] (cover plates over this body), smooth?:n|{along, around} (curves through the stations: n new stations / points per gap; hard:false + normals smooth for sculpted forms), sharp?:[j..] (points that stay feature lines; a station sharp:true stays a step)',
   shell: 'stations (as facet), panels:[{z?:[z0,z1], strip?:[j0,j1], gap?, t?, inset?, chamfer?, color?, side?}] (cover plates lifted off the body: gap = lift, t = thickness, inset = seam to the next panel, chamfer = rim bevel; defaults scale with the body), rake?:[a, b] per panel (ends lean along z from top to bottom), smooth?, sharp?, hard?, half?:true',
-  plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise)',
+  plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true, layers?:[{inset, rise?, color?, side?, chamfer?}] (stepped layers: each the outline below pulled in by inset, raised by rise), round?:r|[r per point] (rounded corners; holes too, or round_holes?:r)',
   ...ARCH_DOCS,
   ...GROUND_DOCS,
 };
 export const PART_TYPES = [...Object.keys(BUILDERS), 'model', 'baked']; // light is a builder (structures.js)
 /** Builders that make their own (generated) textures. */
 const GEN_TYPES = new Set(['catwalk', 'landing_pad', 'neon', 'sign', 'holo', 'fog_card', 'god_ray', 'light', 'container', 'wing_panel', 'decal', 'tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant', 'planter_bed']);
-export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds copies mirrored across the model x / y / z = 0 plane; a named assembly also gets a second one called <name>_r / _l at the mirrored position)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}';
+export const PART_COMMON = 'at?:[x,y,z]|cell?:[gx,gy,gz]|turn?|rotate?:[x,y,z] (deg, X then Y then Z about the part origin)|pivot?:[x,y,z] (rotate/scale about this local point)|scale?|mirror?:x|y|z|[..] (adds copies mirrored across the model x / y / z = 0 plane; a named assembly also gets a second one called <name>_r / _l at the mirrored position)|array?:{count,step|cell_step,rotate?,turn?,about?:[x,y,z]}|opacity?:0..1|glass?|double_sided?|overlays?:[{texture,where,map,scale,falloff,amount}]|ctm_tag?|material?:preset|{metal,rough}|bump?|trim?:"sheet:strip"|boolean?:subtract|union|intersect + target? + boolean_method?:auto|bsp|robust|id?|cast_shadow?|receive_shadow?|paint?:"#rrggbb[aa]" + wetness?:0..1 (vertex colour sets)|displace?:true|{scale,bias,max_triangles,tolerance,seams}|paint_zones?:[{y_below?, y_above?, x_*?, z_*?, color}] (recolour faces by region, part coordinates)';
 
 export { bakedPart, GEN_TYPES };

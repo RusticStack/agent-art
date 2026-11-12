@@ -180,6 +180,11 @@ export function shellPanels(S, list, base, ctx, mirror = true) {
           const pre = mirror ? n - 1 : 0; // index of point 0 in the full line
           const idx = (j) => pre + j;
           const P = off.slice(idx(j0), idx(j1) + 1);
+          // an open end follows its own segment's normal (a miter with the next body facet overshoots at sharp corners)
+          const B = F.slice(idx(j0), idx(j1) + 1);
+          const segN = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [(-dy / l) * sgn, (dx / l) * sgn]; };
+          if (!wrapA && B.length > 1) { const nn = segN(B[0], B[1]); P[0] = [B[0][0] + nn[0] * d, B[0][1] + nn[1] * d]; }
+          if (!wrapB && B.length > 1) { const k = B.length - 1, nn = segN(B[k - 1], B[k]); P[k] = [B[k][0] + nn[0] * d, B[k][1] + nn[1] * d]; }
           const mirL = (q) => q.map(([x, y]) => [-x, y]);
           if (wrapA) L = [...mirL(P.slice(1).reverse()), ...P];
           else if (wrapB) L = [...P, ...mirL(P.slice(0, -1).reverse())];

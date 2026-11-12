@@ -82,8 +82,10 @@ function capFace(m, tex, P3, n, hard, holes3 = []) {
 }
 
 // ---------- facet ----------
+// default (no stations): a 1 m faceted block, so every builder builds with no options
+const DEF_STATIONS = [{ z: -16, points: [[0, 16], [12, 12], [16, 0], [12, -4], [0, -4]] }, { z: 16, points: [[0, 10], [8, 8], [12, 0], [8, -4], [0, -4]] }];
 function stationList(a) {
-  const st = a.stations;
+  const st = a.stations ?? DEF_STATIONS;
   if (!Array.isArray(st) || st.length < 2) throw new Error('facet needs stations: [{z, points:[[x,y],..]}, ..] (2 or more; points = the +x half from the top centre round to the bottom centre). Example: stations:[{z:-2, points:[[0,0.5],[0.8,0],[0,-0.4]]}, {z:2, points:[[0,0.2],[0.1,0],[0,-0.1]]}]');
   return st.map((s, k) => {
     const o = Array.isArray(s) ? { z: s[0], points: s[1] } : s;
@@ -237,8 +239,8 @@ function loopPoints(list, a, what) {
 }
 /** plate builder: a slab from an outline, chamfered rim, holes. */
 export function plate(a, ctx) {
-  let P = loopPoints(a.points, a, 'points');
-  const planar2 = a.points[0].length < 3;
+  let P = loopPoints(a.points ?? [[-16, -16], [16, -16], [16, 16], [-16, 16]], a, 'points'); // default: a 1 m square plate
+  const planar2 = !a.points || a.points[0].length < 3;
   // the normal: the outline's own, turned toward `toward`, or by rule (up; away from x = 0; front)
   let n = norm(newell(P));
   if (len(newell(P)) < 1e-9) throw new Error('plate points have no area (all on one line)');
@@ -309,5 +311,40 @@ export function plate(a, ctx) {
   const last = built[0].length - 1;
   capFace(m, topT, built[0][last], n, hard, built.slice(1).map((b) => b[last]));
   if (a.bottom !== false) capFace(m, botT, built[0][0], mul(n, -1), hard, built.slice(1).map((b) => b[0]));
+  return m;
+}
+
+// ---------- paint zones (any part) ----------
+const ZONE_KEYS = ['x_above', 'x_below', 'y_above', 'y_below', 'z_above', 'z_below'];
+/**
+ * paint_zones:[{y_below?, y_above?, x_above?, x_below?, z_above?, z_below?, color|texture}] on any part:
+ * every face whose centre lies inside all the given half-spaces (the part's own coordinates, before
+ * at / rotate) takes that colour; the first matching zone wins. Colour follows a form break (a dark
+ * belly under the chine line, a coloured tail) without splitting the part.
+ */
+export function paintZones(m, zones, ctx) {
+  if (!Array.isArray(zones) || !zones.length) throw new Error('paint_zones must be a list: [{y_below:1.2, color:"#2a2e35"}, ..] (faces whose centre is inside every bound take the colour)');
+  const Z = zones.map((z, i) => {
+    if (!z || typeof z !== 'object' || (z.color === undefined && z.texture === undefined)) throw new Error(`paint_zones[${i}] needs color (or texture) and at least one bound: ${ZONE_KEYS.join(', ')}`);
+    const keys = ZONE_KEYS.filter((k) => z[k] !== undefined);
+    if (!keys.length) throw new Error(`paint_zones[${i}] needs at least one bound: ${ZONE_KEYS.join(', ')}`);
+    for (const k of Object.keys(z)) if (!ZONE_KEYS.includes(k) && k !== 'color' && k !== 'texture') throw new Error(`paint_zones[${i}]: unknown key "${k}" (bounds: ${ZONE_KEYS.join(', ')}; color)`);
+    const b = keys.map((k) => [{ x: 0, y: 1, z: 2 }[k[0]], k.endsWith('above') ? 1 : -1, num(z[k], 0, `paint_zones[${i}].${k}`)]);
+    return { b, tex: ctx.tex(z.texture ?? z.color) };
+  });
+  const out = new Mesh();
+  for (const [key, g] of m.groups) {
+    if (g.overlay || !g.faces) { out.groups.set(key, g); continue; }
+    for (const f of g.faces) {
+      const c = [0, 0, 0];
+      for (let q = 0; q < f.vc; q++) for (let k = 0; k < 3; k++) c[k] += g.pos[(f.v + q) * 3 + k] / f.vc;
+      const hit = Z.find((z) => z.b.every(([ax, s, v]) => (s > 0 ? c[ax] >= v : c[ax] <= v)));
+      const tg = out.group(hit ? hit.tex : g.tex), base = tg.pos.length / 3, i0 = tg.idx.length;
+      for (let q = 0; q < f.vc; q++) { const s = f.v + q; tg.pos.push(g.pos[s * 3], g.pos[s * 3 + 1], g.pos[s * 3 + 2]); tg.nrm.push(g.nrm[s * 3], g.nrm[s * 3 + 1], g.nrm[s * 3 + 2]); tg.uv.push(g.uv[s * 2], g.uv[s * 2 + 1]); }
+      for (let q = 0; q < f.ic; q++) tg.idx.push(g.idx[f.i + q] - f.v + base);
+      tg.faces.push({ ...f, n: f.n.slice(), v: base, i: i0, ic: f.ic });
+    }
+  }
+  m.groups = out.groups;
   return m;
 }

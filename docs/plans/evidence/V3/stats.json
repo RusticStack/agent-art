@@ -1,0 +1,137 @@
+{
+ "kite": {
+  "calls": 19,
+  "texture_calls": 16,
+  "request_chars": 11280,
+  "reply_chars": 6866,
+  "parts": 65,
+  "part_types": {
+   "plate": 13,
+   "facet": 3,
+   "truss": 2,
+   "box": 35,
+   "wedge": 2,
+   "dome": 1,
+   "cylinder": 4,
+   "ship_gear": 3,
+   "cone": 1,
+   "decal": 1
+  },
+  "triangles": 10955,
+  "size_m": [
+   19.143572,
+   3.234731,
+   13.27
+  ],
+  "export_triangles": 10955,
+  "export_materials": 9,
+  "nodes": 29,
+  "glb_bytes": 596716,
+  "sockets": 7,
+  "clips": [
+   "canopy_open",
+   "gear_retract"
+  ]
+ },
+ "bulwark": {
+  "calls": 19,
+  "texture_calls": 16,
+  "request_chars": 22093,
+  "reply_chars": 5429,
+  "parts": 194,
+  "part_types": {
+   "facet": 3,
+   "box": 143,
+   "light": 1,
+   "plate": 13,
+   "stair_path": 1,
+   "cylinder": 22,
+   "dome": 1,
+   "beam": 8,
+   "greeble": 1,
+   "decal": 1
+  },
+  "triangles": 13416,
+  "size_m": [
+   10.805,
+   7.69,
+   23.002368
+  ],
+  "export_triangles": 13416,
+  "export_materials": 10,
+  "nodes": 15,
+  "glb_bytes": 713224,
+  "sockets": 10,
+  "clips": [
+   "canopy_open",
+   "door_closed"
+  ]
+ },
+ "tern": {
+  "calls": 3,
+  "texture_calls": 0,
+  "request_chars": 10806,
+  "reply_chars": 7701,
+  "parts": 54,
+  "part_types": {
+   "facet": 5,
+   "cylinder": 5,
+   "cone": 2,
+   "plate": 8,
+   "truss": 2,
+   "box": 19,
+   "beam": 4,
+   "decal": 2,
+   "dome": 3,
+   "ship_gear": 4
+  },
+  "triangles": 7699,
+  "size_m": [
+   9.140852,
+   6.44,
+   15.205
+  ],
+  "export_triangles": 7699,
+  "export_materials": 2,
+  "nodes": 33,
+  "glb_bytes": 546868,
+  "sockets": 6,
+  "clips": [
+   "canopy_open",
+   "gear_retract",
+   "cargo_drop"
+  ]
+ },
+ "heron": {
+  "calls": 3,
+  "texture_calls": 0,
+  "request_chars": 11440,
+  "reply_chars": 7013,
+  "parts": 53,
+  "part_types": {
+   "loft": 5,
+   "cylinder": 19,
+   "cone": 5,
+   "tube": 6,
+   "box": 10,
+   "plate": 4,
+   "dome": 1,
+   "ship_gear": 3
+  },
+  "triangles": 28659,
+  "size_m": [
+   10.04,
+   4.827304,
+   17.62
+  ],
+  "export_triangles": 28659,
+  "export_materials": 2,
+  "nodes": 26,
+  "glb_bytes": 815436,
+  "sockets": 6,
+  "clips": [
+   "canopy_open",
+   "gear_retract"
+  ]
+ }
+}

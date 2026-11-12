@@ -39,6 +39,71 @@ function insetPoints(points, d) {
   return L.map(([x, y]) => add(c, add(u.map((q) => q * x), v.map((q) => q * y))));
 }
 
+/**
+ * Round the corners of a closed 2D loop: r = one radius or one per point (0 = keep the corner sharp).
+ * Each corner becomes an arc (about one point per 15 degrees of turn); a radius that would not fit is
+ * reduced to fit the shorter neighbouring edge.
+ */
+export function roundLoop2(P, r) {
+  const N = P.length, out = [];
+  const R = Array.isArray(r) ? r.map(Number) : P.map(() => Number(r));
+  for (let i = 0; i < N; i++) {
+    const a = P[(i + N - 1) % N], b = P[i], c = P[(i + 1) % N];
+    const ri = R[i] || 0;
+    const la = Math.hypot(a[0] - b[0], a[1] - b[1]), lc = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    if (ri <= 0 || la < 1e-12 || lc < 1e-12) { out.push(b); continue; }
+    const u1 = [(a[0] - b[0]) / la, (a[1] - b[1]) / la], u2 = [(c[0] - b[0]) / lc, (c[1] - b[1]) / lc];
+    const cosT = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1])), th = Math.acos(cosT);
+    if (th < 1e-3 || Math.PI - th < 1e-3) { out.push(b); continue; } // straight or folded back: no corner
+    let t = ri / Math.tan(th / 2);
+    const tMax = 0.48 * Math.min(la, lc);
+    if (t > tMax) t = tMax;
+    const rr = t * Math.tan(th / 2);
+    const p1 = [b[0] + u1[0] * t, b[1] + u1[1] * t], p2 = [b[0] + u2[0] * t, b[1] + u2[1] * t];
+    const bis = [u1[0] + u2[0], u1[1] + u2[1]], bl = Math.hypot(...bis);
+    const ctr = [b[0] + (bis[0] / bl) * (rr / Math.sin(th / 2)), b[1] + (bis[1] / bl) * (rr / Math.sin(th / 2))];
+    const a1 = Math.atan2(p1[1] - ctr[1], p1[0] - ctr[0]);
+    let a2 = Math.atan2(p2[1] - ctr[1], p2[0] - ctr[0]), d = a2 - a1;
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    const n = Math.max(2, Math.ceil(Math.abs(d) / (Math.PI / 12) - 1e-9));
+    for (let k = 0; k <= n; k++) { const ang = a1 + (d * k) / n; out.push([ctr[0] + Math.cos(ang) * rr, ctr[1] + Math.sin(ang) * rr]); }
+  }
+  return out;
+}
+/** Round an outline given as plate points (2D on a plane, or 3D close to flat). */
+function roundPoints(points, r) {
+  if (points[0].length < 3) return roundLoop2(points.map((p) => [Number(p[0]), Number(p[1])]), r);
+  const P = points.map((p) => p.map(Number));
+  let n = [0, 0, 0];
+  for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); }
+  if (len(n) < 1e-12) throw new Error('plate round: the outline has no area');
+  n = norm(n);
+  const u = norm(cross(Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], n)), v = cross(n, u), c = P[0];
+  const L = roundLoop2(P.map((p) => [dot(sub(p, c), u), dot(sub(p, c), v)]), r);
+  return L.map(([x, y]) => add(c, add(u.map((q) => q * x), v.map((q) => q * y))));
+}
+/**
+ * plate round:r | [r per point] (and round_holes:r): rounded corners on the outline (and the holes) before
+ * the plate is built. -> the plate definition with the rounded points.
+ */
+export function roundedPlate(a) {
+  if (a.round === undefined && a.round_holes === undefined) return a;
+  const chk = (v, what) => { if (!(fin(v) && Number(v) >= 0) && !(Array.isArray(v) && v.every((x) => fin(x) && Number(x) >= 0))) throw new Error(`plate ${what} must be a radius >= 0 or one radius per point (0 = sharp corner)`); };
+  const out = { ...a };
+  delete out.round; delete out.round_holes;
+  if (a.round !== undefined) {
+    chk(a.round, 'round');
+    if (Array.isArray(a.round) && a.round.length !== (a.points || []).length) throw new Error(`plate round: one radius per point (${(a.points || []).length} points, ${a.round.length} radii), or one number for every corner`);
+    if (Array.isArray(a.t ?? a.thickness)) throw new Error('plate round needs one thickness t (a number), not one per point');
+    if (!Array.isArray(a.points) || a.points.length < 3) throw new Error('plate round needs points (3 or more)');
+    out.points = roundPoints(a.points, a.round);
+  }
+  const rh = a.round_holes ?? (typeof a.round === 'number' || typeof a.round === 'string' ? a.round : undefined);
+  if (rh !== undefined && Array.isArray(a.holes)) { chk(rh, 'round_holes'); out.holes = a.holes.map((h) => roundPoints(h, rh)); }
+  return out;
+}
+
 /** The plate parts of a layered plate: [base, layer 1, layer 2, ..] (each a plain plate definition). */
 export function layerPlates(a) {
   const list = a.layers;

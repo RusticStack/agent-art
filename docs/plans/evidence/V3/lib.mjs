@@ -78,6 +78,14 @@ export async function shipSheet(e, name, file, { size = 420, beauty = null } = {
   save(file, sheet);
   return sheet;
 }
+/** Placed cameras inside the ship (pilot eye, cabin): one wide row, interior lighting. */
+export async function insideViews(e, name, file, cams, size = 640) {
+  const shots = [];
+  for (const c of cams) shots.push(img(await e.run('model_preview', { name, renderer: 'three', size, views: [c], lighting: 'interior', background: '#3a3f47' })));
+  const g = grid(shots, cams.length);
+  save(file, g);
+  return g;
+}
 /** Small quick look while iterating (two views). */
 export const VIEWSET = VIEWS;
 export async function quick(e, name, file, size = 520, views = [VIEWS[0], VIEWS[1], VIEWS[2], VIEWS[4]]) {
@@ -101,9 +109,59 @@ export async function beautyShot(e, name, { env = { preset: 'pink_dusk', sun: { 
   const im = img(r);
   return crop(im, Math.round(im.height * band[0]), Math.round(im.height * band[1]));
 }
+/**
+ * Hull texture kit painted with art_draw rect commands (canvas calls an agent makes): plate tiles with seams,
+ * sub-panel lines and fasteners, a grille, a deck grating, hazard stripes, a light strip, a screen. With the
+ * model's texel_density at 64 px/m a 128 px plate tile is a 2 m panel. Returns the canvas names by role.
+ */
+export async function textureKit(e, { plate = '#e3e1db', dark = '#2c3138', mid = '#4a5059', accent = '#2f7fd8', glow = '#7fd0ff', prefix = 'k' } = {}) {
+  const shade = (hex, k) => '#' + [1, 3, 5].map((i) => Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k))).toString(16).padStart(2, '0')).join('');
+  const canv = async (name, w, h, cmds) => { await e.run('create', { name, width: w, height: h, overwrite: true }); await e.run('draw', { canvas: name, commands: cmds }); return name; };
+  const panel = (base) => {
+    const s = shade(base, 0.72), l = shade(base, 1.06), c = [{ op: 'rect', x: 0, y: 0, w: 128, h: 128, color: base }];
+    c.push({ op: 'rect', x: 0, y: 0, w: 128, h: 1, color: s }, { op: 'rect', x: 0, y: 0, w: 1, h: 128, color: s }, { op: 'rect', x: 0, y: 1, w: 128, h: 1, color: l });
+    c.push({ op: 'rect', x: 0, y: 70, w: 128, h: 1, color: shade(base, 0.85) }, { op: 'rect', x: 76, y: 0, w: 1, h: 70, color: shade(base, 0.85) });
+    for (const [x, y] of [[5, 5], [122, 5], [5, 64], [70, 64], [82, 76], [122, 122]]) c.push({ op: 'rect', x, y, w: 2, h: 2, color: s });
+    c.push({ op: 'rect', x: 88, y: 92, w: 26, h: 14, color: shade(base, 0.93) }, { op: 'rect', x: 90, y: 95, w: 22, h: 1, color: s }, { op: 'rect', x: 90, y: 99, w: 22, h: 1, color: s }, { op: 'rect', x: 90, y: 103, w: 22, h: 1, color: s });
+    return c;
+  };
+  const T = {};
+  T.plate = await canv(`${prefix}_plate`, 128, 128, panel(plate));
+  T.plate2 = await canv(`${prefix}_plate2`, 128, 128, panel(shade(plate, 0.84)));
+  T.dark = await canv(`${prefix}_dark`, 128, 128, panel(dark));
+  T.mid = await canv(`${prefix}_mid`, 128, 128, panel(mid));
+  const g = [{ op: 'rect', x: 0, y: 0, w: 32, h: 32, color: shade(dark, 0.6) }];
+  for (let y = 2; y < 32; y += 4) g.push({ op: 'rect', x: 1, y, w: 30, h: 2, color: shade(mid, 1.1) });
+  T.grille = await canv(`${prefix}_grille`, 32, 32, g);
+  const d = [{ op: 'rect', x: 0, y: 0, w: 32, h: 32, color: mid }];
+  for (let k = 0; k < 32; k += 8) d.push({ op: 'rect', x: k, y: 0, w: 1, h: 32, color: shade(mid, 0.6) }, { op: 'rect', x: 0, y: k, w: 32, h: 1, color: shade(mid, 0.6) }, { op: 'rect', x: k + 3, y: k + 3, w: 2, h: 2, color: shade(mid, 1.3) });
+  T.deck = await canv(`${prefix}_deck`, 32, 32, d);
+  const hz = [{ op: 'rect', x: 0, y: 0, w: 32, h: 32, color: '#e8b923' }];
+  for (let k = -32; k < 32; k += 16) for (let y = 0; y < 32; y++) hz.push({ op: 'rect', x: k + y, y, w: 8, h: 1, color: '#1c1c1c' });
+  T.hazard = await canv(`${prefix}_hazard`, 32, 32, hz);
+  T.screen = await canv(`${prefix}_screen`, 32, 16, [{ op: 'rect', x: 0, y: 0, w: 32, h: 16, color: '#0b1820' }, { op: 'rect', x: 2, y: 2, w: 12, h: 5, color: glow }, { op: 'rect', x: 2, y: 9, w: 20, h: 1, color: glow }, { op: 'rect', x: 2, y: 12, w: 14, h: 1, color: shade(glow, 0.7) }, { op: 'rect', x: 18, y: 2, w: 12, h: 5, color: accent }]);
+  return T;
+}
+/**
+ * Finish a ship definition so it can be animated: sockets (empty nodes), poses and clips for the named moving
+ * parts. canopy: the open rotation [x,y,z] deg of the node "canopy"; gear: leg node names (retract = up 0.9 m).
+ */
+export function finish(def, { canopy, gear = [], sockets = {}, poses = {} } = {}) {
+  const P = { ...poses }, clips = {};
+  if (canopy) { P.canopy_open = { canopy: { rot: canopy } }; clips.canopy_open = { keys: [{ t: 0, pose: 'rest' }, { t: 1.4, pose: 'canopy_open', ease: 'smooth' }] }; }
+  if (gear.length) { P.gear_up = Object.fromEntries(gear.map((g) => [g, { at: [0, 0.9, 0], scale: 0.4 }])); clips.gear_retract = { keys: [{ t: 0, pose: 'rest' }, { t: 2.0, pose: 'gear_up', ease: 'smooth' }] }; }
+  for (const k of Object.keys(poses)) clips[k] = { keys: [{ t: 0, pose: 'rest' }, { t: 1.6, pose: k, ease: 'smooth' }] };
+  return {
+    ...def,
+    sockets: Object.fromEntries(Object.entries(sockets).map(([k, at]) => [k, { at, ...(k.startsWith('engine') ? { look: [0, 0, -1] } : k.startsWith('gun') || k === 'turret' ? { look: [0, 0, 1] } : {}) }])),
+    poses: Object.fromEntries(Object.entries(P).map(([k, parts]) => [k, { parts }])),
+    clips,
+  };
+}
 export async function exportShip(e, name) {
-  const r = await e.run('model_export', { name });
+  const r = await e.run('model_export', { name, atlas: true });
   const file = r.path || r.file || r.glb || (r.files && r.files[0]);
   const size = file && fs.existsSync(file) ? fs.statSync(file).size : null;
-  return { file, bytes: size, triangles: r.triangles ?? r.stats?.triangles, reply: Object.keys(r) };
+  if (file && fs.existsSync(file)) { fs.mkdirSync(path.join(OUT, 'glb'), { recursive: true }); fs.copyFileSync(file, path.join(OUT, 'glb', `${name}.glb`)); }
+  return { file: `glb/${name}.glb`, bytes: size, triangles: r.triangles, materials: r.materials, nodes: r.nodes };
 }
