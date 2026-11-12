@@ -280,7 +280,7 @@ export function placeSetup(groups, markers, a, env) {
   const U = (v) => +(v / K).toFixed(env.smooth ? 2 : 1);
   const P = (p) => p.map(U);
   const show = (v) => `${U(v)} ${unit}`;
-  const an = analyse(groups, ppm);
+  const an = analyse(groups, ppm, markers);
   const shotList = normShots(a.shots, notes);
   const fog = fogSpec(a.fog, an.diag, a.sky && typeof a.sky === 'object' && a.sky.horizon ? colorOf(a.sky.horizon, 'sky.horizon') : null, show);
   const sky = skySpec(a.sky, fog, !!shotList);

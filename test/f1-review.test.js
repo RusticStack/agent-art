@@ -108,6 +108,47 @@ test('F1-C: a fix that lists more than about 8 parts is a rule, not 30 indices; 
   assert.ok(huge.some((f) => /^unwrap:false/.test(f)));
 });
 
+// ---- D: strays are judged by connection, not by shared vertices ----
+const preview = (e, name) => e.run('model_preview', { name, shots: ['eye', 'plan', 'aerial'], size: 80, renderer: 'software' });
+const strayNote = (r) => (r.notes || []).filter((n) => /small parts? more than 3 footprint widths/.test(n));
+const DECK = { type: 'box', w: 12, h: 0.3, d: 12, color: '#cccccc' };
+const PAD = { type: 'box', w: 2, h: 0.3, d: 2, at: [60, 0, 0], color: '#88aa99' };
+
+test('F1-D: a landing pad 60 m out joined by a bridge of separate parts (or by a walk area) is part of the place; a lone pad is a stray', () => {
+  const e = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1d-')) });
+  const S = { style: 'smooth', unwrap: false, class: 'structure' };
+  // 2 m segments end to end from the deck to the pad: separate parts, no shared vertices
+  const bridge = Array.from({ length: 27 }, (_, i) => ({ type: 'box', w: 2, h: 0.2, d: 1.2, at: [7 + 2 * i, 0, 0], color: '#999999' }));
+  e.run('model_create', { name: 'lone', ...S, parts: [DECK, PAD] });
+  assert.equal(strayNote(preview(e, 'lone')).length, 1, 'control: a pad with nothing to it is a stray');
+  e.run('model_create', { name: 'bridged', ...S, parts: [DECK, ...bridge, PAD] });
+  const b = preview(e, 'bridged');
+  assert.deepEqual(strayNote(b), [], JSON.stringify(b.notes));
+  assert.ok(b.place.footprint_max[0] > 58, `the pad is in the footprint (${JSON.stringify(b.place.footprint_max)})`);
+  // a walk area from the deck to the pad also joins them
+  e.run('model_create', { name: 'walked', ...S, parts: [DECK, PAD, { type: 'marker', kind: 'walk', at: [30, 0.15, 0], dir: [1, 0, 0], data: { w: 2, d: 60 } }] });
+  const w = preview(e, 'walked');
+  assert.deepEqual(strayNote(w), [], JSON.stringify(w.notes));
+  assert.ok(w.place.footprint_max[0] > 58);
+});
+
+test('F1-D: large things are never strays: a tall mast, a distant landmark of a few parts, the multi-level E2 tower_terrace', () => {
+  const e = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1d2-')) });
+  const S = { style: 'smooth', unwrap: false, class: 'structure' };
+  e.run('model_create', { name: 'mast', ...S, parts: [DECK, { type: 'box', w: 0.4, h: 40, d: 0.4, at: [50, 0, 0], color: '#999999' }] });
+  assert.deepEqual(strayNote(preview(e, 'mast')), []);
+  // a landmark: three 3 m blocks together, 70 m out: together they are as big as the deck, so they are in frame
+  e.run('model_create', { name: 'landmark', ...S, parts: [DECK, ...[0, 3, 6].map((x) => ({ type: 'box', w: 3, h: 4, d: 3, at: [70 + x, 0, 0], color: '#aa8866' }))] });
+  const l = preview(e, 'landmark');
+  assert.deepEqual(strayNote(l), []);
+  assert.ok(l.place.footprint_max[0] > 70, JSON.stringify(l.place.footprint_max));
+  const def = JSON.parse(fs.readFileSync(new URL('../docs/plans/evidence/E2/defs/tower_terrace.json', import.meta.url), 'utf8'));
+  delete def.action;
+  e.run('model_create', def);
+  const t = e.run('model_preview', { name: def.name, shots: ['eye', 'plan', 'aerial'], size: 80, renderer: 'software' });
+  assert.deepEqual(strayNote(t), [], JSON.stringify(t.notes));
+});
+
 test('F1-B: unwrap:false is stored for an over-limit create, and a fresh session reports what this one does', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-f1b-'));
   const e = new Engine({ home });

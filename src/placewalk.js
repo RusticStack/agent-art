@@ -93,7 +93,7 @@ function findBackdrops(groups, bases, n, ppm, back, comp = null) {
  * under a fifth of the biggest part's and whose box lies more than 3 footprint-widths (of the bigger parts together)
  * from them is left out of the framing, the mass and the floors. Marks their vertices in `back`; returns [{min, max}] (px).
  */
-function findStrays(n, ppm, back, comp) {
+function findStrays(n, ppm, back, comp, quads = []) {
   const { of, mn, mx } = comp, nC = mn.length, cnt = new Int32Array(nC);
   for (let i = 0; i < n; i++) if (!back[i]) cnt[of(i)]++;
   const ext = (c) => [mx[c][0] - mn[c][0], mx[c][1] - mn[c][1], mx[c][2] - mn[c][2]];
@@ -104,11 +104,31 @@ function findStrays(n, ppm, back, comp) {
   const core = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
   for (let c = 0; c < nC; c++) if (cnt[c] && diag[c] >= 0.2 * maxD) for (const [d, k] of [[0, 0], [1, 2]]) { core.min[d] = Math.min(core.min[d], mn[c][k]); core.max[d] = Math.max(core.max[d], mx[c][k]); }
   const width = Math.max(core.max[0] - core.min[0], core.max[1] - core.min[1], 4 * ppm);
+  // Connected parts: parts whose boxes touch or overlap (within half a metre) are one structure, chained through bridges,
+  // stairs and walkways built from separate parts; a walk area (a quad) joins the parts it lies on. A structure that holds a
+  // big part, or is big itself, is part of the place: only a small structure far from the core is a stray.
+  const tol = 0.5 * ppm, live = [];
+  for (let c = 0; c < nC; c++) if (cnt[c]) live.push(c);
+  const boxes = live.map((c) => ({ mn: mn[c], mx: mx[c] })).concat(quads);
+  const par = boxes.map((_, i) => i), fnd = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const byX = boxes.map((_, i) => i).sort((a, b) => boxes[a].mn[0] - boxes[b].mn[0]);
+  let active = [];
+  for (const i of byX) {
+    const B = boxes[i];
+    active = active.filter((j) => boxes[j].mx[0] + tol >= B.mn[0]);
+    for (const j of active) {
+      const A = boxes[j];
+      if (A.mn[1] - tol <= B.mx[1] && B.mn[1] - tol <= A.mx[1] && A.mn[2] - tol <= B.mx[2] && B.mn[2] - tol <= A.mx[2]) { const a = fnd(i), b = fnd(j); if (a !== b) par[b] = a; }
+    }
+    active.push(i);
+  }
+  const groups = new Map();
+  live.forEach((c, k) => { const r = fnd(k); let g = groups.get(r); if (!g) groups.set(r, g = { cs: [], mn: [Infinity, Infinity, Infinity], mx: [-Infinity, -Infinity, -Infinity], big: false }); g.cs.push(c); for (let d = 0; d < 3; d++) { g.mn[d] = Math.min(g.mn[d], mn[c][d]); g.mx[d] = Math.max(g.mx[d], mx[c][d]); } if (diag[c] >= 0.2 * maxD) g.big = true; });
   const out = [], flagged = new Uint8Array(nC);
-  for (let c = 0; c < nC; c++) {
-    if (!cnt[c] || diag[c] >= 0.2 * maxD) continue;
-    const gx = Math.max(0, core.min[0] - mx[c][0], mn[c][0] - core.max[0]), gz = Math.max(0, core.min[1] - mx[c][2], mn[c][2] - core.max[1]);
-    if (Math.hypot(gx, gz) > 3 * width) { flagged[c] = 1; out.push({ min: mn[c].slice(), max: mx[c].slice() }); }
+  for (const g of groups.values()) {
+    if (g.big || Math.hypot(g.mx[0] - g.mn[0], g.mx[1] - g.mn[1], g.mx[2] - g.mn[2]) >= 0.2 * maxD) continue;
+    const gx = Math.max(0, core.min[0] - g.mx[0], g.mn[0] - core.max[0]), gz = Math.max(0, core.min[1] - g.mx[2], g.mn[2] - core.max[1]);
+    if (Math.hypot(gx, gz) > 3 * width) for (const c of g.cs) { flagged[c] = 1; out.push({ min: mn[c].slice(), max: mx[c].slice() }); }
   }
   if (out.length) for (let i = 0; i < n; i++) if (flagged[of(i)]) back[i] = 1;
   return out;
@@ -119,7 +139,7 @@ function findStrays(n, ppm, back, comp) {
  * does not shrink the plaza in every shot), the mass centre (area-weighted triangle centres, ground planes left out),
  * the tallest point and the base level of the core. Units px.
  */
-export function analyse(groups, ppm = 32) {
+export function analyse(groups, ppm = 32, markers = null) {
   let n = 0;
   const bases = [];
   for (const g of groups) { bases.push(n); n += g.pos.length / 3; }
@@ -131,7 +151,13 @@ export function analyse(groups, ppm = 32) {
   if (comp.of) {
     let live = 0;
     for (let i = 0; i < n; i++) if (!back[i]) live++;
-    if (live) strays = findStrays(n, ppm, back, comp);
+    // the walk areas (tagged floors) join the parts they lie on: anything on a walk area is part of the place
+    const quads = (markers || []).filter((k) => k.kind === 'walk' && (k.data?.kind ?? 'walk') !== 'seat' && k.data?.w > 0 && k.data?.d > 0 && (k.pos || k.at)).map((k) => {
+      const q = quadOf(k), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      for (const p of q) for (let d = 0; d < 3; d++) { mn[d] = Math.min(mn[d], p[d]); mx[d] = Math.max(mx[d], p[d]); }
+      return { mn, mx };
+    });
+    if (live) strays = findStrays(n, ppm, back, comp, quads);
   }
   let m = 0;
   for (let i = 0; i < n; i++) if (!back[i]) m++;
