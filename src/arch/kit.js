@@ -313,8 +313,8 @@ export function kitParts(items, { y = 0, at = [0, 0], mats, prefix = 'kit', wher
     if (o.kind === 'model') { parts.push({ type: 'model', id: `${prefix}_${id}`, model: o.model, at: R([x, y0, z]), ...(yaw ? { yaw } : {}), float: true }); return; }
     // FM1: {kind:"form", mass:"<id>"|[ids]}: a mass of the model's blueprint form (drawn about its own origin) placed here
     if (o.kind === 'form') {
-      if (o.mass === undefined) throw new Error(`${w}: kind "form" needs mass:"<form mass id>" (a mass of the blueprint form, drawn about its own origin)`);
-      parts.push(placePart({ type: 'form', mass: o.mass, id: `${prefix}_${id}` }, yaw, [x, y0, z]));
+      // no mass: the form's visible masses (or the small default form when the blueprint has none)
+      parts.push(placePart({ type: 'form', ...(o.mass !== undefined ? { mass: o.mass } : {}), id: `${prefix}_${id}` }, yaw, [x, y0, z]));
       return;
     }
     const made = ITEMS[o.kind](o, M);

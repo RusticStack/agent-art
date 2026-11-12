@@ -728,7 +728,7 @@ const DEFAULT_FORM = { mirror: 'x', points: { nose: [0, 0.1, 0.5], top: [0, 0.25
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
 export function formPart(a, ctx) {
   // with no form (and no blueprint) a small faceted wedge, like build_hull's default
-  const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form : a.blueprint === undefined ? DEFAULT_FORM : undefined);
+  const form = a.form ?? (a.blueprint && typeof a.blueprint === 'object' ? a.blueprint.form ?? (a.mass === undefined ? DEFAULT_FORM : undefined) : a.blueprint === undefined ? DEFAULT_FORM : undefined);
   if (!form) throw new Error('form part needs form:{points, masses} or a model blueprint with a form (art_model form {name, form:{..}} stores it)');
   const only = a.mass === undefined ? null : new Set(Array.isArray(a.mass) ? a.mass : [a.mass]);
   // points solved from picks (the form action stores them in form.solved) and the stored direct edits replay here

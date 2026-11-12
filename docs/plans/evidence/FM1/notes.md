@@ -24,6 +24,21 @@ Branch `wp/FM1-form-modelling` (from `next/3d`). Schema written to `briefs/bluep
 - Cockpit asks: form masses as room items (`items:[{kind:"form", mass}]`, `src/arch/kit.js`), wire tubes. Room bugs left to the
   other agent as instructed.
 
+## Validation (2026-11-12)
+- fm1-form 12, fm1-camera 5, fm1-edit 4: pass. v3d-*, t2-*, blueprint*, llms, style, tokens, quality, k1-limits, k2-help,
+  model3d: pass after the fixes listed in the commits. Limits golden by name: pass. build:ui, vitest, check:ui, check:build:
+  ok (lazy viewers 54.5 / 55 kB unchanged; web/ and packages/three untouched).
+- Tool list cap 47060 -> 47131 (+71: the action enum entry "form" and one description phrase).
+- Cost: a 280-face mirrored pod is 5.4k characters with loft, 8.5k with every face written (about 1.5k / 2.4k tokens).
+
+## Gaps (next round)
+- E: existing skin detail (layers paths, slats, decals, wear, material lib) addressed by form face ids; per-face lib materials.
+- D: edits addressed straight onto build_hull / sculpt / build_layers output (today: to_form first, then edit).
+- B: camera fit from vanishing lines inside the form action (compare has the silhouette and pair fits; bpperspective has
+  vanishing points but is not wired to form cameras).
+- C: overlay diff is edge based; no silhouette IoU in the form overlay (compare gives it).
+- Bevel on a chain of edges is per edge (sequential edits); no rounded (multi-segment) bevel.
+
 ## Files touched outside my own
 src/model/registry.js, build.js, style.js, blueprint.js (form-only blueprint), buildhull.js (round note), compare2.js,
 src/meshops.js, modelops.js, mcp.js (action enum + one description phrase), raster3d.js, preview3/{cameras,model,options}.js,
