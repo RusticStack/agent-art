@@ -1,7 +1,12 @@
 # Plan: 3D fidelity (hard-surface, characters, ships, first person) for three.js
 
-Version 3, 2026-11-11. Status: in progress (see `3d-fidelity-status.md`). Audited at `f2e23cd` (1.0.1).
-Changes from version 2, after the owner reviewed the baseline benchmark sheets: section 2.7 (what the
+Version 4, 2026-11-12. Status: in progress (see `3d-fidelity-status.md`). Audited at `f2e23cd` (1.0.1).
+Changes from version 3, after the owner rejected the version 2 ship generator output and set the
+success test: section 2.8 (owner verdicts and success criteria), decisions D18-D23, Phase H (hero
+assets: V3 hero ships, W3 hero weapons, O1 organic, S1 strategy-style check, R1 op-set
+consolidation), V2 and A2b parked, G2 and G3 now depend on W3, and a new order of execution (8.5,
+version 4 order). Nothing from version 3 is deleted; superseded items are marked where they stand.
+Changes from version 2 (version 3), after the owner reviewed the baseline benchmark sheets: section 2.7 (what the
 baseline showed), decisions D10-D14, new Phase Q (quick fixes), Phase V (vehicles, pulled forward),
 Phase E (environments and scenery, new), benchmark version 0.2, and a new order of execution (8.5).
 Changes from version 1: the owner delegated all open decisions
@@ -129,6 +134,43 @@ Numbers are in `bench3d/baseline-0.1.md`. Looking at every sheet changed the dia
 - **The sheets undersell everything**: dark asset on a dark backdrop, small in frame, no eye-level
   or interior camera, no sense of scale.
 
+### 2.8 What the owner said on 2026-11-12 (version 4)
+
+Verdicts on the work so far:
+
+- **The V2 ship generator output is rejected.** The owner called the ships "random blobs with
+  thrusters" and "very far ... even for a low poly version". Earlier, the E7 vista sheet was "nowhere
+  close to orison" and looked like tool testing (recorded in the status file). Evidence of the ship
+  attempt: `docs/plans/evidence/V2/handover.md` on the parked branch `wp/V2-ship-archetype`.
+- **The tools were being steered into archetypes.** The owner: "another problem is that it's making
+  into specific archetypes"; "the tools can't be the constraint it should always be capable of hand
+  building new things with high quality, not only via templates"; "we should spend less time on those
+  templates".
+- **Low poly was misread.** Low poly "doesn't mean they have less detail or are made of simple
+  shapes". Ships should be as complex as the references, low poly, fully textured, "with proper
+  cockpits and interiors". Weapons are fully animated, with attachments and customisation.
+- **Direction.** On the hand-built hero approach the owner said "we are going on the correct
+  direction now". Phase X should be "true eye candy close to the original but in low poly". Designs stay
+  original, never replicas.
+
+Success criteria added by the owner:
+
+1. Weak models (Haiku and Sonnet class, and smaller) reach this quality on any asset kind (gun,
+   character, ship, building, location, aliens, animals, worlds) with few tool calls and tokens.
+2. The final test runs after Phase X: Haiku 5.5, Sonnet 5.5 and Opus 5.5 get the same prompts and
+   build the same FINAL asset (textured, animated, exported), not a prototype.
+3. A second planned game in a Humankind / Civilization 6 art style must be covered by the same tools:
+   terrain and tile sets, small readable units and animals, districts and wonders seen from a high
+   camera, stylised water and vegetation, painted-look textures.
+4. The MCP should beat existing 3D MCPs and modelling tools. A survey of them is running; its report
+   will be at `C:\dev-overflow\claude-tmp\research\3d-mcp-survey.md` (pending, not yet read into this
+   plan; copy its findings here when it lands).
+
+What this changes: the plan had the right goal and a drifting method. Version 3 pulled archetypes
+forward (A1, A2, V2, E5) because call budgets (D15) favour them. Some of what they produced reads as tool
+testing (V2 ships, E7 vista sheet). Version 4 reverses the weight: general, hand-buildable operations are the product (D19),
+archetypes are optional presets over them, and every look item is judged against the references (D23).
+
 ## 3. What is strong and is kept
 
 - Robust boolean with exact predicates and `unionAll`; error-bounded QEM decimation; dual-contouring
@@ -163,6 +205,18 @@ Numbers are in `bench3d/baseline-0.1.md`. Looking at every sheet changed the dia
 | D16 | **One project style, enforced.** A project owns a style: palette roles, liveries per manufacturer or faction, bevel and panel language, detail ratio, material set, texel density, triangle budgets per class. Archetypes read it, new assets inherit it, and critique reports departures from it. | Assets made by different subagents must look like one game (first consumer: the owner's low-poly sci-fi game, clean and designed, not rusted). |
 | D17 | **Weapons and first-person arms run as their own lane in parallel with vehicles and places**, low-poly first, not after them. | The owner named weapons, their handling, effects, animation and arms as the main problem. |
 | D14 | **The visual judge's reference is "a shipped stylised low-poly sci-fi game"**, with separate marks for silhouette, proportion, originality, detail hierarchy, colour and cohesion; pairwise comparison against the previous tool version is the headline number. | The single 1-10 mark against photoreal games rewarded triangle count. |
+
+Version 4 decisions (2026-11-12, from the owner's statements in section 2.8). D18-D23 refine D5, D10,
+D11 and D15; where they conflict, they win.
+
+| # | Decision | Reason |
+|---|---|---|
+| D18 | **Target first, tool second.** For every asset kind, hand-build hero assets to the reference standard through the existing tools, compare them side by side with the references, then generalise what worked into operations. No new generator is written before a hand-built hero exists for its kind. Supersedes the order implied by D15 (budgets before quality) and by V2 (archetype before hero). | The V2 generator was built from a spec, not from a good ship, and produced "random blobs with thrusters". |
+| D19 | **General operations are the product; archetypes and templates are optional presets** expressed in those operations and given minimal time. A tool may never be the constraint: an agent can always hand-build something new at high quality. Already merged archetype families (A1 handheld, equipment rack, power cell; E5 set dressing when it lands) are re-expressed as presets later (R1). Parked and not merged: `wp/V2-ship-archetype` (handover at `docs/plans/evidence/V2/handover.md` on that branch) and `wp/A2b-weapons`. Extends D11. | "The tools can't be the constraint"; "we should spend less time on those templates". |
+| D20 | **Form languages are plural**: faceted-and-plated, smooth sculpted with feature lines, skeletal / open frame, organic. None is the default rule, and a design picks one on purpose. | One look (plates and panel lines) made every ship the same. |
+| D21 | **Every package reports tool calls and request / reply size per finished asset**, and includes one bounded weak-model trial (Haiku or Sonnet, fixed call cap, same brief). | Cost per asset decides whether the owner's many-subagent workflow works; D15 had targets but no per-package report. |
+| D22 | **"Done" for an asset** = textured, moving parts separable, rigged or animated where relevant, exported as glTF. A prototype or a sheet of untextured parts is not done. | The final test builds the FINAL asset, not a prototype. |
+| D23 | **Look gates are judged against the owner's references by an independent reviewer and shown to the owner side by side.** Test results, critique scores and benchmark numbers alone never close a look item. | Critique 100 means "no defect", not "good"; scores rewarded triangle count before. |
 
 Candidate dependencies, checked on npm 2026-11-10 (version, licence):
 
@@ -301,7 +355,7 @@ first. Every package also has the standard done criteria of section 8.3.
 | ID | Work | Model | Depends | Done when |
 |---|---|---|---|---|
 | A1 | **Archetype engine**: slots, proportion ranges, style languages (angular, rounded, industrial, sleek), seeds, constraint solving between slots (grip to trigger reach, sight line, magazine fit). | O | P0.10, P1.2 | Two seeds give two clearly different valid designs; invalid slot choices fail with a fix. |
-| A2 | **Rifle family archetypes**: rifle, carbine, pistol, shotgun, launcher, magazines, optics, muzzle devices, with `weapon` blocks and sockets. | S | A1, P1.6 | Each builds across ten seeds with critique above threshold. |
+| A2 | **Rifle family archetypes**: rifle, carbine, pistol, shotgun, launcher, magazines, optics, muzzle devices, with `weapon` blocks and sockets. | S | A1, P1.6 | Each builds across ten seeds with critique above threshold. **Version 4: parked (`wp/A2b-weapons`, not merged), superseded as the primary weapons path by W3 (D19); weapon families return later as presets (R1).** |
 | A3 | **Prop archetypes**: crate, barrel, terminal, door, locker, light, seat, console. | S | A1 | Same rule. |
 | A4 | **Detail passes** `art_asset detail {pass}`: fasteners, vents, panel lines, grip texture, labels, placed from surface analysis; refused when the primary-form critique fails. | O | A1, T3 | A plain receiver gains ordered detail without overlaps; critique detail-distribution score rises. |
 | A5 | **Build-loop skill and docs**: plan, block out, critique, refine, detail, texture, critique, export; updated `3d` help; old low-poly advice scoped to pixel. | S | A2, A4 | Benchmark run uses only the skill text as guidance. |
@@ -366,7 +420,7 @@ low-poly character in the style of the reference video; an armoured character wa
 | H2 | **Interior kit in smooth** on the surface set: walls with trims, doors, consoles, seats, lockers. | S | U2, A3 | Kit sheet; walk check passes. |
 | H3 | **Per-room export** with portals, LOD chains per piece. | S | R3 | The runtime streams it. |
 | H4 | **Build performance** at 0.5-2M triangles from S6's findings: incremental rebuild, worker threads for bakes, progress reporting. | O | K8, S6 | Targets set by S6 met. |
-| H5 | **Ship archetypes**: fighter, dropship, hauler, gunship, with hull language and interior programme. | S | A1, H1, U3 | Ten seeds each, critique above threshold. |
+| H5 | **Ship archetypes**: fighter, dropship, hauler, gunship, with hull language and interior programme. | S | A1, H1, U3 | Ten seeds each, critique above threshold. **Version 4: becomes presets over the general op set (R1), after V3 hero ships; minimal time (D19).** |
 | H6 | Moved to Phase E (E2, E5, E7). | - | - | - |
 
 **Milestone C**: the gunship rebuilt in smooth with a walkable interior, in a landing-pad scene at
@@ -384,8 +438,8 @@ the performance target.
 | ID | Work | Model | Depends | Done when |
 |---|---|---|---|---|
 | G1 | **Project style** per D16: `art_project` style block (palette roles, liveries, shape language, material set, density and budgets per class); archetypes and kits read it; `art_asset critique` gains a style check (off-palette colour, wrong value range, noise density, missing accent, over budget) with fixes. | O | P0.1, P0.6 | Two subagents given different briefs in one project deliver assets a blind judge places in the same game; a third without the project does not. |
-| G2 | **Weapons in the low-poly look, now**: A1 and A2 in a first form that needs no texture-set work: receiver, barrel, handguard, stock, grip, magazine, optic and muzzle device as shaped parts with bevels and panel breaks (not boxes), manufacturer languages from the project style, `weapon` blocks and sockets, moving parts (bolt, charging handle, magazine release, fire selector, dust cover, trigger) named and pivoted for animation. | O | A1, P1.2, G1 | Ten seeds per family, ten distinct weapons, critique above threshold, 6 calls or fewer. |
-| G3 | **Handling in 3D**: C1 (hand skeleton with fingers) and C5 (one viewmodel file) pulled forward in rigid-segment low-poly form: arms with gloves from the style, fingers on grip, trigger and controls; the arms are the arms of the full character rig (one skeleton for first and third person, so the game shows the player's own body and other players the same clips), with a first-person arms-only export as a subset; clips per handling class with events: draw, fire, staged reload (mag out, mag in, bolt), check magazine, fire-mode switch, inspect, malfunction clear; muzzle, eject and impact effect hooks for `art_fx`. | O | G2 | One glb plays the full set in the runtime example with hands on the controls at every frame the checker samples. |
+| G2 | **Weapons in the low-poly look, now**: A1 and A2 in a first form that needs no texture-set work: receiver, barrel, handguard, stock, grip, magazine, optic and muzzle device as shaped parts with bevels and panel breaks (not boxes), manufacturer languages from the project style, `weapon` blocks and sockets, moving parts (bolt, charging handle, magazine release, fire selector, dust cover, trigger) named and pivoted for animation. | O | A1, P1.2, G1, **W3 (v4)** | Ten seeds per family, ten distinct weapons, critique above threshold, 6 calls or fewer. **Version 4: the "low-poly look" and hand-built hero weapons come from W3; G2 is the preset layer over W3's operations and gets minimal time (D19).** |
+| G3 | **Handling in 3D**: C1 (hand skeleton with fingers) and C5 (one viewmodel file) pulled forward in rigid-segment low-poly form: arms with gloves from the style, fingers on grip, trigger and controls; the arms are the arms of the full character rig (one skeleton for first and third person, so the game shows the player's own body and other players the same clips), with a first-person arms-only export as a subset; clips per handling class with events: draw, fire, staged reload (mag out, mag in, bolt), check magazine, fire-mode switch, inspect, malfunction clear; muzzle, eject and impact effect hooks for `art_fx`. | O | G2, **W3 (v4)** | One glb plays the full set in the runtime example with hands on the controls at every frame the checker samples. |
 
 ### Phase V: vehicles, pulled forward (version 3)
 
@@ -395,11 +449,12 @@ Low-poly first; the smooth-style and surface-set versions follow in Phase 5 (H5)
 |---|---|---|---|---|
 | SV | **Spike: why the ship fails.** Take the template ship apart; build the best original fighter possible by hand with today's tool; list what the tool lacks; propose the archetype's parameters and hull languages. Verdict in `spikes/SV.md`. | O | - | Verdict with sheets. |
 | V1 | **Ship parts with volume**: wings with an airfoil section, thickness, sweep, dihedral and tip shapes; landing gear as strut, piston, foot and bay door; engines with nacelle, intake and nozzle; canopy with frame. | O | SV, P1.4 | Each part has a sheet; none is a flat plate or a stick. |
-| V2 | **Ship archetype** per D11: fuselage from sections (P1.4), a choice of layout (twin boom, flying wing, canard, asymmetric, pod and boom ...), hull language, seed; the agent must choose or the call says what is undecided. The old template stays for the pixel style, marked as a starting point. | O | V1, A1 | Ten seeds give ten silhouettes the sameness measure calls different. |
+| V2 | **Ship archetype** per D11: fuselage from sections (P1.4), a choice of layout (twin boom, flying wing, canard, asymmetric, pod and boom ...), hull language, seed; the agent must choose or the call says what is undecided. The old template stays for the pixel style, marked as a starting point. | O | V1, A1 | Ten seeds give ten silhouettes the sameness measure calls different. **Version 4: parked, not merged (`wp/V2-ship-archetype`; handover in `docs/plans/evidence/V2/handover.md` on that branch). Superseded by V3 hero ships (owner: "random blobs with thrusters"). Ten different silhouettes is not the same as ships that look designed (D23).** |
 | V3 | **Hull surface in the low-poly look**: large calm panels, a livery (base, secondary, accent, markings), brighter value range, detail gathered at engines, cockpit and gear instead of spread as noise. | S | SV | Before and after sheets; the fighter reads at thumbnail size. |
 
 **Milestone F**: fighter brief, Sonnet and Haiku, three runs each: every run a different ship, wins
-the pairwise comparison against baseline 0.1, owner review.
+the pairwise comparison against baseline 0.1, owner review. (Version 4: superseded by Milestone H in
+Phase H; "different" alone does not meet the owner's bar, the ships must also read as designed, D23.)
 
 ### Phase E: environments and scenery (version 3)
 
@@ -411,7 +466,7 @@ the pairwise comparison against baseline 0.1, owner review.
 | E2 | **Curved architecture**: arcs and rings, platforms with rounded outlines and an under-structure, roofs and canopies swept along a spline, curved walls with window bands, towers with glass, ramps, stairs, railings and kerbs along a path, columns. | O | P1.3, P1.4 | A sweeping canopy over a ring platform, sheet from eye level. |
 | E3 | **Ground and water**: paving, deck planks and trim patterns that follow curved outlines; planter beds; pools, channels and fountains with a water material in the runtime. | S | E2 | A terrace with a pool and planters. |
 | E4 | **Vegetation**: trunk-and-branch generator with low-poly canopies (blossom, broadleaf, conifer, palm), shrubs, hedges, flower beds, grass tufts; instanced; gentle wind in the runtime. | O | E1 | A blossom tree that reads at 50 m and at 2 m; 200 instances in one draw call per kind. |
-| E5 | **Set-dressing archetypes**: bench, lamp, bollard, sign, wayfinding totem, kiosk, info screen (emissive, with text or an image), planter, bin, banner, glowing rock, parasol table. Seeds and style languages per A1. | S | A1 | Ten seeds each, critique above threshold. |
+| E5 | **Set-dressing archetypes**: bench, lamp, bollard, sign, wayfinding totem, kiosk, info screen (emissive, with text or an image), planter, bin, banner, glowing rock, parasol table. Seeds and style languages per A1. | S | A1 | Ten seeds each, critique above threshold. **Version 4: branch `wp/E5-set-dressing` in a fix round narrowed to scene-level items (avenues, lamps, benches); the archetype families become presets later (R1).** |
 | E6 | **Sky, light and air in the runtime**: gradient and cloud sky, sun, distance haze, bloom, time-of-day presets (noon, golden hour, pink dusk, night with emissives); used by the headless preview. | O | P0.2, P0.3 | The same plaza at four times of day. |
 | E7 | **Vista**: distant platforms, skyline and cloud sea as impostors and low LODs; parallax-correct backdrop. | S | E6 | A view from a terrace with three depth layers. |
 | E8 | **Scene critique and composition aids**: plan-view map; focal point and sightline check; empty-area and repetition measures; scale check against the figure; palette budget (for example white, teal, orange); walkability from E1 paths; eye-level walk shots in `preview`. | O | P0.6, E1 | Failing and passing fixture per check. |
@@ -429,17 +484,55 @@ Runs after Milestone E, once the tool work it depends on is in. The district is 
 in the spirit of the owner's Orison references (same kind of place, mood and design language in low
 poly); it does not copy that location's layout, names, logos or specific buildings.
 
+Version 4 additions: the owner wants Phase X to be "true eye candy close to the original but in low
+poly". The promised test-district gate stays: a small test district is shown to the owner side by side
+with the references and accepted (D23) before X3 starts. The rule also stays that the showcase
+skyline uses low-detail versions of real, designed architecture (the same pieces as the near
+district), never generic filler blocks. Phase X now also waits for the hero packages of Phase H
+(V3 hero ships, W3 hero weapons) for its ship and characters.
+
 | ID | Work | Model | Depends | Done when |
 |---|---|---|---|---|
 | X0 | **Reference study** (owner's instruction: do not work from memory). The art lead may use web search and download reference images (wikis, official media, press screenshots) of the reference location and of comparable real architecture, as many as it needs, together with the owner's screenshots. Output: a reference board and a written study of what makes the place read the way it does: platform and district layout principles, circulation, sightlines, scale of spaces against a person, roof and canopy forms, materials and colour proportions, planting, signage and screen placement, lighting by time of day, cloud and sky behaviour, ambient motion. Every later brief cites it. Downloaded images are reference only: kept outside the repository, never committed, published or used as textures. | O | - | Study and board reviewed by the owner before X3 starts. |
 | X1 | **Ambient effects in the runtime**: holograms and info screens (emissive, scanline and flicker, animated content), falling leaves and petals (instanced particles with wind, landing and fading), water motion, lamp and sign glow, birds or shuttles on paths. Authored through `art_fx` / the scene document, played by `packages/three`. | O | E6, R1 | Each effect on a test scene with a frame-time cost recorded. |
 | X2 | **Clouds**: layered approach chosen for the browser: a shaded cloud sea below the platforms and soft impostor cloud banks at several depths (cheap, works on mobile), plus an optional ray-marched volumetric layer on desktop GPUs, switched by a quality setting. | O | E6, E7 | Dusk vista holds 60 fps on a mid desktop GPU with the volumetric layer and 30 fps on the stated mobile floor without it. |
-| X3 | **The district, built by parallel subagents** under one project style (G1): an art lead agent writes the district plan and briefs; Sonnet subagents make set dressing, vegetation, signage, architecture pieces, a ship and characters; the lead assembles the scene, runs scene critique, and iterates. Records calls and tokens per asset against D15. | S (many), O lead | Milestone E, G1, V2 | Scene critique passes; the owner accepts the eye-level sheets. |
+| X3 | **The district, built by parallel subagents** under one project style (G1): an art lead agent writes the district plan and briefs; Sonnet subagents make set dressing, vegetation, signage, architecture pieces, a ship and characters; the lead assembles the scene, runs scene critique, and iterates. Records calls and tokens per asset against D15. | S (many), O lead | Milestone E, G1, V2 (**v4: V2 is parked; V3 hero ships replace it**), test-district gate | Scene critique passes; the owner accepts the eye-level sheets. |
 | X4 | **Explorer web app** (three 0.187, `packages/three`): free camera (fly and walk with collision), quality settings, time-of-day switch, loading by zone, touch controls; deployable as a static site. | S | X3, R3 | Runs from a static build; frame-time targets met; link added to the README after the owner approves the deployment. |
 | X5 | **Cinematic camera and capture**: spline camera path with eased cuts and focus targets, deterministic fixed-step playback, headless frame capture to mp4 and a short looping GIF. | S | X4 | A 20-40 s video and a GIF under 10 MB rendered by one command. |
 
 **Milestone S**: the district online as a free-camera explorer, with the cinematic video and GIF,
 every asset made through the MCP tools by subagents.
+
+### Phase H: hero assets and the general operation set (version 4, owner's direction 2026-11-12)
+
+Method (D18, D19): hand-build original hero assets to the reference standard with general operations,
+write down which operations were missing or clumsy (`gaps.md` in each package's evidence folder), fix
+those in the tools, and only then offer presets. Form languages are plural (D20). Every package
+reports calls and request / reply size per finished asset and runs one bounded weak-model trial (D21);
+done means D22; look gates follow D23.
+
+ID note: V3, S1 and R1 are also IDs from version 3 (V3 hull surface, merged with V1 as `2ff9b48`; S1
+the three.js upgrade spike, done; R1 the runtime viewmodel helpers, not started). The rows below are
+the version 4 packages; the branch name identifies them.
+
+| ID | Work | Model | Depends | Done when |
+|---|---|---|---|---|
+| V3 (hero ships) | **Four original hero ships** in at least two form languages (D20), with cockpits and one walkable interior, detail carried by texture, built with general operations (not a generator). Writes `gaps.md` with the operation set used and a "how to design a form" procedure. Branch `wp/V3-hero-ships` (running). | per brief | SV, V1, P1.4 | Four ships a reviewer places next to the references (D23); thumbnail-readable; textured, exported (D22); `gaps.md`; a Sonnet trial with calls and sizes reported (D21). |
+| W3 (hero weapons) | **Five original hero weapons** in two form languages: attachments on sockets, fire and reload animation, first person with arms. Shares its operation set with V3 hero ships. Branch `wp/W3-hero-weapons` (running). | per brief | G1, P1.2 | Five weapons side by side with references (D23); attachments swap on sockets; fire and reload play in the runtime with hands; calls and sizes reported; Sonnet trial. |
+| O1 (organic heroes) | **Organic hero package**: sculpted forms, rig and skin. One human, one alien, one animal, hand-built, textured, rigged, skinned, with a walk and an idle animation. General organic operations: cross-section limbs with blended joints, sculpt-style deform, mirrored edit, auto-weights with correction, simplification rules for faces and hands. Planned; starts after the MCP survey and the first V3 / W3 results. | tbd | survey, V3 (hero ships), W3 | Three creatures a reviewer places next to references; skinned animation plays in the runtime (D22); `gaps.md`; weak-model trial. |
+| S1 (strategy-style check) | **One small diorama in a stylised strategy-game look** (Humankind / Civilization 6 style): terrain tiles, a district, a unit and an animal, seen from a high camera, stylised water and vegetation, painted-look textures. Proves the same operations cover the second planned game. Planned. | tbd | V3 (hero ships), O1 (animal) | Diorama sheet from a high camera reviewed against references (D23); built only with the general operations; gaps listed. |
+| R1 (op-set consolidation) | **Merge the operations found by V3, W3 and O1 into one documented general set**, then re-express the existing archetype families (A1 handheld, equipment rack, power cell; E5 set dressing; G2 and H5 when they return) as presets over it. Parked V2 and A2b are mined for ideas, not merged. | tbd | V3 (hero ships), W3, O1 | One help topic lists the set; each preset is a short recipe in those operations; preset output unchanged or better against its goldens. |
+
+Weapons low-poly style (G2) and 3D handling (G3) now depend on W3. Version 3 packages that remain
+unchanged: E-series scene work, Phase X, runtime and texture tracks.
+
+**Milestone H** (hero): V3 hero ships and W3 hero weapons accepted by the owner side by side with the
+references.
+
+**Milestone T** (final test, after Phase X): Haiku 5.5, Sonnet 5.5 and Opus 5.5 get the same prompts
+and each builds the same FINAL asset for each asset kind in the test list (textured, animated,
+exported; not a prototype). Calls, tokens and the owner's side-by-side verdict are recorded per model.
+The MCP survey (`C:\dev-overflow\claude-tmp\research\3d-mcp-survey.md`, pending) sets the bar to beat.
 
 ### Deferred to a later version
 
@@ -486,6 +579,8 @@ K7 leaves the door open).
 6. Commits use the repository's global git identity `KelpHect <kellhect@gmail.com>`, include only the
    files the package changed, and never pass identity overrides.
 7. A short report: what changed, what was verified and how, what was not done.
+8. (Version 4, D21) The report states tool calls and request / reply size per finished asset and the
+   result of one bounded weak-model trial. Look items are not closed by tests (D23).
 
 ### 8.4 Brief template
 
@@ -521,7 +616,21 @@ Version 3 order (D10):
 8. Phase 4. **Milestone B.**
 9. Phase 3b, R3-R5, Phase 5. **Milestone C.**
 
+Version 4 order (D18-D23). Steps 1-3 of the version 3 order are done or merged (see the status file);
+step 4 changes as follows and the rest is re-sequenced:
+
+1. Now: V3 hero ships and W3 hero weapons (running, sharing one operation set); the MCP survey
+   (running); the E5 fix round (scene-level items only). V2 and A2b stay parked.
+2. After the survey and the first V3 / W3 results: O1 organic heroes, then S1 strategy-style check.
+3. R1 op-set consolidation: one documented set, existing archetype families re-expressed as presets.
+   **Milestone H.** G2 and G3 follow W3.
+4. Places and surface work continue in the background as in version 3 (E-series, Phase 3a) but do not
+   block Milestone H. The test-district gate (D23) precedes Phase X; Phase X is "true eye candy close
+   to the original but in low poly". **Milestone S.**
+5. **Milestone T**, the three-model final test, after Phase X.
+
 Each milestone ends with the benchmark, a contact sheet for the owner, and an update to this file.
+Look gates are closed only by the owner's side-by-side verdict (D23).
 
 ## 9. Risks
 
@@ -535,4 +644,12 @@ Each milestone ends with the benchmark, a contact sheet for the owner, and an up
 - **Tool surface growth.** New capability goes into archetypes, passes and defaults before knobs.
 - **Procedural material quality** (T5, U1) is an art problem, not only code. The owner reviews the
   material sheets; expect iteration.
+- **Templates creeping back (version 4).** Presets are cheap and call budgets reward them. Rule: no
+  preset is written before a hand-built hero of its kind passes the side-by-side gate (D18, D23).
+- **Operation set sprawl (version 4).** Three hero packages find operations in parallel. R1 merges
+  them; until then V3 and W3 share one set and report gaps in `gaps.md`.
+- **Weak-model reach.** Quality that only Opus reaches does not meet the success test. Every hero
+  package runs a bounded weak-model trial (D21); Milestone T measures all three model classes.
+- **Second game scope (version 4).** The strategy-style look (S1) adds a camera, scale and texture
+  style the Orison-driven work did not cover; S1 is deliberately a small diorama to find the gaps early.
 - **Plan size.** About 60 packages. The milestones are the checkpoints where scope is re-cut.
