@@ -6,6 +6,7 @@
 import { Mesh } from '../model/mesh.js';
 import { uvFace } from '../model/faces.js';
 import { triangulate } from '../poly2d.js';
+import { UNITS_PER_METRE } from '../model/style.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -25,7 +26,8 @@ export function pushOut(P, d) {
 }
 
 export function liner(a, ctx) {
-  const S = a.stations;
+  const U = UNITS_PER_METRE, oct = Array.from({ length: 8 }, (_, i) => [Math.cos((i + 0.5) * Math.PI / 4) * 0.8 * U, (1 + Math.sin((i + 0.5) * Math.PI / 4) * 0.8) * U]);
+  const S = a.stations ?? [{ z: 0, points: oct }, { z: 2 * U, points: oct }]; // with no options: a 2 m octagonal tunnel lining
   if (!Array.isArray(S) || S.length < 2) throw new Error('liner needs stations:[{z, points:[[x,y],..]}, ..] (two or more cross-sections along z, the same point count on each)');
   const M = S[0]?.points?.length;
   if (!(M >= 3) || S.some((s) => !s || !Number.isFinite(Number(s.z)) || !Array.isArray(s.points) || s.points.length !== M)) throw new Error(`liner stations must each be {z, points} with the same point count (${M ?? 0} on the first, 3 or more)`);
