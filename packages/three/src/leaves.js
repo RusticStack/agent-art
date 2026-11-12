@@ -22,6 +22,8 @@ import { InstancedMesh, PlaneGeometry, ShaderMaterial, InstancedBufferAttribute,
  * @property {number} [size] Particle size, metres. Default 0.07 (petals) / 0.1 (leaves).
  * @property {number} [seed] Default 1.
  * @property {number} [ground] World height they land on. Default the lowest point under root.
+ * @property {{ min: number[], max: number[] }} [volume] F1: no crowns under root (or kind asks for none of them)? Particles start in this box (world metres) instead.
+ * @property {string} [color] F1: '#rrggbb' for volume particles (default petal pink / leaf green).
  */
 /**
  * @typedef {object} LeavesControl
@@ -106,6 +108,11 @@ export function createLeaves(root, opts = {}) {
   const kind = want === 'petals' ? 'blossom' : want === 'leaves' ? 'leaf' : found.some((f) => f.kind === 'blossom') ? 'blossom' : 'leaf';
   const src = found.filter((f) => f.kind === kind);
   const pts = src.flatMap((f) => f.pts);
+  if (!pts.length && opts.volume) {
+    // F1: no crown to shed from: start from points in the given box
+    const rv = rng((opts.seed ?? 1) + 7), lo = opts.volume.min, hi = opts.volume.max;
+    for (let i = 0; i < 256; i++) pts.push(new Vector3(lo[0] + rv() * (hi[0] - lo[0]), lo[1] + rv() * (hi[1] - lo[1]), lo[2] + rv() * (hi[2] - lo[2])));
+  }
   if (!pts.length) return { update() {}, count: 0, sources: 0, mesh: null, dispose() {} };
   const r = rng(opts.seed ?? 1);
   const n = Math.max(1, Math.round((COUNT[opts.tier ?? 'medium'] ?? COUNT.medium) * Math.max(0, Math.min(3, opts.density ?? 1))));
@@ -115,13 +122,13 @@ export function createLeaves(root, opts = {}) {
     origin.set([p.x + (r() - 0.5) * 0.4, p.y - r() * 0.3, p.z + (r() - 0.5) * 0.4], i * 3);
     rand.set([r(), r(), r(), r()], i * 4);
   }
-  const ground = opts.ground ?? new Box3().setFromObject(root).min.y;
+  const ground = opts.ground ?? (src.length ? new Box3().setFromObject(root).min.y : opts.volume ? opts.volume.min[1] : 0);
   const geo = new PlaneGeometry(1, kind === 'blossom' ? 0.8 : 0.55);
   geo.setAttribute('aOrigin', new InstancedBufferAttribute(origin, 3));
   geo.setAttribute('aRand', new InstancedBufferAttribute(rand, 4));
   const d = new Vector3(...(opts.direction ?? [1, 0, 0.35])).setY(0).normalize();
   const mat = new ShaderMaterial({
-    uniforms: UniformsUtils.merge([UniformsLib.fog, { uTime: { value: 0 }, uGround: { value: ground }, uDir: { value: d }, uWind: { value: opts.wind ?? 0.6 }, uSize: { value: opts.size ?? (kind === 'blossom' ? 0.07 : 0.1) }, uColor: { value: new Color(`#${src[0].hex}`) } }]),
+    uniforms: UniformsUtils.merge([UniformsLib.fog, { uTime: { value: 0 }, uGround: { value: ground }, uDir: { value: d }, uWind: { value: opts.wind ?? 0.6 }, uSize: { value: opts.size ?? (kind === 'blossom' ? 0.07 : 0.1) }, uColor: { value: new Color(opts.color ?? (src[0] ? `#${src[0].hex}` : kind === 'blossom' ? '#f2a2c4' : '#7a8a3a')) } }]),
     vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, side: DoubleSide, fog: true,
   });
   const mesh = new InstancedMesh(geo, mat, n);

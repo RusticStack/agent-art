@@ -27,6 +27,7 @@ import { previewService, PreviewError } from './service.js';
 import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote, envNightNote } from './env.js';
 import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
 import { decodePNG } from '../png.js';
+import { fxJob, fxReply } from '../fx3d/preview.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
@@ -262,7 +263,7 @@ export async function threePreview(engine, def0, a, h) {
   const tPlan = performance.now();
   let res;
   try {
-    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}) });
+    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}), ...fxJob(a) });
   } catch (e) {
     if (e instanceof PreviewError) return fallback(e.message);
     throw e;
@@ -290,7 +291,7 @@ export async function threePreview(engine, def0, a, h) {
   if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
-    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}),
+    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };

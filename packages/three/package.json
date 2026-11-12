@@ -95,6 +95,26 @@
       "types": "./types/studio.d.ts",
       "default": "./src/studio.js"
     },
+    "./fxsim": {
+      "types": "./types/fxsim.d.ts",
+      "default": "./src/fxsim.js"
+    },
+    "./fx": {
+      "types": "./types/fx.d.ts",
+      "default": "./src/fx.js"
+    },
+    "./particles": {
+      "types": "./types/particles.d.ts",
+      "default": "./src/particles.js"
+    },
+    "./skyfacets": {
+      "types": "./types/skyfacets.d.ts",
+      "default": "./src/skyfacets.js"
+    },
+    "./grade": {
+      "types": "./types/grade.d.ts",
+      "default": "./src/grade.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

@@ -143,7 +143,7 @@ function postfx(key, scene, kind, w, h, ao) {
   const fx = createPostFX({ renderer: /** @type {any} */ (renderer), scene, camera: cam, ao, deterministic: true, seed: 1, width: w, height: h, pixelRatio: 1, samples: 4 });
   e = { fx, cam };
   fxCache.set(key, e);
-  while (fxCache.size > 8) { const [k, old] = fxCache.entries().next().value; old.release?.(); old.fx.dispose(); fxCache.delete(k); }
+  while (fxCache.size > 8) { const [k, old] = fxCache.entries().next().value; /** @type {any} */ (old).grade?.detach(); old.release?.(); old.fx.dispose(); fxCache.delete(k); }
   return e;
 }
 
@@ -164,6 +164,25 @@ function place(cam, c, w, h) {
   cam.updateMatrixWorld(true);
   cam.updateProjectionMatrix();
 }
+
+/**
+ * F1 post (grade, vignette, depth of field, light shafts, speed streaks) on a cached PostFX: attached once per settings,
+ * taken off when a later job asks for other settings or none (so every other render stays as it was).
+ * @param {{ fx: import('@rusticstack/agent-art-three').PostFX, grade?: any, postKey?: string }} entry
+ * @param {any} job @param {Scene} scene @param {PerspectiveCamera | OrthographicCamera} camera @param {number[] | null} sunDir
+ */
+async function withPost(entry, job, scene, camera, sunDir) {
+  const key = job.post ? JSON.stringify(job.post) + JSON.stringify(sunDir) : '';
+  if ((entry.postKey ?? '') !== key) {
+    entry.grade?.detach();
+    entry.grade = null;
+    entry.postKey = key;
+    if (job.post) { const { attachGrade } = await import('@rusticstack/agent-art-three/grade'); entry.grade = await attachGrade(entry.fx, job.post, { scene, camera, ...(sunDir ? { sunDir } : {}) }); }
+  }
+  entry.grade?.update(camera);
+}
+/** Towards the sun of an environment's sun {azimuth, elevation} (the sun helper's convention). @param {{ azimuth: number, elevation: number }} s */
+const sunDirOf = (s) => { const a = (s.azimuth * Math.PI) / 180, e = (s.elevation * Math.PI) / 180; return [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)]; };
 
 /** @param {Uint8Array} bytes */
 function b64(bytes) {
@@ -213,12 +232,14 @@ async function render(job) {
       let compiled = false;
       for (const [c, i] of list) {
         const cam = job.cams[c];
-        const { fx, cam: camera } = postfx(`${job.lighting}|${W}x${H}|${cam.type}|${job.ao ? 1 : 0}`, scene, cam.type, W, H, job.ao);
+        const pkey = `${job.lighting}|${W}x${H}|${cam.type}|${job.ao ? 1 : 0}`;
+        const { fx, cam: camera } = postfx(pkey, scene, cam.type, W, H, job.ao);
         if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
         place(camera, cam, W, H);
         scene.fog = fog && cam.type === 'persp' ? fog : null;   // fog is a depth effect: orthographic views have none
         rig.apply({ ground: !cam.fixed });   // a placed camera (first-person) has no floor under the model
         holo.update(HOLO_T, camera);
+        await withPost(/** @type {any} */ (fxCache.get(pkey)), job, scene, camera, null);
         const td = performance.now();
         // compile the asset's programs once (in parallel where the driver can); the other views reuse them
         if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
@@ -288,7 +309,7 @@ function envStage(key, spec) {
   envStages.set(key, s);
   while (envStages.size > 6) {
     const [k, old] = envStages.entries().next().value;
-    for (const [fk, e] of fxCache) if (fk.startsWith(`env:${k}|`)) { e.release?.(); e.fx.dispose(); fxCache.delete(fk); }
+    for (const [fk, e] of fxCache) if (fk.startsWith(`env:${k}|`)) { /** @type {any} */ (e).grade?.detach(); e.release?.(); e.fx.dispose(); fxCache.delete(fk); }
     old.env.dispose(); old.catcher.geometry.dispose(); old.catcher.material.dispose();
     envStages.delete(k);
   }
@@ -378,6 +399,8 @@ async function renderEnv(job) {
         let unwater = null;
         /** @type {ReturnType<typeof createVista> | null} */
         let vista = null;
+        /** F1: the faceted sky (facet_sky) for this environment. @type {any} */
+        let facet = null;
         try {
           const c = box.getCenter(new Vector3()), rad = Math.max(1, diag / 2);
           // one shadow map fitted to the model when it is small enough for crisp shadows; a big scene's shadow follows each camera
@@ -409,6 +432,13 @@ async function renderEnv(job) {
             env.apply(scene, r, camera, { sky: persp, cloudSea: persp });
             scene.fog = persp ? env.fog : null;
             env.update(0, camera);
+            if (job.facet_sky) {
+              if (!facet) { const { createFacetSky } = await import('@rusticstack/agent-art-three/skyfacets'); facet = createFacetSky(job.facet_sky, { environment: env }); scene.add(facet.group); }
+              facet.group.visible = persp;
+              facet.update(persp ? camera : undefined);
+              if (!persp) env.sky.visible = false;
+            }
+            await withPost(/** @type {any} */ (fxCache.get(fkey)), job, scene, camera, sunDirOf(env.params.sun));
             holo?.update(HOLO_T, camera);
             lamps?.update(camera);
             const td = performance.now();
@@ -417,7 +447,7 @@ async function renderEnv(job) {
             markFrame(r);
             const px = new Uint8Array(W * H * 4);
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-            const drawn = persp ? maskCount(scene, camera, W, H, vista ? [env.group, catcher, vista.group] : [env.group, catcher]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
+            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
             out[i] = { rgba: b64(px), drawn };
           }
@@ -426,6 +456,7 @@ async function renderEnv(job) {
           scene.fog = null;
           unwater?.();
           vista?.dispose();
+          facet?.dispose();
           for (const o of roots) { env.untrack(o); scene.remove(o); }
         }
       }

@@ -1,6 +1,9 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
+import { FIGURE_OPS, figurePose } from './figureops.js';
+import { withLocks } from './figurehands.js';
+import { poseState } from './skeleton3d.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -46,6 +49,7 @@ EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its 
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer, withLook } from './preview3/options.js';
+import { withFxPreview, withFxTime } from './fx3d/preview.js';
 import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
@@ -794,6 +798,7 @@ function ctmUsed(built) {
 
 export const MODEL_OPS = {
   ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
+  ...FIGURE_OPS, // O1: figure (src/figureops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
@@ -939,6 +944,7 @@ export const MODEL_OPS = {
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
     const raw = storedModel(this, a.name, 'pose');
+    if (raw.skeleton && (a.sheet !== undefined || a.grip !== undefined || a.ik !== undefined || a.hands !== undefined)) return figurePose(this, BASE, raw, a, source); // O1: pose from a drawing (O2: hand shapes)
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');
@@ -962,6 +968,7 @@ export const MODEL_OPS = {
   model_animate(a, source) {
     const def = storedModel(this, a.name, 'animate');
     if (a.hold) return holdAnimate(this, def, a, source);
+    if (def.skeleton && a.lock !== undefined) { const L = withLocks(def, a); return { ...skelAnimate(this, BASE, def, L.args, source), locks: L.locks }; } // O2: hand locks
     if (def.skeleton) return skelAnimate(this, BASE, def, a, source);
     if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name (e.g. "reload_empty")');
     const clips = { ...(def.clips || {}) };
@@ -1180,8 +1187,8 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a0, source) {
-    const a = withLook(a0);   // look:"hangar" = env:{preset:"hangar"} (a presentation look)
-    const def = freshDef(this, getModel(this, a.name), source);
+    const a = withFxPreview(withLook(a0));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const def = withFxTime(freshDef(this, getModel(this, a.name), source), a.fx_time);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
     if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note
@@ -1275,7 +1282,7 @@ export const MODEL_OPS = {
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
-  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n) }),
+  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n), posed: (engine, def, pose) => posedBuilt(engine, def, pose) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
@@ -1332,6 +1339,13 @@ function restyled(def, to, getDef = () => null, notes = []) {
 }
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
+/** O2: the built model with its mesh skinned into a stored pose (compare a figure in a matching pose). */
+function posedBuilt(engine, def, pose) {
+  if (!def.skin || !def.skeleton) throw new Error(`pose: model "${def.name}" has no skin (figure {name} or skin {name} first)`);
+  const built = build(engine, def), { S, sk } = skinnedOf(skinCtx(BASE, engine, built), def, built);
+  if (pose !== 'rest' && !S.poses[pose]) throw new Error(`pose: unknown pose "${pose}" (poses: ${Object.keys(S.poses).join(', ') || 'none'})`);
+  return { ...built, mesh: skinPosed(S, sk, poseState(S, pose === 'rest' ? {} : { pose })).mesh };
+}
 /** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
 const THREE_HELPERS = { build, placeFilter, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 

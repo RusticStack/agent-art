@@ -3,7 +3,7 @@
 // attributes, a flat triangle BVH (closest point, box overlap, ray hits), a filtered exact
 // orientation predicate, winding-number inside tests, Hausdorff distance, manifold reports and a
 // cleanup pass. Pure JS, deterministic (no randomness, stable orders).
-import { Mesh } from './model3d.js';
+import { Mesh } from './model/mesh.js'; // INT1: direct, not via model3d.js (that re-exports registry: import cycle blueprint -> figure -> skindetail -> meshbool -> registry -> buildhull)
 
 // ---------- small vector helpers ----------
 export const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
