@@ -19,6 +19,7 @@ import { AUDIO_OPS } from './audio/ops.js';
 import { PLANET_OPS } from './space/ops.js';
 import { MELEE_OPS } from './meleeops.js';
 import { FX_OPS } from './fx/ops.js';
+import { HUD_OPS } from './hud/ops.js';
 import { Activity } from './activity.js';
 import { Graph, GRAPH_OPS } from './graph.js';
 import { Reviews, REVIEW_OPS } from './review.js';
@@ -1040,7 +1041,7 @@ const OPS = {
     return { commands: COMMAND_NAMES };
   },
 };
-Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS);
+Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS, HUD_OPS);
 export const OP_NAMES = Object.keys(OPS);
 /** Every op function by name (read-only use: tests that walk the op registry). */
 export const OP_FUNCS = OPS;
