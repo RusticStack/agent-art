@@ -13,6 +13,14 @@
   `src/model/bpread.js` (same for compare), `src/arch/ops.js` (no identical item circles on the classic plan),
   `src/model/style.js` (patch classified), help (`src/docs.js` section "sheet", `src/model/help3d.js` route).
 
+## Validation (after commit 1840c5e)
+- Full suite, every test file except exactly test/limits.test.js, concurrency 2: 1295 tests, 1294 pass, 0 fail
+  (log C:\dev-overflow\claude-tmp\ds1\suite.log). Limits golden by name: 1/1 pass. npm run build:ui: ok, no tracked
+  changes. llms-full.txt regenerated. Tool list cap unchanged (no schema or description growth).
+- Evidence: before-flat-sheet.png (old flat sheet: decals as plain boxes), after-design-sheet.png (painted side
+  with facets, ao, rim, glass, glow, grime, swatch; smooth-shaded top; perspective form view; detail call-out;
+  section with its cut line).
+
 ## Format
 See `C:\dev-overflow\claude-tmp\briefs\blueprint-spec.md`, "DS1 additions".
 
