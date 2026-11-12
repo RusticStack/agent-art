@@ -384,7 +384,7 @@ const footOf = (foot, r, fs) => {
 };
 registerAssembly('ship_gear', (p, k) => {
   // one oleo leg under its mount (y = 0): outer strut, chrome piston, scissor link, drag brace, foot, bay + two doors
-  const K = massK(p.mass), ground = n(p.ground, 0);
+  const K = massK(p.mass), ground = n(p.ground, 0); const SG = Math.max(6, Math.round(n(p.segments, 12))); // (round parts' facets; a small ship's budget passes fewer)
   const h = n(p.h, k.origin && k.origin[1] - ground > 0 ? k.origin[1] - ground : 24); // default: from the mount (where the part lands) down to the ground
   if (!(h > 0)) throw new Error(`ship_gear h (strut length from the mount down to the ground) must be > 0, got ${fmt(k, h)}; by default it is the mount height above the ground`);
   const r = n(p.r, Math.max(1.2, 0.012 * n(p.ship_len, h * 7.5) * K)), foot = p.foot ?? 'wheel';
@@ -404,16 +404,16 @@ registerAssembly('ship_gear', (p, k) => {
   // (door_drop: the flat plate drops to the lower door top too, so a curved belly never covers it)
   if (bay) parts.push(p.bay_patch ? { ...p.bay_patch, color: dark } : { type: 'box', w: bw, h: 0.5, d: bd, at: [0, -0.2 + Math.min(DD[0], DD[1]), 0], color: dark });
   if (deployed) {
-    parts.push({ type: 'cylinder', name: N ?? undefined, r, h: Ls * 0.62, segments: 12, ...BV(r * 0.2), at: [0, -Ls * 0.62, 0], pivot: [0, Ls * 0.62, 0], color: strut });
-    parts.push({ type: 'cylinder', ...S, r: r * 1.18, h: r * 0.5, segments: 12, ...BV(r * 0.12), at: [0, -Ls * 0.62 - r * 0.1, 0], color: strut });
-    parts.push({ type: 'cylinder', name: Pn ?? undefined, ...S, r: r * 0.66, h: Ls * 0.46, segments: 12, ...BV(r * 0.12), at: [0, -Ls, 0], color: chrome, material: 'bare_metal' });
+    parts.push({ type: 'cylinder', name: N ?? undefined, r, h: Ls * 0.62, segments: SG, ...BV(r * 0.2), at: [0, -Ls * 0.62, 0], pivot: [0, Ls * 0.62, 0], color: strut });
+    parts.push({ type: 'cylinder', ...S, r: r * 1.18, h: r * 0.5, segments: SG, ...BV(r * 0.12), at: [0, -Ls * 0.62 - r * 0.1, 0], color: strut });
+    parts.push({ type: 'cylinder', name: Pn ?? undefined, ...S, r: r * 0.66, h: Ls * 0.46, segments: SG, ...BV(r * 0.12), at: [0, -Ls, 0], color: chrome, material: 'bare_metal' });
     for (const [a, b] of [[[0, -Ls * 0.56, r * 1.05], [0, -Ls * 0.77, r * 2.3]], [[0, -Ls * 0.77, r * 2.3], [0, -Ls * 0.96, r * 0.9]]]) parts.push({ type: 'beam', ...PP, from: a, to: b, s: r * 0.42, color: strut });
     parts.push({ type: 'beam', ...S, from: [0, -Ls * 0.38, -r * 0.8], to: [0, -r * 0.4, -dir * Math.min(bd * 0.42, Ls * 0.35)], s: r * 0.55, color: strut });
     parts.push({ type: 'tube', ...S, path: [[r * 1.08, -0.5 + Math.min(DD[0], DD[1]), 0], [r * 1.08, -Ls * 0.6, 0]], r: Math.max(0.2, r * 0.13), sides: 4, color: tx(p, 'hose', '#b03a2e') }); // (door_drop: starts below a curved belly too)
     const fN = k.node('foot'), fp = fN ? { name: fN, ...(Pn ? { parent: Pn } : {}) } : PP, fc = fN ? { parent: fN } : PP;
     if (foot === 'pad') {
-      parts.push({ type: 'cylinder', ...fp, r: F.rp, h: F.th * 0.7, segments: 14, ...BV(F.th * 0.15), at: [0, -h, 0], color: strut });
-      parts.push({ type: 'cylinder', ...fc, r: F.rp * 0.55, h: F.th * 0.32, segments: 12, at: [0, -h + F.th * 0.68, 0], color: chrome });
+      parts.push({ type: 'cylinder', ...fp, r: F.rp, h: F.th * 0.7, segments: SG + 2, ...BV(F.th * 0.15), at: [0, -h, 0], color: strut });
+      parts.push({ type: 'cylinder', ...fc, r: F.rp * 0.55, h: F.th * 0.32, segments: SG, at: [0, -h + F.th * 0.68, 0], color: chrome });
     } else if (foot === 'skid') {
       parts.push({ type: 'box', ...fp, w: r * 2.4, h: F.th, d: F.len, at: [0, -h, 0], bevel: r * 0.4, color: strut });
     } else {
@@ -501,14 +501,14 @@ registerAssembly('gear_set', (p, k) => {
       // (on a branched hull: only where the body itself is the underside, not a branch fused under it)
       const own = !branchedOnly || (() => {
         const { branches, ...body } = H; // eslint-disable-line no-unused-vars
-        for (const zz of [z - bd / 2, z, z + bd / 2]) for (const xx of [x - bw / 2, x, x + bw / 2]) { const a = hullYAt(body, xx, zz, -1), b = hullYAt(H, xx, zz, -1); if (a === null || b === null || Math.abs(a - b) > 0.5) return false; }
+        for (const zz of [z - bd / 2, z, z + bd / 2]) for (const xx of [x - bw / 2, x, x + bw / 2]) { const a = hullYAt(body, xx, zz, -1), b = hullYAt(H, xx, zz, -1); if (a === null || b === null || Math.abs(a - b) > Math.min(0.5, rr * 0.2)) return false; }
         return true;
       })();
-      const pa = own ? bayPatch(H, S, x, z, bw, bd) : null;
+      const pa = own && p.bay_patch !== false ? bayPatch(H, S, x, z, bw, bd) : null;
       if (pa) patch = { ...pa, at: [r3(pa.at?.[0] ?? 0) - x, r3((pa.at?.[1] ?? 0) - y), r3((pa.at?.[2] ?? 0) - z)] };
       if (branchedOnly) doorDrop = [1, -1].map((sd) => { let m = 0; for (const zz of [z - bd / 2, z, z + bd / 2]) { const yy = hullYAt(HB, x + sd * bw / 2, zz, -1); if (yy !== null) m = Math.min(m, yy - y); } return r3(m); });
     }
-    parts.push({ type: 'ship_gear', ...(k.node() ? { name: `${k.node()}_${i + 1}` } : { id: `${k.id}_${i + 1}` }), at: [r3(x), r3(y), r3(z)], h: r3(h), r: r3(r), door_w: r3(bw), foot: ft, mass: p.mass, ...(patch ? { bay_patch: patch } : {}), ...(doorDrop && doorDrop.some((v) => v < 0) ? { door_drop: doorDrop } : {}), ...(p.retract ? { retract: p.retract } : {}), ...(p.deployed === false ? { deployed: false } : {}), ...(p.textures ? { textures: p.textures } : {}) });
+    parts.push({ type: 'ship_gear', ...(k.node() ? { name: `${k.node()}_${i + 1}` } : { id: `${k.id}_${i + 1}` }), at: [r3(x), r3(y), r3(z)], h: r3(h), r: r3(r), door_w: r3(bw), foot: ft, mass: p.mass, ...(patch ? { bay_patch: patch } : {}), ...(doorDrop && doorDrop.some((v) => v < 0) ? { door_drop: doorDrop } : {}), ...(p.retract ? { retract: p.retract } : {}), ...(p.deployed === false ? { deployed: false } : {}), ...(p.textures ? { textures: p.textures } : {}), ...(p.segments ? { segments: p.segments } : {}) });
     pts.push([x, ground, z]); struts.push(h);
   });
   // the centre of mass is measured on the built model (shipReply); cg:<z> overrides it
@@ -571,7 +571,7 @@ registerAssembly('ship_engine', (p, k) => {
   } else {
     parts.push({ type: 'cylinder', ...NP, r_top: r * (noz === 'petals' ? 0.84 : 0.96), r_bottom: r * 0.9, h: nz, segments: 16, bevel: { width: r3(r * 0.05), segments: 2 }, rotate: [-90, 0, 0], at: [0, cy, zB], top: dark, side: trim, bottom: trim, color: trim, material: 'bare_metal' });
     parts.push({ type: 'cylinder', ...glowP, r: r * 0.72, h: 0.3, segments: 16, rotate: [-90, 0, 0], at: [0, cy, ex - 0.05], color: glowC, material: { preset: 'emissive_panel' } });
-    parts.push({ type: 'tube', ...glowP, path: ring(r * 0.8, r * 0.8, ex - 0.3), r: Math.max(0.3, r * 0.05), sides: 6, crease: 70, caps: false, color: glowC, material: { preset: 'emissive_panel' } });
+    parts.push({ type: 'tube', ...glowP, path: ring(r * 0.8, r * 0.8, ex - 0.3), r: n(p.ring_r, Math.max(0.3, r * 0.05)), sides: 6, crease: 70, caps: false, color: glowC, material: { preset: 'emissive_panel' } });
     if (noz === 'petals') for (let i = 0; i < 10; i++) {
       const a = 36 * i, ar = a * D2R, rr = r * 0.88;
       parts.push({ type: 'box', ...(Nz ? { parent: Nz } : own), w: r3((2 * Math.PI * rr * 1.08) / 10), h: Math.max(0.4, r * 0.06), d: r3(nz * 0.6), at: [r3(Math.sin(ar) * rr), r3(cy + Math.cos(ar) * rr), r3(ex - nz * 0.25)], rotate: [n(p.petal_flare, 12), 0, r3(-a)], color: tx(p, 'petals', '@metal'), material: 'bare_metal' });
@@ -618,12 +618,13 @@ registerAssembly('ship_canopy', (p, k) => {
   const S0 = k.surface({ type: 'hull', length: L, width: W, height: H, plan, profile: prof, section });
   // the host surface under the sill outline: drop (local y, <= 0) per station, or null where the outline is off the hull
   const TS = [0, 0.12, 0.25, 0.38, 0.5, 0.62, 0.75, 0.88, 1], sink = fr * 0.5;
-  let hostFound = false, off = 0, drop = TS.map(() => 0);
+  let hostFound = false, off = 0, drop = TS.map(() => 0), hostAt = null;
   const hulls = p.hull !== undefined ? [k.hullOf(p.hull)] : hostsOf(k);
   if (hulls.length) {
     const F = frameOf(k), host = hostHull(hulls, F.t, 1, Math.max(H * 2, 32));
     if (host) {
       hostFound = true;
+      hostAt = (x, z) => { const wp = toWorld(F, [x, sill, z]), y = hullYAt(host, wp[0], wp[2], 1); return y === null ? null : toLocal(F, [wp[0], y, wp[2]])[1]; };
       drop = TS.map((t) => {
         const w = S0.extentAt(t).w * 0.98, z = S0.z(t);
         let lo = null;
@@ -650,7 +651,9 @@ registerAssembly('ship_canopy', (p, k) => {
   const railY = (t) => r3(sill + dropAt(t) + fr * 0.35);
   for (const sd of [1, -1]) parts.push(att({ type: 'tube', path: [...Array(11).keys()].map((j) => { const t = 0.02 + (0.96 * j) / 10; return [r3(sd * S0.extentAt(t).w), railY(t), r3(S0.z(t))]; }), r: fr, sides: 6, crease: 70, caps: true, color: frameC }));
   const nb = Math.max(3, Math.min(8, Math.round(L / (fr * 10))));
-  for (const sd of [1, -1]) for (let i = 0; i < nb; i++) { const t = (i + 0.5) / nb; parts.push({ type: 'box', w: fr * 0.7, h: fr * 0.4, d: fr * 0.7, at: [r3(sd * (S0.extentAt(t).w + fr * 0.9)), r3(railY(t) - fr * 0.2), r3(S0.z(t))], color: tx(p, 'fastener', '#9aa0a8') }); }
+  // (seat_fasteners: each fastener stands on the hull under itself, a third of its height into it, instead of
+  // at the rail height: on a side slope the rail height is the lower side's)
+  for (const sd of [1, -1]) for (let i = 0; i < nb; i++) { const t = (i + 0.5) / nb, fx = sd * (S0.extentAt(t).w + fr * 0.9), hy = p.seat_fasteners && hostAt ? hostAt(fx, S0.z(t)) : null; parts.push({ type: 'box', w: fr * 0.7, h: fr * 0.4, d: fr * 0.7, at: [r3(fx), r3(hy === null ? railY(t) - fr * 0.2 : Math.max(railY(t) - fr * 0.2, hy - fr * 0.13)), r3(S0.z(t))], color: tx(p, 'fastener', '#9aa0a8') }); }
   // cockpit tub, seat and console (seen through the glass), below the lowest point of the sill
   const dep = n(p.tub_depth, H * 0.8), low = Math.min(0, ...drop);
   if (p.cockpit !== false) {

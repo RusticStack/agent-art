@@ -329,7 +329,7 @@ export const LENGTHS = {
   ship_wing: { ...AIRFOIL, root_x: 'n' }, ship_fin: { ...AIRFOIL, root_x: 'n' },
   ship_gear: { h: 'n', r: 'n', ground: 'n', ship_len: 'n', foot_size: 'n', door_w: 'n', door_d: 'n', door_drop: 'v' },
   gear_set: { ground: 'n', ship_len: 'n', r: 'n', legs: 'vv', cg: 'n' },
-  ship_engine: { r: 'n', len: 'n', nozzle_len: 'n', standoff: 'n' },
+  ship_engine: { r: 'n', len: 'n', nozzle_len: 'n', standoff: 'n', ring_r: 'n' },
   ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
   // scene documents (src/scene, package E1): placements, groups, scatter (at / cell: COMMON)
   model: SCENE_PLACE, group: SCENE_GROUP, scatter: SCENE_SCATTER,
@@ -469,10 +469,10 @@ export const NOT_LENGTH = {
   // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
   airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
   ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],
-  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch', 'hose'],
-  gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed'],
+  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch', 'hose', 'segments'],
+  gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed', 'segments', 'bay_patch'],
   ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare', 'groove'],
-  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull', 'fastener', 'seat_frame', 'stick'],
+  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull', 'fastener', 'seat_frame', 'stick', 'seat_fasteners'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */

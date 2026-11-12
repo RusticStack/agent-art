@@ -24,6 +24,9 @@ const RULES = {
   },
   weapons: { wing: { excludes: { wings: ['none'], cargo: ['pods'] } } },
   engine_mount: { pods: { excludes: { engines: ['single', 'quad'] } } },
+  // (an upright canopy off the centre line needs a level shelf beside it: a crowned bulk top or a narrow twin-boom
+  // pod has none, so its sill would sink on the high side)
+  cockpit: { offset: { excludes: { hull: ['bulk', 'twin_boom'] } } },
 };
 
 function slotsFor(role) {
@@ -36,6 +39,8 @@ function slotsFor(role) {
       let rule = RULES[s]?.[o];
       // (a walkable bay: no engine on the centre line over the tail opening)
       if (R.cabin && s === 'engine_mount' && o === 'nacelles') rule = { ...(rule || {}), excludes: { ...(rule?.excludes || {}), engines: ['single', 'triple'] } };
+      // (a cabin ship's wide flight deck glazing finds no level shelf off a wedge's centre line either)
+      if (R.cabin && s === 'cockpit' && o === 'offset') rule = { excludes: { hull: [...rule.excludes.hull, 'wedge'] } };
       const rel = {};
       for (const k of ['needs', 'excludes']) if (rule?.[k]) {
         const m = Object.fromEntries(Object.entries(rule[k]).map(([t, l]) => [t, l.filter((x) => R.options[t].includes(x))]).filter(([, l]) => l.length));
@@ -104,12 +109,12 @@ const boxGapSafe = (X, a, b) => (X.boxes[a] && X.boxes[b] ? boxGap(X.boxes[a], X
 
 const EXAMPLES = {
   light_fighter: { language: 'angular', hull: 'wedge', engines: 'twin', engine_mount: 'integrated', wings: 'swept', cockpit: 'bubble', fins: 'canted', nose: 'pointed', weapons: 'wing' },
-  heavy_fighter: { language: 'industrial', hull: 'bulk', engines: 'quad', engine_mount: 'integrated', wings: 'stub', cockpit: 'tandem', fins: 'twin', nose: 'chisel', weapons: 'chin_turret' },
-  courier: { language: 'sleek', hull: 'needle', engines: 'single', engine_mount: 'integrated', wings: 'forward', cockpit: 'flush', fins: 'single', nose: 'pointed', weapons: 'nose' },
+  heavy_fighter: { language: 'industrial', hull: 'bulk', engines: 'quad', engine_mount: 'integrated', wings: 'stub', cockpit: 'tandem', fins: 'twin', nose: 'chisel', weapons: 'chin_turret', gear: 'tricycle' },
+  courier: { language: 'sleek', hull: 'wedge', engines: 'single', engine_mount: 'integrated', wings: 'forward', cockpit: 'flush', fins: 'single', nose: 'chisel', weapons: 'nose' },
   hauler: { language: 'industrial', hull: 'bulk', engines: 'quad', engine_mount: 'nacelles', wings: 'stub', cockpit: 'flush', fins: 'twin', nose: 'blunt', weapons: 'none', cargo: 'bay' },
   explorer: { language: 'rounded', hull: 'needle', engines: 'twin', engine_mount: 'nacelles', wings: 'swept', cockpit: 'bubble', fins: 'single', nose: 'droop', weapons: 'none', cargo: 'bay' },
-  dropship: { language: 'angular', hull: 'bulk', engines: 'quad', engine_mount: 'pods', wings: 'stub', cockpit: 'flush', fins: 'canted', nose: 'chisel', weapons: 'chin_turret', cargo: 'bay' },
-  snub: { language: 'rounded', hull: 'wedge', engines: 'twin', engine_mount: 'integrated', wings: 'stub', cockpit: 'bubble', fins: 'single', nose: 'blunt', weapons: 'nose', gear: 'skids' },
+  dropship: { language: 'angular', hull: 'bulk', engines: 'twin', engine_mount: 'pods', wings: 'stub', cockpit: 'flush', fins: 'canted', nose: 'chisel', weapons: 'chin_turret', cargo: 'bay' },
+  snub: { language: 'rounded', hull: 'wedge', engines: 'twin', engine_mount: 'integrated', wings: 'stub', cockpit: 'bubble', fins: 'single', nose: 'chisel', weapons: 'nose', gear: 'skids' },
 };
 
 function family(role) {

@@ -63,6 +63,14 @@ function chamferEnds(plan, profile, len, c) {
 }
 /** Hull resolution per language (sides of round forms, loft rings). */
 const RES = { angular: { seg: 12, rings: 14 }, rounded: { seg: 16, rings: 16 }, industrial: { seg: 12, rings: 12 }, sleek: { seg: 16, rings: 18 } };
+/** Body resolution for a role's triangle budget (a 6k snub gets about two thirds of the facets; segments stay even: a keel vertex). */
+// (a 6k budget thins the rings; the sections keep their segments: a coarse top polygon has no seat for a canopy)
+// (a large ship's budget triples the segments of a round section: on a wide body a 16-gon top is a ridge
+// under the flight deck glazing)
+const resFor = (lang, budget) => { const r = RES[lang], k = budget <= 6000 ? 0.65 : 1; return { seg: budget >= 45000 && !BODY_SECTION[lang].points ? 3 * r.seg : r.seg, rings: Math.max(8, Math.round(r.rings * k)) }; };
+/** Samples per half section for measuring the mesh's own polygon: a polygon section's mesh keeps its corners, so
+ * its straight sides are sampled finely; a round one is the segment polygon. */
+const meshN = (lang, budget) => (BODY_SECTION[lang].points ? 48 : resFor(lang, budget).seg / 2);
 /** How a language bends the plan: taper of the nose (1 = as drawn), fin cant, wing tip. */
 const LANG = {
   angular: { nose: 0.9, cant: 24, tip: 'raked', airfoil: 'hex', canopy: 'stepped', wingT: 0.1 },
@@ -230,28 +238,45 @@ export function shipLayout(role, P, ch) {
   // (the sag against the chord of the whole canopy as well: a flat top that breaks into the nose under the
   // canopy's front sinks the glass there)
   // (along the canopy's centre line and along both sills: a narrowing nose drops the sides faster)
-  const x0 = Math.abs(S.point(tc, ch.cockpit === 'offset' ? 0.03 : 0)[0]), xs = clamp(0.66 * hw(tc) * 2, 1, 1.7) * 0.45;
+  const x0 = Math.abs(S.point(tc, ch.cockpit === 'offset' ? 0.03 : 0)[0]), xs = clamp(0.66 * hw(tc) * 2, 1, 1.7 * (R.cls === 'vehicle_large' ? 1.5 : 1)) * 0.45;
   const topX = (t, x) => { const y = sectionOf(S, clamp(Math.round(t * 2000) / 2000, 0, 1), 24).top(x); return y === null ? -Infinity : y; };
   const sagAll = (len) => { const za = zOf(tc) - len / 2; let m = 0; for (const x of [x0, x0 + xs, Math.abs(x0 - xs)]) { const ya = topX(tOfZ(za), x), yb2 = topX(tOfZ(za + len), x); for (let j = 1; j < 12; j++) { const f = j / 12, y = topX(tOfZ(za + f * len), x); if (![ya, yb2, y].every(Number.isFinite)) return 0.5; m = Math.max(m, y - (ya + f * (yb2 - ya))); } } return m; }; // (a sill off the hull: no seat at all)
   const sag = (len) => Math.max(sag8(len), sagAll(len) - 0.015);
   const sag8 = (len) => { let m = 0; for (let k = 0; k < 8; k++) { const za = zOf(tc) - len / 2 + (k * len) / 8, zb = za + len / 8, ya = topM(tOfZ(za)), yb2 = topM(tOfZ(zb)); for (let j = 1; j < 4; j++) { const f = j / 4; m = Math.max(m, topM(tOfZ(za + f * (zb - za))) - (ya + f * (yb2 - ya))); } } return m; };
-  let clen0 = Math.max(1.8, Math.min(canopyRoom, clamp((tandem ? 0.28 : 0.2) * L, 2.4, tandem ? 5.6 : 4)));
+  // (a large ship's flight deck glazing is larger: the canopy is the face that sets the scale)
+  const big = R.cls === 'vehicle_large' ? 1.5 : 1;
+  let clen0 = Math.max(1.8, Math.min(canopyRoom, clamp((tandem ? 0.28 : 0.2) * L, 2.4, (tandem ? 5.6 : 4) * big)));
   while (clen0 > 1.8 && sag(clen0) > 0.015) clen0 -= 0.2;
-  let cw = r4(clamp(0.66 * hw(tc) * 2, 1, 1.7)); const clen = r4(clen0), chh = r4(clamp(0.55 * Dtc, 0.7, 1.1));
+  let cw = r4(clamp(0.66 * hw(tc) * 2, 1, 1.7 * big)); const clen = r4(clen0), chh = r4(clamp(0.55 * Dtc, 0.7, 1.1 * big));
   // (the glazing's sill follows the hull at its edges: on a crowned top it sits no more than 4 cm below the
   // crown, so its width is cut to where the top has fallen 4 cm, but never under 0.9 m)
-  const cu = ch.cockpit === 'offset' ? 0.03 : 0;
-  let canopyDev = 0;
-  const cpt = S.point(tc, cu);
+  // (an offset canopy moves off the centre line only as far as the top stays level across it: an upright
+  // canopy on a side slope sinks its higher sill)
+  // (an offset canopy takes the first station off the centre line where it fits; an upright canopy on a side
+  // slope sinks its higher sill, so there each sill is also measured against the centre)
+  let cu = 0, canopyDev = 0, cpt = S.point(tc, 0);
   // (checked at the canopy's own 9 stations, with its plan's width there, about its own centre line: the
   // top may fall at most 2.5 cm from the centre to either sill)
   {
     const PW = [[0, 0.38], [0.3, 0.5], [0.72, 0.46], [1, 0.1]], pw = (f) => { for (let i = 1; i < PW.length; i++) if (f <= PW[i][0]) return PW[i - 1][1] + ((PW[i][1] - PW[i - 1][1]) * (f - PW[i - 1][0])) / (PW[i][0] - PW[i - 1][0]); return 0.1; };
-    const secs = [...Array(9).keys()].map((k) => sectionOf(S, clamp(Math.round(tOfZ(zOf(tc) - clen / 2 + (k / 8) * clen) * 1000) / 1000, 0, 1), RES[ch.language].seg / 2));
-    // (against the chord between its two sills: an offset canopy on a side slope is tilted with it)
-    const dev = (w) => { let m = 0; for (let k = 0; k <= 8; k++) { const f = k / 8, Q = secs[k], yc = Q.top(cpt[0]), yl = Q.top(cpt[0] + w * pw(f) * 0.98), yr = Q.top(cpt[0] - w * pw(f) * 0.98); if (yc === null || yl === null || yr === null) return 1; m = Math.max(m, Math.abs(yc - (yl + yr) / 2)); } return m; };
-    const fits = (w) => dev(w) <= 0.025;
-    let w = cw; while (w > 0.9 && !fits(w)) w -= 0.05; cw = r4(Math.max(0.9, w)); canopyDev = dev(cw);
+    const secs = [...Array(9).keys()].map((k) => sectionOf(S, clamp(Math.round(tOfZ(zOf(tc) - clen / 2 + (k / 8) * clen) * 1000) / 1000, 0, 1), meshN(ch.language, R.budget)));
+    // (against the chord between its two sills; off the centre line also each sill against the centre)
+    const devAt = (u, w) => { const x0 = S.point(tc, u)[0]; let m = 0; for (let k = 0; k <= 8; k++) { const f = k / 8, Q = secs[k], hw2 = w * pw(f) * 0.98, yc = Q.top(x0), yl = Q.top(x0 + hw2), yr = Q.top(x0 - hw2); if (yc === null || yl === null || yr === null) return 1; m = Math.max(m, Math.abs(yc - (yl + yr) / 2), ...(u ? [Math.abs(yl - yc), Math.abs(yr - yc)] : [])); } return m; };
+    const widest = (u) => { let w = cw; while (w > 0.9 && devAt(u, w) > 0.025) w -= 0.05; return r4(Math.max(0.9, w)); };
+    if (ch.cockpit === 'offset') {
+      // (the first station whose widest fitting canopy fits; else the one that fits best)
+      const US = [0.03, 0.026, 0.022, 0.018, 0.014, 0.01, 0.006];
+      const tries = US.map((u) => { const w = widest(u); return { u, w, d: devAt(u, w) }; });
+      // (no level shelf off the centre line: the canopy comes back to it rather than sink a sill)
+      const c0 = { u: 0, w: widest(0) }; c0.d = devAt(0, c0.w);
+      // (neither: the earlier measure, against the chord between the sills at u 0.03; its high sill may graze,
+      // a known residue)
+      const chord = (w) => { const x0 = S.point(tc, 0.03)[0]; let m = 0; for (let k = 0; k <= 8; k++) { const f = k / 8, Q = secs[k], hw2 = w * pw(f) * 0.98, yc = Q.top(x0), yl = Q.top(x0 + hw2), yr = Q.top(x0 - hw2); if (yc === null || yl === null || yr === null) return 1; m = Math.max(m, Math.abs(yc - (yl + yr) / 2)); } return m; };
+      const old = () => { let w = cw; while (w > 0.9 && chord(w) > 0.025) w -= 0.05; w = r4(Math.max(0.9, w)); return { u: 0.03, w, d: chord(w) }; };
+      const ok = tries.find((q) => q.d <= 0.025) ?? (c0.d <= 0.025 ? c0 : old());
+      cu = ok.u; cw = ok.w; canopyDev = ok.d;
+    } else { cw = widest(0); canopyDev = devAt(0, cw); }
+    cpt = S.point(tc, cu);
   }
   const cx = cpt[0], sillY = yb + cpt[1], cz = zOf(tc);
   const eye = [cx, sillY + chh * 0.45, cz - 0.05];
@@ -303,10 +328,14 @@ export function shipLayout(role, P, ch) {
   // nose guns: low on the cheeks (clear of the canopy where the body is deep enough), set into the side at the
   // width the mesh has at their height over their whole length (a chamfered lower corner is narrower)
   const noseGun = () => {
-    const tg = 0.78, z1 = zOf(tg) + 0.07 * L, y = Math.max(bot(tg) + 3.2 * gr, Math.min(mid(tg) - 0.12 * D, sillY - chh - 0.12 - 3 * gr));
-    const sideAt = (z) => sectionOf(S, Math.round(clamp(tOfZ(z), 0, 1) * 2000) / 2000, RES[ch.language].seg / 2).halfWidth(y - yb) || 0;
-    // (the barrel clears the side at the blister's front; the blister still meets the side at its back)
-    const front = sideAt(z1), back = sideAt(z1 - 0.16 * L);
+    const tg = 0.78, z1 = zOf(tg) + 0.07 * L, tz1 = clamp(tOfZ(z1), 0, 1);
+    // (above the belly at the muzzle as well: a nose that rises leaves a low barrel under it)
+    let y = Math.max(bot(tg) + 3.2 * gr, Math.min(mid(tg) - 0.12 * D, sillY - chh - 0.12 - 3 * gr));
+    y = Math.min(Math.max(y, bot(tz1) + 1.5 * gr), Math.max(bot(tg) + 3.2 * gr, mid(tz1)));
+    const sideAt = (z, dy = 0) => { const Q = sectionOf(S, Math.round(clamp(tOfZ(z), 0, 1) * 2000) / 2000, resFor(ch.language, R.budget).seg / 2); return Q.halfWidth(y + dy - yb) || Q.halfWidth(mid(clamp(tOfZ(z), 0, 1)) - yb) || 0; };
+    // (the barrel clears the side at the blister's front, over its own thickness; the blister still meets the
+    // side at its back)
+    const front = Math.max(...[0, gr, -gr].map((dy) => sideAt(z1, dy))), back = sideAt(z1 - 0.16 * L);
     const x = Math.min(back + 2.2 * gr, Math.max(front + 1.6 * gr, cw / 2 + 3 * gr + 0.12));
     return { tg, z1, x, y };
   };
@@ -360,7 +389,7 @@ export function shipLayout(role, P, ch) {
     // height is kx x the outer half width at the matching outer height
     const secAt = new Map(), halfW = (t, yl) => {
       const tt = clamp(Math.round(t * 2000) / 2000, 0, 1);
-      if (!secAt.has(tt)) secAt.set(tt, sectionOf(S, tt, RES[ch.language].seg / 2)); // (the mesh's own polygon: its vertices sit at u = j / segments, and a facet's chord rides above the curve)
+      if (!secAt.has(tt)) secAt.set(tt, sectionOf(S, tt, resFor(ch.language, R.budget).seg / 2)); // (the mesh's own polygon: its vertices sit at u = j / segments, and a facet's chord rides above the curve)
       return secAt.get(tt).halfWidth(yl);
     };
     const inner = (t, yl) => {
@@ -396,7 +425,7 @@ export function shipLayout(role, P, ch) {
     for (let i = 0; i <= 12; i++) { const t = tH + ((tB - tH) * i) / 12; headHalf = Math.min(headHalf, inner(t, floorY - yb + 2.0) || 0); }
     const walkW = clamp(Math.min(floorW - 0.1, 2 * (headHalf - 0.2)), 0.6, floorW);
     // the belly opening (body stations t, around the keel u): just wider than the ramp
-    const uHalf = (() => { const t = (tA + tH) / 2; let u = 0.5; for (let k = 1; k <= 64; k++) { const uu = 0.5 - (0.25 * k) / 64, p = S.point(t, uu); if (p[0] > rampW / 2 + 0.12) { u = uu; break; } } return Math.max(0.5 - u, 1.05 / RES[ch.language].seg); })();
+    const uHalf = (() => { const t = (tA + tH) / 2; let u = 0.5; for (let k = 1; k <= 64; k++) { const uu = 0.5 - (0.25 * k) / 64, p = S.point(t, uu); if (p[0] > rampW / 2 + 0.12) { u = uu; break; } } return Math.max(0.5 - u, 1.05 / resFor(ch.language, R.budget).seg); })();
     bay = { shell, deck, ang, tb, tA, tB, tH, zH, floorY, keelY, baseW, floorW, walkW, rampW, rampLen, headroom, doorH, uHalf, z1: zOf(tB) };
     // legs beside the lowered ramp step outboard of it (or forward of its hinge when the body is too narrow)
     const xr = rampW / 2 + gearR * 3.5 + 0.2, zr = zH + gearR * 5 + 0.2;
@@ -427,6 +456,22 @@ export function shipLayout(role, P, ch) {
   };
   { const zLo = Math.min(...legs.map((q) => q[1])); if (zLo > com[2] - mS) legs.forEach((q, i) => { if (q[1] === zLo) moveLeg(i, com[2] - mS - 0.15); }); }
   { const zHi = Math.max(...legs.map((q) => q[1])); if (zHi < com[2] + mS) legs.forEach((q, i) => { if (q[1] === zHi) moveLeg(i, com[2] + mS + 0.15); }); }
+  // (a leg under the body keeps its bay on the flat of the belly: a bay over the lower chamfer or the turn of the
+  // bilge cuts into it; it moves in by at most 40 %)
+  legs.forEach((q, i) => {
+    if (legMount[i] !== null || !q[0]) return;
+    const t = clamp(Math.round(tOfZ(q[1]) * 1000) / 1000, 0, 1), flat = sectionOf(S, t, resFor(ch.language, R.budget).seg / 2).halfWidth(ext(t).bottom + 0.04) || 0;
+    const keep = bay && q[1] <= bay.zH + gearR * 5 + 0.2 ? Math.min(Math.abs(q[0]), bay.rampW / 2 + gearR * 3.5 + 0.2) : 0; // (and stays outboard of a lowered ramp)
+    const ax = Math.max(0.6 * Math.abs(q[0]), keep, Math.min(Math.abs(q[0]), flat - 3.5 * gearR));
+    q[0] = r4(Math.sign(q[0]) * ax);
+  });
+  // (a leg aft of the ramp hinge stands outboard of the belly opening at its own station: the opening's u
+  // range is wider in metres where the body is wider)
+  if (bay) legs.forEach((q, i) => {
+    if (legMount[i] !== null || q[1] > bay.zH + gearR * 5 + 0.2) return;
+    const t = clamp(tOfZ(q[1]), 0, 1), ox = Math.abs(S.point(t, 0.5 - bay.uHalf)[0]) + gearR * 3.5 + 0.2;
+    if (Math.abs(q[0]) < ox && ox <= 0.9 * hw(t)) q[0] = r4(Math.sign(q[0] || 1) * ox);
+  });
   const thrustY = nac.reduce((s, q) => s + q.y * q.R * q.R, 0) / Math.max(1e-9, nac.reduce((s, q) => s + q.R * q.R, 0));
   // the lowest point that is not gear: belly, nacelles, ventral fins, wing tips, turret, pods
   const lows = [yb + Math.min(...[0, 0.25, 0.5, 0.75, 1].map((t) => ext(t).bottom)), ...nac.map((q) => q.y - q.R), ...(block ? [block.y - block.h] : [])];
@@ -533,7 +578,8 @@ export function shipBuild(F, P, ch, X) {
     else branches.push(podBranch(lang, { x: 0, y: X.top(ti) + h * 0.15, z0, len, R: w, h: h * 0.8, color: '@secondary', flatNose: true }));
   }
   // dorsal spine: a raised fairing from behind the canopy to the engines (the hump that ties them together)
-  if (ch.hull !== 'flying_wing' && !(ch.intakes === 'dorsal')) {
+  // (not on a 6k snub: the triangle budget goes to the forms that make the silhouette)
+  if (ch.hull !== 'flying_wing' && !(ch.intakes === 'dorsal') && X.R.budget > 6000) {
     const t1 = clamp(X.tc - (X.clen / 2 + 0.1) / X.body.Lb, 0.2, 0.8), t0 = 0.06, len = (t1 - t0) * X.body.Lb, w = 0.3 * X.hw(0.4), h = 0.16 * X.D;
     if (len > 1) {
       const K = [0, 0.15, 0.5, 0.85, 1], rise = [0.35, 1, 1, 0.8, 0.15];
@@ -547,13 +593,14 @@ export function shipBuild(F, P, ch, X) {
   for (const c of X.cargoPods) if (c.s > 0) branches.push(podBranch(lang, { x: c.x, y: c.y + c.h, z0: c.z - c.len / 2, len: c.len, R: c.w, h: c.h, color: '@secondary', mirror: true }));
   // the body: the panel rhythm and the livery layout of the line (or the language) as PAINT: flat colour
   // bands (plates with lift 0: no step, so no razor-edged walls; geometric grooves read as sharp edges)
-  const res = RES[lang];
+  const res = resFor(lang, X.R.budget);
   const panels = line.panels ?? { rings: lang === 'industrial' ? 0.16 : lang === 'angular' ? 0.1 : 0.05, seams: lang === 'industrial' ? [0.25] : [], plates: 'none' };
   const liv = line.livery ?? { nose: true, spine: lang === 'sleek', bands: lang === 'angular' ? [0.52] : [], tail: lang === 'industrial', belly: true, caps: true };
   const Lb = X.body.Lb, lw = (m) => r4(m / Lb);
   const plates = [];
+  // (no ring band on the swell where a pod grows out of its boom: a narrow band on a sharp turn reads as a razor edge)
   const nr = Math.round(panels.rings * Lb / 2);
-  for (let i = 0; i < nr; i++) { const t = 0.14 + (0.62 * (i + 0.5)) / nr; if (Math.abs(t - X.tc) > 0.14) plates.push({ t: [r4(t), r4(t + lw(0.05))], u: [0, 1], lift: 0, texture: '@trim' }); }
+  for (let i = 0; i < nr; i++) { const t = 0.14 + (0.62 * (i + 0.5)) / nr; if (Math.abs(t - X.tc) > 0.14 && !(ch.hull === 'pod_and_boom' && t > 0.3 && t < 0.66)) plates.push({ t: [r4(t), r4(t + lw(0.05))], u: [0, 1], lift: 0, texture: '@trim' }); }
   for (const s of panels.seams) plates.push({ t: [0.12, r4(Math.max(0.2, X.tc - 0.14))], u: [r4(s - 0.004), r4(s + 0.004)], lift: 0, texture: '@trim', mirror: true });
   if (liv.belly || panels.plates === 'belly') plates.push({ t: [0.06, 0.94], u: [0.36, 0.64], lift: 0, texture: '@secondary' });
   if (liv.spine) plates.push({ t: [0.08, r4(Math.max(0.2, X.tc - 0.12))], u: [0.985, 0.015], lift: 0, texture: '@accent' });
@@ -563,13 +610,13 @@ export function shipBuild(F, P, ch, X) {
     plan: body.def.plan, profile: body.def.profile, sections: body.def.sections, rings: res.rings, segments: res.seg, color: '@base',
     ...(plates.length ? { plates } : {}),
     ...(X.bay ? { shell: r4(X.bay.shell), shell_section: true, ...(styled ? { inner: '@dark', rim: '@trim' } : {}), openings: [{ t: [r4(X.tOfZ(X.zOf(0) + 0.15)), r4(X.bay.tH)], u: [r4(0.5 - X.bay.uHalf), r4(0.5 + X.bay.uHalf)], id: 'ramp' }] } : {}),
-    ...(branches.length ? { branches: branches.map((b) => ({ ...b, at: R4([b.at[0], b.at[1] - yb, b.at[2] - X.zc]) })) } : {}),
+    ...(branches.length ? { branches: branches.map((b) => ({ ...b, at: R4([b.at[0], b.at[1] - yb, b.at[2] - X.zc]), ...(X.R.budget <= 6000 ? { ...(b.segments > 10 ? { segments: 10 } : {}), ...(b.rings > 4 ? { rings: 4 } : {}) } : {}) })) } : {}),
   };
   F.push(def, 'large');
   F.anchorBox('body', [-X.B / 2, yb, X.zOf(0)], [X.B / 2, yb + X.D, X.zOf(1)]);
   // canopy (framed glazing + the cockpit tub, seat and console: the first-person interior)
   const style = ch.cockpit === 'flush' ? 'faired' : ch.cockpit === 'tandem' ? 'stepped' : 'bubble';
-  F.push({ type: 'ship_canopy', name: 'canopy', on_hull: { hull: 'body', t: r4(X.tc), u: X.cu, lift: 0.04 }, len: X.clen, w: X.cw, h: X.chh, style, bars: line.bars ?? (ch.cockpit === 'tandem' ? 2 : lang === 'industrial' ? 2 : lang === 'angular' ? 1 : 0), hinge: 'rear', ...KIT_ROLES.canopy }, 'large');
+  F.push({ type: 'ship_canopy', name: 'canopy', on_hull: { hull: 'body', t: r4(X.tc), u: X.cu, lift: 0.04 }, len: X.clen, w: X.cw, h: X.chh, style, bars: line.bars ?? (ch.cockpit === 'tandem' ? 2 : lang === 'industrial' ? 2 : lang === 'angular' ? 1 : 0), hinge: 'rear', seat_fasteners: true, ...KIT_ROLES.canopy }, 'large');
   // wings
   if (X.wing) {
     const w = X.wing;
@@ -582,7 +629,7 @@ export function shipBuild(F, P, ch, X) {
     if (q.mirror === false) continue;
     ei++;
     const r = q.R / 1.22, le = Math.max(0.4, 1.1 * r);
-    F.push({ type: 'ship_engine', name: `engine_${ei}`, at: R4([q.x, q.y, q.z0 + le / 2 - 0.01]), mount: 'none', intake: 'none', r: r4(r), len: r4(le), nozzle, nacelle: lang === 'industrial' ? 'square' : 'round', detail: false, color: '@trim', ...KIT_ROLES.engine, ...(q.mirror ? { mirror: 'x' } : {}) }, 'medium');
+    F.push({ type: 'ship_engine', name: `engine_${ei}`, at: R4([q.x, q.y, q.z0 + le / 2 - 0.01]), mount: 'none', intake: 'none', r: r4(r), len: r4(le), nozzle, nacelle: lang === 'industrial' ? 'square' : 'round', detail: false, color: '@trim', ring_r: r4(Math.max(0.02, r * 0.035)), ...(X.R.budget <= 6000 ? { segments: 8 } : {}), ...KIT_ROLES.engine, ...(q.mirror ? { mirror: 'x' } : {}) }, 'medium');
   }
   // guns
   const gl = clamp(0.1 * L, 0.7, 2.4), gr = clamp(0.012 * L, 0.05, 0.16);
@@ -602,7 +649,7 @@ export function shipBuild(F, P, ch, X) {
     turned('gun', R4([bx, T.y - bd, T.z + Math.sqrt(Math.max(0, rr * rr - bx * bx)) + 0.004]), r4(gr * 0.9), r4(gl), 'metal', 'small', true);
   }
   // gear
-  F.push({ type: 'gear_set', name: 'gear', hull: 'body', legs: X.legs.map((q, i) => (X.legMount[i] !== null ? [q[0], X.legMount[i], q[1]] : q)), foot: ch.gear === 'skids' ? 'skid' : 'pad', nose_foot: ch.gear === 'skids' ? 'skid' : 'pad', mass: X.L > 18 ? 'heavy' : X.L < 10 ? 'light' : 'medium', r: r4(X.gearR), ...(KIT_ROLES.gear ? { textures: KIT_ROLES.gear } : {}) }, 'medium');
+  F.push({ type: 'gear_set', name: 'gear', hull: 'body', legs: X.legs.map((q, i) => (X.legMount[i] !== null ? [q[0], X.legMount[i], q[1]] : q)), foot: ch.gear === 'skids' ? 'skid' : 'pad', nose_foot: ch.gear === 'skids' ? 'skid' : 'pad', mass: X.L > 18 ? 'heavy' : X.L < 10 ? 'light' : 'medium', r: r4(X.gearR), ...(KIT_ROLES.gear ? { textures: KIT_ROLES.gear } : {}), ...(X.R.budget <= 6000 ? { segments: 8 } : {}), ...(X.R.cabin ? { bay_patch: false } : {}) }, 'medium'); // (a cabin hull's wide belly: the bay well's patch cuts into the shelled skin; the doors stay)
   // the walkable bay: a deck on the inner keel, the ramp on its hinge, walk / door / spawn markers
   if (X.bay) {
     const b = X.bay, A = b.ang * D2R, z1 = b.z1, zH = b.zH;
