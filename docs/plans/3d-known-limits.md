@@ -89,7 +89,7 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | # | Limit | Status |
 |---|---|---|
 | B1 | No comparison of a built room or building against its drawing. | fixed (wp/T1-interiors-places d70d2df; test "t1 B1") |
-| B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2") |
+| B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | fixed (wp/T1-interiors-places c84c4d0; test "t1 B2"); the wall and lining keep their thickness along the true skin normal where the hull slopes along its length, and compare views:["rooms"] covers hull rooms (wp/K1-leftover-limits; tests "K1 C") |
 | B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7") |
 | B4 | Pitched, hipped and shell roofs need a box footprint. | fixed (wp/T3-places-roofs; tests "t3 B4"): straight-skeleton roofs on any footprint |
 | B5 | Curved facades are split into straight segments. | fixed (wp/T3-places-roofs; test "t3 B5"): arc runs are one segment bent onto the circle (arc_wrap); far versions and decals stay per chord |

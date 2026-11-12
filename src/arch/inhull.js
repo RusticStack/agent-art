@@ -13,7 +13,7 @@ import { kitParts } from './kit.js';
 import { archMats } from './building.js';
 import { r4 } from './facade.js';
 import { lightParts, roomAtmosphere } from './lights.js';
-import { pushOut } from './liner.js';
+import { pushOut, slopeOffsets } from './liner.js';
 
 export const HULL_SIDES = ['left', 'right', 'top', 'front', 'back'];
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -53,7 +53,10 @@ export function normHullRoom(id, r, bp, H = null) {
   while (zb > za && !ok(zb)) zb -= step;
   if (!(zb - za > 0.3)) throw new Error(`${where}: the hull "${hid}" is too thin for a room ${t} m inside its skin there; give z:[z0, z1] where it is wider or a smaller wall_t`);
   const zs = [za, ...fr.zs.filter((z) => z > za + 1e-3 && z < zb - 1e-3), zb];
-  const inner = (z) => pushOut(ring(z).P, -t);
+  // K1 (T1 gap): wall_t along the skin's true normal: where the hull grows or shrinks along z the in-plane inset is
+  // t * sqrt(1 + slope^2), so a sloping nose or tail keeps its full wall (true_normal:false = the old in-plane inset)
+  const hz = Math.max(1e-3, (fr.z1 - fr.z0) * 0.004);
+  const inner = (z) => { const P = ring(z).P; if (r.true_normal === false) return pushOut(P, -t); const z0 = Math.max(fr.z0, z - hz), z1 = Math.min(fr.z1, z + hz); return pushOut(P, slopeOffsets(P, t, z0 < z ? ring(z0).P : null, z1 > z ? ring(z1).P : null, z - z0, z1 - z).map((d) => -d)); };
   const zm = (za + zb) / 2, Im = inner(zm), ys = Im.map((p) => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys);
   const floor = fin(r.floor) ? r.floor : r4(y0 + 0.3 * (y1 - y0));
   const top = fin(r.h) ? floor + r.h : null;

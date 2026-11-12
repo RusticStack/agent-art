@@ -123,3 +123,66 @@ test('K1 B: cockpit kit pieces in every style build closed, bevelled, mixed flat
   assert.ok(kitParts([{ kind: 'pedals', at: [0, 0], style: 'bar' }], { mats }).parts.some((p) => p.type === 'tube'), 'rudder bar');
   assert.ok(kitParts([{ kind: 'buttons', at: [0, 0], style: 'round' }], { mats }).parts.some((p) => p.type === 'cylinder'), 'round caps');
 });
+
+// ---------- C: hull lining along the true surface normal; hull rooms compared ----------
+import { liner } from '../src/arch/liner.js';
+import { normHullRoom } from '../src/arch/inhull.js';
+
+test('K1 C: a liner on a tapering tunnel keeps its thickness along the true surface normal', () => {
+  const circ = (r) => Array.from({ length: 32 }, (_, i) => [r * Math.cos((2 * Math.PI * i) / 32), r * Math.sin((2 * Math.PI * i) / 32)]);
+  const st = [{ z: 0, points: circ(1) }, { z: 1, points: circ(0.5) }], t = 0.1;
+  const outerX = (m) => { let best = -Infinity; for (const g of m.groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (Math.abs(g.pos[i + 2]) < 1e-9 && Math.abs(g.pos[i + 1]) < 1e-9) best = Math.max(best, g.pos[i]); return best; };
+  // the cone's surface leans 0.5 m per m: a parallel surface 0.1 away sits 0.1 * sqrt(1.25) out within the section
+  const x = outerX(liner({ stations: st, t }, ctx));
+  assert.ok(Math.abs(x - (1 + t * Math.sqrt(1.25))) < 1e-9, `outer face at ${x}`);
+  // the true distance from that outer point to the inner cone (normal (1, 0, 0.5) / |.|) is t
+  assert.ok(Math.abs((x - 1) / Math.sqrt(1.25) - t) < 1e-9);
+  assert.ok(Math.abs(outerX(liner({ stations: st, t, true_normal: false }, ctx)) - (1 + t)) < 1e-9, 'true_normal:false keeps the old in-plane offset');
+  // a straight tunnel is unchanged (same offset as before)
+  assert.ok(Math.abs(outerX(liner({ stations: [{ z: 0, points: circ(1) }, { z: 1, points: circ(1) }], t }, ctx)) - (1 + t)) < 1e-12);
+  assert.equal(edgeStats(liner({ stations: st, t }, ctx)).open, 0, 'closed');
+});
+
+const STEEP = (rooms) => ({ units: 'm', views: {
+  top: { paths: [{ id: 'hull', pts: [[-2.5, -1.6], [2.5, -1.0], [2.5, 1.0], [-2.5, 1.6]], depth: [0, 3] }] },
+  side: { paths: [{ id: 'hull', pts: [[-2.5, 0], [2.5, 0.4], [2.5, 1.8], [-2.5, 3.2]], depth: [-1.6, 1.6] }] } }, rooms });
+
+test('K1 C: a room inside a hull that slopes along its length keeps wall_t to the skin along the true normal', () => {
+  const minDist = (Rm, P, z) => {
+    let best = Infinity;
+    for (let zz = z - 1; zz <= z + 1 + 1e-9; zz += 0.005) {
+      const R = Rm.ring(zz).P;
+      for (let i = 0; i < R.length; i++) {
+        const a = R[i], b = R[(i + 1) % R.length];
+        for (let k = 0; k < 16; k++) { const s = k / 16, q = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, zz]; for (const p of P) best = Math.min(best, Math.hypot(p[0] - q[0], p[1] - q[1], z - q[2])); }
+      }
+    }
+    return best;
+  };
+  const room = { inside_of: 'hull', z: [-1.6, 1.6], floor: 0.6, wall_t: 0.2 };
+  const bp = STEEP({ cabin: room });
+  const Rm = normHullRoom('cabin', room, bp, { id: 'hull', mode: 'faceted' });
+  const old = normHullRoom('cabin', { ...room, true_normal: false }, bp, { id: 'hull', mode: 'faceted' });
+  const top = (P) => [P.reduce((b, p) => (p[1] > b[1] ? p : b))]; // the roof point: where the skin slopes most along z
+  const dNew = minDist(Rm, top(Rm.inner(0)), 0), dOld = minDist(old, top(old.inner(0)), 0);
+  assert.ok(dNew > 0.2 * 0.97 && dNew < 0.2 * 1.06, `true-normal wall ${dNew.toFixed(4)} m`);
+  assert.ok(dOld < 0.2 * 0.97, `the in-plane inset was thinner (${dOld.toFixed(4)} m)`);
+});
+
+test('K1 C: compare views:["rooms"] compares a room inside a hull (plan, sides, ends) and finds a moved door', () => {
+  const bp = STEEP({ cabin: { inside_of: 'hull', z: [-1.8, 1.8], floor: 0.5, openings: [{ side: 'left', z: 0, w: 0.8, h: 1.2 }, { side: 'back' }] } });
+  E.run('model_blueprint', { name: 'k1craft', blueprint: bp, sheet: false });
+  E.run('model_update', { name: 'k1craft', parts: [{ type: 'build_hull', id: 'hull', path: 'hull' }] });
+  E.run('model_build_place', { name: 'k1craft' });
+  const r = E.run('model_compare', { name: 'k1craft', views: ['rooms'] });
+  const res = r.results.find((q) => q.room === 'cabin');
+  assert.ok(!res.skipped, 'not skipped');
+  assert.equal(res.walls, 4, 'left, right, back end, front end');
+  assert.ok(r.score >= 0.95, `built as drawn: ${r.score}`);
+  bp.rooms.cabin.openings[0].z = -1; // the drawing moves the door; the model is not rebuilt
+  E.run('model_blueprint', { name: 'k1craft', blueprint: bp, sheet: false });
+  const r2 = E.run('model_compare', { name: 'k1craft', views: ['rooms'] });
+  const w = r2.results.find((q) => q.room === 'cabin').worst[0];
+  assert.equal(w.view, 'room cabin left side');
+  assert.ok(w.iou < 0.9 && w.regions.some((g) => /missing/.test(g.what)), JSON.stringify(w));
+});
