@@ -6,6 +6,9 @@
 import { normPlan, levelAt, baseOf, endsOf, railLine, plen, pointAt, centroid, offsetOutline, edgeDist } from './plan.js';
 import { normPath, materialFields } from '../model/blueprint.js';
 import { inside } from '../model/blueprint.js';
+import { stampRailParts } from './stamprail.js';
+import { skylineParts, crowdParts, holoParts } from './extras.js';
+import { ARCH_MATERIALS } from '../arch/building.js';
 
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 const P3 = (p, y) => [r4(p[0]), r4(y), r4(p[1])];
@@ -74,7 +77,12 @@ export function placeParts(bp) {
       case 'railing': {
         const L = railLine(P, z), y = L.host ? (L.host.kind === 'level' ? L.host.h : baseOf(P, L.host) + (L.host.h ?? 0)) : base;
         const path = L.path.map((p) => P3(p, 0)), metal = z.material === 'metal';
-        if (['rails', 'slats', 'panel'].includes(z.style)) add(z, { type: 'fence', id: z.id, path, closed: L.closed, h: z.h, style: z.style, kind: metal ? 'metal' : 'timber', at: [0, r4(y), 0], ...(metal ? { material: { metal: 0.75, rough: 0.35 } } : {}),...pick(z, ['post_every', 'color', 'post_color', 'slat_w', 'gap', 'rails']) });
+        if (z.stamp !== undefined) { // T3 (P9): posts + handrail, a stamp in every bay
+          const every = z.post_every ?? 1.5, post_w = metal ? 0.05 : 0.09, rail_w = metal ? 0.035 : 0.05;
+          add(z, { type: 'fence', id: z.id, path, closed: L.closed, h: z.h, style: 'rails', rails: 0, kind: metal ? 'metal' : 'timber', at: [0, r4(y), 0], ...(metal ? { material: { metal: 0.75, rough: 0.35 } } : {}), ...pick(z, ['post_every', 'color', 'post_color']) });
+          const sr = stampRailParts(z, L.path, L.closed, y, { every, post_w, rail_w, h: z.h, stamps: bp.stamps, materials: { ...ARCH_MATERIALS, ...(bp.materials ?? {}) } });
+          for (const p of sr.parts) add(z, p);
+        } else if (['rails', 'slats', 'panel'].includes(z.style))add(z, { type: 'fence', id: z.id, path, closed: L.closed, h: z.h, style: z.style, kind: metal ? 'metal' : 'timber', at: [0, r4(y), 0], ...(metal ? { material: { metal: 0.75, rough: 0.35 } } : {}),...pick(z, ['post_every', 'color', 'post_color', 'slat_w', 'gap', 'rails']) });
         else add(z, { type: 'railing', id: z.id, path, closed: L.closed, h: z.h, infill: z.style, curve: 'linear', at: [0, r4(y), 0], ...pick(z, ['post_every', 'glass_color']) });
         break;
       }
@@ -90,6 +98,8 @@ export function placeParts(bp) {
       case 'relief': add(z, { type: 'relief', id: z.id, points: z.pts.map((p) => p.map(r4)), at: [0, r4(base), 0], ...pick(z, RELIEF_KEYS) }); break;
       case 'marking': add(z, { type: 'marking', id: z.id, ...(z.pts ? { points: z.pts.map((p) => p.map(r4)) } : { path: z.path.map((p) => p.map(r4)), w: z.w }), at: [0, r4(base), 0], ...pick(z, ['dash', 'color', 'lift', 'holes']) }); break;
       case 'fill': fills.push({ zone: z, base }); counts.fill = (counts.fill ?? 0) + 1; break;
+      case 'skyline': { const s = skylineParts(z, bp, base); parts.push(...s.parts); counts.skyline = (counts.skyline ?? 0) + s.blocks; break; } // T3 (P8)
+      case 'crowd': { const s = crowdParts(z, P); parts.push(...s.parts); counts.crowd = (counts.crowd ?? 0) + s.figures; if (s.figures < s.asked) notes.push(`crowd \"${z.id}\": ${s.figures} of ${s.asked} figures fit at gap ${z.gap ?? 0.8} m`); break; }
       default: break;
     }
   }
@@ -105,6 +115,7 @@ export function placeParts(bp) {
       parts.push({ type: 'cylinder', id: `${p.id}_lamp`, r: 0.16, h: 0.12, segments: 12, color: '#fff2c8', material: { emissive: { color: '#fff2c8', strength: 3 } }, at: [at[0], r4(y + h + 0.06), at[2]] });
       parts.push({ type: 'light', id: `${p.id}_light`, kind: 'point', color: '#ffe7b0', intensity: 1.2, range: 8, at: [at[0], r4(y + h - 0.1), at[2]] });
     } else if (p.kind === 'prop') { const s = p.size ?? 0.6; parts.push({ type: 'box', id: p.id, w: s, h: s, d: s, color: p.color ?? '#b070d0', at: [at[0], r4(y + s / 2), at[2]], ...yaw, ...over }); }
+    else if (p.kind === 'holo') parts.push(...holoParts(p, y)); // T3 (P8)
     else if (p.kind === 'model') parts.push({ type: 'model', id: p.id, model: p.model, at, ...(p.yaw ? { yaw: p.yaw } : {}), float: true });
     counts[p.kind] = (counts[p.kind] ?? 0) + 1;
   }

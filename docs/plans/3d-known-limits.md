@@ -75,13 +75,13 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | # | Limit | Status |
 |---|---|---|
 | P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | tool added (building tools, merged); to verify in the test phase |
-| P8 | No skyline, crowds or holograms driven by the plan. | open |
-| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | open (both sets are now merged; fences not yet switched to stamps) |
+| P8 | No skyline, crowds or holograms driven by the plan. | tool added (wp/T3-places-roofs; test "t3 P8"): plan skyline / crowd zones, holo points; to verify in the test phase |
+| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | fixed (wp/T3-places-roofs; test "t3 P9") |
 | P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | fixed (wp/T1-interiors-places d70d2df; test "t1 P10") |
-| P11 | Ground relief steps come out jagged. | open |
-| P12 | Tight bends in a drawn trunk or branch fold faces. | open |
-| P13 | Foliage has no leaf cards or petals. | open |
-| P14 | The path from a drawn plan into the existing set-dressing design is untested. | open |
+| P11 | Ground relief steps come out jagged. | fixed (wp/T3-places-roofs; test "t3 P11"): square steps are terraces; tri / round step profiles still sample a grid |
+| P12 | Tight bends in a drawn trunk or branch fold faces. | fixed (wp/T3-places-roofs; test "t3 P12"); a hairpin narrower than the tube still self-intersects |
+| P13 | Foliage has no leaf cards or petals. | fixed (wp/T3-places-roofs; test "t3 P13") |
+| P14 | The path from a drawn plan into the existing set-dressing design is untested. | fixed (wp/T3-places-roofs; test "t3 P14"): build_place marks the model a scene |
 
 ## Buildings and interiors (reported by the building tools package)
 

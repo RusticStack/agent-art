@@ -110,7 +110,9 @@ export const PLACE_OPS = {
       fillNotes.push(`fill "${z.id}": ${at.length} x ${model}`);
     }
     const keep = (def.parts ?? []).filter((p) => !isPl(p) && !(p.hidden && p.id === 'bp:placeholder'));
-    const r = this.run('model_update', { name: a.name, parts: [...keep, ...made] });
+    // T3 (P14): a plan-built place is a scene, so art_asset dress / critique take it (intent from the call, else plaza)
+    const scene = bp.plan && !(def.scene && typeof def.scene === 'object') ? { scene: { intent: a.intent ?? 'plaza' } } : {};
+    const r = this.run('model_update', { name: a.name, parts: [...keep, ...made], ...scene });
     return {
       model: a.name, built: counts, parts: made.length, triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}),
       ...(notes.length || fillNotes.length ? { notes: [...notes, ...fillNotes].slice(0, 16) } : {}), ...(rep.warnings?.length ? { warnings: rep.warnings } : {}), ...(r.warnings ? { model_warnings: r.warnings } : {}),

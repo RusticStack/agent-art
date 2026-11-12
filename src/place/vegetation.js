@@ -34,12 +34,17 @@ function pts3(v, name, min = 2) {
 /** Catmull-Rom resample of a polyline (k points per span). */
 function smoothPath(P, k = 4) {
   if (P.length < 3) { const out = []; for (let i = 0; i < P.length - 1; i++) for (let j = 0; j < k; j++) out.push(add(P[i], mul(sub(P[i + 1], P[i]), j / k))); out.push(P[P.length - 1]); return out; }
-  const out = [];
+  // T3 (P12): centripetal Catmull-Rom (Barry-Goldman, alpha 0.5): no loops or cusps where short and long spans meet
+  // (the uniform spline overshot there and the tube folded)
+  const out = [], lerp = (a, b, t0, t1, t) => (t1 - t0 < 1e-12 ? a : add(mul(a, (t1 - t) / (t1 - t0)), mul(b, (t - t0) / (t1 - t0))));
   for (let i = 0; i < P.length - 1; i++) {
-    const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)];
+    const p1 = P[i], p2 = P[i + 1];
+    const p0 = i > 0 ? P[i - 1] : sub(mul(p1, 2), p2), p3 = i + 2 < P.length ? P[i + 2] : sub(mul(p2, 2), p1);
+    const t0 = 0, t1 = t0 + Math.sqrt(len(sub(p1, p0))) + 1e-9, t2 = t1 + Math.sqrt(len(sub(p2, p1))) + 1e-9, t3 = t2 + Math.sqrt(len(sub(p3, p2))) + 1e-9;
     for (let j = 0; j < k; j++) {
-      const t = j / k, t2 = t * t, t3 = t2 * t;
-      out.push([0, 1, 2].map((c) => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t3)));
+      const t = t1 + ((t2 - t1) * j) / k;
+      const A1 = lerp(p0, p1, t0, t1, t), A2 = lerp(p1, p2, t1, t2, t), A3 = lerp(p2, p3, t2, t3, t);
+      out.push(lerp(lerp(A1, A2, t0, t2, t), lerp(A2, A3, t1, t3, t), t1, t2, t));
     }
   }
   out.push(P[P.length - 1]);
@@ -57,7 +62,8 @@ const h01 = (p, s) => { let h = (Math.round(p[0] * 61) * 73856093 ^ Math.round(p
  */
 export function tube(m, tex, pts, rad, o) {
   const n = pts.length, sides = o.sides, A = arcs(pts), total = A[n - 1] || 1;
-  if (n < 2) return { faces: 0, moss: 0 };
+  if (n < 2) return { faces: 0, moss: 0, folds: 0 };
+  rad = bendSafe(pts, rad, o.section === 'square' ? Math.SQRT2 : 1 + (o.lobes || 0)); // T3 (P12): no ring wider than its bend
   const T = pts.map((p, i) => norm(sub(pts[Math.min(n - 1, i + 1)], pts[Math.max(0, i - 1)]), [0, 1, 0]));
   let N0 = Math.abs(T[0][1]) < 0.9 ? cross(T[0], [0, 1, 0]) : cross(T[0], [1, 0, 0]);
   N0 = norm(N0);
@@ -78,11 +84,12 @@ export function tube(m, tex, pts, rad, o) {
   }
   const wind = o.wind || (() => 0), shade = o.shade || (() => 0.5);
   const uv = (p, i) => uvOf(shade(p[1], A[i] / total), wind(p[1]));
-  let faces = 0, moss = 0;
+  let faces = 0, moss = 0, folds = 0;
   const quad = (P, idx) => {
     const fn = norm(cross(sub(P[1], P[0]), sub(P[2], P[0])), [0, 0, 0]);
     if (len(fn) < 0.5) return;
     const c = mul(P.reduce(add, [0, 0, 0]), 1 / P.length);
+    if (P.length === 4 && dot(fn, sub(c, pts[idx[0]])) < 0) folds++; // a side quad wound inward: the rings crossed (a fold)
     const out = dot(fn, sub(c, pts[idx[0]])) < 0 ? mul(fn, -1) : fn;
     const Nv = o.flat ? out : P.map((p, k) => norm(sub(p, pts[idx[k]]), out));
     keep(m.face(tex, P, Nv, P.map((p, k) => uv(p, idx[k])), out, 0)); faces++;
@@ -104,7 +111,48 @@ export function tube(m, tex, pts, rad, o) {
   else { const P = rings[last]; keep(m.face(tex, P, T[n - 1], P.map((p) => uv(p, last)), T[n - 1], 0)); faces++; }
   const P0 = rings[0].slice().reverse(), nb = o.ground ? [0, -1, 0] : mul(T[0], -1);
   keep(m.face(tex, P0, nb, P0.map((p) => uv(p, 0)), nb, 0)); faces++;
-  return { faces, moss };
+  return { faces, moss, folds };
+}
+
+/**
+ * T3 (P12): radii no ring of which reaches past the centre of its bend (the circumradius of each point and its two
+ * neighbours, over the section's widest factor k), eased so a clamp narrows the tube gradually. Rings that stay inside
+ * their bend radius cannot cross, so a tight bend no longer folds faces.
+ */
+export function bendSafe(pts, rad, k = 1) {
+  const n = pts.length, out = rad.slice();
+  let clamped = false;
+  for (let i = 1; i < n - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1], ab = len(sub(b, a)), bc = len(sub(c, b)), ca = len(sub(a, c));
+    const area2x = len(cross(sub(b, a), sub(c, a)));
+    if (area2x < 1e-12) continue;
+    const R = (ab * bc * ca) / (2 * area2x), lim = (0.92 * R) / k;
+    if (out[i] > lim) { out[i] = lim; clamped = true; }
+  }
+  if (!clamped) return out;
+  // ease: a radius may grow by at most half the distance to its neighbour (both directions)
+  const A = arcs(pts);
+  for (let i = 1; i < n; i++) out[i] = Math.min(out[i], out[i - 1] + 0.5 * (A[i] - A[i - 1]));
+  for (let i = n - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] + 0.5 * (A[i + 1] - A[i]));
+  return out.map((r, i) => (rad[i] < 1e-6 ? rad[i] : Math.max(r, rad[i] * 0.2)));
+}
+/**
+ * T3 (P12): round every corner of a drawn centreline sharper than 20 degrees into an arc whose radius is at least f x r
+ * (as far as the two edges allow), before the spline: the drawn points stay the corners' control points.
+ */
+export function filletPath(P, r, f = 1.35) {
+  if (P.length < 3) return P;
+  const out = [P[0]];
+  for (let i = 1; i < P.length - 1; i++) {
+    const a = P[i - 1], b = P[i], c = P[i + 1], l1 = len(sub(b, a)), l2 = len(sub(c, b));
+    const d1 = norm(sub(b, a), [0, 1, 0]), d2 = norm(sub(c, b), [0, 1, 0]), th = Math.acos(Math.max(-1, Math.min(1, dot(d1, d2))));
+    if (th < 20 * D2R || l1 < 1e-6 || l2 < 1e-6) { out.push(b); continue; }
+    const t = Math.min(f * r * Math.tan(th / 2), 0.45 * Math.min(l1, l2)), q0 = sub(b, mul(d1, t)), q2 = add(b, mul(d2, t));
+    const k = Math.max(2, Math.ceil(th / (12 * D2R)));
+    for (let j = 0; j <= k; j++) { const s = j / k; out.push(add(add(mul(q0, (1 - s) ** 2), mul(b, 2 * s * (1 - s))), mul(q2, s * s))); }
+  }
+  out.push(P[P.length - 1]);
+  return out;
 }
 
 /** Nearest point on a set of branches -> {b (branch), i (segment), t, p, r (radius there)}. */
@@ -171,7 +219,7 @@ export function branching(a, ctx) {
   drawn.forEach((P, i) => {
     let r0 = r;
     if (i > 0) { const q = nearestOn(branches, P[0]); r0 = Math.max(go.rTip, q.r * 0.75); P = [q.p, ...P.slice(1)]; }
-    const S = smoothPath(P, 3), A = arcs(S), L = A[A.length - 1] || 1;
+    const S = smoothPath(filletPath(P, r0), 3), A = arcs(S), L = A[A.length - 1] || 1;
     branches.push({ pts: S, rad: A.map((s) => r0 + (Math.max(go.rTip, r0 * 0.35) - r0) * (s / L)), level: 0 });
   });
   const rng = rngOf(seed, 'branching');
@@ -180,9 +228,10 @@ export function branching(a, ctx) {
   const m = new Mesh(), all = branches.flatMap((b) => b.pts), y0 = Math.min(...all.map((p) => p[1])), y1 = Math.max(...all.map((p) => p[1]));
   const wind = plant ? (y) => clamp01((y - y0) / Math.max(1e-9, y1 - y0)) : () => 0;
   const tw = Number(a.twist ?? 0) * D2R;
-  for (const b of branches) tube(m, tex, b.pts, b.rad, { sides, flat, twist: tw, section, wind, shade: (y) => 0.3 + 0.4 * clamp01((y - y0) / Math.max(1e-9, y1 - y0)), seed });
+  let folds = 0;
+  for (const b of branches) folds += tube(m, tex, b.pts, b.rad, { sides, flat, twist: tw, section, wind, shade: (y) => 0.3 + 0.4 * clamp01((y - y0) / Math.max(1e-9, y1 - y0)), seed }).folds;
   const tips = branches.filter((b) => !branches.some((c) => c !== b && len(sub(c.pts[0], b.pts[b.pts.length - 1])) < 1e-6)).map((b) => b.pts[b.pts.length - 1].map(m3));
-  m.bodyStats = { kind: 'branching', branches: branches.length, drawn: drawn.length, grown: branches.length - drawn.length, tips_m: tips.slice(0, 64), triangles: m.triangles };
+  m.bodyStats = { kind: 'branching', branches: branches.length, drawn: drawn.length, grown: branches.length - drawn.length, tips_m: tips.slice(0, 64), folds, triangles: m.triangles };
   return finish(m, notes);
 }
 
@@ -207,12 +256,44 @@ function clusters(m, ctx, C, R, o) {
       blob(m, T[Math.floor(rng() * T.length)], { c: at, r: [rr, rr * o.squash, rr * (0.9 + 0.2 * rng())], level: o.level, rough: 0.2, rng, crown, bend: 0.45, facet: o.flat ? 1 : 0.3, shadeOff: (rng() - 0.5) * 0.1, wind: o.wind, yaw: rng() * Math.PI * 2, flat: 0.5, under: 0.3 });
       n++;
     }
+    if (o.cards > 0) { const rc = rngOf(o.seed + i, 'cards'); for (let k = 0; k < o.cards; k++) o.cardCount = (o.cardCount ?? 0) + card(m, T[Math.floor(rc() * T.length)], c, R[i], o, rc); }
   });
   return n;
 }
+/** Leaf and petal outlines (length 1 along +x from the stem at 0; w = half widths). */
+const CARD_SHAPES = {
+  leaf: [[0, 0], [0.28, 0.2], [0.7, 0.16], [1, 0], [0.7, -0.16], [0.28, -0.2]],
+  petal: [[0, 0], [0.3, 0.22], [0.78, 0.3], [1, 0.08], [1, -0.08], [0.78, -0.3], [0.3, -0.22]],
+};
+/**
+ * T3 (P13): one leaf card or one flower (5 petals round a point) on a cluster: two-sided (a front and a back face over
+ * the same points, so the solid stays closed), folded along the midrib (leaf) or cupped (petal) for a faceted look, in
+ * the cluster's plant material (so export {wind:true} sways it and packages/three /leaves sheds from it). -> faces
+ */
+function card(m, tex, c, R, o, rng) {
+  // a spot on the cluster's skin, biased up and out; the card lies roughly tangent, tipped out a little
+  const az = rng() * Math.PI * 2, el = Math.asin(Math.min(1, -0.35 + 1.25 * rng())), dir = [Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)];
+  const at = add(c, mul(dir, R * (0.82 + 0.25 * rng()))), size = o.cardSize || R * 0.32;
+  const t0 = norm(cross(dir, Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0]), [1, 0, 0]), b0 = cross(dir, t0);
+  const sp = rng() * Math.PI * 2, tx = add(mul(t0, Math.cos(sp)), mul(b0, Math.sin(sp))), ty = cross(dir, tx);
+  const tip = 0.35 + 0.3 * rng(), shade = 0.45 + 0.4 * clamp01(dir[1] * 0.5 + 0.5), w = o.wind ? o.wind(at[1]) : 1;
+  const one = (axis, side, lift) => { // a card along axis (unit, in the tangent plane), side = the in-plane normal to it
+    const nOut = norm(add(dir, mul(axis, tip)), dir);
+    const P = CARD_SHAPES[o.card].map(([x, y]) => add(add(add(at, mul(axis, x * size)), mul(side, y * size)), mul(nOut, (Math.abs(y) * (o.card === 'leaf' ? 0.9 : 0) + x * x * lift) * size)));
+    const uv = P.map(() => uvOf(shade, w));
+    keep(m.face(tex, P, nOut, uv, nOut, 0));
+    const B = P.slice().reverse(), nb = mul(nOut, -1);
+    keep(m.face(tex, B, nb, uv.slice().reverse(), nb, 0));
+    return 2;
+  };
+  if (o.card === 'leaf') return one(tx, ty, 0.12);
+  let f = 0;
+  for (let k = 0; k < 5; k++) { const a = (2 * Math.PI * k) / 5, ax = add(mul(tx, Math.cos(a)), mul(ty, Math.sin(a))); f += one(ax, cross(dir, ax), 0.35); }
+  return f;
+}
 function foliageOpts(a) {
   const role = oneOf(a.role, 'blossom', ['blossom', 'leaf'], 'role');
-  return { role, color: a.leaf ?? a.color ?? (role === 'leaf' ? '#5aa85a' : VEG_COLORS.leaf), color2: a.leaf2 ?? a.color2 ?? (role === 'leaf' ? '#3f8a4a' : VEG_COLORS.leaf2), tones: count(a.tones, 3, 1, 6, 'tones'), blobs: count(a.blobs, 3, 1, 8, 'blobs'), level: count(a.level, 1, 0, 2, 'level'), squash: Number(a.squash ?? 0.75), flat: oneOf(a.shading, 'faceted', ['faceted', 'smooth'], 'shading') === 'faceted' };
+  return { role, color: a.leaf ?? a.color ?? (role === 'leaf' ? '#5aa85a' : VEG_COLORS.leaf), color2: a.leaf2 ?? a.color2 ?? (role === 'leaf' ? '#3f8a4a' : VEG_COLORS.leaf2), tones: count(a.tones, 3, 1, 6, 'tones'), blobs: count(a.blobs, 3, a.cards > 0 ? 0 : 1, 8, 'blobs'), cards: count(a.cards, 0, 0, 120, 'cards'), card: oneOf(a.card, 'leaf', ['leaf', 'petal'], 'card'), cardSize: numL(a.card_size, 0, 'card_size', { min: 0 }), level: count(a.level, 1, 0, 2, 'level'), squash: Number(a.squash ?? 0.75), flat: oneOf(a.shading, 'faceted', ['faceted', 'smooth'], 'shading') === 'faceted' };
 }
 
 /** foliage {points:[[x,y,z],..] (cluster centres), size?:0.8 | [per point] (radius), blobs?:3, tones?:3, color?, color2?, role?:blossom|leaf, level?:1, squash?:0.75, shading?:faceted|smooth, seed?} */
@@ -225,7 +306,7 @@ export function foliage(a, ctx) {
   const lo = Math.min(...C.map((c, i) => c[1] - R[i])), hi = Math.max(...C.map((c, i) => c[1] + R[i]));
   const m = new Mesh();
   const n = clusters(m, ctx, C, R, { ...o, seed, wind: (y) => clamp01(0.6 + 0.4 * (y - lo) / Math.max(1e-9, hi - lo)) });
-  m.bodyStats = { kind: 'foliage', clusters: C.length, blobs: n, tones: o.tones, triangles: m.triangles };
+  m.bodyStats = { kind: 'foliage', clusters: C.length, blobs: n, ...(o.cards ? { cards: o.cards * C.length, card: o.card } : {}), tones: o.tones, triangles: m.triangles };
   return finish(m, notes);
 }
 
@@ -244,7 +325,7 @@ export function drawn_tree(a, ctx) {
   // the root rises straight for a moment, so the flared ground ring never folds under a leaning trunk
   const rise0 = Math.min(3 * Math.max(0.05 * U, numL(a.r, 0, 'r') || 0.055 * (Math.max(...trunk.map((p) => p[1])) - base[1])) * 1.5, 0.3 * (trunk[1][1] - base[1]));
   if (rise0 > 0) trunk = [base, [base[0], base[1] + rise0, base[2]], ...trunk.slice(1)];
-  trunk = smoothPath(trunk, 5);
+  trunk = smoothPath(filletPath(trunk, numL(a.r, 0, 'r') || 0.055 * (Math.max(...trunk.map((p) => p[1])) - base[1])), 5); // T3 (P12): tight corners rounded first
   const H = Math.max(...trunk.map((p) => p[1])) - base[1];
   const r = numL(a.r, Math.max(0.05 * U, H * 0.055), 'r', { gt: 0 }), rTop = numL(a.r_top, r * 0.45, 'r_top', { gt: 0 });
   const flare = Number(a.flare ?? 1.5), lobes = Number(a.lobes ?? 0.14), twist = Number(a.twist ?? 140) * D2R, moss = Number(a.moss ?? 0.35);
@@ -264,7 +345,7 @@ export function drawn_tree(a, ctx) {
   const limbs = Array.isArray(a.limbs) ? a.limbs.map((p, i) => pts3(p, `limbs[${i}]`).map((q) => add(q, [0, 0, 0]))) : [];
   const starts = [];
   for (const P0 of limbs) { // the drawn start moves onto the branch it grows from
-    const q = nearestOn(branches, P0[0]), P = [q.p, ...P0.slice(1)], S = smoothPath(P, 3), SA = arcs(S), SL = SA[SA.length - 1] || 1, r0 = Math.max(go.rTip, q.r * 0.72);
+    const q = nearestOn(branches, P0[0]), P = [q.p, ...P0.slice(1)], S = smoothPath(filletPath(P, q.r * 0.72), 3), SA = arcs(S), SL = SA[SA.length - 1] || 1, r0 = Math.max(go.rTip, q.r * 0.72);
     const b = { pts: S, rad: SA.map((s) => r0 + (Math.max(go.rTip, r0 * 0.4) - r0) * (s / SL)), level: 1 };
     branches.push(b); starts.push(b);
   }
@@ -285,10 +366,10 @@ export function drawn_tree(a, ctx) {
   }
   const sub2 = { ...go, levels: limbs.length ? go.levels : go.levels - 1, length: go.length * go.shrink };
   for (const b of starts) grow(b, sub2, rng, 1, branches);
-  let mossFaces = 0;
+  let mossFaces = 0, folds = 0;
   branches.forEach((b, i) => {
     const res = tube(m, bark, b.pts, b.rad, { sides: i === 0 ? sides : Math.max(4, sides - 2 - b.level), flat, twist: i === 0 ? twist : twist * 0.3, lobes: i === 0 ? lobes : 0, wind, shade, ground: i === 0, moss: b.level <= 1 ? moss : moss * 0.4, mossTex, seed: seed + i, phase: i * 0.7 });
-    mossFaces += res.moss;
+    mossFaces += res.moss; folds += res.folds;
   });
   // foliage: a cluster at every tip, the radius shrinking a little with the level
   const isParent = (b) => branches.some((c) => c !== b && len(sub(c.pts[0], b.pts[b.pts.length - 1])) < 1e-6);
@@ -297,7 +378,7 @@ export function drawn_tree(a, ctx) {
   const C = tips.map((b) => add(b.pts[b.pts.length - 1], [0, crown * 0.25, 0])), R = tips.map(() => crown * (0.75 + 0.5 * rng()));
   const blobs = C.length && a.foliage !== false ? clusters(m, ctx, C, R, { ...fo, seed, wind }) : 0;
   const all = m.bounds();
-  m.bodyStats = { kind: 'drawn_tree', h_m: m3(all.max[1] - all.min[1]), trunk_m: m3(L), branches: branches.length, tips: tips.length, blobs, moss_patches: mossFaces, crown_m: C.slice(0, 32).map((c, i) => [...c.map(m3), m3(R[i])]), triangles: m.triangles };
+  m.bodyStats = { kind: 'drawn_tree', h_m: m3(all.max[1] - all.min[1]), trunk_m: m3(L), branches: branches.length, tips: tips.length, blobs, moss_patches: mossFaces, folds, ...(fo.cards && C.length ? { cards: fo.cards * C.length, card: fo.card } : {}), crown_m: C.slice(0, 32).map((c, i) => [...c.map(m3), m3(R[i])]), triangles: m.triangles };
   return finish(m, notes);
 }
 

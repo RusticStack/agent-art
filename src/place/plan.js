@@ -9,12 +9,12 @@
 // blueprint.elevations = {"<wall zone id>": {paths:[Path (u = metres along the wall from its first point, v = height)]}}
 import { expandPts, inside, area2, selfCrossings, normPath } from '../model/blueprint.js';
 
-export const ZONE_KINDS = ['level', 'ramp', 'stairs', 'wall', 'railing', 'planter', 'water', 'walk', 'building', 'relief', 'marking', 'fill'];
-export const POINT_KINDS = ['tree', 'rock', 'light', 'prop', 'model', 'grass'];
+export const ZONE_KINDS = ['level', 'ramp', 'stairs', 'wall', 'railing', 'planter', 'water', 'walk', 'building', 'relief', 'marking', 'fill', 'skyline', 'crowd'];
+export const POINT_KINDS = ['tree', 'rock', 'light', 'prop', 'model', 'grass', 'holo'];
 /** Zone kinds drawn as a closed outline (pts) or as an open line (path [+ w]). */
-const AREA = new Set(['level', 'planter', 'water', 'building', 'relief']);
+const AREA = new Set(['level', 'planter', 'water', 'building', 'relief', 'crowd']);
 const LINE = new Set(['ramp', 'stairs', 'wall', 'railing']);
-const EITHER = new Set(['walk', 'marking', 'fill']);
+const EITHER = new Set(['walk', 'marking', 'fill', 'skyline']);
 export const RAILING_STYLES = ['rails', 'slats', 'panel', 'glass', 'bars', 'cables'];
 export const EDGES = ['bevel', 'kerb', 'clad', 'coping', 'none'];
 export const STAIR = { riser: 0.17, tread_min: 0.24, landing_min: 0.9, max_steps: 12 };
@@ -133,7 +133,9 @@ export function normPlan(plan) {
         if (z.h !== undefined && (!Array.isArray(z.h) || z.h.length !== 2 || !z.h.every(fin))) throw new Error(`${where}: h must be [h_start, h_end] (metres at the first and last path point), or give from / to level ids`);
         break;
       case 'wall': q.h = posNum(z.h, 1, `${where}.h`); q.w = posNum(z.w ?? z.thickness, 0.3, `${where}.w`); break;
-      case 'railing': q.h = posNum(z.h, 1.05, `${where}.h`); q.style = z.style ?? 'rails'; if (!RAILING_STYLES.includes(q.style)) throw new Error(`${where}: style must be one of ${RAILING_STYLES.join(', ')}`); break;
+      case 'railing': q.h = posNum(z.h, 1.05, `${where}.h`); q.style = z.style ?? 'rails'; if (!RAILING_STYLES.includes(q.style)) throw new Error(`${where}: style must be one of ${RAILING_STYLES.join(', ')}`);
+        if (z.stamp !== undefined && (typeof z.stamp !== 'string' || !z.stamp)) throw new Error(`${where}: stamp must be a stamp name (blueprint stamps or built in: truss, grille, panel, ribs ..): the drawing fills every bay between posts`);
+        break;
       case 'planter': q.h = posNum(z.h, 0.45, `${where}.h`); break;
       case 'water': q.depth = posNum(z.depth, 0.4, `${where}.depth`); break;
       case 'building': q.h = posNum(z.h, 6, `${where}.h`); break;
@@ -293,8 +295,8 @@ export function validatePlan(bp) {
 
 // ---------- sheet ----------
 const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-const ZC = { level: '#8a9098', ramp: '#c4b28e', stairs: '#d6d0c4', planter: '#6b4f3a', water: '#3a8fb8', walk: '#d9d3c5', building: '#3b3f47', relief: '#bfb6a2', wall: '#cfc6b4', railing: '#8a5a32', marking: '#f2f2f2', fill: '#c060c0' };
-const PC = { tree: '#4f9a52', rock: '#9a9a96', light: '#ffd84a', prop: '#b070d0', model: '#d07a40', grass: '#7fbf5a' };
+const ZC = { skyline: '#5a6270', crowd: '#d08a40', level: '#8a9098', ramp: '#c4b28e', stairs: '#d6d0c4', planter: '#6b4f3a', water: '#3a8fb8', walk: '#d9d3c5', building: '#3b3f47', relief: '#bfb6a2', wall: '#cfc6b4', railing: '#8a5a32', marking: '#f2f2f2', fill: '#c060c0' };
+const PC = { tree: '#4f9a52', rock: '#9a9a96', light: '#ffd84a', prop: '#b070d0', model: '#d07a40', grass: '#7fbf5a', holo: '#58d8ff' };
 function raster(W, H, bg) {
   const data = new Uint8ClampedArray(W * H * 4), B = hex(bg);
   for (let i = 0; i < W * H; i++) data.set([...B, 255], i * 4);
