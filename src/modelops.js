@@ -3,6 +3,7 @@
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
+import { poseState } from './skeleton3d.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -1280,7 +1281,7 @@ export const MODEL_OPS = {
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
-  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n) }),
+  ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n), posed: (engine, def, pose) => posedBuilt(engine, def, pose) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
   ...damageOps({ getModel, build, saveModel }),
   ...uvOps({ getModel, saveModel, build, isSkinned, suggest: suggestUnwrap }),
@@ -1337,6 +1338,13 @@ function restyled(def, to, getDef = () => null, notes = []) {
 }
 /** Helpers the skinning ops share with the rest of art_model. */
 const BASE = { getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB };
+/** O2: the built model with its mesh skinned into a stored pose (compare a figure in a matching pose). */
+function posedBuilt(engine, def, pose) {
+  if (!def.skin || !def.skeleton) throw new Error(`pose: model "${def.name}" has no skin (figure {name} or skin {name} first)`);
+  const built = build(engine, def), { S, sk } = skinnedOf(skinCtx(BASE, engine, built), def, built);
+  if (pose !== 'rest' && !S.poses[pose]) throw new Error(`pose: unknown pose "${pose}" (poses: ${Object.keys(S.poses).join(', ') || 'none'})`);
+  return { ...built, mesh: skinPosed(S, sk, poseState(S, pose === 'rest' ? {} : { pose })).mesh };
+}
 /** What the three.js preview (src/preview3/model.js) needs from here; `software` is its fallback image. */
 const THREE_HELPERS = { build, placeFilter, rigOf, clipSamples, variantOf, models, base: BASE, assembleGLB: (...x) => assembleGLB(...x), software: previewImage };
 

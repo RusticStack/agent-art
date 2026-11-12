@@ -4,7 +4,7 @@
 // Also: pose from a drawn key-pose sheet (joint markers solved to bone rotations, IK targets, hands gripping a bar)
 // with a compare of the posed model against the drawing, and the joint / bone overlay of the turnaround sheet.
 import { modelDefs } from './modelops.js';
-import { normFigure, figureSkeleton, figureSummary, markerPos, FIGURE_K } from './model/figure.js';
+import { normFigure, figureSkeleton, figureSummary, markerPos, FIGURE_K, lameFrame } from './model/figure.js';
 import { resolveSkeleton, poseState, solvePoseState, qFromTo, qConj, qRot, eulerOfQuat } from './skeleton3d.js';
 import { qMul, quatOfMat } from './modelrig.js';
 import { trsMatrix } from './glb.js';
@@ -316,6 +316,46 @@ export function figureViewPoints(bp, view) {
   try { const F = normFigure(bp); return [...F.joints.values()].map((j) => VIEW2[view](j.pos)); } catch { return []; }
 }
 
+/**
+ * O2: pose-driven volume keeping. A limb with keep_volume:true|amount (0.25) gets, per inner joint, a skin shape that
+ * swells the joint (a soft sphere of 2.4 radii, inflated by amount x radius) driven by that joint's bend
+ * (0 deg = none, 100 deg = full), so elbows and knees do not pinch flat when they bend.
+ */
+function keepVolume(engine, def, F) {
+  const out = {};
+  const sk = modelDefs(engine).get(def.name).skeleton;
+  if (!sk) return out;
+  const S = resolveSkeleton(skeletonLengths(sk, K));
+  for (const l of F.limbs) {
+    if (!l.keep_volume) continue;
+    const amt = l.keep_volume === true ? 0.25 : Number(l.keep_volume);
+    if (!(amt > 0 && amt <= 1)) throw new Error(`limb ${l.id}: keep_volume must be true or 0..1 (how much the joint swells when bent, x its radius)`);
+    for (let i = 1; i + 1 < l.chain.length; i++) {
+      const j = l.chain[i], fr = lameFrame(def.blueprint, F, { id: l.id, joint: j });
+      const axW = nrm(cross(fr.b, mul(fr.face, -1)));
+      const b = S.byName.get(j);
+      if (!b || !len(axW)) continue;
+      const axL = qRot(qConj(b.restQ || [0, 0, 0, 1]), axW);
+      const c = [0, 1, 2].reduce((m, q) => (Math.abs(axL[q]) > Math.abs(axL[m]) ? q : m), 0);
+      out[`${l.id}_${j}_volume`] = { sculpt: [{ sphere: [...fr.J.map(r4), r4(fr.r * 2.4)], inflate: r4(fr.r * amt) }], driver: { bone: j, axis: 'xyz'[c], from: 0, to: Math.sign(axL[c]) * 100 } };
+    }
+  }
+  return out;
+}
+/** {bone, weight, region:{near:"<bone>", falloff:0.08}} -> soft spheres along that bone (head to tail), metres. */
+function nearRegion(p, F) {
+  const near = p?.region?.near;
+  if (near === undefined) return [p];
+  const j = F.joints.get(near);
+  if (!j) throw new Error(`skin paint region near: "${near}" is not a joint / bone`);
+  const fo = Number(p.region.falloff ?? 0.08);
+  if (!(fo > 0)) throw new Error('skin paint region falloff must be > 0 (metres from the bone)');
+  const kid = [...F.joints.values()].find((c) => c.parent === near);
+  const tail = j.tail ?? kid?.pos ?? j.pos;
+  const L = len(sub(tail, j.pos)), n = Math.max(1, Math.ceil(L / fo));
+  return Array.from({ length: n + 1 }, (_, q) => { const t = q / n, c = add(j.pos, mul(sub(tail, j.pos), t)); return { ...p, region: { sphere: [...c.map(r4), r4(fo)] } }; });
+}
+
 export const FIGURE_OPS = {
   /**
    * figure {name, pieces?:[ids], skeleton?:false, skin?:false|{..overrides}}: the model's blueprint.figure -> one
@@ -342,6 +382,10 @@ export const FIGURE_OPS = {
       if (a.skin !== false) {
         const deform = made.filter((p) => p.bone === undefined).map((p) => p.id);
         const spec = { method: 'heat', smooth: 2, parts: deform, ...(a.skin && typeof a.skin === 'object' ? a.skin : {}) };
+        const kv = keepVolume(this, def, F);
+        if (Object.keys(kv).length) spec.shapes = { ...kv, ...(spec.shapes || {}) };
+        // O2: paint regions "near a bone with a falloff" ({near:"<bone>", falloff:m}) -> spheres along the bone
+        if (Array.isArray(spec.paint)) spec.paint = spec.paint.flatMap((p) => nearRegion(p, F));
         const s = this.run('model_skin', { name: a.name, skin: spec });
         out.skin = { method: spec.method, rigid_parts: made.length - deform.length, unweighted: s.weights.unweighted, max_influences: s.weights.max_influences, ms: s.ms };
       }

@@ -135,3 +135,33 @@ test('hands: per-finger proportions and spread, the shape library, grip by radiu
   const keys = modelDefs(e).get('pup').skeleton.clips.duck.keys;
   assert.deepEqual(keys[1].ik.arm_r.target, an.locks[0].at);
 });
+test('faces, body form, figure compare: carved eye sockets + mouth groove, eye parts, bulk profile, keep_volume shapes, near-bone paint, compare in a pose', () => {
+  const e = engine();
+  const box = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const bp = puppet({ eyes: [{ id: 'eye_l', bone: 'head', at: [0.035, 1.58, 0.085], r: 0.012 }] });
+  bp.figure.limbs[0] = { ...bp.figure.limbs[0], bulk: [[0, 1], [0.25, 1.35], [0.5, 1], [0.75, 1.2], [1, 1]], keep_volume: true };
+  bp.views.front.paths.push({ id: 'socket_l', on: 'head', carve: true, op: 'cut', pts: box(0.02, 1.565, 0.06, 1.595), depth: [0, 0.3], sink: 0.012 });
+  bp.views.front.paths.push({ id: 'mouth', on: 'head', carve: true, op: 'groove', open: true, pts: [[-0.03, 1.5], [0, 1.496], [0.03, 1.5]], depth: [0, 0.3], w: 0.006, sink: 0.004 });
+  e.run('model_blueprint', { name: 'face', blueprint: bp, sheet: false });
+  const r = e.run('model_figure', { name: 'face', skin: { paint: [{ bone: 'elbow_l', weight: 1, region: { near: 'elbow_l', falloff: 0.05 } }] } });
+  assert.equal(r.skin.unweighted, 0);
+  const def = modelDefs(e).get('face');
+  assert.equal(def.parts.find((p) => p.id === 'fig:eye_r').bone, 'head');
+  assert.ok(def.skin.shapes.arm_l_elbow_l_volume.driver.bone === 'elbow_l', JSON.stringify(Object.keys(def.skin.shapes || {})));
+  const tex = texResolver(e);
+  const one = (d, id) => buildModel({ ...d, skeleton: undefined, skin: undefined, parts: [d.parts.find((p) => p.id === `fig:${id}`)] }, { tex, getModel: (n) => modelDefs(e).get(n) }).mesh;
+  e.run('model_blueprint', { name: 'plainface', blueprint: puppet(), sheet: false });
+  e.run('model_figure', { name: 'plainface', skin: false });
+  const pd = modelDefs(e).get('plainface');
+  const tris = (m) => [...m.groups.values()].reduce((t, g) => t + g.idx.length / 3, 0);
+  assert.ok(tris(one(def, 'head')) > tris(one(pd, 'head')) + 20, 'sockets and the mouth line are cut into the head');
+  assert.equal(openEdges(one(def, 'eye_l')), 0);
+  const w = (d) => { let lo = Infinity, hi = -Infinity; for (const g of one(d, 'arm_l').groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (g.pos[i + 1] > 1.26 * 32 && g.pos[i + 1] < 1.32 * 32) { lo = Math.min(lo, g.pos[i + 2]); hi = Math.max(hi, g.pos[i + 2]); } return hi - lo; };
+  assert.ok(w(def) > w(pd) * 1.1, 'the bulk profile widens the upper arm');
+  // compare the model in a stored pose against its own front / side drawing: the pose changes the side match
+  e.run('model_pose', { name: 'face', pose: 'reach', sheet: { joints: { elbow_l: { side: [0.26, 1.34] }, wrist_l: { side: [0.5, 1.32] } } } });
+  const c0 = e.run('model_compare', { name: 'face', views: ['side'] }), c1 = e.run('model_compare', { name: 'face', views: ['side'], pose: 'reach' });
+  const iou = (c) => JSON.stringify(c).match(/"iou":([0-9.]+)/)[1];
+  assert.notEqual(iou(c0), iou(c1));
+  assert.throws(() => e.run('model_compare', { name: 'face', views: ['side'], pose: 'nope' }), /unknown pose "nope"/);
+});

@@ -14,6 +14,8 @@ import { projectLayers } from './hulllayers.js';
 import { UNITS_PER_METRE } from './style.js';
 import { MATERIALS as BP_MATERIALS } from './blueprint.js';
 import { wornPlate, isBevelPlate, lameMeshes } from './armor.js';
+import { applySkinDetail } from './skindetail.js';
+import { pathDepth } from './bpread.js';
 
 const K = UNITS_PER_METRE;
 const NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -31,7 +33,7 @@ export const twinName = (n) => (n.endsWith('_l') ? `${n.slice(0, -2)}_r` : n.end
 const mirX = (p) => [-p[0], p[1], p[2]];
 
 /** Default colours of the figure material roles (blueprint.materials and the blueprint roles override / extend them). */
-export const FIGURE_MATERIALS = { suit: '#4b525c', skin: '#c89f84', armor: '#d6d8d4', glove: '#2a2e35', strap: '#1c1f24', boot: '#24282e', visor: '#20262c' };
+export const FIGURE_MATERIALS = { suit: '#4b525c', skin: '#c89f84', armor: '#d6d8d4', glove: '#2a2e35', strap: '#1c1f24', boot: '#24282e', visor: '#20262c', eye: '#dcdcd4', cavity: '#3a2e2a' };
 export const HAND_STYLES = ['mitten', 'three', 'five'];
 const SHADES = ['flat', 'smooth'];
 const CAPS = ['round', 'flat', 'none'];
@@ -197,7 +199,9 @@ export function normFigure(bp) {
   }
   // worn plates: view paths with on:"<piece>"
   const worn = new Map();
-  for (const v of ['front', 'side', 'top']) for (const p of bp.views?.[v]?.paths || []) if (p && typeof p.on === 'string') {
+  const carves = new Map(); // O2: carve:true paths cut / groove / raise the piece itself (eye sockets, mouth line, brow)
+  for (const v of ['front', 'side', 'top']) for (const p of bp.views?.[v]?.paths || []) if (p && typeof p.on === 'string' && p.carve === true) { const c = carves.get(p.on) || []; c.push({ view: v, path: p }); carves.set(p.on, c); }
+  for (const v of ['front', 'side', 'top']) for (const p of bp.views?.[v]?.paths || []) if (p && typeof p.on === 'string' && p.carve !== true) {
     const w = worn.get(p.id) || { id: p.id, paths: [], on: p.on, bone: p.bone ?? null };
     w.paths.push({ view: v, path: p }); worn.set(p.id, w);
   }
@@ -219,10 +223,21 @@ export function normFigure(bp) {
   }
   // masses without a bone: the joint nearest to their drawn centre
   for (const pc of pieces.values()) if (pc.kind === 'mass' && !pc.bone) pc.bone = nearestJoint(joints, massCentre(bp, pc.mirrorOf ? pieces.get(pc.mirrorOf).spec : pc.spec, !!pc.mirrorOf));
-  return { joints, limbs, masses, hands, feet, shells, worn, pieces, problems, ground, mirror };
+  for (const [on, list] of carves) if (!pieces.has(on)) problems.push(`carve ${list[0].path.id}: on "${on}" is not a figure piece`);
+  // O2: eyes (separate faceted parts on a bone)
+  for (const [i, E0] of list(F.eyes, 'eyes').entries()) {
+    const where = `figure.eyes[${i}]`;
+    if (!E0 || typeof E0.id !== 'string' || typeof E0.bone !== 'string' || E0.at === undefined) throw new Error(`${where} must be {id, bone:"<head joint>", at:[x,y,z] | {front, side}, r?:0.012, sides?:8, material?}`);
+    needJoint(E0.bone, `${where}.bone`);
+    const at = markerPos(E0.at, `${where}.at`).slice(0, 3);
+    addPiece(E0.id, 'eye', { ...E0, at, rigid: true }, E0.bone);
+    const t = twinName(E0.id);
+    if (mirror && t && !list(F.eyes, 'eyes').some((x) => x && x.id === t)) { const b = twinName(E0.bone) && joints.has(twinName(E0.bone)) ? twinName(E0.bone) : E0.bone; addPiece(t, 'eye', { ...E0, id: t, at: mirX(at), bone: b, rigid: true }, b, E0.id); }
+  }
+  return { joints, limbs, masses, hands, feet, shells, worn, carves, pieces, problems, ground, mirror };
 }
 /** Where a lame set sits (metres): the joint, the parent / child bone directions, the limb radius, the face direction. */
-function lameFrame(bp, F, L) {
+export function lameFrame(bp, F, L) {
   const j = F.joints.get(L.joint);
   const limb = F.limbs.find((l) => l.chain.includes(L.joint));
   const idx = limb ? limb.chain.indexOf(L.joint) : -1;
@@ -513,6 +528,17 @@ function limbRadii(bp, F, l) {
   return { W, D, notes };
 }
 
+/** O2: bulk:[[t, scale] | [t, scale_w, scale_d], ..] along the limb (t 0..1 of its length): muscle / padding profile. */
+function bulkProfile(line, l) {
+  const B = l.bulk;
+  if (!Array.isArray(B) || !B.length || !B.every((q) => Array.isArray(q) && (q.length === 2 || q.length === 3) && q.every(fin))) throw new Error(`limb ${l.id}: bulk must be [[t, scale], ..] or [[t, scale_w, scale_d], ..] (t 0..1 along the limb, scale 1 = as drawn)`);
+  const pts = B.slice().sort((a, b) => a[0] - b[0]);
+  const at = (t, c) => { if (t <= pts[0][0]) return pts[0][c] ?? pts[0][1]; for (let i = 1; i < pts.length; i++) if (t <= pts[i][0]) { const a = pts[i - 1], b = pts[i], u = (t - a[0]) / (b[0] - a[0] || 1); return (a[c] ?? a[1]) + ((b[c] ?? b[1]) - (a[c] ?? a[1])) * u; } const z = pts[pts.length - 1]; return z[c] ?? z[1]; };
+  const S = [0];
+  for (let i = 1; i < line.C.length; i++) S.push(S[i - 1] + len(sub(line.C[i], line.C[i - 1])));
+  const L = S[S.length - 1] || 1;
+  for (let i = 0; i < line.C.length; i++) { const t = S[i] / L; line.W[i] *= at(t, 1); line.D[i] *= at(t, 2); }
+}
 /** Upright (axis y) or horizontal (axis z) loft of a mass drawn in two views, sections fitted into both outlines. */
 function massMesh(bp, s, tex, o) {
   const axis = s.axis ?? 'y';
@@ -556,6 +582,7 @@ function limbMesh(bp, F, l, tex) {
   const P = l.chain.map((n) => F.joints.get(n).pos);
   const { W, D, notes } = limbRadii(bp, F, l);
   const line = limbLine(P, W, D, Number(l.blend ?? 1), Math.max(1, Math.round(l.segments ?? 2)));
+  if (l.bulk !== undefined) bulkProfile(line, l);
   const cap = l.cap ?? 'round';
   const m = sweepTube(new Mesh(), tex, line.C, line.W, line.D, { sides: l.sides ?? 8, exp: l.exp ?? 2, shade: l.shade ?? 'flat', caps: [cap, cap] });
   m.notes = [`limb ${l.id}: ${l.chain.length} joints, ${line.C.length} sections${notes.length ? ` (${notes.join('; ')})` : ''}`];
@@ -721,6 +748,7 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
   else if (pc.kind === 'shell') m = shellMesh([].concat(pc.spec.on).map((h) => pieceMesh(bp, F, h, ctx, memo)), pc.spec, tex(pc.spec.glassOf ? pc.spec.visor?.material ?? 'visor' : pc.spec.material, 'armor'), tex(pc.spec.rim_material ?? pc.spec.material, 'armor'));
   else if (pc.kind === 'lame') { const all = lameMeshes({ ...pc.spec, ...pc.spec.G }, K, tex(pc.spec.material, 'armor')); m = all[pc.spec.q].mesh; m.notes = [`lame ${id}: ${all.length} bands at ${pc.spec.joint}, bound to ${pc.bone}`]; }
   else if (pc.kind === 'attach') m = attachMesh(pc.spec, tex(pc.spec.material, 'strap'));
+  else if (pc.kind === 'eye') { const r = Number(pc.spec.r ?? 0.012) * K, c = mul(pc.spec.at, K); m = sweepTube(new Mesh(), tex(pc.spec.material, 'eye'), [add(c, [0, 0, -r * 0.02]), add(c, [0, 0, r * 0.02])], [r, r], [r, r], { sides: pc.spec.sides ?? 8, shade: 'flat', caps: ['round', 'round'], ref: [1, 0, 0] }); m.notes = [`eye ${id}: r ${r4(r / K)} m on ${pc.bone}`]; }
   else {
     const host = pieceMesh(bp, F, pc.spec.on, ctx, memo), out = new Mesh(), notes = [];
     for (const { view, path } of pc.spec.paths) {
@@ -730,6 +758,20 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
     }
     out.notes = [`worn ${id} on ${pc.spec.on}${notes.length ? `: ${notes.join('; ')}` : ''}`];
     m = out;
+  }
+  const cv = F.carves?.get(id);
+  if (cv && !pc.mirrorOf) {
+    const notes = [];
+    for (const v of ['front', 'side', 'top']) {
+      const paths = cv.filter((c) => c.view === v).map((c) => ({ ...c.path, op: c.path.op ?? 'cut' }));
+      if (!paths.length) continue;
+      const r = applySkinDetail(m, v, paths, { k: K, step: Number(bp.figure.step ?? 0.02), t: 0.004, depthOf: (p) => pathDepth(p) ?? [0, 1], tex: (p, role) => tex(['add', 'slat', 'frame'].includes(role) ? p.material : p.material ?? 'cavity', ['add', 'slat', 'frame'].includes(role) ? 'skin' : 'cavity') });
+      const notes0 = m.notes;
+      m = r.mesh; m.notes = [...(notes0 || []), ...(r.note ? [r.note] : [])];
+      notes.push(...r.missed);
+      if (r.placed < paths.length) notes.push(`${paths.length - r.placed} carve path(s) not placed on ${id}`);
+    }
+    if (notes.length) m.notes = [...(m.notes || []), `carve: ${notes.join('; ')}`];
   }
   memo.set(id, m);
   return m;

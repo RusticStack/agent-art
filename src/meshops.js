@@ -351,7 +351,7 @@ export function meshOpsFor(api) {
      * (or the auto-fitted image): IoU, the regions that differ in metres, an overlay image.
      */
     model_compare(a) {
-      const def = getModel(this, a.name), built = build(this, def), k = unitsPerMetre(def);
+      const def = getModel(this, a.name), built = a.pose !== undefined && api.posed ? api.posed(this, def, a.pose) : build(this, def), k = unitsPerMetre(def); // O2: pose = compare a skinned figure in a stored pose
       const shift = built.shift || [0, 0, 0];
       const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
       const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;
