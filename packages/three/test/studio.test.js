@@ -12,7 +12,7 @@ import { createStudio } from '../src/studio.js';
 
 describe('look presets', () => {
   it('three looks resolve as environment presets with a rim light and softboxes on, no haze or clouds', () => {
-    expect(LOOK_NAMES).toEqual(['studio', 'hangar', 'dusk']);
+    expect(LOOK_NAMES).toEqual(['studio', 'hangar', 'dusk', 'showroom', 'bay']);   // RL1 added the facet-readable looks
     for (const n of LOOK_NAMES) {
       const p = resolveEnvironment(n);
       expect(p.name).toBe(n);
@@ -22,7 +22,8 @@ describe('look presets', () => {
       expect(p.clouds.coverage).toBe(0);
       expect(p.cloud_sea.on).toBe(false);
       expect(p.sun.size).toBe(0);
-      expect(p.exposure).toBeGreaterThanOrEqual(1);
+      // V3c looks: brighter exposure; RL1 looks: ACES below 1 so a white hull stays below clipping
+      if (p.tone === 'aces') expect(p.exposure).toBeLessThan(1); else expect(p.exposure).toBeGreaterThanOrEqual(1);
     }
   });
   it('time-of-day presets keep the rim and softboxes off (renders unchanged); overrides can turn them on', () => {

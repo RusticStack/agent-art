@@ -28,6 +28,7 @@ import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNot
 import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
 import { decodePNG } from '../png.js';
 import { fxJob, fxReply } from '../fx3d/preview.js';
+import { stageJob, stageReply, stageSoftwareNote } from './stage.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
@@ -251,7 +252,8 @@ export async function threePreview(engine, def0, a, h) {
   const smooth = isSmooth(def0), def = expandDef(def0);
   const t0 = performance.now();
   const envs = a.env !== undefined && a.env !== null ? envWithPlaceOptions(envList(a.env), a, Number(def.scale ?? 32)) : null;
-  const fallback = (why) => (envs ? softwareEnvPreview(engine, def0, a, h.software, envs, why) : { ...h.software(engine, def0, a), renderer: `software (${why})` });
+  const fallback0 = (why) => (envs ? softwareEnvPreview(engine, def0, a, h.software, envs, why) : { ...h.software(engine, def0, a), renderer: `software (${why})` });
+  const fallback = (why) => { const r = fallback0(why); return a.set || a.light ? { ...r, notes: [...(r.notes || []), stageSoftwareNote] } : r; };
   const only = softwareOnly(a);
   if (only) return fallback(only);
   const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
@@ -263,7 +265,7 @@ export async function threePreview(engine, def0, a, h) {
   const tPlan = performance.now();
   let res;
   try {
-    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}), ...fxJob(a) });
+    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}), ...fxJob(a), ...(envs ? stageJob(a) : {}) });
   } catch (e) {
     if (e instanceof PreviewError) return fallback(e.message);
     throw e;
@@ -291,7 +293,7 @@ export async function threePreview(engine, def0, a, h) {
   if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
-    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}),
+    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set) : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };

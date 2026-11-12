@@ -6,7 +6,7 @@ import { envList } from '../src/preview3/env.js';
 import { LOOK_NAMES, resolveEnvironment } from '../src/preview3/envpresets.js';
 
 test('look becomes env {preset:<look>}; env overrides stay on top; the three.js preview is chosen', () => {
-  assert.deepEqual(LOOK_NAMES, ['studio', 'hangar', 'dusk']);
+  assert.deepEqual(LOOK_NAMES.slice(0, 3), ['studio', 'hangar', 'dusk']);   // RL1 added showroom, bay after them
   const a = withLook({ name: 'ship', look: 'hangar' });
   assert.deepEqual(a, { name: 'ship', env: { preset: 'hangar' } });
   assert.equal(previewRenderer({ style: 'pixel' }, a), 'three');

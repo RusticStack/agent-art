@@ -56,6 +56,8 @@ import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
+import { withStage, stageSoftwareNote, checkPresentation } from './preview3/stage.js';
+import { normFacetTone, applyFacetTone } from './model/facettone.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
 import { plantVariant, allPlants, tallPlant, variantsReply, windAttributes, variantEditError, variantCount } from './plants/plants.js';
 
@@ -623,7 +625,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -1198,11 +1200,13 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a0, source) {
-    const a = withFxPreview(withLook(a0));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
-    const def = withFxTime(freshDef(this, getModel(this, a.name), source), a.fx_time);
+    const stored = getModel(this, a0.name);
+    // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
+    const a = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const def = withFxTime(freshDef(this, stored, source), a.fx_time);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
-    if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note
+    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}) }; }   // env (E6) on the software preview: its nearest mood, with a note
     return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
@@ -1534,6 +1538,9 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
     // rig: one node (own mesh, local TRS) per named part, sockets as empty nodes, clips as animations
     const rs = rigScene(def, info, { sockets: socketMode(args, def) });
     ({ meshes, nodes, animations } = rs);
+    // RL1: facet_tone on each rig node's mesh (the node meshes are split from the parts, without the built mesh's tone)
+    const tone = normFacetTone(def0.facet_tone);
+    if (tone) meshes = meshes.map((m) => { const groups = [...m.groups]; applyFacetTone({ groups: new Map(groups.map((g, i) => [i, g])) }, tone); return { ...m, groups }; });
     rigIndex = rs.index;
     rigClips = rs.clips;
     socketNames = rs.socketNames;
@@ -1625,6 +1632,8 @@ export function assembleGLB(engine, def0, { normal = false, instances = false, s
   const windPrims = args.wind ? windAttributes(meshes) : 0;
   if (args.wind) kitResult.wind = windPrims ? { primitives: windPrims, attribute: '_WIND [sway weight 0 base..1 top, flutter 0 trunk..1 foliage]', runtime: 'packages/three applyWind(scene)' } : 'no plant materials in this export: nothing written';
   if (isSmooth(def)) extras = { ...(extras || {}), style: 'smooth', class: def.class, texel_density: def.texel_density, units: 'metres' };
+  // RL1: the presentation (look, set, light) rides in asset.extras: packages/three createStudio + createSet + createLightRig rebuild it
+  if (def0.presentation) extras = { ...(extras || {}), presentation: checkPresentation(def0.presentation) };
   const { glb, stats } = writeGLB({ meshes, nodes, animations }, { scale, up, atlas, ...(atlas ? atlasPalette(engine, def0) : {}), name: def.name, extras, ...(isSmooth(def) ? { sampling: 'smooth' } : {}), ...(v2 ? { ...v2.glbOpts, v2: v2.v2 } : ext ? ext.glbOpts : {}) });
   if (v2) finishV2(v2, glb, stats);
   const kit = Object.keys(kitMeta).length || Object.keys(kitResult).length ? { meta: kitMeta, result: kitResult } : null;

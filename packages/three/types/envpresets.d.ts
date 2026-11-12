@@ -56,10 +56,11 @@ export function envTier(tier?: EnvTier | string): {
  *   camera (or the fitted bounds), PCF softness in texels.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
- * @property {{ color: string, intensity: number }} softbox Studio light panels seen only in reflections (the IBL): a
- *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
+ * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
+ *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
  */
-/** @typedef {'studio' | 'hangar' | 'dusk'} LookName */
+/** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 /** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
 export const ENV_PRESETS: Record<EnvName, Omit<EnvParams, "name" | "rim" | "softbox">>;
 /** The preset names, for pickers and error messages. */
@@ -208,11 +209,13 @@ export type EnvParams = {
     };
     /**
      * Studio light panels seen only in reflections (the IBL): a
-     * large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets).
+     * large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
+     * default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
      */
     softbox: {
         color: string;
         intensity: number;
+        panels?: number;
     };
 };
-export type LookName = "studio" | "hangar" | "dusk";
+export type LookName = "studio" | "hangar" | "dusk" | "showroom" | "bay";
