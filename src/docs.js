@@ -11,7 +11,7 @@ import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
 import { ASSET_TOPIC } from './asset/index.js';
-import { DESIGN_SECTION } from './archetype/help.js';
+import { DESIGN_SECTION, SHIP_SECTION } from './archetype/help.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -397,7 +397,7 @@ SHIPS + STRUCTURES (ship construction kit, interiors, industrial / city kits, ne
 - on_hull:{hull:"<hull id|name>", t, u, lift?, mirror?} on any part or assembly: placed on the surface, local +Y = surface normal, +Z = toward the nose (mirror adds the 1-u copy, name suffix _m).
 - Assemblies (one part -> several parts, own at/rotate/scale applies to all). Named (name:"gear_l") = rig nodes "<name>", "<name>.<piece>" + clips (same-named clips of several assemblies merge: every leg in gear_retract); unnamed = static in the given state (open:0..1, deployed:false):
 ${Object.entries(ASSEMBLY_DOCS).map(([k, v]) => `  ${k} {${v}}`).join('\n')}
-- Templates: create {name, template:"fighter"|"dropship"|"hauler"|"capital_ring", seed, length?, textures?:"kit"|{hull, hull2, dark, metal, glass, glow, hazard}, rigged?:true (false = one static mesh: canopy:"open", gear:"up", ramp:"open"), livery?:<canvas>}: a STOCK outline, not a finished original ship. Every seed gives the same silhouette (the seed only moves width, wing size, sweep and dihedral), and the create reply says when the triangles are over the class budget. Gear contact at y=0, +Z nose. Refine with set:{<part name>:{..}} / add / remove. To make it your own change these four things:
+- Templates: create {name, template:"fighter"|"dropship"|"hauler"|"capital_ring", seed, length?, textures?:"kit"|{hull, hull2, dark, metal, glass, glow, hazard}, rigged?:true (false = one static mesh: canopy:"open", gear:"up", ramp:"open"), livery?:<canvas>}: a STOCK outline, not a finished original ship (a starting point for the pixel style; a designed smooth ship with its own silhouette per seed: section ship-design). Every seed gives the same silhouette (the seed only moves width, wing size, sweep and dihedral), and the create reply says when the triangles are over the class budget. Gear contact at y=0, +Z nose. Refine with set:{<part name>:{..}} / add / remove. To make it your own change these four things:
   1. Proportions: create {name:"f", template:"fighter", length:320, width:110, height:44} (px, 32 px = 1 m).
   2. Layout: reshape the fuselage, update {name:"f", set:{hull:{plan:[[0,16],[0.2,30],[0.5,36],[0.75,22],[1,3]]}}} (plan = half width from tail t 0 to nose t 1; profile and sections change the side view), or skip the template and assemble hulls, wings, engines and canopy yourself (twin booms, lifting body).
   3. Wings (fighter; the dropship has pylon_aft / pylon_fwd, the hauler and capital_ring none): set:{wings:{span:60, root:70, tip:22, sweep:40, thick:7, dihedral:3}}. Thicker wing with a section: lay a hull along the span (its centre is at, so at.x = the fuselage half width + half the length), add:[{type:"hull", name:"wing", length:84, at:[96,46,-30], plan:[[0,6],[1,2]] (half thickness, root to tip), profile:[[0,30,-40],[1,-24,-40]] (leading and trailing edge z, root to tip), interp:"linear", section:"diamond", rings:3, segments:8, rotate:[90,0,90], mirror:"x"}] plus set:{wings:{span:2, root:2, tip:1, thick:1}} to hide the stock wing and remove:["hp_l","hp_r"] (the stock hardpoints hang on the stock wing and would float; hidden:true does not hide an assembly's pieces).
@@ -519,6 +519,7 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   renderer.setAnimationLoop((t) => { env.update(1 / 60, camera); fx.render(); });
   // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
+TOPICS['3d'] += `\n${SHIP_SECTION}`; // V2 ship archetypes (src/archetype/help.js)
 
 TOPICS.materials = `MATERIALS V2 (art_model): everything a modern renderer needs, at a pixel texture budget
 Opt-in per part, canvas or model; a model that uses none of it exports the same bytes as before. Full three.js hookups: docs/materials/README.md.
@@ -651,7 +652,8 @@ export const TOPIC_SECTIONS = {
     ['project-style', 'PROJECT STYLE', 'one look per project: presets, colour roles ("@base"), liveries, bevel and budgets per class, the style brief for subagents, the set review with a contact sheet'],
     ['plants', 'PLANTS', 'trees (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: one call each, seeds and variants, detail levels, palettes, wind; a 6-call garden example'],
     ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example'],
-    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings']],
+    ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
+    ['ship-design', 'DESIGN A SHIP', 'ship roles (fighter, courier, snub, hauler, explorer, dropship): hull layouts, manufacturer lines, sockets, walkable bays; a ship on a pad with a sibling in 4 calls']],
   rig: [
     ['basics', '0. Quick start', 'templates, custom rigs, drawing the part cells, pose, animate, per-frame anchors, preview'],
     ['hd', 'HIGH-DETAIL CHARACTERS', 'humanoid_hd: per-view poses, IK, foot planting, secondary motion, sampling, equipment variants, compact replies'],

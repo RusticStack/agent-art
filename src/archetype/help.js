@@ -2,7 +2,7 @@
 // contract for agents. Kept here (light, no imports) so docs.js only appends it.
 export const DESIGN_SECTION = `DESIGN FROM AN ARCHETYPE (art_asset options / design / vary: a designed smooth model in a few calls; style:"smooth", metres; the pixel style has none):
 An archetype is a menu of design decisions (slots, options, numbers) with proportions and fit solved for you. Its output is an ordinary art_model model you edit freely: a starting point, never a finished asset.
-1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
+1. CHOOSE: art_asset {action:"options"} lists the archetypes (handheld, equipment_rack, power_cell, and seven ship roles: section ship-design) and the four style languages; {action:"options", archetype:"handheld"} lists its slots in a few lines:
    - REQUIRED slots (and language) are the design decisions. Leave one out and the seed picks it: the reply lists it under undecided with its options and says STARTING POINT. strict:true refuses instead.
    - free slots: the seed picks them unless you do (seed_picked in the reply). Optional slots take "none". Some options are sub-assemblies (a handheld's cell is a power_cell, plugged into a typed socket).
    - repeatable slots (vents, lights, modules): a count (2), one option ("drawer"), a list (["box","drawer","screen"], bottom to top) or {kind, count}.
@@ -28,3 +28,17 @@ Example, 4 calls (a scanner family):
   art_asset {action:"vary", name:"scanner", keep:["language","grip"], count:3}
 Then art_model {action:"preview", name:"scanner", renderer:"three"} to look, art_asset {action:"critique", name} after bigger edits.
 New archetypes (code, src/archetype/families): defineArchetype validates the whole definition and builds its example; testFamily(engine, id, {seeds, classes}) in src/archetype/testkit.js designs it over seeds x languages and critiques every class.`;
+
+// Help section "ship-design" of the 3d topic: designing ships from the ship archetypes (V2), for weak models.
+export const SHIP_SECTION = `DESIGN A SHIP (art_asset design with a ship role: a whole smooth spaceship in metres, ready to fly in a game):
+Roles (the archetype): light_fighter, heavy_fighter, courier, snub (vehicle_small); hauler, explorer, dropship (vehicle_large, with a walkable bay behind a rear ramp). The role sets the size and proportions; a hauler is not a stretched fighter.
+REQUIRED: language (angular | rounded | industrial | sleek) and hull (needle | wedge | twin_boom | flying_wing | bulk | pod_and_boom; each role lists the ones it takes). Leave one out and the reply says STARTING POINT and what was undecided.
+Free (the seed picks unless you do): engines, engine_mount, wings, fins, cockpit, nose, intakes, weapons, gear, cargo, maker (a manufacturer line: aurel, korrin, vessa, halden; it fixes the signature traits). Numbers: length (m), beam, depth, span (x length), sweep, dihedral (deg). art_asset {action:"options", archetype:"<role>"} lists what each option looks like.
+Solved for you: the pilot fits and sees over the nose, the thrust line passes near the centre of mass, the gear carries it and clears the ground, hardpoints clear the gear and the canopy, wing roots sit in the hull, a 1.8 m figure walks up the ramp (cabin roles).
+What you get: parts body, canopy (with the cockpit tub, seat and console: the first-person view), wing, engine_N, gun, gear (gear_1..), and on cabin roles deck and ramp. Sockets: pilot_seat, hp_<size>_<n> (s1..s4), engine_<n> (thrust direction), gear_contact_<n>, nav_light_l/r/tail, dock, and ramp / door_ramp. The recipe stores how canopy, gear, turret and ramp move (motion).
+Nothing to a ship on a pad with a sibling, 4 calls:
+  art_asset {action:"design", name:"kite", archetype:"light_fighter", choices:{language:"sleek", hull:"needle"}, seed:3}
+  art_asset {action:"vary", name:"kite", keep:["language","hull"], count:1}
+  art_model {action:"create", name:"pad", style:"smooth", parts:[{type:"landing_pad", w:40}, {type:"model", model:"kite", at:[-9,0,0]}, {type:"model", model:"kite_v1", at:[9,0,0]}]}
+  art_model {action:"preview", name:"pad", renderer:"three", env:"noon", figure:true}
+Walkable roles: art_model {action:"walk_check", name} reports the bay and ramp; preview shots:["eye"] from inside. Edit parts by name (art_model update); a project with a 3D style re-skins the ship (project:"<name>").`;

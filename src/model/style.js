@@ -327,7 +327,7 @@ export const LENGTHS = {
   locker_wall: { w: 'n', h: 'n', d: 'n', y: 'n' },
   portal_arch: { w: 'n', h: 'n', chamfer: 'n', frame: 'n', d: 'n' },
   ship_wing: { ...AIRFOIL, root_x: 'n' }, ship_fin: { ...AIRFOIL, root_x: 'n' },
-  ship_gear: { h: 'n', r: 'n', ground: 'n', ship_len: 'n', foot_size: 'n', door_w: 'n', door_d: 'n' },
+  ship_gear: { h: 'n', r: 'n', ground: 'n', ship_len: 'n', foot_size: 'n', door_w: 'n', door_d: 'n', door_drop: 'v' },
   gear_set: { ground: 'n', ship_len: 'n', r: 'n', legs: 'vv', cg: 'n' },
   ship_engine: { r: 'n', len: 'n', nozzle_len: 'n', standoff: 'n' },
   ship_canopy: { len: 'n', w: 'n', h: 'n', frame: 'n', sill: 'n', tub_depth: 'n' },
@@ -374,7 +374,7 @@ export const NOT_LENGTH = {
   pillar: ['flat'], column: ['flat'],
   sweep: ['caps', 'closed', 'flat', 'segments_around', 'trim', 'twist', 'up', 'wrap', 'curve', 'smooth', 'smooth_profile', 'spline', 'arc_segments'],
   greeble: ['align', 'drop_lod', 'instanced', 'kinds', 'lod_drop'],
-  hull: ['caps', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'up'], // P1.4: preset shape words and fractions; inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
+  hull: ['caps', 'groove', 'interp', 'openings', 'patch', 'plate_texture', 'rings', 'section', 'sections', 'uv', 'inner', 'rim', 'panel_lines.texture', 'panel_lines.from', 'panel_lines.to', 'panel_lines.rings', 'panel_lines.seams', 'panel_lines.mirror', 'carve.mask', 'carve.texture', 'nose', 'tail', 'max_at', 'belly', 'nose_y', 'tail_y', 'plateau', 'up', 'shell_section'], // P1.4: preset shape words and fractions; inner / rim: textures; panel_lines from / to / rings / seams: fractions of the hull
   truss: ['axis', 'brace_texture', 'bracing', 'caps', 'frames', 'section', 'up'],
   beam: ['caps', 'up'],
   revolve: ['arc', 'inside', 'smooth', 'wrap', 'spline', 'arc_segments'], // spline: point indices / flag; arc_segments: a count
@@ -455,10 +455,10 @@ export const NOT_LENGTH = {
   // V1 ship parts: degrees, fractions of the chord / span, t/c ratios, counts, flags, role colours
   airfoil: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 's', 'c', 'crease', 'caps'],
   ship_wing: ['sweep', 'thickness', 'tip_thickness', 'section', 'camber', 'le_radius', 'te_radius', 'twist', 'tip_shape', 'dihedral', 'tip_angle', 'tip_band', 'tip_color', 'surfaces', 'hinge', 'hardpoints', 'nav_lights', '_mirror'],
-  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch'],
+  ship_gear: ['mass', 'foot', 'bay', 'retract', 'deployed', 'strut', 'piston', 'door', 'marking', 'bay_patch', 'hose'],
   gear_set: ['hull', 'layout', 'mass', 'foot', 'nose_foot', 'retract', 'deployed'],
-  ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare'],
-  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull'],
+  ship_engine: ['nacelle', 'intake', 'nozzle', 'mount', 'below', 'housing', 'cowl', 'trim', 'petals', 'detail', 'petal_flare', 'groove'],
+  ship_canopy: ['bars', 'hinge', 'cockpit', 'frame_color', 'glass_color', 'tub', 'seat', 'hull', 'fastener', 'seat_frame', 'stick'],
 };
 for (const [alias, base] of [['inset', 'box'], ['wall', 'box'], ['floor', 'box'], ['slab', 'box'], ['ledge', 'box'], ['corner', 'box'], ['tube', 'sweep'], ['cone', 'cylinder'], ['prism', 'cylinder'], ['god_ray', 'fog_card'], ['thruster', 'engine'], ['fin', 'wing'], ['rotary_cannon', 'turret'], ['ladder_cage', 'ladder'], ['ship_fin', 'ship_wing'], ...['airlock', 'bridge', 'engine_room', 'quarters', 'cargo_bay', 'hangar', 'med_bay', 'armoury'].map((k) => [k, 'room'])]) NOT_LENGTH[alias] = [...(NOT_LENGTH[alias] || []), ...NOT_LENGTH[base]];
 /** Is option `key` of part type `type` classified (length or not length)? */

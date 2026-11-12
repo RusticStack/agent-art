@@ -407,7 +407,7 @@ export function designModel(a) {
   const recipe = {
     id: A.id, version: A.version, engine: ENGINE_VERSION, language: R.ch.language, seed, choices: a.choices ? JSON.parse(JSON.stringify(a.choices)) : {},
     ...(palette ? { palette } : {}), ...(style ? { style: { project: style.project, revision: style.revision } } : {}),
-    resolved, ...(fit ? { fit } : {}), built: builtHash({ parts: F.parts, sockets }),
+    resolved, ...(fit ? { fit } : {}), ...(F.motion && Object.keys(F.motion).length ? { motion: F.motion } : {}), built: builtHash({ parts: F.parts, sockets }),
   };
   const def = {
     name: a.name, style: 'smooth', class: A.class, origin: 'bottom', parts: F.parts,

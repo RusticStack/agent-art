@@ -534,7 +534,15 @@ export function hull(a, ctx) {
   // inner skin (reversed, facing the interior) and rims round the openings (show the thickness)
   // inner skin: offset along the normal, clamped where the section gets thin (no folding at noses / tails)
   const cen = ts.map((t) => { const e = S.extentAt(t); return Math.max(0.01, Math.min(e.w, (e.top - e.bottom) / 2)); });
-  const inn = (i, j) => { const jj = j % nu, p = P[i][jj], n = N[i][jj], sh = Math.min(shell, cen[i] * 0.4); return [p[0] - n[0] * sh, p[1] - n[1] * sh, p[2] - n[2] * sh]; };
+  // shell_section:true (V2, opt-in; straight hulls) scales each ring about its section centre instead
+  // (a scaled convex outline cannot turn inside out at a small chamfer) and pulls the two end rings in
+  // along the length: an inner skin that cannot fold where a nose or tail tapers faster than its rings
+  const inSec = shell > 0 && a.shell_section === true && !S.bent;
+  const secK = inSec ? ts.map((t, i) => { const e = S.extentAt(t), sh = Math.min(shell, cen[i] * 0.4), hh = Math.max(1e-6, (e.top - e.bottom) / 2); return { kx: Math.max(0.2, 1 - sh / Math.max(1e-6, e.w)), ky: Math.max(0.2, 1 - sh / hh), cy: (e.top + e.bottom) / 2, dz: i === 0 ? sh : i === ts.length - 1 ? -sh : 0 }; }) : null;
+  const inn = !inSec ? (i, j) => { const jj = j % nu, p = P[i][jj], n = N[i][jj], sh = Math.min(shell, cen[i] * 0.4); return [p[0] - n[0] * sh, p[1] - n[1] * sh, p[2] - n[2] * sh]; } : (i, j) => {
+    const p = P[i][j % nu], k = secK[i];
+    return [p[0] * k.kx, k.cy + (p[1] - k.cy) * k.ky, p[2] + k.dz];
+  };
   // the outer quad (i, j) is emitted in [i,j],[i,j+1],[i+1,j+1],[i+1,j] order unless face() flips it to its normal
   const flipped = (i, j) => { const L = level[i][j], A = at(i, j, L), B = at(i, j + 1, L), C2 = at(i + 1, j + 1, L), D = at(i + 1, j, L); const g = add(cross(sub(B, A), sub(C2, A)), cross(sub(C2, A), sub(D, A))); return dot(g, fn[i][j]) < 0; };
   if (shell > 0) {
@@ -564,13 +572,38 @@ export function hull(a, ctx) {
       f.edge = true;
     };
     const hc = (i, j) => mul(add(add(P[i][j % nu], P[i][(j + 1) % nu]), add(P[i + 1][j % nu], P[i + 1][(j + 1) % nu])), 0.25);
+    const rims = [];
     for (let i = 0; i < nr - 1; i++) for (let j = 0; j < nu; j++) {
       if (hole[i][j]) continue;
       const L = level[i][j], jn = (j + 1) % nu, jp = (j - 1 + nu) % nu, fl = flipped(i, j);
-      if (hole[i][jn]) rim([i, j + 1], [i + 1, j + 1], L, hc(i, jn), fl);
-      if (hole[i][jp]) rim([i + 1, j], [i, j], L, hc(i, jp), fl);
-      if (i + 1 < nr - 1 && hole[i + 1][j]) rim([i + 1, j + 1], [i + 1, j], L, hc(i + 1, j), fl);
-      if (i > 0 && hole[i - 1][j]) rim([i, j], [i, j + 1], L, hc(i - 1, j), fl);
+      if (hole[i][jn]) rims.push([[i, j + 1], [i + 1, j + 1], L, hc(i, jn), fl]);
+      if (hole[i][jp]) rims.push([[i + 1, j], [i, j], L, hc(i, jp), fl]);
+      if (i + 1 < nr - 1 && hole[i + 1][j]) rims.push([[i + 1, j + 1], [i + 1, j], L, hc(i + 1, j), fl]);
+      if (i > 0 && hole[i - 1][j]) rims.push([[i, j], [i, j + 1], L, hc(i - 1, j), fl]);
+    }
+    if (!inSec) for (const r of rims) rim(...r);
+    else if (!PT) {
+      // shell_section: a rounded rim, three strips turning 45 deg each (bevelled, not a razor plate edge);
+      // its two middle lines stand a third of the wall into the opening, mitred where rims meet
+      const vk = ([i, j]) => `${i},${j % nu}`, push = new Map();
+      const strip = (r) => { const [A, B, L, , fl] = r; return fl ? [at(A[0], A[1], L), at(B[0], B[1], L), inn(B[0], B[1]), inn(A[0], A[1])] : [at(B[0], B[1], L), at(A[0], A[1], L), inn(A[0], A[1]), inn(B[0], B[1])]; };
+      const into = (r) => { const W = strip(r), gN = add(cross(sub(W[1], W[0]), sub(W[2], W[0])), cross(sub(W[2], W[0]), sub(W[3], W[0]))); if (len(gN) < 1e-12) return null; let n = norm(gN); if (dot(n, sub(r[3], mul(add(add(W[0], W[1]), add(W[2], W[3])), 0.25))) < 0) n = mul(n, -1); return n; };
+      for (const r of rims) { const n = into(r); if (!n) continue; for (const v of [r[0], r[1]]) push.set(vk(v), add(push.get(vk(v)) || [0, 0, 0], n)); }
+      for (const r of rims) {
+        const n = into(r);
+        if (!n) continue;
+        const [A, B, L, , fl] = r, ends = fl ? [A, B] : [B, A];
+        const line = (v, k) => { const o = at(v[0], v[1], L), w = inn(v[0], v[1]), d = len(sub(w, o)) / 3, pv = push.get(vk(v)), pn = pv && len(pv) > 1e-9 ? norm(pv) : n; return k === 0 ? o : k === 3 ? w : add(add(o, mul(sub(w, o), k / 3)), mul(pn, d)); };
+        for (let k = 0; k < 3; k++) {
+          const W = [line(ends[0], k), line(ends[1], k), line(ends[1], k + 1), line(ends[0], k + 1)];
+          const gN = add(cross(sub(W[1], W[0]), sub(W[2], W[0])), cross(sub(W[2], W[0]), sub(W[3], W[0])));
+          if (len(gN) < 1e-12) continue;
+          let sn = norm(gN);
+          if (dot(sn, n) < 0) sn = mul(sn, -1);
+          const f = m.face(rimT, W, sn, W.map((p) => [((p[0] + p[2]) * tsc) / rimT.width, (-p[1] * tsc) / rimT.height]), gN, 0);
+          f.edge = true;
+        }
+      }
     }
   }
   // end caps (tail t = 0, nose t = 1) where the section is open; a shelled hull also closes its
