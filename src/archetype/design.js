@@ -418,7 +418,8 @@ export function designModel(a) {
   const fit = a.fit && (a.fit.drop?.length || Object.keys(a.fit.paint || {}).length || a.fit.lod || Object.keys(a.fit.swap || {}).length) ? a.fit : null;
   if (fit) {
     const drop = new Set(fit.drop || []);
-    F.parts = F.parts.filter((p) => !drop.has(p.name));
+    // (a cutter goes with the part it cuts: a left-out part leaves no boolean aimed at nothing)
+    F.parts = F.parts.filter((p) => !drop.has(p.name) && !(p.boolean && drop.has(p.target)));
     for (const p of F.parts) { const r = fit.paint?.[p.name]; if (r) { p.color = F.colour(r); p.material = F.material(r); } }
   }
   const resolved = { slots: Object.fromEntries(Object.keys(A.slots).map((s) => [s, R.ch[s]])), params: Object.fromEntries(Object.entries(sol.P).map(([k, v]) => [k, r4(v)])), ...(Object.keys(subsResolved).length ? { subs: subsResolved } : {}) };

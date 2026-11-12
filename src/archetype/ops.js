@@ -184,7 +184,8 @@ export function archetypeOps(I) {
     const owners = [...new Set(crit.flatMap((c) => c.issues.filter((i) => i.measure?.kind === 'noise').flatMap((i) => i.parts || [])))];
     if (!owners.length) return null;
     const B = modelPartBounds(engine, def.name), size = (n) => (B[n] ? Math.max(...[0, 1, 2].map((k) => B[n].max[k] - B[n].min[k])) : Infinity);
-    const order = owners.filter((n) => def.parts.some((p) => p.name === n)).sort((a, b) => size(a) - size(b) || (a < b ? -1 : 1));
+    // (never a part another part cuts into: art_model remove would leave its cutter aimed at nothing)
+    const order = owners.filter((n) => def.parts.some((p) => p.name === n) && !def.parts.some((p) => p.boolean && p.target === n)).sort((a, b) => size(a) - size(b) || (a < b ? -1 : 1));
     for (let k = 1; k <= Math.min(4, order.length); k++) {
       const drop = new Set(order.slice(0, k));
       const res = judgeAll(engine, { ...def, parts: def.parts.filter((p) => !drop.has(p.name)) }, A.classes);
@@ -194,7 +195,9 @@ export function archetypeOps(I) {
   };
   /** Parts a fit may leave out, in order (small surface details only; never a form, a grip, a trigger, a screen). */
   // (A2: a weapon's moving bolt_carrier / bolt_handle / bolt_knob and a clamp are not details)
-  const DROPPABLE = [/bolt(?!_(carrier|handle|knob))|fastener/, /_key\d*(_|$)|^key/, /light|glow|(^|_)lamps?(_|\d|$)|led|^underbarrel_(lens|switch)$/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/];
+  const DROPPABLE = [/bolt(?!_(carrier|handle|knob))|fastener/, /_key\d*(_|$)|^key/, /light|glow|(^|_)lamps?(_|\d|$)|led|^underbarrel_(lens|switch)$/, /rib/, /latch/, /vent|slat|grille/, /label/, /cable/, /_core$/,
+    // (weapons, last: the selector, front sight post, accent stripes, layered side plates, coils, a bottom rail without an attachment)
+    /^(selector|front_sight|stripe_[lr]|plate_[lr]|coils)$/];
   const roleOf = (p) => (typeof p.color === 'string' && p.color.startsWith('@') ? p.color.slice(1) : null);
   /** One round of the fit: a new fit, or null when the design keeps every limit. */
   const fitRound = (def, ev, fit0, A) => {

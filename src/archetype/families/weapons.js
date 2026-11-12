@@ -24,7 +24,7 @@ function longConstraints(f) {
     { id: 'length_of_pull', kind: 'value', about: 'trigger to butt fits a shoulder (length of pull)', when: (ch) => ch.stock !== 'none' || ch.layout === 'bullpup', slots: ['stock', 'layout'], free: ['stock_len', 'grip_at', 'receiver_len'], min: f.lop?.[0] ?? 0.3, max: f.lop?.[1] ?? 0.38, unit: 'm', value: (D) => D.lop },
     { id: 'sight_line', kind: 'value', about: 'the sight line sits above the bore (height)', when: (ch) => ch.sight && ch.sight !== 'none', slots: ['sight', 'receiver'], free: ['receiver_h'], min: 0.03, max: 0.115, unit: 'm', value: (D) => D.anchors['sight.eye']?.[1] ?? D.deckY + 0.02 },
     { id: 'mag_clear', kind: 'clearance', about: 'the magazine clears the fingers of the grip hand', when: (ch) => ch.layout !== 'bullpup' && ch.layout !== 'grip_feed' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine', 'layout'], a: 'magazine.body', b: 'grip.fingers', min: 0.008, free: ['mag_gap', 'trigger_gap', 'mag_angle'] },
-    { id: 'palm_clear', kind: 'clearance', about: 'a bullpup magazine clears the heel of the grip hand', when: (ch) => ch.layout === 'bullpup' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine', 'layout'], a: 'magazine.body', b: 'grip.palm', min: 0.003, free: ['mag_gap', 'grip_angle'] },
+    { id: 'palm_clear', kind: 'clearance', about: 'a bullpup magazine clears the heel of the grip hand', when: (ch) => ch.layout === 'bullpup' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine', 'layout'], a: 'magazine.body', b: 'grip.palm', min: 0.0045, free: ['mag_gap', 'grip_angle'] },
     { id: 'mag_fit', kind: 'fit', about: 'the magazine top sits inside its well', when: (ch) => ch.layout !== 'grip_feed' && ch.magazine !== 'tube' && ch.magazine !== 'none', slots: ['magazine'], a: 'magazine.top', b: 'well.pocket', min: -0.0005, axes: [0, 1], free: ['mag_angle'] },
     { id: 'handguard_room', kind: 'value', about: 'the handguard is long enough to hold (length)', slots: ['barrel', 'handguard'], free: ['receiver_len', 'barrel_out', 'stock_len', 'length'], min: f.minHand ?? 0.07, unit: 'm', value: (D) => D.Lh },
     { id: 'support_reach', kind: 'value', about: 'the support hand sits ahead of the trigger hand (distance)', slots: ['handguard', 'underbarrel'], free: ['receiver_len', 'grip_at', 'barrel_out'], min: f.support?.[0] ?? 0.14, max: f.support?.[1] ?? 0.5, unit: 'm', value: (D) => D.support - D.zt },
@@ -59,7 +59,9 @@ function longParams(f) {
 
 /** A long-gun family from a short description. */
 function longFamily(f) {
+  // (feed first: the seed picks it before the magazine and the muzzle, whose options depend on it)
   const slots = {
+    feed: { decide: 'free', about: 'ammunition', options: pick(OPT.feed, f.feeds ?? ['ballistic', 'energy']) },
     receiver: { decide: 'required', about: 'receiver silhouette', options: pick(OPT.receiver, f.receivers ?? ['slab', 'stepped', 'sloped', 'split']) },
     stock: { decide: 'required', about: 'stock', options: pick(OPT.stock, f.stocks) },
     handguard: { decide: 'free', about: 'handguard', options: pick(OPT.handguard, f.handguards ?? ['shroud', 'railed', 'slim']) },
@@ -71,7 +73,6 @@ function longFamily(f) {
     grip: { decide: 'free', about: 'pistol grip', options: pick(OPT.grip, ['raked', 'upright', 'ergo']) },
     underbarrel: { decide: 'free', about: 'underbarrel attachment', optional: true, options: underOpts(f.unders) },
     ...(f.handle ? { handle: { decide: 'free', about: 'carry handle on the handguard', optional: true, options: { carry: 'carry handle' } } } : {}),
-    feed: { decide: 'free', about: 'ammunition', options: pick(OPT.feed, f.feeds ?? ['ballistic', 'energy']) },
   };
   // a slot with one option is no decision: dropped (its value is the family's fixed default), and option
   // relations naming a dropped slot go too
@@ -81,6 +82,9 @@ function longFamily(f) {
   return {
     id: f.id, version: 1, signature: true,
     about: f.about, class: 'fp_weapon', drive: 'length',
+    // a styled project's detail limit: calmer SEED picks (never your own): one shroud for a railed handguard,
+    // a solid stock, no underbarrel light or grip, a flash hider for a ported brake
+    calm: { handguard: { railed: 'shroud' }, stock: { skeletal: 'solid', folding: 'solid' }, underbarrel: { light: 'none', grip: 'none', angled: 'none' }, muzzle: { brake: 'flash', comp: 'flash' } },
     slots, params: longParams(f), constraints: longConstraints(f).map((c) => ({ ...c, slots: (c.slots || []).filter((x) => slots[x]) })),
     example: f.example,
     layout: (P, ch) => { const X = weaponLayout(P, { feed: f.feed, ...ch }, fam); X.fam_heavy = fam.heavy; return X; },
