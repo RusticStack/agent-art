@@ -78,6 +78,7 @@ export const PLACE_OPS = {
   /** build_place {name, force?, fills?:true, prefix?:"place"}: blueprint.plan -> parts (replaces the last build_place). */
   model_build_place(a) {
     const def = modelDefs(this).get(a.name);
+    if (!a.name) throw new Error('build_place needs name (the model whose blueprint has a plan, buildings or rooms)'); // K2
     if (!def) throw new Error(`no model "${a.name}": blueprint {name, blueprint:{units:"m", plan:{zones:[..], points:[..]}}} creates it (art_help {topic:"3d", section:"place"})`);
     const bp = def.blueprint;
     if (!bp || (!bp.plan && !hasArch(bp))) throw new Error(`model "${a.name}" has no plan, buildings or rooms: blueprint {name, blueprint:{units:"m", plan:{zones:[{id:"plaza", kind:"level", pts:[[x,z],..], h:0}]}}} first (buildings: art_help {topic:"3d", section:"building"}; rooms: section "interior")`);

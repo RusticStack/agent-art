@@ -51,7 +51,8 @@ import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer, withLook } from './preview3/options.js';
 import { withFxPreview, withFxTime } from './fx3d/preview.js';
-import { checkOpArgs } from './model/options.js';
+import { checkOpArgs, editDistance } from './model/options.js';
+import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, renderPlaceSoftware } from './placeview.js';
@@ -82,10 +83,17 @@ function storedModel(engine, name, action) {
   if (name && !models(engine).has(name)) { const e = variantEditError(name, (n) => models(engine).get(n), action); if (e) throw new Error(e); }
   return getModel(engine, name);
 }
+/** "Existing: a, b, ..": the names closest to the one asked for (edit distance) first, at most 12 (K2: a long workspace list cost tokens on every typo). */
+function existingList(names, want) {
+  if (!names.length) return 'Existing: (none)';
+  const w = String(want).toLowerCase(), score = (n) => editDistance(n.toLowerCase(), w);
+  const pick = names.length <= 12 ? names : names.map((n, i) => [score(n), i, n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, 12).map((x) => x[2]);
+  return `Existing: ${pick.join(', ')}${names.length > 12 ? ` (+${names.length - 12} more: art_model list)` : ''}`;
+}
 function getModel(engine, name) {
   if (!name) throw new Error('model "name" is required');
   const m = models(engine).get(name) ?? plantVariant(name, (n) => models(engine).get(n)); // <plant model>.v<k>: a reseeded variant (E4)
-  if (!m) throw new Error(`No model "${name}". Existing: ${[...models(engine).keys()].join(', ') || '(none)'}`);
+  if (!m) throw new Error(`No model "${name}". ${existingList([...models(engine).keys()], name)}`);
   return m;
 }
 function saveModel(engine, def, source, label) {
@@ -855,7 +863,7 @@ export const MODEL_OPS = {
       linkProjects(this, def);
       // G1: a smooth model joining a clean project (wear "none") gets the default atlas without grime or edge wear
       if (a0.unwrap === undefined && def.style === 'smooth' && projectOf(this, def)?.style.wear === 'none') def.unwrap = cleanUnwrap(def.unwrap);
-      styleNotes = normStyle(def);
+      styleNotes = [...normStyle(def), ...aliasParts(def)];
       def.created = Date.now();
       built = build(this, def);
       styleNotes.push(...(expandDef(def)._expanded?.notes ?? []));
@@ -920,7 +928,7 @@ export const MODEL_OPS = {
     let next = applyPatch(switching ? restyled(def, styleOf({ style: a.style }), (n) => models(this).get(n), nestNotes) : def, a);
     // a scene switched to smooth is a structure (tens of metres), not the default prop
     if (switching && isSmooth(next) && next.class === undefined && isScene(next)) { next.class = 'structure'; nestNotes.push('class set to "structure" (a scene is sized like a building, not a prop; set class to change it)'); }
-    const styleNotes = [...normStyle(next, { prev: def }), ...nestNotes];
+    const styleNotes = [...normStyle(next, { prev: def }), ...aliasParts(next), ...nestNotes];
     const built = build(this, next);
     styleNotes.push(...(expandDef(next)._expanded?.notes ?? []));
     if (isSmooth(next) && !built.scene) styleNotes.push(...markerLengthNotes(built.markers, built.mesh, UNITS_PER_METRE));

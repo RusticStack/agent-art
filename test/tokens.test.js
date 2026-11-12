@@ -27,7 +27,7 @@ test('help sections: the default reply is the core + an index; sections on reque
   assert.match(two, /^RENDER COST/);
   assert.match(two, /\nSKINNING/);
   assert.equal(helpText({ topic: '3d', section: ['render-cost', 'skinning'] }), two, 'array form');
-  assert.throws(() => helpText({ topic: '3d', section: 'nope' }), /Unknown section nope of topic "3d"\. Sections: parts, /);
+  assert.throws(() => helpText({ topic: '3d', section: 'nope' }), /Unknown section nope of topic "3d"\. Sections: basics, parts, /);
   assert.equal(helpText({ topic: 'workflow' }), TOPICS.workflow, 'short topics are unchanged');
   assert.equal(helpText({ topic: 'workflow', section: 'x' }), TOPICS.workflow, 'section is ignored on unsectioned topics');
 });

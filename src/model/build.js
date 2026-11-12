@@ -32,7 +32,7 @@ import { wrapMesh, wrapFrame } from '../arch/wrap.js';
  * world UV / CTM / overlays) so the top level bakes them with all neighbours in place.
  */
 export function buildModel(def0, ctx) {
-  if (!def0 || !Array.isArray(def0.parts) || !def0.parts.length) throw new Error('model needs parts: [{type:"wall", ...}, ...]');
+  if (!def0 || !Array.isArray(def0.parts) || !def0.parts.length) throw new Error('model needs parts: [{type:"wall", ...}, ...] (or draw first: blueprint {name, blueprint:{units:"m", views}} creates the model; art_help {topic:"3d"})');
   // assemblies (ship parts, rooms, kit pieces) and on_hull placements expand to plain parts first
   // (smooth: metres -> internal units, fixed 32 per metre)
   let def = bindFxSockets(expandDef(def0)); // T2 (F2): fx parts bound to a socket by name
