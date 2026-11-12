@@ -907,7 +907,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class'] },
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review'] }, // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all'] },
   model_skin: { stored: ['skin'] },
