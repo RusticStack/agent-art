@@ -115,7 +115,7 @@ export const BLUEPRINT_OPS = {
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : bp.figure ? `figure {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
+      return { ...out, next: `look at the sheet; then ${nextBuild}` }; // X1: the builder for the route (build_hull for masses drawn in top + side)
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
@@ -164,5 +164,9 @@ function sheetReply(engine, name, bp, a) {
 function buildStep(bp, name) {
   if (bp.plan || bp.buildings || bp.rooms) return `build_place {name:"${name}"} builds the place`;
   if (bp.figure) return `figure {name:"${name}"} builds the body, skeleton and skin`;
+  // X1: a path drawn with the same id in the top and side views is a mass (the ship route): build_hull, not build_layers
+  const ids = (v) => new Set(((bp.views ?? {})[v]?.paths ?? []).map((p) => p && p.id).filter(Boolean));
+  const top = ids('top'), hull = [...ids('side')].filter((id) => top.has(id));
+  if (hull.length) return `create {name:"${name}", style:"smooth", overwrite:true, parts:[{type:"build_hull", id:"${hull[0]}", path:${hull.length > 1 ? JSON.stringify(hull.slice(0, 6)) : `"${hull[0]}"`}, layers:true}]} builds the mass${hull.length > 1 ? 'es' : ''} drawn in the top and side views (${hull.slice(0, 6).join(', ')}) and lays the other paths on the skin; then compare {name:"${name}"}. Plate-only parts: build_layers {name:"${name}", view:"side"}`;
   return `build_layers {name:"${name}", view:"side"} builds plates (a build_hull part builds volumes from the top + side paths); linework {name} adds the line paths`;
 }

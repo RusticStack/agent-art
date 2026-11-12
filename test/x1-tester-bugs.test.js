@@ -114,3 +114,37 @@ test('X1 #5: part material {color, emissive} is accepted; a blueprint role with 
   const m = buildModel(modelDefs(E).get('orb3'), ctx()).mesh;
   assert.ok([...m.groups.values()].some((g) => /kit_glow_33ccff/.test(g.tex.key) && g.tex.emissive), [...m.groups.values()].map((g) => g.tex.key).join(', '));
 });
+
+test('X1 #6: strip lights are area lights, bulb:false drops the fixture, haze cards do not grow size_m', () => {
+  const room = (extra) => ({ units: 'm', rooms: { r: { pts: sq(0, 0, 1.4, 4), h: 2.2, lights: [{ kind: 'strip', path: [[0.7, 0.3], [0.7, 3.7]] }, { kind: 'point', at: [0.7, 2], bulb: false }], ...extra } } });
+  E.run('model_blueprint', { name: 'lit', blueprint: room({}), sheet: false });
+  const a = E.run('model_build_place', { name: 'lit' });
+  const parts = modelDefs(E).get('lit').parts;
+  assert.ok(parts.some((p) => p.type === 'light' && p.kind === 'area' && /light0_0$/.test(p.id) && p.size[0] > 3), 'the strip is one long area light');
+  assert.ok(!parts.some((p) => /light1_lamp/.test(p.id ?? '')) && parts.some((p) => p.type === 'light' && /light1$/.test(p.id)), 'bulb:false: the light without its bulb');
+  E.run('model_blueprint', { name: 'lit', blueprint: room({ atmosphere: { haze: { fill: true }, shafts: true } }), sheet: false });
+  const b = E.run('model_build_place', { name: 'lit' });
+  assert.deepEqual(b.size_m, a.size_m, `haze cards leave the size alone: ${JSON.stringify(b.size_m)} vs ${JSON.stringify(a.size_m)}`);
+  const info = E.run('model_info', { name: 'lit' });
+  assert.ok(info.size_with_fx_m && info.size_with_fx_m[0] > info.size_m[0], JSON.stringify(info.size_with_fx_m));
+});
+
+test('X1 #8: compare a blueprint with stamp entries (used to fail "side undefined must be a list of [u,v] points")', () => {
+  const bp = { units: 'm', views: { side: { paths: [{ id: 'body', pts: sq(0, 0, 0.6, 0.12), depth: 0.05 },
+    { stamp: 'bolt', at: [0.1, 0.06], depth: [0.025, 0.03], repeat: { n: 4, step: [0.12, 0] }, id_prefix: 'b' }] } } };
+  E.run('model_blueprint', { name: 'stamped', blueprint: bp, sheet: false });
+  E.run('model_build_layers', { name: 'stamped' });
+  const r = E.run('model_compare', { name: 'stamped' });
+  assert.ok(r.views[0].iou > 0.9, JSON.stringify(r.views[0]).slice(0, 300));
+});
+
+test('X1 #14a: create overwrite:true keeps the stored blueprint; the blueprint reply names build_hull on the ship route', () => {
+  const bp = { units: 'm', views: { top: { paths: [{ id: 'body', pts: [[-2, -0.4], [2, -0.2], [2, 0.2], [-2, 0.4]], depth: [0, 0.6] }] }, side: { paths: [{ id: 'body', pts: [[-2, 0], [2, 0], [2, 0.3], [-2, 0.6]], depth: [-0.4, 0.4] }] } } };
+  const r0 = E.run('model_blueprint', { name: 'craft', blueprint: bp, sheet: false });
+  assert.match(r0.next, /create \{name:"craft", style:"smooth", overwrite:true, parts:\[\{type:"build_hull", id:"body", path:"body", layers:true\}\]\}/);
+  const r = E.run('model_create', { name: 'craft', style: 'smooth', overwrite: true, parts: [{ type: 'build_hull', id: 'body', path: 'body' }] });
+  assert.ok(r.triangles >= 12 && modelDefs(E).get('craft').blueprint, `built from the kept blueprint: ${JSON.stringify(r).slice(0, 400)}`);
+  assert.match(JSON.stringify(r), /kept the stored blueprint/);
+  const w = E.run('model_blueprint', { name: 'gun', blueprint: { units: 'm', views: { side: { paths: [{ id: 'frame', pts: sq(0, 0, 0.5, 0.1), depth: 0.05 }] } } }, sheet: false });
+  assert.match(w.next, /^build_layers/, `a side-only drawing still goes to build_layers: ${w.next}`);
+});

@@ -20,8 +20,9 @@ export function lightParts(L, o) {
     const id = `${pid}_light${j}`, p0 = Ld.at ?? Ld.path?.[0] ?? [0, 0], ly = fin(Ld.y) ? y + Ld.y : ceilAt(p0);
     if (kind === 'strip') {
       const path = Ld.path ?? [Ld.at, Ld.at], sw = Ld.w ?? 0.08;
-      parts.push({ type: 'plate', plane: 'xz', id: `${id}_strip`, points: strokeLine(path, sw).map((p) => p.map(r4)), t: 0.02, grow: 'in', at: [0, r4(ly), 0], ...lamp });
-      if (Ld.as === 'area') { // T1: one long area light per strip segment (the whole strip emits, not points along it)
+      if (Ld.bulb !== false) parts.push({ type: 'plate', plane: 'xz', id: `${id}_strip`, points: strokeLine(path, sw).map((p) => p.map(r4)), t: 0.02, grow: 'in', at: [0, r4(ly), 0], ...lamp });
+      // T1: one long area light per strip segment (the whole strip emits); X1: the default (as:"points" = point lights along it)
+      if ((Ld.as ?? 'area') === 'area') {
         for (let i = 0; i + 1 < path.length; i++) {
           const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
           if (len < 1e-3) continue;
@@ -35,7 +36,7 @@ export function lightParts(L, o) {
     } else {
       const [sx, sz] = [].concat(Ld.size ?? (kind === 'panel' ? 0.6 : 0.16)).concat(Ld.size?.[1] ?? Ld.size ?? (kind === 'panel' ? 0.6 : 0.16));
       const p = Ld.at;
-      if (kind === 'panel') parts.push({ type: 'plate', plane: 'xz', id: `${id}_lamp`, points: [[-sx / 2, -sz / 2], [sx / 2, -sz / 2], [sx / 2, sz / 2], [-sx / 2, sz / 2]].map(([a, c]) => [r4(p[0] + a), r4(p[1] + c)]), t: 0.02, grow: 'in', at: [0, r4(ly), 0], chamfer: 0.004, ...lamp });
+      if (Ld.bulb === false) { /* X1: bulb:false = the light only, no fixture */ } else if (kind === 'panel') parts.push({ type: 'plate', plane: 'xz', id: `${id}_lamp`, points: [[-sx / 2, -sz / 2], [sx / 2, -sz / 2], [sx / 2, sz / 2], [-sx / 2, sz / 2]].map(([a, c]) => [r4(p[0] + a), r4(p[1] + c)]), t: 0.02, grow: 'in', at: [0, r4(ly), 0], chamfer: 0.004, ...lamp });
       else parts.push({ type: 'cylinder', id: `${id}_lamp`, r: r4(sx / 2), h: 0.06, segments: 12, at: [r4(p[0]), r4(ly - 0.03), r4(p[1])], ...lamp });
       const lk = kind === 'panel' ? 'area' : kind === 'spot' ? 'spot' : 'point';
       parts.push({ type: 'light', id, kind: lk, color: col, intensity: inten, range: Ld.range ?? Math.max(4, h * 2), at: [r4(p[0]), r4(ly - 0.05), r4(p[1])], ...(lk === 'area' ? { size: [r4(sx), r4(sz)], dir: [0, -1, 0] } : lk === 'spot' ? { dir: [0, -1, 0], cone: Ld.cone ?? 40 } : {}) });

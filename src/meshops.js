@@ -20,6 +20,7 @@ import { encodePNG, decodePNG } from './png.js';
 import { compareView, projectMesh, row as cmpRow } from './model/compare.js';
 import { meshTris3, featureSegs, orthoEdgeScore, edgeHint, perspectiveFit, dilate } from './model/compare2.js';
 import { loadBlueprint, VIEW_NAMES as CMP_VIEWS } from './model/bpread.js';
+import { expandStamps } from './model/stamps.js';
 import { comparePlace } from './place/ops.js';
 import { compareArch, ARCH_VIEWS } from './arch/drawcheck.js';
 import { packImages } from './sheet.js';
@@ -368,6 +369,7 @@ export function meshOpsFor(api) {
       const views = Array.isArray(a.views) && a.views.length ? a.views : images ? Object.keys(images) : CMP_VIEWS.filter((v) => bp.views && bp.views[v]);
       const size = Math.max(64, Math.min(1024, Math.round(Number(a.size ?? 480)) || 480));
       const res = [];
+      let bpx = null;
       for (const v of views) {
         if (!CMP_VIEWS.includes(v)) throw new Error(`compare views are side, top and front; got ${JSON.stringify(v)}`);
         let ref;
@@ -378,7 +380,7 @@ export function meshOpsFor(api) {
           if (!/\.png$/i.test(fp)) throw new Error(`compare image must be a PNG (got ${path.basename(fp)}): convert it first`);
           if (!fs.existsSync(fp)) throw new Error(`compare image not found: ${fp}`);
           ref = { image: decodePNG(fs.readFileSync(fp)) };
-        } else ref = { bp };
+        } else ref = { bp: bpx ?? (bpx = expandStamps(bp).bp) }; // X1: stamps are paths too (they used to fail as "side undefined")
         if (images && a.fit === 'box') ref.fit = 'box';
         const r = compareView(v, projectMesh(built.mesh, v, k, shift), ref, { size });
         // V3d: inner-edge agreement (model creases vs the drawn lines / the photo's strong edges), painted on the overlay

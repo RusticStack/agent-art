@@ -316,11 +316,25 @@ function partsBrief(s, name) {
   const heaviest = [...s.parts].sort((x, y) => (y.triangles || 0) - (x.triangles || 0)).slice(0, 5);
   return { ...s, parts: { count: s.parts.length, types, heaviest, all: `art_model info {name:"${name}"}` } };
 }
+const FX_CARDS = new Set(['fog_card', 'god_ray']);
+/** Bounds without the faces of fx cards (fog_card, god_ray): null when there are none, or nothing else. */
+function solidBounds(mesh, def) {
+  const parts = def.parts || [], isFx = (pi) => pi !== undefined && FX_CARDS.has(parts[pi]?.type);
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  let skipped = false, any = false;
+  const take = (g, v) => { for (let q = 0; q < 3; q++) { const x = g.pos[v * 3 + q]; if (x < min[q]) min[q] = x; if (x > max[q]) max[q] = x; } any = true; };
+  for (const g of mesh.groups.values()) {
+    if (!g.faces || !g.faces.length) { for (let v = 0; v < g.pos.length / 3; v++) take(g, v); continue; }
+    for (const f of g.faces) { if (isFx(f.pi)) { skipped = true; continue; } for (let v = f.v; v < f.v + f.vc; v++) take(g, v); }
+  }
+  return skipped && any ? { min, max } : null;
+}
 function summary(def, built, engine = null, { positions = false } = {}) {
   const stored = def;
   def = expandDef(def);
   const { mesh, parts, origin } = built;
-  const b = mesh.bounds(), scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
+  // X1: haze and light-shaft cards (additive fx) do not count toward the reported size; size_with_fx_m keeps it
+  const bAll = mesh.bounds(), bSolid = solidBounds(mesh, def), b = bSolid ?? bAll, scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
   const size = b.max.map((v, i) => v - b.min[i]);
   const groups = [...mesh.groups.values()];
   const tris = mesh.triangles;
@@ -353,7 +367,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
-    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), ...(bSolid ? { size_with_fx_m: bAll.max.map((v, i) => r6(toMetres(def, v - bAll.min[i]))) } : {}), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget
@@ -861,10 +875,13 @@ export const MODEL_OPS = {
         : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
       for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      // X1: overwrite keeps the stored blueprint unless a new one is given (build_hull parts read it)
+      const old = a.overwrite && a.blueprint === undefined ? models(this).get(a.name) : null;
+      if (old && old.blueprint !== undefined && def.blueprint === undefined) def.blueprint = old.blueprint;
       linkProjects(this, def);
       // G1: a smooth model joining a clean project (wear "none") gets the default atlas without grime or edge wear
       if (a0.unwrap === undefined && def.style === 'smooth' && projectOf(this, def)?.style.wear === 'none') def.unwrap = cleanUnwrap(def.unwrap);
-      styleNotes = [...normStyle(def), ...aliasParts(def)];
+      styleNotes = [...normStyle(def), ...aliasParts(def), ...(old && old.blueprint !== undefined && def.blueprint === old.blueprint ? ['overwrite: kept the stored blueprint (pass blueprint to replace it)'] : [])];
       def.created = Date.now();
       built = build(this, def);
       styleNotes.push(...(expandDef(def)._expanded?.notes ?? []));
