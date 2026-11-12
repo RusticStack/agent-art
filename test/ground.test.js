@@ -258,8 +258,7 @@ test('G1 project style: the terrace re-skins in clean_frontier and corporate_orb
   const mats = {};
   for (const preset of ['clean_frontier', 'corporate_orbital']) {
     await e.run('project_create', { name: `p_${preset}`, style: preset });
-    // the E2 platform's default accent (a lip line) alone is over corporate_orbital's accent range: this terrace asks for the base colour there
-    const styled = { ...create, parts: create.parts.map((q) => (q.type === 'platform' ? { ...q, accent: '@base' } : q)) };
+    const styled = create;
     const c = await e.run('model_create', { ...styled, name: `tz_${preset}`, project: `p_${preset}`, unwrap: false });
     mats[preset] = c.materials;
     assert.equal(c.triangles, plain.triangles, `${preset}: same shapes`);

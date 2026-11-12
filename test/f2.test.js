@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Engine } from '../src/engine.js';
+import { helpText } from '../src/docs.js';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-f2-'));
@@ -92,4 +93,30 @@ test('F2.3 the headless preview bundle has no node-material chunk and stays insi
   assert.ok(raw < budget && raw < 1000, `preview bundle ${raw.toFixed(1)} kB, budget ${budget.toFixed(1)}`);
   // the stub is what the alias points at, and it says why it is not there
   assert.match(fs.readFileSync(path.join(REPO, 'web/preview/no-nodes.js'), 'utf8'), /not part of the headless preview bundle/);
+});
+
+// ---------- item 5: a styled terrace fits the materials budget without a workaround ----------
+test('F2.5 a ground part\'s plain strip takes the paving strip material of its colour: the styled terrace is inside the budget of 12, and a wall is not touched', () => {
+  const t = helpText({ topic: '3d', section: 'ground' });
+  const lines = t.split('\n'), i = lines.findIndex((l) => l.startsWith('{"action":"create"')), j = lines.findIndex((l) => l.startsWith('{"action":"preview"'));
+  const create = JSON.parse(lines.slice(i, j).join('\n'));
+  assert.ok(!create.parts.some((p) => p.accent === '@base'), 'the help example carries no accent workaround');
+  const e = new Engine({ home: tmp() });
+  for (const preset of ['clean_frontier', 'corporate_orbital']) {
+    e.run('project_create', { name: `p_${preset}`, style: preset });
+    const c = e.run('model_create', { ...create, name: `tz_${preset}`, project: `p_${preset}`, unwrap: false });
+    assert.ok(c.materials.length <= 12, `${preset}: ${c.materials.length} materials ${c.materials.join(' ')}`);
+    const cr = e.run('asset_critique', { name: `tz_${preset}` });
+    assert.ok(!(cr.issues || []).some((x) => x.id === 'style' && x.measure?.kind === 'materials'), `${preset}: no materials finding`);
+    // a ground part never keeps a plain material next to the paving strip of the same colour
+    for (const m of c.materials) if (/_pave$/.test(m)) assert.ok(!c.materials.includes(m.replace(/_pave$/, '')), `${preset}: ${m} has a plain twin`);
+  }
+  // a non-ground part of the same colour keeps its plain material (no polygon offset on a wall)
+  const r = e.run('model_create', { name: 'tz_wall', style: 'smooth', class: 'structure', overwrite: true, unwrap: false, parts: [
+    { type: 'paving', shape: 'rounded_rect', w: 6, d: 6, line: '#6b727b', band: '#3b4048' },
+    { type: 'platform', shape: 'rounded_rect', w: 6, d: 6, edge_color: '#6b727b' },
+    { type: 'box', w: 1, h: 3, d: 1, at: [4, 0, 0], texture: '#6b727b' },
+  ] });
+  assert.ok(r.materials.includes('color__6b727b') && r.materials.includes('color__6b727b_pave'), r.materials.join(' '));
+  assert.equal(r.materials.filter((m) => /6b727b/.test(m)).length, 2, 'the platform edge shares the strip, the box keeps its own');
 });
