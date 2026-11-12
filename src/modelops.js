@@ -49,6 +49,7 @@ EXPAND_HOOKS.push(preExpand); // G1: a model in a styled project expands as its 
 import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer, withLook } from './preview3/options.js';
+import { withFxPreview, withFxTime } from './fx3d/preview.js';
 import { checkOpArgs } from './model/options.js';
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
@@ -1186,8 +1187,8 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a0, source) {
-    const a = withLook(a0);   // look:"hangar" = env:{preset:"hangar"} (a presentation look)
-    const def = freshDef(this, getModel(this, a.name), source);
+    const a = withFxPreview(withLook(a0));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const def = withFxTime(freshDef(this, getModel(this, a.name), source), a.fx_time);
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
     if (a.env !== undefined && a.env !== null) return { model: def.name, ...softwareEnvPreview(this, def, a, previewImage, envList(a.env)) };   // env (E6) on the software preview: its nearest mood, with a note

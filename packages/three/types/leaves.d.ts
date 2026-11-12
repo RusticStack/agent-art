@@ -38,6 +38,17 @@ export type LeavesOptions = {
      * World height they land on. Default the lowest point under root.
      */
     ground?: number | undefined;
+    /**
+     * F1: no crowns under root (or kind asks for none of them)? Particles start in this box (world metres) instead.
+     */
+    volume?: {
+        min: number[];
+        max: number[];
+    } | undefined;
+    /**
+     * F1: '#rrggbb' for volume particles (default petal pink / leaf green).
+     */
+    color?: string | undefined;
 };
 export type LeavesControl = {
     /**
