@@ -101,7 +101,7 @@ function longLayout(P0, ch, fam) {
   const yWb = yL0 - Hw;
   const ins = nomag || tube ? 0 : gfeed ? 0.5 * gl : Math.min(0.028, Hl + Hw - 0.006);
   let zm;
-  if (bull) zm = zg - gd / 2 - 0.02 - P0.mag_gap - md / 2;
+  if (bull) zm = zg - gd / 2 - 0.024 - P0.mag_gap - md / 2; // (4 mm more than the layout's palm margin: the built grip flares)
   else if (gfeed) zm = zg;
   else zm = zt + 0.032 + P0.mag_gap + md / 2;
   const ma = gfeed ? -ga : mag === 'curved' ? 4 : P0.mag_angle;
@@ -185,8 +185,10 @@ function pistolLayout(P0, ch, fam) {
   const crown = clamp(0.03 * L, 0.004, 0.008), Lsl = L - crown;
   const sB = 0.42 * Hs, yU0 = -sB, yU1 = Hs - sB, yL0 = yU0 - Hf;
   const md = energy ? 0.03 : fam.magDepth, mw = clamp(0.66 * Ws, 0.016, 0.022);
-  const gl = P0.grip_len, ga = ch.grip === 'upright' ? P0.grip_angle * 0.6 : P0.grip_angle;
-  const gw = mw + 0.011, gd = md + 0.014;
+  // (the line's grip: a slab line stands it up, a swept or slim line rakes it, a frame line thickens it)
+  const form = formOf(ch), gk = { slab: 0.75, swept: 1.15, frame: 0.6, slim: 1.25 }[form] ?? 1;
+  const gl = P0.grip_len, ga = (ch.grip === 'upright' ? P0.grip_angle * 0.6 : P0.grip_angle) * gk;
+  const gw = mw + 0.011 + (form === 'frame' ? 0.003 : 0), gd = md + 0.014 + (form === 'frame' ? 0.004 : form === 'slim' ? -0.001 : 0);
   const zg = Lsl * (0.16 + 0.12 * P0.grip_at);
   const joinGap = joinGapFor(lang, [gw, gd]);
   const zt = zg + gd / 2 + P0.trigger_gap, th = 0.02;
@@ -442,7 +444,7 @@ function longBuild(F, P0, ch, D, fam) {
     let n = 0, rb = 0;
     while (n < 6 && zc + n * 0.016 + len < D.tip - 0.012 && (n === 0 || (Math.abs(rOf(n) - rb) < 0.0006 && minOf(n) > rb - 0.0006))) { rb = Math.max(rb, rOf(n)); n++; }
     const r = Math.max(bar.r_tip * 1.75, rb + 0.004);
-    if (n >= 2) F.collar('coils', { at: [0, 0, zc], r, len, r_in: rb - 0.0004, kind: 'light', tier: 'medium', array: { count: n, step: [0, 0, 0.016] } });
+    if (n >= 2) F.collar('coils', { at: [0, 0, zc], r, len, r_in: rb + 0.0002, kind: 'light', tier: 'medium', array: { count: n, step: [0, 0, 0.016] } });
   }
   // ---- shotgun: tube magazine under the barrel, the pump around it, a clamp at the front
   if (D.tube) {
@@ -611,20 +613,15 @@ function longBuild(F, P0, ch, D, fam) {
   if (D.mframe) moves.push({ part: 'magazine', move: 'slide', axis: D.mframe.a, travel: R5(D.ins + 0.02), about: 'drops out along the magazine socket look', parts: 'magazine_*' });
   // ---- furniture into its hosts (applied in weaponFinish): the receiver is one form with its rails,
   // plates, pins and grip; the handguard with its rails, sight post and handle; the stock with its pad
-  // (a top rail fuses on a chamfered section only: a rounded deck is narrower than the rail's base)
-  const railFuse = lang.section.kind === 'chamfer';
-  if (railFuse) seat(F, 'rail_top', [0, -1, 0]);
+  // (the top rail stays its own part: a union on the deck's eased edges is not reliably closed)
   seat(F, 'rail_bottom', [0, 1, 0]);
   seat(F, 'plate_r', [-1, 0, 0]); seat(F, 'plate_l', [1, 0, 0]);
-  // (a split receiver's rail rides on its top cover and opens with it)
-  if (railFuse) fuse(F, ch.receiver === 'split' ? 'cover' : 'upper', 'rail_top');
   fuse(F, 'upper', 'plate_l', 'plate_r');
   fuse(F, 'lower', 'latch_mag', 'fastener_pin');
   fuse(F, F.parts.some((p) => p.name === 'handguard') ? 'handguard' : 'upper', 'rail_bottom', 'front_sight', 'handle');
   if (D.bull) fuse(F, 'upper', 'butt');
   // (a folding stock is a swept frame: its pad stays its own part, a union with a sweep leaves razor seams)
   fuse(F, 'stock', ...(D.stock === 'folding' ? [] : ['butt']), 'cheek');
-  fuse(F, 'barrel', 'coils');
   fuse(F, 'tube', 'clamp');
   fuse(F, 'bolt_handle', 'bolt_knob');
   F.rig = { handling: 'long', grips: { grip_main: 'grip_r', grip_support: 'grip_l', stock: 'stock_shoulder', muzzle: 'muzzle', optic: 'sight', mag: 'magazine' }, moves };
@@ -820,8 +817,6 @@ function pistolBuild(F, P0, ch, D, fam) {
   F.socket('magazine', D.mframe.floor, D.mframe.a, undefined, { up: D.mframe.up });
   moves.push({ part: 'magazine', move: 'slide', axis: D.mframe.a, travel: R5(D.ins + 0.02), about: 'drops out of the grip along the magazine socket look', parts: 'magazine_*' });
   fuse(F, 'slide', 'front_sight');
-  seat(F, 'rail_bottom', [0, 1, 0]);
-  fuse(F, 'frame', 'rail_bottom');
   F.rig = { handling: 'pistol', grips: { grip_main: 'grip_r', grip_support: 'grip_l', muzzle: 'muzzle', optic: 'sight', mag: 'magazine' }, moves };
   void fam;
 }
@@ -852,13 +847,11 @@ export function weaponFinish(F, P0, ch, D) {
       if (fl) for (const face of ['left', 'right']) F.plate(`stripe_${face === 'right' ? 'r' : 'l'}`, { face, c: [face === 'right' ? fl.x : -fl.x, fl.y1 - 0.003, (z0 + z1) / 2], size: [z1 - z0, 0.0028], t: 0.0012, kind: 'control', tier: 'small', range: [z0, z1] });
     }
   }
-  // one physical form, one part: the furniture fuses into its hosts, every attachment into its own body
+  // one physical form, one part: the furniture fuses into its hosts (the attachments stay as their own
+  // archetypes build them: a union of a bipod's legs or a muzzle's bore leaves razor seams; the style check
+  // counts their parts as the gun's working parts)
   seat(F, 'stripe_r', [-1, 0, 0]); seat(F, 'stripe_l', [1, 0, 0]);
   fuse(F, D.pistol ? 'slide' : 'upper', 'stripe_l', 'stripe_r');
-  for (const pre of ['underbarrel']) {
-    const own = F.parts.filter((p) => p.name.startsWith(`${pre}_`) && !p.boolean && !/lens|glass/.test(p.name));
-    if (own.length > 1) fuse(F, own[0].name, ...own.slice(1).map((p) => p.name));
-  }
   applyFuses(F);
 }
 

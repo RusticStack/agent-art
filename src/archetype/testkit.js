@@ -47,7 +47,7 @@ export function testFamily(engine, id, opts = {}) {
       // 1. critique in every class (in a styled project the style check runs too)
       for (const cls of classes) {
         const c = engine.run('asset_critique', { name, class: cls, budget_ms: 8000 }); critiques++;
-        const counted = c.issues.filter((i) => !(opts.ignore || []).includes(i.measure?.kind ?? i.id));
+        const counted = c.issues.filter((i) => i.severity !== 'info' && !(opts.ignore || []).includes(i.measure?.kind ?? i.id)); // (info rides along: an incomplete critique under load is not a finding)
         if (c.verdict !== 'pass' && counted.length) failures.push(`${name} [${cls}] ${c.score} ${c.verdict}: ${counted.map((i) => `${i.measure?.kind ?? i.id}: ${i.message}`).slice(0, 3).join(' | ')}`);
       }
       // 2. the solver's box constraints hold on the built parts

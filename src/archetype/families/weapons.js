@@ -65,7 +65,7 @@ function longFamily(f) {
     receiver: { decide: 'required', about: 'receiver silhouette', options: pick(OPT.receiver, f.receivers ?? ['slab', 'stepped', 'sloped', 'split']) },
     stock: { decide: 'required', about: 'stock', options: pick(OPT.stock, f.stocks) },
     handguard: { decide: 'free', about: 'handguard', options: pick(OPT.handguard, f.handguards ?? ['shroud', 'railed', 'slim']) },
-    layout: { decide: 'free', about: 'where the magazine sits', options: Object.fromEntries((f.layouts ?? ['conventional', 'bullpup']).map((k) => [k, k === 'bullpup' ? { about: OPT.layout[k], excludes: { stock: f.stocks.filter((s) => s !== 'none' && s !== f.stocks[0]) } } : OPT.layout[k]])) },
+    layout: { decide: 'free', about: 'where the magazine sits', options: Object.fromEntries((f.layouts ?? ['conventional', 'bullpup']).map((k) => [k, k === 'bullpup' ? { about: OPT.layout[k], excludes: { stock: f.stocks.filter((s) => s !== 'none' && s !== f.stocks[0]) } } : k === 'grip_feed' ? { about: OPT.layout[k], needs: { feed: ['ballistic'] } } : OPT.layout[k]])) },
     magazine: { decide: 'free', about: 'magazine', ...(f.magOptional ? { optional: true } : {}), options: magOpts(f.mags) },
     sight: { decide: 'required', about: 'sight', optional: f.sightOptional !== false, options: sightOpts(f.sights) },
     muzzle: { decide: 'free', about: 'muzzle device', optional: true, options: muzzleOpts(f.muzzles) },
