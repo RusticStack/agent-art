@@ -272,6 +272,27 @@ Known gaps:
 - Traffic moves on circles round the place; it does not avoid structures.
 - No integrated or mobile GPU measured.
 
+## Interiors
+
+`@rusticstack/agent-art-three/interior` (separate, not in the index or the viewers) makes the room exports live:
+
+```js
+import { createInterior } from '@rusticstack/agent-art-three/interior';
+const inside = createInterior(scene, { root: gltf.scene, tier: 'medium', volumes: true, groups: [{ match: /shutter/, axis: 'x', angle: -80 }] });
+inside.open(/door/, 1);            // every door leaf opens (eased in update)
+// each frame
+inside.update(camera, dt);         // the fog of the room the camera stands in; movers ease to their targets
+inside.dispose();                  // lights and haze boxes removed, scene fog and movers put back
+```
+
+- Area lights: `light_<n>` nodes with `extras.light.type` "area" become `RectAreaLight`s of the exported size, facing
+  the exported `dir` (brightest first: low 4, medium 12, high 32). They light MeshStandard / Physical materials only.
+- Rooms: `interior_<n>` markers (`extras.marker` "interior", `box`, `haze`) set `scene.fog` to a `FogExp2` of the room's
+  haze while the camera is inside; outside every room the scene's own fog comes back. `volumes:true` adds a faint
+  additive haze box per room.
+- Movers: door leaves (`..._door<k>_<j>`) and any drawn group named in `groups` turn about their node origin (the
+  exported pivot), or slide by `slide:[x,y,z]`.
+
 ## Why `three >=0.184 <0.188`
 
 The range is a peer dependency and it is tight on purpose. 0.184 is the first release with `WebGLNodesHandler`

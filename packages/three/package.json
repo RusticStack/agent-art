@@ -87,6 +87,10 @@
       "types": "./types/leaves.d.ts",
       "default": "./src/leaves.js"
     },
+    "./interior": {
+      "types": "./types/interior.d.ts",
+      "default": "./src/interior.js"
+    },
     "./lamps": {
       "types": "./types/lamps.d.ts",
       "default": "./src/lamps.js"

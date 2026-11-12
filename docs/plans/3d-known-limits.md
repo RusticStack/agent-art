@@ -92,10 +92,10 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7") |
 | B4 | Pitched, hipped and shell roofs need a box footprint. | fixed (wp/T3-places-roofs; tests "t3 B4"): straight-skeleton roofs on any footprint |
 | B5 | Curved facades are split into straight segments. | fixed (wp/T3-places-roofs; test "t3 B5"): arc runs are one segment bent onto the circle (arc_wrap); far versions and decals stay per chord |
-| B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the runtime animation itself is not tested |
+| B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); runtime play added and unit-tested (wp/T3-places-roofs, /interior open + update) |
 | B7 | Rooms that touch only get a warning; they are not joined automatically. | fixed (wp/T1-interiors-places 6fdf35e; test "t1 B3 B6 B7"); the overlapping floor slabs at the join are not merged |
 | B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | open |
-| B9 | Interior lighting and haze are partly done; what remains is not written down. | fixed (wp/T1-interiors-places e2710d0; test "t1 B9"; inventory in evidence/T1/notes.md); a packages/three helper for area lights and per-room fog is still missing |
+| B9 | Interior lighting and haze are partly done; what remains is not written down. | fixed (wp/T1-interiors-places e2710d0; test "t1 B9"; inventory in evidence/T1/notes.md); the packages/three helper is added (wp/T3-places-roofs, /interior; package test interior.test.js) |
 
 ## Characters and organic forms (reported by wp/O1-organic-tools)
 
