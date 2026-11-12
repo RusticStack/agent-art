@@ -432,6 +432,16 @@ function darker(hex, k) {
   const c = parseColor(hex);
   return toHex([c[0], c[1], c[2]].map((v) => Math.round(v * (1 - k))).concat(255));
 }
+const luma = (hex) => { const c = parseColor(hex); return (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255; };
+/**
+ * Colour of a canopy underside (it hangs in shadow, so it reads darker than it is): a light or mid base darkened 12%
+ * (never a dark secondary, which reads as a heavy lid); a dark base (military_matte: #383c30) is not darkened
+ * further, it takes the secondary when that is lighter (a sage underside) and the base itself otherwise.
+ */
+function canopyUnderside(roles) {
+  if (luma(roles.base) >= 0.35) return darker(roles.base, 0.12);
+  return luma(roles.secondary) > luma(roles.base) ? roles.secondary : roles.base;
+}
 /**
  * An architecture part in a styled project: colour options it leaves out take the project roles (color =
  * base, or metal on a railing; dark = trim; rail_color = metal; glass_color = glass), and the project's bevel
@@ -443,7 +453,7 @@ function darker(hex, k) {
  */
 function archDefaults(q, roles, bev, sharp) {
   const fill = { color: q.type === 'railing' ? roles.metal : roles.base, accent: roles.accent, dark: roles.trim, glass_color: roles.glass };
-  if (q.type === 'canopy_roof') fill.underside = darker(roles.base, 0.12);
+  if (q.type === 'canopy_roof') fill.underside = canopyUnderside(roles);
   if (ARCH_EDGE.has(q.type) && q.accent === undefined) fill.edge_color = roles.trim;
   if (ARCH_RAIL.has(q.type)) fill.rail_color = roles.metal;
   let out = q;

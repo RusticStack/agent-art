@@ -367,7 +367,7 @@ test('F1 architecture roles in a styled project: light undersides, accent only o
     { type: 'stair_path', name: 'stair', path: [[-12, 0, 12], [-12, 2, 18]] },
   ];
   const canopy = [{ type: 'canopy_roof', name: 'roof', span: 10, h: 4, supports: 'masts' }];
-  for (const [preset, accent, secondary, trim, under] of [['clean_frontier', 'e8742a', '3b4048', '6b727b', 'cac6ba'], ['corporate_orbital', 'd4a32c', 'c3cad3', '2f6fc0', 'd6d8d9']]) {
+  for (const [preset, accent, secondary, trim, under] of [['clean_frontier', 'e8742a', '3b4048', '6b727b', 'cac6ba'], ['corporate_orbital', 'd4a32c', 'c3cad3', '2f6fc0', 'd6d8d9'], ['industrial_utility', 'f2c018', '2a2c2f', '7c8187', 'a6aaad'], ['military_matte', 'c8321f', '959a85', '5f6457', '959a85']]) {
     await e.run('project_create', { name: `f1_${preset}`, style: preset });
     const a = await mk(`f1_ord_${preset}`, `f1_${preset}`, ordinary);
     assert.ok(!a.materials.includes(`color__${accent}`), `${preset}: ordinary edges, bases and kerbs do not take the accent`);
@@ -375,7 +375,9 @@ test('F1 architecture roles in a styled project: light undersides, accent only o
     const c = await mk(`f1_can_${preset}`, `f1_${preset}`, canopy);
     assert.ok(c.materials.includes(`color__${accent}`), `${preset}: the canopy edge roll keeps the accent`);
     assert.ok(c.materials.includes(`color__${under}`), `${preset}: the underside is the base, darkened slightly`);
-    if (preset === 'clean_frontier') assert.ok(!c.materials.includes(`color__${secondary}`), 'the underside is not the graphite secondary');
+    if (preset === 'clean_frontier' || preset === 'industrial_utility') assert.ok(!c.materials.includes(`color__${secondary}`), 'the underside is not the graphite secondary');
+    // F1 review G: a dark base (military_matte #383c30) is not darkened into a black lid: its underside is the lighter secondary
+    if (preset === 'military_matte') assert.ok(!c.materials.includes('color__31352a'), 'no darkened-base underside on a dark base');
     assert.ok(c.materials.includes(`color__${trim}`), `${preset}: mast feet take the trim`);
   }
   // a part that sets accent itself keeps it on its edges as before; edge_color and underside win over the defaults
