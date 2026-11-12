@@ -10,6 +10,7 @@ import { Engine } from '../src/engine.js';
 import { modelDefs, texResolver } from '../src/modelops.js';
 import { buildModel } from '../src/model3d.js';
 import { puppet } from './fixtures/figure-puppet.js';
+import { normFigure } from '../src/model/figure.js';
 
 const tmp = () => fs.mkdtempSync(path.join(process.env.AGENT_ART_TMP || os.tmpdir(), 'o2-fig-'));
 const engine = () => new Engine({ home: tmp() });
@@ -102,4 +103,35 @@ test('armour: lames split over the bend, a strap, a pouch on a socket, a bevelle
   assert.ok(tri(def, 'helmet') !== tri(pd, 'helmet'));
   // bevelled plate: more triangles than a flat projection of the same outline (bevel + steps)
   assert.ok(one('belly_plate').bounds().max[2] > 0.1 * 32, 'the plate sits on the front of the torso');
+});
+test('hands: per-finger proportions and spread, the shape library, grip by radius, hand locks in animate', () => {
+  const e = engine();
+  const bp = puppet({ hands: [{ id: 'hand_l', joint: 'wrist_l', style: 'five', spread: 12, fingers: { index: { len: 1.1, segs: [0.5, 0.3, 0.2] }, pinky: { spread: 6 } } }] });
+  const F = normFigure(bp);
+  const j = (n) => F.joints.get(n).pos;
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  // segment fractions: the first index segment is half the finger
+  const i0 = j('hand_l_index0'), i1 = j('hand_l_index1'), tip = F.joints.get('hand_l_index2').tail;
+  assert.ok(Math.abs(d(i0, i1) / d(i0, tip) - 0.5) < 0.01);
+  // spread fans the fingers: index and pinky tips farther apart than with spread 0
+  const tipGap = (fig) => d(fig.joints.get('hand_l_index2').tail, fig.joints.get('hand_l_pinky2').tail);
+  assert.ok(tipGap(F) > tipGap(normFigure(puppet())) + 0.01);
+  assert.throws(() => normFigure(puppet({ hands: [{ id: 'hand_l', joint: 'wrist_l', fingers: { thumbz: {} } }] })), /"thumbz" is not a finger/);
+  e.run('model_blueprint', { name: 'pup', blueprint: puppet(), sheet: false });
+  e.run('model_figure', { name: 'pup' });
+  const p = e.run('model_pose', { name: 'pup', pose: 'shapes', hands: { hand_l: 'fist', hand_r: 'point' } });
+  assert.equal(p.hands.length, 2);
+  const pb = modelDefs(e).get('pup').skeleton.poses.shapes.bones;
+  assert.ok(pb.hand_l_index1.rot.some((v) => Math.abs(v) > 60), 'fist curls the index');
+  assert.ok(!pb.hand_r_index1, 'point keeps the index straight');
+  assert.ok(pb.hand_r_middle1.rot.some((v) => Math.abs(v) > 60));
+  e.run('model_pose', { name: 'pup', pose: 'bar', hands: { hand_l: { grip: 0.02 } } });
+  assert.throws(() => e.run('model_pose', { name: 'pup', pose: 'x', hands: { hand_l: 'claw' } }), /not a hand shape/);
+  // hand lock: the body crouches (pelvis drops) while the right hand stays where it was
+  e.run('model_pose', { name: 'pup', pose: 'crouch', bones: { pelvis: { at: [0, -0.2, 0] } } });
+  const an = e.run('model_animate', { name: 'pup', clip: 'duck', keys: [{ t: 0, pose: 'rest' }, { t: 1, pose: 'crouch' }], lock: [{ hand: 'hand_r' }] });
+  assert.equal(an.locks[0].chain, 'arm_r');
+  assert.equal(an.locks[0].keys, 2);
+  const keys = modelDefs(e).get('pup').skeleton.clips.duck.keys;
+  assert.deepEqual(keys[1].ik.arm_r.target, an.locks[0].at);
 });

@@ -2,6 +2,7 @@
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
+import { withLocks } from './figurehands.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -941,7 +942,7 @@ export const MODEL_OPS = {
   /** Store a named pose: per-node offsets from the rest pose. parts:null deletes it. */
   model_pose(a, source) {
     const raw = storedModel(this, a.name, 'pose');
-    if (raw.skeleton && (a.sheet !== undefined || a.grip !== undefined || a.ik !== undefined)) return figurePose(this, BASE, raw, a, source); // O1: pose from a drawing
+    if (raw.skeleton && (a.sheet !== undefined || a.grip !== undefined || a.ik !== undefined || a.hands !== undefined)) return figurePose(this, BASE, raw, a, source); // O1: pose from a drawing (O2: hand shapes)
     if (raw.skeleton) return skelPose(this, BASE, raw, a, source);
     const def = expandDef(raw);
     if (!/^[\w.-]{1,64}$/.test(a.pose || '')) throw new Error('pose needs a "pose" name (e.g. "grip_rifle")');
@@ -965,6 +966,7 @@ export const MODEL_OPS = {
   model_animate(a, source) {
     const def = storedModel(this, a.name, 'animate');
     if (a.hold) return holdAnimate(this, def, a, source);
+    if (def.skeleton && a.lock !== undefined) { const L = withLocks(def, a); return { ...skelAnimate(this, BASE, def, L.args, source), locks: L.locks }; } // O2: hand locks
     if (def.skeleton) return skelAnimate(this, BASE, def, a, source);
     if (!/^[\w.-]{1,64}$/.test(a.clip || '')) throw new Error('animate needs a "clip" name (e.g. "reload_empty")');
     const clips = { ...(def.clips || {}) };

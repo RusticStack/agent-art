@@ -13,6 +13,7 @@ import { projectMesh, compareView, row } from './model/compare.js';
 import { encodePNG } from './png.js';
 import { skinnedOf, skinCtx, skinPosed } from './skinops.js';
 import { figureFp, viewFrame, handInFrame } from './figurefp.js';
+import { shapeHand } from './figurehands.js';
 
 const K = FIGURE_K;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -243,7 +244,13 @@ export function figurePose(engine, ctx, def, a, source) {
     const chainFor = (joint) => Object.keys(S.ik).find((c) => S.ik[c].bones[S.ik[c].bones.length - 1] === joint) ?? null;
     report.grips = grips.map((g) => applyGrip(S, F, local, g, k, chainFor));
   }
-  if (a.sheet === undefined && a.ik === undefined && a.grip === undefined) throw new Error('pose from a drawing needs sheet, ik or grip');
+  // 4. hand shapes (O2): hands:{<hand>: "fist"|"open"|"point"|"trigger"|"relaxed"|{grip:r}|{index, rest, thumb}}
+  if (a.hands !== undefined) {
+    if (!F) throw new Error('hands needs a figure (blueprint.figure.hands)');
+    if (!a.hands || typeof a.hands !== 'object' || Array.isArray(a.hands)) throw new Error('hands must be {<hand id>: "fist" | "open" | "point" | "trigger" | "relaxed" | {grip:<bar radius m>}}');
+    report.hands = Object.entries(a.hands).map(([h, shp]) => shapeHand(S, F, local, h, shp, k));
+  }
+  if (a.sheet === undefined && a.ik === undefined && a.grip === undefined && a.hands === undefined) throw new Error('pose from a drawing needs sheet, ik, grip or hands');
   // local -> stored offsets (rot deg in the bone's rest frame; at in the parent frame, model units)
   const bones = {};
   for (const b of S.bones) {

@@ -286,16 +286,32 @@ function handJoints(h, joints) {
       : [{ n: 'fingers', o: 0, l: 0.95, seg: 2, r: Wd / 2, flat: true }];
   const fingers = [];
   const put = (name, pos, parent, tail = null) => joints.set(name, { name, parent, pos, ...(tail ? { tail } : {}), from: `hand ${h.id}` });
+  // O2: per-finger proportions and spread: fingers:{<name>:{len?:x (of the default), segs?:[fractions], spread?:deg, r?}}, spread:deg (fan)
+  const FG = h.fingers && typeof h.fingers === 'object' && !Array.isArray(h.fingers) ? h.fingers : {};
+  for (const n of Object.keys(FG)) if (n !== 'thumb' && !defs.some((d) => d.n === n)) throw new Error(`hand ${h.id}.fingers: "${n}" is not a finger of the ${style} hand (${defs.map((d) => d.n).join(', ')}, thumb)`);
+  const maxO = Math.max(...defs.map((d) => Math.abs(d.o))) || 1, spread = Number(h.spread ?? 0);
+  const fracs = (fo, n, where) => {
+    if (fo.segs === undefined) return Array.from({ length: n + 1 }, (_, k) => k / n);
+    if (!Array.isArray(fo.segs) || fo.segs.length !== n || !fo.segs.every((v) => fin(v) && v > 0)) throw new Error(`${where}.segs must be ${n} positive numbers (segment lengths, any scale: [0.45, 0.3, 0.25])`);
+    const tot = fo.segs.reduce((x, y) => x + y, 0), out = [0];
+    for (const v of fo.segs) out.push(out[out.length - 1] + v / tot);
+    return out;
+  };
   for (const d of defs) {
-    const base = add(K0, mul(rd, d.o * Wd)), Lf = fingLen * d.l, names = [];
-    for (let k = 0; k < d.seg; k++) { const nm = `${h.id}_${d.n}${k}`; names.push(nm); put(nm, add(base, mul(f, (Lf * k) / d.seg)), k ? names[k - 1] : h.joint); }
-    const tip = add(base, mul(f, Lf));
+    const fo = FG[d.n] || {};
+    const ang = ((spread * (d.o / maxO) + Number(fo.spread ?? 0)) * Math.PI) / 180;
+    const dirF = nrm(add(mul(f, Math.cos(ang)), mul(rd, Math.sin(ang))));
+    const cum = fracs(fo, d.seg, `hand ${h.id}.fingers.${d.n}`);
+    if (fo.r !== undefined) d.r = Number(fo.r);
+    const base = add(K0, mul(rd, d.o * Wd)), Lf = fingLen * d.l * Number(fo.len ?? 1), names = [];
+    for (let k = 0; k < d.seg; k++) { const nm = `${h.id}_${d.n}${k}`; names.push(nm); put(nm, add(base, mul(dirF, Lf * cum[k])), k ? names[k - 1] : h.joint); }
+    const tip = add(base, mul(dirF, Lf));
     joints.get(names[names.length - 1]).tail = tip;
     fingers.push({ name: d.n, joints: names, tip, r: d.r, rd: d.flat ? T / 2.2 : d.r * 0.9, flat: !!d.flat });
   }
   // thumb: from the heel of the palm on the thumb side, angled out
   const tb = add(add(W, mul(f, 0.14 * L)), add(mul(rd, 0.32 * Wd), mul(p, 0.25 * T)));
-  const td = nrm(add(mul(f, 0.62), mul(rd, 0.78))), tl = 0.42 * L, tn = [];
+  const td = nrm(add(mul(f, 0.62), mul(rd, 0.78))), tl = 0.42 * L * Number(FG.thumb?.len ?? 1), tn = [];
   for (let k = 0; k < 2; k++) { const nm = `${h.id}_thumb${k}`; tn.push(nm); put(nm, add(tb, mul(td, (tl * k) / 2)), k ? tn[0] : h.joint); }
   const ttip = add(tb, mul(td, tl));
   joints.get(tn[1]).tail = ttip;
