@@ -98,15 +98,66 @@ function places() {
   for (const c of ex.slice(0, 3)) e.run(`model_${c.action}`, { ...c, overwrite: true });
   const g = ex[3];
   out.push(['e4_garden', { ...g, name: 'e4_garden', scene: { ...g.scene, intent: 'garden', vista: true, leaves: { density: 1.5 } } }, 'garden']);
+  // the reviewer's plaza (beds, trees, fountain on a railed deck) and avenue (a tower, a canopy on columns, a shop wall)
+  for (const [n, def, set] of REVIEW) {
+    e.run('model_create', { ...def, name: n, scene: undefined, overwrite: true });
+    out.push([`${n}_s`, { name: `${n}_s`, style: 'smooth', scene: { ground: 'deck', intent: set, seed: 1, vista: true, ...(set === 'plaza' ? { leaves: { density: 1 } } : {}) }, parts: [{ type: 'model', model: n, name: 'deck' }] }, set]);
+  }
   return out;
 }
+const REVIEW = [
+  ['rv_plaza', { style: 'smooth', class: 'structure', parts: [
+    { type: 'platform', name: 'deck', shape: 'rounded_rect', w: 34, d: 28, corner_radius: 5, thickness: 0.8, depth: 6, railing: 'outer', gaps: [[80, 100], [260, 280]] },
+    { type: 'paving', name: 'paving', shape: 'rounded_rect', w: 34, d: 28, corner_radius: 5, pattern: 'grid', pitch: 1.5, border: 0.4 },
+    { type: 'fountain', name: 'fountain', r: 2.8, tiers: 2, jets: 4, at: [0, 0.03, 0] },
+    { type: 'planter_bed', name: 'bed_w', shape: 'rounded_rect', w: 3, d: 8, corner_radius: 0.6, at: [-11, 0.03, 0] },
+    { type: 'planter_bed', name: 'bed_e', shape: 'rounded_rect', w: 3, d: 8, corner_radius: 0.6, at: [11, 0.03, 0] },
+    { type: 'tree', name: 'tree_w', kind: 'blossom', h: 4, seed: 2, at: [-11, 0.5, -2.5] },
+    { type: 'tree', name: 'tree_e', kind: 'blossom', h: 4, seed: 3, at: [11, 0.5, 2.5] },
+    { type: 'shrub', name: 'shrub_w', h: 0.8, seed: 4, at: [-11, 0.5, 2] },
+    { type: 'shrub', name: 'shrub_e', h: 0.8, seed: 5, at: [11, 0.5, -2] },
+  ] }, 'plaza'],
+  ['rv_avenue', { style: 'smooth', class: 'structure', parts: [
+    { type: 'platform', name: 'deck', shape: 'rounded_rect', w: 64, d: 16, corner_radius: 1, thickness: 0.8, depth: 4, railing: 'outer', gaps: [[-5, 5], [175, 185]] },
+    { type: 'paving', name: 'paving', shape: 'rounded_rect', w: 64, d: 16, corner_radius: 1, pattern: 'runs', pitch: 1.2, border: 0.3 },
+    { type: 'glass_tower', name: 'tower', plan: 'rounded_square', w: 10, h: 48, fins: 8, at: [-14, 0, -12] },
+    { type: 'canopy_roof', name: 'canopy', r: 9, arc: [200, 340], h: 4.2, width: 4, rise: 0.25, at: [12, 0, 2] },
+    { type: 'colonnade', name: 'portico', r: 9, arc: [204, 336], h: 3.8, spacing: 2.6, at: [12, 0, 2] },
+    { type: 'curved_wall', name: 'shop', r: 3, arc: [-30, 210], h: 3.2, windows: [[0.9, 2.7]], at: [-24, 0, 4] },
+  ] }, 'avenue'],
+];
+/** A sheet made lighter: box-filtered to about 1040 px wide, colours quantised to 6 bits a channel (repo weight). */
+function lighter(png) {
+  const { width: W0, height: H0, data } = decodePNG(Buffer.from(png));
+  const k = Math.max(1, W0 / 1040), W = Math.round(W0 / k), H = Math.round(H0 / k), out = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const x0 = Math.floor(x * k), x1 = Math.max(x0 + 1, Math.floor((x + 1) * k)), y0 = Math.floor(y * k), y1 = Math.max(y0 + 1, Math.floor((y + 1) * k));
+    const s = [0, 0, 0, 0];
+    for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { const o = (yy * W0 + xx) * 4; for (let c = 0; c < 4; c++) s[c] += data[o + c]; }
+    const n = (x1 - x0) * (y1 - y0), o = (y * W + x) * 4;
+    for (let c = 0; c < 3; c++) out[o + c] = Math.min(255, (Math.round(s[c] / n) >> 2) * 4 + 2);
+    out[o + 3] = 255;
+  }
+  return encodePNG(W, H, out);
+}
 async function placeShots(name, tag) {
-  for (const env of ['noon', 'pink_dusk', 'night']) {
-    const r = await e.run('model_preview', { name, renderer: 'three', env, shots: ['eye', 'aerial'], figure: true, size: 520 });
-    fs.writeFileSync(path.join(E5, 'sheets', `${name}_${tag}_${env}.png`), Buffer.from(r.image));
+  // (before: noon only; after: noon, pink_dusk and night)
+  for (const env of tag === 'before' ? ['noon'] : ['noon', 'pink_dusk', 'night']) {
+    const r = await e.run('model_preview', { name, renderer: 'three', env, shots: [{ shot: 'eye', count: 3 }, 'aerial'], figure: true, size: 520 });
+    fs.writeFileSync(path.join(E5, 'sheets', `${name}_${tag}_${env}.png`), lighter(r.image));
     const { image, ...rest } = r;
     log(`preview ${name} ${tag} ${env}: ${JSON.stringify(rest).slice(0, 600)}`);
   }
+}
+/** The same place as one model of parts (its own scene), dressed: the score to set beside the scene's. */
+function oneModel(name, def, set) {
+  const g = def.parts?.[0]?.model ? e.models.get(def.parts[0].model) : null;
+  if (!g || !def.scene?.ground) return null;
+  const n = `${name}_one`;
+  e.run('model_create', { ...g, name: n, scene: { intent: set, seed: 1 }, overwrite: true });
+  const c0 = e.run('asset_critique', { name: n }).score;
+  e.run('asset_dress', { name: n, set });
+  return { before: c0, after: e.run('asset_critique', { name: n }).score };
 }
 async function dressPlaces() {
   results.places = {};
@@ -122,7 +173,8 @@ async function dressPlaces() {
     const chk = e.run('model_check', { name });
     const exp = e.run('model_export', { name });
     await placeShots(name, 'after');
-    results.places[name] = { set, before: c0.score, after: c1.score, verdict: c1.verdict, dress_ms: ms, reply_chars: JSON.stringify(d).length, added: d.added, check_issues: (chk.issues || []).length, scene: chk.scene ?? null, export: { triangles: exp.triangles, draw_calls: exp.draw_calls ?? exp.scene?.draw_calls ?? null, instances: exp.scene?.instances ?? null, sets: exp.scene?.sets ?? null }, findings_after: (c1.findings || []).slice(0, 4).map((f) => `${f.check}: ${f.message}`.slice(0, 160)) };
+    const one = oneModel(name, def, set);
+    results.places[name] = { set, before: c0.score, after: c1.score, one_model: one, capped: d.capped ?? null, verdict: c1.verdict, dress_ms: ms, reply_chars: JSON.stringify(d).length, added: d.added, check_issues: (chk.issues || []).length, scene: chk.scene ?? null, export: { triangles: exp.triangles, draw_calls: exp.draw_calls ?? exp.scene?.draw_calls ?? null, instances: exp.scene?.instances ?? null, sets: exp.scene?.sets ?? null }, findings_after: (c1.findings || []).slice(0, 4).map((f) => `${f.check}: ${f.message}`.slice(0, 160)) };
     log(`critique ${name}: ${c0.score} -> ${c1.score}`);
     save();
   }

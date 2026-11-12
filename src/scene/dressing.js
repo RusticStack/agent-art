@@ -69,8 +69,8 @@ export const SETS = {
     { piece: 'info_kiosk', rule: 'frontage', shelter: 'parasol', rail: 'queue_rail' },
     { piece: 'holo_column', rule: 'focal', count: 1 },
   ] },
-  street: { language: 'angular', palette: { accent: '#d9a21b' }, holo: '#7ad1ff', rules: [
-    { piece: 'lamp', rule: 'along', spacing: 2.8, offset: 0.7, side: 'both', max: 30 },
+  street: { language: 'angular', through: true, palette: { accent: '#d9a21b' }, holo: '#7ad1ff', rules: [
+    { piece: 'lamp', rule: 'along', on: 'walks', spacing: 1.6, offset: 0.7, side: 'stagger', max: 30 },
     { piece: 'bench', rule: 'between', offset: 1.4, every: 2 },
     { piece: 'bin', rule: 'beside', of: 'bench', every: 1 },
     { piece: 'blade_sign', rule: 'entrance', max: 2 },
@@ -78,8 +78,8 @@ export const SETS = {
     { piece: 'vending', rule: 'frontage', shelter: 'canopy', rail: 'queue_rail' },
     { piece: 'uplight', rule: 'tree_uplights' },
   ] },
-  avenue: { language: 'sleek', palette: { accent: '#16a3a0' }, holo: '#9be7ff', rules: [
-    { piece: 'lamp_double', rule: 'along', spacing: 2.6, offset: 0.9, side: 'both', max: 30 },
+  avenue: { language: 'sleek', through: true, palette: { accent: '#16a3a0' }, holo: '#9be7ff', rules: [
+    { piece: 'lamp_double', rule: 'along', on: 'walks', spacing: 7, metres: true, offset: 0.9, side: 'stagger', max: 30 },
     { piece: 'bench', rule: 'between', offset: 1.6, every: 1 },
     { piece: 'bin', rule: 'beside', of: 'bench', every: 2 },
     { piece: 'planter', rule: 'between', offset: 0.9, every: 2, skip: 1 },
@@ -246,7 +246,23 @@ export function planSet(P, set, avail, opts = {}) {
   // no scene paths: the walks people take anyway: a ring inside the floor edge and spines from each entrance toward the focal point
   if (!lines.length) {
     if (outer.length > 5) { const k = Math.max(0.55, 1 - U(opts.ringInset ?? 3.2) / (outer.reduce((t, p) => t + p.d, 0) / outer.length)); const pts = outer.map((p) => [cx + (p.x - cx) * k, cz + (p.z - cz) * k]); lines.push({ pts: [...pts, pts[0]], half: 0, path: false, ring: true }); }
-    for (const e of ents) if (!e.zone) { const dx = focal[0] - e.x, dz = focal[1] - e.z, L = Math.hypot(dx, dz) || 1, end = Math.max(0, L - U(5)); const sp = { pts: [[e.x, e.z], [e.x + (dx / L) * end, e.z + (dz / L) * end]], half: U(1.2), path: false, spine: true }; lines.push(sp); walks.push(sp); }
+    // (two ways in on opposite sides, an avenue or a bridge deck: one walk from one to the other)
+    const ways = ents.filter((e) => !e.zone);
+    // (a long floor, an avenue: one walk down its long axis from end to end, whatever the ways in)
+    let axis = null;
+    if (opts.through ?? S0.through) {
+      let sxx = 0, szz = 0, sxz = 0, k = 0;
+      for (let q = 0; q < F.nx * F.nz; q++) if (!Number.isNaN(F.floor[q])) { const x = F.x0 + ((q % F.nx) + 0.5) * F.c - cx, z = F.z0 + (Math.floor(q / F.nx) + 0.5) * F.c - cz; sxx += x * x; szz += z * z; sxz += x * z; k++; }
+      const tr = (sxx + szz) / 2, det = Math.sqrt(Math.max(0, ((sxx - szz) / 2) ** 2 + sxz * sxz)), l1 = tr + det, l2 = tr - det;
+      if (k && l1 > 3.2 * Math.max(l2, 1e-9)) {
+        const a = 0.5 * Math.atan2(2 * sxz, sxx - szz), ux = Math.cos(a), uz = Math.sin(a);
+        let lo = Infinity, hi = -Infinity;
+        for (let q = 0; q < F.nx * F.nz; q++) if (!Number.isNaN(F.floor[q])) { const x = F.x0 + ((q % F.nx) + 0.5) * F.c - cx, z = F.z0 + (Math.floor(q / F.nx) + 0.5) * F.c - cz; if (Math.abs(-uz * x + ux * z) < F.c) { const t = ux * x + uz * z; lo = Math.min(lo, t); hi = Math.max(hi, t); } }
+        if (hi > lo) axis = { pts: [[cx + ux * (lo + U(1.5)), cz + uz * (lo + U(1.5))], [cx + ux * (hi - U(1.5)), cz + uz * (hi - U(1.5))]], half: U(1.2), path: false, spine: true };
+      }
+    }
+    if (axis) { lines.push(axis); walks.push(axis); }
+    else for (const e of ways) { const dx = focal[0] - e.x, dz = focal[1] - e.z, L = Math.hypot(dx, dz) || 1, end = Math.max(0, L - U(5)); const sp = { pts: [[e.x, e.z], [e.x + (dx / L) * end, e.z + (dz / L) * end]], half: U(1.2), path: false, spine: true }; lines.push(sp); walks.push(sp); }
   }
   const perim = outer.reduce((s, p, i) => s + Math.hypot(p.x - outer[(i + 1) % outer.length].x, p.z - outer[(i + 1) % outer.length].z), 0);
   /** Points every `step` (internal) along a polyline, with the direction. */
@@ -343,17 +359,19 @@ export function planSet(P, set, avail, opts = {}) {
     const pc = PIECES[R.piece], h = opts.heights?.[R.piece] ?? pc.h ?? 1;
     if (R.rule === 'along') {
       let step = U(R.metres ? R.spacing : Math.max(6, R.spacing * h));
-      const L = lines;
+      const onLine = (ln) => R.on !== 'walks' || ln.path || ln.spine; // (on:'walks': the paths and entrance spines only, not the ring)
+      const L = lines.filter(onLine);
       // (a huge place: at most R.max of them, spaced wider)
       const run = L.reduce((t, ln) => t + ln.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - ln.pts[i - 1][0], p[1] - ln.pts[i - 1][1]) : 0), 0) * (R.side === 'both' || ln.path ? 2 : 1), 0);
       const mx = Math.min(R.max ?? Infinity, R.per ? Math.max(4, Math.round(floorM2 / R.per)) : Infinity); // (per: one per that many m2)
       if (mx < Infinity && run / step > mx) { step = run / mx; if (mx === R.max) capped.add(`${R.max} ${R.piece} (spaced ${r2(m(step))} m)`); }
-      for (const [li, ln] of L.entries()) {
-        const sides = R.side === 'both' || ln.path ? [1, -1] : [1];
+      for (const [li, ln] of lines.entries()) {
+        if (!onLine(ln)) continue;
+        const sides = R.side === 'both' || R.side === 'stagger' || ln.path ? [1, -1] : [1];
         for (const s of sides) for (const [k, p] of along(ln.pts, step).entries()) {
-          if ((R.side !== 'both' && ln.path && sides.length === 2 && (k % 2 === (s > 0 ? 1 : 0)))) continue; // staggered on a path unless both
+          if (R.side !== 'both' && sides.length === 2 && (k % 2 === (s > 0 ? 1 : 0))) continue; // staggered across a walk unless both (side:"stagger": a spine too)
           let nx = -p.dz * s, nz = p.dx * s;
-          if (!ln.path && nx * (focal[0] - p.x) + nz * (focal[1] - p.z) < 0) { nx = -nx; nz = -nz; } // a walk without a path: the inner side is toward the focal point
+          if (!ln.path && sides.length === 1 && nx * (focal[0] - p.x) + nz * (focal[1] - p.z) < 0) { nx = -nx; nz = -nz; } // a walk without a path: the inner side is toward the focal point
           const off = ln.ring ? 0 : ln.half + U(Math.max(R.offset ?? 0.8, pc.r + 0.35)); // clear of the path edge whatever its footprint
           const x = p.x + nx * off, z = p.z + nz * off;
           if (tryAt(R.piece, x, z, ln.ring ? focal : [p.x, p.z], [[0, 0], [p.dx * 0.8, p.dz * 0.8], [-p.dx * 0.8, -p.dz * 0.8]])) lampSpots.push({ x, z, dx: p.dx, dz: p.dz, nx, nz, line: li });
@@ -517,5 +535,6 @@ export function planSet(P, set, avail, opts = {}) {
       }
     }
   }
+  if (opts.debug) opts.debug({ lines: lines.map((l) => ({ n: l.pts.length, a: l.pts[0].map(m), b: l.pts[l.pts.length - 1].map(m), spine: !!l.spine, ring: !!l.ring })), ents: ents.map((e) => [m(e.x), m(e.z), e.name]), lampSpots: lampSpots.length });
   return { groups, lines: lines.length, ring: outer.length, notes, capped: [...capped], floor_m2: Math.round(floorM2), focal: [r2(m(focal[0])), r2(m(focal[1]))] };
 }
