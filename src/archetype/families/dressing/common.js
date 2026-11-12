@@ -123,7 +123,7 @@ export function strip(F, name, { w, h, d, at, strength = 2.5, tier = 'small' }) 
 const TAGS = {
   street_lamp: () => 'lamp',
   path_light: (t) => (t === 'bollard' ? 'bollard' : 'path_light'),
-  bench: (t) => (t === 'lounge' ? 'lounger' : 'bench'),
+  bench: () => 'bench',
   wayfinding: (t) => (t === 'totem' || t === 'blade' || t === 'board' ? 'sign' : t === 'hanging' ? 'hanging_panel' : 'plaque'),
   kiosk: (t) => (t === 'info' || t === 'shop_front' ? 'kiosk' : t === 'vending' ? 'vending_unit' : 'terminal'),
   barrier: (t) => (t === 'bollard' ? 'bollard' : t === 'planter' ? 'planter' : t === 'queue_rail' ? 'queue_rail' : 'glass_barrier'),

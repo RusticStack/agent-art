@@ -136,6 +136,13 @@ export function planSet(P, set, avail, opts = {}) {
   const notes = [];
   // --- what is there: blocked circles / boxes (internal units)
   const blocks = P.near.filter((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind)).map((x) => x.box);
+  // scattered instances: their whole footprint, crowns included (art_model check counts a crown as an overlap; the scatter does not move
+  // for what is placed later, and art_model check removes what still touches)
+  for (const sc of P.scat || []) for (const q of sc.s.inst) {
+    const lb = S.info(q.model).lb, s = Math.hypot(q.M[0], q.M[4], q.M[8]) || 1;
+    const r = Math.max(lb.max[0] - lb.min[0], lb.max[2] - lb.min[2]) * s * 0.5, x = q.M[3], z = q.M[11];
+    blocks.push({ min: [x - r, 0, z - r], max: [x + r, 0, z + r] });
+  }
   const groundObjs = P.near.filter((x) => x.kind === 'ground' || x.kind === 'deck');
   const placed = []; // {x, z, r}
   const paths = (S.spec.paths || []).filter((p) => p.pts.length >= 2);

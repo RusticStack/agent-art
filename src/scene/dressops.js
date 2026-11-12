@@ -72,6 +72,9 @@ export function dressOps(I) {
         this.run('model_update', { name: a.name, remove: [...flagged] });
         removed += flagged.size;
       }
+      // (a group the check emptied goes too)
+      const cur = I.getModel(this, a.name).parts, empty = cur.filter((p) => p.type === 'group' && names[p.name] && !(p.parts || []).length).map((p) => p.name);
+      if (empty.length) { this.run('model_update', { name: a.name, parts: cur.filter((p) => !empty.includes(p.name)) }); for (const g of empty) delete names[g]; }
       const after = scoreOf(this, a.name);
       const final = I.getModel(this, a.name);
       const counts = {};

@@ -284,7 +284,8 @@ function landmarks(P) {
   // (each candidate against the others: a lone tower on a bare deck is a landmark)
   const thrOf = (i) => { const others = pool.filter((_, j) => j !== i); return Math.max(5, others.length ? 2 * percentile(others, 0.75) : 0); };
   const out = [];
-  for (const [i, x] of cand.entries()) if (x.h >= thrOf(i)) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
+  // (a street lamp is never the landmark, however tall: a row of them would compete; E5)
+  for (const [i, x] of cand.entries()) if (x.h >= thrOf(i) && x.sc?.[0] !== 'lamp') out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
   // tall clusters of the ground model(s) and root parts: triangles reaching 6 m over the floor, grouped on a 4 m grid
   for (const c of groundForms(P, 6, 4)) if (!(c.footprint < 6 && c.h < 10)) out.push({ ...c, name: `${c.of} (tall part at ${r2(m(c.x))}, ${r2(m(c.z))})`, cluster: true }); // (not a lone thin mast)
   // F2: a fountain is a landmark by what it is (a placed model with a fountain part, or a root fountain part), not by its height
