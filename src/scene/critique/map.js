@@ -6,7 +6,9 @@ import { FONT, FONT_H } from '../../doc.js';
 
 const r2 = (v) => +(+v).toFixed(2);
 export const MAP_W = 36, MAP_H = 16;
-export const MAP_KEY = ". floor  = path  o open  # structure  + roof over the floor  ^ raised  T plant  * scatter  b prop  l light  @ landmark  E entrance  1-9 finding";
+export const MAP_KEY = ". floor  = path  o open  # structure  + roof over the floor  ^ raised  T plant  t scattered plants  * scatter  h seat  b prop  l lamp  @ landmark  E entrance  1-9 finding";
+/** How a map cell maps to metres (the at_m of a finding lands in the cell it names). */
+export const MAP_GRID = 'cell (col, row) spans x = origin_m[0] + col * cell_m[0], z = origin_m[1] + row * cell_m[1] (row 0 = north, -z)';
 
 /** The text plan: {rows, cell_m, origin_m, key}. findings: [{n, at}] (internal [x, z]). */
 export function planText(P, findings = []) {
@@ -24,14 +26,23 @@ export function planText(P, findings = []) {
     // the ground model's own roofs and canopies (a one-model place)
     for (const ts of grounds) { const h = heightAt(ts, x, z); if (h && h.y > F.base + 2.2 * upm && !(q >= 0 && F.levels[q] && F.levels[q].some((y) => Math.abs(y - h.y) < 0.5 * upm))) rows[j][i] = '+'; }
     for (const op of S.spec.open) if (op.poly ? pointInPoly(x, z, op.poly) : nearestOnPolyline(x, z, op.path.pts).d <= op.path.width / 2) rows[j][i] = 'o';
-    for (const pth of S.spec.paths) if (pth.width > 0 && nearestOnPolyline(x, z, pth.pts).d <= Math.max(pth.width / 2, Math.min(sx, sz) / 2)) { rows[j][i] = '='; break; }
   }
-  for (const sc of P.scat) for (const q of sc.s.inst) { const i = Math.floor((q.x - x0) / sx), j = Math.floor((q.z - z0) / sz); if (i >= 0 && j >= 0 && i < W && j < H && '.^= o'.includes(rows[j][i])) rows[j][i] = '*'; }
+  for (const sc of P.scat) for (const q of sc.s.inst) { const i = Math.floor((q.x - x0) / sx), j = Math.floor((q.z - z0) / sz); if (i >= 0 && j >= 0 && i < W && j < H && '.^ o'.includes(rows[j][i])) rows[j][i] = sc.kind === 'vegetation' ? 't' : '*'; }
+  // paths over the scatter marks, sampled along the centre line (a path narrower than a map cell still shows)
+  for (const pth of S.spec.paths) {
+    if (!(pth.width > 0)) continue;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const x = x0 + (i + 0.5) * sx, z = z0 + (j + 0.5) * sz; if (nearestOnPolyline(x, z, pth.pts).d <= pth.width / 2 && rows[j][i] !== ' ') rows[j][i] = '='; }
+    const st = Math.min(sx, sz) / 2;
+    for (let a = 1; a < pth.pts.length; a++) {
+      const [ax, az] = pth.pts[a - 1], [bx, bz] = pth.pts[a], L = Math.hypot(bx - ax, bz - az), m = Math.max(1, Math.ceil(L / st));
+      for (let t = 0; t <= m; t++) { const px = ax + ((bx - ax) * t) / m, pz = az + ((bz - az) * t) / m, i = Math.floor((px - x0) / sx), j = Math.floor((pz - z0) / sz); if (i >= 0 && j >= 0 && i < W && j < H && rows[j][i] !== ' ') rows[j][i] = '='; }
+    }
+  }
   const order = [...P.near].filter((x) => !['ground', 'backdrop', 'figure'].includes(x.kind)).sort((a, b) => b.w * b.d - a.w * a.d);
   // objects as seen from above: their triangles sampled at half a map cell (a canopy on columns, not its box)
   const s = Math.min(sx, sz) / 2;
   for (const x of order) {
-    const ch = x.kind === 'structure' ? '#' : x.kind === 'deck' ? '^' : x.kind === 'vegetation' ? 'T' : x.kind === 'light' ? 'l' : 'b';
+    const ch = x.kind === 'structure' ? '#' : x.kind === 'deck' ? '^' : x.kind === 'vegetation' ? 'T' : x.kind === 'light' ? 'l' : x.sc?.[0] === 'bench' ? 'h' : 'b';
     if (x.w * x.d * upm * upm < sx * sz) { put((x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2, ch); continue; }
     const t = S.tsOf(x.o).t, over = F.base + 2.2 * upm;
     for (let o = 0; o < t.length; o += 9) {

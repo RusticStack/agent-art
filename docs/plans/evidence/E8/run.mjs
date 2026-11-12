@@ -53,7 +53,7 @@ function checkRounds(name, max = 5) {
   }
   return model({ action: 'check', name });
 }
-const merge = (fixes) => { const u = {}; for (const f of fixes) { if (f.set) u.set = { ...(u.set || {}), ...f.set }; if (f.remove) u.remove = [...(u.remove || []), ...f.remove]; } return u; };
+const merge = (fixes) => { const u = {}; for (const f of fixes) { if (f.set) u.set = { ...(u.set || {}), ...f.set }; if (f.add) u.add = [...(u.add || []), ...f.add]; if (f.remove) u.remove = [...(u.remove || []), ...f.remove]; } return u; };
 /** The critique with every page. -> {first (the first page), all (every finding), ms} */
 function critique(name) {
   const first = call('art_asset', { action: 'critique', name });
@@ -101,6 +101,9 @@ model({ action: 'preview', name: 'e1_plaza', ...LOOK }, 'e1_plaza.png');
 // ---- 2. three bad places, made the way a weak model would ----
 for (const b of ['bad_empty', 'bad_clutter', 'bad_lamp_grid']) { model(rd(path.join(E8, 'defs', `${b}.json`))); score(`bad: ${b.replace('bad_', '')}`, b); }
 model({ action: 'preview', name: 'bad_empty', ...LOOK }, 'bad_empty.png');
+// the reviewer's eight places (defs/review_places.json)
+for (const c of rd(path.join(E8, 'defs', 'review_places.json'))) model(c);
+for (const c of rd(path.join(E8, 'defs', 'review_places.json')).filter((c) => c.scene)) score(`review: ${c.name}`, c.name);
 
 // ---- 3. follow the printed fixes literally ----
 const rounds = {};
@@ -108,8 +111,9 @@ function followFixes(name, max = 3) {
   const out = [];
   for (let r = 0; r < max; r++) {
     const c = critique(name);
-    out.push({ round: r + 1, score: c.first.score, verdict: c.first.verdict, fixes: c.all.filter((f) => f.fix).map((f) => `${f.n} ${f.check}: ${f.fix_note ?? JSON.stringify(f.fix).slice(0, 120)}`) });
-    if (c.all.some((f) => f.check === 'check')) { checkRounds(name); continue; }
+    out.push({ round: r + 1, score: c.first.score, verdict: c.first.verdict, next: String(c.first.next).slice(0, 200), fixes: c.all.filter((f) => f.fix).map((f) => `${f.n} ${f.check}: ${f.fix_note ?? JSON.stringify(f.fix).slice(0, 120)}`) });
+    // (next, literally: the hard issues first when the check has fixes; otherwise the printed fixes)
+    if (/^fix the hard issues first/.test(String(c.first.next))) { checkRounds(name); continue; }
     const fixes = c.all.filter((f) => f.fix).map((f) => f.fix);
     if (!fixes.length) break;
     model({ action: 'update', name, ...merge(fixes) });
@@ -129,6 +133,13 @@ rounds.bad_lamp_grid = followFixes('bad_lamp_grid');
 model({ action: 'update', name: 'bad_lamp_grid', set: { lamp: { repeat: { along: { path: 'walk', spacing: 5, side: 'both' } }, at: null } } });
 rounds.bad_lamp_grid.push(...followFixes('bad_lamp_grid', 2).map((x) => ({ ...x, after: 'the grid suggestion' })));
 model({ action: 'preview', name: 'bad_lamp_grid', ...LOOK }, 'bad_lamp_grid_after.png');
+
+// the reviewer's three mediocre places, the printed fixes followed literally for 4 rounds
+for (const name of ['r_meh_a', 'r_meh_b', 'r_corner']) {
+  model({ action: 'preview', name, ...LOOK }, `${name}_before.png`);
+  rounds[name] = followFixes(name, 4);
+  model({ action: 'preview', name, ...LOOK }, `${name}_after.png`);
+}
 
 fs.writeFileSync(path.join(E8, 'scores.json'), `${JSON.stringify({ rev, table, rounds }, null, 1)}\n`);
 log(`\n# table\n${JSON.stringify(table, null, 1)}\n# rounds\n${JSON.stringify(rounds, null, 1)}`);

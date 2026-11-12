@@ -640,7 +640,7 @@ function applyPatch(def, a) {
 const PATCH_NOTES = [];
 
 // ---------- scene checks: every printed fix is checked in memory first; results cached by content ----------
-const SCENE_CHECK_VERSION = 'e1.2+e8'; // e8: check fixes never move an object further than a designer would
+const SCENE_CHECK_VERSION = 'e1.2+e8.2'; // e8: check fixes never move an object further than a designer would
 const SCENE_CHECKS = new Map(); // model name -> {hash, rep, done}
 /** Content hash of a scene: its definition and every model it places (recursively). */
 function sceneHash(engine, def) {
@@ -706,7 +706,8 @@ const critiqueCacheFile = (engine, name) => path.join(engine.home, 'cache', 'sce
 /** art_asset critique {name, offset?, plan?} on a scene: a page of the critique (the plan image with plan:true). */
 function placeCritiqueRun(engine, def, a = {}) {
   const P0 = projectOf(engine, def);
-  const hash = `${CRITIQUE_VERSION}|${sceneHash(engine, def)}|${P0 ? JSON.stringify(P0.style) : ''}`;
+  // (the library names too: the constructive fixes pick plants, lamps, benches and landmarks from it)
+  const hash = `${CRITIQUE_VERSION}|${sceneHash(engine, def)}|${P0 ? JSON.stringify(P0.style) : ''}|${[...models(engine).keys()].sort().join(',')}`;
   let res = null;
   const mem = PLACE_CRITIQUES.get(def.name);
   if (mem && mem.hash === hash) res = mem.res;
@@ -715,12 +716,15 @@ function placeCritiqueRun(engine, def, a = {}) {
   if (!res || a.plan) {
     const cache = new Map();
     const built = build(engine, def, { instances: true, sceneCache: cache });
-    const rep = sceneRun(engine, def, { built, want: () => [] });
+    // (the first three hard issues with their fixes settled, as art_model check prints them: the critique tells a
+    // fixable check from one that needs a hand edit)
+    const rep = sceneRun(engine, def, { built });
+    const hardTop = (rep.issues || []).slice(0, 3).map((x) => ({ issue: x.issue, a: x.a ?? x.name ?? null, b: x.b ?? null, depth_m: x.depth_m ?? null, fix: !!x.fix, hint: x.hint ?? null }));
     const tex = texResolver(engine, {});
     const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
     const before = sceneState(built.scene, def);
     const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
-    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d) })), expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
     const { _views, ...keep } = full;
     res = JSON.parse(JSON.stringify(keep));
     PLACE_CRITIQUES.set(def.name, { hash, res });

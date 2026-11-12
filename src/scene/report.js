@@ -329,25 +329,43 @@ function overlapIssue(S, def, k, A, B, hit, inner, cs, ovAB) {
   const cands = [];
   const add = (name, v, note) => { const f = moveFix(name, v); if (!cands.some((c) => JSON.stringify(c.fix) === JSON.stringify(f))) cands.push({ fix: f, ...(note ? { note } : {}) }); };
   // an object standing on another (a tree on its bed) moves its support (what stands on it follows)
-  const mroot = rootOf(S, mv.o, still.o), sroot = rootOf(S, still.o, mv.o);
+  const mroot = rootOf(S, mv.o, still.o);
   const rootNote = (r, o) => (r !== o ? `moves ${r.name}; ${o.name} stands on it and moves with it` : null);
-  if (!inner) add(mroot.name, vecOf(ax, (ext[ax] + pad) * dir), rootNote(mroot, mv.o));
-  add(mroot.name, vecOf(ax, sep(ax, dir) * dir), rootNote(mroot, mv.o));
-  add(mroot.name, vecOf(ax, -sep(ax, -dir)), rootNote(mroot, mv.o));
-  const dz = centre(mv.b)[ox] >= centre(still.b)[ox] ? 1 : -1;
-  add(mroot.name, vecOf(ox, sep(ox, dz) * dz), rootNote(mroot, mv.o));
-  add(mroot.name, vecOf(ox, -sep(ox, -dz)), rootNote(mroot, mv.o));
-  // or the other one moves the other way
-  add(sroot.name, vecOf(ax, -sep(ax, dir) * dir), rootNote(sroot, still.o));
+  // E8: only the smaller one moves (never the larger, never a walk surface, a support of other placements or a
+  // connected piece: a landing pad left its bridge that way); a nudge first, then one named copy of a repeat removed
+  if (!fixedInPlace(S, mroot, [mv.o, still.o])) {
+    if (!inner) add(mroot.name, vecOf(ax, (ext[ax] + pad) * dir), rootNote(mroot, mv.o));
+    add(mroot.name, vecOf(ax, sep(ax, dir) * dir), rootNote(mroot, mv.o));
+    add(mroot.name, vecOf(ax, -sep(ax, -dir)), rootNote(mroot, mv.o));
+    const dz = centre(mv.b)[ox] >= centre(still.b)[ox] ? 1 : -1;
+    add(mroot.name, vecOf(ox, sep(ox, dz) * dz), rootNote(mroot, mv.o));
+    add(mroot.name, vecOf(ox, -sep(ox, -dz)), rootNote(mroot, mv.o));
+  }
   // two copies of one row / grid: widen its step
   const st = stepFix(S, def, mv.o, still.o, ext, pad, k);
   if (st) cands.push(st);
+  if (mv.o.kind === 'copy' && mroot === mv.o) cands.push({ fix: { remove: [mv.o.name] }, note: `removes this one copy (${mv.o.name}) of its repeat` });
   const depth = inner ? Math.min(ext[0], ext[2]) : Math.min(ext[0], ext[2]);
   return {
     issue: 'overlap', key: pairKey(mv.o.name, still.o.name), a: mv.o.name, b: still.o.name, depth_m: r2(depth / S.upm), at_m: [hc[0], hc[2]].map((v) => r2(v / S.upm)),
     ...(inner ? { inside: true, detail: `${mv.o.name} is completely inside ${still.o.name} (no surfaces meet, so it would be hidden)` } : {}),
     cands, hint: 'move one of them by hand (set:{<name>:{move:[dx,0,dz]}}) or remove one',
   };
+}
+/**
+ * E8: an object a fix never moves: the ground, a walk surface (walkable, or a model with walk areas), a support other
+ * placements or scatters stand on, or a piece others are placed next to / on (bridges, stairs, joins), 40 m2 or more
+ * (a smaller support moves with what it carries). pair: the two
+ * objects of the issue (their own relation does not count).
+ */
+function fixedInPlace(S, o, pair = []) {
+  if (o.ground || o.walkable) return true;
+  if ((S.subs?.get(o.model)?.markers || []).some((m) => m.kind === 'walk' && (m.data?.kind ?? 'walk') !== 'seat')) return true;
+  // (a small support, a planter bed under its tree and flowers, moves with what it carries)
+  const b = S.boxOf(o);
+  if ((b.max[0] - b.min[0]) * (b.max[2] - b.min[2]) < 40 * S.upm * S.upm) return false;
+  for (const x of S.objects) if (x !== o && !pair.includes(x) && (x.deps || []).includes(o.name)) return true;
+  return S.scatters.some((sc) => sc.targets.includes(o.name));
 }
 /**
  * Climb from o along explicit on:"<name>" supports it really stands on (moving those moves it) to the

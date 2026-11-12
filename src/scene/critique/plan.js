@@ -86,22 +86,33 @@ function masks(P) {
     for (let b = Math.max(0, j - R); b <= Math.min(F.nz - 1, j + R); b++) for (let a = Math.max(0, i - R); a <= Math.min(F.nx - 1, i + R); a++) used[b * F.nx + a] = 1;
   }
   for (const c of groundForms(P, 2.2, 2)) { const h = Math.sqrt(c.footprint) * upm * 0.5; mark(used, c.x - h, c.z - h, c.x + h, c.z + h); }
-  for (let q = 0; q < N; q++) if (F.path[q] || F.open[q]) used[q] = 1;
+  // (paths and declared open areas are not dressing: layout counts open areas apart, capped)
   return (P._masks = { solid, used });
 }
 
 export function layout(P) {
   const out = [], { S, upm, floor: F } = P, N = F.nx * F.nz, cm2 = (F.c * F.c) / (upm * upm);
   const { solid, used } = masks(P);
-  let nf = 0, ns = 0, nu = 0, nfree = 0, nsNoPath = 0;
+  let nf = 0, ns = 0, nu = 0, nfree = 0, nsNoPath = 0, nOpen = 0, nOpenFree = 0, nEdge = 0, nEdgeUsed = 0;
   for (let q = 0; q < N; q++) {
     if (Number.isNaN(F.floor[q])) continue;
     nf++; if (used[q]) nu++;
+    if (F.open[q]) {
+      nOpen++; if (!used[q]) nOpenFree++;
+      // an edge cell of the open area: framed when things (seats, planting) stand within 1.5 m of it
+      const i = q % F.nx, j = (q - i) / F.nx;
+      if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => { const ii = i + a, jj = j + b; return ii < 0 || jj < 0 || ii >= F.nx || jj >= F.nz || !F.open[jj * F.nx + ii]; })) { nEdge++; if (used[q]) nEdgeUsed++; }
+    }
     if (!F.path[q]) { nfree++; if (solid[q]) nsNoPath++; }
     if (solid[q]) ns++;
   }
   if (!nf) return out;
-  const usedShare = nu / nf, solidShare = nfree ? nsNoPath / nfree : 0;
+  // declared open floor counts as used up to 35% of the floor (50% for a framed plaza at a landmark): marking a bare
+  // deck open does not make it a place
+  const framed = nEdge > 0 && nEdgeUsed / nEdge >= 0.5 && P.landmarks.some((l) => { const q = cellAt(F, l.x, l.z); return q >= 0 && F.open[q]; });
+  const openCap = framed ? 0.5 : 0.35, openShare = nOpen / nf;
+  const usedShare = Math.min(1, (nu + Math.min(nOpenFree, Math.max(0, openCap * nf - (nOpen - nOpenFree)))) / nf), solidShare = nfree ? nsNoPath / nfree : 0;
+  if (openShare > openCap) out.push({ check: 'layout', kind: 'open_large', key: 'layout|open_large', severity: 'warning', message: `${pc(openShare)} of the floor is declared open; ${pc(openCap)} at most counts (an open plaza is framed by seats or planting at its edge${framed ? '' : ', with a landmark in it'})`, suggest: 'shrink scene.open to the plaza itself and dress the rest: planting along the paths, seating groups, a kiosk' });
   P.measures.floor_m2 = Math.round(nf * cm2);
   P.measures.used = r2(usedShare);
   P.measures.solid = r2(solidShare);
@@ -114,18 +125,21 @@ export function layout(P) {
   for (let q = 0; q < N; q++) if (!Number.isNaN(F.floor[q]) && !F.path[q] && !near1[q]) nclear++;
   const clearShare = nfree ? nclear / nfree : 1;
   P.measures.clear = r2(clearShare);
-  const emptyDeck = P.measures.floor_m2 >= 120 && usedShare < 0.5;
-  if (emptyDeck) out.push({ check: 'layout', kind: 'empty', key: 'layout|empty', severity: usedShare < 0.2 ? 'error' : 'warning', weight: usedShare < 0.2 ? 15 + Math.round(40 * (0.5 - usedShare)) : 5, message: `the floor is mostly empty: ${pc(1 - usedShare)} of ${P.measures.floor_m2} m2 is more than 1.5 m from anything (no path, no open area there)`, suggest: 'fill it in groups at human scale: a tree in a bed with two benches facing it, a kiosk with a sign, planters along the edge; or mark plazas meant to stay empty: scene:{open:[..]}' });
+  // empty: the weight grows with the bare share (a bare test deck can never score like a dressed place)
+  const emptyDeck = P.measures.floor_m2 >= 120 && usedShare < 0.6;
+  if (emptyDeck) out.push({ check: 'layout', kind: 'empty', key: 'layout|empty', severity: usedShare < 0.3 ? 'error' : 'warning', weight: Math.round(70 * (0.6 - usedShare)), message: `${usedShare < 0.3 ? 'a bare test deck, not a place yet' : 'the floor is mostly empty'}: ${pc(1 - usedShare)} of ${P.measures.floor_m2} m2 is more than 1.5 m from anything (paths and open areas do not count as dressed)`, suggest: 'dress it in layers: planting and railings along the paths (foreground), seating groups under trees, kiosks and planters (midground), one landmark where the main path points' });
   // the largest empty stretch (not used, not open) at human scale
   const free = new Uint8Array(N);
-  for (let q = 0; q < N; q++) free[q] = !Number.isNaN(F.floor[q]) && !used[q] ? 1 : 0;
+  for (let q = 0; q < N; q++) free[q] = !Number.isNaN(F.floor[q]) && !used[q] && !F.path[q] && !F.open[q] ? 1 : 0;
   const rect = largestRect(free, F.nx, F.nz);
   if (rect) {
     const w = (rect.w * F.c) / upm, d = (rect.h * F.c) / upm;
+    // (the largest bare stretch in stored units: where dress.js puts a grove with benches)
+    if (w >= 8 && d >= 8) P._bare = { cx: r2((F.x0 + (rect.i + rect.w / 2) * F.c) * P.k), cz: r2((F.z0 + (rect.j + rect.h / 2) * F.c) * P.k), w: r2(w * upm * P.k), d: r2(d * upm * P.k) };
     if (w >= 12 && d >= 12) {
       const cx = F.x0 + (rect.i + rect.w / 2) * F.c, cz = F.z0 + (rect.j + rect.h / 2) * F.c;
       const k = P.k, x0 = r2((F.x0 + rect.i * F.c) * k), z0 = r2((F.z0 + rect.j * F.c) * k), x1 = r2((F.x0 + (rect.i + rect.w) * F.c) * k), z1 = r2((F.z0 + (rect.j + rect.h) * F.c) * k);
-      out.push({ check: 'layout', kind: 'empty_area', key: 'layout|empty_area', severity: emptyDeck ? 'info' : 'warning', at: [cx, cz], message: `an empty stretch of ${r2(w)} x ${r2(d)} m around [${atM(P, cx, cz).join(', ')}] (nothing within 1.5 m, not marked open)`, suggest: `place a group there (a tree, a bench pair, a kiosk), or keep it on purpose: update {name:${JSON.stringify(P.def.name)}, scene:{...scene, open:[[[${x0},${z0}],[${x1},${z0}],[${x1},${z1}],[${x0},${z1}]]]}}` });
+      out.push({ check: 'layout', kind: 'empty_area', key: 'layout|empty_area', severity: emptyDeck ? 'info' : 'warning', at: [cx, cz], message: `an empty stretch of ${r2(w)} x ${r2(d)} m around [${atM(P, cx, cz).join(', ')}] (nothing within 1.5 m, not marked open)`, suggest: `place a group there (a tree in a bed with two benches facing it, a kiosk with a sign)${openShare + (w * d) / P.measures.floor_m2 <= 0.35 ? `; if it is a plaza framed by seats or planting, keep it open: scene:{...scene, open:[[[${x0},${z0}],[${x1},${z0}],[${x1},${z1}],[${x0},${z1}]]]}` : ''}` });
     }
   }
   // clutter: body-height footprints over the floor off the paths, overall and per 8 m block
@@ -491,7 +505,7 @@ export function hierarchy(P) {
   for (const sc of P.scat) if (sc.kind === 'vegetation') for (const q of sc.s.inst) veg += Math.PI * (q.r / upm) ** 2;
   const vs = P.measures.floor_m2 ? veg / P.measures.floor_m2 : 0;
   P.measures.vegetation = r2(vs);
-  if (!veg) out.push({ check: 'hierarchy', kind: 'no_plants', key: 'hierarchy|no_plants', severity: 'warning', message: 'no plants at all: a garden district needs green', suggest: 'trees in beds along the paths, flower beds at the edges, grass in the open corners (art_help {topic:"3d", section:"plants"})' });
+  if (!veg) out.push({ check: 'hierarchy', kind: 'no_plants', key: 'hierarchy|no_plants', severity: 'warning', weight: 10, message: 'no plants at all: a garden district needs green', suggest: 'trees in beds along the paths, flower beds at the edges, grass in the open corners (art_help {topic:"3d", section:"plants"})' });
   else if (vs < 0.03) out.push({ check: 'hierarchy', kind: 'few_plants', key: 'hierarchy|few_plants', severity: 'info', message: `plants cover ${pc(vs)} of the floor`, suggest: 'a few more trees or beds where people sit' });
   // light sources for the night presets: count and spread
   const env = def.scene?.environment, preset = typeof env === 'string' ? env : env?.preset ?? null, night = /night|dusk/.test(String(preset ?? ''));
@@ -510,6 +524,14 @@ export function hierarchy(P) {
     }
     if (n && dark / n > 0.4) out.push({ check: 'hierarchy', kind: 'dark_corners', key: 'hierarchy|dark_corners', severity: night ? 'warning' : 'info', message: `${lights.length} light source${lights.length === 1 ? '' : 's'}, but ${pc(dark / n)} of the floor is more than 12 m from any`, suggest: 'spread the lamps: one every 8-12 m along the paths and one at each seating group' });
   }
+  // dressing at human scale: seating, lights, props (plants count above); none of them = architecture or a test deck
+  const SEAT = /bench|seat|sofa|couch/i, PROP = /kiosk|stall|booth|sign|info|planter|crate|bin|bollard|table|totem|fountain/i;
+  const seats = P.near.some((x) => x.sc?.[0] === 'bench') || P.scat.some((sc) => sc.models.some((m) => SEAT.test(m)));
+  const props = P.near.some((x) => x.kind === 'prop' || (x.sc && PROP.test(x.sc[0])) || PROP.test(x.model)) || P.scat.some((sc) => sc.kind !== 'vegetation' && sc.models.some((m) => PROP.test(m)));
+  const missing = [!seats && 'seating', !lights.length && 'lights', !props && 'props (kiosks, signs, planters)'].filter(Boolean);
+  P.measures.dressing = 3 - missing.length + (veg ? 1 : 0);
+  if (!seats && !props && !lights.length && !veg) out.push({ check: 'hierarchy', kind: 'undressed', key: 'hierarchy|undressed', severity: 'error', weight: 25, message: 'nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place yet', suggest: 'dress it in layers: planting and railings along the paths, benches facing a tree or a view, lamps every 8-12 m, a kiosk with a sign; one landmark where the main path points' });
+  else if (missing.length >= (seats ? 2 : 1)) out.push({ check: 'hierarchy', kind: 'dressing', key: 'hierarchy|dressing', severity: 'warning', weight: 4 * missing.length, message: `no ${missing.join(', no ')}: people need somewhere to sit and light to see by`, suggest: `${!seats ? 'benches in pairs facing a tree or a view, beside the main path' : ''}${!seats && missing.length > 1 ? '; ' : ''}${!lights.length ? 'lamps along the paths (repeat:{along:{path, spacing:8}})' : ''}${missing.includes('props (kiosks, signs, planters)') ? '; a kiosk with a sign near an entrance' : ''}` });
   return out;
 }
 

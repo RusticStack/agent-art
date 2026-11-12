@@ -178,8 +178,10 @@ Issues: overlap (also one hidden inside another), floating, sunk, off_ground, on
 IS MY PLACE GOOD? (art_asset critique on a scene)
 1. Create the pieces, then the scene. art_model check {name}: hard errors first; apply its fixes.
 2. art_asset {action:"critique", name}: score 0-100, findings ranked (n), measures, a text plan and next.
-3. Plan (top view, north = -z up): . floor, = path, o open, # structure, + roof over the floor, ^ raised, T plant, * scatter, b prop, l light, @ landmark, E entrance, 1-9 = finding n.
-4. A finding with fix was applied in memory first: the scene check and every plan check ran again, nothing new appeared, and a nudge stays within 2 m or twice the object's size. Apply it as given: art_model update {name, ...fix} (merge several fixes' set into one update), then critique again.
+3. Plan (top view, north = -z up; origin_m and cell_m map at_m onto it): . floor, = path, o open, # structure, + roof, ^ raised, T plant, t scattered plants, * scatter, h seat, b prop, l lamp, @ landmark, E entrance, 1-9 = finding n.
+Intent: scene.intent:"plaza"|"street"|"avenue"|"orchard"|"garden"|"terrace"|"market"|"landing" judges the place as that (a street needs no landmark, an orchard keeps its rows).
+4. A finding with fix was applied in memory first (with the other printed fixes): the scene check and every plan check ran again, nothing new appeared, a nudge stays within 2 m or twice the object's size, and an added row, grove or landmark raised the score. Apply them as given in one art_model update {name, ...fix} (merge their set, add and remove), then critique again.
+A bare deck with a landmark is still a test deck: the score asks for layers (planting and railings along the paths, seating groups under trees, kiosks, one landmark, a skyline beyond).
 5. A finding with suggest has no single safe edit: do what it says (a landmark, a tree group, lamps along the path), then critique again.
 6. Look: art_model preview {name, shots:["eye","plan"], figure:true} (walk shots: shots:[{shot:"walk", frames:4}]); critique {name, plan:true} returns the plan image with each finding ringed.
 7. Stop at about 80 with no error, or after two rounds without a verified fix.

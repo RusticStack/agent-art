@@ -15,11 +15,14 @@ import { worldTriSet, meshTris } from '../geom.js';
 import { placeContext, meshData } from './context.js';
 import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palette } from './plan.js';
 import { mergedScene, viewContext, composition, sightlines, circulation } from './views.js';
-import { planText, planImage, MAP_KEY } from './map.js';
+import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
+import { dressKit, dressCands, anchorsOf, mergeFixes } from './dress.js';
 
-export const CRITIQUE_VERSION = 'e8.2';
+export const CRITIQUE_VERSION = 'e8.3';
 export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation'];
 const WEIGHT = { error: 15, warning: 5, info: 0 };
+/** A finding that may replace a heavier one after a fix (new key -> the key it follows). */
+const SUCCESSOR = { 'hierarchy|dressing': 'hierarchy|undressed', 'hierarchy|few_plants': 'hierarchy|no_plants' };
 const SEV = { error: 0, warning: 1, info: 2 };
 const ORDER = ['check', 'layout', 'circulation', 'composition', 'sightline', 'hierarchy', 'scale', 'repetition', 'palette'];
 const CHAR_CAP = 2500;
@@ -27,7 +30,22 @@ const r2 = (v) => +(+v).toFixed(2);
 
 /** Every check that reads only the plan (re-run on a fix). opts: {style, variants}. */
 export function planFindings(P, opts = {}) {
-  return [...layout(P), ...roofs(P), ...landings(P), ...stranded(P), ...repetition(P, opts), ...scale(P), ...hierarchy(P), ...palette(P, opts.style || null)];
+  return byIntent(P, [...layout(P), ...roofs(P), ...landings(P), ...stranded(P), ...repetition(P, opts), ...scale(P), ...hierarchy(P), ...palette(P, opts.style || null)]);
+}
+/**
+ * scene.intent: a deliberate design is not punished for being what it is. A street, avenue or market needs no
+ * landmark and may be one level; an orchard or a formal avenue keeps its grid and rows (a note, with the variants
+ * suggestion when the run is identical); an avenue may be mirror-symmetric.
+ */
+const SOFT = {
+  street: ['no_landmark', 'flat'], avenue: ['no_landmark', 'flat', 'grid', 'posts', 'symmetry', 'no_variants'], market: ['no_landmark', 'flat'],
+  orchard: ['grid', 'posts', 'no_variants'], landing: ['no_landmark'],
+};
+export function byIntent(P, findings) {
+  const intent = P.S.spec.intent, soft = SOFT[intent];
+  if (!soft) return findings;
+  for (const f of findings) if (soft.includes(f.kind) && f.severity !== 'info') { f.severity = 'info'; delete f.weight; f.message = `${f.message} (fine for a ${intent})`; }
+  return findings;
 }
 /** The root parts of a built scene as a triangle set (scene coordinates), or null. */
 export function rootOf(built) {
@@ -51,44 +69,91 @@ export function placeCritique(env) {
   const opts = { style: env.style || null, variants: env.variants };
   const findings = planFindings(P, opts);
   const keys0 = new Set(findings.map((f) => f.key));
+  const W = (f) => f.weight ?? WEIGHT[f.severity];
+  const W0 = findings.reduce((t, f) => t + W(f), 0);
+  // constructive fixes (dress.js): planting, lamps, benches, a grove, a landmark, a pile spread out; tried after the
+  // finding's own candidates
+  if (env.expandFix) {
+    const dc = dressCands(P, dressKit(P, env.library || [], env.variants || (() => 1)), P._bare || null);
+    for (const f of findings) if (dc[f.kind]) f.cands = [...(f.cands || []), ...dc[f.kind]];
+  }
   // the view checks: the merged scene, its walk areas and the eye cameras of the place preview
   const merged = mergedScene(built);
   const V = viewContext(P, merged);
-  findings.push(...composition(P, V), ...sightlines(P, V), ...circulation(P, V));
+  findings.push(...byIntent(P, [...composition(P, V), ...sightlines(P, V), ...circulation(P, V)]));
   // art_model check's hard issues: one finding, fixed there
   const hard = env.hard && env.hard !== 'none' ? env.hard : null;
   if (hard) {
     const n = Object.values(hard).reduce((s, v) => s + (Number.parseInt(v, 10) || 0), 0);
-    findings.push({ check: 'check', kind: 'hard', key: 'check|hard', severity: 'error', message: `art_model check finds ${n} hard issue${n === 1 ? '' : 's'} (${Object.entries(hard).map(([k, v]) => `${k} ${v}`).join(', ')}): they come first`, suggest: `art_model {action:"check", name:${JSON.stringify(def.name)}} prints each with a verified fix` });
+    // (when check has no verified fix for its first issues, the edit is worded here and the next action moves on)
+    const top3 = env.hardTop || [], fixable = !top3.length || top3.some((x) => x.fix);
+    const nm = JSON.stringify(def.name), h0 = top3.find((x) => !x.fix);
+    const manual = !h0 ? '' : h0.issue === 'overlap' && h0.a && h0.b
+      ? `move ${h0.a} about ${r2((h0.depth_m || 0.5) + 0.3)} m clear of ${h0.b} by hand: art_model {action:"update", name:${nm}, set:{${JSON.stringify(String(h0.a).replace(/ \(.*$/, ''))}:{move:[dx,0,dz]}}}, or remove one of them`
+      : `${h0.issue} of ${h0.a ?? 'a part'}: ${h0.hint ?? 'move or remove it by hand'}`;
+    findings.push({ check: 'check', kind: 'hard', key: 'check|hard', severity: 'error', weight: 15 + Math.min(20, 2 * (n - 1)), manual: !fixable, message: `art_model check finds ${n} hard issue${n === 1 ? '' : 's'} (${Object.entries(hard).map(([k, v]) => `${k} ${v}`).join(', ')})${fixable ? ': they come first' : ': no verified fix, a hand edit'}`, suggest: fixable ? `art_model {action:"check", name:${nm}} prints each with a verified fix` : manual });
   }
   findings.sort((a, b) => SEV[a.severity] - SEV[b.severity] || ORDER.indexOf(a.check) - ORDER.indexOf(b.check) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // settle the fixes: the first candidate that passes every test is printed; time-bounded
   const budget = env.budgetMs ?? 2500, ts = performance.now();
   let tried = 0, verified = 0;
+  const addNames = new Set(), chosen = new Map(), anchors = [], gap = 8 * P.upm * P.k;
+  // (constructive edits are judged on top of the ones already chosen: the agent pastes them together)
+  const acc = []; let Wacc = W0, keysAcc = new Set(keys0);
   for (const f of findings) {
     if (!f.cands || !f.cands.length || !env.expandFix) { delete f.cands; continue; }
     if (performance.now() - ts > budget) { f.note = 'fix not checked (time budget): the suggestion stands'; delete f.cands; continue; }
     const why = [];
-    for (const c of f.cands.slice(0, 8)) {
+    for (const c of f.cands.slice(0, 10)) {
+      // (one edit per finding; the same edit or a clashing new name is not printed twice)
+      const js = JSON.stringify(c.fix), names = (c.fix.add || []).map((p) => p.name);
+      if (chosen.has(js)) { why.push(`the fix of finding ${chosen.get(js)} covers it`); continue; }
+      if (names.some((n) => addNames.has(n))) continue;
+      // (two dressing edits never land on the same spot: applied together they would collide)
+      const an = anchorsOf(c.fix);
+      if (an.some(([x, z]) => anchors.some(([a, b]) => Math.hypot(a - x, b - z) < gap))) { why.push('too close to another printed edit'); continue; }
       tried++;
       let r;
-      try { r = env.expandFix(c.fix); } catch (e) { why.push(String(e.message).slice(0, 80)); continue; }
-      const clean = env.checkClean(r.S, c.fix, c.mayLose);
+      const trial = c.grow && acc.length ? mergeFixes([...acc, c.fix]) : c.fix;
+      try { r = env.expandFix(trial); } catch (e) { why.push(String(e.message).slice(0, 80)); continue; }
+      const clean = env.checkClean(r.S, trial, c.mayLose);
       if (clean !== true) { why.push(clean); continue; }
       const P2 = placeContext(r.S, r.def, root);
       const f2 = planFindings(P2, opts), keys2 = new Set(f2.map((x) => x.key));
-      if (keys2.has(f.key)) { why.push('the finding stays'); continue; }
+      if (c.grow) {
+        // a constructive edit: the place must score better, its own finding must go or weigh less
+        const same = f2.find((x) => x.key === f.key), W2 = f2.reduce((t, x) => t + W(x), 0);
+        if (same && W(same) >= W(f)) { why.push('the finding stays'); continue; }
+        if (W2 >= Wacc) { why.push('no better overall'); continue; }
+      } else if (keys2.has(f.key)) { why.push('the finding stays'); continue; }
       // (a new note, info only, does not refuse a fix: thinning a cluttered deck may leave an empty stretch to fill)
-      const fresh = f2.filter((x) => !keys0.has(x.key) && x.severity !== 'info').map((x) => x.key);
+      // (a lighter successor is not new: "no seating, no lights" after "nothing at human scale" is dressed)
+      const base = c.grow ? keysAcc : keys0;
+      const fresh = f2.filter((x) => !base.has(x.key) && !keys0.has(x.key) && x.severity !== 'info' && !(SUCCESSOR[x.key] && keys0.has(SUCCESSOR[x.key]))).map((x) => x.key);
       if (fresh.length) { why.push(`new: ${fresh[0].split('|').slice(0, 2).join(' ')}`); continue; }
       f.fix = c.fix; if (c.note) f.fix_note = c.note;
+      chosen.set(js, f.n ?? findings.indexOf(f) + 1); for (const n of names) addNames.add(n);
+      anchors.push(...an);
+      if (c.grow) { f.grow = true; acc.push(c.fix); Wacc = f2.reduce((t, x) => t + W(x), 0); keysAcc = new Set([...keysAcc, ...keys2]); }
       verified++;
       break;
     }
     if (!f.fix) f.note = `no single edit passed (${why.slice(0, 2).join('; ') || 'none tried'}): the suggestion stands`;
     delete f.cands;
   }
-  findings.forEach((f, i) => { f.n = i + 1; });
+  // every printed fix together, as the next action pastes them: art_model check stays clean, or the last
+  // constructive edits are dropped (at most three)
+  if (env.expandFix) for (let tries = 0; tries < 3; tries++) {
+    const withFix = findings.filter((f) => f.fix);
+    if (withFix.length < 2 || !withFix.some((f) => f.grow)) break;
+    const all = mergeFixes(withFix.map((f) => f.fix));
+    let ok;
+    try { const r = env.expandFix(all); ok = env.checkClean(r.S, all, withFix.flatMap((f) => f.mayLose || [])); } catch (e) { ok = String(e.message).slice(0, 80); }
+    if (ok === true) break;
+    const last = withFix.filter((f) => f.grow).pop();
+    last.note = `its edit clashes with the other printed fixes applied together (${ok}): apply it after them, then critique again`; delete last.fix; delete last.fix_note; verified--;
+  }
+  findings.forEach((f, i) => { f.n = i + 1; delete f.grow; });
   // (a finding may weigh more than its severity: an empty deck, heavy clutter, every eye shot dead)
   const total = findings.reduce((s, f) => s + (f.weight ?? WEIGHT[f.severity]), 0);
   const score = Math.max(1, Math.round((100 * 85) / (85 + total)));
@@ -109,30 +174,44 @@ function publicFinding(f, upm) {
 export function placePage(res, def, upm, offset = 0) {
   const name = JSON.stringify(def.name), all = res.findings;
   const off = Math.max(0, Math.min(all.length, Number(offset) || 0));
-  const head = { model: def.name, kind: 'place', score: res.score, verdict: res.verdict, measures: res.measures };
+  // (eye shots as one short line each: sky / floor / things and the focal point)
+  const ms = { ...res.measures, ...(res.measures.eye ? { eye: res.measures.eye.map((e) => `${e.shot}: sky ${Math.round(e.sky * 100)}% floor ${Math.round(e.floor * 100)}% things ${Math.round(e.things * 100)}%${e.focal ? ` focal ${e.focal}` : ''}`) } : {}) };
+  const head = { model: def.name, kind: 'place', score: res.score, verdict: res.verdict, measures: ms };
   const top = all.find((f) => f.severity !== 'info');
   const fixed = all.filter((f) => f.fix);
   const next = () => {
-    if (all.some((f) => f.check === 'check')) return `fix the hard issues first: art_model {action:"check", name:${name}}, then critique again`;
+    const hardF = all.find((f) => f.check === 'check');
+    if (hardF && !hardF.manual) return `fix the hard issues first: art_model {action:"check", name:${name}}, then critique again`;
+    const pre = hardF ? `finding ${hardF.n} needs a hand edit (${hardF.suggest}); meanwhile ` : '';
     if (fixed.length) {
-      const ns = fixed.slice(0, 4).map((f) => f.n).join(', ');
-      return `apply the fixes of finding ${ns} (verified) in one call: art_model {action:"update", name:${name}, ...fix} (merge their set / remove), then art_asset {action:"critique", name:${name}} again; look with art_model {action:"preview", name:${name}, shots:["eye","plan"], figure:true}`;
+      const ns = fixed.map((f) => f.n).join(', ');
+      return `${pre}apply the fixes of finding ${ns} (verified) in one call: art_model {action:"update", name:${name}, ...fix} (merge their set / add / remove), then art_asset {action:"critique", name:${name}} again; look with art_model {action:"preview", name:${name}, shots:["eye","plan"], figure:true}`;
     }
+    const top2 = all.find((f) => f.severity !== 'info' && f.check !== 'check');
+    if (hardF && top2) return `${pre}follow finding ${top2.n} (${top2.suggest ?? top2.message}), then critique again`;
+    if (hardF) return `${pre.replace(/; meanwhile $/, '')}, then critique again`;
     if (top) return `no verified edit: follow finding ${top.n} (${top.suggest ?? top.message}), then critique again; look with art_model {action:"preview", name:${name}, shots:["eye","plan"], figure:true}`;
     return `a good place (score ${res.score}): look at it at eye level, art_model {action:"preview", name:${name}, shots:["eye","walk"], figure:true, env:"pink_dusk"}, then export`;
   };
-  const build = (n) => {
-    const shown = all.slice(off, off + n).map((f) => publicFinding(f, upm));
-    const left = all.length - off - shown.length;
+  const planOf = { rows: res.plan.rows, origin_m: res.plan.origin_m, cell_m: res.plan.cell_m, grid: MAP_GRID, key: MAP_KEY };
+  const build = (n, plan, o0 = off) => {
+    const shown = all.slice(o0, o0 + n).map((f) => publicFinding(f, upm));
+    const left = all.length - o0 - shown.length;
     return {
       ...head, findings: shown,
-      ...(left > 0 ? { more: left, next_page: `art_asset {action:"critique", name:${name}, offset:${off + shown.length}}` } : {}),
-      ...(off === 0 ? { plan: { rows: res.plan.rows, cell_m: res.plan.cell_m, key: MAP_KEY } } : {}),
+      ...(left > 0 ? { more: left, next_page: `art_asset {action:"critique", name:${name}, offset:${o0 + shown.length}}` } : {}),
+      ...(plan ? { plan: planOf } : {}),
       checked: res.checked, next: next(),
     };
   };
-  let n = 1, out = build(1);
-  while (off + n < all.length) { const o = build(n + 1); if (JSON.stringify(o).length > CHAR_CAP) break; out = o; n++; }
+  // page 1 always carries the top three findings (with their fixes) and the next action; the plan joins it when it
+  // still fits, else it opens page 2
+  const first = Math.min(3, all.length);
+  const planOnFirst = JSON.stringify(build(first, true, 0)).length <= CHAR_CAP;
+  const p1n = (() => { let n = first; while (n < all.length && JSON.stringify(build(n + 1, planOnFirst, 0)).length <= CHAR_CAP) n++; return n; })();
+  const plan = off === 0 ? planOnFirst : !planOnFirst && off === p1n;
+  let n = off === 0 ? p1n : 1, out = build(n, plan);
+  if (off !== 0) while (off + n < all.length) { const o = build(n + 1, plan); if (JSON.stringify(o).length > CHAR_CAP) break; out = o; n++; }
   return out;
 }
 

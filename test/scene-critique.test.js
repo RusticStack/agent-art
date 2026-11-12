@@ -21,6 +21,7 @@ const GARDEN = DOC.slice(DOC.indexOf('Example, a small garden in 6 calls:')).spl
 
 /** One engine with the E1 plaza (fixed by the check's own fixes), the E2 ring plaza model and the E4 garden pieces. */
 let E = null;
+const KIT_FIXES = []; // every fix the check printed for the E1 plaza, as applied
 function kit() {
   if (E) return E;
   const e = new Engine({ home: tmp() });
@@ -37,6 +38,7 @@ function kit() {
     if (c.pass || !fixes.length) break;
     const u = { name: 'e1_plaza' };
     for (const f of fixes) { if (f.set) u.set = { ...(u.set || {}), ...f.set }; if (f.remove) u.remove = [...(u.remove || []), ...f.remove]; }
+    KIT_FIXES.push(...fixes);
     e.run('model_update', u);
   }
   return (E = e);
@@ -60,7 +62,12 @@ test('a scene gets the place critique: score, findings, measures, a bounded text
   assert.deepEqual(r.checked, ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation']);
   assert.ok(r.plan.rows.length <= MAP_H && r.plan.rows.every((x) => x.length <= MAP_W), 'plan within 36 x 16');
   assert.match(r.plan.key, /@ landmark/);
-  assert.ok(JSON.stringify(r).length <= 2600, `reply ${JSON.stringify(r).length} chars`);
+  // (page 1 always carries the top three findings with their fixes and the next action: about 2,500 characters)
+  assert.ok(JSON.stringify(r).length <= 2800, `reply ${JSON.stringify(r).length} chars`);
+  assert.ok(r.findings.length >= Math.min(3, all.length), 'the top three findings are on page 1');
+  // the plan maps at_m onto its cells: a ringed finding number sits in the cell its at_m names
+  const pl = r.plan || e.run('asset_critique', { name: 'e1_plaza', offset: r.findings.length }).plan;
+  assert.ok(pl && pl.origin_m && pl.cell_m && /origin_m/.test(pl.grid));
   for (const f of all) assert.ok(f.fix || f.suggest, `finding ${f.n} has a fix or a suggestion`);
   assert.ok(typeof r.next === 'string' && r.next.length > 20);
   // the E1 plaza (after its check fixes) is a good place: no error, a landmark, a focal point in an eye shot
@@ -93,10 +100,16 @@ test('layout: an empty deck with one tree fails, the garden passes', () => {
   e.run('model_create', { name: 'slab3', ...SM, overwrite: true, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 40, d: 30, thickness: 0.6 }] });
   e.run('model_create', { name: 'lonely', ...SM, overwrite: true, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'slab3', name: 'deck' }, { type: 'model', model: 'sakura', name: 'tree', at: [3, 0, 2] }] });
   const bad = critique(e, 'lonely');
-  assert.ok(bad.has('layout', /mostly empty/), bad.all.map((x) => x.message).join('; '));
-  // the undressed ring plaza (architecture only) is reported half empty too
+  assert.ok(bad.has('layout', /bare test deck|mostly empty/), bad.all.map((x) => x.message).join('; '));
+  // the undressed ring plaza (architecture only) is reported empty and undressed, and says so plainly
   place(e, 'bare_ring', []);
-  assert.ok(critique(e, 'bare_ring').has('layout', /mostly empty/));
+  const ring = critique(e, 'bare_ring');
+  assert.ok(ring.has('layout', /bare test deck|mostly empty/) && ring.has('hierarchy', /nothing at human scale/), ring.all.map((x) => x.message).join('; '));
+  // marking the whole bare deck open does not make it a place: 35% at most counts, and the critique says so
+  e.run('model_create', { name: 'opendeck', ...SM, overwrite: true, scene: { ground: 'deck', seed: 1, open: [[[-20, -15], [20, -15], [20, 15], [-20, 15]]] }, parts: [{ type: 'model', model: 'slab3', name: 'deck' }, { type: 'model', model: 'sakura', name: 'tree', at: [3, 0, 2] }] });
+  const op = critique(e, 'opendeck');
+  assert.ok(op.has('layout', /declared open/), op.all.map((x) => x.message).join('; '));
+  assert.ok(op.r.score <= bad.r.score + 3, `open ${op.r.score} vs bare ${bad.r.score}`);
   const good = critique(e, 'garden');
   assert.ok(!good.has('layout', /mostly empty|cluttered/), good.all.map((f) => f.message).join('; '));
 });
@@ -195,7 +208,7 @@ test('composition: the lonely deck has dead eye shots; the plaza has a focal poi
   const bad = critique(e, 'bare');
   assert.ok(bad.has('composition', /eye shots are dead/), bad.all.map((x) => x.message).join('; '));
   const good = critique(e, 'e1_plaza');
-  assert.ok(good.r.measures.eye.some((s) => s.focal), JSON.stringify(good.r.measures.eye));
+  assert.ok(good.r.measures.eye.some((s) => /focal /.test(s)), JSON.stringify(good.r.measures.eye));
   assert.ok(!good.has('composition', /no focal point/));
 });
 
@@ -218,8 +231,11 @@ test('circulation: a dead-end, too narrow path fails; the plaza paths pass', () 
   assert.ok(bad.has('circulation', /ends nowhere/) && bad.has('circulation', /1 m wide/), bad.all.map((x) => x.message).join('; '));
   const ok = critique(e, 'e1_raw').all.filter((f) => f.check === 'circulation' && f.severity !== 'info');
   assert.deepEqual(ok.map((f) => f.message), []);
-  // the check's overlap fix moves the landing pad 4.9 m off its deck edge: legal, and the critique sees the cut walk
-  assert.ok(critique(e, 'e1_plaza').has('circulation', /not reachable/));
+  // E8 regression: the check never moves the landing pad (a walk surface joined to its bridge) to clear a lamp;
+  // the lamp copy gives way, and the fixed plaza stays reachable
+  assert.ok(KIT_FIXES.length > 0);
+  assert.ok(!KIT_FIXES.some((f) => f.set && f.set.landing), JSON.stringify(KIT_FIXES));
+  assert.ok(!critique(e, 'e1_plaza').has('circulation', /not reachable|cut off/));
 });
 
 test('art_model check never prints a long move: a lamp 17 m off the deck gets its copy removed, not moved back', () => {
@@ -237,7 +253,7 @@ test('art_model check never prints a long move: a lamp 17 m off the deck gets it
   }
 });
 
-test('a 5,000-instance place is critiqued in under 5 s', () => {
+test('a 5,000-instance place is critiqued in under 5 s of CPU time (wall clock under 10 s on a loaded machine)', () => {
   const e = new Engine({ home: tmp() });
   e.run('model_create', { name: 'deck', ...SM, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 80, d: 60, thickness: 0.6 }] });
   e.run('model_create', { name: 'tuft', ...SM, parts: [{ type: 'grass', seed: 1 }] });
@@ -249,10 +265,112 @@ test('a 5,000-instance place is critiqued in under 5 s', () => {
     { type: 'scatter', name: 'grass', model: 'tuft', count: 4000, min_distance: 0.3, avoid: ['walk', 'tower'], seed: 3 },
     { type: 'scatter', name: 'crates', model: 'crate', count: 900, avoid: ['walk', 'tower'], seed: 4 },
     { type: 'scatter', name: 'trees', model: 'tree', count: 100, min_distance: 3, avoid: ['walk', 'tower'], seed: 5 }] });
-  const t0 = performance.now();
+  // (the work is measured as this process's CPU time, which other processes on the machine do not inflate; the wall
+  // clock gets a loose bound for the I/O; idle-run numbers are in docs/plans/evidence/E8/notes.md)
+  const t0 = performance.now(), c0 = process.cpuUsage();
   const r = e.run('asset_critique', { name: 'big' });
-  const ms = performance.now() - t0;
-  assert.ok(ms < 5000, `critique ${Math.round(ms)} ms`);
-  assert.ok(JSON.stringify(r).length <= 2600);
+  const c1 = process.cpuUsage(c0), ms = performance.now() - t0, cpu = (c1.user + c1.system) / 1000;
+  assert.ok(cpu < 5000, `critique ${Math.round(cpu)} ms CPU (${Math.round(ms)} ms wall)`);
+  assert.ok(ms < 10000, `critique ${Math.round(ms)} ms wall`);
+  assert.ok(JSON.stringify(r).length <= 2800);
   assert.equal(r.measures.landmarks, 1, 'the tower among grass is the landmark');
+});
+
+test('layout: a bench 1 m inside an area marked open gets a verified move out; a kiosk 10 m from the path is stranded', () => {
+  const e = kit();
+  e.run('model_create', { name: 'slab4', ...SM, overwrite: true, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 40, d: 30, thickness: 0.6 }] });
+  const sc = { ground: 'deck', seed: 1, paths: [{ name: 'walk', points: [[-19, 0], [19, 0]], width: 3 }], open: [[[-6, 3], [6, 3], [6, 11], [-6, 11]]] };
+  e.run('model_create', { name: 'openbench', ...SM, overwrite: true, scene: sc, parts: [{ type: 'model', model: 'slab4', name: 'deck' }, { type: 'model', model: 'se_bench', name: 'b', at: [0, 0, 4] }, { type: 'model', model: 'se_info', name: 'kiosk', at: [-12, 0, -11] }] });
+  const r = critique(e, 'openbench');
+  const f = r.has('layout', /area marked open/);
+  assert.ok(f && f.fix, r.all.map((x) => `${x.message} ${x.note ?? ''}`).join('; '));
+  assert.ok(r.has('layout', /stand over 6 m from every path/), r.all.map((x) => x.message).join('; '));
+  apply(e, 'openbench', f.fix);
+  assert.ok(!critique(e, 'openbench').has('layout', /area marked open/));
+  // the passing place: the plaza keeps its open areas clear, and its use objects near the paths
+  const ok = critique(e, 'e1_plaza');
+  assert.ok(!ok.has('layout', /area marked open/) && !ok.all.some((x) => /stand over 6 m/.test(x.message) && x.severity !== 'info'));
+});
+
+test('layout: a bench at the foot of a stair blocks its landing; a bench away from it does not', () => {
+  const e = kit();
+  e.run('model_create', { name: 'mlg', ...SM, overwrite: true, class: 'structure', parts: [
+    { type: 'platform', name: 'low', shape: 'rounded_rect', w: 40, d: 30, thickness: 0.8, depth: 4, railing: 'outer' },
+    { type: 'platform', name: 'upper', shape: 'rounded_rect', w: 16, d: 10, at: [8, 3.2, -6], under: 'pylons', depth: 2.6, railing: 'outer', gaps: [[260, 280]] },
+    { type: 'stair_path', name: 'stair', path: [[8, 0, 6], [8, 3.2, -1]] }] });
+  const mk = (name, parts) => e.run('model_create', { name, ...SM, overwrite: true, scene: { ground: 'mlg', seed: 1 }, parts: [{ type: 'model', model: 'mlg', name: 'mlg' }, ...parts] });
+  mk('stairfoot', [{ type: 'model', model: 'se_bench', name: 'b', at: [8, 0, 7.2] }]);
+  const bad = critique(e, 'stairfoot');
+  assert.ok(bad.has('layout', /blocks the landing/), bad.all.map((x) => x.message).join('; '));
+  mk('stairclear', [{ type: 'model', model: 'se_bench', name: 'b', at: [-8, 0, 8] }]);
+  assert.ok(!critique(e, 'stairclear').has('layout', /blocks the landing/));
+});
+
+test('circulation: a bench on a separate platform off the deck is not reachable', () => {
+  const e = kit();
+  e.run('model_create', { name: 'isle', ...SM, overwrite: true, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 8, d: 8, thickness: 0.6 }] });
+  place(e, 'island', [{ type: 'model', model: 'isle', name: 'isle', at: [44, 0, 0] }, { type: 'model', model: 'se_bench', name: 'lonely_bench', at: [44, 0, 0], on: 'isle' }]);
+  const bad = critique(e, 'island');
+  assert.ok(bad.has('circulation', /not reachable|cut off/), bad.all.map((x) => x.message).join('; '));
+});
+
+test('hierarchy: at dusk one lamp in a corner leaves dark corners; the plaza has its lights', () => {
+  const e = kit();
+  e.run('model_create', { name: 'slab5', ...SM, overwrite: true, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 40, d: 30, thickness: 0.6 }] });
+  e.run('model_create', { name: 'dusk', ...SM, overwrite: true, scene: { ground: 'deck', seed: 1, environment: 'pink_dusk' }, parts: [{ type: 'model', model: 'slab5', name: 'deck' }, { type: 'model', model: 'se_lamp', name: 'lamp', at: [-17, 0, -12] }] });
+  const bad = critique(e, 'dusk');
+  const f = bad.has('hierarchy', /more than 12 m from any/);
+  assert.ok(f && f.severity === 'warning', bad.all.map((x) => x.message).join('; '));
+  assert.ok(!critique(e, 'e1_plaza').has('hierarchy', /no light sources/));
+});
+
+test('palette: with a project style, an off-palette deck is flagged; the same deck in the project roles is not', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('project_create', { name: 'kit', style: 'clean_frontier' });
+  const P = { style: 'smooth', project: 'kit' };
+  e.run('model_create', { name: 'loudslab', ...P, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 30, d: 24, thickness: 0.6, color: '#7a2fd0' }] });
+  e.run('model_create', { name: 'calmslab', ...P, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 30, d: 24, thickness: 0.6 }] });
+  const mk = (name, deck) => e.run('model_create', { name, ...P, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: deck, name: 'deck' }] });
+  mk('loudplace', 'loudslab'); mk('calmplace', 'calmslab');
+  const bad = critique(e, 'loudplace'), ok = critique(e, 'calmplace');
+  assert.ok(bad.has('palette', /off the project palette/), bad.all.map((x) => x.message).join('; '));
+  assert.ok(!ok.has('palette', /off the project palette/), ok.all.map((x) => x.message).join('; '));
+});
+
+test('cache: changing a placed model (not the scene) gives a fresh critique', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_create', { name: 'pad', ...SM, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 30, d: 24, thickness: 0.6 }] });
+  e.run('model_create', { name: 'box', ...SM, parts: [{ type: 'box', w: 0.5, h: 0.5, d: 0.5, color: '#886644' }] });
+  e.run('model_create', { name: 'boxes', ...SM, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'pad', name: 'deck' }, { type: 'scatter', name: 'b', model: 'box', count: 60, seed: 2 }] });
+  const a = e.run('asset_critique', { name: 'boxes' });
+  assert.deepEqual(e.run('asset_critique', { name: 'boxes' }), a, 'cached');
+  e.run('model_update', { name: 'box', set: { 0: { w: 1.6, h: 1.6, d: 1.6 } } });
+  const b = e.run('asset_critique', { name: 'boxes' });
+  assert.notDeepEqual(b.measures, a.measures, 'the bigger boxes change the measures');
+});
+
+test('intent: a street needs no landmark; the same place without intent is asked for one', () => {
+  const e = kit();
+  e.run('model_create', { name: 'slab6', ...SM, overwrite: true, class: 'structure', parts: [{ type: 'platform', shape: 'rounded_rect', w: 40, d: 12, thickness: 0.6 }] });
+  const parts = [{ type: 'model', model: 'slab6', name: 'deck' }, { type: 'model', model: 'se_lamp', name: 'lamps', repeat: { along: { path: 'walk', spacing: 8, side: 'both', offset: 2 } } }];
+  const sc = { ground: 'deck', seed: 1, paths: [{ name: 'walk', points: [[-19, 0], [19, 0]], width: 3 }] };
+  e.run('model_create', { name: 'st_plain', ...SM, overwrite: true, scene: sc, parts });
+  e.run('model_create', { name: 'st_street', ...SM, overwrite: true, scene: { ...sc, intent: 'street' }, parts });
+  const plain = critique(e, 'st_plain').has('hierarchy', /no landmark/), street = critique(e, 'st_street').has('hierarchy', /no landmark/);
+  assert.ok(plain && plain.severity === 'warning', JSON.stringify(plain));
+  assert.ok(!street || street.severity === 'info', JSON.stringify(street));
+  assert.throws(() => e.run('model_create', { name: 'st_bad', ...SM, overwrite: true, scene: { ...sc, intent: 'castle' }, parts }), /scene.intent must be one of/);
+});
+
+test('plan: a finding with at_m sits in the map cell its at_m names (origin_m, cell_m); a 1 m path still shows', () => {
+  const e = kit();
+  place(e, 'deadend2', [{ type: 'model', model: 'se_bench', name: 'b', at: [16, 0, -8] }], { paths: [{ name: 'spur', points: [[0, 21], [0, 15]], width: 1 }] });
+  const { r, all } = critique(e, 'deadend2');
+  const pl = r.plan || e.run('asset_critique', { name: 'deadend2', offset: r.findings.length }).plan;
+  const hits = all.filter((f) => f.at_m && f.n <= 9).map((f) => {
+    const col = Math.floor((f.at_m[0] - pl.origin_m[0]) / pl.cell_m[0]), row = Math.floor((f.at_m[1] - pl.origin_m[1]) / pl.cell_m[1]);
+    return (pl.rows[row] || '')[col] === String(f.n);
+  });
+  assert.ok(hits.length && hits.some(Boolean), JSON.stringify({ pl, at: all.map((f) => [f.n, f.at_m]) }));
+  assert.ok(pl.rows.some((row) => row.includes('=')), pl.rows.join('\n'));
 });

@@ -269,10 +269,10 @@ function landmarks(P) {
   // the others: every placement and one typical instance of each scatter (a lone tower among grass is a landmark)
   const pool = cand.map((x) => x.h);
   for (const sc of P.scat) if (sc.s.inst.length) { const q = sc.s.inst[sc.s.inst.length >> 1], lb = P.S.info(q.model).lb; pool.push(m((lb.max[1] - lb.min[1]) * Math.hypot(q.M[0], q.M[4], q.M[8]))); }
-  const p75 = percentile(pool, 0.75);
-  const thr = Math.max(5, 2 * p75);
+  // (each candidate against the others: a lone tower on a bare deck is a landmark)
+  const thrOf = (i) => { const others = pool.filter((_, j) => j !== i); return Math.max(5, others.length ? 2 * percentile(others, 0.75) : 0); };
   const out = [];
-  for (const x of cand) if (x.h >= thr) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
+  for (const [i, x] of cand.entries()) if (x.h >= thrOf(i)) out.push({ name: x.name, x: (x.box.min[0] + x.box.max[0]) / 2, z: (x.box.min[2] + x.box.max[2]) / 2, top: x.box.max[1], h: x.h, footprint: r2(x.w * x.d), of: x.name, model: x.model });
   // tall clusters of the ground model(s) and root parts: triangles reaching 6 m over the floor, grouped on a 4 m grid
   for (const c of groundForms(P, 6, 4)) if (!(c.footprint < 6 && c.h < 10)) out.push({ ...c, name: `${c.of} (tall part at ${r2(m(c.x))}, ${r2(m(c.z))})`, cluster: true }); // (not a lone thin mast)
   out.sort((a, b) => b.h * Math.sqrt(b.footprint + 1) - a.h * Math.sqrt(a.footprint + 1) || (a.name < b.name ? -1 : 1));

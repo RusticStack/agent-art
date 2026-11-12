@@ -227,15 +227,21 @@ export function sightlines(P, V) {
     const eye = [e.x, fy + EYE_M * upm, e.z];
     const base = P.floor.base, tops = [Math.min(L.top, base + 0.5 * (L.top - base)), L.top - 0.15 * (L.top - base)];
     let seen = false, nearest = Infinity, hitAt = null;
+    const lbox = L.cluster ? null : P.byName.get(L.of)?.box, pad = 0.5 * upm;
     for (const ty of tops) for (const dx of [0, -0.5, 0.5]) {
       const tx = L.x + (dx * rad * (L.z - e.z)) / (Math.hypot(L.x - e.x, L.z - e.z) || 1), tz = L.z - (dx * rad * (L.x - e.x)) / (Math.hypot(L.x - e.x, L.z - e.z) || 1);
       const d = [tx - eye[0], ty - eye[1], tz - eye[2]], len = Math.hypot(...d);
       const h = V.solids.trace(eye, d, len);
       if (h === Infinity || h >= len - rad - 0.5 * upm) { seen = true; break; }
+      // (the landmark's own body is not a blocker: a wide tower is hit before its centre line)
+      const u0 = d.map((v) => v / len), hp = [eye[0] + u0[0] * h, eye[1] + u0[1] * h, eye[2] + u0[2] * h];
+      if (lbox && hp[0] >= lbox.min[0] - pad && hp[0] <= lbox.max[0] + pad && hp[2] >= lbox.min[2] - pad && hp[2] <= lbox.max[2] + pad) { seen = true; break; }
       if (h < nearest) { nearest = h; const u = d.map((v) => v / len); hitAt = [eye[0] + u[0] * h, eye[1] + u[1] * h, eye[2] + u[2] * h]; }
     }
     if (seen) { res.push({ e, seen: true }); continue; }
-    res.push({ e, seen: false, d: nearest / upm, by: blockerAt(P, hitAt) });
+    const by = blockerAt(P, hitAt);
+    if (by && (by === L.of || by === L.name || String(by).startsWith(`${L.of} `))) { res.push({ e, seen: true }); continue; }
+    res.push({ e, seen: false, d: nearest / upm, by });
   }
   P.measures.sightlines = `${res.filter((r) => r.seen).length}/${res.length}`;
   for (const r of res) {
