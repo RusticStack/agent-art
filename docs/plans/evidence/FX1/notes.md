@@ -10,6 +10,15 @@
 - Runtime subpaths (packages/three/package.json): ./fxsim ./fx ./particles ./skyfacets ./grade; ./leaves gained `volume`.
 - Help: art_help {topic:"3d", section:"fx3d"} (src/fx3d/help.js). Tool list unchanged (no schema or description text).
 
+- E (rocks / asteroids / debris scatter as a general op): NOT done. art_planet already has asteroid fields and rock
+  kits; the fx `debris` kind gives tumbling faceted rocks only. Next: a scatter op that reuses fxShapeTriangles('rock').
+- F: socket binding is runtime-side (attachFX by socket or group name; createFXFromModel from the glb fx markers);
+  preview fx_time done. Not done: binding an fx part to a socket by name inside the model definition.
+- Validation (after the merge of next/3d): node suite 1188 tests, 1 failure (model3d "every builder is covered": fx
+  without kind threw) fixed in the next commit and rerun green; vitest 88 files / 981 tests; check:ui ok; check:build ok
+  (preview 941.9 / 972.8 kB, was about 914.6; lazy viewers 54.5 / 55 unchanged); limits corpus by name pass; tool list
+  46732 (no growth from FX1).
+
 ## Smoke render (looked at once)
 `smoke-fx-sky-post.png`: smooth model with a box, two exhaust cones, an engine trail, flash, smoke trail along a path,
 explosion, sparks, tracer, ripple, debris on a ground slab; preview facet_sky:"dusk", post {grade dusk, vignette 0.4,
