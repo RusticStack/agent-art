@@ -71,3 +71,8 @@ Two form languages appear, and they share one set of principles.
   visible and the canopy is not integrated.
 - **Weak scale cues.** Tiny gear, no stairs or doors, no hatches. From the iso view the ships could be 2 m
   or 20 m long.
+
+## Feature counts
+
+The count of deliberate form features (silhouette, layer groups, cutouts, integrated systems) for one
+reference and for each V3 ship is in `gaps.md` section 7.

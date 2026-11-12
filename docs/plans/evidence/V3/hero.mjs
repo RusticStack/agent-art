@@ -14,8 +14,9 @@ const SHIPS = {
 };
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SHIPS)) {
   const [mod, view] = SHIPS[name];
-  const { DEF } = await import(mod);
+  const { DEF, prepare } = await import(mod);
   const e = engine(name);
+  if (prepare) await prepare(e);
   await e.run('model_create', DEF);
   const r = await e.run('model_preview', { name, renderer: 'three', size: 760, views: [{ label: name, ...view }], lighting: 'studio', background: '#5a5d63' });
   const im = decodePNG(Buffer.isBuffer(r.image) ? r.image : Buffer.from(r.image, 'base64'));
