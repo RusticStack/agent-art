@@ -551,7 +551,7 @@ export const SETTING_NOT_LENGTH = {
   'export.cull': ['depth'],
   'export.cull.box': ['name', 'cells', 'rooms'], // cells: grid cell indices
   'export.damage': ['mode', 'masks', 'vertex', 'profile', 'mask_channels', 'max_size', 'lods', 'max_bones'],
-  scene: ['ground', 'seed', 'environment', 'vista'], // environment (E6): a preset + overrides for the runtime; vista (E7): the far view (clouds, skyline, traffic): their lengths are metres in every style
+  scene: ['ground', 'seed', 'environment', 'vista', 'intent'], // intent (E8): what the place is meant to be (a word); environment (E6): a preset + overrides for the runtime; vista (E7): the far view (clouds, skyline, traffic): their lengths are metres in every style
   'scene.path': ['name', 'spline', 'walkable'],
   'scene.region': ['name', 'open'],
   'scene.place': ['model', 'name', 'side', 'align', 'on', 'next_to', 'float', 'walkable'], // on / next_to: names
@@ -872,7 +872,7 @@ export const ACTION_ARGS = {
   // counts and a time budget; no lengths in (the critique's own lengths are in the model's unit)
   // (build_ms, deadline, previous, rebuild, started_at: the op's own internal options: times, the last
   // reply, the rebuild callback; never typed by the agent)
-  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle'] }, // projectStyle: G1, the model's project style (internal)
+  asset_critique: { not: ['checks', 'full', 'offset', 'style', 'class', 'max_triangles', 'budget_ms', 'build_ms', 'deadline', 'previous', 'rebuild', 'started_at', 'projectStyle', 'plan'] }, // projectStyle: G1, the model's project style (internal)
   asset_allow: { not: ['floating', 'kinds'] }, // part names; style finding kinds (G1)
   // art_project brief / review (G1, src/projectreview.js): a project name, a class name, a page offset,
   // model names, a sheet flag; the review reads models but takes no lengths

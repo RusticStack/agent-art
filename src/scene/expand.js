@@ -47,7 +47,9 @@ function poly2(v, what) {
 }
 
 // ---------- known fields (unknown ones are errors with "did you mean") ----------
-const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment', 'vista']);
+const SCENE_KEYS = new Set(['ground', 'seed', 'paths', 'regions', 'zones', 'open', 'environment', 'vista', 'intent']);
+/** scene.intent (E8): what the place is meant to be; the place critique judges it by that (a street needs no landmark). */
+export const SCENE_INTENTS = ['plaza', 'street', 'avenue', 'orchard', 'garden', 'terrace', 'market', 'landing'];
 const PATH_KEYS = new Set(['name', 'points', 'width', 'spline', 'walkable']);
 const REGION_KEYS = new Set(['name', 'polygon', 'open']);
 const GROUP_KEYS = new Set(['type', 'name', 'id', 'at', 'cell', 'rotate', 'turn', 'yaw', 'scale', 'repeat', 'mirror', 'parts', 'hidden', 'notes', 'overrides']);
@@ -96,7 +98,8 @@ export function normSceneSpec(sc, roles = null) {
   const environment = s.environment === undefined || s.environment === null ? null : sceneEnvironment(s.environment);
   // vista (E7): the far view for the runtime (clouds, skyline, traffic), checked here, written to the export with the project's colours
   const vista = s.vista === undefined || s.vista === null || s.vista === false ? null : sceneVista(s.vista, num(s.seed, 1), roles);
-  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment, ...(vista ? { vista } : {}) };
+  if (s.intent !== undefined && s.intent !== null && !SCENE_INTENTS.includes(s.intent)) throw new Error(`scene.intent must be one of ${SCENE_INTENTS.join(', ')} (got ${JSON.stringify(s.intent)})`);
+  return { ground: s.ground ?? null, seed: num(s.seed, 1), paths, regions, zones, open, environment, ...(vista ? { vista } : {}), ...(s.intent ? { intent: s.intent } : {}) };
 }
 /** scene.vista -> the block the export writes ({seed, ...}; skyline colours from the project roles where not given). */
 function sceneVista(v, seed, roles) {
@@ -789,7 +792,8 @@ export function expandScene(def, ctx, buildSub, nestScale, upm) {
   // sockets of placed models: one marker per placement (socket_<placement>_<socket>), exported as empty nodes
   const markers = [];
   for (const o of objects) for (const [sn, p] of info(o.model).sockets) markers.push({ kind: 'socket', pos: applyP(o.M, p), data: { socket: `${o.name}_${sn}`, placement: o.name, model: o.model, model_socket: sn } });
-  const scene = { spec, objects, byName, groupsOf, scatters, misses, models, ground, upm, tsOf, boxOf, footOf, names: plan.names, plan, surfaceAt, info, markers, notes };
+  // subs: the placed models' own builds (name -> build), read by the place critique (src/scene/critique/)
+  const scene = { spec, objects, byName, groupsOf, scatters, misses, models, ground, upm, tsOf, boxOf, footOf, names: plan.names, plan, surfaceAt, info, markers, notes, subs: built };
   return { def: next, scene, built };
 }
 

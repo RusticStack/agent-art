@@ -359,7 +359,7 @@ test('art_asset tool: registered, typed, helpful errors, help topic', async () =
   await assert.rejects(runTool('art_asset', { action: 'polish', name: 'ov' }, call), /unknown action "polish" \(actions: critique, allow\)/);
   await assert.rejects(runTool('art_asset', { action: 'reference', name: 'ov' }, call), /"reference" is planned/);
   await assert.rejects(runTool('art_asset', { name: 'ov' }, call), /action is required \(actions: critique, allow\)/);
-  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, offset, part, style, class, max_triangles, budget_ms\)/);
+  await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', parts: [] }, call), /unknown argument "parts" \(critique takes: name, checks, full, offset, part, style, class, max_triangles, budget_ms, plan\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', part: 'Q' }, call), /no part "Q" in "ov" \(parts: A, B\)/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', offset: -1 }, call), /offset/);
   await assert.rejects(runTool('art_asset', { action: 'critique', name: 'ov', class: 'spaceship' }, call), /unknown class "spaceship" \(classes: fp_weapon, hero_prop, prop, character, vehicle_small, vehicle_large, structure, interior\)/);
@@ -1373,17 +1373,19 @@ test('P1.1 / P1.2: bevel:"auto" is not sharp; a shading-only soft corner still s
 
 // E1 / Q1 after the merge: a scene document is not critiqued (one line, points to check, no build);
 // a mirrored named assembly (Q1: "eng" + "eng_r") gives no false floating and no duplicate finding
-test('E1 scenes and Q1 mirrored assemblies: a scene says it is out of scope at once; eng / eng_r are judged once', () => {
+test('E1 scenes and Q1 mirrored assemblies: a scene gets the place critique (E8) in under 5 s; eng / eng_r are judged once', () => {
   const e = engine();
   const S = { style: 'smooth', unwrap: false, overwrite: true };
   e.run('model_create', { name: 'deck', ...S, class: 'structure', parts: [{ type: 'box', w: 200, h: 0.5, d: 200, color: '#dddddd' }] });
   e.run('model_create', { name: 'flower', ...S, parts: [{ type: 'cylinder', r: 0.05, h: 0.3, segments: 5, color: '#ff66aa' }] });
   e.run('model_create', { name: 'big', ...S, scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'scatter', model: 'flower', on: 'deck', count: 3000, min_distance: 0.2, seed: 3 }] });
+  // (E8: before, a scene was out of scope here; now it gets the place critique, and the model checks are refused)
+  assert.throws(() => crit(e, 'big'), /a scene takes name, offset and plan/);
   const t0 = performance.now();
-  const r = crit(e, 'big');
-  assert.ok(performance.now() - t0 < 1000, 'no build of thousands of instances');
-  assert.equal(r.verdict, 'not_scored');
-  assert.match(r.next, /is a scene .*art_model \{action:"check", name:"big"\}/);
+  const r = e.run('asset_critique', { name: 'big' });
+  assert.ok(performance.now() - t0 < 5000, 'a place of 3,000 instances in under 5 s');
+  assert.equal(r.kind, 'place');
+  assert.ok(r.score >= 1 && r.score <= 100 && typeof r.next === 'string');
   const ship = (x) => ({ name: 'ship', ...S, class: 'vehicle_small', parts: [{ type: 'box', name: 'hull', w: 2, h: 1, d: 6, bevel: 'auto', color: '#667788' }, { type: 'engine', name: 'eng', at: [x, 0.5, 1], r: 0.3, len: 1.5, mirror: 'x' }] });
   e.run('model_create', ship(1.3));
   const rs = crit(e, 'ship', { full: true });
