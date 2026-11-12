@@ -7,6 +7,7 @@
 // view it projects into. Builders never read concept paint; review reports paint that no construction explains, and
 // compare scores a model render against the painted view. Pure functions: the ops are in src/blueprintops.js.
 import { normBlueprint, expandPts, materialFields, inside } from './blueprint.js';
+import { depthData } from './bpsection.js';
 import { normArch } from '../arch/ops.js';
 import { kitParts } from '../arch/kit.js';
 import { archMats } from '../arch/building.js';
@@ -183,7 +184,14 @@ export function normSheet(bp, { T = null } = {}) {
   const form = formOf(bp), rooms = roomsOf(bp), samples = worldSamples(N, form, rooms, T);
   const ctx = { rooms, samples };
   let V = S0.views;
-  if (V === undefined) { V = {}; for (const v of ['side', 'top', 'front']) if (N?.views[v]) V[v] = { cam: v }; if (rooms.length && !V.top) V.plan = { cam: 'top' }; }
+  // INT3: HS1's generated top / front outlines of the side's parts (computed once, only when a view draws them)
+  let strip0;
+  const strip = () => { if (strip0 === undefined) { try { strip0 = N?.views.side ? depthData(N, 'side') : null; } catch { strip0 = null; } } return strip0; };
+  if (V === undefined) {
+    V = {};
+    for (const v of ['side', 'top', 'front']) { if (N?.views[v]) V[v] = { cam: v }; else if (v === 'top' && layeredSide(strip())) V.top = { cam: 'top', depth_strip: true }; } // a layered side with no drawn top: the top shows its depth strip
+    if (rooms.length && !V.top) V.plan = { cam: 'top' };
+  }
   if (!V || typeof V !== 'object' || Array.isArray(V)) throw new Error('sheet.views must be {<id>: {cam, ..}}');
   const light = S0.light === undefined ? LIGHT : norm(S0.light);
   if (!light.every(fin)) throw new Error('sheet.light must be [x, y, z] (world direction toward the light)');
@@ -210,10 +218,18 @@ export function normSheet(bp, { T = null } = {}) {
     if (v.construction !== undefined && ![false, 'fill', 'lines', 'off'].includes(v.construction)) throw new Error(`${where}.construction must be "fill", "lines" or false`);
     if (v.frame !== undefined && !(Array.isArray(v.frame) && v.frame.length === 4 && v.frame.every(fin))) throw new Error(`${where}.frame must be [u0, v0, u1, v1] metres`);
     if (v.explode !== undefined && (typeof v.explode !== 'object' || Object.values(v.explode).some((o) => !Array.isArray(o) || o.length !== 3 || !o.every(fin)))) throw new Error(`${where}.explode must be {"<path id or group>": [dx, dy, dz] metres}`);
-    views.push({ id, label: v.label ?? id.toUpperCase().replace(/_/g, ' '), C, paint, layers: v.layers ?? [], underlay: v.underlay ?? null, construction: v.construction === 'off' ? false : v.construction ?? (paint.length || (v.detail && V[v.detail.of]?.paint?.length) ? 'lines' : 'fill'), form: v.form !== false, frame: v.frame ?? (v.detail ? v.detail.box : C.frame0 ?? null), zoom: fin(v.zoom) ? v.zoom : 1, span: fin(v.span) ? Math.max(1, Math.round(v.span)) : 1, detail: v.detail ?? null, explode: v.explode ?? null, section: v.section ?? null, light: v.light ? norm(v.light) : null });
+    if (v.depth_strip !== undefined && typeof v.depth_strip !== 'boolean') throw new Error(`${where}.depth_strip must be true or false`);
+    if (v.depth_strip && C.named !== 'top' && C.named !== 'front') throw new Error(`${where}: depth_strip draws the side's parts as seen from cam "top" or "front"; set cam to one of them`);
+    const depthStrip = v.depth_strip ? strip()?.[C.named] ?? [] : null;
+    views.push({ id, depthStrip, label: v.label ?? id.toUpperCase().replace(/_/g, ' '), C, paint, layers: v.layers ?? [], underlay: v.underlay ?? null, construction: v.construction === 'off' ? false : v.construction ?? (paint.length || (v.detail && V[v.detail.of]?.paint?.length) ? 'lines' : 'fill'), form: v.form !== false, frame: v.frame ?? (v.detail ? v.detail.box : C.frame0 ?? null), zoom: fin(v.zoom) ? v.zoom : 1, span: fin(v.span) ? Math.max(1, Math.round(v.span)) : 1, detail: v.detail ?? null, explode: v.explode ?? null, section: v.section ?? null, light: v.light ? norm(v.light) : null });
   }
   if (!views.length) throw new Error('the sheet has no views: sheet:{views:{side:{cam:"side"}, q3:{cam:{yaw:-35, pitch:20, persp:true}}}}');
   return { bp, views, light, N, form, rooms, samples, width: fin(S0.width) ? Math.max(256, Math.min(4096, S0.width)) : 2048, cols: fin(S0.cols) ? Math.max(1, Math.round(S0.cols)) : null, bg: S0.bg ?? '#2a2e35' };
+}
+/** A side whose parts are layered in depth (sections, wrap, frame, rod, stack, steps, or x spans at different depths). */
+function layeredSide(D) {
+  if (!D || !D.parts.length) return false;
+  return D.parts.some((p) => p.kind !== 'slab' || p.mirror) || new Set(D.parts.map((p) => p.x.join(','))).size > 1;
 }
 const kindOf = (c) => PAINT_KINDS.find((k) => c[k] !== undefined);
 function checkCmd(c, where) {
@@ -259,6 +275,7 @@ function frameOf(S, v) {
   const us = [], vs = [];
   for (const p of S.samples) { if (clipped(v.C, p)) continue; const q = project(v.C, p); if (q[3]) { us.push(q[0]); vs.push(q[1]); } }
   for (const c of v.paint) for (const P of cmdPts(c)) for (const q of P) { us.push(q[0]); vs.push(q[1]); }
+  for (const o of v.depthStrip ?? []) for (const q of o.pts) { us.push(q[0]); vs.push(q[1]); }
   if (v.underlay && Array.isArray(v.underlay.box)) { us.push(v.underlay.box[0], v.underlay.box[2]); vs.push(v.underlay.box[1], v.underlay.box[3]); }
   if (v.C.persp && v.C.dist && !us.length) { const t = Math.tan((v.C.fov / 2) * D2R) * v.C.dist; us.push(-t * 1.33, t * 1.33); vs.push(-t, t); }
   if (!us.length) return [-1, -1, 1, 1];
@@ -296,7 +313,7 @@ export function renderSheet(bp, o = {}) {
     const r = renderView(S, c, { ...o, bg, callouts: callouts.get(c.v.id) ?? [], source: c.v.detail ? S.views.find((x) => x.id === c.v.detail.of) : null });
     rendered.set(c.v.id, r);
     for (let y = 0; y < c.H; y++) out.set(r.rgba.subarray(y * c.W * 4, (y + 1) * c.W * 4), ((c.y + y) * L.W + c.x) * 4);
-    views.push({ view: c.v.id, cam: c.v.C.cam, preview: previewOf(c.v.C), frame_m: c.frame.map(r4), px_per_m: r4(c.k), ...(r.notes.length ? { notes: r.notes.slice(0, 6) } : {}) });
+    views.push({ view: c.v.id, cam: c.v.C.cam, preview: previewOf(c.v.C), frame_m: c.frame.map(r4), px_per_m: r4(c.k), ...(c.v.depthStrip ? { depth_strip: c.v.depthStrip.length } : {}), ...(r.notes.length ? { notes: r.notes.slice(0, 6) } : {}) });
   }
   return { width: L.W, height: L.H, data: out, views, rendered, S, L };
 }
@@ -391,6 +408,15 @@ function constructionOf(S, v, ctx) {
     polys.push({ id: p.id, loops: [sh(p.pts), ...p.holes.map(sh)], op: p.op, material: p.material, deco: p.deco, depth: 0, flat: true });
     ctx.reg.set(p.id, { loops: [p.pts, ...p.holes], material: p.material });
     if (o2) { const c0 = centroid(p.pts); lines.push({ pts: [c0, [c0[0] + o2[0], c0[1] + o2[1]]], kind: 'hidden' }); }
+  }
+  // INT3: the depth strip: HS1's generated top / front outline of every side part (sections, wraps, x spans)
+  if (v.depthStrip) {
+    if (!v.depthStrip.length) ctx.notes.push('depth_strip: the blueprint has no side parts to draw');
+    for (const o of v.depthStrip) {
+      polys.push({ id: `depth:${o.id}`, loops: [o.pts], op: 'add', material: 'shell', depth: 0, flat: true });
+      if (!ctx.reg.has(o.id)) ctx.reg.set(o.id, { loops: [o.pts], material: 'shell' }); // paint can name the part in this view
+      const c0 = centroid(o.pts); ctx.labels.push({ text: o.id, at: c0, col: '#e6e9ee', small: true });
+    }
   }
   // sections at the station of a section view (blueprint.sections pts, as drawn)
   if (v.section && C.named === 'front' && (v.section.axis ?? 'z') === 'z') for (const [hull, list] of Object.entries(S.bp?.sections ?? {})) {
