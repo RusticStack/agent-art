@@ -69,7 +69,7 @@ export function skuaBlueprint() {
   for (let i = 0; i + 1 < zs.length; i++) {
     for (const s of [1, -1]) {
       const a = zs[i] - 0.06, b = zs[i + 1] + 0.06, w0 = lerp(0.18, 0.5, i / 2), w1 = lerp(0.3, 0.62, i / 2);
-      add(top, { id: `nose_plate_${i}_${s > 0 ? 'r' : 'l'}`, pts: s > 0 ? quad([a, 0.06], [b, 0.06], [b, w1], [a, w0]) : flipV(quad([a, 0.06], [b, 0.06], [b, w1], [a, w0])), depth: D_TOP, t: 0.035, material: 'shell2', layer: 1 });
+      add(top, { id: `nose_plate_${i}_${s > 0 ? 'r' : 'l'}`, pts: s > 0 ? quad([a, 0.06], [b, 0.06], [b, w1], [a, w0]) : flipV(quad([a, 0.06], [b, 0.06], [b, w1], [a, w0])), depth: D_TOP, t: 0.045, material: 'shell2', layer: 1 });
     }
   }
   // shoulder plates behind the canopy: three rows of stepped plates on each side
@@ -78,8 +78,8 @@ export function skuaBlueprint() {
     for (const s of [1, -1]) {
       const inner = 0.5, outer = lerp(1.22, 0.96, i / 4);
       const base = panel(b, a, inner, outer, 0.08), raised = panel(b + 0.12, a - 0.12, inner + 0.1, outer - 0.16, 0.06);
-      add(top, { id: `shoulder_${i}_${s > 0 ? 'r' : 'l'}`, pts: s > 0 ? base : flipV(base), depth: D_TOP, t: 0.03, material: 'shell2', layer: 1 });
-      add(top, { id: `shoulder_${i}_${s > 0 ? 'r' : 'l'}_step`, pts: s > 0 ? raised : flipV(raised), depth: D_TOP, t: 0.03, material: 'shell', layer: 2 });
+      add(top, { id: `shoulder_${i}_${s > 0 ? 'r' : 'l'}`, pts: s > 0 ? base : flipV(base), depth: D_TOP, t: 0.05, material: 'shell2', layer: 1 });
+      add(top, { id: `shoulder_${i}_${s > 0 ? 'r' : 'l'}_step`, pts: s > 0 ? raised : flipV(raised), depth: D_TOP, t: 0.05, material: 'shell', layer: 2 });
       // a vent row on every other plate
       if (i % 2 === 0) for (let q = 0; q < 5; q++) { const z0 = b + 0.25 + q * ((a - b - 0.5) / 5); const v = rect(z0, z0 + 0.08, inner + 0.22, outer - 0.3); add(top, { id: `shoulder_${i}_${s > 0 ? 'r' : 'l'}_vent_${q}`, op: 'line', pts: s > 0 ? v : flipV(v), depth: D_TOP, material: 'dark', layer: 3 }); }
     }
@@ -105,7 +105,7 @@ export function skuaBlueprint() {
     const n = s > 0 ? 'r' : 'l';
     const cuts = [[2.3, 0.6], [0.4, -1.4], [-1.6, -3.2], [-3.4, -4.9]];
     cuts.forEach(([a, b], i) => {
-      add(top, { id: `boom_${n}_plate_${i}`, pts: L(panel(b, a, 4.08, 5.12, 0.08)), depth: [1.5, 3], t: 0.035, material: i % 2 ? 'shell2' : 'shell', layer: 1 });
+      add(top, { id: `boom_${n}_plate_${i}`, pts: L(panel(b, a, 4.08, 5.12, 0.08)), depth: [1.5, 3], t: 0.045, material: i % 2 ? 'shell2' : 'shell', layer: 1 });
       add(top, { id: `boom_${n}_plate_${i}_step`, pts: L(panel(b + 0.2, a - 0.2, 4.3, 4.9, 0.06)), depth: [1.5, 3], t: 0.03, material: 'shell', layer: 2 });
       for (let q = 0; q < 3; q++) add(top, { id: `boom_${n}_plate_${i}_bolt_${q}`, op: 'line', pts: L(rect(a - 0.12 - q * 0.04, a - 0.1 - q * 0.04, 4.16 + q * 0.38, 4.2 + q * 0.38)), depth: [1.5, 3], material: 'dark', layer: 3 });
     });
@@ -165,11 +165,11 @@ export function skuaBlueprint() {
     const a = -0.8 - w * 2.1, b = a - 1.6;
     add(side, { id: `boom_window_${w}`, op: 'cut', pts: panel(b, a, 1.25, 1.9, 0.08), depth: BD, mirror: true, material: 'dark', layer: 1 });
     for (let q = 0; q < 6; q++) { const z0 = b + 0.14 + q * 0.24; add(side, { id: `boom_window_${w}_rib_${q}`, pts: rect(z0, z0 + 0.07, 1.3, 1.85), depth: BD, t: 0.02, mirror: true, material: 'mid', layer: 2 }); }
-    add(side, { id: `boom_window_${w}_pipe`, pts: rect(b + 0.1, a - 0.1, 1.5, 1.57), depth: BD, t: 0.035, mirror: true, material: 'steel', layer: 3 });
+    add(side, { id: `boom_window_${w}_pipe`, pts: rect(b + 0.1, a - 0.1, 1.5, 1.57), depth: BD, t: 0.045, mirror: true, material: 'steel', layer: 3 });
     add(side, { id: `boom_window_${w}_glow`, op: 'line', pts: rect(b + 0.1, a - 0.1, 1.34, 1.37), depth: BD, mirror: true, material: 'emissive', layer: 3 });
   }
   [[2.4, 0.9], [0.7, -0.6], [-4.4, -6.0]].forEach(([a, b], i) => {
-    add(side, { id: `boom_side_plate_${i}`, pts: panel(b, a, 1.12, 2.06, 0.08), depth: BD, t: 0.035, mirror: true, material: 'shell2', layer: 1 });
+    add(side, { id: `boom_side_plate_${i}`, pts: panel(b, a, 1.12, 2.06, 0.08), depth: BD, t: 0.045, mirror: true, material: 'shell2', layer: 1 });
     add(side, { id: `boom_side_plate_${i}_step`, pts: panel(b + 0.2, a - 0.2, 1.3, 1.86, 0.06), depth: BD, t: 0.03, mirror: true, material: 'shell', layer: 2 });
   });
   for (let q = 0; q < 10; q++) add(side, { id: `boom_grille_${q}`, op: 'line', pts: rect(1.6 - q * 0.1, 1.64 - q * 0.1, 1.0, 1.08), depth: BD, mirror: true, material: 'dark', layer: 3 });

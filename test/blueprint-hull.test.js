@@ -112,6 +112,30 @@ test('compare against an image: auto-fit, mirrored when that fits better', () =>
   assert.throws(() => e.run('model_compare', { name: 'w', image: path.join(dir, 'x.jpg'), views: ['side'] }), /must be a PNG/);
 });
 
+test('build_hull layers: plates, recesses and lines laid onto the skin; mirror; no bridge between masses; misses named', () => {
+  const e = engine();
+  const bp = JSON.parse(JSON.stringify(SECTIONED));
+  bp.views.top.paths.push(
+    { id: 'plate', pts: [[-2, -0.4], [1, -0.4], [1, 0.4], [-2, 0.4]], depth: [1, 3], t: 0.03 },
+    { id: 'step', pts: [[-1.5, -0.2], [0.5, -0.2], [0.5, 0.2], [-1.5, 0.2]], depth: [1, 3], t: 0.03, layer: 1 },
+    { id: 'bay', op: 'cut', pts: [[2, -0.2], [3, -0.2], [3, 0.2], [2, 0.2]], depth: [1, 3] },
+    { id: 'seam', op: 'line', pts: [[-3, -0.01], [3, -0.01], [3, 0.01], [-3, 0.01]], depth: [1, 3], material: 'emissive' },
+    // spans the body and the pod: it must not bridge the gap between them
+    { id: 'bridge', pts: [[-2, 0.3], [0, 0.3], [0, 2.8], [-2, 2.8]], depth: [1, 3] },
+    { id: 'nowhere', pts: [[10, 0], [11, 0], [11, 1]], depth: [1, 3] },
+  );
+  bp.views.side.paths.push({ id: 'flank', pts: [[-2, 0.6], [1, 0.6], [1, 1.0], [-2, 1.0]], depth: [0.2, 1.5], mirror: true });
+  const plain = e.run('model_create', { name: 'p0', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: bp, path: 'body', samples: 24, around: 24 }] });
+  const r = e.run('model_create', { name: 'p1', style: 'smooth', unwrap: false, parts: [{ type: 'build_hull', blueprint: bp, path: 'body', samples: 24, around: 24, layers: { step: 0.3 } }] });
+  const note = r.parts[0].notes.join(' ');
+  assert.match(note, /layers: 6 paths placed \(top 6, side 1\)/, note);
+  assert.match(note, /nowhere: nothing of the skin under it/);
+  assert.ok(r.triangles > plain.triangles + 100, `${plain.triangles} -> ${r.triangles}`);
+  // plates stand on the skin: the model grows by about t + lift on top, not by the 2 m gap to the pod
+  assert.ok(r.size_m[1] - plain.size_m[1] < 0.12 && r.size_m[1] - plain.size_m[1] > 0.01, `${plain.size_m} -> ${r.size_m}`);
+  assert.ok(Math.abs(r.size_m[0] - plain.size_m[0]) < 0.12, `${plain.size_m} -> ${r.size_m}`);
+});
+
 test('compare reads a blueprint file and says what to fix', () => {
   const e = engine(), file = path.join(tmp(), 'bp.json');
   fs.writeFileSync(file, JSON.stringify(BP));

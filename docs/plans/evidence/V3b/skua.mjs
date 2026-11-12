@@ -26,9 +26,9 @@ export const DEF = {
   blueprint: BP,
   parts: [
     // one sculpted skin: the fuselage with its sections, arms and booms blended in with fillets, the spine fairing
-    { type: 'build_hull', name: 'hull', path: ['body', { id: 'arm_r', blend: 0.55 }, { id: 'arm_l', blend: 0.55 }, { id: 'boom_r', blend: 0.3 }, { id: 'boom_l', blend: 0.3 }, { id: 'spine', blend: 0.12 }], mode: 'smooth', voxel: 0.06, max_error: 0.01, layers: { step: 0.32 } },
+    { type: 'build_hull', name: 'hull', path: ['body', { id: 'arm_r', blend: 0.55 }, { id: 'arm_l', blend: 0.55 }, { id: 'boom_r', blend: 0.3 }, { id: 'boom_l', blend: 0.3 }, { id: 'spine', blend: 0.12 }], mode: 'smooth', voxel: 0.06, max_error: 0.01, layers: { step: 0.32, t: 0.05 }, material: { metal: 0.2, rough: 0.42 } },
     { type: 'build_hull', name: 'canopy', path: 'canopy', mode: 'smooth', samples: 28, around: 32, glass: true, opacity: 0.55, layers: { paths: CANOPY_LAYERS, step: 0.2 } },
-    { type: 'build_hull', path: ['fin_r', 'fin_l'], mode: 'faceted' },
+    { type: 'build_hull', path: ['fin_r', 'fin_l'], mode: 'faceted', material: { metal: 0.2, rough: 0.42 } },
     { type: 'build_hull', name: 'gear', path: GEAR, mode: 'faceted' },
   ],
 };
@@ -42,7 +42,7 @@ const VIEWS = [
   { label: 'underside', yaw: 0, pitch: -90 },
 ];
 /** The beauty preset: a dark hangar-dusk environment (reflections from the sky dome, contact shadow, bloom). */
-export const BEAUTY_ENV = { preset: 'night', sky: { zenith: '#0b0d12', horizon: '#5b5f6a', ground: '#15171b' }, sun: { azimuth: 210, elevation: 32, color: '#fff1dc', intensity: 2.6, size: 0, glow: 0 }, ambient: { sky: '#6f7684', ground: '#1b1d22', intensity: 0.55 }, ibl: 0.9, clouds: { coverage: 0 }, cloud_sea: { on: false }, stars: 0, haze: { density: 0.0005 }, exposure: 1.15, bloom: { strength: 0.5, radius: 0.35, threshold: 0.82 }, emissive: 2.0 };
+export const BEAUTY_ENV = { preset: 'night', sky: { zenith: '#0b0d12', horizon: '#5b5f6a', ground: '#15171b' }, sun: { azimuth: 140, elevation: 42, color: '#fff1dc', intensity: 1.5, size: 0, glow: 0 }, ambient: { sky: '#6f7684', ground: '#1b1d22', intensity: 0.55 }, ibl: 1.2, clouds: { coverage: 0 }, cloud_sea: { on: false }, stars: 0, haze: { density: 0.0005 }, exposure: 1.0, bloom: { strength: 0.3, radius: 0.25, threshold: 1.2 }, emissive: 2.0 };
 
 const t0 = performance.now();
 const c = e.run('model_create', DEF);

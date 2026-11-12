@@ -1,11 +1,11 @@
 {
  "triangles": 37974,
  "size_m": [
-  11.173532,
+  11.193519,
   3.56,
   15.849903
  ],
- "build_ms": 82170,
+ "build_ms": 43872,
  "paths": {
   "top": {
    "paths": 225,
@@ -28,10 +28,10 @@
   "total": 401
  },
  "iou": {
-  "side": 0.984,
-  "top": 0.9736,
-  "front": 0.9517
+  "side": 0.9835,
+  "top": 0.9727,
+  "front": 0.9508
  },
- "request_chars": 65264,
- "glb_bytes": 3342744
+ "request_chars": 65349,
+ "glb_bytes": 3343096
 }
