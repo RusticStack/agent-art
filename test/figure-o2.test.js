@@ -1,0 +1,64 @@
+// O2 character tools on neutral made-up shapes: first-person arms from the figure rig holding a made-up block gun,
+// armour (bevelled plates with gap / steps / pocket, lames, attachments, helmet visor + glass), hand poses and locks,
+// faces, body form, figure compare.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { modelDefs } from '../src/modelops.js';
+import { puppet } from './fixtures/figure-puppet.js';
+
+const tmp = () => fs.mkdtempSync(path.join(process.env.AGENT_ART_TMP || os.tmpdir(), 'o2-fig-'));
+const engine = () => new Engine({ home: tmp() });
+export function openEdges(mesh) {
+  const key = (g, v) => [0, 1, 2].map((k) => Math.round(g.pos[v * 3 + k] * 1000)).join(',');
+  const E = new Map();
+  for (const g of mesh.groups.values()) for (let i = 0; i < g.idx.length; i += 3) {
+    const t = [0, 1, 2].map((q) => key(g, g.idx[i + q]));
+    if (t[0] === t[1] || t[1] === t[2] || t[0] === t[2]) continue;
+    for (let q = 0; q < 3; q++) { const a = t[q], b = t[(q + 1) % 3], k = a < b ? `${a}|${b}` : `${b}|${a}`; E.set(k, (E.get(k) || 0) + 1); }
+  }
+  return [...E.values()].filter((n) => n === 1).length;
+}
+/** A made-up block gun facing +z (blueprint convention), grip and support sockets, metres. */
+function blockGun(e) {
+  e.run('model_create', {
+    name: 'blockgun', style: 'smooth', class: 'prop', unwrap: false,
+    parts: [{ type: 'box', w: 0.04, h: 0.06, d: 0.5, at: [0, 0, 0.1] }, { type: 'box', w: 0.03, h: 0.1, d: 0.035, at: [0, -0.1, -0.02] }],
+    sockets: { grip: { at: [0, -0.06, -0.02] }, support: { at: [0, 0.0, 0.12] }, muzzle: { at: [0, 0.03, 0.35] } },
+  });
+}
+
+test('fp arms: arm pieces + bones copied into eye space, hands closed on a block gun grip and support', () => {
+  const e = engine();
+  e.run('model_blueprint', { name: 'pup', blueprint: puppet(), sheet: false });
+  e.run('model_figure', { name: 'pup' });
+  blockGun(e);
+  const r = e.run('model_figure', { name: 'pup', fp: { out: 'pup_fp', weapon: 'blockgun', forward: '+z', at: [0.05, -0.2, -0.2], rot: [0, 0, 0] } });
+  assert.deepEqual(r.pieces.slice().sort(), ['arm_l', 'arm_r', 'hand_l', 'hand_r']);
+  assert.equal(r.root, 'chest');
+  assert.deepEqual(r.ik.sort(), ['arm_l', 'arm_r']);
+  assert.equal(r.skin.unweighted, 0);
+  assert.equal(r.grips.length, 2);
+  for (const g of r.grips) assert.ok(g.wrist_miss_m < 0.02, JSON.stringify(r.grips));
+  const def = modelDefs(e).get('pup_fp');
+  // eye space: the chest is below and behind the eye, the shoulders either side; the trigger hand is the right one
+  const b = def.skeleton.bones;
+  assert.ok(b.chest.head[1] < -0.2 && b.chest.head[1] > -0.4, JSON.stringify(b.chest));
+  assert.ok(b.shoulder_r.head[0] > 0.1 && b.shoulder_l.head[0] < -0.1, 'left on -x, right on +x');
+  assert.equal(r.grips[0].hand, 'hand_r');
+  assert.ok(def.parts.some((p) => p.id === 'fp:weapon' && p.type === 'model'));
+  // the whole model sits in front of the eye (-z) and below it
+  const info = e.run('model_info', { name: 'pup_fp' });
+  assert.ok(info.bounds_m.max[1] < 0.05, JSON.stringify(info.bounds_m));
+  // a socket the arm cannot reach is reported with the fix
+  const far = e.run('model_figure', { name: 'pup', fp: { out: 'far_fp', weapon: 'blockgun', forward: '+z', at: [0.1, -0.2, -0.8] } });
+  assert.match(far.reach_note, /cannot reach/);
+  // determinism
+  const again = e.run('model_figure', { name: 'pup', fp: { out: 'pup_fp', weapon: 'blockgun', forward: '+z', at: [0.05, -0.2, -0.2], rot: [0, 0, 0] } });
+  assert.deepEqual(again.grips, r.grips);
+  // a station that is out of reach says so; a wrong socket name says which exist
+  assert.throws(() => e.run('model_figure', { name: 'pup', fp: { out: 'x_fp', weapon: 'blockgun', grips: { trigger: { socket: 'nope' } } } }), /no trigger grip socket \(sockets: grip, support, muzzle\)|"nope"/);
+});

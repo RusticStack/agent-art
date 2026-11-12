@@ -12,6 +12,7 @@ import { isSmooth, skeletonLengths } from './model/style.js';
 import { projectMesh, compareView, row } from './model/compare.js';
 import { encodePNG } from './png.js';
 import { skinnedOf, skinCtx, skinPosed } from './skinops.js';
+import { figureFp, viewFrame, handInFrame } from './figurefp.js';
 
 const K = FIGURE_K;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -113,7 +114,7 @@ function handOf(F, id, k) {
  */
 function applyGrip(S, F, local, g, k, chainFor) {
   const where = `grip ${g.hand}`;
-  const h = handOf(F, g.hand, k);
+  const h = handInFrame(handOf(F, g.hand, k), F.frame);
   const at = markerPos(g.at, `${where}.at`).slice(0, 3).map((v) => v * k);
   if (!Array.isArray(g.axis) || g.axis.length !== 3) throw new Error(`${where}: axis:[x,y,z] = the bar's direction (the thumb side of the hand points along it)`);
   const ax = nrm(g.axis);
@@ -206,6 +207,7 @@ export function figurePose(engine, ctx, def, a, source) {
   const st = poseState(S, { pose: base });
   const local = st.local;
   const F = def.blueprint?.figure ? normFigure(def.blueprint) : null;
+  if (F) F.frame = viewFrame(def.blueprint); // O2: fp arms carry their figure in eye space
   const report = {};
   // 1. drawn joints
   const T = new Map();
@@ -314,6 +316,7 @@ export const FIGURE_OPS = {
    */
   model_figure(a) {
     if (!a.name) throw new Error('figure needs name (a model whose blueprint has a figure: blueprint {name, blueprint:{units:"m", views, figure}} first)');
+    if (a.fp !== undefined && a.fp !== false) return figureFp(this, a); // O2: first-person arms from the same rig
     const def = storedFigure(this, a.name);
     if (def.style !== 'smooth') throw new Error(`model "${a.name}" is in the pixel style; a figure is built in metres: blueprint {name:"<new>", ..} makes a smooth model`);
     const F = normFigure(def.blueprint);
