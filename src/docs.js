@@ -570,7 +570,13 @@ TIME OF DAY (env): sky, sun, shadows, haze, clouds, cloud sea, bloom
   env.apply(scene, renderer, camera, { shadowCasters: place.scene });
   const fx = createPostFX({ renderer, scene, camera, ao: false }); await env.attachBloom(fx);
   renderer.setAnimationLoop((t) => { env.update(1 / 60, camera); fx.render(); });
-  // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.`;
+  // env.set({ time: 18.5 }) or env.set({ sun: { elevation: 20 } }) changes it live (cheap: a day cycle can call it every frame); env.dispose() gives the scene back.
+
+PRESENTATION LOOK (look): a beauty shot of a model
+- preview {name, look:"hangar", views:[{yaw:35, pitch:20, perspective:true, fov:30}], size:1200} lights the model the way the target renders do: a dark neutral backdrop, a bright key light with soft shadows on a contact catcher, a fill, a rim light from behind that outlines the form, softbox panels the surfaces reflect (painted metal and glass read), screen-space AO in recesses, bloom on emissives, brighter exposure. No haze, clouds or sun disc.
+- Looks: studio (neutral grey, the default choice for judging form), hangar (darker, cool rim, strong overhead softboxes), dusk (warm low key, blue rim). A look is an env preset: look:"hangar", env:{rim:{intensity:3}, softbox:{intensity:6}} overrides fields on top (same fields as env, plus rim {color, intensity, azimuth, elevation} and softbox {color, intensity}; both also work on the time-of-day presets, off there by default).
+- Judge shape and materials with a look, not with the grey orthographic sheet. Orthographic views get no backdrop (transparent).
+- In the game: import { createStudio } from '@rusticstack/agent-art-three/studio'; const studio = createStudio('hangar'); studio.stage(scene, renderer, { models: ship, camera }); const fx = createPostFX({ renderer, scene, camera }); await studio.attach(fx); each frame studio.update(dt, camera); fx.render(); studio.dispose() gives the scene back.`;
 TOPICS['3d'] += `\n${DESIGN_SECTION}`; // A1 archetypes (src/archetype/help.js)
 TOPICS['3d'] += `\n${DRESSING_SECTION}`; // E5 set dressing (src/scene/dresshelp.js)
 
@@ -708,7 +714,7 @@ export const TOPIC_SECTIONS = {
     ['normals', 'NORMALS AND BEVELS', 'smooth normal pass (crease, normals smooth | face_weighted | flat | source) and bevel {width, segments} | "auto" on box, cylinder, shape, loft, tube, wing_panel'],
     ['project-style', 'PROJECT STYLE', 'one look per project: presets, colour roles ("@base"), liveries, bevel and budgets per class, the style brief for subagents, the set review with a contact sheet'],
     ['plants', 'PLANTS', 'trees (blossom broadleaf conifer cypress palm), shrub, hedge, flower_bed, grass, potted_plant: one call each, seeds and variants, detail levels, palettes, wind; a 6-call garden example'],
-    ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example'],
+    ['time-of-day', 'TIME OF DAY (env)', 'preview env:"pink_dusk" | "times": sky, sun shadows, haze, clouds, bloom; presets, overrides, the environment stored with a scene, scene.vista (far clouds, skyline, traffic), a game example; look:"studio"|"hangar"|"dusk" beauty shots'],
     ['design', 'DESIGN FROM AN ARCHETYPE', 'art_asset options / design / vary: a designed smooth prop from a menu of slots and style languages, constraints solved, seeds, siblings'],
     ['dressing', 'SET DRESSING', 'art_asset dress: lamps, benches, signs, kiosks, holograms placed on a place in one call; the 11 set-dressing archetypes; holograms and falling petals in three.js']],
   rig: [

@@ -171,7 +171,7 @@ test('scene export: scene.environment goes into the manifest and the glb (asset.
   e.run('model_create', def(null));
   const r3 = e.run('model_export', { name: 'sc', path: path.join(tmp(), 'sc3.glb') });
   assert.equal('environment' in JSON.parse(fs.readFileSync(r3.scene_manifest, 'utf8')), false, 'additive: no block without scene.environment');
-  assert.throws(() => e.run('model_create', def({ preset: 'dusk' })), /scene\.environment: unknown environment preset "dusk"/);
+  assert.throws(() => e.run('model_create', def({ preset: 'twilight' })), /scene\.environment: unknown environment preset "twilight"/);
 });
 
 // ---------- with a browser ----------
