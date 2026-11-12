@@ -65,7 +65,7 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 |---|---|---|
 | P1 | Scene critique gives 100 to almost every dressed place; it measures "no defect found", not "looks good". Needs calibration against the target images. | open |
 | P2 | One scene-versus-model tolerance was loosened from 6 to 8; two ways of measuring the same floor differ by about 50 square metres. | open |
-| P3 | Layout is decided by rules, not by a drawn plan; places come out as mostly empty paving with small pieces. | in progress (wp/P1-place-tools) |
+| P3 | Layout is decided by rules, not by a drawn plan; places come out as mostly empty paving with small pieces. | tool added (place tools, merged); to verify in the test phase |
 | P4 | The lamp nearest the camera blooms into a large flare at night and dusk. | open |
 | P5 | Rounded hedge and flower bed fail the sharp-edges check (notes in `docs/plans/evidence/F2/notes.md`). | open |
 | P6 | Critique scores between quality tiers are only 1 to 3 points apart. | open |
@@ -74,14 +74,28 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | in progress (wp/B1-building-interior-tools) |
+| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | tool added (building tools, merged); to verify in the test phase |
 | P8 | No skyline, crowds or holograms driven by the plan. | open |
-| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | in progress (wp/B1-building-interior-tools merges both) |
+| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | open (both sets are now merged; fences not yet switched to stamps) |
 | P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | open |
 | P11 | Ground relief steps come out jagged. | open |
 | P12 | Tight bends in a drawn trunk or branch fold faces. | open |
 | P13 | Foliage has no leaf cards or petals. | open |
 | P14 | The path from a drawn plan into the existing set-dressing design is untested. | open |
+
+## Buildings and interiors (reported by the building tools package)
+
+| # | Limit | Status |
+|---|---|---|
+| B1 | No comparison of a built room or building against its drawing. | open |
+| B2 | A room cannot be fitted inside a hull (inner offset with openings cut through both). | open |
+| B3 | An elevation cannot be mirrored or applied to both faces; only one face is built. | open |
+| B4 | Pitched, hipped and shell roofs need a box footprint. | open |
+| B5 | Curved facades are split into straight segments. | open |
+| B6 | Facade parts cannot move (groups are dropped), so no opening doors or shutters. | open |
+| B7 | Rooms that touch only get a warning; they are not joined automatically. | open |
+| B8 | Cockpit, furniture and roof kit pieces are untuned starting shapes. | open |
+| B9 | Interior lighting and haze are partly done; what remains is not written down. | open |
 
 ## Characters and organic forms (reported by wp/O1-organic-tools)
 
@@ -122,6 +136,6 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 |---|---|---|
 | X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
 | X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
-| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | in progress (wp/B1-building-interior-tools, wp/FX1-effects-tools) |
+| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | tools added (merged); to verify in the test phase |
 | X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | open |
 | X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |
