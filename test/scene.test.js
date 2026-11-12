@@ -404,3 +404,22 @@ test('F1 draw-call estimate = what the export writes: primitives and materials, 
   e.run('model_create', { name: 'pf_scene', style: 'smooth', project: 'pf', scene: { ground: 'deck', seed: 1 }, parts: [{ type: 'model', model: 'deck', name: 'deck' }, { type: 'model', model: 'pf_box', name: 'a', at: [2, 0, 0] }] });
   check('pf_scene', { atlas: true }, 'project palette atlas');
 });
+
+test('F1 review: the draw-call estimate in a scene that mixes atlas and textured (non-atlas) models equals the exported primitives and materials', () => {
+  const e = engine(); kit(e);
+  const M = (v) => v / 32;
+  e.run('model_create', { name: 'ship', style: 'smooth', class: 'vehicle_small', unwrap: false, livery: 'navy', parts: [{ type: 'hull', id: 'pod', name: 'pod', length: M(200), at: [0, M(50), 0], plan: [[0, M(10)], [0.2, M(26)], [0.6, M(28)], [0.85, M(18)], [1, M(4)]], profile: [[0, M(30), M(14)], [0.25, M(48), 0], [0.6, M(52), 0], [0.9, M(30), M(10)], [1, M(20), M(16)]], section: 'soft_box', color: '@base' }] });
+  // textured pieces (built-in kit textures, a glass pane, a painted colour): none of these can share the palette atlas
+  e.run('model_create', { name: 'wall', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 4, h: 3, d: 0.3, texture: 'kit_concrete' }, { type: 'box', w: 1, h: 1, d: 0.1, at: [0, 1, 0.2], texture: 'kit_glass' }] });
+  e.run('model_create', { name: 'sign', style: 'smooth', unwrap: false, parts: [{ type: 'box', w: 1.5, h: 0.6, d: 0.1, texture: 'kit_hazard' }] });
+  e.run('model_create', { name: 'mixed', ...SC({ parts: [{ type: 'model', model: 'ship', name: 's1', at: [0, 0, 0] }, { type: 'model', model: 'wall', name: 'w1', at: [8, 0, 0] }, { type: 'model', model: 'wall', name: 'w2', at: [8, 0, 6] }, { type: 'model', model: 'sign', name: 'g1', at: [-8, 0, 0] }, { type: 'model', model: 'crate', name: 'c1', at: [-8, 0, 6] }] }) });
+  const counts = (g) => ({ primitives: g.json.meshes.reduce((s, m) => s + m.primitives.length, 0), materials: g.json.materials.length });
+  for (const [extra, why] of [[{}, 'default'], [{ atlas: false }, 'atlas off'], [{ atlas: true }, 'atlas on']]) {
+    const { r, g } = manifest(e, 'mixed', extra);
+    const got = counts(g);
+    assert.deepEqual({ instanced: r.draw_calls.instanced, merged: r.draw_calls.merged }, { instanced: got.primitives, merged: got.materials }, `${why}: export reply vs glb`);
+  }
+  const c = e.run('model_info', { name: 'mixed' });
+  const exp = manifest(e, 'mixed', {});
+  assert.deepEqual({ instanced: c.scene.draw_calls.instanced, merged: c.scene.draw_calls.merged }, { instanced: counts(exp.g).primitives, merged: counts(exp.g).materials }, 'info reply vs glb');
+});
