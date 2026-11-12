@@ -1,5 +1,6 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
+import { BLUEPRINT_OPS } from './blueprintops.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -603,7 +604,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -785,6 +786,7 @@ function ctmUsed(built) {
 }
 
 export const MODEL_OPS = {
+  ...BLUEPRINT_OPS, // W3: blueprint, build_layers, linework (src/blueprintops.js)
   /**
    * Connected-texture tileset (OptiFine/Continuity CTM) as a new canvas: atlas + meta.ctm.
    * Faces textured with it are baked per world cell from their neighbours (all pieces).
