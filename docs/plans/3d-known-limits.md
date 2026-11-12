@@ -59,6 +59,30 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 | P5 | Rounded hedge and flower bed fail the sharp-edges check (notes in `docs/plans/evidence/F2/notes.md`). | open |
 | P6 | Critique scores between quality tiers are only 1 to 3 points apart. | open |
 
+### Places from a drawn plan (reported by wp/P1-place-tools)
+
+| # | Limit | Status |
+|---|---|---|
+| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | in progress (wp/B1-building-interior-tools) |
+| P8 | No skyline, crowds or holograms driven by the plan. | open |
+| P9 | Fences and railings do not use stamps (the stamp work was on another branch). | in progress (wp/B1-building-interior-tools merges both) |
+| P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | open |
+| P11 | Ground relief steps come out jagged. | open |
+| P12 | Tight bends in a drawn trunk or branch fold faces. | open |
+| P13 | Foliage has no leaf cards or petals. | open |
+| P14 | The path from a drawn plan into the existing set-dressing design is untested. | open |
+
+## Characters and organic forms (reported by wp/O1-organic-tools)
+
+| # | Limit | Status |
+|---|---|---|
+| C1 | No first-person arms built from the figure drawing. | in progress (wp/O2-character-tools) |
+| C2 | Armour pieces are plain shells; no layered plates, trims or straps at the quality of the references. | in progress (wp/O2-character-tools) |
+| C3 | Hands are simple; no finger poses that lock onto a grip. | in progress (wp/O2-character-tools) |
+| C4 | Heads and faces are not modelled beyond a basic mass. | in progress (wp/O2-character-tools) |
+| C5 | Body masses lack muscle and cloth form. | in progress (wp/O2-character-tools) |
+| C6 | No comparison of a built figure against its drawing. | in progress (wp/O2-character-tools) |
+
 ## Earlier generator work (parked, not merged)
 
 | # | Limit | Status |
@@ -72,5 +96,5 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 |---|---|---|
 | X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
 | X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
-| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | open |
+| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | in progress (wp/B1-building-interior-tools, wp/FX1-effects-tools) |
 | X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |
