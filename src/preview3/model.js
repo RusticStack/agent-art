@@ -167,7 +167,7 @@ function placePlan(engine, def, a, h, r, scale, smooth) {
     labels.push({ label: s.label, sub: s.sub });
   }
   const free = placeViews(a);
-  const vlist = free && free.length ? free : P.shots.length ? [] : undefined;
+  const vlist = free && free.length ? free : P.shots.length || P.vistaAsked ? [] : undefined;
   if (vlist === undefined || vlist.length) {
     const v = viewCameras(groups, vlist || ['game', 'front', 'side', 'top', 'iso'], S, scale);
     v.cams.forEach((cam, i) => {
@@ -199,7 +199,7 @@ function placePlan(engine, def, a, h, r, scale, smooth) {
     fit: { min: [an.box.min[0] / scale, an.y0 / scale, an.box.min[1] / scale], max: [an.box.max[0] / scale, an.y1 / scale, an.box.max[1] / scale] },
   };
   const lit = a.lighting === undefined ? { lighting: 'exterior_day (the default for places; lighting:"studio" | "interior" changes it)' } : { lighting: a.lighting };
-  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: job.fit, floorM: (P.info?.place?.floor_level ?? 0) };
+  return { glbs, cams, shots: cams.map((_, i) => [which[i], i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, vistaAsked: !!P.vistaAsked, reply: { ...P.info, ...lit, ...(cut.length ? { tiles_cut: cut, notes: [...(P.info.notes || []), `three draws ${cams.length} of ${cams.length + cut.length} tiles (${r.mesh.triangles} triangles would not fit the page time): cut ${cut.join(', ')}; renderer:"software" draws them all`] } : {}), triangles: r.mesh.triangles }, job, post, sky: P.sky, scale, vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: job.fit, floorM: (P.info?.place?.floor_level ?? 0) };
 }
 
 /**
@@ -256,6 +256,7 @@ export async function threePreview(engine, def0, a, h) {
   const o = threeOptions(wantsPlace(a) && a.lighting === undefined ? { ...a, lighting: 'exterior_day' } : a);   // places are outdoors unless said otherwise
   const p = plan(engine, def, a, h, smooth);
   if (envs && p.vista && p.vistaBox) vistaShot(p, envs, wantsPlace(a));
+  if (p.vistaAsked && envs && !p.labels.some((l) => l.label === 'vista')) noVistaShot(p);
   if (envs) envPlan(p, envs, wantsPlace(a), a);
   else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
@@ -328,11 +329,18 @@ function vistaShot(p, envs, place) {
     p.shots.push([0, p.cams.length - 1]);
     p.labels.push({ label: 'vista', sub: 'OUT FROM THE EDGE' });
     if (p.post) p.post.push({ sky: null });
+    if (!p.pack.columns) p.pack = { ...p.pack, columns: 1 };   // shots:["vista"] alone: this is the only tile
     p.reply = { ...p.reply, notes: [...(p.reply.notes || []), `shot "vista" added: from the deck edge at eye height toward the densest part of the skyline (bearing ${Math.round((a * 180) / Math.PI)} deg from +x); free views:[{pos, look}] looking out show more of it`] };
   }
   // which views have the vista in frame (a view looking down at the place shows little of it)
   const counts = p.shots.map(([, c], i) => [p.labels[i].label, inFrame(p.cams[c], L)]);
   p.vistaFrames = counts.map(([l, n]) => `${l} ${n}${n ? '' : ' (looks away from it)'}`).join(', ');
+}
+/** shots:["vista"] asked, but no vista shot could be made: an error when it was the only shot, else a note that says why. */
+function noVistaShot(p) {
+  const why = !p.vista ? 'this model has no scene.vista (art_help {topic:"3d", section:"time-of-day"})' : 'the vista has no skyline to look at';
+  if (!p.cams.length) throw new Error(`shots "vista" shows nothing: ${why}`);
+  p.reply = { ...p.reply, notes: [...(p.reply.notes || []), `shot "vista" is skipped: ${why}`] };
 }
 /** A place with scene.vista previewed without env: the vista needs the time of day. */
 const VISTA_NOTE = 'scene.vista (clouds, skyline, traffic) is drawn with env: preview {env:"pink_dusk"}';

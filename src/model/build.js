@@ -20,6 +20,7 @@ import { rigLayout } from './rig.js';
 import { isScene, expandScene } from '../scene/expand.js';
 import { groupFacts } from '../atlascount.js';
 import { NON_WALK_TOP } from '../scene/geom.js';
+import { sharePaveStrips } from '../ground/share.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -195,6 +196,7 @@ function buildDef(def0, def, ctx) {
     }
   });
   if (useBool) applyBooleans(def, placed, parts, mesh);
+  else if (!ctx.nested) sharePaveStrips(mesh, def);
   let merged = null;
   if (def.merge) {
     const mo = def.merge === true ? {} : def.merge;

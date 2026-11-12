@@ -2,7 +2,7 @@
 // helpers). Adding an action: its spec in actions/<name>.js + one line in index.js, and its op here.
 import { runCritique } from './critique/index.js';
 import { toInternal } from '../model/style.js';
-import { isScene } from '../scene/expand.js';
+import { isScene, SCENE_INTENTS } from '../scene/expand.js';
 import { projectOf, resolveDef, noteCritique } from '../projectstyle.js';
 import { STYLE_KINDS } from './critique/checks/style.js';
 import { archetypeOps } from '../archetype/ops.js';
@@ -82,6 +82,11 @@ export function assetOps(I) {
       // fix verification rebuilds candidate definitions in memory (the textures of the first build reused)
       const r = runCritique(idef, built, { ...a, started_at, build_ms, previous: this._critiqueProgress.get(key), rebuild: (d) => critiqueBuild(I, this, d, built.tex), ...(P ? { projectStyle: P } : {}) });
       if (r.progress && !r.incomplete && a.offset === undefined && a.part === undefined) this._critiqueProgress.set(key, r.progress);
+      // F2: a structure with walk areas (a plaza, a terrace built as one model) is also a place: say how to get the place critique
+      if (idef.class === 'structure' && typeof r.next === 'string' && (built.markers || []).some((k) => k.kind === 'walk' && (k.data?.kind ?? 'walk') !== 'seat') && a.offset === undefined && a.part === undefined) {
+        r.place = `art_model {action:"update", name:${JSON.stringify(a.name)}, scene:{intent:"plaza"}} makes this a scene: art_asset critique then judges it as a place (floor use, planting, seating, lights, landmarks); intents: ${SCENE_INTENTS.join(', ')}`;
+        r.next = `${r.next} It has walk areas, so judge it as a place too: ${r.place}.`;
+      }
       // the project set review (art_project review) lists models not critiqued since their last change
       if (P && !r.incomplete && a.offset === undefined && a.part === undefined && a.checks === undefined) noteCritique(this, def, r);
       return r;

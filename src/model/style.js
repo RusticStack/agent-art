@@ -345,7 +345,7 @@ export const LENGTHS = {
   ramp_path: { bevel: 'bevel', path: 'vv', r: 'n', length: 'n', rise: 'n', w: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
   stair_path: { bevel: 'bevel', path: 'vv', r: 'n', h: 'n', w: 'n', riser: 'n', tread: 'n', landing: 'n', thickness: 'n', rail_h: 'n', post_every: 'n' },
   // E3 ground and water (src/ground): the platform outline (r, w, d, inner, points), cells, joints, boards, depths
-  paving: { path: 'vv', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, pitch: 'n', joint: 'n', border: 'n', inset: 'n', bands: 'vv', slab_t: 'n' },
+  paving: { path: 'vv', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, pitch: 'n', joint: 'n', border: 'n', inset: 'n', bands: 'vv', slab_t: 'n', fine: 'n' },
   deck: { path: 'vv', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, plank_w: 'n', gap: 'n', board_len: 'n', border: 'n', inset: 'n', plank_h: 'n', slab_t: 'n' },
   planter_bed: { bevel: 'bevel', path: 'vv', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, h: 'n', kerb_w: 'n', soil_drop: 'n', bench_w: 'n', seat_h: 'n' },
   pool: { bevel: 'bevel', path: 'vv', r: 'n', w: 'n', d: 'n', inner: 'n', points: 'path2d', ...ROUND2D, depth: 'n', freeboard: 'n', rim_w: 'n', floor_t: 'n', rim_h: 'n' },

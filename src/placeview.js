@@ -27,7 +27,7 @@ import { analyse, proxyGroups, buildSolids, findWalkable, chooseFloor, eyeShots,
 
 export { analyse, findWalkable };
 const D2R = Math.PI / 180;
-export const SHOT_NAMES = ['eye', 'plan', 'aerial', 'walk'];
+export const SHOT_NAMES = ['eye', 'plan', 'aerial', 'walk', 'vista'];
 export const DEFAULT_SHOTS = ['eye', 'plan', 'aerial'];
 const BG = [30, 33, 40];
 const DAYLIGHT = { top: [111, 155, 209], horizon: [219, 230, 239], ground: [168, 172, 160] };
@@ -320,6 +320,7 @@ export function placeSetup(groups, markers, a, env) {
   }
   const ctx = fl ? { W, an, ppm, proxy, S, pool: fl.pool, interior: fl.interior, primary: fl.primary } : null;
   const shots = [];
+  let vistaAsked = false;
   for (const s of shotList || []) {
     if (s.shot === 'eye') {
       let eyes = ctx ? eyeShots(ctx, s.count, eyeOf(s)) : [];
@@ -337,8 +338,13 @@ export function placeSetup(groups, markers, a, env) {
         notes.push(...w.notes);
         if (w.shots.length) { shots.push(...w.shots); weak.push(...w.weak); walkable.path_m = +(w.length / ppm).toFixed(1); } else notes.push('walk: the largest walkable area is too small for a path');
       } else notes.push('walk: no walkable area found, no frames');
-    } else if (s.shot === 'aerial') shots.push(aerialShot(an));
+    } else if (s.shot === 'vista') vistaAsked = true;   // the camera comes from the vista layout (src/preview3/model.js, three.js with env)
+    else if (s.shot === 'aerial') shots.push(aerialShot(an));
     else shots.push(planShot(an));
+  }
+  if (vistaAsked && a.env === undefined) {
+    if (shotList.every((s) => s.shot === 'vista')) throw new Error('shots "vista" looks out at the far view (scene.vista: clouds, skyline, traffic), which is drawn with the time of day. Fix: add env, e.g. {env:"pink_dusk", shots:["vista"]}');
+    notes.push('shot "vista" is skipped: it needs env (the far view is drawn with the time of day)');
   }
   if (weak.length) notes.push(`${weak.join(', ')} see less than 5% drawn pixels (a blank wall or empty sky): move the path with at:[x, z] or add a free camera in views`);
   // level labels: when the shots stand on more than one level, say which
@@ -367,7 +373,7 @@ export function placeSetup(groups, markers, a, env) {
     ...(notes.length ? { notes } : {}),
     ...(shots.some((s) => s.kind === 'persp') ? { adjust: 'any shot as a free camera: views:[{pos, look, fov, label}] with the numbers above' } : {}),
   };
-  return { shots, fog, sky, figures, figureMesh: fm, section, info, analysis: an, weak };
+  return { shots, fog, sky, figures, figureMesh: fm, section, info, analysis: an, weak, vistaAsked };
 }
 
 // ---------- the software renderer ----------

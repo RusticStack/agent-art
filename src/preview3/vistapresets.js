@@ -67,6 +67,8 @@ const BAND_KINDS = [
 ];
 /** How far a sea bank's top rises above the cloud sea (m); every structure's keel stays above it. */
 const SEA_TOP = 16;
+/** The gap (m) kept between a traffic lane and any structure, in plan and in height. */
+const LANE_GAP = 6;
 
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -187,9 +189,9 @@ const GOLDEN = Math.PI * (3 - Math.sqrt(5));
  * @property {number[]} centre The place's centre [x, z] (m).
  * @property {number} radius The place's half-diagonal in plan (m); everything stands outside the circle round the box grown by clear.
  * @property {number} floor The place's lowest point (m), the reference for the skyline's deck heights.
- * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number }[]} skyline
+ * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number, district: number }[]} skyline
  *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
- *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
+ *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority, district (0..4: windows are lit in the district's tone).
  * @property {{ x: number, y: number, z: number }[]} beacons Blinking points on the tallest tops.
  * @property {{ kind: 'sea' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
  *   Clouds: the base centre, turn, size (m). Sea banks sit sunk in the cloud sea below every structure; cumulus stand
@@ -220,6 +222,20 @@ export function vistaLayout(params, bounds, opts = {}) {
   const placed = /** @type {{ x: number, z: number, r: number }[]} */ ([]);
   /** Free of the items placed so far (plan circles, a gap of 8 m)? */
   const free = (/** @type {number} */ x, /** @type {number} */ z, /** @type {number} */ r) => placed.every((p) => Math.hypot(p.x - x, p.z - z) >= p.r + r + 8);
+
+  // traffic lanes first (their own stream: nothing here moves with the skyline): the skyline keeps clear of them below
+  const TR = params.traffic;
+  const rt = vistaRandom(params.seed, 3);
+  if (TR.on && TR.lanes > 0 && TR.count > 0) {
+    for (let l = 0; l < TR.lanes; l++) {
+      const rad = edge + TR.near + (TR.far - TR.near) * ((l + 0.3 + 0.4 * rt()) / TR.lanes);
+      const v = TR.speed * (0.8 + 0.4 * rt());
+      out.lanes.push({ r: r3(rad), y: r3(floor + 14 + 22 * l + 10 * rt()), amp: r3(3 + 9 * rt()), speed: r3(((l % 2 ? -1 : 1) * v) / rad) });
+    }
+  }
+  /** Does a structure (plan radius rr at distance d from the centre, bottom to top in height) meet a traffic lane (a gap of LANE_GAP m all round)? */
+  const laneHit = (/** @type {number} */ d, /** @type {number} */ rr, /** @type {number} */ bot, /** @type {number} */ top) =>
+    out.lanes.some((t) => Math.abs(d - t.r) < rr + LANE_GAP && t.y + t.amp > bot - LANE_GAP && t.y - t.amp < top + LANE_GAP);
 
   // the skyline. Order of placement = thinning priority: first SECTORS rounds of one structure per 45-degree sector (every
   // direction has a skyline, on every tier), then the rest gathered in districts with open sky between. Three depth
@@ -254,13 +270,13 @@ export function vistaLayout(params, bounds, opts = {}) {
       const smax = tall ? Math.max(K.s[0], S.height / (K.y1 * hs)) : K.s[1], smin = Math.min(K.s[0], smax);
       const s = smin + (smax - smin) * (tall ? 0.35 + 0.65 * r() : r());
       const rad = K.r * s * Math.max(ex, ez);
-      let x = 0, z = 0, ok = false;
+      let x = 0, z = 0, ok = false, ang = 0, dist = 0;
       for (let t = 0; t < 20 && !ok; t++) {
         const jit = r() - 0.5;
         const a = sector >= 0 ? ((sector + 0.5 + jit * 0.85) * Math.PI) / 4 : band === 0 ? phase + i * GOLDEN + jit * 0.5 + t * 0.37 : districts[i % 5] + jit * (band === 2 ? 0.8 : 1.2) + (t % 2 ? 1 : -1) * t * 0.06;
         const dd = S.near + (S.far - S.near) * ((band + r()) / 3);
         const d = Math.max(edge + rad, edge + dd);
-        x = cx + Math.cos(a) * d; z = cz + Math.sin(a) * d;
+        x = cx + Math.cos(a) * d; z = cz + Math.sin(a) * d; ang = a; dist = d;
         ok = free(x, z, rad);
       }
       const yaw = r() * Math.PI * 2, lit = 0.25 + 0.55 * r(), lift = r(), layer = r();
@@ -268,12 +284,27 @@ export function vistaLayout(params, bounds, opts = {}) {
       // height layers: a fifth above eye height, most round the place's floor, a fifth low over the sea; the keel always
       // clears the sea banks (their tops stay below seaY + SEA_TOP)
       const low = seaY + SEA_TOP + 6 + Math.abs(K.y0) * s;
-      const y = layer < 0.25 ? floor + 20 + (35 + 40 * lift) * (band === 0 ? 1 : 1.4) : layer < 0.8 ? floor - 30 + 36 * lift - band * 6 : low + 18 * lift;
+      const y = Math.max(layer < 0.25 ? floor + 20 + (35 + 40 * lift) * (band === 0 ? 1 : 1.4) : layer < 0.8 ? floor - 30 + 36 * lift - band * 6 : low + 18 * lift, low);
+      // a structure on a traffic lane moves along its bearing to the nearest clear side of it (no new random draw), or is dropped
+      const bot = y + K.y0 * s * Math.max(1, hs), top = y + K.y1 * s * hs, rr = K.r * s * Math.max(ex, ez);
+      if (laneHit(dist, rr, bot, top)) {
+        const sides = out.lanes.flatMap((t) => [t.r - rr - LANE_GAP - 1, t.r + rr + LANE_GAP + 1]).filter((dd) => dd >= edge + rad && !laneHit(dd, rr, bot, top)).sort((p, q) => Math.abs(p - dist) - Math.abs(q - dist));
+        const dd = sides.find((c) => free(cx + Math.cos(ang) * c, cz + Math.sin(ang) * c, rad));
+        if (dd === undefined) continue;
+        x = cx + Math.cos(ang) * dd; z = cz + Math.sin(ang) * dd;
+      }
       placed.push({ x, z, r: rad });
       skyReach = Math.max(skyReach, Math.hypot(x - cx, z - cz) + rad);
-      items.push({ kind, x: r3(x), y: r3(Math.max(y, low)), z: r3(z), yaw: r3(yaw), s: r3(s), hs: r3(hs), ex: r3(ex), ez: r3(ez), lit: r3(lit), prio: i });
+      items.push({ kind, x: r3(x), y: r3(y), z: r3(z), yaw: r3(yaw), s: r3(s), hs: r3(hs), ex: r3(ex), ez: r3(ez), lit: r3(lit), prio: i, district: 0 });
     }
     out.skyline = items.slice(0, T.skyline);
+    // each structure belongs to the nearest of the five districts (by bearing): the runtime lights a district's windows in its own tone
+    for (const it of out.skyline) {
+      const b = Math.atan2(it.z - cz, it.x - cx);
+      let best = 0, bd = Infinity;
+      districts.forEach((dk, k) => { const dd = Math.abs(((b - dk + Math.PI * 3) % (Math.PI * 2)) - Math.PI); if (dd < bd) { bd = dd; best = k; } });
+      it.district = best;
+    }
     for (const it of out.skyline) {
       const c = Math.cos(it.yaw), sn = Math.sin(it.yaw);
       for (const [bx, by] of /** @type {any} */ (VISTA_KINDS)[it.kind].beacons) out.beacons.push({ x: r3(it.x + c * bx * it.ex * it.s), y: r3(it.y + by * it.hs * it.s + 1.5), z: r3(it.z + sn * bx * it.ex * it.s) });
@@ -308,14 +339,8 @@ export function vistaLayout(params, bounds, opts = {}) {
   }
 
   // traffic: a few lanes circling the place at different radii and heights, convoys of lights on each
-  const TR = params.traffic;
-  if (TR.on && TR.lanes > 0 && TR.count > 0) {
-    const r = vistaRandom(params.seed, 3);
-    for (let l = 0; l < TR.lanes; l++) {
-      const rad = edge + TR.near + (TR.far - TR.near) * ((l + 0.3 + 0.4 * r()) / TR.lanes);
-      const v = TR.speed * (0.8 + 0.4 * r());
-      out.lanes.push({ r: r3(rad), y: r3(floor + 14 + 22 * l + 10 * r()), amp: r3(3 + 9 * r()), speed: r3(((l % 2 ? -1 : 1) * v) / rad) });
-    }
+  if (out.lanes.length) {
+    const r = rt;
     const n = Math.min(TR.count, T.traffic), lights = [];
     for (let i = 0; i < n; i++) {
       const lane = Math.floor(r() * TR.lanes), convoy = Math.floor(i / 3);

@@ -5,6 +5,7 @@
 // A finding: {check, kind, key, severity, message, at? (internal [x, z]), measure?, cands?: [{fix, note?}], suggest?}.
 import { heightAt, pointInPoly, nearestOnPolyline, largestRect } from '../geom.js';
 import { cellAt, onFloor, partAt, editTarget, groundForms, USE_CLASSES } from './context.js';
+import { SOLID_CATS, isBodyPlant } from './parts.js';
 import { placeColour, deltaE, lchOf } from '../../projectstyle.js';
 import { roleCaps } from '../../asset/critique/checks/style.js';
 
@@ -17,6 +18,25 @@ export const moveLimit = (upm, sizeInternal) => Math.max(2 * upm, 2 * sizeIntern
 const sizeOf = (b) => Math.max(b.max[0] - b.min[0], b.max[2] - b.min[2]);
 const moveFix = (P, name, dx, dz) => ({ set: { [name]: { move: [r3(dx * P.k), 0, r3(dz * P.k)] } } });
 const atM = (P, x, z) => [r2(P.m(x)), r2(P.m(z))];
+
+// ---------- wording that fits the place (F2.B) ----------
+// A place with scene paths is told to line them; a place without (a one-model place has none) is told what it can do:
+// parts along the edge of the floor, named after the parts it already has. The landmark advice stops once it has one.
+const hasPaths = (P) => P.paths > 0;
+const lane = (P) => (hasPaths(P) ? 'the paths' : 'the edge of the floor');
+const landClause = (P, lead = '; ') => (P.landmarks.length ? '' : `${lead}one landmark ${hasPaths(P) ? 'where the main path points' : 'at the focal point of the floor (a hero tree, a tower, a fountain of 12 m2 or more)'}`);
+const ownPart = (P, test) => P.rp.list.find(test)?.name ?? null;
+/** How to put a ring or a row of one part: its own name when the model has one. */
+const ringHow = (P, what, test, dflt) => {
+  const own = ownPart(P, test);
+  return `${what} as parts: ${own ? `copy ${own} with a new at and seed` : dflt}, or one part with array:{count, rotate:[0,deg,0], about:[cx,0,cz]} for a ring, array:{count, step:[dx,0,dz]} for a row`;
+};
+const plantsHow = (P) => (hasPaths(P) ? 'trees in beds along the paths, flower beds at the edges, grass in the open corners (art_help {topic:"3d", section:"plants"})'
+  : P.solo ? `${ringHow(P, 'a ring or row of trees and shrubs along the edge of the floor', (x) => x.plant === 'tree' || x.plant === 'shrub', '{type:"tree", kind:"blossom", h:3.6, at:[x,0,z]}')}; flower_bed parts at the edges (art_help {topic:"3d", section:"plants"})`
+    : 'trees and flower beds along the edge of the floor, grass in the open corners (art_help {topic:"3d", section:"plants"})');
+const lampsHow = (P) => (hasPaths(P) ? 'lamps along the paths (repeat:{along:{path, spacing:8}})'
+  : P.solo ? `lamps 8-12 m apart along the edge of the floor: ${ringHow(P, 'a post (cylinder h 3.6) with a {type:"light", bulb:true} on top', (x) => x.cat === 'light' && x.type !== 'light', '{type:"cylinder", r:0.07, h:3.6, at:[x,0,z]}')}`
+    : 'lamps 8-12 m apart along the edge of the floor (each model placed with at:[x,0,z])');
 
 // ---------- layout ----------
 /**
@@ -48,8 +68,9 @@ function masks(P) {
   // solid: points of the triangles between 0.2 and 1.9 m over the floor under them (a canopy's columns, not its roof;
   // a deck's railing, not its floor), sampled at half a cell
   const lo = 0.2 * upm, hi = 1.9 * upm, h0 = F.c / 2;
-  const solidSet = (t) => {
-    for (let o = 0; o < t.length; o += 9) {
+  const solidSet = (t, ids = null) => {
+    for (let k = 0, n9 = ids ? ids.length : t.length / 9; k < n9; k++) {
+      const o = (ids ? ids[k] : k) * 9;
       const ymin = Math.min(t[o + 1], t[o + 4], t[o + 7]), ymax = Math.max(t[o + 1], t[o + 4], t[o + 7]);
       const cq = cellAt(F, (t[o] + t[o + 3] + t[o + 6]) / 3, (t[o + 2] + t[o + 5] + t[o + 8]) / 3);
       const f = cq >= 0 && !Number.isNaN(F.floor[cq]) ? F.levels[cq].filter((y) => y <= ymax + 0.05 * upm).pop() ?? F.floor[cq] : F.base;
@@ -78,8 +99,21 @@ function masks(P) {
       mark(used, q.x - q.r - reach * 0.5, q.z - q.r - reach * 0.5, q.x + q.r + reach * 0.5, q.z + q.r + reach * 0.5);
     }
   }
+  // F2: the root parts of a one-model place: plants, seating, props and lights stand in the way (the solid mask), and
+  // those plus pools, beds and fountains dress the floor around them (the used mask); paving and decks are a finished
+  // floor, pools and beds are features, not clutter
+  const feat = new Uint8Array(N);
+  for (const x of P.rp.feats) {
+    if (SOLID_CATS.has(x.cat) || isBodyPlant(x)) solidSet(P.root.ts.t, x.tris);
+    for (const q of P.rp.cellsOf(x)) feat[q] = 1;
+  }
   // the ground model's own forms (walls, columns, stairs, a canopy over the floor) make the floor around them a place
   const R = Math.max(1, Math.round(reach / F.c)), base = solid.slice();
+  for (let q = 0; q < N; q++) {
+    if (!feat[q]) continue;
+    const i = q % F.nx, j = (q - i) / F.nx;
+    for (let b = Math.max(0, j - R); b <= Math.min(F.nz - 1, j + R); b++) for (let a = Math.max(0, i - R); a <= Math.min(F.nx - 1, i + R); a++) used[b * F.nx + a] = 1;
+  }
   for (let q = 0; q < N; q++) {
     if (!base[q]) continue;
     const i = q % F.nx, j = (q - i) / F.nx;
@@ -112,7 +146,7 @@ export function layout(P) {
   const framed = nEdge > 0 && nEdgeUsed / nEdge >= 0.5 && P.landmarks.some((l) => { const q = cellAt(F, l.x, l.z); return q >= 0 && F.open[q]; });
   const openCap = framed ? 0.5 : 0.35, openShare = nOpen / nf;
   const usedShare = Math.min(1, (nu + Math.min(nOpenFree, Math.max(0, openCap * nf - (nOpen - nOpenFree)))) / nf), solidShare = nfree ? nsNoPath / nfree : 0;
-  if (openShare > openCap) out.push({ check: 'layout', kind: 'open_large', key: 'layout|open_large', severity: 'warning', message: `${pc(openShare)} of the floor is declared open; ${pc(openCap)} at most counts (an open plaza is framed by seats or planting at its edge${framed ? '' : ', with a landmark in it'})`, suggest: 'shrink scene.open to the plaza itself and dress the rest: planting along the paths, seating groups, a kiosk' });
+  if (openShare > openCap) out.push({ check: 'layout', kind: 'open_large', key: 'layout|open_large', severity: 'warning', message: `${pc(openShare)} of the floor is declared open; ${pc(openCap)} at most counts (an open plaza is framed by seats or planting at its edge${framed ? '' : ', with a landmark in it'})`, suggest: `shrink scene.open to the plaza itself and dress the rest: planting along ${lane(P)}, seating groups, a kiosk` });
   P.measures.floor_m2 = Math.round(nf * cm2);
   P.measures.used = r2(usedShare);
   P.measures.solid = r2(solidShare);
@@ -127,7 +161,7 @@ export function layout(P) {
   P.measures.clear = r2(clearShare);
   // empty: the weight grows with the bare share (a bare test deck can never score like a dressed place)
   const emptyDeck = P.measures.floor_m2 >= 120 && usedShare < 0.6;
-  if (emptyDeck) out.push({ check: 'layout', kind: 'empty', key: 'layout|empty', severity: usedShare < 0.3 ? 'error' : 'warning', weight: Math.round(70 * (0.6 - usedShare)), message: `${usedShare < 0.3 ? 'a bare test deck, not a place yet' : 'the floor is mostly empty'}: ${pc(1 - usedShare)} of ${P.measures.floor_m2} m2 is more than 1.5 m from anything (paths and open areas do not count as dressed)`, suggest: 'dress it in layers: planting and railings along the paths (foreground), seating groups under trees, kiosks and planters (midground), one landmark where the main path points' });
+  if (emptyDeck) out.push({ check: 'layout', kind: 'empty', key: 'layout|empty', severity: usedShare < 0.3 ? 'error' : 'warning', weight: Math.round(70 * (0.6 - usedShare)), message: `${usedShare < 0.3 ? 'a bare test deck, not a place yet' : 'the floor is mostly empty'}: ${pc(1 - usedShare)} of ${P.measures.floor_m2} m2 is more than 1.5 m from anything (paths and open areas do not count as dressed)`, suggest: `dress it in layers: planting and railings along ${lane(P)} (foreground), seating groups under trees, kiosks and planters (midground)${landClause(P, ', ')}` });
   // the largest empty stretch (not used, not open) at human scale
   const free = new Uint8Array(N);
   for (let q = 0; q < N; q++) free[q] = !Number.isNaN(F.floor[q]) && !used[q] && !F.path[q] && !F.open[q] ? 1 : 0;
@@ -459,6 +493,22 @@ export function scale(P) {
     out.push({ check: 'scale', kind: 'scale', key: `scale|${x.model}|${g.s.toFixed(3)}`, severity: off > 1.25 ? 'warning' : 'info', at: [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2], measure: { class: cls, [`${how}_m`]: r2(v), range_m: [lo, hi] },
       message: `${x.model} (${cls}${g.list.length > 1 ? `, ${g.list.length} placed` : ''}): ${SCALE_WORDS[how]} ${r2(v)} m, a ${cls} is ${lo}-${hi} m next to the 1.8 m figure`, cands, suggest: `scale the placements by ${r2(kk)}, or fix the ${x.model} model itself` });
   }
+  // F2: root parts that claim to be something (a name, class or tag, a fountain, a pool, a plant part) at the wrong size do not
+  // count as that thing (parts.js); they are reported here, once per name stem
+  const seen = new Set();
+  for (const x of (P.rp && P.rp.list) || []) {
+    const q = x.issue;
+    if (!q) continue;
+    const stem = `${q.cls}|${String(x.name).replace(/[\s_.-]*\d+$/, '')}`;
+    if (seen.has(stem)) continue;
+    seen.add(stem);
+    const unit = q.unit || 'm', off = q.hi && q.v > q.hi ? q.v / q.hi : q.v > 0 ? q.lo / q.v : 99;
+    const fmt = (v) => (unit === 'm' && v < 1 ? `${Math.round(v * 100)} cm` : `${r2(v)} ${unit}`);
+    out.push({ check: 'scale', kind: 'scale', key: `scale|part|${stem}`, severity: off > 1.25 ? 'warning' : 'info', at: [(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2],
+      measure: { class: q.cls, [`${q.what}_${unit}`]: q.v, range: q.hi ? [q.lo, q.hi] : [q.lo, null], part: x.name },
+      message: `${x.name} (${x.type}): ${q.cls === x.type || q.cls === 'planter' || q.what === 'footprint' ? '' : `named ${q.cls} but `}${q.what} ${fmt(q.v)}; ${q.hi ? `a ${q.cls} is ${q.lo}-${q.hi} m` : `a ${q.cls} is at least ${fmt(q.lo)}`}. It does not count as a ${q.cls}`,
+      cands: [], suggest: `resize ${x.name} to a real ${q.cls} (${q.what} ${q.hi ? `${q.lo}-${q.hi} m` : `${fmt(q.lo)} or more`}), or rename it` });
+  }
   // scattered models (trees, shrubs) by their size and the scatter's scale range
   for (const sc of P.scat) {
     for (const mm of sc.models) {
@@ -483,6 +533,7 @@ export function hierarchy(P) {
   for (const sc of P.scat) for (const q of sc.s.inst) { const lb = S.info(q.model).lb, s0 = Math.hypot(q.M[0], q.M[4], q.M[8]); items.push({ size: (Math.max(lb.max[0] - lb.min[0], lb.max[1] - lb.min[1], lb.max[2] - lb.min[2]) * s0) / upm, h: ((lb.max[1] - lb.min[1]) * s0) / upm, kind: sc.kind }); }
   // the ground model's own forms (a canopy, a stair, a colonnade, a tower) count by their height and extent
   for (const c of groundForms(P, 1.2, 2)) items.push({ size: Math.max(c.h, Math.sqrt(c.footprint)), h: c.h, kind: 'structure' });
+  items.push(...P.rp.items); // (F2: plants, fountains, seating and props among the root parts)
   const L = items.filter((i) => i.size >= 6).length, M = items.filter((i) => i.size >= 1.2 && i.size < 6).length, Sm = items.filter((i) => i.size < 1.2).length;
   P.measures.sizes = { large: L, medium: M, small: Sm };
   if (!L) out.push({ check: 'hierarchy', kind: 'no_large', key: 'hierarchy|no_large', severity: 'warning', message: 'no large forms (6 m or more): nothing frames the place', suggest: 'add one large element: a canopy over the main space, a tower, a big tree, a pavilion' });
@@ -490,11 +541,12 @@ export function hierarchy(P) {
   if (!Sm) out.push({ check: 'hierarchy', kind: 'no_small', key: 'hierarchy|no_small', severity: 'info', message: 'no small details (under 1.2 m): nothing at hand height', suggest: 'benches, bollards, planters, bins near the paths' });
   // landmarks: one or two, not none or ten
   P.measures.landmarks = P.landmarks.length;
-  if (!P.landmarks.length) out.push({ check: 'hierarchy', kind: 'no_landmark', key: 'hierarchy|no_landmark', severity: 'warning', weight: 8, message: 'no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)', suggest: 'give the place one landmark where the main path points: a tower, a sweeping canopy, a hero tree, a fountain with a tall sculpture' });
+  if (!P.landmarks.length) out.push({ check: 'hierarchy', kind: 'no_landmark', key: 'hierarchy|no_landmark', severity: 'warning', weight: 8, message: 'no landmark: nothing is clearly taller or bigger than the rest (5 m and twice the others)', suggest: `give the place one landmark ${hasPaths(P) ? 'where the main path points' : 'at the focal point of the floor'}: a tower, a sweeping canopy, a hero tree, a fountain with a tall sculpture` });
   else if (P.landmarks.length > 3) out.push({ check: 'hierarchy', kind: 'many_landmarks', key: 'hierarchy|many_landmarks', severity: 'warning', at: [P.landmarks[0].x, P.landmarks[0].z], message: `${P.landmarks.length} landmarks compete (${names(P.landmarks.map((l) => l.name), 4)}): the eye has nowhere to rest`, suggest: `keep one or two (${P.landmarks[0].name} leads), lower or remove the others` });
   // vertical variety: walk levels, overhead cover, tall plants, height bands
   const levels = [];
   for (let q = 0; q < F.nx * F.nz; q++) for (const y of F.levels[q] || []) if (!levels.some((v) => Math.abs(v - y) < 1.0 * upm)) levels.push(y);
+  for (const y of P.rp.levels) if (!levels.some((v) => Math.abs(v - y) < 1.0 * upm)) levels.push(y); // (F2: tops of the floor parts, stair runs)
   const bands = new Set(items.map((i) => (i.h < 1.2 ? 0 : i.h < 3 ? 1 : i.h < 8 ? 2 : 3)));
   const overhead = P.near.some((x) => x.sc && x.sc[0] === 'canopy') || P.landmarks.some((l) => l.cluster);
   P.measures.levels = levels.length;
@@ -503,17 +555,19 @@ export function hierarchy(P) {
   let veg = 0;
   for (const x of P.near) if (x.kind === 'vegetation') veg += x.w * x.d;
   for (const sc of P.scat) if (sc.kind === 'vegetation') for (const q of sc.s.inst) veg += Math.PI * (q.r / upm) ** 2;
+  veg += P.rp.vegM2;
   const vs = P.measures.floor_m2 ? veg / P.measures.floor_m2 : 0;
   P.measures.vegetation = r2(vs);
-  if (!veg) out.push({ check: 'hierarchy', kind: 'no_plants', key: 'hierarchy|no_plants', severity: 'warning', weight: 10, message: 'no plants at all: a garden district needs green', suggest: 'trees in beds along the paths, flower beds at the edges, grass in the open corners (art_help {topic:"3d", section:"plants"})' });
-  else if (vs < 0.03) out.push({ check: 'hierarchy', kind: 'few_plants', key: 'hierarchy|few_plants', severity: 'info', message: `plants cover ${pc(vs)} of the floor`, suggest: 'a few more trees or beds where people sit' });
+  if (!veg) out.push({ check: 'hierarchy', kind: 'no_plants', key: 'hierarchy|no_plants', severity: 'warning', weight: 10, message: 'no plants at all: a garden district needs green', suggest: plantsHow(P) });
+  else if (vs < 0.03) out.push({ check: 'hierarchy', kind: 'few_plants', key: 'hierarchy|few_plants', severity: 'info', message: `plants cover ${pc(vs)} of the floor`, suggest: hasPaths(P) ? 'a few more trees or beds where people sit' : `${plantsHow(P)}, where people sit` });
   // light sources for the night presets: count and spread
   const env = def.scene?.environment, preset = typeof env === 'string' ? env : env?.preset ?? null, night = /night|dusk/.test(String(preset ?? ''));
   const lights = [];
   for (const x of P.near) if (x.kind === 'light' || x.md.lights || x.md.emissive > 0.002) lights.push([(x.box.min[0] + x.box.max[0]) / 2, (x.box.min[2] + x.box.max[2]) / 2]);
   for (const sc of P.scat) for (const mm of sc.models) { const sb = S.subs.get(mm); if (sb && [...sb.mesh.groups.values()].some((g) => g.tex?.emissive)) for (const q of sc.s.inst) if (q.model === mm) lights.push([q.x, q.z]); }
+  lights.push(...P.rp.lights);
   P.measures.lights = lights.length;
-  if (!lights.length) out.push({ check: 'hierarchy', kind: 'no_lights', key: 'hierarchy|no_lights', severity: night ? 'warning' : 'info', message: `no light sources (emissive or light parts)${night ? ` for the ${preset} preset` : ': at night the place is dark'}`, suggest: 'lamps along the paths (repeat:{along:{path, spacing:8}}), glowing signs or screens at the kiosks' });
+  if (!lights.length) out.push({ check: 'hierarchy', kind: 'no_lights', key: 'hierarchy|no_lights', severity: night ? 'warning' : 'info', message: `no light sources (emissive or light parts)${night ? ` for the ${preset} preset` : ': at night the place is dark'}`, suggest: `${lampsHow(P)}, glowing signs or screens at the kiosks` });
   else if (F.cells) {
     let dark = 0, n = 0;
     const step = Math.max(1, Math.round(F.cells / 3000));
@@ -522,18 +576,18 @@ export function hierarchy(P) {
       const x = F.x0 + ((q % F.nx) + 0.5) * F.c, z = F.z0 + (Math.floor(q / F.nx) + 0.5) * F.c;
       n++; if (!lights.some(([a, b]) => Math.hypot(a - x, b - z) < 12 * upm)) dark++;
     }
-    if (n && dark / n > 0.4) out.push({ check: 'hierarchy', kind: 'dark_corners', key: 'hierarchy|dark_corners', severity: night ? 'warning' : 'info', message: `${lights.length} light source${lights.length === 1 ? '' : 's'}, but ${pc(dark / n)} of the floor is more than 12 m from any`, suggest: 'spread the lamps: one every 8-12 m along the paths and one at each seating group' });
+    if (n && dark / n > 0.4) out.push({ check: 'hierarchy', kind: 'dark_corners', key: 'hierarchy|dark_corners', severity: night ? 'warning' : 'info', message: `${lights.length} light source${lights.length === 1 ? '' : 's'}, but ${pc(dark / n)} of the floor is more than 12 m from any`, suggest: `spread the lamps: one every 8-12 m along ${lane(P)} and one at each seating group` });
   }
   // dressing at human scale: seating, lights, props (plants count above); none of them = architecture or a test deck
   const SEAT = /bench|seat|sofa|couch/i, PROP = /kiosk|stall|booth|sign|info|planter|crate|bin|bollard|table|totem|fountain/i;
-  const seats = P.near.some((x) => x.sc?.[0] === 'bench') || P.scat.some((sc) => sc.models.some((m) => SEAT.test(m)));
-  const props = P.near.some((x) => x.kind === 'prop' || (x.sc && PROP.test(x.sc[0])) || PROP.test(x.model)) || P.scat.some((sc) => sc.kind !== 'vegetation' && sc.models.some((m) => PROP.test(m)));
+  const seats = P.rp.seats > 0 || P.near.some((x) => x.sc?.[0] === 'bench' || x.md.seat) || P.scat.some((sc) => sc.models.some((m) => SEAT.test(m)));
+  const props = P.rp.props || P.near.some((x) => x.kind === 'prop' || (x.sc && PROP.test(x.sc[0])) || PROP.test(x.model)) || P.scat.some((sc) => sc.kind !== 'vegetation' && sc.models.some((m) => PROP.test(m)));
   const missing = [!seats && 'seating', !lights.length && 'lights', !props && 'props (kiosks, signs, planters)'].filter(Boolean);
   P.measures.dressing = 3 - missing.length + (veg ? 1 : 0);
-  if (!seats && !props && !lights.length && !veg) out.push({ check: 'hierarchy', kind: 'undressed', key: 'hierarchy|undressed', severity: 'error', weight: 30, message: 'nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place yet', suggest: 'dress it in layers: planting and railings along the paths, benches facing a tree or a view, lamps every 8-12 m, a kiosk with a sign; one landmark where the main path points' });
-  else if (missing.length) out.push({ check: 'hierarchy', kind: 'dressing', key: 'hierarchy|dressing', severity: 'warning', weight: 4 * missing.length, message: `no ${missing.join(', no ')}: people need somewhere to sit and light to see by`, suggest: `${!seats ? 'benches in pairs facing a tree or a view, beside the main path' : ''}${!seats && missing.length > 1 ? '; ' : ''}${!lights.length ? 'lamps along the paths (repeat:{along:{path, spacing:8}})' : ''}${missing.includes('props (kiosks, signs, planters)') ? '; a kiosk with a sign near an entrance' : ''}` });
+  if (!seats && !props && !lights.length && !veg) out.push({ check: 'hierarchy', kind: 'undressed', key: 'hierarchy|undressed', severity: 'error', weight: 30, message: 'nothing at human scale: no seating, plants, lights or props. This is architecture or a test deck, not a place yet', suggest: `dress it in layers: planting and railings along ${lane(P)}, benches facing a tree or a view, lamps every 8-12 m, a kiosk with a sign${landClause(P)}` });
+  else if (missing.length) out.push({ check: 'hierarchy', kind: 'dressing', key: 'hierarchy|dressing', severity: 'warning', weight: 4 * missing.length, message: `no ${missing.join(', no ')}: people need somewhere to sit and light to see by`, suggest: `${!seats ? `benches in pairs facing a tree or a view${hasPaths(P) ? ', beside the main path' : P.solo ? ' (planter_bed parts with bench:true, or box parts named bench: 1.6 x 0.45 x 0.5 m)' : ''}` : ''}${!seats && missing.length > 1 ? '; ' : ''}${!lights.length ? lampsHow(P) : ''}${missing.includes('props (kiosks, signs, planters)') ? '; a kiosk with a sign near an entrance' : ''}` });
   // variety: how many kinds of things dress the place (a plant's variants are one kind); a rich place has six or more
-  const kinds = [...new Set([...P.near.filter((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind)).map((x) => x.model), ...P.scat.flatMap((sc) => sc.models)].filter(Boolean).map((m) => m.replace(/\.v\d+$/, '')))].sort();
+  const kinds = [...new Set([...P.near.filter((x) => !['ground', 'deck', 'backdrop', 'figure'].includes(x.kind)).map((x) => x.model), ...P.scat.flatMap((sc) => sc.models)].filter(Boolean).map((m) => m.replace(/\.v\d+$/, '')).concat([...P.rp.kinds]))].sort();
   P.measures.kinds = kinds.length;
   if (kinds.length && kinds.length < 6) out.push({ check: 'hierarchy', kind: 'variety', key: 'hierarchy|variety', severity: 'warning', weight: 3 * (6 - kinds.length), message: `few kinds of things: ${kinds.length} (${names(kinds, 4)}); a dense, layered place mixes six or more`, suggest: 'add what is missing at hand and eye height: flowers and shrubs under the trees, planters, signs, lamps, a kiosk, railings along the edges' });
   return out;

@@ -48,9 +48,9 @@ export function vistaRandom(seed: number, stream: number): () => number;
  * @property {number[]} centre The place's centre [x, z] (m).
  * @property {number} radius The place's half-diagonal in plan (m); everything stands outside the circle round the box grown by clear.
  * @property {number} floor The place's lowest point (m), the reference for the skyline's deck heights.
- * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number }[]} skyline
+ * @property {{ kind: string, x: number, y: number, z: number, yaw: number, s: number, hs: number, ex: number, ez: number, lit: number, prio: number, district: number }[]} skyline
  *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
- *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
+ *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority, district (0..4: windows are lit in the district's tone).
  * @property {{ x: number, y: number, z: number }[]} beacons Blinking points on the tallest tops.
  * @property {{ kind: 'sea' | 'cumulus', x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, prio: number }[]} clouds
  *   Clouds: the base centre, turn, size (m). Sea banks sit sunk in the cloud sea below every structure; cumulus stand
@@ -87,6 +87,7 @@ export function vistaIntrusions(L: VistaLayout, bounds: VistaBounds, clear: numb
     ez: number;
     lit: number;
     prio: number;
+    district: number;
 } | {
     kind: "sea" | "cumulus";
     x: number;
@@ -223,7 +224,7 @@ export type VistaLayout = {
     floor: number;
     /**
      *   Structures: kind (VISTA_KINDS), the deck's centre, turn (rad), scale (m per unit), its own proportions (hs: height
-     *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority.
+     *   stretch above the deck, ex / ez: plan stretch along its own x / z), share of lit windows, thinning priority, district (0..4: windows are lit in the district's tone).
      */
     skyline: {
         kind: string;
@@ -237,6 +238,7 @@ export type VistaLayout = {
         ez: number;
         lit: number;
         prio: number;
+        district: number;
     }[];
     /**
      * Blinking points on the tallest tops.

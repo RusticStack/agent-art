@@ -745,7 +745,9 @@ function placeCritiqueRun(engine, def, a = {}) {
     const ctx = (d) => ({ ...buildCtx(engine, d, tex, { sceneCache: cache }), instances: true });
     const before = sceneState(built.scene, def);
     const expandFix = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { S: sceneExpand(d, ctx(d)), def: d }; } finally { PATCH_NOTES.length = n; } };
-    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d), ...(d.archetype?.id ? { archetype: d.archetype.id } : {}) })), expandFix, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
+    // (a one-model place is edited on its parts: the model is built again, root parts included)
+    const rebuild = (fix) => { const n = PATCH_NOTES.length; try { const d = applyPatch(def, fix); return { built: build(engine, d, { instances: true, sceneCache: new Map() }), def: d }; } finally { PATCH_NOTES.length = n; } };
+    const full = placeCritique({ built, def, style: P0 ? P0.style : null, variants: (n) => { try { return variantCount(getModel(engine, n)); } catch { return 1; } }, hard: rep.summary.issues, hardTop, library: [...models(engine).values()].map((d) => ({ name: d.name, class: d.class ?? null, scene: isScene(d), ...(d.archetype?.id ? { archetype: d.archetype.id } : {}) })), expandFix, rebuild, checkClean: (S2, fix, mayLose) => fixClean(before, S2, def, fix, mayLose) });
     const { _views, ...keep } = full;
     res = JSON.parse(JSON.stringify(keep));
     PLACE_CRITIQUES.set(def.name, { hash, res });
@@ -1690,10 +1692,11 @@ const FLAT_FIX = (def) => (SHIP_TEMPLATES.has(def.template) ? `art_model create 
  * named in its place.
  */
 function suggestUnwrap(engine, def, o) {
-  const t0 = Date.now(), limit = o.seconds ?? 8, deadline = t0 + limit * 1000, n = def.name;
+  // (engine.clock: the time source; a test passes a virtual one so the deadline does not depend on the machine's speed)
+  const now = () => (engine.clock ? engine.clock() : Date.now()), t0 = now(), limit = o.seconds ?? 8, deadline = t0 + limit * 1000, n = def.name;
   sweepTrials(engine.home);
   const built = build(engine, def), r = cohesionOf(engine, def, built);
-  const done = (extra) => ({ model: n, ...(r ? { cohesion_score: r.score } : {}), ...extra, seconds: +((Date.now() - t0) / 1000).toFixed(1), deadline_seconds: limit });
+  const done = (extra) => ({ model: n, ...(r ? { cohesion_score: r.score } : {}), ...extra, seconds: +((now() - t0) / 1000).toFixed(1), deadline_seconds: limit });
   if (!r) return done({ suggest: null, note: `the cohesion check covers textured models of up to 5000 faces (this one has ${built.mesh.faces.length}) and parts that share an atlas, so there is no seam report to fix` });
   const seams = r.issues.filter((x) => x.id === 'front_seam');
   if (!seams.length) return done({ suggest: null, note: 'no texture seam on a visible face, so there is nothing to fix here (art_model unwrap {name, unwrap:{do:"check"}} lists the other cohesion issues)' });
@@ -1703,9 +1706,9 @@ function suggestUnwrap(engine, def, o) {
   for (const unwrap of ATLAS_TRIES) {
     if (found) break;
     const label = tryLabel(unwrap);
-    if (Date.now() >= deadline) { notTried.push(`${label} (deadline reached)`); continue; }
+    if (now() >= deadline) { notTried.push(`${label} (deadline reached)`); continue; }
     const res = onWorkspaceCopy(engine, (trial) => {
-      trial.deadline = deadline;
+      trial.deadline = deadline; trial.clock = engine.clock;
       try { trial.run('model_unwrap', { name: n, unwrap }); } catch (e) { if (e.deadline) return { cut: true }; throw e; }
       const d = models(trial).get(n), r2 = cohesionOf(trial, d, build(trial, d));
       return { score: r2 ? r2.score : 100, seam: !!r2 && r2.issues.some((x) => x.id === 'front_seam') };
@@ -1719,7 +1722,7 @@ function suggestUnwrap(engine, def, o) {
   if (found) return done({ suggest: `${found.call} (keeps the atlas; seam moved off the visible face: score ${r.score} -> ${found.score})`, ...lists() });
   // no atlas-keeping call helped: per-part textures, with what that loses
   let off = null;
-  if (Date.now() < deadline) {
+  if (now() < deadline) {
     try {
       const d2 = { ...def, unwrap: false }, r2 = cohesionOf(engine, d2, build(engine, d2)), s2 = r2 ? r2.score : 100;
       if (s2 > r.score && !(r2?.issues || []).some((x) => x.id === 'front_seam')) off = `art_model update {name:"${n}", unwrap:false} (per-part textures, no seam on a visible face: score ${r.score} -> ${s2}); it drops the atlas: contact shading, edge wear and painted detail are lost`;

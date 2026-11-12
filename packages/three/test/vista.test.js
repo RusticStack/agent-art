@@ -1,8 +1,8 @@
 // E7 vista: the description's checks and defaults per time of day, the seeded layout (deterministic, outside the place,
 // within the tier budgets), and createVista on a plain scene (no renderer needed): what it adds, what dispose gives back.
 import { describe, expect, it } from 'vitest';
-import { Box3, BoxGeometry, Mesh, Scene, Vector3 } from 'three';
-import { createVista } from '../src/vista.js';
+import { Box3, BoxGeometry, Color, Mesh, Scene, Vector3 } from 'three';
+import { createVista, districtWindow } from '../src/vista.js';
 import { createEnvironment } from '../src/environment.js';
 import { ENV_NAMES, resolveEnvironment } from '../src/envpresets.js';
 import { VISTA_KINDS, VISTA_TIERS, checkVista, resolveVista, vistaDefaults, vistaIntrusions, vistaLayout } from '../src/vistapresets.js';
@@ -108,6 +108,29 @@ describe('vista layout, review fixes', () => {
       expect(hits, `seed ${seed} ${tier}`).toBe(0);
     }
   });
+  // F2.E: the structures a traffic lane moved (along their bearing, to the clear side) or dropped are in the layout the clouds are
+  // checked against: the same sampling over the layouts with traffic, and the count of the structures that moved says it covers some
+  it('F2.E clouds never meet a structure the lane step moved: every 20 s over two hours, 12 seeds, 3 tiers, 2 drift speeds, 2 places', () => {
+    const places = [{ min: [-22, -9.8, -22], max: [22, 9.35, 22] }, { min: [-400, -20, -300], max: [380, 120, 420] }];
+    let moved = 0, layouts = 0, hits = 0;
+    for (const b of places) for (let seed = 1; seed <= 12; seed++) for (const tier of ['low', 'medium', 'high']) for (const drift of [6, 20]) {
+      const p = resolveVista({ seed, clouds: { drift } });
+      const L = vistaLayout(p, b, { tier }), off = vistaLayout(resolveVista({ seed, clouds: { drift }, traffic: { count: 0 } }), b, { tier });
+      const at = new Map(off.skyline.map((s) => [`${s.kind}|${s.prio}`, s]));
+      for (const s of L.skyline) { const o = at.get(`${s.kind}|${s.prio}`); if (o && (o.x !== s.x || o.z !== s.z)) moved++; }
+      layouts++;
+      const [cx, cz] = L.centre;
+      const solids = L.skyline.map((s) => { const K = VISTA_KINDS[s.kind]; return { x: s.x, z: s.z, r: K.r * s.s * Math.max(s.ex, s.ez), y0: s.y + K.y0 * s.s, y1: s.y + K.y1 * s.hs * s.s }; });
+      for (let t = 0; t <= 7200; t += 20) for (const c of L.clouds) {
+        const d = Math.hypot(c.x - cx, c.z - cz), a = Math.atan2(c.z - cz, c.x - cx) + (drift * t) / d;
+        const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d, r = Math.max(c.sx, c.sz) / 2 * 1.05;
+        for (const s of solids) if (c.y + c.sy * 1.05 > s.y0 && c.y < s.y1 && Math.hypot(x - s.x, z - s.z) < r + s.r) hits++;
+      }
+    }
+    expect(layouts).toBe(144);
+    expect(moved, 'the layouts include structures that a lane moved').toBeGreaterThan(100);
+    expect(hits).toBe(0);
+  });
   it('tier is part of the description (the preview draws it) and is checked', () => {
     expect(resolveVista({ tier: 'low' }).tier).toBe('low');
     expect(resolveVista(true).tier).toBe('medium');
@@ -181,5 +204,42 @@ describe('createVista', () => {
     expect(() => createVista(mkScene(), null, { teir: 'low' })).toThrow(/did you mean "tier"/);
     expect(() => createVista(mkScene(), null, { tier: 'ultra' })).toThrow(/unknown tier/);
     expect(() => createVista(mkScene(), null, { skyline: { cuont: 3 } })).toThrow(/did you mean "count"/);
+  });
+});
+
+describe('F2.8 traffic lanes and district windows', () => {
+  it('no traffic lane passes through a structure, on any tier, seed or place size', () => {
+    const boxes = [{ min: [-10, 0, -10], max: [10, 3, 10] }, PLACE, { min: [-90, 0, -90], max: [90, 20, 90] }];
+    let lanes = 0;
+    for (const tier of ['low', 'medium', 'high']) for (const b of boxes) for (let seed = 1; seed <= 25; seed++) {
+      const L = vistaLayout(resolveVista({ seed, tier }), b, { tier });
+      for (const t of L.lanes) {
+        lanes++;
+        for (const s of L.skyline) {
+          const K = VISTA_KINDS[s.kind], rr = K.r * s.s * Math.max(s.ex, s.ez), d = Math.hypot(s.x - L.centre[0], s.z - L.centre[1]);
+          const top = s.y + K.y1 * s.s * s.hs, bot = s.y + K.y0 * s.s * Math.max(1, s.hs);
+          const near = Math.abs(d - t.r) < rr && t.y + t.amp > bot && t.y - t.amp < top;
+          expect(near, `${tier} seed ${seed}: lane r ${t.r} meets a ${s.kind} at ${d.toFixed(0)} m`).toBe(false);
+        }
+      }
+    }
+    expect(lanes).toBeGreaterThan(200);
+  });
+  it('lanes and their lights do not move with the skyline: the same seed has the same traffic', () => {
+    const a = vistaLayout(resolveVista({ seed: 4 }), PLACE), b = vistaLayout(resolveVista({ seed: 4, skyline: { count: 20 } }), PLACE);
+    expect(b.lanes).toEqual(a.lanes);
+    expect(b.traffic).toEqual(a.traffic);
+  });
+  it('every structure has a district (0..4) and the districts differ in the tone their windows are lit in, at the same brightness', () => {
+    const L = vistaLayout(resolveVista({ seed: 3 }), PLACE);
+    expect(new Set(L.skyline.map((s) => s.district)).size).toBeGreaterThan(2);
+    for (const s of L.skyline) expect(s.district >= 0 && s.district <= 4).toBe(true);
+    const c = resolveVista({ seed: 3 }).skyline.colors;
+    const tones = [0, 1, 2, 3, 4].map((k) => districtWindow(c, k));
+    expect(new Set(tones.map((t) => t.map((v) => v.toFixed(3)).join())).size).toBe(5);
+    const lum = (t) => 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+    for (const t of tones) expect(Math.abs(lum(t) / lum(tones[0]) - 1)).toBeLessThan(0.3);
+    const warm = new Color(c.window);
+    expect(tones[0]).toEqual([warm.r, warm.g, warm.b]);
   });
 });
