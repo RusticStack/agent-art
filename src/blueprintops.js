@@ -54,8 +54,12 @@ export const BLUEPRINT_OPS = {
       else throw new Error('from_image needs canvas:"<name>" or path:"<png file>", plus width_m (how wide the image is in metres)');
       const view = f.view ?? 'side';
       if (!VIEWS.includes(view)) throw new Error(`from_image view must be one of ${VIEWS.join(', ')}`);
-      const paths = traceImage(img, { width_m: f.width_m ?? 1, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px });
-      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0) };
+      const paths = traceImage(img, { width_m: f.width_m ?? 1, size_m: f.size_m, center: f.center, holes: f.holes, tolerance: f.tolerance, depth: f.depth, prefix: f.prefix ?? 'traced', backdrop: f.backdrop, select: f.select, threshold: f.threshold, keep: f.keep, crop: f.crop, flip: f.flip, bands: f.bands, fill_holes_px: f.fill_holes_px, min_area_px: f.min_area_px, simplify_px: f.simplify_px, box: f.box, seed: f.seed, edge: f.edge });
+      const rp = paths.report;
+      traced = { view, paths: paths.length, points: paths.reduce((s, p) => s + p.pts.length, 0), ...(rp ? { reliable: rp.reliable, solid: rp.solid, border: rp.border, ...(rp.contrast !== undefined ? { contrast: rp.contrast } : {}) } : {}) };
+      // W3d: a box / seed trace that cannot be trusted is not stored (force:true stores it); a plain trace only warns
+      if (rp && !rp.reliable && (f.box !== undefined || f.seed !== undefined) && !f.force && !a.force) return { model: a.name, stored: false, traced, problems: rp.why, next: 'fix the trace (box, seed, tolerance, edge) and run from_image again; force:true stores it anyway. A perspective photo cannot give an orthographic outline: trace a straight side view, or draw the outline by hand' };
+      if (rp && !rp.reliable) traced.warnings = rp.why;
       const prev = bp ?? modelDefs(this).get(a.name)?.blueprint ?? { units: 'm', views: {} };
       bp = { ...prev, views: { ...prev.views, [view]: { paths: paths.concat(f.append ? (prev.views?.[view]?.paths ?? []) : []) } } };
     }
@@ -94,7 +98,7 @@ export const BLUEPRINT_OPS = {
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint yet`);
     const N = normBlueprint(def.blueprint);
     const v = a.view ?? 'side';
-    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
+    const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
     return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res) };

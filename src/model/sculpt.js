@@ -408,6 +408,10 @@ export function sculpt(a, ctx) {
   const maxErr = num(a.max_error, h * 0.3, 'max_error');
   const target = a.triangles !== undefined ? Math.max(4, Math.round(num(a.triangles, 0, 'triangles'))) : 0;
   const fa = num(a.feature_angle, 30, 'feature_angle');
+  const facet = a.facet === undefined || a.facet === null || a.facet === false ? 0 : num(a.facet, 0, 'facet');
+  if (facet < 0) throw new Error('sculpt facet must be > 0 (the facet size: about 0.5-2 m on a 20 m ship)');
+  const shade = a.shade ?? (facet > 0 ? 'flat' : 'smooth');
+  if (!['flat', 'smooth', 'auto'].includes(shade)) throw new Error(`shade must be "flat" (every facet one plane), "smooth" (field normals, hard creases) or "auto" (smooth, but flat where neighbouring triangles meet sharper than crease); got ${JSON.stringify(shade)}`);
   // the contoured + simplified geometry is cached by its inputs (colours excluded): a create builds a model more
   // than once (reply, preview, export), and contouring + simplifying a hull takes seconds
   const key = geoKey(a);
@@ -428,6 +432,14 @@ export function sculpt(a, ctx) {
     const G = soupOf(geo);
     let r = simplifySoup(G, { maxError: maxErr, featureAngle: fa, seams: false });
     if (target && r.tris.length > target) r = simplifySoup(G, { maxError: Infinity, target, featureAngle: fa, seams: false });
+    if (facet > 0) {
+      // facets: decimate the smooth skin to about one triangle per facet-sized patch (an equilateral triangle of edge
+      // facet), keeping feature lines; the facets are then flat-shaded (big deliberate planes that catch the light)
+      let area = 0;
+      for (const t of r.tris) { const [p, q, s] = t.p.map((id) => pointOf(G.P, id)); const u = q.map((v, k) => v - p[k]), w = s.map((v, k) => v - p[k]); area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2; }
+      const want = Math.max(8, Math.round(area / (0.433 * facet * facet)));
+      if (r.tris.length > want) r = simplifySoup(G, { maxError: facet * 0.08, target: want, featureAngle: fa, seams: false });   // never further than 8 % of a facet from the smooth form
+    }
     if (process.env.AGENT_ART_SCULPT_DEBUG) process.stderr.write(`[sculpt] contour ${Math.round(t1 - t0)} ms, simplify ${Math.round(performance.now() - t1)} ms\n`);
     geo0 = { P: G.P, tris: r.tris.map((t) => t.p), dcTris: F.length };
     GEO_CACHE.set(key, geo0);
@@ -448,6 +460,24 @@ export function sculpt(a, ctx) {
   const m = new Mesh();
   const vgrad = new Map();
   const vg = (id, p) => { let v = vgrad.get(id); if (v === undefined) { v = grad(p); vgrad.set(id, v); } return v; };
+  // shade "auto": the outward face normals around each vertex (area-weighted), for smoothing groups by the crease angle
+  const around = new Map();
+  if (shade === 'auto') for (const t of r.tris) {
+    const Pp = t.p.map((id) => pointOf(G.P, id));
+    const u = Pp[1].map((v, k) => v - Pp[0][k]), w = Pp[2].map((v, k) => v - Pp[0][k]);
+    let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const l = Math.hypot(...n);
+    if (l < 1e-12) continue;
+    const c = [0, 1, 2].map((k) => (Pp[0][k] + Pp[1][k] + Pp[2][k]) / 3), gc = grad(c);
+    if (gc && gc[0] * n[0] + gc[1] * n[1] + gc[2] * n[2] < 0) n = n.map((v) => -v);
+    for (const id of t.p) { let L = around.get(id); if (!L) around.set(id, (L = [])); L.push(n); }
+  }
+  const groupNormal = (id, fn) => {
+    const s = [0, 0, 0];
+    for (const n of around.get(id) || []) { const l = Math.hypot(...n); if ((n[0] * fn[0] + n[1] * fn[1] + n[2] * fn[2]) / l >= crease) for (let k = 0; k < 3; k++) s[k] += n[k]; }
+    const l = Math.hypot(...s);
+    return l > 1e-12 ? s.map((v) => v / l) : fn;
+  };
   for (const t of r.tris) {
     const ids = t.p, Pp = ids.map((id) => pointOf(G.P, id));
     const c = [0, 1, 2].map((k) => (Pp[0][k] + Pp[1][k] + Pp[2][k]) / 3);
@@ -458,8 +488,9 @@ export function sculpt(a, ctx) {
     fn = fn.map((v) => v / fl);
     const gc = grad(c);
     if (gc && gc[0] * fn[0] + gc[1] * fn[1] + gc[2] * fn[2] < 0) fn = fn.map((v) => -v);
-    // corner normal: the field gradient at the corner, or (across a crease) just inside this face
-    const N = Pp.map((p, q) => {
+    // corner normal: flat = the facet's own plane; auto = the facets around the corner within the crease angle
+    // (smoothing groups); smooth = the field gradient at the corner, or (across a crease) just inside this face
+    const N = shade === 'flat' ? [fn, fn, fn] : shade === 'auto' ? ids.map((id) => groupNormal(id, fn)) : Pp.map((p, q) => {
       const gv = vg(ids[q], p);
       // just inside this face (under one voxel from the corner): differs from the corner's gradient only at a real crease
       const dl = Math.hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]) || 1, st = Math.min(0.35, (0.8 * h) / dl);
@@ -477,6 +508,6 @@ export function sculpt(a, ctx) {
     const f = m.face(tex, Pp, N, uvFace(Pp, fn, tex, true), fn, 1);
     f.nm = 'source';
   }
-  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''})`];
+  m.notes = [`sculpt: ${S.shapes.length} shapes, voxel ${+(h / 32).toFixed(3)} m, ${dcTris} contour triangles -> ${m.triangles} after simplify (max_error ${+(maxErr / 32).toFixed(4)} m${target ? `, target ${target}` : ''}${facet > 0 ? `, facets about ${+(facet / 32).toFixed(2)} m` : ''}; shade ${shade})`];
   return m;
 }

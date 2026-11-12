@@ -7,6 +7,9 @@
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
 import { expandStamps } from './stamps.js';
+import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
+import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
+import { segmentObject, traceReport } from './bptrace.js';
 
 export const VIEWS = ['side', 'top', 'front'];
 export const OPS = ['add', 'cut', 'line', 'decal'];
@@ -64,7 +67,7 @@ export function selfCrossings(P, max = 3) {
 const bbox = (P) => { const u = P.map((p) => p[0]), v = P.map((p) => p[1]); return [Math.min(...u), Math.min(...v), Math.max(...u), Math.max(...v)]; };
 
 /** Normalised path: pts / holes expanded, depth as [d0, d1], defaults filled. Throws with the fix. */
-export function normPath(p, view, i) {
+export function normPath(p, view, i, free = null) {
   const where = `views.${view}.paths[${i}]${p && p.id ? ` ("${p.id}")` : ''}`;
   if (!p || typeof p !== 'object') throw new Error(`${where} must be an object {id, pts, op, depth, ..}`);
   if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw new Error(`${where}: id must be snake_case (letters, digits, _; starts with a letter), got ${JSON.stringify(p.id)}`);
@@ -74,10 +77,13 @@ export function normPath(p, view, i) {
   if (pts.length < 3) throw new Error(`${where}: a closed path needs 3 or more distinct points (got ${pts.length})`);
   const holes = (p.holes ?? []).map((h, k) => expandPts(h, `${where}.holes[${k}]`));
   const rv = p.revolve !== undefined && p.revolve !== false && p.revolve !== null;
-  let depth = p.depth ?? (op === 'line' || op === 'decal' || rv ? 0 : undefined);
+  // W3d: a part placed on a host (on / through_to) or trimming another view's part (intersect) may leave depth out
+  const placed = p.on !== undefined || p.through_to !== undefined;
+  let depth = p.depth ?? (op === 'line' || op === 'decal' || rv ? 0 : placed || free?.has(p.id) ? null : undefined);
   if (fin(depth)) depth = [-depth / 2, depth / 2];
-  if (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] < depth[0]) throw new Error(`${where}: depth must be [d0, d1] (metres along the view axis, d0 <= d1) or one width w (= [-w/2, w/2])`);
-  if (op !== 'line' && op !== 'decal' && !rv && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
+  if (placed && op !== 'line' && op !== 'decal' && !rv && p.through_to === undefined) depth = null;
+  if (depth !== null && (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] < depth[0])) throw new Error(`${where}: depth must be [d0, d1] (metres along the view axis, d0 <= d1) or one width w (= [-w/2, w/2])`);
+  if (depth !== null && op !== 'line' && op !== 'decal' && !rv && depth[1] - depth[0] <= 0) throw new Error(`${where}: depth has no thickness (${JSON.stringify(depth)}); give [d0, d1] with d1 > d0`);
   const bevel = p.bevel ?? 0, round = p.round ?? 0;
   if (!fin(bevel) || bevel < 0) throw new Error(`${where}: bevel must be a rim chamfer >= 0 (metres)`);
   if (!fin(round) || round < 0 || round > 1) throw new Error(`${where}: round must be 0..1 (0 = slab, 1 = fully rounded section)`);
@@ -102,10 +108,10 @@ export function normPath(p, view, i) {
   const steps = p.steps ?? null;
   if (steps !== null && (!Array.isArray(steps) || steps.some((s) => !s || !fin(s.inset) || s.inset <= 0 || (s.rise !== undefined && (!fin(s.rise) || s.rise <= 0))))) throw new Error(`${where}: steps must be [{inset, rise?, material?}] (each step the outline pulled in by inset and raised by rise, metres)`);
   const pocket = p.pocket ?? null;
-  if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || !fin(pocket.depth) || pocket.depth <= 0)) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres)`);
+  if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
   const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...shapeFields(p, where) };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
@@ -114,14 +120,18 @@ export function normBlueprint(bp0) {
   const { bp, stats } = expandStamps(bp0); // W3c: stamps and repeats -> plain paths first
   const views = {};
   const ids = new Set();
+  // W3d: paths that trim another view's part (intersect) may leave their depth out
+  const free = {};
+  for (const body of Object.values(bp.views)) for (const p of (Array.isArray(body) ? body : body?.paths) ?? []) for (const w of p && p.intersect ? [].concat(p.intersect) : []) (free[w] ??= new Set()).add(p.id);
   for (const [v, body] of Object.entries(bp.views)) {
     if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')}`);
     const list = Array.isArray(body) ? body : body?.paths;
     if (!Array.isArray(list)) throw new Error(`blueprint views.${v} must be {paths:[..]}`);
-    const P = list.map((p, i) => normPath(p, v, i));
+    const P = list.map((p, i) => normPath(p, v, i, free[v]));
     for (const p of P) { const k = `${v}:${p.id}`; if (ids.has(k)) throw new Error(`blueprint views.${v}: id "${p.id}" is used twice (ids are unique per view; the same id in two views means the same part)`); ids.add(k); }
     views[v] = P.map((p, k) => ({ ...p, k })).sort((a, b) => a.layer - b.layer || a.k - b.k);
   }
+  resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
   return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats };
 }
 /** Validation report: counts and problems (each with the path id and the fix). */
@@ -164,18 +174,22 @@ const MAP = { // view -> plate plane, how a path point [u, v] maps to plate poin
 };
 /** A material role or colour -> part fields (color / material / glass). */
 export function materialFields(role, mats = {}) {
-  const m = { ...MATERIALS, ...(mats || {}) }[role] ?? (typeof role === 'string' && /^#[0-9a-f]{6}$/i.test(role) ? role : undefined);
-  if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
+  let m = { ...MATERIALS, ...(mats || {}) }[role] ?? (typeof role === 'string' && /^#[0-9a-f]{6}$/i.test(role) ? role : undefined);
+  // W3d: the shared library (src/model/matlib.js): a library name as the role, or a role {lib, ..overrides}
+  if (m === undefined && Object.hasOwn(MATERIAL_LIBRARY, role)) m = libMaterial(role);
+  if (m && typeof m === 'object' && m.lib !== undefined) m = libMaterial(m.lib, m);
+  if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}), a library material (${Object.keys(MATERIAL_LIBRARY).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
   if (typeof m === 'string') return { color: m };
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
   if (m.emissive) out.material = { emissive: { color: m.color, strength: Number(m.emissive) || 4 } };
-  else if (m.wear) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5 };
+  else if (m.wear || m.edges || m.cavity || m.streaks) out.material = { metal: m.metal ?? 0.25, rough: m.rough ?? 0.5 };
   else if (m.metal !== undefined || m.rough !== undefined) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}) };
   // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
-  if (m.wear) {
-    if (!fin(m.wear) || m.wear < 0 || m.wear > 1) throw new Error(`material "${role}": wear must be 0..1 (0.3 = subtle)`);
-    out.wear = { amount: m.wear, seed: fin(m.seed) ? m.seed : 1 };
+  if (m.wear || m.edges || m.cavity || m.streaks) {
+    for (const k of ['wear', 'edges', 'cavity', 'streaks']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+    out.wear = { amount: m.wear ?? 0, seed: fin(m.seed) ? m.seed : 1 };
+    for (const k of ['edges', 'cavity', 'streaks']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js)
   }
   return out;
 }
@@ -227,9 +241,23 @@ function revolveOf(p, view, mats) {
   if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
   return part;
 }
+/** W3d: the colour a cut leaves on the walls and floor it opens: the cut part's own, darker when its material has cavity wear. */
+function cutTone(q, mats) {
+  const f = materialFields(q.material, mats);
+  if (f.glass || f.material?.emissive) return {};
+  const k = f.wear?.cavity ? 1 - 0.38 * f.wear.cavity : 1;
+  return { color: k === 1 ? f.color : '#' + [1, 3, 5].map((i) => Math.round(parseInt(f.color.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('') };
+}
 /** The plate part of one add / cut path (a revolve part for a revolved path). */
 function plateOf(p, view, mats) {
   if (p.revolve) return revolveOf(p, view, mats);
+  if (p.profile || p.taper || p.fit) { // W3d: a shaped volume (profile across the depth, taper, other views)
+    const ptsOf = (q) => (q.gap > 0 ? insetLoop(q.pts, q.gap / 2) ?? q.pts : q.pts), holesOf = (q) => q.holes.map((h) => (q.gap > 0 ? insetLoop(h, -q.gap / 2) ?? h : h));
+    const part = shapePart(p, view, ptsOf, holesOf);
+    if (p.mirror) part.mirror = view === 'side' ? 'x' : view === 'top' ? 'y' : 'z';
+    if (p.op === 'add') Object.assign(part, materialFields(p.material, mats));
+    return part;
+  }
   const M = MAP[view], t = p.depth[1] - p.depth[0], mid = (p.depth[0] + p.depth[1]) / 2;
   const pts = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts;
   const part = { type: 'plate', plane: M.plane, grow: 'center', t, points: pts.map(M.pt), at: M.at(mid), tag: p.id };
@@ -267,6 +295,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
   const addId = new Map();
   for (const p of P) {
     if (p.op === 'line' || p.op === 'decal') { counts[p.op] = (counts[p.op] ?? 0) + 1; continue; }
+    if (p.shaper) { counts.trims = (counts.trims ?? 0) + 1; continue; } // W3d: built into the part it trims (intersect)
     if (p.op === 'add') {
       counts.add++;
       const id = `${view === 'side' ? '' : `${view}_`}${p.id}`;
@@ -279,7 +308,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
           if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
           for (const f of faces) {
             const s = f >= 0 ? 1 : -1, dd = Math.min(p.pocket.depth, (p.depth[1] - p.depth[0]) * 0.9);
-            parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: inner.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_pocket` });
+            parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: inner.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_pocket`, ...cutTone(p, mats) });
             counts.cutters++;
             if (p.pocket.material) {
               const fl = insetLoop(inner, 0.0002);
@@ -292,11 +321,48 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     }
     counts.cut++;
     const targets = P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k)) && overlaps(q, p));
-    for (const q of targets) { parts.push({ ...plateOf(p, view, mats), boolean: 'subtract', target: addId.get(q) }); counts.cutters++; }
+    for (const q of targets) { parts.push({ ...plateOf(p, view, mats), boolean: 'subtract', target: addId.get(q), ...cutTone(q, mats) }); counts.cutters++; }
   }
   return { parts, counts };
 }
 
+/**
+ * W3d decal atlas: single bp_decal parts -> one texture per kind (plain / glowing) packed in shelves (2 px gutter),
+ * one part per moving group, each quad pointing at its cell. Cells shrink together when the atlas would pass 4096 px.
+ */
+export function decalAtlas(decals) {
+  const out = [];
+  for (const glow of [false, true]) {
+    const D = decals.filter((d) => !!d.glow === glow);
+    if (!D.length) continue;
+    const pack = (k) => {
+      const cells = D.map((d, i) => ({ i, w: Math.max(4, Math.round(d.px[0] * k)), h: Math.max(4, Math.round(d.px[1] * k)) }));
+      const area = cells.reduce((s, c) => s + (c.w + 2) * (c.h + 2), 0);
+      const AW = Math.min(4096, Math.max(64, 2 ** Math.ceil(Math.log2(Math.max(Math.sqrt(area * 1.15), ...cells.map((c) => c.w + 2))))));
+      let x = 0, y = 0, row = 0;
+      for (const c of cells.slice().sort((a, b) => b.h - a.h || a.i - b.i)) {
+        if (x + c.w + 2 > AW) { x = 0; y += row; row = 0; }
+        c.x = x + 1; c.y = y + 1; x += c.w + 2; row = Math.max(row, c.h + 2);
+      }
+      return { cells, AW, AH: 2 ** Math.ceil(Math.log2(Math.max(4, y + row))) }; // power of two (WebGL1 REPEAT, mipmaps)
+    };
+    let k = 1, P = pack(1);
+    while ((P.AH > 4096 || P.cells.some((c) => c.w + 2 > P.AW)) && k > 0.05) { k *= 0.8; P = pack(k); }
+    const { cells, AW, AH } = P, shapes = [], text = [];
+    const toA = (c) => ([u, v]) => [(c.x + u * c.w) / AW, 1 - (c.y + (1 - v) * c.h) / AH];
+    const quads = new Map();
+    for (const c of cells) {
+      const d = D[c.i], f = toA(c);
+      for (const s of d.shapes ?? []) shapes.push({ ...s, pts: s.pts.map(f), ...(s.holes ? { holes: s.holes.map((h) => h.map(f)) } : {}), ...(s.pattern ? { stripe: ((s.stripe ?? 0.25) * Math.min(c.w, c.h)) / Math.min(AW, AH) } : {}) });
+      for (const t of d.text ?? []) { const a = f([t.box[0], t.box[1]]), b = f([t.box[2], t.box[3]]); text.push({ ...t, box: [a[0], a[1], b[0], b[1]] }); }
+      const g = d.parent ?? '';
+      if (!quads.has(g)) quads.set(g, []);
+      quads.get(g).push({ plane: d.plane, size: d.size, at: d.at, flip: d.flip, uv: [c.x / AW, 1 - (c.y + c.h) / AH, (c.x + c.w) / AW, 1 - c.y / AH], ...(d.relief ? { relief: d.relief } : {}), tag: d.tag });
+    }
+    for (const [g, Q] of quads) out.push({ type: 'bp_decal', atlas: { px: [AW, AH], shapes, text, ...(glow ? { glow: true } : {}) }, quads: Q.map(({ tag, ...q }) => q), tag: `decal_atlas${glow ? '_glow' : ''}`, ...(g ? { parent: g } : {}) });
+  }
+  return out;
+}
 /** Stroke an open polyline into a closed outline of width w (square ends). */
 export function strokeLine(P, w) {
   const L = [], R = [];
@@ -341,7 +407,7 @@ export function lineParts(N, view, o = {}) {
   }
   // W3c: decal paths -> crisp textured quads on the host face(s) (lettering, hazard stripes, markings)
   const PLANE = { side: 'zy', top: 'xz', front: 'xy' }[view], READ = view === 'side' ? -1 : 1; // the face the sheet is seen from
-  const res = o.res ?? 6000, dlift = o.decal_lift ?? 0.00015;
+  const res = o.res ?? 6000, dlift = o.decal_lift ?? 0.00015, decals = [];
   for (const p of P.filter((q) => q.op === 'decal')) {
     const [u0, v0, u1, v1] = bbox(p.pts), w = u1 - u0, h = v1 - v0, c = [(u0 + u1) / 2, (v0 + v1) / 2];
     const host = p.deco.host ? adds.find((q) => q.id === p.deco.host) : hostOf(inside(c, p.pts) ? c : p.pts[0]);
@@ -351,19 +417,39 @@ export function lineParts(N, view, o = {}) {
     const shapes = p.deco.fill ? [{ pts: unit(p.pts), ...(p.holes.length ? { holes: p.holes.map(unit) } : {}), color: fill.color, ...(p.deco.pattern ? { pattern: p.deco.pattern, color2: p.deco.color2 ?? '#16181c' } : {}) }] : [];
     let W = Math.max(8, Math.round(w * res)), H = Math.max(8, Math.round(h * res));
     const k = Math.min(1, 1024 / Math.max(W, H)); W = Math.max(8, Math.round(W * k)); H = Math.max(8, Math.round(H * k));
-    const top = host.revolve ? null : host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);
-    if (top === null) { skipped.push(p.id); continue; }
-    const faces = [top];
-    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(-top + (host.mirror ? 0 : host.depth[0] + host.depth[1]));
-    for (const f of faces) {
-      const s = f >= 0 ? 1 : -1;
+    const both = Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror;
+    let faces;
+    if (!(host.revolve || host.profile || host.taper)) {
+      const top = host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);
+      faces = [{ f: top }];
+      if (both) faces.push({ f: -top + (host.mirror ? 0 : host.depth[0] + host.depth[1]) });
+    } else { // W3d: a round or shaped host: the decal is a grid projected onto its face along the view axis
+      faces = [];
+      for (const sg of both ? [1, -1] : [Math.sign(host.depth[0] + host.depth[1]) || 1]) {
+        const at = (q) => { if (host.mirror && sg < 0) { const y = faceDepthAt(host, q, 1); return y === null ? null : -y; } return faceDepthAt(host, q, sg); };
+        const fc = at(c);
+        if (fc === null) continue;
+        const nu = Math.max(1, Math.min(24, Math.ceil(w / 0.004))), nv = Math.max(1, Math.min(24, Math.ceil(h / 0.004))), hs = [];
+        const mid = (host.depth[0] + host.depth[1]) / 2, A = (i, j) => at([u0 + (w * i) / nu, v0 + (h * j) / nv]), D = (i, j) => A(i, j) ?? mid; // off the face: its silhouette
+        for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) hs.push(Math.round((D(i, j) - fc) * 1e6) / 1e6);
+        // a chord between grid points dips under a convex face: lift the grid by the deepest dip
+        let sag = 0;
+        for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) if ([[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]].every(([x, y]) => A(x, y) !== null)) sag = Math.max(sag, sg * (D(i + 0.5, j + 0.5) - (D(i, j) + D(i + 1, j) + D(i, j + 1) + D(i + 1, j + 1)) / 4));
+        faces.push({ f: fc + sg * Math.min(sag, 0.0008), s: sg, relief: hs.some((x) => Math.abs(x) > 1e-6) ? { n: [nu, nv], h: hs } : null });
+      }
+      if (!faces.length) { skipped.push(p.id); continue; }
+    }
+    for (const F of faces) {
+      const f = F.f, s = F.s ?? (f >= 0 ? 1 : -1);
       const text = p.deco.text ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ }] : [];
       const ctr = M.pt(c), at = M.at(f + s * dlift);
       const pos = view === 'side' ? [at[0], ctr[1], ctr[0]] : view === 'top' ? [ctr[0], at[1], ctr[1]] : [ctr[0], ctr[1], at[2]];
-      parts.push({ type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes, text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}) });
+      const dp = { type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes, text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}), ...(F.relief ? { relief: F.relief } : {}) };
+      (o.atlas ? decals : parts).push(dp);
     }
     count++;
   }
+  if (decals.length) parts.push(...decalAtlas(decals)); // W3d: every decal of the view in one shared texture
   if (o.rims) {
     const w = typeof o.rims === 'number' ? o.rims : 0.0008;
     for (const p of adds) {
@@ -491,7 +577,28 @@ function maskLoops(mask, W, H) {
  * the corner colour) are solid; -> the outer outlines (op add) with their holes, scaled so the image width
  * is width_m metres, v up. Strong inner edges are not traced (draw those as line paths).
  */
-export function traceImage(img0, { width_m = 1, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0 } = {}) {
+export function traceImage(img, { width_m = 1, size_m, center, flip, holes: keepHoles = true, tolerance = 40, simplify_px = 1.5, min_area_px = 30, prefix = 'traced', depth = 0.04, ...photo } = {}) {
+  // flip true = mirror the image left-right before tracing (W3c); "u" | "v" | "uv" mirrors the traced paths (V3c)
+  const raw = traceImageRaw(img, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, ...photo, flip: flip === true });
+  const paths = raw.map((p) => (keepHoles === false && p.holes ? (({ holes: _h, ...q }) => q)(p) : p));
+  paths.report = raw.report;
+  // size_m: the traced object's extent along u (a known length: "21.5 m long"), so the image's own margins do not matter;
+  // center: the object's bounding box centred on 0 (default with size_m); flip "u" | "v" | "uv" mirrors (a nose drawn to the left)
+  const report = paths.report;
+  if (!paths.length) return Object.assign(paths, report ? { report } : {});
+  const all = paths.flatMap((p) => [p.pts, ...(p.holes || [])]).flat();
+  const b = [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))];
+  if (size_m !== undefined && !(Number(size_m) > 0)) throw new Error('from_image size_m must be > 0 (the object\'s length along the image width, metres)');
+  const s = size_m !== undefined ? Number(size_m) / Math.max(1e-9, b[2] - b[0]) : 1;
+  const c = center ?? size_m !== undefined ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [0, 0];
+  const f = typeof flip === 'string' ? flip : '', fu = f.includes('u') ? -1 : 1, fv = f.includes('v') ? -1 : 1;
+  const r5 = (x) => Math.round(x * 1e5) / 1e5;
+  const map = (L) => { const M = L.map(([u, v]) => [r5((u - c[0]) * s * fu), r5((v - c[1]) * s * fv)]); return fu * fv < 0 ? M.reverse() : M; };
+  const out = paths.map((p) => ({ ...p, pts: map(p.pts), ...(p.holes ? { holes: p.holes.map(map) } : {}) }));
+  if (report) out.report = report;
+  return out;
+}
+function traceImageRaw(img0, { width_m, tolerance, simplify_px, min_area_px, prefix, depth, backdrop, select, threshold = 100, keep, crop, flip = false, bands, fill_holes_px = 0, box, seed, edge }) {
   // W3c (photo references): crop:[x0,y0,x1,y1] px, flip (mirror left-right), backdrop:"#rrggbb" (else the corner
   // colour), select:"dark"|"light" + threshold (luma 0..255: solid = darker / lighter, for textured backdrops),
   // keep:n (the n largest outlines only), fill_holes_px (holes smaller than this area are filled),
@@ -501,8 +608,17 @@ export function traceImage(img0, { width_m = 1, tolerance = 40, simplify_px = 1.
   const c0 = backdrop ? [...hex(backdrop), 255] : [data[0], data[1], data[2], data[3]];
   const useAlpha = !backdrop && !select && c0[3] < 128;
   const luma = (o) => 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
-  const mask = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) {
+  // W3d: box / seed (original image px) = find the object against a fitted backdrop field (vignettes, gradients), with a report
+  const toImg = ([x, y]) => { const cx = crop ? Math.max(0, Math.round(crop[0])) : 0, cy = crop ? Math.max(0, Math.round(crop[1])) : 0; const X = x - cx; return [flip ? W - 1 - X : X, y - cy]; };
+  let seg = null;
+  if (box !== undefined || seed !== undefined) {
+    if (box !== undefined && (!Array.isArray(box) || box.length !== 4 || !box.every(fin))) throw new Error('from_image box must be [x0, y0, x1, y1] pixels (of the image as given) round the object');
+    if (seed !== undefined && (!Array.isArray(seed) || seed.length !== 2 || !seed.every(fin))) throw new Error('from_image seed must be [x, y] pixels: a point on the object');
+    const B = box ? (() => { const a = toImg([box[0], box[1]]), b = toImg([box[2], box[3]]); return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]) + (flip ? 1 : 0), Math.max(a[1], b[1])]; })() : undefined;
+    seg = segmentObject(img, { box: B, seed: seed ? toImg(seed) : undefined, tolerance: tolerance ?? 30, edge: edge ?? 60 });
+  }
+  const mask = seg ? seg.mask : new Uint8Array(W * H);
+  if (!seg) for (let i = 0; i < W * H; i++) {
     const o = i * 4;
     mask[i] = select === 'dark' ? (luma(o) < threshold ? 1 : 0) : select === 'light' ? (luma(o) > threshold ? 1 : 0)
       : useAlpha ? (data[o + 3] >= 128 ? 1 : 0) : (Math.abs(data[o] - c0[0]) + Math.abs(data[o + 1] - c0[1]) + Math.abs(data[o + 2] - c0[2]) > tolerance ? 1 : 0);
@@ -511,6 +627,7 @@ export function traceImage(img0, { width_m = 1, tolerance = 40, simplify_px = 1.
   let loops = maskLoops(mask, W, H).map((L) => simplify(L, simplify_px)).filter((L) => L.length >= 3 && Math.abs(area2(L)) >= min_area_px);
   if (fill_holes_px > 0) loops = loops.filter((L) => !(area2(L) < 0 && Math.abs(area2(L)) < fill_holes_px) && !(Math.abs(area2(L)) < fill_holes_px && loops.some((M) => M !== L && Math.abs(area2(M)) > Math.abs(area2(L)) && inside(L[0], M) && loops.filter((Q) => Q !== M && Math.abs(area2(Q)) > Math.abs(area2(M)) && inside(M[0], Q)).length % 2 === 0)));
   const out = traceLoops(loops, { W, H, k, prefix, depth, keep });
+  out.report = traceReport(img, mask, seg ? seg.box : [0, 0, W, H], seg ? seg.field : null);
   if (Array.isArray(bands) && out.length) {
     const sil = out.slice(0, keep ?? out.length).map((p) => p.pts.map(([u, v]) => [u / k, H - v / k]));
     bands.forEach((t, bi) => {

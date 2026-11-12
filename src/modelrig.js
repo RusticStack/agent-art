@@ -120,6 +120,7 @@ export function rigInfo(def, built, force = false) {
   }
   const sockets = [];
   for (const [key, s] of Object.entries(def.sockets || {})) {
+    if (Array.isArray(s)) throw new Error(`socket "${key}" must be {at:[x,y,z], part?, look?}; write ${key}:{at:${JSON.stringify(s)}}`); // W3d: the fix in the error
     if (!/^[A-Za-z0-9_.-]{1,48}$/.test(key)) throw new Error(`socket name "${key}" must be 1-48 chars of letters, digits, _ - .`);
     if (!s || typeof s !== 'object') throw new Error(`socket "${key}" must be {part?, at:[x,y,z], look?:[x,y,z]}`);
     const parent = s.part ?? def.name;

@@ -170,7 +170,7 @@ renderer.setAnimationLoop(() => { studio.update(1 / 60, camera); fx.render(); })
 
 - A look is an environment preset (`LOOK_PRESETS` in `envpresets.js`): a dark gradient backdrop, the sun as a key light
   with soft shadows and no disc, a hemisphere fill, a rim light from behind, softbox panels in the IBL (a large one above
-  toward the key, two side strips, a low kicker), no haze or clouds, bloom only above HDR 2 (emissives, hot highlights).
+  toward the key, two side strips, a low kicker), no haze or clouds, bloom only above HDR 3 to 3.5 (emissives, the hottest highlights).
 - `rim` {color, intensity, azimuth, elevation} and `softbox` {color, intensity} are environment fields; the time-of-day
   presets keep them at intensity 0, so their renders do not change. `createEnvironment('hangar')` works too.
 - `studio.catcher` is a shadow-only plane under the model (strength `createStudio(look, { catcher: 0.45 })`).
