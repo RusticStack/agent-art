@@ -13,11 +13,11 @@ describe('applyPaving', () => {
     const p = applyPaving(root);
     expect(p.materials).toBe(1);
     expect(p.meshes).toBe(2);
-    expect([mark.polygonOffset, mark.polygonOffsetFactor, mark.polygonOffsetUnits]).toEqual([true, -2, -4]);
+    expect([mark.polygonOffset, mark.polygonOffsetFactor, mark.polygonOffsetUnits]).toEqual([true, 0, -4]);
     expect(slab.polygonOffset).toBe(false);
     expect(a.material).toBe(mark);
     const plate = strip(1), q = applyPaving(new Mesh(new PlaneGeometry(1, 1), plate));   // level 1 (the slab): one step, a strip (level 2) two
-    expect([plate.polygonOffsetFactor, plate.polygonOffsetUnits]).toEqual([-1, -2]);
+    expect([plate.polygonOffsetFactor, plate.polygonOffsetUnits]).toEqual([0, -2]);
     expect(applyPaving(new Mesh(new PlaneGeometry(1, 1), Object.assign(new MeshStandardMaterial(), { userData: { pave: true } }))).materials).toBe(1);   // true = level 2
     expect(applyPaving(new Mesh(new PlaneGeometry(1, 1), strip(7))).materials).toBe(0);   // not a level
     q.dispose();   // the same material object: only its offset fields change

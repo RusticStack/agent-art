@@ -253,10 +253,21 @@ export function insetConvex(P, c) {
  * small to chamfer is a plain prism. false for a degenerate polygon.
  */
 export function prism(m, tex, P0, y0, y1, c = 0) {
-  const P = tidyPoly(P0);
+  const P = tidyPoly(P0, 0.004 * UPM);   // vertices closer than 4 mm merge (a mitre at two near-coincident ones is a spike)
   if (P.length < 3 || area2(P) < 1e-6) return false;
-  const cc = Math.min(c, (y1 - y0) * 0.35), c0 = Math.min(cc, 0.0016 * UPM), T = cc > 1e-4 ? insetConvex(P, cc) : null, B = T ? insetConvex(P, c0) : null;
-  if (!T || !B) return slab(m, tex, [P], y0, y1, tex);
+  // a sliver (a board corner cut to a few millimetres at a curved edge) would weld into open edges: skip it
+  let per = 0;
+  for (let i = 0; i < P.length; i++) per += Math.hypot(P[(i + 1) % P.length][0] - P[i][0], P[(i + 1) % P.length][1] - P[i][1]);
+  const wid = (2 * area2(P)) / per;   // about the width of a thin piece; a chamfer wider than a third of it would fold the top
+  if (wid < 0.006 * UPM) return false;
+  const cc = Math.min(c, (y1 - y0) * 0.35, wid / 3), c0 = Math.min(cc, 0.0016 * UPM), T = cc > 1e-4 ? insetConvex(P, cc) : null, B = T ? insetConvex(P, c0) : null;
+  // an acute corner (a board end cut by a curve) can fold the capped mitre: then the piece is a plain prism
+  const good = (Q) => Q.every((q, i) => {
+    const q2 = Q[(i + 1) % Q.length], p = P[i], p2 = P[(i + 1) % P.length];
+    if ((q2[0] - q[0]) * (p2[0] - p[0]) + (q2[1] - q[1]) * (p2[1] - p[1]) <= 0) return false;
+    return P.every((a, j) => { const b = P[(j + 1) % P.length]; return (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) >= -1e-9; });
+  });
+  if (!T || !B || !good(T) || !good(B)) return slab(m, tex, [P], y0, y1, tex);
   layeredSolid(m, [{ y: y1, loops: [T], tex }, { y: y1 - cc, loops: [P], tex }, { y: y0 + c0, loops: [P], tex }, { y: y0, loops: [B], tex }], { top: tex, bottom: tex });
   return true;
 }

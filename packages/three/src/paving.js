@@ -15,8 +15,8 @@
 const HELD = new WeakMap();
 /**
  * @typedef {object} PavingOptions
- * @property {number} [factor] polygonOffsetFactor (scales with the slope of the face). Default -1.
- * @property {number} [units] polygonOffsetUnits per level (smallest resolvable depth steps toward the camera; level 1 gets this, level 2 twice). Default -2.
+ * @property {number} [factor] polygonOffsetFactor (scales with the slope of the face; 0 by default: the slope term pulled the strips over anything a few centimetres above them on oblique views). Default 0.
+ * @property {number} [units] polygonOffsetUnits per level (smallest resolvable depth steps toward the camera; level 1 gets this, level 2 twice: kept small, because it also pulls the strips over anything lying only a few centimetres above them at distance). Default -2.
  */
 /**
  * @typedef {object} PavingControl
@@ -32,7 +32,7 @@ const HELD = new WeakMap();
  * @returns {PavingControl}
  */
 export function applyPaving(root, opts = {}) {
-  const factor = Number.isFinite(opts.factor) ? /** @type {number} */ (opts.factor) : -1;
+  const factor = Number.isFinite(opts.factor) ? /** @type {number} */ (opts.factor) : 0;
   const units = Number.isFinite(opts.units) ? /** @type {number} */ (opts.units) : -2;
   /** @type {Set<any>} */
   const mine = new Set();
@@ -48,7 +48,7 @@ export function applyPaving(root, opts = {}) {
         mine.add(mat);
         const h = HELD.get(mat);
         if (h) h.n++; else HELD.set(mat, { n: 1, on: mat.polygonOffset, factor: mat.polygonOffsetFactor, units: mat.polygonOffsetUnits });
-        mat.polygonOffset = true; mat.polygonOffsetFactor = factor * lv; mat.polygonOffsetUnits = units * lv;
+        mat.polygonOffset = true; mat.polygonOffsetFactor = factor * lv || 0; mat.polygonOffsetUnits = units * lv;
         mat.needsUpdate = true;
       }
     }

@@ -139,7 +139,7 @@ const PAVE_PATTERNS = ['fan', 'grid', 'runs', 'herringbone', 'rings', 'radial', 
 /** Height of every pattern strip (border, bands, accent line, joints) above the surface: one height, strips never overlap. */
 const PAT = 0.006 * U;
 /** The second tone of a field is this far (a few percent) from the first; tint:0 = one tone. */
-const TINT = 0.05;
+const TINT = 0.09;
 /**
  * paving {outline (as platform) | path + w, pattern?, pitch?:1.2, joint?:0.03, angle?, border?:0.3, inset?, bands?, accent_line?,
  * slab?, slab_t?, tint?, walkable?, color?, color2?, band?, line?, accent?}
@@ -313,14 +313,16 @@ export function deck(a, ctx) {
   else if (a.dir === 'across' || a.dir === 'along') throw new Error('deck: dir "across" / "along" is for a path (boards across or along it); an outline takes dir in degrees or "follow"');
   else if (a.dir === undefined && ringy) dirMode = 'follow';   // the boards of a ring or an arc follow it
   else { dirMode = 'angle'; angle = num(a.dir, 0, 'dir'); }
-  const slabOn = a.slab === undefined ? path : !!a.slab, walkSlab = slabOn;
+  let slabOn = a.slab === undefined ? path : !!a.slab;
+  const walkSlab = slabOn;
   const pw0 = numL(a.plank_w, 0.18 * U, 'plank_w', { min: 0.05 * U }), gap = numL(a.gap, 0.012 * U, 'gap', { min: 0 }), boardLen0 = numL(a.board_len, 3.6 * U, 'board_len', { min: 0 });
   if (boardLen0 > 0 && boardLen0 < 0.6 * U) throw new Error(`board_len must be 0 (boards run the whole length) or at least ${fmt(0.6 * U)} (got ${fmt(boardLen0)})`);
   let border = numL(a.border, 0.2 * U, 'border', { min: 0 }), inset = numL(a.inset, 0.1 * U, 'inset', { min: 0 });
   const ph = numL(a.plank_h, 0.04 * U, 'plank_h', { gt: 0 }), slabT = numL(a.slab_t, (path ? 0.25 : 0.012) * U, 'slab_t', { gt: 0 });
   // an outline's plate sits on the surface (0 .. slab_t), a path's is sunk into the ground (its top at 0)
-  const T0 = slabOn && !path ? slabT : 0, yPlate = slabOn && path ? -slabT : 0;
-  const wood = a.color ?? GROUND_COLORS.wood, wood2 = a.color2 ?? shade(wood, 0.92);
+  let T0 = slabOn && !path ? slabT : 0;
+  const yPlate = slabOn && path ? -slabT : 0;
+  const wood =a.color ?? GROUND_COLORS.wood, wood2 = a.color2 ?? shade(wood, 0.92);
   const T = { a: ctx.tex(wood), b: ctx.tex(wood2), border: ctx.tex(a.dark ?? shade(wood, 0.8)), sub: ctx.tex(a.dark ?? shade(wood, 0.55)) };
   const IN = insets(base);
   if (inset + border + 0.1 * U > 0.9 * IN.mi && (a.inset === undefined || a.border === undefined)) {
@@ -333,6 +335,7 @@ export function deck(a, ctx) {
   }
   let tinyDeck = false;
   if (inset + border + 0.1 * U > 0.9 * IN.mi && a.inset === undefined && a.border === undefined) { tinyDeck = true; inset = 0; border = 0; notes.push('this outline is too small for planks: a plain frame'); }
+  if (tinyDeck && !slabOn) { slabOn = true; T0 = slabT; }   // nothing else would be left: the plate is the deck
   if (!tinyDeck && inset + border + 0.1 * U > 0.9 * IN.mi) throw new Error(`deck: ${fmt(IN.mi)} from the edge to the middle is too little for an inset of ${fmt(inset)} and a border of ${fmt(border)}. Fix: border:0, a smaller inset, or a larger outline`);
   const yb = slabOn ? T0 - 0.001 * U : -0.004 * U, ch = Math.min(0.012 * U, ph * 0.3), cPlate = Math.min(0.004 * U, slabT * 0.3);
   const f0 = inset + (border > 0 ? border : 0), fieldIn = f0 - 0.0005 * U;   // the boards reach just under the border's inner edge
@@ -361,7 +364,7 @@ export function deck(a, ctx) {
     const tone = (i, j) => (hash(i, j) < 0.38 ? T.b : T.a);
     if (!withBoards || tinyDeck || !field.ok || f0 > 0.92 * IN.mi) return m;
     if (dirMode === 'follow') {
-      for (let k = 0, q = f0; q + pw1 < 0.94 * IN.mi; k++, q = f0 + k * pitch) { if (chamBand(m, IN, base, q, q + pw1, yb, ph, tone(k, 1), ch)) { boards++; rows++; } if (k > 600) throw TOO_MANY; }
+      for (let k = 0, q = f0 + gap / 2; q + pw1 < 0.94 * IN.mi; k++, q = f0 + gap / 2 + k * pitch) { if (chamBand(m, IN, base, q, q + pw1, yb, ph, tone(k, 1), ch)) { boards++; rows++; } if (k > 600) throw TOO_MANY; }
       return m;
     }
     const fr = frameOf(reg, angle), outer = field.loops[0], holes = field.loops.length > 1;
@@ -510,7 +513,8 @@ export function pool(a, ctx) {
   const b = basin(m, ctx, a, reg.loops, { ...basinColors(a, ctx), E, notes }, 'pool');
   if (!b.sunk && a.collider !== false) m.markers = colliderRows(reg.loops, 0, b.yRim, 'pool');
   m.bodyStats = basinStats('pool', reg, b, m);
-  if (notes.length) m.notes = [...new Set([...notes, ...reg.notes])];
+  notes.push(...reg.notes);
+  if (notes.length) m.notes = [...new Set(notes)];
   return finish(m);
 }
 /**
@@ -562,13 +566,13 @@ export function fountain(a, ctx) {
   for (const bw of bowls) waterSlab(m, W, [ring(bw.R)], bw.yw, 0.02 * U);
   const jy = topBowl.yw, jh = numL(a.jet_h, Math.min(1.2 * U, hh * 0.9), 'jet_h', { gt: 0.1 * U }), rLand = topBowl.R * 0.74;
   for (let k = 0; k < jets; k++) {
-    const centre = k === 0, th = (2 * Math.PI * (k - 1)) / Math.max(1, jets - 1) + 0.09, M = 10, pts = [], radii = [];
+    const centre = k === 0, th = (2 * Math.PI * (k - 1)) / Math.max(1, jets - 1) + 0.09, M = 8, pts = [], radii = [];
     for (let q = 0; q <= M; q++) {
       const s = q / M;
       if (centre) { pts.push([0, jy - 0.01 * U + (jh + 0.01 * U) * s, 0]); radii.push(0.045 * U - 0.03 * U * s); }
       else { const r = 0.12 * U + (rLand - 0.12 * U) * s, y = jy - 0.01 * U + 4 * jh * 0.62 * s * (1 - s) + 0.01 * U * s; pts.push([r * Math.cos(th), y, r * Math.sin(th)]); radii.push(0.034 * U - 0.014 * U * s); }
     }
-    stream(m, W, pts, radii, 6, 0.15, 0.55);
+    stream(m, W, pts, radii, 5, 0.15, 0.55);
   }
   if (jets > 0) waterSlab(m, W, [ring(0.12 * U, 16)], jy + 0.004 * U, 0.01 * U);   // where the middle column falls back
   if (jets > 1 && rLand > 0.25 * U) waterSlab(m, W, [ring(rLand + 0.07 * U), ring(rLand - 0.07 * U).reverse()], jy + 0.004 * U, 0.01 * U);   // where the arcs land

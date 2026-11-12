@@ -20,6 +20,7 @@ import {
   chainsAlong, framesFor, frameSweep, rrect, circle2, walkRects, walkQuad, finish, filletPts, numL,
 } from './geom.js';
 import { area2 } from '../poly2d.js';
+import { GROUND_PART_TYPES } from '../ground/roles.js';
 
 const U = UPM;
 const D2R = Math.PI / 180;
@@ -35,7 +36,7 @@ export function check(a, type) {
   const docs = { PART_DOCS, PART_COMMON }, u = unknownOptions(a, type, docs);
   const isTypo = (x) => !anyTypeOption(x.key, docs) || (SPELLING[x.key] && SPELLING[x.key] === x.near);
   const typo = u.filter(isTypo), other = u.filter((x) => !isTypo(x));
-  if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Options: art_help {topic:"3d", section:"architecture"}`);
+  if (typo.length) throw new Error(`${unknownMessage(typo, type)}. Options: art_help {topic:"3d", section:"${GROUND_PART_TYPES.has(type) ? 'ground' : 'architecture'}"}`);
   return other.map((x) => `option "${x.key}" does nothing on ${type}${x.near ? ` (did you mean "${x.near}"?)` : ''}`);
 }
 /**

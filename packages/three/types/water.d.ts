@@ -63,7 +63,7 @@ export type WaterOptions = {
 };
 export type WaterControl = {
     /**
-     * Set the water clock and re-read the environment (call once per frame).
+     * Set the water clock and re-read the environment (call once per frame). The clock is ABSOLUTE seconds (the ripples and the drift are a function of it, not accumulated steps): pass the same time and you get the same water; a NaN or an Infinity is ignored (the clock keeps its last value).
      */
     update: (seconds: number) => void;
     /**
