@@ -244,6 +244,11 @@ export const LENGTHS = {
   rubble: { w: 'n', d: 'n', size: 'v' },
   wedge: { w: 'n', h: 'n', d: 'n', top_w: 'n', top_d: 'n', shift: 'v' },
   // V3 faceted hard surface (src/model/facet.js)
+  facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates' },
+  plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv' },
+  // V3b sculpt: shapes joined by smooth unions and cuts (src/model/sculpt.js)
+  sculpt: { shapes: 'sculptshapes', voxel: 'n', max_error: 'n' },
+  build_hull: { voxel: 'n', max_error: 'n', blend: 'n', cut_blend: 'n', sections: 'hullsections', path: 'hullpaths', paths: 'hullpaths' },
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
@@ -376,6 +381,8 @@ export const NOT_LENGTH = {
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow'], // W3c: px = texture pixels; shapes / text in 0..1 of the quad
+  sculpt: ['feature_angle', 'triangles', 'blueprint'], // V3b: blueprint = metres by its own units
+  build_hull: ['blueprint', 'mode', 'cuts', 'round', 'chine', 'lens', 'materials', 'samples', 'around', 'section', 'triangles', 'feature_angle', 'layers'], // V3b: layers = blueprint metres: round / chine = fractions
   shell: ['half', 'smooth', 'sharp'], // W3: half = flag; smooth = counts; sharp = point indices
   cylinder: ['center', 'flat', 'u_offset', 'wrap', 'repeat'],
   arch: ['holes', 'point', 'solid', 'voxel'],
@@ -634,6 +641,13 @@ function conv(v, kind, k) {
   if (kind === 'vvv') return Array.isArray(v) ? v.map((x) => conv(x, 'vv', k)) : v;
   if (kind === 'chamfer') return isNum(v) ? Number(v) * k : v && typeof v === 'object' ? convFields(v, { w: 'n', h: 'n' }, k) : v;
   if (kind === 'paintzones') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { x_above: 'n', x_below: 'n', y_above: 'n', y_below: 'n', z_above: 'n', z_below: 'n' }, k) : x)) : v;
+  // V3b: blueprint-style points ([u,v] or arcs {c, r, a0, a1, n}); sculpt shapes; build_hull sections and path entries
+  if (kind === 'bppts') return Array.isArray(v) ? v.map((p) => (Array.isArray(p) ? p.map(s) : p && typeof p === 'object' ? convFields(p, { c: 'v', r: 'n' }, k) : p)) : v;
+  if (kind === 'bpholes') return Array.isArray(v) ? v.map((h) => conv(h, 'bppts', k)) : v;
+  if (kind === 'sculptstations') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'n', w: 'n', top: 'n', bottom: 'n', h: 'n', x: 'n', y: 'n' }, k) : x)) : v;
+  if (kind === 'hullsections') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'n' }, k) : x)) : v;
+  if (kind === 'hullpaths') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { blend: 'n', sections: 'hullsections' }, k) : x)) : v && typeof v === 'object' ? convFields(v, { blend: 'n', sections: 'hullsections' }, k) : v;
+  if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
   if (kind === 'platelayers') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', rise: 'n', chamfer: 'chamfer', holes: 'vvv' }, k) : x)) : v;
   if (kind === 'shellpanels') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { z: 'v', gap: 'n', t: 'n', inset: 'n', chamfer: 'n', rake: 'nv' }, k) : x)) : v;
@@ -647,6 +661,8 @@ function conv(v, kind, k) {
 /** path2d point options: r / chamfer lengths, bezier / quad control points; n / segments (counts) and spline (flag) stay. */
 const PATH2D_POINT = { r: 'n', chamfer: 'n', bezier: 'vv', quad: 'v' };
 /** One loft v2 section: outline points and named-shape sizes, offset; at / scale / twist / n / thickness / camber are fractions, factors, degrees. */
+/** V3b sculpt shape fields that are lengths (power, round, chine, normal, kind, op are not). */
+const SCULPT_SHAPE = { at: 'v', blend: 'n', stations: 'sculptstations', r: 'nv', r_end: 'n', from: 'v', to: 'v', size: 'nv', radius: 'n', h: 'n', pts: 'bppts', holes: 'bpholes', depth: 'nv', sections: 'hullsections' };
 const LOFT_SECTION = { points: 'path2d', w: 'n', h: 'n', r: 'n', offset: 'v', corner_radius: 'n', radius: 'n', tolerance: 'n' };
 function convFields(o, table, k) {
   const out = { ...o };
@@ -873,13 +889,14 @@ const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
 const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
 export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
-  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky', 'env'] }, // env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky', 'env', 'look'] }, // look (V3c): a presentation look name (an env preset); env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale', 'wind'] }, // scale: refused in smooth; wind: a flag (E4 plants)
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget'] }, // retarget.scale: skelAnimate
   model_pose: { stored: ['parts', 'bones'], not: ['base'] },
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
+  model_compare: { not: ['blueprint', 'image', 'views', 'size', 'path'] }, // V3b: blueprint / image = metres by their own units, size = px
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
   model_cluster_lod: { units: ['cells', 'distances', 'step', 'visibility'], not: ['bake_ao', 'lightmap', 'thickness', 'cluster_size', 'depth', 'group_size', 'levels', 'lod_screen', 'max_part_tris', 'seams'] }, // bake args are refused there
@@ -938,6 +955,7 @@ export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'livery', 'surface', // colour roles and the surface look (shipkit.js; livery may name a G1 project livery): no lengths
+    'blueprint', // V3b / W3: the design sheet, metres by its own units (read by compare and the build_hull / sculpt parts)
     '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)
     'scale', // the unit itself (px per unit; set by toInternal, dropped / restored by the style switch)
     'fp', // art_fp settings: kind, class, mag, states (pose names), slot, lens (a node), sweep_hide

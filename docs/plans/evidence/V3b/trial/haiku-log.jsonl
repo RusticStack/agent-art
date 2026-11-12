@@ -1,0 +1,15 @@
+{"n":1,"tool":"art_help","req_chars":33,"reply_chars":5480,"image":null}
+{"n":2,"tool":"art_help","req_chars":37,"reply_chars":2818,"image":null}
+{"n":3,"tool":"art_model","req_chars":4721,"reply_chars":662,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\03-art_model.png"}
+{"n":4,"tool":"art_model","req_chars":5214,"reply_chars":662,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\04-art_model.png"}
+{"n":5,"tool":"art_model","req_chars":119,"reply_chars":2485,"image":null}
+{"n":6,"tool":"art_model","req_chars":637,"reply_chars":229,"image":null}
+{"n":7,"tool":"art_model","req_chars":654,"reply_chars":1728,"image":null}
+{"n":8,"tool":"art_model","req_chars":712,"reply_chars":1728,"image":null}
+{"n":9,"tool":"art_model","req_chars":1002,"reply_chars":2187,"image":null}
+{"n":10,"tool":"art_model","req_chars":116,"reply_chars":1437,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\10-art_model.png"}
+{"n":11,"tool":"art_model","req_chars":51,"reply_chars":250,"image":null}
+{"n":12,"tool":"art_model","req_chars":5184,"reply_chars":662,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\12-art_model.png"}
+{"n":13,"tool":"art_model","req_chars":1002,"reply_chars":2185,"image":null}
+{"n":14,"tool":"art_model","req_chars":116,"reply_chars":1256,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\14-art_model.png"}
+{"n":15,"tool":"art_model","req_chars":54,"reply_chars":456,"image":"C:\\dev-overflow\\claude-tmp\\v3b\\trial\\haiku\\images\\15-art_model.png"}

@@ -1,11 +1,12 @@
 # V3 side-by-side sheets: the ship's hero render (hero.mjs) next to the closest reference image of its kind.
-# The references are the owner's local files (not in the repository); the sheet keeps them only as a downscaled
-# comparison. Usage: python docs/plans/evidence/V3/sbs.py <scratch dir with <ship>-hero.png> <reference dir>
+# The references are the owner's local files (third-party images): the sheets are written OUTSIDE the repository
+# (C:/dev-overflow/claude-tmp/v3b/side-by-side or SBS_OUT) and are never committed. Usage: python docs/plans/evidence/V3/sbs.py <scratch dir with <ship>-hero.png> <reference dir>
 import sys, os
 from PIL import Image, ImageDraw
 
 scratch, refdir = sys.argv[1], sys.argv[2]
-out = os.path.dirname(os.path.abspath(__file__))
+out = os.environ.get('SBS_OUT', 'C:/dev-overflow/claude-tmp/v3b/side-by-side')
+os.makedirs(out, exist_ok=True)
 PAIRS = {
     'kite': 'eclipse-torpedo-launch-clouds.jpg',
     'bulwark': 'intrepid-landed-sunset-pad.jpg',
