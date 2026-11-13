@@ -258,3 +258,21 @@ test('item 6: match keeps the better of before / after and reports both', async 
   assert.match(r.look_match.kept_note, /scored worse than the starting look/);
   assert.equal(r.afterImg, r.before, 'the image shows the kept look');
 });
+
+// ---- item 7: neutral shadow fill ------------------------------------------------------------------------------------
+import { LOOK_PRESETS } from '../src/preview3/envpresets.js';
+import { withLook } from '../src/preview3/options.js';
+import { withStage, stageReply } from '../src/preview3/stage.js';
+const cast = (h) => { const n = parseInt(h.slice(1), 16), r = n >> 16, b = n & 255; return b - r; };
+test('item 7: the looks fill shadows neutrally (rim, sky fill, kicker / bounce); env.tint:"cool" brings the blue back; directional lights are peak-capped', () => {
+  for (const k of ['studio', 'hangar', 'showroom', 'bay']) { assert.ok(cast(LOOK_PRESETS[k].rim.color) <= 12, `${k} rim ${LOOK_PRESETS[k].rim.color}`); assert.ok(cast(LOOK_PRESETS[k].ambient.sky) <= 12, `${k} sky ${LOOK_PRESETS[k].ambient.sky}`); }
+  const n = withLook(withStage({ look: 'bay' })), c = withLook(withStage({ look: 'bay', env: { tint: 'cool' } }));
+  assert.ok(cast(n.light[0].color) <= 12, n.light[0].color);
+  assert.ok(cast(c.light[0].color) > 30 && cast(c.env.rim.color) > 30 && cast(c.env.ambient.sky) > 30, JSON.stringify(c.env));
+  assert.equal(c.env.tint, undefined);
+  assert.throws(() => withLook({ look: 'bay', env: { tint: 'warm' } }), /tint must be "neutral".*or "cool"/);
+  const s = withStage({ look: 'bay', light: [{ kind: 'directional', azimuth: 30, elevation: 40, intensity: 9 }, { name: 'raw', kind: 'directional', intensity: 9, peak: false }] });
+  assert.equal(s.light[0].intensity, 6);
+  assert.equal(s.light[1].intensity, 9);
+  assert.match(stageReply(s).light_capped, /key: intensity 9 -> 6/);
+});

@@ -1,6 +1,7 @@
 // Preview renderer choice and the options of the three.js preview. Pure (no browser, no three): unit-tested.
 import { parseColor } from '../color.js';
 import { LOOK_NAMES } from './envpresets.js';
+import { applyTint } from './tint.js';
 
 export const RENDERERS = ['three', 'software'];
 /** The runtime package's rig names (packages/three/src/lighting.js RIG_NAMES; Node cannot import that module, it imports three). */
@@ -30,7 +31,7 @@ export function withLook(a = {}) {
   const env = a.env;
   if (env !== undefined && env !== null && (typeof env !== 'object' || Array.isArray(env))) throw new Error('look with env: env must be an object of overrides ({rim:{intensity:3}}), not a preset or a list; use one of look or env');
   const { look, ...rest } = a;
-  return { ...rest, env: { ...(env || {}), preset: look } };
+  return { ...rest, env: { ...(applyTint(look, env) || {}), preset: look } };   // X5: env.tint (neutral default | cool)
 }
 
 /** renderer:"software" always forces the old path; "three" asks for the three.js preview; nothing = the default. */

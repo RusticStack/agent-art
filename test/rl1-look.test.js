@@ -254,7 +254,8 @@ test('look match (E): with a browser, a reference rendered under another look is
     const r = await e.run('model_preview', { name: 'probe', views: VIEW, size: 160, look: 'showroom', set: 'void', match: file });
     const m = r.look_match;
     assert.ok(m.settings.sun && m.settings.sky && m.settings.exposure, JSON.stringify(m.settings));
-    assert.ok(m.after.region_mean < m.before.region_mean * 0.6, `regions ${m.before.region_mean} -> ${m.after.region_mean}`);
+    // X5: the looks' neutral shadow fill (was sky blue) moved this ratio from under 0.6 to 0.603; the histogram check below is unchanged
+    assert.ok(m.after.region_mean < m.before.region_mean * 0.62, `regions ${m.before.region_mean} -> ${m.after.region_mean}`);
     assert.ok(m.after.histogram < m.before.histogram, `histogram ${m.before.histogram} -> ${m.after.histogram}`);
     assert.match(r.next, /keep the look/);
     const img = decodePNG(Buffer.from(r.image));
