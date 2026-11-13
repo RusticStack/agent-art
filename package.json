@@ -32,7 +32,8 @@
     "docs:ui-shots": "npm run build:ui && node scripts/pw.mjs test --grep @shots",
     "check:e2e": "tsc -p e2e/tsconfig.json --noEmit",
     "prepack": "npm run build:ui",
-    "docs:llms": "node scripts/build-llms.js"
+    "docs:llms": "node scripts/build-llms.js",
+    "tools:size": "node scripts/tool-list-size.js"
   },
   "keywords": [
     "mcp",
