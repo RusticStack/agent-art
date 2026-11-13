@@ -21,6 +21,26 @@ Status per item (priority order):
    test, six bars on a #808080 card under all five looks with a key light (face >= 8, face < 0.6 x card, chamfer >
    1.3 x face).
 
+3. Trench: DONE (rails, plates, clamps). Root cause of the unseen rails: the rail's "up" came from vertex normals of
+   points no face uses, so it fell back to +y: on a side face the rails lay sideways across the floor; and the
+   default `trim` rail read dark beside a dark floor (chrome tried first: it mirrors the dark room and read black).
+   Now: rails stand on the floor's normal (mirror twin too), light satin metal {#d4d8dc, metal 0.35, rough 0.28},
+   width 6 % of the floor, height 45 % of d, spread over 70 % of the floor; `plates:n` = layered ledges along both
+   walls. Self-intersections: the tester's exact nacelle was not reproduced on boxes, prisms, faceted boxes / prisms
+   or a non-planar loft face (all closed, no crossings). What does cross: a rim wider than the face can take or a floor
+   deeper than the mass: both are now clamped and reported (`trench_fixed`). Tests: clamp (failed before: crossing
+   faces), rendered contrast from a far view (rail 109 vs floor 8 after; 5.9 vs 7.9 before).
+4. Staged recesses: DONE. `staged:true` | {n, steps with inset / depth left out, tone}: inset 10 % of the narrow side,
+   depth 18 % of the thickness per step, a floor plate at 60 % of the part's colour (tone 0.5 default when any default
+   is used; explicit steps keep the old look unless tone is given). Test (software render, viewing distance): hand-
+   written steps face 64.6 / floor 64.6 (invisible), staged:true face 64.6 / floor 38.7.
+6. Turntable: PARTLY. Done: with a camera it swings camera + look point round the model's centre (bounds without
+   ground; 0 deg = the camera itself); a set wall between the camera and the model is hidden for that cell (preview
+   page, web/preview/page.js); the "Sheet would be" error states the cells, columns and the cell size that fits.
+   Not done: the sheet reply's preview look point, the sheet underlay drawn / opacity report.
+5, 7, 8, 9: NOT DONE (context budget). 9 was looked at only (the cockpit turntable's third cell: a white bloom
+   on the beige nose with the tester's three peak:false point lights in the scene); no reproduction was attempted.
+
 ## Item 2 measured table
 Bars 0.4 x 0.06 x 0.04 m with a 6 mm bevel on a #808080 card; luminance 0..255, 3 x 3 px mean. "face" = the +x face
 toward the camera and the key (directional az 70 el 55 x2.5), "top" = the top face, "chamfer" = the brightest of

@@ -168,3 +168,35 @@ test('4: staged:true takes stage depths scaled to the part and a darker floor; t
   let msg; try { msg = JSON.stringify(e.run('model_blueprint', { name: 'sb', sheet: false, blueprint: { units: 'm', views: { side: { paths: [{ id: 'slab', pts: [[0.2, 0.1], [-0.2, 0.1], [-0.2, -0.1], [0.2, -0.1]], x: [-0.02, 0.02], staged: { tone: 2 } }] } } } })); } catch (err) { msg = err.message; }
   assert.match(msg, /tone\?:0\.\.1/);
 });
+
+// ---- 6. turntable round a camera; sheet size error ----------------------------------------------------------------
+test('6: a turntable round a camera whose look point is off the model orbits the model (it stays in every cell)', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'tt', form: { mirror: false, masses: [{ id: 'b', box: { at: [2, 0.5, 0], size: [1, 1, 2] } }] } });
+  const r = e.run('model_preview', { name: 'tt', renderer: 'software', views: 'turntable:4', view: { pos: [2, 1.5, 7], look: [0.3, 0.5, 0], fov: 40 }, size: 96 });
+  const px = r.views.map((v) => v.pixels);
+  // centred on the model: opposite cells see it at the same distance (same size); round the look point they did not
+  assert.ok(Math.min(...px) > 150, JSON.stringify(r.views));
+  for (const [i, j] of [[0, 2], [1, 3]]) assert.ok(Math.abs(px[i] - px[j]) <= 0.1 * Math.max(px[i], px[j]), `cells ${i} and ${j} see the model the same size: ${JSON.stringify(r.views)}`);
+});
+test('6: a sheet too big says the cell size that fits (size is per cell)', async () => {
+  const { packImages } = await import('../src/sheet.js');
+  const img = { width: 1600, height: 1600, data: new Uint8ClampedArray(4) };
+  let msg; try { packImages(Array.from({ length: 8 }, () => ({ img, label: 'x' })), { columns: 3 }); } catch (err) { msg = err.message; }
+  assert.match(msg, /^Sheet would be \d+x\d+ \(8 cells of 1600x1600 px in 3 columns; the limit is \d+ px\); cells of (\d+)x\1 px fit \(size \1 or less: size is per cell\)/);
+  const fit = Number(/\); cells of (\d+)x/.exec(msg)[1]);
+  const small = { width: fit, height: fit, data: new Uint8ClampedArray(fit * fit * 4) };
+  assert.doesNotThrow(() => packImages(Array.from({ length: 8 }, () => ({ img: small, label: 'x' })), { columns: 3 }), 'the stated size fits');
+});
+test('6: a turntable cell whose camera stands behind a set wall hides that wall (the model shows)', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_form', { name: 'tw', form: { mirror: false, masses: [{ id: 'b', box: { at: [0, 0.5, 0], size: [1, 1, 1] }, material: { color: '#c8ccd0' } }] } });
+    const r = await e.run('model_preview', { name: 'tw', renderer: 'three', views: 'turntable:4', view: { pos: [0, 1.6, 4.5], look: [0, 0.5, 0], fov: 40 }, look: 'bay', set: { kind: 'hangar_floor', walls: { sides: ['back'], distance: 2.5 } }, size: 128 });
+    // 180 deg: the camera is at z -4.5, behind the back wall at z -2.5; the cells' centres (the look point) show the box
+    const img = decodePNG(Buffer.from(r.image)), mid = (i) => { let s = 0, n = 0; for (let y = 60; y < 80; y++) for (let x = 0; x < 20; x++) { s += lum(img.data, (y * img.width + 6 + i * 134 + 54 + x) * 4); n++; } return s / n; };
+    console.log(`X7 item 6: cell centres 0 deg ${mid(0).toFixed(1)}, 180 deg ${mid(2).toFixed(1)}`);
+    assert.ok(mid(2) > 0.6 * mid(0), `the box shows from behind the wall: 180 deg ${mid(2).toFixed(1)} vs 0 deg ${mid(0).toFixed(1)}`);
+    if (EV) { fs.mkdirSync(EV, { recursive: true }); fs.writeFileSync(path.join(EV, 'item6-turntable-behind-wall.png'), Buffer.from(r.image)); }
+  });
+});
