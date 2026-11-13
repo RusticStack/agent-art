@@ -41,6 +41,8 @@ import { skinOps, skinCtx, skinnedOf, skinSamples, skinPosed, assembleSkinned, i
 import { exportV2, finishV2, materialOp, describeMaterial, textureChannels, channelPreview } from './matops.js';
 import { V2_PRESETS } from './materials.js';
 import { meshOpsFor, loadBaked } from './meshops.js';
+import { refOpsFor } from './refops.js';
+import { mergeRefs } from './model/refs.js';
 import { expandDef, EXPAND_HOOKS } from './kitparts.js';
 import { shipReply, paletteExport, drawCalls } from './shipkit.js';
 import { kitOps } from './kitops.js';
@@ -702,7 +704,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials', 'refs'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -940,7 +942,7 @@ export const MODEL_OPS = {
       def = a.style === 'smooth' ? { name: a.name, parts: a.parts, ...(a.grid !== undefined ? { grid: a.grid } : {}), ...(a.scale !== undefined ? { scale: a.scale } : {}), origin: a.origin ?? 'auto' }
         : { name: a.name, parts: tpl ? tpl.parts : a.parts, grid: a.grid ?? tpl?.grid ?? 32, scale: a.scale ?? tpl?.scale ?? 32, origin: a.origin ?? 'auto' };
       if (tpl) { for (const k of ['sockets', 'poses', 'clips', 'weapon', 'melee']) if (tpl[k]) def[k] = tpl[k]; if (a.notes === undefined) def.notes = tpl.notes; def.template = a.template; }
-      for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = a[k];
+      for (const k of MODEL_KEYS) if (a[k] !== undefined && a[k] !== null && def[k] === undefined) def[k] = k === 'refs' ? mergeRefs(null, a[k]) : a[k];
       // X1 / FM1: overwrite keeps the stored blueprint (and its form) unless a new one is given (build_hull and form parts read it)
       const old = a.overwrite && a.blueprint === undefined ? models(this).get(a.name) : null;
       if (old && old.blueprint !== undefined && def.blueprint === undefined) def.blueprint = old.blueprint;
@@ -1000,6 +1002,8 @@ export const MODEL_OPS = {
     // X10 item 2: presentation {patch} merges into the stored one; every presentation is checked here, not at preview
     const pp = presentationOnUpdate(a0, models(this).get(a0.name));
     a0 = pp.a;
+    // Y2: refs {patch} merges into the stored set by id ({id:null} removes one); every ref is checked here
+    if (a0.refs && typeof a0.refs === 'object') { const m = mergeRefs(models(this).get(a0.name)?.refs, a0.refs); a0 = { ...a0, refs: Object.keys(m).length ? m : null }; }
     const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = storedModel(this, a.name, 'update');
     // scenes: an unknown update field is an error (a typo would otherwise do nothing)
@@ -1389,6 +1393,7 @@ export const MODEL_OPS = {
   },
   ...MODEL_EXTRA_OPS,
   ...skinOps({ getModel, saveModel, build, variantOf: (engine, def) => variantOf(engine, def), writeGLB }),
+  ...refOpsFor({ build }), // Y2: refs {name, refs|outline|measure|build|turntable|overlay} (src/refops.js)
   ...formOpsFor({ build }), // FM1: form {name, form|merge|edit|undo|to_form|overlay} (src/formops.js)
   ...meshOpsFor({ getModel, build, saveModel, modelDir, hasModel: (engine, n) => models(engine).has(n), posed: (engine, def, pose) => posedBuilt(engine, def, pose) }),
   ...kitOps({ getModel, saveModel, build, models, autoUnwrap }),
@@ -1410,7 +1415,7 @@ for (const [op, fn] of Object.entries(MODEL_OPS)) {
       const aim = op === 'model_preview' || op === 'model_update' ? aimArgs(this, a) : { a, aimed: [] };   // X6: lights aimed in image terms
       const r = fn.call(this, smoothArgs(this, op, op === 'model_preview' ? sheetViews(this, aim.a) : aim.a), source);
       if ((!notes || !notes.length) && !tt && !aim.aimed.length) return r;
-      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, ...(tt ? { turntable: tt(x) } : {}), ...(aim.aimed.length ? { aimed: aim.aimed } : {}), ...(notes && notes.length ? { notes: [...(x.notes || []), ...notes] } : {}) } : x);
+      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, ...(tt ? { turntable: tt(x) } : {}), ...(tt && a.refs ? refsBeside(this, a) : {}), ...(aim.aimed.length ? { aimed: aim.aimed } : {}), ...(notes && notes.length ? { notes: [...(x.notes || []), ...notes] } : {}) } : x);
       return r && typeof r.then === 'function' ? r.then(add) : add(r);
     },
   }[op];
@@ -1447,6 +1452,10 @@ function aimArgs(engine, a) {
     return { n: [0, 1, 0], d: minY };
   };
   return aimLights(a, { aimCamera, aimPlane });
+}
+/** Y2: preview {views:"turntable", refs:true}: a second sheet pairs each angle with its nearest reference. */
+function refsBeside(engine, a) {
+  try { const r = engine.run('model_refs', { name: a.name, turntable: { n: Number(String(a.views).split(':')[1] ?? 8) }, hide: a.hide, only: a.only }); return { refs_sheet: r.refs_sheet, refs_used: r.refs_used, refs_legend: r.legend }; } catch (e) { return { refs_note: e.message }; }
 }
 /**
  * X6: a turntable reply states its cells and sheet size and how to change them: -> (reply) -> string | null.

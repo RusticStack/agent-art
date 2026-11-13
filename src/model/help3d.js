@@ -2,7 +2,8 @@
 // not list before (found by docs/plans/evidence/K2/audit.mjs against the style tables in src/model/style.js).
 
 /** The default 3d help: route by what is being made to the exact calls, each with the one section to read. */
-export const ROUTE_3D = `3D (art_model -> .glb). Find what you make, run its calls in order, read only the named section: art_help {topic:"3d", section:"<id>"}. Replies end with next = the following call.
+export const ROUTE_3D = `3D (art_model -> .glb). Find what you make, run its calls in order, read only the named section: art_help {topic:"3d", section:"<id>"}. Replies end with next = the next call.
+- Reference pictures, first: every view into refs, block in from outlines, compare {name, refs:"all"} every round; model before scene. Read: refs.
 - Any asset, first: paint the design at any angle (blueprint sheet:{views}), build until review shows no unbuilt paint, compare views:["sheet:<id>"]; iterate: blueprint {name, patch}. Read: sheet.
 - Handheld prop / weapon (metres): blueprint {name, blueprint:{units:"m", views:{side:{paths}, top?, front?}}} -> blueprint {name, review:true} -> blueprint {name, expand:{seed:1}} (then expand {accept:true}) -> depth: x spans, sections, wrap, frame, staged, rod / stack (blueprint DEPTH; review:"depth") -> build_layers {name} (depth.planes_avg < 2 = flat; a round mass: a build_hull part) -> linework {name} (seams, vents, glow) -> compare {name} -> surface: blueprint materials {<role>:{lib, grime, dust}}, wear, linework contrast, bp_decal -> rig: path group = a moving node, sockets; animate {name, clip, keys} -> export {name}. Read: blueprint.
 - Vehicle / ship: blueprint side + top (+ front), one path id per mass, body sections -> review -> expand {masses:true} -> create {name, style:"smooth", parts:[{type:"build_hull", blueprint, path:"<id>"}]} -> compare {name} (fix the lowest IoU view) -> plates, recesses, grooves, glazing: blueprint layers on the hull -> colours: blueprint materials (or livery) + grime -> export. Read: hulls (then blueprint, ship-parts, render-look).
@@ -14,9 +15,9 @@ export const ROUTE_3D = `3D (art_model -> .glb). Find what you make, run its cal
 - Effect (smoke, flash, exhaust, sparks, tracer): a part {type:"fx", kind} -> preview {name, fx_time} -> export. Read: fx3d. 2D flipbook sprites: art_fx.
 - HUD / UI: art_hud (art_help {topic:"hud"}).
 - Pixel-art kit piece, HD-2D diorama (style "pixel", px): create {name, parts} -> preview -> update -> export. Read: basics, then parts, textures.
-- Damage states, fracture: art_help {topic:"damage"}. Materials editor, export profiles: art_help {topic:"materials"}.
+- Damage states, fracture: art_help {topic:"damage"}. Materials editor, export profiles: {topic:"materials"}.
 Quick starts (presets to override, not finished assets): art_asset design (section design), set dressing (dressing), ship templates (ship-kits). Draw the blueprint when the look matters.
-Look at any step: preview {name, renderer:"three"}; final look: preview {look:"showroom"|"bay"} (section render-look). Same words on every part: w = width, h = height, d = depth, r = radius, thick = thickness, l = len = length, bevel = chamfer, color = colour, normals = shade (flat | smooth); replies name the one read.`;
+Look at any step: preview {name, renderer:"three"}; final look: preview {look:"showroom"|"bay"} (section render-look).`;
 
 /** Options the code reads that the per-type help did not name (grouped by family; lengths are px, metres in style "smooth"). */
 export const LESS_USED_3D = `ALSO READ (less used; lengths in px, metres in style "smooth"):
@@ -27,4 +28,5 @@ export const LESS_USED_3D = `ALSO READ (less used; lengths in px, metres in styl
 - truss: l (length), bracing (= style), caps:false, up; beam: size (= s), up, caps; wing_panel: chord, root_cap:false; catwalk: grate_color, rail, rail_texture; neon: backing_color, spacing; greeble: lod_drop (= drop_lod); hull: patch {t:[a,b], u:[a,b]} (build only that patch of the skin), plateau 0..0.9 (flat top share); extrude: alpha_threshold.
 - build_hull: chine, lens (per path or on the part), feature_angle (deg); sculpt: relax (0..20 smoothing passes); airfoil: le_radius, te_radius, crease (deg); loft: cap_length (round / point cap length), samples; ribbon: bevel, rings, samples, edge_segments (1..16).
 - fx: radius_spawn (spawn sphere, m), range (m), loop; god_ray: w, h, cross (1..6 crossed cards), dir, steps; tufts: d; flower_bed / potted_plant: variants. dome: arc (deg, 1..360), inside:true | "only" (inward faces), wrap, profile; corner: insets (as box).
-- Actions: update redo (refused: there is no redo; undo:n steps back); check visibility; weights views; remesh iterations (quad method passes); decimate attr_weight (1 = UV and normal error weight); decimate / cluster_lod seams:false (seams may move); generate street (market street width, px, default 160); linework sink_all:true (every line sunk into its face); compare edge_angle (deg), tolerance (plan metres, views:["plan"]); figure class (the asset class).`;
+- Actions: update redo (refused: there is no redo; undo:n steps back); check visibility; weights views; remesh iterations (quad method passes); decimate attr_weight (1 = UV and normal error weight); decimate / cluster_lod seams:false (seams may move); generate street (market street width, px, default 160); linework sink_all:true (every line sunk into its face); compare edge_angle (deg), tolerance (plan metres, views:["plan"]); figure class (the asset class).
+Same words on every part: w = width, h = height, d = depth, r = radius, thick = thickness, l = len = length, bevel = chamfer, color = colour, normals = shade (flat | smooth); replies name the one read.`;
