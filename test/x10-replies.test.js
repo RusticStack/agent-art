@@ -242,3 +242,18 @@ test('X10 item 8: set floor "y0" | height | lowest, the reply states the height 
   assert.match(r2.set, /floor at y 0\.3\d* m/);
   assert.match(r2.floor, /lowest point/);
 });
+
+test('X10 item 9: a rod / cable mass inside a form runs between named form points (sag, wires, clips, mirror)', () => {
+  const e = new Engine({ home: tmp() });
+  const form = { mirror: 'x', points: { ...P8(0.1, 0, -0.3, 0.4, 0.3, 0.3), jack: [0.25, 0.3, -0.2], plug: [0.25, 0.3, 0.2] }, masses: [{ id: 'console', faces: BOXF() }, { id: 'hose', rod: { from: 'jack', to: 'plug', r: 0.01, sag: 0.05, wires: 2, clips: [{ at: 0.5 }] }, material: 'rubber' }] };
+  const r = e.run('model_form', { name: 'pit', form, reply: 'full' });
+  const h = r.masses.find((m) => m.mass === 'hose');
+  assert.ok(h && h.rod && h.triangles > 0, JSON.stringify(h));
+  assert.equal(h.wires, 4, 'two wires, mirrored to the other side');
+  // a patch moves the cable's end point: only the hose (and nothing else) is listed
+  const p = e.run('model_form', { name: 'pit', patch: { points: { plug: [0.25, 0.25, 0.25] } } });
+  assert.deepEqual(p.masses.map((m) => m.mass), ['hose']);
+  assert.throws(() => e.run('model_form', { name: 'pit', patch: { masses: { hose2: { rod: { from: 'nowhere', to: 'plug', r: 0.01 } } } } }), /no point "nowhere"/);
+  const b = e.run('model_info', { name: 'pit' }).bounds_m;
+  assert.ok(b.min[0] < -0.2 && b.max[0] > 0.2);
+});

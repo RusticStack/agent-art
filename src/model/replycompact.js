@@ -17,6 +17,8 @@ export function formSignatures(built) {
     const geo = (m.polys || []).map((p) => `${p.mat ?? ''}:${p.ids.map((id) => (built.P.get(id) || []).map((v) => Math.round(v * 1e5)).join(',')).join(';')}`).join('|');
     out.set(m.id, hash32(`${fields}#${geo}#${(m.ridges || []).length}`));
   }
+  // X10 item 9: rod masses (their spec and the points they run through)
+  for (const R of built.rods || []) out.set(R.id, hash32(`${JSON.stringify(R)}#${R.rod.pts.map((q) => JSON.stringify(typeof q === 'string' ? built.P.get(q) : q)).join(';')}`));
   return out;
 }
 /** True when the call asked for the whole reply. */
