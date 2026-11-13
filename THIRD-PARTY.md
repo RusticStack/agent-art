@@ -1,0 +1,18 @@
+# Third-party software
+
+The released 2D install has no runtime dependencies. The 3D tool profile uses the libraries below. They are not installed with the package: `agent-art setup 3d` installs them into `<AGENT_ART_HOME>/setup3d` (the list is `src/setup3d.json`). Sizes are the unpacked npm package alone, without its own dependencies; a full set-up folder measured 591 MB on Windows.
+
+| Library | Version | Licence | Source | Unpacked size | What it is for |
+|---|---|---|---|---|---|
+| replicad | 1.2.1 | MIT | https://github.com/sgenoud/replicad | 6.8 MB | Exact solid modelling (sketch, extrude, revolve, loft, chamfer, fillet, shell) on OpenCascade |
+| replicad-opencascadejs | 1.2.1 | LGPL-2.1-only | https://github.com/sgenoud/replicad (package `replicad-opencascadejs`), built from https://github.com/Open-Cascade-SAS/OCCT | 48.8 MB | The OpenCascade CAD kernel as WebAssembly, used by replicad |
+| manifold-3d | 3.5.5 | Apache-2.0 | https://github.com/elalish/manifold | 2.8 MB | Mesh solid modelling: booleans, hull, level sets, slice, ray cast |
+| meshoptimizer | 1.3.0 | MIT | https://github.com/zeux/meshoptimizer | 0.3 MB | Simplify, facet budget, levels of detail |
+| three | 0.170.0 | MIT | https://github.com/mrdoob/three.js | 27.5 MB | Renderer for the look sheet, in headless Chromium |
+| playwright | 1.65.0 | Apache-2.0 | https://github.com/microsoft/playwright | 5.1 MB | Drives headless Chromium for the look sheet renders |
+| sharp | 0.35.5 | Apache-2.0 | https://github.com/lovell/sharp | 1.0 MB | Reading and writing pictures (references, crops, masks) |
+| @huggingface/transformers | 4.3.2 | Apache-2.0 | https://github.com/huggingface/transformers.js | 10.0 MB (plus a model runtime of about 290 MB) | Model runtime (ONNX) for reading references: segmentation, depth, normals |
+
+## OpenCascade (LGPL-2.1-only)
+
+The OpenCascade WebAssembly build (`replicad-opencascadejs`) is licensed under LGPL-2.1-only. Agent Art uses it as an unmodified, separate npm package that is installed into its own folder and loaded at run time. Agent Art does not copy, bundle or change it. You can replace it with your own build of the same package: install it in `<AGENT_ART_HOME>/setup3d/node_modules/replicad-opencascadejs`. Its source is at https://github.com/sgenoud/replicad and the OpenCascade source at https://github.com/Open-Cascade-SAS/OCCT. Agent Art's own code stays MIT.

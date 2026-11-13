@@ -16,6 +16,7 @@ import { drawDescription, helpText, TOPICS } from './docs.js';
 import { SKILLS, skillText, skillList } from './skills.js';
 import { summarizeArgs, summarizeResult, READ_ONLY } from './activity.js';
 import { UsageLog, usageFile } from './usage.js';
+import { findTool, listFor, resolveProfile } from './profiles.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const log = (...a) => process.stderr.write(`[agent-art] ${a.join(' ')}\n`);
@@ -50,6 +51,7 @@ const BLENDS = ['normal', 'multiply', 'screen', 'add', 'overlay', 'darken', 'lig
 export const TOOLS = [
   {
     name: 'art_create_canvas',
+    profile: '2d',
     description: 'Create a canvas (transparent unless background). frames>1 = animation strip of equal frames. project = inherit its palette.',
     inputSchema: {
       type: 'object',
@@ -64,18 +66,21 @@ export const TOOLS = [
   },
   {
     name: 'art_list',
+    profile: '2d',
     description: 'List canvases (optionally of a project), projects and the UI URL. Relations and groups: art_graph.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' } } },
     run: (call, a) => call('list', a),
   },
   {
     name: 'art_info',
+    profile: '2d',
     description: 'Canvas details (summary): size, frames, layers, animations, meta keys, colour count. full:true = everything (palette, meta, frame lists); fields:[..] = only those fields in full.',
     inputSchema: { type: 'object', properties: { canvas: S.canvas, color_limit: { type: 'integer' }, full: { type: 'boolean' }, fields: { type: 'array', items: { type: 'string' } } }, required: ['canvas'] },
     run: async (call, a) => compactInfo(await call('info', a), a),
   },
   {
     name: 'art_draw',
+    profile: '2d',
     description: drawDescription(),
     inputSchema: {
       type: 'object',
@@ -105,6 +110,7 @@ export const TOOLS = [
   },
   {
     name: 'art_view',
+    profile: '2d',
     description: 'See the canvas as an image (checker = transparent; grid when zoomed). tile:3 = seam check; frame+onion for animation; x,y,w,h zooms; big canvases come back as a downsampled overview.',
     inputSchema: {
       type: 'object',
@@ -119,6 +125,7 @@ export const TOOLS = [
   },
   {
     name: 'art_critique',
+    profile: '2d',
     description: 'Automatic pixel-art review: noise/stray pixels, contrast, color count, tiling seams, outline, pillow shading, jaggies, and animation consistency (size drift, ground line, palette drift). Returns issues with coordinates and fixes. Use after drawing, before exporting.',
     inputSchema: {
       type: 'object',
@@ -133,6 +140,7 @@ export const TOOLS = [
   },
   {
     name: 'art_help',
+    profile: '2d',
     description: 'Docs on demand: {op:"shade"} = draw op options + example; {topic} = guide (long ones answer with a core + section index: {topic, section:"a,b"} or full:true); {skill} = step-by-step recipe.',
     inputSchema: {
       type: 'object',
@@ -142,6 +150,7 @@ export const TOOLS = [
   },
   {
     name: 'art_sheet',
+    profile: '2d',
     description: 'Many canvases in one labelled image (project, list or name regex) to review a set for consistency.',
     inputSchema: {
       type: 'object',
@@ -156,6 +165,7 @@ export const TOOLS = [
   },
   {
     name: 'art_project',
+    profile: '2d',
     description: 'Projects group canvases (sprite set, tileset, pack) with a shared palette and style notes. create {name, palette?, notes?, meta?}; update {name, notes?|append_notes?, meta?}; list; info {name}; delete {name, delete_canvases?}.',
     inputSchema: {
       type: 'object',
@@ -170,12 +180,14 @@ export const TOOLS = [
   },
   {
     name: 'art_read',
+    profile: '2d',
     description: 'Exact pixels of a region as text rows + legend (the format art_draw grid accepts). Max 128x128; read small regions.',
     inputSchema: { type: 'object', properties: { canvas: S.canvas, ...region, layer: S.layer, frame: S.frame }, required: ['canvas'] },
     run: (call, a) => call('read', a),
   },
   {
     name: 'art_palette',
+    profile: '2d',
     description: 'Palette (canvas, or project:<name> for the shared one). Keys work anywhere a color does; 1-char keys work in grid rows. ramp {base, steps?:5, prefix|keys} = hue-shifted shading ramp dark->light.',
     inputSchema: {
       type: 'object',
@@ -190,6 +202,7 @@ export const TOOLS = [
   },
   {
     name: 'art_layer',
+    profile: '2d',
     description: 'Layers. add {name, position?: above|below|top|bottom, blend?, opacity?, select?}, remove, select, rename, visibility, opacity, blend, move {index|position}, duplicate, merge_down, flatten {keep_hidden|discard_hidden}, stamp_visible (composite of visible layers -> new top layer).',
     inputSchema: {
       type: 'object',
@@ -206,6 +219,7 @@ export const TOOLS = [
   },
   {
     name: 'art_canvas',
+    profile: '2d',
     description: 'Canvas changes: meta (merge; null deletes), delete, duplicate {new_name}, resize {width,height,anchor}, scale {factor|width,height, method: nearest|scale2x (clean pixel-art upscale)}, crop, set_frames {frame_height}, add_frame, normal_map.',
     inputSchema: {
       type: 'object',
@@ -224,6 +238,7 @@ export const TOOLS = [
   },
   {
     name: 'art_animation',
+    profile: '2d',
     description: 'Frame strip animation. list; tag {name, from,to|frames, duration|durations|fps, loop?, direction?}; untag; insert {at?, count?, copy_from?}; duplicate {frame, to?}; move {frame, to}; delete {frame|frames}; set_frame_size; filmstrip {animation?} (image of all frames); export {format: gif|spritesheet|frames, animation?, scale?, path? (absolute, ./ = server cwd, bare = workspace exports), layout?: rows (one row per tag) | strip | files (one strip per tag), json?:false}.',
     inputSchema: {
       type: 'object',
@@ -245,6 +260,7 @@ export const TOOLS = [
   },
   {
     name: 'art_rig',
+    profile: '2d',
     description: 'Rigs: parts drawn once per view, poses tweened into frames, so a character stays identical across views and animations. Fastest: create {name, frame, template:"humanoid"|"humanoid_hd" (64x96+, 8 directions, IK)|"blob"|"flyer"} (override/add/remove parts, views, poses, presets), draw the cells, animate {preset, view}. Custom: create {name, frame, views?, mirror?, parts:{p:{w,h,pivot,parent?,at?,z?,variants?,views?:{view:{at,z,hidden,pivot}}}}, root?, sampling?, secondary?:{part:{stiffness,damping}}, scale_children?}; info; update; templates; pose {pose, parts:{p:{x,y,rot,sx,sy,variant,hide}}, views?:{view:{p:{..}}}, ik?:{end:{target:[x,y]|{part,at},bend?,rot?}}, from?}; preview; turnaround; animate {preset} or {animation, view, keys:[{pose|parts,t?,ease?,mirror_pairs?}], frames, fps, loop?, plant?, secondary?, plant_feet?, canvas?, only?/hide?, variant?}. Held weapons: weapon:{class, attachments?} (carry states, hands locked on grips; animate carry?/constraints?; check = validate every clip+view; layers/explain = draw order; debug_render = per-part atlas of a frame). depth:true = arm order from depth per frame (split parts, z keys {z:{part:n}}); zcheck = flicker/order; consistency = views agree; derive {from, to} copies cells; animate stable?, events?. 2D skinning: skin {skin:{<mesh>:{part|canvas, absorb?, bones?, method?, paint?, shapes?}}} bends drawn sprites (crisp, same palette); weights {mesh?, bone?} = check + heat map; shapes {mesh, shapes}; chain {part, bones?} = cable/strap; export {layers?, path?}; constrain, limits, ik chain:n (CCD). info/create/update reply in summary (full:true). Library (skeletons/clips/skins/batch): art_anim. art_help {topic:"rig"}.',
     inputSchema: {
       type: 'object',
@@ -273,6 +289,7 @@ export const TOOLS = [
   },
   {
     name: 'art_anim',
+    profile: '2d',
     description: 'Animation library: author motion once per skeleton, render many skins. skeleton {name, template:"humanoid_hd", frame, weapon?, proportions?} (+ standard clips); clip {skeleton, name, keys?|layers?:[{clip, mask?, weight?, additive?}], frames, fps, events?}; skin {name, skeleton, proportions?, equipment?, loadouts?} (creates the rig to draw); retarget {clip, from, to}; render {skin, clip, view}; batch {skins, clips?, views?, out, pad?:"auto", front?:"auto", weapon?:"runtime"} = game strips + manifest (runtime: gun-free + sockets); gltf {skin}; list; info. Guns: weapon {name, class, skin}, conform, weapon_sheet {weapon, out}, composite {skin, weapon, clip, view}, weapon_check {skin}. Melee: melee {skeleton, weapon?:"combat_knife"|.., shield?, disarm?:"take"|"drop" (gun skeletons)} = strikes/blocks/reactions/paired takedowns + hit events/volumes; melee_check; melee_sheet {weapons?, out}; paired {skin, victim_skin?, pair, view?} (art_help melee). art_help {topic:"library"}.',
     inputSchema: {
       type: 'object',
@@ -295,6 +312,7 @@ export const TOOLS = [
   },
   {
     name: 'art_model',
+    profile: 'legacy3d',
     description: '3D low-poly models textured with pixel art (HD-2D, nearest filter) -> glTF .glb. Units px (32 px = 1 unit). create {name, parts:[{type, ...args, at?:[x,y,z], cell?:[gx,gy,gz] (x grid), turn?:0-3, rotate?:[x,y,z]deg (X,Y,Z about origin or pivot?), scale?, mirror?, array?:{count, step|cell_step, turn?, rotate?, about?}, opacity?|glass?, name?, parent?}]}. Rigs (art_help 3d): name/parent parts = nodes (pivot = joint), sockets, template:fp_arms|fp_rifle|fp_pistol; pose {pose, parts:{<part>:{rot,at}}}; animate {clip, keys:[{pose|parts,t}], events?}; preview {pose|clip, view:fp|side}; render {canvas, pose|clip, camera, size:[w,h], sweep?, quantize?, outline?, only?|hide?, hold?} = sprites + socket anchors. Guns: weapon:true (hold:{weapon} on arms = hands on grips per carry state; check validates). Kit: floor wall corner pillar column arch vault stairs ledge balustrade roof rubble box (taper|bevel|insets) wedge inset cylinder (r_top/r_bottom, wrap) cone plane shape loft; props: extrude lathe; layout: model (place other models). texture|faces{top,front,..}|side|top|color; world UVs, seamless across pieces. Ruins: broken, holes:<mask>. overlays:[{texture,where:bottom|top|corners|edges}]. ctm {name:<new canvas>, ctm:{base, method:full|compact|horizontal|vertical|random|repeat|overlay, border?}} = connected textures. update {name, parts|add|set:{i:{..}}|remove:[i]}; info; list; delete; preview {name, views?, size?, ao?, lod?, morph?} (game = 38° camera); export {name, path?, instances?, atlas?, up?:"z", normal_maps?, bake_ao?, lods?:[1,0.5,0.2], impostor?, collision?, occluder?, stats?}. Hard-surface: tube {path|from,to,sag}, greeble (or box greebles:[{face}]), part material, bump, trim:"sheet:strip" (trim {canvas} = sheet), boolean, merge, morphs, cull. Skinning: skeleton {skeleton:{template|from_parts|library}}, skin {skin:{method, paint?, shapes?}}, weights, animate {bones|retarget}, export {profile:"roblox"}. Materials v2 (art_help materials): material {name, material, preset|set}; presets painted_hull brushed_metal glass_canopy cloth neon skin; light parts; displace; export {profile:three|roblox|minimal, lightmap, probes}; preview {channel}. Mesh processing: boolean {op?, with?, out?} (no with = union all shells), remesh {method:voxel|quad|cleanup}, decimate {ratio|triangles|max_error}, cluster_lod (glb + .clod), visibility. Ships+structures: hull {plan,profile,sections,panel_lines,plates}, assemblies (canopy engine wing landing_gear ramp turret corridor door engine_room tank crane market_stall ...), on_hull, neon, light, fog_card; template:gunship (hero, walkable)|fighter|dropship|hauler|capital_ring; kit; livery; generate {kind:interior|mining_colony|market}; budget; preview mood; export static|split|budget|walk; walk_check (player metrics). Damage: damage {states:[scuffed|damaged|wrecked|{name,amount,regions}], kind?:door|terminal|crate|barrel|glass|light|hull|engine} = variants + fx sockets; fracture {groups:[{part,pieces,debris?,close?}]} (open parts are closed first; close:false refuses); preview|render {damage:<state>}; export adds <name>.damage.glb + masks (damage:{mode,vertex,lods,profile:"roblox"}; rigs and skins kept per state and LOD, skinned chunks on bones; lods / bake_ao keep rigs and skins). New models get one cohesive UV atlas canvas <name>_uv (world-aligned bake + contact AO + edge wear; paint it; unwrap:false = per-part); unwrap {name, unwrap?:{do,texel,max_size,cohesion}} redoes / converts it (do:"check" = cohesion report). art_help {topic:"3d"|"damage"}.',
     inputSchema: {
       type: 'object',
@@ -341,6 +359,7 @@ export const TOOLS = [
   },
   {
     name: 'art_audio',
+    profile: 'audio',
     description: 'Sound effects, music and audio analysis you read as images + reports (you cannot hear). sfx {recipe|params|layers, seed, variants, vars, fx, reverb, target, loop}; instrument {name, patch, notes}; generate {generator,...}; song {name, text (notation) | song (JSON), intent, genre}; render; analyze {name|"x_*", view:"mix"} = image + listener report; critique {name|"x_*", intent, genre}; compare {name, reference}; import {path}; voice {name, text, voice} = ElevenLabs voice acting (key in ELEVENLABS_API_KEY or a project .env, never here); voices {search}; export {name|"x_*", format, stems, layers}; list; info; delete {name|"x_*"}. Details: art_help {topic:"audio"|"music"|"mixing"|"perception"}.',
     inputSchema: {
       type: 'object',
@@ -362,6 +381,7 @@ export const TOOLS = [
   },
   {
     name: 'art_planet',
+    profile: 'legacy3d',
     description: 'Planets + space as pixel art -> PNG maps, .glb, JSON in exports/<name>/ (textures <= 1024 px). planet {name, preset:ice|toxic|bloom|lava|desert|gas|barren, seed, hue?, biomes?, clouds?, rings?, atmosphere?, palette?, equirect?, face?, lods?, tiles?} = maps, cube-sphere LODs, clouds, rings, atmosphere, quadtree tiles, impostor; system {seed, count:4-8}; terrain {planet, lat, lon, size?} = matching landing zone (chunks, splat, heightfield, instanced props, anchors); rocks {planet, kinds}; asteroids {field}; skybox {preset, size}; fx {kinds}; info. All options: art_help {topic:"planets"}.',
     inputSchema: {
       type: 'object',
@@ -375,6 +395,7 @@ export const TOOLS = [
   },
   {
     name: 'art_fp',
+    profile: 'legacy3d',
     description: 'First-person viewmodel (fp v2): rigged 2D arms (bones, hands, fingers) per handling class + separate gun / magazine / attachment / item sweeps the game composes at runtime. kit {guns?, mags?, attachments?, items?} = editable art_model kit; sweep {out, guns?, mags?, attachments?, items?, step?} = yaw x pitch sheets (<=1024 px) + anchors -> fp_guns/fp_mags/fp_attach; batch {out, skins?:[mec|severance], classes?, clips?, variants?} = arms back/front strips + sockets -> fp; composite {out, class, clip, frame, gun?, attachments?:{optic,muzzle,underbarrel}, yaw_offset?, pitch_offset?} = the frame as the game draws it; check {out, classes?}; paint {sweep, mode?:export|import}. Hand-drawn, no 3D: template {kind:gun|mag|attachment|item|arm, name, class?, view?:hip|ads|reload|side|rear|top (or yaw, pitch, roll), part?:upper|fore|hand, pose?, side?} = canvas with guides; anchors {canvas, set?, remove?, suggest?, accept?} (+ checks); sweep2d {out, sources?}; trace {skin, name, parts?, poses?, views?} = 3D arms -> editable 2D skin. Batch takes 2D gun / skin names. art_help {topic:"fp"}.',
     inputSchema: {
       type: 'object',
@@ -394,6 +415,7 @@ export const TOOLS = [
   },
   {
     name: 'art_fx',
+    profile: '2d',
     description: 'Combat FX as seeded pixel-art flipbooks (sheets <= 1024 px, Roblox grids) + engine metadata (blend, fps, loop, pivot, emitters, light curve, fp shake/flash, sound) in exports/fx/fx.json. make {type: muzzle|tracer|casing|dust|impact|decal|explosion|smoke|fire|sparks|steam|strobe|haze|particles, variant, seed, size, frames, palette, hue, view? (muzzle: side|front_side|back_side|front|fp), aims? (fp: N | [deg] variants), suppressed?}; batch {preset|items}; preview {..., over?:{canvas, anchor}} (GIF); list; export {group}. art_help {topic:"fx"}.',
     inputSchema: {
       type: 'object',
@@ -407,6 +429,7 @@ export const TOOLS = [
   },
   {
     name: 'art_graph',
+    profile: '2d',
     description: 'Asset graph: the light index of what is part of what (use it to orient yourself). summary {group?}; query {node, depth?, rel?, dir?}; find {tag|rel|text|kind}; path {from, to}; link {from, rel, to, attrs?} (rel: part_of variant_of view_of layer_of uses_palette rendered_from exports_to depends_on replaces | custom); unlink; tag {node, add|remove}; note {node, note}; group {name, members?, remove?, parent?, note?, delete?}. Node: name or kind:name (layer:c/l anim:c/tag rigpart:r/p). Structural edges are automatic. art_help {topic:"graph"}.',
     inputSchema: {
       type: 'object',
@@ -423,6 +446,7 @@ export const TOOLS = [
   },
   {
     name: 'art_review',
+    profile: '2d',
     description: 'Review notes the user left in the web UI (pin/box on a frame, view, layer, part or audio range; category fix|redo|inconsistent|layering|style|question|approve; compare_with = the asset/view it should match). list {status?:active(default)|open|fixed|accepted|all, asset?} = one line each; get {id} = image of the marked region (noted, now, compare) + history; update {id, status:in_progress|fixed, reply?} (fixed attaches the new version; the user accepts or reopens); add {asset, note, category?, frame?, view?, region?:[x,y,w,h], compare_with?} to ask the user something.',
     inputSchema: {
       type: 'object',
@@ -438,6 +462,7 @@ export const TOOLS = [
   },
   {
     name: 'art_cleanup',
+    profile: '2d',
     description: 'Retire old assets: soft delete to a trash, dependency-aware, compact (full:true = all). plan {select, include_exports?, include_dependents?, prune_manifest?} = dry run; apply {plan_id, confirm:true}; replace {old, new}; trash; restore {ids|all}; empty {older_than?, confirm:true} (only hard delete); usage. select: names (globs), ids, kind, tag, group, project, rel:{rel,to}, superseded, orphans, stale_exports, older_than, unused_since. art_help {topic:"cleanup"}.',
     inputSchema: {
       type: 'object',
@@ -452,12 +477,14 @@ export const TOOLS = [
   },
   {
     name: 'art_undo',
+    profile: '2d',
     description: 'Undo (redo:true = redo) the last N steps; each art_draw call is one step.',
     inputSchema: { type: 'object', properties: { canvas: S.canvas, steps: { type: 'integer' }, redo: { type: 'boolean' } }, required: ['canvas'] },
     run: (call, a) => call('undo', a),
   },
   {
     name: 'art_import',
+    profile: '2d',
     description: 'Import a PNG (path or base64) as a new canvas, or as_layer into an existing one.',
     inputSchema: {
       type: 'object',
@@ -467,12 +494,14 @@ export const TOOLS = [
   },
   {
     name: 'art_export',
+    profile: '2d',
     description: 'Export the composited canvas to PNG (relative paths -> workspace/exports). Keep scale 1 for game assets.',
     inputSchema: { type: 'object', properties: { canvas: S.canvas, path: { type: 'string' }, scale: { type: 'integer' }, frame: S.frame, layer: S.layer, tile: { type: 'integer' } }, required: ['canvas'] },
     run: (call, a) => call('export', a),
   },
   {
     name: 'art_minecraft',
+    profile: '2d',
     description: 'Minecraft Java packs. vanilla {version, vanilla_action: list|import|mcmeta, filter} = real texture names/sizes (references only); build {project} = write every canvas with meta.texture + zip; init {pack, minecraft:"1.12.2"}; add {pack, canvas, texture}; icon; info; zip. art_help {topic:"minecraft"}.',
     inputSchema: {
       type: 'object',
@@ -492,6 +521,7 @@ export const TOOLS = [
   },
   {
     name: 'art_open_ui',
+    profile: '2d',
     description: "Open the live web UI in the user's browser.",
     inputSchema: { type: 'object', properties: { canvas: { type: 'string' } } },
     run: async (call, a, ctx) => {
@@ -528,9 +558,8 @@ export function openBrowser(url) {
 }
 
 /** Run one MCP tool outside MCP (CLI `agent-art tool`): returns MCP content blocks. */
-export async function runTool(name, args, call, backend = { remote: false, uiUrl: () => '', engine: null }) {
-  const tool = TOOLS.find((t) => t.name === name);
-  if (!tool) throw new Error(`Unknown tool ${name} (tools: ${TOOLS.map((t) => t.name).join(', ')})`);
+export async function runTool(name, args, call, backend = { remote: false, uiUrl: () => '', engine: null }, profile = 'default') {
+  const tool = findTool(name, profile); // the same lookup as tools/list and tools/call
   // same reply as the MCP server: plus the one-line review hint when the touched asset has notes
   let mutated = false;
   const tracked = (op, a) => { if (!READ_ONLY.has(op)) mutated = true; return call(op, a); };
@@ -713,7 +742,8 @@ export class Backend {
   }
 }
 
-export async function runMcp({ port, home, open, debug = null }) {
+export async function runMcp({ port, home, open, debug = null, profile = 'default' }) {
+  resolveProfile(profile); // an unknown profile fails before the handshake, with the valid names
   const backend = new Backend({ port, home, open });
   // Loading the workspace + starting the web UI is synchronous work that takes seconds on a big
   // workspace; clients with a short connect timeout (Qoder ~5 s) gave up before initialize was
@@ -727,7 +757,7 @@ export async function runMcp({ port, home, open, debug = null }) {
   // debug: one JSONL usage record per session / list / tool call (agent-art usage reads them)
   const usage = debug ? new UsageLog({ file: usageFile(home), level: debug, version: VERSION }) : null;
   if (usage) log(`debug: logging tool usage (${debug}) to ${usage.file}`);
-  const toolList = () => TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+  const toolList = () => listFor(profile);
   const promptList = () => Object.entries(SKILLS).map(([name, s]) => ({ name, title: s.title, description: s.desc || `${s.title}. ${s.when}` }));
   const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 
@@ -765,9 +795,9 @@ export async function runMcp({ port, home, open, debug = null }) {
         }
         case 'tools/call': {
           await start();
-          const tool = TOOLS.find((t) => t.name === params?.name);
-          if (!tool) {
-            result = { content: [{ type: 'text', text: `Unknown tool ${params?.name}` }], isError: true };
+          let tool;
+          try { tool = findTool(params?.name, profile); } catch (e) {
+            result = { content: [{ type: 'text', text: e.message.startsWith('Unknown tool') ? `Unknown tool ${params?.name}` : e.message }], isError: true };
             break;
           }
           // every tool call is one timeline entry in the web UI; its engine ops attach to it

@@ -12,7 +12,8 @@
     "!src/meshfixtures.js",
     "dist/ui/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY.md"
   ],
   "scripts": {
     "start": "node bin/agent-art.js serve --open",
@@ -75,6 +76,12 @@
     "fuzzysort": "^4.0.2",
     "jsdom": "^31.0.0",
     "lucide-static": "^1.70.0",
+    "manifold-3d": "3.5.5",
+    "meshoptimizer": "1.3.0",
+    "playwright": "1.65.0",
+    "replicad": "1.2.1",
+    "replicad-opencascadejs": "1.2.1",
+    "sharp": "0.35.5",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.8",
     "three": "0.170.0",
