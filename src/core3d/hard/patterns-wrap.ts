@@ -180,26 +180,20 @@ function solve3(A: number[][], b: number[]): [number, number, number] {
   return [m[0]![3]! / m[0]![0]!, m[1]![3]! / m[1]![1]!, m[2]![3]! / m[2]![2]!];
 }
 
-/** Renames an operation's faces on a part (see "Needed from others": no public way yet). */
+/** Renames an operation's faces on a part in place (the kernel's `rename`, merges allowed). */
 export function renameOp(
   p: Part,
   op: string,
   fn: (role: string) => { op: string; role: string } | null,
 ): void {
-  const any = p as unknown as {
-    recs: { name: { op: string; role: string; via: string } | null }[];
-    faceCache: unknown;
-    edgeCache: unknown;
-    assignPieces: () => void;
-  };
-  for (const r of any.recs) {
-    if (!r.name || r.name.op !== op) continue;
-    const n = fn(r.name.role);
-    if (n) r.name = { ...r.name, ...n };
-  }
-  any.faceCache = null;
-  any.edgeCache = null;
-  any.assignPieces();
+  p.rename(
+    (f) => {
+      if (f.op !== op) return null;
+      const n = fn(f.role);
+      return n ? `${n.op}:${n.role}` : null;
+    },
+    { merge: true },
+  );
 }
 
 /**

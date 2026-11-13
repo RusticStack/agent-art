@@ -9,7 +9,7 @@
 //   recessed panel's sides), <id>:plate.<n> (a raised plate's sides);
 // a mirrored pair ends each role with .left (on +X) or .right (on -X).
 
-import type { Cad, ShapeRef } from "../backends/cad.ts";
+import type { Cad } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
@@ -235,48 +235,6 @@ class Hull {
   }
 }
 
-// ---------- renaming the tool's faces (see "Needed from others" in the P2.2 note) ----------
-
-interface Named {
-  op: string;
-  role: string;
-  via: string;
-}
-function renameFaces(p: Part, fn: (n: Named) => Named | null): void {
-  const any = p as unknown as {
-    recs: { name: Named | null }[];
-    faceCache: unknown;
-    edgeCache: unknown;
-    assignPieces: () => void;
-  };
-  for (const r of any.recs) {
-    if (!r.name) continue;
-    const n = fn(r.name);
-    if (n) r.name = n;
-  }
-  any.faceCache = null;
-  any.edgeCache = null;
-  any.assignPieces();
-}
-
-/** The library face behind a face name (`op:role` or `op:role#k`), or null. */
-function exactFace(p: Part, name: string): ShapeRef | null {
-  const any = p as unknown as {
-    recs: {
-      face: ShapeRef;
-      name: Named | null;
-      piece: number;
-      pieces: number;
-    }[];
-  };
-  for (const r of any.recs) {
-    if (!r.name) continue;
-    const base = `${r.name.op}:${r.name.role}`;
-    if ((r.pieces > 1 ? `${base}#${r.piece}` : base) === name) return r.face;
-  }
-  return null;
-}
-
 // ---------- one placed copy of a feature ----------
 
 interface Site {
@@ -340,9 +298,9 @@ function tool(
     distance: a.length,
     ...(slope ? { draft: slope } : {}),
   });
-  renameFaces(part, (nm) =>
-    nm.op === id ? { ...nm, role: a.roles(nm.role) + s.sfx } : null,
-  );
+  part.rename((f) => (f.op === id ? a.roles(f.role) + s.sfx : null), {
+    merge: true,
+  });
   return part;
 }
 
@@ -544,21 +502,9 @@ export function applyFeature(
     );
   const pm = add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
   // the mesh lies within its tolerance of the face: step onto the exact surface, take its normal
-  const exact = exactFace(body, mesh.regions[h0!.region]!.name);
-  let p0 = pm;
-  let nx: Vec3 | null = null;
-  if (exact) {
-    const dd = cad.distanceToPoint(exact, pm);
-    if (dd > 1e-12) {
-      const pOut = add(pm, scale(host.normal, dd));
-      const pIn = add(pm, scale(host.normal, -dd));
-      p0 =
-        cad.distanceToPoint(exact, pOut) < cad.distanceToPoint(exact, pIn)
-          ? pOut
-          : pIn;
-    }
-    nx = unit(cad.normalAt(exact, p0));
-  }
+  const on = body.onFace(mesh.regions[h0!.region]!.name, pm, host.normal);
+  const p0 = on ? on.point : pm;
+  const nx: Vec3 | null = on ? on.normal : null;
   const sz = bounds2(outlinePoints(prims)).size;
   const n0 = host.planar
     ? host.normal
@@ -1195,9 +1141,9 @@ function followTool(
       'say floor: "flat"',
     );
   }
-  renameFaces(prism, (nm) =>
-    nm.op === shellId ? { op: id, role: `floor${s.sfx}`, via: nm.via } : null,
-  );
+  prism.rename((f) => (f.op === shellId ? `${id}:floor${s.sfx}` : null), {
+    merge: true,
+  });
   return prism;
 }
 
