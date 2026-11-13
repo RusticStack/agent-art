@@ -1413,7 +1413,7 @@ function aimArgs(engine, a) {
   if (!a || typeof a.name !== 'string' || !JSON.stringify([a.light ?? null, a.env ?? null, a.presentation ?? null]).includes('"from_view"')) return { a, aimed: [] };
   const def = models(engine).get(a.name);
   if (!def) return { a, aimed: [] };
-  const camera = (fv) => {
+  const aimCamera = (fv) => {
     const c = fv.cam;
     if (typeof c === 'string') return resolveFit(engine, a.name, { fit: c });
     if (c && typeof c === 'object') return typeof c.fit === 'string' ? resolveFit(engine, a.name, c) : c;
@@ -1423,7 +1423,7 @@ function aimArgs(engine, a) {
     if (first) return resolveFit(engine, a.name, { fit: first });
     throw new Error('from_view needs a camera: cam:"<form camera id>" (form {name, form:{cameras:{..}}}), or a view {fit:"<id>"} on the call');
   };
-  const plane = (cam) => {
+  const aimPlane = (cam) => {
     if (!cam.size) throw new Error('from_view: the camera needs size:[W, H] (the image pixels the points are in)');
     const g = groundParts(def);
     const T = g.keys.length ? modelTris(engine, a.name, { only: g.keys }) : null;
@@ -1433,7 +1433,7 @@ function aimArgs(engine, a) {
     let minY = 0; if (all && all.length) { minY = Infinity; for (let i = 1; i < all.length; i += 3) minY = Math.min(minY, all[i]); }
     return { n: [0, 1, 0], d: minY };
   };
-  return aimLights(a, { camera, plane });
+  return aimLights(a, { aimCamera, aimPlane });
 }
 /**
  * X6: a turntable reply states its cells and sheet size and how to change them: -> (reply) -> string | null.

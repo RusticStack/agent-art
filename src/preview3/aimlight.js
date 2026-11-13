@@ -70,7 +70,7 @@ export function aimFromView(spec, camera, plane) {
 }
 /**
  * Every light of a call given in image terms, turned into model directions: light (one or a list) and env.sun, on the
- * call or inside presentation. ctx = {camera(spec) -> camera, plane(camera) -> {n, d}}. -> {a, aimed:[echo]} (a is
+ * call or inside presentation. ctx = {aimCamera(spec) -> camera, aimPlane(camera) -> {n, d}}. -> {a, aimed:[echo]} (a is
  * unchanged when nothing is aimed).
  */
 export function aimLights(a, ctx) {
@@ -78,8 +78,8 @@ export function aimLights(a, ctx) {
   const aimed = [];
   const one = (l, label) => {
     if (!hasFV(l)) return l;
-    const camera = ctx.camera(l.from_view);
-    const r = aimFromView(l.from_view, camera, ctx.plane(camera));
+    const cam = ctx.aimCamera(l.from_view);
+    const r = aimFromView(l.from_view, cam, ctx.aimPlane(cam));
     const { from_view: _f, azimuth: _a, elevation: _e, ...rest } = l;
     aimed.push(`${label}: ${r.echo}`);
     return label.endsWith('sun') ? { ...rest, azimuth: r.azimuth, elevation: r.elevation } : { ...rest, dir: r.dir };
