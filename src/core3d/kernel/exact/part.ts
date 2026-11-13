@@ -1,0 +1,1493 @@
+// Exact part: the interface every exact solid is built through. Sections become solids
+// (extrude, revolve, loft, sweep), solids are shelled, cut, joined and intersected, edges
+// are chamfered and filleted. Every face carries the id of the operation that made it and a
+// role; every edge is named by the two faces it lies between. Names come from the library's
+// own history (method proved in phase 0); a face history leaves unnamed is matched by
+// geometry. A face a cut splits keeps its name on every piece, plus a piece index.
+//
+// Roles: `side.<segment>` (made by a section segment), `cap.start`, `cap.end`; a cut tool's
+// faces become `wall.<segment>`, `floor` (its far end), `mouth` (its near end);
+// `chamfer[<edge>]`, `fillet[<edge>]`; a shell's `inner[<face>]` and `rim[<face>]`.
+//
+// Pieces: when several faces share one name, each gets `#<k>`, ordered by its centre along
+// the face's own frame (planes: x = xDirFor(normal), then y = normal x x; curved faces:
+// world x, then y, then z), positions rounded to 10 micrometres.
+//
+// Memory: every part owns a scope; `dispose()` frees every library object it made.
+
+import { CadError } from "../../backends/cad.ts";
+import type {
+  Cad,
+  Frame,
+  History,
+  Scope,
+  ShapeRef,
+  Vec3,
+} from "../../backends/cad.ts";
+import { KernelError, fmt, fmtP, translate } from "./errors.ts";
+import {
+  cross3,
+  distanceToPrim,
+  edges3,
+  resolveSection,
+  samples,
+  to2,
+  to3,
+  xDirFor,
+} from "./section.ts";
+import type { Prim, ResolvedSection, SectionSpec, V2 } from "./section.ts";
+import {
+  filterEdges,
+  filterFaces,
+  glob,
+  nearbyEdges,
+  nearbyFaces,
+} from "./query.ts";
+import type {
+  EdgeItem,
+  EdgeQuery,
+  FaceItem,
+  FaceQuery,
+  QueryResult,
+} from "./query.ts";
+
+export interface FaceName {
+  op: string;
+  role: string;
+  via: "history" | "geometry";
+}
+
+interface FaceRec {
+  face: ShapeRef;
+  name: FaceName | null;
+  piece: number;
+  pieces: number;
+}
+
+export type OpKind =
+  | "extrude"
+  | "revolve"
+  | "loft"
+  | "sweep"
+  | "shell"
+  | "cut"
+  | "join"
+  | "intersect"
+  | "chamfer"
+  | "fillet";
+
+export interface OpRecord {
+  op: string;
+  kind: OpKind;
+  ms: number;
+  faces: number;
+  unnamed: number;
+}
+
+export interface PathSpec {
+  start: Vec3;
+  segments: ({ to: Vec3 } | { to: Vec3; through: Vec3 })[];
+}
+
+export interface PartMeasure {
+  bounds: { min: Vec3; max: Vec3; size: Vec3 };
+  /** Cubic metres. */
+  volume: number;
+  faces: number;
+  edges: number;
+  solids: number;
+  /** A valid closed solid. */
+  closed: boolean;
+}
+
+export interface FaceMeasure {
+  name: string;
+  planar: boolean;
+  normal: Vec3;
+  area: number;
+  centre: Vec3;
+}
+
+export interface EdgeMeasure {
+  name: string;
+  length: number;
+  kind: "line" | "arc" | "curve";
+  radius?: number;
+}
+
+export interface TooShort {
+  edge: string;
+  at: Vec3;
+  length: number;
+  /** Largest finish size this edge allows by its faces, metres. */
+  allows: number;
+}
+
+/** A refused chamfer or fillet: the edges that are too short and the largest size that works. */
+export class FinishError extends KernelError {
+  readonly tooShort: TooShort[];
+  readonly largestWorking: number | null;
+  constructor(
+    cause: string,
+    place: string,
+    retry: string,
+    tooShort: TooShort[],
+    largest: number | null,
+  ) {
+    super("finish.size", cause, place, retry);
+    this.tooShort = tooShort;
+    this.largestWorking = largest;
+  }
+}
+
+const SAME_POINT = 1e-6;
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const dist = (a: Vec3, b: Vec3) =>
+  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const addv = (a: Vec3, b: Vec3, k = 1): Vec3 => [
+  a[0] + b[0] * k,
+  a[1] + b[1] * k,
+  a[2] + b[2] * k,
+];
+const normv = (a: Vec3): Vec3 => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const round5 = (v: number) => Math.round(v * 1e5);
+const nameText = (n: FaceName) => `${n.op}:${n.role}`;
+
+/** Index of faces for "which face is this" lookups. */
+class FaceIndex {
+  readonly faces: ShapeRef[];
+  private readonly buckets = new Map<number, number[]>();
+  private readonly cad: Cad;
+  constructor(cad: Cad, faces: ShapeRef[]) {
+    this.cad = cad;
+    this.faces = faces;
+    faces.forEach((f, i) => {
+      const h = cad.hash(f);
+      const b = this.buckets.get(h);
+      if (b) b.push(i);
+      else this.buckets.set(h, [i]);
+    });
+  }
+  find(f: ShapeRef): number {
+    for (const i of this.buckets.get(this.cad.hash(f)) ?? [])
+      if (this.cad.same(this.faces[i], f)) return i;
+    return -1;
+  }
+}
+
+interface Source {
+  face: ShapeRef;
+  name: FaceName;
+}
+
+const CUT_ROLE = (role: string): string => {
+  if (role.startsWith("side.")) return "wall." + role.slice(5);
+  if (role === "cap.end") return "floor";
+  if (role === "cap.start") return "mouth";
+  return role;
+};
+
+export class Part {
+  readonly cad: Cad;
+  readonly id: string;
+  shape: ShapeRef;
+  readonly log: OpRecord[] = [];
+  readonly scope: Scope;
+  private recs: FaceRec[];
+  private faceCache: FaceItem[] | null = null;
+  private edgeCache: {
+    items: EdgeItem[];
+    refs: ShapeRef[];
+    faceIdx: number[][];
+  } | null = null;
+
+  private constructor(
+    cad: Cad,
+    id: string,
+    scope: Scope,
+    shape: ShapeRef,
+    recs: FaceRec[],
+  ) {
+    this.cad = cad;
+    this.id = id;
+    this.scope = scope;
+    this.shape = shape;
+    this.recs = recs;
+    // every read of the library made by these runs inside this part's scope, so dispose() frees it
+    const self = this as unknown as Record<
+      string,
+      (...args: unknown[]) => unknown
+    >;
+    for (const k of [
+      "faceItems",
+      "edgeTable",
+      "fillConvexity",
+      "edgeLimits",
+      "measure",
+      "assignPieces",
+    ]) {
+      const fn = self[k];
+      self[k] = (...args: unknown[]) => scope.run(() => fn.apply(this, args));
+    }
+    this.assignPieces();
+  }
+
+  // ---------- constructors ----------
+
+  /** Extrude a section along its plane normal: `distance` forward, or [back, forward]; `draft` in degrees narrows it (forward only). */
+  static extrude(
+    cad: Cad,
+    a: {
+      id: string;
+      section: SectionSpec;
+      distance: number | [number, number];
+      draft?: number;
+    },
+    on?: Part,
+  ): Part {
+    const t = performance.now();
+    const scope = cad.scope();
+    const [back, fwd] =
+      typeof a.distance === "number" ? [0, a.distance] : a.distance;
+    if (Math.abs(back + fwd) < SAME_POINT)
+      throw new KernelError(
+        "extrude.zero",
+        `Extrude "${a.id}" has zero length.`,
+        `distance ${JSON.stringify(a.distance)} m`,
+        `give a distance, for example extrude({ id: "${a.id}", distance: 0.01 })`,
+      );
+    if (a.draft && back !== 0)
+      throw new KernelError(
+        "extrude.draft",
+        `Extrude "${a.id}" has a draft and goes both ways.`,
+        `distance [${fmt(back)}, ${fmt(fwd)}] m`,
+        "extrude one way with the draft, then join a second extrude for the other side",
+      );
+    const sec = resolveOn(a.section, on);
+    if (a.draft) {
+      const shrink = -Math.abs(fwd) * Math.tan((a.draft * Math.PI) / 180);
+      let top: ResolvedSection;
+      try {
+        top = resolveSection(
+          {
+            ...a.section,
+            offset: (("offset" in a.section && a.section.offset) || 0) + shrink,
+          } as SectionSpec,
+          sec.frame,
+        );
+      } catch (e) {
+        throw new KernelError(
+          "extrude.draft",
+          `Draft ${fmt(a.draft)} degrees over ${fmt(fwd)} m closes the outline of "${a.id}".`,
+          (e as KernelError).place ?? "",
+          "use a smaller draft or a shorter distance",
+        );
+      }
+      if (sec.loops.length > 1)
+        throw new KernelError(
+          "extrude.draft",
+          `A drafted extrude takes a section without holes.`,
+          `extrude "${a.id}"`,
+          "cut the holes after the extrude",
+        );
+      return scope.run(() => {
+        const w0 = cad.wire(edges3(sec.frame, sec.loops[0]));
+        const w1 = cad.wire(edges3(top.frame, top.loops[0], fwd));
+        const built = wrap(
+          () => cad.loft([w0, w1], true),
+          "extrude",
+          a.id,
+          "use a smaller draft",
+        );
+        const names = nameSides(
+          cad,
+          built,
+          [
+            { edges: cad.edges(w0), frame: sec.frame, loops: sec.loops },
+            { edges: cad.edges(w1), frame: top.frame, loops: top.loops },
+          ],
+          a.id,
+        );
+        return Part.finishNew(
+          cad,
+          a.id,
+          scope,
+          built.solid,
+          names,
+          "extrude",
+          t,
+        );
+      });
+    }
+    return scope.run(() => {
+      const face = Part.faceOf(cad, sec, -back);
+      const n = sec.frame.normal;
+      const built = wrap(
+        () =>
+          cad.extrudeFace(face, [
+            n[0] * (back + fwd),
+            n[1] * (back + fwd),
+            n[2] * (back + fwd),
+          ]),
+        "extrude",
+        a.id,
+        "check the section",
+      );
+      const names = nameSides(
+        cad,
+        built,
+        [{ edges: cad.edges(face), frame: sec.frame, loops: sec.loops }],
+        a.id,
+      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "extrude", t);
+    });
+  }
+
+  /** Revolve a section around an axis in its plane (`x`, `y`, or through a point along a direction), `angle` degrees (default 360). */
+  static revolve(
+    cad: Cad,
+    a: {
+      id: string;
+      section: SectionSpec;
+      axis: "x" | "y" | { through: V2; dir: V2 };
+      angle?: number;
+    },
+    on?: Part,
+  ): Part {
+    const t = performance.now();
+    const scope = cad.scope();
+    const sec = resolveOn(a.section, on);
+    const ax =
+      a.axis === "x"
+        ? { through: [0, 0] as V2, dir: [1, 0] as V2 }
+        : a.axis === "y"
+          ? { through: [0, 0] as V2, dir: [0, 1] as V2 }
+          : a.axis;
+    // the section must stay on one side of the axis
+    const side = (p: V2) =>
+      (p[0] - ax.through[0]) * ax.dir[1] - (p[1] - ax.through[1]) * ax.dir[0];
+    let sign = 0;
+    for (const loop of sec.loops)
+      for (const prim of loop)
+        for (const p of samples(prim)) {
+          const s = side(p);
+          if (Math.abs(s) < 1e-9) continue;
+          if (sign && Math.sign(s) !== sign)
+            throw new KernelError(
+              "revolve.axis",
+              `Revolve "${a.id}": segment "${prim.name}" crosses the axis.`,
+              `near ${fmtP(p)} m in the section plane; axis through ${fmtP(ax.through)} along ${fmtP(ax.dir)}`,
+              "draw the section on one side of the axis (it may touch it)",
+            );
+          sign = Math.sign(s);
+        }
+    const angle = ((a.angle ?? 360) * Math.PI) / 180;
+    return scope.run(() => {
+      const face = Part.faceOf(cad, sec, 0);
+      const p0 = to3(sec.frame, ax.through);
+      const p1 = to3(sec.frame, [
+        ax.through[0] + ax.dir[0],
+        ax.through[1] + ax.dir[1],
+      ]);
+      const built = wrap(
+        () => cad.revolveFace(face, p0, normv(addv(p1, p0, -1)), angle),
+        "revolve",
+        a.id,
+        "check the axis and angle",
+      );
+      const names = nameSides(
+        cad,
+        built,
+        [{ edges: cad.edges(face), frame: sec.frame, loops: sec.loops }],
+        a.id,
+      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "revolve", t);
+    });
+  }
+
+  /** A body through two or more sections, in order. Side faces are named after the first section's segments. */
+  static loft(
+    cad: Cad,
+    a: { id: string; sections: SectionSpec[]; ruled?: boolean },
+    on?: Part,
+  ): Part {
+    const t = performance.now();
+    if (a.sections.length < 2)
+      throw new KernelError(
+        "loft.sections",
+        `Loft "${a.id}" needs at least two sections; it has ${a.sections.length}.`,
+        `loft "${a.id}"`,
+        "add a second section in another plane",
+      );
+    const secs = a.sections.map((s) => resolveOn(s, on));
+    secs.forEach((s, i) => {
+      if (s.loops.length > 1)
+        throw new KernelError(
+          "loft.sections",
+          `Loft "${a.id}": section ${i} has holes.`,
+          `section ${i}`,
+          "loft the outline, then cut the hole through the body",
+        );
+    });
+    const scope = cad.scope();
+    return scope.run(() => {
+      const wires = secs.map((s) => cad.wire(edges3(s.frame, s.loops[0])));
+      const built = wrap(
+        () => cad.loft(wires, a.ruled ?? false),
+        "loft",
+        a.id,
+        "give every section the same number of segments, drawn in the same direction and starting at matching corners",
+        "loft.sections",
+      );
+      const names = nameSides(
+        cad,
+        built,
+        secs.map((s, i) => ({
+          edges: cad.edges(wires[i]),
+          frame: s.frame,
+          loops: s.loops,
+        })),
+        a.id,
+      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "loft", t);
+    });
+  }
+
+  /** Sweep a section along a path of lines and arcs. Without a plane, the section is drawn square to the path at its start. */
+  static sweep(
+    cad: Cad,
+    a: { id: string; section: SectionSpec; path: PathSpec },
+    on?: Part,
+  ): Part {
+    const t = performance.now();
+    const pts = [a.path.start, ...a.path.segments.map((s) => s.to)];
+    for (let i = 1; i < pts.length; i++)
+      if (dist(pts[i - 1], pts[i]) < SAME_POINT)
+        throw new KernelError(
+          "sweep.path",
+          `Sweep "${a.id}": path segment ${i - 1} has zero length.`,
+          `at ${fmtP(pts[i])} m`,
+          "remove the segment or move its end",
+        );
+    if (!a.path.segments.length)
+      throw new KernelError(
+        "sweep.path",
+        `Sweep "${a.id}" has an empty path.`,
+        `start ${fmtP(a.path.start)} m`,
+        "add a path segment",
+      );
+    const s0 = a.path.segments[0];
+    const tan0 =
+      "through" in s0
+        ? arcStartTangent(a.path.start, s0.through, s0.to)
+        : normv(addv(s0.to, a.path.start, -1));
+    const explicit = a.section.plane || a.section.frame || a.section.on;
+    const frame: Frame | undefined = explicit
+      ? undefined
+      : { origin: a.path.start, normal: tan0, xDir: xDirFor(tan0) };
+    const sec = frame
+      ? resolveSection(a.section, frame)
+      : resolveOn(a.section, on);
+    const scope = cad.scope();
+    return scope.run(() => {
+      const spine = wrap(
+        () =>
+          cad.wire(
+            a.path.segments.map((s, i) =>
+              "through" in s
+                ? { kind: "arc" as const, a: pts[i], m: s.through, b: s.to }
+                : { kind: "line" as const, a: pts[i], b: s.to },
+            ),
+          ),
+        "sweep",
+        a.id,
+        "join the path segments end to end",
+        "sweep.path",
+      );
+      const face = Part.faceOf(cad, sec, 0);
+      const built = wrap(
+        () => cad.pipe(spine, face),
+        "sweep",
+        a.id,
+        "use a path whose bends are larger than the section",
+        "sweep.path",
+      );
+      const names = nameSides(
+        cad,
+        built,
+        [{ edges: cad.edges(face), frame: sec.frame, loops: sec.loops }],
+        a.id,
+      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "sweep", t);
+    });
+  }
+
+  // ---------- operations ----------
+
+  /** Hollow the part with a wall of `thickness` metres; faces matching `open` are removed. */
+  shell(a: { id: string; thickness: number; open: string[] }): this {
+    const t = performance.now();
+    if (!(a.thickness > 0))
+      throw new KernelError(
+        "shell.thick",
+        `Shell "${a.id}": thickness ${fmt(a.thickness)} m is not positive.`,
+        `part "${this.id}"`,
+        "give a wall thickness above 0",
+      );
+    // walls from opposite sides must not meet: the wall stays under half the smallest size
+    const bb = this.cad.bounds(this.shape);
+    const half = Math.min(...sizeOf(bb)) / 2;
+    if (a.thickness >= half)
+      throw new KernelError(
+        "shell.thick",
+        `Shell "${a.id}": a wall of ${fmt(a.thickness)} m meets itself; the part is only ${fmt(half * 2)} m across.`,
+        `part "${this.id}", size ${fmtP(sizeOf(bb))} m`,
+        `shell({ id: "${a.id}", thickness: ${fmt(Math.floor(half * 0.8 * 1e5) / 1e5)}, open: ${JSON.stringify(a.open)} })`,
+      );
+    const open: number[] = [];
+    for (const pat of a.open) {
+      const hits = this.faceItems().filter(
+        (f) => glob(pat).test(f.name) || glob(pat).test(f.base),
+      );
+      if (!hits.length)
+        throw new KernelError(
+          "shell.open",
+          `Shell "${a.id}": no face is named "${pat}".`,
+          nearbyFaces(this.faceItems(), { name: pat }),
+          "name an existing face to open",
+        );
+      for (const h of hits) open.push(this.faceItems().indexOf(h));
+    }
+    const v0 = this.cad.volume(this.shape);
+    const nFaces = this.recs.length;
+    // the library can answer with a closed solid that is not hollow (outer faces lost, volume
+    // unchanged): a real shell removes volume and keeps every face that is not opened
+    const hollow = (r: { shape: ShapeRef }) =>
+      this.cad.isValid(r.shape) &&
+      this.cad.solidCount(r.shape) >= 1 &&
+      this.cad.volume(r.shape) < v0 * 0.999 &&
+      this.cad.faces(r.shape).length >= nFaces - open.length;
+    this.scope.run(() => {
+      const run = (th: number) =>
+        this.cad.shell(
+          this.shape,
+          open.map((i) => this.recs[i].face),
+          th,
+        );
+      let res;
+      try {
+        res = run(a.thickness);
+        if (!hollow(res))
+          throw new CadError("Shell failed.", "result is not a hollow solid");
+      } catch (e) {
+        if (!(e instanceof CadError))
+          throw translate(e, "shell", `shell "${a.id}"`, "");
+        const works = (v: number) => {
+          try {
+            return hollow(run(v));
+          } catch {
+            return false;
+          }
+        };
+        const best = search(a.thickness, works);
+        const b = this.cad.bounds(this.shape);
+        throw new KernelError(
+          "shell.thick",
+          `Shell "${a.id}" with a wall of ${fmt(a.thickness)} m failed: the wall meets itself or a face is too curved for it.`,
+          `part "${this.id}", size ${fmtP(sizeOf(b))} m, open faces ${a.open.join(", ")}`,
+          best !== null
+            ? `shell({ id: "${a.id}", thickness: ${fmt(best)}, open: ${JSON.stringify(a.open)} })`
+            : "open a different face, or shell before adding small features",
+          e.libraryMessage,
+        );
+      }
+      const sources = this.sources();
+      const index = new FaceIndex(this.cad, this.cad.faces(res.shape));
+      const names: (FaceName | null)[] = index.faces.map(() => null);
+      const openSet = new Set(open.map((i) => this.recs[i].face));
+      for (const s of sources) {
+        if (openSet.has(s.face) || res.history.deleted(s.face)) continue;
+        const mods = res.history.modified(s.face);
+        for (const m of mods.length ? mods : [s.face]) {
+          const i = index.find(m);
+          if (i >= 0 && !names[i]) names[i] = { ...s.name, via: "history" };
+        }
+      }
+      index.faces.forEach((f, i) => {
+        if (names[i]) return;
+        const p = this.cad.faceInfo(f).point;
+        let best = sources[0];
+        let bestD = Infinity;
+        let wall: Source | null = null;
+        let same: Source | null = null;
+        for (const s of sources) {
+          const d = this.cad.distanceToPoint(s.face, p);
+          if (d < bestD) {
+            bestD = d;
+            best = s;
+          }
+          // an inner wall lies exactly one thickness from its outer face, wherever its point is
+          if (!openSet.has(s.face)) {
+            if (d < SAME_POINT) same = s;
+            else if (!wall && Math.abs(d - a.thickness) < 1e-5) wall = s;
+          }
+        }
+        if (!best) return;
+        if (same) {
+          names[i] = { ...same.name, via: "geometry" };
+          return;
+        }
+        if (wall) {
+          names[i] = {
+            op: a.id,
+            role: `inner[${nameText(wall.name)}]`,
+            via: "geometry",
+          };
+          return;
+        }
+        const isOpen = openSet.has(best.face);
+        if (isOpen) {
+          names[i] = {
+            op: a.id,
+            role: `rim[${nameText(best.name)}]`,
+            via: "geometry",
+          };
+          return;
+        }
+        const role =
+          bestD < SAME_POINT
+            ? best.name.role
+            : Math.abs(bestD - a.thickness) < 1e-5
+              ? `inner[${nameText(best.name)}]`
+              : `rim[${nameText(best.name)}]`;
+        names[i] =
+          bestD < SAME_POINT
+            ? { ...best.name, via: "geometry" }
+            : { op: a.id, role, via: "geometry" };
+      });
+      this.setFaces(res.shape, index, names);
+    });
+    this.record("shell", a.id, t);
+    return this;
+  }
+
+  /** Remove a tool part. Its faces become this part's named faces: `<tool op>:wall.<n>`, `floor`, `mouth`. */
+  cut(tool: Part): this {
+    return this.combine("cut", tool);
+  }
+  /** Join another part; both keep their names. */
+  join(other: Part): this {
+    return this.combine("join", other);
+  }
+  /** Keep only what both parts share; both keep their names. */
+  intersect(other: Part): this {
+    return this.combine("intersect", other);
+  }
+
+  /** Chamfer the queried edges by `distance` metres on both faces; `sizes` sets other sizes for edges by name. */
+  chamfer(a: {
+    id: string;
+    edges: EdgeQuery;
+    distance: number;
+    sizes?: Record<string, number>;
+  }): this {
+    return this.finish("chamfer", a.id, a.edges, a.distance, a.sizes);
+  }
+  /** Round the queried edges with `radius` metres; `sizes` sets other radii for edges by name. */
+  fillet(a: {
+    id: string;
+    edges: EdgeQuery;
+    radius: number;
+    sizes?: Record<string, number>;
+  }): this {
+    return this.finish("fillet", a.id, a.edges, a.radius, a.sizes);
+  }
+
+  /** The frame of a planar face, by name: origin at its centre, normal outward. */
+  frameOn(faceName: string): Frame {
+    const f = this.face(faceName);
+    if (!f.planar)
+      throw new KernelError(
+        "section.plane",
+        `Face "${f.name}" is not flat; a section needs a flat face.`,
+        `centre ${fmtP(f.centre)} m`,
+        "draw on a flat face or in a named plane",
+      );
+    return { origin: f.centre, normal: f.normal, xDir: xDirFor(f.normal) };
+  }
+
+  // ---------- queries ----------
+
+  faces(q: FaceQuery = {}): QueryResult<FaceItem> {
+    const items = filterFaces(this.faceItems(), q);
+    return {
+      items,
+      note: items.length ? "" : nearbyFaces(this.faceItems(), q),
+    };
+  }
+
+  edges(q: EdgeQuery = {}): QueryResult<EdgeItem> {
+    const all = this.edgeTable().items;
+    if (q.convexity)
+      this.fillConvexity(
+        filterEdges(all, { ...q, convexity: undefined }, opOf),
+      );
+    const items = filterEdges(all, q, opOf);
+    return { items, note: items.length ? "" : nearbyEdges(all, q) };
+  }
+
+  /** Names of all faces, in the library's face order. */
+  names(): string[] {
+    return this.faceItems().map((f) => f.name);
+  }
+
+  get unnamedCount(): number {
+    return this.recs.filter((r) => !r.name).length;
+  }
+
+  // ---------- measures ----------
+
+  measure(): PartMeasure {
+    const b = this.cad.bounds(this.shape);
+    const solids = this.cad.solidCount(this.shape);
+    return {
+      bounds: { ...b, size: sizeOf(b) },
+      volume: this.cad.volume(this.shape),
+      faces: this.recs.length,
+      edges: this.edgeTable().items.length,
+      solids,
+      closed: solids >= 1 && this.cad.isValid(this.shape),
+    };
+  }
+
+  faceMeasure(name: string): FaceMeasure {
+    const f = this.face(name);
+    return {
+      name: f.name,
+      planar: f.planar,
+      normal: f.normal,
+      area: f.area,
+      centre: f.centre,
+    };
+  }
+
+  edgeMeasure(name: string): EdgeMeasure {
+    const all = this.edgeTable().items;
+    const e = all.find((x) => x.name === name);
+    if (!e)
+      throw new KernelError(
+        "query.name",
+        `No edge is named "${name}".`,
+        nearbyEdges(all, { name }),
+        "use a name from edges()",
+      );
+    return {
+      name: e.name,
+      length: e.length,
+      kind: e.kind,
+      ...(e.radius !== undefined ? { radius: e.radius } : {}),
+    };
+  }
+
+  /** An independent part on the same shape and names: changing or disposing one leaves the other. */
+  copy(): Part {
+    const scope = this.cad.scope();
+    return scope.run(() => {
+      const shape = this.cad.handle(this.shape);
+      const recs = this.recs.map((r) => ({
+        ...r,
+        face: this.cad.handle(r.face),
+      }));
+      return new Part(this.cad, this.id, scope, shape, recs);
+    });
+  }
+
+  /** Frees every library object this part made. The part cannot be used afterwards. */
+  dispose(): number {
+    this.faceCache = null;
+    this.edgeCache = null;
+    return this.scope.free();
+  }
+
+  /** The library shape and the face names in library order (for meshing with one region per face). */
+  regions(): { shape: ShapeRef; names: string[] } {
+    return { shape: this.shape, names: this.names() };
+  }
+
+  // ---------- internals ----------
+
+  private face(name: string): FaceItem {
+    const all = this.faceItems();
+    const f =
+      all.find((x) => x.name === name) ??
+      (all.filter((x) => x.base === name).length === 1
+        ? all.find((x) => x.base === name)
+        : undefined);
+    if (!f)
+      throw new KernelError(
+        "query.name",
+        `No face is named "${name}".`,
+        nearbyFaces(all, { name }),
+        "use a name from faces()",
+      );
+    return f;
+  }
+
+  private static faceOf(
+    cad: Cad,
+    sec: ResolvedSection,
+    lift: number,
+  ): ShapeRef {
+    const wires = sec.loops.map((l) => cad.wire(edges3(sec.frame, l, lift)));
+    return cad.planarFace(wires[0], wires.slice(1));
+  }
+
+  private static finishNew(
+    cad: Cad,
+    id: string,
+    scope: Scope,
+    solid: ShapeRef,
+    names: { face: ShapeRef; name: FaceName | null }[],
+    kind: OpKind,
+    t: number,
+  ): Part {
+    const recs = names.map((n) => ({
+      face: n.face,
+      name: n.name,
+      piece: 0,
+      pieces: 1,
+    }));
+    const part = new Part(cad, id, scope, solid, recs);
+    if (!cad.isValid(solid) || cad.solidCount(solid) < 1)
+      throw new KernelError(
+        "library",
+        `${kind} "${id}" made an invalid solid.`,
+        `part "${id}"`,
+        "check the section for very short segments or touching loops",
+      );
+    part.record(kind, id, t);
+    return part;
+  }
+
+  private combine(kind: "cut" | "join" | "intersect", tool: Part): this {
+    const t = performance.now();
+    this.scope.absorb(tool.scope);
+    const before = this.cad.volume(this.shape);
+    this.scope.run(() => {
+      let res;
+      try {
+        res =
+          kind === "cut"
+            ? this.cad.cut(this.shape, tool.shape)
+            : kind === "join"
+              ? this.cad.fuse(this.shape, tool.shape)
+              : this.cad.common(this.shape, tool.shape);
+      } catch (e) {
+        throw translate(
+          e,
+          kind,
+          `${kind} "${tool.id}" on part "${this.id}"`,
+          "move the tool so it overlaps the part by more than 0.00001 m, or avoid faces that only touch",
+        );
+      }
+      const after = this.cad.volume(res.shape);
+      const tb = this.cad.bounds(tool.shape);
+      const where = `tool "${tool.id}" spans ${fmtP(tb.min)} to ${fmtP(tb.max)} m; part "${this.id}" spans ${fmtP(this.cad.bounds(this.shape).min)} to ${fmtP(this.cad.bounds(this.shape).max)} m`;
+      if (kind === "cut" && Math.abs(after - before) < 1e-12)
+        throw new KernelError(
+          "boolean.miss",
+          `Cut "${tool.id}" does not touch part "${this.id}".`,
+          where,
+          "move the tool into the part",
+        );
+      if (kind === "intersect" && after < 1e-15)
+        throw new KernelError(
+          "boolean.empty",
+          `Intersect with "${tool.id}" leaves nothing.`,
+          where,
+          "move the two parts so they overlap",
+        );
+      const solids = this.cad.solidCount(res.shape);
+      if (kind === "join" && solids > 1)
+        throw new KernelError(
+          "boolean.pieces",
+          `Join "${tool.id}" leaves ${solids} separate pieces: the parts do not touch.`,
+          where,
+          "move the parts into contact, or keep them as separate parts",
+        );
+      if (!this.cad.isValid(res.shape))
+        throw new KernelError(
+          "boolean.failed",
+          `${kind} "${tool.id}" made an invalid solid.`,
+          where,
+          "move the tool so its faces do not just touch the part's faces",
+        );
+      const toolSources = tool
+        .sources()
+        .map((s) =>
+          kind === "cut"
+            ? { face: s.face, name: { ...s.name, role: CUT_ROLE(s.name.role) } }
+            : s,
+        );
+      this.adopt(
+        res.shape,
+        [...this.sources(), ...toolSources],
+        res.history,
+        [],
+      );
+    });
+    this.record(kind, tool.id, t);
+    return this;
+  }
+
+  private finish(
+    kind: "chamfer" | "fillet",
+    id: string,
+    query: EdgeQuery,
+    size: number,
+    sizes?: Record<string, number>,
+  ): this {
+    const t = performance.now();
+    const res = this.edges(query);
+    if (!res.items.length)
+      throw new KernelError(
+        "finish.none",
+        `${kind} "${id}": no edge matches.`,
+        res.note,
+        "query edges with edges() and pass a query that finds them",
+      );
+    const table = this.edgeTable();
+    const idx = res.items.map((e) => table.items.indexOf(e));
+    const edges = idx.map((i) => table.refs[i]);
+    const sizeKey = kind === "chamfer" ? "distance" : "radius";
+    const unknown = Object.keys(sizes ?? {}).filter(
+      (n) => !res.items.some((e) => e.name === n),
+    );
+    if (unknown.length)
+      throw new KernelError(
+        "finish.none",
+        `${kind} "${id}": sizes name edges that are not selected: ${unknown.map((n) => `"${n}"`).join(", ")}.`,
+        `selected: ${res.items
+          .slice(0, 6)
+          .map((e) => `"${e.name}"`)
+          .join(", ")}${res.items.length > 6 ? " ..." : ""}`,
+        "name only selected edges in sizes, or widen the edge query",
+      );
+    const own = res.items.map((e) => sizes?.[e.name] ?? size);
+    const limits = this.edgeLimits(idx);
+    const tooShort = limits.filter((l, k) => l.allows <= own[k]);
+    const perEdge = sizes !== undefined && Object.keys(sizes).length > 0;
+    // uniform: one value v for every edge; per edge: the too-short edges are capped at v, the rest keep their sizes
+    const sizesAt = (v: number) =>
+      perEdge
+        ? own.map((s, k) => (limits[k].allows <= s ? Math.min(s, v) : s))
+        : v;
+    const run = (v: number | number[]) =>
+      kind === "chamfer"
+        ? this.cad.chamfer(this.shape, edges, v)
+        : this.cad.fillet(this.shape, edges, v);
+    const works = (v: number): boolean => {
+      try {
+        return this.cad.isValid(run(sizesAt(v)).shape);
+      } catch (e) {
+        if (e instanceof CadError) return false;
+        throw e;
+      }
+    };
+    let done = false;
+    if (tooShort.length === 0) {
+      this.scope.run(() => {
+        try {
+          const r = run(perEdge ? own : size);
+          if (this.cad.isValid(r.shape)) {
+            const generated = idx.map((i, k) => ({
+              edge: edges[k],
+              name: {
+                op: id,
+                role: `${kind}[${table.items[i].name}]`,
+                via: "history" as const,
+              },
+            }));
+            this.adopt(r.shape, this.sources(), r.history, generated);
+            done = true;
+          }
+        } catch (e) {
+          if (!(e instanceof CadError))
+            throw translate(e, kind, `${kind} "${id}"`, "");
+        }
+      });
+    }
+    if (done) {
+      this.record(kind, id, t);
+      return this;
+    }
+    const capped = perEdge && tooShort.length ? tooShort : limits;
+    const best = this.scope.run(() =>
+      search(
+        Math.min(
+          perEdge ? Math.max(...own) : size,
+          ...capped.map((l) => l.allows),
+        ),
+        works,
+      ),
+    );
+    const what = kind === "chamfer" ? "Chamfer" : "Fillet";
+    const listed = tooShort
+      .slice(0, 6)
+      .map(
+        (l) => `edge "${l.edge}" at ${fmtP(l.at)} m allows ${fmt(l.allows)} m`,
+      );
+    const more = tooShort.length > 6 ? `, and ${tooShort.length - 6} more` : "";
+    const asked = perEdge ? "The sizes" : `${what} ${fmt(size)} m`;
+    const head =
+      tooShort.length > 0
+        ? `${perEdge ? `${what} sizes are` : `${asked} is`} too large for ${tooShort.length} of ${edges.length} edges${tooShort.length === 1 ? `, limiting edge "${tooShort[0].edge}"` : ""}.`
+        : `${asked} failed on ${edges.length} edges, though no single edge is too short by its faces.`;
+    let retry = "select fewer edges; no size down to 0.00001 m works";
+    if (best !== null && perEdge) {
+      const fixed: Record<string, number> = { ...sizes };
+      res.items.forEach((e, k) => {
+        const v = sizesAt(best);
+        if ((v as number[])[k] !== own[k]) fixed[e.name] = (v as number[])[k];
+      });
+      retry = `${kind}({ id: "${id}", edges: ${JSON.stringify(query)}, ${sizeKey}: ${fmt(size)}, sizes: ${JSON.stringify(fixed)} })`;
+    } else if (best !== null)
+      retry = `${kind}({ id: "${id}", edges: ${JSON.stringify(query)}, ${sizeKey}: ${fmt(best)} })`;
+    const largest =
+      best === null
+        ? ""
+        : perEdge && tooShort.length
+          ? ` The largest value that works on the limiting edges is ${fmt(best)} m.`
+          : ` The largest value that works for the whole selection is ${fmt(best)} m.`;
+    throw new FinishError(
+      head + largest,
+      listed.join("; ") + more,
+      retry,
+      tooShort,
+      best,
+    );
+  }
+
+  /** Per edge: how large a finish its two faces allow (distance to the nearest edge of each face that does not touch it). */
+  private edgeLimits(idx: number[]): TooShort[] {
+    const table = this.edgeTable();
+    const selected = idx.map((i) => table.refs[i]);
+    return idx.map((i) => {
+      const item = table.items[i];
+      const edge = table.refs[i];
+      let allows = Infinity;
+      for (const fi of table.faceIdx[i]) {
+        for (const other of this.cad.edges(this.recs[fi].face)) {
+          if (this.cad.same(other, edge)) continue;
+          const o = this.cad.edgeInfo(other);
+          if (
+            [o.start, o.end].some(
+              (p) =>
+                dist(p, item.start) < SAME_POINT ||
+                dist(p, item.end) < SAME_POINT,
+            )
+          )
+            continue;
+          const gap = this.cad.distance(other, edge);
+          allows = Math.min(
+            allows,
+            selected.some((e) => this.cad.same(e, other)) ? gap / 2 : gap,
+          );
+        }
+      }
+      return { edge: item.name, at: item.mid, length: item.length, allows };
+    });
+  }
+
+  private fillConvexity(items: EdgeItem[]): void {
+    const table = this.edgeTable();
+    for (const e of items) {
+      if (e.convexity) continue;
+      const i = table.items.indexOf(e);
+      const [fa, fb] = table.faceIdx[i];
+      if (fb === undefined) {
+        e.convexity = "smooth";
+        continue;
+      }
+      const A = this.recs[fa].face;
+      const B = this.recs[fb].face;
+      const n1 = this.cad.normalAt(A, e.mid);
+      const n2 = this.cad.normalAt(B, e.mid);
+      if (dot(n1, n2) > Math.cos((2 * Math.PI) / 180)) {
+        e.convexity = "smooth";
+        continue;
+      }
+      // a direction inside face A, square to the edge: the side nearer to A's material
+      const tdir = this.cad.tangent(table.refs[i]);
+      const d = normv(cross3(n1, tdir));
+      const step = Math.min(1e-4, e.length / 4);
+      const pPlus = addv(e.mid, d, step);
+      const pMinus = addv(e.mid, d, -step);
+      const into =
+        this.cad.distanceToPoint(A, pPlus) <=
+        this.cad.distanceToPoint(A, pMinus)
+          ? d
+          : ([-d[0], -d[1], -d[2]] as Vec3);
+      e.convexity = dot(n2, into) < 0 ? "convex" : "concave";
+    }
+  }
+
+  private sources(): Source[] {
+    return this.recs
+      .filter((r) => r.name)
+      .map((r) => ({ face: r.face, name: r.name! }));
+  }
+
+  /** Name every face of `shape` from the operation's history, then by geometry for the rest. */
+  private adopt(
+    shape: ShapeRef,
+    sources: Source[],
+    history: History,
+    generated: { edge: ShapeRef; name: FaceName }[],
+  ): void {
+    const index = new FaceIndex(this.cad, this.cad.faces(shape));
+    const names: (FaceName | null)[] = index.faces.map(() => null);
+    for (const s of sources) {
+      if (history.deleted(s.face)) continue;
+      const mods = history.modified(s.face);
+      for (const m of mods.length ? mods : [s.face]) {
+        const i = index.find(m);
+        if (i >= 0 && !names[i]) names[i] = { ...s.name, via: "history" };
+      }
+    }
+    for (const g of generated)
+      for (const m of history.generated(g.edge)) {
+        const i = index.find(m);
+        if (i >= 0 && !names[i]) names[i] = { ...g.name, via: "history" };
+      }
+    const pending = names.map((n, i) => (n ? -1 : i)).filter((i) => i >= 0);
+    if (pending.length) {
+      const srcInfo = sources.map((s) => ({
+        s,
+        info: this.cad.faceInfo(s.face),
+      }));
+      for (const i of pending) {
+        const info = this.cad.faceInfo(index.faces[i]);
+        const hit = srcInfo.find(({ s, info: si }) => {
+          if (si.surface !== info.surface) return false;
+          if (
+            info.surface === "PLANE" &&
+            Math.abs(dot(si.normal, info.normal)) < 0.9999
+          )
+            return false;
+          return this.cad.distanceToPoint(s.face, info.point) < SAME_POINT;
+        });
+        if (hit) names[i] = { ...hit.s.name, via: "geometry" };
+        else if (generated.length) {
+          let best = generated[0];
+          let bestD = Infinity;
+          for (const g of generated) {
+            const d = this.cad.distanceToPoint(g.edge, info.point);
+            if (d < bestD) {
+              bestD = d;
+              best = g;
+            }
+          }
+          names[i] = { ...best.name, via: "geometry" };
+        }
+      }
+    }
+    this.setFaces(shape, index, names);
+  }
+
+  private setFaces(
+    shape: ShapeRef,
+    index: FaceIndex,
+    names: (FaceName | null)[],
+  ): void {
+    this.shape = shape;
+    this.recs = index.faces.map((face, i) => ({
+      face,
+      name: names[i],
+      piece: 0,
+      pieces: 1,
+    }));
+    this.faceCache = null;
+    this.edgeCache = null;
+    this.assignPieces();
+  }
+
+  /** Pieces of one name get an index ordered along the face's own frame (see the file header). */
+  private assignPieces(): void {
+    const groups = new Map<string, number[]>();
+    this.recs.forEach((r, i) => {
+      if (!r.name) return;
+      const k = nameText(r.name);
+      groups.set(k, [...(groups.get(k) ?? []), i]);
+    });
+    for (const list of groups.values()) {
+      if (list.length === 1) continue;
+      const infos = list.map((i) => this.cad.faceInfo(this.recs[i].face));
+      const planar = infos.every((f) => f.surface === "PLANE");
+      const n = infos[0].normal;
+      const u = xDirFor(n);
+      const v = cross3(n, u);
+      const key = (c: Vec3): number[] =>
+        planar
+          ? [round5(dot(c, u)), round5(dot(c, v))]
+          : [round5(c[0]), round5(c[1]), round5(c[2])];
+      const order = list.map((i, k) => ({ i, key: key(infos[k].centre) }));
+      order.sort((a, b) => {
+        for (let k = 0; k < a.key.length; k++)
+          if (a.key[k] !== b.key[k]) return a.key[k] - b.key[k];
+        return 0;
+      });
+      order.forEach((o, k) => {
+        this.recs[o.i].piece = k;
+        this.recs[o.i].pieces = list.length;
+      });
+    }
+  }
+
+  private faceItems(): FaceItem[] {
+    if (this.faceCache) return this.faceCache;
+    this.faceCache = this.recs.map((r) => {
+      const info = this.cad.faceInfo(r.face);
+      const base = r.name ? nameText(r.name) : "(unnamed)";
+      return {
+        name: r.pieces > 1 ? `${base}#${r.piece}` : base,
+        base,
+        op: r.name?.op ?? "",
+        role: r.name?.role ?? "",
+        piece: r.piece,
+        surface: info.surface,
+        planar: info.surface === "PLANE",
+        centre: info.centre,
+        point: info.point,
+        normal: info.normal,
+        area: info.area,
+      };
+    });
+    return this.faceCache;
+  }
+
+  private edgeTable(): {
+    items: EdgeItem[];
+    refs: ShapeRef[];
+    faceIdx: number[][];
+  } {
+    if (this.edgeCache) return this.edgeCache;
+    const faces = this.faceItems();
+    const refs: ShapeRef[] = [];
+    const faceIdx: number[][] = [];
+    const buckets = new Map<number, number[]>();
+    this.recs.forEach((r, fi) => {
+      for (const e of this.cad.edges(r.face)) {
+        const h = this.cad.hash(e);
+        const b = buckets.get(h) ?? [];
+        let idx = b.find((i) => this.cad.same(refs[i], e));
+        if (idx === undefined) {
+          idx = refs.length;
+          refs.push(e);
+          faceIdx.push([]);
+          b.push(idx);
+          buckets.set(h, b);
+        }
+        if (!faceIdx[idx].includes(fi)) faceIdx[idx].push(fi);
+      }
+    });
+    const items: EdgeItem[] = refs.map((e, i) => {
+      const info = this.cad.edgeInfo(e);
+      const fl = faceIdx[i];
+      const pair = [faces[fl[0]].name, faces[fl[1] ?? fl[0]].name].sort() as [
+        string,
+        string,
+      ];
+      return {
+        name: `${pair[0]}|${pair[1]}`,
+        faces: pair,
+        start: info.start,
+        mid: info.mid,
+        end: info.end,
+        length: info.length,
+        kind:
+          info.curve === "LINE"
+            ? "line"
+            : info.curve === "CIRCLE"
+              ? "arc"
+              : "curve",
+        ...(info.radius !== undefined ? { radius: info.radius } : {}),
+      };
+    });
+    // the same two faces meeting more than once: index by position
+    const groups = new Map<string, number[]>();
+    items.forEach((it, i) =>
+      groups.set(it.name, [...(groups.get(it.name) ?? []), i]),
+    );
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      list.sort((a, b) => {
+        const p = items[a].mid;
+        const q = items[b].mid;
+        for (let k = 0; k < 3; k++)
+          if (round5(p[k]) !== round5(q[k])) return round5(p[k]) - round5(q[k]);
+        return 0;
+      });
+      list.forEach((i, k) => (items[i].name = `${items[i].name}#${k}`));
+    }
+    this.edgeCache = { items, refs, faceIdx };
+    return this.edgeCache;
+  }
+
+  private record(kind: OpKind, op: string, t: number): void {
+    this.log.push({
+      op,
+      kind,
+      ms: performance.now() - t,
+      faces: this.recs.length,
+      unnamed: this.unnamedCount,
+    });
+  }
+}
+
+// ---------- helpers ----------
+
+const opOf = (faceName: string): string => faceName.split(":")[0];
+
+function sizeOf(b: { min: Vec3; max: Vec3 }): Vec3 {
+  return [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
+}
+
+function resolveOn(spec: SectionSpec, on?: Part): ResolvedSection {
+  if (spec.on) {
+    if (!on)
+      throw new KernelError(
+        "section.plane",
+        `The section is drawn on face "${spec.on}", but no part was given.`,
+        "",
+        "pass the part as the last argument, or use a named plane",
+      );
+    return resolveSection(spec, on.frameOn(spec.on));
+  }
+  return resolveSection(spec);
+}
+
+function wrap<T>(
+  fn: () => T,
+  op: string,
+  id: string,
+  retry: string,
+  code?: KernelError["code"],
+): T {
+  try {
+    return fn();
+  } catch (e) {
+    const k = translate(e, op, `${op} "${id}"`, retry);
+    if (code && k.code === "library")
+      throw new KernelError(
+        code,
+        `${op} "${id}" failed in the CAD library.`,
+        k.place,
+        retry,
+        k.libraryMessage,
+      );
+    throw k;
+  }
+}
+
+/** Largest value in (0, bound] that works: just under the bound first, then halving, 0.01 mm steps, at most 12 tries. */
+function search(bound: number, works: (v: number) => boolean): number | null {
+  const first = Math.floor(bound * 0.999 * 1e5) / 1e5;
+  if (first > 0 && works(first)) return first;
+  let best: number | null = null;
+  let lo = 0;
+  let hi = bound;
+  for (let i = 0; i < 12; i++) {
+    const mid = Math.floor(((lo + hi) / 2) * 1e5) / 1e5;
+    if (mid <= 0) break;
+    if (works(mid)) {
+      best = mid;
+      lo = mid;
+    } else hi = mid;
+  }
+  return best;
+}
+
+function arcStartTangent(a: Vec3, m: Vec3, b: Vec3): Vec3 {
+  const u = addv(m, a, -1);
+  const w = addv(b, a, -1);
+  const n = cross3(u, w);
+  const nn = dot(n, n);
+  if (nn < 1e-30) return normv(w);
+  // circumcentre of a, m, b
+  const term1 = cross3(n, u).map((x) => (x * dot(w, w)) / (2 * nn)) as Vec3;
+  const term2 = cross3(w, n).map((x) => (x * dot(u, u)) / (2 * nn)) as Vec3;
+  const centre = addv(addv(a, term1), term2);
+  const r = addv(a, centre, -1);
+  const tdir = normv(cross3(n, r));
+  return dot(tdir, u) >= 0 ? tdir : ([-tdir[0], -tdir[1], -tdir[2]] as Vec3);
+}
+
+/** Names the faces of a built solid: sides from the drawn segments, caps from the ends. */
+function nameSides(
+  cad: Cad,
+  built: {
+    solid: ShapeRef;
+    history: History;
+    first: ShapeRef | null;
+    last: ShapeRef | null;
+  },
+  profiles: { edges: ShapeRef[]; frame: Frame; loops: Prim[][] }[],
+  id: string,
+): { face: ShapeRef; name: FaceName | null }[] {
+  const index = new FaceIndex(cad, cad.faces(built.solid));
+  const names: (FaceName | null)[] = index.faces.map(() => null);
+  const onEdges: { mid: Vec3; name: string }[] = [];
+  for (const prof of profiles) {
+    const prims = prof.loops.flat();
+    for (const e of prof.edges) {
+      const mid3 = cad.edgeInfo(e).mid;
+      const mid2 = to2(prof.frame, mid3);
+      let best: Prim | null = null;
+      let bestD = Infinity;
+      for (const p of prims) {
+        const d = distanceToPrim(p, mid2);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
+      if (!best) continue;
+      onEdges.push({ mid: mid3, name: best.name });
+      let gen: ShapeRef[] = [];
+      try {
+        gen = built.history.generated(e);
+      } catch {
+        gen = [];
+      }
+      for (const f of gen) {
+        const i = index.find(f);
+        if (i >= 0 && !names[i])
+          names[i] = { op: id, role: `side.${best.name}`, via: "history" };
+      }
+    }
+  }
+  for (const [shape, role] of [
+    [built.first, "cap.start"],
+    [built.last, "cap.end"],
+  ] as const) {
+    if (!shape) continue;
+    const faces = cad.faces(shape);
+    for (const f of faces.length ? faces : [shape]) {
+      const i = index.find(f);
+      if (i >= 0) names[i] = { op: id, role, via: "history" };
+    }
+  }
+  // history gave nothing (a revolved segment touching the axis): the face the drawn segment lies on
+  index.faces.forEach((face, i) => {
+    if (names[i]) return;
+    const hit = onEdges.find(
+      (o) => cad.distanceToPoint(face, o.mid) < SAME_POINT,
+    );
+    if (hit) names[i] = { op: id, role: `side.${hit.name}`, via: "geometry" };
+  });
+  return index.faces.map((face, i) => ({ face, name: names[i] }));
+}
