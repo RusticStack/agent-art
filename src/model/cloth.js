@@ -9,10 +9,11 @@ import { Mesh } from './mesh.js';
 import { hash3 } from '../util.js';
 import { marksToShapes, marksBounds, MARK_HELP } from './marks.js';
 import { decalRaster } from './bpdecal.js';
+import { resolveRead } from './markread.js';
 
 const fin = Number.isFinite;
 const U = 32; // default units per metre (smooth parts arrive in internal units: 32 per metre)
-export const CLOTH_HELP = 'cloth {size?:[w,d] | points?:[[u,v],..], plane?:"xz"|"xy"|"zy", facet?:0.12, fold?:0.015, seed?, lines?:[{from:[u,v], to:[u,v], h?, w?}], curl?:{h, w, edges?:"all"|["u0","u1","v0","v1"]}, t?:0.003, color, tone?:{from:[u,v], to:[u,v], amount?:0.3}, marks?, mark_style?:"stepped", mark_cell?, ground?:true} (metres)';
+export const CLOTH_HELP = 'cloth {size?:[w,d] | points?:[[u,v],..], plane?:"xz"|"xy"|"zy", facet?:0.12, fold?:0.015, seed?, lines?:[{from:[u,v], to:[u,v], h?, w?}], curl?:{h, w, edges?:"all"|["u0","u1","v0","v1"]}, t?:0.003, color, tone?:{from:[u,v], to:[u,v], amount?:0.3}, marks?, mark_style?:"stepped", mark_cell?, read_from? (text reader side: "+z", "-x", "back" or [x,y,z]; default the top / front), ground?:true} (metres; u, v: xz u=+x v=+z, xy u=+x v=+y, zy u=+z v=+y)';
 
 const P3 = { xz: (a, b, h) => [a, h, b], xy: (a, b, h) => [a, b, h], zy: (a, b, h) => [h, b, a] };
 const N3 = { xz: [0, 1, 0], xy: [0, 0, 1], zy: [1, 0, 0] };
@@ -155,11 +156,14 @@ export function cloth(a, ctx) {
     if (toneOf) f.vtone = [toneOf(V[i]), toneOf(V[j]), toneOf(V[j]), toneOf(V[i])];
   }
   // marks: a decal over the marks' bounds on a lifted copy of the top triangles under them (they follow the facets)
-  const marks = a.marks;
+  let marks = a.marks;
   let stats = null;
   if (marks !== undefined && marks !== null) {
     if (!Array.isArray(marks)) throw new Error(`cloth marks must be a list: ${MARK_HELP}`);
     const flip = a.flip_text ? (MIRRORED[pl] ? false : 'u') : MIRRORED[pl];
+    // X10 item 4: text turned / mirrored for the reader it names (read_from on the mark or the cloth)
+    const o3 = to3(0, 0, 0), uw = sub(to3(1, 0, 0), o3), vw = sub(to3(0, 1, 0), o3);
+    marks = marks.map((q, i) => resolveRead(q, { uw, vw, n0, flip0: flip }, a.read_from, `cloth marks[${i}]`));
     const defs = { style: a.mark_style, cell: a.mark_cell, flip, origin: [S.box[0], S.box[1]] };
     const B = marksBounds(marks, flip, 0.002 * U);
     if (B) {

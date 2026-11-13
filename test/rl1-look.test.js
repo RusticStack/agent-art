@@ -199,7 +199,10 @@ test('wear (C): grime / dust / flank / scuffs change the rendered block by at le
   assert.ok(d.n > 2000, `the block covers the frame (${d.n} px)`);
   assert.ok(d.mean >= 2, `wear changes the block by ${d.mean.toFixed(2)} levels on average (>= 2)`);
   assert.equal(Buffer.compare(Buffer.from(worn.data), Buffer.from(shot('worn2').data)), 0, 'same seed, same image');
-  assert.throws(() => block(e, 'bad', { lib: 'satin_white', grime: 0.5, scale: 0 }), /scale must be metres 0..50/);
+  // X10: the bad scale is refused at store now (it used to pass store and fail at build_layers)
+  const bad = e.run('model_blueprint', { name: 'bad', blueprint: { units: 'm', materials: { paint: { lib: 'satin_white', grime: 0.5, scale: 0 } }, views: { side: { paths: [{ id: 'a', pts: [[0, 0], [1, 0], [1, 1]], depth: [-0.5, 0.5], material: 'paint' }] } } } });
+  assert.equal(bad.stored, false);
+  assert.ok(bad.problems.some((p) => /scale must be metres 0..50/.test(p)), JSON.stringify(bad.problems));
 });
 
 test('panel lines (C): linework contrast draws seams in the host paint, darkened (0.15 = faint); sunk seams get a toned floor', async () => {

@@ -59,6 +59,8 @@ import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer, withLook } from './preview3/options.js';
 import { withFxPreview, withFxTime } from './fx3d/preview.js';
+import { presentationOnUpdate, isListPatch, patchList } from './model/prespatch.js';
+import { wantsFull, capList } from './model/replycompact.js';
 import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
@@ -743,7 +745,8 @@ function applyPatch(def, a) {
     if (!parts[i]) throw new Error(`set: no part ${i} (have 0..${parts.length - 1})`);
     if (patch === null) { parts[i] = null; continue; }
     const p = { ...parts[i] };
-    for (const [f, v] of Object.entries(patch)) if (v === null) delete p[f]; else p[f] = v;
+    // X10 item 2: a list field (a cloth's marks, a part's decals) patched by an object keyed by item id or index merges those items
+    for (const [f, v] of Object.entries(patch)) if (v === null) delete p[f]; else if (isListPatch(p[f], v)) p[f] = patchList(p[f], v, `set.${k}.${f}`); else p[f] = v;
     parts[i] = p;
   }
   if (a.remove) for (const i of [...a.remove].map((k) => partIndex(parts, k, 'remove')).sort((x, y) => y - x)) { if (!parts[i]) throw new Error(`remove: no part ${i}`); parts.splice(i, 1); }
@@ -855,7 +858,7 @@ function placeCritiqueRun(engine, def, a = {}) {
   }
   return placePage(res, def, upm, a.offset);
 }
-const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source']);
+const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source', 'reply']);
 
 /** create {template}: the template's parts/sockets/poses/clips, then the caller's overrides. */
 function fromTemplate(a) {
@@ -994,6 +997,9 @@ export const MODEL_OPS = {
       saveModel(this, back, source, 'model undo');
       return { model: back.name, undone: true, history_left: h.left, ...partsBrief(s, back.name) };
     }
+    // X10 item 2: presentation {patch} merges into the stored one; every presentation is checked here, not at preview
+    const pp = presentationOnUpdate(a0, models(this).get(a0.name));
+    a0 = pp.a;
     const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = storedModel(this, a.name, 'update');
     // scenes: an unknown update field is an error (a typo would otherwise do nothing)
@@ -1023,7 +1029,10 @@ export const MODEL_OPS = {
     const ps = styleLine(this, next, s.triangles);
     if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
     const pv = variantsReply(next, built);
-    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
+    // X10 item 10: a scene of many placed models listed 60+ material keys on every update; reply:"full" lists them all
+    const pb = partsBrief(s, next.name);
+    if (Array.isArray(pb.materials) && pb.materials.length > 24 && !wantsFull(a0)) pb.materials = capList(pb.materials, 24, 'materials');
+    return { model: next.name, ...(pp.changed ? { presentation_patched: pp.changed } : {}), ...pb, ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);

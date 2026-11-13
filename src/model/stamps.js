@@ -356,6 +356,19 @@ export function expandStamps(bp) {
       const rot = item.rot ?? 0;
       if (!fin(rot)) throw new Error(`${where}: rot must be degrees (counter-clockwise)`);
       let depth = item.depth;
+      // X10: x:[x0,x1] | x_at + x_w (the side view's lateral span) place an instance like a path (they were ignored:
+      // the stamp sat at its default depth, away from where the author put it)
+      if (item.x !== undefined || item.x_at !== undefined || item.x_w !== undefined) {
+        if (v !== 'side') throw new Error(`${where}: x / x_at / x_w give the lateral span in the side view; in the ${v} view use depth:[d0, d1]`);
+        if (depth !== undefined) throw new Error(`${where}: give depth or x (the same lateral span), not both`);
+        if (item.x !== undefined) {
+          if (!Array.isArray(item.x) || item.x.length !== 2 || !item.x.every(fin) || !(item.x[1] > item.x[0])) throw new Error(`${where}: x must be [x0, x1] (metres, lateral; x0 < x1)`);
+          depth = item.x.slice();
+        } else {
+          if (!fin(item.x_at ?? 0) || !fin(item.x_w) || !(item.x_w > 0)) throw new Error(`${where}: x_at (the lateral centre, metres) needs x_w (the lateral width, > 0)`);
+          depth = [(item.x_at ?? 0) - item.x_w / 2, (item.x_at ?? 0) + item.x_w / 2];
+        }
+      }
       if (fin(depth)) depth = [-depth / 2, depth / 2];
       if (depth !== undefined && (!Array.isArray(depth) || depth.length !== 2 || !depth.every(fin) || depth[1] <= depth[0])) throw new Error(`${where}: depth must be [d0, d1] (d1 > d0) or one width`);
       // W3d: on:"<host id>" = the stamp is built from depth 0 up (its own thickness, or proud) and moved onto the host's face at its anchor
