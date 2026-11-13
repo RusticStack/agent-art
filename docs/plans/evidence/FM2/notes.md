@@ -24,7 +24,16 @@ Branch `wp/FM2-form-surface` (from `next/3d`). Tests: `test/fm2-form.test.js` (A
   replaced elsewhere). (3) `detail:[{trench:[faces], d, w, rails}]`. (4) `canopy:{tint, frame:{ridges, w}}`.
 - E partly: `holo:{color}` (glow tubes + faint faces), canopy preset. Smoke: `smoke-turntable-ACE.png` (tub with grime,
   console with screen face, red lamp, wire holo sphere, amber glass canopy framed on two ridges only; six angles).
-- D: not started at this point.
+- D done: `src/model/formdecal.js`. Block font (5 x 7 cells, A-Z 0-9 - . / : ! + # space) drawn as bold filled runs,
+  `font:"stencil"` with bridges in bowl glyphs, weight and size control; every glyph checked cell by cell against the
+  table (`test/fm2-text.test.js`). Glyph stamps `icon: warning | arrow | chevrons | kills | barcode` (inside their box,
+  seeded). bp_decal `read_from` + `up` (u to the reader's right, v up; tested on six directions and three tilted
+  faces), `screen:{bg, items:[bars, grid, text, gauge, line, icon]}` rendered to a glowing texture. Form `decals:[{face,
+  text | shapes | screen, size, offset, up, mirror}]` on face ids, the mirror twin gets its own readable copy. Blueprint
+  decal paths take `font`. Smoke: `smoke-decals-D.png` (stencil name, kill marks, barcode, whole warning triangle, a
+  glowing screen with grid / bars / text / gauge, block "SAFE STEP"; all read correctly from outside).
+- E partly: hologram and canopy presets (above); no separate bloom control (the preview's emissive bloom applies).
+  Canopy interior shows through the transmission (smoke sheet); no reflection probe of a hangar.
 
 ## Cost (tester's kind of edit)
 - Before: every change re-sent the form: 99-172 KB per round (cockpit tester, 7 rounds, 95 % of 812 KB).

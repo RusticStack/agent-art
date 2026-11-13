@@ -136,7 +136,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (steps !== null && (!Array.isArray(steps) || steps.some((s) => !s || !fin(s.inset) || s.inset <= 0 || (s.rise !== undefined && (!fin(s.rise) || s.rise <= 0))))) throw new Error(`${where}: steps must be [{inset, rise?, material?}] (each step the outline pulled in by inset and raised by rise, metres)`);
   const pocket = p.pocket ?? null;
   if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
-  const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
+  const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null, ...(p.font ? { font: p.font } : {}) } : null; // FM2: font block | stencil
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
@@ -705,7 +705,7 @@ export function lineParts(N, view, o = {}) {
     }
     for (const F of faces) {
       const f = F.f, s = F.s ?? (f >= 0 ? 1 : -1);
-      const text = p.deco.text ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ }] : [];
+      const text = p.deco.text ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [];
       const ctr = M.pt(c), at = M.at(f + s * dlift);
       const pos = view === 'side' ? [at[0], ctr[1], ctr[0]] : view === 'top' ? [ctr[0], at[1], ctr[1]] : [ctr[0], ctr[1], at[2]];
       const dp = { type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes, text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}), ...(F.relief ? { relief: F.relief } : {}) };

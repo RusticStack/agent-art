@@ -12,6 +12,7 @@ import { uvFace } from './faces.js';
 import { robustBoolean } from '../meshbool.js';
 import { applyEdit } from './formedit.js';
 import { genSolids, closeMass, facetMass, expandUses } from './formgen.js';
+import { bpDecal, decalBasis } from './bpdecal.js';
 import { formSurface, finishSurface, toneOf } from './formsurf.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
@@ -805,6 +806,33 @@ function massDetail(m, built, mesh, d, texOf, k) {
   return out;
 }
 
+/**
+ * One decal on a named face (and on its mirror twin unless mirror:false): {face, text?:[{s, box?, font?, color?, size?}] |
+ * "TEXT", shapes?, screen?, size?:[w,h] m (default 80 % of the face), offset?:[right, up] m, up?:[x,y,z], px?, glow?, lift?}.
+ * -> meshes (internal units).
+ */
+function faceDecal(m, built, d, k, where) {
+  if (!d || typeof d.face !== 'string') throw new Error(`${where} needs face:"<face id>" (the form reply lists ids)`);
+  const faces = [d.face, ...(d.mirror === false ? [] : [`${d.face}_m`])].map((id) => m.polys.find((p) => p.id === id)).filter(Boolean);
+  if (!faces.length) { const c = closest(d.face, m.polys.map((p) => p.id)); throw new Error(`${where}: no face "${d.face}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
+  const out = [];
+  for (const f of faces) {
+    const Q = f.ids.map((id) => built.P.get(id)), n = unit(newell(Q)), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
+    const B = decalBasis(n, d.up);
+    let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+    for (const q of Q) { const s = sub(q, c), x = dot(s, B.r), y = dot(s, B.u); lo = [Math.min(lo[0], x), Math.min(lo[1], y)]; hi = [Math.max(hi[0], x), Math.max(hi[1], y)]; }
+    const size = Array.isArray(d.size) ? d.size.map(Number) : [(hi[0] - lo[0]) * 0.8, (hi[1] - lo[1]) * 0.8];
+    if (!size.every((x) => x > 0)) throw new Error(`${where}: size must be [w, h] > 0 metres`);
+    const text = typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
+    const px = d.px ?? [Math.max(32, Math.min(2048, Math.round(size[0] * 1500))), Math.max(16, Math.min(2048, Math.round(size[1] * 1500)))];
+    const q = bpDecal({ size: size.map((x) => x * k), px, shapes: d.shapes, text, screen: d.screen, glow: d.glow, read_from: n, up: B.u });
+    const off = Array.isArray(d.offset) ? d.offset : [0, 0], lift = Number(d.lift ?? 0.0006);
+    const at = add(add(add(c, mul(B.r, (hi[0] + lo[0]) / 2 + off[0])), mul(B.u, (hi[1] + lo[1]) / 2 + off[1])), mul(n, lift));
+    for (const g of q.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { g.pos[i] += at[0] * k; g.pos[i + 1] += at[1] * k; g.pos[i + 2] += at[2] * k; }
+    out.push(q);
+  }
+  return out;
+}
 const DEFAULT_FORM = { mirror: 'x', points: { nose: [0, 0.1, 0.5], top: [0, 0.25, -0.1], tail_t: [0, 0.2, -0.5], bot: [0, 0, -0.1], tail_b: [0, 0, -0.5], cheek_l: [0.2, 0.12, 0], hip_l: [0.24, 0.12, -0.5] },
   masses: [{ id: 'form', faces: [['nose', 'cheek_l', 'top'], ['top', 'cheek_l', 'hip_l', 'tail_t'], ['nose', 'bot', 'cheek_l'], ['bot', 'tail_b', 'hip_l', 'cheek_l'], ['tail_t', 'hip_l', 'tail_b']], ridges: [['nose', 'cheek_l', 'hip_l']] }] };
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
@@ -889,9 +917,16 @@ export function formMesh(built, a, ctx, only = null) {
       out.add(finishOne(w.mesh, wmat, { ...m, wear: null, emissive: null })); wires += w.segments;
     }
   }
+  // FM2 D: decals on named faces (lettering, glyph stamps, screen graphics), read from outside
+  let decalN = 0;
+  for (const m of built.masses) {
+    if (!m.decals || !meshes.has(m.id) || (only ? !only.has(m.id) : m.hidden)) continue;
+    if (!Array.isArray(m.decals)) throw new Error(`form mass "${m.id}" decals must be a list [{face, text?, shapes?, screen?, size?, up?}]`);
+    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; } });
+  }
   out.tagFaces({});
   const bad = reports.filter((r) => r.fix);
-  out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${detailN ? `; ${detailN} details` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
+  out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${detailN ? `; ${detailN} details` : ''}${decalN ? `; ${decalN} decals` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
   out.formReport = reports;
   return out;
 }

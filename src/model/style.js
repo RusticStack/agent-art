@@ -397,7 +397,7 @@ export const NOT_LENGTH = {
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_loft: ['view', 'soft', 'wear'], // HS1: soft = 0 / 1 flags per section point
   bp_shape: ['view', 'taper', 'wear'], // W3d: taper = depth scale factors; wear = 0..1 + seed
-  bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas'], // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
+  bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas', 'read_from', 'up', 'screen'], // FM2: read_from / up = directions, screen = 0..1 graphics; // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
   sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease', 'relax'], // T2: relax = passes; // V3b: blueprint = metres by its own units
   form: ['form', 'blueprint', 'mass', 'checks', 'materials', 'wear'], // FM2: wear = 0..1 fractions (grime scale in metres stays as typed, like a blueprint material); FM1: form = metres by definition (like blueprint); mass = ids

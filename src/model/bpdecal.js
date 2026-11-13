@@ -7,6 +7,7 @@
 //   light. Deterministic (seeded).
 import { Mesh } from './mesh.js';
 import { hash3 } from '../util.js';
+import { blockLoops, iconShapes, screenGraphics } from './formdecal.js';
 
 // ---------- stroke font (grid 0..4 x 0..6; '|' separates strokes, points "xy") ----------
 // X1: 6 and 9 are a closed bowl with a flat stroke (their old hooks read as S); every glyph is checked against a table in test/x1-tester-bugs.test.js
@@ -91,6 +92,8 @@ function over(data, cov, col) {
 export function decalRaster(W, H, shapes = [], text = []) {
   const data = new Uint8ClampedArray(W * H * 4);
   const px = ([u, v]) => [u * W, (1 - v) * H];
+  // FM2: glyph stamps ({icon:"warning"|"arrow"|"chevrons"|"kills"|"barcode", box, color, n?, seed?}) among the shapes
+  shapes = shapes.flatMap((s) => (s && s.icon !== undefined ? iconShapes(s) : [s]));
   for (const s of shapes) {
     const loops = [s.pts, ...(s.holes ?? [])].map((P) => P.map(px));
     const cov = new Float32Array(W * H);
@@ -108,12 +111,21 @@ export function decalRaster(W, H, shapes = [], text = []) {
     } else over(data, cov, hexRGB(s.color));
   }
   for (const t of text) {
+    // FM2: font "block" (bold filled letters) | "stencil" (block with bridges); size = cap height share of the box
+    if (t.font === 'block' || t.font === 'stencil') {
+      const cov = new Float32Array(W * H);
+      const loops = blockLoops({ ...t, stencil: t.font === 'stencil' }, [t.box[0] * W, (1 - t.box[3]) * H, t.box[2] * W, (1 - t.box[1]) * H]);
+      for (const L of loops) coverLoops(cov, W, H, [L]);
+      over(data, cov, hexRGB(t.color));
+      continue;
+    }
+    if (t.font !== undefined && t.font !== 'stroke') throw new Error(`decal text font must be "stroke" (thin, default), "block" (bold) or "stencil" (bold with bridges); got ${JSON.stringify(t.font)}`);
     const { strokes, w } = textStrokes(t.s);
     if (!strokes.length) continue;
     const [u0, v0, u1, v1] = t.box, bw = (u1 - u0) * W, bh = (v1 - v0) * H;
     const rot = ((t.rot ?? 0) % 360 + 360) % 360, vert = rot === 90 || rot === 270;
     const along = vert ? bh : bw, across = vert ? bw : bh;
-    const k = Math.min(across / 1.0, along / Math.max(w, 1e-6)) * 0.98; // cap height in pixels
+    const k = Math.min((across * (t.size ?? 1)) / 1.0, along / Math.max(w, 1e-6)) * 0.98; // cap height in pixels (FM2: size = share of the box)
     const sw = Math.max(1, k * (t.weight ?? 0.16)), tw = w * k, cx = (u0 * W + u1 * W) / 2, cy = ((1 - v1) * H + (1 - v0) * H) / 2;
     const align = t.align ?? 'center', off = align === 'left' ? -along / 2 + sw : align === 'right' ? along / 2 - tw - sw : -tw / 2;
     const cov = new Float32Array(W * H);
@@ -135,10 +147,22 @@ export function bpDecal(a) {
   const [w, h] = Array.isArray(a.size) ? a.size.map(Number) : [Number(a.size) || 1, Number(a.size) || 1];
   if (!(w > 0) || !(h > 0)) throw new Error('bp_decal size must be [w, h] > 0');
   const [W, H] = Array.isArray(a.px) ? a.px.map((x) => Math.max(4, Math.min(2048, Math.round(x)))) : [256, 256];
-  const key = `bpd:${JSON.stringify([W, H, a.shapes ?? [], a.text ?? [], !!a.glow])}`;
-  const data = decalRaster(W, H, a.shapes ?? [], a.text ?? []);
-  const t = { key, name: `decal_${hashStr(key)}`, width: W, height: H, data, gen: true, decal: true, ...(a.glow ? { emissive: data } : {}) };
+  // FM2: screen:{bg, items} = authored screen graphics (glowing by default)
+  const scr = a.screen ? screenGraphics(a.screen) : null;
+  const shapes = [...(scr ? scr.shapes : []), ...(a.shapes ?? [])], text = [...(scr ? scr.text : []), ...(a.text ?? [])], glow = a.glow ?? !!scr;
+  const key = `bpd:${JSON.stringify([W, H, shapes, text, !!glow])}`;
+  const data = decalRaster(W, H, shapes, text);
+  const t = { key, name: `decal_${hashStr(key)}`, width: W, height: H, data, gen: true, decal: true, ...(glow ? { emissive: data } : {}) };
   const m = new Mesh();
+  // FM2: read_from:[x,y,z] (the side it is read from = its outward normal) + up:[x,y,z]: u runs to the reader's right, v up
+  if (a.read_from !== undefined) {
+    const B = decalBasis(a.read_from, a.up);
+    const P2 = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]];
+    const to3 = ([u, v]) => [B.r[0] * u + B.u[0] * v, B.r[1] * u + B.u[1] * v, B.r[2] * u + B.u[2] * v];
+    const f = m.face(t, P2.map(to3), [B.n, B.n, B.n, B.n], [[0, 1], [1, 1], [1, 0], [0, 0]], B.n, 0);
+    f.hard = true;
+    return m;
+  }
   if (a.relief) { quadGrid(m, t, { plane: a.plane, size: [w, h], flip: a.flip, relief: a.relief }, [0, 0, 1, 1], [0, 0, 0]); return m; }
   // quad in the plane: u along the first plane axis, v along the second; normal on the third (flip = negative)
   const pl = a.plane ?? 'zy', s = a.flip ? -1 : 1;
@@ -148,6 +172,22 @@ export function bpDecal(a) {
   const f = m.face(t, P2.map(to3), [n, n, n, n], [[0, 1], [1, 1], [1, 0], [0, 0]], n, 0);
   f.hard = true;
   return m;
+}
+/**
+ * The frame of a decal read from direction n (unit outward normal): r = the reader's right, u = up on the decal. up defaults to
+ * world +y (for a face looking up or down: -z for up, +z for down, so text runs along x and reads from the front).
+ */
+export function decalBasis(readFrom, up0) {
+  const L = (v) => Math.hypot(v[0], v[1], v[2]);
+  if (!Array.isArray(readFrom) || readFrom.length !== 3 || !(L(readFrom) > 0)) throw new Error('decal read_from must be [x, y, z] (the side the decal is read from, e.g. [1,0,0] for a face looking +x)');
+  const n = readFrom.map((x) => x / L(readFrom));
+  let up = Array.isArray(up0) && up0.length === 3 ? up0.slice() : Math.abs(n[1]) > 0.9 ? [0, 0, n[1] > 0 ? -1 : 1] : [0, 1, 0];
+  const d = up[0] * n[0] + up[1] * n[1] + up[2] * n[2];
+  up = [up[0] - n[0] * d, up[1] - n[1] * d, up[2] - n[2] * d];
+  if (!(L(up) > 1e-6)) throw new Error('decal up must not be along read_from');
+  up = up.map((x) => x / L(up));
+  const r = [up[1] * n[2] - up[2] * n[1], up[2] * n[0] - up[0] * n[2], up[0] * n[1] - up[1] * n[0]]; // up x n = right, seen from n
+  return { n, u: up, r };
 }
 const AXIS = { zy: 0, xz: 1, xy: 2 };
 /**
