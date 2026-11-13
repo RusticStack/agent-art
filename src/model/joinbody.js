@@ -269,11 +269,12 @@ function chamferPass(A, w, cosMin, one, skip, sink) {
 }
 
 /** Inner (concave) edges filled with one facet r wide. */
-function filletPass(A, r, one, sink) {
+function filletPass(A, r, one, sink, minLen = 0) {
   const { faces, pt, S, tol } = A, { edges, at } = solidEdges(A);
   const adds = [], marks = [];
   for (const e of edges) {
     if (e.convex || e.cos > 0.94) continue;
+    if (e.len < minLen) continue; // Y5 min_facet: an inner edge shorter than this takes no facet (no crowd of slivers at a junction)
     const F1 = faces[e.f1], F2 = faces[e.f2];
     const re = Math.min(r, (0.8 * F1.area) / F1.per, (0.8 * F2.area) / F2.per);
     if (!(re >= r * 0.1)) continue;
@@ -368,6 +369,15 @@ export function joinSolid(meshes, o = {}) {
     // a rebuild that opened the solid (a polygon the triangulator could not close) is not used
     return bad(r) <= bad(m) ? r : m;
   };
+  // Y5: a union of all parts at once that left a defect is tried again part by part, forwards then backwards
+  if (meshes.length > 2 && bad(mesh) > 0) {
+    for (const order of [meshes, meshes.slice().reverse()]) {
+      let acc = null;
+      try { acc = order.reduce((m, x) => (m ? unionAll([m, x]).mesh : x), null); } catch { acc = null; }
+      if (acc && bad(acc) < bad(mesh)) mesh = acc;
+      if (bad(mesh) === 0) break;
+    }
+  }
   mesh = flat(mesh);
   const stats = { parts: meshes.length, triangles_in: tin, fillets: 0, chamfered_edges: 0 };
   const r = Number(o.fillet ?? 0), w = Number(o.chamfer ?? 0);
@@ -397,7 +407,7 @@ export function joinSolid(meshes, o = {}) {
   };
   let fm = [];
   if (r > 0) {
-    const A = flatFaces(mesh), f = apply((sink) => filletPass(A, r, o.one ?? null, sink), false);
+    const A = flatFaces(mesh), f = apply((sink) => filletPass(A, r, o.one ?? null, sink, Number(o.min_facet ?? 0)), false);
     mesh = flat(mesh, { fillet: f.marks });
     stats.fillets = f.n; fm = f.marks;
     if (f.n < f.of) notes.push(`${f.of - f.n} of ${f.of} inner corners were left sharp (the fillet could not be built there); a smaller fillet reaches more`);

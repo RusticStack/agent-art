@@ -259,7 +259,13 @@ function buildDef(def0, def, ctx) {
       const g0 = [...placed[mem[0]].groups.values()].filter((g) => !g.overlay && g.idx.length).sort((a, b) => b.idx.length - a.idx.length)[0];
       const one = p.materials === 'keep' ? null : p.color !== undefined ? ctx.tex(p.color) : g0?.tex ?? null;
       for (const k of ['chamfer', 'fillet']) if (p[k] !== undefined && !(Number(p[k]) >= 0)) throw new Error(`${k} must be a length >= 0 (got ${JSON.stringify(p[k])})`);
-      const r = joinSolid(mem.map((j) => placed[j]), { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, skip: (f) => !tags.has(f?.tag) });
+      // Y5: a form / housing member carries its own region tags (mass ids): they are the body's faces too
+      for (const j of mem) if (['form', 'housing', 'sculpt'].includes(def.parts[j].type)) for (const { f } of placed[j].faces) { if (f.tag === undefined && f.form !== undefined) f.tag = f.form; tags.add(f.tag); }
+      // Y5: mirror on the body = the whole body mirrored and joined with its mirror image (one solid when they meet)
+      const src = mem.map((j) => placed[j]);
+      for (const M of mirrorMatrices(p, [mT(0, 0, 0)]).slice(1)) for (const j of mem) src.push(placed[j].clone().transform(M));
+      const r = joinSolid(src, { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, min_facet: p.min_facet, skip: (f) => !tags.has(f?.tag) });
+      if (src.length > mem.length) r.stats.mirrored = true;
       let m = r.mesh;
       for (const j of mem) for (const [k, g] of placed[j].groups) if (g.overlay) m.add({ groups: new Map([[k, g]]) });
       if (p.edge_highlight !== undefined) applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx);
