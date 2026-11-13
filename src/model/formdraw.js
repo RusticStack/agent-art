@@ -184,3 +184,52 @@ export function resolveDrag(e, F, cams, where) {
   }
   return { op: 'move', pt: best, to: to.map((x) => Math.round(x * 1e7) / 1e7) };
 }
+
+/**
+ * X7 item 1: a skin detail drawn on a reference through a fitted camera (detail:[{skin:{cam, pts:[[px,py],..]}}]) is
+ * resolved against the current build to a plane in 3D (skin.plane {at, n, r}) and the outline in that plane's frame
+ * (skin.uv, metres): every pixel is cast onto the mass, the plane is the hits' mean face normal (turned toward the
+ * camera) through their centre. Changes the form's detail entries in place; returns how many were resolved.
+ */
+export function resolveSkinDrawings(form, F, cams, where = 'form') {
+  let n = 0;
+  for (const M of Array.isArray(form.masses) ? form.masses : []) {
+    for (const [i, d] of (Array.isArray(M && M.detail) ? M.detail : []).entries()) {
+      const s = d && d.skin;
+      if (!s || typeof s !== 'object' || s.cam === undefined) continue;
+      const w = `${where} mass "${M.id}" detail[${i}] skin`;
+      if (!Array.isArray(s.pts) || s.pts.length < 2 || !s.pts.every((q) => Array.isArray(q) && q.length === 2 && q.every(fin))) throw new Error(`${w}: {cam, pts:[[px,py],..]} (image pixels of the reference the camera was fitted to)`);
+      const c = cams[s.cam];
+      if (!c) throw new Error(`${w}: cam "${s.cam}" is not in form.cameras`);
+      const { proj, ray } = projector(s, cams, w);
+      // the face under each pixel, then the exact point: the camera ray met with that face's plane (screen-space
+      // barycentrics are not perspective-correct)
+      const mOf = F.masses.find((x) => x.id === M.id);
+      const hits = s.pts.map((q) => {
+        const h = hitAt(F, proj, q[0], q[1], M.id);
+        if (!h || !mOf) return h;
+        const p = mOf.polys.find((x) => x.id === h.face), Q = p.ids.map((id) => F.P.get(id)), g = [0, 0, 0];
+        for (let k = 0; k < Q.length; k++) { const a = Q[k], b = Q[(k + 1) % Q.length]; g[0] += (a[1] - b[1]) * (a[2] + b[2]); g[1] += (a[2] - b[2]) * (a[0] + b[0]); g[2] += (a[0] - b[0]) * (a[1] + b[1]); }
+        const R = ray(q[0], q[1]), den = dot(R.d, g);
+        if (Math.abs(den) < 1e-12) return h;
+        const t = dot(sub(Q[0], R.o), g) / den;
+        return t > 0 ? { ...h, at: add(R.o, mul(R.d, t)) } : h;
+      });
+      const bad = hits.findIndex((h) => !h);
+      if (bad >= 0) throw new Error(`${w}: pts[${bad}] [${s.pts[bad]}] is on no face of "${M.id}" through cam "${s.cam}" (draw inside the mass's outline)`);
+      const m = F.masses.find((x) => x.id === M.id);
+      let nn = [0, 0, 0];
+      for (const h of hits) { const p = m.polys.find((x) => x.id === h.face), Q = p.ids.map((id) => F.P.get(id)); const g = [0, 0, 0]; for (let k = 0; k < Q.length; k++) { const a = Q[k], b = Q[(k + 1) % Q.length]; g[0] += (a[1] - b[1]) * (a[2] + b[2]); g[1] += (a[2] - b[2]) * (a[0] + b[0]); g[2] += (a[0] - b[0]) * (a[1] + b[1]); } const l = len(g) || 1; nn = add(nn, mul(g, 1 / l)); }
+      const at = mul(hits.reduce((acc, h) => add(acc, h.at), [0, 0, 0]), 1 / hits.length);
+      if (dot(nn, sub(c.cam.pos, at)) < 0) nn = mul(nn, -1);
+      nn = mul(nn, 1 / (len(nn) || 1));
+      let up = Math.abs(nn[1]) > 0.9 ? [0, 0, nn[1] > 0 ? -1 : 1] : [0, 1, 0];
+      up = sub(up, mul(nn, dot(up, nn))); up = mul(up, 1 / (len(up) || 1));
+      const r = cross(up, nn);
+      s.plane = { at: at.map((x) => Math.round(x * 1e5) / 1e5), n: nn.map((x) => Math.round(x * 1e5) / 1e5), r: r.map((x) => Math.round(x * 1e5) / 1e5) };
+      s.uv = hits.map((h) => { const v = sub(h.at, at); return [Math.round(dot(v, r) * 1e5) / 1e5, Math.round(dot(v, up) * 1e5) / 1e5]; });
+      n++;
+    }
+  }
+  return n;
+}

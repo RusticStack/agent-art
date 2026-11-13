@@ -2,6 +2,7 @@
 // faceting (facet: a coarse face split into a mix of large and small triangles, interior points nudged along the
 // normal; ridges and the boundary stay exact), and sub-forms (defs + use with transform, mirror, params, repeat).
 import { subst } from './stamps.js';
+import { planarLoop } from './formsafe.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -41,6 +42,7 @@ function insetLoop(Q, n, w) {
  * lip?:true}. Each adds closed faces with ids <mass>.<kind><i>_<part>.
  */
 export function genSolids(M, P, mid, where, addPoly) {
+  const notes = [];
   const many = (v) => (v === undefined || v === null ? [] : Array.isArray(v) && (v.length === 0 || typeof v[0] === 'object') ? v : [v]);
   const newPt = (id, p) => { let q = id, k = 0; while (P.has(q)) q = `${id}_${++k}`; P.set(q, p); return q; };
   many(M.box).forEach((B, i) => {
@@ -55,11 +57,18 @@ export function genSolids(M, P, mid, where, addPoly) {
   const prisms = [...many(M.prism).map((x) => ['prism', x]), ...many(M.wedge).map((x) => ['wedge', x])];
   prisms.forEach(([kind, B], i) => {
     const w = `${where} ${kind}[${i}]`;
-    const L = loopIds(B && B.loop, P, `${w}.loop`), Q = L.map((id) => P.get(id));
+    let L = loopIds(B && B.loop, P, `${w}.loop`), Q = L.map((id) => P.get(id));
     const d = Number(B.depth);
     if (!fin(d) || d === 0) throw new Error(`${w} needs depth (metres along the loop's normal; negative = the other way) and loop:[point ids]`);
     const n = B.dir ? unit(B.dir) : unit(newell(Q));
     if (len(n) < 0.5) throw new Error(`${w}: the loop has no area (its points are in a line); give dir:[x,y,z]`);
+    // X8: a loop with points at different depths would build a base and cap that pass through each other: it is built
+    // on the loop's best plane instead (new base points; the loop's own points stay where they are)
+    const pl = planarLoop(Q, n, d);
+    if (pl.moved) {
+      Q = pl.Q; L = Q.map((q, k) => newPt(`${L[k]}_${kind}${i}b`, q));
+      notes.push(`${kind}[${i}]: the loop is not flat (its points are ${pl.spread} m apart along its normal, depth ${d} m): built on its best plane, points moved up to ${pl.moved} m. Give the loop one depth (or a depth larger than ${pl.spread} m) to keep the points`);
+    }
     const s = Number(B.scale ?? (kind === 'wedge' ? 0.4 : 1)), sh = B.shift ?? [0, 0, 0], c = cen(Q);
     if (!(s >= 0)) throw new Error(`${w}.scale must be >= 0 (1 = straight prism, 0 = pyramid)`);
     const far = s === 0 ? [newPt(`${mid}_${kind}${i}_apex`, add(add(c, mul(n, d)), sh))] : Q.map((q, k) => newPt(`${L[k]}_${kind}${i}`, add(add(add(c, mul(sub(q, c), s)), mul(n, d)), sh)));
@@ -94,6 +103,7 @@ export function genSolids(M, P, mid, where, addPoly) {
     addPoly(fo.slice().reverse(), { ...o, id: `${mid}.tub${i}_bottom` }, `tub[${i}]`);
     addPoly(fin2.slice(), { ...io, id: `${mid}.tub${i}_floor` }, `tub[${i}]`);
   });
+  return notes;   // X8: what was changed to keep the solids from crossing themselves
 }
 
 /** close:true: every open boundary loop of the mass gets a cap (planar loops one face, others a fan from the centre). */
@@ -223,7 +233,15 @@ export function facetMass(m, P, spec, where, check = null) {
   if (D.guides) sel = new Set(m.polys.filter((p) => sel.has(p.of ?? p.id) || sel.has(p.id)).map((p) => p.id));
   const size = Array.isArray(o.size) ? D.max : Number(o.size ?? 0) > 0 ? Number(o.size) : Math.sqrt([...sel].reduce((s, id) => s + area(m.polys.find((p) => p.id === id).ids.map((q) => P.get(q))), 0) / sel.size) / 2;
   const sAt = (p) => (D.local ? D.local(p) : size), mArea = (Q) => (D.squash ? area(Q.map(D.squash)) : area(Q)), mLen = (v) => (D.squash ? len(D.squash(v)) : len(v));
-  const before = m.polys.length;
+  // X8: a size range reads the size at the face's point nearest the features (its corners, edge middles and centre), not
+  // only at its centre: with a small fine_near.radius a big face touching a ridge has its centre outside the radius
+  const sFace = (Q) => {
+    if (!D.local) return size;
+    let s = D.local(cen(Q));
+    Q.forEach((q, i) => { s = Math.min(s, D.local(q), D.local(mul(add(q, Q[(i + 1) % Q.length]), 0.5))); });
+    return s;
+  };
+  const before = m.polys.length, maxA = Math.max(0, ...m.polys.filter((p) => sel.has(p.id)).map((p) => mArea(p.ids.map((q) => P.get(q)))));
   let made = 0;
   const bumped = new Map();   // X5: centre id -> {q (bumped), flat (the same point on the face plane)}
   for (let lv = 0; lv < levels; lv++) {
@@ -231,7 +249,7 @@ export function facetMass(m, P, spec, where, check = null) {
     for (const p of m.polys) p.ids.forEach((a, k) => { const key = ek(a, p.ids[(k + 1) % p.ids.length]); cnt.set(key, (cnt.get(key) ?? 0) + 1); if (sel.has(p.id)) use.set(key, (use.get(key) ?? 0) + 1); });
     // which faces split this level: big ones always, mid ones by chance (the mix of large and small)
     const goes = new Set();
-    for (const p of m.polys) if (sel.has(p.id)) { const Q = p.ids.map((q) => P.get(q)), A = mArea(Q), s = sAt(cen(Q)); if (A > s * s * 4 || (A > s * s * 0.8 && rnd() < (0.35 + 0.5 * vary) * (1 - D.large))) goes.add(p.id); }
+    for (const p of m.polys) if (sel.has(p.id)) { const Q = p.ids.map((q) => P.get(q)), A = mArea(Q), s = sFace(Q); if (A > s * s * 4 || (A > s * s * 0.8 && rnd() < (0.35 + 0.5 * vary) * (1 - D.large))) goes.add(p.id); }
     if (!goes.size) break;
     const mids = new Map();
     const midOf = (a, b, both) => {
@@ -283,7 +301,13 @@ export function facetMass(m, P, spec, where, check = null) {
   // X5: every facet keeps its source face: addressable as "<face id>" (all its facets, as a group) and "<face id>.<n>"
   const per = new Map();
   for (const p of m.polys) if (p.of !== undefined) { const n = per.get(p.of) ?? 0; p.k = n; per.set(p.of, n + 1); }
-  return { faces_before: before, faces_after: m.polys.length, ...(eased ? { bump_eased: eased } : {}), ...(left ? { crossings_not_from_bump: left } : {}) };
+  // X8: a facet spec that splits nothing says why and the size that would work
+  let warning;
+  if (m.polys.length === before) {
+    const r3 = (x) => Math.round(x * 1000) / 1000, across = Math.sqrt(maxA), want = r3(across / 2.2);
+    warning = `no face was split: the largest face is ${r3(maxA)} m2 (about ${r3(across)} m across) and a face splits when it is over about 2 x size across (size ${Array.isArray(o.size) ? `max ${D.max}` : r3(size)} m${D.large ? `, large ${D.large}` : ''}); give size ${Array.isArray(o.size) ? `[${r3(Math.min(want / 3, Number(o.size[0])))}, ${want}]` : want} or smaller`;
+  }
+  return { faces_before: before, faces_after: m.polys.length, ...(eased ? { bump_eased: eased } : {}), ...(left ? { crossings_not_from_bump: left } : {}), ...(warning ? { warning } : {}) };
 }
 // ---------- sub-forms: defs + use ----------
 const D2R = Math.PI / 180;

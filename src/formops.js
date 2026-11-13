@@ -10,9 +10,11 @@ import path from 'node:path';
 import { modelDefs } from './modelstore.js';
 import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
-import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
+import { resolveDrawnRidge, resolveDrag, resolveSkinDrawings } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
+import { normTrace, tonesFromRef } from './model/formtrace.js';
+import { visibility, visibilityLine } from './model/formvisible.js';
 import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
@@ -21,6 +23,7 @@ import { unitsPerMetre } from './model/style.js';
 import { FONT, FONT_H } from './doc.js';
 import { meshTris3, featureSegs, imageEdges, dilate } from './model/compare2.js';
 import { Mesh } from './model/mesh.js';
+import { formSignatures, compactMasses, wantsFull, idList } from './model/replycompact.js';
 
 const D2R = Math.PI / 180;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -65,7 +68,7 @@ function solveCameras(engine, form, P) {
     } else if (c0.fit && c0.fit.from) {
       // X5: no known points: vanishing points, the floor, mirror pairs and one length
       fit = fitCues(c0.fit.from, size[0], size[1], { fov: c0.fit.fov });
-      fit.errors_px = fit.residuals_px; fit.offset_mode = 'centred (cue fit)';
+      fit.errors_px = fit.residuals_px; fit.offset_mode = fit.offset_mode ?? 'centred (cue fit)';
       spec = { ...spec, ...fit.camera, image: c0.image };
     }
     out[name] = { cam: camOf(spec), spec, fit };
@@ -152,6 +155,48 @@ function resolvePick(e, built, cams, where) {
     out.face = best;
   }
   return out;
+}
+
+// ---------- X8: sculpt ----------
+/** A blueprint side path as a sculpt spec {path, outline:[[z,y]..], width, x} (depth: total width, or [x0, x1]), or null. */
+function sidePath(def, id) {
+  const L = def?.blueprint?.views?.side?.paths || [], p = L.find((q) => q && q.id === id);
+  if (!p || !Array.isArray(p.pts) || p.pts.length < 3) return null;
+  const dp = p.depth, width = Array.isArray(dp) ? Math.abs(Number(dp[1]) - Number(dp[0])) : Number(dp ?? 0.03), x = Array.isArray(dp) ? (Number(dp[0]) + Number(dp[1])) / 2 : 0;
+  return { path: id, outline: p.pts.map((q) => [Number(q[0]), Number(q[1])]), width: width > 0 ? width : 0.03, x, ...(p.edge_highlight !== undefined ? { edge_highlight: p.edge_highlight } : {}) };   // INT7: the path's X6 edge_highlight carries over
+}
+
+// ---------- X8: trace ----------
+/** form {trace:{cam, mass, polys, ridges?, tone_from?:"ref"}}: the drawing and a snapshot of the fitted camera onto the mass. */
+function storeTrace(engine, form, cams, t, extra) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('trace must be {cam:"<camera id>", mass:"<mass id>", polys:[{id?, pts:[[u,v], ..], tone?}], ridges?:[[[u,v], ..]], tone_from?:"ref"}');
+  const name = t.cam ?? Object.keys(cams)[0], c = cams[name];
+  if (!c) throw new Error(`trace.cam must be one of form.cameras (${Object.keys(cams).join(', ') || 'none: add cameras:{ref:{image, fit:{..}}} first'})`);
+  const M = (form.masses || []).find((m) => massIdOf(m.id) === massIdOf(String(t.mass ?? '')));
+  if (!M) throw new Error(`trace.mass must name a mass of the form (masses: ${(form.masses || []).map((m) => m.id).slice(0, 12).join(', ')})`);
+  const s = c.spec;
+  const camera = { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: (s.up ?? c.cam.yc).map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size };
+  M.trace = normTrace({ camera, polys: t.polys ?? [], ridges: t.ridges ?? [] }, 'trace');
+  let tones = null;
+  if (t.tone_from !== undefined) {
+    if (t.tone_from !== 'ref') throw new Error('trace.tone_from must be "ref" (each traced facet takes its light-to-dark step from the reference image)');
+    if (!s.image) throw new Error(`trace.tone_from:"ref": camera "${name}" has no image`);
+    const img = loadImage(engine, s.image);
+    const b = buildForm(form, { allowEmpty: true, extraPoints: extra, edits: (F) => (form.edits || []).forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
+    const m = b.masses.find((x) => x.id === massIdOf(M.id));
+    const facets = M.trace.polys.map((tp, i) => {
+      const fid = `${m.id}.${tp.id ?? `t${i}`}`, L = m.polys.filter((q) => q.id === fid || q.of === fid);
+      if (!L.length) return { px: tp.pts, n: null };
+      let n = [0, 0, 0], cc = [0, 0, 0], k = 0;
+      for (const p of L) { const Q = p.ids.map((id) => b.P.get(id)); n = add(n, newell(Q)); for (const q of Q) { cc = add(cc, q); k++; } }
+      n = unit(n); if (dot(n, sub(c.cam.pos, mul(cc, 1 / k))) < 0) n = mul(n, -1);
+      return { px: tp.pts, n };
+    });
+    const r = tonesFromRef(img, facets);
+    M.trace.polys.forEach((tp, i) => { if (tp.tone === undefined && r.tones[i] !== null && r.tones[i] !== undefined) tp.tone = r.tones[i]; });
+    tones = { key_dir: r.key_dir, steps: r.tones, note: 'steps are the target\'s facet values over the shading of an estimated key light from key_dir (bounded -0.45..0.45): light the preview from there' };
+  }
+  return { mass: M.id, cam: name, ...(tones ? { tone_from_ref: tones } : {}) };
 }
 
 // ---------- to_form ----------
@@ -260,6 +305,7 @@ export function overlayImage(img, c, T, built, o = {}, S = null) {
     if (s && s.glass) { glassTris.push(t); continue; }
     raster(t, (q, z, lum, w0, w1, w2) => {
       if (!(z < zb[q])) return;
+      if (s && s.alpha && !(s.alpha(w0, w1, w2) >= 128)) return;   // X10: a decal's clear backing is not drawn
       zb[q] = z; mask[q] = 1;
       if (!s) { const v = 225 * lum; MC.set([v, v * 1.02, v * 1.06], q * 3); WT[q] = op; return; }
       const col = s.sample(w0, w1, w2);
@@ -366,7 +412,9 @@ export function meshShade(mesh) {
       let emissive = null;
       if (t.emissive && t.emissive.length) emissive = (w0, w1, w2) => { const p = at(idx, w0, w1, w2), ea = (t.emissive[p + 3] ?? 255) / 255; return e2?.color ? e2.color.map((x) => Math.min(255, lin8(x) * ea * eS)) : [t.emissive[p] * ea * eS, t.emissive[p + 1] * ea * eS, t.emissive[p + 2] * ea * eS]; };
       else if (e2?.color) emissive = () => e2.color.map((x) => Math.min(255, lin8(x) * eS));
-      S.push({ sample, emissive, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
+      // X10 item 7: a decal plate shows only its glyphs (its texture alpha), as in the preview
+      const alpha = has && t.decal ? (w0, w1, w2) => data[at(idx, w0, w1, w2) + 3] : null;
+      S.push({ sample, emissive, alpha, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
     }
   }
   return S;
@@ -568,6 +616,8 @@ export function formOpsFor(api) {
         return { model: a.name, parts: L.map((c) => `${c.id}${c.cuts ? ` (${c.cuts} cut${c.cuts > 1 ? 's' : ''})` : ''}`), count: L.length, next: `form {name:"${a.name}", to_form:{part:"${L[0]?.id ?? '<id>'}", facets:160, as:"<mass id>"}} turns one into a form mass (cuts aimed at it are carried)` };
       }
       let form = clone(def?.blueprint?.form ?? null);
+      // X10: the masses as they were, to list only what this call changed (reply:"full" lists all)
+      const sig0 = form && a.form === undefined && !wantsFull(a) ? oldSignatures(form) : null;
       if (a.form !== undefined) form = clone(a.form);
       if (a.merge) {
         form = form ?? { points: {}, masses: [] };
@@ -589,7 +639,18 @@ export function formOpsFor(api) {
         if (a.remove.picks) form.picks = (form.picks || []).filter((p) => !a.remove.picks.includes(p.id));
       }
       let converted = null;
-      if (a.to_form) {
+      // X8: to_form {part:"<side path id>", style:"sculpt", as?, width?, crown?, chamfer?, facets?}: the drawn outline as a sculpted mass
+      if (a.to_form && a.to_form.style === 'sculpt') {
+        const tf = a.to_form, sp = sidePath(def, tf.part);
+        if (!sp) throw new Error(`to_form style:"sculpt" needs part = a blueprint side path id of "${a.name}" (side paths: ${(def?.blueprint?.views?.side?.paths || []).map((p) => p.id).filter(Boolean).slice(0, 16).join(', ') || 'none'})`);
+        const mid = massIdOf(tf.as ?? `${tf.part}_sculpt`);
+        const spec = { ...sp, ...Object.fromEntries(['width', 'crown', 'chamfer', 'facets', 'x', 'edge_highlight'].filter((k) => tf[k] !== undefined).map((k) => [k, tf[k]])) };
+        form = form ?? { points: {}, masses: [] };
+        form.masses = [...(form.masses || []).filter((m) => massIdOf(m.id) !== mid), { id: mid, sculpt: spec, ...(tf.material ? { material: tf.material } : {}) }];
+        let hid = 0;
+        if (tf.hide !== false) { const rk = resolveKeys(def, [String(tf.part)]); (def.parts || []).forEach((p, i) => { if (p && rk.parts.has(i)) { def.parts[i] = { ...p, hidden: true }; hid++; } }); }
+        converted = { mass: mid, style: 'sculpt', from_path: tf.part, outline_points: sp.outline.length, hid_source_parts: hid };
+      } else if (a.to_form) {
         if (!def) throw new Error(`to_form needs an existing model "${a.name}" with the part to convert`);
         const tf = a.to_form, parts = def.parts || [];
         // X6: a blueprint path id ("grip") names the part "bp:grip"; the cuts aimed at the part are carried into the mass
@@ -612,12 +673,16 @@ export function formOpsFor(api) {
         // the cutters go with their hidden target (a cutter aimed at a hidden part cannot build)
         if (tf.hide !== false) for (const i of [...sel.map(([, j]) => j), ...cutIdx]) parts[i] = { ...parts[i], hidden: true };
       }
+      // X8: sculpt:{path} copies that side path's outline, width and centre from the blueprint (the form keeps them)
+      if (form) for (const M of form.masses || []) if (M && M.sculpt && M.sculpt.path !== undefined && M.sculpt.outline === undefined) { const sp = sidePath(def, M.sculpt.path); if (sp) M.sculpt = { ...sp, ...M.sculpt, outline: sp.outline }; }
       if (!form) throw new Error(`model "${a.name}" has no form yet: form {name, form:{points:{id:[x,y,z]}, masses:[{id, faces:[[ids], ..]}]}} (art_help {topic:"3d", section:"form"})`);
       // cameras, picks
       const P0 = new Map(Object.entries(form.points || {}));
       const cams = solveCameras(this, form, P0);
       const picks = solvePicks(this, form, cams);
       for (const c of Object.values(cams)) if (c.fit && c.fit.points) for (const [k, v] of Object.entries(c.fit.points)) if (!P0.has(k)) picks.solved.set(k, v);   // X5: cue-lifted mirror pairs are points
+      // X8: facets traced on the reference through a fitted camera (stored on the mass, applied on every build)
+      const traceIn = a.trace ? storeTrace(this, form, cams, a.trace, picks.solved) : null;
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
@@ -632,6 +697,8 @@ export function formOpsFor(api) {
         if (drag) drawnIds.push({ moved: ed.pt, to: ed.to });
         form.edits.push(ed);
       }
+      // X7: skin details drawn through a fitted camera resolve to a plane on the mass (stored, so a model build needs no camera)
+      if ((form.masses || []).some((M) => M && Array.isArray(M.detail) && M.detail.some((d) => d && d.skin && typeof d.skin === 'object' && d.skin.cam !== undefined))) resolveSkinDrawings(form, buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) }), cams);
       const t0 = performance.now();
       const built = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
       const ctx = { tex: (r) => ({ key: String(r), width: 64, height: 64 }), surface: false };
@@ -655,6 +722,7 @@ export function formOpsFor(api) {
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles, ...(drawnIds.length ? { drawn: drawnIds } : {}),
         ...(converted ? { to_form: converted } : {}),
+        ...(traceIn ? { trace: { ...traceIn, ...(built.masses.find((m) => m.id === massIdOf(traceIn.mass))?.traced ?? {}) } } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
         ...(reclass ? { class: `${def.class ?? 'none'} -> ${fitClass} (the form is ${r4(formBig)} m across; update {name, class} sets another)` } : {}),
@@ -685,14 +753,47 @@ export function formOpsFor(api) {
         fs.writeFileSync(file, png);
         Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
+      // X8: what the fitted camera really sees of each mass, and what covers the rest
+      const seeThrough = (m) => ['glass', 'canopy', 'holo', 'wire'].includes(thinByDesign(m));
+      if (a.visible) {
+        const vv = a.visible === true ? {} : a.visible, name = vv.cam ?? Object.keys(cams)[0], c = cams[name];
+        if (!c) throw new Error(`visible needs cam: one of form.cameras (${Object.keys(cams).join(', ') || 'none'})`);
+        reply.visible = visibility(built, c.cam, name, { size: vv.size, seeThrough });
+      } else if (a.overlay && reply.overlay) {
+        const name = (a.overlay === true ? {} : a.overlay).cam ?? Object.keys(cams)[0];
+        reply.occlusion = visibilityLine(visibility(built, cams[name].cam, name, { size: 240, seeThrough }));
+      }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
       // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next
       const thinIds = new Set(built.masses.filter((m) => !m.hidden && thinByDesign(m)).map((m) => m.id));
       const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass) && !(thinIds.has(m.mass) && m.fix.every((x) => /^close the open edges/.test(x))));
+      compactFormReply(reply, a, built, sig0);
       reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },
   };
+}
+/** X10: per-mass signatures of a stored form as it builds now (a form that does not build: none). */
+function oldSignatures(form) {
+  try { return formSignatures(buildForm(clone(form), { allowEmpty: true, extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) : null })); } catch { return new Map(); }
+}
+/**
+ * X10 item 1: the short form reply. A call that did not re-send the whole form (patch, merge, edit, overlay), or a form
+ * of more than 24 masses, lists only the masses this call changed (and any with a problem) plus a summary of the rest;
+ * identical warnings are grouped once with the ids. reply:"full" keeps every mass.
+ */
+function compactFormReply(reply, a, built, sig0) {
+  const reps = reply.masses || [];
+  if (wantsFull(a) || (!sig0 && reps.length <= 24)) return;
+  const sig1 = formSignatures(built), list = new Set();
+  // a whole form of many masses sent again: the masses with a problem are listed, the rest summed
+  if (sig0) for (const [id, h] of sig1) if (sig0.get(id) !== h) list.add(id);
+  const c = compactMasses(reps, list, sig0 ? 'count' : 'group');
+  if (c.masses_rest && !sig0) c.masses_rest.note = 'built without a problem; reply:"full" lists every mass';
+  reply.masses = c.masses;
+  if (c.masses_rest) reply.masses_rest = c.masses_rest;
+  if (c.warnings_shared) reply.warnings_shared = c.warnings_shared;
+  if (sig0) { const gone = [...sig0.keys()].filter((id) => !sig1.has(id)); if (gone.length) reply.masses_removed = idList(gone); }
 }
 /** X5 item 1: the wear the full build really drew on each mass (faces per key, tile size) and what it could not draw. */
 function wearReply(reports) {

@@ -27,7 +27,19 @@
  * @property {number} contact Contact darkening under the model 0..1 (a soft dark pool, the ground AO).
  * @property {Marking[]} markings Painted markings ([] = none; null in the input = the kind's defaults).
  * @property {number} [seams] Seam contrast 0..1 (hangar_floor, pad; 1 = the seam colour, 0 = no seams).
- * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number }} [walls] Hangar walls.
+ * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number | Fixture[], panel?: number }} [walls] Hangar walls.
+ * @property {number} [insets] X11: floor panel insets 0..1 (a recessed inner panel on every floor panel).
+ * @property {number} [bolts] X11: bolts per floor panel side (0..8; 0 = the corner bolts only).
+ * @property {{ size: number[], facet: number, fold: number, seed: number, color: string, mesh?: { pos: number[], idx: number[], col?: number[], unit?: boolean } }} [cloth] X11: a cloth ground.
+ */
+/**
+ * @typedef {object} Fixture X11: a simple faceted kit piece on a hangar wall (never in the model's bounds).
+ * @property {'console' | 'pillar' | 'pipe_run' | 'light_strip' | 'panel' | 'vent' | 'door' | 'crate'} kind
+ * @property {string} wall Which wall (one of walls.sides).
+ * @property {number[]} at [u, y]: metres along the wall (0 = its middle, + to the right seen from the model) and height above the floor.
+ * @property {number[]} size [w, h, d] metres.
+ * @property {string} color @property {string} glow Emissive colour (light_strip, console screen, door light).
+ * @property {number} intensity Emissive strength (light_strip; 1 = default). @property {number} n Pipes (pipe_run) or slats (vent).
  */
 /**
  * @typedef {object} LightParams One extra light of a light rig.
@@ -60,10 +72,15 @@ export const SET_PRESETS = {
   pad: { color: '#25282c', seam: '#16181a', panel: 1, rough: 0.45, metal: 0, size: 0, shadow: true, contact: 0.5, markings: null },
   void: { color: '#000000', seam: '#000000', panel: 0, rough: 1, metal: 0, size: 0, shadow: false, contact: 0, markings: [] },
 };
-const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings', 'seams', 'walls'];
-const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2', 'text', 'h', 'rotate'];
-const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text'];
-const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures'];
+const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings', 'seams', 'walls', 'insets', 'bolts', 'cloth', 'floor'];
+const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2', 'text', 'h', 'rotate', 'cut', 'dash', 'gap', 'cell', 'style', 'loops', 'font', 'weight', 'marks', 'stripe', 'union'];
+const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text', 'poly', 'marks'];
+const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures', 'panel'];
+export const FIXTURE_KINDS = ['console', 'pillar', 'pipe_run', 'light_strip', 'panel', 'vent', 'door', 'crate'];
+const FIXTURE_FIELDS = ['kind', 'wall', 'at', 'size', 'color', 'glow', 'intensity', 'n'];
+/** X11: each fixture kind's default size [w, h, d] (m) and height of its bottom above the floor. */
+export const FIXTURE_SIZE = { console: [1.4, 1.1, 0.7, 0], pillar: [0.6, 0, 0.5, 0], pipe_run: [4, 0.5, 0.3, 2.2], light_strip: [2.4, 0.12, 0.1, 2.6], panel: [1.6, 1.8, 0.12, 0.6], vent: [1.2, 0.8, 0.15, 1.2], door: [2.4, 2.8, 0.3, 0], crate: [1.2, 1, 1, 0] };
+const CLOTH_FIELDS = ['size', 'facet', 'fold', 'seed', 'color', 'mesh'];
 const WALL_SIDES = ['back', 'left', 'right', 'front'];
 const LIGHT_KINDS = ['directional', 'point', 'spot', 'pool'];
 const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak', 'sun', 'strength', 'falloff'];
@@ -112,6 +129,15 @@ export function resolveSet(input) {
   if (o.contact !== undefined) p.contact = num('set.contact', o.contact, 0, 1);
   if (o.seams !== undefined) p.seams = num('set.seams (seam contrast)', o.seams, 0, 1);
   if (o.walls !== undefined && o.walls !== false) p.walls = resolveWalls(o.walls);
+  if (o.insets !== undefined) p.insets = num('set.insets (floor panel inset 0..1)', o.insets, 0, 1);
+  if (o.bolts !== undefined) p.bolts = Math.round(num('set.bolts (per floor panel side)', o.bolts, 0, 8));
+  if (o.cloth !== undefined && o.cloth !== false && o.cloth !== null) p.cloth = resolveCloth(o.cloth);
+  // X10: floor: "lowest" (the model's lowest point, the default), "y0" (world y = 0) or a height in metres
+  if (o.floor !== undefined && o.floor !== null) {
+    if (o.floor === 'y0') p.floor = 0;
+    else if (o.floor === 'lowest') p.floor = 'lowest';
+    else p.floor = num('set.floor (m; or "y0" | "lowest")', o.floor, -10000, 10000);
+  }
   if (o.shadow !== undefined) { if (typeof o.shadow !== 'boolean') throw new Error('set.shadow must be true or false (false = no floor shadow)'); p.shadow = o.shadow; }
   if (o.markings !== undefined) {
     if (o.markings === false) p.markings = [];
@@ -124,6 +150,22 @@ export function resolveSet(input) {
         known(w, m, MARK_FIELDS);
         if (!MARK_KINDS.includes(m.kind)) throw new Error(`${w}.kind must be one of ${MARK_KINDS.join(', ')}, got ${JSON.stringify(m.kind)}`);
         const out = /** @type {any} */ ({ kind: m.kind, w: m.w === undefined ? 0.12 : num(`${w}.w (m)`, m.w, 0.005, 20), color: m.color === undefined ? '#c9a640' : hex(`${w}.color`, m.color) });
+        // X11: corner cuts (box, pad), dashes (line, box), stepped edges (any kind: style "stepped" + cell m)
+        if (m.cut !== undefined) out.cut = num(`${w}.cut (m, corner cut)`, m.cut, 0, 500);
+        if (m.dash !== undefined) { out.dash = num(`${w}.dash (m)`, m.dash, 0.01, 500); out.gap = m.gap === undefined ? out.dash : num(`${w}.gap (m)`, m.gap, 0, 500); }
+        if (m.style !== undefined && m.style !== 'stepped' && m.style !== 'smooth') throw new Error(`${w}.style must be "stepped" (with cell, m) or "smooth"`);
+        if (m.style === 'stepped' || m.cell !== undefined) { if (m.cell === undefined) throw new Error(`${w}: style "stepped" needs cell (the step size, m, e.g. 0.05)`); out.cell = num(`${w}.cell (m)`, m.cell, 0.002, 50); }
+        if (m.kind === 'poly') {   // filled outlines [[x, z], ..] (a union), hazard stripes when color2 is given
+          if (!Array.isArray(m.loops) || !m.loops.length || m.loops.length > 4000 || m.loops.some((/** @type {any} */ L) => !Array.isArray(L) || L.length < 3 || L.some((/** @type {any} */ q) => !Array.isArray(q) || q.length !== 2 || !q.every(Number.isFinite)))) throw new Error(`${w}.loops must be 1..4000 outlines of 3+ points [[x, z], ..] (metres)`);
+          out.loops = m.loops.map((/** @type {number[][]} */ L) => L.map((q) => [q[0], q[1]]));
+          if (m.union !== undefined) out.union = !!m.union;   // true = every outline filled on its own (letters); else even-odd (holes)
+          if (m.color2 !== undefined) { out.color2 = hex(`${w}.color2`, m.color2); out.stripe = m.stripe === undefined ? 0.2 : num(`${w}.stripe (m)`, m.stripe, 0.005, 50); }
+          return out;
+        }
+        if (m.kind === 'marks') {  // X4 / X11 marks in [x, z] (text, badges, stamps..): the preview turns them into poly markings
+          if (!Array.isArray(m.marks)) throw new Error(`${w}.marks must be a list of marks (art_help 3d section blueprint: MARKS)`);
+          out.marks = m.marks; return out;
+        }
         if (m.kind === 'line') { out.from = vec(`${w}.from`, m.from, 2); out.to = vec(`${w}.to`, m.to, 2); }
         else { out.at = m.at === undefined ? [0, 0] : vec(`${w}.at`, m.at, 2); }
         // X3: pad = a filled rectangle (size) or disc (r), outlined in color2 when given; hazard = stripe; text = painted
@@ -137,6 +179,8 @@ export function resolveSet(input) {
           if (typeof m.text !== 'string' || !m.text.length || m.text.length > 40) throw new Error(`${w}.text must be 1..40 characters, like "BAY 04"`);
           out.text = m.text; out.h = m.h === undefined ? 0.6 : num(`${w}.h (m, letter height)`, m.h, 0.02, 50);
           out.rotate = m.rotate === undefined ? 0 : num(`${w}.rotate (deg)`, m.rotate, -360, 360);
+          if (m.font !== undefined) { if (m.font !== 'stroke' && m.font !== 'sans' && m.font !== 'sans_stencil') throw new Error(`${w}.font must be "stroke", "sans" or "sans_stencil"`); out.font = m.font; }
+          if (m.weight !== undefined) out.weight = num(`${w}.weight`, m.weight, 0, 1);
           if (m.w === undefined) out.w = +(out.h * 0.14).toFixed(4);
         }
         return out;
@@ -156,7 +200,43 @@ function resolveWalls(v) {
   known('set.walls', o, WALL_FIELDS);
   const sides = o.sides === undefined ? ['back', 'left', 'right'] : o.sides;
   if (!Array.isArray(sides) || !sides.length || sides.some((x) => !WALL_SIDES.includes(x))) throw new Error(`set.walls.sides must list ${WALL_SIDES.join(', ')}`);
-  return { sides: [...new Set(sides)], distance: o.distance === undefined ? 0 : num('set.walls.distance (m)', o.distance, 0, 2000), height: o.height === undefined ? 0 : num('set.walls.height (m)', o.height, 0, 500), color: o.color === undefined ? '#24272b' : hex('set.walls.color', o.color), fixtures: o.fixtures === undefined ? 3 : num('set.walls.fixtures', o.fixtures, 0, 8) };
+  const out = /** @type {any} */ ({ sides: [...new Set(sides)], distance: o.distance === undefined ? 0 : num('set.walls.distance (m)', o.distance, 0, 2000), height: o.height === undefined ? 0 : num('set.walls.height (m)', o.height, 0, 500), color: o.color === undefined ? '#24272b' : hex('set.walls.color', o.color), fixtures: o.fixtures === undefined ? 3 : Array.isArray(o.fixtures) ? resolveFixtures(o.fixtures, sides) : num('set.walls.fixtures', o.fixtures, 0, 8) });
+  if (o.panel !== undefined) out.panel = num('set.walls.panel (m, wall panel width)', o.panel, 0.2, 50);
+  return out;
+}
+/** X11: wall fixtures [{kind, wall, at:[u, y] | u, size?:[w, h, d], color?, glow?, intensity?, n?}]. @param {any[]} list @param {string[]} sides */
+function resolveFixtures(list, sides) {
+  if (list.length > 64) throw new Error(`set.walls.fixtures takes at most 64 fixtures, got ${list.length}`);
+  return list.map((f, i) => {
+    const w = `set.walls.fixtures[${i}]`;
+    if (!isObj(f)) throw new Error(`${w} must be {kind:"${FIXTURE_KINDS.join('"|"')}", wall, at:[u, y], size?:[w, h, d]}`);
+    known(w, f, FIXTURE_FIELDS);
+    if (!FIXTURE_KINDS.includes(f.kind)) throw new Error(`${w}.kind must be one of ${FIXTURE_KINDS.join(', ')}, got ${JSON.stringify(f.kind)}`);
+    const wall = f.wall ?? sides[0];
+    if (!sides.includes(wall)) throw new Error(`${w}.wall must be one of the walls' sides (${sides.join(', ')}), got ${JSON.stringify(f.wall)}`);
+    const d = FIXTURE_SIZE[/** @type {'console'} */ (f.kind)];
+    const at = typeof f.at === 'number' ? [f.at, d[3]] : f.at === undefined ? [0, d[3]] : (() => { if (!Array.isArray(f.at) || f.at.length !== 2 || !f.at.every(Number.isFinite)) throw new Error(`${w}.at must be [u, y] (m along the wall from its middle, height above the floor) or u`); return f.at.slice(); })();
+    const size = f.size === undefined ? d.slice(0, 3) : vec(`${w}.size [w, h, d]`, f.size, 3);
+    if (size.some((/** @type {number} */ x) => x < 0 || x > 500)) throw new Error(`${w}.size must be 0..500 m each (h 0 = full wall height for a pillar)`);
+    const out = /** @type {any} */ ({ kind: f.kind, wall, at, size });
+    if (f.color !== undefined) out.color = hex(`${w}.color`, f.color);
+    if (f.glow !== undefined) out.glow = hex(`${w}.glow`, f.glow);
+    if (f.intensity !== undefined) out.intensity = num(`${w}.intensity`, f.intensity, 0, 10);
+    if (f.n !== undefined) out.n = Math.round(num(`${w}.n`, f.n, 1, 40));
+    return out;
+  });
+}
+/** X11: a cloth ground {size:[w, d] m (0 = fitted), facet, fold, seed, color}; mesh = filled by the preview. @param {unknown} v */
+function resolveCloth(v) {
+  const o = v === true ? {} : isObj(v) ? /** @type {Record<string, any>} */ (v) : null;
+  if (!o) throw new Error('set.cloth must be true or {size:[w, d], facet, fold, seed, color} (metres)');
+  known('set.cloth', o, CLOTH_FIELDS);
+  const out = /** @type {any} */ ({ size: o.size === undefined ? [0, 0] : vec('set.cloth.size [w, d]', o.size, 2), facet: o.facet === undefined ? 0 : num('set.cloth.facet (m)', o.facet, 0.01, 50), fold: o.fold === undefined ? -1 : num('set.cloth.fold (m)', o.fold, 0, 5), seed: o.seed === undefined ? 1 : num('set.cloth.seed', o.seed, 0, 1e9), color: o.color === undefined ? '#5a4a3c' : hex('set.cloth.color', o.color) });
+  if (o.mesh !== undefined) {
+    if (!isObj(o.mesh) || !Array.isArray(o.mesh.pos) || !Array.isArray(o.mesh.idx) || o.mesh.pos.length > 3 * 20000) throw new Error('set.cloth.mesh must be {pos, idx} (filled by the preview)');
+    out.mesh = { pos: o.mesh.pos, idx: o.mesh.idx, ...(Array.isArray(o.mesh.col) ? { col: o.mesh.col } : {}), ...(o.mesh.unit ? { unit: true } : {}) };
+  }
+  return out;
 }
 
 /** Direction toward azimuth / elevation (deg) as a unit [x, y, z]. @param {number} az @param {number} el */

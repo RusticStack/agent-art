@@ -16,6 +16,7 @@ import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
 import { stepLoops, marksToShapes } from './marks.js';
+import { vfontWidth, VFONTS } from './vfont.js';
 import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive, satinFields } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
@@ -375,6 +376,12 @@ function revolveOf(p, view, mats) {
   return part;
 }
 /** W3d: the colour a cut leaves on the walls and floor it opens: the cut part's own, darker when its material has cavity wear. */
+/** X7: a staged recess floor in the part's own material, its colour darkened by tone 0..1 (x 1 - 0.8 tone). */
+function darkFloor(q, mats, tone) {
+  const f = materialFields(q.material, mats), k = 1 - 0.8 * tone;
+  if (typeof f.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(f.color)) return f;
+  return { ...f, color: '#' + [1, 3, 5].map((i) => Math.round(parseInt(f.color.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('') };
+}
 function cutTone(q, mats) {
   const f = materialFields(q.material, mats);
   if (f.glass || f.material?.emissive) return {};
@@ -508,15 +515,16 @@ function stagedCutters(p, view, id, mats) {
   const M = MAP[view], base = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, t = p.depth[1] - p.depth[0];
   const faces = [p.depth[1]];
   if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
-  const out = [], S = stageLoops(base, p.staged);
+  const out = [], S = stageLoops(base, p.staged, t);
   for (const [fi, f] of faces.entries()) {
     const s = fi === 0 && !p.mirror ? 1 : f >= 0 ? 1 : -1; // X2: the depth[1] face looks toward +depth whatever its sign
     S.forEach(({ loop, depth }, k) => {
       const through = depth >= t - 1e-9, dd = through ? t + 0.004 : depth;
       out.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: loop.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_stage${k}`, ...cutTone(p, mats) });
-      if (k === S.length - 1 && !through && p.staged.material) {
+      // X7: tone = the floor in a darker shade of the part's own colour (the stages read at viewing distance)
+      if (k === S.length - 1 && !through && (p.staged.material || p.staged.tone)) {
         const fl = insetLoop(loop, 0.0002);
-        if (fl) out.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_stage_floor${s > 0 ? '' : '_b'}`, ...materialFields(p.staged.material, mats), ...(p.group ? { parent: p.group } : {}) });
+        if (fl) out.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_stage_floor${s > 0 ? '' : '_b'}`, ...(p.staged.material ? materialFields(p.staged.material, mats) : darkFloor(p, mats, p.staged.tone)), ...(p.group ? { parent: p.group } : {}) });
       }
     });
   }
@@ -776,7 +784,7 @@ export function lineParts(N, view, o = {}) {
       const f = F.f, s = F.s ?? (f >= 0 ? 1 : -1);
       // X4: marks (path coordinates, metres) and, when stepped, the text as block letters on the same cell grid
       const mk = [...(p.deco.marks ?? [])];
-      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
+      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, VFONTS.includes(p.deco.font) ? (along * 0.92) / Math.max(0.3, vfontWidth(p.deco.text, {})) : ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: VFONTS.includes(p.deco.font) ? p.deco.font : p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
       const ms = mk.length ? marksToShapes(mk, [u0, v0, u1, v1], { style: p.deco.style, cell: p.deco.cell, flip: s !== READ ? 'u' : false }, `path "${p.id}" marks`).shapes : [];
       const text = p.deco.text && !stepped ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [];
       const ctr = M.pt(c), at = M.at(f + s * dlift);

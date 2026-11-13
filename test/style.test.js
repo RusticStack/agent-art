@@ -1081,6 +1081,15 @@ test('registry discovery: every model op, its args and its definition reads are 
   for (const op of ops) assert.ok(TWINS[op] || NO_TWIN[op], `op ${op}: add a TWINS case (test/style.test.js) or a NO_TWIN reason`);
 });
 function modelDefs() { return new Map(); } // the fake op's loader (never called; the scan reads its source)
+test('registry discovery: words in a message or a comment are not calls (INT7: "is stored (form ..)" in an X8 error made fx / planet ops look like model loaders)', () => {
+  const ops = {
+    text_only(a) { if (!a) throw new Error(`the path is stored (form {name}); models (${a}) and modelDefs (x) are words here`); return 'getModel (not a call)'; }, // models(a) in a comment
+    real_call(a) { const d = modelDefs(this).get(`${a.name}`); return d; },
+    in_template(a) { return `${modelDefs(this).get(a.name) ? 'y' : 'n'}`; },
+    after_regex(a) { const r = /["'`]/g; return String(a).replace(r, '') + modelDefs(this).size; },
+  };
+  assert.deepEqual(modelOpNames(ops), ['after_regex', 'in_template', 'real_call']);
+});
 
 for (const [op, run] of Object.entries(TWINS)) {
   test(`twin ${op}: pixel N px = smooth N/32 m (geometry, transforms, material lengths, reply numbers); smooth geometry independent of density`, () => {

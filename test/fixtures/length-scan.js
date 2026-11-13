@@ -273,13 +273,55 @@ export function scanParts(fns, tables, kind) {
 const LOADER = /(?<![\w$])(?<!(?:^|[^.])\.)(?:getModel|modelDefs|models|fpDef|expandDef|unitDef)\s*\(|\.models\??\.get\(|\bthis\.models\(\)/;
 const SKIP_CALLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'Number', 'String', 'Boolean', 'Array', 'Object', 'Math', 'JSON', 'Error', 'Set', 'Map', 'require']);
 const CALL_RE = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)\s*\(/g;
-const callees = (src) => { const out = new Set(); let m; const re = new RegExp(CALL_RE); while ((m = re.exec(src.body))) if (!SKIP_CALLS.has(m[1])) out.add(m[1]); return out; };
+/**
+ * The code of a body with comment and string text blanked (template `${..}` expressions kept), so words in a
+ * message or a comment ("is stored (form ..)", "the surface (128 grey)") are not read as calls or loader hits.
+ */
+const CODE = new Map();
+function codeOnly(body) {
+  let out = CODE.get(body);
+  if (out !== undefined) return out;
+  const s = body, n = s.length, o = [];
+  const stack = []; // open template literals: the brace depth of their current ${ expression
+  let depth = 0, prev = '';
+  const blank = (a, b) => { for (let k = a; k < b; k++) o.push(s[k] === '\n' ? '\n' : ' '); };
+  const tmpl = (i) => { // template text from i (after ` or }) to its end or the next ${; returns the next index
+    let j = i;
+    for (; j < n; j++) {
+      if (s[j] === '\\') { j++; continue; }
+      if (s[j] === '`') { blank(i, j); o.push('`'); stack.pop(); return j + 1; }
+      if (s[j] === '$' && s[j + 1] === '{') { blank(i, j); o.push('${'); depth++; return j + 2; }
+    }
+    blank(i, n); return n;
+  };
+  for (let i = 0; i < n;) {
+    const c = s[i];
+    if (c === '/' && s[i + 1] === '/') { const e = s.indexOf('\n', i); const j = e < 0 ? n : e; blank(i, j); i = j; continue; }
+    if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); const j = e < 0 ? n : e + 2; blank(i, j); i = j; continue; }
+    if (c === "'" || c === '"') { let j = i + 1; for (; j < n && s[j] !== c && s[j] !== '\n'; j++) if (s[j] === '\\') j++; o.push(c); blank(i + 1, j); if (j < n) o.push(s[j]); i = j + 1; prev = c; continue; }
+    if (c === '`') { o.push('`'); stack.push(depth); i = tmpl(i + 1); prev = '`'; continue; }
+    if (c === '/' && (prev === '' || '(,=:[!&|?{};+-*%<>~^'.includes(prev))) { // a regex literal
+      let j = i + 1, cls = false;
+      for (; j < n && s[j] !== '\n'; j++) { if (s[j] === '\\') { j++; continue; } if (s[j] === '[') cls = true; else if (s[j] === ']') cls = false; else if (s[j] === '/' && !cls) break; }
+      o.push('/'); blank(i + 1, j); if (j < n && s[j] === '/') o.push('/'); i = j + 1; prev = 'r'; continue;
+    }
+    if (c === '{') depth++;
+    if (c === '}') { if (stack.length && depth === stack[stack.length - 1] + 1) { depth--; o.push('}'); i = tmpl(i + 1); prev = '`'; continue; } depth--; }
+    o.push(c);
+    if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? 'w' : c;
+    i++;
+  }
+  out = o.join('');
+  CODE.set(body, out);
+  return out;
+}
+const callees = (src) => { const out = new Set(); let m; const re = new RegExp(CALL_RE); const code = codeOnly(src.body); while ((m = re.exec(code))) if (!SKIP_CALLS.has(m[1])) out.add(m[1]); return out; };
 /** Set of "file:name" of every indexed function that reaches the model store (fixpoint). */
 function loaderSet() {
   if (GRAPH) return GRAPH;
   const all = [];
   for (const [name, defs] of index()) for (const d of defs) all.push({ id: `${d.file}:${name}`, d });
-  const hits = new Set(all.filter((x) => LOADER.test(x.d.body)).map((x) => x.id));
+  const hits = new Set(all.filter((x) => LOADER.test(codeOnly(x.d.body))).map((x) => x.id));
   const edges = all.map((x) => ({ id: x.id, to: [...callees(x.d)].map((n) => namedFn(n, x.d.file)).filter(Boolean).map((h) => `${h.file}:${h.name}`) }));
   for (let changed = true; changed;) { changed = false; for (const e of edges) if (!hits.has(e.id) && e.to.some((t) => hits.has(t))) { hits.add(e.id); changed = true; } }
   GRAPH = hits;
@@ -287,7 +329,7 @@ function loaderSet() {
 }
 /** Does fn (or anything it calls, to a fixpoint) load a stored model definition? */
 export function loadsModel(src) {
-  if (LOADER.test(src.body)) return true;
+  if (LOADER.test(codeOnly(src.body))) return true;
   const L = loaderSet();
   for (const n of callees(src)) {
     const h = namedFn(n, src.file);

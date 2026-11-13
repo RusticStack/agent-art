@@ -46,7 +46,13 @@ export function packImages(items, { cell, columns, labels = true, padding = 6, c
   const boxH = cell ?? Math.max(...items.map((i) => i.img.height));
   const lines = labels ? Math.max(...items.map((i) => (i.sub ? 2 : i.label ? 1 : 0))) : 0;
   const { W, H, cols, cellW, cellH, labelH, fits } = packSize(items.length, boxW, boxH, { columns, labels, lines, padding });
-  if (!fits) throw new Error(`Sheet would be ${W}x${H}; lower scale/cell or use limit/offset paging`);
+  if (!fits) {
+    // X7: say the cell size that fits (a turntable / sheet size is per cell, not the whole sheet)
+    let f = Math.sqrt(MAX_PIXELS / (W * H)), k = 0;
+    while (k++ < 200 && !packSize(items.length, Math.max(1, Math.floor(boxW * f)), Math.max(1, Math.floor(boxH * f)), { columns, labels, lines, padding }).fits) f *= 0.98;
+    const fw = Math.max(1, Math.floor(boxW * f)), fh = Math.max(1, Math.floor(boxH * f));
+    throw new Error(`Sheet would be ${W}x${H} (${items.length} cells of ${boxW}x${boxH} px in ${cols} columns; the limit is ${MAX_PIXELS} px); cells of ${fw}x${fh} px fit (size ${Math.max(fw, fh)} or less: size is per cell); lower scale/cell or use limit/offset paging`);
+  }
   const out = new Uint8ClampedArray(W * H * 4);
   for (let i = 0; i < out.length; i += 4) out.set([32, 35, 42, 255], i);
   const put = (x, y, c) => {

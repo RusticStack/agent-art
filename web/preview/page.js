@@ -22,6 +22,7 @@ import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
 import { createGlowLights } from '@rusticstack/agent-art-three/glow';
 import { applyBroadSoftbox } from '@rusticstack/agent-art-three/broadbox';
+import { glareGuard } from './glare.js';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
 const HOLO_T = 1.3, LEAF_T = 7;
@@ -455,6 +456,15 @@ async function renderEnv(job) {
             place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000, reach) } : cam, W, H);
             if (vista) vista.group.visible = persp;
             set?.show(persp);   // the set is a perspective backdrop: orthographic views stay transparent
+            // X7: a wall between the camera and the model (a turntable swung behind it) is hidden for that view
+            if (set && persp) {
+              const mc = box.getCenter(new Vector3());
+              set.group.traverse((/** @type {any} */ o) => {
+                if (!/^set_wall_/.test(o.name) || !o.children[0]) return;
+                const p = o.children[0].getWorldPosition(new Vector3()), inward = new Vector3(mc.x - p.x, 0, mc.z - p.z);
+                o.visible = new Vector3(cam.pos[0] - p.x, 0, cam.pos[2] - p.z).dot(inward) > 0;
+              });
+            }
             const sky = persp && !job.backdrop;   // X1: background given: no sky, the shot stays transparent there
             env.apply(scene, r, camera, { sky, cloudSea: sky });
             scene.fog = persp ? env.fog : null;
@@ -477,7 +487,9 @@ async function renderEnv(job) {
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
             const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
-            out[i] = { rgba: b64(px), drawn };
+            // X11: the highlight guard (shots with extra lights): meshes whose pixels clip to white, and the light behind it
+            const glare = rig && persp ? glareGuard(r, scene, camera, W, H, roots, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : []), rig.group], px, rig) : [];
+            out[i] = { rgba: b64(px), drawn, ...(glare.length ? { glare } : {}) };
           }
           infos[env.params.name] = env.info();
         } finally {

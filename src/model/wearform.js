@@ -185,7 +185,7 @@ export function classifyFaces(mesh, { crease = 20 } = {}) {
   return F.map((r) => {
     let kind = null;
     const nbW = r.nb.length ? Math.max(...r.nb.map((y) => y.width)) : 0; // narrow next to the faces it separates
-    if (r.convex / (r.per || 1) > 0.45 && r.width < 0.4 * nbW) kind = 'edge';
+    if (r.f.wkind === 'edge' || (r.convex / (r.per || 1) > 0.45 && r.width < 0.4 * nbW)) kind = 'edge';   // INT7: a face its builder marks as an edge band (sculpt crown steps)
     else if (r.concave / (r.per || 1) > 0.2) kind = 'cavity';
     else if (Math.abs(r.n[1]) < 0.5) kind = 'wall';
     return { g: r.g, f: r.f, kind, cav: r.cav, width: r.width, convexR: r.convex / (r.per || 1), concaveR: r.concave / (r.per || 1) };

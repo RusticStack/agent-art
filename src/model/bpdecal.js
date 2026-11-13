@@ -6,6 +6,7 @@
 //   the albedo and roughness of the faces, and worn (lighter, more metallic) bevel faces where edges catch
 //   light. Deterministic (seeded).
 import { Mesh } from './mesh.js';
+import { vfontLoops, vfontWidth, VFONTS } from './vfont.js';
 import { hash3 } from '../util.js';
 import { blockLoops, iconShapes, screenGraphics } from './formdecal.js';
 
@@ -120,7 +121,17 @@ export function decalRaster(W, H, shapes = [], text = []) {
       over(data, cov, hexRGB(t.color));
       continue;
     }
-    if (t.font !== undefined && t.font !== 'stroke') throw new Error(`decal text font must be "stroke" (thin, default), "block" (bold) or "stencil" (bold with bridges); got ${JSON.stringify(t.font)}`);
+    if (VFONTS.includes(t.font)) { // X11: heavy smooth vector letters fitted to the box (size = cap height share, weight 0..1)
+      const [u0, v0, u1, v1] = t.box, bw = (u1 - u0) * W, bh = (v1 - v0) * H, rot = ((t.rot ?? 0) % 360 + 360) % 360, vert = rot === 90 || rot === 270;
+      const along = vert ? bh : bw, across = vert ? bw : bh, tw = vfontWidth(t.s, t);
+      if (!tw) continue;
+      const k = Math.min(across * (t.size ?? 0.8), (along * 0.96) / tw), cx = (u0 + u1) / 2 * W, cy = (2 - v0 - v1) / 2 * H, a = (rot * Math.PI) / 180;
+      const cov = new Float32Array(W * H);
+      for (const L of vfontLoops(t.s, { ...t, stencil: t.font === 'sans_stencil' })) coverLoops(cov, W, H, [L.map(([x, y]) => { const lx = (t.flip ? -x : x) * k, ly = y * k; return [cx + lx * Math.cos(a) - ly * Math.sin(a), cy - (lx * Math.sin(a) + ly * Math.cos(a))]; })]);
+      over(data, cov, hexRGB(t.color));
+      continue;
+    }
+    if (t.font !== undefined && t.font !== 'stroke') throw new Error(`decal text font must be "stroke" (thin, default), "block" (bold), "stencil" (bold with bridges), "sans" or "sans_stencil" (heavy smooth vector letters); got ${JSON.stringify(t.font)}`);
     const { strokes, w } = textStrokes(t.s);
     if (!strokes.length) continue;
     const [u0, v0, u1, v1] = t.box, bw = (u1 - u0) * W, bh = (v1 - v0) * H;

@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS, modelTris } from './blueprintops.js';
+import { MERGE_POLICY } from './model/matmerge.js';
 import { aimLights } from './preview3/aimlight.js';
 import { receiverPlane } from './preview3/lightground.js';
 import { groundlessBounds } from './model/mesh.js';
@@ -58,6 +59,8 @@ import { projectStyleOps } from './projectreview.js';
 import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMetres, setToInternal, argsToInternal, partsOffsets, sizeWarning, lengthWarning, isInternal, metresReply, scaleLengths, UNITS_PER_METRE, unitsPerMetre } from './model/style.js';
 import { previewRenderer, withLook } from './preview3/options.js';
 import { withFxPreview, withFxTime } from './fx3d/preview.js';
+import { presentationOnUpdate, isListPatch, patchList } from './model/prespatch.js';
+import { wantsFull, capList } from './model/replycompact.js';
 import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
@@ -422,6 +425,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
+    ...(built.materialMerge ? { material_merge: `${built.materialMerge.before} -> ${built.materialMerge.after} materials: ${built.materialMerge.merged.reduce((n, m) => n + m.from.length, 0)} look-alike wear variants merged into ${built.materialMerge.merged.length} (${MERGE_POLICY}; merge_materials:false keeps them)`, material_merged: built.materialMerge.merged.slice(0, 12).map((m) => `${m.into} <- ${m.from.join(', ')}`) } : {}),
     ...(smooth && wearReport(stored) ? { wear: wearReport(stored) } : {}), // X1: the wear each blueprint material asks for and where it went
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
@@ -698,7 +702,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
@@ -741,7 +745,8 @@ function applyPatch(def, a) {
     if (!parts[i]) throw new Error(`set: no part ${i} (have 0..${parts.length - 1})`);
     if (patch === null) { parts[i] = null; continue; }
     const p = { ...parts[i] };
-    for (const [f, v] of Object.entries(patch)) if (v === null) delete p[f]; else p[f] = v;
+    // X10 item 2: a list field (a cloth's marks, a part's decals) patched by an object keyed by item id or index merges those items
+    for (const [f, v] of Object.entries(patch)) if (v === null) delete p[f]; else if (isListPatch(p[f], v)) p[f] = patchList(p[f], v, `set.${k}.${f}`); else p[f] = v;
     parts[i] = p;
   }
   if (a.remove) for (const i of [...a.remove].map((k) => partIndex(parts, k, 'remove')).sort((x, y) => y - x)) { if (!parts[i]) throw new Error(`remove: no part ${i}`); parts.splice(i, 1); }
@@ -853,7 +858,7 @@ function placeCritiqueRun(engine, def, a = {}) {
   }
   return placePage(res, def, upm, a.offset);
 }
-const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source']);
+const UPDATE_KEYS = new Set([...MODEL_KEYS, 'name', 'action', 'parts', 'set', 'add', 'remove', 'undo', 'overwrite', 'unwrap', 'template', 'source', 'reply']);
 
 /** create {template}: the template's parts/sockets/poses/clips, then the caller's overrides. */
 function fromTemplate(a) {
@@ -992,6 +997,9 @@ export const MODEL_OPS = {
       saveModel(this, back, source, 'model undo');
       return { model: back.name, undone: true, history_left: h.left, ...partsBrief(s, back.name) };
     }
+    // X10 item 2: presentation {patch} merges into the stored one; every presentation is checked here, not at preview
+    const pp = presentationOnUpdate(a0, models(this).get(a0.name));
+    a0 = pp.a;
     const a = withUnwrap(a0, false, models(this).get(a0.name));
     const def = storedModel(this, a.name, 'update');
     // scenes: an unknown update field is an error (a typo would otherwise do nothing)
@@ -1021,7 +1029,10 @@ export const MODEL_OPS = {
     const ps = styleLine(this, next, s.triangles);
     if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
     const pv = variantsReply(next, built);
-    return { model: next.name, ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
+    // X10 item 10: a scene of many placed models listed 60+ material keys on every update; reply:"full" lists them all
+    const pb = partsBrief(s, next.name);
+    if (Array.isArray(pb.materials) && pb.materials.length > 24 && !wantsFull(a0)) pb.materials = capList(pb.materials, 24, 'materials');
+    return { model: next.name, ...(pp.changed ? { presentation_patched: pp.changed } : {}), ...pb, ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
@@ -1480,10 +1491,24 @@ function turntableViews(engine, a, n) {
     const look = (Array.isArray(cam.look) ? cam.look : [0, 0, 0]).map(Number), pos = cam.pos.map(Number);
     const rot = (p, deg, about) => { const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t), x = p[0] - about[0], z = p[2] - about[2]; return [about[0] + x * c + z * s, p[1], about[2] - x * s + z * c]; };
     const { fit: _f, image: _i, size: _s, label: _l, ...rest } = cam;
-    return yaws.map((y) => ({ ...rest, pos: rot(pos, y, look).map((x) => +x.toFixed(5)), look, ...(Array.isArray(cam.up) ? { up: rot(cam.up.map(Number), y, [0, 0, 0]).map((x) => +x.toFixed(5)) } : {}), label: `${y} deg` }));
+    // X7: swing round the model's centre (the fitted camera's look point can sit far off the model: the orbit then left
+    // the model out of frame); camera and look point turn together, so 0 deg is the camera itself
+    const piv = modelPivot(engine, a) ?? look;
+    return yaws.map((y) => ({ ...rest, pos: rot(pos, y, piv).map((x) => +x.toFixed(5)), look: rot(look, y, piv).map((x) => +x.toFixed(5)),...(Array.isArray(cam.up) ? { up: rot(cam.up.map(Number), y, [0, 0, 0]).map((x) => +x.toFixed(5)) } : {}), label: `${y} deg` }));
   }
   const present = (a.set !== undefined && a.set !== null && a.set !== false) || (a.look !== undefined && a.look !== null) || (a.env !== undefined && a.env !== null);
   return yaws.map((y) => ({ yaw: y, pitch: 20, ...(present ? { perspective: true, fov: 30 } : {}), label: `${y} deg` }));
+}
+/** X7: the centre of the model's bounds without ground parts (the caller's units: metres on a smooth model), or null. */
+function modelPivot(engine, a) {
+  try {
+    const def = models(engine).get(a.name);
+    if (!def) return null;
+    const { mesh } = build(engine, def);
+    const b = groundlessBounds(mesh) ?? mesh.bounds();
+    const c = b.min.map((v, i) => (v + b.max[i]) / 2);
+    return isSmooth(def) ? c.map((v) => toMetres(def, v)) : c;
+  } catch { return null; }
 }
 /** INT5: a turntable round a fitted camera keeps the camera's image size (like a single {fit} view). */
 function turntableSize(engine, a) {
