@@ -951,14 +951,14 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only'] }, // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
+  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only', 'reply'] }, // X10: reply = "full" // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored', 'reply'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
   model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults
-  model_update: { self: ['unwrap'], not: ['undo', 'redo'] }, // undo: steps (scene history); redo: refused with a note
+  model_update: { self: ['unwrap'], stored: ['presentation'], not: ['undo', 'redo', 'reply'] }, // X10: presentation {patch} merged then stored (metres like the stored presentation); reply = "full" // undo: steps (scene history); redo: refused with a note
   // interior: cell / deck_h / margin / floor_y / window_gap converted in kitops.js (SETTING_LENGTHS
   // generate.interior); mining_colony / market write pixel models (refused with style "smooth")
   model_generate: { not: ['style', 'class', 'texel_density'], self: ['hull', 'ship', 'merge', 'windows', 'textures', 'height', 'length', 'width', 'street', 'platforms', 'bridges', 'zones'] },
