@@ -13,6 +13,10 @@
 // outside of the asset is judged. A PART is sharp when the sharp share of its own exposed hard-edge
 // length is over the class limit: other parts never dilute it. Boundary (open) edges are counted
 // separately (open_mesh reports them).
+// Foliage (Z3, limit P5): an edge between two faces of a leaf or flower material (the plant ramps of hedges, shrubs,
+// crowns, flower beds, grass; not trunks, kerbs, pots or soil) is a fold of a leafy mass, not a machined corner that
+// lacks a bevel. The faceted crown is the look; it is counted (metrics foliage_len) and not judged. The kerb of a bed,
+// a pot and a trunk are still judged like any hard part.
 import { NON_SOLID } from '../context.js';
 import { triNormal } from '../../../meshkit.js';
 import { bevelFix, bevelFor, setFix, advice, cand, setCmd } from '../fixes.js';
@@ -30,6 +34,8 @@ const COS_TURN = Math.cos(BEVEL_TURN / DEG);
 export const SHARP_VIEW = 0.25;
 /** Score weight of a sharp part at full size (times its size share, at least 0.2). */
 const SHARP_WEIGHT = { error: 10, warning: 5 };
+/** Plant material roles that are hard things, judged like any part (the rest is foliage). */
+const HARD_PLANT = new Set(['trunk', 'kerb', 'pot', 'soil']);
 
 export default {
   id: 'sharp_edges',
@@ -70,7 +76,8 @@ export default {
       return true;
     };
     const per = new Map();
-    let silhouette = 0, hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0, concave = 0;
+    let silhouette = 0, hard = 0, sharp = 0, bevelled = 0, hidden = 0, boundary = 0, nHard = 0, nSharp = 0, kitHard = 0, kitSharp = 0, concave = 0, foliage = 0;
+    const leafy = (t) => { const p = S.groups[S.G[t]]?.tex?.plant; return !!p && !HARD_PLANT.has(p); };
     const kitEdges = new Map();
     let truncated = 0, ne = 0;
     const E = ctx.edges();
@@ -83,6 +90,7 @@ export default {
       if (e.ts.length !== 2) continue;
       const [t1, t2] = e.ts, n1 = unit(t1), n2 = unit(t2), c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
       if (c >= cosC) continue;
+      if (leafy(t1) && leafy(t2)) { foliage += L; continue; }
       // smooth shaded (facets of a round part, P1.2 bevel strips, a P1.1 soft edge): softened for shading.
       // A corner sharper than BEVEL_TURN with shading-only softening (no strip) still shows on the
       // silhouette: it stays judged (review 6, P1.1)
@@ -134,7 +142,7 @@ export default {
     const kit = [...kitEdges].map(([k, n]) => { const [type, part] = k.split('|'); return { type, part, what: 'sharp edges', n }; });
     return {
       issues, kit,
-      metrics: { sharp_parts: sharpParts, share, limit: spec.sharp_share, crease_angle: spec.crease_angle, view_size: view, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, ...(silhouette ? { silhouette_len: silhouette } : {}), hidden_len: hidden, concave_len: concave, boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
+      metrics: { sharp_parts: sharpParts, share, limit: spec.sharp_share, crease_angle: spec.crease_angle, view_size: view, hard_len: hard, sharp_len: sharp, bevelled_len: bevelled, ...(silhouette ? { silhouette_len: silhouette } : {}), hidden_len: hidden, concave_len: concave, ...(foliage ? { foliage_len: foliage } : {}), boundary_len: boundary, hard_edges: nHard, sharp_edges: nSharp, ...(kitHard ? { kit_sharp_share: kitSharp / kitHard, kit_hard_len: kitHard } : {}), ...(truncated ? { truncated, why: `time budget ${spec.budget_ms} ms (budget_ms raises it)` } : {}) },
     };
   },
 };

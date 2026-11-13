@@ -17,7 +17,7 @@ export const RENDER_LOOK_SECTION = `RENDER LOOK (surface and light): how a model
 - Every env field (env:{..}; each look sets all of them, give only what you change):
   sun {azimuth, elevation (deg), color, intensity}: the key light; it casts the look's shadow. intensity 0 = off.
   ambient {sky, ground, intensity}: even sky fill from every side, no shadow. It lifts shadows.
-  ibl 0..1.5: the image-based light (softbox reflections and soft fill). ibl_diffuse 0..1: how much of it lights matt surfaces (1 = all; lower = darker shadows, reflections unchanged).
+  ibl 0..1.5: the image-based light (softbox reflections and soft fill). ibl_diffuse 0..1: how much of it lights matt surfaces (1 = all; lower = darker shadows, reflections unchanged). near_cap 1.15: a lamp or screen within 2.5 m of the camera is held at this many bloom thresholds (no flare over the frame; full again at 12 m; 0 = off).
   rim {color, intensity, azimuth, elevation}: a back light that outlines the form. It has no shadow, so it also falls into cast shadows on the ground: intensity 0 = off.
   softbox {color, intensity, panels 0..24, strip, broad}: bright panels seen in reflections. broad = one large box seen only in dark glossy parts (roughness under 0.55; a rough ground or cloth gets none of it). A plain dark chamfer under it lands just above a mid-grey card in every look; an edge_highlight bevel about 1.4 x that, under white.
   contrast 1..8: key : fill (2.2 in every look). Fill lights you add yourself are not scaled by it.

@@ -19,20 +19,24 @@ import { layout, roofs, landings, stranded, repetition, scale, hierarchy, palett
 import { mergedScene, viewContext, composition, sightlines, circulation } from './views.js';
 import { planText, planImage, MAP_KEY, MAP_GRID } from './map.js';
 import { dressKit, dressCands, soloCands, soloKit, anchorsOf, mergeFixes } from './dress.js';
+import { richness, richnessCap } from './richness.js';
+import { planRoles } from './planroles.js';
 
 export const CRITIQUE_VERSION = 'e8.6';
-export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation'];
+export const PLACE_CHECKS = ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'richness', 'composition', 'sightline', 'circulation'];
 const WEIGHT = { error: 15, warning: 5, info: 0 };
 /** A finding that may replace a heavier one after a fix (new key -> the key it follows). */
 const SUCCESSOR = { 'hierarchy|dressing': 'hierarchy|undressed', 'hierarchy|few_plants': 'hierarchy|no_plants', 'hierarchy|variety': 'hierarchy|undressed' };
 const SEV = { error: 0, warning: 1, info: 2 };
-const ORDER = ['check', 'layout', 'circulation', 'composition', 'sightline', 'hierarchy', 'scale', 'repetition', 'palette'];
+const ORDER = ['check', 'layout', 'circulation', 'composition', 'sightline', 'hierarchy', 'richness', 'scale', 'repetition', 'palette'];
 const CHAR_CAP = 2500;
 const r2 = (v) => +(+v).toFixed(2);
 
 /** Every check that reads only the plan (re-run on a fix). opts: {style, variants}. */
 export function planFindings(P, opts = {}) {
-  return byIntent(P, [...layout(P), ...roofs(P), ...landings(P), ...stranded(P), ...repetition(P, opts), ...scale(P), ...hierarchy(P), ...palette(P, opts.style || null)]);
+  // (Z3: richness reads the measures of layout and hierarchy, so it runs after them)
+  const f = [...layout(P), ...roofs(P), ...landings(P), ...stranded(P), ...repetition(P, opts), ...scale(P), ...hierarchy(P), ...palette(P, opts.style || null)];
+  return byIntent(P, [...f, ...richness(P)]);
 }
 /**
  * scene.intent: a deliberate design is not punished for being what it is. A street, avenue or market needs no
@@ -54,12 +58,30 @@ export function rootOf(built, upm = 32) {
   if (!built.mesh || !built.mesh.triangles) return null;
   const t = meshTris(built.mesh), sh = built.shift || [0, 0, 0];
   if (sh.some((v) => v)) for (let i = 0; i < t.length; i += 3) { t[i] -= sh[0]; t[i + 1] -= sh[1]; t[i + 2] -= sh[2]; }
-  const ts = worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]), md = meshData(built.mesh);
+  const md = meshData(built.mesh);
   // F2: what the root parts are (part types, sizes), so a place built as one model is judged by what is in it
-  const parts = rootPartFacts(built, ts.t, md.tcls, TC.emissive, upm, nameClass);
+  const parts = rootPartFacts(built, t, md.tcls, TC.emissive, upm, nameClass, planRoles(built.def));
+  // Z3: a backdrop (the far blocks of a plan's skyline zone) is no floor, no landmark and no clutter of the place: its
+  // triangles are folded onto one point of the place, so the floor grid, the levels and the tall clusters leave it out
+  const far = parts.filter((p) => p.cat === 'backdrop');
+  if (far.length) {
+    const hide = new Uint8Array(t.length / 9);
+    for (const p of far) for (const k of p.tris) hide[k] = 1;
+    let a = 0;
+    while (a < hide.length && hide[a]) a++;
+    const q = a < hide.length ? [t[a * 9], t[a * 9 + 1], t[a * 9 + 2]] : [0, 0, 0];
+    for (let k = 0; k < hide.length; k++) if (hide[k]) for (let v = 0; v < 9; v += 3) { t[k * 9 + v] = q[0]; t[k * 9 + v + 1] = q[1]; t[k * 9 + v + 2] = q[2]; }
+  }
+  const ts = worldTriSet(t, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
   // (the light parts that have no triangles keep a light marker)
   const lightMarkers = (built.markers || []).filter((k) => k.kind === 'light' && !k.instance && k.pos).map((k) => [k.pos[0] - sh[0], k.pos[2] - sh[2]]);
-  return { ts, md, parts, lightMarkers };
+  // Z3 (P2): the walk areas the root parts mark (a platform, a deck, a terrace), read like the walk areas of a placed
+  // ground model, so a place built as one model and the same place placed as a ground model measure ONE floor
+  const walk = (built.markers || []).filter((k) => k.kind === 'walk' && !k.instance && k.pos && (k.data?.kind ?? 'walk') !== 'seat' && k.data?.w > 0 && k.data?.d > 0).map((k) => {
+    const d0 = k.dir || [0, 0, 1], L = Math.hypot(d0[0], d0[1], d0[2]) || 1;
+    return { pos: [k.pos[0] - sh[0], k.pos[1] - sh[1], k.pos[2] - sh[2]], dir: [d0[0] / L, d0[1] / L, d0[2] / L], w: Number(k.data.w), d: Number(k.data.d), room: k.data.room ?? null, of: 'root parts' };
+  });
+  return { ts, md, parts, lightMarkers, walk };
 }
 
 /**
@@ -221,7 +243,13 @@ export function placeCritique(env) {
   findings.forEach((f, i) => { f.n = i + 1; delete f.grow; });
   // (a finding may weigh more than its severity: an empty deck, heavy clutter, every eye shot dead)
   const total = findings.reduce((s, f) => s + (f.weight ?? WEIGHT[f.severity]), 0);
-  const score = Math.max(1, Math.round((100 * 85) / (85 + total)));
+  // Z3 (P1 / P6): the defect score (100 = no defect found) is held under the cap its richness allows (richness.js): a
+  // slab with boxes, lamps and benches has no defect and is still not a good place
+  const defects = Math.max(1, Math.round((100 * 85) / (85 + total)));
+  const cap = richnessCap(P.measures.richness?.score ?? 100);
+  P.measures.defects = defects;
+  if (P.measures.richness) P.measures.richness.cap = cap;
+  const score = Math.min(defects, cap);
   const verdict = findings.some((f) => f.severity === 'error') ? 'fail' : findings.some((f) => f.severity === 'warning') ? 'needs_work' : 'pass';
   const plan = planText(P, findings);
   return { score, verdict, findings, measures: P.measures, plan, checked: PLACE_CHECKS, verify: { tried, verified }, ms: Math.round(performance.now() - t0), _views: { merged, V, P } };
@@ -240,7 +268,9 @@ export function placePage(res, def, upm, offset = 0) {
   const name = JSON.stringify(def.name), all = res.findings;
   const off = Math.max(0, Math.min(all.length, Number(offset) || 0));
   // (eye shots as one short line each: sky / floor / things and the focal point)
-  const ms = { ...res.measures, ...(res.measures.eye ? { eye: res.measures.eye.map((e) => `${e.shot}: sky ${Math.round(e.sky * 100)}% floor ${Math.round(e.floor * 100)}% things ${Math.round(e.things * 100)}%${e.focal ? ` focal ${e.focal}` : ''}`) } : {}) };
+  // (richness as one short line: the score, the cap it puts on the place score, the seven cues)
+  const rc = res.measures.richness;
+  const ms = { ...res.measures, ...(rc ? { richness: `${rc.score} (score cap ${rc.cap}): ${Object.entries(rc.cues).map(([k, v]) => `${k} ${v}`).join(' ')}` } : {}), ...(res.measures.eye ? { eye: res.measures.eye.map((e) => `${e.shot}: sky ${Math.round(e.sky * 100)}% floor ${Math.round(e.floor * 100)}% things ${Math.round(e.things * 100)}%${e.focal ? ` focal ${e.focal}` : ''}`) } : {}) };
   const head = { model: def.name, kind: 'place', score: res.score, verdict: res.verdict, measures: ms };
   const top = all.find((f) => f.severity !== 'info');
   const fixed = all.filter((f) => f.fix);

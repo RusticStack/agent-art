@@ -224,6 +224,8 @@ function floorGrid(P) {
   const ground = P.near.filter((x) => x.kind === 'ground' || x.kind === 'deck' || x.o.walkable);
   const quads = [];
   for (const x of P.objs) if (!x.far) quads.push(...walkQuadsOf(S, x.o, x.md));
+  const rootWalk = (P.root && P.root.walk) || [];
+  quads.push(...rootWalk); // (Z3, P2: the root parts' own walk areas)
   const tagged = quads.length > 0;
   // extent: the floor objects and the near objects
   const boxes = (ground.length ? ground : P.near).map((x) => x.box);
@@ -239,7 +241,8 @@ function floorGrid(P) {
   const gLevel = (x) => (x.md.floorY === null ? null : applyP(x.o.M, [0, x.md.floorY, 0])[1]);
   const gTargets = ground.filter((x) => !x.md.walk.length).map((x) => ({ x, ts: S.tsOf(x.o), lvl: gLevel(x) }));
   // root parts are a floor only when they hold one (a lawn, a slab: 20 m2 of up-facing area), not a few figures
-  const rootF = P.root && P.root.ts && P.root.md.upArea >= 20 * upm * upm ? P.root : null;
+  // (root parts with walk areas of their own are covered by those quads, like a ground model: one floor measure)
+  const rootF = P.root && P.root.ts && !rootWalk.length && P.root.md.upArea >= 20 * upm * upm ? P.root : null;
   const rootLvl = rootF && rootF.md.floorY !== null ? rootF.md.floorY : null;
   const qIdx = new Map();
   for (const q of quads) {

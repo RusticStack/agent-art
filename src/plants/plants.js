@@ -528,7 +528,7 @@ function segDist(a, b, c, d) {
 }
 
 // ---------- flower bed ----------
-/** flower_bed {outline?:[[x,z],..] | w?+d? | r?, h?:0.3 (flowers), fullness?:1, kerb?:true|{h,w,color}, detail?, seed?, palette?, colors?} */
+/** flower_bed {outline?:[[x,z],..] | w?+d? | r?, h?:0.3 (flowers), fullness?:1, kerb?:true|{h,w,color,bevel}, detail?, seed?, palette?, colors?} */
 export function flower_bed(a, ctx) { // eslint-disable-line camelcase
   const optNotes = checkOptions(a, 'flower_bed');
   let P;
@@ -554,15 +554,21 @@ export function flower_bed(a, ctx) { // eslint-disable-line camelcase
   if (a.kerb !== undefined && a.kerb !== null && a.kerb !== false) {
     const k = a.kerb === true ? {} : a.kerb;
     if (typeof k !== 'object' || Array.isArray(k)) throw new Error('kerb must be true or {h?:0.45, w?:0.18, color?:"#eceae4"} (a planter rim around the bed)');
-    for (const key of Object.keys(k)) if (!['h', 'w', 'color'].includes(key)) throw new Error(`kerb.${key} is not a kerb option (h, w, color)`);
+    for (const key of Object.keys(k)) if (!['h', 'w', 'color', 'bevel'].includes(key)) throw new Error(`kerb.${key} is not a kerb option (h, w, color, bevel)`);
     kerb = { h: fpos(k.h, 0.45 * U, 'kerb.h'), w: fpos(k.w, 0.18 * U, 'kerb.w'), color: k.color ?? '#eceae4' };
+    // Z3 (P5): kerb.bevel chamfers the top edges of the kerb (a quarter of its width at most). The default stays the
+    // square rim: the pixel and smooth styles build the same geometry (the twin rule).
+    const bv = k.bevel === undefined ? 0 : Number(k.bevel);
+    if (!Number.isFinite(bv) || bv < 0) throw new Error('kerb.bevel must be a length >= 0 (the chamfer on the top edges of the kerb; 0 = square)');
+    kerb.bevel = Math.min(bv, kerb.w / 4, kerb.h / 2);
   }
   const inner = kerb ? insetPoly(P, kerb.w) : P;
   if (kerb && (area2(inner) <= 0 || Math.abs(area2(inner)) < 0.05 * Math.abs(area2(P)) || Math.abs(area2(inner)) >= Math.abs(area2(P)) || inner.some((q) => !inside2(P, q[0], q[1])) || inner.some((q, i) => { const j = (i + 1) % P.length; return (inner[j][0] - q[0]) * (P[j][0] - P[i][0]) + (inner[j][1] - q[1]) * (P[j][1] - P[i][1]) <= 0; }))) throw new Error(`kerb.w ${r4(kerb.w / U)} m is too wide for this outline (nothing is left inside it): make it thinner or the outline larger`);
   const soilY = kerb ? kerb.h - 0.07 * U : 0;
   const moundH = Math.min(0.12 * U, Hf * 0.4);
   if (kerb) {
-    ring(m, solidTex(ctx, 'kerb', kerb.color), P, inner, 0, kerb.h);
+    const bo = kerb.bevel > 0 ? insetPoly(P, kerb.bevel) : null, bi = bo ? insetPoly(P, kerb.w - kerb.bevel) : null;
+    ring(m, solidTex(ctx, 'kerb', kerb.color), P, inner, 0, kerb.h, bo && bo.length === P.length && bi.length === P.length ? { b: kerb.bevel, O: bo, I: bi } : null);
     const soil = solidTex(ctx, 'soil', '#4a3a30');
     prism(m, soil, inner, 0, soilY);
   }
@@ -620,10 +626,23 @@ function prism(m, tex, P, y0, y1, uvTop = () => [0.5, 0], uvSide = () => [0.5, 0
   }
 }
 /** Closed ring wall between an outline and its inset (a planter kerb). */
-function ring(m, tex, P, I, y0, y1) {
+function ring(m, tex, P, I, y0, y1, bev = null) {
   const n = P.length, uv = [0.5, 0.5];
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
+    if (bev) {
+      // chamfered top: wall to y1 - b, a 45 degree strip onto the top, the same on the inside
+      const yb = y1 - bev.b, A = bev.O, B = bev.I, q = (p, y) => [p[0], y, p[1]];
+      const e0 = sub(q(P[j], 0), q(P[i], 0)), out0 = norm([e0[2], 0, -e0[0]]), up = [0, 1, 0], s = Math.SQRT1_2;
+      const co = norm([out0[0] * s, s, out0[2] * s]), ci = norm([-out0[0] * s, s, -out0[2] * s]);
+      m.face(tex, [q(P[i], y0), q(P[j], y0), q(P[j], yb), q(P[i], yb)], out0, [uv, uv, uv, uv], out0, 0);
+      m.face(tex, [q(P[i], yb), q(P[j], yb), q(A[j], y1), q(A[i], y1)], co, [uv, uv, uv, uv], co, 0);
+      m.face(tex, [q(A[i], y1), q(A[j], y1), q(B[j], y1), q(B[i], y1)], up, [uv, uv, uv, uv], up, 0);
+      m.face(tex, [q(B[i], y1), q(B[j], y1), q(I[j], yb), q(I[i], yb)], ci, [uv, uv, uv, uv], ci, 0);
+      m.face(tex, [q(I[j], y0), q(I[i], y0), q(I[i], yb), q(I[j], yb)], mul(out0, -1), [uv, uv, uv, uv], mul(out0, -1), 0);
+      m.face(tex, [q(P[i], y0), q(I[i], y0), q(I[j], y0), q(P[j], y0)], [0, -1, 0], [uv, uv, uv, uv], [0, -1, 0], 0);
+      continue;
+    }
     const o0 = [P[i][0], y0, P[i][1]], o1 = [P[j][0], y0, P[j][1]], O0 = [P[i][0], y1, P[i][1]], O1 = [P[j][0], y1, P[j][1]];
     const i0 = [I[i][0], y0, I[i][1]], i1 = [I[j][0], y0, I[j][1]], I0 = [I[i][0], y1, I[i][1]], I1 = [I[j][0], y1, I[j][1]];
     const e = sub(o1, o0), out = norm([e[2], 0, -e[0]]);

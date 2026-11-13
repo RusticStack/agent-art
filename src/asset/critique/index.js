@@ -299,7 +299,7 @@ function progressOf(per, o = 1) {
  * m); o = spec.out turns them into what the agent reads (pixel 1: unchanged; smooth: metres). By key:
  * lengths power 1, areas 2, volumes 3; other keys (counts, shares, directions) are left alone.
  */
-export const POW = { gap: 1, depth: 1, mean_depth: 1, max_depth: 1, clear_move: 1, distance: 1, open_len: 1, sharp_len: 1, hard_len: 1, bevelled_len: 1, silhouette_len: 1, hidden_len: 1, concave_len: 1, boundary_len: 1, kit_hard_len: 1, size: 1, tolerance: 1, view_size: 1, at: 1, min: 1, max: 1, sharp_len_total: 1, area: 2, hidden_area: 2, overlay_area: 2, min_area: 2, volume: 3 };
+export const POW = { gap: 1, depth: 1, mean_depth: 1, max_depth: 1, clear_move: 1, distance: 1, open_len: 1, sharp_len: 1, hard_len: 1, bevelled_len: 1, silhouette_len: 1, hidden_len: 1, concave_len: 1, foliage_len: 1, boundary_len: 1, kit_hard_len: 1, size: 1, tolerance: 1, view_size: 1, at: 1, min: 1, max: 1, sharp_len_total: 1, area: 2, hidden_area: 2, overlay_area: 2, min_area: 2, volume: 3 };
 function inUnit(v, o, p = 0) {
   if (o === 1) return v;
   if (typeof v === 'number') return p ? +(v * o ** p).toPrecision(6) : v;

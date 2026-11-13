@@ -31,6 +31,8 @@
  *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
  * @property {number} [ibl_diffuse] Y4: how much of the image-based light reaches matt surfaces (1 or none = all of it;
  *   reflections keep all of it at any value).
+ * @property {number} [near_cap] Z3: an emissive surface nearer than 2.5 m is held at this many bloom thresholds, easing to its
+ *   full value at 12 m, so a lamp at the camera does not bloom over the frame (default 1.15; 0 = off).
  * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
@@ -122,6 +124,7 @@ const EXTRA_DEFAULTS = {
   softbox: { color: '#ffffff', intensity: 0, panels: 0 },
   contrast: 1,   // X9: key : fill as authored (the looks set 2.2)
   ibl_diffuse: 1,   // Y4: how much of the IBL lights matt surfaces (1 = all of it; reflections keep all of it at any value)
+  near_cap: 1.15,   // Z3: an emissive surface within a few metres of the camera is held at this many bloom thresholds (0 = off)
 };
 
 /**
@@ -150,6 +153,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffffff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 0.7,
+    near_cap: 1.15,
   },
   hangar: {
     sky: { zenith: '#15181d', horizon: '#343a44', ground: '#1d2025' },
@@ -167,6 +171,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#f4f8ff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
   dusk: {
     sky: { zenith: '#2a2740', horizon: '#8a6672', ground: '#2c2630' },
@@ -186,6 +191,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffd9c0', intensity: 2.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 0.5,
+    near_cap: 1.15,
   },
   // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
   // ACES tone mapping at a lower exposure keeps a white painted hull below clipping. showroom = a weapon or prop on a
@@ -206,6 +212,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffffff', intensity: 1.8, panels: 10, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
   bay: {
     sky: { zenith: '#0d0f12', horizon: '#23272d', ground: '#15171a' },
@@ -223,6 +230,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
 };
 /** The look names, for pickers and error messages. */

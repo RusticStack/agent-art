@@ -59,7 +59,7 @@ test('a scene gets the place critique: score, findings, measures, a bounded text
   const { r, all } = critique(e, 'e1_plaza');
   assert.equal(r.kind, 'place');
   assert.ok(r.score >= 1 && r.score <= 100, `score ${r.score}`);
-  assert.deepEqual(r.checked, ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'composition', 'sightline', 'circulation']);
+  assert.deepEqual(r.checked, ['layout', 'repetition', 'scale', 'hierarchy', 'palette', 'richness', 'composition', 'sightline', 'circulation']); // (Z3: + richness)
   assert.ok(r.plan.rows.length <= MAP_H && r.plan.rows.every((x) => x.length <= MAP_W), 'plan within 36 x 16');
   assert.match(r.plan.key, /@ landmark/);
   // (page 1 always carries the top three findings with their fixes and the next action: about 2,500 characters)

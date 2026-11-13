@@ -153,6 +153,9 @@ function follow(def, parts, plan, key, rec, delta, notes) {
 export function sceneRemoveAll(def, parts, keys, notes) {
   const d = { ...def, parts };
   const plan = planScene(d);
+  // Z3 (X4): a name given twice is removed once. Two records of one part had equal paths that were not the same array,
+  // so the part was spliced out twice and the second splice took its next sibling (or threw inside a group).
+  keys = [...new Set(keys.map(String))];
   const recs = keys.map((k) => ({ key: k, ...lookup(d, k, 'remove') }));
   // everything that goes: the names, and every member of a removed group / repeat
   const gone = new Set();
@@ -190,7 +193,8 @@ export function sceneRemoveAll(def, parts, keys, notes) {
   }
   // later siblings and deeper parts first (indices stay valid); a part inside a removed group goes with it
   const under = (a, b) => b.length < a.length && b.every((v, q) => a[q] === v);
-  const keep = whole.filter((s) => !whole.some((o) => o !== s && under(s, o)));
+  const same = (a, b) => a.length === b.length && a.every((v, q) => b[q] === v);
+  const keep = whole.filter((s, i) => !whole.some((o, j) => (o !== s && under(s, o)) || (j < i && same(s, o))));
   keep.sort((a, b) => { for (let q = 0; q < Math.min(a.length, b.length); q++) if (a[q] !== b[q]) return typeof a[q] === 'number' && typeof b[q] === 'number' ? b[q] - a[q] : 0; return b.length - a.length; });
   for (const src of keep) out = atPath(out, src, () => null);
   return out;

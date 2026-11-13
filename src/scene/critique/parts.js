@@ -12,10 +12,12 @@
 export const PLANT_PARTS = new Set(['tree', 'shrub', 'hedge', 'flower_bed', 'grass', 'potted_plant']);
 /** Plants that stand in the way at human height (a flower bed or grass does not). */
 const BODY_PLANTS = new Set(['tree', 'shrub', 'hedge', 'potted_plant']);
-const FLOOR_PARTS = new Set(['paving', 'deck', 'platform']);
+const FLOOR_PARTS = new Set(['paving', 'deck', 'platform', 'terrace', 'relief']);
+/** Z3: the plant parts of the place tools, as the plant kind they count as (foliage of 2.5 m or more is a tree). */
+const PLACE_PLANTS = { drawn_tree: 'tree', foliage: 'shrub', tufts: 'grass' };
 const STRUCTURE_PARTS = new Set(['canopy_roof', 'colonnade', 'glass_tower', 'curved_wall', 'arc_beam', 'vault', 'arch', 'pillar', 'column', 'truss', 'roof']);
 /** Categories that dress the floor around them (the used mask), and the ones that stand in the way (the solid mask). */
-export const USED_CATS = new Set(['plant', 'bed', 'water', 'fountain', 'seat', 'prop', 'light', 'railing']);
+export const USED_CATS = new Set(['plant', 'bed', 'water', 'fountain', 'seat', 'prop', 'light', 'railing', 'paint', 'figure']);
 export const SOLID_CATS = new Set(['seat', 'prop', 'light', 'railing']);
 
 const r2 = (v) => +(+v).toFixed(2);
@@ -72,8 +74,15 @@ function copyCentres(list, copies, starts, t9) {
  * undefined (the names and classes of context.js SCALE_CLASSES). -> {cat, plant?, seat?}
  * cat: plant | floor | bed | water | fountain | railing | steps | structure | light | seat | prop | trim | detail
  */
-export function classifyPart(p, dim, byName) {
+export function classifyPart(p, dim, byName, role = null) {
   const t = p.type;
+  // Z3: what the plan says a part is (a skyline block is a backdrop, a crowd figure is a person), then the place tools' own parts
+  if (role === 'backdrop' || role === 'figure') return { cat: role };
+  const pp = PLACE_PLANTS[t] ?? (t === 'branching' && p.plant ? 'tree' : null);
+  if (pp) { const kind = pp === 'shrub' && dim.h >= 2.5 ? 'tree' : pp; return plantOk(kind, dim) ? { cat: 'plant', plant: kind } : { cat: 'detail', issue: { cls: kind, what: 'height', v: r2(dim.h), lo: PLANT_MIN_H[kind] } }; }
+  if (t === 'marking') return { cat: 'paint' };
+  if (t === 'fence') return { cat: 'railing' };
+  if (t === 'bp_decal') return { cat: 'detail' };
   if (PLANT_PARTS.has(t)) return plantOk(t, dim) ? { cat: 'plant', plant: t } : { cat: 'detail', issue: { cls: t, what: 'height', v: r2(dim.h), lo: PLANT_MIN_H[t] } };
   const foot = dim.w * dim.d;
   // a feature of a place has a size of one: a 2 m fountain, a 30 cm bed or a pool under 2 m2 is a detail (the scale check says so)
@@ -128,6 +137,8 @@ function band(sc) {
 }
 export function sizeFits(sc, dim) {
   const [lo, hi] = band(sc);
+  // (Z3: a canopy slab on a facade is thin: its clearance is the height of its underside)
+  if (sc[2] === 'clear' && dim.under !== undefined && dim.under >= lo && dim.under <= hi && Math.max(dim.w, dim.d) >= (MIN_PLAN[sc[0]] ?? 0)) return true;
   return dim.h >= lo && dim.h <= hi && Math.max(dim.w, dim.d) >= (MIN_PLAN[sc[0]] ?? 0);
 }
 function sizeIssue(sc, dim) {
@@ -143,7 +154,7 @@ function sizeIssue(sc, dim) {
  * tris9 = the root triangles in scene coordinates (9 numbers each, internal units), tcls/emissive = the triangle class
  * array of context.js meshData and the code of an emissive triangle.
  */
-export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
+export function rootPartFacts(built, tris9, tcls, emissive, upm, byName, roleOf = null) {
   const parts = built.def && built.def.parts;
   if (!parts || !built.mesh) return [];
   const pidx = triParts(built.mesh), starts = groupStarts(built.mesh);
@@ -152,6 +163,8 @@ export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
   for (let t = 0; t < pidx.length; t++) { const i = pidx[t]; if (i < 0) continue; let l = per.get(i); if (!l) per.set(i, (l = [])); l.push(t); }
   const rec = new Map((built.parts || []).map((r) => [r.i, r]));
   const out = [];
+  let y0 = Infinity; // (the lowest point of the root parts: a canopy's clearance is its underside over it)
+  for (let o = 1; o < tris9.length; o += 3) if (tris9[o] < y0) y0 = tris9[o];
   for (const [i, list] of [...per].sort((a, b) => a[0] - b[0])) {
     const p = parts[i];
     if (!p || !p.type || p.hidden) continue;
@@ -164,8 +177,8 @@ export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
       const a = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
       area += a; if (tcls && tcls[t] === emissive) em += a;
     }
-    const dim = { h: (max[1] - min[1]) / upm, w: (max[0] - min[0]) / upm, d: (max[2] - min[2]) / upm };
-    const c = classifyPart(p, dim, byName);
+    const dim = { h: (max[1] - min[1]) / upm, w: (max[0] - min[0]) / upm, d: (max[2] - min[2]) / upm, under: (min[1] - y0) / upm };
+    const c = classifyPart(p, dim, byName, roleOf ? roleOf(p) : null);
     const copies = rec.get(i)?.copies ?? 1;
     // a light: a light part, or a part with a share of emissive surface that is not a glowing building
     // (a speck of emissive paint is not a light: 0.05 m2 of glowing surface at least)
@@ -178,10 +191,10 @@ export function rootPartFacts(built, tris9, tcls, emissive, upm, byName) {
 
 // ---------- the place facts of the parts ----------
 /** Unique plan cells (ints) that triangles `ids` of the triangle array t touch, sampled at half a cell. */
-function sampleCells(t, ids, F) {
+export function sampleCells(t, ids, F) {
   const h0 = F.c / 2, seen = new Set();
-  for (const k of ids) {
-    const o = k * 9;
+  for (let i0 = 0, n0 = ids ? ids.length : t.length / 9; i0 < n0; i0++) {
+    const o = (ids ? ids[i0] : i0) * 9;
     const L = Math.max(Math.hypot(t[o + 3] - t[o], t[o + 4] - t[o + 1], t[o + 5] - t[o + 2]), Math.hypot(t[o + 6] - t[o], t[o + 7] - t[o + 1], t[o + 8] - t[o + 2]), Math.hypot(t[o + 6] - t[o + 3], t[o + 7] - t[o + 4], t[o + 8] - t[o + 5]));
     const n = Math.max(1, Math.min(40, Math.ceil(L / h0)));
     for (let a = 0; a <= n; a++) for (let b = 0; b <= n - a; b++) {
@@ -211,7 +224,8 @@ function kindKey(x) {
 export function partsContext(P) {
   const R = P.root, list = (R && R.parts) || [];
   const { upm, floor: F } = P;
-  const rp = { list, feats: [], cellsOf: () => new Int32Array(0), seats: 0, vegM2: 0, water: 0, lights: [], landmarks: [], levels: [], kinds: new Set(), items: [], props: false };
+  const rp = { list, feats: [], cellsOf: () => new Int32Array(0), seats: 0, vegM2: 0, water: 0, lights: [], landmarks: [], levels: [], kinds: new Set(), items: [], props: false, figures: 0, backdrop: 0 };
+  for (const x of list) { if (x.cat === 'backdrop') rp.backdrop++; else if (x.cat === 'figure') rp.figures++; }
   if (!list.length || (!R.ts && !R.placedOnly)) return rp;
   // (a part inside a placed ground model (E5) carries its own triangles, t9)
   const t0 = R.ts ? R.ts.t : null, sig = `${F.x0}|${F.z0}|${F.c}|${F.nx}|${F.nz}`;
@@ -241,6 +255,8 @@ export function partsContext(P) {
     }
     if (!USED_CATS.has(x.cat)) continue;
     rp.feats.push(x);
+    // (Z3: paint and people dress the floor around them; they are no objects with a size)
+    if (x.cat === 'paint' || x.cat === 'figure') { rp.kinds.add(x.cat === 'paint' ? 'marking' : 'figure'); continue; }
     rp.kinds.add(kindKey(x));
     if (x.seat) { rp.seats++; if (x.cat === 'bed') rp.kinds.add('bench'); }
     if (x.cat === 'plant') for (const q of rp.cellsOf(x)) vegCells.add(q);
