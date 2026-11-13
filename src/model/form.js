@@ -7,6 +7,7 @@
 // (consistent, outward) -> checks (open / non-manifold edges, self-intersections, non-planar faces) -> thickness ->
 // triangles with custom normals (hard / soft ridges, flat / smooth faces) -> booleans between masses -> wire tubes.
 import { marksToShapes } from './marks.js';
+import { vfontWidth, VFONTS } from './vfont.js';
 import { Mesh } from './mesh.js';
 import { UNITS_PER_METRE } from './style.js';
 import { uvFace } from './faces.js';
@@ -927,7 +928,7 @@ function faceDecal(m, built, d, k, where) {
     // X4: marks (metres, the decal's own frame: origin at its centre, u to the reader's right, v up) and style:"stepped" + cell
     const stepped = d.style === 'stepped', mk = [...(Array.isArray(d.marks) ? d.marks : [])];
     if (d.marks !== undefined && !Array.isArray(d.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
-    if (stepped && typeof d.text === 'string' && d.text) mk.push({ text: d.text, at: [0, 0], h: Math.min(size[1] * 0.8, ((size[0] * 0.92) / Math.max(1, d.text.length * 6 - 1)) * 7), font: d.font === 'stencil' ? 'stencil' : 'block', color: d.color ?? '#f0eee6' });
+    if (stepped && typeof d.text === 'string' && d.text) mk.push({ text: d.text, at: [0, 0], h: Math.min(size[1] * 0.8, VFONTS.includes(d.font) ? (size[0] * 0.92) / Math.max(0.3, vfontWidth(d.text, d)) : ((size[0] * 0.92) / Math.max(1, d.text.length * 6 - 1)) * 7), font: VFONTS.includes(d.font) ? d.font : d.font === 'stencil' ? 'stencil' : 'block', weight: d.weight, tracking: d.tracking, slant: d.slant, color: d.color ?? '#f0eee6' });
     const ms = mk.length ? marksToShapes(mk, [-size[0] / 2, -size[1] / 2, size[0] / 2, size[1] / 2], { style: d.style, cell: d.cell, color: d.color ?? '#f0eee6', origin: [-size[0] / 2, -size[1] / 2] }, `${where}.marks`).shapes : [];
     const text = stepped && typeof d.text === 'string' ? [] : typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
     const px = d.px ?? [Math.max(32, Math.min(2048, Math.round(size[0] * 1500))), Math.max(16, Math.min(2048, Math.round(size[1] * 1500)))];

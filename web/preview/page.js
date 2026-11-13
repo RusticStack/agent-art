@@ -20,6 +20,7 @@ import { createVista } from '@rusticstack/agent-art-three/vista';
 import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
+import { glareGuard } from './glare.js';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
 const HOLO_T = 1.3, LEAF_T = 7;
@@ -473,7 +474,9 @@ async function renderEnv(job) {
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
             const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
-            out[i] = { rgba: b64(px), drawn };
+            // X11: the highlight guard (shots with extra lights): meshes whose pixels clip to white, and the light behind it
+            const glare = rig && persp ? glareGuard(r, scene, camera, W, H, roots, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : []), rig.group], px, rig) : [];
+            out[i] = { rgba: b64(px), drawn, ...(glare.length ? { glare } : {}) };
           }
           infos[env.params.name] = env.info();
         } finally {

@@ -79,7 +79,19 @@ export function resolvePresentation(input: unknown): {
  * @property {number} contact Contact darkening under the model 0..1 (a soft dark pool, the ground AO).
  * @property {Marking[]} markings Painted markings ([] = none; null in the input = the kind's defaults).
  * @property {number} [seams] Seam contrast 0..1 (hangar_floor, pad; 1 = the seam colour, 0 = no seams).
- * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number }} [walls] Hangar walls.
+ * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number | Fixture[], panel?: number }} [walls] Hangar walls.
+ * @property {number} [insets] X11: floor panel insets 0..1 (a recessed inner panel on every floor panel).
+ * @property {number} [bolts] X11: bolts per floor panel side (0..8; 0 = the corner bolts only).
+ * @property {{ size: number[], facet: number, fold: number, seed: number, color: string, mesh?: { pos: number[], idx: number[], col?: number[], unit?: boolean } }} [cloth] X11: a cloth ground.
+ */
+/**
+ * @typedef {object} Fixture X11: a simple faceted kit piece on a hangar wall (never in the model's bounds).
+ * @property {'console' | 'pillar' | 'pipe_run' | 'light_strip' | 'panel' | 'vent' | 'door' | 'crate'} kind
+ * @property {string} wall Which wall (one of walls.sides).
+ * @property {number[]} at [u, y]: metres along the wall (0 = its middle, + to the right seen from the model) and height above the floor.
+ * @property {number[]} size [w, h, d] metres.
+ * @property {string} color @property {string} glow Emissive colour (light_strip, console screen, door light).
+ * @property {number} intensity Emissive strength (light_strip; 1 = default). @property {number} n Pipes (pipe_run) or slats (vent).
  */
 /**
  * @typedef {object} LightParams One extra light of a light rig.
@@ -175,6 +187,18 @@ export namespace SET_PRESETS {
     }
     export { _void as void };
 }
+export const FIXTURE_KINDS: string[];
+export namespace FIXTURE_SIZE {
+    export let console: number[];
+    export let pillar: number[];
+    export let pipe_run: number[];
+    export let light_strip: number[];
+    let panel_4: number[];
+    export { panel_4 as panel };
+    export let vent: number[];
+    export let door: number[];
+    export let crate: number[];
+}
 export const MAX_LIGHTS: 8;
 export function dirOf(az: number, el: number): number[];
 /** The set and lights a look brings when the call names none (look:"bay" stands the model on a hangar floor). */
@@ -258,8 +282,64 @@ export type SetParams = {
         distance: number;
         height: number;
         color: string;
-        fixtures: number;
+        fixtures: number | Fixture[];
+        panel?: number;
     } | undefined;
+    /**
+     * X11: floor panel insets 0..1 (a recessed inner panel on every floor panel).
+     */
+    insets?: number | undefined;
+    /**
+     * X11: bolts per floor panel side (0..8; 0 = the corner bolts only).
+     */
+    bolts?: number | undefined;
+    /**
+     * X11: a cloth ground.
+     */
+    cloth?: {
+        size: number[];
+        facet: number;
+        fold: number;
+        seed: number;
+        color: string;
+        mesh?: {
+            pos: number[];
+            idx: number[];
+            col?: number[];
+            unit?: boolean;
+        };
+    } | undefined;
+};
+/**
+ * X11: a simple faceted kit piece on a hangar wall (never in the model's bounds).
+ */
+export type Fixture = {
+    kind: "console" | "pillar" | "pipe_run" | "light_strip" | "panel" | "vent" | "door" | "crate";
+    /**
+     * Which wall (one of walls.sides).
+     */
+    wall: string;
+    /**
+     * [u, y]: metres along the wall (0 = its middle, + to the right seen from the model) and height above the floor.
+     */
+    at: number[];
+    /**
+     * [w, h, d] metres.
+     */
+    size: number[];
+    color: string;
+    /**
+     * Emissive colour (light_strip, console screen, door light).
+     */
+    glow: string;
+    /**
+     * Emissive strength (light_strip; 1 = default).
+     */
+    intensity: number;
+    /**
+     * Pipes (pipe_run) or slats (vent).
+     */
+    n: number;
 };
 /**
  * One extra light of a light rig.

@@ -228,7 +228,8 @@ const LADDER = { h: 'n', w: 'n' };
 // gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
 // (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
 // X4: a mark (src/model/marks.js): shape points, line width / dashes, frame box, text position and cap height, step cell
-export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n' };
+// X11: badge size / border / stripes, stamp size and gap, barcode box, loops, hazard stripe (a stamp's own outline is scaled to size: not converted)
+export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n', size: 'nv', box: 'v', loops: 'vvv', stripe: 'n', border: { w: 'n', stripe: 'n' }, stripes: { w: 'n', gap: 'n', band: 'v' } };
 const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
 // overrides:{<copy name>:{move, at, gap, facing, ..}}: one copy of a repeat edited on its own
 const SCENE_OVERRIDE = { at: 'v', move: 'v', gap: 'n', facing: 'v' };
@@ -1010,6 +1011,7 @@ export const DEF_FIELDS = {
     '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'presentation', // RL1: {look, env, set, light} for the preview and the glb extras: metres in every style (like env), never converted
     'facet_tone', // RL1: per-facet tone variation in vertex colour (0..0.6 or {amount, seed, normal}); no lengths
+    'merge_materials', // X11: false keeps every wear variant (src/model/matmerge.js); a flag, no lengths
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);
