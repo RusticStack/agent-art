@@ -23,6 +23,7 @@ import { Activity } from './activity.js';
 import { Graph, GRAPH_OPS } from './graph.js';
 import { Reviews, REVIEW_OPS } from './review.js';
 import { Cleanup, CLEANUP_OPS } from './cleanup.js';
+import { HUD_OPS } from './hud/ops.js';
 import crypto from 'node:crypto';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
@@ -1020,5 +1021,5 @@ const OPS = {
     return { commands: COMMAND_NAMES };
   },
 };
-Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS);
+Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS, HUD_OPS);
 export const OP_NAMES = Object.keys(OPS);

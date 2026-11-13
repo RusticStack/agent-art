@@ -13,19 +13,28 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P0.1 | Archive tag, integration branch, plan folder, `evidence/` ignored | merged | (by hand) | this commit | none |
 | P0.2 | `base` zone and import-boundary test | merged | `wp/P0.2-base-zone` | `67205d8` | on the combined branch two guard tests fail (computed import in two backends; a browser page script loaded by the module test): fixed by P0.2b |# Status|
 | P0.2b | Guard fixes after the merges: named imports in the two kernel backends; browser page files in `page/` folders, skipped by the module-load test | merged | `wp/P0.2b-guard-fixes` | `7fb28b0` | none; guards 137 of 137 |
-| P0.3 | TypeScript set-up, check and format commands, publish build | running | `wp/P0.3-typescript-setup` | | |
+| P0.3 | TypeScript set-up, check and format commands, publish build | merged | `wp/P0.3-typescript-setup` | `af8de41` | `noImplicitAny` for base (about 110 annotations) and `noUncheckedIndexedAccess` (156 errors) off; a palette PNG without palette chunk throws an unclear error; 3D tests under Bun need `--timeout` |
 | P0.4 | Tool profiles, size guard per profile, `setup 3d`, `THIRD-PARTY.md` | merged | `wp/P0.4-profiles` | `1591521` | default list hash unchanged; setup installs 8 libraries, 591 MB; publish build must compile the `.ts` import in `src/profiles.js` (P0.3) |
 | P0.5 | Kernel layer proof on the two libraries | merged | `wp/P0.5-kernel-proof` | `0f57c18` | for P1.2: a face split by a cut keeps one name on both pieces (needs a piece index); library memory is never freed (needs a scope); one test times out on Bun only |
-| P0.6 | Codecs, fonts, rasterizer pieces into `base`; HUD tool | running | `wp/P0.6-base-codecs-hud` | | |
-| P0.7 | Reference models trial, run as two agents: a (cut-out and part masks), b (depth, camera, 3D scaffold, drawn views) | b merged, a running | `wp/P0.7a-masks`, `wp/P0.7b-geometry` | b: `ce776be` | b: drawn flat views not run (the only export is 40.9 GB) |
-| P0.8 | Our own finishing operations, proof | running | `wp/P0.8-finishing-ops` | | |
+| P0.6 | Codecs, fonts, rasterizer pieces into `base`; HUD tool | merged; type fixes running (P0.6b) | `wp/P0.6-base-codecs-hud`, `wp/P0.6b-base-type-fixes` | `ae1dac0` | no outline (TTF/OTF) font loading: the archive had none; lossy WebP not read; HUD guide `model` option refuses until the render service gives one frame |
+| P0.7 | Reference models trial, run as two agents: a (cut-out and part masks), b (depth, camera, 3D scaffold, drawn views) | merged | `wp/P0.7a-masks`, `wp/P0.7b-geometry` | a: `fd7b273`, b: `ce776bc` | a: six source sheets not opened by the agent |
+| P0.8 | Our own finishing operations, proof | merged | `wp/P0.8-finishing-ops` | `6bad804` | all four run on our own code, no library; weak points listed in the note for P4.1, P5.2, P7.7 |
 | P0.9 | Human source data inspection | merged | `wp/P0.9-human-data` | `684b72c` | free animation tier has 43 clips, none for rifle or prone |
-| P0.10 | Standalone executable proof | waiting (P0.7a) | | | |
+| P0.10 | Standalone executable proof | ready to start | | | |
 | P0.11 | Studio sheet, first form | merged | `wp/P0.11-studio-sheet` | `fdab95a` | for P1.5: each tile fits its own view, so sizes cannot be compared between tiles (needs a shared-scale option and a scale bar); smallest tile is 700 px; small holes are hard to read without close-ups |
-| P0.12 | Tracing trial | running | `wp/P0.12-tracing` | | weak-model pass by the orchestrator after merge |
-| P0.13 | Weapon slice | waiting (P0.12) | | | |
-| P0.14 | Hull slice | running | `wp/P0.14-hull-slice` | | |
+| P0.12 | Tracing trial | merged | `wp/P0.12-tracing` | `63e19e5` | weak-model pass by the orchestrator still to run; not within 2 px on textured rims, dark-on-dark edges, perspective holes: requirements for P1.6 in Findings |
+| P0.13 | Weapon slice | running | `wp/P0.13-weapon-slice` | | |
+| P0.14 | Hull slice | routes A and B merged (`ece2047`), neither accepted; route C running | `wp/P0.14-hull-slice` | | see Findings |
 | P0.15 | Head slice | waiting (P0.14) | | | |
+
+## Phase 1
+
+| Id | Package | State | Branch | Merge commit | Open items |
+|---|---|---|---|---|---|
+| P1.1 | Asset document | running | `wp/P1.1-asset-document` | | |
+| P1.2 | Kernel, exact side | running | `wp/P1.2-kernel-exact` | | |
+| P1.3 | Kernel, mesh side | running | `wp/P1.3-kernel-mesh` | | |
+| P1.4 | Relations | waiting (P1.1, P1.2) | | | |
 
 ## Conventions set at launch
 
@@ -50,3 +59,8 @@ Not reached. The orchestrator opens each slice (P0.13, P0.14, P0.15) beside its 
 - P0.7b, a route does not hold: models that read depth and camera from one picture do not give usable proportions. On the white fighter the recovered length : width : height was 1 : 0.97 : 0.26 and 1 : 0.70 : 0.30 against 1 : 0.49 : 0.20 measured on the real views; on the machine gun the point cloud fell apart. The single-picture 3D scaffold model gave a blob. What does hold: surface direction (normals) and depth order per picture are clear and fast (MoGe-2 ViT-S, 0.3 to 1.2 s on the graphics card), and the text reader finds labels. Consequence for P1.7 and the targets with one picture only: proportions come from real views where they exist, otherwise from the agent's stated estimate checked by overlay; the models serve as a normal and depth-order layer under the tracing, never as measurements.
 - P0.5: face names survive extrude, cut, chamfer and fillet through the library's own history (178 faces, none unnamed); too large a chamfer can be answered with the edges and the largest value that works.
 - P0.11: first sheet about 1 s, later sheets about 0.2 s in the same process; about 9 s as a fresh command (browser start).
+- P0.12: tracing works on generated shapes and simple parts (a button outline lies on its edge). On a textured grip rim the line switches between two contours along the way, and on the outer silhouette it dips into an inner line near the end. The tool's own "within 2 px" figure is not to be trusted; the overlay is the only proof. Requirements for P1.6: candidates only where an edge is seen; contour choice per stretch, not per outline; distance from the agent's rough points to the chosen edge and a flag where the line jumps contour; tolerance scaled to the edge noise; the mask edge (P0.7a) as one more candidate.
+- P0.14, routes A and B do not reach the picture. A (form from sections, then the library's simplify): right volume, but at 600 triangles small even facets that read as smooth, and below about 600 the simplify collapses the volume. B (facets stated directly): right character, but too few and too regular facets, a needle tip, a deep V section, a hard spine. The form is not the problem, the faceting is. Route C (running): sections form, then our own faceting by planar regions with locked creases, kept volume and symmetry; the library simplify with locks as comparison; direct facets as a local override; perspective camera for the picture comparison (a requirement for P1.5).
+- P0.8: occlusion and curvature bake by our own ray casting is clear on the block (102 400 facets in 4.4 s); heat-spread weights give round bends where nearest-bone creases; weight transfer follows the body. Weak: shrink-fit either keeps the full fold depth (stands 20 mm off) or flattens into a crumpled surface; weights bleed across narrow gaps; plain blend skinning loses volume at 90 degrees; the limbed test body was too coarse to judge fine quality.
+- P0.7a: for the whole-object cut-out one matting model without prompt (BiRefNet, MIT) gives a clean silhouette even dark on dark, but takes every clear object in the picture, so it is cut by the agent's box; it needs about 13 GB of memory on the processor and does not run on the graphics card here. Part masks from a box per part (SAM 2.1 large, Apache-2.0, 0.9 s on the graphics card) hold only on parts with clear borders: on the compact weapon the foregrip mask took the ribbed front and missed the block, grip and stock frame merged. Cockpit and troop bay: nothing works, the agent traces. The newest segment model is excluded by its licence (forbids weapon-related use). Consequence for P1.7: masks are an optional helper layer (silhouette edge as a tracing candidate), never the source of part outlines.
+- P0.3: the installed package starts in about 0.25 s built against 0.4 s unbuilt; the packed package holds no TypeScript. `bin` now points into `dist/`, so a link from a checkout needs `npm run build` first.
