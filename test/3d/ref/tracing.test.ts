@@ -123,9 +123,9 @@ test("rim: three nested contours are found and each one is selectable to within 
     }
     assert.ok(best <= 1, `rim contour ${k}: worst ${best.toFixed(2)} px`);
   }
-  // numbered inside to outside: the first is the inner contour, the last the outer
-  const inner = fitPath(follow(R, cs[0]).pts, true);
-  const outer = fitPath(follow(R, cs[cs.length - 1]).pts, true);
+  // numbered from the left of travel: these points run clockwise, so the first is the outer contour
+  const outer = fitPath(follow(R, cs[0]).pts, true);
+  const inner = fitPath(follow(R, cs[cs.length - 1]).pts, true);
   assert.ok(worstTo(inner, (p) => rimDistance(2, p)) <= 1);
   assert.ok(worstTo(outer, (p) => rimDistance(0, p)) <= 1);
 });
