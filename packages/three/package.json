@@ -99,6 +99,10 @@
       "types": "./types/glow.d.ts",
       "default": "./src/glow.js"
     },
+    "./broadbox": {
+      "types": "./types/broadbox.d.ts",
+      "default": "./src/broadbox.js"
+    },
     "./glass": {
       "types": "./types/glass.d.ts",
       "default": "./src/glass.js"

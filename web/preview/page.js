@@ -21,6 +21,7 @@ import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
 import { createGlowLights } from '@rusticstack/agent-art-three/glow';
+import { applyBroadSoftbox } from '@rusticstack/agent-art-three/broadbox';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
 const HOLO_T = 1.3, LEAF_T = 7;
@@ -417,6 +418,8 @@ async function renderEnv(job) {
         let facet = null;
         /** RL1: set and light rig. @type {any} */
         let set = null;
+        /** X13: the look's broad softbox on dark chamfers. @type {ReturnType<typeof applyBroadSoftbox> | null} */
+        let broad = null;
         /** @type {any} */
         let rig = null;
         try {
@@ -431,6 +434,8 @@ async function renderEnv(job) {
           if (stageMod && job.set) { set = stageMod.createSet(job.set, { bounds: box }); scene.add(set.group); setInfo = set.info(); }
           if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); rigInfo = rig.info(); }
           unwater = addWater(roots, env);
+          const bs = Number(/** @type {any} */ (env.params).softbox?.broad ?? 0);
+          broad = bs > 0 ? applyBroadSoftbox(roots, { strength: bs }) : null;
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
           lamps?.setLevel(lampLevel(env.params));
@@ -463,6 +468,7 @@ async function renderEnv(job) {
             await withPost(/** @type {any} */ (fxCache.get(fkey)), job, scene, camera, sunDirOf(env.params.sun));
             holo?.update(HOLO_T, camera);
             lamps?.update(camera);
+            broad?.update(camera, sunDirOf(env.params.sun));
             const td = performance.now();
             if (!compiled) { await r.compileAsync(scene, camera); compiled = true; }
             fx.render();
@@ -477,6 +483,7 @@ async function renderEnv(job) {
         } finally {
           scene.fog = null;
           unwater?.();
+          broad?.dispose();
           vista?.dispose();
           facet?.dispose();
           set?.dispose();
