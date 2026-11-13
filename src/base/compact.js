@@ -5,6 +5,7 @@
 const MAX_INLINE = 240; // chars of a meta value kept inline in a summary
 
 function pick(full, fields, always) {
+  /** @type {Record<string, unknown>} */
   const out = {};
   for (const k of always) if (full[k] !== undefined) out[k] = full[k];
   for (const f of [].concat(fields)) {
