@@ -188,6 +188,61 @@ test('item 2: light from_view through a fitted form camera on a preview; the gro
   assert.ok(u.aimed && /presentation.light\[0\] key: toward image \[400,40\]/.test(u.aimed[0]), JSON.stringify(u.aimed));
 });
 
+test('item 4: to_form on a part with a cut aimed at it (by its path id) carries the cut; form {list:"parts"} is short', () => {
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_blueprint', { name: 'tf', sheet: false, blueprint: { units: 'm', views: { side: { paths: [
+    { id: 'body', pts: R(-0.25, -0.04, 0.2, 0.06), x: [-0.02, 0.02] },
+    { id: 'grip', pts: R(-0.1, -0.16, -0.04, -0.03), x: [-0.015, 0.015] },
+    { id: 'hole', op: 'cut', pts: R(-0.08, -0.12, -0.06, -0.08), x: [-0.03, 0.03] },
+  ] } } } });
+  assert.equal(r.stored, true);
+  e.run('model_build_layers', { name: 'tf' });
+  const L = e.run('model_form', { name: 'tf', list: 'parts' });
+  assert.deepEqual(L.parts, ['body', 'grip (1 cut)']);
+  assert.ok(JSON.stringify(L).length < 400, 'a short reply');
+  // the tester's two failing calls: the bare path id, and the part id with a cut aimed at it
+  const c = e.run('model_form', { name: 'tf', to_form: { part: 'grip', facets: 80, as: 'grip_f' } });
+  assert.equal(c.to_form.cuts_carried, 1);
+  assert.ok(c.to_form.faces > 6, 'the hole is in the mass');
+  assert.ok(c.triangles > 0);
+  assert.throws(() => e.run('model_form', { name: 'tf', to_form: { part: 'stock' } }), /Convertible: body/);
+});
+
+test('item 5: a revolve with its axis outside the outline warns with the likely axis; stamps say how they grew and warn past the host', () => {
+  const e = new Engine({ home: tmp() });
+  const base = [{ id: 'body', pts: R(-0.15, 0.0, 0.12, 0.05), x: [-0.015, 0.015] }];
+  e.run('model_blueprint', { name: 'rv', sheet: false, blueprint: { units: 'm', views: { side: { paths: base } } } });
+  // the tester's call: a small pin outline with revolve {axis:0} (axis read as "along u"): a ring of radius 0.14 m
+  const r = e.run('model_blueprint', { name: 'rv', sheet: false, patch: { add: { side: [{ id: 'pin', pts: R(0.02, 0.12, 0.04, 0.14), x: [0.008, 0.0145], revolve: { axis: 0 } }] } } });
+  assert.equal(r.stored, true);
+  assert.ok(r.warnings && /"pin": revolve axis v=0 lies outside the outline \(v 0.12..0.14\): it builds a ring of radius 0.14 m.*revolve:true turns it about its own middle \(v=0.13\)/.test(r.warnings[0]), JSON.stringify(r.warnings));
+  // a rail stamp placed at the front end grows forward (+u) past the body
+  const s = e.run('model_blueprint', { name: 'rv', sheet: false, patch: { add: { side: [{ stamp: 'rail', id_prefix: 'teeth', at: [0.05, 0.045], params: { len: 0.17 }, depth: [-0.01, 0.01] }] } } });
+  assert.ok(s.stamps_grew.some((g) => /^teeth \(rail\) from at \[0.05,0.045\]: \+u 0.17 m/.test(g)), JSON.stringify(s.stamps_grew));
+  assert.ok(s.warnings.some((w) => /stamp "teeth" \(rail\) reaches 0.1 m past its host "body".*grows from at along \+u \(len\)/.test(w)), JSON.stringify(s.warnings));
+});
+
+test('item 6: id case and an oversized bevel are fixed with a note; a rejected first store names every problem', () => {
+  const e = new Engine({ home: tmp() });
+  // the tester's two retries: id_prefix "magA" and a 2 mm bevel on a 3.5 mm part
+  const r = e.run('model_blueprint', { name: 'fx', sheet: false, blueprint: { units: 'm', views: { side: { paths: [
+    { id: 'body', pts: R(-0.15, 0.0, 0.12, 0.05), x: [-0.015, 0.015] },
+    { id: 'Lid', pts: R(-0.1, 0.05, 0.0, 0.06), x: [-0.00175, 0.00175], bevel: 0.002 },
+    { id: 'lid_cut', op: 'cut', pts: R(-0.08, 0.052, -0.06, 0.058), x: [-0.01, 0.01] },
+    { stamp: 'bolt', id_prefix: 'magA', at: [0.05, 0.02], depth: [0.015, 0.018] },
+  ] } } } });
+  assert.equal(r.stored, true, JSON.stringify(r.problems));
+  assert.ok(r.auto_fixed.some((f) => /path id "Lid" -> "lid"/.test(f)) && r.auto_fixed.some((f) => /id_prefix "magA" -> "maga"/.test(f)), JSON.stringify(r.auto_fixed));
+  assert.ok(r.auto_fixed.some((f) => /"lid": bevel 0.002 m > half the depth \(0.0035 m\): clamped to 0.00158 m/.test(f)), JSON.stringify(r.auto_fixed));
+  // three broken paths: all three named in one reply
+  const bad = e.run('model_blueprint', { name: 'fx2', sheet: false, blueprint: { units: 'm', views: { side: { paths: [
+    { id: 'a', pts: R(0, 0, 0.1, 0.1), x: [0.01, 0] }, { id: 'b', pts: [[0, 0], [0.1, 0]], x: [-0.01, 0.01] }, { id: 'c', pts: R(0, 0, 0.1, 0.1), round: 3, x: [-0.01, 0.01] },
+  ] } } } });
+  assert.equal(bad.stored, false);
+  assert.equal(bad.problems.length, 3, JSON.stringify(bad.problems));
+  assert.ok(['"a"', '"b"', '"c"'].every((id) => bad.problems.some((p) => p.includes(id))));
+});
+
 // ---- through the real three.js preview (skips only when no browser is installed) ----------------------------------
 import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
 const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');

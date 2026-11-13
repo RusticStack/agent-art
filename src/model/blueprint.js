@@ -6,6 +6,7 @@
 // Pure functions: normalise + validate, path -> art_model parts (build_layers), line paths -> thin raised
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
+import { allPathProblems, blueprintWarnings } from './bpfix.js';
 import { normFigure } from './figure.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
@@ -237,7 +238,8 @@ function wrapDepths(views) {
 export function validate(bp) {
   const problems = [];
   let N;
-  try { N = normBlueprint(bp); } catch (e) { return { ok: false, problems: [e.message] }; }
+  // X6: every path's own problem at once (normBlueprint stops at the first)
+  try { N = normBlueprint(bp); } catch (e) { const all = [...new Set([e.message, ...allPathProblems(bp)])]; return { ok: false, problems: all.slice(0, 20), ...(all.length > 20 ? { more: all.length - 20 } : {}) }; }
   const counts = {};
   for (const [v, P] of Object.entries(N.views)) {
     counts[v] = { paths: P.length, add: P.filter((p) => p.op === 'add').length, cut: P.filter((p) => p.op === 'cut').length, line: P.filter((p) => p.op === 'line').length };
@@ -260,7 +262,8 @@ export function validate(bp) {
   }
   // O1: the turnaround sheet (joint markers, limbs, masses, hands, feet, shells)
   if (bp.figure !== undefined) { try { const F = normFigure(bp); counts.figure = { joints: F.joints.size, pieces: F.pieces.size }; problems.push(...F.problems); } catch (e) { problems.push(`figure: ${e.message}`); } }
-  return { ok: !problems.length, counts, ...(N.stamps ? { stamps: N.stamps } : {}), problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
+  const w = blueprintWarnings(bp, N);   // X6: geometry that builds but is likely not meant; where each stamp grew
+  return { ok: !problems.length, counts, ...(N.stamps ? { stamps: N.stamps } : {}), problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}), ...(w.warnings.length ? { warnings: w.warnings.slice(0, 12) } : {}), ...(w.stamps_grew.length ? { stamps_grew: w.stamps_grew } : {}) };
 }
 function overlaps(a, b) {
   const A = bbox(a.pts), B = bbox(b.pts);

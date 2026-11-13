@@ -23,6 +23,7 @@ import { unitsPerMetre } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { resolveFit } from './formops.js';
 import { filterDef } from './model/partfilter.js';
+import { autoFixBlueprint } from './model/bpfix.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -161,7 +162,8 @@ export const BLUEPRINT_OPS = {
       }
     }
     if (bp !== undefined) {
-      const rep = withSheet(withPlan(validate(bp), bp), bp);
+      const fx = autoFixBlueprint(bp); bp = fx.bp;   // X6: safe fixes (id case, bevel clamp, revolve x_at), each listed
+      const rep0 = withSheet(withPlan(validate(bp), bp), bp), rep = fx.fixes.length ? { ...rep0, auto_fixed: fx.fixes } : rep0;
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });

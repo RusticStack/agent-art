@@ -80,6 +80,24 @@ function closeOver(def, hidden) {
   return hidden;
 }
 
+/** X6: the cutters aimed at a set of part indices (boolean target by index, id or name). -> [indices] */
+export function cuttersOf(def, sel) {
+  const P = def.parts ?? [], ids = new Set(), names = new Set();
+  for (const i of sel) { const p = P[i]; if (!p) continue; if (p.id !== undefined) ids.add(p.id); if (p.name) names.add(p.name); }
+  const out = [];
+  P.forEach((p, i) => { if (p && p.boolean && !sel.has(i) && p.target !== undefined && p.target !== null && (sel.has(Number(p.target)) || ids.has(p.target) || names.has(p.target))) out.push(i); });
+  return out;
+}
+/** X6: the parts a model can convert to a form mass (form {list:"parts"}): [{id, part, type, cuts}] */
+export function convertibleParts(def) {
+  const out = [];
+  (def.parts ?? []).forEach((p, i) => {
+    if (!p || p.hidden || p.boolean || p.type === 'form' || p.type === 'model' || p.type === 'bp_decal') return;
+    const cuts = cuttersOf(def, new Set([i])).length;
+    out.push({ id: bare(p.id) ?? p.name ?? i, ...(p.id !== undefined && bare(p.id) !== p.id ? { part: p.id } : {}), i, type: p.type, ...(cuts ? { cuts } : {}) });
+  });
+  return out;
+}
 /** A short list of the keys a model's parts answer to (for errors and form {list:"parts"}). */
 export function partKeys(def, max = 40) {
   const out = [];
