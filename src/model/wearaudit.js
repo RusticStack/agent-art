@@ -8,7 +8,7 @@ const KIND = {
   streaks: /:streak(\||$)/, dust: /:dust(\||$)/, flank: /:flank(\||$)/, amount: /\|wear:[^|]*:f(\||$)/,
 };
 const WHY = {
-  edges: 'no narrow faces between convex creases (add a bevel strip or a chamfer face)',
+  edges: 'no narrow faces between convex creases: add a bevel strip or a chamfer face',
   cavity: 'no concave creases on this mass',
   streaks: 'no upright faces',
   dust: 'no faces looking up',

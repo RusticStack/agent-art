@@ -17,6 +17,7 @@ import { formSurface, finishSurface, toneOf } from './formsurf.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
+const WELD = 0.002; // X5: a -x point this close (metres) to the mirror of a +x point is its twin (snapped onto the exact mirror)
 
 // ---------- small vector helpers ----------
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -72,12 +73,13 @@ export function formPoints(form, extra = null) {
   if (mirror !== null && mirror !== 'x') throw new Error(`form mirror must be "x" (points with x > 0 get a twin at -x) or left out; got ${JSON.stringify(form.mirror)}`);
   const pts = form.points ?? {};
   if (typeof pts !== 'object' || Array.isArray(pts)) throw new Error('form points must be an object {"<id>": [x, y, z], ..} in metres');
-  const P = new Map();
+  const P = new Map(), notes = [];
   const put = (id, v, where) => {
     if (!ID_RE.test(id)) throw new Error(`${where}: point id ${JSON.stringify(id)} must be 1-64 letters, digits or _ . : -`);
     if (!Array.isArray(v) || v.length !== 3 || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) throw new Error(`${where} "${id}" must be [x, y, z] in metres; got ${JSON.stringify(v)}`);
     const q = v.slice();
     if (mirror && Math.abs(q[0]) < EPS_X) q[0] = 0;
+    else if (mirror && Math.abs(q[0]) < WELD) { notes.push(`point "${id}" x ${q[0]} m snapped onto the mirror plane x = 0 (closer than ${WELD * 1000} mm)`); q[0] = 0; }
     P.set(id, q);
   };
   // FM2: a point may be relative to a named anchor: {from:"<id>", by:[dx,dy,dz]} (chains allowed, no loops)
@@ -94,8 +96,16 @@ export function formPoints(form, extra = null) {
   for (const [id, v] of Object.entries(pts)) put(id, v && typeof v === 'object' && !Array.isArray(v) ? rel(id) : v, 'form points');
   if (extra) for (const [id, v] of extra) put(id, v, 'solved point');
   const twin = new Map();
+  twin.notes = notes;
   if (mirror) makeTwins(P, twin);
+  sameSpot(P, form.points, notes);
   return { P, twin, mirror };
+}
+/** X5: points the author gave that sit on the same spot: named in a note (a face then uses whichever id it names). */
+function sameSpot(P, given, notes) {
+  const by = new Map();
+  for (const id of Object.keys(given || {})) { const p = P.get(id); if (!p) continue; const k = p.map((x) => Math.round(x / MIRROR_TOL)).join(','); const L = by.get(k); if (L) L.push(id); else by.set(k, [id]); }
+  for (const L of by.values()) if (L.length > 1) notes.push(`points ${L.slice(0, 4).map((x) => `"${x}"`).join(' and ')} are at the same place ${JSON.stringify(P.get(L[0]).map((x) => Math.round(x * 1e4) / 1e4))}: faces naming either are not joined to each other; keep one id`);
 }
 /** Twins of every point with x > 0: an existing point at the mirrored position, else a new "<twinId>". */
 function makeTwins(P, twin) {
@@ -108,6 +118,12 @@ function makeTwins(P, twin) {
     if (p[0] < 0) continue;
     const m = [-p[0], p[1], p[2]], hit = at.get(key(m));
     let t = hit;
+    if (t === undefined) {
+      // X5: a hand-typed -x point a little off the exact mirror is the twin (snapped), not a second point beside it
+      let best = null, bd = WELD;
+      for (const [q, Q] of P) { if (Q[0] >= 0 || twin.has(q) || q === id) continue; const d = Math.hypot(Q[0] - m[0], Q[1] - m[1], Q[2] - m[2]); if (d < bd) { bd = d; best = q; } }
+      if (best !== null) { P.set(best, m); at.set(key(m), best); t = best; (twin.notes ??= []).push(`point "${best}" moved ${Math.round(bd * 1e4) / 10} mm onto the exact mirror of "${id}" (welded as its twin)`); }
+    }
     if (t === undefined) {
       t = twinId(id);
       while (P.has(t)) t = `${t}_m`;
@@ -410,11 +426,25 @@ export function mirrorMass(m, P, twin) {
   // that coincide, touching masses) must not lend its point, or the mirrored faces join the wrong mass (non-manifold)
   const own = new Map(), pk = (p) => `${Math.round(p[0] / MIRROR_TOL)},${Math.round(p[1] / MIRROR_TOL)},${Math.round(p[2] / MIRROR_TOL)}`;
   for (const p of m.polys) for (const id of p.ids) { const q = P.get(id); if (q && !own.has(pk(q))) own.set(pk(q), id); }
+  // X5: a mass already authored on both sides (every +x point has its own -x partner within 3 % of the mass size) is
+  // not mirrored again: its mirror would lie on its own -x faces (non-manifold, self-crossing)
+  const ownIds = [...new Set(m.polys.flatMap((p) => p.ids))].filter((id) => P.get(id));
+  const pos = ownIds.filter((id) => P.get(id)[0] > 0), neg = ownIds.filter((id) => P.get(id)[0] < 0);
+  if (pos.length && neg.length >= pos.length) {
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const id of ownIds) { const q = P.get(id); lo = lo.map((v, k) => Math.min(v, q[k])); hi = hi.map((v, k) => Math.max(v, q[k])); }
+    const tol = Math.max(WELD, 0.03 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+    let worst = 0;
+    for (const id of pos) { const q = P.get(id); let d = Infinity; for (const n of neg) { const r = P.get(n); d = Math.min(d, Math.hypot(r[0] + q[0], r[1] - q[1], r[2] - q[2])); } worst = Math.max(worst, d); }
+    if (worst <= tol) { if (worst > 1e-6) (twin.notes ??= []).push(`mass "${m.id}" is given on both sides of x = 0 already: not mirrored again (largest left / right mismatch ${Math.round(worst * 1e4) / 10} mm)`); return m; }
+  }
   const twinOf = (id) => { const q = P.get(id); if (q && q[0] !== 0) { const h = own.get(pk([-q[0], q[1], q[2]])); if (h !== undefined) return h; } return twin.get(id) ?? id; };
   const key = (ids) => [...ids].sort().join('|');
   const seen = new Set(m.polys.map((p) => key(p.ids)));
   const out = [];
   for (const p of m.polys) {
+    // X5: a face across the plane (points on both sides) is whole already: its mirror would lie on it
+    if (p.ids.some((id) => P.get(id)?.[0] > WELD) && p.ids.some((id) => P.get(id)?.[0] < -WELD)) continue;
     const t = p.ids.map(twinOf);
     if (t.every((x, i) => x === p.ids[i])) continue;
     const k = key(t);
@@ -692,7 +722,7 @@ export function buildForm(form0, opts = {}) {
     }
     m.topo = o;
   }
-  return { masses, P, twin, mirror, ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}) };
+  return { masses, P, twin, mirror, ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
 }
 function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
 

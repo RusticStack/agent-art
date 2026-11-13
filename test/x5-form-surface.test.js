@@ -95,3 +95,29 @@ test('item 2: def boxes in a mirrored form give closed copies on both sides; coi
   assert.ok(r.use_warnings.some((w) => /"sl2" lands exactly on "sl1"/.test(w)), JSON.stringify(r.use_warnings));
   assert.ok(r.use_warnings.some((w) => /"sl3" sits outside the model/.test(w)), JSON.stringify(r.use_warnings));
 });
+
+// ---- item 4: the mirror plane ------------------------------------------------------------------------------------
+/** An 8-point ring authored in full (both halves) at z, the -x half nudged by jit metres (hand-typed numbers). */
+function fullRing(z, p, jit) {
+  const R = [[0, 1], [0.6, 0.8], [0.9, 0.4], [0.7, 0], [0, -0.1], [-0.7, 0], [-0.9, 0.4], [-0.6, 0.8]], ids = ['top', 'sh', 'ch', 'lo', 'bot', 'lo_l', 'ch_l', 'sh_l'];
+  const pts = {}; R.forEach(([x, y], i) => { pts[`${p}${ids[i]}`] = [x < 0 ? x - jit : x, y, z]; });
+  return { pts, loop: ids.map((i) => `${p}${i}`) };
+}
+test('item 4: a full-ring loft with caps across the mirror plane builds closed (hand-typed -x halves welded or left unmirrored)', () => {
+  const e = new Engine({ home: tmp() });
+  for (const [jit, facet] of [[0, null], [0.0003, null], [0.004, null], [0.0003, { size: 0.3, seed: 2 }]]) {
+    const a = fullRing(0, 'a', jit), b = fullRing(-2, 'b', jit);
+    const r = e.run('model_form', { name: 'rear', form: { mirror: 'x', points: { ...a.pts, ...b.pts }, masses: [{ id: 'rear', loft: [{ loops: [a.loop, b.loop] }], faces: [{ pts: a.loop, id: 'rear_front' }, { pts: b.loop.slice().reverse(), id: 'rear_back' }], ...(facet ? { facet } : {}) }] } });
+    const m = r.masses[0];
+    assert.equal(m.closed, true, `jitter ${jit}: ${JSON.stringify(m).slice(0, 300)}`);
+    assert.ok(!m.non_manifold && !m.self_intersections, JSON.stringify(m).slice(0, 300));
+    if (jit === 0.0003) assert.ok(r.point_warnings.some((w) => /"ach_l" moved 0.3 mm onto the exact mirror of "ach"/.test(w)), JSON.stringify(r.point_warnings));
+    if (jit === 0.004) assert.ok(r.point_warnings.some((w) => /mass "rear" is given on both sides/.test(w)), JSON.stringify(r.point_warnings));
+  }
+});
+test('item 4: two given points on the same spot are named; a point a hair off the plane is snapped onto it', () => {
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_form', { name: 'pts', form: { mirror: 'x', points: { ...SEAT, a: [-1, 0, -1], spare: [1, 0, 1], mid: [0.0012, 0.5, 0] }, masses: [{ id: 'hull', faces: SEATF }] } });
+  assert.ok(r.point_warnings.some((w) => /"c" and "spare" are at the same place/.test(w)), JSON.stringify(r.point_warnings));
+  assert.ok(r.point_warnings.some((w) => /"mid" x 0.0012 m snapped onto the mirror plane/.test(w)), JSON.stringify(r.point_warnings));
+});
