@@ -30,7 +30,7 @@ const avgColor = (t) => {
 const VARIANTS = new Map();
 /** Texture variants of a base texture: edge (lighter, metallic), cavity (darker, rougher), streak (grime lines). */
 function variants(base, o) {
-  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}` : ''}`;
+  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.light ? ':L' : ''}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}` : ''}`;
   if (VARIANTS.has(key)) return VARIANTS.get(key);
   const col = avgColor(base), E = 8;
   const solid = (c, metal, rough, tag) => {
@@ -40,7 +40,8 @@ function variants(base, o) {
   };
   const lift = (c, k) => Math.round(c + (228 - c) * k), dark = (c, k) => Math.round(c * (1 - k));
   const out = {
-    edge: solid(col.map((c) => lift(c, 0.4 * o.edges)), Math.round(255 * clamp01(0.35 + 0.6 * o.edges)), Math.round(255 * clamp01(0.42 - 0.12 * o.edges)), 'edgewear'),
+    // X5: o.light (form masses) = paint rubbed through to a light, satin bare metal that reads lighter under any look (a near-mirror metal edge renders dark)
+    edge: o.light ? solid(col.map((c) => lift(c, 0.55 * o.edges)), Math.round(255 * clamp01(0.2 + 0.25 * o.edges)), Math.round(255 * clamp01(0.45 - 0.1 * o.edges)), 'edgewear') : solid(col.map((c) => lift(c, 0.4 * o.edges)), Math.round(255 * clamp01(0.35 + 0.6 * o.edges)), Math.round(255 * clamp01(0.42 - 0.12 * o.edges)), 'edgewear'),
     cavity: solid(col.map((c) => dark(c, 0.38 * o.cavity)), null, Math.round(255 * clamp01(0.65 + 0.3 * o.cavity)), 'cavity'),
   };
   if (o.streaks > 0) {
@@ -243,7 +244,7 @@ function gradientFace(dst, g, f, cav, width, reach) {
  */
 export function formWear(mesh, wear, pre = null) {
   const o = { edges: clamp01(Number(wear.edges ?? 0)), cavity: clamp01(Number(wear.cavity ?? 0)), streaks: clamp01(Number(wear.streaks ?? 0)), seed: Math.round(Number(wear.seed ?? 1)) || 1,
-    grime: clamp01(Number(wear.grime ?? 0)), scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)) };
+    grime: clamp01(Number(wear.grime ?? 0)), scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)), light: wear.light === true };
   if (!o.edges && !o.cavity && !o.streaks && !o.grime && !o.scuffs && !o.dust && !o.flank) return mesh;
   // RL1: the lowest third of the part (for flank grime), from its bounds
   let y0 = Infinity, y1 = -Infinity;

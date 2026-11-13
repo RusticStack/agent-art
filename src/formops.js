@@ -8,10 +8,12 @@ import { filterDef, resolveKeys, cuttersOf, convertibleParts } from './model/par
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelDefs } from './modelstore.js';
-import { buildForm, massPolys, formMesh, r4, newell, massIdOf } from './model/form.js';
+import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
+import { fitCues } from './model/formcues.js';
+import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
 import { decimateMesh } from './simplify.js';
@@ -59,6 +61,11 @@ function solveCameras(engine, form, P) {
         return { image: p.image.map(Number), world: w.map(Number) };
       });
       fit = fitPairs(pairs, size[0], size[1], c0.pos && c0.look ? c0 : null, { fov: c0.fit.fov, fix_offset: c0.fit.fix_offset, cropped: c0.fit.cropped, ground: c0.fit.ground, strict: c0.fit.strict !== false });
+      spec = { ...spec, ...fit.camera, image: c0.image };
+    } else if (c0.fit && c0.fit.from) {
+      // X5: no known points: vanishing points, the floor, mirror pairs and one length
+      fit = fitCues(c0.fit.from, size[0], size[1], { fov: c0.fit.fov });
+      fit.errors_px = fit.residuals_px; fit.offset_mode = 'centred (cue fit)';
       spec = { ...spec, ...fit.camera, image: c0.image };
     }
     out[name] = { cam: camOf(spec), spec, fit };
@@ -610,6 +617,7 @@ export function formOpsFor(api) {
       const P0 = new Map(Object.entries(form.points || {}));
       const cams = solveCameras(this, form, P0);
       const picks = solvePicks(this, form, cams);
+      for (const c of Object.values(cams)) if (c.fit && c.fit.points) for (const [k, v] of Object.entries(c.fit.points)) if (!P0.has(k)) picks.solved.set(k, v);   // X5: cue-lifted mirror pairs are points
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
@@ -636,15 +644,25 @@ export function formOpsFor(api) {
       const hasPart = (def?.parts || []).some((p) => p && p.type === 'form');
       // X2: a form of cameras / points only adds no part (and with no model yet it is stored on a new blueprint)
       const parts = [...(def?.parts || []), ...(hasPart || !built.masses.length ? [] : [{ type: 'form', id: 'form' }])];
-      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
+      WEAR_AUDIT.clear();
+      // X5 item 8: a form model with no class takes the class its size fits (it used to fall back to a weapon class)
+      let formBig = 0;
+      const fitClass = (() => { let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const m of built.masses) for (const p of m.polys) for (const id of p.ids) { const q = built.P.get(id); lo = lo.map((v, k) => Math.min(v, q[k])); hi = hi.map((v, k) => Math.max(v, q[k])); } const big = Math.max(...hi.map((v, k) => v - lo[k])); formBig = big; return CLASS_NAMES.find((n) => n !== 'fp_weapon' && CLASSES[n].size_m && big >= CLASSES[n].size_m[0] && big <= CLASSES[n].size_m[1]) ?? 'hero_prop'; })();
+      // a blueprint-first model got the weapon class by default: a form far too big for it takes the class its size fits
+      const reclass = !!def && !a.class && built.masses.length > 0 && fitClass !== def.class && (!def.class || (def.class === 'fp_weapon' && formBig > CLASSES.fp_weapon.size_m[1] && (def.parts || []).every((p) => p && (p.type === 'form' || p.hidden))));
+      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts, ...(reclass ? { class: fitClass } : {}) }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
+      wearReply(mesh.formReport);
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles, ...(drawnIds.length ? { drawn: drawnIds } : {}),
         ...(converted ? { to_form: converted } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
+        ...(reclass ? { class: `${def.class ?? 'none'} -> ${fitClass} (the form is ${r4(formBig)} m across; update {name, class} sets another)` } : {}),
+        ...(built.use_warnings ? { use_warnings: built.use_warnings.slice(0, 6) } : {}),
+        ...(built.point_warnings ? { point_warnings: built.point_warnings.slice(0, 6) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
         ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
-        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
+        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), ...(c.fit.points ? { points: c.fit.points } : {}), ...(c.fit.assumed ? { assumed: c.fit.assumed } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
       // overlay over a camera's image
@@ -668,11 +686,22 @@ export function formOpsFor(api) {
         Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
-      const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass));
+      // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next
+      const thinIds = new Set(built.masses.filter((m) => !m.hidden && thinByDesign(m)).map((m) => m.id));
+      const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass) && !(thinIds.has(m.mass) && m.fix.every((x) => /^close the open edges/.test(x))));
       reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },
   };
+}
+/** X5 item 1: the wear the full build really drew on each mass (faces per key, tile size) and what it could not draw. */
+function wearReply(reports) {
+  for (const rep of reports || []) {
+    const au = rep.surface && WEAR_AUDIT.get(`${rep.mass}|${rep.surface.join('|')}`);
+    if (!au) continue;
+    rep.wear_drawn = au.line;
+    if (au.warnings.length) rep.surface_warnings = [...new Set([...(rep.surface_warnings || []), ...au.warnings])];
+  }
 }
 export { EDIT_OPS, massPolys };
 export const _test = { Mesh };

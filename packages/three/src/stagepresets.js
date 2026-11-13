@@ -207,8 +207,8 @@ export function resolveLights(input) {
 
 /** The set and lights a look brings when the call names none (look:"bay" stands the model on a hangar floor). */
 export const LOOK_STAGES = /** @type {Record<string, { set?: string, light?: object[] }>} */ ({
-  showroom: { set: 'studio', light: [{ name: 'kicker', azimuth: 110, elevation: 12, color: '#9fb6e0', intensity: 0.9 }] },
-  bay: { set: 'hangar_floor', light: [{ name: 'bounce', azimuth: 200, elevation: -25, color: '#6f7f99', intensity: 0.5 }] },
+  showroom: { set: 'studio', light: [{ name: 'kicker', azimuth: 110, elevation: 12, color: '#b2b4b7', intensity: 0.9 }] },
+  bay: { set: 'hangar_floor', light: [{ name: 'bounce', azimuth: 200, elevation: -25, color: '#7c7f85', intensity: 0.5 }] },
 });
 
 /**
