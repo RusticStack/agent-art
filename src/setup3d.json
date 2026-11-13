@@ -1,0 +1,13 @@
+{
+  "about": "The 3D profile's dependency set: the single list. `agent-art setup 3d` installs it under <AGENT_ART_HOME>/setup3d. Exact versions only. Every entry has a row in THIRD-PARTY.md.",
+  "libraries": [
+    { "name": "replicad", "version": "1.2.1", "for": "exact solid modelling (sketch, extrude, revolve, loft, chamfer, fillet, shell) on OpenCascade" },
+    { "name": "replicad-opencascadejs", "version": "1.2.1", "for": "the OpenCascade CAD kernel as WebAssembly, used by replicad" },
+    { "name": "manifold-3d", "version": "3.5.5", "for": "mesh solid modelling: booleans, hull, level sets, slice, ray cast (WebAssembly)" },
+    { "name": "meshoptimizer", "version": "1.3.0", "for": "simplify, facet budget and levels of detail (WebAssembly)" },
+    { "name": "three", "version": "0.170.0", "for": "renderer for the look sheet, in headless Chromium" },
+    { "name": "playwright", "version": "1.65.0", "for": "drives headless Chromium for the look sheet renders" },
+    { "name": "sharp", "version": "0.35.5", "for": "reading and writing pictures (references, crops, masks)" },
+    { "name": "@huggingface/transformers", "version": "4.3.2", "for": "model runtime (ONNX) for reading references: segmentation, depth, normals" }
+  ]
+}

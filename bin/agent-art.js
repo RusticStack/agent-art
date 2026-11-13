@@ -11,6 +11,7 @@ import { startServer, APP_ID, packResult, VERSION } from '../src/server.js';
 import { runMcp, openBrowser, runTool, INSTRUCTIONS } from '../src/mcp.js';
 import { resolveHome, batchOutPath } from '../src/cli.js';
 import { activeProfile, listFor, toolsFor } from '../src/profiles.js';
+import { checkSetup, formatCheck, runSetup } from '../src/setup3d.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,6 +63,7 @@ const USAGE = `agent-art — pixel art editor for AI agents, with a live web UI
         call one MCP tool exactly as an MCP client would; an image reply is written to --out
   agent-art help [topic [section] | op] [--full]   guides (workflow, textures, characters, animation, rig, 3d, ...;
         long ones print a core + section index) or a draw command's usage
+  agent-art setup 3d [--check]          install the 3D profile's libraries into <home>/setup3d (--check: list present / missing, installs nothing)
   agent-art skills [--out DIR]         write the agent skills as <DIR>/<name>/SKILL.md (default ./agent-art-skills)
 
 Tip (Windows / any shell): avoid quoting problems by piping JSON on stdin:
@@ -234,6 +236,17 @@ async function main() {
       if (!rep.calls && !rep.sessions) console.log(`no usage records in ${sources.join(', ')} (run the MCP server with --debug or AGENT_ART_DEBUG=1)`);
       else console.log(formatUsage(rep));
       if (tr) console.log('\n' + formatTranscript(tr));
+    }
+  } else if (cmd === 'setup') {
+    const check = rest.includes('--check') || flag('check');
+    const what = rest.filter((r) => r !== '--check')[0];
+    if (what !== '3d') throw new Error('usage: agent-art setup 3d [--check]');
+    if (check) console.log(formatCheck(checkSetup(home)));
+    else {
+      const t0 = performance.now();
+      const r = await runSetup(home);
+      console.log(formatCheck(r));
+      console.log(`setup 3d took ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     }
   } else if (cmd === 'skills') {
     const out = path.resolve(String(flag('out') || 'agent-art-skills'));
