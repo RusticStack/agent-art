@@ -3,10 +3,11 @@
 // element the weapon covers (for art_fp renders: a composite with a transparent background).
 import fs from 'node:fs';
 import path from 'node:path';
-import { encodePNG } from '../png.js';
+import { encodePNG, decodePNG } from '../png.js';
 import { renderHud, downscale, gradientBackdrop, coverFit } from './raster.js';
 import { normalizeDoc, layoutDoc } from './runtime/layout.js';
 import { sizeArg, loadImage, outDir } from './io.js';
+import { imagesFor } from './ops.js';
 
 const FLAT = new Set(['frame', 'line', 'rule', 'group', 'path']);
 const pct = (v) => Math.round(v * 1000) / 10;
@@ -27,7 +28,59 @@ function placement(layer, W, H, place = {}) {
   return { k, ox, oy, dw, dh, fit };
 }
 
-export function guideHud(engine, doc, a) {
+/**
+ * Z2 (U6): the guide renders the weapon model itself. model: "<model name>" or {name, view?, fov?, renderer?, ...any
+ * art_model preview option}. The model is drawn by the model preview (three.js when it is the model's renderer,
+ * else the software rasterizer) at the screen's aspect with a transparent background, then measured like a layer.
+ * Default view {yaw:160, pitch:12}: from behind and a little to the left, the muzzle (+Z) pointing into the screen.
+ */
+export function guideModel(engine, doc, a) {
+  if (a.layer !== undefined) throw new Error('give layer (an image of the weapon) or model (the guide renders it), not both');
+  const m = typeof a.model === 'string' ? { name: a.model } : a.model;
+  if (!m || typeof m !== 'object' || typeof m.name !== 'string' || !m.name) throw new Error('model must be "<model name>" or {name:"<model name>", view?:{yaw, pitch} | {pos, look, fov} | "fp", fov?, renderer?} (art_model list shows the models)');
+  const [W, H] = sizeArg(a.size, doc ? normalizeDoc(doc).canvas : [1920, 1080]);
+  const k = Math.min(1, 1024 / Math.max(W, H)), w = Math.max(64, Math.round(W * k)), h = Math.max(64, Math.round(H * k));
+  const { name, ...rest } = m;
+  const t0 = Date.now();
+  const done = (r) => {
+    if (!r || !r.image) throw new Error(`the preview of model "${name}" returned no image: check art_model preview {name:"${name}"} first`);
+    const img = decodePNG(r.image);
+    let clear = 0;
+    for (let i = 3; i < img.data.length; i += 4) if (img.data[i] < 8) clear++;
+    let how = 'alpha of the render';
+    if (clear < 0.005 * img.width * img.height) { keyBackdrop(img); how = 'backdrop colour keyed out from the image border (the render had no transparent background)'; }
+    // a fitted view ({yaw, pitch}) is cropped to the model and placed bottom-right; a placed camera ("fp", {pos}) is the full frame
+    const fitted = rest.view === undefined || (typeof rest.view === 'object' && !rest.view.pos);
+    let layer = img;
+    if (fitted) {
+      let x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) if (img.data[(y * img.width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (x1 < 0) throw new Error(`the preview of model "${name}" is empty in this view: change model.view`);
+      const cw = x1 - x0 + 1, chh = y1 - y0 + 1, data = new Uint8ClampedArray(cw * chh * 4);
+      for (let y = 0; y < chh; y++) data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x0 + cw) * 4), y * cw * 4);
+      layer = { width: cw, height: chh, data };
+    }
+    const out = guideHud(engine, doc, { ...a, place: a.place ?? (fitted ? { fit: 'br', height: 0.5 } : { fit: 'cover' }) }, layer);
+    return { ...out, weapon: { model: name, renderer: r.renderer ?? 'software', render_px: `${img.width}x${img.height}`, mask: how, ms: Date.now() - t0 }, next: `change model.view ({yaw, pitch} fits the model; {pos, look, fov} is a placed camera, drawn full frame) or place:{fit:"br", height, at}, then guide again` };
+  };
+  const r = engine.run('model_preview', { view: { yaw: 160, pitch: 12, perspective: true }, ...rest, name, width: w, height: h });
+  return r && typeof r.then === 'function' ? r.then(done) : done(r);
+}
+/** Make the backdrop transparent: every pixel connected to the image border whose colour is the border colour (+-6). */
+function keyBackdrop(img) {
+  const { width: W, height: H, data: d } = img, seen = new Uint8Array(W * H), stack = [];
+  const near = (i, j) => Math.abs(d[i * 4] - d[j * 4]) <= 6 && Math.abs(d[i * 4 + 1] - d[j * 4 + 1]) <= 6 && Math.abs(d[i * 4 + 2] - d[j * 4 + 2]) <= 6;
+  const push = (i, from) => { if (!seen[i] && near(i, from)) { seen[i] = 1; stack.push(i); } };
+  for (let x = 0; x < W; x++) { push(x, 0); push((H - 1) * W + x, 0); }
+  for (let y = 0; y < H; y++) { push(y * W, 0); push(y * W + W - 1, 0); }
+  while (stack.length) {
+    const i = stack.pop(), x = i % W, y = (i - x) / W;
+    if (x > 0) push(i - 1, i); if (x < W - 1) push(i + 1, i); if (y > 0) push(i - W, i); if (y < H - 1) push(i + W, i);
+  }
+  for (let i = 0; i < W * H; i++) if (seen[i]) d[i * 4 + 3] = 0;
+}
+
+export function guideHud(engine, doc, a, layerImage = null) {
   const [W, H] = sizeArg(a.size, doc ? normalizeDoc(doc).canvas : [1920, 1080]);
   const nd = doc ? normalizeDoc(doc) : null;
   const dirp = outDir(engine, a, 'hud');
@@ -36,8 +89,8 @@ export function guideHud(engine, doc, a) {
   // backdrop and the weapon layer
   let screen = a.over ? coverFit(loadImage(engine, a.over, 'over'), W, H) : gradientBackdrop(W, H);
   let mask = null, pl = null, layer = null;
-  if (a.layer !== undefined) {
-    layer = loadImage(engine, a.layer, 'layer');
+  if (a.layer !== undefined || layerImage) {
+    layer = layerImage || loadImage(engine, a.layer, 'layer');
     pl = placement(layer, W, H, a.place);
     const px = coverFit(layer, pl.dw, pl.dh);
     mask = new Uint8Array(W * H);
@@ -55,7 +108,9 @@ export function guideHud(engine, doc, a) {
     }
   }
   // the HUD over the weapon
-  if (doc) screen = renderHud(doc, { width: W, height: H, data: a.data, background: screen }).rgba;
+  let hudReport = null;
+  if (doc) { const inotes = [], images = imagesFor(engine, nd.elements, inotes); for (const n of inotes) F('warn', 'image', n); const hr = renderHud(doc, { width: W, height: H, data: a.data, background: screen, images, ...(typeof a.t === 'number' ? { time: a.t } : {}) }); screen = hr.rgba; hudReport = hr.report; }
+  if (hudReport && hudReport.unsupported.length) F('warn', 'font', `the built-in font cannot draw: ${hudReport.unsupported.join(' ')} (shown as boxes)`, 'use covered characters, or font:"<CSS family>" in a canvas / DOM renderer');
   // zones (px)
   const wb = (a.weapon_box ?? [0.5, 0.42, 0.5, 0.58]);
   if (!(Array.isArray(wb) && wb.length === 4 && wb.every((v) => typeof v === 'number' && v >= 0 && v <= 1))) throw new Error('weapon_box must be [x, y, w, h] as fractions of the screen, e.g. [0.5, 0.42, 0.5, 0.58] (the bottom-right quarter-plus)');
@@ -107,7 +162,7 @@ export function guideHud(engine, doc, a) {
     if (metrics.outside_weapon_zone_pct > 8) F('warn', 'outside_zone', `${metrics.outside_weapon_zone_pct}% of the weapon lies outside the planned weapon zone`, 'move it into the zone, or widen weapon_box');
     for (const o of overlaps.filter((o) => o.covered_pct > 15 && nd && o.id)) F('warn', 'hides_hud', `the weapon covers ${o.covered_pct}% of HUD element "${o.id}"`, `move "${o.id}" away from the weapon (art_hud put with a new at / anchor) or move the weapon`);
     if (metrics.sight_offset_pct_of_height > 6) F('info', 'sight_off_centre', `the sight line is ${metrics.sight_offset_pct_of_height}% of the screen height from the centre`, 'fine for hip fire; for aim-down-sights the sight should pass through the centre');
-  } else F('info', 'no_layer', 'no weapon layer given, so the weapon is not measured', 'pass layer:"<PNG with transparent background or canvas name>" (art_fp composite {canvas:"x"}) and optionally sight:[x, y]');
+  } else F('info', 'no_layer', 'no weapon layer given, so the weapon is not measured', 'pass model:"<model name>" (the guide renders it), or layer:"<PNG with transparent background or canvas name>" (art_fp composite {canvas:"x"}) and optionally sight:[x, y]');
   // the overlay itself, drawn with the HUD renderer
   const L = (id, points, color, extra = {}) => ({ type: 'line', id, anchor: 'tl', at: [0, 0], size: [W, H], points, color, line: 2, ...extra });
   const T = (id, text, x, y, color) => ({ type: 'text', id, text, anchor: 'tl', at: [Math.round(x), Math.round(y)], size: 15, color, weight: 'bold', glow: false });

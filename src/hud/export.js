@@ -7,6 +7,7 @@ import { encodePNG } from '../png.js';
 import { renderHud } from './raster.js';
 import { normalizeDoc, layoutDoc } from './runtime/layout.js';
 import { sizeArg, outDir } from './io.js';
+import { timelineOf, trackValue, EASINGS } from './runtime/anim.js';
 
 const RUNTIME_DIR = fileURLToPath(new URL('./runtime/', import.meta.url));
 export const RUNTIME_FILES = () => fs.readdirSync(RUNTIME_DIR).filter((f) => f.endsWith('.js')).sort();
@@ -72,6 +73,17 @@ export function exportHud(engine, name, doc, a) {
     theme: nd.theme, data: nd.data, icons: nd.icons, elements: nd.elements, boxes,
     fonts: 'text uses the built-in stroke font unless an element sets font (a CSS family: canvas / DOM only)',
   };
+  // Z2 (U2): the transitions, so a game replays them: the keys as written, and every track sampled at 30 per second
+  const tl = timelineOf(nd);
+  if (tl.tracks.length) {
+    const fps = 30, n = Math.max(1, Math.round(tl.duration * fps)) + 1, pal = nd.theme.palette, r3 = (v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : Array.isArray(v) ? v.map(r3) : v);
+    layout.timeline = {
+      duration: tl.duration, tracks: tl.tracks, easings: EASINGS,
+      note: 'keys are [t seconds, value, ease]; the ease shapes the segment that arrives at its key; values hold before the first key and after the last',
+      replay: 'drawHud(ctx, layout, {data, time: seconds, loop?: true}) draws the HUD at that time; applyTime(layout, t) returns the plain document at t',
+      samples: { fps, frames: n, values: Object.fromEntries(tl.tracks.map((tr) => [`${tr.id}.${tr.prop}`, Array.from({ length: n }, (_, i) => r3(trackValue(tr.keys, i / fps, tr.prop, pal)))])) },
+    };
+  }
   let atlasInfo = null;
   if (a.atlas !== false) {
     const lay = layoutDoc(nd, nd.canvas[0], nd.canvas[1]);

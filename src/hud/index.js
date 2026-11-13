@@ -19,6 +19,7 @@ export const HUD_TOOL = {
       layer: { type: 'string', description: 'guide: weapon PNG' }, sight: { type: 'array' }, place: { type: 'object' },
       // T2 (U1): the less-used arguments, declared without types (the shortest schema that keeps them; ops check them)
       canvas: {}, safe: {}, fit: {}, icons: {}, replace: {}, before: {}, ids: {}, all: {}, boxes: {}, scale: {}, atlas: {}, runtime: {}, weapon_box: {}, reticle: {},
+      model: {}, t: {}, // Z2: guide renders the model itself; render / guide at a time or a list of times
     },
     required: ['action'],
   },
