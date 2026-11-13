@@ -7,10 +7,9 @@
 // and every edge that failed is named with its place. New faces are `<step>:chamfer.<edge>`
 // and `<step>:fillet.<edge>`.
 
-import { CadError } from "../backends/cad.ts";
-import type { Cad, ShapeRef, Vec3 } from "../backends/cad.ts";
+import type { Cad, Vec3 } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
-import { fmt, fmtP } from "../kernel/exact/errors.ts";
+import { KernelError, fmt, fmtP } from "../kernel/exact/errors.ts";
 import type { Part } from "../kernel/exact/part.ts";
 import type { EdgeItem, EdgeQuery } from "../kernel/exact/query.ts";
 import { DIRECTION_WORDS } from "../place/frame.ts";
@@ -61,17 +60,8 @@ export interface FinishSpec {
 
 export const DEFAULT_RULE: FinishRule = { chamfer: 0.0005, edges: "outer" };
 
-export class FinishStepError extends Error {
-  readonly code: string;
-  constructor(code: string, cause: string, place: string, retry: string) {
-    super(
-      [cause, place ? `Where: ${place}.` : "", retry ? `Fix: ${retry}` : ""]
-        .filter(Boolean)
-        .join(" "),
-    );
-    this.code = code;
-  }
-}
+/** A refused finish step: a `KernelError` with a `finish.*` code. */
+export class FinishStepError extends KernelError {}
 
 const ALIASES: Record<string, keyof typeof DIRECTION_WORDS> = {
   forward: "front",
@@ -95,43 +85,6 @@ const SEL_KEYS = new Set([
   "or",
   "not",
 ]);
-
-// ---------- access to the part's edge table (no public kernel call for these yet) ----------
-
-interface Limit {
-  edge: string;
-  at: Vec3;
-  length: number;
-  allows: number;
-}
-interface FaceNameRec {
-  op: string;
-  role: string;
-  via: "history" | "geometry";
-}
-interface Inner {
-  edgeTable(): { items: EdgeItem[]; refs: ShapeRef[]; faceIdx: number[][] };
-  edgeLimits(idx: number[]): Limit[];
-  sources(): unknown[];
-  adopt(
-    shape: ShapeRef,
-    sources: unknown[],
-    history: unknown,
-    generated: { edge: ShapeRef; name: FaceNameRec }[],
-  ): void;
-  log: {
-    op: string;
-    kind: string;
-    ms: number;
-    faces: number;
-    unnamed: number;
-  }[];
-  recs: { name: FaceNameRec | null; piece: number; pieces: number }[];
-  faceCache: unknown;
-  edgeCache: unknown;
-  assignPieces(): void;
-}
-const inner = (p: Part) => p as unknown as Inner;
 
 // ---------- selection ----------
 
@@ -366,63 +319,16 @@ function applySet(
   kind: "chamfer" | "fillet",
   wants: Want[],
 ): boolean {
-  const t = performance.now();
-  const n = inner(p);
-  const table = n.edgeTable();
-  const idx = wants.map((w) => table.items.findIndex((e) => e.name === w.edge));
-  if (idx.some((i) => i < 0)) return false;
-  const edges = idx.map((i) => table.refs[i]);
-  const sizes = wants.map((w) => w.size);
-  let ok = false;
-  p.scope.run(() => {
-    try {
-      const r =
-        kind === "chamfer"
-          ? cad.chamfer(p.shape, edges, sizes)
-          : cad.fillet(p.shape, edges, sizes);
-      if (!cad.isValid(r.shape) || cad.solidCount(r.shape) !== 1) return;
-      const generated = wants.map((w, k) => ({
-        edge: edges[k],
-        name: { op: step, role: `${kind}.${w.edge}`, via: "history" as const },
-      }));
-      n.adopt(r.shape, n.sources(), r.history, generated);
-      // corner patches where finishes meet belong to no single edge: name them <kind>.corner
-      let renamed = false;
-      for (const rec of n.recs)
-        if (
-          rec.name &&
-          rec.name.op === step &&
-          rec.name.via === "geometry" &&
-          rec.name.role.startsWith(`${kind}.`)
-        ) {
-          rec.name = { ...rec.name, role: `${kind}.corner` };
-          renamed = true;
-        }
-      if (renamed) {
-        for (const rec of n.recs) {
-          rec.piece = 0;
-          rec.pieces = 1;
-        }
-        n.faceCache = null;
-        n.edgeCache = null;
-        n.assignPieces();
-      }
-      ok = true;
-    } catch (e) {
-      if (!(e instanceof CadError)) throw e;
-    }
-  });
-  if (ok)
-    n.log.push({
-      op: step,
-      kind,
-      ms: performance.now() - t,
-      faces: p.names().length,
-      unnamed: p.unnamedCount,
-    });
-  return ok;
+  // an edge an earlier set renamed or removed: refused here, as the library would
+  const names = wants.map((w) => w.edge);
+  if (p.edges({ names }).items.length !== new Set(names).size) return false;
+  return p.finishSet(
+    kind,
+    step,
+    wants.map((w) => ({ edge: w.edge, size: w.size })),
+    { cad },
+  );
 }
-
 /** Can this edge alone take this size on the part as it is now (tried on a copy)? */
 function worksAlone(cad: Cad, p: Part, w: Want, size: number): boolean {
   const c = p.copy();
@@ -485,14 +391,11 @@ export function runFinish(
       closed: true,
     };
     // 2. sizes checked per edge against what its two faces allow (co-selected edges share a face)
-    const table = inner(p).edgeTable();
     const tooLarge: { w: Want; allows: number }[] = [];
     for (const kind of ["chamfer", "fillet"] as const) {
       const set = wants.filter((w) => w.kind === kind);
       if (!set.length) continue;
-      const lim = inner(p).edgeLimits(
-        set.map((w) => table.items.findIndex((e) => e.name === w.edge)),
-      );
+      const lim = p.limits(set.map((w) => w.edge));
       set.forEach((w, k) => {
         const allows = lim[k].allows;
         if (allows <= w.asked) {
@@ -553,10 +456,7 @@ export function runFinish(
       size: w.size,
       at: byName.get(w.edge)!.mid,
     });
-    const present = (w: Want) =>
-      inner(p)
-        .edgeTable()
-        .items.some((e) => e.name === w.edge);
+    const present = (w: Want) => p.edges({ names: [w.edge] }).items.length > 0;
     for (const g of groups) {
       const live = g.filter((w) => {
         if (present(w)) return true;

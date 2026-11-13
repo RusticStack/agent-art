@@ -38,6 +38,11 @@ export const ERROR_CODES = [
   "rename.empty",
   "transform.matrix",
   "mirror.plane",
+  "finish.stage",
+  "finish.select",
+  "finish.rule",
+  "finish.order",
+  "finish.input",
 ] as const;
 
 /** A caller's own code, `<kind>.<cause>` (for example `form.touch`). */

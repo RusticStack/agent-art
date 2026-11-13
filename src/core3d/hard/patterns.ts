@@ -13,7 +13,7 @@
 // Kinds `band` and `wrapped_plate` follow a round face at constant height (patterns-wrap.ts);
 // `wrap: true` on a plate in a pattern does the same per copy.
 
-import type { Cad, ShapeRef } from "../backends/cad.ts";
+import type { Cad } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { Part } from "../kernel/exact/part.ts";
 import { resolveSection } from "../kernel/exact/section.ts";
@@ -59,13 +59,14 @@ export const PATTERN_FEATURES = [
   "boss",
   "plate",
   "panel",
+  "framed",
 ] as const;
 export type PatternFeatureKind = (typeof PATTERN_FEATURES)[number];
 
 /** A feature without its position. */
 export type PatternFeature = Omit<
   FeatureSpec,
-  "face" | "at" | "symmetry" | "one_side" | "edge" | "width" | "rim" | "floor"
+  "face" | "at" | "symmetry" | "one_side" | "edge" | "width" | "floor"
 > & {
   kind: PatternFeatureKind;
   /** Plate only: follow a round face at constant height. */
@@ -335,55 +336,6 @@ class Rays {
   }
 }
 
-/** The library face behind a face name (see "Needed from others" in the P2.2 note). */
-function exactFace(p: Part, name: string): ShapeRef | null {
-  const any = p as unknown as {
-    recs: {
-      face: ShapeRef;
-      name: { op: string; role: string } | null;
-      piece: number;
-      pieces: number;
-    }[];
-  };
-  for (const r of any.recs) {
-    if (!r.name) continue;
-    const base = `${r.name.op}:${r.name.role}`;
-    if ((r.pieces > 1 ? `${base}#${r.piece}` : base) === name) return r.face;
-  }
-  return null;
-}
-
-/** Unites tool parts that may not touch into one tool (a balanced tree of fuses). */
-function unite(cad: Cad, parts: Part[]): Part {
-  let list = parts;
-  while (list.length > 1) {
-    const next: Part[] = [];
-    for (let i = 0; i < list.length; i += 2) {
-      const a = list[i]!;
-      const b = list[i + 1];
-      if (!b) {
-        next.push(a);
-        continue;
-      }
-      const A = a as unknown as {
-        scope: { absorb(s: unknown): void; run<T>(f: () => T): T };
-        shape: ShapeRef;
-        sources(): unknown[];
-        adopt(s: ShapeRef, src: unknown[], h: unknown, g: unknown[]): void;
-      };
-      const B = b as unknown as typeof A;
-      A.scope.absorb(B.scope);
-      A.scope.run(() => {
-        const res = cad.fuse(A.shape, B.shape);
-        A.adopt(res.shape, [...A.sources(), ...B.sources()], res.history, []);
-      });
-      next.push(a);
-    }
-    list = next;
-  }
-  return list[0]!;
-}
-
 interface Host {
   name: string;
   info: FaceInfo;
@@ -478,7 +430,12 @@ const grown = (prims: Prim[], by: number): V2[] =>
     : outlinePoints(prims);
 
 const isCut = (k: PatternFeatureKind) => k !== "boss";
-const footGrow = (f: PatternFeature) => (f.kind === "plate" ? (f.gap ?? 0) : 0);
+const footGrow = (f: PatternFeature) =>
+  f.kind === "plate"
+    ? (f.gap ?? 0)
+    : f.kind === "framed"
+      ? (f.rim?.width ?? 0)
+      : 0;
 
 /** A tool solid on a site, faces renamed to `<op>:<role><sfx>`. */
 function tool(
@@ -528,12 +485,16 @@ const sideTo =
           ? capStart
           : role;
 
-/** Tools of one site: what is cut and what is joined. */
-function siteTools(cad: Cad, s: Site): { cut: Part[]; join: Part[] } {
+/** Tools of one site: what is cut, what is joined, and what is cut after the join. */
+function siteTools(
+  cad: Cad,
+  s: Site,
+): { cut: Part[]; join: Part[]; after: Part[] } {
   const f = s.feat;
   const slope = f.slope ?? 0;
   const cut: Part[] = [];
   const join: Part[] = [];
+  const after: Part[] = [];
   const depth = typeof f.depth === "number" ? f.depth : 0;
   const through = f.kind === "opening" || f.depth === "through";
   const pocket = (offset: number, d: number, sl: number, prims?: Prim[]) =>
@@ -605,7 +566,7 @@ function siteTools(cad: Cad, s: Site): { cut: Part[]; join: Part[] } {
       role: (role === "base" ? "base" : role === "top" ? "top" : role) + s.sfx,
     }));
     join.push(p);
-    return { cut, join };
+    return { cut, join, after };
   }
   switch (f.kind) {
     case "pocket":
@@ -675,8 +636,48 @@ function siteTools(cad: Cad, s: Site): { cut: Part[]; join: Part[] } {
       );
       break;
     }
+    case "framed": {
+      // as the framed feature: the rim is joined, then its inner slope and the bore are cut
+      const rim = f.rim!;
+      const rh = rim.height;
+      const foot = Math.max(s.sink, (rim.depth ?? 0) + s.sink);
+      if (rh > 0)
+        join.push(
+          tool(cad, s, {
+            inward: false,
+            start: foot,
+            length: foot + rh,
+            offset: rim.width,
+            slope: rim.slope_out ?? 0,
+            roles: sideTo("rim.out", "rim", "base"),
+          }),
+        );
+      const top: Site = { ...s, lift: rh + EPS };
+      const si = rim.slope_in ?? 0;
+      const ld = rim.depth ?? 0;
+      if (si > 0 && rh + ld > 0)
+        after.push(
+          tool(cad, top, {
+            inward: true,
+            start: top.lift,
+            length: top.lift + ld + 5e-4,
+            offset: ld * Math.tan(rad(si)),
+            slope: si,
+            roles: sideTo("rim.in", "rim.ledge", "mouth"),
+          }),
+        );
+      after.push(
+        tool(cad, top, {
+          inward: true,
+          start: top.lift,
+          length: top.lift + (through ? s.thickMax + 0.001 : depth),
+          roles: sideTo("wall", "floor", "mouth"),
+        }),
+      );
+      break;
+    }
   }
-  return { cut, join };
+  return { cut, join, after };
 }
 
 // ---------- the pattern ----------
@@ -687,7 +688,24 @@ function checkFeature(f: PatternFeature, label: string): void {
       "library",
       `${label}: feature kind ${JSON.stringify(f?.kind)} cannot be repeated.`,
       "",
-      `use one of ${PATTERN_FEATURES.join(", ")} (step and framed: one feature step each)`,
+      `use one of ${PATTERN_FEATURES.join(", ")}${(f?.kind as string) === "step" ? " (a step runs the whole length of one edge, so it has no position to repeat; for notches along an edge use a pattern of pocket with a row along that edge)" : ""}`,
+    );
+  if (
+    f.kind === "framed" &&
+    !(f.rim && f.rim.width > 0 && f.rim.height >= 0 && f.depth !== undefined)
+  )
+    fail(
+      "extrude.zero",
+      `${label}: a framed opening needs rim {width, height} and depth.`,
+      "",
+      `give rim: {width: 0.003, height: 0.0015, slope_out: 30, slope_in: 30}, depth: "through" or metres`,
+    );
+  if (f.wrap && f.kind !== "plate")
+    fail(
+      "library",
+      `${label}: wrap is taken on plate only; a ${f.kind} cut into or standing on a round face has a flat floor or top, because the kernel extrudes a flat outline along one normal.`,
+      "",
+      "leave out wrap, or use a plate with wrap: true (or the band kind for a ring)",
     );
   if ((f.kind === "boss" || f.kind === "plate") && !(f.height! > 0))
     fail(
@@ -1121,15 +1139,12 @@ export function applyPattern(
         scale(h.info.normal, -1),
         h.set,
       )[0];
-      const ex = reg ? exactFace(body, mesh.regions[reg.region]!.name) : null;
-      if (ex) {
-        const dd = cad.distanceToPoint(ex, pm);
-        if (dd > 1e-12) {
-          const a = add(pm, scale(h.info.normal, dd));
-          const b = add(pm, scale(h.info.normal, -dd));
-          o = cad.distanceToPoint(ex, a) < cad.distanceToPoint(ex, b) ? a : b;
-        }
-        n = unit(cad.normalAt(ex, o));
+      const on = reg
+        ? body.onFace(mesh.regions[reg.region]!.name, pm, h.info.normal)
+        : null;
+      if (on) {
+        o = on.point;
+        n = on.normal;
       }
       if (h.round && p.feat.wrap) {
         // on a round face the plate's normal is radial
@@ -1213,19 +1228,25 @@ export function applyPattern(
   const tBuild = performance.now();
   const cuts: Part[] = [];
   const joins: Part[] = [];
+  const afters: Part[] = [];
   for (const s of sites) {
     const t = siteTools(cad, s);
     cuts.push(...t.cut);
     joins.push(...t.join);
+    afters.push(...t.after);
   }
   const ops: string[] = [];
   if (cuts.length) {
-    body.cut(unite(cad, cuts));
+    body.cut(Part.compound(cuts));
     ops.push("one cut");
   }
   if (joins.length) {
-    body.join(unite(cad, joins));
+    body.join(Part.compound(joins));
     ops.push("one join");
+  }
+  if (afters.length) {
+    body.cut(Part.compound(afters));
+    ops.push("one cut after");
   }
   const buildMs = performance.now() - tBuild;
 

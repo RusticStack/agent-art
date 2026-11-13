@@ -147,6 +147,8 @@ export interface Cad {
   wire(edges: Edge3[]): ShapeRef;
   /** A planar face from an outer wire and hole wires. */
   planarFace(outer: ShapeRef, holes: ShapeRef[]): ShapeRef;
+  /** The same wire run the other way (same edges): a hole must run against its outline. */
+  reversedWire(wire: ShapeRef): ShapeRef;
   extrudeFace(face: ShapeRef, vector: Vec3): BuiltSolid;
   /** Angle in radians; a full turn makes no caps. */
   revolveFace(
@@ -684,6 +686,12 @@ function makeCad(OC: any, R: any): Cad {
           "BRepBuilderAPI_MakeWire not done",
         );
       return ref(builder.Wire());
+    },
+    reversedWire(wire) {
+      const r = raw(wire).Reversed();
+      const w = OC.TopoDS.Wire(r);
+      r.delete();
+      return ref(w);
     },
     planarFace(outer, holes) {
       const builder = T(new OC.BRepBuilderAPI_MakeFace(raw(outer), true));
