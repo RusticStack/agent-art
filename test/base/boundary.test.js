@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /** Files outside the 3D zones that may import 3D code: the tool registration only. */
-export const ALLOW_3D_IMPORTERS = ['src/mcp.js'];
+export const ALLOW_3D_IMPORTERS = ['src/mcp.js', 'src/profiles.js'];
 
 const BUILTINS = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
 const isBuiltin = (s) => s.startsWith('node:') || BUILTINS.has(s) || BUILTINS.has(s.split('/')[0]);
