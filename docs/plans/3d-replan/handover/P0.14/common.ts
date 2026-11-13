@@ -93,6 +93,11 @@ export const WING = {
  * Named key points of one cross-section at distance s, for one side (sign +1 port, -1 starboard).
  * Ordered from the spine down to the keel. `sharp` marks the creases written down from the picture.
  */
+/** Section shape. Round 1 used lowChine (0.62, 0.36) and keelSide 0.24: a deep V belly. */
+export const BELLY = { lowChineX: 0.82, lowChineY: 0.3, keelSideX: 0.48 };
+/** Height in metres the body side rises into the wing root (a fillet), at full wing thickness. */
+export const FILLET = 0.15;
+
 export type Key = { name: string; p: V2; sharp: boolean };
 
 export function sectionKeys(s: number, side: 1 | -1): Key[] {
@@ -107,17 +112,17 @@ export function sectionKeys(s: number, side: 1 | -1): Key[] {
     { name: "chine", p: [hw, chineY], sharp: true },
   ];
   // wing lobe: on the port side only; collapsed onto the body side before the wing starts
-  const sideMid: V2 = [0.62 * hw, bot + 0.36 * h];
+  const sideMid: V2 = [BELLY.lowChineX * hw, bot + BELLY.lowChineY * h];
   const sideUpper: V2 = [0.93 * hw, chineY - 0.12 * h];
   if (side === 1) {
     const w = wingAt(s, top);
     if (w) {
       keys.push(
-        { name: "wingRootUp", p: [hw * 0.97, w.y + w.t * 0.5], sharp: false },
+        { name: "wingRootUp", p: [hw * 0.99, w.y + w.t * 0.5 + FILLET * w.grow], sharp: false },
         { name: "wingRidge", p: [w.ridgeX, w.y + w.t * 0.45], sharp: true },
         { name: "wingLE", p: [w.le, w.y], sharp: true },
         { name: "wingUnder", p: [w.ridgeX, w.y - w.t * 0.4], sharp: true },
-        { name: "wingRootLow", p: [0.8 * hw, w.y - w.t * 0.5], sharp: false },
+        { name: "wingRootLow", p: [0.86 * hw, w.y - w.t * 0.5 - FILLET * 0.6 * w.grow], sharp: false },
       );
     } else {
       for (const n of [
@@ -127,14 +132,15 @@ export function sectionKeys(s: number, side: 1 | -1): Key[] {
         "wingUnder",
         "wingRootLow",
       ])
-        keys.push({ name: n, p: sideUpper, sharp: false }); // no crease before the wing starts
+        // same crease flags as the real wing keys, so every section has the same number of columns
+        keys.push({ name: n, p: sideUpper, sharp: n === "wingRidge" || n === "wingLE" || n === "wingUnder" });
     }
   } else {
     keys.push({ name: "sideUpper", p: sideUpper, sharp: false });
   }
   keys.push(
     { name: "lowChine", p: sideMid, sharp: true },
-    { name: "keelSide", p: [0.24 * hw, bot + 0.05 * h], sharp: false },
+    { name: "keelSide", p: [BELLY.keelSideX * hw, bot + 0.03 * h], sharp: false },
     { name: "keel", p: [0, bot], sharp: false },
   );
   return keys.map((k) => ({ ...k, p: [k.p[0] * side, k.p[1]] as V2 }));
@@ -144,7 +150,7 @@ export function sectionKeys(s: number, side: 1 | -1): Key[] {
 function wingAt(
   s: number,
   top: number,
-): { y: number; t: number; le: number; ridgeX: number } | null {
+): { y: number; t: number; le: number; ridgeX: number; grow: number } | null {
   if (s < WING.sStart) return null;
   const hw = halfWidth(s);
   const le = Math.min(WING.leAt(s), WING.cut);
@@ -159,6 +165,7 @@ function wingAt(
     t: t * grow,
     le,
     ridgeX: hw + 0.35 * out,
+    grow,
   };
 }
 
