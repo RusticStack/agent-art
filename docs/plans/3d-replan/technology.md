@@ -106,6 +106,32 @@ There is no lint command in Bun 1.4.4 (checked: `bun fmt` and `bun check` exist,
 
 The decisions that follow are `repo-decisions.md` W4 (TypeScript) and W14 (runtime, build, tooling).
 
+### 3.6 Tracing a reference myself (the orchestrator as the agent, 2026-11-13)
+
+The whole plan stands on one claim: the agent can read a reference picture down to its parts and state where they are. I tried it on myself, with a scratch script (`C:\dev-overflow\claude-tmp\replan\trial-kernel\trace.mjs`) that serves a crop with a grid in the picture's own pixel coordinates, draws a stated outline over the crop, and measures how far each stretch of the outline lies from the strongest edge in the picture. Subject: the compact weapon's side view (1568 x 766 px).
+
+What worked:
+
+- Reading parts. In one crop of 380 x 240 px shown at three times its size I could name about fifteen separate parts (the port with the cylinder and its label, the selector, the handle, fasteners, cables, a warning mark). Which parts exist, and roughly where, is readable. This part of the claim holds.
+- A rough outline. My eight points for the foregrip's through-opening, read from one gridded crop, were close everywhere.
+
+What did not:
+
+| Attempt | Median distance to the edge | 90th percentile | Share within 2 px |
+|---|---|---|---|
+| Eight points read from the grid | 2.0 px | 9.0 px | 51% |
+| The same after moving the points by the reported offsets | 2.0 px | 8.5 px | 50% |
+
+- Two sides stayed 5 to 6 px off after the correction. The overlay showed why: the opening has a rim about 10 px wide made of three nested contours, my line changed from one contour to another along the way, and the measure followed whichever was strongest. The number could not tell me that. The picture could.
+- The real corners are rounded. Eight sharp points cannot follow them.
+
+What follows for the design:
+
+1. The agent does not state final coordinates. It states rough points and which contour it means; the tool follows that contour in the picture, fits straight lines and arcs, and draws the result over the picture.
+2. Where contours are nested (rims, chamfer highlights, shadow lines) the tool shows the candidates with numbers and the agent chooses. A residual number alone is not accepted as proof of an outline. The overlay is.
+3. The 2 px aim of the reference service is reachable only with that snapping. It is not reachable by raw points, even from the strongest model.
+4. This was one part, traced once, by one model. Whether a weaker model reaches the same with the snapping is not known. Package P0.12 finds out before the reference service is built (`work-packages.md`).
+
 ## 4. Reading references: the heavy pipeline
 
 Every earlier round failed first at the reference: outlines that followed shadows, parts not separated, a perspective picture treated as a side view. A build cannot be better than what it is compared against. Owner, 2026-11-13: a proper image model or small language model is welcome here, on this machine or on a server.

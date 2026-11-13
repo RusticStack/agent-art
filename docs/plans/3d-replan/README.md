@@ -165,7 +165,7 @@ The order is `work-packages.md`. In short:
 
 | Phase | What | Proof |
 |---|---|---|
-| 0 | Foundations and trials: `base` zone, TypeScript and build set-up, tool profiles, kernel layer proof, reference-model trial, our own finishing operations, human source data, standalone executable proof | pictures and measurements the orchestrator opens |
+| 0 | Foundations and trials: `base` zone, TypeScript and build set-up, tool profiles, kernel layer proof, reference-model trial, our own finishing operations, human source data, standalone executable proof; a first studio sheet, a tracing trial, and three slices set beside their targets (a weapon section, a hull section, a head) | pictures and measurements the orchestrator opens; the slices are the gate for what is built on them |
 | 1 | The core: asset document, both kernels, relations, look, references, compare, fit solver, first tool shells | references, ledger and fitted block-out of the compact weapon |
 | 2 | Hard-surface and detail | the compact weapon's geometry, then the machine gun's |
 | 3 | Skins and facets | the white fighter's geometry |
@@ -204,6 +204,7 @@ Decided by the orchestrator (overrule any of them):
 | D-17 | The new 3D code (`src/core3d/`, `src/tools3d/`) is TypeScript; `src/base/` and all released code stay JavaScript; the published package carries JavaScript (W4). |
 | D-18 | One runtime-neutral code base, built at the end: a bundled file for Node (start about twice as fast in the trial) and, once P0.10 proves it, a standalone executable per platform that needs no runtime installed. Bun's formatter and type checker are the tools for the new code. Bun is not required as an installed runtime (W14, `technology.md` section 3.5). |
 | D-19 | The showcase is its own project after this plan and before the hosted service (owner, 2026-11-13; W15, `future/showcase.md`). |
+| D-20 | Evidence beside a real target comes in phase 0, not phase 2: packages P0.11 to P0.15 (studio sheet, tracing trial, weapon slice, hull slice, head slice) and the phase 0 gate. The agent traces by rough points and a chosen contour that the tool follows; it does not state final coordinates (`technology.md` section 3.6). Decided after the owner handed the plan to the orchestrator as its user ("It's not my choice to make, it's yours"); see section 8. |
 
 Answered by the owner on 2026-11-13:
 
@@ -223,3 +224,29 @@ Answered by the owner on 2026-11-13:
 | Q12 | The owner's question: move to TypeScript and Bun 1.4.4? | TypeScript yes for the new code (D-17). The owner then said the single executable and the formatting and checking tools were the main point, usable "without having to make it bun only": that is D-18, with package P0.10 to prove the executable for the whole 3D set. |
 
 No question is open (Q3, where environments sit in the order, became Q7).
+
+## 8. What the orchestrator believes, and what is still unproven
+
+Written 2026-11-13 after the owner asked the orchestrator to make sure it believes the plan, as the one who will use the tools.
+
+Believed, with something tried by hand behind it:
+
+- Hard surfaces on an exact CAD kernel, finished in the mesh kernel. Both libraries were run on a weapon-receiver case (`technology.md` sections 3.1 to 3.3).
+- Reading which parts a reference shows, from marked crops (section 3.6).
+- TypeScript for the new code, a neutral code base built at the end (section 3.5).
+- The order: one asset kind at a time, each phase ending beside the owner's picture, tools before skills.
+
+Believed as a design, not yet shown beside a target. Each has a phase 0 package that shows it or forces a change:
+
+| Claim | What would prove it wrong | Package |
+|---|---|---|
+| An agent, also a weak one, can trace parts to 2 px with snapping | my own raw points reached 2 px on only half of an outline; a weak model may not manage the snapping either | P0.12 |
+| The two libraries give the weapon's look with all its detail, in a number of statements an agent can write | the slice looks like a block with holes, or takes hundreds of statements | P0.13 |
+| A smooth form reduced to facets gives the hull's look | the facets look decimated, not designed | P0.14 |
+| The same route carries a human face and hands | a faceted head that looks broken, not stylised. This is the claim I trust least | P0.15 |
+| Names of faces survive later operations in the CAD kernel | names lost after a cut or chamfer | P0.5 |
+| Our own weights, shrink-fit and bakes are good enough | broken bends, cloth through skin | P0.8 |
+| The reference models run on this machine | none runs, or none helps | P0.7 |
+
+Known and accepted: a clay render in a neutral studio is judged against lit, textured target pictures until phase 4, so geometry is judged by structure and proportion, not by a number. The MCP registration points at the archive checkout and is rebuilt from the new line only before round six.
+
