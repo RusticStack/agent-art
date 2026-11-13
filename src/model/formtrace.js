@@ -18,6 +18,8 @@ const ek = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 const isUV = (p) => Array.isArray(p) && p.length === 2 && p.every((x) => Number.isFinite(Number(x)));
 const newell = (Q) => { let n = [0, 0, 0]; for (let i = 0; i < Q.length; i++) { const a = Q[i], b = Q[(i + 1) % Q.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); } return n; };
 export const TONE_MAX = 0.45;
+/** Y3: a corner drawn up to this many image pixels off the mass is moved onto its outline. */
+export const SNAP_PX = 12;
 
 /** Validate a stored trace spec (pixels + a camera snapshot). -> normalised spec. */
 export function normTrace(t, where) {
@@ -28,14 +30,15 @@ export function normTrace(t, where) {
     if (!o || !Array.isArray(o.pts) || o.pts.length < 3 || !o.pts.every(isUV)) throw new Error(`${where} trace.polys[${i}] must be {pts:[[u,v], ..] (3+ image pixels, in order round the facet), id?, tone?}`);
     if (o.tone !== undefined && !(Number.isFinite(Number(o.tone)) && Math.abs(Number(o.tone)) <= TONE_MAX)) throw new Error(`${where} trace.polys[${i}].tone must be -${TONE_MAX}..${TONE_MAX} (the facet's light-to-dark step: -0.2 = a darker facet)`);
     if (o.id !== undefined && (typeof o.id !== 'string' || !/^[a-z0-9_]+$/i.test(o.id))) throw new Error(`${where} trace.polys[${i}].id must be a short name (letters, digits, _)`);
-    return { id: o.id, pts: o.pts.map((q) => [Number(q[0]), Number(q[1])]), ...(o.tone !== undefined ? { tone: Number(o.tone) } : {}) };
+    return { id: o.id, pts: o.pts.map((q) => [Number(q[0]), Number(q[1])]), ...(o.tone !== undefined ? { tone: Number(o.tone) } : {}), ...(o.auto ? { auto: true } : {}) };
   });
   const ridges = (t.ridges ?? []).map((r, i) => {
     if (!Array.isArray(r) || r.length < 2 || !r.every(isUV)) throw new Error(`${where} trace.ridges[${i}] must be [[u,v], [u,v], ..] (2+ image pixels along a crease)`);
     return r.map((q) => [Number(q[0]), Number(q[1])]);
   });
   if (!polys.length && !ridges.length) throw new Error(`${where} trace needs polys or ridges`);
-  return { camera: t.camera, polys, ridges };
+  if (t.snap_px !== undefined && !(Number.isFinite(Number(t.snap_px)) && Number(t.snap_px) >= 0 && Number(t.snap_px) <= 200)) throw new Error(`${where} trace.snap_px must be 0..200 (how far, in image pixels, a corner drawn off the mass is moved onto its outline; default ${SNAP_PX}, 0 = never)`);
+  return { camera: t.camera, polys, ridges, ...(typeof t.cam === 'string' ? { cam: t.cam } : {}), ...(t.snap_px !== undefined ? { snap_px: Number(t.snap_px) } : {}) };
 }
 
 /** Nearest ray hit on triangles T [{A,B,C,face}] from C along d. -> {t, face} | null */
@@ -142,6 +145,31 @@ export function applyTrace(m, P, tr, mirrored) {
   const cam0 = camOf(tr.camera), rep = { facets: 0, ids: [], ridges: 0, reprojection_px: 0 }, missed = [], errs = [];
   const passes = [{ cam: cam0, flip: false, suffix: '', side: Math.sign(cam0.pos[0]) || 1 }];
   if (mirrored) passes.push({ cam: camOf({ ...tr.camera, pos: [-tr.camera.pos[0], tr.camera.pos[1], tr.camera.pos[2]], look: [-tr.camera.look[0], tr.camera.look[1], tr.camera.look[2]], up: tr.camera.up ? [-tr.camera.up[0], tr.camera.up[1], tr.camera.up[2]] : undefined, offset: [-(tr.camera.offset?.[0] ?? 0), tr.camera.offset?.[1] ?? 0] }), flip: true, suffix: '_m', side: -(Math.sign(cam0.pos[0]) || 1) });
+  // Y3 (2d): a face that is not flat is cut as its triangles (the surface the rays hit), so a drawing on it lands
+  {
+    const all = [...tr.polys.flatMap((p) => p.pts), ...tr.ridges.flat()];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [u, v] of all) { x0 = Math.min(x0, u); y0 = Math.min(y0, v); x1 = Math.max(x1, u); y1 = Math.max(y1, v); }
+    const under = (Q) => {
+      let a0 = Infinity, b0 = Infinity, a1 = -Infinity, b1 = -Infinity;
+      for (const X of Q) { const q = cam0.project(X); if (!q) return true; a0 = Math.min(a0, q[0]); b0 = Math.min(b0, q[1]); a1 = Math.max(a1, q[0]); b1 = Math.max(b1, q[1]); }
+      return a0 <= x1 + 2 && a1 >= x0 - 2 && b0 <= y1 + 2 && b1 >= y0 - 2;
+    };
+    const out = [];
+    let split = 0;
+    for (const p of m.polys) {
+      if (p.ids.length < 4) { out.push(p); continue; }
+      const Q = p.ids.map((id) => P.get(id)), n = unit(newell(Q)), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
+      let offp = 0, size = 0;
+      for (const X of Q) { offp = Math.max(offp, Math.abs(dot(sub(X, c), n))); size = Math.max(size, len(sub(X, c))); }
+      if (offp <= Math.max(1e-5, size * 2e-5) || !(under(Q) || (mirrored && under(Q.map((X) => [-X[0], X[1], X[2]]))))) { out.push(p); continue; }
+      for (let i = 1; i + 1 < p.ids.length; i++) out.push({ ...p, ids: [p.ids[0], p.ids[i], p.ids[i + 1]], id: `${p.id}~n${i - 1}`, of: p.of ?? p.id, ofIds: p.ofIds ?? p.ids });
+      split++;
+    }
+    if (split) { m.polys = out; rep.non_planar_split = split; }
+  }
+  const snapMax = tr.snap_px ?? SNAP_PX, clamped = [];
+  let firstPolyV = [];
   let first = null;   // the first pass's lifted vertices: the mirrored pass repeats only drawings wholly on the seen half
   for (const pass of passes) {
     const { cam } = pass, fx = (q) => (pass.flip ? [cam.W - q[0], q[1]] : q);
@@ -150,9 +178,77 @@ export function applyTrace(m, P, tr, mirrored) {
     let T = trisOf(m.polys, P);
     // drawn vertices: merged within 2 px, lifted along their rays onto the first surface hit
     const verts = [], vid = (q) => { for (let i = 0; i < verts.length; i++) if (Math.hypot(verts[i].px[0] - q[0], verts[i].px[1] - q[1]) <= 2) return i; verts.push({ px: q }); return verts.length - 1; };
-    const edges = [], polyV = [];
-    tr.polys.forEach((p) => { const L = p.pts.map((q) => vid(fx(q))); polyV.push(L); L.forEach((a, i) => edges.push({ a, b: L[(i + 1) % L.length] })); });
-    tr.ridges.forEach((r) => { const L = r.map((q) => vid(fx(q))); for (let i = 0; i + 1 < L.length; i++) edges.push({ a: L[i], b: L[i + 1], ridge: true }); });
+    const edges = [], polyV = [], ridgeV = [];
+    tr.polys.forEach((p) => polyV.push(p.pts.map((q) => vid(fx(q)))));
+    tr.ridges.forEach((r) => ridgeV.push(r.map((q) => vid(fx(q)))));
+    // Y3 (2a): a corner drawn off the mass moves to the nearest point of its outline (within snap_px). A corner further
+    // off, in a polygon that is mostly on the mass, is cut back along its two edges to where they enter the mass (the
+    // polygon clipped to the outline, its shape kept). The mirrored pass repeats the first pass's corners.
+    if (pass.flip) {
+      verts.length = 0;
+      for (const v of first) verts.push({ px: [cam.W - v.px[0], v.px[1]] });
+      polyV.splice(0, polyV.length, ...firstPolyV.map((L) => L.slice()));
+    } else if (snapMax > 0) {
+      const on = (q) => { const h = rayHit(T, cam.pos, cam.ray(q[0], q[1])); return !!h && sideOf(m.polys[h.face]); };
+      const snap = (v) => {
+        for (let r = 1; r <= snapMax; r++) {
+          const n = Math.max(8, Math.ceil((2 * Math.PI * r) / 2));
+          for (let k = 0; k < n; k++) {
+            const q = [v.px0[0] + r * Math.cos((2 * Math.PI * k) / n), v.px0[1] + r * Math.sin((2 * Math.PI * k) / n)];
+            if (!on(q)) continue;
+            let lo = 0, hi = 1;   // along px0 -> q: the first point on the mass, then 0.75 px further in
+            for (let it = 0; it < 10; it++) { const t = (lo + hi) / 2; if (on([v.px0[0] + (q[0] - v.px0[0]) * t, v.px0[1] + (q[1] - v.px0[1]) * t])) hi = t; else lo = t; }
+            const t = Math.min(1, hi + 0.75 / r);
+            v.px = [v.px0[0] + (q[0] - v.px0[0]) * t, v.px0[1] + (q[1] - v.px0[1]) * t];
+            v.moved = Math.round(r * t * 10) / 10;
+            return true;
+          }
+        }
+        return false;
+      };
+      /** From A (off the mass) toward B (on it): the first point on the mass, 0.75 px further in. -> {px, dist} | null */
+      const enter = (A, B) => {
+        const l = Math.hypot(B[0] - A[0], B[1] - A[1]), at = (t) => [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t], N = Math.max(8, Math.min(200, Math.ceil(l / 3)));
+        if (l < 1e-9) return null;
+        for (let i = 1; i <= N; i++) {
+          if (!on(at(i / N))) continue;
+          let lo = (i - 1) / N, hi = i / N;
+          for (let it = 0; it < 10; it++) { const t = (lo + hi) / 2; if (on(at(t))) hi = t; else lo = t; }
+          const t = Math.min(1, hi + 0.75 / l);
+          return { px: at(t), dist: Math.round(l * t * 10) / 10 };
+        }
+        return null;
+      };
+      const off = verts.map((v) => { v.px0 = v.px; return !on(v.px); });
+      verts.forEach((v, i) => { if (off[i] && snap(v)) off[i] = false; });
+      const name = (pi) => tr.polys[pi].id ?? `t${pi}`;
+      polyV.forEach((L, pi) => {
+        const far = new Set(L.filter((k) => off[k]));
+        if (!far.size || far.size * 2 > new Set(L).size) return;
+        const out = [];
+        L.forEach((k, ci) => {
+          if (!off[k]) { out.push(k); return; }
+          const made = [];
+          for (const nb of [L[(ci - 1 + L.length) % L.length], L[(ci + 1) % L.length]]) {
+            if (off[nb]) continue;
+            const e = enter(verts[k].px0, verts[nb].px);
+            if (e) { verts.push({ px: e.px, px0: e.px, moved: e.dist }); off.push(false); made.push(verts.length - 1); }
+          }
+          if (made.length) out.push(...made); else out.push(k);
+        });
+        polyV[pi] = out;
+      });
+      polyV.forEach((L, pi) => {
+        const mv = L.map((k, ci) => (verts[k].moved ? `corner ${ci} ${verts[k].moved} px` : null)).filter(Boolean);
+        if (mv.length && !L.some((k) => off[k])) clamped.push(`${name(pi)}: ${mv.join(', ')}`);
+        const bad = L.map((k, ci) => (off[k] ? ci : -1)).filter((ci) => ci >= 0);
+        if (bad.length) tr.polys[pi]._miss = bad.length * 2 > L.length ? `most of it misses the mass (${bad.length} of ${L.length} corners)` : `corner ${bad.join(', ')} misses the mass and so do its neighbours`;
+        else delete tr.polys[pi]._miss;
+      });
+    }
+    if (!pass.flip) firstPolyV = polyV.map((L) => L.slice());
+    polyV.forEach((L) => L.forEach((p, i) => edges.push({ a: p, b: L[(i + 1) % L.length] })));
+    ridgeV.forEach((L) => { for (let i = 0; i + 1 < L.length; i++) edges.push({ a: L[i], b: L[i + 1], ridge: true }); });
     verts.forEach((v, i) => {
       const d = cam.ray(v.px[0], v.px[1]), h = rayHit(T, cam.pos, d);
       v.id = `${m.id}.tv${i}${pass.suffix}`;
@@ -222,13 +318,17 @@ export function applyTrace(m, P, tr, mirrored) {
     T = trisOf(m.polys, P);
     tr.polys.forEach((tp, pi) => {
       const L = polyV[pi].map((k) => verts[k]), px = L.map((v) => v.px), fid = `${m.id}.${tp.id ?? `t${pi}`}${pass.suffix}`;
-      if (L.some((v) => v.face === undefined)) { if (!pass.flip) missed.push(`${tp.id ?? `t${pi}`} (a corner misses the mass)`); return; }
+      if (L.some((v) => v.face === undefined)) { if (!pass.flip) missed.push(`${tp.id ?? `t${pi}`} (${tp._miss ?? 'a corner misses the mass'})`); return; }
       for (const v of L) { const q = cam.project(P.get(v.id)); if (q && !pass.flip) errs.push(Math.hypot(q[0] - v.px[0], q[1] - v.px[1])); }
       const region = [];
       m.polys.forEach((p, fi) => {
         if (!sideOf(p) || p.traced) return;
         // inside: every edge middle of the face lies in the drawn polygon or on its outline (faces are cut along it)
         const Q = p.ids.map((id) => P.get(id)), mids = Q.map((a, i) => mul(add(a, Q[(i + 1) % Q.length]), 0.5));
+        // Y3 (2b): a thin face lying along the outside of the outline (a rim band) is not part of the facet
+        if (len(newell(Q)) < 1e-10) return;   // a sliver with no area
+        const cq = cam.project(mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length));
+        if (cq && !inPoly(cq, px) && nearOutline(cq, px) > 0.75) return;
         let vis = 0;
         for (const M of mids) {
           const q = cam.project(M);
@@ -239,8 +339,19 @@ export function applyTrace(m, P, tr, mirrored) {
         if (vis * 2 >= mids.length) region.push(fi);
       });
       if (!region.length) { if (!pass.flip) missed.push(`${tp.id ?? `t${pi}`} (no visible face inside)`); return; }
-      const merged = mergeRegion(region.map((fi) => m.polys[fi].ids));
-      const base = m.polys[region[0]], rec = { ...base, id: fid, of: fid, traced: true, ...(tp.tone !== undefined ? { tstep: tp.tone } : {}) };
+      // Y3 (2d): faces in one plane merge into one polygon; a facet over a bend keeps its flat pieces (<facet>.<n>), or
+      // the merged outline would be triangulated across the bend and stand off the surface
+      const flat = (() => {
+        const N = region.map((fi) => unit(newell(m.polys[fi].ids.map((id) => P.get(id))))), n0 = unit(N.reduce(add, [0, 0, 0])), o = P.get(m.polys[region[0]].ids[0]);
+        if (N.some((n) => dot(n, n0) < 0.99996)) return false;   // about 0.5 deg
+        let off = 0, size = 0;
+        for (const fi of region) for (const id of m.polys[fi].ids) { const v = sub(P.get(id), o); off = Math.max(off, Math.abs(dot(v, n0))); size = Math.max(size, len(v)); }
+        return off <= Math.max(1e-5, size * 2e-3);
+      })();
+      const merged = flat ? mergeRegion(region.map((fi) => m.polys[fi].ids)) : null;
+      // Y3 (2b): the facet takes the material (and group) of the face most of it was cut from, not of the first one
+      const areaOf = (fi) => len(newell(m.polys[fi].ids.map((id) => P.get(id))));
+      const base = m.polys[region.reduce((a, b) => (areaOf(b) > areaOf(a) * (1 + 1e-9) ? b : a))], rec = { ...base, id: fid, of: fid, traced: true, ...(tp.tone !== undefined ? { tstep: tp.tone } : {}) };
       delete rec.ofIds; delete rec.k;
       const keep = m.polys.filter((_, fi) => !region.includes(fi));
       if (merged) m.polys = [...keep, { ...rec, ids: merged }];
@@ -262,6 +373,8 @@ export function applyTrace(m, P, tr, mirrored) {
   }
   rep.reprojection_px = errs.length ? Math.round((errs.reduce((a, b) => a + b, 0) / errs.length) * 1000) / 1000 : null;
   if (missed.length) rep.not_projected = missed;
+  if (clamped.length) { rep.clamped = clamped.slice(0, 12); if (clamped.length > 12) rep.clamped_more = clamped.length - 12; }
+  for (const p of tr.polys) delete p._miss;
   return rep;
 }
 /** The outline of a set of faces sharing edges (one loop) or null. */

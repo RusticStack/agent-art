@@ -193,6 +193,7 @@ export function resolveDrag(e, F, cams, where) {
  */
 export function resolveSkinDrawings(form, F, cams, where = 'form') {
   let n = 0;
+  const offs = [];   // Y3: every drawn point that is on no face of its mass, reported in one error
   for (const M of Array.isArray(form.masses) ? form.masses : []) {
     for (const [i, d] of (Array.isArray(M && M.detail) ? M.detail : []).entries()) {
       const s = d && d.skin;
@@ -215,8 +216,11 @@ export function resolveSkinDrawings(form, F, cams, where = 'form') {
         const t = dot(sub(Q[0], R.o), g) / den;
         return t > 0 ? { ...h, at: add(R.o, mul(R.d, t)) } : h;
       });
-      const bad = hits.findIndex((h) => !h);
-      if (bad >= 0) throw new Error(`${w}: pts[${bad}] [${s.pts[bad]}] is on no face of "${M.id}" through cam "${s.cam}" (draw inside the mass's outline)`);
+      const bad = hits.map((h, k) => (h ? -1 : k)).filter((k) => k >= 0);
+      if (bad.length) {
+        for (const k of bad) { const o = hitAt(F, proj, s.pts[k][0], s.pts[k][1]); offs.push(`mass "${M.id}" detail[${i}] pts[${k}] [${s.pts[k]}]: ${o ? `that pixel is on mass "${o.mass}" (face ${o.face})` : 'that pixel is on no mass'}`); }
+        continue;
+      }
       const m = F.masses.find((x) => x.id === M.id);
       let nn = [0, 0, 0];
       for (const h of hits) { const p = m.polys.find((x) => x.id === h.face), Q = p.ids.map((id) => F.P.get(id)); const g = [0, 0, 0]; for (let k = 0; k < Q.length; k++) { const a = Q[k], b = Q[(k + 1) % Q.length]; g[0] += (a[1] - b[1]) * (a[2] + b[2]); g[1] += (a[2] - b[2]) * (a[0] + b[0]); g[2] += (a[0] - b[0]) * (a[1] + b[1]); } const l = len(g) || 1; nn = add(nn, mul(g, 1 / l)); }
@@ -231,5 +235,6 @@ export function resolveSkinDrawings(form, F, cams, where = 'form') {
       n++;
     }
   }
+  if (offs.length) throw new Error(`${where} detail skin drawn through a camera: ${offs.length} point${offs.length > 1 ? 's are' : ' is'} on no face of ${offs.length > 1 ? 'their' : 'its'} mass (draw inside the mass's outline, or put the detail on the mass named): ${offs.slice(0, 12).join('; ')}${offs.length > 12 ? `; +${offs.length - 12} more` : ''}`);
   return n;
 }
