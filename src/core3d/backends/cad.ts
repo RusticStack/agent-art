@@ -106,7 +106,13 @@ export interface Cad {
 
 type Importer = (name: string) => Promise<any>;
 
-const defaultImporter: Importer = (name) => import(name);
+// Each library is named literally so the zone import rules can read it.
+const defaultImporter: Importer = (name) => {
+  if (name === "replicad") return import("replicad");
+  if (name === "replicad-opencascadejs")
+    return import("replicad-opencascadejs");
+  return Promise.reject(new Error(`cad backend: unknown library "${name}"`));
+};
 
 let loaded: Promise<Cad> | null = null;
 
