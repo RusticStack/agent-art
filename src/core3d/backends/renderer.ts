@@ -1,12 +1,12 @@
 // Renderer backend: the only file that starts the headless browser and talks to the renderer
-// library (three.js, loaded by the studio page in src/core3d/look/). One browser per instance.
+// library (three.js, loaded by the studio page in src/core3d/look/page/). One browser per instance.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Browser, Page } from "playwright";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const LOOK_DIR = path.join(HERE, "..", "look");
+const LOOK_DIR = path.join(HERE, "..", "look", "page");
 const ORIGIN = "http://studio.local";
 export const INSTALL_HINT = "npm run test:e2e:install";
 

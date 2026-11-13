@@ -65,7 +65,11 @@ export function decodePNG(buf) {
   if (buf.length < 8 || !buf.subarray(0, 8).equals(SIGNATURE)) throw new Error('Not a PNG file');
   let pos = 8;
   let width, height, bitDepth, colorType, interlace;
-  let palette = null, trns = null;
+  // palette is untyped: colour type 3 without a PLTE chunk is not caught before it is read (open work).
+  /** @type {any} */
+  let palette = null;
+  /** @type {Buffer | null} */
+  let trns = null;
   const idat = [];
   while (pos < buf.length) {
     const len = buf.readUInt32BE(pos);

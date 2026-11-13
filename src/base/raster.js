@@ -11,6 +11,7 @@ import { int } from './numeric.js';
  * @returns {Pt[]}
  */
 export function linePoints(x0, y0, x1, y1) {
+  /** @type {Pt[]} */
   const pts = [];
   let dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
   const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
@@ -127,6 +128,7 @@ export function floodFill(target, sx, sy, same, { diagonal = false } = {}) {
   const { w, h } = target;
   const visited = new Uint8Array(w * h);
   const stack = [[sx, sy]];
+  /** @type {Pt[]} */
   const matches = [];
   while (stack.length) {
     const [x, y] = /** @type {Pt} */ (stack.pop());
