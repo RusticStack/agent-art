@@ -110,3 +110,38 @@ test('2: every dark library material on a mid-grey card, under every look: the l
     console.log(`X7 item 2:\n${rows.join('\n')}`);
   });
 });
+
+// ---- 3. trench rails visible, valid input never crosses itself ----------------------------------------------------
+const TRENCH = (det, at = 'n.box0_right') => ({ mirror: false, masses: [{ id: 'n', box: { at: [0, 0.2, 0], size: [0.6, 0.4, 2] }, material: { color: '#b8bcc0' }, detail: [{ trench: [at], d: 0.14, w: 0.05, ...det }] }] });
+test('3: a trench too wide or too deep for its face is clamped (trench_fixed) instead of building crossing faces', () => {
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_form', { name: 'tw', form: TRENCH({ w: 0.35, d: 0.5 }, 'n.box0_top'), report: true });
+  const m = r.masses[0];
+  assert.equal(m.closed, true);
+  assert.ok(!m.self_intersections && !(m.fix || []).some((f) => /cross/.test(f)), JSON.stringify(m));
+  assert.equal(m.trench_fixed.length, 2, JSON.stringify(m.trench_fixed));
+  assert.match(m.trench_fixed[0], /rim w 0\.35 m -> 0\.24 m/);
+  assert.match(m.trench_fixed[1], /d 0\.5 m -> 0\.3 m/);
+});
+test('3: rails inside a trench on a side face stand on its floor and read bright against it; layered plates', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_form', { name: 'tr', form: TRENCH({ rails: 2, plates: 2 }) });
+    const cam = { pos: [1.6, 0.45, 0.7], look: [0.16, 0.2, 0], fov: 30 }, size = [480, 360], C = camOf({ ...cam, size });
+    // from further away and above: each rail's top reads against the floor
+    const end = { pos: [2.2, 0.75, 0], look: [0.16, 0.2, 0], fov: 14 }, CE = camOf({ ...end, size });
+    const pe = decodePNG(Buffer.from((await e.run('model_preview', { name: 'tr', renderer: 'three', look: 'showroom', views: [end], size })).image));
+    const ate = (q) => { const [x, y] = CE.project(q); return L3(pe, x, y); };
+    const standing = Math.min(ate([0.222, 0.095, 0]), ate([0.222, 0.305, 0])), between = ate([0.16, 0.2, 0]);
+    console.log(`X7 item 3 (far view): rail above the floor ${standing.toFixed(1)}, between the rails ${between.toFixed(1)}`);
+    assert.ok(standing > between + 30, `the rails stand on the floor: ${standing.toFixed(1)} vs ${between.toFixed(1)} between them`);
+    const p = await e.run('model_preview', { name: 'tr', renderer: 'three', look: 'showroom', views: [cam], size });
+    const img = decodePNG(Buffer.from(p.image));
+    const at = (q) => { const [x, y] = C.project(q); return L3(img, x, y); };
+    // floor at x 0.16 (0.3 - 0.14), rails at y 0.2 -/+ 0.105, 0.0627 m tall
+    const floor = at([0.16, 0.2, 0.1]), rail = Math.max(at([0.222, 0.095, 0.1]), at([0.222, 0.305, 0.1]));
+    console.log(`X7 item 3: floor ${floor.toFixed(1)} rail ${rail.toFixed(1)}`);
+    assert.ok(rail > floor + 50, `the rails read against the dark floor: rail ${rail.toFixed(1)} floor ${floor.toFixed(1)}`);
+    if (EV) { fs.mkdirSync(EV, { recursive: true }); fs.writeFileSync(path.join(EV, 'item3-trench-rails-side.png'), encodePNG(img.width, img.height, img.data)); }
+  });
+});
