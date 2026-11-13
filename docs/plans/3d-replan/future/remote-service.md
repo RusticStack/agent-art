@@ -105,13 +105,15 @@ Without a queue every request may wake a cold card and pay 20 to 60 seconds of l
 
 - The card is not the limit: the month's whole expected card work is about 35 hours.
 - The processor server is. Each running job wants a core and 0.5 to 1 GB, and rendering with software drawing is the heaviest part. Eight shared cores and 24 GB should carry about 6 to 8 jobs running at the same moment, which is about 20 connected users working normally, more if they are mostly idle.
-- The most the 15 EUR setup carries, as an estimate with its assumptions:
-  - A session with an agent at work does not use a core all the time: between tool calls the agent is thinking. If a working session keeps a core busy about a third of the time, eight cores carry about 20 to 25 sessions working at the same moment.
-  - Signed-in but idle sessions cost almost nothing (a little memory each), so hundreds can stay connected.
-  - If about one registered user in three is working at any moment, that is roughly 60 to 75 registered users.
-  - The free card credit runs out at about the same point: 30 USD is about 37 hours of the 24 GB card, and the estimate for 20 working users was about 35 hours a month. Running the light models on the processor server instead leaves the credit for heavy calls only (about 20 hours for 20 users) but loads the cores more.
-  - So the ceiling is about 20 to 25 users working at once. Past it, each further card-hour costs 0.80 USD and a second server of the same size (14 EUR) doubles the processor side.
-  - None of this is measured. The assumptions that move it most: the speed of the shared cores, how much rendering each session asks for, and how many heavy model calls users make.
+- How many users the 15 EUR setup carries. Revised on 2026-11-13 after the owner asked why the first figure (20 to 25 at once) was so low when he expected more than 100. The first figure was too cautious: it treated every working user as holding a third of a core. Counted properly:
+  - What one working session costs the processor. An agent makes a tool call every 10 to 30 seconds and thinks in between. A geometry step took milliseconds to about a second in the trial; a look sheet with software drawing is the heavy item (assumed 5 to 20 core-seconds) and is asked for every few calls; small reference models are a few seconds, a few times per build. That is roughly 5 to 10% of one core per working session, not a third.
+  - So eight cores carry on average about 80 to 160 sessions working at the same moment. One hundred at once is plausible, at the edge: the cores are then full, and jobs wait in a queue for some seconds at peaks. The owner accepts queues.
+  - Over a day there is far more room than that: the server offers about 690,000 core-seconds a day, and 100 users working two hours each at that rate use about 70,000.
+  - Memory is not the limit if jobs run in a small pool of workers (about eight) and each session's asset lives on disk between calls. One hundred sessions must not mean one hundred loaded kernels (the exact kernel alone took about 360 MB in the trial). This is a design requirement for the service.
+  - Signed-in but idle sessions cost almost nothing; hundreds can stay connected.
+  - The free card credit is the real limit at 100 users, not the processor. 30 USD is about 37 hours of the 24 GB card or about 51 hours of the 16 GB card. That is enough only if the light models run on the processor server and the card is kept for heavy calls: about 50 heavy calls of 90 seconds a day in total inside the credit, which for 100 users is one heavy call per user every second day. At one heavy call per user per day (about 75 card-hours a month) the part above the credit costs about 30 USD on Modal, or a few USD if the overflow goes to the hourly marketplace at 0.07 to 0.09 USD an hour.
+  - What would break this: shared cores that are slower or throttled under sustained full load (the provider reserves that right; no benchmark found); look sheets costing much more than assumed; users making many heavy model calls. The first two are measured in an afternoon on a rented server before anything is promised.
+  - If rendering proves too heavy for the cores, it can move to the card queue (a sheet takes well under a second there), at the price of card-seconds from the credit.
 - To go further inside 30 EUR: a second server of the same size (28 EUR for both, about 40 users) if the card stays inside the free credit; or the 12-core, 48 GB plan at 25 EUR.
 
 ### What is not known
