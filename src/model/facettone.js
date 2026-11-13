@@ -35,7 +35,7 @@ export function applyFacetTone(mesh, t0) {
     for (const f of g.faces) {
       fi++;
       const t = f.ftone ?? t0;   // FM2: a form mass or face may carry its own facet_tone
-      if (!t) continue;
+      if (!t && f.tstep === undefined) continue;   // X8: a traced facet's own tone step
       let own = true;
       for (let k = f.i; k < f.i + f.ic && own; k++) if (uses[g.idx[k]] > 1) own = false;
       if (!own) { smooth++; continue; }
@@ -43,9 +43,9 @@ export function applyFacetTone(mesh, t0) {
       // a facet's own value (seeded by its centre so the same facet keeps it after unrelated edits) + its direction
       let cx = 0, cy = 0, cz = 0, m = 0;
       for (let k = f.i; k < f.i + f.ic; k++) { const v = g.idx[k]; cx += g.pos[v * 3]; cy += g.pos[v * 3 + 1]; cz += g.pos[v * 3 + 2]; m++; }
-      const r = hash3(Math.round((cx / m) * 7.31), Math.round((cy / m) * 5.17) + Math.round(n[0] * 97), Math.round((cz / m) * 3.71) + t.seed * 131 + Math.round(n[2] * 53)) * 2 - 1;
+      const r = !t ? 0 : hash3(Math.round((cx / m) * 7.31), Math.round((cy / m) * 5.17) + Math.round(n[0] * 97), Math.round((cz / m) * 3.71) + t.seed * 131 + Math.round(n[2] * 53)) * 2 - 1;
       const dir = 0.6 * n[1] + 0.25 * n[0] - 0.15 * n[2];
-      const k = clamp(1 + t.amount * ((1 - t.normal) * r + t.normal * dir), 0.3, 1.7); // X5: 0.3..1.7 so amount 0.6 steps like hard-lit metal (0.3 stays inside the old 0.5..1.5)
+      const k = f.tstep !== undefined ? clamp(1 + f.tstep, 0.3, 1.7) : clamp(1 + t.amount * ((1 - t.normal) * r + t.normal * dir), 0.3, 1.7); // X5: 0.3..1.7 so amount 0.6 steps like hard-lit metal (0.3 stays inside the old 0.5..1.5)
       lo = Math.min(lo, k); hi = Math.max(hi, k); facets++;
       for (let q = f.i; q < f.i + f.ic; q++) { const v = g.idx[q]; ao[v] = (g.ao ? g.ao[v] : 1) * k; }
     }

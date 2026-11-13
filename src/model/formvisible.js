@@ -1,0 +1,71 @@
+// X8 item 4: occlusion through a fitted camera. form {visible:{cam, size?}} (and a line in overlay replies): per mass,
+// the share of its projected pixels the camera really sees and the faces that cover the rest, so an author learns
+// that a slab's top face hides its neighbours without rendering. Masses you see through (glass, canopy, holo) never
+// cover; hidden masses are left out.
+import { triangulatePoly } from './form.js';
+
+const r3 = (x) => Math.round(x * 1000) / 1000;
+
+/**
+ * built = buildForm result, cam = camOf camera, opts.size = the longest raster side (px, default 400), opts.seeThrough(m) =
+ * a mass that never covers (glass, canopy, holo).
+ * -> {cam, raster:[w,h], masses:[{mass, px, visible, covered_by?:[{mass, face, share}]}], hidden:[..], warnings?}
+ */
+export function visibility(built, cam, camName, opts = {}) {
+  const S = Math.max(64, Math.min(1024, Math.round(Number(opts.size ?? 400)))), sc = S / Math.max(cam.W, cam.H);
+  const W = Math.max(8, Math.round(cam.W * sc)), H = Math.max(8, Math.round(cam.H * sc));
+  const masses = built.masses.filter((m) => !m.hidden), P = built.P;
+  const tris = masses.map((m) => {
+    const L = [];
+    for (const p of m.polys) { const Q = p.ids.map((id) => P.get(id)); for (const t of triangulatePoly(Q)) L.push({ A: Q[t[0]], B: Q[t[1]], C: Q[t[2]], face: p.id }); }
+    return L;
+  });
+  const raster = (t, fn) => {
+    const p = [t.A, t.B, t.C].map((X) => cam.project(X));
+    if (p.some((q) => !q)) return;
+    const s = p.map((q) => [q[0] * sc, q[1] * sc, q[2]]);
+    const d = (s[1][0] - s[0][0]) * (s[2][1] - s[0][1]) - (s[2][0] - s[0][0]) * (s[1][1] - s[0][1]);
+    if (Math.abs(d) < 1e-12) return;
+    const x0 = Math.max(0, Math.floor(Math.min(s[0][0], s[1][0], s[2][0]))), x1 = Math.min(W - 1, Math.ceil(Math.max(s[0][0], s[1][0], s[2][0])));
+    const y0 = Math.max(0, Math.floor(Math.min(s[0][1], s[1][1], s[2][1]))), y1 = Math.min(H - 1, Math.ceil(Math.max(s[0][1], s[1][1], s[2][1])));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + 0.5, py = y + 0.5, w0 = ((s[1][0] - px) * (s[2][1] - py) - (s[2][0] - px) * (s[1][1] - py)) / d, w1 = ((s[2][0] - px) * (s[0][1] - py) - (s[0][0] - px) * (s[2][1] - py)) / d, w2 = 1 - w0 - w1;
+      if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+      // perspective-correct depth: 1/z interpolates linearly
+      const z = 1 / (w0 / s[0][2] + w1 / s[1][2] + w2 / s[2][2]);
+      fn(y * W + x, z);
+    }
+  };
+  // nearest opaque surface per pixel: mass index + face id
+  const zb = new Float64Array(W * H).fill(Infinity), mi = new Int32Array(W * H).fill(-1), fi = new Array(W * H);
+  masses.forEach((m, k) => { if (opts.seeThrough && opts.seeThrough(m)) return; for (const t of tris[k]) raster(t, (q, z) => { if (z < zb[q]) { zb[q] = z; mi[q] = k; fi[q] = t.face; } }); });
+  const rows = [], mark = new Uint8Array(W * H), zm = new Float64Array(W * H);
+  masses.forEach((m, k) => {
+    mark.fill(0); zm.fill(Infinity);
+    for (const t of tris[k]) raster(t, (q, z) => { mark[q] = 1; if (z < zm[q]) zm[q] = z; });
+    let n = 0, seen = 0;
+    const by = new Map();
+    for (let q = 0; q < W * H; q++) {
+      if (!mark[q]) continue;
+      n++;
+      if (mi[q] === k || zm[q] <= zb[q] * (1 + 1e-6) + 1e-9) { seen++; continue; }
+      const key = `${masses[mi[q]].id}|${fi[q]}`; by.set(key, (by.get(key) ?? 0) + 1);
+    }
+    if (!n) { rows.push({ mass: m.id, px: 0, visible: 0, note: 'outside the image' }); return; }
+    const cov = [...by.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([key, c]) => { const [mm, f] = key.split('|'); return { mass: mm, face: f, share: r3(c / n) }; });
+    rows.push({ mass: m.id, px: Math.round(n / (sc * sc)), visible: r3(seen / n), ...(cov.length ? { covered_by: cov } : {}), order: k });
+  });
+  const hidden = rows.filter((r) => r.px > 0 && r.visible < 0.05);
+  const warnings = hidden.map((r) => {
+    const c = r.covered_by?.[0], later = c && masses.findIndex((m) => m.id === c.mass) > r.order;
+    return `${r.mass} is hidden from ${camName}${c ? ` behind ${c.mass} (face ${c.face}${later ? ', authored after it' : ''})` : ''}: give that face less depth or move it`;
+  });
+  const out = rows.map(({ order, ...r }) => r).sort((a, b) => a.visible - b.visible);
+  return { cam: camName, raster: [W, H], masses: out.slice(0, 16), ...(out.length > 16 ? { more: out.length - 16 } : {}), ...(warnings.length ? { warnings: warnings.slice(0, 8) } : {}) };
+}
+/** One line for an overlay reply. */
+export function visibilityLine(v) {
+  const hid = (v.warnings || []).length, part = v.masses.filter((r) => r.visible >= 0.05 && r.visible < 0.5).length;
+  if (!hid && !part) return `from ${v.cam} every mass is mostly seen`;
+  return `${hid ? `${hid} mass${hid > 1 ? 'es' : ''} hidden (${v.warnings.slice(0, 2).join('; ')})` : ''}${hid && part ? '; ' : ''}${part ? `${part} mostly covered` : ''}: form {visible:{cam:"${v.cam}"}} lists what covers what`;
+}
