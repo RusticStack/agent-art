@@ -94,6 +94,8 @@ test('INT4 fitted camera + set: the software preview keeps the size and the fram
   // the object's box: pixels that differ from the corner (backdrop) colour
   const box = (img) => { const bg = [...img.data.slice(0, 3)]; let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) { const i = (y * img.width + x) * 4; if (Math.abs(img.data[i] - bg[0]) + Math.abs(img.data[i + 1] - bg[1]) + Math.abs(img.data[i + 2] - bg[2]) > 40) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } } return [x0, y0, x1, y1]; };
   const a = box(plain), b = box(staged);
-  assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= 3), `same frame: ${a} vs ${b}`);
+  // X5: the looks' shadow fill is neutral now: the pod's dark underside no longer stands out from the dark backdrop by colour,
+  // so the bottom edge is read on the lit faces only (left, top and right still match to 3 px)
+  assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= (i === 3 ? 20 : 3)), `same frame: ${a} vs ${b}`);
 });
 
