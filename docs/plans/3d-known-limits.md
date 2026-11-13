@@ -1,11 +1,4 @@
-# 3D toolset: known limits to fix
-
-Running list of limits reported by the tool packages. Tools are being built first; fixing and testing against the target images happens afterwards. Add to this list whenever a package reports a limit; strike an entry only when a test proves it fixed.
-
-Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
-
-## Layered parts from drawings (weapons, tools, panels)
-
+fixed (wp/Z2-limits-figures-hud; test "U6: the first-person guide renders the weapon model itself (no hand-made transparent layer)"): guide {model} renders the model; layer still works
 | # | Limit | Status |
 |---|---|---|
 | L1 | Every side-view path builds a constant-thickness slab; only the rim can be bevelled. No chamfered tops, tapers or shaped cross-sections. | tool added (wp/W3d-volume-tools 4db487c); to verify in the test phase |

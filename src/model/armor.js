@@ -23,6 +23,44 @@ export const PLATE_KEYS = ['t', 'bevel', 'gap', 'steps', 'pocket', 'lift'];
 export const isBevelPlate = (p) => PLATE_KEYS.some((k) => p[k] !== undefined);
 
 /**
+ * Z2 (C10): a ray caster that never misses inside an outline. It samples the body under the outline's box and returns,
+ * for any point, the highest of (a sample's height toward the viewer minus slope x distance): on the body where the
+ * body is flatter than the slope, a tent that leaves the body at that slope elsewhere. null when the body is nowhere
+ * under (or near) the outline.
+ */
+export function standHit(hit, outline, step, slope, k) {
+  const ax = hit.ax, sgn = hit.dir[ax.d];
+  const us = outline.map((q) => q[0]), vs = outline.map((q) => q[1]);
+  let u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const S = [];
+  const scan = (h) => { for (let u = u0; u <= u1 + 1e-9; u += h) for (let v = v0; v <= v1 + 1e-9; v += h) { const r = hit([u, v]); if (r) S.push([u, v, -sgn * r.q[ax.d]]); } };
+  const h0 = Math.max(step / 2, Math.max(u1 - u0, v1 - v0) / 48);
+  scan(h0);
+  if (!S.length) { const du = u1 - u0, dv = v1 - v0; u0 -= du; u1 += du; v0 -= dv; v1 += dv; scan(h0 * 2); }
+  if (!S.length) return null;
+  const m = slope * k, view = [0, 0, 0]; view[ax.d] = -sgn;
+  let own = 0, asked = 0;
+  const cache = new Map();
+  const out = (uv) => {
+    const key = `${uv[0].toFixed(6)},${uv[1].toFixed(6)}`;
+    if (cache.has(key)) return cache.get(key);
+    let E = -Infinity;
+    for (const s of S) { const e = s[2] - m * Math.hypot(uv[0] - s[0], uv[1] - s[1]); if (e > E) E = e; }
+    const r = hit(uv);
+    asked++;
+    let res;
+    if (r && -sgn * r.q[ax.d] >= E - 1e-6 * k) { own++; res = r; }
+    else { const q = [0, 0, 0]; q[ax.u] = uv[0] * k; q[ax.v] = uv[1] * k; q[ax.d] = -sgn * E; res = { q, n: view.slice() }; }
+    cache.set(key, res);
+    return res;
+  };
+  out.dir = hit.dir; out.ax = ax;
+  Object.defineProperty(out, 'own', { get: () => own });
+  Object.defineProperty(out, 'samples', { get: () => asked });
+  return out;
+}
+
+/**
  * A worn plate laid on a host mesh along a view axis: t thick, lift above the skin, the top rim bevelled, the outline
  * shrunk by gap / 2 (a seam to the next plate), steps:[{inset, rise?, material?}] raised on top, pocket:{inset, depth,
  * material?} sunk into it. -> {mesh, missed: [why]}
@@ -42,10 +80,16 @@ export function wornPlate(host, view, p, o) {
   const sides = p.mirror ? [[dep, s0], [[-dep[1], -dep[0]], -s0]] : [[dep, s0]];
   const cast = skinCaster(host, view, k);
   const tex = o.tex;
-  const mesh = new Mesh(), missed = [];
+  const mesh = new Mesh(), missed = [], notes = [];
   for (const [d, sgn] of sides) {
-    const hit = cast(d, sgn);
-    const body = (L, H, base, th, bv, mat) => skinPlate(L, H, hit, { step, gapMax, base, t: th, bevel: bv }, { top: tex(mat), wall: tex(mat), bevel: tex(mat) }, k);
+    let hit = cast(d, sgn), stood = null;
+    // Z2 (C10): a plate whose outline leaves the body (or drops over its edge) is still built: where the ray misses
+    // or the skin falls away faster than the stand-off slope, the plate carries on from the body it does cover
+    if (p.overhang !== false && skinPlate(outer, holes, hit, { step, gapMax, base: lift, t, bevel }, { top: tex(p.material), wall: tex(p.material), bevel: tex(p.material) }, k).miss) {
+      const sh = standHit(hit, outer, step, fin(p.overhang) ? Math.max(0, p.overhang) : 0.35, k);
+      if (sh) { hit = sh; stood = sh; }
+    }
+    const body =(L, H, base, th, bv, mat) => skinPlate(L, H, hit, { step, gapMax, base, t: th, bevel: bv }, { top: tex(mat), wall: tex(mat), bevel: tex(mat) }, k);
     const pk = p.pocket ? (p.pocket === true ? {} : p.pocket) : null;
     let r;
     if (pk) {
@@ -56,6 +100,7 @@ export function wornPlate(host, view, p, o) {
     } else r = body(outer, holes, lift, t, bevel, p.material);
     if (r.miss) { missed.push(`${p.id}: ${r.miss} (check its ${'xyz'[ax.d]} depth and that it lies over ${p.on})`); continue; }
     mesh.add(r.mesh);
+    if (stood) notes.push(`${p.id}: its outline leaves ${p.on}; built standing off the body (${stood.own} of ${stood.samples} points on it; overhang:<slope> sets how fast it drops, 0 = flat, false = left out)`);
     let L = outer, Hh = holes, h0 = lift + t;
     for (const st of Array.isArray(p.steps) ? p.steps : []) {
       const ins = num(st.inset, 0.01), rise = num(st.rise, t * 0.5);
@@ -65,7 +110,7 @@ export function wornPlate(host, view, p, o) {
       h0 += rise;
     }
   }
-  return { mesh, missed };
+  return { mesh, missed: [...missed, ...notes], stood: notes.length };
 }
 
 /**
