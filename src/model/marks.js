@@ -182,7 +182,15 @@ export function marksToShapes(marks, box, defs = {}, where = 'marks') {
   const shapes = [];
   let cells = 0;
   flatMarks(marks, where).forEach(([m, wi]) => {
-    const L = markLoops(m, wi, defs.flip ?? false), cell = stepOf(m, defs, wi);
+    const L = markLoops(m, wi, defs.flip ?? false);
+    let cell = stepOf(m, defs, wi);
+    // Y7: lettering under style "stepped". A cell-font text is steps already (cells of h / 7): sampled again on the host's
+    // grid its strokes broke into hollow boxes, so at a right angle it keeps its own cells, turned it steps at h / 14;
+    // a vector font steps at h / 10 at most (a larger cell loses the strokes)
+    if (cell > 0 && m.text !== undefined && L.loops.length) {
+      if (VFONTS.includes(m.font ?? 'block')) cell = Math.min(cell, m.h / (m.font === 'sans_stencil' ? 20 : 10));   // the stencil bridges are narrower than the strokes
+      else { const [p, q] = L.loops[0], straight = Math.abs(p[0] - q[0]) < 1e-9 || Math.abs(p[1] - q[1]) < 1e-9; cell = straight ? 0 : Math.min(cell, m.h / 14); }
+    }
     // X11: pattern:"hazard" (stripe = band width, metres) on any filled mark
     const pat = m.pattern === 'hazard' ? { pattern: 'hazard', color2: m.color2 ?? '#16181c', stripe: (Number.isFinite(m.stripe) && m.stripe > 0 ? m.stripe : 0.05) / Math.min(w, h) } : {};
     if (m.pattern !== undefined && m.pattern !== 'hazard') throw new Error(`${wi}.pattern must be "hazard" (stripes in color and color2)`);
