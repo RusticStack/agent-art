@@ -17,6 +17,7 @@ import {
   type CompareResult,
   type PartResult,
 } from "../compare/compare.ts";
+import { documentEvaluator } from "../compare/document.ts";
 import type { P2, V3 } from "../compare/project.ts";
 import {
   AXIS_NAMES,
@@ -31,9 +32,13 @@ import {
 } from "./handles.ts";
 
 export interface FitOptions<R> {
-  evaluator: Evaluator<R>;
-  /** The rebuilt document as one region mesh (names `<op>:<role>`), as the compare service reads it. */
-  meshOf: (report: RebuildReport<R>, doc: AssetDoc) => RegionMesh;
+  /** Default: the assembled evaluator with every kind (`buildEvaluator`). */
+  evaluator?: Evaluator<R>;
+  /**
+   * The rebuilt document as one region mesh (names `<op>:<role>`), as the compare service reads
+   * it. Default: every part the document ends with (`meshOfReport`).
+   */
+  meshOf?: (report: RebuildReport<R>, doc: AssetDoc) => RegionMesh;
   /** Tracing state file (pictures, scale, outlines, ledger). */
   state: string;
   /** Numbers that may move. Anything not named never changes. */
@@ -195,7 +200,15 @@ export async function fit<R>(
     );
 
   // 2. evaluation
-  const rb = new Rebuilder(opts.evaluator, { keep: 2 });
+  let evaluator = opts.evaluator;
+  let meshOf = opts.meshOf;
+  if (!evaluator || !meshOf) {
+    const auto = await documentEvaluator();
+    evaluator ??= auto.evaluator as unknown as Evaluator<R>;
+    meshOf ??= auto.meshOf as unknown as NonNullable<FitOptions<R>["meshOf"]>;
+  }
+  const meshOfDoc = meshOf;
+  const rb = new Rebuilder(evaluator, { keep: 2 });
   let evaluations = 0;
   let place = opts.place;
   // without a given placement, each picture's origin is two more unknowns (metres right, up)
@@ -250,7 +263,7 @@ export async function fit<R>(
       throw new FitError(
         `rebuild failed at "${report.error?.id}": ${report.error?.message}`,
       );
-    const mesh = opts.meshOf(report, d);
+    const mesh = meshOfDoc(report, d);
     const cmp = compare(mesh, {
       state: opts.state,
       map: opts.map,
@@ -567,14 +580,17 @@ export async function fit<R>(
       }
     }
 
-    // 7. clean numbers: round to 0.01 mm (0.001 degree), undo moves below that, rebuild once
+    // 7. clean numbers: lengths to a tenth of the tolerance (0.29999 -> 0.300 at 2 mm), angles to
+    // 0.001 degree; moves below that are undone; one more rebuild
+    const lenStep = Math.max(1e-5, cur.cmp.tolerance / 10);
+    const digits = Math.max(0, Math.ceil(-Math.log10(lenStep)) + 1);
     const xr = x.map((v, i) => {
       const h = handles[i];
       if (!h) return v;
-      const q = h.angle ? 1e-3 : 1e-5;
+      const q = h.angle ? 1e-3 : lenStep;
       const rv =
         Math.abs(v - values0[i]) < q ? values0[i] : Math.round(v / q) * q;
-      const c = Number(rv.toFixed(h.angle ? 3 : 5));
+      const c = Number(rv.toFixed(h.angle ? 3 : digits));
       return Math.min(h.max ?? Infinity, Math.max(h.min ?? -Infinity, c));
     });
     if (xr.some((v, i) => v !== x[i])) {

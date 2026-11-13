@@ -14,6 +14,16 @@ export type Mesh = {
   region?: Uint32Array | number[];
   regionNames?: string[];
   hardEdges?: Uint32Array | number[];
+  /**
+   * Shading normals per triangle corner (9 numbers per triangle). With them the sheet shades
+   * smoothly inside each face (an exact solid's own normals); without them every facet is flat.
+   */
+  normals?: Float32Array | number[];
+  /**
+   * Material per region name, e.g. `{ "gl:pane": "glass" }` (the hard kinds' `regionMaterials`).
+   * "glass" is drawn tinted and see-through; other names keep the region's colour.
+   */
+  regionMaterials?: Record<string, string>;
   glb?: Uint8Array;
   textured?: boolean;
 };
@@ -181,12 +191,18 @@ export function readMeshFile(file: string): Mesh {
   if (kind === "json") {
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
     // the kernel's saved form (meshToJSON): triangles, region, regions, hardEdges, tone
-    if (j.triangles && j.regions) return fromRegionMesh(j, "clay");
-    return {
-      positions: j.positions,
-      indices: j.indices,
-      faceColors: j.faceColors ?? null,
-    };
+    let m: Mesh;
+    if (j.triangles && j.regions) m = fromRegionMesh(j, "clay");
+    else
+      m = {
+        positions: j.positions,
+        indices: j.indices,
+        faceColors: j.faceColors ?? null,
+      };
+    if (Array.isArray(j.normals)) m.normals = j.normals;
+    const mats = j.regionMaterials ?? j.materials;
+    if (mats && typeof mats === "object") m.regionMaterials = mats;
+    return m;
   }
   throw new Error(
     `look: cannot read ${path.basename(file)} here; use .obj, .stl, .json or .glb`,
@@ -258,6 +274,17 @@ export function checkMesh(m: Mesh): void {
         throw new Error(
           `look: hard edge ${Math.floor(i / 2)} points at vertex ${m.hardEdges[i]}, but the mesh has ${n}`,
         );
+  if (m.normals) {
+    if (m.normals.length !== m.indices.length * 3)
+      throw new Error(
+        `look: normals needs 9 values per triangle (one per corner, ${m.indices.length * 3}), got ${m.normals.length}`,
+      );
+    for (let i = 0; i < m.normals.length; i++)
+      if (!Number.isFinite(m.normals[i]))
+        throw new Error(
+          `look: normal of triangle ${Math.floor(i / 9)} is not a number`,
+        );
+  }
   if (m.faceColors && m.faceColors.length !== m.indices.length) {
     throw new Error(
       `look: faceColors needs 3 values per triangle (${m.indices.length}), got ${m.faceColors.length}`,

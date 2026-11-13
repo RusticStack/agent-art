@@ -26,6 +26,7 @@ const MARK_TEXT = "#111111";
 const FAULT = "#ff2a2a";
 const OVERLAY_MODEL = "#ff8c1a";
 const OVERLAY_EDGE = "#ffd84a";
+const GLASS = "#9fd3f0"; // see-through tint for regions whose material is glass
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -73,6 +74,10 @@ function studioScene(light) {
   const key = new THREE.DirectionalLight(0xffffff, KEY_STRENGTH);
   key.position.set(k[0] / kl, k[1] / kl, k[2] / kl);
   rig.add(key);
+  rig.userData.key = key;
+  // a key fixed in world axes is turned into each view's camera space per view
+  rig.userData.keyWorld =
+    light && light.world ? new THREE.Vector3(k[0] / kl, k[1] / kl, k[2] / kl) : null;
   const fillStrength =
     light && light.ratio ? KEY_STRENGTH / light.ratio : FILL_STRENGTH;
   // a ratio scales every light but the key (fill, rim, bounce, ambient) against the key
@@ -128,7 +133,15 @@ function buildMesh(req) {
   geo.computeBoundingBox();
   const center = geo.boundingBox.getCenter(new THREE.Vector3());
   geo.translate(-center.x, -center.y, -center.z);
-  geo.computeVertexNormals(); // non-indexed: one normal per facet, never smoothed
+  // corner normals given (an exact solid's own): smooth inside each face, sharp across borders;
+  // otherwise one normal per facet, never smoothed
+  const smooth = !!req.normals;
+  if (smooth)
+    geo.setAttribute(
+      "normal",
+      new THREE.BufferAttribute(new Float32Array(f32(req.normals)), 3),
+    );
+  else geo.computeVertexNormals(); // non-indexed: one normal per facet
   let material;
   const useColors = req.useColors && req.faceColors;
   if (useColors) {
@@ -146,14 +159,14 @@ function buildMesh(req) {
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
     material = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      flatShading: true,
+      flatShading: !smooth,
       roughness: 0.85,
       metalness: 0,
     });
   } else {
     material = new THREE.MeshStandardMaterial({
       color: new THREE.Color(req.clay || CLAY),
-      flatShading: true,
+      flatShading: !smooth,
       roughness: 0.85,
       metalness: 0,
     });
@@ -163,8 +176,38 @@ function buildMesh(req) {
   material.polygonOffsetFactor = 1;
   material.polygonOffsetUnits = 1;
   const group = new THREE.Group();
-  const mesh = new THREE.Mesh(geo, material);
-  group.add(mesh);
+  if (req.glass) {
+    // glass regions: tinted and see-through, drawn after the solid parts so what is behind shows
+    const gl = new Set(u32(req.glass));
+    const pick = (keep) => {
+      const g = new THREE.BufferGeometry();
+      for (const name of Object.keys(geo.attributes)) {
+        const a = geo.attributes[name];
+        const out = [];
+        for (let t = 0; t < tri; t++)
+          if (gl.has(t) === keep)
+            for (let k = 0; k < 9; k++) out.push(a.array[t * 9 + k]);
+        g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(out), 3));
+      }
+      return g;
+    };
+    group.add(new THREE.Mesh(pick(false), material));
+    const glass = new THREE.Mesh(
+      pick(true),
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(GLASS),
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        roughness: 0.15,
+        metalness: 0,
+        side: THREE.DoubleSide,
+        flatShading: !smooth,
+      }),
+    );
+    glass.renderOrder = 2;
+    group.add(glass);
+  } else group.add(new THREE.Mesh(geo, material));
   const edges = req.edges || "feature";
   if (edges === "feature" || edges === "both") {
     // Feature edges (facets meeting at more than EDGE_ANGLE) as thin dark lines, so coplanar
@@ -350,7 +393,9 @@ function fitMpp(model, view, w, h, focus) {
   const b = turnedBounds(model, orient(view.az, view.el), focus);
   const ew = Math.max(b.x1 - b.x0, 1e-6),
     eh = Math.max(b.y1 - b.y0, 1e-6);
-  return Math.max(eh / h, ew / w) / (1 - 2 * MARGIN);
+  // a close-up box fills the tile but for its stated margin (a share of the tile, both sides)
+  const m = focus && focus.margin !== undefined ? focus.margin / 2 : MARGIN;
+  return Math.max(eh / h, ew / w) / (1 - 2 * m);
 }
 
 // Places the model and returns a camera for one view. `mpp` fixes the scale (orthographic);
@@ -412,6 +457,10 @@ function placeCamera(model, rig, view, w, h, opt) {
       cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     } else cam.updateProjectionMatrix();
     rig.quaternion.copy(cam.quaternion);
+    if (rig.userData.keyWorld)
+      rig.userData.key.position.copy(
+        rig.userData.keyWorld.clone().applyQuaternion(cam.quaternion.clone().invert()),
+      );
     rig.updateMatrixWorld(true);
     rig.userData.bounce.position.set(0, -1, 0);
     rig.userData.bounce.updateMatrixWorld(true);
@@ -422,6 +471,8 @@ function placeCamera(model, rig, view, w, h, opt) {
   model.mesh.quaternion.copy(q);
   model.mesh.updateMatrixWorld(true);
   rig.quaternion.identity();
+  if (rig.userData.keyWorld)
+    rig.userData.key.position.copy(rig.userData.keyWorld.clone().applyQuaternion(q));
   rig.updateMatrixWorld(true);
   rig.userData.bounce.position.copy(new THREE.Vector3(0, -1, 0).applyQuaternion(q));
   rig.userData.bounce.updateMatrixWorld(true);
@@ -824,6 +875,145 @@ function viewText(v) {
   return `${v.name}  (az ${v.az}, el ${v.el})`;
 }
 
+function insidePoly(p, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i],
+      b = poly[j];
+    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0])
+      c = !c;
+  }
+  return c;
+}
+
+// Given outlines (picture pixels, relative to the crop) over one tile of the reference row.
+// Labels sit inside their outline when it has room, else beside it with a leader line; a label
+// that would cover another is moved, and dropped to the key under the row (by number) when no
+// place is free. `dropped` collects the key (same on every tile: the placement is deterministic).
+function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
+  const tx = (p) => [ox + (flip ? W - p[0] * s : p[0] * s), oy + p[1] * s];
+  const font = 14;
+  const placed = [];
+  const free = (r) =>
+    r[0] >= ox + 2 &&
+    r[1] >= oy + 2 &&
+    r[2] <= ox + W - 2 &&
+    r[3] <= oy + H - 2 &&
+    !placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ox, oy, W, H);
+  ctx.clip();
+  const polys = outlines.map((o) => o.points.map(tx));
+  // lines first, so no line is drawn over a label
+  outlines.forEach((o, i) => {
+    const pts = polys[i];
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 4;
+    ctx.setLineDash(o.dashed ? [9, 6] : []);
+    const path = () => {
+      ctx.beginPath();
+      pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      if (o.closed) ctx.closePath();
+    };
+    path();
+    ctx.globalAlpha = 0.5;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = o.colour;
+    ctx.lineWidth = 2;
+    path();
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+  ctx.font = `bold ${font}px sans-serif`;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  // small outlines first: they have the fewest places
+  const order = outlines
+    .map((o, i) => {
+      const xs = polys[i].map((p) => p[0]),
+        ys = polys[i].map((p) => p[1]);
+      const b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      return { o, i, b, area: (b[2] - b[0]) * (b[3] - b[1]) };
+    })
+    .filter((e) => e.o.label !== "")
+    .sort((a, b) => a.area - b.area || a.i - b.i);
+  // numbers count labelled outlines only, in the given order
+  const numOf = new Map();
+  outlines.forEach((o, i) => {
+    if (o.label !== "") numOf.set(i, numOf.size + 1);
+  });
+  for (const { o, i, b } of order) {
+    const num = numOf.get(i);
+    const text = `${num} ${o.label}`;
+    const tw = ctx.measureText(text).width + 8,
+      th = font + 6;
+    const cx = (b[0] + b[2]) / 2,
+      cy = (b[1] + b[3]) / 2;
+    let rect = null,
+      leader = null;
+    if (
+      o.closed &&
+      b[2] - b[0] >= tw + 6 &&
+      b[3] - b[1] >= th + 4 &&
+      insidePoly([cx, cy], polys[i])
+    ) {
+      const r = [cx - tw / 2, cy - th / 2, cx + tw / 2, cy + th / 2];
+      if (free(r)) rect = r;
+    }
+    if (!rect)
+      for (const d of [12, 40, 80])
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, -1],
+          [0, 1],
+          [1, -1],
+          [-1, -1],
+          [1, 1],
+          [-1, 1],
+        ]) {
+          if (rect) break;
+          const x = dx > 0 ? b[2] + d : dx < 0 ? b[0] - d - tw : cx - tw / 2;
+          const y = dy > 0 ? b[3] + d : dy < 0 ? b[1] - d - th : cy - th / 2;
+          const r = [x, y, x + tw, y + th];
+          if (free(r)) {
+            rect = r;
+            // leader from the label's nearest corner or side to the outline's box
+            const lx = Math.max(r[0], Math.min(cx, r[2])),
+              ly = Math.max(r[1], Math.min(cy, r[3]));
+            leader = [lx, ly, Math.max(b[0], Math.min(lx, b[2])), Math.max(b[1], Math.min(ly, b[3]))];
+          }
+        }
+    if (!rect) {
+      // no room: the number alone at the outline's centre, the name in the key under the row
+      dropped.set(num, o.label);
+      const t = String(num);
+      const w = ctx.measureText(t).width + 8;
+      ctx.fillStyle = "rgba(0,0,0,0.7)";
+      ctx.fillRect(cx - w / 2, cy - th / 2, w, th);
+      ctx.fillStyle = o.colour;
+      ctx.fillText(t, cx - w / 2 + 4, cy + 1);
+      continue;
+    }
+    placed.push(rect);
+    if (leader) {
+      ctx.strokeStyle = o.colour;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(leader[0], leader[1]);
+      ctx.lineTo(leader[2], leader[3]);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(0,0,0,0.7)";
+    ctx.fillRect(rect[0], rect[1], tw, th);
+    ctx.fillStyle = o.colour;
+    ctx.fillText(text, rect[0] + 4, (rect[1] + rect[3]) / 2 + 1);
+  }
+  ctx.restore();
+}
+
 async function sheet(req) {
   const tile = req.tile,
     band = req.band,
@@ -848,6 +1038,7 @@ async function sheet(req) {
   let refRow = null;
   if (req.reference) {
     const ref = req.reference;
+    const extra = req.referenceExtra || null;
     const img = await loadPicture(ref.data, ref.mime);
     let [cx, cy, cw, ch] = ref.crop || [0, 0, img.width, img.height];
     cx = Math.max(0, Math.min(img.width - 1, cx));
@@ -867,15 +1058,21 @@ async function sheet(req) {
       flip: !!ref.flip,
       mpp: ref.mpp || null,
       at: ref.at || null,
-      overlay: !!(ref.mpp || ref.view.camera),
+      overlay:
+        !!(ref.mpp || ref.view.camera) &&
+        !(extra && extra.overlay === false),
+      gap: !(extra && extra.gap === false),
+      outlines: (extra && extra.outlines) || [],
     };
   }
+  // a strip under the reference row for outline labels that found no room beside their outline
+  const keyH = refRow && refRow.outlines.length ? band : 0;
   const gridW = cols * tile + (cols - 1) * gap;
   const refW = refRow
     ? refRow.W * (refRow.overlay ? 3 : 2) + gap * (refRow.overlay ? 2 : 1)
     : 0;
   const width = Math.max(gridW, refW);
-  const refH = refRow ? refRow.H + band + gap : 0;
+  const refH = refRow ? refRow.H + band + gap + keyH : 0;
   const height = refH + rows * (tile + band) + (rows - 1) * gap;
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -885,6 +1082,7 @@ async function sheet(req) {
   ctx.fillRect(0, 0, width, height);
   const tiles = [];
   let overlay = null;
+  let outlineKey = [];
   if (refRow) {
     const { img, crop, H, W, view, flip } = refRow;
     const s = H / crop[3]; // sheet pixels per crop pixel
@@ -912,8 +1110,12 @@ async function sheet(req) {
     drawCrop(0);
     tiles.push({ name: "reference", x: 0, y: band, w: W, h: H, mpp: mppD });
     // model at the reference's scale, its centre where the reference says (default: crop centre)
+    // a mirrored crop is drawn right to left, so the picture pixel is mirrored too
     const shift = refRow.at
-      ? [refRow.at[0] * s - W / 2, refRow.at[1] * s - H / 2]
+      ? [
+          (flip ? W - refRow.at[0] * s : refRow.at[0] * s) - W / 2,
+          refRow.at[1] * s - H / 2,
+        ]
       : null;
     const vopt = { focus, mpp: mppD, shift };
     const t = renderView(
@@ -947,9 +1149,13 @@ async function sheet(req) {
       drawCrop(ox);
       ctx.fillStyle = "rgba(0,0,0,0.35)";
       ctx.fillRect(ox, band, W, H);
-      const refMask = referenceMask(ctx, 0, band, W, H);
       const modelMask = maskPass(model, t.cam, W, H);
-      const g = largestGap(modelMask, refMask, W, H);
+      // the gap is measured against the picture only when asked (default); a caller that draws
+      // its own outlines turns it off, since lines and labels on the picture would be measured
+      const g = refRow.gap
+        ? largestGap(modelMask, referenceMask(ctx, 0, band, W, H), W, H)
+        : null;
+      const modelOutline = g ? g.outline : refRow.gap ? null : outlineOf(modelMask, W, H);
       // feature edges of the model in the overlay
       const r = renderer();
       const lineScene = new THREE.Scene();
@@ -980,8 +1186,8 @@ async function sheet(req) {
           od.data[i * 4 + 2] = 74;
         }
       }
-      if (g) {
-        const oc = g.outline;
+      if (modelOutline) {
+        const oc = modelOutline;
         for (let i = 0; i < W * H; i++)
           if (oc[i]) {
             od.data[i * 4] = 255;
@@ -1009,7 +1215,9 @@ async function sheet(req) {
         ctx,
         g
           ? `overlay: largest gap ${(g.px / s).toFixed(1)} px`
-          : "overlay: no outline found",
+          : refRow.gap
+            ? "overlay: no outline found"
+            : "overlay: model outline (orange) over the picture",
         ox,
         0,
         W,
@@ -1018,6 +1226,24 @@ async function sheet(req) {
       );
       tiles.push({ name: "overlay", x: ox, y: band, w: W, h: H, mpp: mppD });
       r.setClearAlpha(1);
+    }
+    if (refRow.outlines.length) {
+      const n = refRow.overlay ? 3 : 2;
+      const dropped = new Map();
+      for (let i = 0; i < n; i++)
+        drawOutlines(ctx, i * (W + gap), band, W, H, refRow.outlines, s, flip, dropped);
+      outlineKey = [...dropped].map(([k, v]) => `${k} ${v}`);
+      if (outlineKey.length) {
+        ctx.fillStyle = LABEL;
+        ctx.font = `${Math.round(band * 0.42)}px sans-serif`;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        let text = `labels: ${outlineKey.join(",  ")}`;
+        const maxW = n * W + (n - 1) * gap - 20;
+        while (text.length > 10 && ctx.measureText(text).width > maxW)
+          text = `${text.slice(0, -4)}...`;
+        ctx.fillText(text, 10, band + H + keyH / 2);
+      }
     }
   }
   views.forEach((view, i) => {
@@ -1061,6 +1287,7 @@ async function sheet(req) {
     tiles,
     backdrop: BACKDROP,
     overlay,
+    outlineKey,
   };
 }
 

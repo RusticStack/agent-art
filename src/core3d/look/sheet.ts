@@ -178,6 +178,29 @@ export type Reference = {
   length?: { a: [number, number]; b: [number, number]; metres: number };
   /** Picture pixel where the model's bounding-box centre lies (default: crop centre). */
   at?: [number, number];
+  /**
+   * Picture pixel where the world origin (0, 0, 0) lies: what a tracing state knows. Needs a
+   * scale (`mpp` or `length`) and an orthographic view. Replaces `at`.
+   */
+  origin?: [number, number];
+  /** Outlines drawn over every tile of the reference row, in picture pixels. */
+  outlines?: OutlineDraw[];
+  /** Measure the largest gap between the model's outline and the picture (default true). */
+  gap?: boolean;
+  /** Third tile: the picture dimmed with the model over it (default: when the scale is known). */
+  overlay?: boolean;
+};
+
+/** One outline drawn over the reference row: picture pixels, a label, a colour, dashed when missing. */
+export type OutlineDraw = {
+  name: string;
+  points: [number, number][];
+  closed?: boolean;
+  /** CSS colour (default orange). */
+  colour?: string;
+  dashed?: boolean;
+  /** Label text (default the name); "" draws no label. */
+  label?: string;
 };
 
 export type Marks = {
@@ -204,10 +227,24 @@ export type SheetOptions = {
   edges?: boolean | "feature" | "hard" | "both";
   /** "fit" (default: each tile fits its view), "shared" (one scale for all tiles), or metres per pixel. */
   scale?: "fit" | "shared" | number;
-  /** Key light: direction by name or vector (picture terms), and key against fill strength (default 3.45). */
-  light?: { key?: string | V3; ratio?: number };
-  /** Close-up: frame these regions or this box (metres) in every view. `pad` in metres (default 15% of the box). */
-  close?: { region?: string | string[]; box?: [V3, V3]; pad?: number };
+  /**
+   * Key light: direction by name or vector, and key against fill strength (default 3.45).
+   * `space` "camera" (default): the key is relative to each view's camera (picture terms), so
+   * every view is lit from the front. "world": the key is fixed in world axes (x, y, z); the fill
+   * stays with each view's camera so a view facing away from the key still shows its form.
+   */
+  light?: { key?: string | V3; ratio?: number; space?: "camera" | "world" };
+  /**
+   * Close-up: frame these regions or this box (metres) in every view. `pad` grows the box by
+   * metres (default 0); `margin` is the share of the tile left round it (default 0.1, 10 %).
+   * With a perspective camera stated by az, el and distance the camera is aimed at the box.
+   */
+  close?: {
+    region?: string | string[];
+    box?: [V3, V3];
+    pad?: number;
+    margin?: number;
+  };
   marks?: Marks;
   /** Faults from the kernel's validity report (its `faults` list, or the whole report). */
   faults?: FaultLine[] | { faults: FaultLine[] };
@@ -233,6 +270,14 @@ export type Sheet = {
   marks: SheetMark[];
   faults: PlacedFault[];
   close: { min: V3; max: V3 } | null;
+  /** How the close-up was framed in perspective views, when it was. */
+  closeCamera: string | null;
+  /** Where the key light comes from, in words. */
+  light: string;
+  /** Outline labels that did not fit beside their outline, listed under the row by number. */
+  outlineKey: string[];
+  /** Where the model's box centre was put on the reference picture, and from what. */
+  placedAt: { at: [number, number]; by: string } | null;
   overlay: { gapPx: number; at: number[]; on: "model" | "reference" } | null;
   /** The reference's metres per picture pixel, when given. */
   referenceMpp: number | null;
@@ -297,8 +342,9 @@ function closeBox(
     const names = Array.isArray(close.region) ? close.region : [close.region];
     [lo, hi] = trianglesBox(mesh, regionTriangles(mesh, names));
   } else throw new Error("look: close needs a region name or a box");
-  const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-  const pad = close.pad ?? Math.max(0.15 * diag, 0.001);
+  const pad = close.pad ?? 0;
+  if (!(pad >= 0))
+    throw new Error(`look: close pad ${pad} must be metres, 0 or more`);
   return {
     min: lo.map((v) => v - pad) as V3,
     max: hi.map((v) => v + pad) as V3,
@@ -342,10 +388,18 @@ export class Studio {
       throw new Error(
         `look: tile ${tile} px is below the ${MIN_TILE} px minimum`,
       );
+    // an empty list with a reference: the reference row only (the model is in it already)
     const views = (
-      opts.views && opts.views.length ? opts.views : DEFAULT_VIEWS
+      opts.views && opts.views.length
+        ? opts.views
+        : opts.views && opts.reference
+          ? []
+          : DEFAULT_VIEWS
     ).map(resolveView);
-    const columns = Math.max(1, Math.min(opts.columns ?? 4, views.length));
+    const columns = Math.max(
+      1,
+      Math.min(opts.columns ?? 4, Math.max(1, views.length)),
+    );
     const mode = opts.mode ?? (opts.colors ? "colors" : "clay");
     if (mode === "colors" && !mesh.faceColors)
       throw new Error(
@@ -369,9 +423,9 @@ export class Studio {
     // scale
     let scale: WireSheetRequest["scale"] = { mode: "fit" };
     if (typeof opts.scale === "number") {
-      if (!(opts.scale > 0))
+      if (!(Number.isFinite(opts.scale) && opts.scale > 0))
         throw new Error(
-          `look: scale ${opts.scale} must be metres per pixel above 0, or "shared", or "fit"`,
+          `look: scale must be "fit", "shared" or metres per pixel above 0 (e.g. 0.0005)`,
         );
       scale = { mode: "fixed", mpp: opts.scale };
     } else if (opts.scale === "shared") scale = { mode: "shared" };
@@ -381,18 +435,64 @@ export class Studio {
       );
 
     // light
-    let light: WireSheetRequest["light"];
+    let light: (WireSheetRequest["light"] & { world?: boolean }) | undefined;
+    const space = opts.light?.space ?? "camera";
+    if (space !== "camera" && space !== "world")
+      throw new Error(
+        `look: light space "${String(space)}" is unknown; use "camera" (key relative to each view) or "world" (key fixed in x, y, z)`,
+      );
+    const keyName =
+      opts.light?.key === undefined
+        ? "upper_front_left"
+        : typeof opts.light.key === "string"
+          ? opts.light.key
+          : `[${opts.light.key.join(", ")}]`;
     if (opts.light) {
       const ratio = opts.light.ratio;
       if (ratio !== undefined && !(ratio >= 0.5 && ratio <= 50))
         throw new Error(`look: light ratio ${ratio} is outside 0.5..50`);
       light = {
-        key: opts.light.key ? resolveKey(opts.light.key) : undefined,
+        key: resolveKey(opts.light.key ?? "upper_front_left"),
         ratio,
+        world: space === "world",
       };
     }
+    const lightText =
+      space === "world"
+        ? `light: key ${keyName} fixed in world axes (as seen in the front view), fill from each view's camera`
+        : `light: key ${keyName} of each view's camera${opts.light?.ratio ? `, ratio ${opts.light.ratio}` : ""}`;
 
     const focus = opts.close ? closeBox(mesh, opts.close) : null;
+    const margin = opts.close?.margin ?? 0.1;
+    if (opts.close && !(margin >= 0 && margin < 0.9))
+      throw new Error(
+        `look: close margin ${margin} must be a share of the tile from 0 to 0.9 (default 0.1)`,
+      );
+    // a close-up in perspective: aim a camera given by az, el (and fov) at the box
+    let closeCamera: string | null = null;
+    if (focus)
+      for (let i = 0; i < views.length; i++) {
+        const c = views[i].camera;
+        if (!c) continue;
+        if (c.position || c.matrix)
+          throw new Error(
+            `look: a close-up cannot reframe view "${views[i].name}": its camera is fixed by ${c.matrix ? "a matrix" : "a position"}. Give the camera as fov, az, el (it is then aimed at the box), or leave the close-up out`,
+          );
+        const ctr = focus.min.map((v, a) => (v + focus.max[a]) / 2) as V3;
+        const r =
+          Math.hypot(
+            focus.max[0] - focus.min[0],
+            focus.max[1] - focus.min[1],
+            focus.max[2] - focus.min[2],
+          ) / 2;
+        const half = (((c.fov ?? 40) * Math.PI) / 180) * 0.5;
+        const distance = r / Math.sin(half) / (1 - margin);
+        views[i] = {
+          ...views[i],
+          camera: { ...c, target: ctr, distance },
+        };
+        closeCamera = `camera aimed at the box centre [${ctr.map((v) => +v.toFixed(4)).join(", ")}] m from ${+distance.toFixed(3)} m`;
+      }
 
     // marks: one number per item across the sheet
     const marks: SheetMark[] = [];
@@ -450,8 +550,26 @@ export class Studio {
       return { n: n++, tris: f.triangles };
     });
 
-    const req: WireSheetRequest = {
+    // see-through regions: region materials named "glass"
+    let glassTris: number[] = [];
+    if (mesh.regionMaterials && mesh.region && mesh.regionNames) {
+      const glass = new Set<number>();
+      mesh.regionNames.forEach((n, i) => {
+        if (mesh.regionMaterials?.[n] === "glass") glass.add(i);
+      });
+      for (let t = 0; t < mesh.region.length; t++)
+        if (glass.has(mesh.region[t])) glassTris.push(t);
+    }
+    if (mode === "textured") glassTris = [];
+
+    const req: WireSheetRequest & {
+      normals?: string | null;
+      glass?: string | null;
+    } = {
       ...toWire(mesh),
+      normals:
+        mesh.normals && mode !== "textured" ? b64(mesh.normals, "f32") : null,
+      glass: glassTris.length ? b64(glassTris, "u32") : null,
       useColors: mode === "colors",
       clay: opts.clay,
       edges,
@@ -462,7 +580,7 @@ export class Studio {
       faults: wireFaults,
       light,
       scale,
-      focus,
+      focus: focus ? ({ ...focus, margin } as typeof focus) : null,
       glb:
         mode === "textured" && mesh.glb
           ? Buffer.from(mesh.glb).toString("base64")
@@ -475,6 +593,7 @@ export class Studio {
       columns,
     };
     let referenceMpp: number | null = null;
+    let placedAt: Sheet["placedAt"] = null;
     if (opts.reference) {
       const ref = opts.reference;
       const mime = PICTURE_MIME[path.extname(ref.file).toLowerCase()];
@@ -499,19 +618,80 @@ export class Studio {
           );
         referenceMpp = metres / d;
       }
-      const at = ref.at
+      const refView = resolveView(ref.view);
+      let atPic = ref.at;
+      if (ref.origin) {
+        if (ref.at)
+          throw new Error(
+            "look: give the reference origin (picture pixel of the world origin) or at (of the model's box centre), not both",
+          );
+        if (!finite(ref.origin, 2))
+          throw new Error("look: reference origin needs [x, y] picture pixels");
+        if (refView.camera)
+          throw new Error(
+            "look: a reference origin needs an orthographic view; a camera places the model itself",
+          );
+        if (referenceMpp === null)
+          throw new Error(
+            "look: a reference origin needs the picture's scale: mpp or length",
+          );
+        const f = meshFacts(mesh);
+        const c = f.min.map((v, a) => v + f.size[a] / 2) as V3;
+        atPic = originToAt(
+          ref.origin,
+          c,
+          refView.az ?? 0,
+          refView.el ?? 0,
+          referenceMpp,
+          !!ref.flip,
+        );
+      }
+      if (atPic && !refView.camera)
+        placedAt = {
+          at: [atPic[0], atPic[1]],
+          by: ref.origin
+            ? `(from the world origin at picture (${ref.origin.join(", ")}))`
+            : "(as given by at: the picture pixel of the model's box centre, not of the world origin; origin takes that)",
+        };
+      const at = atPic
         ? ([
-            ref.at[0] - (ref.crop?.[0] ?? 0),
-            ref.at[1] - (ref.crop?.[1] ?? 0),
+            atPic[0] - (ref.crop?.[0] ?? 0),
+            atPic[1] - (ref.crop?.[1] ?? 0),
           ] as number[])
         : undefined;
+      const outlines = (ref.outlines ?? []).map((o) => {
+        if (
+          !Array.isArray(o.points) ||
+          o.points.length < 2 ||
+          !o.points.every((p) => finite(p, 2))
+        )
+          throw new Error(
+            `look: outline "${o.name}" needs at least two points [x, y] in picture pixels`,
+          );
+        return {
+          name: o.name,
+          label: o.label ?? o.name,
+          points: o.points.map((p) => [
+            p[0] - (ref.crop?.[0] ?? 0),
+            p[1] - (ref.crop?.[1] ?? 0),
+          ]),
+          closed: o.closed !== false,
+          colour: o.colour ?? "#ff9a1f",
+          dashed: !!o.dashed,
+        };
+      });
+      (req as { referenceExtra?: unknown }).referenceExtra = {
+        outlines,
+        gap: ref.gap !== false,
+        overlay: ref.overlay,
+      };
       req.reference = {
         data: fs.readFileSync(ref.file).toString("base64"),
         mime,
         crop: ref.crop,
         flip: ref.flip,
         height: tile,
-        view: resolveView(ref.view) as WireView,
+        view: refView as WireView,
         mpp: referenceMpp ?? undefined,
         at,
       };
@@ -542,6 +722,10 @@ export class Studio {
       marks,
       faults,
       close: focus,
+      closeCamera,
+      light: lightText,
+      outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
+      placedAt,
       overlay: out.overlay ?? null,
       referenceMpp,
       ms: Math.round(performance.now() - t0),
@@ -595,6 +779,38 @@ export async function lookSheet(
   }
 }
 
+/**
+ * Picture pixel of the model's box centre `c` (metres), from the picture pixel of the world
+ * origin, for an orthographic view at `mpp` metres per picture pixel. A mirrored picture runs
+ * right to left.
+ */
+export function originToAt(
+  origin: [number, number],
+  c: V3,
+  az: number,
+  el: number,
+  mpp: number,
+  mirrored: boolean,
+): [number, number] {
+  const a = (az * Math.PI) / 180;
+  const e = (el * Math.PI) / 180;
+  const toCam: V3 = [
+    Math.sin(a) * Math.cos(e),
+    Math.sin(e),
+    Math.cos(a) * Math.cos(e),
+  ];
+  const right: V3 = [Math.cos(a), 0, -Math.sin(a)];
+  const up: V3 = [
+    toCam[1] * right[2] - toCam[2] * right[1],
+    toCam[2] * right[0] - toCam[0] * right[2],
+    toCam[0] * right[1] - toCam[1] * right[0],
+  ];
+  const ul = Math.hypot(...up) || 1;
+  const dr = c[0] * right[0] + c[1] * right[1] + c[2] * right[2];
+  const du = (c[0] * up[0] + c[1] * up[1] + c[2] * up[2]) / ul;
+  return [origin[0] + ((mirrored ? -1 : 1) * dr) / mpp, origin[1] - du / mpp];
+}
+
 function mmText(mpp: number): string {
   return `${+(mpp * 1000).toPrecision(3)} mm/px`;
 }
@@ -623,7 +839,10 @@ export function sheetLine(sheet: Sheet, out: string): string {
   const close = sheet.close
     ? `, close-up of [${sheet.close.min.map((v) => +v.toFixed(4)).join(", ")}]..[${sheet.close.max.map((v) => +v.toFixed(4)).join(", ")}] m`
     : "";
-  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}`;
+  const closeCam = sheet.closeCamera ? ` (${sheet.closeCamera})` : "";
+  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}`;
+  if (sheet.placedAt)
+    line += ` | model box centre at picture (${Math.round(sheet.placedAt.at[0])}, ${Math.round(sheet.placedAt.at[1])}) ${sheet.placedAt.by}`;
   if (sheet.overlay) {
     const o = sheet.overlay;
     line += ` | overlay largest gap ${o.gapPx.toFixed(1)} px at picture (${Math.round(o.at[0])}, ${Math.round(o.at[1])}), ${o.on === "model" ? "model outline away from the reference" : "reference outline away from the model"}`;
@@ -642,6 +861,8 @@ export function sheetLine(sheet: Sheet, out: string): string {
           ", ",
         )}${named.length > 40 ? ` (+${named.length - 40} more)` : ""}`,
     );
+  if (sheet.outlineKey.length)
+    lines.push(`outline labels under the row: ${sheet.outlineKey.join(", ")}`);
   const faults = sheet.marks.filter((m) => m.kind === "fault");
   if (faults.length)
     lines.push(

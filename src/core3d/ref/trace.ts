@@ -126,7 +126,8 @@ to the edge you mean on its own. Two or three calls:
       regular; "size" is the FULL width and height [w,h] (one number: the diameter of a circle), or
       "radius" for a circle; "angle" in degrees, "corner". A box round lettering or a label has no
       edge to snap to: "shape":"rect","ink":true fits the box to the ink inside it ("margin":px adds
-      room), or "snap":false keeps any outline exactly where stated.
+      room), or "snap":false keeps any outline exactly where stated; "snap":{"3":false} keeps side 3
+      where stated while the others snap (a hidden side of a box), the reply's kept_as_stated says which.
  {"op":"shape","name":"rim","offset_of":"hole","width":"fit","side":"outer"}   a parallel outline:
       the accepted outline grown by one fitted (or stated) width in px; "refit":true snaps each side again.
  {"op":"adjust","sides":{"3":{"edge":2}}}   change single sides, keep the rest: "edge" (number from the
@@ -177,7 +178,9 @@ Other ops:
  {"op":"open","picture":"<path>","view":"top","kind":"drawn","mirrored":false}   a picture without starting (kind photo, drawn or sheet)
  {"op":"scale","from":[x,y],"to":[x,y],"metres":0.12}   one known length on this picture: sizes and section loops in metres
  {"op":"mask","png":"<path>"} or {"op":"mask","polygon":[[x,y],...]}   a mask's border as one more contour
- {"op":"list"}                                  pictures, outlines and the parts ledger
+ {"op":"list"}                                  pictures, outlines, the parts ledger, and pending outlines
+Pending outlines: a new shape or start never drops one that is not accepted yet; it waits as pending.
+ {"op":"accept","outline":"<pending name>"}     accept a pending one; {"op":"discard","outline":"<name>"} drops it
 Views: front, back, left, right, top, bottom, "az:el" in degrees (for example "30:15"), or "perspective".
 
 Rules: the picture decides, not the numbers. Accept only when the line in the overlay sits on the edge you meant
@@ -626,6 +629,21 @@ function load(stateFile: string): State | null {
     : null;
 }
 
+function pendingNames(st: State): string[] {
+  return st.outlines.filter((x) => !x.accepted).map((x) => x.name);
+}
+
+/** Outlines still waiting, other than the current one, named in a reply so none is lost silently. */
+function withPending(st: State, reply: Reply): Reply {
+  const cur0 = st.outlines[st.current];
+  const others = st.outlines
+    .filter((x) => !x.accepted && x !== cur0)
+    .map((x) => x.name);
+  if (others.length)
+    reply.pending = `${others.join(", ")} not accepted yet (kept): {"op":"accept","outline":"${others[0]}"} or {"op":"discard","outline":"${others[0]}"}`;
+  return reply;
+}
+
 function cur(st: State): Outline {
   const o = st.outlines[st.current];
   if (!o)
@@ -876,11 +894,13 @@ function statedFromCall(call: Record<string, unknown>, st: State): Stated {
       [centre[0] - size[0] / 2, centre[1] - size[1] / 2],
       [centre[0] + size[0] / 2, centre[1] + size[1] / 2],
     ];
-    return statedFromShape(w, {
+    const S = statedFromShape(w, {
       pref,
       step,
       search: searchOf(call.search, box),
     });
+    if (call.snap !== undefined) setSnap(S, call.snap);
+    return S;
   }
   const raw = call.points as unknown[];
   const closed = call.closed !== false;
@@ -1166,6 +1186,9 @@ async function fitAndShow(
   };
   if (width) reply.width = width;
   if (!offset) reply.sides = sides;
+  const kept = F.sides.flatMap((s, i) => (s.kept ? [`S${i + 1}`] : []));
+  if (kept.length && !info.fromMask && !offset)
+    reply.kept_as_stated = `${kept.join(", ")} kept where stated (snap off)${kept.length < F.sides.length ? `; ${F.sides.flatMap((s, i) => (s.kept ? [] : [`S${i + 1}`])).join(", ")} snapped to edges where seen` : ""}`;
   const rr = F.corners.filter((c) => c.radius > 0);
   if (rr.length) {
     // a radius larger than half the outline is no measurement: the corner is nearly straight
@@ -2084,7 +2107,10 @@ async function runOp(
       st.outlines = st.outlines.filter((x) => x.accepted || x.name !== name);
       st.outlines.push(o);
       st.current = st.outlines.length - 1;
-      return { st, reply: await showCandidates(stateFile, st, o) };
+      return {
+        st,
+        reply: withPending(st, await showCandidates(stateFile, st, o)),
+      };
     }
     case "shape": {
       const name = String(call.name ?? `part${st.outlines.length + 1}`);
@@ -2161,7 +2187,10 @@ async function runOp(
         call.zoom === undefined ? undefined : Number(call.zoom),
       );
       if (ink) reply.ink = ink.reply;
-      return { st, reply: info.fromMask ? maskReply(o, reply) : reply };
+      return {
+        st,
+        reply: withPending(st, info.fromMask ? maskReply(o, reply) : reply),
+      };
     }
     case "cutout":
     case "part":
@@ -2354,7 +2383,33 @@ async function runOp(
         },
       };
     }
+    case "discard": {
+      const name = String(call.outline ?? "");
+      const i = st.outlines.findIndex((x) => !x.accepted && x.name === name);
+      if (i < 0)
+        throw new Fail(
+          `no pending outline "${name}"`,
+          `pending: ${pendingNames(st).join(", ") || "none"}; {"op":"discard","outline":"<name>"}`,
+        );
+      const was = st.outlines[st.current];
+      st.outlines.splice(i, 1);
+      st.current = was ? st.outlines.indexOf(was) : -1;
+      return {
+        st,
+        reply: { ok: true, discarded: name, pending: pendingNames(st) },
+      };
+    }
     case "accept": {
+      if (call.outline !== undefined) {
+        const name = String(call.outline);
+        const i = st.outlines.findIndex((x) => !x.accepted && x.name === name);
+        if (i < 0)
+          throw new Fail(
+            `no pending outline "${name}"`,
+            `pending: ${pendingNames(st).join(", ") || "none"}; {"op":"accept","outline":"<name>"}`,
+          );
+        st.current = i;
+      }
       const o = cur(st);
       if (!o.segments || !o.followed)
         throw new Fail(
@@ -2494,13 +2549,24 @@ async function runOp(
       const d = loadDoc(st);
       return {
         st,
-        reply: { ok: true, references: listReferences(d), document: st.doc },
+        reply: {
+          ok: true,
+          references: listReferences(d),
+          pending: st.outlines
+            .filter((x) => !x.accepted)
+            .map((x) => ({
+              name: x.name,
+              closed: x.closed,
+              state: "pending, not accepted",
+            })),
+          document: st.doc,
+        },
       };
     }
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
