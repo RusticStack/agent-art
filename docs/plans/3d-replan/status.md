@@ -31,10 +31,10 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 
 | Id | Package | State | Branch | Merge commit | Open items |
 |---|---|---|---|---|---|
-| P1.1 | Asset document | running | `wp/P1.1-asset-document` | | |
+| P1.1 | Asset document | merged | `wp/P1.1-asset-document` | `e584070` | undo history in memory only; role part of `id:role` checked only at rebuild; rename also changes equal words in free-text params; refusals do not yet suggest the nearest id; frozen-mesh section untyped |
 | P1.2 | Kernel, exact side | running | `wp/P1.2-kernel-exact` | | |
 | P1.3 | Kernel, mesh side | running | `wp/P1.3-kernel-mesh` | | |
-| P1.4 | Relations | waiting (P1.1, P1.2) | | | |
+| P1.4 | Relations | waiting (P1.2) | | | |
 
 ## Conventions set at launch
 
