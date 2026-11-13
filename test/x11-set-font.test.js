@@ -252,3 +252,25 @@ test('item 2: floor markings from above: chamfered dashed outline, a cut pad, st
     assert.ok(dl.some((v) => v > floor + 30) && dl.some((v) => v < floor + 12), dl.map((v) => v.toFixed(0)).join(' '));
   });
 });
+
+// ---- item 3: material count ----------------------------------------------------------------------------------------
+test('item 3: look-alike wear variants merge (reply says how many and what), the render changes by under 1 level on average, merge_materials:false opts out', () => {
+  const e = new Engine({ home: tmp() });
+  const cols = ['#8c949c', '#8a929a', '#9a7a50', '#506070', '#b0b4b8', '#8e969e', '#8b939b', '#8d959d'];
+  const parts = cols.map((c, i) => ({ type: 'plate', size: [0.4, 0.3], t: 0.05, bevel: 0.01, at: [i * 0.5 - 1.75, 0, 0], color: c, wear: { amount: 0.3, edges: 0.5, cavity: 0.4, grime: 0.3, seed: 1 + (i % 3) } }));
+  const a = e.run('model_create', { name: 'mg', style: 'smooth', unwrap: false, parts });
+  const b = e.run('model_create', { name: 'kp', style: 'smooth', unwrap: false, parts, merge_materials: false });
+  assert.equal(b.materials.length, 24, 'opt-out keeps every variant');
+  assert.equal(b.material_merge, undefined);
+  assert.ok(a.materials.length <= 18, `${a.materials.length} materials after the merge`);
+  assert.match(a.material_merge, /^24 -> \d+ materials: \d+ look-alike wear variants merged into \d+ \(wear variants of one flat colour merge when colour is within 6\/255/);
+  assert.ok(a.material_merged.length >= 1 && a.material_merged.every((s) => /<-/.test(s)), JSON.stringify(a.material_merged));
+  // the picture barely changes: mean absolute difference < 1 level, under 0.2 % of pixels over 8 levels (anti-aliased edges)
+  const view = { yaw: 25, pitch: 35 };
+  const A = decodePNG(Buffer.from(e.run('model_preview', { name: 'mg', renderer: 'software', views: [view], size: 256 }).image));
+  const B = decodePNG(Buffer.from(e.run('model_preview', { name: 'kp', renderer: 'software', views: [view], size: 256 }).image));
+  let sum = 0, mx = 0, over = 0;
+  for (let i = 0; i < A.data.length; i += 4) { let m = 0; for (let k = 0; k < 3; k++) { const d = Math.abs(A.data[i + k] - B.data[i + k]); sum += d; m = Math.max(m, d); } mx = Math.max(mx, m); if (m > 8) over++; }
+  const mean = sum / (A.data.length * 0.75), share = over / (A.data.length / 4);
+  assert.ok(mean < 1 && share < 0.002, `render change mean ${mean.toFixed(3)} levels, ${(share * 100).toFixed(3)} % of pixels over 8 levels (max ${mx})`);
+});

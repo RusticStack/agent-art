@@ -1,6 +1,7 @@
 // buildModel: expand a model definition, build and place every part, booleans, merge, finalize,
 // origin (moved from model3d.js).
 import { applyEdgeHighlight } from './edgehl.js';
+import { mergeMaterials } from './matmerge.js';
 import { normDisplace, displaceMesh } from '../displace.js';
 import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
@@ -70,6 +71,8 @@ export function buildModel(def0, ctx) {
   if (!ctx.nested) vertexTone(out.mesh); // X4: cloth tone gradients (f.vtone) into the vertex colour
   if (tone) out.facetTone = applyFacetTone(out.mesh, tone);
   else if (!ctx.nested && def.parts.some((p) => p && p.type === 'form') && out.mesh.faces.some(({ f }) => f.ftone)) out.facetTone = applyFacetTone(out.mesh, null); // FM2: facet_tone on form masses / faces
+  // X11: look-alike wear variants share one material (merge_materials:false keeps them; src/model/matmerge.js)
+  if (!ctx.nested && def0.merge_materials !== false) { const mm = mergeMaterials(out.mesh); if (mm.merged.length) out.materialMerge = mm; }
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
 }

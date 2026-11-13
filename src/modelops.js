@@ -1,6 +1,7 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS, modelTris } from './blueprintops.js';
+import { MERGE_POLICY } from './model/matmerge.js';
 import { aimLights } from './preview3/aimlight.js';
 import { receiverPlane } from './preview3/lightground.js';
 import { groundlessBounds } from './model/mesh.js';
@@ -421,6 +422,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   for (const g of groups) if (g.tex.width * g.tex.height > 1 && !g.tex.ctm && (g.tex.width & (g.tex.width - 1) || g.tex.height & (g.tex.height - 1))) { warnings.push(`texture ${g.tex.name} is ${g.tex.width}x${g.tex.height} (not power of two: fine for WebGL2, WebGL1 cannot REPEAT it)`); break; }
   return {
     triangles: tris, parts, materials: groups.map((g) => (g.overlay ? `overlay:${g.tex.name}` : g.tex.name)), origin,
+    ...(built.materialMerge ? { material_merge: `${built.materialMerge.before} -> ${built.materialMerge.after} materials: ${built.materialMerge.merged.reduce((n, m) => n + m.from.length, 0)} look-alike wear variants merged into ${built.materialMerge.merged.length} (${MERGE_POLICY}; merge_materials:false keeps them)`, material_merged: built.materialMerge.merged.slice(0, 12).map((m) => `${m.into} <- ${m.from.join(', ')}`) } : {}),
     ...(smooth && wearReport(stored) ? { wear: wearReport(stored) } : {}), // X1: the wear each blueprint material asks for and where it went
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
@@ -697,7 +699,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);
