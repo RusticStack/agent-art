@@ -1,0 +1,143 @@
+# Technology: what the 3D toolset is built on
+
+Part of the 3D toolset replan. Written 2026-11-13 by the orchestrator after eight web-research reports (`research/`) and after testing the main candidates by hand in a scratch folder (`C:\dev-overflow\claude-tmp\replan\trial-kernel\`). Where a line says "tested", I ran it on this machine and read the output or opened the picture. Where it says "not tested", nobody has.
+
+## 1. The rule that decides everything here
+
+Owner, 2026-11-13: reaching the targets comes first; speed, size, number of dependencies and number of languages come later or never. A step that takes eleven seconds, a 300 MB runtime, a program in another language running beside the server, a model that needs a graphics card or a remote server: all accepted when they buy fidelity.
+
+So a technology is chosen by one question: does it get the asset closer to the owner's pictures. The earlier rule "zero runtime dependencies" is withdrawn for the 3D profile. The 2D tools keep their light install because the 3D parts are installed only when the 3D profile is used (section 7).
+
+Second rule: use what the craft already has. Hard-surface artists reach this look with a CAD-style kernel or with cutters and bevels; character artists start from a base mesh, not from a sphere; texture artists use baked masks and layers. Before any package writes an algorithm, it checks whether a proven library or program already does the job. The old line wrote its own boolean, its own chamfer, its own outline tracer, its own figure, and each was the weak point.
+
+## 2. Services and backends
+
+The core (`architecture.md` section 4) is a set of services. Each service has one interface and one or more backends behind it. Tools call services; no tool calls a backend. This is what keeps many technologies from becoming the old mix of builders.
+
+| Service | Backend chosen | State | Fallback / addition |
+|---|---|---|---|
+| Solid modelling, exact (sketch, extrude, revolve, loft, sweep, cut, chamfer, fillet, shell, draft) | OpenCascade through `replicad` (WebAssembly, in process) | tested, works in Node | per-edge fallback in the mesh kernel |
+| Solid modelling, mesh (boolean between any closed meshes, face origin, hull, level set from a distance field, slice, project, ray cast, curvature) | `manifold-3d` (WebAssembly, in process) | tested | none needed |
+| Simplify, facet budget, levels of detail | `meshoptimizer` (WebAssembly) | tested for simplify | the finishing program's decimate (planar mode) |
+| UV unwrap | `xatlas` (WebAssembly build) | not tested | the finishing program's unwrap |
+| Finishing work on meshes (automatic skin weights, weight transfer, shrink-fit, voxel and quad re-mesh, bakes of occlusion and curvature, projection of an image onto a texture, reading `.blend` and `.fbx` sources, a second exporter to check ours) | Blender, headless, as a separate program driven by our scripts | not tested here (not installed on this machine yet) | each job also has a named in-process fallback where one exists |
+| Reading references (cut-out, part masks, depth and normals, camera, a rough 3D scaffold, clean views drawn from a perspective picture) | a vision service in Python: promptable segmentation, matting, depth and normal estimation, image-to-3D, image editing | one piece tested (segmentation in Node); the rest not tested | classical image tools; the agent's own tracing |
+| Rendering for the look sheet | three.js in headless Chromium (as today) | exists | the finishing program's renderer for a ground-truth check |
+| glTF reading, writing, checking | our exporter + `gltf-transform` + the official validator | not tested together | the finishing program's exporter |
+| Human base data | open CC0 data files (base mesh, shape targets, expressions, poses, rig) | licence read; files not yet inspected | CC0 rigged characters with a CC0 animation library |
+
+## 3. What I tested, and what it showed
+
+Scratch folder, not product code. Machine: 24-thread desktop processor, 48 GB memory, an AMD graphics card with 16 GB.
+
+### 3.1 Mesh solid library (`manifold-3d` 3.5.5, Apache-2.0, 2.8 MB)
+
+- Loads in 8 ms.
+- A weapon-receiver test body with 41 cuts (12 through slots, 16 blind holes, 12 vents, 1 recessed panel made from an inset outline): 16 ms, closed solid, genus as expected.
+- Face origin: every triangle of the result belongs to a run that names the solid it came from. All 42 inputs (body and 41 cutters) were found again by id in the result. This is the missing thing the old line never had: after a cut, the walls and floor of each pocket are known as "made by that cut", so region names survive.
+- A smooth organic body from a distance field (three blended capsules): 79 ms, 19,452 triangles, closed. Simplified to 600 triangles in 10 ms: still a closed solid. A hard box cut into that faceted body afterwards: works, and the cut faces are named.
+- It also has: outline offset with join types (for inset panels), slice at a height and projected silhouette as outlines (for comparing against a traced reference), ray cast, minimum gap between two solids (for clearance checks), curvature per vertex (for wear masks), convex hull, split by plane.
+- Its own way to chamfer everything at once (shrink then grow the solid) took 11 s and turned 1,278 triangles into 139,958 with every edge rounded off the same. Rejected because of the result (no choice of edges, no crisp chamfer, a mesh too heavy to continue on), not because of the eleven seconds.
+
+### 3.2 CAD kernel (`replicad` 1.2.1 MIT on `replicad-opencascadejs` 1.2.1, LGPL-2.1-only, 23 MB WebAssembly)
+
+- Runs in plain Node. Loads in 126 ms. Memory about 360 MB after the whole test.
+- The same receiver with 40 cuts: about 0.6 s.
+- Chamfer of every edge of the fully cut part (1,540 edges after): about 1 s, at 0.3 and 0.8 mm. Chamfer of a chosen set ("edges along Z", "edges longer than 30"): 0.3 s. Fillet of every edge at 0.5 mm: 1 s.
+- Failures, all of one kind: asking for a chamfer or fillet larger than a neighbouring face allows (0.8 mm on the rim of a 1.5 mm deep pocket, 1.5 mm fillets on 6 mm slots). The kernel's own error is useless ("frozen shape"). So our layer must check sizes before calling, and on a failure find and name the edges that are too short, with the largest value that would work.
+- Shell (hollow with a wall, one face open): 40 ms. Loft through sections of different shape (rounded rectangles to a circle, six-sided to eight-sided, ruled or smooth): 3 to 15 ms. Sweep of a profile along a path: 10 ms. A box cut out of a lofted body and the cut edges chamfered: works.
+- Turning the exact shape into triangles keeps a group per face (150 faces gave 150 groups), so every flat face and every chamfer is addressable after meshing.
+- Face and edge selection by query works: in a plane, along a direction, by length, inside a box, containing a point.
+
+### 3.3 What the two together mean
+
+- A hard-surface part is modelled exactly: drawn sections, extrusions, lofts, cuts, then chamfers on the edges chosen by name or query. This is how the small even chamfers and crisp planes of the weapon pictures are made, and it is one operation, not hand-built strips.
+- A curved skin is made smooth (loft, distance field, or a sculpted mesh), turned into fine triangles, then reduced to a facet budget with the hard edges locked, and shaded flat. That is the "large irregular facets" of the fighter and the seat cushion.
+- Hard features in a faceted skin (an intake, a recessed panel, a canopy frame) are cut in the mesh kernel, which keeps the names.
+- Both end in the mesh kernel, where parts are welded or kept as separate solids with joints, and from where the export is written.
+
+### 3.4 Promptable segmentation in Node (`@huggingface/transformers` 4.3.2, Apache-2.0, with a 290 MB runtime)
+
+- Works from Node on the processor. A small model: 1.6 s per picture. A medium model: 2.6 s per picture after a first load of 80 s (one-time download).
+- On the compact-weapon picture (dark weapon on a dark red patterned mat), twelve clicks: the upper outline, the muzzle end and the trigger-guard opening are found; the mask is ragged where the weapon sits in its own shadow, the butt pad is partly lost, a piece of a magazine is wrongly included. One click on the grip gave grip and stock frame together.
+- The owner looked at the same result: not good enough. Agreed. It is better than the old outline finder and it is not a reference the build can trust.
+
+Conclusion for references, which is the largest change in this document: the reference step gets the heaviest machinery of the whole toolset (section 4), and its output is always shown to the agent over the picture for correction before anything is built on it.
+
+## 4. Reading references: the heavy pipeline
+
+Every earlier round failed first at the reference: outlines that followed shadows, parts not separated, a perspective picture treated as a side view. A build cannot be better than what it is compared against. Owner, 2026-11-13: a proper image model or small language model is welcome here, on this machine or on a server.
+
+The reference service is therefore a separate program (Python, since that is where these models live), started by the server on demand or reached at an address on another machine. One interface, the same whether it is local or remote. It offers:
+
+| Job | First candidates (to be tried in the trial package, judged on all ten targets and the multi-view originals) | What it gives the build |
+|---|---|---|
+| Cut the subject out | the large promptable segmentation models (second and third generation of the family tried above, with box, click and text prompts); a matting model for clean edges (BiRefNet, MIT) | the silhouette per view |
+| Split into parts | the same models prompted per part by the agent's clicks or boxes; automatic "all parts" proposals as a first guess | named regions per view: the parts ledger (section 5) |
+| Sharpen an outline | live-wire edge following between the agent's points; polygon simplification that keeps corners | outlines with straight edges and true corners, which hard surfaces need |
+| Depth, surface direction, camera | a geometry model that returns a point map, normals and the field of view from one picture (MoGe-2 class, MIT code) | the camera of a perspective picture; which faces point where; relative depth of parts |
+| A rough 3D scaffold from one picture | open image-to-3D models (TRELLIS class, MIT; needs a strong graphics card) | proportions in three dimensions for the targets that exist only as one perspective picture; never used as the model, only as a guide to measure against |
+| Clean views from a perspective picture | an image-editing model asked for a flat side, top and front drawing of the same object | a design sheet where the owner gave only one angle; marked as "drawn by a model", lower trust than a real view |
+| Reading lettering and marks | text spotting, including mirrored text as a sign of a flipped picture | decal text, view sanity |
+| Naming and listing parts | a vision-language model run on crops with numbered marks | a first parts list the agent corrects |
+
+Rules for all of it:
+
+1. Nothing from a model is the truth. Every result is drawn over the picture and returned to the agent, who accepts it, corrects it with more clicks or points, or replaces it by tracing. The stored reference records who made each outline (agent, model, model corrected by agent).
+2. Where the owner supplied real multiple views (`original-reference`), those outrank anything a model drew.
+3. Reference pictures are private. A local run keeps them on this machine. A remote run is allowed only on a server the owner controls; nothing goes to a third-party service.
+4. Hardware: this machine's graphics card is not the kind most of these models are written for. The trial package finds out which run here (through the vendor's own runtime or a portable one) and which need a rented card; that decides local or remote per model. Slow is acceptable; not running is not.
+5. Licences are read before a model is adopted: several of the best-known ones are not free for commercial use or exclude regions. The research report `research/vision-assists.md` lists what was read.
+
+## 5. Things the plan gains from the research
+
+These are design decisions, each traced to a finding. They are written into `architecture.md` and `work-packages.md`.
+
+1. Parts ledger. For every reference view, the list of traced parts with a state: not built, built, off by how much. The build is finished when the ledger is, not when the silhouette agrees. Research on agents doing 3D found floating and missing parts and "compiles but is wrong" as the main failures, and distance-style scores that miss them (`research/llm-3d-modelling.md`).
+2. Numbered marks on every picture the agent is shown. Agents read coordinates from pictures badly and pick numbered marks well (measured: 26% against 86% on a grounding task). So crops and look sheets carry numbered marks on parts, landmarks and edges, and calls take the numbers or the names.
+3. Relations, not coordinates. The largest single effect in the scene-building research came from placing by stated relation and letting a solver find the numbers. Kept from the earlier plan and now with evidence.
+4. A fit solver. The agent decides the structure (this body has six sections, this panel sits here); the tool adjusts the numbers (section sizes, positions, angles) to the traced outlines of all views at once, and reports what it changed. Silhouette fitting of a parametric model is known to work for simple families; here the family is whatever the recipe says. It runs on the mesh kernel's projection, which took under a millisecond per view in the test.
+5. Errors from the kernel are the best feedback an agent gets, so they must be good. Every kernel failure is translated into: what, where (region, edge, metres), and the call that would work.
+6. A look is a fixed set of named views with the same light, and questions with "unclear" allowed. The research found two thirds of an agent's yes/no answers about a render correct; so the compare service gives numbers per part, and the picture is for what numbers cannot say.
+7. Hard-surface order of work, as artists do it: big forms, then cuts, then chamfers last (a chamfer before a cut is destroyed by the cut; a chamfer larger than a later feature fails). The recipe keeps features and finishing as separate stages so the order cannot be got wrong.
+8. Texture by baked masks and layers: curvature for edge wear, occlusion for dust in recesses, region ids for colour blocking, then layers with masks. Decals in texture space with sharp vector lettering. Flat shading by leaving normals out of the export (the format defines that as faceted), tone per facet in vertex colour or texture.
+9. The reference picture as paint. With the camera of a reference known, the picture is projected onto the model as a guide layer: colour per region is sampled from it, marks and lettering are located by it. It is a guide and a palette, not the final texture.
+10. Humans start from open base data, not from a sphere (`human-system.md`). The same holds for animation: an open clip library and a standard skeleton naming come first, hand-made clips second.
+11. Skinning is linear with four influences per vertex, because that is what the export format and the viewers play. Mechanical motion is exported as plain keyframes on parts; constraints and drivers are solved by us and baked.
+
+## 6. Licences
+
+| Piece | Licence | Consequence |
+|---|---|---|
+| `manifold-3d`, `@huggingface/transformers` | Apache-2.0 | none beyond notices |
+| `meshoptimizer`, `replicad`, `gltf-transform`, `xatlas` | MIT | none beyond notices |
+| OpenCascade WebAssembly build | LGPL-2.1-only | used as an unmodified separate package that the user can replace; our own code stays MIT; the notice and the source link are shipped |
+| Blender | GPL | run as a separate program; the scripts that run inside it are published under a GPL-compatible licence (ours already is); nothing of it is linked into the server |
+| Human base data (base mesh and proxies, targets and modifiers, textures, clothes, poses and expressions of the open human-maker project) | CC0 1.0 (read in the project's licence file, 2026-11-13); its program code is AGPL and is not used | data may be shipped and changed; rigs and skins are not named in the licence file and are checked file by file before use |
+| CC0 rigged base characters and CC0 animation library (120+ clips) | CC0 (read on the author's pages by the research agent) | may be shipped |
+| Vision models | each read before adoption | several well-known ones are non-commercial or region-limited and are excluded |
+| Well-known online animation service | redistribution of its files inside a tool not confirmed | not used |
+
+A file `THIRD-PARTY.md` on the new line records every shipped piece with its licence and source.
+
+## 7. Installing and running
+
+- The 3D profile has its own dependency set, installed when the profile is first enabled (`agent-art setup 3d`), so the released 2D install does not grow.
+- Two helper programs are managed by the server: the finishing program (found on the machine or downloaded on consent) and the vision service (a Python environment made with the package manager already on this machine, or an address of a remote one). Both are optional at start: every job that needs one says so plainly and says how to enable it.
+- Each helper is spoken to through one small interface file in `src/core3d/backends/`. A helper that is missing is a clear error, never a silent worse result.
+
+## 8. Running the toolset on a server
+
+Asked by the owner as a side question; nothing in the plan depends on it, and the plan keeps it cheap.
+
+What it takes:
+1. Transport: the server today speaks over standard input and output to one local client. A remote one speaks the protocol's HTTP transport and needs sign-in (the protocol defines this with OAuth) and per-user limits.
+2. Storage: today one home folder on the user's disk. A service needs every project, asset, reference and export under an account, in a store behind an interface. In the new 3D line the document store is already behind `base`; it must never assume a local path.
+3. Files in and out: the agent's reference pictures are on the user's machine and exports must land there. Remote tools take uploads (the picture as data in the call, or an upload link) and return download links or the file content. A thin local companion that syncs a folder makes this invisible.
+4. Work that takes long: kernel rebuilds, bakes, vision models and renders run as jobs on workers; a call returns a job that is polled or streamed. The recipe-with-cache design already fits this.
+5. Graphics cards: the vision service and the renderer are the parts that want them. On a server that is one pool shared by all users, which is the main reason a service would beat local installs: no user has to own the hardware or install anything.
+6. Safety: tools must not read arbitrary server paths, run user code, or let one account see another's data. Our typed operations (no free scripts) make this much easier than for a tool that executes scripts in an editor.
+7. The live web view becomes a signed-in page.
+8. Cost and business matters: metering, storage limits, the licences above (all allow server use).
+
+Design consequences kept now, at no cost: storage and helpers behind interfaces; no call takes or returns a local path in the new tools without also accepting data or a handle; long work is a job from the start.
