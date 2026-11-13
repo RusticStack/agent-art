@@ -41,6 +41,15 @@ the grime sheet).
 Items 4 (glass canopy reflection), 5 (warm key preset, cloth sweep, spot falloff), 6 (emissive pools), 7 (light strip
 along a lip).
 
+## Validation (owner rule: no full suite, only covering tests)
+- test/x12-grime.test.js + test/x9-grime.test.js 8/8; test/x12-paint.test.js 2/2.
+- x*, int*, fm*, rl1-look, tokens, style, ds1-sheet, hs1-depth, preview3-look: 251 tests, 249 pass, 0 fail (2 skipped).
+- quality, tokens, model3d, style, llms: 99/99. Tool-list cap unchanged (size <= 47131; no growth).
+- Tests covering the edited modules (blueprint-v3c, ctm3d, figure, k1-limits, k3-limits, surface3d, t2-expand, t2-layers,
+  t2-trace, w3-blueprint, w3c-stamps, w3d-volume): 74/74.
+- Ran before the rule change: limits golden by name 1/1; npx vitest run 91 files, 992 tests pass; build:ui ok;
+  check:ui ok (types up to date); check:build ok, preview bundle 814.5 / 972.8 kB.
+
 ## Defaults changed
 - A styled grime ({style:..}) renders differently: no repeat, 3 m tile, per-face scatter, smaller marks on parts under
   2 m. grime:{.., scatter:false} renders exactly as X9. A plain number (the cloud grime) is unchanged.
