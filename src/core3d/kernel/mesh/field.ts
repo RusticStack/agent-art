@@ -5,7 +5,7 @@
 import type { MeshLib } from "../../backends/mesh.ts";
 import type { RegionMesh, Vec3 } from "./types.ts";
 import { centroid, compactRegions } from "./types.ts";
-import { afterOp } from "./solid.ts";
+import { afterOp, cleanData } from "./solid.ts";
 
 export type Primitive =
   | { kind: "sphere"; name: string; center: Vec3; radius: number }
@@ -149,7 +149,9 @@ export function fieldSolid(lib: MeshLib, args: FieldSolidArgs): RegionMesh {
   const min = lo.map((x) => x - pad) as Vec3;
   const max = hi.map((x) => x + pad) as Vec3;
   const dist = blendedDistance(args);
-  const d = lib.data(lib.levelSet((p) => -dist(p), min, max, args.resolution));
+  const d = cleanData(
+    lib.data(lib.levelSet((p) => -dist(p), min, max, args.resolution)),
+  );
   const T = d.triangles.length / 3;
   const m: RegionMesh = {
     positions: d.positions,
