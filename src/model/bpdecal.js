@@ -256,7 +256,7 @@ export function applyWear(mesh, wear, n) {
     if (g.overlay || !g.faces) { out.groups.set(g.tex.key, g); continue; }
     const T = wearTextures(g.tex, amount, seed);
     for (const f of g.faces) {
-      const c = Math.abs(f.n[0] * n[0] + f.n[1] * n[1] + f.n[2] * n[2]);
+      const c = n ? Math.abs(f.n[0] * n[0] + f.n[1] * n[1] + f.n[2] * n[2]) : 1; // FM2: n = null (a form): every face smudged
       const tex = c > 0.985 ? T.face : c < 0.02 ? g.tex : T.edge;
       const dst = out.group(tex), base = dst.pos.length / 3, i0 = dst.idx.length;
       const map = new Map();

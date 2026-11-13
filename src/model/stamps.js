@@ -243,7 +243,7 @@ function ribAt(c, a, b, w, l) {
 
 // ---------- user stamps: "$name" substitution ----------
 const EXPR = /^[0-9+\-*/(). eE]+$/;
-function subst(v, params, where) {
+export function subst(v, params, where) {
   if (typeof v === 'string' && v.includes('$')) {
     const s = v.replace(/\$([a-z_][a-z0-9_]*)/gi, (_, k) => {
       if (!(k in params)) throw new Error(`${where}: "$${k}" is not a param of this stamp (params: ${Object.keys(params).join(', ') || 'none'})`);

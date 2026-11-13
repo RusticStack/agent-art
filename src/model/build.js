@@ -67,6 +67,7 @@ export function buildModel(def0, ctx) {
   const tone = !ctx.nested ? normFacetTone(def0.facet_tone) : null;
   if (!ctx.nested && def0.presentation) checkPresentation(def0.presentation);   // RL1: look / set / light for the preview and the glb extras
   if (tone) out.facetTone = applyFacetTone(out.mesh, tone);
+  else if (!ctx.nested && def.parts.some((p) => p && p.type === 'form') && out.mesh.faces.some(({ f }) => f.ftone)) out.facetTone = applyFacetTone(out.mesh, null); // FM2: facet_tone on form masses / faces
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
 }

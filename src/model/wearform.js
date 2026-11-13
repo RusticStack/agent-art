@@ -234,7 +234,7 @@ function gradientFace(dst, g, f, cav, width, reach) {
  * Cavity faces darken as a gradient into their concave creases (gradient:false = the whole face, as before).
  * Run again on a mesh it already wore (after a cut), it starts from the base textures. -> a new mesh, same outline.
  */
-export function formWear(mesh, wear) {
+export function formWear(mesh, wear, pre = null) {
   const o = { edges: clamp01(Number(wear.edges ?? 0)), cavity: clamp01(Number(wear.cavity ?? 0)), streaks: clamp01(Number(wear.streaks ?? 0)), seed: Math.round(Number(wear.seed ?? 1)) || 1,
     grime: clamp01(Number(wear.grime ?? 0)), scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)) };
   if (!o.edges && !o.cavity && !o.streaks && !o.grime && !o.scuffs && !o.dust && !o.flank) return mesh;
@@ -243,7 +243,8 @@ export function formWear(mesh, wear) {
   if (o.flank) for (const g of mesh.groups.values()) for (let i = 1; i < g.pos.length; i += 3) { y0 = Math.min(y0, g.pos[i]); y1 = Math.max(y1, g.pos[i]); }
   const low = y0 + (y1 - y0) / 3;
   const grad = wear.gradient !== false, reach = Math.max(0.05, Math.min(1, Number(wear.reach ?? 0.8) || 0.8));
-  const kinds = new Map(classifyFaces(mesh).map((r) => [r.f, r]));
+  // FM2: pre = face kinds classified on a larger mesh (a form mass whose faces carry several materials)
+  const kinds = pre ?? new Map(classifyFaces(mesh).map((r) => [r.f, r]));
   const out = new Mesh();
   for (const g of mesh.groups.values()) {
     if (g.overlay || !g.faces) { out.groups.set(g.overlay ? `ov:${g.tex.key}` : g.tex.key, g); continue; }
