@@ -218,7 +218,8 @@ export function massPolys(M, P, mi = 0) {
   });
   const out = { id: mid, polys, ridges, shade: shadeOf(M.shade, where) ?? 'flat', crease: Number(M.crease ?? 30), material: M.material, group: M.group, thickness: M.thickness ?? M.thicken, wire: M.wire, boolean: M.boolean ? { ...M.boolean, with: massIdOf(M.boolean.with) } : M.boolean, hidden: !!M.hidden, mirror: M.mirror,
     // FM2: surface (wear, facet_tone, emissive), closing and faceting, holo / canopy presets
-    wear: M.wear, facet_tone: M.facet_tone, emissive: M.emissive, facet: M.facet, close: M.close, holo: M.holo, canopy: M.canopy, decals: M.decals };
+    wear: M.wear, facet_tone: M.facet_tone, emissive: M.emissive, facet: M.facet, close: M.close, holo: M.holo, canopy: M.canopy, decals: M.decals,
+    ground: M.ground === true ? true : undefined }; // INT5: a mat / floor under the object (thin on purpose: no facade warning)
   if (out.holo) Object.assign(out, holoPreset(out, where));
   if (out.canopy) Object.assign(out, canopyPreset(out, where));
   if (out.holo || out.canopy) for (const p of polys) if (p.mat === undefined) p.mat = out.material;

@@ -67,3 +67,35 @@ test('INT5 #1: the turntable swings a fitted camera (its size, set and look kept
   assert.equal(ts.views.length, 3);
   assert.ok(ts.image && tt.image && tt0.image);
 });
+
+test('INT5 #3: the facade check leaves parts thin by design alone (glass pane, hologram, wire frame, ground:true mat, decals, other builders) and still names a bare sheet', () => {
+  const e = new Engine({ home: tmp() });
+  const box = { id: 'body', faces: BOXF(), material: 'painted_metal' };
+  const pts = { ...P8(-0.5, 0, -0.5, 0.5, 0.4, 0.5), q0: [-0.4, 0.5, 0.6], q1: [0.4, 0.5, 0.6], q2: [0.4, 0.9, 0.6], q3: [-0.4, 0.9, 0.6], m0: [-2, -0.01, -2], m1: [2, -0.01, -2], m2: [2, -0.01, 2], m3: [-2, -0.01, 2] };
+  const Q = [['q0', 'q1', 'q2', 'q3']];
+  const cases = {
+    glass: [box, { id: 'pane', faces: Q, material: 'glass' }],
+    tinted: [box, { id: 'pane', faces: Q, material: { lib: 'tinted_glass' } }],
+    holo: [box, { id: 'hud', faces: Q, holo: true }],
+    wire: [box, { id: 'frame', faces: Q, wire: { r: 0.01, only: true } }],
+    ground: [box, { id: 'mat', faces: [['m0', 'm1', 'm2', 'm3']], ground: true }],
+    decal: [{ ...box, decals: [{ face: 'body.f1', text: 'SAFE STEP' }] }],
+  };
+  for (const [k, masses] of Object.entries(cases)) {
+    const f = e.run('model_form', { name: `f_${k}`, form: { points: pts, masses } }).facade;
+    assert.ok(!f.warning && !f.panels, `${k}: no facade warning (${JSON.stringify(f)})`);
+    assert.equal(f.open_masses, 0, k);
+    if (k !== 'decal') assert.match(f.exempt[0], /\((glass|holo|wire|ground)\)$/, k);
+  }
+  // a bare sheet is still a facade
+  const bare = e.run('model_form', { name: 'f_bare', form: { points: pts, masses: [box, { id: 'sheet', faces: Q }] } }).facade;
+  assert.deepEqual(bare.panels, ['sheet']);
+  assert.match(bare.warning, /a facade/);
+  // parts from other builders (a bp_decal, a glass plane) never enter the form's check
+  e.run('model_create', { name: 'mixed', style: 'smooth', class: 'hero_prop', parts: [
+    { type: 'plane', size: [1, 1], at: [0, 0.7, 0.7], glass: true },
+    { type: 'bp_decal', plane: 'xy', size: [0.4, 0.2], px: [64, 32], shapes: [], text: [{ s: 'A1', box: [0, 0, 1, 1] }], at: [0, 0.2, 0.52] },
+  ] });
+  const mixed = e.run('model_form', { name: 'mixed', form: { points: pts, masses: [box] } }).facade;
+  assert.ok(!mixed.warning && !mixed.panels && mixed.open_masses === 0, JSON.stringify(mixed));
+});

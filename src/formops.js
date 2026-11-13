@@ -449,7 +449,7 @@ export function patchForm(form, pt) {
 export function facadeCheck(built, T) {
   const masses = [];
   for (const m of built.masses) {
-    if (m.hidden) continue;
+    if (m.hidden || thinByDesign(m)) continue; // INT5: glass, holograms, wire frames and ground mats are thin on purpose
     const ids = new Set(); for (const p of m.polys) for (const id of p.ids) ids.add(id);
     const Q = [...ids].map((id) => built.P.get(id));
     const c = mul(Q.reduce(add, [0, 0, 0]), 1 / Math.max(1, Q.length));
@@ -509,13 +509,35 @@ function backShare(T, dir) {
   for (let q = 0; q < N * N; q++) if (zb[q] > -Infinity) { cov++; b += back[q]; }
   return cov ? +(b / cov).toFixed(3) : 0;
 }
-/** The reply part of the facade check (short; the warning names the fix). */
-function facadeReply(built, mesh) {
-  const T = meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
-  if (!T.length) return {};
+/** INT5: a material you see through (glass, tinted glass, a canopy, transmission, opacity under 1, additive glow). */
+function seeThrough(mat) {
+  if (typeof mat === 'string') return /glass|canopy/i.test(mat);
+  if (!mat || typeof mat !== 'object' || Array.isArray(mat)) return false;
+  return !!(mat.glass || mat.transmission || mat.additive || (mat.opacity !== undefined && Number(mat.opacity) < 1) || (typeof mat.lib === 'string' && /glass/i.test(mat.lib)));
+}
+/**
+ * INT5: a mass that is thin by design, never a facade: ground:true (a mat or floor under the object), a hologram
+ * (holo), a canopy, a wire-only frame, or every face see-through (a glass pane). -> the reason, or null.
+ */
+export function thinByDesign(m) {
+  if (m.ground) return 'ground';
+  if (m.holo) return 'holo';
+  if (m.canopy) return 'canopy';
+  if (m.wire && typeof m.wire === 'object' && m.wire.only) return 'wire';
+  if (m.polys.length && m.polys.every((p) => seeThrough(p.mat ?? m.material))) return 'glass';
+  return null;
+}
+/** The reply part of the facade check (short; the warning names the fix). rebuild(ids) = the form mesh of those masses. */
+function facadeReply(built, mesh, rebuild = null) {
+  // INT5: masses thin by design are left out of the panels and of what the views see (their faces are meant to be seen from both sides)
+  const exempt = built.masses.filter((m) => !m.hidden && thinByDesign(m));
+  const keep = built.masses.filter((m) => !m.hidden && !thinByDesign(m)).map((m) => m.id);
+  const T = !exempt.length ? meshTris3(mesh, unitsPerMetre({ style: 'smooth' })) : keep.length && rebuild ? meshTris3(rebuild(new Set(keep)), unitsPerMetre({ style: 'smooth' })) : new Float64Array(0);
+  const ex = exempt.length ? { exempt: exempt.slice(0, 8).map((m) => `${m.id} (${thinByDesign(m)})`) } : {};
+  if (!T.length) return exempt.length ? { facade: { open_masses: 0, ...ex } } : {};
   const f = facadeCheck(built, T);
   const worst = f.seen_from_behind[f.worst_view];
-  const out = { facade: { open_masses: f.open_masses, seen_from_behind: f.seen_from_behind, ...(f.panels.length ? { panels: f.panels.slice(0, 8) } : {}), thin: f.masses.filter((x) => x.thin_m < 0.004).map((x) => x.mass).slice(0, 8) } };
+  const out = { facade: { open_masses: f.open_masses, seen_from_behind: f.seen_from_behind, ...(f.panels.length ? { panels: f.panels.slice(0, 8) } : {}), thin: f.masses.filter((x) => x.thin_m < 0.004).map((x) => x.mass).slice(0, 8), ...ex } };
   if (worst > 0.15 || f.panels.length) out.facade.warning = `a facade: ${Math.round(worst * 100)}% of the ${f.worst_view} view sees faces from behind${f.panels.length ? `, ${f.panels.length} single panels (${f.panels.slice(0, 3).join(', ')})` : ''}. Make volumes: close:true, thickness:m, or box / prism / tub; then preview {views:"turntable"}`;
   return out;
 }
@@ -602,7 +624,7 @@ export function formOpsFor(api) {
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
-        ...facadeReply(built, mesh),
+        ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
         ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
