@@ -25,7 +25,10 @@ const CHUNK = /* glsl */ `#include <lights_fragment_maps>
 		float aaS = max( dot( material.specularColor, aaL ), 0.005 );
 		float aaBoost = clamp( 0.1 / aaS, 1.0, 6.0 );
 		// up to the box's level, not on top of a softbox the environment already shows there (no bloom blob)
-		radiance = max( radiance, vec3( min( uAaBox * aaBoost, 0.9 / aaS ) * aaK * aaDark ) );
+		// Y4: specular only in effect: a rough surface (cloth, a matt ground, rubber) scatters the box into an even
+		// white haze over the whole face, so it fades out from roughness 0.55 and is gone at 0.75
+		float aaGloss = 1.0 - smoothstep( 0.55, 0.75, material.roughness );
+		radiance = max( radiance, vec3( min( uAaBox * aaBoost, 0.9 / aaS ) * aaK * aaDark * aaGloss ) );
 	}
 	#endif`;
 

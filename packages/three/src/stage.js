@@ -351,6 +351,8 @@ export function createSet(spec, opts = {}) {
 
 /** X3: the brightest a rig point / spot light may make its nearest surface (irradiance at decay 2, under the looks' bloom threshold). */
 export const PEAK = 3;
+/** Y4: lights of a rig that get a shadow map (the look's sun has its own on top). */
+export const MAX_SHADOW_LIGHTS = 2;
 /** Distance (m) from p to the nearest triangle of the casters' meshes (world space). @param {import('three').Object3D[]} casters @param {Vector3} p */
 function nearestSurface(casters, p) {
   let best = Infinity;
@@ -388,6 +390,12 @@ export function createLightRig(spec, opts = {}) {
   const group = new Group();
   group.name = 'light_rig'; group.userData.helper = true;
   let shadows = 0;
+  /** Y4: which lights got a shadow map (and its size), and which asked but were over the cap. @type {{ name: string, kind: string, map: number }[]} */
+  const shadowed = [];
+  /** @type {string[]} */
+  const unshadowed = [];
+  // Y4: shadow cameras sized to the model itself (they were at least 1 m: texel steps on a small prop)
+  const sdiag = Math.max(0.05, box.getSize(new Vector3()).length());
   /** @type {Mesh[]} */
   const bulbs = [];
   /** @type {{ name: string, from: number, to: number, near: number }[]} */
@@ -403,7 +411,7 @@ export function createLightRig(spec, opts = {}) {
       L.position.set(c.x + d[0] * diag * 2, c.y + d[1] * diag * 2, c.z + d[2] * diag * 2);
       L.target.position.copy(c);
       group.add(L.target);
-      const cam = L.shadow.camera, h = diag * 0.75;
+      const cam = L.shadow.camera, h = sdiag * 0.75;
       cam.left = -h; cam.right = h; cam.top = h; cam.bottom = -h; cam.near = 0.01; cam.far = diag * 4;
     } else if (l.kind === 'point' || (l.kind === 'pool' && !(Number(l.falloff) > 0))) {
       // X4: a pool with falloff 0 has no inverse-square falloff (decay 0): an even fill inside its range (the old pool)
@@ -425,18 +433,38 @@ export function createLightRig(spec, opts = {}) {
       group.add(s.target);
       L = s;
     }
+    // Y4: level = the strength at the aim point (the model centre without one), like a directional light's intensity
+    if (/** @type {any} */ (l).level > 0 && l.at) {
+      const d = Math.max(0.05, new Vector3(...(/** @type {[number, number, number]} */ (l.at))).distanceTo(l.aim ? new Vector3(...(/** @type {[number, number, number]} */ (l.aim))) : c));
+      const fo = /** @type {any} */ (L).decay ?? 2;
+      L.intensity = /** @type {any} */ (l).level * d ** fo;
+    }
     L.name = `light_${l.name}`;
     if (l.bulb && l.at) {   // X3: a visible bulb only when asked (a light alone draws nothing)
       const b = new Mesh(new SphereGeometry(Math.max(0.015, (l.range || diag * 0.2) * 0.025), 12, 8), new MeshBasicMaterial({ color: new Color(l.color).multiplyScalar(6) }));
       b.name = `bulb_${l.name}`; b.position.set(...(/** @type {[number, number, number]} */ (l.at))); group.add(b); bulbs.push(b);
     }
-    if (l.shadow && shadows < 2) {
+    if (l.shadow && shadows < MAX_SHADOW_LIGHTS) {
       shadows++;
       L.castShadow = true;
-      L.shadow.mapSize.set(opts.shadowMapSize ?? 2048, opts.shadowMapSize ?? 2048);
-      L.shadow.radius = l.softness; L.shadow.bias = -0.0001; L.shadow.normalBias = diag * 2e-4;
+      // Y4: a point light renders six faces (1024 px each); every other kind one 2048 px map
+      const local = l.kind !== 'directional', point = /** @type {any} */ (L).isPointLight, map = opts.shadowMapSize ?? (point ? 1024 : 2048);
+      L.shadow.mapSize.set(map, map);
+      L.shadow.radius = l.softness * (local ? 1 : Math.min(4, Math.max(1, 1 / sdiag))); L.shadow.bias = local ? -0.0005 : -0.0001; L.shadow.normalBias = sdiag * 2e-4;
       L.shadow.intensity = l.strength ?? 1;   // X9: shadow:{strength}
-    }
+      if (local && l.at) {
+        // Y4: a local light's shadow camera starts at 0.5 m and ends at 500 m in three: a prop nearer than 0.5 m cast no
+        // shadow and the rest had no depth precision (a pale, leaking shadow). Fit it: from a fraction of the way to the
+        // model up to its far side (or the light's range).
+        const p = new Vector3(.../** @type {[number, number, number]} */ (l.at));
+        let far = 0;
+        for (let k = 0; k < 8; k++) far = Math.max(far, p.distanceTo(new Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z)));
+        const near = Math.max(0.002, Math.min(0.5, box.distanceToPoint(p) * 0.5, far * 0.02) || far * 0.02);
+        L.shadow.camera.near = near; L.shadow.camera.far = l.range > 0 ? l.range : far * 1.5 + 1;
+        L.shadow.camera.updateProjectionMatrix();
+      }
+      shadowed.push({ name: l.name, kind: l.kind, map });
+    } else if (l.shadow) unshadowed.push(l.name);
     group.add(L);
     return L;
   });
@@ -458,7 +486,7 @@ export function createLightRig(spec, opts = {}) {
         else if (l.peak === false && !box.isEmpty()) { let far = 0; for (let k = 0; k < 8; k++) far = Math.max(far, p.distanceTo(new Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z))); L.distance = +(2 * far).toFixed(3); ranged.push({ name: l.name, range: L.distance }); }
       });
       params.forEach((l, i) => {
-        if (l.kind === 'directional' || l.peak === false || !l.at) return;
+        if (l.kind === 'directional' || l.peak === false || !l.at || /** @type {any} */ (l).level > 0) return;
         if (l.kind === 'pool') {
           if (lights[i].intensity > PEAK) { capped.push({ name: l.name, from: lights[i].intensity, to: PEAK, near: 0 }); lights[i].intensity = PEAK; }
           // X13: a pool with falloff: the surface it points at (a seat) gets 6 x the asked level, at most 3.5 x PEAK (as bright as a key-lit face); nearer walls
@@ -477,7 +505,7 @@ export function createLightRig(spec, opts = {}) {
         if (L.intensity > max) { capped.push({ name: l.name, from: l.intensity, to: +max.toFixed(3), near: +d.toFixed(3) }); L.intensity = max; }
       });
     },
-    info: () => ({ capped, bulbs: bulbs.length, ranged }),
+    info: () => ({ capped, bulbs: bulbs.length, ranged, shadowed, unshadowed }),
     dispose() { group.removeFromParent(); for (const L of lights) /** @type {any} */ (L).shadow?.map?.dispose(); for (const L of lights) L.dispose(); for (const b of bulbs) { b.geometry.dispose(); /** @type {any} */ (b.material).dispose(); } },
   };
 }

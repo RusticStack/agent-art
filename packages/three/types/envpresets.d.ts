@@ -73,6 +73,8 @@ export function envTier(tier?: EnvTier | string): {
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
  * @property {{ on: boolean, distance: number, softness: number, strength?: number }} shadow The sun's shadow: on, the reach in m around the
  *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
+ * @property {number} [ibl_diffuse] Y4: how much of the image-based light reaches matt surfaces (1 or none = all of it;
+ *   reflections keep all of it at any value).
  * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
@@ -222,6 +224,11 @@ export type EnvParams = {
         softness: number;
         strength?: number;
     };
+    /**
+     * Y4: how much of the image-based light reaches matt surfaces (1 or none = all of it;
+     * reflections keep all of it at any value).
+     */
+    ibl_diffuse?: number | undefined;
     /**
      * X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
      * key raised, 0.5 = flatter.

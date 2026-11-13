@@ -60,6 +60,8 @@ export function stagePresentation(block: Record<string, any>, opts: {
 }): Presentation;
 /** X3: the brightest a rig point / spot light may make its nearest surface (irradiance at decay 2, under the looks' bloom threshold). */
 export const PEAK: 3;
+/** Y4: lights of a rig that get a shadow map (the look's sun has its own on top). */
+export const MAX_SHADOW_LIGHTS: 2;
 export type PresentationSet = {
     /**
      * Everything the set adds (userData.helper = true: not the model, not in its bounds).

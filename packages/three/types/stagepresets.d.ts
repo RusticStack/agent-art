@@ -105,7 +105,9 @@ export function resolvePresentation(input: unknown): {
  * @property {number} intensity Directional: like the env sun (2-4 = a key). Point / spot: candela-like (10-200).
  * @property {number} range Point / spot falloff distance (m; 0 = no limit).
  * @property {number} cone Spot cone (deg, full angle).
- * @property {boolean} shadow Casts soft shadows (at most two lights do).
+ * @property {boolean} shadow Casts soft shadows (at most two lights of the rig do, of any kind; the look's sun has its own).
+ * @property {boolean} [key] Y4: a spot / point / pool light that replaces the look's sun as the key.
+ * @property {string} [tint] Y4: the colour this light's shadow lets through (one tint per render).
  * @property {number} softness Shadow softness (PCF radius, texels).
  * @property {number} [strength] X9: how much of this light the shadow blocks, 0..1 (default 1).
  * @property {boolean} [sun] X9: false = a shadow-casting directional light does not take the look's sun direction.
@@ -377,9 +379,17 @@ export type LightParams = {
      */
     cone: number;
     /**
-     * Casts soft shadows (at most two lights do).
+     * Casts soft shadows (at most two lights of the rig do, of any kind; the look's sun has its own).
      */
     shadow: boolean;
+    /**
+     * Y4: a spot / point / pool light that replaces the look's sun as the key.
+     */
+    key?: boolean | undefined;
+    /**
+     * Y4: the colour this light's shadow lets through (one tint per render).
+     */
+    tint?: string | undefined;
     /**
      * Shadow softness (PCF radius, texels).
      */

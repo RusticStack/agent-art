@@ -261,6 +261,17 @@ export function groundTop(mesh, scale) {
   for (const g of mesh.groups.values()) if (g.faces) for (const f of g.faces) if (f.gnd) for (let q = f.v; q < f.v + f.vc; q++) top = Math.min(top, g.pos[q * 3 + 1]);
   return top === Infinity ? null : +(top / scale).toFixed(4);
 }
+/** Y4: the middle of every part's box in the glb's units (metres), for naming a mesh in a glare warning by part / mass id. */
+export function partCentres(mesh, def) {
+  if (!mesh || !mesh.groups) return null;
+  const scale = Number(def.scale ?? 32) || 1, parts = def.parts || [], box = new Map();
+  for (const g of mesh.groups.values()) if (g.faces) for (const f of g.faces) {
+    if (f.pid === undefined || f.gnd) continue;
+    let b = box.get(f.pid); if (!b) box.set(f.pid, (b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]));
+    for (let q = f.v; q < f.v + f.vc; q++) for (let k = 0; k < 3; k++) { const v = g.pos[q * 3 + k]; if (v < b[k]) b[k] = v; if (v > b[k + 3]) b[k + 3] = v; }
+  }
+  return [...box].map(([pid, b]) => { const q = parts[pid]; return { id: q ? q.id ?? q.name ?? `part ${pid}` : `part ${pid}`, c: [0, 1, 2].map((k) => (b[k] + b[k + 3]) / 2 / scale) }; });
+}
 export async function threePreview(engine, def0, a, h) {
   const smooth = isSmooth(def0), def = expandDef(def0);
   const t0 = performance.now();
@@ -317,7 +328,7 @@ export async function threePreview(engine, def0, a, h) {
   if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
-    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig, res.shots) : {}), ...(floorWhy && a.set ? { floor: floorWhy } : {}),
+    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig, res.shots, res.shots.some((s) => s && s.glare && s.glare.length) ? partCentres(p.meshes && p.meshes[0], def) : null) : {}), ...(floorWhy && a.set ? { floor: floorWhy } : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };

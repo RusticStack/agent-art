@@ -297,7 +297,11 @@ export const CABLE_HELP = 'rod:{from, to, r, sag?:m | slack?:0.05, via?:[[u,v(,d
 function normCable(r, where) {
   const keys = ['sag', 'slack', 'via', 'clips', 'plugs', 'wires', 'gap'];
   const deep = [r.from, r.to].some((q) => q.length > 2);
-  if (!keys.some((k) => r[k] !== undefined) && !deep) return null;
+  const cabled = keys.some((k) => r[k] !== undefined);
+  if (!cabled && !deep) return null;
+  // Y4: a rod whose ends carry a depth ([u, v, d]) is routed like a cable, but it is still a rod: its collars become
+  // the clips at the same places (it was refused as "a cable rod" although it had no cable key)
+  if (r.collars !== undefined && !cabled) r = { ...r, clips: r.collars.map((c) => ({ at: c.at, len: c.len, r: c.r })), collars: undefined };
   if (r.collars !== undefined) throw new Error(`${where}: a cable rod (sag, slack, via, clips, plugs, wires) takes clips, not collars`);
   if (r.sag !== undefined && r.slack !== undefined) throw new Error(`${where}: give sag (the dip, metres) or slack (extra length share), not both`);
   if (r.sag !== undefined && !(fin(r.sag) && r.sag >= 0)) throw new Error(`${where}: rod sag must be >= 0 metres (the dip at the middle)`);

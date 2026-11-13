@@ -93,6 +93,19 @@ export function aimLights(a, ctx) {
   };
   let out = fix(a, '');
   if (a.presentation && typeof a.presentation === 'object') out = { ...out, presentation: fix(a.presentation, 'presentation.') };
+  // Y4: presentation {patch:{light:{<name>:{from_view}, add:[{from_view}]}, env:{sun:{from_view}}}} is aimed the same way
+  const pp = out.presentation && typeof out.presentation === 'object' ? out.presentation.patch : null;
+  if (pp && typeof pp === 'object' && !Array.isArray(pp)) {
+    let patch = fix(Array.isArray(pp.light) || hasFV(pp.light) ? pp : { ...pp, light: undefined }, 'presentation.patch.');
+    if (patch.light === undefined) { patch = { ...patch }; delete patch.light; }
+    const L = pp.light;
+    if (L && typeof L === 'object' && !Array.isArray(L) && !hasFV(L)) {
+      const m = {};
+      for (const [k, v] of Object.entries(L)) m[k] = k === 'add' ? (Array.isArray(v) ? v.map((l, i) => one(l, `presentation.patch.light.add[${i}]${l && l.name ? ` ${l.name}` : ''}`)) : one(v, 'presentation.patch.light.add')) : one(v, `presentation.patch.light.${k}`);
+      patch = { ...patch, light: m };
+    }
+    out = { ...out, presentation: { ...out.presentation, patch } };
+  }
   return aimed.length ? { a: out, aimed } : { a, aimed };
 }
 const WORDS = ['right', 'lower right', 'bottom', 'lower left', 'left', 'upper left', 'top', 'upper right'];

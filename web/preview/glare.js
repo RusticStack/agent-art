@@ -14,7 +14,7 @@ let target = null;
  * @param {number} W @param {number} H @param {import('three').Object3D[]} roots The model roots.
  * @param {import('three').Object3D[]} hide Everything that is not the model (set, sky, catcher..).
  * @param {Uint8Array} px The shot (RGBA, read from the default framebuffer). @param {any} rig The light rig (lights, params).
- * @returns {{ mesh: string, share: number, pixels: number, light: string | null, kind: string | null, near: number | null }[]}
+ * @returns {{ mesh: string, share: number, pixels: number, light: string | null, kind: string | null, near: number | null, material?: string, at?: number[] }[]}
  */
 export function glareGuard(r, scene, camera, W, H, roots, hide, px, rig) {
   /** @type {any[]} */
@@ -55,7 +55,9 @@ export function glareGuard(r, scene, camera, W, H, roots, hide, px, rig) {
       if (l.kind !== 'directional') { const p = L.getWorldPosition(new Vector3()); near = box.distanceToPoint(p); irr = L.intensity / Math.max(0.05, near) ** 2; }
       if (irr > bi) { bi = irr; best = { light: l.name, kind: l.kind, near: near === null ? null : +near.toFixed(3) }; }
     });
-    out.push({ mesh: m.name || `mesh ${id}`, share: +(c / n).toFixed(3), pixels: n, light: best ? best.light : null, kind: best ? best.kind : null, near: best ? best.near : null });
+    // Y4: say where it is: the material role of the mesh and the middle of its box (a mesh index alone finds nothing)
+    const mid = box.getCenter(new Vector3()), mn = /** @type {any} */ ([]).concat(m.material)[0]?.name;
+    out.push({ mesh: m.name || `mesh ${id}`, share: +(c / n).toFixed(3), pixels: n, light: best ? best.light : null, kind: best ? best.kind : null, near: best ? best.near : null, ...(mn ? { material: String(mn) } : {}), at: [+mid.x.toFixed(3), +mid.y.toFixed(3), +mid.z.toFixed(3)] });
   }
   return out.sort((a, b) => b.share - a.share).slice(0, 6);
 }

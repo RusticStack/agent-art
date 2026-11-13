@@ -29,6 +29,8 @@
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
  * @property {{ on: boolean, distance: number, softness: number, strength?: number }} shadow The sun's shadow: on, the reach in m around the
  *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
+ * @property {number} [ibl_diffuse] Y4: how much of the image-based light reaches matt surfaces (1 or none = all of it;
+ *   reflections keep all of it at any value).
  * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
@@ -119,6 +121,7 @@ const EXTRA_DEFAULTS = {
   rim: { color: '#ffffff', intensity: 0, azimuth: 215, elevation: 25 },
   softbox: { color: '#ffffff', intensity: 0, panels: 0 },
   contrast: 1,   // X9: key : fill as authored (the looks set 2.2)
+  ibl_diffuse: 1,   // Y4: how much of the IBL lights matt surfaces (1 = all of it; reflections keep all of it at any value)
 };
 
 /**
@@ -131,7 +134,9 @@ const EXTRA_DEFAULTS = {
 export const LOOK_PRESETS = {
   studio: {
     sky: { zenith: '#23262c', horizon: '#3f434b', ground: '#2a2c31' },
-    sun: { azimuth: 40, elevation: 48, color: '#fff7ee', intensity: 2.4, size: 0, glow: 0 },
+    // Y4: sun 2.4 -> 2.5 and ibl_diffuse 0.7: a cast shadow was 0.40 of the lit ground (now about a third).
+    // env:{ibl_diffuse:1, sun:{intensity:2.4}} is the look as it was.
+    sun: { azimuth: 40, elevation: 48, color: '#fff7ee', intensity: 2.5, size: 0, glow: 0 },
     ambient: { sky: '#d8dadd', ground: '#3a3c42', intensity: 0.55 },
     ibl: 0.75,
     haze: { color: '#3f434b', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
@@ -144,6 +149,7 @@ export const LOOK_PRESETS = {
     rim: { color: '#e6e8ea', intensity: 2.2, azimuth: 215, elevation: 28 },
     softbox: { color: '#ffffff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
+    ibl_diffuse: 0.7,
   },
   hangar: {
     sky: { zenith: '#15181d', horizon: '#343a44', ground: '#1d2025' },
@@ -160,10 +166,13 @@ export const LOOK_PRESETS = {
     rim: { color: '#c3c5c8', intensity: 2.6, azimuth: 200, elevation: 20 },
     softbox: { color: '#f4f8ff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
+    ibl_diffuse: 1,
   },
   dusk: {
     sky: { zenith: '#2a2740', horizon: '#8a6672', ground: '#2c2630' },
-    sun: { azimuth: 250, elevation: 16, color: '#ffbf8a', intensity: 3.6, size: 0, glow: 0 },
+    // Y4: sun 3.6 -> 4.0 and ibl_diffuse 0.5: the low sun's long shadow was 0.45 of the lit ground (now under 0.4); the
+    // softboxes still show in reflections. env:{ibl_diffuse:1, sun:{intensity:3.6}} is the look as it was.
+    sun: { azimuth: 250, elevation: 16, color: '#ffbf8a', intensity: 4.0, size: 0, glow: 0 },
     ambient: { sky: '#9ea7dc', ground: '#3d3340', intensity: 0.8 },
     ibl: 0.8,
     haze: { color: '#8a6672', density: 0, start: 0, height: 0, falloff: 0, scatter: 0 },
@@ -176,6 +185,7 @@ export const LOOK_PRESETS = {
     rim: { color: '#9fb4ff', intensity: 2.4, azimuth: 70, elevation: 22 },
     softbox: { color: '#ffd9c0', intensity: 2.5, broad: 14 },
     contrast: 2.2,
+    ibl_diffuse: 0.5,
   },
   // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
   // ACES tone mapping at a lower exposure keeps a white painted hull below clipping. showroom = a weapon or prop on a
@@ -195,6 +205,7 @@ export const LOOK_PRESETS = {
     rim: { color: '#d9dbde', intensity: 2.8, azimuth: 160, elevation: 30 },
     softbox: { color: '#ffffff', intensity: 1.8, panels: 10, broad: 14 },
     contrast: 2.2,
+    ibl_diffuse: 1,
   },
   bay: {
     sky: { zenith: '#0d0f12', horizon: '#23272d', ground: '#15171a' },
@@ -211,6 +222,7 @@ export const LOOK_PRESETS = {
     rim: { color: '#bbbdc0', intensity: 3.0, azimuth: 205, elevation: 18 },
     softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14, broad: 14 },
     contrast: 2.2,
+    ibl_diffuse: 1,
   },
 };
 /** The look names, for pickers and error messages. */
@@ -218,8 +230,10 @@ export const LOOK_NAMES = /** @type {readonly LookName[]} */ (Object.keys(LOOK_P
 /**
  * Every field an environment has (the shape overrides are checked against). X9: two optional fields a preset may leave
  * out: contrast (key : fill, 1 = the preset as authored) and shadow.strength (0..1, how much of the sun the shadow blocks).
+ * Y4: shadow.tint = the colour a shadow lets through of its own light (black or absent = none; a warm dark colour = a
+ * warm shadow).
  */
-const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS, contrast: 1, shadow: { ...ENV_PRESETS.noon.shadow, strength: 1 }, softbox: { ...EXTRA_DEFAULTS.softbox, strip: 0, broad: 0 } };
+const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS, contrast: 1, shadow: { ...ENV_PRESETS.noon.shadow, strength: 1, tint: '#000000' }, softbox: { ...EXTRA_DEFAULTS.softbox, strip: 0, broad: 0 } };
 
 /**
  * X9: the light balance of `contrast` (key : fill). contrast 1 (or none) = every intensity as authored. Above 1 the fill
@@ -326,19 +340,21 @@ export function timeOfDay(hour) {
 
 /**
  * Check an override object against the preset's shape: every key known, numbers finite, colours '#rrggbb'.
- * @param {Record<string, any>} o @param {Record<string, any>} shape @param {string} what
+ * @param {Record<string, any>} o @param {Record<string, any>} shape @param {string} what @param {string[] | null} [errs]
  */
-function checkShape(o, shape, what) {
-  const keys = Object.keys(shape);
+function checkShape(o, shape, what, errs = null) {
+  // Y4: every wrong field is reported at once (it used to stop at the first: one call per mistake)
+  const top = !errs, list = /** @type {string[]} */ (errs ?? []), keys = Object.keys(shape);
   for (const [k, v] of Object.entries(o)) {
-    if (!(k in shape)) throw unknown(what, k, keys);
+    if (!(k in shape)) { list.push(unknown(what, k, keys).message); continue; }
     const s = shape[k], w = `${what}.${k}`;
-    if (isObj(s)) { if (!isObj(v)) throw new Error(`${w} must be an object with ${Object.keys(s).join(', ')}`); checkShape(v, s, w); }
-    else if (typeof s === 'number') { if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${w} must be a number, got ${JSON.stringify(v)}`); }
-    else if (typeof s === 'boolean') { if (typeof v !== 'boolean') throw new Error(`${w} must be true or false, got ${JSON.stringify(v)}`); }
-    else if (k === 'tone') { if (!['neutral', 'aces', 'agx', 'none'].includes(v)) throw new Error(`${w} must be neutral, aces, agx or none, got ${JSON.stringify(v)}`); }
-    else if (typeof v !== 'string' || !HEX.test(v)) throw new Error(`${w} must be a colour like "#ffb9a9", got ${JSON.stringify(v)}`);
+    if (isObj(s)) { if (!isObj(v)) list.push(`${w} must be an object with ${Object.keys(s).join(', ')}`); else checkShape(v, s, w, list); }
+    else if (typeof s === 'number') { if (typeof v !== 'number' || !Number.isFinite(v)) list.push(`${w} must be a number, got ${JSON.stringify(v)}`); }
+    else if (typeof s === 'boolean') { if (typeof v !== 'boolean') list.push(`${w} must be true or false, got ${JSON.stringify(v)}`); }
+    else if (k === 'tone') { if (!['neutral', 'aces', 'agx', 'none'].includes(v)) list.push(`${w} must be neutral, aces, agx or none, got ${JSON.stringify(v)}`); }
+    else if (typeof v !== 'string' || !HEX.test(v)) list.push(`${w} must be a colour like "#ffb9a9", got ${JSON.stringify(v)}`);
   }
+  if (top && list.length) throw new Error(list.length > 1 ? `${list.join('; ')} (${list.length} problems)` : list[0]);
 }
 /** @param {any} base @param {any} over @returns {any} */
 function merge(base, over) {
