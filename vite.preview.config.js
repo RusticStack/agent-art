@@ -32,7 +32,10 @@ export default defineConfig({
     lib: { entry: here('./web/preview/page.js'), formats: ['es'], fileName: () => 'page.js' },
     rolldownOptions: {
       // keep /*! */ and @license notices (three.js is MIT)
-      output: { comments: { legal: true, annotation: false, jsdoc: false }, chunkFileNames: '[name]-[hash].js' },
+      // X4: minify:true also removes whitespace. Vite's es lib default keeps every newline and indent (codegen:false, so
+      // other bundlers can tree-shake a library); nothing bundles this page again, and the same code minus the whitespace
+      // is about 19% smaller. Shader strings are string literals and stay byte-identical.
+      output: { comments: { legal: true, annotation: false, jsdoc: false }, chunkFileNames: '[name]-[hash].js', minify: true },
     },
   },
 });
