@@ -73,6 +73,8 @@ Asked by the owner on 2026-11-13: the cheapest graphics-card rent, total cost un
 
 ### The setup that fits
 
+Chosen by the owner on 2026-11-13: "I like your modal plan. Let's keep it ... 30$ for free each month and it only runs when needed, it makes things easy and cheap." So when the service is built, this is the plan: one processor server, file storage, and a card on Modal behind a queue, with the hourly marketplace only as the fallback.
+
 1. One processor server, Contabo Cloud VPS 8, about 14 EUR. It runs the endpoint, storage index, geometry, rendering, the queue, and the small reference models on the processor.
 2. File storage on R2, about 1 EUR for 50 to 100 GB.
 3. A card that is off unless the queue has work. First choice Modal, because its monthly free credit is larger than the expected use:
@@ -103,6 +105,13 @@ Without a queue every request may wake a cold card and pay 20 to 60 seconds of l
 
 - The card is not the limit: the month's whole expected card work is about 35 hours.
 - The processor server is. Each running job wants a core and 0.5 to 1 GB, and rendering with software drawing is the heaviest part. Eight shared cores and 24 GB should carry about 6 to 8 jobs running at the same moment, which is about 20 connected users working normally, more if they are mostly idle.
+- The most the 15 EUR setup carries, as an estimate with its assumptions:
+  - A session with an agent at work does not use a core all the time: between tool calls the agent is thinking. If a working session keeps a core busy about a third of the time, eight cores carry about 20 to 25 sessions working at the same moment.
+  - Signed-in but idle sessions cost almost nothing (a little memory each), so hundreds can stay connected.
+  - If about one registered user in three is working at any moment, that is roughly 60 to 75 registered users.
+  - The free card credit runs out at about the same point: 30 USD is about 37 hours of the 24 GB card, and the estimate for 20 working users was about 35 hours a month. Running the light models on the processor server instead leaves the credit for heavy calls only (about 20 hours for 20 users) but loads the cores more.
+  - So the ceiling is about 20 to 25 users working at once. Past it, each further card-hour costs 0.80 USD and a second server of the same size (14 EUR) doubles the processor side.
+  - None of this is measured. The assumptions that move it most: the speed of the shared cores, how much rendering each session asks for, and how many heavy model calls users make.
 - To go further inside 30 EUR: a second server of the same size (28 EUR for both, about 40 users) if the card stays inside the free credit; or the 12-core, 48 GB plan at 25 EUR.
 
 ### What is not known
