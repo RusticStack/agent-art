@@ -4,15 +4,17 @@
   "description": "Game art and audio for AI agents: MCP server + live web UI for pixel-art sprites, rigs and animations, tilesets, textures, low-poly 3D models (.glb), combat effects, planets, sound effects and music.",
   "type": "module",
   "bin": {
-    "agent-art": "bin/agent-art.js"
+    "agent-art": "dist/agent-art.js"
   },
   "files": [
-    "bin/",
-    "src/",
-    "!src/meshfixtures.js",
     "dist/ui/",
+    "dist/agent-art.js",
+    "dist/look/",
+    "dist/samples/",
+    "dist/elevenlabs-request.js",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY.md"
   ],
   "scripts": {
     "start": "node bin/agent-art.js serve --open",
@@ -28,7 +30,12 @@
     "test:e2e:install": "node scripts/pw.mjs install chromium",
     "docs:ui-shots": "npm run build:ui && node scripts/pw.mjs test --grep @shots",
     "check:e2e": "tsc -p e2e/tsconfig.json --noEmit",
+    "check": "node scripts/check3d.mjs",
+    "fmt": "node scripts/fmt3d.mjs",
+    "build": "node scripts/build.mjs",
+    "pack:proof": "node scripts/pack-proof.mjs",
     "prepack": "npm run build:ui",
+    "postbuild:ui": "node scripts/build.mjs --after-ui",
     "docs:llms": "node scripts/build-llms.js"
   },
   "keywords": [
@@ -75,6 +82,13 @@
     "fuzzysort": "^4.0.2",
     "jsdom": "^31.0.0",
     "lucide-static": "^1.70.0",
+    "manifold-3d": "3.5.5",
+    "meshoptimizer": "1.3.0",
+    "playwright": "1.65.0",
+    "prettier": "3.10.1",
+    "replicad": "1.2.1",
+    "replicad-opencascadejs": "1.2.1",
+    "sharp": "0.35.5",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.8",
     "three": "0.170.0",
