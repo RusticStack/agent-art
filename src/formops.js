@@ -11,6 +11,7 @@ import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
+import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
 import { decimateMesh } from './simplify.js';
@@ -625,13 +626,19 @@ export function formOpsFor(api) {
       // X2: a form of cameras / points only adds no part (and with no model yet it is stored on a new blueprint)
       const parts = [...(def?.parts || []), ...(hasPart || !built.masses.length ? [] : [{ type: 'form', id: 'form' }])];
       WEAR_AUDIT.clear();
-      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
+      // X5 item 8: a form model with no class takes the class its size fits (it used to fall back to a weapon class)
+      let formBig = 0;
+      const fitClass = (() => { let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const m of built.masses) for (const p of m.polys) for (const id of p.ids) { const q = built.P.get(id); lo = lo.map((v, k) => Math.min(v, q[k])); hi = hi.map((v, k) => Math.max(v, q[k])); } const big = Math.max(...hi.map((v, k) => v - lo[k])); formBig = big; return CLASS_NAMES.find((n) => n !== 'fp_weapon' && CLASSES[n].size_m && big >= CLASSES[n].size_m[0] && big <= CLASSES[n].size_m[1]) ?? 'hero_prop'; })();
+      // a blueprint-first model got the weapon class by default: a form far too big for it takes the class its size fits
+      const reclass = !!def && !a.class && built.masses.length > 0 && fitClass !== def.class && (!def.class || (def.class === 'fp_weapon' && formBig > CLASSES.fp_weapon.size_m[1] && (def.parts || []).every((p) => p && (p.type === 'form' || p.hidden))));
+      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts, ...(reclass ? { class: fitClass } : {}) }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
       wearReply(mesh.formReport);
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles,
         ...(converted ? { to_form: converted } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
+        ...(reclass ? { class: `${def.class ?? 'none'} -> ${fitClass} (the form is ${r4(formBig)} m across; update {name, class} sets another)` } : {}),
         ...(built.use_warnings ? { use_warnings: built.use_warnings.slice(0, 6) } : {}),
         ...(built.point_warnings ? { point_warnings: built.point_warnings.slice(0, 6) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
@@ -660,7 +667,9 @@ export function formOpsFor(api) {
         Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
-      const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass));
+      // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next
+      const thinIds = new Set(built.masses.filter((m) => !m.hidden && thinByDesign(m)).map((m) => m.id));
+      const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass) && !(thinIds.has(m.mass) && m.fix.every((x) => /^close the open edges/.test(x))));
       reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },

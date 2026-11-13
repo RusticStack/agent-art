@@ -276,3 +276,25 @@ test('item 7: the looks fill shadows neutrally (rim, sky fill, kicker / bounce);
   assert.equal(s.light[1].intensity, 9);
   assert.match(stageReply(s).light_capped, /key: intensity 9 -> 6/);
 });
+
+// ---- item 8: small ones -------------------------------------------------------------------------------------------
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+test('item 8: the CLI refuses a relative --out that lands inside the Agent Art folder; a form model takes the class its size fits', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const r = spawnSync(process.execPath, [path.join(root, 'bin', 'agent-art.js'), 'tool', 'art_info', '{}', '--out', 'stray.png'], { cwd: root, env: { ...process.env, AGENT_ART_HOME: tmp(), INIT_CWD: '' }, encoding: 'utf8', timeout: 60000 });
+  assert.match(`${r.stderr}${r.stdout}`, /would be written inside the Agent Art folder/);
+  assert.ok(!fs.existsSync(path.join(root, 'stray.png')));
+  const e = new Engine({ home: tmp() });
+  const big = { a: [-10, 0, -10], b: [10, 0, -10], c: [10, 0, 10], d: [-10, 0, 10], e: [-10, 3, -10], f: [10, 3, -10], g: [10, 3, 10], h: [-10, 3, 10] };
+  e.run('model_form', { name: 'hull', form: { points: big } });   // a form of points only: a blueprint, no class yet
+  e.run('model_form', { name: 'hull', merge: { masses: [{ id: 'h', faces: SEATF }] } });
+  const info = e.run('model_info', { name: 'hull' });
+  assert.notEqual(info.class, 'fp_weapon');
+  assert.ok(!JSON.stringify(info).includes('implausible for class'), JSON.stringify(info).slice(0, 300));
+});
+test('item 8: an exempt open mass (canopy glass) does not get the "close the open edges" next step', () => {
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_form', { name: 'cg', form: { points: { ...SEAT, t: [0, 0.9, 0] }, masses: [{ id: 'hull', faces: SEATF }, { id: 'glass', faces: [['e', 'f', 't'], ['f', 'g', 't'], ['g', 'h', 't'], ['h', 'e', 't']], material: 'tinted_glass' }] } });
+  assert.ok(!/close the open edges/.test(r.next), r.next);
+});

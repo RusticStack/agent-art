@@ -22,5 +22,16 @@ Branch `wp/X5-form-surface-camera` from next/3d e07a02d. Tests: `test/x5-*.test.
    faceted.bump_eased.
 4. mirror plane: DONE. -x points within 2 mm of a mirror weld (snapped, point_warnings); a mass given on both sides
    is not mirrored again; a face across the plane is not mirrored; same-spot points named; |x| < 2 mm snapped to 0.
+6. look match: DONE (stored presentation is the start; low-confidence estimate keeps the key; keeps the better of
+   before / after). No browser test of the stored-presentation start (smoke render only).
+7. shading: DONE for the blue shadows (root cause: sky-blue rim lights, hemisphere sky and kicker / bounce in the
+   looks; colours swapped for neutral greys of the same luminance in BOTH byte-identical preset copies; env.tint:cool
+   restores). Directional lights capped at 6 (Node side). The grazing white glare itself was not reproduced.
+   Test edits in others' files: rl1-look region ratio 0.6 -> 0.62 (now 0.603); x1 #15 samples the background beside
+   the box (its centre sample hit the box, blue only from the old fill).
+8. small: PARTLY. Done: form model on a blueprint-first weapon class gets the class its size fits; CLI relative
+   --out (INIT_CWD, refused inside the package); no "close the open edges" next for exempt masses. Not done:
+   turntable orbit centre / walls and size error, sheet look point, trench rails, sheet underlay report.
+9. NOT DONE (stencil font, winged glyph stamps).
 5. camera from cues: DONE (`src/model/formcues.js`, fit:{from}); plausibility in fitPairs too; silhouette
    at_search_limit.
