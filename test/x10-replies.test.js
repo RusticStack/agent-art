@@ -38,8 +38,11 @@ test('X10 item 1: a 200-mass form patch reply lists the changed mass and a summa
   assert.deepEqual(r.masses.map((m) => m.mass), ['box5'], 'only the mass whose point moved is listed');
   assert.equal(r.masses_rest.count, 199);
   assert.equal(r.masses_rest.faces, 199 * 6);
-  const w = r.warnings_shared.find((x) => /no_such_paint/.test(x.warning));
-  assert.ok(w, JSON.stringify(r.warnings_shared));
+  // the store names the repeated warning once with its masses; the patch only counts the unchanged ones
+  const w = store.warnings_shared.find((x) => /no_such_paint/.test(x.warning));
+  assert.ok(w, JSON.stringify(store.warnings_shared));
+  assert.match(r.masses_rest.warnings, /1 warning texts on 13 masses/);
+  assert.match(r.masses[0].surface_warnings[0], /no_such_paint/, 'the changed mass keeps its own warning');
   assert.equal(w.masses.length, 13, 'the 14 masses named once (12 ids + "+2 more")');
   assert.match(w.masses.at(-1), /\+2 more/);
   // the built detail is counted per mass, so a groove or rail is visible without a render

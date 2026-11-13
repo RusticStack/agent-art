@@ -716,7 +716,7 @@ function compactFormReply(reply, a, built, sig0) {
   const sig1 = formSignatures(built), list = new Set();
   // a whole form of many masses sent again: the masses with a problem are listed, the rest summed
   if (sig0) for (const [id, h] of sig1) if (sig0.get(id) !== h) list.add(id);
-  const c = compactMasses(reps, list);
+  const c = compactMasses(reps, list, sig0 ? 'count' : 'group');
   if (c.masses_rest && !sig0) c.masses_rest.note = 'built without a problem; reply:"full" lists every mass';
   reply.masses = c.masses;
   if (c.masses_rest) reply.masses_rest = c.masses_rest;

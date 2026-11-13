@@ -176,6 +176,12 @@ export const BLUEPRINT_OPS = {
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
       const out = { model: a.name, stored: true, ...(a.patched ? { patched: a.patched } : {}), ...(a.sheet_views_stored ? { sheet_views_stored: a.sheet_views_stored } : {}), ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review), ...sheetReview(this, a.name, bp) } : {}) };
+      // X10 item 10: a patch reply lists how the stamps it added or changed grew (not every stamp again); reply:"full" all
+      if (a.patch && Array.isArray(out.stamps_grew) && a.reply !== 'full') {
+        const touched = new Set([...Object.values(a.patch.add ?? {}).flatMap((L) => (Array.isArray(L) ? L : [L])).map((p) => p && (p.id_prefix ?? p.id)), ...Object.keys(a.patch.set ?? {}).map((k) => k.split(':').pop())].filter(Boolean));
+        const keep = out.stamps_grew.filter((s) => touched.has(s.split(' (')[0]));
+        if (keep.length < out.stamps_grew.length) { const n = out.stamps_grew.length - keep.length; if (keep.length) out.stamps_grew = keep; else delete out.stamps_grew; out.stamps_unchanged = `${n} stamp${n > 1 ? 's' : ''} not touched by this patch (reply:"full" lists where each grew)`; }
+      }
       const nextBuild = buildStep(bp, a.name);
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: a.sheet && typeof a.sheet === 'object' ? a.sheet : true }; // X2: sheet:{path, view, size} was dropped here

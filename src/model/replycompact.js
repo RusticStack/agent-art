@@ -46,13 +46,14 @@ export function groupWarnings(reports, key = 'surface_warnings') {
  * The compact form of a form reply's masses. listIds = the masses to show in full (changed by this call); masses with a
  * problem are always shown. -> {masses, masses_rest?, warnings_shared?} to merge into the reply.
  */
-export function compactMasses(reports, listIds) {
+export function compactMasses(reports, listIds, restWarnings = 'group') {
   const show = reports.filter((r) => listIds.has(r.mass) || hasProblem(r)).map((r) => ({ ...r }));
   const rest = reports.filter((r) => !(listIds.has(r.mass) || hasProblem(r)));
-  // the warnings of the masses not shown still count: grouped with the shown ones (each text once)
+  // the warnings of the masses not shown: grouped with the shown ones (each text once) when they are new (a whole
+  // store); after a patch they are the same as before, so only counted
   const restW = rest.filter((r) => r.surface_warnings && r.surface_warnings.length).map((r) => ({ mass: r.mass, surface_warnings: [...r.surface_warnings] }));
-  const shared = groupWarnings([...show, ...restW]);
-  for (const r of restW) if (r.surface_warnings) shared.push(...r.surface_warnings.map((w) => ({ warning: w, masses: [r.mass] })));
+  const shared = groupWarnings(restWarnings === 'group' ? [...show, ...restW] : show);
+  if (restWarnings === 'group') for (const r of restW) if (r.surface_warnings) shared.push(...r.surface_warnings.map((w) => ({ warning: w, masses: [r.mass] })));
   const out = { masses: show };
   if (rest.length) {
     const sum = (k) => rest.reduce((s, r) => s + (Number(r[k]) || 0), 0);
@@ -61,6 +62,7 @@ export function compactMasses(reports, listIds) {
     out.masses_rest = {
       count: rest.length, faces: sum('faces'), triangles: sum('triangles'), closed: rest.filter((r) => r.closed).length,
       ...(Object.keys(det).length ? { detail: det } : {}),
+      ...(restWarnings !== 'group' && restW.length ? { warnings: `${new Set(restW.flatMap((r) => r.surface_warnings)).size} warning texts on ${restW.length} masses, unchanged by this call` } : {}),
       ids: idList(rest.map((r) => r.mass), 16),
       note: 'unchanged by this call; reply:"full" lists every mass',
     };

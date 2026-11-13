@@ -59,6 +59,7 @@ import { isSmooth, styleOf, normStyle, styleReply, classBudget, classSpec, toMet
 import { previewRenderer, withLook } from './preview3/options.js';
 import { withFxPreview, withFxTime } from './fx3d/preview.js';
 import { presentationOnUpdate, isListPatch, patchList } from './model/prespatch.js';
+import { wantsFull, capList } from './model/replycompact.js';
 import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
@@ -1025,7 +1026,10 @@ export const MODEL_OPS = {
     const ps = styleLine(this, next, s.triangles);
     if (ps && Array.isArray(s.warnings)) s.warnings = s.warnings.map((w) => contrastWording(this, next, w));
     const pv = variantsReply(next, built);
-    return { model: next.name, ...(pp.changed ? { presentation_patched: pp.changed } : {}), ...partsBrief(s, next.name), ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
+    // X10 item 10: a scene of many placed models listed 60+ material keys on every update; reply:"full" lists them all
+    const pb = partsBrief(s, next.name);
+    if (Array.isArray(pb.materials) && pb.materials.length > 24 && !wantsFull(a0)) pb.materials = capList(pb.materials, 24, 'materials');
+    return { model: next.name, ...(pp.changed ? { presentation_patched: pp.changed } : {}), ...pb, ...(pv ? { plant_variants: pv } : {}), ...(uw?.note ? { unwrap_note: unwrapNote(next, uw.note) } : {}), ...(styleNotes.length ? { style_notes: styleNotes } : {}), ...(editNotes.length ? { edit_notes: editNotes } : {}), ...(ps ? { project_style: ps } : {}) };
   },
   model_info(a) {
     const def = getModel(this, a.name);
