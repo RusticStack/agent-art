@@ -1,0 +1,112 @@
+// X7: the items X4, X5 and X6 left open. Neutral made-up shapes only: boxes, slabs, bars on a card.
+// Smoke renders: run with X7_EVIDENCE=docs/plans/evidence/X7.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { decodePNG } from '../src/png.js';
+import { camOf } from '../src/model/formcam.js';
+import { modelDefs } from '../src/modelops.js';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-x7-'));
+const EV = process.env.X7_EVIDENCE || null;
+const lum = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+const soft = (e, name, view, size = 192) => decodePNG(Buffer.from(e.run('model_preview', { name, renderer: 'software', views: [view], size }).image));
+/** Pixels in a box with luminance below lo and above hi. */
+function tones(img, x0, y0, x1, y1, lo, hi) {
+  let dark = 0, light = 0, n = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const l = lum(img.data, (y * img.width + x) * 4); n++; if (l < lo) dark++; if (l > hi) light++; }
+  return { dark: dark / n, light: light / n };
+}
+const BOX = (detail, extra = {}) => ({ mirror: false, masses: [{ id: 'b', box: { at: [0, 0.15, 0], size: [0.8, 0.3, 0.6] }, material: { color: '#9aa0a6' }, detail, ...extra }] });
+const GRILLE = { skin: 'b.box0_top', op: 'cut', inset: 0.05, slats: { n: 6 }, frame: 0.02, sink: 0.04 };
+const VENT = { skin: 'b.box0_front', op: 'cut', pts: [[-0.3, -0.04], [0.3, -0.04], [0.3, 0.04], [-0.3, 0.04]], slats: { n: 10, dir: 'v' }, sink: 0.02 };
+
+// ---- 1. hull skin detail aimed at form faces ---------------------------------------------------------------------
+test('1: a framed slatted grille on a box top and a vent band along its front, by face id, render as real recesses', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'plain', form: BOX([]) });
+  const r = e.run('model_form', { name: 'gr', form: BOX([GRILLE, VENT]) });
+  const m = r.masses[0];
+  assert.deepEqual(m.skin, ['b.box0_top: cut placed 1 of 1', 'b.box0_front: cut placed 1 of 1']);
+  assert.equal(m.skin_warnings, undefined, JSON.stringify(m.skin_warnings));
+  const view = { yaw: 30, pitch: 35 };
+  const a = soft(e, 'plain', view), b = soft(e, 'gr', view);
+  // the top face (centre of the image, upper half) gets dark slots between light slats; the plain top is one tone
+  const ta = tones(a, 70, 55, 120, 85, 70, 120), tb = tones(b, 70, 55, 120, 85, 70, 120);
+  assert.ok(ta.dark < 0.02, `plain top has no dark slots: ${JSON.stringify(ta)}`);
+  assert.ok(tb.dark > 0.05 && tb.light > 0.2, `the grille shows dark slots and lit slats: ${JSON.stringify(tb)}`);
+  if (EV) { fs.mkdirSync(EV, { recursive: true }); fs.writeFileSync(path.join(EV, 'item1-grille-vent-software.png'), Buffer.from(e.run('model_preview', { name: 'gr', renderer: 'software', views: [view], size: 384 }).image)); }
+});
+
+test('1: skin detail by a faceted face id, by a region drawn in a view, through a fitted camera, and on the mirror twin', () => {
+  const e = new Engine({ home: tmp() });
+  // faceted top: "<id>" names every facet; the detail lies on the source face's plane
+  const f = e.run('model_form', { name: 'fa', form: BOX([{ skin: 'b.box0_top', op: 'add', pts: [[-0.2, -0.1], [0.2, -0.1], [0.2, 0.1], [-0.2, 0.1]], gap: 0.01, bevel: 0.005, t: 0.02, steps: [{ inset: 0.03 }] }], { facet: { size: 0.2, faces: ['b.box0_top'] } }) });
+  assert.match(f.masses[0].skin[0], /placed 1 of 1/);
+  // a region drawn in the top view (u = z, v = x, metres), seen from +y
+  const v = e.run('model_form', { name: 'vw', form: BOX([{ skin: { view: 'top', pts: [[-0.2, -0.3], [0.2, -0.3], [0.2, 0.3], [-0.2, 0.3]] }, op: 'cut', glaze: { frame: 0.03 } }]) });
+  assert.match(v.masses[0].skin[0], /top: cut placed 1 of 1/);
+  // through a fitted camera: pixels resolved to a plane on the mass and stored
+  const cam = { pos: [1.2, 1.1, 1.4], look: [0, 0.15, 0], fov: 40, size: [400, 300] }, C = camOf(cam);
+  const px = [[-0.25, 0.3, -0.15], [0.25, 0.3, -0.15], [0.25, 0.3, 0.15], [-0.25, 0.3, 0.15]].map((X) => C.project(X).slice(0, 2));
+  const c = e.run('model_form', { name: 'cm', form: { ...BOX([{ skin: { cam: 'ref', pts: px }, op: 'cut', slats: { n: 4 } }]), cameras: { ref: cam } } });
+  assert.match(c.masses[0].skin[0], /ref: cut placed 1 of 1/);
+  const st = modelDefs(e).get('cm').blueprint.form.masses[0].detail[0].skin;
+  assert.ok(Math.abs(st.plane.n[1] - 1) < 1e-6 && Math.abs(st.plane.at[1] - 0.3) < 1e-6, `resolved to the top plane: ${JSON.stringify(st.plane)}`);
+  assert.ok(st.uv.every((q) => Math.abs(Math.abs(q[0]) - 0.25) < 0.002 && Math.abs(Math.abs(q[1]) - 0.15) < 0.002), `the outline in the plane's frame (metres): ${JSON.stringify(st.uv)}`);
+  // a mirrored mass: the detail goes on the face and on its twin
+  const mr = e.run('model_form', { name: 'mr', form: { mirror: 'x', masses: [{ id: 'b', box: { at: [0.5, 0.15, 0], size: [0.4, 0.3, 0.6] }, detail: [{ skin: 'b.box0_right', op: 'groove', open: true, pts: [[-0.2, 0], [0.2, 0]], w: 0.02 }] }] } });
+  assert.match(mr.masses[0].skin[0], /groove placed 2 of 2/);
+  // a bad face id says the closest one
+  assert.throws(() => e.run('model_form', { name: 'bad', form: BOX([{ skin: 'b.box0_tpo', op: 'cut' }]) }), /no face "b\.box0_tpo".*did you mean "b\.box0_top"/);
+});
+
+// ---- the three.js preview (skips only when no browser is installed) ------------------------------------------------
+import { after } from 'node:test';
+import { encodePNG } from '../src/png.js';
+import { LOOK_NAMES } from '../src/preview3/envpresets.js';
+import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
+const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');
+let skipB = null;
+{
+  const s = new RenderService({ idleMs: 60_000 });
+  try { await s.start(); } catch (e) { if (e instanceof PreviewError && e.unavailable && !REQUIRE) skipB = `no browser for the three.js preview: ${e.message}`; else throw e; }
+  await s.close();
+}
+after(() => closePreview());
+const withService = async (fn) => { const s = new RenderService(); const old = setPreviewService(s); try { return await fn(); } finally { setPreviewService(old); await s.close(); } };
+const R = (x0, y0, x1, y1) => [[x1, y1], [x0, y1], [x0, y0], [x1, y0]];
+const L3 = (img, x, y) => { let s = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += lum(img.data, ((Math.round(y) + dy) * img.width + Math.round(x) + dx) * 4); return s / 9; };
+
+// ---- 2. dark library materials hold detail on lit faces under every look ----------------------------------------
+const DARK = ['polymer', 'rubber', 'dark_anodised', 'gunmetal', 'matte_polymer', 'anodised'];
+test('2: every dark library material on a mid-grey card, under every look: the lit face holds detail, the chamfer catches a highlight', { skip: skipB || false, timeout: 600_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    const materials = { card: { color: '#808080', metal: 0, rough: 0.9 } };
+    const paths = [{ id: 'card', pts: R(-0.28, -0.04, 0.28, 0.72), x: [-0.03, -0.025], material: 'card' }];
+    DARK.forEach((m, i) => { materials[`m${i}`] = { lib: m }; paths.push({ id: `bar${i}`, pts: R(-0.2, i * 0.11, 0.2, i * 0.11 + 0.06), x: [-0.02, 0.02], bevel: 0.006, material: `m${i}` }); });
+    e.run('model_blueprint', { name: 'dk', sheet: false, blueprint: { units: 'm', materials, views: { side: { paths } } } });
+    e.run('model_build_layers', { name: 'dk' });
+    const cam = { pos: [1.3, 0.95, 0.35], look: [0, 0.33, 0], fov: 36 }, size = [640, 640], C = camOf({ ...cam, size });
+    const rows = [];
+    for (const look of LOOK_NAMES) {
+      const p = await e.run('model_preview', { name: 'dk', renderer: 'three', look, set: false, light: [{ name: 'key', kind: 'directional', azimuth: 70, elevation: 55, intensity: 2.5, color: '#ffffff' }], views: [cam], size });
+      const img = decodePNG(Buffer.from(p.image));
+      const at = (q) => { const [x, y] = C.project(q); return L3(img, x, y); };
+      const card = at([-0.025, 0.68, 0]);
+      DARK.forEach((m, i) => {
+        const y0 = i * 0.11, face = at([0.0201, y0 + 0.03, 0.05]), chamfer = Math.max(...[-0.1, 0, 0.1].map((z) => at([0.017, y0 + 0.057, z])));
+        rows.push(`${m} ${look}: face ${face.toFixed(1)} chamfer ${chamfer.toFixed(1)} card ${card.toFixed(1)}`);
+        assert.ok(face >= 8, `${m} under ${look}: the lit face holds detail (${face.toFixed(1)} / 255, not crushed)`);
+        assert.ok(face < card * 0.6, `${m} under ${look}: still dark against the card (${face.toFixed(1)} vs ${card.toFixed(1)})`);
+        assert.ok(chamfer > face * 1.3, `${m} under ${look}: the chamfer catches a highlight (${chamfer.toFixed(1)} vs face ${face.toFixed(1)})`);
+      });
+      if (EV && look === 'showroom') fs.mkdirSync(EV, { recursive: true }), fs.writeFileSync(path.join(EV, 'item2-dark-bars-showroom.png'), encodePNG(img.width, img.height, img.data));
+    }
+    console.log(`X7 item 2:\n${rows.join('\n')}`);
+  });
+});

@@ -15,6 +15,7 @@ import { applyEdit } from './formedit.js';
 import { genSolids, closeMass, facetMass, expandUses } from './formgen.js';
 import { bpDecal, decalBasis } from './bpdecal.js';
 import { formSurface, finishSurface, toneOf } from './formsurf.js';
+import { formSkinDetail } from './formskin.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
@@ -248,6 +249,7 @@ export function massPolys(M, P, mi = 0) {
   (M.detail ?? []).forEach((d, i) => {
     const w = `${where} detail[${i}]`;
     if (!d || typeof d !== 'object') throw new Error(`${w} must be {recess|plate|frame:"<face id>", ..} or {shell:[face ids] | pipe | rail | groove:[point ids], ..}`);
+    if (d.skin !== undefined) { out.detail.push(d); return; }   // X7: hull skin detail on a face / drawn region (formskin.js; frame there is a width)
     const face = d.recess ?? d.plate ?? d.frame;
     if (face !== undefined) {
       const inset = Number(d.w ?? d.inset ?? 0.02), depth = Number(d.d ?? d.depth ?? d.rise ?? 0.02);
@@ -258,10 +260,10 @@ export function massPolys(M, P, mi = 0) {
       f.mat = d.material ?? (d.plate !== undefined ? f.mat : d.frame !== undefined ? 'glass' : 'dark');
       return;
     }
-    if (d.shell || d.pipe || d.rail || d.groove) { out.detail.push(d); return; }
+    if (d.shell || d.pipe || d.rail || d.groove || d.skin !== undefined) { out.detail.push(d); return; }   // X7: skin = hull skin detail on a face / drawn region (formskin.js)
     // FM2 (3): a trench / intake from a face set: every face recessed, rails along its long sides
     if (d.trench) { out.detail.push(...trenchDetail(out, P, d, w)); return; }
-    throw new Error(`${w}: use recess / plate / frame:"<face id>", trench:[face ids] or shell:[face ids] / pipe / rail / groove:[point ids]`);
+    throw new Error(`${w}: use recess / plate / frame:"<face id>", trench:[face ids], skin:"<face id>" | {view, pts} | {cam, pts} or shell:[face ids] / pipe / rail / groove:[point ids]`);
   });
   // FM2: face_set:{"<face id>":{material?, shade?, group?, facet_tone?, wear?}} sets fields on any face (generated ones too)
   if (M.face_set !== undefined) {
@@ -953,7 +955,19 @@ export function formMesh(built, a, ctx, only = null) {
     if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
     for (const d of m.detail) {
       // FM2: shell / pipe / rail geometry takes its material's full surface; a groove cuts the finished mass
-      if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
+      if (d.skin !== undefined) {
+        // X7: hull skin detail (recess, vent slats, glazing, plates, grooves) on a face by id or a drawn region
+        const L = typeof d.skin === 'string' ? polysById(m, d.skin) : m.polys;
+        const wd = `form mass "${m.id}" detail skin`;
+        if (!L.length) { const c = closest(String(d.skin), [...m.polys.map((p) => p.id), ...new Set(m.polys.filter((p) => p.of).map((p) => p.of))]); throw new Error(`${wd}: no face "${d.skin}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
+        const r = formSkinDetail(m, built, meshes.get(m.id), d, L, k, texOf, wd);
+        let mm = r.mesh;
+        for (const e of r.adds) mm = mm.add(finishOne(e.mesh, e.mat, m));
+        if (r.glass) mm = mm.add(finishOne(r.glass, (d.glaze && d.glaze.material) ?? 'glass', { ...m, wear: null }));
+        meshes.set(m.id, mm);
+        const rep = reports.find((x) => x.mass === m.id);
+        if (rep) { rep.skin = [...(rep.skin ?? []), `${typeof d.skin === 'string' ? d.skin : d.skin.view ?? d.skin.cam}: ${d.op ?? 'cut'} placed ${r.placed} of ${r.frames}`]; if (r.missed.length || r.note) rep.skin_warnings = [...(rep.skin_warnings ?? []), ...r.missed, ...(r.note ? [r.note] : [])]; }
+      } else if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
       else meshes.set(m.id, meshes.get(m.id).add(finishOne(massDetail(m, built, new Mesh(), d, texOf, k), d.material ?? (d.shell ? m.material : 'trim'), m)));
       detailN++;
     }

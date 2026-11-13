@@ -13,13 +13,16 @@ export const MATERIAL_LIBRARY = {
   // X6: dark materials keep a dark base and a tight specular (a thin clear coat on polymer), so bevels catch a bright
   // streak under a key while the faces stay dark (they read as mid-grey with a broad, rough highlight before)
   polymer: { color: '#272b30', metal: 0, rough: 0.5, clearcoat: { factor: 0.3, rough: 0.16 }, cavity: 0.3 },
-  rubber: { color: '#1c1f24', metal: 0, rough: 0.92, cavity: 0.2 },
+  // X7: rubber #1c1f24 rough 0.92 -> #22262b rough 0.8: its bevels caught no highlight under dusk (chamfer 8.7 = face 8.7)
+  rubber: { color: '#22262b', metal: 0, rough: 0.8, cavity: 0.2 },
   glass: { color: '#5c8fa8', glass: true, opacity: 0.45 },
   emissive: { color: '#5ee4ff', emissive: 5 },
   anodised: { color: '#3a6ea8', metal: 0.85, rough: 0.34, edges: 0.55, cavity: 0.25 },
   // RL1: materials that read through their reflection
   satin_white: { color: '#e4e6e8', metal: 0.05, rough: 0.34, clearcoat: { factor: 0.45, rough: 0.22 }, wear: 0.2, edges: 0.35, cavity: 0.3 },
-  dark_anodised: { color: '#24282d', metal: 0.88, rough: 0.3, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
+  // X7: base lifted from #24282d (metal 0.88, rough 0.3): its faces read 0.0-1.7 / 255 on a lit face under every look (a
+  // near-black mirror of the dark room); #40454c, metal 0.75, rough 0.36 holds 9-11 there and stays far under the card
+  dark_anodised: { color: '#40454c', metal: 0.75, rough: 0.36, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
   // INT6: base lifted from #3e434a: with the looks' neutral shadow fill a gunmetal face away from the key read 3.9 / 255
   // (crushed to black) on a mid-grey card under showroom; #50565e reads 9.7 there and stays dark (card 113)
   gunmetal: { color: '#50565e', metal: 0.85, rough: 0.32, edges: 0.5, cavity: 0.3 },

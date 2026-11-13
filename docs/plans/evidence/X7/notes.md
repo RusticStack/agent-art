@@ -1,0 +1,45 @@
+# X7: the items X4, X5 and X6 left open
+
+## Handover
+Branch `wp/X7-leftovers` from `next/3d` (0443df3). Tests: `test/x7-leftovers.test.js` (neutral boxes, bars on a grey
+card; the browser tests skip only with no Chromium). Smoke renders: run it with `X7_EVIDENCE=docs/plans/evidence/X7`.
+
+Status per item (priority order):
+1. Skin detail on form faces: DONE. `src/model/formskin.js`: a form mass `detail:[{skin:"<face id>" | {view, pts} |
+   {cam, pts}, op?:"cut"|"add"|"groove", pts?, inset?, ..every hull path option}]`. The mass mesh is turned into the
+   face's frame (u right, v up as decals read, the face looking +z), V3d `applySkinDetail` builds the detail there
+   (recess, slats, glazing, bevelled plates with gap and steps, grooves) and the result is turned back; added solids and
+   recess faces take their own material's finish. Faceted faces by "<id>" / "<id>.<n>" (the source face's plane). A
+   region drawn in a view uses the view axes; a region drawn through a fitted camera is resolved by the form action
+   (`resolveSkinDrawings` in `src/model/formdraw.js`: the face under each pixel, then the exact ray / face-plane point)
+   and stored as skin.plane + skin.uv, so a model build needs no camera. New `frame:w` = a raised ring round a cut
+   (a framed grille). Defaults scale to the outline. Mirror twin too. Reply: masses[].skin / skin_warnings.
+   Before: `detail:[{skin:..}]` was an error ("use recess / plate / frame .."). Test: 2 tests (render contrast of the
+   grille top, faceted / view / camera / mirror routes, closest-id error).
+2. Dark materials: DONE. `dark_anodised` #24282d metal 0.88 rough 0.3 -> #40454c metal 0.75 rough 0.36; `rubber`
+   #1c1f24 rough 0.92 -> #22262b rough 0.8 (its chamfer caught nothing under dusk). Table below. Test: one browser
+   test, six bars on a #808080 card under all five looks with a key light (face >= 8, face < 0.6 x card, chamfer >
+   1.3 x face).
+
+## Item 2 measured table
+Bars 0.4 x 0.06 x 0.04 m with a 6 mm bevel on a #808080 card; luminance 0..255, 3 x 3 px mean. "face" = the +x face
+toward the camera and the key (directional az 70 el 55 x2.5), "top" = the top face, "chamfer" = the brightest of
+three samples on the top-front bevel.
+
+Before (key light): dark_anodised face 1.7 / 1.7 / 1.4 / 0.0 / 0.0 (studio / hangar / dusk / showroom / bay), top
+24.5 / 17.0 / 4.1 / 4.3 / 21.7. Rubber with no key under dusk: face 8.7, chamfer 8.7 (no highlight).
+
+After, from the test (key light), face / chamfer / card:
+
+| material | studio | hangar | dusk | showroom | bay |
+|---|---|---|---|---|---|
+| polymer | 19.9 / 87.9 | 16.9 / 85.9 | 20.0 / 67.8 | 18.7 / 78.8 | 19.7 / 87.6 |
+| rubber | 22.2 / 52.0 | 19.2 / 52.8 | 22.9 / 37.2 | 23.8 / 49.0 | 23.9 / 56.2 |
+| dark_anodised | 11.1 / 190.7 | 9.1 / 188.7 | 11.2 / 145.5 | 8.8 / 170.5 | 9.7 / 180.3 |
+| gunmetal | 11.9 / 145.9 | 10.2 / 142.8 | 12.2 / 114.6 | 9.8 / 131.3 | 9.7 / 144.0 |
+| matte_polymer | 51.4 / 79.1 | 44.4 / 79.5 | 44.2 / 59.6 | 48.5 / 69.5 | 52.8 / 81.8 |
+| anodised | 36.7 / 149.4 | 35.6 / 148.5 | 38.8 / 117.9 | 20.4 / 132.0 | 19.5 / 147.9 |
+| card | 121.1 | 111.0 | 113.3 | 113.1 | 117.4 |
+
+With the looks' own lights only (no added key) the top face (the one their key lights) reads 11.6-48.4 for
+dark_anodised and 11.8-22.9 for gunmetal; the +x face there is a shadow side (2.8-6.4) and is not a lit face.
