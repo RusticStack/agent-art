@@ -66,8 +66,12 @@ export function skinCaster(mesh, view, k) {
  * A 2D sheet over an outline (+ holes): ear-clipped, then split 1-to-4 (every edge at its midpoint, so shared edges
  * stay shared) `levels` times or until no edge is longer than g. -> {V, T (counter-clockwise), rings (outer CCW, holes
  * CW, every outline point and the midpoints on it, in order), levels}
+ * Y3: with ad = {flat(A, B) -> true when the skin is flat along the 2D edge A-B, plan?: Map} only the edges the skin
+ * bends under are split (a triangle with 1 / 2 / 3 split edges becomes 2 / 3 / 4), so a detail on a flat face costs
+ * triangles in proportion to its outline, not to its area. plan carries the outline's split choices to a second sheet
+ * over an inset of the same outline (a bevelled top), so the two rims keep matching point for point.
  */
-export function sheet2(outer, holes, g, levels) {
+export function sheet2(outer, holes, g, levels, ad) {
   const O = area2(outer) < 0 ? outer.slice().reverse() : outer.slice();
   const H = holes.map((h) => (area2(h) > 0 ? h.slice().reverse() : h.slice()));
   const V = [], key = new Map();
@@ -82,15 +86,73 @@ export function sheet2(outer, holes, g, levels) {
     L = 0;
     while (e > g && L < 6 && T.length * 4 ** (L + 1) <= 60000) { e /= 2; L++; }
   }
+  const pk = (a, b) => (a < b ? `${a}_${b}` : `${b}_${a}`);
+  // the outline edges by a name that does not depend on the coordinates (ring : corner : path of halves)
+  const names = ad ? rings.map((R, r) => R.map((_, i) => `${r}:${i}:`)) : null;
   for (let l = 0; l < L; l++) {
     const mid = new Map();
-    const M = (a, b) => { const s = a < b ? `${a}_${b}` : `${b}_${a}`; let i = mid.get(s); if (i === undefined) { i = V.length; V.push([(V[a][0] + V[b][0]) / 2, (V[a][1] + V[b][1]) / 2]); mid.set(s, i); } return i; };
+    const M = (a, b) => { const s = pk(a, b); let i = mid.get(s); if (i === undefined) { i = V.length; V.push([(V[a][0] + V[b][0]) / 2, (V[a][1] + V[b][1]) / 2]); mid.set(s, i); } return i; };
+    if (!ad) {
+      const T2 = [];
+      for (const [a, b, c] of T) { const ab = M(a, b), bc = M(b, c), ca = M(c, a); T2.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]); }
+      T = T2;
+      for (let r = 0; r < rings.length; r++) { const R = rings[r], R2 = []; for (let i = 0; i < R.length; i++) R2.push(R[i], M(R[i], R[(i + 1) % R.length])); rings[r] = R2; }
+      continue;
+    }
+    const want = new Map();
+    rings.forEach((R, r) => R.forEach((a, i) => {
+      const b = R[(i + 1) % R.length], nm = names[r][i];
+      let w = ad.plan ? ad.plan.get(nm) : undefined;
+      if (w === undefined) { w = !ad.flat(V[a], V[b]); if (ad.plan) ad.plan.set(nm, w); }
+      want.set(pk(a, b), w);
+    }));
+    const W = (a, b) => { const s = pk(a, b); let w = want.get(s); if (w === undefined) { w = !ad.flat(V[a], V[b]); want.set(s, w); } return w; };
     const T2 = [];
-    for (const [a, b, c] of T) { const ab = M(a, b), bc = M(b, c), ca = M(c, a); T2.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]); }
+    let any = false;
+    for (const t of T) {
+      const s = [W(t[0], t[1]), W(t[1], t[2]), W(t[2], t[0])], n = s[0] + s[1] + s[2];
+      if (!n) { T2.push(t); continue; }
+      any = true;
+      if (n === 3) { const [a, b, c] = t, ab = M(a, b), bc = M(b, c), ca = M(c, a); T2.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]); continue; }
+      // turn the triangle so the pattern starts at a: one split edge = a-b, two = a-b and b-c
+      const q = n === 1 ? s.indexOf(true) : s.findIndex((x, i) => x && s[(i + 1) % 3]);
+      const a = t[q], b = t[(q + 1) % 3], c = t[(q + 2) % 3], ab = M(a, b);
+      if (n === 1) { T2.push([a, ab, c], [ab, b, c]); continue; }
+      const bc = M(b, c);
+      T2.push([ab, b, bc], [a, ab, bc], [a, bc, c]);
+    }
+    if (!any) break;
     T = T2;
-    for (let r = 0; r < rings.length; r++) { const R = rings[r], R2 = []; for (let i = 0; i < R.length; i++) R2.push(R[i], M(R[i], R[(i + 1) % R.length])); rings[r] = R2; }
+    for (let r = 0; r < rings.length; r++) {
+      const R = rings[r], R2 = [], N2 = [];
+      for (let i = 0; i < R.length; i++) {
+        const b = R[(i + 1) % R.length], nm = names[r][i];
+        R2.push(R[i]);
+        if (want.get(pk(R[i], b))) { R2.push(M(R[i], b)); N2.push(nm + '0', nm + '1'); } else N2.push(nm + '-');
+      }
+      rings[r] = R2; names[r] = N2;
+    }
   }
   return { V, T, rings, levels: L };
+}
+
+/**
+ * Y3: is the skin flat along a 2D edge? The skin under the quarter points lies on the straight line between the skin
+ * under the ends (within tol internal units along the view axis) and does not turn (normals within about 14 deg).
+ */
+export function flatTest(hit, tol) {
+  const d = hit.ax.d;
+  return (A, B) => {
+    const a = hit(A), b = hit(B);
+    if (!a || !b) return false;
+    if (dot3(a.n, b.n) < 0.97) return false;
+    for (const t of [0.5, 0.25, 0.75]) {
+      const h = hit([A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t]);
+      if (!h || dot3(h.n, a.n) < 0.97) return false;
+      if (Math.abs(h.q[d] - (a.q[d] + (b.q[d] - a.q[d]) * t)) > tol) return false;
+    }
+    return true;
+  };
 }
 
 /** Collects faces with an intended outward direction (Mesh.face fixes each winding to it). */
@@ -128,7 +190,7 @@ function hitsOf(P2, hit, T, gapMax, axd) {
 
 /** The cutter of a sunk recess (closed solid): floor sink below the skin, walls, chamfer, a cap above the skin. */
 export function recessCutter(outer, holes, hit, o, tex, k) {
-  const ax = hit.ax, sgn = hit.dir[ax.d], sh = sheet2(outer, holes, o.step);
+  const ax = hit.ax, sgn = hit.dir[ax.d], sh = sheet2(outer, holes, o.step, undefined, adaptOf(hit, o, k));
   const { H, miss } = hitsOf(sh.V, hit, sh.T, o.gapMax, ax.d);
   if (miss) return { miss };
   const sink = o.sink * k, c = Math.min(o.chamfer, o.sink * 0.9) * k, eps = 0.002 * k, out = 0.04 * k;
@@ -171,11 +233,12 @@ export function recessCutter(outer, holes, hit, o, tex, k) {
  */
 export function skinPlate(outer, holes, hit, o, tex, k) {
   const ax = hit.ax, g = o.step;
-  const bot = sheet2(outer, holes, g);
+  const ad = adaptOf(hit, o, k);
+  const bot = sheet2(outer, holes, g, undefined, ad);
   const bev = Math.max(0, Math.min(o.bevel, o.t * 0.9));
   let topS = bot;
   if (bev > 0) {
-    const t2 = sheet2(insetLoop2(outer, bev), holes.map((h) => insetLoop2(h, -bev)), g, bot.levels);
+    const t2 = sheet2(insetLoop2(outer, bev), holes.map((h) => insetLoop2(h, -bev)), g, bot.levels, ad);
     if (t2.rings.length === bot.rings.length && t2.rings.every((R, i) => R.length === bot.rings[i].length)) topS = t2;
   }
   const hb = hitsOf(bot.V, hit, bot.T, o.gapMax, ax.d);
@@ -266,6 +329,8 @@ export function slatOutlines(outer, { n, w, dir = 'u' }) {
 }
 
 const pathTex = (p, o, role) => o.tex(p, role);
+/** Y3: the adaptive split of a detail's sheet (o.adapt false = the old even split). tol 0.5 mm. */
+const adaptOf = (hit, o, k) => (o.adapt === false ? undefined : { flat: flatTest(hit, 0.0005 * k), plan: new Map() });
 /**
  * Place one layer group of one view's detail paths on the hull mesh m. -> {mesh (the new hull: cuts subtracted,
  * solids added), glass (meshes to add after every layer: rays must not hit them), placed, missed, handled (ids)}
