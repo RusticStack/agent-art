@@ -2,7 +2,7 @@
 //   node src/core3d/ref/trace.ts <state.json> '<json>'      (or @call.json for the JSON)
 // JSON in, one line of JSON out, pictures written next to the state file.
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+import { basename, dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decode, size, type Raster, type Rect } from "../backends/picture.ts";
 import { gradient, type Gradient } from "./edges.ts";
@@ -130,7 +130,10 @@ function autoZoom(rect: Rect, maxPx = 1400): number {
 
 function outPath(stateFile: string, st: State, kind: string): string {
   st.seq += 1;
-  const dir = join(dirname(stateFile), "trace-out");
+  const dir = join(
+    dirname(stateFile),
+    `trace-out-${basename(stateFile, ".json")}`,
+  );
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return join(dir, `${String(st.seq).padStart(3, "0")}-${kind}.png`);
 }

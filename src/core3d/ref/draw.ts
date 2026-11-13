@@ -49,7 +49,7 @@ function grid(v: View): string {
     gx += step
   ) {
     const x = X(v, gx);
-    s += `<line x1="${x}" y1="${MARGIN.top - 6}" x2="${x}" y2="${H}" stroke="#00e5ff" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2 6"/>`;
+    s += `<line x1="${x}" y1="${MARGIN.top - 6}" x2="${x}" y2="${H}" stroke="#00e5ff" stroke-opacity="0.7" stroke-width="1" stroke-dasharray="3 5"/>`;
     s += label(Number(x) + 2, 14, String(gx), "#ffffff", 12);
   }
   for (
@@ -58,7 +58,7 @@ function grid(v: View): string {
     gy += step
   ) {
     const y = Y(v, gy);
-    s += `<line x1="${MARGIN.left - 6}" y1="${y}" x2="${W}" y2="${y}" stroke="#00e5ff" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2 6"/>`;
+    s += `<line x1="${MARGIN.left - 6}" y1="${y}" x2="${W}" y2="${y}" stroke="#00e5ff" stroke-opacity="0.7" stroke-width="1" stroke-dasharray="3 5"/>`;
     s += label(2, Number(y) + 4, String(gy), "#ffffff", 12);
   }
   return s;

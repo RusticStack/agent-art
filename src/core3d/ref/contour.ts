@@ -509,7 +509,7 @@ export function candidates(R: Ribbon, max = 8): Candidate[] {
       seenLen += Math.min(S.length, t.idx.length);
     }
     const coverage = Math.min(1, seenLen / total);
-    if (coverage < 0.3) continue;
+    if (coverage < 0.5) continue;
     const offsets: (Float32Array | null)[] = R.sides.map((S, s) => {
       const t = bySide.get(s);
       return t ? fillOffsets(S.pts.length, t.idx, t.d) : null;
