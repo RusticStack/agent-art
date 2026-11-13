@@ -15,6 +15,7 @@ import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
 import { stepLoops, marksToShapes } from './marks.js';
+import { vfontWidth, VFONTS } from './vfont.js';
 import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
@@ -780,7 +781,7 @@ export function lineParts(N, view, o = {}) {
       const f = F.f, s = F.s ?? (f >= 0 ? 1 : -1);
       // X4: marks (path coordinates, metres) and, when stepped, the text as block letters on the same cell grid
       const mk = [...(p.deco.marks ?? [])];
-      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
+      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, VFONTS.includes(p.deco.font) ? (along * 0.92) / Math.max(0.3, vfontWidth(p.deco.text, {})) : ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: VFONTS.includes(p.deco.font) ? p.deco.font : p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
       const ms = mk.length ? marksToShapes(mk, [u0, v0, u1, v1], { style: p.deco.style, cell: p.deco.cell, flip: s !== READ ? 'u' : false }, `path "${p.id}" marks`).shapes : [];
       const text = p.deco.text && !stepped ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [];
       const ctr = M.pt(c), at = M.at(f + s * dlift);

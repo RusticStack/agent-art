@@ -228,7 +228,8 @@ const LADDER = { h: 'n', w: 'n' };
 // gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
 // (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
 // X4: a mark (src/model/marks.js): shape points, line width / dashes, frame box, text position and cap height, step cell
-export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n' };
+// X11: badge size / border / stripes, stamp size and gap, barcode box, loops, hazard stripe (a stamp's own outline is scaled to size: not converted)
+export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n', size: 'nv', box: 'v', loops: 'vvv', stripe: 'n', border: { w: 'n', stripe: 'n' }, stripes: { w: 'n', gap: 'n', band: 'v' } };
 const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
 // overrides:{<copy name>:{move, at, gap, facing, ..}}: one copy of a repeat edited on its own
 const SCENE_OVERRIDE = { at: 'v', move: 'v', gap: 'n', facing: 'v' };
