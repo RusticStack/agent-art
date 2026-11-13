@@ -6,6 +6,7 @@
 // first, exactly as before the split.
 import { Mesh as JoinMesh } from './mesh.js';
 import { limb } from './limb.js';
+import { housing } from './housing.js';
 import { sweep } from '../sweep.js';
 import { greeble } from '../greeble.js';
 import { hull } from '../hull.js';
@@ -104,6 +105,8 @@ BUILDERS.plate = (a0, ctx) => {
   return m;
 };
 BUILDERS.limb = limb; // Y1: a body drawn as centrelines with a section that changes along them (src/model/limb.js)
+BUILDERS.housing = housing; // Y5: stacked boxes and tubes as one body with windows and ribs (src/model/housing.js)
+BUILDERS.web = () => new JoinMesh(); // Y5: a web between two parts: empty here, built once both are placed (build.js)
 BUILDERS.body = () => new JoinMesh(); // Y1: a joined body: empty here, filled from its parts after they are placed (build.js joinBody)
 BUILDERS.bp_decal = bpDecal; // W3c: blueprint decals (src/model/bpdecal.js)
 // W3d: shaped blueprint volumes (profile stations, taper, intersect with other views; src/model/bpshape.js)
@@ -202,6 +205,8 @@ export const PART_DOCS = {
   form: 'form:{mirror?:"x", points:{id:[x,y,z]}, masses:[{id, faces, ridges?, loft?, fan?, strip?, grid?, ops?, shade?, thickness?, wire?, boolean?}]} (metres; default: the form of the model blueprint), mass?:id|[ids], materials?, checks?:false (art_help 3d section form)',
   build_hull: 'blueprint (object or .json path), path:"<id>"|[ids or {id, blend?, round?}] (drawn in the top + side [+ front] views; blueprint.sections shape it), mode?:faceted|smooth|facets, facet?:1 (m, facets mode), form?:views (+ soften),  shade?:flat|smooth|auto, crease?:20, cuts?:true|[ids], cut_blend?, round?:1 (0 boxy .. 1 ellipse, when no sections and no front), section?:"round" (ignore the front outline), blend?, around?:48, layers?:true|{views, step, t, lift}, materials?:{shell, core, accent, glass, emissive}, samples?:64, voxel?, max_error?, triangles? (art_help 3d section hulls)',
   plate: 'points:[[x,y,z],..] (outline in space) | [[u,v],..] + plane?:xz|xy|zy, t?:0.05 m (thickness; or one per point), chamfer?:<w>|{w, h} (inset top rim), grow?:out|in|center, toward?:[x,y,z] (which side out faces), holes?:[[..pts..],..] (cut through), top|side|bottom (colours), bottom?:false (no underside), hard?:true',
+  housing: 'stack:[{shape?:box|octagon|hex|round, len, w, h, chamfer?, offset?:[dx,dy], color?, id?}] along axis?:"z"|"x"|"y" from the part\'s at: ONE closed body with step faces between the segments (shared walls), chamfer? / fillet? on the whole body, windows?:[{seg, side:"+x"|"-x"|"+y"|"-y", at?:0.5, len, h, depth, inner?:"tube"|"block"|false, inner_color?}] (cut-outs that show an inner part), ribs?:[{seg, side, count, depth, w?, rake?:deg, span?:[0.1,0.9]}] (grooves cut in the body: ribs and raked grips), features?:[..] (art_help 3d section bodies), color',
+  web: 'from:"<part id>", to:"<part id>", w, h, chamfer?, shape?:rect|octagon|hex|round, from_at?, to_at? ([x,y,z]; default: the middles of both parts): a web between two parts; list it in a body with both for one solid',
   limb: 'path:[[u,v],..] | paths:[[..],[..]] (centrelines in plane?:zy (side, [z,y]) | xy | xz; several paths branch or close a loop; an end lying on another path grows out of it), w (width across the drawing), h (thickness in the drawing), chamfer? (the section\'s four corners), shape?:rect|octagon, section_at?:[{t:0..1 along the length, w?, h?, chamfer?, shape?}] (linear in between: a bar that thickens into a block), closed?, blend?:"facet" (default: one facet r wide in every inner corner) | "sharp", r?, corner?:w (chamfers the outer corners of bends and ends), color: ONE closed solid, bends mitred',
   body: 'of:[part ids / names / blueprint path ids] (closed parts, earlier in the list): they become ONE closed solid (union: touching, overlapping and coplanar parts, no inner faces), chamfer?:w (every outer edge of the joined solid, so it runs across the joins; the parts lose their own bevel / chamfer), fillet?:r (one facet in every inner corner), angle?:30 (deg: the least fold that is chamfered), color? | material? (default: the first part\'s; materials:"keep" = every face keeps its part\'s), edge_highlight?, wear?. Source ids stay regions (decals, detail, hide). The reply gives triangles, closed, self_intersections',
   cloth: 'size?:[w,d] | points?:[[u,v],..], plane?:xz|xy|zy, facet?:0.12, fold?:0.015, seed?, lines?:[{from, to, h?, w?}] (fold lines), curl?:{h, w, edges?}, t?:0.003, color, tone?:{from, to, amount?}, marks?:[..] (art_help 3d section blueprint: CLOTH, MARKS), mark_style?:stepped, mark_cell?, ground?:true',

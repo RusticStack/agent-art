@@ -29,7 +29,9 @@ import { wrapMesh, wrapFrame } from '../arch/wrap.js';
 import { normFacetTone, applyFacetTone } from './facettone.js';
 import { checkPresentation } from '../preview3/stage.js';
 import { liningWrapMesh } from '../arch/liningwrap.js';
-import { joinSolid } from './joinbody.js';
+import { joinSolid, solidReport } from './joinbody.js';
+import { applyFeatures } from './bodyfeatures.js';
+import { seatsAndBridges } from './seatbuild.js';
 import { formWear } from './wearform.js';
 
 /**
@@ -122,7 +124,7 @@ function buildDef(def0, def, ctx) {
     }
     bodies.set(i, mem);
   });
-  const useBool = useBool0 || bodies.size > 0;
+  const useBool = useBool0 || bodies.size > 0 || def.parts.some((p) => p && !p.hidden && (p.seat !== undefined || p.type === 'web')); // Y5: seats and bridges work on the placed parts
   const placed = useBool ? [] : null;
   const gpu = new Map(), partBounds = [], lights = [], markers = [];
   const smooth = isSmooth(def);
@@ -267,6 +269,8 @@ function buildDef(def0, def, ctx) {
       const r = joinSolid(src, { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, min_facet: p.min_facet, skip: (f) => !tags.has(f?.tag) });
       if (src.length > mem.length) r.stats.mirrored = true;
       let m = r.mesh;
+      // Y5: detail in the body (pockets, steps, slots, openings, bosses, rib rows, rails), each a region of its own
+      if (p.features !== undefined) { const fr = applyFeatures(m, p.features, { tex: (c) => ctx.tex(c), base: one ?? g0?.tex }); m = fr.mesh; r.stats.features = fr.report; Object.assign(r.stats, solidReport(m)); }
       for (const j of mem) for (const [k, g] of placed[j].groups) if (g.overlay) m.add({ groups: new Map([[k, g]]) });
       if (p.edge_highlight !== undefined) applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx);
       if (p.color !== undefined) { applyMaterial(m, p, ctx); applySurface(m, p, ctx); }
@@ -280,6 +284,8 @@ function buildDef(def0, def, ctx) {
       if (rec) { rec.triangles = m.triangles; rec.join = r.stats; }
     } catch (e) { throw new Error(`part ${i} (body): ${e.message}\nusage: body {${PART_DOCS.body}}`); }
   };
+  // Y5: bridges (a web between two placed parts) and seats (a pocket in the host), in part order, before the joins
+  if (useBool) seatsAndBridges({ def, placed, parts, partBounds, bodies, ctx, smooth, nested: !!ctx.nested });
   if (useBool) applyBooleans(def, placed, parts, mesh, { body: joinBody, joined });
   else if (!ctx.nested) sharePaveStrips(mesh, def);
   let merged = null;

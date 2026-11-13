@@ -219,7 +219,7 @@ export function normBlueprint(bp0) {
  * Y1: bodies:[{id, of:[add path ids], chamfer?, fillet?, angle?, material?, materials?:"keep", edge_highlight?, wear?}]
  * (or {<id>:{..}}), plus every add path with join:"<id>": the listed paths build as ONE closed solid.
  */
-const BODY_KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'material', 'materials', 'edge_highlight', 'wear'];
+const BODY_KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'material', 'materials', 'edge_highlight', 'wear', 'features', 'min_facet', 'mirror']; // Y5: features (bodyfeatures.js), min_facet, mirror
 function normBodies(raw, views) {
   const list = raw === undefined || raw === null ? [] : Array.isArray(raw) ? raw : typeof raw === 'object' ? Object.entries(raw).map(([id, b]) => ({ ...(b && typeof b === 'object' ? b : {}), id })) : null;
   if (!list) throw new Error('blueprint bodies must be [{id, of:[path ids], chamfer?, fillet?}] (the paths become one solid)');
@@ -689,7 +689,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     const mem = P.filter((p) => p.op === 'add' && B.of.includes(p.id) && madeIds.has(p.id) && !p.cloth && !(p.rs && p.rs.cable));
     if (!mem.length) continue;
     const ch = B.chamfer ?? Math.max(0, ...mem.map((p) => p.bevel || 0)), eh = B.edge_highlight ?? mem[0].edge_highlight;
-    parts.push({ type: 'body', id: `${view === 'side' ? '' : `${view}_`}${B.id}`, of: mem.flatMap((p) => madeIds.get(p.id)), ...(ch > 0 ? { chamfer: ch } : {}), ...(B.fillet > 0 ? { fillet: B.fillet } : {}), ...(B.angle !== undefined ? { angle: B.angle } : {}), ...(B.materials === 'keep' || (B.materials === undefined && !B.material && new Set(mem.map((p) => p.material)).size > 1) ? { materials: 'keep' } : {}), ...(B.material ? materialFields(B.material, mats) : {}), ...(eh ? { edge_highlight: eh } : {}), ...(B.wear && typeof B.wear === 'object' ? { wear: B.wear } : {}), tag: B.id, ...(mem[0].group ? { parent: mem[0].group } : {}) });
+    parts.push({ type: 'body', id: `${view === 'side' ? '' : `${view}_`}${B.id}`, of: mem.flatMap((p) => madeIds.get(p.id)), ...(ch > 0 ? { chamfer: ch } : {}), ...(B.fillet > 0 ? { fillet: B.fillet } : {}), ...(B.angle !== undefined ? { angle: B.angle } : {}), ...(B.materials === 'keep' || (B.materials === undefined && !B.material && new Set(mem.map((p) => p.material)).size > 1) ? { materials: 'keep' } : {}), ...(B.material ? materialFields(B.material, mats) : {}), ...(eh ? { edge_highlight: eh } : {}), ...(B.wear && typeof B.wear === 'object' ? { wear: B.wear } : {}), ...(B.features !== undefined ? { features: B.features } : {}), ...(B.min_facet !== undefined ? { min_facet: B.min_facet } : {}), ...(B.mirror !== undefined ? { mirror: B.mirror } : {}), tag: B.id, ...(mem[0].group ? { parent: mem[0].group } : {}) });
     counts.bodies = (counts.bodies ?? 0) + 1;
   }
   return { parts, counts };

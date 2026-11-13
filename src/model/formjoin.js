@@ -8,11 +8,13 @@
 // keeps its mass id as its region tag, its material, its facet tone and its traced tone step. Decals, wires and rods
 // are placed afterwards from the masses' own faces, as before. A mirrored form joins both sides: the body is whole.
 import { Mesh } from './mesh.js';
-import { joinSolid } from './joinbody.js';
+import { joinSolid, solidReport } from './joinbody.js';
+import { applyFeatures } from './bodyfeatures.js';
+import { scaleFeatures } from './featurescale.js';
 import { massIdOf } from './form.js';
 
-const KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'materials', 'min_facet'];
-export const FORM_BODY_HELP = 'bodies:[{id, of:[mass ids], chamfer?, fillet?, angle?:30, materials?:"keep"|"one", min_facet?}] (metres) or join:"<body id>" on the masses';
+const KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'materials', 'min_facet', 'features'];
+export const FORM_BODY_HELP = 'bodies:[{id, of:[mass ids], chamfer?, fillet?, angle?:30, materials?:"keep"|"one", min_facet?, features?:[..]}] (metres) or join:"<body id>" on the masses';
 
 /** The bodies of a built form: [{id, of:[mass ids], ..options}] from form.bodies and the masses' join fields. */
 export function formBodies(built) {
@@ -47,7 +49,7 @@ export function formBodies(built) {
  * Join the bodies of a form. meshes: Map mass id -> finished mesh (replaced in place: the first member holds the body,
  * the others an empty mesh). k = internal units per metre. skip(m) = a mass that is not drawn. -> body records.
  */
-export function joinFormBodies(built, meshes, k, skip) {
+export function joinFormBodies(built, meshes, k, skip, texOf = null) {
   const out = [];
   for (const b of formBodies(built)) {
     const mem = b.of.filter((id) => meshes.has(id) && !skip(id) && meshes.get(id).triangles > 0);
@@ -57,13 +59,15 @@ export function joinFormBodies(built, meshes, k, skip) {
     const first = meshes.get(mem[0]);
     const g0 = [...first.groups.values()].filter((g) => !g.overlay && g.idx.length).sort((x, y) => y.idx.length - x.idx.length)[0];
     const r = joinSolid(mem.map((id) => meshes.get(id)), { chamfer: Number(b.chamfer ?? 0) * k, fillet: Number(b.fillet ?? 0) * k, angle: b.angle, one: b.materials === 'one' ? g0?.tex ?? null : null, min_facet: Number(b.min_facet ?? 0) * k });
-    const m = r.mesh;
+    let m = r.mesh, feats = null;
+    // features drawn on the body (metres), each a region of its own
+    if (b.features !== undefined) { const fr = applyFeatures(m, scaleFeatures(b.features, k), { tex: texOf, base: g0?.tex }); m = fr.mesh; feats = fr.report; Object.assign(r.stats, solidReport(m)); }
     for (const g of m.groups.values()) for (const f of g.faces || []) if (f.form === undefined && mem.includes(f.tag)) f.form = f.tag;
     // overlay quads of the members (skin decals) ride along untouched
     for (const id of mem) for (const [key, g] of meshes.get(id).groups) if (g.overlay) m.add({ groups: new Map([[key, g]]) });
     mem.forEach((id, i) => meshes.set(id, i ? new Mesh() : m));
     const s = r.stats;
-    out.push({ id: b.id, masses: mem, triangles: s.triangles, closed: s.closed, manifold: s.manifold, shells: s.shells, self_intersections: s.self_intersections, chamfered_edges: s.chamfered_edges, fillets: s.fillets, ...(s.notes ? { notes: s.notes } : {}) });
+    out.push({ id: b.id, masses: mem, triangles: s.triangles, closed: s.closed, manifold: s.manifold, shells: s.shells, self_intersections: s.self_intersections, chamfered_edges: s.chamfered_edges, fillets: s.fillets, ...(feats ? { features: feats } : {}), ...(s.notes || (feats && feats.some((f) => f.note)) ? { notes: [...(s.notes ?? []), ...(feats ?? []).filter((f) => f.note).map((f) => f.note)] } : {}) });
   }
   return out;
 }

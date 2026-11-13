@@ -86,7 +86,7 @@ test('facet tone and decals of the masses survive the join', () => {
 test('model body: a form joins a plain part; the form faces are chamfered too', () => {
   const r = built([
     { id: 'block', type: 'form', form: formOf([boxMass('core', [-0.1, 0.1], [0, 0.2], [-0.1, 0.1])]) },
-    { id: 'rail', type: 'box', size: [0.06, 0.06, 0.5], at: [0, 0.17, 0], color: '#50565e' },
+    { id: 'rail', type: 'box', w: 0.06, h: 0.06, d: 0.5, at: [0, 0.14, 0], color: '#50565e' },
     { type: 'body', of: ['block', 'rail'], chamfer: 0.006, fillet: 0.008, materials: 'keep' },
   ]);
   const J = r.parts[2].join;
@@ -97,8 +97,8 @@ test('model body: a form joins a plain part; the form faces are chamfered too', 
 
 test('a body mirrors as a whole: mirror:"x" joins the body with its mirror image', () => {
   const parts = [
-    { id: 'spine', type: 'box', size: [0.10, 0.08, 0.4], at: [0.03, 0.04, 0], color: '#70767e' },
-    { id: 'ear', type: 'box', size: [0.12, 0.04, 0.1], at: [0.12, 0.04, 0.1], color: '#70767e' },
+    { id: 'spine', type: 'box', w: 0.10, h: 0.08, d: 0.4, at: [0.03, 0, 0], color: '#70767e' },
+    { id: 'ear', type: 'box', w: 0.12, h: 0.04, d: 0.1, at: [0.12, 0.02, 0.1], color: '#70767e' },
   ];
   const half = built([...parts, { type: 'body', of: ['spine', 'ear'], chamfer: 0.004 }]);
   const whole = built([...parts, { type: 'body', of: ['spine', 'ear'], chamfer: 0.004, mirror: 'x' }]);

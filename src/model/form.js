@@ -1138,7 +1138,7 @@ export function formMesh(built, a, ctx, only = null) {
     meshes.set(m.id, robustBoolean(b.op ?? 'subtract', meshes.get(m.id), other).mesh);
   }
   // Y5: bodies = masses joined into one closed solid (form.bodies / mass.join; src/model/formjoin.js)
-  const joinedBodies = joinFormBodies(built, meshes, k, (id) => { const m = built.masses.find((x) => x.id === id); return !m || (only ? !only.has(id) : m.hidden); });
+  const joinedBodies = joinFormBodies(built, meshes, k, (id) => { const m = built.masses.find((x) => x.id === id); return !m || (only ? !only.has(id) : m.hidden); }, (c) => texOf(typeof c === 'string' && c[0] === '#' ? { color: c } : c));
   for (const B of joinedBodies) for (const id of B.masses) { const r = repOf.get(id); if (r) r.body = B.id; }
   const out = new Mesh();
   let wires = 0;
