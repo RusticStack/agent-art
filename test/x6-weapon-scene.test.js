@@ -1,0 +1,244 @@
+// X6: round-three tester items (an object with loose pieces lying on a cloth mat, seen from above at an angle).
+// Neutral made-up shapes only: blocks, plates, a thin sheet.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { camOf } from '../src/model/formcam.js';
+import { dirOf, angleBetween } from '../src/preview3/lightest.js';
+import { lightFromReceiver, receiverPlane } from '../src/preview3/lightground.js';
+import { filterDef, groundParts } from '../src/model/partfilter.js';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-x6-'));
+const EV = process.env.X6_EVIDENCE || null;   // a folder: smoke renders are written there to look at
+
+// ---- a tiny ray tracer: Lambert faces, hard cast shadows, the receiver is a thin sheet in the triangle list ----------
+function boxTris(c, s, yaw = 0) {
+  const [hx, hy, hz] = s.map((v) => v / 2), co = Math.cos(yaw), si = Math.sin(yaw);
+  const P = (x, y, z) => [c[0] + x * co + z * si, c[1] + y, c[2] - x * si + z * co];
+  const v = [P(-hx, -hy, -hz), P(hx, -hy, -hz), P(hx, hy, -hz), P(-hx, hy, -hz), P(-hx, -hy, hz), P(hx, -hy, hz), P(hx, hy, hz), P(-hx, hy, hz)];
+  const q = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]];
+  return q.flatMap(([a, b, cc, d]) => [...v[a], ...v[b], ...v[cc], ...v[a], ...v[cc], ...v[d]]);
+}
+function hit(T, o, d) {
+  let best = null;
+  for (let k = 0; k < T.length / 9; k++) {
+    const i = k * 9, e1 = [T[i + 3] - T[i], T[i + 4] - T[i + 1], T[i + 5] - T[i + 2]], e2 = [T[i + 6] - T[i], T[i + 7] - T[i + 1], T[i + 8] - T[i + 2]];
+    const p = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]], det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+    if (Math.abs(det) < 1e-12) continue;
+    const s = [o[0] - T[i], o[1] - T[i + 1], o[2] - T[i + 2]], u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det; if (u < 0 || u > 1) continue;
+    const qv = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]], v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det; if (v < 0 || u + v > 1) continue;
+    const t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det; if (t > 1e-6 && (!best || t < best.t)) best = { t, k };
+  }
+  return best;
+}
+/** Casters (flat blocks lying on the sheet, like loose pieces on a mat) and the sheet (the receiver), y up. */
+function matScene() {
+  const Tc = [...boxTris([0, 0.07, 0], [0.9, 0.1, 0.25], 0.2), ...boxTris([0.55, 0.05, 0.45], [0.3, 0.06, 0.12], -0.5), ...boxTris([-0.5, 0.11, -0.35], [0.2, 0.18, 0.2], 0.3), ...boxTris([-0.15, 0.2, 0.05], [0.12, 0.12, 0.12])];
+  const Tr = boxTris([0, 0.01, 0], [2.4, 0.02, 1.8]);
+  return { Tc: new Float64Array(Tc), Tr: new Float64Array(Tr) };
+}
+/** Render: casters albedo 0.5, sheet albedo 0.5 with a falloff (brighter toward +x by `fall`), ambient 0.2 + key. */
+function render(sc, view, az, el, fall = 0.6, W = 220, H = 140) {
+  const T = new Float64Array(sc.Tc.length + sc.Tr.length); T.set(sc.Tc); T.set(sc.Tr, sc.Tc.length);
+  const nc = sc.Tc.length / 9, cam = camOf({ ...view, size: [W, H] }), L = dirOf(az, el), data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const d = cam.ray(x + 0.5, y + 0.5), h = hit(T, cam.pos, d);
+    let lum = 0.05;
+    if (h) {
+      const i = h.k * 9, e1 = [T[i + 3] - T[i], T[i + 4] - T[i + 1], T[i + 5] - T[i + 2]], e2 = [T[i + 6] - T[i], T[i + 7] - T[i + 1], T[i + 8] - T[i + 2]];
+      let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; const l = Math.hypot(...n); n = n.map((v) => v / l);
+      if (n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0) n = n.map((v) => -v);
+      const P = cam.pos.map((v, k) => v + d[k] * h.t), recv = h.k >= nc;
+      const alb = recv ? 0.5 * (1 + fall * (P[0] / 1.2)) / (1 + fall) * 1.4 : 0.5;
+      const nl = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]), lit = nl > 0 && !hit(T, P.map((v, k) => v + n[k] * 1e-4), L);
+      lum = alb * (0.2 + 0.85 * (lit ? nl : 0));
+    }
+    const v = Math.min(255, Math.round(255 * lum)); data.set([v, v, v, 255], (y * W + x) * 4);
+  }
+  return { width: W, height: H, data };
+}
+const VIEW = { pos: [0.9, 2.1, 1.7], look: [0, 0, 0], fov: 45 };   // from above at an angle, the sheet fills the frame
+
+test('item 1: the light from the shadows on a ground PART (the sheet fills the frame), with its falloff', () => {
+  const sc = matScene();
+  const pl = receiverPlane(sc.Tr, VIEW.pos);
+  assert.ok(pl.n[1] > 0.99 && Math.abs(pl.d - 0.02) < 1e-6, JSON.stringify(pl));
+  let ok = 0;
+  for (const [az, el] of [[120, 35], [200, 50], [290, 40], [40, 45], [250, 30]]) {
+    const r = lightFromReceiver(sc.Tc, sc.Tr, VIEW, render(sc, VIEW, az, el));
+    assert.ok(r.azimuth !== undefined, `az ${az} el ${el}: ${r.why}`);
+    const a = angleBetween(r, { azimuth: az, elevation: el });
+    if (a <= 15) ok++; else console.log(`az ${az} el ${el} -> ${r.azimuth}/${r.elevation} (${a.toFixed(1)})`);
+    assert.ok(r.confidence > 0 && r.dir.length === 3, JSON.stringify(r));
+    // the falloff: brighter toward +x, about (1 + 0.6) / (1 - 0.6) end to end
+    assert.ok(r.falloff && r.falloff.toward_model[0] > 0.9 && r.falloff.ratio > 2, JSON.stringify(r.falloff));
+  }
+  assert.ok(ok >= 4, `${ok} of 5 within 15 deg`);
+  // an evenly lit sheet: no falloff claimed
+  const even = lightFromReceiver(sc.Tc, sc.Tr, VIEW, render(sc, VIEW, 120, 35, 0));
+  assert.ok(even.falloff.ratio < 1.15 && /evenly lit/.test(even.falloff.note), JSON.stringify(even.falloff));
+});
+
+test('item 1: a vertical ground sheet (an object drawn in its side view lying on a mat) is read in its own plane', () => {
+  // the same scene turned 90 deg about x: the sheet is the z plane, the casters stand off it along +z
+  const rot = (T) => { const o = new Float64Array(T.length); for (let i = 0; i < T.length; i += 3) { o[i] = T[i]; o[i + 1] = -T[i + 2]; o[i + 2] = T[i + 1]; } return o; };
+  const sc0 = matScene(), sc = { Tc: rot(sc0.Tc), Tr: rot(sc0.Tr) };
+  const view = { pos: [0.9, -1.7, 2.1], look: [0, 0, 0], fov: 45, up: [0, 0, 1] };
+  const pl = receiverPlane(sc.Tr, view.pos);
+  assert.ok(pl.n[2] > 0.99, JSON.stringify(pl.n));
+  // light toward +z (off the sheet), tipped toward +x and -y
+  const want = [0.5, -0.35, 0.79], l = Math.hypot(...want), w = want.map((v) => v / l);
+  const az = ((Math.atan2(w[0], w[2]) * 180) / Math.PI + 360) % 360, el = (Math.asin(w[1]) * 180) / Math.PI;
+  const r = lightFromReceiver(sc.Tc, sc.Tr, view, render(sc, view, az, el, 0));
+  assert.ok(r.azimuth !== undefined, r.why);
+  assert.ok(angleBetween(r, { azimuth: az, elevation: el }) <= 15, `${JSON.stringify(r)} vs ${az}/${el}`);
+});
+
+// ---- a made-up object on a mat, built from a blueprint (the mat is a drawn path with ground:true) ------------------
+import { Engine } from '../src/engine.js';
+import { decodePNG } from '../src/png.js';
+const R = (x0, y0, x1, y1) => [[x1, y1], [x0, y1], [x0, y0], [x1, y0]];
+const MAT_PATHS = [
+  { id: 'mat', pts: R(-0.5, -0.35, 0.5, 0.35), x: [-0.023, -0.02], material: 'mat', bevel: 0, ground: true },
+  { id: 'mk_line', op: 'decal', pts: R(0.3, -0.3, 0.45, -0.27), material: 'paint', host: 'mat' },
+  { id: 'body', pts: R(-0.25, -0.04, 0.2, 0.06), x: [-0.02, 0.02], material: 'shell' },
+  { id: 'grip', pts: R(-0.1, -0.16, -0.04, -0.04), x: [-0.02, 0.015], material: 'shell' },
+  { id: 'piece', pts: R(0.15, 0.15, 0.3, 0.2), x: [-0.02, 0.01], material: 'shell' },
+  { id: 'cube', pts: R(-0.35, 0.12, -0.27, 0.2), x: [-0.02, 0.06], material: 'shell' },
+];
+function matModel(e, name = 'mk', extra = []) {
+  const r = e.run('model_blueprint', { name, sheet: false, blueprint: { units: 'm', views: { side: { paths: [...MAT_PATHS, ...extra] } }, materials: { mat: { color: '#c02828' }, shell: { color: '#8a8a8a' }, paint: { color: '#f0f0f0' } } } });
+  assert.equal(r.stored, true, JSON.stringify(r.problems));
+  e.run('model_build_layers', { name }); e.run('model_linework', { name });
+  return name;
+}
+const redPx = (img) => { let n = 0; for (let i = 0; i < img.data.length; i += 4) if (img.data[i] > 90 && img.data[i] > img.data[i + 1] * 1.8 && img.data[i] > img.data[i + 2] * 1.8) n++; return n; };
+
+test('item 3: hide / only / frame are honoured by a turntable at rest; the reply states the cell and sheet size', () => {
+  const e = new Engine({ home: tmp() });
+  matModel(e);
+  const base = { name: 'mk', views: 'turntable', renderer: 'software', size: 128 };
+  const all = e.run('model_preview', base), hid = e.run('model_preview', { ...base, hide: ['mat'] });
+  const A = decodePNG(Buffer.from(all.image)), B = decodePNG(Buffer.from(hid.image));
+  assert.ok(redPx(A) > 2000, `the mat shows without hide (${redPx(A)} px)`);
+  assert.equal(redPx(B), 0, 'hide:["mat"] leaves the mat out of every cell');
+  assert.match(hid.shown, /hidden \(mat, mk_line/, 'the decal on the mat goes with it');
+  // the subject fills more of each cell once the mat no longer sets the framing
+  assert.ok(hid.views[2].pixels > 1500, JSON.stringify(hid.views));
+  assert.match(hid.turntable, /^8 cells of about 128 px wide in 3 columns, sheet \d+x\d+ px; size:<px> sets each cell/);
+  // only keeps the named parts; frame fits the views to parts and keeps the rest in the shot
+  const only = e.run('model_preview', { ...base, only: 'body,grip' });
+  assert.equal(redPx(decodePNG(Buffer.from(only.image))), 0);
+  const fr = e.run('model_preview', { ...base, frame: 'body' });
+  assert.ok(redPx(decodePNG(Buffer.from(fr.image))) > 0);
+  // a 512 px cell is allowed
+  const big = e.run('model_preview', { ...base, size: 512, hide: ['mat'] });
+  assert.ok(decodePNG(Buffer.from(big.image)).width >= 1500, big.turntable);
+  assert.throws(() => e.run('model_preview', { ...base, hide: ['nope'] }), /hide: "nope" is not a part of "mk" \(parts: .*body/);
+});
+
+test('item 3: hide / only on the form overlay, the design sheet model underlay and compare', () => {
+  const e = new Engine({ home: tmp() });
+  matModel(e);
+  const img = path.join(tmp(), 'ref.png');
+  const p = e.run('model_preview', { name: 'mk', renderer: 'software', views: [{ pos: [0.75, 0.25, 0.35], look: [0, 0, 0], fov: 50 }], size: [160, 100] });
+  fs.writeFileSync(img, Buffer.from(p.image));
+  e.run('model_form', { name: 'mk', form: { cameras: { ref: { image: img, pos: [0.75, 0.25, 0.35], look: [0, 0, 0], fov: 50 } } } });
+  const o1 = e.run('model_form', { name: 'mk', overlay: { cam: 'ref' } }), o2 = e.run('model_form', { name: 'mk', overlay: { cam: 'ref', hide: ['mat'] } });
+  assert.ok(o2.overlay_drew.triangles < o1.overlay_drew.triangles, `${o2.overlay_drew.triangles} < ${o1.overlay_drew.triangles}`);
+  const c1 = e.run('model_compare', { name: 'mk' }), c2 = e.run('model_compare', { name: 'mk', hide: ['mat'] });
+  assert.notDeepEqual(c1.views ?? c1.results, c2.views ?? c2.results);
+  const s2 = e.run('model_blueprint', { name: 'mk', sheet: { views: { v1: { cam: 'side', underlay: 'model' } }, hide: ['mat'] } });
+  assert.ok(s2.image && !s2.sheet_note, JSON.stringify(s2.sheet).slice(0, 300));
+});
+
+import { aimFromView } from '../src/preview3/aimlight.js';
+test('item 2: a light aimed from a shadow seen in the image (tip, base, top) comes back as the model direction', () => {
+  const cam = { pos: [1.2, 1.6, 2.0], look: [0, 0, 0], fov: 40, size: [800, 500] }, C = camOf(cam), plane = { n: [0, 1, 0], d: 0 };
+  for (const [az, el] of [[60, 40], [200, 30], [310, 55]]) {
+    const L = dirOf(az, el), base = [0.2, 0, -0.1], top = [0.2, 0.3, -0.1], k = 0.3 / L[1], tip = [top[0] - L[0] * k, 0, top[2] - L[2] * k];
+    const px = (p) => C.project(p).slice(0, 2);
+    const r = aimFromView({ shadow: { tip: px(tip), base: px(base), top: px(top) } }, cam, plane);
+    assert.ok(angleBetween(r, { azimuth: az, elevation: el }) < 1, `${az}/${el} -> ${r.azimuth}/${r.elevation}`);
+    assert.match(r.echo, /dir \[.*\] in model space .* shadows fall toward the/);
+    // no top: the elevation given is used, the bearing still comes from the shadow
+    const r2 = aimFromView({ shadow: { tip: px(tip), base: px(base) }, elevation: el }, cam, plane);
+    assert.ok(angleBetween(r2, { azimuth: az, elevation: el }) < 1);
+  }
+  // "from the upper left of the frame": the light is on the far left side, shadows fall toward the lower right
+  const u = aimFromView({ from: 'upper left', elevation: 35 }, cam, plane);
+  assert.match(u.echo, /shadows fall toward the lower right/);
+  assert.equal(u.elevation, 35);
+  assert.throws(() => aimFromView({ from: 'sideways' }, cam, plane), /from must be one of upper left/);
+});
+
+test('item 2: light from_view through a fitted form camera on a preview; the ground sheet sets "up" (a vertical mat)', () => {
+  const e = new Engine({ home: tmp() });
+  matModel(e);
+  const cam = { pos: [0.75, 0.25, 0.35], look: [0, 0, 0], fov: 50, up: [1, 0, 0], size: [480, 300] };
+  e.run('model_form', { name: 'mk', form: { cameras: { ref: cam } } });
+  const r = e.run('model_preview', { name: 'mk', renderer: 'software', views: [{ fit: 'ref' }], light: [{ name: 'key', from_view: { cam: 'ref', from: 'upper right', elevation: 40 } }] });
+  assert.ok(r.aimed && /^light\[0\] key: from the upper right of the frame, elevation 40 deg: dir \[/.test(r.aimed[0]), JSON.stringify(r.aimed));
+  const dir = JSON.parse(r.aimed[0].match(/dir (\[[^\]]+\])/)[1]);
+  assert.ok(Math.abs(dir[0] - Math.sin(40 * Math.PI / 180)) < 0.02, `40 deg off the mat, whose normal is +x: ${dir}`);
+  // stored in a presentation: converted once at update, echoed
+  const u = e.run('model_update', { name: 'mk', presentation: { look: 'showroom', light: [{ name: 'key', from_view: { cam: 'ref', toward: [400, 40] } }] } });
+  assert.ok(u.aimed && /presentation.light\[0\] key: toward image \[400,40\]/.test(u.aimed[0]), JSON.stringify(u.aimed));
+});
+
+// ---- through the real three.js preview (skips only when no browser is installed) ----------------------------------
+import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
+const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');
+let skipB = null;
+{
+  const s = new RenderService({ idleMs: 60_000 });
+  try { await s.start(); } catch (e) { if (e instanceof PreviewError && e.unavailable && !REQUIRE) skipB = `no browser for the three.js preview: ${e.message}`; else throw e; }
+  await s.close();
+}
+after(() => closePreview());
+const withService = async (fn) => { const s = new RenderService(); const old = setPreviewService(s); try { return await fn(); } finally { setPreviewService(old); await s.close(); } };
+const MCAM = { pos: [0.75, 0.25, 0.35], look: [0, 0, 0], fov: 50, up: [1, 0, 0] };
+
+test('item 1: preview match reads the key light when the mat is a model part (was: confidence 0, "too little ground plane in view")', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    matModel(e);
+    const dir = tmp(), v = { name: 'mk', renderer: 'three', look: 'showroom', set: false, views: [MCAM], size: [480, 300] };
+    let ok = 0;
+    for (const [az, el] of [[70, 20], [100, 35], [60, 45]]) {
+      const ref = path.join(dir, `r${az}.png`);
+      fs.writeFileSync(ref, Buffer.from((await e.run('model_preview', { ...v, env: { sun: { azimuth: az, elevation: el }, rim: { intensity: 0 }, softbox: { intensity: 0.2 } } })).image));
+      const m = await e.run('model_preview', { ...v, match: ref });
+      const le = m.look_match.light_estimate;
+      assert.deepEqual(le.ground_parts, ['mat'], 'the path drawn with ground:true is the receiver');
+      assert.ok(le.shadow && le.shadow.shadow_px > 0, JSON.stringify(le));
+      if (le.direction && angleBetween(le.direction, { azimuth: az, elevation: el }) <= 20) ok++; else console.log(az, el, JSON.stringify(le));
+      assert.ok(m.look_match.silhouette.mask_px > 0);
+      if (EV && az === 70) fs.writeFileSync(path.join(EV, 'item1-match-ground-part.png'), Buffer.from(m.image));
+    }
+    assert.ok(ok >= 2, `${ok} of 3 within 20 deg`);
+    // a named ground part works the same; a wrong id names the parts
+    const m2 = await e.run('model_preview', { ...v, match: path.join(dir, 'r70.png'), ground: 'mat' });
+    assert.deepEqual(m2.look_match.light_estimate.ground_parts, ['mat']);
+    await assert.rejects(e.run('model_preview', { ...v, match: path.join(dir, 'r70.png'), ground: 'floor' }), /ground: "floor" is not a part of "mk"/);
+  });
+});
+
+test('item 3 / 9: a three.js turntable hides the mat; a stored presentation with set:false (or "void") draws no set', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    matModel(e);
+    const t = await e.run('model_preview', { name: 'mk', renderer: 'three', look: 'showroom', set: false, views: 'turntable', hide: ['mat'], size: 160 });
+    assert.equal(redPx(decodePNG(Buffer.from(t.image))), 0);
+    assert.match(t.shown, /hidden/);
+    if (EV) fs.writeFileSync(path.join(EV, 'item3-turntable-hide-mat.png'), Buffer.from(t.image));
+    e.run('model_update', { name: 'mk', presentation: { look: 'showroom', set: false } });
+    const p = await e.run('model_preview', { name: 'mk', renderer: 'three', views: [MCAM], size: [240, 150] });
+    assert.equal(p.set, undefined, `no set drawn: ${p.set}`);
+    e.run('model_update', { name: 'mk', presentation: { look: 'showroom', set: 'void' } });
+    const p2 = await e.run('model_preview', { name: 'mk', renderer: 'three', views: [MCAM], size: [240, 150] });
+    assert.equal(p2.set, undefined, `no set drawn: ${p2.set}`);
+  });
+});

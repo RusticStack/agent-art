@@ -139,10 +139,10 @@ export function previewViewOpts(a, built) {
   }
   let bounds = null;
   if (a.frame !== undefined) {
-    const want = Array.isArray(a.frame) ? a.frame : [a.frame], parts = built.parts || [], pb = built.partBounds || [];
+    const want = Array.isArray(a.frame) ? a.frame : typeof a.frame === 'string' ? a.frame.split(',').map((x) => x.trim()) : [a.frame], parts = built.parts || [], pb = built.partBounds || []; // X6: "id1,id2" too
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
     let hit = 0;
-    parts.forEach((p, i) => { if (!pb[i] || !want.some((w) => w === i || (p && (w === p.id || w === p.name)))) return; hit++; for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pb[i].min[k]); max[k] = Math.max(max[k], pb[i].max[k]); } });
+    parts.forEach((p, i) => { if (!pb[i] || !want.some((w) => w === i || (p && (w === p.id || w === p.name || (typeof p.id === 'string' && (w === p.id.replace(/^bp(_line)?:/, '') || p.id.replace(/^bp:/, '').startsWith(`${w}_`))))))) return; hit++; for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pb[i].min[k]); max[k] = Math.max(max[k], pb[i].max[k]); } });
     if (!hit) throw new Error(`preview frame must name parts of the model (index, id or name); none of ${JSON.stringify(want)} matched`);
     bounds = { min, max };
   }

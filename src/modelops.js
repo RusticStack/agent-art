@@ -1,6 +1,8 @@
 // Engine ops for 3D models (art_model). A model = parts (builder + args + transform) stored as
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
-import { BLUEPRINT_OPS } from './blueprintops.js';
+import { BLUEPRINT_OPS, modelTris } from './blueprintops.js';
+import { aimLights } from './preview3/aimlight.js';
+import { receiverPlane } from './preview3/lightground.js';
 import { sheetCamera } from './model/dsheet.js';
 import { formOpsFor, loadImage as loadPhoto, resolveFit } from './formops.js';
 import { previewViewOpts } from './preview3/options.js';
@@ -63,6 +65,8 @@ import { withStage, stageSoftwareNote, checkPresentation, presentationUse } from
 import { normFacetTone, applyFacetTone } from './model/facettone.js';
 import { matchPreview } from './preview3/lookmatch.js';
 import { estimateLight, trisWithGroups, rasterFaces } from './preview3/lightest.js';
+import { lightFromReceiver } from './preview3/lightground.js';
+import { splitGround, filterDef, groundParts } from './model/partfilter.js';
 import { photoCompare } from './preview3/photocompare.js';
 import { camOf } from './model/formcam.js';
 import { meshTris3 } from './model/compare2.js';
@@ -1256,13 +1260,13 @@ export const MODEL_OPS = {
     if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
     const stored = getModel(this, a0.name);
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
-    const a = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
-    const def = withFxTime(freshDef(this, stored, source), a.fx_time);
-    const pu = presentationUse(a0, stored), pres = pu.note ? { presentation: pu.note } : {};   // X3: which stored keys were used
+    const a1 = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const { def, a, note: shown } = restShown(withFxTime(freshDef(this, stored, source), a1.fx_time), a1);   // X6: hide / only at rest (turntable too)
+    const pu = presentationUse(a0, stored), pres = { ...(pu.note ? { presentation: pu.note } : {}), ...(shown ? { shown } : {}) };   // X3: which stored keys were used
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
     if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r, ...pres }));
     if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}), ...pres }; }   // env (E6) on the software preview: its nearest mood, with a note
-    return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
+    return { model: def.name, ...previewImage(this, def, a), renderer: 'software', ...(shown ? { shown } : {}) };
   },
   /**
    * Materials v2 editor: material {name} lists presets, model materials and the textures in use;
@@ -1371,14 +1375,60 @@ for (const [op, fn] of Object.entries(MODEL_OPS)) {
   const w = {
     [op](a, source) {
       const notes = ARG_CHECKED.has(op) ? checkOpArgs(op, a) : null; // unknown args of export / preview (options.js)
-      const r = fn.call(this, smoothArgs(this, op, op === 'model_preview' ? sheetViews(this, a) : a), source);
-      if (!notes || !notes.length) return r;
-      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, notes: [...(x.notes || []), ...notes] } : x);
+      const tt = op === 'model_preview' ? turntableNote(a) : null;   // X6: the turntable's cell and sheet size
+      const aim = op === 'model_preview' || op === 'model_update' ? aimArgs(this, a) : { a, aimed: [] };   // X6: lights aimed in image terms
+      const r = fn.call(this, smoothArgs(this, op, op === 'model_preview' ? sheetViews(this, aim.a) : aim.a), source);
+      if ((!notes || !notes.length) && !tt && !aim.aimed.length) return r;
+      const add = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, ...(tt ? { turntable: tt(x) } : {}), ...(aim.aimed.length ? { aimed: aim.aimed } : {}), ...(notes && notes.length ? { notes: [...(x.notes || []), ...notes] } : {}) } : x);
       return r && typeof r.then === 'function' ? r.then(add) : add(r);
     },
   }[op];
   w.inner = fn; // the op itself (the length scan reads its source)
   MODEL_OPS[op] = w;
+}
+/**
+ * X6: lights given in image terms (from_view) -> model directions, through the call's fitted camera (or the one named
+ * by from_view.cam, or the model's first form camera); the ground is the model's ground parts, else the plane through
+ * its lowest point (src/preview3/aimlight.js).
+ */
+function aimArgs(engine, a) {
+  if (!a || typeof a.name !== 'string' || !JSON.stringify([a.light ?? null, a.env ?? null, a.presentation ?? null]).includes('"from_view"')) return { a, aimed: [] };
+  const def = models(engine).get(a.name);
+  if (!def) return { a, aimed: [] };
+  const camera = (fv) => {
+    const c = fv.cam;
+    if (typeof c === 'string') return resolveFit(engine, a.name, { fit: c });
+    if (c && typeof c === 'object') return typeof c.fit === 'string' ? resolveFit(engine, a.name, c) : c;
+    const v = [a.view, ...(Array.isArray(a.views) ? a.views : [])].find((x) => x && typeof x === 'object' && (typeof x.fit === 'string' || Array.isArray(x.pos)));
+    if (v) return typeof v.fit === 'string' ? resolveFit(engine, a.name, v) : v;
+    const first = Object.keys(def.blueprint?.form?.cameras ?? {})[0];
+    if (first) return resolveFit(engine, a.name, { fit: first });
+    throw new Error('from_view needs a camera: cam:"<form camera id>" (form {name, form:{cameras:{..}}}), or a view {fit:"<id>"} on the call');
+  };
+  const plane = (cam) => {
+    if (!cam.size) throw new Error('from_view: the camera needs size:[W, H] (the image pixels the points are in)');
+    const g = groundParts(def);
+    const T = g.keys.length ? modelTris(engine, a.name, { only: g.keys }) : null;
+    const pl = T && T.length ? receiverPlane(T, cam.pos) : null;
+    if (pl) return pl;
+    const all = modelTris(engine, a.name);
+    let minY = 0; if (all && all.length) { minY = Infinity; for (let i = 1; i < all.length; i += 3) minY = Math.min(minY, all[i]); }
+    return { n: [0, 1, 0], d: minY };
+  };
+  return aimLights(a, { camera, plane });
+}
+/**
+ * X6: a turntable reply states its cells and sheet size and how to change them: -> (reply) -> string | null.
+ * The cell size is size (a number, each cell; default 192) or the fitted camera's image size.
+ */
+function turntableNote(a) {
+  if (!a || typeof a.views !== 'string' || !/^turntable(:\d+)?$/.test(a.views)) return null;
+  const n = Math.max(3, Math.min(12, Number(a.views.split(':')[1] ?? 8)));
+  return (x) => {
+    const img = x && x.image ? Buffer.from(x.image) : null, sw = img && img.length > 24 ? img.readUInt32BE(16) : 0, sh = img && img.length > 24 ? img.readUInt32BE(20) : 0;
+    const cols = Math.min(n, 3), cw = sw ? Math.round((sw - 6) / cols - 6) : null;
+    return `${n} cells${cw ? ` of about ${cw} px wide` : ''} in ${cols} columns${sw ? `, sheet ${sw}x${sh} px` : ''}; size:<px> sets each cell (up to 2048; 512 for detail), frame:"<part ids>" fits the views to those parts, hide:[ids] / only:[ids] leave parts out`;
+  };
 }
 /** DS1: preview views:["sheet:<id>"] = the camera of that design-sheet view (metres, before the unit conversion). */
 function sheetViews(engine, a) {
@@ -1599,8 +1649,8 @@ async function matchLook(engine, a0, source) {
   // INT4: a .jpg / .jpeg reference goes through FM1's decoder (baseline JPEG); PNG paths and canvas names as before
   const ref = typeof a0.match === 'string' && /\.jpe?g$/i.test(a0.match) ? loadPhoto(engine, a0.match) : loadImage(engine, a0.match, 'match');
   const stored = getModel(engine, a1.name);
-  const a = withFxPreview(withLook(withStage({ ...a1, match: undefined }, stored)));
-  const def = withFxTime(freshDef(engine, stored, source), a.fx_time);
+  const ax = withFxPreview(withLook(withStage({ ...a1, match: undefined }, stored)));
+  const { def, a } = restShown(withFxTime(freshDef(engine, stored, source), ax.fx_time), ax);   // X6: hide / only
   const base = resolveEnvironment(a.env && typeof a.env === 'object' && !Array.isArray(a.env) ? a.env : a.env ?? 'studio');
   // INT4: a placed camera (compare perspective's preview_view, FM1's fitted camera): the key light from the model's shading
   const v0 = (a.views ?? (a.view !== undefined ? [a.view] : []))[0];
@@ -1608,7 +1658,16 @@ async function matchLook(engine, a0, source) {
   // the call's lengths are already internal units here (style conversion at the op's entry): the mesh is read unscaled
   // X3: cast shadow on a ground plane (ground:<y> | true = the model's lowest point, which a set's floor also uses)
   // and facet shading per material, combined with a confidence (src/preview3/lightest.js)
+  // X6: the ground can be a part of the model: ground:"<part id>" | ["<id>", ..], or parts / paths / masses with
+  // ground:true (used when the call gives no ground). Those parts receive the shadow, the rest casts it.
+  const gKeys = typeof a0.ground === 'string' ? a0.ground.split(',').map((x) => x.trim()).filter(Boolean) : Array.isArray(a0.ground) ? a0.ground : null;
+  const split = gKeys || a0.ground === undefined || a0.ground === null ? splitGround(def, gKeys) : null;
   const fitLight = fitted ? (img) => {
+    if (split && split.rest) {
+      const Tr = trisWithGroups(build(engine, split.ground).mesh).T, { T, G } = trisWithGroups(build(engine, split.rest).mesh);
+      const sh = lightFromReceiver(T, Tr, v0, img);
+      return { ...estimateLight(T, v0, img, { G, shadow: sh }), ground_parts: split.keys };
+    }
     const { T, G } = trisWithGroups(build(engine, def).mesh);
     let minY = Infinity; for (let i = 1; i < T.length; i += 3) minY = Math.min(minY, T[i]);
     const ground = typeof a0.ground === 'number' ? a0.ground : a0.ground === true || (a0.ground !== false && a.set) ? minY : null;
@@ -1621,12 +1680,24 @@ async function matchLook(engine, a0, source) {
   // X3: inside the model's silhouette through the fitted camera, a full-frame photo gets tone / edge / placement scores
   let photo = null;
   if (fitted) {
-    const cam = camOf({ ...v0, size: [W, H] }), { id } = rasterFaces(trisWithGroups(build(engine, def).mesh).T, cam, W, H);
+    const cam = camOf({ ...v0, size: [W, H] }), { id } = rasterFaces(trisWithGroups(build(engine, split?.rest ?? def).mesh).T, cam, W, H);   // X6: the ground parts are not the subject
     const mask = new Uint8Array(W * H); for (let k = 0; k < W * H; k++) mask[k] = id[k] >= 0 ? 1 : 0;
     const after = photoCompare(refImg, r.afterImg, mask, [r.ref.width, r.ref.height]), before = photoCompare(refImg, r.before, mask, [r.ref.width, r.ref.height]);
     photo = { ...after, before: before.why ? before : { tone_mean_diff: before.tone.mean_diff, edges_f1: before.edges.f1 }, note: 'scores inside the model silhouette (fitted camera); worst boxes are reference image pixels [x0, y0, x1, y1]' };
   }
   return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: { ...r.look_match, ...(photo ? { silhouette: photo } : {}) }, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
+}
+/**
+ * X6: hide / only on a preview of the model at rest (no pose, clip, parts, place): the shown parts as a definition
+ * (src/model/partfilter.js), so every renderer, turntable and camera fit sees only them. A posed or place preview keeps
+ * its own node filter. -> {def, a (without hide / only when applied), note}
+ */
+function restShown(def, a) {
+  if (!(a.hide || a.only) || a.clip !== undefined || a.pose !== undefined || a.parts || wantsPlace(a) || isSkinned(def)) return { def, a };
+  const f = filterDef(def, { hide: a.hide, only: a.only });
+  if (!f) return { def, a };
+  const { hide: _h, only: _o, ...rest } = a;
+  return { def: f.def, a: rest, note: f.note };
 }
 const resampleRef = (img, w, h) => { const out = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / w)), sy = Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / h)); out.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4); out[(y * w + x) * 4 + 3] = 255; } return out; };
 

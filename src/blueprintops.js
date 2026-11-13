@@ -22,6 +22,7 @@ import { meshTris3 } from './model/compare2.js';
 import { unitsPerMetre } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { resolveFit } from './formops.js';
+import { filterDef } from './model/partfilter.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -279,7 +280,7 @@ function designReply(engine, name, bp0, a) {
   const o = a.sheet && typeof a.sheet === 'object' ? a.sheet : {};
   const bp = withFitCams(engine, name, bp0);
   const sh = bp.sheet ?? {};
-  const T = needsModel(sh, o) ? modelTris(engine, name) : null;
+  const T = needsModel(sh, o) ? modelTris(engine, name, { hide: o.hide ?? sh.hide, only: o.only ?? sh.only }) : null;
   const r = renderSheet(bp.sheet === undefined ? { ...bp, sheet: {} } : bp, { T, images: underlays(engine, sh), only: o.view ?? null, width: o.size ?? (o.view ? 2048 : undefined), show: o.show });
   const ims = [{ width: r.width, height: r.height, data: r.data }], info = [...r.views];
   if (!o.view) { const pl = planSheets(bp, { width: 1024, views: a.views }); ims.push(...pl.images); info.push(...pl.info); }
@@ -290,8 +291,9 @@ function designReply(engine, name, bp0, a) {
 }
 const needsModel = (sh, o) => o.model === true || Object.values(sh.views ?? {}).some((v) => v && (v.underlay === 'model' || v.underlay?.model || v.section || v.cut));
 /** Triangles (metres) of the built model, or null. */
-export function modelTris(engine, name) {
-  const def = modelDefs(engine).get(name);
+export function modelTris(engine, name, filter = null) {
+  const def0 = modelDefs(engine).get(name);
+  const f = def0 && filter ? filterDef(def0, filter, 'sheet') : null, def = f ? f.def : def0;   // X6: sheet:{hide, only}
   if (!def || !(def.parts ?? []).some((p) => p && !p.hidden)) return null;
   try { const b = buildModel(engine, def); return b?.mesh ? meshTris3(b.mesh, unitsPerMetre(def), b.shift || [0, 0, 0]) : null; } catch { return null; }
 }

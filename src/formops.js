@@ -4,6 +4,7 @@
 // form {name, form?:{..} (replace) | merge?:{points?, masses?, cameras?, picks?} | remove?:{points?, masses?, picks?},
 //       edit?:{op, ..}|[..], undo?:n, to_form?:{part, facets?, as?, hide?}, overlay?:{cam, opacity?, wire?, labels?, diff?, size?},
 //       report?:true}
+import { filterDef } from './model/partfilter.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelDefs } from './modelstore.js';
@@ -320,9 +321,10 @@ function roiMask(box, W, H) {
 }
 
 /** X2: every visible part of a model built, as world triangles in metres -> {T, parts} (null when it cannot build). */
-export function wholeModelTris(engine, build, name) {
-  const def = modelDefs(engine).get(name);
-  if (!def || !(def.parts || []).length) return null;
+export function wholeModelTris(engine, build, name, filter = null) {
+  const def0 = modelDefs(engine).get(name);
+  if (!def0 || !(def0.parts || []).length) return null;
+  const f = filter ? filterDef(def0, filter, 'overlay') : null, def = f ? f.def : def0;   // X6: hide / only
   try {
     const bb = build(engine, def);
     return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), S: meshShade(bb.mesh), parts: def.parts.filter((p) => p && !p.hidden).length };
@@ -636,7 +638,7 @@ export function formOpsFor(api) {
         if (!c.spec.image) throw new Error(`overlay: camera "${name}" has no image`);
         const img = loadImage(this, c.spec.image);
         // X2: the whole model (blueprint-built parts, hull, rooms, kit and the form) over the reference, scored on all of it
-        const whole = wholeModelTris(this, build, a.name);
+        const whole = wholeModelTris(this, build, a.name, { hide: ov.hide ?? a.hide, only: ov.only ?? a.only });
         const T = whole ? whole.T : meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
         // INT5: materials as the preview shows them (colour and wear textures, glass see-through, emissive glow); materials:false = plain grey
         const S = ov.materials === false ? null : whole ? whole.S : meshShade(mesh);
