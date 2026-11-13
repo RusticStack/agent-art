@@ -16,7 +16,7 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P0.4 | Tool profiles, size guard per profile, `setup 3d`, `THIRD-PARTY.md` | running | `wp/P0.4-profiles` | | |
 | P0.5 | Kernel layer proof on the two libraries | running | `wp/P0.5-kernel-proof` | | |
 | P0.6 | Codecs, fonts, rasterizer pieces into `base`; HUD tool | waiting (P0.2) | | | |
-| P0.7 | Reference models trial | running | `wp/P0.7-ref-models` | | |
+| P0.7 | Reference models trial, run as two agents: a (cut-out and part masks), b (depth, camera, 3D scaffold, drawn views) | running | `wp/P0.7a-masks`, `wp/P0.7b-geometry` | | merged when both parts are in |
 | P0.8 | Our own finishing operations, proof | waiting (P0.11) | | | |
 | P0.9 | Human source data inspection | running | `wp/P0.9-human-data` | | |
 | P0.10 | Standalone executable proof | waiting (P0.5, P0.7) | | | |
