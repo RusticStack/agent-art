@@ -110,7 +110,10 @@ const defaultImporter: Importer = (name) => import(name);
 
 let loaded: Promise<Cad> | null = null;
 
-/** Loads the library once per process. `importer` exists for the missing-library test. */
+/**
+ * Loads the library once per process. `importer` maps a package name to its module: the
+ * default is a plain import; the 3D tools pass the set-up loader (`load3d` with the home folder).
+ */
 export function loadCad(options: { importer?: Importer } = {}): Promise<Cad> {
   if (options.importer) return open(options.importer);
   loaded ??= open(defaultImporter);
@@ -129,11 +132,8 @@ async function open(importer: Importer): Promise<Cad> {
   let R: any;
   try {
     const ocModule = await importer("replicad-opencascadejs");
-    const { readFile } = await importer("node:fs/promises");
-    const { fileURLToPath } = await importer("node:url");
-    const wasmUrl = import.meta.resolve("replicad-opencascadejs/wasm");
-    const wasmBinary = await readFile(fileURLToPath(wasmUrl));
-    OC = await ocModule.default({ wasmBinary });
+    // the module finds its WebAssembly file beside itself, wherever it was installed
+    OC = await ocModule.default();
     R = await importer("replicad");
     R.setOC(OC);
   } catch (e) {
