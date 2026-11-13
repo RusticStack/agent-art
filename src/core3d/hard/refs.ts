@@ -1,0 +1,611 @@
+// Traced outlines by name in recipe params. Any outline param of a form or feature kind takes
+// `{ ref: "<outline>", state?, picture?, offset?, simplify?, clean? }`: the accepted outline in
+// metres, in its view's plane, at its traced place (the world origin's picture pixel is an
+// evaluator option). Before a step runs, its refs are replaced by plain numbers:
+// - stack blocks and profiles: the loop in the view's plane (plane defaults to the view);
+// - features: the host face that the view sees at the outline's centre (found by a ray along
+//   the view), the loop mapped onto that face, and an `offset_from` point at its centre;
+//   `at: { ref }` places a feature's centre on a traced outline's centre;
+// - patterns: `refs: [names]` (or two names and `count`) become points on the face;
+// - union: `weld` defaults to the reference tolerance when refs are in use.
+// Each step that used a ref gets one reply line per ref (`refLines`).
+
+import type { Cad, Vec3 } from "../backends/cad.ts";
+import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
+import { KernelError } from "../kernel/exact/errors.ts";
+import { robustLoop } from "../kernel/exact/loop-clean.ts";
+import { Part } from "../kernel/exact/part.ts";
+import { PLANES } from "../kernel/exact/section.ts";
+import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
+import type { RegionMesh } from "../kernel/mesh/types.ts";
+import { Geometry, describeDirection, fmtP, partMesh } from "../place/index.ts";
+import { placedOutline } from "../ref/placed.ts";
+import type { PlacedOutline, RefSource } from "../ref/placed.ts";
+
+/** Evaluator options for traced outlines. */
+export interface RefOptions {
+  /** The reference set, or an asset document holding one. */
+  refs?: RefSource;
+  /** Other reference sets, by the `state` a ref names. */
+  states?: Record<string, RefSource>;
+  /** Picture pixel of the world origin, per picture name or one for all (default the picture centre). */
+  origin_px?: V2 | Record<string, V2>;
+  /** Default union weld when refs are in use, metres (default 0.0005). */
+  weld?: number;
+}
+
+export interface RefSpec {
+  ref: string;
+  state?: string;
+  picture?: string;
+  /** Grow (positive) or shrink (negative), metres. */
+  offset?: number;
+  /** Smallest feature, metres (the kernel's simplify). */
+  simplify?: number;
+  /** Sides shorter than this are merged, metres (default 0.0002). */
+  clean?: number;
+}
+
+export const isRef = (v: unknown): v is RefSpec =>
+  !!v &&
+  typeof v === "object" &&
+  typeof (v as { ref?: unknown }).ref === "string";
+
+const add = (a: Vec3, b: Vec3, k = 1): Vec3 => [
+  a[0] + b[0] * k,
+  a[1] + b[1] * k,
+  a[2] + b[2] * k,
+];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+/** World axes of a plane: u (picture right), v (picture up), n (towards the viewer). */
+export function planeAxes(plane: PlaneName): { u: Vec3; v: Vec3; n: Vec3 } {
+  const f = PLANES[plane];
+  return {
+    u: f.xDir as Vec3,
+    v: cross(f.normal as Vec3, f.xDir as Vec3),
+    n: f.normal as Vec3,
+  };
+}
+
+const lines = new WeakMap<Part, string[]>();
+/** The reply lines of the refs a step resolved (which face, where). */
+export const refLines = (p: Part): string[] => lines.get(p) ?? [];
+
+class Ctx {
+  readonly opts: RefOptions;
+  constructor(opts: RefOptions) {
+    this.opts = opts;
+  }
+  get active(): boolean {
+    return !!this.opts.refs || !!this.opts.states;
+  }
+  lookup(r: RefSpec, where: string): PlacedOutline {
+    const src = r.state ? this.opts.states?.[r.state] : this.opts.refs;
+    if (!src)
+      throw new KernelError(
+        "ref.state",
+        `${where}: ref "${r.ref}" needs a reference set${r.state ? ` for state "${r.state}"` : ""}, and the evaluator has none.`,
+        "",
+        r.state
+          ? `give buildEvaluator(cad, { states: { "${r.state}": <reference set> } })`
+          : "give buildEvaluator(cad, { refs: <reference set or tracing document> })",
+      );
+    try {
+      return placedOutline(src, r.ref, {
+        picture: r.picture,
+        origin_px: this.opts.origin_px,
+      });
+    } catch (e) {
+      throw new KernelError(
+        "ref.name",
+        `${where}: ${(e as Error).message.replace(/ Fix: .*$/, "")}`,
+        "",
+        (e as { retry?: string }).retry ?? "",
+      );
+    }
+  }
+  /** The ref as a clean loop in its view's plane (offset and simplify applied). */
+  loop(
+    r: RefSpec,
+    where: string,
+    notes: string[],
+  ): { loop: LoopSpec; plane: PlaneName; po: PlacedOutline } {
+    const po = this.lookup(r, where);
+    if (!po.closed)
+      throw new KernelError(
+        "ref.open",
+        `${where}: outline "${r.ref}" is open; a section needs a closed outline.`,
+        "",
+        "trace it closed, or use it as a point (at: { ref })",
+      );
+    const base = {
+      ...(po.loop as unknown as LoopSpec),
+      ...(r.simplify ? { simplify: r.simplify } : {}),
+    };
+    const c = robustLoop(base, { tol: r.clean, offset: r.offset });
+    notes.push(
+      `"${r.ref}" (${po.view} view, ${po.loop.segments.length} sides${c.notes.length ? `; ${c.notes.join("; ")}` : ""}) at ${fmtP2(po.centre)} m in the ${po.plane} plane${po.origin_from === "picture centre" ? " (origin: picture centre; give origin_px to set it)" : ""}`,
+    );
+    return { loop: c.loop, plane: po.plane as PlaneName, po };
+  }
+}
+
+const fmtP2 = (p: V2) => `(${p.map((v) => v.toFixed(4)).join(", ")})`;
+
+/** First triangle hit along a ray: its region and distance. */
+function firstHit(
+  m: RegionMesh,
+  o: Vec3,
+  d: Vec3,
+): { region: number; t: number } | null {
+  const P = m.positions;
+  const T = m.triangles;
+  let best: { region: number; t: number } | null = null;
+  for (let t = 0; t < T.length / 3; t++) {
+    const a: Vec3 = [P[T[t * 3] * 3], P[T[t * 3] * 3 + 1], P[T[t * 3] * 3 + 2]];
+    const b: Vec3 = [
+      P[T[t * 3 + 1] * 3],
+      P[T[t * 3 + 1] * 3 + 1],
+      P[T[t * 3 + 1] * 3 + 2],
+    ];
+    const c: Vec3 = [
+      P[T[t * 3 + 2] * 3],
+      P[T[t * 3 + 2] * 3 + 1],
+      P[T[t * 3 + 2] * 3 + 2],
+    ];
+    const e1 = sub(b, a);
+    const e2 = sub(c, a);
+    const p = cross(d, e2);
+    const det = dot(e1, p);
+    if (Math.abs(det) < 1e-18) continue;
+    const s = sub(o, a);
+    const u = dot(s, p) / det;
+    if (u < -1e-9 || u > 1 + 1e-9) continue;
+    const q = cross(s, e1);
+    const v = dot(d, q) / det;
+    if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+    const k = dot(e2, q) / det;
+    if (k > 1e-9 && (!best || k < best.t)) best = { region: m.region[t], t: k };
+  }
+  return best;
+}
+
+/** The face of `body` the view sees at plane point (u, v); its name and frame. */
+function seenFace(
+  body: Part,
+  cad: Cad,
+  plane: PlaneName,
+  uv: V2,
+  where: string,
+  mesh?: RegionMesh,
+) {
+  const ax = planeAxes(plane);
+  const m = mesh ?? partMesh(cad, body);
+  const big = 10;
+  const at = add(add([0, 0, 0], ax.u, uv[0]), ax.v, uv[1]);
+  const h = firstHit(m, add(at, ax.n, big), [-ax.n[0], -ax.n[1], -ax.n[2]]);
+  if (!h)
+    throw new KernelError(
+      "ref.face",
+      `${where}: seen from the ${plane} view, the part has no face at ${fmtP2(uv)} m.`,
+      `the point ${fmtP(at)} m (any depth)`,
+      "check the outline is over this part, or name the face",
+    );
+  const name = m.regions[h.region].name.replace(/#\d+$/, "");
+  const geo = new Geometry(m);
+  const f = geo.face(name, where);
+  if (dot(f.normal, ax.n) < 0.2)
+    throw new KernelError(
+      "ref.face",
+      `${where}: the face the ${plane} view sees there, "${name}", faces ${describeDirection(f.normal)}, almost square to the view.`,
+      `at ${fmtP(add(at, ax.n, big - h.t))} m`,
+      "name the face (face: ...), or trace the outline on a view that looks at that face",
+    );
+  return { name, f, hit: add(at, ax.n, big - h.t), mesh: m };
+}
+
+/** Projects a plane point along the view onto a face's plane, in the face's (across, up). */
+function ontoFace(
+  plane: PlaneName,
+  f: { normal: Vec3; frame: { origin: Vec3; across: Vec3; up: Vec3 } },
+  p: V2,
+): V2 {
+  const ax = planeAxes(plane);
+  const P = add(add([0, 0, 0], ax.u, p[0]), ax.v, p[1]);
+  const t = dot(sub(f.frame.origin, P), f.normal) / dot(ax.n, f.normal);
+  const Q = add(P, ax.n, t);
+  const d = sub(Q, f.frame.origin);
+  return [r6(dot(d, f.frame.across)), r6(dot(d, f.frame.up))];
+}
+
+function mapLoop(loop: LoopSpec, fn: (p: V2) => V2): LoopSpec {
+  return {
+    ...loop,
+    start: fn(loop.start),
+    segments: loop.segments.map((s) => {
+      const o = { ...s } as Record<string, unknown>;
+      o.to = fn(s.to);
+      if ("through" in s) o.through = fn(s.through);
+      return o as unknown as LoopSpec["segments"][number];
+    }),
+  };
+}
+
+function loopBounds(loop: LoopSpec): { min: V2; max: V2 } {
+  const pts: V2[] = [loop.start];
+  for (const s of loop.segments) {
+    pts.push(s.to);
+    if ("through" in s) pts.push(s.through);
+  }
+  return {
+    min: [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1]))],
+    max: [Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))],
+  };
+}
+
+type Params = Record<string, unknown>;
+
+const WORDS: [string, Vec3][] = [
+  ["left", [1, 0, 0]],
+  ["right", [-1, 0, 0]],
+  ["top", [0, 1, 0]],
+  ["bottom", [0, -1, 0]],
+  ["front", [0, 0, 1]],
+  ["back", [0, 0, -1]],
+];
+
+/** Direction words of a normal: "front", or "raked front-bottom" for a sloped one. */
+export function directionWords(n: Vec3): string {
+  const w = WORDS.map(([k, d]) => ({ k, s: dot(n, d) }))
+    .filter((x) => x.s > 0.25)
+    .sort((a, b) => b.s - a.s);
+  if (!w.length) return "none";
+  if (w[0].s > 0.97 || w.length === 1) return w[0].k;
+  return `raked ${w
+    .slice(0, 2)
+    .map((x) => x.k)
+    .join("-")}`;
+}
+
+/** Every face of a part: name, direction words, size (m), centre (m). One line each. */
+export function faceList(cad: Cad, p: Part): string[] {
+  const geo = new Geometry(partMesh(cad, p));
+  const names = [
+    ...new Set(geo.faceNames().map((n) => n.replace(/#\d+$/, ""))),
+  ];
+  return names.map((n) => {
+    const f = geo.face(n, "faces");
+    return `${n}: ${f.planar ? directionWords(f.normal) : `curved, mostly ${directionWords(f.normal)}`}, ${f.width.toFixed(4)} x ${f.height.toFixed(4)} m, centre ${fmtP(add(add(f.frame.origin, f.frame.across, (f.across[0] + f.across[1]) / 2), f.frame.up, (f.up[0] + f.up[1]) / 2))}`;
+  });
+}
+
+/**
+ * A face by direction: `{ toward: [x, y, z] }` or a word ("front", "front_raked",
+ * "raked front-bottom"): the flat face whose normal points most that way (largest area among
+ * near ties). Refused when two faces of different parts tie.
+ */
+function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
+  let dir: Vec3 | null = null;
+  if (sel && typeof sel === "object" && Array.isArray((sel as Params).toward))
+    dir = (sel as { toward: Vec3 }).toward;
+  else if (typeof sel === "string" && !sel.includes(":")) {
+    const parts = sel
+      .replace(/^raked[ _]/, "")
+      .replace(/_raked$/, "")
+      .split(/[-_ ]/)
+      .map((x) => WORDS.find(([k]) => k === x)?.[1]);
+    if (parts.length && parts.every(Boolean)) {
+      const s = parts.reduce((a, b) => add(a!, b!), [0, 0, 0] as Vec3) as Vec3;
+      dir = s;
+      if (/raked/.test(sel) && parts.length === 1) dir = null;
+    }
+  }
+  if (!dir) return null;
+  const L = Math.hypot(...dir) || 1;
+  const d: Vec3 = [dir[0] / L, dir[1] / L, dir[2] / L];
+  const geo = new Geometry(partMesh(cad, body));
+  const names = [
+    ...new Set(geo.faceNames().map((n) => n.replace(/#\d+$/, ""))),
+  ];
+  const raked = typeof sel === "string" && /raked/.test(sel);
+  const cands = names
+    .map((n) => ({ n, f: geo.face(n, where) }))
+    .filter((x) => x.f.planar)
+    .filter((x) => !raked || Math.max(...x.f.normal.map(Math.abs)) < 0.97)
+    .map((x) => ({ ...x, s: dot(x.f.normal, d) }))
+    .filter((x) => x.s > 0.5)
+    .sort((a, b) => b.s - a.s || b.f.area - a.f.area);
+  if (!cands.length)
+    throw new KernelError(
+      "ref.face",
+      `${where}: no flat face points ${JSON.stringify(sel)}.`,
+      "",
+      "list the part's faces (faceList) and name one",
+    );
+  const top = cands.filter((c) => c.s > cands[0].s - 0.02);
+  top.sort((a, b) => b.f.area - a.f.area);
+  return { name: top[0].n, f: top[0].f, others: top.length - 1 };
+}
+
+/** Feature params with refs replaced. */
+function featureParams(
+  ctx: Ctx,
+  cad: Cad,
+  id: string,
+  p: Params,
+  body: Part | undefined,
+  notes: string[],
+): Params {
+  const out: Params = { ...p };
+  const where = `feature "${id}"`;
+  let mesh: RegionMesh | undefined;
+  if (body instanceof Part && p.face !== undefined) {
+    const t = faceToward(cad, body, p.face, where);
+    if (t) {
+      out.face = t.name;
+      notes.push(
+        `face ${JSON.stringify(p.face)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m${t.others ? `; ${t.others} smaller face(s) point the same way` : ""})`,
+      );
+    }
+  }
+  const needBody = () => {
+    if (!(body instanceof Part))
+      throw new KernelError(
+        "ref.input",
+        `${where}: a ref needs input 0 to be an exact part.`,
+        "",
+        'give inputs: ["<body step>"]',
+      );
+    return body;
+  };
+  const host = (plane: PlaneName, uv: V2) => {
+    const b = needBody();
+    const s = seenFace(b, cad, plane, uv, where, mesh);
+    mesh = s.mesh;
+    if (typeof out.face === "string" && out.face !== s.name) {
+      const geo = new Geometry(s.mesh);
+      const f = geo.face(out.face, where);
+      return { name: out.face, f };
+    }
+    return { name: s.name, f: s.f };
+  };
+  const outline = (p.outline as Record<string, unknown> | undefined) ?? null;
+  if (outline && isRef(outline)) {
+    const { loop, plane, po } = ctx.loop(outline, where, notes);
+    const h = host(plane, po.centre);
+    const mapped = mapLoop(loop, (q) => ontoFace(plane, h.f, q));
+    const b = loopBounds(mapped);
+    const c: V2 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2];
+    const centre = add(
+      add(h.f.frame.origin, h.f.frame.across, c[0]),
+      h.f.frame.up,
+      c[1],
+    );
+    out.face = h.name;
+    out.outline = { loop: mapped };
+    out.at = [
+      ...((Array.isArray(p.at) ? p.at : []) as unknown[]),
+      {
+        rel: "offset_from",
+        point: centre.map(r6) as Vec3,
+        by: [0, 0],
+      },
+    ];
+    notes.push(
+      `on face "${h.name}" (facing ${describeDirection(h.f.normal)}), centre ${fmtP(centre)} m`,
+    );
+  }
+  if (isRef(p.at)) {
+    const r = p.at;
+    const po = ctx.lookup(r, where);
+    const plane = po.plane as PlaneName;
+    const h = host(plane, po.centre);
+    const q = ontoFace(plane, h.f, po.centre);
+    const centre = add(
+      add(h.f.frame.origin, h.f.frame.across, q[0]),
+      h.f.frame.up,
+      q[1],
+    );
+    out.face = h.name;
+    out.at = [
+      { rel: "offset_from", point: centre.map(r6) as Vec3, by: [0, 0] },
+    ];
+    notes.push(
+      `at "${r.ref}" (${po.view} view): face "${h.name}", centre ${fmtP(centre)} m`,
+    );
+  }
+  return out;
+}
+
+/** Pattern params: `refs` (names, or two names and `count`) become points on the face. */
+function patternParams(
+  ctx: Ctx,
+  cad: Cad,
+  id: string,
+  p: Params,
+  body: Part | undefined,
+  notes: string[],
+): Params {
+  const layout = (p.layout ?? {}) as Params;
+  const refs = (p.refs ?? layout.refs) as unknown;
+  const where = `pattern "${id}"`;
+  const sel = p.on ?? p.face;
+  if (body instanceof Part && sel !== undefined) {
+    const t = faceToward(cad, body, sel, where);
+    if (t) {
+      notes.push(
+        `face ${JSON.stringify(sel)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m)`,
+      );
+      p = { ...p, on: t.name };
+      delete p.face;
+    }
+  }
+  if (!Array.isArray(refs)) return p;
+  if (!(body instanceof Part))
+    throw new KernelError(
+      "ref.input",
+      `${where}: refs need input 0 to be an exact part.`,
+      "",
+      'give inputs: ["<body step>"]',
+    );
+  const count = (p.count ?? layout.count) as number | undefined;
+  const pos = refs.map((r) =>
+    ctx.lookup(typeof r === "string" ? { ref: r } : (r as RefSpec), where),
+  );
+  if (!pos.length)
+    throw new KernelError(
+      "ref.name",
+      `${where}: refs is empty.`,
+      "",
+      'give refs: ["notch_1", "notch_2"]',
+    );
+  const plane = pos[0].plane as PlaneName;
+  if (pos.some((x) => x.plane !== plane))
+    throw new KernelError(
+      "ref.view",
+      `${where}: the refs lie on different views.`,
+      pos.map((x) => `${x.name}: ${x.view}`).join(", "),
+      "use outlines of one view",
+    );
+  let centres: V2[] = pos.map((x) => x.centre);
+  if (count && count > 2 && centres.length === 2) {
+    const [a, b] = centres;
+    centres = Array.from({ length: count }, (_, k) => [
+      r6(a[0] + ((b[0] - a[0]) * k) / (count - 1)),
+      r6(a[1] + ((b[1] - a[1]) * k) / (count - 1)),
+    ]);
+  }
+  const face =
+    typeof (p.on ?? p.face) === "string"
+      ? String(p.on ?? p.face)
+      : seenFace(body, cad, plane, centres[0], where).name;
+  const geo = new Geometry(partMesh(cad, body));
+  const f = geo.face(face, where);
+  // points are (across, up) on the face from the pattern's centre, put at the face's origin
+  const points = centres.map((c) => ontoFace(plane, f, c));
+  const { refs: _r, count: _c, ...rest } = p;
+  const { refs: _lr, count: _lc, ...lrest } = layout;
+  notes.push(
+    `${points.length} copies at ${refs.length === 2 && count ? `"${pos[0].name}" to "${pos[1].name}"` : pos.map((x) => `"${x.name}"`).join(", ")} on face "${face}"`,
+  );
+  return {
+    ...rest,
+    on: face,
+    at: [
+      {
+        rel: "offset_from",
+        point: f.frame.origin.map(r6) as Vec3,
+        by: [0, 0],
+      },
+    ],
+    layout: { ...lrest, type: "points", points },
+  };
+}
+
+/** Form params (stack blocks, profile outlines, sections, views and swell stations). */
+function formParams(
+  ctx: Ctx,
+  kind: string,
+  id: string,
+  p: Params,
+  notes: string[],
+): Params {
+  const where = `${kind} "${id}"`;
+  if (kind === "stack" && Array.isArray(p.blocks))
+    return {
+      ...p,
+      blocks: (p.blocks as Params[]).map((b) => {
+        if (!isRef(b.outline)) return b;
+        const { loop, plane } = ctx.loop(
+          b.outline,
+          `${where} block "${b.name}"`,
+          notes,
+        );
+        return { ...b, outline: loop, plane: b.plane ?? plane };
+      }),
+    };
+  if (kind === "profile") {
+    const out: Params = { ...p };
+    if (isRef(p.outline)) {
+      const { loop, plane } = ctx.loop(p.outline, where, notes);
+      out.outline = loop;
+      out.plane = p.plane ?? plane;
+    }
+    const across = p.across as Params | undefined;
+    if (across && typeof across === "object" && isRef(across.section)) {
+      const { loop } = ctx.loop(across.section, `${where} section`, notes);
+      out.across = { ...across, section: loop };
+    }
+    if (Array.isArray(p.views))
+      out.views = (p.views as unknown[]).map((v) => {
+        if (!isRef(v)) return v;
+        const { loop, plane } = ctx.loop(v, `${where} view`, notes);
+        return { outline: loop, plane };
+      });
+    if (Array.isArray(p.swell))
+      out.swell = (p.swell as Params[]).map((s) => {
+        if (!isRef(s.at)) return s;
+        const po = ctx.lookup(s.at, `${where} swell`);
+        return { ...s, at: po.centre[0] };
+      });
+    return out;
+  }
+  return p;
+}
+
+type AnyKind = (
+  a: EvalArgs<unknown>,
+) => EvalOutput<unknown> | Promise<EvalOutput<unknown>>;
+
+const FEATURES = new Set([
+  "pocket",
+  "step",
+  "slot",
+  "opening",
+  "boss",
+  "panel",
+  "plate",
+  "framed",
+]);
+
+/** Wraps kinds so their refs are resolved before they run (unchanged when no ref is used). */
+export function withRefs<K extends Record<string, AnyKind>>(
+  cad: Cad,
+  kinds: K,
+  opts: RefOptions,
+): K {
+  const ctx = new Ctx(opts);
+  const out: Record<string, AnyKind> = {};
+  for (const [name, fn] of Object.entries(kinds)) {
+    out[name] = (a) => {
+      const p = (a.params ?? {}) as Params;
+      const notes: string[] = [];
+      const body = a.inputs[0]?.value as Part | undefined;
+      let q = p;
+      if (FEATURES.has(name))
+        q = featureParams(ctx, cad, a.op.id, p, body, notes);
+      else if (name === "pattern")
+        q = patternParams(ctx, cad, a.op.id, p, body, notes);
+      else if (name === "stack" || name === "profile")
+        q = formParams(ctx, name, a.op.id, p, notes);
+      else if (name === "union" && ctx.active && p.weld === undefined)
+        q = { ...p, weld: opts.weld ?? 0.0005 };
+      if (q === p) return fn(a);
+      const res = fn({ ...a, params: q as typeof a.params });
+      const tag = (r: EvalOutput<unknown>) => {
+        if (r.value instanceof Part && notes.length) lines.set(r.value, notes);
+        return r;
+      };
+      return res instanceof Promise ? res.then(tag) : tag(res);
+    };
+  }
+  return out as K;
+}

@@ -19,6 +19,11 @@ import { afterFinish, finishKinds } from "./finish.ts";
 import { formKinds } from "./forms.ts";
 import { glassKinds } from "./glass.ts";
 import { patternKinds } from "./patterns.ts";
+import { profileKinds } from "./profile.ts";
+import { withRefs } from "./refs.ts";
+import type { RefOptions } from "./refs.ts";
+
+export type { RefOptions };
 
 /** What a hard-surface step yields: an exact part, or the parts a `place` step resolved. */
 export type HardValue = Part | PlacedValue;
@@ -41,18 +46,30 @@ export const KIND_ORDER = [
 
 /**
  * One evaluator with every hard-surface kind. `release` frees a dropped part's library
- * objects; placed values hold none.
+ * objects; placed values hold none. `opts.refs` (a reference set or tracing document) lets
+ * outline params name traced outlines (`{ ref }`, see `refs.ts`); `opts.origin_px` is the
+ * picture pixel of the world origin per picture (default the picture centre).
  */
-export function buildEvaluator(cad: Cad): Evaluator<HardValue> {
-  const solid = afterFinish({
-    ...exactEvaluator(cad).kinds,
-    ...formKinds(cad),
-    ...featureKinds(cad),
-    ...patternKinds(cad),
-    ...cableKinds(cad),
-    ...glassKinds(cad),
-    ...finishKinds(cad),
-  }) as unknown as Record<string, Kind>;
+export function buildEvaluator(
+  cad: Cad,
+  opts: RefOptions = {},
+): Evaluator<HardValue> {
+  const solid = afterFinish(
+    withRefs(
+      cad,
+      {
+        ...exactEvaluator(cad).kinds,
+        ...formKinds(cad),
+        ...profileKinds(cad),
+        ...featureKinds(cad),
+        ...patternKinds(cad),
+        ...cableKinds(cad),
+        ...glassKinds(cad),
+        ...finishKinds(cad),
+      } as unknown as Parameters<typeof withRefs>[1],
+      opts,
+    ),
+  ) as unknown as Record<string, Kind>;
   const place = placeKind<Part>((p) => partMesh(cad, p)) as unknown as Kind;
   return {
     kinds: { ...solid, place },

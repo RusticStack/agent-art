@@ -38,6 +38,7 @@ import {
   xDirFor,
 } from "./section.ts";
 import type { Prim, ResolvedSection, SectionSpec, V2 } from "./section.ts";
+import { offsetPrimsMatched } from "./loop-clean.ts";
 import {
   filterEdges,
   filterFaces,
@@ -174,6 +175,8 @@ export interface TooShort {
   length: number;
   /** Largest finish size this edge allows by its faces, metres. */
   allows: number;
+  /** Middle of the edge of one of its faces that sets the limit (absent when nothing does). */
+  near?: Vec3;
 }
 
 /** A refused chamfer or fillet: the edges that are too short and the largest size that works. */
@@ -194,6 +197,8 @@ export class FinishError extends KernelError {
 }
 
 const SAME_POINT = 1e-6;
+/** Two edge ends this close are one corner when sizing a finish (library tolerance is 1e-7 to a few um). */
+const END_POINT = 1e-5;
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist = (a: Vec3, b: Vec3) =>
   Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -322,7 +327,15 @@ export class Part {
     const sec = resolveOn(a.section, on);
     if (a.draft) {
       const shrink = -Math.abs(fwd) * Math.tan((a.draft * Math.PI) / 180);
-      let top: ResolvedSection;
+      if (sec.loops.length > 1)
+        throw new KernelError(
+          "extrude.draft",
+          `A drafted extrude takes a section without holes.`,
+          `extrude "${a.id}"`,
+          "cut the holes after the extrude",
+        );
+      let top: ResolvedSection | null = null;
+      let firstError: KernelError | null = null;
       try {
         top = resolveSection(
           {
@@ -331,36 +344,69 @@ export class Part {
           } as SectionSpec,
           sec.frame,
         );
+        // a ruled draft pairs each side with its offset; a changed count cannot be paired
+        if (top.loops[0].length !== sec.loops[0].length) top = null;
       } catch (e) {
-        throw new KernelError(
+        firstError = new KernelError(
           "extrude.draft",
           `Draft ${fmt(a.draft)} degrees over ${fmt(fwd)} m closes the outline of "${a.id}".`,
           (e as KernelError).place ?? "",
           "use a smaller draft or a shorter distance",
         );
       }
-      if (sec.loops.length > 1)
-        throw new KernelError(
-          "extrude.draft",
-          `A drafted extrude takes a section without holes.`,
-          `extrude "${a.id}"`,
-          "cut the holes after the extrude",
+      // our own offset with mitred corners keeps one side per side (traced loops with short
+      // sides and almost tangent joints, where the library's offset adds or drops sides)
+      const own = offsetPrimsMatched(sec.loops[0], shrink);
+      const tops: ResolvedSection[] = [];
+      if (top) tops.push(top);
+      if (own) tops.push({ frame: sec.frame, loops: [own] });
+      if (!tops.length)
+        throw (
+          firstError ??
+          new KernelError(
+            "extrude.draft",
+            `Draft ${fmt(a.draft)} degrees over ${fmt(fwd)} m removes a side of the outline of "${a.id}".`,
+            `extrude "${a.id}"`,
+            "use a smaller draft or a shorter distance, or merge the shortest sides",
+          )
         );
       return scope.run(() => {
         const w0 = cad.wire(edges3(sec.frame, sec.loops[0]));
-        const w1 = cad.wire(edges3(top.frame, top.loops[0], fwd));
-        const built = wrap(
-          () => cad.loft([w0, w1], true),
-          "extrude",
-          a.id,
-          "use a smaller draft",
-        );
+        let built: ReturnType<Cad["loft"]> | null = null;
+        let w1: ShapeRef | null = null;
+        let err: unknown = null;
+        let used: ResolvedSection | null = null;
+        for (const tp of tops) {
+          try {
+            w1 = cad.wire(edges3(tp.frame, tp.loops[0], fwd));
+            const b = wrap(
+              () => cad.loft([w0, w1!], true),
+              "extrude",
+              a.id,
+              "use a smaller draft",
+            );
+            if (cad.isValid(b.solid)) {
+              built = b;
+              used = tp;
+              break;
+            }
+            err = new KernelError(
+              "extrude.draft",
+              `Draft ${fmt(a.draft ?? 0)} degrees on "${a.id}" made an invalid solid.`,
+              `extrude "${a.id}"`,
+              "use a smaller draft",
+            );
+          } catch (e) {
+            err = e;
+          }
+        }
+        if (!built || !w1) throw err;
         const names = nameSides(
           cad,
           built,
           [
             { edges: cad.edges(w0), frame: sec.frame, loops: sec.loops },
-            { edges: cad.edges(w1), frame: top.frame, loops: top.loops },
+            { edges: cad.edges(w1), frame: used!.frame, loops: used!.loops },
           ],
           a.id,
         );
@@ -731,6 +777,91 @@ export class Part {
   cut(tool: Part): this {
     return this.combine("cut", tool);
   }
+  /**
+   * Weld toward a neighbour: every flat face of this part that faces a flat face of `other`
+   * (normals opposite within 10 degrees) across a gap of at most `max` metres, and overlaps it
+   * seen along the normal, is extended over the gap and `by` metres into `other`, only where
+   * the two faces overlap. The extensions join this part, their faces named `<id>:weld`.
+   * `other` is not changed. Returns one record per extended face (gap and reach in metres).
+   */
+  weldInto(
+    other: Part,
+    max: number,
+    by: number,
+    id: string,
+  ): { face: string; into: string; gap: number; by: number }[] {
+    const cad = this.cad;
+    const flat = (p: Part) =>
+      p.recs
+        .map((r) => ({ r, i: cad.faceInfo(r.face) }))
+        .filter((x) => x.r.name && x.i.surface === "PLANE");
+    const out: { face: string; into: string; gap: number; by: number }[] = [];
+    const tools: ShapeRef[] = [];
+    this.scope.run(() => {
+      const mine = flat(this);
+      const theirs = flat(other);
+      for (const a of mine)
+        for (const b of theirs) {
+          const na = a.i.normal;
+          if (dot(na, b.i.normal) > -0.985) continue;
+          const gap = dot(
+            [
+              b.i.point[0] - a.i.point[0],
+              b.i.point[1] - a.i.point[1],
+              b.i.point[2] - a.i.point[2],
+            ],
+            na,
+          );
+          if (gap < -1e-7 || gap > max + 1e-7) continue;
+          if (cad.distance(a.r.face, b.r.face) > max + 1e-6) continue;
+          const L = gap + by;
+          const A = cad.extrudeFace(a.r.face, [
+            na[0] * L,
+            na[1] * L,
+            na[2] * L,
+          ]).solid;
+          const nb = b.i.normal;
+          const B0 = cad.extrudeFace(b.r.face, [
+            nb[0] * (L + by),
+            nb[1] * (L + by),
+            nb[2] * (L + by),
+          ]).solid;
+          const B = cad.transform(B0, [
+            1,
+            0,
+            0,
+            -nb[0] * by,
+            0,
+            1,
+            0,
+            -nb[1] * by,
+            0,
+            0,
+            1,
+            -nb[2] * by,
+          ]).shape;
+          const C = cad.common(A, B).shape;
+          if (cad.volume(C) < 1e-13) continue;
+          tools.push(C);
+          const nm = (r: FaceRec) => `${r.name!.op}:${r.name!.role}`;
+          out.push({ face: nm(a.r), into: nm(b.r), gap, by });
+        }
+    });
+    for (const shape of tools) {
+      const scope = cad.scope();
+      const recs: FaceRec[] = scope.run(() =>
+        cad.faces(shape).map((face) => ({
+          face,
+          name: { op: id, role: "weld", via: "geometry" as const },
+          piece: 0,
+          pieces: 1,
+        })),
+      );
+      this.join(new Part(cad, id, scope, shape, recs));
+    }
+    return out;
+  }
+
   /** Join another part; both keep their names. */
   join(other: Part): this {
     return this.combine("join", other);
@@ -1598,26 +1729,39 @@ export class Part {
       const item = table.items[i];
       const edge = table.refs[i];
       let allows = Infinity;
+      let near: Vec3 | undefined;
       for (const fi of table.faceIdx[i]) {
         for (const other of this.cad.edges(this.recs[fi].face)) {
           if (this.cad.same(other, edge)) continue;
           const o = this.cad.edgeInfo(other);
+          // a neighbour that meets this edge at one of its ends (within the library's
+          // tolerance, which leaves ends up to a few micrometres apart) does not limit it
           if (
             [o.start, o.end].some(
               (p) =>
-                dist(p, item.start) < SAME_POINT ||
-                dist(p, item.end) < SAME_POINT,
+                dist(p, item.start) < END_POINT ||
+                dist(p, item.end) < END_POINT,
             )
           )
             continue;
           const gap = this.cad.distance(other, edge);
-          allows = Math.min(
-            allows,
-            selected.some((e) => this.cad.same(e, other)) ? gap / 2 : gap,
-          );
+          const v = selected.some((e) => this.cad.same(e, other))
+            ? gap / 2
+            : gap;
+          if (v < allows) {
+            allows = v;
+            near = o.mid;
+          }
         }
       }
-      return { edge: item.name, at: item.mid, length: item.length, allows };
+      const out: TooShort = {
+        edge: item.name,
+        at: item.mid,
+        length: item.length,
+        allows,
+      };
+      if (near) out.near = near;
+      return out;
     });
   }
 

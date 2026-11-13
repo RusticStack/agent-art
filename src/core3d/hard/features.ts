@@ -14,6 +14,7 @@ import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
 import { resolveSection } from "../kernel/exact/section.ts";
+import { offsetPrims } from "../kernel/exact/loop-clean.ts";
 import type { LoopSpec, Prim, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import {
@@ -116,6 +117,9 @@ const rad = (d: number) => (d * Math.PI) / 180;
 const deg = (r: number) => (r * 180) / Math.PI;
 const M = (v: Vec3): Vec3 => [-v[0], v[1], v[2]];
 const r5 = (v: number) => Number(v.toFixed(5));
+/** Metres with enough digits that a small number never prints as 0.000. */
+const fmtSmall = (v: number): string =>
+  v >= 0.001 ? fmtM(v) : String(Number(v.toPrecision(2)));
 
 function fail(
   code: KernelError["code"],
@@ -263,8 +267,21 @@ const world = (s: { o: Vec3; x: Vec3; y: Vec3 }, q: V2): Vec3 =>
   add(add(s.o, scale(s.x, q[0])), scale(s.y, q[1]));
 
 function loopOf(prims: Prim[], offset: number, flipV: boolean): LoopSpec {
-  const l = primsToLoop(transformPrims(prims, 0, false, flipV));
-  return offset ? { ...l, offset } : l;
+  const t = transformPrims(prims, 0, false, flipV);
+  if (!offset) return primsToLoop(t);
+  // straight outlines keep the library's offset (round corners outward, as before). Outlines
+  // with arcs (traced loops) use our own exact offset: the library's leaves near-tangent arcs
+  // as slivers or refuses an arc that shrinks past nothing; ours drops that arc and joins
+  // round. The library's when ours refuses, so its refusal names the place.
+  const lib = { ...primsToLoop(t), offset };
+  const loop = primsToLoop(t);
+  const arcs = loop.segments.some((s) => "through" in s);
+  if (!arcs) return lib;
+  try {
+    return primsToLoop(offsetPrims(t, offset, "round"));
+  } catch {
+    return lib;
+  }
 }
 
 /** A tool solid on a site: `dir` in (cut, from `start` above the face) or out (boss, from `start` below). */
@@ -669,7 +686,7 @@ export function applyFeature(
             "boolean.pieces",
             `${label} overlaps feature "${who.split(":")[0]}": its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
             `at ${fmtP(where)} m`,
-            `move it at least ${fmtM(worst)} m away, make it ${fmtM(worst)} m smaller, or say allow_overlap: true`,
+            `move it at least ${fmtSmall(worst + 1e-5)} m away, make it ${fmtSmall(2 * (worst + 1e-5))} m smaller, or say allow_overlap: true`,
           );
       }
     }
@@ -715,11 +732,18 @@ export function applyFeature(
       }
       const miss = sample(1).find((_, i) => !hs[i])!;
       const g = bounds2(poly).size;
+      // the search ends just under the size that fits; a margin keeps the advice strictly smaller
+      const k = Math.max(0, lo - 0.02);
+      const cw = Math.floor(g[0] * k * 1e5 - 1e-6) / 1e5;
+      const ch = Math.floor(g[1] * k * 1e5 - 1e-6) / 1e5;
+      // its centre is off the face (or no size fits round it): a size is no advice then
       fail(
         "section.zero",
         `${label}: the outline is larger than face "${spec.face}"${s.twin ? ` on its mirrored twin` : ""}: it reaches off the face near ${fmtP(world(s, miss))} m.`,
-        `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m`,
-        `make the outline at most ${fmtM(Math.floor(g[0] * lo * 1000 - 1e-6) / 1000)} x ${fmtM(Math.floor(g[1] * lo * 1000 - 1e-6) / 1000)} m, or move it inward`,
+        `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
+        cw > 0 && ch > 0
+          ? `make the outline at most ${fmtSmall(cw)} x ${fmtSmall(ch)} m, or move it inward`
+          : `its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
