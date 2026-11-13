@@ -776,8 +776,11 @@ export function formOpsFor(api) {
       };
       // overlay over a camera's image
       if (a.overlay) {
-        const ov = a.overlay === true ? {} : a.overlay, name = ov.cam ?? Object.keys(cams)[0];
+        const ov = a.overlay === true ? {} : a.overlay, name = (ov.ref !== undefined && cams[ov.ref] ? ov.ref : ov.cam) ?? Object.keys(cams)[0];
         const c = cams[name];
+        // Y2: overlay {ref:"<ref id>"} (or cam naming an orthographic ref) = the model over that reference
+        const oref = ov.ref ?? (!c && typeof ov.cam === 'string' && def?.refs?.[ov.cam] ? ov.cam : null);
+        if (oref !== null && !cams[oref]) return { ...reply, ...this.run('model_refs', { name: a.name, overlay: { ...ov, id: oref }, hide: a.hide, only: a.only }) };
         if (!c) throw new Error(`overlay needs cam: one of form.cameras (${Object.keys(cams).join(', ') || 'none: add cameras:{ref:{image, pos, look, fov} | {image, fit:{pairs}}}'})`);
         if (!c.spec.image) throw new Error(`overlay: camera "${name}" has no image`);
         const img = loadImage(this, c.spec.image);

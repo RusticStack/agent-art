@@ -302,7 +302,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'update', 'info', 'list', 'delete', 'preview', 'export', 'ctm', 'pose', 'animate', 'render', 'check', 'trim', 'skeleton', 'skin', 'weights', 'material', 'boolean', 'remesh', 'decimate', 'cluster_lod', 'visibility', 'kit', 'livery', 'generate', 'budget', 'walk_check', 'damage', 'fracture', 'unwrap', 'blueprint', 'build_layers', 'linework', 'compare', 'figure', 'build_place', 'form'] }, name: { type: 'string' }, blueprint: { type: 'object' },
+        action: { type: 'string', enum: ['create', 'update', 'info', 'list', 'delete', 'preview', 'export', 'ctm', 'pose', 'animate', 'render', 'check', 'trim', 'skeleton', 'skin', 'weights', 'material', 'boolean', 'remesh', 'decimate', 'cluster_lod', 'visibility', 'kit', 'livery', 'generate', 'budget', 'walk_check', 'damage', 'fracture', 'unwrap', 'blueprint', 'build_layers', 'linework', 'compare', 'figure', 'build_place', 'form', 'refs'] }, name: { type: 'string' }, blueprint: { type: 'object' },
         weapon: { type: ['object', 'boolean'] }, arms: { type: 'object' }, hold: { type: 'object', description: '{weapon|arms, carry?, attach?, clip?, both?, fix?}' }, carries: { type: 'array', items: { type: 'string' } },
         parts: { type: ['array', 'object'], items: MODEL_PART },
         add: { type: 'array', items: { type: 'object' } }, set: { type: 'object' }, remove: { type: 'array', items: { type: ['integer', 'string'] } },
@@ -310,7 +310,7 @@ export const TOOLS = [
         rig: { type: 'object' }, sockets: { type: 'object' }, poses: { type: 'object' }, clips: { type: ['object', 'array'], description: 'create / update: {<clip>: {keys, loop?, duration?}}; hold_check: clip names' },
         pose: { type: 'string' }, base: { type: 'string' }, clip: { type: 'string' }, keys: { type: ['array', 'null'] }, loop: { type: 'boolean' }, events: { type: 'array' }, duration: { type: 'number' }, ease: { enum: ['linear', 'smooth', 'step'] }, delete: { type: 'boolean' },
         canvas: { type: 'string' }, animation: { type: 'string' }, frames: { type: 'integer' }, fps: { type: 'number' }, view: { type: ['string', 'object'] }, camera: { type: ['string', 'object'] }, fov: { type: 'number' }, zoom: { type: 'number' },
-        angles: { type: 'array' }, sweep: { type: 'object' }, pivot: { type: 'array' }, light: { type: 'object' }, outline: { type: ['string', 'boolean'] },
+        angles: { type: 'array' }, sweep: { type: 'object' }, pivot: { type: 'array' }, light: { type: 'object' }, outline: { type: ['string', 'boolean', 'object'] },
         quantize: { type: ['boolean', 'object'] }, only: { type: 'array', items: { type: 'string' } }, hide: { type: 'array', items: { type: 'string' } },
         style: { enum: ['pixel', 'smooth'] }, texel_density: { type: 'number' },
         grid: { type: 'number' }, scale: { type: 'number', description: 'px per unit (32)' }, origin: { type: ['string', 'array'], description: 'auto (part coords)|bottom (props, ships)|center|pivot|[x,y,z]' }, notes: { type: 'string' }, overwrite: { type: 'boolean' },

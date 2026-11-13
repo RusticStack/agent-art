@@ -4,6 +4,7 @@
 // every hand-made part.
 import fs from 'node:fs';
 import path from 'node:path';
+import { expandOutlineFrom, sheetUnderlays } from './refops.js';
 import { encodePNG, decodePNG } from './png.js';
 import { bodyReview, sidesReview } from './model/bodyreview.js'; // Y1: loose touching parts, plate stack
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
@@ -256,7 +257,9 @@ function sheetReply(engine, name, bp, a) {
   const widthOf = (v) => (k ? Math.max(96, Math.round(ext(v) * k + 32)) : size);
   // O1: a figure's joint markers and bones are drawn over its views
   const ims = views.map((v) => (bp.figure ? drawFigureOverlay(sheetImage(N, v, { width: size, fit: figureViewPoints(bp, v), mats: { ...FIGURE_MATERIALS, ...(N.materials ?? {}) } }), bp, v) : sheetImage(N, v, { width: widthOf(v) })));
-  const info = views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m) }));
+  // Y2: each view's reference under its drawing (refs:false on the call leaves them out)
+  const under = bp.figure || a.refs === false ? [] : sheetUnderlays(engine, name, views, ims, modelTris(engine, name));
+  const info = views.map((v, i) => ({ view: v, paths: N.views[v].length, px_per_m: r4(ims[i].scale_px_per_m), ...(under.find((u) => u.view === v) ? { underlay: under.find((u) => u.view === v) } : {}) }));
   const pl = planSheets(bp, { width: size, views: a.views }); // P1: the plan and the wall elevations
   ims.push(...pl.images); info.push(...pl.info);
   // DS1: rooms are also drawn from inside: the plan with each item as built, a wall elevation per room, the seat eyes
@@ -264,7 +267,7 @@ function sheetReply(engine, name, bp, a) {
   if (!ims.length) return { sheet: [] };
   const g = grid(ims), png = encodePNG(g.width, g.height, g.data);
   const file = sheetFile(engine, a, png); // X2: sheet:{path} writes the file on this route too
-  return { image: png, sheet: info, ...(file ? { sheet_file: file } : {}) };
+  return { image: png, sheet: info, ...(under.length ? { refs_used: under.filter((u) => !u.error).map((u) => u.ref) } : {}), ...(file ? { sheet_file: file } : {}) };
 }
 /** X2: sheet view cameras given as {fit:"<form camera id>"} -> the fitted camera object (up, offset and size kept). */
 function withFitCams(engine, name, bp) {
@@ -353,3 +356,11 @@ function buildStep(bp, name) {
   if (hull.length) return `create {name:"${name}", style:"smooth", overwrite:true, parts:[{type:"build_hull", id:"${hull[0]}", path:${hull.length > 1 ? JSON.stringify(hull.slice(0, 6)) : `"${hull[0]}"`}, layers:true}]} builds the mass${hull.length > 1 ? 'es' : ''} drawn in the top and side views (${hull.slice(0, 6).join(', ')}) and lays the other paths on the skin; then compare {name:"${name}"}. Plate-only parts: build_layers {name:"${name}", view:"side"}`;
   return `build_layers {name:"${name}", view:"side"} builds plates (a build_hull part builds volumes from the top + side paths); linework {name} adds the line paths`;
 }
+
+// Y2: blueprint paths with outline_from:"<ref id>" take their points (and holes) from that reference's silhouette
+const blueprint0 = BLUEPRINT_OPS.model_blueprint;
+BLUEPRINT_OPS.model_blueprint = function model_blueprint(a) {
+  const notes = a && a.name ? [...(a.blueprint && typeof a.blueprint === 'object' ? expandOutlineFrom(this, a.name, a.blueprint) : []), ...(a.patch && typeof a.patch === 'object' ? expandOutlineFrom(this, a.name, a.patch) : [])] : [];
+  const r = blueprint0.call(this, a);
+  return notes.length && r && typeof r === 'object' ? { ...r, outline_from: notes } : r;
+};
