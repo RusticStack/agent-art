@@ -1,0 +1,1235 @@
+// Features on any face of an exact part, along that face's normal: pocket, step, slot,
+// through-opening, boss, recessed panel, raised plate with a gap, framed opening. One recipe
+// step per feature (plain JSON, metres). The feature is positioned on its host face by the
+// placement relations (`centred_on`, `inset_from`, `gap_to`, `along`, `aligned_to`), follows
+// the face's normal at its centre (flat, raked or curved faces alike), is checked before it is
+// cut, mirrored across X = 0 by default when it is off that plane, and names its own faces:
+//   <id>:floor, <id>:wall.<n> (cut walls), <id>:top (raised top), <id>:rim (a frame's top),
+//   <id>:rim.out.<n> / rim.in.<n> (a frame's outer and inner slopes), <id>:panel.<n> (a
+//   recessed panel's sides), <id>:plate.<n> (a raised plate's sides);
+// a mirrored pair ends each role with .left (on +X) or .right (on -X).
+
+import type { Cad, ShapeRef } from "../backends/cad.ts";
+import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
+import { KernelError } from "../kernel/exact/errors.ts";
+import { Part } from "../kernel/exact/part.ts";
+import { resolveSection } from "../kernel/exact/section.ts";
+import type { LoopSpec, Prim, V2 } from "../kernel/exact/section.ts";
+import type { RegionMesh } from "../kernel/mesh/types.ts";
+import {
+  Geometry,
+  add,
+  cross,
+  describeDirection,
+  dot,
+  fmtM,
+  fmtP,
+  nearestNames,
+  partMesh,
+  place,
+  scale,
+  sub,
+  unit,
+} from "../place/index.ts";
+import type { FaceInfo, Relation, Vec3 } from "../place/index.ts";
+import {
+  bounds2,
+  insetOutline,
+  edgeDistance,
+  insidePoly,
+  largestShrink,
+  outlinePoints,
+  outlinePrims,
+  primsToLoop,
+  transformPrims,
+} from "./features-outline.ts";
+import type { OutlineSpec } from "./features-outline.ts";
+
+export type { OutlineSpec };
+
+export const FEATURE_KINDS = [
+  "pocket",
+  "step",
+  "slot",
+  "opening",
+  "boss",
+  "panel",
+  "plate",
+  "framed",
+] as const;
+export type FeatureKind = (typeof FEATURE_KINDS)[number];
+
+/** The params of one feature step. Metres and degrees. */
+export interface FeatureSpec {
+  /** Host face, by name (`body:side.3`, or an earlier feature's `p1:floor`). */
+  face: string;
+  outline?: OutlineSpec;
+  /** Into the face: metres, "through", or up to another face. */
+  depth?: number | "through" | { up_to: string };
+  /** Out of the face (boss, plate). */
+  height?: number;
+  /** Wall slope from the normal, degrees: a pocket narrows going in, a boss going out. */
+  slope?: number;
+  /** Corner radius for rect, polygon and drawn loops (straight corners). */
+  corner?: number;
+  /** Position on the face by placement relations; default centred on the face. */
+  at?: Relation[];
+  /** Turn on the face, degrees, anticlockwise seen from outside. */
+  turn?: number;
+  /** "x" (default): mirrored across X = 0 when off it; "none": no twin. */
+  symmetry?: "x" | "none";
+  one_side?: boolean;
+  /** On a curved face: "flat" floor (default) or "follow" (constant depth under the face). */
+  floor?: "flat" | "follow";
+  /** Plate: gap round it; panel: gap between panel and walls. */
+  gap?: number;
+  /** Plate: groove depth (default the gap). */
+  groove?: number;
+  /** Panel: how far the panel's top sits under the face (default half the depth). */
+  inset?: number;
+  /** Framed opening: the frame. */
+  rim?: {
+    width: number;
+    height: number;
+    /** How far the inner slope runs under the face (default 0). */
+    depth?: number;
+    slope_out?: number;
+    slope_in?: number;
+  };
+  /** Step: the host face's edge it runs along, and its width in from that edge. */
+  edge?: string;
+  width?: number;
+  /** Skip the overlap check. */
+  allow_overlap?: boolean;
+}
+
+export class FeatureError extends KernelError {}
+
+const FRONT = {
+  origin: [0, 0, 0] as Vec3,
+  xDir: [1, 0, 0] as Vec3,
+  normal: [0, 0, 1] as Vec3,
+};
+const EPS = 1e-4; // metres a tool starts outside or inside the face
+const TOL = 1e-5;
+const rad = (d: number) => (d * Math.PI) / 180;
+const deg = (r: number) => (r * 180) / Math.PI;
+const M = (v: Vec3): Vec3 => [-v[0], v[1], v[2]];
+const r5 = (v: number) => Number(v.toFixed(5));
+
+function fail(
+  code: KernelError["code"],
+  cause: string,
+  where: string,
+  retry: string,
+): never {
+  throw new FeatureError(code, cause, where, retry);
+}
+
+// ---------- the mesh the checks read ----------
+
+interface Hit {
+  t: number;
+  tri: number;
+  region: number;
+}
+
+class Hull {
+  readonly m: RegionMesh;
+  readonly diag: number;
+  constructor(m: RegionMesh) {
+    this.m = m;
+    const p = m.positions;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i++) {
+      lo[i % 3] = Math.min(lo[i % 3]!, p[i]!);
+      hi[i % 3] = Math.max(hi[i % 3]!, p[i]!);
+    }
+    this.diag = Math.hypot(hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!);
+  }
+  pt(v: number): Vec3 {
+    const p = this.m.positions;
+    return [p[v * 3]!, p[v * 3 + 1]!, p[v * 3 + 2]!];
+  }
+  tri(t: number): [Vec3, Vec3, Vec3] {
+    const T = this.m.triangles;
+    return [this.pt(T[t * 3]!), this.pt(T[t * 3 + 1]!), this.pt(T[t * 3 + 2]!)];
+  }
+  /** Regions carrying this name, or its pieces `#k`. */
+  regionsOf(name: string): Set<number> {
+    const out = new Set<number>();
+    this.m.regions.forEach((r, i) => {
+      if (r.name === name || r.name.replace(/#\d+$/, "") === name) out.add(i);
+    });
+    return out;
+  }
+  /** Every crossing of the ray o + t d (t > 0), nearest first. */
+  ray(o: Vec3, d: Vec3, only: Set<number> | null): Hit[] {
+    const hits: Hit[] = [];
+    const T = this.m.triangles.length / 3;
+    const E = this.edges();
+    const [dx, dy, dz] = d;
+    for (let t = 0; t < T; t++) {
+      const reg = this.m.region[t]!;
+      if (only && !only.has(reg)) continue;
+      const i = t * 9;
+      const ax = E[i]!,
+        ay = E[i + 1]!,
+        az = E[i + 2]!;
+      const e1x = E[i + 3]!,
+        e1y = E[i + 4]!,
+        e1z = E[i + 5]!;
+      const e2x = E[i + 6]!,
+        e2y = E[i + 7]!,
+        e2z = E[i + 8]!;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-18) continue;
+      const sx = o[0] - ax,
+        sy = o[1] - ay,
+        sz = o[2] - az;
+      const u = (sx * px + sy * py + sz * pz) / det;
+      if (u < -1e-9 || u > 1 + 1e-9) continue;
+      const qx = sy * e1z - sz * e1y;
+      const qy = sz * e1x - sx * e1z;
+      const qz = sx * e1y - sy * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) / det;
+      if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+      const k = (e2x * qx + e2y * qy + e2z * qz) / det;
+      if (k > 1e-9) hits.push({ t: k, tri: t, region: reg });
+    }
+    return hits.sort((x, y) => x.t - y.t);
+  }
+  private edgeCache: Float64Array | null = null;
+  /** Per triangle: corner a, then b - a, then c - a. */
+  private edges(): Float64Array {
+    if (this.edgeCache) return this.edgeCache;
+    const T = this.m.triangles.length / 3;
+    const E = new Float64Array(T * 9);
+    for (let t = 0; t < T; t++) {
+      const [a, b, c] = this.tri(t);
+      E.set([...a, ...sub(b, a), ...sub(c, a)], t * 9);
+    }
+    this.edgeCache = E;
+    return E;
+  }
+  normal(t: number): Vec3 {
+    const [a, b, c] = this.tri(t);
+    return unit(cross(sub(b, a), sub(c, a)));
+  }
+  /** Area-weighted normal of the region's triangles within `r` of `p`. */
+  normalNear(p: Vec3, only: Set<number>, r: number, fallback: Vec3): Vec3 {
+    let n: Vec3 = [0, 0, 0];
+    const T = this.m.triangles.length / 3;
+    for (let t = 0; t < T; t++) {
+      if (!only.has(this.m.region[t]!)) continue;
+      const [a, b, c] = this.tri(t);
+      const ctr = scale(add(add(a, b), c), 1 / 3);
+      if (Math.hypot(...sub(ctr, p)) > r) continue;
+      n = add(n, cross(sub(b, a), sub(c, a)));
+    }
+    return Math.hypot(...n) > 0 ? unit(n) : fallback;
+  }
+}
+
+// ---------- renaming the tool's faces (see "Needed from others" in the P2.2 note) ----------
+
+interface Named {
+  op: string;
+  role: string;
+  via: string;
+}
+function renameFaces(p: Part, fn: (n: Named) => Named | null): void {
+  const any = p as unknown as {
+    recs: { name: Named | null }[];
+    faceCache: unknown;
+    edgeCache: unknown;
+    assignPieces: () => void;
+  };
+  for (const r of any.recs) {
+    if (!r.name) continue;
+    const n = fn(r.name);
+    if (n) r.name = n;
+  }
+  any.faceCache = null;
+  any.edgeCache = null;
+  any.assignPieces();
+}
+
+/** The library face behind a face name (`op:role` or `op:role#k`), or null. */
+function exactFace(p: Part, name: string): ShapeRef | null {
+  const any = p as unknown as {
+    recs: {
+      face: ShapeRef;
+      name: Named | null;
+      piece: number;
+      pieces: number;
+    }[];
+  };
+  for (const r of any.recs) {
+    if (!r.name) continue;
+    const base = `${r.name.op}:${r.name.role}`;
+    if ((r.pieces > 1 ? `${base}#${r.piece}` : base) === name) return r.face;
+  }
+  return null;
+}
+
+// ---------- one placed copy of a feature ----------
+
+interface Site {
+  /** Origin on the face, normal out of the solid, across (outline u), up (outline v). */
+  o: Vec3;
+  n: Vec3;
+  x: Vec3;
+  y: Vec3;
+  /** Outline in this site's u, v (mirrored on a twin). */
+  prims: Prim[];
+  sfx: string;
+  twin: boolean;
+  /** Highest and lowest face point under the outline along n (metres from o). */
+  lift: number;
+  sink: number;
+  /** Solid under the outline to the far side (smallest), and largest. */
+  thick: number;
+  thickMax: number;
+  /** Smallest distance from the face itself to the far side. */
+  under: number;
+  /** Per sample: face height over the origin's plane and distance to the far side. */
+  col: { h: number; far: number }[];
+}
+
+const world = (s: { o: Vec3; x: Vec3; y: Vec3 }, q: V2): Vec3 =>
+  add(add(s.o, scale(s.x, q[0])), scale(s.y, q[1]));
+
+function loopOf(prims: Prim[], offset: number, flipV: boolean): LoopSpec {
+  const l = primsToLoop(transformPrims(prims, 0, false, flipV));
+  return offset ? { ...l, offset } : l;
+}
+
+/** A tool solid on a site: `dir` in (cut, from `start` above the face) or out (boss, from `start` below). */
+function tool(
+  cad: Cad,
+  id: string,
+  s: Site,
+  a: {
+    inward: boolean;
+    start: number;
+    length: number;
+    offset?: number;
+    slope?: number;
+    roles: (role: string) => string;
+  },
+): Part {
+  const slope = a.slope ?? 0;
+  const t = Math.tan(rad(slope));
+  const n = a.inward ? scale(s.n, -1) : s.n;
+  const origin = a.inward
+    ? add(s.o, scale(s.n, a.start))
+    : add(s.o, scale(s.n, -a.start));
+  const loop = loopOf(
+    s.prims,
+    (a.offset ?? 0) + (slope ? a.start * t : 0),
+    a.inward,
+  );
+  const part = Part.extrude(cad, {
+    id,
+    section: { ...loop, frame: { origin, normal: n, xDir: s.x } },
+    distance: a.length,
+    ...(slope ? { draft: slope } : {}),
+  });
+  renameFaces(part, (nm) =>
+    nm.op === id ? { ...nm, role: a.roles(nm.role) + s.sfx } : null,
+  );
+  return part;
+}
+
+const sideTo =
+  (prefix: string, capEnd: string, capStart: string) => (role: string) =>
+    role.startsWith("side.")
+      ? `${prefix}.${role.slice(5)}`
+      : role === "cap.end"
+        ? capEnd
+        : role === "cap.start"
+          ? capStart
+          : role;
+
+/** A site turned so its normal is square to the plane X = 0: a bore through both twins stays symmetric. */
+function acrossSite(s: Site): Site {
+  const n: Vec3 = [Math.sign(s.n[0]) || 1, 0, 0];
+  const x = unit(sub(s.x, scale(n, dot(s.x, n))));
+  return { ...s, n, x, y: cross(n, x), sfx: "" };
+}
+
+// ---------- the feature ----------
+
+export interface FeatureResult {
+  /** The one-line reply. */
+  text: string;
+  /** Names the feature made. */
+  names: string[];
+}
+
+const replies = new WeakMap<Part, string>();
+/** The reply of the feature step that made this part. */
+export const featureReply = (p: Part): string | undefined => replies.get(p);
+
+/**
+ * Applies one feature to `body` (changed in place). Throws a FeatureError (or a kernel or
+ * placement error) with the number that would work.
+ */
+export function applyFeature(
+  cad: Cad,
+  body: Part,
+  id: string,
+  kind: FeatureKind,
+  spec: FeatureSpec,
+): FeatureResult {
+  if (!FEATURE_KINDS.includes(kind))
+    fail(
+      "library",
+      `Unknown feature kind "${kind}".`,
+      "",
+      `use one of ${FEATURE_KINDS.join(", ")}`,
+    );
+  const label = `${kind} "${id}"`;
+  if (!spec || typeof spec.face !== "string")
+    fail(
+      "query.name",
+      `${label}: no host face.`,
+      "",
+      'give face: "<face name>", for example "body:side.3"',
+    );
+  const mesh = partMesh(cad, body);
+  const geo = new Geometry(mesh);
+  const hull = new Hull(mesh);
+  if (!geo.hasFace(spec.face))
+    fail(
+      "query.name",
+      `${label}: no face is named "${spec.face}".`,
+      `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}`,
+      "use one of those names",
+    );
+  const host: FaceInfo = geo.face(spec.face, label);
+  const hostSet = hull.regionsOf(spec.face);
+  const BIG = hull.diag * 2 + 1;
+  const slope = spec.slope ?? 0;
+  const follow = !host.planar && spec.floor === "follow";
+  if (!(slope >= 0 && slope < 80))
+    fail(
+      "extrude.draft",
+      `${label}: slope ${slope} deg is outside 0 to 80.`,
+      "",
+      "give slope in degrees, 0 for straight walls",
+    );
+
+  // ----- outline and its place on the face -----
+  let prims: Prim[];
+  let o0: Vec3;
+  let ax: Vec3;
+  let stepped = false;
+  let shapeOf: ((o: OutlineSpec, corner: number) => Prim[]) | null = null;
+  if (kind === "step") {
+    if (typeof spec.edge !== "string" || !(spec.width! > 0))
+      fail(
+        "query.name",
+        `${label}: a step needs edge and width.`,
+        "",
+        'give edge: "<face>|<face>" (an edge of the host face) and width: 0.01',
+      );
+    const e = geo.edge(spec.edge, label);
+    if (
+      !e.faces.some(
+        (f) => f.replace(/#\d+$/, "") === host.name.replace(/#\d+$/, ""),
+      )
+    )
+      fail(
+        "query.name",
+        `${label}: edge "${spec.edge}" is not on face "${spec.face}".`,
+        `its faces: ${e.faces.join(", ")}`,
+        `name an edge of ${spec.face}`,
+      );
+    const mid = e.at(e.length / 2).point;
+    const d = unit(
+      sub(e.direction, scale(host.normal, dot(e.direction, host.normal))),
+    );
+    const toC = sub(host.frame.origin, mid);
+    let inw = sub(toC, scale(d, dot(toC, d)));
+    inw = unit(sub(inw, scale(host.normal, dot(inw, host.normal))));
+    const w = spec.width!;
+    const margin = Math.max(0.002, w);
+    const endMargin = 5e-4;
+    // the origin sits in the middle of the step's width on the face
+    o0 = add(mid, scale(inw, w / 2));
+    ax = d;
+    // u along the edge, v from outside (-) to inside (+)
+    const vIn = dot(cross(host.normal, d), inw) > 0 ? 1 : -1;
+    const L = e.length + 2 * endMargin;
+    const v0 = -w / 2 - margin;
+    const v1 = w / 2;
+    prims = outlinePrims({
+      loop: {
+        start: [-L / 2, v0],
+        segments: [
+          { to: [L / 2, v0] },
+          { to: [L / 2, v1] },
+          { to: [-L / 2, v1] },
+        ],
+        close: true,
+      },
+    });
+    if (vIn < 0) prims = transformPrims(prims, 0, false, true);
+    stepped = true;
+  } else {
+    let ol = spec.outline;
+    if (kind === "slot" && ol && !("slot" in ol))
+      fail(
+        "section.zero",
+        `${label}: a slot takes outline {slot: [length, width]}.`,
+        "",
+        "use kind pocket for other outlines",
+      );
+    if (!ol)
+      fail(
+        "section.zero",
+        `${label}: no outline.`,
+        "",
+        "give outline: {rect: [0.03, 0.02]} (or rounded, circle, slot, polygon, loop)",
+      );
+    prims = transformPrims(
+      outlinePrims(ol!, spec.corner ?? 0),
+      spec.turn ?? 0,
+      false,
+      false,
+    );
+    const b = bounds2(outlinePoints(prims));
+    const c: V2 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2];
+    shapeOf = (o, corner) =>
+      shiftPrims(
+        transformPrims(outlinePrims(o, corner), spec.turn ?? 0, false, false),
+        c,
+      );
+    prims = shiftPrims(prims, c);
+    const rels = (spec.at ?? []).filter(
+      (r) =>
+        r.rel !== "proud_of" && r.rel !== "flush_with" && r.rel !== "seated_in",
+    );
+    const placed = place(geo, {
+      name: id,
+      size: [Math.max(b.size[0], 1e-5), Math.max(b.size[1], 1e-5), 1e-4],
+      relations: [
+        { rel: "proud_of", face: spec.face },
+        ...(rels.length
+          ? rels
+          : [{ rel: "centred_on", face: spec.face } as Relation]),
+      ],
+      symmetry: "none",
+    }).parts[0]!;
+    o0 = placed.centre;
+    ax = placed.axes[0];
+  }
+
+  // ----- onto the face: point and normal there -----
+  const hitAt = (p: Vec3, n: Vec3, only: Set<number> | null) =>
+    hull.ray(add(p, scale(n, BIG)), scale(n, -1), only)[0];
+  const h0 = hitAt(o0, host.normal, hostSet);
+  if (!h0)
+    fail(
+      "section.plane",
+      `${label}: its centre ${fmtP(o0)} m is not on face "${spec.face}".`,
+      `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
+      "change the position relations so the centre lies on the face",
+    );
+  const pm = add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
+  // the mesh lies within its tolerance of the face: step onto the exact surface, take its normal
+  const exact = exactFace(body, mesh.regions[h0!.region]!.name);
+  let p0 = pm;
+  let nx: Vec3 | null = null;
+  if (exact) {
+    const dd = cad.distanceToPoint(exact, pm);
+    if (dd > 1e-12) {
+      const pOut = add(pm, scale(host.normal, dd));
+      const pIn = add(pm, scale(host.normal, -dd));
+      p0 =
+        cad.distanceToPoint(exact, pOut) < cad.distanceToPoint(exact, pIn)
+          ? pOut
+          : pIn;
+    }
+    nx = unit(cad.normalAt(exact, p0));
+  }
+  const sz = bounds2(outlinePoints(prims)).size;
+  const n0 = host.planar
+    ? host.normal
+    : (nx ??
+      hull.normalNear(
+        p0,
+        hostSet,
+        Math.max(1e-3, 0.1 * Math.min(sz[0], sz[1])),
+        host.normal,
+      ));
+  const x0 = unit(sub(ax, scale(n0, dot(ax, n0))));
+  const y0 = cross(n0, x0);
+
+  // ----- the sites: this one and its mirrored twin -----
+  const mirror =
+    (spec.symmetry ?? "x") === "x" && !spec.one_side && Math.abs(p0[0]) > 1e-6;
+  const sites: Omit<
+    Site,
+    "lift" | "sink" | "thick" | "thickMax" | "under" | "col"
+  >[] = [{ o: p0, n: n0, x: x0, y: y0, prims, sfx: "", twin: false }];
+  if (mirror) {
+    const own = p0[0] > 0 ? ".left" : ".right";
+    sites[0]!.sfx = own;
+    sites.push({
+      o: M(p0),
+      n: M(n0),
+      x: scale(M(x0), -1),
+      y: M(y0),
+      prims: transformPrims(prims, 0, true, false),
+      sfx: own === ".left" ? ".right" : ".left",
+      twin: true,
+    });
+  }
+
+  // ----- sizes of this kind -----
+  const grow =
+    kind === "plate"
+      ? (spec.gap ?? 0)
+      : kind === "framed"
+        ? (spec.rim?.width ?? 0)
+        : 0;
+  const raised = kind === "boss" || kind === "plate" || kind === "framed";
+  if ((kind === "boss" || kind === "plate") && !(spec.height! > 0))
+    fail(
+      "extrude.zero",
+      `${label}: no height.`,
+      "",
+      `give height: 0.005 (metres out of the face)`,
+    );
+  if (kind === "plate" && !(spec.gap! > 0))
+    fail(
+      "extrude.zero",
+      `${label}: a raised plate needs gap (metres round it).`,
+      "",
+      "give gap: 0.001",
+    );
+  if (
+    kind === "framed" &&
+    !(spec.rim && spec.rim.width > 0 && spec.rim.height >= 0)
+  )
+    fail(
+      "extrude.zero",
+      `${label}: a framed opening needs rim {width, height}.`,
+      "",
+      "give rim: {width: 0.004, height: 0.002, slope_out: 30, slope_in: 30}",
+    );
+  const depthSpec =
+    spec.depth ??
+    (kind === "opening" || kind === "framed"
+      ? "through"
+      : kind === "plate"
+        ? (spec.groove ?? spec.gap)
+        : undefined);
+  if (kind === "opening" && depthSpec !== "through")
+    fail(
+      "extrude.zero",
+      `${label}: a through-opening goes through.`,
+      "",
+      "leave depth out, or use kind pocket for a blind hole",
+    );
+  const cuts = kind !== "boss";
+  if (cuts && depthSpec === undefined)
+    fail(
+      "extrude.zero",
+      `${label}: no depth.`,
+      "",
+      'give depth: 0.005, "through", or {up_to: "<face>"}',
+    );
+
+  if (kind === "framed") {
+    const rim = spec.rim!;
+    const rh = rim.height;
+    const si = rim.slope_in ?? 0;
+    const run = rh + (rim.depth ?? 0);
+    const t = run * Math.tan(rad(si));
+    const room = rim.width - rh * Math.tan(rad(rim.slope_out ?? 0));
+    if (t >= room - TOL)
+      fail(
+        "extrude.draft",
+        `${label}: the inner slope ${si} deg over ${fmtM(run)} m is wider than the rim's top (${fmtM(t)} m against ${fmtM(room)} m).`,
+        `rim width ${fmtM(rim.width)} m, height ${fmtM(rh)} m, slope_out ${rim.slope_out ?? 0} deg`,
+        `give slope_in at most ${deg(Math.atan((Math.max(room, 0) * 0.9) / run)).toFixed(1)}, or a wider rim`,
+      );
+  }
+  // ----- overlap with earlier features -----
+  if (!spec.allow_overlap) {
+    const reach = raised ? (spec.height ?? spec.rim?.height ?? 0) : 0;
+    const dEff = cuts ? (typeof depthSpec === "number" ? depthSpec : BIG) : 0;
+    const roleRe = /^(floor|wall\.|top|rim|panel\.|plate\.)/;
+    const others = mesh.regions
+      .map((r, i) => ({ r, i }))
+      .filter(
+        ({ r }) =>
+          r.op !== id && roleRe.test(r.name.slice(r.name.indexOf(":") + 1)),
+      );
+    if (others.length) {
+      const set = new Set(others.map((o) => o.i));
+      for (const s of sites) {
+        const outer = grow
+          ? outlinePoints(
+              resolveSection({
+                ...primsToLoop(s.prims),
+                offset: grow,
+                frame: FRONT,
+              }).loops[0]!,
+            )
+          : outlinePoints(s.prims);
+        let worst = 0;
+        let who = "";
+        let where: Vec3 = [0, 0, 0];
+        const T = mesh.triangles.length / 3;
+        for (let t = 0; t < T; t++) {
+          if (!set.has(mesh.region[t]!)) continue;
+          // corners, edge middles and the centre of each triangle (corners alone can sit on the outline)
+          const [ta, tb, tc] = hull.tri(t);
+          const mid = (a: Vec3, b: Vec3) => scale(add(a, b), 0.5);
+          for (const p of [
+            ta,
+            tb,
+            tc,
+            mid(ta, tb),
+            mid(tb, tc),
+            mid(tc, ta),
+            scale(add(add(ta, tb), tc), 1 / 3),
+          ]) {
+            const d = sub(p, s.o);
+            const w = dot(d, s.n);
+            if (Math.abs(w) < TOL || w < -dEff - TOL || w > reach + TOL)
+              continue;
+            const q: V2 = [dot(d, s.x), dot(d, s.y)];
+            if (!insidePoly(outer, q)) continue;
+            const e = edgeDistance(outer, q);
+            if (e > TOL && e > worst) {
+              worst = e;
+              who = mesh.regions[mesh.region[t]!]!.name;
+              where = p;
+            }
+          }
+        }
+        if (worst > 0)
+          fail(
+            "boolean.pieces",
+            `${label} overlaps feature "${who.split(":")[0]}": its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
+            `at ${fmtP(where)} m`,
+            `move it at least ${fmtM(worst)} m away, make it ${fmtM(worst)} m smaller, or say allow_overlap: true`,
+          );
+      }
+    }
+  }
+
+  // ----- per site: face heights under the outline and the solid behind it -----
+  const ready: Site[] = [];
+  for (const s of sites) {
+    const poly = outlinePoints(
+      grow
+        ? resolveSection({
+            ...primsToLoop(s.prims),
+            offset: grow,
+            frame: FRONT,
+          }).loops[0]!
+        : s.prims,
+    );
+    const sample = (k: number) => [
+      [0, 0] as V2,
+      ...poly.map((q) => [q[0] * k, q[1] * k] as V2),
+    ];
+    // a twin reads the face under its own centre (the mirrored host)
+    const tw = s.twin ? hitAt(s.o, s.n, null) : undefined;
+    const only = s.twin
+      ? tw
+        ? hull.regionsOf(mesh.regions[tw.region]!.name)
+        : null
+      : hostSet;
+    const heights = (k: number) =>
+      sample(k).map((q) => {
+        const w = world(s, q);
+        const h = hitAt(w, s.n, only);
+        return h ? { q, w, h: BIG - h.t } : null;
+      });
+    let hs = heights(1);
+    if (!stepped && hs.some((h) => !h)) {
+      let lo = 0;
+      let hi = 1;
+      for (let i = 0; i < 14; i++) {
+        const m = (lo + hi) / 2;
+        if (heights(m).every(Boolean)) lo = m;
+        else hi = m;
+      }
+      const miss = sample(1).find((_, i) => !hs[i])!;
+      const g = bounds2(poly).size;
+      fail(
+        "section.zero",
+        `${label}: the outline is larger than face "${spec.face}"${s.twin ? ` on its mirrored twin` : ""}: it reaches off the face near ${fmtP(world(s, miss))} m.`,
+        `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m`,
+        `make the outline at most ${fmtM(Math.floor(g[0] * lo * 1000 - 1e-6) / 1000)} x ${fmtM(Math.floor(g[1] * lo * 1000 - 1e-6) / 1000)} m, or move it inward`,
+      );
+    }
+    const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
+    if (stepped)
+      hs = hs.map(
+        (h, i) => h ?? { q: sample(1)[i]!, w: world(s, sample(1)[i]!), h: 0 },
+      );
+    const H = (hs as { q: V2; w: Vec3; h: number }[]).map((h) => h.h);
+    // the mesh lies up to 0.2 mm off a curved face: margins cover it
+    const margin = host.planar ? EPS : EPS + 3e-4;
+    const lift = Math.max(0, ...H) + margin;
+    let sink = Math.max(0, ...H.map((v) => -v)) + margin;
+    // a sloped raised tool is wider at its foot: the face under the foot may fall further away
+    const footSlope =
+      kind === "boss"
+        ? slope
+        : kind === "framed"
+          ? (spec.rim?.slope_out ?? 0)
+          : 0;
+    for (let pass = 0; pass < 2 && footSlope > 0; pass++) {
+      const extra = sink * Math.tan(rad(footSlope)) + EPS;
+      const foot = outlinePoints(
+        resolveSection({
+          ...primsToLoop(s.prims),
+          offset: grow + extra,
+          frame: FRONT,
+        }).loops[0]!,
+      );
+      for (const q of foot) {
+        const h = hitAt(world(s, q), s.n, null);
+        if (h) sink = Math.max(sink, -(BIG - h.t) + margin);
+      }
+    }
+    let thick = Infinity;
+    let thickMax = 0;
+    let under = Infinity;
+    const col: { h: number; far: number }[] = [];
+    for (const h of onFace) {
+      const at = add(h.w, scale(s.n, h.h - 1e-7));
+      const far = hull.ray(at, scale(s.n, -1), null).find((x) => x.t > 1e-6);
+      const v = far ? far.t - h.h : Infinity;
+      if (far) {
+        col.push({ h: h.h, far: far.t });
+        thick = Math.min(thick, v);
+        thickMax = Math.max(thickMax, v);
+        under = Math.min(under, far.t);
+      }
+    }
+    ready.push({ ...s, lift, sink, thick, thickMax, under, col });
+  }
+  const first = ready[0]!;
+
+  // ----- depth -----
+  let depth = 0;
+  let through = false;
+  if (cuts) {
+    if (depthSpec === "through") {
+      through = true;
+      depth = first.thickMax;
+    } else if (
+      typeof depthSpec === "object" &&
+      depthSpec &&
+      "up_to" in depthSpec
+    ) {
+      const set = hull.regionsOf(depthSpec.up_to);
+      if (!set.size)
+        fail(
+          "query.name",
+          `${label}: depth up_to "${depthSpec.up_to}": no such face.`,
+          `nearest faces: ${nearestNames(depthSpec.up_to, geo.faceNames()).join(", ")}`,
+          "use one of those names",
+        );
+      const h = hull.ray(
+        add(first.o, scale(first.n, 1e-7)),
+        scale(first.n, -1),
+        set,
+      )[0];
+      if (!h)
+        fail(
+          "query.name",
+          `${label}: face "${depthSpec.up_to}" is not under the feature along its normal.`,
+          `centre ${fmtP(first.o)} m, normal ${describeDirection(first.n)}`,
+          "name a face behind the host face",
+        );
+      depth = h!.t;
+    } else if (typeof depthSpec === "number" && depthSpec > 0)
+      depth = depthSpec;
+    else
+      fail(
+        "extrude.zero",
+        `${label}: depth ${JSON.stringify(depthSpec)} is not a positive number.`,
+        "",
+        'give depth: 0.005, "through", or {up_to: "<face>"}',
+      );
+    // a flat floor only thins the solid where the face lies above it
+    for (const s of ready) {
+      const inSolid = s.col.filter((c) => c.h > -depth + 1e-9);
+      if (inSolid.length)
+        s.thick = Math.min(...inSolid.map((c) => c.far - c.h));
+    }
+    if (!through)
+      for (const s of ready)
+        if (depth >= (follow ? s.under : s.thick) - TOL)
+          fail(
+            "boolean.pieces",
+            `${label}: depth ${fmtM(depth)} m goes through the far side; the solid under it is ${fmtM(follow ? s.under : s.thick)} m.`,
+            `on ${spec.face} at ${fmtP(s.o)} m`,
+            `give depth at most ${fmtM(Math.max(0, (follow ? s.under : s.thick) - 0.0005))} (leaves 0.5 mm), or depth: "through"`,
+          );
+  }
+
+  // ----- slope that closes the floor -----
+  const loop0 = primsToLoop(first.prims);
+  const span = Math.max(...bounds2(outlinePoints(first.prims)).size);
+  const checkSlope = (sl: number, over: number, what: string, grownBy = 0) => {
+    if (!(sl > 0)) return;
+    const need = over * Math.tan(rad(sl));
+    const can = largestShrink({ ...loop0, offset: grownBy }, need + span);
+    if (need >= can - TOL)
+      fail(
+        "extrude.draft",
+        `${label}: ${what} slope ${sl} deg over ${fmtM(over)} m closes the outline (it shrinks ${fmtM(need)} m a side; the outline takes ${fmtM(can)} m).`,
+        `outline ${bounds2(outlinePoints(first.prims)).size.map(fmtM).join(" x ")} m`,
+        `give slope at most ${r5(deg(Math.atan((can * 0.95) / over))).toFixed(1)}, or a shallower ${raised ? "height" : "depth"}`,
+      );
+  };
+  if (kind === "boss") checkSlope(slope, spec.height! + first.sink, "the");
+  else if (kind !== "framed" && kind !== "plate")
+    checkSlope(
+      slope,
+      (through ? first.thickMax : depth) + first.lift,
+      "the wall",
+    );
+  if (kind === "framed") {
+    checkSlope(
+      spec.rim!.slope_out ?? 0,
+      spec.rim!.height + first.sink,
+      "the rim's outer",
+      spec.rim!.width,
+    );
+  }
+
+  // ----- build -----
+  // a through cut off the plane whose far end is its own twin: one hole through both sides
+  const across =
+    ready.length > 1 &&
+    through &&
+    first.thickMax >= 2 * Math.abs(first.o[0]) - 1e-6;
+  if (across && kind !== "framed") {
+    ready.splice(1);
+    ready[0]!.sfx = "";
+  }
+  const late: (() => void)[] = [];
+  const names = new Set<string>();
+  for (const s of ready) {
+    const sfx = s.sfx;
+    const cutT = (part: Part) => {
+      body.cut(part);
+    };
+    const joinT = (part: Part) => {
+      body.join(part);
+    };
+    const pocketTool = (
+      offset: number,
+      d: number,
+      roles: (r: string) => string,
+      sl = slope,
+    ) =>
+      tool(cad, id, s, {
+        inward: true,
+        start: s.lift,
+        length: s.lift + d,
+        offset,
+        slope: sl,
+        roles,
+      });
+    const throughLen = s.thickMax + s.lift + 0.001;
+    switch (kind) {
+      case "pocket":
+      case "slot":
+      case "step":
+      case "opening": {
+        if (follow && !through) {
+          cutT(followTool(cad, body, id, s, depth, slope));
+        } else
+          cutT(
+            pocketTool(
+              0,
+              through ? throughLen - s.lift : depth,
+              sideTo("wall", "floor", "mouth"),
+            ),
+          );
+        break;
+      }
+      case "boss":
+        joinT(
+          tool(cad, id, s, {
+            inward: false,
+            start: s.sink,
+            length: s.sink + spec.height!,
+            slope,
+            roles: sideTo("wall", "top", "base"),
+          }),
+        );
+        break;
+      case "panel": {
+        const gap =
+          spec.gap ?? Math.min(...bounds2(outlinePoints(s.prims)).size) / 8;
+        const inset = spec.inset ?? depth / 2;
+        if (!(inset > 0 && inset < depth))
+          fail(
+            "extrude.zero",
+            `${label}: inset ${fmtM(inset)} m must lie between 0 and the depth ${fmtM(depth)} m.`,
+            "",
+            `give inset: ${fmtM(depth / 2)}`,
+          );
+        const g2 = bounds2(outlinePoints(s.prims)).size;
+        const inner = insetOutline(spec.outline!, spec.corner ?? 0, gap);
+        if (!inner || !(gap < Math.min(g2[0], g2[1]) / 2 - TOL))
+          fail(
+            "section.offset",
+            `${label}: a gap of ${fmtM(gap)} m leaves no panel inside the ${fmtM(g2[0])} x ${fmtM(g2[1])} m outline.`,
+            "",
+            `give gap at most ${fmtM(Math.min(g2[0], g2[1]) * 0.4)}`,
+          );
+        let ip = shapeOf!(inner!.spec, inner!.corner);
+        if (s.twin) ip = transformPrims(ip, 0, true, false);
+        cutT(pocketTool(0, depth, sideTo("wall", "floor", "mouth")));
+        // the panel stands on the floor (flat at the floor's depth)
+        const floorSite = {
+          ...s,
+          o: add(s.o, scale(s.n, -depth)),
+          sfx,
+          prims: ip,
+        };
+        joinT(
+          tool(cad, id, floorSite, {
+            inward: false,
+            start: s.sink,
+            length: s.sink + depth - inset,
+            slope: slope ? Math.min(slope, 45) : 0,
+            roles: sideTo("panel", "top", "base"),
+          }),
+        );
+        break;
+      }
+      case "plate": {
+        const gap = spec.gap!;
+        cutT(pocketTool(gap, depth, sideTo("wall", "floor", "mouth"), 0));
+        const floorSite = { ...s, o: add(s.o, scale(s.n, -depth)), sfx };
+        joinT(
+          tool(cad, id, floorSite, {
+            inward: false,
+            start: s.sink,
+            length: s.sink + depth + spec.height!,
+            slope,
+            roles: sideTo("plate", "top", "base"),
+          }),
+        );
+        break;
+      }
+      case "framed": {
+        const rim = spec.rim!;
+        const rh = rim.height;
+        if (rh > 0)
+          joinT(
+            tool(cad, id, s, {
+              inward: false,
+              // its foot goes below the inner slope, so the slope never meets it
+              start: Math.max(s.sink, (rim.depth ?? 0) + s.sink),
+              length: Math.max(s.sink, (rim.depth ?? 0) + s.sink) + rh,
+              offset: rim.width,
+              slope: rim.slope_out ?? 0,
+              roles: sideTo("rim.out", "rim", "base"),
+            }),
+          );
+        const top: Site = { ...s, lift: rh + EPS };
+        const si = rim.slope_in ?? 0;
+        const ld = rim.depth ?? 0;
+        if (si > 0 && rh + ld > 0) {
+          cutT(
+            tool(cad, id, top, {
+              inward: true,
+              start: top.lift,
+              // reaches the opening's outline at ld under the face, a little past it into the bore
+              length: top.lift + ld + 5e-4,
+              offset: ld * Math.tan(rad(si)),
+              slope: si,
+              roles: sideTo("rim.in", "rim.ledge", "mouth"),
+            }),
+          );
+        }
+        const bore = () =>
+          cutT(
+            tool(cad, id, across ? acrossSite(top) : top, {
+              inward: true,
+              start: top.lift,
+              length: through ? top.lift + throughLen : top.lift + depth,
+              roles: sideTo("wall", "floor", "mouth"),
+            }),
+          );
+        // across the plane: one bore, after both frames
+        if (!across) bore();
+        else if (!s.twin) late.push(bore);
+        break;
+      }
+    }
+  }
+  for (const f of late) f();
+  for (const n of body.names())
+    if (n.startsWith(`${id}:`)) names.add(n.replace(/#\d+$/, ""));
+
+  // ----- the reply -----
+  const meas = body.measure();
+  const d = sub(first.o, host.frame.origin);
+  const a = dot(d, host.frame.across);
+  const u = dot(d, host.frame.up);
+  const word = (v: Vec3, k: number) =>
+    `${fmtM(Math.abs(k))} m toward ${describeDirection(scale(v, k < 0 ? -1 : 1))}`;
+  const where =
+    Math.hypot(a, u) < 5e-7
+      ? "at its centre"
+      : [
+          Math.abs(a) >= 5e-7 ? word(host.frame.across, a) : "",
+          Math.abs(u) >= 5e-7 ? word(host.frame.up, u) : "",
+        ]
+          .filter(Boolean)
+          .join(" and ") + " from its centre";
+  const g = bounds2(outlinePoints(first.prims)).size;
+  const sizeText =
+    kind === "step"
+      ? `${fmtM(spec.width!)} m wide along ${spec.edge}`
+      : `${fmtM(g[0])} x ${fmtM(g[1])} m`;
+  const how = cuts
+    ? through
+      ? "through"
+      : `${fmtM(depth)} m deep`
+    : `${fmtM(spec.height!)} m high`;
+  const extra = [
+    slope ? `walls ${slope} deg` : "",
+    kind === "plate"
+      ? `${fmtM(spec.height!)} m high, gap ${fmtM(spec.gap!)} m`
+      : "",
+    kind === "framed"
+      ? `rim ${fmtM(spec.rim!.width)} m wide, ${fmtM(spec.rim!.height)} m high`
+      : "",
+    across ? "one opening through both sides" : "",
+    !host.planar
+      ? follow && !through
+        ? "floor follows the face"
+        : cuts
+          ? "floor flat"
+          : "on a curved face"
+      : "",
+  ].filter(Boolean);
+  const under =
+    cuts && !through
+      ? `; ${fmtM(Math.min(...ready.map((s) => (follow ? s.under : s.thick))) - depth)} m left under it`
+      : "";
+  const twin =
+    ready.length > 1
+      ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
+      : "";
+  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
+  replies.set(body, text);
+  return { text, names: [...names].sort() };
+}
+
+function shiftPrims(prims: Prim[], c: V2): Prim[] {
+  const f = (p: V2): V2 => [p[0] - c[0], p[1] - c[1]];
+  return prims.map((p) =>
+    p.kind === "line"
+      ? { ...p, a: f(p.a), b: f(p.b) }
+      : p.kind === "arc"
+        ? { ...p, a: f(p.a), b: f(p.b), m: f(p.m), c: f(p.c) }
+        : { ...p, c: f(p.c) },
+  );
+}
+
+/** A pocket whose floor stays `depth` under a curved face: the prism less the body shrunk by `depth`. */
+function followTool(
+  cad: Cad,
+  body: Part,
+  id: string,
+  s: Site,
+  depth: number,
+  slope: number,
+): Part {
+  const prism = tool(cad, id, s, {
+    inward: true,
+    start: s.lift,
+    length: s.lift + Math.min(s.thick - 1e-4, depth + s.sink + depth),
+    slope,
+    roles: sideTo("wall", "floor", "mouth"),
+  });
+  const shellId = `${id}_follow`;
+  let inner: Part;
+  try {
+    // the shell opens through the face farthest from the feature (the library refuses a closed void)
+    const far = body
+      .faces({})
+      .items.filter((f) => f.planar)
+      .sort(
+        (a, b) =>
+          Math.hypot(...sub(b.centre, s.o)) - Math.hypot(...sub(a.centre, s.o)),
+      )[0];
+    if (!far) throw new Error("no flat face to open the shell through.");
+    inner = body
+      .copy()
+      .shell({ id: shellId, thickness: depth, open: [far.name] });
+    // the skin under the outline: prism and skin in common
+    prism.intersect(inner);
+  } catch (e) {
+    prism.dispose();
+    fail(
+      "shell.thick",
+      `${id}: a floor that follows the face needs the body shrunk by ${fmtM(depth)} m, and that failed (${(e as Error).message.split(".")[0]}).`,
+      `on ${s.o.map(fmtM).join(", ")} m`,
+      'say floor: "flat"',
+    );
+  }
+  renameFaces(prism, (nm) =>
+    nm.op === shellId ? { op: id, role: `floor${s.sfx}`, via: nm.via } : null,
+  );
+  return prism;
+}
+
+// ---------- recipe steps ----------
+
+/**
+ * The feature kinds for a document evaluator (pattern of `placeKind`): each takes input 0 (the
+ * body) and its params as a `FeatureSpec`, works on a copy, and reports every face name.
+ */
+export function featureKinds(
+  cad: Cad,
+): Record<FeatureKind, (a: EvalArgs<Part>) => EvalOutput<Part>> {
+  const one = (kind: FeatureKind) => (a: EvalArgs<Part>) => {
+    const src = a.inputs[0]?.value;
+    if (!(src instanceof Part))
+      throw new FeatureError(
+        "library",
+        `${kind} "${a.op.id}" needs input 0 to be an exact body.`,
+        `inputs ${JSON.stringify(a.op.inputs)}`,
+        `give inputs: ["<body op>"]`,
+      );
+    const p = src.copy();
+    try {
+      applyFeature(cad, p, a.op.id, kind, a.params as unknown as FeatureSpec);
+    } catch (e) {
+      p.dispose();
+      throw e;
+    }
+    return { value: p, names: [...new Set(p.names())] };
+  };
+  return Object.fromEntries(FEATURE_KINDS.map((k) => [k, one(k)])) as Record<
+    FeatureKind,
+    (a: EvalArgs<Part>) => EvalOutput<Part>
+  >;
+}
