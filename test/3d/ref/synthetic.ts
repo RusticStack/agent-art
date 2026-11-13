@@ -108,6 +108,61 @@ export function rimPicture(): Raster {
   );
 }
 
+/** Corners of a regular polygon (first side level on top), centre c, apothem a. */
+export function regularCorners(c: Pt, n: number, a: number): Pt[] {
+  const R = a / Math.cos(Math.PI / n);
+  const out: Pt[] = [];
+  for (let k = 0; k < n; k++) {
+    const t = -Math.PI / 2 - Math.PI / n + (k * 2 * Math.PI) / n;
+    out.push([c[0] + R * Math.cos(t), c[1] + R * Math.sin(t)]);
+  }
+  return out;
+}
+
+/** Signed distance to a regular polygon of apothem a with corners rounded to radius r. */
+export function sdRoundedRegular(
+  p: Pt,
+  c: Pt,
+  n: number,
+  a: number,
+  r: number,
+): number {
+  return sdPolygon(p, regularCorners(c, n, a - r)) - r;
+}
+
+export const OCT = { c: [110, 100] as Pt, a: 60, r: 8, gaps: [3, 4] };
+
+/**
+ * An eight-sided opening with rounded corners and a doubled rim: the hole's edge, then a light
+ * lining 3 px wide, then a darker rim 4 px wide, then the face. Edge k at apothem a + offset.
+ */
+export function octagonPicture(
+  face: (x: number, y: number) => number = () => 170,
+  noise = 4,
+): Raster {
+  const { c, a, r, gaps } = OCT;
+  return paint(
+    220,
+    200,
+    (x, y) => {
+      const d = sdRoundedRegular([x, y], c, 8, a, r);
+      if (d < 0) return 50;
+      if (d < gaps[0]) return 150;
+      if (d < gaps[0] + gaps[1]) return 90;
+      return face(x, y);
+    },
+    noise,
+    11,
+  );
+}
+
+/** Distance to the octagon's edge k (0 hole, 1 lining to rim, 2 rim to face). */
+export function octDistance(k: number, p: Pt): number {
+  const { c, a, r, gaps } = OCT;
+  const off = k === 0 ? 0 : k === 1 ? gaps[0] : gaps[0] + gaps[1];
+  return Math.abs(sdRoundedRegular(p, c, 8, a + off, r + off));
+}
+
 /** Distance to rim contour k (0 outer, 1 middle, 2 inner). */
 export function rimDistance(k: number, p: Pt): number {
   const { c, hx, hy, r, gap } = RIM;

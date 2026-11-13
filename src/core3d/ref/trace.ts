@@ -20,7 +20,7 @@ import {
   type Candidate,
   type Followed,
 } from "./contour.ts";
-import { fitPath, residuals, type Segment } from "./fit.ts";
+import { fitPath, residuals, sampleSegments, type Segment } from "./fit.ts";
 import { edgeNoise, lineToEdge, toleranceFor } from "./measure.ts";
 import {
   fitCircleTo,
@@ -47,9 +47,23 @@ import {
 } from "./refset.ts";
 import { createDoc, validate, type AssetDoc } from "../doc/index.ts";
 import {
+  fitOffset,
+  fitStated,
+  grownStated,
+  offsetFit,
+  statedFromShape,
+  type CornerSpec,
+  type Pref,
+  type Stated,
+  type StatedFit,
+  type Step,
+  type WholeShape,
+} from "./stated.ts";
+import {
   drawCrop,
   drawCandidates,
   drawOverlay,
+  drawStated,
   clampRect,
   boundsOf,
   COLOURS,
@@ -60,7 +74,29 @@ export const HELP = `trace: outline the parts of a reference picture; each accep
 All coordinates are the picture's own pixels (x right, y down), whatever the crop or zoom.
 Call: node trace.ts <state.json> '<json>'   (or @file.json). One JSON line comes back. Open every picture it names.
 
-Usual outline, three calls:
+Main way: state the outline as what it is (straight sides, arcs, or a whole shape); each side is snapped
+to the edge you mean on its own. Two or three calls:
+ {"op":"shape","picture":"<path>","view":"left","name":"hole","points":[[x,y],...],"closed":true,
+  "corners":"fit","side":"inner","step":"dark_inside"}
+      points = the corners in order, within about 6 px. Side N runs from P(N-1) to PN; straight unless
+      "arcs":{"N":[x,y]} (an arc through that point) or {"N":{"bulge":px}}. "corners": "fit" (rounds fitted),
+      0 (sharp), a radius, or {"3":"fit"} per point. "side": which of several parallel edges: "inner",
+      "outer" or "nearest" (default). "step": "dark_inside" or "light_inside" keeps only edges of that step.
+      "search": px either side (default from the size). closed:false for an open line.
+ {"op":"shape","name":"bore","shape":"circle","centre":[x,y],"size":40}   whole shapes, roughly placed:
+      rect, roundrect, circle, ellipse, slot, polygon (with "sides":8, the sides found one by one),
+      regular; "size":[w,h], "angle" in degrees, "corner".
+ {"op":"shape","name":"rim","offset_of":"hole","width":"fit","side":"outer"}   a parallel outline:
+      the accepted outline grown by one fitted (or stated) width in px; "refit":true snaps each side again.
+ {"op":"adjust","sides":{"3":{"edge":2}}}   change single sides, keep the rest: "edge" (number from the
+      overlay: "3.2" = side 3, edge 2), "side", "step", "arc":[x,y], "bulge", "line":true, "move":px or
+      [[x,y],[x,y]], "search". Also "points":{"3":[x,y]}, "corners":{"3":"fit"}, "width":N.
+ {"op":"accept"}
+Overlay: fitted sides solid, sides with no edge seen dashed (kept where you stated them), corner rounds
+white, other edges found thin and numbered. Reply per side: edges found, which taken, seen share,
+moved_px (+ is outward), residual_px [median, worst].
+
+Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
       rough points in order along ONE edge, at corners and along curves, within about 8 px of it
       (3 to 20 points; "radius" up to 20 when they are further). closed:false for an open line.
@@ -105,6 +141,15 @@ type Outline = {
   madeBy: "agent" | "mask" | "fit";
   /** Contour per stretch chosen as the one nearest the rough points (kept after moves). */
   nearest?: boolean;
+  /** An outline stated as sides or a whole shape (op "shape"), refitted from this on every change. */
+  stated?: {
+    spec: Stated;
+    offsetOf?: string;
+    width?: number | "fit";
+    pref?: Pref;
+    /** Snap each grown side again to the nearest edge within 3 px. */
+    refit?: boolean;
+  };
   accepted: boolean;
 };
 
@@ -615,6 +660,558 @@ function stretchSides(o: Outline, from: number, to: number): number[] {
   return sides;
 }
 
+// ---------------------------------------------------------------- outlines stated as shapes
+
+const PREFS = ["inner", "outer", "nearest"] as const;
+const STEPS = ["dark_inside", "light_inside", "any"] as const;
+const SHAPES = [
+  "rect",
+  "roundrect",
+  "circle",
+  "ellipse",
+  "slot",
+  "polygon",
+  "regular",
+] as const;
+
+function prefOf(v: unknown, dflt: Pref): Pref {
+  if (v === undefined) return dflt;
+  const p = PREFS.find((x) => x === v);
+  if (!p)
+    throw new Fail(
+      `side "${String(v)}" is not known`,
+      '"side":"inner" (edge nearest the inside), "outer" (farthest out) or "nearest" (nearest your points)',
+    );
+  return p;
+}
+
+function stepOf(v: unknown, dflt: Step): Step {
+  if (v === undefined) return dflt;
+  const p = STEPS.find((x) => x === v);
+  if (!p)
+    throw new Fail(
+      `step "${String(v)}" is not known`,
+      '"step":"dark_inside" (dark inside the edge, light outside) or "light_inside"',
+    );
+  return p;
+}
+
+function cornerOf(v: unknown, what: string): CornerSpec {
+  if (v === "fit") return "fit";
+  if (v === "sharp" || v === false) return 0;
+  const n = Number(v);
+  if (!(n >= 0))
+    throw new Fail(
+      `${what} must be "fit", "sharp" or a radius in px`,
+      `"corners":"fit" (rounds fitted), "corners":0 (sharp) or "corners":{"3":"fit"}`,
+    );
+  return n;
+}
+
+function searchOf(v: unknown, pts: Pt[]): number {
+  if (v !== undefined) {
+    const n = Number(v);
+    if (!(n >= 2 && n <= 40))
+      throw new Fail("search must be 2 to 40 px", '"search":10');
+    return n;
+  }
+  const b = boundsOf(pts, 0);
+  return Math.round(Math.max(6, Math.min(16, 0.08 * Math.max(b.w, b.h))));
+}
+
+/** The stated outline's points: corners and arc middles, or the round's box. */
+function specPoints(S: Stated): Pt[] {
+  if (S.kind !== "sides" && S.round) {
+    const { centre: c, axes } = S.round;
+    const r = Math.max(axes[0], axes[1]);
+    return [
+      [c[0] - r, c[1] - r],
+      [c[0] + r, c[1] + r],
+    ];
+  }
+  return S.sides.flatMap((s) =>
+    s.through ? [s.from, s.through, s.to] : [s.from, s.to],
+  );
+}
+
+function statedCorners(S: Stated): Pt[] {
+  if (S.kind !== "sides" && S.round) return [S.round.centre];
+  const pts = S.sides.map((s) => s.from);
+  if (!S.closed) pts.push(S.sides[S.sides.length - 1].to);
+  return pts;
+}
+
+function outwardOf(S: Stated, a: Pt, b: Pt): Pt {
+  const pts = statedCorners(S);
+  let area = 0;
+  if (S.closed)
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const q = pts[(i + 1) % pts.length];
+      area += p[0] * q[1] - q[0] * p[1];
+    }
+  const o = area >= 0 ? 1 : -1;
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  return [(o * (b[1] - a[1])) / l, (-o * (b[0] - a[0])) / l];
+}
+
+/** A stated outline from the call: corner points with arcs and rounds, or a whole shape. */
+function statedFromCall(call: Record<string, unknown>, st: State): Stated {
+  const pref = prefOf(call.side, "nearest");
+  const step = stepOf(call.step, "any");
+  if (call.shape !== undefined) {
+    const shape = SHAPES.find((x) => x === call.shape);
+    if (!shape)
+      throw new Fail(
+        `shape "${String(call.shape)}" is not known`,
+        `one of ${SHAPES.join(", ")}: {"op":"shape","name":"hole","shape":"polygon","sides":8,"centre":[x,y],"size":[w,h]}`,
+      );
+    const centre = asPt(call.centre ?? call.center, "centre");
+    const sz =
+      call.size ??
+      (call.radius !== undefined ? 2 * Number(call.radius) : undefined);
+    const size: [number, number] = Array.isArray(sz)
+      ? [Number(sz[0]), Number(sz[1])]
+      : [Number(sz), Number(sz)];
+    if (!(size[0] > 2 && size[1] > 2))
+      throw new Fail(
+        "size must be [w,h] in px (or one number for a circle), over 2",
+        `{"op":"shape","name":"part","shape":"${shape}","centre":[x,y],"size":[w,h]}`,
+      );
+    const sides = Math.round(Number(call.sides ?? 6));
+    if (
+      (shape === "polygon" || shape === "regular") &&
+      !(sides >= 3 && sides <= 24)
+    )
+      throw new Fail("sides must be 3 to 24", '"sides":8');
+    const w: WholeShape = {
+      shape,
+      centre,
+      size,
+      angle: Number(call.angle ?? 0),
+      sides,
+      corner:
+        call.corner !== undefined ? cornerOf(call.corner, "corner") : undefined,
+    };
+    const box: Pt[] = [
+      [centre[0] - size[0] / 2, centre[1] - size[1] / 2],
+      [centre[0] + size[0] / 2, centre[1] + size[1] / 2],
+    ];
+    return statedFromShape(w, {
+      pref,
+      step,
+      search: searchOf(call.search, box),
+    });
+  }
+  const raw = call.points as unknown[];
+  const closed = call.closed !== false;
+  if (!Array.isArray(raw) || raw.length < (closed ? 3 : 2))
+    throw new Fail(
+      `${closed ? "a closed outline needs at least 3" : "an open outline needs at least 2"} corner points`,
+      '{"op":"shape","name":"part","points":[[x,y],[x,y],[x,y],...],"closed":true}, or a whole shape: "shape":"polygon","sides":8,"centre":[x,y],"size":[w,h]',
+    );
+  if (raw.length > 40)
+    throw new Fail(
+      `${raw.length} points; at most 40`,
+      "give the corners only; curved sides as arcs",
+    );
+  const pts = raw.map((p, i) => asPt(p, `points[${i}]`));
+  pts.forEach((p, i) => {
+    if (p[0] < 0 || p[1] < 0 || p[0] > st.width || p[1] > st.height)
+      throw new Fail(
+        `points[${i}] ${JSON.stringify(p)} is outside the picture (${st.width} x ${st.height} px)`,
+        "read points off a crop's grid labels: they are picture pixels",
+      );
+  });
+  const n = closed ? pts.length : pts.length - 1;
+  const S: Stated = {
+    closed,
+    kind: "sides",
+    sides: [],
+    corners: [],
+    pref,
+    step,
+    search: searchOf(call.search, pts),
+  };
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 2)
+      throw new Fail(
+        `points ${i} and ${(i + 1) % pts.length} are under 2 px apart`,
+        "remove one of them",
+      );
+    S.sides.push({ from: a, to: b });
+  }
+  const c = call.corners;
+  const cs: CornerSpec[] = pts.map(() => 0);
+  if (c !== undefined && typeof c === "object" && !Array.isArray(c)) {
+    for (const [k, v] of Object.entries(c as Record<string, unknown>)) {
+      const i = Number(k.replace(/^P/i, ""));
+      if (!(Number.isInteger(i) && i >= 0 && i < pts.length))
+        throw new Fail(
+          `corner "${k}" is not a point number 0 to ${pts.length - 1}`,
+          '"corners":{"3":"fit"}',
+        );
+      cs[i] = cornerOf(v, `corner ${k}`);
+    }
+  } else if (Array.isArray(c))
+    c.forEach((v, i) => (cs[i] = cornerOf(v, `corners[${i}]`)));
+  else if (c !== undefined) cs.fill(cornerOf(c, "corners"));
+  S.corners = cs;
+  const arcs = call.arcs as Record<string, unknown> | undefined;
+  if (arcs !== undefined) {
+    if (typeof arcs !== "object" || Array.isArray(arcs))
+      throw new Fail(
+        "arcs must name sides",
+        '"arcs":{"2":[x,y]} (side 2 is an arc through [x,y]) or "arcs":{"2":{"bulge":4}}',
+      );
+    for (const [k, v] of Object.entries(arcs)) setArc(S, k, v);
+  }
+  return S;
+}
+
+function sideIndex(S: Stated, k: string): number {
+  const i = Number(k.replace(/^S/i, "")) - 1;
+  if (!(Number.isInteger(i) && i >= 0 && i < S.sides.length))
+    throw new Fail(
+      `side "${k}" is not a side number 1 to ${S.sides.length}`,
+      `side N runs from P(N-1) to PN: {"op":"adjust","sides":{"1":{"edge":2}}}`,
+    );
+  return i;
+}
+
+function setArc(S: Stated, k: string, v: unknown): void {
+  const i = sideIndex(S, k);
+  const s = S.sides[i];
+  if (Array.isArray(v)) s.through = asPt(v, `arc of side ${k}`);
+  else if (v && typeof v === "object" && "bulge" in v) {
+    const b = Number((v as { bulge: unknown }).bulge);
+    if (!Number.isFinite(b))
+      throw new Fail("bulge must be px (+ out, - in)", '{"bulge":4}');
+    if (Math.abs(b) < 0.3) {
+      delete s.through;
+      return;
+    }
+    const n = outwardOf(S, s.from, s.to);
+    s.through = [
+      (s.from[0] + s.to[0]) / 2 + n[0] * b,
+      (s.from[1] + s.to[1]) / 2 + n[1] * b,
+    ];
+  } else if (v === false || v === null) delete s.through;
+  else
+    throw new Fail(
+      `arc of side ${k} must be a point [x,y] it passes through or {"bulge":px}`,
+      '"arcs":{"2":[x,y]}',
+    );
+}
+
+async function gradientOver(
+  st: State,
+  pts: Pt[],
+  pad: number,
+): Promise<Gradient> {
+  const full = await picture(st);
+  const win = clampRect(boundsOf(pts, pad), full.width, full.height);
+  return gradientAt(subRaster(full, win), win.x, win.y);
+}
+
+async function fitAndShow(
+  stateFile: string,
+  st: State,
+  o: Outline,
+  zoom?: number,
+): Promise<Reply> {
+  const info = o.stated as NonNullable<Outline["stated"]>;
+  const S = info.spec;
+  let F: StatedFit;
+  let width: Reply | undefined;
+  let G: Gradient;
+  if (info.offsetOf) {
+    const ref = st.outlines
+      .filter((x) => x.name === info.offsetOf && x.stated && !x.stated.offsetOf)
+      .pop();
+    if (!ref)
+      throw new Fail(
+        `no stated outline "${info.offsetOf}" to grow from`,
+        'state that outline first with {"op":"shape",...} (an offset of an offset is not taken: state it as a shape)',
+      );
+    const RS = (ref.stated as NonNullable<Outline["stated"]>).spec;
+    G = await gradientOver(st, specPoints(RS), S.search + 10);
+    const RF = fitStated(G, RS);
+    let w: number;
+    if (info.width === "fit" || info.width === undefined) {
+      const { widths } = fitOffset(G, RS, RF, S.search, S.step);
+      if (!widths.length)
+        throw new Fail(
+          `no parallel edge within ${S.search} px of "${info.offsetOf}"`,
+          `state the width: "width":4, or search further: "search":${Math.min(40, S.search + 6)}`,
+        );
+      const pref = info.pref ?? "nearest";
+      const pick =
+        pref === "outer"
+          ? widths.reduce((b, x) => (x.w > b.w ? x : b))
+          : pref === "inner"
+            ? widths.reduce((b, x) => (x.w < b.w ? x : b))
+            : widths.reduce((b, x) => (x.strength > b.strength ? x : b));
+      w = pick.w;
+      width = {
+        width_px: r2(w),
+        found_px: widths.map((x) => r2(x.w)),
+        strength: widths.map((x) => Math.round(x.strength)),
+        note: '+ is outward; other widths: {"op":"adjust","width":N}',
+      };
+    } else {
+      w = info.width;
+      width = { width_px: r2(w), stated: true };
+    }
+    if (info.refit) {
+      // each side snapped again to the nearest edge within 3 px of the grown place
+      F = fitStated(G, grownStated(RS, RF, w, 3));
+    } else {
+      F = offsetFit(RS, RF, w);
+      F.sides = F.sides.map((s) => ({ ...s, groups: [], took: 0 }));
+      F.corners = F.corners.map((c) => ({
+        ...c,
+        radius: c.radius > 0 ? c.radius + w : 0,
+      }));
+    }
+  } else {
+    G = await gradientOver(st, specPoints(S), S.search + 8);
+    F = fitStated(G, S);
+  }
+  o.segments = F.segments;
+  o.followed = F.points.length >= 4 ? F.points : sampleSegments(F.segments, 1);
+  o.shape = null;
+  o.madeBy = "agent";
+  o.points = statedCorners(S);
+  o.choice = null;
+  const offset = !!info.offsetOf && !info.refit;
+  // overlay
+  const drawSides = F.sides.map((sd, i) => ({
+    label: `S${i + 1}`,
+    segs: F.segments.filter((_, k) => F.segSide[k] === i),
+    seen: offset || sd.seen,
+    others: offset
+      ? []
+      : sd.groups
+          .map((g, k) => ({ pts: g.pts, label: `${i + 1}.${k + 1}`, k }))
+          .filter((g) => g.k + 1 !== sd.took),
+  }));
+  const rounds = F.segments.filter((_, k) => F.segSide[k] < 0);
+  const all = F.segments.length ? sampleSegments(F.segments, 2) : [];
+  const rect = clampRect(
+    boundsOf(all.concat(o.points, specPoints(S)), 12),
+    st.width,
+    st.height,
+  );
+  const z = zoom ?? autoZoom(rect);
+  const out = outPath(stateFile, st, `shape-${o.name}-x${z}`);
+  await drawStated(st.picture, rect, z, o.points, drawSides, rounds, out);
+  // numbers
+  const strengths = F.sides
+    .filter((s) => s.seen && s.took > 0)
+    .map((s) => s.groups[s.took - 1].strength);
+  const minStr = strengths.length ? 0.35 * Math.min(...strengths) : 3;
+  const onEdge = lineToEdge(G, F.segments, minStr);
+  const sides: Reply[] = F.sides.map((s, i) => {
+    const e: Reply = { side: i + 1 };
+    if (offset) return e;
+    if (!s.seen) {
+      e.not_seen = s.why ?? "no edge";
+      e.edges = s.groups.length;
+      return e;
+    }
+    e.edges = s.groups.length;
+    e.took = s.took;
+    e.seen = `${Math.round(s.seenFrac * 100)}%`;
+    e.moved_px = r1(s.moved);
+    e.residual_px = [r2(s.median), r2(s.worst)];
+    return e;
+  });
+  const seenSides = F.sides.filter((s) => s.seen);
+  let worst = -1;
+  F.sides.forEach((s, i) => {
+    if (s.seen && (worst < 0 || s.worst > F.sides[worst].worst)) worst = i;
+  });
+  const kindText =
+    S.kind === "sides"
+      ? `${S.closed ? "closed" : "open"}, ${S.sides.length} sides (${S.sides.filter((s) => s.through).length} arcs), ${seenSides.length} seen`
+      : `${S.kind}`;
+  const reply: Reply = {
+    ok: true,
+    outline: o.name,
+    fit: offset
+      ? `${kindText}, grown from ${info.offsetOf}`
+      : `${kindText}${worst >= 0 ? `, worst side S${worst + 1}: ${r2(F.sides[worst].worst)} px` : ""}`,
+  };
+  if (width) reply.width = width;
+  if (!offset) reply.sides = sides;
+  const rr = F.corners.filter((c) => c.radius > 0);
+  if (rr.length)
+    reply.rounds_px = Object.fromEntries(
+      F.corners
+        .map((c, i) => [`P${i}`, r1(c.radius)] as const)
+        .filter(([, r]) => r > 0),
+    );
+  if (S.kind !== "sides") {
+    const p = F.sides[0].prim;
+    reply.shape =
+      p.kind === "circle"
+        ? `circle r ${r1(p.r)} px at ${JSON.stringify(pt1(p.c))}`
+        : p.kind === "ellipse"
+          ? `ellipse ${r1(p.axes[0])} x ${r1(p.axes[1])} px (half axes) at ${JSON.stringify(pt1(p.c))}, angle ${r1((p.angle * 180) / Math.PI)} deg`
+          : "not seen";
+  }
+  reply.line_to_edge_px = {
+    median: r2(onEdge.median),
+    worst: r2(onEdge.worst),
+    within_2px: `${Math.round(onEdge.within2 * 100)}%`,
+    no_edge: `${Math.round(onEdge.noEdge * 100)}%`,
+  };
+  reply.picture = out;
+  const missing = F.sides
+    .map((s, i) => (s.seen ? "" : `S${i + 1}`))
+    .filter(Boolean);
+  reply.next = offset
+    ? 'Open the picture. On the edge you mean all round? {"op":"accept"}. Else {"op":"adjust","width":N} (N from found_px) or "side":"inner"|"outer".'
+    : `Open the picture. Each side solid on the edge you mean? {"op":"accept"}. Thin numbered lines are other edges found ("3.2" = side 3, edge 2): {"op":"adjust","sides":{"3":{"edge":2}}}.${missing.length ? ` Dashed ${missing.join(", ")}: not seen, kept where you stated it; move it: {"op":"adjust","sides":{"${missing[0].slice(1)}":{"move":[[x,y],[x,y]]}}}.` : ""} Curved side: "sides":{"N":{"arc":[x,y]}}; round corner: "corners":{"3":"fit"}.`;
+  return reply;
+}
+
+/** Change single sides, corners or the whole outline's choice, keeping the rest. */
+function adjustStated(o: Outline, call: Record<string, unknown>): void {
+  const info = o.stated as NonNullable<Outline["stated"]>;
+  const S = info.spec;
+  if (call.side !== undefined) {
+    S.pref = prefOf(call.side, S.pref);
+    info.pref = S.pref;
+    for (const s of S.sides) delete s.edge;
+  }
+  if (call.step !== undefined) {
+    S.step = stepOf(call.step, S.step);
+    for (const s of S.sides) delete s.edge;
+  }
+  if (call.search !== undefined) S.search = searchOf(call.search, []);
+  if (call.refit !== undefined) info.refit = call.refit === true;
+  if (call.width !== undefined) {
+    if (!info.offsetOf)
+      throw new Fail(
+        "width is for an outline grown from another",
+        '{"op":"shape","name":"outer","offset_of":"inner","width":"fit"}',
+      );
+    info.width = call.width === "fit" ? "fit" : Number(call.width);
+    if (info.width !== "fit" && !Number.isFinite(info.width))
+      throw new Fail('width must be px or "fit"', '"width":4');
+  }
+  const pts = call.points as Record<string, unknown> | undefined;
+  if (pts !== undefined) {
+    if (S.kind !== "sides")
+      throw new Fail(
+        "a round shape has no corner points",
+        'state it again: {"op":"shape",...}',
+      );
+    for (const [k, v] of Object.entries(pts)) {
+      const i = Number(k.replace(/^P/i, ""));
+      const n = S.sides.length;
+      const last = S.closed ? n - 1 : n;
+      if (!(Number.isInteger(i) && i >= 0 && i <= last))
+        throw new Fail(
+          `point "${k}" is not 0 to ${last}`,
+          '"points":{"3":[x,y]}',
+        );
+      const p = asPt(v, `point ${k}`);
+      if (i < n) S.sides[i].from = p;
+      if (S.closed) S.sides[(i - 1 + n) % n].to = p;
+      else if (i > 0) S.sides[i - 1].to = p;
+    }
+  }
+  const sides = call.sides as
+    Record<string, Record<string, unknown>> | undefined;
+  if (sides !== undefined) {
+    if (typeof sides !== "object" || Array.isArray(sides))
+      throw new Fail("sides must name sides", '"sides":{"3":{"edge":2}}');
+    for (const [k, ch] of Object.entries(sides)) {
+      const i = sideIndex(S, k);
+      const s = S.sides[i];
+      if (!ch || typeof ch !== "object")
+        throw new Fail(
+          `side ${k}: give a change`,
+          '{"edge":2} or {"side":"outer"} or {"arc":[x,y]} or {"move":[[x,y],[x,y]]}',
+        );
+      if (ch.edge !== undefined) {
+        const e = Number(ch.edge);
+        if (!(Number.isInteger(e) && e >= 1))
+          throw new Fail(
+            `edge of side ${k} must be a number from the overlay ("${k}.2" is edge 2)`,
+            `"sides":{"${k}":{"edge":2}}`,
+          );
+        s.edge = e;
+      }
+      if (ch.side !== undefined) {
+        s.pref = prefOf(ch.side, S.pref);
+        delete s.edge;
+      }
+      if (ch.step !== undefined) {
+        s.step = stepOf(ch.step, S.step);
+        delete s.edge;
+      }
+      if (ch.search !== undefined) s.search = searchOf(ch.search, []);
+      if (ch.arc !== undefined) setArc(S, k, ch.arc);
+      if (ch.bulge !== undefined) setArc(S, k, { bulge: ch.bulge });
+      if (ch.line === true) delete s.through;
+      if (ch.move !== undefined) {
+        if (
+          Array.isArray(ch.move) &&
+          ch.move.length === 2 &&
+          Array.isArray(ch.move[0])
+        ) {
+          const a = asPt(ch.move[0], `move of side ${k}`);
+          const b = asPt(ch.move[1], `move of side ${k}`);
+          if (s.through) {
+            const dx = (a[0] + b[0] - s.from[0] - s.to[0]) / 2;
+            const dy = (a[1] + b[1] - s.from[1] - s.to[1]) / 2;
+            s.through = [s.through[0] + dx, s.through[1] + dy];
+          }
+          s.from = a;
+          s.to = b;
+        } else {
+          const d = Number(ch.move);
+          if (!Number.isFinite(d))
+            throw new Fail(
+              `move of side ${k} must be px (+ out) or [[x,y],[x,y]]`,
+              `"sides":{"${k}":{"move":3}}`,
+            );
+          const n = outwardOf(S, s.from, s.to);
+          s.from = [s.from[0] + n[0] * d, s.from[1] + n[1] * d];
+          s.to = [s.to[0] + n[0] * d, s.to[1] + n[1] * d];
+          if (s.through)
+            s.through = [s.through[0] + n[0] * d, s.through[1] + n[1] * d];
+        }
+        delete s.edge;
+      }
+    }
+  }
+  const corners = call.corners;
+  if (corners !== undefined) {
+    if (typeof corners === "object" && corners && !Array.isArray(corners)) {
+      for (const [k, v] of Object.entries(corners as Record<string, unknown>)) {
+        const i = Number(k.replace(/^P/i, ""));
+        if (!(
+          Number.isInteger(i) &&
+          i >= 0 &&
+          i < S.corners.length + (S.closed ? 0 : 1)
+        ))
+          throw new Fail(
+            `corner "${k}" is not a point number`,
+            '"corners":{"3":"fit"}',
+          );
+        S.corners[i] = cornerOf(v, `corner ${k}`);
+      }
+    } else S.corners = S.corners.map(() => cornerOf(corners, "corners"));
+  }
+}
+
 async function runOp(
   stateFile: string,
   op: string,
@@ -635,7 +1232,7 @@ async function runOp(
       },
     };
   }
-  if (op === "start" && call.picture)
+  if ((op === "start" || op === "shape") && call.picture)
     st = await openPicture(stateFile, st, call);
   if (!st)
     throw new Fail(
@@ -724,6 +1321,91 @@ async function runOp(
       st.outlines.push(o);
       st.current = st.outlines.length - 1;
       return { st, reply: await showCandidates(stateFile, st, o) };
+    }
+    case "shape": {
+      const name = String(call.name ?? `part${st.outlines.length + 1}`);
+      let info: NonNullable<Outline["stated"]>;
+      if (call.offset_of !== undefined) {
+        const refName = String(call.offset_of);
+        const ref = st.outlines
+          .filter((x) => x.name === refName && x.stated && !x.stated.offsetOf)
+          .pop();
+        if (!ref)
+          throw new Fail(
+            `no outline "${refName}" stated as a shape on this picture`,
+            `state it first: {"op":"shape","name":"${refName}","points":[[x,y],...]} and accept it`,
+          );
+        const RS = (ref.stated as NonNullable<Outline["stated"]>).spec;
+        const width =
+          call.width === undefined || call.width === "fit"
+            ? "fit"
+            : Number(call.width);
+        if (width !== "fit" && !Number.isFinite(width))
+          throw new Fail(
+            'width must be px (+ out, - in) or "fit"',
+            '"width":"fit"',
+          );
+        info = {
+          spec: {
+            ...RS,
+            sides: RS.sides.map((s) => ({ ...s })),
+            corners: RS.corners.slice(),
+            step: stepOf(call.step, "any"),
+            search:
+              call.search !== undefined
+                ? searchOf(call.search, [])
+                : Math.max(6, RS.search),
+          },
+          offsetOf: refName,
+          width,
+          pref: prefOf(call.side, "nearest"),
+          refit: call.refit === true,
+        };
+      } else info = { spec: statedFromCall(call, st) };
+      const o: Outline = {
+        name,
+        closed: info.spec.closed,
+        points: statedCorners(info.spec),
+        radius: 8,
+        choice: null,
+        followed: null,
+        segments: null,
+        shape: null,
+        shapeMode: "lines",
+        madeBy: "agent",
+        stated: info,
+        accepted: false,
+      };
+      st.outlines = st.outlines.filter((x) => x.accepted || x.name !== name);
+      st.outlines.push(o);
+      st.current = st.outlines.length - 1;
+      return {
+        st,
+        reply: await fitAndShow(
+          stateFile,
+          st,
+          o,
+          call.zoom === undefined ? undefined : Number(call.zoom),
+        ),
+      };
+    }
+    case "adjust": {
+      const o = cur(st);
+      if (!o.stated)
+        throw new Fail(
+          "adjust is for outlines stated with op shape",
+          'use move / choose for a followed outline, or state it: {"op":"shape",...}',
+        );
+      adjustStated(o, call);
+      return {
+        st,
+        reply: await fitAndShow(
+          stateFile,
+          st,
+          o,
+          call.zoom === undefined ? undefined : Number(call.zoom),
+        ),
+      };
     }
     case "contours":
       return { st, reply: await showCandidates(stateFile, st, cur(st)) };
@@ -1035,7 +1717,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
