@@ -49,5 +49,20 @@ p1.mjs cabin with a seat, lamp and pool, m3.mjs chamfer : face : card per look (
 - kind:"pool" is a downward cone with falloff (was an even fill): falloff:0 = old.
 - Every look: dark parts' up-facing chamfers catch the broad box: env:{softbox:{broad:0}} = old.
 
-## Validation
-See the final report (test files and counts, build:ui, check:ui, check:build).
+- dark_anodised metal 0.75 -> 0.68 (after the next/3d merge): its lit face under showroom read 7.7 / 255 with the
+  looks' contrast 2.2 (x7-leftovers wants >= 8); now 10.8 (showroom, lowest) .. 14.7 (studio). Chamfer after the
+  change (median / card, broad 0 -> 14): showroom 1.13 -> 1.58, bay 0.47 -> 1.39, hangar 0.62 -> 1.45, dusk 0.04 ->
+  1.93; far point 0.98 .. 1.15; front 0.02 .. 0.09.
+
+## Merge of next/3d (ad04a9f)
+`git merge --no-ff next/3d` (f10cba0: X7, X8, X10, X11). Kept both sides in stage.js imports, lookhelp (X11 set floor /
+set extras with the X13 pool sentence) and web/preview/page.js; preset copies byte-identical; llms-full regenerated.
+Grime report: "grime 0.5 on 0 faces" (INT8 notes) does not reproduce on the merged tip: the traced 2 x 1 x 4 m block
+with styled grime + streaks reports grime on 18 faces (20 after a trace and a skin cut) and streaks on 10, for every
+style and flat grime. test/x13-wear.test.js pins it; wearaudit.js unchanged.
+
+## Validation (after the merge)
+node --test, 18 files, 161 / 161: x13-glass, x13-pools, x13-chamfer, x13-wear, x7-leftovers, x9-*, x12-*,
+x11-set-font, int8-x11, x10-replies, rl1-look, preview3-look, quality, tokens, style, llms. vitest packages/three
+stage / environment / studio 26 / 26. build:ui, check:ui, check:build ok (preview bundle 834.7 / 972.8 kB raw).
+Tool-list cap unchanged (size <= 47131).
