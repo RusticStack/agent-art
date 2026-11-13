@@ -51,17 +51,19 @@ Two modes are needed. Free sculpt with re-meshing is for making a shape from not
 
 ## Making the base (we do this once)
 
-Changed 2026-11-13 after the research (`research/human-base.md`, `technology.md` sections 5 and 6). An agent sculpting a correct human from a sphere through text calls is the riskiest job in the whole plan, and no character artist works that way either: they start from a base mesh. Open data exists that we may ship and change:
+Changed 2026-11-13 after the research (`research/human-base.md`, `technology.md` sections 5 and 6). An agent sculpting a correct human from a sphere through text calls is the riskiest job in the whole plan, and no character artist works that way either: they start from a base mesh. Open data exists that we may use as the source material:
 
 - the base mesh, shape targets (male and female, age, build, hundreds of face and body shapes), expressions and poses of the open human-maker project: CC0 (licence file read 2026-11-13; its program code is under another licence and is not used). The targets are plain data files of vertex offsets on one topology, which is exactly our "two bases sharing one topology, variation by morphs";
 - CC0 rigged base characters (male and female, about 13,000 triangles) with a CC0 library of more than 120 clips including weapon handling and movement;
 - CC0 sculpting base meshes from a 3D editor's studio (clean closed quad meshes, realistic and stylised).
 
-Package P0.9 fetches and inspects them and recommends one. Then:
+What ships is ours (owner, 2026-11-13): "we make our 2 base models out of it, instead of including the whole thing ... we don't need their GUI ... we don't need to include every variant they own ... we are keeping ours with the look of our target, not their default look which is higher quality and higher poly". So the open data is raw material used once during development. The product contains our two low-poly bases in the target look, our own small set of morphs, our skeleton and weights, our textures. It contains none of the source project: not its program, not its interface, not its catalogue of shapes, not its higher-poly mesh.
+
+Package P0.9 fetches and inspects the candidates and recommends one. Then:
 
 1. Take the chosen base at true human size as one continuous volume; male and female as two shapes of the same topology.
 2. Gather the target picture for the look and front, side, back and three-quarter views of the base itself as references.
-3. Bring it to the faceted target look: reduce and re-flow the mesh with deliberate planes on the face (brow, eye sockets, nose bridge and wings, lips, cheekbones, jaw) and on the hands, using facet control and the finishing service; correct by sculpt operations against the picture; freeze the topology. The shape targets are carried across to the new topology as morphs.
+3. Bring it to the faceted target look: reduce and re-flow the mesh with deliberate planes on the face (brow, eye sockets, nose bridge and wings, lips, cheekbones, jaw) and on the hands, using our facet control; correct by sculpt operations against the picture; freeze the topology. A small set of our own morphs (build, a few face shapes) is made on the new topology; the source's shapes can guide them but its catalogue is not carried over.
 4. Lay out the UVs; paint the default texture.
 5. Build the skeleton and paint weights; test with a set of poses (arms up, deep squat, fist, head turn) and fix the facets that break.
 6. Author the first morphs.
@@ -125,9 +127,10 @@ The owner answered: "You decide, you know exactly what's our target, but I think
 | # | Decision |
 |---|---|
 | H1 | Two bases, one male and one female, each derived from open base data and brought to the look of the person in the marksman picture. They share topology, UVs, skeleton and weights, so every texture layer, hair piece and wearable fits both. |
-| H2 | Variety between people comes from: texture on the body (skin tone, facial detail layers), hair (separate 3D mesh assets), wearables (separate assets), and shape morphs. The morphs come with the open data (face and body shapes), so they are available from the start rather than added late. |
+| H2 | Variety between people comes from: texture on the body (skin tone, facial detail layers), hair (separate 3D mesh assets), wearables (separate assets), and shape morphs. Morphs are a small set of our own on our topology. |
 | H9 | Skeleton naming follows a standard humanoid set so clips move between our humans and game engines; the open clip library is retargeted onto it. Skinning is linear, four influences per vertex. |
-| H10 | Automatic weights, weight transfer to wearables and shrink-fit come from the finishing service, then are corrected by region; we do not write these algorithms. |
+| H10 | Automatic weights, weight transfer to wearables and shrink-fit are our own implementations inside the MCP (owner, 2026-11-13), then corrected by region. No outside program. |
+| H11 | Only our two bases ship. The open human data is the source they are shaped from and stays out of the product. |
 | H3 | No modelled anatomical detail on the naked base. The default texture carries a plain underwear layer that can be switched off. |
 | H4 | Eyes are part of the body surface with the iris on the texture, as in the picture. Separate eyeballs and a mouth interior are a later option. |
 | H5 | Face animation by a small set of morphs first. |

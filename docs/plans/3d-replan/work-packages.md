@@ -6,7 +6,7 @@ Reading a row: "Done when" is what must be shown. "Read" is the plan sections an
 
 Branches (`repo-decisions.md` W1): `next/3d` is tagged as an archive and never merged. The integration branch `next/core3d` is cut from `main` (the released 1.0.1). Packages branch from it as `wp/<id>-<slug>`.
 
-Standing rule for every package (owner, 2026-11-13): the target comes first. A package may add a dependency, a helper program or another language when that is what reaches the proof; it says so in its report and adds the piece to `THIRD-PARTY.md`. A package never writes an algorithm that a library in `technology.md` already provides.
+Standing rule for every package (owner, 2026-11-13): the target comes first. A package may add a library, native code or a model file when that is what reaches the proof, as long as our own install brings it; it says so in its report and adds the piece to `THIRD-PARTY.md`. No package may make the product depend on an application the user has to install. A package never writes an algorithm that a library in `technology.md` already provides, and writes our own where none does (`technology.md` section 5a).
 
 ## Phase 0: foundations and trials
 
@@ -15,14 +15,14 @@ Nothing here changes what the released tools do. The three trials (P0.7 to P0.9)
 | Id | Package | Done when | Read |
 |---|---|---|---|
 | P0.1 | Orchestrator, by hand: archive tag; `next/core3d` cut from `main`; this plan folder committed there; git-ignored `evidence/` folder | done 2026-11-13 except `evidence/` | `repo-decisions.md` W1, W7 |
-| P0.2 | `base` zone and the import-boundary test: `src/base/` with what both sides need (pixel buffer and compositing, raster fill and stroke, image reading and writing, colour, fonts, document store and undo, compact replies), a re-export at each old path, contract tests; storage behind an interface that never assumes a local path | 2D and legacy tests covering moved files pass unchanged; contract tests exist; boundary report | `architecture.md` section 9; W2; `technology.md` section 8 |
+| P0.2 | `base` zone and the import-boundary test: `src/base/` with what both sides need (pixel buffer and compositing, raster fill and stroke, image reading and writing, colour, fonts, document store and undo, compact replies), a re-export at each old path, contract tests; storage behind an interface that never assumes a local path | 2D and legacy tests covering moved files pass unchanged; contract tests exist; boundary report | `architecture.md` section 9; W2 |
 | P0.3 | Strict type checking for `src/base/`, `src/core3d/`, `src/tools3d/` | a mistyped file there fails the check | W4 |
 | P0.4 | Tool profiles, per-profile size guard, one-place tool registration; the 3D profile's own dependency set and `agent-art setup 3d`; `THIRD-PARTY.md` | default profile lists exactly what 1.0.1 lists; the 2D install is unchanged; enabling 3D installs the kernel libraries | W5; `technology.md` sections 6, 7 |
 | P0.5 | Kernel layer proof on the two tested libraries: an exact part (drawn section, extrude, 40 cuts, chamfer by query) whose faces keep the name of the operation that made them through later operations and through meshing into the mesh kernel; a chamfer request that is too large answered with the edges and the largest value that works; a faceted skin with a hard cut, regions intact | the three cases as tests; a short note on how face names are kept (the library's own history where exposed, geometry match where not) | `technology.md` section 3; `architecture.md` section 4 |
 | P0.6 | From the archive into `base`: image codecs, vector fonts, the rasterizer functions that references and decals need. Separately the HUD tool as a 2D package if it comes across without 3D code | contract tests; HUD tests green or a note why it stays on the archive | W10; `domains.md`, `src-root-g-z.md` |
-| P0.7 | Vision service trial, on all ten targets and the multi-view originals (outputs only in the private folder): cut-out and part masks with the large promptable models and a matting model; outline sharpening; camera, depth and normals from a geometry model; a 3D scaffold from one picture; flat views drawn by an image model, checked against subjects where real views exist; which of these run on this machine's graphics card, which need a server; licences read | a sheet per target that the orchestrator opens and the owner sees; a table model by model: runs here or not, time, licence, verdict by eye; a recommendation and the service's interface | `technology.md` section 4; `research/vision-assists.md` |
-| P0.8 | Finishing program trial: headless install found or fetched; one interface file and fixed scripts; on a test mesh: automatic skin weights, weight transfer to a second mesh, shrink-fit, occlusion and curvature bake, quad and voxel re-mesh, reading a `.blend` and an `.fbx`, export checked by the validator | each job's output opened; a table of what it does well and where an in-process way is as good | `technology.md` section 2; `research/rigging-animation.md`, `research/texturing.md` |
-| P0.9 | Human base data inspection: fetch the open CC0 human data (base mesh, shape targets, expressions, poses, rigs) and the CC0 rigged characters with their animation library, each into its own folder; record every file's licence; report topology (face, eye and mouth loops, hands with fingers), counts, UVs, rig and names, how male and female are expressed, which shape targets exist; render each | renders opened by the orchestrator; a recommendation for the base and for the skeleton naming; the licence record | `human-system.md`; `research/human-base.md` |
+| P0.7 | Reference models trial, run inside the MCP through the Node model runtime, on all ten targets and the multi-view originals (outputs only in the private folder): cut-out and part masks with the large promptable models and a matting model; outline sharpening; camera, depth and normals from a geometry model; a 3D scaffold from one picture; flat views drawn by an image model, checked against subjects where real views exist; which of these run on this machine (graphics card or processor) and which have no usable export yet; licences read | a sheet per target that the orchestrator opens and the owner sees; a table model by model: runs here or not, time, licence, verdict by eye; a recommendation and the interface | `technology.md` section 4; `research/vision-assists.md` |
+| P0.8 | Finishing operations, proof that our own versions are good enough: occlusion and curvature bake by ray casting; shrink-fit of a shell onto a body; weight transfer between two meshes; automatic weights by heat spread on a rigged test body | each output rendered and opened; bends of the weighted body at elbow, knee and shoulder shown; what is weak is listed for the packages that finish each job (P4.1, P5.2, P7.7) | `technology.md` section 5a; `research/rigging-animation.md`, `research/texturing.md` |
+| P0.9 | Human source data inspection: fetch the open CC0 human data (base mesh, shape targets, poses, rig files; data only, never the program or its interface) and the CC0 rigged characters, each into its own folder outside the repository; record every file's licence; report topology (face, eye and mouth loops, hands with fingers), counts, UVs, rig, how male and female are expressed; render each | renders opened by the orchestrator; a recommendation for the source of our two bases and for the skeleton naming; the licence record. Nothing fetched here is shipped | `human-system.md`; `research/human-base.md` |
 
 P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 run in parallel after P0.1 (different folders); P0.3 and P0.6 follow P0.2.
 
@@ -83,6 +83,7 @@ Proof of phase 4: the compact weapon and the white fighter, textured, each besid
 
 | Id | Package | Done when | Read |
 |---|---|---|---|
+| P5.2 | Skinning operations finished from the P0.8 proofs: automatic weights, weight transfer, smoothing, weight edit by region; posing solvers for hand and foot targets | a rigged test body bends cleanly; a sleeve follows an arm | `technology.md` section 5a |
 | P5.1 | `art_rig3d`: mechanical joints (hinge, slide, rotate, limits) between solids; one control driving several parts; sockets; clips baked to plain keyframes; export | magazine out and in, stock fold, canopy open, gear down, each a clip in the export | `targets.md` M1, M3; `research/rigging-animation.md` section 6 |
 
 Proof: the weapon and the fighter with their moving parts.
@@ -99,15 +100,15 @@ Moved up by the orchestrator's decision of 2026-11-13 (the owner left it open an
 
 Proof of phase 6: the cockpit; one interior hall and one exterior of a large facility from the owner's structure pictures, in the target look, judged from several angles.
 
-## Phase 7: the human (can start once P3.4, P4.1, P0.8 and P0.9 are done, in parallel with phases 5 and 6)
+## Phase 7: the human (can start once P3.4, P4.1, P5.2 and P0.9 are done, in parallel with phase 6)
 
-The base is derived from open data, not sculpted from nothing (`human-system.md`).
+Our two bases are made once by us, shaped from open source data into the target look, and only they ship: not the open project, its variants or its interface (`human-system.md`).
 
 | Id | Package | Done when | Read |
 |---|---|---|---|
-| P7.1 | The two base bodies (male, female) from the data chosen in P0.9: true proportions and size, one continuous volume, shared topology; brought to the target's faceted look with deliberate edge flow on face and hands (facet control and the finishing service) | orchestrator and owner accept both from every side; face and hand close-ups beside the marksman picture | `human-system.md` |
-| P7.2 | Freeze topology; regions and landmarks named; UVs; shape targets carried over as morphs (face and body variation) | morph tests; ids stable | same |
-| P7.3 | Skeleton with standard names, weights (finishing service, then corrected by region), test poses, grip poses, expressions; the open clip library retargeted onto it | arms up, squat, fist, hand on a grip, prone, a walk clip, without broken facets | same; M19 |
+| P7.1 | The two base bodies (male, female) from the data chosen in P0.9: true proportions and size, one continuous volume, shared topology; brought to the target's faceted look with deliberate edge flow on face and hands (our facet control and sculpt operations) | orchestrator and owner accept both from every side; face and hand close-ups beside the marksman picture | `human-system.md` |
+| P7.2 | Freeze topology; regions and landmarks named; UVs; a small set of our own morphs on this topology (build, a few face shapes), not the source project's catalogue | morph tests; ids stable | same |
+| P7.3 | Skeleton with standard names, weights (our automatic weights, then corrected by region), test poses, grip poses, expressions; a starter set of clips retargeted onto it from the open library | arms up, squat, fist, hand on a grip, prone, a walk clip, without broken facets | same; M19 |
 | P7.4 | Default texture, skin-tone parameter, detail layers (wrinkles, scars and the like) | three skin tones and a scar from one value and one layer each | same |
 | P7.5 | `art_human`: a new human from a base in one call; body and face variation by morphs; expression | two distinct people per base | same |
 | P7.6 | `art_hair`: hair as its own 3D faceted mesh assets (cap, clumps, strands as solid shapes), fitted to the scalp, bound to the head | three styles on both bases, matching the look of the pictures | same |
@@ -139,4 +140,4 @@ Merging `next/core3d` into `main` does not wait for phase 10: it can happen at a
 
 ## What is deliberately not in this list
 
-Fixes to anything `README.md` marks dropped or parked; the old place builder; planets; audio; game-side helpers; a hosted service (`technology.md` section 8 keeps it cheap to add; it is not planned work).
+Fixes to anything `README.md` marks dropped or parked; the old place builder; planets; audio; game-side helpers; a hosted service (`future/remote-service.md`; not planned work).

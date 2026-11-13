@@ -30,13 +30,13 @@ The first version of this plan cut the new work from `next/3d` and then spent a 
 
 `base`, the 2D tools, the 3D core and tools; plus the legacy `art_model` as its own untouched island. 2D and 3D never import each other. Enforced by an import-boundary test and by contract tests on `base`. On `main` this starts small: create `src/base/`, move in what both sides need with a re-export left at the old path.
 
-### W3. The kernel is two proven libraries, tested; helper programs are allowed; the zero-dependency rule ends for 3D
+### W3. The kernel is two proven libraries, tested; everything stays inside the MCP; the zero-dependency rule ends for 3D
 
 Decided 2026-11-13 after the trials in `technology.md` section 3, and after the owner's statement that the target comes before speed, size, dependencies and languages ("i don't mind more dependencies or more packages or more languages being sidecar or anything else").
 
 - Exact solid modelling: OpenCascade through `replicad` (WebAssembly). Mesh solid modelling: `manifold-3d` (WebAssembly). Both tested in Node on the weapon-receiver case; results in `technology.md`.
 - Simplification `meshoptimizer`; unwrap `xatlas`; glTF `gltf-transform` and the official validator.
-- Two helper programs behind interfaces: a headless 3D editor for finishing work (weights, transfer, shrink-fit, bakes, re-mesh, reading other formats), and a Python vision service for reading references (on this machine or on the owner's server).
+- Everything is inside the MCP (owner, 2026-11-13: "I want everything inside our MCP not extra tools having to be installed"). No 3D editor beside us. Skin weights, weight transfer, shrink-fit and bakes are our own implementations. Reference models run through a model runtime for Node and are fetched by our own setup.
 - The released product's rule of zero runtime dependencies is withdrawn for the 3D profile. The 2D install stays as it is: the 3D dependency set is installed by `agent-art setup 3d`.
 - Before a package writes an algorithm, it checks `technology.md`. Writing our own boolean, chamfer, unwrap, skin weights or outline finder again is a defect.
 - Every shipped piece is recorded in `THIRD-PARTY.md` with licence and source.
@@ -92,7 +92,7 @@ Approved by the owner and done on 2026-11-13, after the archive tag `archive/nex
 
 ### W13. Kept cheap: running on a server
 
-Not planned work. The new line keeps three habits so a hosted service stays a small step (`technology.md` section 8): storage behind an interface that never assumes a local path; helper programs reached through an interface that can be an address; long work as a job.
+Not planned work. The owner wants it only much later. The note is `future/remote-service.md`. The new line keeps three habits so a hosted service stays a small step: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
 
 ### W12. The legacy smooth style
 

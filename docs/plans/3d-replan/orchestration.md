@@ -10,14 +10,14 @@ Part of the 3D toolset replan. Written 2026-11-13 by the orchestrator, for the o
 
 ## 2. Standing rules from the owner
 
-- Nothing starts until the owner says resume.
+- Nothing starts until the owner says "launch" (2026-11-13).
 - Work agents run on Opus 5.5 at low effort. Fable 5.2 is kept for tester rounds.
 - Agents run only the tests for what they changed. Never the full suite, not before a push or a release either (owner, 2026-11-13: "only the tests of what was changed, otherwise it will take way too long to complete the full plan").
 - The model is judged first, from every rotation, against every source view. Scene comes never or last.
 - No test round and no MCP rebuild until the tools are proven able to reach the targets.
-- The target comes first (owner, 2026-11-13). Run time, size, dependencies, helper programs in any language, models that need a graphics card or a server are accepted when they buy fidelity. A result is never rejected for being slow; it is rejected for not matching the picture.
+- The target comes first (owner, 2026-11-13). Run time, size, dependencies, native code and model files are accepted when they buy fidelity. Everything is inside our MCP: no brief may make the product need an application the user installs, and a job no library covers is implemented by us. A result is never rejected for being slow; it is rejected for not matching the picture.
 - Use what exists: before a brief asks for an algorithm, check `technology.md`. The orchestrator researches the craft and the technology itself (web research by small-model agents, then its own hands-on trial) instead of waiting for the owner to name a technique.
-- Reference pictures are private benchmarks: outputs only under `C:\dev-overflow\claude-tmp\`, the folders `low-poly-reference` and `original-reference` never committed, committed text never names the product, maker or game the reference art comes from (open-source libraries and tools are named freely). Reference pictures never leave this machine except to a server the owner controls.
+- Reference pictures are private benchmarks: outputs only under `C:\dev-overflow\claude-tmp\`, the folders `low-poly-reference` and `original-reference` never committed, committed text never names the product, maker or game the reference art comes from (open-source libraries and tools are named freely). Reference pictures never leave this machine.
 - Ask before publishing or pushing anything public. Nothing has been pushed.
 - Git identity for every commit, merge and tag: `KelpHect <kellhect@gmail.com>` (the global config). Never pass an identity on the command line or by environment. Commit only files changed, by path.
 
@@ -128,5 +128,5 @@ The owner sees every phase proof.
 2. The owner's questions are answered (`README.md` section 7) except where environments sit in the order; that does not block anything before phase 9.
 3. P0.1 is already done (2026-11-13): the archive tag `archive/next-3d-2026-11-13` exists at the tip of `next/3d`; `next/core3d` is cut from `main` and holds this folder, committed; its worktree is `.claude/worktrees/core3d`. The copy of this folder in the `next/3d` checkout is untracked and may be stale: the committed one on `next/core3d` is the source. What remains of P0.1: the git-ignored `evidence/` folder. The scratch trials behind `technology.md` are in `C:\dev-overflow\claude-tmp\replan\trial-kernel\` (scripts and logs; reusable by P0.5 and P0.7).
 4. The MCP registration points at the main checkout's working tree. Do not switch that checkout's branch while the owner may be using the tools; do the new line's work in worktrees.
-5. Write and launch P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2. Ask the owner to put the four structure pictures into the private reference folder.
+5. Write and start P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2. Ask the owner to put the four structure pictures into the private reference folder.
 6. While they run, write the phase 1 briefs.

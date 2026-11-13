@@ -6,12 +6,13 @@ The single most important decision is in `repo-decisions.md`: the new 3D line st
 
 Reading order: this file, `repo-decisions.md`, `targets.md`, `technology.md`, `architecture.md`, `human-system.md`, `migration-map.md`, `work-packages.md`, `orchestration.md`.
 
-The rule above all others (owner, 2026-11-13): reaching the target pictures comes first. Speed, size, number of dependencies, helper programs in other languages, models that need a graphics card or a server are all accepted when they buy fidelity. Once the targets are reached by the tools alone, skills are written so weaker models reach the same.
+The rule above all others (owner, 2026-11-13): reaching the target pictures comes first. Speed, size, number of dependencies, native code and model files are all accepted when they buy fidelity. Second rule, same day: everything is inside our MCP; the user installs no other application, and jobs no library covers are our own implementation. Once the targets are reached by the tools alone, skills are written so weaker models reach the same.
 
 Files in this folder
 - `README.md` (this file): what the toolset is for, what is dropped for a better approach, what stays, what is left of the backlog, the order of work, the few questions left for the owner.
-- `technology.md`: what the toolset is built on: the libraries, helper programs and models per service, what was tested by hand and what it showed, licences, and what running on a server would take.
+- `technology.md`: what the toolset is built on: the libraries and models per service, what we implement ourselves, what was tested by hand and what it showed, licences.
 - `research/`: the eight web-research reports behind `technology.md` (kernels, mesh processing, artist workflow, human bases, agents doing 3D, vision assists, texturing, rigging). Every claim in them is marked read or search-only; they are evidence, not decisions.
+- `future/remote-service.md`: a short note on running the toolset as a hosted service, for much later.
 - `repo-decisions.md`: the whole-repository decisions (start from `main`, zones, a proven geometry library, types, tool profiles, tests, evidence, release line).
 - `migration-map.md` and `migration/`: the file-by-file surveys of `next/3d` (seven files) and their consolidation: what is worth porting, what each piece assumes, when it is ported.
 - `work-packages.md`: the ordered packages, phase by phase, each with its proof against a target.
@@ -194,7 +195,7 @@ Decided by the orchestrator (overrule any of them):
 | D-8 | Wrapped decals stay out of the both-sides default (a decal is placed where it is drawn; mirroring one is asked for). The changed grime test line stands: the calibrated curve is the intended behaviour. |
 | D-9 | The new 3D line starts from `main`; `next/3d` is archived and ported from, never merged (`repo-decisions.md` W1). |
 | D-10 | 2D, new 3D and the legacy tool are separate zones with one-way imports through a small `base`, enforced by a test (W2). |
-| D-14 | Technology (`technology.md`): exact CAD kernel plus mesh kernel, both tested; a headless 3D editor as finishing helper; a Python vision service for references; open CC0 human base data instead of sculpting a human from nothing; parts ledger, numbered marks, fit solver. The zero-dependency rule ends for the 3D profile. |
+| D-14 | Technology (`technology.md`): exact CAD kernel plus mesh kernel, both tested; our own finishing operations (skin weights, weight transfer, shrink-fit, bakes) with no outside program; reference models run inside the MCP; our own two human bases shaped once from open CC0 data, which itself does not ship; parts ledger, numbered marks, fit solver. The zero-dependency rule ends for the 3D profile. |
 | D-15 | Buildings and facilities with interiors move up to phase 6 as `art_structure`, directly after the hard-surface line. Trees, rocks and effects stay in phase 9. Decided by the orchestrator after the owner left it open on 2026-11-13. |
 | D-16 | Hair is a 3D faceted mesh asset, never a texture (owner, 2026-11-13). |
 | D-11 | The kernel uses a proven solid-geometry library if the trial confirms it (W3; superseded by D-14); new code is type-checked (W4); the server offers tool profiles (W5); tests are organised by zone and subject (W6); evidence images are not committed (W7). |
@@ -211,7 +212,8 @@ Answered by the owner on 2026-11-13:
 | Q5 | Clean up local branches and worktrees | Yes. Done on 2026-11-13 after the archive tag; see `repo-decisions.md` W11 for what was removed and what was kept. |
 | Q6 | Commit the plan folder on the new branch | Yes. Done: branch `next/core3d`, worktree `.claude/worktrees/core3d`. |
 | Q7 | Where environments sit in the order | "You decide." Decided: D-15. |
-| Q8 | Limits on dependencies, languages, run time, hardware | None: "the objective is achieving our targets". See `technology.md` section 1. |
+| Q8 | Limits on dependencies, languages, run time, hardware | None on weight or time: "the objective is achieving our targets". One limit: everything inside our MCP, no outside application to install (no 3D editor). See `technology.md` section 1. |
+| Q9 | The word that starts development | "launch" (owner, 2026-11-13: "Do not start yet, wait until I say launch"). |
 
 Still open:
 

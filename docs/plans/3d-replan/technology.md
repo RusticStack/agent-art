@@ -8,7 +8,9 @@ Owner, 2026-11-13: reaching the targets comes first; speed, size, number of depe
 
 So a technology is chosen by one question: does it get the asset closer to the owner's pictures. The earlier rule "zero runtime dependencies" is withdrawn for the 3D profile. The 2D tools keep their light install because the 3D parts are installed only when the 3D profile is used (section 7).
 
-Second rule: use what the craft already has. Hard-surface artists reach this look with a CAD-style kernel or with cutters and bevels; character artists start from a base mesh, not from a sphere; texture artists use baked masks and layers. Before any package writes an algorithm, it checks whether a proven library or program already does the job. The old line wrote its own boolean, its own chamfer, its own outline tracer, its own figure, and each was the weak point.
+Second rule, added by the owner the same day: everything is inside our MCP. No separate application has to be installed by the user (no 3D editor running beside us), and the tools are our own. Libraries, native code and model files are fine when our own install brings them; a job no library covers is implemented by us. So the headless 3D editor that the first version of this document used as a finishing helper is removed, and its jobs (skin weights, weight transfer, shrink-fit, bakes) are our own implementations (section 5a).
+
+Third rule: use what the craft already has. Hard-surface artists reach this look with a CAD-style kernel or with cutters and bevels; character artists start from a base mesh, not from a sphere; texture artists use baked masks and layers. Before any package writes an algorithm, it checks whether a proven library or program already does the job. The old line wrote its own boolean, its own chamfer, its own outline tracer, its own figure, and each was the weak point.
 
 ## 2. Services and backends
 
@@ -18,13 +20,13 @@ The core (`architecture.md` section 4) is a set of services. Each service has on
 |---|---|---|---|
 | Solid modelling, exact (sketch, extrude, revolve, loft, sweep, cut, chamfer, fillet, shell, draft) | OpenCascade through `replicad` (WebAssembly, in process) | tested, works in Node | per-edge fallback in the mesh kernel |
 | Solid modelling, mesh (boolean between any closed meshes, face origin, hull, level set from a distance field, slice, project, ray cast, curvature) | `manifold-3d` (WebAssembly, in process) | tested | none needed |
-| Simplify, facet budget, levels of detail | `meshoptimizer` (WebAssembly) | tested for simplify | the finishing program's decimate (planar mode) |
-| UV unwrap | `xatlas` (WebAssembly build) | not tested | the finishing program's unwrap |
-| Finishing work on meshes (automatic skin weights, weight transfer, shrink-fit, voxel and quad re-mesh, bakes of occlusion and curvature, projection of an image onto a texture, reading `.blend` and `.fbx` sources, a second exporter to check ours) | Blender, headless, as a separate program driven by our scripts | not tested here (not installed on this machine yet) | each job also has a named in-process fallback where one exists |
-| Reading references (cut-out, part masks, depth and normals, camera, a rough 3D scaffold, clean views drawn from a perspective picture) | a vision service in Python: promptable segmentation, matting, depth and normal estimation, image-to-3D, image editing | one piece tested (segmentation in Node); the rest not tested | classical image tools; the agent's own tracing |
-| Rendering for the look sheet | three.js in headless Chromium (as today) | exists | the finishing program's renderer for a ground-truth check |
-| glTF reading, writing, checking | our exporter + `gltf-transform` + the official validator | not tested together | the finishing program's exporter |
-| Human base data | open CC0 data files (base mesh, shape targets, expressions, poses, rig) | licence read; files not yet inspected | CC0 rigged characters with a CC0 animation library |
+| Simplify, facet budget, levels of detail | `meshoptimizer` (WebAssembly) | tested for simplify | our own planar merge (join neighbouring faces within an angle) where a cleaner flat is wanted |
+| UV unwrap | `xatlas` (WebAssembly build) | not tested | our own chart cutting along hard edges, then packing |
+| Finishing work on meshes (automatic skin weights, weight transfer, shrink-fit, voxel re-mesh, bakes of occlusion and curvature, projection of an image onto a texture) | our own implementation in the core, on a ray-casting library and the mesh kernel (section 5a) | to be built; each is a known method | none: no outside program |
+| Reading references (cut-out, part masks, depth and normals, camera, a rough 3D scaffold, clean views drawn from a perspective picture) | models run inside the MCP through a model runtime for Node (ONNX), fetched by our own setup: promptable segmentation, matting, depth and normal estimation; heavier ones (image-to-3D, image editing) where an export exists and the machine can run it | one piece tested (segmentation in Node); the rest not tested | classical image tools; the agent's own tracing |
+| Rendering for the look sheet | three.js in headless Chromium (as today) | exists | none needed |
+| glTF reading, writing, checking | our exporter + `gltf-transform` + the official validator | not tested together | none needed |
+| Human bases | our own two base bodies (male, female) in the target look, made once by us; open CC0 human data is the source we shape them from and is not shipped | licence of the source read; files not yet inspected | CC0 rigged characters as an alternative source |
 
 ## 3. What I tested, and what it showed
 
@@ -68,7 +70,7 @@ Conclusion for references, which is the largest change in this document: the ref
 
 Every earlier round failed first at the reference: outlines that followed shadows, parts not separated, a perspective picture treated as a side view. A build cannot be better than what it is compared against. Owner, 2026-11-13: a proper image model or small language model is welcome here, on this machine or on a server.
 
-The reference service is therefore a separate program (Python, since that is where these models live), started by the server on demand or reached at an address on another machine. One interface, the same whether it is local or remote. It offers:
+The reference service runs inside the MCP. The models are files fetched by our own setup and run through a model runtime for Node (tested for segmentation, section 3.4); the user installs no other program. A model that exists only for another runtime is converted once by the package that adopts it; one that cannot be converted or is too heavy for the user's machine waits for the hosted service (`future/remote-service.md`) and the tools work without it. It offers:
 
 | Job | First candidates (to be tried in the trial package, judged on all ten targets and the multi-view originals) | What it gives the build |
 |---|---|---|
@@ -85,8 +87,8 @@ Rules for all of it:
 
 1. Nothing from a model is the truth. Every result is drawn over the picture and returned to the agent, who accepts it, corrects it with more clicks or points, or replaces it by tracing. The stored reference records who made each outline (agent, model, model corrected by agent).
 2. Where the owner supplied real multiple views (`original-reference`), those outrank anything a model drew.
-3. Reference pictures are private. A local run keeps them on this machine. A remote run is allowed only on a server the owner controls; nothing goes to a third-party service.
-4. Hardware: this machine's graphics card is not the kind most of these models are written for. The trial package finds out which run here (through the vendor's own runtime or a portable one) and which need a rented card; that decides local or remote per model. Slow is acceptable; not running is not.
+3. Reference pictures are private and stay on this machine; nothing goes to a third-party service.
+4. Hardware: this machine's graphics card is not the kind most of these models are written for. The model runtime can use it through the system's own graphics interface (not tested) and always runs on the processor. The trial package finds out which models run here and how; slow is acceptable, not running is not, and a model that does not run is left out rather than replaced by a guess.
 5. Licences are read before a model is adopted: several of the best-known ones are not free for commercial use or exclude regions. The research report `research/vision-assists.md` lists what was read.
 
 ## 5. Things the plan gains from the research
@@ -102,8 +104,22 @@ These are design decisions, each traced to a finding. They are written into `arc
 7. Hard-surface order of work, as artists do it: big forms, then cuts, then chamfers last (a chamfer before a cut is destroyed by the cut; a chamfer larger than a later feature fails). The recipe keeps features and finishing as separate stages so the order cannot be got wrong.
 8. Texture by baked masks and layers: curvature for edge wear, occlusion for dust in recesses, region ids for colour blocking, then layers with masks. Decals in texture space with sharp vector lettering. Flat shading by leaving normals out of the export (the format defines that as faceted), tone per facet in vertex colour or texture.
 9. The reference picture as paint. With the camera of a reference known, the picture is projected onto the model as a guide layer: colour per region is sampled from it, marks and lettering are located by it. It is a guide and a palette, not the final texture.
-10. Humans start from open base data, not from a sphere (`human-system.md`). The same holds for animation: an open clip library and a standard skeleton naming come first, hand-made clips second.
+10. Our two human bases are shaped from open base data once, by us, not sculpted from a sphere and not shipped as someone else's system (`human-system.md`). The same holds for animation: a standard skeleton naming and a starter set of clips taken from an open library come first, hand-made clips second.
 11. Skinning is linear with four influences per vertex, because that is what the export format and the viewers play. Mechanical motion is exported as plain keyframes on parts; constraints and drivers are solved by us and baked.
+
+## 5a. What we implement ourselves
+
+The owner's rule: these are our tools, inside our MCP. Each is a known method; none needs an outside program. Ray casting against a mesh comes from a small library (`three-mesh-bvh`, MIT) or the mesh kernel's own ray cast.
+
+| Job | Method | Used by |
+|---|---|---|
+| Automatic skin weights | heat spread over the mesh surface from each bone (a sparse linear solve), with a distance-based fallback; smoothing; four influences per vertex, normalised | humans, creatures, any skinned asset |
+| Weight transfer | for each vertex of the new mesh, the closest point on the source surface and its blended weights; then smoothing; rigid pieces take one bone | wearables, hair, levels of detail |
+| Shrink-fit | move a shell onto a target surface along its normals or to the nearest point, with an offset, a push-out where it cuts through, and smoothing that keeps marked edges | cloth, armour liners, hair caps |
+| Bakes | occlusion by rays from each texel; curvature from the angles between faces; region id, position and normal maps; padding at chart borders | wear, dust, colour blocking |
+| Projection of a picture onto a texture | draw the model from the reference camera, keep only what that camera sees, fade at steep angles | guide layers, palette sampling |
+| Voxel re-mesh | distance field to solid in the mesh kernel | joining sculpted masses, cleaning input meshes |
+| Posing and clips | two-bone and chain solvers for hands and feet on targets; keyframes with easing; retarget by bone map and rest-pose correction | `art_rig3d` |
 
 ## 6. Licences
 
@@ -112,8 +128,7 @@ These are design decisions, each traced to a finding. They are written into `arc
 | `manifold-3d`, `@huggingface/transformers` | Apache-2.0 | none beyond notices |
 | `meshoptimizer`, `replicad`, `gltf-transform`, `xatlas` | MIT | none beyond notices |
 | OpenCascade WebAssembly build | LGPL-2.1-only | used as an unmodified separate package that the user can replace; our own code stays MIT; the notice and the source link are shipped |
-| Blender | GPL | run as a separate program; the scripts that run inside it are published under a GPL-compatible licence (ours already is); nothing of it is linked into the server |
-| Human base data (base mesh and proxies, targets and modifiers, textures, clothes, poses and expressions of the open human-maker project) | CC0 1.0 (read in the project's licence file, 2026-11-13); its program code is AGPL and is not used | data may be shipped and changed; rigs and skins are not named in the licence file and are checked file by file before use |
+| Human source data (base mesh, shape targets, poses and expressions of the open human-maker project) | CC0 1.0 (read in the project's licence file, 2026-11-13); its program and interface are AGPL and are not used at all | used once, by us, as the source for our two bases; what ships is our own reshaped mesh, which CC0 allows without conditions; rigs and skins are not named in the licence file and are checked file by file before any use |
 | CC0 rigged base characters and CC0 animation library (120+ clips) | CC0 (read on the author's pages by the research agent) | may be shipped |
 | Vision models | each read before adoption | several well-known ones are non-commercial or region-limited and are excluded |
 | Well-known online animation service | redistribution of its files inside a tool not confirmed | not used |
@@ -122,22 +137,10 @@ A file `THIRD-PARTY.md` on the new line records every shipped piece with its lic
 
 ## 7. Installing and running
 
-- The 3D profile has its own dependency set, installed when the profile is first enabled (`agent-art setup 3d`), so the released 2D install does not grow.
-- Two helper programs are managed by the server: the finishing program (found on the machine or downloaded on consent) and the vision service (a Python environment made with the package manager already on this machine, or an address of a remote one). Both are optional at start: every job that needs one says so plainly and says how to enable it.
-- Each helper is spoken to through one small interface file in `src/core3d/backends/`. A helper that is missing is a clear error, never a silent worse result.
+- One product, one install route. The 3D profile has its own dependency set and model files, brought by our own command (`agent-art setup 3d`) or on first use with consent, so the released 2D install does not grow.
+- Nothing outside the MCP has to be installed by the user: no 3D editor, no separate runtime, no account.
+- Each library or model is spoken to through one small interface file in `src/core3d/backends/`. A model that is missing or cannot run on the machine is a clear message, never a silent worse result.
 
 ## 8. Running the toolset on a server
 
-Asked by the owner as a side question; nothing in the plan depends on it, and the plan keeps it cheap.
-
-What it takes:
-1. Transport: the server today speaks over standard input and output to one local client. A remote one speaks the protocol's HTTP transport and needs sign-in (the protocol defines this with OAuth) and per-user limits.
-2. Storage: today one home folder on the user's disk. A service needs every project, asset, reference and export under an account, in a store behind an interface. In the new 3D line the document store is already behind `base`; it must never assume a local path.
-3. Files in and out: the agent's reference pictures are on the user's machine and exports must land there. Remote tools take uploads (the picture as data in the call, or an upload link) and return download links or the file content. A thin local companion that syncs a folder makes this invisible.
-4. Work that takes long: kernel rebuilds, bakes, vision models and renders run as jobs on workers; a call returns a job that is polled or streamed. The recipe-with-cache design already fits this.
-5. Graphics cards: the vision service and the renderer are the parts that want them. On a server that is one pool shared by all users, which is the main reason a service would beat local installs: no user has to own the hardware or install anything.
-6. Safety: tools must not read arbitrary server paths, run user code, or let one account see another's data. Our typed operations (no free scripts) make this much easier than for a tool that executes scripts in an editor.
-7. The live web view becomes a signed-in page.
-8. Cost and business matters: metering, storage limits, the licences above (all allow server use).
-
-Design consequences kept now, at no cost: storage and helpers behind interfaces; no call takes or returns a local path in the new tools without also accepting data or a handle; long work is a job from the start.
+Not for now (owner, 2026-11-13: "only much later"). The note is in `future/remote-service.md`. Three habits are kept from the start because they cost nothing: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
