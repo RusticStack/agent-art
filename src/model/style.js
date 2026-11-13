@@ -378,7 +378,7 @@ export const LENGTHS = {
   tree: { h: 'n', w: 'n', r: 'n', height: 'n', width: 'n' },
   shrub: { h: 'n', w: 'n', height: 'n', width: 'n' },
   hedge: { h: 'n', w: 'n', height: 'n', width: 'n', path: 'vv' },
-  flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', height: 'n', width: 'n', outline: 'vv', kerb: { h: 'n', w: 'n' } },
+  flower_bed: { h: 'n', w: 'n', d: 'n', r: 'n', height: 'n', width: 'n', outline: 'vv', kerb: { h: 'n', w: 'n', bevel: 'n' } },
   grass: { h: 'n', w: 'n', height: 'n', width: 'n' },
   potted_plant: { h: 'n', height: 'n', pot: { h: 'n', r: 'n' } },
   // P1 place parts (src/place): outlines, paths, heights, widths, pitches, radii, drawn centrelines and branches

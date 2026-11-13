@@ -5,7 +5,7 @@
 // A finding: {check, kind, key, severity, message, at? (internal [x, z]), measure?, cands?: [{fix, note?}], suggest?}.
 import { heightAt, pointInPoly, nearestOnPolyline, largestRect } from '../geom.js';
 import { cellAt, onFloor, partAt, editTarget, groundForms, USE_CLASSES } from './context.js';
-import { SOLID_CATS, isBodyPlant } from './parts.js';
+import { SOLID_CATS, isBodyPlant, sampleCells } from './parts.js';
 import { placeColour, deltaE, lchOf } from '../../projectstyle.js';
 import { roleCaps } from '../../asset/critique/checks/style.js';
 
@@ -85,10 +85,16 @@ function masks(P) {
       }
     }
   };
+  const big = [];
   for (const x of P.near) {
     if (x.o.walkable || x.kind === 'figure' || x.kind === 'backdrop') continue;
     solidSet(S.tsOf(x.o).t);
-    if (x.kind !== 'ground' && x.kind !== 'deck') mark(used, x.box.min[0] - reach, x.box.min[2] - reach, x.box.max[0] + reach, x.box.max[2] + reach);
+    if (x.kind === 'ground' || x.kind === 'deck') continue;
+    // Z3 (P2): a big placed thing dresses the floor it stands on, not its whole box (an arc of planter bed, a ring
+    // bench, an L of wall: the box of an arc is mostly empty paving), the same way the root parts of a one-model
+    // place are read, so both forms of one place measure the same used share. Small things keep their box.
+    if (Math.max(x.box.max[0] - x.box.min[0], x.box.max[2] - x.box.min[2]) > 4 * upm) big.push(x);
+    else mark(used, x.box.min[0] - reach, x.box.min[2] - reach, x.box.max[0] + reach, x.box.max[2] + reach);
   }
   for (const sc of P.scat) {
     if (sc.s.walkable) continue;
@@ -103,6 +109,7 @@ function masks(P) {
   // those plus pools, beds and fountains dress the floor around them (the used mask); paving and decks are a finished
   // floor, pools and beds are features, not clutter
   const feat = new Uint8Array(N);
+  for (const x of big) for (const q of sampleCells(S.tsOf(x.o).t, null, F)) feat[q] = 1;
   for (const x of P.rp.feats) {
     if (SOLID_CATS.has(x.cat) || isBodyPlant(x)) solidSet(x.t9 || P.root.ts.t, x.tris);
     for (const q of P.rp.cellsOf(x)) feat[q] = 1;
