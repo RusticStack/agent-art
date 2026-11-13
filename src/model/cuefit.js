@@ -388,44 +388,125 @@ export function solveCues(from, W, H, opts = {}, plausibility = () => [], lowere
   const hasGround = cues.fams[0].length > 0 || cues.fams[1].length > 0, symmetric = cues.sym.length > 0;
   const fovFixed = opts.fov !== undefined ? H / 2 / Math.tan((Number(opts.fov) / 2) * D2R) : null;
   // the camera's distance from the symmetry plane is the scale gauge (fixed at 1); centre sets the floor height
-  const free = { f: fovFixed === null, pp: pp === 'solve', th: hasGround && symmetric, X: false };
   const centreGiven = isUV(from.centre);
-  const ctx = { centre: O, symmetric, keepAbove: true, needOrigin: false };
-  // starts: the linear vanishing-point camera, a fan of floor yaws, and a coarse grid when that fails or fits badly
+  // Y3: the solve does not read the centre mark (it only names the floor point): no floor penalty inside the solve
+  const ctx = { centre: O, symmetric, keepAbove: false, needOrigin: false };
   const lin = linearStart(cues, W, H, p0, fovFixed);
-  const starts = [];
   const mk = (R, f, th) => ({ R, f, cx: p0[0], cy: p0[1], th, X: symmetric ? 1 : 0 });
-  if (lin) {
-    const ths = free.th ? [0, 5, -5, 10, -10, 20, -20, 35, -35, 55, -55, 75, -75, 90].map((d) => lin.th + d * D2R) : [lin.th];
-    for (const th of ths) starts.push(mk(lin.R, lin.f, th));
-  }
   const fovs = fovFixed !== null ? [fovFixed] : [25, 40, 60].map((v) => H / 2 / Math.tan((v / 2) * D2R));
-  const grid = [];
-  for (let yaw = 0; yaw < 360; yaw += 30) for (const pitch of [-15, 5, 25, 45, 65, 85]) for (const f of fovs) for (const thd of free.th ? [0, 45, -45, 90] : [0]) grid.push(mk(basisYP(yaw, pitch), f, thd * D2R));
-  const score = (s) => sumsq(evaluate(s, cues, ctx).res);
-  let names = layout(free);
-  const run = (cands, k) => cands.map((s) => ({ s, c: score(s) })).filter((x) => Number.isFinite(x.c)).sort((a, b) => a.c - b.c).slice(0, k).map((x) => lm(x.s, names, cues, ctx)).sort((a, b) => a.cost - b.cost)[0];
-  let best = starts.length ? run(starts, 4) : null;
-  const nRes = evaluate(starts[0] ?? grid[0], cues, ctx).res.length, diag = Math.hypot(W, H);
-  const rmsOf = (b) => (b ? Math.sqrt(b.cost / Math.max(1, nRes)) : Infinity);
-  if (!best || rmsOf(best) > diag * 0.004) { const g = run(grid, 6); if (g && (!best || g.cost < best.cost)) best = g; }
-  if (!best) throw new Error('fit.from: no camera fits these cues (check that the lines are on the floor and the pairs are mirror twins)');
-  // weak directions: fix what the cues cannot set, say so, solve again
-  for (let pass = 0; pass < 3; pass++) {
-    const weak = weakDirections(best.state, names, cues, ctx);
-    if (!weak.length) break;
-    let changed = false;
-    // what to give up first: the floor yaw, the lens centre; a weak focal length or direction is an error
-    const has = (w, k) => (w.comp[k] ?? 0) > 0.2;
-    for (const w of weak) {
-      if (free.th && has(w, 'floor_yaw')) { free.th = false; best.state = { ...best.state, th: 0 }; notes.push(`the mirror pairs cannot set the model's yaw against the floor lines (${cues.sym.length} pair${cues.sym.length > 1 ? 's' : ''}): world x is taken from floor family a; add mirror pairs far apart to solve it`); changed = true; break; }
-      if (free.pp && (has(w, 'principal_u') || has(w, 'principal_v'))) { free.pp = false; best.state = { ...best.state, cx: p0[0], cy: p0[1] }; notes.push('the cues cannot set the lens centre: it is kept at the image centre; add upright edges far apart, mirror pairs or a circle, or give principal:[u,v]'); changed = true; break; }
-      if (free.f && has(w, 'focal')) throw new Error('fit.from: the cues do not give the focal length (the floor lines look parallel in the image: a long lens; or the upright edges are parallel: a level camera). Add a circle (circle:{ellipse:[cx,cy,rx,ry,rot]}), a right angle (right_angle:[[a,o,b]]) or a rectangle\'s aspect (rect:{pts, aspect}) on the floor, two lengths, or give fit.fov (vertical degrees)');
-      throw new Error('fit.from: the cues do not fix the camera\'s direction: add a second floor line family, upright edges or mirror pairs');
+  const diag = Math.hypot(W, H);
+  const rmsAt = (s) => { const all = Object.values(evaluate(s, cues, ctx).per).flat(); return all.some((x) => x === null) ? Infinity : all.length ? Math.sqrt(all.reduce((q, x) => q + x * x, 0) / all.length) : 0; };
+  /** Plausibility of a state (Y3 priors): fov 10-90, the camera above the floor, its distance within 12 x the scene, the lens centre near the image. */
+  const judge = (s) => {
+    let ev = evaluate(s, cues, ctx);
+    const fov = (2 * Math.atan(H / 2 / s.f)) / D2R;
+    if (!ev.origin && !centreGiven) for (const v of [0.75, 0.9, 1]) { const e2 = evaluate(s, cues, { ...ctx, centre: [W / 2, H * v] }); if (e2.origin) { ev = e2; break; } }
+    // under the floor: the floor point lies above the camera, or its ray never meets the floor; an upside-down camera counts too
+    const under = (ev.origin ? (symmetric ? 1 - ev.floorY <= 0 : false) : true) || s.R[1][1] < 0;
+    let far = false;
+    if (ev.origin) { const ext = Math.max(ev.dists[0] ?? 0, ...ev.pts.filter(Boolean).map((q) => 2 * Math.hypot(...sub(q.P, ev.origin))), 1e-9); far = ext > 1e-6 && Math.hypot(...sub(ev.cam.C, ev.origin)) > 12 * ext; }
+    const lens = Math.abs(s.cx - W / 2) > 1.5 * W || Math.abs(s.cy - H / 2) > 1.5 * H;
+    return { fov, under, far, lens, bad: (fov < 10 || fov > 90 ? 1 : 0) + (under ? 4 : 0) + (far ? 1 : 0) + (lens ? 2 : 0) };
+  };
+  /** The mirror twins of a state (a near-orthographic image fits a camera and its reflection equally: depth reversed). */
+  const twins = (s) => [[1, -1, 1], [-1, 1, 1]].map((m) => { const M = (v) => [v[0] * m[0], v[1] * m[1], v[2] * m[2]]; return { ...s, R: [M(s.R[0]), M(s.R[1]), mul(M(s.R[2]), -1)] }; });
+  /**
+   * Y3: multi-start. Every start (the vanishing-point camera over a fan of floor yaws, a coarse grid of directions and
+   * lenses, the mirror twins of the best ones) is refined; among the fits no more than 2 px (or 3 x) worse than the
+   * tightest one the most plausible wins, then the tightest.
+   */
+  const solveAll = (free, seeds = []) => {
+    const names = layout(free);
+    const starts = [...seeds];
+    if (lin) for (const th of free.th ? [0, 5, -5, 10, -10, 20, -20, 35, -35, 55, -55, 75, -75, 90].map((d) => lin.th + d * D2R) : [lin.th]) starts.push(mk(lin.R, lin.f, th));
+    const grid = [];
+    for (let yaw = 0; yaw < 360; yaw += 30) for (const pitch of [-15, 5, 25, 45, 65, 85]) for (const f of fovs) for (const thd of free.th ? [0, 45, -45, 90] : [0]) grid.push(mk(basisYP(yaw, pitch), f, thd * D2R));
+    const score = (s) => sumsq(evaluate(s, cues, ctx).res);
+    const top = (cands, k) => cands.map((s) => ({ s, c: score(s) })).filter((x) => Number.isFinite(x.c)).sort((a, b) => a.c - b.c).slice(0, k).map((x) => lm(x.s, names, cues, ctx));
+    let pool = [...top(starts, 4 + seeds.length), ...top(grid, 6)].sort((a, b) => a.cost - b.cost);
+    if (!pool.length) return null;
+    pool.push(...pool.slice(0, 3).flatMap((b) => twins(b.state)).map((s) => lm(s, names, cues, ctx)));
+    pool = pool.map((b) => ({ ...b, rms: rmsAt(b.state), j: judge(b.state) })).filter((b) => Number.isFinite(b.rms)).sort((a, b) => a.cost - b.cost);
+    if (!pool.length) return null;
+    const tight = pool[0], ok = pool.filter((b) => b.rms <= Math.max(tight.rms * 3, tight.rms + 2));
+    ok.sort((a, b) => a.j.bad - b.j.bad || a.cost - b.cost);
+    return { ...ok[0], names, tight };
+  };
+  /** One attempt with a set of free unknowns: solve, fix what the cues cannot set (say so), solve again. */
+  const attempt = (free0) => {
+    const free = { ...free0 }, notes2 = [];
+    let best = solveAll(free);
+    if (!best) throw new Error('fit.from: no camera fits these cues (check that the lines are on the floor and the pairs are mirror twins)');
+    for (let pass = 0; pass < 3; pass++) {
+      const weak = weakDirections(best.state, best.names, cues, ctx);
+      if (!weak.length) break;
+      let changed = false;
+      // what to give up first: the floor yaw, the lens centre; a weak focal length or direction is an error
+      const has = (w, k) => (w.comp[k] ?? 0) > 0.2;
+      for (const w of weak) {
+        if (free.th && has(w, 'floor_yaw')) { free.th = false; best.state = { ...best.state, th: 0 }; notes2.push(`the mirror pairs cannot set the model's yaw against the floor lines (${cues.sym.length} pair${cues.sym.length > 1 ? 's' : ''}): world x is taken from floor family a; add mirror pairs far apart to solve it`); changed = true; break; }
+        if (free.pp && (has(w, 'principal_u') || has(w, 'principal_v') || has(w, 'focal'))) { free.pp = false; best.state = { ...best.state, cx: p0[0], cy: p0[1] }; notes2.push('the cues cannot set the lens centre: it is kept at the image centre; add upright edges far apart, mirror pairs or a circle, or give principal:[u,v]'); changed = true; break; }
+        if (free.f && has(w, 'focal')) throw new Error('fit.from: the cues do not give the focal length (the floor lines look parallel in the image: a long lens; or the upright edges are parallel: a level camera). Add a circle (circle:{ellipse:[cx,cy,rx,ry,rot]}), a right angle (right_angle:[[a,o,b]]) or a rectangle\'s aspect (rect:{pts, aspect}) on the floor, two lengths, or give fit.fov (vertical degrees)');
+        throw new Error('fit.from: the cues do not fix the camera\'s direction: add a second floor line family, upright edges or mirror pairs');
+      }
+      if (!changed) break;
+      best = solveAll(free, [best.state]);
     }
-    if (!changed) break;
-    names = layout(free);
-    best = lm(best.state, names, cues, ctx);
+    return { best, free, notes: notes2 };
+  };
+  const free0 = { f: fovFixed === null, pp: pp === 'solve', th: hasGround && symmetric, X: false };
+  let A = attempt(free0);
+  // Y3: principal:"solve" is kept only when it earns its two unknowns: a centred lens that fits within 1 px, or a
+  // solved lens centre far outside the image, falls back to the centred lens (said in the note)
+  if (A.free.pp) {
+    let B = null;
+    try { B = attempt({ ...free0, pp: false }); } catch { B = null; }
+    if (B && (A.best.j.lens || B.best.j.bad < A.best.j.bad || (B.best.j.bad === A.best.j.bad && B.best.rms <= A.best.rms + 1))) {
+      B.notes.push(`principal:"solve" was not needed: a centred lens fits within ${r3(Math.max(0, B.best.rms - A.best.rms))} px of the solved one (rms ${r3(B.best.rms)} against ${r3(A.best.rms)} px, solved lens centre [${r3(A.best.state.cx)}, ${r3(A.best.state.cy)}]), so these cues cannot place the lens centre: it is kept at the image centre (give principal:[u,v] to set it)`);
+      A = B;
+    }
+  }
+  let best = A.best;
+  const free = A.free;
+  notes.push(...A.notes);
+  // Y3: how well the cues pin the lens: the best fit at each fixed fov (walked outward from the solved one)
+  let fovRange = null;
+  if (free.f) {
+    const namesF = layout({ ...free, f: false }), fov0 = best.j.fov;
+    const fOf = (v) => H / 2 / Math.tan((v / 2) * D2R);
+    const G = [2, 3, 4, 5, 6, 7, 8.5, 10, 12, 14, 16, 18, 20, 23, 26, 30, 35, 40, 46, 53, 60, 70, 80, 90, 105, 120];
+    const prof = [{ fov: fov0, rms: best.rms, state: best.state }], lim = best.rms + 1;
+    for (const side of [G.filter((v) => v < fov0 * 0.98).reverse(), G.filter((v) => v > fov0 * 1.02)]) {
+      let prev = best.state;
+      for (const v of side) {
+        const r = lm({ ...prev, f: fOf(v) }, namesF, cues, ctx, 40), rms = rmsAt(r.state);
+        prof.push({ fov: v, rms, state: r.state });
+        if (!(rms <= lim)) break;
+        prev = r.state;
+      }
+    }
+    prof.sort((a, b) => a.fov - b.fov);
+    const i0 = prof.findIndex((x) => x.fov === fov0);
+    // the ends of the range: where the rms crosses 1 px over the best, between two profile points (log fov)
+    const edge = (inside, outside) => (outside && Number.isFinite(outside.rms) ? Math.exp(Math.log(inside.fov) + ((Math.log(outside.fov) - Math.log(inside.fov)) * (lim - inside.rms)) / Math.max(1e-9, outside.rms - inside.rms)) : inside.fov);
+    let lo = i0, hi = i0;
+    while (lo > 0 && prof[lo - 1].rms <= lim) lo--;
+    while (hi < prof.length - 1 && prof[hi + 1].rms <= lim) hi++;
+    let range = [edge(prof[lo], prof[lo - 1]), edge(prof[hi], prof[hi + 1])];
+    const wide = range[1] / range[0] > 1.5;
+    // a solved lens outside 10-90 deg while a plausible one fits within 1 px: the plausible end of the range is taken
+    if (fov0 < 10 || fov0 > 90) {
+      const want = fov0 < 10 ? 10 : 90, alt = prof.filter((x) => x.rms <= lim && x.fov >= 10 && x.fov <= 90).sort((a, b) => Math.abs(a.fov - want) - Math.abs(b.fov - want))[0];
+      if (alt) { notes.push(`the tightest fit has fov ${r3(fov0)} deg (rms ${r3(best.rms)} px), outside 10-90: fov ${alt.fov} is used (rms ${r3(alt.rms)} px, within 1 px of it)`); best = { ...best, state: alt.state, rms: alt.rms, j: judge(alt.state) }; }
+    }
+    if (wide) {
+      const fix = [];
+      if (!(cues.fams[0].length >= 2 && cues.fams[1].length >= 2)) fix.push('floor lines in two directions (ground:{a:[2+ lines], b:[2+ lines]}, the lines of a family far apart)');
+      if (cues.lengths.length < 2) fix.push('a second known length that runs toward the camera (length:[{..}, {..}])');
+      if (!cues.rects.length) fix.push('a floor rectangle with its aspect (rect:{pts, aspect})');
+      notes.push(`the cues leave the lens (and with it the camera distance) poorly constrained: every fov from ${Math.round(range[0] * 10) / 10} to ${Math.round(range[1] * 10) / 10} deg fits within 1 px of the best; to pin it add ${fix.slice(0, 2).join(' or ') || 'marks further apart'}, or give fit.fov`);
+    }
+    fovRange = { range: range.map((v) => Math.round(v * 10) / 10), wide };
   }
   // results
   let ev = evaluate(best.state, cues, ctx);
@@ -447,6 +528,7 @@ export function solveCues(from, W, H, opts = {}, plausibility = () => [], lowere
   const rms = all.length ? Math.sqrt(all.reduce((q, x) => q + x * x, 0) / all.length) : 0;
   let confidence = rms > diag * 0.02 ? 'low' : rms > diag * 0.006 ? 'medium' : 'high';
   if (!cues.lengths.length && confidence === 'high') confidence = 'medium';
+  if (fovRange && fovRange.wide && confidence === 'high') confidence = 'medium';
   // honest residuals: unknowns vs constraints
   const unknowns = layout(free).length, constraints = countInfo(cues);
   const dof = { unknowns, constraints, spare: constraints - unknowns };
@@ -471,10 +553,15 @@ export function solveCues(from, W, H, opts = {}, plausibility = () => [], lowere
   const pl = plausibility({ fov, dist, extent: ext, height: C[1] });
   notes.push(...pl);
   confidence = lowered(confidence, pl);
+  // Y3: a camera under the floor is never better than low; a lens outside 10-90 deg is never high
+  if (C[1] <= 0 || cam.yc[1] < 0) confidence = 'low';
+  else if ((fov < 10 || fov > 90) && confidence === 'high') confidence = 'medium';
   const solved = { principal: [r3(st.cx), r3(st.cy)] };
-  if (symmetric && hasGround) solved.floor_yaw_deg = r3((free.th ? st.th : 0) / D2R);
+  // the yaw of floor family a against world x (0 without mirror pairs: world x is family a); floor_grid_deg = the same
+  // folded to -45..45 (how far the floor grid is turned against the model's axes)
+  if (hasGround) { let y = (symmetric && free.th ? st.th : 0) / D2R; y -= 180 * Math.round(y / 180); if (y <= -90) y += 180; solved.floor_yaw_deg = r3(y); solved.floor_grid_deg = r3(y - 90 * Math.round(y / 90)); }
   return {
-    camera, rms_px: r3(rms), residuals_px: residuals, ...(check ? { check_px: check } : {}), confidence,
+    camera, rms_px: r3(rms), residuals_px: residuals, ...(check ? { check_px: check } : {}), ...(fovRange ? { fov_range_deg: fovRange.range } : {}), confidence,
     points: Object.fromEntries(pts.map((q) => { const P = toWorld(q.P); return [q.id, [Math.abs(P[0]), P[1], P[2]].map(r3)]; })),
     look_down_deg: r3(Math.asin(Math.max(-1, Math.min(1, cam.zc[1]))) / D2R), dof, solved,
     offset_mode: free.pp ? 'solved (principal:"solve")' : isUV(pp) ? 'given (principal)' : 'centred (cue fit; principal:"solve" frees it)',
