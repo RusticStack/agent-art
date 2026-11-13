@@ -42,6 +42,8 @@ export type {
   SizeSpec,
   AxisSpec,
   FacetSpec,
+  TubeNote,
+  CapNote,
 } from "./seeded.ts";
 export { seededFacet } from "./seeded.ts";
 export type { Plane } from "./mirror.ts";
