@@ -740,7 +740,9 @@ function applyPatch(def, a) {
     // numbers = top-level indices; a plain part's own name / id stays a top-level edit; every other key is a scene name
     const notes = [], top = (k) => /^\d+$/.test(String(k)) || (!sceneKnows({ ...sdef, parts }, k) && parts.some((p) => p && (p.name === k || p.id === k)));
     if (a.set) for (const [k, patch] of Object.entries(a.set)) if (!top(k)) { parts = sceneSet(sdef, parts, k, patch, notes); delete (a = { ...a, set: { ...a.set } }).set[k]; }
-    if (a.remove) { const rest = [], named = []; for (const k of a.remove) (top(k) ? rest : named).push(k); if (named.length) parts = sceneRemoveAll(sdef, parts, named, notes); a = { ...a, remove: rest }; }
+    if (a.remove) { const rest = [], named = []; for (const k of a.remove) (top(k) ? rest : named).push(k); if (named.length) parts = sceneRemoveAll(sdef, parts, named, notes); a = { ...a, remove: rest };
+      // Z3 (X4): removing every object used to end in "model needs parts"; say what to do instead
+      if (named.length && !parts.length && !(Array.isArray(a.add) && a.add.length)) throw new Error(`remove: that takes every object out of "${def.name}" and a scene needs at least one part. Keep one (the ground), or replace them in the same call: update {name, remove:[..], add:[{type:"model", model, name, at}]}; to drop the whole scene: art_model {action:"delete", name:${JSON.stringify(def.name)}}. Nothing was changed.`); }
     if (notes.length) PATCH_NOTES.push(...notes);
   }
   if (a.set) for (const [k, patch] of Object.entries(a.set)) {
