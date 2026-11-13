@@ -23,7 +23,7 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P0.10 | Standalone executable proof | waiting (P0.7a) | | | |
 | P0.11 | Studio sheet, first form | merged | `wp/P0.11-studio-sheet` | `fdab95a` | for P1.5: each tile fits its own view, so sizes cannot be compared between tiles (needs a shared-scale option and a scale bar); smallest tile is 700 px; small holes are hard to read without close-ups |
 | P0.12 | Tracing trial | merged | `wp/P0.12-tracing` | `63e19e5` | weak-model pass by the orchestrator still to run; not within 2 px on textured rims, dark-on-dark edges, perspective holes: requirements for P1.6 in Findings |
-| P0.13 | Weapon slice | ready to start | | | |
+| P0.13 | Weapon slice | running | `wp/P0.13-weapon-slice` | | |
 | P0.14 | Hull slice | routes A and B merged (`ece2047`), neither accepted; route C running | `wp/P0.14-hull-slice` | | see Findings |
 | P0.15 | Head slice | waiting (P0.14) | | | |
 
