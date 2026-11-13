@@ -121,7 +121,9 @@ test('INT5 + X3: a tub with emissive lamps and a point light inside shows a clea
       { id: 'lamp1', faces: BOXF('l'), material: 'lamp' }, { id: 'lamp2', faces: BOXF('k'), material: 'lamp' }] } });
     assert.equal(r.facade.open_masses, 0);
     const W = 320, H = 240, CAM2 = { pos: [0, 3.2, 2.2], look: [0, 0.2, 0], fov: 45 };
-    const base = { name: 'pit', renderer: 'three', set: false, views: [CAM2], size: [W, H] };
+    // X9: env contrast 1 = the light balance this test was written for (the looks' default 2.2 raises the key a little and
+    // the warm floor clips at 250, which narrows the warmth gap it measures by a level or two)
+    const base = { name: 'pit', renderer: 'three', set: false, views: [CAM2], size: [W, H], env: { preset: 'showroom', contrast: 1 } };
     const L = { name: 'pool', kind: 'point', at: [0, 0.55, 0], color: '#ff9a40', range: 1.5 };
     const q = camOf({ ...CAM2, size: [W, H] }).project([0, 0.12, 0]);
     const floor = async (light) => {
