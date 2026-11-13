@@ -372,39 +372,24 @@ function polyLoop(p: Poly, uv: (v: V2) => V2): LoopSpec {
   };
 }
 
-// ---------- renaming (see the note: the kernel has no rename yet) ----------
-
-interface RecView {
-  name: { op: string; role: string; via: string } | null;
-  piece: number;
-  pieces: number;
-}
+// ---------- renaming ----------
 
 /**
  * Renames face roles in place. `fn` gets the face index (library order, as `names()`), the
  * op and the role; it returns a new role or null to keep it. Pieces are numbered again.
- * Works round the missing kernel rename by writing the part's face records.
+ * Two faces may end with one name (the kernel's `rename` with merges allowed).
  */
 function relabel(
   p: Part,
   fn: (i: number, op: string, role: string) => string | null,
 ): void {
-  const inner = p as unknown as {
-    recs: RecView[];
-    faceCache: unknown;
-    edgeCache: unknown;
-    assignPieces(): void;
-  };
-  inner.recs.forEach((r, i) => {
-    r.piece = 0;
-    r.pieces = 1;
-    if (!r.name) return;
-    const role = fn(i, r.name.op, r.name.role);
-    if (role !== null) r.name = { ...r.name, role };
-  });
-  inner.faceCache = null;
-  inner.edgeCache = null;
-  inner.assignPieces();
+  p.rename(
+    (f) => {
+      const role = fn(f.index, f.op, f.role);
+      return role === null ? null : `${f.op}:${role}`;
+    },
+    { merge: true },
+  );
 }
 
 const sideRole = (role: string): string | null =>
@@ -421,7 +406,7 @@ const joinsOf = new WeakMap<Part, string[]>();
 export function formLine(id: string, p: Part): string {
   const m = p.measure();
   // the library's box is padded by its tolerance; the mesh gives the size to 0.1 mm
-  const pos = p.cad.mesh(p.shape, 0.0001, 0.2).positions;
+  const pos = p.mesh(0.0001, 0.2).positions;
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < pos.length; i++) {

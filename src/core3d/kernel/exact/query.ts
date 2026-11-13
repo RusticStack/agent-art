@@ -69,6 +69,10 @@ export interface FaceQuery {
 
 export interface EdgeQuery {
   name?: string;
+  /** Edges with exactly one of these names. */
+  names?: string[];
+  /** Edges on any face with one of these names (exact names, pieces as `op:role#k`, or a base name for all its pieces). */
+  faces?: string[];
   /** Edges between a face matching the first pattern and one matching the second. */
   between?: [string, string];
   /** Edges on a face matching this pattern. */
@@ -176,6 +180,8 @@ export function filterEdges(
   const of = q.of ? glob(q.of) : null;
   const plane = q.inPlane ? planeOf(q.inPlane) : null;
   const along = q.along ? norm(q.along) : null;
+  const names = q.names ? new Set(q.names) : null;
+  const faces = q.faces ? new Set(q.faces) : null;
   const fm = (re: RegExp, n: string) => re.test(n) || re.test(baseOf(n));
   return all.filter((e) => {
     if (name && !matches(name, { name: e.name, base: baseOf(e.name) }))
@@ -186,6 +192,9 @@ export function filterEdges(
       if (!((fm(a, f0) && fm(b, f1)) || (fm(a, f1) && fm(b, f0)))) return false;
     }
     if (of && !(fm(of, e.faces[0]) || fm(of, e.faces[1]))) return false;
+    if (names && !names.has(e.name)) return false;
+    if (faces && !e.faces.some((f) => faces.has(f) || faces.has(baseOf(f))))
+      return false;
     if (q.rimOf) {
       const ins = e.faces.map((f) => opOf(f) === q.rimOf);
       if (ins[0] === ins[1]) return false;
