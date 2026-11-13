@@ -47,6 +47,13 @@ defaults), 7 (material count merge), cloth as a form mass or a preview set kind.
 Help: in section bodies only (blueprint: CLOTH / MARKS / CABLES; form: drawn ridges and drags; look help: pool and
 light_range), so the 3D landing page is unchanged.
 
+## Validation (2026-11-13)
+- Full suite (every test file but test/limits.test.js, concurrency 2): 1413 tests, 1412 pass, 0 fail, 1 skipped.
+  x4-scene 9, x4-bundle 2; style 68 pass; quality / tokens / llms 17 pass; limits golden by name pass; vitest 992 pass;
+  check:ui ok (types regenerated with tsc -p packages/three/tsconfig.types.json); build:ui ok; check:build ok.
+- Preview bundle 972.3 kB before, 812.1 kB after item 9, 812.8 kB with the pool light. Tool list cap unchanged
+  (47131; mcp.js not touched). next/3d did not move (e07a02d): no merge needed.
+
 ## Evidence
 `smoke-cloth-marks-cable.png`: a neutral block lying on a red cloth (side-view blueprint path), faceted folds, a
 stepped frame with cut corners, dashes, chevrons and block letters ZX4 that follow the facets, a two-wire cable hanging
