@@ -16,6 +16,8 @@ import { genSolids, closeMass, facetMass, expandUses } from './formgen.js';
 import { bpDecal, decalBasis } from './bpdecal.js';
 import { formSurface, finishSurface, toneOf } from './formsurf.js';
 import { normTrace, applyTrace } from './formtrace.js';
+import { safeRecessDepth } from './formsafe.js';
+import { genSculpt } from './formsculpt.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
@@ -171,7 +173,8 @@ export function massPolys(M, P, mi = 0) {
     polys.push({ ids: clean, id: o.id ?? `${mid}.f${auto++}`, mat: o.material ?? M.material, group: o.group ?? M.group, shade: shadeOf(o.shade, `${where} ${src}`), ...(o.facet_tone !== undefined ? { tone: o.facet_tone } : {}), ...(o.wear !== undefined ? { wear: o.wear } : {}) });
   };
   // FM2 C: closed primitives from named points (box / prism / wedge / tub); they add points <mass>_<gen><i>_<k>
-  genSolids(M, P, mid, where, addPoly);
+  const genNotes = genSolids(M, P, mid, where, addPoly);
+  const sculpted = genSculpt(M, P, mid, where, addPoly);   // X8: a faceted solid from a side drawing
   (M.faces ?? []).forEach((f, i) => {
     const src = `faces[${i}]`;
     if (Array.isArray(f)) addPoly(idList(f, `${where} ${src}`, P, 3), {}, src);
@@ -246,13 +249,18 @@ export function massPolys(M, P, mi = 0) {
   // E: detail on named faces: recess (walls + floor), plate (raised, with its own rim), frame (a bevelled frame round a
   // recessed pane: glazing, screens, vents behind); shell / pipe / rail / groove are added after the mass is built (formMesh)
   out.detail = [];
+  if (genNotes && genNotes.length) out.notes = [...genNotes];
+  if (sculpted) out.sculpted = sculpted;
   (M.detail ?? []).forEach((d, i) => {
     const w = `${where} detail[${i}]`;
     if (!d || typeof d !== 'object') throw new Error(`${w} must be {recess|plate|frame:"<face id>", ..} or {shell:[face ids] | pipe | rail | groove:[point ids], ..}`);
     const face = d.recess ?? d.plate ?? d.frame;
     if (face !== undefined) {
-      const inset = Number(d.w ?? d.inset ?? 0.02), depth = Number(d.d ?? d.depth ?? d.rise ?? 0.02);
+      const inset = Number(d.w ?? d.inset ?? 0.02);
+      let depth = Number(d.d ?? d.depth ?? d.rise ?? 0.02);
       if (!(inset > 0) || !(depth > 0)) throw new Error(`${w}: w (inset from the face edge) and d (depth / rise) must be > 0 metres`);
+      // X8: a recess / frame on a raked face keeps its floor inside the mass (it used to poke through the face at the acute edge)
+      if (d.plate === undefined) { const sd = safeRecessDepth(out, P, face, inset, depth, polyNormal); if (sd.reduced) { (out.notes ??= []).push(`detail[${i}] ${d.frame !== undefined ? 'frame' : 'recess'} on ${face}: depth ${depth} m would come out through a neighbouring face; ${sd.d} m keeps it inside (a raked face: give w more or d less)`); depth = sd.d; } }
       applyOp(out, P, { inset: face, w: inset, ...(d.frame_material ? { rim_material: d.frame_material } : {}) }, w);
       applyOp(out, P, { extrude: face, d: d.plate !== undefined ? depth : -depth, ...(d.wall_material ? { side_material: d.wall_material } : {}) }, w);
       const f = out.polys.find((p) => p.id === face);
@@ -946,6 +954,8 @@ export function formMesh(built, a, ctx, only = null) {
     if (notes.length) rep.surface_warnings = [...new Set(notes)];
     if (m.faceted) rep.faceted = m.faceted;
     if (m.traced) rep.traced = m.traced;
+    if (m.notes && m.notes.length) rep.notes = m.notes.slice(0, 6);
+    if (m.sculpted) rep.sculpted = m.sculpted;
     if (m.capped) rep.capped_loops = m.capped;
     reports.push(rep);
     m.tris = tris;

@@ -243,6 +243,55 @@ test('item 4: form {visible:{cam}} gives each mass\'s seen share and what covers
   assert.match(o.occlusion, /1 mass hidden \(panel is hidden from ref behind slab/);
 });
 
+// ---- item 5: sculpt from a side drawing --------------------------------------------------------------------------------
+const GRIP = [[0, 0], [0.035, 0.004], [0.05, -0.06], [0.042, -0.12], [0.012, -0.125], [-0.004, -0.06]];   // a made-up handle side outline [z, y]
+test('item 5: sculpt:{outline, width, crown, facets} builds a closed faceted solid with a real cross-section', () => {
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_form', { name: 'sg', form: { masses: [{ id: 'handle', sculpt: { outline: GRIP, width: 0.032, crown: 0.4, facets: 2 } }] } });
+  const m = r.masses[0];
+  assert.ok(m.closed && !m.self_intersections, JSON.stringify(m));
+  assert.equal(m.faces, 6 + 2 * 2 * 6 + 2);
+  const b = buildForm(storedForm(e, 'sg')), xs = [...b.P.entries()].filter(([id]) => id.startsWith('handle_sc')).map(([, p]) => p[0]);
+  assert.ok(Math.abs(Math.max(...xs) - 0.016) < 1e-6 && Math.abs(Math.min(...xs) + 0.016) < 1e-6, `flat sides at +-width/2: ${Math.min(...xs)}..${Math.max(...xs)}`);
+  const rim = [...b.P.entries()].filter(([id]) => /^handle_sc0r/.test(id)).map(([, p]) => p[0]);
+  assert.ok(rim.every((x) => Math.abs(x - 0.016 * 0.6) < 1e-6), `the outline edge is crowned in: ${rim}`);
+  assert.throws(() => e.run('model_form', { name: 'sx', form: { masses: [{ id: 'h', sculpt: { outline: GRIP, width: [0.03, 0.03] } }] } }), /one value per outline point/);
+});
+test('item 5: to_form {part:"<side path>", style:"sculpt"} turns a blueprint side path into a sculpted mass and hides the source', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_blueprint', { name: 'gun', blueprint: { units: 'm', views: { side: { paths: [{ id: 'grip', pts: GRIP, depth: [-0.016, 0.016] }] } } } });
+  const r = e.run('model_form', { name: 'gun', to_form: { part: 'grip', style: 'sculpt', crown: 0.5, facets: 3 } });
+  assert.equal(r.to_form.mass, 'grip_sculpt');
+  const m = r.masses.find((x) => x.mass === 'grip_sculpt');
+  assert.ok(m.closed && !m.self_intersections && m.faces === 6 + 2 * 3 * 6 + 2, JSON.stringify(m));
+  assert.throws(() => e.run('model_form', { name: 'gun', to_form: { part: 'nope', style: 'sculpt' } }), /side paths: grip/);
+});
+
+// ---- item 6: prism loops at different depths, a frame on a raked face ----------------------------------------------------
+test('item 6: a prism loop with points at different depths builds on its best plane (no crossing), the shift is reported', () => {
+  const e = new Engine({ home: tmp() });
+  const points = { p0: [0, 0, 0], p1: [1, 0, 0.12], p2: [1.2, 0.8, -0.05], p3: [0.1, 0.9, 0.15], p4: [-0.2, 0.5, -0.1] };
+  const r = e.run('model_form', { name: 'pr', form: { points, masses: [{ id: 'slabp', prism: { loop: ['p0', 'p1', 'p2', 'p3', 'p4'], depth: 0.04 } }] } });
+  const m = r.masses[0];
+  assert.ok(m.closed && !m.self_intersections, JSON.stringify(m));
+  assert.match(m.notes[0], /not flat .* moved up to 0\.13\d+ m/);
+  // a flat loop is unchanged (no note, the loop's own points)
+  const flat = e.run('model_form', { name: 'pf', form: { points: { a: [0, 0, 0], b: [1, 0, 0], c: [1, 1, 0], d: [0, 1, 0] }, masses: [{ id: 'pl', prism: { loop: ['a', 'b', 'c', 'd'], depth: 0.05 } }] } });
+  assert.equal(flat.masses[0].notes, undefined);
+});
+test('item 6: a frame on a raked face keeps its recess inside the mass (it used to cross the neighbouring face)', () => {
+  const e = new Engine({ home: tmp() });
+  const points = { a: [-0.3, 0, 0], b: [0.3, 0, 0], c: [0.3, 0.5, 0], d: [-0.3, 0.5, 0], e: [-0.3, 0, 2], f: [0.3, 0, 2], g: [0.3, 0.5, 3], h: [-0.3, 0.5, 3] };
+  const faces = [{ id: 'pod.back', pts: ['d', 'c', 'b', 'a'] }, { id: 'pod.front', pts: ['e', 'f', 'g', 'h'] }, ['a', 'b', 'f', 'e'], ['d', 'h', 'g', 'c'], ['a', 'e', 'h', 'd'], ['b', 'c', 'g', 'f']];
+  const r = e.run('model_form', { name: 'pod', form: { points, masses: [{ id: 'pod', faces, detail: [{ frame: 'pod.front', w: 0.07, d: 0.06 }] }] } });
+  const m = r.masses[0];
+  assert.ok(m.closed && !m.self_intersections, JSON.stringify(m));
+  assert.match(m.notes.join(' '), /frame on pod\.front: depth 0\.06 m .* keeps it inside/);
+  // a square face takes the full depth (no note)
+  const sq = e.run('model_form', { name: 'pod2', form: { points: { ...points, g: [0.3, 0.5, 2], h: [-0.3, 0.5, 2] }, masses: [{ id: 'pod', faces, detail: [{ frame: 'pod.front', w: 0.07, d: 0.06 }] }] } });
+  assert.ok(sq.masses[0].closed && !sq.masses[0].notes, JSON.stringify(sq.masses[0]));
+});
+
 // ---- item 3: facet never a silent no-op ---------------------------------------------------------------------------------
 /** A long closed slab 3 x 1 x 12 m in 6 bays (big faces), a ridge along its top +x edge. */
 function slab(facet) {

@@ -156,6 +156,15 @@ function resolvePick(e, built, cams, where) {
   return out;
 }
 
+// ---------- X8: sculpt ----------
+/** A blueprint side path as a sculpt spec {path, outline:[[z,y]..], width, x} (depth: total width, or [x0, x1]), or null. */
+function sidePath(def, id) {
+  const L = def?.blueprint?.views?.side?.paths || [], p = L.find((q) => q && q.id === id);
+  if (!p || !Array.isArray(p.pts) || p.pts.length < 3) return null;
+  const dp = p.depth, width = Array.isArray(dp) ? Math.abs(Number(dp[1]) - Number(dp[0])) : Number(dp ?? 0.03), x = Array.isArray(dp) ? (Number(dp[0]) + Number(dp[1])) / 2 : 0;
+  return { path: id, outline: p.pts.map((q) => [Number(q[0]), Number(q[1])]), width: width > 0 ? width : 0.03, x };
+}
+
 // ---------- X8: trace ----------
 /** form {trace:{cam, mass, polys, ridges?, tone_from?:"ref"}}: the drawing and a snapshot of the fitted camera onto the mass. */
 function storeTrace(engine, form, cams, t, extra) {
@@ -624,7 +633,18 @@ export function formOpsFor(api) {
         if (a.remove.picks) form.picks = (form.picks || []).filter((p) => !a.remove.picks.includes(p.id));
       }
       let converted = null;
-      if (a.to_form) {
+      // X8: to_form {part:"<side path id>", style:"sculpt", as?, width?, crown?, chamfer?, facets?}: the drawn outline as a sculpted mass
+      if (a.to_form && a.to_form.style === 'sculpt') {
+        const tf = a.to_form, sp = sidePath(def, tf.part);
+        if (!sp) throw new Error(`to_form style:"sculpt" needs part = a blueprint side path id of "${a.name}" (side paths: ${(def?.blueprint?.views?.side?.paths || []).map((p) => p.id).filter(Boolean).slice(0, 16).join(', ') || 'none'})`);
+        const mid = massIdOf(tf.as ?? `${tf.part}_sculpt`);
+        const spec = { ...sp, ...Object.fromEntries(['width', 'crown', 'chamfer', 'facets', 'x'].filter((k) => tf[k] !== undefined).map((k) => [k, tf[k]])) };
+        form = form ?? { points: {}, masses: [] };
+        form.masses = [...(form.masses || []).filter((m) => massIdOf(m.id) !== mid), { id: mid, sculpt: spec, ...(tf.material ? { material: tf.material } : {}) }];
+        let hid = 0;
+        if (tf.hide !== false) { const rk = resolveKeys(def, [String(tf.part)]); (def.parts || []).forEach((p, i) => { if (p && rk.parts.has(i)) { def.parts[i] = { ...p, hidden: true }; hid++; } }); }
+        converted = { mass: mid, style: 'sculpt', from_path: tf.part, outline_points: sp.outline.length, hid_source_parts: hid };
+      } else if (a.to_form) {
         if (!def) throw new Error(`to_form needs an existing model "${a.name}" with the part to convert`);
         const tf = a.to_form, parts = def.parts || [];
         // X6: a blueprint path id ("grip") names the part "bp:grip"; the cuts aimed at the part are carried into the mass
@@ -647,6 +667,8 @@ export function formOpsFor(api) {
         // the cutters go with their hidden target (a cutter aimed at a hidden part cannot build)
         if (tf.hide !== false) for (const i of [...sel.map(([, j]) => j), ...cutIdx]) parts[i] = { ...parts[i], hidden: true };
       }
+      // X8: sculpt:{path} copies that side path's outline, width and centre from the blueprint (the form keeps them)
+      if (form) for (const M of form.masses || []) if (M && M.sculpt && M.sculpt.path !== undefined && M.sculpt.outline === undefined) { const sp = sidePath(def, M.sculpt.path); if (sp) M.sculpt = { ...sp, ...M.sculpt, outline: sp.outline }; }
       if (!form) throw new Error(`model "${a.name}" has no form yet: form {name, form:{points:{id:[x,y,z]}, masses:[{id, faces:[[ids], ..]}]}} (art_help {topic:"3d", section:"form"})`);
       // cameras, picks
       const P0 = new Map(Object.entries(form.points || {}));

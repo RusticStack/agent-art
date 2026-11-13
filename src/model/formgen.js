@@ -2,6 +2,7 @@
 // faceting (facet: a coarse face split into a mix of large and small triangles, interior points nudged along the
 // normal; ridges and the boundary stay exact), and sub-forms (defs + use with transform, mirror, params, repeat).
 import { subst } from './stamps.js';
+import { planarLoop } from './formsafe.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -41,6 +42,7 @@ function insetLoop(Q, n, w) {
  * lip?:true}. Each adds closed faces with ids <mass>.<kind><i>_<part>.
  */
 export function genSolids(M, P, mid, where, addPoly) {
+  const notes = [];
   const many = (v) => (v === undefined || v === null ? [] : Array.isArray(v) && (v.length === 0 || typeof v[0] === 'object') ? v : [v]);
   const newPt = (id, p) => { let q = id, k = 0; while (P.has(q)) q = `${id}_${++k}`; P.set(q, p); return q; };
   many(M.box).forEach((B, i) => {
@@ -55,11 +57,18 @@ export function genSolids(M, P, mid, where, addPoly) {
   const prisms = [...many(M.prism).map((x) => ['prism', x]), ...many(M.wedge).map((x) => ['wedge', x])];
   prisms.forEach(([kind, B], i) => {
     const w = `${where} ${kind}[${i}]`;
-    const L = loopIds(B && B.loop, P, `${w}.loop`), Q = L.map((id) => P.get(id));
+    let L = loopIds(B && B.loop, P, `${w}.loop`), Q = L.map((id) => P.get(id));
     const d = Number(B.depth);
     if (!fin(d) || d === 0) throw new Error(`${w} needs depth (metres along the loop's normal; negative = the other way) and loop:[point ids]`);
     const n = B.dir ? unit(B.dir) : unit(newell(Q));
     if (len(n) < 0.5) throw new Error(`${w}: the loop has no area (its points are in a line); give dir:[x,y,z]`);
+    // X8: a loop with points at different depths would build a base and cap that pass through each other: it is built
+    // on the loop's best plane instead (new base points; the loop's own points stay where they are)
+    const pl = planarLoop(Q, n, d);
+    if (pl.moved) {
+      Q = pl.Q; L = Q.map((q, k) => newPt(`${L[k]}_${kind}${i}b`, q));
+      notes.push(`${kind}[${i}]: the loop is not flat (its points are ${pl.spread} m apart along its normal, depth ${d} m): built on its best plane, points moved up to ${pl.moved} m. Give the loop one depth (or a depth larger than ${pl.spread} m) to keep the points`);
+    }
     const s = Number(B.scale ?? (kind === 'wedge' ? 0.4 : 1)), sh = B.shift ?? [0, 0, 0], c = cen(Q);
     if (!(s >= 0)) throw new Error(`${w}.scale must be >= 0 (1 = straight prism, 0 = pyramid)`);
     const far = s === 0 ? [newPt(`${mid}_${kind}${i}_apex`, add(add(c, mul(n, d)), sh))] : Q.map((q, k) => newPt(`${L[k]}_${kind}${i}`, add(add(add(c, mul(sub(q, c), s)), mul(n, d)), sh)));
@@ -94,6 +103,7 @@ export function genSolids(M, P, mid, where, addPoly) {
     addPoly(fo.slice().reverse(), { ...o, id: `${mid}.tub${i}_bottom` }, `tub[${i}]`);
     addPoly(fin2.slice(), { ...io, id: `${mid}.tub${i}_floor` }, `tub[${i}]`);
   });
+  return notes;   // X8: what was changed to keep the solids from crossing themselves
 }
 
 /** close:true: every open boundary loop of the mass gets a cap (planar loops one face, others a fan from the centre). */
