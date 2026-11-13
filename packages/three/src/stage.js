@@ -150,7 +150,7 @@ function addWalls(group, own, p, c, y, rad, R) {
  * @property {() => void} dispose
  */
 /**
- * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point.
+ * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point, or at set.floor (metres).
  * @param {string | Record<string, any> | import('./stagepresets.js').SetParams} spec A kind name or {kind, ...}.
  * @param {{ bounds?: Box3 }} [opts]
  * @returns {PresentationSet}
@@ -160,7 +160,9 @@ export function createSet(spec, opts = {}) {
   if (!p) throw new Error('createSet needs a set kind (hangar_floor, studio, pad, void)');
   const box = opts.bounds && !opts.bounds.isEmpty() ? opts.bounds : new Box3(new Vector3(-0.5, 0, -0.5), new Vector3(0.5, 1, 0.5));
   const c = box.getCenter(new Vector3()), sz = box.getSize(new Vector3()), rad = Math.max(0.5, sz.length() / 2);
-  const R = p.size > 0 ? p.size : Math.max(12, rad * 8), y = box.min.y - Math.max(1e-4, rad * 1e-4);
+  // X10: floor = a height in metres (set.floor: "y0" = 0, a number), else the model's lowest point
+  const fl = /** @type {any} */ (p).floor;
+  const R = p.size > 0 ? p.size : Math.max(12, rad * 8), y = typeof fl === 'number' ? fl - 1e-4 : box.min.y - Math.max(1e-4, rad * 1e-4);
   const group = new Group();
   group.name = `set_${p.kind}`;
   group.userData.helper = true;
@@ -232,7 +234,7 @@ export function createSet(spec, opts = {}) {
   return {
     group, params: p,
     show(v) { group.visible = v; },
-    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +y.toFixed(4), ...(p.walls ? { walls: p.walls.sides.length } : {}) }),
+    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +(typeof fl === 'number' ? fl : y).toFixed(4), ...(p.walls ? { walls: p.walls.sides.length } : {}) }),
     dispose() { group.removeFromParent(); for (const o of owned) o.dispose(); },
   };
 }

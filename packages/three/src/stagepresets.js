@@ -55,7 +55,7 @@ export const SET_PRESETS = {
   pad: { color: '#25282c', seam: '#16181a', panel: 1, rough: 0.45, metal: 0, size: 0, shadow: true, contact: 0.5, markings: null },
   void: { color: '#000000', seam: '#000000', panel: 0, rough: 1, metal: 0, size: 0, shadow: false, contact: 0, markings: [] },
 };
-const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings', 'seams', 'walls'];
+const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings', 'seams', 'walls', 'floor'];
 const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2', 'text', 'h', 'rotate'];
 const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text'];
 const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures'];
@@ -107,6 +107,12 @@ export function resolveSet(input) {
   if (o.contact !== undefined) p.contact = num('set.contact', o.contact, 0, 1);
   if (o.seams !== undefined) p.seams = num('set.seams (seam contrast)', o.seams, 0, 1);
   if (o.walls !== undefined && o.walls !== false) p.walls = resolveWalls(o.walls);
+  // X10: floor: "lowest" (the model's lowest point, the default), "y0" (world y = 0) or a height in metres
+  if (o.floor !== undefined && o.floor !== null) {
+    if (o.floor === 'y0') p.floor = 0;
+    else if (o.floor === 'lowest') p.floor = 'lowest';
+    else p.floor = num('set.floor (m; or "y0" | "lowest")', o.floor, -10000, 10000);
+  }
   if (o.shadow !== undefined) { if (typeof o.shadow !== 'boolean') throw new Error('set.shadow must be true or false (false = no floor shadow)'); p.shadow = o.shadow; }
   if (o.markings !== undefined) {
     if (o.markings === false) p.markings = [];

@@ -1,10 +1,13 @@
 // X10: short replies, patches by id, and tool bugs found in round four (neutral made-up shapes).
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Engine } from '../src/engine.js';
+import { closePreview } from '../src/preview3/service.js';
+
+after(() => closePreview());
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-x10-'));
 const P8 = (x0, y0, z0, x1, y1, z1, p = '') => ({ [`${p}a`]: [x0, y0, z0], [`${p}b`]: [x1, y0, z0], [`${p}c`]: [x1, y1, z0], [`${p}d`]: [x0, y1, z0], [`${p}e`]: [x0, y0, z1], [`${p}f`]: [x1, y0, z1], [`${p}g`]: [x1, y1, z1], [`${p}h`]: [x0, y1, z1] });
@@ -221,4 +224,21 @@ test('X10 item 7: the overlay paints a decal by its glyphs (the clear backing pl
   let differ = 0;
   for (let i = 0; i < withS.data.length; i += 4) if (withS.data[i] !== noA.data[i]) differ++;
   assert.ok(differ > 50, `the clear part of the plate is no longer painted (${differ} px differ)`);
+});
+
+test('X10 item 8: set floor "y0" | height | lowest, the reply states the height and why', async () => {
+  const { resolveSet } = await import('../src/preview3/stagepresets.js');
+  assert.equal(resolveSet({ kind: 'hangar_floor', floor: 'y0' }).floor, 0);
+  assert.equal(resolveSet({ kind: 'hangar_floor', floor: 0.25 }).floor, 0.25);
+  assert.equal(resolveSet({ kind: 'hangar_floor' }).floor, undefined, 'default unchanged');
+  assert.throws(() => resolveSet({ kind: 'pad', floor: 'ground' }), /set\.floor/);
+  const e = new Engine({ home: tmp() });
+  e.run('model_create', { name: 'hover', style: 'smooth', class: 'hero_prop', unwrap: false, parts: [{ type: 'box', w: 0.5, h: 0.4, d: 0.5, at: [0, 0.35, 0] }] });
+  const r = await e.run('model_preview', { name: 'hover', look: 'bay', set: { kind: 'hangar_floor', floor: 'y0' }, views: ['side'], size: 128 });
+  if (!/three/.test(r.renderer)) return;   // no browser here: the parsing above is the check
+  assert.match(r.set, /floor at y 0 m/);
+  assert.equal(r.floor, 'set.floor y0');
+  const r2 = await e.run('model_preview', { name: 'hover', look: 'bay', set: 'hangar_floor', views: ['side'], size: 128 });
+  assert.match(r2.set, /floor at y 0\.3\d* m/);
+  assert.match(r2.floor, /lowest point/);
 });
