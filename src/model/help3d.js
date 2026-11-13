@@ -3,7 +3,7 @@
 
 /** The default 3d help: route by what is being made to the exact calls, each with the one section to read. */
 export const ROUTE_3D = `3D (art_model -> .glb). Find what you make, run its calls in order, read only the named section: art_help {topic:"3d", section:"<id>"}. Replies end with next = the next call.
-- First: set every reference view with refs, block in from outlines, compare {name, refs:"all"} every round; bodies first, parts second; model before scene. Read: refs, then bodies.
+- Reference pictures, first: every view into refs, block in from outlines, compare {name, refs:"all"} every round; bodies first, parts second; model before scene. Read: refs, then bodies.
 - Any asset, first: paint the design at any angle (blueprint sheet:{views}), build until review shows no unbuilt paint, compare views:["sheet:<id>"]; iterate: blueprint {name, patch}. Read: sheet.
 - Handheld prop / weapon (metres): blueprint {name, blueprint:{units:"m", views:{side:{paths}, top?, front?}}} -> review -> expand -> depth -> build_layers {name} -> linework {name} -> compare {name} -> surface -> rig, animate -> export {name}. Read: blueprint (FULL ROUTE there).
 - Vehicle / ship: blueprint side + top (+ front), one path id per mass, body sections -> review -> expand {masses:true} -> create {name, style:"smooth", parts:[{type:"build_hull", blueprint, path:"<id>"}]} -> compare {name} (fix the lowest IoU view) -> hull layers -> colours + grime -> export (FULL ROUTE in blueprint). Read: hulls (then blueprint, ship-parts, render-look).

@@ -10,10 +10,10 @@ AGENT_ART_HOME under `C:\dev-overflow\claude-tmp\y5\`.
 | 1 join for form masses | done | `test/y5-form-join.test.js` (6) | seat of 7 mirrored box masses: 1046 triangles, closed, 1 shell, self-intersections 0, 118 chamfered edges, 52 fillets, build 1.6 s |
 | 2 both sides by default | done, narrow (see below) | `test/y5-sides.test.js` (4) | |
 | 3 seat / web | done | `test/y5-housing-seat.test.js` (4 of its 9) | pad in a mount: pocket volume exact to 1e-8 m3, pair closed, as a body 1 shell, self-intersections 0 |
-| 4 sculpt fixes | NOT done (not looked at) | | |
+| 4 sculpt fixes | 1 of 5 parts done | `test/y5-sculpt.test.js` (1) | `to_form {style:"sculpt"}` keeps the path material. NOT done: concave outline self-intersections, front / top outline, `width_at`, sculpt as a `body` part member (a sculpted form mass can be in a form body, not tested) |
 | 5 limb quality | done | `test/y5-limb.test.js` (4) | frame loop + stub + strut: 642 triangles, closed, self-intersections 0, acute tip cut; arm in space with a collar: 360; two tubes with 5 collars as a body: 1308 |
 | 6 housing | done | `test/y5-housing-seat.test.js` (2) | 4 segments, 2 windows, 8 rib grooves: 524 triangles, closed, self-intersections 0 |
-| 7 help space | done | `test/k2-help.test.js`, `test/tokens.test.js` | landing page 9996 -> 9515 characters with the new lines in (611 freed before the additions) |
+| 7 help space | done | `test/k2-help.test.js`, `test/tokens.test.js` | landing page 9996 -> 9521 characters with the new lines in (611 freed before the additions) |
 | 8 features in the body | done | `test/y5-housing-seat.test.js` (3) | 7 kinds in one call on one body: closed, each a region |
 | 9 neutral proof | done, honest result below | `item9-proof.png` | 1 create call (6 parts), 9438 triangles, closed, 1 shell, self-intersections 0, build 54 s |
 
@@ -84,10 +84,21 @@ part has a one-sided `x`, the reply names the patch that mirrors (`patch:{put:{s
 
 ## Help landing page
 
-9996 -> 9515 characters. Shortened: the handheld and vehicle route lines (their full text moved into the blueprint
+9996 -> 9521 characters. Shortened: the handheld and vehicle route lines (their full text moved into the blueprint
 section as "FULL ROUTE" bullets), the `parts` index line (the list of part names is shorter; every part is still in
-the section). Added: route line "First: set every reference view with refs, .. bodies first, parts second; model
-before scene. Read: refs, then bodies." and the `bodies` index line.
+the section). Added to the reference route line (its "every view into refs" wording is kept, a test of the refs package reads
+it): "bodies first, parts second" and "Read: refs, then bodies"; and the `bodies` index line.
+
+## Validation (last run)
+
+- Batch of 36 test files (own tests, tests of edited source files, guards): 290 tests, 286 pass, 3 fail, 1 skipped.
+  The 3: `y2-refs` help wording (mine, fixed, passes now); `t2-trace` D7 (fails the same way on an untouched
+  `next/3d` checkout: "old yaw 74.25"); `x6-weapon-scene` edge_highlight rim (known, another package's).
+- After the fix, alone: `y2-refs`, `k2-help`, `tokens`, `llms`, `quality`, `t2-trace`, `x10-replies`, `y5-sculpt`:
+  44 tests, 43 pass (D7 as above).
+- `test/style.test.js` (after the last edit of `style.js`): 69 tests, 69 pass.
+- Cap `size <= 47147` unchanged. Tokens limit unchanged.
+- Not run: the full suite, the limits golden, vitest, check:ui, check:build.
 
 ## Known limits (beyond the list above)
 
