@@ -11,8 +11,8 @@
 // A set is built from plain data (stagepresets.js): every texture is generated here (DataTexture, no canvas, no
 // network), deterministic, sized in metres. The floor's panel texture tiles; markings sit on a second plane above it.
 import {
-  Box3, BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, Group, LatheGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh,
-  MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, RepeatWrapping, RGBAFormat, SpotLight, SRGBColorSpace, Vector2, Vector3,
+  Box3, BoxGeometry, BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, Group, LatheGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh,
+  MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, RepeatWrapping, RGBAFormat, SphereGeometry, SpotLight, SRGBColorSpace, Triangle, Vector2, Vector3,
 } from 'three';
 import { resolveSet, resolveLights, defaultMarkings, dirOf, SET_KINDS, LOOK_STAGES, resolvePresentation } from './stagepresets.js';
 import { createStudio } from './studio.js';
@@ -38,7 +38,7 @@ function texture(data, W, H, srgb = true) {
  * @param {import('./stagepresets.js').SetParams} p @param {number} N texels per tile side
  */
 function panelTexture(p, N = 256) {
-  const base = rgb(p.color), seam = rgb(p.seam), d = new Uint8Array(N * N * 4), half = N / 2, sw = Math.max(1, Math.round(N / 160));
+  const base = rgb(p.color), s0 = rgb(p.seam), sk = p.seams ?? 1, seam = s0.map((v, k) => base[k] + (v - base[k]) * sk), d = new Uint8Array(N * N * 4), half = N / 2, sw = Math.max(1, Math.round(N / 160));
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const px = Math.floor(x / half), py = Math.floor(y / half), lx = x % half, ly = y % half;
     let k = 1 + (hash(px, py, 7) - 0.5) * 0.12;
@@ -46,7 +46,7 @@ function panelTexture(p, N = 256) {
     const edge = Math.min(lx, ly, half - 1 - lx, half - 1 - ly);
     let c = base.map((v) => v * k);
     if (edge < sw) c = seam;
-    else if (edge < sw + 2) c = c.map((v) => v * 0.9);
+    else if (edge < sw + 2) c = c.map((v) => v * (1 - 0.1 * sk));
     const bx = Math.min(lx, half - 1 - lx), by = Math.min(ly, half - 1 - ly);
     if (Math.hypot(bx - N * 0.03, by - N * 0.03) < N * 0.008) c = c.map((v) => v * 0.7);
     d.set([...c.map((v) => Math.max(0, Math.min(255, Math.round(v)))), 255], (y * N + x) * 4);
@@ -64,19 +64,24 @@ const segDist = (p, a, b) => { const ex = b[0] - a[0], ez = b[1] - a[1], l = ex 
 function markingTexture(marks, E, N = 1024) {
   const d = new Uint8Array(N * N * 4), m = (2 * E) / N;
   for (const mk of marks) {
+    if (mk.kind === 'text') continue;   // X3: letters arrive as line strokes (the preview expands them)
     const c = rgb(mk.color ?? '#c9a640'), c2 = rgb(mk.color2 ?? '#1b1c1e'), w = (mk.w ?? 0.12) / 2;
     const at = mk.at ?? [0, 0], sz = mk.size ?? [1, 1];
     // the texel box the marking touches
     let x0 = 0, x1 = N - 1, y0 = 0, y1 = N - 1;
     const box = (/** @type {number} */ ax, /** @type {number} */ az, /** @type {number} */ bx, /** @type {number} */ bz) => { x0 = Math.max(0, Math.floor((Math.min(ax, bx) + E) / m) - 2); x1 = Math.min(N - 1, Math.ceil((Math.max(ax, bx) + E) / m) + 2); y0 = Math.max(0, Math.floor((Math.min(az, bz) + E) / m) - 2); y1 = Math.min(N - 1, Math.ceil((Math.max(az, bz) + E) / m) + 2); };
     if (mk.kind === 'line') box(mk.from[0] - w, mk.from[1] - w, mk.to[0] + w, mk.to[1] + w);
-    else if (mk.kind === 'ring') box(at[0] - mk.r - w, at[1] - mk.r - w, at[0] + mk.r + w, at[1] + mk.r + w);
+    else if (mk.kind === 'ring' || mk.r !== undefined) box(at[0] - mk.r - w, at[1] - mk.r - w, at[0] + mk.r + w, at[1] + mk.r + w);
     else box(at[0] - sz[0] / 2 - w, at[1] - sz[1] / 2 - w, at[0] + sz[0] / 2 + w, at[1] + sz[1] / 2 + w);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const p = [-E + (x + 0.5) * m, -E + (y + 0.5) * m];
       let cover = 0, col = c;
       if (mk.kind === 'line') cover = w + m / 2 - segDist(p, mk.from, mk.to);
       else if (mk.kind === 'ring') cover = w + m / 2 - Math.abs(Math.hypot(p[0] - at[0], p[1] - at[1]) - mk.r);
+      else if (mk.kind === 'pad') {   // X3: filled; outlined in color2
+        const e = mk.r !== undefined ? Math.hypot(p[0] - at[0], p[1] - at[1]) - mk.r : Math.max(Math.abs(p[0] - at[0]) - sz[0] / 2, Math.abs(p[1] - at[1]) - sz[1] / 2);
+        cover = m / 2 - e; if (mk.color2 && e > -2 * w) col = c2;
+      }
       else {
         const dx = Math.abs(p[0] - at[0]) - sz[0] / 2, dz = Math.abs(p[1] - at[1]) - sz[1] / 2;
         if (mk.kind === 'box') cover = w + m / 2 - Math.abs(Math.max(dx, dz) > 0 ? Math.hypot(Math.max(dx, 0), Math.max(dz, 0)) : Math.max(dx, dz));
@@ -113,11 +118,35 @@ function floorSpecular(m) {
 }
 
 /**
+ * X3: hangar walls around the floor (dark, low detail): a panelled wall per side with a row of raised panels, pillars,
+ * a top beam and a few dim strip fixtures. Part of the set group (never the model's bounds, framing or compare).
+ * @param {Group} group @param {(o: any) => any} own @param {any} p @param {Vector3} c @param {number} y @param {number} rad @param {number} R
+ */
+function addWalls(group, own, p, c, y, rad, R) {
+  const w = p.walls, D = Math.min(R * 0.95, w.distance || Math.max(6, rad * 3)), Hh = w.height || Math.max(4, rad * 1.8), cols = Math.max(2, Math.min(12, Math.round((2 * D) / Math.max(2, (p.panel || 2) * 2))));
+  const tex = own(panelTexture({ ...p, color: w.color, seams: 1 }, 128)); tex.wrapS = tex.wrapT = RepeatWrapping; tex.repeat.set(cols, Math.max(1, Math.round((Hh / (2 * D)) * cols)));
+  const col = new Color(w.color), mat = own(new MeshStandardMaterial({ map: tex, roughness: 0.8, metalness: 0.2 }));
+  const relief = own(new MeshStandardMaterial({ color: col.clone().multiplyScalar(1.12), roughness: 0.7, metalness: 0.25 }));
+  const beam = own(new MeshStandardMaterial({ color: col.clone().multiplyScalar(0.55), roughness: 0.6, metalness: 0.4 }));
+  const lamp = own(new MeshBasicMaterial({ color: new Color('#b9c6d6').multiplyScalar(0.9) })), box = own(new BoxGeometry(1, 1, 1)), cw = (2 * D) / cols;
+  for (const side of w.sides) {
+    const g = new Group(); g.name = `set_wall_${side}`; g.position.set(c.x, y, c.z); g.rotation.y = { back: 0, left: Math.PI / 2, right: -Math.PI / 2, front: Math.PI }[/** @type {'back'} */ (side)];
+    const put = (/** @type {any} */ m, /** @type {number[]} */ s, /** @type {number[]} */ at) => { const o = new Mesh(box, m); o.scale.set(s[0], s[1], s[2]); o.position.set(at[0], at[1], at[2]); o.receiveShadow = true; g.add(o); };
+    put(mat, [2 * D, Hh, 0.3], [0, Hh / 2, -D - 0.15]);
+    for (let i = 0; i < cols; i++) put(relief, [cw * 0.8, Hh * 0.5, 0.12], [-D + (i + 0.5) * cw, Hh * 0.42, -D + 0.06]);
+    for (let i = 0; i <= cols; i += 2) put(beam, [Math.max(0.25, rad * 0.06), Hh, 0.5], [-D + i * cw, Hh / 2, -D + 0.2]);
+    put(beam, [2 * D, Math.max(0.3, Hh * 0.06), 0.7], [0, Hh * 0.93, -D + 0.3]);
+    for (let i = 0; i < w.fixtures; i++) put(lamp, [cw * 0.5, 0.1, 0.1], [-D + ((i + 0.5) * 2 * D) / w.fixtures, Hh * 0.8, -D + 0.6]);
+    group.add(g);
+  }
+}
+
+/**
  * @typedef {object} PresentationSet
  * @property {Group} group Everything the set adds (userData.helper = true: not the model, not in its bounds).
  * @property {import('./stagepresets.js').SetParams} params
  * @property {(visible: boolean) => void} show Hide for orthographic shots (the set is a perspective backdrop).
- * @property {() => { kind: string, radius: number, markings: number, floor_y: number }} info
+ * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number }} info
  * @property {() => void} dispose
  */
 /**
@@ -174,6 +203,7 @@ export function createSet(spec, opts = {}) {
     bowl.name = 'set_backdrop'; bowl.position.set(c.x, y, c.z); bowl.receiveShadow = p.shadow;
     group.add(bowl);
   }
+  if (p.walls && p.kind !== 'void') addWalls(group, own, p, c, y, rad, R);
   // markings: their own plane just above the floor (alpha blended, no z fight)
   const marks = /** @type {any[]} */ (p.markings === null ? defaultMarkings(p.kind, [sz.x / 2, sz.z / 2]) : p.markings);
   if (marks.length && p.kind !== 'void') {
@@ -202,16 +232,35 @@ export function createSet(spec, opts = {}) {
   return {
     group, params: p,
     show(v) { group.visible = v; },
-    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +y.toFixed(4) }),
+    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +y.toFixed(4), ...(p.walls ? { walls: p.walls.sides.length } : {}) }),
     dispose() { group.removeFromParent(); for (const o of owned) o.dispose(); },
   };
+}
+
+/** X3: the brightest a rig point / spot light may make its nearest surface (irradiance at decay 2, under the looks' bloom threshold). */
+export const PEAK = 3;
+/** Distance (m) from p to the nearest triangle of the casters' meshes (world space). @param {import('three').Object3D[]} casters @param {Vector3} p */
+function nearestSurface(casters, p) {
+  let best = Infinity;
+  const a = new Vector3(), b = new Vector3(), c = new Vector3(), q = new Vector3(), tri = new Triangle();
+  for (const o of casters) o.traverse((m) => {
+    const g = /** @type {any} */ (m).geometry; if (!(/** @type {any} */ (m).isMesh) || m.userData.helper || !g) return;
+    m.updateWorldMatrix(true, false);
+    const pos = g.getAttribute('position'), idx = g.index, n = idx ? idx.count : pos.count;
+    for (let i = 0; i < n; i += 3) {
+      const at = (/** @type {number} */ k, /** @type {Vector3} */ v) => v.fromBufferAttribute(pos, idx ? idx.getX(k) : k).applyMatrix4(m.matrixWorld);
+      tri.set(at(i, a), at(i + 1, b), at(i + 2, c)); tri.closestPointToPoint(p, q); best = Math.min(best, q.distanceTo(p));
+    }
+  });
+  return best;
 }
 
 /**
  * @typedef {object} LightRig
  * @property {Group} group @property {import('three').Light[]} lights
  * @property {import('./stagepresets.js').LightParams[]} params
- * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects.
+ * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects (and cap hot spots).
+ * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number }} info
  * @property {() => void} dispose
  */
 /**
@@ -227,6 +276,10 @@ export function createLightRig(spec, opts = {}) {
   const group = new Group();
   group.name = 'light_rig'; group.userData.helper = true;
   let shadows = 0;
+  /** @type {Mesh[]} */
+  const bulbs = [];
+  /** @type {{ name: string, from: number, to: number, near: number }[]} */
+  const capped = [];
   const lights = params.map((l) => {
     /** @type {DirectionalLight | PointLight | SpotLight} */
     let L;
@@ -249,6 +302,10 @@ export function createLightRig(spec, opts = {}) {
       L = s;
     }
     L.name = `light_${l.name}`;
+    if (l.bulb && l.at) {   // X3: a visible bulb only when asked (a light alone draws nothing)
+      const b = new Mesh(new SphereGeometry(Math.max(0.015, (l.range || diag * 0.2) * 0.025), 12, 8), new MeshBasicMaterial({ color: new Color(l.color).multiplyScalar(6) }));
+      b.name = `bulb_${l.name}`; b.position.set(...(/** @type {[number, number, number]} */ (l.at))); group.add(b); bulbs.push(b);
+    }
     if (l.shadow && shadows < 2) {
       shadows++;
       L.castShadow = true;
@@ -260,8 +317,18 @@ export function createLightRig(spec, opts = {}) {
   });
   return {
     group, lights, params,
-    castFrom(casters = []) { for (const o of casters) o.traverse((m) => { if (/** @type {any} */ (m).isMesh && !m.userData.helper) { m.castShadow = true; m.receiveShadow = true; } }); },
-    dispose() { group.removeFromParent(); for (const L of lights) /** @type {any} */ (L).shadow?.map?.dispose(); for (const L of lights) L.dispose(); },
+    castFrom(casters = []) {
+      for (const o of casters) o.traverse((m) => { if (/** @type {any} */ (m).isMesh && !m.userData.helper) { m.castShadow = true; m.receiveShadow = true; } });
+      // X3: a point / spot light very close to a surface makes a hot spot far over the bloom threshold, which blooms into
+      // a glow blob around it: its intensity is capped so the nearest surface gets at most PEAK (peak:false keeps it)
+      params.forEach((l, i) => {
+        if (l.kind === 'directional' || l.peak === false || !l.at) return;
+        const d = nearestSurface(casters, new Vector3(...l.at)), max = PEAK * Math.max(d, 0.02) ** 2, L = lights[i];
+        if (L.intensity > max) { capped.push({ name: l.name, from: l.intensity, to: +max.toFixed(3), near: +d.toFixed(3) }); L.intensity = max; }
+      });
+    },
+    info: () => ({ capped, bulbs: bulbs.length }),
+    dispose() { group.removeFromParent(); for (const L of lights) /** @type {any} */ (L).shadow?.map?.dispose(); for (const L of lights) L.dispose(); for (const b of bulbs) { b.geometry.dispose(); /** @type {any} */ (b.material).dispose(); } },
   };
 }
 

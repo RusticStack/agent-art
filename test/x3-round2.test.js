@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { camOf } from '../src/model/formcam.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver, modelDefs } from '../src/modelops.js';
+import { UNITS_PER_METRE as K } from '../src/model/style.js';
 import { lightFromShadow, lightFromFacets, estimateLight, dirOf, angleBetween } from '../src/preview3/lightest.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-x3-'));
@@ -240,4 +243,70 @@ test('item 2: compare against a full-frame photo inside the model silhouette: to
   const r3 = photoCompare(ref, img, m3);
   assert.ok(Math.abs(r3.placement.best_shift_px[0] + 6) <= 2 && Math.abs(r3.placement.best_shift_px[1] + 3) <= 2, JSON.stringify(r3.placement));
   assert.match(photoCompare(ref, img, new Uint8Array(W * H)).why, /nothing to compare/);
+});
+
+import { rasterFaces } from '../src/preview3/lightest.js';
+import { expandText } from '../src/preview3/stage.js';
+import { resolveSet, resolveLights } from '../src/preview3/stagepresets.js';
+/** Model silhouette through a placed camera at W x H (metres: the model's triangles from its build). */
+function silhouette(e, name, view, W, H) {
+  const def = modelDefs(e).get(name), { mesh } = buildModel(def, { tex: texResolver(e), getModel: (m) => modelDefs(e).get(m) });
+  const n = [...mesh.groups.values()].reduce((s, g) => s + g.idx.length, 0), T = new Float64Array(n * 3);
+  let o = 0; for (const g of mesh.groups.values()) for (const i of g.idx) for (let c = 0; c < 3; c++) T[o++] = g.pos[i * 3 + c] / K;
+  const { id } = rasterFaces(T, camOf({ ...view, size: [W, H] }), W, H);
+  return id;
+}
+test('item 4: a point light draws nothing in the air: no glow blob around a hot spot; bulb:true draws a small bulb', { skip: skipB || false, timeout: 180_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    blocks(e, 'gl');
+    const W = 320, H = 200, base = { name: 'gl', renderer: 'three', look: 'bay', set: false, views: [CAM], size: [W, H] };
+    const hot = { name: 'hot', kind: 'point', at: [0, 1.12, 0], color: '#ffb060', intensity: 25, range: 1.6 };
+    const off = decodePNG(Buffer.from((await e.run('model_preview', { ...base, light: { ...hot, intensity: 0 } })).image));
+    const r = await e.run('model_preview', { ...base, light: hot });
+    assert.match(r.light_capped, /hot: intensity 25 -> [\d.]+ \(a surface 0.12 m away/);
+    const on = decodePNG(Buffer.from(r.image)), id = silhouette(e, 'gl', CAM, W, H);
+    // pixels at least 12 px from the model's silhouette: the light may change lit surfaces, never the air around them
+    let far = 0, d = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let near = false; for (let dy = -12; dy <= 12 && !near; dy += 3) for (let dx = -12; dx <= 12 && !near; dx += 3) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && id[Y * W + X] >= 0) near = true; }
+      if (near) continue; far++; const i = (y * W + x) * 4; d += Math.abs(on.data[i] - off.data[i]) + Math.abs(on.data[i + 1] - off.data[i + 1]) + Math.abs(on.data[i + 2] - off.data[i + 2]);
+    }
+    assert.ok(far > 5000 && d / far < 0.5, `mean change away from the model ${(d / far).toFixed(2)} over ${far} px`);
+    // peak:false keeps the old intensity (and its glow)
+    const raw = decodePNG(Buffer.from((await e.run('model_preview', { ...base, light: { ...hot, peak: false } })).image));
+    let d2 = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { if (id[y * W + x] >= 0) continue; const i = (y * W + x) * 4; d2 += Math.abs(raw.data[i] - off.data[i]); }
+    assert.ok(d2 > d, 'the uncapped light changes more of the frame');
+    // a bulb is visible where the light is
+    const bulbAt = [1.2, 1.6, 1.2], q = camOf({ ...CAM, size: [W, H] }).project(bulbAt);
+    const b0 = decodePNG(Buffer.from((await e.run('model_preview', { ...base, light: { name: 'b', at: bulbAt, intensity: 1, range: 3 } })).image));
+    const b1 = decodePNG(Buffer.from((await e.run('model_preview', { ...base, light: { name: 'b', at: bulbAt, intensity: 1, range: 3, bulb: true } })).image));
+    const i = (Math.round(q[1]) * W + Math.round(q[0])) * 4;
+    assert.ok(b1.data[i] + b1.data[i + 1] + b1.data[i + 2] > b0.data[i] + b0.data[i + 1] + b0.data[i + 2] + 120, `bulb pixel ${[...b1.data.slice(i, i + 3)]} vs ${[...b0.data.slice(i, i + 3)]}`);
+  });
+});
+
+test('item 5: hangar walls, seam contrast and painted markings (pad, hazard, text) on the set; walls never counted in the model pixels', { skip: skipB || false, timeout: 180_000 }, async () => {
+  assert.throws(() => resolveSet({ kind: 'hangar_floor', walls: { sides: ['up'] } }), /set.walls.sides must list back, left, right, front/);
+  assert.throws(() => resolveSet({ markings: [{ kind: 'text' }] }), /text must be 1..40 characters/);
+  const s = expandText(resolveSet({ markings: [{ kind: 'text', text: 'BAY 4', at: [1, -2], h: 0.5 }, { kind: 'pad', at: [0, 0], r: 2 }] }));
+  const lines = s.markings.filter((m) => m.kind === 'line');
+  assert.ok(lines.length > 8 && s.markings.at(-1).kind === 'pad');
+  const xs = lines.flatMap((l) => [l.from[0], l.to[0]]), zs = lines.flatMap((l) => [l.from[1], l.to[1]]);
+  assert.ok(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - 1) < 0.1 && Math.abs((Math.min(...zs) + Math.max(...zs)) / 2 + 2) < 0.1, 'centred on at');
+  assert.ok(Math.max(...zs) - Math.min(...zs) <= 0.51, 'letter height h');
+  assert.deepEqual(resolveLights({ at: [0, 1, 0] })[0].bulb, undefined, 'no bulb unless asked');
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    blocks(e, 'hg');
+    const W = 320, H = 200, base = { name: 'hg', renderer: 'three', look: 'bay', views: [{ pos: [5, 2.4, 6.5], look: [0, 0.8, 0], fov: 45 }], size: [W, H] };
+    const plain = await e.run('model_preview', { ...base, set: { kind: 'hangar_floor' } });
+    const walled = await e.run('model_preview', { ...base, set: { kind: 'hangar_floor', walls: true, seams: 0.3, markings: [{ kind: 'pad', at: [0, 0], size: [4, 4], color2: '#c9a640' }, { kind: 'hazard', at: [0, 2.6], size: [3, 0.4] }, { kind: 'text', text: 'BAY 4', at: [0, 3.2], h: 0.4 }] } });
+    assert.match(walled.set, /3 walls/);
+    assert.equal(walled.views[0].pixels, plain.views[0].pixels, 'walls are never the model');
+    const A = decodePNG(Buffer.from(plain.image)), B = decodePNG(Buffer.from(walled.image));
+    let top = 0; for (let y = 0; y < H * 0.3; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; top += Math.abs(A.data[i] - B.data[i]) + Math.abs(A.data[i + 1] - B.data[i + 1]) + Math.abs(A.data[i + 2] - B.data[i + 2]); }
+    assert.ok(top / (W * H * 0.3) > 2, `the walls change the backdrop above the horizon (${(top / (W * H * 0.3)).toFixed(2)})`);
+    fs.writeFileSync(path.join(tmp(), 'hangar.png'), Buffer.from(walled.image));
+  });
 });

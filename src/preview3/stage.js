@@ -5,6 +5,7 @@
 // presentation {look, set, light} is the preview default and is written to the exported glb (asset extras).
 import { resolveSet, resolveLights, resolvePresentation, LOOK_STAGES, SET_KINDS } from './stagepresets.js';
 import { LOOK_NAMES } from './envpresets.js';
+import { textStrokes } from '../model/bpdecal.js';
 
 export { SET_KINDS, LOOK_STAGES };
 
@@ -30,7 +31,7 @@ export function withStage(a = {}, def = null) {
   if (stage && out.set === undefined && stage.set) out = { ...out, set: stage.set };
   if (stage && out.light === undefined && stage.light) out = { ...out, light: stage.light };
   if (out.set === undefined && out.light === undefined) return out;
-  const set = resolveSet(out.set), lights = resolveLights(out.light);
+  const set = expandText(resolveSet(out.set)), lights = resolveLights(out.light);
   const next = { ...out };
   if (set) next.set = set; else delete next.set;
   if (lights.length) next.light = lights; else delete next.light;
@@ -54,6 +55,22 @@ export function presentationUse(a = {}, def = null) {
   return { used: true, note: from.length ? `stored presentation: ${from.join(', ')}${from.length < keys.length ? ` (from the call: ${keys.filter((k) => !from.includes(k)).join(', ')})` : ''}` : null };
 }
 
+/**
+ * X3: text markings {text, at:[x,z], h (letter height m), rotate deg, w, color} become line strokes (the stroke font of
+ * bp_decal), centred on at, reading along +x (rotate turns them; seen from +z the text reads left to right).
+ */
+export function expandText(set) {
+  if (!set || !Array.isArray(set.markings) || !set.markings.some((m) => m.kind === 'text')) return set;
+  const marks = [];
+  for (const m of set.markings) {
+    if (m.kind !== 'text') { marks.push(m); continue; }
+    const { strokes, w } = textStrokes(m.text), r = (m.rotate * Math.PI) / 180, u = [Math.cos(r), -Math.sin(r)], v = [-Math.sin(r), -Math.cos(r)];
+    const at = (q) => { const x = (q[0] - w / 2) * m.h, y = (q[1] - 0.5) * m.h; return [+(m.at[0] + u[0] * x + v[0] * y).toFixed(4), +(m.at[1] + u[1] * x + v[1] * y).toFixed(4)]; };
+    for (const st of strokes) for (let k = 1; k < st.length; k++) marks.push({ kind: 'line', from: at(st[k - 1]), to: at(st[k]), w: m.w, color: m.color });
+  }
+  return { ...set, markings: marks };
+}
+
 /** model.presentation {look?, env?, set?, light?}: checked (look against the look names). */
 export function checkPresentation(p) {
   const r = resolvePresentation(p);
@@ -67,10 +84,12 @@ export function stageJob(a = {}) {
 }
 
 /** Reply fields: what set and lights were drawn (from the page's info when it came back). */
-export function stageReply(a = {}, info = null) {
+export function stageReply(a = {}, info = null, rig = null) {
   const out = {};
-  if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
-  if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}`).join('; ');
+  if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
+  if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
+  // X3: lights capped so a hot spot does not bloom into a glow blob
+  if (rig && rig.capped && rig.capped.length) out.light_capped = rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;
 }
 
