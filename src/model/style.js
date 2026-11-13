@@ -951,7 +951,7 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only'] }, // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
+  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only', 'trace', 'visible'] }, // X8: trace / visible = a camera name + pixels // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
   model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)

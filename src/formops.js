@@ -13,6 +13,7 @@ import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
+import { normTrace, tonesFromRef } from './model/formtrace.js';
 import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
@@ -152,6 +153,39 @@ function resolvePick(e, built, cams, where) {
     out.face = best;
   }
   return out;
+}
+
+// ---------- X8: trace ----------
+/** form {trace:{cam, mass, polys, ridges?, tone_from?:"ref"}}: the drawing and a snapshot of the fitted camera onto the mass. */
+function storeTrace(engine, form, cams, t, extra) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('trace must be {cam:"<camera id>", mass:"<mass id>", polys:[{id?, pts:[[u,v], ..], tone?}], ridges?:[[[u,v], ..]], tone_from?:"ref"}');
+  const name = t.cam ?? Object.keys(cams)[0], c = cams[name];
+  if (!c) throw new Error(`trace.cam must be one of form.cameras (${Object.keys(cams).join(', ') || 'none: add cameras:{ref:{image, fit:{..}}} first'})`);
+  const M = (form.masses || []).find((m) => massIdOf(m.id) === massIdOf(String(t.mass ?? '')));
+  if (!M) throw new Error(`trace.mass must name a mass of the form (masses: ${(form.masses || []).map((m) => m.id).slice(0, 12).join(', ')})`);
+  const s = c.spec;
+  const camera = { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: (s.up ?? c.cam.yc).map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size };
+  M.trace = normTrace({ camera, polys: t.polys ?? [], ridges: t.ridges ?? [] }, 'trace');
+  let tones = null;
+  if (t.tone_from !== undefined) {
+    if (t.tone_from !== 'ref') throw new Error('trace.tone_from must be "ref" (each traced facet takes its light-to-dark step from the reference image)');
+    if (!s.image) throw new Error(`trace.tone_from:"ref": camera "${name}" has no image`);
+    const img = loadImage(engine, s.image);
+    const b = buildForm(form, { allowEmpty: true, extraPoints: extra, edits: (F) => (form.edits || []).forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
+    const m = b.masses.find((x) => x.id === massIdOf(M.id));
+    const facets = M.trace.polys.map((tp, i) => {
+      const fid = `${m.id}.${tp.id ?? `t${i}`}`, L = m.polys.filter((q) => q.id === fid || q.of === fid);
+      if (!L.length) return { px: tp.pts, n: null };
+      let n = [0, 0, 0], cc = [0, 0, 0], k = 0;
+      for (const p of L) { const Q = p.ids.map((id) => b.P.get(id)); n = add(n, newell(Q)); for (const q of Q) { cc = add(cc, q); k++; } }
+      n = unit(n); if (dot(n, sub(c.cam.pos, mul(cc, 1 / k))) < 0) n = mul(n, -1);
+      return { px: tp.pts, n };
+    });
+    const r = tonesFromRef(img, facets);
+    M.trace.polys.forEach((tp, i) => { if (tp.tone === undefined && r.tones[i] !== null && r.tones[i] !== undefined) tp.tone = r.tones[i]; });
+    tones = { key_dir: r.key_dir, steps: r.tones, note: 'steps are the target\'s facet values over the shading of an estimated key light from key_dir (bounded -0.45..0.45): light the preview from there' };
+  }
+  return { mass: M.id, cam: name, ...(tones ? { tone_from_ref: tones } : {}) };
 }
 
 // ---------- to_form ----------
@@ -618,6 +652,8 @@ export function formOpsFor(api) {
       const cams = solveCameras(this, form, P0);
       const picks = solvePicks(this, form, cams);
       for (const c of Object.values(cams)) if (c.fit && c.fit.points) for (const [k, v] of Object.entries(c.fit.points)) if (!P0.has(k)) picks.solved.set(k, v);   // X5: cue-lifted mirror pairs are points
+      // X8: facets traced on the reference through a fitted camera (stored on the mass, applied on every build)
+      const traceIn = a.trace ? storeTrace(this, form, cams, a.trace, picks.solved) : null;
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
@@ -655,6 +691,7 @@ export function formOpsFor(api) {
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles, ...(drawnIds.length ? { drawn: drawnIds } : {}),
         ...(converted ? { to_form: converted } : {}),
+        ...(traceIn ? { trace: { ...traceIn, ...(built.masses.find((m) => m.id === massIdOf(traceIn.mass))?.traced ?? {}) } } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
         ...(reclass ? { class: `${def.class ?? 'none'} -> ${fitClass} (the form is ${r4(formBig)} m across; update {name, class} sets another)` } : {}),

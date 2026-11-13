@@ -143,6 +143,80 @@ test('item 1d: one mirror pair with the floor says the yaw rests on it alone (ne
   assert.match(r.note ?? '', /1 mirror pair/);
 });
 
+// ---- item 2: trace facets on the target --------------------------------------------------------------------------------
+import { Engine } from '../src/engine.js';
+import { modelDefs } from '../src/modelops.js';
+import { encodePNG } from '../src/png.js';
+const TCAM = { pos: [3.2, 3, 5], look: [0, 0.4, 0], fov: 40, size: [800, 600] };
+/** A closed block 2 x 1 x 4 m, its top and sides in 4 bays along z (inner edges the trace must cross). Half (x >= 0) when mirrored. */
+function block(half = false) {
+  const points = {}, faces = [], zs = [-2, -1, 0, 1, 2], X = half ? [0, 1] : [-1, 1];
+  zs.forEach((z, k) => { points[`a${k}`] = [X[0], 0, z]; points[`b${k}`] = [X[1], 0, z]; points[`c${k}`] = [X[1], 1, z]; points[`d${k}`] = [X[0], 1, z]; });
+  for (let k = 0; k < 4; k++) {
+    const j = k + 1;
+    faces.push([`d${k}`, `c${k}`, `c${j}`, `d${j}`], [`b${k}`, `a${k}`, `a${j}`, `b${j}`], [`c${k}`, `b${k}`, `b${j}`, `c${j}`]);
+    if (!half) faces.push([`a${k}`, `d${k}`, `d${j}`, `a${j}`]);
+  }
+  faces.push(half ? ['a0', 'b0', 'c0', 'd0'] : ['a0', 'b0', 'c0', 'd0'], ['d4', 'c4', 'b4', 'a4']);
+  return { ...(half ? { mirror: 'x' } : {}), points, masses: [{ id: 'body', faces }], cameras: { ref: { ...TCAM } } };
+}
+const tpx = (X) => camOf(TCAM).project(X).slice(0, 2).map((v) => Math.round(v * 100) / 100);
+test('item 2: polygons drawn on the reference become named facets on the surface (mass closed), lines become ridges', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'tb', form: block() });
+  const top = [[-0.5, 1, -1.5], [0.6, 1, -1.2], [0.4, 1, 0.8], [-0.6, 1, 0.5]], side = [[1, 0.2, -1.5], [1, 0.8, -1.5], [1, 0.8, 0.5], [1, 0.2, 0.5]];
+  const r = e.run('model_form', { name: 'tb', trace: { cam: 'ref', mass: 'body', polys: [{ id: 'deck', pts: top.map(tpx), tone: 0.15 }, { id: 'flank', pts: side.map(tpx) }], ridges: [[[-0.7, 1, 1.5], [0.7, 1, 1.4]].map(tpx)] } });
+  assert.equal(r.trace.facets, 2, JSON.stringify(r.trace));
+  assert.ok(r.trace.reprojection_px < 0.5, JSON.stringify(r.trace));
+  assert.ok(r.trace.ridges >= 9, JSON.stringify(r.trace));
+  assert.equal(r.trace.not_projected, undefined);
+  const m = r.masses.find((x) => x.mass === 'body');
+  assert.equal(m.closed, true, JSON.stringify(m));
+  assert.ok(!m.self_intersections, JSON.stringify(m.self_intersections));
+  // the facet's corners are the drawn pixels, lifted onto the surface
+  const b = buildForm(storedForm(e, 'tb'));
+  const deck = b.masses[0].polys.find((p) => p.id === 'body.deck');
+  assert.ok(deck && deck.tstep === 0.15, 'the facet carries its tone step');
+  const ys = deck.ids.map((id) => b.P.get(id)[1]);
+  assert.ok(ys.every((y) => Math.abs(y - 1) < 1e-9), `deck on the top face: ${ys}`);
+  for (const q of top) assert.ok(deck.ids.some((id) => Math.hypot(...b.P.get(id).map((v, k) => v - q[k])) < 0.01), `corner ${q} on the facet`);
+});
+test('item 2: a mirrored mass takes the drawing on its hidden half; a polygon off the mass is reported', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'tm', form: block(true) });
+  const side = [[1, 0.2, -1.5], [1, 0.8, -1.5], [1, 0.8, 0.5], [1, 0.2, 0.5]];
+  const r = e.run('model_form', { name: 'tm', trace: { cam: 'ref', mass: 'body', polys: [{ id: 'flank', pts: side.map(tpx) }, { id: 'air', pts: [[5, 5], [30, 5], [30, 30]] }] } });
+  assert.equal(r.trace.facets, 1);
+  assert.match(r.trace.not_projected.join(' '), /air/);
+  const b = buildForm(storedForm(e, 'tm'));
+  const L = b.masses[0].polys.filter((p) => p.id === 'body.flank' || p.id === 'body.flank_m');
+  assert.equal(L.length, 2, b.masses[0].polys.map((p) => p.id).join(','));
+  const xs = L.map((p) => p.ids.map((id) => b.P.get(id)[0]));
+  assert.ok(xs[0].every((x) => Math.abs(x - 1) < 1e-9) && xs[1].every((x) => Math.abs(x + 1) < 1e-9), JSON.stringify(xs));
+  assert.equal(r.masses.find((x) => x.mass === 'body').closed, true);
+});
+test('item 2: tone_from:"ref" stores each traced facet\'s light-to-dark step from the reference (bounded, reported)', () => {
+  const home = tmp(), e = new Engine({ home });
+  const A = [[-0.8, 1, -1.8], [0.8, 1, -1.8], [0.8, 1, -0.2], [-0.8, 1, -0.2]].map(tpx), B = [[-0.8, 1, 0.2], [0.8, 1, 0.2], [0.8, 1, 1.8], [-0.8, 1, 1.8]].map(tpx), S = [[1, 0.2, -1.5], [1, 0.8, -1.5], [1, 0.8, 1.5], [1, 0.2, 1.5]].map(tpx);
+  // a made-up reference: two top facets of different value, a darker side
+  const W = 800, H = 600, data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const inside = (q, L) => { let s = false; for (let i = 0, j = L.length - 1; i < L.length; j = i++) if ((L[i][1] > q[1]) !== (L[j][1] > q[1]) && q[0] < ((L[j][0] - L[i][0]) * (q[1] - L[i][1])) / (L[j][1] - L[i][1]) + L[i][0]) s = !s; return s; };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const q = [x + 0.5, y + 0.5], v = inside(q, A) ? 220 : inside(q, B) ? 140 : inside(q, S) ? 90 : 128; data.set([v, v, v, 255], (y * W + x) * 4); }
+  const file = path.join(home, 'ref.png');
+  fs.writeFileSync(file, encodePNG(W, H, data));
+  const f = block(); f.cameras.ref = { ...TCAM, image: file };
+  e.run('model_form', { name: 'tt', form: f });
+  const r = e.run('model_form', { name: 'tt', trace: { cam: 'ref', mass: 'body', polys: [{ id: 'fa', pts: A }, { id: 'fb', pts: B }, { id: 'fs', pts: S }], tone_from: 'ref' } });
+  const st = r.trace.tone_from_ref.steps;
+  assert.equal(st.length, 3);
+  assert.ok(st[0] > st[1] + 0.2, `the lighter top facet steps up: ${st}`);
+  assert.ok(st.every((t) => Math.abs(t) <= 0.45), `bounded: ${st}`);
+  const polys = storedForm(e, 'tt').masses[0].trace.polys;
+  assert.deepEqual(polys.map((p) => p.tone), st);
+  assert.equal(r.trace.facets, 3);
+});
+const storedForm = (e, name) => JSON.parse(JSON.stringify(modelDefs(e).get(name).blueprint.form));
+
 // ---- item 3: facet never a silent no-op ---------------------------------------------------------------------------------
 /** A long closed slab 3 x 1 x 12 m in 6 bays (big faces), a ridge along its top +x edge. */
 function slab(facet) {
