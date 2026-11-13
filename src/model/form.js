@@ -6,6 +6,7 @@
 // Pipeline per mass: generators -> faces -> ops (extrude / inset / subdivide / bevel) -> edits -> mirror -> winding
 // (consistent, outward) -> checks (open / non-manifold edges, self-intersections, non-planar faces) -> thickness ->
 // triangles with custom normals (hard / soft ridges, flat / smooth faces) -> booleans between masses -> wire tubes.
+import { marksToShapes } from './marks.js';
 import { Mesh } from './mesh.js';
 import { UNITS_PER_METRE } from './style.js';
 import { uvFace } from './faces.js';
@@ -825,9 +826,14 @@ function faceDecal(m, built, d, k, where) {
     for (const q of Q) { const s = sub(q, c), x = dot(s, B.r), y = dot(s, B.u); lo = [Math.min(lo[0], x), Math.min(lo[1], y)]; hi = [Math.max(hi[0], x), Math.max(hi[1], y)]; }
     const size = Array.isArray(d.size) ? d.size.map(Number) : [(hi[0] - lo[0]) * 0.8, (hi[1] - lo[1]) * 0.8];
     if (!size.every((x) => x > 0)) throw new Error(`${where}: size must be [w, h] > 0 metres`);
-    const text = typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
+    // X4: marks (metres, the decal's own frame: origin at its centre, u to the reader's right, v up) and style:"stepped" + cell
+    const stepped = d.style === 'stepped', mk = [...(Array.isArray(d.marks) ? d.marks : [])];
+    if (d.marks !== undefined && !Array.isArray(d.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
+    if (stepped && typeof d.text === 'string' && d.text) mk.push({ text: d.text, at: [0, 0], h: Math.min(size[1] * 0.8, ((size[0] * 0.92) / Math.max(1, d.text.length * 6 - 1)) * 7), font: d.font === 'stencil' ? 'stencil' : 'block', color: d.color ?? '#f0eee6' });
+    const ms = mk.length ? marksToShapes(mk, [-size[0] / 2, -size[1] / 2, size[0] / 2, size[1] / 2], { style: d.style, cell: d.cell, color: d.color ?? '#f0eee6', origin: [-size[0] / 2, -size[1] / 2] }, `${where}.marks`).shapes : [];
+    const text = stepped && typeof d.text === 'string' ? [] : typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
     const px = d.px ?? [Math.max(32, Math.min(2048, Math.round(size[0] * 1500))), Math.max(16, Math.min(2048, Math.round(size[1] * 1500)))];
-    const q = bpDecal({ size: size.map((x) => x * k), px, shapes: d.shapes, text, screen: d.screen, glow: d.glow, read_from: n, up: B.u });
+    const q = bpDecal({ size: size.map((x) => x * k), px, shapes: [...(d.shapes ?? []), ...ms], text, screen: d.screen, glow: d.glow, read_from: n, up: B.u });
     const off = Array.isArray(d.offset) ? d.offset : [0, 0], lift = Number(d.lift ?? 0.0006);
     const at = add(add(add(c, mul(B.r, (hi[0] + lo[0]) / 2 + off[0])), mul(B.u, (hi[1] + lo[1]) / 2 + off[1])), mul(n, lift));
     for (const g of q.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { g.pos[i] += at[0] * k; g.pos[i + 1] += at[1] * k; g.pos[i + 2] += at[2] * k; }

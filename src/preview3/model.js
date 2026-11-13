@@ -20,6 +20,7 @@ import { resolveOffsets, posedWorld } from '../modelrig.js';
 import { damagedBuilt } from '../damageops.js';
 import { previewExtrasMesh } from '../modelexport.js';
 import { viewCameras, frameCamera, fixedCam, boundsOf } from './cameras.js';
+import { groundlessBounds } from '../model/mesh.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
 import { skyImage, cameraPitch } from '../raster3d.js';
 import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget, previewViewOpts } from './options.js';
@@ -73,8 +74,10 @@ function plan(engine, def, a, h, smooth = false) {
     // FM1: size:[w,h] / width + height / aspect, frame:[part ids], notes on view keys no camera reads
     const vo = previewViewOpts(a, built0 || {});
     const S = threeSize(size, (vlist?.length === 1 ? 384 : 192)), [W, H] = vo.size ? vo.size.map((v) => threeSize(v, S)) : [S, S];
-    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, vo.bounds ? { bounds: vo.bounds } : {});
-    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
+    // X4: a ground sheet (cloth, ground:true parts) is left out of the framing: the views fit the object on it
+    const gb = vo.bounds ? null : groundlessBounds(mesh), fb = vo.bounds ?? gb;
+    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, fb ? { bounds: fb } : {});
+    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, ...(gb ? { framing: 'the ground sheet is left out of the framing (frame:[ids] to choose)' } : {}), triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
   };
   const damage = a.damage !== undefined && a.damage !== null;
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;

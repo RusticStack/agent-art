@@ -260,7 +260,7 @@ function nearestSurface(casters, p) {
  * @property {Group} group @property {import('three').Light[]} lights
  * @property {import('./stagepresets.js').LightParams[]} params
  * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects (and cap hot spots).
- * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number }} info
+ * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number, ranged: { name: string, range: number }[] }} info
  * @property {() => void} dispose
  */
 /**
@@ -280,6 +280,8 @@ export function createLightRig(spec, opts = {}) {
   const bulbs = [];
   /** @type {{ name: string, from: number, to: number, near: number }[]} */
   const capped = [];
+  /** @type {{ name: string, range: number }[]} */
+  const ranged = [];
   const lights = params.map((l) => {
     /** @type {DirectionalLight | PointLight | SpotLight} */
     let L;
@@ -291,8 +293,9 @@ export function createLightRig(spec, opts = {}) {
       group.add(L.target);
       const cam = L.shadow.camera, h = diag * 0.75;
       cam.left = -h; cam.right = h; cam.top = h; cam.bottom = -h; cam.near = 0.01; cam.far = diag * 4;
-    } else if (l.kind === 'point') {
-      L = new PointLight(l.color, l.intensity, l.range, 2);
+    } else if (l.kind === 'point' || l.kind === 'pool') {
+      // X4: a pool has no inverse-square falloff (decay 0): an even fill inside its range, no hot spot on the nearest wall
+      L = new PointLight(l.color, l.intensity, l.range, l.kind === 'pool' ? 0 : 2);
       L.position.set(.../** @type {[number, number, number]} */ (l.at));
     } else {
       const s = new SpotLight(l.color, l.intensity, l.range, (l.cone * Math.PI) / 360, 0.6, 2);
@@ -321,13 +324,25 @@ export function createLightRig(spec, opts = {}) {
       for (const o of casters) o.traverse((m) => { if (/** @type {any} */ (m).isMesh && !m.userData.helper) { m.castShadow = true; m.receiveShadow = true; } });
       // X3: a point / spot light very close to a surface makes a hot spot far over the bloom threshold, which blooms into
       // a glow blob around it: its intensity is capped so the nearest surface gets at most PEAK (peak:false keeps it)
+      // X4: a pool with no range reaches 3 x its nearest surface (it fills the cavity, not the room); an uncapped point /
+      // spot light (peak:false) with no range reaches twice the model's farthest corner, so it lights the model and what
+      // stands next to it, never the far set or backdrop
+      const box = new Box3();
+      for (const o of casters) box.expandByObject(o);
+      params.forEach((l, i) => {
+        if (l.kind === 'directional' || !l.at || l.range > 0) return;
+        const p = new Vector3(...l.at), L = /** @type {PointLight} */ (lights[i]);
+        if (l.kind === 'pool') { const d = nearestSurface(casters, p); L.distance = +Math.max(0.3, 3 * (Number.isFinite(d) ? d : 1)).toFixed(3); ranged.push({ name: l.name, range: L.distance }); }
+        else if (l.peak === false && !box.isEmpty()) { let far = 0; for (let k = 0; k < 8; k++) far = Math.max(far, p.distanceTo(new Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z))); L.distance = +(2 * far).toFixed(3); ranged.push({ name: l.name, range: L.distance }); }
+      });
       params.forEach((l, i) => {
         if (l.kind === 'directional' || l.peak === false || !l.at) return;
+        if (l.kind === 'pool') { if (lights[i].intensity > PEAK) { capped.push({ name: l.name, from: lights[i].intensity, to: PEAK, near: 0 }); lights[i].intensity = PEAK; } return; }
         const d = nearestSurface(casters, new Vector3(...l.at)), max = PEAK * Math.max(d, 0.02) ** 2, L = lights[i];
         if (L.intensity > max) { capped.push({ name: l.name, from: l.intensity, to: +max.toFixed(3), near: +d.toFixed(3) }); L.intensity = max; }
       });
     },
-    info: () => ({ capped, bulbs: bulbs.length }),
+    info: () => ({ capped, bulbs: bulbs.length, ranged }),
     dispose() { group.removeFromParent(); for (const L of lights) /** @type {any} */ (L).shadow?.map?.dispose(); for (const L of lights) L.dispose(); for (const b of bulbs) { b.geometry.dispose(); /** @type {any} */ (b.material).dispose(); } },
   };
 }

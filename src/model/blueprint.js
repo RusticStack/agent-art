@@ -10,8 +10,9 @@ import { normFigure } from './figure.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
-import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops } from './bpsection.js';
+import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
+import { stepLoops, marksToShapes } from './marks.js';
 import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
@@ -83,6 +84,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (p.rod !== undefined || p.stack !== undefined) {
     if (p.rod !== undefined && p.stack !== undefined) throw new Error(`${where}: give rod or stack, not both`);
     if (op !== 'add') throw new Error(`${where}: rod and stack are add paths`);
+    if (p.rod && typeof p.rod === 'object') p = { ...p, rod: anchoredRod(p.rod, defs.anchors, view, where) }; // X4: named anchor points
     rs = rodStack(p, where);
     if (p.pts === undefined) p = { ...p, pts: rodOutline(rs) };
   }
@@ -136,9 +138,28 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (steps !== null && (!Array.isArray(steps) || steps.some((s) => !s || !fin(s.inset) || s.inset <= 0 || (s.rise !== undefined && (!fin(s.rise) || s.rise <= 0))))) throw new Error(`${where}: steps must be [{inset, rise?, material?}] (each step the outline pulled in by inset and raised by rise, metres)`);
   const pocket = p.pocket ?? null;
   if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
-  const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null, ...(p.font ? { font: p.font } : {}) } : null; // FM2: font block | stencil
+  const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null, ...(p.font ? { font: p.font } : {}), ...(p.style !== undefined ? { style: p.style } : {}), ...(p.cell !== undefined ? { cell: p.cell } : {}), ...(p.marks !== undefined ? { marks: p.marks } : {}) } : null; // FM2: font block | stencil; X4: style stepped + cell, marks
+  if (deco && deco.style !== undefined && !['smooth', 'stepped'].includes(deco.style)) throw new Error(`${where}: style must be "smooth" or "stepped" (pixel-stepped edges of cell metres)`);
+  if (deco && deco.style === 'stepped' && !(fin(deco.cell) && deco.cell > 0)) throw new Error(`${where}: style "stepped" needs cell (the step size, metres, e.g. 0.004)`);
+  if (deco && deco.marks !== undefined && !Array.isArray(deco.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true ? { ground: true } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+}
+/**
+ * X4: a rod's from / to / via may name a blueprint anchor: anchors:{<name>:[u,v] | [u,v,d] | {<view>:[u,v(,d)]}} (the point
+ * in that view; d = the depth there). A cable then runs between parts by name.
+ */
+function anchoredRod(r, anchors, view, where) {
+  const one = (q, k) => {
+    if (typeof q !== 'string') return q;
+    const A = anchors && typeof anchors === 'object' ? anchors[q] : undefined;
+    if (A === undefined) throw new Error(`${where}: rod ${k} names anchor "${q}", but the blueprint has no such anchor (anchors:{${q}:[u,v] | [u,v,d]}${anchors ? `; known: ${Object.keys(anchors).join(', ')}` : ''})`);
+    const pt = Array.isArray(A) ? A : A && typeof A === 'object' ? A[view] : undefined;
+    if (!Array.isArray(pt) || pt.length < 2 || pt.length > 3 || !pt.every(fin)) throw new Error(`${where}: anchor "${q}" must be [u,v] or [u,v,d] (metres; or {<view>:[u,v,d]}) for the ${view} view`);
+    return pt.slice();
+  };
+  return { ...r, from: one(r.from, 'from'), to: one(r.to, 'to'), ...(Array.isArray(r.via) ? { via: r.via.map((q, i) => one(q, `via[${i}]`)) } : {}) };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
@@ -154,7 +175,7 @@ export function normBlueprint(bp0) {
   const free = {};
   for (const body of Object.values(bp.views)) for (const p of (Array.isArray(body) ? body : body?.paths) ?? []) for (const w of p && p.intersect ? [].concat(p.intersect) : []) (free[w] ??= new Set()).add(p.id);
   for (const p of (Array.isArray(bp.views.front) ? bp.views.front : bp.views.front?.paths) ?? []) if (p && typeof p.section_of === 'string') (free.side ??= new Set()).add(p.section_of); // HS1: the side part of a front section
-  const defs = { edge: normEdge(bp.edge, 'blueprint') }; // HS1 (E): the model-level edge bevel
+  const defs = { edge: normEdge(bp.edge, 'blueprint'), anchors: bp.anchors }; // HS1 (E): the model-level edge bevel; X4: named anchors
   for (const [v, body] of Object.entries(bp.views)) {
     if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')} (and back: drawn from behind, folded into front)`); // K3: back is a view now
     const list = Array.isArray(body) ? body : body?.paths;
@@ -396,6 +417,7 @@ function slab(p, view, mats, pts, holes, depth, bevel = p.bevel) {
 }
 /** Parts of a wrap, frame, rod or stack path, or null for any other path. */
 function hsParts(p, view, mats, P) {
+  if (p.cloth) return [clothPath(p, view, mats)];
   if (p.wrap) {
     const core = P.find((q) => q.id === p.wrap.over && q.op === 'add' && q !== p), W = p.wrap;
     const mk = (a, b, pts, cham) => {
@@ -425,6 +447,7 @@ function hsParts(p, view, mats, P) {
     }
     return out;
   }
+  if (p.rs && p.rs.cable) return cableParts(p, view, mats);
   if (p.rs) {
     const mid = (p.depth[0] + p.depth[1]) / 2, f = TO3[view], out = [];
     const smooth = p.shade !== 'flat';
@@ -442,6 +465,36 @@ function hsParts(p, view, mats, P) {
     return out;
   }
   return null;
+}
+/** X4: a cable rod: hung by sag / slack through via points, faceted (sides 4-8, flat), clips, end plugs, n wires. */
+function cableParts(p, view, mats) {
+  const C = p.rs.cable, r = p.rs.segs[0].r, f = TO3[view], mid = (p.depth[0] + p.depth[1]) / 2, at = (q) => f(q.length > 2 ? q[2] : mid, q[0], q[1]);
+  const A = p.rs.a, B = p.rs.b, via = C.via;
+  const base = { tag: p.id, ...materialFields(p.material, mats), ...(p.mirror ? { mirror: MIRROR[view] } : {}), ...(p.group ? { parent: p.group } : {}) };
+  const flat = { sides: Math.max(3, Math.min(32, Math.round(C.sides))), normals: C.sides <= 8 ? 'flat' : 'smooth' };
+  const axis = f(1, 0, 0), out = [];
+  for (let w = 0; w < C.wires; w++) {
+    const o = (w - (C.wires - 1) / 2) * (2 * r + C.gap), sh = (q) => [q[0] + axis[0] * o, q[1] + axis[1] * o, q[2] + axis[2] * o];
+    const line = cableLine(sh(at(A)), sh(at(B)), via.map((q) => sh(at(q))), C);
+    out.push({ type: 'tube', path: line.map((q) => q.map((x) => +x.toFixed(6))), r, caps: true, ...flat, ...base, sub: `w${w}` });
+    C.clips.forEach((c, k) => { const { p: q, d } = alongLine(line, c.at); out.push({ type: 'tube', from: q.map((x, i) => x - (d[i] * c.len) / 2), to: q.map((x, i) => x + (d[i] * c.len) / 2), r: c.r, sides: 6, normals: 'flat', caps: true, ...base, sub: `w${w}_clip${k}` }); });
+    if (C.plugs) for (const [e, s] of [[0, 1], [line.length - 1, -1]]) {
+      const q = line[e], n = line[e + s], l = Math.hypot(n[0] - q[0], n[1] - q[1], n[2] - q[2]) || 1, d = [0, 1, 2].map((i) => ((n[i] - q[i]) / l) * C.plugs.len);
+      out.push({ type: 'tube', from: q, to: q.map((x, i) => x + d[i]), r: C.plugs.r, sides: 8, normals: 'flat', caps: true, ...base, sub: `w${w}_plug${e ? 1 : 0}` });
+    }
+  }
+  return out;
+}
+/**
+ * X4: a cloth path: the outline as a faceted ground sheet in the view's plane, its base at depth[0], its thickness the
+ * depth span; fold lines, curl, tone and marks in the path's own [u, v] coordinates (mapped like the outline).
+ */
+function clothPath(p, view, mats) {
+  const M = MAP[view], C = p.cloth, pt = (q) => M.pt(q), sw = view === 'top';
+  const mk = (m) => ({ ...m, ...(m.pts ? { pts: m.pts.map(pt) } : {}), ...(m.holes ? { holes: m.holes.map((h) => h.map(pt)) } : {}), ...(m.line ? { line: m.line.map(pt) } : {}), ...(m.at ? { at: pt(m.at) } : {}), ...(m.frame && sw ? { frame: [m.frame[1], m.frame[0], m.frame[3], m.frame[2]] } : {}) });
+  const { lines, tone, marks, ...rest } = C;
+  return { type: 'cloth', ...rest, plane: M.plane, points: p.pts.map(pt), t: Math.max(1e-4, p.depth[1] - p.depth[0]), at: M.at(p.depth[0]), tag: p.id, ground: true, ...materialFields(p.material, mats), ...(p.group ? { parent: p.group } : {}),
+    ...(lines ? { lines: lines.map((L) => ({ ...L, from: pt(L.from), to: pt(L.to) })) } : {}), ...(tone ? { tone: { ...tone, from: pt(tone.from), to: pt(tone.to) } } : {}), ...(marks ? { marks: marks.map(mk) } : {}) };
 }
 /** HS1 (C): the cutters of a staged recess: each stage pulled in from the one before and sunk deeper (through = a window). */
 function stagedCutters(p, view, id, mats) {
@@ -608,7 +661,7 @@ export function decalAtlas(decals) {
     const quads = new Map();
     for (const c of cells) {
       const d = D[c.i], f = toA(c);
-      for (const s of d.shapes ?? []) shapes.push({ ...s, pts: s.pts.map(f), ...(s.holes ? { holes: s.holes.map((h) => h.map(f)) } : {}), ...(s.pattern ? { stripe: ((s.stripe ?? 0.25) * Math.min(c.w, c.h)) / Math.min(AW, AH) } : {}) });
+      for (const s of d.shapes ?? []) shapes.push({ ...s, ...(s.multi ? { multi: s.multi.map((L) => L.map(f)) } : { pts: s.pts.map(f) }), ...(s.holes ? { holes: s.holes.map((h) => h.map(f)) } : {}), ...(s.pattern ? { stripe: ((s.stripe ?? 0.25) * Math.min(c.w, c.h)) / Math.min(AW, AH) } : {}) });
       for (const t of d.text ?? []) { const a = f([t.box[0], t.box[1]]), b = f([t.box[2], t.box[3]]); text.push({ ...t, box: [a[0], a[1], b[0], b[1]] }); }
       const g = d.parent ?? '';
       if (!quads.has(g)) quads.set(g, []);
@@ -680,7 +733,9 @@ export function lineParts(N, view, o = {}) {
     if (!host) { skipped.push(p.id); continue; }
     const unit = (L) => L.map(([u, v]) => [(u - u0) / (w || 1), (v - v0) / (h || 1)]);
     const fill = materialFields(p.material, mats);
-    const shapes = p.deco.fill ? [{ pts: unit(p.pts), ...(p.holes.length ? { holes: p.holes.map(unit) } : {}), color: fill.color, ...(p.deco.pattern ? { pattern: p.deco.pattern, color2: p.deco.color2 ?? '#16181c' } : {}) }] : [];
+    const stepped = p.deco.style === 'stepped';
+    // X4: style stepped = the outline filled as cell runs on a cell grid (pixel-stepped edges); hazard stripes stay smooth
+    const shapes = p.deco.fill ? [stepped && !p.deco.pattern ? { multi: stepLoops([p.pts, ...p.holes], p.deco.cell).map(unit), color: fill.color } : { pts: unit(p.pts), ...(p.holes.length ? { holes: p.holes.map(unit) } : {}), color: fill.color, ...(p.deco.pattern ? { pattern: p.deco.pattern, color2: p.deco.color2 ?? '#16181c' } : {}) }] : [];
     let W = Math.max(8, Math.round(w * res)), H = Math.max(8, Math.round(h * res));
     const k = Math.min(1, 1024 / Math.max(W, H)); W = Math.max(8, Math.round(W * k)); H = Math.max(8, Math.round(H * k));
     const both = Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror;
@@ -711,10 +766,14 @@ export function lineParts(N, view, o = {}) {
     }
     for (const F of faces) {
       const f = F.f, s = F.s ?? (f >= 0 ? 1 : -1);
-      const text = p.deco.text ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [];
+      // X4: marks (path coordinates, metres) and, when stepped, the text as block letters on the same cell grid
+      const mk = [...(p.deco.marks ?? [])];
+      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
+      const ms = mk.length ? marksToShapes(mk, [u0, v0, u1, v1], { style: p.deco.style, cell: p.deco.cell, flip: s !== READ ? 'u' : false }, `path "${p.id}" marks`).shapes : [];
+      const text = p.deco.text && !stepped ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, flip: s !== READ, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [];
       const ctr = M.pt(c), at = M.at(f + s * dlift);
       const pos = view === 'side' ? [at[0], ctr[1], ctr[0]] : view === 'top' ? [ctr[0], at[1], ctr[1]] : [ctr[0], ctr[1], at[2]];
-      const dp = { type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes, text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}), ...(F.relief ? { relief: F.relief } : {}) };
+      const dp = { type: 'bp_decal', plane: PLANE, size: [w, h], px: [W, H], flip: s < 0, shapes: [...shapes, ...ms], text, ...(fill.material?.emissive ? { glow: true } : {}), at: pos, tag: p.id, ...(host.group ? { parent: host.group } : {}), ...(F.relief ? { relief: F.relief } : {}) };
       (o.atlas ? decals : parts).push(dp);
     }
     count++;
