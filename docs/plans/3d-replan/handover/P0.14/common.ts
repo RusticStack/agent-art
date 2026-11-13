@@ -70,13 +70,23 @@ function profile(k: number): (s: number) => number {
     );
   };
 }
-const topY = profile(1);
-const botY = profile(2);
+let topY = profile(1);
+let botY = profile(2);
 // The tip is blunt: half width grows like a rounded nose for the first metre.
-const hwRaw = profile(3);
+let hwRaw = profile(3);
 export const halfWidth = (s: number) => hwRaw(s);
-export const deckTop = topY;
-export const keel = botY;
+export const deckTop = (s: number) => topY(s);
+export const keel = (s: number) => botY(s);
+/** Upper chine height as a fraction of the section height below the deck top (routes A to D: 0.3). */
+export const CHINE = { frac: 0.3 };
+/** Route D2: replace the measured stations (rows s, deck top, keel, half width) and the chine height. */
+export function setForm(rows: [number, number, number, number][], chineFrac: number) {
+  ST.splice(0, ST.length, ...rows);
+  topY = profile(1);
+  botY = profile(2);
+  hwRaw = profile(3);
+  CHINE.frac = chineFrac;
+}
 
 // Wing root (one wing, port, +X: the near side in the picture). Leading edge in plan from (s 7.3, 1.45 m) to (s 10.2, 2.83 m),
 // cut at 2.6 m out (about a third of the way to the pod). Centre about 0.95 m under the deck top.
@@ -105,7 +115,7 @@ export function sectionKeys(s: number, side: 1 | -1): Key[] {
   const bot = botY(s);
   const hw = halfWidth(s);
   const h = top - bot;
-  const chineY = top - 0.3 * h;
+  const chineY = top - CHINE.frac * h;
   const keys: Key[] = [
     { name: "spine", p: [0, top], sharp: false },
     { name: "deck", p: [0.56 * hw, top - 0.04 * h], sharp: false },

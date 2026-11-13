@@ -1,0 +1,49 @@
+{
+  "note": "Route D2 data. form: stations s, deck top y, keel y, half width (m), read off the orthographic top and side views. views: pixel frame of each source view (nose pixel, centre line pixel, pixels per metre). lines: facet edges on the port half (mirrored). Point forms: {s,f} station and fraction on the line's patch (deck: spine 0 to chine 1; side: chine 0 to keel 1); {s,key} a named section key on the side patch; {top:[px,py]} or {side:[px,py]} a pixel in that view dropped onto the line's patch.",
+  "form": {
+    "chineFrac": 0.24,
+    "stations": [
+      [0, 0, 0, 0],
+      [0.8, 0.1, -0.24, 0.41],
+      [1.6, 0.22, -0.43, 0.62],
+      [2.4, 0.35, -0.61, 0.78],
+      [3.2, 0.48, -0.78, 0.89],
+      [4.0, 0.6, -0.92, 0.99],
+      [4.8, 0.73, -1.06, 1.07],
+      [5.6, 0.81, -1.13, 1.14],
+      [6.4, 0.92, -1.2, 1.21],
+      [7.2, 1.0, -1.26, 1.26],
+      [8.0, 1.04, -1.31, 1.28],
+      [8.8, 1.05, -1.34, 1.28],
+      [9.6, 1.17, -1.35, 1.27],
+      [10.4, 1.3, -1.36, 1.27]
+    ]
+  },
+  "views": {
+    "top": { "noseX": 22, "centreY": 440, "ppm": 70.88 },
+    "side": { "noseX": 38, "tipY": 456, "ppm": 69.49 }
+  },
+  "tolerance": 0.03,
+  "lines": [
+    { "name": "deckMid", "patch": "deck", "pts": [{ "s": 0, "f": 0.55 }, { "s": 10.4, "f": 0.55 }] },
+    { "name": "deckInnerZig", "patch": "deck", "pts": [
+      { "s": 0.6, "f": 0 }, { "s": 2.0, "f": 0.55 }, { "side": [246, 428] }, { "s": 4.0, "f": 0.55 },
+      { "s": 5.0, "f": 0 }, { "s": 6.2, "f": 0.55 }, { "s": 7.2, "f": 0 }, { "s": 8.4, "f": 0.55 }, { "s": 9.6, "f": 0 }, { "s": 10.4, "f": 0.4 } ] },
+    { "name": "deckOuterZig", "patch": "deck", "pts": [
+      { "s": 1.0, "f": 1 }, { "s": 2.6, "f": 0.55 }, { "s": 3.6, "f": 1 }, { "s": 5.0, "f": 0.55 },
+      { "s": 6.0, "f": 1 }, { "s": 7.6, "f": 0.55 }, { "s": 8.6, "f": 1 }, { "s": 10.0, "f": 0.55 } ] },
+    { "name": "sideBand", "patch": "side", "pts": [{ "s": 0, "f": 0.22 }, { "s": 4.0, "f": 0.22 }, { "s": 7.0, "f": 0.2 }, { "s": 7.3, "key": "wingRootUp" }, { "s": 7.6, "key": "wingRootUp" }, { "s": 10.4, "key": "wingRootUp" }] },
+    { "name": "lowChine", "patch": "side", "pts": [{ "s": 0, "key": "lowChine" }, { "s": 3, "key": "lowChine" }, { "s": 6, "key": "lowChine" }, { "s": 8, "key": "lowChine" }, { "s": 10.4, "key": "lowChine" }] },
+    { "name": "bandZig", "patch": "side", "pts": [{ "s": 2.0, "f": 0 }, { "s": 3.4, "f": 0.22 }, { "s": 5.2, "f": 0 }, { "s": 6.6, "f": 0.21 }, { "s": 7.4, "f": 0 }] },
+    { "name": "sideZig", "patch": "side", "pts": [{ "s": 1.2, "f": 0.22 }, { "s": 2.8, "key": "lowChine" }, { "s": 4.6, "f": 0.22 }, { "s": 6.0, "key": "lowChine" }, { "s": 7.3, "f": 0.2 }] },
+    { "name": "bellyZig", "patch": "side", "pts": [{ "s": 2.4, "key": "lowChine" }, { "s": 4.2, "f": 1 }, { "s": 5.2, "key": "lowChine" }, { "s": 7.6, "f": 1 }, { "s": 9.0, "key": "lowChine" }] },
+    { "name": "wingFront", "patch": "side", "pts": [{ "s": 7.3, "key": "wingRootUp" }, { "s": 7.3, "key": "wingLE" }, { "s": 7.3, "key": "wingRootLow" }, { "s": 8.0, "key": "lowChine" }] },
+    { "name": "wingRidge", "patch": "side", "pts": [{ "s": 7.3, "key": "wingLE" }, { "s": 8.5, "key": "wingRidge" }, { "s": 10.4, "key": "wingRidge" }] },
+    { "name": "wingLE", "patch": "side", "pts": [{ "s": 7.3, "key": "wingLE" }, { "s": 8.5, "key": "wingLE" }, { "s": 10.4, "key": "wingLE" }] },
+    { "name": "wingUnder", "patch": "side", "pts": [{ "s": 7.3, "key": "wingLE" }, { "s": 8.5, "key": "wingUnder" }, { "s": 10.4, "key": "wingUnder" }] },
+    { "name": "wingRootLow", "patch": "side", "pts": [{ "s": 7.3, "key": "wingRootLow" }, { "s": 10.4, "key": "wingRootLow" }] },
+    { "name": "wingTopDiag", "patch": "side", "pts": [{ "s": 7.6, "key": "wingRootUp" }, { "s": 9.2, "key": "wingRidge" }, { "s": 10.4, "key": "wingRootUp" }] },
+    { "name": "wingLowDiag", "patch": "side", "pts": [{ "s": 8.0, "key": "wingUnder" }, { "s": 9.6, "key": "wingRootLow" }] }
+  ],
+  "camera": { "az": 58, "el": 45, "dist": 24, "fov": 38, "look": [0, 0, 1.5], "roll": -4 }
+}
