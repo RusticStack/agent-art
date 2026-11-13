@@ -95,6 +95,14 @@
       "types": "./types/lamps.d.ts",
       "default": "./src/lamps.js"
     },
+    "./glow": {
+      "types": "./types/glow.d.ts",
+      "default": "./src/glow.js"
+    },
+    "./glass": {
+      "types": "./types/glass.d.ts",
+      "default": "./src/glass.js"
+    },
     "./studio": {
       "types": "./types/studio.d.ts",
       "default": "./src/studio.js"

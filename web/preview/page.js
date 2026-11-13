@@ -20,6 +20,7 @@ import { createVista } from '@rusticstack/agent-art-three/vista';
 import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
+import { createGlowLights } from '@rusticstack/agent-art-three/glow';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
 const HOLO_T = 1.3, LEAF_T = 7;
@@ -213,6 +214,8 @@ async function render(job) {
     timing.load += performance.now() - tl;
     /** @type {Awaited<ReturnType<typeof loadAsset>>[]} */
     const extras = [];
+    // X13: small emissive lamps and screens light what is near them (found before the holograms replace their materials)
+    const glow = job.glow === false ? null : createGlowLights(asset.scene);
     const holo = applyHolograms(asset.scene);
     /** @type {(() => void) | null} */
     let unwater = null;
@@ -254,6 +257,7 @@ async function render(job) {
       }
     } finally {
       scene.fog = null;
+      glow?.dispose();
       holo.dispose();
       unwater?.();
       scene.remove(asset.scene);
@@ -380,6 +384,8 @@ async function renderEnv(job) {
     const extras = [];
     /** @type {ReturnType<typeof applyHolograms> | null} */
     let holo = null;
+    /** @type {ReturnType<typeof createGlowLights> | null} */
+    let glow = null;
     /** @type {ReturnType<typeof createLeaves> | null} */
     let leaves = null;
     /** @type {ReturnType<typeof createLamps> | null} */
@@ -387,6 +393,7 @@ async function renderEnv(job) {
     try {
       for (const gi of job.extras || []) extras.push(await loadAsset(job.glbs[gi], { renderer: r, register: [textureCachePlugin] }));
       const roots = [asset.scene, ...extras.map((x) => x.scene)];
+      glow = job.glow === false ? null : createGlowLights(asset.scene);   // X13: emissive pools
       holo = applyHolograms(asset.scene);
       leaves = job.leaves ? createLeaves(asset.scene, { ...job.leaves, wind: 0.6 * (job.leaves.wind ?? 1) }) : null;
       leaves?.update(LEAF_T);
@@ -478,6 +485,7 @@ async function renderEnv(job) {
         }
       }
     } finally {
+      glow?.dispose();
       holo?.dispose();
       leaves?.dispose();
       lamps?.dispose();

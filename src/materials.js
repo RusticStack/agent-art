@@ -60,11 +60,12 @@ export function normV2(v, base = {}) {
   if (em !== undefined && em !== true && em !== false && em !== null) {
     const o = typeof em === 'number' ? { strength: em } : em;
     if (typeof o !== 'object' || Array.isArray(o)) throw new Error('material emissive must be true, a strength number or {color?, strength?, animate?}');
-    only(o, ['color', 'strength', 'animate', 'mask', 'holo'], 'emissive');
+    only(o, ['color', 'strength', 'animate', 'mask', 'holo', 'glow_light'], 'emissive');
     const e = { strength: pos(o.strength ?? 1, 'emissive.strength', 1000) };
     if (o.holo !== undefined && o.holo !== null && o.holo !== false) e.holo = holoSpec(o.holo);
     if (o.color !== undefined) e.color = lin3(o.color, 'emissive.color');
     if (o.mask === false) e.mask = false;
+    if (o.glow_light === false) e.glow_light = false;   // X13: no glow light from this emissive (the runtime's createGlowLights)
     if (o.animate !== undefined && o.animate !== null && o.animate !== false) {
       const a = typeof o.animate === 'string' ? { mode: o.animate } : o.animate;
       if (!a || typeof a !== 'object') throw new Error('emissive.animate must be "flicker"|"pulse"|"strobe"|"sputter" or {mode, hz?, min?, max?, seed?}');
@@ -72,7 +73,7 @@ export function normV2(v, base = {}) {
       if (!FLICKER.includes(a.mode)) throw new Error(`emissive.animate.mode must be one of ${FLICKER.join(', ')}`);
       e.animate = { mode: a.mode, hz: pos(a.hz ?? (a.mode === 'pulse' ? 0.5 : a.mode === 'strobe' ? 2 : 12), 'animate.hz', 120), min: unit(a.min ?? (a.mode === 'pulse' ? 0.35 : 0.2), 'animate.min'), max: pos(a.max ?? 1, 'animate.max', 10), seed: Math.round(Number(a.seed ?? 1)) || 1, ...(a.mode === 'strobe' ? { duty: unit(a.duty ?? 0.15, 'animate.duty') } : {}) };
     }
-    if (e.strength !== 1 || e.color || e.animate || e.mask === false || e.holo) out.emissive = e;
+    if (e.strength !== 1 || e.color || e.animate || e.mask === false || e.holo || e.glow_light === false) out.emissive = e;
   }
   const cc = pick('clearcoat');
   if (cc !== undefined && cc !== false && cc !== null) { const o = objOf(cc, 'clearcoat', 'factor'); only(o, ['factor', 'rough'], 'clearcoat'); out.clearcoat = { factor: unit(o.factor ?? 1, 'clearcoat.factor'), rough: unit(o.rough ?? 0.1, 'clearcoat.rough') }; }
@@ -367,6 +368,7 @@ export function makeV2(o) {
           if (e.strength !== 1) ext('KHR_materials_emissive_strength', { emissiveStrength: f5(e.strength) });
           if (e.animate) extras('emissiveAnimation', { ...e.animate, base_strength: e.strength, usage: flickerDoc });
           if (e.holo) extras('hologram', { ...e.holo, usage: holoDoc });
+          if (e.glow_light === false) extras('glow_light', false);
           info.emissive = { strength: e.strength, ...(e.color ? { color: e.color } : {}), ...(e.animate ? { animate: e.animate.mode } : {}) };
         }
         if (v2.clearcoat) ext('KHR_materials_clearcoat', { clearcoatFactor: v2.clearcoat.factor, clearcoatRoughnessFactor: v2.clearcoat.rough });

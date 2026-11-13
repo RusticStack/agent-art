@@ -12,7 +12,7 @@
 // network), deterministic, sized in metres. The floor's panel texture tiles; markings sit on a second plane above it.
 import {
   Box3, BoxGeometry, BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, Group, LatheGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh,
-  MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, RepeatWrapping, RGBAFormat, SphereGeometry, SpotLight, SRGBColorSpace, Triangle, Vector2, Vector3,
+  MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, Raycaster, RepeatWrapping, RGBAFormat, SphereGeometry, SpotLight, SRGBColorSpace, Triangle, Vector2, Vector3,
 } from 'three';
 import { resolveSet, resolveLights, defaultMarkings, dirOf, SET_KINDS, LOOK_STAGES, resolvePresentation } from './stagepresets.js';
 import { createStudio } from './studio.js';
@@ -293,12 +293,20 @@ export function createLightRig(spec, opts = {}) {
       group.add(L.target);
       const cam = L.shadow.camera, h = diag * 0.75;
       cam.left = -h; cam.right = h; cam.top = h; cam.bottom = -h; cam.near = 0.01; cam.far = diag * 4;
-    } else if (l.kind === 'point' || l.kind === 'pool') {
-      // X4: a pool has no inverse-square falloff (decay 0): an even fill inside its range, no hot spot on the nearest wall
-      L = new PointLight(l.color, l.intensity, l.range, l.kind === 'pool' ? 0 : 2);
+    } else if (l.kind === 'point' || (l.kind === 'pool' && !(Number(l.falloff) > 0))) {
+      // X4: a pool with falloff 0 has no inverse-square falloff (decay 0): an even fill inside its range (the old pool)
+      L = new PointLight(l.color, l.intensity, l.range, l.kind === 'pool' ? 0 : l.falloff ?? 2);
       L.position.set(.../** @type {[number, number, number]} */ (l.at));
+    } else if (l.kind === 'pool') {
+      // X13: a pool shines down (or at aim) as a wide soft cone with falloff: a bright pool on what is under it, the
+      // cavity's far corners left dark; castFrom scales it so the nearest surface gets the asked intensity
+      const s = new SpotLight(l.color, l.intensity, l.range, (Math.min(l.cone, 170) * Math.PI) / 360, 0.85, l.falloff);
+      s.position.set(.../** @type {[number, number, number]} */ (l.at));
+      s.target.position.set(...(/** @type {[number, number, number]} */ (l.aim ?? [l.at[0], l.at[1] - 1, l.at[2]])));
+      group.add(s.target);
+      L = s;
     } else {
-      const s = new SpotLight(l.color, l.intensity, l.range, (l.cone * Math.PI) / 360, 0.6, 2);
+      const s = new SpotLight(l.color, l.intensity, l.range, (l.cone * Math.PI) / 360, 0.6, l.falloff ?? 2);
       s.position.set(.../** @type {[number, number, number]} */ (l.at));
       s.target.position.set(...(/** @type {[number, number, number]} */ (l.aim ?? [c.x, c.y, c.z])));
       group.add(s.target);
@@ -338,7 +346,20 @@ export function createLightRig(spec, opts = {}) {
       });
       params.forEach((l, i) => {
         if (l.kind === 'directional' || l.peak === false || !l.at) return;
-        if (l.kind === 'pool') { if (lights[i].intensity > PEAK) { capped.push({ name: l.name, from: lights[i].intensity, to: PEAK, near: 0 }); lights[i].intensity = PEAK; } return; }
+        if (l.kind === 'pool') {
+          if (lights[i].intensity > PEAK) { capped.push({ name: l.name, from: lights[i].intensity, to: PEAK, near: 0 }); lights[i].intensity = PEAK; }
+          // X13: a pool with falloff: the surface it points at (a seat) gets 6 x the asked level, at most 3.5 x PEAK (as bright as a key-lit face); nearer walls
+          // more, far corners much less (intensity x d^falloff, d = distance along its axis to the first surface)
+          if (Number(l.falloff) > 0) {
+            const p = new Vector3(...l.at), dir = new Vector3(...(l.aim ?? [l.at[0], l.at[1] - 1, l.at[2]])).sub(p).normalize();
+            const hit = new Raycaster(p, dir).intersectObjects(casters, true).find((h) => !h.object.userData.helper);
+            const d = hit ? hit.distance : nearestSurface(casters, p);
+            lights[i].intensity = Math.min(l.intensity * 6, 3.5 * PEAK) * Math.max(0.05, Number.isFinite(d) ? d : 1) ** Number(l.falloff);
+            const L = /** @type {any} */ (lights[i]);
+            if (!(l.range > 0) && Number.isFinite(d) && L.distance < 2.5 * d) { L.distance = +(2.5 * d).toFixed(3); const rr = ranged.find((x) => x.name === l.name); if (rr) rr.range = L.distance; }
+          }
+          return;
+        }
         const d = nearestSurface(casters, new Vector3(...l.at)), max = PEAK * Math.max(d, 0.02) ** 2, L = lights[i];
         if (L.intensity > max) { capped.push({ name: l.name, from: l.intensity, to: +max.toFixed(3), near: +d.toFixed(3) }); L.intensity = max; }
       });
