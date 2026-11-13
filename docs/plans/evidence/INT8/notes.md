@@ -1,4 +1,32 @@
-# INT8: merge of X11 (lettering, set fixtures, material merge, glare) into next/3d (X7, X8, X9, X12)
+# INT8: merges of X11 (lettering, set fixtures, material merge, glare) and X10 (replies, patches, bugs) into next/3d
+
+## Second merge: X10 (`git merge --no-ff wp/X10-replies-bugs`, commit 56bb0cb)
+Conflicts (both sides kept): form.js imports (X7 / X8 + X10 formrod); marks.js imports and MARK_HELP (X11 fonts,
+badge, stamp, barcode + X10 read_from, angle); style.js model_form `not` (X8 trace / visible + X10 reply) and
+model_blueprint (X10 reply); docs.js form help (X7 trench / skin lines + X10 rods and replies lines); lookhelp.js
+(X10 set.floor in the set line + X11 set extras + X9 / X12 lines); preview3/model.js (X11 `res.shots` for glare + X10
+floor reply); packages/three stage.js info (X10 floor_y + X11 fixtures / cloth); stagepresets.js both copies (X11
+fields + X10 floor; byte-identical). llms-full.txt regenerated.
+
+Interaction fixes beyond the merge (small, in files other packages own):
+- marks.js: the X11 vector font ignored X10's 'uv' mirror (read_from behind a "v" sheet left sans letters upside
+  down); `angle` on a badge, stamp row or barcode was dropped silently: new `expandOne` turns a badge / stamp row about
+  its at (angle added to rot, so badge text turns with it) and a barcode about its own centre.
+- cloth.js: read_from on a badge (or the cloth's read_from) now reaches its letters (the badge is expanded first; the
+  shape stays, the letters turn / mirror for the reader).
+- replycompact.js: X7 `skin_warnings` counts as a problem, so that mass stays listed after any patch; unchanged masses
+  with X7 `trench_fixed` or X8 `notes` are named in `masses_rest.notices`.
+- formvisible.js: X10 rod masses were missing from X8 `visible` (they neither covered nor were reported); their tubes
+  are now rastered as a mass (face id "<id>.rod", the mirror twin not included).
+Checks (test/int8-x11.test.js, "X10 a".."X10 c + e"): a compact patch reply keeps skin / skin_warnings / traced /
+wear_drawn / trench_fixed on changed or problem masses, reply:"full" all incl. sculpted and rod; b angle 90 swaps the
+span of a badge, stamp row, barcode and sans text, 'uv' mirrors the vector font, read_from "-z" on cloth changes 1.51 %
+of pixels; d model_blueprint stores X11 mark kinds (badge with angle, stamp, barcode, sans) and re-stores after an X8
+to_form sculpt with no refusal; e visible lists a cable at 1.0 (0.089 when buried, covered by body); three.js:
+set.floor "y0" -> "floor at y 0 m, .. 8 wall fixtures, a cloth ground of N facets", default -> y 0.9999; a cable 0.6 m
+over a slab under a key shadow: slab 148 vs 236 without the cable.
+Known, not changed: a mass with a styled grime plus streaks reports "grime 0.5 on 0 faces (every face took another wear
+texture)" on the traced block (layers vs grime per face; X9 / X12 territory).
 
 ## Handover
 Branch `wp/INT8-x11` from `next/3d` 246291a, `git merge --no-ff wp/X11-set-font`. Tests: `test/int8-x11.test.js`
@@ -37,6 +65,18 @@ Interaction checks (test/int8-x11.test.js):
    points 0.32 m from the face: warns, naming p0 (51 % of 34785 px). A hot pool (intensity 40, range 1) gave no
    warning (pool has no inverse-square hot spot).
 
-## Validation
-See the commit / report: targeted node tests, build:ui, check:ui (types not stale), check:build (preview bundle
-827.7 / 972.8 kB raw), vitest stage / environment / studio 26 / 26. Tool-list cap unchanged (47131).
+## Validation (targeted only, owner rule)
+- After the X11 merge: 24 files (int8-x11, x11-set-font, x9-light, x9-grime, x12-grime, x12-paint, x4-scene, rl1-look,
+  preview3-look, blueprint-v3c, hs1-depth, int3-depth-strip, t2-expand, t2-layers, t2-trace, w3-blueprint, w3c-stamps,
+  w3d-volume, x3-round2, x5-form-surface, quality, tokens, style, llms): 214 / 214 pass.
+- After the X10 merge: 22 files (int8-x11, x11-set-font, x10-replies, x7-leftovers, x8-camera-trace, int7-x7x8,
+  fm1-form, fm2-form, x5-form-surface, x9-light, x9-grime, x12-grime, x12-paint, x4-scene, rl1-look, preview3-look,
+  w3c-stamps, x3-round2, quality, tokens, style, llms): 237 tests, 235 pass, 2 fail:
+  - int7-x7x8 check 2 read a mass from a `visible` reply, which X10 now keeps compact: the call passes reply:"full"
+    (test edit); file re-run 5 / 5.
+  - x7-leftovers "dark library materials ... under every look": dark_anodised under showroom lit face 7.7 / 255.
+    Not caused by these merges: it matches X12's own measurement on next/3d (showroom dark_anodised face 0.03 of the
+    card) after X9's contrast 2.2 default. Left for the owner of the looks (X9 / X12).
+- build:ui ok; check:ui ok (types not stale); check:build ok, preview bundle 827.9 / 972.8 kB raw (827.7 after X11);
+  vitest packages/three stage / environment / studio 26 / 26. Tool-list size 47131 measured = cap (unchanged).
+- Not run: full suite, limits golden, other vitest files.

@@ -11,6 +11,8 @@ import { Engine } from '../src/engine.js';
 import { decodePNG } from '../src/png.js';
 import { camOf } from '../src/model/formcam.js';
 import { mergeMaterials } from '../src/model/matmerge.js';
+import { markLoops, marksBounds } from '../src/model/marks.js';
+import { resolveSet } from '../src/preview3/stagepresets.js';
 import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-int8-'));
@@ -191,5 +193,129 @@ test('4: glare: a shadow-strength key and a pool light do not warn; uncapped poi
     const d = await shot([{ name: 'hot', kind: 'pool', at: [0, 0.35, 0.5], intensity: 40, range: 1 }]);
     console.log(`INT8 check 4: hot pool: ${d.glare_warning ?? 'none'}`);
     if (d.glare_warning) assert.match(d.glare_warning, /"hot" \(pool/);
+  });
+});
+
+// ==== X10 (compact replies, read_from / angle, set.floor, store-time build check, rods in form) with X7 / X8 / X9 / X11 ====
+const GRIP = [[0, 0], [0.035, 0.004], [0.05, -0.06], [0.042, -0.12], [0.012, -0.125], [-0.004, -0.06]];   // a made-up handle side outline [z, y]
+function x10Form() {
+  const f = block({ color: '#9aa0a6' });
+  f.points = { ...f.points, r0: [-1, 1.3, 1.5], r1: [1, 1.3, 1.5] };
+  f.masses[0].wear = { grime: { style: 'patchy', amount: 0.5 }, streaks: 0.3, seed: 1 };
+  f.masses.push(
+    { id: 'grip', sculpt: { outline: GRIP.map(([z, y]) => [z + 1, y + 2]), width: 0.03, crown: 0.4, facets: 2 } },
+    { id: 'tag', box: { at: [0, 1.6, -1], size: [0.3, 0.3, 0.3] }, material: { color: '#c04040' } },
+    { id: 'hose', rod: { from: 'r0', to: 'r1', r: 0.03, sag: 0.1 } },
+  );
+  return f;
+}
+test('X10 a: the compact form reply keeps X7 / X8 / X5 per-mass fields on a changed or problem mass; reply:"full" has them all', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'f', form: x10Form() });
+  const tr = e.run('model_form', { name: 'f', trace: { cam: 'ref', mass: 'body', polys: [{ id: 'deck', pts: DECK.map(tpx) }] } });
+  assert.deepEqual(tr.trace.ids, ['body.deck']);
+  // body: a grille on the traced deck and a top-view cut that misses (skin_warnings); tag: a trench that is clamped
+  const p1 = e.run('model_form', { name: 'f', patch: { masses: { body: { detail: [{ skin: 'body.deck', op: 'cut', inset: 0.12, slats: { n: 6 }, sink: 0.1 }, { skin: { view: 'top', pts: [[5, 5], [6, 5], [6, 6], [5, 6]] }, op: 'cut' }] }, tag: { detail: [{ trench: ['tag.box0_top'], d: 0.5, w: 0.2 }] } } } });
+  const body = p1.masses.find((m) => m.mass === 'body'), tag = p1.masses.find((m) => m.mass === 'tag');
+  assert.deepEqual(body.skin, ['body.deck: cut placed 1 of 1', 'top: cut placed 0 of 1']);
+  assert.ok(body.skin_warnings && body.traced && body.wear_drawn, JSON.stringify(body));
+  assert.ok(tag.trench_fixed, JSON.stringify(tag));
+  assert.deepEqual(p1.masses_rest.ids, ['grip', 'hose']);
+  // a later patch of tag only: body stays listed (its skin detail has a problem), with its X7 / X8 / X5 fields
+  const p2 = e.run('model_form', { name: 'f', patch: { masses: { tag: { material: { color: '#40c040' } } } } });
+  const b2 = p2.masses.find((m) => m.mass === 'body');
+  assert.ok(b2 && b2.skin_warnings && b2.traced && b2.skin && b2.wear_drawn, `problem mass listed: ${JSON.stringify(p2.masses.map((m) => m.mass))}`);
+  assert.ok(p2.masses.find((m) => m.mass === 'tag').trench_fixed);
+  // a patch of the hose only: tag (a clamped trench, unchanged) is named in masses_rest.notices
+  const p3 = e.run('model_form', { name: 'f', patch: { masses: { hose: { rod: { from: 'r0', to: 'r1', r: 0.04, sag: 0.1 } } } } });
+  assert.deepEqual(p3.masses_rest.notices, ['tag'], JSON.stringify(p3.masses_rest));
+  // reply:"full": every mass with its fields (X8 sculpted, X10 rod)
+  const full = e.run('model_form', { name: 'f', patch: { masses: { tag: { material: { color: '#4040c0' } } } }, reply: 'full' });
+  const by = Object.fromEntries(full.masses.map((m) => [m.mass, m]));
+  assert.ok(by.body.skin && by.body.skin_warnings && by.body.traced && by.body.wear_drawn);
+  assert.ok(by.grip.sculpted, JSON.stringify(by.grip));
+  assert.ok(by.tag.trench_fixed);
+  assert.equal(by.hose.rod, true);
+  assert.equal(full.masses_rest, undefined);
+});
+
+test('X10 b: angle and read_from on X11 badges, sans text, stamps and barcodes', () => {
+  const span = (m) => { const B = marksBounds([m]); return [+(B[2] - B[0]).toFixed(3), +(B[3] - B[1]).toFixed(3)]; };
+  const badge = { badge: 'rect', at: [1, 1], size: [2, 0.5], text: 'AB', border: { w: 0.05, hazard: true } };
+  assert.deepEqual(span({ ...badge, angle: 90 }), span(badge).reverse(), 'a badge turns as one piece (its text with it)');
+  const B90 = marksBounds([{ ...badge, angle: 90 }]);
+  assert.ok(Math.abs((B90[0] + B90[2]) / 2 - 1) < 1e-6 && Math.abs((B90[1] + B90[3]) / 2 - 1) < 1e-6, 'about its at');
+  const stamp = { stamp: { pts: [[0, 0], [10, 0], [5, 10]] }, at: [0, 0], size: 0.1, count: 4, gap: 0.05 };
+  assert.deepEqual(span({ ...stamp, angle: 90 }), span(stamp).reverse(), 'a stamp row turns');
+  const bar = { barcode: 7, box: [0, 0, 0.4, 0.1] };
+  assert.deepEqual(span({ ...bar, angle: 90 }), span(bar).reverse(), 'a barcode turns');
+  const txt = { text: 'AB7', at: [0, 0], h: 0.1, font: 'sans' };
+  assert.deepEqual(span({ ...txt, angle: 90 }), span(txt).reverse(), 'sans text turns');
+  // read from behind on a "v" sheet: the vector font mirrors in u and v like the cell font
+  const L0 = markLoops({ ...txt, text: 'F' }).loops, L1 = markLoops({ ...txt, text: 'F', _flip: 'uv' }).loops;
+  assert.deepEqual(L1.map((P) => P.map(([u, v]) => [+(-u).toFixed(9), +(-v).toFixed(9)])), L0.map((P) => P.map(([u, v]) => [+u.toFixed(9), +v.toFixed(9)])));
+  // cloth: read_from on a badge and on sans text changes what is drawn; both build
+  const e = new Engine({ home: tmp() });
+  const cl = (rf) => ({ type: 'cloth', size: [1.2, 0.8], facet: 0.1, marks: [{ ...badge, at: [0, 0.15], size: [0.6, 0.2], ...(rf ? { read_from: rf } : {}) }, { text: 'PAD 7', at: [0, -0.15], h: 0.12, font: 'sans', color: '#f0f0f0', ...(rf ? { read_from: rf } : {}) }, { ...stamp, at: [0.4, -0.3], angle: 30 }] });
+  const img = (name, rf) => { e.run('model_create', { name, style: 'smooth', unwrap: false, parts: [cl(rf)] }); return decodePNG(Buffer.from(e.run('model_preview', { name, renderer: 'software', views: [{ yaw: 0, pitch: 89 }], size: 256 }).image)); };
+  const d = diffStats(img('c0', null), img('c1', '-z'));
+  console.log(`INT8 X10 b: read_from "-z" on cloth badge + sans text changes ${(d.share * 100).toFixed(2)} % of pixels`);
+  assert.ok(d.share > 0.002, `read_from turned the letters: ${(d.share * 100).toFixed(3)} %`);
+});
+
+test('X10 d: the store-time build check accepts X11 mark kinds and a blueprint with an X8 sculpted side path', () => {
+  const e = new Engine({ home: tmp() });
+  const sq = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+  const MK = [{ text: 'A1', at: [0, 0.03], h: 0.04, font: 'sans' }, { badge: 'arrow', at: [0, -0.03], size: [0.16, 0.04], text: 'UP', angle: 10 }, { stamp: { pts: [[0, 0], [1, 0], [0.5, 1]] }, at: [0.1, 0], size: 0.02, count: 3 }, { barcode: 3, box: [-0.1, -0.08, 0, -0.06] }];
+  const bp = (extra = []) => ({ units: 'm', views: { side: { paths: [
+    { id: 'grip', pts: GRIP, depth: [-0.016, 0.016] },
+    { id: 'plate', pts: sq(-0.2, 0.05, 0.2, 0.25), x: [0.01, 0.02] },
+    { id: 'tx', op: 'decal', pts: sq(-0.18, 0.06, 0.18, 0.24), fill: false, text: 'AB', font: 'sans', host: 'plate', marks: MK }, ...extra,
+  ] } } });
+  const r = e.run('model_blueprint', { name: 'g', blueprint: bp() });
+  assert.ok(!JSON.stringify(r).includes('build_layers stops here'), JSON.stringify(r).slice(0, 400));
+  const s = e.run('model_form', { name: 'g', to_form: { part: 'grip', style: 'sculpt', crown: 0.5, facets: 3 } });
+  assert.equal(s.to_form.mass, 'grip_sculpt');
+  const r2 = e.run('model_blueprint', { name: 'g', blueprint: bp([{ id: 'tx2', op: 'decal', pts: sq(-0.1, 0.07, 0.1, 0.12), fill: false, host: 'plate', marks: [{ badge: 'chamfer', at: [0, 0], size: [0.15, 0.04], text: 'B2' }] }]) });
+  assert.ok(!JSON.stringify(r2).includes('the build refuses it'), JSON.stringify(r2).slice(0, 400));
+});
+
+test('X10 e: a rod mass inside a form is in X8 visible (covers and is covered)', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_form', { name: 'f', form: x10Form() });
+  const v = e.run('model_form', { name: 'f', visible: { cam: 'ref' } }).visible;
+  const hose = v.masses.find((m) => m.mass === 'hose');
+  console.log(`INT8 X10 e: visible ${JSON.stringify(v.masses.map((m) => [m.mass, m.visible]))}`);
+  assert.ok(hose && hose.px > 100 && hose.visible > 0.5, JSON.stringify(v.masses));
+  // buried in the deck it is reported as hidden behind the body
+  const f2 = x10Form(); f2.points.r0 = [-1, 0.9, 1.5]; f2.points.r1 = [1, 0.9, 1.5];
+  e.run('model_form', { name: 'f2', form: f2 });
+  const h2 = e.run('model_form', { name: 'f2', visible: { cam: 'ref' } }).visible.masses.find((m) => m.mass === 'hose');
+  assert.ok(h2.visible < 0.1 && h2.covered_by[0].mass === 'body', JSON.stringify(h2));
+});
+
+test('X10 c + e (three.js): set.floor with X11 fixtures, insets and a cloth ground; a rod mass casts the X9 key shadow', { skip: skipB || false, timeout: 400_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    // c: a box floating 1 m up; floor "y0" puts the floor, walls, fixtures and cloth at world y 0
+    e.run('model_form', { name: 'hv', form: { mirror: false, masses: [{ id: 'b', box: { at: [0, 1.4, 0], size: [1, 0.8, 0.8] }, material: { color: '#8c9096' } }] } });
+    const set = (floor) => ({ ...SETX(FIX), insets: 0.6, bolts: 2, cloth: { size: [2, 1.5], facet: 0.15, fold: 0.03 }, ...(floor ? { floor } : {}) });
+    assert.equal(resolveSet(set('y0')).floor, 0);
+    const a = await e.run('model_preview', { name: 'hv', renderer: 'three', look: 'bay', light: KEY, set: set('y0'), views: [{ yaw: 30, pitch: 20 }], size: 256 });
+    assert.match(a.set, /floor at y 0 m, radius [\d.]+ m, \d+ markings, 2 walls, 8 wall fixtures, a cloth ground of \d+ facets/);
+    assert.equal(a.floor, 'set.floor y0');
+    const b = await e.run('model_preview', { name: 'hv', renderer: 'three', look: 'bay', light: KEY, set: set(null), views: [{ yaw: 30, pitch: 20 }], size: 256 });
+    assert.match(b.set, /floor at y (1|0\.99\d*) m.*8 wall fixtures, a cloth ground of \d+ facets/);
+    // e: a cable 0.6 m over a slab, key from +x at 45 deg: its shadow falls 0.6 m toward -x
+    const slab = (rod) => ({ mirror: false, points: { r0: [0, 0.7, -1], r1: [0, 0.7, 1] }, masses: [{ id: 's', box: { at: [0, 0.05, 0], size: [3, 0.1, 3] }, material: { color: '#b0b4b8' } }, ...(rod ? [{ id: 'hose', rod: { from: 'r0', to: 'r1', r: 0.04 } }] : [])] });
+    e.run('model_form', { name: 'k1', form: slab(true) }); e.run('model_form', { name: 'k0', form: slab(false) });
+    const cam = { pos: [0, 6, 0.01], look: [0, 0, 0], fov: 40 }, size = [320, 320], C = camOf({ ...cam, size });
+    const light = [{ name: 'key', kind: 'directional', azimuth: 90, elevation: 45, intensity: 3, shadow: { strength: 1 } }];
+    const shot = async (name) => decodePNG(Buffer.from((await e.run('model_preview', { name, renderer: 'three', look: 'studio', set: false, light, views: [cam], size })).image));
+    const I1 = await shot('k1'), I0 = await shot('k0');
+    const line = (img) => [-0.6, -0.3, 0, 0.3, 0.6].map((z) => { const [x, y] = C.project([-0.6, 0.1, z]); return L3(img, x, y); });
+    const s1 = line(I1), s0 = line(I0);
+    console.log(`INT8 X10 e: slab under the cable's shadow ${s1.map((v) => v.toFixed(0)).join(' ')} vs no cable ${s0.map((v) => v.toFixed(0)).join(' ')}`);
+    assert.ok(s1.every((v, i) => v < s0[i] - 15), 'the cable casts a shadow on the slab');
   });
 });

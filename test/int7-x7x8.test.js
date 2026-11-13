@@ -115,7 +115,7 @@ test('2: visible: a recessed grille on a traced facet and a railed trench are no
   e.run('model_form', { name: 'vd', form: detF });
   e.run('model_form', { name: 'vd', trace: traceArgs() });
   e.run('model_form', { name: 'vd', patch: { masses: { body: { detail: [GRILLE('body.deck'), { skin: 'body.port', op: 'cut', inset: 0.1, sink: 0.2 }] } } } });
-  const r = e.run('model_form', { name: 'vd', visible: { cam: 'ref' } });
+  const r = e.run('model_form', { name: 'vd', visible: { cam: 'ref' }, reply: 'full' });   // INT8: X10 lists only changed masses unless reply:"full"
   const row = (v, id) => v.masses.find((x) => x.mass === id);
   console.log(`INT7 check 2: plain ${JSON.stringify(v0.masses)}; detailed ${JSON.stringify(r.visible.masses)}`);
   assert.equal(r.visible.warnings, undefined, JSON.stringify(r.visible));

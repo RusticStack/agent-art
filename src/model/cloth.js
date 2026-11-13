@@ -7,7 +7,7 @@
 // preview frames the object, not the sheet. Lengths are model units (smooth: metres, converted by style.js).
 import { Mesh } from './mesh.js';
 import { hash3 } from '../util.js';
-import { marksToShapes, marksBounds, MARK_HELP } from './marks.js';
+import { marksToShapes, marksBounds, MARK_HELP, expandOne } from './marks.js';
 import { decalRaster } from './bpdecal.js';
 import { resolveRead } from './markread.js';
 
@@ -163,6 +163,10 @@ export function cloth(a, ctx) {
     const flip = a.flip_text ? (MIRRORED[pl] ? false : 'u') : MIRRORED[pl];
     // X10 item 4: text turned / mirrored for the reader it names (read_from on the mark or the cloth)
     const o3 = to3(0, 0, 0), uw = sub(to3(1, 0, 0), o3), vw = sub(to3(0, 1, 0), o3);
+    // INT8: a badge read for a reader: expanded first, so its letters turn / mirror for the reader (the shape stays)
+    marks = marks.flatMap((q, i) => (q && q.badge !== undefined && q.text !== undefined && (q.read_from ?? a.read_from) !== undefined
+      ? expandOne(q, `cloth marks[${i}]`).map((e) => (e.text !== undefined && q.read_from !== undefined ? { ...e, read_from: q.read_from } : e))
+      : [q]));
     marks = marks.map((q, i) => resolveRead(q, { uw, vw, n0, flip0: flip }, a.read_from, `cloth marks[${i}]`));
     const defs = { style: a.mark_style, cell: a.mark_cell, flip, origin: [S.box[0], S.box[1]] };
     const B = marksBounds(marks, flip, 0.002 * U);

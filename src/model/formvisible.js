@@ -3,8 +3,19 @@
 // that a slab's top face hides its neighbours without rendering. Masses you see through (glass, canopy, holo) never
 // cover; hidden masses are left out.
 import { triangulatePoly } from './form.js';
+import { rodMeshes } from './formrod.js';
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
+const VTEX = { key: 'visible', name: 'visible', width: 1, height: 1 };
+/** The triangles (metres) of one rod mass's tubes and clips (not its mirror twin), face id "<id>.rod". */
+function rodTris(R, P) {
+  const L = [];
+  for (const q of rodMeshes(R.rod, P, 1, VTEX, R.id).meshes) for (const g of q.groups.values()) for (let i = 0; i + 2 < g.idx.length; i += 3) {
+    const v = (j) => [g.pos[g.idx[i + j] * 3], g.pos[g.idx[i + j] * 3 + 1], g.pos[g.idx[i + j] * 3 + 2]];
+    L.push({ A: v(0), B: v(1), C: v(2), face: `${R.id}.rod` });
+  }
+  return L;
+}
 
 /**
  * built = buildForm result, cam = camOf camera, opts.size = the longest raster side (px, default 400), opts.seeThrough(m) =
@@ -14,8 +25,12 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 export function visibility(built, cam, camName, opts = {}) {
   const S = Math.max(64, Math.min(1024, Math.round(Number(opts.size ?? 400)))), sc = S / Math.max(cam.W, cam.H);
   const W = Math.max(8, Math.round(cam.W * sc)), H = Math.max(8, Math.round(cam.H * sc));
-  const masses = built.masses.filter((m) => !m.hidden), P = built.P;
+  const P = built.P;
+  // INT8: X10 rod masses (cables, hoses) are masses too: their tubes (metres) cover and are covered like faces
+  const rods = (built.rods || []).filter((R) => !R.hidden).map((R) => ({ id: R.id, material: R.material, polys: [], rodTris: rodTris(R, P) }));
+  const masses = [...built.masses.filter((m) => !m.hidden), ...rods];
   const tris = masses.map((m) => {
+    if (m.rodTris) return m.rodTris;
     const L = [];
     for (const p of m.polys) { const Q = p.ids.map((id) => P.get(id)); for (const t of triangulatePoly(Q)) L.push({ A: Q[t[0]], B: Q[t[1]], C: Q[t[2]], face: p.id }); }
     return L;

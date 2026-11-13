@@ -23,7 +23,8 @@ export function formSignatures(built) {
 }
 /** True when the call asked for the whole reply. */
 export const wantsFull = (a) => a && (a.reply === 'full' || a.reply === true);
-const PROBLEM_KEYS = ['fix', 'open_edges', 'non_manifold', 'self_intersections', 'winding_conflicts'];
+// INT8: X7 skin_warnings (detail that was not placed) is a problem too: the mass stays listed after any patch
+const PROBLEM_KEYS = ['fix', 'open_edges', 'non_manifold', 'self_intersections', 'winding_conflicts', 'skin_warnings'];
 const hasProblem = (r) => PROBLEM_KEYS.some((k) => r[k] !== undefined);
 /** ids, at most n named, then "+k more". */
 export function idList(ids, n = 12) { return ids.length > n ? [...ids.slice(0, n), `+${ids.length - n} more`] : ids; }
@@ -63,6 +64,8 @@ export function compactMasses(reports, listIds, restWarnings = 'group') {
       count: rest.length, faces: sum('faces'), triangles: sum('triangles'), closed: rest.filter((r) => r.closed).length,
       ...(Object.keys(det).length ? { detail: det } : {}),
       ...(restWarnings !== 'group' && restW.length ? { warnings: `${new Set(restW.flatMap((r) => r.surface_warnings)).size} warning texts on ${restW.length} masses, unchanged by this call` } : {}),
+      // INT8: X7 / X8 per-mass notices on the masses not shown, named so they are not lost
+      ...(rest.some((r) => r.trench_fixed || (r.notes && r.notes.length)) ? { notices: idList(rest.filter((r) => r.trench_fixed || (r.notes && r.notes.length)).map((r) => r.mass)) } : {}),
       ids: idList(rest.map((r) => r.mass), 16),
       note: 'unchanged by this call; reply:"full" lists every mass',
     };
