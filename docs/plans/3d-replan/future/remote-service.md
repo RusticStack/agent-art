@@ -51,6 +51,58 @@ Consequence kept in the plan now: when two reference models reach the same quali
 
 Unknowns to settle when this becomes real: real timings on such a server; which reference models end up in the toolset and what memory they need; how many jobs one worker carries; whether rendering on the card server is worth it over software drawing.
 
+## The whole service under 30 EUR a month, for 20 or more users
+
+Asked by the owner on 2026-11-13: the cheapest graphics-card rent, total cost under 30 EUR a month, at least 20 concurrent users, with a queue in front of the card ("we can do GPU queues too"). Four research reports are in `research/` (`gpu-serverless.md`, `gpu-hourly.md`, `model-apis-per-call.md`, `cpu-server-and-storage.md`). The prices below were read again by the orchestrator on the providers' own pages on 2026-11-13; 1 EUR was 1.105 USD that day. Everything about capacity is an estimate: nothing has been run on these servers.
+
+### Prices read on the providers' pages
+
+| What | Provider and plan | Price | Notes |
+|---|---|---|---|
+| Processor server | Contabo Cloud VPS 8: 8 cores, 24 GB memory, 300 GB disk | 14.00 EUR a month with VAT (11.20 without), on a 24-month term | shared cores; the page reserves the right to throttle unusually heavy use; the one-month price is not shown on the page. The research report misread these two figures as two contract terms |
+| Processor server, smaller | Contabo Cloud VPS 6: 6 cores, 12 GB | 7.50 EUR with VAT, same term | |
+| Processor server, larger | Contabo Cloud VPS 12: 12 cores, 48 GB | 25.00 EUR with VAT, same term | leaves 5 EUR for everything else |
+| Hetzner shared servers | cheapest line shown as "currently not available"; regular shared line from 5.49 EUR without VAT; dedicated cores from 36.99 EUR | | plan sizes not shown on the page read |
+| File storage | Cloudflare R2 | 0.015 USD per GB a month, 10 GB free, no fee for downloads | from the research report, not re-read |
+| Card billed per second, off when idle | Modal: 16 GB card 0.000164 USD/s (0.59 USD/h), 24 GB card 0.000222 USD/s (0.80 USD/h) | 30 USD of free compute credit every month on the plan with no fee; up to 10 cards at once | loading time and a 60-second tail after the last job are billed (the tail can be shortened); nothing is billed at zero |
+| Card billed per second, off when idle | RunPod serverless: 16 GB tier 0.58 USD/h, 24 GB tier 0.75 USD/h | no free credit | |
+| Card by the hour, started and stopped by us | Salad: 24 GB card 0.09 to 0.20 USD/h, 16 GB card 0.07 to 0.14 USD/h depending on priority | billed per second while running; nothing while stopped; start-up and image download not billed | consumer machines: can be taken away mid-job, slow to start |
+| Card by the hour, started and stopped by us | RunPod pods: 24 GB card from 0.16 USD/h (community) or 0.27 (secure) | disk of a stopped pod 0.20 USD per GB a month | has a start and stop interface |
+| Card always on | cheapest found: about 58 to 117 USD a month for the card alone | | does not fit the budget |
+| Models paid per call | light calls about 0.005 USD each; image-to-3D about 0.02 USD each | | 300 light calls a day would cost about 45 USD a month: does not fit. Only the rare heavy calls would |
+
+### The setup that fits
+
+1. One processor server, Contabo Cloud VPS 8, about 14 EUR. It runs the endpoint, storage index, geometry, rendering, the queue, and the small reference models on the processor.
+2. File storage on R2, about 1 EUR for 50 to 100 GB.
+3. A card that is off unless the queue has work. First choice Modal, because its monthly free credit is larger than the expected use:
+   - light work if it has to go to the card: 300 calls a day of 5 seconds is 45,000 card-seconds a month;
+   - heavy work: 20 calls a day of 90 seconds is 54,000 card-seconds a month;
+   - start-up and tail, with the queue grouping jobs into about 30 bursts a day of 30 extra seconds: 27,000 card-seconds a month;
+   - total 126,000 seconds on the 24 GB card = about 28 USD, inside the 30 USD free credit. So the card costs nothing in a normal month, and about 0.80 USD for every further hour.
+4. Second choice if that credit ends or use outgrows it: a 24 GB card on Salad at 0.09 to 0.20 USD an hour, started when the queue fills and stopped after some idle minutes. The 15 EUR left in the budget buys roughly 80 to 180 card-hours a month there. Its machines can vanish mid-job, so the queue must retry.
+
+Expected total: about 15 EUR in a normal month, 30 EUR as the ceiling.
+
+### Why the queue matters
+
+Without a queue every request may wake a cold card and pay 20 to 60 seconds of loading for 5 seconds of work; the research worked that case out at 43 to 170 USD a month. With a queue, one warm card works through waiting jobs back to back, the cost follows the total card-seconds, and one card is enough: a single 24 GB card clears about 700 light jobs an hour.
+
+### How many users
+
+- The card is not the limit: the month's whole expected card work is about 35 hours.
+- The processor server is. Each running job wants a core and 0.5 to 1 GB, and rendering with software drawing is the heaviest part. Eight shared cores and 24 GB should carry about 6 to 8 jobs running at the same moment, which is about 20 connected users working normally, more if they are mostly idle.
+- To go further inside 30 EUR: a second server of the same size (28 EUR for both, about 40 users) if the card stays inside the free credit; or the 12-core, 48 GB plan at 25 EUR.
+
+### What is not known
+
+- How fast Contabo's shared cores really are under sustained rendering, and whether throttling bites. No benchmark was found. This is the first thing to measure.
+- Whether the free credit and these prices still hold when this is built.
+- Loading times of our actual models on a cold card (assumed 20 to 60 seconds).
+- Which reference models the toolset ends up using, and so how much really needs a card (P0.7).
+- Data terms: with a rented card, users' pictures are processed on another company's machines. That needs the provider's data terms read and stated to users. The private benchmark pictures of this project never go there.
+- Region: neither first nor second choice was confirmed to offer machines inside the EU.
+
 ## What the current plan already does for this
 
 - Storage behind an interface that never assumes a local path.
@@ -66,3 +118,9 @@ Unknowns to settle when this becomes real: real timings on such a server; which 
 - https://wz-it.com/en/blog/hetzner-gpu-server-comparison/
 - https://contabo.com/blog/gpu-vps-pricing-compared/
 - https://www.hosttest.de/news/contabo-gpu-vps-dedizierte-nvidia-rtx-pro-6000-96-gb-vram
+- https://modal.com/pricing
+- https://www.runpod.io/pricing
+- https://salad.com/pricing
+- https://contabo.com/en/vps/
+- https://www.hetzner.com/cloud
+- https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/eurofxref-graph-usd.en.html
