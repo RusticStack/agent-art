@@ -20,7 +20,7 @@ import { Part } from "../kernel/exact/part.ts";
 import { PLANES } from "../kernel/exact/section.ts";
 import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
 import { directionWord } from "../place/frame.ts";
-import { planeAxes } from "./refs.ts";
+import { addRefLine, planeAxes } from "./refs.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -59,6 +59,85 @@ function bounds(loop: LoopSpec): { min: V2; max: V2 } {
   return {
     min: [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1]))],
     max: [Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))],
+  };
+}
+
+type Seg = { a: V2; to: V2; through?: V2; name?: string };
+
+function radius3(a: V2, m: V2, b: V2): number {
+  const ab = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const am = Math.hypot(m[0] - a[0], m[1] - a[1]);
+  const mb = Math.hypot(b[0] - m[0], b[1] - m[1]);
+  const area2 = Math.abs(
+    (m[0] - a[0]) * (b[1] - a[1]) - (m[1] - a[1]) * (b[0] - a[0]),
+  );
+  return area2 < 1e-15 ? Infinity : (ab * am * mb) / (2 * area2);
+}
+
+function meet(p: V2, q: V2, r: V2, s: V2): V2 | null {
+  const d1: V2 = [q[0] - p[0], q[1] - p[1]];
+  const d2: V2 = [s[0] - r[0], s[1] - r[1]];
+  const den = d1[0] * d2[1] - d1[1] * d2[0];
+  if (Math.abs(den) < 1e-12) return null;
+  const t = ((r[0] - p[0]) * d2[1] - (r[1] - p[1]) * d2[0]) / den;
+  return [p[0] + d1[0] * t, p[1] + d1[1] * t];
+}
+
+/**
+ * Corner arcs smaller than an across size, between two straight sides, made sharp corners:
+ * the across chamfer or round cannot pass inside such an arc. Returns the loop and the count.
+ */
+function sharpenSmallArcs(
+  loop: LoopSpec,
+  size: number,
+): { loop: LoopSpec; n: number } {
+  const segs: Seg[] = [];
+  let a = loop.start;
+  for (const s of loop.segments) {
+    segs.push({
+      a,
+      to: s.to,
+      through: "through" in s ? s.through : undefined,
+      name: s.name,
+    });
+    a = s.to;
+  }
+  if (Math.hypot(a[0] - loop.start[0], a[1] - loop.start[1]) > 1e-9)
+    segs.push({ a, to: loop.start });
+  let n = 0;
+  for (let i = 0; i < segs.length && segs.length > 3;) {
+    const s = segs[i]!;
+    const prev = segs[(i - 1 + segs.length) % segs.length]!;
+    const next = segs[(i + 1) % segs.length]!;
+    if (
+      s.through &&
+      !prev.through &&
+      !next.through &&
+      radius3(s.a, s.through, s.to) < size
+    ) {
+      const x = meet(prev.a, prev.to, next.a, next.to);
+      if (x) {
+        prev.to = x;
+        next.a = x;
+        segs.splice(i, 1);
+        n++;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (!n) return { loop, n };
+  return {
+    loop: {
+      start: segs[0]!.a,
+      segments: segs.map((s) => ({
+        to: s.to,
+        ...(s.through ? { through: s.through } : {}),
+        ...(s.name ? { name: s.name } : {}),
+      })) as LoopSpec["segments"],
+      close: true,
+    },
+    n,
   };
 }
 
@@ -117,25 +196,60 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   const b = bounds(spec.outline);
   const reach =
     2 * Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], w) + 0.01;
-  const p = Part.extrude(cad, {
-    id,
-    section: { ...spec.outline, plane, at: c0 },
-    distance: [w / 2, w / 2],
-  });
+  const ac = spec.across;
+  const acSize =
+    ac && typeof ac === "object"
+      ? "chamfer" in ac
+        ? ac.chamfer
+        : "round" in ac
+          ? ac.round
+          : 0
+      : 0;
   const word = (n: Vec3) => directionWord(n);
   const capEnd = `side_${word(ax.n)}`;
   const capStart = `side_${word(neg(ax.n))}`;
-  p.rename(
-    (f) =>
-      f.op !== id
-        ? null
-        : f.role === "cap.end"
-          ? `${id}:${capEnd}`
-          : f.role === "cap.start"
-            ? `${id}:${capStart}`
-            : `${id}:${f.role.replace(/^side\./, "")}`,
-    { merge: true },
-  );
+  const fresh = (sharp = acSize): Part => {
+    const outline =
+      sharp > 0 ? sharpenSmallArcs(spec.outline, sharp).loop : spec.outline;
+    const q = Part.extrude(cad, {
+      id,
+      section: { ...outline, plane, at: c0 },
+      distance: [w / 2, w / 2],
+    });
+    q.rename(
+      (f) =>
+        f.op !== id
+          ? null
+          : f.role === "cap.end"
+            ? `${id}:${capEnd}`
+            : f.role === "cap.start"
+              ? `${id}:${capStart}`
+              : `${id}:${f.role.replace(/^side\./, "")}`,
+      { merge: true },
+    );
+    return q;
+  };
+  let p = fresh();
+  // a refused library finish can leave the part's edges changed (seen: a smaller size that
+  // works on a fresh body fails after a refusal), so every retry starts from a fresh body
+  let tried = false;
+  const attempt = (
+    kind: "chamfer" | "fillet",
+    set: { edge: string; size: number }[] | number,
+  ): boolean => {
+    if (tried) {
+      p.dispose();
+      p = fresh(typeof set === "number" ? set : acSize);
+    }
+    tried = true;
+    const list =
+      typeof set === "number"
+        ? p
+            .edges({ faces: [`${id}:${capEnd}`, `${id}:${capStart}`] })
+            .items.map((e) => ({ edge: e.name, size: set }))
+        : set;
+    return p.finishSet(kind, id, list);
+  };
   try {
     const across = spec.across ?? "flat";
     if (across !== "flat" && typeof across === "object") {
@@ -149,11 +263,40 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             `give a size above 0 and below ${fmt(w / 2)} m`,
           );
         const faces = [`${id}:${capEnd}`, `${id}:${capStart}`];
-        const ok = p.finishSet(
+        const items = p.edges({ faces }).items;
+        let ok = attempt(
           kind,
-          id,
-          p.edges({ faces }).items.map((e) => ({ edge: e.name, size })),
+          items.map((e) => ({ edge: e.name, size })),
         );
+        if (!ok) {
+          // a short traced side: every edge gets the size its faces allow, up to the asked one
+          const lim = p.limits(items.map((e) => e.name));
+          const set = items
+            .map((e, k) => ({
+              edge: e.name,
+              size: Math.min(size, Math.floor(lim[k].allows * 0.9 * 1e5) / 1e5),
+            }))
+            .filter((s) => s.size >= 1e-5);
+          if (set.length === items.length && set.some((s) => s.size < size))
+            ok = attempt(kind, set);
+          const n = set.filter((s) => s.size < size).length;
+          if (ok && n)
+            addRefLine(
+              p,
+              `across ${fmt(size)} m: ${n} edge(s) along short sides take the size their faces allow (down to ${fmt(Math.min(...set.map((s) => s.size)))} m)`,
+            );
+        }
+        // still refused (a tight corner the size cannot pass): the largest of a few halvings
+        // that the library takes, said in the reply
+        for (let s = size / 2; !ok && s >= 0.0005; s /= 2) {
+          const t = Math.floor(s * 1e5) / 1e5;
+          ok = attempt(kind, t);
+          if (ok)
+            addRefLine(
+              p,
+              `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m refused by the library at a tight corner of the outline; ${fmt(t)} m used`,
+            );
+        }
         if (!ok) {
           const lim = p.limits(p.edges({ faces }).items.map((e) => e.name));
           const small = Math.min(...lim.map((l) => l.allows));

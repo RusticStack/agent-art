@@ -44,7 +44,7 @@ async function build(steps: ReturnType<typeof tracedSteps>) {
 
 test("one document builds the traced body: refs, across, weld, features, pattern by ref", async () => {
   const r = await build(tracedSteps(false));
-  assert.equal(r.ok, true, r.error?.message);
+  assert.equal(r.ok, true, r.error?.message ?? "");
   const housing = r.results.get("housing") as Part;
   // stands where it was traced: x 300..940 px -> z +0.075..-0.085; y 200..330 -> 0.025..-0.0075
   const b = housing.measure().bounds;

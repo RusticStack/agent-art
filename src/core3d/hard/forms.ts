@@ -1283,6 +1283,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       .slice(1)
       .map((p, k) => ({ p, ref: a.op.inputs[k + 1], welded: false }));
     // join in any order that keeps one piece: a part may touch only a later one
+    const invalid = new Map<string, string>();
     let progress = true;
     while (pending.length && progress) {
       progress = false;
@@ -1296,8 +1297,14 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
           k--;
           progress = true;
         } catch (e) {
-          if (!(e instanceof KernelError && e.code === "boolean.pieces"))
+          // an invalid result is retried after more parts are joined, then refused by name
+          if (!(
+            e instanceof KernelError &&
+            (e.code === "boolean.pieces" || e.code === "boolean.failed")
+          ))
             throw e;
+          if (e.code === "boolean.failed") invalid.set(c.ref, e.message);
+          else invalid.delete(c.ref);
         }
       }
       // parts that do not touch: extended over a gap of at most `weld` into what is joined
@@ -1320,6 +1327,14 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         return `"${c.ref}" spans ${fmtP(pb.min)} to ${fmtP(pb.max)} m`;
       });
       for (const c of pending) c.p.dispose();
+      const bad = pending.filter((c) => invalid.has(c.ref));
+      if (bad.length)
+        throw new FormError(
+          "union.invalid",
+          `union "${a.op.id}": joining ${bad.map((c) => `"${c.ref}"`).join(", ")} makes an invalid solid.`,
+          `${invalid.get(bad[0]!.ref)}; ${far.join("; ")}`,
+          "move it so its faces do not just touch the others (overlap by at least 0.0001 m), or keep it as a separate part",
+        );
       throw new FormError(
         "union.touch",
         `union "${a.op.id}": ${pending.map((c) => `"${c.ref}"`).join(", ")} ${pending.length > 1 ? "do" : "does"} not touch the rest.`,

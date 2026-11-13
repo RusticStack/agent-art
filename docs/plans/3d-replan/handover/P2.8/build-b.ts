@@ -68,20 +68,20 @@ const part = (n: string) => head.get(n) ?? n;
 
 // bodies: [name, width, across]
 const BODIES: [string, number, unknown][] = [
-  ["receiver", 0.03, { chamfer: 0.003 }],
-  ["housing", 0.04, { chamfer: 0.005 }],
+  ["receiver", 0.03, { chamfer: 0.0015 }],
+  ["housing", 0.04, { chamfer: 0.003 }],
   ["shroud", 0.034, { chamfer: 0.004 }],
-  ["cheek", 0.032, { round: 0.006 }],
+  ["cheek", 0.032, { round: 0.003 }],
   ["muzzle", 0.026, { chamfer: 0.003 }],
   ["front_plate", 0.036, { chamfer: 0.002 }],
   ["fore_tube", 0.03, { round: 0.008 }],
   ["lower", 0.03, { chamfer: 0.003 }],
-  ["trigger_housing", 0.026, { chamfer: 0.003 }],
+  ["trigger_housing", 0.026, { chamfer: 0.001 }],
   ["foregrip", 0.028, { round: 0.006 }],
   ["frame", 0.024, { round: 0.005 }],
   ["pad_bracket", 0.03, "flat"],
   ["butt_pad", 0.036, { round: 0.006 }],
-  ["notch_block", 0.03, { chamfer: 0.002 }],
+  ["notch_block", 0.03, { chamfer: 0.0005 }],
   ["top_strip", 0.012, { chamfer: 0.002 }],
   ["front_block", 0.03, "flat"],
   ["fg_bracket_front", 0.032, "flat"],
@@ -130,33 +130,31 @@ add("fg_hole", "framed", "features", [part("foregrip")], {
 head.set("foregrip", "fg_hole");
 add("guard", "framed", "features", [part("trigger_housing")], {
   outline: { ref: "guard_opening" },
-  rim: { width: 0.0035, height: 0.0015, depth: 0.001 },
+  rim: { width: 0.0025, height: 0.0015, depth: 0.001 },
   depth: "through",
 });
 head.set("trigger_housing", "guard");
-add("stock_hole", "opening", "features", [part("frame")], {
-  outline: { ref: "stock_opening" },
-});
-head.set("frame", "stock_hole");
+// the frame outline is traced with its opening, so the stock opening needs no cut
 for (const [id, win, host, depth] of [
   ["mag_well", "mag_window", "receiver", 0.007],
   ["chamber", "chamber_window", "receiver", 0.008],
   ["cheek_win", "cheek_window", "cheek", 0.008],
 ] as const) {
   add(id, "pocket", "features", [part(host)], {
-    outline: { ref: win, offset: -0.001 },
+    outline: { ref: win, offset: -0.0025 },
     depth,
   });
   head.set(host, id);
 }
-for (const [id, f, host] of [
-  ["f1", "fastener_1", "foregrip"],
-  ["f2", "fastener_2", "foregrip"],
-  ["f3", "fastener_3", "trigger_housing"],
-  ["f4", "fastener_4", "frame"],
+// fastener 3 sits next to the guard rim: a smaller head. Fastener 4 lies over the frame's
+// opening as traced (no face there), so it is left out
+for (const [id, f, host, d] of [
+  ["f1", "fastener_1", "foregrip", 0.0045],
+  ["f2", "fastener_2", "foregrip", 0.0045],
+  ["f3", "fastener_3", "trigger_housing", 0.003],
 ] as const) {
   add(id, "boss", "features", [part(host)], {
-    outline: { circle: 0.0045 },
+    outline: { circle: d },
     at: { ref: f },
     height: 0.0012,
     slope: 15,
@@ -164,7 +162,7 @@ for (const [id, f, host] of [
   });
   add(`${id}s`, "pocket", "features", [id], {
     face: `${id}:top.left`,
-    outline: { polygon: 6, size: 0.003 },
+    outline: { polygon: 6, size: d * 0.66 },
     depth: 0.0008,
     one_side: true,
   });
@@ -176,7 +174,7 @@ for (const [id, x0, x1] of [
 ] as const) {
   add(id, "pocket", "features", [part("notch_block")], {
     face: "left",
-    outline: { rect: [(x1 - x0) * mpp, 44 * mpp] },
+    outline: { rect: [(x1 - x0) * mpp, 38 * mpp] },
     depth: 0.003,
     at: [{ rel: "offset_from", point: px((x0 + x1) / 2, 209), by: [0, 0] }],
   });
@@ -184,7 +182,7 @@ for (const [id, x0, x1] of [
 }
 add("hs_win", "pocket", "features", [part("housing")], {
   face: "left",
-  outline: { rounded: [176 * mpp, 64 * mpp, 0.004] },
+  outline: { rounded: [150 * mpp, 52 * mpp, 0.004] },
   depth: 0.004,
   at: [{ rel: "offset_from", point: px(551, 158), by: [0, 0] }],
 });
@@ -203,7 +201,7 @@ head.set("housing", "hs_ribs");
 add("fg_ribs", "pattern", "features", [part("foregrip")], {
   on: { toward: [0, -0.5, 1] },
   preset: "ribs",
-  count: 13,
+  count: 11,
 });
 head.set("foregrip", "fg_ribs");
 add("fuse_box", "stack", "form", [], {

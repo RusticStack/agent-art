@@ -1298,7 +1298,18 @@ export class Part {
           edge: edges[k],
           name: { op: id, role: prefix + s.edge, via: "history" as const },
         }));
+        const keep = { shape: this.shape, recs: this.recs };
         this.adopt(r.shape, this.sources(), r.history, generated);
+        // a result the library called valid can fail the same check once its edge table is
+        // read (seen on a chamfer next to a round across): kept out, so a finish never leaves
+        // the part open
+        if (!this.measure().closed) {
+          this.shape = keep.shape;
+          this.recs = keep.recs;
+          this.faceCache = null;
+          this.edgeCache = null;
+          return;
+        }
         if (opts.corner ?? true) {
           let renamed = false;
           for (const rec of this.recs)
@@ -1582,12 +1593,26 @@ export class Part {
             ? { face: s.face, name: { ...s.name, role: CUT_ROLE(s.name.role) } }
             : s,
         );
+      const keep = { shape: this.shape, recs: this.recs };
       this.adopt(
         res.shape,
         [...this.sources(), ...toolSources],
         res.history,
         [],
       );
+      // the same check once the edge table is read (it can fail only then): kept out
+      if (!this.measure().closed) {
+        this.shape = keep.shape;
+        this.recs = keep.recs;
+        this.faceCache = null;
+        this.edgeCache = null;
+        throw new KernelError(
+          "boolean.failed",
+          `${kind} "${tool.id}" made an invalid solid (found once its edges were read).`,
+          where,
+          "move the tool so its faces do not just touch the part's faces, or weld it with a small overlap",
+        );
+      }
     });
     this.record(kind, tool.id, t);
     return this;

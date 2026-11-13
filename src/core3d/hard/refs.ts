@@ -78,6 +78,10 @@ export function planeAxes(plane: PlaneName): { u: Vec3; v: Vec3; n: Vec3 } {
 const lines = new WeakMap<Part, string[]>();
 /** The reply lines of the refs a step resolved (which face, where). */
 export const refLines = (p: Part): string[] => lines.get(p) ?? [];
+/** Adds one reply line to a step's result (a kind that changed what was asked says so). */
+export const addRefLine = (p: Part, line: string): void => {
+  lines.set(p, [...(lines.get(p) ?? []), line]);
+};
 
 class Ctx {
   readonly opts: RefOptions;
@@ -186,12 +190,33 @@ function seenFace(
   uv: V2,
   where: string,
   mesh?: RegionMesh,
+  around: V2[] = [],
 ) {
   const ax = planeAxes(plane);
   const m = mesh ?? partMesh(cad, body);
   const big = 10;
-  const at = add(add([0, 0, 0], ax.u, uv[0]), ax.v, uv[1]);
-  const h = firstHit(m, add(at, ax.n, big), [-ax.n[0], -ax.n[1], -ax.n[2]]);
+  let at = add(add([0, 0, 0], ax.u, uv[0]), ax.v, uv[1]);
+  const down: Vec3 = [-ax.n[0], -ax.n[1], -ax.n[2]];
+  let h = firstHit(m, add(at, ax.n, big), down);
+  // nothing at the centre (an opening over a hole the part already has): the face most
+  // points just outside the outline see
+  if (!h && around.length) {
+    type Hit = NonNullable<ReturnType<typeof firstHit>>;
+    const count = new Map<string, { n: number; at: Vec3; h: Hit }>();
+    for (const q of around) {
+      const a = add(add([0, 0, 0], ax.u, q[0]), ax.v, q[1]);
+      const g = firstHit(m, add(a, ax.n, big), down);
+      if (!g) continue;
+      const k = m.regions[g.region].name.replace(/#\d+$/, "");
+      const c = count.get(k);
+      count.set(k, { n: (c?.n ?? 0) + 1, at: c?.at ?? a, h: c?.h ?? g });
+    }
+    const best = [...count.values()].sort((x, y) => y.n - x.n)[0];
+    if (best) {
+      h = best.h;
+      at = best.at;
+    }
+  }
   if (!h)
     throw new KernelError(
       "ref.face",
@@ -312,8 +337,11 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
   const L = Math.hypot(...dir) || 1;
   const d: Vec3 = [dir[0] / L, dir[1] / L, dir[2] / L];
   const geo = new Geometry(partMesh(cad, body));
+  // a name the part knows: the whole face, or each piece of a face a feature split
+  const known = new Set(body.names());
+  const base = (n: string) => n.replace(/#\d+$/, "");
   const names = [
-    ...new Set(geo.faceNames().map((n) => n.replace(/#\d+$/, ""))),
+    ...new Set(geo.faceNames().map((n) => (known.has(base(n)) ? base(n) : n))),
   ];
   const raked = typeof sel === "string" && /raked/.test(sel);
   const cands = names
@@ -330,7 +358,11 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
       "",
       "list the part's faces (faceList) and name one",
     );
-  const top = cands.filter((c) => c.s > cands[0].s - 0.02);
+  // outer faces first: the walls and floors of a cut only when no outer face points there;
+  // then the largest face among those within a few degrees of the best direction
+  const outer = cands.filter((c) => !/:(wall|floor)\b/.test(c.n));
+  const pool = outer.length ? outer : cands;
+  const top = pool.filter((c) => c.s > pool[0].s - 0.1);
   top.sort((a, b) => b.f.area - a.f.area);
   return { name: top[0].n, f: top[0].f, others: top.length - 1 };
 }
@@ -366,9 +398,9 @@ function featureParams(
       );
     return body;
   };
-  const host = (plane: PlaneName, uv: V2) => {
+  const host = (plane: PlaneName, uv: V2, around: V2[] = []) => {
     const b = needBody();
-    const s = seenFace(b, cad, plane, uv, where, mesh);
+    const s = seenFace(b, cad, plane, uv, where, mesh, around);
     mesh = s.mesh;
     if (typeof out.face === "string" && out.face !== s.name) {
       const geo = new Geometry(s.mesh);
@@ -380,7 +412,21 @@ function featureParams(
   const outline = (p.outline as Record<string, unknown> | undefined) ?? null;
   if (outline && isRef(outline)) {
     const { loop, plane, po } = ctx.loop(outline, where, notes);
-    const h = host(plane, po.centre);
+    // points 1, 3 and 6 mm outside the outline's corners, for an opening over a hole
+    const outside = (q: V2, by: number): V2 => {
+      const d = Math.hypot(q[0] - po.centre[0], q[1] - po.centre[1]) || 1;
+      const k = 1 + by / d;
+      return [
+        po.centre[0] + (q[0] - po.centre[0]) * k,
+        po.centre[1] + (q[1] - po.centre[1]) * k,
+      ];
+    };
+    const corners = [loop.start, ...loop.segments.map((s) => s.to)];
+    const h = host(
+      plane,
+      po.centre,
+      [0.001, 0.003, 0.006].flatMap((by) => corners.map((q) => outside(q, by))),
+    );
     const mapped = mapLoop(loop, (q) => ontoFace(plane, h.f, q));
     const b = loopBounds(mapped);
     const c: V2 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2];
@@ -601,7 +647,8 @@ export function withRefs<K extends Record<string, AnyKind>>(
       if (q === p) return fn(a);
       const res = fn({ ...a, params: q as typeof a.params });
       const tag = (r: EvalOutput<unknown>) => {
-        if (r.value instanceof Part && notes.length) lines.set(r.value, notes);
+        if (r.value instanceof Part && notes.length)
+          lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
         return r;
       };
       return res instanceof Promise ? res.then(tag) : tag(res);
