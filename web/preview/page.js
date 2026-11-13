@@ -370,6 +370,8 @@ async function renderEnv(job) {
   const stageMod = job.set || job.lights ? await import('@rusticstack/agent-art-three/stage') : null;
   /** @type {any} */
   let setInfo = null;
+  /** @type {any} */
+  let rigInfo = null;
   for (const [g, list] of byGlb) {
     const tl = performance.now();
     const asset = await loadAsset(job.glbs[g], { renderer: r, register: [textureCachePlugin] });
@@ -420,7 +422,7 @@ async function renderEnv(job) {
           env.apply(scene, r, undefined, { shadowCasters: roots });
           env.fit(big ? null : job.catcher || job.set ? new Box3().copy(box).expandByScalar(rad * 0.6) : box);
           if (stageMod && job.set) { set = stageMod.createSet(job.set, { bounds: box }); scene.add(set.group); setInfo = set.info(); }
-          if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); }
+          if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); rigInfo = rig.info(); }
           unwater = addWater(roots, env);
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
@@ -489,7 +491,7 @@ async function renderEnv(job) {
   const idleMs = performance.now() - ti;
   const lost = contextState(r).losses - lost0 + (gl.isContextLost() ? 1 : 0);
   return {
-    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}), ...(lampInfo ? { lamps: lampInfo } : {}), ...(setInfo ? { set: setInfo } : {}),
+    shots: out, lost, shaderErrors: shaderErrors - shader0, idle, info, ao: job.ao ? 'gtao' : 'off', textureHits: textureHits - hits0, env: infos, emissive, ...(vistaInfo ? { vista: vistaInfo } : {}), ...(lampInfo ? { lamps: lampInfo } : {}), ...(setInfo ? { set: setInfo } : {}), ...(rigInfo ? { rig: rigInfo } : {}),
     ms: { total: Math.round(performance.now() - t0), load: Math.round(timing.load), draw: Math.round(timing.draw), idle: Math.round(idleMs) },
   };
 }

@@ -7,8 +7,10 @@
 /** @typedef {'hangar_floor' | 'studio' | 'pad' | 'void'} SetKind */
 /**
  * @typedef {object} Marking A painted floor marking (metres, floor plane x / z, centred on the model's footprint).
- * @property {'line' | 'box' | 'ring' | 'stripe'} kind line = a straight stripe from..to; box = a rectangle outline
- *   (at, size [w, d]); ring = a circle outline (at, r); stripe = hazard stripes inside a box (at, size, color2).
+ * @property {'line' | 'box' | 'ring' | 'stripe' | 'pad' | 'hazard' | 'text'} kind line = a straight stripe from..to; box = a
+ *   rectangle outline (at, size [w, d]); ring = a circle outline (at, r); stripe / hazard = hazard stripes inside a box
+ *   (at, size, color2); pad = a filled rectangle (size) or disc (r); text = painted letters (text, h, rotate).
+ * @property {string} [text] @property {number} [h] @property {number} [rotate]
  * @property {number[]} [from] @property {number[]} [to] @property {number[]} [at] @property {number[]} [size]
  * @property {number} [r] @property {number} [w] Line width (m). @property {string} [color] @property {string} [color2]
  */
@@ -24,6 +26,8 @@
  * @property {boolean} shadow The floor takes the model's shadow (false = no floor shadow).
  * @property {number} contact Contact darkening under the model 0..1 (a soft dark pool, the ground AO).
  * @property {Marking[]} markings Painted markings ([] = none; null in the input = the kind's defaults).
+ * @property {number} [seams] Seam contrast 0..1 (hangar_floor, pad; 1 = the seam colour, 0 = no seams).
+ * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number }} [walls] Hangar walls.
  */
 /**
  * @typedef {object} LightParams One extra light of a light rig.
@@ -39,6 +43,8 @@
  * @property {number} cone Spot cone (deg, full angle).
  * @property {boolean} shadow Casts soft shadows (at most two lights do).
  * @property {number} softness Shadow softness (PCF radius, texels).
+ * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
+ * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
  */
 
 export const SET_KINDS = /** @type {readonly SetKind[]} */ (['hangar_floor', 'studio', 'pad', 'void']);
@@ -49,11 +55,13 @@ export const SET_PRESETS = {
   pad: { color: '#25282c', seam: '#16181a', panel: 1, rough: 0.45, metal: 0, size: 0, shadow: true, contact: 0.5, markings: null },
   void: { color: '#000000', seam: '#000000', panel: 0, rough: 1, metal: 0, size: 0, shadow: false, contact: 0, markings: [] },
 };
-const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings'];
-const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2'];
-const MARK_KINDS = ['line', 'box', 'ring', 'stripe'];
+const SET_FIELDS = ['kind', 'color', 'seam', 'panel', 'rough', 'metal', 'size', 'shadow', 'contact', 'markings', 'seams', 'walls'];
+const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'color2', 'text', 'h', 'rotate'];
+const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text'];
+const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures'];
+const WALL_SIDES = ['back', 'left', 'right', 'front'];
 const LIGHT_KINDS = ['directional', 'point', 'spot'];
-const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness'];
+const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak'];
 export const MAX_LIGHTS = 8;
 const HEX = /^#[0-9a-f]{6}$/i;
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -97,28 +105,53 @@ export function resolveSet(input) {
   if (o.metal !== undefined) p.metal = num('set.metal', o.metal, 0, 1);
   if (o.size !== undefined) p.size = num('set.size (m)', o.size, 0, 5000);
   if (o.contact !== undefined) p.contact = num('set.contact', o.contact, 0, 1);
+  if (o.seams !== undefined) p.seams = num('set.seams (seam contrast)', o.seams, 0, 1);
+  if (o.walls !== undefined && o.walls !== false) p.walls = resolveWalls(o.walls);
   if (o.shadow !== undefined) { if (typeof o.shadow !== 'boolean') throw new Error('set.shadow must be true or false (false = no floor shadow)'); p.shadow = o.shadow; }
   if (o.markings !== undefined) {
     if (o.markings === false) p.markings = [];
     else if (o.markings !== null) {
       if (!Array.isArray(o.markings)) throw new Error('set.markings must be a list like [{kind:"line", from:[-3,2], to:[3,2], w:0.15, color:"#c9a640"}] (or false for none)');
-      if (o.markings.length > 32) throw new Error(`set.markings takes at most 32 markings, got ${o.markings.length}`);
+      if (o.markings.length > 400) throw new Error(`set.markings takes at most 400 markings, got ${o.markings.length}`);
       p.markings = o.markings.map((/** @type {any} */ m, /** @type {number} */ i) => {
         const w = `set.markings[${i}]`;
-        if (!isObj(m)) throw new Error(`${w} must be {kind:"line"|"box"|"ring"|"stripe", ...}`);
+        if (!isObj(m)) throw new Error(`${w} must be {kind:"line"|"box"|"ring"|"stripe"|"pad"|"hazard"|"text", ...}`);
         known(w, m, MARK_FIELDS);
         if (!MARK_KINDS.includes(m.kind)) throw new Error(`${w}.kind must be one of ${MARK_KINDS.join(', ')}, got ${JSON.stringify(m.kind)}`);
         const out = /** @type {any} */ ({ kind: m.kind, w: m.w === undefined ? 0.12 : num(`${w}.w (m)`, m.w, 0.005, 20), color: m.color === undefined ? '#c9a640' : hex(`${w}.color`, m.color) });
         if (m.kind === 'line') { out.from = vec(`${w}.from`, m.from, 2); out.to = vec(`${w}.to`, m.to, 2); }
         else { out.at = m.at === undefined ? [0, 0] : vec(`${w}.at`, m.at, 2); }
-        if (m.kind === 'ring') out.r = num(`${w}.r (m)`, m.r, 0.01, 2000);
-        if (m.kind === 'box' || m.kind === 'stripe') out.size = vec(`${w}.size [w, d]`, m.size, 2);
-        if (m.kind === 'stripe') out.color2 = m.color2 === undefined ? '#1b1c1e' : hex(`${w}.color2`, m.color2);
+        // X3: pad = a filled rectangle (size) or disc (r), outlined in color2 when given; hazard = stripe; text = painted
+        // letters (h = letter height m, rotate deg; the preview draws them as strokes, a game's createSet skips them)
+        const round = m.kind === 'pad' && m.r !== undefined;
+        if (m.kind === 'ring' || round) out.r = num(`${w}.r (m)`, m.r, 0.01, 2000);
+        if (m.kind === 'box' || m.kind === 'stripe' || m.kind === 'hazard' || (m.kind === 'pad' && !round)) out.size = vec(`${w}.size [w, d]`, m.size, 2);
+        if (m.kind === 'stripe' || m.kind === 'hazard') out.color2 = m.color2 === undefined ? '#1b1c1e' : hex(`${w}.color2`, m.color2);
+        if (m.kind === 'pad' && m.color2 !== undefined) out.color2 = hex(`${w}.color2`, m.color2);
+        if (m.kind === 'text') {
+          if (typeof m.text !== 'string' || !m.text.length || m.text.length > 40) throw new Error(`${w}.text must be 1..40 characters, like "BAY 04"`);
+          out.text = m.text; out.h = m.h === undefined ? 0.6 : num(`${w}.h (m, letter height)`, m.h, 0.02, 50);
+          out.rotate = m.rotate === undefined ? 0 : num(`${w}.rotate (deg)`, m.rotate, -360, 360);
+          if (m.w === undefined) out.w = +(out.h * 0.14).toFixed(4);
+        }
         return out;
       });
     }
   }
   return p;
+}
+
+/**
+ * X3: hangar walls: true = back and side walls, or {sides:["back"|"left"|"right"|"front"], distance m (0 = fitted),
+ * height m (0 = fitted), color, fixtures 0..8 per wall}. back = the -z side of the model. @param {unknown} v
+ */
+function resolveWalls(v) {
+  const o = v === true ? {} : isObj(v) ? /** @type {Record<string, any>} */ (v) : null;
+  if (!o) throw new Error('set.walls must be true or {sides:["back","left","right"], distance, height, color, fixtures} (or false)');
+  known('set.walls', o, WALL_FIELDS);
+  const sides = o.sides === undefined ? ['back', 'left', 'right'] : o.sides;
+  if (!Array.isArray(sides) || !sides.length || sides.some((x) => !WALL_SIDES.includes(x))) throw new Error(`set.walls.sides must list ${WALL_SIDES.join(', ')}`);
+  return { sides: [...new Set(sides)], distance: o.distance === undefined ? 0 : num('set.walls.distance (m)', o.distance, 0, 2000), height: o.height === undefined ? 0 : num('set.walls.height (m)', o.height, 0, 500), color: o.color === undefined ? '#24272b' : hex('set.walls.color', o.color), fixtures: o.fixtures === undefined ? 3 : num('set.walls.fixtures', o.fixtures, 0, 8) };
 }
 
 /** Direction toward azimuth / elevation (deg) as a unit [x, y, z]. @param {number} az @param {number} el */
@@ -163,6 +196,9 @@ export function resolveLights(input) {
       cone: o.cone === undefined ? 40 : num(`${w}.cone (deg)`, o.cone, 1, 179),
       shadow: o.shadow === undefined ? false : !!o.shadow,
       softness: o.softness === undefined ? 3 : num(`${w}.softness`, o.softness, 0, 20),
+      // X3: bulb = a small glowing bulb at a point / spot light (nothing visible otherwise); peak:false = no cap on the
+      // hot spot of a light very close to a surface (the cap keeps it under the bloom threshold: no glow blob)
+      ...(o.bulb ? { bulb: true } : {}), ...(o.peak === false ? { peak: false } : {}),
     };
   });
 }

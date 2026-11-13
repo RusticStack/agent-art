@@ -59,8 +59,10 @@ export function resolvePresentation(input: unknown): {
 /** @typedef {'hangar_floor' | 'studio' | 'pad' | 'void'} SetKind */
 /**
  * @typedef {object} Marking A painted floor marking (metres, floor plane x / z, centred on the model's footprint).
- * @property {'line' | 'box' | 'ring' | 'stripe'} kind line = a straight stripe from..to; box = a rectangle outline
- *   (at, size [w, d]); ring = a circle outline (at, r); stripe = hazard stripes inside a box (at, size, color2).
+ * @property {'line' | 'box' | 'ring' | 'stripe' | 'pad' | 'hazard' | 'text'} kind line = a straight stripe from..to; box = a
+ *   rectangle outline (at, size [w, d]); ring = a circle outline (at, r); stripe / hazard = hazard stripes inside a box
+ *   (at, size, color2); pad = a filled rectangle (size) or disc (r); text = painted letters (text, h, rotate).
+ * @property {string} [text] @property {number} [h] @property {number} [rotate]
  * @property {number[]} [from] @property {number[]} [to] @property {number[]} [at] @property {number[]} [size]
  * @property {number} [r] @property {number} [w] Line width (m). @property {string} [color] @property {string} [color2]
  */
@@ -76,6 +78,8 @@ export function resolvePresentation(input: unknown): {
  * @property {boolean} shadow The floor takes the model's shadow (false = no floor shadow).
  * @property {number} contact Contact darkening under the model 0..1 (a soft dark pool, the ground AO).
  * @property {Marking[]} markings Painted markings ([] = none; null in the input = the kind's defaults).
+ * @property {number} [seams] Seam contrast 0..1 (hangar_floor, pad; 1 = the seam colour, 0 = no seams).
+ * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number }} [walls] Hangar walls.
  */
 /**
  * @typedef {object} LightParams One extra light of a light rig.
@@ -91,6 +95,8 @@ export function resolvePresentation(input: unknown): {
  * @property {number} cone Spot cone (deg, full angle).
  * @property {boolean} shadow Casts soft shadows (at most two lights do).
  * @property {number} softness Shadow softness (PCF radius, texels).
+ * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
+ * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
  */
 export const SET_KINDS: readonly SetKind[];
 export namespace SET_PRESETS {
@@ -180,10 +186,14 @@ export type SetKind = "hangar_floor" | "studio" | "pad" | "void";
  */
 export type Marking = {
     /**
-     * line = a straight stripe from..to; box = a rectangle outline
-     * (at, size [w, d]); ring = a circle outline (at, r); stripe = hazard stripes inside a box (at, size, color2).
+     * line = a straight stripe from..to; box = a
+     * rectangle outline (at, size [w, d]); ring = a circle outline (at, r); stripe / hazard = hazard stripes inside a box
+     * (at, size, color2); pad = a filled rectangle (size) or disc (r); text = painted letters (text, h, rotate).
      */
-    kind: "line" | "box" | "ring" | "stripe";
+    kind: "line" | "box" | "ring" | "stripe" | "pad" | "hazard" | "text";
+    text?: string | undefined;
+    h?: number | undefined;
+    rotate?: number | undefined;
     from?: number[] | undefined;
     to?: number[] | undefined;
     at?: number[] | undefined;
@@ -234,6 +244,20 @@ export type SetParams = {
      * Painted markings ([] = none; null in the input = the kind's defaults).
      */
     markings: Marking[];
+    /**
+     * Seam contrast 0..1 (hangar_floor, pad; 1 = the seam colour, 0 = no seams).
+     */
+    seams?: number | undefined;
+    /**
+     * Hangar walls.
+     */
+    walls?: {
+        sides: string[];
+        distance: number;
+        height: number;
+        color: string;
+        fixtures: number;
+    } | undefined;
 };
 /**
  * One extra light of a light rig.
@@ -275,4 +299,12 @@ export type LightParams = {
      * Shadow softness (PCF radius, texels).
      */
     softness: number;
+    /**
+     * Draw a small glowing bulb at a point / spot light.
+     */
+    bulb?: boolean | undefined;
+    /**
+     * false = no cap on the hot spot of a light very close to a surface.
+     */
+    peak?: boolean | undefined;
 };

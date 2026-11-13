@@ -3,7 +3,7 @@
  * @property {Group} group Everything the set adds (userData.helper = true: not the model, not in its bounds).
  * @property {import('./stagepresets.js').SetParams} params
  * @property {(visible: boolean) => void} show Hide for orthographic shots (the set is a perspective backdrop).
- * @property {() => { kind: string, radius: number, markings: number, floor_y: number }} info
+ * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number }} info
  * @property {() => void} dispose
  */
 /**
@@ -19,7 +19,8 @@ export function createSet(spec: string | Record<string, any> | import("./stagepr
  * @typedef {object} LightRig
  * @property {Group} group @property {import('three').Light[]} lights
  * @property {import('./stagepresets.js').LightParams[]} params
- * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects.
+ * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects (and cap hot spots).
+ * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number }} info
  * @property {() => void} dispose
  */
 /**
@@ -57,6 +58,8 @@ export function stagePresentation(block: Record<string, any>, opts: {
     camera?: import("three").Camera;
     tier?: import("./envpresets.js").EnvTier;
 }): Presentation;
+/** X3: the brightest a rig point / spot light may make its nearest surface (irradiance at decay 2, under the looks' bloom threshold). */
+export const PEAK: 3;
 export type PresentationSet = {
     /**
      * Everything the set adds (userData.helper = true: not the model, not in its bounds).
@@ -72,6 +75,7 @@ export type PresentationSet = {
         radius: number;
         markings: number;
         floor_y: number;
+        walls?: number;
     };
     dispose: () => void;
 };
@@ -80,9 +84,18 @@ export type LightRig = {
     lights: import("three").Light[];
     params: import("./stagepresets.js").LightParams[];
     /**
-     * Turn shadow casting on for these objects.
+     * Turn shadow casting on for these objects (and cap hot spots).
      */
     castFrom: (casters?: import("three").Object3D[]) => void;
+    info: () => {
+        capped: {
+            name: string;
+            from: number;
+            to: number;
+            near: number;
+        }[];
+        bulbs: number;
+    };
     dispose: () => void;
 };
 export type Presentation = {
