@@ -8,6 +8,7 @@ import { groundlessBounds } from './model/mesh.js';
 import { sheetCamera } from './model/dsheet.js';
 import { formOpsFor, loadImage as loadPhoto, resolveFit } from './formops.js';
 import { previewViewOpts } from './preview3/options.js';
+import { fitFrame, letterboxPNG } from './preview3/fitframe.js';
 import { provideModelDefs, provideModelBuild } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
 import { withLocks } from './figurehands.js';
@@ -1291,7 +1292,10 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a00, source) {
-    const a0 = fitViews(this, a00); // X2: a view {fit:"<form camera id>"} = that fitted camera, at its image size (INT5: the wrapper resolves them first, in metres; this catches direct calls)
+    // Y3: a fitted view asked at another aspect is rendered at its own shape, then centred between bars (fit_box)
+    const { fit_box: box, ...a0 } = fitViews(this, a00), boxDone = (r) => (r && r.image ? { ...r, ...letterboxPNG(r.image, box) } : r);
+    const boxed = (r) => (!box ? r : r && typeof r.then === 'function' ? r.then(boxDone) : boxDone(r));
+    // X2: a view {fit:"<form camera id>"} = that fitted camera, at its image size (INT5: the wrapper resolves them first, in metres; this catches direct calls)
     if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
     const stored = getModel(this, a0.name);
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
@@ -1299,9 +1303,9 @@ export const MODEL_OPS = {
     const { def, a, note: shown } = restShown(withFxTime(freshDef(this, stored, source), a1.fx_time), a1);   // X6: hide / only at rest (turntable too)
     const pu = presentationUse(a0, stored), pres = { ...(pu.note ? { presentation: pu.note } : {}), ...(shown ? { shown } : {}) };   // X3: which stored keys were used
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
-    if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r, ...pres }));
-    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}), ...pres }; }   // env (E6) on the software preview: its nearest mood, with a note
-    return { model: def.name, ...previewImage(this, def, a), renderer: 'software', ...(shown ? { shown } : {}) };
+    if (previewRenderer(def, a) === 'three') return boxed(threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r, ...pres })));
+    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return boxed({ model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}), ...pres }); }   // env (E6) on the software preview: its nearest mood, with a note
+    return boxed({ model: def.name, ...previewImage(this, def, a), renderer: 'software', ...(shown ? { shown } : {}) });
   },
   /**
    * Materials v2 editor: material {name} lists presets, model materials and the textures in use;
@@ -2091,5 +2095,11 @@ function fitViews(engine, a) {
   if (a.view && typeof a.view === 'object') out = { ...out, view: one(a.view) };
   if (Array.isArray(a.views)) out = { ...out, views: a.views.map(one) };
   if (size && out.size === undefined && out.width === undefined && out.height === undefined) out = { ...out, size };
+  // Y3: one fitted view at a requested size keeps the reference's shape and framing: size:n = the longer side n px;
+  // another aspect = the same frame centred between bars (fit_box, applied to the finished image)
+  else if (size && !(Array.isArray(out.views) && out.views.length > 1) && typeof out.views !== 'string') {
+    const f = fitFrame(size, out);
+    if (f) { const { width: _w, height: _h, ...rest } = out; out = { ...rest, size: f.size, ...(f.box ? { fit_box: f.box } : {}) }; }
+  }
   return out;
 }

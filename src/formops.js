@@ -13,8 +13,9 @@ import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { resolveDrawnRidge, resolveDrag, resolveSkinDrawings } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
-import { normTrace, tonesFromRef } from './model/formtrace.js';
-import { visibility, visibilityLine } from './model/formvisible.js';
+import { normTrace } from './model/formtrace.js';
+import { traceList, traceRemove, retone } from './model/tracestore.js';
+import { visibility, visibilityLine, partMasses } from './model/formvisible.js';
 import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
@@ -167,36 +168,60 @@ function sidePath(def, id) {
 }
 
 // ---------- X8: trace ----------
-/** form {trace:{cam, mass, polys, ridges?, tone_from?:"ref"}}: the drawing and a snapshot of the fitted camera onto the mass. */
-function storeTrace(engine, form, cams, t, extra) {
-  if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('trace must be {cam:"<camera id>", mass:"<mass id>", polys:[{id?, pts:[[u,v], ..], tone?}], ridges?:[[[u,v], ..]], tone_from?:"ref"}');
-  const name = t.cam ?? Object.keys(cams)[0], c = cams[name];
+/**
+ * form {trace:{cam, mass, polys, ridges?, tone_from?:"ref", light?, snap_px?}}: the drawing and a snapshot of the fitted
+ * camera onto the mass. Y3: {remove} drops stored traces, {retone} re-tones every traced mass of a camera under one light.
+ */
+function storeTrace(engine, form, cams, t, extra, def) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('trace must be {cam:"<camera id>", mass:"<mass id>", polys:[{id?, pts:[[u,v], ..], tone?}], ridges?:[[[u,v], ..]], tone_from?:"ref"} (or {list:true}, {remove:"<mass>"|"<mass>.<facet>"|"all"}, {retone:true|{cam, light}})');
+  const out = {};
+  if (t.remove !== undefined) out.removed = traceRemove(form, t.remove, massIdOf);
+  const drawing = t.polys !== undefined || t.ridges !== undefined || t.mass !== undefined;
+  const rt = t.retone === undefined || t.retone === false ? null : t.retone === true ? {} : t.retone;
+  if (!drawing && !rt) { if (!out.removed) throw new Error('trace needs mass + polys / ridges (a drawing), or list:true, remove, or retone'); return out; }
+  const name = (rt && rt.cam) ?? t.cam ?? Object.keys(cams)[0], c = cams[name];
   if (!c) throw new Error(`trace.cam must be one of form.cameras (${Object.keys(cams).join(', ') || 'none: add cameras:{ref:{image, fit:{..}}} first'})`);
-  const M = (form.masses || []).find((m) => massIdOf(m.id) === massIdOf(String(t.mass ?? '')));
-  if (!M) throw new Error(`trace.mass must name a mass of the form (masses: ${(form.masses || []).map((m) => m.id).slice(0, 12).join(', ')})`);
   const s = c.spec;
-  const camera = { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: (s.up ?? c.cam.yc).map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size };
-  M.trace = normTrace({ camera, polys: t.polys ?? [], ridges: t.ridges ?? [] }, 'trace');
-  let tones = null;
-  if (t.tone_from !== undefined) {
-    if (t.tone_from !== 'ref') throw new Error('trace.tone_from must be "ref" (each traced facet takes its light-to-dark step from the reference image)');
-    if (!s.image) throw new Error(`trace.tone_from:"ref": camera "${name}" has no image`);
+  let M = null;
+  if (drawing) {
+    M = (form.masses || []).find((m) => massIdOf(m.id) === massIdOf(String(t.mass ?? '')));
+    if (!M) {
+      // Y3 (2e): a blueprint part or a placed model is not a form mass: say the one call that makes it one
+      const part = partNamed(def, String(t.mass ?? ''));
+      if (part && part.model) throw new Error(`trace.mass "${t.mass}" is a placed model ("${part.model}"): trace on that model's own form (form {name:"${part.model}", trace:{..}} with a camera fitted there)`);
+      if (part) throw new Error(`trace.mass "${t.mass}" is a blueprint part, not a form mass. One call converts it and traces on it: form {name:"${def.name}", to_form:{part:"${part.key}", as:"${massIdOf(part.key)}_f"}, trace:{cam:"${name}", mass:"${massIdOf(part.key)}_f", polys:[..]}} (the part's cuts are carried, the part is hidden)`);
+      throw new Error(`trace.mass must name a mass of the form (masses: ${(form.masses || []).map((m) => m.id).slice(0, 12).join(', ')})`);
+    }
+    const camera = { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: (s.up ?? c.cam.yc).map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size };
+    M.trace = normTrace({ camera, cam: name, polys: t.polys ?? [], ridges: t.ridges ?? [], ...(t.snap_px !== undefined ? { snap_px: t.snap_px } : {}) }, 'trace');
+    Object.assign(out, { mass: M.id, cam: name });
+    if (t.tone_from !== undefined && t.tone_from !== 'ref') throw new Error('trace.tone_from must be "ref" (each traced facet takes its light-to-dark step from the reference image)');
+    if (t.tone_from === 'ref') for (const tp of M.trace.polys) if (tp.tone === undefined) tp.auto = true;
+  }
+  if ((drawing && t.tone_from === 'ref') || rt) {
+    if (!s.image) throw new Error(`trace ${rt ? 'retone' : 'tone_from:"ref"'}: camera "${name}" has no image`);
     const img = loadImage(engine, s.image);
     const b = buildForm(form, { allowEmpty: true, extraPoints: extra, edits: (F) => (form.edits || []).forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
-    const m = b.masses.find((x) => x.id === massIdOf(M.id));
-    const facets = M.trace.polys.map((tp, i) => {
-      const fid = `${m.id}.${tp.id ?? `t${i}`}`, L = m.polys.filter((q) => q.id === fid || q.of === fid);
-      if (!L.length) return { px: tp.pts, n: null };
-      let n = [0, 0, 0], cc = [0, 0, 0], k = 0;
-      for (const p of L) { const Q = p.ids.map((id) => b.P.get(id)); n = add(n, newell(Q)); for (const q of Q) { cc = add(cc, q); k++; } }
-      n = unit(n); if (dot(n, sub(c.cam.pos, mul(cc, 1 / k))) < 0) n = mul(n, -1);
-      return { px: tp.pts, n };
-    });
-    const r = tonesFromRef(img, facets);
-    M.trace.polys.forEach((tp, i) => { if (tp.tone === undefined && r.tones[i] !== null && r.tones[i] !== undefined) tp.tone = r.tones[i]; });
-    tones = { key_dir: r.key_dir, steps: r.tones, note: 'steps are the target\'s facet values over the shading of an estimated key light from key_dir (bounded -0.45..0.45): light the preview from there' };
+    // one light per reference: every mass traced through this camera (an older stored trace has no camera name: same pose)
+    const pose = c.cam.pos.map(r4).join(','), same = (X) => (X.trace.cam !== undefined ? X.trace.cam === name : (X.trace.camera.pos || []).map(r4).join(',') === pose);
+    const light = (rt && rt.light) ?? t.light;
+    const r = retone(form, b, name, c.cam.pos, img, { light, all: !!(rt && rt.all), same, idOf: massIdOf });
+    if (rt) { if (!r) throw new Error(`trace retone: no traced facet through camera "${name}" (form {name, trace:{list:true}} lists the stored traces)`); out.retoned = { cam: name, light_dir: r.light_dir, light_from: r.light_from, masses: r.masses, facets: r.facets, note: 'every traced mass of this camera now takes its steps under this one light: aim the key light of the preview from light_dir' }; }
+    else if (r) out.tone_from_ref = { light_dir: r.light_dir, key_dir: r.light_dir, light_from: r.light_from, masses: r.masses, steps: r.steps[M.id] ?? [], note: 'steps are the target\'s facet values over the shading of one key light (light_dir, toward the light) fitted over every mass traced through this camera (bounded -0.45..0.45): light the preview from there; trace:{retone:{light:[x,y,z]}} re-tones them all under your own light' };
+    else out.tone_from_ref = { steps: M.trace.polys.map(() => null) };
   }
-  return { mass: M.id, cam: name, ...(tones ? { tone_from_ref: tones } : {}) };
+  return out;
+}
+/** Y3: a top-level part of a model by id, name or blueprint path id. -> {key, model?} | null */
+function partNamed(def, key) {
+  if (!def || !key) return null;
+  for (const p of def.parts || []) {
+    if (!p) continue;
+    const ids = [p.id, p.name, typeof p.id === 'string' && p.id.startsWith('bp:') ? p.id.slice(3) : undefined].filter((x) => typeof x === 'string');
+    if (ids.some((x) => x === key || x.toLowerCase() === key.toLowerCase())) return { key: typeof p.id === 'string' && p.id.startsWith('bp:') ? p.id.slice(3) : ids[0], ...(p.type === 'model' ? { model: p.model } : {}) };
+  }
+  const bpath = Object.values(def.blueprint?.views || {}).flatMap((v) => (v && v.paths) || []).find((p) => p && typeof p.id === 'string' && p.id.toLowerCase() === key.toLowerCase());
+  return bpath ? { key: bpath.id } : null;
 }
 
 // ---------- to_form ----------
@@ -438,6 +463,15 @@ function findFace(form, fid) {
       if (id === fid) return { M, i };
     }
   }
+  // Y3: the same id in another case (face ids keep the case they were written in)
+  if (typeof fid === 'string') for (const M of form.masses || []) {
+    const mid = massIdOf(M.id);
+    let auto = 0;
+    for (let i = 0; i < (M.faces || []).length; i++) {
+      const f = M.faces[i], id = f && !Array.isArray(f) && f.id !== undefined ? f.id : `${mid}.f${auto++}`;
+      if (typeof id === 'string' && id.toLowerCase() === fid.toLowerCase()) return { M, i };
+    }
+  }
   const mid = String(fid).split('.')[0], M = (form.masses || []).find((x) => massIdOf(x.id) === massIdOf(mid));
   return M ? { M, gen: true } : null;
 }
@@ -494,7 +528,7 @@ export function patchForm(form, pt) {
     if (f.id === undefined) f.id = fid;
     for (const [k, x] of Object.entries(v)) { if (x === null) delete f[k]; else f[k] = x; }
     M.faces[hit.i] = f;
-    note('faces', `${fid}: ${Object.keys(v).join(', ')}`);
+    note('faces', `${f.id}: ${Object.keys(v).join(', ')}`);   // Y3: the id as stored (the patch may name it in another case)
   }
   return Object.fromEntries(Object.entries(ch).map(([k, L]) => [k, L.length > 12 ? [...L.slice(0, 12), `.. ${L.length - 12} more`] : L]));
 }
@@ -616,6 +650,11 @@ export function formOpsFor(api) {
         return { model: a.name, parts: L.map((c) => `${c.id}${c.cuts ? ` (${c.cuts} cut${c.cuts > 1 ? 's' : ''})` : ''}`), count: L.length, next: `form {name:"${a.name}", to_form:{part:"${L[0]?.id ?? '<id>'}", facets:160, as:"<mass id>"}} turns one into a form mass (cuts aimed at it are carried)` };
       }
       let form = clone(def?.blueprint?.form ?? null);
+      // Y3: form {name, trace:{list:true}} = the stored traces, short (nothing is built or stored)
+      if (a.trace && a.trace.list) {
+        const L = form ? traceList(form) : [];
+        return { model: a.name, traces: L, ...(form && form.trace_light ? { light: form.trace_light } : {}), next: L.length ? `trace:{remove:"${L[0].id}"} drops a whole trace, {remove:"${L[0].polys[0] ?? `${L[0].id}.<facet>`}"} one polygon, {remove:"all"} every one; trace:{retone:true} re-tones them under one light` : 'no stored trace: form {name, trace:{cam, mass, polys:[{id, pts}]}} draws one' };
+      }
       // X10: the masses as they were, to list only what this call changed (reply:"full" lists all)
       const sig0 = form && a.form === undefined && !wantsFull(a) ? oldSignatures(form) : null;
       if (a.form !== undefined) form = clone(a.form);
@@ -682,7 +721,7 @@ export function formOpsFor(api) {
       const picks = solvePicks(this, form, cams);
       for (const c of Object.values(cams)) if (c.fit && c.fit.points) for (const [k, v] of Object.entries(c.fit.points)) if (!P0.has(k)) picks.solved.set(k, v);   // X5: cue-lifted mirror pairs are points
       // X8: facets traced on the reference through a fitted camera (stored on the mass, applied on every build)
-      const traceIn = a.trace ? storeTrace(this, form, cams, a.trace, picks.solved) : null;
+      const traceIn = a.trace ? storeTrace(this, form, cams, a.trace, picks.solved, def) : null;
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
@@ -722,7 +761,9 @@ export function formOpsFor(api) {
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles, ...(drawnIds.length ? { drawn: drawnIds } : {}),
         ...(converted ? { to_form: converted } : {}),
-        ...(traceIn ? { trace: { ...traceIn, ...(built.masses.find((m) => m.id === massIdOf(traceIn.mass))?.traced ?? {}) } } : {}),
+        ...(traceIn && traceIn.mass ? { trace: { mass: traceIn.mass, cam: traceIn.cam, ...(traceIn.tone_from_ref ? { tone_from_ref: traceIn.tone_from_ref } : {}), ...(built.masses.find((m) => m.id === massIdOf(traceIn.mass))?.traced ?? {}) } } : {}),
+        ...(traceIn && traceIn.removed ? { trace_removed: traceIn.removed } : {}),
+        ...(traceIn && traceIn.retoned ? { trace_retoned: traceIn.retoned } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
         ...(reclass ? { class: `${def.class ?? 'none'} -> ${fitClass} (the form is ${r4(formBig)} m across; update {name, class} sets another)` } : {}),
@@ -730,7 +771,7 @@ export function formOpsFor(api) {
         ...(built.point_warnings ? { point_warnings: built.point_warnings.slice(0, 6) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
         ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
-        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), ...(c.fit.points ? { points: c.fit.points } : {}), ...(c.fit.assumed ? { assumed: c.fit.assumed } : {}), camera: c.fit.camera } : {}) }])) } : {}),
+        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.check_px ? { check_px: c.fit.check_px } : {}), ...(c.fit.fov_range_deg ? { fov_range_deg: c.fit.fov_range_deg } : {}), ...(c.fit.solved ? { solved: c.fit.solved } : {}), ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), ...(c.fit.points ? { points: c.fit.points } : {}), ...(c.fit.assumed ? { assumed: c.fit.assumed } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
       // overlay over a camera's image
@@ -761,7 +802,12 @@ export function formOpsFor(api) {
       if (a.visible) {
         const vv = a.visible === true ? {} : a.visible, name = vv.cam ?? Object.keys(cams)[0], c = cams[name];
         if (!c) throw new Error(`visible needs cam: one of form.cameras (${Object.keys(cams).join(', ') || 'none'})`);
-        reply.visible = visibility(built, c.cam, name, { size: vv.size, seeThrough });
+        // Y3 (2e): the model's other parts (blueprint parts, placed models) are rows too, and cover the masses
+        let extra = [];
+        const dv = modelDefs(this).get(a.name);
+        if (dv && (dv.parts || []).some((p) => p && !p.hidden && p.type !== 'form')) { try { const bb = build(this, dv); extra = partMasses(bb.mesh, dv.parts, unitsPerMetre(dv), bb.shift || [0, 0, 0]); } catch (err) { reply.visible_note = `the model's parts could not be built for the check (${err.message}); form masses only`; } }
+        reply.visible = visibility(built, c.cam, name, { size: vv.size, seeThrough: (m) => (m.partTris ? !!m.see : seeThrough(m)), extra });
+        if (!reply.visible.masses.length) reply.visible.note = 'nothing to check: the model has no visible form mass, blueprint part or placed model';
       } else if (a.overlay && reply.overlay) {
         const name = (a.overlay === true ? {} : a.overlay).cam ?? Object.keys(cams)[0];
         reply.occlusion = visibilityLine(visibility(built, cams[name].cam, name, { size: 240, seeThrough }));
@@ -770,8 +816,11 @@ export function formOpsFor(api) {
       // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next
       const thinIds = new Set(built.masses.filter((m) => !m.hidden && thinByDesign(m)).map((m) => m.id));
       const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass) && !(thinIds.has(m.mass) && m.fix.every((x) => /^close the open edges/.test(x))));
-      compactFormReply(reply, a, built, sig0);
-      reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
+      const stale = compactFormReply(reply, a, built, sig0);
+      // Y3: a problem on a mass this call did not touch is a known issue (listed once, short), not the next step again
+      const badNow = bad.filter((m) => !stale.has(m.mass));
+      if (bad.length && !badNow.length) reply.next = `preview {name:"${a.name}"} to look (known issues on ${idList(bad.map((m) => m.mass), 4).join(', ')} are unchanged: see known_issues)`;
+      else reply.next = badNow.length ? `fix ${badNow[0].mass}: ${badNow[0].fix[0]}` : bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },
   };
@@ -786,17 +835,34 @@ function oldSignatures(form) {
  * identical warnings are grouped once with the ids. reply:"full" keeps every mass.
  */
 function compactFormReply(reply, a, built, sig0) {
-  const reps = reply.masses || [];
-  if (wantsFull(a) || (!sig0 && reps.length <= 24)) return;
+  const reps = reply.masses || [], stale = new Set();
+  if (wantsFull(a)) return stale;
+  if (!sig0 && reps.length <= 24) { shareWear(reply); return stale; }
   const sig1 = formSignatures(built), list = new Set();
   // a whole form of many masses sent again: the masses with a problem are listed, the rest summed
   if (sig0) for (const [id, h] of sig1) if (sig0.get(id) !== h) list.add(id);
-  const c = compactMasses(reps, list, sig0 ? 'count' : 'group');
+  // Y3: masses with a geometry problem that this call left as they were: one short line each instead of the whole report
+  const known = [];
+  if (sig0) for (const r of reps) if (!list.has(r.mass) && sig0.has(r.mass) && r.fix && !r.skin_warnings) { stale.add(r.mass); known.push(`${r.mass}: ${r.fix[0]}`); }
+  const c = compactMasses(reps.filter((r) => !stale.has(r.mass)), list, sig0 ? 'count' : 'group');
+  if (known.length) reply.known_issues = { unchanged_by_this_call: known.length > 6 ? [...known.slice(0, 6), `+${known.length - 6} more`] : known, note: 'reply:"full" lists these masses in full' };
   if (c.masses_rest && !sig0) c.masses_rest.note = 'built without a problem; reply:"full" lists every mass';
   reply.masses = c.masses;
   if (c.masses_rest) reply.masses_rest = c.masses_rest;
   if (c.warnings_shared) reply.warnings_shared = c.warnings_shared;
   if (sig0) { const gone = [...sig0.keys()].filter((id) => !sig1.has(id)); if (gone.length) reply.masses_removed = idList(gone); }
+  shareWear(reply);
+  return stale;
+}
+/** Y3: the same wear_drawn line on 3+ listed masses (use-copies) is said once with the ids. */
+function shareWear(reply) {
+  const by = new Map();
+  for (const r of reply.masses || []) if (typeof r.wear_drawn === 'string') { if (!by.has(r.wear_drawn)) by.set(r.wear_drawn, []); by.get(r.wear_drawn).push(r.mass); }
+  const shared = [...by].filter(([, ids]) => ids.length >= 3);
+  if (!shared.length) return;
+  const S = new Set(shared.map(([w]) => w));
+  reply.masses = reply.masses.map((r) => { if (!S.has(r.wear_drawn)) return r; const { wear_drawn, ...rest } = r; return rest; });
+  reply.wear_drawn_shared = shared.map(([w, ids]) => ({ wear_drawn: w, masses: idList(ids) }));
 }
 /** X5 item 1: the wear the full build really drew on each mass (faces per key, tile size) and what it could not draw. */
 function wearReply(reports) {
