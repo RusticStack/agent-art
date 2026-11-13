@@ -70,6 +70,6 @@ Rubber with the looks' own lights only, after: dusk face 11.5, chamfer 13.3, top
 - Full suite (every test file but test/limits.test.js, concurrency 2; log C:\dev-overflow\claude-tmp\x7\suite.log):
   1462 tests, 1461 pass, 0 fail, 1 skipped (the optional AGENT_ART_THREE loader test). The first run failed
   w3d-volume (rubber rough must stay over 0.8): rubber set to 0.82, suite re-run.
-- test/x7-leftovers.test.js: 11 tests. Limits golden by name: pass. quality / tokens / llms: 17 pass. vitest 992 / 992.
+- test/x7-leftovers.test.js: 9 tests. Limits golden by name: pass. quality / tokens / llms: 17 pass. vitest 992 / 992.
 - build:ui, check:ui, check:build pass; preview bundle 813.0 / 972.8 kB raw (812.8 before). Tool-list cap unchanged
   (size <= 47131; no tool description or schema changed). llms-full.txt regenerated (npm run docs:llms).
