@@ -164,3 +164,91 @@ test('item 1 smoke: a grey slab with sans text, a stencil word, a badge row, sta
     assert.ok(bright > 2000, `${bright} bright lettering pixels`);
   });
 });
+
+// ---- item 2: set fixtures and markings -----------------------------------------------------------------------------
+import { resolveSet } from '../src/preview3/stagepresets.js';
+import { expandText } from '../src/preview3/stage.js';
+
+test('item 2: wall fixtures resolve with kind defaults and say the fix; markings take cut, dash, stepped cells, poly and marks; cloth ground', () => {
+  const p = resolveSet({ kind: 'hangar_floor', insets: 0.6, bolts: 3, walls: { sides: ['back', 'left'], panel: 1.5, fixtures: [{ kind: 'console', wall: 'back', at: [-1, 0] }, { kind: 'light_strip', wall: 'left', at: 0.5 }, { kind: 'pillar', wall: 'back', at: [2, 0] }] } });
+  assert.equal(p.walls.fixtures.length, 3);
+  assert.deepEqual(p.walls.fixtures[0].size, [1.4, 1.1, 0.7]);
+  assert.deepEqual(p.walls.fixtures[1].at, [0.5, 2.6], 'a light strip defaults to 2.6 m up');
+  assert.equal(p.walls.panel, 1.5); assert.equal(p.insets, 0.6); assert.equal(p.bolts, 3);
+  assert.throws(() => resolveSet({ walls: { sides: ['back'], fixtures: [{ kind: 'console', wall: 'front' }] } }), /wall must be one of the walls' sides \(back\)/);
+  assert.throws(() => resolveSet({ walls: { fixtures: [{ kind: 'lamp' }] } }), /kind must be one of console, pillar, pipe_run, light_strip, panel, vent, door, crate/);
+  assert.equal(resolveSet({ walls: { fixtures: 2 } }).walls.fixtures, 2, 'the old count still works');
+  // markings
+  const m = resolveSet({ markings: [{ kind: 'box', at: [0, 0], size: [4, 3], w: 0.15, cut: 0.6, dash: 0.5, gap: 0.3 }, { kind: 'pad', at: [0, 0], size: [2, 2], cut: 0.4, style: 'stepped', cell: 0.1 }] }).markings;
+  assert.equal(m[0].cut, 0.6); assert.equal(m[0].dash, 0.5); assert.equal(m[1].cell, 0.1);
+  assert.throws(() => resolveSet({ markings: [{ kind: 'line', from: [0, 0], to: [1, 0], style: 'stepped' }] }), /needs cell/);
+  // marks (badge, sans text) become poly markings in x / z (v up = -z); sans text markings too
+  const ex = expandText(resolveSet({ markings: [{ kind: 'marks', marks: [{ badge: 'chamfer', at: [1, 2], size: [2, 0.8], text: 'BAY 4', fill: '#2a4060', border: { w: 0.08, hazard: true } }] }, { kind: 'text', text: 'PAD A', at: [0, 3], h: 0.5, font: 'sans' }] }));
+  assert.ok(ex.markings.every((x) => x.kind === 'poly'), ex.markings.map((x) => x.kind).join());
+  assert.equal(ex.markings.filter((x) => x.color2).length, 1, 'the hazard border keeps its stripes');
+  const zs = ex.markings[0].loops.flat().map((q) => q[1]);
+  assert.ok(Math.abs(Math.min(...zs) + 2.4) < 1e-6 && Math.abs(Math.max(...zs) + 1.6) < 1e-6, `badge at v 2 -> z -2: ${Math.min(...zs)}..${Math.max(...zs)}`);
+  assert.ok(resolveSet(ex), 'the expanded set resolves again (the page re-checks it)');
+  // cloth ground: a faceted sheet mesh built for the page
+  const c = expandText(resolveSet({ kind: 'hangar_floor', cloth: { size: [3, 2], facet: 0.2, fold: 0.03, seed: 4 } }));
+  assert.ok(c.cloth.mesh.idx.length / 3 > 200, `${c.cloth.mesh.idx.length / 3} cloth facets`);
+  const ys = c.cloth.mesh.pos.filter((_, i) => i % 3 === 1);
+  assert.ok(Math.max(...ys) > 0.005 && Math.min(...ys) >= 0, 'folds rise off the floor');
+  assert.equal(expandText(resolveSet({ cloth: true })).cloth.mesh.unit, true, 'no size: a unit sheet fitted on the page');
+});
+
+import { camOf } from '../src/model/formcam.js';
+const L3 = (img, x, y) => { let s = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += lum(img.data, ((Math.round(y) + dy) * img.width + Math.round(x) + dx) * 4); return s / 9; };
+const FIX = [
+  { kind: 'console', wall: 'back', at: [-2.2, 0] }, { kind: 'pillar', wall: 'back', at: [-3.4, 0] }, { kind: 'pipe_run', wall: 'back', at: [0, 3.1], size: [6, 0.5, 0.3] },
+  { kind: 'light_strip', wall: 'back', at: [0, 2.4], size: [2, 0.12, 0.1], intensity: 1.5 }, { kind: 'panel', wall: 'back', at: [1.6, 0.4] }, { kind: 'vent', wall: 'back', at: [3.2, 1] },
+  { kind: 'door', wall: 'left', at: [0, 0] }, { kind: 'crate', wall: 'left', at: [2, 0] },
+];
+const SETX = (fixtures, extra = {}) => ({ kind: 'hangar_floor', insets: 0.7, bolts: 2, walls: { sides: ['back', 'left'], distance: 4, height: 4.5, panel: 1.5, fixtures }, ...extra });
+
+test('item 2: wall fixtures render on the walls, a light strip lights the wall round it, the model framing does not change (three.js)', { skip: skipB || false, timeout: 400_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_form', { name: 'bx', form: { mirror: false, masses: [{ id: 'b', box: { at: [0, 0.4, 0], size: [1, 0.8, 0.8] }, material: { color: '#8c9096' } }] } });
+    const cam = { pos: [0, 1.7, 3.5], look: [0, 1.6, -4], fov: 60 }, size = [640, 400], C = camOf({ ...cam, size });
+    const shot = async (set) => { const r = await e.run('model_preview', { name: 'bx', renderer: 'three', look: 'bay', set, views: [cam], size }); return { r, img: decodePNG(Buffer.from(r.image)) }; };
+    const a = await shot(SETX(FIX)), b = await shot(SETX(FIX.filter((f) => f.kind !== 'light_strip')));
+    assert.match(a.r.set, /8 wall fixtures/);
+    if (EV) fs.writeFileSync(path.join(EV, 'item2-fixtures.png'), Buffer.from(a.r.image));
+    // the wall just under and beside the strip is brighter with the strip than without it
+    const at = (img, q) => { const [x, y] = C.project(q); return L3(img, x, y); };
+    const near = [[0, 2.0, -3.98], [1.3, 2.4, -3.98], [-1.3, 2.4, -3.98]];
+    for (const q of near) assert.ok(at(a.img, q) > at(b.img, q) + 8, `wall at ${q}: ${at(a.img, q).toFixed(1)} with the strip, ${at(b.img, q).toFixed(1)} without`);
+    // framing: the default views fit the model alone (same picture of the model with or without fixtures)
+    const v = { yaw: 30, pitch: 20 };
+    const f1 = decodePNG(Buffer.from((await e.run('model_preview', { name: 'bx', renderer: 'three', look: 'bay', set: SETX([]), views: [v], size: 256 })).image));
+    const f2 = decodePNG(Buffer.from((await e.run('model_preview', { name: 'bx', renderer: 'three', look: 'bay', set: SETX(FIX), views: [v], size: 256 })).image));
+    let diff = 0, n = 0;
+    for (let y = 96; y < 160; y++) for (let x = 96; x < 160; x++) { const i = (y * 256 + x) * 4; diff += Math.abs(lum(f1.data, i) - lum(f2.data, i)); n++; }
+    assert.ok(diff / n < 6, `model area changes by ${(diff / n).toFixed(2)} levels with fixtures`);
+  });
+});
+
+test('item 2: floor markings from above: chamfered dashed outline, a cut pad, stepped marks, a badge, sans text, a cloth ground (three.js)', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_form', { name: 'bx', form: { mirror: false, masses: [{ id: 'b', box: { at: [0, 0.2, 0], size: [0.4, 0.4, 0.4] }, material: { color: '#8c9096' } }] } });
+    const markings = [
+      { kind: 'box', at: [0, 0], size: [5, 4], w: 0.14, cut: 0.8, color: '#e0e0e0' },
+      { kind: 'line', from: [-2.5, 2.6], to: [2.5, 2.6], w: 0.14, dash: 0.4, gap: 0.4, color: '#e0b020' },
+      { kind: 'pad', at: [-1.5, -1.2], size: [1.2, 0.8], cut: 0.25, color: '#2a6040', color2: '#e0e0e0', w: 0.06 },
+      { kind: 'marks', marks: [{ badge: 'arrow', at: [1.4, 1.2], size: [1.4, 0.45], text: 'TAXI', fill: '#e0b020' }, { frame: [0.6, -1.7, 2.2, -0.7], w: 0.12, cut: 0.25, style: 'stepped', cell: 0.06, color: '#c04040' }] },
+      { kind: 'text', text: 'PAD 07', at: [0, -1.6], h: 0.4, font: 'sans', color: '#f0f0f0' },
+    ];
+    const cam = { pos: [0, 9, 0.001], look: [0, 0, 0], fov: 40 }, size = [640, 640], C = camOf({ ...cam, size });
+    const r = await e.run('model_preview', { name: 'bx', renderer: 'three', look: 'bay', set: { kind: 'hangar_floor', markings, cloth: { size: [1.4, 1.1], facet: 0.12, fold: 0.04, color: '#6a3a30' } }, views: [cam], size });
+    if (EV) fs.writeFileSync(path.join(EV, 'item2-markings-top.png'), Buffer.from(r.image));
+    assert.match(r.set, /cloth ground of \d+ facets/);
+    const img = decodePNG(Buffer.from(r.image)), at = (q) => { const [x, y] = C.project(q); return L3(img, x, y); }, floor = at([0.9, 0, 0.6]);
+    assert.ok(at([0, 0, 2]) > floor + 30, `outline edge painted: ${at([0, 0, 2]).toFixed(1)} vs floor ${floor.toFixed(1)}`);
+    assert.ok(at([2.5 - 0.02, 0, 2 - 0.02]) < floor + 12, `chamfered corner left bare: ${at([2.48, 0, 1.98]).toFixed(1)}`);
+    // the dashed line: painted and bare samples along it
+    const dl = [...Array(20)].map((_, i) => at([-2 + i * 0.2 + 0.1, 0, 2.6]));
+    assert.ok(dl.some((v) => v > floor + 30) && dl.some((v) => v < floor + 12), dl.map((v) => v.toFixed(0)).join(' '));
+  });
+});
