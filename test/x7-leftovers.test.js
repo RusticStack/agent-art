@@ -145,3 +145,26 @@ test('3: rails inside a trench on a side face stand on its floor and read bright
     if (EV) { fs.mkdirSync(EV, { recursive: true }); fs.writeFileSync(path.join(EV, 'item3-trench-rails-side.png'), encodePNG(img.width, img.height, img.data)); }
   });
 });
+
+// ---- 4. staged recesses read at viewing distance ------------------------------------------------------------------
+test('4: staged:true takes stage depths scaled to the part and a darker floor; the recess reads at viewing distance', async () => {
+  const shot = async (staged) => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_blueprint', { name: 'st', sheet: false, blueprint: { units: 'm', materials: { shell: { color: '#8a9096' } }, views: { side: { paths: [{ id: 'slab', pts: [[0.2, 0.1], [-0.2, 0.1], [-0.2, -0.1], [0.2, -0.1]], x: [-0.02, 0.02], material: 'shell', staged }] } } } });
+    const b = e.run('model_build_layers', { name: 'st' });
+    const cam = { pos: [0.9, 0.25, 0.3], look: [0, 0, 0], fov: 30 }, size = 240, C = camOf({ ...cam, size: [size, size] });
+    const img = decodePNG(Buffer.from((await e.run('model_preview', { name: 'st', renderer: 'software', views: [cam], size })).image));
+    const at = (q) => { const [x, y] = C.project(q); return L3(img, x, y); };
+    return { b, img, face: at([0.0201, 0.0, 0.185]), floor: at([0.006, 0, 0]) };
+  };
+  // the same two stages written by hand (no tone): the floor is parallel to the face and reads in its tone
+  const hand = await shot({ steps: [{ inset: 0.02, depth: 0.0072 }, { inset: 0.02, depth: 0.0072 }] });
+  const auto = await shot(true);
+  console.log(`X7 item 4: hand steps face ${hand.face.toFixed(1)} floor ${hand.floor.toFixed(1)}; staged:true face ${auto.face.toFixed(1)} floor ${auto.floor.toFixed(1)}`);
+  assert.ok(Math.abs(hand.face - hand.floor) < 8, `without a tone the floor reads as the face: ${hand.face.toFixed(1)} vs ${hand.floor.toFixed(1)}`);
+  assert.ok(auto.face - auto.floor > 20, `staged:true: the floor is darker than the face: ${auto.face.toFixed(1)} vs ${auto.floor.toFixed(1)}`);
+  if (EV) { fs.mkdirSync(EV, { recursive: true }); fs.writeFileSync(path.join(EV, 'item4-staged-default-software.png'), encodePNG(auto.img.width, auto.img.height, auto.img.data)); }
+  const e = new Engine({ home: tmp() });
+  let msg; try { msg = JSON.stringify(e.run('model_blueprint', { name: 'sb', sheet: false, blueprint: { units: 'm', views: { side: { paths: [{ id: 'slab', pts: [[0.2, 0.1], [-0.2, 0.1], [-0.2, -0.1], [0.2, -0.1]], x: [-0.02, 0.02], staged: { tone: 2 } }] } } } })); } catch (err) { msg = err.message; }
+  assert.match(msg, /tone\?:0\.\.1/);
+});

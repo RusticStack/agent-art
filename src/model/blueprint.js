@@ -372,6 +372,12 @@ function revolveOf(p, view, mats) {
   return part;
 }
 /** W3d: the colour a cut leaves on the walls and floor it opens: the cut part's own, darker when its material has cavity wear. */
+/** X7: a staged recess floor in the part's own material, its colour darkened by tone 0..1 (x 1 - 0.8 tone). */
+function darkFloor(q, mats, tone) {
+  const f = materialFields(q.material, mats), k = 1 - 0.8 * tone;
+  if (typeof f.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(f.color)) return f;
+  return { ...f, color: '#' + [1, 3, 5].map((i) => Math.round(parseInt(f.color.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('') };
+}
 function cutTone(q, mats) {
   const f = materialFields(q.material, mats);
   if (f.glass || f.material?.emissive) return {};
@@ -505,15 +511,16 @@ function stagedCutters(p, view, id, mats) {
   const M = MAP[view], base = p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, t = p.depth[1] - p.depth[0];
   const faces = [p.depth[1]];
   if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
-  const out = [], S = stageLoops(base, p.staged);
+  const out = [], S = stageLoops(base, p.staged, t);
   for (const [fi, f] of faces.entries()) {
     const s = fi === 0 && !p.mirror ? 1 : f >= 0 ? 1 : -1; // X2: the depth[1] face looks toward +depth whatever its sign
     S.forEach(({ loop, depth }, k) => {
       const through = depth >= t - 1e-9, dd = through ? t + 0.004 : depth;
       out.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: loop.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_stage${k}`, ...cutTone(p, mats) });
-      if (k === S.length - 1 && !through && p.staged.material) {
+      // X7: tone = the floor in a darker shade of the part's own colour (the stages read at viewing distance)
+      if (k === S.length - 1 && !through && (p.staged.material || p.staged.tone)) {
         const fl = insetLoop(loop, 0.0002);
-        if (fl) out.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_stage_floor${s > 0 ? '' : '_b'}`, ...materialFields(p.staged.material, mats), ...(p.group ? { parent: p.group } : {}) });
+        if (fl) out.push({ type: 'plate', plane: M.plane, grow: 'center', t: 0.0004, points: fl.map(M.pt), at: M.at(f - s * (dd - 0.0002)), tag: `${p.id}_floor`, id: `${id}_stage_floor${s > 0 ? '' : '_b'}`, ...(p.staged.material ? materialFields(p.staged.material, mats) : darkFloor(p, mats, p.staged.tone)), ...(p.group ? { parent: p.group } : {}) });
       }
     });
   }

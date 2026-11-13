@@ -452,17 +452,32 @@ export function normFrame(f, where, holes) {
   if (f.inner !== undefined && !(fin(f.inner) && f.inner > 0) && !(Array.isArray(f.inner) && f.inner.length === 2 && f.inner.every(fin) && f.inner[1] > f.inner[0])) throw new Error(`${where}: frame inner must be a thickness t (centred) or [d0, d1]`);
   return { w: f.w, inner_w: f.inner_w ?? f.w, inner: f.inner, web: f.web, bevel: f.bevel };
 }
+// X7: staged:true | {n?:2, steps?:[{inset?, depth?}], material?, tone?:0..1}: a step that leaves inset / depth out
+// takes a default scaled to the part (inset 10 % of the outline's narrow side, depth 18 % of its thickness), so the
+// stages read at viewing distance; tone darkens the floor (default 0.5 = 60 % of the part's colour, when any default is used, else 0)
 export function normStaged(s, where) {
   if (s === undefined || s === null || s === false) return null;
-  const steps = s && s.steps;
-  if (!Array.isArray(steps) || !steps.length || steps.some((q) => !q || !fin(q.inset) || q.inset < 0 || !fin(q.depth) || !(q.depth > 0))) throw new Error(`${where}: staged must be {steps:[{inset, depth}, ..] (each stage pulled in by inset from the one before and sunk depth deeper, metres), material?}`);
-  return { steps: steps.map((q) => ({ inset: q.inset, depth: q.depth })), material: s.material ?? null };
+  const o = s === true ? {} : s;
+  const bad = () => new Error(`${where}: staged must be true or {steps?:[{inset?, depth?}, ..] (each stage pulled in by inset from the one before and sunk depth deeper, metres; left out = scaled to the part), n?:2, material?, tone?:0..1 (darker floor)}`);
+  if (!o || typeof o !== 'object') throw bad();
+  const n = o.n === undefined ? 2 : Number(o.n);
+  if (!(Number.isInteger(n) && n >= 1 && n <= 6)) throw bad();
+  const steps = o.steps ?? Array.from({ length: n }, () => ({}));
+  if (!Array.isArray(steps) || !steps.length || steps.some((q) => !q || typeof q !== 'object' || (q.inset !== undefined && !(fin(q.inset) && q.inset >= 0)) || (q.depth !== undefined && !(fin(q.depth) && q.depth > 0)))) throw bad();
+  const auto = steps.some((q) => q.inset === undefined || q.depth === undefined);
+  if (o.tone !== undefined && !(fin(o.tone) && o.tone >= 0 && o.tone <= 1)) throw bad();
+  const tone = o.tone ?? (auto ? 0.5 : 0);
+  return { steps: steps.map((q) => ({ inset: q.inset ?? null, depth: q.depth ?? null })), material: o.material ?? null, ...(tone > 0 ? { tone } : {}) };
 }
-/** Stage loops of a staged recess: [{loop, depth (cumulative)}] from the outline (null loops dropped). */
-export function stageLoops(pts, staged) {
+/** Stage loops of a staged recess: [{loop, depth (cumulative)}] from the outline (null loops dropped); t = the part's thickness (for default depths). */
+export function stageLoops(pts, staged, t = null) {
   let ins = 0, dep = 0;
   const out = [];
-  for (const s of staged.steps) {
+  let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+  for (const q of pts) { lo = [Math.min(lo[0], q[0]), Math.min(lo[1], q[1])]; hi = [Math.max(hi[0], q[0]), Math.max(hi[1], q[1])]; }
+  const narrow = Math.min(hi[0] - lo[0], hi[1] - lo[1]);
+  for (const s0 of staged.steps) {
+    const s = { inset: s0.inset ?? narrow * 0.1, depth: s0.depth ?? (t ?? 0.02) * 0.18 };
     ins += s.inset; dep += s.depth;
     const L = ins > 0 ? insetLoopSafe2(pts, ins) : pts.map((q) => q.slice());
     if (L.length < 3 || Math.abs(area2(L)) < Math.abs(area2(pts)) * 0.01 || Math.sign(area2(L)) !== Math.sign(area2(pts))) break;
@@ -537,7 +552,7 @@ function outerFace(p, q, views) {
     const web = F.web ?? 0.5 * (p.depth[1] - p.depth[0]);
     return web > 0 ? Math.abs(mid) + web / 2 : null;
   }
-  if (p.staged) { let f = out; for (const s of stageLoops(p.pts, p.staged)) if (inside(q, s.loop)) f = out - s.depth; return f > 0 ? f : null; }
+  if (p.staged) { let f = out; for (const s of stageLoops(p.pts, p.staged, p.depth[1] - p.depth[0])) if (inside(q, s.loop)) f = out - s.depth; return f > 0 ? f : null; }
   if (p.steps) { let f = out, ins = 0; for (const s of p.steps) { ins += s.inset; if (inside(q, insetLoop2(p.pts, ins))) f += s.rise ?? (p.depth[1] - p.depth[0]) * 0.12; } return f; }
   return out;
 }
