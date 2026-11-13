@@ -148,7 +148,8 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (deco && deco.marks !== undefined && !Array.isArray(deco.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), ...(p.edge_highlight !== undefined && p.edge_highlight !== null && p.edge_highlight !== false ? { edge_highlight: normEdgeHighlight(p.edge_highlight) && p.edge_highlight } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  if (p.join !== undefined && p.join !== null && (typeof p.join !== 'string' || !ID_RE.test(p.join) || op !== 'add')) throw new Error(`${where}: join names the body this add path becomes part of (snake_case, e.g. join:"stock"; bodies:[{id:"stock", chamfer:0.004}] sets its edges)`);
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.join ? { join: p.join } : {}), ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), ...(p.edge_highlight !== undefined && p.edge_highlight !== null && p.edge_highlight !== false ? { edge_highlight: normEdgeHighlight(p.edge_highlight) && p.edge_highlight } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /**
  * X4: a rod's from / to / via may name a blueprint anchor: anchors:{<name>:[u,v] | [u,v,d] | {<view>:[u,v(,d)]}} (the point
@@ -195,7 +196,51 @@ export function normBlueprint(bp0) {
   resolveShapes(views); // W3d: intersect partners, placement on host faces, through_to, profiles
   wrapDepths(views); // HS1: a wrap's lateral extent from its core
   const back = folded.back ? { back: folded.back.map((p, i) => normPath(p, 'front', i, null, defs)), backIds: folded.backIds } : {};
-  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats, ...back };
+  const bodies = normBodies(bp.bodies, views);
+  return { views, sockets: bp.sockets ?? null, groups: bp.groups ?? null, materials: bp.materials ?? null, stamps: stats, ...(bodies.length ? { bodies } : {}), ...back };
+}
+/**
+ * Y1: bodies:[{id, of:[add path ids], chamfer?, fillet?, angle?, material?, materials?:"keep", edge_highlight?, wear?}]
+ * (or {<id>:{..}}), plus every add path with join:"<id>": the listed paths build as ONE closed solid.
+ */
+const BODY_KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'material', 'materials', 'edge_highlight', 'wear'];
+function normBodies(raw, views) {
+  const list = raw === undefined || raw === null ? [] : Array.isArray(raw) ? raw : typeof raw === 'object' ? Object.entries(raw).map(([id, b]) => ({ ...(b && typeof b === 'object' ? b : {}), id })) : null;
+  if (!list) throw new Error('blueprint bodies must be [{id, of:[path ids], chamfer?, fillet?}] (the paths become one solid)');
+  const out = [];
+  list.forEach((b, i) => {
+    const where = `bodies[${i}]${b && b.id ? ` ("${b.id}")` : ''}`;
+    if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !ID_RE.test(b.id)) throw new Error(`${where}: id must be snake_case, e.g. {id:"stock", of:["frame", "grip"], chamfer:0.004}`);
+    const bad = Object.keys(b).filter((k) => !BODY_KEYS.includes(k));
+    if (bad.length) throw new Error(`${where}: unknown ${bad.join(', ')} (a body takes ${BODY_KEYS.join(', ')})`);
+    if (b.of !== undefined && (!Array.isArray(b.of) || b.of.some((k) => typeof k !== 'string'))) throw new Error(`${where}: of must list add path ids, e.g. of:["frame", "grip"]`);
+    for (const k of ['chamfer', 'fillet']) if (b[k] !== undefined && !(fin(b[k]) && b[k] >= 0)) throw new Error(`${where}: ${k} must be a length in metres >= 0 (got ${JSON.stringify(b[k])})`);
+    if (b.angle !== undefined && !(fin(b.angle) && b.angle > 0 && b.angle < 180)) throw new Error(`${where}: angle is the least fold in degrees that takes a chamfer (default 30)`);
+    if (b.materials !== undefined && b.materials !== 'keep' && b.materials !== 'one') throw new Error(`${where}: materials must be "one" (default: one material for the body) or "keep" (every face keeps its path's material)`);
+    if (out.some((o) => o.id === b.id)) throw new Error(`${where}: body id "${b.id}" is used twice`);
+    out.push({ ...b, of: [...(b.of ?? [])] });
+  });
+  const adds = new Set(), all = new Set();
+  for (const P of Object.values(views)) for (const p of P) {
+    all.add(p.id);
+    if (p.op !== 'add') continue;
+    adds.add(p.id);
+    if (!p.join) continue;
+    let B = out.find((o) => o.id === p.join);
+    if (!B) out.push((B = { id: p.join, of: [] }));
+    if (!B.of.includes(p.id)) B.of.push(p.id);
+  }
+  const seen = new Map();
+  for (const B of out) {
+    if (all.has(B.id)) throw new Error(`bodies "${B.id}": a path has this id too; give the body its own id`);
+    if (!B.of.length) throw new Error(`bodies "${B.id}": no parts; list them (of:["frame", "grip"]) or put join:"${B.id}" on the paths`);
+    for (const k of B.of) {
+      if (!adds.has(k)) throw new Error(`bodies "${B.id}": of "${k}" is not an add path (add paths: ${[...adds].slice(0, 12).join(', ')})`);
+      if (seen.has(k) && seen.get(k) !== B.id) throw new Error(`bodies "${B.id}": path "${k}" is already in body "${seen.get(k)}"; a path joins one body`);
+      seen.set(k, B.id);
+    }
+  }
+  return out;
 }
 /** HS1: the normalised depth / section fields of a path (only the ones it uses). */
 function hsFields(p, where, { sections, wrap, rs, edge, holes, auto }) {
@@ -577,7 +622,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     const G = N.groups?.[g] ?? {};
     return { name: g, ...(Array.isArray(G.pivot) ? { pivot: G.pivot } : {}), ...(G.parent ? { parent: G.parent } : {}) };
   };
-  const addId = new Map();
+  const addId = new Map(), madeIds = new Map();
   for (const p of P) {
     if (p.op === 'groove') { // T2 (H8): a groove cuts a channel into the faces of the earlier add paths under it
       counts.groove = (counts.groove ?? 0) + 1;
@@ -595,6 +640,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
       const eh = p.edge_highlight ? { edge_highlight: p.edge_highlight } : {}; // X6: bevel faces in a brighter tone
       if (hs) hs.forEach(({ sub, ...q }, k) => parts.push({ ...q, ...eh, id: k ? `${id}_${sub ?? k}` : id, ...(k ? (p.group ? { parent: p.group } : {}) : groupFields(p.group)) }));
       else parts.push({ ...plateOf(p, view, mats), ...eh, id, ...groupFields(p.group) });
+      madeIds.set(p.id, hs ? hs.map(({ sub }, k) => (k ? `${id}_${sub ?? k}` : id)) : [id]);
       if (p.staged && !p.revolve) { const cs = stagedCutters(p, view, id, mats); parts.push(...cs); counts.cutters += cs.length; }
       if (p.pocket && !p.revolve) { // W3c: a recess inset from the rim, cut into the outer face(s), optional floor material
         const inner = insetLoop(p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, p.pocket.inset);
@@ -617,6 +663,14 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     counts.cut++;
     const targets = P.filter((q) => q.op === 'add' && (q.layer < p.layer || (q.layer === p.layer && q.k < p.k)) && overlaps(q, p));
     for (const q of targets) { parts.push({ ...plateOf(p, view, mats), boolean: 'subtract', target: addId.get(q), ...cutTone(q, mats) }); counts.cutters++; }
+  }
+  // Y1: bodies: the listed add paths (cut first by their own cuts) become one closed solid; its chamfer runs across the joins
+  for (const B of N.bodies ?? []) {
+    const mem = P.filter((p) => p.op === 'add' && B.of.includes(p.id) && madeIds.has(p.id) && !p.cloth && !(p.rs && p.rs.cable));
+    if (!mem.length) continue;
+    const ch = B.chamfer ?? Math.max(0, ...mem.map((p) => p.bevel || 0)), eh = B.edge_highlight ?? mem[0].edge_highlight;
+    parts.push({ type: 'body', id: `${view === 'side' ? '' : `${view}_`}${B.id}`, of: mem.flatMap((p) => madeIds.get(p.id)), ...(ch > 0 ? { chamfer: ch } : {}), ...(B.fillet > 0 ? { fillet: B.fillet } : {}), ...(B.angle !== undefined ? { angle: B.angle } : {}), ...(B.materials === 'keep' || (B.materials === undefined && !B.material && new Set(mem.map((p) => p.material)).size > 1) ? { materials: 'keep' } : {}), ...(B.material ? materialFields(B.material, mats) : {}), ...(eh ? { edge_highlight: eh } : {}), ...(B.wear && typeof B.wear === 'object' ? { wear: B.wear } : {}), tag: B.id, ...(mem[0].group ? { parent: mem[0].group } : {}) });
+    counts.bodies = (counts.bodies ?? 0) + 1;
   }
   return { parts, counts };
 }

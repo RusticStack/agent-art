@@ -84,6 +84,13 @@ function materialsApplied(N, views, mats) {
   for (const role of [...roles].slice(0, 16)) { try { out[role] = describeFields(materialFields(role, mats)); } catch { /* reported by the build */ } }
   return Object.keys(out).length ? { materials: out } : {};
 }
+/** Y1: what each joined body came to (one line per body: closed, triangles, self-intersections, the fix when not closed). */
+function bodiesReply(engine, name, r) {
+  const js = (r.parts ?? []).filter((p) => p.join);
+  if (!js.length) return {};
+  const P = modelDefs(engine).get(name)?.parts ?? [];
+  return { bodies: js.map((p) => ({ id: String(P[p.i]?.id ?? p.i).replace(/^bp:/, ''), parts: p.join.parts, triangles: p.join.triangles, closed: p.join.closed, self_intersections: p.join.self_intersections, chamfered_edges: p.join.chamfered_edges, fillets: p.join.fillets, ...(p.join.notes ? { notes: p.join.notes } : {}) })) };
+}
 const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.wear ? { wear: r.wear } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
 export const BLUEPRINT_OPS = {
@@ -205,7 +212,7 @@ export const BLUEPRINT_OPS = {
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
     const wr = views.includes('side') ? widthReview(N, def.class) : null;   // X6: built thickness against real widths
-    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...layeringReply(N, views), ...(wr ? { thickness: wr } : {}), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...bodiesReply(this, a.name, r), ...layeringReply(N, views), ...(wr ? { thickness: wr } : {}), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {

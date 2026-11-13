@@ -266,5 +266,23 @@ export function unionAll(input, opts = {}) {
   return { mesh: out, stats: { op: 'union_all', removed_triangles: r.stats.discarded.triangles + r.stats.discarded.pieces, ...r.stats } };
 }
 
+/**
+ * Y1: one closed solid minus many cutters in one pass (the edge cutters of a joined body's chamfer). Cutters may
+ * overlap each other and may touch the solid or each other on coplanar faces. -> {mesh, stats}
+ */
+export function subtractAll(A, cutters, opts = {}) {
+  const M = cutters.reduce((acc, m, i) => acc.add(tagged(m, i + 1)), tagged(A, 0));
+  const S = soupOf(M);
+  const solidOf = Int32Array.from(S.F, (f) => f._solid);
+  const keep = (i, st) => {
+    if (i === 0) return st.inside.size || st.onSame.size ? 0 : 1;
+    if (!st.inside.has(0) || st.onSame.has(0) || st.onOpp.has(0) || st.inside.size > 1 || st.onOpp.size) return 0;
+    for (const j of st.onSame) if (j < i) return 0;
+    return -1;
+  };
+  const r = booleanSolids(S, solidOf, cutters.length + 1, keep, opts);
+  return { mesh: meshFromTris(r.tris, S.groups), stats: { op: 'subtract_all', ...r.stats } };
+}
+
 /** Triangles of a Mesh (base groups). */
 export const meshTris = (m) => { let n = 0; for (const g of m.groups.values()) if (!g.overlay) n += g.idx.length / 3; return n; };

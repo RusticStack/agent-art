@@ -1,0 +1,164 @@
+// Y1 joined bodies: several parts become ONE closed solid (robust union of touching, overlapping and coplanar parts
+// of different depth), the chamfer runs on the joined solid's outer edges (across the joins), inner corners take one
+// fillet facet, source ids stay regions. Neutral made-up shapes only: bars, legs, blocks, a strut, a tube.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { buildModel } from '../src/model3d.js';
+import { texResolver } from '../src/modelops.js';
+import { joinSolid, solidReport, selfIntersections, flatFaces } from '../src/model/joinbody.js';
+import { normBlueprint, layerParts } from '../src/model/blueprint.js';
+
+const E = new Engine({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-y1-')) });
+const ctx = () => ({ tex: texResolver(E), getModel: () => { throw new Error('no'); } });
+const SM = { name: 't', style: 'smooth', class: 'prop', unwrap: false };
+const built = (parts) => buildModel({ ...SM, parts }, ctx());
+const rect = (a, b, c, d) => [[a, b], [c, b], [c, d], [a, d]];
+/** A plate drawn in the side plane [z, y] across x0..x1 (metres). */
+const plate = (id, pts, x0, x1, extra = {}) => ({ id, type: 'plate', plane: 'zy', grow: 'center', t: x1 - x0, points: pts, at: [(x0 + x1) / 2, 0, 0], color: '#808890', ...extra });
+const U = 32; // internal units per metre (smooth)
+function volume(m) {
+  let v = 0;
+  for (const g of m.groups.values()) for (let t = 0; t < g.idx.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => [0, 1, 2].map((q) => g.pos[g.idx[t + k] * 3 + q]));
+    v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+  }
+  return v / U ** 3;
+}
+const near = (a, b, e) => Math.abs(a - b) <= e;
+const solid = (s, what) => { assert.equal(s.closed, true, `${what}: closed`); assert.equal(s.manifold, true, `${what}: manifold`); assert.equal(s.shells, 1, `${what}: one shell`); assert.equal(s.self_intersections, 0, `${what}: no self-intersection`); };
+
+// a bar, a leg under it (same depth: coplanar side faces, a shared wall) and a deeper block that overlaps the bar's end
+const BAR = plate('bar', rect(0, 0.10, 0.40, 0.14), -0.02, 0.02), LEG = plate('leg', rect(0.05, 0, 0.10, 0.10), -0.02, 0.02), BLOCK = plate('block', rect(0.30, 0.06, 0.40, 0.18), -0.035, 0.035);
+const V_UNION = 0.40 * 0.04 * 0.04 + 0.05 * 0.10 * 0.04 + 0.10 * 0.12 * 0.07 - 0.10 * 0.04 * 0.04;
+const meshes = (...ps) => ps.map((p) => built([p]).mesh);
+
+test('join: touching, coplanar and overlapping parts of different depth become one closed solid with no inner faces', () => {
+  const r = joinSolid(meshes(BAR, LEG, BLOCK));
+  solid(r.stats, 'union');
+  assert.ok(near(volume(r.mesh), V_UNION, V_UNION * 1e-6), `volume ${volume(r.mesh)} = the union's ${V_UNION}`);
+  // no seam triangles: the coplanar side faces of bar + leg are one polygon, the whole solid stays tiny
+  assert.ok(r.stats.triangles <= 48, `flat faces are re-triangulated (${r.stats.triangles} triangles)`);
+  assert.equal(solidReport(r.mesh).triangles, r.stats.triangles);
+});
+
+test('chamfer runs on the joined solid: across the join, mitred in the inner corner, stopped at a wall', () => {
+  const w = 0.004, r = joinSolid(meshes(BAR, LEG, BLOCK), { chamfer: w * U });
+  solid(r.stats, 'chamfered');
+  assert.ok(r.stats.chamfered_edges >= 24, `edges chamfered: ${r.stats.chamfered_edges}`);
+  const v = volume(r.mesh);
+  assert.ok(v < V_UNION && v > V_UNION * 0.9, `the chamfer removes a little volume (${v} of ${V_UNION})`);
+  // one chamfer face on the side rim spans the bar-leg join (z 0.05..0.10 is where the leg meets the bar at y 0.10)
+  const edges = r.mesh.faces.filter(({ f }) => f.edge);
+  assert.ok(edges.length >= 24, 'chamfer faces are tagged edge');
+  // the bar's lower outer edge (x = 0.02, y = 0.10) is cut on both sides of the leg, and the leg's vertical edges too
+  const A = flatFaces(r.mesh);
+  const sharp = A.faces.filter((F) => Math.abs(F.n[0]) > 0.6 && Math.abs(F.n[0]) < 0.8); // 45 deg faces of the side rim
+  assert.ok(sharp.length >= 8, 'side rim chamfers');
+  // no vertex is left on the original sharp outer rim of the side face (every rim edge was cut)
+  let onRim = 0;
+  for (const g of r.mesh.groups.values()) for (let i = 0; i < g.pos.length; i += 3) if (near(Math.abs(g.pos[i]), 0.02 * U, 1e-6) && (near(g.pos[i + 1], 0.14 * U, 1e-6) || near(g.pos[i + 1], 0)) ) onRim++;
+  assert.equal(onRim, 0, 'the outer rim corners are chamfered away');
+});
+
+test('fillet: every inner corner of the join takes one facet; chamfers then run over it', () => {
+  const r0 = joinSolid(meshes(BAR, LEG, BLOCK)), r = joinSolid(meshes(BAR, LEG, BLOCK), { fillet: 0.01 * U });
+  solid(r.stats, 'filleted');
+  assert.ok(r.stats.fillets >= 4, `fillets: ${r.stats.fillets}`);
+  assert.ok(volume(r.mesh) > volume(r0.mesh), 'a fillet adds material in the corner');
+  assert.ok(r.mesh.faces.some(({ f }) => f.fillet), 'fillet faces are tagged');
+  const both = joinSolid(meshes(BAR, LEG, BLOCK), { fillet: 0.01 * U, chamfer: 0.004 * U });
+  solid(both.stats, 'fillet + chamfer');
+  assert.ok(both.mesh.faces.some(({ f }) => f.fillet) && both.mesh.faces.some(({ f }) => f.edge));
+});
+
+test('a tube through a block and a tilted strut join too (non axis-aligned faces)', () => {
+  const tube = { id: 'tube', type: 'cylinder', r: 0.015, h: 0.3, segments: 8, rotate: [90, 0, 0], at: [0, 0.16, 0.2], color: '#808890' };
+  const strut = plate('strut', [[0.09, 0.005], [0.11, 0], [0.31, 0.06], [0.31, 0.08]], -0.01, 0.01);
+  const r = joinSolid(meshes(BAR, LEG, BLOCK, tube, strut), { chamfer: 0.003 * U, fillet: 0.006 * U });
+  solid(r.stats, 'tube + strut');
+  assert.equal(selfIntersections(r.mesh), 0);
+});
+
+test('body part: members are consumed, lose their own bevel, keep their ids as regions; the reply measures the solid', () => {
+  const b = built([{ ...BAR, chamfer: 0.002, tag: 'bar' }, { ...LEG, tag: 'leg' }, { ...BLOCK, tag: 'block', color: '#a05030' }, { type: 'body', id: 'frame', of: ['bar', 'leg', 'block'], chamfer: 0.004, fillet: 0.008 }]);
+  const rec = b.parts[3];
+  assert.equal(rec.type, 'body');
+  solid(rec.join, 'body');
+  assert.equal(rec.triangles, b.mesh.triangles);
+  for (const i of [0, 1, 2]) { assert.equal(b.parts[i].joined, 3); assert.equal(b.parts[i].triangles, 0); }
+  const tags = new Set(b.mesh.faces.map(({ f }) => f.tag));
+  for (const t of ['bar', 'leg', 'block']) assert.ok(tags.has(t), `region ${t} stays addressable`);
+  assert.equal([...b.mesh.groups.values()].filter((g) => !g.overlay && g.idx.length).length, 1, 'one material by default (the first part\'s)');
+  const keep = built([{ ...BAR, tag: 'bar' }, { ...LEG, tag: 'leg' }, { ...BLOCK, tag: 'block', color: '#a05030' }, { type: 'body', id: 'frame', of: ['bar', 'leg', 'block'], chamfer: 0.004, materials: 'keep' }]);
+  assert.equal([...keep.mesh.groups.values()].filter((g) => !g.overlay && g.idx.length).length, 2, 'materials:"keep": each region keeps its own');
+  solid(keep.parts[3].join, 'keep');
+  // a hidden member is left out; a hidden body hides its members
+  const hid = built([BAR, { ...LEG, hidden: true }, BLOCK, { type: 'body', of: ['bar', 'leg', 'block'] }]);
+  assert.equal(hid.parts[3].join.parts, 2);
+  assert.equal(built([BAR, LEG, { type: 'body', of: ['bar', 'leg'], hidden: true }]).mesh.triangles, 0);
+  // a cutter that targets a member after the join cuts the body
+  const cut = built([BAR, LEG, { type: 'body', id: 'fr', of: ['bar', 'leg'] }, { type: 'box', w: 0.1, h: 0.02, d: 0.1, at: [0, 0.11, 0.2], boolean: 'subtract', target: 'bar' }]);
+  assert.ok(volume(cut.mesh) < 0.40 * 0.04 * 0.04 + 0.05 * 0.10 * 0.04 - 1e-6, 'the cut reached the body');
+});
+
+test('body part errors name the fix; parts that only touch along an edge are reported', () => {
+  assert.throws(() => built([BAR, { type: 'body', of: ['bar', 'nope'] }]), /of "nope" is not a part id, name or tag \(parts: bar\)/);
+  assert.throws(() => built([BAR, { type: 'body' }]), /of must list the parts to join/);
+  assert.throws(() => built([BAR, LEG, { type: 'body', of: ['bar', 'leg'], chamfer: -1 }]), /chamfer must be a length >= 0/);
+  const edge = built([plate('a', rect(0, 0, 0.1, 0.1), -0.02, 0.02), plate('b', rect(0.1, 0.1, 0.2, 0.2), -0.02, 0.02), { type: 'body', of: ['a', 'b'] }]);
+  assert.equal(edge.parts[2].join.closed, false);
+  assert.match(edge.parts[2].join.notes.join(' '), /touch only along an edge: overlap them a little/);
+  const apart = built([plate('a', rect(0, 0, 0.1, 0.1), -0.02, 0.02), plate('b', rect(0.2, 0, 0.3, 0.1), -0.02, 0.02), { type: 'body', of: ['a', 'b'] }]);
+  assert.match(apart.parts[2].join.notes.join(' '), /2 separate pieces/);
+});
+
+test('blueprint: join:"<body>" on paths (or bodies:[{id, of}]) builds one solid; cuts and staged recesses stay; reply lists the body', () => {
+  const paths = [
+    { id: 'bar', pts: rect(0, 0.10, 0.40, 0.14), depth: 0.04, join: 'bracket', bevel: 0.002 },
+    { id: 'leg', pts: [[0.05, 0], [0.10, 0], [0.13, 0.10], [0.05, 0.10]], depth: 0.04, join: 'bracket', holes: [[[0.065, 0.03], [0.09, 0.03], [0.095, 0.07], [0.065, 0.07]]] },
+    { id: 'block', pts: rect(0.30, 0.05, 0.40, 0.19), depth: 0.07, join: 'bracket', staged: { steps: [{ inset: 0.012, depth: 0.006 }] } },
+    { id: 'strut', pts: [[0.09, 0.005], [0.11, 0], [0.31, 0.06], [0.31, 0.08]], depth: 0.02, join: 'bracket' },
+    { id: 'slot', op: 'cut', pts: rect(0.15, 0.11, 0.25, 0.13), depth: 0.06 },
+  ];
+  const bp = { units: 'm', bodies: [{ id: 'bracket', chamfer: 0.004, fillet: 0.008 }], views: { side: { paths } } };
+  const N = normBlueprint(bp);
+  assert.deepEqual(N.bodies[0].of, ['bar', 'leg', 'block', 'strut']);
+  const L = layerParts(N, 'side');
+  const body = L.parts.at(-1);
+  assert.equal(body.type, 'body');
+  assert.deepEqual(body.of, ['bar', 'leg', 'block', 'strut']);
+  assert.equal(L.counts.bodies, 1);
+  E.run('model_blueprint', { name: 'y1bp', blueprint: bp, sheet: false });
+  const r = E.run('model_build_layers', { name: 'y1bp' });
+  assert.equal(r.bodies.length, 1);
+  const s = r.bodies[0];
+  assert.equal(s.id, 'bracket'); assert.equal(s.parts, 4); assert.equal(s.closed, true); assert.equal(s.self_intersections, 0);
+  assert.ok(s.chamfered_edges > 30 && s.fillets > 4);
+  // the same drawing without the body is the old separate plates: more shells, each with its own bevel
+  const loose = { units: 'm', views: { side: { paths: paths.map(({ join: _j, ...p }) => p) } } };
+  assert.equal(normBlueprint(loose).bodies, undefined);
+  // a body with no chamfer of its own takes the largest bevel of its paths
+  assert.equal(layerParts(normBlueprint({ ...bp, bodies: undefined }), 'side').parts.at(-1).chamfer, 0.002);
+  // paths that ask for their own material keep it as a region of the body (materials:"one" or a body material overrides)
+  const two = (b) => layerParts(normBlueprint({ units: 'm', bodies: [{ id: 'bracket', ...b }], views: { side: { paths: paths.map((p) => (p.id === 'leg' ? { ...p, material: 'rubber' } : p)) } } }), 'side').parts.at(-1);
+  assert.equal(two({}).materials, 'keep');
+  assert.equal(two({ materials: 'one' }).materials, undefined);
+  assert.equal(two({ material: 'core' }).materials, undefined);
+  assert.equal(body.materials, undefined);
+  // of:[..] in the bodies list is the same as join on the paths
+  const viaOf = normBlueprint({ units: 'm', bodies: { bracket: { of: ['bar', 'leg'] } }, views: { side: { paths: paths.map(({ join: _j, ...p }) => p) } } });
+  assert.deepEqual(viaOf.bodies[0].of, ['bar', 'leg']);
+  assert.throws(() => normBlueprint({ ...bp, bodies: [{ id: 'bracket', of: ['slot'] }] }), /of "slot" is not an add path/);
+  assert.throws(() => normBlueprint({ ...bp, bodies: [{ id: 'bar', of: ['leg'] }] }), /a path has this id too/);
+  assert.throws(() => normBlueprint({ ...bp, bodies: [{ id: 'bracket', bevel: 1 }] }), /unknown bevel \(a body takes id, of, chamfer/);
+  assert.throws(() => normBlueprint({ units: 'm', views: { side: { paths: [{ ...paths[4], join: 'x' }] } } }), /join names the body this add path becomes part of/);
+});
+
+test('joined bodies are deterministic', () => {
+  const run = () => { const r = joinSolid(meshes(BAR, LEG, BLOCK), { chamfer: 0.004 * U, fillet: 0.008 * U }); return JSON.stringify([...r.mesh.groups.values()].map((g) => [g.pos, g.idx])); };
+  assert.equal(run(), run());
+});
