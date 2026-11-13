@@ -14,6 +14,7 @@ const SS = 16;
  * @returns {Loop}
  */
 export function ellipse(cx, cy, rx, ry, n = 20) {
+  /** @type {Loop} */
   const out = [];
   for (let i = 0; i < n; i++) { const t = (i / n) * Math.PI * 2; out.push([cx + Math.cos(t) * rx, cy + Math.sin(t) * ry]); }
   return out;
@@ -127,7 +128,7 @@ export function strokeLoops(path, w, join = 'miter', cap = 'butt') {
   for (let i = 1; i < segs; i++) joinAt(src[i], dir[i - 1], dir[i]);
   if (closed) joinAt(src[0], dir[segs - 1], dir[0]);
   if (!closed && cap === 'round') { loops.push(ellipse(src[0][0], src[0][1], hw, hw, 14)); loops.push(ellipse(src[n - 1][0], src[n - 1][1], hw, hw, 14)); }
-  return loops.map((l) => { let s = 0; for (let i = 0; i < l.length; i++) { const p = l[i], q = l[(i + 1) % l.length]; s += p[0] * q[1] - q[0] * p[1]; } return s < 0 ? l.slice().reverse() : l; });
+  return /** @type {Loop[]} */ (loops.map((l) => { let s = 0; for (let i = 0; i < l.length; i++) { const p = l[i], q = l[(i + 1) % l.length]; s += p[0] * q[1] - q[0] * p[1]; } return s < 0 ? l.slice().reverse() : l; }));
 }
 
 /**

@@ -48,23 +48,33 @@ function hermite(a: V2, b: V2, ta: V2, tb: V2, t: number): V2 {
   return [h00 * a[0] + h10 * ta[0] + h01 * b[0] + h11 * tb[0], h00 * a[1] + h10 * ta[1] + h01 * b[1] + h11 * tb[1]];
 }
 
-export function buildSmooth() {
+/** `cap` (metres back from the tip): cut the point off there and close it with a flat cap, its rim a crease. */
+export function buildSmooth(opts: { cap?: number } = {}) {
+  const cap = opts.cap ?? 0;
   const b = new Builder();
   const tip = b.add(world(0, [0, 0]));
   const stations: number[] = [];
-  for (let s = 0.04; s < SLICE; s += DS) stations.push(s);
+  for (let s = cap > 0 ? cap : 0.04; s < SLICE; s += DS) stations.push(s);
   stations.push(SLICE);
-  const seamCopies = new Set<number>();
+  const seamCopies = new Map<number, number>(); // vertex -> seam tag (1 crease copy, 2 cap rim)
   let prev: number[] | null = null;
   let gaps: boolean[] = [];
   for (const s of stations) {
     const r = denseRing(s);
     const idx = r.pts.map((p) => b.add(world(s, p)));
     // a gap column c means column c is the end copy of a sharp key: tag it as a seam copy
-    for (let c = 0; c < idx.length; c++) if (r.gapAfter[c] && !process.env.P014_NOSEAM) seamCopies.add(idx[c]);
+    for (let c = 0; c < idx.length; c++) if (r.gapAfter[c] && !process.env.P014_NOSEAM) seamCopies.set(idx[c], 1);
     const m = idx.length;
     if (!prev) {
-      for (let c = 0; c < m; c++) if (!r.gapAfter[c]) b.tri(tip, idx[c], idx[(c + 1) % m]);
+      if (cap > 0) {
+        // flat cap: its own rim copies (seam), fanned to a centre pushed 0.25 cap forward
+        const rim = r.pts.map((p) => b.add(world(s, p)));
+        rim.forEach((i) => seamCopies.set(i, 2));
+        let cx = 0, cy = 0;
+        for (const p of r.pts) { cx += p[0] / r.pts.length; cy += p[1] / r.pts.length; }
+        const ctr = b.add(world(s * 0.75, [cx, cy]));
+        for (let c = 0; c < m; c++) b.tri(ctr, rim[c], rim[(c + 1) % m]);
+      } else for (let c = 0; c < m; c++) if (!r.gapAfter[c]) b.tri(tip, idx[c], idx[(c + 1) % m]);
     } else {
       for (let c = 0; c < m; c++) {
         if (r.gapAfter[c]) continue;
@@ -90,12 +100,12 @@ export function buildSmooth() {
 }
 
 /** Merge vertices at the same position, except that seam copies stay apart from their twins. */
-function weld(m: { positions: Float32Array; indices: Uint32Array }, seam: Set<number>) {
+function weld(m: { positions: Float32Array; indices: Uint32Array }, seam: Map<number, number>) {
   const P = m.positions;
   const map = new Map<string, number>();
   const remap: number[] = [];
   for (let i = 0; i < P.length / 3; i++) {
-    const k = `${P[i * 3].toFixed(5)},${P[i * 3 + 1].toFixed(5)},${P[i * 3 + 2].toFixed(5)},${seam.has(i) ? 1 : 0}`;
+    const k = `${P[i * 3].toFixed(5)},${P[i * 3 + 1].toFixed(5)},${P[i * 3 + 2].toFixed(5)},${seam.get(i) ?? 0}`;
     if (!map.has(k)) map.set(k, i);
     remap.push(map.get(k)!);
   }

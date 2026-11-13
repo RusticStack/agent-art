@@ -29,8 +29,15 @@ function idct(inp, out) {
 export function decodeJPEG(buf) {
   const d = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   if (d[0] !== 0xff || d[1] !== 0xd8) throw new Error('not a JPEG file (no SOI marker)');
-  const qt = [], hts = { dc: [], ac: [] };
-  let frame = null, restart = 0, p = 2, adobe = null;
+  /** @type {Int32Array[]} */
+  const qt = [];
+  /** @type {{ dc: any[], ac: any[] }} */
+  const hts = { dc: [], ac: [] };
+  /** @type {{ W: number, H: number, comps: any[], hmax: number, vmax: number, mcux: number, mcuy: number, progressive: boolean } | null} */
+  let frame = null;
+  /** @type {number | null} */
+  let adobe = null;
+  let restart = 0, p = 2;
   const u16 = (o) => (d[o] << 8) | d[o + 1];
   while (p < d.length) {
     if (d[p] !== 0xff) { p++; continue; }
@@ -45,7 +52,7 @@ export function decodeJPEG(buf) {
       for (let o = s; o < e;) { const tc = d[o] >> 4, th = d[o] & 15; o++; const counts = d.subarray(o, o + 16); let n = 0; for (const c of counts) n += c; o += 16; const sym = d.slice(o, o + n); o += n; (tc ? hts.ac : hts.dc)[th] = buildHuff(counts, sym); }
     } else if (m === 0xc0 || m === 0xc1 || m === 0xc2) {
       if (d[s] !== 8) throw new Error(`JPEG with ${d[s]}-bit samples is not supported (8-bit only): save it as PNG or 8-bit JPEG`);
-      const H = u16(s + 1), W = u16(s + 3), nc = d[s + 5], comps = [];
+      const H = u16(s + 1), W = u16(s + 3), nc = d[s + 5], comps = /** @type {any[]} */ ([]);
       for (let i = 0; i < nc; i++) { const o = s + 6 + i * 3; comps.push({ id: d[o], h: d[o + 1] >> 4, v: d[o + 1] & 15, tq: d[o + 2] }); }
       const hmax = Math.max(...comps.map((c) => c.h)), vmax = Math.max(...comps.map((c) => c.v));
       const mcux = Math.ceil(W / (8 * hmax)), mcuy = Math.ceil(H / (8 * vmax));
