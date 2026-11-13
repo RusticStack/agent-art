@@ -63,6 +63,24 @@ function solveCameras(engine, form, P) {
   }
   return out;
 }
+/**
+ * X2: the camera object {pos, look, up, fov, offset, size, image?} of a stored form camera (fitted when it has pairs):
+ * the one value preview views, sheet views, look match and compare accept as {fit:"<camera id>"}.
+ */
+export function solvedCamera(engine, def, id) {
+  const form = def?.blueprint?.form, c0 = form?.cameras?.[id];
+  if (!c0) throw new Error(`fit:"${id}": no camera "${id}" on model "${def?.name}" (form cameras: ${Object.keys(form?.cameras ?? {}).join(', ') || 'none: form {name, merge:{cameras:{ref:{image, fit:{pairs}}}}} adds one'})`);
+  const P = new Map(Object.entries({ ...(form.points || {}), ...(form.solved || {}) }));
+  const c = solveCameras(engine, { cameras: { [id]: c0 } }, P)[id];
+  const s = c.spec;
+  return { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: s.up ?? c.cam.yc.map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size, ...(s.image ? { image: s.image } : {}) };
+}
+/** X2: {fit:"<camera id>"} anywhere a camera object is taken -> that camera object (other values unchanged). */
+export function resolveFit(engine, name, v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.fit !== 'string') return v;
+  const { fit, ...rest } = v;
+  return { ...solvedCamera(engine, modelDefs(engine).get(name), fit), ...rest };
+}
 function solvePicks(engine, form, cams) {
   const picks = form.picks || [];
   if (!picks.length) return { solved: new Map(), rows: [] };

@@ -157,6 +157,7 @@ export function cameraOf(spec, where, ctx) {
     // keep only what lies between this wall and just short of the opposite side
     return { xc, yc, zc, persp: false, clip: [zc, dot(zc, [a[0], 0, a[1]]) + span * 0.92], named: null, cam: { room: c.room, wall: i }, frame0: (() => { const u = [dot([a[0], 0, a[1]], xc), dot([b[0], 0, b[1]], xc)]; return [Math.min(...u), R.floor, Math.max(...u), R.floor + R.h]; })() };
   }
+  if (c.eye === undefined && Array.isArray(c.pos) && Array.isArray(c.look)) c = { ...c, eye: c.pos }; // X2: a fitted camera object {pos, look, up, fov, offset, size}
   if (c.eye !== undefined) { // a perspective camera at a point: a seat eye, a door
     let eye = c.eye, look = c.look;
     if (typeof eye === 'string') {
@@ -165,11 +166,14 @@ export function cameraOf(spec, where, ctx) {
       const e = it.place([0, 0.48 + 0.74, -0.06]); eye = e; look = look ?? it.place([0, 0.48 + 0.74 - 0.35, 4]);
     }
     if (!Array.isArray(eye) || eye.length !== 3 || !eye.every(fin) || !Array.isArray(look) || look.length !== 3 || !look.every(fin)) throw new Error(`${where}: eye and look must be [x, y, z] metres`);
-    const zc = norm(sub(eye, look)), up = Math.abs(zc[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
+    const zc = norm(sub(eye, look)), up0 = Array.isArray(c.up) && c.up.length === 3 && c.up.every(fin) && Math.abs(dot(norm(c.up), zc)) < 0.999 ? norm(c.up) : null; // X2: the fitted camera's up
+    const up = up0 ?? (Math.abs(zc[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0]);
     let xc = norm(cross(up, zc)), yc = cross(zc, xc);
     if (roll) { const co = Math.cos(roll * D2R), si = Math.sin(roll * D2R); [xc, yc] = [xc.map((v, k) => v * co + yc[k] * si), yc.map((v, k) => -xc[k] * si + v * co)]; }
     const fov = c.fov ?? 60;
-    return { xc, yc, zc, persp: true, fov, eye, dist: 1, clip: null, named: null, cam: { eye: eye.map(r4), look: look.map(r4), fov, ...(roll ? { roll } : {}) } };
+    // X2: offset (principal point, image fractions) and size (the reference's pixels) frame the view exactly as the image
+    const size = Array.isArray(c.size) && c.size.length === 2 && c.size.every((v) => fin(v) && v > 0) ? c.size : null, off = Array.isArray(c.offset) && c.offset.length === 2 && c.offset.every(fin) ? c.offset : null;
+    return { xc, yc, zc, persp: true, fov, eye, dist: 1, clip: null, named: null, ...(size ? { aspect: size[0] / size[1] } : {}), ...(off ? { offset: off } : {}), cam: { eye: eye.map(r4), look: look.map(r4), fov, ...(roll ? { roll } : {}), ...(up0 ? { up: up0.map(r4) } : {}), ...(off ? { offset: off } : {}), ...(size ? { size } : {}) } };
   }
   const yaw = c.yaw ?? 0, pitch = c.pitch ?? 0;
   if (![yaw, pitch, roll].every(fin)) throw new Error(`${where}: yaw, pitch and roll are degrees (numbers)`);
@@ -239,7 +243,7 @@ export function normSheet(bp, { T = null } = {}) {
     if (v.depth_strip !== undefined && typeof v.depth_strip !== 'boolean') throw new Error(`${where}.depth_strip must be true or false`);
     if (v.depth_strip && C.named !== 'top' && C.named !== 'front') throw new Error(`${where}: depth_strip draws the side's parts as seen from cam "top" or "front"; set cam to one of them`);
     const depthStrip = v.depth_strip ? strip()?.[C.named] ?? [] : null;
-    views.push({ id, depthStrip, label: v.label ?? id.toUpperCase().replace(/_/g, ' '), C, paint, layers: v.layers ?? [], underlay: v.underlay ?? null, construction: v.construction === 'off' ? false : v.construction ?? (paint.length || (v.detail && V[v.detail.of]?.paint?.length) ? 'lines' : 'fill'), form: v.form !== false, frame: v.frame ?? (v.detail ? v.detail.box : C.frame0 ?? null), zoom: fin(v.zoom) ? v.zoom : 1, span: fin(v.span) ? Math.max(1, Math.round(v.span)) : 1, detail: v.detail ?? null, explode: v.explode ?? null, section: v.section ?? null, light: v.light ? norm(v.light) : null });
+    views.push({ id, depthStrip, label: v.label ?? id.toUpperCase().replace(/_/g, ' '), C, paint, layers: v.layers ?? [], underlay: v.underlay ?? null, construction: v.construction === 'off' ? false : v.construction ?? (paint.length || (v.detail && V[v.detail.of]?.paint?.length) ? 'lines' : 'fill'), form: v.form !== false, frame: v.frame ?? (v.detail ? v.detail.box : C.frame0 ?? null), zoom: fin(v.zoom) ? v.zoom : 1, focus: Array.isArray(v.focus) && v.focus.length ? v.focus.map(String) : null, span: fin(v.span) ? Math.max(1, Math.round(v.span)) : 1, detail: v.detail ?? null, explode: v.explode ?? null, section: v.section ?? null, light: v.light ? norm(v.light) : null });
   }
   if (!views.length) throw new Error('the sheet has no views: sheet:{views:{side:{cam:"side"}, q3:{cam:{yaw:-35, pitch:20, persp:true}}}}');
   return { bp, views, light, N, form, rooms, samples, width: fin(S0.width) ? Math.max(256, Math.min(4096, S0.width)) : 2048, cols: fin(S0.cols) ? Math.max(1, Math.round(S0.cols)) : null, bg: S0.bg ?? '#2a2e35' };
@@ -290,8 +294,18 @@ export function layout(S, { width = S.width, only = null } = {}) {
 }
 function frameOf(S, v) {
   if (v.frame) return v.frame;
+  // X2: a camera with the reference's size (a fitted camera): its frame is exactly the image's (no margin)
+  if (v.C.persp && v.C.eye && v.C.dist === 1 && v.C.aspect) {
+    const t = Math.tan((v.C.fov / 2) * D2R), a = v.C.aspect, [ox, oy] = v.C.offset ?? [0, 0];
+    const f0 = [t * a * (-1 - 2 * ox), t * (-1 - 2 * oy), t * a * (1 - 2 * ox), t * (1 - 2 * oy)];
+    if (!(fin(v.zoom) && v.zoom !== 1)) return f0;
+  }
   const us = [], vs = [];
-  for (const p of S.samples) { if (clipped(v.C, p)) continue; const q = project(v.C, p); if (q[3]) { us.push(q[0]); vs.push(q[1]); } }
+  // X2: focus:["<path id or group>", ..] frames those parts only (zoom then crops around them, not the frame centre)
+  const fs0 = v.focus ? Object.entries(S.N?.views ?? {}).flatMap(([vw, P]) => P.filter((p) => v.focus.includes(p.id) || (p.group && v.focus.includes(p.group))).flatMap((p) => { const d = p.depth ?? [0, 0]; return p.pts.flatMap((q) => [AX[vw](q[0], q[1], d[0]), AX[vw](q[0], q[1], d[1])]); })) : null;
+  if (v.focus && !fs0.length) throw new Error(`sheet view "${v.id}": focus ${JSON.stringify(v.focus)} names no path id or group of the blueprint`);
+  for (const p of fs0 ?? S.samples) { if (clipped(v.C, p)) continue; const q = project(v.C, p); if (q[3]) { us.push(q[0]); vs.push(q[1]); } }
+  if (fs0) { const f = [Math.min(...us), Math.min(...vs), Math.max(...us), Math.max(...vs)], m = Math.max(f[2] - f[0], f[3] - f[1]) * 0.06; return [f[0] - m, f[1] - m, f[2] + m, f[3] + m]; }
   for (const c of v.paint) for (const P of cmdPts(c)) for (const q of P) { us.push(q[0]); vs.push(q[1]); }
   for (const o of v.depthStrip ?? []) for (const q of o.pts) { us.push(q[0]); vs.push(q[1]); }
   if (v.underlay && Array.isArray(v.underlay.box)) { us.push(v.underlay.box[0], v.underlay.box[2]); vs.push(v.underlay.box[1], v.underlay.box[3]); }
@@ -430,11 +444,19 @@ function constructionOf(S, v, ctx) {
   // INT3: the depth strip: HS1's generated top / front outline of every side part (sections, wraps, x spans)
   if (v.depthStrip) {
     if (!v.depthStrip.length) ctx.notes.push('depth_strip: the blueprint has no side parts to draw');
+    // X2: labels that would stack are merged into one per cluster ("id +n"), at most 30, the full count in a note
+    const all = v.depthStrip.flatMap((o) => o.pts), bx = all.length ? [Math.min(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[0])), Math.max(...all.map((q) => q[1]))] : [0, 0, 1, 1];
+    const cell = Math.max(bx[2] - bx[0], bx[3] - bx[1]) / 24 || 1, clusters = new Map();
     for (const o of v.depthStrip) {
       polys.push({ id: `depth:${o.id}`, loops: [o.pts], op: 'add', material: 'shell', depth: 0, flat: true });
       if (!ctx.reg.has(o.id)) ctx.reg.set(o.id, { loops: [o.pts], material: 'shell' }); // paint can name the part in this view
-      const c0 = centroid(o.pts); ctx.labels.push({ text: o.id, at: c0, col: '#e6e9ee', small: true });
+      const c0 = centroid(o.pts), key = `${Math.round(c0[0] / cell)},${Math.round(c0[1] / (cell * 0.5))}`;
+      if (!clusters.has(key)) clusters.set(key, { at: c0, ids: [] });
+      clusters.get(key).ids.push(o.id);
     }
+    const C2 = [...clusters.values()].sort((a, b) => b.ids.length - a.ids.length);
+    for (const c of C2.slice(0, 30)) ctx.labels.push({ text: c.ids.length > 1 ? `${c.ids[0]} +${c.ids.length - 1}` : c.ids[0], at: c.at, col: '#e6e9ee', small: true });
+    if (C2.length > 30 || C2.length < v.depthStrip.length) ctx.notes.push(`depth_strip: ${v.depthStrip.length} parts; labels merged where they would stack ("id +n" = n more there)${C2.length > 30 ? `, ${C2.length - 30} clusters unlabelled` : ''}`);
   }
   // sections at the station of a section view (blueprint.sections pts, as drawn)
   if (v.section && C.named === 'front' && (v.section.axis ?? 'z') === 'z') for (const [hull, list] of Object.entries(S.bp?.sections ?? {})) {

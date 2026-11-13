@@ -2,7 +2,7 @@
 // JSON in <workspace>/models/<name>.json, so agents can iterate; canvases stay the texture source.
 import { BLUEPRINT_OPS } from './blueprintops.js';
 import { sheetCamera } from './model/dsheet.js';
-import { formOpsFor, loadImage as loadPhoto } from './formops.js';
+import { formOpsFor, loadImage as loadPhoto, resolveFit } from './formops.js';
 import { previewViewOpts } from './preview3/options.js';
 import { provideModelDefs, provideModelBuild } from './modelstore.js';
 import { FIGURE_OPS, figurePose } from './figureops.js';
@@ -1248,7 +1248,8 @@ export const MODEL_OPS = {
     this.emit('event', { type: 'model', model: a.name, deleted: true, source, ts: Date.now() });
     return { deleted: a.name, ...kept };
   },
-  model_preview(a0, source) {
+  model_preview(a00, source) {
+    const a0 = fitViews(this, a00); // X2: a view {fit:"<form camera id>"} = that fitted camera, at its image size
     if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
     const stored = getModel(this, a0.name);
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
@@ -1898,4 +1899,16 @@ function socketHint(info, built, a, def, renamed = []) {
 function unwrapNote(def, note) {
   if (!isSmooth(def)) return note;
   return `${note}. Smooth model: the automatic one-atlas unwrap did not run, so the part textures map at texel_density ${classSpec(def).texel_density} px per metre (tiled) without the cohesion bake; multiple atlases come with a later package`;
+}
+
+/** X2: preview / match views given as {fit:"<form camera id>"} -> the fitted camera object; its image size when none is set. */
+function fitViews(engine, a) {
+  if (!a || !a.name) return a;
+  let size = null;
+  const one = (v) => { const c = resolveFit(engine, a.name, v); if (c === v) return v; size = size ?? c.size; const { image: _i, size: _s, ...cam } = c; return cam; };
+  let out = a;
+  if (a.view && typeof a.view === 'object') out = { ...out, view: one(a.view) };
+  if (Array.isArray(a.views)) out = { ...out, views: a.views.map(one) };
+  if (size && out.size === undefined && out.width === undefined && out.height === undefined) out = { ...out, size };
+  return out;
 }
