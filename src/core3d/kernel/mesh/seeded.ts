@@ -764,8 +764,15 @@ export function attempt(
     for (let i = 0; i + 1 < c.verts.length; i++)
       L += dist(vtx(c.verts[i]), vtx(c.verts[i + 1]));
     if (L >= 0.3 * Math.min(s[a0], s[a1])) continue;
-    const f0 = forced.has(a0);
-    const f1 = forced.has(a1);
+    // corners on the symmetry plane or a zone loop stay where they are
+    const onLoop = (x: number) =>
+      lineNb[x].some(
+        (y) => ((kept.get(ekey(x, y)) ?? 0) & (K_SYM | K_ZONE)) !== 0,
+      );
+    const l0 = onLoop(a0);
+    const l1 = onLoop(a1);
+    const f0 = forced.has(a0) || (l0 && !l1);
+    const f1 = forced.has(a1) || (l1 && !l0);
     if (f0 && f1) continue;
     const [keep, drop] = f1 ? [a1, a0] : [a0, a1];
     mergedInto[drop] = keep;
