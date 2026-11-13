@@ -192,7 +192,7 @@ const K_LINE = 8;
 const K_ZONE = 16;
 const K_SYM = 32;
 
-export function attempt(
+function attempt(
   input: RegionMesh,
   o: SeededOptions,
 ): { mesh: RegionMesh; report: SeededReport } {
