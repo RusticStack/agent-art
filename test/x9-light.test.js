@@ -122,3 +122,23 @@ test('three preview: a shadow key gives one dark shadow (not two faint ones); st
     assert.ok(n > 50 && Math.abs(s2 / n - one.shadow) < 0.1, `320 x 180: shadow / lit ${(s2 / n).toFixed(3)} on ${n} px vs ${one.shadow.toFixed(3)} at 160`);
   } finally { setPreviewService(old); await s.close(); }
 });
+
+test('look match: a medium-confidence estimate keeps the key direction; a moved key that darkens what the reference lights is taken back (lit_area before / after)', async () => {
+  const { lookFromMeasures, measureImage, matchPreview, litScore } = await import('../src/preview3/lookmatch.js');
+  const { encodePNG } = await import('../src/png.js');
+  const img = (litLeft) => { const W = 64, d = new Uint8Array(W * W * 4); for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4, inside = x >= 16 && x < 48 && y >= 16 && y < 48, v = !inside ? 40 : (x < 32) === litLeft ? 200 : 90; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; } return { width: W, height: W, data: d }; };
+  const ref = img(true), m = measureImage(ref);
+  assert.equal(litScore(ref, img(true), m.mask), 1);
+  assert.ok(litScore(ref, img(false), m.mask) < 0.1);
+  const base = resolveEnvironment('showroom');
+  const med = lookFromMeasures(m, m, base, { yaw: 30, pitch: 20 }, { direction: { azimuth: 80, elevation: 10 }, confidence: 0.42, confidence_level: 'medium', from: 'cast shadow' });
+  assert.equal(med.env.sun.azimuth, undefined);
+  assert.match(med.notes[0], /confidence 0\.42 \(medium.*key direction is kept.*azimuth:80, elevation:10/);
+  // a fake renderer: a sun moved by the match lights the right half (the reference lights the left)
+  const render = async (args) => { const e = args.env || {}; const I = img(!(e.sun && e.sun.azimuth !== undefined)); return { renderer: 'three (GPU)', image: encodePNG(I.width, I.height, I.data) }; };
+  const r = await matchPreview({ name: 'm', views: [{ yaw: 30, pitch: 20 }], size: 64 }, render, () => ref, base, () => ({ direction: { azimuth: 80, elevation: 10 }, confidence: 0.9, confidence_level: 'high', from: 'cast shadow' }));
+  assert.equal(r.look_match.kept, 'after (key kept)');
+  assert.equal(r.look_match.settings.sun.azimuth, undefined);
+  assert.equal(r.look_match.lit_area.before, 1);
+  assert.match(r.look_match.lit_area.note, /moved key lit less of the subject/);
+});

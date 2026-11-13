@@ -85,7 +85,8 @@ export function measureImage(img) {
     const k = y * W + x; if (L[k] < 245) continue; sat++;
     for (const [ox, oy] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) { const q = k + ox + oy * W; if (!mask[q]) { const e = expect(y + oy); glow += L[q] - lumOf(e, 0); gn++; } }
   }
-  return {
+  // X9: the object mask rides along (not enumerable: replies and JSON leave it out) for the lit-area score
+  return Object.defineProperty({
     size: [W, H], object_px: n, object_share: +(n / (W * H)).toFixed(3),
     backdrop: { top: hex(top), horizon: hex(horizon), bottom: hex(bottom), gradient: +((lumOf(top, 0) - lumOf(bottom, 0)) / 255).toFixed(3) },
     exposure: { mean: +mean(objL).toFixed(1), p5: +pct(0.05).toFixed(1), p50: +pct(0.5).toFixed(1), p95: +pct(0.95).toFixed(1) },
@@ -93,7 +94,7 @@ export function measureImage(img) {
     light_screen: gl > 0 && gw > 0 ? { x: +(gx / gl).toFixed(3), y: +(gy / gl).toFixed(3), strength: +(gl / gw).toFixed(3) } : null,
     highlight: { color: hex(hc.map((v) => (v / hmax) * 255)), kelvin: kelvinOf(hc) },
     bloom: { saturated: +(sat / (W * H)).toFixed(4), glow: gn ? +(glow / gn / 255).toFixed(3) : 0 },
-  };
+  }, 'mask', { value: mask });
 }
 
 /**
@@ -104,7 +105,8 @@ export function measureImage(img) {
 export function lookFromMeasures(ref, cur, base, cam = { yaw: 35, pitch: 20 }, fit = null) {
   const env = {}, notes = [];
   // X5: a low-confidence estimate does not move the key: it says so instead
-  if (fit && fit.direction && fit.confidence_level === 'low') { env.sun = { color: ref.highlight.color }; notes.push(`light estimate confidence ${fit.confidence} (low, from ${fit.from}): the key direction is kept, not guessed; set the key by eye (light:[{kind:"directional", azimuth, elevation}]) or add ground:<y m> so the cast shadow is read`); }
+  // X9: a medium one does not either (round four: a medium 0.42 estimate moved the key to 10 deg and darkened a lit wing); it fits colour, exposure and fill only
+  if (fit && fit.direction && fit.confidence_level !== 'high') { env.sun = { color: ref.highlight.color }; notes.push(`light estimate confidence ${fit.confidence} (${fit.confidence_level}, from ${fit.from}): the key direction is kept, not guessed (estimated azimuth ${fit.direction.azimuth}, elevation ${fit.direction.elevation}: to try it, light:[{kind:"directional", azimuth:${fit.direction.azimuth}, elevation:${fit.direction.elevation}, shadow:true}]); set the key by eye (light:[{kind:"directional", azimuth, elevation}]) or add ground:<y m> so the cast shadow is read`); }
   else if (fit && fit.direction) {   // X3: estimateLight (cast shadow and / or facet shading through the fitted camera)
     const d = fit.direction;
     env.sun = { azimuth: d.azimuth, elevation: d.elevation, color: ref.highlight.color };
@@ -144,6 +146,19 @@ export function histDistance(a, b) {
   const h = (img) => { const o = new Float64Array(64); let n = 0; for (let i = 0; i < img.data.length; i += 4) { if (img.data[i + 3] < 128) continue; o[Math.min(63, Math.floor(lumOf(img.data, i) / 4))]++; n++; } return o.map((v) => v / Math.max(1, n)); };
   const p = h(a), q = h(b); let s = 0, cp = 0, cq = 0; for (let k = 0; k < 64; k++) { cp += p[k]; cq += q[k]; s += Math.abs(cp - cq); }
   return +(s / 64).toFixed(4);
+}
+/**
+ * X9: the lit-area score: inside the subject mask, the share of pixels where the image and the reference agree on lit
+ * (above that image's own mean luminance in the mask) vs dark. 0.5 = no agreement, 1 = the same faces lit.
+ */
+export function litScore(ref, img, mask) {
+  const r = ref.width === img.width && ref.height === img.height ? ref : resample(ref, img.width, img.height);
+  const lr = [], li = [];
+  for (let k = 0; k < mask.length; k++) if (mask[k]) { lr.push(lumOf(r.data, k * 4)); li.push(lumOf(img.data, k * 4)); }
+  if (lr.length < 20) return 1;
+  const avg = (v) => v.reduce((s, x) => s + x, 0) / v.length, mr = avg(lr), mi = avg(li);
+  let agree = 0; for (let k = 0; k < lr.length; k++) if ((lr[k] > mr) === (li[k] > mi)) agree++;
+  return +(agree / lr.length).toFixed(3);
 }
 /** Mean colour per region (3 x 3 grid) of each image and their RGB distances; -> {mean, regions:[{at, ref, img, d}]}. */
 export function regionDistance(ref, img) {
@@ -208,6 +223,17 @@ export async function matchPreview(a, render, loadRef, baseParams, fitLight = nu
     if (d2 && d2.histogram < dB.histogram - 1e-4) { kept = 'after (exposure only)'; settings = env2; after = r2; A = A2; }
     else { kept = 'before'; settings = a.env ?? {}; after = before; A = B; }
   }
+  // X9: the lit-area score (where the subject is lit vs dark, against the reference) must not drop: a moved key that
+  // darkens a face the reference shows lit is taken back (the key direction kept, the rest of the settings tried)
+  const mask = measureImage(B).mask, litB = litScore(ref, B, mask);
+  let litA = kept === 'before' ? litB : litScore(ref, A, mask), litNote = null;
+  if (kept !== 'before' && litA < litB - 0.01 && settings.sun && (settings.sun.azimuth !== undefined || settings.sun.elevation !== undefined)) {
+    const { azimuth: _az, elevation: _el, ...sunRest } = settings.sun;
+    const env3 = { ...settings, sun: sunRest };
+    const r3 = await render({ ...args, env: env3 }), A3 = shot(r3), lit3 = litScore(ref, A3, mask);
+    if (lit3 >= litB - 0.01 && lookDifference(ref, A3).histogram <= dB.histogram + 1e-4) { litNote = `the moved key lit less of the subject where the reference is lit (lit-area ${litA} vs ${litB} before): key direction kept, the other settings applied (${lit3})`; kept = 'after (key kept)'; settings = env3; after = r3; A = A3; litA = lit3; }
+    else { litNote = `the moved key lit less of the subject where the reference is lit (lit-area ${litA} vs ${litB} before): kept before`; kept = 'before'; settings = a.env ?? {}; after = before; A = B; litA = litB; }
+  }
   return {
     after, ref, before: B, afterImg: A,
     look_match: {
@@ -215,6 +241,7 @@ export async function matchPreview(a, render, loadRef, baseParams, fitLight = nu
       keep: `preview {name:"${a.name}", env:${JSON.stringify(settings)}} (or store it: update {name:"${a.name}", presentation:{look:"${settings.preset ?? a.look ?? 'showroom'}", env:${JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'preset')))}}})`,
       reference: { backdrop: refM.backdrop, exposure: refM.exposure, contrast: refM.contrast, light_screen: refM.light_screen, highlight: refM.highlight, bloom: refM.bloom },
       before: dB, after: dA, ...(kept !== 'after' ? { kept_difference: lookDifference(ref, A) } : {}),
+      lit_area: { before: litB, after: litA, ...(litNote ? { note: litNote } : {}) },
       notes: fitLight && !(fit && (fit.direction || fit.azimuth !== undefined)) ? [...est.notes, 'the fitted camera named no clear light (see light_estimate.not_estimated): the image gradients were used'] : est.notes,
       key_from: fit && fit.direction ? `fitted camera ${fit.from}` : fit && fit.azimuth !== undefined ? 'fitted camera shading' : 'image gradients',
       ...(fit && fit.not_estimated ? { light_estimate: lightReply(fit, refM) } : {}),
