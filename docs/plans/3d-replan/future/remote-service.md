@@ -84,6 +84,17 @@ Asked by the owner on 2026-11-13: the cheapest graphics-card rent, total cost un
 
 Expected total: about 15 EUR in a normal month, 30 EUR as the ceiling.
 
+### Card size: 24 GB is not required
+
+Asked by the owner on 2026-11-13. Salad's page lists cheaper cards than the 24 GB one: 16 GB from 0.07 to 0.155 USD an hour (0.07 to 0.08 at the lowest priority) and 12 GB from 0.07 to 0.20.
+
+- Light models (segmentation, matting, depth) need a few GB; the medium segmentation model ran on a processor in the trial. 12 GB is plenty.
+- Image-to-3D: the open model the research found states at least 16 GB.
+- Image editing models are the only ones likely to want more than 16 GB at full precision.
+- So 16 GB is the default size and 24 GB is taken only if the chosen image-editing model needs it. None of these memory needs has been measured by us; P0.7 measures them.
+- The saving is small either way: at about 35 card-hours a month, 16 GB against 24 GB on Salad differs by well under 1 USD a month, and the cheaper cards are slower, so jobs hold the card longer. On Modal the 16 GB card is 0.59 against 0.80 USD an hour but is an older, slower card. The size is chosen by what the models need, not by the hourly price.
+- The lowest price on Salad is its lowest priority, the one most likely to be taken away mid-job.
+
 ### Why the queue matters
 
 Without a queue every request may wake a cold card and pay 20 to 60 seconds of loading for 5 seconds of work; the research worked that case out at 43 to 170 USD a month. With a queue, one warm card works through waiting jobs back to back, the cost follows the total card-seconds, and one card is enough: a single 24 GB card clears about 700 light jobs an hour.
