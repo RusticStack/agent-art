@@ -29,7 +29,21 @@ export type {
   CheckOptions,
 } from "./validity.ts";
 export type { Primitive, FieldSolidArgs } from "./field.ts";
-export type { FacetOptions, FacetStats, FacetMethod } from "./facet.ts";
+export type {
+  FacetOptions,
+  FacetStats,
+  FacetMethod,
+  QuadricFacetOptions,
+  SeededFacetOptions,
+} from "./facet.ts";
+export type {
+  SeededOptions,
+  SeededReport,
+  SizeSpec,
+  AxisSpec,
+  FacetSpec,
+} from "./seeded.ts";
+export { seededFacet } from "./seeded.ts";
 export type { Plane } from "./mirror.ts";
 export type { Hit, RegionCurvature } from "./query.ts";
 export { FrozenMeshError } from "./solid.ts";
