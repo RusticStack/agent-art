@@ -14,6 +14,7 @@ import { Mesh } from './mesh.js';
 import { paintZones } from './facet.js';
 import { imageRef } from './args.js';
 import { BUILDERS, PART_DOCS, PART_TYPES, PART_COMMON, GEN_TYPES, bakedPart } from './registry.js';
+import { applyWrapDecals } from './decalwrap.js';
 import { normOverlay } from './overlays.js';
 import { finalize } from './finalize.js';
 import { applyMaterial, partForSpec, applySurface, applyTrim, flattenGpu } from './surfaces.js';
@@ -123,6 +124,7 @@ function buildDef(def0, def, ctx) {
     bodies.set(i, mem);
   });
   const useBool = useBool0 || bodies.size > 0;
+  const wraps = [], hasWrap = def.parts.some((p) => p && p.type === 'wrap_decal' && !p.hidden); // Z1 (L11): wrap_decal parts are laid on the finished parts after cuts and joins
   const placed = useBool ? [] : null;
   const gpu = new Map(), partBounds = [], lights = [], markers = [];
   const smooth = isSmooth(def);
@@ -223,6 +225,8 @@ function buildDef(def0, def, ctx) {
       if (local.markers && local.markers.length) for (const mm of mats) markers.push(...transformMarkers(local.markers, mm).map((k) => ({ ...k, part: i, ...(layout && layout.nodeOf[i] !== null ? { node: layout.nodeOf[i] } : {}) })));
       // top-level part index on every face (damage states / fracture pick parts by it)
       if (!ctx.nested) for (const { f } of local.faces) f.pi = i;
+      if (type === 'wrap_decal') { wraps.push({ i, p, mats }); parts.push({ i, type, triangles: 0 }); return; }
+      if (hasWrap && !useBool) for (const { f } of local.faces) f.hp = i;
       const into = useBool ? (placed[i] = new Mesh()) : mesh;
       let pb = null;
       for (const [k, mm] of mats.entries()) {
@@ -276,7 +280,11 @@ function buildDef(def0, def, ctx) {
       if (rec) { rec.triangles = m.triangles; rec.join = r.stats; }
     } catch (e) { throw new Error(`part ${i} (body): ${e.message}\nusage: body {${PART_DOCS.body}}`); }
   };
-  if (useBool) applyBooleans(def, placed, parts, mesh, { body: joinBody, joined });
+  if (useBool) applyBooleans(def, placed, parts, mesh, { body: joinBody, joined, hostTag: hasWrap });
+  if (wraps.length) {
+    try { for (const r of applyWrapDecals(def, mesh, wraps, { joined, nested: !!ctx.nested, upm: smooth ? UNITS_PER_METRE : 1, node: (i) => (layout && layout.nodeOf[i] !== null ? layout.nodeOf[i] : undefined) })) { const { i, ...st } = r; const rec = parts.find((x) => x.i === i); rec.triangles = st.triangles; rec.wrap = st; } }
+    catch (e) { throw new Error(`wrap_decal: ${e.message}\nusage: wrap_decal {${PART_DOCS.wrap_decal}}`); }
+  }
   else if (!ctx.nested) sharePaveStrips(mesh, def);
   let merged = null;
   if (def.merge) {

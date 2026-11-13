@@ -9,7 +9,26 @@ export function drawDisplayList(ctx, dl, { images = {} } = {}) {
     ctx.save();
     if (p.clip) { ctx.beginPath(); ctx.rect(p.clip[0], p.clip[1], p.clip[2] - p.clip[0], p.clip[3] - p.clip[1]); ctx.clip(); }
     if (p.glow) { ctx.shadowColor = css([p.c[0], p.c[1], p.c[2], Math.min(1, p.c[3] * p.glow.a * 1.6)]); ctx.shadowBlur = p.glow.r * 1.7; }
-    if (p.t === 'fill') {
+    if (p.t === 'backdrop') { // blur-behind: redraw what the canvas already shows, blurred, inside the panel outline
+      if (ctx.canvas && 'filter' in ctx && ctx.drawImage) {
+        ctx.beginPath();
+        for (const l of p.loops) { l.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
+        ctx.clip(); ctx.filter = `blur(${p.r / 2}px)`; ctx.drawImage(ctx.canvas, 0, 0);
+      }
+    } else if (p.t === 'slice') { // nine-slice image (stretch; a tilted panel is drawn untilted: 2D canvas has no perspective)
+      const im = images[p.src];
+      if (im && ctx.drawImage) {
+        const iw = im.width || im.naturalWidth, ih = im.height || im.naturalHeight, [it, ir, ib, il] = p.insets, k = p.k;
+        const f = Math.min(1, p.w / ((il + ir) * k || 1), p.h / ((it + ib) * k || 1));
+        const sx = [0, il, iw - ir, iw], sy = [0, it, ih - ib, ih], dx = [p.x, p.x + il * k * f, p.x + p.w - ir * k * f, p.x + p.w], dy = [p.y, p.y + it * k * f, p.y + p.h - ib * k * f, p.y + p.h];
+        ctx.globalAlpha = p.a ?? 1;
+        for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+          if (r === 1 && c === 1 && !p.center) continue;
+          const sw = sx[c + 1] - sx[c], sh = sy[r + 1] - sy[r], dw = dx[c + 1] - dx[c], dh = dy[r + 1] - dy[r];
+          if (sw > 0 && sh > 0 && dw > 0 && dh > 0) ctx.drawImage(im, sx[c], sy[r], sw, sh, dx[c], dy[r], dw, dh);
+        }
+      }
+    } else if (p.t === 'fill') {
       ctx.beginPath();
       for (const l of p.loops) { l.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
       if (p.grad) { const g = ctx.createLinearGradient(p.grad.x0, p.grad.y0, p.grad.x1, p.grad.y1); g.addColorStop(0, css(p.grad.c0)); g.addColorStop(1, css(p.grad.c1)); ctx.fillStyle = g; } else ctx.fillStyle = css(p.c);

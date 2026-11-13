@@ -7,7 +7,7 @@
 // close on its grip and support sockets with the arm IK (pose "hold").
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { normFigure, figureSkeleton } from './model/figure.js';
-import { isSmooth } from './model/style.js';
+import { isSmooth, unitsPerMetre } from './model/style.js';
 import { STATIONS } from './fpclips.js';
 import { ypr, mm, mv } from './fp.js';
 
@@ -132,6 +132,14 @@ export function figureFp(engine, a) {
   const bones = {};
   for (const [n, b] of Object.entries(sk.bones)) if (keep.has(n)) bones[n] = { ...b, parent: n === root ? null : b.parent, head: turn(sub(b.head, E)).map(r4), ...(b.tail ? { tail: turn(sub(b.tail, E)).map(r4) } : {}) };
   const ik = Object.fromEntries(Object.entries(sk.ik).filter(([c, v]) => v.bones.every((n) => keep.has(n))).map(([c, v]) => [c, { ...v, pole: turn(v.pole).map(r4) }]));
+  // Z2 (C7): elbows hang down and out when the hands come up to a weapon (the rest pose's bend direction lifted an
+  // elbow into the view). fp.elbows:"rest" keeps the drawn bend; [x,y,z] sets the direction (eye space, mirrored in x).
+  const elbows = o.elbows ?? 'down';
+  if (elbows !== 'rest') {
+    const dir = Array.isArray(elbows) ? vec3(elbows, 'fp.elbows') : elbows === 'down' ? [0.55, -1, 0.15] : null;
+    if (!dir) throw new Error('fp.elbows must be "down" (the default), "rest" (the drawn bend) or [x, y, z] (eye space; x is mirrored for the left arm)');
+    for (const c of chains) if (ik[c]) { const side = (bones[ik[c].bones[0]]?.head[0] ?? 0) < 0 ? -1 : 1; ik[c] = { ...ik[c], pole: nrm([Math.abs(dir[0]) * side, dir[1], dir[2]]).map(r4) }; }
+  }
   // the weapon: placed like art_fp places a gun (grip at a station), hands on its sockets
   const report = { model: out, from: a.name, eye_m: E.map(r4), root, chains, pieces: ids };
   const grips = [];
@@ -139,8 +147,11 @@ export function figureFp(engine, a) {
   if (o.weapon !== undefined) {
     const wdef = defs.get(o.weapon);
     if (!wdef) throw new Error(`fp.weapon: no model "${o.weapon}"`);
-    if (!isSmooth(wdef)) throw new Error(`fp.weapon "${o.weapon}" is in the pixel style (centimetre kit gun); give a style:"smooth" weapon in metres (a blueprint weapon), or wrap it`);
-    const S = weaponSockets(wdef);
+    // Z2 (C7): a pixel-style weapon (an art_fp kit gun in centimetres, any faceted pixel model) is held too: its
+    // sockets are read through its own scale into metres, and the model part nests through metres the same way
+    const wk = isSmooth(wdef) ? 1 : 1 / unitsPerMetre(wdef);
+    const S = Object.fromEntries(Object.entries(weaponSockets(wdef)).map(([n, p]) => [n, p.map((v) => v * wk)]));
+    if (wk !== 1) report.weapon_units = `${o.weapon} is a pixel-style model (${unitsPerMetre(wdef)} units per metre): sockets and size read through that scale`;
     const gTrig = o.grips?.trigger ?? {}, gSup = o.grips?.support ?? {};
     const sT = gTrig.socket ?? pick(S, ['grip_r', 'grip', 'trigger', 'grip_main']);
     const sS = gSup.socket ?? pick(S, ['grip_l', 'support', 'foregrip', 'grip_support', 'handguard']);

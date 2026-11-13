@@ -58,7 +58,7 @@ const sizeArr = (s) => (isNum(s) ? [s, s] : Array.isArray(s) ? s : null);
 const dim = (v, ref, S) => (typeof v === 'string' && v.endsWith('%') ? (parseFloat(v) / 100) * ref : v * S);
 
 export const textSize = (e, theme) => (isNum(e.size) ? e.size : isNum(e.fontSize) ? e.fontSize : theme.text.size);
-export const textOpts = (e, theme) => ({ weight: e.weight ?? theme.text.weight, tracking: e.tracking ?? theme.text.tracking });
+export const textOpts = (e, theme) => ({ weight: e.weight ?? theme.text.weight, tracking: e.tracking ?? theme.text.tracking, ...((e.case ?? theme.text.case) === 'mixed' ? { mixed: true } : {}) }); // Z2: case:"mixed" draws lower case
 /** Items of a list element: its own `items` or the array at `bind`. */
 export const listItems = (e, data) => (Array.isArray(e.items) ? e.items : Array.isArray(getPath(data, e.bind)) ? getPath(data, e.bind) : []);
 
