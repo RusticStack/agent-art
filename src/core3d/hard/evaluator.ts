@@ -1,7 +1,7 @@
 // The hard-surface evaluator: every exact kind in one map, registered in a fixed order so a
 // document that uses forms, features, patterns, placement and finish evaluates in one call.
 // Order (a later kind of the same name wins): the kernel's own kinds, forms (their `mirror`
-// replaces the kernel's), features, patterns, then `finish`. Every kind that yields a part is
+// replaces the kernel's), features, patterns, cable and glass, then `finish`. Every kind that yields a part is
 // wrapped by `afterFinish`, so a step after a finish that removes finish faces is refused with
 // the moveOp call that puts the finish last. `place` yields placed parts, not a solid, and is
 // added unwrapped.
@@ -14,8 +14,10 @@ import { placeKind } from "../place/evaluator.ts";
 import type { PlacedValue } from "../place/evaluator.ts";
 import { partMesh } from "../place/geometry.ts";
 import { featureKinds } from "./features.ts";
+import { cableKinds } from "./cable.ts";
 import { afterFinish, finishKinds } from "./finish.ts";
 import { formKinds } from "./forms.ts";
+import { glassKinds } from "./glass.ts";
 import { patternKinds } from "./patterns.ts";
 
 /** What a hard-surface step yields: an exact part, or the parts a `place` step resolved. */
@@ -31,6 +33,8 @@ export const KIND_ORDER = [
   "forms",
   "features",
   "patterns",
+  "cable",
+  "glass",
   "place",
   "finish",
 ] as const;
@@ -45,6 +49,8 @@ export function buildEvaluator(cad: Cad): Evaluator<HardValue> {
     ...formKinds(cad),
     ...featureKinds(cad),
     ...patternKinds(cad),
+    ...cableKinds(cad),
+    ...glassKinds(cad),
     ...finishKinds(cad),
   }) as unknown as Record<string, Kind>;
   const place = placeKind<Part>((p) => partMesh(cad, p)) as unknown as Kind;

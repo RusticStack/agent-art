@@ -24,6 +24,7 @@ import {
   finishDetails,
   finishKinds,
   finishLine,
+  edgeKind,
   finishReport,
   runFinish,
 } from "../../../src/core3d/hard/finish.ts";
@@ -277,10 +278,76 @@ test("library refusal: applied by face, then edge by edge; failed edges named wi
     finishDetails(r)[0],
     /^refused: "b:box\.left\|b:box\.top" \(chamfer 0\.001 m\) at \(0, 0\.03, 0\.05\) m/,
   );
-  // one try of all 4, then by face (the 4 share the top face), then edge by edge
-  assert.deepEqual(calls.slice(0, 2), [4, 4]);
+  // one try of all 4, then halves of 2, then edge by edge where a half fails
+  assert.deepEqual(calls.slice(0, 2), [4, 2]);
   b.dispose();
   p.dispose();
+});
+
+test("pattern copies: a kind of edge refused alone is not tried again; short edges are tried once alone", () => {
+  // a stand-in that refuses every edge running along Z, and counts the edges it is sent
+  const sent: number[] = [];
+  const picky = new Proxy(cad, {
+    get(t, k) {
+      if (k !== "chamfer") return Reflect.get(t, k);
+      return (body: ShapeRef, edges: ShapeRef[], d: number | number[]) => {
+        sent.push(edges.length);
+        if (
+          edges.some((e) => {
+            const i = cad.edgeInfo(e);
+            return Math.abs(i.end[2] - i.start[2]) > 1e-6;
+          })
+        )
+          throw new CadError("Chamfer failed.", "stand-in refusal");
+        return cad.chamfer(body, edges, d);
+      };
+    },
+  });
+  const b = box();
+  const p = runFinish(picky, "fin", b, {
+    rules: [{ chamfer: 0.001, edges: "outer" }],
+  });
+  const r = finishReport(p)!;
+  assert.equal(r.done.length, 8);
+  assert.equal(r.refused.length, 4);
+  // the four Z edges are four kinds: each is refused alone and probed once (5 halvings)
+  assert.ok(sent.length <= 40, `${sent.length} library calls`);
+  assert.equal(
+    edgeKind("rail.3:wall.0|rail.3:wall.1#2"),
+    "rail.*:wall.0|rail.*:wall.1",
+  );
+  p.dispose();
+  // a box whose four short edges are 1 mm: a 0.6 mm chamfer on them is too short; when the
+  // set fails they are left out of it and tried once alone, never probed; a stand-in refuses them
+  const short: number[] = [];
+  const noShort = new Proxy(cad, {
+    get(t, k) {
+      if (k !== "chamfer") return Reflect.get(t, k);
+      return (body: ShapeRef, edges: ShapeRef[], d: number | number[]) => {
+        short.push(edges.length);
+        if (edges.some((e) => cad.edgeInfo(e).length < 0.002))
+          throw new CadError("Chamfer failed.", "stand-in refusal");
+        return cad.chamfer(body, edges, d);
+      };
+    },
+  });
+  const thin = box(0.001, 0.03, 0.1, "t");
+  const q = runFinish(noShort, "fin", thin, {
+    rules: [{ chamfer: 0.0006, edges: { length: [0, 0.002] } }],
+  });
+  const rq = finishReport(q)!;
+  assert.equal(rq.asked, 4);
+  assert.equal(rq.refused.length, 4, JSON.stringify(rq));
+  // the whole set once, then each short edge once alone (no halving, no probes)
+  assert.deepEqual(short, [4, 1, 1, 1, 1]);
+  assert.ok(rq.refused.every((c) => /^too short/.test(c.why)));
+  assert.match(
+    finishDetails(rq).at(-1)!,
+    /^too short: under twice the size \(4, each tried once alone\): "t:box/,
+  );
+  b.dispose();
+  thin.dispose();
+  q.dispose();
 });
 
 test("order: finish only in stage finish; a cut after it keeps names or says to move it", () => {

@@ -6,8 +6,8 @@
 // the tools are united into one tool body and cut or joined once (a plate or panel: one cut and
 // one join). Copies are named by index: <id>.<i>:floor, <id>.<i>:wall.<n>, <id>.<i>:top ...;
 // the group name <id> selects all of them (`groupFaces`). Several items in one step are named
-// <id>.<k>.<i>. A pattern wholly off X = 0 is mirrored (roles end .left / .right) unless
-// symmetry "none" or one_side. `copy_to` repeats the copies on other faces, positions scaled by
+// <id>.<k>.<i>. A pattern acts on the stated face only. With both_sides: true (or symmetry "x")
+// a pattern wholly off X = 0 is mirrored too (roles end .left / .right); one_side wins. `copy_to` repeats the copies on other faces, positions scaled by
 // the faces' sizes (not the sizes of the copies), mirrored in u when the face is the mirror image.
 // Presets (rail, ribs, louvres, lightening) are a feature and a layout with stated defaults.
 // Kinds `band` and `wrapped_plate` follow a round face at constant height (patterns-wrap.ts);
@@ -108,7 +108,10 @@ export interface PatternSpec {
   at?: Relation[];
   /** Copies off the face or on an earlier feature are dropped and listed instead of refused. */
   clip?: boolean;
+  /** "x": also the mirror image across X = 0 (same as both_sides). Default: the stated face only. */
   symmetry?: "x" | "none";
+  /** Also the mirror image across X = 0, when the pattern is wholly off that plane. */
+  both_sides?: boolean;
   one_side?: boolean;
   allow_overlap?: boolean;
   /** The same copies on these faces too (positions scaled by the faces' sizes). */
@@ -1117,7 +1120,7 @@ export function applyPattern(
   // ----- sites: onto the face, normal there, the solid under it -----
   const sites: Site[] = [];
   const mirrorAll =
-    (spec.symmetry ?? "x") === "x" &&
+    (spec.both_sides === true || spec.symmetry === "x") &&
     !spec.one_side &&
     keep.every((p) => {
       const o = p.host.hit(p.copy.at)!;
@@ -1478,7 +1481,8 @@ export function applyWrappedPlate(
       feature: { ...feat, kind: "plate", wrap: true } as PatternFeature,
       layout: { type: "points", points: [[0, 0]] },
       ...(at ? { at } : {}),
-      ...(symmetry ? { symmetry } : {}),
+      // a single plate keeps the features' default: mirrored unless "none"
+      symmetry: symmetry ?? "x",
       ...(one_side ? { one_side: true } : {}),
     },
     { single: true },

@@ -19,7 +19,8 @@ import type { MeshLib } from "../../backends/mesh.ts";
 import type { RegionMesh, Vec3 } from "./types.ts";
 import { triNormal } from "./types.ts";
 import { afterOp, refuseIfFrozen } from "./solid.ts";
-import { weldMap } from "./validity.ts";
+import { checkMesh, weldMap } from "./validity.ts";
+import type { ValidityReport } from "./validity.ts";
 import { meshVolume } from "./query.ts";
 import { seededFacet } from "./seeded.ts";
 import type { SeededOptions, SeededReport } from "./seeded.ts";
@@ -61,6 +62,8 @@ export interface FacetStats {
   /** Smallest facet size reached, metres. */
   smallestFacet: number;
   ms: number;
+  /** Quadric method: rounds that locked the input round a fold or a doubled edge and reduced again (0: none needed). */
+  foldRepairs?: number;
   /** Seeded method only: its full report. */
   seeded?: SeededReport;
 }
@@ -196,7 +199,93 @@ export function facet(
       smallest = minSize(pos, out);
     }
 
-  // reweld: copies back to their welded vertex, renumber, regions by the triangles' first copy
+  // The library's collapses can fold two triangles flat onto each other or leave an edge used
+  // twice the same way. Such a collapse is refused by locking the input vertices round the
+  // fault and reducing again; the lock grows each round. Faults the input already had are
+  // left alone (counted from the input's own report when it has one).
+  const inBad = input.check ? badCount(input.check) : 0;
+  let mesh = assemble(out);
+  let foldRepairs = 0;
+  if (inBad === 0)
+    for (let round = 0; round < 6; round++) {
+      const rep = checkMesh(mesh, { listLimit: 1e6 });
+      const faults = rep.faults.filter((f) => f.kind !== "floating");
+      if (faults.length === 0) break;
+      foldRepairs++;
+      const reach = 1.5 * 2 ** round;
+      const P = mesh.positions;
+      for (const f of faults)
+        for (const t of f.triangles) {
+          const c = [0, 0, 0];
+          let r = 0;
+          for (let k = 0; k < 3; k++)
+            for (let a = 0; a < 3; a++)
+              c[a] += P[mesh.triangles[t * 3 + k] * 3 + a] / 3;
+          for (let k = 0; k < 3; k++) {
+            const v = mesh.triangles[t * 3 + k];
+            r = Math.max(
+              r,
+              Math.hypot(
+                P[v * 3] - c[0],
+                P[v * 3 + 1] - c[1],
+                P[v * 3 + 2] - c[2],
+              ),
+            );
+          }
+          const r2 = (reach * r) ** 2;
+          for (let q = 0; q < home.length; q++) {
+            const dx = pos[q * 3] - c[0];
+            const dy = pos[q * 3 + 1] - c[1];
+            const dz = pos[q * 3 + 2] - c[2];
+            if (dx * dx + dy * dy + dz * dz <= r2) lock[q] = 1;
+          }
+        }
+      out = run(target);
+      smallest = minSize(pos, out);
+      mesh = assemble(out);
+    }
+  mesh.tone = facetTone(mesh, opts.light);
+  afterOp(mesh);
+  const got = new Array(input.regions.length).fill(0);
+  for (const r of mesh.region) got[r]++;
+  const v0 = meshVolume(input);
+  return {
+    mesh,
+    stats: {
+      method,
+      budget: opts.budget,
+      triangles: mesh.region.length,
+      regions: input.regions.map((r, i) => ({ name: r.name, got: got[i] })),
+      volumeChange: v0 ? (meshVolume(mesh) - v0) / v0 : 0,
+      smallestFacet: smallest,
+      ms: performance.now() - t0,
+      foldRepairs,
+    },
+  };
+
+  function assemble(out: Uint32Array): RegionMesh {
+    return reweld(input, out, tris, regionOf, home, hard);
+  }
+}
+
+function badCount(c: ValidityReport): number {
+  return (
+    c.counts.open +
+    c.counts.winding +
+    c.counts["zero-area"] +
+    c.counts["self-intersection"]
+  );
+}
+
+/** Copies back to their welded vertex, renumbered; regions by the triangles' first copy. */
+function reweld(
+  input: RegionMesh,
+  out: Uint32Array,
+  tris: Uint32Array,
+  regionOf: Uint32Array,
+  home: number[],
+  hard: number[],
+): RegionMesh {
   const regs = triRegions(out, tris, regionOf);
   const map = new Int32Array(input.positions.length / 3).fill(-1);
   const P: number[] = [];
@@ -232,29 +321,12 @@ export function facet(
     if (a >= 0 && b >= 0 && edgeSet.has(a < b ? `${a},${b}` : `${b},${a}`))
       hardOut.push(Math.min(a, b), Math.max(a, b));
   }
-  const mesh: RegionMesh = {
+  return {
     positions: Float64Array.from(P),
     triangles: Uint32Array.from(triOut),
     region: Uint32Array.from(regOut),
     regions: input.regions.map((r) => ({ ...r })),
     hardEdges: Uint32Array.from(hardOut),
-  };
-  mesh.tone = facetTone(mesh, opts.light);
-  afterOp(mesh);
-  const got = new Array(input.regions.length).fill(0);
-  for (const r of regOut) got[r]++;
-  const v0 = meshVolume(input);
-  return {
-    mesh,
-    stats: {
-      method,
-      budget: opts.budget,
-      triangles: regOut.length,
-      regions: input.regions.map((r, i) => ({ name: r.name, got: got[i] })),
-      volumeChange: v0 ? (meshVolume(mesh) - v0) / v0 : 0,
-      smallestFacet: smallest,
-      ms: performance.now() - t0,
-    },
   };
 }
 

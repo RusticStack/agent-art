@@ -422,7 +422,11 @@ function zipper(
 export interface AxisSpec {
   name?: string;
   /** Polyline inside the tube: the first point is the base station, the last the tip end. */
-  points: Vec3[];
+  points?: Vec3[];
+  /** No points: find the axis of this region from its shape. */
+  region?: string;
+  /** The points are joints of a bone: moved to the centres of the skin's sections. */
+  bone?: boolean;
   /** Corners per ring (default from the facet size, at least 6). */
   corners?: number;
 }
@@ -437,7 +441,7 @@ export function tubeZone(
   taken: Set<number>,
 ): Zone {
   const name = spec.name ?? "axis";
-  const stated = spec.points;
+  const stated = spec.points as Vec3[];
   if (!stated || stated.length < 2)
     throw new Error(`facet seeded: axis "${name}" needs at least 2 points.`);
   const stations = (A: Vec3[]) => {
@@ -621,6 +625,47 @@ export function tubeZone(
     }
     rings.push({ ids: ring, ang });
   }
+  // the tip: two or three shrinking rings on the wall beyond the last station, aligned with
+  // the rings before (same frame, the same angles or every other one), then a small cap
+  {
+    const c0 = A[m - 1];
+    const td = tang[m - 1];
+    const [u, v] = frames[m - 1];
+    const phis = n >= 10 ? [28, 50, 70] : [35, 62];
+    for (let j = 0; j < phis.length; j++) {
+      const ph = (phis[j] * Math.PI) / 180;
+      const half = j === phis.length - 1 && n >= 8 && n % 2 === 0;
+      const step = half ? 2 : 1;
+      const nj = n / step;
+      const kfj = (1 + 1 / Math.cos(Math.PI / nj)) / 2;
+      const ring: number[] = [];
+      const ang: number[] = [];
+      let ok = true;
+      const pts: Vec3[] = [];
+      for (let k = 0; k < n; k += step) {
+        const th = (2 * Math.PI * k) / n - Math.PI;
+        const radial = add(scale(u, Math.cos(th)), scale(v, Math.sin(th)));
+        const d = add(scale(radial, Math.cos(ph)), scale(td, Math.sin(ph)));
+        const hit = ztree.ray(c0, d);
+        if (!hit) {
+          ok = false;
+          break;
+        }
+        let p = add(c0, scale(d, hit.t));
+        if (onVertices) p = snapToVertex(p);
+        else {
+          const along = dot(sub(p, c0), td);
+          const cc = add(c0, scale(td, along));
+          p = add(cc, scale(sub(p, cc), kfj));
+        }
+        pts.push(p);
+        ang.push(th);
+      }
+      if (!ok) break;
+      for (const p of pts) ring.push(newVertex(p));
+      rings.push({ ids: ring, ang });
+    }
+  }
   const ringTris: number[] = [];
   for (let i = 0; i + 1 < rings.length; i++)
     zipper(
@@ -691,7 +736,7 @@ export function tubeZone(
     finish,
     region: majority(W, zone),
     corners: n,
-    rings: m,
+    rings: rings.length,
   };
 }
 

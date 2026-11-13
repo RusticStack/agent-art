@@ -704,12 +704,12 @@ function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
 
 // ---------- bar: a section along a path ----------
 
-interface Leg {
+export interface Leg {
   name: string;
   pts: Vec3[];
 }
 
-interface BuiltPath {
+export interface BuiltPath {
   path: PathSpec;
   legs: Leg[];
   dir0: Vec3;
@@ -745,7 +745,8 @@ function arcPoints(a: Vec3, m: Vec3, b: Vec3, n = 8): Vec3[] {
   return out;
 }
 
-function buildPath(
+/** A bar's path: points with rounded corners (or a drawn path), checked against the section. Cables use it too. */
+export function buildPath(
   id: string,
   spec: BarSpec["path"],
   halfHeight: number,
