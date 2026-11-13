@@ -949,9 +949,13 @@ export function formMesh(built, a, ctx, only = null) {
   }
   // E: mesh-level detail: shell (offset face set with a gap), pipe / rail along point chains, groove (cut channel)
   let detailN = 0;
+  // X10: what detail each mass really built, by kind (the reply shows it without a render)
+  const repOf = new Map(reports.map((r) => [r.mass, r]));
+  const built1 = (id, kind, n = 1) => { const r = repOf.get(id); if (r) { r.detail = r.detail || {}; r.detail[kind] = (r.detail[kind] || 0) + n; } };
   for (const m of built.masses) {
     if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
     for (const d of m.detail) {
+      built1(m.id, ['groove', 'rail', 'pipe', 'shell', 'frame', 'recess', 'trench', 'vent', 'slats'].find((x) => d[x] !== undefined) ?? 'other');
       // FM2: shell / pipe / rail geometry takes its material's full surface; a groove cuts the finished mass
       if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
       else meshes.set(m.id, meshes.get(m.id).add(finishOne(massDetail(m, built, new Mesh(), d, texOf, k), d.material ?? (d.shell ? m.material : 'trim'), m)));
@@ -979,6 +983,7 @@ export function formMesh(built, a, ctx, only = null) {
       const wmat = wr.material ?? 'emissive', pick = Array.isArray(wr.ridges) ? wr.ridges : wr.only_ridges ?? null;
       const w = wireMesh(m, built.P, r, texOf(wmat), k, !!wr.ridges, pick, wr.square ? 4 : 6);
       out.add(finishOne(w.mesh, wmat, { ...m, wear: null, emissive: null })); wires += w.segments;
+      if (w.segments) built1(m.id, 'wire_tubes', w.segments);
     }
   }
   // FM2 D: decals on named faces (lettering, glyph stamps, screen graphics), read from outside
@@ -986,7 +991,7 @@ export function formMesh(built, a, ctx, only = null) {
   for (const m of built.masses) {
     if (!m.decals || !meshes.has(m.id) || (only ? !only.has(m.id) : m.hidden)) continue;
     if (!Array.isArray(m.decals)) throw new Error(`form mass "${m.id}" decals must be a list [{face, text?, shapes?, screen?, size?, up?}]`);
-    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; } });
+    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; built1(m.id, 'decals'); } });
   }
   out.tagFaces({});
   const bad = reports.filter((r) => r.fix);

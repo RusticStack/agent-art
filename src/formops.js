@@ -21,6 +21,7 @@ import { unitsPerMetre } from './model/style.js';
 import { FONT, FONT_H } from './doc.js';
 import { meshTris3, featureSegs, imageEdges, dilate } from './model/compare2.js';
 import { Mesh } from './model/mesh.js';
+import { formSignatures, compactMasses, wantsFull, idList } from './model/replycompact.js';
 
 const D2R = Math.PI / 180;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -568,6 +569,8 @@ export function formOpsFor(api) {
         return { model: a.name, parts: L.map((c) => `${c.id}${c.cuts ? ` (${c.cuts} cut${c.cuts > 1 ? 's' : ''})` : ''}`), count: L.length, next: `form {name:"${a.name}", to_form:{part:"${L[0]?.id ?? '<id>'}", facets:160, as:"<mass id>"}} turns one into a form mass (cuts aimed at it are carried)` };
       }
       let form = clone(def?.blueprint?.form ?? null);
+      // X10: the masses as they were, to list only what this call changed (reply:"full" lists all)
+      const sig0 = form && a.form === undefined && !wantsFull(a) ? oldSignatures(form) : null;
       if (a.form !== undefined) form = clone(a.form);
       if (a.merge) {
         form = form ?? { points: {}, masses: [] };
@@ -689,10 +692,33 @@ export function formOpsFor(api) {
       // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next
       const thinIds = new Set(built.masses.filter((m) => !m.hidden && thinByDesign(m)).map((m) => m.id));
       const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass) && !(thinIds.has(m.mass) && m.fix.every((x) => /^close the open edges/.test(x))));
+      compactFormReply(reply, a, built, sig0);
       reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },
   };
+}
+/** X10: per-mass signatures of a stored form as it builds now (a form that does not build: none). */
+function oldSignatures(form) {
+  try { return formSignatures(buildForm(clone(form), { allowEmpty: true, extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) : null })); } catch { return new Map(); }
+}
+/**
+ * X10 item 1: the short form reply. A call that did not re-send the whole form (patch, merge, edit, overlay), or a form
+ * of more than 24 masses, lists only the masses this call changed (and any with a problem) plus a summary of the rest;
+ * identical warnings are grouped once with the ids. reply:"full" keeps every mass.
+ */
+function compactFormReply(reply, a, built, sig0) {
+  const reps = reply.masses || [];
+  if (wantsFull(a) || (!sig0 && reps.length <= 24)) return;
+  const sig1 = formSignatures(built), list = new Set();
+  // a whole form of many masses sent again: the masses with a problem are listed, the rest summed
+  if (sig0) for (const [id, h] of sig1) if (sig0.get(id) !== h) list.add(id);
+  const c = compactMasses(reps, list);
+  if (c.masses_rest && !sig0) c.masses_rest.note = 'built without a problem; reply:"full" lists every mass';
+  reply.masses = c.masses;
+  if (c.masses_rest) reply.masses_rest = c.masses_rest;
+  if (c.warnings_shared) reply.warnings_shared = c.warnings_shared;
+  if (sig0) { const gone = [...sig0.keys()].filter((id) => !sig1.has(id)); if (gone.length) reply.masses_removed = idList(gone); }
 }
 /** X5 item 1: the wear the full build really drew on each mass (faces per key, tile size) and what it could not draw. */
 function wearReply(reports) {
