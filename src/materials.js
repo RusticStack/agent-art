@@ -34,7 +34,7 @@ export const V2_PRESETS = {
   neon: { metal: 0, rough: 0.4, emissive: { strength: 6 } },
   skin: { metal: 0, rough: 0.55, subsurface: { factor: 0.45, color: '#ff9a80' } },
 };
-export const V2_KEYS = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'subsurface', 'height', 'detail'];
+export const V2_KEYS = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'subsurface', 'height', 'detail', 'reflect'];
 const unit = (v, name) => { const x = Number(v); if (!Number.isFinite(x) || x < 0 || x > 1) throw new Error(`material ${name} must be 0..1 (got ${JSON.stringify(v)})`); return x; };
 const pos = (v, name, max = 1e6) => { const x = Number(v); if (!Number.isFinite(x) || x < 0 || x > max) throw new Error(`material ${name} must be a number 0..${max} (got ${JSON.stringify(v)})`); return x; };
 const objOf = (v, name, numKey) => {
@@ -106,6 +106,14 @@ export function normV2(v, base = {}) {
     only(o, ['texture', 'normal', 'scale', 'strength'], 'detail');
     out.detail = { texture: String(o.texture), ...(o.normal ? { normal: String(o.normal) } : {}), scale: pos(o.scale ?? 4, 'detail.scale', 256), strength: unit(o.strength ?? 0.5, 'detail.strength') };
     if (!(out.detail.scale > 0)) throw new Error('material detail.scale must be > 0 (detail texels per base texel)');
+  }
+  // X13: glass reflection (glTF extras.glass, applied by the runtime's applyGlass): amount 0..1 lifts the set's
+  // reflection, streak 0..1 = a strip light's bright streak across the pane
+  const rf = pick('reflect');
+  if (rf !== undefined && rf !== false && rf !== null) {
+    const o = objOf(rf, 'reflect', 'amount'); only(o, ['amount', 'streak'], 'reflect');
+    const amount = unit(o.amount ?? 0.7, 'reflect.amount');
+    if (amount > 0) out.reflect = { amount, streak: unit(o.streak ?? 1, 'reflect.streak') };
   }
   return Object.keys(out).length ? out : null;
 }
@@ -300,6 +308,7 @@ export function attachVertexData(groups, { colors, uv2, uv3, bounds, scale }) {
 
 // ---------- the v2 glTF writer hooks ----------
 const holoDoc = "three.js: import { applyHolograms } from '@rusticstack/agent-art-three/holo'; const holo = applyHolograms(scene); each frame holo.update(clock.elapsedTime, camera) (additive scanlines, flicker, scroll, fresnel edge, generated content).";
+const glassDoc = "three.js: loadAsset applies it (or import { applyGlass } from '@rusticstack/agent-art-three'; applyGlass(scene)): env reflection x (1 + 2 reflect), a strip light's streak x streak, no depth write so screens behind still draw.";
 const flickerDoc ='three.js: const base = mat.emissiveIntensity; each frame mat.emissiveIntensity = base * emissiveLevel(anim, clock.elapsedTime) (docs/materials/README.md). pulse = min + (max-min) * (0.5 - 0.5 cos(2 pi hz t)); strobe = max while frac(hz t) < duty else min; flicker / sputter = seeded hash per 1/hz step (sputter drops to 0 sometimes).';
 
 /**
@@ -373,6 +382,7 @@ export function makeV2(o) {
           // transmission is physically see-through: an opaque surface, not alpha blending
           if (m.alphaMode === 'BLEND' && !(t.material && t.material.opacity < 1 && !t.material.glass)) { delete m.alphaMode; if (pbr.baseColorFactor) delete pbr.baseColorFactor; if (m.extras) { delete m.extras.transparent; delete m.extras.depthWrite; delete m.extras.opacity; } }
         }
+        if (v2.reflect) { extras('glass', { reflect: v2.reflect.amount, streak: v2.reflect.streak, usage: glassDoc }); info.reflect = v2.reflect; }
         if (v2.ior !== undefined) ext('KHR_materials_ior', { ior: v2.ior });
         if (v2.sheen) ext('KHR_materials_sheen', { sheenColorFactor: v2.sheen.color, sheenRoughnessFactor: v2.sheen.rough });
         if (v2.subsurface) {

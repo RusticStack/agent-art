@@ -15,6 +15,7 @@ import { LoaderUtils } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeModel, TEXTURE_KEYS } from './dispose.js';
 import { peekState } from './registry.js';
+import { applyGlass } from './glass.js';
 
 /**
  * What an Agent Art file says about itself in `asset.extras`; every field is present only when the file has it.
@@ -79,6 +80,8 @@ import { peekState } from './registry.js';
  *   combined with `signal`: either one aborts the load.
  * @property {Array<(parser: import('three/addons/loaders/GLTFLoader.js').GLTFParser) => import('three/addons/loaders/GLTFLoader.js').GLTFLoaderPlugin>} [register]
  *   GLTFLoader plugins for this load (GLTFLoader.register), e.g. a texture cache that answers loadTexture.
+ * @property {boolean} [glass] false = leave glass materials (extras.glass) as the glTF loader made them (no reflection lift, streak or
+ *   see-through depth). Default true (applyGlass).
  */
 
 const MIPMAP_NEAREST = [NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter];
@@ -123,6 +126,7 @@ export async function loadAsset(source, opts = {}) {
   const max = maxAnisotropy(opts.renderer);
   const want = Math.max(1, Math.min(opts.anisotropy ?? 8, max));
   if (want > 1) setAnisotropy(gltf.scene, want);
+  if (opts.glass !== false) applyGlass(gltf.scene);   // X13: canopy glass (extras.glass): reflection, streak, screens behind it
   let disposed = false;
   return {
     scene: gltf.scene, animations: gltf.animations ?? [], meta, gltf, instancing: instanceStats(gltf.scene),

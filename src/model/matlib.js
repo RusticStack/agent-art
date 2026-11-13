@@ -33,7 +33,7 @@ export const MATERIAL_LIBRARY = {
   // and catch a soft sheen (satin_white is warmer and flatter)
   painted_white: { color: '#e6ebf1', metal: 0.3, satin: 0.85, wear: 0.15, edges: 0.35, cavity: 0.3 },
 };
-const V2 = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen'];
+const V2 = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'reflect'];
 const KEYS = ['color', 'metal', 'rough', 'satin', 'wear', 'edges', 'cavity', 'streaks', 'seed', 'glass', 'opacity', 'emissive', ...V2, 'grime', 'dust', 'flank', 'scuffs', 'scale'];
 /** A library entry with overrides: libMaterial("painted_metal", {color:"#6b7d5a", edges:0.6}). */
 export function libMaterial(name, over = {}) {

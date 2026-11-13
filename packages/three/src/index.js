@@ -4,6 +4,7 @@
 export { createRenderer, mountNodes, disposeRenderer } from './renderer.js';
 export { contextState, onContextLost, onContextRestored, warmFrames, markFrame, registerBusy, isIdle, idleReport, whenIdle } from './state.js';
 export { loadAsset, readMeta, isLinearFiltered, instanceStats } from './loader.js';
+export { applyGlass, glassOf } from './glass.js';
 export { findSocket, findSockets, listSockets } from './sockets.js';
 export { createLightingRig, RIG_NAMES } from './lighting.js';
 export { createPostFX } from './postfx.js';

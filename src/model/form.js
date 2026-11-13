@@ -286,12 +286,22 @@ function holoPreset(m, where) {
   const color = h.color ?? '#5ee4ff', strength = Number(h.strength ?? 4), op = Number(h.opacity ?? 0.12);
   return { wire: { r: Number(h.r ?? 0.004), material: { color, emissive: { strength, color }, holo_wire: true } }, material: m.material ?? { color, emissive: { strength: strength * 0.3, color }, opacity: op, additive: true }, shade: 'flat' };
 }
-/** canopy:true | {tint?, frame?:{ridges?:[ids], w?, material?}, opacity?}: tinted glass faces, a frame only on the chosen ridges. */
+/**
+ * canopy:true | {tint?, reflect?, clarity?, frame?:{ridges?:[ids], w?, material?}}: tinted glass you see the interior
+ * through (X13: amber by default, clarity 0..1 = how clear, reflect 0..1 = the set's reflection and a strip light's
+ * streak), a frame only on the chosen ridges. material:{lib:"tinted_glass"} = the old dark smoked pane.
+ */
 function canopyPreset(m, where) {
   const c = m.canopy === true ? {} : m.canopy;
-  if (!c || typeof c !== 'object') throw new Error(`${where} canopy must be true or {tint?:"#rrggbb", frame?:{ridges?:[ridge ids], w?:m, material?}}`);
+  if (!c || typeof c !== 'object') throw new Error(`${where} canopy must be true or {tint?:"#rrggbb", reflect?:0..1, clarity?:0..1, frame?:{ridges?:[ridge ids], w?:m, material?}}`);
   const fr = c.frame === false ? null : c.frame ?? {};
-  return { material: m.material ?? { lib: 'tinted_glass', ...(c.tint ? { color: c.tint, transmission: { factor: 0.82, ior: 1.5, thickness: 0.01, attenuation: { color: c.tint, distance: 0.12 } } } : {}) }, ...(fr ? { wire: { r: Number(fr.w ?? 0.02) / 2, ridges: true, only_ridges: fr.ridges ?? null, material: fr.material ?? 'dark', square: true } } : {}) };
+  const num01 = (v, d, k) => { const x = v === undefined ? d : Number(v); if (!(x >= 0 && x <= 1)) throw new Error(`${where} canopy.${k} must be 0..1, got ${JSON.stringify(v)}`); return x; };
+  const tint = c.tint ?? '#d9a35a', clarity = num01(c.clarity, 0.75, 'clarity'), reflect = num01(c.reflect, 0.7, 'reflect');
+  if (!/^#[0-9a-f]{6}$/i.test(tint)) throw new Error(`${where} canopy.tint must be "#rrggbb", got ${JSON.stringify(tint)}`);
+  // clearer glass: its colour nearer white, a longer tint distance and a smoother surface
+  const mix = (h, k) => `#${[1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * (1 - k) + 255 * k).toString(16).padStart(2, '0')).join('')}`;
+  const glass = { lib: 'tinted_glass', color: mix(tint, 0.3 * clarity), rough: +(0.08 - 0.06 * clarity).toFixed(3), transmission: { factor: +(0.75 + 0.2 * clarity).toFixed(3), ior: 1.5, thickness: 0.01, attenuation: { color: tint, distance: +(0.04 + 0.16 * clarity).toFixed(3) } }, reflect: reflect > 0 ? { amount: reflect } : false };
+  return { material: m.material ?? glass, ...(fr ? { wire: { r: Number(fr.w ?? 0.02) / 2, ridges: true, only_ridges: fr.ridges ?? null, material: fr.material ?? 'dark', square: true } } : {}) };
 }
 /** trench:[face ids] + d, w, rails?: each face recessed (walls + dark floor); rails = n raised rails along the floor. */
 function trenchDetail(m, P, d, where) {
