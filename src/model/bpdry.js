@@ -7,6 +7,8 @@ import { sweepOptionProblem } from './registry.js';
 const STRICT = { tube: sweepOptionProblem, sweep: sweepOptionProblem };
 /** Problems build_layers would hit on bp (already valid by validate()). -> [messages] */
 export function dryLayerProblems(bp) {
+  // a figure is built by the figure op (its own materials and pieces), not by build_layers
+  if (!bp || bp.figure !== undefined) return [];
   let N;
   try { N = normBlueprint(bp); } catch { return []; }
   const out = [];
