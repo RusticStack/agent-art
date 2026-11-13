@@ -64,19 +64,19 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| P1 | Scene critique gives 100 to almost every dressed place; it measures "no defect found", not "looks good". Needs calibration against the target images. | open |
-| P2 | One scene-versus-model tolerance was loosened from 6 to 8; two ways of measuring the same floor differ by about 50 square metres. | open |
-| P3 | Layout is decided by rules, not by a drawn plan; places come out as mostly empty paving with small pieces. | tool added (place tools, merged); to verify in the test phase |
-| P4 | The lamp nearest the camera blooms into a large flare at night and dusk. | open |
-| P5 | Rounded hedge and flower bed fail the sharp-edges check (notes in `docs/plans/evidence/F2/notes.md`). | open |
-| P6 | Critique scores between quality tiers are only 1 to 3 points apart. | open |
+| P1 | Scene critique gives 100 to almost every dressed place; it measures "no defect found", not "looks good". Needs calibration against the target images. | fixed (wp/Z3-limits-places-fx; test "Z3 P1 P6: three richness tiers score at least 10 apart"): score = min(defects, 60 + 0.4 x richness); made-up tiers 51 / 76 / 94; calibrated on made-up cases and the eye-ranked set, not on the target images |
+| P2 | One scene-versus-model tolerance was loosened from 6 to 8; two ways of measuring the same floor differ by about 50 square metres. | fixed (wp/Z3-limits-places-fx; test "F2.1" in test/e5-dressing.test.js, tolerance 6, floor within 2%); the solid share still differs (0.02 vs 0.18) |
+| P3 | Layout is decided by rules, not by a drawn plan; places come out as mostly empty paving with small pieces. | verified (wp/Z3-limits-places-fx; test "Z3 P3: a drawn plan builds a filled place"): plan compare 0.93, used 0.78 vs 0.06 bare; fixed on the way: drawn buildings stood at the plan origin |
+| P4 | The lamp nearest the camera blooms into a large flare at night and dusk. | fixed (wp/Z3-limits-places-fx; test "Z3 P4: the lamp nearest the camera" in packages/three/test/z3-near-lamp.test.js); a dressing piece that glows white hot is a separate fault, open |
+| P5 | Rounded hedge and flower bed fail the sharp-edges check (notes in `docs/plans/evidence/F2/notes.md`). | partly (wp/Z3-limits-places-fx; test "Z3 P5: a rounded hedge and a flower bed pass the sharp-edges check"): foliage is not judged; a kerbed bed passes with kerb:{bevel:0.02}; the default square kerb is still flagged (the pixel and smooth twins must match) |
+| P6 | Critique scores between quality tiers are only 1 to 3 points apart. | fixed (wp/Z3-limits-places-fx; test "Z3 P1 P6: three richness tiers score at least 10 apart"): 25 and 18 points apart |
 
 ### Places from a drawn plan (reported by wp/P1-place-tools)
 
 | # | Limit | Status |
 |---|---|---|
-| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | tool added (building tools, merged); to verify in the test phase |
-| P8 | No skyline, crowds or holograms driven by the plan. | tool added (wp/T3-places-roofs; test "t3 P8"): plan skyline / crowd zones, holo points; to verify in the test phase |
+| P7 | Buildings in a place are placeholder boxes with wall elevations; no storeys, facades, roofs, balconies or glazing from a drawing. | verified (wp/Z3-limits-places-fx; test "Z3 P7: buildings from a drawing"): buildings compare 0.963 over 22 views, worst facade view 0.60; the look is still pale boxes with blank side walls |
+| P8 | No skyline, crowds or holograms driven by the plan. | verified (wp/Z3-limits-places-fx; test "Z3 P8: the plan drives the skyline"); the skyline reads as identical pasted blocks, the figures as stacked boxes |
 | P9 | Fences and railings do not use stamps (the stamp work was on another branch). | fixed (wp/T3-places-roofs; test "t3 P9") |
 | P10 | Comparing a built place with its plan covers heights only, not footprint positions, zones or sight lines. | fixed (wp/T1-interiors-places d70d2df; test "t1 P10") |
 | P11 | Ground relief steps come out jagged. | fixed (wp/T3-places-roofs; test "t3 P11"): square steps are terraces; tri / round step profiles still sample a grid |
@@ -137,8 +137,8 @@ Status: `open`, `in progress (<branch>)`, `fixed (<commit>)`.
 
 | # | Limit | Status |
 |---|---|---|
-| X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open |
-| X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | open |
-| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | tools added (merged); to verify in the test phase |
+| X1 | Viewer bundle sizes are close to their caps (lazy viewers 54.5 of 55 kB). | open; measured on wp/Z3-limits-places-fx: lazy viewers 54.5 of 55 kB gzip (ModelViewer 12.0, GraphViewer 10.6, LayersViewer 6.3, AudioViewer 6.0), no room made |
+| X2 | Tool-list size cap must be reconciled at every merge; several branches each raised it. | fixed (wp/Z3-limits-places-fx; scripts/tool-list-size.js, npm run tools:size, test/tool-list-size.json; the cap test in test/quality.test.js stays exact) |
+| X3 | Interiors (cockpits, rooms) and effects (smoke, particles, clouds, depth of field) have no drawing-driven tools yet. | verified for interiors (wp/Z3-limits-places-fx; test "Z3 X3: a cockpit from a drawing"): every item builds, room compare 0.969; it reads as a flat-walled booth, no curved canopy; effects part not verified |
 | X5 | Five source modules fail when loaded on their own because of circular imports (ground, plant and architecture geometry, blueprint and figure operations); the app never loads them alone. | fixed (wp/K1-leftover-limits: leaf modules arch/units.js, plants/v3.js, modelstore.js; test/k1-imports.test.js loads all src modules alone) |
-| X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | open |
+| X4 | Possible crash in removing all objects from a scene (`src/scene/edit.js`); reported once, not reproduced. | fixed (wp/Z3-limits-places-fx; test "Z3 X4" in test/z3-scene-remove.test.js): a name given twice in remove took a sibling out; removing every object is refused |
