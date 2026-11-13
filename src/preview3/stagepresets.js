@@ -30,7 +30,7 @@
  * @property {{ sides: string[], distance: number, height: number, color: string, fixtures: number | Fixture[], panel?: number }} [walls] Hangar walls.
  * @property {number} [insets] X11: floor panel insets 0..1 (a recessed inner panel on every floor panel).
  * @property {number} [bolts] X11: bolts per floor panel side (0..8; 0 = the corner bolts only).
- * @property {{ size: number[], facet: number, fold: number, seed: number, color: string, mesh?: { pos: number[], idx: number[] } }} [cloth] X11: a cloth ground.
+ * @property {{ size: number[], facet: number, fold: number, seed: number, color: string, mesh?: { pos: number[], idx: number[], col?: number[], unit?: boolean } }} [cloth] X11: a cloth ground.
  */
 /**
  * @typedef {object} Fixture X11: a simple faceted kit piece on a hangar wall (never in the model's bounds).

@@ -3,7 +3,7 @@
  * @property {Group} group Everything the set adds (userData.helper = true: not the model, not in its bounds).
  * @property {import('./stagepresets.js').SetParams} params
  * @property {(visible: boolean) => void} show Hide for orthographic shots (the set is a perspective backdrop).
- * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number }} info
+ * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number, fixtures?: number, cloth?: number }} info
  * @property {() => void} dispose
  */
 /**
@@ -76,6 +76,8 @@ export type PresentationSet = {
         markings: number;
         floor_y: number;
         walls?: number;
+        fixtures?: number;
+        cloth?: number;
     };
     dispose: () => void;
 };
