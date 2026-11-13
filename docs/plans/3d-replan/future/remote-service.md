@@ -26,7 +26,30 @@ Yes, with one distinction.
   - Contabo: a virtual server with a dedicated 96 GB card (about 999 EUR or 1,199 USD a month).
 - A sensible first shape: one or two processor servers for everything, plus one 20 GB card machine as the model and render worker. Add card machines only when queues grow. The models chosen for the local toolset should be picked to fit 16 to 20 GB, which keeps both the owner's machine and the cheap card server usable.
 
-Unknowns to settle when this becomes real: which reference models end up in the toolset and what memory they need; how many jobs one worker carries; whether rendering on the card server is worth it over software drawing.
+## On one small processor-only server (about 10 USD a month)
+
+This is what the owner has in mind (2026-11-13: "run on a 10$ VPS running on CPU"). Estimated from measurements on a desktop processor; nothing has been measured on such a server yet.
+
+A server at that price is typically about 4 shared cores and 8 GB of memory. On it:
+
+| Part | Verdict | Basis |
+|---|---|---|
+| Protocol endpoint, storage, exports | fits comfortably | light work |
+| Geometry kernels | fits comfortably | the exact kernel used about 360 MB in the trial, the mesh kernel much less; steps took well under a second on a desktop |
+| Rendering look sheets | fits, slow | software drawing in headless Chromium; expect several seconds to tens of seconds per sheet |
+| Small and medium reference models | fits, slow | 1.6 to 2.6 s per picture on a desktop processor; expect several times that on shared cores; weights of a few hundred MB |
+| Heavy reference models (image-to-3D, image editing, the largest segmentation models) | does not fit | they need a graphics card or far more memory |
+
+So it carries everything for one user or a handful, provided the reference models that run on a processor are good enough. Whether they are is measured by package P0.7 on the ten targets. If only the heavy models give usable references, that one step needs either a card machine rented by the hour or to run on the user's own computer, with the rest still on the small server.
+
+Limits:
+- Concurrency: each active build wants a core and roughly 0.5 to 1 GB, so about two to four builds at once.
+- Shared cores are throttled under sustained load; long bakes and renders will vary in time.
+- This size suits personal use or a small group, not a public service.
+
+Consequence kept in the plan now: when two reference models reach the same quality on the targets, the one that runs on a processor is chosen (`technology.md` section 4), and P0.7 reports processor time and memory for every model it tries.
+
+Unknowns to settle when this becomes real: real timings on such a server; which reference models end up in the toolset and what memory they need; how many jobs one worker carries; whether rendering on the card server is worth it over software drawing.
 
 ## What the current plan already does for this
 

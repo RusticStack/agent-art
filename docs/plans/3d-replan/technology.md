@@ -88,7 +88,7 @@ Rules for all of it:
 1. Nothing from a model is the truth. Every result is drawn over the picture and returned to the agent, who accepts it, corrects it with more clicks or points, or replaces it by tracing. The stored reference records who made each outline (agent, model, model corrected by agent).
 2. Where the owner supplied real multiple views (`original-reference`), those outrank anything a model drew.
 3. Reference pictures are private and stay on this machine; nothing goes to a third-party service.
-4. Hardware: this machine's graphics card is not the kind most of these models are written for. The model runtime can use it through the system's own graphics interface (not tested) and always runs on the processor. The trial package finds out which models run here and how; slow is acceptable, not running is not, and a model that does not run is left out rather than replaced by a guess.
+4. Hardware: this machine's graphics card is not the kind most of these models are written for. The model runtime can use it through the system's own graphics interface (not tested) and always runs on the processor. The trial package finds out which models run here and how; slow is acceptable, not running is not, and a model that does not run is left out rather than replaced by a guess. Quality on the targets decides; when two models reach the same quality, the one that runs on a processor is chosen, because that keeps a small processor-only server possible later (`future/remote-service.md`).
 5. Licences are read before a model is adopted: several of the best-known ones are not free for commercial use or exclude regions. The research report `research/vision-assists.md` lists what was read.
 
 ## 5. Things the plan gains from the research
