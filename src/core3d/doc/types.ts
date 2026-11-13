@@ -105,10 +105,17 @@ export interface Joint {
   limits?: [number, number];
 }
 
-export type LedgerState = "not built" | "built" | "off";
+/**
+ * "seen": traced on the reference, nothing built yet. "not built": listed without a trace.
+ * "built": something in the recipe stands for it. "matched": compared and within tolerance.
+ * "off": compared and off by `off.by` metres at `off.where`.
+ */
+export type LedgerState = "seen" | "not built" | "built" | "matched" | "off";
 export const LEDGER_STATES: readonly LedgerState[] = [
+  "seen",
   "not built",
   "built",
+  "matched",
   "off",
 ];
 
@@ -118,6 +125,10 @@ export interface LedgerEntry {
   state: LedgerState;
   /** For state "off": by how much (metres) and where (region or text). */
   off?: { by: number; where: string };
+  /** Name of the traced outline in the references section that shows this part. */
+  outline?: string;
+  /** Width and height of the outline's bounds in metres (once the view's scale is known). */
+  size?: [number, number];
 }
 
 /** Sections later packages fill without a format change. */

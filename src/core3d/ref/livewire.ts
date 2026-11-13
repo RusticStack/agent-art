@@ -20,10 +20,15 @@ export function liveWire(
   strength: number,
   pad = 6,
 ): Wire {
-  const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - pad));
-  const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - pad));
-  const x1 = Math.min(G.width - 1, Math.ceil(Math.max(a[0], b[0]) + pad));
-  const y1 = Math.min(G.height - 1, Math.ceil(Math.max(a[1], b[1]) + pad));
+  // Work in the gradient's own pixels (it may cover only a window of the picture), clamped to it.
+  const ox = G.x0 ?? 0;
+  const oy = G.y0 ?? 0;
+  const clampX = (v: number) => Math.min(G.width - 1, Math.max(0, v));
+  const clampY = (v: number) => Math.min(G.height - 1, Math.max(0, v));
+  const x0 = clampX(Math.floor(Math.min(a[0], b[0]) - ox - pad));
+  const y0 = clampY(Math.floor(Math.min(a[1], b[1]) - oy - pad));
+  const x1 = Math.max(x0, clampX(Math.ceil(Math.max(a[0], b[0]) - ox + pad)));
+  const y1 = Math.max(y0, clampY(Math.ceil(Math.max(a[1], b[1]) - oy + pad)));
   const w = x1 - x0 + 1;
   const h = y1 - y0 + 1;
   const s = Math.max(1, strength / 2);
@@ -38,8 +43,8 @@ export function liveWire(
         0.05 + 0.95 * (1 - Math.exp(-(l * l) / (2 * 0.6 * 0.6)));
     }
   const idx = (p: Pt) => {
-    const x = Math.min(w - 1, Math.max(0, Math.floor(p[0]) - x0));
-    const y = Math.min(h - 1, Math.max(0, Math.floor(p[1]) - y0));
+    const x = Math.min(w - 1, Math.max(0, Math.floor(p[0] - ox) - x0));
+    const y = Math.min(h - 1, Math.max(0, Math.floor(p[1] - oy) - y0));
     return y * w + x;
   };
   const src = idx(a);
@@ -117,7 +122,7 @@ export function liveWire(
   }
   pix.reverse();
   const pts: Pt[] = pix.map((k) =>
-    refine(G, [x0 + (k % w) + 0.5, y0 + Math.floor(k / w) + 0.5]),
+    refine(G, [ox + x0 + (k % w) + 0.5, oy + y0 + Math.floor(k / w) + 0.5]),
   );
   let len = 0;
   for (let k = 1; k < pix.length; k++) {

@@ -45,11 +45,26 @@ export type Candidate = {
   coverage: number;
   /** Mean edge strength where seen (grey levels per px). */
   strength: number;
-  /** Median offset from the rough outline (px; positive is outside for a closed outline, left of travel on screen for an open one). */
+  /** Median offset from the rough outline (px; positive is left of the direction of travel on screen, open or closed). */
   median: number;
+  /** Per side, per sample: 1 where the edge was seen, 0 where the contour is only a straight bridge. */
+  seen: (Uint8Array | null)[];
+  /** Per point of `pts`: 1 where seen, 0 where bridged. */
+  ptsSeen: Uint8Array;
+  /** Where the candidate comes from: the picture's edges, or a mask given from outside. */
+  source: "edge" | "mask";
 };
 
-export type Followed = { pts: Pt[]; closed: boolean };
+export type Followed = {
+  pts: Pt[];
+  closed: boolean;
+  /** Per point: 1 where the followed edge was seen, 0 on a bridge. */
+  seen: Uint8Array;
+  /** Per point: the side it belongs to (-1 on a corner join). */
+  side: Int16Array;
+  /** Places where the follow changes from one edge to another within a side (offset step over 1 px). */
+  steps: { at: Pt; side: number; by: number }[];
+};
 
 function median(a: ArrayLike<number>): number {
   const s = Array.from(a).sort((x, y) => x - y);
@@ -65,13 +80,8 @@ export function buildRibbon(
   step = 0.25,
 ): Ribbon {
   if (rough.length < 2) throw new Error("need at least 2 points");
-  let area = 0;
-  for (let i = 0; i < rough.length; i++) {
-    const a = rough[i];
-    const b = rough[(i + 1) % rough.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  const sgn = closed && area < 0 ? -1 : 1;
+  // One rule, open or closed: the normal points left of the direction of travel on screen.
+  const sgn = 1;
   const ext = Math.ceil(radius + 2);
   const m = Math.round((2 * radius) / step) + 1;
   const nseg = closed ? rough.length : rough.length - 1;
@@ -307,11 +317,19 @@ function bridgeOffsets(S: Side, A: Pt, B: Pt): Float32Array {
  * Join per-side point lists into one path: each side's own stretch, and between sides a live-wire
  * path along the edge of the given strength (so a corner, sharp or round, follows the picture).
  */
-export function joinSides(R: Ribbon, per: Pt[][], strength: number): Pt[] {
+export function joinSides(
+  R: Ribbon,
+  per: Pt[][],
+  strength: number | number[],
+  seen?: (Uint8Array | null)[],
+): { pts: Pt[]; seen: Uint8Array; side: Int16Array } {
+  const str = (s: number) =>
+    typeof strength === "number" ? strength : strength[s];
   const u = usedSides(R);
   const nu = u.length;
   const range = u.map((s) => coreRange(R, s));
   const wires: Pt[][] = u.map(() => []);
+  const wireOk: boolean[] = u.map(() => true);
   // Sharp corners: where the two sides' paths, run on past their rough points, cross each other,
   // cut both there. Otherwise join the two stretches with a live-wire.
   for (let k = 0; k < (R.closed ? nu : nu - 1); k++) {
@@ -384,17 +402,41 @@ export function joinSides(R: Ribbon, per: Pt[][], strength: number): Pt[] {
         R.G,
         A[range[k][1]],
         B[range[(k + 1) % nu][0]],
-        strength,
+        Math.min(str(s), str(n)),
       );
       wires[k] = w.pts.slice(1, -1);
+      wireOk[k] = w.gapCost <= 0.75;
     }
   }
   const out: Pt[] = [];
+  const flags: number[] = [];
+  const sideOf: number[] = [];
+  const seenAt = (s: number, i: number) => (seen?.[s] ? seen[s][i] : 1);
   for (let k = 0; k < nu; k++) {
-    for (let i = range[k][0]; i <= range[k][1]; i++) out.push(per[u[k]][i]);
-    out.push(...wires[k]);
+    const s = u[k];
+    for (let i = range[k][0]; i <= range[k][1]; i++) {
+      out.push(per[s][i]);
+      flags.push(seenAt(s, i));
+      sideOf.push(s);
+    }
+    const n = u[(k + 1) % nu];
+    const ok =
+      wireOk[k] &&
+      seenAt(s, range[k][1]) === 1 &&
+      seenAt(n, range[(k + 1) % nu][0]) === 1
+        ? 1
+        : 0;
+    for (const p of wires[k]) {
+      out.push(p);
+      flags.push(ok);
+      sideOf.push(-1);
+    }
   }
-  return out;
+  return {
+    pts: out,
+    seen: Uint8Array.from(flags),
+    side: Int16Array.from(sideOf),
+  };
 }
 
 /**
@@ -410,7 +452,7 @@ export function usedSides(R: Ribbon): number[] {
   return u.length >= (R.closed ? 2 : 1) ? u : all;
 }
 
-/** Find the contours that run along the rough outline, ordered from inside (or left) to outside (or right). */
+/** Find the contours that run along the rough outline, ordered from the left of travel to the right. */
 export function candidates(R: Ribbon, max = 8): Candidate[] {
   const maxes: number[] = [];
   for (const S of R.sides)
@@ -513,25 +555,39 @@ export function candidates(R: Ribbon, max = 8): Candidate[] {
       const t = bySide.get(s);
       return t ? fillOffsets(S.pts.length, t.idx, t.d) : null;
     });
+    const seen: (Uint8Array | null)[] = R.sides.map((S, s) => {
+      const t = bySide.get(s);
+      const m = new Uint8Array(S.pts.length);
+      if (!t) return m;
+      // seen where a peak was found within 2 samples; longer gaps inside a piece are bridges
+      for (const i of t.idx)
+        for (let q = -2; q <= 2; q++)
+          if (i + q >= 0 && i + q < m.length) m[i + q] = 1;
+      return m;
+    });
     fillMissing(R, offsets);
     const v = chain.flatMap((t) => t.v);
     const strength = v.reduce((a, b) => a + b, 0) / v.length;
-    const pts = joinSides(
+    const j = joinSides(
       R,
       offsets.map((o, s) =>
         R.sides[s].pts.map((_, i) => at(R.sides[s], i, (o as Float32Array)[i])),
       ),
       strength,
+      seen,
     );
     out.push({
       offsets,
-      pts,
+      pts: j.pts,
+      ptsSeen: j.seen,
+      seen,
       coverage,
       strength,
       median: median(chain.flatMap((t) => t.d)),
+      source: "edge",
     });
   }
-  // Drop near duplicates (keep more coverage), keep those nearest the rough outline, order inside to outside.
+  // Drop near duplicates (keep more coverage), keep those nearest the rough outline, order left to right.
   out.sort((a, b) => b.coverage - a.coverage);
   const keep: Candidate[] = [];
   for (const c of out) {
@@ -539,7 +595,23 @@ export function candidates(R: Ribbon, max = 8): Candidate[] {
     keep.push(c);
   }
   keep.sort((a, b) => Math.abs(a.median) - Math.abs(b.median));
-  return keep.slice(0, max).sort((a, b) => a.median - b.median);
+  return orderCandidates(keep.slice(0, max));
+}
+
+/** The one numbering rule: left of the direction of travel first, then to the right. */
+export function orderCandidates(cs: Candidate[]): Candidate[] {
+  return cs.sort((a, b) => b.median - a.median);
+}
+
+/** True when the rough points of a closed outline run clockwise on screen (y down). */
+export function clockwise(rough: Pt[]): boolean {
+  let area = 0;
+  for (let i = 0; i < rough.length; i++) {
+    const a = rough[i];
+    const b = rough[(i + 1) % rough.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area > 0;
 }
 
 /** Sides where a contour was not seen get a straight bridge between its neighbours. */
@@ -594,11 +666,27 @@ export function pathDistance(a: Pt[], b: Pt[]): number {
   return median(ds);
 }
 
-/** Follow one candidate: best edge within +-band px of it on every side, smooth in offset. */
-export function follow(R: Ribbon, c: Candidate, band = 1.5): Followed {
+/**
+ * Follow a candidate: best edge within +-band px of it on every side, smooth in offset.
+ * Give one candidate per side (an array as long as `R.sides`) to follow different contours on
+ * different stretches; corners between them are joined by the live-wire. A candidate from a mask
+ * carries its own ribbon (`maskRibbon`), whose profile is used on its sides.
+ */
+export function follow(
+  R: Ribbon,
+  choice: Candidate | Candidate[],
+  band = 1.5,
+  maskRibbon?: Ribbon,
+): Followed {
   const used = usedSides(R);
-  const per: Pt[][] = R.sides.map((S, s) => {
+  const pick = (s: number): Candidate =>
+    Array.isArray(choice) ? choice[s] : choice;
+  const steps: Followed["steps"] = [];
+  const per: Pt[][] = R.sides.map((S0, s) => {
     if (!used.includes(s)) return [];
+    const c = pick(s);
+    const RR = c.source === "mask" && maskRibbon ? maskRibbon : R;
+    const S = RR.sides[s] ?? S0;
     const off = c.offsets[s] as Float32Array;
     const n = S.pts.length;
     const st = 0.25;
@@ -608,7 +696,7 @@ export function follow(R: Ribbon, c: Candidate, band = 1.5): Followed {
     const cost = new Float32Array(n * NS);
     const from = new Int16Array(n * NS);
     const dOf = (i: number, k: number) => off[i] - band + k * st;
-    for (let k = 0; k < NS; k++) cost[k] = -profAt(R, S, 0, dOf(0, k)) / scale;
+    for (let k = 0; k < NS; k++) cost[k] = -profAt(RR, S, 0, dOf(0, k)) / scale;
     for (let i = 1; i < n; i++)
       for (let k = 0; k < NS; k++) {
         const d = dOf(i, k);
@@ -621,20 +709,46 @@ export function follow(R: Ribbon, c: Candidate, band = 1.5): Followed {
             arg = q;
           }
         }
-        cost[i * NS + k] = best - profAt(R, S, i, d) / scale;
+        cost[i * NS + k] = best - profAt(RR, S, i, d) / scale;
         from[i * NS + k] = arg;
       }
     let k = 0;
     for (let q = 1; q < NS; q++)
       if (cost[(n - 1) * NS + q] < cost[(n - 1) * NS + k]) k = q;
     const pts: Pt[] = new Array(n);
+    const ds: number[] = new Array(n);
     for (let i = n - 1; i >= 0; i--) {
-      pts[i] = at(S, i, centroid(R, S, i, dOf(i, k)));
+      ds[i] = centroid(RR, S, i, dOf(i, k)) - off[i];
+      pts[i] = at(S, i, off[i] + ds[i]);
       if (i > 0) k = from[i * NS + k];
     }
+    // An abrupt step (the offset's slope changes by over 1 px in one sample) away from the
+    // side's ends is the follow changing edge; a smooth curve changes its slope gradually.
+    const dd = (i: number) => off[i] + ds[i];
+    for (let i = 2; i < n; i++)
+      if (
+        Math.abs(dd(i) - 2 * dd(i - 1) + dd(i - 2)) > 1 &&
+        S.t[i] >= 4 &&
+        S.t[i] <= S.length - 4 &&
+        (steps.length === 0 ||
+          steps[steps.length - 1].side !== s ||
+          Math.hypot(
+            steps[steps.length - 1].at[0] - pts[i][0],
+            steps[steps.length - 1].at[1] - pts[i][1],
+          ) > 4)
+      )
+        steps.push({ at: pts[i], side: s, by: Math.abs(dd(i) - dd(i - 1)) });
     return pts;
   });
-  return { pts: joinSides(R, per, c.strength), closed: R.closed };
+  const strengths = R.sides.map((_, s) => pick(s).strength || 1);
+  const allMask = R.sides.every((_, s) => pick(s).source === "mask");
+  const j = joinSides(
+    allMask && maskRibbon ? maskRibbon : R,
+    per,
+    strengths,
+    R.sides.map((_, s) => pick(s).seen[s]),
+  );
+  return { pts: j.pts, closed: R.closed, seen: j.seen, side: j.side, steps };
 }
 
 /** Points of a candidate in picture pixels. */
