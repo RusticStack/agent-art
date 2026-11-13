@@ -24,7 +24,10 @@ test('profiles: the names, and an unknown name lists the valid ones', () => {
 
 test('profiles: every released tool is in exactly one of 2d, audio, legacy3d; together they are the default', () => {
   for (const t of TOOLS) assert.ok(['2d', 'audio', 'legacy3d'].includes(t.profile), `${t.name}: ${t.profile}`);
-  const parts = [...names('2d'), ...names('audio'), ...names('legacy3d')];
+  const unreleased = TOOLS.filter((t) => t.inDefault === false).map((t) => t.name);
+  assert.deepEqual(unreleased, ['art_hud'], 'tools in a released home that the default list leaves out');
+  assert.ok(names('2d').includes('art_hud') && names('all').includes('art_hud') && !names('default').includes('art_hud'));
+  const parts = [...names('2d'), ...names('audio'), ...names('legacy3d')].filter((n) => !unreleased.includes(n));
   assert.equal(new Set(parts).size, parts.length, 'no tool in two profiles');
   assert.deepEqual([...parts].sort(), [...RELEASED_NAMES].sort());
   assert.deepEqual(names('default'), RELEASED_NAMES, 'default = the released list in its order');

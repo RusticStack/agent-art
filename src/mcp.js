@@ -17,6 +17,7 @@ import { SKILLS, skillText, skillList } from './skills.js';
 import { summarizeArgs, summarizeResult, READ_ONLY } from './activity.js';
 import { UsageLog, usageFile } from './usage.js';
 import { findTool, listFor, resolveProfile } from './profiles.js';
+import { HUD_TOOL } from './hud/index.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const log = (...a) => process.stderr.write(`[agent-art] ${a.join(' ')}\n`);
@@ -533,13 +534,14 @@ export const TOOLS = [
       return note ? { opened: url, note } : { opened: url };
     },
   },
+  HUD_TOOL, // art_hud: src/hud/index.js; profiles 2d and all, not the default list (inDefault: false)
 ];
 
 /** Asset ids (graph node ids) a tool call names in its arguments, for the review hint. */
 export function touchedAssets(tool, a = {}) {
   const ids = [];
   const add = (kind, n) => { if (typeof n === 'string' && n && !n.includes('*')) ids.push(`${kind}:${n}`); };
-  if (['art_review', 'art_graph', 'art_help', 'art_list', 'art_open_ui', 'art_project', 'art_cleanup'].includes(tool)) return ids;
+  if (['art_review', 'art_graph', 'art_help', 'art_hud', 'art_list', 'art_open_ui', 'art_project', 'art_cleanup'].includes(tool)) return ids;
   if (tool === 'art_rig') { add('rig', a.name); add('canvas', a.canvas || a.name); if (a.name) add('canvas', `${a.name}_parts`); }
   else if (tool === 'art_model') { add('model', a.name); add('canvas', a.canvas); }
   else if (tool === 'art_audio') { add('audio', a.name); for (const n of a.names || []) add('audio', n); }
