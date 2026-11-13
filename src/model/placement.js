@@ -79,7 +79,7 @@ export function originShift(def, mesh, firstTex) {
  * index, id or name; default the nearest earlier non-boolean part) after both are placed, and is
  * not emitted itself. Applied in part order.
  */
-function applyBooleans(def, placed, parts, mesh) {
+function applyBooleans(def, placed, parts, mesh, hooks = null) {
   const find = (k, i) => {
     if (k === undefined || k === null) { for (let j = i - 1; j >= 0; j--) if (placed[j] && !(def.parts[j].boolean)) return j; throw new Error(`part ${i}: boolean needs an earlier part to cut (or target)`); }
     if (typeof k === 'number' || /^\d+$/.test(String(k))) return Number(k);
@@ -89,10 +89,12 @@ function applyBooleans(def, placed, parts, mesh) {
   };
   const cutTargets = new Set();
   def.parts.forEach((p, i) => {
+    if (p && p.type === 'body' && !p.hidden && hooks) { hooks.body(i); return; } // Y1: a joined body, in part order
     if (!p || p.boolean === undefined || p.boolean === null || p.hidden || !placed[i]) return;
     const op = p.boolean;
     if (!['subtract', 'union', 'intersect'].includes(op)) throw new Error(`part ${i}: boolean must be subtract, union or intersect`);
-    const t = find(p.target, i);
+    let t = find(p.target, i);
+    if (hooks && hooks.joined.has(t)) t = hooks.joined.get(t); // a cut on a part that is now inside a body cuts the body
     if (t === i || !placed[t]) throw new Error(`part ${i}: boolean target ${t} is not a placed part (instanced models and consumed cutters cannot be targets)`);
     const before = placed[t].triangles;
     placed[t] = booleanMesh(op, placed[t], placed[i], p.boolean_method ? { method: p.boolean_method } : {});

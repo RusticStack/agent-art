@@ -29,6 +29,8 @@ import { wrapMesh, wrapFrame } from '../arch/wrap.js';
 import { normFacetTone, applyFacetTone } from './facettone.js';
 import { checkPresentation } from '../preview3/stage.js';
 import { liningWrapMesh } from '../arch/liningwrap.js';
+import { joinSolid } from './joinbody.js';
+import { formWear } from './wearform.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -105,13 +107,33 @@ function buildDef(def0, def, ctx) {
   const layout = ctx.nested ? null : rigLayout(def);
   let firstTex = null;
   // booleans: parts are kept apart until the cutters are applied (only when a part asks for one)
-  const useBool = def.parts.some((p) => p && p.boolean !== undefined && p.boolean !== null && !p.hidden);
+  const useBool0 = def.parts.some((p) => p && p.boolean !== undefined && p.boolean !== null && !p.hidden);
+  // Y1: body parts join earlier parts into one solid (the members lose their own bevel: the body chamfers the join)
+  const bodies = new Map(), bodyOf = new Map();
+  def.parts.forEach((p, i) => {
+    if (!p || p.type !== 'body') return;
+    if (!Array.isArray(p.of) || !p.of.length) throw new Error(`part ${i} (body): of must list the parts to join, e.g. {type:"body", of:["frame", "grip"], chamfer:0.004}`);
+    const mem = [];
+    for (const k of p.of) {
+      const hit = [];
+      def.parts.forEach((q, j) => { if (q && j !== i && q.type !== 'body' && !q.boolean && !['bp_decal', 'decal', 'cloth', 'light'].includes(q.type) && (q.id === k || q.name === k || (typeof q.id === 'string' && q.id.replace(/^bp:/, '') === k) || j === k)) hit.push(j); });
+      if (!hit.length) throw new Error(`part ${i} (body): of "${k}" is not a part id, name or tag (parts: ${def.parts.filter((q) => q && q.type !== 'body' && !q.boolean && (q.id ?? q.name)).map((q) => q.id ?? q.name).slice(0, 12).join(', ') || 'none have an id'})`);
+      for (const j of hit) { if (bodyOf.has(j) && bodyOf.get(j) !== i) throw new Error(`part ${i} (body): "${k}" is already in body ${bodyOf.get(j)}; a part joins one body`); if (!mem.includes(j)) mem.push(j); bodyOf.set(j, i); }
+    }
+    bodies.set(i, mem);
+  });
+  const useBool = useBool0 || bodies.size > 0;
   const placed = useBool ? [] : null;
   const gpu = new Map(), partBounds = [], lights = [], markers = [];
   const smooth = isSmooth(def);
   def.parts.forEach((p0, i) => {
     let p = p0 && p0.material !== undefined ? partForSpec(p0) : p0;
     const type = p.type;
+    if (bodyOf.has(i)) { // Y1: a body's part: hidden with its body, and its own edge work is left to the body
+      const B = def.parts[bodyOf.get(i)];
+      if (B.hidden) p = { ...p, hidden: true };
+      if (B.chamfer !== undefined && B.keep_edges !== true && (p.bevel !== undefined || p.chamfer !== undefined)) { const { bevel: _b, chamfer: _c, rim_segments: _r, ...q } = p; p = q; }
+    }
     try {
       p = surfacePart(p, def, smooth);
       // V3b: build_hull / sculpt without a blueprint use the model's own (blueprint action)
@@ -228,7 +250,31 @@ function buildDef(def0, def, ctx) {
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
     }
   });
-  if (useBool) applyBooleans(def, placed, parts, mesh);
+  const joined = new Map();
+  const joinBody = (i) => {
+    const p0 = def.parts[i], p = p0.material !== undefined ? partForSpec(p0) : p0, mem = bodies.get(i).filter((j) => placed[j] && placed[j].triangles);
+    try {
+      if (!mem.length) throw new Error(`none of its parts is built (of: ${p.of.join(', ')}); a body joins visible, uncut-away parts`);
+      const first = def.parts[mem[0]], tags = new Set(mem.map((j) => def.parts[j].ctm_tag ?? def.parts[j].tag));
+      const g0 = [...placed[mem[0]].groups.values()].filter((g) => !g.overlay && g.idx.length).sort((a, b) => b.idx.length - a.idx.length)[0];
+      const one = p.materials === 'keep' ? null : p.color !== undefined ? ctx.tex(p.color) : g0?.tex ?? null;
+      for (const k of ['chamfer', 'fillet']) if (p[k] !== undefined && !(Number(p[k]) >= 0)) throw new Error(`${k} must be a length >= 0 (got ${JSON.stringify(p[k])})`);
+      const r = joinSolid(mem.map((j) => placed[j]), { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, skip: (f) => !tags.has(f?.tag) });
+      let m = r.mesh;
+      for (const j of mem) for (const [k, g] of placed[j].groups) if (g.overlay) m.add({ groups: new Map([[k, g]]) });
+      if (p.edge_highlight !== undefined) applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx);
+      if (p.color !== undefined) { applyMaterial(m, p, ctx); applySurface(m, p, ctx); }
+      if (p.wear && typeof p.wear === 'object') m = formWear(m, p.wear);
+      const node = layout && layout.nodeOf[i] !== null ? layout.nodeOf[i] : undefined;
+      for (const { f } of m.faces) { if (!ctx.nested) f.pi = i; if (node !== undefined) f.node = node; else if (layout && layout.nodeOf[mem[0]] !== null) f.node = layout.nodeOf[mem[0]]; }
+      if (smooth) normalTags(m, p, 'body');
+      for (const j of mem) { placed[j] = null; joined.set(j, i); const rec = parts.find((x) => x.i === j); if (rec) { rec.joined = i; rec.triangles = 0; } }
+      placed[i] = m; partBounds[i] = m.bounds();
+      const rec = parts.find((x) => x.i === i);
+      if (rec) { rec.triangles = m.triangles; rec.join = r.stats; }
+    } catch (e) { throw new Error(`part ${i} (body): ${e.message}\nusage: body {${PART_DOCS.body}}`); }
+  };
+  if (useBool) applyBooleans(def, placed, parts, mesh, { body: joinBody, joined });
   else if (!ctx.nested) sharePaveStrips(mesh, def);
   let merged = null;
   if (def.merge) {
