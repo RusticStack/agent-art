@@ -443,6 +443,15 @@ async function renderEnv(job) {
             place(camera, persp ? { ...cam, far: Math.max(cam.far, 2000, reach) } : cam, W, H);
             if (vista) vista.group.visible = persp;
             set?.show(persp);   // the set is a perspective backdrop: orthographic views stay transparent
+            // X7: a wall between the camera and the model (a turntable swung behind it) is hidden for that view
+            if (set && persp) {
+              const mc = box.getCenter(new Vector3());
+              set.group.traverse((/** @type {any} */ o) => {
+                if (!/^set_wall_/.test(o.name) || !o.children[0]) return;
+                const p = o.children[0].getWorldPosition(new Vector3()), inward = new Vector3(mc.x - p.x, 0, mc.z - p.z);
+                o.visible = new Vector3(cam.pos[0] - p.x, 0, cam.pos[2] - p.z).dot(inward) > 0;
+              });
+            }
             const sky = persp && !job.backdrop;   // X1: background given: no sky, the shot stays transparent there
             env.apply(scene, r, camera, { sky, cloudSea: sky });
             scene.fog = persp ? env.fog : null;

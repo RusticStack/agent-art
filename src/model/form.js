@@ -15,6 +15,7 @@ import { applyEdit } from './formedit.js';
 import { genSolids, closeMass, facetMass, expandUses } from './formgen.js';
 import { bpDecal, decalBasis } from './bpdecal.js';
 import { formSurface, finishSurface, toneOf } from './formsurf.js';
+import { formSkinDetail } from './formskin.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
@@ -248,6 +249,7 @@ export function massPolys(M, P, mi = 0) {
   (M.detail ?? []).forEach((d, i) => {
     const w = `${where} detail[${i}]`;
     if (!d || typeof d !== 'object') throw new Error(`${w} must be {recess|plate|frame:"<face id>", ..} or {shell:[face ids] | pipe | rail | groove:[point ids], ..}`);
+    if (d.skin !== undefined) { out.detail.push(d); return; }   // X7: hull skin detail on a face / drawn region (formskin.js; frame there is a width)
     const face = d.recess ?? d.plate ?? d.frame;
     if (face !== undefined) {
       const inset = Number(d.w ?? d.inset ?? 0.02), depth = Number(d.d ?? d.depth ?? d.rise ?? 0.02);
@@ -258,10 +260,10 @@ export function massPolys(M, P, mi = 0) {
       f.mat = d.material ?? (d.plate !== undefined ? f.mat : d.frame !== undefined ? 'glass' : 'dark');
       return;
     }
-    if (d.shell || d.pipe || d.rail || d.groove) { out.detail.push(d); return; }
+    if (d.shell || d.pipe || d.rail || d.groove || d.skin !== undefined) { out.detail.push(d); return; }   // X7: skin = hull skin detail on a face / drawn region (formskin.js)
     // FM2 (3): a trench / intake from a face set: every face recessed, rails along its long sides
     if (d.trench) { out.detail.push(...trenchDetail(out, P, d, w)); return; }
-    throw new Error(`${w}: use recess / plate / frame:"<face id>", trench:[face ids] or shell:[face ids] / pipe / rail / groove:[point ids]`);
+    throw new Error(`${w}: use recess / plate / frame:"<face id>", trench:[face ids], skin:"<face id>" | {view, pts} | {cam, pts} or shell:[face ids] / pipe / rail / groove:[point ids]`);
   });
   // FM2: face_set:{"<face id>":{material?, shade?, group?, facet_tone?, wear?}} sets fields on any face (generated ones too)
   if (M.face_set !== undefined) {
@@ -296,30 +298,71 @@ function canopyPreset(m, where) {
 /** trench:[face ids] + d, w, rails?: each face recessed (walls + dark floor); rails = n raised rails along the floor. */
 function trenchDetail(m, P, d, where) {
   const ids = Array.isArray(d.trench) ? d.trench : [d.trench];
-  const depth = Number(d.d ?? 0.05), w = Number(d.w ?? 0.02), out = [];
-  if (!(depth > 0) || !(w > 0)) throw new Error(`${where}: trench needs d (depth) and w (rim width) > 0 metres`);
+  const depth0 = Number(d.d ?? 0.05), w0 = Number(d.w ?? 0.02), out = [];
+  if (!(depth0 > 0) || !(w0 > 0)) throw new Error(`${where}: trench needs d (depth) and w (rim width) > 0 metres`);
+  m.trench_fixed = m.trench_fixed ?? [];
   for (const fid of ids) {
+    // X7: valid input never makes faces cross: the rim is kept under 40 % of the face's narrowest width and the floor
+    // above 25 % of the way to the mass's far side (a deeper trench met or passed the opposite faces)
+    let w = w0, depth = depth0;
+    const f0 = m.polys.find((p) => p.id === fid);
+    if (f0) {
+      const Q0 = f0.ids.map((id) => P.get(id)), n0 = unit(newell(Q0)), c0 = mul(Q0.reduce(add, [0, 0, 0]), 1 / Q0.length);
+      let narrow = Infinity;
+      for (let k = 0; k < Q0.length; k++) { const e = unit(sub(Q0[(k + 1) % Q0.length], Q0[k])), acr = cross(n0, e); narrow = Math.min(narrow, Math.max(...Q0.map((q) => dot(sub(q, Q0[k]), acr)))); }
+      if (Number.isFinite(narrow) && w > narrow * 0.4) { m.trench_fixed.push(`${fid}: rim w ${w} m -> ${r4(narrow * 0.4)} m (the face is ${r4(narrow)} m across)`); w = narrow * 0.4; }
+      const far = rayToFar(m, P, c0, mul(n0, -1), fid);
+      if (far !== null && depth > far * 0.75) { m.trench_fixed.push(`${fid}: d ${depth} m -> ${r4(far * 0.75)} m (the mass is ${r4(far)} m deep under it)`); depth = far * 0.75; }
+    }
     applyOp(m, P, { inset: fid, w, ...(d.frame_material ? { rim_material: d.frame_material } : {}) }, where);
     applyOp(m, P, { extrude: fid, d: -depth, ...(d.wall_material ? { side_material: d.wall_material } : {}) }, where);
     const f = m.polys.find((p) => p.id === fid);
     f.mat = d.material ?? 'dark';
-    // rails along the floor's longest edge direction
+    // rails along the floor's longest edge direction, standing on the floor (its normal, any face direction), bright
+    // (a light satin metal: chrome mirrors the dark room and read black) and sized to the trench: about 6 % of the floor's width, 45 % of its depth
     const n = Math.max(0, Math.min(8, Math.round(Number(d.rails ?? 2))));
-    if (!n) continue;
     const Q = f.ids.map((id) => P.get(id));
     let bi = 0, bl = 0; Q.forEach((q, k) => { const l = len(sub(Q[(k + 1) % Q.length], q)); if (l > bl) { bl = l; bi = k; } });
     const A = Q[bi], B = Q[(bi + 1) % Q.length], dir = unit(sub(B, A)), nn = unit(newell(Q));
     const across = cross(nn, dir), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
-    const span = Math.max(...Q.map((q) => Math.abs(dot(sub(q, c), across)))) * 2 * 0.8;
+    const width = Math.max(...Q.map((q) => Math.abs(dot(sub(q, c), across)))) * 2;
+    const span = width * 0.7;
     const half = Math.max(...Q.map((q) => dot(sub(q, c), dir))) * 0.95;
+    const rw = Number(d.rail_w ?? Math.max(0.004, width * 0.06)), rh = Number(d.rail_h ?? depth * 0.45);
     for (let i = 0; i < n; i++) {
       const off = n === 1 ? 0 : -span / 2 + (span * i) / (n - 1);
       const a = `${fid}_rl${i}a`, b = `${fid}_rl${i}b`;
       P.set(a, add(add(c, mul(across, off)), mul(dir, -half))); P.set(b, add(add(c, mul(across, off)), mul(dir, half)));
-      out.push({ rail: [a, b], w: Number(d.rail_w ?? w), h: Number(d.rail_h ?? depth * 0.5), material: d.rail_material ?? 'trim', _no_mirror: false });
+      out.push({ rail: [a, b], w: rw, h: rh, up: nn, material: d.rail_material ?? { color: '#d4d8dc', metal: 0.35, rough: 0.28 }, _no_mirror: false });
+    }
+    // X7: plates:n = layered ledges along both long walls of the floor (n layers, each narrower and higher)
+    const np = d.plates === true ? 2 : Math.max(0, Math.min(4, Math.round(Number(d.plates ?? 0))));
+    for (let s = 0; s < 2 && np; s++) for (let l = 0; l < np; l++) {
+      const pw = width * (0.2 - 0.06 * l), ph = depth * 0.18 * (l + 1), off = (s ? 1 : -1) * (width / 2 - pw / 2 - 0.001);
+      const a = `${fid}_pl${s}${l}a`, b = `${fid}_pl${s}${l}b`;
+      P.set(a, add(add(c, mul(across, off)), mul(dir, -half))); P.set(b, add(add(c, mul(across, off)), mul(dir, half)));
+      out.push({ rail: [a, b], w: pw, h: ph, up: nn, bevel: Math.min(pw, ph) * 0.15, material: d.plate_material ?? m.material ?? 'trim', _no_mirror: false });
     }
   }
+  if (!m.trench_fixed.length) delete m.trench_fixed;
   return out;
+}
+/** X7: distance from o along dir to the nearest face of mass m other than face skip (fanned triangles), or null. */
+function rayToFar(m, P, o, dir, skip) {
+  let best = null;
+  for (const p of m.polys) {
+    if (p.id === skip) continue;
+    const X = p.ids.map((id) => P.get(id));
+    for (let k = 1; k + 1 < X.length; k++) {
+      const e1 = sub(X[k], X[0]), e2 = sub(X[k + 1], X[0]), h = cross(dir, e2), a = dot(e1, h);
+      if (Math.abs(a) < 1e-12) continue;
+      const s = sub(o, X[0]), u = dot(s, h) / a; if (u < -1e-9 || u > 1 + 1e-9) continue;
+      const q = cross(s, e1), v = dot(dir, q) / a; if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+      const t = dot(e2, q) / a;
+      if (t > 1e-6 && (best === null || t < best)) best = t;
+    }
+  }
+  return best;
 }
 function centroidOf(P) { const c = [0, 0, 0]; for (const p of P.values()) { c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; } return mul(c, 1 / Math.max(1, P.size)); }
 
@@ -822,8 +865,9 @@ function massDetail(m, built, mesh, d, texOf, k) {
   const along = d.pipe ?? d.rail ?? d.groove;
   const chains = chainOf(m, built, along, `${where} ${d.pipe ? 'pipe' : d.rail ? 'rail' : 'groove'}`);
   let out = mesh;
-  for (const ids of chains) {
-    const Q = ids.map((id) => P.get(id)), N = ids.map((id) => vn.get(id) ?? [0, 1, 0]);
+  for (const [ci, ids] of chains.entries()) {
+    const up = d.up ? (ci ? [-d.up[0], d.up[1], d.up[2]] : d.up) : [0, 1, 0];
+    const Q = ids.map((id) => P.get(id)), N = ids.map((id) => vn.get(id) ?? up);   // X7: a trench rail stands on its floor (up)
     if (d.pipe) {
       const r = Number(d.r ?? 0.02), n = Math.max(3, Math.min(32, Math.round(Number(d.sides ?? 8)))), lift = Number(d.lift ?? r);
       const prof = Array.from({ length: n }, (_, i) => [Math.cos((2 * Math.PI * i) / n) * r, lift + Math.sin((2 * Math.PI * i) / n) * r]);
@@ -943,6 +987,7 @@ export function formMesh(built, a, ctx, only = null) {
     if (s.mesh.wearAudit) { rep.wear_drawn = s.mesh.wearAudit.line; notes.push(...s.mesh.wearAudit.warnings); WEAR_AUDIT.set(`${m.id}|${rep.surface.join('|')}`, s.mesh.wearAudit); }
     if (notes.length) rep.surface_warnings = [...new Set(notes)];
     if (m.faceted) rep.faceted = m.faceted;
+    if (m.trench_fixed) rep.trench_fixed = m.trench_fixed;
     if (m.capped) rep.capped_loops = m.capped;
     reports.push(rep);
     m.tris = tris;
@@ -953,7 +998,19 @@ export function formMesh(built, a, ctx, only = null) {
     if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
     for (const d of m.detail) {
       // FM2: shell / pipe / rail geometry takes its material's full surface; a groove cuts the finished mass
-      if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
+      if (d.skin !== undefined) {
+        // X7: hull skin detail (recess, vent slats, glazing, plates, grooves) on a face by id or a drawn region
+        const L = typeof d.skin === 'string' ? polysById(m, d.skin) : m.polys;
+        const wd = `form mass "${m.id}" detail skin`;
+        if (!L.length) { const c = closest(String(d.skin), [...m.polys.map((p) => p.id), ...new Set(m.polys.filter((p) => p.of).map((p) => p.of))]); throw new Error(`${wd}: no face "${d.skin}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
+        const r = formSkinDetail(m, built, meshes.get(m.id), d, L, k, texOf, wd);
+        let mm = r.mesh;
+        for (const e of r.adds) mm = mm.add(finishOne(e.mesh, e.mat, m));
+        if (r.glass) mm = mm.add(finishOne(r.glass, (d.glaze && d.glaze.material) ?? 'glass', { ...m, wear: null }));
+        meshes.set(m.id, mm);
+        const rep = reports.find((x) => x.mass === m.id);
+        if (rep) { rep.skin = [...(rep.skin ?? []), `${typeof d.skin === 'string' ? d.skin : d.skin.view ?? d.skin.cam}: ${d.op ?? 'cut'} placed ${r.placed} of ${r.frames}`]; if (r.missed.length || r.note) rep.skin_warnings = [...(rep.skin_warnings ?? []), ...r.missed, ...(r.note ? [r.note] : [])]; }
+      } else if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
       else meshes.set(m.id, meshes.get(m.id).add(finishOne(massDetail(m, built, new Mesh(), d, texOf, k), d.material ?? (d.shell ? m.material : 'trim'), m)));
       detailN++;
     }

@@ -1479,10 +1479,24 @@ function turntableViews(engine, a, n) {
     const look = (Array.isArray(cam.look) ? cam.look : [0, 0, 0]).map(Number), pos = cam.pos.map(Number);
     const rot = (p, deg, about) => { const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t), x = p[0] - about[0], z = p[2] - about[2]; return [about[0] + x * c + z * s, p[1], about[2] - x * s + z * c]; };
     const { fit: _f, image: _i, size: _s, label: _l, ...rest } = cam;
-    return yaws.map((y) => ({ ...rest, pos: rot(pos, y, look).map((x) => +x.toFixed(5)), look, ...(Array.isArray(cam.up) ? { up: rot(cam.up.map(Number), y, [0, 0, 0]).map((x) => +x.toFixed(5)) } : {}), label: `${y} deg` }));
+    // X7: swing round the model's centre (the fitted camera's look point can sit far off the model: the orbit then left
+    // the model out of frame); camera and look point turn together, so 0 deg is the camera itself
+    const piv = modelPivot(engine, a) ?? look;
+    return yaws.map((y) => ({ ...rest, pos: rot(pos, y, piv).map((x) => +x.toFixed(5)), look: rot(look, y, piv).map((x) => +x.toFixed(5)),...(Array.isArray(cam.up) ? { up: rot(cam.up.map(Number), y, [0, 0, 0]).map((x) => +x.toFixed(5)) } : {}), label: `${y} deg` }));
   }
   const present = (a.set !== undefined && a.set !== null && a.set !== false) || (a.look !== undefined && a.look !== null) || (a.env !== undefined && a.env !== null);
   return yaws.map((y) => ({ yaw: y, pitch: 20, ...(present ? { perspective: true, fov: 30 } : {}), label: `${y} deg` }));
+}
+/** X7: the centre of the model's bounds without ground parts (the caller's units: metres on a smooth model), or null. */
+function modelPivot(engine, a) {
+  try {
+    const def = models(engine).get(a.name);
+    if (!def) return null;
+    const { mesh } = build(engine, def);
+    const b = groundlessBounds(mesh) ?? mesh.bounds();
+    const c = b.min.map((v, i) => (v + b.max[i]) / 2);
+    return isSmooth(def) ? c.map((v) => toMetres(def, v)) : c;
+  } catch { return null; }
 }
 /** INT5: a turntable round a fitted camera keeps the camera's image size (like a single {fit} view). */
 function turntableSize(engine, a) {

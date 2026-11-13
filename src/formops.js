@@ -10,7 +10,7 @@ import path from 'node:path';
 import { modelDefs } from './modelstore.js';
 import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
-import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
+import { resolveDrawnRidge, resolveDrag, resolveSkinDrawings } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
 import { CLASSES, CLASS_NAMES } from './model/style.js';
@@ -632,6 +632,8 @@ export function formOpsFor(api) {
         if (drag) drawnIds.push({ moved: ed.pt, to: ed.to });
         form.edits.push(ed);
       }
+      // X7: skin details drawn through a fitted camera resolve to a plane on the mass (stored, so a model build needs no camera)
+      if ((form.masses || []).some((M) => M && Array.isArray(M.detail) && M.detail.some((d) => d && d.skin && typeof d.skin === 'object' && d.skin.cam !== undefined))) resolveSkinDrawings(form, buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) }), cams);
       const t0 = performance.now();
       const built = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
       const ctx = { tex: (r) => ({ key: String(r), width: 64, height: 64 }), surface: false };
