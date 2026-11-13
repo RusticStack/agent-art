@@ -59,9 +59,12 @@ import { checkOpArgs, editDistance } from './model/options.js';
 import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary across part types
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
-import { withStage, stageSoftwareNote, checkPresentation } from './preview3/stage.js';
+import { withStage, stageSoftwareNote, checkPresentation, presentationUse } from './preview3/stage.js';
 import { normFacetTone, applyFacetTone } from './model/facettone.js';
-import { matchPreview, lightFromShading } from './preview3/lookmatch.js';
+import { matchPreview } from './preview3/lookmatch.js';
+import { estimateLight, trisWithGroups, rasterFaces } from './preview3/lightest.js';
+import { photoCompare } from './preview3/photocompare.js';
+import { camOf } from './model/formcam.js';
 import { meshTris3 } from './model/compare2.js';
 import { resolveEnvironment } from './preview3/envpresets.js';
 import { loadImage } from './hud/io.js';
@@ -1255,9 +1258,10 @@ export const MODEL_OPS = {
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
     const a = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
     const def = withFxTime(freshDef(this, stored, source), a.fx_time);
+    const pu = presentationUse(a0, stored), pres = pu.note ? { presentation: pu.note } : {};   // X3: which stored keys were used
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
-    if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r }));
-    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}) }; }   // env (E6) on the software preview: its nearest mood, with a note
+    if (previewRenderer(def, a) === 'three') return threePreview(this, def, a, THREE_HELPERS).then((r) => ({ model: def.name, ...r, ...pres }));
+    if (a.env !== undefined && a.env !== null) { const r = softwareEnvPreview(this, def, a, previewImage, envList(a.env)); return { model: def.name, ...r, ...(a.set || a.light ? { notes: [...(r.notes || []), stageSoftwareNote] } : {}), ...pres }; }   // env (E6) on the software preview: its nearest mood, with a note
     return { model: def.name, ...previewImage(this, def, a), renderer: 'software' };
   },
   /**
@@ -1567,12 +1571,27 @@ async function matchLook(engine, a0, source) {
   const v0 = (a.views ?? (a.view !== undefined ? [a.view] : []))[0];
   const fitted = v0 && typeof v0 === 'object' && Array.isArray(v0.pos) && Array.isArray(v0.look);
   // the call's lengths are already internal units here (style conversion at the op's entry): the mesh is read unscaled
-  const fitLight = fitted ? (img) => lightFromShading(meshTris3(build(engine, def).mesh, 1), v0, img) : null;
+  // X3: cast shadow on a ground plane (ground:<y> | true = the model's lowest point, which a set's floor also uses)
+  // and facet shading per material, combined with a confidence (src/preview3/lightest.js)
+  const fitLight = fitted ? (img) => {
+    const { T, G } = trisWithGroups(build(engine, def).mesh);
+    let minY = Infinity; for (let i = 1; i < T.length; i += 3) minY = Math.min(minY, T[i]);
+    const ground = typeof a0.ground === 'number' ? a0.ground : a0.ground === true || (a0.ground !== false && a.set) ? minY : null;
+    return estimateLight(T, v0, img, { ground, G });
+  } : null;
   const r = await matchPreview(a, (args) => threePreview(engine, def, args, THREE_HELPERS), () => ref, base, fitLight);
   const W = r.before.width, H = r.before.height, refImg = { width: W, height: H, data: resampleRef(r.ref, W, H) };
   const sheet = packImages([{ img: refImg, label: 'reference' }, { img: r.before, label: 'before' }, { img: r.afterImg, label: 'after (matched)' }], { labels: true, checker: false, columns: 3 });
   const { image: _i, views: _v, ...rest } = r.after;
-  return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: r.look_match, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
+  // X3: inside the model's silhouette through the fitted camera, a full-frame photo gets tone / edge / placement scores
+  let photo = null;
+  if (fitted) {
+    const cam = camOf({ ...v0, size: [W, H] }), { id } = rasterFaces(trisWithGroups(build(engine, def).mesh).T, cam, W, H);
+    const mask = new Uint8Array(W * H); for (let k = 0; k < W * H; k++) mask[k] = id[k] >= 0 ? 1 : 0;
+    const after = photoCompare(refImg, r.afterImg, mask, [r.ref.width, r.ref.height]), before = photoCompare(refImg, r.before, mask, [r.ref.width, r.ref.height]);
+    photo = { ...after, before: before.why ? before : { tone_mean_diff: before.tone.mean_diff, edges_f1: before.edges.f1 }, note: 'scores inside the model silhouette (fitted camera); worst boxes are reference image pixels [x0, y0, x1, y1]' };
+  }
+  return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: { ...r.look_match, ...(photo ? { silhouette: photo } : {}) }, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
 }
 const resampleRef = (img, w, h) => { const out = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / w)), sy = Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / h)); out.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4); out[(y * w + x) * 4 + 3] = 255; } return out; };
 
