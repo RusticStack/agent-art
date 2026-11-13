@@ -40,6 +40,8 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P1.6b | Outlines stated as shapes and snapped per segment | running | `wp/P1.6b-stated-outlines` | | |
 | P2.1 | Forms | merged | `wp/P2.1-forms` | `f03d247` | kinds `body`, `bar`, `stack`, `union`, `mirror` work with refusals that name the fix; the weapon proof is a rough block-out, not the picture (see Findings); needed from the kernel: rename of face roles on a part (worked round by writing the part's private records), mirror or transform with history (`mirror` only accepts form steps), tight bounds (the box is padded 0.2 mm), shared error codes |
 | P2.2 | Features on faces | running | `wp/P2.2-features` | | |
+| P2.4 | Finish | running | `wp/P2.4-finish` | | |
+| P1.2b | Kernel follow-up (rename, mirror and transform with history, tight bounds, error codes, fault triangle numbers, cut rims hard) | running | `wp/P1.2b-kernel-followup` | | |
 | P3.2a | Faceting from seeds, the algorithm (Opus 5.5 medium) | running | `wp/P3.2a-seeded-faceting` | | |
 
 ## Conventions set at launch
