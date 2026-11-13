@@ -35,3 +35,7 @@ Branch `wp/X5-form-surface-camera` from next/3d e07a02d. Tests: `test/x5-*.test.
 9. NOT DONE (stencil font, winged glyph stamps).
 5. camera from cues: DONE (`src/model/formcues.js`, fit:{from}); plausibility in fitPairs too; silhouette
    at_search_limit.
+
+## Validation (final)
+Full suite (every test file but test/limits.test.js, concurrency 2): 1421 tests, 1420 pass, 0 fail, 1 skipped (log C:\dev-overflow\claude-tmp\x5\suite.log). Limits golden by name: pass. Targeted list: 341 tests, 0 fail. build:ui, check:ui, check:build pass (preview bundle 972.3 / 972.8 kB raw). vitest 992 / 992. Tool-list cap unchanged (size <= 47131). Extra test edit: int4-look-fit framing bottom tolerance 20 px (neutral fill).
+
