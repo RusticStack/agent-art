@@ -1,0 +1,93 @@
+// X9: grime styles. grime was one soft cloudy marble pattern (now style "cloud", still the default for a plain number).
+// grime:{amount, style:"speckle"|"patchy"|"streak"|"cloud", scale m, contrast, coverage, dir, seed} adds sparse dark
+// speckle clusters, hard-edged patchy panels and directional streaks; each returns a darkness field (0..1 per texel) on
+// the tiling grime texture of wearform.js. Pure, deterministic by seed.
+import { hash3 } from '../util.js';
+
+export const GRIME_STYLES = ['cloud', 'speckle', 'patchy', 'streak'];
+const FIELDS = ['amount', 'style', 'scale', 'contrast', 'coverage', 'dir', 'seed'];
+const DIRS = ['down', 'up', 'across'];
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
+/** The amount of a grime value (a number or {amount}). */
+export const grimeAmount = (v) => (v && typeof v === 'object' ? Number(v.amount ?? 0.5) : Number(v ?? 0)) || 0;
+
+/**
+ * Check a grime value: a number 0..1 (the old cloud grime) or {amount 0..1 (default 0.5), style, scale m 0.05..50,
+ * contrast 0..2 (default 1), coverage 0..1 (share of the surface the marks cover), dir "down"|"up"|"across" (streak),
+ * seed}. -> the value (an object normalised) or throws an error naming the fix.
+ */
+export function checkGrime(v, where) {
+  if (v === undefined || v === null) return v;
+  if (typeof v === 'number') { if (!(v >= 0 && v <= 1)) throw new Error(`${where} grime must be 0..1 (0.3 = subtle) or {amount, style:"${GRIME_STYLES.join('"|"')}", scale, contrast, coverage, dir, seed}`); return v; }
+  if (typeof v !== 'object' || Array.isArray(v)) throw new Error(`${where} grime must be 0..1 or {amount, style:"speckle"|"patchy"|"streak"|"cloud", ..}`);
+  for (const k of Object.keys(v)) if (!FIELDS.includes(k)) throw new Error(`${where} grime has no "${k}"; fields: ${FIELDS.join(', ')}`);
+  const num = (k, lo, hi, d) => { if (v[k] === undefined) return d; const x = v[k]; if (typeof x !== 'number' || !(x >= lo && x <= hi)) throw new Error(`${where} grime.${k} must be ${lo}..${hi}, got ${JSON.stringify(x)}`); return x; };
+  const style = v.style ?? 'speckle';
+  if (!GRIME_STYLES.includes(style)) throw new Error(`${where} grime.style must be one of ${GRIME_STYLES.join(', ')}, got ${JSON.stringify(style)}`);
+  const dir = v.dir ?? 'down';
+  if (!DIRS.includes(dir)) throw new Error(`${where} grime.dir must be ${DIRS.join(', ')}, got ${JSON.stringify(dir)}`);
+  return { amount: num('amount', 0, 1, 0.5), style, ...(v.scale !== undefined ? { scale: num('scale', 0.05, 50) } : {}), contrast: num('contrast', 0, 2, 1), coverage: num('coverage', 0, 1, style === 'patchy' ? 0.35 : 0.3), dir, ...(v.seed !== undefined ? { seed: Math.round(num('seed', -1e9, 1e9)) } : {}) };
+}
+
+/** A short label: "0.5" or "speckle 0.6". */
+export const grimeLabel = (v) => (v && typeof v === 'object' ? `${v.style ?? 'speckle'} ${v.amount ?? 0.5}` : String(v));
+
+/** Smooth value noise on a tiling N x N lattice (wraps), 0..1. */
+function tnoise(x, y, N, cx, cy, seed) {
+  const fx = (x * cx) / N, fy = (y * cy) / N, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+  const h = (i, j) => hash3(((i % cx) + cx) % cx, ((j % cy) + cy) % cy, seed);
+  const u = tx * tx * (3 - 2 * tx), w = ty * ty * (3 - 2 * ty);
+  return (h(x0, y0) * (1 - u) + h(x0 + 1, y0) * u) * (1 - w) + (h(x0, y0 + 1) * (1 - u) + h(x0 + 1, y0 + 1) * u) * w;
+}
+
+/**
+ * The darkness field of a styled grime on an N x N tile: Float32Array of 0..1 (1 = the darkest mark). Sharp marks, not
+ * a soft cloud: speckle = clusters of small dark dots in a share `coverage` of cells; patchy = hard-edged panels of
+ * grime with a mottled inside; streak = runs from one edge of the tile along dir.
+ */
+export function grimeField(spec, N, seed, tpm = N / 1.2) {   // tpm = texels per metre of the tile
+  const out = new Float32Array(N * N), s = (spec.seed ?? seed) | 0, cov = clamp01(spec.coverage ?? 0.3);
+  if (spec.style === 'speckle') {
+    const C = Math.max(1, Math.round(N / (0.3 * tpm))), cell = N / C;   // cluster cells about 0.3 m
+    for (let cy = 0; cy < C; cy++) for (let cx = 0; cx < C; cx++) {
+      if (hash3(cx, cy, s * 31) > cov) continue;   // a share (coverage) of the cells hold a cluster
+      const ox = (cx + 0.2 + 0.6 * hash3(cx, cy, s * 37)) * cell, oy = (cy + 0.2 + 0.6 * hash3(cx, cy, s * 41)) * cell, R = cell * (0.25 + 0.35 * hash3(cx, cy, s * 43));
+      const dots = 4 + Math.floor(8 * hash3(cx, cy, s * 47));
+      for (let k = 0; k < dots; k++) {
+        const a = hash3(k, cx * 7 + cy, s * 53) * Math.PI * 2, d = R * Math.sqrt(hash3(k, cx * 7 + cy, s * 59)), r = Math.max(0.6, tpm * (0.008 + 0.017 * hash3(k, cx + cy * 7, s * 61)));   // dots 0.8-2.5 cm
+        const px = ox + Math.cos(a) * d, py = oy + Math.sin(a) * d, v = 0.55 + 0.45 * hash3(k, cy, s * 67);
+        for (let y = Math.floor(py - r - 1); y <= Math.ceil(py + r + 1); y++) for (let x = Math.floor(px - r - 1); x <= Math.ceil(px + r + 1); x++) {
+          const e = r + 0.5 - Math.hypot(x + 0.5 - px, y + 0.5 - py);
+          if (e <= 0) continue;
+          const i = (((y % N) + N) % N) * N + (((x % N) + N) % N);
+          out[i] = Math.max(out[i], v * Math.min(1, e));
+        }
+      }
+    }
+  } else if (spec.style === 'patchy') {
+    const P = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) P[y * N + x] = tnoise(x, y, N, 3, 3, s * 71) * 0.45 + tnoise(x, y, N, 7, 7, s * 73) * 0.4 + tnoise(x, y, N, 17, 17, s * 75) * 0.15;
+    const lvl = Float32Array.from(P).sort()[Math.min(N * N - 1, Math.floor((1 - cov) * N * N))];   // the share coverage lies above it
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const p = P[y * N + x];
+      const edge = clamp01((p - lvl) * 40 + 0.5);   // a hard edge where the noise crosses the coverage level
+      out[y * N + x] = edge * (0.6 + 0.4 * tnoise(x, y, N, 23, 23, s * 79));
+    }
+  } else if (spec.style === 'streak') {
+    const across = spec.dir === 'across', up = spec.dir === 'up', cols = Math.max(4, Math.round(N / (0.05 * tpm)));   // a run every 5 cm at most
+    for (let c = 0; c < cols; c++) {
+      if (hash3(c, 0, s * 83) > cov * 1.4) continue;
+      const len = 0.25 + 0.7 * hash3(c, 1, s * 83), w = Math.max(1, Math.round(tpm * (0.006 + 0.014 * hash3(c, 2, s * 83)))), str = 0.5 + 0.5 * hash3(c, 3, s * 83), start = hash3(c, 4, s * 83) * N;
+      for (let t = 0; t < len * N; t++) {
+        const f = str * (1 - t / (len * N)) ** 1.5;   // darkest at its source edge, fading along dir
+        for (let j = 0; j < w; j++) {
+          const a = Math.floor((c * N) / cols + j) % N, b = Math.floor(start + (up ? -t : t) + N * 4) % N;
+          const i = across ? a * N + b : b * N + a;
+          out[i] = Math.max(out[i], f);
+        }
+      }
+    }
+  }
+  return out;
+}

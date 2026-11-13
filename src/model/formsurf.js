@@ -14,6 +14,7 @@ import { Mesh } from './mesh.js';
 import { wearAudit } from './wearaudit.js';
 import { tileBasis } from './faces.js';
 import { curTexelScale } from './style.js';
+import { checkGrime } from './grimestyle.js';
 
 const WEAR_KEYS = ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'];
 const ROLE_EXTRA = { dark: '#1e2227', trim: '#8a9099' };
@@ -24,8 +25,9 @@ function normWear(w, where) {
   if (typeof w === 'number') return { amount: w, seed: 1 };
   if (typeof w !== 'object' || Array.isArray(w)) throw new Error(`${where} wear must be 0..1 or {amount?, edges?, cavity?, streaks?, grime?, scuffs?, dust?, flank?, scale?, seed?}`);
   const o = { amount: Number(w.amount ?? w.wear ?? 0), seed: Number(w.seed ?? 1) || 1 };
-  for (const k of [...WEAR_KEYS, 'scale', 'gradient', 'reach']) if (w[k] !== undefined) o[k] = w[k];
-  for (const k of ['amount', ...WEAR_KEYS]) if (o[k] !== undefined && !(Number(o[k]) >= 0 && Number(o[k]) <= 1)) throw new Error(`${where} wear.${k} must be 0..1 (0.3 = subtle)`);
+  for (const k of [...WEAR_KEYS, 'scale', 'gradient', 'reach', 'layers']) if (w[k] !== undefined) o[k] = w[k];
+  if (o.grime !== undefined) o.grime = checkGrime(o.grime, `${where} wear.`);   // X9: a number or a styled {amount, style, ..}
+  for (const k of ['amount', ...WEAR_KEYS]) if (k !== 'grime' && o[k] !== undefined && !(Number(o[k]) >= 0 && Number(o[k]) <= 1)) throw new Error(`${where} wear.${k} must be 0..1 (0.3 = subtle)`);
   return o;
 }
 

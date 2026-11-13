@@ -9,6 +9,7 @@
 import { allPathProblems, blueprintWarnings } from './bpfix.js';
 import { normEdgeHighlight } from './edgehl.js';
 import { normFigure } from './figure.js';
+import { checkGrime } from './grimestyle.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
@@ -316,10 +317,11 @@ export function materialFields(role, mats = {}) {
   else if (m.metal !== undefined || m.rough !== undefined || Object.keys(v2).length) out.material = { ...(m.metal !== undefined ? { metal: m.metal } : {}), ...(m.rough !== undefined ? { rough: m.rough } : {}), ...v2 };
   // W3c: wear 0..1 = painted-metal variation (smudged roughness and tone on faces, worn lighter bevels)
   if (worn) {
-    for (const k of ['wear', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
+    if (m.grime !== undefined) checkGrime(m.grime, `material "${role}":`);   // X9: grime 0..1 or {amount, style, scale, contrast, coverage, dir, seed}
+    for (const k of ['wear', 'edges', 'cavity', 'streaks', 'dust', 'flank', 'scuffs']) if (m[k] !== undefined && (!fin(m[k]) || m[k] < 0 || m[k] > 1)) throw new Error(`material "${role}": ${k} must be 0..1 (0.3 = subtle)`);
     if (m.scale !== undefined && !(fin(m.scale) && m.scale > 0 && m.scale <= 50)) throw new Error(`material "${role}": scale must be metres 0..50 (the grime pattern's size; 1.2 = default)`);
     out.wear = { amount: m.wear ?? 0, seed: fin(m.seed) ? m.seed : 1 };
-    for (const k of ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs', 'scale']) if (m[k]) out.wear[k] = m[k]; // W3d: wear that follows the form (src/model/wearform.js); RL1: grime, dust, flank, scuffs, scale
+    for (const k of ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs', 'scale']) if (m[k]) out.wear[k] = k === 'grime' ? checkGrime(m[k], 'material') : m[k]; // W3d: wear that follows the form (src/model/wearform.js); RL1: grime, dust, flank, scuffs, scale
   }
   return out;
 }

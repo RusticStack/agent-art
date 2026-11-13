@@ -74,6 +74,6 @@ export function describeFields(f) {
   if (m.transmission) parts.push(`transmission ${m.transmission.factor ?? m.transmission}${m.transmission.attenuation ? ` tint ${m.transmission.attenuation.color}` : ''}`);
   if (m.sheen) parts.push('sheen');
   const w = f.wear;
-  const wear = w ? ['amount', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'].filter((k) => w[k]).map((k) => `${k === 'amount' ? 'wear' : k} ${w[k]}`) : [];
+  const wear = w ? ['amount', 'edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'].filter((k) => w[k]).map((k) => `${k === 'amount' ? 'wear' : k} ${k === 'grime' && typeof w[k] === 'object' ? `${w[k].style ?? 'speckle'} ${w[k].amount ?? 0.5}` : w[k]}`) : [];
   return `${parts.join(' ')}${wear.length ? `; ${wear.join(' ')}${w.scale ? ` (grime scale ${w.scale} m)` : ''}` : '; no wear'}`;
 }

@@ -19,6 +19,7 @@ import { hash3 } from '../util.js';
 import { curTexelScale, UNITS_PER_METRE } from './style.js';
 import { triangulate, area2 } from '../poly2d.js';
 import { collapseOffset } from './offsetloop.js';
+import { grimeAmount, grimeField } from './grimestyle.js';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const avgColor = (t) => {
@@ -30,7 +31,7 @@ const avgColor = (t) => {
 const VARIANTS = new Map();
 /** Texture variants of a base texture: edge (lighter, metallic), cavity (darker, rougher), streak (grime lines). */
 function variants(base, o) {
-  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.light ? ':L' : ''}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}` : ''}`;
+  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.light ? ':L' : ''}${o.layers ? '' : ':nl'}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}${o.gspec ? JSON.stringify(o.gspec) : ''}` : ''}`;
   if (VARIANTS.has(key)) return VARIANTS.get(key);
   const col = avgColor(base), E = 8;
   const solid = (c, metal, rough, tag) => {
@@ -82,7 +83,7 @@ const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t
  * world-aligned texture of `scale` metres with its own roughness and metalness maps. Deterministic by seed.
  */
 function grimeVariants(base, col, o, key) {
-  const N = Math.max(16, Math.min(512, Math.round(o.scale * UNITS_PER_METRE * curTexelScale())));
+  const N = Math.max(16, Math.min(512, Math.round((o.gspec?.scale ?? o.scale) * UNITS_PER_METRE * curTexelScale())));
   const baseRough = Math.round(255 * clamp01(base.pbr?.rough ?? 0.5)), baseMetal = Math.round(255 * clamp01(base.pbr?.metal ?? 0.25));
   // scuffs: short strokes placed by hash (texel space, wrapped)
   const scuff = new Float32Array(N * N);
@@ -104,14 +105,18 @@ function grimeVariants(base, col, o, key) {
     return { ...base, key: `${key}:${tag}`, name: `${base.name || 'wear'}_${tag}`, imageKey: undefined, width: N, height: N, data, roughData: rd, metalData: md, gen: true, wearBase: base };
   };
   const r0 = baseRough / 255, m0 = baseMetal / 255;
+  const field = o.gspec && o.gspec.style !== 'cloud' && o.grime > 0 ? grimeField(o.gspec, N, o.seed * 13, UNITS_PER_METRE * curTexelScale()) : null;
   // plain faces: smudges (darker, rougher) + scuffs (lighter, more metallic, smoother) + fine grain
   const plain = (x, y, i) => {
-    const s = smooth(0.35, 0.95, fbm(x, y, N, o.seed * 13)) * o.grime, sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs);
-    const k = 1 - 0.2 * s + g;
+    // X9: a styled grime (speckle / patchy / streak) is a sharp darkness field, darker by contrast; cloud = the old smudges
+    const s = field ? field[i] * o.grime : smooth(0.35, 0.95, fbm(x, y, N, o.seed * 13)) * o.grime, sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs);
+    const k = 1 - (field ? Math.min(0.9, 0.55 * o.gspec.contrast) : 0.2 * (o.gspec ? o.gspec.contrast : 1)) * s + g;
     return { c: col.map((c) => c * k + (228 - c * k) * 0.45 * sc), rough: r0 + 0.25 * s - 0.2 * sc, metal: m0 + 0.5 * sc };
   };
   const out = {};
   if (o.grime > 0 || o.scuffs > 0) out.grime = make('grime', plain);
+  // X9: layering: an upright face with streaks keeps its grime and scuffs under the streaks (it took the streak texture alone)
+  if (o.streaks > 0 && (o.grime > 0 || o.scuffs > 0) && o.layers) out.gstreak = make('grime+streak', (x, y, i) => { const p = plain(x, y, i), sx = Math.floor((x * 64) / N), t = y / N, on = hash3(sx, 0, o.seed * 17) > 0.72, len = 0.3 + 0.7 * hash3(sx, 1, o.seed * 17), str = 0.25 * o.streaks * hash3(sx, 2, o.seed * 17), f = on && t < len ? str * (1 - t / len) : 0; return { c: p.c.map((c) => c * (1 - f)), rough: p.rough + 0.15 * f, metal: p.metal }; });
   if (o.dust > 0) {
     const dust = [184, 178, 166];
     out.dust = make('dust', (x, y, i) => { const p = plain(x, y, i), d = smooth(0.3, 0.9, fbm(x, y, N, o.seed * 29)) * o.dust * 0.35; return { c: p.c.map((c, q) => c + (dust[q] - c) * d), rough: p.rough + 0.3 * d, metal: p.metal * (1 - d) }; });
@@ -244,7 +249,7 @@ function gradientFace(dst, g, f, cav, width, reach) {
  */
 export function formWear(mesh, wear, pre = null) {
   const o = { edges: clamp01(Number(wear.edges ?? 0)), cavity: clamp01(Number(wear.cavity ?? 0)), streaks: clamp01(Number(wear.streaks ?? 0)), seed: Math.round(Number(wear.seed ?? 1)) || 1,
-    grime: clamp01(Number(wear.grime ?? 0)), scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)), light: wear.light === true };
+    grime: clamp01(grimeAmount(wear.grime)), gspec: wear.grime && typeof wear.grime === 'object' ? wear.grime : null, layers: wear.layers !== false, scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)), light: wear.light === true };
   if (!o.edges && !o.cavity && !o.streaks && !o.grime && !o.scuffs && !o.dust && !o.flank) return mesh;
   // RL1: the lowest third of the part (for flank grime), from its bounds
   let y0 = Infinity, y1 = -Infinity;
@@ -261,7 +266,7 @@ export function formWear(mesh, wear, pre = null) {
     for (const f of g.faces) {
       const r = kinds.get(f), k = r?.kind;
       if (k === 'cavity' && o.cavity && grad && r.cav.length && gradientFace(out.group(V.ramp), g, f, r.cav, r.width, reach)) continue;
-      let tex = k === 'edge' && o.edges ? (base.wornEdge ? base : V.edge) : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? V.streak : base;
+      let tex = k === 'edge' && o.edges ? (base.wornEdge ? base : V.edge) : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? (V.gstreak ?? V.streak) : base;
       if (tex === base && !(k === 'edge' && o.edges && base.wornEdge) && (V.grime || V.dust || V.flank)) {   // X1: a texture with its own worn edge keeps it   // RL1: plain faces take the grime family
         const n = f.n || [0, 1, 0];
         if (V.dust && n[1] > 0.65) tex = V.dust;

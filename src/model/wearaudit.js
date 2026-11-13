@@ -2,10 +2,12 @@
 // finished mesh (which faces sample a grime / edge / cavity / streak / dust / flank / painted-wear texture, and at what
 // tile size) so a key that draws nothing, or a texture tiled so finely that it renders as a flat colour, is reported.
 import { curTexelScale, UNITS_PER_METRE } from './style.js';
+import { grimeAmount } from './grimestyle.js';
 
 const KIND = {
-  grime: /:grime(\||$)/, scuffs: /:grime(\||$)/, edges: /:edgewear(\||$)/, cavity: /:(cavity|cavramp)(\||$)/,
-  streaks: /:streak(\||$)/, dust: /:dust(\||$)/, flank: /:flank(\||$)/, amount: /\|wear:[^|]*:f(\||$)/,
+  // X9: grime and scuffs are layered under streaks, dust and flank (those textures carry them too)
+  grime: /:(grime|grime\+streak|dust|flank)(\||$)/, scuffs: /:(grime|grime\+streak|dust|flank)(\||$)/, edges: /:edgewear(\||$)/, cavity: /:(cavity|cavramp)(\||$)/,
+  streaks: /:(streak|grime\+streak)(\||$)/, dust: /:dust(\||$)/, flank: /:flank(\||$)/, amount: /\|wear:[^|]*:f(\||$)/,
 };
 const WHY = {
   edges: 'no narrow faces between convex creases: add a bevel strip or a chamfer face',
@@ -36,7 +38,8 @@ function density(g, f) {
  */
 export function wearAudit(mesh, wears) {
   const asked = {};
-  for (const w of wears) if (w) for (const k of Object.keys(KIND)) if (Number(w[k]) > 0) asked[k] = Math.max(asked[k] ?? 0, Number(w[k]));
+  let style = null;
+  for (const w of wears) if (w) for (const k of Object.keys(KIND)) { const v = k === 'grime' ? grimeAmount(w[k]) : Number(w[k]); if (v > 0) { asked[k] = Math.max(asked[k] ?? 0, v); if (k === 'grime' && w[k] && typeof w[k] === 'object') style = w[k].style; } }
   const keys = Object.keys(asked);
   if (!keys.length) return null;
   const drawn = Object.fromEntries(keys.map((k) => [k, 0]));
@@ -65,7 +68,7 @@ export function wearAudit(mesh, wears) {
   const under = drawn.grime || drawn.dust || drawn.flank;
   const one = (k) => {
     const nm = k === 'amount' ? 'wear' : k;
-    if (drawn[k]) return `${nm} ${asked[k]} on ${drawn[k]} faces`;
+    if (drawn[k]) return `${nm}${k === 'grime' && style ? ` ${style}` : ''} ${asked[k]} on ${drawn[k]} faces`;
     return k === 'amount' && under ? `${nm} ${asked[k]} under the grime` : `${nm} ${asked[k]} on 0 faces (${WHY[k]})`;
   };
   const r2 = (x) => Math.round(x * 100) / 100;
