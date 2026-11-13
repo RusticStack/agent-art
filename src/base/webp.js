@@ -73,11 +73,14 @@ const lenDist = (br, sym) => { if (sym < 4) return sym + 1; const extra = (sym -
 function decodeImage(br, xs, ys, main) {
   let cacheBits = 0;
   if (br.read(1)) { cacheBits = br.read(4); if (cacheBits < 1 || cacheBits > 11) throw new Error('WebP: bad colour cache size (corrupt file)'); }
-  let meta = null, metaBits = 0, groups = 1;
+  /** @type {Uint32Array | null} */
+  let meta = null;
+  let metaBits = 0, groups = 1;
   if (main && br.read(1)) {
     metaBits = br.read(3) + 2;
-    meta = decodeImage(br, sub(xs, metaBits), sub(ys, metaBits), false);
-    for (let i = 0; i < meta.length; i++) { meta[i] = (meta[i] >> 8) & 0xffff; if (meta[i] + 1 > groups) groups = meta[i] + 1; }
+    const m = decodeImage(br, sub(xs, metaBits), sub(ys, metaBits), false);
+    meta = m;
+    for (let i = 0; i < m.length; i++) { m[i] = (m[i] >> 8) & 0xffff; if (m[i] + 1 > groups) groups = m[i] + 1; }
   }
   const cacheSize = cacheBits ? 1 << cacheBits : 0, G = [];
   for (let g = 0; g < groups; g++) G.push([readCode(br, 256 + 24 + cacheSize), readCode(br, 256), readCode(br, 256), readCode(br, 256), readCode(br, 40)]);
