@@ -32,9 +32,9 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | Id | Package | State | Branch | Merge commit | Open items |
 |---|---|---|---|---|---|
 | P1.1 | Asset document | merged | `wp/P1.1-asset-document` | `e584070` | undo history in memory only; role part of `id:role` checked only at rebuild; rename also changes equal words in free-text params; refusals do not yet suggest the nearest id; frozen-mesh section untyped |
-| P1.2 | Kernel, exact side | running (taken over by a second agent in the same worktree after an accidental stop) | `wp/P1.2-kernel-exact` | | |
+| P1.2 | Kernel, exact side | merged | `wp/P1.2-kernel-exact` | `c6cc8f6` | pieces indexed by position (a patch that moves one piece past another swaps indices); a name maps to the last operation that reported it; draft one way only and without holes; open for phase 2: slope on a cut, rows of features, plate on a face, circle fit, mirrored cut frames, joining many parts in one call |
 | P1.3 | Kernel, mesh side | merged | `wp/P1.3-kernel-mesh` | `b0982f0` | faceting by the library gives slivers and jagged borders (same as P0.14): the `method` field waits for the drawn-facets route; validity check after every operation dominates the time on large meshes (5.4 s at 186 000 triangles); new cut rims not marked hard; fault marking is coarse; self-intersection check misses exactly coplanar overlaps |
-| P1.4 | Relations | waiting (P1.2) | | | |
+| P1.4 | Relations | running | `wp/P1.4-relations` | | |
 
 ## Conventions set at launch
 
