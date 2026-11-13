@@ -147,3 +147,41 @@ test('X10 item 6: problems caught at store with the real cause: rod pts:[], anch
   assert.deepEqual(s.sheet_views_stored, ['plain_side']);
   assert.throws(() => e.run('model_blueprint', { name: 'kit', sheet: { views: [{ cam: 'side' }] } }), /object keyed by view id/);
 });
+
+test('X10 item 4: text marks read upright and unmirrored for the reader, on every plane and side; angle turns any mark', async () => {
+  const { resolveRead } = await import('../src/model/markread.js');
+  const { markLoops } = await import('../src/model/marks.js');
+  const P3 = { xz: (a, b) => [a, 0, b], xy: (a, b) => [a, b, 0], zy: (a, b) => [0, b, a] };
+  const N3 = { xz: [0, 1, 0], xy: [0, 0, 1], zy: [1, 0, 0] }, FLIP = { xz: 'v', xy: false, zy: 'u' };
+  const cen = (L) => { let s = [0, 0], n = 0; for (const P of L.loops) { let A = 0; for (let i = 0, j = P.length - 1; i < P.length; j = i++) A += P[j][0] * P[i][1] - P[i][0] * P[j][1]; A = Math.abs(A / 2); const c = P.reduce((a, q) => [a[0] + q[0] / P.length, a[1] + q[1] / P.length], [0, 0]); s[0] += c[0] * A; s[1] += c[1] * A; n += A; } return [s[0] / n, s[1] / n]; };
+  const box = (L) => { const u = L.loops.flat().map((q) => q[0]), v = L.loops.flat().map((q) => q[1]); return [(Math.min(...u) + Math.max(...u)) / 2, (Math.min(...v) + Math.max(...v)) / 2]; };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const readers = { xz: [undefined, '+z', '-z', '+x', '-x', [0.3, 1, -0.8], 'back'], xy: [undefined, 'back', '-z', [1, 0.2, 1]], zy: [undefined, 'back', '-x', [1, 1, 0.2]] };
+  for (const pl of Object.keys(P3)) for (const rf of readers[pl]) {
+    const o = P3[pl](0, 0), uw = P3[pl](1, 0).map((x, i) => x - o[i]), vw = P3[pl](0, 1).map((x, i) => x - o[i]), n0 = N3[pl];
+    const frame = { uw, vw, n0, flip0: FLIP[pl] };
+    const mk = (text, align) => { const m = resolveRead({ text, at: [0, 0], h: 0.1, align, ...(rf !== undefined ? { read_from: rf } : {}) }, frame, undefined, 'm'); return markLoops(m, 'm', FLIP[pl]); };
+    const w3 = (p) => P3[pl](p[0], p[1]);
+    const T = mk('T', 'left'), TT = mk('TT', 'left');
+    const R = w3(cen(TT).map((x, i) => x - cen(T)[i])), U = w3(cen(T).map((x, i) => x - box(T)[i]));
+    const d = rf === undefined ? n0 : rf === 'back' ? n0.map((x) => -x) : typeof rf === 'string' ? { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] }[rf] : rf;
+    // a viewer at d reads it unmirrored: reading x up points toward the viewer
+    // (a reader beside a floor or a wall still sees its outward face: the eye is off the sheet on that side)
+    const eye = dot(d, n0) === 0 ? d.map((x, i) => x + 0.5 * n0[i]) : d;
+    assert.ok(dot(cross(R, U), eye) > 0, `${pl} read_from ${JSON.stringify(rf)}: mirrored (R ${R}, U ${U})`);
+    // and upright: the letter tops point away from a reader standing beside the sheet
+    const inPlane = d.map((x, i) => x - dot(d, n0) * n0[i]);
+    if (Math.hypot(...inPlane) > 0.2) assert.ok(dot(U, inPlane) < 0, `${pl} read_from ${JSON.stringify(rf)}: upside down`);
+  }
+  // angle turns a line mark about its centre; a text angle adds to rot
+  const L0 = markLoops({ line: [[0, 0], [1, 0]], w: 0.1 }), L90 = markLoops({ line: [[0, 0], [1, 0]], w: 0.1, angle: 90 });
+  const span = (L, k) => { const a = L.loops.flat().map((q) => q[k]); return Math.max(...a) - Math.min(...a); };
+  assert.ok(Math.abs(span(L90, 1) - span(L0, 0)) < 1e-9 && Math.abs(span(L90, 0) - span(L0, 1)) < 1e-9);
+  const t30 = markLoops({ text: 'AB', at: [0, 0], h: 0.1, angle: 30 }), r30 = markLoops({ text: 'AB', at: [0, 0], h: 0.1, rot: 30 });
+  assert.deepEqual(t30.loops, r30.loops);
+  // big stepped letters in one mark on a cloth, read from the far side, build
+  const e = new Engine({ home: tmp() });
+  const r = e.run('model_create', { name: 'mat', style: 'smooth', unwrap: false, parts: [{ type: 'cloth', size: [1.2, 0.8], plane: 'xz', read_from: '-z', mark_style: 'stepped', mark_cell: 0.01, marks: [{ text: 'DO NOT', at: [0, 0], h: 0.12, weight: 1, color: '#eeeeee' }, { frame: [-0.5, -0.3, 0.5, 0.3], w: 0.02, angle: 12, color: '#eeeeee' }] }] });
+  assert.ok(r.triangles > 0);
+});

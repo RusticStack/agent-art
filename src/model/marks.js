@@ -4,10 +4,12 @@
 // Coordinates are the host's own 2D frame (metres, v up). Output: loops in metres, or decal shapes in a unit box
 // (src/model/bpdecal.js decalRaster: {multi:[loops], color}, each loop covered on its own and max-combined).
 import { glyphCells } from './formdecal.js';
+import { turnLoops } from './markread.js';
 
 const fin = Number.isFinite;
+const centreOf = (loops) => { let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity; for (const P of loops) for (const [u, v] of P) { u0 = Math.min(u0, u); v0 = Math.min(v0, v); u1 = Math.max(u1, u); v1 = Math.max(v1, v); } return [(u0 + u1) / 2, (v0 + v1) / 2]; };
 const isPt = (p) => Array.isArray(p) && p.length >= 2 && fin(Number(p[0])) && fin(Number(p[1]));
-export const MARK_HELP = 'marks:[{pts:[[u,v],..], holes?} | {line:[[u,v],..], w, kind?:"solid"|"dashed"|"chevron", dash?, gap?} | {frame:[u0,v0,u1,v1], w, cut?} | {text, at:[u,v], h (cap height), rot?, font?:"block"|"stencil", align?, weight?}, color?, style?:"stepped", cell?] (metres)';
+export const MARK_HELP = 'marks:[{pts:[[u,v],..], holes?} | {line:[[u,v],..], w, kind?:"solid"|"dashed"|"chevron", dash?, gap?} | {frame:[u0,v0,u1,v1], w, cut?} | {text, at:[u,v], h (cap height), rot?, read_from?:"+z"|"-x"|"back"|[x,y,z] (reader side), font?:"block"|"stencil", align?, weight?}, angle? (deg, any mark), color?, style?:"stepped", cell?] (metres)';
 
 /** Stroke an open polyline into one closed loop of width w (square ends). */
 function stroke(P, w) {
@@ -30,6 +32,12 @@ function along(P, cum, s) {
 /** One mark -> closed loops in metres (a frame is an outer loop and an inner loop: even-odd ring). */
 export function markLoops(m, where = 'mark', flipText = false) {
   if (!m || typeof m !== 'object') throw new Error(`${where} must be an object: ${MARK_HELP}`);
+  // X10 item 4: angle (degrees) turns a shape, line or frame about its own centre (text: added to rot)
+  if (m.text === undefined && fin(m.angle) && m.angle) {
+    const { angle, ...rest } = m, L = markLoops(rest, where, flipText);
+    return { ...L, loops: turnLoops(L.loops, angle, centreOf(L.loops)), ...(L.holes ? { holes: turnLoops(L.holes, angle, centreOf(L.loops)) } : {}) };
+  }
+  if (m._flip !== undefined) flipText = m._flip;   // a text mark resolved for its reader (markread.js)
   if (m.pts !== undefined) {
     if (!Array.isArray(m.pts) || m.pts.length < 3 || !m.pts.every(isPt)) throw new Error(`${where}.pts must be 3+ points [[u,v],..] (metres)`);
     return { loops: [m.pts.map((p) => [+p[0], +p[1]])], holes: (m.holes ?? []).map((h) => h.map((p) => [+p[0], +p[1]])) };
@@ -73,7 +81,7 @@ export function markLoops(m, where = 'mark', flipText = false) {
   }
   if (m.text !== undefined) {
     if (!isPt(m.at) || !(fin(m.h) && m.h > 0)) throw new Error(`${where}: text needs at:[u,v] (its centre, metres) and h (cap height, metres)`);
-    const s = String(m.text).toUpperCase(), n = s.length, cell = m.h / 7, rot = fin(m.rot) ? m.rot : 0;
+    const s = String(m.text).toUpperCase(), n = s.length, cell = m.h / 7, rot = (fin(m.rot) ? m.rot : 0) + (m._flip === undefined && fin(m.angle) ? m.angle : 0);
     if (!n) return { loops: [] };
     const font = m.font ?? 'block';
     if (!['block', 'stencil'].includes(font)) throw new Error(`${where}.font must be "block" or "stencil" (the 5 x 7 cell font)`);
@@ -81,7 +89,7 @@ export function markLoops(m, where = 'mark', flipText = false) {
     const gap = -cell * 0.15 * Math.max(0, Math.min(1, fin(m.weight) ? m.weight : 0));
     const w = (n * 6 - 1) * cell, align = m.align ?? 'center', off = align === 'left' ? 0 : align === 'right' ? -w : -w / 2;
     // flipText: 'u' mirrors the glyphs across their vertical axis, 'v' across their baseline (a face read from its other side)
-    const a = (rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), mu = flipText === 'u' || flipText === true ? -1 : 1, mv = flipText === 'v' ? -1 : 1;
+    const a = (rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), mu = flipText === 'u' || flipText === true || flipText === 'uv' ? -1 : 1, mv = flipText === 'v' || flipText === 'uv' ? -1 : 1;
     const map = (lx, ly) => { const x = lx * mu, y = ly * mv; return [m.at[0] + x * ca - y * sa, m.at[1] + x * sa + y * ca]; };
     const loops = [];
     [...s].forEach((ch, i) => {
