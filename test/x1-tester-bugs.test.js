@@ -276,7 +276,7 @@ test('X1 #15: background (a colour or a gradient with a direction) works with ev
   for (const look of ['hangar', 'studio']) {
     const r = await E.run('model_preview', { name: 'bgbox', renderer: 'three', look, views: [{ yaw: 30, pitch: 20 }], size: 128, background: { from: '#ff0000', to: '#0000ff', dir: 'down' } });
     const im = decodePNG(Buffer.from(r.image)), px = (x, y) => [...im.data.slice((y * im.width + x) * 4, (y * im.width + x) * 4 + 3)];
-    const top = px(Math.floor(im.width / 2), 14), bot = px(Math.floor(im.width / 2), im.height - 30);
+    const top = px(Math.floor(im.width / 2), 14), bot = px(6, im.height - 30);   // X5: beside the box (the centre sample hit the box, whose shadow side was blue only from the old sky-blue fill)
     assert.ok(top[0] > 150 && top[2] < 120 && bot[2] > top[2] + 60, `${look}: top ${top} bottom ${bot}`);
   }
 });

@@ -20,7 +20,9 @@ export const MATERIAL_LIBRARY = {
   // RL1: materials that read through their reflection
   satin_white: { color: '#e4e6e8', metal: 0.05, rough: 0.34, clearcoat: { factor: 0.45, rough: 0.22 }, wear: 0.2, edges: 0.35, cavity: 0.3 },
   dark_anodised: { color: '#24282d', metal: 0.88, rough: 0.3, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
-  gunmetal: { color: '#3e434a', metal: 0.85, rough: 0.32, edges: 0.5, cavity: 0.3 },
+  // INT6: base lifted from #3e434a: with the looks' neutral shadow fill a gunmetal face away from the key read 3.9 / 255
+  // (crushed to black) on a mid-grey card under showroom; #50565e reads 9.7 there and stays dark (card 113)
+  gunmetal: { color: '#50565e', metal: 0.85, rough: 0.32, edges: 0.5, cavity: 0.3 },
   gold_metal: { color: '#c9a24a', metal: 1, rough: 0.27, edges: 0.3, cavity: 0.3 },
   chrome: { color: '#dde2e8', metal: 1, rough: 0.07 },
   matte_polymer: { color: '#34383d', metal: 0, rough: 0.82, sheen: { color: '#5a5f66', rough: 0.6 }, cavity: 0.3 },

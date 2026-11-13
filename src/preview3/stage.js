@@ -6,6 +6,7 @@
 import { resolveSet, resolveLights, resolvePresentation, LOOK_STAGES, SET_KINDS } from './stagepresets.js';
 import { LOOK_NAMES } from './envpresets.js';
 import { textStrokes } from '../model/bpdecal.js';
+import { COOL, tintOf, DIR_PEAK } from './tint.js';
 
 export { SET_KINDS, LOOK_STAGES };
 
@@ -29,9 +30,9 @@ export function withStage(a = {}, def = null) {
   }
   const stage = typeof out.look === 'string' ? LOOK_STAGES[out.look] : null;
   if (stage && out.set === undefined && stage.set) out = { ...out, set: stage.set };
-  if (stage && out.light === undefined && stage.light) out = { ...out, light: stage.light };
+  if (stage && out.light === undefined && stage.light) out = { ...out, light: tintOf(out.env) === 'cool' && COOL[out.look] ? stage.light.map((l) => (COOL[out.look][l.name] ? { ...l, color: COOL[out.look][l.name] } : l)) : stage.light };   // X5: neutral by default, env.tint:"cool" = the old blue
   if (out.set === undefined && out.light === undefined) return out;
-  const set = expandText(resolveSet(out.set)), lights = resolveLights(out.light);
+  const set = expandText(resolveSet(out.set)), lights = resolveLights(out.light).map((l) => (l.kind === 'directional' && l.peak !== false && l.intensity > DIR_PEAK ? { ...l, intensity: DIR_PEAK, capped_from: l.intensity } : l));   // X5: the peak cap for directional lights too
   const next = { ...out };
   if (set) next.set = set; else delete next.set;
   if (lights.length) next.light = lights; else delete next.light;
@@ -90,7 +91,9 @@ export function stageReply(a = {}, info = null, rig = null) {
   if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
   // X3: lights capped so a hot spot does not bloom into a glow blob
   if (rig && rig.ranged && rig.ranged.length) out.light_range = rig.ranged.map((r) => `${r.name}: reaches ${r.range} m (it lights the model and what is next to it; range:m sets it)`).join('; '); // X4
-  if (rig && rig.capped && rig.capped.length) out.light_capped = rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
+  const dirCap = (a.light || []).filter((l) => l.capped_from !== undefined).map((l) => `${l.name}: intensity ${l.capped_from} -> ${l.intensity} (a directional light over ${DIR_PEAK} clips pale glossy faces to white at grazing angles; peak:false keeps ${l.capped_from})`);
+  if (dirCap.length) out.light_capped = dirCap.join('; ');
+  if (rig && rig.capped && rig.capped.length) out.light_capped = (out.light_capped ? `${out.light_capped}; ` : '') + rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;
 }
 

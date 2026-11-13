@@ -18,6 +18,7 @@ import { formSurface, finishSurface, toneOf } from './formsurf.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
+const WELD = 0.002; // X5: a -x point this close (metres) to the mirror of a +x point is its twin (snapped onto the exact mirror)
 
 // ---------- small vector helpers ----------
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -73,12 +74,13 @@ export function formPoints(form, extra = null) {
   if (mirror !== null && mirror !== 'x') throw new Error(`form mirror must be "x" (points with x > 0 get a twin at -x) or left out; got ${JSON.stringify(form.mirror)}`);
   const pts = form.points ?? {};
   if (typeof pts !== 'object' || Array.isArray(pts)) throw new Error('form points must be an object {"<id>": [x, y, z], ..} in metres');
-  const P = new Map();
+  const P = new Map(), notes = [];
   const put = (id, v, where) => {
     if (!ID_RE.test(id)) throw new Error(`${where}: point id ${JSON.stringify(id)} must be 1-64 letters, digits or _ . : -`);
     if (!Array.isArray(v) || v.length !== 3 || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) throw new Error(`${where} "${id}" must be [x, y, z] in metres; got ${JSON.stringify(v)}`);
     const q = v.slice();
     if (mirror && Math.abs(q[0]) < EPS_X) q[0] = 0;
+    else if (mirror && Math.abs(q[0]) < WELD) { notes.push(`point "${id}" x ${q[0]} m snapped onto the mirror plane x = 0 (closer than ${WELD * 1000} mm)`); q[0] = 0; }
     P.set(id, q);
   };
   // FM2: a point may be relative to a named anchor: {from:"<id>", by:[dx,dy,dz]} (chains allowed, no loops)
@@ -95,8 +97,16 @@ export function formPoints(form, extra = null) {
   for (const [id, v] of Object.entries(pts)) put(id, v && typeof v === 'object' && !Array.isArray(v) ? rel(id) : v, 'form points');
   if (extra) for (const [id, v] of extra) put(id, v, 'solved point');
   const twin = new Map();
+  twin.notes = notes;
   if (mirror) makeTwins(P, twin);
+  sameSpot(P, form.points, notes);
   return { P, twin, mirror };
+}
+/** X5: points the author gave that sit on the same spot: named in a note (a face then uses whichever id it names). */
+function sameSpot(P, given, notes) {
+  const by = new Map();
+  for (const id of Object.keys(given || {})) { const p = P.get(id); if (!p) continue; const k = p.map((x) => Math.round(x / MIRROR_TOL)).join(','); const L = by.get(k); if (L) L.push(id); else by.set(k, [id]); }
+  for (const L of by.values()) if (L.length > 1) notes.push(`points ${L.slice(0, 4).map((x) => `"${x}"`).join(' and ')} are at the same place ${JSON.stringify(P.get(L[0]).map((x) => Math.round(x * 1e4) / 1e4))}: faces naming either are not joined to each other; keep one id`);
 }
 /** Twins of every point with x > 0: an existing point at the mirrored position, else a new "<twinId>". */
 function makeTwins(P, twin) {
@@ -109,6 +119,12 @@ function makeTwins(P, twin) {
     if (p[0] < 0) continue;
     const m = [-p[0], p[1], p[2]], hit = at.get(key(m));
     let t = hit;
+    if (t === undefined) {
+      // X5: a hand-typed -x point a little off the exact mirror is the twin (snapped), not a second point beside it
+      let best = null, bd = WELD;
+      for (const [q, Q] of P) { if (Q[0] >= 0 || twin.has(q) || q === id) continue; const d = Math.hypot(Q[0] - m[0], Q[1] - m[1], Q[2] - m[2]); if (d < bd) { bd = d; best = q; } }
+      if (best !== null) { P.set(best, m); at.set(key(m), best); t = best; (twin.notes ??= []).push(`point "${best}" moved ${Math.round(bd * 1e4) / 10} mm onto the exact mirror of "${id}" (welded as its twin)`); }
+    }
     if (t === undefined) {
       t = twinId(id);
       while (P.has(t)) t = `${t}_m`;
@@ -407,11 +423,30 @@ function bevelEdge(m, P, op, where) {
 /** Mirror the polygons and ridges of a mass across x = 0 (twins made on demand); duplicates are dropped. */
 export function mirrorMass(m, P, twin) {
   makeTwins(P, twin);
+  // X5: a twin is looked for among the mass's own points first: another mass with a point at the mirrored spot (copies
+  // that coincide, touching masses) must not lend its point, or the mirrored faces join the wrong mass (non-manifold)
+  const own = new Map(), pk = (p) => `${Math.round(p[0] / MIRROR_TOL)},${Math.round(p[1] / MIRROR_TOL)},${Math.round(p[2] / MIRROR_TOL)}`;
+  for (const p of m.polys) for (const id of p.ids) { const q = P.get(id); if (q && !own.has(pk(q))) own.set(pk(q), id); }
+  // X5: a mass already authored on both sides (every +x point has its own -x partner within 3 % of the mass size) is
+  // not mirrored again: its mirror would lie on its own -x faces (non-manifold, self-crossing)
+  const ownIds = [...new Set(m.polys.flatMap((p) => p.ids))].filter((id) => P.get(id));
+  const pos = ownIds.filter((id) => P.get(id)[0] > 0), neg = ownIds.filter((id) => P.get(id)[0] < 0);
+  if (pos.length && neg.length >= pos.length) {
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const id of ownIds) { const q = P.get(id); lo = lo.map((v, k) => Math.min(v, q[k])); hi = hi.map((v, k) => Math.max(v, q[k])); }
+    const tol = Math.max(WELD, 0.03 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+    let worst = 0;
+    for (const id of pos) { const q = P.get(id); let d = Infinity; for (const n of neg) { const r = P.get(n); d = Math.min(d, Math.hypot(r[0] + q[0], r[1] - q[1], r[2] - q[2])); } worst = Math.max(worst, d); }
+    if (worst <= tol) { if (worst > 1e-6) (twin.notes ??= []).push(`mass "${m.id}" is given on both sides of x = 0 already: not mirrored again (largest left / right mismatch ${Math.round(worst * 1e4) / 10} mm)`); return m; }
+  }
+  const twinOf = (id) => { const q = P.get(id); if (q && q[0] !== 0) { const h = own.get(pk([-q[0], q[1], q[2]])); if (h !== undefined) return h; } return twin.get(id) ?? id; };
   const key = (ids) => [...ids].sort().join('|');
   const seen = new Set(m.polys.map((p) => key(p.ids)));
   const out = [];
   for (const p of m.polys) {
-    const t = p.ids.map((id) => twin.get(id) ?? id);
+    // X5: a face across the plane (points on both sides) is whole already: its mirror would lie on it
+    if (p.ids.some((id) => P.get(id)?.[0] > WELD) && p.ids.some((id) => P.get(id)?.[0] < -WELD)) continue;
+    const t = p.ids.map(twinOf);
     if (t.every((x, i) => x === p.ids[i])) continue;
     const k = key(t);
     if (seen.has(k)) continue;
@@ -421,7 +456,7 @@ export function mirrorMass(m, P, twin) {
   m.polys.push(...out);
   const rk = new Set(m.ridges.map((r) => key(r.ids)));
   for (const r of [...m.ridges]) {
-    const t = r.ids.map((id) => twin.get(id) ?? id), k = key(t);
+    const t = r.ids.map(twinOf), k = key(t);
     if (rk.has(k)) continue;
     rk.add(k); m.ridges.push({ ...r, ids: t, id: `${r.id}_m` });
   }
@@ -676,7 +711,7 @@ export function buildForm(form0, opts = {}) {
   for (const m of masses) if (mirror && m.mirror !== false) mirrorMass(m, P, twin);
   for (const m of masses) {
     if (!m.polys.length) throw new Error(`form mass "${m.id}" has no faces: add faces:[[ids], ..], a loft / fan / strip / grid or a box / prism / wedge / tub`);
-    if (m.facet) m.faceted = facetMass(m, P, m.facet, `form mass "${m.id}"`);
+    if (m.facet) m.faceted = facetMass(m, P, mirror && m.mirror !== false && m.facet.guides ? { ...m.facet, guides: [...m.facet.guides, ...m.facet.guides.map((G) => (Array.isArray(G) ? G.map((id) => twin.get(id) ?? id) : G)).filter((G, i) => Array.isArray(G) && G.some((id, k) => id !== m.facet.guides[i][k]))] } : m.facet, `form mass "${m.id}"`, (polys) => selfIntersections(polys.flatMap((p) => { const Q = p.ids.map((id) => P.get(id)); return triangulatePoly(Q).map((t) => ({ ids: t.map((c) => p.ids[c]), P: t.map((c) => Q[c]), face: p.id })); }), 200));
     let o = orient(m, P);
     if (m.close && o.open.length) { m.capped = closeMass(m, P, edgeMap); o = orient(m, P); }
     let rim = 0;
@@ -688,7 +723,7 @@ export function buildForm(form0, opts = {}) {
     }
     m.topo = o;
   }
-  return { masses, P, twin, mirror };
+  return { masses, P, twin, mirror, ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
 }
 function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
 
@@ -769,7 +804,7 @@ function massDetail(m, built, mesh, d, texOf, k) {
   const P = built.P, vn = vertexNormals(m, P), where = `mass "${m.id}" detail`;
   if (d.shell) {
     const want = new Set((Array.isArray(d.shell) ? d.shell : [d.shell]).flatMap((id) => [id, `${id}_m`]));
-    const sel = m.polys.filter((p) => want.has(p.id));
+    const sel = m.polys.filter((p) => want.has(p.id) || (p.of !== undefined && want.has(p.of)));   // X5: a faceted face by its source id
     if (!sel.length) throw new Error(`${where} shell: none of ${JSON.stringify(d.shell)} is a face of "${m.id}"`);
     const gap = Number(d.gap ?? 0.01), t = Number(d.t ?? 0.02);
     const sn = new Map();
@@ -816,11 +851,20 @@ function massDetail(m, built, mesh, d, texOf, k) {
  */
 function faceDecal(m, built, d, k, where) {
   if (!d || typeof d.face !== 'string') throw new Error(`${where} needs face:"<face id>" (the form reply lists ids)`);
-  const faces = [d.face, ...(d.mirror === false ? [] : [`${d.face}_m`])].map((id) => m.polys.find((p) => p.id === id)).filter(Boolean);
-  if (!faces.length) { const c = closest(d.face, m.polys.map((p) => p.id)); throw new Error(`${where}: no face "${d.face}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
+  const al = /^(.*)\.(\d+)$/.exec(d.face);
+  const twinIds = d.mirror === false ? [] : [`${d.face}_m`, ...(al ? [`${al[1]}_m.${al[2]}`] : [])];
+  const groups = [], seenG = new Set();
+  for (const id of [d.face, ...twinIds]) { const L = polysById(m, id); const key = L.map((p) => p.id).join('|'); if (L.length && !seenG.has(key)) { seenG.add(key); groups.push(L); } }
+  if (!groups.length) { const c = closest(d.face, [...m.polys.map((p) => p.id), ...new Set(m.polys.filter((p) => p.of).map((p) => p.of))]); throw new Error(`${where}: no face "${d.face}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
   const out = [];
-  for (const f of faces) {
-    const Q = f.ids.map((id) => built.P.get(id)), n = unit(newell(Q)), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
+  for (const L of groups) {
+    // X5: a faceted face as a group: the decal is laid on the source face's plane, lifted clear of its highest facet
+    const f = L.length === 1 && !(L[0].of !== undefined && L[0].of === d.face) ? L[0] : { ids: L[0].ofIds ?? L[0].ids };
+    const Q = f.ids.map((id) => built.P.get(id)), c = mul(Q.reduce(add, [0, 0, 0]), 1 / Q.length);
+    let n = unit(newell(Q));
+    if (f !== L[0]) { const g = L.reduce((s, p) => add(s, newell(p.ids.map((id) => built.P.get(id)))), [0, 0, 0]); if (dot(g, n) < 0) n = mul(n, -1); }   // the facets are oriented, the source loop may not be
+    let rise = 0;
+    if (L.length > 1 || L[0].ofIds) for (const p of L) for (const id of p.ids) rise = Math.max(rise, dot(sub(built.P.get(id), c), n));
     const B = decalBasis(n, d.up);
     let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
     for (const q of Q) { const s = sub(q, c), x = dot(s, B.r), y = dot(s, B.u); lo = [Math.min(lo[0], x), Math.min(lo[1], y)]; hi = [Math.max(hi[0], x), Math.max(hi[1], y)]; }
@@ -834,7 +878,7 @@ function faceDecal(m, built, d, k, where) {
     const text = stepped && typeof d.text === 'string' ? [] : typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
     const px = d.px ?? [Math.max(32, Math.min(2048, Math.round(size[0] * 1500))), Math.max(16, Math.min(2048, Math.round(size[1] * 1500)))];
     const q = bpDecal({ size: size.map((x) => x * k), px, shapes: [...(d.shapes ?? []), ...ms], text, screen: d.screen, glow: d.glow, read_from: n, up: B.u });
-    const off = Array.isArray(d.offset) ? d.offset : [0, 0], lift = Number(d.lift ?? 0.0006);
+    const off = Array.isArray(d.offset) ? d.offset : [0, 0], lift = Number(d.lift ?? 0.0006) + rise;
     const at = add(add(add(c, mul(B.r, (hi[0] + lo[0]) / 2 + off[0])), mul(B.u, (hi[1] + lo[1]) / 2 + off[1])), mul(n, lift));
     for (const g of q.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { g.pos[i] += at[0] * k; g.pos[i + 1] += at[1] * k; g.pos[i + 2] += at[2] * k; }
     out.push(q);
@@ -843,6 +887,15 @@ function faceDecal(m, built, d, k, where) {
 }
 const DEFAULT_FORM = { mirror: 'x', points: { nose: [0, 0.1, 0.5], top: [0, 0.25, -0.1], tail_t: [0, 0.2, -0.5], bot: [0, 0, -0.1], tail_b: [0, 0, -0.5], cheek_l: [0.2, 0.12, 0], hip_l: [0.24, 0.12, -0.5] },
   masses: [{ id: 'form', faces: [['nose', 'cheek_l', 'top'], ['top', 'cheek_l', 'hip_l', 'tail_t'], ['nose', 'bot', 'cheek_l'], ['bot', 'tail_b', 'hip_l', 'cheek_l'], ['tail_t', 'hip_l', 'tail_b']], ridges: [['nose', 'cheek_l', 'hip_l']] }] };
+/** X5: the faces an id names: the face itself, every facet of a faceted face ("<face id>"), or one facet ("<face id>.<n>"). */
+export function polysById(m, id) {
+  const one = m.polys.find((p) => p.id === id);
+  if (one) return [one];
+  const L = m.polys.filter((p) => p.of === id);
+  if (L.length) return L;
+  const a = /^(.*)\.(\d+)$/.exec(id);
+  return a ? m.polys.filter((p) => p.of === a[1] && p.k === Number(a[2])) : [];
+}
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
 export function formPart(a, ctx) {
   // with no form (and no blueprint) a small faceted wedge, like build_hull's default
@@ -853,6 +906,8 @@ export function formPart(a, ctx) {
   const built = buildForm(form, { allowEmpty: a.mass === undefined, extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `form.edits[${j}]`)) : null });
   return formMesh(built, a, ctx, only);
 }
+/** X5: the wear each form mass really carries in the last full build (mass id | surface labels -> audit); the form reply reads it. */
+export const WEAR_AUDIT = new Map();
 /** Mesh of a built form (booleans and wires applied); notes carry the short report. */
 export function formMesh(built, a, ctx, only = null) {
   const k = UNITS_PER_METRE, bp = a.blueprint && typeof a.blueprint === 'object' ? a.blueprint : null;
@@ -885,6 +940,7 @@ export function formMesh(built, a, ctx, only = null) {
     const rep = massReport(m, built.P, tris, a.checks !== false && tris.length <= 20000);
     rep.surface = [...s.used.keys()];
     const notes = [...s.used.values()].map((S) => S.note).filter(Boolean);
+    if (s.mesh.wearAudit) { rep.wear_drawn = s.mesh.wearAudit.line; notes.push(...s.mesh.wearAudit.warnings); WEAR_AUDIT.set(`${m.id}|${rep.surface.join('|')}`, s.mesh.wearAudit); }
     if (notes.length) rep.surface_warnings = [...new Set(notes)];
     if (m.faceted) rep.faceted = m.faceted;
     if (m.capped) rep.capped_loops = m.capped;

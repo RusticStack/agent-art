@@ -3,6 +3,8 @@
 //   u = W/2 + ox*W + f*(q.x)/d, v = H/2 - oy*H - f*(q.y)/d, f = H/2/tan(fov/2), d = depth along the view axis.
 // This is the convention of compare's perspective fit and of preview's placed camera, so one camera object
 // fits, renders and solves the same pixels.
+import { plausibility, lowered } from './formcues.js';
+
 const D2R = Math.PI / 180;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -115,10 +117,14 @@ export function fitPairs(pairs, W, H, guess = null, opts = {}) {
   }
   const dist = Math.max(1e-3, -dot(sub(Xc, r.pos), r.zc));
   const dof = 2 * n - (6 + (fFree ? 1 : 0) + (pick.mode === 'free' ? 2 : 0));
-  const confidence = !Number.isFinite(rms) ? 'none' : rms > diag * 0.02 ? 'low' : dof < 2 ? 'low (few spare pairs: add 2+ more marks)' : rms > diag * 0.006 ? 'medium' : 'high';
+  const conf0 = !Number.isFinite(rms) ? 'none' : rms > diag * 0.02 ? 'low' : dof < 2 ? 'low (few spare pairs: add 2+ more marks)' : rms > diag * 0.006 ? 'medium' : 'high';
+  // X5: plausibility (fov 10-90 deg, the camera within 12 x the marked points' size, above the ground): lowers the confidence and says why
+  const lo3 = [0, 1, 2].map((k) => Math.min(...pairs.map((p) => p.world[k]))), hi3 = [0, 1, 2].map((k) => Math.max(...pairs.map((p) => p.world[k])));
+  const plaus = plausibility({ fov: (2 * Math.atan(H / 2 / r.f)) / D2R, dist: Math.hypot(...sub(r.pos, Xc)), extent: Math.hypot(...sub(hi3, lo3)), height: gy === null ? null : r.pos[1] - gy });
+  const confidence = conf0 === 'none' ? conf0 : lowered(conf0, plaus);
   const lookDown = r3(Math.asin(Math.max(-1, Math.min(1, r.zc[1]))) / D2R);
   const offsetMode = pick.mode === 'free' ? (opts.cropped ? 'free (cropped:true)' : 'free (fits clearly better: the image looks cropped or shifted)') : pick.mode === 'centred' ? 'centred (cropped:true frees it)' : 'kept from the starting camera';
-  return { camera: camFrom(r.pos, r.xc, r.yc, r.zc, r.f, r.cx, r.cy, W, H, dist), rms_px: r3(rms), errors_px: errs.map(r3), worst_pairs: worst, confidence, offset_mode: offsetMode, look_down_deg: lookDown, ...(pick.prior ? { from: 'the starting camera (it fit better than the linear solve)' } : {}), ...(rms > diag * 0.02 ? { note: `pairs disagree (rms ${r3(rms)} px): the worst is pair ${order[0][0]}; check its image point and world point` } : {}) };
+  return { camera: camFrom(r.pos, r.xc, r.yc, r.zc, r.f, r.cx, r.cy, W, H, dist), rms_px: r3(rms), errors_px: errs.map(r3), worst_pairs: worst, confidence, offset_mode: offsetMode, look_down_deg: lookDown, ...(pick.prior ? { from: 'the starting camera (it fit better than the linear solve)' } : {}), ...(rms > diag * 0.02 || plaus.length ? { note: [...(rms > diag * 0.02 ? [`pairs disagree (rms ${r3(rms)} px): the worst is pair ${order[0][0]}; check its image point and world point`] : []), ...plaus].join('; ') } : {}) };
 }
 function projectB(b, X) { const q = sub(X, b.pos), d = -dot(q, b.zc); if (d < 1e-6) return null; return [b.cx + (b.f * dot(q, b.xc)) / d, b.cy - (b.f * dot(q, b.yc)) / d]; }
 function dlt(pairs, W, H, Xc) {

@@ -103,7 +103,9 @@ export function measureImage(img) {
  */
 export function lookFromMeasures(ref, cur, base, cam = { yaw: 35, pitch: 20 }, fit = null) {
   const env = {}, notes = [];
-  if (fit && fit.direction) {   // X3: estimateLight (cast shadow and / or facet shading through the fitted camera)
+  // X5: a low-confidence estimate does not move the key: it says so instead
+  if (fit && fit.direction && fit.confidence_level === 'low') { env.sun = { color: ref.highlight.color }; notes.push(`light estimate confidence ${fit.confidence} (low, from ${fit.from}): the key direction is kept, not guessed; set the key by eye (light:[{kind:"directional", azimuth, elevation}]) or add ground:<y m> so the cast shadow is read`); }
+  else if (fit && fit.direction) {   // X3: estimateLight (cast shadow and / or facet shading through the fitted camera)
     const d = fit.direction;
     env.sun = { azimuth: d.azimuth, elevation: d.elevation, color: ref.highlight.color };
     notes.push(`key light from the ${fit.from} seen through the fitted camera (azimuth ${d.azimuth}, elevation ${d.elevation} deg, confidence ${fit.confidence_level} ${fit.confidence})`);
@@ -194,15 +196,25 @@ export async function matchPreview(a, render, loadRef, baseParams, fitLight = nu
   const fit = fitLight ? fitLight(ref) : null;   // INT4: a fitted camera's shading, when the view is one
   const est = lookFromMeasures(refM, curM, baseParams, cam, fit);
   const env = mergeEnv(a.env, est.env);
-  const after = await render({ ...args, env });
-  const A = shot(after);
+  let after = await render({ ...args, env });
+  let A = shot(after);
+  // X5: keep the better of before / after (histogram distance to the reference); a worse suggestion is not applied
+  const dB = lookDifference(ref, B), dA = lookDifference(ref, A);
+  let kept = 'after', settings = env, tried = null;
+  if (dA.histogram > dB.histogram + 1e-4) {
+    const env2 = est.env.exposure !== undefined ? mergeEnv(a.env, { exposure: est.env.exposure }) : null;
+    const r2 = env2 ? await render({ ...args, env: env2 }) : null, A2 = r2 ? shot(r2) : null, d2 = A2 ? lookDifference(ref, A2) : null;
+    tried = d2 ? { exposure_only: d2.histogram } : null;
+    if (d2 && d2.histogram < dB.histogram - 1e-4) { kept = 'after (exposure only)'; settings = env2; after = r2; A = A2; }
+    else { kept = 'before'; settings = a.env ?? {}; after = before; A = B; }
+  }
   return {
     after, ref, before: B, afterImg: A,
     look_match: {
-      settings: env,
-      keep: `preview {name:"${a.name}", ${a.env?.preset ? `env:${JSON.stringify(env)}` : `env:${JSON.stringify(env)}`}} (or store it: update {name:"${a.name}", presentation:{look:"${env.preset ?? 'showroom'}", env:${JSON.stringify(Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'preset')))}}})`,
+      settings, kept, ...(kept !== 'after' ? { suggested: env, kept_note: `the suggested settings scored worse than the starting look (histogram ${dB.histogram} before, ${dA.histogram} with them${tried ? `, ${tried.exposure_only} with only the exposure` : ''}): kept ${kept}` } : {}),
+      keep: `preview {name:"${a.name}", env:${JSON.stringify(settings)}} (or store it: update {name:"${a.name}", presentation:{look:"${settings.preset ?? a.look ?? 'showroom'}", env:${JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'preset')))}}})`,
       reference: { backdrop: refM.backdrop, exposure: refM.exposure, contrast: refM.contrast, light_screen: refM.light_screen, highlight: refM.highlight, bloom: refM.bloom },
-      before: lookDifference(ref, B), after: lookDifference(ref, A),
+      before: dB, after: dA, ...(kept !== 'after' ? { kept_difference: lookDifference(ref, A) } : {}),
       notes: fitLight && !(fit && (fit.direction || fit.azimuth !== undefined)) ? [...est.notes, 'the fitted camera named no clear light (see light_estimate.not_estimated): the image gradients were used'] : est.notes,
       key_from: fit && fit.direction ? `fitted camera ${fit.from}` : fit && fit.azimuth !== undefined ? 'fitted camera shading' : 'image gradients',
       ...(fit && fit.not_estimated ? { light_estimate: lightReply(fit, refM) } : {}),

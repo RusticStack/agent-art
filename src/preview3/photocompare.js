@@ -93,7 +93,7 @@ export function photoCompare(ref, img, mask, refSize = [ref.width, ref.height]) 
     mask_px: n, mask_share: +(n / (W * H)).toFixed(3),
     tone: { mean_diff: +(ds.reduce((s, v) => s + v, 0) / ds.length).toFixed(1), regions: regions.length },
     edges: { precision: +precision.toFixed(3), recall: +recall.toFixed(3), f1: +f1.toFixed(3) },
-    placement: { outline_on_ref_edges: +on.toFixed(3), best_shift_px: [Math.round(best.dx * sx), Math.round(best.dy * sy)], ...(best.dx || best.dy ? { outline_on_ref_edges_shifted: +best.s.toFixed(3) } : {}) },
+    placement: { outline_on_ref_edges: +on.toFixed(3), best_shift_px: [Math.round(best.dx * sx), Math.round(best.dy * sy)], ...(best.dx || best.dy ? { outline_on_ref_edges_shifted: +best.s.toFixed(3) } : {}), search_px: [Math.round(16 * step * sx), Math.round(16 * step * sy)], ...(Math.abs(best.dx) >= 16 * step || Math.abs(best.dy) >= 16 * step ? { at_search_limit: true, note: `the best shift is at the edge of the search (+-${Math.round(16 * step * sx)} px): the model may be off by more; refit the camera rather than trusting this shift` } : {}) },
     worst,
   };
 }

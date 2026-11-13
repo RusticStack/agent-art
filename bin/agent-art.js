@@ -194,7 +194,11 @@ async function main() {
   } else if (cmd === 'tool') {
     const [name, json] = rest;
     if (!name) throw new Error('usage: agent-art tool <art_tool> <json>');
-    const out = flag('out') || path.join(home, 'views', 'view.png'); // never litter the current folder
+    // X5: a relative --out is the caller's (npm / npx run from elsewhere set INIT_CWD); a path inside Agent Art's own folder is refused
+    const out0 = flag('out'), base = process.env.INIT_CWD || process.cwd();
+    const out = out0 ? path.resolve(base, String(out0)) : path.join(home, 'views', 'view.png'); // never litter the current folder
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    if (out0 && !path.isAbsolute(String(out0)) && (out + path.sep).toLowerCase().startsWith(pkgRoot.toLowerCase() + path.sep)) throw new Error(`--out ${out0} would be written inside the Agent Art folder (${out}); pass an absolute path`);
     const runner = await makeRunner();
     const usage = cliUsage();
     const args = parseArgs(json);
