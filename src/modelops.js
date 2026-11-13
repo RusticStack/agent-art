@@ -1249,7 +1249,7 @@ export const MODEL_OPS = {
     return { deleted: a.name, ...kept };
   },
   model_preview(a00, source) {
-    const a0 = fitViews(this, a00); // X2: a view {fit:"<form camera id>"} = that fitted camera, at its image size
+    const a0 = fitViews(this, a00); // X2: a view {fit:"<form camera id>"} = that fitted camera, at its image size (INT5: the wrapper resolves them first, in metres; this catches direct calls)
     if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
     const stored = getModel(this, a0.name);
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
@@ -1381,12 +1381,42 @@ function sheetViews(engine, a) {
   // FM2: views:"turntable" (or "turntable:6") = 8 (n) angles round the model at 20 deg pitch in one contact sheet
   if (a && typeof a.views === 'string' && /^turntable(:\d+)?$/.test(a.views)) {
     const n = Math.max(3, Math.min(12, Number(a.views.split(':')[1] ?? 8)));
-    a = { ...a, views: Array.from({ length: n }, (_, i) => ({ yaw: Math.round((360 * i) / n), pitch: 20, label: `${Math.round((360 * i) / n)} deg` })) };
+    const { view: _v, ...rest } = turntableSize(engine, a);
+    a = { ...rest, views: turntableViews(engine, a, n) };
   }
+  // INT5: {fit:"<id>"} views resolve here, before the smooth unit conversion (a fitted camera is metres, like a typed one)
+  if (a && a.name && (Array.isArray(a.views) || (a.view && typeof a.view === 'object'))) a = fitViews(engine, a);
   if (!a || !Array.isArray(a.views) || !a.views.some((v) => typeof v === 'string' && v.startsWith('sheet:'))) return a;
   const def = models(engine).get(a.name);
   if (!def?.blueprint) throw new Error(`views "sheet:<id>" need a stored blueprint with a sheet: model "${a.name}" has none`);
   return { ...a, views: a.views.map((v) => (typeof v === 'string' && v.startsWith('sheet:') ? sheetCamera(def.blueprint, v.slice(6)) : v)) };
+}
+/**
+ * INT5: the turntable's n views. A camera in view ({fit:"<form camera id>"} or {pos, look, fov, up?}) = that camera
+ * swung round the vertical through its look point (0 deg = the camera itself; its fov, height and image size kept).
+ * A set, look or env with no camera = perspective views at 20 deg pitch (orthographic views show no set). Otherwise
+ * orthographic views at 20 deg pitch. Lengths are the caller's (metres on a smooth model, converted after this).
+ */
+function turntableViews(engine, a, n) {
+  const yaws = Array.from({ length: n }, (_, i) => Math.round((360 * i) / n));
+  const v0 = a.view && typeof a.view === 'object' && !Array.isArray(a.view) ? a.view : null;
+  const cam = v0 && (typeof v0.fit === 'string' || Array.isArray(v0.pos)) ? resolveFit(engine, a.name, v0) : null;
+  if (cam) {
+    if (!Array.isArray(cam.pos) || cam.pos.length !== 3) throw new Error('turntable view: a camera needs pos:[x,y,z] (and look, fov) or fit:"<form camera id>"');
+    const look = (Array.isArray(cam.look) ? cam.look : [0, 0, 0]).map(Number), pos = cam.pos.map(Number);
+    const rot = (p, deg, about) => { const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t), x = p[0] - about[0], z = p[2] - about[2]; return [about[0] + x * c + z * s, p[1], about[2] - x * s + z * c]; };
+    const { fit: _f, image: _i, size: _s, label: _l, ...rest } = cam;
+    return yaws.map((y) => ({ ...rest, pos: rot(pos, y, look).map((x) => +x.toFixed(5)), look, ...(Array.isArray(cam.up) ? { up: rot(cam.up.map(Number), y, [0, 0, 0]).map((x) => +x.toFixed(5)) } : {}), label: `${y} deg` }));
+  }
+  const present = (a.set !== undefined && a.set !== null && a.set !== false) || (a.look !== undefined && a.look !== null) || (a.env !== undefined && a.env !== null);
+  return yaws.map((y) => ({ yaw: y, pitch: 20, ...(present ? { perspective: true, fov: 30 } : {}), label: `${y} deg` }));
+}
+/** INT5: a turntable round a fitted camera keeps the camera's image size (like a single {fit} view). */
+function turntableSize(engine, a) {
+  if (!a || typeof a.views !== 'string' || !/^turntable(:\d+)?$/.test(a.views) || !a.view || typeof a.view.fit !== 'string') return a;
+  if (a.size !== undefined || a.width !== undefined || a.height !== undefined) return a;
+  const c = resolveFit(engine, a.name, a.view);
+  return c.size ? { ...a, size: c.size } : a;
 }
 function smoothArgs(engine, op, a) {
   if (!a || typeof a.name !== 'string') return a;

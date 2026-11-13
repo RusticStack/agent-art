@@ -1,0 +1,69 @@
+// INT5: FM2 (form surface) with X2 (whole-model overlay, fitted cameras): the overlay paints the materials the
+// preview shows, the turntable swings a fitted camera (with a set / look), {fit} views are metres.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Engine } from '../src/engine.js';
+import { encodePNG, decodePNG } from '../src/png.js';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-int5-'));
+const P8 = (x0, y0, z0, x1, y1, z1, p = '') => ({ [`${p}a`]: [x0, y0, z0], [`${p}b`]: [x1, y0, z0], [`${p}c`]: [x1, y1, z0], [`${p}d`]: [x0, y1, z0], [`${p}e`]: [x0, y0, z1], [`${p}f`]: [x1, y0, z1], [`${p}g`]: [x1, y1, z1], [`${p}h`]: [x0, y1, z1] });
+const BOXF = (p = '') => [[`${p}a`, `${p}b`, `${p}c`, `${p}d`], [`${p}e`, `${p}f`, `${p}g`, `${p}h`], [`${p}a`, `${p}b`, `${p}f`, `${p}e`], [`${p}c`, `${p}d`, `${p}h`, `${p}g`], [`${p}a`, `${p}e`, `${p}h`, `${p}d`], [`${p}b`, `${p}c`, `${p}g`, `${p}f`]];
+/** A flat grey reference image (w x h) written to dir. */
+function grey(dir, w = 200, h = 150, v = 90) {
+  const d = new Uint8Array(w * h * 4);
+  for (let i = 0; i < d.length; i += 4) d.set([v, v, v, 255], i);
+  const file = path.join(dir, 'ref.png');
+  fs.writeFileSync(file, encodePNG(w, h, d));
+  return file;
+}
+const CAM = { pos: [0, 0.6, 3], look: [0, 0.2, 0], fov: 30 };
+const centre = (png) => { const im = decodePNG(png), q = (Math.floor(im.height / 2) * im.width + Math.floor(im.width / 2)) * 4; return [im.data[q], im.data[q + 1], im.data[q + 2]]; };
+
+test('INT5 #1: the overlay paints glass see-through and emissive glowing like the preview; materials:false keeps the grey', () => {
+  const dir = tmp(), e = new Engine({ home: dir }), image = grey(dir);
+  const mk = (name, mat) => e.run('model_form', { name, form: { points: P8(-0.3, 0, -0.3, 0.3, 0.4, 0.3), cameras: { ref: { image, ...CAM } }, masses: [{ id: 'b', faces: BOXF(), material: mat }] } });
+  mk('lit', 'lamp');
+  mk('pane', 'glass');
+  mk('worn', { lib: 'painted_metal', color: '#c4782c', edges: 0.6, grime: 0.4 });
+  const ov = (name, extra = {}) => e.run('model_form', { name, overlay: { cam: 'ref', labels: false, wire: false, diff: false, ...extra } });
+  const lit = ov('lit'), litGrey = ov('lit', { materials: false });
+  assert.ok(lit.overlay_drew.emissive_tris > 0, JSON.stringify(lit.overlay_drew));
+  assert.equal(litGrey.overlay_drew.materials, false);
+  const [a, b] = [centre(lit.image), centre(litGrey.image)];
+  assert.ok(a[0] + a[1] + a[2] > b[0] + b[1] + b[2] + 60, `the lamp glows in the overlay (${a} vs grey ${b})`);
+  assert.ok(a[0] > a[2] + 20, `in its own warm colour (${a})`);
+  const pane = ov('pane'), paneGrey = ov('pane', { materials: false });
+  assert.ok(pane.overlay_drew.glass_tris > 0, JSON.stringify(pane.overlay_drew));
+  const [g, h] = [centre(pane.image), centre(paneGrey.image)];
+  const off = (c) => Math.abs(c[0] - 90) + Math.abs(c[1] - 90) + Math.abs(c[2] - 90);
+  assert.ok(off(g) < off(h), `the photo shows through glass (${g}) more than through the grey model (${h})`);
+  assert.ok(g[2] > g[0], `glass is tinted its own blue (${g})`);
+  const worn = centre(ov('worn').image);
+  assert.ok(worn[0] > worn[2] + 15, `a painted form mass shows its paint colour (${worn})`);
+  assert.match(lit.legend, /glass see-through, emissive glowing/);
+});
+
+test('INT5 #1: the turntable swings a fitted camera (its size, set and look kept); a {fit} view is metres like a typed camera', () => {
+  const dir = tmp(), e = new Engine({ home: dir }), image = grey(dir, 160, 100);
+  e.run('model_form', { name: 'tt', form: { points: P8(-0.5, 0, -0.8, 0.5, 0.5, 0.8), cameras: { ref: { image, ...CAM } }, masses: [{ id: 'body', faces: BOXF(), material: 'painted_metal', wear: 0.4 }] } });
+  // {fit:"ref"} = the same pixels as the camera typed in metres at the image size (it was a blank frame on smooth models)
+  const fit = e.run('model_preview', { name: 'tt', view: { fit: 'ref' }, renderer: 'software' });
+  const typed = e.run('model_preview', { name: 'tt', view: CAM, size: [160, 100], renderer: 'software' });
+  assert.ok(Buffer.compare(fit.image, typed.image) === 0, 'a fitted view frames like the typed camera');
+  const im = decodePNG(fit.image);
+  let drawn = 0; for (let i = 0; i < im.data.length; i += 4) if (Math.abs(im.data[i] - im.data[0]) + Math.abs(im.data[i + 2] - im.data[2]) > 30) drawn++;
+  assert.ok(drawn > 500, `the model is in the frame (${drawn} px)`);
+  // the turntable round the fitted camera: 0 deg is the camera itself, the others swing about its look point
+  const tt = e.run('model_preview', { name: 'tt', views: 'turntable:4', view: { fit: 'ref' }, set: 'hangar_floor', look: 'hangar', renderer: 'software' });
+  assert.equal(tt.views.length, 4);
+  assert.deepEqual(tt.views.map((v) => v.view ?? v.label), ['0 deg', '90 deg', '180 deg', '270 deg']);
+  const tt0 = e.run('model_preview', { name: 'tt', views: 'turntable:3', view: CAM, renderer: 'software' });
+  assert.equal(tt0.views.length, 3);
+  // a set / look with no camera: perspective views (an orthographic view shows no set)
+  const ts = e.run('model_preview', { name: 'tt', views: 'turntable:3', set: 'hangar_floor', renderer: 'software' });
+  assert.equal(ts.views.length, 3);
+  assert.ok(ts.image && tt.image && tt0.image);
+});

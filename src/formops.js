@@ -221,31 +221,55 @@ function line(img, A, B, c, dash = 0, a = 1) {
  * ridges (hard solid orange, soft dashed), point ids, and a difference layer (model silhouette + creases vs the
  * photo's edges: white = both, yellow = model only, cyan = photo only). Output at the image's aspect ratio.
  */
-export function overlayImage(img, c, T, built, o = {}) {
+export function overlayImage(img, c, T, built, o = {}, S = null) {
   const W0 = img.width, H0 = img.height, sc = Math.min(1, (o.size ?? 1024) / Math.max(W0, H0));
   const W = Math.max(16, Math.round(W0 * sc)), H = Math.max(16, Math.round(H0 * sc));
   const out = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4) };
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const s = (Math.min(H0 - 1, Math.floor((y + 0.5) / sc)) * W0 + Math.min(W0 - 1, Math.floor((x + 0.5) / sc))) * 4; out.data.set([img.data[s], img.data[s + 1], img.data[s + 2], 255], (y * W + x) * 4); }
   const pr = (X) => { const q = c.project(X); return q ? [q[0] * sc, q[1] * sc, q[2]] : null; };
-  // shaded model: per-triangle Lambert, z-buffered
+  // shaded model: per-triangle Lambert, z-buffered. INT5: with S (meshShade) each pixel takes its material like the
+  // preview: the texture colour (wear included), emissive faces glow unlit, glass is see-through over what is behind it
   const zb = new Float32Array(W * H).fill(Infinity), mask = new Uint8Array(W * H), op = o.opacity ?? 0.5;
   const L = unit([0.4, 0.8, 0.5]);
-  const shade = new Float32Array(W * H);
-  for (let t = 0; t < T.length; t += 9) {
+  const MC = new Float32Array(W * H * 3), WT = new Float32Array(W * H);
+  const raster = (t, fn) => {
     const A = [T[t], T[t + 1], T[t + 2]], B = [T[t + 3], T[t + 4], T[t + 5]], C = [T[t + 6], T[t + 7], T[t + 8]];
-    const p = [pr(A), pr(B), pr(C)]; if (p.some((q) => !q)) continue;
+    const p = [pr(A), pr(B), pr(C)]; if (p.some((q) => !q)) return;
     const n = unit(newell([A, B, C])), lum = 0.35 + 0.65 * Math.abs(dot(n, L));
-    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]); if (Math.abs(d) < 1e-12) continue;
+    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]); if (Math.abs(d) < 1e-12) return;
     const x0 = Math.max(0, Math.floor(Math.min(p[0][0], p[1][0], p[2][0]))), x1 = Math.min(W - 1, Math.ceil(Math.max(p[0][0], p[1][0], p[2][0])));
     const y0 = Math.max(0, Math.floor(Math.min(p[0][1], p[1][1], p[2][1]))), y1 = Math.min(H - 1, Math.ceil(Math.max(p[0][1], p[1][1], p[2][1])));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const px = x + 0.5, py = y + 0.5, w0 = ((p[1][0] - px) * (p[2][1] - py) - (p[2][0] - px) * (p[1][1] - py)) / d, w1 = ((p[2][0] - px) * (p[0][1] - py) - (p[0][0] - px) * (p[2][1] - py)) / d, w2 = 1 - w0 - w1;
       if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
-      const q = y * W + x, z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
-      if (z < zb[q]) { zb[q] = z; mask[q] = 1; shade[q] = lum; }
+      fn(y * W + x, w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2], lum, w0, w1, w2);
     }
+  };
+  const glassTris = [];
+  for (let t = 0; t < T.length; t += 9) {
+    const s = S ? S[t / 9] : null;
+    if (s && s.glass) { glassTris.push(t); continue; }
+    raster(t, (q, z, lum, w0, w1, w2) => {
+      if (!(z < zb[q])) return;
+      zb[q] = z; mask[q] = 1;
+      if (!s) { const v = 225 * lum; MC.set([v, v * 1.02, v * 1.06], q * 3); WT[q] = op; return; }
+      const col = s.sample(w0, w1, w2);
+      if (s.emissive) { const e = s.emissive(w0, w1, w2), g = [0, 1, 2].map((k) => col[k] * 0.5 + e[k]), m = Math.max(255, ...g); MC.set(g.map((x) => (x * 255) / m), q * 3); WT[q] = Math.max(op, 0.85); return; }   // a glow brighter than white keeps its hue
+      MC.set([col[0] * lum, col[1] * lum, col[2] * lum], q * 3); WT[q] = op;
+    });
   }
-  for (let q = 0; q < W * H; q++) if (mask[q]) { const v = 225 * shade[q]; for (let k = 0; k < 3; k++) out.data[q * 4 + k] = out.data[q * 4 + k] * (1 - op) + [v, v * 1.02, v * 1.06][k] * op; }
+  // glass after the opaque faces (nearest first is not needed: one layer reads): tinted over the model behind it (or the photo)
+  for (const t of glassTris) {
+    const s = S[t / 9], a = s.opacity;
+    raster(t, (q, z, lum, w0, w1, w2) => {
+      if (!(z < zb[q])) return;
+      const col = s.sample(w0, w1, w2);
+      for (let k = 0; k < 3; k++) MC[q * 3 + k] = mask[q] && WT[q] ? MC[q * 3 + k] * (1 - a) + col[k] * (0.6 + 0.4 * lum) * a : col[k] * (0.6 + 0.4 * lum);
+      WT[q] = mask[q] && WT[q] ? WT[q] : op * Math.max(0.35, a);
+      mask[q] = 1; zb[q] = z; // the depth stays the nearest surface, so edges and scores are those of the plain overlay
+    });
+  }
+  for (let q = 0; q < W * H; q++) if (mask[q]) for (let k = 0; k < 3; k++) out.data[q * 4 + k] = out.data[q * 4 + k] * (1 - WT[q]) + MC[q * 3 + k] * WT[q];
   const visible = (X) => { const q = pr(X); if (!q) return null; const x = Math.floor(q[0]), y = Math.floor(q[1]); if (x < 0 || y < 0 || x >= W || y >= H) return q; return q[2] <= zb[y * W + x] * 1.002 + 1e-4 ? q : null; };
   let diff = null;
   if (o.diff !== false) {
@@ -301,8 +325,41 @@ export function wholeModelTris(engine, build, name) {
   if (!def || !(def.parts || []).length) return null;
   try {
     const bb = build(engine, def);
-    return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), parts: def.parts.filter((p) => p && !p.hidden).length };
+    return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), S: meshShade(bb.mesh), parts: def.parts.filter((p) => p && !p.hidden).length };
   } catch { return null; }
+}
+/**
+ * INT5: per triangle of a mesh (the order of meshTris3: overlay groups left out) what the overlay paints, like the
+ * preview's material: sample(w0, w1, w2) = the texture colour at that point (wear textures included; a colour key
+ * when the texture has no pixels), emissive(w0, w1, w2) = the glow added unlit, glass + opacity = see-through.
+ */
+export function meshShade(mesh) {
+  const S = [];
+  const hex = (k) => { const m = /#([0-9a-f]{6})/i.exec(String(k ?? '')); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : [190, 194, 202]; };
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    const t = g.tex || {}, data = t.data, Wt = t.width | 0, Ht = t.height | 0, has = data && Wt > 0 && Ht > 0 && data.length >= Wt * Ht * 4;
+    const flat = has ? null : hex(t.key ?? t.name);
+    const spec = t.material || null, tr = Number(t.v2?.transmission?.factor ?? 0) || 0, glass = !!(spec && (spec.glass || (spec.blend && spec.opacity < 1))) || tr > 0;
+    const lin8 = (x) => 255 * Math.pow(Math.max(0, Number(x) || 0), 1 / 2.2); // a linear emissive colour as display sRGB
+    const e2 = t.v2?.emissive, eS = Math.max(0.6, Math.min(1.5, Number(e2?.strength ?? 1) || 1));
+    const at = (idx, w0, w1, w2) => {
+      if (!has || !g.uv || !g.uv.length) return 0;
+      const a = idx[0], b = idx[1], c = idx[2];
+      const u = g.uv[a * 2] * w0 + g.uv[b * 2] * w1 + g.uv[c * 2] * w2, v = g.uv[a * 2 + 1] * w0 + g.uv[b * 2 + 1] * w1 + g.uv[c * 2 + 1] * w2;
+      let x = Math.floor(u * Wt) % Wt, y = Math.floor(v * Ht) % Ht; if (x < 0) x += Wt; if (y < 0) y += Ht;
+      return (y * Wt + x) * 4;
+    };
+    for (let i = 0; i + 2 < g.idx.length; i += 3) {
+      const idx = [g.idx[i], g.idx[i + 1], g.idx[i + 2]];
+      const sample = has ? (w0, w1, w2) => { const p = at(idx, w0, w1, w2); return [data[p], data[p + 1], data[p + 2]]; } : () => flat;
+      let emissive = null;
+      if (t.emissive && t.emissive.length) emissive = (w0, w1, w2) => { const p = at(idx, w0, w1, w2), ea = (t.emissive[p + 3] ?? 255) / 255; return e2?.color ? e2.color.map((x) => Math.min(255, lin8(x) * ea * eS)) : [t.emissive[p] * ea * eS, t.emissive[p + 1] * ea * eS, t.emissive[p + 2] * ea * eS]; };
+      else if (e2?.color) emissive = () => e2.color.map((x) => Math.min(255, lin8(x) * eS));
+      S.push({ sample, emissive, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
+    }
+  }
+  return S;
 }
 
 // ---------- FM2 B: patch by id ----------
@@ -559,12 +616,15 @@ export function formOpsFor(api) {
         // X2: the whole model (blueprint-built parts, hull, rooms, kit and the form) over the reference, scored on all of it
         const whole = wholeModelTris(this, build, a.name);
         const T = whole ? whole.T : meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
-        const o = overlayImage(img, c.cam, T, built, ov);
-        reply.overlay_drew = whole ? { parts: whole.parts, triangles: T.length / 9 } : { parts: 'form masses only', triangles: T.length / 9 };
+        // INT5: materials as the preview shows them (colour and wear textures, glass see-through, emissive glow); materials:false = plain grey
+        const S = ov.materials === false ? null : whole ? whole.S : meshShade(mesh);
+        const o = overlayImage(img, c.cam, T, built, ov, S);
+        const mats = S ? { glass_tris: S.filter((x) => x.glass).length, emissive_tris: S.filter((x) => x.emissive).length } : { materials: false };
+        reply.overlay_drew = whole ? { parts: whole.parts, triangles: T.length / 9, ...mats } : { parts: 'form masses only', triangles: T.length / 9, ...mats };
         const png = encodePNG(o.img.width, o.img.height, o.img.data);
         const file = exportPath(this, modelDefs(this).get(a.name), { path: ov.path ?? `${a.name}.form_overlay.png` }, '.png');
         fs.writeFileSync(file, png);
-        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model; grey = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
+        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
       const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass));
