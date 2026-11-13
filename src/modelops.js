@@ -62,7 +62,9 @@ import { envList } from './preview3/env.js';
 import { withStage, stageSoftwareNote, checkPresentation, presentationUse } from './preview3/stage.js';
 import { normFacetTone, applyFacetTone } from './model/facettone.js';
 import { matchPreview } from './preview3/lookmatch.js';
-import { estimateLight, trisWithGroups } from './preview3/lightest.js';
+import { estimateLight, trisWithGroups, rasterFaces } from './preview3/lightest.js';
+import { photoCompare } from './preview3/photocompare.js';
+import { camOf } from './model/formcam.js';
 import { meshTris3 } from './model/compare2.js';
 import { resolveEnvironment } from './preview3/envpresets.js';
 import { loadImage } from './hud/io.js';
@@ -1581,7 +1583,15 @@ async function matchLook(engine, a0, source) {
   const W = r.before.width, H = r.before.height, refImg = { width: W, height: H, data: resampleRef(r.ref, W, H) };
   const sheet = packImages([{ img: refImg, label: 'reference' }, { img: r.before, label: 'before' }, { img: r.afterImg, label: 'after (matched)' }], { labels: true, checker: false, columns: 3 });
   const { image: _i, views: _v, ...rest } = r.after;
-  return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: r.look_match, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
+  // X3: inside the model's silhouette through the fitted camera, a full-frame photo gets tone / edge / placement scores
+  let photo = null;
+  if (fitted) {
+    const cam = camOf({ ...v0, size: [W, H] }), { id } = rasterFaces(trisWithGroups(build(engine, def).mesh).T, cam, W, H);
+    const mask = new Uint8Array(W * H); for (let k = 0; k < W * H; k++) mask[k] = id[k] >= 0 ? 1 : 0;
+    const after = photoCompare(refImg, r.afterImg, mask, [r.ref.width, r.ref.height]), before = photoCompare(refImg, r.before, mask, [r.ref.width, r.ref.height]);
+    photo = { ...after, before: before.why ? before : { tone_mean_diff: before.tone.mean_diff, edges_f1: before.edges.f1 }, note: 'scores inside the model silhouette (fitted camera); worst boxes are reference image pixels [x0, y0, x1, y1]' };
+  }
+  return { model: def.name, image: encodePNG(sheet.width, sheet.height, sheet.data), ...rest, look_match: { ...r.look_match, ...(photo ? { silhouette: photo } : {}) }, next: `keep the look: ${r.look_match.keep}; edit any field of settings and preview again` };
 }
 const resampleRef = (img, w, h) => { const out = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const sx = Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / w)), sy = Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / h)); out.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4); out[(y * w + x) * 4 + 3] = 255; } return out; };
 

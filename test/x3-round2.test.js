@@ -201,5 +201,43 @@ test('item 1: preview match with a ground plane recovers a rendered key light fr
       else console.log(`az ${az} el ${el}: ${JSON.stringify(le)}`);
     }
     assert.ok(ok >= 4, `${ok} of ${tried.length} within 15 deg`);
+    // item 2 through the real path: the match reply scores inside the silhouette and boxes the worst regions
+    const m = await e.run('model_preview', { name: 'lt', renderer: 'three', look: 'bay', views: [CAM], size: [480, 300], match: path.join(dir, 'ref120.png') });
+    const sil = m.look_match.silhouette;
+    assert.ok(sil && sil.mask_px > 1000 && sil.worst.length && sil.worst[0].box.length === 4 && sil.edges.f1 >= 0, JSON.stringify(sil));
   });
+});
+
+import { photoCompare } from '../src/preview3/photocompare.js';
+test('item 2: compare against a full-frame photo inside the model silhouette: tone, edges, placement, worst boxes on the difference', () => {
+  const W = 200, H = 120, mk = () => ({ width: W, height: H, data: new Uint8ClampedArray(W * H * 4) });
+  const ref = mk(), img = mk(), mask = new Uint8Array(W * H);
+  let s = 7; const rnd = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648), blk = Array.from({ length: 25 * 15 }, rnd);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, obj = x >= 60 && x < 140 && y >= 30 && y < 90;
+    const bg = 150 + Math.round(blk[Math.floor(y / 40) * 25 + Math.floor(x / 40)] * 80) + (x >> 4);   // a photo background filling the frame (blotches, a gradient)
+    const stripe = obj && x < 100 && (x % 16 < 8) ? 50 : 0, v = obj ? 40 + stripe : bg;
+    ref.data.set([v, v, v, 255], i);
+    const dark = obj && x >= 100 && y >= 60;   // the render misses the stripes and is darker in one corner
+    const w = obj ? (dark ? 140 : 40) : 30;
+    img.data.set([w, w, w, 255], i);
+    if (obj) mask[y * W + x] = 1;
+  }
+  const r = photoCompare(ref, img, mask, [400, 240]);
+  assert.equal(r.mask_px, 80 * 60);
+  const b = r.worst[0].box.map((v) => v / 2);   // boxes are in the reference's own pixels (here 2x the analysis size)
+  const ix = Math.max(0, Math.min(b[2], 140) - Math.max(b[0], 100)) * Math.max(0, Math.min(b[3], 90) - Math.max(b[1], 60));
+  assert.ok(ix / ((b[2] - b[0]) * (b[3] - b[1])) > 0.7, `the worst box ${JSON.stringify(r.worst[0])} sits on the darkened corner`);
+  assert.ok(r.edges.recall < 0.8, `missing stripes lower the edge recall: ${JSON.stringify(r.edges)}`);
+  assert.ok(r.placement.outline_on_ref_edges > 0.8, JSON.stringify(r.placement));
+  assert.deepEqual(r.placement.best_shift_px, [0, 0]);
+  // a silhouette drawn off the photo's object scores low; one drawn a few px off names the shift back
+  const m2 = new Uint8Array(W * H); for (let y = 35; y < 95; y++) for (let x = 106; x < 186; x++) m2[y * W + x] = 1;   // drawn 46 px right, 5 px down
+  const r2 = photoCompare(ref, img, m2);
+  assert.ok(r2.placement.outline_on_ref_edges < r.placement.outline_on_ref_edges);
+  assert.ok(r2.placement.outline_on_ref_edges < 0.5, JSON.stringify(r2.placement));
+  const m3 = new Uint8Array(W * H); for (let y = 33; y < 93; y++) for (let x = 66; x < 146; x++) m3[y * W + x] = 1;   // 6 px right, 3 px down
+  const r3 = photoCompare(ref, img, m3);
+  assert.ok(Math.abs(r3.placement.best_shift_px[0] + 6) <= 2 && Math.abs(r3.placement.best_shift_px[1] + 3) <= 2, JSON.stringify(r3.placement));
+  assert.match(photoCompare(ref, img, new Uint8Array(W * H)).why, /nothing to compare/);
 });
