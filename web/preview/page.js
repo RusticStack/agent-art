@@ -21,7 +21,7 @@ import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
 import { createGlowLights } from '@rusticstack/agent-art-three/glow';
-import { applyBroadSoftbox } from '@rusticstack/agent-art-three/broadbox';
+import { applyBroadSoftbox, broadCaps } from '@rusticstack/agent-art-three/broadbox';
 import { glareGuard } from './glare.js';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
@@ -446,7 +446,7 @@ async function renderEnv(job) {
           if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); rigInfo = rig.info(); }
           unwater = addWater(roots, env);
           const bs = Number(/** @type {any} */ (env.params).softbox?.broad ?? 0);
-          broad = bs > 0 ? applyBroadSoftbox(roots, { strength: bs }) : null;
+          broad = bs > 0 ? applyBroadSoftbox(roots, { strength: bs, exposure: Number(env.params.exposure) || 1, ...broadCaps(String(env.params.tone)) }) : null;
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
           lamps?.setLevel(lampLevel(env.params));

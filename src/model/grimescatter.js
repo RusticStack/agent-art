@@ -25,6 +25,13 @@ function vn(x, y, N, c, seed) {
   const u = tx * tx * (3 - 2 * tx), w = ty * ty * (3 - 2 * ty);
   return (h(x0, y0) * (1 - u) + h(x0 + 1, y0) * u) * (1 - w) + (h(x0, y0 + 1) * (1 - u) + h(x0 + 1, y0 + 1) * u) * w;
 }
+/** As vn with its own cell count along y (a stretched pattern that still wraps). */
+function vn2(x, y, N, cx, cy, seed) {
+  const fx = (x * cx) / N, fy = (y * cy) / N, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+  const h = (i, j) => hash3(((i % cx) + cx) % cx, ((j % cy) + cy) % cy, seed);
+  const u = tx * tx * (3 - 2 * tx), w = ty * ty * (3 - 2 * ty);
+  return (h(x0, y0) * (1 - u) + h(x0 + 1, y0) * u) * (1 - w) + (h(x0, y0 + 1) * (1 - u) + h(x0 + 1, y0 + 1) * u) * w;
+}
 /** Tiling fbm with features about `m` metres (tile T metres, N texels), 0..1. */
 function fbmM(x, y, N, T, m, seed, oct = 3) {
   let s = 0, a = 0.55, t = 0;
@@ -109,7 +116,10 @@ export function grimeField2(spec, N, seed, T, level = 1) {
     }
   } else {   // cloud: soft smudges about 0.25 m, stretched downward a little, density varying
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const i = y * N + x, v = clamp01((fbmM(x, y * 0.6, N, T, 0.25, s * 97, 4) - 0.5) * 1.7 + 0.5);   // the X9 cloud's contrast stretch
+      // Y7: stretched downward by fewer cells along y (scaling y broke the wrap: a straight seam across a face)
+      let f = 0, am = 0.55, tot = 0;
+      for (let o = 0; o < 4; o++) { const c = Math.max(1, Math.round((T / 0.25) * 2 ** o)); f += vn2(x, y, N, c, Math.max(1, Math.round(c * 0.6)), s * 97 + o * 101) * am; tot += am; am *= 0.5; }
+      const i = y * N + x, v = clamp01((f / tot - 0.5) * 1.7 + 0.5);   // the X9 cloud's contrast stretch
       out[i] = sstep(0.35, 0.95, v + (D[i] - 0.5) * 0.3 * level);
     }
   }

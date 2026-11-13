@@ -1,6 +1,6 @@
 // buildModel: expand a model definition, build and place every part, booleans, merge, finalize,
 // origin (moved from model3d.js).
-import { applyEdgeHighlight } from './edgehl.js';
+import { applyEdgeHighlight, flagEdgeHighlight } from './edgehl.js';
 import { mergeMaterials } from './matmerge.js';
 import { normDisplace, displaceMesh } from '../displace.js';
 import { mergeMesh } from '../csg.js';
@@ -209,9 +209,10 @@ function buildDef(def0, def, ctx) {
         if (smooth) normalTags(local, p, type);
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
         if (p.paint_zones !== undefined) paintZones(local, p.paint_zones, ctx); // V3: colour by region (form breaks)
-        if (p.edge_highlight !== undefined) applyEdgeHighlight(local, p.edge_highlight, p.color, ctx); // X6: a brighter tone on the bevel faces
+        const ehN = p.edge_highlight !== undefined ? applyEdgeHighlight(local, p.edge_highlight, p.color, ctx, smooth) : 0; // X6: a brighter tone on the bevel faces
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
+        if (ehN && smooth) flagEdgeHighlight(local, ctx); // Y7: the highlight groups carry a material flag
         if (p.trim !== undefined) applyTrim(local, p, ctx);
         if (!ctx.nested) for (const { f } of local.faces) f.pi = i; // owning part (skin weights)
         local.tagFaces({ pid: ids.n++, pty: NON_WALK_TOP.has(type) ? type : undefined, tag: p.ctm_tag ?? p.tag, ov: partOv.length ? partOv : undefined, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow });
@@ -276,8 +277,9 @@ function buildDef(def0, def, ctx) {
       // Y5: detail in the body (pockets, steps, slots, openings, bosses, rib rows, rails), each a region of its own
       if (p.features !== undefined) { const fr = applyFeatures(m, p.features, { tex: (c) => ctx.tex(c), base: one ?? g0?.tex }); m = fr.mesh; r.stats.features = fr.report; Object.assign(r.stats, solidReport(m)); }
       for (const j of mem) for (const [k, g] of placed[j].groups) if (g.overlay) m.add({ groups: new Map([[k, g]]) });
-      if (p.edge_highlight !== undefined) applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx);
+      const ehN = p.edge_highlight !== undefined ? applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx, smooth) : 0;
       if (p.color !== undefined) { applyMaterial(m, p, ctx); applySurface(m, p, ctx); }
+      if (ehN && smooth) flagEdgeHighlight(m, ctx);
       if (p.wear && typeof p.wear === 'object') m = formWear(m, p.wear);
       const node = layout && layout.nodeOf[i] !== null ? layout.nodeOf[i] : undefined;
       for (const { f } of m.faces) { if (!ctx.nested) f.pi = i; if (node !== undefined) f.node = node; else if (layout && layout.nodeOf[mem[0]] !== null) f.node = layout.nodeOf[mem[0]]; }

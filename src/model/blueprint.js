@@ -9,7 +9,7 @@
 import { allPathProblems, blueprintWarnings } from './bpfix.js';
 import { normEdgeHighlight } from './edgehl.js';
 import { normFigure } from './figure.js';
-import { checkGrime } from './grimestyle.js';
+import { checkGrime, applyGrimePreset } from './grimestyle.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
@@ -373,6 +373,7 @@ export function materialFields(role, mats = {}) {
   if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}), a library material (${Object.keys(MATERIAL_LIBRARY).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
   if (typeof m === 'string') return { color: m };
   if (m && typeof m === 'object' && m.satin !== undefined) m = satinFields(m);   // X12: satin 0..1 -> rough + clear coat
+  m = applyGrimePreset(m, `material "${role}":`);   // Y7: grime:{preset} fills edges, cavity, scuffs (clean: all 0)
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
   const v2 = libV2(m);   // RL1: clearcoat / anisotropy / transmission / ior / sheen from a library entry or a role

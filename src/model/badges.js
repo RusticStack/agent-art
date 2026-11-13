@@ -128,8 +128,10 @@ export function expandMark(m, where) {
   const at = isPt(m.at) ? [+m.at[0], +m.at[1]] : [0, 0], rot = ((fin(m.rot) ? m.rot : 0) * Math.PI) / 180, ca = Math.cos(rot), sa = Math.sin(rot);
   const T = ([u, v]) => [at[0] + u * ca - v * sa, at[1] + u * sa + v * ca];
   if (m.barcode !== undefined) {
-    const B = m.box;
-    if (!Array.isArray(B) || B.length !== 4 || !B.every((x) => fin(Number(x))) || !(B[2] > B[0] && B[3] > B[1])) throw new Error(`${where}: a barcode needs box:[u0, v0, u1, v1] (metres)`);
+    // Y7: a box given with its corners the other way round (u0 > u1 or v0 > v1) is the same box
+    const B0 = m.box, okB = Array.isArray(B0) && B0.length === 4 && B0.every((x) => fin(Number(x)));
+    const B = okB ? [Math.min(+B0[0], +B0[2]), Math.min(+B0[1], +B0[3]), Math.max(+B0[0], +B0[2]), Math.max(+B0[1], +B0[3])] : null;
+    if (!B || !(B[2] > B[0] && B[3] > B[1])) throw new Error(`${where}: a barcode needs box:[u0, v0, u1, v1] (metres, two opposite corners; it has no width or height now)`);
     const o = typeof m.barcode === 'object' && m.barcode ? m.barcode : { seed: m.barcode };
     const n = Math.max(4, Math.min(60, Math.round(fin(o.bars) ? o.bars : 18)));
     return [{ loops: barcodeBars(fin(Number(o.seed)) ? Number(o.seed) : 1, n).map(([a, b]) => { const u0 = B[0] + a * (B[2] - B[0]), u1 = B[0] + b * (B[2] - B[0]); return [[u0, B[1]], [u1, B[1]], [u1, B[3]], [u0, B[3]]]; }), color: m.color, ...keep }];
