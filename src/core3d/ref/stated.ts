@@ -30,6 +30,8 @@ export type SideSpec = {
   search?: number;
   /** Edge number chosen by the agent (1 is the innermost found), overrides `pref`. */
   edge?: number;
+  /** false: no snapping, the side stays where stated (a box round lettering, a mask border). */
+  snap?: boolean;
 };
 
 /** Corner radius: 0 sharp, a number in px, or "fit". */
@@ -46,6 +48,8 @@ export type Stated = {
   pref: Pref;
   step: Step;
   search: number;
+  /** false: no side snaps unless the side itself says snap: true. */
+  snap?: boolean;
 };
 
 export type Prim =
@@ -81,6 +85,8 @@ export type SideFit = {
   moved: number;
   points: Pt[];
   why?: string;
+  /** Kept where stated on purpose (snap off), not for want of an edge. */
+  kept?: boolean;
 };
 
 export type CornerFit = { at: Pt; radius: number; fitted: boolean };
@@ -856,6 +862,21 @@ export function fitStated(
     );
     const st = sideStations(s, o, margin);
     const stated = statedPrim(s);
+    if (s.snap === false || (S.snap === false && s.snap !== true))
+      return {
+        kind: s.through ? "arc" : "line",
+        seen: false,
+        prim: stated,
+        groups: [],
+        took: 0,
+        seenFrac: 0,
+        median: 0,
+        worst: 0,
+        moved: 0,
+        points: [],
+        why: "kept where stated (snap off)",
+        kept: true,
+      };
     return fitStations(
       G,
       st,
