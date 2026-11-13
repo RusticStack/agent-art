@@ -95,9 +95,10 @@ export function decalRaster(W, H, shapes = [], text = []) {
   // FM2: glyph stamps ({icon:"warning"|"arrow"|"chevrons"|"kills"|"barcode", box, color, n?, seed?}) among the shapes
   shapes = shapes.flatMap((s) => (s && s.icon !== undefined ? iconShapes(s) : [s]));
   for (const s of shapes) {
-    const loops = [s.pts, ...(s.holes ?? [])].map((P) => P.map(px));
     const cov = new Float32Array(W * H);
-    coverLoops(cov, W, H, loops);
+    // X4: multi:[loops] = regions covered one by one and max-combined (stepped marks, letter cell runs that touch)
+    if (Array.isArray(s.multi)) for (const L of s.multi) coverLoops(cov, W, H, [L.map(px)]);
+    else coverLoops(cov, W, H, [s.pts, ...(s.holes ?? [])].map((P) => P.map(px)));
     if (s.pattern === 'hazard') {
       const c1 = hexRGB(s.color), c2 = hexRGB(s.color2 ?? '#16181c'), per = Math.max(2, (s.stripe ?? 0.25) * Math.min(W, H) * 2);
       const cA = new Float32Array(W * H), cB = new Float32Array(W * H);

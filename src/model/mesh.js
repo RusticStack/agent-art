@@ -131,6 +131,18 @@ export class Mesh {
   }
 }
 
+/** X4: bounds of the faces not tagged ground (f.gnd: a cloth / mat under the object); null when no face is ground or all are. */
+export function groundlessBounds(mesh) {
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  let ground = 0, rest = 0;
+  for (const g of mesh.groups.values()) if (g.faces) for (const f of g.faces) {
+    if (f.gnd) { ground++; continue; }
+    rest++;
+    for (let q = f.v; q < f.v + f.vc; q++) for (let k = 0; k < 3; k++) { const v = g.pos[q * 3 + k]; if (v < min[k]) min[k] = v; if (v > max[k]) max[k] = v; }
+  }
+  return ground && rest && min[0] !== Infinity ? { min, max } : null;
+}
+
 /** Merge identical vertices of a group into compact typed arrays. */
 export function weld(g) {
   const map = new Map(), pos = [], nrm = [], uv = [], uv0 = [], alpha = [], remap = new Uint32Array(g.pos.length / 3);

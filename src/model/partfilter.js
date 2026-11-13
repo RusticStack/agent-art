@@ -161,7 +161,7 @@ export function groundParts(def, keys = null) {
     (def.parts ?? []).forEach((p, i) => {
       if (!p || p.hidden) return;
       const path = typeof p.id === 'string' && BP.test(p.id) ? paths.get(bare(p.id)) : null;
-      if (p.ground === true || (path && path.ground === true && !p.boolean)) { parts.add(i); names.push(bare(p.id) ?? p.name ?? String(i)); }
+      if (p.ground === true || (path && (path.ground === true || (path.cloth && path.ground !== false)) && !p.boolean)) { parts.add(i); names.push(bare(p.id) ?? p.name ?? String(i)); }
     });
     for (const m of formMasses(def)) if (m.ground === true && !m.hidden) { masses.add(lower(String(m.id))); names.push(String(m.id)); }
   }

@@ -84,7 +84,7 @@ export function resolvePresentation(input: unknown): {
 /**
  * @typedef {object} LightParams One extra light of a light rig.
  * @property {string} name
- * @property {'directional' | 'point' | 'spot'} kind
+ * @property {'directional' | 'point' | 'spot' | 'pool'} kind
  * @property {number} azimuth Direction toward a directional light (deg).
  * @property {number} elevation
  * @property {number[] | null} at Position of a point / spot light, metres in model space.
@@ -264,7 +264,7 @@ export type SetParams = {
  */
 export type LightParams = {
     name: string;
-    kind: "directional" | "point" | "spot";
+    kind: "directional" | "point" | "spot" | "pool";
     /**
      * Direction toward a directional light (deg).
      */

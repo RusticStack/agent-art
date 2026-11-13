@@ -3,6 +3,7 @@
 import { BLUEPRINT_OPS, modelTris } from './blueprintops.js';
 import { aimLights } from './preview3/aimlight.js';
 import { receiverPlane } from './preview3/lightground.js';
+import { groundlessBounds } from './model/mesh.js';
 import { sheetCamera } from './model/dsheet.js';
 import { formOpsFor, loadImage as loadPhoto, resolveFit } from './formops.js';
 import { previewViewOpts } from './preview3/options.js';
@@ -386,7 +387,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   def = expandDef(def);
   const { mesh, parts, origin } = built;
   // X1: haze and light-shaft cards (additive fx) do not count toward the reported size; size_with_fx_m keeps it
-  const bAll = mesh.bounds(), bSolid = solidBounds(mesh, def), b = bSolid ?? bAll, scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
+  const bAll = mesh.bounds(), bSolid = solidBounds(mesh, def), b = bSolid ?? bAll, gbm = groundlessBounds(mesh), scale = Number(def.scale ?? 32), grid = Number(def.grid ?? 32);
   const size = b.max.map((v, i) => v - b.min[i]);
   const groups = [...mesh.groups.values()];
   const tris = mesh.triangles;
@@ -423,7 +424,7 @@ function summary(def, built, engine = null, { positions = false } = {}) {
     ...(smooth && wearReport(stored) ? { wear: wearReport(stored) } : {}), // X1: the wear each blueprint material asks for and where it went
     ...(built.baked && (built.baked.ctm_cells || built.baked.overlay_shells) ? { baked: built.baked } : {}),
     // smooth: metres (internal unit fixed at 1/32 m); pixel: px as before
-    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), ...(bSolid ? { size_with_fx_m: bAll.max.map((v, i) => r6(toMetres(def, v - bAll.min[i]))) } : {}), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
+    ...(smooth ? { ...styleReply(def), bounds_m: { min: b.min.map((v) => r6(toMetres(def, v))), max: b.max.map((v) => r6(toMetres(def, v))), size: size.map((v) => r6(toMetres(def, v))) }, size_m: size.map((v) => r6(toMetres(def, v))), ...(gbm ? { bounds_without_ground_m: { min: gbm.min.map((v) => r6(toMetres(def, v))), max: gbm.max.map((v) => r6(toMetres(def, v))) } } : {}), ...(bSolid ? { size_with_fx_m: bAll.max.map((v, i) => r6(toMetres(def, v - bAll.min[i]))) } : {}), size_cells: size.map((v) => r4(v / grid)), grid_m: r6(toMetres(def, grid)), budget: { class: cb.class, triangles: cb.budget, verdict: plantTris && tris === plantTris ? PLANT_VERDICT : plantTris ? `${cb.verdict}; plant parts (${plantTris} triangles) not counted: their budgets are in parts[i].plant` : cb.verdict } }
       : { bounds_px: { min: b.min.map(r4), max: b.max.map(r4), size: size.map(r4) }, size_units: size.map((v) => r4(v / scale)), size_cells: size.map((v) => r4(v / grid)), px_per_unit: scale, grid, style: 'pixel' }),
     ...(built.normals ? { normals: built.normals } : {}), // P1.1 normal pass (smooth)
     ...(built.bevels ? { bevels: built.bevels } : {}), // P1.2: triangles added by bevels, share of the class budget

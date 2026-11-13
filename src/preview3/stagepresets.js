@@ -32,7 +32,7 @@
 /**
  * @typedef {object} LightParams One extra light of a light rig.
  * @property {string} name
- * @property {'directional' | 'point' | 'spot'} kind
+ * @property {'directional' | 'point' | 'spot' | 'pool'} kind
  * @property {number} azimuth Direction toward a directional light (deg).
  * @property {number} elevation
  * @property {number[] | null} at Position of a point / spot light, metres in model space.
@@ -60,7 +60,7 @@ const MARK_FIELDS = ['kind', 'from', 'to', 'at', 'size', 'r', 'w', 'color', 'col
 const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text'];
 const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures'];
 const WALL_SIDES = ['back', 'left', 'right', 'front'];
-const LIGHT_KINDS = ['directional', 'point', 'spot'];
+const LIGHT_KINDS = ['directional', 'point', 'spot', 'pool'];
 const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak'];
 export const MAX_LIGHTS = 8;
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -190,8 +190,10 @@ export function resolveLights(input) {
     if (kind !== 'directional' && !at) throw new Error(`${w}: a ${kind} light needs at:[x,y,z] (metres, model space)`);
     return {
       name, kind, azimuth: +az.toFixed(3), elevation: +el.toFixed(3), at, aim: o.aim === undefined || o.aim === null ? null : vec(`${w}.aim`, o.aim, 3),
-      color: o.color === undefined ? '#ffffff' : hex(`${w}.color`, o.color),
-      intensity: o.intensity === undefined ? (kind === 'directional' ? 1.5 : 40) : num(`${w}.intensity`, o.intensity, 0, 10000),
+      // X4: pool = a warm local fill for a cavity (cockpit, pit): no inverse-square falloff (decay 0) inside its range, so it
+      // fills without a hot spot on the nearest wall; range 0 = fitted to the cavity (3 x the nearest surface)
+      color: o.color === undefined ? (kind === 'pool' ? '#ffb070' : '#ffffff') : hex(`${w}.color`, o.color),
+      intensity: o.intensity === undefined ? (kind === 'directional' ? 1.5 : kind === 'pool' ? 1.5 : 40) : num(`${w}.intensity`, o.intensity, 0, 10000),
       range: o.range === undefined ? 0 : num(`${w}.range (m)`, o.range, 0, 10000),
       cone: o.cone === undefined ? 40 : num(`${w}.cone (deg)`, o.cone, 1, 179),
       shadow: o.shadow === undefined ? false : !!o.shadow,

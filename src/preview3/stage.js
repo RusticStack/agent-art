@@ -89,6 +89,7 @@ export function stageReply(a = {}, info = null, rig = null) {
   if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
   if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
   // X3: lights capped so a hot spot does not bloom into a glow blob
+  if (rig && rig.ranged && rig.ranged.length) out.light_range = rig.ranged.map((r) => `${r.name}: reaches ${r.range} m (it lights the model and what is next to it; range:m sets it)`).join('; '); // X4
   if (rig && rig.capped && rig.capped.length) out.light_capped = rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;
 }

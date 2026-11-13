@@ -1,11 +1,12 @@
 // FM1 D: direct edits on a built form (before mirroring), stored in form.edits and replayed on every build.
 import { applyOp } from './form.js';
+import { applyCutChain } from './formdraw.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
 
-export const EDIT_OPS = ['move', 'slide', 'scale', 'split', 'collapse', 'add_ridge', 'flip_edge', 'extrude', 'inset', 'bevel', 'pull', 'shade', 'delete_face', 'add_face', 'add_point'];
+export const EDIT_OPS = ['move', 'slide', 'scale', 'split', 'collapse', 'add_ridge', 'flip_edge', 'extrude', 'inset', 'bevel', 'pull', 'shade', 'delete_face', 'add_face', 'add_point', 'cut_chain'];
 function massOf(masses, e, where) {
   if (e.mass !== undefined) { const m = masses.find((x) => x.id === e.mass); if (!m) throw new Error(`${where}: no mass "${e.mass}" (masses: ${masses.map((x) => x.id).join(', ')})`); return m; }
   const pt = e.pt ?? (Array.isArray(e.edge) ? e.edge[0] : Array.isArray(e.pts) ? e.pts[0] : null);
@@ -28,7 +29,8 @@ export function applyEdit(F, e, where) {
     case 'extrude': applyOp(m, P, { extrude: e.face, d: e.d }, where); return;
     case 'inset': applyOp(m, P, { inset: e.face, w: e.w, d: e.d }, where); return;
     case 'bevel': applyOp(m, P, { bevel: e.edge, w: e.w }, where); return;
-    case 'add_ridge': m.ridges.push({ ids: e.pts.slice(), crease: e.crease ?? 'hard', id: e.id ?? `${m.id}.re${m.ridges.length}` }); return;
+    case 'cut_chain': applyCutChain(F, e, where); return; // X4: a drawn ridge, resolved to 3D points (src/model/formdraw.js)
+    case 'add_ridge': if (!Array.isArray(e.pts) || !e.pts.every((q) => typeof q === 'string')) throw new Error(`${where}: add_ridge pts are point ids; a drawn ridge also needs view or cam (pts:[[u,v],..])`); m.ridges.push({ ids: e.pts.slice(), crease: e.crease ?? 'hard', id: e.id ?? `${m.id}.re${m.ridges.length}` }); return;
     case 'shade': { const sh = e.shade; if (e.face !== undefined) { const p = m.polys.find((x) => x.id === e.face); if (!p) throw new Error(`${where}: no face "${e.face}"`); p.shade = sh; } else m.shade = sh; return; }
     case 'delete_face': { const i = m.polys.findIndex((x) => x.id === e.face); if (i < 0) throw new Error(`${where}: no face "${e.face}"`); m.polys.splice(i, 1); return; }
     case 'add_face': { for (const id of e.pts || []) need(P, id, where); m.polys.push({ ids: e.pts.slice(), id: e.id ?? `${m.id}.fe${m.polys.length}`, mat: e.material ?? m.material, shade: e.shade }); return; }

@@ -227,6 +227,8 @@ const LADDER = { h: 'n', w: 'n' };
 // scene documents (src/scene/expand.js normPlace / normRepeat / repeatFrames / normScatter / normSceneSpec):
 // gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
 // (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
+// X4: a mark (src/model/marks.js): shape points, line width / dashes, frame box, text position and cap height, step cell
+export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n' };
 const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
 // overrides:{<copy name>:{move, at, gap, facing, ..}}: one copy of a repeat edited on its own
 const SCENE_OVERRIDE = { at: 'v', move: 'v', gap: 'n', facing: 'v' };
@@ -254,6 +256,7 @@ export const LENGTHS = {
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
+  cloth: { size: 'v', points: 'vv', facet: 'n', fold: 'n', t: 'n', mark_cell: 'n', mark_lift: 'n', lines: 'clothlines', curl: { h: 'n', w: 'n' }, tone: { from: 'v', to: 'v' }, marks: 'marks' }, // X4 faceted ground sheet (src/model/cloth.js)
   bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
   bp_loft: { rings: 'vv', fit: 'bpfits', points: 'vv', length: 'n' }, // HS1: lofted cross-sections (rings: [u, x0, y0, ..] all lengths)
   bp_shape: { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv', fit: 'bpfits' }, // W3d: shaped volume (stations: [x, insets..] all lengths)
@@ -395,6 +398,7 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
+  cloth: ['plane', 'seed', 'flip_text', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_loft: ['view', 'soft', 'wear'], // HS1: soft = 0 / 1 flags per section point
@@ -683,6 +687,8 @@ function conv(v, kind, k) {
   if (kind === 'hullpaths') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { blend: 'n', sections: 'hullsections' }, k) : x)) : v && typeof v === 'object' ? convFields(v, { blend: 'n', sections: 'hullsections' }, k) : v;
   if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
+  if (kind === 'marks') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, MARK_FIELDS, k) : x)) : v; // X4 markings (src/model/marks.js)
+  if (kind === 'clothlines') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { from: 'v', to: 'v', h: 'n', w: 'n' }, k) : x)) : v;
   if (kind === 'bpquads') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { size: 'nv', at: 'v', relief: { h: 'nv' } }, k) : x)) : v; // W3d: bp_decal atlas quads
   if (kind === 'bpfits') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv' }, k) : x)) : v; // W3d: bp_shape fit
   if (kind === 'platelayers') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', rise: 'n', chamfer: 'chamfer', holes: 'vvv' }, k) : x)) : v;

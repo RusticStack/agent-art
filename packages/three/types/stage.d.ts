@@ -20,7 +20,7 @@ export function createSet(spec: string | Record<string, any> | import("./stagepr
  * @property {Group} group @property {import('three').Light[]} lights
  * @property {import('./stagepresets.js').LightParams[]} params
  * @property {(casters?: import('three').Object3D[]) => void} castFrom Turn shadow casting on for these objects (and cap hot spots).
- * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number }} info
+ * @property {() => { capped: { name: string, from: number, to: number, near: number }[], bulbs: number, ranged: { name: string, range: number }[] }} info
  * @property {() => void} dispose
  */
 /**
@@ -95,6 +95,10 @@ export type LightRig = {
             near: number;
         }[];
         bulbs: number;
+        ranged: {
+            name: string;
+            range: number;
+        }[];
     };
     dispose: () => void;
 };
