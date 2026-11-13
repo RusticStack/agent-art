@@ -89,6 +89,13 @@ export interface StackSpec {
   blocks: BlockSpec[];
 }
 
+export interface UnionSpec {
+  /** Metres: a part that does not touch the rest is extended over a gap up to this and this far into it. */
+  weld?: number;
+  /** Stated welds: `part`'s flat sides facing `into` (within `gap`, default max(weld, by)) reach `by` metres into it. */
+  into?: { part: string; into: string; by: number; gap?: number }[];
+}
+
 /** A refused form: cause, place (names and metres) and what to change. */
 export class FormError extends Error {
   readonly code: string;
@@ -401,6 +408,10 @@ type Build = (sp: Space) => Part;
 
 const plans = new WeakMap<Part, Build>();
 const joinsOf = new WeakMap<Part, string[]>();
+const weldsOf = new WeakMap<Part, string[]>();
+
+/** One line per weld a union made ("cheek extended 0.30 mm into receiver (gap 0.12 mm, face ...)"). */
+export const unionWelds = (p: Part): string[] => weldsOf.get(p) ?? [];
 
 /** One line per result: size in metres, closed, named faces, what it joins to. */
 export function formLine(id: string, p: Part): string {
@@ -416,7 +427,8 @@ export function formLine(id: string, p: Part): string {
   const s = hi.map((v, k) => fmt(Number((v - lo[k]).toFixed(4))));
   const names = new Set(p.names()).size;
   const joins = joinsOf.get(p) ?? [];
-  return `${id}: ${s.join(" x ")} m, ${m.closed && m.solids === 1 ? "closed" : `NOT closed (${m.solids} solids)`}, ${names} named faces${p.unnamedCount ? `, ${p.unnamedCount} unnamed` : ""}${joins.length ? `, joins ${joins.join(", ")}` : ""}`;
+  const welds = weldsOf.get(p) ?? [];
+  return `${id}: ${s.join(" x ")} m, ${m.closed && m.solids === 1 ? "closed" : `NOT closed (${m.solids} solids)`}, ${names} named faces${p.unnamedCount ? `, ${p.unnamedCount} unnamed` : ""}${joins.length ? `, joins ${joins.join(", ")}` : ""}${welds.length ? `; welds: ${welds.join("; ")}` : ""}`;
 }
 
 function finishPart(p: Part, build: Build, joins: string[]): EvalOutput<Part> {
@@ -1219,12 +1231,59 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       'give inputs: ["<part a>", "<part b>", ...]',
     );
   const parts = a.inputs.map((_, k) => inputIn(a, k, sp));
+  const P = a.params as unknown as UnionSpec;
+  const weld = P.weld ?? 0;
+  if (!(weld >= 0 && weld <= 0.01))
+    throw new FormError(
+      "union.weld",
+      `union "${a.op.id}": weld ${fmt(weld)} m is outside 0 to 0.01 m.`,
+      "",
+      "give weld in metres, for example 0.0005",
+    );
+  const welds: string[] = [];
+  const mm = (v: number) => `${(v * 1000).toFixed(2)} mm`;
+  const report = (
+    who: string,
+    r: { face: string; into: string; gap: number; by: number }[],
+  ) => {
+    for (const x of r)
+      welds.push(
+        `${who} extended ${mm(x.by)} into ${x.into.split(":")[0]} (gap ${mm(Math.max(0, x.gap))}, face ${x.face})`,
+      );
+  };
   return guarded(parts, () => {
+    // stated welds first: { part, into, by } extends that part's facing sides into the other
+    for (const w of P.into ?? []) {
+      const i = a.op.inputs.indexOf(w.part);
+      const j = a.op.inputs.indexOf(w.into);
+      if (i < 0 || j < 0 || !(w.by > 0))
+        throw new FormError(
+          "union.into",
+          `union "${a.op.id}": into needs two of its inputs and by above 0.`,
+          `inputs ${JSON.stringify(a.op.inputs)}`,
+          `give into: [{ part: "${a.op.inputs[1] ?? "a"}", into: "${a.op.inputs[0] ?? "b"}", by: 0.0005 }]`,
+        );
+      const r = parts[i].weldInto(
+        parts[j],
+        w.gap ?? Math.max(weld, w.by),
+        w.by,
+        `${a.op.id}_${w.part}`,
+      );
+      if (!r.length)
+        throw new FormError(
+          "union.into",
+          `union "${a.op.id}": "${w.part}" has no flat side facing "${w.into}" within ${fmt(w.gap ?? Math.max(weld, w.by))} m.`,
+          `"${w.part}" spans ${fmtP(parts[i].measure().bounds.min)} to ${fmtP(parts[i].measure().bounds.max)} m`,
+          "give a larger gap, or move the part",
+        );
+      report(w.part, r);
+    }
     const acc = parts[0];
     const pending = parts
       .slice(1)
-      .map((p, k) => ({ p, ref: a.op.inputs[k + 1] }));
+      .map((p, k) => ({ p, ref: a.op.inputs[k + 1], welded: false }));
     // join in any order that keeps one piece: a part may touch only a later one
+    const invalid = new Map<string, string>();
     let progress = true;
     while (pending.length && progress) {
       progress = false;
@@ -1238,11 +1297,29 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
           k--;
           progress = true;
         } catch (e) {
-          if (!(e instanceof KernelError && e.code === "boolean.pieces"))
+          // an invalid result is retried after more parts are joined, then refused by name
+          if (!(
+            e instanceof KernelError &&
+            (e.code === "boolean.pieces" || e.code === "boolean.failed")
+          ))
             throw e;
+          if (e.code === "boolean.failed") invalid.set(c.ref, e.message);
+          else invalid.delete(c.ref);
         }
       }
+      // parts that do not touch: extended over a gap of at most `weld` into what is joined
+      if (!progress && weld > 0)
+        for (const c of pending) {
+          if (c.welded) continue;
+          c.welded = true;
+          const r = c.p.weldInto(acc, weld, weld, `${a.op.id}_${c.ref}`);
+          if (r.length) {
+            report(c.ref, r);
+            progress = true;
+          }
+        }
     }
+    weldsOf.set(acc, welds);
     if (pending.length) {
       const b = acc.measure().bounds;
       const far = pending.map((c) => {
@@ -1250,11 +1327,21 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         return `"${c.ref}" spans ${fmtP(pb.min)} to ${fmtP(pb.max)} m`;
       });
       for (const c of pending) c.p.dispose();
+      const bad = pending.filter((c) => invalid.has(c.ref));
+      if (bad.length)
+        throw new FormError(
+          "union.invalid",
+          `union "${a.op.id}": joining ${bad.map((c) => `"${c.ref}"`).join(", ")} makes an invalid solid.`,
+          `${invalid.get(bad[0]!.ref)}; ${far.join("; ")}`,
+          "move it so its faces do not just touch the others (overlap by at least 0.0001 m), or keep it as a separate part",
+        );
       throw new FormError(
         "union.touch",
         `union "${a.op.id}": ${pending.map((c) => `"${c.ref}"`).join(", ")} ${pending.length > 1 ? "do" : "does"} not touch the rest.`,
         `the joined part spans ${fmtP(b.min)} to ${fmtP(b.max)} m; ${far.join("; ")}`,
-        "move each into contact (overlap by at least 0.0001 m), or keep it as a separate part",
+        weld > 0
+          ? `no flat side of ${pending.map((c) => `"${c.ref}"`).join(", ")} faces the rest within weld ${fmt(weld)} m; move it into contact, give a larger weld, or keep it as a separate part`
+          : "give weld: 0.0005 (metres a gap may be closed), move each into contact (overlap by at least 0.0001 m), or keep it as a separate part",
       );
     }
     return acc;
