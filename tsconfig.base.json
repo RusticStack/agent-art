@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.core3d.json",
+  "compilerOptions": { "noImplicitAny": false, "checkJs": true, "useUnknownInCatchVariables": false },
+  "include": ["src/base/**/*.js"]
+}

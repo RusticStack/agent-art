@@ -125,7 +125,7 @@ export function makeRamp(base, { steps = 5, hueShift = 18, spread = 0.5, saturat
     const nh = t < 0 ? hueToward(h, 245, hueShift * -t) : hueToward(h, 55, hueShift * t);
     // saturation peaks in the mid/dark tones, drops at the bright end
     const ns = s + saturationShift * (t < 0 ? -t * 0.5 : -t);
-    out.push(toHex([...hslToRgb(nh, ns, nl), 255]));
+    out.push(toHex(/** @type {[number, number, number, number]} */ ([...hslToRgb(nh, ns, nl), 255])));
   }
   return out;
 }

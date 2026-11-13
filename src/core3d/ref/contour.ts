@@ -412,7 +412,6 @@ export function usedSides(R: Ribbon): number[] {
 
 /** Find the contours that run along the rough outline, ordered from inside (or left) to outside (or right). */
 export function candidates(R: Ribbon, max = 8): Candidate[] {
-  const ns = R.sides.length;
   const maxes: number[] = [];
   for (const S of R.sides)
     for (let i = 0; i < S.pts.length; i++) {
