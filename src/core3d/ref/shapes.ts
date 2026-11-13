@@ -125,7 +125,12 @@ function cubicRoots(a: number, b: number, c: number, d: number): number[] {
 }
 
 /** Point on an ellipse at parameter t. */
-function onEllipse(c: Pt, ax: [number, number], ang: number, t: number): Pt {
+export function onEllipse(
+  c: Pt,
+  ax: [number, number],
+  ang: number,
+  t: number,
+): Pt {
   const ca = Math.cos(ang);
   const sa = Math.sin(ang);
   const x = ax[0] * Math.cos(t);
@@ -134,7 +139,7 @@ function onEllipse(c: Pt, ax: [number, number], ang: number, t: number): Pt {
 }
 
 /** Distance from p to an ellipse (dense sampling with one refinement). */
-function ellipseDistance(
+export function ellipseDistance(
   c: Pt,
   ax: [number, number],
   ang: number,
