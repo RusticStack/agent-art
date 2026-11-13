@@ -97,6 +97,13 @@ it): "bodies first, parts second" and "Read: refs, then bodies"; and the `bodies
 - After the fix, alone: `y2-refs`, `k2-help`, `tokens`, `llms`, `quality`, `t2-trace`, `x10-replies`, `y5-sculpt`:
   44 tests, 43 pass (D7 as above).
 - `test/style.test.js` (after the last edit of `style.js`): 69 tests, 69 pass.
+- After merging `next/3d` at 601c416 (decals on built faces, trim; one conflict in `src/model/build.js`, both sides
+  kept): 17 files (the five y5 files, `y1-bodies`, `z1-decalwrap`, `z1-trim`, `y2-refs`, `k2-help`, `tokens`, `llms`,
+  `quality`, `w3-blueprint`, `x2-tester-bugs`, `x10-replies`, `style`): 169 tests, 168 pass. The 1: `z1-decalwrap`
+  blueprint decals counted 3 wrapped decals, not 2, because the new both-sides default mirrored the flash. That test
+  now says `sides:"near"` (one token); alone 7 of 7 pass. Open question for the coordinator: keep the default as is
+  (decals mirror with their parts) or leave decals out of the default.
+- Landing page after the merge: 9522 characters.
 - Cap `size <= 47147` unchanged. Tokens limit unchanged.
 - Not run: the full suite, the limits golden, vitest, check:ui, check:build.
 

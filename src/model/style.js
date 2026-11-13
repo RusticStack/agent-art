@@ -263,6 +263,7 @@ export const LENGTHS = {
   body: { chamfer: 'n', fillet: 'n', min_facet: 'n', features: 'bodyfeatures' }, // Y1 joined body (src/model/joinbody.js); Y5 min_facet
   limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections', tip: 'n', min_facet: 'n', collars: 'limbcollars' }, // Y1 (src/model/limb.js); Y5 tip, min_facet, collars
   cloth: { size: 'v', points: 'vv', facet: 'n', fold: 'n', t: 'n', mark_cell: 'n', mark_lift: 'n', lines: 'clothlines', curl: { h: 'n', w: 'n' }, tone: { from: 'v', to: 'v' }, marks: 'marks' }, // X4 faceted ground sheet (src/model/cloth.js)
+  wrap_decal: { size: 'nv', depth: 'n', reach: 'n', lift: 'n' }, // Z1 (L11): a decal laid on the built parts (src/model/decalwrap.js)
   bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
   bp_loft: { rings: 'vv', fit: 'bpfits', points: 'vv', length: 'n' }, // HS1: lofted cross-sections (rings: [u, x0, y0, ..] all lengths)
   bp_shape: { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv', fit: 'bpfits' }, // W3d: shaped volume (stations: [x, insets..] all lengths)
@@ -411,7 +412,8 @@ export const NOT_LENGTH = {
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_loft: ['view', 'soft', 'wear'], // HS1: soft = 0 / 1 flags per section point
-  bp_shape: ['view', 'taper', 'wear'], // W3d: taper = depth scale factors; wear = 0..1 + seed
+  bp_shape: ['view', 'taper', 'wear', 'fit_method'], // W3d: taper = depth scale factors; wear = 0..1 + seed
+  wrap_decal: ['px', 'shapes', 'text', 'glow', 'read_from', 'up', 'screen', 'on', 'wrap', 'angle'], // Z1: directions, part ids, an axis name, degrees; shapes / text in 0..1 of the decal
   bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas', 'read_from', 'up', 'screen'], // FM2: read_from / up = directions, screen = 0..1 graphics; // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
   sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease', 'relax'], // T2: relax = passes; // V3b: blueprint = metres by its own units
