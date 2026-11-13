@@ -10,3 +10,17 @@ Branch `wp/X5-form-surface-camera` from next/3d e07a02d. Tests: `test/x5-*.test.
    flag in `src/model/wearform.js`, hull path unchanged). Reply: `wear_drawn` per mass from the finished mesh
    (`src/model/wearaudit.js`, read by the form reply through `WEAR_AUDIT`), and a warning if a wear texture is ever
    tiled at the wrong size again. Tests: `test/x5-form-surface.test.js` (software render pixel stats; failed before).
+2. defs + use: DONE. Root cause: expandUses moved only def points; a numeric box.at / size, prism dir / shift / depth
+   stayed in world units at the origin. Def boxes now become 8 transformed points + 6 faces (ids kept); prism / tub
+   numbers follow. Mirrored non-manifold copies: twin lookup took another mass's point at the mirrored spot (copies on
+   top of each other); mirrorMass now looks in the mass's own points first. `use_warnings`: coincident copies, copies
+   far outside the form's points.
+3. facet: DONE. (a) facets carry `of` / `k`: "<id>" = all facets, "<id>.<n>" one (polysById); decals on a faceted
+   face lie on its plane lifted over the highest facet; shell detail too. (b) guides, size:[min,max] + fine_near
+   {ridges, points, box, radius}, large, along (+stretch); seed unchanged. (c) facet_tone 0..0.6 (default 0.08; the
+   rl1 test's range line updated). (d) bump: crossing facets' centres eased back (halved, then flat); reported as
+   faceted.bump_eased.
+4. mirror plane: DONE. -x points within 2 mm of a mirror weld (snapped, point_warnings); a mass given on both sides
+   is not mirrored again; a face across the plane is not mirrored; same-spot points named; |x| < 2 mm snapped to 0.
+5. camera from cues: DONE (`src/model/formcues.js`, fit:{from}); plausibility in fitPairs too; silhouette
+   at_search_limit.

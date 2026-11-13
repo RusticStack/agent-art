@@ -233,3 +233,28 @@ test('item 5: the silhouette best-shift search says when its answer sits at the 
   const near = new Uint8Array(W * H); for (let y = 30; y < 90; y++) for (let x = 64; x < 144; x++) near[y * W + x] = 1;
   assert.ok(!photoCompare(ref, img, near).placement.at_search_limit);
 });
+
+// ---- item 6: look match ---------------------------------------------------------------------------------------------
+import { matchPreview, lookFromMeasures, measureImage } from '../src/preview3/lookmatch.js';
+import { encodePNG } from '../src/png.js';
+import { resolveEnvironment } from '../src/preview3/envpresets.js';
+const flatImg = (W, H, f) => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d.set([...f(x, y), 255], (y * W + x) * 4); return { width: W, height: H, data: d }; };
+test('item 6: a low-confidence light estimate keeps the key direction and says so', () => {
+  const ref = measureImage(flatImg(80, 60, (x, y) => [100 + x, 100, 100 - y]));
+  const r = lookFromMeasures(ref, ref, resolveEnvironment('studio'), { yaw: 30, pitch: 20 }, { direction: { azimuth: 310, elevation: 8 }, confidence: 0.06, confidence_level: 'low', from: 'facet shading' });
+  assert.equal(r.env.sun.azimuth, undefined);
+  assert.match(r.notes.join(' '), /confidence 0.06 \(low.*key direction is kept/);
+});
+test('item 6: match keeps the better of before / after and reports both', async () => {
+  const ref = flatImg(80, 60, (x, y) => (x > 20 && x < 60 && y > 15 && y < 45 ? [120, 120, 120] : [40, 40, 44]));
+  const near = flatImg(80, 60, (x, y) => (x > 20 && x < 60 && y > 15 && y < 45 ? [118, 118, 118] : [42, 42, 44]));
+  const far = flatImg(80, 60, () => [230, 230, 230]);
+  const png = (i) => ({ renderer: 'three (test)', image: encodePNG(i.width, i.height, i.data) });
+  const calls = [];
+  const render = async (args) => { calls.push(args.env ?? null); return png(args.env ? far : near); };
+  const r = await matchPreview({ name: 'm', views: [{ yaw: 30, pitch: 20 }], size: [80, 60] }, render, () => ref, resolveEnvironment('studio'));
+  assert.equal(r.look_match.kept, 'before', JSON.stringify(r.look_match).slice(0, 400));
+  assert.ok(r.look_match.after.histogram > r.look_match.before.histogram);
+  assert.match(r.look_match.kept_note, /scored worse than the starting look/);
+  assert.equal(r.afterImg, r.before, 'the image shows the kept look');
+});

@@ -1595,7 +1595,9 @@ provideModelDefs(modelDefs); provideModelBuild((engine, def) => build(engine, de
  * reply carries the settings to keep and both measured differences.
  */
 async function matchLook(engine, a0, source) {
-  const a1 = a0.look === undefined && (a0.env === undefined || a0.env === null) ? { ...a0, look: 'showroom' } : a0;
+  // X5: a stored presentation (look, set, lights) is the starting point; showroom only when the model has none
+  const pres0 = getModel(engine, a0.name)?.presentation;
+  const a1 = a0.look === undefined && (a0.env === undefined || a0.env === null) && !(pres0 && (pres0.look || pres0.env)) ? { ...a0, look: 'showroom' } : a0;
   // INT4: a .jpg / .jpeg reference goes through FM1's decoder (baseline JPEG); PNG paths and canvas names as before
   const ref = typeof a0.match === 'string' && /\.jpe?g$/i.test(a0.match) ? loadPhoto(engine, a0.match) : loadImage(engine, a0.match, 'match');
   const stored = getModel(engine, a1.name);
