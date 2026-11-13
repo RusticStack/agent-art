@@ -44,7 +44,15 @@ import { T1_BUILDERS, T1_DOCS } from '../arch/t1parts.js';
  * Keys the sweep builder (src/sweep.js) reads that no table names: the aliases of r / r_end / sides and the rounding
  * options of a custom profile. Everything else it reads is in PART_DOCS.tube, LENGTHS.sweep or NOT_LENGTH.sweep.
  */
-const SWEEP_READS = new Set(['radius', 'radius_end', 'segments_around', 'smooth_profile', 'corner_radius', 'spline', 'tolerance', 'arc_segments']);
+// X10: edge_highlight is read by the part pipeline (build.js) on any part; on a round rod it finds no bevel faces
+const SWEEP_READS = new Set(['radius', 'radius_end', 'segments_around', 'smooth_profile', 'corner_radius', 'spline', 'tolerance', 'arc_segments', 'edge_highlight']);
+/** X10: the store-time check of a sweep / tube part (the same rule checkedSweep applies at build). -> message or null */
+export function sweepOptionProblem(a) {
+  const docs = { PART_DOCS, PART_COMMON }, what = a.type === 'sweep' ? 'sweep' : 'tube';
+  const known = new Set([...knownOptions(what, docs), ...SWEEP_READS]);
+  const { typo } = splitKeys(a, known, (k) => anyTypeOption(k, docs));
+  return typo.length ? unknownMessage(typo, what) : null;
+}
 /** Sweeps and tubes: a key no part type knows is an error naming the nearest option; one another type uses is a note. */
 function checkedSweep(a, ctx) {
   const docs = { PART_DOCS, PART_COMMON }, what = a.type === 'sweep' ? 'sweep' : 'tube';

@@ -3,6 +3,7 @@
 // grows past its host). Pure functions on the blueprint object.
 import { normPath } from './blueprint.js';
 import { expandStamps } from './stamps.js';
+import { normEdge } from './bpsection.js';
 
 const fin = Number.isFinite;
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -37,6 +38,9 @@ export function autoFixBlueprint(bp0) {
       const set = (k, val) => { if (p[k] !== val) { p = { ...p, [k]: val }; changed = true; } };
       if (p.id !== undefined) set('id', low(p.id, `views.${v} path id`));
       if (p.id_prefix !== undefined) set('id_prefix', low(p.id_prefix, `views.${v} stamp id_prefix`));
+      // X10: a rod or stack takes its ends from rod / stack; an empty pts:[] beside it is dropped (it was read as an
+      // outline of 0 points, and the anchors the rod names were then reported missing)
+      if ((p.rod || p.stack) && Array.isArray(p.pts) && !p.pts.length) { const { pts: _p, ...rest } = p; p = rest; changed = true; fixes.push(`views.${v} "${p.id}": pts:[] dropped (a ${p.rod ? 'rod' : 'stack'} takes its ends from ${p.rod ? 'rod.from / to' : 'stack.from'}, not pts)`); }
       // a revolve sets its own lateral width: x_at alone is its centre
       if (p.revolve && p.x_at !== undefined && p.x_w === undefined && p.x === undefined) { set('x_w', 0.001); fixes.push(`views.${v} "${p.id}": revolve with x_at and no x_w: x_at is the revolve's lateral centre (its radius sets the width)`); }
       // bevel over half the depth: clamp
@@ -115,10 +119,14 @@ export function allPathProblems(bp) {
   const out = [];
   let ex;
   try { ex = expandStamps(bp).bp; } catch (e) { return [e.message]; }
+  // X10: the blueprint's named anchors and edge reach each path here too (with {} a valid anchor was reported missing)
+  let edge;
+  try { edge = normEdge(ex.edge, 'blueprint'); } catch (e) { out.push(e.message); }
+  const defs = { edge, anchors: ex.anchors };
   for (const [v, body] of Object.entries(ex.views ?? {})) {
     const L = listOf(body);
     if (!Array.isArray(L)) continue;
-    L.forEach((p, i) => { try { normPath(p, v, i, new Set([p?.id]), {}); } catch (e) { out.push(e.message); } });
+    L.forEach((p, i) => { try { normPath(p, v, i, new Set([p?.id]), defs); } catch (e) { out.push(e.message); } });
   }
   return out;
 }

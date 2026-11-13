@@ -25,6 +25,7 @@ import { resolveFit } from './formops.js';
 import { filterDef } from './model/partfilter.js';
 import { autoFixBlueprint } from './model/bpfix.js';
 import { widthReview } from './model/bpwidth.js';
+import { dryLayerProblems, noEffectWarnings } from './model/bpdry.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -102,6 +103,12 @@ export const BLUEPRINT_OPS = {
       bp = p.bp;
       a = { ...a, patched: p.changed };
     }
+    // X10: sheet views given as a list: items with an id become the keyed object; others are refused with the right form
+    if (a.sheet && typeof a.sheet === 'object' && Array.isArray(a.sheet.views)) {
+      const L = a.sheet.views;
+      if (!L.every((x) => x && typeof x === 'object' && typeof (x.id ?? x.name) === 'string')) throw new Error(`sheet.views is a list; it is an object keyed by view id: sheet:{views:{side:{cam:"side"}, ref:{cam:{fit:"ref"}, underlay:{..}}}} (a list works when every item has an id)`);
+      a = { ...a, sheet: { ...a.sheet, views: Object.fromEntries(L.map(({ id, name, ...v }) => [id ?? name, v])) } };
+    }
     // X2: sheet:{views:{..}} on the call is stored on the blueprint (as patch put "sheet.views.<id>" would), then drawn
     if (a.sheet && typeof a.sheet === 'object' && a.sheet.views && typeof a.sheet.views === 'object') {
       const base = bp ?? modelDefs(this).get(a.name)?.blueprint;
@@ -164,7 +171,7 @@ export const BLUEPRINT_OPS = {
     }
     if (bp !== undefined) {
       const fx = autoFixBlueprint(bp); bp = fx.bp;   // X6: safe fixes (id case, bevel clamp, revolve x_at), each listed
-      const rep0 = withSheet(withPlan(validate(bp), bp), bp), rep = fx.fixes.length ? { ...rep0, auto_fixed: fx.fixes } : rep0;
+      const rep0 = withDry(withSheet(withPlan(validate(bp), bp), bp), bp), rep = fx.fixes.length ? { ...rep0, auto_fixed: fx.fixes } : rep0;
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
@@ -259,6 +266,12 @@ function sheetFile(engine, a, png) {
   if (!/\.png$/i.test(file)) file += '.png';
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, png);
   return file;
+}
+/** X10 item 6: what build_layers would refuse joins the problems at store; options that do nothing join the warnings. */
+function withDry(rep, bp) {
+  const dry = rep.ok ? dryLayerProblems(bp) : [], ne = noEffectWarnings(bp);
+  if (!dry.length && !ne.length) return rep;
+  return { ...rep, ...(dry.length ? { ok: false, problems: [...(rep.problems ?? []), ...dry] } : {}), ...(ne.length ? { warnings: [...(rep.warnings ?? []), ...ne] } : {}) };
 }
 /** DS1: sheet problems join the validation report. */
 function withSheet(rep, bp) {

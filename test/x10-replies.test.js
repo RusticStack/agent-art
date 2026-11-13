@@ -123,3 +123,27 @@ test('X10 item 3: a stamp instance x span places it; ribs dir hint; unread insta
   assert.match(rep.render_black, /1 view came back near-uniformly black \(iso\)/);
   assert.match(rep.render_black_next, /hide:\["teeth"\]/);
 });
+
+test('X10 item 6: problems caught at store with the real cause: rod pts:[], anchors, edge_highlight on a rod, sheet views as a list', () => {
+  const e = new Engine({ home: tmp() });
+  const body = { id: 'body', pts: [[-0.2, 0], [0.2, 0], [0.2, 0.1], [-0.2, 0.1]], x: [-0.02, 0.02] };
+  const cable = { id: 'hose', pts: [], rod: { from: 'jack_a', to: [0.15, 0.05], r: 0.004, sag: 0.02 }, x_at: 0.03, edge_highlight: 0.5 };
+  const bad = { id: 'sliver', pts: [[0, 0], [0.1, 0]] };
+  const bp = { units: 'm', anchors: { jack_a: [-0.1, 0.05] }, views: { side: { paths: [body, cable, bad] } } };
+  const r = e.run('model_blueprint', { name: 'kit', sheet: false, blueprint: bp });
+  assert.equal(r.stored, false);
+  assert.ok(r.problems.some((p) => /sliver/.test(p)), JSON.stringify(r.problems));
+  assert.ok(!r.problems.some((p) => /anchor/.test(p)), `a valid anchor is not blamed: ${JSON.stringify(r.problems)}`);
+  assert.ok(!r.problems.some((p) => /hose/.test(p)), `pts:[] on a rod is not an outline: ${JSON.stringify(r.problems)}`);
+  // without the bad path it stores; pts:[] is dropped (said), edge_highlight on the rod builds and is named as doing nothing
+  const r2 = e.run('model_blueprint', { name: 'kit', sheet: false, blueprint: { ...bp, views: { side: { paths: [body, cable] } } } });
+  assert.equal(r2.stored, true, JSON.stringify(r2.problems));
+  assert.ok(r2.auto_fixed.some((f) => /hose.*pts:\[\] dropped/.test(f)));
+  assert.ok(r2.warnings.some((w) => /hose.*edge_highlight.*does nothing/.test(w)));
+  const b = e.run('model_build_layers', { name: 'kit' });
+  assert.ok(b.parts >= 2, JSON.stringify(b));
+  // sheet views as a list of {id, ..} work; a list without ids says the right form
+  const s = e.run('model_blueprint', { name: 'kit', sheet: { views: [{ id: 'plain_side', cam: 'side' }] } });
+  assert.deepEqual(s.sheet_views_stored, ['plain_side']);
+  assert.throws(() => e.run('model_blueprint', { name: 'kit', sheet: { views: [{ cam: 'side' }] } }), /object keyed by view id/);
+});
