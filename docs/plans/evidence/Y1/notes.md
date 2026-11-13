@@ -13,6 +13,19 @@ Branch `wp/Y1-joined-bodies` from `next/3d` (e6fa451). Scratch and AGENT_ART_HOM
 | 5 sculpt fixes | not done | | |
 | 6 review toward bodies | done | 1 test | |
 
+## Validation (after `git merge next/3d` at 29678e3, clean merge, `npm run docs:llms` gave no diff)
+
+- One run, 205 tests, 204 pass, 0 fail, 1 skipped (optional three.js loader): `test/y1-bodies.test.js` (13),
+  `quality`, `tokens`, `style`, `k2-help`, `w3-blueprint`, `hs1-depth`, `meshproc`, `x10-replies`, `bevel`,
+  `w3d-volume`, `x2-tester-bugs`, `x7-leftovers`, `x1-tester-bugs`, `int6-merge`. `test/llms.test.js`: 4 of 4.
+- Tool-list cap unchanged: `size <= 47131` (nothing was added to tool descriptions or schemas).
+- 3D help landing page: 9977 of 10000 characters (unchanged by this package).
+- `test/x6-weapon-scene.test.js`: 13 of 15. The two failures (item 1 "preview match reads the key light", item 8
+  "edge_highlight bevel catches a bright rim", both real renders) fail the same way with the `src` of `next/3d`
+  checked out, so they are not from this package. Not fixed here.
+- Not run: the full suite, the limits golden, vitest, `check:ui`, `check:build`, `build:ui` (no preview, runtime or
+  web code changed).
+
 ## What to do next (in this order)
 
 1. Item 4 default: flipping one-sided parts to mirrored by default changes every existing blueprint with x spans; it
