@@ -63,6 +63,7 @@ import { aliasParts } from './model/aliases.js'; // K2: one option vocabulary ac
 import { threePreview, softwareEnvPreview } from './preview3/model.js';
 import { envList } from './preview3/env.js';
 import { withStage, stageSoftwareNote, checkPresentation, presentationUse } from './preview3/stage.js';
+import { withKeyLight } from './preview3/keylight.js';
 import { normFacetTone, applyFacetTone } from './model/facettone.js';
 import { matchPreview } from './preview3/lookmatch.js';
 import { estimateLight, trisWithGroups, rasterFaces } from './preview3/lightest.js';
@@ -1279,7 +1280,7 @@ export const MODEL_OPS = {
     if (a0.match !== undefined && a0.match !== null) return matchLook(this, a0, source);   // RL1 E: the look from a reference image
     const stored = getModel(this, a0.name);
     // RL1: set / light (and the model's stored presentation) first: they need the look name withLook replaces
-    const a1 = withFxPreview(withLook(withStage(a0, stored)));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
+    const a1 = withFxPreview(withKeyLight(withLook(withStage(a0, stored))));   // look:"hangar" = env:{preset:"hangar"} (a presentation look); F1: fx_time, post, facet_sky
     const { def, a, note: shown } = restShown(withFxTime(freshDef(this, stored, source), a1.fx_time), a1);   // X6: hide / only at rest (turntable too)
     const pu = presentationUse(a0, stored), pres = { ...(pu.note ? { presentation: pu.note } : {}), ...(shown ? { shown } : {}) };   // X3: which stored keys were used
     // renderer: "three" = three.js in a headless browser (async, falls back to this software image with a note)
@@ -1670,7 +1671,7 @@ async function matchLook(engine, a0, source) {
   // INT4: a .jpg / .jpeg reference goes through FM1's decoder (baseline JPEG); PNG paths and canvas names as before
   const ref = typeof a0.match === 'string' && /\.jpe?g$/i.test(a0.match) ? loadPhoto(engine, a0.match) : loadImage(engine, a0.match, 'match');
   const stored = getModel(engine, a1.name);
-  const ax = withFxPreview(withLook(withStage({ ...a1, match: undefined }, stored)));
+  const ax = withFxPreview(withKeyLight(withLook(withStage({ ...a1, match: undefined }, stored))));
   const { def, a } = restShown(withFxTime(freshDef(engine, stored, source), ax.fx_time), ax);   // X6: hide / only
   const base = resolveEnvironment(a.env && typeof a.env === 'object' && !Array.isArray(a.env) ? a.env : a.env ?? 'studio');
   // INT4: a placed camera (compare perspective's preview_view, FM1's fitted camera): the key light from the model's shading

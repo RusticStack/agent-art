@@ -27,13 +27,16 @@
  * @property {'neutral' | 'aces' | 'agx' | 'none'} tone Tone mapping.
  * @property {{ strength: number, radius: number, threshold: number }} bloom Glow around bright pixels (needs a PostFX; strength 0 = off).
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
- * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
- *   camera (or the fitted bounds), PCF softness in texels.
+ * @property {{ on: boolean, distance: number, softness: number, strength?: number }} shadow The sun's shadow: on, the reach in m around the
+ *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
+ * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
+ *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
  * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
  *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
  *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
+ *   strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
  */
 /** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 
@@ -137,6 +140,7 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 60, softness: 3 },
     rim: { color: '#e6e8ea', intensity: 2.2, azimuth: 215, elevation: 28 },
     softbox: { color: '#ffffff', intensity: 3.5 },
+    contrast: 2.2,
   },
   hangar: {
     sky: { zenith: '#15181d', horizon: '#343a44', ground: '#1d2025' },
@@ -152,6 +156,7 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 60, softness: 3.5 },
     rim: { color: '#c3c5c8', intensity: 2.6, azimuth: 200, elevation: 20 },
     softbox: { color: '#f4f8ff', intensity: 3.5 },
+    contrast: 2.2,
   },
   dusk: {
     sky: { zenith: '#2a2740', horizon: '#8a6672', ground: '#2c2630' },
@@ -167,6 +172,7 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 60, softness: 3 },
     rim: { color: '#9fb4ff', intensity: 2.4, azimuth: 70, elevation: 22 },
     softbox: { color: '#ffd9c0', intensity: 2.5 },
+    contrast: 2.2,
   },
   // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
   // ACES tone mapping at a lower exposure keeps a white painted hull below clipping. showroom = a weapon or prop on a
@@ -185,6 +191,7 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 60, softness: 4 },
     rim: { color: '#d9dbde', intensity: 2.8, azimuth: 160, elevation: 30 },
     softbox: { color: '#ffffff', intensity: 1.8, panels: 10 },
+    contrast: 2.2,
   },
   bay: {
     sky: { zenith: '#0d0f12', horizon: '#23272d', ground: '#15171a' },
@@ -200,12 +207,35 @@ export const LOOK_PRESETS = {
     shadow: { on: true, distance: 80, softness: 5 },
     rim: { color: '#bbbdc0', intensity: 3.0, azimuth: 205, elevation: 18 },
     softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14 },
+    contrast: 2.2,
   },
 };
 /** The look names, for pickers and error messages. */
 export const LOOK_NAMES = /** @type {readonly LookName[]} */ (Object.keys(LOOK_PRESETS));
-/** Every field an environment has (the shape overrides are checked against). */
-const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS };
+/**
+ * Every field an environment has (the shape overrides are checked against). X9: two optional fields a preset may leave
+ * out: contrast (key : fill, 1 = the preset as authored) and shadow.strength (0..1, how much of the sun the shadow blocks).
+ */
+const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS, contrast: 1, shadow: { ...ENV_PRESETS.noon.shadow, strength: 1 }, softbox: { ...EXTRA_DEFAULTS.softbox, strip: 0 } };
+
+/**
+ * X9: the light balance of `contrast` (key : fill). contrast 1 (or none) = every intensity as authored. Above 1 the fill
+ * (hemisphere ambient, the IBL, the rim) drops and the sun rises so a lit ground keeps about its brightness: lit faces
+ * stay lit, faces turned away and shadows go darker. The softboxes rise as the IBL drops, so glossy bevels keep their
+ * bright reflections. Below 1 the light flattens. -> multipliers {sun, ambient, ibl, rim, softbox} and the estimated
+ * key : fill ratio on a flat lit ground before and after.
+ * @param {Pick<EnvParams, 'sun' | 'ambient' | 'ibl' | 'rim'> & { contrast?: number }} p
+ */
+export function lightBalance(p) {
+  const c = Math.max(0.25, Math.min(8, Number(p.contrast ?? 1) || 1));
+  const rad = Math.PI / 180, K = (p.sun?.intensity ?? 0) * Math.max(0.15, Math.sin(Math.max(0, p.sun?.elevation ?? 45) * rad));
+  const F = (p.ambient?.intensity ?? 0) + (p.ibl ?? 0) * 0.6 + (p.rim?.intensity ?? 0) * Math.max(0, Math.sin((p.rim?.elevation ?? 0) * rad)) * 0.5;
+  const ratio = (/** @type {number} */ k, /** @type {number} */ f) => +(f > 1e-6 ? (k + f) / f : 99).toFixed(2);
+  if (c === 1) return { sun: 1, ambient: 1, ibl: 1, rim: 1, softbox: 1, ratio: ratio(K, F), ratio_before: ratio(K, F) };
+  const s = Math.sqrt(c), f2 = (p.ambient?.intensity ?? 0) / c + (F - (p.ambient?.intensity ?? 0)) / s;
+  const sun = K > 1e-6 ? Math.max(0.4, Math.min(3, 1 + (F - f2) / K)) : 1;
+  return { sun: +sun.toFixed(4), ambient: +(1 / c).toFixed(4), ibl: +(1 / s).toFixed(4), rim: +(1 / s).toFixed(4), softbox: +s.toFixed(4), ratio: ratio(K * sun, f2), ratio_before: ratio(K, F) };
+}
 
 /**
  * Performance tiers: what each costs is measured in the package README ("Environment"). medium is the default and is

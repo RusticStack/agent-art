@@ -17,7 +17,7 @@ import {
 } from 'three';
 import { onContextRestored } from './state.js';
 import { sunVector } from './sun.js';
-import { applyOverrides, envTier, resolveEnvironment } from './envpresets.js';
+import { applyOverrides, envTier, resolveEnvironment, lightBalance } from './envpresets.js';
 
 /** @typedef {import('./envpresets.js').EnvParams} EnvParams */
 /** @typedef {import('./envpresets.js').EnvTier} EnvTier */
@@ -208,11 +208,15 @@ const patched = new WeakMap();
  * @param {EnvParams} p @returns {Mesh[]}
  */
 function softboxes(p) {
-  const k = p.softbox?.intensity ?? 0;
-  if (!(k > 0)) return [];
+  const k = (p.softbox?.intensity ?? 0) * lightBalance(p).softbox;
+  const strip = Math.max(0, /** @type {any} */ (p.softbox)?.strip ?? 0);
+  if (!(k > 0) && !(strip > 0)) return [];
   const base = new Color().set(p.softbox.color);
   // [azimuth offset from the key, elevation, width, height, strength]
-  const layout = [[0, 62, 0.9, 0.55, 1], [-95, 18, 0.16, 0.8, 0.55], [95, 18, 0.16, 0.8, 0.55], [180, 6, 1.1, 0.12, 0.3]];
+  const layout = k > 0 ? [[0, 62, 0.9, 0.55, 1], [-95, 18, 0.16, 0.8, 0.55], [95, 18, 0.16, 0.8, 0.55], [180, 6, 1.1, 0.12, 0.3]] : [];
+  // X9: softbox.strip = long thin bright strips a glossy bevel reflects as a streak: one high across the key side, one
+  // lower on the far side (strength = strip / k so the strip's own value is `strip` x the colour)
+  if (strip > 0) { const kk = k > 0 ? k : 1; layout.push([20, 40, 1.7, 0.05, strip / kk], [200, 22, 1.5, 0.04, (strip * 0.6) / kk]); }
   // RL1: softbox.panels adds that many smaller panels around the dome (golden-angle azimuths, a fixed elevation and
   // strength pattern): flat facets facing different ways then reflect different values. 0 / absent = the four above only.
   const n = Math.max(0, Math.min(24, Math.round(p.softbox?.panels ?? 0)));
@@ -221,7 +225,7 @@ function softboxes(p) {
     layout.push([(i * 137.508) % 360, 8 + 70 * g, 0.12 + 0.3 * h, 0.08 + 0.25 * (1 - h), 0.2 + 0.8 * ((i * 0.5698402910 + 0.17) % 1)]);
   }
   return layout.map(([da, el, w, h, f]) => {
-    const mat = new MeshBasicMaterial({ color: base.clone().multiplyScalar(k * f), side: DoubleSide, toneMapped: false, depthTest: false, depthWrite: false });
+    const mat = new MeshBasicMaterial({ color: base.clone().multiplyScalar((k > 0 ? k : 1) * f), side: DoubleSide, toneMapped: false, depthTest: false, depthWrite: false });
     const mesh = new Mesh(new PlaneGeometry(w, h), mat);
     const v = sunVector(p.sun.azimuth + da, el);
     mesh.position.set(v.x * 0.8, v.y * 0.8, v.z * 0.8);
@@ -310,6 +314,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
   /** @type {import('three').WebGLRenderTarget | null} */ let envRT = null;
   let envDirty = true, dead = false, showSky = true, showSea = true, pmremBuilds = 0;
   /** What the softboxes in the IBL were built from. @type {string | null} */ let softboxSig = null;
+  /** X9: the contrast multipliers of the current params (lightBalance). */ let bal = lightBalance({ ...params, contrast: 1 });
   /** @type {() => void} */ let unsubscribe = () => {};
   /** Materials patched for haze by this environment. @type {Set<import('three').Material>} */
   const hazed = new Set();
@@ -390,20 +395,21 @@ export function createEnvironment(input = 'noon', opts = {}) {
     // lights: the light never goes below MIN_LIGHT_ELEVATION (the disc does)
     sun.color.set(p.sun.color);
     const fade = Math.max(0, Math.min(1, (p.sun.elevation + 4) / 8));   // the light fades in from 4 degrees below the horizon to 4 above
-    sun.intensity = p.sun.intensity * fade * fade * (3 - 2 * fade);
+    bal = lightBalance(p);   // X9: contrast (key : fill); all 1 when contrast is 1 or absent
+    sun.intensity = p.sun.intensity * bal.sun * fade * fade * (3 - 2 * fade);
     fill.color.set(p.ambient.sky);
     fill.groundColor.set(p.ambient.ground);
-    fill.intensity = p.ambient.intensity;
+    fill.intensity = p.ambient.intensity * bal.ambient;
     // rim: a direction only (no shadow), hidden at 0 so the time-of-day presets render exactly as before
     const rv = sunVector(p.rim.azimuth, p.rim.elevation);
     rim.color.set(p.rim.color);
-    rim.intensity = p.rim.intensity;
+    rim.intensity = p.rim.intensity * bal.rim;
     rim.visible = p.rim.intensity > 0;
     rim.position.set(rv.x * 100, rv.y * 100, rv.z * 100);
     rim.target.position.set(0, 0, 0);
     rim.updateMatrixWorld(); rim.target.updateMatrixWorld();
     // the softboxes live in the IBL: a change re-filters it on the next apply()
-    const sb = `${p.softbox.intensity}|${p.softbox.color}|${p.sun.azimuth}|${p.sun.elevation}|${p.softbox.panels ?? 0}`;
+    const sb = `${p.softbox.intensity}|${p.softbox.color}|${p.sun.azimuth}|${p.sun.elevation}|${p.softbox.panels ?? 0}|${bal.softbox}|${/** @type {any} */ (p.softbox).strip ?? 0}`;
     if (sb !== softboxSig) { if (softboxSig !== null) envDirty = true; softboxSig = sb; }
     // haze
     fog.color.set(p.haze.color);
@@ -416,7 +422,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
     nodeHaze.start = p.haze.start; nodeHaze.base = p.haze.height; nodeHaze.falloff = p.haze.falloff; nodeHaze.scatter = hazeUniforms.uAaHazeScatter.value;
     for (const b of blooms) if (b.pass) setBloom(b.pass);
     if (renderer) { renderer.toneMapping = TONE[params.tone] ?? NeutralToneMapping; renderer.toneMappingExposure = params.exposure; }
-    if (scene && envRT && scene.environment === envRT.texture) scene.environmentIntensity = params.ibl;
+    if (scene && envRT && scene.environment === envRT.texture) scene.environmentIntensity = params.ibl * bal.ibl;
     for (const [m, v] of boosted) m.emissiveIntensity = v * params.emissive;
     placeShadow();
   };
@@ -479,6 +485,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
     sun.shadow.normalBias = texel * 1.25;
     sun.shadow.bias = -0.00008;
     sun.shadow.radius = p.shadow.softness;
+    sun.shadow.intensity = Math.max(0, Math.min(1, p.shadow.strength ?? 1));   // X9: shadow.strength
   }
 
   /** The IBL: the same sky (no disc, no clouds) pre-filtered with PMREM on this renderer. */
@@ -580,7 +587,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
       refresh();
       sc.fog = fog;
       const tex = ensureEnvMap();
-      if (tex) { sc.environment = tex; sc.environmentIntensity = params.ibl; }
+      if (tex) { sc.environment = tex; sc.environmentIntensity = params.ibl * bal.ibl; }
       r.toneMapping = TONE[params.tone] ?? NeutralToneMapping;
       r.toneMappingExposure = params.exposure;
       const shadowsBefore = r.shadowMap.enabled;
@@ -597,7 +604,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
       if (camera) { lastCamera = camera; if (!fitBox) placeShadow(); }
       // a live day cycle: the sky lighting is re-filtered when the sky moved past the threshold, at most every iblInterval s
       iblAge += dt;
-      if (scene && renderer && envRT && iblAge >= iblInterval && skyMoved()) { envDirty = true; const tex = ensureEnvMap(); if (tex) { scene.environment = tex; scene.environmentIntensity = params.ibl; } }
+      if (scene && renderer && envRT && iblAge >= iblInterval && skyMoved()) { envDirty = true; const tex = ensureEnvMap(); if (tex) { scene.environment = tex; scene.environmentIntensity = params.ibl * bal.ibl; } }
       for (const b of blooms) if (b.composer !== b.fx.composer) { b.composer = b.fx.composer; b.pass = null; void attach(b); }   // PostFX rebuilt after a context restore
     },
     set(overrides) {
