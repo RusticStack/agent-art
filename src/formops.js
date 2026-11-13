@@ -261,6 +261,7 @@ export function overlayImage(img, c, T, built, o = {}, S = null) {
     if (s && s.glass) { glassTris.push(t); continue; }
     raster(t, (q, z, lum, w0, w1, w2) => {
       if (!(z < zb[q])) return;
+      if (s && s.alpha && !(s.alpha(w0, w1, w2) >= 128)) return;   // X10: a decal's clear backing is not drawn
       zb[q] = z; mask[q] = 1;
       if (!s) { const v = 225 * lum; MC.set([v, v * 1.02, v * 1.06], q * 3); WT[q] = op; return; }
       const col = s.sample(w0, w1, w2);
@@ -367,7 +368,9 @@ export function meshShade(mesh) {
       let emissive = null;
       if (t.emissive && t.emissive.length) emissive = (w0, w1, w2) => { const p = at(idx, w0, w1, w2), ea = (t.emissive[p + 3] ?? 255) / 255; return e2?.color ? e2.color.map((x) => Math.min(255, lin8(x) * ea * eS)) : [t.emissive[p] * ea * eS, t.emissive[p + 1] * ea * eS, t.emissive[p + 2] * ea * eS]; };
       else if (e2?.color) emissive = () => e2.color.map((x) => Math.min(255, lin8(x) * eS));
-      S.push({ sample, emissive, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
+      // X10 item 7: a decal plate shows only its glyphs (its texture alpha), as in the preview
+      const alpha = has && t.decal ? (w0, w1, w2) => data[at(idx, w0, w1, w2) + 3] : null;
+      S.push({ sample, emissive, alpha, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
     }
   }
   return S;

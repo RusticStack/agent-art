@@ -185,3 +185,40 @@ test('X10 item 4: text marks read upright and unmirrored for the reader, on ever
   const r = e.run('model_create', { name: 'mat', style: 'smooth', unwrap: false, parts: [{ type: 'cloth', size: [1.2, 0.8], plane: 'xz', read_from: '-z', mark_style: 'stepped', mark_cell: 0.01, marks: [{ text: 'DO NOT', at: [0, 0], h: 0.12, weight: 1, color: '#eeeeee' }, { frame: [-0.5, -0.3, 0.5, 0.3], w: 0.02, angle: 12, color: '#eeeeee' }] }] });
   assert.ok(r.triangles > 0);
 });
+
+test('X10 item 5: the sheet states the axes of each view; an image underlay can be flipped to match them', async () => {
+  const { renderSheet, flipImage, axesOf, basisOf } = await import('../src/model/dsheet.js');
+  const [xc, yc, zc] = basisOf(-90, 0);
+  assert.deepEqual(axesOf({ xc, yc, zc }).right, '+z', 'the side view runs +z to the right');
+  assert.equal(axesOf({ xc, yc, zc }).from, '-x');
+  // a 2 x 1 image: red left, blue right; flip u swaps them
+  const img = { width: 2, height: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255]) };
+  assert.deepEqual([...flipImage(img, 'u').data], [0, 0, 255, 255, 255, 0, 0, 255]);
+  const bp = { units: 'm', views: { side: { paths: [{ id: 'body', pts: [[-0.2, 0], [0.2, 0], [0.2, 0.1], [-0.2, 0.1]], depth: [-0.02, 0.02] }] } }, sheet: { views: { side: { cam: 'side', underlay: { image: 'ref', box: [-0.3, -0.1, 0.3, 0.2] } } } } };
+  const r0 = renderSheet(bp, { images: { ref: img } });
+  assert.match(r0.views[0].axes, /right \+z, up \+y, seen from -x/);
+  assert.match(r0.views[0].underlay_note, /u = right/);
+  const r1 = renderSheet({ ...bp, sheet: { views: { side: { ...bp.sheet.views.side, underlay: { ...bp.sheet.views.side.underlay, flip: 'u' } } } } }, { images: { ref: img } });
+  assert.notDeepEqual([...r0.data], [...r1.data], 'flip changes the drawn underlay');
+});
+
+test('X10 item 7: the overlay paints a decal by its glyphs (the clear backing plate is not drawn)', async () => {
+  const { meshShade, overlayImage } = await import('../src/formops.js');
+  const { buildForm, formMesh } = await import('../src/model/form.js');
+  const { meshTris3 } = await import('../src/model/compare2.js');
+  const { camOf } = await import('../src/model/formcam.js');
+  const form = { points: P8(-0.5, 0, -0.5, 0.5, 0.4, 0.5), masses: [{ id: 'box', faces: BOXF().map((f, i) => (i === 1 ? { id: 'front', pts: f } : f)), decals: [{ face: 'front', text: 'I', size: [0.6, 0.3] }] }] };
+  const built = buildForm(form);
+  const mesh = formMesh(built, {}, { tex: (r) => ({ key: String(r), width: 64, height: 64 }) });
+  const S = meshShade(mesh), T = meshTris3(mesh, 32);
+  const dec = S.filter((s) => s.alpha);
+  assert.ok(dec.length > 0, 'decal triangles carry their alpha');
+  // over a black photo, the front view: the decal plate corners stay the box colour, not a grey plate
+  const img = { width: 200, height: 200, data: new Uint8ClampedArray(200 * 200 * 4).fill(0) };
+  const cam = camOf({ pos: [0, 0.2, 3], look: [0, 0.2, 0], fov: 30, size: [200, 200] });
+  const withS = overlayImage(img, cam, T, built, { diff: false, wire: false, labels: false, opacity: 1 }, S).img;
+  const noA = overlayImage(img, cam, T, built, { diff: false, wire: false, labels: false, opacity: 1 }, S.map((s) => ({ ...s, alpha: null }))).img;
+  let differ = 0;
+  for (let i = 0; i < withS.data.length; i += 4) if (withS.data[i] !== noA.data[i]) differ++;
+  assert.ok(differ > 50, `the clear part of the plate is no longer painted (${differ} px differ)`);
+});
