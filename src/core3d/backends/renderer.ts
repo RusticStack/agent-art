@@ -8,7 +8,9 @@ import type { Browser, Page } from "playwright";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOOK_DIR = path.join(HERE, "..", "look", "page");
 const ORIGIN = "http://studio.local";
-export const INSTALL_HINT = "npm run test:e2e:install";
+export const INSTALL_HINT = "agent-art setup 3d";
+/** For a source checkout (developers). */
+export const DEV_INSTALL_HINT = "npm run test:e2e:install";
 
 /** Base64 transport shapes exchanged with the studio page. */
 export type WireMesh = {
@@ -16,11 +18,43 @@ export type WireMesh = {
   indices: string;
   faceColors: string | null;
 };
-export type WireView = { name: string; az: number; el: number };
+/** A perspective camera in metres (world = the mesh's own coordinates). */
+export type WireCamera = {
+  fov?: number;
+  position?: number[];
+  target?: number[];
+  az?: number;
+  el?: number;
+  distance?: number;
+  /** Camera to world, 16 numbers, column-major. */
+  matrix?: number[];
+  /** Projection, 16 numbers, column-major (replaces fov). */
+  projection?: number[];
+};
+export type WireView = {
+  name: string;
+  az?: number;
+  el?: number;
+  camera?: WireCamera;
+};
+export type WireMarks = {
+  regions?: { n: number; region: number }[];
+  landmarks?: { n: number; at: number[] }[];
+  edges?: { n: number; points: number[][] }[];
+};
 export type WireSheetRequest = WireMesh & {
   useColors: boolean;
   clay?: string;
-  edges?: boolean;
+  edges?: "feature" | "hard" | "both" | "none";
+  hardEdges?: string | null;
+  regions?: string | null;
+  marks?: WireMarks;
+  faults?: { n: number; tris: number[] }[];
+  light?: { key?: number[]; ratio?: number };
+  scale?: { mode: "fit" | "shared" | "fixed"; mpp?: number };
+  focus?: { min: number[]; max: number[] } | null;
+  glb?: string;
+  textured?: boolean;
   views: WireView[];
   tile: number;
   band: number;
@@ -33,6 +67,8 @@ export type WireSheetRequest = WireMesh & {
     flip?: boolean;
     height?: number;
     view: WireView;
+    mpp?: number;
+    at?: number[];
   };
 };
 export type TileRect = {
@@ -43,6 +79,10 @@ export type TileRect = {
   y: number;
   w: number;
   h: number;
+  /** Metres per pixel (orthographic tiles), null in perspective. */
+  mpp?: number | null;
+  /** Marks drawn in this tile: number and tile pixel. */
+  marks?: { n: number; x: number; y: number }[];
 };
 export type WireSheet = {
   png: string;
@@ -50,6 +90,8 @@ export type WireSheet = {
   height: number;
   tiles: TileRect[];
   backdrop: string;
+  /** With a reference at a known scale: the largest outline gap, in reference pixels. */
+  overlay?: { gapPx: number; at: number[]; on: "model" | "reference" } | null;
 };
 
 function threeDir(): string {
@@ -81,7 +123,7 @@ export class Renderer {
       ({ chromium } = await import("playwright"));
     } catch {
       throw new Error(
-        `renderer: the playwright package is missing. Run npm ci, then ${INSTALL_HINT}.`,
+        `renderer: the playwright package is missing. Install it with: ${INSTALL_HINT} (in a source checkout: npm ci, then ${DEV_INSTALL_HINT}).`,
       );
     }
     try {
@@ -100,7 +142,7 @@ export class Renderer {
         /exist|install/i.test(msg)
       ) {
         throw new Error(
-          `renderer: headless Chromium is not installed. Install it with: ${INSTALL_HINT}`,
+          `renderer: headless Chromium is not installed. Install it with: ${INSTALL_HINT} (in a source checkout: ${DEV_INSTALL_HINT})`,
         );
       }
       throw new Error(
@@ -161,11 +203,11 @@ export class Renderer {
     )) as WireSheet;
   }
 
-  async loadGlb(b64: string): Promise<WireMesh> {
+  async loadGlb(b64: string): Promise<WireMesh & { textured?: boolean }> {
     return (await this.#need().evaluate(
       (b) => (window as any).studio.loadGlb(b),
       b64,
-    )) as WireMesh;
+    )) as WireMesh & { textured?: boolean };
   }
 
   async decode(

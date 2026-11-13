@@ -2,12 +2,122 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Positions in metres (x, y, z per vertex), triangle indices, optional sRGB colour (0..1) per triangle. */
+/**
+ * Positions in metres (x, y, z per vertex), triangle indices, optional sRGB colour (0..1) per
+ * triangle. Optional: a region per triangle with its names (for close-ups and marks), hard edges
+ * as vertex pairs, and the glTF bytes it came from (for the textured mode).
+ */
 export type Mesh = {
-  positions: Float32Array | number[];
+  positions: Float32Array | Float64Array | number[];
   indices: Uint32Array | number[];
   faceColors?: Float32Array | number[] | null;
+  region?: Uint32Array | number[];
+  regionNames?: string[];
+  hardEdges?: Uint32Array | number[];
+  glb?: Uint8Array;
+  textured?: boolean;
 };
+
+/** The kernel's mesh shape, as far as the look service reads it. */
+export type RegionMeshLike = {
+  positions: ArrayLike<number>;
+  triangles: ArrayLike<number>;
+  region: ArrayLike<number>;
+  regions: { name: string }[];
+  hardEdges: ArrayLike<number>;
+  tone?: ArrayLike<number>;
+};
+
+/**
+ * A kernel mesh for the look service. `colour`: "clay" (default), "region" (a colour per region)
+ * or "tone" (the facet tones as given, grey 0.2 to 1.0, nothing smoothed).
+ */
+export function fromRegionMesh(
+  m: RegionMeshLike,
+  colour: "clay" | "region" | "tone" = "clay",
+): Mesh {
+  const T = m.triangles.length / 3;
+  let faceColors: Float32Array | null = null;
+  if (colour === "region") {
+    faceColors = new Float32Array(T * 3);
+    const pal = m.regions.map((_, i) => hue((i * 0.61803398875) % 1));
+    for (let t = 0; t < T; t++)
+      faceColors.set(pal[m.region[t]] ?? [0.7, 0.7, 0.7], t * 3);
+  } else if (colour === "tone") {
+    if (!m.tone)
+      throw new Error(
+        'look: colour "tone" was asked for, but the mesh has no tone; facet it first or use "clay"',
+      );
+    faceColors = new Float32Array(T * 3);
+    for (let t = 0; t < T; t++) {
+      const g = 0.2 + 0.8 * Math.max(0, Math.min(1, m.tone[t]));
+      faceColors[t * 3] = faceColors[t * 3 + 1] = faceColors[t * 3 + 2] = g;
+    }
+  }
+  return {
+    positions: Float32Array.from(m.positions),
+    indices: Uint32Array.from(m.triangles),
+    faceColors,
+    region: Uint32Array.from(m.region),
+    regionNames: m.regions.map((r) => r.name),
+    hardEdges: Uint32Array.from(m.hardEdges),
+  };
+}
+
+function hue(h: number): [number, number, number] {
+  const s = 0.55,
+    l = 0.62;
+  const f = (n: number) => {
+    const k = (n + h * 12) % 12;
+    return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [f(0), f(8), f(4)];
+}
+
+/** Triangles whose region name is `name`, or starts with `name:` (an operation id). */
+export function regionTriangles(m: Mesh, names: string[]): number[] {
+  if (!m.region || !m.regionNames)
+    throw new Error(
+      "look: a close-up or mark by region needs a mesh with regions (use fromRegionMesh)",
+    );
+  const want = new Set<number>();
+  for (const n of names) {
+    let hit = false;
+    m.regionNames.forEach((r, i) => {
+      if (r === n || r.startsWith(`${n}:`)) {
+        want.add(i);
+        hit = true;
+      }
+    });
+    if (!hit)
+      throw new Error(
+        `look: no region "${n}". Regions: ${m.regionNames.slice(0, 12).join(", ")}${m.regionNames.length > 12 ? ` (+${m.regionNames.length - 12} more)` : ""}`,
+      );
+  }
+  const out: number[] = [];
+  for (let t = 0; t < m.region.length; t++)
+    if (want.has(m.region[t])) out.push(t);
+  return out;
+}
+
+/** Bounding box of some triangles, metres. */
+export function trianglesBox(
+  m: Mesh,
+  tris: number[],
+): [[number, number, number], [number, number, number]] {
+  const lo: [number, number, number] = [Infinity, Infinity, Infinity];
+  const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const t of tris)
+    for (let k = 0; k < 3; k++) {
+      const v = m.indices[t * 3 + k] * 3;
+      for (let a = 0; a < 3; a++) {
+        const c = m.positions[v + a];
+        if (c < lo[a]) lo[a] = c;
+        if (c > hi[a]) hi[a] = c;
+      }
+    }
+  return [lo, hi];
+}
 
 /** Reads Wavefront OBJ: `v` and `f` lines (polygons are fanned, negative indices allowed). */
 export function parseObj(text: string): Mesh {
@@ -70,6 +180,8 @@ export function readMeshFile(file: string): Mesh {
   if (kind === "stl") return parseStl(new Uint8Array(fs.readFileSync(file)));
   if (kind === "json") {
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    // the kernel's saved form (meshToJSON): triangles, region, regions, hardEdges, tone
+    if (j.triangles && j.regions) return fromRegionMesh(j, "clay");
     return {
       positions: j.positions,
       indices: j.indices,
@@ -128,6 +240,24 @@ export function checkMesh(m: Mesh): void {
         `look: vertex ${Math.floor(i / 3)} has a coordinate that is not a number`,
       );
   }
+  if (m.region) {
+    if (m.region.length * 3 !== m.indices.length)
+      throw new Error(
+        `look: region needs one value per triangle (${m.indices.length / 3}), got ${m.region.length}`,
+      );
+    const names = m.regionNames?.length ?? 0;
+    for (let t = 0; t < m.region.length; t++)
+      if (!(m.region[t] < names))
+        throw new Error(
+          `look: triangle ${t} has region ${m.region[t]}, but only ${names} region names are given`,
+        );
+  }
+  if (m.hardEdges)
+    for (let i = 0; i < m.hardEdges.length; i++)
+      if (!(m.hardEdges[i] >= 0 && m.hardEdges[i] < n))
+        throw new Error(
+          `look: hard edge ${Math.floor(i / 2)} points at vertex ${m.hardEdges[i]}, but the mesh has ${n}`,
+        );
   if (m.faceColors && m.faceColors.length !== m.indices.length) {
     throw new Error(
       `look: faceColors needs 3 values per triangle (${m.indices.length}), got ${m.faceColors.length}`,
