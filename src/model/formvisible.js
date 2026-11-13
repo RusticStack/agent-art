@@ -28,9 +28,11 @@ export function visibility(built, cam, camName, opts = {}) {
   const P = built.P;
   // INT8: X10 rod masses (cables, hoses) are masses too: their tubes (metres) cover and are covered like faces
   const rods = (built.rods || []).filter((R) => !R.hidden).map((R) => ({ id: R.id, material: R.material, polys: [], rodTris: rodTris(R, P) }));
-  const masses = [...built.masses.filter((m) => !m.hidden), ...rods];
+  // Y3 (2e): blueprint parts and placed models (opts.extra: [{id, kind, partTris:[{A,B,C,face}], see?}]) cover and are covered too
+  const masses = [...built.masses.filter((m) => !m.hidden), ...rods, ...(opts.extra || [])];
   const tris = masses.map((m) => {
     if (m.rodTris) return m.rodTris;
+    if (m.partTris) return m.partTris;
     const L = [];
     for (const p of m.polys) { const Q = p.ids.map((id) => P.get(id)); for (const t of triangulatePoly(Q)) L.push({ A: Q[t[0]], B: Q[t[1]], C: Q[t[2]], face: p.id }); }
     return L;
@@ -66,9 +68,9 @@ export function visibility(built, cam, camName, opts = {}) {
       if (mi[q] === k || zm[q] <= zb[q] * (1 + 1e-6) + 1e-9) { seen++; continue; }
       const key = `${masses[mi[q]].id}|${fi[q]}`; by.set(key, (by.get(key) ?? 0) + 1);
     }
-    if (!n) { rows.push({ mass: m.id, px: 0, visible: 0, note: 'outside the image' }); return; }
+    if (!n) { rows.push({ mass: m.id, ...(m.kind ? { kind: m.kind } : {}), px: 0, visible: 0, note: 'outside the image' }); return; }
     const cov = [...by.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([key, c]) => { const [mm, f] = key.split('|'); return { mass: mm, face: f, share: r3(c / n) }; });
-    rows.push({ mass: m.id, px: Math.round(n / (sc * sc)), visible: r3(seen / n), ...(cov.length ? { covered_by: cov } : {}), order: k });
+    rows.push({ mass: m.id, ...(m.kind ? { kind: m.kind } : {}), px: Math.round(n / (sc * sc)), visible: r3(seen / n), ...(cov.length ? { covered_by: cov } : {}), order: k });
   });
   const hidden = rows.filter((r) => r.px > 0 && r.visible < 0.05);
   const warnings = hidden.map((r) => {
@@ -83,4 +85,29 @@ export function visibilityLine(v) {
   const hid = (v.warnings || []).length, part = v.masses.filter((r) => r.visible >= 0.05 && r.visible < 0.5).length;
   if (!hid && !part) return `from ${v.cam} every mass is mostly seen`;
   return `${hid ? `${hid} mass${hid > 1 ? 'es' : ''} hidden (${v.warnings.slice(0, 2).join('; ')})` : ''}${hid && part ? '; ' : ''}${part ? `${part} mostly covered` : ''}: form {visible:{cam:"${v.cam}"}} lists what covers what`;
+}
+
+/**
+ * Y3 (2e): the parts of a built model that are not the form (blueprint parts, primitives, placed models) as extra
+ * masses for visibility(): one per part id (a blueprint path "bp:<id>" answers to <id>), triangles in metres.
+ * mesh = the built model mesh (faces tagged with their part index pi), parts = def.parts, k = units per metre.
+ */
+export function partMasses(mesh, parts, k, shift = [0, 0, 0]) {
+  const by = new Map();
+  const labelOf = (pi) => { const p = parts[pi]; if (!p) return { id: 'other parts', kind: 'part' }; if (p.type === 'form') return null; const raw = typeof p.id === 'string' ? p.id : typeof p.name === 'string' ? p.name : p.type === 'model' && typeof p.model === 'string' ? p.model : `part${pi}`; return { id: raw.startsWith('bp:') ? raw.slice(3) : raw, kind: p.type === 'model' ? 'model' : 'part' }; };
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    const spec = (g.tex && g.tex.material) || null, tr = Number(g.tex?.v2?.transmission?.factor ?? 0) || 0, see = !!(spec && (spec.glass || (spec.blend && spec.opacity < 1))) || tr > 0;
+    const v = (i) => [(g.pos[i * 3] - shift[0]) / k, (g.pos[i * 3 + 1] - shift[1]) / k, (g.pos[i * 3 + 2] - shift[2]) / k];
+    const put = (pi, i0, i1) => {
+      const L = labelOf(pi);
+      if (!L) return;
+      let e = by.get(L.id);
+      if (!e) by.set(L.id, (e = { id: L.id, kind: L.kind, tris: [], seeN: 0 }));
+      for (let i = i0; i + 2 < i1; i += 3) { e.tris.push({ A: v(g.idx[i]), B: v(g.idx[i + 1]), C: v(g.idx[i + 2]), face: L.id }); if (see) e.seeN++; }
+    };
+    if (g.faces && g.faces.length) for (const f of g.faces) put(f.pi === undefined ? -1 : f.pi, f.i, f.i + f.ic);
+    else put(-1, 0, g.idx.length);
+  }
+  return [...by.values()].filter((e) => e.tris.length).map((e) => ({ id: e.id, kind: e.kind, polys: [], partTris: e.tris, see: e.seeN * 2 > e.tris.length }));
 }
