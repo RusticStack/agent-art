@@ -123,6 +123,82 @@ export function closeMass(m, P, edgeMap) {
 }
 
 // ---------- facet: designed faceting ----------
+/** Distance from p to the segment a-b. */
+function segD(p, a, b) { const e = sub(b, a), l = dot(e, e), t = l > 0 ? Math.max(0, Math.min(1, dot(sub(p, a), e) / l)) : 0; return len(sub(p, add(a, mul(e, t)))); }
+/**
+ * X5: the designed hierarchy of a facet spec. guides:[[ids], ..] = chains that become facet edges (a chord between two
+ * corners of one face splits it; a point lying on an edge is inserted there first); they join the ridges, so faceting
+ * keeps them exact. size:[min, max] with fine_near:{ridges?:true|[ids], points?:[ids], box?:[[x,y,z],[x,y,z]], radius?:m}
+ * = small facets near those features, large far away; large:0..1 = the share of mid-size faces kept whole; along:[x,y,z]
+ * (stretch?:3) = long facets along that direction. -> {local?(p) -> size, squash?(v), large, max, guides}.
+ */
+function designOf(o, m, P, where, ek, ridge) {
+  const D = { large: Math.max(0, Math.min(0.95, Number(o.large ?? 0))) };
+  if (o.large !== undefined && !(Number(o.large) >= 0 && Number(o.large) <= 1)) throw new Error(`${where} facet.large must be 0..1 (the share of mid-size faces kept whole; 0.5 = half)`);
+  if (Array.isArray(o.guides) && o.guides.length) {
+    D.guides = 0;
+    const onEdge = (x) => {
+      const X = P.get(x);
+      for (const p of m.polys) for (let k = 0; k < p.ids.length; k++) {
+        const u = p.ids[k], v = p.ids[(k + 1) % p.ids.length];
+        if (u === x || v === x) return true;
+        const U = P.get(u), V = P.get(v);
+        if (segD(X, U, V) < 1e-6 * (1 + len(sub(V, U)))) {
+          for (const q of m.polys) for (let j = 0; j < q.ids.length; j++) { const a = q.ids[j], b = q.ids[(j + 1) % q.ids.length]; if ((a === u && b === v) || (a === v && b === u)) { q.ids.splice(j + 1, 0, x); break; } }
+          return true;
+        }
+      }
+      return false;
+    };
+    o.guides.forEach((G, gi) => {
+      if (!Array.isArray(G) || G.length < 2) throw new Error(`${where} facet.guides[${gi}] must be a chain of 2+ point ids`);
+      for (const id of G) if (typeof id !== 'string' || !P.has(id)) throw new Error(`${where} facet.guides[${gi}]: no point ${JSON.stringify(id)}; add it to form.points (on a face's corner or edge)`);
+      for (let s = 0; s + 1 < G.length; s++) {
+        const a = G[s], b = G[s + 1];
+        for (const x of [a, b]) if (!m.polys.some((p) => p.ids.includes(x)) && !onEdge(x)) throw new Error(`${where} facet.guides[${gi}]: point "${x}" is not on a face of "${m.id}" (put guide points on a face's corners or edges)`);
+        ridge.add(ek(a, b));
+        if (m.polys.some((p) => p.ids.some((u, k) => ek(u, p.ids[(k + 1) % p.ids.length]) === ek(a, b)))) continue;
+        const i = m.polys.findIndex((p) => p.ids.includes(a) && p.ids.includes(b));
+        if (i < 0) throw new Error(`${where} facet.guides[${gi}]: "${a}" and "${b}" are not on one face (a guide runs across one face at a time: add the corner between them)`);
+        const p = m.polys[i], ia = p.ids.indexOf(a), ib = p.ids.indexOf(b), n = p.ids.length;
+        const ring = (x, y) => { const r = [p.ids[x]]; for (let k = (x + 1) % n; k !== y; k = (k + 1) % n) r.push(p.ids[k]); r.push(p.ids[y]); return r; };
+        const of = p.of ?? p.id, ofIds = p.ofIds ?? p.ids;
+        m.polys.splice(i, 1, { ...p, ids: ring(ia, ib), id: `${p.id}~g${D.guides}`, of, ofIds }, { ...p, ids: ring(ib, ia), id: `${p.id}~g${D.guides + 1}`, of, ofIds });
+        D.guides += 2;
+      }
+      m.ridges.push({ ids: G.slice(), crease: 'hard', id: `${m.id}.guide${gi}` });
+    });
+  }
+  if (Array.isArray(o.size)) {
+    const [lo, hi] = o.size.map(Number);
+    if (!(lo > 0 && hi >= lo)) throw new Error(`${where} facet.size must be metres or [min, max] (small near fine_near, large far away), got ${JSON.stringify(o.size)}`);
+    D.max = hi;
+    const F = o.fine_near || {}, segs = [], pts = [];
+    const rid = F.ridges === true ? m.ridges : Array.isArray(F.ridges) ? m.ridges.filter((r) => F.ridges.includes(r.id) || F.ridges.includes(`${r.id}`.replace(/^.*\./, ''))) : [];
+    if (Array.isArray(F.ridges) && F.ridges.length && !rid.length) throw new Error(`${where} facet.fine_near.ridges: none of ${JSON.stringify(F.ridges)} is a ridge of "${m.id}" (ridges: ${m.ridges.map((r) => r.id).slice(0, 8).join(', ')})`);
+    for (const r of rid) for (let k = 0; k + 1 < r.ids.length; k++) segs.push([P.get(r.ids[k]), P.get(r.ids[k + 1])]);
+    for (const id of F.points || []) { if (!P.has(id)) throw new Error(`${where} facet.fine_near.points: no point "${id}"`); pts.push(P.get(id)); }
+    const box = Array.isArray(F.box) && F.box.length === 2 ? F.box : null;
+    const R = Number(F.radius ?? hi * 2);
+    if (!(R > 0)) throw new Error(`${where} facet.fine_near.radius must be > 0 metres`);
+    if (!segs.length && !pts.length && !box) D.local = () => hi;
+    else D.local = (p) => {
+      let d = Infinity;
+      for (const [a, b] of segs) d = Math.min(d, segD(p, a, b));
+      for (const q of pts) d = Math.min(d, len(sub(p, q)));
+      if (box) d = Math.min(d, Math.hypot(...[0, 1, 2].map((k) => Math.max(0, Math.min(box[0][k], box[1][k]) - p[k], p[k] - Math.max(box[0][k], box[1][k])))));
+      const t = Math.max(0, Math.min(1, d / R));
+      return lo + (hi - lo) * t * t * (3 - 2 * t);
+    };
+  } else if (o.fine_near !== undefined) throw new Error(`${where} facet.fine_near needs size:[min, max] metres (min near the features, max far away)`);
+  if (o.along !== undefined) {
+    const a = Array.isArray(o.along) && o.along.length === 3 ? unit(o.along.map(Number)) : null;
+    if (!a || len(a) < 0.5) throw new Error(`${where} facet.along must be a direction [x, y, z] (facets run long that way)`);
+    const st = Math.max(1, Math.min(10, Number(o.stretch ?? 3)));
+    D.squash = (v) => sub(v, mul(a, dot(v, a) * (1 - 1 / st)));
+  }
+  return D;
+}
 function rng(seed) { let s = (Math.imul(seed | 0, 2654435761) >>> 0) || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
 /**
  * facet:{size?:m, vary?:0.5, seed?:1, bump?:m, faces?:[ids], levels?:3} on a mass: faces larger than size are split, level by
@@ -130,12 +206,12 @@ function rng(seed) { let s = (Math.imul(seed | 0, 2654435761) >>> 0) || 1; retur
  * up to bump metres so neighbouring facets catch light differently). A split point is put on an edge only when two
  * selected faces share it and it is not a ridge, so ridges and the outline stay exact and no crack opens. Deterministic.
  */
-export function facetMass(m, P, spec, where) {
+export function facetMass(m, P, spec, where, check = null) {
   const o = spec === true ? {} : spec;
   if (!o || typeof o !== 'object') throw new Error(`${where} facet must be true or {size?:m, vary?:0..1, seed?, bump?:m, faces?:[ids], levels?:3}`);
   const vary = Math.max(0, Math.min(1, Number(o.vary ?? 0.5))), bump = Number(o.bump ?? 0), rnd = rng(Number(o.seed ?? 1) * 7919 + 13);
   if (!Number.isFinite(bump) || bump < 0) throw new Error(`${where} facet.bump must be >= 0 metres`);
-  const levels = Math.max(1, Math.min(4, Math.round(Number(o.levels ?? 3))));
+  const levels = Math.max(1, Math.min(Array.isArray(o.size) ? 8 : 4, Math.round(Number(o.levels ?? (Array.isArray(o.size) ? 8 : 3)))));   // X5: a size range splits until its sizes are met (up to 8 levels)
   const ek = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const ridge = new Set();
   for (const r of m.ridges) for (let k = 0; k + 1 < r.ids.length; k++) ridge.add(ek(r.ids[k], r.ids[k + 1]));
@@ -143,15 +219,19 @@ export function facetMass(m, P, spec, where) {
   const base = new Set(o.faces ? o.faces.flatMap((f) => [f, `${f}_m`]) : m.polys.map((p) => p.id));
   let sel = new Set(m.polys.filter((p) => base.has(p.id)).map((p) => p.id));
   if (!sel.size) throw new Error(`${where} facet.faces: none of ${JSON.stringify(o.faces)} is a face of "${m.id}"`);
-  const size = Number(o.size ?? 0) > 0 ? Number(o.size) : Math.sqrt([...sel].reduce((s, id) => s + area(m.polys.find((p) => p.id === id).ids.map((q) => P.get(q))), 0) / sel.size) / 2;
+  const D = designOf(o, m, P, where, ek, ridge);   // X5: designed hierarchy (guides, size range near features, large share, along)
+  if (D.guides) sel = new Set(m.polys.filter((p) => sel.has(p.of ?? p.id) || sel.has(p.id)).map((p) => p.id));
+  const size = Array.isArray(o.size) ? D.max : Number(o.size ?? 0) > 0 ? Number(o.size) : Math.sqrt([...sel].reduce((s, id) => s + area(m.polys.find((p) => p.id === id).ids.map((q) => P.get(q))), 0) / sel.size) / 2;
+  const sAt = (p) => (D.local ? D.local(p) : size), mArea = (Q) => (D.squash ? area(Q.map(D.squash)) : area(Q)), mLen = (v) => (D.squash ? len(D.squash(v)) : len(v));
   const before = m.polys.length;
   let made = 0;
+  const bumped = new Map();   // X5: centre id -> {q (bumped), flat (the same point on the face plane)}
   for (let lv = 0; lv < levels; lv++) {
     const use = new Map(), cnt = new Map();
     for (const p of m.polys) p.ids.forEach((a, k) => { const key = ek(a, p.ids[(k + 1) % p.ids.length]); cnt.set(key, (cnt.get(key) ?? 0) + 1); if (sel.has(p.id)) use.set(key, (use.get(key) ?? 0) + 1); });
     // which faces split this level: big ones always, mid ones by chance (the mix of large and small)
     const goes = new Set();
-    for (const p of m.polys) if (sel.has(p.id)) { const A = area(p.ids.map((q) => P.get(q))); if (A > size * size * 4 || (A > size * size * 0.8 && rnd() < 0.35 + 0.5 * vary)) goes.add(p.id); }
+    for (const p of m.polys) if (sel.has(p.id)) { const Q = p.ids.map((q) => P.get(q)), A = mArea(Q), s = sAt(cen(Q)); if (A > s * s * 4 || (A > s * s * 0.8 && rnd() < (0.35 + 0.5 * vary) * (1 - D.large))) goes.add(p.id); }
     if (!goes.size) break;
     const mids = new Map();
     const midOf = (a, b, both) => {
@@ -159,7 +239,7 @@ export function facetMass(m, P, spec, where) {
       if (mids.has(key)) return mids.get(key);
       let id = null;
       const A = P.get(a), B = P.get(b);
-      if (both && use.get(key) === 2 && cnt.get(key) === 2 && !ridge.has(key) && len(sub(B, A)) > size * 1.1) {
+      if (both && use.get(key) === 2 && cnt.get(key) === 2 && !ridge.has(key) && mLen(sub(B, A)) > sAt(mul(add(A, B), 0.5)) * 1.1) {
         const t = 0.5 + (rnd() - 0.5) * 0.5 * vary, lo = a < b ? a : b, hi = a < b ? b : a;
         id = `${lo}~${hi}`; while (P.has(id)) id += '~';
         P.set(id, add(P.get(lo), mul(sub(P.get(hi), P.get(lo)), t)));
@@ -180,11 +260,30 @@ export function facetMass(m, P, spec, where) {
       const q = add(add(c, mul(sub(r, c), rnd() * 0.35 * vary)), mul(n, bump * (rnd() * 2 - 1)));
       let cid = `${p.id}~c`; while (P.has(cid)) cid += '~';
       P.set(cid, q);
-      for (let k = 0; k < ring.length; k++) { const id = `${p.id.replace(/~\d+$/, '')}~${made++}`; out.push({ ...p, ids: [ring[k], ring[(k + 1) % ring.length], cid], id }); next.add(id); }
+      if (bump) bumped.set(cid, { q, flat: sub(q, mul(n, dot(sub(q, c), n))) });
+      for (let k = 0; k < ring.length; k++) { const id = `${p.id.replace(/~\d+$/, '')}~${made++}`; out.push({ ...p, ids: [ring[k], ring[(k + 1) % ring.length], cid], id, of: p.of ?? p.id, ofIds: p.ofIds ?? p.ids }); next.add(id); }
     }
     m.polys = out; sel = next;
   }
-  return { faces_before: before, faces_after: m.polys.length };
+  // X5: bump never makes faces cross: centres of crossing facets are eased back toward their face plane (halved, then flat)
+  let eased = 0, left = 0;
+  if (bumped.size && check) {
+    const cidOf = new Map(m.polys.map((p) => [p.id, p.ids.filter((id) => bumped.has(id))]));
+    const k = new Map();
+    for (let it = 0; it < 7; it++) {
+      const hits = check(m.polys);
+      if (!hits.length) break;
+      const cs = new Set(hits.flatMap((h) => [...(cidOf.get(h.a) ?? []), ...(cidOf.get(h.b) ?? [])]));
+      if (!cs.size) { left = hits.length; break; }
+      for (const cid of cs) { const b = bumped.get(cid), n2 = (k.get(cid) ?? 0) + 1; k.set(cid, n2); const t = it >= 5 ? 0 : 0.5 ** n2; P.set(cid, add(b.flat, mul(sub(b.q, b.flat), t))); }
+      if (it === 6) left = check(m.polys).length;
+    }
+    eased = k.size;
+  }
+  // X5: every facet keeps its source face: addressable as "<face id>" (all its facets, as a group) and "<face id>.<n>"
+  const per = new Map();
+  for (const p of m.polys) if (p.of !== undefined) { const n = per.get(p.of) ?? 0; p.k = n; per.set(p.of, n + 1); }
+  return { faces_before: before, faces_after: m.polys.length, ...(eased ? { bump_eased: eased } : {}), ...(left ? { crossings_not_from_bump: left } : {}) };
 }
 // ---------- sub-forms: defs + use ----------
 const D2R = Math.PI / 180;

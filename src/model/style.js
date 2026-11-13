@@ -1003,7 +1003,7 @@ export const DEF_FIELDS = {
     'archetype', // art_asset design recipe: {id, version, language, seed, choices, palette, resolved}: always metres (smooth only), rebuilt by the archetype, never scaled
     '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'presentation', // RL1: {look, env, set, light} for the preview and the glb extras: metres in every style (like env), never converted
-    'facet_tone', // RL1: per-facet tone variation in vertex colour (0..0.3 or {amount, seed, normal}); no lengths
+    'facet_tone', // RL1: per-facet tone variation in vertex colour (0..0.6 or {amount, seed, normal}); no lengths
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);

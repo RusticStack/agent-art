@@ -100,7 +100,7 @@ test('withStage: a look brings its set and lights; set:false / light:false drop 
 
 test('facet_tone: vertex colour on flat facets (COLOR_0), deterministic, rig nodes too; 0 adds nothing', () => {
   assert.equal(normFacetTone(0), null);
-  assert.throws(() => normFacetTone(0.5), /facet_tone.amount must be 0..0.3/);
+  assert.throws(() => normFacetTone(0.7), /facet_tone.amount must be 0..0.6/);   // X5: the range was raised from 0..0.3
   assert.throws(() => normFacetTone({ amount: 0.1, colour: 1 }), /facet_tone.colour is not a field/);
   const e = new Engine({ home: tmp() });
   const attrs = (name) => {
