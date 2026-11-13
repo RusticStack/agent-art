@@ -58,7 +58,18 @@ export type Relation =
       part?: string;
     }
   /** `by` metres from a neighbour (a face, a cut's faces, or a placed part), on the stated side. */
-  | { rel: "gap_to"; neighbour: string; by: number; side: DirectionWord };
+  | { rel: "gap_to"; neighbour: string; by: number; side: DirectionWord }
+  /**
+   * Its centre `by: [across, up]` metres from a reference, in the host face's frame words:
+   * a face's centre, a placed part's centre, or a point [x, y, z].
+   */
+  | {
+      rel: "offset_from";
+      face?: string;
+      part?: string;
+      point?: Vec3;
+      by: [number, number];
+    };
 
 export const RELATION_NAMES = [
   "seated_in",
@@ -70,6 +81,7 @@ export const RELATION_NAMES = [
   "along",
   "aligned_to",
   "gap_to",
+  "offset_from",
 ] as const;
 
 export interface PlaceSpec {
@@ -147,6 +159,11 @@ export function relText(r: Relation): string {
       return `aligned_to ${r.axis ?? r.edge ?? r.part}`;
     case "gap_to":
       return `gap_to ${r.neighbour} by${b(r.by)} on its ${r.side}`;
+    case "offset_from": {
+      const from =
+        r.face ?? r.part ?? `(${(r.point ?? []).map(fmtM).join(", ")})`;
+      return `offset_from ${from} by (${(r.by ?? []).map(fmtM).join(", ")}) m`;
+    }
   }
 }
 
@@ -248,6 +265,32 @@ function checkRelation(r: Relation): void {
           'say on which side of the neighbour it sits, for example side: "front"',
         );
       break;
+    case "offset_from": {
+      const n = [r.face, r.part, r.point].filter((x) => x !== undefined);
+      if (n.length !== 1)
+        throw bad(
+          "needs exactly one of face, part, point",
+          'write {rel:"offset_from", face:"<face>", by:[0.01, 0]}',
+        );
+      if (
+        r.point !== undefined &&
+        !(
+          Array.isArray(r.point) &&
+          r.point.length === 3 &&
+          r.point.every(isNum)
+        )
+      )
+        throw bad(
+          "point must be [x, y, z] in metres",
+          "give point: [0, 0.05, 0.1]",
+        );
+      if (!(Array.isArray(r.by) && r.by.length === 2 && r.by.every(isNum)))
+        throw bad(
+          "by must be [across, up] in metres",
+          "give by: [0.01, -0.005] (across and up of the host face)",
+        );
+      break;
+    }
   }
 }
 
@@ -750,6 +793,32 @@ export function place(
         let far = -Infinity;
         for (const p of pts) far = Math.max(far, dot(sub(p, O), v3));
         conds.push({ dir: t, value: far + r.by + half(v3), label });
+        break;
+      }
+      case "offset_from": {
+        let ref: Vec3;
+        if (r.point) ref = r.point;
+        else if (r.part !== undefined) {
+          const o = otherByName(r.part);
+          if (!o)
+            throw new PlaceError(
+              "place.name",
+              `${name}: ${label}: no placed part is named "${r.part}".`,
+              `placed parts: ${
+                others.length
+                  ? nearestNames(
+                      r.part,
+                      others.map((x) => x.name),
+                    ).join(", ")
+                  : "none"
+              }`,
+              "place that part first, or offset from a face or a point",
+            );
+          ref = o.centre;
+        } else ref = geo.face(r.face!, label).frame.origin;
+        const c = to2(ref);
+        conds.push({ dir: [1, 0], value: c[0] + r.by[0], label });
+        conds.push({ dir: [0, 1], value: c[1] + r.by[1], label });
         break;
       }
       default:
