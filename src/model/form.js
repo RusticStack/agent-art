@@ -177,6 +177,7 @@ export function massPolys(M, P, mi = 0) {
   };
   // FM2 C: closed primitives from named points (box / prism / wedge / tub); they add points <mass>_<gen><i>_<k>
   const genNotes = genSolids(M, P, mid, where, addPoly);
+  const extruded = genNotes.extruded;
   const sculpted = genSculpt(M, P, mid, where, addPoly);   // X8: a faceted solid from a side drawing
   (M.faces ?? []).forEach((f, i) => {
     const src = `faces[${i}]`;
@@ -253,6 +254,7 @@ export function massPolys(M, P, mi = 0) {
   // recessed pane: glazing, screens, vents behind); shell / pipe / rail / groove are added after the mass is built (formMesh)
   out.detail = [];
   if (genNotes && genNotes.length) out.notes = [...genNotes];
+  if (extruded.length) out.extruded = extruded;   // Y3: which way each prism / wedge depth went
   if (sculpted) out.sculpted = sculpted;
   (M.detail ?? []).forEach((d, i) => {
     const w = `${where} detail[${i}]`;
@@ -267,7 +269,7 @@ export function massPolys(M, P, mi = 0) {
       if (d.plate === undefined) { const sd = safeRecessDepth(out, P, face, inset, depth, polyNormal); if (sd.reduced) { (out.notes ??= []).push(`detail[${i}] ${d.frame !== undefined ? 'frame' : 'recess'} on ${face}: depth ${depth} m would come out through a neighbouring face; ${sd.d} m keeps it inside (a raked face: give w more or d less)`); depth = sd.d; } }
       applyOp(out, P, { inset: face, w: inset, ...(d.frame_material ? { rim_material: d.frame_material } : {}) }, w);
       applyOp(out, P, { extrude: face, d: d.plate !== undefined ? depth : -depth, ...(d.wall_material ? { side_material: d.wall_material } : {}) }, w);
-      const f = out.polys.find((p) => p.id === face);
+      const f = faceOf(out.polys, face);
       f.mat = d.material ?? (d.plate !== undefined ? f.mat : d.frame !== undefined ? 'glass' : 'dark');
       return;
     }
@@ -326,7 +328,7 @@ function trenchDetail(m, P, d, where) {
     // X7: valid input never makes faces cross: the rim is kept under 40 % of the face's narrowest width and the floor
     // above 25 % of the way to the mass's far side (a deeper trench met or passed the opposite faces)
     let w = w0, depth = depth0;
-    const f0 = m.polys.find((p) => p.id === fid);
+    const f0 = faceOf(m.polys, fid);
     if (f0) {
       const Q0 = f0.ids.map((id) => P.get(id)), n0 = unit(newell(Q0)), c0 = mul(Q0.reduce(add, [0, 0, 0]), 1 / Q0.length);
       let narrow = Infinity;
@@ -337,7 +339,7 @@ function trenchDetail(m, P, d, where) {
     }
     applyOp(m, P, { inset: fid, w, ...(d.frame_material ? { rim_material: d.frame_material } : {}) }, where);
     applyOp(m, P, { extrude: fid, d: -depth, ...(d.wall_material ? { side_material: d.wall_material } : {}) }, where);
-    const f = m.polys.find((p) => p.id === fid);
+    const f = faceOf(m.polys, fid);
     f.mat = d.material ?? 'dark';
     // rails along the floor's longest edge direction, standing on the floor (its normal, any face direction), bright
     // (a light satin metal: chrome mirrors the dark room and read black) and sized to the trench: about 6 % of the floor's width, 45 % of its depth
@@ -928,9 +930,26 @@ function massDetail(m, built, mesh, d, texOf, k) {
   return out;
 }
 
+/** Y3: a 2D polygon clipped to the rectangle |x| <= hw, |y| <= hh (Sutherland-Hodgman). */
+function clipToRect(poly, hw, hh) {
+  let P = poly;
+  for (const [ax, sg, lim] of [[0, 1, hw], [0, -1, hw], [1, 1, hh], [1, -1, hh]]) {
+    const out = [], inside = (p) => p[ax] * sg <= lim + 1e-12;
+    for (let i = 0; i < P.length; i++) {
+      const a = P[i], b = P[(i + 1) % P.length], ia = inside(a), ib = inside(b);
+      if (ia) out.push(a);
+      if (ia !== ib) { const t = (lim * sg - a[ax]) / (b[ax] - a[ax]); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+    }
+    P = out;
+    if (P.length < 3) return [];
+  }
+  return P;
+}
+
 /**
  * One decal on a named face (and on its mirror twin unless mirror:false): {face, text?:[{s, box?, font?, color?, size?}] |
- * "TEXT", shapes?, screen?, size?:[w,h] m (default 80 % of the face), offset?:[right, up] m, up?:[x,y,z], px?, glow?, lift?}.
+ * "TEXT", shapes?, screen?, size?:[w,h] m (default 80 % of the face), offset?:[right, up] m, up?:[x,y,z], px?, glow?, lift?,
+ * clip?:false (Y3: the decal is cut to its face by default)}.
  * -> meshes (internal units).
  */
 function faceDecal(m, built, d, k, where) {
@@ -964,8 +983,36 @@ function faceDecal(m, built, d, k, where) {
     const q = bpDecal({ size: size.map((x) => x * k), px, shapes: [...(d.shapes ?? []), ...ms], text, screen: d.screen, glow: d.glow, read_from: n, up: B.u });
     const off = Array.isArray(d.offset) ? d.offset : [0, 0], lift = Number(d.lift ?? 0.0006) + rise;
     const at = add(add(add(c, mul(B.r, (hi[0] + lo[0]) / 2 + off[0])), mul(B.u, (hi[1] + lo[1]) / 2 + off[1])), mul(n, lift));
-    for (const g of q.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { g.pos[i] += at[0] * k; g.pos[i + 1] += at[1] * k; g.pos[i + 2] += at[2] * k; }
-    out.push(q);
+    // Y3 item 6: the decal is clipped to its face (or the named face group); clip:false keeps the whole rectangle
+    let dm = q;
+    const g0 = q.groups.size === 1 ? [...q.groups.values()][0] : null;
+    if (d.clip !== false && g0 && g0.pos.length === 12) {
+      const V = [0, 1, 2, 3].map((i) => [g0.pos[i * 3] / k, g0.pos[i * 3 + 1] / k, g0.pos[i * 3 + 2] / k]);
+      const ex = sub(V[1], V[0]), ey = sub(V[3], V[0]), w = len(ex), h = len(ey), r2 = mul(ex, 1 / w), u2 = mul(ey, 1 / h);
+      const cD = add(add(c, mul(B.r, (hi[0] + lo[0]) / 2 + off[0])), mul(B.u, (hi[1] + lo[1]) / 2 + off[1]));
+      const to2 = (X) => { const v = sub(X, cD); return [dot(v, r2), dot(v, u2)]; };
+      const pieces = [];
+      let area = 0;
+      for (const p of f === L[0] ? [f] : L) {
+        const X = p.ids.map((id) => built.P.get(id));
+        for (const t of triangulatePoly(X)) {
+          const poly = clipToRect(t.map((i) => to2(X[i])), w / 2, h / 2);
+          let a2 = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; a2 += a[0] * b[1] - b[0] * a[1]; }
+          if (poly.length >= 3 && Math.abs(a2) > 1e-12) { pieces.push(a2 < 0 ? poly.reverse() : poly); area += Math.abs(a2) / 2; }
+        }
+      }
+      if (area < w * h * (1 - 1e-6)) {
+        dm = new Mesh();
+        for (const poly of pieces) {
+          const P3 = poly.map(([x, y]) => add(add(V[0], mul(ex, (x + w / 2) / w)), mul(ey, (y + h / 2) / h)).map((v) => v * k));
+          const fc = dm.face(g0.tex, P3, poly.map(() => n), poly.map(([x, y]) => [(x + w / 2) / w, 1 - (y + h / 2) / h]), n, 0);
+          fc.hard = true;
+        }
+        dm.cut = 1 - area / (w * h);
+      }
+    }
+    for (const g of dm.groups.values()) for (let i = 0; i < g.pos.length; i += 3) { g.pos[i] += at[0] * k; g.pos[i + 1] += at[1] * k; g.pos[i + 2] += at[2] * k; }
+    out.push(dm);
   }
   return out;
 }
@@ -978,7 +1025,18 @@ export function polysById(m, id) {
   const L = m.polys.filter((p) => p.of === id);
   if (L.length) return L;
   const a = /^(.*)\.(\d+)$/.exec(id);
-  return a ? m.polys.filter((p) => p.of === a[1] && p.k === Number(a[2])) : [];
+  const K = a ? m.polys.filter((p) => p.of === a[1] && p.k === Number(a[2])) : [];
+  if (K.length || typeof id !== 'string') return K;
+  // Y3: face ids keep the case they were written in; a reference in another case finds the one face it can mean
+  const lc = id.toLowerCase(), same = [...new Set(m.polys.flatMap((p) => [p.id, p.of]).filter((x) => typeof x === 'string' && x !== id && x.toLowerCase() === lc))];
+  return same.length === 1 ? polysById(m, same[0]) : [];
+}
+/** Y3: one face by id: the exact id, else the one face whose id differs only in case. */
+export function faceOf(polys, id) {
+  const f = polys.find((p) => p.id === id);
+  if (f || typeof id !== 'string') return f;
+  const L = polys.filter((p) => typeof p.id === 'string' && p.id.toLowerCase() === id.toLowerCase());
+  return L.length === 1 ? L[0] : undefined;
 }
 /** The form part: {type:"form", form?|blueprint?, mass?:"<id>"|[ids], materials?, checks?}. */
 export function formPart(a, ctx) {
@@ -1030,6 +1088,7 @@ export function formMesh(built, a, ctx, only = null) {
     if (m.trench_fixed) rep.trench_fixed = m.trench_fixed;
     if (m.traced) rep.traced = m.traced;
     if (m.notes && m.notes.length) rep.notes = m.notes.slice(0, 6);
+    if (m.extruded) rep.extruded = m.extruded.slice(0, 6);
     if (m.sculpted) rep.sculpted = m.sculpted;
     if (m.capped) rep.capped_loops = m.capped;
     reports.push(rep);
@@ -1042,7 +1101,7 @@ export function formMesh(built, a, ctx, only = null) {
   const built1 = (id, kind, n = 1) => { const r = repOf.get(id); if (r) { r.detail = r.detail || {}; r.detail[kind] = (r.detail[kind] || 0) + n; } };
   for (const m of built.masses) {
     if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
-    for (const d of m.detail) {
+    for (let d of m.detail) {
       built1(m.id, ['groove', 'rail', 'pipe', 'shell', 'frame', 'recess', 'trench', 'vent', 'slats'].find((x) => d[x] !== undefined) ?? 'other');
       // FM2: shell / pipe / rail geometry takes its material's full surface; a groove cuts the finished mass
       if (d.skin !== undefined) {
@@ -1050,6 +1109,9 @@ export function formMesh(built, a, ctx, only = null) {
         const L = typeof d.skin === 'string' ? polysById(m, d.skin) : m.polys;
         const wd = `form mass "${m.id}" detail skin`;
         if (!L.length) { const c = closest(String(d.skin), [...m.polys.map((p) => p.id), ...new Set(m.polys.filter((p) => p.of).map((p) => p.of))]); throw new Error(`${wd}: no face "${d.skin}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
+        // Y3: a face named in another case is echoed (and built) under its stored id
+        const d0 = d, sid = typeof d.skin === "string" && !L.some((p) => p.id === d.skin || p.of === d.skin) && !/.d+$/.test(d.skin) ? L[0].of ?? L[0].id : d.skin;
+        if (sid !== d0.skin) d = { ...d0, skin: sid };
         const r = formSkinDetail(m, built, meshes.get(m.id), d, L, k, texOf, wd);
         // Y3: the triangle budget of one detail (max_tris, default 20000): over it the detail is left out, with the cause
         const was = meshes.get(m.id), grew = r.mesh.triangles - was.triangles + r.adds.reduce((n, e) => n + e.mesh.triangles, 0) + (r.glass ? r.glass.triangles : 0);
@@ -1095,7 +1157,7 @@ export function formMesh(built, a, ctx, only = null) {
   for (const m of built.masses) {
     if (!m.decals || !meshes.has(m.id) || (only ? !only.has(m.id) : m.hidden)) continue;
     if (!Array.isArray(m.decals)) throw new Error(`form mass "${m.id}" decals must be a list [{face, text?, shapes?, screen?, size?, up?}]`);
-    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; built1(m.id, 'decals'); } });
+    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; built1(m.id, 'decals'); if (q.cut > 0.005) { const r = repOf.get(m.id); if (r) r.decals_clipped = [...(r.decals_clipped ?? []), `decals[${i}] on ${d.face}: ${q.cut >= 0.9995 ? 'all of it is' : `${Math.round(q.cut * 100)} % is`} outside the face and cut off (size / offset fit it; clip:false keeps the whole rectangle)`].slice(0, 6); } } });
   }
   // X10 item 9: rods / cables / hoses between form points (a twin on the other side when the form is mirrored)
   for (const R of built.rods || []) {

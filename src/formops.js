@@ -463,6 +463,15 @@ function findFace(form, fid) {
       if (id === fid) return { M, i };
     }
   }
+  // Y3: the same id in another case (face ids keep the case they were written in)
+  if (typeof fid === 'string') for (const M of form.masses || []) {
+    const mid = massIdOf(M.id);
+    let auto = 0;
+    for (let i = 0; i < (M.faces || []).length; i++) {
+      const f = M.faces[i], id = f && !Array.isArray(f) && f.id !== undefined ? f.id : `${mid}.f${auto++}`;
+      if (typeof id === 'string' && id.toLowerCase() === fid.toLowerCase()) return { M, i };
+    }
+  }
   const mid = String(fid).split('.')[0], M = (form.masses || []).find((x) => massIdOf(x.id) === massIdOf(mid));
   return M ? { M, gen: true } : null;
 }
@@ -519,7 +528,7 @@ export function patchForm(form, pt) {
     if (f.id === undefined) f.id = fid;
     for (const [k, x] of Object.entries(v)) { if (x === null) delete f[k]; else f[k] = x; }
     M.faces[hit.i] = f;
-    note('faces', `${fid}: ${Object.keys(v).join(', ')}`);
+    note('faces', `${f.id}: ${Object.keys(v).join(', ')}`);   // Y3: the id as stored (the patch may name it in another case)
   }
   return Object.fromEntries(Object.entries(ch).map(([k, L]) => [k, L.length > 12 ? [...L.slice(0, 12), `.. ${L.length - 12} more`] : L]));
 }

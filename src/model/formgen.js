@@ -36,13 +36,18 @@ function insetLoop(Q, n, w) {
   });
 }
 
+/** Y3: extrusion directions by name. */
+export const DIR_NAMES = { up: [0, 1, 0], down: [0, -1, 0], '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0], '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
+const dirWord = (n) => (n[1] > 0.9 ? ' (up)' : n[1] < -0.9 ? ' (down)' : Math.abs(n[1]) < 0.15 ? ' (sideways)' : n[1] > 0 ? ' (up, tilted)' : ' (down, tilted)');
+
 /**
- * box:{at:[x,y,z]|"<pt>", size:[w,h,d]} | [..]; prism:{loop:[ids], depth, dir?:[x,y,z], scale?:1, shift?:[x,y,z]} (wedge = prism
+ * box:{at:[x,y,z]|"<pt>", size:[w,h,d]} | [..]; prism:{loop:[ids], depth, dir?:[x,y,z]|"up"|"down"|"+x".."-z", both?, scale?:1, shift?:[x,y,z]} (wedge = prism
  * with scale < 1 or a shift; scale 0 = a pyramid); wedge:{loop, depth, scale?:0.4}; tub:{rim:[ids], floor?:[ids] | depth, wall:m,
  * lip?:true}. Each adds closed faces with ids <mass>.<kind><i>_<part>.
  */
 export function genSolids(M, P, mid, where, addPoly) {
   const notes = [];
+  notes.extruded = [];
   const many = (v) => (v === undefined || v === null ? [] : Array.isArray(v) && (v.length === 0 || typeof v[0] === 'object') ? v : [v]);
   const newPt = (id, p) => { let q = id, k = 0; while (P.has(q)) q = `${id}_${++k}`; P.set(q, p); return q; };
   many(M.box).forEach((B, i) => {
@@ -60,7 +65,10 @@ export function genSolids(M, P, mid, where, addPoly) {
     let L = loopIds(B && B.loop, P, `${w}.loop`), Q = L.map((id) => P.get(id));
     const d = Number(B.depth);
     if (!fin(d) || d === 0) throw new Error(`${w} needs depth (metres along the loop's normal; negative = the other way) and loop:[point ids]`);
-    const n = B.dir ? unit(B.dir) : unit(newell(Q));
+    // Y3: dir by name ("up", "down", "+x" .. "-z") or as a vector; both:true = half the depth to each side of the loop
+    const named = typeof B.dir === 'string' ? DIR_NAMES[B.dir.toLowerCase()] : undefined;
+    if (typeof B.dir === 'string' && !named) throw new Error(`${w}.dir must be [x,y,z] or one of ${Object.keys(DIR_NAMES).join(', ')} (got "${B.dir}")`);
+    const n = named ? named.slice() : B.dir ? unit(B.dir) : unit(newell(Q));
     if (len(n) < 0.5) throw new Error(`${w}: the loop has no area (its points are in a line); give dir:[x,y,z]`);
     // X8: a loop with points at different depths would build a base and cap that pass through each other: it is built
     // on the loop's best plane instead (new base points; the loop's own points stay where they are)
@@ -69,6 +77,9 @@ export function genSolids(M, P, mid, where, addPoly) {
       Q = pl.Q; L = Q.map((q, k) => newPt(`${L[k]}_${kind}${i}b`, q));
       notes.push(`${kind}[${i}]: the loop is not flat (its points are ${pl.spread} m apart along its normal, depth ${d} m): built on its best plane, points moved up to ${pl.moved} m. Give the loop one depth (or a depth larger than ${pl.spread} m) to keep the points`);
     }
+    if (B.both === true) { Q = Q.map((q) => add(q, mul(n, -d / 2))); L = Q.map((q, k) => newPt(`${L[k]}_${kind}${i}h`, q)); }
+    // Y3: which way the depth went, in the reply (a depth with no dir follows the loop's winding, which nobody can see)
+    notes.extruded.push(`${kind}${i}: ${Math.abs(d)} m ${B.both === true ? 'half to each side along' : 'along'} [${mul(n, Math.sign(d)).map((v) => Math.round(v * 100) / 100 + 0).join(', ')}]${dirWord(mul(n, Math.sign(d)))}`);
     const s = Number(B.scale ?? (kind === 'wedge' ? 0.4 : 1)), sh = B.shift ?? [0, 0, 0], c = cen(Q);
     if (!(s >= 0)) throw new Error(`${w}.scale must be >= 0 (1 = straight prism, 0 = pyramid)`);
     const far = s === 0 ? [newPt(`${mid}_${kind}${i}_apex`, add(add(c, mul(n, d)), sh))] : Q.map((q, k) => newPt(`${L[k]}_${kind}${i}`, add(add(add(c, mul(sub(q, c), s)), mul(n, d)), sh)));
