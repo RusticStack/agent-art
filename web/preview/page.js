@@ -205,7 +205,7 @@ async function render(job) {
   r.setSize(W, H, false);
   const { scene, rig } = stage(job.lighting);
   const gl = r.getContext();
-  const out = /** @type {{ rgba: string, drawn: number }[]} */ (new Array(job.shots.length));
+  const out = /** @type {{ rgba: string, drawn: number, dark?: number }[]} */ (new Array(job.shots.length));
   const byGlb = new Map();
   job.shots.forEach(([g, c], i) => { if (!byGlb.has(g)) byGlb.set(g, []); byGlb.get(g).push([c, i]); });
   const timing = { load: 0, draw: 0 };
@@ -326,8 +326,9 @@ function envStage(key, spec) {
  * Pixels the model covers in this view (the environment's sky and sea cover the whole frame, so the alpha channel
  * cannot tell): the scene drawn once more without them, in one flat colour, into a plain target.
  * @param {Scene} scene @param {import('three').Camera} camera @param {number} W @param {number} H @param {import('three').Object3D[]} hide
+ * @param {Uint8Array | null} [shot] the shot's pixels @param {{ dark?: number } | null} [out] gets `dark`
  */
-function maskCount(scene, camera, W, H, hide) {
+function maskCount(scene, camera, W, H, hide, shot = null, out = null) {
   const r = /** @type {import('three').WebGLRenderer} */ (renderer);
   if (!maskTarget || maskTarget.width !== W || maskTarget.height !== H) { maskTarget?.dispose(); maskTarget = new WebGLRenderTarget(W, H); }
   maskMaterial ??= new MeshBasicMaterial({ color: 0xffffff });
@@ -343,8 +344,9 @@ function maskCount(scene, camera, W, H, hide) {
   r.setRenderTarget(prev);
   hide.forEach((o, i) => { o.visible = vis[i]; });
   scene.fog = fog; scene.overrideMaterial = over; r.toneMapping = tm;
-  let n = 0;
-  for (let k = 0; k < px.length; k += 4) if (px[k] > 127) n++;
+  let n = 0, dark = 0;
+  for (let k = 0; k < px.length; k += 4) if (px[k] > 127) { n++; if (shot && shot[k] <= 4 && shot[k + 1] <= 4 && shot[k + 2] <= 4) dark++; }
+  if (out) out.dark = dark;   // Y4: the subject's pixels that came out black in the shot (the render guard)
   return n;
 }
 
@@ -361,7 +363,7 @@ async function renderEnv(job) {
   const { width: W, height: H } = job;
   r.setSize(W, H, false);
   const gl = r.getContext();
-  const out = /** @type {{ rgba: string, drawn: number }[]} */ (new Array(job.shots.length));
+  const out = /** @type {{ rgba: string, drawn: number, dark?: number }[]} */ (new Array(job.shots.length));
   const byGlb = new Map();
   job.shots.forEach(([g, c, e], i) => { if (!byGlb.has(g)) byGlb.set(g, []); byGlb.get(g).push([c, e ?? 0, i]); });
   const timing = { load: 0, draw: 0 };
@@ -485,11 +487,13 @@ async function renderEnv(job) {
             markFrame(r);
             const px = new Uint8Array(W * H * 4);
             gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : [])]) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
+            /** @type {{ dark?: number }} */
+            const sub = {};
+            const drawn = persp ? maskCount(scene, camera, W, H, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : [])], px, sub) : px.reduce((n, v, k) => (k % 4 === 3 && v > 127 ? n + 1 : n), 0);
             timing.draw += performance.now() - td;
             // X11: the highlight guard (shots with extra lights): meshes whose pixels clip to white, and the light behind it
             const glare = rig && persp ? glareGuard(r, scene, camera, W, H, roots, [env.group, catcher, ...(vista ? [vista.group] : []), ...(facet ? [facet.group] : []), ...(set ? [set.group] : []), rig.group], px, rig) : [];
-            out[i] = { rgba: b64(px), drawn, ...(glare.length ? { glare } : {}) };
+            out[i] = { rgba: b64(px), drawn, ...(sub.dark !== undefined ? { dark: sub.dark } : {}), ...(glare.length ? { glare } : {}) };
           }
           infos[env.params.name] = env.info();
         } finally {

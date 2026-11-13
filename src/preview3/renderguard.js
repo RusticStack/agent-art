@@ -1,11 +1,17 @@
 // X10 item 3: the render guard. A preview that comes back (near-)uniformly black says so, and names the geometry that
 // can blacken a whole frame (a non-finite position, normal or UV spreads through bloom and AO) by part id.
 
-/** Indexes of shots (rgba, W x H) that are near-uniformly black: 99.5 % of pixels darker than 5 / 255 on every channel. */
+/**
+ * Indexes of shots (rgba bytes or the page's base64 string, W x H) that are black: 99.5 % of the frame darker than
+ * 5 / 255 on every channel, or (Y4) the subject alone: 98 % of the model's own pixels (shot.dark of shot.drawn, counted
+ * by the page; a non-finite pixel reads back as black) while the backdrop is lit.
+ */
+export const subjectBlack = (s) => !!s && s.drawn >= 64 && s.dark >= s.drawn * 0.98;
 export function blackShots(shots, W, H) {
   const out = [];
   shots.forEach((s, i) => {
-    const d = s && s.rgba;
+    if (subjectBlack(s)) { out.push(i); return; }
+    const d = s && (typeof s.rgba === 'string' ? Buffer.from(s.rgba, 'base64') : s.rgba);
     if (!d || !d.length) return;
     const n = Math.floor(d.length / 4);
     let dark = 0;
@@ -49,15 +55,15 @@ export function badGeometry(mesh, nameOf = (pid) => pid) {
 }
 
 /** The reply fields when shots came back black: which views, what geometry is suspect, and the next step. */
-export function blackReply(idx, labels, mesh, nameOf) {
+export function blackReply(idx, labels, mesh, nameOf, shots = []) {
   if (!idx.length) return null;
   const bad = badGeometry(mesh, nameOf);
   const worst = bad.filter((r) => r.non_finite || r.zero_normals);
   return {
-    render_black: `${idx.length} view${idx.length > 1 ? 's' : ''} came back near-uniformly black (${idx.map((i) => labels[i]?.label ?? i).slice(0, 6).join(', ')})`,
+    render_black: `${idx.length} view${idx.length > 1 ? 's' : ''} came back ${idx.every((i) => subjectBlack(shots[i])) ? 'with a black subject (the model\'s own pixels are black or non-finite)' : 'near-uniformly black'} (${idx.map((i) => labels[i]?.label ?? i).slice(0, 6).join(', ')})`,
     ...(bad.length ? { suspect_geometry: bad } : {}),
     render_black_next: worst.length
       ? `hide the parts named in suspect_geometry (preview {hide:["${worst[0].part}"]}) and fix their numbers (a stamp or path with a zero size, a span given twice)`
-      : 'no non-finite geometry found: check the lights (intensity, exposure) and env; preview {hide:[ids]} narrows it down',
+      : 'no non-finite geometry found: check the lights (intensity, exposure), env, and that the camera is not under the set floor or inside a part; preview {only:[ids]} / {hide:[ids]} narrows it down to a part and its material',
   };
 }

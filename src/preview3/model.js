@@ -294,7 +294,7 @@ export async function threePreview(engine, def0, a, h) {
   const tRender = performance.now();
   // X10 item 3: a near-uniformly black view says so and names the geometry that can blacken a frame
   const black = blackShots(res.shots, p.W, p.H);
-  if (black.length) { const parts = def.parts || []; p.reply = { ...p.reply, ...blackReply(black, p.labels, p.meshes && p.meshes[0], (pid) => { const q = parts[pid]; return q ? q.id ?? q.name ?? `part ${pid}` : `part ${pid}`; }) }; }
+  if (black.length) { const parts = def.parts || []; p.reply = { ...p.reply, ...blackReply(black, p.labels, p.meshes && p.meshes[0], (pid) => { const q = parts[pid]; return q ? q.id ?? q.name ?? `part ${pid}` : `part ${pid}`; }, res.shots) }; }
   const imgs = res.shots.map((s, i) => {
     const po = p.post && p.post[i];
     if (po && po.plan) return drawPlanOverlay(shotImage(s.rgba, p.W, p.H, [30, 33, 40]), po.plan, p.scale);   // the plan on the software preview's backdrop
