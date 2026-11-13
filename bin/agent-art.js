@@ -8,8 +8,9 @@ import { Engine, OP_NAMES } from '../src/engine.js';
 import { helpText, TOPICS } from '../src/docs.js';
 import { SKILLS, skillFile, skillText } from '../src/skills.js';
 import { startServer, APP_ID, packResult, VERSION } from '../src/server.js';
-import { runMcp, openBrowser, runTool, TOOLS, INSTRUCTIONS } from '../src/mcp.js';
+import { runMcp, openBrowser, runTool, INSTRUCTIONS } from '../src/mcp.js';
 import { resolveHome, batchOutPath } from '../src/cli.js';
+import { activeProfile, listFor, toolsFor } from '../src/profiles.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,6 +31,7 @@ const legacyNote = () => {
   if (fs.existsSync(legacy) && path.resolve(legacy) !== home) console.error(`note: ${legacy} is no longer used implicitly (since 0.3.0); the workspace is ${home}. Pass --home "${legacy}" to use it.`);
 };
 const open = flag('open');
+const profileFlag = flag('profile'); // --profile / AGENT_ART_PROFILE: which tools mcp, tools and tool offer
 // --debug [full|on|off]: only those words are its value, so `--debug mcp` still runs mcp
 const debugFlag = (() => {
   const i = argv.indexOf('--debug');
@@ -44,7 +46,8 @@ const [cmd = 'help', ...rest] = argv;
 const USAGE = `agent-art — pixel art editor for AI agents, with a live web UI
 
   agent-art serve [--port 7420] [--home DIR] [--open]   run the web UI + API
-  agent-art mcp   [--port 7420] [--home DIR] [--open] [--debug [full]]   MCP stdio server; always runs the web UI
+  agent-art mcp   [--port 7420] [--home DIR] [--open] [--debug [full]] [--profile P]   MCP stdio server; always runs the web UI
+        --profile / AGENT_ART_PROFILE: default (the released tools) | 2d | audio | legacy3d | 3d | all, or several ("2d,3d")
         (reuses a running 'serve', else hosts it; next free port if taken). --open / AGENT_ART_OPEN=1 opens the browser.
         --debug / AGENT_ART_DEBUG=1 logs every tool call (estimated tokens, time, errors, engine ops) to
         <home>/debug/usage-<date>.jsonl; "full" also keeps the arguments; AGENT_ART_DEBUG_FILE picks the file
@@ -67,7 +70,7 @@ Tip (Windows / any shell): avoid quoting problems by piping JSON on stdin:
   EOF
 
 ops: ${OP_NAMES.join(', ')}
-env: AGENT_ART_PORT, AGENT_ART_HOME, AGENT_ART_OPEN, AGENT_ART_DEBUG, AGENT_ART_DEBUG_FILE (workspace: ${home})`;
+env: AGENT_ART_PORT, AGENT_ART_HOME, AGENT_ART_PROFILE, AGENT_ART_OPEN, AGENT_ART_DEBUG, AGENT_ART_DEBUG_FILE (workspace: ${home})`;
 
 /** Debug usage log for CLI calls (--debug / AGENT_ART_DEBUG); AGENT_ART_DEBUG_SESSION groups a run's calls. */
 let cliLog;
@@ -136,7 +139,8 @@ async function main() {
   } else if (cmd === 'mcp') {
     legacyNote();
     const debug = debugLevel(debugFlag); // --debug [full] or AGENT_ART_DEBUG
-    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug });
+    const profile = activeProfile(profileFlag).join(','); // an unknown name fails here with the valid ones
+    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile });
   } else if (cmd === 'op') {
     const [op, json] = rest;
     if (!op) throw new Error('usage: agent-art op <op> <json>');
@@ -182,10 +186,10 @@ async function main() {
     if (failed) process.exitCode = 1;
   } else if (cmd === 'tools') {
     const cliNote = 'CLI bridge: agent-art tool <art_tool> <json|-> [--out view.png]. --out is only written when the reply has an image (default <home>/views/view.png). A server already on the port is used only when it serves the same workspace (--home / AGENT_ART_HOME). Use forward slashes in JSON paths (C:/x/y.png: a backslash must be escaped in JSON). Each call is a fresh process: art_undo history only survives between calls while "agent-art serve" is running (same AGENT_ART_HOME / port).\n';
-    const text = [`${INSTRUCTIONS}\n`, cliNote, ...TOOLS.map((t) => `${t.name}: ${t.description}\n  args: ${Object.keys(t.inputSchema.properties || {}).join(', ')}\n`)].join('\n');
+    const text = [`${INSTRUCTIONS}\n`, cliNote, ...toolsFor(activeProfile(profileFlag)).map((t) => `${t.name}: ${t.description}\n  args: ${Object.keys(t.inputSchema.properties || {}).join(', ')}\n`)].join('\n');
     console.log(text);
     // what a CLI agent loads instead of the MCP tool list
-    cliUsage()?.start({ client: { name: 'cli' }, instructions: INSTRUCTIONS, tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), prompts: [] });
+    cliUsage()?.start({ client: { name: 'cli' }, instructions: INSTRUCTIONS, tools: listFor(activeProfile(profileFlag)), prompts: [] });
     cliUsage()?.list('cli/tools', text);
   } else if (cmd === 'tool') {
     const [name, json] = rest;
@@ -198,7 +202,7 @@ async function main() {
     const run = !usage ? runner.run : async (op, a) => { const o0 = performance.now(); try { return await runner.run(op, a); } finally { ops.push({ op, ms: Math.round(performance.now() - o0) }); } };
     const t0 = performance.now();
     try {
-      const content = await runTool(name, args, run);
+      const content = await runTool(name, args, run, undefined, activeProfile(profileFlag).join(','));
       usage?.call({ tool: name, args, content, ms: performance.now() - t0, ok: true, ops });
       for (const c of content) {
         if (c.type === 'text') console.log(c.text);
