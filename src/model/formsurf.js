@@ -11,6 +11,9 @@ import { formWear, classifyFaces } from './wearform.js';
 import { applyMaterial, applySurface, partForSpec } from './surfaces.js';
 import { normFacetTone } from './facettone.js';
 import { Mesh } from './mesh.js';
+import { wearAudit } from './wearaudit.js';
+import { tileBasis } from './faces.js';
+import { curTexelScale } from './style.js';
 
 const WEAR_KEYS = ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'];
 const ROLE_EXTRA = { dark: '#1e2227', trim: '#8a9099' };
@@ -66,6 +69,28 @@ export function formSurface(a = {}, bp = null) {
   };
 }
 
+/**
+ * X5 item 1: form faces (mode 0) carry UVs tiled for the texture they were built in (a 1x1 colour). Wear moves them onto
+ * N x N grime / scuff / edge textures, so the old UVs repeated each grime tile hundreds of times per metre and the render
+ * averaged it to a flat colour. Re-tile every form face for the texture it now samples (the ramp faces keep their UVs).
+ */
+export function retile(mesh) {
+  const ts = curTexelScale();
+  for (const g of mesh.groups.values()) {
+    if (g.overlay || !g.faces || g.tex.ramp) continue;
+    const W = g.tex.width || 1, H = g.tex.height || 1;
+    for (const f of g.faces) {
+      if (f.mode !== 0 || !(f.form || f.nm === 'source')) continue;
+      const { t, b } = tileBasis(f.n);
+      for (let v = f.v; v < f.v + f.vc; v++) {
+        const p = [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]];
+        g.uv[v * 2] = ((p[0] * t[0] + p[1] * t[1] + p[2] * t[2]) * ts) / W; g.uv[v * 2 + 1] = (-(p[0] * b[0] + p[1] * b[1] + p[2] * b[2]) * ts) / H;
+      }
+    }
+  }
+  return mesh;
+}
+
 /** facet_tone of a face / mass -> the face record field (or null). */
 export const toneOf = (v, where) => { try { return normFacetTone(v); } catch (e) { throw new Error(`${where}: ${e.message}`); } };
 
@@ -87,11 +112,14 @@ export function finishSurface(subs, ctx) {
   for (const e of subs.values()) {
     const f = e.S.fields;
     let m = e.mesh;
-    if (kinds && f.wear && WEAR_KEYS.some((k) => Number(f.wear[k]) > 0)) m = formWear(m, f.wear, kinds);
+    if (kinds && f.wear && WEAR_KEYS.some((k) => Number(f.wear[k]) > 0)) m = formWear(m, { ...f.wear, light: true }, kinds);
+    if (f.wear) retile(m);
     const p = partForSpec({ type: 'form', ...f });
     applyMaterial(m, p, ctx);
     applySurface(m, p, ctx);
     out.add(m);
   }
+  const audit = wearAudit(out, [...subs.values()].map((e) => e.S.fields.wear));
+  if (audit) out.wearAudit = audit;
   return out;
 }

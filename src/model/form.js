@@ -847,6 +847,8 @@ export function formPart(a, ctx) {
   const built = buildForm(form, { allowEmpty: a.mass === undefined, extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `form.edits[${j}]`)) : null });
   return formMesh(built, a, ctx, only);
 }
+/** X5: the wear each form mass really carries in the last full build (mass id | surface labels -> audit); the form reply reads it. */
+export const WEAR_AUDIT = new Map();
 /** Mesh of a built form (booleans and wires applied); notes carry the short report. */
 export function formMesh(built, a, ctx, only = null) {
   const k = UNITS_PER_METRE, bp = a.blueprint && typeof a.blueprint === 'object' ? a.blueprint : null;
@@ -879,6 +881,7 @@ export function formMesh(built, a, ctx, only = null) {
     const rep = massReport(m, built.P, tris, a.checks !== false && tris.length <= 20000);
     rep.surface = [...s.used.keys()];
     const notes = [...s.used.values()].map((S) => S.note).filter(Boolean);
+    if (s.mesh.wearAudit) { rep.wear_drawn = s.mesh.wearAudit.line; notes.push(...s.mesh.wearAudit.warnings); WEAR_AUDIT.set(`${m.id}|${rep.surface.join('|')}`, s.mesh.wearAudit); }
     if (notes.length) rep.surface_warnings = [...new Set(notes)];
     if (m.faceted) rep.faceted = m.faceted;
     if (m.capped) rep.capped_loops = m.capped;

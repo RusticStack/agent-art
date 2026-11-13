@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelDefs } from './modelstore.js';
-import { buildForm, massPolys, formMesh, r4, newell, massIdOf } from './model/form.js';
+import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { decodeImage } from './jpeg.js';
@@ -617,7 +617,9 @@ export function formOpsFor(api) {
       const hasPart = (def?.parts || []).some((p) => p && p.type === 'form');
       // X2: a form of cameras / points only adds no part (and with no model yet it is stored on a new blueprint)
       const parts = [...(def?.parts || []), ...(hasPart || !built.masses.length ? [] : [{ type: 'form', id: 'form' }])];
+      WEAR_AUDIT.clear();
       const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
+      wearReply(mesh.formReport);
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles,
         ...(converted ? { to_form: converted } : {}),
@@ -654,6 +656,15 @@ export function formOpsFor(api) {
       return reply;
     },
   };
+}
+/** X5 item 1: the wear the full build really drew on each mass (faces per key, tile size) and what it could not draw. */
+function wearReply(reports) {
+  for (const rep of reports || []) {
+    const au = rep.surface && WEAR_AUDIT.get(`${rep.mass}|${rep.surface.join('|')}`);
+    if (!au) continue;
+    rep.wear_drawn = au.line;
+    if (au.warnings.length) rep.surface_warnings = [...new Set([...(rep.surface_warnings || []), ...au.warnings])];
+  }
 }
 export { EDIT_OPS, massPolys };
 export const _test = { Mesh };
