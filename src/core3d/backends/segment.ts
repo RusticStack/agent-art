@@ -111,14 +111,30 @@ export type ModelRun = {
 
 export type Importer = (name: string) => Promise<any>;
 
+// The runtime is optional (fetched by setup). The type check reads the small local declaration in
+// transformers.d.ts instead of the package, so it passes without it; at run time a missing package
+// rejects here and runtime() turns that into the error naming the setup step.
 // The library is named literally so the zone import rules can read it.
+export const RUNTIME = "@huggingface/transformers";
 const defaultImporter: Importer = (name) => {
-  if (name === "@huggingface/transformers")
-    return import("@huggingface/transformers");
+  if (name === RUNTIME) return import("@huggingface/transformers");
   return Promise.reject(
     new Error(`segment backend: unknown library "${name}"`),
   );
 };
+
+/** The model runtime, or an error naming the setup step when it is not installed. */
+export async function loadRuntime(
+  importer: Importer = defaultImporter,
+): Promise<any> {
+  try {
+    return await importer(RUNTIME);
+  } catch (e) {
+    throw new Error(
+      `the model runtime (${RUNTIME}) is not installed. Run \`${SETUP_HINT}\`, then retry. Cause: ${String((e as Error)?.message ?? e).slice(0, 160)}`,
+    );
+  }
+}
 
 /** <home>/setup3d/models, home from the option, else AGENT_ART_HOME, else ~/.agent-art. */
 export function modelsDir(home?: string): string {
@@ -175,13 +191,7 @@ export function pictureModels(opt: ModelOptions = {}): PictureModelSet {
 
   async function runtime(): Promise<any> {
     if (lib) return lib;
-    try {
-      lib = await importer("@huggingface/transformers");
-    } catch (e) {
-      throw new Error(
-        `the model runtime (@huggingface/transformers) is not installed. Run \`${SETUP_HINT}\`, then retry. Cause: ${String((e as Error)?.message ?? e).slice(0, 160)}`,
-      );
-    }
+    lib = await loadRuntime(importer);
     lib.env.allowRemoteModels = false;
     lib.env.allowLocalModels = true;
     lib.env.localModelPath = dir.replace(/\\/g, "/") + "/";

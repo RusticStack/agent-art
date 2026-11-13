@@ -7,6 +7,7 @@ import path from "node:path";
 import { encodePng } from "../../../src/core3d/backends/picture.ts";
 import {
   MODELS,
+  loadRuntime,
   missingFiles,
   pictureModels,
   standIn,
@@ -74,6 +75,27 @@ test("picture models: missing model files name the setup command, nothing is dow
   );
   await M.close();
   assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test("picture models: a missing runtime package names the setup command", async () => {
+  const absent = async (name: string) => {
+    const e = new Error(`Cannot find package '${name}'`) as Error & {
+      code: string;
+    };
+    e.code = "ERR_MODULE_NOT_FOUND";
+    throw e;
+  };
+  await assert.rejects(loadRuntime(absent), (e: Error) => {
+    assert.match(e.message, /@huggingface\/transformers\) is not installed/);
+    assert.match(e.message, /agent-art setup 3d/);
+    return true;
+  });
+  // the default loader either finds the package or fails the same way
+  const ok = await loadRuntime().then(
+    () => "present",
+    (e: Error) => e.message,
+  );
+  assert.ok(ok === "present" || /agent-art setup 3d/.test(ok), ok);
 });
 
 test("mask border: outer loop and hole, sub-pixel, areas right", () => {
