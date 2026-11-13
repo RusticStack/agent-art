@@ -64,8 +64,15 @@ import {
   snapPath,
   tubeZone,
 } from "./seeded-zones.ts";
+import { mendSlivers } from "./seeded-slivers.ts";
+import { findTubes, fitBone, flatPart, regionAxis } from "./seeded-axes.ts";
+import { faultyCaps, repairCaps } from "./seeded-caps.ts";
+import type { CapNote } from "./seeded-caps.ts";
+import type { TubeNote } from "./seeded-axes.ts";
 
 export type { AxisSpec, FacetSpec } from "./seeded-zones.ts";
+export type { TubeNote } from "./seeded-axes.ts";
+export type { CapNote } from "./seeded-caps.ts";
 
 export type SizeSpec = number | Record<string, number> | ((p: Vec3) => number);
 
@@ -84,8 +91,12 @@ export interface SeededOptions {
   lines?: { name?: string; points: Vec3[] }[];
   /** Hand-stated facets (corners in order); built first, seeds fill between them. */
   facets?: FacetSpec[];
-  /** Tubes faceted as rings round these axes. */
+  /** Tubes faceted as rings round these axes (points, a bone to fit, or a region to find the axis in). */
   axes?: AxisSpec[];
+  /** Find tube-like parts and their axes from the form. Default: on when no axis is stated. */
+  findTubes?: boolean;
+  /** "caps": rebuild fan caps of the input that cross the rest (flat or domed), reported in caps. Default: refuse and name them. */
+  repair?: "caps";
   /** Mirror plane (true: x = 0). The result is mirror-exact. */
   symmetry?: boolean | { normal?: Vec3; offset?: number };
   /** true: every corner is a vertex of the input. Default false. */
@@ -115,6 +126,20 @@ export interface SeededReport {
   thin: { region: string; size: number; stated: number; reason: string }[];
   /** Dense vertices the contraction kept as extra corners (0 when every collapse passed). */
   guardKept: number;
+  /** Tubes faceted by rings: stated, fitted to a bone, found in a region, or found from the form. */
+  tubes: TubeNote[];
+  /** Share of the skin's area in flat parts (0..1); at 0.95 and above the reply says the size does not change the look. */
+  flatShare: number;
+  /** Fan caps of the input rebuilt by repair: "caps". */
+  caps: CapNote[];
+  /** Sliver removal: edges flipped, corners merged, triangles still under minAngle. */
+  slivers: {
+    flips: number;
+    merges: number;
+    moves: number;
+    splits: number;
+    left: number;
+  };
   seeds: number;
   lineSamples: number;
   zones: {
@@ -142,12 +167,71 @@ export function seededFacet(
   o: SeededOptions,
 ): { mesh: RegionMesh; report: SeededReport } {
   const t0 = performance.now();
+  // an input that crosses itself cannot give a valid result: name the triangles, or rebuild
+  // the fan caps involved when asked (never silently)
+  let caps: CapNote[] = [];
+  const full = checkMesh(input, { listLimit: 1e6 });
+  if (full.counts["self-intersection"]) {
+    const found = faultyCaps(input, full);
+    if (o.repair === "caps" && found.length) {
+      const fixed = repairCaps(input, full);
+      caps = fixed.caps;
+      input = fixed.mesh;
+    }
+    const again = caps.length ? checkMesh(input, { listLimit: 1e6 }) : full;
+    if (again.counts["self-intersection"]) {
+      const pairs = again.faults
+        .filter((f) => f.kind === "self-intersection")
+        .slice(0, 3)
+        .map(
+          (f) =>
+            `triangles ${f.triangles.join(" and ")} at (${f.at.join(", ")}) m`,
+        )
+        .join("; ");
+      const left = faultyCaps(input, again);
+      throw new Error(
+        `facet seeded: the input crosses itself in ${again.counts["self-intersection"]} places (${pairs}). ` +
+          (left.length
+            ? `${left.map((c) => `Triangles ${c.triangles[0]} to ${c.triangles[c.triangles.length - 1]} are a fan cap round vertex ${c.vertex} at (${c.at.join(", ")}) m with ${c.corners} corners`).join("; ")}. ` +
+              (o.repair === "caps"
+                ? 'repair "caps" found no flat or domed cap that stays clear; close that hole in the input.'
+                : 'Call again with repair: "caps" to rebuild such caps flat or domed.')
+            : "Fix the input first; the kernel's check lists every crossing."),
+      );
+    }
+  }
   const first = attempt(input, o);
+  first.report.caps = caps;
+  if (caps.length)
+    first.report.message += `; caps rebuilt: ${caps.map((c) => `vertex ${c.vertex} (${c.corners} corners) ${c.rebuilt}`).join(", ")}`;
   if (first.mesh.check?.ok) {
     first.report.ms = performance.now() - t0;
     return first;
   }
   const fault = first.mesh.check?.message ?? "not valid";
+  // creases of an organic skin can tangle (eye and mouth corners): keep only sharper ones
+  const cd = o.creaseDeg ?? 30;
+  for (const more of [15, 30]) {
+    if (cd + more > 75) break;
+    let r: { mesh: RegionMesh; report: SeededReport } | null = null;
+    try {
+      r = attempt(input, { ...o, creaseDeg: cd + more });
+    } catch {
+      break;
+    }
+    if (!r.mesh.check?.ok) continue;
+    const at = first.mesh.check?.faults[0]?.at;
+    r.report.caps = caps;
+    r.report.message +=
+      `; creases kept from ${cd + more} deg, not ${cd}: at ${cd} they tangle` +
+      (at ? ` near (${at.join(", ")}) m` : "") +
+      " and the result crossed itself" +
+      (caps.length
+        ? `; caps rebuilt: ${caps.map((c) => `vertex ${c.vertex} (${c.corners} corners) ${c.rebuilt}`).join(", ")}`
+        : "");
+    r.report.ms = performance.now() - t0;
+    return r;
+  }
   for (const f of [0.7, 0.5, 0.35]) {
     let r: { mesh: RegionMesh } | null = null;
     try {
@@ -269,15 +353,88 @@ function attempt(
   const zones: Zone[] = [];
   const taken = new Set<number>();
   const banned = new Uint8Array(W.P.length / 3);
+  const tubes: TubeNote[] = [];
+  const axisLength = (pts: Vec3[]) => {
+    let L = 0;
+    for (let i = 1; i < pts.length; i++) L += dist(pts[i - 1], pts[i]);
+    return L;
+  };
   for (const ax of o.axes ?? []) {
-    const z = tubeZone(W, tree, ax, (p) => sizeOf(p, 0), onVertices, taken);
+    let spec: AxisSpec = ax;
+    let note: TubeNote;
+    if (!ax.points && ax.region !== undefined) {
+      const ri = names.indexOf(ax.region);
+      if (ri < 0)
+        throw new Error(
+          `facet seeded: axis region "${ax.region}" is not a region of the mesh (regions: ${names.slice(0, 6).join(", ")}).`,
+        );
+      const r = regionAxis(W, adj, h, ri, ax.region);
+      spec = { ...ax, name: ax.name ?? ax.region, points: r.points };
+      note = {
+        name: spec.name as string,
+        from: "region",
+        length: r.length,
+        radius: r.radius,
+        points: r.points.length,
+      };
+    } else if (ax.bone && ax.points) {
+      const pts = fitBone(W, adj, h, tree, ax.points, ax.name ?? "bone", taken);
+      spec = { ...ax, points: pts };
+      note = {
+        name: ax.name ?? "bone",
+        from: "bone",
+        length: axisLength(pts),
+        radius: 0,
+        points: pts.length,
+      };
+    } else {
+      if (!ax.points)
+        throw new Error(
+          `facet seeded: axis "${ax.name ?? "axis"}" needs points, or a region name to find its axis in.`,
+        );
+      note = {
+        name: ax.name ?? "axis",
+        from: "stated",
+        length: axisLength(ax.points),
+        radius: 0,
+        points: ax.points.length,
+      };
+    }
+    const z = tubeZone(W, tree, spec, (p) => sizeOf(p, 0), onVertices, taken);
     for (const t of z.remove) taken.add(t);
     zones.push(z);
+    tubes.push(note);
   }
   for (const f of o.facets ?? []) {
     const z = facetZone(W, adj, tree, f, h, taken, banned);
     for (const t of z.remove) taken.add(t);
     zones.push(z);
+  }
+  // tubes found from the form when no axis is stated (or when asked); not on a body of flat
+  // faces, whose prisms already read faceted
+  if (
+    o.findTubes ??
+    (!(o.axes && o.axes.length) &&
+      flatPart(
+        W,
+        adj,
+        Array.from({ length: W.T.length / 3 }, (_, t) => t),
+      ) < 0.95)
+  ) {
+    const found = findTubes(W, adj, h, taken);
+    found.axes.forEach((ax, i) => {
+      const note = found.notes[i];
+      try {
+        const z = tubeZone(W, tree, ax, (p) => sizeOf(p, 0), onVertices, taken);
+        for (const t of z.remove) taken.add(t);
+        zones.push(z);
+      } catch (e) {
+        note.skipped = (e as Error).message
+          .replace(/^facet seeded: /, "")
+          .split(";")[0];
+      }
+      tubes.push(note);
+    });
   }
   if (taken.size) {
     const T: number[] = [];
@@ -894,6 +1051,57 @@ function attempt(
     seeds++;
     spread(v);
   }
+  // a curved part between kept lines too small for a seed (a fan closing a hole, a dimple) would
+  // be spanned from one of its line corners and cut through the skin next to it: it keeps the
+  // vertex farthest from its lines as a corner
+  {
+    const nC = Math.max(0, ...Array.from(chart)) + 1;
+    const has = new Uint8Array(nC);
+    const far = new Int32Array(nC).fill(-1);
+    const nrm: Vec3[] = Array.from({ length: nC }, () => [0, 0, 0] as Vec3);
+    const cen: Vec3[] = Array.from({ length: nC }, () => [0, 0, 0] as Vec3);
+    const cnt = new Float64Array(nC);
+    for (let t = 0; t < fanStart; t++) {
+      const c = chart[t];
+      if (c < 0) continue;
+      nrm[c] = add(
+        nrm[c],
+        triN(W.P, W.T[t * 3], W.T[t * 3 + 1], W.T[t * 3 + 2]),
+      );
+      for (let k = 0; k < 3; k++) {
+        const v = W.T[t * 3 + k];
+        cen[c] = add(cen[c], vtx(v));
+        cnt[c]++;
+        if (isSeed[v]) has[c] = 1;
+        if (
+          !onLine(v) &&
+          !isApex[v] &&
+          (far[c] < 0 || dLine[v] > dLine[far[c]])
+        )
+          far[c] = v;
+      }
+    }
+    const spreadOf = new Float64Array(nC);
+    const off = new Float64Array(nC);
+    for (let t = 0; t < fanStart; t++) {
+      const c = chart[t];
+      if (c < 0 || has[c] || far[c] < 0) continue;
+      const n = norm(nrm[c]);
+      const m = scale(cen[c], 1 / cnt[c]);
+      for (let k = 0; k < 3; k++) {
+        const p = vtx(W.T[t * 3 + k]);
+        spreadOf[c] = Math.max(spreadOf[c], dist(p, m));
+        off[c] = Math.max(off[c], Math.abs(dot(sub(p, m), n)));
+      }
+    }
+    for (let c = 0; c < nC; c++) {
+      if (has[c] || far[c] < 0 || !(off[c] > 0.15 * spreadOf[c])) continue;
+      const v = far[c];
+      isSeed[v] = 1;
+      label[v] = v;
+      seeds++;
+    }
+  }
 
   // ---- 8. cells: flood from seeds and line vertices, never across a kept line
   const key = new Float64Array(nV).fill(Infinity);
@@ -1078,7 +1286,7 @@ function attempt(
       zoneTri.push(1);
     }
   });
-  const keptOut = new Set<number>();
+  let keptOut = new Set<number>();
   for (const [k2] of kept) {
     const a = rep(Math.floor(k2 / 4194304));
     const b = rep(k2 % 4194304);
@@ -1098,88 +1306,238 @@ function attempt(
     }
   }
 
-  // ---- 12. mirror
-  const regions = input.regions.map((r) => ({ ...r }));
-  if (plane) {
-    const n0 = P.length / 3;
-    const used = new Uint8Array(n0);
-    for (const v of outT) used[v] = 1;
-    const mirror = new Int32Array(n0).fill(-1);
-    const onPlane = (v: number) =>
-      Math.abs(dot(pt(P, v), plane.n) - plane.d) < 1e-12;
-    for (let v = 0; v < n0; v++) {
-      if (!used[v]) continue;
-      if (onPlane(v)) {
-        mirror[v] = v;
-        continue;
-      }
-      const p = pt(P, v);
-      const sd = dot(p, plane.n) - plane.d;
-      const q = sub(p, scale(plane.n, 2 * sd));
-      for (let a = 0; a < 3; a++)
-        if (Math.abs(plane.n[a]) === 1) q[a] = 2 * plane.d * plane.n[a] - p[a];
-      mirror[v] = P.length / 3;
-      P.push(q[0], q[1], q[2]);
+  // ---- 11b. slivers: flips and merges under the angle limit (kept only if the result is valid)
+  const fixedOut = new Uint8Array(P.length / 3);
+  // line ends and junctions, stated points, zone corners and plane corners never move; a corner
+  // where one line only turns may slide along that line
+  for (let v = 0; v < nV; v++)
+    if (
+      isApex[v] ||
+      forced.has(v) ||
+      (corner[v] &&
+        mergedInto[v] < 0 &&
+        (lineNb[v].length !== 2 ||
+          lineNb[v].some(
+            (y) => ((kept.get(ekey(v, y)) ?? 0) & (K_SYM | K_ZONE)) !== 0,
+          )))
+    )
+      fixedOut[v] = 1;
+  const chainsByEnds = new Map<number, number[]>();
+  const chainsAtCorner = new Map<number, number[]>();
+  chains.forEach((c, i) => {
+    const e0 = c.verts[0];
+    const e1 = c.verts[c.verts.length - 1];
+    const key = ekey(e0, e1);
+    const l = chainsByEnds.get(key);
+    if (l) l.push(i);
+    else chainsByEnds.set(key, [i]);
+    for (const e of new Set([e0, e1])) {
+      const m = chainsAtCorner.get(e);
+      if (m) m.push(i);
+      else chainsAtCorner.set(e, [i]);
     }
-    const byName = new Map(regions.map((r, i) => [r.name, i]));
-    const nTri = outT.length / 3;
-    for (let t = 0; t < nTri; t++) {
-      outT.push(
-        mirror[outT[t * 3]],
-        mirror[outT[t * 3 + 2]],
-        mirror[outT[t * 3 + 1]],
-      );
-      const nm = swapSide(regions[outR[t]].name);
-      let r = byName.get(nm);
-      if (r === undefined) {
-        r = regions.length;
-        regions.push({ name: nm, op: regions[outR[t]].op });
-        byName.set(nm, r);
-      }
-      outR.push(r);
-      zoneTri.push(zoneTri[t]);
-    }
-    const kk = [...keptOut];
-    for (const k2 of kk) {
-      const a = mirror[Math.floor(k2 / 4194304)];
-      const b = mirror[k2 % 4194304];
-      if (a >= 0 && b >= 0) keptOut.add(ekey(a, b));
-    }
-  }
-
-  // ---- 13. compact and build the mesh
-  const map = new Int32Array(P.length / 3).fill(-1);
-  const Pout: number[] = [];
-  for (const v of outT)
-    if (map[v] < 0) {
-      map[v] = Pout.length / 3;
-      Pout.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
-    }
-  outT = outT.map((v) => map[v]);
-  const hard: number[] = [];
-  for (const k2 of keptOut) {
-    const a = map[Math.floor(k2 / 4194304)];
-    const b = map[k2 % 4194304];
-    if (a >= 0 && b >= 0) hard.push(Math.min(a, b), Math.max(a, b));
-  }
-  // only edges that exist
-  const edgeSet = new Set<number>();
-  for (let t = 0; t < outT.length; t += 3)
-    for (let k = 0; k < 3; k++)
-      edgeSet.add(ekey(outT[t + k], outT[t + ((k + 1) % 3)]));
-  const hardOut: number[] = [];
-  for (let i = 0; i < hard.length; i += 2)
-    if (edgeSet.has(ekey(hard[i], hard[i + 1])))
-      hardOut.push(hard[i], hard[i + 1]);
-  outR = outR.slice();
-  const mesh: RegionMesh = {
-    positions: Float64Array.from(Pout),
-    triangles: Uint32Array.from(outT),
-    region: Uint32Array.from(outR),
-    regions,
-    hardEdges: Uint32Array.from(hardOut),
+  });
+  const plain = {
+    T: outT.slice(),
+    R: outR.slice(),
+    Z: zoneTri.slice(),
+    K: new Set(keptOut),
+    P: P.slice(),
   };
-  mesh.check = checkMesh(mesh);
+  const slivers = mendSlivers(
+    P,
+    outT,
+    outR,
+    zoneTri,
+    keptOut,
+    fixedOut,
+    minAngle,
+    {
+      // a line corner slides to dense vertices of its own chain, between its line neighbours
+      along: (v, a, b) => {
+        const out: Vec3[] = [];
+        const list =
+          chainOf[v] >= 0 ? [chainOf[v]] : (chainsAtCorner.get(v) ?? []);
+        for (const c of list) {
+          const V = chains[c].verts;
+          if (chains[c].fixedOnly) continue;
+          const step = chains[c].closed ? V.length - 1 : V.length;
+          for (const i0 of [V.indexOf(v), V.lastIndexOf(v)])
+            for (const dir of [-1, 1]) {
+              if (i0 < 0) continue;
+              for (let j = 1; j < V.length; j++) {
+                let i = i0 + dir * j;
+                if (chains[c].closed) i = ((i % step) + step) % step;
+                if (i < 0 || i >= V.length) break;
+                const w = V[i];
+                if (w === v || w === a || w === b || corner[w] || isSample[w])
+                  break;
+                out.push(pt(W.P, w));
+              }
+            }
+        }
+        // at most 12 places, evenly picked
+        if (out.length <= 12) return out;
+        return Array.from(
+          { length: 12 },
+          (_, i) => out[Math.floor((i * out.length) / 12)],
+        );
+      },
+      split: (a, b) => {
+        const cands = new Set<number>();
+        if (chainOf[a] >= 0) cands.add(chainOf[a]);
+        if (chainOf[b] >= 0) cands.add(chainOf[b]);
+        for (const c of chainsByEnds.get(ekey(a, b)) ?? []) cands.add(c);
+        for (const c of cands) {
+          const ch = chains[c];
+          if (ch.fixedOnly) continue;
+          const V = ch.closed ? ch.verts.slice(0, -1) : ch.verts;
+          const ia = V.indexOf(a);
+          const ib = V.indexOf(b);
+          if (ia < 0 || ib < 0) continue;
+          const lo = Math.min(ia, ib);
+          const hi = Math.max(ia, ib);
+          let run = V.slice(lo, hi + 1);
+          const blocked = (r: number[]) =>
+            r.slice(1, -1).some((v) => isSample[v] || corner[v]);
+          if (blocked(run) && ch.closed)
+            run = [...V.slice(hi), ...V.slice(0, lo + 1)];
+          if (run.length < 3 || blocked(run)) continue;
+          let L = 0;
+          const arc = [0];
+          for (let i = 1; i < run.length; i++)
+            arc.push((L += dist(pt(W.P, run[i - 1]), pt(W.P, run[i]))));
+          let best = -1;
+          let bd = Infinity;
+          for (let i = 1; i + 1 < run.length; i++) {
+            const d = Math.abs(arc[i] - L / 2);
+            if (d < bd) {
+              bd = d;
+              best = run[i];
+            }
+          }
+          return best;
+        }
+        return -1;
+      },
+      onSkin: (_v, p) => {
+        const hit = onVertices ? null : tree.closest(p);
+        if (!hit) return null;
+        return onVertices ? null : hit.point;
+      },
+    },
+  );
+  let built = build(outT, outR, zoneTri, keptOut);
+  if (
+    !built.mesh.check?.ok &&
+    slivers.flips + slivers.merges + slivers.moves + slivers.splits > 0
+  ) {
+    P.length = plain.P.length;
+    for (let i = 0; i < P.length; i++) P[i] = plain.P[i];
+    built = build(plain.T, plain.R, plain.Z, plain.K);
+    slivers.flips = 0;
+    slivers.merges = 0;
+    slivers.moves = 0;
+    slivers.splits = 0;
+  }
+  const { mesh, map } = built;
+  keptOut = built.keptOut;
+
+  function build(
+    outT: number[],
+    outR: number[],
+    zoneTri: number[],
+    keptOut: Set<number>,
+  ): {
+    mesh: RegionMesh;
+    map: Int32Array;
+    keptOut: Set<number>;
+  } {
+    // ---- 12. mirror
+    const regions = input.regions.map((r) => ({ ...r }));
+    if (plane) {
+      const n0 = P.length / 3;
+      const used = new Uint8Array(n0);
+      for (const v of outT) used[v] = 1;
+      const mirror = new Int32Array(n0).fill(-1);
+      const onPlane = (v: number) =>
+        Math.abs(dot(pt(P, v), plane.n) - plane.d) < 1e-12;
+      for (let v = 0; v < n0; v++) {
+        if (!used[v]) continue;
+        if (onPlane(v)) {
+          mirror[v] = v;
+          continue;
+        }
+        const p = pt(P, v);
+        const sd = dot(p, plane.n) - plane.d;
+        const q = sub(p, scale(plane.n, 2 * sd));
+        for (let a = 0; a < 3; a++)
+          if (Math.abs(plane.n[a]) === 1)
+            q[a] = 2 * plane.d * plane.n[a] - p[a];
+        mirror[v] = P.length / 3;
+        P.push(q[0], q[1], q[2]);
+      }
+      const byName = new Map(regions.map((r, i) => [r.name, i]));
+      const nTri = outT.length / 3;
+      for (let t = 0; t < nTri; t++) {
+        outT.push(
+          mirror[outT[t * 3]],
+          mirror[outT[t * 3 + 2]],
+          mirror[outT[t * 3 + 1]],
+        );
+        const nm = swapSide(regions[outR[t]].name);
+        let r = byName.get(nm);
+        if (r === undefined) {
+          r = regions.length;
+          regions.push({ name: nm, op: regions[outR[t]].op });
+          byName.set(nm, r);
+        }
+        outR.push(r);
+        zoneTri.push(zoneTri[t]);
+      }
+      const kk = [...keptOut];
+      for (const k2 of kk) {
+        const a = mirror[Math.floor(k2 / 4194304)];
+        const b = mirror[k2 % 4194304];
+        if (a >= 0 && b >= 0) keptOut.add(ekey(a, b));
+      }
+    }
+
+    // ---- 13. compact and build the mesh
+    const map = new Int32Array(P.length / 3).fill(-1);
+    const Pout: number[] = [];
+    for (const v of outT)
+      if (map[v] < 0) {
+        map[v] = Pout.length / 3;
+        Pout.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+      }
+    outT = outT.map((v) => map[v]);
+    const hard: number[] = [];
+    for (const k2 of keptOut) {
+      const a = map[Math.floor(k2 / 4194304)];
+      const b = map[k2 % 4194304];
+      if (a >= 0 && b >= 0) hard.push(Math.min(a, b), Math.max(a, b));
+    }
+    // only edges that exist
+    const edgeSet = new Set<number>();
+    for (let t = 0; t < outT.length; t += 3)
+      for (let k = 0; k < 3; k++)
+        edgeSet.add(ekey(outT[t + k], outT[t + ((k + 1) % 3)]));
+    const hardOut: number[] = [];
+    for (let i = 0; i < hard.length; i += 2)
+      if (edgeSet.has(ekey(hard[i], hard[i + 1])))
+        hardOut.push(hard[i], hard[i + 1]);
+    outR = outR.slice();
+    const mesh: RegionMesh = {
+      positions: Float64Array.from(Pout),
+      triangles: Uint32Array.from(outT),
+      region: Uint32Array.from(outR),
+      regions,
+      hardEdges: Uint32Array.from(hardOut),
+    };
+    mesh.check = checkMesh(mesh);
+    return { mesh, map, keptOut };
+  }
 
   // ---- 14. report
   const report = measure(
@@ -1202,11 +1560,41 @@ function attempt(
     stated: +x.stated.toFixed(4),
     reason: x.reason,
   }));
+  // share of the skin in flat faces: neighbouring triangles within 1 degree of one plane, in
+  // groups of at least 0.5 % of the area
+  let flatShare = 0;
+  {
+    const parent = new Int32Array(fanStart).map((_, i) => i);
+    const find = (x: number): number => {
+      while (parent[x] !== x) x = parent[x] = parent[parent[x]];
+      return x;
+    };
+    const cosFlat = Math.cos(Math.PI / 180);
+    for (const [, ts] of adj.edgeTris) {
+      if (ts.length !== 2 || isFan(ts[0]) || isFan(ts[1])) continue;
+      if (dot(refN[ts[0]], refN[ts[1]]) >= cosFlat)
+        parent[find(ts[0])] = find(ts[1]);
+    }
+    const area = new Map<number, number>();
+    let all = 0;
+    for (let t = 0; t < fanStart; t++) {
+      const a = len(triN(W.P, W.T[t * 3], W.T[t * 3 + 1], W.T[t * 3 + 2])) / 2;
+      all += a;
+      const r = find(t);
+      area.set(r, (area.get(r) ?? 0) + a);
+    }
+    for (const a of area.values()) if (a >= 0.005 * all) flatShare += a;
+    flatShare = all ? flatShare / all : 0;
+  }
   const full: SeededReport = {
     ...report,
     sizeUsed: { smallest: sLo, largest: sHi },
     thin,
     guardKept,
+    tubes,
+    caps: [],
+    flatShare,
+    slivers,
     seeds,
     lineSamples,
     zones: zones.map((z) => ({
@@ -1219,10 +1607,16 @@ function attempt(
     message: "",
   };
   full.message =
+    (flatShare >= 0.95
+      ? `The form is made of flat faces (${Math.round(flatShare * 100)} % of its area): the size only changes how they are split into triangles, not the look.\n`
+      : "") +
     `${full.facets} facets, ${full.triangles} triangles; smallest angle ${full.smallestAngle.toFixed(1)} deg ` +
     `(${full.smallestAngleAtLines.toFixed(1)} on kept lines); deviation max ${(full.deviation.max * 1000).toFixed(1)} mm, ` +
     `mean ${(full.deviation.mean * 1000).toFixed(1)} mm; volume ratio ${full.volumeRatio.toFixed(3)}; ` +
-    `${mesh.check.ok ? "valid" : mesh.check.message}` +
+    `${mesh.check?.ok ? "valid" : mesh.check?.message}` +
+    (tubes.length
+      ? `; tubes: ${tubes.map((x) => `${x.name} (${x.from}${x.skipped ? `, not used: ${x.skipped}` : ""})`).join(", ")}`
+      : "") +
     (thin.length
       ? `; size cut on ${thin.map((x) => `${x.region} to ${x.size} m`).join(", ")}`
       : "");
@@ -1428,6 +1822,10 @@ function measure(
   | "sizeUsed"
   | "thin"
   | "guardKept"
+  | "tubes"
+  | "caps"
+  | "flatShare"
+  | "slivers"
   | "seeds"
   | "lineSamples"
   | "zones"
