@@ -247,8 +247,18 @@ export function finishDetails(r: FinishReport, max = 8): string[] {
     (c) => `"${c.edge}" ${fmt(c.asked)} -> ${fmt(c.size)} m`,
     "clamped",
   );
+  const short = r.refused.filter((c) => c.why.startsWith(TOO_SHORT));
+  if (short.length)
+    out.push(
+      `${TOO_SHORT} (${short.length}, each tried once alone): ${short
+        .slice(0, max)
+        .map((c) => `"${c.edge}"`)
+        .join(
+          ", ",
+        )}${short.length > max ? ` and ${short.length - max} more` : ""}`,
+    );
   list(
-    r.refused,
+    r.refused.filter((c) => !c.why.startsWith(TOO_SHORT)),
     (c) =>
       `"${c.edge}" (${c.kind} ${fmt(c.asked)} m) at ${fmtP(c.at)} m: ${c.why}`,
     "refused",
@@ -276,6 +286,14 @@ export function placeWords(p: Part, at: Vec3): string {
 }
 
 const MARGIN = 0.9;
+const TOO_SHORT = "too short: under twice the size";
+
+/** An edge name with pattern copy numbers and piece numbers taken out: the same edge on every copy. */
+const edgeBase = (edge: string) => edge.replace(/#\d+/g, "");
+
+export function edgeKind(edge: string): string {
+  return edge.replace(/([A-Za-z_][\w-]*)\.\d+:/g, "$1.*:").replace(/#\d+/g, "");
+}
 const floor5 = (v: number) => Math.floor(v * 1e5) / 1e5;
 
 function check(spec: unknown): FinishSpec {
@@ -309,6 +327,8 @@ interface Want {
   asked: number;
   size: number;
   rule: number;
+  /** The name asked, when an earlier finish in this step renamed the edge (`edge` is the new one). */
+  orig?: string;
 }
 
 /** Apply one set of edges of one kind with per-edge sizes. Returns false if the library refuses. */
@@ -438,7 +458,13 @@ export function runFinish(
         `add clamp: true to the step (each of these edges gets the largest size it allows), or leave them out with except: ${JSON.stringify({ or: Object.keys(sizes) })}`,
       );
     }
-    // 3. apply: largest sizes first; a refused set is retried by face, then edge by edge
+    // 3. an edge shorter than twice its size often makes a whole set fail: kept out of the
+    // sets and tried once alone at the end, without probes
+    const isShort = (w: Want) => byName.get(w.edge)!.length < 2 * w.size;
+    const shorts: Want[] = [];
+    // 4. apply: largest sizes first; a refused set is split into edges of one kind (the same
+    // edge on every copy of a pattern), then halved down to single edges; a kind of edge the
+    // library refused alone is not tried again
     const faces0 = p.names().length;
     const groups: Want[][] = [];
     for (const r of rules.map((_, i) => i)) {
@@ -450,57 +476,119 @@ export function runFinish(
         Math.max(...b.map((w) => w.size)) - Math.max(...a.map((w) => w.size)),
     );
     const outcome = (w: Want): EdgeOutcome => ({
-      edge: w.edge,
+      edge: w.orig ?? w.edge,
       kind: w.kind,
       asked: w.asked,
       size: w.size,
-      at: byName.get(w.edge)!.mid,
+      at: byName.get(w.orig ?? w.edge)!.mid,
     });
     const present = (w: Want) => p.edges({ names: [w.edge] }).items.length > 0;
-    for (const g of groups) {
-      const live = g.filter((w) => {
-        if (present(w)) return true;
+    // kinds of edge the library refused alone: signature -> first edge and the probe's answer
+    const failed = new Map<string, { edge: string; best: number | null }>();
+    const sig = (w: Want) =>
+      `${w.kind} ${fmt(w.size)} ${edgeKind(w.orig ?? w.edge)} ${fmt(byName.get(w.orig ?? w.edge)!.length)}`;
+    const refuse = (w: Want) => {
+      const s = sig(w);
+      const seen = failed.get(s);
+      if (seen) {
         report.refused.push({
           ...outcome(w),
-          why: "an earlier rule's finish removed this edge",
+          why: `the library refused the same edge at "${seen.edge}", not tried again${seen.best !== null ? `; ${fmt(seen.best)} m works alone` : ""}`,
         });
+        return;
+      }
+      const e = byName.get(w.orig ?? w.edge)!;
+      const best = largestAlone(cad, p, w, w.size / 2);
+      failed.set(s, { edge: w.edge, best });
+      report.refused.push({
+        ...outcome(w),
+        why: `the library refused it at the ${placeWords(p, e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : ""}`,
+      });
+    };
+    // an edge an earlier set in this step renamed (its faces were split): the edge between
+    // faces of the same names nearest to where it was
+    const relocate = (w: Want): Want | null => {
+      const was = byName.get(w.orig ?? w.edge)!;
+      const key = edgeBase(w.orig ?? w.edge);
+      let best: EdgeItem | null = null;
+      let bd = Math.max(4 * w.size, 1e-4);
+      for (const e of p.edges({}).items) {
+        if (edgeBase(e.name) !== key) continue;
+        const d = Math.hypot(
+          e.mid[0] - was.mid[0],
+          e.mid[1] - was.mid[1],
+          e.mid[2] - was.mid[2],
+        );
+        if (d < bd) {
+          bd = d;
+          best = e;
+        }
+      }
+      return best ? { ...w, edge: best.name, orig: w.orig ?? w.edge } : null;
+    };
+    const apply = (set: Want[]): void => {
+      const live: Want[] = [];
+      for (const w of set) {
+        const at = present(w) ? w : relocate(w);
+        if (at) live.push(at);
+        else
+          report.refused.push({
+            ...outcome(w),
+            why: "an earlier rule's finish removed this edge",
+          });
+      }
+      // a kind of edge already refused alone: refused again without a library call
+      const todo = live.filter((w) => {
+        if (!failed.has(sig(w))) return true;
+        refuse(w);
         return false;
       });
-      if (!live.length) continue;
-      const kind = live[0].kind;
-      if (applySet(cad, p, step, kind, live)) {
-        report.done.push(...live.map(outcome));
+      if (!todo.length) return;
+      if (applySet(cad, p, step, todo[0].kind, todo)) {
+        report.done.push(...todo.map(outcome));
+        return;
+      }
+      if (todo.length === 1) return refuse(todo[0]);
+      const kinds = new Map<string, Want[]>();
+      for (const w of todo)
+        kinds.set(sig(w), [...(kinds.get(sig(w)) ?? []), w]);
+      if (kinds.size > 1) {
+        // halve by kind: each half keeps whole kinds together, so few library calls succeed
+        // apart (each change of the part costs a new face and edge table)
+        const ks = [...kinds.values()];
+        const h = Math.ceil(ks.length / 2);
+        apply(ks.slice(0, h).flat());
+        apply(ks.slice(h).flat());
+        return;
+      }
+      const half = Math.ceil(todo.length / 2);
+      apply(todo.slice(0, half));
+      apply(todo.slice(half));
+    };
+    for (const g of groups) {
+      const sh = g.filter(isShort);
+      // the common case: the whole set at once
+      if (
+        sh.length &&
+        g.every(present) &&
+        applySet(cad, p, step, g[0].kind, g)
+      ) {
+        report.done.push(...g.map(outcome));
         continue;
       }
-      // by face: each edge goes with the face most of the set shares
-      const uses = new Map<string, number>();
-      for (const w of live)
-        for (const f of byName.get(w.edge)!.faces)
-          uses.set(f, (uses.get(f) ?? 0) + 1);
-      const byFace = new Map<string, Want[]>();
-      for (const w of live) {
-        const [a, b] = byName.get(w.edge)!.faces;
-        const f = (uses.get(b) ?? 0) > (uses.get(a) ?? 0) ? b : a;
-        byFace.set(f, [...(byFace.get(f) ?? []), w]);
+      shorts.push(...sh);
+      apply(g.filter((w) => !isShort(w)));
+    }
+    for (const w0 of shorts) {
+      const w = present(w0) ? w0 : relocate(w0);
+      if (w && applySet(cad, p, step, w.kind, [w])) {
+        report.done.push(outcome(w));
+        continue;
       }
-      for (const fw of byFace.values()) {
-        const still = fw.filter(present);
-        if (still.length > 1 && applySet(cad, p, step, kind, still)) {
-          report.done.push(...still.map(outcome));
-          continue;
-        }
-        for (const w of still) {
-          if (applySet(cad, p, step, kind, [w])) report.done.push(outcome(w));
-          else {
-            const e = byName.get(w.edge)!;
-            const best = largestAlone(cad, p, w, w.size / 2);
-            report.refused.push({
-              ...outcome(w),
-              why: `the library refused it at the ${placeWords(p, e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : ""}`,
-            });
-          }
-        }
-      }
+      report.refused.push({
+        ...outcome(w ?? w0),
+        why: `${TOO_SHORT}: ${fmt(byName.get(w0.edge)!.length)} m long${w ? "" : ", and an earlier finish removed it"}`,
+      });
     }
     const m = p.measure();
     report.closed = m.closed && m.solids === 1;
@@ -627,6 +715,6 @@ export const FINISH_HELP = [
   "finish (stage finish, last step of a solid; input 0 the part). Sizes in metres. Rules: [{ chamfer | fillet: size, edges: <selection>, except?: <selection>, clamp? }].",
   'Selections: "outer" (convex edges), "inner" (concave), "all", a direction word (edges running up, down, left, right, front, back, forward, backward), an edge name "a|b" (patterns with *), a face name (all its edges, patterns with *). Objects: { edge, face, between: ["recv.*", "base.*"], query, along, length: [min, max], box: [x0,y0,z0,x1,y1,z1] } combine with and; { and: [...] }, { or: [...] }, { not: ... }.',
   'Example: { rules: [{ chamfer: 0.0005, edges: "outer", except: { or: ["recv:base.top|recv:cover.bottom", "recv:nose.end|recv:nose.top"] } }, { fillet: 0.002, edges: { face: "recv:grip.*", along: "up" } }] }. An edge two rules pick takes the later rule. No rules: a 0.5 mm chamfer on every outer edge.',
-  "Sizes are checked per edge first: too large is refused with each edge's name, place and the largest size that works; clamp: true reduces those edges instead. Larger sizes are applied first; a set the library refuses is applied by face, then edge by edge, and the reply names every edge that failed.",
+  "Sizes are checked per edge first: too large is refused with each edge's name, place and the largest size that works; clamp: true reduces those edges instead. Edges shorter than twice the size are not tried and listed as too short in one line. Larger sizes are applied first; a set the library refuses is split by kind of edge (the same edge on every copy of a pattern), then halved down to single edges; a kind refused alone is not tried again. The reply names every edge that failed.",
   "New faces: <step>:chamfer.<edge> and <step>:fillet.<edge>. A cut or feature after the finish keeps these names or is refused with the moveOp call that puts the finish last.",
 ].join("\n");
