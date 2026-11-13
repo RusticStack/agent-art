@@ -62,7 +62,7 @@ test('grime styles render (three.js): speckle and patchy put sharp dark marks on
   const e = new Engine({ home: tmp() });
   const C = await block(e, 'clean', { lib: 'satin_white', scale: 1.2 }), clean = { share: 0 };
   const cloud = darkMarks(await block(e, 'cloud', { lib: 'satin_white', grime: 1, scale: 1.2 }), C);
-  const cloud2 = darkMarks(await block(e, 'cloud2', { lib: 'satin_white', grime: { style: 'cloud', amount: 1 }, scale: 1.2 }), C);
+  const cloud2 = darkMarks(await block(e, 'cloud2', { lib: 'satin_white', grime: { style: 'cloud', amount: 1, calibrate: false }, scale: 1.2 }), C);   // Y7: a styled cloud follows the calibrated curve; calibrate:false = the curve of a plain number
   const speck = darkMarks(await block(e, 'speck', { lib: 'satin_white', grime: { style: 'speckle', amount: 1, coverage: 0.7, contrast: 1.5, scale: 1.2 } }), C);
   const patch = darkMarks(await block(e, 'patch', { lib: 'satin_white', grime: { style: 'patchy', amount: 1, contrast: 1.2, scale: 1.2 } }), C);
   assert.ok(Math.abs(cloud.share - cloud2.share) < 0.01, `style "cloud" with amount = the number (${cloud.share.toFixed(3)} vs ${cloud2.share.toFixed(3)})`);

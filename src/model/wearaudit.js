@@ -43,7 +43,7 @@ export function wearAudit(mesh, wears) {
   const keys = Object.keys(asked);
   if (!keys.length) return null;
   const drawn = Object.fromEntries(keys.map((k) => [k, 0]));
-  const bad = new Set();
+  const bad = new Set(), styles = new Map();
   const ts = curTexelScale();
   let tileM = null;
   for (const g of mesh.groups.values()) {
@@ -53,6 +53,8 @@ export function wearAudit(mesh, wears) {
       const hit = KIND[k].test(key) || (k === 'edges' && g.tex.wornEdge);
       if (!hit) continue;
       drawn[k] += g.faces.length;
+      // Y7: the grime style actually drawn (from the texture), with its measured mean darkening and coverage
+      if (k === 'grime' && g.tex.grimeStat) { const st = g.tex.grimeStat, e = styles.get(st.style) ?? styles.set(st.style, { faces: 0, mean: 0, cov: 0, n: 0 }).get(st.style); e.faces += g.faces.length; if (st.mean !== undefined) { e.mean += st.mean * g.faces.length; e.cov += st.coverage * g.faces.length; e.n += g.faces.length; } }
       if (!TILED.has(k) || g.tex.width < 8) continue;
       // the texture must repeat at the size it was made for (texel scale), not hundreds of times per metre
       for (const f of g.faces.slice(0, 4)) {
@@ -69,10 +71,13 @@ export function wearAudit(mesh, wears) {
   const under = drawn.grime || drawn.dust || drawn.flank;
   const one = (k) => {
     const nm = k === 'amount' ? 'wear' : k;
+    // Y7: the grime style is read from the textures drawn (it was the last material's, whatever the faces took)
+    if (k === 'grime' && drawn[k] && styles.size) return [...styles].map(([st, e], q) => `${q ? '' : 'grime '}${st} ${asked[k]} on ${styles.size > 1 ? e.faces : drawn[k]} faces`).join(' + ');
     if (drawn[k]) return `${nm}${k === 'grime' && style ? ` ${style}` : ''} ${asked[k]} on ${drawn[k]} faces`;
     return k === 'amount' && under ? `${nm} ${asked[k]} under the grime` : `${nm} ${asked[k]} on 0 faces (${WHY[k]})`;
   };
   const r2 = (x) => Math.round(x * 100) / 100;
-  const line = keys.filter((k) => !bad.has(k)).map(one).join(', ') + (tileM ? `; ${r2(tileM)} m tiles` : '');
-  return { line, warnings, drawn };
+  const line = keys.filter((k) => !bad.has(k)).map(one).join(', ') + (tileM ? `; ${r2(tileM)} m tiles` : '')
+  const measured = [...styles].filter(([, e]) => e.n).map(([st, e]) => `grime ${st}: mean darkening ${Math.round((100 * e.mean) / e.n)} %, covers ${Math.round((100 * e.cov) / e.n)} %`).join('; ');
+  return { line: measured ? `${line}; ${measured}` : line, warnings, drawn };
 }

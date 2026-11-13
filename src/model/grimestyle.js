@@ -6,7 +6,45 @@ import { hash3 } from '../util.js';
 import { checkCollect } from './grimescatter.js';
 
 export const GRIME_STYLES = ['cloud', 'speckle', 'patchy', 'streak'];
-const FIELDS = ['amount', 'style', 'scale', 'contrast', 'coverage', 'dir', 'seed', 'collect', 'scatter'];   // X12: collect, scatter
+const FIELDS = ['amount', 'style', 'scale', 'contrast', 'coverage', 'dir', 'seed', 'collect', 'scatter', 'preset', 'calibrate'];   // X12: collect, scatter; Y7: preset, calibrate
+/**
+ * Y7: named soiling levels. One word sets soft smudges (cloud grime that gathers in creases), scuffed edges and seam
+ * dirt together; a field given beside it wins. clean = nothing at all (also the role's wear amount).
+ */
+export const GRIME_PRESETS = {
+  clean: { grime: { amount: 0, style: 'cloud' }, wear: 0, edges: 0, cavity: 0, scuffs: 0, streaks: 0, dust: 0, flank: 0 },
+  used: { grime: { amount: 0.25, style: 'cloud', collect: ['creases'] }, edges: 0.2, cavity: 0.25, scuffs: 0.15 },
+  worn: { grime: { amount: 0.5, style: 'cloud', collect: ['creases'] }, edges: 0.35, cavity: 0.4, scuffs: 0.3 },
+  filthy: { grime: { amount: 0.75, style: 'cloud', collect: ['creases', 'low'] }, edges: 0.45, cavity: 0.6, scuffs: 0.4, streaks: 0.3 },
+};
+const presetErr = (where, v) => new Error(`${where} grime.preset must be ${Object.keys(GRIME_PRESETS).map((k) => `"${k}"`).join('|')}, got ${JSON.stringify(v)}`);
+/**
+ * A wear record or material role with grime:{preset} -> the same record with the preset's fields filled in where the
+ * record gives none (clean sets them all to 0). Other records come back as they are.
+ */
+export function applyGrimePreset(rec, where = '') {
+  const g = rec && rec.grime;
+  if (!g || typeof g !== 'object' || Array.isArray(g) || g.preset === undefined) return rec;
+  const P = GRIME_PRESETS[g.preset];
+  if (!P) throw presetErr(where, g.preset);
+  const out = { ...rec };
+  if (g.preset === 'clean') {
+    for (const k of Object.keys(P)) if (k !== 'grime' && k !== 'wear') out[k] = 0;
+    if ('amount' in out) out.amount = 0;
+    if ('wear' in out || !('amount' in out)) out.wear = 0;
+    out.grime = 0;
+    return out;
+  }
+  for (const k of Object.keys(P)) if (k !== 'grime' && out[k] === undefined) out[k] = P[k];
+  return out;
+}
+/**
+ * Y7: the calibrated amount curve of a styled grime. Mean darkening of a plain face at amount a (contrast 1):
+ * 0.25 -> 4.6 %, 0.5 -> 12 %, 0.75 -> 21 %, 1 -> 32 %; no texel darker than kmax (never black).
+ */
+export const grimeTarget = (a, contrast = 1) => ({ mean: 0.32 * a ** 1.4 * contrast, kmax: Math.min(0.8, (0.3 + 0.3 * a) * Math.max(0.5, contrast)) });
+/** Coverage at an amount: the given coverage is the share at amount 0.5; it spreads with the amount. */
+export const grimeCoverage = (cov, a, style) => clamp01(cov * (Math.max(0.05, a) / 0.5) ** (style === 'patchy' ? 0.5 : 0.8) * (style === 'speckle' || style === 'streak' ? 2 : 1));   // sparse marks: twice as many, so they carry the soiling, not the film
 const DIRS = ['down', 'up', 'across'];
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -24,16 +62,19 @@ export function checkGrime(v, where) {
   if (typeof v !== 'object' || Array.isArray(v)) throw new Error(`${where} grime must be 0..1 or {amount, style:"speckle"|"patchy"|"streak"|"cloud", ..}`);
   for (const k of Object.keys(v)) if (!FIELDS.includes(k)) throw new Error(`${where} grime has no "${k}"; fields: ${FIELDS.join(', ')}`);
   const num = (k, lo, hi, d) => { if (v[k] === undefined) return d; const x = v[k]; if (typeof x !== 'number' || !(x >= lo && x <= hi)) throw new Error(`${where} grime.${k} must be ${lo}..${hi}, got ${JSON.stringify(x)}`); return x; };
+  if (v.preset !== undefined && !GRIME_PRESETS[v.preset]) throw presetErr(where, v.preset);
+  if (v.calibrate !== undefined && typeof v.calibrate !== 'boolean') throw new Error(`${where} grime.calibrate must be true or false (false = the amount curve before the calibration: cloud faint, patchy near black at 0.9)`);
+  if (v.preset !== undefined) v = { ...GRIME_PRESETS[v.preset].grime, ...v };
   const style = v.style ?? 'speckle';
   if (!GRIME_STYLES.includes(style)) throw new Error(`${where} grime.style must be one of ${GRIME_STYLES.join(', ')}, got ${JSON.stringify(style)}`);
   if (v.scatter !== undefined && typeof v.scatter !== 'boolean') throw new Error(`${where} grime.scatter must be true or false (false = the X9 tiling: one tile laid the same way on every face)`);
   const dir = v.dir ?? 'down';
   if (!DIRS.includes(dir)) throw new Error(`${where} grime.dir must be ${DIRS.join(', ')}, got ${JSON.stringify(dir)}`);
-  return { amount: num('amount', 0, 1, 0.5), style, ...(v.scale !== undefined ? { scale: num('scale', 0.05, 50) } : {}), contrast: num('contrast', 0, 2, 1), coverage: num('coverage', 0, 1, style === 'patchy' ? 0.35 : 0.3), dir, ...(v.seed !== undefined ? { seed: Math.round(num('seed', -1e9, 1e9)) } : {}), ...(v.collect !== undefined ? { collect: checkCollect(v.collect, where) } : {}), ...(v.scatter === false ? { scatter: false } : {}) };
+  return { amount: num('amount', 0, 1, 0.5), style, ...(v.scale !== undefined ? { scale: num('scale', 0.05, 50) } : {}), contrast: num('contrast', 0, 2, 1), coverage: num('coverage', 0, 1, style === 'patchy' ? 0.35 : 0.3), dir, ...(v.seed !== undefined ? { seed: Math.round(num('seed', -1e9, 1e9)) } : {}), ...(v.collect !== undefined ? { collect: checkCollect(v.collect, where) } : {}), ...(v.scatter === false ? { scatter: false } : {}), ...(v.preset !== undefined ? { preset: v.preset } : {}), ...(v.calibrate === false ? { calibrate: false } : {}) };
 }
 
 /** A short label: "0.5" or "speckle 0.6". */
-export const grimeLabel = (v) => (v && typeof v === 'object' ? `${v.style ?? 'speckle'} ${v.amount ?? 0.5}` : String(v));
+export const grimeLabel = (v) => (v && typeof v === 'object' ? `${v.preset ? `${v.preset}: ` : ''}${v.style ?? 'speckle'} ${v.amount ?? 0.5}` : String(v));
 
 /** Smooth value noise on a tiling N x N lattice (wraps), 0..1. */
 function tnoise(x, y, N, cx, cy, seed) {

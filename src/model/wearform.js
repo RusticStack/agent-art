@@ -19,7 +19,7 @@ import { hash3 } from '../util.js';
 import { curTexelScale, UNITS_PER_METRE } from './style.js';
 import { triangulate, area2 } from '../poly2d.js';
 import { collapseOffset } from './offsetloop.js';
-import { grimeAmount, grimeField } from './grimestyle.js';
+import { grimeAmount, grimeField, grimeTarget, grimeCoverage } from './grimestyle.js';
 import { grimeField2, grimeTileM, faceScatter, scatterUV, collectScore, collectLevel, LEVELS, TILE_CAP } from './grimescatter.js';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -113,10 +113,37 @@ function grimeVariants(base, col, o, key) {
     return { ...base, key: `${key}:${tag}`, name: `${base.name || 'wear'}_${tag}`, imageKey: undefined, width: N, height: N, ...uvExt, data, roughData: rd, metalData: md, gen: true, wearBase: base };
   };
   const r0 = baseRough / 255, m0 = baseMetal / 255;
-  const field = o.scatter && o.grime > 0 ? grimeField2(o.gspec, N, o.seed * 13, T, lv) : o.gspec && o.gspec.style !== 'cloud' && o.grime > 0 ? grimeField(o.gspec, N, o.seed * 13, UNITS_PER_METRE * curTexelScale()) : null;
+  // Y7: a calibrated amount (styled grime, scattered): coverage spreads with the amount, and the darkening is solved so
+  // the mean over the tile is the amount's target (light / medium / heavy), with no texel near black; what the marks
+  // cannot carry under that cap comes as a soft film. grime.calibrate:false = the curve as it was.
+  const cal = !!(o.scatter && o.grime > 0 && o.gspec.calibrate !== false);
+  const gsp = cal ? { ...o.gspec, coverage: grimeCoverage(o.gspec.coverage ?? 0.3, o.grime, o.gspec.style) } : o.gspec;
+  const field = o.scatter && o.grime > 0 ? grimeField2(gsp, N, o.seed * 13, T, lv) : o.gspec && o.gspec.style !== 'cloud' && o.grime > 0 ? grimeField(o.gspec, N, o.seed * 13, UNITS_PER_METRE * curTexelScale()) : null;
   const sfield = o.scatter && o.streaks > 0 ? grimeField2({ style: 'streak', coverage: 0.35, dir: 'down' }, N, o.seed * 17, T, lv) : null;
+  let dk = null, gstat = null;
+  if (cal) {
+    // a pale base shows the same darkening less in the picture (the tone curve flattens near white): up to 1.55 x on white
+    const pale = 1 + 0.55 * clamp01(((0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]) / 255 - 0.5) / 0.45);
+    const tg = grimeTarget(o.grime, o.gspec.contrast ?? 1), want = Math.min(0.6, tg.mean * [0.5, 1, 1.6][o.level ?? 1] * pale);
+    let mu = 0;
+    for (let i = 0; i < N * N; i++) mu += field[i];
+    mu /= N * N;
+    // what the marks cannot carry under the cap comes as a soft film: at most half the target for speckle and 0.8 of it for
+    // streak (they stay dots and runs), all of it for cloud and patchy
+    const K = mu > 1e-6 ? Math.min(tg.kmax, want / mu) : 0, sparse = o.gspec.style === 'speckle' || o.gspec.style === 'streak', rest = Math.min(o.gspec.style === 'speckle' ? 0.5 * want : o.gspec.style === 'streak' ? 0.8 * want : 1, Math.max(0, want - K * mu));
+    let film = null, fm = 1;
+    if (rest > 0.004) { film = !sparse ? field.map(Math.sqrt) : grimeField2({ style: 'cloud', seed: (o.gspec.seed ?? o.seed * 13) + 7 }, N, o.seed * 19, T, lv); fm = 0; for (let i = 0; i < N * N; i++) fm += film[i]; fm = Math.max(1e-6, fm / (N * N)); }
+    dk = new Float32Array(N * N);
+    let mean = 0, covd = 0, peak = 0;
+    for (let i = 0; i < N * N; i++) { const d = Math.min(tg.kmax + 0.08, K * field[i] + (film ? (rest * film[i]) / fm : 0)); dk[i] = d; mean += d; if (d > 0.04) covd++; if (d > peak) peak = d; }
+    gstat = { style: o.gspec.style, amount: o.grime, mean: +(mean / (N * N)).toFixed(4), coverage: +(covd / (N * N)).toFixed(4), peak: +peak.toFixed(3) };
+  }
   // plain faces: smudges (darker, rougher) + scuffs (lighter, more metallic, smoother) + fine grain
   const plain = (x, y, i) => {
+    if (dk) {
+      const d = dk[i], sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs), k = 1 - d + g;
+      return { c: col.map((c) => c * k + (228 - c * k) * 0.45 * sc), rough: r0 + 0.5 * d - 0.2 * sc, metal: m0 + 0.5 * sc };
+    }
     // X9: a styled grime (speckle / patchy / streak) is a sharp darkness field, darker by contrast; cloud = the old smudges
     const s = field ? field[i] * o.grime : smooth(0.35, 0.95, fbm(x, y, N, o.seed * 13)) * o.grime, sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs);
     const k = 1 - (field && o.gspec.style !== 'cloud' ? Math.min(0.9, 0.55 * o.gspec.contrast * (o.scatter ? Math.min(1.25, 0.75 + 0.25 * lv) : 1)) : 0.2 * (o.gspec ? o.gspec.contrast : 1)) * s + g;
@@ -134,6 +161,8 @@ function grimeVariants(base, col, o, key) {
     const mud = [62, 56, 48];
     out.flank = make('flank', (x, y, i) => { const p = plain(x, y, i), d = smooth(0.25, 0.85, fbm(x, y, N, o.seed * 41)) * o.flank * 0.4; return { c: p.c.map((c, q) => c + (mud[q] - c) * d), rough: p.rough + 0.25 * d, metal: p.metal * (1 - d) }; });
   }
+  // Y7: what was drawn, for the reply: the style and the measured mean darkening and coverage of the tile
+  if (o.grime > 0 && o.gspec) for (const t of Object.values(out)) t.grimeStat = gstat ?? { style: o.gspec.style, amount: o.grime };
   return out;
 }
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
