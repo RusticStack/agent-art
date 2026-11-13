@@ -302,7 +302,8 @@ export function createLightRig(spec, opts = {}) {
       // cavity's far corners left dark; castFrom scales it so the nearest surface gets the asked intensity
       const s = new SpotLight(l.color, l.intensity, l.range, (Math.min(l.cone, 170) * Math.PI) / 360, 0.85, l.falloff);
       s.position.set(.../** @type {[number, number, number]} */ (l.at));
-      s.target.position.set(...(/** @type {[number, number, number]} */ (l.aim ?? [l.at[0], l.at[1] - 1, l.at[2]])));
+      const at = /** @type {number[]} */ (l.at);
+      s.target.position.set(...(/** @type {[number, number, number]} */ (l.aim ?? [at[0], at[1] - 1, at[2]])));
       group.add(s.target);
       L = s;
     } else {

@@ -99,6 +99,9 @@ export function resolvePresentation(input: unknown): {
  * @property {boolean} [sun] X9: false = a shadow-casting directional light does not take the look's sun direction.
  * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
  * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
+ * @property {number} [falloff] X13: how fast a point / spot / pool light fades with distance (the decay exponent, 0..4; 2 =
+ *   physical). A pool takes 2 by default and shines down as a soft cone (a pool on the seat, far corners dark); falloff 0 =
+ *   the old even fill.
  */
 export const SET_KINDS: readonly SetKind[];
 export namespace SET_PRESETS {
@@ -317,4 +320,10 @@ export type LightParams = {
      * false = no cap on the hot spot of a light very close to a surface.
      */
     peak?: boolean | undefined;
+    /**
+     * X13: how fast a point / spot / pool light fades with distance (the decay exponent, 0..4; 2 =
+     * physical). A pool takes 2 by default and shines down as a soft cone (a pool on the seat, far corners dark); falloff 0 =
+     * the old even fill.
+     */
+    falloff?: number | undefined;
 };

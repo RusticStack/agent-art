@@ -1,3 +1,4 @@
+export { applyGlass } from "./glass.js";
 export { createPostFX } from "./postfx.js";
 export { frameObject } from "./frame.js";
 /**

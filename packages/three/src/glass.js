@@ -9,29 +9,12 @@
 
 /** @typedef {{ reflect: number, streak: number }} GlassParams */
 
-/** The diagonal band the two strips sit on (view space, unit). */
-const BAND = [0.8, 0.6, 0];
+// two strips on a diagonal band (view space) of the reflected direction, above the horizon, brighter at grazing
+const CHUNK = '{vec3 aaR=reflect(-geometryViewDir,normal);float aaD=dot(aaR,vec3(.8,.6,0));'
+  + 'float aaB=(1.-smoothstep(.012,.045,abs(aaD-.12)))+.6*(1.-smoothstep(.008,.03,abs(aaD+.22)));aaB*=smoothstep(-.35,.15,aaR.y);'
+  + 'outgoingLight+=uAaGlassStreak*min(aaB,1.)*(.45+.35*pow(1.-saturate(dot(normal,geometryViewDir)),2.))*2.6;}\n#include <opaque_fragment>';
 
-const CHUNK = /* glsl */ `
-	{
-		vec3 aaR = reflect( - geometryViewDir, normal );
-		float aaD = dot( aaR, vec3( ${BAND.map((v) => v.toFixed(3)).join(', ')} ) );
-		float aaB = ( 1.0 - smoothstep( 0.012, 0.045, abs( aaD - 0.12 ) ) ) + 0.6 * ( 1.0 - smoothstep( 0.008, 0.03, abs( aaD + 0.22 ) ) );
-		aaB *= smoothstep( - 0.35, 0.15, aaR.y );
-		float aaF = 0.45 + 0.35 * pow( 1.0 - saturate( dot( normal, geometryViewDir ) ), 2.0 );
-		outgoingLight += uAaGlassStreak * min( aaB, 1.0 ) * aaF * vec3( 2.6 );
-	}
-	#include <opaque_fragment>`;
-
-/**
- * Glass of one material, or null. @param {any} m @returns {GlassParams | null}
- */
-export function glassOf(m) {
-  const g = m?.userData?.glass;
-  if (!g || typeof g !== 'object') return null;
-  const n = (/** @type {unknown} */ v, /** @type {number} */ d) => { const x = Number(v ?? d); return Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : d; };
-  return { reflect: n(g.reflect, 0.7), streak: n(g.streak, 1) };
-}
+const c01 = (/** @type {unknown} */ v, /** @type {number} */ d) => { const x = Number(v ?? d); return x >= 0 ? Math.min(1, x) : d; };
 
 /**
  * Apply the glass of every material under root that carries extras.glass. Returns how many materials changed and an
@@ -40,25 +23,21 @@ export function glassOf(m) {
  * @returns {{ materials: number, dispose: () => void }}
  */
 export function applyGlass(root) {
-  /** @type {Map<any, { env: number, depth: boolean, before: any, key: any }>} */
-  const done = new Map();
+  /** @type {any[][]} */
+  const done = [];
   root.traverse((o) => {
-    const mesh = /** @type {any} */ (o);
-    if (!mesh.isMesh) return;
-    for (const m of /** @type {any[]} */ ([]).concat(mesh.material ?? [])) {
-      if (done.has(m) || m.isNodeMaterial || m.isShaderMaterial) continue;
-      const g = glassOf(m);
-      if (!g) continue;
-      done.set(m, { env: m.envMapIntensity, depth: m.depthWrite, before: m.onBeforeCompile, key: m.customProgramCacheKey });
-      m.envMapIntensity = (m.envMapIntensity ?? 1) * (1 + 2 * g.reflect);
+    for (const m of /** @type {any[]} */ ([]).concat(/** @type {any} */ (o).isMesh ? /** @type {any} */ (o).material : [])) {
+      const g = m?.userData?.glass;
+      if (!g || typeof g !== 'object' || m.isNodeMaterial || m.isShaderMaterial || done.some((d) => d[0] === m)) continue;
+      const reflect = c01(g.reflect, 0.7), streak = reflect * c01(g.streak, 1), prev = m.onBeforeCompile;
+      done.push([m, m.envMapIntensity, m.depthWrite, prev, m.customProgramCacheKey]);
+      m.envMapIntensity = (m.envMapIntensity ?? 1) * (1 + 2 * reflect);
       m.depthWrite = false;
-      const streak = g.reflect * g.streak;
       if (streak > 0) {
-        const prev = m.onBeforeCompile;
-        m.onBeforeCompile = (/** @type {any} */ shader, /** @type {any} */ r) => {
-          prev?.call(m, shader, r);
-          shader.uniforms.uAaGlassStreak = { value: streak };
-          shader.fragmentShader = `uniform float uAaGlassStreak;\n${shader.fragmentShader.replace('#include <opaque_fragment>', CHUNK)}`;
+        m.onBeforeCompile = (/** @type {any} */ sh, /** @type {any} */ r) => {
+          prev?.call(m, sh, r);
+          sh.uniforms.uAaGlassStreak = { value: streak };
+          sh.fragmentShader = `uniform float uAaGlassStreak;\n${sh.fragmentShader.replace('#include <opaque_fragment>', CHUNK)}`;
         };
         m.customProgramCacheKey = () => 'agent-art-glass';
       }
@@ -66,10 +45,10 @@ export function applyGlass(root) {
     }
   });
   return {
-    materials: done.size,
+    materials: done.length,
     dispose() {
-      for (const [m, b] of done) { m.envMapIntensity = b.env; m.depthWrite = b.depth; m.onBeforeCompile = b.before; m.customProgramCacheKey = b.key; m.needsUpdate = true; }
-      done.clear();
+      for (const [m, env, depth, before, key] of done) Object.assign(m, { envMapIntensity: env, depthWrite: depth, onBeforeCompile: before, customProgramCacheKey: key, needsUpdate: true });
+      done.length = 0;
     },
   };
 }

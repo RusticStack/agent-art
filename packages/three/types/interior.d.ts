@@ -64,6 +64,11 @@ export type InteriorOptions = {
      * Opening speed, share of the travel per second. Default 1.5.
      */
     speed?: number | undefined;
+    /**
+     * X13: small emissive lamps and screens light what is near them (createGlowLights
+     * on root: one bounded point light per emissive group, brightest first). Default false.
+     */
+    glow?: boolean | import("./glow.js").GlowOptions | undefined;
 };
 export type InteriorRoom = {
     /**

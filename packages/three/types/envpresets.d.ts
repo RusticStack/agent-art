@@ -77,10 +77,12 @@ export function envTier(tier?: EnvTier | string): {
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
- * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ * @property {{ color: string, intensity: number, panels?: number, broad?: number }} softbox Studio light panels seen only in reflections (the IBL): a
  *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
  *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
  *   strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
+ *   broad (X13, optional, linear 0..40; the looks set it) = one large soft box above and behind the camera, leaning to the
+ *   key, seen only in the specular of dark parts: their up and key-facing chamfers read as broad lit planes (applyBroadSoftbox).
  */
 /** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 /** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
@@ -240,11 +242,14 @@ export type EnvParams = {
      * large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
      * default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
      * strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
+     * broad (X13, optional, linear 0..40; the looks set it) = one large soft box above and behind the camera, leaning to the
+     * key, seen only in the specular of dark parts: their up and key-facing chamfers read as broad lit planes (applyBroadSoftbox).
      */
     softbox: {
         color: string;
         intensity: number;
         panels?: number;
+        broad?: number;
     };
 };
 export type LookName = "studio" | "hangar" | "dusk" | "showroom" | "bay";
