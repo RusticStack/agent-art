@@ -17,7 +17,7 @@ Status per item (priority order):
    Before: `detail:[{skin:..}]` was an error ("use recess / plate / frame .."). Test: 2 tests (render contrast of the
    grille top, faceted / view / camera / mirror routes, closest-id error).
 2. Dark materials: DONE. `dark_anodised` #24282d metal 0.88 rough 0.3 -> #40454c metal 0.75 rough 0.36; `rubber`
-   #1c1f24 rough 0.92 -> #22262b rough 0.8 (its chamfer caught nothing under dusk). Table below. Test: one browser
+   #1c1f24 rough 0.92 -> #22262b rough 0.82 (its chamfer caught nothing under dusk; w3d-volume asks rubber rough > 0.8). Table below. Test: one browser
    test, six bars on a #808080 card under all five looks with a key light (face >= 8, face < 0.6 x card, chamfer >
    1.3 x face).
 
@@ -54,7 +54,7 @@ After, from the test (key light), face / chamfer / card:
 | material | studio | hangar | dusk | showroom | bay |
 |---|---|---|---|---|---|
 | polymer | 19.9 / 87.9 | 16.9 / 85.9 | 20.0 / 67.8 | 18.7 / 78.8 | 19.7 / 87.6 |
-| rubber | 22.2 / 52.0 | 19.2 / 52.8 | 22.9 / 37.2 | 23.8 / 49.0 | 23.9 / 56.2 |
+| rubber | 22.4 / 50.2 | 19.2 / 50.9 | 22.9 / 35.9 | 23.8 / 47.4 | 24.7 / 54.8 |
 | dark_anodised | 11.1 / 190.7 | 9.1 / 188.7 | 11.2 / 145.5 | 8.8 / 170.5 | 9.7 / 180.3 |
 | gunmetal | 11.9 / 145.9 | 10.2 / 142.8 | 12.2 / 114.6 | 9.8 / 131.3 | 9.7 / 144.0 |
 | matte_polymer | 51.4 / 79.1 | 44.4 / 79.5 | 44.2 / 59.6 | 48.5 / 69.5 | 52.8 / 81.8 |
@@ -63,3 +63,5 @@ After, from the test (key light), face / chamfer / card:
 
 With the looks' own lights only (no added key) the top face (the one their key lights) reads 11.6-48.4 for
 dark_anodised and 11.8-22.9 for gunmetal; the +x face there is a shadow side (2.8-6.4) and is not a lit face.
+
+Rubber with the looks' own lights only, after: dusk face 11.5, chamfer 13.3, top 16.5 (before 8.7 / 8.7 / 11.6).

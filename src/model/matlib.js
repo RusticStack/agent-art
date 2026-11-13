@@ -13,8 +13,8 @@ export const MATERIAL_LIBRARY = {
   // X6: dark materials keep a dark base and a tight specular (a thin clear coat on polymer), so bevels catch a bright
   // streak under a key while the faces stay dark (they read as mid-grey with a broad, rough highlight before)
   polymer: { color: '#272b30', metal: 0, rough: 0.5, clearcoat: { factor: 0.3, rough: 0.16 }, cavity: 0.3 },
-  // X7: rubber #1c1f24 rough 0.92 -> #22262b rough 0.8: its bevels caught no highlight under dusk (chamfer 8.7 = face 8.7)
-  rubber: { color: '#22262b', metal: 0, rough: 0.8, cavity: 0.2 },
+  // X7: rubber #1c1f24 rough 0.92 -> #22262b rough 0.82 (still matte: over 0.8): its bevels caught no highlight under dusk (chamfer 8.7 = face 8.7)
+  rubber: { color: '#22262b', metal: 0, rough: 0.82, cavity: 0.2 },
   glass: { color: '#5c8fa8', glass: true, opacity: 0.45 },
   emissive: { color: '#5ee4ff', emissive: 5 },
   anodised: { color: '#3a6ea8', metal: 0.85, rough: 0.34, edges: 0.55, cavity: 0.25 },
