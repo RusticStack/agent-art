@@ -35,6 +35,8 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P1.2 | Kernel, exact side | merged | `wp/P1.2-kernel-exact` | `c6cc8f6` | pieces indexed by position (a patch that moves one piece past another swaps indices); a name maps to the last operation that reported it; draft one way only and without holes; open for phase 2: slope on a cut, rows of features, plate on a face, circle fit, mirrored cut frames, joining many parts in one call |
 | P1.3 | Kernel, mesh side | merged | `wp/P1.3-kernel-mesh` | `b0982f0` | faceting by the library gives slivers and jagged borders (same as P0.14): the `method` field waits for the drawn-facets route; validity check after every operation dominates the time on large meshes (5.4 s at 186 000 triangles); new cut rims not marked hard; fault marking is coarse; self-intersection check misses exactly coplanar overlaps |
 | P1.4 | Relations | running | `wp/P1.4-relations` | | |
+| P1.5 | Look service | running | `wp/P1.5-look-service` | | |
+| P1.6 | Reference service, part 1 | running | `wp/P1.6-reference-tracing` | | |
 
 ## Conventions set at launch
 
