@@ -6,6 +6,7 @@ import { Mesh } from './mesh.js';
 import { tileBasis } from './faces.js';
 import { applyOverlays } from './overlays.js';
 import { curTexelScale } from './style.js';
+import { scatterUV } from './grimescatter.js';
 
 // ---------- world UVs (after placement) ----------
 /**
@@ -17,7 +18,8 @@ export function worldUV(mesh, ts = curTexelScale()) {
     if (!g.faces) continue;
     const W = g.tex.ctm ? g.tex.ctm.tile : g.tex.width, H = g.tex.ctm ? g.tex.ctm.tile : g.tex.height;
     for (const f of g.faces) {
-      if (f.mode === 1) {
+      if (f.mode === 1 && f.uvo) scatterUV(g, f, ts);   // X12: a scattered grime face: its own offset and turn
+      else if (f.mode === 1) {
         const { t, b } = tileBasis(f.n);
         for (let v = f.v; v < f.v + f.vc; v++) {
           const p = [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]];

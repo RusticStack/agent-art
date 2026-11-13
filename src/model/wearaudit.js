@@ -58,8 +58,9 @@ export function wearAudit(mesh, wears) {
       for (const f of g.faces.slice(0, 4)) {
         const d = density(g, f);
         if (d === null) continue;
-        if (d > ts * 1.5 || d < ts / 1.5) bad.add(k);
-        else if (tileM === null) tileM = g.tex.width / ts / UNITS_PER_METRE;
+        const want = (ts * g.tex.width) / (g.tex.uvW ?? g.tex.width);   // X12: a large grime tile spans uvW model texels
+        if (d > want * 1.5 || d < want / 1.5) bad.add(k);
+        else if (tileM === null) tileM = (g.tex.uvW ?? g.tex.width) / ts / UNITS_PER_METRE;
       }
     }
   }

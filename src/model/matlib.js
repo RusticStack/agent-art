@@ -29,15 +29,32 @@ export const MATERIAL_LIBRARY = {
   tinted_glass: { color: '#2e3a40', metal: 0, rough: 0.04, clearcoat: { factor: 1, rough: 0.02 }, transmission: { factor: 0.82, ior: 1.5, thickness: 0.01, attenuation: { color: '#d9a35a', distance: 0.08 } } },
   screen: { color: '#58d6ff', emissive: { strength: 2.4, holo: { content: 'glyphs', flicker: 0, scroll: 0 } }, rough: 0.12, clearcoat: { factor: 1, rough: 0.04 } },
   lamp: { color: '#ffd9a0', emissive: 6 },
+  // X12: cool painted white for hulls: a touch of metal and a satin clear coat, so facets step in value under a key
+  // and catch a soft sheen (satin_white is warmer and flatter)
+  painted_white: { color: '#e6ebf1', metal: 0.3, satin: 0.85, wear: 0.15, edges: 0.35, cavity: 0.3 },
 };
 const V2 = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen'];
-const KEYS = ['color', 'metal', 'rough', 'wear', 'edges', 'cavity', 'streaks', 'seed', 'glass', 'opacity', 'emissive', ...V2, 'grime', 'dust', 'flank', 'scuffs', 'scale'];
+const KEYS = ['color', 'metal', 'rough', 'satin', 'wear', 'edges', 'cavity', 'streaks', 'seed', 'glass', 'opacity', 'emissive', ...V2, 'grime', 'dust', 'flank', 'scuffs', 'scale'];
 /** A library entry with overrides: libMaterial("painted_metal", {color:"#6b7d5a", edges:0.6}). */
 export function libMaterial(name, over = {}) {
   const base = MATERIAL_LIBRARY[name];
   if (!base) throw new Error(`material library has no "${name}" (${Object.keys(MATERIAL_LIBRARY).join(', ')})`);
   const out = { ...base };
   for (const k of KEYS) if (over[k] !== undefined) out[k] = over[k];
+  return satinFields(out, over);
+}
+/**
+ * X12: satin 0..1 on a painted material: 0 = matte (rough 0.62, a faint coat), 1 = glossy paint (rough 0.22, a tight
+ * clear coat). It sets rough and clearcoat unless they are given explicitly (over = the explicit fields).
+ */
+export function satinFields(m, over = m) {
+  if (m.satin === undefined || m.satin === null) return m;
+  const v = Number(m.satin);
+  if (!(v >= 0 && v <= 1)) throw new Error(`satin must be 0..1 (0 = matte paint, 0.5 = satin, 1 = gloss), got ${JSON.stringify(m.satin)}`);
+  const out = { ...m };
+  if (over.rough === undefined) out.rough = +(0.62 - 0.4 * v).toFixed(3);
+  if (over.clearcoat === undefined) out.clearcoat = { factor: +(0.15 + 0.7 * v).toFixed(3), rough: +(0.3 - 0.22 * v).toFixed(3) };
+  delete out.satin;
   return out;
 }
 /** The v2 fields of a library material (only those it has), for a part's material object. */

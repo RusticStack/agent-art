@@ -16,7 +16,7 @@ import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
 import { stepLoops, marksToShapes } from './marks.js';
-import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive } from './matlib.js';
+import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive, satinFields } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
 import { innerEdges, splitMasses } from './bpinner.js';
 
@@ -308,6 +308,7 @@ export function materialFields(role, mats = {}) {
   if (m && typeof m === 'object' && m.lib !== undefined) m = libMaterial(m.lib, m);
   if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}), a library material (${Object.keys(MATERIAL_LIBRARY).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
   if (typeof m === 'string') return { color: m };
+  if (m && typeof m === 'object' && m.satin !== undefined) m = satinFields(m);   // X12: satin 0..1 -> rough + clear coat
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
   const v2 = libV2(m);   // RL1: clearcoat / anisotropy / transmission / ior / sheen from a library entry or a role

@@ -3,9 +3,10 @@
 // speckle clusters, hard-edged patchy panels and directional streaks; each returns a darkness field (0..1 per texel) on
 // the tiling grime texture of wearform.js. Pure, deterministic by seed.
 import { hash3 } from '../util.js';
+import { checkCollect } from './grimescatter.js';
 
 export const GRIME_STYLES = ['cloud', 'speckle', 'patchy', 'streak'];
-const FIELDS = ['amount', 'style', 'scale', 'contrast', 'coverage', 'dir', 'seed'];
+const FIELDS = ['amount', 'style', 'scale', 'contrast', 'coverage', 'dir', 'seed', 'collect', 'scatter'];   // X12: collect, scatter
 const DIRS = ['down', 'up', 'across'];
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -25,9 +26,10 @@ export function checkGrime(v, where) {
   const num = (k, lo, hi, d) => { if (v[k] === undefined) return d; const x = v[k]; if (typeof x !== 'number' || !(x >= lo && x <= hi)) throw new Error(`${where} grime.${k} must be ${lo}..${hi}, got ${JSON.stringify(x)}`); return x; };
   const style = v.style ?? 'speckle';
   if (!GRIME_STYLES.includes(style)) throw new Error(`${where} grime.style must be one of ${GRIME_STYLES.join(', ')}, got ${JSON.stringify(style)}`);
+  if (v.scatter !== undefined && typeof v.scatter !== 'boolean') throw new Error(`${where} grime.scatter must be true or false (false = the X9 tiling: one tile laid the same way on every face)`);
   const dir = v.dir ?? 'down';
   if (!DIRS.includes(dir)) throw new Error(`${where} grime.dir must be ${DIRS.join(', ')}, got ${JSON.stringify(dir)}`);
-  return { amount: num('amount', 0, 1, 0.5), style, ...(v.scale !== undefined ? { scale: num('scale', 0.05, 50) } : {}), contrast: num('contrast', 0, 2, 1), coverage: num('coverage', 0, 1, style === 'patchy' ? 0.35 : 0.3), dir, ...(v.seed !== undefined ? { seed: Math.round(num('seed', -1e9, 1e9)) } : {}) };
+  return { amount: num('amount', 0, 1, 0.5), style, ...(v.scale !== undefined ? { scale: num('scale', 0.05, 50) } : {}), contrast: num('contrast', 0, 2, 1), coverage: num('coverage', 0, 1, style === 'patchy' ? 0.35 : 0.3), dir, ...(v.seed !== undefined ? { seed: Math.round(num('seed', -1e9, 1e9)) } : {}), ...(v.collect !== undefined ? { collect: checkCollect(v.collect, where) } : {}), ...(v.scatter === false ? { scatter: false } : {}) };
 }
 
 /** A short label: "0.5" or "speckle 0.6". */

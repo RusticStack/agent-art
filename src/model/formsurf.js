@@ -13,7 +13,7 @@ import { normFacetTone } from './facettone.js';
 import { Mesh } from './mesh.js';
 import { wearAudit } from './wearaudit.js';
 import { tileBasis } from './faces.js';
-import { curTexelScale } from './style.js';
+import { curTexelScale, UNITS_PER_METRE } from './style.js';
 import { checkGrime } from './grimestyle.js';
 
 const WEAR_KEYS = ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'];
@@ -103,18 +103,22 @@ export const toneOf = (v, where) => { try { return normFacetTone(v); } catch (e)
 export function finishSurface(subs, ctx) {
   for (const e of subs.values()) { const w = e.S.fields.wear; if (w && Number(w.amount) > 0) e.mesh = applyWear(e.mesh, w, null); }
   const formKeys = [...subs.values()].some((e) => e.S.fields.wear && WEAR_KEYS.some((k) => Number(e.S.fields.wear[k]) > 0));
-  let kinds = null;
+  let kinds = null, sizeM = 0;
   if (formKeys) {
     const view = new Mesh();
     let n = 0;
     for (const e of subs.values()) for (const g of e.mesh.groups.values()) view.groups.set(`${n++}`, g);
     kinds = new Map(classifyFaces(view).map((r) => [r.f, r]));
+    // X12: the whole mass's largest side (m) sizes a scattered grime's marks on every material of it
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const g of view.groups.values()) for (let i = 0; i < g.pos.length; i++) { lo[i % 3] = Math.min(lo[i % 3], g.pos[i]); hi[i % 3] = Math.max(hi[i % 3], g.pos[i]); }
+    sizeM = Math.max(0, ...hi.map((h, k) => h - lo[k])) / UNITS_PER_METRE;
   }
   const out = new Mesh();
   for (const e of subs.values()) {
     const f = e.S.fields;
     let m = e.mesh;
-    if (kinds && f.wear && WEAR_KEYS.some((k) => Number(f.wear[k]) > 0)) m = formWear(m, { ...f.wear, light: true }, kinds);
+    if (kinds && f.wear && WEAR_KEYS.some((k) => Number(f.wear[k]) > 0)) m = formWear(m, { ...f.wear, light: true, ...(sizeM ? { size_m: sizeM } : {}) }, kinds);
     if (f.wear) retile(m);
     const p = partForSpec({ type: 'form', ...f });
     applyMaterial(m, p, ctx);
