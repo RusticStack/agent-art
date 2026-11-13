@@ -26,6 +26,7 @@ const isLine = (p) => p && typeof p.id === 'string' && p.id.startsWith(LN);
 /** Ids get the build marker; boolean targets follow. */
 const mark = (parts, pre) => parts.map((p, i) => ({ ...p, id: p.id !== undefined ? `${pre}${p.id}` : `${pre}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
+/** FM1: a path id drawn in the top and the side view (a hull mass: the ship / vehicle route). */
 
 function stored(engine, name) {
   if (!name) throw new Error('model "name" is required (the model the blueprint belongs to)'); // K2: was no model "undefined"
@@ -76,7 +77,7 @@ function materialsApplied(N, views, mats) {
   for (const role of [...roles].slice(0, 16)) { try { out[role] = describeFields(materialFields(role, mats)); } catch { /* reported by the build */ } }
   return Object.keys(out).length ? { materials: out } : {};
 }
-const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
+const brief = (r) => ({ triangles: r.triangles, ...(r.size_m ? { size_m: r.size_m } : {}), ...(r.wear ? { wear: r.wear } : {}), ...(r.warnings ? { warnings: r.warnings } : {}) });
 
 export const BLUEPRINT_OPS = {
   /**
@@ -107,7 +108,7 @@ export const BLUEPRINT_OPS = {
       const keep = r.proposals.filter(({ recipe, path }) => !drop.has(path.id ?? path.id_prefix) && (x.accept === true || (Array.isArray(x.accept) && x.accept.includes(recipe))));
       const expanded = acceptProposals(base, x.accept ? keep : r.proposals);
       const withMasses = ms.length ? { ...expanded, views: { ...expanded.views, top: { ...expanded.views.top, paths: [...(expanded.views.top?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.top.pts, depth: m.top.depth }))] }, side: { ...expanded.views.side, paths: [...(expanded.views.side?.paths ?? []), ...ms.map((m) => ({ id: m.id, pts: m.side.pts, depth: m.side.depth }))] } } } : expanded;
-      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
+      const summary = { seed: x.seed ?? 1, hosts: r.hosts, proposed: r.counts, ...(r.dropped ? { dropped_invalid: r.dropped } : {}), ...(ms.length ? { masses: ms.map((m) => m.id) } : {}) };
       if (!x.accept) {
         const sh = a.sheet === false ? {} : sheetReply(this, a.name, withMasses, a);
         return { model: a.name, stored: false, expand: summary, ...(x.list ? { proposals: r.proposals.map(({ view, recipe, path }) => ({ view, recipe, ...path })) } : {}), ...sh, next: `look at the sheet (proposals drawn in); expand {..same, accept:true} stores them all, accept:["panel_lines", ..] only those recipes, drop:["<id>", ..] leaves some out, another seed gives another layout${ms.length ? `; masses: build_hull path:[${ms.map((m) => `"${m.id}"`).join(', ')}] with blend` : ''}` };
@@ -157,7 +158,7 @@ export const BLUEPRINT_OPS = {
       if (a.sheet === false) return { ...out, next: nextBuild };
       a = { ...a, sheet: true };
       Object.assign(out, sheetReply(this, a.name, bp, a));
-      return { ...out, next: `look at the sheet; then ${(bp.plan || bp.buildings || bp.rooms) ? `build_place {name:"${a.name}"}` : bp.figure ? `figure {name:"${a.name}"}` : `build_layers {name:"${a.name}", view:"side"}`}` };
+      return { ...out, next: `look at the sheet; then ${nextBuild}` }; // X1: the builder for the route (build_hull for masses drawn in top + side)
     }
     const def = stored(this, a.name);
     if (!def.blueprint) throw new Error(`model "${a.name}" has no blueprint: blueprint {name, blueprint:{units:"m", views:{side:{paths:[..]}}}}`);
@@ -186,13 +187,31 @@ export const BLUEPRINT_OPS = {
     const r = lineParts(N, v, { rims: a.rims, lift: a.lift, t: a.t, sink: a.sink, sink_all: a.sink_all, atlas: a.atlas, contrast: a.contrast, materials: { ...(N.materials ?? {}), ...(a.materials ?? {}) } });
     const made = r.parts.map((p, i) => ({ ...p, id: `${LN}${p.tag}~${i}`, ...(p.target !== undefined ? { target: `${BP}${p.target}` } : {}) }));
     const res = writeParts(this, a.name, (p) => !isLine(p), made);
-    return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
+    return { model: a.name, lines: r.count, parts: made.length, ...(r.skipped.length ? { skipped: r.skipped.slice(0, 10), skipped_why: 'no add path under the line (draw it inside a part)' } : {}), ...(r.wrapped ? { wrapped_as_decals: r.wrapped.slice(0, 10), wrapped_why: 'a raised line on a round or shaped part is laid as a decal that bends with its face (a flat strip would stand off it); sink:true cuts it in instead' } : {}), ...brief(res), next: `compare {name:"${a.name}"} checks the build against the drawing; preview {name:"${a.name}", renderer:"three"} to look at it` }; // K2: the next step
   },
 };
+/**
+ * K3 (C8): the sheet's views with a back panel: the front view without the folded back paths, and a back view (seen
+ * from behind: u = -x) = a figure's body outlines mirrored + the paths drawn in views.back.
+ */
+function sheetViews(N, bp) {
+  const ids = N.backIds ?? new Set();
+  const views = { ...N.views };
+  if (views.front) { const f = views.front.filter((p) => !ids.has(p.id)); if (f.length) views.front = f; else delete views.front; }
+  if (N.back || bp.figure) {
+    const raw = (Array.isArray(bp.views?.front) ? bp.views.front : bp.views?.front?.paths) ?? [];
+    const worn = new Set(raw.filter((p) => p && typeof p.on === 'string').map((p) => p.id));
+    const mx = (L) => L.map(([x, y]) => [-x, y]).reverse();
+    const body = bp.figure ? (views.front ?? []).filter((p) => !worn.has(p.id) && p.op === 'add').map((p) => ({ ...p, pts: mx(p.pts), holes: p.holes.map(mx) })) : [];
+    const back = [...body, ...(N.back ?? [])];
+    if (back.length || bp.figure) views.back = back;
+  }
+  return { ...N, views };
+}
 function sheetReply(engine, name, bp, a) {
   // DS1: a design sheet (blueprint.sheet, or sheet:{..} on the call): free cameras, concept paint, underlays
   if (bp.sheet !== undefined || (a.sheet && typeof a.sheet === 'object')) return designReply(engine, name, bp, a);
-  const N = normBlueprint(bp);
+  const N = sheetViews(normBlueprint(bp), bp);
   const views = (a.views ?? Object.keys(N.views)).filter((v) => N.views[v]);
   // DS1: the views share one scale (a narrow front view is no longer blown up to the full width)
   const size = a.size ?? 1024, ext = (v) => { const us = N.views[v].flatMap((p) => p.pts.map((q) => q[0])); return Math.max(1e-6, Math.max(...us) - Math.min(...us)); };
@@ -266,5 +285,9 @@ export function underlays(engine, sh) {
 function buildStep(bp, name) {
   if (bp.plan || bp.buildings || bp.rooms) return `build_place {name:"${name}"} builds the place`;
   if (bp.figure) return `figure {name:"${name}"} builds the body, skeleton and skin`;
+  // X1: a path drawn with the same id in the top and side views is a mass (the ship route): build_hull, not build_layers
+  const ids = (v) => new Set(((bp.views ?? {})[v]?.paths ?? []).map((p) => p && p.id).filter(Boolean));
+  const top = ids('top'), hull = [...ids('side')].filter((id) => top.has(id));
+  if (hull.length) return `create {name:"${name}", style:"smooth", overwrite:true, parts:[{type:"build_hull", id:"${hull[0]}", path:${hull.length > 1 ? JSON.stringify(hull.slice(0, 6)) : `"${hull[0]}"`}, layers:true}]} builds the mass${hull.length > 1 ? 'es' : ''} drawn in the top and side views (${hull.slice(0, 6).join(', ')}) and lays the other paths on the skin; then compare {name:"${name}"}. Plate-only parts: build_layers {name:"${name}", view:"side"}`;
   return `build_layers {name:"${name}", view:"side"} builds plates (a build_hull part builds volumes from the top + side paths); linework {name} adds the line paths`;
 }

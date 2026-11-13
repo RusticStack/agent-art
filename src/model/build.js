@@ -26,6 +26,7 @@ import { sharePaveStrips } from '../ground/share.js';
 import { wrapMesh, wrapFrame } from '../arch/wrap.js';
 import { normFacetTone, applyFacetTone } from './facettone.js';
 import { checkPresentation } from '../preview3/stage.js';
+import { liningWrapMesh } from '../arch/liningwrap.js';
 
 /**
  * Build a model definition -> { mesh (px, origin applied), parts:[{i,type,triangles}], origin,
@@ -99,7 +100,7 @@ function buildDef(def0, def, ctx) {
     try {
       p = surfacePart(p, def, smooth);
       // V3b: build_hull / sculpt without a blueprint use the model's own (blueprint action)
-      if ((type === 'build_hull' || type === 'sculpt' || type === 'figure_piece') && p.blueprint === undefined && (def.blueprint ?? def0.blueprint) !== undefined) p = { ...p, blueprint: def.blueprint ?? def0.blueprint };
+      if ((type === 'build_hull' || type === 'sculpt' || type === 'figure_piece' || (type === 'form' && p.form === undefined)) && p.blueprint === undefined && (def.blueprint ?? def0.blueprint) !== undefined) p = { ...p, blueprint: def.blueprint ?? def0.blueprint };
       if (!type) throw new Error(`missing "type" (one of ${PART_TYPES.join(', ')})`);
       if (p.hidden) { parts.push({ i, type, triangles: 0, hidden: true }); return; }
       // a curve in the placement scale (meant for loft scale_along) would turn the part into NaN
@@ -189,6 +190,7 @@ function buildDef(def0, def, ctx) {
         if (k > 0 && type !== 'model') for (const { f } of c.faces) f.pid = ids.n++;
         c.transform(mm);
         if (p.arc_wrap) wrapMesh(c, wrapFrame(p.arc_wrap)); // T3 (B5): curved facades
+        if (p.lining_wrap) { const L = def.parts.find((q) => q && q.type === 'liner' && q.id === p.lining_wrap.liner); if (L && Array.isArray(L.stations)) liningWrapMesh(c, p.lining_wrap, L.stations); } // X1: wall detail on a hull room's lining
         // never report a broken part as built: any non-finite vertex is an error
         for (const g of c.groups.values()) for (let q = 0; q < g.pos.length; q++) if (!Number.isFinite(g.pos[q])) throw new Error(`built geometry has a non-finite coordinate (NaN): check the numbers in this part (sizes, scale, rotate, at)`);
         into.add(c); tris += c.triangles;

@@ -22,7 +22,7 @@ import { previewExtrasMesh } from '../modelexport.js';
 import { viewCameras, frameCamera, fixedCam, boundsOf } from './cameras.js';
 import { wantsPlace, placeGuard, placeSize, placeViews, figureDef, placeSetup, planScale, drawPlanOverlay, overBackground } from '../placeview.js';
 import { skyImage, cameraPitch } from '../raster3d.js';
-import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget } from './options.js';
+import { softwareOnly, threeOptions, threeSize, shotImage, tileBudget, previewViewOpts } from './options.js';
 import { previewService, PreviewError } from './service.js';
 import { envList, envReply, envWithPlaceOptions, envSoftwareArgs, envSoftwareNote, envNightNote } from './env.js';
 import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
@@ -69,10 +69,12 @@ function corners(meshes) {
 function plan(engine, def, a, h, smooth = false) {
   const scale = Number(def.scale ?? 32);
   if (wantsPlace(a)) placeGuard(a);
-  const views = (mesh, glb, vlist, size, reply) => {
-    const S = threeSize(size, (vlist?.length === 1 ? 384 : 192));
-    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, S, scale);
-    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W: S, H: S, labels, pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, triangles: mesh.triangles } };
+  const views = (mesh, glb, vlist, size, reply, built0 = null) => {
+    // FM1: size:[w,h] / width + height / aspect, frame:[part ids], notes on view keys no camera reads
+    const vo = previewViewOpts(a, built0 || {});
+    const S = threeSize(size, (vlist?.length === 1 ? 384 : 192)), [W, H] = vo.size ? vo.size.map((v) => threeSize(v, S)) : [S, S];
+    const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, vo.bounds ? { bounds: vo.bounds } : {});
+    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
   };
   const damage = a.damage !== undefined && a.damage !== null;
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
@@ -87,7 +89,7 @@ function plan(engine, def, a, h, smooth = false) {
     const r = restModel(engine, def, a, h, scale);
     if (wantsPlace(a)) return placePlan(engine, def, a, h, r, scale, smooth);
     const mb = r.mesh.bounds();
-    return { ...views(r.mesh, r.glb, a.views, a.size, {}), vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
+    return { ...views(r.mesh, r.glb, a.views ?? (a.view !== undefined ? [a.view] : undefined), Array.isArray(a.size) ? undefined : a.size, {}, { partBounds: r.built?.partBounds, parts: def.parts }), vista: r.built?.scene?.spec?.vista ?? null, leaves: r.built?.scene?.spec?.leaves ?? null, vistaBox: { min: mb.min.map((v) => v / scale), max: mb.max.map((v) => v / scale) } };
   }
   let built = h.build(engine, def, a.bump !== undefined ? { bump: a.bump } : {});
   if (damage) {
@@ -260,7 +262,7 @@ export async function threePreview(engine, def0, a, h) {
   const p = plan(engine, def, a, h, smooth);
   if (envs && p.vista && p.vistaBox) vistaShot(p, envs, wantsPlace(a));
   if (p.vistaAsked && envs && !p.labels.some((l) => l.label === 'vista')) noVistaShot(p);
-  if (envs) envPlan(p, envs, wantsPlace(a), a);
+  if (envs) envPlan(p, envs, wantsPlace(a), a, o.background);
   else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
   let res;
@@ -354,13 +356,14 @@ const rgbOf = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
  * column per time of day when there are several), the page job carries the env specs instead of the fog, and the
  * reply names the environment. Orthographic views get the env's horizon behind them (a plan keeps its backdrop).
  */
-function envPlan(p, envs, place, a) {
+function envPlan(p, envs, place, a, background = null) {
   const n = envs.length, shots = [], labels = [], post = [];
   p.shots.forEach(([g, c], i) => envs.forEach((e, k) => {
     shots.push([g, c, k]);
     labels.push(n > 1 ? { label: p.labels[i].label, sub: e.label.toUpperCase() } : p.labels[i]);
     const po = p.post && p.post[i];
-    post.push(po && po.plan ? po : { env: p.cams[c].type === 'persp' ? [0, 0, 0] : rgbOf(e.params.sky.horizon) });
+    // X1: a background works with every look and env: the sky is left out of the shot and the background goes behind it
+    post.push(po && po.plan ? po : { env: background ?? (p.cams[c].type === 'persp' ? [0, 0, 0] : rgbOf(e.params.sky.horizon)) });
   }));
   // the page draws every tile of a call in one go: keep what fits its time, in order
   const tris = Math.max(1, p.reply.triangles || 1), maxTiles = Math.max(n, Math.floor(tileBudget() / tris));
@@ -373,7 +376,7 @@ function envPlan(p, envs, place, a) {
   p.shots = shots; p.labels = labels; p.post = post;
   if (n > 1) { p.single = false; p.pack = { columns: n }; }
   const { fog: _f, ...job } = p.job || {};
-  p.job = { ...job, envs: envs.map((e) => e.spec), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}), ...(p.leaves ? { leaves: p.leaves } : {}) };
+  p.job = { ...job, envs: envs.map((e) => e.spec), ...(background ? { backdrop: true } : {}), ...(place ? {} : { catcher: true }), ...(p.vista ? { vista: p.vista } : {}), ...(p.leaves ? { leaves: p.leaves } : {}) };
   const reply = { ...p.reply, env: envReply(envs), ...(p.vista ? { vista: 'clouds, skyline and traffic around the place (scene.vista, tier medium)' } : {}) };
   if (place || a.lighting !== undefined) reply.lighting = `env ${envs.map((e) => e.label).join(', ')} (sky, sun and shadow, haze, clouds; ${a.lighting !== undefined ? `lighting:"${a.lighting}" is not used with env` : 'replaces the lighting rig'})`;
   delete reply.fog;

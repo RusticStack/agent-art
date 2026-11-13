@@ -26,11 +26,23 @@ import { projectLayers } from './hulllayers.js';
 import { applySkinDetail } from './skindetail.js';
 import { expandStamps } from './stamps.js';
 import { applyMaterial } from './surfaces.js';
+import { MATERIAL_LIBRARY, libMaterial } from './matlib.js';
 
 /** Colours of the blueprint material roles (the blueprint's own materials and the part's override them). */
 export const HULL_MATERIALS = { ...Object.fromEntries(Object.entries(BP_MATERIALS).map(([k, v]) => [k, typeof v === 'string' ? v : v.color])), dark: '#1e2227', trim: '#8a9099' };
-const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, typeof v === 'string' ? v : v && v.color])), ...(a.materials || {}) });
+// X1: a role given as a library material ("painted_metal" or {lib, ..}) takes that material's colour (it used to be read as a canvas name)
+const roleColor = (v) => { try { if (typeof v === 'string') return Object.hasOwn(MATERIAL_LIBRARY, v) ? libMaterial(v).color : v; if (v && typeof v === 'object') return v.lib !== undefined ? libMaterial(v.lib, v).color : v.color; } catch { /* an unknown library name: left as given */ } return typeof v === 'string' ? v : v && v.color; };
+const matsOf = (a, bp) => ({ ...HULL_MATERIALS, ...Object.fromEntries(Object.entries((bp && bp.materials) || {}).map(([k, v]) => [k, roleColor(v)])), ...(a.materials || {}) });
 const MODES = ['faceted', 'smooth', 'facets'];
+/** X1: a role that glows: "emissive", or a blueprint material {color, emissive} (the part's materials override). -> "kit_glow_<hex>" | null */
+function glowRef(role, mats, bp) {
+  if (typeof role !== 'string') return null;
+  const raw = bp && bp.materials && bp.materials[role];
+  let def = raw;
+  try { def = typeof raw === 'string' && Object.hasOwn(MATERIAL_LIBRARY, raw) ? libMaterial(raw) : raw && typeof raw === 'object' && raw.lib !== undefined ? libMaterial(raw.lib, raw) : raw; } catch { /* unknown library name */ }
+  const glows = role === 'emissive' || (def && typeof def === 'object' && def.emissive);
+  return glows && typeof mats[role] === 'string' && /^#[0-9a-f]{6}$/i.test(mats[role]) ? `kit_glow_${mats[role].slice(1)}` : null;
+}
 
 /** With no options build_hull builds a small default: a 2 m wedge drawn in the top and side views. */
 const DEFAULT_BP = { units: 'm', views: { top: { paths: [{ id: 'hull', pts: [[-1, -0.4], [1, -0.15], [1, 0.15], [-1, 0.4]] }] }, side: { paths: [{ id: 'hull', pts: [[-1, 0], [1, 0], [1, 0.25], [-1, 0.6]] }] } } };
@@ -49,7 +61,8 @@ function texOf(a, ctx, p) { return ctx.tex(refOf(a, p)); }
 function refOf(a, p) {
   if (a.texture !== undefined || a.color !== undefined) return a.texture ?? a.color;
   const mats = matsOf(a, a._bp), m = p && p.material;
-  return mats[m] ?? (typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
+  if (m !== 'emissive') { const g = glowRef(m, mats, a._bp); if (g) return g; }
+  return mats[m] ??(typeof m === 'string' && /^#|^kit_/.test(m) ? m : mats.shell);
 }
 function cutIds(a, bp) {
   if (a.cuts === undefined || a.cuts === null || a.cuts === false) return [];
@@ -111,7 +124,9 @@ function hullBody(a0, ctx) {
       shapes.push({ kind: 'prism', plane: v, pts: loopPoints(p.pts, `${v} ${id}`).map(([u, w]) => [u * k, w * k]), ...(p.holes ? { holes: p.holes.map((hh) => loopPoints(hh).map(([u, w]) => [u * k, w * k])) } : {}), depth: d ? d.map((x) => x * k) : null, op: 'cut', blend: num(a.cut_blend, 0, 'cut_blend'), ...(p.material ? { _tex: texOf(a, ctx, p) } : {}) });
     }
     const m = sculpt({ shapes, voxel: a.voxel, max_error: a.max_error, triangles: a.triangles, feature_angle: a.feature_angle, crease: a.crease, ...(a.relax !== undefined ? { relax: a.relax } : {}), color: a.color, texture: a.texture, ...(facet ? { facet } : {}), ...(a.shade !== undefined ? { shade: a.shade } : {}) }, ctx);
-    m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(m.notes || [])];
+    // FM1: a path's own round is read by build_layers only; say so instead of ignoring it silently
+    const pr = ids.filter((h) => VIEW_NAMES.some((v) => { const p = findPath(bp, v, h.id); return p && p.round !== undefined && p.round !== 0; }) && h.round === undefined && a.round === undefined).map((h) => h.id);
+    m.notes = [`build_hull ${facet ? 'facets' : 'smooth'}: ${ids.map((h) => h.id).join(', ')}${cuts.length ? `, cuts ${cuts.join(', ')}` : ''}`, ...(pr.length ? [`path round on ${pr.join(', ')} is not used by build_hull (build_layers reads it): set round on the part or path:[{id, round}]`] : []), ...(m.notes || [])];
     return m;
   }
   // faceted: intersection of each path's extrusions, then the cuts
@@ -235,6 +250,12 @@ const ROLE_FIXED = new Set(['rim', 'wall', 'interior', 'frame', 'glass']);
 /** build_hull: the hull body, then (layers) the other paths of the views projected onto it. */
 export function build_hull(a, ctx) {
   let m = hullBody(a, ctx);
+  // X1: a drawn hull path's own round (a build_layers plate option) does not shape the hull: say so and name the option that does
+  {
+    const bp0 = loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel), list = pathList(a);
+    const odd = list.filter((h) => h.round === undefined && a.round === undefined && VIEW_NAMES.some((v) => { const p = findPath(bp0, v, h.id); return p && p.round !== undefined; })).map((h) => h.id);
+    if (odd.length) m.notes = [...(m.notes || []), `round on the drawn path${odd.length > 1 ? 's' : ''} ${odd.join(', ')} is a build_layers plate option and does not shape a hull${(a.mode ?? '') === 'faceted' || a.mode === undefined ? '' : ` in a ${a.mode} build`}; round the hull with the part's round:0..1 (or path:[{id:"${odd[0]}", round:0.6}]) in smooth / facets mode`];
+  }
   if (a.layers === undefined || a.layers === false || a.layers === null) return m;
   const bp = expandStamps(loadBlueprint(a.blueprint ?? DEFAULT_BP, null, ctx.getModel)).bp, L = a.layers === true ? {} : a.layers;
   if (typeof L !== 'object') throw new Error('build_hull layers must be true or {views?:["top","side","front"], paths?:[ids], step?:0.25, t?:0.03, lift?:0.006, detail?:false}');
@@ -249,16 +270,19 @@ export function build_hull(a, ctx) {
     if (own !== undefined && !ROLE_FIXED.has(role)) ref = mats[own] ?? own;
     else ref = mats[LAYER_ROLE[role]] ?? mats.shell;
     if (own === 'emissive' && !ROLE_FIXED.has(role)) ref = `kit_glow_${String(mats.emissive).replace('#', '')}`;
+    else if (own !== undefined && !ROLE_FIXED.has(role)) ref = glowRef(own, mats, bp) ?? ref; // X1: a blueprint role with emissive glows
     if (!texCache.has(ref)) texCache.set(ref, ctx.tex(ref));
     return texCache.get(ref);
   };
   const views = Array.isArray(L.views) ? L.views : VIEW_NAMES;
   const detail = L.detail !== false, glass = new Mesh(), extra = [];
   const notes = [];
-  let placed = 0, tried = 0, missed = [];
+  let placed = 0, tried = 0, missed = [], decals = 0;
   for (const v of views) {
-    const paths = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)))
-      .sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
+    const cand = viewPaths(bp, v).filter((p) => p && !hullIds.has(p.id) && !mine.has(p.id) && !cuts.has(p.id) && (!only || only.has(p.id)) && (p.on === undefined || mine.has(p.on)));
+    // X1: decals stay decals (linework builds them as crisp decal quads); a layer plate would hide the decal's text
+    decals += cand.filter((p) => p.op === 'decal').length;
+    const paths = cand.filter((p) => p.op !== 'decal').sort((x, y) => (Number(x.layer ?? 0) - Number(y.layer ?? 0)));
     if (!paths.length) continue;
     // later layers stand on the earlier ones: each layer projects onto the hull plus what is placed so far
     const byLayer = new Map();
@@ -283,6 +307,6 @@ export function build_hull(a, ctx) {
   }
   // T2 (H7): the glazing panes get their own transparent glass material (a group of their own in the same part)
   m.add(glass.triangles ? applyMaterial(glass, { glass: true, opacity: Number(L.glass_opacity ?? 0.35) }, ctx) : glass);
-  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}`];
+  m.notes = [...(m.notes || []), `layers: ${placed} of ${tried} paths placed (tried per view: ${notes.join(', ') || 'none'})${missed.length ? `; ${missed.length} not placed: ${missed.slice(0, 4).join('; ')}` : ''}${extra.length ? `; ${extra.join('; ')}` : ''}${decals ? `; ${decals} decal path${decals > 1 ? 's' : ''} left as decals (build them with the linework action)` : ''}`];
   return m;
 }

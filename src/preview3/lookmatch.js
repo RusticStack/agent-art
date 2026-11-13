@@ -11,8 +11,11 @@
 //   light on screen; turned into azimuth / elevation around the camera's yaw / pitch;
 // - light colour: the brightest 5 % of the object (white balanced to its max channel), with a colour temperature;
 // - bloom: the share of near-white pixels and how much the pixels around them glow.
-// No camera fit is used (a fitted camera is form work); the estimate is from the image alone and says so.
+// Without a camera fit the estimate is from the image alone and says so. INT4: with a fitted camera (compare
+// perspective's preview_view, FM1) the key direction comes from the shading instead: each reference pixel on a model
+// face has a known normal, and luminance = a + n . v (least squares) gives the light direction v (lightFromShading).
 import { decodePNG } from '../png.js';
+import { camOf } from '../model/formcam.js';
 
 const lumOf = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
 const hex = (c) => `#${c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
@@ -98,9 +101,12 @@ export function measureImage(img) {
  * and colour, exposure, backdrop sky, bloom, fill), each from measureImage. cam = {yaw, pitch} of the view (degrees).
  * -> {env, notes}
  */
-export function lookFromMeasures(ref, cur, base, cam = { yaw: 35, pitch: 20 }) {
+export function lookFromMeasures(ref, cur, base, cam = { yaw: 35, pitch: 20 }, fit = null) {
   const env = {}, notes = [];
-  if (ref.light_screen && ref.light_screen.strength > 0.08) {
+  if (fit) {   // INT4: the fitted camera's shading gives the key direction in the world
+    env.sun = { azimuth: fit.azimuth, elevation: fit.elevation, color: ref.highlight.color };
+    notes.push(`key light from the shading seen through the fitted camera (azimuth ${fit.azimuth}, elevation ${fit.elevation} deg; ${fit.pixels} px, fit r2 ${fit.r2})`);
+  } else if (ref.light_screen && ref.light_screen.strength > 0.08) {
     const { x, y } = ref.light_screen;
     // screen right of the camera = azimuth yaw + 90; up = higher elevation
     // the sky fill lights every top face, so the vertical gradient leans up: only its excess over 0.5 lifts the key
@@ -162,7 +168,7 @@ export function lookDifference(ref, img) {
  * render again with it (after), and return the after image beside the reference and the before image, the look
  * settings to keep, and both differences. render(args) -> the threePreview reply; loadRef() -> the reference image.
  */
-export async function matchPreview(a, render, loadRef, baseParams) {
+export async function matchPreview(a, render, loadRef, baseParams, fitLight = null) {
   const ref = loadRef();
   const views = a.views ?? (a.view ? [a.view] : ['game']);
   if (views.length !== 1) throw new Error('match compares one view: give views:[{yaw, pitch, perspective:true, fov}] with the reference\'s angle (or one named view)');
@@ -172,7 +178,8 @@ export async function matchPreview(a, render, loadRef, baseParams) {
   const shot = (r) => { const img = decodePNG(Buffer.from(r.image)); return img; };
   const B = shot(before), refM = measureImage(resample(ref, B.width, B.height)), curM = measureImage(B);
   const cam = typeof views[0] === 'object' ? { yaw: views[0].yaw ?? 35, pitch: views[0].pitch ?? 20 } : { yaw: 35, pitch: 38 };
-  const est = lookFromMeasures(refM, curM, baseParams, cam);
+  const fit = fitLight ? fitLight(ref) : null;   // INT4: a fitted camera's shading, when the view is one
+  const est = lookFromMeasures(refM, curM, baseParams, cam, fit);
   const env = mergeEnv(a.env, est.env);
   const after = await render({ ...args, env });
   const A = shot(after);
@@ -183,9 +190,89 @@ export async function matchPreview(a, render, loadRef, baseParams) {
       keep: `preview {name:"${a.name}", ${a.env?.preset ? `env:${JSON.stringify(env)}` : `env:${JSON.stringify(env)}`}} (or store it: update {name:"${a.name}", presentation:{look:"${env.preset ?? 'showroom'}", env:${JSON.stringify(Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'preset')))}}})`,
       reference: { backdrop: refM.backdrop, exposure: refM.exposure, contrast: refM.contrast, light_screen: refM.light_screen, highlight: refM.highlight, bloom: refM.bloom },
       before: lookDifference(ref, B), after: lookDifference(ref, A),
-      notes: est.notes,
+      notes: fitLight && !fit ? [...est.notes, 'the fitted camera\'s shading named no clear light (too few lit faces or flat shading): the image gradients were used'] : est.notes,
+      key_from: fit ? 'fitted camera shading' : 'image gradients',
     },
   };
+}
+/**
+ * INT4: the key light direction from a fitted camera. T = the model's triangles (metres, 9 numbers each, the frame the
+ * preview's placed cameras use), view = {pos, look, up?, fov (vertical), offset?} (compare's preview_view), ref = the
+ * reference image. The faces are rasterised through the camera; every reference pixel inside a face (one pixel in from
+ * its edges) gives luminance against the face normal; luminance = a + n . v by least squares, v = the light direction.
+ * -> {azimuth, elevation (deg, the env sun convention: dir = [cos e sin a, sin e, cos e cos a]), pixels, r2} | null
+ * (under 60 usable pixels, faces facing too few directions, or no shading that a light explains).
+ */
+export function lightFromShading(T, view, ref, size = 200) {
+  const s = Math.min(1, size / Math.max(ref.width, ref.height)), W = Math.max(8, Math.round(ref.width * s)), H = Math.max(8, Math.round(ref.height * s));
+  const cam = camOf({ ...view, size: [W, H] }), n = T.length / 9;
+  const zb = new Float64Array(W * H).fill(Infinity), id = new Int32Array(W * H).fill(-1), N = new Float64Array(n * 3);
+  for (let t = 0; t < n; t++) {
+    const o = t * 9, A = [T[o], T[o + 1], T[o + 2]], B = [T[o + 3], T[o + 4], T[o + 5]], C = [T[o + 6], T[o + 7], T[o + 8]];
+    const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    let nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
+    const nl = Math.hypot(nx, ny, nz); if (nl < 1e-12) continue;
+    nx /= nl; ny /= nl; nz /= nl;
+    // the side the camera sees (a mesh without consistent winding still gives the visible normal)
+    if (nx * (cam.pos[0] - A[0]) + ny * (cam.pos[1] - A[1]) + nz * (cam.pos[2] - A[2]) < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    N[t * 3] = nx; N[t * 3 + 1] = ny; N[t * 3 + 2] = nz;
+    const p = [cam.project(A), cam.project(B), cam.project(C)];
+    if (p.some((q) => !q)) continue;
+    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+    if (Math.abs(d) < 1e-9) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(p[0][0], p[1][0], p[2][0]))), x1 = Math.min(W - 1, Math.ceil(Math.max(p[0][0], p[1][0], p[2][0])));
+    const y0 = Math.max(0, Math.floor(Math.min(p[0][1], p[1][1], p[2][1]))), y1 = Math.min(H - 1, Math.ceil(Math.max(p[0][1], p[1][1], p[2][1])));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + 0.5, py = y + 0.5;
+      const w0 = ((p[1][0] - px) * (p[2][1] - py) - (p[2][0] - px) * (p[1][1] - py)) / d, w1 = ((p[2][0] - px) * (p[0][1] - py) - (p[0][0] - px) * (p[2][1] - py)) / d, w2 = 1 - w0 - w1;
+      if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+      const z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2], q = y * W + x;
+      if (z < zb[q]) { zb[q] = z; id[q] = t; }
+    }
+  }
+  // per visible face: pixel count, mean luminance (interior pixels only: the four neighbours on the same face)
+  const cnt = new Float64Array(n), sum = new Float64Array(n), sum2 = new Float64Array(n);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const q = y * W + x, t = id[q];
+    if (t < 0 || id[q - 1] !== t || id[q + 1] !== t || id[q - W] !== t || id[q + W] !== t) continue;
+    const rx = Math.min(ref.width - 1, Math.floor(((x + 0.5) * ref.width) / W)), ry = Math.min(ref.height - 1, Math.floor(((y + 0.5) * ref.height) / H)), ri = (ry * ref.width + rx) * 4;
+    if (ref.data[ri + 3] < 128) continue;
+    const Lm = lumOf(ref.data, ri) / 255;
+    cnt[t]++; sum[t] += Lm; sum2[t] += Lm * Lm;
+  }
+  const F = [], dirs = new Set();
+  let total = 0;
+  for (let t = 0; t < n; t++) if (cnt[t]) { F.push({ w: cnt[t], m: sum[t] / cnt[t], nx: N[t * 3], ny: N[t * 3 + 1], nz: N[t * 3 + 2] }); total += cnt[t]; dirs.add(`${Math.round(N[t * 3] * 4)},${Math.round(N[t * 3 + 1] * 4)},${Math.round(N[t * 3 + 2] * 4)}`); }
+  if (total < 60 || dirs.size < 3) return null;
+  // lum = a + b * max(0, n . L): linear in (a, b) for a given L; L searched over the sphere (5 deg), then refined (1 deg).
+  // The clamp keeps faces turned away from the key (all at the fill level) from bending the direction.
+  let mw = 0, mm = 0; for (const f of F) { mw += f.w; mm += f.w * f.m; } mm /= mw;
+  let sst = 0; for (const f of F) sst += f.w * (f.m - mm) ** 2;
+  if (sst < 1e-6 * mw) return null;
+  const fitAt = (az, el) => {
+    const ar = (az * Math.PI) / 180, er = (el * Math.PI) / 180, Lx = Math.cos(er) * Math.sin(ar), Ly = Math.sin(er), Lz = Math.cos(er) * Math.cos(ar);
+    let s0 = 0, s1 = 0, s11 = 0, sy = 0, s1y = 0;
+    for (const f of F) { const d = Math.max(0, f.nx * Lx + f.ny * Ly + f.nz * Lz); s0 += f.w; s1 += f.w * d; s11 += f.w * d * d; sy += f.w * f.m; s1y += f.w * d * f.m; }
+    const det = s0 * s11 - s1 * s1;
+    if (det < 1e-9 * s0 * s0) return null;
+    const bb = (s0 * s1y - s1 * sy) / det, aa = (sy - bb * s1) / s0;
+    if (!(bb > 0)) return null;
+    let sse = 0; for (const f of F) { const d = Math.max(0, f.nx * Lx + f.ny * Ly + f.nz * Lz); sse += f.w * (f.m - aa - bb * d) ** 2; }
+    return { az, el, sse };
+  };
+  let best = null;
+  for (let el = -85; el <= 85; el += 5) for (let az = 0; az < 360; az += 5) { const r = fitAt(az, el); if (r && (!best || r.sse < best.sse)) best = r; }
+  if (!best) return null;
+  for (let step = 2; step >= 0.5; step /= 2) {
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const [da, de] of [[step, 0], [-step, 0], [0, step], [0, -step]]) { const r = fitAt((best.az + da + 360) % 360, Math.max(-89, Math.min(89, best.el + de))); if (r && r.sse < best.sse - 1e-12) { best = r; moved = true; } }
+    }
+  }
+  const r2 = Math.max(0, 1 - best.sse / sst);
+  if (r2 < 0.2) return null;
+  return { azimuth: +(((best.az % 360) + 360) % 360).toFixed(1), elevation: +Math.max(5, Math.min(85, best.el)).toFixed(1), pixels: total, r2: +r2.toFixed(3) };
 }
 /** env overrides merged one level deep over the call's env ({preset, ...}). */
 function mergeEnv(env, over) {

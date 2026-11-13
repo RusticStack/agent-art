@@ -231,7 +231,7 @@ import { kitParts, KIT_KINDS } from '../src/arch/kit.js';
 import { archMats } from '../src/arch/building.js';
 test('t3 B8: kit pieces build closed, bevelled, sized by their options, with flat and smooth surfaces', () => {
   const mats = archMats({});
-  const kinds = KIT_KINDS.filter((k) => k !== 'model' && k !== 'holo');
+  const kinds = KIT_KINDS.filter((k) => k !== 'model' && k !== 'holo' && k !== 'form'); // FM1: form places authored form masses, like model
   const modes = new Set();
   for (const kind of kinds) {
     const r = kitParts([{ kind, at: [0, 0] }], { mats });

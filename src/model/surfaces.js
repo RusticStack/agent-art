@@ -44,7 +44,16 @@ function applyMaterial(mesh, p, ctx) {
 
 // ---------- part surfaces: PBR material / bump (normal map) variants, trim-sheet faces ----------
 /** material:"glass" (or {preset:"glass"}) = the glass:true translucent material. */
-function partForSpec(p) {
+function partForSpec(p0) {
+  let p = p0;
+  // X1: material:{color, emissive, ..} (the colour inside the material) = color on the part; an emissive with no colour glows in it
+  if (p.material && typeof p.material === 'object' && !Array.isArray(p.material) && (p.material.color !== undefined || p.material.colour !== undefined)) {
+    const { color, colour, ...rest } = p.material, c = color ?? colour;
+    if (typeof c !== 'string') throw new Error(`material.color must be "#rrggbb" (or put it on the part: {color:"#ff8800", material:{emissive:3}}; got ${JSON.stringify(c)})`);
+    if (p.color !== undefined && p.color !== c) throw new Error(`color is given twice (part color ${JSON.stringify(p.color)}, material.color ${JSON.stringify(c)}); keep one: {color:"#rrggbb", material:{emissive:{strength:3}}}`);
+    p = { ...p, color: c, material: Object.keys(rest).length ? rest : undefined };
+    if (p.material === undefined) delete p.material;
+  }
   const m = p.material;
   const glassPreset = m === 'glass' || (m && typeof m === 'object' && m.preset === 'glass');
   return glassPreset && p.glass === undefined ? { ...p, glass: true } : p;

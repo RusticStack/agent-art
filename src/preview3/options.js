@@ -55,15 +55,34 @@ export function threeOptions(a = {}) {
   const lighting = a.lighting ?? 'studio';
   if (!LIGHTINGS.includes(lighting)) throw new Error(`lighting must be one of ${LIGHTINGS.join(', ')} (three.js preview rigs), got ${JSON.stringify(lighting)}`);
   let background = null;
-  if (a.background !== undefined && a.background !== null && a.background !== 'transparent') {
-    const c = parseColor(String(a.background));
-    if (!c) throw new Error(`background must be a colour ("#20232a") or "transparent", got ${JSON.stringify(a.background)}`);
-    background = [c[0], c[1], c[2]];
-  }
+  if (a.background !== undefined && a.background !== null && a.background !== 'transparent') background = backgroundOf(a.background);
   // ao: screen-space GTAO (the viewer's Rendered mode); on unless ao:false
   return { lighting, ao: a.ao !== false, background };
 }
 
+export const GRADIENT_DIRS = ['down', 'up', 'left', 'right'];
+/**
+ * X1: background = a colour ("#20232a") or a gradient {from, to, dir?:"down"} (dir = the way it runs from `from` to `to`:
+ * down = top to bottom). -> [r, g, b] | {from:[r,g,b], to:[r,g,b], dir}. Works with every look and env (the sky is left out).
+ */
+export function backgroundOf(v) {
+  const col = (x, what) => { const c = parseColor(String(x)); if (!c) throw new Error(`background ${what} must be a colour ("#20232a"), got ${JSON.stringify(x)}`); return [c[0], c[1], c[2]]; };
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    if (v.from === undefined || v.to === undefined) throw new Error('background gradient must be {from:"#rrggbb", to:"#rrggbb", dir?:"down"|"up"|"left"|"right"}');
+    const dir = v.dir ?? 'down';
+    if (!GRADIENT_DIRS.includes(dir)) throw new Error(`background dir must be one of ${GRADIENT_DIRS.join(', ')} (the way from runs to to), got ${JSON.stringify(dir)}`);
+    return { from: col(v.from, 'from'), to: col(v.to, 'to'), dir };
+  }
+  const c = parseColor(String(v));
+  if (!c) throw new Error(`background must be a colour ("#20232a"), a gradient {from, to, dir?} or "transparent", got ${JSON.stringify(v)}`);
+  return [c[0], c[1], c[2]];
+}
+/** The background colour at pixel (x, y) of a W x H image: a solid [r,g,b] or a gradient. */
+export function backgroundAt(bg, x, y, W, H) {
+  if (Array.isArray(bg)) return bg;
+  const t = bg.dir === 'down' ? y / Math.max(1, H - 1) : bg.dir === 'up' ? 1 - y / Math.max(1, H - 1) : bg.dir === 'right' ? x / Math.max(1, W - 1) : 1 - x / Math.max(1, W - 1);
+  return [0, 1, 2].map((i) => bg.from[i] + (bg.to[i] - bg.from[i]) * t);
+}
 /** Per-view edge in px for the three.js preview (the software rules, up to THREE_MAX). */
 export const threeSize = (v, dflt) => Math.max(32, Math.min(THREE_MAX, Math.round(Number(v ?? dflt) || dflt)));
 
@@ -79,10 +98,10 @@ export function shotImage(rgba, width, height, background = null) {
     for (let x = 0; x < width * 4; x += 4) {
       const r = src[so + x], g = src[so + x + 1], b = src[so + x + 2], al = src[so + x + 3];
       if (background) {
-        const k = 1 - al / 255;
-        out[d + x] = Math.round(Math.min(255, r + background[0] * k));
-        out[d + x + 1] = Math.round(Math.min(255, g + background[1] * k));
-        out[d + x + 2] = Math.round(Math.min(255, b + background[2] * k));
+        const k = 1 - al / 255, bg = Array.isArray(background) ? background : backgroundAt(background, x / 4, y, width, height);
+        out[d + x] = Math.round(Math.min(255, r + bg[0] * k));
+        out[d + x + 1] = Math.round(Math.min(255, g + bg[1] * k));
+        out[d + x + 2] = Math.round(Math.min(255, b + bg[2] * k));
         out[d + x + 3] = 255;
       } else if (al) {
         out[d + x] = Math.min(255, Math.round((r * 255) / al));
@@ -104,4 +123,28 @@ export function tileBudget(env = process.env) {
   if (Number.isFinite(set) && set > 0) return set;
   const t = Number(env.AGENT_ART_PREVIEW_TIMEOUT_MS);
   return 15e6 * (Number.isFinite(t) && t > 0 ? t / 30000 : 1);
+}
+
+/** FM1: preview size:[w,h] | width + height | aspect (w/h), frame:[part ids] (fit the views to those parts), and notes on view keys it does not read. */
+const VIEW_KEYS = new Set(['view', 'yaw', 'pitch', 'perspective', 'fov', 'label', 'pos', 'look', 'up', 'offset', 'size', 'fov_axis']);
+export function previewViewOpts(a, built) {
+  const notes = [];
+  let size;
+  if (Array.isArray(a.size)) { if (a.size.length !== 2 || a.size.some((v) => !(Number(v) >= 16))) throw new Error('preview size must be a number (square) or [width, height] pixels (16..2048)'); size = a.size.map(Number); }
+  else if (a.width !== undefined || a.height !== undefined) { const w = Number(a.width ?? a.height), h = Number(a.height ?? a.width); if (!(w >= 16 && h >= 16)) throw new Error('preview width / height must be pixels (16..2048)'); size = [w, h]; }
+  else if (a.aspect !== undefined) { const r = Number(a.aspect), s = Number(a.size ?? 512); if (!(r > 0.1 && r < 10)) throw new Error('preview aspect must be width / height, e.g. 1.79 for a 1568 x 875 image'); size = r >= 1 ? [s, Math.round(s / r)] : [Math.round(s * r), s]; }
+  for (const v of [...(Array.isArray(a.views) ? a.views : []), ...(a.view !== undefined ? [a.view] : [])]) if (v && typeof v === 'object') {
+    const bad = Object.keys(v).filter((k) => !VIEW_KEYS.has(k));
+    if (bad.length) notes.push(`view keys ${bad.join(', ')} are not read: a view is a name, {yaw, pitch, perspective?, fov?} (framed to the model) or a placed camera {pos, look, fov (vertical deg), up?, offset?}; distance comes from pos`);
+  }
+  let bounds = null;
+  if (a.frame !== undefined) {
+    const want = Array.isArray(a.frame) ? a.frame : [a.frame], parts = built.parts || [], pb = built.partBounds || [];
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    let hit = 0;
+    parts.forEach((p, i) => { if (!pb[i] || !want.some((w) => w === i || (p && (w === p.id || w === p.name)))) return; hit++; for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pb[i].min[k]); max[k] = Math.max(max[k], pb[i].max[k]); } });
+    if (!hit) throw new Error(`preview frame must name parts of the model (index, id or name); none of ${JSON.stringify(want)} matched`);
+    bounds = { min, max };
+  }
+  return { size, bounds, notes };
 }

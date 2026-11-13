@@ -12,6 +12,8 @@ import { normArch } from '../arch/ops.js';
 import { kitParts } from '../arch/kit.js';
 import { archMats } from '../arch/building.js';
 import { strokeLoops } from '../hud/raster.js';
+import { buildForm } from './form.js';
+import { applyEdit } from './formedit.js';
 import {
   maskOf, lineMask, dashed, blurMask, insideDistance, domeNormals, toneOf, TONES, lit, Layer, paintInto, compositeLayer, toRGBA,
   BRUSHES, brushMask, smudge, delaunay, triangleIndex, facetPoints, fbm, textLines, hexRGB, clamp01, hash3, BLENDS,
@@ -49,6 +51,10 @@ const AX = { side: (u, v, d) => [d, v, u], top: (u, v, d) => [v, d, u], front: (
 export function formOf(bp) {
   const F = bp && bp.form;
   if (!F || typeof F !== 'object') return null;
+  // INT4: FM1's own normaliser first, so faces made by loft / fan / strip / grid, ops, solved picks and stored edits
+  // are drawn as the form part builds them; a form it refuses (a missing point, inline coordinates) falls back to the
+  // lenient reader below, which counts what it cannot draw
+  try { return builtForm(F); } catch { /* the lenient reader */ }
   const P = F.points && typeof F.points === 'object' ? F.points : {};
   let missing = 0;
   const pt = (id) => { if (Array.isArray(id) && id.length === 3 && id.every(fin)) return id; const p = P[id]; if (Array.isArray(p) && p.length >= 3 && p.slice(0, 3).every(fin)) return p.slice(0, 3); missing++; return null; };
@@ -66,6 +72,18 @@ export function formOf(bp) {
     for (const r of [...ridges]) if (r.some(off)) ridges.push(r.map(m));
   }
   return { faces, ridges, points: Object.values(P).filter((p) => Array.isArray(p) && p.slice(0, 3).every(fin)).map((p) => p.slice(0, 3)), missing };
+}
+/** A form through FM1's buildForm: every visible mass's faces and ridges after generators, ops, edits and the mirror. */
+function builtForm(F) {
+  const built = buildForm(F, { extraPoints: F.solved ? new Map(Object.entries(F.solved)) : null, edits: Array.isArray(F.edits) && F.edits.length ? (B) => F.edits.forEach((e, j) => applyEdit(B, e, `form.edits[${j}]`)) : null });
+  const P = built.P, at = (id) => P.get(id).slice(0, 3);
+  const faces = [], ridges = [];
+  for (const m of built.masses) {
+    if (m.hidden) continue;
+    for (const p of m.polys) faces.push({ id: p.id, group: p.group ?? m.group ?? null, material: p.mat ?? m.material ?? null, pts: p.ids.map(at) });
+    for (const r of m.ridges) if (r.ids.length >= 2) ridges.push(r.ids.map(at));
+  }
+  return { faces, ridges, points: [...P.values()].map((p) => p.slice(0, 3)), missing: 0 };
 }
 /** Rooms with their item part boxes (world, metres). */
 export function roomsOf(bp) {

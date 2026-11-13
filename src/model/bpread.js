@@ -5,6 +5,7 @@
 // creating, validating and rendering blueprints is the blueprint op's job.
 import fs from 'node:fs';
 import path from 'node:path';
+import { foldBack } from './backview.js';
 
 export const VIEW_AXES = { side: { u: 2, v: 1, d: 0, names: ['z', 'y'] }, top: { u: 2, v: 0, d: 1, names: ['z', 'x'] }, front: { u: 0, v: 1, d: 2, names: ['x', 'y'] } };
 export const VIEW_NAMES = Object.keys(VIEW_AXES);
@@ -15,7 +16,7 @@ export function loadBlueprint(ref, baseDir = null, byName = null) {
   if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
     const bp = ref.views || ref.plan || ref.rooms || ref.buildings || ref.sheet || ref.form ? ref : ref.blueprint && (ref.blueprint.views || ref.blueprint.plan) ? ref.blueprint : null; // P1: a place blueprint may have only a plan (T1: or only rooms / buildings)
     if (!bp) throw new Error('blueprint must be {units:"m", views:{side:{paths:[..]}, top:{..}, front:{..}}} (or a path to such a .json file)');
-    return bp;
+    return foldBack(bp).bp; // K3 (C8): back-view paths read as front-view paths (same object when there is none)
   }
   if (typeof ref !== 'string' || !ref) throw new Error('blueprint is missing: give the blueprint object, or the path of its .json file');
   const file = path.isAbsolute(ref) || !baseDir ? path.resolve(ref) : path.resolve(baseDir, ref);

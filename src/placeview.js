@@ -389,7 +389,9 @@ export function renderPlan(groups, shot, S, ppm, extra = {}) {
  * cameras and view names, appended after the shots), ppm}. -> {image (PNG), views, ...}
  */
 export function renderPlaceSoftware(groups, P, o) {
-  const S = Math.max(32, Math.min(1024, Math.round(o.size ?? 384)));
+  // INT4: size [w, h] (FM1's preview size of a fitted camera) keeps the free views at that aspect; shots stay square
+  const wh = Array.isArray(o.size) ? o.size.map((v) => Math.max(32, Math.min(2048, Math.round(Number(v))))) : null;
+  const S = Math.max(32, Math.min(1024, Math.round(wh ? Math.max(...wh) : o.size ?? 384)));
   const fg = P.figureMesh ? [...P.figureMesh.groups.values()].filter((g) => g.idx.length) : [];
   const full = [...groups, ...fg], cut = P.section ? [...P.section.groups, ...fg] : full;
   // vertex AO is interpolated perspective-correct here (only these previews; every other output keeps the screen-space blend)
@@ -403,9 +405,9 @@ export function renderPlaceSoftware(groups, P, o) {
       items.push({ ...it, sub: s.sub });
     }
   }
-  if (o.views && o.views.length) items.push(...renderViewItems(full, { views: o.views, size: S, render, fog: P.fog, sky: P.sky }).items);
+  if (o.views && o.views.length) items.push(...renderViewItems(full, { views: o.views, size: wh ?? S, render, fog: P.fog, sky: P.sky }).items);
   if (!items.length) items.push(...renderViewItems(full, { views: undefined, size: S, render, fog: P.fog, sky: P.sky }).items);
-  const sheet = packImages(items, { labels: true, checker: false, columns: Math.min(items.length, 3) });
+  const sheet = wh && items.length === 1 ? items[0].img : packImages(items, { labels: true, checker: false, columns: Math.min(items.length, 3) });   // INT4: one sized view = the bare image at that size
   return { image: encodePNG(sheet.width, sheet.height, sheet.data), views: items.map((it) => ({ view: it.label, pixels: it.img.drawn })) };
 }
 

@@ -14,6 +14,7 @@ import { encodePNG } from './png.js';
 import { skinnedOf, skinCtx, skinPosed } from './skinops.js';
 import { figureFp, viewFrame, handInFrame } from './figurefp.js';
 import { shapeHand } from './figurehands.js';
+import { faceShapes } from './figureface.js';
 
 const K = FIGURE_K;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -191,7 +192,7 @@ function overlayView(view, tris, sticks, dots, size = 360) {
   for (const d of dots) { const [x, y] = tx(d.p); for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (dx * dx + dy * dy <= 5) put(x + dx, y + dy, d.c); }
   return img;
 }
-const VIEW2 = { front: (p) => [p[0], p[1]], side: (p) => [p[2], p[1]], top: (p) => [p[2], p[0]] };
+const VIEW2 = { front: (p) => [p[0], p[1]], side: (p) => [p[2], p[1]], top: (p) => [p[2], p[0]], back: (p) => [-p[0], p[1]] }; // K3: back = seen from behind
 
 /**
  * pose on a figure / skeleton model from a drawing: sheet:{joints:{<joint>:{front?, side?} | [x,y,z]}, outline?:{front?:
@@ -383,7 +384,10 @@ export const FIGURE_OPS = {
         const deform = made.filter((p) => p.bone === undefined).map((p) => p.id);
         const spec = { method: 'heat', smooth: 2, parts: deform, ...(a.skin && typeof a.skin === 'object' ? a.skin : {}) };
         const kv = keepVolume(this, def, F);
-        if (Object.keys(kv).length) spec.shapes = { ...kv, ...(spec.shapes || {}) };
+        const fx = faceShapes(def.blueprint, F); // K3 (C8): facial expressions as skin shapes
+        if (Object.keys(kv).length || fx.names.length) spec.shapes = { ...kv, ...fx.shapes, ...(spec.shapes || {}) };
+        if (fx.names.length) out.expressions = fx.names;
+        if (fx.notes.length) out.expression_notes = fx.notes;
         // O2: paint regions "near a bone with a falloff" ({near:"<bone>", falloff:m}) -> spheres along the bone
         if (Array.isArray(spec.paint)) spec.paint = spec.paint.flatMap((p) => nearRegion(p, F));
         const s = this.run('model_skin', { name: a.name, skin: spec });

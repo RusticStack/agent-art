@@ -30,6 +30,12 @@ export function envList(v) {
   return raw.flatMap((e) => (e === 'times' ? TIMES : [e])).slice(0, MAX_ENVS).map((e) => {
     if (typeof e !== 'string' && (!e || typeof e !== 'object' || Array.isArray(e))) throw new Error(`env entries are a preset name (${ENV_NAMES.join(', ')}), "times" or {preset, ...overrides} / {time:0-24, ...}; got ${JSON.stringify(e)}`);
     const spec = typeof e === 'string' ? { preset: e } : { ...e };
+    // X1: sky:"#rrggbb" (one colour) and the place option names {top, horizon, bottom} are read as the sky gradient
+    if (typeof spec.sky === 'string') { const c = hexOf(spec.sky); spec.sky = { zenith: c, horizon: c, ground: c }; }
+    else if (spec.sky && typeof spec.sky === 'object' && !Array.isArray(spec.sky) && (spec.sky.top !== undefined || spec.sky.bottom !== undefined)) {
+      const { top, bottom, ...rest } = spec.sky;
+      spec.sky = { ...rest, ...(top !== undefined ? { zenith: hexOf(top) } : {}), ...(bottom !== undefined ? { ground: hexOf(bottom) } : {}) };
+    }
     const params = resolveEnvironment(spec);
     return { spec, name: params.name, label: labelOf(spec, params), params };
   });

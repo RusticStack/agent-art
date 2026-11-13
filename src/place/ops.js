@@ -90,7 +90,7 @@ export const PLACE_OPS = {
     const { parts, counts, fills, notes, plan, arch } = bp.plan ? placeParts(bp) : { parts: [], counts: {}, fills: [], notes: [], plan: null, arch: [] };
     const ar = hasArch(bp) ? archParts(bp, { zones: arch, hulls: hullsOf(def.parts) }) : null; // B1: buildings and rooms (T1: rooms inside a build_hull part)
     if (ar) { parts.push(...ar.parts); Object.assign(counts, ar.counts); notes.push(...ar.notes); }
-    const made = parts.map(({ keep_target, ...p }) => ({ ...p, id: `${PL}${p.id}`, ...(p.target !== undefined ? { target: keep_target ? p.target : `${PL}${p.target}` } : {}) })); // keep_target: a cutter of a hand-made part (T1)
+    const made = parts.map(({ keep_target, ...p }) => ({ ...p, id: `${PL}${p.id}`, ...(p.target !== undefined ? { target: keep_target ? p.target : `${PL}${p.target}` } : {}), ...(p.lining_wrap ? { lining_wrap: { ...p.lining_wrap, liner: `${PL}${p.lining_wrap.liner}` } } : {}) })); // X1: the lining a wall part bends onto // keep_target: a cutter of a hand-made part (T1)
     // fills: design the dress pieces they need (once; reused after), then place them
     const fillNotes = [];
     const prefix = a.prefix ?? 'place', ids = new Set(archetypeIds());

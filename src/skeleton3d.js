@@ -361,7 +361,12 @@ export function skelClipKeys(S, clip, morphNames = []) {
       if (Array.isArray(tg)) target = { p: vec3(tg, `key ${i} ik.${n}.target`) };
       else if (tg && tg.bone) { if (!S.byName.has(tg.bone)) throw new Error(`key ${i}: ik.${n}.target.bone "${tg.bone}" is not a bone`); target = { bone: tg.bone, at: tg.at ? vec3(tg.at, 'at') : [0, 0, 0] }; }
       else throw new Error(`key ${i}: ik.${n} needs target:[x,y,z] (model px) | {bone, at?}`);
-      ik[n] = { ...target, weight: Number(s.weight ?? 1), ...(s.pole ? { pole: vec3(s.pole, 'pole') } : {}) };
+      let q = null;
+      if (s.q !== undefined && s.q !== null) {
+        if (!Array.isArray(s.q) || s.q.length !== 4 || !s.q.every((v) => Number.isFinite(Number(v)))) throw new Error(`key ${i}: ik.${n}.q must be a rotation quaternion [x,y,z,w] (world, or relative to target.bone)`);
+        q = qN(s.q.map(Number));
+      }
+      ik[n] = { ...target, weight: Number(s.weight ?? 1), ...(s.pole ? { pole: vec3(s.pole, 'pole') } : {}), ...(q ? { q } : {}) };
     }
     const targets = {};
     for (const [n, p] of Object.entries(k.targets || {})) targets[n] = vec3(p, `key ${i} targets.${n}`);
@@ -408,6 +413,7 @@ export function sampleSkelClip(S, ck, time) {
     ik[n] = { ...base, weight: (A ? A.weight : 0) + ((B ? B.weight : 0) - (A ? A.weight : 0)) * u };
     if (base.p && other.p) ik[n].p = lerp3(base.p, other.p, A && B ? u : 0);
     if (base.bone && other.bone && base.bone === other.bone) ik[n].at = lerp3(base.at, other.at, A && B ? u : 0);
+    if (base.q && other.q && A && B) ik[n].q = qSlerp(base.q, other.q, u);
   }
   const targets = {};
   for (const n of new Set([...Object.keys(a.targets), ...Object.keys(b.targets)])) targets[n] = a.targets[n] && b.targets[n] ? lerp3(a.targets[n], b.targets[n], u) : a.targets[n] || b.targets[n];
@@ -446,7 +452,7 @@ function applyWorldDelta(S, local, W, n, delta) {
 function solveChain(S, local, pre, chain, goal) {
   let W = worldAll(S, local, pre);
   const bones = chain.bones, end = bones[bones.length - 1];
-  const keepQ = chain.orient === 'fk' ? worldQ(W, end) : null;
+  const keepQ = goal.q || (chain.orient === 'fk' ? worldQ(W, end) : null);
   const P = (n) => posOf(W.get(n));
   const T = goal.p;
   if (bones.length === 3) {
@@ -498,7 +504,10 @@ export function solvePoseState(S, state, { pre = null, drivers = [] } = {}) {
     const chain = S.ik[n], end = chain.bones[chain.bones.length - 1];
     let p = g.p ? g.p : applyP(W.get(g.bone), g.at);
     if (g.weight < 1) p = lerp3(posOf(W.get(end)), p, g.weight);
-    goals.push([chain, { p, pole: g.pole }]);
+    // q: the end bone's held rotation (world, or relative to the target bone); K3 C9 wrist lock
+    let q = g.q ? (g.bone ? qN(qMul(worldQ(W, g.bone), g.q)) : g.q) : null;
+    if (q && g.weight < 1) q = qSlerp(worldQ(W, end), q, g.weight);
+    goals.push([chain, { p, pole: g.pole, ...(q ? { q } : {}) }]);
   }
   for (const [chain, goal] of goals) solveChain(S, local, null, chain, goal);
   if (goals.length) W = worldAll(S, local, null);
