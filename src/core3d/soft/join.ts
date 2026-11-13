@@ -1,0 +1,467 @@
+// Join: several soft bodies (skins, blends, any closed region mesh) united into one hull.
+// Before the union every body is reported with its own check. Regions and chines are kept, the
+// seams between bodies become named lines (`<op>:seam.<a>.<b>`) and hard edges. A body stated
+// with `mirror: true` is joined with its image across X = 0: a body wholly on one side gets its
+// regions and lines prefixed by that side (`pod:left.span1.top`, `pod:right.span1.top`, with
+// left and right words of the image swapped), so both copies keep their own names.
+//
+// Faceting of the joined hull: the seeded faceting with chines and seams kept as lines; by
+// default region borders inside one body are not forced (only the borders between bodies), and
+// every facet takes the region of the dense triangle under it, so the names survive.
+import type { MeshKernel } from "../kernel/mesh/index.ts";
+import { KernelError } from "../kernel/exact/errors.ts";
+import { swapSide } from "../kernel/mesh/mirror.ts";
+import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
+import { weldMap } from "../kernel/mesh/validity.ts";
+import type { SeededOptions, SeededReport } from "../kernel/mesh/seeded.ts";
+import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
+import type { NamedLine, SoftBody } from "./types.ts";
+
+export interface JoinPart {
+  /** The op id of the body (its regions are `<name>:...`). */
+  name: string;
+  body: SoftBody;
+  /** Also join its mirror image across X = 0. */
+  mirror?: boolean;
+  /** Cut this body away from the union of the others (an intake mouth, a recess). */
+  subtract?: boolean;
+}
+
+const fail = (
+  code: `${string}.${string}`,
+  cause: string,
+  place: string,
+  retry: string,
+) => new KernelError(code, cause, place, retry);
+
+/** Swap the words left and right in a role (`top_left` -> `top_right`, `span1.left` -> `span1.right`). */
+const swapWords = (s: string): string =>
+  s.replace(/left|right/g, (w) => (w === "left" ? "right" : "left"));
+
+/** A body's mirrored copy across X = 0, with its names made distinct from the original's. */
+export function mirrorPair(name: string, body: SoftBody): [SoftBody, SoftBody] {
+  const m = body.mesh;
+  const { min, max } = boxOf(m.positions);
+  const side: "left" | "right" | null =
+    min[0] > 1e-6 ? "left" : max[0] < -1e-6 ? "right" : null;
+  const P = Float64Array.from(m.positions);
+  for (let i = 0; i < P.length; i += 3) P[i] = -P[i];
+  const T = Uint32Array.from(m.triangles);
+  for (let t = 0; t < T.length; t += 3) {
+    const x = T[t + 1];
+    T[t + 1] = T[t + 2];
+    T[t + 2] = x;
+  }
+  const role = (n: string) => n.slice(n.indexOf(":") + 1);
+  const pre = `${name}:`;
+  const tag = (n: string, s: string) => `${pre}${s}.${role(n)}`;
+  const origRegions = m.regions.map((r) =>
+    side ? { ...r, name: tag(r.name, side) } : { ...r },
+  );
+  const copyRegions = m.regions.map((r) =>
+    side
+      ? {
+          ...r,
+          name: tag(swapWords(r.name), side === "left" ? "right" : "left"),
+        }
+      : { ...r, name: swapSide(r.name) },
+  );
+  const lineName = (l: NamedLine, s: string | null, swap: boolean) => {
+    const r = swap ? swapWords(role(l.name)) : role(l.name);
+    return s ? `${pre}${s}.${r}` : `${pre}${r}${swap ? ".m" : ""}`;
+  };
+  const other = side === "left" ? "right" : side === "right" ? "left" : null;
+  const orig: SoftBody = {
+    ...body,
+    mesh: { ...m, regions: origRegions },
+    lines: body.lines.map((l) => ({ ...l, name: lineName(l, side, false) })),
+    landmarks: body.landmarks.map((l) => ({
+      ...l,
+      name: side ? `${side}.${l.name}` : l.name,
+    })),
+  };
+  const copy: SoftBody = {
+    mesh: {
+      positions: P,
+      triangles: T,
+      region: Uint32Array.from(m.region),
+      regions: copyRegions,
+      hardEdges: Uint32Array.from(m.hardEdges),
+    },
+    lines: body.lines.map((l) => ({
+      ...l,
+      name: lineName(l, other, true),
+      points: l.points.map((p): Vec3 => [-p[0], p[1], p[2]]),
+    })),
+    landmarks: body.landmarks.map((l) => ({
+      ...l,
+      name: other ? `${other}.${l.name}` : `${l.name}.m`,
+      at: [-l.at[0], l.at[1], l.at[2]] as Vec3,
+    })),
+    report: [],
+  };
+  return [orig, copy];
+}
+
+/** Is p inside the closed mesh? (ray parity along a slightly tilted +X ray) */
+export function insideMesh(m: RegionMesh, p: Vec3): boolean {
+  const d: Vec3 = [1, 0.000123, 0.000457];
+  let hits = 0;
+  const P = m.positions;
+  const T = m.triangles;
+  for (let t = 0; t < T.length; t += 3) {
+    const a = pointOf(P, T[t]);
+    const b = pointOf(P, T[t + 1]);
+    const c = pointOf(P, T[t + 2]);
+    // Moller-Trumbore
+    const e1: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const e2: Vec3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const h: Vec3 = [
+      d[1] * e2[2] - d[2] * e2[1],
+      d[2] * e2[0] - d[0] * e2[2],
+      d[0] * e2[1] - d[1] * e2[0],
+    ];
+    const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if (Math.abs(det) < 1e-18) continue;
+    const f = 1 / det;
+    const s: Vec3 = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    const u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]);
+    if (u < 0 || u > 1) continue;
+    const q: Vec3 = [
+      s[1] * e1[2] - s[2] * e1[1],
+      s[2] * e1[0] - s[0] * e1[2],
+      s[0] * e1[1] - s[1] * e1[0],
+    ];
+    const v = f * (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]);
+    if (v < 0 || u + v > 1) continue;
+    const tt = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
+    if (tt > 1e-9) hits++;
+  }
+  return hits % 2 === 1;
+}
+
+/** Chains of edges (vertex pairs) into polylines. */
+function chains(edges: [number, number][]): number[][] {
+  const adj = new Map<number, number[]>();
+  for (const [a, b] of edges) {
+    (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
+    (adj.get(b) ?? adj.set(b, []).get(b)!).push(a);
+  }
+  const used = new Set<string>();
+  const k = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+  const out: number[][] = [];
+  const starts = [...adj.keys()].sort(
+    (a, b) =>
+      (adj.get(a)!.length === 2 ? 1 : 0) - (adj.get(b)!.length === 2 ? 1 : 0),
+  );
+  for (const s of starts)
+    for (const n0 of adj.get(s)!) {
+      if (used.has(k(s, n0))) continue;
+      const run = [s, n0];
+      used.add(k(s, n0));
+      let cur = n0;
+      for (;;) {
+        const nb = adj.get(cur)!;
+        if (nb.length !== 2) break;
+        const nx = nb.find((x) => !used.has(k(cur, x)));
+        if (nx === undefined) break;
+        used.add(k(cur, nx));
+        run.push(nx);
+        cur = nx;
+      }
+      out.push(run);
+    }
+  return out;
+}
+
+export interface JoinReport {
+  bodies: { name: string; triangles: number; ok: boolean; message: string }[];
+  seams: { name: string; length: number }[];
+}
+
+/**
+ * Unites the parts into one solid named `op`. Each part's own check is reported first; a part
+ * that is not valid is refused before the union, by name.
+ */
+export function joinBodies(
+  k: MeshKernel,
+  op: string,
+  parts: JoinPart[],
+): SoftBody & { join: JoinReport } {
+  if (parts.length < 1)
+    throw fail(
+      "join.parts",
+      "join needs at least one body",
+      op,
+      "give parts: [{ name, body }, ...]",
+    );
+  const all: { name: string; body: SoftBody; cut: boolean }[] = [];
+  for (const p of parts) {
+    if (p.mirror) {
+      const [a, b] = mirrorPair(p.name, p.body);
+      all.push(
+        { name: p.name, body: a, cut: !!p.subtract },
+        { name: `${p.name}.m`, body: b, cut: !!p.subtract },
+      );
+    } else all.push({ name: p.name, body: p.body, cut: !!p.subtract });
+  }
+  const bodies = all;
+  if (!all.some((b) => !b.cut))
+    throw fail(
+      "join.parts",
+      "every body is a cut; nothing to cut from",
+      op,
+      "give at least one body without subtract",
+    );
+  const report: JoinReport = { bodies: [], seams: [] };
+  for (const b of bodies) {
+    const c = k.check(b.body.mesh);
+    report.bodies.push({
+      name: b.name,
+      triangles: b.body.mesh.triangles.length / 3,
+      ok: c.ok,
+      message: c.message,
+    });
+    if (!c.ok)
+      throw fail(
+        "join.body",
+        `body ${b.name} is not a valid closed solid before the join: ${c.message}`,
+        `${op}, body ${b.name}`,
+        "fix that body (its own statement reports why) and join again",
+      );
+  }
+  // which body each region belongs to (by object identity of the region list)
+  const regionBody = new Map<string, number>();
+  bodies.forEach((b, i) =>
+    b.body.mesh.regions.forEach((r) => regionBody.set(r.name, i)),
+  );
+  const dupe = bodies.flatMap((b, i) =>
+    b.body.mesh.regions
+      .filter((r) => regionBody.get(r.name) !== i)
+      .map((r) => r.name),
+  );
+  if (dupe.length)
+    throw fail(
+      "join.names",
+      `two bodies share region names (${dupe.slice(0, 3).join(", ")})`,
+      op,
+      "give every body its own op name",
+    );
+  const adds = bodies.filter((b) => !b.cut).map((b) => b.body.mesh);
+  const cuts = bodies.filter((b) => b.cut).map((b) => b.body.mesh);
+  let mesh =
+    adds.length === 1
+      ? adds[0]
+      : k.combineMany("union", adds, op, { pieces: 1 });
+  if (cuts.length)
+    mesh = k.combineMany("difference", [mesh, ...cuts], op, { pieces: 1 });
+  if (mesh === adds[0])
+    mesh = { ...mesh, hardEdges: Uint32Array.from(mesh.hardEdges) };
+  // seams: edges where triangles of two bodies meet
+  const weld = weldMap(mesh);
+  const V = mesh.positions.length / 3;
+  const first = new Map<number, number>();
+  const seamEdges = new Map<string, [number, number][]>();
+  const T = mesh.triangles;
+  for (let t = 0; t < T.length / 3; t++)
+    for (let e = 0; e < 3; e++) {
+      const a = T[t * 3 + e];
+      const b = T[t * 3 + ((e + 1) % 3)];
+      const wa = weld[a];
+      const wb = weld[b];
+      const key = Math.min(wa, wb) * V + Math.max(wa, wb);
+      const o = first.get(key);
+      if (o === undefined) {
+        first.set(key, t);
+        continue;
+      }
+      const ba = regionBody.get(mesh.regions[mesh.region[o]].name);
+      const bb = regionBody.get(mesh.regions[mesh.region[t]].name);
+      if (ba === undefined || bb === undefined || ba === bb) continue;
+      const [x, y] = ba < bb ? [ba, bb] : [bb, ba];
+      const nm = `${op}:seam.${bodies[x].name}.${bodies[y].name}`;
+      (seamEdges.get(nm) ?? seamEdges.set(nm, []).get(nm)!).push([a, b]);
+    }
+  const lines: NamedLine[] = [];
+  const hard: number[] = Array.from(mesh.hardEdges);
+  for (const [name, edges] of seamEdges) {
+    for (const [a, b] of edges) hard.push(Math.min(a, b), Math.max(a, b));
+    const runs = chains(edges.map(([a, b]) => [weld[a], weld[b]]));
+    let total = 0;
+    runs.forEach((run, i) => {
+      const pts = run.map((v) => pointOf(mesh.positions, v));
+      for (let q = 0; q + 1 < pts.length; q++)
+        total += dist(pts[q], pts[q + 1]);
+      lines.push({
+        name: runs.length > 1 ? `${name}#${i + 1}` : name,
+        kind: "seam",
+        points: pts,
+      });
+    });
+    report.seams.push({ name, length: total });
+  }
+  mesh.hardEdges = Uint32Array.from(hard);
+  // input lines: keep the stretches not swallowed by another body
+  bodies.forEach((b, i) => {
+    for (const l of b.body.lines) {
+      const keep = l.points.map(
+        (p) => !bodies.some((o, j) => j !== i && insideMesh(o.body.mesh, p)),
+      );
+      const runs: Vec3[][] = [];
+      let cur: Vec3[] = [];
+      l.points.forEach((p, q) => {
+        if (keep[q]) cur.push(p);
+        else {
+          if (cur.length > 1) runs.push(cur);
+          cur = [];
+        }
+      });
+      if (cur.length > 1) runs.push(cur);
+      runs.forEach((r, q) =>
+        lines.push({
+          ...l,
+          name: runs.length > 1 ? `${l.name}#${q + 1}` : l.name,
+          points: r,
+        }),
+      );
+    }
+  });
+  const c = mesh.check;
+  const out: SoftBody & { join: JoinReport } = {
+    mesh,
+    lines,
+    landmarks: bodies.flatMap((b) => b.body.landmarks),
+    report: [
+      `join ${op}: ${c?.ok ? "closed and valid" : `NOT valid: ${c?.message}`}, ${mesh.triangles.length / 3} triangles, ${mesh.regions.length} regions from ${bodies.length} bodies.`,
+      `bodies before the union: ${report.bodies.map((b) => `${b.name} ${b.ok ? "valid" : "not valid"} (${b.triangles} triangles)`).join("; ")}.`,
+      report.seams.length
+        ? `seams: ${report.seams.map((s) => `${s.name.slice(op.length + 1)} ${metres(s.length)}`).join("; ")}.`
+        : "seams: none (the bodies do not touch).",
+    ],
+    join: report,
+  };
+  if (!c?.ok) {
+    const f = c?.faults[0];
+    throw fail(
+      "join.union",
+      `the union of ${bodies.map((b) => b.name).join(", ")} is not valid: ${c?.message}`,
+      f
+        ? `${op}, region ${f.region} at (${f.at.map((x) => x.toFixed(3)).join(", ")}) m`
+        : op,
+      "move the bodies so they overlap clearly (not just touch) where they meet, or join fewer at once",
+    );
+  }
+  return out;
+}
+
+export interface FacetBodyOptions extends Partial<SeededOptions> {
+  size: SeededOptions["size"];
+  /** "body" (default): only borders between bodies are kept lines; "all": every region border. */
+  borders?: "body" | "all";
+}
+
+/**
+ * Seeded faceting of a soft body with its named lines kept (as hard edges). The facets keep the
+ * region of the dense triangle under them.
+ */
+export function facetBody(
+  k: MeshKernel,
+  body: SoftBody,
+  opts: FacetBodyOptions,
+): SoftBody & { facet: SeededReport } {
+  const m = body.mesh;
+  const borders = opts.borders ?? "body";
+  let input: RegionMesh = m;
+  if (borders === "body") {
+    // one region per body (the op prefix, plus a side tag for mirrored copies)
+    const bodyOf = (n: string) => {
+      const op = n.slice(0, n.indexOf(":"));
+      const role = n.slice(n.indexOf(":") + 1);
+      const side = /^(left|right)\./.exec(role)?.[1];
+      // the side is the last dot part, so a symmetric facet swaps it on the mirrored half
+      return side ? `${op}:body.${side}` : `${op}:body`;
+    };
+    const names = [...new Set(m.regions.map((r) => bodyOf(r.name)))];
+    const idx = new Map(names.map((n, i) => [n, i]));
+    input = {
+      ...m,
+      region: Uint32Array.from(
+        m.region,
+        (r) => idx.get(bodyOf(m.regions[r].name)) as number,
+      ),
+      regions: names.map((name) => ({
+        name,
+        op: name.slice(0, name.indexOf(":")),
+      })),
+    };
+  }
+  const { borders: _b, ...seeded } = opts;
+  void _b;
+  const r = k.facet(input, { method: "seeded", ...seeded });
+  const fm = r.mesh;
+  // carry the dense regions onto the facets: nearest dense triangle centroid to each facet centroid
+  let mesh = fm;
+  if (borders === "body") {
+    const cents = new Float64Array((m.triangles.length / 3) * 3);
+    let edge = 0;
+    for (let t = 0; t < m.triangles.length / 3; t++) {
+      const a = pointOf(m.positions, m.triangles[t * 3]);
+      const b = pointOf(m.positions, m.triangles[t * 3 + 1]);
+      const c = pointOf(m.positions, m.triangles[t * 3 + 2]);
+      for (let q = 0; q < 3; q++) cents[t * 3 + q] = (a[q] + b[q] + c[q]) / 3;
+      edge = Math.max(edge, dist(a, b));
+    }
+    const grid = new PointGrid(cents, Math.max(edge, 1e-4));
+    const region = new Uint32Array(fm.triangles.length / 3);
+    const used = new Map<number, number>();
+    const regions: { name: string; op: string }[] = [];
+    for (let t = 0; t < region.length; t++) {
+      const a = pointOf(fm.positions, fm.triangles[t * 3]);
+      const b = pointOf(fm.positions, fm.triangles[t * 3 + 1]);
+      const c = pointOf(fm.positions, fm.triangles[t * 3 + 2]);
+      const g: Vec3 = [
+        (a[0] + b[0] + c[0]) / 3,
+        (a[1] + b[1] + c[1]) / 3,
+        (a[2] + b[2] + c[2]) / 3,
+      ];
+      // the dense triangle must be of the same body region as the facet
+      const want = fm.regions[fm.region[t]].name;
+      const near = grid.within(g, Math.max(edge, 1e-4) * 8);
+      let best = -1;
+      let bd = Infinity;
+      for (const d of near) {
+        if (input.regions[input.region[d]].name !== want) continue;
+        const dd = Math.hypot(
+          cents[d * 3] - g[0],
+          cents[d * 3 + 1] - g[1],
+          cents[d * 3 + 2] - g[2],
+        );
+        if (dd < bd) {
+          bd = dd;
+          best = d;
+        }
+      }
+      if (best < 0) best = grid.nearest(g);
+      const orig = m.region[best];
+      let n = used.get(orig);
+      if (n === undefined) {
+        n = regions.length;
+        used.set(orig, n);
+        regions.push(m.regions[orig]);
+      }
+      region[t] = n;
+    }
+    mesh = { ...fm, region, regions };
+  }
+  const rep = r.stats.seeded as SeededReport;
+  return {
+    mesh,
+    lines: body.lines,
+    landmarks: body.landmarks,
+    report: [
+      `faceted: ${rep.facets} facets, ${rep.triangles} triangles, smallest angle ${rep.smallestAngle.toFixed(1)} deg, ${(mesh.check?.ok ?? fm.check?.ok) ? "closed and valid" : "NOT valid"}, volume ratio ${rep.volumeRatio.toFixed(3)}, largest deviation ${metres(rep.deviation.max)}.`,
+      rep.message,
+    ],
+    facet: rep,
+  };
+}
