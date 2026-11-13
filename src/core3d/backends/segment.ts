@@ -160,7 +160,7 @@ export function missingFiles(spec: ModelSpec, dir: string): string[] {
 
 function missingError(spec: ModelSpec, dir: string, files: string[]): Error {
   return new Error(
-    `the ${spec.family} model (${spec.name}) is not set up: ${files.length} file(s) missing in ${dir}, e.g. ${files[0]}. Run \`${SETUP_HINT}\` (it fetches the model files), then retry.`,
+    `the ${spec.family} model (${spec.name}) is not set up: ${files.length} file(s) missing in ${dir}, e.g. ${files[0]}. Run \`${SETUP_HINT} picture\` (it fetches the picture models), then retry.`,
   );
 }
 

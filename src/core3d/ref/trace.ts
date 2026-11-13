@@ -149,10 +149,12 @@ Masks from the picture models (local, set up by "agent-art setup 3d"); a mask is
       "snap":false keeps every side on the mask. Holes: "loop":"hole1".
  {"op":"camera","mesh":"<mesh.json|.glb>","mask":"body","fov":[20,70],"from":"front","window":[[x,y],...]}
       fits a perspective camera so the mesh's silhouette lies on the mask (or "outline":"<accepted name>").
-      "fov" bounds in degrees; "from" a start direction; "window" a box or polygon: compare only inside
-      it (a mesh that is only part of the subject); "sheet":true renders a look sheet from the camera over
-      the picture. Reply: camera (look form), overlap, border px mean and worst, the largest gaps, the
-      second-best direction (a mirror answer is reported as fitting about as well).
+      "fov" bounds in degrees; "side":"above" or "below" keeps the camera on that side; "from" (a view
+      name or "az:el") searches only within "within" deg of it (default 60); "window" a box or polygon:
+      compare only inside it (a mesh that is only part of the subject); "sheet":true renders a look sheet
+      from the camera over the picture. Reply: camera (look form), overlap, border px mean and worst, the
+      largest gaps, the second-best direction. When nothing is stated and the mirror pair fits about as
+      well, the view from above comes first and "note" names the other.
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -737,6 +739,8 @@ function stretchSides(o: Outline, from: number, to: number): number[] {
 
 // ---------------------------------------------------------------- outlines stated as shapes
 
+/** A whole-mask camera fit under this overlap offers "window" (a model of only part of the subject). */
+export const WINDOW_HINT_OVERLAP = 0.85;
 const PREFS = ["inner", "outer", "nearest"] as const;
 const STEPS = ["dark_inside", "light_inside", "any"] as const;
 const SHAPES = [
@@ -1771,6 +1775,27 @@ async function cameraOp(
       );
     }
   }
+  let within: number | undefined;
+  if (call.within !== undefined) {
+    within = Number(call.within);
+    if (!from || !(within > 0 && within <= 180))
+      throw new Fail(
+        'within is the largest angle from "from" in degrees, 1 to 180, and needs "from"',
+        '"from":"57:39","within":30',
+      );
+  }
+  let side: "above" | "below" | undefined;
+  if (call.side !== undefined) {
+    if (call.side !== "above" && call.side !== "below")
+      throw new Fail('side must be "above" or "below"', '"side":"above"');
+    side = call.side;
+    const reach = within ?? 60;
+    if (from && (side === "above" ? from.el + reach < 0 : from.el - reach > 0))
+      throw new Fail(
+        `side "${side}" and from el ${from.el} (within ${reach} deg) leave no direction`,
+        `"side":"${side}" alone, or a "from" on that side`,
+      );
+  }
   // a model of part of the subject: compare only inside the window (box or polygon)
   let win: Uint8Array | undefined;
   let winPoly: Pt[] | undefined;
@@ -1803,6 +1828,8 @@ async function cameraOp(
   const fit = fitCameraToMask(mesh, win ? { ...target, window: win } : target, {
     fov,
     from,
+    within,
+    side,
     finest: call.finest !== undefined ? Number(call.finest) : undefined,
   });
   const cam = lookCamera(fit.params, mesh, st.width, st.height);
@@ -1845,9 +1872,25 @@ async function cameraOp(
     border_mean_px: r1d(fit.meanPx),
   } as unknown as JsonObject).doc;
   saveDoc(st, d);
+  // the first line: which mirror answer was taken, or that a part-model wants a window
+  const notes: string[] = [];
+  if (fit.mirrorFromBelow && fit.second)
+    notes.push(
+      `Seen from above (el ${r1d(p.el)}). The mirror answer from below (az ${r1d(fit.second.params.az)}, el ${r1d(fit.second.params.el)}) fits about as well; ask for it with "side":"below".`,
+    );
+  if (!win && fit.iou < WINDOW_HINT_OVERLAP)
+    notes.push(
+      `Overlap ${Math.round(fit.iou * 1000) / 1000} is under ${WINDOW_HINT_OVERLAP}: if the model covers only part of the subject, fit again with "window":[[x,y],...] round that part of the picture, so the rest is not counted as a gap.`,
+    );
   const reply: Reply = {
     ok: true,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
     camera: cam,
+    ...(side || from
+      ? {
+          searched: `${side ? `side ${side}` : ""}${side && from ? ", " : ""}${from ? `within ${within ?? 60} deg of az ${from.az} el ${from.el}` : ""}`,
+        }
+      : {}),
     angles_deg: {
       az: r1d(p.az),
       el: r1d(p.el),
@@ -1874,8 +1917,9 @@ async function cameraOp(
   reply.sure =
     !fit.second || fit.second.meanPx > Math.max(2, 2 * fit.meanPx)
       ? "one direction fits clearly best"
-      : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; tell them apart by a part only one side has, or give "from"`;
+      : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; state the side ("side":"above" or "below") or a rough direction ("from":"az:el", searched within 60 deg), or fit a part only one side has`;
   reply.time_ms = fit.ms;
+  reply.time_stages_ms = fit.stages;
   reply.picture = out;
   if (sheet) reply.sheet = sheet;
   reply.next = `Open the picture: cyan is the ${call.mask !== undefined ? "mask" : "outline"}, orange the model's silhouette from the fitted camera, red rings the largest gaps. Overlap near 1 and gaps under a few px: the camera holds. Large gaps in one place with the rest on the line: the model's form is off there, not the camera. Use the camera: look views [{"camera": <camera>}] with "reference":{"file":"<picture>","view":{"camera": <camera>}}.`;
