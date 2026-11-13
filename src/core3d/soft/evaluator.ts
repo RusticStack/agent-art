@@ -1,0 +1,110 @@
+// The soft-body evaluator: the soft kinds for the document's Rebuilder, beside the hard-surface
+// evaluator (a soft step yields a SoftBody, a hard step an exact Part, so the two are separate
+// maps; a tool that mixes them meshes the exact parts and joins them here as `mesh` bodies).
+// Kinds:
+//   skin    params SkinSpec                                  no inputs
+//   blend   params BlendSpec                                 no inputs
+//   sculpt  params { ops: SculptOp[] }                       input 0: the body
+//   join    params { parts?: { mirror?, subtract? }[] }      inputs: the bodies (each named by its op id)
+//   facet   params FacetBodyOptions                          input 0: the body
+// Every kind works on copies, so cached results never change.
+import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
+import type { JsonObject } from "../doc/types.ts";
+import type { MeshKernel } from "../kernel/mesh/index.ts";
+import { KernelError } from "../kernel/exact/errors.ts";
+import { buildBlend } from "./blend.ts";
+import type { BlendSpec } from "./blend.ts";
+import { facetBody, joinBodies } from "./join.ts";
+import type { FacetBodyOptions } from "./join.ts";
+import { sculptAll } from "./sculpt.ts";
+import type { SculptOp } from "./sculpt.ts";
+import { buildSkin } from "./skin.ts";
+import type { SkinSpec } from "./skin.ts";
+import type { SoftBody } from "./types.ts";
+
+type Kind = (a: EvalArgs<SoftBody>) => EvalOutput<SoftBody>;
+
+const namesOf = (b: SoftBody): string[] => [
+  ...b.mesh.regions.map((r) => r.name),
+  ...b.lines.map((l) => l.name),
+  ...b.landmarks.map((l) => `${b.mesh.regions[0]?.op ?? ""}:${l.name}`),
+];
+
+const copy = (b: SoftBody): SoftBody => ({
+  ...b,
+  mesh: {
+    ...b.mesh,
+    positions: Float64Array.from(b.mesh.positions),
+    triangles: Uint32Array.from(b.mesh.triangles),
+    region: Uint32Array.from(b.mesh.region),
+    regions: b.mesh.regions.map((r) => ({ ...r })),
+    hardEdges: Uint32Array.from(b.mesh.hardEdges),
+  },
+  lines: b.lines.map((l) => ({
+    ...l,
+    points: l.points.map((p) => [...p] as typeof p),
+  })),
+  landmarks: b.landmarks.map((l) => ({ ...l })),
+});
+
+function inputBody(a: EvalArgs<SoftBody>, i: number): SoftBody {
+  const v = a.inputs[i]?.value;
+  if (!v)
+    throw new KernelError(
+      `${a.op.kind}.input`,
+      `${a.op.kind} needs a body as input ${i + 1}`,
+      a.op.id,
+      `inputs: ["<an earlier skin, blend or join>"]`,
+    );
+  return copy(v);
+}
+
+/** The soft kinds, for an evaluator of their own or to be spread into another map. */
+export function softKinds(k: MeshKernel): Record<string, Kind> {
+  const out = (value: SoftBody): EvalOutput<SoftBody> => ({
+    value,
+    names: namesOf(value),
+  });
+  return {
+    skin: (a) => out(buildSkin(a.op.id, a.params as unknown as SkinSpec)),
+    blend: (a) => out(buildBlend(k, a.op.id, a.params as unknown as BlendSpec)),
+    sculpt: (a) => {
+      const body = inputBody(a, 0);
+      const owner = body.mesh.regions[0]?.op ?? a.inputs[0].ref;
+      const ops = ((a.params as JsonObject).ops ?? [
+        a.params,
+      ]) as unknown as SculptOp[];
+      return out(sculptAll(body, owner, ops));
+    },
+    join: (a) => {
+      const parts = ((a.params as JsonObject).parts ?? []) as {
+        mirror?: boolean;
+        subtract?: boolean;
+      }[];
+      return out(
+        joinBodies(
+          k,
+          a.op.id,
+          a.inputs.map((inp, i) => {
+            const body = inputBody(a, i);
+            return {
+              name: body.mesh.regions[0]?.op ?? inp.ref,
+              body,
+              mirror: parts[i]?.mirror,
+              subtract: parts[i]?.subtract,
+            };
+          }),
+        ),
+      );
+    },
+    facet: (a) =>
+      out(
+        facetBody(k, inputBody(a, 0), a.params as unknown as FacetBodyOptions),
+      ),
+  };
+}
+
+/** An evaluator with only the soft kinds. */
+export function buildSoftEvaluator(k: MeshKernel): Evaluator<SoftBody> {
+  return { kinds: softKinds(k) };
+}

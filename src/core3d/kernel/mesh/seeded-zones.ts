@@ -98,10 +98,34 @@ export function cutHalf(W: Work, n: Vec3, d: number, snap: number): Work {
     for (let a = 0; a < 3; a++) if (Math.abs(nn[a]) === 1) q[a] = d * nn[a];
     return q;
   };
+  // a triangle with all three corners on the plane would be kept by neither side (a hole):
+  // a vertex is not snapped when that would put a whole triangle on the plane
+  const exact = new Float64Array(nv);
+  for (let v = 0; v < nv; v++) exact[v] = side(pt(P, v), nn, d);
+  const trisOf: number[][] = Array.from({ length: nv }, () => []);
+  for (let t = 0; t < W.T.length / 3; t++)
+    for (let k = 0; k < 3; k++) trisOf[W.T[t * 3 + k]].push(t);
+  const flat = new Uint8Array(nv);
+  for (let v = 0; v < nv; v++) if (exact[v] === 0) flat[v] = 1;
+  const order = [...Array(nv).keys()]
+    .filter((v) => exact[v] !== 0 && Math.abs(exact[v]) < snap)
+    .sort((a, b) => Math.abs(exact[a]) - Math.abs(exact[b]));
+  const snapOk = new Uint8Array(nv);
+  for (const v of order) {
+    const blocks = trisOf[v].some((t) =>
+      [0, 1, 2].every((k) => {
+        const x = W.T[t * 3 + k];
+        return x === v || flat[x] === 1;
+      }),
+    );
+    if (blocks) continue;
+    flat[v] = 1;
+    snapOk[v] = 1;
+  }
   for (let v = 0; v < nv; v++) {
     const p = pt(P, v);
     let s = side(p, nn, d);
-    if (Math.abs(s) < snap) {
+    if (snapOk[v]) {
       const q = onPlane(p);
       P[v * 3] = q[0];
       P[v * 3 + 1] = q[1];

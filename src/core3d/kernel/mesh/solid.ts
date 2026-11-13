@@ -116,7 +116,7 @@ export function fromSolid(
   fallback: Region,
   rimsHard = false,
 ): RegionMesh {
-  const d = collapseTiny(lib.data(solid), 1e-6);
+  const d = cleanData(lib.data(solid));
   const T = d.faceID.length;
   const regions: Region[] = [];
   const index = new Map<string, number>();
@@ -204,6 +204,14 @@ function addRims(
 }
 
 /**
+ * The library's output made fit for the check: edges under a micrometre collapsed, touching
+ * sheets separated, flat triangles flipped away. Used on every result the library hands back.
+ */
+export function cleanData(d: MeshData): MeshData {
+  return flipFlat(separateTouching(collapseTiny(d, 1e-6)));
+}
+
+/**
  * The library keeps double precision inside but hands out single precision, and a boolean of
  * nearly tangent surfaces leaves edges far under a micrometre. Collapse every edge shorter than
  * `tol` metres and drop the triangles that vanish with it.
@@ -250,6 +258,141 @@ function collapseTiny(d: MeshData, tol: number): MeshData {
     faceID: Uint32Array.from(face),
     originalID: Int32Array.from(orig),
   };
+}
+
+/**
+ * Two bodies that touch along an edge or at a point come out of the library as two sheets with
+ * separate vertices at the same position. Welded by position (as the check and the faceting do)
+ * that is an edge used twice the same way. Each such vertex moves inwards along its own normal
+ * by a few micrometres (more on large coordinates, so single precision keeps them apart), which
+ * opens a hairline gap between the sheets. Vertices already apart are not touched.
+ */
+function separateTouching(d: MeshData): MeshData {
+  const P = d.positions;
+  const n = P.length / 3;
+  const groups = new Map<string, number[]>();
+  let reach = 0;
+  for (let v = 0; v < n; v++) {
+    const key = `${Math.round(P[v * 3] * 1e9)},${Math.round(P[v * 3 + 1] * 1e9)},${Math.round(P[v * 3 + 2] * 1e9)}`;
+    const g = groups.get(key);
+    if (g) g.push(v);
+    else groups.set(key, [v]);
+    reach = Math.max(
+      reach,
+      Math.abs(P[v * 3]),
+      Math.abs(P[v * 3 + 1]),
+      Math.abs(P[v * 3 + 2]),
+    );
+  }
+  const touching: number[] = [];
+  for (const g of groups.values()) if (g.length > 1) touching.push(...g);
+  if (!touching.length) return d;
+  const want = new Set(touching);
+  const N = new Map<number, Vec3>();
+  for (const v of touching) N.set(v, [0, 0, 0]);
+  const T = d.triangles;
+  for (let t = 0; t < T.length; t += 3) {
+    const a = pt(P, T[t]);
+    const b = pt(P, T[t + 1]);
+    const c = pt(P, T[t + 2]);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const nn: Vec3 = [
+      u[1] * w[2] - u[2] * w[1],
+      u[2] * w[0] - u[0] * w[2],
+      u[0] * w[1] - u[1] * w[0],
+    ];
+    for (let k = 0; k < 3; k++) {
+      const s = N.get(T[t + k]);
+      if (s && want.has(T[t + k]))
+        for (let a2 = 0; a2 < 3; a2++) s[a2] += nn[a2];
+    }
+  }
+  const step = 2e-6 * Math.max(1, reach);
+  const out = Float64Array.from(P);
+  for (const v of touching) {
+    const s = N.get(v) as Vec3;
+    const l = Math.hypot(s[0], s[1], s[2]);
+    if (!(l > 0)) continue;
+    for (let a = 0; a < 3; a++) out[v * 3 + a] -= (s[a] / l) * step;
+  }
+  return { ...d, positions: out };
+}
+
+/**
+ * Single precision leaves triangles whose third corner lies on their longest edge (no short
+ * edge, so `collapseTiny` keeps them): zero area. Each is removed by flipping that edge with the
+ * triangle on its other side, when the new edge does not exist yet.
+ */
+function flipFlat(d: MeshData): MeshData {
+  const P = d.positions;
+  const T = Uint32Array.from(d.triangles);
+  const n = T.length / 3;
+  const area2 = (t: number) => {
+    const a = pt(P, T[t * 3]);
+    const b = pt(P, T[t * 3 + 1]);
+    const c = pt(P, T[t * 3 + 2]);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    return Math.hypot(
+      u[1] * w[2] - u[2] * w[1],
+      u[2] * w[0] - u[0] * w[2],
+      u[0] * w[1] - u[1] * w[0],
+    );
+  };
+  const flat: number[] = [];
+  for (let t = 0; t < n; t++) if (area2(t) < 2e-14) flat.push(t);
+  if (!flat.length) return d;
+  const V = P.length / 3;
+  const key = (a: number, b: number) => a * V + b;
+  const owner = new Map<number, number>();
+  for (let t = 0; t < n; t++)
+    for (let k = 0; k < 3; k++)
+      owner.set(key(T[t * 3 + k], T[t * 3 + ((k + 1) % 3)]), t);
+  const faceID = Uint32Array.from(d.faceID);
+  const originalID = Int32Array.from(d.originalID);
+  for (const t of flat) {
+    if (area2(t) >= 2e-14) continue;
+    // longest edge a -> b, opposite corner c
+    let best = 0;
+    let bl = -1;
+    for (let k = 0; k < 3; k++) {
+      const p = pt(P, T[t * 3 + k]);
+      const q = pt(P, T[t * 3 + ((k + 1) % 3)]);
+      const l = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      if (l > bl) {
+        bl = l;
+        best = k;
+      }
+    }
+    const a = T[t * 3 + best];
+    const b = T[t * 3 + ((best + 1) % 3)];
+    const c = T[t * 3 + ((best + 2) % 3)];
+    const o = owner.get(key(b, a));
+    if (o === undefined || o === t) continue;
+    let dv = -1;
+    for (let k = 0; k < 3; k++) {
+      const x = T[o * 3 + k];
+      if (x !== a && x !== b) dv = x;
+    }
+    if (dv < 0 || owner.has(key(c, dv)) || owner.has(key(dv, c))) continue;
+    for (let k = 0; k < 3; k++) {
+      owner.delete(key(T[t * 3 + k], T[t * 3 + ((k + 1) % 3)]));
+      owner.delete(key(T[o * 3 + k], T[o * 3 + ((k + 1) % 3)]));
+    }
+    T.set([a, dv, c], t * 3);
+    T.set([dv, b, c], o * 3);
+    const fo = faceID[o];
+    const oo = originalID[o];
+    faceID[o] = faceID[t];
+    originalID[o] = originalID[t];
+    faceID[t] = fo;
+    originalID[t] = oo;
+    for (const x of [t, o])
+      for (let k = 0; k < 3; k++)
+        owner.set(key(T[x * 3 + k], T[x * 3 + ((k + 1) % 3)]), x);
+  }
+  return { ...d, triangles: T, faceID, originalID };
 }
 
 /** Edges of `m` that lie on one of the input hard segments (both ends on it, within 1 micrometre). */

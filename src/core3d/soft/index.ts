@@ -1,0 +1,20 @@
+// Soft bodies: skins from sections, blended volumes, sculpt statements, joined hulls.
+export type * from "./types.ts";
+export { buildSkin, resolveLandmark, sectionPositions } from "./skin.ts";
+export type {
+  SkinSpec,
+  SkinSection,
+  EndSpec,
+  SpineSpec,
+  LandmarkSpec,
+} from "./skin.ts";
+export type { OutlineSpec, PolyPoint } from "./outline.ts";
+export { buildBlend, meshField } from "./blend.ts";
+export type { BlendSpec, BlendPrimitive } from "./blend.ts";
+export { sculpt, sculptAll } from "./sculpt.ts";
+export type { SculptOp, SculptWhere, SculptResult, Falloff } from "./sculpt.ts";
+export { joinBodies, facetBody, mirrorPair, insideMesh } from "./join.ts";
+export type { JoinPart, JoinReport, FacetBodyOptions } from "./join.ts";
+export { skinHandles, skinFreeSpecs } from "./handles.ts";
+export type { ProportionHandle } from "./handles.ts";
+export { softKinds, buildSoftEvaluator } from "./evaluator.ts";
