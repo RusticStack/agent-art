@@ -5,7 +5,38 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decode, size, type Raster, type Rect } from "../backends/picture.ts";
+import {
+  decode,
+  encodePng,
+  renderCrop,
+  size,
+  type Raster,
+  type Rect,
+} from "../backends/picture.ts";
+import { pictureModels, type PictureModelSet } from "../backends/segment.ts";
+import {
+  maskLoops,
+  simplifyLoop,
+  statedFromBorder,
+  type ByteMask,
+} from "./maskborder.ts";
+import {
+  checkBox,
+  cutoutMask,
+  drawMask,
+  maskStats,
+  namedLoops,
+  partMask,
+  type Box,
+} from "./modelmask.ts";
+import {
+  fitCameraToMask,
+  lookCamera,
+  meshCentre,
+  silhouette,
+} from "./camera.ts";
+import { readMeshFile } from "../look/mesh.ts";
+import { lookSheet, resolveView } from "../look/sheet.ts";
 import { gradientAt, type Gradient } from "./edges.ts";
 import {
   buildRibbon,
@@ -37,15 +68,22 @@ import {
   type Mask,
 } from "./mask.ts";
 import {
+  addMask,
   addOutline,
   addPicture,
+  setCamera,
   checkView,
   listReferences,
   refsOf,
   setScale,
   segsFromPx,
 } from "./refset.ts";
-import { createDoc, validate, type AssetDoc } from "../doc/index.ts";
+import {
+  createDoc,
+  validate,
+  type AssetDoc,
+  type JsonObject,
+} from "../doc/index.ts";
 import {
   fitOffset,
   fitStated,
@@ -85,16 +123,36 @@ to the edge you mean on its own. Two or three calls:
       "search": px either side (default from the size). closed:false for an open line.
  {"op":"shape","name":"bore","shape":"circle","centre":[x,y],"size":40}   whole shapes, roughly placed:
       rect, roundrect, circle, ellipse, slot, polygon (with "sides":8, the sides found one by one),
-      regular; "size":[w,h], "angle" in degrees, "corner".
+      regular; "size" is the FULL width and height [w,h] (one number: the diameter of a circle), or
+      "radius" for a circle; "angle" in degrees, "corner". A box round lettering or a label has no
+      edge to snap to: "shape":"rect","ink":true fits the box to the ink inside it ("margin":px adds
+      room), or "snap":false keeps any outline exactly where stated.
  {"op":"shape","name":"rim","offset_of":"hole","width":"fit","side":"outer"}   a parallel outline:
       the accepted outline grown by one fitted (or stated) width in px; "refit":true snaps each side again.
  {"op":"adjust","sides":{"3":{"edge":2}}}   change single sides, keep the rest: "edge" (number from the
-      overlay: "3.2" = side 3, edge 2), "side", "step", "arc":[x,y], "bulge", "line":true, "move":px or
-      [[x,y],[x,y]], "search". Also "points":{"3":[x,y]}, "corners":{"3":"fit"}, "width":N.
+      overlay: "3.2" = side 3, edge 2), "side", "step", "arc":[x,y], "bulge", "line":true, "move":px (+ out)
+      or [[x,y],[x,y]] (the side's new start and end points), "search", "snap":false (keep the side
+      where stated, no edge taken). Also "points":{"3":[x,y]}, "corners":{"3":"fit"}, "width":N.
  {"op":"accept"}
 Overlay: fitted sides solid, sides with no edge seen dashed (kept where you stated them), corner rounds
 white, other edges found thin and numbered. Reply per side: edges found, which taken, seen share,
 moved_px (+ is outward), residual_px [median, worst].
+
+Masks from the picture models (local, set up by "agent-art setup 3d"); a mask is a candidate, never an outline:
+ {"op":"cutout","name":"body","box":[x0,y0,x1,y1]}   the whole subject (BiRefNet); "box" optional, limits it
+ {"op":"part","name":"grip","box":[x0,y0,x1,y1],"points":[[x,y]],"outside":[[x,y]]}   one part (SAM 2.1):
+      a box round it and/or points on it; "outside" points that must not be in it
+      Both reply with the mask's loops ("outer", "hole1", ...), an overlay to open, and the model's time.
+ {"op":"shape","name":"body","from_mask":"body","loop":"outer","tolerance":1.5,"search":3}   the mask's
+      border as lines and arcs within "tolerance" px; each side snaps to the picture edge ("on":"edge") or
+      stays on the mask border ("on":"mask") where no edge is seen. Then adjust and accept as any shape;
+      "snap":false keeps every side on the mask. Holes: "loop":"hole1".
+ {"op":"camera","mesh":"<mesh.json|.glb>","mask":"body","fov":[20,70],"from":"front","window":[[x,y],...]}
+      fits a perspective camera so the mesh's silhouette lies on the mask (or "outline":"<accepted name>").
+      "fov" bounds in degrees; "from" a start direction; "window" a box or polygon: compare only inside
+      it (a mesh that is only part of the subject); "sheet":true renders a look sheet from the camera over
+      the picture. Reply: camera (look form), overlap, border px mean and worst, the largest gaps, the
+      second-best direction (a mirror answer is reported as fitting about as well).
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -149,6 +207,15 @@ type Outline = {
     pref?: Pref;
     /** Snap each grown side again to the nearest edge within 3 px. */
     refit?: boolean;
+    /** Stated from a model mask's border (op shape with from_mask). */
+    fromMask?: {
+      mask: string;
+      loop: string;
+      tolerance: number;
+      madeBy: string;
+      /** The mask's other loops (holes, other pieces), offered by name. */
+      others: string[];
+    };
   };
   accepted: boolean;
 };
@@ -163,6 +230,13 @@ type State = {
   kind: "photo" | "drawn" | "sheet";
   doc: string;
   mask: { png?: string; polygon?: Pt[] } | null;
+  /** Masks proposed by the picture models on this picture (candidates). */
+  masks?: {
+    name: string;
+    png: string;
+    made_by: string;
+    kind: "cutout" | "part";
+  }[];
   outlines: Outline[];
   current: number;
   seq: number;
@@ -629,6 +703,7 @@ async function openPicture(
       : (st?.doc ??
         join(dirname(stateFile), `${basename(stateFile, ".json")}.asset.json`)),
     mask: same ? (st as State).mask : null,
+    masks: same ? ((st as State).masks ?? []) : [],
     outlines: same ? (st as State).outlines : [],
     current: same ? (st as State).current : -1,
     seq: st?.seq ?? 0,
@@ -859,6 +934,7 @@ function statedFromCall(call: Record<string, unknown>, st: State): Stated {
     c.forEach((v, i) => (cs[i] = cornerOf(v, `corners[${i}]`)));
   else if (c !== undefined) cs.fill(cornerOf(c, "corners"));
   S.corners = cs;
+  if (call.snap !== undefined) setSnap(S, call.snap);
   const arcs = call.arcs as Record<string, unknown> | undefined;
   if (arcs !== undefined) {
     if (typeof arcs !== "object" || Array.isArray(arcs))
@@ -869,6 +945,24 @@ function statedFromCall(call: Record<string, unknown>, st: State): Stated {
     for (const [k, v] of Object.entries(arcs)) setArc(S, k, v);
   }
   return S;
+}
+
+/** "snap": false (whole outline kept where stated) or {"3": false} per side. */
+function setSnap(S: Stated, v: unknown): void {
+  if (typeof v === "boolean") {
+    S.snap = v;
+    if (v) for (const s of S.sides) delete s.snap;
+    return;
+  }
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, x] of Object.entries(v as Record<string, unknown>))
+      S.sides[sideIndex(S, k)].snap = x !== false;
+    return;
+  }
+  throw new Fail(
+    "snap must be true, false or per side",
+    '"snap":false (keep every side where stated) or "snap":{"3":false}',
+  );
 }
 
 function sideIndex(S: Stated, k: string): number {
@@ -983,7 +1077,7 @@ async function fitAndShow(
   o.segments = F.segments;
   o.followed = F.points.length >= 4 ? F.points : sampleSegments(F.segments, 1);
   o.shape = null;
-  o.madeBy = "agent";
+  o.madeBy = info.fromMask ? "mask" : "agent";
   o.points = statedCorners(S);
   o.choice = null;
   const offset = !!info.offsetOf && !info.refit;
@@ -1007,7 +1101,16 @@ async function fitAndShow(
   );
   const z = zoom ?? autoZoom(rect);
   const out = outPath(stateFile, st, `shape-${o.name}-x${z}`);
-  await drawStated(st.picture, rect, z, o.points, drawSides, rounds, out);
+  // a long outline (a silhouette from a mask) is read by its side numbers; corner marks would bury it
+  await drawStated(
+    st.picture,
+    rect,
+    z,
+    o.points.length > 40 ? [] : o.points,
+    drawSides,
+    rounds,
+    out,
+  );
   // numbers
   const strengths = F.sides
     .filter((s) => s.seen && s.took > 0)
@@ -1017,6 +1120,18 @@ async function fitAndShow(
   const sides: Reply[] = F.sides.map((s, i) => {
     const e: Reply = { side: i + 1 };
     if (offset) return e;
+    if (info.fromMask) {
+      e.on = s.seen ? "edge" : "mask";
+      if (s.seen) {
+        e.moved_px = r1(s.moved);
+        e.residual_px = [r2(s.median), r2(s.worst)];
+      }
+      return e;
+    }
+    if (s.kept) {
+      e.on = "stated";
+      return e;
+    }
     if (!s.seen) {
       e.not_seen = s.why ?? "no edge";
       e.edges = s.groups.length;
@@ -1048,19 +1163,24 @@ async function fitAndShow(
   if (width) reply.width = width;
   if (!offset) reply.sides = sides;
   const rr = F.corners.filter((c) => c.radius > 0);
-  if (rr.length)
-    reply.rounds_px = Object.fromEntries(
-      F.corners
-        .map((c, i) => [`P${i}`, r1(c.radius)] as const)
-        .filter(([, r]) => r > 0),
+  if (rr.length) {
+    // a radius larger than half the outline is no measurement: the corner is nearly straight
+    const bb = boundsOf(statedCorners(S), 0);
+    Object.assign(
+      reply,
+      roundsReply(
+        F.corners.map((c) => c.radius),
+        Math.min(bb.w, bb.h),
+      ),
     );
+  }
   if (S.kind !== "sides") {
     const p = F.sides[0].prim;
     reply.shape =
       p.kind === "circle"
-        ? `circle r ${r1(p.r)} px at ${JSON.stringify(pt1(p.c))}`
+        ? `circle r ${r1(p.r)} px (size, the full width, ${r1(2 * p.r)} px) at ${JSON.stringify(pt1(p.c))}`
         : p.kind === "ellipse"
-          ? `ellipse ${r1(p.axes[0])} x ${r1(p.axes[1])} px (half axes) at ${JSON.stringify(pt1(p.c))}, angle ${r1((p.angle * 180) / Math.PI)} deg`
+          ? `ellipse ${r1(p.axes[0])} x ${r1(p.axes[1])} px half axes (size, the full width and height, ${r1(2 * p.axes[0])} x ${r1(2 * p.axes[1])} px) at ${JSON.stringify(pt1(p.c))}, angle ${r1((p.angle * 180) / Math.PI)} deg`
           : "not seen";
   }
   reply.line_to_edge_px = {
@@ -1071,11 +1191,11 @@ async function fitAndShow(
   };
   reply.picture = out;
   const missing = F.sides
-    .map((s, i) => (s.seen ? "" : `S${i + 1}`))
+    .map((s, i) => (s.seen || s.kept ? "" : `S${i + 1}`))
     .filter(Boolean);
   reply.next = offset
     ? 'Open the picture. On the edge you mean all round? {"op":"accept"}. Else {"op":"adjust","width":N} (N from found_px) or "side":"inner"|"outer".'
-    : `Open the picture. Each side solid on the edge you mean? {"op":"accept"}. Thin numbered lines are other edges found ("3.2" = side 3, edge 2): {"op":"adjust","sides":{"3":{"edge":2}}}.${missing.length ? ` Dashed ${missing.join(", ")}: not seen, kept where you stated it; move it: {"op":"adjust","sides":{"${missing[0].slice(1)}":{"move":[[x,y],[x,y]]}}}.` : ""} Curved side: "sides":{"N":{"arc":[x,y]}}; round corner: "corners":{"3":"fit"}.`;
+    : `Open the picture. Each side solid on the edge you mean? {"op":"accept"}. Thin numbered lines are other edges found ("3.2" = side 3, edge 2): {"op":"adjust","sides":{"3":{"edge":2}}}.${missing.length ? ` Dashed ${missing.join(", ")}: not seen, kept where you stated it; move it: {"op":"adjust","sides":{"${missing[0].slice(1)}":{"move":[[x,y],[x,y]]}}} (the two points are the side's new start and end).` : ""} Curved side: "sides":{"N":{"arc":[x,y]}}; round corner: "corners":{"3":"fit"}.`;
   return reply;
 }
 
@@ -1093,6 +1213,7 @@ function adjustStated(o: Outline, call: Record<string, unknown>): void {
     for (const s of S.sides) delete s.edge;
   }
   if (call.search !== undefined) S.search = searchOf(call.search, []);
+  if (call.snap !== undefined) setSnap(S, call.snap);
   if (call.refit !== undefined) info.refit = call.refit === true;
   if (call.width !== undefined) {
     if (!info.offsetOf)
@@ -1157,6 +1278,7 @@ function adjustStated(o: Outline, call: Record<string, unknown>): void {
         delete s.edge;
       }
       if (ch.search !== undefined) s.search = searchOf(ch.search, []);
+      if (ch.snap !== undefined) s.snap = ch.snap !== false;
       if (ch.arc !== undefined) setArc(S, k, ch.arc);
       if (ch.bulge !== undefined) setArc(S, k, { bulge: ch.bulge });
       if (ch.line === true) delete s.through;
@@ -1210,6 +1332,604 @@ function adjustStated(o: Outline, call: Record<string, unknown>): void {
       }
     } else S.corners = S.corners.map(() => cornerOf(corners, "corners"));
   }
+}
+
+// ---------------------------------------------------------------- masks proposed by the picture models
+
+let modelSet: PictureModelSet | null = null;
+
+/** Use these picture models (tests pass a stand-in); null goes back to the real ones. */
+export function usePictureModels(m: PictureModelSet | null): void {
+  modelSet = m;
+}
+
+/** Unload the picture models (end of a command-line call or of a session). */
+export async function closePictureModels(): Promise<void> {
+  const m = modelSet;
+  modelSet = null;
+  if (m) await m.close();
+}
+
+function models(): PictureModelSet {
+  return (modelSet ??= pictureModels());
+}
+
+function ptsOf(v: unknown, what: string): Pt[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v))
+    throw new Fail(
+      `${what} must be a list of [x,y]`,
+      `"${what}":[[x,y],[x,y]]`,
+    );
+  return v.map((p, i) => asPt(p, `${what}[${i}]`));
+}
+
+function nameOf(v: unknown, dflt: string): string {
+  const n = String(v ?? dflt);
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(n))
+    throw new Fail(
+      `name "${n}" must start with a letter and use letters, digits, _ or - (up to 48)`,
+      '"name":"subject"',
+    );
+  return n;
+}
+
+const errText = (e: unknown) => String((e as Error)?.message ?? e);
+
+/** Number lists as ranges: [1,2,3,5] -> "1-3, 5". */
+function ranges(ns: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < ns.length;) {
+    let j = i;
+    while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++;
+    out.push(j > i ? `${ns[i]}-${ns[j]}` : `${ns[i]}`);
+    i = j + 1;
+  }
+  return out.join(", ");
+}
+
+async function byteMask(file: string, st: State): Promise<ByteMask> {
+  const r = await decode(file);
+  if (r.width !== st.width || r.height !== st.height)
+    throw new Fail(
+      `mask ${file} is ${r.width} x ${r.height} px, the picture ${st.width} x ${st.height} px`,
+      "make the mask again on this picture",
+    );
+  const a = new Uint8Array(r.width * r.height);
+  for (let i = 0; i < a.length; i++) a[i] = r.data[i * r.channels];
+  return { width: r.width, height: r.height, a };
+}
+
+/** Op cutout / part: run the model, store the mask as a candidate, draw its border over the picture. */
+async function proposeMask(
+  stateFile: string,
+  st: State,
+  op: "cutout" | "part",
+  call: Record<string, unknown>,
+): Promise<Reply> {
+  const name = nameOf(
+    call.name,
+    op === "cutout" ? "subject" : `part${(st.masks?.length ?? 0) + 1}`,
+  );
+  let box: Box | undefined;
+  if (call.box !== undefined) {
+    try {
+      box = checkBox(call.box, st.width, st.height);
+    } catch (e) {
+      throw new Fail(
+        errText(e),
+        '"box":[x0,y0,x1,y1] round the part: left, top, right, bottom in picture pixels',
+      );
+    }
+  }
+  const inside = ptsOf(call.points, "points");
+  const outside = ptsOf(call.outside, "outside");
+  if (op === "part" && !box && !inside.length)
+    throw new Fail(
+      "a part needs a box or at least one point inside it",
+      '{"op":"part","name":"grip","box":[x0,y0,x1,y1]} and/or "points":[[x,y]] (inside), "outside":[[x,y]]',
+    );
+  const pic = await picture(st);
+  let res: Awaited<ReturnType<typeof partMask>> & { dropped?: number };
+  try {
+    res =
+      op === "cutout"
+        ? await cutoutMask(models(), pic, { box, inside, outside })
+        : await partMask(models(), pic, st.picture, { box, inside, outside });
+  } catch (e) {
+    const m = errText(e);
+    throw new Fail(
+      `${op} failed: ${m}`,
+      /setup 3d/.test(m)
+        ? "run `agent-art setup 3d`, then repeat this call"
+        : 'repeat once; if it fails again, state the outline by hand: {"op":"shape",...}',
+    );
+  }
+  const stats = maskStats(res.mask);
+  if (!stats.area)
+    throw new Fail(
+      `the ${op} model found nothing ${box ? "inside the box" : "in the picture"}`,
+      op === "cutout"
+        ? 'give a box round the subject: "box":[x0,y0,x1,y1]'
+        : 'add a point inside the part: "points":[[x,y]], or a box round it',
+    );
+  const out = outPath(stateFile, st, `${op}-${name}`);
+  const png = out.replace(/\.png$/, "-mask.png");
+  await encodePng(
+    { width: st.width, height: st.height, channels: 1, data: res.mask.a },
+    png,
+  );
+  const madeBy = `model ${res.run.model}`;
+  const loops = namedLoops(maskLoops(res.mask));
+  await drawMask(
+    st.picture,
+    st.width,
+    st.height,
+    res.mask,
+    `${op} "${name}": candidate made by ${madeBy}, not an outline until you accept one`,
+    out,
+    { box, inside, outside },
+  );
+  st.masks = (st.masks ?? [])
+    .filter((m) => m.name !== name)
+    .concat({ name, png, made_by: madeBy, kind: op });
+  let d = loadDoc(st);
+  const prompt: { box?: number[]; inside?: number[][]; outside?: number[][] } =
+    {};
+  if (box) prompt.box = box;
+  if (inside.length) prompt.inside = inside;
+  if (outside.length) prompt.outside = outside;
+  d = addMask(d, {
+    name,
+    picture: st.pictureName,
+    file: png,
+    made_by: madeBy,
+    kind: op,
+    state: "candidate",
+    area_px: stats.area,
+    bounds_px: stats.bounds,
+    prompt,
+    ...(res.run.score !== undefined ? { score: res.run.score } : {}),
+  }).doc;
+  saveDoc(st, d);
+  const reply: Reply = {
+    ok: true,
+    mask: name,
+    made_by: madeBy,
+    state: "candidate",
+    area_px: stats.area,
+    bounds_px: stats.bounds,
+    loops: loops
+      .slice(0, 10)
+      .map(
+        (l) =>
+          `${l.name} ${Math.round(l.loop.area)} px2 at [${Math.round(l.loop.bounds[0])},${Math.round(l.loop.bounds[1])}]`,
+      ),
+  };
+  if (loops.length > 10) reply.more_loops = loops.length - 10;
+  if (res.run.score !== undefined) reply.model_score = res.run.score;
+  if (res.dropped) reply.pieces_dropped = res.dropped;
+  reply.time_ms = {
+    device: res.run.device,
+    load: res.run.loadMs,
+    encode: res.run.encodeMs,
+    run: res.run.runMs,
+  };
+  reply.picture = out;
+  reply.next = `Open the picture. Cyan line on the ${op === "cutout" ? "subject's outline" : "part's outline"} all round? {"op":"shape","name":"${name}","from_mask":"${name}"} turns the border into straight and arc sides. If not: ${op === "cutout" ? 'a box round the subject only, "outside":[[x,y]] on a wrong piece, "points":[[x,y]] on a missed one' : '"points":[[x,y]] inside where it is missing, "outside":[[x,y]] where it spills, or a tighter box'}, same name.`;
+  return reply;
+}
+
+/** Op shape with from_mask: the mask's loop simplified into sides, each snapped within a few px. */
+async function statedFromMask(
+  st: State,
+  call: Record<string, unknown>,
+): Promise<NonNullable<Outline["stated"]>> {
+  const mname = String(call.from_mask);
+  const m = (st.masks ?? []).find((x) => x.name === mname);
+  if (!m)
+    throw new Fail(
+      `no mask "${mname}" on this picture${st.masks?.length ? ` (masks: ${st.masks.map((x) => x.name).join(", ")})` : ""}`,
+      `make it first: {"op":"cutout","name":"${mname}"} or {"op":"part","name":"${mname}","box":[x0,y0,x1,y1]}`,
+    );
+  const mask = await byteMask(m.png, st);
+  const loops = namedLoops(maskLoops(mask));
+  const want = String(call.loop ?? "outer");
+  const L = loops.find((l) => l.name === want);
+  if (!L)
+    throw new Fail(
+      `mask ${mname} has no loop "${want}"`,
+      `one of ${loops.map((l) => l.name).join(", ")}: "loop":"hole1"`,
+    );
+  const d = loadDoc(st);
+  const mpp = refsOf(d).pictures.find((p) => p.name === st.pictureName)?.scale
+    ?.metres_per_px;
+  const tol =
+    call.tolerance !== undefined
+      ? Number(call.tolerance)
+      : mpp
+        ? Math.max(1, Math.min(4, 0.0005 / mpp))
+        : 1.5;
+  if (!(tol >= 0.3 && tol <= 20))
+    throw new Fail("tolerance must be 0.3 to 20 px", '"tolerance":1.5');
+  const sides = simplifyLoop(L.loop.pts, tol);
+  if (sides.length < 2)
+    throw new Fail(
+      `loop ${want} of mask ${mname} is too small to make sides`,
+      "pick a larger loop or make the mask again",
+    );
+  const spec = statedFromBorder(
+    sides,
+    call.search !== undefined ? searchOf(call.search, []) : 3,
+  );
+  if (call.snap !== undefined) setSnap(spec, call.snap);
+  return {
+    spec,
+    fromMask: {
+      mask: mname,
+      loop: want,
+      tolerance: Math.round(tol * 100) / 100,
+      madeBy: m.made_by,
+      others: loops.filter((l) => l !== L).map((l) => l.name),
+    },
+  };
+}
+
+/** The shape reply for an outline from a mask: sides grouped by what they lie on. */
+function maskReply(o: Outline, reply: Reply): Reply {
+  if (!reply.ok) return reply;
+  const fm = (o.stated as NonNullable<Outline["stated"]>)
+    .fromMask as NonNullable<NonNullable<Outline["stated"]>["fromMask"]>;
+  const sides = (reply.sides as Reply[]) ?? [];
+  const on = (k: string) =>
+    sides.filter((s) => s.on === k).map((s) => s.side as number);
+  const edge = on("edge");
+  const mask = on("mask");
+  const moved = sides
+    .filter((s) => s.on === "edge" && Math.abs(Number(s.moved_px)) >= 1.5)
+    .map((s) => `S${s.side} ${s.moved_px}`);
+  const out: Reply = {
+    ok: true,
+    outline: reply.outline,
+    from_mask: `${fm.mask} ${fm.loop} (${fm.madeBy}), simplified within ${fm.tolerance} px`,
+    sides: `${sides.length}: ${edge.length} on a picture edge, ${mask.length} on the mask border (no edge seen)`,
+    on_edge: ranges(edge),
+    on_mask: ranges(mask),
+  };
+  if (moved.length) out.moved_over_1_5px = moved;
+  out.line_to_edge_px = reply.line_to_edge_px;
+  if (fm.others.length) out.other_loops = fm.others.slice(0, 12);
+  out.picture = reply.picture;
+  out.next = `Open the picture. Solid sides lie on a picture edge, dashed ones on the mask border. All on the outline you mean? {"op":"accept"}. A side on the wrong edge: {"op":"adjust","sides":{"N":{"snap":false}}} puts it back on the mask border, or {"edge":2}.${fm.others.some((x) => x.startsWith("hole")) ? ` A hole as its own outline: {"op":"shape","name":"opening","from_mask":"${fm.mask}","loop":"hole1"}.` : ""}`;
+  return out;
+}
+
+/**
+ * "ink": true on a stated rect: the box fitted to the ink inside it (lettering, a label's print):
+ * background is the median grey along the stated box's border, ink differs from it by over
+ * max(24, 3 x the border's spread); the box is the ink's bounds plus "margin" px.
+ */
+async function inkBox(
+  st: State,
+  call: Record<string, unknown>,
+): Promise<{ centre: Pt; size: [number, number]; reply: Reply }> {
+  if (call.shape !== "rect")
+    throw new Fail(
+      '"ink" is for "shape":"rect"',
+      '{"op":"shape","name":"label","shape":"rect","centre":[x,y],"size":[w,h],"ink":true}',
+    );
+  const c = asPt(call.centre ?? call.center, "centre");
+  const sz = call.size as unknown;
+  const size: [number, number] = Array.isArray(sz)
+    ? [Number(sz[0]), Number(sz[1])]
+    : [Number(sz), Number(sz)];
+  if (!(size[0] > 4 && size[1] > 4))
+    throw new Fail(
+      "size must be [w,h] in px, the full width and height",
+      '"size":[120,40]',
+    );
+  const margin = call.margin !== undefined ? Number(call.margin) : 0;
+  if (!(margin >= 0 && margin <= 40))
+    throw new Fail("margin must be 0 to 40 px", '"margin":2');
+  const pic = await picture(st);
+  const x0 = Math.max(0, Math.round(c[0] - size[0] / 2));
+  const y0 = Math.max(0, Math.round(c[1] - size[1] / 2));
+  const x1 = Math.min(pic.width - 1, Math.round(c[0] + size[0] / 2));
+  const y1 = Math.min(pic.height - 1, Math.round(c[1] + size[1] / 2));
+  const grey = (x: number, y: number) => {
+    const i = (y * pic.width + x) * pic.channels;
+    return pic.channels < 3
+      ? pic.data[i]
+      : 0.299 * pic.data[i] + 0.587 * pic.data[i + 1] + 0.114 * pic.data[i + 2];
+  };
+  const ring: number[] = [];
+  for (let x = x0; x <= x1; x++) ring.push(grey(x, y0), grey(x, y1));
+  for (let y = y0; y <= y1; y++) ring.push(grey(x0, y), grey(x1, y));
+  ring.sort((a, b) => a - b);
+  const bg = ring[ring.length >> 1];
+  const dev = ring.map((v) => Math.abs(v - bg)).sort((a, b) => a - b);
+  const thr = Math.max(24, 3 * dev[dev.length >> 1]);
+  // ink rows and columns: at least 2 ink pixels each, so a speck does not stretch the box
+  const cols = new Array(x1 - x0 + 1).fill(0);
+  const rows = new Array(y1 - y0 + 1).fill(0);
+  let n = 0;
+  for (let y = y0 + 1; y < y1; y++)
+    for (let x = x0 + 1; x < x1; x++)
+      if (Math.abs(grey(x, y) - bg) > thr) {
+        cols[x - x0]++;
+        rows[y - y0]++;
+        n++;
+      }
+  const first = (a: number[]) => a.findIndex((v) => v >= 2);
+  const last = (a: number[]) =>
+    a.length - 1 - [...a].reverse().findIndex((v) => v >= 2);
+  if (n < 6 || first(cols) < 0 || first(rows) < 0)
+    throw new Fail(
+      `no ink found inside the box (background grey ${Math.round(bg)}, ink differs by over ${Math.round(thr)})`,
+      'state the box round the print itself, or drop "ink" and use "snap":false',
+    );
+  const bx0 = x0 + first(cols) - margin;
+  const bx1 = x0 + last(cols) + 1 + margin;
+  const by0 = y0 + first(rows) - margin;
+  const by1 = y0 + last(rows) + 1 + margin;
+  return {
+    centre: [(bx0 + bx1) / 2, (by0 + by1) / 2],
+    size: [bx1 - bx0, by1 - by0],
+    reply: {
+      box: [bx0, by0, bx1, by1],
+      margin_px: margin,
+      background_grey: Math.round(bg),
+      ink_px: n,
+      note: "box fitted to the ink inside the stated rect; its sides are kept there (no edge snapping)",
+    },
+  };
+}
+
+// ---------------------------------------------------------------- camera fitted to the silhouette
+
+/** Op camera: the picture's camera from a mesh and an accepted outline or a mask, no point pairs. */
+async function cameraOp(
+  stateFile: string,
+  st: State,
+  call: Record<string, unknown>,
+): Promise<Reply> {
+  const file = resolve(String(call.mesh ?? ""));
+  if (!call.mesh || !existsSync(file))
+    throw new Fail(
+      `mesh not found: ${call.mesh ? file : "(none given)"}`,
+      '"mesh":"<path to .obj, .stl, .glb or the kernel\'s .json>"',
+    );
+  let mesh: { positions: ArrayLike<number>; indices: ArrayLike<number> };
+  try {
+    mesh = readMeshFile(file);
+  } catch (e) {
+    throw new Fail(
+      `mesh ${file}: ${errText(e)}`,
+      "give an .obj, .stl, .glb or .json mesh",
+    );
+  }
+  // the silhouette to fit: a mask by name, or an accepted outline by name
+  let target: ByteMask;
+  let what: string;
+  if (call.mask !== undefined) {
+    const m = (st.masks ?? []).find((x) => x.name === String(call.mask));
+    if (!m)
+      throw new Fail(
+        `no mask "${String(call.mask)}" on this picture`,
+        '{"op":"cutout","name":"subject"} first, or "outline":"<accepted outline name>"',
+      );
+    target = await byteMask(m.png, st);
+    what = `mask ${m.name} (${m.made_by})`;
+  } else if (call.outline !== undefined) {
+    const o = st.outlines.find(
+      (x) => x.accepted && x.name === String(call.outline) && x.closed,
+    );
+    if (!o || !o.segments)
+      throw new Fail(
+        `no accepted closed outline "${String(call.outline)}" on this picture`,
+        '"outline":"<name of an accepted closed outline>" or "mask":"<mask name>"',
+      );
+    const cov = maskFromPolygon(
+      sampleSegments(o.segments, 1),
+      st.width,
+      st.height,
+    );
+    const a = new Uint8Array(cov.a.length);
+    for (let i = 0; i < a.length; i++) a[i] = Math.round(255 * cov.a[i]);
+    target = { width: st.width, height: st.height, a };
+    what = `outline ${o.name}`;
+  } else
+    throw new Fail(
+      "give the silhouette to fit",
+      '{"op":"camera","mesh":"<path>","mask":"subject"} or "outline":"<accepted outline>"',
+    );
+  let fov: [number, number] = [8, 100];
+  if (call.fov !== undefined) {
+    const v = call.fov as number[];
+    if (
+      !Array.isArray(v) ||
+      v.length !== 2 ||
+      !(v[0] >= 1 && v[1] <= 170 && v[0] < v[1])
+    )
+      throw new Fail(
+        "fov must be [min, max] in degrees (vertical), within 1..170",
+        '"fov":[20,70]',
+      );
+    fov = [v[0], v[1]];
+  }
+  let from: { az: number; el: number } | null = null;
+  if (call.from !== undefined) {
+    try {
+      const v = resolveView(call.from as string);
+      if (v.az === undefined || v.el === undefined)
+        throw new Error("no angles");
+      from = { az: v.az, el: v.el };
+    } catch {
+      throw new Fail(
+        `from "${String(call.from)}" is not a view`,
+        '"from":"front_left_low" (front, left, top, front_left, back_right_low ...) or "az:el"',
+      );
+    }
+  }
+  // a model of part of the subject: compare only inside the window (box or polygon)
+  let win: Uint8Array | undefined;
+  let winPoly: Pt[] | undefined;
+  if (call.window !== undefined) {
+    const v = call.window as unknown[];
+    if (
+      Array.isArray(v) &&
+      v.length === 4 &&
+      v.every((x) => typeof x === "number")
+    ) {
+      const b = v as number[];
+      winPoly = [
+        [b[0], b[1]],
+        [b[2], b[1]],
+        [b[2], b[3]],
+        [b[0], b[3]],
+      ];
+    } else if (Array.isArray(v) && v.length >= 3)
+      winPoly = v.map((p, i) => asPt(p, `window[${i}]`));
+    else
+      throw new Fail(
+        "window must be a box [x0,y0,x1,y1] or a polygon [[x,y],...] in picture pixels",
+        '"window":[[x,y],[x,y],[x,y],[x,y]] round the part of the picture the model covers',
+      );
+    const cov = maskFromPolygon(winPoly, st.width, st.height);
+    win = new Uint8Array(cov.a.length);
+    for (let i = 0; i < win.length; i++) win[i] = cov.a[i] >= 0.5 ? 255 : 0;
+    target = { ...target, a: target.a.map((x, i) => (win![i] ? x : 0)) };
+  }
+  const fit = fitCameraToMask(mesh, win ? { ...target, window: win } : target, {
+    fov,
+    from,
+    finest: call.finest !== undefined ? Number(call.finest) : undefined,
+  });
+  const cam = lookCamera(fit.params, mesh, st.width, st.height);
+  const p = fit.params;
+  // overlay: the mask border and the fitted silhouette's border over the picture
+  const sil = silhouette(
+    mesh,
+    meshCentre(mesh).centre,
+    p,
+    st.width,
+    st.height,
+    1,
+    st.width,
+    st.height,
+  );
+  const silMask: ByteMask = {
+    width: st.width,
+    height: st.height,
+    a: sil.map((v, i) => (v && (!win || win[i]) ? 255 : 0)),
+  };
+  const out = outPath(stateFile, st, "camera");
+  await drawCameraOverlay(st, target, silMask, fit.gaps, out, winPoly);
+  let sheet: string | undefined;
+  if (call.sheet === true) {
+    sheet = out.replace(/\.png$/, "-look.png");
+    const view = { camera: cam, name: "fitted" };
+    const s = await lookSheet(readMeshFile(file), {
+      views: [view],
+      reference: { file: st.picture, view },
+      tile: Math.max(700, Math.min(1000, st.height)),
+    });
+    writeFileSync(sheet, s.png);
+  }
+  const r1d = (v: number) => Math.round(v * 10) / 10;
+  let d = loadDoc(st);
+  d = setCamera(d, st.pictureName, {
+    ...cam,
+    fitted_to: what,
+    overlap: Math.round(fit.iou * 1000) / 1000,
+    border_mean_px: r1d(fit.meanPx),
+  } as unknown as JsonObject).doc;
+  saveDoc(st, d);
+  const reply: Reply = {
+    ok: true,
+    camera: cam,
+    angles_deg: {
+      az: r1d(p.az),
+      el: r1d(p.el),
+      roll: r1d(p.roll),
+      fov: r1d(p.fov),
+    },
+    distance_m: Math.round(p.distance * 1000) / 1000,
+    shift_px: [r1d(p.sx), r1d(p.sy)],
+    fitted_to: what,
+    overlap: Math.round(fit.iou * 1000) / 1000,
+    border_px: { mean: r1d(fit.meanPx), worst: r1d(fit.worstPx) },
+    gaps: fit.gaps.map(
+      (g) => `${g.px} px at [${g.at[0]},${g.at[1]}]: ${g.kind}`,
+    ),
+  };
+  if (fit.second)
+    reply.second_best = {
+      az: r1d(fit.second.params.az),
+      el: r1d(fit.second.params.el),
+      overlap: Math.round(fit.second.iou * 1000) / 1000,
+      border_mean_px: r1d(fit.second.meanPx),
+      apart_deg: r1d(fit.second.apartDeg),
+    };
+  reply.sure =
+    !fit.second || fit.second.meanPx > Math.max(2, 2 * fit.meanPx)
+      ? "one direction fits clearly best"
+      : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; tell them apart by a part only one side has, or give "from"`;
+  reply.time_ms = fit.ms;
+  reply.picture = out;
+  if (sheet) reply.sheet = sheet;
+  reply.next = `Open the picture: cyan is the ${call.mask !== undefined ? "mask" : "outline"}, orange the model's silhouette from the fitted camera, red rings the largest gaps. Overlap near 1 and gaps under a few px: the camera holds. Large gaps in one place with the rest on the line: the model's form is off there, not the camera. Use the camera: look views [{"camera": <camera>}] with "reference":{"file":"<picture>","view":{"camera": <camera>}}.`;
+  return reply;
+}
+
+async function drawCameraOverlay(
+  st: State,
+  target: ByteMask,
+  sil: ByteMask,
+  gaps: { at: [number, number]; px: number }[],
+  out: string,
+  window?: Pt[],
+): Promise<void> {
+  const zoom = Math.min(1, 1400 / Math.max(st.width, st.height));
+  const margin = { left: 0, top: 28 };
+  const X = (x: number) => (x * zoom + margin.left).toFixed(1);
+  const Y = (y: number) => (y * zoom + margin.top).toFixed(1);
+  const path = (pts: Pt[]) =>
+    `M${pts.map((q) => `${X(q[0])},${Y(q[1])}`).join("L")}Z`;
+  const parts: string[] = [];
+  for (const [m, col] of [
+    [target, "#36e0ff"],
+    [sil, "#ff8c1a"],
+  ] as const)
+    for (const l of maskLoops(m))
+      parts.push(
+        `<path d="${path(l.pts)}" fill="none" stroke="${col}" stroke-width="1.6"/>`,
+      );
+  if (window)
+    parts.push(
+      `<path d="${path(window)}" fill="none" stroke="#ffd84a" stroke-width="1.5" stroke-dasharray="8 5"/>`,
+    );
+  gaps.forEach((g, i) =>
+    parts.push(
+      `<circle cx="${X(g.at[0])}" cy="${Y(g.at[1])}" r="14" fill="none" stroke="#ff2a2a" stroke-width="2.5"/>`,
+      `<text x="${X(g.at[0] + 18 / zoom)}" y="${Y(g.at[1])}" font-family="sans-serif" font-size="14" fill="#ff2a2a" stroke="#000" stroke-width="3" paint-order="stroke">${i + 1}: ${g.px} px</text>`,
+    ),
+  );
+  parts.push(
+    `<text x="6" y="19" font-family="sans-serif" font-size="15" fill="#eee">camera fit: cyan silhouette to fit, orange model from the fitted camera, red the largest gaps</text>`,
+  );
+  const W = Math.round(st.width * zoom);
+  const H = Math.round(st.height * zoom) + margin.top;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${parts.join("")}</svg>`;
+  await renderCrop(
+    st.picture,
+    { x: 0, y: 0, w: st.width, h: st.height },
+    zoom,
+    margin,
+    svg,
+    out,
+    true,
+  );
 }
 
 async function runOp(
@@ -1324,6 +2044,7 @@ async function runOp(
     }
     case "shape": {
       const name = String(call.name ?? `part${st.outlines.length + 1}`);
+      let ink: Awaited<ReturnType<typeof inkBox>> | null = null;
       let info: NonNullable<Outline["stated"]>;
       if (call.offset_of !== undefined) {
         const refName = String(call.offset_of);
@@ -1361,6 +2082,16 @@ async function runOp(
           pref: prefOf(call.side, "nearest"),
           refit: call.refit === true,
         };
+      } else if (call.from_mask !== undefined)
+        info = await statedFromMask(st, call);
+      else if (call.ink === true) {
+        ink = await inkBox(st, call);
+        info = {
+          spec: statedFromCall(
+            { ...call, centre: ink.centre, size: ink.size, snap: false },
+            st,
+          ),
+        };
       } else info = { spec: statedFromCall(call, st) };
       const o: Outline = {
         name,
@@ -1379,16 +2110,20 @@ async function runOp(
       st.outlines = st.outlines.filter((x) => x.accepted || x.name !== name);
       st.outlines.push(o);
       st.current = st.outlines.length - 1;
-      return {
+      const reply = await fitAndShow(
+        stateFile,
         st,
-        reply: await fitAndShow(
-          stateFile,
-          st,
-          o,
-          call.zoom === undefined ? undefined : Number(call.zoom),
-        ),
-      };
+        o,
+        call.zoom === undefined ? undefined : Number(call.zoom),
+      );
+      if (ink) reply.ink = ink.reply;
+      return { st, reply: info.fromMask ? maskReply(o, reply) : reply };
     }
+    case "cutout":
+    case "part":
+      return { st, reply: await proposeMask(stateFile, st, op, call) };
+    case "camera":
+      return { st, reply: await cameraOp(stateFile, st, call) };
     case "adjust": {
       const o = cur(st);
       if (!o.stated)
@@ -1397,14 +2132,15 @@ async function runOp(
           'use move / choose for a followed outline, or state it: {"op":"shape",...}',
         );
       adjustStated(o, call);
+      const reply = await fitAndShow(
+        stateFile,
+        st,
+        o,
+        call.zoom === undefined ? undefined : Number(call.zoom),
+      );
       return {
         st,
-        reply: await fitAndShow(
-          stateFile,
-          st,
-          o,
-          call.zoom === undefined ? undefined : Number(call.zoom),
-        ),
+        reply: o.stated?.fromMask ? maskReply(o, reply) : reply,
       };
     }
     case "contours":
@@ -1558,7 +2294,7 @@ async function runOp(
         st.picture,
         rect,
         z,
-        o.points,
+        o.points.length > 40 ? [] : o.points,
         o.segments,
         o.closed,
         out,
@@ -1605,6 +2341,9 @@ async function runOp(
         closed: o.closed,
         made_by: o.madeBy,
         shape: o.shape?.shape,
+        source: o.stated?.fromMask
+          ? `mask ${o.stated.fromMask.mask} ${o.stated.fromMask.loop} (${o.stated.fromMask.madeBy})`
+          : undefined,
         simplify_px: sizePx,
         segments: simp.segs,
       });
@@ -1717,7 +2456,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
@@ -1759,6 +2498,54 @@ export function outlinesOf(
 
 export { COLOURS };
 
+/**
+ * Corner rounds for a reply: radius per corner point; one larger than half the outline's smaller
+ * extent is no measurement (a nearly straight corner) and is set apart as doubtful.
+ */
+export function roundsReply(radii: number[], extent: number): Reply {
+  const limit = 0.5 * extent;
+  const all = radii
+    .map((r, i) => [`P${i}`, r1(r)] as const)
+    .filter(([, r]) => r > 0);
+  const ok = all.filter(([, r]) => r <= limit);
+  const big = all.filter(([, r]) => r > limit);
+  const out: Reply = {};
+  if (ok.length) out.rounds_px = Object.fromEntries(ok);
+  if (big.length) out.rounds_doubtful_px = Object.fromEntries(big);
+  out.rounds_note = `rounds_px: the fitted corner radius in px at each corner point${big.length ? `; rounds_doubtful_px are larger than half the outline (${r1(limit)} px): a nearly straight corner, set it sharp with "corners":{"N":0} if it should be` : ""}`;
+  return out;
+}
+
+/** Reads the call text. A Windows path with backslashes makes bad JSON escapes: say how to write it. */
+export function parseCall(raw: string): {
+  call?: Record<string, unknown>;
+  reply?: Reply;
+} {
+  try {
+    const call = JSON.parse(raw) as unknown;
+    if (call && typeof call === "object" && !Array.isArray(call))
+      return { call: call as Record<string, unknown> };
+    return {
+      reply: {
+        ok: false,
+        error: "the call is not one JSON object",
+        next: `pass one JSON object, for example '{"op":"help"}'`,
+      },
+    };
+  } catch (e) {
+    const slash = raw.includes("\\");
+    return {
+      reply: {
+        ok: false,
+        error: `the call is not JSON: ${(e as Error).message}`,
+        next: slash
+          ? "the call has backslashes (Windows paths?): write paths with forward slashes or pass the call as @file"
+          : `pass one JSON object, for example '{"op":"help"}', or pass the call as @file`,
+      },
+    };
+  }
+}
+
 const isMain =
   !!process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -1770,19 +2557,17 @@ if (isMain) {
     console.log(HELP);
   } else {
     if (raw.startsWith("@")) raw = readFileSync(raw.slice(1), "utf8");
+    const parsed = parseCall(raw);
     let reply: Reply;
-    try {
-      reply = await run(
-        resolve(stateFile),
-        JSON.parse(raw) as Record<string, unknown>,
-      );
-    } catch (e) {
-      reply = {
-        ok: false,
-        error: `the call is not JSON: ${(e as Error).message}`,
-        next: `pass one JSON object, for example '{"op":"help"}'`,
-      };
+    if (parsed.reply || !parsed.call) reply = parsed.reply ?? { ok: false };
+    else {
+      try {
+        reply = await run(resolve(stateFile), parsed.call);
+      } catch (e) {
+        reply = { ok: false, error: (e as Error).message };
+      }
     }
+    await closePictureModels();
     reply.ms = Math.round(performance.now() - t0);
     console.log(JSON.stringify(reply));
   }
