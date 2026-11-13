@@ -315,6 +315,8 @@ function buildStep(bp, name) {
   // X1: a path drawn with the same id in the top and side views is a mass (the ship route): build_hull, not build_layers
   const ids = (v) => new Set(((bp.views ?? {})[v]?.paths ?? []).map((p) => p && p.id).filter(Boolean));
   const top = ids('top'), hull = [...ids('side')].filter((id) => top.has(id));
+  // X2: a form-only blueprint (masses, no drawn paths) is built by its form part, not by build_layers
+  if (bp.form && Array.isArray(bp.form.masses) && bp.form.masses.length && !Object.values(bp.views ?? {}).some((v) => (Array.isArray(v) ? v : v?.paths ?? []).length)) return `preview {name:"${name}", renderer:"three"} (the form part builds the masses; form {name, edit} changes them)`;
   if (hull.length) return `create {name:"${name}", style:"smooth", overwrite:true, parts:[{type:"build_hull", id:"${hull[0]}", path:${hull.length > 1 ? JSON.stringify(hull.slice(0, 6)) : `"${hull[0]}"`}, layers:true}]} builds the mass${hull.length > 1 ? 'es' : ''} drawn in the top and side views (${hull.slice(0, 6).join(', ')}) and lays the other paths on the skin; then compare {name:"${name}"}. Plate-only parts: build_layers {name:"${name}", view:"side"}`;
   return `build_layers {name:"${name}", view:"side"} builds plates (a build_hull part builds volumes from the top + side paths); linework {name} adds the line paths`;
 }
