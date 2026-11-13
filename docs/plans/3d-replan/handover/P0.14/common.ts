@@ -70,6 +70,29 @@ function profile(k: number): (s: number) => number {
     );
   };
 }
+/** Round E: monotone cubic through any (xs, ys); same method as `profile`, which is left as it was. */
+export function monotone(xs: number[], ys: number[]): (x: number) => number {
+  const n = xs.length;
+  if (n < 3) return (x) => ys[0] + ((ys[n - 1] - ys[0]) * (x - xs[0])) / (xs[n - 1] - xs[0] || 1);
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+  const m: number[] = [d[0]];
+  for (let i = 1; i < n - 1; i++) m.push(d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2);
+  m.push(d[n - 2]);
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) { m[i] = m[i + 1] = 0; continue; }
+    const a = m[i] / d[i], b = m[i + 1] / d[i], h = a * a + b * b;
+    if (h > 9) { const t = 3 / Math.sqrt(h); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
+  }
+  return (x: number) => {
+    x = Math.max(xs[0], Math.min(xs[n - 1], x));
+    let i = 0;
+    while (i < n - 2 && x > xs[i + 1]) i++;
+    const h = xs[i + 1] - xs[i], t = (x - xs[i]) / h, t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1];
+  };
+}
+
 let topY = profile(1);
 let botY = profile(2);
 // The tip is blunt: half width grows like a rounded nose for the first metre.
