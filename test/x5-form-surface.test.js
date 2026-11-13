@@ -174,3 +174,62 @@ test('item 3c/3d: facet_tone goes to 0.6 (default unchanged); bump eases crossin
   assert.ok(!m.self_intersections, JSON.stringify(m.self_intersections));
   assert.ok(m.faceted.bump_eased > 0, JSON.stringify(m.faceted));
 });
+
+// ---- item 5: camera from image cues ---------------------------------------------------------------------------------
+import { camOf } from '../src/model/formcam.js';
+import { fitCues } from '../src/model/formcues.js';
+const TRUE_CAM = { pos: [7.5, 4.2, 9.0], look: [0.3, 0.6, -0.4], fov: 38, size: [1200, 800] };
+function cues(cam0 = TRUE_CAM) {
+  const c = camOf(cam0), pr = (X) => c.project(X).slice(0, 2).map((v) => Math.round(v * 100) / 100);
+  const rect = [[-3, 0, -4], [3, 0, -4], [3, 0, 4], [-3, 0, 4]];   // a floor pad centred on the symmetry plane
+  const up = [[[-2, 0, 2], [-2, 2.5, 2]], [[2.5, 0, -3], [2.5, 2.5, -3]], [[-2.8, 0, -3.5], [-2.8, 1.5, -3.5]]];
+  const pairs = [[1.6, 1.2, 1.5], [2.4, 0.8, -2], [0.9, 2.1, -0.5]];
+  return {
+    from: { ground: rect.map(pr), vertical: up.map(([a, b]) => [pr(a), pr(b)]), symmetry: pairs.map((p, i) => ({ l: pr([-p[0], p[1], p[2]]), r: pr(p), id: `m${i}` })), length: { a: pr(rect[0]), b: pr(rect[1]), metres: 6 } },
+    pairs,
+  };
+}
+test('item 5: a camera from a floor rectangle, upright edges, mirror pairs and one length (no known 3D points): pose, fov and lifted points', () => {
+  const { from, pairs } = cues();
+  const r = fitCues(from, 1200, 800);
+  assert.ok(Math.abs(r.camera.fov - 38) < 0.5, `fov ${r.camera.fov}`);
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(Math.abs(r.camera.pos[k]) - Math.abs(TRUE_CAM.pos[k])) < 0.1, `pos ${r.camera.pos} vs ${TRUE_CAM.pos}`);
+  pairs.forEach((p, i) => { const q = r.points[`m${i}`]; assert.ok(Math.hypot(q[0] - p[0], q[1] - p[1], Math.abs(q[2]) - Math.abs(p[2])) < 0.08, `pair m${i}: ${q} vs ${p}`); });
+  assert.ok(r.rms_px < 1, `rms ${r.rms_px}`);
+  assert.ok(r.residuals_px.ground.length === 4 && r.residuals_px.symmetry.length === 3 && r.residuals_px.vertical.length === 3);
+  assert.equal(r.confidence, 'high');
+});
+test('item 5: plausibility: a near-orthographic far camera from pairs is lowered and says why; cues without a length say the scale is a guess', () => {
+  const { from } = cues();
+  const r = fitCues({ ...from, length: undefined }, 1200, 800);
+  assert.ok(r.assumed.some((x) => /no length/.test(x)));
+  assert.notEqual(r.confidence, 'high');
+  const e = new Engine({ home: tmp() });
+  // pairs to guessed points that only a long lens far away explains
+  const c = camOf({ pos: [0, 12, 160], look: [0, 0, 0], fov: 5, size: [800, 600] });
+  const W = [[-2, 0, -3], [2, 0, -3], [2, 0, 3], [-2, 0, 3], [0, 2, 0], [-1, 1, 1], [1.5, 0.5, -1]];
+  const pairsF = W.map((w) => ({ world: w, image: c.project(w).slice(0, 2) }));
+  const rr = e.run('model_form', { name: 'cf', form: { cameras: { ref: { size: [800, 600], fit: { pairs: pairsF } } } } });
+  assert.match(rr.cameras.ref.note ?? '', /fov .* under 10/, JSON.stringify(rr.cameras.ref));
+  assert.match(rr.cameras.ref.confidence, /^(low|medium)/);
+});
+test('item 5: form cameras take fit:{from} and the lifted pairs are points the form can use', () => {
+  const e = new Engine({ home: tmp() });
+  const { from } = cues();
+  const r = e.run('model_form', { name: 'cue', form: { cameras: { ref: { size: [1200, 800], fit: { from } } }, masses: [{ id: 'blk', faces: [['m0', 'm1', 'm2']], thickness: 0.05 }] } });
+  assert.ok(Math.abs(r.cameras.ref.fov - 38) < 0.5, JSON.stringify(r.cameras.ref));
+  assert.ok(r.cameras.ref.points && r.cameras.ref.points.m0, JSON.stringify(r.cameras.ref));
+  assert.ok(r.cameras.ref.residuals_px.symmetry.length === 3);
+});
+import { photoCompare } from '../src/preview3/photocompare.js';
+test('item 5: the silhouette best-shift search says when its answer sits at the search limit', () => {
+  const W = 200, H = 120, mk = () => ({ width: W, height: H, data: new Uint8ClampedArray(W * H * 4) });
+  const ref = mk(), img = mk();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const obj = x >= 60 && x < 140 && y >= 30 && y < 90, v = obj ? 40 : 190; ref.data.set([v, v, v, 255], (y * W + x) * 4); img.data.set([40, 40, 40, 255], (y * W + x) * 4); }
+  const far = new Uint8Array(W * H); for (let y = 30; y < 90; y++) for (let x = 90; x < 170; x++) far[y * W + x] = 1;   // 30 px right of the object
+  const r = photoCompare(ref, img, far);
+  assert.equal(r.placement.at_search_limit, true, JSON.stringify(r.placement));
+  assert.match(r.placement.note, /edge of the search/);
+  const near = new Uint8Array(W * H); for (let y = 30; y < 90; y++) for (let x = 64; x < 144; x++) near[y * W + x] = 1;
+  assert.ok(!photoCompare(ref, img, near).placement.at_search_limit);
+});

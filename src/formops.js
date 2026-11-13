@@ -10,6 +10,7 @@ import { modelDefs } from './modelstore.js';
 import { buildForm, massPolys, formMesh, r4, newell, massIdOf, WEAR_AUDIT } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
+import { fitCues } from './model/formcues.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
 import { decimateMesh } from './simplify.js';
@@ -57,6 +58,11 @@ function solveCameras(engine, form, P) {
         return { image: p.image.map(Number), world: w.map(Number) };
       });
       fit = fitPairs(pairs, size[0], size[1], c0.pos && c0.look ? c0 : null, { fov: c0.fit.fov, fix_offset: c0.fit.fix_offset, cropped: c0.fit.cropped, ground: c0.fit.ground, strict: c0.fit.strict !== false });
+      spec = { ...spec, ...fit.camera, image: c0.image };
+    } else if (c0.fit && c0.fit.from) {
+      // X5: no known points: vanishing points, the floor, mirror pairs and one length
+      fit = fitCues(c0.fit.from, size[0], size[1], { fov: c0.fit.fov });
+      fit.errors_px = fit.residuals_px; fit.offset_mode = 'centred (cue fit)';
       spec = { ...spec, ...fit.camera, image: c0.image };
     }
     out[name] = { cam: camOf(spec), spec, fit };
@@ -596,6 +602,7 @@ export function formOpsFor(api) {
       const P0 = new Map(Object.entries(form.points || {}));
       const cams = solveCameras(this, form, P0);
       const picks = solvePicks(this, form, cams);
+      for (const c of Object.values(cams)) if (c.fit && c.fit.points) for (const [k, v] of Object.entries(c.fit.points)) if (!P0.has(k)) picks.solved.set(k, v);   // X5: cue-lifted mirror pairs are points
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
@@ -629,7 +636,7 @@ export function formOpsFor(api) {
         ...(built.point_warnings ? { point_warnings: built.point_warnings.slice(0, 6) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
         ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
-        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
+        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), ...(c.fit.points ? { points: c.fit.points } : {}), ...(c.fit.assumed ? { assumed: c.fit.assumed } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
       // overlay over a camera's image
