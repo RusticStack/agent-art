@@ -258,6 +258,7 @@ export const LENGTHS = {
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
   body: { chamfer: 'n', fillet: 'n' }, // Y1 joined body (src/model/joinbody.js)
+  limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections' }, // Y1 (src/model/limb.js)
   cloth: { size: 'v', points: 'vv', facet: 'n', fold: 'n', t: 'n', mark_cell: 'n', mark_lift: 'n', lines: 'clothlines', curl: { h: 'n', w: 'n' }, tone: { from: 'v', to: 'v' }, marks: 'marks' }, // X4 faceted ground sheet (src/model/cloth.js)
   bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
   bp_loft: { rings: 'vv', fit: 'bpfits', points: 'vv', length: 'n' }, // HS1: lofted cross-sections (rings: [u, x0, y0, ..] all lengths)
@@ -401,6 +402,7 @@ export const NOT_LENGTH = {
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
   body: ['of', 'angle', 'materials', 'wear', 'keep_edges'], // Y1: part ids, degrees, "keep", a flag
+  limb: ['plane', 'closed', 'shape', 'blend', 'angle', 'section_at.t', 'section_at.shape', 'paths.closed', 'paths.shape', 'paths.section_at.t', 'paths.section_at.shape'], // Y1: t = a share of the length
   cloth: ['plane', 'seed', 'flip_text', 'read_from', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
@@ -691,6 +693,8 @@ function conv(v, kind, k) {
   if (kind === 'sculptshapes') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, SCULPT_SHAPE, k) : x)) : v;
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
   if (kind === 'marks') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, MARK_FIELDS, k) : x)) : v; // X4 markings (src/model/marks.js)
+  if (kind === 'limbpaths') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { pts: 'vv', w: 'n', h: 'n', chamfer: 'n', section_at: 'limbsections' }, k) : conv(x, 'vv', k))) : v; // Y1: a path is [[u,v],..] or {pts, w?, h?, ..}
+  if (kind === 'limbsections') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { w: 'n', h: 'n', chamfer: 'n' }, k) : x)) : v; // Y1
   if (kind === 'clothlines') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { from: 'v', to: 'v', h: 'n', w: 'n' }, k) : x)) : v;
   if (kind === 'bpquads') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { size: 'nv', at: 'v', relief: { h: 'nv' } }, k) : x)) : v; // W3d: bp_decal atlas quads
   if (kind === 'bpfits') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv' }, k) : x)) : v; // W3d: bp_shape fit

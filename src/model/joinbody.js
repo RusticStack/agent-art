@@ -361,7 +361,7 @@ export function joinSolid(meshes, o = {}) {
   const tin = meshes.reduce((s, m) => s + m.triangles, 0);
   const notes = [];
   let mesh = unionAll(meshes).mesh;
-  const bad = (m) => { const r = manifoldReport(m); return r.open + r.nonManifold; };
+  const bad = (m) => { const r = manifoldReport(m); return r.open + r.nonManifold + r.nonManifoldVertices + r.flipped; };
   const flat = (m, marks) => {
     const A = flatFaces(m, { one: !!o.one });
     const r = rebuild(A, { one: o.one ?? null, marks });

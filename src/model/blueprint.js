@@ -92,6 +92,16 @@ export function normPath(p, view, i, free = null, defs = {}) {
     rs = rodStack(p, where);
     if (p.pts === undefined) p = { ...p, pts: rodOutline(rs) };
   }
+  // Y1: a limb draws centrelines; its outline (for the sheet and the reviews) is their box, its depth the widest section
+  if (p.limb !== undefined) {
+    const L = p.limb, raw = L && typeof L === 'object' ? L.paths ?? (L.path ? [L.path] : null) : null;
+    const ptsOf = (P) => (Array.isArray(P) ? P : P && typeof P === 'object' ? P.pts : null);
+    if (op !== 'add' || !Array.isArray(raw) || !raw.length || raw.some((P) => !Array.isArray(ptsOf(P)) || ptsOf(P).length < 2 || ptsOf(P).some((q) => !Array.isArray(q) || !fin(q[0]) || !fin(q[1])))) throw new Error(`${where}: limb is for add paths: limb:{path:[[u,v],..] | paths:[[..],..], w, h, chamfer?, section_at?:[{t:0..1, w?, h?, chamfer?}], closed?, blend?:"facet"|"sharp", r?, corner?} (centrelines; one solid)`);
+    const all = (k) => [L[k], ...(L.section_at ?? []).map((s) => s && s[k]), ...raw.flatMap((P) => (Array.isArray(P) ? [] : [P[k], ...(P.section_at ?? []).map((s) => s && s[k])]))].filter(fin);
+    const wMax = Math.max(0.001, ...all('w'), all('w').length ? 0 : 0.03), hMax = Math.max(0.001, ...all('h'), all('h').length ? 0 : 0.03);
+    if (p.pts === undefined) { const Q = raw.flatMap(ptsOf), us = Q.map((q) => q[0]), vs = Q.map((q) => q[1]), e = hMax / 2; p = { ...p, pts: [[Math.min(...us) - e, Math.min(...vs) - e], [Math.max(...us) + e, Math.min(...vs) - e], [Math.max(...us) + e, Math.max(...vs) + e], [Math.min(...us) - e, Math.max(...vs) + e]] }; }
+    if (p.depth === undefined && p.x === undefined && p.side === undefined && p.on === undefined) p = { ...p, depth: wMax };
+  }
   const lat = lateralDepth(p, view, where);
   if (lat) {
     const { side: _s, x: _x, x_at: _xa, x_w: _xw, ...rest } = p;
@@ -149,7 +159,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
   if (p.join !== undefined && p.join !== null && (typeof p.join !== 'string' || !ID_RE.test(p.join) || op !== 'add')) throw new Error(`${where}: join names the body this add path becomes part of (snake_case, e.g. join:"stock"; bodies:[{id:"stock", chamfer:0.004}] sets its edges)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.join ? { join: p.join } : {}), ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), ...(p.edge_highlight !== undefined && p.edge_highlight !== null && p.edge_highlight !== false ? { edge_highlight: normEdgeHighlight(p.edge_highlight) && p.edge_highlight } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.join ? { join: p.join } : {}), ...(p.limb ? { limb: p.limb } : {}), ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), ...(p.edge_highlight !== undefined && p.edge_highlight !== null && p.edge_highlight !== false ? { edge_highlight: normEdgeHighlight(p.edge_highlight) && p.edge_highlight } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /**
  * X4: a rod's from / to / via may name a blueprint anchor: anchors:{<name>:[u,v] | [u,v,d] | {<view>:[u,v(,d)]}} (the point
@@ -477,6 +487,10 @@ function slab(p, view, mats, pts, holes, depth, bevel = p.bevel) {
 /** Parts of a wrap, frame, rod or stack path, or null for any other path. */
 function hsParts(p, view, mats, P) {
   if (p.cloth) return [clothPath(p, view, mats)];
+  if (p.limb) { // Y1: centrelines with a changing section -> one solid, centred on the path's depth span
+    const M = MAP[view], L = p.limb, mp = (P) => (Array.isArray(P) ? P.map(M.pt) : { ...P, pts: P.pts.map(M.pt) });
+    return [{ type: 'limb', plane: M.plane, ...L, ...(L.path ? { path: L.path.map(M.pt) } : {}), ...(L.paths ? { paths: L.paths.map(mp) } : {}), at: M.at((p.depth[0] + p.depth[1]) / 2), tag: p.id, ...materialFields(p.material, mats), ...(p.mirror ? { mirror: MIRROR[view] } : {}) }];
+  }
   if (p.wrap) {
     const core = P.find((q) => q.id === p.wrap.over && q.op === 'add' && q !== p), W = p.wrap;
     const mk = (a, b, pts, cham) => {

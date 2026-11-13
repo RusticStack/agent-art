@@ -162,3 +162,49 @@ test('joined bodies are deterministic', () => {
   const run = () => { const r = joinSolid(meshes(BAR, LEG, BLOCK), { chamfer: 0.004 * U, fillet: 0.008 * U }); return JSON.stringify([...r.mesh.groups.values()].map((g) => [g.pos, g.idx])); };
   assert.equal(run(), run());
 });
+
+// ---------- item 2: a limb (centrelines with a section that changes along them) ----------
+const limbOf = (p) => built([{ type: 'limb', color: '#808890', ...p }]);
+const LOOP = [[0, 0.16], [0.30, 0.16], [0.30, 0.02], [0.10, 0], [0, 0.16]];
+
+test('limb: an open bend is one mitred solid whose volume is section x length', () => {
+  const b = limbOf({ path: [[0, 0], [0.2, 0], [0.2, 0.1]], w: 0.03, h: 0.02, blend: 'sharp' });
+  solid(solidReport(b.mesh), 'L');
+  assert.ok(near(volume(b.mesh), 0.03 * 0.02 * 0.3, 1e-9), `volume ${volume(b.mesh)}`);
+  const bb = b.mesh.bounds();
+  assert.ok(near((bb.max[0] - bb.min[0]) / U, 0.03, 1e-9), 'w is the width across the drawing');
+  // blend "facet" (the default) fills the inner corner with one facet
+  const f = limbOf({ path: [[0, 0], [0.2, 0], [0.2, 0.1]], w: 0.03, h: 0.02, r: 0.01 });
+  assert.ok(volume(f.mesh) > volume(b.mesh) && f.mesh.faces.some(({ f: x }) => x.fillet));
+  solid(solidReport(f.mesh), 'L facet');
+});
+
+test('limb: a closed loop with section_at thickens along its length; branches (Y, T, a stub with its own section) are one mass', () => {
+  const thin = limbOf({ path: LOOP, w: 0.022, h: 0.018, chamfer: 0.004, blend: 'sharp' });
+  const sec = [{ t: 0, h: 0.04, w: 0.04 }, { t: 0.3, h: 0.018, w: 0.022 }, { t: 0.44, h: 0.03, w: 0.05 }, { t: 0.62, h: 0.03, w: 0.05 }, { t: 0.8, h: 0.016, w: 0.02 }, { t: 1, h: 0.04, w: 0.04 }];
+  const thick = limbOf({ path: LOOP, w: 0.022, h: 0.018, chamfer: 0.004, section_at: sec, r: 0.012, corner: 0.004 });
+  solid(solidReport(thin.mesh), 'loop'); solid(solidReport(thick.mesh), 'loop with sections');
+  assert.ok(volume(thick.mesh) > volume(thin.mesh) * 1.3, 'the sections add mass');
+  const bb = thick.mesh.bounds();
+  assert.ok(near((bb.max[0] - bb.min[0]) / U, 0.05, 1e-6), 'the widest section sets the width');
+  assert.match(thick.parts[0].notes[0], /limb: one solid, \d+ triangles, closed true, self-intersections 0/);
+  for (const paths of [[[[0, 0], [0.2, 0]], [[0.2, 0], [0.3, 0.08]], [[0.2, 0], [0.3, -0.08]]], [[[0, 0], [0.3, 0]], [[0.15, 0], [0.15, -0.1]]], [LOOP, { pts: [[0.30, 0.09], [0.37, 0.09]], w: 0.03, h: 0.05 }]]) solid(solidReport(limbOf({ paths, w: 0.03, h: 0.02, corner: 0.003 }).mesh), 'branch');
+  assert.throws(() => limbOf({ path: [[0, 0]], w: 0.03, h: 0.02 }), /path must be a centreline/);
+  assert.throws(() => limbOf({ path: LOOP, w: 0.03, h: 0.02, section_at: [{ t: 2 }] }), /section_at\[0\] needs t 0..1/);
+  assert.throws(() => limbOf({ path: LOOP, w: 0.03, h: 0.02, blend: 'soft' }), /blend must be "facet"/);
+});
+
+test('blueprint limb path: built from a side drawing plus widths, and it joins a body', () => {
+  const bp = { units: 'm', bodies: [{ id: 'rear', chamfer: 0.003, fillet: 0.006 }], views: { side: { paths: [
+    { id: 'frame', join: 'rear', limb: { path: LOOP, w: 0.03, h: 0.02, chamfer: 0.004, section_at: [{ t: 0.44, h: 0.03, w: 0.05 }, { t: 0.62, h: 0.03, w: 0.05 }] } },
+    { id: 'mount', pts: rect(0.305, 0.04, 0.335, 0.15), depth: 0.04, join: 'rear' },
+  ] } } };
+  const N = normBlueprint(bp), L = layerParts(N, 'side');
+  assert.equal(L.parts[0].type, 'limb');
+  assert.equal(L.parts[0].plane, 'zy');
+  assert.deepEqual(N.views.side[0].depth, [-0.025, 0.025]);
+  E.run('model_blueprint', { name: 'y1frame', blueprint: bp, sheet: false });
+  const r = E.run('model_build_layers', { name: 'y1frame' });
+  assert.equal(r.bodies[0].closed, true); assert.equal(r.bodies[0].self_intersections, 0); assert.equal(r.bodies[0].parts, 2);
+  assert.throws(() => normBlueprint({ units: 'm', views: { side: { paths: [{ id: 'f', limb: { w: 1 } }] } } }), /limb is for add paths: limb:\{path/);
+});
