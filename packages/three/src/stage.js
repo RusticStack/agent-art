@@ -11,7 +11,7 @@
 // A set is built from plain data (stagepresets.js): every texture is generated here (DataTexture, no canvas, no
 // network), deterministic, sized in metres. The floor's panel texture tiles; markings sit on a second plane above it.
 import {
-  Box3, BoxGeometry, BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, Group, LatheGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh,
+  AdditiveBlending, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide, Group, LatheGeometry, LinearFilter, LinearMipmapLinearFilter, Mesh,
   MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, RepeatWrapping, RGBAFormat, SphereGeometry, SpotLight, SRGBColorSpace, Triangle, Vector2, Vector3,
 } from 'three';
 import { resolveSet, resolveLights, defaultMarkings, dirOf, SET_KINDS, LOOK_STAGES, resolvePresentation } from './stagepresets.js';
@@ -49,6 +49,17 @@ function panelTexture(p, N = 256) {
     else if (edge < sw + 2) c = c.map((v) => v * (1 - 0.1 * sk));
     const bx = Math.min(lx, half - 1 - lx), by = Math.min(ly, half - 1 - ly);
     if (Math.hypot(bx - N * 0.03, by - N * 0.03) < N * 0.008) c = c.map((v) => v * 0.7);
+    // X11: an inset panel (a dark groove ring with a lit lip, the inside a little darker) and bolts along each side
+    const ins = p.insets ?? 0, ie = half * 0.16;
+    if (ins > 0 && edge >= ie - sw && edge < ie + sw) c = seam.map((v, k) => base[k] + (v - base[k]) * ins);
+    else if (ins > 0 && edge >= ie + sw && edge < ie + sw + 2) c = c.map((v) => v * (1 + 0.12 * ins));
+    else if (ins > 0 && edge >= ie + sw) c = c.map((v) => v * (1 - 0.06 * ins));
+    const nb = p.bolts ?? 0;
+    if (nb > 0) {
+      const along = (/** @type {number} */ t) => { const st = (half - 2 * N * 0.03) / (nb + 1); for (let q = 1; q <= nb; q++) if (Math.abs(t - N * 0.03 - q * st) < N * 0.008) return true; return false; };
+      const nearEdge = Math.abs(bx - N * 0.03) < N * 0.008 || Math.abs(by - N * 0.03) < N * 0.008;
+      if (nearEdge && ((Math.abs(by - N * 0.03) < N * 0.008 && along(lx)) || (Math.abs(bx - N * 0.03) < N * 0.008 && along(ly)))) c = c.map((v) => v * 0.68);
+    }
     d.set([...c.map((v) => Math.max(0, Math.min(255, Math.round(v)))), 255], (y * N + x) * 4);
   }
   return texture(d, N, N);
@@ -64,30 +75,51 @@ const segDist = (p, a, b) => { const ex = b[0] - a[0], ez = b[1] - a[1], l = ex 
 function markingTexture(marks, E, N = 1024) {
   const d = new Uint8Array(N * N * 4), m = (2 * E) / N;
   for (const mk of marks) {
-    if (mk.kind === 'text') continue;   // X3: letters arrive as line strokes (the preview expands them)
+    if (mk.kind === 'text' || mk.kind === 'marks') continue;   // X3: letters arrive as line strokes, X11: marks as poly (the preview expands them)
     const c = rgb(mk.color ?? '#c9a640'), c2 = rgb(mk.color2 ?? '#1b1c1e'), w = (mk.w ?? 0.12) / 2;
     const at = mk.at ?? [0, 0], sz = mk.size ?? [1, 1];
     // the texel box the marking touches
     let x0 = 0, x1 = N - 1, y0 = 0, y1 = N - 1;
     const box = (/** @type {number} */ ax, /** @type {number} */ az, /** @type {number} */ bx, /** @type {number} */ bz) => { x0 = Math.max(0, Math.floor((Math.min(ax, bx) + E) / m) - 2); x1 = Math.min(N - 1, Math.ceil((Math.max(ax, bx) + E) / m) + 2); y0 = Math.max(0, Math.floor((Math.min(az, bz) + E) / m) - 2); y1 = Math.min(N - 1, Math.ceil((Math.max(az, bz) + E) / m) + 2); };
-    if (mk.kind === 'line') box(mk.from[0] - w, mk.from[1] - w, mk.to[0] + w, mk.to[1] + w);
+    if (mk.kind === 'poly') { let a0 = Infinity, b0 = Infinity, a1 = -Infinity, b1 = -Infinity; for (const L of mk.loops) for (const q of L) { a0 = Math.min(a0, q[0]); b0 = Math.min(b0, q[1]); a1 = Math.max(a1, q[0]); b1 = Math.max(b1, q[1]); } box(a0, b0, a1, b1); }
+    else if (mk.kind === 'line') box(Math.min(mk.from[0], mk.to[0]) - w, Math.min(mk.from[1], mk.to[1]) - w, Math.max(mk.from[0], mk.to[0]) + w, Math.max(mk.from[1], mk.to[1]) + w);
     else if (mk.kind === 'ring' || mk.r !== undefined) box(at[0] - mk.r - w, at[1] - mk.r - w, at[0] + mk.r + w, at[1] + mk.r + w);
     else box(at[0] - sz[0] / 2 - w, at[1] - sz[1] / 2 - w, at[0] + sz[0] / 2 + w, at[1] + sz[1] / 2 + w);
+    // X11: stepped = each texel takes its cell centre's answer, hard edged (cells of mk.cell metres)
+    const cell = mk.cell > 0 ? mk.cell : 0, soft = cell ? 0 : m, cut = mk.cut > 0 ? mk.cut : 0;
+    const dashOn = (/** @type {number} */ t) => !(mk.dash > 0) || ((t % (mk.dash + mk.gap)) + (mk.dash + mk.gap)) % (mk.dash + mk.gap) < mk.dash;
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const p = [-E + (x + 0.5) * m, -E + (y + 0.5) * m];
+      let p = [-E + (x + 0.5) * m, -E + (y + 0.5) * m];
+      if (cell) p = [(Math.floor(p[0] / cell) + 0.5) * cell, (Math.floor(p[1] / cell) + 0.5) * cell];
       let cover = 0, col = c;
-      if (mk.kind === 'line') cover = w + m / 2 - segDist(p, mk.from, mk.to);
+      if (mk.kind === 'poly') {
+        const odd = (/** @type {number[][]} */ L, /** @type {number} */ px, /** @type {number} */ pz) => { let k = false; for (let i = 0, j = L.length - 1; i < L.length; j = i++) { const a = L[i], b = L[j]; if ((a[1] > pz) !== (b[1] > pz) && px < ((b[0] - a[0]) * (pz - a[1])) / (b[1] - a[1]) + a[0]) k = !k; } return k; };
+        const ins = (/** @type {number} */ px, /** @type {number} */ pz) => (mk.union ? mk.loops.some((/** @type {number[][]} */ L) => odd(L, px, pz)) : mk.loops.reduce((/** @type {boolean} */ k, /** @type {number[][]} */ L) => k !== odd(L, px, pz), false));
+        const q = cell ? [[0, 0]] : [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]];   // 2 x 2 samples: smooth edges
+        let hit = 0;
+        for (const [ox, oz] of q) if (ins(p[0] + ox * m, p[1] + oz * m)) hit++;
+        const inside = hit > 0;
+        cover = (hit / q.length) * m;
+        if (inside && mk.color2) col = Math.floor((p[0] + p[1]) / mk.stripe) % 2 === 0 ? c : c2;
+      }
+      else if (mk.kind === 'line') { cover = w + soft / 2 - segDist(p, mk.from, mk.to); if (mk.dash > 0) { const ex = mk.to[0] - mk.from[0], ez = mk.to[1] - mk.from[1], l = Math.hypot(ex, ez) || 1; if (!dashOn(((p[0] - mk.from[0]) * ex + (p[1] - mk.from[1]) * ez) / l)) cover = 0; } }
       else if (mk.kind === 'ring') cover = w + m / 2 - Math.abs(Math.hypot(p[0] - at[0], p[1] - at[1]) - mk.r);
       else if (mk.kind === 'pad') {   // X3: filled; outlined in color2
-        const e = mk.r !== undefined ? Math.hypot(p[0] - at[0], p[1] - at[1]) - mk.r : Math.max(Math.abs(p[0] - at[0]) - sz[0] / 2, Math.abs(p[1] - at[1]) - sz[1] / 2);
-        cover = m / 2 - e; if (mk.color2 && e > -2 * w) col = c2;
+        const ax = Math.abs(p[0] - at[0]), az = Math.abs(p[1] - at[1]);
+        const e = mk.r !== undefined ? Math.hypot(p[0] - at[0], p[1] - at[1]) - mk.r : Math.max(ax - sz[0] / 2, az - sz[1] / 2, cut ? (ax + az - (sz[0] + sz[1]) / 2 + cut) / Math.SQRT2 : -Infinity);
+        cover = soft / 2 - e; if (mk.color2 && e > -2 * w) col = c2;
       }
       else {
         const dx = Math.abs(p[0] - at[0]) - sz[0] / 2, dz = Math.abs(p[1] - at[1]) - sz[1] / 2;
-        if (mk.kind === 'box') cover = w + m / 2 - Math.abs(Math.max(dx, dz) > 0 ? Math.hypot(Math.max(dx, 0), Math.max(dz, 0)) : Math.max(dx, dz));
-        else { cover = m / 2 - Math.max(dx, dz); const s = Math.max(sz[1], 0.05) * 0.7; col = Math.floor((p[0] + p[1]) / s) % 2 === 0 ? c : c2; }
+        if (mk.kind === 'box' && cut) {   // X11: an outline with chamfered corners
+          const e = Math.max(dx, dz, (dx + dz + cut) / Math.SQRT2);
+          cover = w + soft / 2 - Math.abs(e);
+          if (mk.dash > 0 && !dashOn(Math.abs(dx) < Math.abs(dz) ? p[1] - at[1] : p[0] - at[0])) cover = 0;
+        }
+        else if (mk.kind === 'box') { cover = w + soft / 2 - Math.abs(Math.max(dx, dz) > 0 ? Math.hypot(Math.max(dx, 0), Math.max(dz, 0)) : Math.max(dx, dz)); if (mk.dash > 0 && !dashOn(Math.abs(dx) < Math.abs(dz) ? p[1] - at[1] : p[0] - at[0])) cover = 0; }
+        else { cover = soft / 2 - Math.max(dx, dz); const s = Math.max(sz[1], 0.05) * 0.7; col = Math.floor((p[0] + p[1]) / s) % 2 === 0 ? c : c2; }
       }
-      const a = Math.max(0, Math.min(1, cover / m));
+      const a = cell ? (cover > 0 ? 1 : 0) : Math.max(0, Math.min(1, cover / m));
       if (!(a > 0)) continue;
       const wear = 0.82 + 0.18 * hash(x >> 2, y >> 2, 11);   // painted, a little worn
       const i = (y * N + x) * 4, A = a * wear, prev = d[i + 3] / 255, out = A + prev * (1 - A);
@@ -123,7 +155,7 @@ function floorSpecular(m) {
  * @param {Group} group @param {(o: any) => any} own @param {any} p @param {Vector3} c @param {number} y @param {number} rad @param {number} R
  */
 function addWalls(group, own, p, c, y, rad, R) {
-  const w = p.walls, D = Math.min(R * 0.95, w.distance || Math.max(6, rad * 3)), Hh = w.height || Math.max(4, rad * 1.8), cols = Math.max(2, Math.min(12, Math.round((2 * D) / Math.max(2, (p.panel || 2) * 2))));
+  const w = p.walls, D = Math.min(R * 0.95, w.distance || Math.max(6, rad * 3)), Hh = w.height || Math.max(4, rad * 1.8), cols = Math.max(2, Math.min(w.panel ? 64 : 12, Math.round((2 * D) / Math.max(w.panel ? w.panel : 2, w.panel ? 0.2 : (p.panel || 2) * 2))));
   const tex = own(panelTexture({ ...p, color: w.color, seams: 1 }, 128)); tex.wrapS = tex.wrapT = RepeatWrapping; tex.repeat.set(cols, Math.max(1, Math.round((Hh / (2 * D)) * cols)));
   const col = new Color(w.color), mat = own(new MeshStandardMaterial({ map: tex, roughness: 0.8, metalness: 0.2 }));
   const relief = own(new MeshStandardMaterial({ color: col.clone().multiplyScalar(1.12), roughness: 0.7, metalness: 0.25 }));
@@ -136,8 +168,73 @@ function addWalls(group, own, p, c, y, rad, R) {
     for (let i = 0; i < cols; i++) put(relief, [cw * 0.8, Hh * 0.5, 0.12], [-D + (i + 0.5) * cw, Hh * 0.42, -D + 0.06]);
     for (let i = 0; i <= cols; i += 2) put(beam, [Math.max(0.25, rad * 0.06), Hh, 0.5], [-D + i * cw, Hh / 2, -D + 0.2]);
     put(beam, [2 * D, Math.max(0.3, Hh * 0.06), 0.7], [0, Hh * 0.93, -D + 0.3]);
-    for (let i = 0; i < w.fixtures; i++) put(lamp, [cw * 0.5, 0.1, 0.1], [-D + ((i + 0.5) * 2 * D) / w.fixtures, Hh * 0.8, -D + 0.6]);
+    if (typeof w.fixtures === 'number') for (let i = 0; i < w.fixtures; i++) put(lamp, [cw * 0.5, 0.1, 0.1], [-D + ((i + 0.5) * 2 * D) / w.fixtures, Hh * 0.8, -D + 0.6]);
+    else for (const fx of w.fixtures) if (fx.wall === side) addFixture(g, own, fx, D, Hh, col);
     group.add(g);
+  }
+}
+
+/** X11: an additive glow texture (alpha falls off from a bar along the middle). */
+function spillTexture(N = 64) {
+  const d = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const u = Math.abs((x + 0.5) / N - 0.5) * 2, v = Math.abs((y + 0.5) / N - 0.5) * 2, a = Math.max(0, 1 - Math.max(0, u - 0.5) / 0.5) * Math.max(0, 1 - v) ** 1.8;
+    d.set([255, 255, 255, Math.round(a * 255)], (y * N + x) * 4);
+  }
+  return texture(d, N, N, false);
+}
+/**
+ * X11: one wall fixture as a few faceted boxes / prisms in the wall's frame (the wall face at z = -D, +z toward the
+ * model, x along the wall, y up from the floor). Emissive parts glow; a light strip spills light onto the wall round it.
+ * @param {Group} g @param {(o: any) => any} own @param {any} fx @param {number} D @param {number} Hh @param {Color} wallCol
+ */
+function addFixture(g, own, fx, D, Hh, wallCol) {
+  const [u, y0] = fx.at, [W0, H0, d] = fx.size, H = fx.kind === 'pillar' && !(H0 > 0) ? Hh - y0 : H0, z0 = -D + 0.125;   // in front of the wall's raised panels
+  const base = fx.color ? new Color(fx.color) : wallCol.clone().multiplyScalar(1.45);
+  const mat = (/** @type {Color} */ cc, rough = 0.6, metal = 0.3) => own(new MeshStandardMaterial({ color: cc, roughness: rough, metalness: metal, flatShading: true }));
+  const glowMat = (/** @type {string} */ hx, k = 1) => own(new MeshBasicMaterial({ color: new Color(hx).multiplyScalar(k), toneMapped: true }));
+  const body = mat(base), dark = mat(base.clone().multiplyScalar(0.55), 0.7, 0.35), light = mat(base.clone().multiplyScalar(1.25), 0.5, 0.35);
+  const box = own(new BoxGeometry(1, 1, 1)), prism = (/** @type {number} */ n) => own(new CylinderGeometry(0.5, 0.5, 1, n, 1));
+  const put = (/** @type {any} */ geo, /** @type {any} */ m, /** @type {number[]} */ s, /** @type {number[]} */ at, rx = 0, rz = 0) => { const o = new Mesh(geo, m); o.scale.set(s[0], s[1], s[2]); o.position.set(u + at[0], y0 + at[1], z0 + at[2]); o.rotation.set(rx, 0, rz); o.castShadow = true; o.receiveShadow = true; o.name = `set_fixture_${fx.kind}`; g.add(o); return o; };
+  if (fx.kind === 'console') {
+    put(box, body, [W0, H * 0.55, d], [0, H * 0.275, d / 2]);
+    put(box, light, [W0 * 0.98, 0.05, d * 0.75], [0, H * 0.58, d * 0.55], -0.45);
+    put(box, dark, [W0, H * 0.45, 0.12], [0, H * 0.775, 0.06]);
+    put(box, glowMat(fx.glow ?? '#3fbf8a', 0.9), [W0 * 0.7, H * 0.28, 0.01], [0, H * 0.78, 0.125]);
+  } else if (fx.kind === 'pillar') {
+    const o = put(prism(8), body, [W0, H, d * 2], [0, H / 2, 0]); o.rotation.y = Math.PI / 8;
+    put(box, dark, [W0 * 1.15, 0.2, d * 1.1], [0, 0.1, d * 0.5]); put(box, dark, [W0 * 1.15, 0.2, d * 1.1], [0, H - 0.1, d * 0.5]);
+  } else if (fx.kind === 'pipe_run') {
+    const n = fx.n ?? 3, r = H / (n * 2) * 0.85;
+    for (let k = 0; k < n; k++) put(prism(6), k % 2 ? light : body, [r * 2, W0, r * 2], [0, r + (k * H) / n, d / 2], 0, Math.PI / 2);
+    for (let x = -W0 / 2 + 0.3; x <= W0 / 2 - 0.3 + 1e-6; x += Math.max(0.8, W0 / Math.max(1, Math.round(W0 / 1.6)))) put(box, dark, [0.08, H * 1.05, d], [x, H / 2, d / 2]);
+  } else if (fx.kind === 'light_strip') {
+    const k = fx.intensity ?? 1, hx = fx.glow ?? '#d6e6ff';
+    put(box, dark, [W0, H, d], [0, H / 2, d / 2]);
+    put(box, glowMat(hx, 0.6 + 0.6 * k), [W0 * 0.96, H * 0.5, 0.02], [0, H / 2, d + 0.005]);
+    // the light it spills onto the wall round it (additive, deterministic, no extra light in the shader)
+    const sp = Math.max(0.4, Math.min(3, (0.6 + W0 * 0.25) * Math.sqrt(k)));
+    const spill = new Mesh(own(new PlaneGeometry(W0 + 2 * sp, 2 * sp)), own(new MeshBasicMaterial({ map: own(spillTexture()), color: new Color(hx).multiplyScalar(0.55 * k), transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: true })));
+    spill.position.set(u, y0 + H / 2, z0 + 0.004); spill.name = 'set_fixture_spill'; spill.renderOrder = 1; g.add(spill);
+  } else if (fx.kind === 'panel') {
+    put(box, dark, [W0, H, d * 0.5], [0, H / 2, d * 0.25]);
+    put(box, light, [W0 * 0.84, H * 0.84, d], [0, H / 2, d * 0.5]);
+    put(box, dark, [W0 * 0.84, 0.03, 0.01], [0, H * 0.5, d + 0.005]);
+  } else if (fx.kind === 'vent') {
+    const n = fx.n ?? 6;
+    put(box, dark, [W0, H, d * 0.4], [0, H / 2, d * 0.2]);
+    put(box, body, [W0, 0.08, d], [0, 0.04, d / 2]); put(box, body, [W0, 0.08, d], [0, H - 0.04, d / 2]); put(box, body, [0.08, H, d], [-W0 / 2 + 0.04, H / 2, d / 2]); put(box, body, [0.08, H, d], [W0 / 2 - 0.04, H / 2, d / 2]);
+    for (let k = 0; k < n; k++) put(box, light, [W0 - 0.16, 0.025, d * 0.8], [0, 0.08 + ((k + 0.5) * (H - 0.16)) / n, d * 0.5], 0.6);
+  } else if (fx.kind === 'door') {
+    const t = Math.min(0.3, W0 * 0.1);
+    put(box, body, [t, H, d], [-W0 / 2 + t / 2, H / 2, d / 2]); put(box, body, [t, H, d], [W0 / 2 - t / 2, H / 2, d / 2]); put(box, body, [W0, t, d], [0, H - t / 2, d / 2]);
+    const lw = (W0 - 2 * t) / 2 - 0.01;
+    put(box, light, [lw, H - t, d * 0.3], [-lw / 2 - 0.01, (H - t) / 2, d * 0.15]); put(box, light, [lw, H - t, d * 0.3], [lw / 2 + 0.01, (H - t) / 2, d * 0.15]);
+    put(box, glowMat(fx.glow ?? '#ffb347', 0.9), [W0 * 0.3, 0.06, 0.03], [0, H + 0.12, 0.05]);
+  } else if (fx.kind === 'crate') {
+    put(box, body, [W0, H, d], [0, H / 2, d / 2]);
+    for (const yy of [0.04, H - 0.04]) put(box, dark, [W0 * 1.02, 0.08, d * 1.02], [0, yy, d / 2]);
+    put(box, dark, [W0 * 1.02, 0.08, d * 1.02], [0, H / 2, d / 2], 0, Math.atan2(H, W0));
   }
 }
 
@@ -146,11 +243,11 @@ function addWalls(group, own, p, c, y, rad, R) {
  * @property {Group} group Everything the set adds (userData.helper = true: not the model, not in its bounds).
  * @property {import('./stagepresets.js').SetParams} params
  * @property {(visible: boolean) => void} show Hide for orthographic shots (the set is a perspective backdrop).
- * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number }} info
+ * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number, fixtures?: number, cloth?: number }} info
  * @property {() => void} dispose
  */
 /**
- * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point.
+ * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point, or at set.floor (metres).
  * @param {string | Record<string, any> | import('./stagepresets.js').SetParams} spec A kind name or {kind, ...}.
  * @param {{ bounds?: Box3 }} [opts]
  * @returns {PresentationSet}
@@ -160,7 +257,9 @@ export function createSet(spec, opts = {}) {
   if (!p) throw new Error('createSet needs a set kind (hangar_floor, studio, pad, void)');
   const box = opts.bounds && !opts.bounds.isEmpty() ? opts.bounds : new Box3(new Vector3(-0.5, 0, -0.5), new Vector3(0.5, 1, 0.5));
   const c = box.getCenter(new Vector3()), sz = box.getSize(new Vector3()), rad = Math.max(0.5, sz.length() / 2);
-  const R = p.size > 0 ? p.size : Math.max(12, rad * 8), y = box.min.y - Math.max(1e-4, rad * 1e-4);
+  // X10: floor = a height in metres (set.floor: "y0" = 0, a number), else the model's lowest point
+  const fl = /** @type {any} */ (p).floor;
+  const R = p.size > 0 ? p.size : Math.max(12, rad * 8), y = typeof fl === 'number' ? fl - 1e-4 : box.min.y - Math.max(1e-4, rad * 1e-4);
   const group = new Group();
   group.name = `set_${p.kind}`;
   group.userData.helper = true;
@@ -204,11 +303,24 @@ export function createSet(spec, opts = {}) {
     group.add(bowl);
   }
   if (p.walls && p.kind !== 'void') addWalls(group, own, p, c, y, rad, R);
+  // X11: a cloth ground (faceted sheet with folds, built by the caller into cloth.mesh: metres round the footprint centre)
+  if (p.cloth && p.cloth.mesh) {
+    const geo = own(new BufferGeometry());
+    geo.setAttribute('position', new BufferAttribute(new Float32Array(p.cloth.mesh.pos), 3));
+    if (p.cloth.mesh.col) geo.setAttribute('color', new BufferAttribute(new Float32Array(p.cloth.mesh.col), 3));
+    geo.setIndex(p.cloth.mesh.idx);
+    geo.computeVertexNormals();
+    const cm = new Mesh(geo, own(new MeshStandardMaterial({ color: p.cloth.color, roughness: 0.92, metalness: 0, flatShading: true, vertexColors: !!p.cloth.mesh.col, side: DoubleSide })));
+    // a unit sheet (no size given) is fitted to 2.4 x the footprint (at least 1 m a side)
+    if (p.cloth.mesh.unit) { const sx = Math.max(1, sz.x * 2.4), sz2 = Math.max(1, sz.z * 2.4); cm.scale.set(sx, (sx + sz2) / 2, sz2); }
+    cm.name = 'set_cloth'; cm.position.set(c.x, y + rad * 3e-4, c.z); cm.receiveShadow = true; cm.castShadow = false;
+    group.add(cm);
+  }
   // markings: their own plane just above the floor (alpha blended, no z fight)
   const marks = /** @type {any[]} */ (p.markings === null ? defaultMarkings(p.kind, [sz.x / 2, sz.z / 2]) : p.markings);
   if (marks.length && p.kind !== 'void') {
     let E = 1;
-    for (const m of marks) for (const q of [m.from, m.to, m.at].filter(Boolean)) E = Math.max(E, Math.abs(q[0]) + (m.r ?? 0) + (m.size ? Math.max(...m.size) / 2 : 0) + (m.w ?? 0), Math.abs(q[1]) + (m.r ?? 0) + (m.size ? Math.max(...m.size) / 2 : 0) + (m.w ?? 0));
+    for (const m of marks) for (const q of [m.from, m.to, m.at, ...(m.loops ? m.loops.flat() : [])].filter(Boolean)) E = Math.max(E, Math.abs(q[0]) + (m.r ?? 0) + (m.size ? Math.max(...m.size) / 2 : 0) + (m.w ?? 0), Math.abs(q[1]) + (m.r ?? 0) + (m.size ? Math.max(...m.size) / 2 : 0) + (m.w ?? 0));
     E *= 1.05;
     const geo = own(new PlaneGeometry(2 * E, 2 * E));
     geo.rotateX(-Math.PI / 2);
@@ -232,7 +344,7 @@ export function createSet(spec, opts = {}) {
   return {
     group, params: p,
     show(v) { group.visible = v; },
-    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +y.toFixed(4), ...(p.walls ? { walls: p.walls.sides.length } : {}) }),
+    info: () => ({ kind: p.kind, radius: +R.toFixed(2), markings: marks.length, floor_y: +(typeof fl === 'number' ? fl : y).toFixed(4), ...(p.walls ? { walls: p.walls.sides.length } : {}), ...(p.walls && Array.isArray(p.walls.fixtures) ? { fixtures: p.walls.fixtures.length } : {}), ...(p.cloth ? { cloth: p.cloth.mesh ? p.cloth.mesh.idx.length / 3 : 0 } : {}) }),
     dispose() { group.removeFromParent(); for (const o of owned) o.dispose(); },
   };
 }

@@ -30,6 +30,7 @@ import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
 import { decodePNG } from '../png.js';
 import { fxJob, fxReply } from '../fx3d/preview.js';
 import { stageJob, stageReply, stageSoftwareNote } from './stage.js';
+import { blackShots, blackReply } from './renderguard.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
@@ -77,7 +78,7 @@ function plan(engine, def, a, h, smooth = false) {
     // X4: a ground sheet (cloth, ground:true parts) is left out of the framing: the views fit the object on it
     const gb = vo.bounds ? null : groundlessBounds(mesh), fb = vo.bounds ?? gb;
     const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, fb ? { bounds: fb } : {});
-    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, ...(gb ? { framing: 'the ground sheet is left out of the framing (frame:[ids] to choose)' } : {}), triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
+    return { glbs: [glb], meshes: [mesh], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, ...(gb ? { framing: 'the ground sheet is left out of the framing (frame:[ids] to choose)' } : {}), triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
   };
   const damage = a.damage !== undefined && a.damage !== null;
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
@@ -253,6 +254,13 @@ function restModel(engine, def, a, h, scale) {
  * The three.js preview of a model. h: modelops helpers {build, rigOf, clipSamples, variantOf, models, base, assembleGLB,
  * software(engine, def, a) -> the software preview reply}.
  */
+/** X10: the base plane (lowest y, metres) of the ground parts (a mat, ground:true) in a mesh, or null when none. */
+export function groundTop(mesh, scale) {
+  if (!mesh || !mesh.groups) return null;
+  let top = Infinity;
+  for (const g of mesh.groups.values()) if (g.faces) for (const f of g.faces) if (f.gnd) for (let q = f.v; q < f.v + f.vc; q++) top = Math.min(top, g.pos[q * 3 + 1]);
+  return top === Infinity ? null : +(top / scale).toFixed(4);
+}
 export async function threePreview(engine, def0, a, h) {
   const smooth = isSmooth(def0), def = expandDef(def0);
   const t0 = performance.now();
@@ -268,6 +276,14 @@ export async function threePreview(engine, def0, a, h) {
   if (envs) envPlan(p, envs, wantsPlace(a), a, o.background);
   else if (p.vista) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), VISTA_NOTE] };
   const tPlan = performance.now();
+  // X10 item 8: the set floor: set.floor (a height, "y0") as given; else a ground part's top (a mat, ground:true); else the lowest point
+  let floorWhy = null;
+  if (envs && a.set && typeof a.set === 'object') {
+    const f = a.set.floor, gy = f === undefined ? groundTop(p.meshes && p.meshes[0], Number(def.scale ?? 32)) : null;
+    if (typeof f === 'number') floorWhy = f === 0 ? 'set.floor y0' : 'set.floor';
+    else if (gy !== null) { a = { ...a, set: { ...a.set, floor: gy } }; floorWhy = 'the base of the ground part'; }
+    else floorWhy = 'the model\'s lowest point (set.floor:"y0" or a height in metres moves it)';
+  }
   let res;
   try {
     res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}), ...fxJob(a), ...(envs ? stageJob(a) : {}) });
@@ -276,6 +292,9 @@ export async function threePreview(engine, def0, a, h) {
     throw e;
   }
   const tRender = performance.now();
+  // X10 item 3: a near-uniformly black view says so and names the geometry that can blacken a frame
+  const black = blackShots(res.shots, p.W, p.H);
+  if (black.length) { const parts = def.parts || []; p.reply = { ...p.reply, ...blackReply(black, p.labels, p.meshes && p.meshes[0], (pid) => { const q = parts[pid]; return q ? q.id ?? q.name ?? `part ${pid}` : `part ${pid}`; }) }; }
   const imgs = res.shots.map((s, i) => {
     const po = p.post && p.post[i];
     if (po && po.plan) return drawPlanOverlay(shotImage(s.rgba, p.W, p.H, [30, 33, 40]), po.plan, p.scale);   // the plan on the software preview's backdrop
@@ -298,7 +317,7 @@ export async function threePreview(engine, def0, a, h) {
   if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
-    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig) : {}),
+    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig, res.shots) : {}), ...(floorWhy && a.set ? { floor: floorWhy } : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };

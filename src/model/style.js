@@ -228,7 +228,8 @@ const LADDER = { h: 'n', w: 'n' };
 // gap, offsets, steps, radii, spacing, distances, polygons and path points are lengths; counts, degrees
 // (yaw, turn, slope_max, start of a ring), factors (scale_range), densities (per 100 m2) and names are not
 // X4: a mark (src/model/marks.js): shape points, line width / dashes, frame box, text position and cap height, step cell
-export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n' };
+// X11: badge size / border / stripes, stamp size and gap, barcode box, loops, hazard stripe (a stamp's own outline is scaled to size: not converted)
+export const MARK_FIELDS = { pts: 'vv', holes: 'vvv', line: 'vv', w: 'n', dash: 'n', gap: 'n', frame: 'v', cut: 'n', at: 'v', h: 'n', cell: 'n', size: 'nv', box: 'v', loops: 'vvv', stripe: 'n', border: { w: 'n', stripe: 'n' }, stripes: { w: 'n', gap: 'n', band: 'v' } };
 const SCENE_REPEAT = { row: { step: 'nv' }, grid: { step: 'nv' }, ring: { r: 'n' }, along: { spacing: 'n', offset: 'n', start: 'n' }, jitter: 'n' };
 // overrides:{<copy name>:{move, at, gap, facing, ..}}: one copy of a repeat edited on its own
 const SCENE_OVERRIDE = { at: 'v', move: 'v', gap: 'n', facing: 'v' };
@@ -398,7 +399,7 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
-  cloth: ['plane', 'seed', 'flip_text', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
+  cloth: ['plane', 'seed', 'flip_text', 'read_from', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_loft: ['view', 'soft', 'wear'], // HS1: soft = 0 / 1 flags per section point
@@ -951,14 +952,14 @@ export const ACTION_ARGS = {
   model_material: { stored: ['set'], not: ['material', 'preset'] },
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
-  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only', 'trace', 'visible'] }, // X8: trace / visible = a camera name + pixels // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
+  model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only', 'trace', 'visible', 'reply'] }, // X10: reply = "full" // X8: trace / visible = a camera name + pixels // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored', 'reply'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
   model_create: { self: ['unwrap'], stored: ['parts', 'scene'], not: ['style', 'class'] }, // the definition itself is stored (metres); scenes: parts / scene read to pick defaults
-  model_update: { self: ['unwrap'], not: ['undo', 'redo'] }, // undo: steps (scene history); redo: refused with a note
+  model_update: { self: ['unwrap'], stored: ['presentation'], not: ['undo', 'redo', 'reply'] }, // X10: presentation {patch} merged then stored (metres like the stored presentation); reply = "full" // undo: steps (scene history); redo: refused with a note
   // interior: cell / deck_h / margin / floor_y / window_gap converted in kitops.js (SETTING_LENGTHS
   // generate.interior); mining_colony / market write pixel models (refused with style "smooth")
   model_generate: { not: ['style', 'class', 'texel_density'], self: ['hull', 'ship', 'merge', 'windows', 'textures', 'height', 'length', 'width', 'street', 'platforms', 'bridges', 'zones'] },
@@ -1010,6 +1011,7 @@ export const DEF_FIELDS = {
     '_project_roles', // G1: the active role table on a resolved definition (projectstyle.js; colours, no lengths)
     'presentation', // RL1: {look, env, set, light} for the preview and the glb extras: metres in every style (like env), never converted
     'facet_tone', // RL1: per-facet tone variation in vertex colour (0..0.6 or {amount, seed, normal}); no lengths
+    'merge_materials', // X11: false keeps every wear variant (src/model/matmerge.js); a flag, no lengths
     'S', 'anchors', 'built', 'def'], // locals that shadow a definition variable in a helper (not model fields)
 };
 const cameraK = (c, k) => (isObj(c) ? convFields(c, { pos: 'v', look: 'v' }, k) : c);

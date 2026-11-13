@@ -3,11 +3,11 @@
  * @property {Group} group Everything the set adds (userData.helper = true: not the model, not in its bounds).
  * @property {import('./stagepresets.js').SetParams} params
  * @property {(visible: boolean) => void} show Hide for orthographic shots (the set is a perspective backdrop).
- * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number }} info
+ * @property {() => { kind: string, radius: number, markings: number, floor_y: number, walls?: number, fixtures?: number, cloth?: number }} info
  * @property {() => void} dispose
  */
 /**
- * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point.
+ * Build a set around bounds (the model's box, metres). The floor sits at the box's lowest point, or at set.floor (metres).
  * @param {string | Record<string, any> | import('./stagepresets.js').SetParams} spec A kind name or {kind, ...}.
  * @param {{ bounds?: Box3 }} [opts]
  * @returns {PresentationSet}
@@ -76,6 +76,8 @@ export type PresentationSet = {
         markings: number;
         floor_y: number;
         walls?: number;
+        fixtures?: number;
+        cloth?: number;
     };
     dispose: () => void;
 };

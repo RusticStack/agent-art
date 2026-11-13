@@ -6,6 +6,10 @@
 import { resolveSet, resolveLights, resolvePresentation, LOOK_STAGES, SET_KINDS } from './stagepresets.js';
 import { LOOK_NAMES } from './envpresets.js';
 import { textStrokes } from '../model/bpdecal.js';
+import { vfontLoops } from '../model/vfont.js';
+import { markLoops } from '../model/marks.js';
+import { expandMark } from '../model/badges.js';
+import { clothSurface } from '../model/cloth.js';
 import { COOL, tintOf, DIR_PEAK } from './tint.js';
 
 export { SET_KINDS, LOOK_STAGES };
@@ -61,15 +65,46 @@ export function presentationUse(a = {}, def = null) {
  * bp_decal), centred on at, reading along +x (rotate turns them; seen from +z the text reads left to right).
  */
 export function expandText(set) {
-  if (!set || !Array.isArray(set.markings) || !set.markings.some((m) => m.kind === 'text')) return set;
+  if (set && set.cloth && !set.cloth.mesh) set = { ...set, cloth: { ...set.cloth, mesh: clothMesh(set.cloth) } };
+  if (!set || !Array.isArray(set.markings) || !set.markings.some((m) => m.kind === 'text' || m.kind === 'marks')) return set;
   const marks = [];
+  const r4 = (x) => +x.toFixed(4);
   for (const m of set.markings) {
+    if (m.kind === 'marks') {   // X11: marks in [x, z] (u = x, v = -z: seen from above, text reads along +x) -> poly markings
+      m.marks.forEach((mk, i) => {
+        const flat = expandMark(mk, `set.markings marks[${i}]`) ?? [mk];
+        for (const q of flat) {
+          const L = markLoops(q, `set.markings marks[${i}]`), loops = [...L.loops, ...(L.holes ?? [])].map((P) => P.map(([u, v]) => [r4(u), r4(-v)]));
+          const one = { kind: 'poly', w: 0.12, color: q.color ?? m.color, ...(q.pattern === 'hazard' ? { color2: q.color2 ?? '#16181c', stripe: q.stripe ?? 0.2 } : {}), ...(m.cell ? { cell: m.cell } : (q.style === 'stepped' && q.cell) ? { cell: q.cell } : {}) };
+          // a shape with holes stays one even-odd outline set; letters and bars are each their own outline (a union)
+          marks.push({ ...one, loops, ...(L.separate ? { union: true } : {}) });
+        }
+      });
+      continue;
+    }
     if (m.kind !== 'text') { marks.push(m); continue; }
+    if (m.font === 'sans' || m.font === 'sans_stencil') {   // X11: heavy smooth vector letters as filled outlines
+      const r = (m.rotate * Math.PI) / 180, u = [Math.cos(r), -Math.sin(r)], v = [-Math.sin(r), -Math.cos(r)];
+      marks.push({ kind: 'poly', w: m.w, color: m.color, union: true, ...(m.cell ? { cell: m.cell } : {}), loops: vfontLoops(m.text, { weight: m.weight, stencil: m.font === 'sans_stencil' }).map((P) => P.map(([x, y]) => [r4(m.at[0] + (u[0] * x + v[0] * y) * m.h), r4(m.at[1] + (u[1] * x + v[1] * y) * m.h)])) });
+      continue;
+    }
     const { strokes, w } = textStrokes(m.text), r = (m.rotate * Math.PI) / 180, u = [Math.cos(r), -Math.sin(r)], v = [-Math.sin(r), -Math.cos(r)];
     const at = (q) => { const x = (q[0] - w / 2) * m.h, y = (q[1] - 0.5) * m.h; return [+(m.at[0] + u[0] * x + v[0] * y).toFixed(4), +(m.at[1] + u[1] * x + v[1] * y).toFixed(4)]; };
-    for (const st of strokes) for (let k = 1; k < st.length; k++) marks.push({ kind: 'line', from: at(st[k - 1]), to: at(st[k]), w: m.w, color: m.color });
+    for (const st of strokes) for (let k = 1; k < st.length; k++) marks.push({ kind: 'line', from: at(st[k - 1]), to: at(st[k]), w: m.w, color: m.color, ...(m.cell ? { cell: m.cell } : {}) });
   }
   return { ...set, markings: marks };
+}
+
+/** X11: the cloth ground's mesh (the cloth part's faceted sheet, src/model/cloth.js): metres, y up; a unit sheet when no size is given. */
+function clothMesh(c) {
+  const unit = !(c.size[0] > 0 && c.size[1] > 0), size = unit ? [1, 1] : c.size, K = 32;
+  const facet = c.facet > 0 ? c.facet : Math.max(size[0], size[1]) / 14, fold = c.fold >= 0 ? c.fold : facet * 0.15;
+  const S = clothSurface({ size: size.map((x) => x * K), facet: Math.max(facet, Math.max(size[0], size[1]) / 120) * K, fold: fold * K, seed: c.seed });
+  const pos = [], col = [];
+  for (const [a, b, h] of S.verts) { pos.push(+(a / K).toFixed(4), +(h / K).toFixed(4), +(b / K).toFixed(4)); const k = 0.9 + 0.1 * Math.min(1, h / (fold * K || 1)); col.push(k, k, k); }
+  const idx = [];
+  for (const [i, j, k] of S.tris) idx.push(i, k, j);   // u = x, v = z: wind so the top faces +y
+  return { pos, idx, col, ...(unit ? { unit: true } : {}) };
 }
 
 /** model.presentation {look?, env?, set?, light?}: checked (look against the look names). */
@@ -85,15 +120,19 @@ export function stageJob(a = {}) {
 }
 
 /** Reply fields: what set and lights were drawn (from the page's info when it came back). */
-export function stageReply(a = {}, info = null, rig = null) {
+export function stageReply(a = {}, info = null, rig = null, shots = null) {
   const out = {};
-  if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
+  if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${info.fixtures ? `, ${info.fixtures} wall fixtures` : ''}${info.cloth ? `, a cloth ground of ${info.cloth} facets` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
   if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ` shadow${l.strength !== undefined ? ` ${l.strength}` : ''}` : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
   if (a.key_sun) out.key_sun = a.key_sun;   // X9
   // X3: lights capped so a hot spot does not bloom into a glow blob
   if (rig && rig.ranged && rig.ranged.length) out.light_range = rig.ranged.map((r) => `${r.name}: reaches ${r.range} m (it lights the model and what is next to it; range:m sets it)`).join('; '); // X4
   const dirCap = (a.light || []).filter((l) => l.capped_from !== undefined).map((l) => `${l.name}: intensity ${l.capped_from} -> ${l.intensity} (a directional light over ${DIR_PEAK} clips pale glossy faces to white at grazing angles; peak:false keeps ${l.capped_from})`);
   if (dirCap.length) out.light_capped = dirCap.join('; ');
+  // X11: the highlight guard: a mesh with more than GLARE_SHARE of its pixels clipped to white, and the light behind it
+  const gl = [];
+  (shots || []).forEach((sh, i) => { for (const g of (sh && sh.glare) || []) gl.push(`view ${i + 1}: ${g.mesh} ${Math.round(g.share * 100)} % of ${g.pixels} px clip to white${g.light ? `; brightest light "${g.light}" (${g.kind}${g.near !== null ? `, ${g.near} m away` : ''})` : ''}`); });
+  if (gl.length) out.glare_warning = `${gl.slice(0, 6).join('; ')}. Lower that light's intensity, move it back, set its range, or leave peak on (peak:false lifts the cap)`;
   if (rig && rig.capped && rig.capped.length) out.light_capped = (out.light_capped ? `${out.light_capped}; ` : '') + rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;
 }

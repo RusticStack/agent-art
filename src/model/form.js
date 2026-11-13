@@ -7,6 +7,7 @@
 // (consistent, outward) -> checks (open / non-manifold edges, self-intersections, non-planar faces) -> thickness ->
 // triangles with custom normals (hard / soft ridges, flat / smooth faces) -> booleans between masses -> wire tubes.
 import { marksToShapes } from './marks.js';
+import { vfontWidth, VFONTS } from './vfont.js';
 import { Mesh } from './mesh.js';
 import { UNITS_PER_METRE } from './style.js';
 import { uvFace } from './faces.js';
@@ -19,6 +20,7 @@ import { formSkinDetail } from './formskin.js';
 import { normTrace, applyTrace } from './formtrace.js';
 import { safeRecessDepth } from './formsafe.js';
 import { genSculpt } from './formsculpt.js';
+import { normFormRod, rodMeshes } from './formrod.js';
 
 const EPS_X = 5e-4; // |x| under this (metres) is on the mirror plane
 export const MIRROR_TOL = 1e-5;
@@ -747,9 +749,12 @@ function wireMesh(m, P, r, tex, k, ridgesOnly, pick = null, sides = 6) {
 export function buildForm(form0, opts = {}) {
   const form = expandUses(form0);   // FM2: sub-forms (defs + use, repeat) become plain masses
   const { P, twin, mirror } = formPoints(form, opts.extraPoints);
-  const list = Array.isArray(form.masses) ? form.masses : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'detail', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
+  // X10 item 9: rod masses (cables, hoses) are built from their points in formMesh, not as faces
+  const rods = Array.isArray(form.masses) ? form.masses.filter((M) => M && M.rod !== undefined && M.faces === undefined).map((M) => ({ id: massIdOf(M.id ?? 'rod'), rod: normFormRod(M.rod, `form mass "${M.id}"`), material: M.rod.material ?? M.material, hidden: !!M.hidden, mirror: M.mirror })) : [];
+  const list0 = Array.isArray(form.masses) ? form.masses.filter((M) => !(M && M.rod !== undefined && M.faces === undefined)) : null;
+  const list = list0 ? list0 : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'detail', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
   // X2: a form with only points, cameras and picks (a camera fit, plane picks) is fine where the caller allows it
-  if (!list.length && !opts.allowEmpty) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
+  if (!list.length && !rods.length && !opts.allowEmpty) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
   const ids = new Set();
   const masses = list.map((M, i) => {
     const m = massPolys(M, P, i);
@@ -776,7 +781,8 @@ export function buildForm(form0, opts = {}) {
     }
     m.topo = o;
   }
-  return { masses, P, twin, mirror, ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
+  for (const R of rods) for (const q of R.rod.pts) if (typeof q === 'string' && !P.has(q)) throw new Error(`form mass "${R.id}" rod: no point "${q}" (points: ${[...P.keys()].slice(0, 12).join(', ')}..)`);
+  return { masses, P, twin, mirror, ...(rods.length ? { rods } : {}), ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
 }
 function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
 
@@ -927,7 +933,7 @@ function faceDecal(m, built, d, k, where) {
     // X4: marks (metres, the decal's own frame: origin at its centre, u to the reader's right, v up) and style:"stepped" + cell
     const stepped = d.style === 'stepped', mk = [...(Array.isArray(d.marks) ? d.marks : [])];
     if (d.marks !== undefined && !Array.isArray(d.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
-    if (stepped && typeof d.text === 'string' && d.text) mk.push({ text: d.text, at: [0, 0], h: Math.min(size[1] * 0.8, ((size[0] * 0.92) / Math.max(1, d.text.length * 6 - 1)) * 7), font: d.font === 'stencil' ? 'stencil' : 'block', color: d.color ?? '#f0eee6' });
+    if (stepped && typeof d.text === 'string' && d.text) mk.push({ text: d.text, at: [0, 0], h: Math.min(size[1] * 0.8, VFONTS.includes(d.font) ? (size[0] * 0.92) / Math.max(0.3, vfontWidth(d.text, d)) : ((size[0] * 0.92) / Math.max(1, d.text.length * 6 - 1)) * 7), font: VFONTS.includes(d.font) ? d.font : d.font === 'stencil' ? 'stencil' : 'block', weight: d.weight, tracking: d.tracking, slant: d.slant, color: d.color ?? '#f0eee6' });
     const ms = mk.length ? marksToShapes(mk, [-size[0] / 2, -size[1] / 2, size[0] / 2, size[1] / 2], { style: d.style, cell: d.cell, color: d.color ?? '#f0eee6', origin: [-size[0] / 2, -size[1] / 2] }, `${where}.marks`).shapes : [];
     const text = stepped && typeof d.text === 'string' ? [] : typeof d.text === 'string' ? [{ s: d.text, box: [0.04, 0.1, 0.96, 0.9], font: d.font ?? 'block', color: d.color ?? '#f0eee6' }] : d.text;
     const px = d.px ?? [Math.max(32, Math.min(2048, Math.round(size[0] * 1500))), Math.max(16, Math.min(2048, Math.round(size[1] * 1500)))];
@@ -1007,9 +1013,13 @@ export function formMesh(built, a, ctx, only = null) {
   }
   // E: mesh-level detail: shell (offset face set with a gap), pipe / rail along point chains, groove (cut channel)
   let detailN = 0;
+  // X10: what detail each mass really built, by kind (the reply shows it without a render)
+  const repOf = new Map(reports.map((r) => [r.mass, r]));
+  const built1 = (id, kind, n = 1) => { const r = repOf.get(id); if (r) { r.detail = r.detail || {}; r.detail[kind] = (r.detail[kind] || 0) + n; } };
   for (const m of built.masses) {
     if (!meshes.has(m.id) || !(m.detail && m.detail.length)) continue;
     for (const d of m.detail) {
+      built1(m.id, ['groove', 'rail', 'pipe', 'shell', 'frame', 'recess', 'trench', 'vent', 'slats'].find((x) => d[x] !== undefined) ?? 'other');
       // FM2: shell / pipe / rail geometry takes its material's full surface; a groove cuts the finished mass
       if (d.skin !== undefined) {
         // X7: hull skin detail (recess, vent slats, glazing, plates, grooves) on a face by id or a drawn region
@@ -1049,6 +1059,7 @@ export function formMesh(built, a, ctx, only = null) {
       const wmat = wr.material ?? 'emissive', pick = Array.isArray(wr.ridges) ? wr.ridges : wr.only_ridges ?? null;
       const w = wireMesh(m, built.P, r, texOf(wmat), k, !!wr.ridges, pick, wr.square ? 4 : 6);
       out.add(finishOne(w.mesh, wmat, { ...m, wear: null, emissive: null })); wires += w.segments;
+      if (w.segments) built1(m.id, 'wire_tubes', w.segments);
     }
   }
   // FM2 D: decals on named faces (lettering, glyph stamps, screen graphics), read from outside
@@ -1056,7 +1067,20 @@ export function formMesh(built, a, ctx, only = null) {
   for (const m of built.masses) {
     if (!m.decals || !meshes.has(m.id) || (only ? !only.has(m.id) : m.hidden)) continue;
     if (!Array.isArray(m.decals)) throw new Error(`form mass "${m.id}" decals must be a list [{face, text?, shapes?, screen?, size?, up?}]`);
-    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; } });
+    m.decals.forEach((d, i) => { for (const q of faceDecal(m, built, d, k, `form mass "${m.id}" decals[${i}]`)) { out.add(q); decalN++; built1(m.id, 'decals'); } });
+  }
+  // X10 item 9: rods / cables / hoses between form points (a twin on the other side when the form is mirrored)
+  for (const R of built.rods || []) {
+    if (only ? !only.has(R.id) : R.hidden) continue;
+    const mat = R.material ?? 'trim', twins = [R.rod];
+    if (built.mirror && R.mirror !== false) { const tw = { ...R.rod, pts: R.rod.pts.map((q) => (typeof q === 'string' ? built.twin.get(q) ?? q : [-q[0], q[1], q[2]])) }; if (JSON.stringify(tw.pts.map((q) => (typeof q === 'string' ? built.P.get(q) : q))) !== JSON.stringify(R.rod.pts.map((q) => (typeof q === 'string' ? built.P.get(q) : q)))) twins.push(tw); }
+    let tris = 0, segs = 0;
+    for (const N of twins) {
+      const r = rodMeshes(N, built.P, k, texOf(mat), R.id);
+      for (const q of r.meshes) { const f = finishOne(q, mat, { wear: null, emissive: null }); out.add(f); tris += q.triangles; }
+      segs += r.segments;
+    }
+    reports.push({ mass: R.id, rod: true, wires: R.rod.wires * twins.length, segments: segs, triangles: tris, closed: true, surface: [String(typeof mat === 'string' ? mat : 'material')] });
   }
   out.tagFaces({});
   const bad = reports.filter((r) => r.fix);

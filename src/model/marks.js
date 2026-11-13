@@ -4,10 +4,14 @@
 // Coordinates are the host's own 2D frame (metres, v up). Output: loops in metres, or decal shapes in a unit box
 // (src/model/bpdecal.js decalRaster: {multi:[loops], color}, each loop covered on its own and max-combined).
 import { glyphCells } from './formdecal.js';
+import { vfontLoops, VFONTS } from './vfont.js';
+import { expandMark } from './badges.js';
+import { turnLoops } from './markread.js';
 
 const fin = Number.isFinite;
+const centreOf = (loops) => { let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity; for (const P of loops) for (const [u, v] of P) { u0 = Math.min(u0, u); v0 = Math.min(v0, v); u1 = Math.max(u1, u); v1 = Math.max(v1, v); } return [(u0 + u1) / 2, (v0 + v1) / 2]; };
 const isPt = (p) => Array.isArray(p) && p.length >= 2 && fin(Number(p[0])) && fin(Number(p[1]));
-export const MARK_HELP = 'marks:[{pts:[[u,v],..], holes?} | {line:[[u,v],..], w, kind?:"solid"|"dashed"|"chevron", dash?, gap?} | {frame:[u0,v0,u1,v1], w, cut?} | {text, at:[u,v], h (cap height), rot?, font?:"block"|"stencil", align?, weight?}, color?, style?:"stepped", cell?] (metres)';
+export const MARK_HELP = 'marks:[{pts:[[u,v],..], holes?} | {line:[[u,v],..], w, kind?:"solid"|"dashed"|"chevron", dash?, gap?} | {frame:[u0,v0,u1,v1], w, cut?} | {text, at:[u,v], h (cap height), rot?, read_from?:"+z"|"-x"|"back"|[x,y,z] (reader side), font?:"block"|"stencil"|"sans"|"sans_stencil", align?, weight?, tracking?, slant?} | {loops:[[[u,v],..],..]} | {badge, ..} | {stamp:{pts, holes?}, at, size, count?, gap?} | {barcode:seed, box}, angle? (deg, any mark), color?, pattern?:"hazard", color2?, stripe?, style?:"stepped", cell?] (metres)';
 
 /** Stroke an open polyline into one closed loop of width w (square ends). */
 function stroke(P, w) {
@@ -30,9 +34,19 @@ function along(P, cum, s) {
 /** One mark -> closed loops in metres (a frame is an outer loop and an inner loop: even-odd ring). */
 export function markLoops(m, where = 'mark', flipText = false) {
   if (!m || typeof m !== 'object') throw new Error(`${where} must be an object: ${MARK_HELP}`);
+  // X10 item 4: angle (degrees) turns a shape, line or frame about its own centre (text: added to rot)
+  if (m.text === undefined && fin(m.angle) && m.angle) {
+    const { angle, ...rest } = m, L = markLoops(rest, where, flipText);
+    return { ...L, loops: turnLoops(L.loops, angle, centreOf(L.loops)), ...(L.holes ? { holes: turnLoops(L.holes, angle, centreOf(L.loops)) } : {}) };
+  }
+  if (m._flip !== undefined) flipText = m._flip;   // a text mark resolved for its reader (markread.js)
   if (m.pts !== undefined) {
     if (!Array.isArray(m.pts) || m.pts.length < 3 || !m.pts.every(isPt)) throw new Error(`${where}.pts must be 3+ points [[u,v],..] (metres)`);
     return { loops: [m.pts.map((p) => [+p[0], +p[1]])], holes: (m.holes ?? []).map((h) => h.map((p) => [+p[0], +p[1]])) };
+  }
+  if (m.loops !== undefined) {   // X11: several filled outlines, a union (barcodes, stripes)
+    if (!Array.isArray(m.loops) || !m.loops.every((L) => Array.isArray(L) && L.length >= 3 && L.every(isPt))) throw new Error(`${where}.loops must be a list of 3+ point outlines [[[u,v],..],..] (metres)`);
+    return { loops: m.loops.map((L) => L.map((p) => [+p[0], +p[1]])), separate: true };
   }
   if (m.line !== undefined) {
     if (!Array.isArray(m.line) || m.line.length < 2 || !m.line.every(isPt)) throw new Error(`${where}.line must be 2+ points [[u,v],..] (metres)`);
@@ -73,15 +87,20 @@ export function markLoops(m, where = 'mark', flipText = false) {
   }
   if (m.text !== undefined) {
     if (!isPt(m.at) || !(fin(m.h) && m.h > 0)) throw new Error(`${where}: text needs at:[u,v] (its centre, metres) and h (cap height, metres)`);
-    const s = String(m.text).toUpperCase(), n = s.length, cell = m.h / 7, rot = fin(m.rot) ? m.rot : 0;
+    const s = String(m.text).toUpperCase(), n = s.length, cell = m.h / 7, rot = (fin(m.rot) ? m.rot : 0) + (m._flip === undefined && fin(m.angle) ? m.angle : 0);
     if (!n) return { loops: [] };
     const font = m.font ?? 'block';
-    if (!['block', 'stencil'].includes(font)) throw new Error(`${where}.font must be "block" or "stencil" (the 5 x 7 cell font)`);
+    if (!['block', 'stencil', ...VFONTS].includes(font)) throw new Error(`${where}.font must be "block" or "stencil" (the 5 x 7 cell font), "sans" or "sans_stencil" (heavy smooth vector letters)`);
+    if (VFONTS.includes(font)) {   // X11: vector outlines in cap heights -> metres
+      const a = (rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), mu = flipText === 'u' || flipText === true || flipText === 'uv' ? -1 : 1, mv = flipText === 'v' || flipText === 'uv' ? -1 : 1;   // INT8: 'uv' (X10 read_from behind) as in the cell font
+      const L = vfontLoops(s, { weight: m.weight, tracking: m.tracking, slant: m.slant, stencil: font === 'sans_stencil', align: m.align, where });
+      return { loops: L.map((P) => P.map(([lx, ly]) => { const x = lx * m.h * mu, y = ly * m.h * mv; return [m.at[0] + x * ca - y * sa, m.at[1] + x * sa + y * ca]; })), separate: true };
+    }
     // weight 0..1 grows each cell run by up to 0.15 cell (bolder strokes); 0 = the exact cells
     const gap = -cell * 0.15 * Math.max(0, Math.min(1, fin(m.weight) ? m.weight : 0));
     const w = (n * 6 - 1) * cell, align = m.align ?? 'center', off = align === 'left' ? 0 : align === 'right' ? -w : -w / 2;
     // flipText: 'u' mirrors the glyphs across their vertical axis, 'v' across their baseline (a face read from its other side)
-    const a = (rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), mu = flipText === 'u' || flipText === true ? -1 : 1, mv = flipText === 'v' ? -1 : 1;
+    const a = (rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), mu = flipText === 'u' || flipText === true || flipText === 'uv' ? -1 : 1, mv = flipText === 'v' || flipText === 'uv' ? -1 : 1;
     const map = (lx, ly) => { const x = lx * mu, y = ly * mv; return [m.at[0] + x * ca - y * sa, m.at[1] + x * sa + y * ca]; };
     const loops = [];
     [...s].forEach((ch, i) => {
@@ -100,7 +119,7 @@ export function markLoops(m, where = 'mark', flipText = false) {
     });
     return { loops, separate: true };
   }
-  throw new Error(`${where}: give pts, line, frame or text. ${MARK_HELP}`);
+  throw new Error(`${where}: give pts, line, frame, text, loops, badge, stamp or barcode. ${MARK_HELP}`);
 }
 /** Even-odd inside test over several loops. */
 function insideAny(x, y, loops) {
@@ -162,18 +181,36 @@ export function marksToShapes(marks, box, defs = {}, where = 'marks') {
   const unit = (L) => L.map(([u, v]) => [(u - u0) / w, (v - v0) / h]);
   const shapes = [];
   let cells = 0;
-  marks.forEach((m, i) => {
-    const wi = `${where}[${i}]`, L = markLoops(m, wi, defs.flip ?? false), cell = stepOf(m, defs, wi);
+  flatMarks(marks, where).forEach(([m, wi]) => {
+    const L = markLoops(m, wi, defs.flip ?? false), cell = stepOf(m, defs, wi);
+    // X11: pattern:"hazard" (stripe = band width, metres) on any filled mark
+    const pat = m.pattern === 'hazard' ? { pattern: 'hazard', color2: m.color2 ?? '#16181c', stripe: (Number.isFinite(m.stripe) && m.stripe > 0 ? m.stripe : 0.05) / Math.min(w, h) } : {};
+    if (m.pattern !== undefined && m.pattern !== 'hazard') throw new Error(`${wi}.pattern must be "hazard" (stripes in color and color2)`);
     let loops = [...L.loops, ...(L.holes ?? [])];
     if (cell > 0) { loops = stepLoops(loops, cell, !!L.separate, defs.origin ?? [0, 0]); cells += loops.length; }
-    else if (!L.separate && loops.length > 1) { shapes.push({ pts: unit(loops[0]), holes: loops.slice(1).map(unit), color: m.color ?? defs.color ?? '#eeeeee' }); return; }
-    if (loops.length) shapes.push({ multi: loops.map(unit), color: m.color ?? defs.color ?? '#eeeeee' });
+    else if (!L.separate && loops.length > 1) { shapes.push({ pts: unit(loops[0]), holes: loops.slice(1).map(unit), color: m.color ?? defs.color ?? '#eeeeee', ...pat }); return; }
+    else if (!L.separate && loops.length === 1 && pat.pattern) { shapes.push({ pts: unit(loops[0]), color: m.color ?? defs.color ?? '#eeeeee', ...pat }); return; }
+    if (loops.length) shapes.push({ multi: loops.map(unit), color: m.color ?? defs.color ?? '#eeeeee', ...pat });
   });
   return { shapes, cells };
 }
 /** The bounds [u0, v0, u1, v1] of marks (metres), padded by pad. null when there are none. */
 export function marksBounds(marks, flip = false, pad = 0) {
   let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
-  marks.forEach((m, i) => { const L = markLoops(m, `marks[${i}]`, flip); for (const P of L.loops) for (const [u, v] of P) { u0 = Math.min(u0, u); v0 = Math.min(v0, v); u1 = Math.max(u1, u); v1 = Math.max(v1, v); } });
+  flatMarks(marks, 'marks').forEach(([m, wi]) => { const L = markLoops(m, wi, flip); for (const P of L.loops) for (const [u, v] of P) { u0 = Math.min(u0, u); v0 = Math.min(v0, v); u1 = Math.max(u1, u); v1 = Math.max(v1, v); } });
   return u0 === Infinity ? null : [u0 - pad, v0 - pad, u1 + pad, v1 + pad];
+}
+/** X11: composite marks (badge, stamp, barcode) expanded into plain marks: -> [[mark, where]]. */
+function flatMarks(marks, where) {
+  return marks.flatMap((m, i) => { const wi = `${where}[${i}]`, ex = expandOne(m, wi); return ex ? ex.map((e, k) => [e, `${wi}.${k}`]) : [[m, wi]]; });
+}
+/**
+ * INT8: a composite mark expanded (null for a plain mark), with X10's angle kept: a badge or stamp row turns about its
+ * at (angle added to rot), a barcode's bars turn about their own centre.
+ */
+export function expandOne(m, where) {
+  const ang = m && typeof m === 'object' && fin(m.angle) && m.angle ? m.angle : 0;
+  if (!ang || m.barcode !== undefined) { const ex = expandMark(m, where); return ex && ang ? ex.map((e) => ({ ...e, angle: ang })) : ex; }
+  const { angle: _a, ...rest } = m;
+  return expandMark({ ...rest, rot: (fin(m.rot) ? m.rot : 0) + ang }, where);
 }

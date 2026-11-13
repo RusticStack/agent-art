@@ -3,6 +3,7 @@
 // grows past its host). Pure functions on the blueprint object.
 import { normPath } from './blueprint.js';
 import { expandStamps } from './stamps.js';
+import { normEdge } from './bpsection.js';
 
 const fin = Number.isFinite;
 const ID_RE = /^[a-z][a-z0-9_]*$/;
@@ -37,6 +38,9 @@ export function autoFixBlueprint(bp0) {
       const set = (k, val) => { if (p[k] !== val) { p = { ...p, [k]: val }; changed = true; } };
       if (p.id !== undefined) set('id', low(p.id, `views.${v} path id`));
       if (p.id_prefix !== undefined) set('id_prefix', low(p.id_prefix, `views.${v} stamp id_prefix`));
+      // X10: a rod or stack takes its ends from rod / stack; an empty pts:[] beside it is dropped (it was read as an
+      // outline of 0 points, and the anchors the rod names were then reported missing)
+      if ((p.rod || p.stack) && Array.isArray(p.pts) && !p.pts.length) { const { pts: _p, ...rest } = p; p = rest; changed = true; fixes.push(`views.${v} "${p.id}": pts:[] dropped (a ${p.rod ? 'rod' : 'stack'} takes its ends from ${p.rod ? 'rod.from / to' : 'stack.from'}, not pts)`); }
       // a revolve sets its own lateral width: x_at alone is its centre
       if (p.revolve && p.x_at !== undefined && p.x_w === undefined && p.x === undefined) { set('x_w', 0.001); fixes.push(`views.${v} "${p.id}": revolve with x_at and no x_w: x_at is the revolve's lateral centre (its radius sets the width)`); }
       // bevel over half the depth: clamp
@@ -115,10 +119,14 @@ export function allPathProblems(bp) {
   const out = [];
   let ex;
   try { ex = expandStamps(bp).bp; } catch (e) { return [e.message]; }
+  // X10: the blueprint's named anchors and edge reach each path here too (with {} a valid anchor was reported missing)
+  let edge;
+  try { edge = normEdge(ex.edge, 'blueprint'); } catch (e) { out.push(e.message); }
+  const defs = { edge, anchors: ex.anchors };
   for (const [v, body] of Object.entries(ex.views ?? {})) {
     const L = listOf(body);
     if (!Array.isArray(L)) continue;
-    L.forEach((p, i) => { try { normPath(p, v, i, new Set([p?.id]), {}); } catch (e) { out.push(e.message); } });
+    L.forEach((p, i) => { try { normPath(p, v, i, new Set([p?.id]), defs); } catch (e) { out.push(e.message); } });
   }
   return out;
 }
@@ -127,6 +135,7 @@ export function allPathProblems(bp) {
  * Geometry that builds but is likely wrong: a revolve axis outside its outline; stamps that grow past their host.
  * Also how each library stamp grew (its extent from at). N = the normalised blueprint. -> {warnings, stamps_grew}
  */
+const STAMP_INSTANCE_KEYS = new Set(['stamp', 'at', 'rot', 'scale', 'mirror', 'params', 'id_prefix', 'id', 'depth', 'x', 'x_at', 'x_w', 'material', 'layer', 'both', 'repeat', 'on', 'side', 'sunk', 'proud', 'group', 'shade', 'note']);
 export function blueprintWarnings(bp, N) {
   const warnings = [], grew = [];
   for (const [v, P] of Object.entries(N.views ?? {})) {
@@ -152,6 +161,9 @@ export function blueprintWarnings(bp, N) {
       if (!pts.length) return;
       const u0 = Math.min(...pts.map((z) => z[0])), u1 = Math.max(...pts.map((z) => z[0])), v0 = Math.min(...pts.map((z) => z[1])), v1 = Math.max(...pts.map((z) => z[1]));
       const id = it.id_prefix ?? it.id ?? it.stamp, at = it.at;
+      // X10: a field a stamp instance does not read is named (it used to be dropped without a word)
+      const unread = Object.keys(it).filter((k) => !STAMP_INSTANCE_KEYS.has(k));
+      if (unread.length) warnings.push(`${v} stamp "${id}": ${unread.join(', ')} ${unread.length > 1 ? 'are' : 'is'} not read on a stamp instance (it reads ${[...STAMP_INSTANCE_KEYS].join(', ')}); set them on the stamp's paths, or patch the built paths "${id}_*"`);
       const dir = (a, b, ax) => (Math.abs(b - at[ax === 'u' ? 0 : 1]) >= Math.abs(a - at[ax === 'u' ? 0 : 1]) ? `+${ax} ${r5(b - at[ax === 'u' ? 0 : 1])}` : `-${ax} ${r5(at[ax === 'u' ? 0 : 1] - a)}`);
       grew.push(`${id} (${it.stamp}) from at [${at}]: ${dir(u0, u1, 'u')} m, ${dir(v0, v1, 'v')} m (u ${r5(u0)}..${r5(u1)}, v ${r5(v0)}..${r5(v1)})`);
       const host = adds.find((q) => !one.some((o) => o.id === q.id) && inside(at, q.pts)) ?? null;
@@ -160,7 +172,7 @@ export function blueprintWarnings(bp, N) {
       const H = [Math.min(...ref.map((z) => z[0])), Math.min(...ref.map((z) => z[1])), Math.max(...ref.map((z) => z[0])), Math.max(...ref.map((z) => z[1]))];
       const over = Math.max(H[0] - u0, u1 - H[2], H[1] - v0, v1 - H[3]);
       const size = Math.max(u1 - u0, v1 - v0);
-      if (over > Math.max(0.002, size * 0.1)) warnings.push(`${v} stamp "${id}" (${it.stamp}) reaches ${r5(over)} m past ${host ? `its host "${host.id}"` : 'every add path'} (stamp u ${r5(u0)}..${r5(u1)}, v ${r5(v0)}..${r5(v1)}; ${host ? 'host' : 'drawing'} u ${r5(H[0])}..${r5(H[2])}, v ${r5(H[1])}..${r5(H[3])}). It grows from at along ${it.stamp === 'rail' ? '+u (len)' : 'its own local +u / +v'}; move at, set rot, or shorten it`);
+      if (over > Math.max(0.002, size * 0.1)) warnings.push(`${v} stamp "${id}" (${it.stamp}) reaches ${r5(over)} m past ${host ? `its host "${host.id}"` : 'every add path'} (stamp u ${r5(u0)}..${r5(u1)}, v ${r5(v0)}..${r5(v1)}; ${host ? 'host' : 'drawing'} u ${r5(H[0])}..${r5(H[2])}, v ${r5(H[1])}..${r5(H[3])}). It grows from at along ${it.stamp === 'rail' ? '+u (len)' : 'its own local +u / +v'}; move at, set rot, or shorten it${(it.stamp === 'ribs' || it.stamp === 'vent') && it.params && it.params.dir === 'u' ? `. dir:"u" stacks the ${it.stamp === 'ribs' ? 'ribs' : 'slots'} along +v (each runs along u); a row along u is dir:"v"` : ''}`);
     });
   }
   return { warnings, stamps_grew: grew.slice(0, 12) };

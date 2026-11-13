@@ -345,9 +345,23 @@ export function renderSheet(bp, o = {}) {
     const r = renderView(S, c, { ...o, bg, callouts: callouts.get(c.v.id) ?? [], source: c.v.detail ? S.views.find((x) => x.id === c.v.detail.of) : null });
     rendered.set(c.v.id, r);
     for (let y = 0; y < c.H; y++) out.set(r.rgba.subarray(y * c.W * 4, (y + 1) * c.W * 4), ((c.y + y) * L.W + c.x) * 4);
-    views.push({ view: c.v.id, cam: c.v.C.cam, preview: previewOf(c.v.C), frame_m: c.frame.map(r4), px_per_m: r4(c.k), ...(c.v.depthStrip ? { depth_strip: c.v.depthStrip.length } : {}), ...(r.notes.length ? { notes: r.notes.slice(0, 6) } : {}) });
+    const ax = axesOf(c.v.C);
+    views.push({ view: c.v.id, cam: c.v.C.cam, preview: previewOf(c.v.C), axes: `right ${ax.right}, up ${ax.up}, seen from ${ax.from}`, ...(c.v.underlay && (c.v.underlay.image || c.v.underlay.canvas) ? { underlay_note: ax.box } : {}), frame_m: c.frame.map(r4), px_per_m: r4(c.k), ...(c.v.depthStrip ? { depth_strip: c.v.depthStrip.length } : {}), ...(r.notes.length ? { notes: r.notes.slice(0, 6) } : {}) });
   }
   return { width: L.W, height: L.H, data: out, views, rendered, S, L };
+}
+/** X10 item 5: an image mirrored across its vertical axis (u), its horizontal axis (v) or both (uv). */
+export function flipImage(img, f) {
+  if (!['u', 'v', 'uv'].includes(f)) throw new Error('underlay flip must be "u" (left-right), "v" (up-down) or "uv"');
+  const { width: W, height: H, data } = img, out = new Uint8ClampedArray(W * H * 4), fu = f.includes('u'), fv = f.includes('v');
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const s = ((fv ? H - 1 - y : y) * W + (fu ? W - 1 - x : x)) * 4, d = (y * W + x) * 4; out[d] = data[s]; out[d + 1] = data[s + 1]; out[d + 2] = data[s + 2]; out[d + 3] = data[s + 3]; }
+  return { width: W, height: H, data: out };
+}
+const AXN = ['x', 'y', 'z'];
+/** X10 item 5: a view's axes in words: which world direction runs right and up on the sheet, and where it looks from. */
+export function axesOf(C) {
+  const name = (v) => { const i = [0, 1, 2].reduce((b, k) => (Math.abs(v[k]) > Math.abs(v[b]) ? k : b), 0); return Math.abs(v[i]) > 0.98 ? `${v[i] > 0 ? '+' : '-'}${AXN[i]}` : `[${v.map(r4).join(', ')}]`; };
+  return { right: name(C.xc), up: name(C.yc), from: name(C.zc), box: 'underlay box [u0, v0, u1, v1] is in these axes (u = right, v = up); underlay flip:"u" mirrors the image' };
 }
 /** The model-preview camera of a view (orthographic: yaw / pitch; perspective: a placed camera). */
 export function previewOf(C) {
@@ -379,7 +393,7 @@ export function renderView(S, cell, o = {}) {
     if (o.T && o.T.length) { const r = clayRender(o.T, v.C, tf, W, H, Lv); paintInto(base, r.mask, (i) => [r.buf[i * 4], r.buf[i * 4 + 1], r.buf[i * 4 + 2]], ul.opacity ?? 0.6); }
     else ctx.notes.push('underlay model: the model has no built parts yet (build it, then render the sheet again)');
   } else if (ul && (ul.image || ul.canvas)) {
-    const img = o.images?.[ul.image ?? ul.canvas];
+    const img0 = o.images?.[ul.image ?? ul.canvas], img = img0 && ul.flip ? flipImage(img0, ul.flip) : img0;   // X10: flip:"u"|"v"|"uv" mirrors the image in the view
     if (img) drawImage(base, W, H, img, ul.box ? [tf([ul.box[0], ul.box[3]]), tf([ul.box[2], ul.box[1]])] : [[ox, lab + pad], [ox + (frame[2] - frame[0]) * k, lab + pad + (frame[3] - frame[1]) * k]], ul.opacity ?? 0.5);
     else ctx.notes.push(`underlay: image "${ul.image ?? ul.canvas}" could not be read`);
   }
@@ -903,7 +917,7 @@ export function compareSheet(bp, T, ids, o = {}) {
     const entry = { view: id, iou: r3(iou), tone: r3(tone), edges_f1: r3(f1), regions };
     // against an image underlay: edge agreement and tone where the model is
     if (v.underlay && (v.underlay.image || v.underlay.canvas) && o.images?.[v.underlay.image ?? v.underlay.canvas]) {
-      const ub = new Float32Array(W * H * 4), img = o.images[v.underlay.image ?? v.underlay.canvas], fr = c.frame, ox = c.pad + Math.max(0, (W - 2 * c.pad - (fr[2] - fr[0]) * c.k) / 2);
+      const ub = new Float32Array(W * H * 4), img0 = o.images[v.underlay.image ?? v.underlay.canvas], img = v.underlay.flip ? flipImage(img0, v.underlay.flip) : img0, fr = c.frame, ox = c.pad + Math.max(0, (W - 2 * c.pad - (fr[2] - fr[0]) * c.k) / 2);
       drawImage(ub, W, H, img, v.underlay.box ? [ctx.tf([v.underlay.box[0], v.underlay.box[3]]), ctx.tf([v.underlay.box[2], v.underlay.box[1]])] : [[ox, c.lab + c.pad], [ox + (fr[2] - fr[0]) * c.k, c.lab + c.pad + (fr[3] - fr[1]) * c.k]], 1);
       const ul = new Float32Array(W * H); for (let i = 0; i < W * H; i++) ul[i] = lumOf(ub, i);
       const eU = sobel(ul, W, H).map((x) => (x > 0.3 ? 1 : 0));
