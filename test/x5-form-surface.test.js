@@ -61,3 +61,37 @@ test('item 1: the reply lists only what was drawn: a key with no faces to land o
   const r = e.run('model_form', { name: 'c', form: block({ color: '#808080', cavity: 0.8 }) });
   assert.match(r.masses[0].wear_drawn, /cavity 0\.8 on 0 faces \(no concave creases/);
 });
+
+// ---- item 2: defs + use ------------------------------------------------------------------------------------------
+import { buildForm } from '../src/model/form.js';
+const SEAT = { a: [-1, 0, -1], b: [1, 0, -1], c: [1, 0, 1], d: [-1, 0, 1], e: [-1, 0.5, -1], f: [1, 0.5, -1], g: [1, 0.5, 1], h: [-1, 0.5, 1] };
+const SEATF = [['a', 'b', 'c', 'd'], ['e', 'f', 'g', 'h'], ['a', 'b', 'f', 'e'], ['b', 'c', 'g', 'f'], ['c', 'd', 'h', 'g'], ['d', 'a', 'e', 'h']];
+const bbOf = (P, pre) => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const [id, p] of P) if (id.startsWith(pre)) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); } return { lo, hi }; };
+
+test('item 2: a numeric box inside a def follows use.at, rotate and scale (it used to stay at the origin)', () => {
+  const form = {
+    points: SEAT,
+    defs: { stick: { masses: [{ id: 'grip', box: { at: [0, 0.27, 0], size: [0.07, 0.14, 0.4] } }] } },
+    masses: [{ id: 'seat', faces: SEATF }, { use: 'stick', id: 'st_a', at: [0.4, 0.5, 0.2] }, { use: 'stick', id: 'st_b', at: [-0.4, 0.5, 0.2], rotate: [0, 90, 0], scale: 2 }],
+  };
+  const b = buildForm(form);
+  const A = bbOf(b.P, 'st_a.'), B = bbOf(b.P, 'st_b.');
+  assert.ok(Math.abs((A.lo[0] + A.hi[0]) / 2 - 0.4) < 1e-6 && Math.abs((A.lo[1] + A.hi[1]) / 2 - 0.77) < 1e-6, `copy a centred on its at + the def centre: ${JSON.stringify(A)}`);
+  // rotated 90 deg about y and scaled 2: the 0.4 m long side now runs along x and is 0.8 m
+  assert.ok(Math.abs(B.hi[0] - B.lo[0] - 0.8) < 1e-6 && Math.abs(B.hi[2] - B.lo[2] - 0.14) < 1e-6, `copy b turned and scaled: ${JSON.stringify(B)}`);
+  for (const m of b.masses.filter((x) => x.id !== 'seat')) { assert.equal(m.topo.open.length + m.topo.nonManifold.length, 0, m.id); assert.ok(m.polys.some((p) => p.id === `${m.id}.box0_top`), 'box face ids kept'); }
+});
+
+test('item 2: def boxes in a mirrored form give closed copies on both sides; coincident and far-away uses are warned', () => {
+  const e = new Engine({ home: tmp() });
+  const form = {
+    mirror: 'x', points: SEAT,
+    defs: { slot: { masses: [{ id: 's', material: 'trim', box: { at: [0, 0, 0], size: [0.16, 0.08, 0.4] } }, { id: 't', box: { at: [0, 0.06, 0], size: [0.1, 0.04, 0.3] } }] } },
+    masses: [{ id: 'hull', faces: SEATF }, { use: 'slot', id: 'sl1', at: [0.6, 0.55, 0.3], rotate: [0, 25, 0] }, { use: 'slot', id: 'sl2', at: [0.6, 0.55, 0.3], rotate: [0, 25, 0] }, { use: 'slot', id: 'sl3', at: [30, 0, 0] }],
+  };
+  const r = e.run('model_form', { name: 'slots', form });
+  for (const m of r.masses.filter((x) => /^sl/.test(x.mass))) { assert.equal(m.closed, true, `${m.mass}: ${JSON.stringify(m)}`); assert.ok(!m.non_manifold && !m.self_intersections, JSON.stringify(m)); }
+  assert.ok(r.masses.find((m) => m.mass === 'sl1_s').faces === 12, 'the copy and its mirror twin');
+  assert.ok(r.use_warnings.some((w) => /"sl2" lands exactly on "sl1"/.test(w)), JSON.stringify(r.use_warnings));
+  assert.ok(r.use_warnings.some((w) => /"sl3" sits outside the model/.test(w)), JSON.stringify(r.use_warnings));
+});

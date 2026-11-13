@@ -207,6 +207,53 @@ function renameMass(M, ren, known) {
   for (const k of PT_KEYS) if (M[k] !== undefined) out[k] = walk(M[k], k);
   return out;
 }
+/** X5: a use whose copy lands on another copy (same points) or far outside the model's own points is warned. */
+function useChecks(form, points, placed, warn) {
+  const bb = (ids) => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const id of ids) { const p = points[id]; if (!Array.isArray(p)) continue; for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); } } return lo[0] <= hi[0] ? { lo, hi } : null; };
+  const r3 = (v) => v.map((x) => Math.round(x * 1000) / 1000);
+  const boxes = placed.map((c) => ({ ...c, b: bb(c.ids) })).filter((c) => c.b);
+  const seen = new Map();
+  for (const c of boxes) {
+    const k = `${c.use}|${r3(c.b.lo)}|${r3(c.b.hi)}`;
+    if (seen.has(k)) warn.push(`use "${c.id}" lands exactly on "${seen.get(k)}" (same def, same place ${JSON.stringify(r3(c.b.lo))}..${JSON.stringify(r3(c.b.hi))} m): give it its own at, or remove it`);
+    else seen.set(k, c.id);
+  }
+  const own = bb(Object.keys(form.points || {}).filter((id) => Array.isArray(form.points[id])));
+  if (!own) return;
+  const pad = Math.max(0.25, 0.25 * Math.hypot(own.hi[0] - own.lo[0], own.hi[1] - own.lo[1], own.hi[2] - own.lo[2]));
+  for (const c of boxes) {
+    const out = [0, 1, 2].some((k) => c.b.hi[k] < own.lo[k] - pad || c.b.lo[k] > own.hi[k] + pad);
+    if (out) warn.push(`use "${c.id}" sits outside the model (its points ${JSON.stringify(r3(c.b.lo))}..${JSON.stringify(r3(c.b.hi))} m; the form's points span ${JSON.stringify(r3(own.lo))}..${JSON.stringify(r3(own.hi))} m): check its at`);
+  }
+}
+const BOX_F = { front: ['lbf', 'rbf', 'rtf', 'ltf'], back: ['rbk', 'lbk', 'ltk', 'rtk'], left: ['lbk', 'lbf', 'ltf', 'ltk'], right: ['rbf', 'rbk', 'rtk', 'rtf'], top: ['ltf', 'rtf', 'rtk', 'ltk'], bottom: ['lbk', 'rbk', 'rbf', 'lbf'] };
+/**
+ * X5: a def mass's generators placed by a use. xf(p) = a def-local point -> world, xv(v) = a def-local vector -> world
+ * (rotated, scaled, mirrored), s = the scale. A box whose centre is a number or a def point becomes 8 world points and 6
+ * faces with the box's usual ids (<mass>.box<i>_<side>), so it turns with rotate; prism / wedge dir and shift turn, depth,
+ * wall and size scale. A box centred on a plain (non-def) point stays as it was. -> a new mass spec.
+ */
+function placeGenerators(M, dP, xf, xv, s, points, pre, massId) {
+  if (!M || typeof M !== 'object') return M;
+  const many = (v) => (v === undefined || v === null ? [] : Array.isArray(v) && (v.length === 0 || typeof v[0] === 'object') ? v : [v]);
+  const out = { ...M };
+  if (M.box !== undefined) {
+    const keep = [], faces = [...(M.faces || [])];
+    many(M.box).forEach((B, i) => {
+      const local = B && Array.isArray(B.size) && B.size.length === 3 && B.size.every((x) => fin(x) && x > 0) && (B.at === undefined || (Array.isArray(B.at) && B.at.length === 3 && B.at.every(fin)) || (typeof B.at === 'string' && Array.isArray(dP[B.at])));
+      if (!local) { keep.push(B); return; }
+      const c = B.at === undefined ? [0, 0, 0] : typeof B.at === 'string' ? dP[B.at] : B.at, [hx, hy, hz] = B.size.map((x) => x / 2);
+      const pid = (k) => `${pre}_box${i}_${k}`;
+      for (const k of ['lbk', 'rbk', 'rtk', 'ltk', 'lbf', 'rbf', 'rtf', 'ltf']) points[pid(k)] = xf([c[0] + (k[0] === 'r' ? hx : -hx), c[1] + (k[1] === 't' ? hy : -hy), c[2] + (k[2] === 'f' ? hz : -hz)]);
+      for (const [nm, f] of Object.entries(BOX_F)) faces.push({ pts: f.map(pid), id: `${String(massId).toLowerCase()}.box${i}_${nm}`, ...(B.material !== undefined ? { material: B.material } : {}), ...(B.shade !== undefined ? { shade: B.shade } : {}) });
+    });
+    if (keep.length) out.box = keep; else delete out.box;
+    out.faces = faces;
+  }
+  for (const k of ['prism', 'wedge']) if (M[k] !== undefined) out[k] = many(M[k]).map((B) => (!B || typeof B !== 'object' ? B : { ...B, ...(fin(Number(B.depth)) ? { depth: Number(B.depth) * s } : {}), ...(Array.isArray(B.dir) && B.dir.length === 3 && B.dir.every(fin) ? { dir: xv(B.dir) } : {}), ...(Array.isArray(B.shift) && B.shift.length === 3 && B.shift.every(fin) ? { shift: xv(B.shift) } : {}) }));
+  if (M.tub !== undefined) out.tub = many(M.tub).map((T) => (!T || typeof T !== 'object' ? T : { ...T, ...(fin(Number(T.wall)) ? { wall: Number(T.wall) * s } : {}), ...(fin(Number(T.depth)) ? { depth: Number(T.depth) * s } : {}) }));
+  return out;
+}
 /**
  * Expand masses with use:"<def>" into plain masses + points. A use: {use, id (prefix), at?:[x,y,z]|"<pt>", rotate?:[deg x,y,z],
  * scale?:s, mirror?:"x" (flip x), params?:{..}, material?, repeat?:{n, step:[x,y,z]} | {n, to:[x,y,z]|"<pt>"} | {nx, ny, step, step2}}.
@@ -216,7 +263,7 @@ export function expandUses(form) {
   const defs = form.defs || {};
   const masses = form.masses || [];
   if (!masses.some((M) => M && M.use !== undefined)) return form;
-  const points = { ...(form.points || {}) }, out = [];
+  const points = { ...(form.points || {}) }, out = [], placed = [], warn = [];
   const baseP = (v, where) => { if (typeof v === 'string') { const q = points[v]; if (!Array.isArray(q)) throw new Error(`${where}: no point "${v}" (a use's at / to names a plain point)`); return q; } return v; };
   masses.forEach((U, ui) => {
     if (!U || U.use === undefined) { out.push(U); return; }
@@ -235,16 +282,22 @@ export function expandUses(form) {
     const known = new Set(Object.keys(dP));
     offs.forEach((off, ci) => {
       const pre = offs.length > 1 ? `${U.id}_${ci}` : U.id;
-      const ren = (id) => `${pre}.${id}`;
+      const ren = (id) => `${pre}.${id}`, before = new Set(Object.keys(points));
       for (const [id, p] of Object.entries(dP)) { const q = app(R, [p[0] * s * fx, p[1] * s, p[2] * s]); points[ren(id)] = [at[0] + off[0] + q[0], at[1] + off[1] + q[1], at[2] + off[2] + q[2]].map((v) => Math.round(v * 1e6) / 1e6); }
+      const xf = (p) => { const q = app(R, [p[0] * s * fx, p[1] * s, p[2] * s]); return [at[0] + off[0] + q[0], at[1] + off[1] + q[1], at[2] + off[2] + q[2]].map((v) => Math.round(v * 1e6) / 1e6); };
       dM.forEach((M, mi) => {
         const id = dM.length === 1 ? pre : `${pre}_${M.id ?? `m${mi}`}`;
+        // X5: numbers inside a def (box centre and size, prism dir / shift / depth, tub wall / depth) follow the use's
+        // at / rotate / scale / mirror like the def points do (they used to stay at the origin)
+        M = placeGenerators(M, dP, xf, (v) => { const q = app(R, [v[0] * s * fx, v[1] * s, v[2] * s]); return q.map((x) => Math.round(x * 1e6) / 1e6); }, s, points, `${pre}.${M.id ?? `m${mi}`}`, id);
         const m2 = { ...renameMass(M, ren, known), id, ...(U.material !== undefined ? { material: U.material } : {}), ...(U.hidden !== undefined ? { hidden: U.hidden } : {}) };
         if (U.mirror === 'x' || form.mirror === 'x') m2.mirror = M.mirror ?? (form.mirror === 'x' && U.mirror !== 'x' ? undefined : false);
         if (m2.mirror === undefined) delete m2.mirror;
         out.push(m2);
       });
+      placed.push({ id: pre, use: U.use, ids: Object.keys(points).filter((k) => !before.has(k)) });
     });
   });
-  return { ...form, points, masses: out };
+  useChecks(form, points, placed, warn);
+  return { ...form, points, masses: out, ...(warn.length ? { use_warnings: warn } : {}) };
 }

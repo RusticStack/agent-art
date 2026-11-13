@@ -406,11 +406,16 @@ function bevelEdge(m, P, op, where) {
 /** Mirror the polygons and ridges of a mass across x = 0 (twins made on demand); duplicates are dropped. */
 export function mirrorMass(m, P, twin) {
   makeTwins(P, twin);
+  // X5: a twin is looked for among the mass's own points first: another mass with a point at the mirrored spot (copies
+  // that coincide, touching masses) must not lend its point, or the mirrored faces join the wrong mass (non-manifold)
+  const own = new Map(), pk = (p) => `${Math.round(p[0] / MIRROR_TOL)},${Math.round(p[1] / MIRROR_TOL)},${Math.round(p[2] / MIRROR_TOL)}`;
+  for (const p of m.polys) for (const id of p.ids) { const q = P.get(id); if (q && !own.has(pk(q))) own.set(pk(q), id); }
+  const twinOf = (id) => { const q = P.get(id); if (q && q[0] !== 0) { const h = own.get(pk([-q[0], q[1], q[2]])); if (h !== undefined) return h; } return twin.get(id) ?? id; };
   const key = (ids) => [...ids].sort().join('|');
   const seen = new Set(m.polys.map((p) => key(p.ids)));
   const out = [];
   for (const p of m.polys) {
-    const t = p.ids.map((id) => twin.get(id) ?? id);
+    const t = p.ids.map(twinOf);
     if (t.every((x, i) => x === p.ids[i])) continue;
     const k = key(t);
     if (seen.has(k)) continue;
@@ -420,7 +425,7 @@ export function mirrorMass(m, P, twin) {
   m.polys.push(...out);
   const rk = new Set(m.ridges.map((r) => key(r.ids)));
   for (const r of [...m.ridges]) {
-    const t = r.ids.map((id) => twin.get(id) ?? id), k = key(t);
+    const t = r.ids.map(twinOf), k = key(t);
     if (rk.has(k)) continue;
     rk.add(k); m.ridges.push({ ...r, ids: t, id: `${r.id}_m` });
   }
@@ -687,7 +692,7 @@ export function buildForm(form0, opts = {}) {
     }
     m.topo = o;
   }
-  return { masses, P, twin, mirror };
+  return { masses, P, twin, mirror, ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}) };
 }
 function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
 

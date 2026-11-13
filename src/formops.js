@@ -625,6 +625,7 @@ export function formOpsFor(api) {
         ...(converted ? { to_form: converted } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
+        ...(built.use_warnings ? { use_warnings: built.use_warnings.slice(0, 6) } : {}),
         ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
         ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
         ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
