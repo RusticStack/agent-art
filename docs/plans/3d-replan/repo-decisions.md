@@ -40,17 +40,8 @@ Decided 2026-11-13 after the trials in `technology.md` section 3, and after the 
 - The released product's rule of zero runtime dependencies is withdrawn for the 3D profile. The 2D install stays as it is: the 3D dependency set is installed by `agent-art setup 3d`.
 - Before a package writes an algorithm, it checks `technology.md`. Writing our own boolean, chamfer, unwrap, skin weights or outline finder again is a defect.
 - Every shipped piece is recorded in `THIRD-PARTY.md` with licence and source.
-
-The text below is the first version of this decision, kept for the record.
-
-#### First version: a proven library if a trial confirms it
-
-The surveys found the hardest missing piece is a boolean that keeps region names, and that chamfers on round bodies are slow and fragile. Robust solid booleans with face-origin tracking are a solved problem in open-source libraries that ship as WebAssembly. Writing our own again is the kind of mistake this replan exists to stop.
-
-- First package of the kernel phase is a trial: candidate libraries for solid booleans with origin tracking, for mesh simplification and level-of-detail building, and for UV unwrapping, each measured on our cases (regions through a boolean, a chamfered join of round segments, time, memory, package size, licence).
-- The product today has zero runtime dependencies. The trial also decides how to keep installation light: a WebAssembly file vendored into the package and loaded only when a 3D tool is first used, so 2D-only users pay nothing.
-- The orchestrator decides from the measurements. Hand-written code is kept where no library fits (sculpt operations, facet control, features, the recipe).
-- My knowledge of these libraries' exact abilities is not a substitute for the trial; the trial package reads their documentation and runs them.
+- Hand-written code is kept where no library fits: sculpt operations, facet control, features, the recipe, and the finishing operations in `technology.md` section 5a.
+- Not yet tested by hand, and so proven by a phase 0 package before anything is built on it: the unwrap library, our own finishing operations, the reference models beyond the two segmentation variants tried, and the human source data.
 
 ### W4. Types on the new code
 
@@ -67,7 +58,7 @@ The server offers its tools in groups (2D, audio, legacy 3D, new 3D, all). An ag
 ### W7. Plans and evidence
 
 - This folder is the one plan. The older plan files and the known-limits list stay on the archive; they are not carried to the new line. Open items are tracked in `status.md` here.
-- Evidence renders are not committed. They go to a git-ignored folder (`evidence/`) or to `C:\dev-overflow\claude-tmp\`. Only handover notes are committed. The archive holds 114 MB of committed images; the new line holds none.
+- Evidence renders are not committed. They go to a git-ignored folder at the repository root (`evidence/<package id>/`) or, for anything made from the private reference pictures, to `C:\dev-overflow\claude-tmp\`. Only handover notes are committed, as `handover/<package id>.md` in this folder. The archive holds 114 MB of committed images; the new line holds none.
 
 ### W8. Release line
 
@@ -75,7 +66,7 @@ The server offers its tools in groups (2D, audio, legacy 3D, new 3D, all). An ag
 
 ### W9. The game-side runtime package is not carried over
 
-`packages/three` (unreleased) is mostly scene and look helpers for a game. It stays on the archive. The look service uses the renderer inside its own preview page only. If the owner's game depends on that package, it can be taken from the archive as its own project; that is the owner's call (question Q4 in `README.md`).
+`packages/three` (unreleased) is mostly scene and look helpers for a game. It stays on the archive. The look service uses the renderer inside its own preview page only. Checked on 2026-11-13: the owner's game does not depend on that package (it uses the renderer library directly and exported model files), so nothing is carried over (`README.md` Q4).
 
 ### W10. Finished unreleased work that is not 3D
 
@@ -90,13 +81,13 @@ Approved by the owner and done on 2026-11-13, after the archive tag `archive/nex
 - Kept, unmerged: `feat/fp2d-v2`, `feat/gun-realism`, `wp/A2-weapons`, `wp/A2b-weapons`, `wp/V2-ship-archetype`. Kept, other worktrees: the `-v1`, `-uv`, `-ui`, `-fp2d` checkouts and two under the temp folder.
 - Left: 12 local branches, 10 worktrees (from 206 and 114).
 
-### W13. Kept cheap: running on a server
-
-Not planned work. The owner wants it only much later. The note is `future/remote-service.md`. The new line keeps three habits so a hosted service stays a small step: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
-
 ### W12. The legacy smooth style
 
 Once a new tool covers a job, the legacy tool's help points smooth-style work to the new tool. The legacy actions keep working (released features are not removed). Whether the legacy tool is one day re-hosted on the new kernel or retired is decided after the new tools are released, not now.
+
+### W13. Kept cheap: running on a server
+
+Not planned work. The owner wants it only much later. The note is `future/remote-service.md`. The new line keeps three habits so a hosted service stays a small step: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
 
 ## 2. What the surveys are now
 

@@ -1,12 +1,12 @@
-# 3D toolset: backlog to fix first on resume
+# Issue record of the archived 3D line (not a work list)
 
-Written 2026-11-13 when development was paused by the owner. On "resume", start here, before any test round and before the MCP rebuild. Every item was reported by a package of 2026-11-13 (Y1 to Y7, Z1 to Z3) or seen by the orchestrator in that package's renders. Handover notes per package: `docs/plans/evidence/<package>/notes.md`. Older limits: `docs/plans/3d-known-limits.md`.
+This file is a record. It lists what was wrong with the unreleased tools on the archive branch `next/3d` when development was paused on 2026-11-13. Nobody works through it. The new line starts from `main` (`repo-decisions.md` W1), so most rows describe code that is not carried over. What each row means for the new tools is in `README.md` section 5; the work itself is in `work-packages.md`, whose packages cite rows from here as cases the new tools must pass.
 
-Gate (owner): no test round and no MCP rebuild until (1) every item here and every open / "to verify" entry of the known-limits list is fixed with a test and an opened render, (2) the reference views carry the subject's detail, (3) a proof build of each owner target with the tools reaches the target from every rotation. Heavier tools are accepted when they buy fidelity. New work agents: Opus 5.5, low effort. Agents run only the tests for what they changed.
+Every item was reported by a package of 2026-11-13 (Y1 to Y7, Z1 to Z3) or seen by the orchestrator in that package's renders. The paths it names (`docs/plans/evidence/<package>/notes.md`, `docs/plans/3d-known-limits.md`) exist only on the archive branch. The status words (`open`, `partly`, `decision`) are the state on that day and are not updated; every `decision` row has since been decided in `README.md` section 7.
 
-Status words: `open`, `partly`, `decision` (needs the owner).
+The owner's gate that came with this list still holds, in the plan's words: no test round and no MCP rebuild until the tools are proven able to reach the targets, with reference views that carry the subject's detail and a proof build of each target judged from every rotation (`orchestration.md` sections 2 and 7).
 
-## 0. Owner direction given during the pause (2026-11-13): do these before sections A to F
+## 0. Owner direction given during the pause (2026-11-13). All three are done: the architecture is `architecture.md`, the human system is `human-system.md`, the scope question is answered by `README.md` R1
 
 | # | Item | Status |
 |---|---|---|

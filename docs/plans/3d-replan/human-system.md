@@ -1,6 +1,6 @@
 # Human system
 
-Part of the 3D toolset replan (`README.md` in this folder). Written 2026-11-13 from the owner's direction; the parts marked "proposal" are the orchestrator's and need the owner's agreement.
+Part of the 3D toolset replan (`README.md` in this folder). Written 2026-11-13 from the owner's direction. Where the text below says "proposal", it was the orchestrator's proposal; the owner then left those choices to the orchestrator, and they are decided in the table at the end.
 
 ## What the owner asked for
 
@@ -12,7 +12,7 @@ Part of the 3D toolset replan (`README.md` in this folder). Written 2026-11-13 f
 - Hair is a separate asset and it is a 3D mesh in the same low-poly style (owner, 2026-11-13, pointing at the target pictures: "the hair is 3d mesh"). It is never a texture and never transparent cards.
 - Armour and other worn things are their own tool.
 - The look is the person in the private target picture of the prone marksman: flat facets with real facial planes (brow, eye sockets, nose bridge and wings, lips, cheekbones, jaw), skin tone varying facet to facet.
-- The base has to exist before anything else in the human system. First plan: sculpt it ourselves from nothing. Changed after the research (see "Making the base"): it is derived from open human base data, which is how character artists work and removes the largest risk in the plan.
+- The base has to exist before anything else in the human system. It is not sculpted from nothing: it is derived from open human base data (see "Making the base"), which is how character artists work and removes the largest risk in the plan.
 
 ## Why the old figure tools cannot become this
 
@@ -36,7 +36,7 @@ Proposal for its properties
 
 ## The sculpting tools it needs
 
-These are the general sculpt layer of the core (README section 4), not human-only tools. The base human is their proof.
+These are the general sculpt layer of the core (`architecture.md` section 4), not human-only tools. Bringing the base human to the target look is one of their proofs.
 
 What an agent needs, since it cannot drag a brush by hand
 - Address by name: act on a region ("left cheek"), a landmark ("nose tip", "left elbow") or a drawn stroke in a named view, not on raw vertex numbers.
@@ -47,7 +47,7 @@ What an agent needs, since it cannot drag a brush by hand
 - Sight: the neutral studio turntable, plus close crops of the face and hands from fixed angles after every call, and a clay view with the reference laid over it.
 - Safety: the mesh stays closed and non-intersecting, and in fixed-topology mode connectivity is never changed; a call that would break either is refused with the reason.
 
-Two modes are needed. Free sculpt with re-meshing is for making a shape from nothing (the first version of the body, a helmet, a hull). Fixed-topology sculpt is for everything after the base's topology is frozen.
+Two modes are needed. Free sculpt with re-meshing is for making a shape from nothing (a helmet, a hull, a rock) and for re-flowing the source body into our facets. Fixed-topology sculpt is for everything after the base's topology is frozen.
 
 ## Making the base (we do this once)
 
@@ -65,11 +65,11 @@ Package P0.9 fetches and inspects the candidates and recommends one. Then:
 2. Gather the target picture for the look and front, side, back and three-quarter views of the base itself as references.
 3. Bring it to the faceted target look: reduce and re-flow the mesh with deliberate planes on the face (brow, eye sockets, nose bridge and wings, lips, cheekbones, jaw) and on the hands, using our facet control; correct by sculpt operations against the picture; freeze the topology. A small set of our own morphs (build, a few face shapes) is made on the new topology; the source's shapes can guide them but its catalogue is not carried over.
 4. Lay out the UVs; paint the default texture.
-5. Build the skeleton and paint weights; test with a set of poses (arms up, deep squat, fist, head turn) and fix the facets that break.
+5. Build the skeleton; set weights with our own automatic weights, then correct them by region; test with a set of poses (arms up, deep squat, fist, head turn) and fix the facets that break.
 6. Author the first morphs.
 7. The orchestrator judges it from every rotation and in the test poses against the owner's pictures. It is not done until the owner accepts it.
 
-Two adult bases (one male, one female) that share topology, UVs, skeleton and weights, so every wearable and texture layer fits both. After the bases exist, making a new person is mostly texturing. Child and other body types come later as morphs.
+Two adult bases (one male, one female) that share topology, UVs, skeleton and weights, so every wearable and texture layer fits both. After the bases exist, a new person is made from texture on the body, hair assets (3D meshes), wearables and a few morphs (H2). Child and other body types come later as morphs.
 
 ## Skeleton
 
@@ -84,13 +84,13 @@ One texture for the whole body, built as a stack of layers; the stack is flatten
 - Base skin layer: skin colour is a parameter (one tone, with the facet-to-facet variation and the warmer and cooler zones of a face derived from it), so changing skin colour is one value, not a repaint.
 - Detail layers added on top, each with its own opacity and blend: wrinkles, scars, freckles, moles, tattoos, make-up, stubble, dirt, bruises. A layer is placed by region and landmark ("scar across the left brow") and painted or stamped.
 - The owner asked for this to stay simple: colour layers only in the first version. Roughness and normal detail can follow the same stack later.
-- The existing 2D canvas and layer engine is the natural home for the stack, so the 2D drawing tools work on a body texture as they do on any canvas.
+- The stack uses the layer compositing and drawing functions in `base` (`architecture.md` section 9), the same ones the 2D tools use. The 3D side does not call the 2D canvas tools; a 2D canvas can be handed over as a file to become a layer.
 - The default texture ships with the base. Proposal: the default includes a plain underwear layer that can be switched off, so a base human is presentable without wearables.
 
 ## Hair (separate assets)
 
 - Hair is its own mesh in the same faceted style: chunky planes and wedges, not strands or cards with transparency.
-- Head hair, eyebrows, beards and moustaches are each separate assets. (Eyebrows can also be a texture layer; proposal: both, texture by default.)
+- Head hair, beards and moustaches are each separate mesh assets. Eyebrows: mesh asset or painted layer is chosen by eye against the target picture when the base is made.
 - A hair asset is fitted to the scalp region of the base and follows head morphs. It is skinned to the head bone; long hair gets a few bones of its own for movement.
 - Colour is a parameter on the hair asset's texture, as skin tone is on the body.
 - Made with the same sculpt and modelling tools; a small starter library is built as their proof.
@@ -128,12 +128,12 @@ The owner answered: "You decide, you know exactly what's our target, but I think
 |---|---|
 | H1 | Two bases, one male and one female, each derived from open base data and brought to the look of the person in the marksman picture. They share topology, UVs, skeleton and weights, so every texture layer, hair piece and wearable fits both. |
 | H2 | Variety between people comes from: texture on the body (skin tone, facial detail layers), hair (separate 3D mesh assets), wearables (separate assets), and shape morphs. Morphs are a small set of our own on our topology. |
-| H9 | Skeleton naming follows a standard humanoid set so clips move between our humans and game engines; the open clip library is retargeted onto it. Skinning is linear, four influences per vertex. |
-| H10 | Automatic weights, weight transfer to wearables and shrink-fit are our own implementations inside the MCP (owner, 2026-11-13), then corrected by region. No outside program. |
-| H11 | Only our two bases ship. The open human data is the source they are shaped from and stays out of the product. |
 | H3 | No modelled anatomical detail on the naked base. The default texture carries a plain underwear layer that can be switched off. |
 | H4 | Eyes are part of the body surface with the iris on the texture, as in the picture. Separate eyeballs and a mouth interior are a later option. |
 | H5 | Face animation by a small set of morphs first. |
 | H6 | Triangle budget is set by eye against the picture when the base is made; levels of detail are derived for games that need fewer. |
 | H7 | Colour-only texture layers first; roughness and normal later on the same stack. |
 | H8 | First wearables proof: the outfit in the marksman picture (hood, jacket, gloves, shoulder and arm plates, helmet). Second: an armoured soldier with a painted helmet. |
+| H9 | Skeleton naming follows a standard humanoid set so clips move between our humans and game engines; the open clip library is retargeted onto it. Skinning is linear, four influences per vertex. |
+| H10 | Automatic weights, weight transfer to wearables and shrink-fit are our own implementations inside the MCP (owner, 2026-11-13), then corrected by region. No outside program. |
+| H11 | Only our two bases ship. The open human data is the source they are shaped from and stays out of the product. |

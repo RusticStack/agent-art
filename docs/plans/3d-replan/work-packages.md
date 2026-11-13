@@ -1,6 +1,6 @@
 # Work packages
 
-Part of the 3D toolset replan. Written 2026-11-13, revised the same day after the technology research and trials (`technology.md`). This is the ordered list of packages the orchestrator hands to subagents after the owner says resume. Each package is one agent in its own worktree, small enough to finish inside one context, with a proof the orchestrator opens. How packages are run is in `orchestration.md`.
+Part of the 3D toolset replan. Written 2026-11-13, revised the same day after the technology research and trials (`technology.md`). This is the ordered list of packages the orchestrator hands to subagents after the owner writes "launch". Each package is one agent in its own worktree, small enough to finish inside one context, with a proof the orchestrator opens. How packages are run is in `orchestration.md`.
 
 Reading a row: "Done when" is what must be shown. "Read" is the plan sections and survey the agent is pointed at. Targets are named by their neutral labels from `targets.md`.
 
@@ -14,7 +14,7 @@ Nothing here changes what the released tools do. The three trials (P0.7 to P0.9)
 
 | Id | Package | Done when | Read |
 |---|---|---|---|
-| P0.1 | Orchestrator, by hand: archive tag; `next/core3d` cut from `main`; this plan folder committed there; git-ignored `evidence/` folder | done 2026-11-13 except `evidence/` | `repo-decisions.md` W1, W7 |
+| P0.1 | Orchestrator, by hand: archive tag; `next/core3d` cut from `main`; this plan folder committed there; git-ignored `evidence/` folder | done 2026-11-13 except the `evidence/` line in `.gitignore`, added at launch | `repo-decisions.md` W1, W7 |
 | P0.2 | `base` zone and the import-boundary test: `src/base/` with what both sides need (pixel buffer and compositing, raster fill and stroke, image reading and writing, colour, fonts, document store and undo, compact replies), a re-export at each old path, contract tests; storage behind an interface that never assumes a local path | 2D and legacy tests covering moved files pass unchanged; contract tests exist; boundary report | `architecture.md` section 9; W2 |
 | P0.3 | Strict type checking for `src/base/`, `src/core3d/`, `src/tools3d/` | a mistyped file there fails the check | W4 |
 | P0.4 | Tool profiles, per-profile size guard, one-place tool registration; the 3D profile's own dependency set and `agent-art setup 3d`; `THIRD-PARTY.md` | default profile lists exactly what 1.0.1 lists; the 2D install is unchanged; enabling 3D installs the kernel libraries | W5; `technology.md` sections 6, 7 |
@@ -38,7 +38,7 @@ Sequential where marked. Everything later stands on this.
 | P1.4 | Relations and placement: seated in, flush with, centred on, proud of, same size as, along an edge; symmetry by default; one axis convention and view names in every reply | a part placed by relation stays placed when its parent's size is patched | `architecture.md` section 2 points 5, 6 |
 | P1.5 | Look service: the neutral studio (camera and lights fixed, model turns, key direction settable), model fills the frame, one sheet per call, close-up by region, clay and textured modes, numbered marks on parts, landmarks and edges | sheet of a test solid at 8 angles with identical light; white, grey and near-black solids neither clipped nor crushed; a 3 mm feature readable in a close-up; marks legible | M5, M6; `targets.md` J1, J3, J4; `technology.md` section 5 point 2 |
 | P1.6 | Reference service, part 1: reference sets on the document; crops with marks and a grid; the agent's tracing with edge following and corner-keeping simplification; scale from one known length; drawn sheets as references; the parts ledger filled from traced regions | on the compact weapon's views: silhouette within 2 px of a hand-made truth, every visible part a ledger entry | `architecture.md` section 4; `backlog.md` A1 to A7, A12 |
-| P1.7 | Reference service, part 2: the vision service chosen in P0.7 behind its interface (local or at an address): masks as proposals over the picture, camera of a perspective picture, scaffold, drawn flat views; who made each outline recorded | the single-picture targets get a camera and part proposals the orchestrator accepts or corrects in a few calls | `technology.md` section 4 |
+| P1.7 | Reference service, part 2: the models chosen in P0.7 behind one interface, run inside the MCP: masks as proposals over the picture, camera of a perspective picture, scaffold, drawn flat views; who made each outline recorded | the single-picture targets get a camera and part proposals the orchestrator accepts or corrects in a few calls | `technology.md` section 4 |
 | P1.8 | Compare service: per reference view, silhouette and the ledger part by part in metres; change since last run; reference beside and over the model on the look sheet | a deliberately wrong test model gets each wrong part named with position and size error | `backlog.md` A8; `targets.md` J2 |
 | P1.9 | Fit solver: adjusts chosen recipe numbers to the traced outlines of all views at once; reports each value changed; never adds or removes structure | a block-out with wrong proportions pulled onto three traced views; residual per view before and after | `technology.md` section 5 point 4 |
 | P1.10 | Tool shells and reply shape: `art_ref`, `art_solid`, `art_look`, `art_export3d` with shared verbs; replies lead with the most important fact; help page and one worked example per tool, each built and looked at by a test; export to glTF checked by the validator | see proof | `architecture.md` sections 2, 5 |
@@ -83,8 +83,8 @@ Proof of phase 4: the compact weapon and the white fighter, textured, each besid
 
 | Id | Package | Done when | Read |
 |---|---|---|---|
-| P5.2 | Skinning operations finished from the P0.8 proofs: automatic weights, weight transfer, smoothing, weight edit by region; posing solvers for hand and foot targets | a rigged test body bends cleanly; a sleeve follows an arm | `technology.md` section 5a |
 | P5.1 | `art_rig3d`: mechanical joints (hinge, slide, rotate, limits) between solids; one control driving several parts; sockets; clips baked to plain keyframes; export | magazine out and in, stock fold, canopy open, gear down, each a clip in the export | `targets.md` M1, M3; `research/rigging-animation.md` section 6 |
+| P5.2 | Skinning operations finished from the P0.8 proofs: automatic weights, weight transfer, smoothing, weight edit by region; posing solvers for hand and foot targets | a rigged test body bends cleanly; a sleeve follows an arm | `technology.md` section 5a |
 
 Proof: the weapon and the fighter with their moving parts.
 

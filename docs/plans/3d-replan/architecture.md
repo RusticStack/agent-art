@@ -1,6 +1,6 @@
 # 3D toolset architecture
 
-Part of the replan (`README.md` in this folder). Written 2026-11-13 by the orchestrator, who is also the kind of user these tools are for: an AI agent. It is written from that seat. It fixes the design before any work resumes. Revised the same day after the technology research and hands-on trials (`technology.md`): the kernel is two proven libraries instead of new code, the reference service is a heavy pipeline, and three things were added that the first version lacked (parts ledger, fit solver, structures tool). Owner's rules for every choice in here: reaching the targets comes before speed, size or the number of dependencies; and everything is inside our MCP, with no outside application to install.
+Part of the replan (`README.md` in this folder). Written 2026-11-13 by the orchestrator, who is also the kind of user these tools are for: an AI agent. It is written from that seat. It fixes the design before any work starts. Revised the same day after the technology research and hands-on trials (`technology.md`): the kernel is two proven libraries instead of new code, the reference service is a heavy pipeline, and three things were added that the first version lacked (parts ledger, fit solver, structures tool). Owner's rules for every choice in here: reaching the targets comes before speed, size or the number of dependencies; and everything is inside our MCP, with no outside application to install.
 
 ## 1. What we are
 
@@ -92,21 +92,21 @@ Size: the total schema and help grow. That is accepted. The tool-list size limit
 
 ## 6. How a build goes (the loop every tool supports)
 
-1. `art_ref`: add every view of the subject; trace the silhouette and the main parts of each view with the tool's snapping; fix scale with one known length.
-2. Block out the big connected volumes (`art_solid` bodies or `art_sculpt` masses). `art_look` compare: silhouettes from every reference view.
+1. `art_ref`: add every view of the subject; accept or correct the proposed masks, and trace the silhouette and the parts of each view with the tool's snapping, so the parts ledger is filled; fix scale with one known length.
+2. Block out the big connected volumes (`art_solid` bodies or `art_sculpt` masses) by stating what exists; the fit solver sets sizes and positions from the traced outlines. `art_look` compare: silhouettes from every reference view.
 3. Shape the volumes: slopes, tapers, steps, creases. Compare again; work the worst view first.
-4. Detail pass, region by region against the traced regions of each reference: features, patterns, seated parts.
+4. Detail pass, region by region against the ledger of each reference: features, patterns, seated parts. Finish (chamfers, fillets, faceting) comes last on each solid.
 5. Surface: materials per region, texture layers, decals.
 6. Rig and clips if the asset moves.
-7. `art_look` turntable against every reference; fix what the sheet marks; export.
+7. `art_look` turntable against every reference; fix what the sheet marks until the ledger is complete; export.
 
 The tools push this order: a look before any reference is set says so; detail before the silhouettes agree is allowed but the reply shows the silhouette scores first.
 
-## 7. What is kept, moved, parked, removed
+## 7. What comes over from the archive, and what does not
 
-Decided by the orchestrator under the owner's delegation of 2026-11-13. The reasoning per item is in `README.md` section 3.
+Decided by the orchestrator under the owner's delegation of 2026-11-13. The reasoning per item is in `README.md` section 3. The new line starts from the released `main` (`repo-decisions.md` W1), so nothing here is deleted from anywhere: a piece either is brought onto the core by the package that needs it, or stays on the archive branch.
 
-Kept and moved onto the core
+Brought onto the core (the idea and its tests; code only where the kernel libraries do not already do the job)
 - The ideas of joined bodies, housings, limbs, features, seat and web, rebuilt as recipe operations on the two kernels (their tests carried over as cases; their code is not).
 - Facet-level editing (points, faces, ridges, guides) as the facet control of the sculpt layer.
 - Mesh operations (boolean, remesh, decimate, levels of detail, visibility): provided by the libraries; the archive's own versions are not carried over.
@@ -115,21 +115,21 @@ Kept and moved onto the core
 - UV unwrap and atlas; texture baking.
 - 3D skeleton, skinning, weights, morphs, retarget, clips, poses; sockets.
 - glTF export, validation, levels of detail, impostors.
-- Damage states and fracture (asset variants): kept, parked until the core is in place.
+- Damage states and fracture (asset variants): brought over once the core is in place.
 - The three.js preview renderer, reduced to the neutral studio.
 
-Parked (not worked on, not removed)
-- HUD items. Viewer bundle size. Planets and space (their own tool, untouched).
-- The place builder (layout, buildings, rooms, dressing): frozen as it is, off the help route.
-- Plants, rocks, ground and 3D effects: parked until their phases, then re-made as standalone assets on the core (`art_nature`, `art_fx3d`); the survey says what of the present code is worth carrying over.
+Parked (stays on the archive for now; a later package decides)
+- HUD items (the HUD tool itself comes across as a 2D package, `repo-decisions.md` W10). Viewer bundle size. Planets and space (their own released tool, untouched).
+- Plants, rocks, ground and 3D effects: re-made in phase 9 as standalone assets on the core (`art_nature`, `art_fx3d`); the survey says what of the old code is worth carrying over.
 
-Removed once the replacement works (off the help route immediately)
+Not carried over
 - The figure toolset, including the Z2 figure changes and the 3D first-person arms built from a figure. The Z2 HUD changes stay.
 - Sculpt-from-outline, the first-mass loft from views, the blended hull skin.
 - Slab layers as a weapon builder (flat plates remain as one kind of body).
 - Ship and weapon generators, archetype families and solver, ship templates and kits, melee templates.
 - Presentation sets and looks beyond the neutral studio: hangar set, fixtures, cloth, pool lights, look presets, scene camera matching, glare tuning for staged shots.
-- Automatic subject and part separation as the source of truth (kept only as a first guess inside assisted tracing).
+- Automatic subject and part separation as the source of truth, and its hand-written rules (the reference service uses models for proposals the agent corrects).
+- The place builder (layout, buildings as boxes, rooms, dressing). Structures are made new by `art_structure`.
 - Scene and place critique, set dressing, walk checks.
 - First-person composition from the 3D side.
 
@@ -171,7 +171,7 @@ Moving something into `base` leaves a re-export at its old path, so existing 2D 
 
 ## 10. Where this is built, and what comes first
 
-- The new code is built on a branch cut from the released `main`, in new folders (`src/base/`, `src/core3d/`, `src/tools3d/`). The unreleased `next/3d` branch is an archive to port from (`repo-decisions.md` W1). Section 7 above therefore reads: "kept" = ported onto the core by the package that needs it; "removed" and "parked" = not carried over.
+- The new code is built on a branch cut from the released `main`, in new folders (`src/base/`, `src/core3d/`, `src/tools3d/`). The unreleased `next/3d` branch is an archive to port from (`repo-decisions.md` W1).
 - The code survey is done (`migration-map.md` and `migration/`).
 - The kernel is the two libraries tested on 2026-11-13 (`technology.md` section 3; `repo-decisions.md` W3). Libraries and models sit behind `src/core3d/backends/`, one interface file each. Everything is inside the MCP: no outside application is required (`technology.md` section 1).
 - Order and proofs: `work-packages.md`. How packages are run: `orchestration.md`.

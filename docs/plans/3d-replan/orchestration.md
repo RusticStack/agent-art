@@ -1,6 +1,6 @@
 # Orchestration playbook
 
-Part of the 3D toolset replan. Written 2026-11-13 by the orchestrator, for the orchestrator. It is how the packages in `work-packages.md` are run. If a later session picks this up cold: read `README.md`, `targets.md`, `architecture.md`, `migration-map.md`, `work-packages.md`, then this.
+Part of the 3D toolset replan. Written 2026-11-13 by the orchestrator, for the orchestrator. It is how the packages in `work-packages.md` are run. If a later session picks this up cold: read `README.md`, then `status.md` if it exists, then the rest in the README's reading order, ending here. This folder on branch `next/core3d` is the only plan; anything older (the plan files on the archive branch, briefs written before 2026-11-13) is not followed.
 
 ## 1. Roles
 
@@ -62,12 +62,14 @@ List (in order; each item: failing test first, then the code, then a render you 
 Proof: <what to build>, rendered in the neutral studio as <sheet>, numbers: <...>.
 Look at your own renders. Say plainly what is still wrong in them.
 
-Tests to run: <files>. Guards: quality, tokens, style, llms, the import-boundary test,
-the pixel-output hash test.
+Tests to run: <files>. Guards, only when the change can trip them: test/quality.test.js,
+test/tokens.test.js, test/llms.test.js (tool descriptions, help, docs), and the
+import-boundary test once P0.2 has added it.
 
 Report: per item done / partly / not done with its test and numbers; call shapes added;
-what in the proof falls short; files run with counts. Handover at the top of
-docs/plans/evidence/<id>/notes.md. At about 60% context: stop adding scope, commit, report.
+what in the proof falls short; files run with counts. Handover note committed as
+docs/plans/3d-replan/handover/<id>.md; renders in the git-ignored evidence/<id>/ folder.
+At about 60% context: stop adding scope, commit, report.
 ```
 
 ## 5. Running packages
@@ -117,16 +119,19 @@ The owner sees every phase proof.
 
 ## 9. Records the orchestrator keeps
 
-- `docs/plans/3d-replan/status.md`: created at resume; one line per package (state, branch, merge commit, open items); the current phase; the findings of each phase proof. It is the first file a new session reads after the plan.
-- `docs/plans/evidence/<id>/`: each package's handover and renders.
+- `docs/plans/3d-replan/status.md`: created at launch; one line per package (state, branch, merge commit, open items); the current phase; the findings of each phase proof. It is the first file a new session reads after the README.
+- `docs/plans/3d-replan/handover/<id>.md`: each package's handover note, committed.
+- `evidence/<id>/` at the repository root, git-ignored: each package's renders (`repo-decisions.md` W7).
 - Private judging sheets: `C:\dev-overflow\claude-tmp\replan\proofs\<phase>\`.
 - Memory: only durable owner decisions.
 
-## 10. First actions on "resume"
+## 10. First actions on "launch"
 
-1. Delete the pause memory. Re-read this folder, `repo-decisions.md` first.
-2. The owner's questions are answered (`README.md` section 7) except where environments sit in the order; that does not block anything before phase 9.
-3. P0.1 is already done (2026-11-13): the archive tag `archive/next-3d-2026-11-13` exists at the tip of `next/3d`; `next/core3d` is cut from `main` and holds this folder, committed; its worktree is `.claude/worktrees/core3d`. The copy of this folder in the `next/3d` checkout is untracked and may be stale: the committed one on `next/core3d` is the source. What remains of P0.1: the git-ignored `evidence/` folder. The scratch trials behind `technology.md` are in `C:\dev-overflow\claude-tmp\replan\trial-kernel\` (scripts and logs; reusable by P0.5 and P0.7).
-4. The MCP registration points at the main checkout's working tree. Do not switch that checkout's branch while the owner may be using the tools; do the new line's work in worktrees.
-5. Write and start P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2.
+1. Rewrite the pause memory to say development is running. Re-read this folder in the README's order.
+2. Every owner question is answered (`README.md` section 7). Nothing blocks.
+3. P0.1 is done except one line: add `evidence/` to `.gitignore` on `next/core3d`. The archive tag `archive/next-3d-2026-11-13` is at the tip of `next/3d`; `next/core3d` is cut from `main` and holds this folder; its worktree is `.claude/worktrees/core3d`. That is the only copy of the plan. The scratch trials behind `technology.md` are in `C:\dev-overflow\claude-tmp\replan\trial-kernel\` (scripts and logs; reusable by P0.5 and P0.7).
+4. The MCP registration points at the main checkout's working tree, which sits on the archive branch `next/3d`. Do not switch that checkout's branch while the owner may be using the tools; do the new line's work in worktrees. The old plan files visible in that checkout (`docs/plans/3d-fidelity.md`, `3d-fidelity-status.md`, `3d-known-limits.md`, `briefs/`, `spikes/`, `evidence/`) belong to the archive and are not followed.
+5. Create `status.md`. Write the briefs from the template in section 4 and start P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2.
 6. While they run, write the phase 1 briefs.
+
+The shared rules file for agents, `C:\dev-overflow\claude-tmp\briefs\rules.md`, was rewritten for the new line on 2026-11-13. The briefs of the archived line are in `C:\dev-overflow\claude-tmp\briefs\archive-pre-replan\` and are not used. The tester brief for round six is written new in phase 10.
