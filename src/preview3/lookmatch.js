@@ -103,7 +103,16 @@ export function measureImage(img) {
  */
 export function lookFromMeasures(ref, cur, base, cam = { yaw: 35, pitch: 20 }, fit = null) {
   const env = {}, notes = [];
-  if (fit) {   // INT4: the fitted camera's shading gives the key direction in the world
+  if (fit && fit.direction) {   // X3: estimateLight (cast shadow and / or facet shading through the fitted camera)
+    const d = fit.direction;
+    env.sun = { azimuth: d.azimuth, elevation: d.elevation, color: ref.highlight.color };
+    notes.push(`key light from the ${fit.from} seen through the fitted camera (azimuth ${d.azimuth}, elevation ${d.elevation} deg, confidence ${fit.confidence_level} ${fit.confidence})`);
+    // the look's own lights must not outshine the estimated key: its rim is held under half the key when the
+    // reference shows a dominant key (key / fill 3 or more)
+    const sunI = base.sun?.intensity ?? 3, rimI = base.rim?.intensity ?? 0;
+    if (fit.key_fill && fit.key_fill >= 3 && rimI > sunI * 0.45) { env.rim = { intensity: +(sunI * 0.35).toFixed(2) }; notes.push(`rim lowered ${rimI} -> ${env.rim.intensity}: the reference's key dominates (key / fill ${fit.key_fill})`); }
+    if (fit.softness !== null && fit.softness !== undefined && base.shadow) env.shadow = { softness: +(1 + fit.softness * 9).toFixed(1) };
+  } else if (fit && fit.azimuth !== undefined) {   // INT4: the fitted camera's shading gives the key direction in the world
     env.sun = { azimuth: fit.azimuth, elevation: fit.elevation, color: ref.highlight.color };
     notes.push(`key light from the shading seen through the fitted camera (azimuth ${fit.azimuth}, elevation ${fit.elevation} deg; ${fit.pixels} px, fit r2 ${fit.r2})`);
   } else if (ref.light_screen && ref.light_screen.strength > 0.08) {
@@ -194,8 +203,9 @@ export async function matchPreview(a, render, loadRef, baseParams, fitLight = nu
       keep: `preview {name:"${a.name}", ${a.env?.preset ? `env:${JSON.stringify(env)}` : `env:${JSON.stringify(env)}`}} (or store it: update {name:"${a.name}", presentation:{look:"${env.preset ?? 'showroom'}", env:${JSON.stringify(Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'preset')))}}})`,
       reference: { backdrop: refM.backdrop, exposure: refM.exposure, contrast: refM.contrast, light_screen: refM.light_screen, highlight: refM.highlight, bloom: refM.bloom },
       before: lookDifference(ref, B), after: lookDifference(ref, A),
-      notes: fitLight && !fit ? [...est.notes, 'the fitted camera\'s shading named no clear light (too few lit faces or flat shading): the image gradients were used'] : est.notes,
-      key_from: fit ? 'fitted camera shading' : 'image gradients',
+      notes: fitLight && !(fit && (fit.direction || fit.azimuth !== undefined)) ? [...est.notes, 'the fitted camera named no clear light (see light_estimate.not_estimated): the image gradients were used'] : est.notes,
+      key_from: fit && fit.direction ? `fitted camera ${fit.from}` : fit && fit.azimuth !== undefined ? 'fitted camera shading' : 'image gradients',
+      ...(fit && fit.not_estimated ? { light_estimate: lightReply(fit, refM) } : {}),
     },
   };
 }
@@ -277,6 +287,17 @@ export function lightFromShading(T, view, ref, size = 200) {
   const r2 = Math.max(0, 1 - best.sse / sst);
   if (r2 < 0.2) return null;
   return { azimuth: +(((best.az % 360) + 360) % 360).toFixed(1), elevation: +Math.max(5, Math.min(85, best.el)).toFixed(1), pixels: total, r2: +r2.toFixed(3) };
+}
+/** X3: the compact light estimate of a match reply (estimateLight without its per-method detail). */
+function lightReply(f, refM) {
+  return {
+    ...(f.direction ? { direction: f.direction } : {}), confidence: f.confidence, confidence_level: f.confidence_level, from: f.from,
+    key_fill: f.key_fill, shadow_softness: f.softness, kelvin: refM.highlight.kelvin, color: refM.highlight.color,
+    ...(f.material ? { material: f.material } : {}),
+    ...(f.shadow && f.shadow.overlap !== undefined ? { shadow: { overlap: f.shadow.overlap, confidence: f.shadow.confidence, shadow_px: f.shadow.shadow_px } } : {}),
+    ...(f.shading && f.shading.r2 !== undefined ? { shading: { r2: f.shading.r2, confidence: f.shading.confidence, pixels: f.shading.pixels } } : {}),
+    ...(f.notes.length ? { notes: f.notes } : {}), not_estimated: f.not_estimated,
+  };
 }
 /** env overrides merged one level deep over the call's env ({preset, ...}). */
 function mergeEnv(env, over) {

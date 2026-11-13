@@ -20,8 +20,11 @@ export function withStage(a = {}, def = null) {
   const pres = def && def.presentation ? checkPresentation(def.presentation) : null;
   const none = (k) => a[k] === undefined;
   let out = a;
-  if (pres && none('look') && none('env') && none('set') && none('light')) {
-    out = { ...a, ...(pres.look !== undefined ? { look: pres.look } : {}), ...(pres.env !== undefined ? { env: pres.env } : {}), ...(pres.set ? { set: pres.set } : {}), ...(pres.light ? { light: pres.light } : {}) };
+  // X3: the stored presentation fills every key the call leaves out (a call naming the stored look, or a set / light
+  // only, kept the look's default floor and lights and dropped the stored env, set and light). A call with another
+  // look or its own env keeps the old rule: the stored presentation is not used (presentationUse says so).
+  if (pres && presentationUse(a, def).used) {
+    out = { ...a, ...(none('look') && pres.look !== undefined ? { look: pres.look } : {}), ...(none('env') && pres.env !== undefined ? { env: pres.env } : {}), ...(none('set') && pres.set ? { set: pres.set } : {}), ...(none('light') && pres.light ? { light: pres.light } : {}) };
   }
   const stage = typeof out.look === 'string' ? LOOK_STAGES[out.look] : null;
   if (stage && out.set === undefined && stage.set) out = { ...out, set: stage.set };
@@ -34,6 +37,21 @@ export function withStage(a = {}, def = null) {
   // a set or rig is drawn with a look: the set's look when the call gives neither look nor env
   if ((set || lights.length) && next.look === undefined && (next.env === undefined || next.env === null)) next.look = set ? SET_LOOK[set.kind] : 'showroom';
   return next;
+}
+
+/**
+ * X3: whether a preview call uses the model's stored presentation, and the reply line that says so.
+ * Used when the call names no look and no env, or names the stored look without its own env; each key the call
+ * gives wins. -> {used:boolean, note:string|null}
+ */
+export function presentationUse(a = {}, def = null) {
+  const p = def && def.presentation;
+  if (!p || typeof p !== 'object') return { used: false, note: null };
+  const keys = ['look', 'env', 'set', 'light'].filter((k) => p[k] !== undefined && p[k] !== null);
+  if (a.env !== undefined && a.env !== null) return { used: false, note: `stored presentation (${keys.join(', ')}) not used: the call gives its own env; leave env out to use it` };
+  if (a.look !== undefined && a.look !== null && p.look !== undefined && a.look !== p.look) return { used: false, note: `stored presentation (look ${p.look}) not used: the call names look ${a.look}` };
+  const from = keys.filter((k) => a[k] === undefined);
+  return { used: true, note: from.length ? `stored presentation: ${from.join(', ')}${from.length < keys.length ? ` (from the call: ${keys.filter((k) => !from.includes(k)).join(', ')})` : ''}` : null };
 }
 
 /** model.presentation {look?, env?, set?, light?}: checked (look against the look names). */

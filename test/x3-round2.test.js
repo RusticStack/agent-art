@@ -1,0 +1,205 @@
+// X3: round-two tester items X2 left open. Neutral made-up shapes only (boxes, a pyramid, a plate on a floor).
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { camOf } from '../src/model/formcam.js';
+import { lightFromShadow, lightFromFacets, estimateLight, dirOf, angleBetween } from '../src/preview3/lightest.js';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aa-x3-'));
+
+// ---- a tiny ray tracer for made-up scenes: Lambert faces, a ground plane at y 0, hard cast shadows -------------
+function boxTris(c, s, yaw = 0) {
+  const [hx, hy, hz] = s.map((v) => v / 2), co = Math.cos(yaw), si = Math.sin(yaw);
+  const P = (x, y, z) => [c[0] + x * co + z * si, c[1] + y, c[2] - x * si + z * co];
+  const v = [P(-hx, -hy, -hz), P(hx, -hy, -hz), P(hx, hy, -hz), P(-hx, hy, -hz), P(-hx, -hy, hz), P(hx, -hy, hz), P(hx, hy, hz), P(-hx, hy, hz)];
+  const q = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]];
+  return q.flatMap(([a, b, cc, d]) => [...v[a], ...v[b], ...v[cc], ...v[a], ...v[cc], ...v[d]]);
+}
+function pyramidTris(c, w, h) {
+  const b = [[c[0] - w / 2, c[1], c[2] - w / 2], [c[0] + w / 2, c[1], c[2] - w / 2], [c[0] + w / 2, c[1], c[2] + w / 2], [c[0] - w / 2, c[1], c[2] + w / 2]], t = [c[0], c[1] + h, c[2]];
+  return [0, 1, 2, 3].flatMap((i) => [...b[i], ...b[(i + 1) % 4], ...t]);
+}
+/** The neutral scene: three blocks of two materials. -> {T, G, albedo per material} */
+function scene() {
+  const parts = [[boxTris([0, 0.5, 0], [1, 1, 1]), 0], [pyramidTris([1.6, 0, 0.5], 1, 1.3), 1], [boxTris([-1.5, 0.7, 0.6], [0.8, 1.4, 0.8], 0.7), 0], [boxTris([0.2, 0.25, 1.6], [0.6, 0.5, 0.6], 0.3), 1]];
+  const T = new Float64Array(parts.reduce((s, [t]) => s + t.length, 0)), G = new Int32Array(T.length / 9);
+  let o = 0; for (const [t, g] of parts) { T.set(t, o); G.fill(g, o / 9, (o + t.length) / 9); o += t.length; }
+  return { T, G, albedo: [0.8, 0.5] };
+}
+function hit(T, o, d) {   // nearest triangle along a ray: {t, k} | null (Moller-Trumbore)
+  let best = null;
+  for (let k = 0; k < T.length / 9; k++) {
+    const i = k * 9, e1 = [T[i + 3] - T[i], T[i + 4] - T[i + 1], T[i + 5] - T[i + 2]], e2 = [T[i + 6] - T[i], T[i + 7] - T[i + 1], T[i + 8] - T[i + 2]];
+    const p = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]], det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+    if (Math.abs(det) < 1e-12) continue;
+    const s = [o[0] - T[i], o[1] - T[i + 1], o[2] - T[i + 2]], u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det; if (u < 0 || u > 1) continue;
+    const qv = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]], v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det; if (v < 0 || u + v > 1) continue;
+    const t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det; if (t > 1e-6 && (!best || t < best.t)) best = { t, k };
+  }
+  return best;
+}
+/** Render the scene through a camera with a key light (az, el): ambient 0.22 + key, ground albedo 0.55, sky 0.08. */
+function render(sc, view, az, el, W = 200, H = 130) {
+  const cam = camOf({ ...view, size: [W, H] }), L = dirOf(az, el), data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const d = cam.ray(x + 0.5, y + 0.5), h = hit(sc.T, cam.pos, d);
+    let lum = 0.08, P, n, alb;
+    if (h) {
+      const i = h.k * 9, e1 = [sc.T[i + 3] - sc.T[i], sc.T[i + 4] - sc.T[i + 1], sc.T[i + 5] - sc.T[i + 2]], e2 = [sc.T[i + 6] - sc.T[i], sc.T[i + 7] - sc.T[i + 1], sc.T[i + 8] - sc.T[i + 2]];
+      n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; const l = Math.hypot(...n); n = n.map((v) => v / l);
+      if (n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0) n = n.map((v) => -v);
+      P = cam.pos.map((v, k) => v + d[k] * h.t); alb = sc.albedo[sc.G[h.k]];
+    } else if (d[1] < 0) { const t = -cam.pos[1] / d[1]; P = cam.pos.map((v, k) => v + d[k] * t); n = [0, 1, 0]; alb = 0.55; }
+    if (P) {
+      const nl = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]), lit = nl > 0 && !hit(sc.T, P.map((v, k) => v + n[k] * 1e-4), L);
+      lum = alb * (0.22 + 0.9 * (lit ? nl : 0));
+    }
+    const v = Math.min(255, Math.round(255 * lum)); data.set([v, v, v, 255], (y * W + x) * 4);
+  }
+  return { width: W, height: H, data };
+}
+const VIEW = { pos: [5.5, 4.2, 6.5], look: [0, 0.5, 0.3], fov: 42 };
+const LIGHTS = [[30, 45], [120, 35], [200, 60], [290, 30], [330, 50], [80, 70]];
+
+test('item 1: the key light from a cast shadow on a ground plane, within 15 deg for six light positions', () => {
+  const sc = scene();
+  let ok = 0;
+  for (const [az, el] of [[120, 35], [200, 60], [290, 30], [330, 50], [160, 40], [250, 45]]) {
+    const r = lightFromShadow(sc.T, VIEW, render(sc, VIEW, az, el), 0);
+    assert.ok(r.azimuth !== undefined, `shadow estimate for az ${az} el ${el}: ${r.why}`);
+    const a = angleBetween(r, { azimuth: az, elevation: el });
+    if (a <= 15) ok++;
+    assert.ok(a <= 20, `az ${az} el ${el} -> ${r.azimuth}/${r.elevation} (${a.toFixed(1)} deg)`);
+    assert.ok(r.confidence > 0 && r.key_fill > 1.5, JSON.stringify(r));
+  }
+  assert.ok(ok >= 5, `${ok} of 6 within 15 deg`);
+  // a light from behind the camera hides the shadow behind the blocks: said, not guessed
+  assert.match(lightFromShadow(sc.T, VIEW, render(sc, VIEW, 30, 45), 0).why, /no cast shadow on the ground/);
+});
+
+test('item 1: the key light from facet shading by least squares per material, within 15 deg for six light positions', () => {
+  const sc = scene();
+  let ok = 0;
+  for (const [az, el] of LIGHTS) {
+    const r = lightFromFacets(sc.T, VIEW, render(sc, VIEW, az, el), sc.G);
+    assert.ok(r.azimuth !== undefined, `facet estimate for az ${az} el ${el}: ${r.why}`);
+    if (angleBetween(r, { azimuth: az, elevation: el }) <= 15) ok++;
+  }
+  assert.ok(ok >= 5, `${ok} of 6 within 15 deg`);
+});
+
+test('item 1: estimateLight combines both, reports confidence, key / fill, softness, and what it could not estimate', () => {
+  const sc = scene(), ref = render(sc, VIEW, 120, 35);
+  const r = estimateLight(sc.T, VIEW, ref, { ground: 0, G: sc.G, highlight: { color: '#ffffff', kelvin: 6500 } });
+  assert.ok(angleBetween(r.direction, { azimuth: 120, elevation: 35 }) <= 15, JSON.stringify(r.direction));
+  assert.equal(r.from, 'cast shadow + facet shading');
+  assert.ok(['high', 'medium'].includes(r.confidence_level), String(r.confidence));
+  assert.ok(r.key_fill > 2, String(r.key_fill));
+  assert.ok(r.softness !== null && r.softness < 0.5, `a hard shadow reads as hard: ${r.softness}`);
+  assert.equal(r.kelvin, 6500);
+  // no ground plane: the shadow is named as not estimated, the shading still gives the direction
+  const g = estimateLight(sc.T, VIEW, ref, { G: sc.G });
+  assert.equal(g.from, 'facet shading');
+  assert.ok(g.not_estimated.some((s) => /cast shadow: no ground plane/.test(s)) && g.not_estimated.some((s) => /softness/.test(s)), JSON.stringify(g.not_estimated));
+  // an evenly lit image: nothing is claimed
+  const flat = { width: 60, height: 40, data: new Uint8ClampedArray(60 * 40 * 4).fill(128) };
+  const f = estimateLight(sc.T, VIEW, flat, { ground: 0, G: sc.G });
+  assert.equal(f.direction, undefined);
+  assert.ok(f.not_estimated.some((s) => /key direction/.test(s)));
+});
+
+// ---- through the real three.js preview (skips only when no browser is installed, like e0-preview-browser) ----------
+import { Engine } from '../src/engine.js';
+import { decodePNG, encodePNG } from '../src/png.js';
+import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
+
+const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');
+let skipB = null;
+{
+  const s = new RenderService({ idleMs: 60_000 });
+  try { await s.start(); } catch (e) { if (e instanceof PreviewError && e.unavailable && !REQUIRE) skipB = `no browser for the three.js preview: ${e.message}`; else throw e; }
+  await s.close();
+}
+after(() => closePreview());
+const withService = async (fn) => { const s = new RenderService(); const old = setPreviewService(s); try { return await fn(); } finally { setPreviewService(old); await s.close(); } };
+/** Neutral blocks on the origin (metres), two red marker cubes at known points. */
+const MARKS = [[0.9, 0.05, 1.3], [-1.2, 1.25, -0.6]];
+const blocks = (e, name, extra = {}) => e.run('model_create', {
+  name, style: 'smooth', unwrap: false, ...extra,
+  parts: [
+    { type: 'box', w: 1, h: 1, d: 1, at: [0, 0, 0], color: '#b8b8b8' }, { type: 'box', w: 0.8, h: 1.4, d: 0.8, at: [-1.4, 0, 0.5], color: '#9a9a9a' },
+    { type: 'box', w: 0.6, h: 0.5, d: 0.6, at: [0.4, 0, -1.3], color: '#b8b8b8' },
+    ...MARKS.map((p) => ({ type: 'box', w: 0.1, h: 0.1, d: 0.1, at: [p[0], p[1] - 0.05, p[2]], color: '#ff0000' })),
+  ],
+});
+/** Centroid of the strongly red pixels of an image region [x0, x1). */
+function redAt(img, x0, x1, near) {
+  let sx = 0, sy = 0, n = 0;
+  for (let y = 0; y < img.height; y++) for (let x = x0; x < x1; x++) { const i = (y * img.width + x) * 4; if (img.data[i] > 140 && img.data[i + 1] < 80 && img.data[i + 2] < 80 && Math.hypot(x - x0 - near[0], y - near[1]) < 60) { sx += x - x0; sy += y; n++; } }
+  return n ? [sx / n, sy / n] : null;
+}
+const CAM = { pos: [4.2, 3.4, 4.8], look: [-0.2, 0.4, 0], fov: 40 };
+
+test('item 3: a stored presentation with env is used when the call names its look (real preview render)', { skip: skipB || false, timeout: 180_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    const pres = { look: 'bay', env: { sun: { azimuth: 19, elevation: 47.5, color: '#f8f8ff' }, exposure: 0.62, ambient: { intensity: 0.15 } }, set: { kind: 'hangar_floor', color: '#2a2b2e', contact: 0.75 }, light: [{ name: 'fill', kind: 'directional', dir: [0.8, 0.3, 0.3], color: '#9fb2d6', intensity: 0.5 }] };
+    blocks(e, 'st', { presentation: pres });
+    const v = { views: [CAM], size: [200, 120], renderer: 'three' };
+    const stored = await e.run('model_preview', { name: 'st', look: 'bay', ...v });   // the tester's call: look named, nothing else
+    const explicit = await e.run('model_preview', { name: 'st', ...v, look: 'bay', env: pres.env, set: pres.set, light: pres.light });
+    assert.match(stored.set, /contact 0.75/, 'the stored set, not the bay default (contact 0.55)');
+    assert.match(stored.light, /^fill directional/, 'the stored lights, not the bay bounce');
+    assert.match(stored.presentation, /stored presentation: env, set, light \(from the call: look\)/);
+    assert.equal(stored.env, explicit.env);
+    const A = decodePNG(Buffer.from(stored.image)), B = decodePNG(Buffer.from(explicit.image));
+    let d = 0; for (let i = 0; i < A.data.length; i++) d += Math.abs(A.data[i] - B.data[i]);
+    assert.ok(d / A.data.length < 1, `same look, env, set and lights as the explicit call (mean diff ${(d / A.data.length).toFixed(2)})`);
+    const other = await e.run('model_preview', { name: 'st', look: 'showroom', ...v });
+    assert.match(other.presentation, /not used: the call names look showroom/);
+  });
+});
+
+test('item 9: look match panels (reference, before, after) share the framing of a placed camera at 1568x875', { skip: skipB || false, timeout: 240_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    blocks(e, 'mk');
+    const size = [1568, 875], view = { ...CAM, label: 'ref' };
+    const plain = await e.run('model_preview', { name: 'mk', renderer: 'three', look: 'bay', set: false, views: [view], size });
+    const img = decodePNG(Buffer.from(plain.image)), cam = camOf({ ...CAM, size });
+    const want = MARKS.map((p) => cam.project(p));
+    const refPath = path.join(tmp(), 'ref.png'); fs.writeFileSync(refPath, encodePNG(img.width, img.height, img.data));
+    const m = await e.run('model_preview', { name: 'mk', renderer: 'three', look: 'bay', set: false, views: [view], size, match: refPath });
+    const sh = decodePNG(Buffer.from(m.image)), cellW = (sh.width - 6) / 3 - 6;
+    for (let k = 0; k < 3; k++) {
+      const x0 = 6 + k * (cellW + 6);
+      for (let j = 0; j < want.length; j++) {
+        const got = redAt(sh, Math.round(x0), Math.round(x0 + cellW), [want[j][0], want[j][1] + 6]);
+        assert.ok(got, `panel ${k} marker ${j} found`);
+        assert.ok(Math.hypot(got[0] - want[j][0], got[1] - 6 - want[j][1]) < 6, `panel ${k} marker ${j} at ${got.map(Math.round)} (camera says ${want[j].slice(0, 2).map(Math.round)})`);
+      }
+    }
+  });
+});
+
+test('item 1: preview match with a ground plane recovers a rendered key light from the cast shadow (real render)', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    blocks(e, 'lt');
+    const dir = tmp(); let ok = 0;
+    const tried = [[120, 40], [200, 55], [290, 35], [330, 50], [160, 30]];
+    for (const [az, el] of tried) {
+      const env = { sun: { azimuth: az, elevation: el }, rim: { intensity: 0 }, softbox: { intensity: 0.2 } };
+      const r = await e.run('model_preview', { name: 'lt', renderer: 'three', look: 'showroom', env, set: { kind: 'studio' }, views: [CAM], size: [480, 300] });
+      const ref = path.join(dir, `ref${az}.png`); fs.writeFileSync(ref, Buffer.from(r.image));
+      const m = await e.run('model_preview', { name: 'lt', renderer: 'three', look: 'showroom', set: { kind: 'studio' }, views: [CAM], size: [480, 300], match: ref, ground: 0 });
+      const le = m.look_match.light_estimate;
+      assert.ok(le && Array.isArray(le.not_estimated), JSON.stringify(m.look_match));
+      if (le.direction && angleBetween(le.direction, { azimuth: az, elevation: el }) <= 15) ok++;
+      else console.log(`az ${az} el ${el}: ${JSON.stringify(le)}`);
+    }
+    assert.ok(ok >= 4, `${ok} of ${tried.length} within 15 deg`);
+  });
+});
