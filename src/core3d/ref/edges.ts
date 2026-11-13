@@ -7,6 +7,12 @@ export type Gradient = {
   height: number;
   gx: Float32Array;
   gy: Float32Array;
+  /**
+   * Picture position of the gradient's first pixel when it covers only a window of the picture
+   * (0 when absent). Every function here takes and returns picture coordinates.
+   */
+  x0?: number;
+  y0?: number;
 };
 
 /** Grey level per pixel (Rec. 601 luma), as floats. */
@@ -60,6 +66,19 @@ function blur(
   return out;
 }
 
+/** Gradient of a window of a picture, placed at the window's picture position. */
+export function gradientAt(
+  r: Raster,
+  x0: number,
+  y0: number,
+  sigma = 0.8,
+): Gradient {
+  const G = gradient(r, sigma);
+  G.x0 = x0;
+  G.y0 = y0;
+  return G;
+}
+
 /** Gradient (central differences after a Gaussian blur of `sigma` px). */
 export function gradient(r: Raster, sigma = 0.8): Gradient {
   const w = r.width;
@@ -81,8 +100,8 @@ export function gradient(r: Raster, sigma = 0.8): Gradient {
 
 /** Bilinear gradient at a continuous picture point. */
 export function gradAt(G: Gradient, x: number, y: number): [number, number] {
-  const u = Math.min(G.width - 1.001, Math.max(0, x - 0.5));
-  const v = Math.min(G.height - 1.001, Math.max(0, y - 0.5));
+  const u = Math.min(G.width - 1.001, Math.max(0, x - (G.x0 ?? 0) - 0.5));
+  const v = Math.min(G.height - 1.001, Math.max(0, y - (G.y0 ?? 0) - 0.5));
   const i = Math.floor(u);
   const j = Math.floor(v);
   const fu = u - i;

@@ -303,7 +303,24 @@ export function validate(doc: AssetDoc): AssetDoc {
       names.add(e.name);
       if (!LEDGER_STATES.includes(e.state))
         throw new DocError(
-          `ledger "${view}" entry "${e.name}" has state ${JSON.stringify(e.state)}; use not built, built or off`,
+          `ledger "${view}" entry "${e.name}" has state ${JSON.stringify(e.state)}; use ${LEDGER_STATES.join(", ")}`,
+          e.name,
+        );
+      if (e.outline !== undefined && typeof e.outline !== "string")
+        throw new DocError(
+          `ledger "${view}" entry "${e.name}": outline must be the name of a traced outline`,
+          e.name,
+        );
+      if (
+        e.size !== undefined &&
+        !(
+          Array.isArray(e.size) &&
+          e.size.length === 2 &&
+          e.size.every((v) => Number.isFinite(v) && v >= 0)
+        )
+      )
+        throw new DocError(
+          `ledger "${view}" entry "${e.name}": size must be [width, height] in metres`,
           e.name,
         );
       if (e.state === "off") {

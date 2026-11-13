@@ -76,12 +76,46 @@ function path(
   closed: boolean,
   colour: string,
   width: number,
+  dash = "",
 ): string {
   if (!pts.length) return "";
   const d =
     pts.map((p, i) => `${i ? "L" : "M"}${X(v, p[0])},${Y(v, p[1])}`).join("") +
     (closed ? "Z" : "");
-  return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${width}" stroke-linejoin="round"/>`;
+  const da = dash ? ` stroke-dasharray="${dash}"` : "";
+  return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${width}" stroke-linejoin="round"${da}/>`;
+}
+
+/** Split a path into runs of equal flag (1 seen, 0 bridged); each run shares its end point with the next. */
+function runs(
+  pts: Pt[],
+  flags: ArrayLike<number> | undefined,
+  closed: boolean,
+): { pts: Pt[]; seen: boolean }[] {
+  if (!flags) return [{ pts: closed ? pts.concat([pts[0]]) : pts, seen: true }];
+  const all = closed ? pts.concat([pts[0]]) : pts;
+  const f = (i: number) => flags[i % pts.length] === 1;
+  const out: { pts: Pt[]; seen: boolean }[] = [];
+  let cur = { pts: [all[0]], seen: f(0) };
+  for (let i = 1; i < all.length; i++) {
+    cur.pts.push(all[i]);
+    if (f(i) !== cur.seen) {
+      out.push(cur);
+      cur = { pts: [all[i]], seen: f(i) };
+    }
+  }
+  if (cur.pts.length > 1) out.push(cur);
+  return out;
+}
+
+/** A numbered warning mark (a ring and a label), for jumps between contours. */
+function warnMark(v: View, p: Pt, text: string): string {
+  const x = Number(X(v, p[0]));
+  const y = Number(Y(v, p[1]));
+  return (
+    `<circle cx="${x}" cy="${y}" r="9" fill="none" stroke="#000" stroke-width="4"/><circle cx="${x}" cy="${y}" r="9" fill="none" stroke="#ff9500" stroke-width="2"/>` +
+    label(x + 10, y + 16, text, "#ff9500", 12)
+  );
 }
 
 function roughMarks(v: View, rough: Pt[]): string {
@@ -149,12 +183,23 @@ export async function drawCandidates(
   lines: Pt[][],
   closed: boolean,
   out: string,
+  seen?: ArrayLike<number>[],
 ): Promise<{ width: number; height: number }> {
   const v = { rect, zoom };
   let s = open(v) + grid(v);
+  // seen stretches solid, bridged stretches (no edge found) dashed
   lines.forEach((pts, k) => {
-    s += path(v, pts, closed, "#000", 3.2);
-    s += path(v, pts, closed, COLOURS[k % COLOURS.length], 1.6);
+    for (const r of runs(pts, seen?.[k], closed)) {
+      s += path(v, r.pts, false, "#000", 3.2, r.seen ? "" : "4 6");
+      s += path(
+        v,
+        r.pts,
+        false,
+        COLOURS[k % COLOURS.length],
+        1.6,
+        r.seen ? "" : "4 6",
+      );
+    }
   });
   lines.forEach((pts, k) => {
     for (const f of [0.08, 0.42, 0.75]) {
@@ -180,11 +225,14 @@ export async function drawOverlay(
   segs: Segment[],
   closed: boolean,
   out: string,
+  marks: { bridged?: boolean[]; jumps?: { at: Pt; text: string }[] } = {},
 ): Promise<{ width: number; height: number }> {
   const v = { rect, zoom };
   let s = open(v) + grid(v);
-  const pts = sampleSegments(segs, 0.5);
-  s += path(v, pts, false, "#000", 2.6);
+  segs.forEach((g, k) => {
+    const dash = marks.bridged?.[k] ? "4 6" : "";
+    s += path(v, sampleSegments([g], 0.5), false, "#000", 2.6, dash);
+  });
   segs.forEach((g, k) => {
     s += path(
       v,
@@ -192,8 +240,10 @@ export async function drawOverlay(
       false,
       k % 2 ? "#ff2bd6" : "#00ff6a",
       1.2,
+      marks.bridged?.[k] ? "4 6" : "",
     );
   });
+  for (const j of marks.jumps ?? []) s += warnMark(v, j.at, j.text);
   segs.forEach((g, k) => {
     const x = Number(X(v, g.from[0]));
     const y = Number(Y(v, g.from[1]));
