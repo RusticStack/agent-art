@@ -827,6 +827,20 @@ export function massReport(m, P, tris, checks = true) {
   return rep;
 }
 
+/**
+ * Y3: one skin detail's triangle cost against its budget. -> null | {line, warn, refuse}
+ * A detail on a flat face costs a few hundred triangles; thousands mean the skin bends under it or its outline runs
+ * off the face (it is then rebuilt on a grid of step metres).
+ */
+function skinBudget(d, r, grew) {
+  const cap = Number.isFinite(Number(d.max_tris)) && d.max_tris !== null ? Number(d.max_tris) : 20000;
+  const name = typeof d.skin === 'string' ? d.skin : d.skin.view ?? d.skin.cam ?? 'region';
+  const cause = /clipped to the skin/.test(r.note || '') ? `its outline runs off the face or over a gap, so it was rebuilt on a ${r.step} m grid` : `the skin bends under it, so it was split every ${r.step} m`;
+  if (grew > cap) return { refuse: true, line: `${name}: ${d.op ?? 'cut'} LEFT OUT (+${grew} triangles, budget ${cap})`, warn: `${name}: left out, it would add ${grew} triangles (budget ${cap}): ${cause}. Fix: keep the outline inside one flat face (inset it), or give step:${Math.min(1, +(r.step * 4).toFixed(3))} (coarser), or max_tris:${Math.ceil(grew / 1000) * 1000} to accept the cost` };
+  if (grew > Math.min(cap, 6000)) return { refuse: false, line: null, warn: `${name}: adds ${grew} triangles: ${cause}; a coarser step or an outline inside one flat face costs less` };
+  return null;
+}
+
 // ---------- E: detail on a built mass ----------
 function vertexNormals(m, P) {
   const vn = new Map();
@@ -1037,12 +1051,16 @@ export function formMesh(built, a, ctx, only = null) {
         const wd = `form mass "${m.id}" detail skin`;
         if (!L.length) { const c = closest(String(d.skin), [...m.polys.map((p) => p.id), ...new Set(m.polys.filter((p) => p.of).map((p) => p.of))]); throw new Error(`${wd}: no face "${d.skin}" in mass "${m.id}"${c ? ` (did you mean "${c}"?)` : ''}`); }
         const r = formSkinDetail(m, built, meshes.get(m.id), d, L, k, texOf, wd);
+        // Y3: the triangle budget of one detail (max_tris, default 20000): over it the detail is left out, with the cause
+        const was = meshes.get(m.id), grew = r.mesh.triangles - was.triangles + r.adds.reduce((n, e) => n + e.mesh.triangles, 0) + (r.glass ? r.glass.triangles : 0);
+        const over = skinBudget(d, r, grew);
+        if (over) { const rep = reports.find((x) => x.mass === m.id); if (rep) { if (over.line) rep.skin = [...(rep.skin ?? []), over.line]; rep.skin_warnings = [...(rep.skin_warnings ?? []), over.warn]; } if (over.refuse) { detailN++; continue; } }
         let mm = r.mesh;
         for (const e of r.adds) mm = mm.add(finishOne(e.mesh, e.mat, m));
         if (r.glass) mm = mm.add(finishOne(r.glass, (d.glaze && d.glaze.material) ?? 'glass', { ...m, wear: null }));
         meshes.set(m.id, mm);
         const rep = reports.find((x) => x.mass === m.id);
-        if (rep) { rep.skin = [...(rep.skin ?? []), `${typeof d.skin === 'string' ? d.skin : d.skin.view ?? d.skin.cam}: ${d.op ?? 'cut'} placed ${r.placed} of ${r.frames}`]; if (r.missed.length || r.note) rep.skin_warnings = [...(rep.skin_warnings ?? []), ...r.missed, ...(r.note ? [r.note] : [])]; }
+        if (rep) { rep.skin = [...(rep.skin ?? []), `${typeof d.skin === 'string' ? d.skin : d.skin.view ?? d.skin.cam}: ${d.op ?? 'cut'} placed ${r.placed} of ${r.frames}${grew > 2000 ? ` (+${grew} triangles)` : ''}`]; if (r.missed.length || r.note) rep.skin_warnings = [...(rep.skin_warnings ?? []), ...r.missed, ...(r.note ? [r.note] : [])]; }
       } else if (d.groove) meshes.set(m.id, massDetail(m, built, meshes.get(m.id), d, texOf, k));
       else meshes.set(m.id, meshes.get(m.id).add(finishOne(massDetail(m, built, new Mesh(), d, texOf, k), d.material ?? (d.shell ? m.material : 'trim'), m)));
       detailN++;

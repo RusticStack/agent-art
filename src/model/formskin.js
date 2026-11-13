@@ -152,8 +152,11 @@ export function formSkinDetail(m, built, mesh, d, L, k, texOf, where) {
     const w = Number(d.frame), ring = { id: `${p.id}_frame`, op: 'add', pts: insetLoop2(O, -w - 0.001), holes: [insetLoop2(O, -0.001)], t: Number(d.frame_t ?? Math.min(0.02, Math.max(0.002, ext * 0.06))), bevel: Number(d.frame_bevel ?? Math.min(w * 0.3, 0.01)), material: d.frame_material ?? 'trim' };
     for (const F of frames) {
       const Fk = { ...F, c: mul(F.c, k) };
-      const loc = xform(cur.clone(), Fk, false);
+      // Y3: the ring is laid on the skin as it was before the cut (on a face that is not flat the recess wall leans
+      // past the 1 mm margin, the ring then spanned the skin and the recess floor and was rebuilt on a fine grid)
+      const loc = xform(mesh.clone(), Fk, false);
       const r = applySkinDetail(loc, 'front', [ring], { k, t: ring.t, step, tex, depthOf: () => [0, Math.max(0.05, F.rise + 0.05)] });
+      if (r.note) notes.push(r.note);
       if (r.handled.has(ring.id)) { for (const [key, g] of r.mesh.groups) if (mats.has(key)) { const one = new Mesh(); one.groups.set(key, g); adds.add(xform(one, Fk, true)); } }
       else missed.push(`${ring.id}: the frame ring runs off the face (a smaller frame, or a smaller outline)`);
     }
@@ -161,5 +164,5 @@ export function formSkinDetail(m, built, mesh, d, L, k, texOf, where) {
   // split the added solids by material
   const byMat = [];
   for (const [key, g] of adds.groups) { const one = new Mesh(); one.groups.set(key, g); byMat.push({ mesh: one, mat: mats.has(key) ? mats.get(key).mat : 'trim' }); }
-  return { mesh: cur, adds: byMat, glass: glass.triangles ? glass : null, placed, missed, note: notes.join('; ') || null, frames: frames.length };
+  return { mesh: cur, adds: byMat, glass: glass.triangles ? glass : null, placed, missed, note: [...new Set(notes)].join('; ') || null, frames: frames.length, step };
 }
