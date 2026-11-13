@@ -116,8 +116,20 @@ export class CadError extends Error {
 export interface Cad {
   prism(outline: Outline, frame: Frame, depth: number): PrismResult;
   cut(body: ShapeRef, tool: ShapeRef): OpResult;
-  chamfer(body: ShapeRef, edges: ShapeRef[], distance: number): OpResult;
-  fillet(body: ShapeRef, edges: ShapeRef[], radius: number): OpResult;
+  /** `distance` is one size for all edges or one per edge, metres. */
+  chamfer(
+    body: ShapeRef,
+    edges: ShapeRef[],
+    distance: number | number[],
+  ): OpResult;
+  /** `radius` is one size for all edges or one per edge, metres. */
+  fillet(
+    body: ShapeRef,
+    edges: ShapeRef[],
+    radius: number | number[],
+  ): OpResult;
+  /** A second handle on the same shape, owned by the current scope (the same face for same() and hash()). */
+  handle(shape: ShapeRef): ShapeRef;
   faces(shape: ShapeRef): ShapeRef[];
   edges(shape: ShapeRef): ShapeRef[];
   same(a: ShapeRef, b: ShapeRef): boolean;
@@ -137,7 +149,12 @@ export interface Cad {
   planarFace(outer: ShapeRef, holes: ShapeRef[]): ShapeRef;
   extrudeFace(face: ShapeRef, vector: Vec3): BuiltSolid;
   /** Angle in radians; a full turn makes no caps. */
-  revolveFace(face: ShapeRef, point: Vec3, dir: Vec3, angle: number): BuiltSolid;
+  revolveFace(
+    face: ShapeRef,
+    point: Vec3,
+    dir: Vec3,
+    angle: number,
+  ): BuiltSolid;
   loft(wires: ShapeRef[], ruled: boolean): BuiltSolid;
   /** Sweep a face along a wire. */
   pipe(spine: ShapeRef, face: ShapeRef): BuiltSolid;
@@ -205,18 +222,6 @@ async function open(importer: Importer): Promise<Cad> {
 function makeCad(OC: any, R: any): Cad {
   const S = MM_PER_M;
   const toMm = (v: Vec3): Vec3 => [v[0] * S, v[1] * S, v[2] * S];
-  // replicad vectors wrap library objects: read them, then free them at once
-  const toM = (v: { x: number; y: number; z: number }): Vec3 => {
-    const out: Vec3 = [v.x / S, v.y / S, v.z / S];
-    (v as { delete?: () => void }).delete?.();
-    return out;
-  };
-  const unitOf = (v: { x: number; y: number; z: number }): Vec3 => {
-    const l = Math.hypot(v.x, v.y, v.z) || 1;
-    const out: Vec3 = [v.x / l, v.y / l, v.z / l];
-    (v as { delete?: () => void }).delete?.();
-    return out;
-  };
   // scope tracking: every library object made while a scope runs is freed with it
   const scopes: Set<any>[] = [];
   const T = <X>(x: X): X => {
@@ -256,7 +261,8 @@ function makeCad(OC: any, R: any): Cad {
   ];
   const surfaceName = (adaptor: any): string => {
     const t = adaptor.GetType();
-    for (const [k, v] of SURFACES) if (OC.GeomAbs_SurfaceType[k] === t) return v;
+    for (const [k, v] of SURFACES)
+      if (OC.GeomAbs_SurfaceType[k] === t) return v;
     return "OTHER_SURFACE";
   };
   const CURVES: [string, string][] = [
@@ -427,7 +433,12 @@ function makeCad(OC: any, R: any): Cad {
     chamfer(body, edges, distance) {
       try {
         const builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
-        for (const e of edges) builder.Add(distance * S, raw(e));
+        edges.forEach((e, k) =>
+          builder.Add(
+            (Array.isArray(distance) ? distance[k] : distance) * S,
+            raw(e),
+          ),
+        );
         builder.Build(progress());
         if (!builder.IsDone()) throw new Error("chamfer not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
@@ -443,13 +454,29 @@ function makeCad(OC: any, R: any): Cad {
             OC.ChFi3d_FilletShape.ChFi3d_Rational,
           ),
         );
-        for (const e of edges) builder.Add(radius * S, raw(e));
+        edges.forEach((e, k) =>
+          builder.Add((Array.isArray(radius) ? radius[k] : radius) * S, raw(e)),
+        );
         builder.Build(progress());
         if (!builder.IsDone()) throw new Error("fillet not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
       } catch (e) {
         throw new CadError("Fillet failed.", libraryText(e));
       }
+    },
+    handle(shape) {
+      const r = raw(shape);
+      const twin = r.Oriented(r.Orientation());
+      // keep the face or edge type the rest of the backend expects
+      const cast =
+        r instanceof OC.TopoDS_Face
+          ? OC.TopoDS.Face(twin)
+          : r instanceof OC.TopoDS_Edge
+            ? OC.TopoDS.Edge(twin)
+            : null;
+      if (!cast) return ref(twin);
+      twin.delete();
+      return ref(cast);
     },
     faces: (shape) => explore(shape, "face"),
     edges: (shape) => explore(shape, "edge"),
@@ -490,14 +517,20 @@ function makeCad(OC: any, R: any): Cad {
             const wx = c[0] - a[0],
               wy = c[1] - a[1],
               wz = c[2] - a[2];
-            const ar = Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx);
+            const ar = Math.hypot(
+              uy * wz - uz * wy,
+              uz * wx - ux * wz,
+              ux * wy - uy * wx,
+            );
             if (ar > bestArea) {
               bestArea = ar;
               bestPts = pts;
             }
           }
           if (bestPts.length === 3)
-            pointMm = [0, 1, 2].map((k) => (bestPts[0][k] + bestPts[1][k] + bestPts[2][k]) / 3) as Vec3;
+            pointMm = [0, 1, 2].map(
+              (k) => (bestPts[0][k] + bestPts[1][k] + bestPts[2][k]) / 3,
+            ) as Vec3;
         }
         // move the point onto the exact surface (a triangle of a curved face sits off it by the chord sag)
         let normal: Vec3 = [0, 0, 1];
@@ -512,7 +545,13 @@ function makeCad(OC: any, R: any): Cad {
         } catch {
           // keep the triangle point
         }
-        return { surface, centre, point: [pointMm[0] / S, pointMm[1] / S, pointMm[2] / S] as Vec3, normal, area };
+        return {
+          surface,
+          centre,
+          point: [pointMm[0] / S, pointMm[1] / S, pointMm[2] / S] as Vec3,
+          normal,
+          area,
+        };
       });
     },
     edgeInfo(edge) {
@@ -529,7 +568,8 @@ function makeCad(OC: any, R: any): Cad {
         const props = T(new OC.GProp_GProps());
         OC.BRepGProp.LinearProperties(E, props, false, false);
         // the edge's own direction: a reversed edge runs from the curve's end to its start
-        const reversed = E.Orientation() === OC.TopAbs_Orientation.TopAbs_REVERSED;
+        const reversed =
+          E.Orientation() === OC.TopAbs_Orientation.TopAbs_REVERSED;
         const info: EdgeInfo = {
           start: reversed ? at(1) : at(0),
           end: reversed ? at(0) : at(1),
@@ -656,9 +696,7 @@ function makeCad(OC: any, R: any): Cad {
     },
     extrudeFace(face, vector) {
       try {
-        const v = T(
-          new OC.gp_Vec(vector[0] * S, vector[1] * S, vector[2] * S),
-        );
+        const v = T(new OC.gp_Vec(vector[0] * S, vector[1] * S, vector[2] * S));
         const builder = T(
           new OC.BRepPrimAPI_MakePrism(raw(face), v, false, true),
         );
@@ -693,9 +731,7 @@ function makeCad(OC: any, R: any): Cad {
     },
     loft(wires, ruled) {
       try {
-        const builder = T(
-          new OC.BRepOffsetAPI_ThruSections(true, ruled, 1e-6),
-        );
+        const builder = T(new OC.BRepOffsetAPI_ThruSections(true, ruled, 1e-6));
         for (const w of wires) builder.AddWire(raw(w));
         builder.CheckCompatibility(true);
         builder.Build(progress());
@@ -726,9 +762,7 @@ function makeCad(OC: any, R: any): Cad {
     },
     pipe(spine, face) {
       try {
-        const builder = T(
-          new OC.BRepOffsetAPI_MakePipe(raw(spine), raw(face)),
-        );
+        const builder = T(new OC.BRepOffsetAPI_MakePipe(raw(spine), raw(face)));
         builder.Build(progress());
         if (!builder.IsDone()) throw new Error("sweep not done");
         return {
@@ -797,9 +831,7 @@ function makeCad(OC: any, R: any): Cad {
       return { shape: ref(builder.Shape()), history: historyOf(builder) };
     },
     common(a, b) {
-      const builder = T(
-        new OC.BRepAlgoAPI_Common(raw(a), raw(b), progress()),
-      );
+      const builder = T(new OC.BRepAlgoAPI_Common(raw(a), raw(b), progress()));
       builder.Build(progress());
       if (!builder.IsDone())
         throw new CadError("Intersect failed.", "BRepAlgoAPI_Common not done");

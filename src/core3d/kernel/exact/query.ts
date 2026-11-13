@@ -39,7 +39,8 @@ export interface EdgeItem {
   convexity?: "convex" | "concave" | "smooth";
 }
 
-export type PlaneQuery = { plane: PlaneName; at?: number } | { point: Vec3; normal: Vec3 };
+export type PlaneQuery =
+  { plane: PlaneName; at?: number } | { point: Vec3; normal: Vec3 };
 export interface Box {
   min: Vec3;
   max: Vec3;
@@ -107,7 +108,8 @@ const norm = (a: Vec3): Vec3 => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
-const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const dist = (a: Vec3, b: Vec3) =>
+  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const COS1 = Math.cos(Math.PI / 180);
 
 function planeOf(q: PlaneQuery): { point: Vec3; normal: Vec3 } {
@@ -133,12 +135,18 @@ export function filterFaces(all: FaceItem[], q: FaceQuery): FaceItem[] {
     if (op && !op.test(f.op)) return false;
     if (role && !role.test(f.role)) return false;
     if (plane) {
-      if (!f.planar || Math.abs(dot(f.normal, plane.normal)) < COS1) return false;
-      if (Math.abs(dot(sub(f.point, plane.point), plane.normal)) > tol) return false;
+      if (!f.planar || Math.abs(dot(f.normal, plane.normal)) < COS1)
+        return false;
+      if (Math.abs(dot(sub(f.point, plane.point), plane.normal)) > tol)
+        return false;
     }
     if (facing && (!f.planar || dot(f.normal, facing) < COS1)) return false;
     if (q.area && (f.area < q.area[0] || f.area > q.area[1])) return false;
-    if (q.inBox && !(inBox(f.centre, q.inBox, tol) && inBox(f.point, q.inBox, tol))) return false;
+    if (
+      q.inBox &&
+      !(inBox(f.centre, q.inBox, tol) && inBox(f.point, q.inBox, tol))
+    )
+      return false;
     return true;
   });
 }
@@ -156,7 +164,8 @@ export function filterEdges(
   const along = q.along ? norm(q.along) : null;
   const fm = (re: RegExp, n: string) => re.test(n) || re.test(baseOf(n));
   return all.filter((e) => {
-    if (name && !matches(name, { name: e.name, base: baseOf(e.name) })) return false;
+    if (name && !matches(name, { name: e.name, base: baseOf(e.name) }))
+      return false;
     if (between) {
       const [a, b] = between;
       const [f0, f1] = e.faces;
@@ -167,14 +176,24 @@ export function filterEdges(
       const ins = e.faces.map((f) => opOf(f) === q.rimOf);
       if (ins[0] === ins[1]) return false;
     }
-    if (plane && ![e.start, e.mid, e.end].every((p) => Math.abs(dot(sub(p, plane.point), plane.normal)) <= tol))
+    if (
+      plane &&
+      ![e.start, e.mid, e.end].every(
+        (p) => Math.abs(dot(sub(p, plane.point), plane.normal)) <= tol,
+      )
+    )
       return false;
     if (along) {
       if (e.kind !== "line") return false;
       if (Math.abs(dot(norm(sub(e.end, e.start)), along)) < COS1) return false;
     }
-    if (q.length && (e.length < q.length[0] || e.length > q.length[1])) return false;
-    if (q.inBox && ![e.start, e.mid, e.end].every((p) => inBox(p, q.inBox!, tol))) return false;
+    if (q.length && (e.length < q.length[0] || e.length > q.length[1]))
+      return false;
+    if (
+      q.inBox &&
+      ![e.start, e.mid, e.end].every((p) => inBox(p, q.inBox!, tol))
+    )
+      return false;
     if (q.kind && e.kind !== q.kind) return false;
     if (q.convexity && e.convexity !== q.convexity) return false;
     return true;
@@ -183,14 +202,19 @@ export function filterEdges(
 
 /** Where a query looks: a point to measure "nearby" from, when it has one. */
 function focus(q: FaceQuery | EdgeQuery): Vec3 | null {
-  if (q.inBox) return [0, 1, 2].map((k) => (q.inBox!.min[k] + q.inBox!.max[k]) / 2) as Vec3;
+  if (q.inBox)
+    return [0, 1, 2].map(
+      (k) => (q.inBox!.min[k] + q.inBox!.max[k]) / 2,
+    ) as Vec3;
   if (q.inPlane) return planeOf(q.inPlane).point;
   return null;
 }
 
 export function nearbyFaces(all: FaceItem[], q: FaceQuery): string {
   const at = focus(q);
-  const list = at ? [...all].sort((a, b) => dist(a.centre, at) - dist(b.centre, at)) : similar(all, q.name ?? q.op ?? q.role ?? "");
+  const list = at
+    ? [...all].sort((a, b) => dist(a.centre, at) - dist(b.centre, at))
+    : similar(all, q.name ?? q.op ?? q.role ?? "");
   const shown = list
     .slice(0, 5)
     .map((f) => `"${f.name}" at ${fmtP(f.centre)} m, ${fmt(f.area)} m2`)
@@ -201,7 +225,9 @@ export function nearbyFaces(all: FaceItem[], q: FaceQuery): string {
 export function nearbyEdges(all: EdgeItem[], q: EdgeQuery): string {
   const at = focus(q);
   const key = q.name ?? q.between?.join(" ") ?? q.of ?? q.rimOf ?? "";
-  const list = at ? [...all].sort((a, b) => dist(a.mid, at) - dist(b.mid, at)) : similar(all, key);
+  const list = at
+    ? [...all].sort((a, b) => dist(a.mid, at) - dist(b.mid, at))
+    : similar(all, key);
   const shown = list
     .slice(0, 5)
     .map((e) => `"${e.name}" at ${fmtP(e.mid)} m, ${fmt(e.length)} m long`)

@@ -16,14 +16,19 @@ test(`memory after ${BUILDS} builds of the 40-cut case stays within 64 MB of bui
   for (let i = 1; i <= BUILDS; i++) {
     const { part } = buildCaseA(cad, i);
     part.chamfer({ id: "rim", edges: { rimOf: "panel" }, distance: 0.001 });
-    for (const r of part.log) times.set(r.kind, [...(times.get(r.kind) ?? []), r.ms]);
+    for (const r of part.log)
+      times.set(r.kind, [...(times.get(r.kind) ?? []), r.ms]);
     const freed = part.dispose();
     assert.ok(freed > 1000, `build ${i} freed ${freed} objects`);
     if (i === Math.min(20, BUILDS)) at20 = cad.memoryBytes();
   }
   const end = cad.memoryBytes();
   const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
-  const line = [...times].map(([k, v]) => `${k} ${mean(v).toFixed(1)} ms x${v.length}`).join(", ");
-  console.log(`exact memory: library ${(at20 / 2 ** 20).toFixed(0)} MB at build 20, ${(end / 2 ** 20).toFixed(0)} MB at build ${BUILDS}; process rss ${(process.memoryUsage().rss / 2 ** 20).toFixed(0)} MB; per op: ${line}`);
+  const line = [...times]
+    .map(([k, v]) => `${k} ${mean(v).toFixed(1)} ms x${v.length}`)
+    .join(", ");
+  console.log(
+    `exact memory: library ${(at20 / 2 ** 20).toFixed(0)} MB at build 20, ${(end / 2 ** 20).toFixed(0)} MB at build ${BUILDS}; process rss ${(process.memoryUsage().rss / 2 ** 20).toFixed(0)} MB; per op: ${line}`,
+  );
   assert.ok(end - at20 <= BOUND, `grew ${(end - at20) / 2 ** 20} MB`);
 });

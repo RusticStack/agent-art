@@ -12,6 +12,7 @@ export type ErrorCode =
   | "section.offset"
   | "section.hole"
   | "section.plane"
+  | "section.simplify"
   | "extrude.zero"
   | "extrude.draft"
   | "revolve.axis"
@@ -45,7 +46,11 @@ export class KernelError extends Error {
     libraryMessage = "",
   ) {
     super(
-      [cause, place ? `Where: ${place}.` : "", retry ? `Fix: ${retry}` : ""]
+      [
+        cause,
+        place ? `Where: ${place.replace(/\.$/, "")}.` : "",
+        retry ? `Fix: ${retry}` : "",
+      ]
         .filter(Boolean)
         .join(" "),
     );
@@ -56,7 +61,8 @@ export class KernelError extends Error {
   }
 }
 
-const OOM = /out of memory|memory access out of bounds|Cannot enlarge memory|allocation failed|bad_alloc/i;
+const OOM =
+  /out of memory|memory access out of bounds|Cannot enlarge memory|allocation failed|bad_alloc/i;
 
 /**
  * Translates a thrown library error. `op` names the operation kind, `place` the operation

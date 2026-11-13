@@ -47,6 +47,12 @@ export interface LoopSpec {
   corners?: CornerSpec[];
   /** Grow (positive) or shrink (negative) the whole outline by this distance, metres. */
   offset?: number;
+  /**
+   * Smallest feature, metres: corners between two straight segments that lie closer than half
+   * this to the line through their neighbours, or that end a segment shorter than this, are
+   * removed (for traced outlines). Arcs are kept. Applied before corners and offset.
+   */
+  simplify?: number;
 }
 
 export interface CircleSpec {
@@ -69,7 +75,16 @@ export type SectionSpec = (LoopSpec | CircleSpec) & {
 
 export type Prim =
   | { kind: "line"; a: V2; b: V2; name: string }
-  | { kind: "arc"; a: V2; m: V2; b: V2; c: V2; r: number; ccw: boolean; name: string }
+  | {
+      kind: "arc";
+      a: V2;
+      m: V2;
+      b: V2;
+      c: V2;
+      r: number;
+      ccw: boolean;
+      name: string;
+    }
   | { kind: "circle"; c: V2; r: number; name: string };
 
 export interface ResolvedSection {
@@ -158,7 +173,8 @@ export function to2(frame: Frame, p: Vec3): V2 {
 
 // ----- arcs -----
 function circleThrough(a: V2, m: V2, b: V2): { c: V2; r: number } | null {
-  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+  const d =
+    2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
   if (Math.abs(d) < 1e-18) return null;
   const a2 = dot2(a, a);
   const m2 = dot2(m, m);
@@ -186,12 +202,21 @@ function arcMid(c: V2, r: number, a: V2, b: V2, ccw: boolean): V2 {
   return [c[0] + r * Math.cos(t), c[1] + r * Math.sin(t)];
 }
 
-function makeArc(a: V2, b: V2, c: V2, r: number, ccw: boolean, name: string): Prim {
+function makeArc(
+  a: V2,
+  b: V2,
+  c: V2,
+  r: number,
+  ccw: boolean,
+  name: string,
+): Prim {
   return { kind: "arc", a, b, c, r, ccw, m: arcMid(c, r, a, b, ccw), name };
 }
 
-const startOf = (p: Prim): V2 => (p.kind === "circle" ? [p.c[0] + p.r, p.c[1]] : p.a);
-const endOf = (p: Prim): V2 => (p.kind === "circle" ? [p.c[0] + p.r, p.c[1]] : p.b);
+const startOf = (p: Prim): V2 =>
+  p.kind === "circle" ? [p.c[0] + p.r, p.c[1]] : p.a;
+const endOf = (p: Prim): V2 =>
+  p.kind === "circle" ? [p.c[0] + p.r, p.c[1]] : p.b;
 
 /** Unit tangent at the end of a primitive. */
 function endTangent(p: Prim): V2 {
@@ -217,7 +242,7 @@ export function samples(p: Prim, n = 24): V2[] {
   const dir = p.kind === "circle" || p.ccw ? 1 : -1;
   const out: V2[] = [];
   for (let i = 0; i <= n; i++) {
-    const t = a0 + dir * (s * i) / n;
+    const t = a0 + (dir * (s * i)) / n;
     out.push([p.c[0] + p.r * Math.cos(t), p.c[1] + p.r * Math.sin(t)]);
   }
   if (p.kind === "arc") {
@@ -235,7 +260,8 @@ function loopPolygon(loop: Prim[]): V2[] {
 
 function signedArea(poly: V2[]): number {
   let a = 0;
-  for (let i = 0; i < poly.length; i++) a += cross2(poly[i], poly[(i + 1) % poly.length]);
+  for (let i = 0; i < poly.length; i++)
+    a += cross2(poly[i], poly[(i + 1) % poly.length]);
   return a / 2;
 }
 
@@ -244,7 +270,10 @@ function inside(poly: V2[], p: V2): boolean {
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const [xi, yi] = poly[i];
     const [xj, yj] = poly[j];
-    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi)
+    if (
+      yi > p[1] !== yj > p[1] &&
+      p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi
+    )
       hit = !hit;
   }
   return hit;
@@ -262,7 +291,10 @@ function drawLoop(spec: LoopSpec, prefix: string): Prim[] {
       if (!c) out.push({ kind: "line", a: p, b, name });
       else {
         const ccw = cross2(sub(seg.through, p), sub(b, seg.through)) > 0;
-        out.push({ ...makeArc(p, b, c.c, c.r, ccw, name), m: seg.through } as Prim);
+        out.push({
+          ...makeArc(p, b, c.c, c.r, ccw, name),
+          m: seg.through,
+        } as Prim);
       }
     } else if ("radius" in seg) {
       const h = d2(p, b) / 2;
@@ -314,11 +346,23 @@ function mirrorLoop(prims: Prim[], axis: "x" | "y"): Prim[] {
   const last = endOf(prims[prims.length - 1]);
   const out = [...prims];
   const onAxis = (q: V2) => Math.abs(axis === "x" ? q[1] : q[0]) < EPS;
-  if (!onAxis(last)) out.push({ kind: "line", a: last, b: reflect(last, axis), name: "join.end" });
+  if (!onAxis(last))
+    out.push({
+      kind: "line",
+      a: last,
+      b: reflect(last, axis),
+      name: "join.end",
+    });
   for (let i = prims.length - 1; i >= 0; i--) {
     const p = prims[i];
     const name = `${p.name}.m`;
-    if (p.kind === "line") out.push({ kind: "line", a: reflect(p.b, axis), b: reflect(p.a, axis), name });
+    if (p.kind === "line")
+      out.push({
+        kind: "line",
+        a: reflect(p.b, axis),
+        b: reflect(p.a, axis),
+        name,
+      });
     else if (p.kind === "arc")
       out.push({
         kind: "arc",
@@ -331,7 +375,13 @@ function mirrorLoop(prims: Prim[], axis: "x" | "y"): Prim[] {
         name,
       });
   }
-  if (!onAxis(first)) out.push({ kind: "line", a: reflect(first, axis), b: first, name: "join.start" });
+  if (!onAxis(first))
+    out.push({
+      kind: "line",
+      a: reflect(first, axis),
+      b: first,
+      name: "join.start",
+    });
   return out;
 }
 
@@ -352,7 +402,10 @@ function checkClosed(loop: Prim[], label: string): void {
 
 function checkZero(loop: Prim[], label: string): void {
   for (const p of loop)
-    if (primLength(p) < EPS || (p.kind !== "circle" && d2(p.a, p.b) < EPS && p.kind === "line"))
+    if (
+      primLength(p) < EPS ||
+      (p.kind !== "circle" && d2(p.a, p.b) < EPS && p.kind === "line")
+    )
       throw new KernelError(
         "section.zero",
         `${label}: segment "${p.name}" has zero length.`,
@@ -523,7 +576,13 @@ function offsetLoop(loop: Prim[], d: number, label: string): Prim[] {
     const p = moved[i];
     const [a, b] = ends[i];
     if (p.kind === "line") {
-      if (dot2(sub(b, a), sub(o.kind === "line" ? o.b : a, o.kind === "line" ? o.a : a)) <= EPS * EPS)
+      if (
+        dot2(
+          sub(b, a),
+          sub(o.kind === "line" ? o.b : a, o.kind === "line" ? o.a : a),
+        ) <=
+        EPS * EPS
+      )
         throw new KernelError(
           "section.offset",
           `${label}: offset ${fmt(d)} m is too large; segment "${p.name}" vanishes.`,
@@ -546,7 +605,12 @@ function offsetLoop(loop: Prim[], d: number, label: string): Prim[] {
     // a gap the curves could not close (parallel neighbours): join with a line
     const j = (i + 1) % n;
     if (d2(ends[i][1], ends[j][0]) >= EPS)
-      out.push({ kind: "line", a: ends[i][1], b: ends[j][0], name: `${p.name}.join` });
+      out.push({
+        kind: "line",
+        a: ends[i][1],
+        b: ends[j][0],
+        name: `${p.name}.join`,
+      });
   }
   return out;
 }
@@ -573,9 +637,17 @@ function segHit(p: V2, p2: V2, q: V2, q2: V2): V2 | null {
 }
 
 function checkCrossing(loops: Prim[][]): void {
-  const all: { prim: Prim; pts: V2[]; loop: number; idx: number; size: number }[] = [];
+  const all: {
+    prim: Prim;
+    pts: V2[];
+    loop: number;
+    idx: number;
+    size: number;
+  }[] = [];
   loops.forEach((l, li) =>
-    l.forEach((p, idx) => all.push({ prim: p, pts: samples(p), loop: li, idx, size: l.length })),
+    l.forEach((p, idx) =>
+      all.push({ prim: p, pts: samples(p), loop: li, idx, size: l.length }),
+    ),
   );
   for (let i = 0; i < all.length; i++)
     for (let j = i + 1; j < all.length; j++) {
@@ -600,7 +672,70 @@ function checkCrossing(loops: Prim[][]): void {
     }
 }
 
-function buildLoop(spec: LoopSpec | CircleSpec, label: string, prefix: string): Prim[] {
+function lineDistance(p: V2, a: V2, b: V2): number {
+  const ab = sub(b, a);
+  const l = len(ab);
+  if (l < EPS) return d2(p, a);
+  return Math.abs(cross2(ab, sub(p, a))) / l;
+}
+
+/** Removes corners between straight segments below the smallest feature size `s`; see LoopSpec.simplify. */
+function simplifyLoop(loop: Prim[], s: number, label: string): Prim[] {
+  if (!(s > 0))
+    throw new KernelError(
+      "section.simplify",
+      `${label}: simplify ${fmt(s)} m is not a size.`,
+      "simplify",
+      "give the smallest feature size in metres, for example simplify: 0.001",
+    );
+  const area0 = Math.abs(signedArea(loopPolygon(loop)));
+  let out = loop.slice();
+  for (;;) {
+    let best = -1;
+    let bestDev = Infinity;
+    const n = out.length;
+    if (n <= 3) break;
+    for (let i = 0; i < n; i++) {
+      const prev = out[(i - 1 + n) % n];
+      const next = out[i];
+      if (prev.kind !== "line" || next.kind !== "line") continue;
+      const dev = lineDistance(next.a, prev.a, next.b);
+      const short = Math.min(d2(prev.a, prev.b), d2(next.a, next.b)) < s;
+      if ((dev < s / 2 || (short && dev < s)) && dev < bestDev) {
+        best = i;
+        bestDev = dev;
+      }
+    }
+    if (best < 0) break;
+    const i = best;
+    const j = (i - 1 + n) % n;
+    const prev = out[j] as Extract<Prim, { kind: "line" }>;
+    const next = out[i] as Extract<Prim, { kind: "line" }>;
+    const name =
+      d2(prev.a, prev.b) >= d2(next.a, next.b) ? prev.name : next.name;
+    const merged: Prim = { kind: "line", a: prev.a, b: next.b, name };
+    if (i === 0) out = [...out.slice(1, n - 1), merged];
+    else out = [...out.slice(0, j), merged, ...out.slice(i + 1)];
+  }
+  const area1 =
+    out.length >= 3 || out.some((p) => p.kind !== "line")
+      ? Math.abs(signedArea(loopPolygon(out)))
+      : 0;
+  if (area1 < area0 * 0.5)
+    throw new KernelError(
+      "section.simplify",
+      `${label}: simplify ${fmt(s)} m removes the outline itself (area ${fmt(area0)} to ${fmt(area1)} m2).`,
+      `outline ${fmtP(loopBounds(loop).min)} to ${fmtP(loopBounds(loop).max)} m`,
+      `use a smaller size, below the outline's smallest wanted feature, for example simplify: ${fmt(s / 10)}`,
+    );
+  return out;
+}
+
+function buildLoop(
+  spec: LoopSpec | CircleSpec,
+  label: string,
+  prefix: string,
+): Prim[] {
   if ("circle" in spec) {
     const { center, radius } = spec.circle;
     const name = spec.name ?? (prefix ? prefix.replace(/\.$/, "") : "circle");
@@ -615,7 +750,12 @@ function buildLoop(spec: LoopSpec | CircleSpec, label: string, prefix: string): 
   }
   let loop = drawLoop(spec, prefix);
   if (!loop.length)
-    throw new KernelError("section.zero", `${label} has no segments.`, `start ${fmtP(spec.start)} m`, "add segments");
+    throw new KernelError(
+      "section.zero",
+      `${label} has no segments.`,
+      `start ${fmtP(spec.start)} m`,
+      "add segments",
+    );
   if (spec.mirror) loop = mirrorLoop(loop, spec.mirror);
   if (spec.close) {
     const s = startOf(loop[0]);
@@ -623,6 +763,7 @@ function buildLoop(spec: LoopSpec | CircleSpec, label: string, prefix: string): 
     if (d2(s, e) > EPS) loop.push({ kind: "line", a: e, b: s, name: "close" });
   }
   checkClosed(loop, label);
+  if (spec.simplify) loop = simplifyLoop(loop, spec.simplify, label);
   checkZero(loop, label);
   for (const c of spec.corners ?? []) loop = applyCorner(loop, c);
   if (spec.offset) loop = offsetLoop(loop, spec.offset, label);
@@ -630,15 +771,24 @@ function buildLoop(spec: LoopSpec | CircleSpec, label: string, prefix: string): 
 }
 
 /** Resolves a section into named primitives in its frame; refuses open, crossing or zero-length outlines. */
-export function resolveSection(spec: SectionSpec, faceFrame?: Frame): ResolvedSection {
-  const frame = faceFrame ?? spec.frame ?? planeFrame(spec.plane ?? "front", spec.at ?? 0);
+export function resolveSection(
+  spec: SectionSpec,
+  faceFrame?: Frame,
+): ResolvedSection {
+  const frame =
+    faceFrame ?? spec.frame ?? planeFrame(spec.plane ?? "front", spec.at ?? 0);
   const outer = buildLoop(spec, "The section", "");
   const loops = [outer];
-  (spec.holes ?? []).forEach((h, k) => loops.push(buildLoop(h, `Hole ${k}`, `hole${k}.`)));
+  (spec.holes ?? []).forEach((h, k) =>
+    loops.push(buildLoop(h, `Hole ${k}`, `hole${k}.`)),
+  );
   checkCrossing(loops);
   const poly = loopPolygon(outer);
   for (let k = 1; k < loops.length; k++) {
-    const p = loops[k][0].kind === "circle" ? (loops[k][0] as { c: V2 }).c : startOf(loops[k][0]);
+    const p =
+      loops[k][0].kind === "circle"
+        ? (loops[k][0] as { c: V2 }).c
+        : startOf(loops[k][0]);
     if (!inside(poly, p))
       throw new KernelError(
         "section.hole",
@@ -653,10 +803,25 @@ export function resolveSection(spec: SectionSpec, faceFrame?: Frame): ResolvedSe
 /** The primitives of a loop as edges in space. */
 export function edges3(frame: Frame, loop: Prim[], lift = 0): Edge3[] {
   return loop.map((p) => {
-    if (p.kind === "line") return { kind: "line", a: to3(frame, p.a, lift), b: to3(frame, p.b, lift) };
+    if (p.kind === "line")
+      return {
+        kind: "line",
+        a: to3(frame, p.a, lift),
+        b: to3(frame, p.b, lift),
+      };
     if (p.kind === "arc")
-      return { kind: "arc", a: to3(frame, p.a, lift), m: to3(frame, p.m, lift), b: to3(frame, p.b, lift) };
-    return { kind: "circle", center: to3(frame, p.c, lift), normal: frame.normal, radius: p.r };
+      return {
+        kind: "arc",
+        a: to3(frame, p.a, lift),
+        m: to3(frame, p.m, lift),
+        b: to3(frame, p.b, lift),
+      };
+    return {
+      kind: "circle",
+      center: to3(frame, p.c, lift),
+      normal: frame.normal,
+      radius: p.r,
+    };
   });
 }
 
@@ -664,7 +829,10 @@ export function edges3(frame: Frame, loop: Prim[], lift = 0): Edge3[] {
 export function distanceToPrim(p: Prim, q: V2): number {
   if (p.kind === "line") {
     const r = sub(p.b, p.a);
-    const t = Math.max(0, Math.min(1, dot2(sub(q, p.a), r) / (dot2(r, r) || 1)));
+    const t = Math.max(
+      0,
+      Math.min(1, dot2(sub(q, p.a), r) / (dot2(r, r) || 1)),
+    );
     return d2(add(p.a, mul(r, t)), q);
   }
   return Math.abs(d2(p.c, q) - p.r);
@@ -675,5 +843,8 @@ export function loopBounds(loop: Prim[]): { min: V2; max: V2 } {
   const pts = loopPolygon(loop);
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
-  return { min: [Math.min(...xs), Math.min(...ys)], max: [Math.max(...xs), Math.max(...ys)] };
+  return {
+    min: [Math.min(...xs), Math.min(...ys)],
+    max: [Math.max(...xs), Math.max(...ys)],
+  };
 }
