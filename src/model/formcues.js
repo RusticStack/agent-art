@@ -7,6 +7,8 @@
 // - length: {a:[u,v], b:[u,v], metres, on?:"ground"|"pair"} -> the scale (camera height);
 // - centre: [u,v] = where the symmetry plane meets the floor (default: the middle of the ground rectangle) -> the origin.
 // Principal point at the image centre. Residuals per cue, plausibility notes (fov, camera distance, camera under the floor).
+import { solveCues } from './cuefit.js';
+
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
@@ -54,9 +56,14 @@ export const lowered = (conf, notes) => (notes.length ? (String(conf).startsWith
 
 /**
  * Solve a camera from image cues on a W x H image. opts.fov fixes the vertical fov when the cues cannot give it.
- * -> {camera, rms_px, residuals_px:{ground?, vertical?, symmetry?}, confidence, points:{id:[x,y,z]}, notes, assumed}
+ * X8: one least-squares solve over every cue (src/model/cuefit.js): the symmetry plane held vertical with the
+ * model's yaw against the floor lines solved, a shifted lens centre (principal:"solve"), the focal length from circles,
+ * right angles, rectangles and lengths, check cues and an honest count of constraints. fitCuesLinear is the X5
+ * vanishing-point solve (kept; the new solve starts from the same vanishing points).
+ * -> {camera, rms_px, residuals_px:{ground?, vertical?, symmetry?, ..}, confidence, points:{id:[x,y,z]}, dof, ..}
  */
-export function fitCues(from, W, H, opts = {}) {
+export function fitCues(from, W, H, opts = {}) { return solveCues(from, W, H, opts, plausibility, lowered); }
+export function fitCuesLinear(from, W, H, opts = {}) {
   if (!from || typeof from !== 'object') throw new Error('fit.from must be {ground:[[u,v] x4 corners] | {lines:[[a,b] x4]}, vertical?:[[a,b], ..], symmetry?:[[[uL,vL],[uR,vR]], ..], length?:{a, b, metres}, centre?:[u,v]}');
   const cx = W / 2, cy = H / 2, s = Math.hypot(W, H), notes = [], assumed = [];
   const hom = (p) => [(Number(p[0]) - cx) / s, (Number(p[1]) - cy) / s, 1];

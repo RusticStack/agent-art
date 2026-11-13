@@ -65,7 +65,7 @@ function solveCameras(engine, form, P) {
     } else if (c0.fit && c0.fit.from) {
       // X5: no known points: vanishing points, the floor, mirror pairs and one length
       fit = fitCues(c0.fit.from, size[0], size[1], { fov: c0.fit.fov });
-      fit.errors_px = fit.residuals_px; fit.offset_mode = 'centred (cue fit)';
+      fit.errors_px = fit.residuals_px; fit.offset_mode = fit.offset_mode ?? 'centred (cue fit)';
       spec = { ...spec, ...fit.camera, image: c0.image };
     }
     out[name] = { cam: camOf(spec), spec, fit };
