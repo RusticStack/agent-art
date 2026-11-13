@@ -31,6 +31,8 @@
  *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
  * @property {number} [ibl_diffuse] Y4: how much of the image-based light reaches matt surfaces (1 or none = all of it;
  *   reflections keep all of it at any value).
+ * @property {number} [near_cap] Z3: an emissive surface nearer than 2.5 m is held at this many bloom thresholds, easing to its
+ *   full value at 12 m, so a lamp at the camera does not bloom over the frame (default 1.15; 0 = off).
  * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
@@ -122,6 +124,7 @@ const EXTRA_DEFAULTS = {
   softbox: { color: '#ffffff', intensity: 0, panels: 0 },
   contrast: 1,   // X9: key : fill as authored (the looks set 2.2)
   ibl_diffuse: 1,   // Y4: how much of the IBL lights matt surfaces (1 = all of it; reflections keep all of it at any value)
+  near_cap: 1.15,   // Z3: an emissive surface within a few metres of the camera is held at this many bloom thresholds (0 = off)
 };
 
 /**

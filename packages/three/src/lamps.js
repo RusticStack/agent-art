@@ -158,6 +158,7 @@ export function createLamps(root, opts = {}) {
     pl.name = `aa_lamp_light_${i}`; pl.castShadow = false;
     lights.push(pl); group.add(pl);
   }
+  const dropOpt = Number.isFinite(/** @type {any} */ (opts).drop) ? Math.max(0, /** @type {any} */ (opts).drop) : null;
   let level = Math.max(0, Math.min(1, opts.level ?? 1));
   /** @type {number[]} */
   let picked = [];
@@ -166,12 +167,16 @@ export function createLamps(root, opts = {}) {
     lights.forEach((pl, i) => {
       const L = lamps[picked[i]];
       if (!L) { pl.intensity = 0; return; }
-      // below the head, so the floor and the faces under it are lit (candela; decay 2)
-      pl.position.set(L.pos.x, L.pos.y - (L.up ? -0.3 : 0.15), L.pos.z);
+      // below the head, so the floor and the faces under it are lit (candela; decay 2). Z3 (limit P4): a quarter of the
+      // way down, not 0.15 m under the head: at 0.15 m the lamp's own head and arm took some 1000 x the light of the
+      // floor and bloomed into a flare when the camera stood near (opts.drop:0.15 = the old place).
+      const h0 = Math.max(0.5, L.pos.y - (L.floor ?? L.pos.y - 3));
+      const drop = L.up ? 0 : dropOpt ?? Math.max(0.15, Math.min(1.5, 0.25 * h0));
+      pl.position.set(L.pos.x, L.pos.y - (L.up ? -0.3 : drop), L.pos.z);
       pl.color.copy(L.color);
       pl.distance = L.range * 1.6;
       // about 0.5 (three's irradiance units) on the floor under a lamp of any height: the height squared
-      const h = Math.max(0.5, L.pos.y - (L.floor ?? L.pos.y - 3));
+      const h = Math.max(0.5, h0 - (drop > 0.15 ? drop : 0));
       pl.intensity = level * gain * (L.up ? 1.5 : 0.45) * Math.min(2, L.intensity) * Math.min(64, h * h);
     });
     // a lamp with a real light keeps a fainter pool (the light lights the floor itself; no double glow)

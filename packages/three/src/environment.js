@@ -192,6 +192,21 @@ const HAZE_FRAGMENT = /* glsl */ `#ifdef USE_FOG
   }
 #endif`;
 
+// Z3 (limit P4): a lamp right at the camera covers a large part of the frame, and its fixture stands a few centimetres
+// from its own light: hundreds of times white over a big area, which the bloom turns into a flare over half the picture.
+// The light leaving an emissive fragment near the camera is held at a cap just over the bloom threshold (still a lit lamp
+// with a small glow); from 2.5 m to 12 m it eases back to the full value, so far lamps bloom as before. Surfaces that do
+// not emit (a sunlit wall) are untouched. near_cap sets the cap in thresholds (default 1.15; 0 = off, the old behaviour).
+const NEAR_CAP_PARS = '#include <common>\nuniform float uAaEmCap;';
+const NEAR_CAP = /* glsl */ `#if defined( USE_FOG ) && ( defined( STANDARD ) || defined( PHONG ) || defined( LAMBERT ) || defined( TOON ) )
+  if (uAaEmCap > 0.0 && max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b)) > 0.0) {
+    float ncL = max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b));
+    float ncC = mix(min(uAaEmCap, ncL), ncL, smoothstep(2.5, 12.0, length(vAaHazeRel)));
+    outgoingLight *= ncC / max(ncL, 1e-4);
+  }
+#endif
+#include <opaque_fragment>`;
+
 /**
  * The haze as GLSL, for your own ShaderMaterial (built-in materials get it automatically): put parsVertex / parsFragment
  * with your declarations, vertex after mvPosition is computed, fragment at the end of main(); define USE_FOG and FOG_EXP2,
@@ -303,6 +318,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
   const hazeUniforms = {
     uAaHazeStart: { value: 0 }, uAaHazeBase: { value: 0 }, uAaHazeFalloff: { value: 0 },
     uAaHazeSunDir: skyUniforms.uSunDir, uAaHazeSunColor: { value: new Color() }, uAaHazeScatter: { value: 0 },
+    uAaEmCap: { value: 0 },
   };
   /** Y4: the shadow tint every tracked material reads (black = none). */
   const shadowU = shadowUniforms();
@@ -423,6 +439,7 @@ export function createEnvironment(input = 'noon', opts = {}) {
     col(p.sun.color, hazeUniforms.uAaHazeSunColor.value);
     hazeUniforms.uAaHazeScatter.value = p.haze.scatter * Math.max(0, Math.min(1, (p.sun.elevation + 4) / 3));   // fades out as the sun sets (no step)
     nodeHaze.start = p.haze.start; nodeHaze.base = p.haze.height; nodeHaze.falloff = p.haze.falloff; nodeHaze.scatter = hazeUniforms.uAaHazeScatter.value;
+    hazeUniforms.uAaEmCap.value = p.bloom.strength > 0 ? Math.max(0, Number(/** @type {any} */ (p).near_cap ?? 1.15)) * Math.max(p.bloom.threshold, 0.5) : 0;   // Z3 (P4)
     for (const b of blooms) if (b.pass) setBloom(b.pass);
     if (renderer) { renderer.toneMapping = TONE[params.tone] ?? NeutralToneMapping; renderer.toneMappingExposure = params.exposure; }
     if (scene && envRT && scene.environment === envRT.texture) scene.environmentIntensity = params.ibl * bal.ibl;
@@ -536,9 +553,10 @@ export function createEnvironment(input = 'noon', opts = {}) {
       patchShadow(shader, shadowU);   // Y4: 16-tap soft shadows and the shadow tint
       Object.assign(shader.uniforms, hazeUniforms);
       shader.vertexShader = shader.vertexShader.replace('#include <fog_pars_vertex>', HAZE_PARS_VERTEX).replace('#include <fog_vertex>', HAZE_VERTEX);
-      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_pars_fragment>', HAZE_PARS_FRAGMENT).replace('#include <fog_fragment>', HAZE_FRAGMENT);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_pars_fragment>', HAZE_PARS_FRAGMENT).replace('#include <fog_fragment>', HAZE_FRAGMENT)
+        .replace('#include <common>', NEAR_CAP_PARS).replace('#include <opaque_fragment>', NEAR_CAP);
     };
-    m.customProgramCacheKey = function () { return `${prevKey.call(this)}|agent-art-haze|shadow16`; };
+    m.customProgramCacheKey = function () { return `${prevKey.call(this)}|agent-art-haze|shadow16|emnear`; };
     m.needsUpdate = true;
     hazed.add(m);
   };
