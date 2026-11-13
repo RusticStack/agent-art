@@ -298,7 +298,7 @@ export async function threePreview(engine, def0, a, h) {
   if (res.vista && p.reply.vista) { const v = res.vista; p.reply = { ...p.reply, vista: `${v.skyline} structures, ${v.clouds} clouds, ${v.traffic} traffic lights, ${v.beacons} beacons around the place; ${v.triangles} triangles, ${v.drawCalls} draws (tier ${v.tier}); reaches ${v.reach} m from the centre. In frame: ${p.vistaFrames || 'n/a'}` }; }
   if (envs && res.emissive === 0 && envs.some((e) => e.params.emissive >= 2)) p.reply = { ...p.reply, notes: [...(p.reply.notes || []), envNightNote] };
   return {
-    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig) : {}),
+    image, ...p.reply, ...(viewsOut ? { views: viewsOut } : {}), ...(fxReply(a) ? { fx: fxReply(a) } : {}), ...(envs ? stageReply(a, res.set, res.rig, res.shots) : {}),
     ao: res.ao === 'off' ? 'off' : 'screen-space (GTAO)',
     renderer: `three (${kind}${res.retried ? ', retried' : ''})`, ms: Math.round(performance.now() - t0),
   };

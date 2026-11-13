@@ -120,7 +120,7 @@ export function stageJob(a = {}) {
 }
 
 /** Reply fields: what set and lights were drawn (from the page's info when it came back). */
-export function stageReply(a = {}, info = null, rig = null) {
+export function stageReply(a = {}, info = null, rig = null, shots = null) {
   const out = {};
   if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${info.fixtures ? `, ${info.fixtures} wall fixtures` : ''}${info.cloth ? `, a cloth ground of ${info.cloth} facets` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
   if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ' shadow' : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
@@ -128,6 +128,10 @@ export function stageReply(a = {}, info = null, rig = null) {
   if (rig && rig.ranged && rig.ranged.length) out.light_range = rig.ranged.map((r) => `${r.name}: reaches ${r.range} m (it lights the model and what is next to it; range:m sets it)`).join('; '); // X4
   const dirCap = (a.light || []).filter((l) => l.capped_from !== undefined).map((l) => `${l.name}: intensity ${l.capped_from} -> ${l.intensity} (a directional light over ${DIR_PEAK} clips pale glossy faces to white at grazing angles; peak:false keeps ${l.capped_from})`);
   if (dirCap.length) out.light_capped = dirCap.join('; ');
+  // X11: the highlight guard: a mesh with more than GLARE_SHARE of its pixels clipped to white, and the light behind it
+  const gl = [];
+  (shots || []).forEach((sh, i) => { for (const g of (sh && sh.glare) || []) gl.push(`view ${i + 1}: ${g.mesh} ${Math.round(g.share * 100)} % of ${g.pixels} px clip to white${g.light ? `; brightest light "${g.light}" (${g.kind}${g.near !== null ? `, ${g.near} m away` : ''})` : ''}`); });
+  if (gl.length) out.glare_warning = `${gl.slice(0, 6).join('; ')}. Lower that light's intensity, move it back, set its range, or leave peak on (peak:false lifts the cap)`;
   if (rig && rig.capped && rig.capped.length) out.light_capped = (out.light_capped ? `${out.light_capped}; ` : '') + rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;
 }

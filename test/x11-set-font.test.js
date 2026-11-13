@@ -274,3 +274,30 @@ test('item 3: look-alike wear variants merge (reply says how many and what), the
   const mean = sum / (A.data.length * 0.75), share = over / (A.data.length / 4);
   assert.ok(mean < 1 && share < 0.002, `render change mean ${mean.toFixed(3)} levels, ${(share * 100).toFixed(3)} % of pixels over 8 levels (max ${mx})`);
 });
+
+// ---- item 4: glare -------------------------------------------------------------------------------------------------
+test('item 4: three uncapped point lights near a pale face clip it to white: the reply warns with the light id; capped lights and an ordinary key do not warn (three.js)', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const e = new Engine({ home: tmp() });
+    e.run('model_form', { name: 'pb', form: { mirror: false, masses: [{ id: 'b', box: { at: [0, 0.3, 0], size: [1, 0.6, 0.6] }, material: { color: '#e8dcc4', metal: 0.1, rough: 0.35 } }] } });
+    const three = (peak) => [0, 1, 2].map((i) => ({ name: `p${i}`, kind: 'point', at: [-0.3 + i * 0.3, 0.4, 0.62], intensity: 1.2, color: '#fff2dd', ...(peak ? {} : { peak: false }) }));
+    const cam = { pos: [0.5, 0.7, 2], look: [0, 0.3, 0], fov: 40 }, size = [480, 320];
+    const shot = (light) => e.run('model_preview', { name: 'pb', renderer: 'three', look: 'showroom', set: false, light, views: [cam], size });
+    const clipped = (r) => { const img = decodePNG(Buffer.from(r.image)); let n = 0; for (let i = 0; i < img.data.length; i += 4) if (Math.min(img.data[i], img.data[i + 1], img.data[i + 2]) >= 250) n++; return n; };
+    const a = await shot(three(false));
+    if (EV) fs.writeFileSync(path.join(EV, 'item4-glare-uncapped.png'), Buffer.from(a.image));
+    assert.ok(clipped(a) > 2000, `the reproduction clips: ${clipped(a)} px`);
+    assert.match(a.glare_warning ?? '', /view 1: \S+ \d+ % of \d+ px clip to white; brightest light "p[012]" \(point, 0\.\d+ m away\)/);
+    const b = await shot(three(true));
+    assert.equal(b.glare_warning, undefined, b.glare_warning);
+    assert.match(b.light_capped, /p0: intensity 1.2 ->/);
+    // an ordinary key light: not capped, no warning, the highlight stays bright
+    const c = await shot([{ name: 'key', kind: 'point', at: [0.8, 1.4, 1.2], intensity: 3, color: '#ffffff' }]);
+    assert.equal(c.glare_warning, undefined);
+    assert.equal(c.light_capped, undefined);
+    const img = decodePNG(Buffer.from(c.image));
+    let top = 0;
+    for (let i = 0; i < img.data.length; i += 4) top = Math.max(top, lum(img.data, i));
+    assert.ok(top > 150, `the key's highlight peaks at ${top.toFixed(0)}`);
+  });
+});
