@@ -50,6 +50,56 @@ export interface MeshLib {
     targetTriangles: number,
     maxError: number,
   ): Uint32Array;
+  /**
+   * Quadric reduction with locked vertices (lock[v] = 1 never moves or goes); with
+   * `lockBorder` the open border of `triangles` is locked too. Vertices at the same position
+   * on two open borders are a seam: both sides collapse together, so rewelding stays closed.
+   * `maxError` is relative to the mesh size.
+   * Returns new triangle indices over the same positions, and the error reached.
+   */
+  simplifyLocked(
+    positions: Float64Array,
+    triangles: Uint32Array,
+    targetTriangles: number,
+    maxError: number,
+    lock: Uint8Array,
+    flags: { lockBorder?: boolean; regularize?: boolean },
+  ): { triangles: Uint32Array; error: number };
+  boolean(a: SolidRef, b: SolidRef, kind: BooleanKind): SolidRef;
+  /** First minus all the others, union or intersection of all, in one call. */
+  batch(kind: BooleanKind, solids: SolidRef[]): SolidRef;
+  /** Convex hull of all points of the solids. Face ids are not kept. */
+  hull(solids: SolidRef[]): SolidRef;
+  /** Split by the plane dot(normal, p) = offset: [positive side, negative side]. */
+  splitByPlane(s: SolidRef, normal: Vec3, offset: number): [SolidRef, SolidRef];
+  /** Column-major 4x4 affine transform (16 numbers, last row 0 0 0 1). */
+  transform(s: SolidRef, m: number[]): SolidRef;
+  /** Outline of the cut at z = height: polygons of [x, y]. */
+  slice(s: SolidRef, height: number): [number, number][][];
+  /** Shadow on the XY plane looking along Z: polygons of [x, y]. */
+  project(s: SolidRef): [number, number][][];
+  rayCast(s: SolidRef, origin: Vec3, end: Vec3): RayHit[];
+  /** Smallest distance between two solids, up to `searchLength`; `searchLength` when farther. */
+  minGap(a: SolidRef, b: SolidRef, searchLength: number): number;
+  /** Mean ((k1 + k2) / 2) and Gaussian curvature per triangle (average of its corners), with origin per triangle. */
+  curvature(s: SolidRef): {
+    mean: Float64Array;
+    gaussian: Float64Array;
+    faceID: Uint32Array;
+    originalID: Int32Array;
+  };
+  /** Separate connected pieces. */
+  decompose(s: SolidRef): SolidRef[];
+  isEmpty(s: SolidRef): boolean;
+}
+
+export type BooleanKind = "union" | "difference" | "intersection";
+
+export interface RayHit {
+  faceID: number;
+  distance: number;
+  position: Vec3;
+  normal: Vec3;
 }
 
 type Importer = (name: string) => Promise<any>;
@@ -188,6 +238,86 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
       );
       return Uint32Array.from(idx);
     },
+    simplifyLocked(positions, triangles, target, maxError, lock, opt) {
+      const n = positions.length / 3;
+      const flags: string[] = [];
+      if (opt.lockBorder) flags.push("LockBorder");
+      if (opt.regularize) flags.push("Regularize");
+      const [idx, error] = simplifier.simplifyWithAttributes(
+        Uint32Array.from(triangles),
+        Float32Array.from(positions),
+        3,
+        new Float32Array(n),
+        1,
+        [0],
+        lock,
+        Math.min(target, triangles.length / 3) * 3,
+        maxError,
+        flags,
+      );
+      return { triangles: Uint32Array.from(idx), error };
+    },
+    boolean(a, b, kind) {
+      const fn =
+        kind === "union"
+          ? Manifold.union
+          : kind === "difference"
+            ? Manifold.difference
+            : Manifold.intersection;
+      return ref(fn(raw(a), raw(b)));
+    },
+    batch(kind, solids) {
+      const list = solids.map(raw);
+      if (kind === "union") return ref(Manifold.union(list));
+      if (kind === "intersection") return ref(Manifold.intersection(list));
+      return ref(Manifold.difference(list));
+    },
+    hull: (solids) => ref(Manifold.hull(solids.map(raw))),
+    splitByPlane(s, normal, offset) {
+      const [a, b] = raw(s).splitByPlane(normal, offset);
+      return [ref(a), ref(b)];
+    },
+    transform: (s, m) => ref(raw(s).transform(m)),
+    slice: (s, h) => polys(raw(s).slice(h)),
+    project: (s) => polys(raw(s).project()),
+    rayCast(s, origin, end) {
+      return raw(s)
+        .rayCast(origin, end)
+        .map((h: any) => ({
+          faceID: h.faceID,
+          distance: h.distance,
+          position: [h.position[0], h.position[1], h.position[2]] as Vec3,
+          normal: [h.normal[0], h.normal[1], h.normal[2]] as Vec3,
+        }));
+    },
+    minGap: (a, b, len) => raw(a).minGap(raw(b), len),
+    curvature(s) {
+      const d = raw(s).calculateCurvature(0, 1).getMesh();
+      const tri = d.triVerts.length / 3;
+      const mean = new Float64Array(tri);
+      const gaussian = new Float64Array(tri);
+      for (let t = 0; t < tri; t++) {
+        for (let k = 0; k < 3; k++) {
+          const v = d.triVerts[t * 3 + k];
+          gaussian[t] += d.vertProperties[v * d.numProp + 3] / 3;
+          mean[t] += d.vertProperties[v * d.numProp + 4] / 6; // library gives k1 + k2
+        }
+      }
+      const originalID = new Int32Array(tri);
+      for (let r = 0; r < d.runOriginalID.length; r++)
+        for (let t = d.runIndex[r] / 3; t < d.runIndex[r + 1] / 3; t++)
+          originalID[t] = d.runOriginalID[r];
+      return { mean, gaussian, faceID: Uint32Array.from(d.faceID), originalID };
+    },
+    decompose: (s) => raw(s).decompose().map(ref),
+    isEmpty: (s) => raw(s).isEmpty(),
   };
+  function polys(cs: any): [number, number][][] {
+    return cs
+      .toPolygons()
+      .map((poly: any) =>
+        Array.from(poly, (p: any) => [p[0], p[1]] as [number, number]),
+      );
+  }
   return lib;
 }
