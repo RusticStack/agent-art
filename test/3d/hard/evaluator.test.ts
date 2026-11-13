@@ -147,6 +147,79 @@ test("one document with forms, pattern, feature, place, union and finish evaluat
     );
 });
 
+test("cable and glass through the document: registered, built, named; finish after them keeps the names", async () => {
+  const ev = buildEvaluator(cad);
+  assert.ok("cable" in ev.kinds && "glass" in ev.kinds);
+  const rb = new Rebuilder<HardValue>(ev);
+  const r = await rb.rebuild(
+    docOf([
+      ["recv", "stack", "form", STACK, []],
+      [
+        "win",
+        "framed",
+        "features",
+        {
+          face: "recv:base.end",
+          outline: { rounded: [0.03, 0.016, 0.003] },
+          symmetry: "none",
+          rim: { width: 0.002, height: 0.0015 },
+        },
+        ["recv"],
+      ],
+      [
+        "gl",
+        "glass",
+        "features",
+        { opening: "win", thickness: 0.0015, gasket: true },
+        ["win"],
+      ],
+      [
+        "hose",
+        "cable",
+        "form",
+        {
+          from: { face: "recv:top.top" },
+          to: { point: [0, -0.06, 0.1], normal: [0, 0, 1] },
+          radius: 0.002,
+          via: [[0, 0.06, 0.08]],
+          collar: true,
+        },
+        ["recv"],
+      ],
+      [
+        "fin",
+        "finish",
+        "finish",
+        {
+          clamp: true,
+          rules: [{ chamfer: 0.0003, edges: { face: "win:rim" } }],
+        },
+        ["gl"],
+      ],
+    ]),
+  );
+  assert.ok(r.ok, r.error?.message ?? "");
+  const hose = r.results.get("hose") as Part;
+  const hm = hose.measure();
+  assert.ok(hm.closed && hm.solids === 1);
+  const names = new Set(hose.names().map((n) => n.replace(/#\d+$/, "")));
+  for (const n of [
+    "hose:skin",
+    "hose:end_a",
+    "hose:end_b",
+    "hose:collar_a",
+    "hose:collar_b",
+  ])
+    assert.ok(names.has(n), n);
+  const fin = r.results.get("fin") as Part;
+  assert.ok(fin.measure().closed && fin.measure().solids === 1);
+  for (const n of ["gl:pane", "gl:gasket", "win:rim"])
+    assert.ok(
+      fin.names().some((x) => x.startsWith(n)),
+      n,
+    );
+});
+
 test("a step after the finish that removes finish faces is refused with the move", async () => {
   const steps: S[] = [
     ["recv", "stack", "form", STACK, []],

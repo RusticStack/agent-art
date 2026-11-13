@@ -45,6 +45,8 @@ export type RefPicture = {
   size_px: [number, number];
   crop?: [number, number, number, number];
   scale?: { from: Pt; to: Pt; metres: number; metres_per_px: number };
+  /** Camera fitted to a silhouette (op camera), in the look service's form, with its fit. */
+  camera?: JsonObject;
 };
 
 export type MadeBy = "agent" | "mask" | "fit";
@@ -56,6 +58,8 @@ export type RefOutline = {
   made_by: MadeBy;
   /** Shape fit, when one replaced the lines and arcs (circle, ellipse, polygon). */
   shape?: string;
+  /** Where the line came from when not stated by hand, e.g. "mask weapon (model birefnet)". */
+  source?: string;
   /** Smallest feature size the outline was simplified to (px). */
   simplify_px: number;
   /** Lines and arcs in picture pixels: [x0,y0,x1,y1] for a line, [x0,y0,x1,y1,xm,ym] for an arc through (xm,ym). */
@@ -66,16 +70,67 @@ export type RefOutline = {
   size_m?: [number, number];
 };
 
-export type References = { pictures: RefPicture[]; outlines: RefOutline[] };
+/** A mask proposed by a picture model: a candidate shown over the picture, never an outline itself. */
+export type RefMask = {
+  name: string;
+  picture: string;
+  /** PNG of the picture's size, coverage as grey. */
+  file: string;
+  /** "model <name>". */
+  made_by: string;
+  kind: "cutout" | "part";
+  state: "candidate";
+  area_px: number;
+  bounds_px: [number, number, number, number];
+  prompt?: { box?: number[]; inside?: number[][]; outside?: number[][] };
+  score?: number;
+};
+
+export type References = {
+  pictures: RefPicture[];
+  outlines: RefOutline[];
+  masks?: RefMask[];
+};
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 export function refsOf(doc: AssetDoc): References {
   const r = doc.references as unknown as Partial<References> | null;
-  return {
+  const out: References = {
     pictures: (r?.pictures ?? []).map((p) => ({ ...p })),
     outlines: (r?.outlines ?? []).map((o) => ({ ...o })),
   };
+  if (r?.masks?.length) out.masks = r.masks.map((m) => ({ ...m }));
+  return out;
+}
+
+/** Store the camera fitted to a picture (replaces an earlier one). */
+export function setCamera(
+  doc: AssetDoc,
+  picture: string,
+  camera: JsonObject,
+): EditResult {
+  const refs = refsOf(doc);
+  const pic = refs.pictures.find((p) => p.name === picture);
+  if (!pic)
+    throw new Error(
+      `no picture "${picture}" in the reference set; add it first`,
+    );
+  pic.camera = camera;
+  return put(doc, refs);
+}
+
+/** Add (or replace, by name and picture) a model's mask as a candidate. */
+export function addMask(doc: AssetDoc, m: RefMask): EditResult {
+  const refs = refsOf(doc);
+  if (!refs.pictures.some((p) => p.name === m.picture))
+    throw new Error(
+      `no picture "${m.picture}" in the reference set; add it first`,
+    );
+  refs.masks = (refs.masks ?? [])
+    .filter((x) => !(x.name === m.name && x.picture === m.picture))
+    .concat(m);
+  return put(doc, refs);
 }
 
 function put(doc: AssetDoc, refs: References): EditResult {
@@ -107,6 +162,7 @@ export function addPicture(
   if (p.crop) pic.crop = p.crop;
   const old = refs.pictures.find((x) => x.name === p.name);
   if (old?.scale) pic.scale = old.scale;
+  if (old?.camera) pic.camera = old.camera;
   refs.pictures = refs.pictures.filter((x) => x.name !== p.name).concat(pic);
   return put(doc, refs);
 }
@@ -278,6 +334,7 @@ export function addOutline(
     closed: boolean;
     made_by: MadeBy;
     shape?: string;
+    source?: string;
     simplify_px: number;
     segments: Segment[];
   },
@@ -298,6 +355,7 @@ export function addOutline(
     bounds_px: boundsPx(o.segments),
   };
   if (o.shape) out.shape = o.shape;
+  if (o.source) out.source = o.source;
   out = withScale(out, pic);
   refs.outlines = refs.outlines
     .filter((x) => !(x.name === o.name && x.picture === o.picture))

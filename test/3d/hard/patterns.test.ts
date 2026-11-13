@@ -47,6 +47,7 @@ test("row along an edge: count copies, inset from the edge, mirrored, one cut, n
     on: TOP,
     feature: hole,
     layout: { type: "row", edge: EDGE, count: 8, inset: 0.003 },
+    both_sides: true,
   });
   assert.deepEqual(
     ops(b, "h"),
@@ -65,6 +66,29 @@ test("row along an edge: count copies, inset from the edge, mirrored, one cut, n
     r.text,
     /^pattern h on block:side\.3, faces \+Y \(up\): 8 pocket .* row along block:side\.3\|block:cap\.end, pitch 0\.0\d\d m, turned to the path: h\.0 to h\.7; group h; mirrored .*; one cut for 16 copies/,
   );
+});
+
+test("a pattern acts on the stated face only unless both sides are stated", () => {
+  const b = block(cad);
+  const v0 = b.measure().volume;
+  const r = applyPattern(cad, b, "h", {
+    on: TOP,
+    feature: hole,
+    layout: { type: "row", edge: EDGE, count: 8, inset: 0.003 },
+  });
+  const v = Math.PI * 0.002 ** 2 * 0.002;
+  close(v0 - b.measure().volume, 8 * v, "8 holes removed, no twins", 1e-10);
+  assert.ok(b.names().includes("h.0:floor"));
+  assert.ok(!b.names().some((n) => /\.(left|right)(#\d+)?$/.test(n)));
+  assert.doesNotMatch(r.text, /mirrored/);
+  const s = block(cad);
+  applyPattern(cad, s, "h", {
+    on: TOP,
+    feature: hole,
+    layout: { type: "row", edge: EDGE, count: 8, inset: 0.003 },
+    symmetry: "x",
+  });
+  close(v0 - s.measure().volume, 16 * v, "symmetry x: 16 holes", 1e-10);
 });
 
 test("one operation: 40 copies against 40 single features (time stated)", () => {

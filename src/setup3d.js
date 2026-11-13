@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import MANIFEST_JSON from './setup3d.json' with { type: 'json' };
@@ -69,13 +70,85 @@ export const STEPS = [
       await run(c.cmd, c.args, log);
     },
   },
+  {
+    id: 'models',
+    // only the named sets (`agent-art setup 3d picture`); never by default
+    check(home) {
+      return modelRows(home);
+    },
+    async install(home, log, sets = []) {
+      for (const m of MANIFEST.models.sets.filter((s) => sets.includes(s.set))) await fetchModel(home, m, log);
+    },
+  },
 ];
+
+/** The model sets the manifest names ("picture"). */
+export const MODEL_SETS = [...new Set(MANIFEST.models.sets.map((s) => s.set))];
+
+/** <home>/setup3d/models: model files laid out as <id>/<path>. */
+export function modelsDir(home) {
+  return path.join(setupDir(home), 'models');
+}
+
+/** One row per model: present when every file is there at its size (hashes are checked on fetch). */
+export function modelRows(home) {
+  return MANIFEST.models.sets.map((m) => {
+    const missing = m.files.filter((f) => {
+      try { return fs.statSync(path.join(modelsDir(home), ...m.id.split('/'), ...f.path.split('/'))).size !== f.bytes; } catch { return true; }
+    });
+    return { set: m.set, name: m.name, id: m.id, licence: m.licence, bytes: m.files.reduce((n, f) => n + f.bytes, 0), present: missing.length === 0, missing: missing.map((f) => f.path) };
+  });
+}
+
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = createHash('sha256');
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+/**
+ * Fetch one model's files into <home>/setup3d/models/<id>/, each checked against its size and sha256.
+ * A file already there with the right hash is kept. `fetchImpl` is for tests (default: global fetch).
+ */
+export async function fetchModel(home, m, log = () => {}, fetchImpl = globalThis.fetch) {
+  for (const f of m.files) {
+    const out = path.join(modelsDir(home), ...m.id.split('/'), ...f.path.split('/'));
+    if (fs.existsSync(out) && fs.statSync(out).size === f.bytes && (await sha256File(out)) === f.sha256) continue;
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const url = m.source + f.path;
+    log(`setup 3d: fetching ${m.id}/${f.path} (${mb(f.bytes)})\n`);
+    const res = await fetchImpl(url);
+    if (!res.ok || !res.body) throw new Error(`model file ${m.id}/${f.path}: ${url} answered ${res.status}; retry \`agent-art setup 3d ${m.set}\` later`);
+    const part = `${out}.part`;
+    const h = createHash('sha256');
+    let n = 0;
+    const ws = fs.createWriteStream(part);
+    try {
+      for await (const chunk of res.body) {
+        const b = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+        h.update(b);
+        n += b.length;
+        if (!ws.write(b)) await new Promise((r) => ws.once('drain', r));
+      }
+    } finally {
+      await new Promise((r) => ws.end(r));
+    }
+    const got = h.digest('hex');
+    if (n !== f.bytes || got !== f.sha256) {
+      fs.rmSync(part, { force: true });
+      throw new Error(`model file ${m.id}/${f.path}: got ${n} bytes, sha256 ${got.slice(0, 12)}..., expected ${f.bytes} bytes, ${f.sha256.slice(0, 12)}...; nothing kept. Retry \`agent-art setup 3d ${m.set}\`.`);
+    }
+    fs.renameSync(part, out);
+  }
+}
 
 /** What is installed, without installing anything. */
 export function checkSetup(home) {
   const libraries = STEPS.find((s) => s.id === 'libraries').check(home);
+  const models = STEPS.find((s) => s.id === 'models').check(home);
   const dir = setupDir(home);
-  return { dir, libraries, bytes: fs.existsSync(dir) ? dirSize(dir) : 0 };
+  return { dir, libraries, models, bytes: fs.existsSync(dir) ? dirSize(dir) : 0 };
 }
 
 export function formatCheck(r) {
@@ -86,14 +159,23 @@ export function formatCheck(r) {
     lines.push(`${state.padEnd(8)} ${l.name.padEnd(28)} ${l.want.padEnd(9)}${l.version && !l.present ? ` (found ${l.version})` : ''}${l.present ? ` ${mb(l.bytes)}` : ''}`);
   }
   if (have < r.libraries.length) lines.push('Next: run `agent-art setup 3d` to install the missing libraries.');
+  for (const m of r.models ?? []) {
+    lines.push(`${(m.present ? 'present' : 'missing').padEnd(8)} model ${m.name.padEnd(22)} ${m.licence.padEnd(11)} ${mb(m.bytes)} (set "${m.set}": \`agent-art setup 3d ${m.set}\`)`);
+  }
   return lines.join('\n');
 }
 
-/** Run every step. log receives progress text. */
-export async function runSetup(home, log = (s) => process.stderr.write(s)) {
+/**
+ * Run the steps. log receives progress text. `sets` names the model sets to fetch ("picture");
+ * without it no model file is fetched.
+ */
+export async function runSetup(home, log = (s) => process.stderr.write(s), { sets = [] } = {}) {
+  const unknown = sets.filter((s) => !MODEL_SETS.includes(s));
+  if (unknown.length) throw new Error(`unknown model set "${unknown[0]}"; the sets are ${MODEL_SETS.join(', ')}`);
   for (const s of STEPS) {
+    if (s.id === 'models' && !sets.length) continue;
     log(`setup 3d: step ${s.id}\n`);
-    await s.install(home, log);
+    await s.install(home, log, sets);
   }
   return checkSetup(home);
 }
