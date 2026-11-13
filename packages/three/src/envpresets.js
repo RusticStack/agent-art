@@ -153,6 +153,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffffff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 0.7,
+    near_cap: 1.15,
   },
   hangar: {
     sky: { zenith: '#15181d', horizon: '#343a44', ground: '#1d2025' },
@@ -170,6 +171,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#f4f8ff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
   dusk: {
     sky: { zenith: '#2a2740', horizon: '#8a6672', ground: '#2c2630' },
@@ -189,6 +191,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffd9c0', intensity: 2.5, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 0.5,
+    near_cap: 1.15,
   },
   // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
   // ACES tone mapping at a lower exposure keeps a white painted hull below clipping. showroom = a weapon or prop on a
@@ -209,6 +212,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#ffffff', intensity: 1.8, panels: 10, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
   bay: {
     sky: { zenith: '#0d0f12', horizon: '#23272d', ground: '#15171a' },
@@ -226,6 +230,7 @@ export const LOOK_PRESETS = {
     softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14, broad: 14 },
     contrast: 2.2,
     ibl_diffuse: 1,
+    near_cap: 1.15,
   },
 };
 /** The look names, for pickers and error messages. */

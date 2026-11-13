@@ -15,7 +15,7 @@ richness levels, a single-seat cockpit).
 | F5 | not done | | not started |
 | X4 | fixed | `test/z3-scene-remove.test.js` (3 tests) | reproduced: a name given twice in `remove` took a sibling out |
 | X1 | not done | | measured only: lazy viewers 54.5 of 55 kB gzip |
-| X2 | fixed | `test/quality.test.js` reads `test/tool-list-size.json` | 47147 characters |
+| X2 | fixed | `test/quality.test.js` reads `test/tool-list-size.json` | 47147 characters on this branch; 47229 after the merge of next/3d (their +82) |
 | P3 | verified, two faults fixed | `test/z3-plan-verify.test.js` "Z3 P3: ..." | plan compare 0.78 to 0.93; used 0.78 vs 0.06 for bare boxes |
 | P7 | verified, one fault fixed | "Z3 P7: ..." | buildings compare 0.963 over 22 views; worst facade 0.60 |
 | P8 | verified | "Z3 P8: ..." | 9 far blocks, 9 figures, 2 holograms |
