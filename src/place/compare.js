@@ -106,7 +106,12 @@ export function comparePlan(bp, mesh, k, shift, { size = 480, tolerance = 0.1 } 
     comp++;
     const z = P.zones[owner[c]], r = per.get(z.id) ?? per.set(z.id, { id: z.id, kind: z.kind, n: 0, ok: 0 }).get(z.id);
     r.n++;
-    if (Number.isNaN(T[c]) || T[c] < E[c] - tolerance) lo[c] = 1;
+    // Z3 (P3): a building zone that names a drawn building (blueprint.buildings) is a footprint and a rough height: the
+    // real building has setbacks, a parapet, a pitched roof and a roof kit, so its top is not one flat height. It
+    // matches where something at least half as tall and at most half as tall again stands (its own drawing is
+    // compared by views:["buildings"]).
+    if (z.kind === 'building' && bp.buildings?.[z.building ?? z.id] && T[c] >= E[c] - 0.5 * z.h && T[c] <= E[c] + Math.max(tolerance, 0.5 * z.h)) { ok++; r.ok++; }
+    else if (Number.isNaN(T[c]) || T[c] < E[c] - tolerance) lo[c] = 1;
     else if (T[c] > E[c] + tolerance) hi[c] = 1;
     else { ok++; r.ok++; }
   }

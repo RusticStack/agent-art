@@ -11,7 +11,7 @@ import { textPixels } from '../structures.js';
 export const hasArch = (bp) => !!(bp && typeof bp === 'object' && (bp.buildings || bp.rooms));
 const r3 = (v) => Math.round(v * 1000) / 1000;
 /** The plan's building zones (raw: outline and height, base 0), for checks and sheets before a build. */
-const planZones = (bp) => (bp.plan?.zones ?? []).filter((z) => z && z.kind === 'building' && z.pts).map((z) => { try { return { zone: { ...z, pts: expandPts(z.pts) }, base: 0 }; } catch { return null; } }).filter(Boolean);
+export const planZones = (bp) => (bp.plan?.zones ?? []).filter((z) => z && z.kind === 'building' && z.pts).map((z) => { try { return { zone: { ...z, pts: expandPts(z.pts) }, base: 0 }; } catch { return null; } }).filter(Boolean);
 
 /** Normalised buildings (with plan zone footprints / bases) and rooms. */
 export function normArch(bp, zones = [], hulls = new Map()) {
@@ -20,7 +20,16 @@ export function normArch(bp, zones = [], hulls = new Map()) {
   if (bp.rooms !== undefined && (typeof bp.rooms !== 'object' || Array.isArray(bp.rooms))) throw new Error('blueprint.rooms must be {"<id>": {pts, h?, openings?, items?}} (art_help {topic:"3d", section:"interior"})');
   for (const [id, b] of Object.entries(bp.buildings ?? {})) {
     const z = zones.find((q) => (q.zone.building ?? q.zone.id) === id);
-    const src = z && !b.tiers && !b.pts ? { ...b, pts: z.zone.pts.map(([x, zz]) => [x - (b.at?.[0] ?? 0), zz - (b.at?.[1] ?? 0)]), h: b.h ?? z.zone.h } : b;
+    let src = z && !b.tiers && !b.pts ? { ...b, pts: z.zone.pts.map(([x, zz]) => [x - (b.at?.[0] ?? 0), zz - (b.at?.[1] ?? 0)]), h: b.h ?? z.zone.h } : b;
+    // Z3 (P7): a building drawn with its own tiers and no `at` stands on the plan zone that names it (the middle of
+    // its ground footprint on the middle of the zone), not at the plan origin. at:[0,0] keeps the drawn coordinates.
+    if (z && b && src === b && b.at === undefined) {
+      try {
+        const mid = (P) => { const xs = P.map((p) => p[0]), zs = P.map((p) => p[1]); return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2]; };
+        const own = mid(expandPts(b.tiers?.[0]?.pts ?? b.pts)), want = mid(z.zone.pts), at = [Math.round((want[0] - own[0]) * 1000) / 1000, Math.round((want[1] - own[1]) * 1000) / 1000];
+        if (at[0] || at[1]) { src = { ...b, at }; notes.push(`building ${id}: placed on its plan zone (at:[${at}]); give at:[x, z] to place it yourself`); }
+      } catch { /* a bad outline is reported by normBuilding */ }
+    }
     B.push(normBuilding(id, z ? { ...src, base: src.base ?? z.base } : src));
   }
   for (const [id, r] of Object.entries(bp.rooms ?? {})) R.push(r && r.inside_of !== undefined ? normHullRoom(id, r, bp, hulls.get(r.inside_of)) : normRoom(id, r)); // T1: rooms inside a hull

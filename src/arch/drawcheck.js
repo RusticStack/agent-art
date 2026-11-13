@@ -11,7 +11,7 @@ import { compareView, row } from '../model/compare.js';
 import { normBlueprint } from '../model/blueprint.js';
 import { offsetOutline } from '../place/plan.js';
 import { encodePNG } from '../png.js';
-import { normArch, hasArch } from './ops.js';
+import { normArch, hasArch, planZones } from './ops.js';
 import { tierChains } from './building.js';
 
 export const ARCH_VIEWS = ['rooms', 'buildings'];
@@ -101,7 +101,7 @@ export function compareArch(engine, def, built, k, bp, a, exportPath) {
   if (!hasArch(bp)) throw new Error('compare views:["rooms"|"buildings"] needs blueprint.rooms or blueprint.buildings (and build_place {name} first)');
   const parts = def.parts ?? [], shift = built.shift || [0, 0, 0], size = Math.max(64, Math.min(512, Math.round(Number(a.size ?? 240)) || 240));
   const want = new Set(a.views.filter((v) => ARCH_VIEWS.includes(v)));
-  const { B, R } = normArch(bp);
+  const { B, R } = normArch(bp, planZones(bp)); // (Z3: with the plan zones, so a building stands where build_place put it)
   const out = [], images = [];
   const only = Array.isArray(a.only) ? new Set(a.only) : null;
   if (want.has('rooms')) for (const m of R) {
