@@ -1,0 +1,1312 @@
+// Hard-surface forms as recipe steps: a body from sections along a length, a bar of a drawn
+// section along a path, a stack of housings, a union of many parts and a mirrored pair. Each
+// kind returns one named exact part (`Part`) through the document's evaluator pattern.
+//
+// Kinds (params are plain JSON, metres, the axis convention of `architecture.md`):
+// - body  { along, stations: [{ at, name?, section }], smooth? }
+// - bar   { section, path: { points, radius?, radii? } | { start, segments }, start?, end? }
+// - stack { blocks: [{ name, outline, plane?, at?, depth?, seat?, on?, offset?, height?, draft? }] }
+// - union inputs: two or more parts; params unused
+// - mirror input 0: a body, bar, stack, union or mirror step; mirrored across X = 0 and joined
+// Help text with one worked example per kind: `FORMS_HELP`.
+
+import type { Cad, Frame, Vec3 } from "../backends/cad.ts";
+import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
+import { fmt, fmtP, KernelError } from "../kernel/exact/errors.ts";
+import { Part } from "../kernel/exact/part.ts";
+import type { PathSpec } from "../kernel/exact/part.ts";
+import {
+  cross3,
+  planeFrame,
+  resolveSection,
+  xDirFor,
+} from "../kernel/exact/section.ts";
+import type {
+  CircleSpec,
+  LoopSpec,
+  PlaneName,
+  Prim,
+  SectionSpec,
+  V2,
+} from "../kernel/exact/section.ts";
+
+// ---------- public types ----------
+
+/** A rectangle centred on `centre` (default the origin); sides named bottom, right, top, left as seen in its plane. */
+export interface RectSpec {
+  rect: [number, number];
+  centre?: V2;
+  /** Round or cut all four corners. */
+  corner?: { fillet?: number; chamfer?: number };
+}
+
+/** A section outline: a drawn loop, a circle or a rectangle, in the 2D coordinates of its plane. */
+export type Outline = LoopSpec | CircleSpec | RectSpec;
+
+export interface Station {
+  /** Metres along the axis, or along the spine from its first point. */
+  at: number;
+  /** Letters, digits or `_`; default `s<index>`. Face names use it. */
+  name?: string;
+  section: Outline;
+}
+
+export interface BodySpec {
+  /** `x`, `y` or `z` (sections in the left, top or front plane), or a spine of points. */
+  along: "x" | "y" | "z" | { spine: Vec3[] };
+  stations: Station[];
+  /** One smooth surface through all stations instead of straight spans. */
+  smooth?: boolean;
+}
+
+export type BarEnd = "cap" | { into: string; blend?: number };
+
+export interface BarSpec {
+  section: Outline;
+  path: { points: Vec3[]; radius?: number; radii?: number[] } | PathSpec;
+  start?: BarEnd;
+  end?: BarEnd;
+}
+
+export interface BlockSpec {
+  name: string;
+  outline: Outline;
+  /** Drawn in a named plane (default `left`), `depth` thick, centred `at` metres along the plane's normal. */
+  plane?: PlaneName;
+  at?: number;
+  depth?: number;
+  /** Moved along this face's normal until it rests on it (plane-drawn blocks). */
+  seat?: string;
+  /** Drawn on this flat face (its frame), standing `height` out of it. */
+  on?: string;
+  offset?: V2;
+  height?: number;
+  /** Degrees; narrows a block that stands on a face. */
+  draft?: number;
+}
+
+export interface StackSpec {
+  blocks: BlockSpec[];
+}
+
+/** A refused form: cause, place (names and metres) and what to change. */
+export class FormError extends Error {
+  readonly code: string;
+  readonly place: string;
+  readonly retry: string;
+  constructor(code: string, cause: string, place: string, retry: string) {
+    super(
+      [cause, place ? `Where: ${place}.` : "", retry ? `Fix: ${retry}` : ""]
+        .filter(Boolean)
+        .join(" "),
+    );
+    this.name = "FormError";
+    this.code = code;
+    this.place = place;
+    this.retry = retry;
+  }
+}
+
+// ---------- small vector helpers ----------
+
+const add = (a: Vec3, b: Vec3, k = 1): Vec3 => [
+  a[0] + b[0] * k,
+  a[1] + b[1] * k,
+  a[2] + b[2] * k,
+];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
+const unit = (a: Vec3): Vec3 => {
+  const l = len(a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const EPS = 1e-6;
+/** Blocks and bar ends reach this far into the face they stand on, so the join shares volume. */
+const OVERLAP = 0.0001;
+
+// ---------- mirror across X = 0 ----------
+// A mirrored build runs the same arithmetic in source space and maps every frame, point and
+// outline at the kernel call: frame (o, n, x) -> (M o, M n, -M x), outline (u, v) -> (-u, v).
+// With that frame rule y' = M y, so a point u x + v y maps to (-u) x' + v y' exactly.
+
+const M = (p: Vec3): Vec3 => [-p[0], p[1], p[2]];
+
+interface Space {
+  mx: boolean;
+  p(v: Vec3): Vec3;
+  frame(f: Frame): Frame;
+  uv(p: V2): V2;
+}
+
+const SPACES: Record<"src" | "mir", Space> = {
+  src: { mx: false, p: (v) => v, frame: (f) => f, uv: (p) => p },
+  mir: {
+    mx: true,
+    p: M,
+    frame: (f) => ({
+      origin: M(f.origin),
+      normal: M(f.normal),
+      xDir: [f.xDir[0], -f.xDir[1], -f.xDir[2]],
+    }),
+    uv: (p) => [-p[0], p[1]],
+  },
+};
+
+// ---------- outlines ----------
+
+function rectLoop(r: RectSpec): LoopSpec {
+  const [w, h] = r.rect;
+  if (!(w > 0 && h > 0))
+    throw new FormError(
+      "outline.size",
+      `Rectangle ${fmt(w)} x ${fmt(h)} m has no area.`,
+      "",
+      "give both sizes above 0",
+    );
+  const [cx, cy] = r.centre ?? [0, 0];
+  const loop: LoopSpec = {
+    start: [cx - w / 2, cy - h / 2],
+    segments: [
+      { to: [cx + w / 2, cy - h / 2], name: "bottom" },
+      { to: [cx + w / 2, cy + h / 2], name: "right" },
+      { to: [cx - w / 2, cy + h / 2], name: "top" },
+      { to: [cx - w / 2, cy - h / 2], name: "left" },
+    ],
+  };
+  if (r.corner) {
+    const lim = Math.min(w, h) / 2;
+    const size = r.corner.fillet ?? r.corner.chamfer ?? 0;
+    if (size >= lim)
+      throw new FormError(
+        "outline.size",
+        `Corner ${fmt(size)} m does not fit a ${fmt(w)} x ${fmt(h)} m rectangle.`,
+        "",
+        `use a corner below ${fmt(lim * 0.98)} m`,
+      );
+    loop.corners = ["bottom", "right", "top", "left"].map((at) => ({
+      at,
+      ...r.corner,
+    }));
+  }
+  return loop;
+}
+
+/** The outline as a kernel section spec (no plane yet). */
+function specOf(o: Outline): LoopSpec | CircleSpec {
+  if ("rect" in o) return rectLoop(o);
+  return o;
+}
+
+/** Resolves an outline into 2D primitives; the outer loop only. */
+function prims(o: Outline, label: string): Prim[] {
+  try {
+    const r = resolveSection({ ...specOf(o), plane: "front" } as SectionSpec);
+    if (r.loops.length > 1)
+      throw new FormError(
+        "outline.hole",
+        `${label} has holes.`,
+        label,
+        "draw the outline without holes; cut openings in a later step",
+      );
+    return r.loops[0];
+  } catch (e) {
+    if (e instanceof KernelError)
+      throw new FormError(e.code, `${label}: ${e.message}`, "", "");
+    throw e;
+  }
+}
+
+/** Primitives back into a loop spec mapped by `uv` (circles stay circles). */
+function loopOf(ps: Prim[], uv: (p: V2) => V2): LoopSpec | CircleSpec {
+  if (ps.length === 1 && ps[0].kind === "circle")
+    return {
+      circle: { center: uv(ps[0].c), radius: ps[0].r },
+      name: ps[0].name,
+    };
+  return {
+    start: uv(ps[0].kind === "circle" ? ps[0].c : ps[0].a),
+    segments: ps.map((p) =>
+      p.kind === "arc"
+        ? { to: uv(p.b), through: uv(p.m), name: p.name }
+        : { to: uv((p as { b: V2 }).b), name: p.name },
+    ),
+  };
+}
+
+interface Poly {
+  pts: V2[];
+  /** Label of the edge from pts[i] to pts[i+1]. */
+  labels: string[];
+}
+
+const ang2 = (c: V2, p: V2) => Math.atan2(p[1] - c[1], p[0] - c[0]);
+
+/** Straight-edged version of a loop: arcs and circles become chords (30 degrees each at most). */
+function polygon(ps: Prim[]): Poly {
+  const pts: V2[] = [];
+  const labels: string[] = [];
+  for (const p of ps) {
+    if (p.kind === "line") {
+      pts.push(p.a);
+      labels.push(p.name);
+      continue;
+    }
+    const c = p.c;
+    const a0 = p.kind === "circle" ? 0 : ang2(c, p.a);
+    let sweep: number;
+    if (p.kind === "circle") sweep = 2 * Math.PI;
+    else {
+      const d = ang2(c, p.b) - a0;
+      sweep = p.ccw
+        ? ((d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
+        : -(((-d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI));
+    }
+    const n = Math.max(
+      p.kind === "circle" ? 12 : 2,
+      Math.ceil(Math.abs(sweep) / (Math.PI / 6)),
+    );
+    for (let k = 0; k < n; k++) {
+      const t = a0 + (sweep * k) / n;
+      pts.push([c[0] + p.r * Math.cos(t), c[1] + p.r * Math.sin(t)]);
+      labels.push(n > 1 ? `${p.name}-${k}` : p.name);
+    }
+  }
+  return { pts, labels };
+}
+
+const area2 = (pts: V2[]) => {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    s += a[0] * b[1] - a[1] * b[0];
+  }
+  return s / 2;
+};
+
+/** Splits the longest edges until the polygon has `n` corners. */
+function grow(p: Poly, n: number): Poly {
+  const pts = [...p.pts];
+  const labels = [...p.labels];
+  const count = new Map<string, number>();
+  while (pts.length < n) {
+    let best = 0;
+    let bl = -1;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (l > bl) {
+        bl = l;
+        best = i;
+      }
+    }
+    const a = pts[best];
+    const b = pts[(best + 1) % pts.length];
+    const base = labels[best];
+    const k = (count.get(base) ?? 1) + 1;
+    count.set(base, k);
+    pts.splice(best + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+    labels.splice(best + 1, 0, `${base}-${k}`);
+  }
+  return { pts, labels };
+}
+
+/** Turns `q` to run the same way as `p` and starts it at the corner that best matches p's start. */
+function align(p: Poly, q: Poly): Poly {
+  let pts = [...q.pts];
+  let labels = [...q.labels];
+  if (Math.sign(area2(pts)) !== Math.sign(area2(p.pts))) {
+    // reverse the corner order; edge i (i -> i+1) becomes the edge between the same two corners
+    const n = pts.length;
+    const rp: V2[] = [];
+    const rl: string[] = [];
+    for (let i = 0; i < n; i++) {
+      rp.push(pts[(n - i) % n]);
+      rl.push(labels[(2 * n - i - 1) % n]);
+    }
+    pts = rp;
+    labels = rl;
+  }
+  const norm = (ps: V2[]) => {
+    const c = ps.reduce((s, v) => [s[0] + v[0], s[1] + v[1]] as V2, [0, 0]);
+    c[0] /= ps.length;
+    c[1] /= ps.length;
+    const s = Math.sqrt(Math.abs(area2(ps))) || 1;
+    return ps.map((v) => [(v[0] - c[0]) / s, (v[1] - c[1]) / s] as V2);
+  };
+  const a = norm(p.pts);
+  const b = norm(pts);
+  const n = pts.length;
+  let best = 0;
+  let bc = Infinity;
+  for (let s = 0; s < n; s++) {
+    let c = 0;
+    for (let i = 0; i < n; i++) {
+      const v = b[(i + s) % n];
+      c += (a[i][0] - v[0]) ** 2 + (a[i][1] - v[1]) ** 2;
+    }
+    if (c < bc - 1e-12) {
+      bc = c;
+      best = s;
+    }
+  }
+  return {
+    pts: pts.map((_, i) => pts[(i + best) % n]),
+    labels: labels.map((_, i) => labels[(i + best) % n]),
+  };
+}
+
+function polyLoop(p: Poly, uv: (v: V2) => V2): LoopSpec {
+  return {
+    start: uv(p.pts[0]),
+    segments: p.pts.map((_, i) => ({
+      to: uv(p.pts[(i + 1) % p.pts.length]),
+      name: p.labels[i],
+    })),
+  };
+}
+
+// ---------- renaming (see the note: the kernel has no rename yet) ----------
+
+interface RecView {
+  name: { op: string; role: string; via: string } | null;
+  piece: number;
+  pieces: number;
+}
+
+/**
+ * Renames face roles in place. `fn` gets the face index (library order, as `names()`), the
+ * op and the role; it returns a new role or null to keep it. Pieces are numbered again.
+ * Works round the missing kernel rename by writing the part's face records.
+ */
+function relabel(
+  p: Part,
+  fn: (i: number, op: string, role: string) => string | null,
+): void {
+  const inner = p as unknown as {
+    recs: RecView[];
+    faceCache: unknown;
+    edgeCache: unknown;
+    assignPieces(): void;
+  };
+  inner.recs.forEach((r, i) => {
+    r.piece = 0;
+    r.pieces = 1;
+    if (!r.name) return;
+    const role = fn(i, r.name.op, r.name.role);
+    if (role !== null) r.name = { ...r.name, role };
+  });
+  inner.faceCache = null;
+  inner.edgeCache = null;
+  inner.assignPieces();
+}
+
+const sideRole = (role: string): string | null =>
+  role.startsWith("side.") ? role.slice(5) : null;
+
+// ---------- results: reply line and mirror plan ----------
+
+type Build = (sp: Space) => Part;
+
+const plans = new WeakMap<Part, Build>();
+const joinsOf = new WeakMap<Part, string[]>();
+
+/** One line per result: size in metres, closed, named faces, what it joins to. */
+export function formLine(id: string, p: Part): string {
+  const m = p.measure();
+  // the library's box is padded by its tolerance; the mesh gives the size to 0.1 mm
+  const pos = p.cad.mesh(p.shape, 0.0001, 0.2).positions;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i++) {
+    lo[i % 3] = Math.min(lo[i % 3], pos[i]);
+    hi[i % 3] = Math.max(hi[i % 3], pos[i]);
+  }
+  const s = hi.map((v, k) => fmt(Number((v - lo[k]).toFixed(4))));
+  const names = new Set(p.names()).size;
+  const joins = joinsOf.get(p) ?? [];
+  return `${id}: ${s.join(" x ")} m, ${m.closed && m.solids === 1 ? "closed" : `NOT closed (${m.solids} solids)`}, ${names} named faces${p.unnamedCount ? `, ${p.unnamedCount} unnamed` : ""}${joins.length ? `, joins ${joins.join(", ")}` : ""}`;
+}
+
+function finishPart(p: Part, build: Build, joins: string[]): EvalOutput<Part> {
+  plans.set(p, build);
+  joinsOf.set(p, joins);
+  return { value: p, names: [...new Set(p.names())] };
+}
+
+/** Runs `fn`; disposes every part in `owned` when it throws. */
+function guarded<T>(owned: Part[], fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    for (const p of owned) {
+      try {
+        p.dispose();
+      } catch {
+        /* already freed or absorbed */
+      }
+    }
+    throw e;
+  }
+}
+
+/** Input k as a part in this space: a copy, or the mirrored rebuild of its step. */
+function inputIn(a: EvalArgs<unknown>, k: number, sp: Space): Part {
+  const v = a.inputs[k]?.value;
+  if (!(v instanceof Part))
+    throw new FormError(
+      "input",
+      `${a.op.kind} "${a.op.id}": input ${k} ("${a.op.inputs[k] ?? "missing"}") is not an exact part.`,
+      `inputs ${JSON.stringify(a.op.inputs)}`,
+      "give the id of an earlier exact step",
+    );
+  if (!sp.mx) return v.copy();
+  const plan = plans.get(v);
+  if (!plan)
+    throw new FormError(
+      "mirror.input",
+      `mirror "${a.op.id}": input "${a.op.inputs[k]}" is not a form step, so it cannot be rebuilt mirrored.`,
+      "",
+      "mirror a body, bar, stack, union or mirror step, or build the other half with its own step",
+    );
+  return plan(sp);
+}
+
+/** Face centre and normal in source space, read from a part built in `sp`. */
+function faceIn(
+  p: Part,
+  name: string,
+  sp: Space,
+): { centre: Vec3; normal: Vec3; planar: boolean } {
+  const f = p.faceMeasure(name);
+  return { centre: sp.p(f.centre), normal: sp.p(f.normal), planar: f.planar };
+}
+
+/** The face's frame (FACE_FRAME_RULE) in source space. */
+function frameIn(p: Part, name: string, sp: Space): Frame {
+  const f = faceIn(p, name, sp);
+  if (!f.planar)
+    throw new FormError(
+      "face.curved",
+      `Face "${name}" is not flat.`,
+      `centre ${fmtP(f.centre)} m`,
+      "stand the block on a flat face",
+    );
+  return { origin: f.centre, normal: f.normal, xDir: xDirFor(f.normal) };
+}
+
+// ---------- body: sections along a length ----------
+
+const AXIS_PLANE: Record<"x" | "y" | "z", PlaneName> = {
+  x: "left",
+  y: "top",
+  z: "front",
+};
+
+/** Normal of the plane a polyline lies in (largest component positive), or null when straight. */
+function polyNormal(pts: Vec3[]): Vec3 | null {
+  const n: Vec3 = [0, 0, 0];
+  for (let i = 1; i + 1 < pts.length; i++) {
+    const c = cross3(sub(pts[i], pts[i - 1]), sub(pts[i + 1], pts[i]));
+    const s = len(c);
+    if (s < 1e-12) continue;
+    // keep one turning sense
+    const k = dot(c, n) < 0 ? -1 : 1;
+    n[0] += (k * c[0]) / s;
+    n[1] += (k * c[1]) / s;
+    n[2] += (k * c[2]) / s;
+  }
+  if (len(n) < 1e-9) return null;
+  const u = unit(n);
+  const big = [0, 1, 2].reduce((b, i) =>
+    Math.abs(u[i]) > Math.abs(u[b]) ? i : b,
+  );
+  return u[big] < 0 ? [-u[0], -u[1], -u[2]] : u;
+}
+
+/** Frame square to a direction: x along `across` (made square to it), else the face-frame rule. */
+function squareFrame(origin: Vec3, dir: Vec3, across: Vec3 | null): Frame {
+  const n = unit(dir);
+  if (across) {
+    const x = sub(across, [
+      n[0] * dot(across, n),
+      n[1] * dot(across, n),
+      n[2] * dot(across, n),
+    ]);
+    if (len(x) > 1e-6) return { origin, normal: n, xDir: unit(x) };
+  }
+  return { origin, normal: n, xDir: xDirFor(n) };
+}
+
+function stationFrames(spec: BodySpec, id: string): Frame[] {
+  const st = spec.stations;
+  if (typeof spec.along === "string") {
+    const plane = AXIS_PLANE[spec.along];
+    if (!plane)
+      throw new FormError(
+        "body.along",
+        `body "${id}": along "${String(spec.along)}" is not an axis.`,
+        "",
+        'use "x", "y", "z" or { spine: [[x,y,z], ...] }',
+      );
+    return st.map((s) => planeFrame(plane, s.at));
+  }
+  const pts = spec.along.spine;
+  if (!Array.isArray(pts) || pts.length < 2)
+    throw new FormError(
+      "body.spine",
+      `body "${id}": a spine needs at least two points.`,
+      "",
+      "give along: { spine: [[x,y,z], [x,y,z]] }",
+    );
+  const lens = pts.slice(1).map((p, i) => len(sub(p, pts[i])));
+  const total = lens.reduce((s, v) => s + v, 0);
+  const across = polyNormal(pts);
+  return st.map((s) => {
+    if (s.at < -EPS || s.at > total + EPS)
+      throw new FormError(
+        "body.station",
+        `body "${id}": station "${s.name ?? s.at}" at ${fmt(s.at)} m is off the spine (length ${fmt(total)} m).`,
+        `spine from ${fmtP(pts[0])} to ${fmtP(pts[pts.length - 1])} m`,
+        `use stations from 0 to ${fmt(total)} m`,
+      );
+    let d = s.at;
+    for (let i = 0; i < lens.length; i++) {
+      const last = i === lens.length - 1;
+      if (d <= lens[i] + EPS || last) {
+        const t = Math.min(1, Math.max(0, d / lens[i]));
+        const o = add(pts[i], sub(pts[i + 1], pts[i]), t);
+        let dir = unit(sub(pts[i + 1], pts[i]));
+        // at an inner corner the section is square to the mean direction
+        if (Math.abs(d - lens[i]) < EPS && !last)
+          dir = unit(add(dir, unit(sub(pts[i + 2], pts[i + 1]))));
+        if (Math.abs(d) < EPS && i > 0)
+          dir = unit(add(dir, unit(sub(pts[i], pts[i - 1]))));
+        return squareFrame(o, dir, across);
+      }
+      d -= lens[i];
+    }
+    throw new Error("unreachable");
+  });
+}
+
+const NAME = /^[A-Za-z0-9_]{1,24}$/;
+
+function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
+  const st = spec.stations;
+  if (!Array.isArray(st) || st.length < 2)
+    throw new FormError(
+      "body.stations",
+      `body "${id}" needs at least two stations; it has ${Array.isArray(st) ? st.length : 0}.`,
+      "",
+      "give stations: [{ at: 0, section }, { at: 0.1, section }]",
+    );
+  const names = st.map((s, i) => s.name ?? `s${i}`);
+  names.forEach((n, i) => {
+    if (!NAME.test(n))
+      throw new FormError(
+        "body.station",
+        `body "${id}": station name "${n}" is not allowed.`,
+        `station ${i}`,
+        "use letters, digits or _ (at most 24)",
+      );
+  });
+  if (new Set(names).size !== names.length)
+    throw new FormError(
+      "body.station",
+      `body "${id}": two stations share a name.`,
+      names.join(", "),
+      "give each station its own name",
+    );
+  for (let i = 1; i < st.length; i++)
+    if (!(st[i].at > st[i - 1].at + EPS))
+      throw new FormError(
+        "body.station",
+        `body "${id}": station "${names[i]}" at ${fmt(st[i].at)} m does not come after "${names[i - 1]}" at ${fmt(st[i - 1].at)} m.`,
+        `along ${typeof spec.along === "string" ? spec.along : "the spine"}`,
+        `list stations in increasing order, each at least 0.000001 m after the one before`,
+      );
+  const frames = stationFrames(spec, id).map(sp.frame);
+  const ps = st.map((s, i) => prims(s.section, `station "${names[i]}"`));
+  // drawn the same way (same count and kinds): kept as drawn, arcs and all
+  const same = ps.every(
+    (p) =>
+      p.length === ps[0].length &&
+      p.every((q, k) => q.kind === ps[0][k].kind) &&
+      ps[0][0].kind !== "circle",
+  );
+  const sections: SectionSpec[] = same
+    ? ps.map((p, i) => ({ ...loopOf(p, sp.uv), frame: frames[i] }))
+    : (() => {
+        const polys = ps.map(polygon);
+        const n = Math.max(...polys.map((p) => p.pts.length));
+        const out: Poly[] = [];
+        polys.forEach((p, i) => {
+          const g = grow(p, n);
+          out.push(i === 0 ? g : align(out[i - 1], g));
+        });
+        return out.map((p, i) => ({ ...polyLoop(p, sp.uv), frame: frames[i] }));
+      })();
+
+  const loft = (secs: SectionSpec[], ruled: boolean, what: string) => {
+    try {
+      return Part.loft(cad, { id, sections: secs, ruled });
+    } catch (e) {
+      if (e instanceof KernelError)
+        throw new FormError(
+          e.code,
+          `body "${id}" ${what}: ${e.message}`,
+          "",
+          "check that the sections do not cross themselves and that neighbouring sections are not turned against each other",
+        );
+      throw e;
+    }
+  };
+  if (spec.smooth) {
+    const p = loft(sections, false, "smooth");
+    relabel(p, (_i, op, role) =>
+      op !== id
+        ? null
+        : role === "cap.start"
+          ? "start"
+          : role === "cap.end"
+            ? "end"
+            : sideRole(role),
+    );
+    return p;
+  }
+  const spans: Part[] = [];
+  return guarded(spans, () => {
+    for (let i = 0; i + 1 < sections.length; i++) {
+      const p = loft(
+        [sections[i], sections[i + 1]],
+        true,
+        `span ${names[i]}-${names[i + 1]}`,
+      );
+      const span = `${names[i]}-${names[i + 1]}`;
+      relabel(p, (_k, _op, role) =>
+        role === "cap.start"
+          ? i === 0
+            ? "start"
+            : `${span}.inner`
+          : role === "cap.end"
+            ? i === sections.length - 2
+              ? "end"
+              : `${span}.inner`
+            : `${span}.${sideRole(role) ?? role}`,
+      );
+      spans.push(p);
+    }
+    const body = spans[0];
+    for (let i = 1; i < spans.length; i++) body.join(spans[i]);
+    return body;
+  });
+}
+
+// ---------- bar: a section along a path ----------
+
+interface Leg {
+  name: string;
+  pts: Vec3[];
+}
+
+interface BuiltPath {
+  path: PathSpec;
+  legs: Leg[];
+  dir0: Vec3;
+  across: Vec3 | null;
+}
+
+function arcPoints(a: Vec3, m: Vec3, b: Vec3, n = 8): Vec3[] {
+  // circle through three points
+  const ab = sub(b, a);
+  const am = sub(m, a);
+  const nrm = cross3(am, ab);
+  const nn = dot(nrm, nrm);
+  if (nn < 1e-18) return [a, m, b];
+  const c = add(
+    a,
+    add(
+      cross3(nrm, am).map((v) => (v * dot(ab, ab)) / (2 * nn)) as Vec3,
+      cross3(ab, nrm).map((v) => (v * dot(am, am)) / (2 * nn)) as Vec3,
+    ),
+  );
+  const out: Vec3[] = [];
+  const r = len(sub(a, c));
+  for (let k = 0; k <= n; k++) {
+    const t = k / n;
+    // quadratic blend through a, m, b, pushed back onto the circle
+    const q = add(
+      add(a.map((v) => v * (1 - t) * (1 - 2 * t)) as Vec3, m, 4 * t * (1 - t)),
+      b,
+      t * (2 * t - 1),
+    );
+    out.push(add(c, unit(sub(q, c)), r));
+  }
+  return out;
+}
+
+function buildPath(
+  id: string,
+  spec: BarSpec["path"],
+  halfHeight: number,
+  extend: [number, number],
+): BuiltPath {
+  if ("segments" in spec) {
+    const pts = [spec.start, ...spec.segments.map((s) => s.to)];
+    const legs: Leg[] = spec.segments.map((s, i) =>
+      "through" in s
+        ? { name: `bend${i}`, pts: arcPoints(pts[i], s.through, s.to) }
+        : { name: `leg${i}`, pts: [pts[i], s.to] },
+    );
+    const s0 = spec.segments[0];
+    const dir0 = unit(sub("through" in s0 ? s0.through : s0.to, spec.start));
+    return { path: spec, legs, dir0, across: polyNormal(pts) };
+  }
+  const pts = spec.points;
+  if (!Array.isArray(pts) || pts.length < 2)
+    throw new FormError(
+      "bar.path",
+      `bar "${id}": the path needs at least two points.`,
+      "",
+      "give path: { points: [[x,y,z], [x,y,z]], radius }",
+    );
+  for (let i = 1; i < pts.length; i++)
+    if (len(sub(pts[i], pts[i - 1])) < EPS)
+      throw new FormError(
+        "bar.path",
+        `bar "${id}": path points ${i - 1} and ${i} are the same.`,
+        `at ${fmtP(pts[i])} m`,
+        `remove point ${i}`,
+      );
+  const n = pts.length;
+  const p = pts.map((v) => [...v] as Vec3);
+  const d0 = unit(sub(p[1], p[0]));
+  const dn = unit(sub(p[n - 1], p[n - 2]));
+  p[0] = add(p[0], d0, -extend[0]);
+  p[n - 1] = add(p[n - 1], dn, extend[1]);
+  const across = polyNormal(p);
+  // corner sizes
+  const corners = p.slice(1, -1).map((c, j) => {
+    const i = j + 1;
+    const a = unit(sub(c, p[i - 1]));
+    const b = unit(sub(p[i + 1], c));
+    const turn = Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+    const r = spec.radii?.[j] ?? spec.radius ?? 0;
+    return { i, c, a, b, turn, r, t: r * Math.tan(turn / 2) };
+  });
+  for (const k of corners) {
+    if (k.turn < 1e-6) continue;
+    if (k.turn > Math.PI - 1e-3)
+      throw new FormError(
+        "bar.path",
+        `bar "${id}": the path turns back on itself at point ${k.i}.`,
+        `at ${fmtP(k.c)} m`,
+        "move the point so the path turns less than 180 degrees",
+      );
+    if (!(k.r > halfHeight * 1.02)) {
+      const need = halfHeight * 1.05;
+      throw new FormError(
+        "bar.tight",
+        `bar "${id}": the bend at point ${k.i} has radius ${fmt(k.r)} m, too tight for the section (half height ${fmt(halfHeight)} m).`,
+        `at ${fmtP(k.c)} m, turning ${fmt((k.turn * 180) / Math.PI)} degrees`,
+        `give a radius of at least ${fmt(need)} m, or a section at most ${fmt(k.r > 0 ? (2 * k.r) / 1.05 : 0)} m high in the bend`,
+      );
+    }
+  }
+  corners.forEach((k, j) => {
+    if (k.turn < 1e-6) return;
+    const before = len(sub(k.c, p[k.i - 1])) * (j === 0 ? 1 : 0.5);
+    const after =
+      len(sub(p[k.i + 1], k.c)) * (j === corners.length - 1 ? 1 : 0.5);
+    const room = Math.min(before, after);
+    if (k.t > room + EPS) {
+      const largest = room / Math.tan(k.turn / 2);
+      throw new FormError(
+        "bar.radius",
+        `bar "${id}": the bend at point ${k.i} needs ${fmt(k.t)} m of straight path on each side; there is ${fmt(room)} m.`,
+        `at ${fmtP(k.c)} m, radius ${fmt(k.r)} m`,
+        largest > halfHeight * 1.02
+          ? `use a radius of at most ${fmt(largest * 0.99)} m at point ${k.i}, or move the neighbouring points apart`
+          : `move the neighbouring points apart: the section needs a radius above ${fmt(halfHeight * 1.02)} m, which does not fit here`,
+      );
+    }
+  });
+  const segments: PathSpec["segments"] = [];
+  const legs: Leg[] = [];
+  let cur = p[0];
+  corners.forEach((k) => {
+    if (k.turn < 1e-6) return;
+    const A = add(k.c, k.a, -k.t);
+    const B = add(k.c, k.b, k.t);
+    const bis = unit(sub(k.b, k.a));
+    const mid = add(k.c, bis, k.r / Math.cos(k.turn / 2) - k.r);
+    if (len(sub(A, cur)) > EPS) {
+      segments.push({ to: A });
+      legs.push({ name: `leg${k.i - 1}`, pts: [cur, A] });
+    }
+    segments.push({ to: B, through: mid });
+    legs.push({ name: `bend${k.i}`, pts: arcPoints(A, mid, B) });
+    cur = B;
+  });
+  if (len(sub(p[n - 1], cur)) > EPS) {
+    segments.push({ to: p[n - 1] });
+    legs.push({ name: `leg${n - 2}`, pts: [cur, p[n - 1]] });
+  }
+  return { path: { start: p[0], segments }, legs, dir0: d0, across };
+}
+
+function distToPolyline(q: Vec3, pts: Vec3[]): number {
+  let best = Infinity;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const ab = sub(pts[i + 1], a);
+    const t = Math.max(0, Math.min(1, dot(sub(q, a), ab) / (dot(ab, ab) || 1)));
+    best = Math.min(best, len(sub(q, add(a, ab, t))));
+  }
+  return best;
+}
+
+function buildBar(
+  cad: Cad,
+  a: EvalArgs<unknown>,
+  spec: BarSpec,
+  sp: Space,
+): { part: Part; joins: string[] } {
+  const id = a.op.id;
+  const sec = prims(spec.section, `bar "${id}" section`);
+  const poly = polygon(sec).pts;
+  const radius = Math.max(...poly.map((q) => Math.hypot(q[0], q[1])));
+  const pathPts =
+    "segments" in spec.path
+      ? [spec.path.start, ...spec.path.segments.map((s) => s.to)]
+      : spec.path.points;
+  const planar = !!pathPts && polyNormal(pathPts as Vec3[]) !== null;
+  const halfHeight = planar
+    ? Math.max(...poly.map((q) => Math.abs(q[1])))
+    : radius;
+  const inputs = a.inputs.map((_, k) => inputIn(a, k, sp));
+  return guarded(inputs, () => {
+    const host = (face: string): Part => {
+      const h = inputs.find((p) =>
+        p.names().some((n) => n === face || n.replace(/#\d+$/, "") === face),
+      );
+      if (!h)
+        throw new FormError(
+          "bar.into",
+          `bar "${id}": no input has a face "${face}".`,
+          `inputs ${JSON.stringify(a.op.inputs)}`,
+          "name a face of one of the bar's inputs (list them with the input's names)",
+        );
+      return h;
+    };
+    const ends: [BarEnd, BarEnd] = [spec.start ?? "cap", spec.end ?? "cap"];
+    const ext: [number, number] = [0, 0];
+    const ptsArr = (pathPts ?? []) as Vec3[];
+    ends.forEach((e, k) => {
+      if (e === "cap") return;
+      if ("segments" in spec.path)
+        throw new FormError(
+          "bar.into",
+          `bar "${id}": an end flowing into a face needs a path of points.`,
+          "",
+          "give path: { points, radius }",
+        );
+      const f = faceIn(host(e.into), e.into, sp);
+      const end = k === 0 ? ptsArr[0] : ptsArr[ptsArr.length - 1];
+      const nb = k === 0 ? ptsArr[1] : ptsArr[ptsArr.length - 2];
+      const dir = unit(sub(end, nb)); // pointing out of the bar at this end
+      const off = dot(sub(end, f.centre), f.normal);
+      if (f.planar && Math.abs(off) > radius + 0.001)
+        throw new FormError(
+          "bar.into",
+          `bar "${id}": the ${k ? "end" : "start"} is ${fmt(Math.abs(off))} m from face "${e.into}".`,
+          `point ${fmtP(end)} m; face centre ${fmtP(f.centre)} m`,
+          `move the path's ${k ? "last" : "first"} point onto the face (within ${fmt(radius)} m)`,
+        );
+      const c = Math.max(0.3, Math.abs(dot(dir, f.normal)));
+      ext[k] = (f.planar ? Math.max(0, off) : 0) + radius / c + 0.0005;
+    });
+    const bp = buildPath(id, spec.path, halfHeight, ext);
+    const frame = squareFrame(bp.path.start, bp.dir0, bp.across);
+    let bar: Part;
+    try {
+      bar = Part.sweep(cad, {
+        id,
+        section: { ...loopOf(sec, sp.uv), frame: sp.frame(frame) },
+        path: {
+          start: sp.p(bp.path.start),
+          segments: bp.path.segments.map((s) =>
+            "through" in s
+              ? { to: sp.p(s.to), through: sp.p(s.through) }
+              : { to: sp.p(s.to) },
+          ),
+        },
+      });
+    } catch (e) {
+      if (e instanceof KernelError)
+        throw new FormError(
+          e.code,
+          `bar "${id}": ${e.message}`,
+          "",
+          "use larger bend radii or a smaller section",
+        );
+      throw e;
+    }
+    // name side faces by section side and path piece: <side>.<leg|bend>
+    const items = bar.faces().items;
+    relabel(bar, (i, _op, role) => {
+      if (role === "cap.start") return "start";
+      if (role === "cap.end") return "end";
+      const side = sideRole(role);
+      if (side === null) return null;
+      const c = sp.p(items[i].centre);
+      let best = bp.legs[0];
+      let bd = Infinity;
+      for (const l of bp.legs) {
+        const d = distToPolyline(c, l.pts);
+        if (d < bd - 1e-9) {
+          bd = d;
+          best = l;
+        }
+      }
+      return `${side}.${best.name}`;
+    });
+    // join: every input the bar flows into, then blends
+    const joins: string[] = [];
+    const used: Part[] = [];
+    ends.forEach((e) => {
+      if (e === "cap") return;
+      const h = host(e.into);
+      if (!used.includes(h)) used.push(h);
+    });
+    let result = bar;
+    if (used.length) {
+      result = used[0];
+      try {
+        result.join(bar);
+        for (const h of used.slice(1)) result.join(h);
+      } catch (e) {
+        if (e instanceof KernelError && e.code === "boolean.pieces")
+          throw new FormError(
+            "bar.into",
+            `bar "${id}" does not reach every face it flows into.`,
+            e.place,
+            "move the path's end points onto the faces",
+          );
+        throw e;
+      }
+      for (const h of used) joins.push(a.op.inputs[inputs.indexOf(h)]);
+      for (const h of inputs) if (!used.includes(h)) h.dispose();
+    } else for (const h of inputs) h.dispose();
+    ends.forEach((e, k) => {
+      if (e === "cap" || !e.blend) return;
+      try {
+        result.fillet({
+          id,
+          edges: { between: [`${id}:*`, e.into] },
+          radius: e.blend,
+        });
+      } catch (err) {
+        if (err instanceof KernelError)
+          throw new FormError(
+            "bar.blend",
+            `bar "${id}": blend ${fmt(e.blend)} m at the ${k ? "end" : "start"} into "${e.into}" failed. ${err.message}`,
+            "",
+            "use the largest working size the message names, or a smaller blend",
+          );
+        throw err;
+      }
+    });
+    return { part: result, joins };
+  });
+}
+
+// ---------- stack: housings stacked and stepped ----------
+
+function buildStack(
+  cad: Cad,
+  a: EvalArgs<unknown>,
+  spec: StackSpec,
+  sp: Space,
+): { part: Part; joins: string[] } {
+  const id = a.op.id;
+  const blocks = spec.blocks;
+  if (!Array.isArray(blocks) || !blocks.length)
+    throw new FormError(
+      "stack.blocks",
+      `stack "${id}" has no blocks.`,
+      "",
+      'give blocks: [{ name: "base", outline: { rect: [0.1, 0.05] }, depth: 0.04 }]',
+    );
+  const seen = new Set<string>();
+  for (const b of blocks) {
+    if (!NAME.test(b.name ?? ""))
+      throw new FormError(
+        "stack.name",
+        `stack "${id}": block name "${b.name}" is not allowed.`,
+        "",
+        "use letters, digits or _ (at most 24)",
+      );
+    if (seen.has(b.name))
+      throw new FormError(
+        "stack.name",
+        `stack "${id}": two blocks are named "${b.name}".`,
+        "",
+        "give each block its own name",
+      );
+    seen.add(b.name);
+  }
+  const base = a.inputs.length ? inputIn(a, 0, sp) : null;
+  const owned: Part[] = base ? [base] : [];
+  return guarded(owned, () => {
+    let acc: Part | null = base;
+    const full = (ref: string) => (ref.includes(":") ? ref : `${id}:${ref}`);
+    const needAcc = (b: BlockSpec, ref: string): Part => {
+      if (!acc)
+        throw new FormError(
+          "stack.face",
+          `stack "${id}": block "${b.name}" stands on "${ref}", but nothing is built yet.`,
+          "",
+          "list the block it stands on first",
+        );
+      const n = full(ref);
+      if (!acc.names().some((x) => x === n || x.replace(/#\d+$/, "") === n))
+        throw new FormError(
+          "stack.face",
+          `stack "${id}": block "${b.name}" names face "${ref}", which does not exist.`,
+          `faces of earlier blocks: ${[
+            ...new Set(
+              acc
+                .names()
+                .filter((x) => x.startsWith(id + ":"))
+                .map((x) => x.slice(id.length + 1)),
+            ),
+          ]
+            .slice(0, 24)
+            .join(", ")}`,
+          "name a face from that list",
+        );
+      return acc;
+    };
+    for (const b of blocks) {
+      const ps = prims(b.outline, `block "${b.name}"`);
+      let part: Part;
+      if (b.on) {
+        const host = needAcc(b, b.on);
+        const h = b.height ?? 0;
+        if (!(h > 0))
+          throw new FormError(
+            "stack.size",
+            `stack "${id}": block "${b.name}" on "${b.on}" needs a height above 0.`,
+            "",
+            "give height in metres",
+          );
+        const f = frameIn(host, full(b.on), sp);
+        const [ou, ov] = b.offset ?? [0, 0];
+        const y = cross3(f.normal, f.xDir);
+        const fr: Frame = {
+          origin: add(add(f.origin, f.xDir, ou), y, ov),
+          normal: f.normal,
+          xDir: f.xDir,
+        };
+        // starts OVERLAP inside the face, so the join shares volume
+        const back: Frame = {
+          ...fr,
+          origin: add(fr.origin, fr.normal, -OVERLAP),
+        };
+        part = Part.extrude(cad, {
+          id,
+          section: { ...loopOf(ps, sp.uv), frame: sp.frame(back) },
+          distance: h + OVERLAP,
+          ...(b.draft ? { draft: b.draft } : {}),
+        });
+      } else {
+        const d = b.depth ?? 0;
+        if (!(d > 0))
+          throw new FormError(
+            "stack.size",
+            `stack "${id}": block "${b.name}" needs a depth above 0.`,
+            "",
+            "give depth in metres (its thickness across its plane)",
+          );
+        let fr = planeFrame(b.plane ?? "left", b.at ?? 0);
+        if (b.seat) {
+          const host = needAcc(b, b.seat);
+          const f = faceIn(host, full(b.seat), sp);
+          // lowest point of the outline along the face normal (the outline is in fr)
+          const y = cross3(fr.normal, fr.xDir);
+          const poly = polygon(ps).pts;
+          const low = Math.min(
+            ...poly.map((q) =>
+              dot(
+                sub(add(add(fr.origin, fr.xDir, q[0]), y, q[1]), f.centre),
+                f.normal,
+              ),
+            ),
+          );
+          const across = Math.abs(dot(f.normal, fr.normal));
+          if (across > 0.999)
+            throw new FormError(
+              "stack.seat",
+              `stack "${id}": block "${b.name}" is drawn in a plane parallel to face "${b.seat}"; it cannot rest on it.`,
+              "",
+              `stand it on the face with on: "${b.seat}" and a height instead`,
+            );
+          fr = { ...fr, origin: add(fr.origin, f.normal, -low - OVERLAP) };
+        }
+        part = Part.extrude(cad, {
+          id,
+          section: { ...loopOf(ps, sp.uv), frame: sp.frame(fr) },
+          distance: [d / 2, d / 2],
+        });
+      }
+      relabel(part, (_i, _op, role) =>
+        role === "cap.start"
+          ? `${b.name}.start`
+          : role === "cap.end"
+            ? `${b.name}.end`
+            : `${b.name}.${sideRole(role) ?? role}`,
+      );
+      if (!acc) {
+        acc = part;
+        owned.push(part);
+      } else {
+        try {
+          acc.join(part);
+        } catch (e) {
+          if (e instanceof KernelError && e.code === "boolean.pieces")
+            throw new FormError(
+              "stack.touch",
+              `stack "${id}": block "${b.name}" does not touch the blocks before it.`,
+              e.place,
+              b.on || b.seat
+                ? "check its offset: the outline must lie on the face"
+                : `seat it on a face of an earlier block (seat: "<block>.<side>")`,
+            );
+          throw e;
+        }
+      }
+    }
+    return {
+      part: acc as Part,
+      joins: base ? [a.op.inputs[0]] : [],
+    };
+  });
+}
+
+// ---------- union and mirror ----------
+
+function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
+  if (a.inputs.length < 2)
+    throw new FormError(
+      "union.inputs",
+      `union "${a.op.id}" needs two or more inputs; it has ${a.inputs.length}.`,
+      "",
+      'give inputs: ["<part a>", "<part b>", ...]',
+    );
+  const parts = a.inputs.map((_, k) => inputIn(a, k, sp));
+  return guarded(parts, () => {
+    const acc = parts[0];
+    const pending = parts
+      .slice(1)
+      .map((p, k) => ({ p, ref: a.op.inputs[k + 1] }));
+    // join in any order that keeps one piece: a part may touch only a later one
+    let progress = true;
+    while (pending.length && progress) {
+      progress = false;
+      for (let k = 0; k < pending.length; k++) {
+        const c = pending[k];
+        // a refused join leaves `acc` as it was (the kernel checks before it adopts the result)
+        try {
+          acc.join(c.p.copy());
+          c.p.dispose();
+          pending.splice(k, 1);
+          k--;
+          progress = true;
+        } catch (e) {
+          if (!(e instanceof KernelError && e.code === "boolean.pieces"))
+            throw e;
+        }
+      }
+    }
+    if (pending.length) {
+      const b = acc.measure().bounds;
+      const far = pending.map((c) => {
+        const pb = c.p.measure().bounds;
+        return `"${c.ref}" spans ${fmtP(pb.min)} to ${fmtP(pb.max)} m`;
+      });
+      for (const c of pending) c.p.dispose();
+      throw new FormError(
+        "union.touch",
+        `union "${a.op.id}": ${pending.map((c) => `"${c.ref}"`).join(", ")} ${pending.length > 1 ? "do" : "does"} not touch the rest.`,
+        `the joined part spans ${fmtP(b.min)} to ${fmtP(b.max)} m; ${far.join("; ")}`,
+        "move each into contact (overlap by at least 0.0001 m), or keep it as a separate part",
+      );
+    }
+    return acc;
+  });
+}
+
+function buildMirror(a: EvalArgs<unknown>, sp: Space): Part {
+  const src = inputIn(a, 0, sp);
+  return guarded([src], () => {
+    const other = inputIn(a, 0, sp.mx ? SPACES.src : SPACES.mir);
+    relabel(other, (_i, _op, role) => `${role}.m`);
+    const b = src.measure().bounds;
+    try {
+      src.join(other);
+    } catch (e) {
+      other.dispose();
+      if (e instanceof KernelError && e.code === "boolean.pieces")
+        throw new FormError(
+          "mirror.touch",
+          `mirror "${a.op.id}": the half and its mirror do not touch.`,
+          `the half spans x ${fmt(b.min[0])} to ${fmt(b.max[0])} m`,
+          "extend the half to x = 0 (overlap by at least 0.0001 m)",
+        );
+      throw e;
+    }
+    return src;
+  });
+}
+
+// ---------- the kinds map ----------
+
+/** The form operation kinds for a document evaluator (merge with `exactEvaluator(cad).kinds`). */
+export function formKinds(cad: Cad) {
+  type A = EvalArgs<unknown>;
+  const P = <T>(a: A) => a.params as unknown as T;
+  const make = (
+    _a: A,
+    fn: (sp: Space) => { part: Part; joins: string[] },
+  ): EvalOutput<Part> => {
+    const r = fn(SPACES.src);
+    return finishPart(r.part, (sp) => fn(sp).part, r.joins);
+  };
+  return {
+    body: (a: A) =>
+      make(a, (sp) => ({
+        part: buildBody(cad, a.op.id, P<BodySpec>(a), sp),
+        joins: [],
+      })),
+    bar: (a: A) => make(a, (sp) => buildBar(cad, a, P<BarSpec>(a), sp)),
+    stack: (a: A) => make(a, (sp) => buildStack(cad, a, P<StackSpec>(a), sp)),
+    union: (a: A) =>
+      make(a, (sp) => ({ part: buildUnion(a, sp), joins: [...a.op.inputs] })),
+    mirror: (a: A) =>
+      make(a, (sp) => ({ part: buildMirror(a, sp), joins: [a.op.inputs[0]] })),
+  } satisfies Record<string, (a: A) => EvalOutput<Part>>;
+}
+
+/** Help for the form kinds, one worked example each. */
+export const FORMS_HELP = [
+  "Form kinds (metres; sections drawn in their plane's 2D coordinates; faces named <step id>:<role>).",
+  'body: sections along a length. { along: "z", stations: [{ at: 0, name: "a", section: { rect: [0.04, 0.03] } }, { at: 0.12, name: "b", section: { rect: [0.03, 0.02], centre: [0, 0.004] } }] }. along x, y, z draws sections in the left, top, front plane; along { spine: [[x,y,z], ...] } draws them square to the spine (x across the spine\'s plane). Straight between stations; smooth: true for one smooth surface. Sections may differ in point count. Faces: <a>-<b>.<side> per span, start, end.',
+  'bar: a section along a path. { section: { rect: [0.02, 0.022], corner: { fillet: 0.004 } }, path: { points: [[0,0,0], [0,0,0.2], [0,0.1,0.25]], radius: 0.03 }, start: { into: "grip:s1-s2.top", blend: 0.003 }, end: "cap" }. Section x runs across the path\'s plane, y in it. An end with into flows into that face of an input and joins it. Faces: <side>.leg<k> and <side>.bend<k>, start, end.',
+  'stack: housings joined in one step. { blocks: [{ name: "base", outline: { rect: [0.3, 0.05] }, plane: "left", depth: 0.04 }, { name: "top", outline: { rect: [0.1, 0.03] }, depth: 0.03, seat: "base.top" }, { name: "boss", on: "top.top", outline: { circle: { center: [0, 0], radius: 0.008 } }, height: 0.005 }] }. seat moves a plane-drawn block onto a face; on draws it on the face (offset [across, up]). Faces: <block>.<side>, <block>.start, <block>.end.',
+  'union: inputs ["a", "b", "c"] joined into one part; names keep their source step.',
+  "mirror: input 0 (a form step) mirrored across X = 0 and joined to it; mirrored faces end in .m.",
+].join("\n");
