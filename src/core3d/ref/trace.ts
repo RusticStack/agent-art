@@ -126,7 +126,8 @@ to the edge you mean on its own. Two or three calls:
       regular; "size" is the FULL width and height [w,h] (one number: the diameter of a circle), or
       "radius" for a circle; "angle" in degrees, "corner". A box round lettering or a label has no
       edge to snap to: "shape":"rect","ink":true fits the box to the ink inside it ("margin":px adds
-      room), or "snap":false keeps any outline exactly where stated.
+      room), or "snap":false keeps any outline exactly where stated; "snap":{"3":false} keeps side 3
+      where stated while the others snap (a hidden side of a box), the reply's kept_as_stated says which.
  {"op":"shape","name":"rim","offset_of":"hole","width":"fit","side":"outer"}   a parallel outline:
       the accepted outline grown by one fitted (or stated) width in px; "refit":true snaps each side again.
  {"op":"adjust","sides":{"3":{"edge":2}}}   change single sides, keep the rest: "edge" (number from the
@@ -149,10 +150,12 @@ Masks from the picture models (local, set up by "agent-art setup 3d"); a mask is
       "snap":false keeps every side on the mask. Holes: "loop":"hole1".
  {"op":"camera","mesh":"<mesh.json|.glb>","mask":"body","fov":[20,70],"from":"front","window":[[x,y],...]}
       fits a perspective camera so the mesh's silhouette lies on the mask (or "outline":"<accepted name>").
-      "fov" bounds in degrees; "from" a start direction; "window" a box or polygon: compare only inside
-      it (a mesh that is only part of the subject); "sheet":true renders a look sheet from the camera over
-      the picture. Reply: camera (look form), overlap, border px mean and worst, the largest gaps, the
-      second-best direction (a mirror answer is reported as fitting about as well).
+      "fov" bounds in degrees; "side":"above" or "below" keeps the camera on that side; "from" (a view
+      name or "az:el") searches only within "within" deg of it (default 60); "window" a box or polygon:
+      compare only inside it (a mesh that is only part of the subject); "sheet":true renders a look sheet
+      from the camera over the picture. Reply: camera (look form), overlap, border px mean and worst, the
+      largest gaps, the second-best direction. When nothing is stated and the mirror pair fits about as
+      well, the view from above comes first and "note" names the other.
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -175,7 +178,9 @@ Other ops:
  {"op":"open","picture":"<path>","view":"top","kind":"drawn","mirrored":false}   a picture without starting (kind photo, drawn or sheet)
  {"op":"scale","from":[x,y],"to":[x,y],"metres":0.12}   one known length on this picture: sizes and section loops in metres
  {"op":"mask","png":"<path>"} or {"op":"mask","polygon":[[x,y],...]}   a mask's border as one more contour
- {"op":"list"}                                  pictures, outlines and the parts ledger
+ {"op":"list"}                                  pictures, outlines, the parts ledger, and pending outlines
+Pending outlines: a new shape or start never drops one that is not accepted yet; it waits as pending.
+ {"op":"accept","outline":"<pending name>"}     accept a pending one; {"op":"discard","outline":"<name>"} drops it
 Views: front, back, left, right, top, bottom, "az:el" in degrees (for example "30:15"), or "perspective".
 
 Rules: the picture decides, not the numbers. Accept only when the line in the overlay sits on the edge you meant
@@ -624,6 +629,21 @@ function load(stateFile: string): State | null {
     : null;
 }
 
+function pendingNames(st: State): string[] {
+  return st.outlines.filter((x) => !x.accepted).map((x) => x.name);
+}
+
+/** Outlines still waiting, other than the current one, named in a reply so none is lost silently. */
+function withPending(st: State, reply: Reply): Reply {
+  const cur0 = st.outlines[st.current];
+  const others = st.outlines
+    .filter((x) => !x.accepted && x !== cur0)
+    .map((x) => x.name);
+  if (others.length)
+    reply.pending = `${others.join(", ")} not accepted yet (kept): {"op":"accept","outline":"${others[0]}"} or {"op":"discard","outline":"${others[0]}"}`;
+  return reply;
+}
+
 function cur(st: State): Outline {
   const o = st.outlines[st.current];
   if (!o)
@@ -737,6 +757,8 @@ function stretchSides(o: Outline, from: number, to: number): number[] {
 
 // ---------------------------------------------------------------- outlines stated as shapes
 
+/** A whole-mask camera fit under this overlap offers "window" (a model of only part of the subject). */
+export const WINDOW_HINT_OVERLAP = 0.85;
 const PREFS = ["inner", "outer", "nearest"] as const;
 const STEPS = ["dark_inside", "light_inside", "any"] as const;
 const SHAPES = [
@@ -872,11 +894,13 @@ function statedFromCall(call: Record<string, unknown>, st: State): Stated {
       [centre[0] - size[0] / 2, centre[1] - size[1] / 2],
       [centre[0] + size[0] / 2, centre[1] + size[1] / 2],
     ];
-    return statedFromShape(w, {
+    const S = statedFromShape(w, {
       pref,
       step,
       search: searchOf(call.search, box),
     });
+    if (call.snap !== undefined) setSnap(S, call.snap);
+    return S;
   }
   const raw = call.points as unknown[];
   const closed = call.closed !== false;
@@ -1162,6 +1186,9 @@ async function fitAndShow(
   };
   if (width) reply.width = width;
   if (!offset) reply.sides = sides;
+  const kept = F.sides.flatMap((s, i) => (s.kept ? [`S${i + 1}`] : []));
+  if (kept.length && !info.fromMask && !offset)
+    reply.kept_as_stated = `${kept.join(", ")} kept where stated (snap off)${kept.length < F.sides.length ? `; ${F.sides.flatMap((s, i) => (s.kept ? [] : [`S${i + 1}`])).join(", ")} snapped to edges where seen` : ""}`;
   const rr = F.corners.filter((c) => c.radius > 0);
   if (rr.length) {
     // a radius larger than half the outline is no measurement: the corner is nearly straight
@@ -1771,6 +1798,27 @@ async function cameraOp(
       );
     }
   }
+  let within: number | undefined;
+  if (call.within !== undefined) {
+    within = Number(call.within);
+    if (!from || !(within > 0 && within <= 180))
+      throw new Fail(
+        'within is the largest angle from "from" in degrees, 1 to 180, and needs "from"',
+        '"from":"57:39","within":30',
+      );
+  }
+  let side: "above" | "below" | undefined;
+  if (call.side !== undefined) {
+    if (call.side !== "above" && call.side !== "below")
+      throw new Fail('side must be "above" or "below"', '"side":"above"');
+    side = call.side;
+    const reach = within ?? 60;
+    if (from && (side === "above" ? from.el + reach < 0 : from.el - reach > 0))
+      throw new Fail(
+        `side "${side}" and from el ${from.el} (within ${reach} deg) leave no direction`,
+        `"side":"${side}" alone, or a "from" on that side`,
+      );
+  }
   // a model of part of the subject: compare only inside the window (box or polygon)
   let win: Uint8Array | undefined;
   let winPoly: Pt[] | undefined;
@@ -1803,6 +1851,8 @@ async function cameraOp(
   const fit = fitCameraToMask(mesh, win ? { ...target, window: win } : target, {
     fov,
     from,
+    within,
+    side,
     finest: call.finest !== undefined ? Number(call.finest) : undefined,
   });
   const cam = lookCamera(fit.params, mesh, st.width, st.height);
@@ -1845,9 +1895,25 @@ async function cameraOp(
     border_mean_px: r1d(fit.meanPx),
   } as unknown as JsonObject).doc;
   saveDoc(st, d);
+  // the first line: which mirror answer was taken, or that a part-model wants a window
+  const notes: string[] = [];
+  if (fit.mirrorFromBelow && fit.second)
+    notes.push(
+      `Seen from above (el ${r1d(p.el)}). The mirror answer from below (az ${r1d(fit.second.params.az)}, el ${r1d(fit.second.params.el)}) fits about as well; ask for it with "side":"below".`,
+    );
+  if (!win && fit.iou < WINDOW_HINT_OVERLAP)
+    notes.push(
+      `Overlap ${Math.round(fit.iou * 1000) / 1000} is under ${WINDOW_HINT_OVERLAP}: if the model covers only part of the subject, fit again with "window":[[x,y],...] round that part of the picture, so the rest is not counted as a gap.`,
+    );
   const reply: Reply = {
     ok: true,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
     camera: cam,
+    ...(side || from
+      ? {
+          searched: `${side ? `side ${side}` : ""}${side && from ? ", " : ""}${from ? `within ${within ?? 60} deg of az ${from.az} el ${from.el}` : ""}`,
+        }
+      : {}),
     angles_deg: {
       az: r1d(p.az),
       el: r1d(p.el),
@@ -1874,8 +1940,9 @@ async function cameraOp(
   reply.sure =
     !fit.second || fit.second.meanPx > Math.max(2, 2 * fit.meanPx)
       ? "one direction fits clearly best"
-      : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; tell them apart by a part only one side has, or give "from"`;
+      : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; state the side ("side":"above" or "below") or a rough direction ("from":"az:el", searched within 60 deg), or fit a part only one side has`;
   reply.time_ms = fit.ms;
+  reply.time_stages_ms = fit.stages;
   reply.picture = out;
   if (sheet) reply.sheet = sheet;
   reply.next = `Open the picture: cyan is the ${call.mask !== undefined ? "mask" : "outline"}, orange the model's silhouette from the fitted camera, red rings the largest gaps. Overlap near 1 and gaps under a few px: the camera holds. Large gaps in one place with the rest on the line: the model's form is off there, not the camera. Use the camera: look views [{"camera": <camera>}] with "reference":{"file":"<picture>","view":{"camera": <camera>}}.`;
@@ -2040,7 +2107,10 @@ async function runOp(
       st.outlines = st.outlines.filter((x) => x.accepted || x.name !== name);
       st.outlines.push(o);
       st.current = st.outlines.length - 1;
-      return { st, reply: await showCandidates(stateFile, st, o) };
+      return {
+        st,
+        reply: withPending(st, await showCandidates(stateFile, st, o)),
+      };
     }
     case "shape": {
       const name = String(call.name ?? `part${st.outlines.length + 1}`);
@@ -2117,7 +2187,10 @@ async function runOp(
         call.zoom === undefined ? undefined : Number(call.zoom),
       );
       if (ink) reply.ink = ink.reply;
-      return { st, reply: info.fromMask ? maskReply(o, reply) : reply };
+      return {
+        st,
+        reply: withPending(st, info.fromMask ? maskReply(o, reply) : reply),
+      };
     }
     case "cutout":
     case "part":
@@ -2310,7 +2383,33 @@ async function runOp(
         },
       };
     }
+    case "discard": {
+      const name = String(call.outline ?? "");
+      const i = st.outlines.findIndex((x) => !x.accepted && x.name === name);
+      if (i < 0)
+        throw new Fail(
+          `no pending outline "${name}"`,
+          `pending: ${pendingNames(st).join(", ") || "none"}; {"op":"discard","outline":"<name>"}`,
+        );
+      const was = st.outlines[st.current];
+      st.outlines.splice(i, 1);
+      st.current = was ? st.outlines.indexOf(was) : -1;
+      return {
+        st,
+        reply: { ok: true, discarded: name, pending: pendingNames(st) },
+      };
+    }
     case "accept": {
+      if (call.outline !== undefined) {
+        const name = String(call.outline);
+        const i = st.outlines.findIndex((x) => !x.accepted && x.name === name);
+        if (i < 0)
+          throw new Fail(
+            `no pending outline "${name}"`,
+            `pending: ${pendingNames(st).join(", ") || "none"}; {"op":"accept","outline":"<name>"}`,
+          );
+        st.current = i;
+      }
       const o = cur(st);
       if (!o.segments || !o.followed)
         throw new Fail(
@@ -2450,13 +2549,24 @@ async function runOp(
       const d = loadDoc(st);
       return {
         st,
-        reply: { ok: true, references: listReferences(d), document: st.doc },
+        reply: {
+          ok: true,
+          references: listReferences(d),
+          pending: st.outlines
+            .filter((x) => !x.accepted)
+            .map((x) => ({
+              name: x.name,
+              closed: x.closed,
+              state: "pending, not accepted",
+            })),
+          document: st.doc,
+        },
       };
     }
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, start, choose, accept, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }

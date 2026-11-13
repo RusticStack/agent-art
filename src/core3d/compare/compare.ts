@@ -27,8 +27,13 @@ import {
 export type CompareOptions = {
   /** The tracing service's state file; its document holds the reference set and the ledger. */
   state: string;
-  /** Ledger part name -> model names (region names or operation ids). Default: the same name. */
-  map?: Record<string, string | string[]>;
+  /**
+   * Ledger part name -> model names (region names or operation ids). Default: the same name, and
+   * when nothing has it, regions whose part role is that name (`u1:grip.left` for "grip").
+   * `{ hole_of: "<part>" }` says the outline is a hole in that part: the part is compared with its
+   * holes, the hole against the model's opening in it.
+   */
+  map?: Record<string, MapEntry>;
   /** Name of the whole-silhouette outline (default "silhouette"); it is not a part. */
   silhouette?: string;
   /** Below this a part counts as on the reference, metres. Default: two picture pixels. */
@@ -40,6 +45,9 @@ export type CompareOptions = {
   /** Store this run for the next one (default true). */
   remember?: boolean;
 };
+
+/** Model names for a ledger part, or the part it is a hole of. */
+export type MapEntry = string | string[] | { hole_of: string };
 
 export type StretchOff = {
   /** "outside": the model sticks out of the outline; "inside": the model falls short of it. */
@@ -241,8 +249,21 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
   const silName = opts.silhouette ?? "silhouette";
   const namesOf = (part: string): string[] => {
     const v = opts.map?.[part];
-    return v === undefined ? [part] : Array.isArray(v) ? v : [v];
+    return v === undefined || (typeof v === "object" && !Array.isArray(v))
+      ? [part]
+      : Array.isArray(v)
+        ? v
+        : [v];
   };
+  const holeOf = (e: {
+    name: string;
+    hole_of?: string;
+  }): string | undefined => {
+    const v = opts.map?.[e.name];
+    if (v && typeof v === "object" && !Array.isArray(v)) return v.hole_of;
+    return e.hole_of;
+  };
+  const byRole = new Set<string>();
   const V = mesh.positions.length / 3;
   const vert = (i: number): V3 => [
     mesh.positions[i * 3],
@@ -340,19 +361,33 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
     };
 
     // the parts as they stand, unplaced
-    const parts = partEntries.map((e) => {
-      const outline = outlines.find(
-        (o) => o.name === (e.outline ?? e.name),
-      ) as RefOutline;
-      const tris = trianglesOf(mesh, namesOf(e.name));
-      for (const t of tris) usedRegions.add(mesh.region[t]);
-      return {
-        name: e.name,
-        outline,
-        tris,
-        box: tris.length ? boxOfTris(tris) : null,
-      };
-    });
+    const holeEntries = partEntries.filter((e) => holeOf(e) !== undefined);
+    const holesOfPart = new Map<string, RefOutline[]>();
+    for (const e of holeEntries) {
+      const o = outlines.find((x) => x.name === (e.outline ?? e.name));
+      if (!o) continue;
+      const host = holeOf(e) as string;
+      holesOfPart.set(host, [...(holesOfPart.get(host) ?? []), o]);
+    }
+    const parts = partEntries
+      .filter((e) => holeOf(e) === undefined)
+      .map((e) => {
+        const outline = outlines.find(
+          (o) => o.name === (e.outline ?? e.name),
+        ) as RefOutline;
+        let tris = trianglesOf(mesh, namesOf(e.name));
+        if (!tris.length && opts.map?.[e.name] === undefined) {
+          tris = trianglesByRole(mesh, e.name);
+          if (tris.length) byRole.add(e.name);
+        }
+        for (const t of tris) usedRegions.add(mesh.region[t]);
+        return {
+          name: e.name,
+          outline,
+          tris,
+          box: tris.length ? boxOfTris(tris) : null,
+        };
+      });
 
     // placement: given, else the median offset of the parts, else the silhouette, else all parts
     let origin: P2;
@@ -440,6 +475,8 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
       ];
       const size: [number, number] = [(mw - tw) * mpp, (mh - th) * mpp];
       let shape: number | undefined;
+      let noOverlap = false;
+      const holes = holesOfPart.get(p.name) ?? [];
       if (p.outline.closed) {
         // model part scaled and moved onto the traced bounds, then the gap both ways
         const sx = tw / mw;
@@ -453,9 +490,17 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
         const g = gridOver(traced, 3, 600);
         const a = fillTriangles(g, norm);
         const b = fillPolygon(g, outlinePolygon(p.outline));
-        const o1 = piecesOutside(g, a, b, 0)[0]?.gapPx ?? 0;
-        const o2 = piecesOutside(g, b, a, 0)[0]?.gapPx ?? 0;
-        shape = Math.max(o1, o2) * mpp;
+        // the part's own holes are not part of it
+        for (const h of holes) {
+          const hm = fillPolygon(g, outlinePolygon(h));
+          for (let i = 0; i < b.length; i++) if (hm[i]) b[i] = 0;
+        }
+        const p1 = piecesOutside(g, a, b, 0)[0];
+        const p2 = piecesOutside(g, b, a, 0)[0];
+        noOverlap = !!(p1?.noOverlap || p2?.noOverlap);
+        shape = noOverlap
+          ? undefined
+          : Math.max(p1?.gapPx ?? 0, p2?.gapPx ?? 0) * mpp;
       }
       const error = Math.max(
         Math.abs(centre[0]),
@@ -465,7 +510,7 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
         shape ?? 0,
       );
       const tol = tolPx * mpp;
-      const on = error <= tol;
+      const on = error <= tol && !noOverlap;
       const said: string[] = [];
       const R = pr.right as V3;
       const U = pr.up as V3;
@@ -481,14 +526,17 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
       if (on)
         text = `${p.name} (${pic.view}): on the reference (within ${mm(Math.max(error, 0.0001))})`;
       else {
-        const rest =
-          shape === undefined
+        const rest = noOverlap
+          ? "no overlap with the traced outline once moved and scaled onto it, shape not compared"
+          : shape === undefined
             ? "open outline, shape not compared"
             : shape > tol
               ? `outline differs by up to ${mm(shape)} after that`
               : `outline otherwise within ${mm(Math.max(shape, 0.0001))}`;
         text = `${p.name} (${pic.view}): ${said.length ? `${said.join(", ")}, ` : ""}${rest}`;
       }
+      if (holes.length)
+        text += ` (compared with its hole${holes.length > 1 ? "s" : ""} ${holes.map((h) => h.name).join(", ")})`;
       vr.parts.push({
         view: pic.view,
         picture: pic.name,
@@ -500,6 +548,26 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
         error: r5(error),
         text,
       });
+    }
+
+    // holes: each traced hole against the opening the model leaves in its host part
+    for (const e of holeEntries) {
+      const outline = outlines.find((o) => o.name === (e.outline ?? e.name));
+      if (!outline) continue;
+      const hostName = holeOf(e) as string;
+      const host = parts.find((p) => p.name === hostName);
+      const res = holeResult(
+        e.name,
+        hostName,
+        host ? host.tris : [],
+        outline,
+        (tris) => triPts(tris, origin),
+        mpp,
+        tolPx,
+        pr,
+      );
+      vr.parts.push({ view: pic.view, picture: pic.name, ...res });
+      if (res.state === "missing") ledgerMissing.add(e.name);
     }
   }
 
@@ -588,9 +656,13 @@ export function compare(mesh: RegionMesh, opts: CompareOptions): CompareResult {
   }
   const unLedger = [...ledgerMissing];
   const unModel = [...unmatchedModel];
+  if (byRole.size)
+    lines.push(
+      `Matched by part role (name differs by a prefix or op id): ${[...byRole].join(", ")}.`,
+    );
   if (unModel.length)
     lines.push(
-      `In the model, not in the ledger: ${unModel.join(", ")} (map them with map:{"<ledger part>":"<model name>"} or trace them).`,
+      `In the model, not in the ledger: ${unModel.slice(0, 8).join(", ")}${unModel.length > 8 ? ` (+${unModel.length - 8} more)` : ""}; map:{"<ledger part>":"<model name>"} or trace them.`,
     );
   lines.push(
     off.length
@@ -689,5 +761,171 @@ function stretchOf(
       side === "outside"
         ? `model sticks out by up to ${amount} ${where} over ${len}`
         : `model falls short by up to ${amount} ${where} over ${len}`,
+  };
+}
+
+/** Regions whose part role is `part`: `<op>:<part>` or `<op>:<part>.<side>`, or an op id that is `part` behind a prefix. */
+function trianglesByRole(mesh: RegionMesh, part: string): number[] {
+  const want = new Set<number>();
+  const esc = part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const opRe = new RegExp(`(^|[_.:-])${esc}([_.-]\\d+)?$`);
+  mesh.regions.forEach((r, i) => {
+    const role = r.name.slice(r.name.indexOf(":") + 1).split(/[.|]/)[0];
+    if (role === part || opRe.test(r.op)) want.add(i);
+  });
+  const out: number[] = [];
+  for (let t = 0; t < mesh.region.length; t++)
+    if (want.has(mesh.region[t])) out.push(t);
+  return out;
+}
+
+/**
+ * A traced hole against the opening the model leaves in its host: the empty cells inside the
+ * host's projection (not reaching the grid border) that meet the traced hole most.
+ */
+function holeResult(
+  name: string,
+  host: string,
+  hostTris: number[],
+  outline: RefOutline,
+  project: (tris: number[]) => P2[][],
+  mpp: number,
+  tolPx: number,
+  pr: Projector,
+): Omit<PartResult, "view" | "picture"> {
+  const tb = outline.bounds_px;
+  const traced: Box = [tb[0], tb[1], tb[0] + tb[2], tb[1] + tb[3]];
+  const label = `${name} (hole in ${host})`;
+  if (!hostTris.length)
+    return {
+      part: name,
+      state: "missing",
+      error: Math.max(tb[2], tb[3]) * mpp,
+      text: `${label}: the host part ${host} is not in the model, so its opening is not either`,
+    };
+  const tris = project(hostTris);
+  const hb = boxOf(tris.flat()) as Box;
+  const g = gridOver(unionBox(hb, traced), 4, 900);
+  const model = fillTriangles(g, tris);
+  const hole = fillPolygon(g, outlinePolygon(outline));
+  // empty cells, flood-filled from the border: what is left are openings
+  const outside = new Uint8Array(g.w * g.h);
+  const stack: number[] = [];
+  for (let x = 0; x < g.w; x++) stack.push(x, (g.h - 1) * g.w + x);
+  for (let y = 0; y < g.h; y++) stack.push(y * g.w, y * g.w + g.w - 1);
+  while (stack.length) {
+    const c = stack.pop() as number;
+    if (outside[c] || model[c]) continue;
+    outside[c] = 1;
+    const x = c % g.w;
+    const y = (c - x) / g.w;
+    if (x > 0) stack.push(c - 1);
+    if (x < g.w - 1) stack.push(c + 1);
+    if (y > 0) stack.push(c - g.w);
+    if (y < g.h - 1) stack.push(c + g.w);
+  }
+  // the opening meeting the traced hole most
+  const comp = new Int32Array(g.w * g.h).fill(-1);
+  let best = -1;
+  let bestHit = 0;
+  let n = 0;
+  for (let i = 0; i < comp.length; i++) {
+    if (model[i] || outside[i] || comp[i] >= 0) continue;
+    let hit = 0;
+    stack.push(i);
+    comp[i] = n;
+    while (stack.length) {
+      const c = stack.pop() as number;
+      if (hole[c]) hit++;
+      const x = c % g.w;
+      const y = (c - x) / g.w;
+      for (const d of [
+        x > 0 ? c - 1 : -1,
+        x < g.w - 1 ? c + 1 : -1,
+        y > 0 ? c - g.w : -1,
+        y < g.h - 1 ? c + g.w : -1,
+      ])
+        if (d >= 0 && !model[d] && !outside[d] && comp[d] < 0) {
+          comp[d] = n;
+          stack.push(d);
+        }
+    }
+    if (hit > bestHit) {
+      bestHit = hit;
+      best = n;
+    }
+    n++;
+  }
+  if (best < 0)
+    return {
+      part: name,
+      state: "missing",
+      error: Math.max(tb[2], tb[3]) * mpp,
+      text: `${label}: no opening in the model's ${host} where it is traced (traced ${mm(tb[2] * mpp)} x ${mm(tb[3] * mpp)})`,
+    };
+  const open = new Uint8Array(g.w * g.h);
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
+  for (let i = 0; i < comp.length; i++)
+    if (comp[i] === best) {
+      open[i] = 1;
+      const x = i % g.w;
+      const y = (i - x) / g.w;
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x + 1);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y + 1);
+    }
+  const mb: Box = [
+    g.x0 + x0 / g.k,
+    g.y0 + y0 / g.k,
+    g.x0 + x1 / g.k,
+    g.y0 + y1 / g.k,
+  ];
+  const tc = centreOf(traced);
+  const mc = centreOf(mb);
+  const centre: [number, number] = [
+    (mc[0] - tc[0]) * mpp,
+    -(mc[1] - tc[1]) * mpp,
+  ];
+  const size: [number, number] = [
+    (mb[2] - mb[0] - (traced[2] - traced[0])) * mpp,
+    (mb[3] - mb[1] - (traced[3] - traced[1])) * mpp,
+  ];
+  const o1 = piecesOutside(g, open, hole, 0)[0]?.gapPx ?? 0;
+  const o2 = piecesOutside(g, hole, open, 0)[0]?.gapPx ?? 0;
+  const shape = Math.max(o1, o2) * mpp;
+  const error = Math.max(
+    Math.abs(centre[0]),
+    Math.abs(centre[1]),
+    Math.abs(size[0]),
+    Math.abs(size[1]),
+    shape,
+  );
+  const tol = tolPx * mpp;
+  const on = error <= tol;
+  const said: string[] = [];
+  const R = pr.right as V3;
+  const U = pr.up as V3;
+  if (Math.abs(centre[0]) > tol)
+    said.push(`${mm(centre[0])} ${posWord(R, centre[0])}`);
+  if (Math.abs(centre[1]) > tol)
+    said.push(`${mm(centre[1])} ${posWord(U, centre[1])}`);
+  if (Math.abs(size[0]) > tol)
+    said.push(`${mm(size[0])} ${sizeWord(R, size[0])}`);
+  if (Math.abs(size[1]) > tol)
+    said.push(`${mm(size[1])} ${sizeWord(U, size[1])}`);
+  return {
+    part: name,
+    state: on ? "on" : "off",
+    centre: [r5(centre[0]), r5(centre[1])],
+    size: [r5(size[0]), r5(size[1])],
+    shape: r5(shape),
+    error: r5(error),
+    text: on
+      ? `${label}: on the reference (within ${mm(Math.max(error, 0.0001))})`
+      : `${label}: opening ${said.length ? `${said.join(", ")}, ` : ""}outline differs by up to ${mm(shape)}`,
   };
 }

@@ -34,7 +34,7 @@ export async function main(argv: string[]): Promise<string> {
     });
     lines.push(
       files.length
-        ? `Pictures (reference outlines | model at the picture's scale | model outline over them): ${files.join(", ")}`
+        ? `Pictures (picture | model at its scale, traced outlines on both; a third tile, the model over the picture, when place gives the origin): ${files.join(", ")}`
         : "No picture: no view was compared.",
     );
   }

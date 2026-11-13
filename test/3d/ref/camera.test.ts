@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import {
+  allowedDir,
   apart,
   fitCameraToMask,
   lookCamera,
@@ -12,6 +13,18 @@ import {
   type CamParams,
   type FitMesh,
 } from "../../../src/core3d/ref/camera.ts";
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { encodePng } from "../../../src/core3d/backends/picture.ts";
+import { standIn } from "../../../src/core3d/backends/segment.ts";
+import {
+  WINDOW_HINT_OVERLAP,
+  closePictureModels,
+  run,
+  usePictureModels,
+} from "../../../src/core3d/ref/trace.ts";
 
 type V3 = [number, number, number];
 
@@ -175,6 +188,148 @@ test("camera from silhouette: a symmetric body reports the mirror answer as abou
     s.meanPx < 2,
     `scores ${fit.meanPx.toFixed(2)} and ${s.meanPx.toFixed(2)} px`,
   );
+});
+
+// The truth is seen from below, so it fits slightly better than its mirror from above (weak
+// perspective makes them nearly equal). Nothing stated: the view from above comes first, and the
+// fit says the other exists. side or from picks the side.
+test("camera from silhouette: the mirror pair puts the view from above first; side and from choose", () => {
+  const W = 560;
+  const H = 400;
+  const truth: CamParams = {
+    az: 130,
+    el: -20,
+    roll: 0,
+    distance: 26,
+    fov: 12,
+    sx: 0,
+    sy: 0,
+  };
+  const mirror: CamParams = { ...truth, az: 50, el: 20 };
+  const T = target(SYM, truth, W, H);
+  const plain = fitCameraToMask(SYM, T, { fov: [5, 60] });
+  assert.ok(plain.second, "the other answer is reported");
+  assert.ok(
+    plain.second.meanPx <= plain.meanPx + 1e-9,
+    "the mirror from below scores at least as well",
+  );
+  assert.equal(plain.mirrorFromBelow, true);
+  assert.ok(
+    plain.params.el > 0,
+    `first answer el ${plain.params.el.toFixed(1)}`,
+  );
+  assert.ok(
+    apart(plain.params, mirror) < 3,
+    `first ${apart(plain.params, mirror).toFixed(2)} deg from the mirror`,
+  );
+  assert.ok(apart(plain.second.params, truth) < 3);
+
+  const below = fitCameraToMask(SYM, T, { fov: [5, 60], side: "below" });
+  assert.ok(
+    apart(below.params, truth) < 3,
+    `side below: ${apart(below.params, truth).toFixed(2)} deg off`,
+  );
+  assert.equal(below.mirrorFromBelow, undefined);
+  for (const s of below.second ? [below.second.params] : [])
+    assert.ok(s.el <= 0);
+
+  const above = fitCameraToMask(SYM, T, { fov: [5, 60], side: "above" });
+  assert.ok(apart(above.params, mirror) < 3);
+  assert.ok(above.params.el >= 0);
+
+  // from a rough direction below: the search keeps within 60 degrees of it
+  const from = fitCameraToMask(SYM, T, {
+    fov: [5, 60],
+    from: { az: 110, el: -35 },
+  });
+  assert.ok(
+    apart(from.params, truth) < 3,
+    `from: ${apart(from.params, truth).toFixed(2)} deg off`,
+  );
+  for (const p of [from.params, ...(from.second ? [from.second.params] : [])])
+    assert.ok(apart(p, { ...p, az: 110, el: -35 }) <= 60 + 1e-6);
+});
+
+test("camera from silhouette: allowedDir keeps a direction on the stated side and inside the cone", () => {
+  assert.deepEqual(allowedDir(30, -10, { side: "above" }), { az: 30, el: 0 });
+  const d = allowedDir(-120, -40, { from: { az: 60, el: 30 }, within: 45 });
+  const c = { az: d.az, el: d.el, roll: 0, distance: 1, fov: 1, sx: 0, sy: 0 };
+  assert.ok(Math.abs(apart(c, { ...c, az: 60, el: 30 }) - 45) < 1e-6);
+});
+
+test("op camera: a model of only part of the subject, fitted to the whole mask, is offered a window; side is passed on", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-camera-"));
+  const W = 320;
+  const H = 220;
+  const truth: CamParams = {
+    az: 40,
+    el: 25,
+    roll: 0,
+    distance: 7,
+    fov: 40,
+    sx: 0,
+    sy: 0,
+  };
+  const whole = target(ASYM, truth, W, H);
+  const rgb = new Uint8Array(W * H * 3);
+  for (let i = 0; i < W * H; i++)
+    rgb.fill(whole.a[i] ? 200 : 30, 3 * i, 3 * i + 3);
+  const pic = path.join(dir, "pic.png");
+  fs.writeFileSync(
+    pic,
+    await encodePng({ width: W, height: H, channels: 3, data: rgb }),
+  );
+  // the model: the front third of the hull only
+  const part = boxes([
+    [
+      [-0.3, -0.2, 0.6],
+      [0.3, 0.2, 2],
+    ],
+  ]);
+  const meshFile = path.join(dir, "part.json");
+  fs.writeFileSync(
+    meshFile,
+    JSON.stringify({
+      positions: Array.from(part.positions),
+      indices: Array.from(part.indices),
+    }),
+  );
+  usePictureModels(standIn({ cut: () => whole.a }));
+  const state = path.join(dir, "s.json");
+  try {
+    let r = await run(state, { op: "open", picture: pic, view: "left" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    r = await run(state, { op: "cutout", name: "body" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    r = await run(state, {
+      op: "camera",
+      mesh: meshFile,
+      mask: "body",
+      side: "above",
+      fov: [20, 70],
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(Number(r.overlap) < WINDOW_HINT_OVERLAP, `overlap ${r.overlap}`);
+    assert.equal(
+      Object.keys(r)[1],
+      "note",
+      "the note is the first line after ok",
+    );
+    assert.match(String(r.note), /"window":\[\[x,y\]/);
+    assert.match(String(r.searched), /side above/);
+    assert.ok((r.angles_deg as { el: number }).el >= 0);
+    r = await run(state, {
+      op: "camera",
+      mesh: meshFile,
+      mask: "body",
+      side: "sideways",
+    });
+    assert.equal(r.ok, false);
+    assert.match(String(r.next), /"side":"above"/);
+  } finally {
+    await closePictureModels();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("camera from silhouette: the look-service camera form projects like the fit (three.js camera)", () => {

@@ -322,6 +322,8 @@ export type Piece = {
   box: [number, number, number, number];
   /** Picture pixel of the largest gap. */
   at: P2;
+  /** B was empty: the gap is capped at the grid's diagonal, not measured. */
+  noOverlap?: boolean;
 };
 
 /** Pieces of A outside B (8-connected), largest gap first; pieces under `minGapPx` are dropped. */
@@ -331,7 +333,14 @@ export function piecesOutside(
   b: Uint8Array,
   minGapPx: number,
 ): Piece[] {
-  const dist = distanceTo(b, g.w, g.h);
+  // with nothing in B there is no distance to measure: every piece is capped at the grid's
+  // diagonal and marked (no overlap), never an endless number
+  let anyB = false;
+  for (let i = 0; i < b.length && !anyB; i++) if (b[i]) anyB = true;
+  const cap = Math.hypot(g.w, g.h);
+  const dist = anyB
+    ? distanceTo(b, g.w, g.h)
+    : new Float32Array(g.w * g.h).fill(cap);
   const seen = new Uint8Array(g.w * g.h);
   const out: Piece[] = [];
   const stack: number[] = [];
@@ -372,12 +381,13 @@ export function piecesOutside(
           }
         }
     }
-    const gapPx = best / g.k;
+    const gapPx = Math.min(best, cap) / g.k;
     if (gapPx < minGapPx) continue;
     const bx = bestAt % g.w;
     out.push({
       cells,
       gapPx,
+      noOverlap: !anyB,
       box: [
         g.x0 + x0 / g.k,
         g.y0 + y0 / g.k,

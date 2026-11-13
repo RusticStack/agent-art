@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST, STEPS, setupDir, checkSetup, formatCheck, load3d, installCommand } from '../src/setup3d.js';
+import { createHash } from 'node:crypto';
+import { MANIFEST, MODEL_SETS, STEPS, setupDir, modelsDir, checkSetup, formatCheck, fetchModel, runSetup, load3d, installCommand } from '../src/setup3d.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -35,7 +36,7 @@ test('setup 3d manifest: in devDependencies with the same exact versions (not th
 });
 
 test('setup 3d: steps list, folder under the home, npm install --prefix', () => {
-  assert.deepEqual(STEPS.map((s) => s.id), ['libraries']);
+  assert.deepEqual(STEPS.map((s) => s.id), ['libraries', 'models']);
   const home = tmp();
   assert.equal(setupDir(home), path.join(home, 'setup3d'));
   const c = installCommand(home);
@@ -59,7 +60,56 @@ test('setup 3d --check: every library missing in a fresh home, without installin
   assert.match(cli.stdout, /0 of 8 libraries present/);
   const bad = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'agent-art.js'), 'setup', 'nope'], { env: { ...process.env, AGENT_ART_HOME: home }, encoding: 'utf8' });
   assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /usage: agent-art setup 3d \[--check\]/);
+  assert.match(bad.stderr, /usage: agent-art setup 3d \[picture\] \[--check\]/);
+  assert.match(text, /\nmissing +model birefnet .*`agent-art setup 3d picture`/);
+});
+
+test('setup 3d models: the picture set matches the backend, with sizes, hashes, licences and sources', async () => {
+  const { MODELS } = await import('../src/core3d/backends/segment.ts');
+  assert.deepEqual(MODEL_SETS, ['picture']);
+  for (const spec of Object.values(MODELS)) {
+    const m = MANIFEST.models.sets.find((s) => s.id === spec.id);
+    assert.ok(m, `${spec.id} in the manifest`);
+    assert.equal(m.set, 'picture');
+    assert.equal(m.licence, spec.licence);
+    assert.match(m.source, /^https:\/\/huggingface\.co\/.+\/resolve\/main\/$/);
+    assert.deepEqual(m.files.map((f) => f.path), spec.files.map((f) => f.path));
+    for (const f of m.files) {
+      assert.match(f.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(f.bytes > 0);
+      const b = spec.files.find((x) => x.path === f.path).bytes;
+      if (b) assert.equal(f.bytes, b, f.path);
+    }
+  }
+});
+
+test('setup 3d models: fetched only when the set is named, checked by size and sha256 (fake fetch, nothing downloaded)', async () => {
+  const home = tmp();
+  const body = new TextEncoder().encode('model bytes');
+  const sha = createHash('sha256').update(body).digest('hex');
+  const m = { set: 'picture', name: 'fake', id: 'aa/fake-ONNX', licence: 'MIT', source: 'https://example.invalid/', files: [{ path: 'onnx/model.onnx', bytes: body.length, sha256: sha }] };
+  const urls = [];
+  const fake = async (u) => { urls.push(u); return new Response(body); };
+  await fetchModel(home, m, () => {}, fake);
+  assert.deepEqual(urls, ['https://example.invalid/onnx/model.onnx']);
+  const out = path.join(modelsDir(home), 'aa', 'fake-ONNX', 'onnx', 'model.onnx');
+  assert.equal(fs.readFileSync(out, 'utf8'), 'model bytes');
+  await fetchModel(home, m, () => {}, fake);
+  assert.equal(urls.length, 1, 'a file with the right hash is kept');
+  const bad = { ...m, id: 'aa/bad', files: [{ ...m.files[0], sha256: '0'.repeat(64) }] };
+  await assert.rejects(fetchModel(home, bad, () => {}, fake), /expected .* nothing kept\. Retry `agent-art setup 3d picture`/);
+  assert.equal(fs.existsSync(path.join(modelsDir(home), 'aa', 'bad', 'onnx', 'model.onnx')), false);
+  assert.equal(fs.existsSync(path.join(modelsDir(home), 'aa', 'bad', 'onnx', 'model.onnx.part')), false);
+  // the model step does nothing unless a set is named, and an unknown set is refused before any step
+  const step = STEPS.find((s) => s.id === 'models');
+  const home2 = tmp();
+  await step.install(home2, () => {}, []);
+  assert.equal(fs.existsSync(modelsDir(home2)), false);
+  await assert.rejects(runSetup(home2, () => {}, { sets: ['nope'] }), /unknown model set "nope"; the sets are picture/);
+  assert.equal(fs.existsSync(setupDir(home2)), false);
+  const rows = checkSetup(home2).models;
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => !r.present && r.set === 'picture'));
 });
 
 test('load3d: the normal import first, then the set-up folder, else an error naming the library and the command', async () => {

@@ -7,14 +7,20 @@
 //   --mode clay|colors|textured      (--colors is short for --mode colors)
 //   --edges feature|hard|both|none   (--no-edges is short for --edges none)
 //   --scale fit|shared|<m per px>    one scale for every tile with shared or a number
-//   --key upper_front_left|x,y,z     key light direction, picture terms
+//   --key upper_front_left|x,y,z     key light direction, picture terms of each view's camera
+//   --key-world upper_front_left|x,y,z   key fixed in world axes (as seen in the front view);
+//                                    the fill stays with each view's camera, so back views show form
 //   --ratio 3.45                     key against fill strength
 //   --camera fov=35,az=30,el=15,distance=2   or fov=35,pos=x;y;z,target=x;y;z  (perspective, all views)
 //   --close-region name[,name]       close-up of regions (kernel .json meshes)
-//   --close-box x0,y0,z0,x1,y1,z1    close-up of a box in metres
+//   --close-box x0,y0,z0,x1,y1,z1    close-up of a box in metres (with --camera fov=..,az=..,el=..
+//                                    the camera is aimed at the box; a camera by pos is refused)
+//   --close-margin 0.1               share of the tile left round the close-up box (default 0.1)
 //   --marks regions                  number every region
 //   --faults report.json             the kernel's validity report: faulty triangles marked
-//   --ref picture.png --crop x,y,w,h --ref-view 0:0 [--ref-flip] [--ref-mpp 0.0005 | --ref-length ax,ay,bx,by,metres] [--ref-at x,y]
+//   --ref picture.png --crop x,y,w,h --ref-view 0:0 [--ref-flip] [--ref-mpp 0.0005 | --ref-length ax,ay,bx,by,metres] [--ref-origin x,y | --ref-at x,y]
+//   --ref-origin x,y: the picture pixel of the world origin (what a tracing state knows)
+//   --ref-at x,y: the picture pixel of the model's bounding-box centre (not of the origin)
 // Prints the picture path first and the facts; exits 1 with a message on failure.
 import fs from "node:fs";
 import path from "node:path";
@@ -66,6 +72,7 @@ export function parseArgs(argv: string[]): {
     refMpp: number | undefined,
     refLength: number[] | undefined,
     refAt: number[] | undefined,
+    refOrigin: number[] | undefined,
     camera: Camera | undefined,
     faultsFile: string | undefined;
   for (let i = 0; i < argv.length; i++) {
@@ -86,14 +93,19 @@ export function parseArgs(argv: string[]): {
       opts.edges = e === "none" ? false : (e as "feature" | "hard" | "both");
     } else if (a === "--scale") {
       const s = val();
+      if (s !== "fit" && s !== "shared" && !(Number(s) > 0))
+        throw new Error(
+          `--scale "${s}" is not allowed: use fit, shared, or metres per pixel above 0 (e.g. --scale 0.0005)`,
+        );
       opts.scale = s === "fit" || s === "shared" ? s : Number(s);
-    } else if (a === "--key") {
+    } else if (a === "--key" || a === "--key-world") {
       const k = val();
       opts.light = {
         ...opts.light,
         key: /^[-\d.,\s]+$/.test(k)
           ? (nums(k, 3, "--key") as [number, number, number])
           : k,
+        space: a === "--key-world" ? "world" : "camera",
       };
     } else if (a === "--ratio")
       opts.light = { ...opts.light, ratio: Number(val()) };
@@ -108,6 +120,13 @@ export function parseArgs(argv: string[]): {
           [b[3], b[4], b[5]],
         ],
       };
+    } else if (a === "--close-margin") {
+      const m = Number(val());
+      if (!opts.close)
+        throw new Error(
+          "--close-margin goes after --close-box or --close-region",
+        );
+      opts.close.margin = m;
     } else if (a === "--marks") {
       const m = val();
       if (m !== "regions") throw new Error('--marks takes "regions"');
@@ -120,6 +139,7 @@ export function parseArgs(argv: string[]): {
     else if (a === "--ref-mpp") refMpp = Number(val());
     else if (a === "--ref-length") refLength = nums(val(), 5, "--ref-length");
     else if (a === "--ref-at") refAt = nums(val(), 2, "--ref-at");
+    else if (a === "--ref-origin") refOrigin = nums(val(), 2, "--ref-origin");
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else pos.push(a);
   }
@@ -142,16 +162,21 @@ export function parseArgs(argv: string[]): {
         b: [refLength[2], refLength[3]],
         metres: refLength[4],
       };
+    if (refAt && refOrigin)
+      throw new Error(
+        "give --ref-origin (picture pixel of the world origin) or --ref-at (of the model's box centre), not both",
+      );
     if (refAt) opts.reference.at = refAt as [number, number];
-  } else if (crop || refView || refMpp || refLength || refAt)
+    if (refOrigin) opts.reference.origin = refOrigin as [number, number];
+  } else if (crop || refView || refMpp || refLength || refAt || refOrigin)
     throw new Error(
-      "--crop, --ref-view, --ref-mpp, --ref-length and --ref-at need --ref <picture>",
+      "--crop, --ref-view, --ref-mpp, --ref-length, --ref-at and --ref-origin need --ref <picture>",
     );
   return { mesh: pos[0], out: pos[1], opts, faultsFile };
 }
 
 const USAGE =
-  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--scale shared] [--key upper_front_left --ratio 6] [--camera fov=35,az=30,el=15,distance=2] [--close-region name | --close-box x0,y0,z0,x1,y1,z1] [--marks regions] [--faults report.json] [--ref pic --crop x,y,w,h --ref-view az:el --ref-mpp m]";
+  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--scale shared] [--key upper_front_left --ratio 6] [--camera fov=35,az=30,el=15,distance=2] [--close-region name | --close-box x0,y0,z0,x1,y1,z1 [--close-margin 0.1]] [--key-world x,y,z] [--marks regions] [--faults report.json] [--ref pic --crop x,y,w,h --ref-view az:el --ref-mpp m [--ref-origin x,y (world origin) | --ref-at x,y (model box centre)]]";
 
 export async function main(argv: string[]): Promise<number> {
   let studio: Studio | null = null;

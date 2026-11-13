@@ -1,12 +1,14 @@
-// The compare picture, per view: the traced outlines drawn on the reference picture (parts off the
-// reference in orange, missing parts dashed magenta, silhouette stretches off it ringed red), then
-// the look service puts the model beside it at the picture's scale and its outline over it.
+// The compare picture, per view, made by the look service: the reference picture and the model at
+// its scale side by side, the traced outlines drawn over both (on the reference green, off orange,
+// missing dashed magenta, silhouette white, silhouette stretches off it red boxes) with labels
+// inside or beside each outline. The third tile, the model over the picture, comes only when the
+// world origin is known (given), not estimated from the parts.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodePng, renderCrop } from "../backends/picture.ts";
+import { encodePng } from "../backends/picture.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { fromRegionMesh } from "../look/mesh.ts";
-import { Studio, type ViewInput } from "../look/sheet.ts";
+import { Studio, type OutlineDraw, type ViewInput } from "../look/sheet.ts";
 import type { RefOutline, RefPicture } from "../ref/refset.ts";
 import { loadReferenceDoc, type CompareResult } from "./compare.ts";
 import {
@@ -15,17 +17,6 @@ import {
   type CameraIn,
   type V3,
 } from "./project.ts";
-
-const esc = (s: string) => s.replace(/[<>&"]/g, (c) => `&#${c.charCodeAt(0)};`);
-
-function pathOf(o: RefOutline): string {
-  const pts = sampleSegments(o.segments_px, 1);
-  return (
-    pts
-      .map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`)
-      .join(" ") + (o.closed ? " Z" : "")
-  );
-}
 
 /** One picture per compared view; returns the files written, in view order. */
 export async function comparePictures(
@@ -63,19 +54,21 @@ export async function comparePictures(
       const pic = refs.pictures.find((p) => p.name === v.picture) as RefPicture;
       const W = pic.size_px[0];
       const H = pic.size_px[1];
-      const stroke = Math.max(1.5, Math.min(W, H) / 400);
-      const font = Math.max(12, Math.round(Math.min(W, H) / 30));
-      const parts: string[] = [];
-      let n = 0;
+      const draws: OutlineDraw[] = [];
+      let sil: OutlineDraw | null = null;
       for (const o of refs.outlines.filter((x) => x.picture === pic.name)) {
-        const pr = v.parts.find((p) => p.part === o.name);
+        const pts = sampleSegments(o.segments_px, 2);
         if (o.name === silName) {
-          parts.push(
-            `<path d="${pathOf(o)}" fill="rgba(90,170,255,0.18)" stroke="#ffffff" stroke-width="${stroke * 1.4}"/>`,
-          );
+          sil = {
+            name: o.name,
+            points: pts,
+            closed: o.closed,
+            colour: "#ffffff",
+            label: "",
+          };
           continue;
         }
-        n++;
+        const pr = v.parts.find((p) => p.part === o.name);
         const colour = !pr
           ? "#7fd0ff"
           : pr.state === "on"
@@ -83,62 +76,60 @@ export async function comparePictures(
             : pr.state === "missing"
               ? "#ff4fd8"
               : "#ff9a1f";
-        const dash =
-          pr?.state === "missing"
-            ? ` stroke-dasharray="${stroke * 4},${stroke * 3}"`
-            : "";
-        parts.push(
-          `<path d="${pathOf(o)}" fill="none" stroke="${colour}" stroke-width="${stroke}"${dash}/>`,
-        );
-        const b = o.bounds_px;
-        parts.push(
-          `<text x="${(b[0] + b[2] + 3).toFixed(1)}" y="${(b[1] + font).toFixed(1)}" font-family="sans-serif" font-size="${font}" fill="${colour}" stroke="#000" stroke-width="0.6">${n} ${esc(o.name)}</text>`,
-        );
+        draws.push({
+          name: o.name,
+          points: pts,
+          closed: o.closed,
+          colour,
+          dashed: pr?.state === "missing",
+        });
       }
+      if (sil) draws.unshift(sil); // under the parts
       for (const s of v.silhouette?.stretches ?? []) {
         const [x0, y0, x1, y1] = s.boxPx;
-        parts.push(
-          `<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${(x1 - x0).toFixed(1)}" height="${(y1 - y0).toFixed(1)}" fill="rgba(255,40,40,0.25)" stroke="#ff2a2a" stroke-width="${stroke}"/>`,
-          `<circle cx="${s.atPx[0].toFixed(1)}" cy="${s.atPx[1].toFixed(1)}" r="${(font * 0.8).toFixed(1)}" fill="none" stroke="#ff2a2a" stroke-width="${stroke * 1.5}"/>`,
-        );
+        draws.push({
+          name: "off",
+          label: "",
+          colour: "#ff2a2a",
+          points: [
+            [x0, y0],
+            [x1, y0],
+            [x1, y1],
+            [x0, y1],
+          ],
+        });
       }
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${parts.join("")}</svg>`;
-      let base: string | Uint8Array = pic.file;
+      let base = pic.file;
       if (!existsSync(pic.file)) {
         const data = new Uint8Array(W * H * 3).fill(46);
-        base = await encodePng({ width: W, height: H, channels: 3, data });
+        base = join(opts.out, `compare-${result.run}-${pic.name}-blank.png`);
+        writeFileSync(
+          base,
+          await encodePng({ width: W, height: H, channels: 3, data }),
+        );
       }
-      const drawn = join(
-        opts.out,
-        `compare-${result.run}-${pic.name}-outlines.png`,
-      );
-      await renderCrop(
-        base,
-        { x: 0, y: 0, w: W, h: H },
-        1,
-        { left: 0, top: 0 },
-        svg,
-        drawn,
-        true,
-      );
-
       const angles = viewAngles(pic.view);
       const cam = opts.cameras?.[pic.name] ?? opts.cameras?.[pic.view];
       const view: ViewInput = angles
         ? { az: angles[0], el: angles[1], name: pic.view }
         : { camera: cam as never, name: pic.view };
       const at = v.projector.px(centre);
+      // two tiles (picture, model at its scale, both with the traced outlines); the third, the
+      // model over the picture, only when the origin is known rather than estimated from parts
       const sheet = await studio.sheet(fromRegionMesh(mesh, "region"), {
-        views: [view],
+        views: [],
         mode: "colors",
         scale: v.kind === "ortho" ? (v.mpp as number) : "fit",
         reference: {
-          file: drawn,
+          file: base,
           crop: pic.crop,
           view,
           mpp: v.kind === "ortho" ? v.mpp : undefined,
           at: [at[0], at[1]],
           flip: pic.mirrored,
+          outlines: draws,
+          gap: false,
+          overlay: v.kind === "perspective" || v.placedBy === "given",
         },
       });
       const file = join(opts.out, `compare-${result.run}-${pic.name}.png`);
