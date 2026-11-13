@@ -705,7 +705,7 @@ function sceneAtlas(engine, def, arg) {
   return atlas ? { atlas, palette: atlasPalette(engine, def).palette ?? null } : {};
 }
 /** Model-level options kept on create/update (besides name and parts). */
-export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials', 'refs'];
+export const MODEL_KEYS = ['style', 'class', 'texel_density', 'grid', 'scale', 'origin', 'notes', 'project', 'overlays', 'uv_origin', 'rig', 'sockets', 'poses', 'clips', 'weapon', 'arms', 'merge', 'morphs', 'cull', 'greeble_kind', 'fp', 'skeleton', 'skin', 'materials', 'melee', 'damage', 'fracture', 'unwrap', 'normals', 'crease', 'scene', 'livery', 'surface', 'blueprint', 'facet_tone', 'presentation', 'merge_materials', 'refs', 'refs_history'];
 /**
  * unwrap on create / update: validated early, stored without the action-only keys. create without
  * unwrap stores the default (new models get one atlas); unwrap:false is stored (per-part textures);

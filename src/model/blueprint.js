@@ -9,13 +9,14 @@
 import { allPathProblems, blueprintWarnings } from './bpfix.js';
 import { normEdgeHighlight } from './edgehl.js';
 import { normFigure } from './figure.js';
-import { checkGrime } from './grimestyle.js';
+import { checkGrime, applyGrimePreset } from './grimestyle.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
 import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js';
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
 import { stepLoops, marksToShapes } from './marks.js';
+import { normPathWrap, pathWrapDecals } from './decalwrap.js';
 import { vfontWidth, VFONTS } from './vfont.js';
 import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive, satinFields } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
@@ -161,6 +162,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (deco && deco.style !== undefined && !['smooth', 'stepped'].includes(deco.style)) throw new Error(`${where}: style must be "smooth" or "stepped" (pixel-stepped edges of cell metres)`);
   if (deco && deco.style === 'stepped' && !(fin(deco.cell) && deco.cell > 0)) throw new Error(`${where}: style "stepped" needs cell (the step size, metres, e.g. 0.004)`);
   if (deco && deco.marks !== undefined && !Array.isArray(deco.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
+  if (deco && p.follow !== undefined && p.follow !== false && p.follow !== null) Object.assign(deco, normPathWrap(p, where)); // Z1 (L11): laid on the built faces (src/model/decalwrap.js)
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
   if (p.join !== undefined && p.join !== null && (typeof p.join !== 'string' || !ID_RE.test(p.join) || op !== 'add')) throw new Error(`${where}: join names the body this add path becomes part of (snake_case, e.g. join:"stock"; bodies:[{id:"stock", chamfer:0.004}] sets its edges)`);
@@ -219,7 +221,7 @@ export function normBlueprint(bp0) {
  * Y1: bodies:[{id, of:[add path ids], chamfer?, fillet?, angle?, material?, materials?:"keep", edge_highlight?, wear?}]
  * (or {<id>:{..}}), plus every add path with join:"<id>": the listed paths build as ONE closed solid.
  */
-const BODY_KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'material', 'materials', 'edge_highlight', 'wear'];
+const BODY_KEYS = ['id', 'of', 'chamfer', 'fillet', 'angle', 'material', 'materials', 'edge_highlight', 'wear', 'features', 'min_facet', 'mirror']; // Y5: features (bodyfeatures.js), min_facet, mirror
 function normBodies(raw, views) {
   const list = raw === undefined || raw === null ? [] : Array.isArray(raw) ? raw : typeof raw === 'object' ? Object.entries(raw).map(([id, b]) => ({ ...(b && typeof b === 'object' ? b : {}), id })) : null;
   if (!list) throw new Error('blueprint bodies must be [{id, of:[path ids], chamfer?, fillet?}] (the paths become one solid)');
@@ -371,6 +373,7 @@ export function materialFields(role, mats = {}) {
   if (m === undefined) throw new Error(`material "${role}" is not a role (${Object.keys({ ...MATERIALS, ...(mats || {}) }).join(', ')}), a library material (${Object.keys(MATERIAL_LIBRARY).join(', ')}) or a "#rrggbb" colour; add it with materials:{${role}:"#rrggbb"}`);
   if (typeof m === 'string') return { color: m };
   if (m && typeof m === 'object' && m.satin !== undefined) m = satinFields(m);   // X12: satin 0..1 -> rough + clear coat
+  m = applyGrimePreset(m, `material "${role}":`);   // Y7: grime:{preset} fills edges, cavity, scuffs (clean: all 0)
   const out = { color: m.color ?? '#9aa0a8' };
   if (m.glass) { out.glass = true; out.opacity = m.opacity ?? 0.45; }
   const v2 = libV2(m);   // RL1: clearcoat / anisotropy / transmission / ior / sheen from a library entry or a role
@@ -689,7 +692,7 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
     const mem = P.filter((p) => p.op === 'add' && B.of.includes(p.id) && madeIds.has(p.id) && !p.cloth && !(p.rs && p.rs.cable));
     if (!mem.length) continue;
     const ch = B.chamfer ?? Math.max(0, ...mem.map((p) => p.bevel || 0)), eh = B.edge_highlight ?? mem[0].edge_highlight;
-    parts.push({ type: 'body', id: `${view === 'side' ? '' : `${view}_`}${B.id}`, of: mem.flatMap((p) => madeIds.get(p.id)), ...(ch > 0 ? { chamfer: ch } : {}), ...(B.fillet > 0 ? { fillet: B.fillet } : {}), ...(B.angle !== undefined ? { angle: B.angle } : {}), ...(B.materials === 'keep' || (B.materials === undefined && !B.material && new Set(mem.map((p) => p.material)).size > 1) ? { materials: 'keep' } : {}), ...(B.material ? materialFields(B.material, mats) : {}), ...(eh ? { edge_highlight: eh } : {}), ...(B.wear && typeof B.wear === 'object' ? { wear: B.wear } : {}), tag: B.id, ...(mem[0].group ? { parent: mem[0].group } : {}) });
+    parts.push({ type: 'body', id: `${view === 'side' ? '' : `${view}_`}${B.id}`, of: mem.flatMap((p) => madeIds.get(p.id)), ...(ch > 0 ? { chamfer: ch } : {}), ...(B.fillet > 0 ? { fillet: B.fillet } : {}), ...(B.angle !== undefined ? { angle: B.angle } : {}), ...(B.materials === 'keep' || (B.materials === undefined && !B.material && new Set(mem.map((p) => p.material)).size > 1) ? { materials: 'keep' } : {}), ...(B.material ? materialFields(B.material, mats) : {}), ...(eh ? { edge_highlight: eh } : {}), ...(B.wear && typeof B.wear === 'object' ? { wear: B.wear } : {}), ...(B.features !== undefined ? { features: B.features } : {}), ...(B.min_facet !== undefined ? { min_facet: B.min_facet } : {}), ...(B.mirror !== undefined ? { mirror: B.mirror } : {}), tag: B.id, ...(mem[0].group ? { parent: mem[0].group } : {}) });
     counts.bodies = (counts.bodies ?? 0) + 1;
   }
   return { parts, counts };
@@ -829,6 +832,17 @@ export function lineParts(N, view, o = {}) {
     let W = Math.max(8, Math.round(w * res)), H = Math.max(8, Math.round(h * res));
     const k = Math.min(1, 1024 / Math.max(W, H)); W = Math.max(8, Math.round(W * k)); H = Math.max(8, Math.round(H * k));
     const both = Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror;
+    if (p.deco.wrap) { // Z1 (L11): on the built faces of the host (and across), over chamfers, round the silhouette
+      const sides = both ? [1, -1] : [host.revolve || host.profile || host.taper ? Math.sign(host.depth[0] + host.depth[1]) || 1 : 1], mid = (host.depth[0] + host.depth[1]) / 2;
+      const wf = sides.map((sg) => ({ s: sg, f: (host.revolve || host.profile || host.taper ? (host.mirror && sg < 0 ? ((y) => (y === null ? null : -y))(faceDepthAt(host, c, 1)) : faceDepthAt(host, c, sg)) : null) ?? (sg > 0 ? host.depth[1] : host.depth[0]) ?? mid }));
+      const mk = [...(p.deco.marks ?? [])];
+      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, VFONTS.includes(p.deco.font) ? (along * 0.92) / Math.max(0.3, vfontWidth(p.deco.text, {})) : ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: VFONTS.includes(p.deco.font) ? p.deco.font : p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
+      parts.push(...pathWrapDecals(p, host, view, { box: [u0, v0, u1, v1], px: [W, H], shapes, faces: wf, glow: !!fill.material?.emissive, parent: host.group,
+        marks: mk.length ? marksToShapes(mk, [u0, v0, u1, v1], { style: p.deco.style, cell: p.deco.cell, flip: false }, `path "${p.id}" marks`).shapes : [],
+        text: p.deco.text && !stepped ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [] }));
+      count++;
+      continue;
+    }
     let faces;
     if (!(host.revolve || host.profile || host.taper)) {
       const top = host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);

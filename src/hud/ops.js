@@ -13,7 +13,10 @@ import { mergeData } from './runtime/build.js';
 import { ICON_NAMES } from './runtime/icons.js';
 import { sizeArg, loadImage, outDir } from './io.js';
 import { exportHud } from './export.js';
-import { guideHud } from './guide.js';
+import { guideHud, guideModel } from './guide.js';
+import { insets4 } from './runtime/fx.js';
+import { timelineOf } from './runtime/anim.js';
+import { COVERAGE } from './runtime/font.js';
 
 export const HUD_ACTIONS = ['set', 'put', 'remove', 'get', 'list', 'check', 'render', 'export', 'guide'];
 for (const a of ['get', 'list', 'check', 'guide']) READ_ONLY.add(`hud_${a}`);
@@ -30,8 +33,11 @@ export const ARGS = { // every argument of each action (T2 U1: all are declared 
   export: ['name', 'out', 'sizes', 'atlas', 'runtime'],
   guide: ['name', 'size', 'layer', 'place', 'sight', 'weapon_box', 'reticle', 'over', 'out', 'data'],
 };
+/** Z2: arguments added later (kept apart so the earlier lists read the same): t = time(s), model = the guide renders it. */
+export const ARGS_Z2 = { render: ['t'], guide: ['model', 't'] };
 function strict(a, action) {
-  for (const k of Object.keys(a)) if (k !== 'action' && a[k] !== undefined && !ARGS[action].includes(k)) throw new Error(`art_hud ${action}: unknown argument "${k}" (${action} takes: ${ARGS[action].join(', ') || 'nothing'}; art_help {topic:"hud"})`);
+  const more = ARGS_Z2[action] || [];
+  for (const k of Object.keys(a)) if (k !== 'action' && a[k] !== undefined && !ARGS[action].includes(k) && !more.includes(k)) throw new Error(`art_hud ${action}: unknown argument "${k}" (${action} takes: ${ARGS[action].join(', ') || 'nothing'};${more.length ? ` also ${more.join(', ')};` : ''} art_help {topic:"hud"})`);
 }
 
 // ---- store ----
@@ -88,9 +94,19 @@ function backdropFor(engine, a, W, H) {
   return null;
 }
 /** Portrait images used by the document, loaded. */
-function imagesFor(engine, docs, notes) {
+export function imagesFor(engine, docs, notes) {
   const images = {};
-  const walk = (els) => { for (const e of els || []) { if (e.type === 'portrait' && e.image && !images[e.image]) { try { images[e.image] = loadImage(engine, e.image, `portrait image of "${e.id ?? 'portrait'}"`); } catch (err) { notes.push(err.message); } } walk(e.children); } };
+  const walk = (els) => { for (const e of els || []) {
+    if (e.type === 'portrait' && e.image && !images[e.image]) { try { images[e.image] = loadImage(engine, e.image, `portrait image of "${e.id ?? 'portrait'}"`); } catch (err) { notes.push(err.message); } }
+    if (e.type === 'panel' && e.slice && e.slice.image && !images[e.slice.image]) { // Z2 (U4): nine-slice source
+      try {
+        const im = loadImage(engine, e.slice.image, `slice image of "${e.id ?? 'panel'}"`), ins = insets4(e.slice.insets ?? 0);
+        if (ins[0] + ins[2] >= im.height || ins[1] + ins[3] >= im.width) notes.push(`slice insets of "${e.id ?? 'panel'}" (${ins.join(', ')}) leave no middle in the ${im.width}x${im.height} image: use insets smaller than half the image`);
+        images[e.slice.image] = im;
+      } catch (err) { notes.push(err.message); }
+    }
+    walk(e.children);
+  } };
   walk(docs);
   return images;
 }
@@ -223,22 +239,42 @@ export const HUD_OPS = {
     const images = imagesFor(this, nd.elements, notes);
     const files = [], previews = [];
     let last;
+    // Z2 (U2): t = a time in seconds, or a list of times (frames + one strip per size); without t the layout is drawn as written
+    const tl = timelineOf(nd);
+    let times = [undefined];
+    if (a.t !== undefined) {
+      times = Array.isArray(a.t) ? a.t : [a.t];
+      if (!times.length || times.length > 24 || !times.every((t) => typeof t === 'number' && Number.isFinite(t) && t >= 0)) throw new Error('t must be a time in seconds or a list of 1-24 times, e.g. t:0.2 or t:[0, 0.15, 0.3] (elements move by their anim keys)');
+      if (!tl.tracks.length) notes.push('t was given but no element has anim: every frame is the same (add anim:{opacity:[[0,0],[0.3,1,"ease_out"]]} to an element)');
+    }
+    const tag = (t) => (t === undefined ? '' : `_t${String(Math.round(t * 1000)).padStart(4, '0')}`);
     for (const [W, H] of sizes) {
-      const bg = backdropFor(this, a, W, H);
-      const r = renderHud(doc, { width: W, height: H, data: a.data, background: bg, images, debug: !!a.debug });
-      const f = `${a.name}_${W}x${H}${a.debug ? '_debug' : ''}.png`;
-      fs.writeFileSync(path.join(dirp, f), encodePNG(W, H, r.rgba));
-      files.push(f);
-      previews.push(previewImage(r.rgba, W, H, sizes.length > 1 ? 640 : 1280, !!bg));
-      last = r;
+      const bg = backdropFor(this, a, W, H), frames = [];
+      for (const t of times) {
+        const r = renderHud(doc, { width: W, height: H, data: a.data, background: bg, images, debug: !!a.debug, ...(t !== undefined ? { time: t } : {}) });
+        const f = `${a.name}_${W}x${H}${a.debug ? '_debug' : ''}${tag(t)}.png`;
+        fs.writeFileSync(path.join(dirp, f), encodePNG(W, H, r.rgba));
+        files.push(f); frames.push(r.rgba);
+        if (times.length === 1) previews.push(previewImage(r.rgba, W, H, sizes.length > 1 ? 640 : 1280, !!bg));
+        last = r;
+      }
+      if (times.length > 1) { // strip: the frames left to right, in time order
+        const strip = new Uint8ClampedArray(W * times.length * H * 4);
+        frames.forEach((fr, i) => { for (let y = 0; y < H; y++) strip.set(fr.subarray(y * W * 4, (y + 1) * W * 4), (y * W * times.length + i * W) * 4); });
+        const f = `${a.name}_${W}x${H}_strip.png`;
+        fs.writeFileSync(path.join(dirp, f), encodePNG(W * times.length, H, strip));
+        files.push(f);
+        previews.push(previewImage(strip, W * times.length, H, 1600, !!bg));
+      }
     }
     const pv = previews.length > 1 ? stack(previews) : previews[0];
     const rep = last.report;
     const warn = [...notes];
     if (rep.missing.length) warn.push(`unresolved bindings: ${rep.missing.join(', ')} (add data.<path>)`);
     if (rep.unknownIcons.length) warn.push(`unknown icons: ${rep.unknownIcons.join(', ')}`);
-    if (rep.unsupported.length) warn.push(`characters the built-in font cannot draw: ${rep.unsupported.join(' ')}`);
-    return { name: a.name, dir: dirp, files, sizes: sizes.map((s) => s.join('x')), transparent: !a.over && (!a.bg || a.bg === 'transparent'), ...(warn.length ? { warnings: warn } : {}), note: !a.over && (!a.bg || a.bg === 'transparent') ? 'the PNG files are transparent; the image below is shown over a neutral gradient' : undefined, image: encodePNG(pv.width, pv.height, pv.data), next: `art_hud check {name:"${a.name}"} for overlap / overflow / contrast findings; art_hud export {name:"${a.name}"} to ship` };
+    if (rep.unsupported.length) warn.push(`characters the built-in font cannot draw (shown as boxes): ${rep.unsupported.join(' ')} (${COVERAGE.slice(COVERAGE.indexOf('not covered'))}; those need font:"<CSS family>" in a canvas / DOM renderer)`);
+    const caseHint = nd.theme.text.case !== 'mixed' && rep.texts.some((t) => !t.css && /\p{Ll}/u.test(t.text)) && !JSON.stringify(doc.elements || []).includes('"case"');
+    return { name: a.name, dir: dirp, files, sizes: sizes.map((s) => s.join('x')), ...(caseHint ? { hint: 'lower-case letters are drawn as capitals: theme:{text:{case:"mixed"}} draws mixed case' } : {}),...(a.t !== undefined ? { t: times, timeline: { duration_s: tl.duration, tracks: tl.tracks.length } } : {}), transparent: !a.over && (!a.bg || a.bg === 'transparent'), ...(warn.length ? { warnings: warn } : {}), note: !a.over && (!a.bg || a.bg === 'transparent') ? 'the PNG files are transparent; the image below is shown over a neutral gradient' : undefined, image: encodePNG(pv.width, pv.height, pv.data), next: `art_hud check {name:"${a.name}"} for overlap / overflow / contrast findings; art_hud export {name:"${a.name}"} to ship` };
   },
 
   /** art_hud export {name, out?, sizes?, atlas?, runtime?} */
@@ -252,6 +288,7 @@ export const HUD_OPS = {
   hud_guide(a) {
     strict(a, 'guide');
     const doc = a.name ? need(this, a.name) : null;
+    if (a.model !== undefined) return guideModel(this, doc, a); // Z2 (U6): the guide renders the model itself (a promise when the three.js preview draws it)
     return guideHud(this, doc, a);
   },
 };

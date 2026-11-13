@@ -21,7 +21,7 @@ import { applyHolograms } from '@rusticstack/agent-art-three/holo';
 import { createLeaves } from '@rusticstack/agent-art-three/leaves';
 import { createLamps, lampLevel } from '@rusticstack/agent-art-three/lamps';
 import { createGlowLights } from '@rusticstack/agent-art-three/glow';
-import { applyBroadSoftbox } from '@rusticstack/agent-art-three/broadbox';
+import { applyBroadSoftbox, broadCaps } from '@rusticstack/agent-art-three/broadbox';
 import { glareGuard } from './glare.js';
 
 /** Clock of a still frame (s): holograms mid-scroll, petals mid-air (E5). */
@@ -37,6 +37,7 @@ const HOLO_T = 1.3, LEAF_T = 7;
  * @property {number} width
  * @property {number} height
  * @property {'studio' | 'exterior_day' | 'interior'} lighting
+ * @property {boolean} [follow] false = the light rig stays fixed for views from behind it (else it turns with a back / left camera).
  * @property {boolean} ao
  * @property {number} [timeout]
  * @property {{ color: string, near?: number, far?: number, density?: number } | null} [fog] Distance fog of the perspective cameras (units = model units / scale = metres; density per metre).
@@ -125,6 +126,9 @@ async function init() {
   info = { gl: name, kind: soft ? 'software' : 'hardware', webgl: renderer.capabilities.isWebGL2 ? 2 : 1, maxSize: renderer.capabilities.maxTextureSize };
   return info;
 }
+
+/** The rigs' own turn about +Y (packages/three lighting presets): what a view that does not turn the light gets. @type {Record<string, number>} */
+const RIG_ROTATE = { studio: 35 };
 
 /** @param {string} lighting */
 function stage(lighting) {
@@ -242,7 +246,11 @@ async function render(job) {
         if (job.ao) fx.setAO({ strength: 1, radius: 0.12 * diag, distanceFallOff: 1, thickness: 1, samples: 16, pdSamples: 16, pdRings: 2 });
         place(camera, cam, W, H);
         scene.fog = fog && cam.type === 'persp' ? fog : null;   // fog is a depth effect: orthographic views have none
-        rig.apply({ ground: !cam.fixed });   // a placed camera (first-person) has no floor under the model
+        // Z2 (C12): a view from behind the key light (back, left) used to show the unlit side, so back plates could not
+        // be judged. The rig turns with such a camera (the same light as the front view); job.follow false keeps it fixed.
+        const camAz = (Math.atan2(cam.basis[2][0], cam.basis[2][2]) * 180) / Math.PI;
+        const turn = job.follow !== false && !cam.fixed && Math.abs(camAz) > 100 ? camAz : 0;
+        rig.apply({ ground: !cam.fixed, rotate: (RIG_ROTATE[job.lighting] ?? 0) + turn });   // a placed camera (first-person) has no floor under the model
         holo.update(HOLO_T, camera);
         await withPost(/** @type {any} */ (fxCache.get(pkey)), job, scene, camera, null);
         const td = performance.now();
@@ -438,7 +446,7 @@ async function renderEnv(job) {
           if (stageMod && job.lights) { rig = stageMod.createLightRig(job.lights, { bounds: box }); scene.add(rig.group); rig.castFrom(roots); rigInfo = rig.info(); }
           unwater = addWater(roots, env);
           const bs = Number(/** @type {any} */ (env.params).softbox?.broad ?? 0);
-          broad = bs > 0 ? applyBroadSoftbox(roots, { strength: bs }) : null;
+          broad = bs > 0 ? applyBroadSoftbox(roots, { strength: bs, exposure: Number(env.params.exposure) || 1, ...broadCaps(String(env.params.tone)) }) : null;
           vista = job.vista ? createVista(scene, env, { ...job.vista, bounds: box, tier: /** @type {any} */ (job.vista).tier ?? 'medium', time: 0 }) : null;
           if (vista) vistaInfo = vista.info();
           lamps?.setLevel(lampLevel(env.params));

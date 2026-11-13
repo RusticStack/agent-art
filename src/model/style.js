@@ -1,5 +1,6 @@
 // Model style switch (pixel | smooth), asset classes and units. Every later 3D-fidelity package
 // imports its style questions from here (styleOf, isSmooth, classSpec, unit helpers).
+import { scaleFeatures, scaleStack, scaleCuts } from './featurescale.js'; // Y5: body features, housing stacks (no imports of its own)
 //
 // style "pixel" (the default, byte-identical to before): one model px = one texel, 32 px per unit
 // (def.scale), NEAREST textures, palette bakes, low-poly guidance.
@@ -257,9 +258,12 @@ export const LENGTHS = {
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
-  body: { chamfer: 'n', fillet: 'n' }, // Y1 joined body (src/model/joinbody.js)
-  limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections' }, // Y1 (src/model/limb.js)
+  housing: { stack: 'housingstack', chamfer: 'n', fillet: 'n', windows: 'housingcuts', ribs: 'housingcuts', features: 'bodyfeatures' }, // Y5 (src/model/housing.js)
+  web: { w: 'n', h: 'n', chamfer: 'n', from_at: 'v', to_at: 'v' }, // Y5 (src/model/seat.js)
+  body: { chamfer: 'n', fillet: 'n', min_facet: 'n', features: 'bodyfeatures' }, // Y1 joined body (src/model/joinbody.js); Y5 min_facet
+  limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections', tip: 'n', min_facet: 'n', collars: 'limbcollars' }, // Y1 (src/model/limb.js); Y5 tip, min_facet, collars
   cloth: { size: 'v', points: 'vv', facet: 'n', fold: 'n', t: 'n', mark_cell: 'n', mark_lift: 'n', lines: 'clothlines', curl: { h: 'n', w: 'n' }, tone: { from: 'v', to: 'v' }, marks: 'marks' }, // X4 faceted ground sheet (src/model/cloth.js)
+  wrap_decal: { size: 'nv', depth: 'n', reach: 'n', lift: 'n' }, // Z1 (L11): a decal laid on the built parts (src/model/decalwrap.js)
   bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
   bp_loft: { rings: 'vv', fit: 'bpfits', points: 'vv', length: 'n' }, // HS1: lofted cross-sections (rings: [u, x0, y0, ..] all lengths)
   bp_shape: { points: 'vv', holes: 'vvv', depth: 'v', stations: 'vv', fit: 'bpfits' }, // W3d: shaped volume (stations: [x, insets..] all lengths)
@@ -401,13 +405,15 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
+  housing: ['axis', 'angle'], web: ['from', 'to', 'shape', 'up'], // Y5
   body: ['of', 'angle', 'materials', 'wear', 'keep_edges'], // Y1: part ids, degrees, "keep", a flag
-  limb: ['plane', 'closed', 'shape', 'blend', 'angle', 'section_at.t', 'section_at.shape', 'paths.closed', 'paths.shape', 'paths.section_at.t', 'paths.section_at.shape'], // Y1: t = a share of the length
+  limb: ['sides', 'up', 'collars.t', 'collars.path', 'plane', 'closed', 'shape', 'blend', 'angle', 'section_at.t', 'section_at.shape', 'paths.closed', 'paths.shape', 'paths.section_at.t', 'paths.section_at.shape'], // Y1: t = a share of the length
   cloth: ['plane', 'seed', 'flip_text', 'read_from', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
   bp_loft: ['view', 'soft', 'wear'], // HS1: soft = 0 / 1 flags per section point
-  bp_shape: ['view', 'taper', 'wear'], // W3d: taper = depth scale factors; wear = 0..1 + seed
+  bp_shape: ['view', 'taper', 'wear', 'fit_method'], // W3d: taper = depth scale factors; wear = 0..1 + seed
+  wrap_decal: ['px', 'shapes', 'text', 'glow', 'read_from', 'up', 'screen', 'on', 'wrap', 'angle'], // Z1: directions, part ids, an axis name, degrees; shapes / text in 0..1 of the decal
   bp_decal: ['plane', 'px', 'flip', 'shapes', 'text', 'glow', 'atlas', 'read_from', 'up', 'screen'], // FM2: read_from / up = directions, screen = 0..1 graphics; // W3d: atlas = {px, shapes, text, glow} in 0..1 of the atlas // W3c: px = texture pixels; shapes / text in 0..1 of the quad
   figure_piece: ['blueprint', 'piece'], // O1: blueprint = metres by its own units, piece = an id
   sculpt: ['feature_angle', 'triangles', 'blueprint', 'shade', 'crease', 'relax'], // T2: relax = passes; // V3b: blueprint = metres by its own units
@@ -639,7 +645,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' }, lining_wrap: { x0: 'n', step: 'n' } }; // T3 (B5): dir is a direction
+export const COMMON = { seat: { depth: 'n', gap: 'n', lip: 'n' }, paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' }, lining_wrap: { x0: 'n', step: 'n' } }; // T3 (B5): dir is a direction
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -694,6 +700,10 @@ function conv(v, kind, k) {
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
   if (kind === 'marks') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, MARK_FIELDS, k) : x)) : v; // X4 markings (src/model/marks.js)
   if (kind === 'limbpaths') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { pts: 'vv', w: 'n', h: 'n', chamfer: 'n', section_at: 'limbsections' }, k) : conv(x, 'vv', k))) : v; // Y1: a path is [[u,v],..] or {pts, w?, h?, ..}
+  if (kind === 'bodyfeatures') return scaleFeatures(v, k); // Y5 (src/model/featurescale.js)
+  if (kind === 'housingstack') return scaleStack(v, k);
+  if (kind === 'housingcuts') return scaleCuts(v, k);
+  if (kind === 'limbcollars') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { w: 'n', len: 'n', chamfer: 'n' }, k) : x)) : v; // Y5
   if (kind === 'limbsections') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { w: 'n', h: 'n', chamfer: 'n' }, k) : x)) : v; // Y1
   if (kind === 'clothlines') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { from: 'v', to: 'v', h: 'n', w: 'n' }, k) : x)) : v;
   if (kind === 'bpquads') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { size: 'nv', at: 'v', relief: { h: 'nv' } }, k) : x)) : v; // W3d: bp_decal atlas quads
@@ -938,15 +948,15 @@ const POSE_ARGS = { parts: 'offsets', bones: 'offsets', pivot: 'v' };
 const BAKE_ARGS = { bake_ao: 'export.bake_ao', lightmap: 'export.lightmap', thickness: 'export.thickness' };
 export const ACTION_ARGS = {
   _common: { not: ['name', 'out', 'overwrite', 'delete', 'size', 'path', 'preview', 'fps', 'frames', 'duration', 'loop', 'clip', 'clips', 'pose', 'morph', 'only', 'hide', 'columns', 'canvas', 'seed', 'kind', 'part', 'fov', 'damage'] },
-  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n', ground: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'background', 'sky', 'env', 'look', 'fx_time', 'post', 'facet_sky', 'set', 'light', 'match', 'width', 'height', 'aspect', 'frame'] }, // FM1: width / height / aspect = output pixels (size:[w,h] too), frame = part ids // set / light / match (RL1): a presentation set, extra lights and a reference image; their lengths are metres in every style (never converted, like env); // fx_time / post / facet_sky (F1): seconds, a camera look (dof focus in metres in every style, like env), a sky preset; look (V3c): a presentation look name (an env preset); env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0); ground (X3): the match's ground plane height (or true = the model's lowest point): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
+  model_preview: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, ao: 'export.bake_ao', view: 'camera', views: 'cameras', cull: 'cull', shots: 'shots', fog: 'fog', figure: 'vv', floor: 'n', at: 'v', cut: 'n', ground: 'n' }, not: ['bake', 'bump', 'channel', 'lod', 'lods', 'mood', 'pom', 'renderer', 'lighting', 'light_follow', 'background', 'sky', 'env', 'look', 'fx_time', 'post', 'facet_sky', 'set', 'light', 'match', 'width', 'height', 'aspect', 'frame'] }, // FM1: width / height / aspect = output pixels (size:[w,h] too), frame = part ids // set / light / match (RL1): a presentation set, extra lights and a reference image; their lengths are metres in every style (never converted, like env); // fx_time / post / facet_sky (F1): seconds, a camera look (dof focus in metres in every style, like env), a sky preset; look (V3c): a presentation look name (an env preset); env (E6): a preset name or {preset, ...overrides}, its lengths are metres in every style (never converted); damage: a state name; renderer / lighting / background: the three.js preview (P0.3); shots / fog / figure / sky / floor / at / cut: place previews (E0); ground (X3): the match's ground plane height (or true = the model's lowest point): shots {height}, fog {start, end (near, far), density per metre}, figure [[x, z] | [x, y, z]], floor, at [x, z], cut (a height) are lengths, sky is colours
   model_render: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, camera: 'camera', view: 'camera', views: 'cameras', cull: 'cull' }, not: ['angles', 'animation', 'light', 'margin', 'outline', 'quantize', 'sweep', 'zoom'], self: ['hold'] }, // margin: frame px; hold: holdSetup works on unitDef
   model_export: { lengths: { ...POSE_ARGS, ...BAKE_ARGS, probes: 'export.probes', collision: 'export.proxy', occluder: 'export.proxy', cull: 'cull', damage: 'export.damage' }, not: ['atlas', 'budget', 'bump', 'impostor', 'instances', 'lod_mode', 'lod_screen', 'lods', 'max_bones', 'normal_maps', 'packing', 'profile', 'socket_prefix', 'split', 'static', 'stats', 'tangents', 'up', 'uv2', 'uv3', 'vertex_colors', 'walk', 'scale', 'wind'] }, // scale: refused in smooth; wind: a flag (E4 plants)
   model_check: { lengths: { ...POSE_ARGS }, not: ['carries', 'limit', 'visibility', 'page'], self: ['hold'] }, // page: scene check pages
   model_animate: { stored: ['keys', 'plant'], not: ['events'], self: ['hold', 'retarget', 'lock'] }, // retarget.scale: skelAnimate; O2: lock at = metres, read by figurehands.js withLocks (keys stay metres)
-  model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
-  model_figure: { not: ['pieces', 'skeleton', 'skin', 'class'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
+  model_pose: { stored: ['parts', 'bones'], not: ['base', 'views', 'pieces', 'skeleton', 'skin', 'class', 'reply'], self: ['sheet', 'grip', 'ik', 'hands', 'fp'] }, // O2: fp = model_figure's (reached through the shared file); hands {grip: r} = metres (figurehands.js); O1: sheet / grip / ik are metres converted in figureops.js (figurePose); views = names; pieces / skeleton / skin / class are model_figure's (same file)
+  model_figure: { not: ['pieces', 'skeleton', 'skin', 'class', 'reply'], self: ['fp'] }, // O1: everything it reads is in the blueprint (metres by its own units); O2: fp at / eye / grips r = metres (figurefp.js), skin goes to model_skin
   model_boolean: { lengths: { view: 'camera' }, not: ['method', 'op', 'with'] },
-  model_compare: { not: ['refs', 'bg', 'tol', 'blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight', 'all', 'box', 'seed', 'edge', 'backdrop', 'select', 'threshold', 'overlay', 'mask', 'roi', 'pairs', 'hint_tol', 'fov'] }, // FM1: mask = an image path, roi = fractions, pairs = image px + world metres (by definition), hint_tol / fov = degrees; X1: all flag; box / seed / overlay = image px, edge / threshold = gradient / luma levels, backdrop colour, select word; T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
+  model_compare: { not: ['refs', 'bg', 'tol', 'inner', 'level', 'history', 'blueprint', 'image', 'views', 'size', 'path', 'edges', 'edge_angle', 'fit', 'perspective', 'yaw', 'pitch', 'pose', 'tolerance', 'edge_weight', 'all', 'box', 'seed', 'edge', 'backdrop', 'select', 'threshold', 'overlay', 'mask', 'roi', 'pairs', 'hint_tol', 'fov'] }, // FM1: mask = an image path, roi = fractions, pairs = image px + world metres (by definition), hint_tol / fov = degrees; X1: all flag; box / seed / overlay = image px, edge / threshold = gradient / luma levels, backdrop colour, select word; T2: edge_weight = a factor; // O2: pose = a stored pose name // V3b: blueprint / image = metres by their own units, size = px; V3d: edges flag, edge_angle / yaw / pitch = degrees, fit = box|search, perspective flag; P1: tolerance = plan metres (views:["plan"])
   model_build_place: { not: ['force', 'fills', 'prefix', 'lod', 'out', 'intent'] }, // T3: intent = the scene intent; // P1: the plan is metres by its own units
   model_remesh: { lengths: { view: 'camera' }, units: ['voxel', 'max_error', 'weld'], not: ['faces', 'feature_angle', 'holes', 'iterations', 'method', 'resolution', 'sharp', 'simplify', 'symmetry'] },
   model_decimate: { lengths: { view: 'camera' }, units: ['max_error'], not: ['attr_weight', 'feature_angle', 'ratio', 'seams', 'triangles'] },
@@ -961,7 +971,7 @@ export const ACTION_ARGS = {
   model_form: { self: ['form', 'merge', 'patch', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class', 'list', 'hide', 'only', 'trace', 'visible', 'reply'] }, // X10: reply = "full" // X8: trace / visible = a camera name + pixels // X6: list = "parts"; hide / only = part ids (overlay) // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
   model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored', 'reply'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
-  model_refs: { self: ['refs', 'outline', 'build', 'from_refs', 'overlay'], not: ['compare', 'measure', 'turntable', 'remove', 'hide', 'only', 'bg', 'tol', 'holes', 'shift', 'limit'] }, // Y2: refs are metres by definition (align lengths, outlines in blueprint metres)
+  model_refs: { self: ['refs', 'outline', 'build', 'from_refs', 'overlay', 'regions'], not: ['compare', 'measure', 'turntable', 'remove', 'hide', 'only', 'bg', 'tol', 'holes', 'shift', 'limit', 'mask', 'inner', 'level', 'history'] }, // Y6: regions = {id, level, crop (picture px)}; mask = hints in picture px; inner / level / history = flags // Y2: refs are metres by definition (align lengths, outlines in blueprint metres)
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)
   model_skin: { stored: ['skin'] },
   model_unwrap: { self: ['unwrap'] }, // uvops.js unwrapOpts
@@ -1008,6 +1018,7 @@ export const DEF_FIELDS = {
   converted: Object.keys(DEF_LENGTHS), // the one table (morphs / unwrap: converted where applied)
   not: ['name', 'notes', 'project', 'style', 'class', 'texel_density', 'normals', 'crease', 'template', 'fracture', 'rig', 'arms', 'greeble_kind', 'melee', 'created', 'updated', 'baked',
     'livery', 'surface', // colour roles and the surface look (shipkit.js; livery may name a G1 project livery): no lengths
+    'refs_history', // Y6: compare scores per run (numbers, no lengths)
     'refs', // Y2: the reference set (pictures per view; align lengths are metres by definition, never converted)
     'blueprint', // V3b / W3: the design sheet, metres by its own units (read by compare and the build_hull / sculpt parts)
     '_expanded', // expansion report on an expanded definition (kitparts.js: anchors in internal units, read by shipReply)

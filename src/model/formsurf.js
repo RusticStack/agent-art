@@ -14,7 +14,7 @@ import { Mesh } from './mesh.js';
 import { wearAudit } from './wearaudit.js';
 import { tileBasis } from './faces.js';
 import { curTexelScale, UNITS_PER_METRE } from './style.js';
-import { checkGrime } from './grimestyle.js';
+import { checkGrime, applyGrimePreset, grimeAmount } from './grimestyle.js';
 
 const WEAR_KEYS = ['edges', 'cavity', 'streaks', 'grime', 'dust', 'flank', 'scuffs'];
 const ROLE_EXTRA = { dark: '#1e2227', trim: '#8a9099' };
@@ -24,6 +24,7 @@ function normWear(w, where) {
   if (w === undefined || w === null || w === false) return null;
   if (typeof w === 'number') return { amount: w, seed: 1 };
   if (typeof w !== 'object' || Array.isArray(w)) throw new Error(`${where} wear must be 0..1 or {amount?, edges?, cavity?, streaks?, grime?, scuffs?, dust?, flank?, scale?, seed?}`);
+  w = applyGrimePreset(w, `${where} wear.`);   // Y7: grime:{preset}
   const o = { amount: Number(w.amount ?? w.wear ?? 0), seed: Number(w.seed ?? 1) || 1 };
   for (const k of [...WEAR_KEYS, 'scale', 'gradient', 'reach', 'layers']) if (w[k] !== undefined) o[k] = w[k];
   if (o.grime !== undefined) o.grime = checkGrime(o.grime, `${where} wear.`);   // X9: a number or a styled {amount, style, ..}
@@ -96,13 +97,15 @@ export function retile(mesh) {
 /** facet_tone of a face / mass -> the face record field (or null). */
 export const toneOf = (v, where) => { try { return normFacetTone(v); } catch (e) { throw new Error(`${where}: ${e.message}`); } };
 
+/** Y7: any form wear key above 0 (a styled grime is an object: its amount counts; it drew nothing when it was the only key). */
+const wearOn = (w) => WEAR_KEYS.some((k) => (k === 'grime' ? grimeAmount(w[k]) : Number(w[k])) > 0);
 /**
  * Finish the per-material meshes of one mass: subs = Map key -> {mesh, S (resolved)}. -> one mesh.
  * ctx = the build context (tex, matCache, surfCache).
  */
 export function finishSurface(subs, ctx) {
   for (const e of subs.values()) { const w = e.S.fields.wear; if (w && Number(w.amount) > 0) e.mesh = applyWear(e.mesh, w, null); }
-  const formKeys = [...subs.values()].some((e) => e.S.fields.wear && WEAR_KEYS.some((k) => Number(e.S.fields.wear[k]) > 0));
+  const formKeys = [...subs.values()].some((e) => e.S.fields.wear && wearOn(e.S.fields.wear));
   let kinds = null, sizeM = 0;
   if (formKeys) {
     const view = new Mesh();
@@ -118,7 +121,7 @@ export function finishSurface(subs, ctx) {
   for (const e of subs.values()) {
     const f = e.S.fields;
     let m = e.mesh;
-    if (kinds && f.wear && WEAR_KEYS.some((k) => Number(f.wear[k]) > 0)) m = formWear(m, { ...f.wear, light: true, ...(sizeM ? { size_m: sizeM } : {}) }, kinds);
+    if (kinds && f.wear && wearOn(f.wear)) m = formWear(m, { ...f.wear, light: true, ...(sizeM ? { size_m: sizeM } : {}) }, kinds);
     if (f.wear) retile(m);
     const p = partForSpec({ type: 'form', ...f });
     applyMaterial(m, p, ctx);

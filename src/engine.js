@@ -13,6 +13,7 @@ import { RIG_OPS } from './rigops.js';
 import { MODEL_OPS, roleModels } from './modelops.js';
 import { FP_OPS } from './fpops.js';
 import { FP2D_OPS } from './fp2dops.js';
+import { FP3D_OPS } from './fp3dops.js';
 import { LIB_OPS } from './libops.js';
 import { SKIN2D_OPS } from './skin2dops.js';
 import { AUDIO_OPS } from './audio/ops.js';
@@ -1041,7 +1042,7 @@ const OPS = {
     return { commands: COMMAND_NAMES };
   },
 };
-Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS, HUD_OPS);
+Object.assign(OPS, RIG_OPS, MODEL_OPS, AUDIO_OPS, GRAPH_OPS, REVIEW_OPS, LIB_OPS, PLANET_OPS, FP_OPS, FP2D_OPS, FP3D_OPS, CLEANUP_OPS, SKIN2D_OPS, MELEE_OPS, FX_OPS, HUD_OPS);
 export const OP_NAMES = Object.keys(OPS);
 /** Every op function by name (read-only use: tests that walk the op registry). */
 export const OP_FUNCS = OPS;

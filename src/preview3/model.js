@@ -297,7 +297,7 @@ export async function threePreview(engine, def0, a, h) {
   }
   let res;
   try {
-    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(p.job || {}), ...fxJob(a), ...(envs ? stageJob(a) : {}) });
+    res = await (h.service || previewService()).render(p.glbs, { cams: p.cams, shots: p.shots, width: p.W, height: p.H, lighting: o.lighting, ao: o.ao, ...(a.light_follow === false ? { follow: false } : {}), ...(p.job || {}), ...fxJob(a), ...(envs ? stageJob(a) : {}) });
   } catch (e) {
     if (e instanceof PreviewError) return fallback(e.message);
     throw e;

@@ -3,7 +3,9 @@
 import { parseColor, mulAlpha, panelOutline, clipRect, dashes, ellipse, rectPoly, aboutMatrix, mmul, apply, IDENT, isIdent, clamp, isNum, getPath } from './util.js';
 import { layoutLine, measure, wrapText, weightOf, unsupported } from './font.js';
 import { iconShapes } from './icons.js';
-import { normalizeDoc, layoutDoc, interp, numOf, textSize, textOpts, listItems, ROW_STEP } from './layout.js';
+import { normalizeDoc, layoutDoc, interp, numOf, textSize, textOpts, listItems, ROW_STEP, DEFAULT_THEME } from './layout.js';
+import { applyTime } from './anim.js';
+import { tiltProjection, strokeLoops, insets4 } from './fx.js';
 
 const sizeArr = (s, d) => (isNum(s) ? [s, s] : Array.isArray(s) ? s : d);
 const cutArr = (c, S) => (Array.isArray(c) ? c.map((v) => v * S) : (c || 0) * S);
@@ -18,10 +20,12 @@ export function mergeData(base, over) {
 
 /**
  * Build the display list. opts: {width, height (default the reference canvas), data (overrides the document's sample data),
- * cssFonts (draw elements that name a CSS `font` with it; default true), debug (boxes + ids)}.
+ * cssFonts (draw elements that name a CSS `font` with it; default true), debug (boxes + ids), time (seconds: elements with
+ * anim are drawn as they stand at that time; loop: true wraps it over the timeline)}.
  * Returns {dl, layout, nd, W, H, report:{texts, missing, unsupported, unknownIcons, unknownTypes, images}}.
  */
 export function buildHud(doc, opts = {}) {
+  if (opts.time !== undefined && opts.time !== null) doc = applyTime(doc, Number(opts.time) || 0, { loop: !!opts.loop, palette: { ...DEFAULT_THEME.palette, ...((doc.theme && doc.theme.palette) || {}) } });
   const nd = normalizeDoc(doc);
   const W = Math.round(opts.width || nd.canvas[0]), H = Math.round(opts.height || nd.canvas[1]);
   const data = mergeData(nd.data, opts.data);
@@ -38,7 +42,8 @@ const col = (ctx, v, fb) => {
   const c = parseColor(v === undefined || v === null ? fb : v, ctx.pal) || parseColor(fb, ctx.pal) || [255, 0, 255, 1];
   return ctx.alpha === 1 ? c : mulAlpha(c, ctx.alpha);
 };
-const tp = (ctx, pts) => (isIdent(ctx.m) ? pts : pts.map(([x, y]) => apply(ctx.m, x, y)));
+const tp = (ctx, pts) => { const q = isIdent(ctx.m) ? pts : pts.map(([x, y]) => apply(ctx.m, x, y)); return ctx.proj ? q.map(ctx.proj) : q; };
+const flat = (ctx) => isIdent(ctx.m) && !ctx.proj;
 const glowOf = (ctx, e) => { const g = e.glow === false ? 0 : e.glow ?? ctx.theme.glow; return g ? { r: g * 12 * ctx.S, a: Math.min(1, 0.3 + g * 0.5) } : undefined; };
 function fill(ctx, loops, c, o = {}) {
   if (!c[3]) return;
@@ -46,14 +51,22 @@ function fill(ctx, loops, c, o = {}) {
   if (o.rule === 'evenodd') p.rule = 'evenodd';
   if (o.grad) p.grad = o.grad;
   if (o.glow) p.glow = o.glow;
-  if (o.clip && isIdent(ctx.m)) p.clip = o.clip;
+  if (o.clip && flat(ctx)) p.clip = o.clip;
   ctx.dl.push(p);
 }
 function stroke(ctx, paths, c, w, o = {}) {
   if (!c[3] || !paths.length || w <= 0) return;
+  if (ctx.proj) { // under a tilt a stroke is its outline, projected: the line weight follows the perspective
+    const m = ctx.m, loops = paths.flatMap((q) => strokeLoops({ pts: isIdent(m) ? q.pts : q.pts.map(([x, y]) => apply(m, x, y)), closed: !!q.closed }, w, o.join || 'miter', o.cap || 'butt')).map((l) => l.map(ctx.proj));
+    if (!loops.length) return;
+    const f = { t: 'fill', loops, c };
+    if (o.glow) f.glow = o.glow;
+    ctx.dl.push(f);
+    return;
+  }
   const p = { t: 'stroke', paths: paths.map((q) => ({ pts: tp(ctx, q.pts), closed: !!q.closed })), w, c, join: o.join || 'miter', cap: o.cap || 'butt' };
   if (o.glow) p.glow = o.glow;
-  if (o.clip && isIdent(ctx.m)) p.clip = o.clip;
+  if (o.clip && flat(ctx)) p.clip = o.clip;
   ctx.dl.push(p);
 }
 const line = (pts, closed = false) => ({ pts, closed });
@@ -88,7 +101,7 @@ function drawText(ctx, e, str, box, o = {}) {
   const gl = o.glow === false ? undefined : glowOf(ctx, e);
   if (strokes.length) stroke(ctx, strokes, color, sz * weightOf(e.weight ?? theme.text.weight), { glow: gl, clip });
   if (dots.length) fill(ctx, dots, color, { glow: gl, clip });
-  for (const c of unsupported(str)) if (!css && !ctx.report.unsupported.includes(c)) ctx.report.unsupported.push(c);
+  for (const c of unsupported(str, !!to.mixed)) if (!css && !ctx.report.unsupported.includes(c)) ctx.report.unsupported.push(c);
   ctx.report.texts.push({ id: e.id, text: String(str), size: sz / S, ref: orig / S, weight: e.weight ?? theme.text.weight, w: lw, h: blockH, boxW: box.w, boxH: box.h, lines: lines.length, wrapped: !!wrap, shrunk: sz < orig - 0.01, decor: !!o.decor, x: box.x, y: y0, color, css: !!css });
   return { w: lw, h: blockH, lines: lines.length };
 }
@@ -111,13 +124,18 @@ function drawIcon(ctx, e, name, box, o = {}) {
 // ---- elements ----
 function drawNode(ctx, n) {
   const { e } = n;
-  const prev = { m: ctx.m, alpha: ctx.alpha };
+  const prev = { m: ctx.m, alpha: ctx.alpha, proj: ctx.proj };
   if (isNum(e.rotate) || isNum(e.skew)) ctx.m = mmul(ctx.m, aboutMatrix(n.x + n.w / 2, n.y + n.h / 2, e.rotate || 0, e.skew || 0));
+  if (e.scale !== undefined) { const sc = sizeArr(e.scale, [1, 1]), cx = n.x + n.w / 2, cy = n.y + n.h / 2; if (isNum(sc[0]) && isNum(sc[1]) && (sc[0] !== 1 || sc[1] !== 1)) ctx.m = mmul(ctx.m, [sc[0], 0, 0, sc[1], cx * (1 - sc[0]), cy * (1 - sc[1])]); }
+  if (e.tilt) { // Z2 (U4): perspective tilt of this element and its children about its centre
+    const pj = tiltProjection(e.tilt, n.x + n.w / 2, n.y + n.h / 2, ctx.H), outer = ctx.proj;
+    if (pj) ctx.proj = outer ? (p) => outer(pj(p)) : pj;
+  }
   if (isNum(e.opacity)) ctx.alpha *= clamp(e.opacity, 0, 1);
   const fn = DRAW[e.type];
   if (!fn) { if (!ctx.report.unknownTypes.includes(String(e.type))) ctx.report.unknownTypes.push(String(e.type)); } else fn(ctx, n);
   for (const k of n.kids) drawNode(ctx, k);
-  ctx.m = prev.m; ctx.alpha = prev.alpha;
+  ctx.m = prev.m; ctx.alpha = prev.alpha; ctx.proj = prev.proj;
 }
 
 function panelFillColor(ctx, e) {
@@ -139,8 +157,15 @@ const DRAW = {
   group() {},
   panel(ctx, n) {
     const { e } = n, S = ctx.S, lw = (e.line ?? ctx.theme.line) * S;
-    const outline = boxOutline(ctx, e, n, e.border === false ? 0 : lw);
-    const fc = panelFillColor(ctx, e);
+    const outline = boxOutline(ctx, e, n, e.border === false || (e.slice && e.border === undefined) ? 0 : lw);
+    if (isNum(e.blur) && e.blur > 0) ctx.dl.push({ t: 'backdrop', loops: [tp(ctx, outline)], r: e.blur * S }); // Z2 (U4): blur what is behind the panel
+    const sl = e.slice && typeof e.slice === 'object' ? e.slice : null;
+    if (sl && sl.image) { // Z2 (U4): nine-slice image panel (corners kept, edges and middle stretched or tiled)
+      const q = flat(ctx) ? null : tp(ctx, rectPoly(n.x, n.y, n.w, n.h));
+      ctx.dl.push({ t: 'slice', src: String(sl.image), x: n.x, y: n.y, w: n.w, h: n.h, insets: insets4(sl.insets ?? 0), k: (isNum(sl.scale) && sl.scale > 0 ? sl.scale : 1) * S, tile: sl.mode === 'tile', center: sl.center !== false, a: ctx.alpha * (isNum(e.alpha) ? clamp(e.alpha, 0, 1) : 1), ...(q ? { quad: q } : {}) });
+      ctx.report.images.push(String(sl.image));
+    }
+    const fc = sl && e.fill === undefined ? null : panelFillColor(ctx, e);
     if (fc) {
       const grad = Array.isArray(e.grad) ? { x0: n.x, y0: n.y, x1: n.x, y1: n.y + n.h, c0: col(ctx, e.grad[0]), c1: col(ctx, e.grad[1]) } : undefined;
       fill(ctx, [outline], fc, { grad });
@@ -150,7 +175,7 @@ const DRAW = {
       const r = a === 'l' ? rectPoly(x, y + lw, bw, n.h - 2 * lw) : a === 'r' ? rectPoly(x + n.w - bw, y + lw, bw, n.h - 2 * lw) : a === 't' ? rectPoly(x + lw, y, n.w - 2 * lw, bw) : rectPoly(x + lw, y + n.h - bw, n.w - 2 * lw, bw);
       fill(ctx, [r], col(ctx, e.accentColor, '$accent'), { glow: glowOf(ctx, e) });
     }
-    if (e.border !== false) stroke(ctx, [line(outline, true)], col(ctx, e.border === true ? undefined : e.border, '$line'), lw, { glow: glowOf(ctx, e) });
+    if (e.border !== false && !(sl && e.border === undefined)) stroke(ctx, [line(outline, true)], col(ctx, e.border === true ? undefined : e.border, '$line'), lw, { glow: glowOf(ctx, e) });
   },
   frame(ctx, n) {
     const { e } = n, S = ctx.S, lw = (e.line ?? ctx.theme.line) * S, len = (e.len ?? 26) * S, ins = lw / 2;
@@ -296,7 +321,7 @@ const DRAW = {
     const fc = panelFillColor(ctx, e); if (fc) fill(ctx, [outline], fc);
     const pad = (e.pad ?? 8) * S, tagH = (e.tagH ?? 30) * S;
     const ix = n.x + pad, iy = n.y + pad, iw = n.w - 2 * pad, ih = n.h - 2 * pad - tagH;
-    if (e.image) { ctx.dl.push({ t: 'image', src: String(e.image), x: ix, y: iy, w: iw, h: ih, ...(isIdent(ctx.m) ? {} : {}) }); ctx.report.images.push(String(e.image)); }
+    if (e.image) { ctx.dl.push({ t: 'image', src: String(e.image), x: ix, y: iy, w: iw, h: ih, ...(flat(ctx) ? {} : { quad: tp(ctx, rectPoly(ix, iy, iw, ih)) }) }); ctx.report.images.push(String(e.image)); }
     else { // placeholder: dim bust silhouette + diagonal hatch (an image slot the game fills)
       const cx = ix + iw / 2, hr = Math.min(iw, ih) * 0.2;
       const bust = [[ix + iw * 0.12, iy + ih], [ix + iw * 0.2, iy + ih * 0.72], [cx - hr * 0.5, iy + ih * 0.62], [cx + hr * 0.5, iy + ih * 0.62], [ix + iw * 0.8, iy + ih * 0.72], [ix + iw * 0.88, iy + ih]];
