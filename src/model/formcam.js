@@ -83,15 +83,42 @@ export function fitPairs(pairs, W, H, guess = null, opts = {}) {
   if (n >= 6) init = dlt(pairs, W, H, Xc);
   if (!init && guess) { const c = camOf({ ...guess, size: [W, H] }); init = { pos: c.pos, xc: c.xc, yc: c.yc, zc: c.zc, f: c.f, cx: c.cx, cy: c.cy }; }
   if (!init) throw new Error(n >= 6 ? 'camera fit: the marked points are degenerate (all on one line or plane seen edge-on); mark points spread over the object in depth' : 'camera fit with 4-5 pairs needs a starting camera (pos, look, fov) or 6+ pairs');
-  const free = { pp: n >= 6 && !opts.fix_offset, f: !(opts.fov !== undefined || (n < 6 && guess && guess.fov !== undefined)) };
+  const fFree = !(opts.fov !== undefined || (n < 6 && guess && guess.fov !== undefined));
   if (opts.fov !== undefined) init.f = H / 2 / Math.tan((Number(opts.fov) / 2) * D2R);
-  const r = refine(pairs, init, free);
-  const errs = pairs.map((p) => { const q = projectB(r, p.world); return q ? Math.hypot(q[0] - p.image[0], q[1] - p.image[1]) : Infinity; });
-  const rms = Math.sqrt(errs.reduce((s, e) => s + e * e, 0) / n), diag = Math.hypot(W, H);
+  const diag = Math.hypot(W, H), gy = opts.ground !== undefined ? Number(opts.ground) : null;
+  const errsOf = (r) => pairs.map((p) => { const q = projectB(r, p.world); return q ? Math.hypot(q[0] - p.image[0], q[1] - p.image[1]) : Infinity; });
+  const rmsOf = (e) => Math.sqrt(e.reduce((s, x) => s + x * x, 0) / n);
+  // X2: candidates: the linear solve and the starting camera (a prior, also with 6+ pairs), each with the principal
+  // point centred and (6+ pairs, unless fix_offset) free. A free offset is kept only when it clearly fits better (a
+  // cropped or shifted image) or cropped:true says so; an upside-down or under-the-ground camera is never chosen.
+  const starts = [{ ...init }];
+  if (guess && n >= 6) { const c = camOf({ ...guess, size: [W, H] }); starts.push({ pos: c.pos, xc: c.xc, yc: c.yc, zc: c.zc, f: opts.fov !== undefined ? init.f : c.f, cx: c.cx, cy: c.cy }); }
+  const modes = n < 6 ? ['keep'] : opts.fix_offset ? ['centred'] : opts.cropped ? ['free'] : ['centred', 'free'];
+  const cand = [];
+  for (const s0 of starts) for (const mode of modes) {
+    const s = mode === 'centred' ? { ...s0, cx: W / 2, cy: H / 2 } : s0;
+    const r = refine(pairs, s, { pp: mode === 'free', f: fFree }), e = errsOf(r);
+    const upright = dot(r.yc, [0, 1, 0]) > 0, above = gy === null || r.pos[1] > gy;
+    cand.push({ r, e, rms: rmsOf(e), mode, ok: upright && above, upright, above, prior: s0 !== starts[0] });
+  }
+  const better = (a, b) => (a.ok !== b.ok ? a.ok : a.rms < b.rms);
+  const bestOf = (L) => L.reduce((a, c) => (!a || better(c, a) ? c : a), null);
+  let pick = bestOf(cand.filter((c) => c.mode !== 'free')) ?? bestOf(cand);
+  const fr = bestOf(cand.filter((c) => c.mode === 'free'));
+  if (fr && (opts.cropped || (pick && fr.ok && (!pick.ok || (fr.rms < pick.rms * 0.6 && (pick.rms - fr.rms > diag * 0.002 || fr.rms < diag * 0.0002) && Math.abs(fr.r.cx - W / 2) < W * 0.5 && Math.abs(fr.r.cy - H / 2) < H * 0.5))))) pick = fr;
+  const { r, e: errs, rms } = pick;
+  const order = errs.map((x, i) => [i, x]).sort((a, b) => b[1] - a[1]), worst = order.slice(0, 3).map(([i, x]) => `pair ${i} (${r3(x)} px)`).join(', ');
+  // X2: a fit that does not explain the marks is refused, not stored with a note
+  if (opts.strict && (!pick.ok || !(rms <= diag * 0.03))) {
+    const why = !pick.upright ? 'the solved camera is upside down' : !pick.above ? `the solved camera is under the ground plane y ${gy}` : `the pairs disagree (rms ${r3(rms)} px)`;
+    throw new Error(`camera fit refused: ${why}. Worst pairs: ${worst}; check their image and world points or drop them (residuals px: ${errs.map((x) => r3(x)).join(', ')})`);
+  }
   const dist = Math.max(1e-3, -dot(sub(Xc, r.pos), r.zc));
-  const dof = 2 * n - (6 + (free.f ? 1 : 0) + (free.pp ? 2 : 0));
+  const dof = 2 * n - (6 + (fFree ? 1 : 0) + (pick.mode === 'free' ? 2 : 0));
   const confidence = !Number.isFinite(rms) ? 'none' : rms > diag * 0.02 ? 'low' : dof < 2 ? 'low (few spare pairs: add 2+ more marks)' : rms > diag * 0.006 ? 'medium' : 'high';
-  return { camera: camFrom(r.pos, r.xc, r.yc, r.zc, r.f, r.cx, r.cy, W, H, dist), rms_px: r3(rms), errors_px: errs.map(r3), confidence, ...(rms > diag * 0.02 ? { note: `pairs disagree (rms ${r3(rms)} px): the worst is pair ${errs.indexOf(Math.max(...errs))}; check its image point and world point` } : {}) };
+  const lookDown = r3(Math.asin(Math.max(-1, Math.min(1, r.zc[1]))) / D2R);
+  const offsetMode = pick.mode === 'free' ? (opts.cropped ? 'free (cropped:true)' : 'free (fits clearly better: the image looks cropped or shifted)') : pick.mode === 'centred' ? 'centred (cropped:true frees it)' : 'kept from the starting camera';
+  return { camera: camFrom(r.pos, r.xc, r.yc, r.zc, r.f, r.cx, r.cy, W, H, dist), rms_px: r3(rms), errors_px: errs.map(r3), worst_pairs: worst, confidence, offset_mode: offsetMode, look_down_deg: lookDown, ...(pick.prior ? { from: 'the starting camera (it fit better than the linear solve)' } : {}), ...(rms > diag * 0.02 ? { note: `pairs disagree (rms ${r3(rms)} px): the worst is pair ${order[0][0]}; check its image point and world point` } : {}) };
 }
 function projectB(b, X) { const q = sub(X, b.pos), d = -dot(q, b.zc); if (d < 1e-6) return null; return [b.cx + (b.f * dot(q, b.xc)) / d, b.cy - (b.f * dot(q, b.yc)) / d]; }
 function dlt(pairs, W, H, Xc) {

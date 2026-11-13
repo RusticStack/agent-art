@@ -578,7 +578,8 @@ function materialRef(a, bp, mat) {
 export function buildForm(form, opts = {}) {
   const { P, twin, mirror } = formPoints(form, opts.extraPoints);
   const list = Array.isArray(form.masses) ? form.masses : form.faces || form.loft || form.fan || form.strip || form.grid ? [{ id: 'form', ...pick(form, ['faces', 'ridges', 'loft', 'fan', 'strip', 'grid', 'ops', 'detail', 'shade', 'crease', 'material', 'thickness', 'wire']) }] : [];
-  if (!list.length) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
+  // X2: a form with only points, cameras and picks (a camera fit, plane picks) is fine where the caller allows it
+  if (!list.length && !opts.allowEmpty) throw new Error('form needs masses:[{id, faces:[[ids], ..]}] (or faces at the top level for one mass)');
   const ids = new Set();
   const masses = list.map((M, i) => {
     const m = massPolys(M, P, i);
@@ -732,7 +733,7 @@ export function formPart(a, ctx) {
   if (!form) throw new Error('form part needs form:{points, masses} or a model blueprint with a form (art_model form {name, form:{..}} stores it)');
   const only = a.mass === undefined ? null : new Set(Array.isArray(a.mass) ? a.mass : [a.mass]);
   // points solved from picks (the form action stores them in form.solved) and the stored direct edits replay here
-  const built = buildForm(form, { extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `form.edits[${j}]`)) : null });
+  const built = buildForm(form, { allowEmpty: a.mass === undefined, extraPoints: form.solved ? new Map(Object.entries(form.solved)) : null, edits: Array.isArray(form.edits) && form.edits.length ? (F) => form.edits.forEach((e, j) => applyEdit(F, e, `form.edits[${j}]`)) : null });
   return formMesh(built, a, ctx, only);
 }
 /** Mesh of a built form (booleans and wires applied); notes carry the short report. */

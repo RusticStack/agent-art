@@ -449,8 +449,8 @@ function stagedCutters(p, view, id, mats) {
   const faces = [p.depth[1]];
   if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
   const out = [], S = stageLoops(base, p.staged);
-  for (const f of faces) {
-    const s = f >= 0 ? 1 : -1;
+  for (const [fi, f] of faces.entries()) {
+    const s = fi === 0 && !p.mirror ? 1 : f >= 0 ? 1 : -1; // X2: the depth[1] face looks toward +depth whatever its sign
     S.forEach(({ loop, depth }, k) => {
       const through = depth >= t - 1e-9, dd = through ? t + 0.004 : depth;
       out.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: loop.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_stage${k}`, ...cutTone(p, mats) });
@@ -648,10 +648,12 @@ export function lineParts(N, view, o = {}) {
   if (contrast !== null && !(contrast >= 0 && contrast <= 1)) throw new Error(`linework contrast must be 0..1 (0.15 = faint seams on light paint), got ${JSON.stringify(o.contrast)}`);
   const seamOf = (host) => { const f = materialFields(host.material, mats), k = 1 - 0.6 * contrast, c = f.color.match(/^#([0-9a-f]{6})$/i) ? f.color : '#9aa0a8'; return { ...f, color: `#${[1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('')}` }; };
   const emit = (id, loop, material, host, useSink, holes) => {
-    const faces = [host.depth[1]];
-    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(host.depth[0]);
-    for (const f of faces) {
-      const s = f >= 0 ? 1 : -1;
+    // X2: the depth[1] face looks toward +depth whatever its sign; a host wholly below 0 (a mat, a plate on the far
+    // side) also takes the line on its depth[0] face, so it shows from either side
+    const faces = [host.depth[1]], low = host.depth[1] < 0 && !host.mirror;
+    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror || low) faces.push(host.depth[0]);
+    for (const [fi, f] of faces.entries()) {
+      const s = fi === 0 && !host.mirror ? 1 : f >= 0 ? 1 : -1;
       if (useSink) {
         parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
         if (contrast !== null) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f - s * (sink - th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...seamOf(host), ...(host.group ? { parent: host.group } : {}) });
@@ -685,8 +687,12 @@ export function lineParts(N, view, o = {}) {
     let faces;
     if (!(host.revolve || host.profile || host.taper)) {
       const top = host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);
-      faces = [{ f: top }];
+      // X2: the top face looks toward +depth whatever its sign (it used to take the sign of its depth, so a decal on a
+      // host wholly below 0, a mat under the object, was built inside it); such a host also takes the decal on its
+      // depth[0] face, so it shows from either side
+      faces = [{ f: top, ...(host.mirror ? {} : { s: 1 }) }];
       if (both) faces.push({ f: -top + (host.mirror ? 0 : host.depth[0] + host.depth[1]) });
+      else if (top < 0) faces.push({ f: host.depth[0], s: -1 });
     } else { // W3d: a round or shaped host: the decal is a grid projected onto its face along the view axis
       faces = [];
       for (const sg of both ? [1, -1] : [Math.sign(host.depth[0] + host.depth[1]) || 1]) {

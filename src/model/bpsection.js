@@ -192,7 +192,22 @@ export function sectionRings(p, edge = 0) {
       rings = [endRing(first), { u: f2.u, loop: cham(f2.loop) }, ...rings.slice(1, -1), { u: l2.u, loop: cham(l2.loop) }, endRing(last)];
     }
   }
-  return { rings, soft, trim: needsTrim(P, p.holes ?? []) || st.some((s) => !s.fit) };
+  const trim = needsTrim(P, p.holes ?? []) || st.some((s) => !s.fit);
+  // X2: a fitted ring at a pointed tip of the outline is a flat line; lofted to it, then trimmed, the tip left an open
+  // sliver. On a trimmed loft the ring keeps a small height (the trim cuts the outline back exactly).
+  if (trim) {
+    const hOf = (L) => { const ys = L.map((q) => q[1]); return Math.max(...ys) - Math.min(...ys); }, hMax = Math.max(...rings.map((r) => hOf(r.loop)));
+    const hMin = Math.max(1e-4, 0.03 * hMax);
+    rings = rings.map((r) => {
+      const h = hOf(r.loop);
+      if (h >= hMin) return r;
+      const m = r.loop.reduce((s, q) => s + q[1], 0) / r.loop.length, ref = rings.reduce((a, c) => (hOf(c.loop) >= hMin && (!a || Math.abs(c.u - r.u) < Math.abs(a.u - r.u)) ? c : a), null);
+      if (!ref) return r;
+      const rm = ref.loop.reduce((s, q) => s + q[1], 0) / ref.loop.length, k = hMin / hOf(ref.loop);
+      return { u: r.u, loop: r.loop.map((q, i) => [q[0], m + (ref.loop[i][1] - rm) * k]) };
+    });
+  }
+  return { rings, soft, trim };
 }
 /** Rings -> the bp_loft encoding [[u, x0, y0, x1, y1, ..], ..]. */
 export const ringRows = (rings) => rings.map((r) => [r.u, ...r.loop.flat()]);
