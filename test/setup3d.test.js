@@ -75,3 +75,11 @@ test('load3d: the normal import first, then the set-up folder, else an error nam
   assert.equal((await load3d('aa-fake-lib', { home })).where, 'setup');
   await assert.rejects(load3d('aa-missing-lib', { home }), /3D library aa-missing-lib is not installed\. Run `agent-art setup 3d`/);
 });
+
+test('THIRD-PARTY.md: one row per manifest library with its version; the OpenCascade notice', () => {
+  const md = fs.readFileSync(path.join(ROOT, 'THIRD-PARTY.md'), 'utf8');
+  for (const l of MANIFEST.libraries) assert.match(md, new RegExp(`^\\| ${l.name.replace(/[/.]/g, '\\$&')} \\| ${l.version.replace(/\./g, '\\.')} \\| `, 'm'), l.name);
+  assert.match(md, /LGPL-2\.1-only/);
+  assert.match(md, /unmodified, separate npm package/);
+  assert.ok(pkg.files.includes('THIRD-PARTY.md'), 'shipped with the package');
+});

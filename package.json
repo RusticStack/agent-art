@@ -12,7 +12,8 @@
     "!src/meshfixtures.js",
     "dist/ui/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY.md"
   ],
   "scripts": {
     "start": "node bin/agent-art.js serve --open",
