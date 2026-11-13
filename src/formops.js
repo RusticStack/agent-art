@@ -9,6 +9,7 @@ import path from 'node:path';
 import { modelDefs } from './modelstore.js';
 import { buildForm, massPolys, formMesh, r4, newell, massIdOf } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
+import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
@@ -599,11 +600,16 @@ export function formOpsFor(api) {
       // edits: resolve picks against the current build, check by building, then store
       form.edits = form.edits || [];
       if (a.undo !== undefined) { const n = Math.max(1, Math.round(Number(a.undo) || 1)); form.edits.splice(Math.max(0, form.edits.length - n), n); }
-      const newEdits = a.edit === undefined ? [] : Array.isArray(a.edit) ? a.edit : [a.edit];
+      const newEdits = a.edit === undefined ? [] : Array.isArray(a.edit) ? a.edit : [a.edit], drawnIds = [];
       for (const [i, e0] of newEdits.entries()) {
         if (!e0 || typeof e0 !== 'object' || !EDIT_OPS.includes(e0.op)) throw new Error(`edit[${i}].op must be one of ${EDIT_OPS.join(', ')}`);
         const cur = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
-        form.edits.push(resolvePick(e0, cur, cams, `edit[${i}]`));
+        // X4: a ridge drawn in a view / through a camera, and a point dragged in a view, resolve to stored 3D edits
+        const wi = `edit[${i}]`, drawn = e0.op === 'add_ridge' && (e0.view !== undefined || e0.cam !== undefined), drag = e0.op === 'move' && Array.isArray(e0.pick);
+        const ed = drawn ? resolveDrawnRidge({ ...e0, prefix: e0.prefix ?? `dr${form.edits.filter((x) => x.op === 'cut_chain').length + 1}` }, cur, cams, wi) : drag ? resolveDrag(e0, cur, cams, wi) : resolvePick(e0, cur, cams, wi);
+        if (drawn) drawnIds.push({ ridge: ed.id ?? null, mass: ed.mass, points: ed.chain.map((c) => c.id) });
+        if (drag) drawnIds.push({ moved: ed.pt, to: ed.to });
+        form.edits.push(ed);
       }
       const t0 = performance.now();
       const built = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
@@ -619,7 +625,7 @@ export function formOpsFor(api) {
       const parts = [...(def?.parts || []), ...(hasPart || !built.masses.length ? [] : [{ type: 'form', id: 'form' }])];
       const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
       const reply = {
-        model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles,
+        model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles, ...(drawnIds.length ? { drawn: drawnIds } : {}),
         ...(converted ? { to_form: converted } : {}),
         ...(changed ? { changed } : {}),
         ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),

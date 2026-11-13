@@ -263,13 +263,15 @@ const dirOf = (d, where) => {
 export function rodStack(p, where) {
   if (p.rod !== undefined) {
     const r = p.rod;
-    const pt = (q) => Array.isArray(q) && q.length === 2 && q.every(fin);
-    if (!r || typeof r !== 'object' || !pt(r.from) || !pt(r.to) || !fin(r.r) || !(r.r > 0)) throw new Error(`${where}: ${ROD_HELP}`);
+    const pt = (q) => Array.isArray(q) && (q.length === 2 || q.length === 3) && q.every(fin);
+    if (!r || typeof r !== 'object' || !pt(r.from) || !pt(r.to) || !fin(r.r) || !(r.r > 0)) throw new Error(`${where}: ${ROD_HELP} | ${CABLE_HELP}`);
     if (Math.hypot(r.to[0] - r.from[0], r.to[1] - r.from[1]) < 1e-9) throw new Error(`${where}: rod from and to are the same point`);
     const col = r.collars ?? [];
     if (!Array.isArray(col) || col.some((c) => !c || !fin(c.at) || c.at < 0 || c.at > 1 || !fin(c.r) || !(c.r > 0) || !fin(c.len) || !(c.len > 0))) throw new Error(`${where}: rod collars must be [{at:0..1 (along the rod), r, len (metres)}]`);
     const segs = [{ a: r.from, b: r.to, r: r.r, kind: 'round', sides: r.sides, caps: r.caps !== false }];
     const d = [r.to[0] - r.from[0], r.to[1] - r.from[1]], l = Math.hypot(...d);
+    const cable = normCable(r, where);
+    if (cable) return { a: r.from, b: r.to, R: Math.max(r.r * (cable.wires > 1 ? cable.wires * 1.3 : 1), ...cable.clips.map((c) => c.r), cable.plugs ? cable.plugs.r : 0), segs: segs.slice(0, 1), cable };
     for (const c of col) { const m = [r.from[0] + d[0] * c.at, r.from[1] + d[1] * c.at], h = c.len / 2 / l; segs.push({ a: [m[0] - d[0] * h, m[1] - d[1] * h], b: [m[0] + d[0] * h, m[1] + d[1] * h], r: c.r, kind: c.kind ?? 'round', sides: c.sides, caps: true }); }
     return { a: r.from, b: r.to, R: Math.max(r.r, ...col.map((c) => c.r)), segs };
   }
@@ -287,6 +289,70 @@ export function rodStack(p, where) {
     return seg;
   });
   return { a: s.from, b: at, R: Math.max(...s.items.map((it) => Math.max(it.r, it.r2 ?? 0))), segs };
+}
+// X4: a cable rod: sag (the dip at the middle, metres) or slack (extra length over the straight run, 0.05 = 5%) hangs it
+// as a catenary under gravity; via:[[u,v],..] = control points it passes through; clips / plugs; wires:n side by side.
+// from / to / via may carry a third number: the depth there (a cable that runs between parts at different depths).
+export const CABLE_HELP = 'rod:{from, to, r, sag?:m | slack?:0.05, via?:[[u,v(,d)],..], sides?:6, clips?:[{at:0..1, len?, r?}], plugs?:true|{len, r}, wires?:2, gap?} (from / to / via may name blueprint anchors)';
+function normCable(r, where) {
+  const keys = ['sag', 'slack', 'via', 'clips', 'plugs', 'wires', 'gap'];
+  const deep = [r.from, r.to].some((q) => q.length > 2);
+  if (!keys.some((k) => r[k] !== undefined) && !deep) return null;
+  if (r.collars !== undefined) throw new Error(`${where}: a cable rod (sag, slack, via, clips, plugs, wires) takes clips, not collars`);
+  if (r.sag !== undefined && r.slack !== undefined) throw new Error(`${where}: give sag (the dip, metres) or slack (extra length share), not both`);
+  if (r.sag !== undefined && !(fin(r.sag) && r.sag >= 0)) throw new Error(`${where}: rod sag must be >= 0 metres (the dip at the middle)`);
+  if (r.slack !== undefined && !(fin(r.slack) && r.slack >= 0 && r.slack <= 2)) throw new Error(`${where}: rod slack must be 0..2 (extra length over the straight run: 0.05 = 5% longer)`);
+  const pt = (q) => Array.isArray(q) && (q.length === 2 || q.length === 3) && q.every(fin);
+  const via = r.via ?? [];
+  if (!Array.isArray(via) || !via.every(pt)) throw new Error(`${where}: rod via must be [[u,v],..] (points the cable passes through; a third number = depth)`);
+  const clips = (r.clips ?? []).map((c, i) => {
+    if (!c || !fin(c.at) || c.at < 0 || c.at > 1) throw new Error(`${where}: rod clips[${i}] must be {at:0..1 (along the cable), len?, r?} (metres)`);
+    return { at: c.at, len: fin(c.len) && c.len > 0 ? c.len : r.r * 3, r: fin(c.r) && c.r > 0 ? c.r : r.r * 1.6 };
+  });
+  const P = r.plugs === undefined || r.plugs === false ? null : r.plugs === true ? {} : r.plugs;
+  if (P !== null && (typeof P !== 'object' || (P.len !== undefined && !(fin(P.len) && P.len > 0)) || (P.r !== undefined && !(fin(P.r) && P.r > 0)))) throw new Error(`${where}: rod plugs must be true or {len, r} (metres: the end plugs)`);
+  const wires = r.wires ?? 1;
+  if (!Number.isInteger(wires) || wires < 1 || wires > 6) throw new Error(`${where}: rod wires must be 1..6 (cables side by side)`);
+  if (r.gap !== undefined && !(fin(r.gap) && r.gap >= 0)) throw new Error(`${where}: rod gap must be >= 0 metres (between wires)`);
+  return { sag: r.sag ?? null, slack: r.slack ?? null, via, clips, plugs: P ? { len: P.len ?? r.r * 6, r: P.r ?? r.r * 1.8 } : null, wires, gap: r.gap ?? r.r * 0.6, sides: r.sides ?? 6 };
+}
+/** The dip of a catenary of chord D and length L (bisection on its parameter). */
+function catenaryDip(D, L) {
+  if (!(L > D * (1 + 1e-9))) return 0;
+  let lo = 1e-6 * D, hi = 1e6 * D;
+  for (let i = 0; i < 200; i++) { const a = Math.sqrt(lo * hi), len = 2 * a * Math.sinh(D / (2 * a)); if (len > L) lo = a; else hi = a; }
+  const a = Math.sqrt(lo * hi);
+  return a * (Math.cosh(D / (2 * a)) - 1);
+}
+/**
+ * The centre line of a cable in 3D (model metres): through its control points, hung by its dip along -y as a catenary
+ * between each pair of points. A, B and via are 3D points. -> points (about n per span).
+ */
+export function cableLine(A, B, via, cab, n = 16) {
+  const pts = [A, ...via, B], out = [A];
+  for (let s = 0; s + 1 < pts.length; s++) {
+    const a = pts[s], b = pts[s + 1], D = Math.hypot(b[0] - a[0], b[2] - a[2], b[1] - a[1]);
+    const dip = cab.sag !== null ? cab.sag : cab.slack !== null ? catenaryDip(D, D * (1 + cab.slack)) : 0;
+    // the catenary y = a (cosh((x - D/2) / a) - cosh(D / 2a)) through both supports with that dip (a by bisection); a slope adds linearly
+    let ca = D;
+    if (dip > 0) { let lo = 1e-6 * D, hi = 1e6 * D; for (let i = 0; i < 200; i++) { const m = Math.sqrt(lo * hi); if (m * (Math.cosh(D / (2 * m)) - 1) > dip) lo = m; else hi = m; } ca = Math.sqrt(lo * hi); }
+    const c0 = Math.cosh(D / (2 * ca));
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, y = dip > 0 ? ca * (Math.cosh((t * D - D / 2) / ca) - c0) : 0;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + y, a[2] + (b[2] - a[2]) * t]);
+    }
+  }
+  return out;
+}
+/** A point and tangent at share t (0..1) of a polyline's length. */
+export function alongLine(P, t) {
+  const cum = [0];
+  for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
+  const s = t * cum[cum.length - 1];
+  let i = 0;
+  while (i + 2 < P.length && cum[i + 1] < s) i++;
+  const l = cum[i + 1] - cum[i] || 1, f = Math.max(0, Math.min(1, (s - cum[i]) / l)), d = [0, 1, 2].map((k) => (P[i + 1][k] - P[i][k]) / l);
+  return { p: [0, 1, 2].map((k) => P[i][k] + (P[i + 1][k] - P[i][k]) * f), d };
 }
 /** The sheet outline of a rod / stack: the run drawn as a strip R wide either side. */
 export function rodOutline(rs) {

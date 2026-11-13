@@ -66,10 +66,20 @@ export function buildModel(def0, ctx) {
   // RL1: facet_tone = per-facet value variation in vertex colour (the hand-shaded facet look), on the finished mesh
   const tone = !ctx.nested ? normFacetTone(def0.facet_tone) : null;
   if (!ctx.nested && def0.presentation) checkPresentation(def0.presentation);   // RL1: look / set / light for the preview and the glb extras
+  if (!ctx.nested) vertexTone(out.mesh); // X4: cloth tone gradients (f.vtone) into the vertex colour
   if (tone) out.facetTone = applyFacetTone(out.mesh, tone);
   else if (!ctx.nested && def.parts.some((p) => p && p.type === 'form') && out.mesh.faces.some(({ f }) => f.ftone)) out.facetTone = applyFacetTone(out.mesh, null); // FM2: facet_tone on form masses / faces
   if (scene) { scene.rootTriangles = out.mesh.triangles; scene.rootFacts = [...out.mesh.groups.values()].filter((g) => g.idx.length).map(groupFacts); out.scene = scene; }
   return out;
+}
+/** X4: per-vertex tone of faces (f.vtone, one multiplier per face vertex: a cloth's gradient) into g.ao (vertex colour). */
+function vertexTone(mesh) {
+  for (const g of mesh.groups.values()) {
+    if (g.overlay || !g.faces || !g.faces.some((f) => f.vtone)) continue;
+    const ao = g.ao ? Array.from(g.ao) : new Array(g.pos.length / 3).fill(1);
+    for (const f of g.faces) if (f.vtone) for (let q = 0; q < f.vc; q++) ao[f.v + q] *= f.vtone[q];
+    g.ao = ao;
+  }
 }
 /**
  * Expand a scene definition (stored units) without building its meshes: -> the scene record
@@ -174,6 +184,7 @@ function buildDef(def0, def, ctx) {
         if (p.trim !== undefined) applyTrim(local, p, ctx);
         if (!ctx.nested) for (const { f } of local.faces) f.pi = i; // owning part (skin weights)
         local.tagFaces({ pid: ids.n++, pty: NON_WALK_TOP.has(type) ? type : undefined, tag: p.ctm_tag ?? p.tag, ov: partOv.length ? partOv : undefined, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow });
+        if (type === 'cloth' ? p.ground !== false : p.ground === true) for (const { f } of local.faces) f.gnd = true; // X4: a ground sheet: left out of the preview's framing
         if (local.gpu) for (const pr of local.gpu) { applyMaterial(pr.mesh, p, ctx); applySurface(pr.mesh, p, ctx); pr.mesh.tagFaces({ pid: ids.n++, pty: NON_WALK_TOP.has(type) ? type : undefined, tag: p.ctm_tag ?? p.tag, cs: p.cast_shadow === undefined ? undefined : !!p.cast_shadow, rs: p.receive_shadow === undefined ? undefined : !!p.receive_shadow }); }
         if (!firstTex && (type === 'extrude' || type === 'lathe')) firstTex = ctx.tex(p.canvas ? imageRef(p) : p.profile ?? p.texture);
       }
@@ -206,7 +217,7 @@ function buildDef(def0, def, ctx) {
         }
       }
       partBounds[i] = pb;
-     parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(local.plantStats ? { plant: local.plantStats } : {}), ...(bevelRecord ? { bevel: { ...bevelRecord, triangles_added: bevelRecord.triangles_added * mats.length } } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
+     parts.push({ i, type, triangles: tris, ...(nk !== 1 ? { nested_scale: nestNote(nk) } : {}), ...(mats.length > 1 ? { copies: mats.length } : {}), ...(local.greebleStats ? { greebles: local.greebleStats } : {}), ...(local.notes ? { notes: local.notes } : {}), ...(local.bodyStats ? { body: local.bodyStats } : {}), ...(local.plantStats ? { plant: local.plantStats } : {}), ...(local.clothStats ? { cloth: local.clothStats } : {}), ...(bevelRecord ? { bevel: { ...bevelRecord, triangles_added: bevelRecord.triangles_added * mats.length } } : {}), ...(local.gpu ? { gpu_instances: local.gpu.reduce((s, pr) => s + pr.mats.length * mats.length, 0) } : {}) });
     } catch (e) {
       const sig = PART_DOCS[type];
       throw new Error(`part ${i} (${type}): ${e.message}${sig ? `\nusage: ${type} {${sig}} + ${PART_COMMON}` : ''}`);
