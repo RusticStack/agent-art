@@ -40,3 +40,8 @@ Evidence: item1-match-ground-part.png (reference, before, after; the after panel
 exposure / sky estimate on a saturated red mat: X5 owns "match not applying worse suggestions"),
 item3-turntable-hide-mat.png, item7-before-thin-turntable.png / item7-after-widths-turntable.png,
 item8-before-old-materials-no-highlight-showroom.png / item8-dark-bars-showroom.png / item8-dark-bars-dusk.png.
+
+Validation (after merging next/3d with X4, 46b8f09): full suite 1428 tests, 1427 pass, 0 fail, 1 skipped (126 files,
+every test file but test/limits.test.js); limits corpus golden pass; vitest 992 / 992; check:ui and check:build pass;
+preview bundle 812.8 / 972.8 kB (972.3 before the X4 merge, unchanged by X6); tool-list cap unchanged at 47131 (no
+schema change).
