@@ -8,7 +8,10 @@ import { TOOLS3D } from './tools3d/index.ts';
 export const PROFILES = ['default', '2d', 'audio', 'legacy3d', '3d', 'all'];
 /** The profiles a tool can belong to (its `profile` field). */
 export const HOME_PROFILES = ['2d', 'audio', 'legacy3d', '3d'];
-/** What the default profile lists: exactly the released 1.0.1 list. New 3D tools join only when released. */
+/**
+ * What the default profile lists: exactly the released 1.0.1 list. New 3D tools join only when released. A tool in
+ * one of these homes that is not released yet carries inDefault: false (art_hud): its home profile and all list it.
+ */
 const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d'];
 
 /**
@@ -18,7 +21,7 @@ const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d'];
  */
 export const PROFILE_LIMITS = {
   default: 44000,
-  '2d': 29000, // 28634 measured
+  '2d': 30000, // 28634 measured at 1.0.1; 29626 with art_hud
   audio: 2500, // 2190 measured
   legacy3d: 13500, // 13138 measured
   '3d': 12000, // 2 measured (empty)
@@ -38,20 +41,24 @@ export function resolveProfile(spec) {
   return list;
 }
 
+/**
+ * The home profiles a spec names, split by how they were named: through 'default' (a tool with inDefault: false
+ * is left out) or directly / through 'all' (every tool of the home).
+ */
 function homesOf(spec) {
-  const homes = new Set();
+  const homes = new Set(), viaDefault = new Set();
   for (const p of resolveProfile(spec)) {
-    if (p === 'default') DEFAULT_HOMES.forEach((h) => homes.add(h));
+    if (p === 'default') DEFAULT_HOMES.forEach((h) => viaDefault.add(h));
     else if (p === 'all') HOME_PROFILES.forEach((h) => homes.add(h));
     else homes.add(p);
   }
-  return homes;
+  return { homes, viaDefault };
 }
 
 /** The tools of a profile, in registry order. */
 export function toolsFor(spec) {
-  const homes = homesOf(spec);
-  return allTools().filter((t) => homes.has(t.profile));
+  const { homes, viaDefault } = homesOf(spec);
+  return allTools().filter((t) => homes.has(t.profile) || (viaDefault.has(t.profile) && t.inDefault !== false));
 }
 
 /** tools/list entries of a profile. */
