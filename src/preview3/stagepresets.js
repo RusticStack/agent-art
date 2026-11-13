@@ -91,7 +91,7 @@ export function defaultMarkings(kind, half) {
  * @param {unknown} input @returns {SetParams | null}
  */
 export function resolveSet(input) {
-  if (input === undefined || input === null || input === false || input === 'void' || input === 'none') return null; // X6: "void" / "none" = no set
+  if (input === undefined || input === null || input === false) return null;
   const o = typeof input === 'string' ? { kind: input } : isObj(input) ? /** @type {Record<string, any>} */ ({ ...input }) : null;
   if (!o) throw new Error(`set must be ${SET_KINDS.join(' | ')} or {kind, ...}, got ${JSON.stringify(input)}`);
   known('set', o, SET_FIELDS);

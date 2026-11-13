@@ -34,7 +34,7 @@ All nine items done:
   bevelled paths / parts (`src/model/edgehl.js`; plate chamfer bands tagged rim). Smoke: polymer face 18 vs card 103
   luminance; chamfer 63 -> 114 with edge_highlight 0.45 (showroom). Evidence item8-*.png.
 - 9 compositions (2+ placed models) judged on the sum of their class budgets; the design review leaves ground:true
-  paths and their markings out; stored set:false / "void" / "none" honoured (it was stored as null).
+  paths and their markings out; stored set:false honoured (resolveSet stored it as null, so the look's studio floor came back); "void" was already a set kind (kept as is).
 
 Evidence: item1-match-ground-part.png (reference, before, after; the after panel is over-exposed by match's existing
 exposure / sky estimate on a saturated red mat: X5 owns "match not applying worse suggestions"),

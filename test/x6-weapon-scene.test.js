@@ -367,7 +367,7 @@ test('item 8: against a mid-grey card, dark polymer faces stay dark and an edge_
 });
 import { encodePNG } from '../src/png.js';
 
-test('item 3 / 9: a three.js turntable hides the mat; a stored presentation with set:false (or "void") draws no set', { skip: skipB || false, timeout: 300_000 }, async () => {
+test('item 3 / 9: a three.js turntable hides the mat; a stored presentation with set:false draws no set, a stored "void" set is kept', { skip: skipB || false, timeout: 300_000 }, async () => {
   await withService(async () => {
     const e = new Engine({ home: tmp() });
     matModel(e);
@@ -380,6 +380,6 @@ test('item 3 / 9: a three.js turntable hides the mat; a stored presentation with
     assert.equal(p.set, undefined, `no set drawn: ${p.set}`);
     e.run('model_update', { name: 'mk', presentation: { look: 'showroom', set: 'void' } });
     const p2 = await e.run('model_preview', { name: 'mk', renderer: 'three', views: [MCAM], size: [240, 150] });
-    assert.equal(p2.set, undefined, `no set drawn: ${p2.set}`);
+    assert.match(String(p2.set), /^void/, 'the stored void set, not the studio floor of the look');
   });
 });
