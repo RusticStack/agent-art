@@ -128,5 +128,5 @@ The owner sees every phase proof.
 2. The owner's questions are answered (`README.md` section 7) except where environments sit in the order; that does not block anything before phase 9.
 3. P0.1 is already done (2026-11-13): the archive tag `archive/next-3d-2026-11-13` exists at the tip of `next/3d`; `next/core3d` is cut from `main` and holds this folder, committed; its worktree is `.claude/worktrees/core3d`. The copy of this folder in the `next/3d` checkout is untracked and may be stale: the committed one on `next/core3d` is the source. What remains of P0.1: the git-ignored `evidence/` folder. The scratch trials behind `technology.md` are in `C:\dev-overflow\claude-tmp\replan\trial-kernel\` (scripts and logs; reusable by P0.5 and P0.7).
 4. The MCP registration points at the main checkout's working tree. Do not switch that checkout's branch while the owner may be using the tools; do the new line's work in worktrees.
-5. Write and start P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2. Ask the owner to put the four structure pictures into the private reference folder.
+5. Write and start P0.2, P0.4, P0.5, P0.7, P0.8, P0.9 in parallel (different folders); P0.3 and P0.6 after P0.2.
 6. While they run, write the phase 1 briefs.

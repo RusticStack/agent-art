@@ -32,7 +32,7 @@ Seen across all ten pictures:
 | First-person view on a platform | Hand and forearm in a glove holding a weapon, weapon; background: trees, rocks, fences, paving, props | Hand closed round a grip from the eye; weapon lettering and wear at close range |
 | Green machine gun, floating | Weapon | Cylindrical barrel assembly inside a frame; a circular through-opening in a thick body; rails with triangular cut-outs; a boxed magazine well; labels |
 
-Structure targets, added by the owner on 2026-11-13 (four pictures shown in conversation; to be placed in the private reference folder before phase 6). They are source pictures, not yet in the low-poly look; the goal is the same subjects in the target look:
+Structure targets, added by the owner on 2026-11-13 (four pictures, in the private reference folder since 2026-11-13; opened by the orchestrator). They are source pictures, not yet in the low-poly look; the goal is the same subjects in the target look:
 
 | Target (neutral label) | Assets in it | What makes it hard |
 |---|---|---|
