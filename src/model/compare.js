@@ -61,6 +61,9 @@ function rasterTris(tris, W, H, u0, v0, s, flipU = false) {
   return M;
 }
 /** The blueprint's silhouette of a view: union of the add paths minus holes and through-cuts. */
+/** Z2 (C6): a figure blueprint also says limbs, hands, feet and mirrored twins (set by figureops.js; not imported here: a cycle). */
+let figureLoops = null;
+export function setFigureLoops(fn) { figureLoops = fn; }
 export function blueprintLoops(bp, view) {
   const adds = [], cuts = [];
   for (const p of viewPaths(bp, view)) {
@@ -68,6 +71,7 @@ export function blueprintLoops(bp, view) {
     const L = { P: loopPoints(p.pts, `${view} ${p.id}`), H: (Array.isArray(p.holes) ? p.holes : []).map((h) => loopPoints(h)) };
     if (p.op === 'cut') { if (p.through) cuts.push(L); } else adds.push(L);
   }
+  if (figureLoops && bp && bp.figure) adds.push(...figureLoops(bp, view));
   return { adds, cuts };
 }
 function rasterLoops({ adds, cuts }, W, H, u0, v0, s) {

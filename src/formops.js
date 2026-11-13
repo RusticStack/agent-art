@@ -683,9 +683,10 @@ export function formOpsFor(api) {
         const tf = a.to_form, sp = sidePath(def, tf.part);
         if (!sp) throw new Error(`to_form style:"sculpt" needs part = a blueprint side path id of "${a.name}" (side paths: ${(def?.blueprint?.views?.side?.paths || []).map((p) => p.id).filter(Boolean).slice(0, 16).join(', ') || 'none'})`);
         const mid = massIdOf(tf.as ?? `${tf.part}_sculpt`);
+        const sideV = def?.blueprint?.views?.side, srcMat = ((Array.isArray(sideV) ? sideV : sideV?.paths) || []).find((p) => p && p.id === tf.part)?.material;
         const spec = { ...sp, ...Object.fromEntries(['width', 'crown', 'chamfer', 'facets', 'x', 'edge_highlight'].filter((k) => tf[k] !== undefined).map((k) => [k, tf[k]])) };
         form = form ?? { points: {}, masses: [] };
-        form.masses = [...(form.masses || []).filter((m) => massIdOf(m.id) !== mid), { id: mid, sculpt: spec, ...(tf.material ? { material: tf.material } : {}) }];
+        form.masses = [...(form.masses || []).filter((m) => massIdOf(m.id) !== mid), { id: mid, sculpt: spec, ...(tf.material ?? srcMat ? { material: tf.material ?? srcMat } : {}) }]; // Y5: the path's own material is kept
         let hid = 0;
         if (tf.hide !== false) { const rk = resolveKeys(def, [String(tf.part)]); (def.parts || []).forEach((p, i) => { if (p && rk.parts.has(i)) { def.parts[i] = { ...p, hidden: true }; hid++; } }); }
         converted = { mass: mid, style: 'sculpt', from_path: tf.part, outline_points: sp.outline.length, hid_source_parts: hid };

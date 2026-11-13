@@ -6,6 +6,8 @@ import { add, sub, dot, len, norm } from './math.js';
 import { uvFace } from './faces.js';
 import { triangulateShape } from '../poly2d.js';
 import { robustBoolean } from '../meshbool.js';
+import { clipToPrism } from './prismclip.js';
+import { manifoldStats } from '../csg.js';
 import { offsetEdges, loopOk, taperFn, taperCurved, area2, mul, insideLoop } from './bpshape.js';
 import { weightedCollapse } from './offsetweighted.js';
 /** Extra points on every edge so no edge spans more than st along u (collinear: the outline is unchanged). */
@@ -61,12 +63,24 @@ function flatFace(m, tex, P, out, hard) {
 export function bpShape(a, ctx) {
   const m = shapeMesh(a, ctx);
   let out = m;
+  const used = [];
   for (const [i, f] of (Array.isArray(a.fit) ? a.fit : []).entries()) {
     if (!f || typeof f !== 'object') throw new Error(`bp_shape fit[${i}] must be {view, points, depth, ..}`);
-    out = robustBoolean('intersect', out, shapeMesh({ ...f, color: a.color, texture: a.texture, hard: a.hard }, ctx)).mesh;
+    // Z1 (L10): a straight outline (no profile across its depth, no taper) trims by plane clips with caps: exact and fast.
+    // A shaped one, fit_method:"boolean", or a section that does not close: the robust boolean as before.
+    const plain = !f.taper && (!Array.isArray(f.stations) || f.stations.every((r) => r.slice(1).every((v) => !(Number(v) > 0))));
+    let fast = null;
+    if (plain && a.fit_method !== 'boolean' && AX[f.view ?? 'side'] && Array.isArray(f.points) && f.points.length >= 3) {
+      try { fast = clipToPrism(out, { ax: AX[f.view ?? 'side'], outer: f.points.map((q) => [Number(q[0]), Number(q[1])]), holes: (f.holes ?? []).map((h) => h.map((q) => [Number(q[0]), Number(q[1])])), depth: Array.isArray(f.depth) ? f.depth.map(Number) : null }, ctx.tex(a.color ?? a.texture ?? '#9aa0a8'), a.hard !== false); } catch { fast = null; }
+      // the clip result is used only when it checks out as a closed, manifold, consistently wound solid
+      if (fast) { const st = manifoldStats(fast); if (st.open || st.nonManifold || st.flipped || !fast.triangles) fast = null; }
+    }
+    out = fast ?? robustBoolean('intersect', out, shapeMesh({ ...f, color: a.color, texture: a.texture, hard: a.hard }, ctx)).mesh;
+    used.push(fast ? 'clip' : 'boolean');
   }
   if (out !== m && a.hard !== false) for (const { f } of out.faces) f.hard = true;
   if (m.notes) out.notes = m.notes;
+  if (used.length) out.trim = used; // per fit: "clip" | "boolean"
   return out;
 }
 export function shapeMesh(a, ctx) {

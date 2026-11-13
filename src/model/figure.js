@@ -17,6 +17,8 @@ import { wornPlate, isBevelPlate, lameMeshes } from './armor.js';
 import { applySkinDetail } from './skindetail.js';
 import { pathDepth } from './bpread.js';
 import { foldBack, backMarker } from './backview.js';
+import { clipKeep, outlinePieces, splitByOutline, fan, weld } from './shellclip.js';
+import { blockHand } from './handform.js';
 
 const K = UNITS_PER_METRE;
 const NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -171,6 +173,10 @@ export function normFigure(bp) {
     const where = `figure.shells[${i}]`;
     if (!s || typeof s.id !== 'string' || !(typeof s.on === 'string' || Array.isArray(s.on))) throw new Error(`${where} must be {id, on:"<piece>"|[pieces], gap?:0.006, t?:0.01, keep?:{above?, below?, box?:[[x0,y0,z0],[x1,y1,z1]]}, bone?, shade?, material?}`);
     common(s, where);
+    if (s.form !== undefined) {
+      if (typeof s.form !== 'string') throw new Error(`${where}.form must be a path id: the shell's own form, drawn with that id in the front and side views (and the top view for an angular section)`);
+      for (const v of ['front', 'side']) if (!(bp.views?.[v]?.paths || []).some((p) => p && p.id === s.form)) problems.push(`shell ${s.id}: form "${s.form}" has no path with this id in the ${v} view (draw the shell's own outline there)`);
+    }
     shells.push(s);
   }
   // O2: segmented joint armour (lames) and straps round a joint; hard attachments on bones (pouches, boxes, models)
@@ -589,7 +595,15 @@ function massMesh(bp, s, tex, o) {
   const nst = Math.max(2, Math.round(s.stations ?? 10));
   for (let q = 1; q < nst; q++) stations.add(lo + ((hi - lo) * q) / nst);
   const zs = [...stations].sort((a, b) => a - b).filter((v, i, arr) => i === 0 || v - arr[i - 1] > (hi - lo) * 2e-3);
-  const n = s.sides ?? 12, ring = unitRing(n, s.exp ?? 2.4);
+  let n = s.sides ?? 12, ring = unitRing(n, s.exp ?? 2.4), drawnSection = false;
+  // Z2 (C12): an upright mass also drawn in the top view takes that outline as its section (its own corners and flats,
+  // scaled into the front and side outlines at every height) instead of the rounded ring: an angular form
+  const sec = axis === 'y' && s.section !== false ? viewLoop(bp, 'top', s.id) : null;
+  if (sec && sec.length >= 3) {
+    const zs0 = sec.map((p) => p[0]), xs0 = sec.map((p) => p[1]);
+    const cz = (Math.min(...zs0) + Math.max(...zs0)) / 2, hz = (Math.max(...zs0) - Math.min(...zs0)) / 2, cx0 = (Math.min(...xs0) + Math.max(...xs0)) / 2, hx0 = (Math.max(...xs0) - Math.min(...xs0)) / 2;
+    if (hz > 1e-6 && hx0 > 1e-6) { ring = sec.map(([z, x]) => [(x - cx0) / hx0, (z - cz) / hz]); n = ring.length; drawnSection = true; }
+  }
   const rings = [], centres = [];
   for (const v of zs) {
     const sa = axis === 'y' ? spanV(A, v) : spanU(A, v), sb = axis === 'y' ? spanV(B, v) : spanU(B, v);
@@ -606,7 +620,7 @@ function massMesh(bp, s, tex, o) {
   for (const [ci, i] of [[0, 0], [1, rings.length - 1]]) if (caps[ci] === 'point') rings[i] = rings[i].map(() => centres[i].slice());
   const ax = axis === 'y' ? [0, 1, 0] : [0, 0, 1];
   const m = skinRings(new Mesh(), tex, rings, centres, { shade: s.shade ?? o.shade ?? 'flat', caps, axis: [ax, ax] });
-  m.notes = [`mass ${s.id}: ${rings.length} sections x ${n} along ${axis}`];
+  m.notes = [`mass ${s.id}: ${rings.length} sections x ${n} along ${axis}${drawnSection ? ' (section from its top view outline; section:false = the rounded ring)' : ''}`];
   return m;
 }
 
@@ -622,6 +636,7 @@ function limbMesh(bp, F, l, tex) {
 }
 
 function handMesh(h, tex, o) {
+  if ((h.form ?? 'block') !== 'tube') return blockHand(h, tex, o, sweepTube, K); // Z2 (C12)
   const m = new Mesh();
   const sh = h.shade ?? o.shade ?? 'flat';
   // palm: a rounded block from the wrist to the knuckles (w across the thumb side, d through the palm)
@@ -658,7 +673,9 @@ function footMesh(ft, tex, o) {
  */
 function shellMesh(hosts, s, tex, rimTex = tex) {
   const glass = !!s.glassOf;
-  const gap = Number(glass ? (s.gap ?? 0.006) + 0.35 * (s.t ?? 0.01) : s.gap ?? 0.006) * K, t = Number(glass ? s.visor?.t ?? 0.003 : s.t ?? 0.01) * K;
+  // Z2: a shell with a form of its own: the drawn form is its outside (the wall goes inward), gap moves it out
+  const g0 = typeof s.form === 'string' ? Number(s.gap ?? 0) - Number(s.t ?? 0.01) : Number(s.gap ?? 0.006);
+  const gap = Number(glass ? g0 + 0.35 * (s.t ?? 0.01) : g0) * K, t = Number(glass ? s.visor?.t ?? 0.003 : s.t ?? 0.01) * K;
   const bev = glass ? 0 : Math.max(0, Math.min(Number(s.bevel ?? 0) * K, t * 0.8));
   const keep = s.keep || null;
   const box = keep?.box ? keep.box.map((p) => mul(p, K)) : null;
@@ -673,7 +690,16 @@ function shellMesh(hosts, s, tex, rimTex = tex) {
   };
   const key = (p) => p.map((v) => Math.round(v * 1e3)).join(',');
   const acc = new Map();
-  const tris = [];
+  let tris = [];
+  // Z2: exact cuts (clip:false = the older whole-face choice by face centre: a rim that follows the host facets)
+  const exact = s.clip !== false && !!(keep || visor);
+  const planes = [];
+  if (exact && keep) {
+    if (fin(keep.above)) planes.push((p) => p[1] - keep.above * K);
+    if (fin(keep.below)) planes.push((p) => keep.below * K - p[1]);
+    if (box) for (let k = 0; k < 3; k++) { const lo = Math.min(box[0][k], box[1][k]), hi = Math.max(box[0][k], box[1][k]); planes.push((p) => p[k] - lo, (p) => hi - p[k]); }
+  }
+  const src = [];
   for (const h of hosts) for (const g of h.groups.values()) {
     if (g.overlay) continue;
     for (let i = 0; i < g.idx.length; i += 3) {
@@ -681,6 +707,12 @@ function shellMesh(hosts, s, tex, rimTex = tex) {
       const fn = cross(sub(P[1], P[0]), sub(P[2], P[0]));
       if (len(fn) < 1e-12) continue;
       const c = mul(add(add(P[0], P[1]), P[2]), 1 / 3);
+      if (exact) {
+        if (planes.length && !clipKeep(P, planes)) continue;
+        for (const p of P) { const k = key(p); acc.set(k, add(acc.get(k) || [0, 0, 0], fn)); }
+        src.push({ P, fn });
+        continue;
+      }
       if (!inKeep(c)) continue;
       for (const p of P) { const k = key(p); acc.set(k, add(acc.get(k) || [0, 0, 0], fn)); }
       if (visor && inVisor(c, fn) !== glass) continue;
@@ -688,14 +720,26 @@ function shellMesh(hosts, s, tex, rimTex = tex) {
       tris.push(P);
     }
   }
+  if (exact) {
+    const pieces = visor ? outlinePieces(visor, (p) => [p[0] / K, p[1] / K]) : null;
+    for (const { P, fn } of src) {
+      for (const p of P) p.n = nrm(acc.get(key(p)));
+      const kept = planes.length ? clipKeep(P, planes) : P;
+      if (!kept) continue;
+      const front = pieces && fn[2] > 0.25 * len(fn);
+      if (!front) { if (!glass) fan(kept, tris); continue; }
+      for (const T of fan(kept, [])) { const sp = splitByOutline(T, pieces); for (const poly of glass ? sp.inside : sp.outside) fan(poly, tris); }
+    }
+    tris = weld(tris);
+  }
   if (!tris.length) throw new Error(`shell ${s.id}: ${glass ? 'the visor outline covers no front-facing face of the shell (draw visor.pts in the front view over the face)' : 'keep leaves no surface'} of ${[].concat(s.on).join(', ')} (check keep above / below / box, visor, metres)`);
-  const vn = (p) => nrm(acc.get(key(p)));
+  const vn = (p) => p.n ?? nrm(acc.get(key(p)));
   const off = (p, d) => add(p, mul(vn(p), d));
   // open border edges (and, for the bevel, each border point's inward direction along the surface)
   const edges = new Map();
   for (const P of tris) for (let q = 0; q < 3; q++) {
     const a = key(P[q]), b = key(P[(q + 1) % 3]), ek = a < b ? `${a}|${b}` : `${b}|${a}`;
-    const e = edges.get(ek); if (e) e.n++; else edges.set(ek, { n: 1, a: P[q], b: P[(q + 1) % 3], out: nrm(sub(mul(add(P[q], P[(q + 1) % 3]), 0.5), mul(add(add(P[0], P[1]), P[2]), 1 / 3))) });
+    const e = edges.get(ek); if (e) e.n++; else edges.set(ek, { n: 1, a: P[q], b: P[(q + 1) % 3], out: rimOut(P, q, exact) });
   }
   const inward = new Map();
   if (bev > 0) for (const e of edges.values()) if (e.n === 1) for (const p of [e.a, e.b]) { const k = key(p); inward.set(k, add(inward.get(k) || [0, 0, 0], mul(e.out, -1))); }
@@ -724,6 +768,13 @@ function shellMesh(hosts, s, tex, rimTex = tex) {
   }
   m.notes = [`shell ${s.id}: ${tris.length} faces over ${[].concat(s.on).join(', ')}, ${r4(t / K)} m thick, ${r4(gap / K)} m gap, ${rims} rim edges${bev ? `, ${r4(bev / K)} m bevel` : ''}`];
   return m;
+}
+/** Outward direction of a triangle's edge q in the triangle's plane: square to the edge (exact) or toward its middle. */
+function rimOut(P, q, square) {
+  const a = P[q], b = P[(q + 1) % 3], c = mul(add(add(P[0], P[1]), P[2]), 1 / 3), toMid = sub(mul(add(a, b), 0.5), c);
+  if (!square) return nrm(toMid);
+  const e = nrm(sub(b, a)), o = sub(toMid, mul(e, dot(toMid, e)));
+  return len(o) > 1e-9 ? nrm(o) : nrm(toMid);
 }
 function insidePoly(pt, P) {
   let c = false;
@@ -764,6 +815,8 @@ function matRef(bp, role, fallback) {
   const r = role ?? fallback;
   return mats[r] ?? (typeof r === 'string' && /^#[0-9a-f]{6}$/i.test(r) ? r : mats[fallback]);
 }
+/** Z2: what the last build said about each worn plate (left out, or built standing off): model_figure reads it for its reply. */
+export const wornLog = new Map();
 /** Build one piece (internal units, model space). */
 export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
   if (memo.has(id)) return memo.get(id);
@@ -777,7 +830,7 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
   else if (pc.kind === 'limb') m = limbMesh(bp, F, { shade: o.shade, ...pc.spec }, tex(pc.spec.material, 'suit'));
   else if (pc.kind === 'hand') m = handMesh(pc.spec, tex(pc.spec.material, 'glove'), o);
   else if (pc.kind === 'foot') m = footMesh(pc.spec, tex(pc.spec.material, 'boot'), o);
-  else if (pc.kind === 'shell') m = shellMesh([].concat(pc.spec.on).map((h) => pieceMesh(bp, F, h, ctx, memo)), pc.spec, tex(pc.spec.glassOf ? pc.spec.visor?.material ?? 'visor' : pc.spec.material, 'armor'), tex(pc.spec.rim_material ?? pc.spec.material, 'armor'));
+  else if (pc.kind === 'shell') m = shellMesh(typeof pc.spec.form === 'string' ? [shellForm(bp, pc.spec, tex(pc.spec.material, 'armor'), o)] : [].concat(pc.spec.on).map((h) => pieceMesh(bp, F, h, ctx, memo)), pc.spec, tex(pc.spec.glassOf ? pc.spec.visor?.material ?? 'visor' : pc.spec.material, 'armor'), tex(pc.spec.rim_material ?? pc.spec.material, 'armor'));
   else if (pc.kind === 'lame') { const all = lameMeshes({ ...pc.spec, ...pc.spec.G }, K, tex(pc.spec.material, 'armor')); m = all[pc.spec.q].mesh; m.notes = [`lame ${id}: ${all.length} bands at ${pc.spec.joint}, bound to ${pc.bone}`]; }
   else if (pc.kind === 'attach') m = attachMesh(pc.spec, tex(pc.spec.material, 'strap'));
   else if (pc.kind === 'eye') { const r = Number(pc.spec.r ?? 0.012) * K, c = mul(pc.spec.at, K); m = sweepTube(new Mesh(), tex(pc.spec.material, 'eye'), [add(c, [0, 0, -r * 0.02]), add(c, [0, 0, r * 0.02])], [r, r], [r, r], { sides: pc.spec.sides ?? 8, shade: 'flat', caps: ['round', 'round'], ref: [1, 0, 0] }); m.notes = [`eye ${id}: r ${r4(r / K)} m on ${pc.bone}`]; }
@@ -789,6 +842,7 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
       out.add(r.mesh); notes.push(...r.missed);
     }
     out.notes = [`worn ${id} on ${pc.spec.on}${notes.length ? `: ${notes.join('; ')}` : ''}`];
+    if (notes.length) wornLog.set(id, notes); else wornLog.delete(id);
     m = out;
   }
   const cv = F.carves?.get(id);
@@ -807,6 +861,14 @@ export function pieceMesh(bp, F, id, ctx, memo = new Map()) {
   }
   memo.set(id, m);
   return m;
+}
+/**
+ * Z2 (C12): the form of a shell that has its own drawing (shells[].form:"<path id>": that id drawn in the front and
+ * side views, and in the top view for an angular section): a helmet is then its own shape, not the head's dome.
+ */
+function shellForm(bp, s, tex, o) {
+  const m = massMesh(bp, { id: s.form, sides: s.sides, exp: s.exp, stations: s.stations, section: s.section, shade: 'flat' }, tex, o);
+  return s.mirrored ? mirrored(m, `form ${s.form}`) : m;
 }
 function mirrored(src, what) {
   const m = src.clone().transform([-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
@@ -860,6 +922,54 @@ export function figureSkeleton(F) {
   const sockets = {};
   for (const pc of F.pieces.values()) if (pc.kind === 'attach') sockets[pc.id] = { bone: pc.bone, at: pc.spec.at.map(r4) };
   return { bones, ik, ...(Object.keys(sockets).length ? { sockets } : {}) };
+}
+
+/**
+ * Z2 (C6): what a figure's drawing says beyond its view paths, as outlines in one view (metres): the limbs (joint
+ * chains with their radii and bulk), hands, feet, lames, attachments, and the mirrored twins of _l paths. compare
+ * adds them to the drawing's silhouette, so a figure is scored against its whole drawing and not only its masses.
+ */
+export function figureViewLoops(bp, view) {
+  if (!bp || !bp.figure || !VIEW_AXES[view]) return [];
+  const F = normFigure(bp), ax = VIEW_AXES[view], out = [];
+  const pr = (p) => [p[ax.u], p[ax.v]];
+  const blob = (c, ru, rv = ru) => { if (ru > 1e-5 && rv > 1e-5) out.push({ P: Array.from({ length: 12 }, (_, i) => [c[0] + ru * Math.cos((i * Math.PI) / 6), c[1] + rv * Math.sin((i * Math.PI) / 6)]), H: [] }); };
+  const seg = (a, ra, b, rb) => {
+    const d = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(d[0], d[1]);
+    if (l < 1e-6) return;
+    const n = [-d[1] / l, d[0] / l];
+    out.push({ P: [[a[0] + n[0] * ra, a[1] + n[1] * ra], [a[0] - n[0] * ra, a[1] - n[1] * ra], [b[0] - n[0] * rb, b[1] - n[1] * rb], [b[0] + n[0] * rb, b[1] + n[1] * rb]], H: [] });
+  };
+  const chain = (C, R) => { for (let i = 0; i < C.length; i++) { blob(C[i], R[i]); if (i) seg(C[i - 1], R[i - 1], C[i], R[i]); } };
+  for (const l of F.limbs) {
+    const P = l.chain.map((n) => F.joints.get(n).pos), { W, D } = limbRadii(bp, F, l);
+    const line = limbLine(P, W, D, Number(l.blend ?? 1), Math.max(1, Math.round(l.segments ?? 2)));
+    if (l.bulk !== undefined) bulkProfile(line, l);
+    const R = view === 'front' ? line.W : view === 'side' ? line.D : line.W.map((w, i) => Math.max(w, line.D[i]));
+    chain(line.C.map((c) => pr(mul(c, 1 / K))), R.map((r) => r / K));
+  }
+  for (const h of F.hands) {
+    const a = pr(h.wrist), b = pr(add(h.wrist, mul(h.f, h.L))), d = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(d[0], d[1]);
+    const n = l > 1e-6 ? [-d[1] / l, d[0] / l] : [1, 0], rd2 = pr(h.rd), p2 = pr(h.p);
+    const half = Math.max(0.5 * h.W * Math.abs(rd2[0] * n[0] + rd2[1] * n[1]) + 0.5 * h.T * Math.abs(p2[0] * n[0] + p2[1] * n[1]), 0.4 * h.T);
+    if (l > 1e-6) { seg(a, half, b, half * 0.8); blob(a, half); } else blob(a, 0.5 * h.W, 0.5 * h.T);
+  }
+  for (const ft of F.feet) {
+    const lat = nrm(cross([0, 1, 0], ft.d));
+    const C = [-0.22, 0.3, 0.8].map((s, i) => add(add([ft.ankle[0], ft.ground, ft.ankle[2]], mul(ft.d, s * ft.L)), [0, ([0.75, 0.7, 0.28][i] * ft.H) / 2, 0]));
+    const hk = [0.75, 0.7, 0.28], wk = [0.7, 0.95, 0.8];
+    const latU = Math.abs(pr(lat)[0]);
+    C.forEach((c, i) => blob(pr(c), Math.max((wk[i] * ft.W) / 2 * latU, 0.02), (hk[i] * ft.H) / 2));
+    for (let i = 1; i < C.length; i++) seg(pr(C[i - 1]), (hk[i - 1] * ft.H) / 2, pr(C[i]), (hk[i] * ft.H) / 2);
+  }
+  for (const pc of F.pieces.values()) {
+    if (pc.kind === 'attach') { const s = pc.spec.size ?? [0.08, 0.1, 0.04], c = pr(pc.spec.at), hu = s[ax.u] / 2, hv = s[ax.v] / 2; out.push({ P: [[c[0] - hu, c[1] - hv], [c[0] + hu, c[1] - hv], [c[0] + hu, c[1] + hv], [c[0] - hu, c[1] + hv]], H: [] }); }
+    else if (pc.kind === 'lame' && pc.spec.q === 0) { const G = pc.spec.G; blob(pr(G.J), G.r + Number(pc.spec.gap ?? 0.004) + Number(pc.spec.t ?? 0.006) + Number(pc.spec.grow ?? 0)); }
+    else if (pc.kind === 'worn' && pc.spec.mirrorOf) { for (const { view: v, path } of pc.spec.paths) if (v === view) out.push({ P: loopPoints(path.pts, path.id), H: [] }); }
+    else if (pc.kind === 'mass' && pc.mirrorOf && view !== 'side') { const L = viewLoop(bp, view, pc.mirrorOf); if (L) out.push({ P: L.map((q) => (view === 'front' ? [-q[0], q[1]] : [q[0], -q[1]])), H: [] }); }
+  }
+  // a worn path with mirror:true is on both faces: nothing to add in its own view
+  return out;
 }
 
 /** Joints (and pieces) of a figure for a reply: counts and generated names. */

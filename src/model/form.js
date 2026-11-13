@@ -9,6 +9,7 @@
 import { marksToShapes } from './marks.js';
 import { vfontWidth, VFONTS } from './vfont.js';
 import { Mesh } from './mesh.js';
+import { joinFormBodies } from './formjoin.js';
 import { UNITS_PER_METRE } from './style.js';
 import { uvFace } from './faces.js';
 import { robustBoolean } from '../meshbool.js';
@@ -241,7 +242,7 @@ export function massPolys(M, P, mi = 0) {
     if (crease !== 'hard' && crease !== 'soft') throw new Error(`${where} ${src}.crease must be "hard" (sharp) or "soft" (smooth across); got ${JSON.stringify(crease)}`);
     ridges.push({ ids, crease, id: (!Array.isArray(R) && R.id) || `${mid}.r${i}` });
   });
-  const out = { id: mid, polys, ridges, shade: shadeOf(M.shade, where) ?? 'flat', crease: Number(M.crease ?? 30), material: M.material, group: M.group, thickness: M.thickness ?? M.thicken, wire: M.wire, boolean: M.boolean ? { ...M.boolean, with: massIdOf(M.boolean.with) } : M.boolean, hidden: !!M.hidden, mirror: M.mirror,
+  const out = { id: mid, polys, ridges, shade: shadeOf(M.shade, where) ?? 'flat', crease: Number(M.crease ?? 30), material: M.material, group: M.group, thickness: M.thickness ?? M.thicken, wire: M.wire, boolean: M.boolean ? { ...M.boolean, with: massIdOf(M.boolean.with) } : M.boolean, hidden: !!M.hidden, mirror: M.mirror, join: M.join,
     // FM2: surface (wear, facet_tone, emissive), closing and faceting, holo / canopy presets
     wear: M.wear, facet_tone: M.facet_tone, emissive: M.emissive, facet: M.facet, close: M.close, holo: M.holo, canopy: M.canopy, decals: M.decals,
     ground: M.ground === true ? true : undefined, trace: M.trace ? normTrace(M.trace, where) : undefined }; // INT5: a mat / floor under the object (thin on purpose: no facade warning)
@@ -794,7 +795,7 @@ export function buildForm(form0, opts = {}) {
     m.topo = o;
   }
   for (const R of rods) for (const q of R.rod.pts) if (typeof q === 'string' && !P.has(q)) throw new Error(`form mass "${R.id}" rod: no point "${q}" (points: ${[...P.keys()].slice(0, 12).join(', ')}..)`);
-  return { masses, P, twin, mirror, ...(rods.length ? { rods } : {}), ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
+  return { masses, P, twin, mirror, ...((form.bodies ?? form0.bodies) !== undefined ? { bodies: form.bodies ?? form0.bodies } : {}), ...(rods.length ? { rods } : {}), ...(form.use_warnings ? { use_warnings: form.use_warnings } : {}), ...(twin.notes && twin.notes.length ? { point_warnings: [...new Set(twin.notes)] } : {}) };
 }
 function pick(o, keys) { const r = {}; for (const kk of keys) if (o[kk] !== undefined) r[kk] = o[kk]; return r; }
 
@@ -1136,6 +1137,9 @@ export function formMesh(built, a, ctx, only = null) {
     if (!['subtract', 'union', 'intersect'].includes(b.op ?? 'subtract')) throw new Error(`form mass "${m.id}" boolean.op must be subtract, union or intersect`);
     meshes.set(m.id, robustBoolean(b.op ?? 'subtract', meshes.get(m.id), other).mesh);
   }
+  // Y5: bodies = masses joined into one closed solid (form.bodies / mass.join; src/model/formjoin.js)
+  const joinedBodies = joinFormBodies(built, meshes, k, (id) => { const m = built.masses.find((x) => x.id === id); return !m || (only ? !only.has(id) : m.hidden); }, (c) => texOf(typeof c === 'string' && c[0] === '#' ? { color: c } : c));
+  for (const B of joinedBodies) for (const id of B.masses) { const r = repOf.get(id); if (r) r.body = B.id; }
   const out = new Mesh();
   let wires = 0;
   for (const m of built.masses) {
@@ -1175,6 +1179,7 @@ export function formMesh(built, a, ctx, only = null) {
   out.tagFaces({});
   const bad = reports.filter((r) => r.fix);
   out.notes = [`form: ${reports.map((r) => `${r.mass} ${r.faces} faces / ${r.triangles} tris${r.closed ? '' : ' (OPEN)'}`).join(', ')}${wires ? `; ${wires} wire tubes` : ''}${detailN ? `; ${detailN} details` : ''}${decalN ? `; ${decalN} decals` : ''}${bad.length ? `; fix: ${bad.flatMap((r) => r.fix).slice(0, 2).join(' | ')}` : ''}`];
+  if (joinedBodies.length) { out.formBodies = joinedBodies; out.notes.push(...joinedBodies.map((B) => `body ${B.id}: ${B.masses.length} masses are one solid, ${B.triangles} triangles, closed ${B.closed}, self-intersections ${B.self_intersections}, ${B.chamfered_edges} chamfered edges, ${B.fillets} fillets${B.notes ? `; ${B.notes.join('; ')}` : ''}`)); }
   out.formReport = reports;
   return out;
 }

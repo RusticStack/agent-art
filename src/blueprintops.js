@@ -7,6 +7,7 @@ import path from 'node:path';
 import { expandOutlineFrom, sheetUnderlays } from './refops.js';
 import { encodePNG, decodePNG } from './png.js';
 import { bodyReview, sidesReview } from './model/bodyreview.js'; // Y1: loose touching parts, plate stack
+import { sidesDefault } from './model/bpsides.js';
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { reviewBlueprint as reviewBp } from './model/bpreview.js';
 import { depthData, depthReview } from './model/bpsection.js';
@@ -179,12 +180,15 @@ export const BLUEPRINT_OPS = {
       }
     }
     if (bp !== undefined) {
+      // Y5: a new weapon-class blueprint builds both sides (stored as sides:"both"); a stored blueprint keeps its rule
+      const sd0 = modelDefs(this).get(a.name), sd = a.from_image ? { blueprint: bp } : sidesDefault(bp, sd0, a.class ?? sd0?.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'));
+      bp = sd.blueprint;
       const fx = autoFixBlueprint(bp); bp = fx.bp;   // X6: safe fixes (id case, bevel clamp, revolve x_at), each listed
       const rep0 = withDry(withSheet(withPlan(validate(bp), bp), bp), bp), rep = fx.fixes.length ? { ...rep0, auto_fixed: fx.fixes } : rep0;
       if (!rep.ok && !a.force) return { model: a.name, stored: false, ...rep, next: 'fix the problems (each names the path) and send the blueprint again; force:true stores it anyway' };
       const def = modelDefs(this).get(a.name);
       if (def) this.run('model_update', { name: a.name, blueprint: bp }); else this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? ((bp.plan || bp.buildings || bp.rooms) ? 'structure' : 'fp_weapon'), normals: 'flat', unwrap: false, parts: [{ type: 'box', w: 0.01, h: 0.01, d: 0.01, hidden: true, id: BP + 'placeholder' }], blueprint: bp });
-      const out = { model: a.name, stored: true, ...(a.patched ? { patched: a.patched } : {}), ...(a.sheet_views_stored ? { sheet_views_stored: a.sheet_views_stored } : {}), ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review), ...sheetReview(this, a.name, bp) } : {}) };
+      const out = { model: a.name, stored: true, ...(sd.rule ? { sides_rule: sd.rule } : {}), ...(a.patched ? { patched: a.patched } : {}), ...(a.sheet_views_stored ? { sheet_views_stored: a.sheet_views_stored } : {}), ...(traced ? { traced } : {}), ...(a.expand_summary ? { expand: a.expand_summary } : {}), ...rep, ...(a.review ? { review: reviewBlueprint(bp, a.review), ...sheetReview(this, a.name, bp) } : {}) };
       // X10 item 10: a patch reply lists how the stamps it added or changed grew (not every stamp again); reply:"full" all
       if (a.patch && Array.isArray(out.stamps_grew) && a.reply !== 'full') {
         const touched = new Set([...Object.values(a.patch.add ?? {}).flatMap((L) => (Array.isArray(L) ? L : [L])).map((p) => p && (p.id_prefix ?? p.id)), ...Object.keys(a.patch.set ?? {}).map((k) => k.split(':').pop())].filter(Boolean));

@@ -6,3 +6,5 @@ export { normalizeDoc, layoutDoc, interp, DEFAULT_THEME, ANCHORS, TYPES } from '
 export { ICON_NAMES } from './icons.js';
 export { measure, unsupported, WEIGHTS } from './font.js';
 export { parseColor, contrast, luminance } from './util.js';
+export { applyTime, timelineOf, trackValue, easing, EASINGS, ANIM_PROPS } from './anim.js'; // transitions: drawHud(ctx, layout, {time})
+export { tiltProjection } from './fx.js';

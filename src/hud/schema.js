@@ -1,10 +1,11 @@
 // HUD document validation: element types, keys per type, anchors, sizes, colours. Errors name the fix.
 import { TYPES, ANCHORS, DEFAULT_THEME } from './runtime/layout.js';
 import { parseColor } from './runtime/util.js';
+import { easing, ANIM_PROPS, EASINGS } from './runtime/anim.js';
 
-const COMMON = ['id', 'type', 'anchor', 'pivot', 'at', 'size', 'box', 'rotate', 'skew', 'opacity', 'hidden', 'bleed', 'glow', 'children', 'pad', 'stack', 'gap'];
+const COMMON = ['id', 'type', 'anchor', 'pivot', 'at', 'size', 'box', 'rotate', 'skew', 'opacity', 'hidden', 'bleed', 'glow', 'children', 'pad', 'stack', 'gap', 'tilt', 'scale', 'anim', 'case'];
 const EXTRA = {
-  panel: ['fill', 'alpha', 'grad', 'border', 'line', 'cut', 'notches', 'accent', 'accentW', 'accentColor'],
+  panel: ['fill', 'alpha', 'grad', 'border', 'line', 'cut', 'notches', 'accent', 'accentW', 'accentColor', 'blur', 'slice'],
   group: [],
   frame: ['corners', 'len', 'color', 'line'],
   line: ['points', 'closed', 'dash', 'color', 'line', 'join', 'cap'],
@@ -44,6 +45,35 @@ export function validateElement(e, where = 'element', palette = {}) {
   }
   if (e.box !== undefined && !SIZE(e.box)) fail('box must be [w, h] in px (each may be "fill", "auto" or "50%")');
   for (const k of COLOR_KEYS) if (e[k] !== undefined && e[k] !== false && e[k] !== true && !parseColor(e[k], palette)) fail(`${k} "${e[k]}" is not a colour (use "#rrggbb", "#rrggbbaa", "rgba(r,g,b,a)" or a palette token like "$accent" or "$line/0.5")`);
+  // Z2: tilt, scale, blur, nine-slice, case, transitions
+  if (e.tilt !== undefined) {
+    const t = Array.isArray(e.tilt) ? { x: e.tilt[0], y: e.tilt[1] } : e.tilt;
+    if (!t || typeof t !== 'object' || ![t.x ?? 0, t.y ?? 0, t.fov ?? 45].every((v) => typeof v === 'number' && Number.isFinite(v)) || Math.abs(t.x ?? 0) > 80 || Math.abs(t.y ?? 0) > 80 || (t.fov ?? 45) < 5 || (t.fov ?? 45) > 120) fail('tilt must be {x, y, fov?} or [x, y] in degrees, each -80 to 80 (y turns the right edge away, x tips the top away; fov 5-120, default 45), e.g. tilt:{y:22, fov:45}');
+    for (const k of Object.keys(Array.isArray(e.tilt) ? {} : e.tilt)) if (!['x', 'y', 'fov'].includes(k)) fail(`tilt has no key "${k}" (keys: x, y, fov)`);
+  }
+  if (e.scale !== undefined && !(typeof e.scale === 'number' || (Array.isArray(e.scale) && e.scale.length === 2 && e.scale.every((v) => typeof v === 'number')))) fail('scale must be a number or [sx, sy] (about the element centre; 1 = unchanged)');
+  if (e.case !== undefined && !['upper', 'mixed'].includes(e.case)) fail('case must be "upper" (default: lower case draws as capitals) or "mixed" (lower case letters are drawn)');
+  if (e.blur !== undefined && !(typeof e.blur === 'number' && e.blur >= 0 && e.blur <= 200)) fail('blur must be a radius in px, 0-200 (blurs what is behind the panel; give the panel a see-through fill)');
+  if (e.slice !== undefined) {
+    const s = e.slice;
+    if (!s || typeof s !== 'object' || typeof s.image !== 'string' || !s.image) fail('slice must be {image:"<image path or canvas name>", insets:[top, right, bottom, left] source px, mode?:"stretch"|"tile", scale?:1, center?:true}');
+    for (const k of Object.keys(s)) if (!['image', 'insets', 'mode', 'scale', 'center'].includes(k)) fail(`slice has no key "${k}" (keys: image, insets, mode, scale, center)`);
+    const ins = Array.isArray(s.insets) ? s.insets : [s.insets];
+    if (s.insets === undefined || ![1, 2, 4].includes(ins.length) || !ins.every((v) => typeof v === 'number' && v >= 0)) fail('slice.insets must be a number or [top, right, bottom, left] in source px (the border that is kept unstretched), e.g. insets:[24, 24, 24, 24]');
+    if (s.mode !== undefined && !['stretch', 'tile'].includes(s.mode)) fail('slice.mode must be "stretch" (default) or "tile"');
+  }
+  if (e.anim !== undefined) {
+    if (!e.anim || typeof e.anim !== 'object' || Array.isArray(e.anim)) fail('anim must be {<property>: [[t, value, ease?], ...]}, e.g. anim:{opacity:[[0,0],[0.3,1,"ease_out"]], at:[[0,[-200,0]],[0.4,[0,0],"spring"]]}');
+    for (const [p, keys] of Object.entries(e.anim)) {
+      if (!ANIM_PROPS.includes(p)) fail(`anim cannot key "${p}" (properties: ${ANIM_PROPS.join(', ')})`);
+      if (!Array.isArray(keys) || !keys.length || !keys.every((k) => Array.isArray(k) && k.length >= 2 && typeof k[0] === 'number' && k[0] >= 0)) fail(`anim.${p} must be a list of keys [t seconds, value, ease?], e.g. [[0, 0], [0.3, 1, "ease_out"]]`);
+      for (let i = 0; i < keys.length; i++) {
+        if (i && keys[i][0] <= keys[i - 1][0]) fail(`anim.${p} key times must increase (key ${i} is at ${keys[i][0]} s, after ${keys[i - 1][0]} s)`);
+        if (keys[i][2] !== undefined && !easing(keys[i][2])) fail(`anim.${p} key ${i}: unknown ease ${JSON.stringify(keys[i][2])} (eases: ${EASINGS.join(', ')})`);
+        if (['color', 'fill', 'border'].includes(p) && !parseColor(keys[i][1], palette)) fail(`anim.${p} key ${i}: "${keys[i][1]}" is not a colour`);
+      }
+    }
+  }
   if (e.type === 'text' && typeof e.text !== 'string' && typeof e.text !== 'number') fail('text needs text:"..." (use {path} to show live data, e.g. "{ammo.current}/{ammo.max}")');
   if (e.type === 'icon' && typeof e.icon !== 'string') fail('icon needs icon:"<name>" (art_hud list shows the names)');
   if (e.type === 'path' && typeof e.d !== 'string') fail('path needs d:"M.. L.. Z" (and viewBox:[0,0,24,24])');
