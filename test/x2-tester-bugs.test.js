@@ -236,3 +236,12 @@ test('X2 #8 #10: the layering statistic leaves a ground mat out and is per group
   assert.ok(r2.stored);
   assert.deepEqual(E.run('model_build_layers', { name: 'x2gnd2' }).depth.ground_left_out, ['mat']);
 });
+
+test('X2 ship: a form-only blueprint points to preview, not build_layers; a too-big class warning names the class that fits', () => {
+  const f = E.run('model_form', { name: 'x2craft', form: { points: { a: [0, 0, 0], b: [8, 0, 0], c: [0, 3, 0], d: [0, 0, 16] }, masses: [{ id: 'm', faces: [['a', 'c', 'b'], ['a', 'b', 'd'], ['a', 'd', 'c'], ['b', 'c', 'd']] }] } });
+  assert.ok(f.triangles > 0);
+  const r = E.run('model_blueprint', { name: 'x2craft' });
+  assert.match(r.next, /^preview \{name:"x2craft"/);
+  const info = JSON.stringify(E.run('model_info', { name: 'x2craft' }));
+  assert.match(info, /set the class: update \{name:\\"x2craft\\", class:\\"vehicle_(small|large)\\"\}/);
+});
