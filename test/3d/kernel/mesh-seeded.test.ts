@@ -38,7 +38,7 @@ test("creases: kept straight, smallest angle along them meets 12 degrees at ever
   for (const size of [0.4, 0.2, 0.1])
     for (const seed of [1, 2, 3]) {
       const { mesh, report } = seededFacet(box, { size, seed, uneven: 0.6 });
-      assert.ok(mesh.check?.ok, mesh.check?.message);
+      assert.ok(mesh.check?.ok, String(mesh.check?.message));
       assert.ok(
         report.smallestAngleAtLines >= 12,
         `size ${size} seed ${seed}: ${report.smallestAngleAtLines} deg on creases`,
@@ -52,7 +52,7 @@ test("creases: kept straight, smallest angle along them meets 12 degrees at ever
 
 test("facets are single triangles, coplanar ones join; region kept per triangle", () => {
   const { mesh, report } = seededFacet(B.blob(0.06), { size: 0.25, seed: 4 });
-  assert.ok(mesh.check?.ok, mesh.check?.message);
+  assert.ok(mesh.check?.ok, String(mesh.check?.message));
   assert.ok(report.facets <= report.triangles);
   assert.ok(report.facetArea.largest >= report.facetArea.median);
   assert.ok(report.facetArea.median >= report.facetArea.smallest);
@@ -125,7 +125,7 @@ test("tubes by rings: bent tapered tube keeps 85 % of its thickness, no spikes",
       seed: 3,
       axes: [{ points: B.bentAxis() }],
     });
-    assert.ok(mesh.check?.ok, mesh.check?.message);
+    assert.ok(mesh.check?.ok, String(mesh.check?.message));
     const us = [0.15, 0.3, 0.45, 0.6, 0.75, 0.9];
     const w = widthRatio(mesh, tube, B.BENT.centre, us);
     assert.ok(w >= 0.85, `size ${size}: thinnest ${w.toFixed(3)} of the input`);
@@ -147,7 +147,7 @@ test("hand-like body: five tubes by rings, palm by seeds, no finger under 85 %",
   const axes = B.handAxes();
   for (const size of [0.03, 0.018, 0.011]) {
     const { mesh, report } = seededFacet(hand, { size, seed: 5, axes });
-    assert.ok(mesh.check?.ok, mesh.check?.message);
+    assert.ok(mesh.check?.ok, String(mesh.check?.message));
     assert.equal(report.zones.length, 5);
     for (const f of B.HAND.fingers) {
       const d = f.dir;
@@ -187,7 +187,7 @@ test("regions carried: borders exactly on the input's borders, region per triang
     for (const [kk, s] of regionsAt) if (s.size > 1) border.add(kk);
   }
   const { mesh } = seededFacet(hull, { size: 0.5, seed: 2 });
-  assert.ok(mesh.check?.ok, mesh.check?.message);
+  assert.ok(mesh.check?.ok, String(mesh.check?.message));
   const regionsAt = new Map<number, Set<number>>();
   for (let t = 0; t < mesh.triangles.length / 3; t++)
     for (let k = 0; k < 3; k++) {
@@ -230,7 +230,7 @@ test("symmetry: mirror-exact, nothing on the plane faulty", () => {
   const hull = B.hullBody(0.08);
   for (const size of [0.9, 0.3]) {
     const { mesh } = seededFacet(hull, { size, seed: 7, symmetry: true });
-    assert.ok(mesh.check?.ok, mesh.check?.message);
+    assert.ok(mesh.check?.ok, String(mesh.check?.message));
     const P = mesh.positions;
     const keys = new Set<string>();
     for (let v = 0; v < P.length / 3; v++) keys.add(key(P, v));
@@ -252,7 +252,7 @@ test("size per region: the hood gets smaller facets than the wing", () => {
     seed: 1,
     uneven: 0,
   });
-  assert.ok(mesh.check?.ok, mesh.check?.message);
+  assert.ok(mesh.check?.ok, String(mesh.check?.message));
   const e = edgeLengthsByRegion(mesh);
   assert.ok(
     (e.get("hull:hood") ?? 0) < (e.get("hull:wing") ?? 0),
@@ -275,7 +275,7 @@ test("stated lines are kept as edges; stated facets are one flat polygon", () =>
     seed: 1,
     lines: [{ points: line }],
   });
-  assert.ok(mesh.check?.ok, mesh.check?.message);
+  assert.ok(mesh.check?.ok, String(mesh.check?.message));
   const P = mesh.positions;
   const near = (p: Vec3) => {
     for (let v = 0; v < P.length / 3; v++)
@@ -314,7 +314,7 @@ test("stated lines are kept as edges; stated facets are one flat polygon", () =>
     seed: 1,
     facets: [{ name: "top", points: quad }],
   });
-  assert.ok(r.mesh.check?.ok, r.mesh.check?.message);
+  assert.ok(r.mesh.check?.ok, String(r.mesh.check?.message));
   assert.equal(r.report.zones[0].kind, "facet");
   assert.ok((r.report.zones[0].planarity ?? 1) < 0.05);
 });
@@ -330,7 +330,7 @@ test("onVertices: every corner is a vertex of the input", () => {
     axes: B.handAxes(),
     onVertices: true,
   });
-  assert.ok(mesh.check?.ok, mesh.check?.message);
+  assert.ok(mesh.check?.ok, String(mesh.check?.message));
   for (let v = 0; v < mesh.positions.length / 3; v++)
     assert.ok(
       inputKeys.has(key(mesh.positions, v)),
@@ -342,7 +342,7 @@ test("thin plate: thickness kept by its creases at sizes far above it", () => {
   const plate = B.thinPlate();
   for (const size of [0.4, 0.1]) {
     const { mesh, report } = seededFacet(plate, { size, seed: 9 });
-    assert.ok(mesh.check?.ok, mesh.check?.message);
+    assert.ok(mesh.check?.ok, String(mesh.check?.message));
     assert.ok(Math.abs(report.volumeRatio - 1) < 1e-6, `${report.volumeRatio}`);
     assert.ok(report.smallestAngle >= 12, `${report.smallestAngle}`);
   }
