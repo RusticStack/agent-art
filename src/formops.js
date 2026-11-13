@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelDefs } from './modelstore.js';
-import { buildForm, massPolys, formMesh, r4, newell } from './model/form.js';
+import { buildForm, massPolys, formMesh, r4, newell, massIdOf } from './model/form.js';
 import { applyEdit, EDIT_OPS } from './model/formedit.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { decodeImage } from './jpeg.js';
@@ -221,31 +221,55 @@ function line(img, A, B, c, dash = 0, a = 1) {
  * ridges (hard solid orange, soft dashed), point ids, and a difference layer (model silhouette + creases vs the
  * photo's edges: white = both, yellow = model only, cyan = photo only). Output at the image's aspect ratio.
  */
-export function overlayImage(img, c, T, built, o = {}) {
+export function overlayImage(img, c, T, built, o = {}, S = null) {
   const W0 = img.width, H0 = img.height, sc = Math.min(1, (o.size ?? 1024) / Math.max(W0, H0));
   const W = Math.max(16, Math.round(W0 * sc)), H = Math.max(16, Math.round(H0 * sc));
   const out = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4) };
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const s = (Math.min(H0 - 1, Math.floor((y + 0.5) / sc)) * W0 + Math.min(W0 - 1, Math.floor((x + 0.5) / sc))) * 4; out.data.set([img.data[s], img.data[s + 1], img.data[s + 2], 255], (y * W + x) * 4); }
   const pr = (X) => { const q = c.project(X); return q ? [q[0] * sc, q[1] * sc, q[2]] : null; };
-  // shaded model: per-triangle Lambert, z-buffered
+  // shaded model: per-triangle Lambert, z-buffered. INT5: with S (meshShade) each pixel takes its material like the
+  // preview: the texture colour (wear included), emissive faces glow unlit, glass is see-through over what is behind it
   const zb = new Float32Array(W * H).fill(Infinity), mask = new Uint8Array(W * H), op = o.opacity ?? 0.5;
   const L = unit([0.4, 0.8, 0.5]);
-  const shade = new Float32Array(W * H);
-  for (let t = 0; t < T.length; t += 9) {
+  const MC = new Float32Array(W * H * 3), WT = new Float32Array(W * H);
+  const raster = (t, fn) => {
     const A = [T[t], T[t + 1], T[t + 2]], B = [T[t + 3], T[t + 4], T[t + 5]], C = [T[t + 6], T[t + 7], T[t + 8]];
-    const p = [pr(A), pr(B), pr(C)]; if (p.some((q) => !q)) continue;
+    const p = [pr(A), pr(B), pr(C)]; if (p.some((q) => !q)) return;
     const n = unit(newell([A, B, C])), lum = 0.35 + 0.65 * Math.abs(dot(n, L));
-    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]); if (Math.abs(d) < 1e-12) continue;
+    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]); if (Math.abs(d) < 1e-12) return;
     const x0 = Math.max(0, Math.floor(Math.min(p[0][0], p[1][0], p[2][0]))), x1 = Math.min(W - 1, Math.ceil(Math.max(p[0][0], p[1][0], p[2][0])));
     const y0 = Math.max(0, Math.floor(Math.min(p[0][1], p[1][1], p[2][1]))), y1 = Math.min(H - 1, Math.ceil(Math.max(p[0][1], p[1][1], p[2][1])));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const px = x + 0.5, py = y + 0.5, w0 = ((p[1][0] - px) * (p[2][1] - py) - (p[2][0] - px) * (p[1][1] - py)) / d, w1 = ((p[2][0] - px) * (p[0][1] - py) - (p[0][0] - px) * (p[2][1] - py)) / d, w2 = 1 - w0 - w1;
       if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
-      const q = y * W + x, z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
-      if (z < zb[q]) { zb[q] = z; mask[q] = 1; shade[q] = lum; }
+      fn(y * W + x, w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2], lum, w0, w1, w2);
     }
+  };
+  const glassTris = [];
+  for (let t = 0; t < T.length; t += 9) {
+    const s = S ? S[t / 9] : null;
+    if (s && s.glass) { glassTris.push(t); continue; }
+    raster(t, (q, z, lum, w0, w1, w2) => {
+      if (!(z < zb[q])) return;
+      zb[q] = z; mask[q] = 1;
+      if (!s) { const v = 225 * lum; MC.set([v, v * 1.02, v * 1.06], q * 3); WT[q] = op; return; }
+      const col = s.sample(w0, w1, w2);
+      if (s.emissive) { const e = s.emissive(w0, w1, w2), g = [0, 1, 2].map((k) => col[k] * 0.5 + e[k]), m = Math.max(255, ...g); MC.set(g.map((x) => (x * 255) / m), q * 3); WT[q] = Math.max(op, 0.85); return; }   // a glow brighter than white keeps its hue
+      MC.set([col[0] * lum, col[1] * lum, col[2] * lum], q * 3); WT[q] = op;
+    });
   }
-  for (let q = 0; q < W * H; q++) if (mask[q]) { const v = 225 * shade[q]; for (let k = 0; k < 3; k++) out.data[q * 4 + k] = out.data[q * 4 + k] * (1 - op) + [v, v * 1.02, v * 1.06][k] * op; }
+  // glass after the opaque faces (nearest first is not needed: one layer reads): tinted over the model behind it (or the photo)
+  for (const t of glassTris) {
+    const s = S[t / 9], a = s.opacity;
+    raster(t, (q, z, lum, w0, w1, w2) => {
+      if (!(z < zb[q])) return;
+      const col = s.sample(w0, w1, w2);
+      for (let k = 0; k < 3; k++) MC[q * 3 + k] = mask[q] && WT[q] ? MC[q * 3 + k] * (1 - a) + col[k] * (0.6 + 0.4 * lum) * a : col[k] * (0.6 + 0.4 * lum);
+      WT[q] = mask[q] && WT[q] ? WT[q] : op * Math.max(0.35, a);
+      mask[q] = 1; zb[q] = z; // the depth stays the nearest surface, so edges and scores are those of the plain overlay
+    });
+  }
+  for (let q = 0; q < W * H; q++) if (mask[q]) for (let k = 0; k < 3; k++) out.data[q * 4 + k] = out.data[q * 4 + k] * (1 - WT[q]) + MC[q * 3 + k] * WT[q];
   const visible = (X) => { const q = pr(X); if (!q) return null; const x = Math.floor(q[0]), y = Math.floor(q[1]); if (x < 0 || y < 0 || x >= W || y >= H) return q; return q[2] <= zb[y * W + x] * 1.002 + 1e-4 ? q : null; };
   let diff = null;
   if (o.diff !== false) {
@@ -301,8 +325,221 @@ export function wholeModelTris(engine, build, name) {
   if (!def || !(def.parts || []).length) return null;
   try {
     const bb = build(engine, def);
-    return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), parts: def.parts.filter((p) => p && !p.hidden).length };
+    return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), S: meshShade(bb.mesh), parts: def.parts.filter((p) => p && !p.hidden).length };
   } catch { return null; }
+}
+/**
+ * INT5: per triangle of a mesh (the order of meshTris3: overlay groups left out) what the overlay paints, like the
+ * preview's material: sample(w0, w1, w2) = the texture colour at that point (wear textures included; a colour key
+ * when the texture has no pixels), emissive(w0, w1, w2) = the glow added unlit, glass + opacity = see-through.
+ */
+export function meshShade(mesh) {
+  const S = [];
+  const hex = (k) => { const m = /#([0-9a-f]{6})/i.exec(String(k ?? '')); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : [190, 194, 202]; };
+  for (const g of mesh.groups.values()) {
+    if (g.overlay) continue;
+    const t = g.tex || {}, data = t.data, Wt = t.width | 0, Ht = t.height | 0, has = data && Wt > 0 && Ht > 0 && data.length >= Wt * Ht * 4;
+    const flat = has ? null : hex(t.key ?? t.name);
+    const spec = t.material || null, tr = Number(t.v2?.transmission?.factor ?? 0) || 0, glass = !!(spec && (spec.glass || (spec.blend && spec.opacity < 1))) || tr > 0;
+    const lin8 = (x) => 255 * Math.pow(Math.max(0, Number(x) || 0), 1 / 2.2); // a linear emissive colour as display sRGB
+    const e2 = t.v2?.emissive, eS = Math.max(0.6, Math.min(1.5, Number(e2?.strength ?? 1) || 1));
+    const at = (idx, w0, w1, w2) => {
+      if (!has || !g.uv || !g.uv.length) return 0;
+      const a = idx[0], b = idx[1], c = idx[2];
+      const u = g.uv[a * 2] * w0 + g.uv[b * 2] * w1 + g.uv[c * 2] * w2, v = g.uv[a * 2 + 1] * w0 + g.uv[b * 2 + 1] * w1 + g.uv[c * 2 + 1] * w2;
+      let x = Math.floor(u * Wt) % Wt, y = Math.floor(v * Ht) % Ht; if (x < 0) x += Wt; if (y < 0) y += Ht;
+      return (y * Wt + x) * 4;
+    };
+    for (let i = 0; i + 2 < g.idx.length; i += 3) {
+      const idx = [g.idx[i], g.idx[i + 1], g.idx[i + 2]];
+      const sample = has ? (w0, w1, w2) => { const p = at(idx, w0, w1, w2); return [data[p], data[p + 1], data[p + 2]]; } : () => flat;
+      let emissive = null;
+      if (t.emissive && t.emissive.length) emissive = (w0, w1, w2) => { const p = at(idx, w0, w1, w2), ea = (t.emissive[p + 3] ?? 255) / 255; return e2?.color ? e2.color.map((x) => Math.min(255, lin8(x) * ea * eS)) : [t.emissive[p] * ea * eS, t.emissive[p + 1] * ea * eS, t.emissive[p + 2] * ea * eS]; };
+      else if (e2?.color) emissive = () => e2.color.map((x) => Math.min(255, lin8(x) * eS));
+      S.push({ sample, emissive, glass, opacity: glass ? Number(spec?.opacity ?? (tr > 0 ? Math.max(0.2, 1 - tr * 0.8) : 0.35)) : 1 });
+    }
+  }
+  return S;
+}
+
+// ---------- FM2 B: patch by id ----------
+/** Mass ids folded to lower case (ids are case-insensitive). -> the ids that changed ("A_b -> a_b"). */
+function lowerIds(form) {
+  const out = [];
+  for (const m of form.masses || []) if (m && typeof m.id === 'string' && massIdOf(m.id) !== m.id) { out.push(`${m.id} -> ${massIdOf(m.id)}`); m.id = massIdOf(m.id); }
+  for (const m of form.masses || []) if (m && m.boolean && typeof m.boolean.with === 'string') m.boolean.with = massIdOf(m.boolean.with);
+  return out;
+}
+/** Where a face id lives in the stored form: {M, i} (a written face) or {M, gen:true} (generated / op face: face_set). */
+function findFace(form, fid) {
+  for (const M of form.masses || []) {
+    const mid = massIdOf(M.id);
+    let auto = 0;
+    for (let i = 0; i < (M.faces || []).length; i++) {
+      const f = M.faces[i], id = f && !Array.isArray(f) && f.id !== undefined ? f.id : `${mid}.f${auto++}`;
+      if (id === fid) return { M, i };
+    }
+  }
+  const mid = String(fid).split('.')[0], M = (form.masses || []).find((x) => massIdOf(x.id) === massIdOf(mid));
+  return M ? { M, gen: true } : null;
+}
+/**
+ * patch:{points?:{id:[x,y,z] | {from, by} | null}, masses?:{"<id>": {..fields} | null}, faces?:{"<face id>": {pts?, material?,
+ * shade?, group?, facet_tone?, wear?} | null}, add_faces?:{"<mass id>": [faces]}, defs?:{"<name>": def | null}}.
+ * Fields merge into what is stored (null removes). A new mass id adds the mass. -> changed (counts and ids).
+ */
+export function patchForm(form, pt) {
+  if (!pt || typeof pt !== 'object' || Array.isArray(pt)) throw new Error('patch must be {points?, masses?, faces?, add_faces?, defs?} (each keyed by id; null removes)');
+  const known = ['points', 'masses', 'faces', 'add_faces', 'defs', 'mirror'];
+  for (const k of Object.keys(pt)) if (!known.includes(k)) throw new Error(`patch.${k} is not a field (${known.join(', ')})`);
+  const ch = {};
+  const note = (k, s) => (ch[k] ??= []).push(s);
+  if (pt.mirror !== undefined) { form.mirror = pt.mirror; note('form', `mirror ${JSON.stringify(pt.mirror)}`); }
+  for (const [id, v] of Object.entries(pt.points || {})) {
+    form.points = form.points || {};
+    if (v === null) { if (!Object.hasOwn(form.points, id)) throw new Error(`patch.points: no point "${id}" to remove`); delete form.points[id]; note('points', `-${id}`); }
+    else { note('points', `${Object.hasOwn(form.points, id) ? '' : '+'}${id}`); form.points[id] = v; }
+  }
+  for (const [name, v] of Object.entries(pt.defs || {})) { form.defs = form.defs || {}; if (v === null) delete form.defs[name]; else form.defs[name] = v; note('defs', `${v === null ? '-' : ''}${name}`); }
+  form.masses = form.masses || [];
+  for (const [id0, v] of Object.entries(pt.masses || {})) {
+    const id = massIdOf(id0), i = form.masses.findIndex((m) => massIdOf(m.id) === id);
+    if (v === null) { if (i < 0) throw new Error(`patch.masses: no mass "${id0}" to remove (masses: ${form.masses.map((m) => m.id).join(', ')})`); form.masses.splice(i, 1); note('masses', `-${id}`); continue; }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`patch.masses["${id0}"] must be {field: value | null, ..}`);
+    if (i < 0) { form.masses.push({ id, ...v }); note('masses', `+${id}`); continue; }
+    const M = form.masses[i];
+    for (const [k, x] of Object.entries(v)) { if (k === 'id') continue; if (x === null) delete M[k]; else M[k] = x; }
+    note('masses', `${id}: ${Object.keys(v).join(', ')}`);
+  }
+  for (const [mid0, list] of Object.entries(pt.add_faces || {})) {
+    const M = form.masses.find((m) => massIdOf(m.id) === massIdOf(mid0));
+    if (!M) throw new Error(`patch.add_faces: no mass "${mid0}"`);
+    if (!Array.isArray(list)) throw new Error(`patch.add_faces["${mid0}"] must be a list of faces ([ids] or {pts, id?, material?})`);
+    M.faces = [...(M.faces || []), ...list];
+    note('faces', `+${list.length} on ${massIdOf(mid0)}`);
+  }
+  for (const [fid, v] of Object.entries(pt.faces || {})) {
+    const hit = findFace(form, fid);
+    if (!hit) throw new Error(`patch.faces: no face "${fid}" (face ids are <mass>.f<n>, or the id you gave; the form reply lists masses)`);
+    const { M } = hit;
+    if (hit.gen) {
+      // a generated or op-made face: its fields go to face_set (geometry comes from the generator)
+      if (v === null) throw new Error(`patch.faces["${fid}"]: a generated face cannot be removed here; use edit {op:"delete_face", face:"${fid}"}`);
+      if (v.pts) throw new Error(`patch.faces["${fid}"]: a generated face has no pts to set; move its points (patch.points) or edit it`);
+      M.face_set = { ...(M.face_set || {}), [fid]: { ...((M.face_set || {})[fid] || {}), ...v } };
+      note('faces', `${fid} (face_set): ${Object.keys(v).join(', ')}`);
+      continue;
+    }
+    if (v === null) { M.faces.splice(hit.i, 1); note('faces', `-${fid}`); continue; }
+    const f0 = M.faces[hit.i], f = Array.isArray(f0) ? { pts: f0 } : { ...f0 };
+    // an auto-named face keeps its id when it becomes an object
+    if (f.id === undefined) f.id = fid;
+    for (const [k, x] of Object.entries(v)) { if (x === null) delete f[k]; else f[k] = x; }
+    M.faces[hit.i] = f;
+    note('faces', `${fid}: ${Object.keys(v).join(', ')}`);
+  }
+  return Object.fromEntries(Object.entries(ch).map(([k, L]) => [k, L.length > 12 ? [...L.slice(0, 12), `.. ${L.length - 12} more`] : L]));
+}
+
+// ---------- FM2 C: facade check ----------
+/**
+ * Per mass: closed or open, thin size (smallest extent across its main axes), single floating panels; for the whole form:
+ * the share of what the six standard views see that is a back face (seen from behind = not modelled). -> {facade} or {}.
+ */
+export function facadeCheck(built, T) {
+  const masses = [];
+  for (const m of built.masses) {
+    if (m.hidden || thinByDesign(m)) continue; // INT5: glass, holograms, wire frames and ground mats are thin on purpose
+    const ids = new Set(); for (const p of m.polys) for (const id of p.ids) ids.add(id);
+    const Q = [...ids].map((id) => built.P.get(id));
+    const c = mul(Q.reduce(add, [0, 0, 0]), 1 / Math.max(1, Q.length));
+    // principal axes from the covariance (power iteration for the smallest spread = 3 - the two largest)
+    const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (const q of Q) { const d = sub(q, c); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[i][j] += d[i] * d[j]; }
+    const thin = minExtent(Q, c, C);
+    const open = m.topo ? m.topo.open.length : 0;
+    masses.push({ mass: m.id, closed: !open && !(m.topo && m.topo.nonManifold.length), ...(open ? { open_edges: open } : {}), thin_m: r4(thin), ...(open && m.polys.length <= 2 ? { panel: true } : {}) });
+  }
+  // back faces seen from the six views (orthographic, 96 px)
+  const views = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0], bottom: [0, -1, 0] };
+  const share = {};
+  for (const [v, dir] of Object.entries(views)) share[v] = backShare(T, dir);
+  const worst = Object.entries(share).sort((x, y) => y[1] - x[1])[0];
+  const openN = masses.filter((x) => !x.closed).length, panels = masses.filter((x) => x.panel).map((x) => x.mass);
+  return { masses, seen_from_behind: share, worst_view: worst[0], open_masses: openN, panels };
+}
+function minExtent(Q, c, C) {
+  let best = Infinity;
+  // try the axis directions and the covariance eigen-ish directions (power iteration on C and its inverse proxy)
+  const dirs = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  let v = [0.57, 0.58, 0.58];
+  for (let it = 0; it < 30; it++) { const w = [dot(C[0], v), dot(C[1], v), dot(C[2], v)]; v = unit(w); if (!Number.isFinite(v[0])) break; }
+  let v2 = unit(sub([0.3, 0.9, 0.1], mul(v, dot([0.3, 0.9, 0.1], v))));
+  for (let it = 0; it < 30; it++) { let w = [dot(C[0], v2), dot(C[1], v2), dot(C[2], v2)]; w = sub(w, mul(v, dot(w, v))); v2 = unit(w); }
+  const v3 = unit([v[1] * v2[2] - v[2] * v2[1], v[2] * v2[0] - v[0] * v2[2], v[0] * v2[1] - v[1] * v2[0]]);
+  dirs.push(v3);
+  for (const d of dirs) { if (!(Math.abs(d[0]) + Math.abs(d[1]) + Math.abs(d[2]) > 0.5)) continue; let lo = Infinity, hi = -Infinity; for (const q of Q) { const s = dot(sub(q, c), d); lo = Math.min(lo, s); hi = Math.max(hi, s); } best = Math.min(best, hi - lo); }
+  return best;
+}
+/** Share (0..1) of covered pixels whose front-most triangle faces away from a viewer looking along -dir. */
+function backShare(T, dir) {
+  const N = 96, up = Math.abs(dir[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0];
+  const r = unit([up[1] * dir[2] - up[2] * dir[1], up[2] * dir[0] - up[0] * dir[2], up[0] * dir[1] - up[1] * dir[0]]), u = [dir[1] * r[2] - dir[2] * r[1], dir[2] * r[0] - dir[0] * r[2], dir[0] * r[1] - dir[1] * r[0]];
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < T.length; i += 3) { const p = [T[i], T[i + 1], T[i + 2]], x = dot(p, r), y = dot(p, u); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const s = (N - 2) / Math.max(1e-9, x1 - x0, y1 - y0);
+  const zb = new Float32Array(N * N).fill(-Infinity), back = new Uint8Array(N * N);
+  for (let t = 0; t < T.length; t += 9) {
+    const P3 = [[T[t], T[t + 1], T[t + 2]], [T[t + 3], T[t + 4], T[t + 5]], [T[t + 6], T[t + 7], T[t + 8]]];
+    const n = newell(P3), facing = dot(n, dir);
+    if (Math.abs(facing) < 1e-12) continue;
+    const p = P3.map((q) => [(dot(q, r) - x0) * s + 1, (dot(q, u) - y0) * s + 1, dot(q, dir)]);
+    const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+    if (Math.abs(d) < 1e-12) continue;
+    const xa = Math.max(0, Math.floor(Math.min(p[0][0], p[1][0], p[2][0]))), xb = Math.min(N - 1, Math.ceil(Math.max(p[0][0], p[1][0], p[2][0])));
+    const ya = Math.max(0, Math.floor(Math.min(p[0][1], p[1][1], p[2][1]))), yb = Math.min(N - 1, Math.ceil(Math.max(p[0][1], p[1][1], p[2][1])));
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+      const px = x + 0.5, py = y + 0.5, w0 = ((p[1][0] - px) * (p[2][1] - py) - (p[2][0] - px) * (p[1][1] - py)) / d, w1 = ((p[2][0] - px) * (p[0][1] - py) - (p[0][0] - px) * (p[2][1] - py)) / d, w2 = 1 - w0 - w1;
+      if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+      const q = y * N + x, z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
+      if (z > zb[q] + 1e-9) { zb[q] = z; back[q] = facing < 0 ? 1 : 0; }
+    }
+  }
+  let cov = 0, b = 0;
+  for (let q = 0; q < N * N; q++) if (zb[q] > -Infinity) { cov++; b += back[q]; }
+  return cov ? +(b / cov).toFixed(3) : 0;
+}
+/** INT5: a material you see through (glass, tinted glass, a canopy, transmission, opacity under 1, additive glow). */
+function seeThrough(mat) {
+  if (typeof mat === 'string') return /glass|canopy/i.test(mat);
+  if (!mat || typeof mat !== 'object' || Array.isArray(mat)) return false;
+  return !!(mat.glass || mat.transmission || mat.additive || (mat.opacity !== undefined && Number(mat.opacity) < 1) || (typeof mat.lib === 'string' && /glass/i.test(mat.lib)));
+}
+/**
+ * INT5: a mass that is thin by design, never a facade: ground:true (a mat or floor under the object), a hologram
+ * (holo), a canopy, a wire-only frame, or every face see-through (a glass pane). -> the reason, or null.
+ */
+export function thinByDesign(m) {
+  if (m.ground) return 'ground';
+  if (m.holo) return 'holo';
+  if (m.canopy) return 'canopy';
+  if (m.wire && typeof m.wire === 'object' && m.wire.only) return 'wire';
+  if (m.polys.length && m.polys.every((p) => seeThrough(p.mat ?? m.material))) return 'glass';
+  return null;
+}
+/** The reply part of the facade check (short; the warning names the fix). rebuild(ids) = the form mesh of those masses. */
+function facadeReply(built, mesh, rebuild = null) {
+  // INT5: masses thin by design are left out of the panels and of what the views see (their faces are meant to be seen from both sides)
+  const exempt = built.masses.filter((m) => !m.hidden && thinByDesign(m));
+  const keep = built.masses.filter((m) => !m.hidden && !thinByDesign(m)).map((m) => m.id);
+  const T = !exempt.length ? meshTris3(mesh, unitsPerMetre({ style: 'smooth' })) : keep.length && rebuild ? meshTris3(rebuild(new Set(keep)), unitsPerMetre({ style: 'smooth' })) : new Float64Array(0);
+  const ex = exempt.length ? { exempt: exempt.slice(0, 8).map((m) => `${m.id} (${thinByDesign(m)})`) } : {};
+  if (!T.length) return exempt.length ? { facade: { open_masses: 0, ...ex } } : {};
+  const f = facadeCheck(built, T);
+  const worst = f.seen_from_behind[f.worst_view];
+  const out = { facade: { open_masses: f.open_masses, seen_from_behind: f.seen_from_behind, ...(f.panels.length ? { panels: f.panels.slice(0, 8) } : {}), thin: f.masses.filter((x) => x.thin_m < 0.004).map((x) => x.mass).slice(0, 8), ...ex } };
+  if (worst > 0.15 || f.panels.length) out.facade.warning = `a facade: ${Math.round(worst * 100)}% of the ${f.worst_view} view sees faces from behind${f.panels.length ? `, ${f.panels.length} single panels (${f.panels.slice(0, 3).join(', ')})` : ''}. Make volumes: close:true, thickness:m, or box / prism / tub; then preview {views:"turntable"}`;
+  return out;
 }
 
 // ---------- the action ----------
@@ -320,14 +557,18 @@ export function formOpsFor(api) {
         const mg = a.merge;
         if (mg.points) form.points = { ...(form.points || {}), ...mg.points };
         if (mg.mirror !== undefined) form.mirror = mg.mirror;
-        if (mg.masses) { form.masses = form.masses || []; for (const m of mg.masses) { const i = form.masses.findIndex((x) => x.id === m.id); if (i >= 0) form.masses[i] = m; else form.masses.push(m); } }
+        if (mg.masses) { form.masses = form.masses || []; for (const m of mg.masses) { const i = form.masses.findIndex((x) => massIdOf(x.id) === massIdOf(m.id)); if (i >= 0) form.masses[i] = m; else form.masses.push(m); } }
         if (mg.cameras) form.cameras = { ...(form.cameras || {}), ...mg.cameras };
         if (mg.picks) { form.picks = form.picks || []; for (const p of mg.picks) { const i = form.picks.findIndex((x) => x.id === p.id); if (i >= 0) form.picks[i] = p; else form.picks.push(p); } }
       }
+      // FM2 B: patch by id without re-sending the form; the reply's changed lists what moved
+      let changed = null;
+      if (a.patch) { if (!form) throw new Error(`model "${a.name}" has no form to patch: send form:{..} first`); changed = patchForm(form, a.patch); }
+      const lowered = form ? lowerIds(form) : [];
       if (a.remove) {
         if (!form) throw new Error(`model "${a.name}" has no form to remove from`);
         for (const id of a.remove.points || []) delete form.points[id];
-        if (a.remove.masses) form.masses = (form.masses || []).filter((m) => !a.remove.masses.includes(m.id));
+        if (a.remove.masses) form.masses = (form.masses || []).filter((m) => !a.remove.masses.map(massIdOf).includes(massIdOf(m.id)));
         if (a.remove.picks) form.picks = (form.picks || []).filter((p) => !a.remove.picks.includes(p.id));
       }
       let converted = null;
@@ -366,8 +607,8 @@ export function formOpsFor(api) {
       }
       const t0 = performance.now();
       const built = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
-      const ctx = { tex: (r) => ({ key: String(r), width: 64, height: 64 }) };
-      const mesh = formMesh(built, {}, ctx);
+      const ctx = { tex: (r) => ({ key: String(r), width: 64, height: 64 }), surface: false };
+      const mesh = formMesh(built, { blueprint: def?.blueprint ?? null }, ctx);
       const ms = Math.round(performance.now() - t0);
       if (picks.solved.size) form.solved = Object.fromEntries([...picks.solved].map(([k, v]) => [k, v])); else delete form.solved;
       // store: the form on the blueprint, a form part when there is none
@@ -380,6 +621,10 @@ export function formOpsFor(api) {
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles,
         ...(converted ? { to_form: converted } : {}),
+        ...(changed ? { changed } : {}),
+        ...(lowered.length ? { ids_lowered: lowered.slice(0, 8) } : {}),
+        ...(a.patch || a.merge ? { sent_chars: JSON.stringify(a.patch ?? a.merge).length } : {}),
+        ...facadeReply(built, mesh, (only) => formMesh(built, { blueprint: def?.blueprint ?? null }, ctx, only)),
         ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
@@ -393,12 +638,15 @@ export function formOpsFor(api) {
         // X2: the whole model (blueprint-built parts, hull, rooms, kit and the form) over the reference, scored on all of it
         const whole = wholeModelTris(this, build, a.name);
         const T = whole ? whole.T : meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
-        const o = overlayImage(img, c.cam, T, built, ov);
-        reply.overlay_drew = whole ? { parts: whole.parts, triangles: T.length / 9 } : { parts: 'form masses only', triangles: T.length / 9 };
+        // INT5: materials as the preview shows them (colour and wear textures, glass see-through, emissive glow); materials:false = plain grey
+        const S = ov.materials === false ? null : whole ? whole.S : meshShade(mesh);
+        const o = overlayImage(img, c.cam, T, built, ov, S);
+        const mats = S ? { glass_tris: S.filter((x) => x.glass).length, emissive_tris: S.filter((x) => x.emissive).length } : { materials: false };
+        reply.overlay_drew = whole ? { parts: whole.parts, triangles: T.length / 9, ...mats } : { parts: 'form masses only', triangles: T.length / 9, ...mats };
         const png = encodePNG(o.img.width, o.img.height, o.img.data);
         const file = exportPath(this, modelDefs(this).get(a.name), { path: ov.path ?? `${a.name}.form_overlay.png` }, '.png');
         fs.writeFileSync(file, png);
-        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model; grey = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
+        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
       const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass));

@@ -25,7 +25,7 @@ export function normFacetTone(v) {
  * Write the tone into g.ao (per vertex) of every face group. -> {facets, smooth, min, max} (what was toned).
  * @param {import('./mesh.js').Mesh} mesh @param {{amount:number, seed:number, normal:number}} t
  */
-export function applyFacetTone(mesh, t) {
+export function applyFacetTone(mesh, t0) {
   let facets = 0, smooth = 0, lo = Infinity, hi = -Infinity, fi = 0;
   for (const g of mesh.groups.values()) {
     if (g.overlay || !g.faces || g.facetToned) continue;   // a group object shared with an already toned mesh keeps its tone
@@ -34,6 +34,8 @@ export function applyFacetTone(mesh, t) {
     const ao = g.ao ? Array.from(g.ao) : new Array(vc).fill(1);
     for (const f of g.faces) {
       fi++;
+      const t = f.ftone ?? t0;   // FM2: a form mass or face may carry its own facet_tone
+      if (!t) continue;
       let own = true;
       for (let k = f.i; k < f.i + f.ic && own; k++) if (uses[g.idx[k]] > 1) own = false;
       if (!own) { smooth++; continue; }
