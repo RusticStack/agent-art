@@ -29,7 +29,21 @@ export type {
   CheckOptions,
 } from "./validity.ts";
 export type { Primitive, FieldSolidArgs } from "./field.ts";
-export type { FacetOptions, FacetStats, FacetMethod } from "./facet.ts";
+export type {
+  FacetOptions,
+  FacetStats,
+  FacetMethod,
+  QuadricFacetOptions,
+  SeededFacetOptions,
+} from "./facet.ts";
+export type {
+  SeededOptions,
+  SeededReport,
+  SizeSpec,
+  AxisSpec,
+  FacetSpec,
+} from "./seeded.ts";
+export { seededFacet } from "./seeded.ts";
 export type { Plane } from "./mirror.ts";
 export type { Hit, RegionCurvature } from "./query.ts";
 export { FrozenMeshError } from "./solid.ts";
@@ -132,4 +146,36 @@ export class MeshKernel {
   curvature(m: RegionMesh): query.RegionCurvature[] {
     return query.curvatureByRegion(this.lib, m);
   }
+}
+
+// ---------- check policy for large meshes, final check ----------
+
+export { withCheckPolicy } from "./solid.ts";
+export type { CheckMode, CheckPolicy } from "./solid.ts";
+
+/**
+ * The same kernel with a check policy on every operation (see `CheckMode` in `solid.ts`):
+ * `kernelWithCheck(k, { check: "auto" })` skips the self-intersection test on meshes of 50 000
+ * triangles and more. Run `finalCheck` once on the result.
+ */
+export function kernelWithCheck(
+  k: MeshKernel,
+  policy: solid.CheckPolicy,
+): MeshKernel {
+  return new Proxy(k, {
+    get(target, key, receiver) {
+      const v: unknown = Reflect.get(target, key, receiver);
+      if (typeof v !== "function" || key === "constructor") return v;
+      return (...args: unknown[]) =>
+        solid.withCheckPolicy(policy, () =>
+          (v as (...a: unknown[]) => unknown).apply(target, args),
+        );
+    },
+  });
+}
+
+/** The full check, once, on a finished mesh: attaches the report to `check` and returns it. */
+export function finalCheck(m: RegionMesh, opts?: CheckOptions): ValidityReport {
+  m.check = checkMesh(m, { ...opts, skipSelfIntersection: false });
+  return m.check;
 }

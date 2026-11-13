@@ -4,42 +4,61 @@
 
 import { CadError } from "../../backends/cad.ts";
 
-export type ErrorCode =
-  | "section.open"
-  | "section.crossing"
-  | "section.zero"
-  | "section.corner"
-  | "section.offset"
-  | "section.hole"
-  | "section.plane"
-  | "section.simplify"
-  | "extrude.zero"
-  | "extrude.draft"
-  | "revolve.axis"
-  | "loft.sections"
-  | "sweep.path"
-  | "shell.thick"
-  | "shell.open"
-  | "boolean.failed"
-  | "boolean.empty"
-  | "boolean.miss"
-  | "boolean.pieces"
-  | "finish.size"
-  | "finish.none"
-  | "query.empty"
-  | "query.name"
-  | "memory"
-  | "library";
+/**
+ * Every code the kernel raises, stable strings (callers compare on them; existing codes never
+ * change). Callers' own refusals use `<kind>.<cause>` codes on the same KernelError type.
+ */
+export const ERROR_CODES = [
+  "section.open",
+  "section.crossing",
+  "section.zero",
+  "section.corner",
+  "section.offset",
+  "section.hole",
+  "section.plane",
+  "section.simplify",
+  "extrude.zero",
+  "extrude.draft",
+  "revolve.axis",
+  "loft.sections",
+  "sweep.path",
+  "shell.thick",
+  "shell.open",
+  "boolean.failed",
+  "boolean.empty",
+  "boolean.miss",
+  "boolean.pieces",
+  "finish.size",
+  "finish.none",
+  "query.empty",
+  "query.name",
+  "memory",
+  "library",
+  "rename.clash",
+  "rename.empty",
+  "transform.matrix",
+  "mirror.plane",
+  "finish.stage",
+  "finish.select",
+  "finish.rule",
+  "finish.order",
+  "finish.input",
+] as const;
+
+/** A caller's own code, `<kind>.<cause>` (for example `form.touch`). */
+export type CallerCode = `${string}.${string}`;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export class KernelError extends Error {
-  readonly code: ErrorCode;
+  readonly code: ErrorCode | CallerCode;
   /** Where it failed: names and positions in metres. */
   readonly place: string;
   /** A call that would work, or what to change. */
   readonly retry: string;
   readonly libraryMessage: string;
   constructor(
-    code: ErrorCode,
+    code: ErrorCode | CallerCode,
     cause: string,
     place: string,
     retry: string,
@@ -101,3 +120,63 @@ export function translate(
 export const fmt = (v: number): string => Number(v.toFixed(5)).toString();
 export const fmtP = (p: readonly number[]): string =>
   `(${p.map(fmt).join(", ")})`;
+
+/**
+ * Up to `n` existing names nearest to `name` (edit distance, then alphabetical), for a refusal
+ * that names an unknown face, edge, part or operation.
+ */
+export function nearestNames(
+  name: string,
+  names: Iterable<string>,
+  n = 3,
+): string[] {
+  return [...new Set(names)]
+    .map((x) => ({ x, d: editDistance(name, x) }))
+    .sort((a, b) => a.d - b.d || a.x.localeCompare(b.x))
+    .slice(0, n)
+    .map((e) => e.x);
+}
+
+/** The refusal for an unknown name: code `query.name`, the nearest names as place, the fix. */
+export function unknownName(
+  what: string,
+  name: string,
+  names: Iterable<string>,
+  retry = `use one of the names listed`,
+): KernelError {
+  const near = nearestNames(name, names);
+  return new KernelError(
+    "query.name",
+    `No ${what} is named "${name}".`,
+    near.length
+      ? `nearest names: ${near.map((x) => `"${x}"`).join(", ")}`
+      : `there is no ${what} yet`,
+    retry,
+  );
+}
+
+/** True for a KernelError, and with `code` for that code only. */
+export function isKernelError(
+  e: unknown,
+  code?: ErrorCode | CallerCode,
+): e is KernelError {
+  return e instanceof KernelError && (code === undefined || e.code === code);
+}
+
+function editDistance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j];
+      row[j] = Math.min(
+        row[j] + 1,
+        row[j - 1] + 1,
+        prev + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      prev = cur;
+    }
+  }
+  return row[b.length];
+}

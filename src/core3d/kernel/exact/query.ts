@@ -11,6 +11,11 @@ export interface FaceItem {
   name: string;
   /** Name without the piece index. */
   base: string;
+  /**
+   * A piece's stable address, kept when a patch moves pieces past each other:
+   * `<base>#<name of a face only this piece touches>`. Set only on pieces that have one.
+   */
+  alias?: string;
   op: string;
   role: string;
   piece: number;
@@ -64,6 +69,10 @@ export interface FaceQuery {
 
 export interface EdgeQuery {
   name?: string;
+  /** Edges with exactly one of these names. */
+  names?: string[];
+  /** Edges on any face with one of these names (exact names, pieces as `op:role#k`, or a base name for all its pieces). */
+  faces?: string[];
   /** Edges between a face matching the first pattern and one matching the second. */
   between?: [string, string];
   /** Edges on a face matching this pattern. */
@@ -97,8 +106,17 @@ export const glob = (pattern: string): RegExp =>
       "$",
   );
 
-const matches = (re: RegExp, item: { name: string; base?: string }): boolean =>
-  re.test(item.name) || (item.base !== undefined && re.test(item.base));
+const matches = (
+  re: RegExp,
+  item: { name: string; base?: string; alias?: string },
+): boolean =>
+  re.test(item.name) ||
+  (item.base !== undefined && re.test(item.base)) ||
+  (item.alias !== undefined && re.test(item.alias));
+
+/** A name with the `@<op>` that says which operation reported it, without that suffix. */
+export const withoutOp = (name: string): string =>
+  name.replace(/@[A-Za-z0-9_.-]+$/, "");
 
 const baseOf = (name: string): string => name.replace(/#\d+$/, "");
 
@@ -125,7 +143,7 @@ const inBox = (p: Vec3, b: Box, tol: number) =>
 
 export function filterFaces(all: FaceItem[], q: FaceQuery): FaceItem[] {
   const tol = q.tolerance ?? 1e-6;
-  const name = q.name ? glob(q.name) : null;
+  const name = q.name ? glob(withoutOp(q.name)) : null;
   const op = q.op ? glob(q.op) : null;
   const role = q.role ? glob(q.role) : null;
   const plane = q.inPlane ? planeOf(q.inPlane) : null;
@@ -162,6 +180,8 @@ export function filterEdges(
   const of = q.of ? glob(q.of) : null;
   const plane = q.inPlane ? planeOf(q.inPlane) : null;
   const along = q.along ? norm(q.along) : null;
+  const names = q.names ? new Set(q.names) : null;
+  const faces = q.faces ? new Set(q.faces) : null;
   const fm = (re: RegExp, n: string) => re.test(n) || re.test(baseOf(n));
   return all.filter((e) => {
     if (name && !matches(name, { name: e.name, base: baseOf(e.name) }))
@@ -172,6 +192,9 @@ export function filterEdges(
       if (!((fm(a, f0) && fm(b, f1)) || (fm(a, f1) && fm(b, f0)))) return false;
     }
     if (of && !(fm(of, e.faces[0]) || fm(of, e.faces[1]))) return false;
+    if (names && !names.has(e.name)) return false;
+    if (faces && !e.faces.some((f) => faces.has(f) || faces.has(baseOf(f))))
+      return false;
     if (q.rimOf) {
       const ins = e.faces.map((f) => opOf(f) === q.rimOf);
       if (ins[0] === ins[1]) return false;

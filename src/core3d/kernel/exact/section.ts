@@ -252,13 +252,13 @@ export function samples(p: Prim, n = 24): V2[] {
   return out;
 }
 
-function loopPolygon(loop: Prim[]): V2[] {
+export function loopPolygon(loop: Prim[]): V2[] {
   const pts: V2[] = [];
   for (const p of loop) pts.push(...samples(p).slice(0, -1));
   return pts;
 }
 
-function signedArea(poly: V2[]): number {
+export function signedArea(poly: V2[]): number {
   let a = 0;
   for (let i = 0; i < poly.length; i++)
     a += cross2(poly[i], poly[(i + 1) % poly.length]);
@@ -760,7 +760,8 @@ function buildLoop(
   if (spec.close) {
     const s = startOf(loop[0]);
     const e = endOf(loop[loop.length - 1]);
-    if (d2(s, e) > EPS) loop.push({ kind: "line", a: e, b: s, name: "close" });
+    if (d2(s, e) > EPS)
+      loop.push({ kind: "line", a: e, b: s, name: `${prefix}close` });
   }
   checkClosed(loop, label);
   if (spec.simplify) loop = simplifyLoop(loop, spec.simplify, label);

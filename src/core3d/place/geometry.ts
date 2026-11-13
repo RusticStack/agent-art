@@ -52,9 +52,13 @@ export interface EdgeInfo {
 }
 
 /** Region mesh of an exact part, one region per named face. */
-export function partMesh(cad: Cad, part: Part, tolerance = 0.0002): RegionMesh {
-  const { shape, names } = part.regions();
-  const c = cad.mesh(shape, tolerance, 0.3);
+export function partMesh(
+  _cad: Cad,
+  part: Part,
+  tolerance = 0.0002,
+): RegionMesh {
+  const names = part.names();
+  const c = part.mesh(tolerance, 0.3);
   const index = new Map<string, number>();
   const regions: { name: string; op: string }[] = [];
   const faceRegion = names.map((n) => {

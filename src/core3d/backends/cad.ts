@@ -147,6 +147,8 @@ export interface Cad {
   wire(edges: Edge3[]): ShapeRef;
   /** A planar face from an outer wire and hole wires. */
   planarFace(outer: ShapeRef, holes: ShapeRef[]): ShapeRef;
+  /** The same wire run the other way (same edges): a hole must run against its outline. */
+  reversedWire(wire: ShapeRef): ShapeRef;
   extrudeFace(face: ShapeRef, vector: Vec3): BuiltSolid;
   /** Angle in radians; a full turn makes no caps. */
   revolveFace(
@@ -162,7 +164,13 @@ export interface Cad {
   shell(shape: ShapeRef, open: ShapeRef[], thickness: number): OpResult;
   fuse(a: ShapeRef, b: ShapeRef): OpResult;
   common(a: ShapeRef, b: ShapeRef): OpResult;
-  bounds(shape: ShapeRef): { min: Vec3; max: Vec3 };
+  /** Box around the shape. Padded by the library's tolerance unless `tight` (exact geometry, no gap). */
+  bounds(shape: ShapeRef, tight?: boolean): { min: Vec3; max: Vec3 };
+  /**
+   * The shape moved by an affine map, rows [r11 r12 r13 tx, r21 r22 r23 ty, r31 r32 r33 tz]
+   * (metres for t). Rotations, moves and mirrors; the history maps each face to its image.
+   */
+  transform(shape: ShapeRef, matrix: number[]): OpResult;
   /** Number of separate solids in a shape. */
   solidCount(shape: ShapeRef): number;
   /** Unit tangent of an edge at its middle, along its own direction. */
@@ -679,6 +687,12 @@ function makeCad(OC: any, R: any): Cad {
         );
       return ref(builder.Wire());
     },
+    reversedWire(wire) {
+      const r = raw(wire).Reversed();
+      const w = OC.TopoDS.Wire(r);
+      r.delete();
+      return ref(w);
+    },
     planarFace(outer, holes) {
       const builder = T(new OC.BRepBuilderAPI_MakeFace(raw(outer), true));
       if (!builder.IsDone())
@@ -837,9 +851,42 @@ function makeCad(OC: any, R: any): Cad {
         throw new CadError("Intersect failed.", "BRepAlgoAPI_Common not done");
       return { shape: ref(builder.Shape()), history: historyOf(builder) };
     },
-    bounds(shape) {
+    transform(shape, m) {
+      try {
+        const trsf = T(new OC.gp_Trsf());
+        trsf.SetValues(
+          m[0],
+          m[1],
+          m[2],
+          m[3] * S,
+          m[4],
+          m[5],
+          m[6],
+          m[7] * S,
+          m[8],
+          m[9],
+          m[10],
+          m[11] * S,
+        );
+        const builder = T(
+          new OC.BRepBuilderAPI_Transform(raw(shape), trsf, true, false),
+        );
+        return {
+          shape: ref(builder.Shape()),
+          history: {
+            modified: (s: ShapeRef) => listOf(builder.Modified(raw(s))),
+            deleted: () => false,
+            generated: () => [],
+          },
+        };
+      } catch (e) {
+        throw new CadError("Transform failed.", libraryText(e));
+      }
+    },
+    bounds(shape, tight) {
       const box = T(new OC.Bnd_Box());
-      OC.BRepBndLib.Add(raw(shape), box, true);
+      if (tight) OC.BRepBndLib.AddOptimal(raw(shape), box, false, false);
+      else OC.BRepBndLib.Add(raw(shape), box, true);
       if (box.IsVoid()) return { min: [0, 0, 0], max: [0, 0, 0] };
       const a = T(box.CornerMin());
       const b = T(box.CornerMax());

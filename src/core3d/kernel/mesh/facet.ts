@@ -21,17 +21,26 @@ import { triNormal } from "./types.ts";
 import { afterOp, refuseIfFrozen } from "./solid.ts";
 import { weldMap } from "./validity.ts";
 import { meshVolume } from "./query.ts";
+import { seededFacet } from "./seeded.ts";
+import type { SeededOptions, SeededReport } from "./seeded.ts";
 
-export type FacetMethod = "quadric";
+export type FacetMethod = "quadric" | "seeded";
 
-export interface FacetOptions {
+/** `method: "seeded"`: facets from seeds at a stated size (see `seeded.ts`). */
+export interface SeededFacetOptions extends SeededOptions {
+  method: "seeded";
+}
+
+export type FacetOptions = QuadricFacetOptions | SeededFacetOptions;
+
+export interface QuadricFacetOptions {
   /** Total triangles wanted. */
   budget: number;
   /** Triangles per region name (reached when that region's border allows it). */
   regionBudgets?: Record<string, number>;
   /** Smallest facet size in metres (square root of twice the area); the budget drops until met. */
   minFacet?: number;
-  method?: FacetMethod;
+  method?: "quadric";
   /** "seam" (default): borders thinned along their line. "lock": every border vertex kept. */
   borders?: "seam" | "lock";
   /** More even triangles (the library's regularisation). Default false: larger, irregular facets. */
@@ -52,6 +61,8 @@ export interface FacetStats {
   /** Smallest facet size reached, metres. */
   smallestFacet: number;
   ms: number;
+  /** Seeded method only: its full report. */
+  seeded?: SeededReport;
 }
 
 export function facet(
@@ -61,10 +72,29 @@ export function facet(
 ): { mesh: RegionMesh; stats: FacetStats } {
   const t0 = performance.now();
   refuseIfFrozen("facet", input);
+  if (opts.method === "seeded") {
+    const { mesh, report } = seededFacet(input, opts);
+    mesh.tone = facetTone(mesh, opts.light);
+    const got = new Array(mesh.regions.length).fill(0);
+    for (const r of mesh.region) got[r]++;
+    return {
+      mesh,
+      stats: {
+        method: "seeded",
+        budget: 0,
+        triangles: report.triangles,
+        regions: mesh.regions.map((r, i) => ({ name: r.name, got: got[i] })),
+        volumeChange: report.volumeRatio - 1,
+        smallestFacet: Math.sqrt(2 * report.facetArea.smallest),
+        ms: performance.now() - t0,
+        seeded: report,
+      },
+    };
+  }
   const method = opts.method ?? "quadric";
   if (method !== "quadric")
     throw new Error(
-      `facet: method "${String(method)}" is not built; use "quadric".`,
+      `facet: method "${String(method)}" is not built; use "quadric" or "seeded".`,
     );
   if (!(opts.budget > 0))
     throw new Error(

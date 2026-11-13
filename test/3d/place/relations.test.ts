@@ -441,3 +441,60 @@ test("the resolver works without a document: same input, same output", async () 
   assert.equal(a.text, b.text);
   assert.throws(() => place(geo, { ...spec, relations: [] }), PlaceError);
 });
+
+test("offset_from: plain numbers in the host face's across and up from a face centre, a point or a part", async () => {
+  const { geo } = await build(cad, BASE);
+  const f = geo.face(TOP, "t").frame;
+  const at = (rel: Record<string, unknown>, others = [] as never[]) =>
+    place(
+      geo,
+      {
+        name: "stud",
+        size: [0.01, 0.01, 0.004],
+        relations: [{ rel: "proud_of", face: TOP }, rel as never],
+        symmetry: "none",
+      },
+      others,
+    ).parts[0]!;
+  const a = at({ rel: "offset_from", face: TOP, by: [0.01, -0.02] });
+  const d = [0, 1, 2].map((k) => a.centre[k]! - f.origin[k]!);
+  const dot = (u: number[], v: readonly number[]) =>
+    u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
+  close(dot(d, f.across), 0.01, "across");
+  close(dot(d, f.up), -0.02, "up");
+  // a point: the same position given as the face centre's coordinates
+  const b = at({ rel: "offset_from", point: f.origin, by: [0.01, -0.02] });
+  for (let k = 0; k < 3; k++) close(b.centre[k]!, a.centre[k]!, `point ${k}`);
+  // a placed part's centre
+  const c = at({ rel: "offset_from", part: "stud", by: [0, 0.01] }, [
+    a,
+  ] as never);
+  close(
+    dot(
+      [0, 1, 2].map((k) => c.centre[k]! - a.centre[k]!),
+      f.up,
+    ),
+    0.01,
+    "from a part",
+  );
+  assert.match(
+    place(geo, {
+      name: "s",
+      size: [0.01, 0.01, 0.004],
+      relations: [
+        { rel: "proud_of", face: TOP },
+        { rel: "offset_from", face: TOP, by: [0.01, 0] },
+      ],
+      symmetry: "none",
+    }).text,
+    /by proud_of body:side\.3 \(rests on it\), offset_from body:side\.3 by \(0\.010, 0\.000\) m/,
+  );
+  assert.throws(
+    () => at({ rel: "offset_from", face: TOP, by: [0.01] }),
+    /by must be \[across, up\]/,
+  );
+  assert.throws(
+    () => at({ rel: "offset_from", face: TOP, part: "x", by: [0, 0] }),
+    /exactly one of face, part, point/,
+  );
+});

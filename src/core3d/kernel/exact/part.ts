@@ -24,12 +24,14 @@ import type {
   ShapeRef,
   Vec3,
 } from "../../backends/cad.ts";
-import { KernelError, fmt, fmtP, translate } from "./errors.ts";
+import { KernelError, fmt, fmtP, translate, unknownName } from "./errors.ts";
 import {
   cross3,
   distanceToPrim,
   edges3,
+  loopPolygon,
   resolveSection,
+  signedArea,
   samples,
   to2,
   to3,
@@ -42,6 +44,7 @@ import {
   glob,
   nearbyEdges,
   nearbyFaces,
+  withoutOp,
 } from "./query.ts";
 import type {
   EdgeItem,
@@ -74,7 +77,57 @@ export type OpKind =
   | "join"
   | "intersect"
   | "chamfer"
-  | "fillet";
+  | "fillet"
+  | "rename"
+  | "transform"
+  | "mirror";
+
+/** One face as a rename function sees it. */
+export interface RenameFace {
+  /** Index in the library's face order (as `names()`). */
+  index: number;
+  op: string;
+  role: string;
+  /** `<op>:<role>`, without a piece index. */
+  name: string;
+  /** How the face got its name: from the library's history or matched by geometry. */
+  via: "history" | "geometry";
+}
+
+/** One edge of a finish set: its name and its size (chamfer distance or fillet radius), metres. */
+export interface FinishEdge {
+  edge: string;
+  size: number;
+}
+
+/** Where a point lands on a named face: the point on the face and the face's outward normal there. */
+export interface OnFace {
+  point: Vec3;
+  normal: Vec3;
+}
+
+/**
+ * New roles by full name (`body:cap.end`) or by role (`cap.end`, every face with that role);
+ * or a function returning a new role (or `<op>:<role>` to change the op too), null to keep.
+ */
+export type RenameSpec =
+  Record<string, string> | ((face: RenameFace) => string | null);
+
+/** A rigid motion: `turn` in degrees about X, then Y, then Z (around `about`, default the origin), then `move` in metres. */
+export interface Motion {
+  move?: Vec3;
+  turn?: Vec3;
+  about?: Vec3;
+}
+
+/** A mirror plane: `x` is the plane X = 0 (normal along X), likewise `y`, `z`; or any plane by a point and a normal. */
+export type MirrorPlane = "x" | "y" | "z" | { normal: Vec3; point?: Vec3 };
+
+export interface Bounds {
+  min: Vec3;
+  max: Vec3;
+  size: Vec3;
+}
 
 export interface OpRecord {
   op: string;
@@ -225,7 +278,7 @@ export class Part {
       "faceItems",
       "edgeTable",
       "fillConvexity",
-      "edgeLimits",
+      "limitsOf",
       "measure",
       "assignPieces",
     ]) {
@@ -817,12 +870,472 @@ export class Part {
     return { shape: this.shape, names: this.names() };
   }
 
+  // ---------- renaming, moving, mirroring, tight bounds ----------
+
+  /**
+   * A new part with face roles renamed (this part is unchanged). Names stay unique: two
+   * different names may not become one. The op log is kept and the rename added to it.
+   */
+  renamed(rename: RenameSpec, id = "rename"): Part {
+    const t = performance.now();
+    const next = this.renameTo(rename, id, false);
+    const p = this.copy();
+    p.setNames(next);
+    p.log.push(...this.log);
+    p.record("rename", id, t);
+    return p;
+  }
+
+  /**
+   * Renames face roles on this part in place (no log entry). Same spec as `renamed`; with
+   * `merge: true` two names may become one (their faces become pieces of that name).
+   */
+  rename(
+    rename: RenameSpec,
+    opts: { id?: string; merge?: boolean } = {},
+  ): this {
+    this.setNames(
+      this.renameTo(rename, opts.id ?? "rename", opts.merge ?? false),
+    );
+    return this;
+  }
+
+  private setNames(next: (FaceName | null)[]): void {
+    this.recs.forEach((r, i) => {
+      r.name = next[i];
+      r.piece = 0;
+      r.pieces = 1;
+    });
+    this.faceCache = null;
+    this.edgeCache = null;
+    this.assignPieces();
+  }
+
+  private renameTo(
+    rename: RenameSpec,
+    id: string,
+    merge: boolean,
+  ): (FaceName | null)[] {
+    const named = this.recs.map((r, index) =>
+      r.name
+        ? {
+            index,
+            op: r.name.op,
+            role: r.name.role,
+            name: nameText(r.name),
+            via: r.name.via,
+          }
+        : null,
+    );
+    let fn: (f: RenameFace) => string | null;
+    if (typeof rename === "function") fn = rename;
+    else {
+      const bases = new Set(named.flatMap((n) => (n ? [n.name] : [])));
+      const roles = new Set(named.flatMap((n) => (n ? [n.role] : [])));
+      for (const k of Object.keys(rename))
+        if (!bases.has(k) && !roles.has(k))
+          throw unknownName(
+            "face",
+            k,
+            bases,
+            "rename by a full name (<op>:<role>) or a role from names()",
+          );
+      fn = (f) => rename[f.name] ?? rename[f.role] ?? null;
+    }
+    const next: (FaceName | null)[] = this.recs.map((r) => r.name);
+    const from = new Map<string, Set<string>>();
+    named.forEach((n) => {
+      if (!n) return;
+      const out = fn(n);
+      if (out === "")
+        throw new KernelError(
+          "rename.empty",
+          `Rename "${id}": the new name of "${n.name}" is empty.`,
+          `part "${this.id}", face "${n.name}"`,
+          'give a role such as "grip.left", or null to keep the name',
+        );
+      if (out !== null) {
+        const c = out.indexOf(":");
+        next[n.index] =
+          c > 0
+            ? { op: out.slice(0, c), role: out.slice(c + 1), via: n.via }
+            : { ...this.recs[n.index].name!, role: out };
+      }
+      const key = nameText(next[n.index]!);
+      from.set(key, (from.get(key) ?? new Set<string>()).add(n.name));
+    });
+    const clash = merge ? [] : [...from].filter(([, olds]) => olds.size > 1);
+    if (clash.length)
+      throw new KernelError(
+        "rename.clash",
+        `Rename "${id}" gives ${clash.length === 1 ? "a name" : `${clash.length} names`} to more than one face: ${clash
+          .slice(0, 4)
+          .map(
+            ([k, olds]) =>
+              `"${k}" from ${[...olds]
+                .sort()
+                .map((o) => `"${o}"`)
+                .join(" and ")}`,
+          )
+          .join("; ")}.`,
+        `part "${this.id}"`,
+        "give each face its own new name, or keep one of them",
+      );
+    return next;
+  }
+
+  /** A new part moved rigidly (a Motion, or a 3x4 / 4x4 row-major matrix whose turn part is a rotation). Names unchanged. */
+  transformed(motion: Motion | number[], id = "transform"): Part {
+    const t = performance.now();
+    const m = Array.isArray(motion)
+      ? motion.slice(0, 12)
+      : motionMatrix(motion);
+    if (m.length !== 12 || m.some((v) => !Number.isFinite(v)))
+      throw new KernelError(
+        "transform.matrix",
+        `Transform "${id}" needs 12 numbers (3 rows of 4); it has ${m.length}.`,
+        `part "${this.id}"`,
+        "give { move: [x, y, z], turn: [ax, ay, az] } or a 3x4 matrix",
+      );
+    const bad = rigidFault(m);
+    if (bad)
+      throw new KernelError(
+        "transform.matrix",
+        `Transform "${id}": the matrix is not a rigid motion (${bad}).`,
+        `part "${this.id}", rows ${[0, 1, 2].map((r) => fmtP(m.slice(r * 4, r * 4 + 3))).join(" ")}`,
+        bad.includes("mirror")
+          ? "use mirrorPart(part, plane) for a mirror"
+          : "give { move, turn } instead of a matrix",
+      );
+    return this.mapped(m, null, "transform", id, t);
+  }
+
+  /**
+   * A new part mirrored across a plane. Every face name gets `suffix` after its role
+   * (default ".m": `body:cap.end` becomes `body:cap.end.m`).
+   */
+  mirrored(
+    plane: MirrorPlane = "x",
+    opts: { suffix?: string; id?: string } = {},
+  ): Part {
+    const t = performance.now();
+    const id = opts.id ?? "mirror";
+    const { n, p } = mirrorPlaneOf(plane, id, this.id);
+    const k = 2 * dot(n, p);
+    const m = [
+      1 - 2 * n[0] * n[0],
+      -2 * n[0] * n[1],
+      -2 * n[0] * n[2],
+      k * n[0],
+      -2 * n[1] * n[0],
+      1 - 2 * n[1] * n[1],
+      -2 * n[1] * n[2],
+      k * n[1],
+      -2 * n[2] * n[0],
+      -2 * n[2] * n[1],
+      1 - 2 * n[2] * n[2],
+      k * n[2],
+    ];
+    const suffix = opts.suffix ?? ".m";
+    return this.mapped(m, (role) => role + suffix, "mirror", id, t);
+  }
+
+  /**
+   * This part joined with its mirror image into one solid (a new part). The half must reach the
+   * plane; faces of the image carry the suffix (default ".m").
+   */
+  withMirror(
+    plane: MirrorPlane = "x",
+    opts: { suffix?: string; id?: string } = {},
+  ): Part {
+    const image = this.mirrored(plane, opts);
+    const out = this.copy();
+    out.log.push(...this.log);
+    try {
+      out.join(image);
+    } catch (e) {
+      out.dispose();
+      image.dispose();
+      throw e;
+    }
+    return out;
+  }
+
+  /** Tight box of the part, or of one named face, metres (no tolerance padding). */
+  bounds(faceName?: string): Bounds {
+    return this.scope.run(() => {
+      const shape =
+        faceName === undefined
+          ? this.shape
+          : this.recs[this.faceItems().indexOf(this.face(faceName))].face;
+      const b = this.cad.bounds(shape, true);
+      return { min: b.min, max: b.max, size: sizeOf(b) };
+    });
+  }
+
+  /** Stable piece addresses: alias -> current positional name (see FaceItem.alias). */
+  aliases(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const f of this.faceItems()) if (f.alias) out[f.alias] = f.name;
+    return out;
+  }
+
+  // ---------- public calls for the hard-surface kinds ----------
+
+  /**
+   * A point stepped onto the exact surface of a face, and the face's unit normal there. From
+   * `point`, the step goes along `dir` or against it, by the point's distance to the face,
+   * whichever lands nearer (a mesh point lies within its tolerance of the face). Null when no
+   * face has this positional name (`op:role` or `op:role#k`).
+   */
+  onFace(name: string, point: Vec3, dir: Vec3): OnFace | null {
+    const i = this.faceItems().findIndex((f) => f.name === name);
+    if (i < 0) return null;
+    const ex = this.recs[i].face;
+    return this.scope.run(() => {
+      let p0 = point;
+      const dd = this.cad.distanceToPoint(ex, point);
+      if (dd > 1e-12) {
+        const pOut = addv(point, dir, dd);
+        const pIn = addv(point, dir, -dd);
+        p0 =
+          this.cad.distanceToPoint(ex, pOut) < this.cad.distanceToPoint(ex, pIn)
+            ? pOut
+            : pIn;
+      }
+      return { point: p0, normal: normv(this.cad.normalAt(ex, p0)) };
+    });
+  }
+
+  /** Triangles of the part, one library face per `faceOfTriangle` entry in `names()` order. */
+  mesh(tolerance: number, angularTolerance: number) {
+    return this.scope.run(() =>
+      this.cad.mesh(this.shape, tolerance, angularTolerance),
+    );
+  }
+
+  /**
+   * Per edge: the largest finish its two faces allow (distance to the nearest edge of each face
+   * that does not touch it; halved when that edge is in the list too). Unknown names are refused
+   * with `query.name` and the nearest names.
+   */
+  limits(edgeNames: string[]): TooShort[] {
+    return this.limitsOf(this.edgeIndex(edgeNames, "use a name from edges()"));
+  }
+
+  /**
+   * Chamfers or fillets a set of edges with a size each, in one library call. New faces are
+   * `<id>:<kind>.<edge>`; patches where finishes meet that belong to no single edge become
+   * `<id>:<kind>.corner` (pieces by position), unless `corner: false`. Returns false and leaves
+   * the part as it was when the library refuses the set or the result is not one valid solid.
+   * Unknown edge names are refused with `query.name`; a size not above 0 with `finish.none`.
+   * `cad` replaces the library for the call (a stand-in in tests); default the part's own.
+   */
+  finishSet(
+    kind: "chamfer" | "fillet",
+    id: string,
+    set: FinishEdge[],
+    opts: { corner?: boolean; cad?: Cad } = {},
+  ): boolean {
+    const t = performance.now();
+    if (!set.length || set.some((s) => !(s.size > 0)))
+      throw new KernelError(
+        "finish.none",
+        `${kind} "${id}": ${set.length ? "every size must be above 0 m" : "no edge is given"}.`,
+        `part "${this.id}"`,
+        `give [{ edge: "<a>|<b>", size: 0.0005 }]`,
+      );
+    const idx = this.edgeIndex(
+      set.map((s) => s.edge),
+      `${kind} "${id}": use a name from edges()`,
+    );
+    const table = this.edgeTable();
+    const edges = idx.map((i) => table.refs[i]);
+    const sizes = set.map((s) => s.size);
+    const prefix = `${kind}.`;
+    let ok = false;
+    this.scope.run(() => {
+      try {
+        const lib = opts.cad ?? this.cad;
+        const r =
+          kind === "chamfer"
+            ? lib.chamfer(this.shape, edges, sizes)
+            : lib.fillet(this.shape, edges, sizes);
+        if (!this.cad.isValid(r.shape) || this.cad.solidCount(r.shape) !== 1)
+          return;
+        const generated = set.map((s, k) => ({
+          edge: edges[k],
+          name: { op: id, role: prefix + s.edge, via: "history" as const },
+        }));
+        this.adopt(r.shape, this.sources(), r.history, generated);
+        if (opts.corner ?? true) {
+          let renamed = false;
+          for (const rec of this.recs)
+            if (
+              rec.name &&
+              rec.name.op === id &&
+              rec.name.via === "geometry" &&
+              rec.name.role.startsWith(prefix)
+            ) {
+              rec.name = { ...rec.name, role: `${prefix}corner` };
+              renamed = true;
+            }
+          if (renamed) this.setNames(this.recs.map((r) => r.name));
+        }
+        ok = true;
+      } catch (e) {
+        if (!(e instanceof CadError)) throw e;
+      }
+    });
+    if (ok) this.record(kind, id, t);
+    return ok;
+  }
+
+  /**
+   * One part made of several parts that may not touch (a compound tool: one cut or one join
+   * for many copies). The parts are fused in a balanced tree; every face keeps its name. The
+   * first part becomes the result; the others are used up (their library objects move to it).
+   */
+  static compound(parts: Part[]): Part {
+    if (!parts.length)
+      throw new KernelError(
+        "query.empty",
+        "A compound needs at least one part.",
+        "no parts given",
+        "pass the tool parts to combine",
+      );
+    let list = parts;
+    while (list.length > 1) {
+      const next: Part[] = [];
+      for (let i = 0; i < list.length; i += 2) {
+        const a = list[i];
+        const b = list[i + 1];
+        if (b) a.fuseLoose(b);
+        next.push(a);
+      }
+      list = next;
+    }
+    return list[0];
+  }
+
+  /** Fuses `other` into this part without the one-piece check (for compound tools). */
+  private fuseLoose(other: Part): void {
+    const t = performance.now();
+    this.scope.absorb(other.scope);
+    this.scope.run(() => {
+      let res;
+      try {
+        res = this.cad.fuse(this.shape, other.shape);
+      } catch (e) {
+        throw translate(
+          e,
+          "join",
+          `compound of "${this.id}" and "${other.id}"`,
+          "move the tools apart or into clear overlap",
+        );
+      }
+      this.adopt(
+        res.shape,
+        [...this.sources(), ...other.sources()],
+        res.history,
+        [],
+      );
+    });
+    this.record("join", other.id, t);
+  }
+
+  private edgeIndex(names: string[], retry: string): number[] {
+    const items = this.edgeTable().items;
+    return names.map((n) => {
+      const i = items.findIndex((e) => e.name === n);
+      if (i < 0)
+        throw unknownName(
+          "edge",
+          n,
+          items.map((e) => e.name),
+          retry,
+        );
+      return i;
+    });
+  }
+
   // ---------- internals ----------
+
+  /** The part mapped by an affine matrix into a new part; `roleFn` renames every role. */
+  private mapped(
+    m: number[],
+    roleFn: ((role: string) => string) | null,
+    kind: OpKind,
+    id: string,
+    t: number,
+  ): Part {
+    const scope = this.cad.scope();
+    const apply = (q: Vec3): Vec3 => [
+      m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3],
+      m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7],
+      m[8] * q[0] + m[9] * q[1] + m[10] * q[2] + m[11],
+    ];
+    try {
+      return scope.run(() => {
+        let res;
+        try {
+          res = this.cad.transform(this.shape, m);
+        } catch (e) {
+          throw translate(
+            e,
+            kind,
+            `${kind} "${id}" of part "${this.id}"`,
+            "check the matrix or plane",
+          );
+        }
+        const index = new FaceIndex(this.cad, this.cad.faces(res.shape));
+        const names: (FaceName | null)[] = index.faces.map(() => null);
+        const nameOf = (n: FaceName): FaceName =>
+          roleFn ? { ...n, role: roleFn(n.role) } : { ...n };
+        const missing: FaceRec[] = [];
+        for (const r of this.recs) {
+          if (!r.name) continue;
+          let hit = false;
+          for (const f of res.history.modified(r.face)) {
+            const i = index.find(f);
+            if (i >= 0 && !names[i]) {
+              names[i] = nameOf(r.name);
+              hit = true;
+            }
+          }
+          if (!hit) missing.push(r);
+        }
+        // history gave nothing: the face that holds the mapped point of the source face
+        for (const r of missing) {
+          const q = apply(this.cad.faceInfo(r.face).point);
+          const i = index.faces.findIndex(
+            (f, k) => !names[k] && this.cad.distanceToPoint(f, q) < SAME_POINT,
+          );
+          if (i >= 0) names[i] = { ...nameOf(r.name!), via: "geometry" };
+        }
+        const recs = index.faces.map((face, i) => ({
+          face,
+          name: names[i],
+          piece: 0,
+          pieces: 1,
+        }));
+        const part = new Part(this.cad, this.id, scope, res.shape, recs);
+        part.log.push(...this.log);
+        part.record(kind, id, t);
+        return part;
+      });
+    } catch (e) {
+      scope.free();
+      throw e;
+    }
+  }
 
   private face(name: string): FaceItem {
     const all = this.faceItems();
+    name = withoutOp(name);
     const f =
       all.find((x) => x.name === name) ??
+      all.find((x) => x.alias === name) ??
       (all.filter((x) => x.base === name).length === 1
         ? all.find((x) => x.base === name)
         : undefined);
@@ -841,7 +1354,13 @@ export class Part {
     sec: ResolvedSection,
     lift: number,
   ): ShapeRef {
-    const wires = sec.loops.map((l) => cad.wire(edges3(sec.frame, l, lift)));
+    // a hole runs against its outline (drawn the same way, the library makes an invalid face)
+    const turn = (l: Prim[]) => Math.sign(signedArea(loopPolygon(l)));
+    const outer = turn(sec.loops[0]);
+    const wires = sec.loops.map((l, i) => {
+      const w = cad.wire(edges3(sec.frame, l, lift));
+      return i > 0 && turn(l) === outer ? cad.reversedWire(w) : w;
+    });
     return cad.planarFace(wires[0], wires.slice(1));
   }
 
@@ -977,7 +1496,7 @@ export class Part {
         "name only selected edges in sizes, or widen the edge query",
       );
     const own = res.items.map((e) => sizes?.[e.name] ?? size);
-    const limits = this.edgeLimits(idx);
+    const limits = this.limitsOf(idx);
     const tooShort = limits.filter((l, k) => l.allows <= own[k]);
     const perEdge = sizes !== undefined && Object.keys(sizes).length > 0;
     // uniform: one value v for every edge; per edge: the too-short edges are capped at v, the rest keep their sizes
@@ -1072,7 +1591,7 @@ export class Part {
   }
 
   /** Per edge: how large a finish its two faces allow (distance to the nearest edge of each face that does not touch it). */
-  private edgeLimits(idx: number[]): TooShort[] {
+  private limitsOf(idx: number[]): TooShort[] {
     const table = this.edgeTable();
     const selected = idx.map((i) => table.refs[i]);
     return idx.map((i) => {
@@ -1266,7 +1785,31 @@ export class Part {
         area: info.area,
       };
     });
+    if (this.recs.some((r) => r.pieces > 1)) this.setAliases(this.faceCache);
     return this.faceCache;
+  }
+
+  /** A piece's alias: its base name and the first (sorted) face name only it touches in its group. */
+  private setAliases(items: FaceItem[]): void {
+    const table = this.edgeTable();
+    const near = items.map(() => new Set<string>());
+    for (const list of table.faceIdx)
+      for (const a of list)
+        for (const b of list) if (a !== b) near[a].add(items[b].base);
+    const groups = new Map<string, number[]>();
+    items.forEach((it, i) => {
+      if (this.recs[i].pieces > 1)
+        groups.set(it.base, [...(groups.get(it.base) ?? []), i]);
+    });
+    for (const [base, list] of groups)
+      for (const i of list) {
+        const own = [...near[i]]
+          .filter(
+            (n) => n !== base && !list.some((j) => j !== i && near[j].has(n)),
+          )
+          .sort();
+        if (own.length) items[i].alias = `${base}#${own[0]}`;
+      }
   }
 
   private edgeTable(): {
@@ -1351,6 +1894,69 @@ export class Part {
 // ---------- helpers ----------
 
 const opOf = (faceName: string): string => faceName.split(":")[0];
+
+/** Row-major 3x4 matrix of a Motion: turn X, then Y, then Z about `about`, then move. */
+function motionMatrix(mo: Motion): number[] {
+  const [ax, ay, az] = (mo.turn ?? [0, 0, 0]).map((d) => (d * Math.PI) / 180);
+  const cx = Math.cos(ax);
+  const sx = Math.sin(ax);
+  const cy = Math.cos(ay);
+  const sy = Math.sin(ay);
+  const cz = Math.cos(az);
+  const sz = Math.sin(az);
+  // R = Rz * Ry * Rx
+  const R = [
+    [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+    [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+    [-sy, cy * sx, cy * cx],
+  ];
+  const c = mo.about ?? [0, 0, 0];
+  const mv = mo.move ?? [0, 0, 0];
+  return R.flatMap((row, r) => [
+    ...row,
+    c[r] - (row[0] * c[0] + row[1] * c[1] + row[2] * c[2]) + mv[r],
+  ]);
+}
+
+/** Why a 3x4 matrix is not a rotation plus a move, or "" when it is. */
+function rigidFault(m: number[]): string {
+  const col = (k: number): Vec3 => [m[k], m[4 + k], m[8 + k]];
+  const cols = [col(0), col(1), col(2)];
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++) {
+      const d = dot(cols[i], cols[j]);
+      if (Math.abs(d - (i === j ? 1 : 0)) > 1e-6)
+        return i === j ? "it scales" : "it shears";
+    }
+  const det = dot(cols[0], cross3(cols[1], cols[2]));
+  return det < 0 ? "it is a mirror" : "";
+}
+
+function mirrorPlaneOf(
+  plane: MirrorPlane,
+  id: string,
+  part: string,
+): { n: Vec3; p: Vec3 } {
+  if (plane === "x") return { n: [1, 0, 0], p: [0, 0, 0] };
+  if (plane === "y") return { n: [0, 1, 0], p: [0, 0, 0] };
+  if (plane === "z") return { n: [0, 0, 1], p: [0, 0, 0] };
+  const l =
+    typeof plane === "object" && plane && Array.isArray(plane.normal)
+      ? Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2])
+      : 0;
+  if (!(l > 1e-12))
+    throw new KernelError(
+      "mirror.plane",
+      `Mirror "${id}": the plane has no direction.`,
+      `part "${part}", plane ${JSON.stringify(plane)}`,
+      'give "x", "y", "z" or { normal: [1, 0, 0], point: [0, 0, 0] }',
+    );
+  const nn = plane as { normal: Vec3; point?: Vec3 };
+  return {
+    n: [nn.normal[0] / l, nn.normal[1] / l, nn.normal[2] / l],
+    p: nn.point ?? [0, 0, 0],
+  };
+}
 
 function sizeOf(b: { min: Vec3; max: Vec3 }): Vec3 {
   return [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
