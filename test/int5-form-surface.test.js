@@ -99,3 +99,44 @@ test('INT5 #3: the facade check leaves parts thin by design alone (glass pane, h
   const mixed = e.run('model_form', { name: 'mixed', form: { points: pts, masses: [box] } }).facade;
   assert.ok(!mixed.warning && !mixed.panels && mixed.open_masses === 0, JSON.stringify(mixed));
 });
+
+// INT5 + X3: the hot-spot cap (a surface at most 3) must not take away an interior's warm pool: peak:false keeps it
+import { camOf } from '../src/model/formcam.js';
+import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
+const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');
+let skipB = null;
+{
+  const s = new RenderService({ idleMs: 60_000 });
+  try { await s.start(); } catch (err) { if (err instanceof PreviewError && err.unavailable && !REQUIRE) skipB = `no browser for the three.js preview: ${err.message}`; else throw err; }
+  await s.close();
+}
+test.after(() => closePreview());
+test('INT5 + X3: a tub with emissive lamps and a point light inside shows a clear warm pool with peak:false (the cap alone leaves a faint tint)', { skip: skipB || false, timeout: 180_000 }, async () => {
+  const s = new RenderService(), old = setPreviewService(s);
+  try {
+    const e = new Engine({ home: tmp() });
+    const rim = { r0: [-1, 1, -1], r1: [1, 1, -1], r2: [1, 1, 1], r3: [-1, 1, 1] };
+    const r = e.run('model_form', { name: 'pit', form: { points: { ...rim, ...P8(-0.9, 0.8, -0.95, -0.7, 0.9, -0.85, 'l'), ...P8(0.7, 0.8, -0.95, 0.9, 0.9, -0.85, 'k') }, masses: [
+      { id: 'tub', tub: { rim: ['r0', 'r1', 'r2', 'r3'], depth: 0.9, wall: 0.06 }, material: { lib: 'painted_metal', color: '#8a9096' } },
+      { id: 'lamp1', faces: BOXF('l'), material: 'lamp' }, { id: 'lamp2', faces: BOXF('k'), material: 'lamp' }] } });
+    assert.equal(r.facade.open_masses, 0);
+    const W = 320, H = 240, CAM2 = { pos: [0, 3.2, 2.2], look: [0, 0.2, 0], fov: 45 };
+    const base = { name: 'pit', renderer: 'three', set: false, views: [CAM2], size: [W, H] };
+    const L = { name: 'pool', kind: 'point', at: [0, 0.55, 0], color: '#ff9a40', range: 1.5 };
+    const q = camOf({ ...CAM2, size: [W, H] }).project([0, 0.12, 0]);
+    const floor = async (light) => {
+      const x = await e.run('model_preview', { ...base, light });
+      const img = decodePNG(Buffer.from(x.image));
+      let R = 0, G = 0, B = 0, n = 0;
+      for (let y = Math.round(q[1]) - 12; y <= Math.round(q[1]) + 12; y++) for (let x2 = Math.round(q[0]) - 12; x2 <= Math.round(q[0]) + 12; x2++) { const i = (y * W + x2) * 4; R += img.data[i]; G += img.data[i + 1]; B += img.data[i + 2]; n++; }
+      return { c: [R / n, G / n, B / n], capped: x.light_capped };
+    };
+    const off = await floor({ ...L, intensity: 0 }), capped = await floor({ ...L, intensity: 30 }), pool = await floor({ ...L, intensity: 6, peak: false });
+    const sum = (c) => c[0] + c[1] + c[2];
+    assert.match(capped.capped ?? '', /pool: intensity 30 ->/, 'the default caps a light this close to the walls');
+    assert.equal(pool.capped, undefined, 'peak:false is not capped');
+    assert.ok(pool.c[0] - pool.c[2] > 30, `a warm pool on the floor (${pool.c.map(Math.round)})`);
+    assert.ok(sum(pool.c) > sum(off.c) + 120, `clearly brighter than the unlit floor (${pool.c.map(Math.round)} vs ${off.c.map(Math.round)})`);
+    assert.ok(pool.c[0] - pool.c[2] > capped.c[0] - capped.c[2] + 15, `warmer than the capped light (${pool.c.map(Math.round)} vs ${capped.c.map(Math.round)})`);
+  } finally { setPreviewService(old); await s.close(); }
+});
