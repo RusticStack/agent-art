@@ -2,6 +2,7 @@
 // boolean / remesh / decimate are saved as new models with one "baked" part (the processed mesh,
 // stored beside the model as <name>.mesh.bin with its textures), so they preview, export, LOD and
 // rebuild like any other model. Units in the API are model units (metres at 32 px = 1 m).
+import { filterDef } from './model/partfilter.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Mesh } from './model3d.js';
@@ -360,7 +361,7 @@ export function meshOpsFor(api) {
      * (or the auto-fitted image): IoU, the regions that differ in metres, an overlay image.
      */
     model_compare(a) {
-      const def = getModel(this, a.name), built = a.pose !== undefined && api.posed ? api.posed(this, def, a.pose) : build(this, def), k = unitsPerMetre(def); // O2: pose = compare a skinned figure in a stored pose
+      const def0 = getModel(this, a.name), fd = filterDef(def0, { hide: a.hide, only: a.only }, 'compare'), def = fd ? fd.def : def0, built = a.pose !== undefined && api.posed ? api.posed(this, def, a.pose) : build(this, def), k = unitsPerMetre(def); // O2: pose = compare a skinned figure in a stored pose
       const shift = built.shift || [0, 0, 0];
       const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
       const images = a.image === undefined ? null : typeof a.image === 'string' ? { [(Array.isArray(a.views) && a.views[0]) || 'side']: a.image } : a.image;

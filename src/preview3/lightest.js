@@ -53,7 +53,7 @@ export function rasterFaces(T, cam, W, H) {
   return { id, N, zb };
 }
 /** Scan-fill one projected triangle [[u, v, z] x3]: put(pixel index, z) for each covered pixel centre. */
-function fillTri(p, W, H, put) {
+export function fillTri(p, W, H, put) {
   const d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
   if (Math.abs(d) < 1e-9) return;
   const x0 = Math.max(0, Math.floor(Math.min(p[0][0], p[1][0], p[2][0]))), x1 = Math.min(W - 1, Math.ceil(Math.max(p[0][0], p[1][0], p[2][0])));
@@ -66,7 +66,7 @@ function fillTri(p, W, H, put) {
   }
 }
 /** The reference sampled at the analysis size: luminance 0..1 per pixel (NaN where transparent). */
-function sampleRef(ref, W, H) {
+export function sampleRef(ref, W, H) {
   const L = new Float64Array(W * H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const rx = Math.min(ref.width - 1, Math.floor(((x + 0.5) * ref.width) / W)), ry = Math.min(ref.height - 1, Math.floor(((y + 0.5) * ref.height) / H)), ri = (ry * ref.width + rx) * 4;
@@ -74,9 +74,9 @@ function sampleRef(ref, W, H) {
   }
   return L;
 }
-const sizeFor = (ref, size) => { const s = Math.min(1, size / Math.max(ref.width, ref.height)); return [Math.max(8, Math.round(ref.width * s)), Math.max(8, Math.round(ref.height * s))]; };
+export const sizeFor = (ref, size) => { const s = Math.min(1, size / Math.max(ref.width, ref.height)); return [Math.max(8, Math.round(ref.width * s)), Math.max(8, Math.round(ref.height * s))]; };
 /** A search over the sphere (elevations el0..el1), then a refinement: score(az, el) -> number | null (higher is better). */
-function searchSphere(score, el0, el1, step = 10) {
+export function searchSphere(score, el0, el1, step = 10) {
   const all = [];
   let best = null;
   for (let el = el0; el <= el1; el += step) for (let az = 0; az < 360; az += step) { const s = score(az, el); if (s === null) continue; all.push({ az, el, s }); if (!best || s > best.s) best = { az, el, s }; }
@@ -96,7 +96,7 @@ function searchSphere(score, el0, el1, step = 10) {
   for (const c of all) if (angleBetween({ azimuth: c.az, elevation: c.el }, { azimuth: best.az, elevation: best.el }) > 30) second = Math.max(second, c.s);
   return { ...best, second };
 }
-const level = (c) => (c >= 0.5 ? 'high' : c >= 0.25 ? 'medium' : 'low');
+export const level = (c) => (c >= 0.5 ? 'high' : c >= 0.25 ? 'medium' : 'low');
 
 /**
  * The key light from the model's cast shadow on a ground plane. T = triangles (the camera's units), view = a placed
@@ -233,8 +233,9 @@ export function lightFromFacets(T, view, ref, G = null, size = 200) {
  * combined. highlight = measureImage's highlight {color, kelvin}. -> {direction?, confidence, from, key_fill,
  * softness, kelvin, color, material, not_estimated:[...], shadow?, shading?}
  */
-export function estimateLight(T, view, ref, { ground = null, G = null, highlight = null } = {}) {
-  const sh = ground === null || ground === undefined ? { why: 'no ground plane: give ground:<y> (or a set) to read the cast shadow' } : lightFromShadow(T, view, ref, Number(ground));
+export function estimateLight(T, view, ref, { ground = null, G = null, highlight = null, shadow = null } = {}) {
+  // X6: shadow = a cast-shadow estimate made elsewhere (lightground.js: the ground is a part of the model)
+  const sh = shadow ?? (ground === null || ground === undefined ? { why: 'no ground plane: give ground:<y> (or a set), or ground:"<part id>" / a part with ground:true, to read the cast shadow' } : lightFromShadow(T, view, ref, Number(ground)));
   const fa = lightFromFacets(T, view, ref, G);
   const not = [], notes = [];
   let dir = null, from = null, conf = 0;
@@ -269,6 +270,7 @@ export function estimateLight(T, view, ref, { ground = null, G = null, highlight
   return {
     ...(dir ? { direction: dir } : {}), confidence: +conf.toFixed(2), confidence_level: level(conf), from,
     key_fill: keyFill, softness, ...(highlight ? { kelvin: highlight.kelvin, color: highlight.color } : {}), ...(material ? { material } : {}),
+    ...(dir ? { direction_dir: dirOf(dir.azimuth, dir.elevation).map((v) => +v.toFixed(3)) } : {}), ...(sh.falloff ? { falloff: sh.falloff } : {}), ...(sh.receiver ? { receiver: sh.receiver } : {}),
     not_estimated: not, notes, shadow: sh, shading: fa,
   };
 }

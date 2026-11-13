@@ -334,7 +334,10 @@ export function plate(a, ctx) {
       const out = norm(add(mul(u, e[1]), mul(v, -e[0]))); // right of a counter-clockwise run = outward (a clockwise hole: into the hole)
       const g = newell([A, B, C, D]);
       if (len(g) < 1e-9) continue;
+      // X6: a band between rings at different offsets is a chamfer (rim): tagged for edge_highlight
+      const rim = cw > 0 && Math.abs(dot(norm(g), n)) > 0.05 && Math.abs(dot(norm(g), n)) < 0.995, sg = rim ? m.group(sideT) : null, k0 = sg ? sg.faces.length : 0;
       flatFace(m, sideT, uniqLoop([A, B, C, D]), out, hard);
+      if (sg) for (let k = k0; k < sg.faces.length; k++) sg.faces[k].rim = true;
     }
   }
   // top and bottom faces (with the hole loops); points merged by the offset are one cap corner

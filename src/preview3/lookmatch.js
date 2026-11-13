@@ -294,6 +294,7 @@ function lightReply(f, refM) {
     ...(f.direction ? { direction: f.direction } : {}), confidence: f.confidence, confidence_level: f.confidence_level, from: f.from,
     key_fill: f.key_fill, shadow_softness: f.softness, kelvin: refM.highlight.kelvin, color: refM.highlight.color,
     ...(f.material ? { material: f.material } : {}),
+    ...(f.falloff ? { falloff: f.falloff } : {}), ...(f.receiver ? { receiver: f.receiver } : {}), ...(f.direction_dir ? { dir: f.direction_dir } : {}), ...(f.ground_parts ? { ground_parts: f.ground_parts } : {}),
     ...(f.shadow && f.shadow.overlap !== undefined ? { shadow: { overlap: f.shadow.overlap, confidence: f.shadow.confidence, shadow_px: f.shadow.shadow_px } } : {}),
     ...(f.shading && f.shading.r2 !== undefined ? { shading: { r2: f.shading.r2, confidence: f.shading.confidence, pixels: f.shading.pixels } } : {}),
     ...(f.notes.length ? { notes: f.notes } : {}), not_estimated: f.not_estimated,

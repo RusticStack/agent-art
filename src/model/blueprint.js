@@ -6,6 +6,8 @@
 // Pure functions: normalise + validate, path -> art_model parts (build_layers), line paths -> thin raised
 // or sunk plates (linework), a raster sheet of a view, and a silhouette trace of an image (from_image).
 
+import { allPathProblems, blueprintWarnings } from './bpfix.js';
+import { normEdgeHighlight } from './edgehl.js';
 import { normFigure } from './figure.js';
 import { foldBack } from './backview.js';
 import { expandStamps } from './stamps.js';
@@ -144,7 +146,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (deco && deco.marks !== undefined && !Array.isArray(deco.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, ...(p.cloth ? { cloth: p.cloth } : {}), material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true || (p.cloth && p.ground !== false) ? { ground: true } : {}), ...(p.edge_highlight !== undefined && p.edge_highlight !== null && p.edge_highlight !== false ? { edge_highlight: normEdgeHighlight(p.edge_highlight) && p.edge_highlight } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /**
  * X4: a rod's from / to / via may name a blueprint anchor: anchors:{<name>:[u,v] | [u,v,d] | {<view>:[u,v(,d)]}} (the point
@@ -258,7 +260,8 @@ function wrapDepths(views) {
 export function validate(bp) {
   const problems = [];
   let N;
-  try { N = normBlueprint(bp); } catch (e) { return { ok: false, problems: [e.message] }; }
+  // X6: every path's own problem at once (normBlueprint stops at the first)
+  try { N = normBlueprint(bp); } catch (e) { const all = [...new Set([e.message, ...allPathProblems(bp)])]; return { ok: false, problems: all.slice(0, 20), ...(all.length > 20 ? { more: all.length - 20 } : {}) }; }
   const counts = {};
   for (const [v, P] of Object.entries(N.views)) {
     counts[v] = { paths: P.length, add: P.filter((p) => p.op === 'add').length, cut: P.filter((p) => p.op === 'cut').length, line: P.filter((p) => p.op === 'line').length };
@@ -281,7 +284,8 @@ export function validate(bp) {
   }
   // O1: the turnaround sheet (joint markers, limbs, masses, hands, feet, shells)
   if (bp.figure !== undefined) { try { const F = normFigure(bp); counts.figure = { joints: F.joints.size, pieces: F.pieces.size }; problems.push(...F.problems); } catch (e) { problems.push(`figure: ${e.message}`); } }
-  return { ok: !problems.length, counts, ...(N.stamps ? { stamps: N.stamps } : {}), problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}) };
+  const w = blueprintWarnings(bp, N);   // X6: geometry that builds but is likely not meant; where each stamp grew
+  return { ok: !problems.length, counts, ...(N.stamps ? { stamps: N.stamps } : {}), problems: problems.slice(0, 20), ...(problems.length > 20 ? { more: problems.length - 20 } : {}), ...(w.warnings.length ? { warnings: w.warnings.slice(0, 12) } : {}), ...(w.stamps_grew.length ? { stamps_grew: w.stamps_grew } : {}) };
 }
 function overlaps(a, b) {
   const A = bbox(a.pts), B = bbox(b.pts);
@@ -577,8 +581,9 @@ export function layerParts(N, view, mats = N.materials, named = new Set()) {
       const id = `${view === 'side' ? '' : `${view}_`}${p.id}`;
       addId.set(p, id);
       const hs = hsParts(p, view, mats, P); // HS1: wraps, frames, rods and stacks build several parts
-      if (hs) hs.forEach(({ sub, ...q }, k) => parts.push({ ...q, id: k ? `${id}_${sub ?? k}` : id, ...(k ? (p.group ? { parent: p.group } : {}) : groupFields(p.group)) }));
-      else parts.push({ ...plateOf(p, view, mats), id, ...groupFields(p.group) });
+      const eh = p.edge_highlight ? { edge_highlight: p.edge_highlight } : {}; // X6: bevel faces in a brighter tone
+      if (hs) hs.forEach(({ sub, ...q }, k) => parts.push({ ...q, ...eh, id: k ? `${id}_${sub ?? k}` : id, ...(k ? (p.group ? { parent: p.group } : {}) : groupFields(p.group)) }));
+      else parts.push({ ...plateOf(p, view, mats), ...eh, id, ...groupFields(p.group) });
       if (p.staged && !p.revolve) { const cs = stagedCutters(p, view, id, mats); parts.push(...cs); counts.cutters += cs.length; }
       if (p.pocket && !p.revolve) { // W3c: a recess inset from the rim, cut into the outer face(s), optional floor material
         const inner = insetLoop(p.gap > 0 ? insetLoop(p.pts, p.gap / 2) ?? p.pts : p.pts, p.pocket.inset);

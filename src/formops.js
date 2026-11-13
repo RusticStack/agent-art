@@ -4,6 +4,7 @@
 // form {name, form?:{..} (replace) | merge?:{points?, masses?, cameras?, picks?} | remove?:{points?, masses?, picks?},
 //       edit?:{op, ..}|[..], undo?:n, to_form?:{part, facets?, as?, hide?}, overlay?:{cam, opacity?, wire?, labels?, diff?, size?},
 //       report?:true}
+import { filterDef, resolveKeys, cuttersOf, convertibleParts } from './model/partfilter.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelDefs } from './modelstore.js';
@@ -321,9 +322,10 @@ function roiMask(box, W, H) {
 }
 
 /** X2: every visible part of a model built, as world triangles in metres -> {T, parts} (null when it cannot build). */
-export function wholeModelTris(engine, build, name) {
-  const def = modelDefs(engine).get(name);
-  if (!def || !(def.parts || []).length) return null;
+export function wholeModelTris(engine, build, name, filter = null) {
+  const def0 = modelDefs(engine).get(name);
+  if (!def0 || !(def0.parts || []).length) return null;
+  const f = filter ? filterDef(def0, filter, 'overlay') : null, def = f ? f.def : def0;   // X6: hide / only
   try {
     const bb = build(engine, def);
     return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), S: meshShade(bb.mesh), parts: def.parts.filter((p) => p && !p.hidden).length };
@@ -551,6 +553,13 @@ export function formOpsFor(api) {
     model_form(a) {
       if (!a.name) throw new Error('form needs name (the model the form belongs to; a new name creates it)');
       const def = modelDefs(this).get(a.name);
+      // X6: form {name, list:"parts"} = the parts to_form can convert, short
+      if (a.list !== undefined) {
+        if (a.list !== 'parts') throw new Error('form list must be "parts"');
+        if (!def) throw new Error(`no model "${a.name}"`);
+        const L = convertibleParts(def);
+        return { model: a.name, parts: L.map((c) => `${c.id}${c.cuts ? ` (${c.cuts} cut${c.cuts > 1 ? 's' : ''})` : ''}`), count: L.length, next: `form {name:"${a.name}", to_form:{part:"${L[0]?.id ?? '<id>'}", facets:160, as:"<mass id>"}} turns one into a form mass (cuts aimed at it are carried)` };
+      }
       let form = clone(def?.blueprint?.form ?? null);
       if (a.form !== undefined) form = clone(a.form);
       if (a.merge) {
@@ -576,9 +585,12 @@ export function formOpsFor(api) {
       if (a.to_form) {
         if (!def) throw new Error(`to_form needs an existing model "${a.name}" with the part to convert`);
         const tf = a.to_form, parts = def.parts || [];
-        const sel = parts.map((p, i) => [p, i]).filter(([p, i]) => (Array.isArray(tf.part) ? tf.part : [tf.part]).some((x) => x === i || x === p.id || x === p.name));
-        if (!sel.length) throw new Error(`to_form part must be a part index or id of "${a.name}" (0..${parts.length - 1}); got ${JSON.stringify(tf.part)}`);
-        const sub0 = { ...def, parts: sel.map(([p]) => ({ ...p, hidden: false })) };
+        // X6: a blueprint path id ("grip") names the part "bp:grip"; the cuts aimed at the part are carried into the mass
+        const want = Array.isArray(tf.part) ? tf.part : [tf.part], rk = resolveKeys(def, want.filter((x) => typeof x === 'string'));
+        const sel = parts.map((p, i) => [p, i]).filter(([p, i]) => p && !p.boolean && (want.some((x) => x === i || x === p.id || x === p.name) || rk.parts.has(i)));
+        if (!sel.length) throw new Error(`to_form part must be a part index, id or blueprint path id of "${a.name}"; got ${JSON.stringify(tf.part)}. Convertible: ${convertibleParts(def).slice(0, 20).map((c) => c.id).join(', ')} (form {name, list:"parts"} lists them)`);
+        const cutIdx = cuttersOf(def, new Set(sel.map(([, i]) => i)));
+        const sub0 = { ...def, parts: [...sel.map(([p]) => ({ ...p, hidden: false })), ...cutIdx.map((i) => ({ ...parts[i], hidden: false }))] };
         const bb = build(this, sub0), k = unitsPerMetre(def);
         let mesh = bb.mesh;
         const facets = Math.max(8, Math.round(Number(tf.facets ?? 300)));
@@ -589,8 +601,9 @@ export function formOpsFor(api) {
         form = form ?? { points: {}, masses: [] };
         form.points = { ...(form.points || {}), ...r.points };
         form.masses = [...(form.masses || []).filter((m) => m.id !== mid), r.mass];
-        converted = { mass: mid, from_parts: sel.map(([, i]) => i), points: Object.keys(r.points).length, faces: r.mass.faces.length, ridges: r.mass.ridges.length, hid_source: tf.hide !== false };
-        if (tf.hide !== false) for (const [, i] of sel) parts[i] = { ...parts[i], hidden: true };
+        converted = { mass: mid, from_parts: sel.map(([, i]) => i), ...(cutIdx.length ? { cuts_carried: cutIdx.length } : {}), points: Object.keys(r.points).length, faces: r.mass.faces.length, ridges: r.mass.ridges.length, hid_source: tf.hide !== false };
+        // the cutters go with their hidden target (a cutter aimed at a hidden part cannot build)
+        if (tf.hide !== false) for (const i of [...sel.map(([, j]) => j), ...cutIdx]) parts[i] = { ...parts[i], hidden: true };
       }
       if (!form) throw new Error(`model "${a.name}" has no form yet: form {name, form:{points:{id:[x,y,z]}, masses:[{id, faces:[[ids], ..]}]}} (art_help {topic:"3d", section:"form"})`);
       // cameras, picks
@@ -642,7 +655,7 @@ export function formOpsFor(api) {
         if (!c.spec.image) throw new Error(`overlay: camera "${name}" has no image`);
         const img = loadImage(this, c.spec.image);
         // X2: the whole model (blueprint-built parts, hull, rooms, kit and the form) over the reference, scored on all of it
-        const whole = wholeModelTris(this, build, a.name);
+        const whole = wholeModelTris(this, build, a.name, { hide: ov.hide ?? a.hide, only: ov.only ?? a.only });
         const T = whole ? whole.T : meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
         // INT5: materials as the preview shows them (colour and wear textures, glass see-through, emissive glow); materials:false = plain grey
         const S = ov.materials === false ? null : whole ? whole.S : meshShade(mesh);

@@ -25,7 +25,7 @@ export function withStage(a = {}, def = null) {
   // only, kept the look's default floor and lights and dropped the stored env, set and light). A call with another
   // look or its own env keeps the old rule: the stored presentation is not used (presentationUse says so).
   if (pres && presentationUse(a, def).used) {
-    out = { ...a, ...(none('look') && pres.look !== undefined ? { look: pres.look } : {}), ...(none('env') && pres.env !== undefined ? { env: pres.env } : {}), ...(none('set') && pres.set ? { set: pres.set } : {}), ...(none('light') && pres.light ? { light: pres.light } : {}) };
+    out = { ...a, ...(none('look') && pres.look !== undefined ? { look: pres.look } : {}), ...(none('env') && pres.env !== undefined ? { env: pres.env } : {}), ...(none('set') && pres.set !== undefined ? { set: pres.set ?? false } : {}), ...(none('light') && pres.light ? { light: pres.light } : {}) };
   }
   const stage = typeof out.look === 'string' ? LOOK_STAGES[out.look] : null;
   if (stage && out.set === undefined && stage.set) out = { ...out, set: stage.set };

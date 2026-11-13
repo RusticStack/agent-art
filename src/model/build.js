@@ -1,5 +1,6 @@
 // buildModel: expand a model definition, build and place every part, booleans, merge, finalize,
 // origin (moved from model3d.js).
+import { applyEdgeHighlight } from './edgehl.js';
 import { normDisplace, displaceMesh } from '../displace.js';
 import { mergeMesh } from '../csg.js';
 import { withGen, transformMarkers } from '../structures.js';
@@ -179,6 +180,7 @@ function buildDef(def0, def, ctx) {
         if (smooth) normalTags(local, p, type);
         if (local.gpu && (ctx.nested || (layout && layout.nodeOf[i] !== null) || useBool)) flattenGpu(local);
         if (p.paint_zones !== undefined) paintZones(local, p.paint_zones, ctx); // V3: colour by region (form breaks)
+        if (p.edge_highlight !== undefined) applyEdgeHighlight(local, p.edge_highlight, p.color, ctx); // X6: a brighter tone on the bevel faces
         applyMaterial(local, p, ctx);
         applySurface(local, p, ctx);
         if (p.trim !== undefined) applyTrim(local, p, ctx);

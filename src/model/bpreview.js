@@ -24,8 +24,10 @@ export function reviewBlueprint(bp0) {
   const loops = {};
   for (const v of VIEW_NAMES) {
     loops[v] = [];
+    // X6: a ground sheet (ground:true) and the markings on it are not the subject: left out of the review
+    const ground = new Set(((bp.views && bp.views[v] && bp.views[v].paths) || []).filter((p) => p && (p.ground === true || (p.cloth && p.ground !== false))).map((p) => p.id));
     for (const p of (bp.views && bp.views[v] && bp.views[v].paths) || []) {
-      if (!p || !p.pts) continue;
+      if (!p || !p.pts || ground.has(p.id) || (p.host !== undefined && ground.has(p.host))) continue;
       let P;
       try { P = loopPoints(p.pts, p.id, p.op === 'groove' && p.open ? 2 : 3); } catch { continue; }
       loops[v].push({ id: p.id, op: p.op ?? 'add', P, area: P.length >= 3 ? Math.abs(area2(P)) : 0, b: bbox(P) });

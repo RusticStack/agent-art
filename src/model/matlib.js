@@ -10,15 +10,17 @@
 export const MATERIAL_LIBRARY = {
   painted_metal: { color: '#8c949c', metal: 0.3, rough: 0.48, wear: 0.25, edges: 0.45, cavity: 0.35 },
   bare_metal: { color: '#a9afb6', metal: 0.95, rough: 0.3, edges: 0.25, cavity: 0.3 },
-  polymer: { color: '#2c3036', metal: 0, rough: 0.7, cavity: 0.3 },
+  // X6: dark materials keep a dark base and a tight specular (a thin clear coat on polymer), so bevels catch a bright
+  // streak under a key while the faces stay dark (they read as mid-grey with a broad, rough highlight before)
+  polymer: { color: '#272b30', metal: 0, rough: 0.5, clearcoat: { factor: 0.3, rough: 0.16 }, cavity: 0.3 },
   rubber: { color: '#1c1f24', metal: 0, rough: 0.92, cavity: 0.2 },
   glass: { color: '#5c8fa8', glass: true, opacity: 0.45 },
   emissive: { color: '#5ee4ff', emissive: 5 },
   anodised: { color: '#3a6ea8', metal: 0.85, rough: 0.34, edges: 0.55, cavity: 0.25 },
   // RL1: materials that read through their reflection
   satin_white: { color: '#e4e6e8', metal: 0.05, rough: 0.34, clearcoat: { factor: 0.45, rough: 0.22 }, wear: 0.2, edges: 0.35, cavity: 0.3 },
-  dark_anodised: { color: '#2a2e34', metal: 0.88, rough: 0.36, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
-  gunmetal: { color: '#4b5058', metal: 0.85, rough: 0.42, edges: 0.5, cavity: 0.3 },
+  dark_anodised: { color: '#24282d', metal: 0.88, rough: 0.3, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
+  gunmetal: { color: '#3e434a', metal: 0.85, rough: 0.32, edges: 0.5, cavity: 0.3 },
   gold_metal: { color: '#c9a24a', metal: 1, rough: 0.27, edges: 0.3, cavity: 0.3 },
   chrome: { color: '#dde2e8', metal: 1, rough: 0.07 },
   matte_polymer: { color: '#34383d', metal: 0, rough: 0.82, sheen: { color: '#5a5f66', rough: 0.6 }, cavity: 0.3 },
