@@ -31,6 +31,8 @@ export type Outline =
 
 export interface FaceInfo {
   surface: string;
+  /** Centre of area (metres); may lie off a curved or holed face. */
+  centre: Vec3;
   /** A point that lies on the face (metres). */
   point: Vec3;
   /** Normal at that point, outward. */
@@ -44,6 +46,33 @@ export interface EdgeInfo {
   mid: Vec3;
   length: number;
   curve: string;
+  /** Radius when the curve is a circle or an arc of one, metres. */
+  radius?: number;
+}
+
+/** A primitive edge in space (metres). */
+export type Edge3 =
+  | { kind: "line"; a: Vec3; b: Vec3 }
+  | { kind: "arc"; a: Vec3; m: Vec3; b: Vec3 }
+  | { kind: "circle"; center: Vec3; normal: Vec3; radius: number };
+
+/** A solid made from a profile with the library's history (sides from profile edges, caps). */
+export interface BuiltSolid {
+  solid: ShapeRef;
+  history: History;
+  /** Start and end caps; null when the operation makes none (full revolve). */
+  first: ShapeRef | null;
+  last: ShapeRef | null;
+}
+
+/** Frees every library object made while it was the current scope. */
+export interface Scope {
+  run<T>(fn: () => T): T;
+  /** Takes over another scope's objects (they are freed with this one). */
+  absorb(other: Scope): void;
+  /** Deletes the objects; returns how many. */
+  free(): number;
+  readonly size: number;
 }
 
 export interface History {
@@ -102,6 +131,31 @@ export interface Cad {
   isValid(shape: ShapeRef): boolean;
   volume(shape: ShapeRef): number;
   mesh(shape: ShapeRef, tolerance: number, angularTolerance: number): CadMesh;
+  /** A wire through primitive edges, in order. */
+  wire(edges: Edge3[]): ShapeRef;
+  /** A planar face from an outer wire and hole wires. */
+  planarFace(outer: ShapeRef, holes: ShapeRef[]): ShapeRef;
+  extrudeFace(face: ShapeRef, vector: Vec3): BuiltSolid;
+  /** Angle in radians; a full turn makes no caps. */
+  revolveFace(face: ShapeRef, point: Vec3, dir: Vec3, angle: number): BuiltSolid;
+  loft(wires: ShapeRef[], ruled: boolean): BuiltSolid;
+  /** Sweep a face along a wire. */
+  pipe(spine: ShapeRef, face: ShapeRef): BuiltSolid;
+  /** Hollow with the given wall (metres), removing `open` faces. */
+  shell(shape: ShapeRef, open: ShapeRef[], thickness: number): OpResult;
+  fuse(a: ShapeRef, b: ShapeRef): OpResult;
+  common(a: ShapeRef, b: ShapeRef): OpResult;
+  bounds(shape: ShapeRef): { min: Vec3; max: Vec3 };
+  /** Number of separate solids in a shape. */
+  solidCount(shape: ShapeRef): number;
+  /** Unit tangent of an edge at its middle, along its own direction. */
+  tangent(edge: ShapeRef): Vec3;
+  /** Outward unit normal of a face at the point on it nearest to `p`. */
+  normalAt(face: ShapeRef, p: Vec3): Vec3;
+  /** Opens a scope; library objects made inside `scope.run` are freed by `scope.free()`. */
+  scope(): Scope;
+  /** Size of the library's memory, bytes (it grows and never shrinks). */
+  memoryBytes(): number;
 }
 
 type Importer = (name: string) => Promise<any>;
@@ -151,14 +205,97 @@ async function open(importer: Importer): Promise<Cad> {
 function makeCad(OC: any, R: any): Cad {
   const S = MM_PER_M;
   const toMm = (v: Vec3): Vec3 => [v[0] * S, v[1] * S, v[2] * S];
-  const toM = (v: { x: number; y: number; z: number }): Vec3 => [
-    v.x / S,
-    v.y / S,
-    v.z / S,
+  // replicad vectors wrap library objects: read them, then free them at once
+  const toM = (v: { x: number; y: number; z: number }): Vec3 => {
+    const out: Vec3 = [v.x / S, v.y / S, v.z / S];
+    (v as { delete?: () => void }).delete?.();
+    return out;
+  };
+  const unitOf = (v: { x: number; y: number; z: number }): Vec3 => {
+    const l = Math.hypot(v.x, v.y, v.z) || 1;
+    const out: Vec3 = [v.x / l, v.y / l, v.z / l];
+    (v as { delete?: () => void }).delete?.();
+    return out;
+  };
+  // scope tracking: every library object made while a scope runs is freed with it
+  const scopes: Set<any>[] = [];
+  const T = <X>(x: X): X => {
+    if (scopes.length && x && typeof (x as any).delete === "function")
+      scopes[scopes.length - 1].add(x);
+    return x;
+  };
+  const ref = (oc: unknown): ShapeRef => T(oc) as ShapeRef;
+  /** Runs `fn` with its own scope and frees what it made at once (fn returns plain values only). */
+  const local = <X>(fn: () => X): X => {
+    const own = new Set<any>();
+    scopes.push(own);
+    try {
+      return fn();
+    } finally {
+      scopes.pop();
+      for (const x of own) {
+        try {
+          x.delete();
+        } catch {
+          // already gone
+        }
+      }
+    }
+  };
+  const SURFACES: [string, string][] = [
+    ["GeomAbs_Plane", "PLANE"],
+    ["GeomAbs_Cylinder", "CYLINDRE"],
+    ["GeomAbs_Cone", "CONE"],
+    ["GeomAbs_Sphere", "SPHERE"],
+    ["GeomAbs_Torus", "TORUS"],
+    ["GeomAbs_BezierSurface", "BEZIER_SURFACE"],
+    ["GeomAbs_BSplineSurface", "BSPLINE_SURFACE"],
+    ["GeomAbs_SurfaceOfRevolution", "REVOLUTION_SURFACE"],
+    ["GeomAbs_SurfaceOfExtrusion", "EXTRUSION_SURFACE"],
+    ["GeomAbs_OffsetSurface", "OFFSET_SURFACE"],
   ];
-  const ref = (oc: unknown): ShapeRef => oc as ShapeRef;
+  const surfaceName = (adaptor: any): string => {
+    const t = adaptor.GetType();
+    for (const [k, v] of SURFACES) if (OC.GeomAbs_SurfaceType[k] === t) return v;
+    return "OTHER_SURFACE";
+  };
+  const CURVES: [string, string][] = [
+    ["GeomAbs_Line", "LINE"],
+    ["GeomAbs_Circle", "CIRCLE"],
+    ["GeomAbs_Ellipse", "ELLIPSE"],
+    ["GeomAbs_Hyperbola", "HYPERBOLA"],
+    ["GeomAbs_Parabola", "PARABOLA"],
+    ["GeomAbs_BezierCurve", "BEZIER_CURVE"],
+    ["GeomAbs_BSplineCurve", "BSPLINE_CURVE"],
+    ["GeomAbs_OffsetCurve", "OFFSET_CURVE"],
+  ];
+  const curveName = (t: unknown): string => {
+    for (const [k, v] of CURVES) if (OC.GeomAbs_CurveType[k] === t) return v;
+    return "OTHER_CURVE";
+  };
+  const triangulationOf = (F: any): { handle: any; trsf: any } | null => {
+    const loc = T(new OC.TopLoc_Location());
+    const handle = T(OC.BRep_Tool.Triangulation(F, loc, 0));
+    if (!handle || handle.isNull()) return null;
+    return { handle, trsf: T(loc.Transformation()) };
+  };
+  const uvOf = (F: any, pMm: Vec3): [number, number] => {
+    const surf = T(OC.BRep_Tool.Surface(F));
+    const proj = T(
+      new OC.GeomAPI_ProjectPointOnSurf(
+        T(new OC.gp_Pnt(pMm[0], pMm[1], pMm[2])),
+        surf,
+        OC.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad,
+      ),
+    );
+    const { U, V } = proj.LowerDistanceParameters(0, 0);
+    return [U, V];
+  };
+
   const raw = (r: ShapeRef): any => r as any;
-  const progress = () => new OC.Message_ProgressRange();
+  const pnt = (p: Vec3): any => T(new OC.gp_Pnt(p[0] * S, p[1] * S, p[2] * S));
+  const dirOf = (d: Vec3): any => T(new OC.gp_Dir(d[0], d[1], d[2]));
+  const progress = () => T(new OC.Message_ProgressRange());
   const HASH_MAX = 2147483647;
 
   const libraryText = (e: unknown): string => {
@@ -174,6 +311,7 @@ function makeCad(OC: any, R: any): Cad {
   };
 
   const listOf = (list: any): ShapeRef[] => {
+    T(list);
     const out: ShapeRef[] = [];
     const copy = new OC.NCollection_List_TopoDS_Shape(list);
     while (copy.Size() > 0) {
@@ -201,9 +339,11 @@ function makeCad(OC: any, R: any): Cad {
       const h = OC.ReplicadShapeHasher.HashCode(cur, HASH_MAX);
       const bucket = seen.get(h) ?? [];
       if (!bucket.some((s) => s.IsSame(cur))) {
-        bucket.push(cur);
+        bucket.push(T(cur));
         seen.set(h, bucket);
         out.push(kind === "face" ? OC.TopoDS.Face(cur) : OC.TopoDS.Edge(cur));
+      } else {
+        T(cur);
       }
       ex.Next();
     }
@@ -252,11 +392,13 @@ function makeCad(OC: any, R: any): Cad {
         const n = frame.normal;
         const len = Math.hypot(n[0], n[1], n[2]);
         const k = (depth * S) / len;
-        const builder = new OC.BRepPrimAPI_MakePrism(
-          face.wrapped,
-          new OC.gp_Vec(n[0] * k, n[1] * k, n[2] * k),
-          false,
-          true,
+        const builder = T(
+          new OC.BRepPrimAPI_MakePrism(
+            face.wrapped,
+            T(new OC.gp_Vec(n[0] * k, n[1] * k, n[2] * k)),
+            false,
+            true,
+          ),
         );
         builder.Build(progress());
         return {
@@ -274,7 +416,9 @@ function makeCad(OC: any, R: any): Cad {
       }
     },
     cut(body, tool) {
-      const builder = new OC.BRepAlgoAPI_Cut(raw(body), raw(tool), progress());
+      const builder = T(
+        new OC.BRepAlgoAPI_Cut(raw(body), raw(tool), progress()),
+      );
       builder.Build(progress());
       if (!builder.IsDone())
         throw new CadError("Cut failed.", "BRepAlgoAPI_Cut not done");
@@ -282,7 +426,7 @@ function makeCad(OC: any, R: any): Cad {
     },
     chamfer(body, edges, distance) {
       try {
-        const builder = new OC.BRepFilletAPI_MakeChamfer(raw(body));
+        const builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
         for (const e of edges) builder.Add(distance * S, raw(e));
         builder.Build(progress());
         if (!builder.IsDone()) throw new Error("chamfer not done");
@@ -293,9 +437,11 @@ function makeCad(OC: any, R: any): Cad {
     },
     fillet(body, edges, radius) {
       try {
-        const builder = new OC.BRepFilletAPI_MakeFillet(
-          raw(body),
-          OC.ChFi3d_FilletShape.ChFi3d_Rational,
+        const builder = T(
+          new OC.BRepFilletAPI_MakeFillet(
+            raw(body),
+            OC.ChFi3d_FilletShape.ChFi3d_Rational,
+          ),
         );
         for (const e of edges) builder.Add(radius * S, raw(e));
         builder.Build(progress());
@@ -310,82 +456,93 @@ function makeCad(OC: any, R: any): Cad {
     same: (a, b) => raw(a).IsSame(raw(b)),
     hash: (a) => OC.ReplicadShapeHasher.HashCode(raw(a), HASH_MAX),
     faceInfo(face) {
-      // replicad wrappers delete what they wrap when collected: give them their own handle
-      const f = new R.Face(OC.TopoDS.Face(raw(face)));
-      let tri = f.triangulation(0);
-      if (!tri) {
-        new OC.BRepMesh_IncrementalMesh(raw(face), 0.05, false, 0.3, false);
-        tri = f.triangulation(0);
-      }
-      let point: Vec3;
-      const ti: number[] | undefined = tri?.trianglesIndexes;
-      if (tri && ti && ti.length >= 3) {
-        // centroid of the largest triangle of the face's own triangulation: inside the face
-        let best = 0;
-        let bestArea = -1;
-        const v = tri.vertices;
-        const tt = ti;
-        for (let t = 0; t < tt.length; t += 3) {
-          const [a, b, c] = [tt[t], tt[t + 1], tt[t + 2]];
-          const ux = v[b * 3] - v[a * 3],
-            uy = v[b * 3 + 1] - v[a * 3 + 1],
-            uz = v[b * 3 + 2] - v[a * 3 + 2];
-          const wx = v[c * 3] - v[a * 3],
-            wy = v[c * 3 + 1] - v[a * 3 + 1],
-            wz = v[c * 3 + 2] - v[a * 3 + 2];
-          const ar = Math.hypot(
-            uy * wz - uz * wy,
-            uz * wx - ux * wz,
-            ux * wy - uy * wx,
-          );
-          if (ar > bestArea) {
-            bestArea = ar;
-            best = t;
-          }
+      return local(() => {
+        const F = raw(face);
+        const surface = surfaceName(T(new OC.BRepAdaptor_Surface(F, false)));
+        const props = T(new OC.GProp_GProps());
+        OC.BRepGProp.SurfaceProperties(F, props, 1e-7, true);
+        const area = props.Mass() / (S * S);
+        const cm = T(props.CentreOfMass());
+        const centre: Vec3 = [cm.X() / S, cm.Y() / S, cm.Z() / S];
+        // a point inside the face: centroid of the largest triangle of its own triangulation
+        let tri = triangulationOf(F);
+        if (!tri) {
+          T(new OC.BRepMesh_IncrementalMesh(F, 0.05, false, 0.3, false));
+          tri = triangulationOf(F);
         }
-        const ids = [tt[best], tt[best + 1], tt[best + 2]];
-        const c = [0, 1, 2].map(
-          (k) =>
-            (v[ids[0] * 3 + k] + v[ids[1] * 3 + k] + v[ids[2] * 3 + k]) / 3,
-        );
-        point = [c[0] / S, c[1] / S, c[2] / S];
-      } else {
-        point = toM(f.center);
-      }
-      // move the point onto the exact surface (a triangle of a curved face sits off it by the chord sag)
-      try {
-        const [u, v] = f.uvCoordinates(toMm(point));
-        const adaptor = new OC.BRepAdaptor_Surface(raw(face), false);
-        const pnt = new OC.gp_Pnt();
-        adaptor.D0(u, v, pnt);
-        point = [pnt.X() / S, pnt.Y() / S, pnt.Z() / S];
-        pnt.delete();
-        adaptor.delete();
-      } catch {
-        // keep the triangle point
-      }
-      const nrm = f.normalAt(toMm(point));
-      const props = new OC.GProp_GProps();
-      OC.BRepGProp.SurfaceProperties(raw(face), props, 1e-7, true);
-      const area = props.Mass() / (S * S);
-      props.delete();
-      const nl = Math.hypot(nrm.x, nrm.y, nrm.z) || 1;
-      return {
-        surface: f.geomType,
-        point,
-        normal: [nrm.x / nl, nrm.y / nl, nrm.z / nl],
-        area,
-      };
+        let pointMm: Vec3 = [centre[0] * S, centre[1] * S, centre[2] * S];
+        if (tri) {
+          const { handle, trsf } = tri;
+          let bestArea = -1;
+          let bestPts: Vec3[] = [];
+          const node = (i: number): Vec3 => {
+            const p = T(T(handle.Node(i)).Transformed(trsf));
+            return [p.X(), p.Y(), p.Z()];
+          };
+          const n = handle.NbTriangles();
+          for (let t = 1; t <= n; t++) {
+            const tr = T(handle.Triangle(t));
+            const pts = [tr.Value(1), tr.Value(2), tr.Value(3)].map(node);
+            const [a, b, c] = pts;
+            const ux = b[0] - a[0],
+              uy = b[1] - a[1],
+              uz = b[2] - a[2];
+            const wx = c[0] - a[0],
+              wy = c[1] - a[1],
+              wz = c[2] - a[2];
+            const ar = Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx);
+            if (ar > bestArea) {
+              bestArea = ar;
+              bestPts = pts;
+            }
+          }
+          if (bestPts.length === 3)
+            pointMm = [0, 1, 2].map((k) => (bestPts[0][k] + bestPts[1][k] + bestPts[2][k]) / 3) as Vec3;
+        }
+        // move the point onto the exact surface (a triangle of a curved face sits off it by the chord sag)
+        let normal: Vec3 = [0, 0, 1];
+        try {
+          const [u, v] = uvOf(F, pointMm);
+          const p = T(new OC.gp_Pnt());
+          const vec = T(new OC.gp_Vec());
+          T(new OC.BRepGProp_Face(F, false)).Normal(u, v, p, vec);
+          pointMm = [p.X(), p.Y(), p.Z()];
+          const l = Math.hypot(vec.X(), vec.Y(), vec.Z()) || 1;
+          normal = [vec.X() / l, vec.Y() / l, vec.Z() / l];
+        } catch {
+          // keep the triangle point
+        }
+        return { surface, centre, point: [pointMm[0] / S, pointMm[1] / S, pointMm[2] / S] as Vec3, normal, area };
+      });
     },
     edgeInfo(edge) {
-      const e = new R.Edge(OC.TopoDS.Edge(raw(edge)));
-      return {
-        start: toM(e.startPoint),
-        end: toM(e.endPoint),
-        mid: toM(e.pointAt(0.5)),
-        length: e.length / S,
-        curve: e.geomType,
-      };
+      return local(() => {
+        const E = raw(edge);
+        const ad = T(new OC.BRepAdaptor_Curve(E));
+        const curve = curveName(ad.GetType());
+        const u0 = ad.FirstParameter();
+        const u1 = ad.LastParameter();
+        const at = (k: number): Vec3 => {
+          const p = T(ad.Value(u0 + (u1 - u0) * k));
+          return [p.X() / S, p.Y() / S, p.Z() / S];
+        };
+        const props = T(new OC.GProp_GProps());
+        OC.BRepGProp.LinearProperties(E, props, false, false);
+        // the edge's own direction: a reversed edge runs from the curve's end to its start
+        const reversed = E.Orientation() === OC.TopAbs_Orientation.TopAbs_REVERSED;
+        const info: EdgeInfo = {
+          start: reversed ? at(1) : at(0),
+          end: reversed ? at(0) : at(1),
+          mid: at(0.5),
+          length: props.Mass() / S,
+          curve,
+        };
+        if (curve === "CIRCLE") {
+          const circ = T(ad.Circle());
+          info.radius = circ.Radius() / S;
+        }
+        return info;
+      });
     },
     distance(a, b) {
       const d = new OC.BRepExtrema_DistShapeShape();
@@ -398,8 +555,8 @@ function makeCad(OC: any, R: any): Cad {
     },
     distanceToPoint(shape, p) {
       const mm = toMm(p);
-      const vtx = new OC.BRepBuilderAPI_MakeVertex(
-        new OC.gp_Pnt(mm[0], mm[1], mm[2]),
+      const vtx = T(
+        new OC.BRepBuilderAPI_MakeVertex(T(new OC.gp_Pnt(mm[0], mm[1], mm[2]))),
       ).Vertex();
       return cad.distance(shape, ref(vtx));
     },
@@ -456,6 +613,285 @@ function makeCad(OC: any, R: any): Cad {
       for (let i = 0; i < triangles.length; i++)
         triangles[i] = remap[m.triangles[i]];
       return { positions: Float64Array.from(pos), triangles, faceOfTriangle };
+    },
+    wire(edges) {
+      const builder = T(new OC.BRepBuilderAPI_MakeWire());
+      for (const e of edges) {
+        let made: any;
+        if (e.kind === "line") {
+          made = T(new OC.BRepBuilderAPI_MakeEdge(pnt(e.a), pnt(e.b)));
+        } else if (e.kind === "arc") {
+          const curve = T(
+            new OC.GC_MakeArcOfCircle(pnt(e.a), pnt(e.m), pnt(e.b)),
+          ).Value();
+          made = T(new OC.BRepBuilderAPI_MakeEdge(T(curve)));
+        } else {
+          const ax = T(new OC.gp_Ax2(pnt(e.center), dirOf(e.normal)));
+          const circ = T(new OC.gp_Circ(ax, e.radius * S));
+          made = T(new OC.BRepBuilderAPI_MakeEdge(circ));
+        }
+        builder.Add(T(made.Edge()));
+      }
+      if (!builder.IsDone())
+        throw new CadError(
+          "The outline does not join into one loop.",
+          "BRepBuilderAPI_MakeWire not done",
+        );
+      return ref(builder.Wire());
+    },
+    planarFace(outer, holes) {
+      const builder = T(new OC.BRepBuilderAPI_MakeFace(raw(outer), true));
+      if (!builder.IsDone())
+        throw new CadError(
+          "The outline is not flat or not closed.",
+          "BRepBuilderAPI_MakeFace not done",
+        );
+      for (const h of holes) builder.Add(raw(h));
+      const face = ref(builder.Face());
+      if (!holes.length) return face;
+      // orient hole wires against the outer one
+      const fixer = T(new OC.ShapeFix_Face(raw(face)));
+      fixer.Perform();
+      return ref(fixer.Face());
+    },
+    extrudeFace(face, vector) {
+      try {
+        const v = T(
+          new OC.gp_Vec(vector[0] * S, vector[1] * S, vector[2] * S),
+        );
+        const builder = T(
+          new OC.BRepPrimAPI_MakePrism(raw(face), v, false, true),
+        );
+        builder.Build(progress());
+        return {
+          solid: ref(builder.Shape()),
+          history: historyOf(builder),
+          first: ref(builder.FirstShape()),
+          last: ref(builder.LastShape()),
+        };
+      } catch (e) {
+        throw new CadError("Extrude failed.", libraryText(e));
+      }
+    },
+    revolveFace(face, point, dir, angle) {
+      try {
+        const ax = T(new OC.gp_Ax1(pnt(point), dirOf(dir)));
+        const builder = T(
+          new OC.BRepPrimAPI_MakeRevol(raw(face), ax, angle, false),
+        );
+        builder.Build(progress());
+        const full = angle >= 2 * Math.PI - 1e-9;
+        return {
+          solid: ref(builder.Shape()),
+          history: historyOf(builder),
+          first: full ? null : ref(builder.FirstShape()),
+          last: full ? null : ref(builder.LastShape()),
+        };
+      } catch (e) {
+        throw new CadError("Revolve failed.", libraryText(e));
+      }
+    },
+    loft(wires, ruled) {
+      try {
+        const builder = T(
+          new OC.BRepOffsetAPI_ThruSections(true, ruled, 1e-6),
+        );
+        for (const w of wires) builder.AddWire(raw(w));
+        builder.CheckCompatibility(true);
+        builder.Build(progress());
+        if (!builder.IsDone()) throw new Error("loft not done");
+        const base = historyOf(builder);
+        return {
+          solid: ref(builder.Shape()),
+          history: {
+            ...base,
+            generated: (s: ShapeRef) => {
+              let list: ShapeRef[] = [];
+              try {
+                list = base.generated(s);
+              } catch {
+                list = [];
+              }
+              if (list.length) return list;
+              const g = T(builder.GeneratedFace(raw(s)));
+              return g.IsNull() ? [] : [ref(OC.TopoDS.Face(g))];
+            },
+          },
+          first: ref(builder.FirstShape()),
+          last: ref(builder.LastShape()),
+        };
+      } catch (e) {
+        throw new CadError("Loft failed.", libraryText(e));
+      }
+    },
+    pipe(spine, face) {
+      try {
+        const builder = T(
+          new OC.BRepOffsetAPI_MakePipe(raw(spine), raw(face)),
+        );
+        builder.Build(progress());
+        if (!builder.IsDone()) throw new Error("sweep not done");
+        return {
+          solid: ref(builder.Shape()),
+          history: {
+            modified: () => [],
+            deleted: () => false,
+            generated: (s: ShapeRef) => listOf(builder.Generated(raw(s))),
+          },
+          first: ref(builder.FirstShape()),
+          last: ref(builder.LastShape()),
+        };
+      } catch (e) {
+        throw new CadError("Sweep failed.", libraryText(e));
+      }
+    },
+    shell(shape, open, thickness) {
+      try {
+        const list = T(new OC.NCollection_List_TopoDS_Shape());
+        for (const f of open) list.Append(raw(f));
+        const builder = T(new OC.BRepOffsetAPI_MakeThickSolid());
+        builder.MakeThickSolidByJoin(
+          raw(shape),
+          list,
+          -thickness * S,
+          1e-3,
+          OC.BRepOffset_Mode.BRepOffset_Skin,
+          false,
+          false,
+          OC.GeomAbs_JoinType.GeomAbs_Arc,
+          false,
+        );
+        if (!builder.IsDone()) throw new Error("shell not done");
+        const safe = (f: () => ShapeRef[]): ShapeRef[] => {
+          try {
+            return f();
+          } catch {
+            return [];
+          }
+        };
+        return {
+          shape: ref(builder.Shape()),
+          history: {
+            modified: (s: ShapeRef) =>
+              safe(() => listOf(builder.Modified(raw(s)))),
+            deleted: (s: ShapeRef) => {
+              try {
+                return Boolean(builder.IsDeleted(raw(s)));
+              } catch {
+                return false;
+              }
+            },
+            generated: (s: ShapeRef) =>
+              safe(() => listOf(builder.Generated(raw(s)))),
+          },
+        };
+      } catch (e) {
+        throw new CadError("Shell failed.", libraryText(e));
+      }
+    },
+    fuse(a, b) {
+      const builder = T(new OC.BRepAlgoAPI_Fuse(raw(a), raw(b), progress()));
+      builder.Build(progress());
+      if (!builder.IsDone())
+        throw new CadError("Join failed.", "BRepAlgoAPI_Fuse not done");
+      return { shape: ref(builder.Shape()), history: historyOf(builder) };
+    },
+    common(a, b) {
+      const builder = T(
+        new OC.BRepAlgoAPI_Common(raw(a), raw(b), progress()),
+      );
+      builder.Build(progress());
+      if (!builder.IsDone())
+        throw new CadError("Intersect failed.", "BRepAlgoAPI_Common not done");
+      return { shape: ref(builder.Shape()), history: historyOf(builder) };
+    },
+    bounds(shape) {
+      const box = T(new OC.Bnd_Box());
+      OC.BRepBndLib.Add(raw(shape), box, true);
+      if (box.IsVoid()) return { min: [0, 0, 0], max: [0, 0, 0] };
+      const a = T(box.CornerMin());
+      const b = T(box.CornerMax());
+      return {
+        min: [a.X() / S, a.Y() / S, a.Z() / S],
+        max: [b.X() / S, b.Y() / S, b.Z() / S],
+      };
+    },
+    solidCount(shape) {
+      const ex = T(
+        new OC.TopExp_Explorer(
+          raw(shape),
+          OC.TopAbs_ShapeEnum.TopAbs_SOLID,
+          OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+        ),
+      );
+      let n = 0;
+      while (ex.More()) {
+        n++;
+        T(ex.Current());
+        ex.Next();
+      }
+      return n;
+    },
+    tangent(edge) {
+      return local(() => {
+        const ad = T(new OC.BRepAdaptor_Curve(raw(edge)));
+        const u = (ad.FirstParameter() + ad.LastParameter()) / 2;
+        const p = T(new OC.gp_Pnt());
+        const v = T(new OC.gp_Vec());
+        ad.D1(u, p, v);
+        const l = Math.hypot(v.X(), v.Y(), v.Z()) || 1;
+        return [v.X() / l, v.Y() / l, v.Z() / l] as Vec3;
+      });
+    },
+    normalAt(face, at) {
+      return local(() => {
+        const F = raw(face);
+        const [u, v] = uvOf(F, toMm(at));
+        const p = T(new OC.gp_Pnt());
+        const n = T(new OC.gp_Vec());
+        T(new OC.BRepGProp_Face(F, false)).Normal(u, v, p, n);
+        const l = Math.hypot(n.X(), n.Y(), n.Z()) || 1;
+        return [n.X() / l, n.Y() / l, n.Z() / l] as Vec3;
+      });
+    },
+    scope() {
+      const own = new Set<any>();
+      const sc: Scope = {
+        run(fn) {
+          scopes.push(own);
+          try {
+            return fn();
+          } finally {
+            scopes.pop();
+          }
+        },
+        absorb(other) {
+          const o = other as unknown as { objects?: Set<any> };
+          for (const x of o.objects ?? []) own.add(x);
+          o.objects?.clear();
+        },
+        free() {
+          let n = 0;
+          for (const x of own) {
+            try {
+              x.delete();
+              n++;
+            } catch {
+              // already gone
+            }
+          }
+          own.clear();
+          return n;
+        },
+        get size() {
+          return own.size;
+        },
+      };
+      Object.defineProperty(sc, "objects", { value: own });
+      return sc;
+    },
+    memoryBytes() {
+      return OC.wasmMemory?.buffer?.byteLength ?? OC.HEAPU8?.length ?? 0;
     },
   };
   return cad;
