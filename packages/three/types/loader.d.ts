@@ -162,4 +162,9 @@ export type LoadOptions = {
      * GLTFLoader plugins for this load (GLTFLoader.register), e.g. a texture cache that answers loadTexture.
      */
     register?: ((parser: import("three/addons/loaders/GLTFLoader.js").GLTFParser) => import("three/addons/loaders/GLTFLoader.js").GLTFLoaderPlugin)[] | undefined;
+    /**
+     * false = leave glass materials (extras.glass) as the glTF loader made them (no reflection lift, streak or
+     * see-through depth). Default true (applyGlass).
+     */
+    glass?: boolean | undefined;
 };

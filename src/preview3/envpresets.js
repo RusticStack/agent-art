@@ -33,10 +33,12 @@
  *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
- * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
+ * @property {{ color: string, intensity: number, panels?: number, broad?: number }} softbox Studio light panels seen only in reflections (the IBL): a
  *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
  *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
  *   strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
+ *   broad (X13, optional, linear 0..40; the looks set it) = one large soft box above and behind the camera, leaning to the
+ *   key, seen only in the specular of dark parts: their up and key-facing chamfers read as broad lit planes (applyBroadSoftbox).
  */
 /** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 
@@ -140,7 +142,7 @@ export const LOOK_PRESETS = {
     emissive: 1.6,
     shadow: { on: true, distance: 60, softness: 3 },
     rim: { color: '#e6e8ea', intensity: 2.2, azimuth: 215, elevation: 28 },
-    softbox: { color: '#ffffff', intensity: 3.5 },
+    softbox: { color: '#ffffff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
   },
   hangar: {
@@ -156,7 +158,7 @@ export const LOOK_PRESETS = {
     emissive: 1.8,
     shadow: { on: true, distance: 60, softness: 3.5 },
     rim: { color: '#c3c5c8', intensity: 2.6, azimuth: 200, elevation: 20 },
-    softbox: { color: '#f4f8ff', intensity: 3.5 },
+    softbox: { color: '#f4f8ff', intensity: 3.5, broad: 14 },
     contrast: 2.2,
   },
   dusk: {
@@ -172,7 +174,7 @@ export const LOOK_PRESETS = {
     emissive: 1.8,
     shadow: { on: true, distance: 60, softness: 3 },
     rim: { color: '#9fb4ff', intensity: 2.4, azimuth: 70, elevation: 22 },
-    softbox: { color: '#ffd9c0', intensity: 2.5 },
+    softbox: { color: '#ffd9c0', intensity: 2.5, broad: 14 },
     contrast: 2.2,
   },
   // RL1: facet-readable looks. A side key, a weak fill and many softbox panels give clear tone steps between flat facets;
@@ -191,7 +193,7 @@ export const LOOK_PRESETS = {
     emissive: 1.6,
     shadow: { on: true, distance: 60, softness: 4 },
     rim: { color: '#d9dbde', intensity: 2.8, azimuth: 160, elevation: 30 },
-    softbox: { color: '#ffffff', intensity: 1.8, panels: 10 },
+    softbox: { color: '#ffffff', intensity: 1.8, panels: 10, broad: 14 },
     contrast: 2.2,
   },
   bay: {
@@ -207,7 +209,7 @@ export const LOOK_PRESETS = {
     emissive: 1.8,
     shadow: { on: true, distance: 80, softness: 5 },
     rim: { color: '#bbbdc0', intensity: 3.0, azimuth: 205, elevation: 18 },
-    softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14 },
+    softbox: { color: '#f2f6ff', intensity: 2.0, panels: 14, broad: 14 },
     contrast: 2.2,
   },
 };
@@ -217,7 +219,7 @@ export const LOOK_NAMES = /** @type {readonly LookName[]} */ (Object.keys(LOOK_P
  * Every field an environment has (the shape overrides are checked against). X9: two optional fields a preset may leave
  * out: contrast (key : fill, 1 = the preset as authored) and shadow.strength (0..1, how much of the sun the shadow blocks).
  */
-const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS, contrast: 1, shadow: { ...ENV_PRESETS.noon.shadow, strength: 1 }, softbox: { ...EXTRA_DEFAULTS.softbox, strip: 0 } };
+const SHAPE = { ...ENV_PRESETS.noon, ...EXTRA_DEFAULTS, contrast: 1, shadow: { ...ENV_PRESETS.noon.shadow, strength: 1 }, softbox: { ...EXTRA_DEFAULTS.softbox, strip: 0, broad: 0 } };
 
 /**
  * X9: the light balance of `contrast` (key : fill). contrast 1 (or none) = every intensity as authored. Above 1 the fill

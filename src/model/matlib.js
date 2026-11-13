@@ -22,7 +22,8 @@ export const MATERIAL_LIBRARY = {
   satin_white: { color: '#e4e6e8', metal: 0.05, rough: 0.34, clearcoat: { factor: 0.45, rough: 0.22 }, wear: 0.2, edges: 0.35, cavity: 0.3 },
   // X7: base lifted from #24282d (metal 0.88, rough 0.3): its faces read 0.0-1.7 / 255 on a lit face under every look (a
   // near-black mirror of the dark room); #40454c, metal 0.75, rough 0.36 holds 9-11 there and stays far under the card
-  dark_anodised: { color: '#40454c', metal: 0.75, rough: 0.36, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
+  // X13: metal 0.75 -> 0.68: with the looks' contrast 2.2 its lit face under showroom read 7.7 / 255 (under 8, crushed)
+  dark_anodised: { color: '#40454c', metal: 0.68, rough: 0.36, anisotropy: { strength: 0.35, pattern: 'flat' }, edges: 0.6, cavity: 0.25 },
   // INT6: base lifted from #3e434a: with the looks' neutral shadow fill a gunmetal face away from the key read 3.9 / 255
   // (crushed to black) on a mid-grey card under showroom; #50565e reads 9.7 there and stays dark (card 113)
   gunmetal: { color: '#50565e', metal: 0.85, rough: 0.32, edges: 0.5, cavity: 0.3 },
@@ -36,7 +37,7 @@ export const MATERIAL_LIBRARY = {
   // and catch a soft sheen (satin_white is warmer and flatter)
   painted_white: { color: '#e6ebf1', metal: 0.3, satin: 0.85, wear: 0.15, edges: 0.35, cavity: 0.3 },
 };
-const V2 = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen'];
+const V2 = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'reflect'];
 const KEYS = ['color', 'metal', 'rough', 'satin', 'wear', 'edges', 'cavity', 'streaks', 'seed', 'glass', 'opacity', 'emissive', ...V2, 'grime', 'dust', 'flank', 'scuffs', 'scale'];
 /** A library entry with overrides: libMaterial("painted_metal", {color:"#6b7d5a", edges:0.6}). */
 export function libMaterial(name, over = {}) {

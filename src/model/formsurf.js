@@ -63,7 +63,7 @@ export function formSurface(a = {}, bp = null) {
     if (fields.wear && !fields.material) fields.material = { metal: 0.25, rough: 0.5 };
     if (extra.emissive !== undefined && extra.emissive !== null && extra.emissive !== false) {
       const e = typeof extra.emissive === 'number' ? { strength: extra.emissive } : extra.emissive;
-      fields.material = { ...(fields.material || {}), emissive: { color: e.color ?? fields.color, strength: Number(e.strength ?? 3), ...(e.holo ? { holo: e.holo } : {}) } };
+      fields.material = { ...(fields.material || {}), emissive: { color: e.color ?? fields.color, strength: Number(e.strength ?? 3), ...(e.holo ? { holo: e.holo } : {}), ...(e.glow_light === false ? { glow_light: false } : {}) } };
     }
     const r = { key: JSON.stringify(fields), fields, label: `${name}: ${describeFields(fields)}`, ...(note ? { note } : {}) };
     cache.set(ck, r);

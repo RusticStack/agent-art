@@ -59,6 +59,9 @@
  * @property {boolean} [sun] X9: false = a shadow-casting directional light does not take the look's sun direction.
  * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
  * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
+ * @property {number} [falloff] X13: how fast a point / spot / pool light fades with distance (the decay exponent, 0..4; 2 =
+ *   physical). A pool takes 2 by default and shines down as a soft cone (a pool on the seat, far corners dark); falloff 0 =
+ *   the old even fill.
  */
 
 export const SET_KINDS = /** @type {readonly SetKind[]} */ (['hangar_floor', 'studio', 'pad', 'void']);
@@ -80,7 +83,7 @@ export const FIXTURE_SIZE = { console: [1.4, 1.1, 0.7, 0], pillar: [0.6, 0, 0.5,
 const CLOTH_FIELDS = ['size', 'facet', 'fold', 'seed', 'color', 'mesh'];
 const WALL_SIDES = ['back', 'left', 'right', 'front'];
 const LIGHT_KINDS = ['directional', 'point', 'spot', 'pool'];
-const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak', 'sun', 'strength'];
+const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak', 'sun', 'strength', 'falloff'];
 export const MAX_LIGHTS = 8;
 const HEX = /^#[0-9a-f]{6}$/i;
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -277,7 +280,7 @@ export function resolveLights(input) {
       color: o.color === undefined ? (kind === 'pool' ? '#ffb070' : '#ffffff') : hex(`${w}.color`, o.color),
       intensity: o.intensity === undefined ? (kind === 'directional' ? 1.5 : kind === 'pool' ? 1.5 : 40) : num(`${w}.intensity`, o.intensity, 0, 10000),
       range: o.range === undefined ? 0 : num(`${w}.range (m)`, o.range, 0, 10000),
-      cone: o.cone === undefined ? 40 : num(`${w}.cone (deg)`, o.cone, 1, 179),
+      cone: o.cone === undefined ? (kind === 'pool' ? 110 : 40) : num(`${w}.cone (deg)`, o.cone, 1, 179),
       ...shadowOf(w, o),
       // X3: bulb = a small glowing bulb at a point / spot light (nothing visible otherwise); peak:false = no cap on the
       // hot spot of a light very close to a surface (the cap keeps it under the bloom threshold: no glow blob)
@@ -285,6 +288,8 @@ export function resolveLights(input) {
       // X9: sun:false = a shadow-casting directional light leaves the look's sun where it is (two shadow directions, the old
       // behaviour); by default the first one takes the sun's direction so there is one dark shadow, not two faint ones
       ...(o.sun === false ? { sun: false } : {}),
+      // X13: falloff (decay exponent) on point / spot / pool lights; a pool defaults to 2 (a pool of light, not a fill)
+      ...(o.falloff !== undefined ? { falloff: num(`${w}.falloff`, o.falloff, 0, 4) } : kind === 'pool' ? { falloff: 2 } : {}),
     };
   });
 }

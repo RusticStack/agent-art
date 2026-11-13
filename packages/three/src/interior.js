@@ -20,6 +20,7 @@
 //   inside.dispose();                             // removes the lights and volumes, puts the fog back
 import { RectAreaLight, Color, FogExp2, Box3, Vector3, Mesh, BoxGeometry, MeshBasicMaterial, AdditiveBlending, BackSide, Group } from 'three';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { createGlowLights } from './glow.js';
 
 /** @typedef {'low' | 'medium' | 'high'} InteriorTier */
 /** Area lights kept per tier (the brightest first); the rest stay as emissive panels in the glb. */
@@ -44,6 +45,8 @@ export const DOOR_RE = /(^|_)door\d+_\d+$/;
  * @property {boolean} [volumes] A faint haze box per room with haze. Default false.
  * @property {GroupRule[]} [groups] Moving groups besides the door leaves (shutters, hatches ...).
  * @property {number} [speed] Opening speed, share of the travel per second. Default 1.5.
+ * @property {boolean | import('./glow.js').GlowOptions} [glow] X13: small emissive lamps and screens light what is near them (createGlowLights
+ *   on root: one bounded point light per emissive group, brightest first). Default false.
  */
 /**
  * @typedef {object} InteriorRoom
@@ -91,6 +94,7 @@ const named = (m, name) => (typeof m === 'string' ? name === m : m.test(name));
  */
 export function createInterior(scene, o = {}) {
   const root = o.root ?? scene, all = nodes(root), group = new Group();
+  const glow = o.glow ? createGlowLights(root, o.glow === true ? {} : o.glow) : null;
   group.name = 'aa_interior';
   scene.add(group);
   // area lights: brightest first, up to the tier's count
@@ -167,6 +171,7 @@ export function createInterior(scene, o = {}) {
       return n;
     },
     dispose() {
+      glow?.dispose();
       for (const M of movers) pose(M, 0);
       scene.fog = fog0;
       group.traverse((c) => { if (/** @type {any} */ (c).geometry) { /** @type {any} */ (c).geometry.dispose(); /** @type {any} */ (c).material.dispose(); } });

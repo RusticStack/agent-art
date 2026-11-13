@@ -34,7 +34,7 @@ export const V2_PRESETS = {
   neon: { metal: 0, rough: 0.4, emissive: { strength: 6 } },
   skin: { metal: 0, rough: 0.55, subsurface: { factor: 0.45, color: '#ff9a80' } },
 };
-export const V2_KEYS = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'subsurface', 'height', 'detail'];
+export const V2_KEYS = ['clearcoat', 'anisotropy', 'transmission', 'ior', 'sheen', 'subsurface', 'height', 'detail', 'reflect'];
 const unit = (v, name) => { const x = Number(v); if (!Number.isFinite(x) || x < 0 || x > 1) throw new Error(`material ${name} must be 0..1 (got ${JSON.stringify(v)})`); return x; };
 const pos = (v, name, max = 1e6) => { const x = Number(v); if (!Number.isFinite(x) || x < 0 || x > max) throw new Error(`material ${name} must be a number 0..${max} (got ${JSON.stringify(v)})`); return x; };
 const objOf = (v, name, numKey) => {
@@ -60,11 +60,12 @@ export function normV2(v, base = {}) {
   if (em !== undefined && em !== true && em !== false && em !== null) {
     const o = typeof em === 'number' ? { strength: em } : em;
     if (typeof o !== 'object' || Array.isArray(o)) throw new Error('material emissive must be true, a strength number or {color?, strength?, animate?}');
-    only(o, ['color', 'strength', 'animate', 'mask', 'holo'], 'emissive');
+    only(o, ['color', 'strength', 'animate', 'mask', 'holo', 'glow_light'], 'emissive');
     const e = { strength: pos(o.strength ?? 1, 'emissive.strength', 1000) };
     if (o.holo !== undefined && o.holo !== null && o.holo !== false) e.holo = holoSpec(o.holo);
     if (o.color !== undefined) e.color = lin3(o.color, 'emissive.color');
     if (o.mask === false) e.mask = false;
+    if (o.glow_light === false) e.glow_light = false;   // X13: no glow light from this emissive (the runtime's createGlowLights)
     if (o.animate !== undefined && o.animate !== null && o.animate !== false) {
       const a = typeof o.animate === 'string' ? { mode: o.animate } : o.animate;
       if (!a || typeof a !== 'object') throw new Error('emissive.animate must be "flicker"|"pulse"|"strobe"|"sputter" or {mode, hz?, min?, max?, seed?}');
@@ -72,7 +73,7 @@ export function normV2(v, base = {}) {
       if (!FLICKER.includes(a.mode)) throw new Error(`emissive.animate.mode must be one of ${FLICKER.join(', ')}`);
       e.animate = { mode: a.mode, hz: pos(a.hz ?? (a.mode === 'pulse' ? 0.5 : a.mode === 'strobe' ? 2 : 12), 'animate.hz', 120), min: unit(a.min ?? (a.mode === 'pulse' ? 0.35 : 0.2), 'animate.min'), max: pos(a.max ?? 1, 'animate.max', 10), seed: Math.round(Number(a.seed ?? 1)) || 1, ...(a.mode === 'strobe' ? { duty: unit(a.duty ?? 0.15, 'animate.duty') } : {}) };
     }
-    if (e.strength !== 1 || e.color || e.animate || e.mask === false || e.holo) out.emissive = e;
+    if (e.strength !== 1 || e.color || e.animate || e.mask === false || e.holo || e.glow_light === false) out.emissive = e;
   }
   const cc = pick('clearcoat');
   if (cc !== undefined && cc !== false && cc !== null) { const o = objOf(cc, 'clearcoat', 'factor'); only(o, ['factor', 'rough'], 'clearcoat'); out.clearcoat = { factor: unit(o.factor ?? 1, 'clearcoat.factor'), rough: unit(o.rough ?? 0.1, 'clearcoat.rough') }; }
@@ -106,6 +107,14 @@ export function normV2(v, base = {}) {
     only(o, ['texture', 'normal', 'scale', 'strength'], 'detail');
     out.detail = { texture: String(o.texture), ...(o.normal ? { normal: String(o.normal) } : {}), scale: pos(o.scale ?? 4, 'detail.scale', 256), strength: unit(o.strength ?? 0.5, 'detail.strength') };
     if (!(out.detail.scale > 0)) throw new Error('material detail.scale must be > 0 (detail texels per base texel)');
+  }
+  // X13: glass reflection (glTF extras.glass, applied by the runtime's applyGlass): amount 0..1 lifts the set's
+  // reflection, streak 0..1 = a strip light's bright streak across the pane
+  const rf = pick('reflect');
+  if (rf !== undefined && rf !== false && rf !== null) {
+    const o = objOf(rf, 'reflect', 'amount'); only(o, ['amount', 'streak'], 'reflect');
+    const amount = unit(o.amount ?? 0.7, 'reflect.amount');
+    if (amount > 0) out.reflect = { amount, streak: unit(o.streak ?? 1, 'reflect.streak') };
   }
   return Object.keys(out).length ? out : null;
 }
@@ -300,6 +309,7 @@ export function attachVertexData(groups, { colors, uv2, uv3, bounds, scale }) {
 
 // ---------- the v2 glTF writer hooks ----------
 const holoDoc = "three.js: import { applyHolograms } from '@rusticstack/agent-art-three/holo'; const holo = applyHolograms(scene); each frame holo.update(clock.elapsedTime, camera) (additive scanlines, flicker, scroll, fresnel edge, generated content).";
+const glassDoc = "three.js: loadAsset applies it (or import { applyGlass } from '@rusticstack/agent-art-three'; applyGlass(scene)): env reflection x (1 + 2 reflect), a strip light's streak x streak, no depth write so screens behind still draw.";
 const flickerDoc ='three.js: const base = mat.emissiveIntensity; each frame mat.emissiveIntensity = base * emissiveLevel(anim, clock.elapsedTime) (docs/materials/README.md). pulse = min + (max-min) * (0.5 - 0.5 cos(2 pi hz t)); strobe = max while frac(hz t) < duty else min; flicker / sputter = seeded hash per 1/hz step (sputter drops to 0 sometimes).';
 
 /**
@@ -358,6 +368,7 @@ export function makeV2(o) {
           if (e.strength !== 1) ext('KHR_materials_emissive_strength', { emissiveStrength: f5(e.strength) });
           if (e.animate) extras('emissiveAnimation', { ...e.animate, base_strength: e.strength, usage: flickerDoc });
           if (e.holo) extras('hologram', { ...e.holo, usage: holoDoc });
+          if (e.glow_light === false) extras('glow_light', false);
           info.emissive = { strength: e.strength, ...(e.color ? { color: e.color } : {}), ...(e.animate ? { animate: e.animate.mode } : {}) };
         }
         if (v2.clearcoat) ext('KHR_materials_clearcoat', { clearcoatFactor: v2.clearcoat.factor, clearcoatRoughnessFactor: v2.clearcoat.rough });
@@ -373,6 +384,7 @@ export function makeV2(o) {
           // transmission is physically see-through: an opaque surface, not alpha blending
           if (m.alphaMode === 'BLEND' && !(t.material && t.material.opacity < 1 && !t.material.glass)) { delete m.alphaMode; if (pbr.baseColorFactor) delete pbr.baseColorFactor; if (m.extras) { delete m.extras.transparent; delete m.extras.depthWrite; delete m.extras.opacity; } }
         }
+        if (v2.reflect) { extras('glass', { reflect: v2.reflect.amount, streak: v2.reflect.streak, usage: glassDoc }); info.reflect = v2.reflect; }
         if (v2.ior !== undefined) ext('KHR_materials_ior', { ior: v2.ior });
         if (v2.sheen) ext('KHR_materials_sheen', { sheenColorFactor: v2.sheen.color, sheenRoughnessFactor: v2.sheen.rough });
         if (v2.subsurface) {
