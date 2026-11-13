@@ -1,5 +1,6 @@
 // Model style switch (pixel | smooth), asset classes and units. Every later 3D-fidelity package
 // imports its style questions from here (styleOf, isSmooth, classSpec, unit helpers).
+import { scaleFeatures, scaleStack, scaleCuts } from './featurescale.js'; // Y5: body features, housing stacks (no imports of its own)
 //
 // style "pixel" (the default, byte-identical to before): one model px = one texel, 32 px per unit
 // (def.scale), NEAREST textures, palette bakes, low-poly guidance.
@@ -257,8 +258,10 @@ export const LENGTHS = {
   facet: { stations: 'facetstations', frame: 'facetframe', plates: 'facetplates', shells: 'shellpanels' },
   shell: { stations: 'facetstations', panels: 'shellpanels', gap: 'n', t: 'n', inset: 'n', chamfer: 'n' }, // W3 (src/model/shell.js)
   plate: { points: 'vv', t: 'nv', thickness: 'nv', chamfer: 'chamfer', holes: 'vvv', layers: 'platelayers', round: 'nv', round_holes: 'nv' }, // layers, round: W3 (src/model/layers.js)
-  body: { chamfer: 'n', fillet: 'n' }, // Y1 joined body (src/model/joinbody.js)
-  limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections' }, // Y1 (src/model/limb.js)
+  housing: { stack: 'housingstack', chamfer: 'n', fillet: 'n', windows: 'housingcuts', ribs: 'housingcuts', features: 'bodyfeatures' }, // Y5 (src/model/housing.js)
+  web: { w: 'n', h: 'n', chamfer: 'n', from_at: 'v', to_at: 'v' }, // Y5 (src/model/seat.js)
+  body: { chamfer: 'n', fillet: 'n', min_facet: 'n', features: 'bodyfeatures' }, // Y1 joined body (src/model/joinbody.js); Y5 min_facet
+  limb: { path: 'vv', paths: 'limbpaths', w: 'n', h: 'n', chamfer: 'n', r: 'n', corner: 'n', section_at: 'limbsections', tip: 'n', min_facet: 'n', collars: 'limbcollars' }, // Y1 (src/model/limb.js); Y5 tip, min_facet, collars
   cloth: { size: 'v', points: 'vv', facet: 'n', fold: 'n', t: 'n', mark_cell: 'n', mark_lift: 'n', lines: 'clothlines', curl: { h: 'n', w: 'n' }, tone: { from: 'v', to: 'v' }, marks: 'marks' }, // X4 faceted ground sheet (src/model/cloth.js)
   wrap_decal: { size: 'nv', depth: 'n', reach: 'n', lift: 'n' }, // Z1 (L11): a decal laid on the built parts (src/model/decalwrap.js)
   bp_decal: { size: 'nv', relief: { h: 'nv' }, quads: 'bpquads' }, // W3c: blueprint decal quad (shapes / text are unit 0..1 fractions); W3d: relief heights, atlas quads
@@ -402,8 +405,9 @@ export const NOT_LENGTH = {
   extrude: ['alpha_threshold', 'center', 'depth_map', 'mode', 'levels', 'invert'],
   lathe: ['axis', 'smooth', 'wrap', 'profile'], // profile: canvas / texture name
   plane: ['facing'],
+  housing: ['axis', 'angle'], web: ['from', 'to', 'shape', 'up'], // Y5
   body: ['of', 'angle', 'materials', 'wear', 'keep_edges'], // Y1: part ids, degrees, "keep", a flag
-  limb: ['plane', 'closed', 'shape', 'blend', 'angle', 'section_at.t', 'section_at.shape', 'paths.closed', 'paths.shape', 'paths.section_at.t', 'paths.section_at.shape'], // Y1: t = a share of the length
+  limb: ['sides', 'up', 'collars.t', 'collars.path', 'plane', 'closed', 'shape', 'blend', 'angle', 'section_at.t', 'section_at.shape', 'paths.closed', 'paths.shape', 'paths.section_at.t', 'paths.section_at.shape'], // Y1: t = a share of the length
   cloth: ['plane', 'seed', 'flip_text', 'read_from', 'mark_style', 'ground', 'curl.edges', 'tone.amount'], // X4 (src/model/cloth.js): edge names, a 0..0.9 share
   facet: ['half', 'caps', 'panels', 'smooth', 'sharp'], // V3: half = flag, panels = station / point index ranges + colours
   plate: ['plane', 'grow', 'toward', 'rim_segments', 'wear'], // V3: toward = a direction; W3c: rim_segments = a count, wear = 0..1 + seed
@@ -641,7 +645,7 @@ const SL = SETTING_LENGTHS;
 /** Fields converted on every part (placement). */
 // cell: [gx,gy,gz] grid cell index (times grid); kind "cell" = not converted (grid is). Room types
 // read a NUMBER cell (their cell size, LENGTHS.room.cell), converted.
-export const COMMON = { paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' }, lining_wrap: { x0: 'n', step: 'n' } }; // T3 (B5): dir is a direction
+export const COMMON = { seat: { depth: 'n', gap: 'n', lip: 'n' }, paint_zones: 'paintzones', at: 'at', array: { step: 'nv', about: 'v' }, on_hull: { lift: 'n' }, transform: { translate: 'v', at: 'v', pivot: 'v' }, rotate_about: 'v', displace: 'displace', overlays: 'overlays', cell: 'cell', material: 'material', arc_wrap: { c: 'v', from: 'v', step: 'n' }, lining_wrap: { x0: 'n', step: 'n' } }; // T3 (B5): dir is a direction
 
 const isNum = (x) => typeof x === 'number' || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)));
 function conv(v, kind, k) {
@@ -696,6 +700,10 @@ function conv(v, kind, k) {
   if (kind === 'facetplates') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { inset: 'n', t: 'n', chamfer: 'chamfer' }, k) : x)) : v;
   if (kind === 'marks') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, MARK_FIELDS, k) : x)) : v; // X4 markings (src/model/marks.js)
   if (kind === 'limbpaths') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { pts: 'vv', w: 'n', h: 'n', chamfer: 'n', section_at: 'limbsections' }, k) : conv(x, 'vv', k))) : v; // Y1: a path is [[u,v],..] or {pts, w?, h?, ..}
+  if (kind === 'bodyfeatures') return scaleFeatures(v, k); // Y5 (src/model/featurescale.js)
+  if (kind === 'housingstack') return scaleStack(v, k);
+  if (kind === 'housingcuts') return scaleCuts(v, k);
+  if (kind === 'limbcollars') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { w: 'n', len: 'n', chamfer: 'n' }, k) : x)) : v; // Y5
   if (kind === 'limbsections') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { w: 'n', h: 'n', chamfer: 'n' }, k) : x)) : v; // Y1
   if (kind === 'clothlines') return Array.isArray(v) ? v.map((x) => (isObj(x) ? convFields(x, { from: 'v', to: 'v', h: 'n', w: 'n' }, k) : x)) : v;
   if (kind === 'bpquads') return Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? convFields(x, { size: 'nv', at: 'v', relief: { h: 'nv' } }, k) : x)) : v; // W3d: bp_decal atlas quads

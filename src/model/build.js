@@ -30,7 +30,9 @@ import { wrapMesh, wrapFrame } from '../arch/wrap.js';
 import { normFacetTone, applyFacetTone } from './facettone.js';
 import { checkPresentation } from '../preview3/stage.js';
 import { liningWrapMesh } from '../arch/liningwrap.js';
-import { joinSolid } from './joinbody.js';
+import { joinSolid, solidReport } from './joinbody.js';
+import { applyFeatures } from './bodyfeatures.js';
+import { seatsAndBridges } from './seatbuild.js';
 import { formWear } from './wearform.js';
 
 /**
@@ -123,7 +125,7 @@ function buildDef(def0, def, ctx) {
     }
     bodies.set(i, mem);
   });
-  const useBool = useBool0 || bodies.size > 0;
+  const useBool = useBool0 || bodies.size > 0 || def.parts.some((p) => p && !p.hidden && (p.seat !== undefined || p.type === 'web')); // Y5: seats and bridges work on the placed parts
   const wraps = [], hasWrap = def.parts.some((p) => p && p.type === 'wrap_decal' && !p.hidden); // Z1 (L11): wrap_decal parts are laid on the finished parts after cuts and joins
   const placed = useBool ? [] : null;
   const gpu = new Map(), partBounds = [], lights = [], markers = [];
@@ -263,8 +265,16 @@ function buildDef(def0, def, ctx) {
       const g0 = [...placed[mem[0]].groups.values()].filter((g) => !g.overlay && g.idx.length).sort((a, b) => b.idx.length - a.idx.length)[0];
       const one = p.materials === 'keep' ? null : p.color !== undefined ? ctx.tex(p.color) : g0?.tex ?? null;
       for (const k of ['chamfer', 'fillet']) if (p[k] !== undefined && !(Number(p[k]) >= 0)) throw new Error(`${k} must be a length >= 0 (got ${JSON.stringify(p[k])})`);
-      const r = joinSolid(mem.map((j) => placed[j]), { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, skip: (f) => !tags.has(f?.tag) });
+      // Y5: a form / housing member carries its own region tags (mass ids): they are the body's faces too
+      for (const j of mem) if (['form', 'housing', 'sculpt'].includes(def.parts[j].type)) for (const { f } of placed[j].faces) { if (f.tag === undefined && f.form !== undefined) f.tag = f.form; tags.add(f.tag); }
+      // Y5: mirror on the body = the whole body mirrored and joined with its mirror image (one solid when they meet)
+      const src = mem.map((j) => placed[j]);
+      for (const M of mirrorMatrices(p, [mT(0, 0, 0)]).slice(1)) for (const j of mem) src.push(placed[j].clone().transform(M));
+      const r = joinSolid(src, { chamfer: p.chamfer, fillet: p.fillet, angle: p.angle, one, min_facet: p.min_facet, skip: (f) => !tags.has(f?.tag) });
+      if (src.length > mem.length) r.stats.mirrored = true;
       let m = r.mesh;
+      // Y5: detail in the body (pockets, steps, slots, openings, bosses, rib rows, rails), each a region of its own
+      if (p.features !== undefined) { const fr = applyFeatures(m, p.features, { tex: (c) => ctx.tex(c), base: one ?? g0?.tex }); m = fr.mesh; r.stats.features = fr.report; Object.assign(r.stats, solidReport(m)); }
       for (const j of mem) for (const [k, g] of placed[j].groups) if (g.overlay) m.add({ groups: new Map([[k, g]]) });
       if (p.edge_highlight !== undefined) applyEdgeHighlight(m, p.edge_highlight, p.color ?? first.color, ctx);
       if (p.color !== undefined) { applyMaterial(m, p, ctx); applySurface(m, p, ctx); }
@@ -278,6 +288,8 @@ function buildDef(def0, def, ctx) {
       if (rec) { rec.triangles = m.triangles; rec.join = r.stats; }
     } catch (e) { throw new Error(`part ${i} (body): ${e.message}\nusage: body {${PART_DOCS.body}}`); }
   };
+  // Y5: bridges (a web between two placed parts) and seats (a pocket in the host), in part order, before the joins
+  if (useBool) seatsAndBridges({ def, placed, parts, partBounds, bodies, ctx, smooth, nested: !!ctx.nested });
   if (useBool) applyBooleans(def, placed, parts, mesh, { body: joinBody, joined, hostTag: hasWrap });
   if (wraps.length) {
     try { for (const r of applyWrapDecals(def, mesh, wraps, { joined, nested: !!ctx.nested, upm: smooth ? UNITS_PER_METRE : 1, node: (i) => (layout && layout.nodeOf[i] !== null ? layout.nodeOf[i] : undefined) })) { const { i, ...st } = r; const rec = parts.find((x) => x.i === i); rec.triangles = st.triangles; rec.wrap = st; } }

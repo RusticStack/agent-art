@@ -141,7 +141,7 @@ test('L11: a blueprint decal path with follow lands on the built faces: across t
     { id: 'flash', op: 'decal', pts: rect(0.06, 0.02, 0.24, 0.04), material: 'warning', follow: true, across: ['bar'] }, // its host is the path on top under its centre (the cover); across adds the bar
     { id: 'hoop', op: 'decal', pts: rect(0.26, -0.05, 0.28, 0.11), material: 'warning', pattern: 'hazard', follow: 'v' },
   ];
-  e.run('model_blueprint', { name: 'w', blueprint: { units: 'm', views: { side: { paths } }, materials: { warning: '#e8b923' } }, sheet: false });
+  e.run('model_blueprint', { name: 'w', blueprint: { units: 'm', sides: 'near', views: { side: { paths } }, materials: { warning: '#e8b923' } }, sheet: false });
   e.run('model_build_layers', { name: 'w' });
   const lw = e.run('model_linework', { name: 'w' });
   assert.ok(lw, 'linework ran');
