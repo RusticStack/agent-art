@@ -727,7 +727,8 @@ export function follow(
     const dd = (i: number) => off[i] + ds[i];
     for (let i = 2; i < n; i++)
       if (
-        Math.abs(dd(i) - 2 * dd(i - 1) + dd(i - 2)) > 1 &&
+        Math.abs(dd(i) - 2 * dd(i - 1) + dd(i - 2)) > 1.5 &&
+        Math.abs(dd(i) - dd(i - 1)) > 2 &&
         S.t[i] >= 4 &&
         S.t[i] <= S.length - 4 &&
         (steps.length === 0 ||

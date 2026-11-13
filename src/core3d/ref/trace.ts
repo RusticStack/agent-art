@@ -103,6 +103,8 @@ type Outline = {
   sides?: number;
   corner?: number;
   madeBy: "agent" | "mask" | "fit";
+  /** Contour per stretch chosen as the one nearest the rough points (kept after moves). */
+  nearest?: boolean;
   accepted: boolean;
 };
 
@@ -229,49 +231,49 @@ function rechoose(
   touched: Map<number, "start" | "end" | "line">,
 ): number[] {
   const { R, cs } = w;
+  const argmin = (v: number[]) => v.reduce((b, x, i) => (x < v[b] ? i : b), 0);
   return R.sides.map((S, s) => {
-    let best = 0;
-    let bc = Infinity;
-    cs.forEach((c, k) => {
+    const toOld: number[] = [];
+    const toPoint: number[] = [];
+    const toLine: number[] = [];
+    const end = touched.get(s);
+    cs.forEach((c) => {
       const off = c.offsets[s];
       const seen = c.seen[s];
+      toOld.push(Infinity);
+      toPoint.push(Infinity);
+      toLine.push(Infinity);
       if (!off || !seen) return;
       const ds: number[] = [];
       const ts: number[] = [];
+      const side: Pt[] = [];
       for (let i = 0; i < off.length; i++)
         if (seen[i] && S.t[i] >= 0 && S.t[i] <= S.length) {
           ds.push(off[i]);
           ts.push(S.t[i]);
-        }
-      if (!ds.length) return;
-      let cost: number;
-      const end = touched.get(s);
-      if (end === "start" || end === "end") {
-        // offsets seen within 6 px of the moved point
-        const near = ds.filter((_, q) =>
-          end === "start" ? ts[q] <= 6 : ts[q] >= S.length - 6,
-        );
-        if (!near.length) return;
-        cost = Math.min(...near.map(Math.abs));
-      } else if (end === "line" || !o.followed) {
-        ds.sort((a, b) => a - b);
-        cost = Math.abs(ds[ds.length >> 1]);
-      } else {
-        const side: Pt[] = [];
-        for (let i = 0; i < off.length; i += 2)
-          if (seen[i] && S.t[i] >= 0 && S.t[i] <= S.length)
+          if (i % 2 === 0)
             side.push([
               S.pts[i][0] + S.normal[0] * off[i],
               S.pts[i][1] + S.normal[1] * off[i],
             ]);
-        cost = pathDistance(side, o.followed);
-      }
-      if (cost < bc) {
-        bc = cost;
-        best = k;
-      }
+        }
+      if (!ds.length) return;
+      const k = toOld.length - 1;
+      if (o.followed) toOld[k] = pathDistance(side, o.followed);
+      const sorted = ds.slice().sort((a, b) => a - b);
+      toLine[k] = Math.abs(sorted[sorted.length >> 1]);
+      // offsets seen within 6 px of the moved point
+      const near = ds.filter((_, q) =>
+        end === "start" ? ts[q] <= 6 : ts[q] >= S.length - 6,
+      );
+      if (near.length) toPoint[k] = Math.min(...near.map(Math.abs));
     });
-    return best + 1;
+    if (!o.followed || end === "line") return argmin(toLine) + 1;
+    const keep = argmin(toOld);
+    if (end !== "start" && end !== "end") return keep + 1;
+    // a moved point switches its stretch only when it is clearly nearer another contour
+    const pt = argmin(toPoint);
+    return toPoint[keep] - toPoint[pt] > 1.5 ? pt + 1 : keep + 1;
   });
 }
 
@@ -306,18 +308,21 @@ async function followAndFit(
   let segs = fitPath(f.pts, o.closed, { tol });
   o.shape = null;
   // a round or regular shape, when asked or (auto) when it fits about as well as the lines
+  // shapes are fitted to the stretches where the edge was seen, never to bridges
+  const seenPts = f.pts.filter((_, i) => f.seen[i]);
+  const fitPts = seenPts.length >= 12 ? seenPts : f.pts;
   if (o.closed && o.shapeMode !== "lines") {
     let fit: ShapeFit | null = null;
-    if (o.shapeMode === "circle") fit = fitCircleTo(f.pts);
-    else if (o.shapeMode === "ellipse") fit = fitEllipseTo(f.pts);
+    if (o.shapeMode === "circle") fit = fitCircleTo(fitPts);
+    else if (o.shapeMode === "ellipse") fit = fitEllipseTo(fitPts);
     else if (o.shapeMode === "polygon")
-      fit = fitRegularTo(f.pts, o.sides ?? 6, o.corner);
+      fit = fitRegularTo(fitPts, o.sides ?? 6, o.corner);
     else if (segs.length >= 2) {
-      const c = fitCircleTo(f.pts);
+      const c = fitCircleTo(fitPts);
       const lim = Math.max(1, tol);
       if (c.worst <= lim) fit = c;
       else {
-        const e = fitEllipseTo(f.pts);
+        const e = fitEllipseTo(fitPts);
         if (e && e.worst <= lim * 1.25) fit = e;
       }
     }
@@ -756,7 +761,12 @@ async function runOp(
               : Math.max(0, Number(call.corner));
         }
       }
-      if (call.contour !== undefined) {
+      if (call.contour === "nearest") {
+        // per stretch, the contour nearest the rough points (for points put on the edge)
+        o.choice = rechoose(w, { ...o, followed: null }, new Map());
+        o.nearest = true;
+      } else if (call.contour !== undefined) {
+        o.nearest = false;
         const n = Number(call.contour);
         if (!(Number.isInteger(n) && n >= 1 && n <= w.cs.length))
           throw new Fail(
@@ -836,7 +846,9 @@ async function runOp(
         );
       for (const s of [...touched.keys()])
         if (!o.closed && s >= o.points.length - 1) touched.delete(s);
-      o.choice = rechoose(w, o, touched);
+      o.choice = o.nearest
+        ? rechoose(w, { ...o, followed: null }, new Map())
+        : rechoose(w, o, touched);
       return { st, reply: await followAndFit(stateFile, st, o, w) };
     }
     case "show": {
