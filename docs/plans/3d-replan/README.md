@@ -13,7 +13,8 @@ Files in this folder
 - `status.md`: created at launch; the running state of packages, phases and open items. Once it exists it is read right after this file.
 - `technology.md`: what the toolset is built on: the libraries and models per service, what we implement ourselves, what was tested by hand and what it showed, licences.
 - `research/`: the eight web-research reports behind `technology.md` (kernels, mesh processing, artist workflow, human bases, agents doing 3D, vision assists, texturing, rigging). Every claim in them is marked read or search-only; they are evidence, not decisions.
-- `future/remote-service.md`: a short note on running the toolset as a hosted service, for much later.
+- `future/showcase.md`: a note on the showcase the owner wants after this plan: its own project, before the hosted service.
+- `future/remote-service.md`: a note on running the toolset as a hosted service, for much later.
 - `repo-decisions.md`: the whole-repository decisions (start from `main`, zones, a proven geometry library, types, tool profiles, tests, evidence, release line).
 - `migration-map.md` and `migration/`: the file-by-file surveys of `next/3d` (seven files) and their consolidation: what is worth porting, what each piece assumes, when it is ported.
 - `work-packages.md`: the ordered packages, phase by phase, each with its proof against a target.
@@ -194,12 +195,15 @@ Decided by the orchestrator (overrule any of them):
 | D-8 | Wrapped decals stay out of the both-sides default (a decal is placed where it is drawn; mirroring one is asked for). The changed grime test line stands: the calibrated curve is the intended behaviour. |
 | D-9 | The new 3D line starts from `main`; `next/3d` is archived and ported from, never merged (`repo-decisions.md` W1). |
 | D-10 | 2D, new 3D and the legacy tool are separate zones with one-way imports through a small `base`, enforced by a test (W2). |
-| D-11 | New code is type-checked (W4); the server offers tool profiles (W5); tests are organised by zone and subject (W6); evidence images are not committed (W7). The kernel choice is D-14. |
+| D-11 | The server offers tool profiles (W5); tests are organised by zone and subject (W6); evidence images are not committed (W7). The kernel choice is D-14, the language D-17. |
 | D-12 | Design sheets (the agent draws the target before building) are kept, as a kind of reference in `art_ref`. |
 | D-13 | The game-side runtime package is not carried over (W9). |
 | D-14 | Technology (`technology.md`): exact CAD kernel plus mesh kernel, both tested; our own finishing operations (skin weights, weight transfer, shrink-fit, bakes) with no outside program; reference models run inside the MCP; our own two human bases shaped once from open CC0 data, which itself does not ship; parts ledger, numbered marks, fit solver. The zero-dependency rule ends for the 3D profile. |
 | D-15 | Buildings and facilities with interiors are phase 6 as `art_structure`, directly after the hard-surface line. Trees, rocks and effects are phase 9. Decided by the orchestrator after the owner left it open on 2026-11-13. |
 | D-16 | Hair is a 3D faceted mesh asset, never a texture (owner, 2026-11-13). |
+| D-17 | The new 3D code (`src/core3d/`, `src/tools3d/`) is TypeScript; `src/base/` and all released code stay JavaScript; the published package carries JavaScript (W4). |
+| D-18 | Node stays the runtime that ships; the new code also runs on Bun and that is tested; Bun is not required, because the trial showed no gain on our heavy work (W14, `technology.md` section 3.5). |
+| D-19 | The showcase is its own project after this plan and before the hosted service (owner, 2026-11-13; W15, `future/showcase.md`). |
 
 Answered by the owner on 2026-11-13:
 
@@ -214,6 +218,8 @@ Answered by the owner on 2026-11-13:
 | Q8 | Limits on dependencies, languages, run time, hardware | None on weight or time: "the objective is achieving our targets". One limit: everything inside our MCP, no outside application to install (no 3D editor). See `technology.md` section 1. |
 | Q9 | The word that starts development | "launch" (owner, 2026-11-13: "Do not start yet, wait until I say launch"). |
 
-No question is open (Q3, where environments sit in the order, became Q7).
+| Q10 | The three old agent worktrees with uncommitted changes | "You decide ... if you want to drop them, go ahead." Dropped: their changes were empty (`repo-decisions.md` W11). |
+| Q11 | The showcase from the first plan | "A separate later future thing, not part of this plan but it will happen prior to the remote plan." D-19. |
+| Q12 | The owner's question: move to TypeScript and Bun 1.4.4? | Tried and decided by the orchestrator: TypeScript yes for the new code (D-17); Bun as a second supported runtime, not the required one (D-18). The owner can overrule. |
 
-One thing waits for the owner's word and blocks nothing: three old agent worktrees hold uncommitted changes from the archived line and are kept until the owner says to drop them (`repo-decisions.md` W11).
+No question is open (Q3, where environments sit in the order, became Q7).

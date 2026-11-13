@@ -66,6 +66,30 @@ Scratch folder, not product code. Machine: 24-thread desktop processor, 48 GB me
 
 Conclusion for references, which is the largest change in this document: the reference step gets the heaviest machinery of the whole toolset (section 4), and its output is always shown to the agent over the picture for correction before anything is built on it.
 
+### 3.5 A second runtime: Bun 1.4.4 beside Node 26
+
+The owner asked on 2026-11-13 whether to move to TypeScript and Bun 1.4.4 to make the toolset faster and lighter. Run on this machine (Windows, Bun 1.4.4, Node 26.13) with the same scripts as 3.1 to 3.4:
+
+| Case | Node 26.13 | Bun 1.4.4 |
+|---|---|---|
+| Command-line start (listing the tools, archive checkout) | 820 ms | 465 ms |
+| CAD kernel: chamfer all 1,540 edges after 40 cuts | 917 ms | 1,258 ms |
+| CAD kernel: chamfer all 804 edges (slots only) | 306 ms | 420 ms |
+| CAD kernel: memory held at the end of the script | 337 MB | 1,143 MB |
+| Mesh kernel script, whole | 11.1 s | 11.0 s |
+| Segmentation of one picture (native model runtime) | 1,846 ms | 2,039 ms, same scores |
+| Headless Chromium through Playwright, a WebGL 2 page | works | works |
+| Three existing test files (tokens, llms, quality) | pass with `node --test` | pass with `bun test` |
+
+Each case was run once; this is a compatibility check, not a benchmark. What it shows:
+
+- Everything we depend on runs under both runtimes, including the native model runtime and the browser.
+- Bun starts faster. That helps the command line; the MCP server is started once and stays up.
+- Our heavy work is not JavaScript. It is WebAssembly, native model code and the browser, and there Bun was equal or behind: the CAD kernel ran about a third slower and held three times the memory.
+- Read on Bun's own pages, not tested: Node's `--test` runner mode is not implemented (test files run through `bun test` instead); single-file executables exist, but whether large WebAssembly files and native model files can be packed into one was not stated.
+
+The decisions that follow are `repo-decisions.md` W4 (TypeScript) and W14 (runtime).
+
 ## 4. Reading references: the heavy pipeline
 
 Every earlier round failed first at the reference: outlines that followed shadows, parts not separated, a perspective picture treated as a side view. A build cannot be better than what it is compared against. Owner, 2026-11-13: a proper image model or small language model is welcome here, on this machine or on a server.
@@ -139,6 +163,7 @@ A file `THIRD-PARTY.md` on the new line records every shipped piece with its lic
 
 - One product, one install route. The 3D profile has its own dependency set and model files, brought by our own command (`agent-art setup 3d`) or on first use with consent, so the released 2D install does not grow.
 - Nothing outside the MCP has to be installed by the user: no 3D editor, no separate runtime, no account.
+- The product runs on the Node the user already has. The new code is TypeScript that also runs on Bun unchanged (`repo-decisions.md` W4, W14); the published package carries plain JavaScript.
 - Each library or model is spoken to through one small interface file in `src/core3d/backends/`. A model that is missing or cannot run on the machine is a clear message, never a silent worse result.
 
 ## 8. Running the toolset on a server

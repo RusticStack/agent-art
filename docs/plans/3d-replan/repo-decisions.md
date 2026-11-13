@@ -43,9 +43,14 @@ Decided 2026-11-13 after the trials in `technology.md` section 3, and after the 
 - Hand-written code is kept where no library fits: sculpt operations, facet control, features, the recipe, and the finishing operations in `technology.md` section 5a.
 - Not yet tested by hand, and so proven by a phase 0 package before anything is built on it: the unwrap library, our own finishing operations, the reference models beyond the two segmentation variants tried, and the human source data.
 
-### W4. Types on the new code
+### W4. TypeScript for the new 3D code
 
-`base` and the 3D core are type-checked strictly (JSDoc types checked by the TypeScript compiler, no build step for the server). A kernel built on ids and regions is exactly where untyped code breaks silently. The 2D tools and the legacy tool are left as they are.
+Changed 2026-11-13 after the owner asked whether to move to TypeScript (the first version was JSDoc types on JavaScript). A kernel built on ids and regions is exactly where untyped code breaks silently, and all of this code is still to be written, so this is the moment.
+
+- `src/core3d/` and `src/tools3d/` are TypeScript, strict. Only syntax that can be erased is used (no enums, no namespaces, no parameter properties), so the files run as they are under Node and under Bun during development. There is no build step while working; the compiler only checks.
+- `src/base/` stays JavaScript with JSDoc types, checked by the same compiler. It is released code that moves there and the 2D tools import it; keeping it JavaScript means the 2D side needs no build and cannot change.
+- The released 2D tools and the legacy tool are not converted. Converting about 100,000 lines of working code risks the output that must stay identical and brings nothing toward the targets.
+- The published package carries JavaScript: the 3D folders are compiled at publish, where the web UI is already built. P0.3 sets this up and proves it with a packed package.
 
 ### W5. Tool profiles on the server
 
@@ -77,9 +82,9 @@ The only sizeable case is the HUD tool. It is 2D-zone work, complete, and unrela
 Approved by the owner and done on 2026-11-13, after the archive tag `archive/next-3d-2026-11-13`.
 
 - Removed: 104 clean agent worktrees under `.claude/worktrees/`, and every local branch already merged into `next/3d` (the `wp/*` and `worktree-agent-*` branches). Log: `C:\dev-overflow\claude-tmp\replan\cleanup.log`.
-- Kept because they hold uncommitted work that is not mine to discard: three agent worktrees (`agent-a65e082ca8ae7dc69` on `wp/X8-camera-trace`, 2 modified files; `agent-ade5b63f4847197b5`, detached, one untracked image; `agent-ae3266210f380a750` on `wp/X12-light-surface-2`, 7 modified files) and the two branches they use. The owner can say to drop them.
+- Dropped later the same day with the owner's go-ahead: the last three agent worktrees (on `wp/X8-camera-trace`, on `wp/X12-light-surface-2`, and one detached) and those two branches. Their "modified" files were line-ending differences only (empty diffs), the branches were fully contained in `next/3d`, and the one stray render was copied to `C:\dev-overflow\claude-tmp\replan\dropped-worktrees\`.
 - Kept, unmerged: `feat/fp2d-v2`, `feat/gun-realism`, `wp/A2-weapons`, `wp/A2b-weapons`, `wp/V2-ship-archetype`. Kept, other worktrees: the `-v1`, `-uv`, `-ui`, `-fp2d` checkouts and two under the temp folder.
-- Left: 12 local branches, 10 worktrees (from 206 and 114).
+- Left: 11 local branches, 8 worktrees (from 206 and 114).
 
 ### W12. The legacy smooth style
 
@@ -88,6 +93,19 @@ Once a new tool covers a job, the legacy tool's help points smooth-style work to
 ### W13. Kept cheap: running on a server
 
 Not planned work. The owner wants it only much later. The note is `future/remote-service.md`. The new line keeps three habits so a hosted service stays a small step: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
+
+### W14. Runtime: Node is what ships; the code also runs on Bun
+
+Asked by the owner on 2026-11-13 ("move to TypeScript and Bun 1.4.4, which should end up making it faster and lighter to run"). Tried the same day; the numbers are in `technology.md` section 3.5.
+
+- The product keeps running on Node. Users start it with the Node they already have; requiring a second runtime would be the kind of extra install the owner ruled out.
+- The new code uses nothing that only one runtime has. Phase 0 checks that the server starts and a 3D test passes under Bun as well as under Node. Whoever has Bun can run the toolset there and gets the faster start.
+- Bun is not made the required runtime now. The trial showed that our heavy work (the WebAssembly kernels, the native model runtime, the browser) is not faster there, and the CAD kernel ran about a third slower with three times the memory. A switch would also mean moving 198 test files off Node's test runner. That is cost with nothing gained toward the targets.
+- Worth trying later, not planned: Bun's single-file executable as a way to ship the toolset with no runtime to install at all. Unknown until tried: whether the large WebAssembly files, the native model runtime and the browser can be packed.
+
+### W15. The showcase is its own later project
+
+Owner, 2026-11-13: the showcase is "a separate later future thing, not part of this plan but it will happen prior to the remote plan". The note is `future/showcase.md`. Order of the things after this plan: the showcase first, the hosted service after it.
 
 ## 2. What the surveys are now
 
