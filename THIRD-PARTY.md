@@ -13,6 +13,13 @@ The released 2D install has no runtime dependencies. The 3D tool profile uses th
 | sharp | 0.35.5 | Apache-2.0 | https://github.com/lovell/sharp | 1.0 MB | Reading and writing pictures (references, crops, masks) |
 | @huggingface/transformers | 4.3.2 | Apache-2.0 | https://github.com/huggingface/transformers.js | 10.0 MB (plus a model runtime of about 290 MB) | Model runtime (ONNX) for reading references: segmentation, depth, normals |
 
+Model files, fetched only by `agent-art setup 3d picture` (sizes and sha256 in `src/setup3d.json`):
+
+| Model | Files | Licence | Source | Size | What it is for |
+|---|---|---|---|---|---|
+| BiRefNet (fp32 ONNX export) | onnx-community/BiRefNet-ONNX | MIT | https://huggingface.co/onnx-community/BiRefNet-ONNX | 972.7 MB | Cut-out mask of the salient subject, no prompt |
+| SAM 2.1 hiera large (ONNX export) | onnx-community/sam2.1-hiera-large-ONNX | Apache-2.0 | https://huggingface.co/onnx-community/sam2.1-hiera-large-ONNX | 911.1 MB | Part masks from a box and inside / outside points |
+
 ## OpenCascade (LGPL-2.1-only)
 
 The OpenCascade WebAssembly build (`replicad-opencascadejs`) is licensed under LGPL-2.1-only. Agent Art uses it as an unmodified, separate npm package that is installed into its own folder and loaded at run time. Agent Art does not copy, bundle or change it. You can replace it with your own build of the same package: install it in `<AGENT_ART_HOME>/setup3d/node_modules/replicad-opencascadejs`. Its source is at https://github.com/sgenoud/replicad and the OpenCascade source at https://github.com/Open-Cascade-SAS/OCCT. Agent Art's own code stays MIT.
