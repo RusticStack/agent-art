@@ -7,7 +7,7 @@ import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene } fro
 import { made } from './fakes.js';
 import { createRenderer } from '../src/renderer.js';
 import { createEnvironment } from '../src/environment.js';
-import { ENV_NAMES, LOOK_NAMES, LOOK_PRESETS, applyOverrides, resolveEnvironment, timeOfDay } from '../src/envpresets.js';
+import { ENV_NAMES, LOOK_NAMES, LOOK_PRESETS, applyOverrides, resolveEnvironment, timeOfDay, lightBalance } from '../src/envpresets.js';
 import { createStudio } from '../src/studio.js';
 
 describe('look presets', () => {
@@ -52,7 +52,8 @@ describe('createStudio', () => {
     const studio = createStudio('hangar', { tier: 'low' });
     studio.stage(scene, renderer, { models: ship, camera: new PerspectiveCamera() });
     expect(studio.environment.rim.visible).toBe(true);
-    expect(studio.environment.rim.intensity).toBe(LOOK_PRESETS.hangar.rim.intensity);
+    // X9: the look's contrast (key : fill) scales the rim like the rest of the fill
+    expect(studio.environment.rim.intensity).toBeCloseTo(LOOK_PRESETS.hangar.rim.intensity * lightBalance(resolveEnvironment('hangar')).rim, 6);
     expect(studio.catcher.visible).toBe(true);
     expect(studio.catcher.position.y).toBeCloseTo(1.5, 2);
     expect(scene.environment).toBeTruthy();

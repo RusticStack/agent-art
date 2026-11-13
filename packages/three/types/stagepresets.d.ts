@@ -95,6 +95,8 @@ export function resolvePresentation(input: unknown): {
  * @property {number} cone Spot cone (deg, full angle).
  * @property {boolean} shadow Casts soft shadows (at most two lights do).
  * @property {number} softness Shadow softness (PCF radius, texels).
+ * @property {number} [strength] X9: how much of this light the shadow blocks, 0..1 (default 1).
+ * @property {boolean} [sun] X9: false = a shadow-casting directional light does not take the look's sun direction.
  * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
  * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
  */
@@ -299,6 +301,14 @@ export type LightParams = {
      * Shadow softness (PCF radius, texels).
      */
     softness: number;
+    /**
+     * X9: how much of this light the shadow blocks, 0..1 (default 1).
+     */
+    strength?: number | undefined;
+    /**
+     * X9: false = a shadow-casting directional light does not take the look's sun direction.
+     */
+    sun?: boolean | undefined;
     /**
      * Draw a small glowing bulb at a point / spot light.
      */

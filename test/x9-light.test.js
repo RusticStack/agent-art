@@ -25,9 +25,9 @@ test('contrast: 1 (or none) keeps every intensity; above 1 the fill drops, the k
   const b = lightBalance({ ...p, contrast: 3 });
   assert.ok(b.ambient < 0.4 && b.ibl < 0.6 && b.rim < 0.6 && b.sun > 1 && b.softbox > 1.5, JSON.stringify(b));
   assert.ok(b.ratio > b.ratio_before * 1.8, `key : fill ${b.ratio_before} -> ${b.ratio}`);
-  // every look now defaults to contrast 2.2; the time-of-day presets keep none (as authored)
+  // every look now defaults to contrast 2.2; the time-of-day presets keep 1 (as authored)
   for (const l of LOOK_NAMES) assert.equal(resolveEnvironment(l).contrast, 2.2, l);
-  assert.equal(resolveEnvironment('noon').contrast, undefined);
+  assert.equal(resolveEnvironment('noon').contrast, 1);
   assert.throws(() => resolveEnvironment({ preset: 'studio', contrast: 'high' }), /contrast must be a number/);
   assert.equal(resolveEnvironment({ preset: 'studio', shadow: { strength: 0.4 }, softbox: { strip: 6 } }).shadow.strength, 0.4);
 });

@@ -116,6 +116,7 @@ export const ENV_NAMES = /** @type {readonly EnvName[]} */ (Object.keys(ENV_PRES
 const EXTRA_DEFAULTS = {
   rim: { color: '#ffffff', intensity: 0, azimuth: 215, elevation: 25 },
   softbox: { color: '#ffffff', intensity: 0, panels: 0 },
+  contrast: 1,   // X9: key : fill as authored (the looks set 2.2)
 };
 
 /**
