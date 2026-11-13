@@ -24,7 +24,7 @@ export function toBlueprint(view, u, v) {
 }
 
 // ---------- the stored set ----------
-const REF_KEYS = ['image', 'view', 'cam', 'crop', 'flip', 'rotate', 'align', 'kind', 'note', 'bg', 'tol', 'holes'];
+const REF_KEYS = ['image', 'view', 'cam', 'crop', 'flip', 'rotate', 'align', 'kind', 'note', 'bg', 'tol', 'holes', 'mask', 'part_of', 'region'];
 /** One reference checked -> the stored object. Errors say the fix. */
 export function normRef(id, r) {
   const w = `refs.${id}`;
@@ -52,6 +52,7 @@ export function normRef(id, r) {
   if (r.kind !== undefined) { if (!['shape', 'style'].includes(r.kind)) throw new Error(`${w}.kind must be "shape" (scored outline) or "style" (look only)`); out.kind = r.kind; }
   if (r.note !== undefined) out.note = String(r.note).slice(0, 200);
   for (const k of ['bg', 'tol', 'holes']) if (r[k] !== undefined && r[k] !== null) out[k] = r[k];
+  if (r.mask !== undefined && r.mask !== null) { if (typeof r.mask !== 'object' || Array.isArray(r.mask)) throw new Error(`${w}.mask must be {keep?:[polygon], drop?:[polygon], within?:[polygon], seed?:[[u,v]], bg_seed?:[[u,v]], image?:"<mask png: white = subject>"} (picture pixels)`); out.mask = r.mask; }
   return out;
 }
 /** A patch merged into the stored set: {id: {..}} sets (fields merge into an existing ref), {id: null} removes. */
@@ -89,7 +90,13 @@ export function prepImage(src, ref = {}, maxSide = 1024) {
     if (fl.includes('u')) x = W - x; if (fl.includes('v')) y = H - y;
     return [x, y];
   };
-  return { img: { width: W, height: H, data }, toLocal, scale: f };
+  /** A local pixel back in the original picture. */
+  const toSource = (p) => {
+    let x = fl.includes('u') ? W - p[0] : p[0], y = fl.includes('v') ? H - p[1] : p[1];
+    const sx = rot === 90 ? y : rot === 180 ? cw - x : rot === 270 ? cw - y : x, sy = rot === 90 ? ch - x : rot === 180 ? ch - y : rot === 270 ? x : y;
+    return [cx + sx / f, cy + sy / f];
+  };
+  return { img: { width: W, height: H, data }, toLocal, toSource, scale: f };
 }
 
 const lumAt = (D, q) => 0.299 * D[q] + 0.587 * D[q + 1] + 0.114 * D[q + 2];
@@ -259,9 +266,10 @@ export function simplifyLoop(P, eps) {
 export function maskOutline(M, W, H, o = {}) {
   const L = maskLoops(M, W, H);
   if (!L.length) throw new Error('outline: the mask is empty');
-  const outer = L[0], minHole = Math.max(12, Math.abs(outer.area) * 0.0015), holesIn = o.holes === false ? [] : L.slice(1).filter((l) => l.area * outer.area < 0 && Math.abs(l.area) >= minHole).slice(0, 12);
-  const maxPts = Math.max(4, Math.round(Number(o.points ?? 48)));
-  let eps = Math.max(0.75, Number(o.simplify ?? 2)), S = simplifyLoop(outer.pts, eps);
+  const outer = L[0], minHole = Math.max(12, Math.abs(outer.area) * 0.0005), holesIn = o.holes === false ? [] : L.slice(1).filter((l) => l.area * outer.area < 0 && Math.abs(l.area) >= minHole).slice(0, 40);
+  // Y6: accuracy first. The outline is never simplified past simplify px (default 1) unless a point cap is asked for
+  const maxPts = o.points === undefined || o.points === null ? Infinity : Math.max(4, Math.round(Number(o.points)));
+  let eps = Math.max(0.5, Number(o.simplify ?? 1)), S = simplifyLoop(outer.pts, eps);
   for (let i = 0; i < 24 && S.length > maxPts; i++) { eps *= 1.3; S = simplifyLoop(outer.pts, eps); }
   return { outer: S, holes: holesIn.map((h) => simplifyLoop(h.pts, eps)).filter((h) => h.length >= 3), eps: r3(eps), raw: outer.pts.length };
 }
