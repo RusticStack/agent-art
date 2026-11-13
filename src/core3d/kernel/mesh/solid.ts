@@ -31,9 +31,49 @@ export function refuseIfFrozen(op: string, ...meshes: RegionMesh[]): void {
       );
 }
 
-/** Attaches the validity report (run after every operation). */
+/**
+ * How much of the validity check runs after each operation:
+ * - `full` (default): every test;
+ * - `quick`: without the self-intersection test (the report says `partial: true`);
+ * - `none`: no check; `check` stays unset on the result;
+ * - `auto`: full below `fullBelow` triangles (default 50 000), quick above.
+ * The caller runs the full check once at the end (`MeshKernel.finalCheck`).
+ */
+export type CheckMode = "full" | "quick" | "none" | "auto";
+
+export interface CheckPolicy {
+  check?: CheckMode;
+  /** For `auto`: meshes with fewer triangles get the full check. */
+  fullBelow?: number;
+}
+
+const policies: CheckPolicy[] = [];
+
+/** Runs `fn` with the given check policy for every operation inside it. */
+export function withCheckPolicy<T>(policy: CheckPolicy, fn: () => T): T {
+  policies.push(policy);
+  try {
+    return fn();
+  } finally {
+    policies.pop();
+  }
+}
+
+/** Attaches the validity report (run after every operation, as the current policy says). */
 export function afterOp(m: RegionMesh, opts?: CheckOptions): RegionMesh {
-  m.check = checkMesh(m, opts);
+  const p = policies[policies.length - 1];
+  const mode = p?.check ?? "full";
+  const quick =
+    mode === "quick" ||
+    (mode === "auto" && m.triangles.length / 3 >= (p?.fullBelow ?? 50_000));
+  if (mode === "none") {
+    delete m.check;
+    return m;
+  }
+  m.check = checkMesh(
+    m,
+    quick ? { ...opts, skipSelfIntersection: true } : opts,
+  );
   return m;
 }
 
@@ -74,6 +114,7 @@ export function fromSolid(
   table: Map<string, Region>,
   hard: Segment[],
   fallback: Region,
+  rimsHard = false,
 ): RegionMesh {
   const d = collapseTiny(lib.data(solid), 1e-6);
   const T = d.faceID.length;
@@ -98,7 +139,68 @@ export function fromSolid(
     hardEdges: new Uint32Array(0),
   };
   m.hardEdges = carryHardEdges(m, hard);
+  if (rimsHard) {
+    const src = new Float64Array(T);
+    for (let t = 0; t < T; t++)
+      src[t] = table.has(`${d.originalID[t]}:${d.faceID[t]}`)
+        ? d.originalID[t]
+        : -1;
+    m.hardEdges = addRims(m, src, m.hardEdges);
+  }
   return m;
+}
+
+/**
+ * Rims: edges whose two triangles come from different inputs (a cut's wall against the body,
+ * a split's cap against the sides) and meet at a crease of more than 1 degree. Added to `hard`.
+ */
+function addRims(
+  m: RegionMesh,
+  src: Float64Array,
+  hard: Uint32Array,
+): Uint32Array {
+  const V = m.positions.length / 3;
+  const T = m.triangles.length / 3;
+  const first = new Map<number, number>();
+  const out: number[] = Array.from(hard);
+  const have = new Set<number>();
+  for (let e = 0; e < hard.length; e += 2)
+    have.add(
+      Math.min(hard[e], hard[e + 1]) * V + Math.max(hard[e], hard[e + 1]),
+    );
+  const normal = (t: number): Vec3 => {
+    const [a, b, c] = [0, 1, 2].map((k) =>
+      pt(m.positions, m.triangles[t * 3 + k]),
+    );
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n: Vec3 = [
+      u[1] * w[2] - u[2] * w[1],
+      u[2] * w[0] - u[0] * w[2],
+      u[0] * w[1] - u[1] * w[0],
+    ];
+    const l = Math.hypot(n[0], n[1], n[2]) || 1;
+    return [n[0] / l, n[1] / l, n[2] / l];
+  };
+  const crease = Math.cos(Math.PI / 180);
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++) {
+      const a = m.triangles[t * 3 + k];
+      const b = m.triangles[t * 3 + ((k + 1) % 3)];
+      const key = Math.min(a, b) * V + Math.max(a, b);
+      const o = first.get(key);
+      if (o === undefined) {
+        first.set(key, t);
+        continue;
+      }
+      if (src[o] === src[t] || have.has(key)) continue;
+      const n1 = normal(o);
+      const n2 = normal(t);
+      if (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] > crease) continue;
+      have.add(key);
+      out.push(Math.min(a, b), Math.max(a, b));
+    }
+  return Uint32Array.from(out);
 }
 
 /**
@@ -235,7 +337,14 @@ export function combineMany(
         );
   return afterOp(
     compactRegions(
-      fromSolid(lib, result, table, hard, { name: `${op}:new`, op }),
+      fromSolid(
+        lib,
+        result,
+        table,
+        hard,
+        { name: `${op}:new`, op },
+        kind === "difference",
+      ),
     ),
     check,
   );
@@ -275,7 +384,7 @@ export function splitByPlane(
       ? null
       : afterOp(
           compactRegions(
-            fromSolid(lib, s, t.table, t.hard, { name: `${op}:cut`, op }),
+            fromSolid(lib, s, t.table, t.hard, { name: `${op}:cut`, op }, true),
           ),
         );
   return [side(pos), side(neg)];

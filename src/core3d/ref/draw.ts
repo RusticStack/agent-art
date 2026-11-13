@@ -217,6 +217,72 @@ export async function drawCandidates(
   return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
 }
 
+/** One side of a stated outline for the overlay. */
+export type StatedSideDraw = {
+  label: string;
+  segs: Segment[];
+  seen: boolean;
+  /** Other edges found along the side, each with its label ("3.2" = side 3, edge 2). */
+  others: { pts: Pt[]; label: string }[];
+};
+
+/**
+ * A stated outline fitted per side: fitted sides solid, sides not seen dashed, corner rounds
+ * white, the other edges found thin and numbered, the stated corners as P marks.
+ */
+export async function drawStated(
+  picture: string,
+  rect: Rect,
+  zoom: number,
+  stated: Pt[],
+  sides: StatedSideDraw[],
+  rounds: Segment[],
+  out: string,
+): Promise<{ width: number; height: number }> {
+  const v = { rect, zoom };
+  let s = open(v) + grid(v);
+  for (const sd of sides)
+    sd.others.forEach((o, k) => {
+      const c = COLOURS[(k + 2) % COLOURS.length];
+      s += path(v, o.pts, false, "#000", 2, "");
+      s += path(v, o.pts, false, c, 0.9, "");
+      const p =
+        o.pts[Math.floor(o.pts.length * (0.3 + 0.15 * (k % 3)))] ?? o.pts[0];
+      if (p)
+        s += label(
+          Number(X(v, p[0])) + 3,
+          Number(Y(v, p[1])) - 3,
+          o.label,
+          c,
+          11,
+        );
+    });
+  for (const g of rounds) {
+    s += path(v, sampleSegments([g], 0.5), false, "#000", 2.6);
+    s += path(v, sampleSegments([g], 0.5), false, "#ffffff", 1.2);
+  }
+  sides.forEach((sd, k) => {
+    const colour = !sd.seen ? "#ffe600" : k % 2 ? "#ff2bd6" : "#00ff6a";
+    const dash = sd.seen ? "" : "5 5";
+    for (const g of sd.segs) {
+      s += path(v, sampleSegments([g], 0.5), false, "#000", 2.6, dash);
+      s += path(v, sampleSegments([g], 0.5), false, colour, 1.2, dash);
+    }
+    const m = sampleSegments(sd.segs, 0.5);
+    const p = m[m.length >> 1];
+    if (p)
+      s += label(
+        Number(X(v, p[0])) + 4,
+        Number(Y(v, p[1])) + 14,
+        sd.label,
+        colour,
+        13,
+      );
+  });
+  s += roughMarks(v, stated);
+  return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
+}
+
 export async function drawOverlay(
   picture: string,
   rect: Rect,

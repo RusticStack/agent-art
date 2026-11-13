@@ -11,6 +11,11 @@ export interface FaceItem {
   name: string;
   /** Name without the piece index. */
   base: string;
+  /**
+   * A piece's stable address, kept when a patch moves pieces past each other:
+   * `<base>#<name of a face only this piece touches>`. Set only on pieces that have one.
+   */
+  alias?: string;
   op: string;
   role: string;
   piece: number;
@@ -97,8 +102,17 @@ export const glob = (pattern: string): RegExp =>
       "$",
   );
 
-const matches = (re: RegExp, item: { name: string; base?: string }): boolean =>
-  re.test(item.name) || (item.base !== undefined && re.test(item.base));
+const matches = (
+  re: RegExp,
+  item: { name: string; base?: string; alias?: string },
+): boolean =>
+  re.test(item.name) ||
+  (item.base !== undefined && re.test(item.base)) ||
+  (item.alias !== undefined && re.test(item.alias));
+
+/** A name with the `@<op>` that says which operation reported it, without that suffix. */
+export const withoutOp = (name: string): string =>
+  name.replace(/@[A-Za-z0-9_.-]+$/, "");
 
 const baseOf = (name: string): string => name.replace(/#\d+$/, "");
 
@@ -125,7 +139,7 @@ const inBox = (p: Vec3, b: Box, tol: number) =>
 
 export function filterFaces(all: FaceItem[], q: FaceQuery): FaceItem[] {
   const tol = q.tolerance ?? 1e-6;
-  const name = q.name ? glob(q.name) : null;
+  const name = q.name ? glob(withoutOp(q.name)) : null;
   const op = q.op ? glob(q.op) : null;
   const role = q.role ? glob(q.role) : null;
   const plane = q.inPlane ? planeOf(q.inPlane) : null;
