@@ -344,6 +344,8 @@ export function makeV2(o) {
       const ext = (k, body) => { m.extensions = { ...(m.extensions || {}), [k]: body }; used.add(k); info[k] = body; };
       const extras = (k, v) => { m.extras = { ...(m.extras || {}), [k]: v }; };
       const pbr = m.pbrMetallicRoughness;
+      // Y7: an edge_highlight bevel group (a renderer may light it apart from a plain chamfer; the runtime's broad softbox does)
+      if (!overlay && t.edgeHighlight) extras('edge_highlight', { amount: t.edgeHighlight });
       // ORM: occlusion shares the packed texture (texCoord 0) unless a baked AO lightmap holds it
       if (!overlay && (o.packing === 'gltf_orm' || o.packing === 'unity_mask')) {
         if (!m._orm && t.aoData) {
