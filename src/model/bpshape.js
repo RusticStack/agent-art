@@ -285,6 +285,8 @@ export function shapeFields(p, where) {
     const L = Array.isArray(p.intersect) ? p.intersect : [p.intersect];
     if (!L.length || L.some((v) => !['side', 'top', 'front'].includes(v))) throw new Error(`${where}: intersect must be "top", "front", "side" or a list of them (the same id drawn in that view trims this part)`);
     out.intersect = L;
+    if (p.intersect_method !== undefined && p.intersect_method !== 'clip' && p.intersect_method !== 'boolean') throw new Error(`${where}: intersect_method must be "clip" (default: plane clips with caps, fast) or "boolean" (the robust mesh boolean)`);
+    if (p.intersect_method === 'boolean') out.fit_method = 'boolean'; // Z1 (L10)
   }
   for (const k of ['on', 'through_to']) if (p[k] !== undefined && (typeof p[k] !== 'string' || !p[k])) throw new Error(`${where}: ${k} must be a path id in the same view`);
   if (p.side !== undefined && !(p.side in SIDES)) throw new Error(`${where}: side must be "+" | "right" (the +depth face), "-" | "left" or "both"`);
@@ -412,6 +414,7 @@ export function shapePart(p, view, ptsOf, holesOf) {
   if (H.length) part.holes = H;
   if (p.taper) part.taper = Array.isArray(p.taper) ? p.taper.slice() : { at: p.taper.at.map((q) => q.slice()) };
   if (p.fit) part.fit = p.fit.map(({ q, w }) => ({ view: w, points: ptsOf(q), ...(holesOf(q).length ? { holes: holesOf(q) } : {}), depth: q.depth.slice(), stations: profileStations(q.profile, q.depth), ...(q.taper ? { taper: Array.isArray(q.taper) ? q.taper.slice() : { at: q.taper.at.map((x) => x.slice()) } } : {}) }));
+  if (p.fit && p.fit_method) part.fit_method = p.fit_method;
   if (p.shade === 'smooth') Object.assign(part, { hard: false, normals: 'smooth', crease: p.crease ?? 40 });
   else if (p.shade === 'flat') part.normals = 'flat';
   return part;
