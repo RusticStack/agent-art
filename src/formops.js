@@ -14,6 +14,7 @@ import { resolveDrawnRidge, resolveDrag } from './model/formdraw.js';
 import { camOf, fitPairs, solvePick, reprojection } from './model/formcam.js';
 import { fitCues } from './model/formcues.js';
 import { normTrace, tonesFromRef } from './model/formtrace.js';
+import { visibility, visibilityLine } from './model/formvisible.js';
 import { CLASSES, CLASS_NAMES } from './model/style.js';
 import { decodeImage } from './jpeg.js';
 import { encodePNG } from './png.js';
@@ -721,6 +722,16 @@ export function formOpsFor(api) {
         const file = exportPath(this, modelDefs(this).get(a.name), { path: ov.path ?? `${a.name}.form_overlay.png` }, '.png');
         fs.writeFileSync(file, png);
         Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model in its materials (glass see-through, emissive glowing; materials:false = plain grey); grey lines = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
+      }
+      // X8: what the fitted camera really sees of each mass, and what covers the rest
+      const seeThrough = (m) => ['glass', 'canopy', 'holo', 'wire'].includes(thinByDesign(m));
+      if (a.visible) {
+        const vv = a.visible === true ? {} : a.visible, name = vv.cam ?? Object.keys(cams)[0], c = cams[name];
+        if (!c) throw new Error(`visible needs cam: one of form.cameras (${Object.keys(cams).join(', ') || 'none'})`);
+        reply.visible = visibility(built, c.cam, name, { size: vv.size, seeThrough });
+      } else if (a.overlay && reply.overlay) {
+        const name = (a.overlay === true ? {} : a.overlay).cam ?? Object.keys(cams)[0];
+        reply.occlusion = visibilityLine(visibility(built, cams[name].cam, name, { size: 240, seeThrough }));
       }
       const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
       // X5 item 8: masses the facade check exempts (glass, canopy, holo, thin by design) are open on purpose: no "close the open edges" next

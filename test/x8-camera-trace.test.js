@@ -217,6 +217,32 @@ test('item 2: tone_from:"ref" stores each traced facet\'s light-to-dark step fro
 });
 const storedForm = (e, name) => JSON.parse(JSON.stringify(modelDefs(e).get(name).blueprint.form));
 
+// ---- item 4: occlusion through the fitted camera ----------------------------------------------------------------------
+/** A box mass {points, mass} from lo..hi (metres). */
+function boxMass(id, lo, hi) {
+  const c = (i) => [i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]], points = {};
+  for (let i = 0; i < 8; i++) points[`${id}${i}`] = c(i);
+  const F = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+  return { points, mass: { id, faces: F.map((f) => f.map((i) => `${id}${i}`)) } };
+}
+test('item 4: form {visible:{cam}} gives each mass\'s seen share and what covers it; a mass hidden by one authored after it is warned; overlay replies carry one line', () => {
+  const e = new Engine({ home: tmp() });
+  const back = boxMass('panel', [-0.5, 0, -1], [0.5, 0.6, -0.8]), slab = boxMass('slab', [-1.5, 0, 0], [1.5, 1.5, 0.3]), side = boxMass('post', [1.2, 0, -0.5], [2.2, 2, -0.3]);
+  const cam = { pos: [0, 1, 6], look: [0, 0.6, 0], fov: 40, size: [640, 400] };
+  e.run('model_form', { name: 'occ', form: { points: { ...back.points, ...slab.points, ...side.points }, masses: [back.mass, slab.mass, side.mass], cameras: { ref: cam } } });
+  const r = e.run('model_form', { name: 'occ', visible: { cam: 'ref' } });
+  const row = (id) => r.visible.masses.find((m) => m.mass === id);
+  assert.ok(row('panel').visible < 0.05 && row('panel').covered_by[0].mass === 'slab', JSON.stringify(r.visible));
+  assert.match(row('panel').covered_by[0].face, /^slab\.f\d+$/);
+  assert.ok(row('slab').visible > 0.95, JSON.stringify(row('slab')));
+  assert.ok(row('post').visible > 0.2 && row('post').visible < 0.9 && row('post').covered_by[0].mass === 'slab', JSON.stringify(row('post')));
+  assert.match(r.visible.warnings[0], /panel is hidden from ref behind slab \(face slab\.f\d+, authored after it\)/);
+  const file = path.join(e.home ?? tmp(), 'blank.png');
+  fs.writeFileSync(file, encodePNG(640, 400, new Uint8ClampedArray(640 * 400 * 4).fill(90)));
+  const o = e.run('model_form', { name: 'occ', merge: { cameras: { ref: { ...cam, image: file } } }, overlay: { cam: 'ref' } });
+  assert.match(o.occlusion, /1 mass hidden \(panel is hidden from ref behind slab/);
+});
+
 // ---- item 3: facet never a silent no-op ---------------------------------------------------------------------------------
 /** A long closed slab 3 x 1 x 12 m in 6 bays (big faces), a ridge along its top +x edge. */
 function slab(facet) {
