@@ -54,7 +54,7 @@ const r = new Renderer(); try { await r.start(); console.log('started'); } catch
     timeout: 60000,
     env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: empty },
   });
-  assert.match(run.stdout, /not installed.*npm run test:e2e:install/);
+  assert.match(run.stdout, /not installed.*agent-art setup 3d/);
 });
 
 test("bad input is refused with a reason", async () => {
@@ -141,7 +141,8 @@ test("exposure: white not clipped, near-black not crushed, backdrop differs from
       );
     }
   assert.ok(Math.max(...white.flat()) < 255, `white faces ${white}`);
-  assert.ok(Math.min(...dark.flat()) > 8, `dark faces ${dark}`);
+  // undersides lit by the bounce light from below: not near black (was 9 before the bounce light)
+  assert.ok(Math.min(...dark.flat()) >= 16, `dark faces ${dark}`);
   for (const tiles of [white, grey, dark])
     for (const f of tiles)
       for (let i = 1; i < f.length; i++)

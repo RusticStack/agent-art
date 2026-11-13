@@ -4,27 +4,70 @@
 //   --views front_left,front,30:15   named views or azimuth:elevation in degrees (default: 8 views)
 //   --tile 760                       tile side in pixels (at least 700)
 //   --columns 4
-//   --colors                         per-face colours instead of clay
-//   --no-edges                       no feature-edge lines
-//   --ref picture.png --crop x,y,w,h --ref-view 0:0 [--ref-flip]
-// Prints one line of facts; exits 1 with a message on failure.
+//   --mode clay|colors|textured      (--colors is short for --mode colors)
+//   --edges feature|hard|both|none   (--no-edges is short for --edges none)
+//   --scale fit|shared|<m per px>    one scale for every tile with shared or a number
+//   --key upper_front_left|x,y,z     key light direction, picture terms
+//   --ratio 3.45                     key against fill strength
+//   --camera fov=35,az=30,el=15,distance=2   or fov=35,pos=x;y;z,target=x;y;z  (perspective, all views)
+//   --close-region name[,name]       close-up of regions (kernel .json meshes)
+//   --close-box x0,y0,z0,x1,y1,z1    close-up of a box in metres
+//   --marks regions                  number every region
+//   --faults report.json             the kernel's validity report: faulty triangles marked
+//   --ref picture.png --crop x,y,w,h --ref-view 0:0 [--ref-flip] [--ref-mpp 0.0005 | --ref-length ax,ay,bx,by,metres] [--ref-at x,y]
+// Prints the picture path first and the facts; exits 1 with a message on failure.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Studio, sheetLine } from "./sheet.ts";
-import type { SheetOptions } from "./sheet.ts";
+import type { Camera, SheetOptions } from "./sheet.ts";
+
+const nums = (s: string, n: number, what: string): number[] => {
+  const v = s.split(",").map(Number);
+  if (v.length !== n || v.some((x) => !Number.isFinite(x)))
+    throw new Error(`${what} needs ${n} numbers separated by commas`);
+  return v;
+};
+
+function parseCamera(s: string): Camera {
+  const c: Camera = {};
+  for (const part of s.split(",")) {
+    const [k, v] = part.split("=");
+    if (v === undefined) throw new Error(`--camera: "${part}" needs key=value`);
+    const vec = () => {
+      const p = v.split(";").map(Number);
+      if (p.length !== 3 || p.some((x) => !Number.isFinite(x)))
+        throw new Error(`--camera ${k} needs x;y;z`);
+      return p as [number, number, number];
+    };
+    if (k === "fov") c.fov = Number(v);
+    else if (k === "az") c.az = Number(v);
+    else if (k === "el") c.el = Number(v);
+    else if (k === "distance") c.distance = Number(v);
+    else if (k === "pos" || k === "position") c.position = vec();
+    else if (k === "target") c.target = vec();
+    else throw new Error(`--camera: unknown key "${k}"`);
+  }
+  return c;
+}
 
 export function parseArgs(argv: string[]): {
   mesh: string;
   out: string;
   opts: SheetOptions;
+  faultsFile?: string;
 } {
   const pos: string[] = [];
   const opts: SheetOptions = {};
   let ref: string | undefined,
     crop: number[] | undefined,
     refView: string | undefined,
-    refFlip = false;
+    refFlip = false,
+    refMpp: number | undefined,
+    refLength: number[] | undefined,
+    refAt: number[] | undefined,
+    camera: Camera | undefined,
+    faultsFile: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -35,12 +78,48 @@ export function parseArgs(argv: string[]): {
     if (a === "--views") opts.views = val().split(",").filter(Boolean);
     else if (a === "--tile") opts.tile = Number(val());
     else if (a === "--columns") opts.columns = Number(val());
-    else if (a === "--colors") opts.colors = true;
+    else if (a === "--colors") opts.mode = "colors";
+    else if (a === "--mode") opts.mode = val() as SheetOptions["mode"];
     else if (a === "--no-edges") opts.edges = false;
+    else if (a === "--edges") {
+      const e = val();
+      opts.edges = e === "none" ? false : (e as "feature" | "hard" | "both");
+    } else if (a === "--scale") {
+      const s = val();
+      opts.scale = s === "fit" || s === "shared" ? s : Number(s);
+    } else if (a === "--key") {
+      const k = val();
+      opts.light = {
+        ...opts.light,
+        key: /^[-\d.,\s]+$/.test(k)
+          ? (nums(k, 3, "--key") as [number, number, number])
+          : k,
+      };
+    } else if (a === "--ratio")
+      opts.light = { ...opts.light, ratio: Number(val()) };
+    else if (a === "--camera") camera = parseCamera(val());
+    else if (a === "--close-region")
+      opts.close = { region: val().split(",").filter(Boolean) };
+    else if (a === "--close-box") {
+      const b = nums(val(), 6, "--close-box");
+      opts.close = {
+        box: [
+          [b[0], b[1], b[2]],
+          [b[3], b[4], b[5]],
+        ],
+      };
+    } else if (a === "--marks") {
+      const m = val();
+      if (m !== "regions") throw new Error('--marks takes "regions"');
+      opts.marks = { regions: true };
+    } else if (a === "--faults") faultsFile = val();
     else if (a === "--ref") ref = val();
     else if (a === "--crop") crop = val().split(",").map(Number);
     else if (a === "--ref-view") refView = val();
     else if (a === "--ref-flip") refFlip = true;
+    else if (a === "--ref-mpp") refMpp = Number(val());
+    else if (a === "--ref-length") refLength = nums(val(), 5, "--ref-length");
+    else if (a === "--ref-at") refAt = nums(val(), 2, "--ref-at");
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else pos.push(a);
   }
@@ -48,27 +127,42 @@ export function parseArgs(argv: string[]): {
     throw new Error("give a mesh file and an output .png path");
   if (crop && (crop.length !== 4 || crop.some((v) => !Number.isFinite(v))))
     throw new Error("--crop needs x,y,w,h in pixels");
-  if (ref)
+  if (camera) opts.views = [{ name: "camera", camera }];
+  if (ref) {
     opts.reference = {
       file: ref,
       crop: crop as [number, number, number, number] | undefined,
-      view: refView ?? "front",
+      view: camera ? { name: "camera", camera } : (refView ?? "front"),
       flip: refFlip,
     };
-  else if (crop || refView)
-    throw new Error("--crop and --ref-view need --ref <picture>");
-  return { mesh: pos[0], out: pos[1], opts };
+    if (refMpp !== undefined) opts.reference.mpp = refMpp;
+    if (refLength)
+      opts.reference.length = {
+        a: [refLength[0], refLength[1]],
+        b: [refLength[2], refLength[3]],
+        metres: refLength[4],
+      };
+    if (refAt) opts.reference.at = refAt as [number, number];
+  } else if (crop || refView || refMpp || refLength || refAt)
+    throw new Error(
+      "--crop, --ref-view, --ref-mpp, --ref-length and --ref-at need --ref <picture>",
+    );
+  return { mesh: pos[0], out: pos[1], opts, faultsFile };
 }
 
 const USAGE =
-  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--colors] [--ref pic --crop x,y,w,h --ref-view az:el]";
+  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--scale shared] [--key upper_front_left --ratio 6] [--camera fov=35,az=30,el=15,distance=2] [--close-region name | --close-box x0,y0,z0,x1,y1,z1] [--marks regions] [--faults report.json] [--ref pic --crop x,y,w,h --ref-view az:el --ref-mpp m]";
 
 export async function main(argv: string[]): Promise<number> {
   let studio: Studio | null = null;
   try {
-    const { mesh, out, opts } = parseArgs(argv);
+    const { mesh, out, opts, faultsFile } = parseArgs(argv);
     if (path.extname(out).toLowerCase() !== ".png")
       throw new Error(`output must end in .png, got ${out}`);
+    if (faultsFile) {
+      const j = JSON.parse(fs.readFileSync(faultsFile, "utf8"));
+      opts.faults = Array.isArray(j) ? j : (j.check ?? j);
+    }
     studio = new Studio();
     const m = await studio.readMesh(mesh);
     const sheet = await studio.sheet(m, opts);

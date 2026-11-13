@@ -136,7 +136,7 @@ test("obj in, png out, one line of facts", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(
     r.stdout.trim(),
-    /^sheet \d+x\d+ px: model 0\.2 x 0\.08 x 0\.06 m, 112 triangles, views front_left top -> /,
+    /^\S+block\.png \| sheet \d+x\d+ px: model 0\.2 x 0\.08 x 0\.06 m, 112 triangles, views front_left top \| scale per tile: front_left /,
   );
   assert.equal(r.stdout.trim().split("\n").length, 1);
   assert.deepEqual([...fs.readFileSync(out).subarray(0, 4)], [137, 80, 78, 71]);

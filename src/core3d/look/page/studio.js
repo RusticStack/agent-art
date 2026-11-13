@@ -1,19 +1,31 @@
 // Studio page: runs in headless Chromium, loaded by src/core3d/backends/renderer.ts.
-// One neutral studio. The camera and the lights never move; the model turns.
+// One neutral studio. In orthographic views the camera and the lights never move; the model turns.
+// In perspective views the model stays in its own (world) place and the lights turn with the camera,
+// so the light falls the same way on the picture in both kinds.
 // Axes: right-handed, Y up, metres. The asset faces +Z; its left side is +X.
 // A view is (azimuth, elevation) in degrees of the camera direction seen from the model:
 // azimuth 0 = front (+Z), 90 = left side (+X); elevation 90 = top (+Y).
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-// Studio constants. Changing any of these changes every phase 0 picture.
+// Studio constants. Changing any of these changes every picture.
 const BACKDROP = "#4d6a86"; // muted blue: differs from white, grey and near-black clay by hue or value
 const BAND = "#1c2127"; // label band and sheet background
 const LABEL = "#e8edf2";
 const CLAY = "#b4b4b4";
 const EDGE = "#15181c";
+const HARD = "#f2b134"; // hard edges, when asked for
 const EDGE_ANGLE = 20; // degrees
 const MARGIN = 0.06; // fraction of the tile left empty on each side of the model's longer extent
+const KEY = [-0.55, 0.75, 0.65]; // upper front left, camera space
+const KEY_STRENGTH = 1.9;
+const FILL_STRENGTH = 0.55;
+const BOUNCE_STRENGTH = 0.35; // weak light from below so undersides never go near black
+const MARK_FILL = "#ffffff";
+const MARK_TEXT = "#111111";
+const FAULT = "#ff2a2a";
+const OVERLAY_MODEL = "#ff8c1a";
+const OVERLAY_EDGE = "#ffd84a";
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -51,26 +63,38 @@ function renderer() {
   return gl;
 }
 
-function studioScene() {
+function studioScene(light) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BACKDROP);
-  // Fixed lights, in world space (camera space: the camera looks down -Z from +Z).
-  const key = new THREE.DirectionalLight(0xffffff, 1.9);
-  key.position.set(-0.55, 0.75, 0.65); // upper left, in front
-  scene.add(key);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.55);
-  fill.position.set(0.8, -0.1, 0.45); // right, level
-  scene.add(fill);
-  const rim = new THREE.DirectionalLight(0xffffff, 0.35);
+  // Lights live in a group that turns with the camera (identity for orthographic views).
+  const rig = new THREE.Group();
+  const k = light && light.key ? light.key : KEY;
+  const kl = Math.hypot(k[0], k[1], k[2]) || 1;
+  const key = new THREE.DirectionalLight(0xffffff, KEY_STRENGTH);
+  key.position.set(k[0] / kl, k[1] / kl, k[2] / kl);
+  rig.add(key);
+  const fillStrength =
+    light && light.ratio ? KEY_STRENGTH / light.ratio : FILL_STRENGTH;
+  // a ratio scales every light but the key (fill, rim, bounce, ambient) against the key
+  const rest = light && light.ratio ? FILL_STRENGTH / fillStrength : 1;
+  const fill = new THREE.DirectionalLight(0xffffff, FILL_STRENGTH / rest);
+  // fill comes from the other side, level, in front
+  fill.position.set(k[0] <= 0 ? 0.8 : -0.8, -0.1, 0.45);
+  rig.add(fill);
+  const rim = new THREE.DirectionalLight(0xffffff, 0.35 / rest);
   rim.position.set(0.2, 0.5, -0.8); // behind, so back-facing planes still separate
-  scene.add(rim);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa0a8, 0.55));
-  return scene;
+  rig.add(rim);
+  const bounce = new THREE.DirectionalLight(0xffffff, BOUNCE_STRENGTH / rest);
+  // from below the model (its own -Y): set per view, so it never lights vertical sides
+  bounce.position.set(0, -1, 0);
+  scene.add(bounce);
+  scene.add(rig);
+  rig.userData.bounce = bounce;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa0a8, 0.55 / rest));
+  return { scene, rig };
 }
 
-function buildMesh(req) {
-  const pos = f32(req.positions);
-  const idx = u32(req.indices);
+function flatPositions(pos, idx) {
   const tri = idx.length / 3;
   const flat = new Float32Array(tri * 9);
   for (let t = 0; t < tri; t++) {
@@ -81,12 +105,30 @@ function buildMesh(req) {
       flat[t * 9 + k * 3 + 2] = pos[v * 3 + 2];
     }
   }
+  return flat;
+}
+
+function lineMaterial(color, opacity) {
+  return new THREE.LineBasicMaterial({
+    color,
+    transparent: opacity < 1,
+    opacity,
+  });
+}
+
+// The model: a group (turned for orthographic views) holding the clay mesh, lines and fault marks.
+// Geometry is moved so the bounding-box centre is at the origin; `center` gives it back.
+function buildMesh(req) {
+  const pos = f32(req.positions);
+  const idx = u32(req.indices);
+  const tri = idx.length / 3;
+  const flat = flatPositions(pos, idx);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(flat, 3));
   geo.computeBoundingBox();
   const center = geo.boundingBox.getCenter(new THREE.Vector3());
   geo.translate(-center.x, -center.y, -center.z);
-  geo.computeVertexNormals(); // non-indexed: one normal per facet
+  geo.computeVertexNormals(); // non-indexed: one normal per facet, never smoothed
   let material;
   const useColors = req.useColors && req.faceColors;
   if (useColors) {
@@ -120,23 +162,135 @@ function buildMesh(req) {
   material.polygonOffset = true;
   material.polygonOffsetFactor = 1;
   material.polygonOffsetUnits = 1;
+  const group = new THREE.Group();
   const mesh = new THREE.Mesh(geo, material);
-  if (req.edges !== false) {
+  group.add(mesh);
+  const edges = req.edges || "feature";
+  if (edges === "feature" || edges === "both") {
     // Feature edges (facets meeting at more than EDGE_ANGLE) as thin dark lines, so coplanar
-    // steps (a slot floor seen from straight above) still read. They turn with the model.
-    const eg = new THREE.EdgesGeometry(geo, EDGE_ANGLE);
-    mesh.add(
+    // steps (a slot floor seen from straight above) still read.
+    group.add(
       new THREE.LineSegments(
-        eg,
-        new THREE.LineBasicMaterial({
-          color: EDGE,
-          transparent: true,
-          opacity: 0.55,
-        }),
+        new THREE.EdgesGeometry(geo, EDGE_ANGLE),
+        lineMaterial(EDGE, 0.55),
       ),
     );
   }
-  return { mesh, pts: flat };
+  if ((edges === "hard" || edges === "both") && req.hardEdges) {
+    const he = u32(req.hardEdges);
+    const lp = new Float32Array(he.length * 3);
+    for (let i = 0; i < he.length; i++) {
+      lp[i * 3] = pos[he[i] * 3] - center.x;
+      lp[i * 3 + 1] = pos[he[i] * 3 + 1] - center.y;
+      lp[i * 3 + 2] = pos[he[i] * 3 + 2] - center.z;
+    }
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute("position", new THREE.BufferAttribute(lp, 3));
+    group.add(new THREE.LineSegments(lg, lineMaterial(HARD, 1)));
+  }
+  // Fault triangles: drawn red over the clay, seen through the model.
+  const faults = req.faults || [];
+  const faultCentres = [];
+  if (faults.length) {
+    const ft = [];
+    for (const f of faults) {
+      const c = new THREE.Vector3();
+      for (const t of f.tris) {
+        ft.push(t);
+        for (let k = 0; k < 3; k++)
+          c.add(
+            new THREE.Vector3(
+              flat[t * 9 + k * 3],
+              flat[t * 9 + k * 3 + 1],
+              flat[t * 9 + k * 3 + 2],
+            ),
+          );
+      }
+      c.multiplyScalar(1 / Math.max(1, f.tris.length * 3));
+      faultCentres.push({ n: f.n, at: c });
+    }
+    const fp = new Float32Array(ft.length * 9);
+    ft.forEach((t, i) => fp.set(flat.subarray(t * 9, t * 9 + 9), i * 9));
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute("position", new THREE.BufferAttribute(fp, 3));
+    group.add(
+      new THREE.Mesh(
+        fg,
+        new THREE.MeshBasicMaterial({
+          color: FAULT,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.75,
+          depthTest: false,
+        }),
+      ),
+    );
+    const fe = new THREE.LineSegments(
+      new THREE.EdgesGeometry(fg, 0),
+      new THREE.LineBasicMaterial({ color: FAULT, depthTest: false }),
+    );
+    group.add(fe);
+  }
+  // Region id per triangle, for marks.
+  let regionGeo = null;
+  if (req.regions) {
+    const reg = u32(req.regions);
+    const col = new Float32Array(tri * 9);
+    for (let t = 0; t < tri; t++) {
+      const id = reg[t] + 1;
+      for (let k = 0; k < 3; k++) {
+        col[t * 9 + k * 3] = (id & 255) / 255;
+        col[t * 9 + k * 3 + 1] = ((id >> 8) & 255) / 255;
+        col[t * 9 + k * 3 + 2] = 0;
+      }
+    }
+    regionGeo = geo.clone();
+    regionGeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  }
+  return {
+    mesh: group,
+    pts: geo.attributes.position.array,
+    center,
+    regionGeo,
+    faultCentres,
+  };
+}
+
+// The textured model from a glTF binary, centred like the clay mesh.
+async function buildTextured(req) {
+  const bytes = b64ToBytes(req.glb);
+  const gltf = await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    "",
+  );
+  const root = gltf.scene;
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const center = box.getCenter(new THREE.Vector3());
+  const pts = [];
+  const v = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const p = o.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).sub(center);
+      pts.push(v.x, v.y, v.z);
+    }
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) if (m) m.side = THREE.DoubleSide;
+  });
+  const inner = new THREE.Group();
+  inner.position.set(-center.x, -center.y, -center.z);
+  inner.add(root);
+  const group = new THREE.Group();
+  group.add(inner);
+  return {
+    mesh: group,
+    pts: new Float32Array(pts),
+    center,
+    regionGeo: null,
+    faultCentres: [],
+  };
 }
 
 function orient(az, el) {
@@ -151,38 +305,135 @@ function orient(az, el) {
   return qx.multiply(qy);
 }
 
-// Render one view into ctx at (x, y, w, h). Returns the fitted extent in metres.
-function renderView(scene, model, view, ctx, x, y, w, h) {
-  const r = renderer();
-  r.setSize(w, h, false);
-  const q = orient(view.az, view.el);
-  model.mesh.quaternion.copy(q);
-  model.mesh.updateMatrixWorld(true);
+// Bounds of the turned model (or of the close-up box) in camera space.
+function turnedBounds(model, q, focus) {
   const v = new THREE.Vector3();
-  let x0 = Infinity,
-    x1 = -Infinity,
-    y0 = Infinity,
-    y1 = -Infinity,
-    z0 = Infinity,
-    z1 = -Infinity;
+  const b = {
+    x0: Infinity,
+    x1: -Infinity,
+    y0: Infinity,
+    y1: -Infinity,
+    z0: Infinity,
+    z1: -Infinity,
+  };
   const p = model.pts;
   for (let i = 0; i < p.length; i += 3) {
     v.set(p[i], p[i + 1], p[i + 2]).applyQuaternion(q);
-    if (v.x < x0) x0 = v.x;
-    if (v.x > x1) x1 = v.x;
-    if (v.y < y0) y0 = v.y;
-    if (v.y > y1) y1 = v.y;
-    if (v.z < z0) z0 = v.z;
-    if (v.z > z1) z1 = v.z;
+    if (v.z < b.z0) b.z0 = v.z;
+    if (v.z > b.z1) b.z1 = v.z;
+    if (!focus) {
+      if (v.x < b.x0) b.x0 = v.x;
+      if (v.x > b.x1) b.x1 = v.x;
+      if (v.y < b.y0) b.y0 = v.y;
+      if (v.y > b.y1) b.y1 = v.y;
+    }
   }
-  const cx = (x0 + x1) / 2,
-    cy = (y0 + y1) / 2;
-  const ew = Math.max(x1 - x0, 1e-6),
-    eh = Math.max(y1 - y0, 1e-6);
-  const aspect = w / h;
-  let halfH = Math.max(eh / 2, ew / 2 / aspect) / (1 - 2 * MARGIN);
-  const halfW = halfH * aspect;
-  const depth = Math.max(z1 - z0, 1e-3);
+  if (focus) {
+    const c = model.center;
+    for (let i = 0; i < 8; i++) {
+      v.set(
+        (i & 1 ? focus.max[0] : focus.min[0]) - c.x,
+        (i & 2 ? focus.max[1] : focus.min[1]) - c.y,
+        (i & 4 ? focus.max[2] : focus.min[2]) - c.z,
+      ).applyQuaternion(q);
+      if (v.x < b.x0) b.x0 = v.x;
+      if (v.x > b.x1) b.x1 = v.x;
+      if (v.y < b.y0) b.y0 = v.y;
+      if (v.y > b.y1) b.y1 = v.y;
+    }
+  }
+  return b;
+}
+
+/** Metres per pixel that fits this view in a w x h tile. */
+function fitMpp(model, view, w, h, focus) {
+  const b = turnedBounds(model, orient(view.az, view.el), focus);
+  const ew = Math.max(b.x1 - b.x0, 1e-6),
+    eh = Math.max(b.y1 - b.y0, 1e-6);
+  return Math.max(eh / h, ew / w) / (1 - 2 * MARGIN);
+}
+
+// Places the model and returns a camera for one view. `mpp` fixes the scale (orthographic);
+// `shift` moves the model centre by (dx, dy) pixels in the tile.
+function placeCamera(model, rig, view, w, h, opt) {
+  const cam3 = view.camera;
+  if (cam3) {
+    model.mesh.quaternion.identity();
+    model.mesh.position.copy(model.center);
+    model.mesh.updateMatrixWorld(true);
+    const c = model.center;
+    let cam;
+    if (cam3.matrix) {
+      cam = new THREE.PerspectiveCamera(cam3.fov || 40, w / h, 0.001, 1000);
+      cam.matrixAutoUpdate = false;
+      cam.matrix.fromArray(cam3.matrix);
+      cam.matrix.decompose(cam.position, cam.quaternion, cam.scale);
+      cam.matrixWorld.copy(cam.matrix);
+      cam.matrixWorldInverse.copy(cam.matrix).invert();
+    } else {
+      const target = cam3.target
+        ? new THREE.Vector3(...cam3.target)
+        : c.clone();
+      let position;
+      if (cam3.position) position = new THREE.Vector3(...cam3.position);
+      else {
+        const az = ((cam3.az || 0) * Math.PI) / 180,
+          el = ((cam3.el || 0) * Math.PI) / 180;
+        position = target
+          .clone()
+          .add(
+            new THREE.Vector3(
+              Math.sin(az) * Math.cos(el),
+              Math.sin(el),
+              Math.cos(az) * Math.cos(el),
+            ).multiplyScalar(cam3.distance),
+          );
+      }
+      cam = new THREE.PerspectiveCamera(cam3.fov, w / h, 0.001, 1000);
+      cam.position.copy(position);
+      cam.up.set(0, 1, 0);
+      if (Math.abs(position.clone().sub(target).normalize().y) > 0.999)
+        cam.up.set(0, 0, -1);
+      cam.lookAt(target);
+      cam.updateMatrixWorld(true);
+    }
+    // near and far from the model's reach
+    let far = 0;
+    const p = model.pts;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.length; i += 3) {
+      v.set(p[i] + c.x, p[i + 1] + c.y, p[i + 2] + c.z);
+      far = Math.max(far, v.distanceTo(cam.position));
+    }
+    cam.far = far * 1.5 + 0.01;
+    cam.near = Math.max(cam.far / 20000, 1e-4);
+    if (cam3.projection) {
+      cam.projectionMatrix.fromArray(cam3.projection);
+      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    } else cam.updateProjectionMatrix();
+    rig.quaternion.copy(cam.quaternion);
+    rig.updateMatrixWorld(true);
+    rig.userData.bounce.position.set(0, -1, 0);
+    rig.userData.bounce.updateMatrixWorld(true);
+    return { cam, mpp: null };
+  }
+  const q = orient(view.az, view.el);
+  model.mesh.position.set(0, 0, 0);
+  model.mesh.quaternion.copy(q);
+  model.mesh.updateMatrixWorld(true);
+  rig.quaternion.identity();
+  rig.updateMatrixWorld(true);
+  rig.userData.bounce.position.copy(new THREE.Vector3(0, -1, 0).applyQuaternion(q));
+  rig.userData.bounce.updateMatrixWorld(true);
+  const b = turnedBounds(model, q, opt.focus);
+  const mpp = opt.mpp || fitMpp(model, view, w, h, opt.focus);
+  const halfW = (mpp * w) / 2,
+    halfH = (mpp * h) / 2;
+  const sx = opt.shift ? opt.shift[0] : 0,
+    sy = opt.shift ? opt.shift[1] : 0;
+  const cx = (b.x0 + b.x1) / 2 - sx * mpp,
+    cy = (b.y0 + b.y1) / 2 + sy * mpp;
+  const depth = Math.max(b.z1 - b.z0, 1e-3);
   const cam = new THREE.OrthographicCamera(
     cx - halfW,
     cx + halfW,
@@ -191,26 +442,373 @@ function renderView(scene, model, view, ctx, x, y, w, h) {
     0.01,
     depth * 4 + 1,
   );
-  cam.position.set(0, 0, z1 + depth + 0.5);
-  cam.lookAt(0, 0, z1 - 1);
-  cam.position.set(0, 0, z1 + depth + 0.5);
-  // keep the frustum offsets in world units around (cx, cy)
-  cam.left = cx - halfW;
-  cam.right = cx + halfW;
-  cam.top = cy + halfH;
-  cam.bottom = cy - halfH;
+  cam.position.set(0, 0, b.z1 + depth + 0.5);
   cam.updateProjectionMatrix();
-  r.render(scene, cam);
-  ctx.drawImage(r.domElement, 0, 0, w, h, x, y, w, h);
+  cam.updateMatrixWorld(true);
+  return { cam, mpp };
 }
 
-function label(ctx, text, x, y, w, band) {
+// Pixel position (tile space) of a point given in the model's own coordinates.
+function project(model, cam, w, h, p) {
+  const v = new THREE.Vector3(
+    p[0] - model.center.x,
+    p[1] - model.center.y,
+    p[2] - model.center.z,
+  ).applyMatrix4(model.mesh.matrixWorld);
+  v.project(cam);
+  return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h, v.z];
+}
+
+// Renders an id picture of the regions (exact colours, no antialias blending is relied on).
+function idPass(model, cam, w, h) {
+  const r = renderer();
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0, 0, 0);
+  const m = new THREE.Mesh(
+    model.regionGeo,
+    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+  );
+  m.matrixAutoUpdate = false;
+  m.matrix.copy(model.mesh.matrixWorld);
+  m.matrixWorld.copy(model.mesh.matrixWorld);
+  scene.add(m);
+  // a render target has no multisampling, so no blended ids at region borders
+  const target = new THREE.WebGLRenderTarget(w, h, { samples: 0 });
+  r.setRenderTarget(target);
+  r.render(scene, cam);
+  const px = new Uint8Array(w * h * 4);
+  r.readRenderTargetPixels(target, 0, 0, w, h, px);
+  r.setRenderTarget(null);
+  target.dispose();
+  m.material.dispose();
+  // flip rows: WebGL reads bottom-up
+  const ids = new Uint32Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = ((h - 1 - y) * w + x) * 4;
+      ids[y * w + x] = px[i] | (px[i + 1] << 8);
+    }
+  return ids;
+}
+
+// A silhouette mask of the model for one camera (any covered pixel).
+function maskPass(model, cam, w, h) {
+  const r = renderer();
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0, 0, 0);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+  });
+  model.mesh.traverse((o) => {
+    if (!o.isMesh || o.material.depthTest === false) return;
+    const m = new THREE.Mesh(o.geometry, mat);
+    m.matrixAutoUpdate = false;
+    m.matrix.copy(o.matrixWorld);
+    m.matrixWorld.copy(o.matrixWorld);
+    scene.add(m);
+  });
+  r.setSize(w, h, false);
+  r.render(scene, cam);
+  const ctx = r.getContext();
+  const px = new Uint8Array(w * h * 4);
+  ctx.readPixels(0, 0, w, h, ctx.RGBA, ctx.UNSIGNED_BYTE, px);
+  mat.dispose();
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      mask[y * w + x] = px[((h - 1 - y) * w + x) * 4] > 127 ? 1 : 0;
+  return mask;
+}
+
+function outlineOf(mask, w, h) {
+  const o = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!mask[i]) continue;
+      if (
+        x === 0 ||
+        y === 0 ||
+        x === w - 1 ||
+        y === h - 1 ||
+        !mask[i - 1] ||
+        !mask[i + 1] ||
+        !mask[i - w] ||
+        !mask[i + w]
+      )
+        o[i] = 1;
+    }
+  return o;
+}
+
+// Exact Euclidean distance transform (squared), Felzenszwalb and Huttenlocher.
+function edt(feature, w, h) {
+  const INF = 1e20;
+  const d = new Float64Array(w * h);
+  for (let i = 0; i < w * h; i++) d[i] = feature[i] ? 0 : INF;
+  const n = Math.max(w, h);
+  const f = new Float64Array(n),
+    out = new Float64Array(n),
+    v = new Int32Array(n),
+    z = new Float64Array(n + 1);
+  const pass = (len) => {
+    let k = 0;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+    for (let q = 1; q < len; q++) {
+      let s =
+        (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= z[k]) {
+        k--;
+        s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) {
+      while (z[k + 1] < q) k++;
+      out[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = d[y * w + x];
+    pass(h);
+    for (let y = 0; y < h; y++) d[y * w + x] = out[y];
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = d[y * w + x];
+    pass(w);
+    for (let x = 0; x < w; x++) d[y * w + x] = out[x];
+  }
+  return d;
+}
+
+/** Largest distance from any outline pixel of one mask to the other's outline, both ways. */
+function largestGap(a, b, w, h) {
+  const oa = outlineOf(a, w, h),
+    ob = outlineOf(b, w, h);
+  const da = edt(oa, w, h),
+    db = edt(ob, w, h);
+  let best = { px: 0, at: [0, 0], side: "model" };
+  let anyA = false,
+    anyB = false;
+  for (let i = 0; i < w * h; i++) {
+    if (oa[i]) {
+      anyA = true;
+      if (db[i] > best.px * best.px)
+        best = { px: Math.sqrt(db[i]), at: [i % w, (i / w) | 0], side: "model" };
+    }
+    if (ob[i]) {
+      anyB = true;
+      if (da[i] > best.px * best.px)
+        best = {
+          px: Math.sqrt(da[i]),
+          at: [i % w, (i / w) | 0],
+          side: "reference",
+        };
+    }
+  }
+  if (!anyA || !anyB) return null;
+  return { ...best, outline: oa };
+}
+
+// Reference mask: pixels that differ from the crop's border colour (median of the border).
+function referenceMask(ctx, x, y, w, h) {
+  const d = ctx.getImageData(x, y, w, h).data;
+  const border = [[], [], []];
+  for (let i = 0; i < w; i++)
+    for (const j of [0, h - 1]) {
+      const k = (j * w + i) * 4;
+      for (let c = 0; c < 3; c++) border[c].push(d[k + c]);
+    }
+  for (let j = 0; j < h; j++)
+    for (const i of [0, w - 1]) {
+      const k = (j * w + i) * 4;
+      for (let c = 0; c < 3; c++) border[c].push(d[k + c]);
+    }
+  const med = border.map((a) => a.sort((p, q) => p - q)[a.length >> 1]);
+  const mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const s =
+      Math.abs(d[i * 4] - med[0]) +
+      Math.abs(d[i * 4 + 1] - med[1]) +
+      Math.abs(d[i * 4 + 2] - med[2]);
+    mask[i] = s > 60 ? 1 : 0;
+  }
+  return mask;
+}
+
+function niceLength(maxMetres) {
+  const p = Math.pow(10, Math.floor(Math.log10(maxMetres)));
+  for (const k of [5, 2, 1]) if (k * p <= maxMetres) return k * p;
+  return p;
+}
+function metresText(m) {
+  if (m >= 1) return `${+m.toPrecision(3)} m`;
+  if (m >= 0.01) return `${+(m * 100).toPrecision(3)} cm`;
+  return `${+(m * 1000).toPrecision(3)} mm`;
+}
+function mppText(mpp) {
+  return mpp >= 0.001
+    ? `${+(mpp * 1000).toPrecision(3)} mm/px`
+    : `${+(mpp * 1e6).toPrecision(3)} µm/px`;
+}
+
+function label(ctx, text, x, y, w, band, mpp) {
   ctx.fillStyle = BAND;
   ctx.fillRect(x, y, w, band);
   ctx.fillStyle = LABEL;
-  ctx.font = `${Math.round(band * 0.6)}px sans-serif`;
+  ctx.font = `${Math.round(band * 0.5)}px sans-serif`;
   ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
   ctx.fillText(text, x + 10, y + band / 2);
+  if (mpp) {
+    // scale bar at the right of the band: a round length no longer than a quarter of the tile
+    const len = niceLength(mpp * w * 0.25);
+    const px = Math.round(len / mpp);
+    const right = x + w - 12;
+    const yb = y + band / 2;
+    ctx.textAlign = "right";
+    const txt = `${metresText(len)}  (${mppText(mpp)})`;
+    ctx.fillText(txt, right - px - 10, yb);
+    ctx.fillRect(right - px, yb - 2, px, 4);
+    ctx.fillRect(right - px, yb - 9, 2, 18);
+    ctx.fillRect(right - 2, yb - 9, 2, 18);
+    ctx.textAlign = "left";
+  }
+}
+
+function markDisc(ctx, x, y, n, colour) {
+  const r = 14;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = colour || MARK_FILL;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = MARK_TEXT;
+  ctx.stroke();
+  ctx.fillStyle = colour === FAULT ? "#ffffff" : MARK_TEXT;
+  ctx.font = "bold 16px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(n), x, y + 1);
+  ctx.textAlign = "left";
+}
+
+// Draws one view at (x, y, w, h) and its marks. Returns facts about the tile.
+function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
+  const r = renderer();
+  r.setSize(w, h, false);
+  const { cam, mpp } = placeCamera(model, rig, view, w, h, opt);
+  r.render(scene, cam);
+  ctx.drawImage(r.domElement, 0, 0, w, h, x, y, w, h);
+  const placed = [];
+  const clip = (px, py) => px >= 0 && py >= 0 && px < w && py < h;
+  const marks = req.marks || {};
+  // regions: one disc per visible region, on its visible pixel nearest the visible centre
+  if (model.regionGeo && marks.regions && marks.regions.length) {
+    const ids = idPass(model, cam, w, h);
+    const want = new Map(marks.regions.map((m) => [m.region + 1, m.n]));
+    const acc = new Map();
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!want.has(id)) continue;
+      let a = acc.get(id);
+      if (!a) acc.set(id, (a = { n: 0, sx: 0, sy: 0 }));
+      a.n++;
+      a.sx += i % w;
+      a.sy += (i / w) | 0;
+    }
+    // nearest pixel of each region to its centre, preferring pixels well inside (one pass)
+    for (const a of acc.values()) {
+      a.mx = a.sx / a.n;
+      a.my = a.sy / a.n;
+      a.best = -1;
+      a.bd = Infinity;
+    }
+    for (let i = 0; i < ids.length; i++) {
+      const a = acc.get(ids[i]);
+      if (!a || a.n < 30) continue;
+      const id = ids[i];
+      const px = i % w,
+        py = (i / w) | 0;
+      const inside =
+        ids[i - 6] === id &&
+        ids[i + 6] === id &&
+        ids[i - 6 * w] === id &&
+        ids[i + 6 * w] === id;
+      const d = (px - a.mx) ** 2 + (py - a.my) ** 2 + (inside ? 0 : 1e6);
+      if (d < a.bd) {
+        a.bd = d;
+        a.best = i;
+      }
+    }
+    for (const [id, a] of acc) {
+      if (a.n < 30) continue;
+      const best = a.best;
+      const px = best % w,
+        py = (best / w) | 0;
+      markDisc(ctx, x + px, y + py, want.get(id));
+      placed.push({ n: want.get(id), x: px, y: py });
+    }
+    r.setSize(w, h, false);
+  }
+  // named edges: polylines in the model's coordinates
+  for (const e of marks.edges || []) {
+    const pts = e.points.map((p) => project(model, cam, w, h, p));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.strokeStyle = "#ff4fd8";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    pts.forEach((p, i) =>
+      i ? ctx.lineTo(x + p[0], y + p[1]) : ctx.moveTo(x + p[0], y + p[1]),
+    );
+    ctx.stroke();
+    ctx.restore();
+    const mid = pts[Math.floor((pts.length - 1) / 2)];
+    const nxt = pts[Math.min(pts.length - 1, Math.floor((pts.length - 1) / 2) + 1)];
+    const mx = (mid[0] + nxt[0]) / 2,
+      my = (mid[1] + nxt[1]) / 2;
+    if (clip(mx, my)) {
+      markDisc(ctx, x + mx, y + my - 18, e.n);
+      placed.push({ n: e.n, x: mx, y: my });
+    }
+  }
+  // landmarks: a cross and a disc
+  for (const l of marks.landmarks || []) {
+    const [px, py] = project(model, cam, w, h, l.at);
+    if (!clip(px, py)) continue;
+    ctx.strokeStyle = "#ff4fd8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + px - 7, y + py);
+    ctx.lineTo(x + px + 7, y + py);
+    ctx.moveTo(x + px, y + py - 7);
+    ctx.lineTo(x + px, y + py + 7);
+    ctx.stroke();
+    markDisc(ctx, x + px + 16, y + py - 16, l.n);
+    placed.push({ n: l.n, x: px, y: py });
+  }
+  // faults: numbered red discs beside the red triangles
+  for (const f of model.faultCentres) {
+    const [px, py] = project(model, cam, w, h, [
+      f.at.x + model.center.x,
+      f.at.y + model.center.y,
+      f.at.z + model.center.z,
+    ]);
+    if (!clip(px, py)) continue;
+    markDisc(ctx, x + px + 18, y + py - 18, f.n, FAULT);
+    placed.push({ n: f.n, x: px, y: py });
+  }
+  return { cam, mpp, placed };
 }
 
 async function loadPicture(b64, mime) {
@@ -219,6 +817,10 @@ async function loadPicture(b64, mime) {
 }
 
 function viewText(v) {
+  if (v.camera) {
+    const c = v.camera;
+    return `${v.name}  (perspective ${c.fov || 40}°)`;
+  }
   return `${v.name}  (az ${v.az}, el ${v.el})`;
 }
 
@@ -227,11 +829,22 @@ async function sheet(req) {
     band = req.band,
     gap = req.gap,
     cols = req.columns;
-  const scene = studioScene();
-  const model = buildMesh(req);
+  const { scene, rig } = studioScene(req.light);
+  const model = req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
   scene.add(model.mesh);
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
+  const focus = req.focus || null;
+  // one scale for every tile, when asked: the largest that fits each view
+  let shared = null;
+  if (req.scale && req.scale.mode === "fixed") shared = req.scale.mpp;
+  else if (req.scale && req.scale.mode === "shared") {
+    shared = 0;
+    for (const v of views)
+      if (!v.camera)
+        shared = Math.max(shared, fitMpp(model, v, tile, tile, focus));
+    if (!shared) shared = null;
+  }
   let refRow = null;
   if (req.reference) {
     const ref = req.reference;
@@ -242,7 +855,9 @@ async function sheet(req) {
     cw = Math.max(1, Math.min(img.width - cx, cw));
     ch = Math.max(1, Math.min(img.height - cy, ch));
     const H = ref.height || tile;
-    const W = Math.round(Math.min(Math.max((H * cw) / ch, H * 0.5), H * 2.5));
+    const free = Math.min(Math.max((H * cw) / ch, H * 0.5), H * 2.5);
+    // at a known scale the crop keeps its own aspect, so pixels map to metres exactly
+    const W = Math.round(ref.mpp || ref.view.camera ? (H * cw) / ch : free);
     refRow = {
       img,
       crop: [cx, cy, cw, ch],
@@ -250,34 +865,71 @@ async function sheet(req) {
       W,
       view: ref.view,
       flip: !!ref.flip,
+      mpp: ref.mpp || null,
+      at: ref.at || null,
+      overlay: !!(ref.mpp || ref.view.camera),
     };
   }
   const gridW = cols * tile + (cols - 1) * gap;
-  const refW = refRow ? refRow.W * 2 + gap : 0;
+  const refW = refRow
+    ? refRow.W * (refRow.overlay ? 3 : 2) + gap * (refRow.overlay ? 2 : 1)
+    : 0;
   const width = Math.max(gridW, refW);
   const refH = refRow ? refRow.H + band + gap : 0;
   const height = refH + rows * (tile + band) + (rows - 1) * gap;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = BAND;
   ctx.fillRect(0, 0, width, height);
   const tiles = [];
+  let overlay = null;
   if (refRow) {
     const { img, crop, H, W, view, flip } = refRow;
-    label(ctx, flip ? "reference (mirrored)" : "reference", 0, 0, W, band);
-    ctx.save();
-    if (flip) {
-      ctx.translate(W, 0);
-      ctx.scale(-1, 1);
-    }
+    const s = H / crop[3]; // sheet pixels per crop pixel
+    const mppD = refRow.mpp ? refRow.mpp / s : null;
+    label(
+      ctx,
+      flip ? "reference (mirrored)" : "reference",
+      0,
+      0,
+      W,
+      band,
+      mppD,
+    );
+    const drawCrop = (ox) => {
+      ctx.save();
+      if (flip) {
+        ctx.translate(ox + W, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(img, crop[0], crop[1], crop[2], crop[3], 0, band, W, H);
+      } else
+        ctx.drawImage(img, crop[0], crop[1], crop[2], crop[3], ox, band, W, H);
+      ctx.restore();
+    };
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, crop[0], crop[1], crop[2], crop[3], 0, band, W, H);
-    ctx.restore();
-    tiles.push({ name: "reference", x: 0, y: band, w: W, h: H });
-    label(ctx, viewText(view), W + gap, 0, W, band);
-    renderView(scene, model, view, ctx, W + gap, band, W, H);
+    drawCrop(0);
+    tiles.push({ name: "reference", x: 0, y: band, w: W, h: H, mpp: mppD });
+    // model at the reference's scale, its centre where the reference says (default: crop centre)
+    const shift = refRow.at
+      ? [refRow.at[0] * s - W / 2, refRow.at[1] * s - H / 2]
+      : null;
+    const vopt = { focus, mpp: mppD, shift };
+    const t = renderView(
+      scene,
+      rig,
+      model,
+      view,
+      ctx,
+      W + gap,
+      band,
+      W,
+      H,
+      req,
+      vopt,
+    );
+    label(ctx, viewText(view), W + gap, 0, W, band, t.mpp);
     tiles.push({
       name: view.name,
       az: view.az,
@@ -286,15 +938,98 @@ async function sheet(req) {
       y: band,
       w: W,
       h: H,
+      mpp: t.mpp,
+      marks: t.placed,
     });
+    if (refRow.overlay) {
+      // overlay: the reference crop, dimmed, with the model's outline and edges drawn over it
+      const ox = 2 * (W + gap);
+      drawCrop(ox);
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fillRect(ox, band, W, H);
+      const refMask = referenceMask(ctx, 0, band, W, H);
+      const modelMask = maskPass(model, t.cam, W, H);
+      const g = largestGap(modelMask, refMask, W, H);
+      // feature edges of the model in the overlay
+      const r = renderer();
+      const lineScene = new THREE.Scene();
+      model.mesh.traverse((o) => {
+        if (!o.isLineSegments) return;
+        const l = new THREE.LineSegments(o.geometry, lineMaterial(OVERLAY_EDGE, 1));
+        l.matrixAutoUpdate = false;
+        l.matrix.copy(o.matrixWorld);
+        l.matrixWorld.copy(o.matrixWorld);
+        lineScene.add(l);
+      });
+      r.setSize(W, H, false);
+      r.setClearColor(0x000000, 0);
+      lineScene.background = null;
+      r.setClearAlpha(0);
+      r.render(lineScene, t.cam);
+      const lines = r.domElement;
+      // the canvas has no alpha: draw lines where they are bright
+      const tmp = new OffscreenCanvas(W, H);
+      const tctx = tmp.getContext("2d");
+      tctx.drawImage(lines, 0, 0, W, H, 0, 0, W, H);
+      const lp = tctx.getImageData(0, 0, W, H);
+      const od = ctx.getImageData(ox, band, W, H);
+      for (let i = 0; i < W * H; i++) {
+        if (lp.data[i * 4] > 120 && lp.data[i * 4 + 1] > 100) {
+          od.data[i * 4] = 255;
+          od.data[i * 4 + 1] = 216;
+          od.data[i * 4 + 2] = 74;
+        }
+      }
+      if (g) {
+        const oc = g.outline;
+        for (let i = 0; i < W * H; i++)
+          if (oc[i]) {
+            od.data[i * 4] = 255;
+            od.data[i * 4 + 1] = 140;
+            od.data[i * 4 + 2] = 26;
+          }
+      }
+      ctx.putImageData(od, ox, band);
+      if (g) {
+        ctx.strokeStyle = "#ff2a2a";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(ox + g.at[0], band + g.at[1], 16, 0, Math.PI * 2);
+        ctx.stroke();
+        overlay = {
+          gapPx: g.px / s,
+          at: [
+            crop[0] + (flip ? W - g.at[0] : g.at[0]) / s,
+            crop[1] + g.at[1] / s,
+          ],
+          on: g.side,
+        };
+      }
+      label(
+        ctx,
+        g
+          ? `overlay: largest gap ${(g.px / s).toFixed(1)} px`
+          : "overlay: no outline found",
+        ox,
+        0,
+        W,
+        band,
+        mppD,
+      );
+      tiles.push({ name: "overlay", x: ox, y: band, w: W, h: H, mpp: mppD });
+      r.setClearAlpha(1);
+    }
   }
   views.forEach((view, i) => {
     const c = i % cols,
-      r = Math.floor(i / cols);
+      rr = Math.floor(i / cols);
     const x = c * (tile + gap),
-      y = refH + r * (tile + band + gap);
-    label(ctx, viewText(view), x, y, tile, band);
-    renderView(scene, model, view, ctx, x, y + band, tile, tile);
+      y = refH + rr * (tile + band + gap);
+    const t = renderView(scene, rig, model, view, ctx, x, y + band, tile, tile, req, {
+      focus,
+      mpp: view.camera ? null : shared,
+    });
+    label(ctx, viewText(view), x, y, tile, band, t.mpp);
     tiles.push({
       name: view.name,
       az: view.az,
@@ -303,12 +1038,21 @@ async function sheet(req) {
       y: y + band,
       w: tile,
       h: tile,
+      mpp: t.mpp,
+      marks: t.placed,
     });
   });
   model.mesh.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
-    if (o.material) o.material.dispose();
+    if (o.material) {
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of ms) {
+        if (m.map) m.map.dispose();
+        m.dispose();
+      }
+    }
   });
+  if (model.regionGeo) model.regionGeo.dispose();
   const url = canvas.toDataURL("image/png");
   return {
     png: url.slice(url.indexOf(",") + 1),
@@ -316,6 +1060,7 @@ async function sheet(req) {
     height,
     tiles,
     backdrop: BACKDROP,
+    overlay,
   };
 }
 
@@ -330,6 +1075,7 @@ async function loadGlb(b64) {
     idx = [],
     cols = [];
   let hasColor = false;
+  let hasTexture = false;
   gltf.scene.traverse((o) => {
     if (!o.isMesh || !o.geometry.attributes.position) return;
     const g = o.geometry;
@@ -344,6 +1090,7 @@ async function loadGlb(b64) {
       ? g.index.array
       : Array.from({ length: p.count }, (_, i) => i);
     const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (mat && mat.map) hasTexture = true;
     const mc =
       mat && mat.color ? mat.color.clone().convertLinearToSRGB() : null;
     const vc = g.attributes.color;
@@ -364,6 +1111,7 @@ async function loadGlb(b64) {
     faceColors: hasColor
       ? bytesToB64(new Uint8Array(new Float32Array(cols).buffer))
       : null,
+    textured: hasTexture,
   };
 }
 
