@@ -89,3 +89,37 @@ test('X10 item 2: presentation {patch} changes one light / env field; a wrong en
   assert.deepEqual(parts.find((p) => p.id === 'box1').at, [0.1, 0.01, 0]);
   assert.throws(() => e.run('model_update', { name: 'table', set: { mat: { marks: { nosuch: { w: 1 }, 2: { w: 0.02 } } } } }), /no item "nosuch"/);
 });
+
+test('X10 item 3: a stamp instance x span places it; ribs dir hint; unread instance fields named; the render guard names bad geometry', async () => {
+  const e = new Engine({ home: tmp() });
+  const body = { id: 'body', pts: [[-0.2, 0], [0.2, 0], [0.2, 0.1], [-0.2, 0.1]], x: [-0.02, 0.02], material: 'shell' };
+  const rail = { id: 'teeth', stamp: 'rail', at: [-0.1, 0.1], params: { len: 0.14, h: 0.004, tooth: 0.003, pitch: 0.01 }, x: [-0.009, 0.009], edge_highlight: 0.5 };
+  const r = e.run('model_blueprint', { name: 'blk', sheet: false, blueprint: { units: 'm', views: { side: { paths: [body, rail] } } } });
+  assert.ok(r.warnings.some((w) => /teeth.*edge_highlight is not read on a stamp instance/.test(w)), JSON.stringify(r.warnings));
+  e.run('model_build_layers', { name: 'blk' });
+  const b = e.run('model_info', { name: 'blk' }).bounds_m;
+  assert.ok(Math.abs(b.max[0] - 0.02) < 1e-6 && Math.abs(b.min[0] + 0.02) < 1e-6, `the rail sits inside the body's x span ${JSON.stringify(b)}`);
+  // ribs with dir "u" stack upward out of the part: the warning says why and what to write
+  const ribs = { id: 'top_teeth', stamp: 'ribs', at: [-0.1, 0.1], params: { n: 10, len: 0.004, w: 0.005, gap: 0.0095, dir: 'u' }, depth: [-0.008, 0.008] };
+  const r2 = e.run('model_blueprint', { name: 'blk2', sheet: false, blueprint: { units: 'm', views: { side: { paths: [body, ribs] } } } });
+  assert.ok(r2.warnings.some((w) => /top_teeth.*reaches.*dir:"u" stacks the ribs along \+v.*dir:"v"/.test(w)), JSON.stringify(r2.warnings));
+  // the guard: a black shot is found, and a part with a non-finite vertex is named
+  const { blackShots, badGeometry, blackReply } = await import('../src/preview3/renderguard.js');
+  const { Mesh } = await import('../src/model/mesh.js');
+  const W = 8, H = 8, black = { rgba: new Uint8Array(W * H * 4) }, lit = { rgba: new Uint8Array(W * H * 4).fill(90) };
+  assert.deepEqual(blackShots([lit, black], W, H), [1]);
+  const m = new Mesh(), tex = { key: 't' };
+  m.face(tex, [[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1], [[0, 0], [1, 0], [1, 1]]);
+  m.tagFaces({ pid: 0 });
+  const m2 = new Mesh();
+  m2.face(tex, [[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1], [[0, 0], [1, 0], [1, 1]]);
+  m2.groups.get('t').pos[4] = NaN;
+  m2.tagFaces({ pid: 1 });
+  m.add(m2);
+  const bad = badGeometry(m, (pid) => ['body', 'teeth'][pid]);
+  assert.equal(bad[0].part, 'teeth');
+  assert.ok(bad[0].non_finite >= 1);
+  const rep = blackReply([0], [{ label: 'iso' }], m, (pid) => ['body', 'teeth'][pid]);
+  assert.match(rep.render_black, /1 view came back near-uniformly black \(iso\)/);
+  assert.match(rep.render_black_next, /hide:\["teeth"\]/);
+});

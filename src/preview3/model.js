@@ -30,6 +30,7 @@ import { resolveVista, vistaLayout, VISTA_KINDS } from './vistapresets.js';
 import { decodePNG } from '../png.js';
 import { fxJob, fxReply } from '../fx3d/preview.js';
 import { stageJob, stageReply, stageSoftwareNote } from './stage.js';
+import { blackShots, blackReply } from './renderguard.js';
 
 const groupsOf = (mesh) => [...mesh.groups.values()].filter((g) => g.idx.length);
 const DEFAULT_VIEWS = ['game', 'front', 'side', 'top', 'iso'];
@@ -77,7 +78,7 @@ function plan(engine, def, a, h, smooth = false) {
     // X4: a ground sheet (cloth, ground:true parts) is left out of the framing: the views fit the object on it
     const gb = vo.bounds ? null : groundlessBounds(mesh), fb = vo.bounds ?? gb;
     const { cams, labels } = viewCameras(groupsOf(mesh), vlist || DEFAULT_VIEWS, W === H ? S : [W, H], scale, fb ? { bounds: fb } : {});
-    return { glbs: [glb], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, ...(gb ? { framing: 'the ground sheet is left out of the framing (frame:[ids] to choose)' } : {}), triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
+    return { glbs: [glb], meshes: [mesh], cams, shots: cams.map((_, i) => [0, i]), W, H, labels, ...(vo.size && cams.length === 1 ? { single: true } : {}), pack: { columns: Math.min(cams.length, 3) }, reply: { ...reply, ...(gb ? { framing: 'the ground sheet is left out of the framing (frame:[ids] to choose)' } : {}), triangles: mesh.triangles, ...(vo.notes.length ? { notes: vo.notes } : {}) } };
   };
   const damage = a.damage !== undefined && a.damage !== null;
   const posing = a.clip !== undefined || a.pose !== undefined || a.bones || a.morph;
@@ -276,6 +277,9 @@ export async function threePreview(engine, def0, a, h) {
     throw e;
   }
   const tRender = performance.now();
+  // X10 item 3: a near-uniformly black view says so and names the geometry that can blacken a frame
+  const black = blackShots(res.shots, p.W, p.H);
+  if (black.length) { const parts = def.parts || []; p.reply = { ...p.reply, ...blackReply(black, p.labels, p.meshes && p.meshes[0], (pid) => { const q = parts[pid]; return q ? q.id ?? q.name ?? `part ${pid}` : `part ${pid}`; }) }; }
   const imgs = res.shots.map((s, i) => {
     const po = p.post && p.post[i];
     if (po && po.plan) return drawPlanOverlay(shotImage(s.rgba, p.W, p.H, [30, 33, 40]), po.plan, p.scale);   // the plan on the software preview's backdrop
