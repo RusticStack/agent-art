@@ -133,7 +133,8 @@ test('compare refs: one sheet, a row per reference, scores per view worst first 
   assert.equal(same.views.length, 3);
   for (const v of same.views) assert.ok(v.iou >= 0.95, `${v.ref} ${v.iou}`);
   assert.ok(same.total_iou >= 0.95);
-  assert.equal(same.sheet_px[0], 8 * 2 + 300 * 3 + 6 * 2);
+  assert.equal(same.sheet_px[0], 8 * 2 + 300 * 4 + 6 * 3); // Y6: a fourth column, the regions the model lacks
+  assert.equal(e.run('model_compare', { name: 'craft', refs: 'all', size: 300, inner: false, history: false }).sheet_px[0], 8 * 2 + 300 * 3 + 6 * 2);
   // the arms cut short: the top view is the worst, the side and front still agree
   e.run('model_update', { name: 'craft', parts: craft(1.2) });
   const c = e.run('model_compare', { name: 'craft', refs: 'all', size: 300 });

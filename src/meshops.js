@@ -362,7 +362,7 @@ export function meshOpsFor(api) {
      */
     model_compare(a) {
       // Y2: compare {refs:"all"|[ids]} = every reference beside the model from its view (src/refops.js)
-      if (a.refs !== undefined && a.refs !== null && a.refs !== false) return this.run('model_refs', { name: a.name, compare: a.refs, size: a.size, path: a.path, hide: a.hide, only: a.only, bg: a.bg, tol: a.tol });
+      if (a.refs !== undefined && a.refs !== null && a.refs !== false) return this.run('model_refs', { name: a.name, compare: a.refs, size: a.size, path: a.path, hide: a.hide, only: a.only, bg: a.bg, tol: a.tol, inner: a.inner, level: a.level, history: a.history });
       const def0 = getModel(this, a.name), fd = filterDef(def0, { hide: a.hide, only: a.only }, 'compare'), def = fd ? fd.def : def0, built = a.pose !== undefined && api.posed ? api.posed(this, def, a.pose) : build(this, def), k = unitsPerMetre(def); // O2: pose = compare a skinned figure in a stored pose
       const shift = built.shift || [0, 0, 0];
       const refBp = a.blueprint ?? def.blueprint ?? (def.parts || []).find((p) => p && p.blueprint !== undefined)?.blueprint;
