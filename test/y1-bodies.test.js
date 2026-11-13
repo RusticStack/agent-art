@@ -208,3 +208,64 @@ test('blueprint limb path: built from a side drawing plus widths, and it joins a
   assert.equal(r.bodies[0].closed, true); assert.equal(r.bodies[0].self_intersections, 0); assert.equal(r.bodies[0].parts, 2);
   assert.throws(() => normBlueprint({ units: 'm', views: { side: { paths: [{ id: 'f', limb: { w: 1 } }] } } }), /limb is for add paths: limb:\{path/);
 });
+
+// ---------- item 6: the review pushes toward bodies ----------
+test('build_layers names loose parts that touch with the call that joins them, and warns of a plate stack', async () => {
+  const { bodyReview } = await import('../src/model/bodyreview.js');
+  const { helpText } = await import('../src/docs.js');
+  const paths = [
+    { id: 'rail', pts: rect(0, 0.10, 0.40, 0.12), depth: 0.02, bevel: 0.002 },
+    { id: 'post', pts: rect(0.05, 0, 0.07, 0.10), depth: 0.02 },
+    { id: 'brace', pts: rect(0.30, 0, 0.32, 0.10), depth: 0.02 },
+    { id: 'foot', pts: rect(0, -0.01, 0.40, 0.0), depth: 0.03 },
+    { id: 'far', pts: rect(0.6, 0.3, 0.9, 0.31), depth: 0.02 },
+  ];
+  const bp = { units: 'm', views: { side: { paths } } };
+  const rv = bodyReview(normBlueprint(bp));
+  assert.match(rv.loose_parts, /5 of 5 parts are in no body; 4 of them touch another loose part/);
+  assert.equal(rv.join_hint.length, 1);
+  assert.equal(rv.join_hint[0].parts, 4);
+  assert.match(rv.join_hint[0].call, /patch:\{put:\{bodies:\[\{id:"body_1", of:\["rail","post","brace","foot"\], chamfer:0.002, fillet:0.004\}\]\}\}/);
+  assert.match(rv.plate_stack, /plate stack: 5 of 5 parts are loose extrusions thinner than 25 % of their length\. Bodies first, parts second/);
+  // the reply of build_layers carries it, and the named call makes the body
+  E.run('model_blueprint', { name: 'y1rev', blueprint: bp, sheet: false });
+  const r0 = E.run('model_build_layers', { name: 'y1rev' });
+  assert.ok(r0.join_hint && r0.plate_stack && !r0.bodies);
+  E.run('model_blueprint', { name: 'y1rev', sheet: false, patch: { put: { bodies: [{ id: 'body_1', of: ['rail', 'post', 'brace', 'foot'], chamfer: 0.002, fillet: 0.004 }] } } });
+  const r1 = E.run('model_build_layers', { name: 'y1rev' });
+  assert.equal(r1.bodies[0].closed, true); assert.equal(r1.bodies[0].parts, 4); assert.equal(r1.bodies[0].self_intersections, 0);
+  assert.equal(r1.join_hint, undefined);
+  assert.equal(r1.plate_stack, undefined, 'joined parts are no plate stack');
+  // help: bodies first, parts second, with the worked example
+  const h = helpText({ topic: '3d', section: 'blueprint' });
+  assert.match(h, /bodies first, parts second/i);
+  assert.match(h, /join:"stock"/);
+  assert.match(h, /section_at/);
+});
+
+// ---------- item 4: both sides ----------
+test('sides:"both" mirrors one-sided parts to the far side; the review counts detail per side and names the fix', async () => {
+  const { sidesReview } = await import('../src/model/bodyreview.js');
+  const paths = [
+    { id: 'core', pts: rect(0, 0, 0.4, 0.1), depth: 0.04 },
+    { id: 'rib_a', pts: rect(0.05, 0.02, 0.10, 0.08), x: [0.02, 0.026] },
+    { id: 'rib_b', pts: rect(0.15, 0.02, 0.20, 0.08), x: [0.02, 0.026] },
+    { id: 'rib_c', pts: rect(0.25, 0.02, 0.30, 0.08), x: [0.02, 0.026] },
+    { id: 'lever', pts: rect(0.32, 0.03, 0.36, 0.05), x: [0.02, 0.03], side: 'near' },
+  ];
+  const one = normBlueprint({ units: 'm', views: { side: { paths: paths.map(({ side: _s, ...p }) => p) } } });
+  assert.equal(one.views.side.filter((p) => p.mirror).length, 0, 'as before: nothing is mirrored unless asked');
+  const rv = sidesReview(one).sides;
+  assert.equal(rv.plus_x, 4); assert.equal(rv.minus_x, 0); assert.equal(rv.centred, 1);
+  assert.match(rv.hint, /the -x side carries 0 of the 4 one-sided parts.*patch:\{put:\{sides:"both"\}\}/);
+  const both = normBlueprint({ units: 'm', sides: 'both', views: { side: { paths } } });
+  assert.deepEqual(both.views.side.map((p) => p.mirror), [false, true, true, true, false], 'ribs mirrored; the centred core and the side:"near" lever are not');
+  const rb = sidesReview(both).sides;
+  assert.equal(rb.plus_x, 4); assert.equal(rb.minus_x, 3); assert.equal(rb.hint, undefined);
+  // built: the far side is real geometry (the model reaches as far to -x as to +x)
+  E.run('model_blueprint', { name: 'y1sides', blueprint: { units: 'm', sides: 'both', views: { side: { paths } } }, sheet: false });
+  const r = E.run('model_build_layers', { name: 'y1sides' });
+  assert.equal(r.sides.minus_x, 3);
+  assert.ok(near(r.size_m[0], 0.056, 1e-6), `width ${r.size_m[0]} spans both sides`);
+  assert.throws(() => normBlueprint({ units: 'm', sides: 'all', views: { side: { paths } } }), /blueprint sides must be "both"/);
+});

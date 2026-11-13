@@ -102,11 +102,16 @@ export function normPath(p, view, i, free = null, defs = {}) {
     if (p.pts === undefined) { const Q = raw.flatMap(ptsOf), us = Q.map((q) => q[0]), vs = Q.map((q) => q[1]), e = hMax / 2; p = { ...p, pts: [[Math.min(...us) - e, Math.min(...vs) - e], [Math.max(...us) + e, Math.min(...vs) - e], [Math.max(...us) + e, Math.max(...vs) + e], [Math.min(...us) - e, Math.max(...vs) + e]] }; }
     if (p.depth === undefined && p.x === undefined && p.side === undefined && p.on === undefined) p = { ...p, depth: wMax };
   }
+  // Y1 (item 4): side:"near" keeps a part on the side it is drawn when the blueprint says sides:"both"
+  const nearOnly = p.side === 'near';
+  if (nearOnly) { const { side: _n, ...q } = p; p = q; }
   const lat = lateralDepth(p, view, where);
   if (lat) {
     const { side: _s, x: _x, x_at: _xa, x_w: _xw, ...rest } = p;
     p = { ...(p.side !== undefined && p.on === undefined && p.through_to === undefined && p.proud === undefined && p.sunk === undefined ? rest : { ...rest, side: p.side }), depth: lat.depth, ...(lat.mirror ? { mirror: true } : {}) };
   }
+  // Y1 (item 4): sides:"both" on the blueprint: every part drawn on one side of the centre gets its mirrored twin
+  if (defs.sides === 'both' && !nearOnly && view === 'side' && (op === 'add' || op === 'cut') && !p.mirror && p.side === undefined && p.on === undefined && p.through_to === undefined && !p.cloth && Array.isArray(p.depth) && p.depth.length === 2 && p.depth.every(fin) && (p.depth[0] > 1e-9 || p.depth[1] < -1e-9)) p = { ...p, mirror: true };
   if (rs) { const d = p.depth, m = fin(d) ? 0 : Array.isArray(d) && d.every(fin) ? (d[0] + d[1]) / 2 : 0; p = { ...p, depth: [m - rs.R, m + rs.R] }; }
   const sections = normSections(p.sections, where, p.wall);
   const wrap = normWrap(p.wrap, where);
@@ -190,7 +195,8 @@ export function normBlueprint(bp0) {
   const free = {};
   for (const body of Object.values(bp.views)) for (const p of (Array.isArray(body) ? body : body?.paths) ?? []) for (const w of p && p.intersect ? [].concat(p.intersect) : []) (free[w] ??= new Set()).add(p.id);
   for (const p of (Array.isArray(bp.views.front) ? bp.views.front : bp.views.front?.paths) ?? []) if (p && typeof p.section_of === 'string') (free.side ??= new Set()).add(p.section_of); // HS1: the side part of a front section
-  const defs = { edge: normEdge(bp.edge, 'blueprint'), anchors: bp.anchors }; // HS1 (E): the model-level edge bevel; X4: named anchors
+  if (bp.sides !== undefined && bp.sides !== 'both' && bp.sides !== 'near') throw new Error('blueprint sides must be "both" (parts drawn on one side of the centre are mirrored to the other; side:"near" on a path opts out) or "near" (as drawn)');
+  const defs = { edge: normEdge(bp.edge, 'blueprint'), anchors: bp.anchors, sides: bp.sides }; // HS1 (E): the model-level edge bevel; X4: named anchors
   for (const [v, body] of Object.entries(bp.views)) {
     if (!VIEWS.includes(v)) throw new Error(`blueprint view "${v}": views are ${VIEWS.join(', ')} (and back: drawn from behind, folded into front)`); // K3: back is a view now
     const list = Array.isArray(body) ? body : body?.paths;

@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { encodePNG, decodePNG } from './png.js';
+import { bodyReview, sidesReview } from './model/bodyreview.js'; // Y1: loose touching parts, plate stack
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
 import { reviewBlueprint as reviewBp } from './model/bpreview.js';
 import { depthData, depthReview } from './model/bpsection.js';
@@ -212,7 +213,7 @@ export const BLUEPRINT_OPS = {
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
     const wr = views.includes('side') ? widthReview(N, def.class) : null;   // X6: built thickness against real widths
-    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...bodiesReply(this, a.name, r), ...layeringReply(N, views), ...(wr ? { thickness: wr } : {}), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...bodiesReply(this, a.name, r), ...bodyReview(N, views[0]), ...(views.includes('side') ? sidesReview(N) : {}), ...layeringReply(N, views), ...(wr ? { thickness: wr } : {}), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {
