@@ -4,7 +4,9 @@
 // Also: pose from a drawn key-pose sheet (joint markers solved to bone rotations, IK targets, hands gripping a bar)
 // with a compare of the posed model against the drawing, and the joint / bone overlay of the turnaround sheet.
 import { modelDefs } from './modelstore.js'; // not from modelops.js: that import made a cycle (X5)
-import { normFigure, figureSkeleton, figureSummary, markerPos, FIGURE_K, lameFrame } from './model/figure.js';
+import { normFigure, figureSkeleton, figureSummary, markerPos, FIGURE_K, lameFrame, wornLog, figureViewLoops } from './model/figure.js';
+import { setFigureLoops } from './model/compare.js';
+setFigureLoops(figureViewLoops);
 import { resolveSkeleton, poseState, solvePoseState, qFromTo, qConj, qRot, eulerOfQuat } from './skeleton3d.js';
 import { qMul, quatOfMat } from './modelrig.js';
 import { trsMatrix } from './glb.js';
@@ -374,8 +376,11 @@ export const FIGURE_OPS = {
     const made = list.map((p) => ({ type: 'figure_piece', piece: p.id, id: `${FIG}${p.id}`, ...(RIGID_KINDS.has(p.kind) || p.spec.rigid ? { bone: p.bone } : {}), ...(p.spec.glassOf ? { glass: true, opacity: 0.45 } : {}) }));
     if (def.skin) this.run('model_skin', { name: a.name, skin: null });
     const parts = [...def.parts.filter((p) => !isFig(p) && !(p && p.id === 'bp:placeholder')), ...made];
+    wornLog.clear();
     const up = this.run('model_update', { name: a.name, parts, ...(def.class === 'fp_weapon' && a.class === undefined ? { class: 'character' } : a.class !== undefined ? { class: a.class } : {}) });
     const out = { model: a.name, ...figureSummary(F), parts: made.length, triangles: up.triangles, ...(F.problems.length ? { problems: F.problems.slice(0, 10) } : {}) };
+    // Z2 (C10): plates that left the body say so here (built standing off, or left out), not only in the mesh notes
+    if (wornLog.size) { const all = [...wornLog.values()].flat(), off = all.filter((n) => /standing off/.test(n)); out.plates = a.reply === 'full' ? all : [...(off.length ? [`${off.length} plate(s) stand off the body where their outline leaves it (${off.slice(0, 6).map((n) => n.split(':')[0]).join(', ')}); reply:"full" lists them`] : []), ...all.filter((n) => !/standing off/.test(n)).slice(0, 4)]; }
     if (a.skeleton !== false) {
       const sk = figureSkeleton(F);
       const r = this.run('model_skeleton', { name: a.name, skeleton: { ...sk, ...(sk.sockets || def.skeleton?.sockets ? { sockets: { ...(sk.sockets || {}), ...(def.skeleton?.sockets || {}) } } : {}) } });
