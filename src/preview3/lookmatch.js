@@ -172,7 +172,11 @@ export async function matchPreview(a, render, loadRef, baseParams, fitLight = nu
   const ref = loadRef();
   const views = a.views ?? (a.view ? [a.view] : ['game']);
   if (views.length !== 1) throw new Error('match compares one view: give views:[{yaw, pitch, perspective:true, fov}] with the reference\'s angle (or one named view)');
-  const args = { ...a, views, match: undefined };
+  // X2: rendered at the reference's aspect ratio (a square render of a placed camera cropped its sides, so the scores
+  // compared different framing); the longer side at most 1024 px unless size is given
+  const k = Math.min(1, 1024 / Math.max(ref.width, ref.height));
+  const sized = a.size !== undefined || a.width !== undefined || a.height !== undefined ? {} : { size: [Math.round(ref.width * k), Math.round(ref.height * k)] };
+  const args = { ...a, ...sized, views, match: undefined };
   const before = await render(args);
   if (!/^three/.test(String(before.renderer))) throw new Error(`match needs the three.js preview (${before.renderer}): run with a browser (npx playwright install chromium)`);
   const shot = (r) => { const img = decodePNG(Buffer.from(r.image)); return img; };

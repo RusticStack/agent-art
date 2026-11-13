@@ -156,7 +156,9 @@ export function sizeWarning(def, sizeM) {
   if (!isSmooth(def)) return null;
   const c = classSpec(def), big = Math.max(...sizeM);
   if (!(big > 0)) return null;
-  if (big > c.size_m[1]) return `${+big.toFixed(3)} m across is implausible for class ${c.name} (expected up to ${c.size_m[1]} m): smooth parts are in METRES; if these are px numbers, divide them by 32 (or pick a larger class)`;
+  // X2: the class that fits the size is named with the call that sets it
+  const fits = CLASS_NAMES.filter((n) => CLASSES[n].size_m && big >= CLASSES[n].size_m[0] && big <= CLASSES[n].size_m[1]);
+  if (big > c.size_m[1]) return `${+big.toFixed(3)} m across is implausible for class ${c.name} (expected up to ${c.size_m[1]} m): smooth parts are in METRES; if these are px numbers, divide them by 32${fits.length ? `; if the size is right, set the class: update {name:"${def.name}", class:"${fits[0]}"}${fits.length > 1 ? ` (or ${fits.slice(1, 3).join(', ')})` : ''}` : ' (or pick a larger class)'}`;
   if (big < c.size_m[0]) return `${+big.toFixed(4)} m across is implausibly small for class ${c.name} (expected at least ${c.size_m[0]} m): smooth parts are in metres (1 = 1 m, 0.01 = 1 cm)`;
   return null;
 }
@@ -944,7 +946,7 @@ export const ACTION_ARGS = {
   model_skeleton: { self: ['skeleton'] }, // converted in skinops.js model_skeleton
   // W3 blueprints are metres by their own units:"m" (blueprint, from_image.width_m, linework lift / t / sink / rims): the ops write metre parts on a smooth model
   model_form: { self: ['form', 'merge', 'remove', 'edit', 'to_form', 'overlay'], not: ['undo', 'class'] }, // FM1: the form is metres by definition (like a blueprint), never scaled; overlay = a camera name + pixels
-  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
+  model_blueprint: { self: ['blueprint', 'from_image'], not: ['force', 'sheet', 'size', 'views', 'class', 'review', 'expand', 'expand_summary', 'patch', 'patched', 'sheet_views_stored'] }, // DS1: patch = blueprint edits (metres by the blueprint's own units), sheet = {view, size px, show, path} // T2: expand = proposals (blueprint metres by its own units); // V3d: review = flag
   model_build_layers: { not: ['view', 'views', 'materials', 'sockets'] },
   model_linework: { self: ['lift', 't', 'sink', 'rims'], not: ['view', 'materials', 'sink_all', 'atlas', 'contrast'] }, // W3d: atlas = a flag; RL1: contrast = 0..1 (seam tone)
   model_skin: { stored: ['skin'] },

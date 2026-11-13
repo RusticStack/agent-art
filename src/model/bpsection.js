@@ -192,7 +192,22 @@ export function sectionRings(p, edge = 0) {
       rings = [endRing(first), { u: f2.u, loop: cham(f2.loop) }, ...rings.slice(1, -1), { u: l2.u, loop: cham(l2.loop) }, endRing(last)];
     }
   }
-  return { rings, soft, trim: needsTrim(P, p.holes ?? []) || st.some((s) => !s.fit) };
+  const trim = needsTrim(P, p.holes ?? []) || st.some((s) => !s.fit);
+  // X2: a fitted ring at a pointed tip of the outline is a flat line; lofted to it, then trimmed, the tip left an open
+  // sliver. On a trimmed loft the ring keeps a small height (the trim cuts the outline back exactly).
+  if (trim) {
+    const hOf = (L) => { const ys = L.map((q) => q[1]); return Math.max(...ys) - Math.min(...ys); }, hMax = Math.max(...rings.map((r) => hOf(r.loop)));
+    const hMin = Math.max(1e-4, 0.03 * hMax);
+    rings = rings.map((r) => {
+      const h = hOf(r.loop);
+      if (h >= hMin) return r;
+      const m = r.loop.reduce((s, q) => s + q[1], 0) / r.loop.length, ref = rings.reduce((a, c) => (hOf(c.loop) >= hMin && (!a || Math.abs(c.u - r.u) < Math.abs(a.u - r.u)) ? c : a), null);
+      if (!ref) return r;
+      const rm = ref.loop.reduce((s, q) => s + q[1], 0) / ref.loop.length, k = hMin / hOf(ref.loop);
+      return { u: r.u, loop: r.loop.map((q, i) => [q[0], m + (ref.loop[i][1] - rm) * k]) };
+    });
+  }
+  return { rings, soft, trim };
 }
 /** Rings -> the bp_loft encoding [[u, x0, y0, x1, y1, ..], ..]. */
 export const ringRows = (rings) => rings.map((r) => [r.u, ...r.loop.flat()]);
@@ -213,6 +228,9 @@ export function lateralDepth(p, view, where) {
       if (!Array.isArray(p.x) || p.x.length !== 2 || !p.x.every(fin) || !(p.x[1] > p.x[0])) throw new Error(`${where}: x must be [x0, x1] (metres, lateral; x0 < x1; + = right)`);
       depth = p.x.slice();
     } else {
+      // X2: a rod or stack is as wide as its largest radius: x_at alone places it
+      const rr = p.x_w === undefined ? (p.rod && fin(p.rod.r) ? Math.max(p.rod.r, ...(Array.isArray(p.rod.collars) ? p.rod.collars.map((c) => (c && fin(c.r) ? c.r : 0)) : [])) : p.stack && Array.isArray(p.stack.items) ? Math.max(0, ...p.stack.items.map((it) => (it && fin(it.r) ? it.r : 0))) : 0) : 0;
+      if (rr > 0) p = { ...p, x_w: 2 * rr };
       if (!fin(p.x_at ?? 0) || !fin(p.x_w) || !(p.x_w > 0)) throw new Error(`${where}: x_at (the lateral centre, metres) needs x_w (the lateral width, > 0)`);
       depth = [(p.x_at ?? 0) - p.x_w / 2, (p.x_at ?? 0) + p.x_w / 2];
     }
@@ -461,7 +479,21 @@ function outerFace(p, q, views) {
  * Layering of a view: an 8 x 3 grid of regions over the parts; in each, the visible outer face sampled at 4 x 4
  * points (the front-most part there); distinct planes (0.5 mm apart) per region. A flat build has one almost everywhere.
  */
-export function layering(P, views) {
+export function layering(P0, views) {
+  // X2: a ground / mat under the object (ground:true, or a thin part covering most of the drawing) is left out, and
+  // with several groups each is measured on its own (the reply takes the mean; groups lists each)
+  const B0 = P0.map((p) => bbox(p.pts)), all = B0.length ? (Math.max(...B0.map((b) => b[2])) - Math.min(...B0.map((b) => b[0]))) * (Math.max(...B0.map((b) => b[3])) - Math.min(...B0.map((b) => b[1]))) : 0;
+  const isGround = (p) => p.ground === true || (P0.length > 1 && p.depth[1] - p.depth[0] <= 0.012 && Math.abs(area2(p.pts)) > 0.5 * all);
+  const ground = P0.filter(isGround).map((p) => p.id), P = ground.length ? P0.filter((p) => !isGround(p)) : P0;
+  const groups = [...new Set(P.map((p) => p.group ?? null))];
+  if (groups.length > 1) {
+    const per = Object.fromEntries(groups.map((g) => [g ?? '(no group)', layering1(P.filter((p) => (p.group ?? null) === g), views)]));
+    const L = Object.values(per), reg = L.reduce((s, x) => s + x.regions, 0);
+    return { regions: reg, planes_avg: Math.round((L.reduce((s, x) => s + x.planes_avg * x.regions, 0) / (reg || 1)) * 10) / 10, flat_regions: L.reduce((s, x) => s + x.flat_regions, 0), groups: Object.fromEntries(Object.entries(per).map(([k, x]) => [k, x.planes_avg])), ...(ground.length ? { ground } : {}) };
+  }
+  return { ...layering1(P, views), ...(ground.length ? { ground } : {}) };
+}
+function layering1(P, views) {
   if (!P.length) return { regions: 0, planes_avg: 0, flat_regions: 0 };
   const B = P.map((p) => bbox(p.pts)), lo = [Math.min(...B.map((b) => b[0])), Math.min(...B.map((b) => b[1]))], hi = [Math.max(...B.map((b) => b[2])), Math.max(...B.map((b) => b[3]))];
   const counts = [], du = (hi[0] - lo[0]) / 8, dv = (hi[1] - lo[1]) / 3;

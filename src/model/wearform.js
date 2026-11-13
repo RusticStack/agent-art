@@ -226,6 +226,13 @@ function gradientFace(dst, g, f, cav, width, reach) {
   inner3.forEach((p, i) => { if (!keep.length || !same(inner3[keep[keep.length - 1]], p)) keep.push(i); });
   while (keep.length > 1 && same(inner3[keep[0]], inner3[keep[keep.length - 1]])) keep.pop();
   if (keep.length >= 3) for (const t of triangulate(keep.map((i) => [dot(inner3[i], u), dot(inner3[i], v)]))) dst.idx.push(base + N + keep[t[0]], base + N + keep[t[1]], base + N + keep[t[2]]);
+  // X2: a face whose boundary touches itself (a keyhole round an opening) or whose inset turns over covers a different
+  // area once rebuilt (a hole filled in): keep the flat cavity face instead
+  const triA = (A, B, C) => len(crs(sub(B, A), sub(C, A))) / 2, at = (arr, i) => [arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]];
+  let a0 = 0, a1 = 0;
+  for (let t = f.i; t < f.i + f.ic; t += 3) a0 += triA(P(g.idx[t]), P(g.idx[t + 1]), P(g.idx[t + 2]));
+  for (let t = i0; t < dst.idx.length; t += 3) a1 += triA(at(dst.pos, dst.idx[t]), at(dst.pos, dst.idx[t + 1]), at(dst.pos, dst.idx[t + 2]));
+  if (Math.abs(a1 - a0) > 0.005 * a0 + 1e-12) { dst.pos.length = base * 3; dst.nrm.length = base * 3; dst.uv.length = base * 2; dst.idx.length = i0; return false; }
   dst.faces.push({ ...f, n: f.n.slice(), v: base, vc: dst.pos.length / 3 - base, i: i0, ic: dst.idx.length - i0, mode: 0 }); // mode 0: the ramp UVs are kept (no world tiling)
   return true;
 }

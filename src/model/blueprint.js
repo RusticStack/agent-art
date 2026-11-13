@@ -138,7 +138,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (pocket !== null && (typeof pocket !== 'object' || !fin(pocket.inset) || pocket.inset <= 0 || ((!fin(pocket.depth) || pocket.depth <= 0) && p.through_to === undefined))) throw new Error(`${where}: pocket must be {inset, depth, material?} (a recess inside the outline, metres; through_to:"<id>" on the path sets the depth down to that part)`);
   const deco = op === 'decal' ? { text: p.text === undefined ? null : String(p.text), text_color: p.text_color ?? '#1a1c20', fill: p.fill !== false, pattern: p.pattern ?? null, color2: p.color2 ?? null, align: p.align ?? 'center', text_rot: fin(p.text_rot) ? p.text_rot : 0, host: p.host ?? null } : null;
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
-  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
+  return { id: p.id, op, pts, holes, depth, bevel, round, shade, crease: p.crease, material: p.material ?? (op === 'line' ? 'core' : op === 'decal' ? 'label' : 'shell'), group: p.group ?? null, ...(p.ground === true ? { ground: true } : {}), layer: fin(p.layer) ? p.layer : 0, mirror: !!p.mirror, revolve, gap, steps, pocket, deco, i, ...hsFields(p, where, { sections, wrap, rs, edge, holes, auto: p.bevel === undefined && !!edge }), ...(op === 'groove' ? { open: p.open === true, ...(fin(p.w) ? { w: p.w } : {}), ...(fin(p.sink) ? { sink: p.sink } : {}), ...(p.profile === 'u' ? { profile: 'u' } : {}) } : {}), ...shapeFields(p, where) };
 }
 /** Normalise a blueprint: -> {views:{v:[paths in build order]}, sockets, groups, materials}. */
 export function normBlueprint(bp0) {
@@ -449,8 +449,8 @@ function stagedCutters(p, view, id, mats) {
   const faces = [p.depth[1]];
   if (Math.abs(p.depth[0] + p.depth[1]) < 1e-6 || p.mirror) faces.push(p.depth[0]);
   const out = [], S = stageLoops(base, p.staged);
-  for (const f of faces) {
-    const s = f >= 0 ? 1 : -1;
+  for (const [fi, f] of faces.entries()) {
+    const s = fi === 0 && !p.mirror ? 1 : f >= 0 ? 1 : -1; // X2: the depth[1] face looks toward +depth whatever its sign
     S.forEach(({ loop, depth }, k) => {
       const through = depth >= t - 1e-9, dd = through ? t + 0.004 : depth;
       out.push({ type: 'plate', plane: M.plane, grow: 'center', t: dd + 0.002, points: loop.map(M.pt), at: M.at(f - s * (dd / 2 - 0.001)), boolean: 'subtract', target: id, tag: `${p.id}_stage${k}`, ...cutTone(p, mats) });
@@ -648,10 +648,12 @@ export function lineParts(N, view, o = {}) {
   if (contrast !== null && !(contrast >= 0 && contrast <= 1)) throw new Error(`linework contrast must be 0..1 (0.15 = faint seams on light paint), got ${JSON.stringify(o.contrast)}`);
   const seamOf = (host) => { const f = materialFields(host.material, mats), k = 1 - 0.6 * contrast, c = f.color.match(/^#([0-9a-f]{6})$/i) ? f.color : '#9aa0a8'; return { ...f, color: `#${[1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('')}` }; };
   const emit = (id, loop, material, host, useSink, holes) => {
-    const faces = [host.depth[1]];
-    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror) faces.push(host.depth[0]);
-    for (const f of faces) {
-      const s = f >= 0 ? 1 : -1;
+    // X2: the depth[1] face looks toward +depth whatever its sign; a host wholly below 0 (a mat, a plate on the far
+    // side) also takes the line on its depth[0] face, so it shows from either side
+    const faces = [host.depth[1]], low = host.depth[1] < 0 && !host.mirror;
+    if (Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror || low) faces.push(host.depth[0]);
+    for (const [fi, f] of faces.entries()) {
+      const s = fi === 0 && !host.mirror ? 1 : f >= 0 ? 1 : -1;
       if (useSink) {
         parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: sink * 2, points: loop.map(M.pt), at: M.at(f), boolean: 'subtract', target: host.gid, tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}) });
         if (contrast !== null) parts.push({ type: 'plate', plane: M.plane, grow: 'center', t: th, points: loop.map(M.pt), at: M.at(f - s * (sink - th / 2)), tag: id, ...(holes ? { holes: holes.map((h) => h.map(M.pt)) } : {}), ...seamOf(host), ...(host.group ? { parent: host.group } : {}) });
@@ -685,8 +687,12 @@ export function lineParts(N, view, o = {}) {
     let faces;
     if (!(host.revolve || host.profile || host.taper)) {
       const top = host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);
-      faces = [{ f: top }];
+      // X2: the top face looks toward +depth whatever its sign (it used to take the sign of its depth, so a decal on a
+      // host wholly below 0, a mat under the object, was built inside it); such a host also takes the decal on its
+      // depth[0] face, so it shows from either side
+      faces = [{ f: top, ...(host.mirror ? {} : { s: 1 }) }];
       if (both) faces.push({ f: -top + (host.mirror ? 0 : host.depth[0] + host.depth[1]) });
+      else if (top < 0) faces.push({ f: host.depth[0], s: -1 });
     } else { // W3d: a round or shaped host: the decal is a grid projected onto its face along the view axis
       faces = [];
       for (const sg of both ? [1, -1] : [Math.sign(host.depth[0] + host.depth[1]) || 1]) {

@@ -56,12 +56,30 @@ function solveCameras(engine, form, P) {
         if (!Array.isArray(p.image) || p.image.length !== 2) throw new Error(`form camera "${name}" fit.pairs[${i}].image must be [u, v] pixels`);
         return { image: p.image.map(Number), world: w.map(Number) };
       });
-      fit = fitPairs(pairs, size[0], size[1], c0.pos && c0.look ? c0 : null, { fov: c0.fit.fov, fix_offset: c0.fit.fix_offset });
+      fit = fitPairs(pairs, size[0], size[1], c0.pos && c0.look ? c0 : null, { fov: c0.fit.fov, fix_offset: c0.fit.fix_offset, cropped: c0.fit.cropped, ground: c0.fit.ground, strict: c0.fit.strict !== false });
       spec = { ...spec, ...fit.camera, image: c0.image };
     }
     out[name] = { cam: camOf(spec), spec, fit };
   }
   return out;
+}
+/**
+ * X2: the camera object {pos, look, up, fov, offset, size, image?} of a stored form camera (fitted when it has pairs):
+ * the one value preview views, sheet views, look match and compare accept as {fit:"<camera id>"}.
+ */
+export function solvedCamera(engine, def, id) {
+  const form = def?.blueprint?.form, c0 = form?.cameras?.[id];
+  if (!c0) throw new Error(`fit:"${id}": no camera "${id}" on model "${def?.name}" (form cameras: ${Object.keys(form?.cameras ?? {}).join(', ') || 'none: form {name, merge:{cameras:{ref:{image, fit:{pairs}}}}} adds one'})`);
+  const P = new Map(Object.entries({ ...(form.points || {}), ...(form.solved || {}) }));
+  const c = solveCameras(engine, { cameras: { [id]: c0 } }, P)[id];
+  const s = c.spec;
+  return { pos: c.cam.pos.map(r4), look: (s.look ?? c.cam.pos.map((v, k) => v - c.cam.zc[k])).map(r4), up: s.up ?? c.cam.yc.map(r4), fov: c.cam.fov, offset: s.offset ?? [0, 0], size: s.size, ...(s.image ? { image: s.image } : {}) };
+}
+/** X2: {fit:"<camera id>"} anywhere a camera object is taken -> that camera object (other values unchanged). */
+export function resolveFit(engine, name, v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.fit !== 'string') return v;
+  const { fit, ...rest } = v;
+  return { ...solvedCamera(engine, modelDefs(engine).get(name), fit), ...rest };
 }
 function solvePicks(engine, form, cams) {
   const picks = form.picks || [];
@@ -72,7 +90,7 @@ function solvePicks(engine, form, cams) {
   let surfCache = null;
   const surface = (mid) => {
     if (!surfCache) {
-      const b = buildForm({ ...form, picks: undefined }, { extraPoints: solved });
+      const b = buildForm({ ...form, picks: undefined }, { allowEmpty: true, extraPoints: solved });
       surfCache = new Map(b.masses.map((m) => [m.id, m.polys.flatMap((p) => { const Q = p.ids.map((id) => b.P.get(id)); const T = []; for (let i = 1; i + 1 < Q.length; i++) T.push([Q[0], Q[i], Q[i + 1]]); return T; })]));
     }
     const T = surfCache.get(mid);
@@ -248,6 +266,10 @@ export function overlayImage(img, c, T, built, o = {}) {
     }
     const prec = both / Math.max(1, both + mOnly), rec = both / Math.max(1, both + rOnly);
     diff = { edge_precision: +prec.toFixed(3), edge_recall: +rec.toFixed(3), model_only_px: mOnly, photo_only_px: rOnly };
+    // X2: placement, separate from missing detail: how far the model's outline sits from the nearest photo edge
+    const DT = distTo(RE, W, H), ds = [];
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const q = y * W + x; if (mask[q] && (!mask[q - 1] || !mask[q + 1] || !mask[q - W] || !mask[q + W])) ds.push(DT[q]); }
+    if (ds.length) { ds.sort((p, q) => p - q); diff.outline_on_photo_edges = +(ds.filter((d) => d <= 3).length / ds.length).toFixed(3); const md = ds[Math.floor(ds.length / 2)]; diff.outline_offset_px = md > 1e6 ? null : Math.round(md / sc); }
   }
   if (o.wire !== false) for (const m of built.masses) for (const p of m.polys) p.ids.forEach((a, i) => { const A = visible(built.P.get(a)), B = visible(built.P.get(p.ids[(i + 1) % p.ids.length])); if (A && B) line(out, A, B, [150, 160, 175], 0, 0.6); });
   for (const m of built.masses) for (const r of m.ridges) for (let i = 0; i + 1 < r.ids.length; i++) { const A = pr(built.P.get(r.ids[i])), B = pr(built.P.get(r.ids[i + 1])); if (A && B) line(out, A, B, r.crease === 'soft' ? [120, 200, 255] : [255, 140, 40], r.crease === 'soft' ? 4 : 0); }
@@ -258,10 +280,29 @@ export function overlayImage(img, c, T, built, o = {}) {
   }
   return { img: out, diff, scale: sc };
 }
+/** Chamfer distance (px) from every pixel to the nearest set pixel of M (two passes, 3-4 weights). */
+function distTo(M, W, H) {
+  const D = new Float32Array(W * H);
+  for (let q = 0; q < W * H; q++) D[q] = M[q] ? 0 : 1e9;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const q = y * W + x; let d = D[q]; if (x > 0) d = Math.min(d, D[q - 1] + 3); if (y > 0) { d = Math.min(d, D[q - W] + 3); if (x > 0) d = Math.min(d, D[q - W - 1] + 4); if (x < W - 1) d = Math.min(d, D[q - W + 1] + 4); } D[q] = d; }
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const q = y * W + x; let d = D[q]; if (x < W - 1) d = Math.min(d, D[q + 1] + 3); if (y < H - 1) { d = Math.min(d, D[q + W] + 3); if (x < W - 1) d = Math.min(d, D[q + W + 1] + 4); if (x > 0) d = Math.min(d, D[q + W - 1] + 4); } D[q] = d; }
+  for (let q = 0; q < W * H; q++) D[q] /= 3;
+  return D;
+}
 function roiMask(box, W, H) {
   const M = new Uint8Array(W * H), [x0, y0, x1, y1] = box;
   for (let y = Math.floor(y0 * H); y < Math.ceil(y1 * H); y++) for (let x = Math.floor(x0 * W); x < Math.ceil(x1 * W); x++) if (x >= 0 && y >= 0 && x < W && y < H) M[y * W + x] = 1;
   return M;
+}
+
+/** X2: every visible part of a model built, as world triangles in metres -> {T, parts} (null when it cannot build). */
+export function wholeModelTris(engine, build, name) {
+  const def = modelDefs(engine).get(name);
+  if (!def || !(def.parts || []).length) return null;
+  try {
+    const bb = build(engine, def);
+    return { T: meshTris3(bb.mesh, unitsPerMetre(def), bb.shift || [0, 0, 0]), parts: def.parts.filter((p) => p && !p.hidden).length };
+  } catch { return null; }
 }
 
 // ---------- the action ----------
@@ -320,11 +361,11 @@ export function formOpsFor(api) {
       const newEdits = a.edit === undefined ? [] : Array.isArray(a.edit) ? a.edit : [a.edit];
       for (const [i, e0] of newEdits.entries()) {
         if (!e0 || typeof e0 !== 'object' || !EDIT_OPS.includes(e0.op)) throw new Error(`edit[${i}].op must be one of ${EDIT_OPS.join(', ')}`);
-        const cur = buildForm(form, { extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
+        const cur = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
         form.edits.push(resolvePick(e0, cur, cams, `edit[${i}]`));
       }
       const t0 = performance.now();
-      const built = buildForm(form, { extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
+      const built = buildForm(form, { allowEmpty: true, extraPoints: picks.solved, edits: (F) => form.edits.forEach((e, j) => applyEdit(F, e, `edits[${j}]`)) });
       const ctx = { tex: (r) => ({ key: String(r), width: 64, height: 64 }) };
       const mesh = formMesh(built, {}, ctx);
       const ms = Math.round(performance.now() - t0);
@@ -333,12 +374,13 @@ export function formOpsFor(api) {
       const bp = { ...(def?.blueprint ?? { units: 'm', views: {} }), form };
       if (!bp.views) bp.views = {};
       const hasPart = (def?.parts || []).some((p) => p && p.type === 'form');
-      const parts = [...(def?.parts || []), ...(hasPart ? [] : [{ type: 'form', id: 'form' }])];
-      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
+      // X2: a form of cameras / points only adds no part (and with no model yet it is stored on a new blueprint)
+      const parts = [...(def?.parts || []), ...(hasPart || !built.masses.length ? [] : [{ type: 'form', id: 'form' }])];
+      const r = def ? this.run('model_update', { name: a.name, blueprint: bp, parts }) : !parts.length ? (this.run('model_blueprint', { name: a.name, blueprint: bp, sheet: false }), { triangles: 0 }) : this.run('model_create', { name: a.name, style: 'smooth', class: a.class ?? 'hero_prop', unwrap: false, parts, blueprint: bp });
       const reply = {
         model: a.name, masses: mesh.formReport, points: built.P.size, edits: form.edits.length, build_ms: ms, triangles: r.triangles,
         ...(converted ? { to_form: converted } : {}),
-        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
+        ...(Object.keys(cams).length ? { cameras: Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, { pos: c.cam.pos.map(r4), fov: c.spec.fov, size: c.spec.size, ...(c.fit ? { rms_px: c.fit.rms_px, confidence: c.fit.confidence, residuals_px: c.fit.errors_px, offset: c.fit.offset_mode, look_down_deg: c.fit.look_down_deg, ...(c.fit.from ? { from: c.fit.from } : {}), ...(c.fit.note ? { note: c.fit.note } : {}), camera: c.fit.camera } : {}) }])) } : {}),
         ...(picks.rows.length ? { picks: picks.rows, reprojection_px: reprojection(form.picks, Object.fromEntries(Object.entries(cams).map(([n, c]) => [n, c.cam])), built.P) } : {}),
       };
       // overlay over a camera's image
@@ -348,14 +390,18 @@ export function formOpsFor(api) {
         if (!c) throw new Error(`overlay needs cam: one of form.cameras (${Object.keys(cams).join(', ') || 'none: add cameras:{ref:{image, pos, look, fov} | {image, fit:{pairs}}}'})`);
         if (!c.spec.image) throw new Error(`overlay: camera "${name}" has no image`);
         const img = loadImage(this, c.spec.image);
-        const T = meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
+        // X2: the whole model (blueprint-built parts, hull, rooms, kit and the form) over the reference, scored on all of it
+        const whole = wholeModelTris(this, build, a.name);
+        const T = whole ? whole.T : meshTris3(mesh, unitsPerMetre({ style: 'smooth' }));
         const o = overlayImage(img, c.cam, T, built, ov);
+        reply.overlay_drew = whole ? { parts: whole.parts, triangles: T.length / 9 } : { parts: 'form masses only', triangles: T.length / 9 };
         const png = encodePNG(o.img.width, o.img.height, o.img.data);
         const file = exportPath(this, modelDefs(this).get(a.name), { path: ov.path ?? `${a.name}.form_overlay.png` }, '.png');
         fs.writeFileSync(file, png);
-        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model; grey = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only' });
+        Object.assign(reply, { overlay: file, image: png, ...(o.diff ? { diff: o.diff } : {}), legend: 'photo under the shaded model; grey = face edges, orange = hard ridges, dashed blue = soft ridges, red dots = point ids; diff: white = model edge on a photo edge, yellow = model only, cyan = photo only; outline_on_photo_edges / outline_offset_px = where the shapes sit (missing detail does not lower them)' });
       }
-      const bad = (mesh.formReport || []).filter((m) => m.fix);
+      const hiddenIds = new Set(built.masses.filter((m) => m.hidden).map((m) => m.id)); // X2: a hidden mass (a cutter, a helper) does not steer next
+      const bad = (mesh.formReport || []).filter((m) => m.fix && !hiddenIds.has(m.mass));
       reply.next = bad.length ? `fix ${bad[0].mass}: ${bad[0].fix[0]}` : a.overlay ? 'move the points that sit off the photo edges (edit {op:"move", pt, to} or a pick), then form {name, overlay} again' : `preview {name:"${a.name}"} to look; edit {op, ..} to change it; overlay:{cam} to check it over a reference`;
       return reply;
     },
