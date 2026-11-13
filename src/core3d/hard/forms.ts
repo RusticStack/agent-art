@@ -104,6 +104,10 @@ export class FormError extends Error {
     this.code = code;
     this.place = place;
     this.retry = retry;
+    if (retry && /Fix: /.test(cause))
+      this.message = [cause, place ? `Where: ${place}.` : ""]
+        .filter(Boolean)
+        .join(" ");
   }
 }
 
@@ -480,7 +484,15 @@ function faceIn(
   name: string,
   sp: Space,
 ): { centre: Vec3; normal: Vec3; planar: boolean } {
-  const f = p.faceMeasure(name);
+  // a face a later join split into pieces: its largest piece stands for it
+  const pieces = p
+    .faces({ name: `${name}#*` })
+    .items.filter((x) => x.base === name);
+  const use =
+    p.names().includes(name) || !pieces.length
+      ? name
+      : pieces.reduce((a, b) => (b.area > a.area ? b : a)).name;
+  const f = p.faceMeasure(use);
   return { centre: sp.p(f.centre), normal: sp.p(f.normal), planar: f.planar };
 }
 
@@ -565,7 +577,7 @@ function stationFrames(spec: BodySpec, id: string): Frame[] {
   const total = lens.reduce((s, v) => s + v, 0);
   const across = polyNormal(pts);
   return st.map((s) => {
-    if (s.at < -EPS || s.at > total + EPS)
+    if (s.at < -1e-5 || s.at > total + 1e-5)
       throw new FormError(
         "body.station",
         `body "${id}": station "${s.name ?? s.at}" at ${fmt(s.at)} m is off the spine (length ${fmt(total)} m).`,
@@ -1063,6 +1075,7 @@ function buildStack(
   const owned: Part[] = base ? [base] : [];
   return guarded(owned, () => {
     let acc: Part | null = base;
+    const drawn = new Map<string, Frame & { centre: Vec3; planar: boolean }>();
     const full = (ref: string) => (ref.includes(":") ? ref : `${id}:${ref}`);
     const needAcc = (b: BlockSpec, ref: string): Part => {
       if (!acc)
@@ -1104,7 +1117,7 @@ function buildStack(
             "",
             "give height in metres",
           );
-        const f = frameIn(host, full(b.on), sp);
+        const f = drawn.get(full(b.on)) ?? frameIn(host, full(b.on), sp);
         const [ou, ov] = b.offset ?? [0, 0];
         const y = cross3(f.normal, f.xDir);
         const fr: Frame = {
@@ -1135,7 +1148,7 @@ function buildStack(
         let fr = planeFrame(b.plane ?? "left", b.at ?? 0);
         if (b.seat) {
           const host = needAcc(b, b.seat);
-          const f = faceIn(host, full(b.seat), sp);
+          const f = drawn.get(full(b.seat)) ?? faceIn(host, full(b.seat), sp);
           // lowest point of the outline along the face normal (the outline is in fr)
           const y = cross3(fr.normal, fr.xDir);
           const poly = polygon(ps).pts;
@@ -1170,6 +1183,18 @@ function buildStack(
             ? `${b.name}.end`
             : `${b.name}.${sideRole(role) ?? role}`,
       );
+      // faces as drawn, before later blocks split them: stable frames for blocks standing on them
+      for (const it of part.faces().items)
+        if (it.planar && !drawn.has(it.name)) {
+          const f = faceIn(part, it.name, sp);
+          drawn.set(it.name, {
+            origin: f.centre,
+            centre: f.centre,
+            normal: f.normal,
+            planar: true,
+            xDir: xDirFor(f.normal),
+          });
+        }
       if (!acc) {
         acc = part;
         owned.push(part);
