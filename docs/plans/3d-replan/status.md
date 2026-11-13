@@ -13,7 +13,7 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P0.1 | Archive tag, integration branch, plan folder, `evidence/` ignored | merged | (by hand) | this commit | none |
 | P0.2 | `base` zone and import-boundary test | running | `wp/P0.2-base-zone` | | |
 | P0.3 | TypeScript set-up, check and format commands, publish build | waiting (P0.2) | | | |
-| P0.4 | Tool profiles, size guard per profile, `setup 3d`, `THIRD-PARTY.md` | running | `wp/P0.4-profiles` | | |
+| P0.4 | Tool profiles, size guard per profile, `setup 3d`, `THIRD-PARTY.md` | merged | `wp/P0.4-profiles` | `1591521` | default list hash unchanged; setup installs 8 libraries, 591 MB; publish build must compile the `.ts` import in `src/profiles.js` (P0.3) |
 | P0.5 | Kernel layer proof on the two libraries | running | `wp/P0.5-kernel-proof` | | |
 | P0.6 | Codecs, fonts, rasterizer pieces into `base`; HUD tool | waiting (P0.2) | | | |
 | P0.7 | Reference models trial, run as two agents: a (cut-out and part masks), b (depth, camera, 3D scaffold, drawn views) | running | `wp/P0.7a-masks`, `wp/P0.7b-geometry` | | merged when both parts are in |
