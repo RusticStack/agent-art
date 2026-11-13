@@ -53,7 +53,12 @@ export interface MeshLib {
 }
 
 type Importer = (name: string) => Promise<any>;
-const defaultImporter: Importer = (name) => import(name);
+// Each library is named literally so the zone import rules can read it.
+const defaultImporter: Importer = (name) => {
+  if (name === "manifold-3d") return import("manifold-3d");
+  if (name === "meshoptimizer") return import("meshoptimizer");
+  return Promise.reject(new Error(`mesh backend: unknown library "${name}"`));
+};
 let loaded: Promise<MeshLib> | null = null;
 
 export function loadMesh(
