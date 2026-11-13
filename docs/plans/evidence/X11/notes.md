@@ -61,3 +61,13 @@ Status per item (priority order):
   and a light outline, an arrow badge "TAXI", a stepped red frame with cut corners, "PAD 07" in sans, the cloth ground
   under the box.
 - `item4-glare-uncapped.png`: the reproduction (three peak:false point lights near the pale face: blown out).
+
+## Validation (2026-11-13)
+- Focused run (node --test, concurrency 2): every test/x*, int*, fm* file, ds1-sheet, rl1-look, hs1-depth, preview3-look,
+  style, quality, model3d, tokens and the llms test (30 files): 281 tests, 278 pass, 2 skipped (preview bundle checks
+  before build:ui), 1 fail (style "registry discovery": merge_materials unclassified) -> classified in DEF_FIELDS.not,
+  that test re-run: pass. After the last change: x11-set-font + rl1-look 23 / 23 pass. test/x11-set-font.test.js: 10 tests.
+- Limits golden by name: pass (run after item 3). npm run docs:llms: regenerated. build:ui ok, vitest 992 / 992,
+  check:ui ok (runtime types regenerated), check:build ok: preview bundle 825.9 / 972.8 kB raw (813.0 before).
+- Tool-list cap unchanged (size <= 47131; no tool description or schema changed).
+- Full suite: started, then stopped on the owner's new rule (no full suite); 605 tests had passed, 0 failed.
