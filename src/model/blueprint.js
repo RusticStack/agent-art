@@ -16,6 +16,7 @@ import { shapeFields, resolveShapes, shapePart, faceDepthAt } from './bpshape.js
 import { normSections, normWrap, normFrame, normStaged, normEdge, lateralDepth, rodStack, rodOutline, sectionRings, ringRows, wrapRings, stageLoops, cableLine, alongLine } from './bpsection.js';
 import { insetLoopSafe2 } from './layers.js';
 import { stepLoops, marksToShapes } from './marks.js';
+import { normPathWrap, pathWrapDecals } from './decalwrap.js';
 import { vfontWidth, VFONTS } from './vfont.js';
 import { MATERIAL_LIBRARY, libMaterial, libV2, libEmissive, satinFields } from './matlib.js';
 import { segmentObject, traceReport } from './bptrace.js';
@@ -161,6 +162,7 @@ export function normPath(p, view, i, free = null, defs = {}) {
   if (deco && deco.style !== undefined && !['smooth', 'stepped'].includes(deco.style)) throw new Error(`${where}: style must be "smooth" or "stepped" (pixel-stepped edges of cell metres)`);
   if (deco && deco.style === 'stepped' && !(fin(deco.cell) && deco.cell > 0)) throw new Error(`${where}: style "stepped" needs cell (the step size, metres, e.g. 0.004)`);
   if (deco && deco.marks !== undefined && !Array.isArray(deco.marks)) throw new Error(`${where}: marks must be a list (art_help {topic:"3d", section:"cloth"})`);
+  if (deco && p.follow !== undefined && p.follow !== false && p.follow !== null) Object.assign(deco, normPathWrap(p, where)); // Z1 (L11): laid on the built faces (src/model/decalwrap.js)
   if (deco && deco.pattern !== null && deco.pattern !== 'hazard') throw new Error(`${where}: pattern must be "hazard" (diagonal stripes in material and color2)`);
   if (p.cloth !== undefined && (op !== 'add' || !p.cloth || typeof p.cloth !== 'object' || Array.isArray(p.cloth))) throw new Error(`${where}: cloth:{facet?, fold?, seed?, lines?, curl?, tone?, marks?, mark_style?, mark_cell?} is for add paths (the outline becomes a faceted ground sheet across the depth span)`);
   if (p.join !== undefined && p.join !== null && (typeof p.join !== 'string' || !ID_RE.test(p.join) || op !== 'add')) throw new Error(`${where}: join names the body this add path becomes part of (snake_case, e.g. join:"stock"; bodies:[{id:"stock", chamfer:0.004}] sets its edges)`);
@@ -829,6 +831,17 @@ export function lineParts(N, view, o = {}) {
     let W = Math.max(8, Math.round(w * res)), H = Math.max(8, Math.round(h * res));
     const k = Math.min(1, 1024 / Math.max(W, H)); W = Math.max(8, Math.round(W * k)); H = Math.max(8, Math.round(H * k));
     const both = Math.abs(host.depth[0] + host.depth[1]) < 1e-6 || host.mirror;
+    if (p.deco.wrap) { // Z1 (L11): on the built faces of the host (and across), over chamfers, round the silhouette
+      const sides = both ? [1, -1] : [host.revolve || host.profile || host.taper ? Math.sign(host.depth[0] + host.depth[1]) || 1 : 1], mid = (host.depth[0] + host.depth[1]) / 2;
+      const wf = sides.map((sg) => ({ s: sg, f: (host.revolve || host.profile || host.taper ? (host.mirror && sg < 0 ? ((y) => (y === null ? null : -y))(faceDepthAt(host, c, 1)) : faceDepthAt(host, c, sg)) : null) ?? (sg > 0 ? host.depth[1] : host.depth[0]) ?? mid }));
+      const mk = [...(p.deco.marks ?? [])];
+      if (stepped && p.deco.text) { const n = p.deco.text.length, rot = ((p.deco.text_rot % 360) + 360) % 360, vert = rot === 90 || rot === 270, along = vert ? h : w, across = vert ? w : h; mk.push({ text: p.deco.text, at: c, h: Math.min(across * 0.8, VFONTS.includes(p.deco.font) ? (along * 0.92) / Math.max(0.3, vfontWidth(p.deco.text, {})) : ((along * 0.92) / Math.max(1, n * 6 - 1)) * 7), rot, font: VFONTS.includes(p.deco.font) ? p.deco.font : p.deco.font === 'stencil' ? 'stencil' : 'block', color: p.deco.text_color }); }
+      parts.push(...pathWrapDecals(p, host, view, { box: [u0, v0, u1, v1], px: [W, H], shapes, faces: wf, glow: !!fill.material?.emissive, parent: host.group,
+        marks: mk.length ? marksToShapes(mk, [u0, v0, u1, v1], { style: p.deco.style, cell: p.deco.cell, flip: false }, `path "${p.id}" marks`).shapes : [],
+        text: p.deco.text && !stepped ? [{ s: p.deco.text, box: [0.04, 0.08, 0.96, 0.92], color: p.deco.text_color, align: p.deco.align, rot: p.deco.text_rot, ...(p.deco.font ? { font: p.deco.font } : {}) }] : [] }));
+      count++;
+      continue;
+    }
     let faces;
     if (!(host.revolve || host.profile || host.taper)) {
       const top = host.depth[1] + (host.steps ? host.steps.reduce((s, q) => s + (q.rise ?? (host.depth[1] - host.depth[0]) * 0.12), 0) : 0);

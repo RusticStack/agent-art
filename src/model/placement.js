@@ -107,7 +107,7 @@ function applyBooleans(def, placed, parts, mesh, hooks = null) {
   // K1 (L12): wear {edges / cavity / streaks} on a part that was cut runs again on the cut result, so the faces the cut
   // made (pocket floors and walls) are worn by their form too
   for (const t of cutTargets) { const w = def.parts[t]?.wear; if (placed[t] && w && typeof w === 'object' && (w.edges || w.cavity || w.streaks)) placed[t] = formWear(placed[t], w); }
-  for (const m of placed) if (m) mesh.add(m);
+  placed.forEach((m, j) => { if (!m) return; if (hooks && hooks.hostTag) for (const { f } of m.faces) f.hp = j; mesh.add(m); }); // Z1: hostTag = faces remember the part they ended up in (wrap_decal hosts)
 }
 
 export { rotPivot, mirrorMatrices, arrayMatrices, applyBooleans };
