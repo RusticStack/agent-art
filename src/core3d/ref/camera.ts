@@ -56,7 +56,12 @@ type Level = {
   cy: number;
   axis: number;
   win: Uint8Array | null;
+  /** Bounding box of the mask, px at this level. */
+  box: Box;
 };
+
+/** Inclusive pixel box. */
+export type Box = { x0: number; y0: number; x1: number; y1: number };
 
 const D2R = Math.PI / 180;
 
@@ -140,6 +145,12 @@ export function silhouette(
   w: number,
   h: number,
   out?: Uint8Array,
+  box?: Box,
+  /**
+   * Only triangles turned one way on the picture. For a closed mesh with consistent winding this is
+   * the same silhouette (every line of sight through it crosses both ways), at half the cost.
+   */
+  oneWay = false,
 ): Uint8Array {
   const B = basisOf(c, centre, W, H);
   const pos = mesh.positions;
@@ -147,6 +158,10 @@ export function silhouette(
   const X = new Float64Array(nv);
   const Y = new Float64Array(nv);
   const Z = new Float64Array(nv);
+  let bx0 = Infinity;
+  let by0 = Infinity;
+  let bx1 = -Infinity;
+  let by1 = -Infinity;
   for (let i = 0; i < nv; i++) {
     const vx = pos[3 * i] - B.P[0];
     const vy = pos[3 * i + 1] - B.P[1];
@@ -157,6 +172,18 @@ export function silhouette(
     const y = vx * B.u[0] + vy * B.u[1] + vz * B.u[2];
     X[i] = (B.cx + (B.F * x) / z) * scale - 0.5;
     Y[i] = (B.cy - (B.F * y) / z) * scale - 0.5;
+    if (box && z > 1e-6) {
+      if (X[i] < bx0) bx0 = X[i];
+      if (X[i] > bx1) bx1 = X[i];
+      if (Y[i] < by0) by0 = Y[i];
+      if (Y[i] > by1) by1 = Y[i];
+    }
+  }
+  if (box) {
+    box.x0 = Math.max(0, Math.floor(bx0));
+    box.y0 = Math.max(0, Math.floor(by0));
+    box.x1 = Math.min(w - 1, Math.ceil(bx1));
+    box.y1 = Math.min(h - 1, Math.ceil(by1));
   }
   const m = out ?? new Uint8Array(w * h);
   m.fill(0);
@@ -166,6 +193,11 @@ export function silhouette(
     const b = idx[t + 1];
     const d = idx[t + 2];
     if (Z[a] <= 1e-6 || Z[b] <= 1e-6 || Z[d] <= 1e-6) continue;
+    if (
+      oneWay &&
+      (X[b] - X[a]) * (Y[d] - Y[a]) - (X[d] - X[a]) * (Y[b] - Y[a]) <= 0
+    )
+      continue;
     fillTri(m, w, h, X[a], Y[a], X[b], Y[b], X[d], Y[d]);
   }
   return m;
@@ -191,30 +223,122 @@ function fillTri(
   const maxY = Math.min(h - 1, Math.floor(Math.max(y0, y1, y2)));
   if (minX > maxX || minY > maxY) return;
   for (let y = minY; y <= maxY; y++) {
-    // the span of this row inside the triangle, from the three edges
-    let lo = minX;
-    let hi = maxX;
-    const edges: [number, number, number, number][] = [
-      [x0, y0, x1, y1],
-      [x1, y1, x2, y2],
-      [x2, y2, x0, y0],
-    ];
-    let empty = false;
-    for (const [ax, ay, bx, by] of edges) {
-      // inside: s * ((bx-ax)*(y-ay) - (by-ay)*(x-ax)) >= 0, linear in x
-      const k = -s * (by - ay);
-      const c = s * (bx - ax) * (y - ay) + s * (by - ay) * ax;
-      if (k === 0) {
-        if (c < 0) {
-          empty = true;
-          break;
-        }
-      } else if (k > 0) lo = Math.max(lo, Math.ceil(-c / k));
-      else hi = Math.min(hi, Math.floor(-c / k));
-    }
-    if (empty || lo > hi) continue;
-    m.fill(1, y * w + lo, y * w + hi + 1);
+    // the span of this row inside the triangle, from the three edges (no allocation per row)
+    const span = { lo: minX, hi: maxX };
+    if (
+      !edgeSpan(span, s, y, x0, y0, x1, y1) ||
+      !edgeSpan(span, s, y, x1, y1, x2, y2) ||
+      !edgeSpan(span, s, y, x2, y2, x0, y0) ||
+      span.lo > span.hi
+    )
+      continue;
+    if (span.lo === span.hi) m[y * w + span.lo] = 1;
+    else m.fill(1, y * w + span.lo, y * w + span.hi + 1);
   }
+}
+
+/** Narrow the row span to one edge's inside; false when the row is outside it. */
+function edgeSpan(
+  span: { lo: number; hi: number },
+  s: number,
+  y: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): boolean {
+  // inside: s * ((bx-ax)*(y-ay) - (by-ay)*(x-ax)) >= 0, linear in x
+  const k = -s * (by - ay);
+  const c = s * (bx - ax) * (y - ay) + s * (by - ay) * ax;
+  if (k === 0) return c >= 0;
+  if (k > 0) span.lo = Math.max(span.lo, Math.ceil(-c / k));
+  else span.hi = Math.min(span.hi, Math.floor(-c / k));
+  return true;
+}
+
+/** Closed with consistent winding: every directed edge once, and its reverse once. */
+export function closedOneWay(mesh: FitMesh): boolean {
+  const idx = mesh.indices;
+  const n = mesh.positions.length / 3;
+  const edges = new Map<number, number>();
+  for (let t = 0; t < idx.length; t += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = idx[t + k];
+      const b = idx[t + ((k + 1) % 3)];
+      const key = a * n + b;
+      if (edges.has(key)) return false;
+      edges.set(key, 1);
+    }
+  for (const key of edges.keys()) {
+    const a = Math.floor(key / n);
+    const b = key - a * n;
+    if (!edges.has(b * n + a)) return false;
+  }
+  return idx.length > 0;
+}
+
+/**
+ * A lighter mesh with about the same silhouette: vertices merged per cube of side `cell` metres
+ * (vertex clustering, the mean of each cube's vertices), collapsed and repeated triangles dropped.
+ * The outline moves by under a cell.
+ */
+export function clusterMesh(mesh: FitMesh, cell: number): FitMesh {
+  const p = mesh.positions;
+  const nv = p.length / 3;
+  let lx = Infinity;
+  let ly = Infinity;
+  let lz = Infinity;
+  for (let i = 0; i < nv; i++) {
+    lx = Math.min(lx, p[3 * i]);
+    ly = Math.min(ly, p[3 * i + 1]);
+    lz = Math.min(lz, p[3 * i + 2]);
+  }
+  const M = 1 << 16;
+  let hx = -Infinity;
+  for (let i = 0; i < p.length; i++) hx = Math.max(hx, Math.abs(p[i]));
+  cell = Math.max(cell, (2 * hx + 1e-9) / (M - 2));
+  const ids = new Map<number, number>();
+  const remap = new Int32Array(nv);
+  const sum: number[] = [];
+  const cnt: number[] = [];
+  for (let i = 0; i < nv; i++) {
+    const ix = Math.floor((p[3 * i] - lx) / cell);
+    const iy = Math.floor((p[3 * i + 1] - ly) / cell);
+    const iz = Math.floor((p[3 * i + 2] - lz) / cell);
+    const key = (ix * M + iy) * M + iz;
+    let id = ids.get(key);
+    if (id === undefined) {
+      id = cnt.length;
+      ids.set(key, id);
+      cnt.push(0);
+      sum.push(0, 0, 0);
+    }
+    remap[i] = id;
+    cnt[id]++;
+    sum[3 * id] += p[3 * i];
+    sum[3 * id + 1] += p[3 * i + 1];
+    sum[3 * id + 2] += p[3 * i + 2];
+  }
+  const n = cnt.length;
+  const pos = new Float64Array(3 * n);
+  for (let i = 0; i < n; i++)
+    for (let k = 0; k < 3; k++) pos[3 * i + k] = sum[3 * i + k] / cnt[i];
+  const idx = mesh.indices;
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = remap[idx[t]];
+    const b = remap[idx[t + 1]];
+    const c = remap[idx[t + 2]];
+    if (a === b || b === c || a === c) continue;
+    const lo = Math.min(a, b, c);
+    const hi = Math.max(a, b, c);
+    const key = (lo * n + (a + b + c - lo - hi)) * n + hi;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(a, b, c);
+  }
+  return { positions: pos, indices: Uint32Array.from(out) };
 }
 
 // ---------------------------------------------------------------- picture side
@@ -319,6 +443,28 @@ function moments(
   return { area: n, cx, cy, axis: 0.5 * Math.atan2(2 * xy, xx - yy) };
 }
 
+function boxOf(m: Uint8Array, w: number, h: number): Box {
+  let x0 = w;
+  let x1 = -1;
+  let y0 = h;
+  let y1 = -1;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (m[y * w + x]) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+  return { x0, y0, x1, y1 };
+}
+
+/** The mask's larger bounding-box side at this level, px. */
+function extentPx(L: Level): number {
+  const b = L.box;
+  return b.x1 < 0 ? 0 : Math.max(b.x1 - b.x0, b.y1 - b.y0) + 1;
+}
+
 function level(t: Target, scale: number): Level {
   const w = Math.max(8, Math.round(t.width * scale));
   const h = Math.max(8, Math.round(t.height * scale));
@@ -363,6 +509,7 @@ function level(t: Target, scale: number): Level {
     cy: mo.cy,
     axis: mo.axis,
     win,
+    box: boxOf(mask, w, h),
   };
 }
 
@@ -380,7 +527,8 @@ type Score = {
  * back, one distance transform more); else the model's border only, with the overlap standing in
  * for the other way (fast, used while searching).
  */
-function score(L: Level, r: Uint8Array, both = true): Score {
+function score(L: Level, r: Uint8Array, both = true, box?: Box): Score {
+  if (!both && box) return quickScore(L, r, box);
   let inter = 0;
   let uni = 0;
   for (let i = 0; i < r.length; i++) {
@@ -416,17 +564,73 @@ function score(L: Level, r: Uint8Array, both = true): Score {
   return { iou, mean, cost: mean + 0.25 * Math.sqrt(L.w * L.h) * (1 - iou) };
 }
 
+/**
+ * The one-sided score of `score(L, r, false)`, counted only inside the box round the render and the
+ * mask (outside both nothing is set, so the numbers are the same) and without a border picture.
+ */
+function quickScore(L: Level, r: Uint8Array, box: Box): Score {
+  const { w, h } = L;
+  const x0 = Math.max(0, Math.min(box.x0, L.box.x0) - 1);
+  const y0 = Math.max(0, Math.min(box.y0, L.box.y0) - 1);
+  const x1 = Math.min(w - 1, Math.max(box.x1, L.box.x1) + 1);
+  const y1 = Math.min(h - 1, Math.max(box.y1, L.box.y1) + 1);
+  let inter = 0;
+  let uni = 0;
+  let s1 = 0;
+  let n1 = 0;
+  const m = L.mask;
+  const dist = L.dist;
+  for (let y = y0; y <= y1; y++) {
+    const row = y * w;
+    const edgeY = y === 0 || y === h - 1;
+    for (let x = x0; x <= x1; x++) {
+      const i = row + x;
+      const a = r[i];
+      const b = m[i];
+      if (a) {
+        uni++;
+        if (b) inter++;
+        if (
+          edgeY ||
+          x === 0 ||
+          x === w - 1 ||
+          !r[i - 1] ||
+          !r[i + 1] ||
+          !r[i - w] ||
+          !r[i + w]
+        ) {
+          s1 += dist[i];
+          n1++;
+        }
+      } else if (b) uni++;
+    }
+  }
+  const iou = uni ? inter / uni : 0;
+  if (!inter) return { iou, mean: 1e6, cost: 1e6 };
+  const m1 = s1 / (n1 || 1);
+  return { iou, mean: m1, cost: m1 + 0.25 * Math.sqrt(w * h) * (1 - iou) };
+}
+
 // ---------------------------------------------------------------- search
 
 export type FitOptions = {
   /** Field of view bounds, degrees (vertical). Default [8, 100]. */
   fov?: [number, number];
-  /** A rough start: a look view name ("front_left_low") or {az, el}. Not required. */
+  /**
+   * A rough direction ({az, el}, from a view name or "az:el"). The search keeps to directions within
+   * `within` degrees of it. Not required.
+   */
   from?: { az: number; el: number } | null;
+  /** Largest angle from `from`, degrees (default 60). */
+  within?: number;
+  /** Which side of the model's horizontal plane the camera is on: el >= 0 or el <= 0. */
+  side?: "above" | "below" | null;
   /** Coarse direction step, degrees (default 15). */
   step?: number;
   /** Largest picture side at the last refinement (default 1024). */
   finest?: number;
+  /** false: the full mesh at every stage (slower; the default uses a lighter mesh until the last). */
+  proxy?: boolean;
 };
 
 export type Gap = {
@@ -448,9 +652,65 @@ export type CamFit = {
     meanPx: number;
     apartDeg: number;
   } | null;
+  /**
+   * Set when nothing was stated and the two mirror answers fit about as well: the one from above was
+   * put first, and `second` is the one from below.
+   */
+  mirrorFromBelow?: boolean;
   ms: number;
   evals: number;
+  /** Time per stage, ms. */
+  stages: Record<string, number>;
 };
+
+/** Unit view direction (from the target to the camera) of az and el in degrees. */
+function dirOf(az: number, el: number): V3 {
+  return [
+    Math.sin(az * D2R) * Math.cos(el * D2R),
+    Math.sin(el * D2R),
+    Math.cos(az * D2R) * Math.cos(el * D2R),
+  ];
+}
+
+/**
+ * The nearest direction allowed by the stated side and cone: el moved to the side, a direction
+ * outside the cone turned towards `from` onto its rim.
+ */
+export function allowedDir(
+  az: number,
+  el: number,
+  opt: Pick<FitOptions, "from" | "within" | "side">,
+): { az: number; el: number } {
+  if (opt.from) {
+    const lim = (opt.within ?? 60) * D2R;
+    const p = dirOf(opt.from.az, opt.from.el);
+    const q = dirOf(az, el);
+    const c = Math.max(
+      -1,
+      Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]),
+    );
+    const ang = Math.acos(c);
+    if (ang > lim) {
+      // q's part across p, then the direction at angle lim from p in that plane
+      let t: V3 = [q[0] - c * p[0], q[1] - c * p[1], q[2] - c * p[2]];
+      const tl = Math.hypot(t[0], t[1], t[2]);
+      t =
+        tl > 1e-9
+          ? [t[0] / tl, t[1] / tl, t[2] / tl]
+          : norm(cross(p, [0, 1, 0]));
+      const r: V3 = [
+        p[0] * Math.cos(lim) + t[0] * Math.sin(lim),
+        p[1] * Math.cos(lim) + t[1] * Math.sin(lim),
+        p[2] * Math.cos(lim) + t[2] * Math.sin(lim),
+      ];
+      el = Math.asin(Math.max(-1, Math.min(1, r[1]))) / D2R;
+      az = Math.atan2(r[0], r[2]) / D2R;
+    }
+  }
+  if (opt.side === "above") el = Math.max(0, el);
+  if (opt.side === "below") el = Math.min(0, el);
+  return { az, el };
+}
 
 export function meshCentre(mesh: FitMesh): { centre: V3; size: number } {
   const p = mesh.positions;
@@ -491,6 +751,13 @@ export function fitCameraToMask(
   opt: FitOptions = {},
 ): CamFit {
   const t0 = performance.now();
+  const stages: Record<string, number> = {};
+  let tl = t0;
+  const lap = (name: string) => {
+    const t = performance.now();
+    stages[name] = Math.round(t - tl);
+    tl = t;
+  };
   const { centre, size } = meshCentre(mesh);
   const W = target.width;
   const H = target.height;
@@ -502,6 +769,24 @@ export function fitCameraToMask(
   if (!coarse.area)
     throw new Error("the mask is empty at the search size; give a larger mask");
   const buf = new Map<Level, Uint8Array>();
+  // a lighter stand-in mesh per search size (vertex clusters of about `k` px there); the full mesh
+  // only in the last refinement and the measures
+  const proxies = new Map<Level, FitMesh>();
+  const tris = (m: FitMesh) => m.indices.length / 3;
+  const fullClosed = closedOneWay(mesh);
+  const proxyFor = (L: Level, k: number): FitMesh => {
+    const e = extentPx(L);
+    const m = e > 0 ? clusterMesh(mesh, (k * size) / e) : mesh;
+    // a closed full mesh renders one way at half its triangles
+    const fullCost = tris(mesh) * (fullClosed ? 0.5 : 1);
+    const use = tris(m) < 0.8 * fullCost ? m : mesh;
+    proxies.set(L, use);
+    return use;
+  };
+  let useFull = false;
+  const oneWay = new Map<FitMesh, boolean>();
+  /** The last render's box. */
+  const rbox: Box = { x0: 0, y0: 0, x1: -1, y1: -1 };
   const render = (L: Level, c: CamParams) => {
     let b = buf.get(L);
     if (!b) {
@@ -509,18 +794,31 @@ export function fitCameraToMask(
       buf.set(L, b);
     }
     evals++;
-    silhouette(mesh, centre, c, W, H, L.scale, L.w, L.h, b);
-    if (L.win) for (let i = 0; i < b.length; i++) b[i] &= L.win[i];
+    const m = useFull || opt.proxy === false ? mesh : (proxies.get(L) ?? mesh);
+    let ow = oneWay.get(m);
+    if (ow === undefined) {
+      ow = opt.proxy !== false && (m === mesh ? fullClosed : closedOneWay(m));
+      oneWay.set(m, ow);
+    }
+    silhouette(m, centre, c, W, H, L.scale, L.w, L.h, b, rbox, ow);
+    if (L.win)
+      for (let y = rbox.y0; y <= rbox.y1; y++)
+        for (let i = y * L.w + rbox.x0; i <= y * L.w + rbox.x1; i++)
+          b[i] &= L.win[i];
     return b;
   };
-  const clampP = (c: CamParams): CamParams => ({
-    ...c,
-    el: Math.max(-89.5, Math.min(89.5, c.el)),
-    az: wrapDeg(c.az),
-    roll: wrapDeg(c.roll),
-    fov: Math.max(fmin, Math.min(fmax, c.fov)),
-    distance: Math.max(size * 0.51, c.distance),
-  });
+  const stated = !!(opt.from || opt.side);
+  const clampP = (c: CamParams): CamParams => {
+    const d = stated ? allowedDir(c.az, c.el, opt) : c;
+    return {
+      ...c,
+      el: Math.max(-89.5, Math.min(89.5, d.el)),
+      az: wrapDeg(d.az),
+      roll: wrapDeg(c.roll),
+      fov: Math.max(fmin, Math.min(fmax, c.fov)),
+      distance: Math.max(size * 0.51, c.distance),
+    };
+  };
   // distance, shift and roll from the mask's area, centre and long axis
   const align = (L: Level, c0: CamParams): CamParams => {
     let c = clampP(c0);
@@ -545,6 +843,7 @@ export function fitCameraToMask(
     }
     return c;
   };
+  proxyFor(coarse, 1);
   const startDistance = (fov: number) =>
     // the model's size fills about the mask's share of the picture height
     (size / 2 / Math.tan((fov * D2R) / 2)) *
@@ -554,16 +853,27 @@ export function fitCameraToMask(
     0.6;
   // coarse: every direction, a few fields of view
   const fovs = [0.25, 0.5, 0.75].map((k) => fmin + k * (fmax - fmin));
-  const dirs: { az: number; el: number }[] = [];
-  for (let el = -90 + step; el < 90; el += step)
+  // a narrow cone gets a finer grid, so it still holds a few dozen starts
+  const gstep = opt.from ? Math.min(step, (opt.within ?? 60) / 3) : step;
+  const all: { az: number; el: number }[] = [];
+  for (let el = -90 + gstep; el < 90; el += gstep)
     for (
       let az = -180;
       az < 180;
-      az += step / Math.max(0.25, Math.cos(el * D2R))
+      az += gstep / Math.max(0.25, Math.cos(el * D2R))
     )
-      dirs.push({ az, el });
-  dirs.push({ az: 0, el: 89 }, { az: 0, el: -89 });
-  if (opt.from) dirs.push(opt.from);
+      all.push({ az, el });
+  all.push({ az: 0, el: 89 }, { az: 0, el: -89 });
+  if (opt.from) all.push(opt.from);
+  // only the stated directions (a start on the rim is moved onto it, so keep those that do not move)
+  const dirs = all.filter((d) => {
+    if (!stated) return true;
+    const a = allowedDir(d.az, d.el, opt);
+    return (
+      Math.abs(a.el - d.el) < 1e-6 && Math.abs(wrapDeg(a.az - d.az)) < 1e-6
+    );
+  });
+  if (!dirs.length) dirs.push(allowedDir(0, 0, opt));
   type Cand = { c: CamParams; s: Score };
   const cands: Cand[] = [];
   for (const d of dirs)
@@ -580,6 +890,7 @@ export function fitCameraToMask(
       cands.push({ c, s: score(coarse, render(coarse, c)) });
     }
   cands.sort((a, b) => a.s.cost - b.s.cost);
+  lap("coarse");
   // keep the best few with distinct directions
   const picked: Cand[] = [];
   for (const k of cands) {
@@ -596,6 +907,8 @@ export function fitCameraToMask(
     (s, i, a) => s <= finest && (i === 0 || s > a[i - 1]),
   );
   const levels = sizes.map((s) => level(target, s / longest));
+  levels.forEach((L, i) => proxyFor(L, i === levels.length - 1 ? 0.5 : 1));
+  lap("proxies");
   const refine = (c0: CamParams, L: Level, stepScale: number): Cand => {
     const pxs = 1 / L.scale;
     const steps = [3, 3, 2, 0.03, 4, 6 * pxs, 6 * pxs].map(
@@ -625,7 +938,7 @@ export function fitCameraToMask(
         sy: v[6],
       });
     };
-    const f = (v: number[]) => score(L, render(L, toCam(v)), false).cost;
+    const f = (v: number[]) => score(L, render(L, toCam(v)), false, rbox).cost;
     const best = nelderMead(f, toVec(c0), steps, 160 + 40 * levels.indexOf(L));
     const c = toCam(best);
     return { c, s: score(L, render(L, c)) };
@@ -642,12 +955,16 @@ export function fitCameraToMask(
     finals = distinct(finals, [6, 3][i] ?? 2)
       .map((k) => refine(k.c, L, i === 0 ? 1 : 0.5 / i))
       .sort((a, b) => a.s.cost - b.s.cost);
+    lap(`refine${L.w}`);
   });
   const top = levels[levels.length - 1];
   const best = finals[0];
   // one more pass on the best at the finest size, then the measures at full size
+  useFull = true;
+  const bestFull: Cand = { c: best.c, s: score(top, render(top, best.c)) };
   const b2 = refine(best.c, top, 0.25);
-  const winner = b2.s.cost < best.s.cost ? b2.c : best.c;
+  const winner = b2.s.cost < bestFull.s.cost ? b2.c : best.c;
+  lap("last");
   const full = level(target, 1);
   const cut = (r: Uint8Array) => {
     if (full.win) for (let i = 0; i < r.length; i++) r[i] &= full.win[i];
@@ -657,9 +974,10 @@ export function fitCameraToMask(
   const meas = measure(full, r);
   const secondC = finals.slice(1).find((k) => apart(k.c, winner) > 10) ?? null;
   let second: CamFit["second"] = null;
+  let m2: ReturnType<typeof measure> | null = null;
   if (secondC) {
     const r2 = cut(silhouette(mesh, centre, secondC.c, W, H, 1, W, H));
-    const m2 = measure(full, r2);
+    m2 = measure(full, r2);
     second = {
       params: secondC.c,
       iou: m2.iou,
@@ -667,7 +985,8 @@ export function fitCameraToMask(
       apartDeg: apart(secondC.c, winner),
     };
   }
-  return {
+  lap("final");
+  const out: CamFit = {
     params: winner,
     iou: meas.iou,
     meanPx: meas.mean,
@@ -676,7 +995,36 @@ export function fitCameraToMask(
     second,
     ms: Math.round(performance.now() - t0),
     evals,
+    stages,
   };
+  // nothing stated and a mirror pair that fits about as well: the view from above comes first
+  if (
+    !stated &&
+    second &&
+    m2 &&
+    winner.el < 0 &&
+    second.params.el > 0 &&
+    aboutAsWell(meas.mean, second.meanPx)
+  ) {
+    out.params = second.params;
+    out.iou = m2.iou;
+    out.meanPx = m2.mean;
+    out.worstPx = m2.worst;
+    out.gaps = m2.gaps;
+    out.second = {
+      ...second,
+      params: winner,
+      iou: meas.iou,
+      meanPx: meas.mean,
+    };
+    out.mirrorFromBelow = true;
+  }
+  return out;
+}
+
+/** Two border distances (px) that count as fitting about as well. */
+export function aboutAsWell(best: number, other: number): boolean {
+  return other <= Math.max(2, 2 * best);
 }
 
 /** Overlap and border distances at full size, with the places of the largest gaps. */

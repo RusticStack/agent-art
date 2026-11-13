@@ -64,6 +64,7 @@ const USAGE = `agent-art — pixel art editor for AI agents, with a live web UI
   agent-art help [topic [section] | op] [--full]   guides (workflow, textures, characters, animation, rig, 3d, ...;
         long ones print a core + section index) or a draw command's usage
   agent-art setup 3d [--check]          install the 3D profile's libraries into <home>/setup3d (--check: list present / missing, installs nothing)
+  agent-art setup 3d picture            also fetch the picture models (cut-out and part masks, about 1.9 GB, size and sha256 checked)
   agent-art skills [--out DIR]         write the agent skills as <DIR>/<name>/SKILL.md (default ./agent-art-skills)
 
 Tip (Windows / any shell): avoid quoting problems by piping JSON on stdin:
@@ -239,12 +240,12 @@ async function main() {
     }
   } else if (cmd === 'setup') {
     const check = rest.includes('--check') || flag('check');
-    const what = rest.filter((r) => r !== '--check')[0];
-    if (what !== '3d') throw new Error('usage: agent-art setup 3d [--check]');
+    const [what, ...sets] = rest.filter((r) => r !== '--check');
+    if (what !== '3d') throw new Error('usage: agent-art setup 3d [picture] [--check]');
     if (check) console.log(formatCheck(checkSetup(home)));
     else {
       const t0 = performance.now();
-      const r = await runSetup(home);
+      const r = await runSetup(home, undefined, { sets });
       console.log(formatCheck(r));
       console.log(`setup 3d took ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     }
