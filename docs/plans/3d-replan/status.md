@@ -25,14 +25,14 @@ States: `running` (an agent has it), `review` (reported, the orchestrator is ope
 | P0.12 | Tracing trial | merged | `wp/P0.12-tracing` | `63e19e5` | weak-model pass run (see Findings); not within 2 px on textured rims, dark-on-dark edges, perspective holes: requirements for P1.6 in Findings |
 | P0.13 | Weapon slice | merged; route holds | `wp/P0.13-weapon-slice` | `cffd9fc` | requirements for phase 2 in Findings and in the note |
 | P0.14 | Hull slice | closed after five rounds (A to E merged); route chosen, slice not yet at the picture | `wp/P0.14-hull-slice`, `wp/P0.14d-hull-drawn-facets`, `wp/P0.14e-hull-bodies-seeded` | E: `3ac9964` | open work carried into P3.1, P3.2, P1.5, P1.7: see Findings |
-| P0.15 | Head slice | ready to start | | | |
+| P0.15 | Head slice | running | `wp/P0.15-head-slice` | | |
 
 ## Phase 1
 
 | Id | Package | State | Branch | Merge commit | Open items |
 |---|---|---|---|---|---|
 | P1.1 | Asset document | merged | `wp/P1.1-asset-document` | `e584070` | undo history in memory only; role part of `id:role` checked only at rebuild; rename also changes equal words in free-text params; refusals do not yet suggest the nearest id; frozen-mesh section untyped |
-| P1.2 | Kernel, exact side | running | `wp/P1.2-kernel-exact` | | |
+| P1.2 | Kernel, exact side | running (taken over by a second agent in the same worktree after an accidental stop) | `wp/P1.2-kernel-exact` | | |
 | P1.3 | Kernel, mesh side | merged | `wp/P1.3-kernel-mesh` | `b0982f0` | faceting by the library gives slivers and jagged borders (same as P0.14): the `method` field waits for the drawn-facets route; validity check after every operation dominates the time on large meshes (5.4 s at 186 000 triangles); new cut rims not marked hard; fault marking is coarse; self-intersection check misses exactly coplanar overlaps |
 | P1.4 | Relations | waiting (P1.2) | | | |
 
