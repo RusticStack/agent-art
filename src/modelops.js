@@ -325,6 +325,21 @@ function sceneVerdict(rep, cb) {
   if (rep.objects > SCENE_OBJECTS) adv.push(`${rep.objects} objects is many: repeat / scatter placements are GPU-instanced (one draw per model); split the place into zones that stream`);
   return `scene: ${facts}; within the ${cb.class} budget of ${hi} triangles drawn${adv.length ? `; ${adv.join('; ')}` : ''}`;
 }
+/**
+ * X6: the budget of a composition (two or more placed models, e.g. objects on a ground sheet): each placed model's
+ * class budget summed with the model's own class for its own parts. -> {class, budget, level, verdict} | null
+ */
+function compositionBudget(def, engine, tris) {
+  const placed = (def.parts || []).filter((p) => p && p.type === 'model' && !p.hidden && typeof p.model === 'string');
+  if (placed.length < 2) return null;
+  const own = classSpec(def).triangle_budget;
+  let lo = 0, hi = own[1];
+  const names = [];
+  for (const p of placed) { const d = models(engine).get(p.model); if (!d || !isSmooth(d)) continue; const b = classSpec(d).triangle_budget, n = Math.max(1, p.array?.count ?? 1); lo += b[0] * n; hi += b[1] * n; names.push(p.model); }
+  if (!names.length) return null;
+  const level = tris > hi ? 'over' : 'within';
+  return { class: `composition (${names.length} placed models)`, budget: [lo, hi], level, verdict: `composition of ${placed.length} placed models (${[...new Set(names)].slice(0, 6).join(', ')}): ${tris} triangles ${level === 'over' ? `over the sum of their class budgets (${hi})` : `within the sum of their class budgets (${hi})`}` };
+}
 function partsBrief(s, name) {
   if (s.scene) { const { parts: _p, ...rest } = s; return rest; } // scenes: placements are listed by name in scene
   if (!Array.isArray(s.parts) || s.parts.length <= 64) return s;
@@ -383,6 +398,9 @@ function summary(def, built, engine = null, { positions = false } = {}) {
   const scRep = built.scene ? sceneReport(built, stored, { issues: false, ...(engine ? sceneAtlas(engine, stored) : {}) }).summary : null;
   const smooth = isSmooth(def), cb = smooth ? classBudget(def, scRep ? scRep.triangles.drawn : tris - plantTris, { detail: !scRep && !plantTris }) : null;
   if (scRep && cb) cb.verdict = sceneVerdict(scRep, cb);
+  // X6: a model that places several models (objects on a ground sheet) is judged against the sum of their budgets
+  const comp = smooth && cb && !scRep && engine ? compositionBudget(def, engine, tris) : null;
+  if (comp) Object.assign(cb, comp);
   if (smooth) {
     if (cb.level === 'over') warnings.push(scRep ? `${cb.verdict}` : `${tris} triangles: ${cb.verdict} (lower segments, decimate, or a larger class)`);
     const sizeM = size.map((v) => toMetres(def, v));

@@ -24,6 +24,7 @@ import { decodeImage } from './jpeg.js';
 import { resolveFit } from './formops.js';
 import { filterDef } from './model/partfilter.js';
 import { autoFixBlueprint } from './model/bpfix.js';
+import { widthReview } from './model/bpwidth.js';
 
 const BP = 'bp:', LN = 'bp_line:';
 const isBp = (p) => p && typeof p.id === 'string' && (p.id.startsWith(BP) || p.id.startsWith(LN));
@@ -190,7 +191,8 @@ export const BLUEPRINT_OPS = {
     const extra = {};
     if (N.sockets && a.sockets !== false) extra.sockets = N.sockets;
     const r = writeParts(this, a.name, (p) => !isBp(p) || isLine(p), made, extra);
-    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...layeringReply(N, views), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
+    const wr = views.includes('side') ? widthReview(N, def.class) : null;   // X6: built thickness against real widths
+    return { model: a.name, built: counts, parts: made.length, ...materialsApplied(N, views, { ...(N.materials ?? {}), ...(a.materials ?? {}) }), ...brief(r), ...layeringReply(N, views), ...(wr ? { thickness: wr } : {}), next: `preview {name:"${a.name}", renderer:"three"}; linework {name:"${a.name}"} adds seams, vents, labels and glow from the line paths` };
   },
   /** linework {name, view?, rims?, lift?, t?, sink?}: line paths -> thin raised (or sunk) plates on their host face. */
   model_linework(a) {

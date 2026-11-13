@@ -15,8 +15,9 @@ const r5 = (v) => Math.round(v * 1e5) / 1e5;
  * bevel over half the part's depth (clamped to 45 % of it), a revolve with x_at but no x_w (the revolve sets its own
  * width). -> {bp, fixes:[text]} (bp unchanged when nothing was fixed)
  */
-export function autoFixBlueprint(bp) {
-  if (!bp || typeof bp !== 'object' || !bp.views || typeof bp.views !== 'object') return { bp, fixes: [] };
+export function autoFixBlueprint(bp0) {
+  if (!bp0 || typeof bp0 !== 'object' || !bp0.views || typeof bp0.views !== 'object') return { bp: bp0, fixes: [] };
+  const bp = expandShortcuts(bp0);
   const fixes = [], lowered = new Map();
   const low = (id, what) => {
     if (typeof id !== 'string' || ID_RE.test(id)) return id;
@@ -72,6 +73,41 @@ export function autoFixBlueprint(bp) {
     }
   }
   return changed ? { bp: { ...bp, views }, fixes } : { bp, fixes: [] };
+}
+
+/**
+ * Path shortcuts: width:w = x:[-w/2, w/2] (about x_at when given); section:{w, c?, cb?, shape?:"chamfer"} = that
+ * lateral width plus a chamfered cross-section (c = top chamfer, cb = bottom chamfer, metres). A path that already
+ * has x / depth keeps its span and takes the section shape only.
+ */
+export function expandShortcuts(bp) {
+  let changed = false;
+  const views = {};
+  for (const [v, body] of Object.entries(bp.views)) {
+    const L = listOf(body);
+    if (!Array.isArray(L)) { views[v] = body; continue; }
+    const out = L.map((p) => {
+      if (!p || typeof p !== 'object' || (p.width === undefined && p.section === undefined)) return p;
+      const { width, section, ...q } = p;
+      const where = `views.${v} "${p.id}"`;
+      const w = section !== undefined ? section?.w : width;
+      if (section !== undefined && (!section || typeof section !== 'object')) throw new Error(`${where}: section must be {w (lateral width m), c? (top chamfer m), cb? (bottom chamfer), shape?:"chamfer"|"octagon"|"round"|..}`);
+      const hasSpan = q.x !== undefined || q.depth !== undefined || q.x_w !== undefined;
+      if (!hasSpan) {
+        if (!(fin(w) && w > 0)) throw new Error(`${where}: ${section !== undefined ? 'section.w' : 'width'} must be the lateral width in metres (> 0)`);
+        const c = fin(q.x_at) ? q.x_at : 0;
+        delete q.x_at;
+        q.x = [r5(c - w / 2), r5(c + w / 2)];
+      }
+      if (section !== undefined && (section.c !== undefined || section.cb !== undefined || (section.shape && section.shape !== 'rect'))) {
+        q.sections = [{ at: 0, shape: section.shape ?? 'chamfer', ...(fin(section.c) ? { c: section.c } : {}), ...(fin(section.cb) ? { cb: section.cb } : {}) }];
+      }
+      changed = true;
+      return q;
+    });
+    views[v] = Array.isArray(body) ? out : { ...body, paths: out };
+  }
+  return changed ? { ...bp, views } : bp;
 }
 
 /** Every path's own problem, not only the first (each path normalised alone). -> [text] */

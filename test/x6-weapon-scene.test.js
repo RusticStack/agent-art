@@ -243,6 +243,52 @@ test('item 6: id case and an oversized bevel are fixed with a note; a rejected f
   assert.ok(['"a"', '"b"', '"c"'].every((id) => bad.problems.some((p) => p.includes(id))));
 });
 
+test('item 9: a composition of placed models is judged on the sum of their budgets; the review leaves a ground sheet out', () => {
+  const e = new Engine({ home: tmp() });
+  e.run('model_create', { name: 'piece', style: 'smooth', class: 'fp_weapon', unwrap: false, parts: [{ type: 'cylinder', r: 0.02, h: 0.3, segments: 64, array: { count: 30, step: [0.01, 0, 0] } }] });
+  const one = e.run('model_info', { name: 'piece' });
+  const sc = e.run('model_create', { name: 'scene1', style: 'smooth', unwrap: false, parts: [{ type: 'model', model: 'piece' }, { type: 'model', model: 'piece', at: [0.2, 0, 0] }, { type: 'box', w: 1, h: 0.004, d: 0.8, at: [0, -0.01, 0] }] });
+  assert.ok((one.triangles ?? 0) * 2 > 8000, `the pieces together pass a prop budget (${one.triangles})`);
+  assert.ok(!(sc.warnings || []).some((w) => /over the prop budget/.test(w)), JSON.stringify(sc.warnings));
+  assert.match(JSON.stringify(sc), /composition of 2 placed models \(piece\): \d+ triangles within the sum of their class budgets/);
+  // the design review: the ground sheet is not the main mass
+  const r = e.run('model_blueprint', { name: 'rv9', sheet: false, review: true, blueprint: { units: 'm', views: { side: { paths: [
+    { id: 'mat', pts: R(-0.5, -0.35, 0.5, 0.35), x: [-0.023, -0.02], ground: true },
+    { id: 'body', pts: [[0.2, 0.06], [-0.25, 0.06], [-0.25, -0.04], [-0.1, -0.04], [-0.1, -0.16], [-0.04, -0.16], [-0.04, -0.04], [0.2, -0.04]], x: [-0.02, 0.02] },
+  ] } } } });
+  assert.ok(!JSON.stringify(r.review).includes('of mat'), JSON.stringify(r.review.hints));
+});
+
+test('item 7: build_layers states the built thickness against real widths and names thin parts; width / section shortcuts', () => {
+  const e = new Engine({ home: tmp() });
+  const paths = (g) => [
+    { id: 'receiver', pts: R(-0.2, 0, 0.15, 0.06), x: [-0.005, 0.005] },
+    { id: 'grip', pts: R(-0.08, -0.12, -0.03, 0), ...g },
+    { id: 'mag', pts: R(0.0, -0.15, 0.04, 0), x: [-0.004, 0.004] },
+    { id: 'stock', pts: R(-0.4, -0.02, -0.2, 0.05), x: [-0.005, 0.005] },
+  ];
+  e.run('model_blueprint', { name: 'w7', sheet: false, blueprint: { units: 'm', views: { side: { paths: paths({ x: [-0.004, 0.004] }) } } } });
+  const b = e.run('model_build_layers', { name: 'w7' });
+  assert.equal(b.thickness.thickness_m, 0.01);
+  assert.ok(['receiver', 'grip', 'magazine', 'stock'].every((r) => b.thickness.thin.some((t) => t.startsWith(`${r} `))), JSON.stringify(b.thickness));
+  assert.match(b.thickness.hint, /edge-on \(turntable 0 and 180 deg\) it is a thin plate/);
+  if (EV) fs.writeFileSync(path.join(EV, 'item7-before-thin-turntable.png'), Buffer.from(e.run('model_preview', { name: 'w7', views: 'turntable', renderer: 'software', size: 160 }).image));
+  // one field sets the grip's width and chamfer
+  const s = e.run('model_blueprint', { name: 'w7', sheet: false, patch: { remove: ['side:grip'], add: { side: [paths({ section: { w: 0.03, c: 0.005 } })[1]] } } });
+  assert.equal(s.stored, true, JSON.stringify(s.problems));
+  const grip = modelDefsOf(e, 'w7').blueprint.views.side.paths.find((p) => p.id === 'grip');
+  assert.deepEqual(grip.x, [-0.015, 0.015]); assert.deepEqual(grip.sections, [{ at: 0, shape: 'chamfer', c: 0.005 }]);
+  const b2 = e.run('model_build_layers', { name: 'w7' });
+  assert.ok(!b2.thickness.thin.some((t) => t.startsWith('grip ')), JSON.stringify(b2.thickness));
+  if (EV) {
+    e.run('model_blueprint', { name: 'w7', sheet: false, patch: { set: { 'side:receiver': { x: [-0.018, 0.018] }, 'side:mag': { x: [-0.012, 0.012] }, 'side:stock': { x: [-0.02, 0.02] } } } });
+    e.run('model_build_layers', { name: 'w7' });
+    fs.writeFileSync(path.join(EV, 'item7-after-widths-turntable.png'), Buffer.from(e.run('model_preview', { name: 'w7', views: 'turntable', renderer: 'software', size: 160 }).image));
+  }
+});
+import { modelDefs as modelDefsAll } from '../src/modelops.js';
+const modelDefsOf = (e, n) => modelDefsAll(e).get(n);
+
 // ---- through the real three.js preview (skips only when no browser is installed) ----------------------------------
 import { RenderService, PreviewError, setPreviewService, closePreview } from '../src/preview3/service.js';
 const REQUIRE = /^(1|true|yes)$/i.test(process.env.AGENT_ART_PREVIEW_REQUIRE || '');
@@ -280,6 +326,46 @@ test('item 1: preview match reads the key light when the mat is a model part (wa
     await assert.rejects(e.run('model_preview', { ...v, match: path.join(dir, 'r70.png'), ground: 'floor' }), /ground: "floor" is not a part of "mk"/);
   });
 });
+
+/** Dark bevelled bars in front of a mid-grey card (item 8). */
+function barsModel(e, eh = 0.45) {
+  const bar = (id, y, mat, extra = {}) => ({ id, pts: R(-0.2, y, 0.2, y + 0.05), x: [-0.02, 0.02], bevel: 0.006, material: mat, ...extra });
+  e.run('model_blueprint', { name: 'mt', sheet: false, blueprint: { units: 'm', materials: { card: { color: '#808080', metal: 0, rough: 0.9 }, poly: { lib: 'polymer' }, gm: { lib: 'gunmetal' }, da: { lib: 'dark_anodised' } }, views: { side: { paths: [
+    { id: 'card', pts: R(-0.28, -0.06, 0.28, 0.33), x: [-0.03, -0.025], material: 'card' },
+    bar('p1', 0.26, 'poly'), bar('g1', 0.18, 'gm'), bar('d1', 0.1, 'da'), bar('p2', 0.02, 'poly', eh ? { edge_highlight: eh } : {}),
+  ] } } } });
+  return e.run('model_build_layers', { name: 'mt' });
+}
+test('item 8: edge_highlight puts the bevel faces of a part in a brighter tone of its colour (flat faces keep theirs)', () => {
+  const e = new Engine({ home: tmp() });
+  barsModel(e);
+  const def = modelDefsOf(e, 'mt'), p2 = def.parts.find((p) => p.id === 'bp:p2');
+  assert.equal(p2.edge_highlight, 0.45);
+  const { mesh } = buildModel(def, { tex: texResolver(e), getModel: (m) => modelDefsAll(e).get(m) });
+  const keys = [...mesh.groups.values()].map((g) => g.tex?.key ?? g.tex?.name ?? '');
+  assert.equal(highlightOf('#272b30', 0.45), '#5c5e5d');
+  assert.ok(keys.some((k) => String(k).startsWith('color:#5c5e5d|s:0:0.5|')), `a highlight colour group with the part's material: ${keys.join(', ')}`);
+  assert.match(e.run('model_blueprint', { name: 'mt', sheet: false, patch: { set: { 'side:p2': { edge_highlight: 3 } } } }).problems[0], /edge_highlight amount must be 0..1/);
+});
+import { buildModel } from '../src/model3d.js';
+import { highlightOf } from '../src/model/edgehl.js';
+import { texResolver } from '../src/modelops.js';
+
+test('item 8: against a mid-grey card, dark polymer faces stay dark and an edge_highlight bevel catches a bright rim (real render)', { skip: skipB || false, timeout: 300_000 }, async () => {
+  await withService(async () => {
+    const lum = (img, p) => { const i = (Math.round(p[1]) * img.width + Math.round(p[0])) * 4; return 0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]; };
+    const cam = { pos: [0.42, 0.36, 0.2], look: [0.08, 0.13, 0], fov: 32 }, size = [640, 420], C = camOf({ ...cam, size });
+    const shot = async (eh, look) => { const e = new Engine({ home: tmp() }); barsModel(e, eh); return decodePNG(Buffer.from((await e.run('model_preview', { name: 'mt', renderer: 'three', look, set: false, light: [{ name: 'key', kind: 'directional', azimuth: 70, elevation: 55, intensity: 2.5, color: '#fff2e0' }], views: [cam], size })).image)); };
+    for (const look of ['showroom', 'dusk']) {
+      const on = await shot(0.45, look), off = await shot(0, look);
+      const card = lum(on, C.project([-0.025, -0.035, 0.1])), face = lum(on, C.project([0.0201, 0.04, 0.12])), rimOn = lum(on, C.project([0.017, 0.067, 0.12])), rimOff = lum(off, C.project([0.017, 0.067, 0.12]));
+      assert.ok(face < card * 0.35, `${look}: polymer face ${face} vs card ${card}`);
+      assert.ok(rimOn > rimOff * 1.4 && rimOn > face * 3, `${look}: rim ${rimOn} (without edge_highlight ${rimOff}), face ${face}`);
+      if (EV) fs.writeFileSync(path.join(EV, `item8-dark-bars-${look}.png`), encodePNG(on.width, on.height, on.data));
+    }
+  });
+});
+import { encodePNG } from '../src/png.js';
 
 test('item 3 / 9: a three.js turntable hides the mat; a stored presentation with set:false (or "void") draws no set', { skip: skipB || false, timeout: 300_000 }, async () => {
   await withService(async () => {
