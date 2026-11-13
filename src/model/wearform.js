@@ -19,6 +19,8 @@ import { hash3 } from '../util.js';
 import { curTexelScale, UNITS_PER_METRE } from './style.js';
 import { triangulate, area2 } from '../poly2d.js';
 import { collapseOffset } from './offsetloop.js';
+import { grimeAmount, grimeField } from './grimestyle.js';
+import { grimeField2, grimeTileM, faceScatter, scatterUV, collectScore, collectLevel, LEVELS, TILE_CAP } from './grimescatter.js';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const avgColor = (t) => {
@@ -30,7 +32,7 @@ const avgColor = (t) => {
 const VARIANTS = new Map();
 /** Texture variants of a base texture: edge (lighter, metallic), cavity (darker, rougher), streak (grime lines). */
 function variants(base, o) {
-  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.light ? ':L' : ''}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}` : ''}`;
+  const key = `${base.key}|form:${o.edges}:${o.cavity}:${o.streaks}:${o.seed}${o.light ? ':L' : ''}${o.layers ? '' : ':nl'}${o.level !== undefined && o.level !== 1 ? `:L${o.level}` : ''}${o.fs !== undefined && o.fs !== 1 ? `:fs${o.fs}` : ''}${o.grime || o.scuffs || o.dust || o.flank ? `:g${o.grime}:${o.scuffs}:${o.dust}:${o.flank}:${o.scale}:${curTexelScale()}${o.gspec ? JSON.stringify(o.gspec) : ''}` : ''}`;
   if (VARIANTS.has(key)) return VARIANTS.get(key);
   const col = avgColor(base), E = 8;
   const solid = (c, metal, rough, tag) => {
@@ -82,14 +84,21 @@ const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t
  * world-aligned texture of `scale` metres with its own roughness and metalness maps. Deterministic by seed.
  */
 function grimeVariants(base, col, o, key) {
-  const N = Math.max(16, Math.min(512, Math.round(o.scale * UNITS_PER_METRE * curTexelScale())));
+  // X12: a scattered styled grime (o.scatter) is a large tile of T metres (up to TILE_CAP texels; its UVs span T at any
+  // texel density: uvW), marks placed at random and sized in metres; else the X9 tile (at most 512 texels)
+  const T = o.scatter ? grimeTileM(o.gspec, o.scale) : 0, tsU = UNITS_PER_METRE * curTexelScale();
+  // the marks shrink with a small part (o.fs 0.25..1: a 0.6 m part has dots a third the size of a hull's): the field is
+  // made for T metres and laid over T x fs metres
+  const Tw = T * (o.fs ?? 1);
+  const N = o.scatter ? Math.max(16, Math.min(TILE_CAP, Math.round(Tw * tsU))) : Math.max(16, Math.min(512, Math.round((o.gspec?.scale ?? o.scale) * UNITS_PER_METRE * curTexelScale())));
+  const lv = o.scatter ? LEVELS[o.level ?? 1] : 1, uvExt = o.scatter ? { uvW: Tw * tsU, uvH: Tw * tsU } : {};
   const baseRough = Math.round(255 * clamp01(base.pbr?.rough ?? 0.5)), baseMetal = Math.round(255 * clamp01(base.pbr?.metal ?? 0.25));
   // scuffs: short strokes placed by hash (texel space, wrapped)
   const scuff = new Float32Array(N * N);
   if (o.scuffs > 0) {
-    const n = Math.round(6 + 18 * o.scuffs);
+    const n = Math.round((6 + 18 * o.scuffs) * (o.scatter ? (T / 1.2) ** 2 * lv : 1));   // X12: the same scuffs per square metre on the large tile
     for (let k = 0; k < n; k++) {
-      const cx = hash3(k, 1, o.seed * 7) * N, cy = hash3(k, 2, o.seed * 7) * N, a = hash3(k, 3, o.seed * 7) * Math.PI, L = N * (0.04 + 0.12 * hash3(k, 4, o.seed * 7));
+      const cx = hash3(k, 1, o.seed * 7) * N, cy = hash3(k, 2, o.seed * 7) * N, a = hash3(k, 3, o.seed * 7) * Math.PI, L = o.scatter ? (N / T) * (0.03 + 0.17 * hash3(k, 4, o.seed * 7) ** 2) : N * (0.04 + 0.12 * hash3(k, 4, o.seed * 7));
       for (let t = 0; t <= L; t += 0.5) { const x = Math.floor(cx + Math.cos(a) * t + N) % N, y = Math.floor(cy + Math.sin(a) * t + N) % N; scuff[y * N + x] = Math.max(scuff[y * N + x], 0.6 + 0.4 * hash3(x, y, o.seed)); }
     }
   }
@@ -101,17 +110,22 @@ function grimeVariants(base, col, o, key) {
       const R = Math.round(255 * clamp01(r.rough)), M = Math.round(255 * clamp01(r.metal));
       rd.set([R, R, R, 255], i * 4); md.set([M, M, M, 255], i * 4);
     }
-    return { ...base, key: `${key}:${tag}`, name: `${base.name || 'wear'}_${tag}`, imageKey: undefined, width: N, height: N, data, roughData: rd, metalData: md, gen: true, wearBase: base };
+    return { ...base, key: `${key}:${tag}`, name: `${base.name || 'wear'}_${tag}`, imageKey: undefined, width: N, height: N, ...uvExt, data, roughData: rd, metalData: md, gen: true, wearBase: base };
   };
   const r0 = baseRough / 255, m0 = baseMetal / 255;
+  const field = o.scatter && o.grime > 0 ? grimeField2(o.gspec, N, o.seed * 13, T, lv) : o.gspec && o.gspec.style !== 'cloud' && o.grime > 0 ? grimeField(o.gspec, N, o.seed * 13, UNITS_PER_METRE * curTexelScale()) : null;
+  const sfield = o.scatter && o.streaks > 0 ? grimeField2({ style: 'streak', coverage: 0.35, dir: 'down' }, N, o.seed * 17, T, lv) : null;
   // plain faces: smudges (darker, rougher) + scuffs (lighter, more metallic, smoother) + fine grain
   const plain = (x, y, i) => {
-    const s = smooth(0.35, 0.95, fbm(x, y, N, o.seed * 13)) * o.grime, sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs);
-    const k = 1 - 0.2 * s + g;
+    // X9: a styled grime (speckle / patchy / streak) is a sharp darkness field, darker by contrast; cloud = the old smudges
+    const s = field ? field[i] * o.grime : smooth(0.35, 0.95, fbm(x, y, N, o.seed * 13)) * o.grime, sc = scuff[i] * o.scuffs, g = (hash3(x, y, o.seed * 3) - 0.5) * 0.04 * Math.max(o.grime, o.scuffs);
+    const k = 1 - (field && o.gspec.style !== 'cloud' ? Math.min(0.9, 0.55 * o.gspec.contrast * (o.scatter ? Math.min(1.25, 0.75 + 0.25 * lv) : 1)) : 0.2 * (o.gspec ? o.gspec.contrast : 1)) * s + g;
     return { c: col.map((c) => c * k + (228 - c * k) * 0.45 * sc), rough: r0 + 0.25 * s - 0.2 * sc, metal: m0 + 0.5 * sc };
   };
   const out = {};
   if (o.grime > 0 || o.scuffs > 0) out.grime = make('grime', plain);
+  // X9: layering: an upright face with streaks keeps its grime and scuffs under the streaks (it took the streak texture alone)
+  if (o.streaks > 0 && (o.grime > 0 || o.scuffs > 0) && o.layers) out.gstreak = make('grime+streak', sfield ? (x, y, i) => { const p = plain(x, y, i), f = 0.3 * o.streaks * sfield[i]; return { c: p.c.map((c) => c * (1 - f)), rough: p.rough + 0.15 * f, metal: p.metal }; } : (x, y, i) => { const p = plain(x, y, i), sx = Math.floor((x * 64) / N), t = y / N, on = hash3(sx, 0, o.seed * 17) > 0.72, len = 0.3 + 0.7 * hash3(sx, 1, o.seed * 17), str = 0.25 * o.streaks * hash3(sx, 2, o.seed * 17), f = on && t < len ? str * (1 - t / len) : 0; return { c: p.c.map((c) => c * (1 - f)), rough: p.rough + 0.15 * f, metal: p.metal }; });
   if (o.dust > 0) {
     const dust = [184, 178, 166];
     out.dust = make('dust', (x, y, i) => { const p = plain(x, y, i), d = smooth(0.3, 0.9, fbm(x, y, N, o.seed * 29)) * o.dust * 0.35; return { c: p.c.map((c, q) => c + (dust[q] - c) * d), rough: p.rough + 0.3 * d, metal: p.metal * (1 - d) }; });
@@ -174,9 +188,11 @@ export function classifyFaces(mesh, { crease = 20 } = {}) {
     if (r.f.wkind === 'edge' || (r.convex / (r.per || 1) > 0.45 && r.width < 0.4 * nbW)) kind = 'edge';   // INT7: a face its builder marks as an edge band (sculpt crown steps)
     else if (r.concave / (r.per || 1) > 0.2) kind = 'cavity';
     else if (Math.abs(r.n[1]) < 0.5) kind = 'wall';
-    return { g: r.g, f: r.f, kind, cav: r.cav, width: r.width };
+    return { g: r.g, f: r.f, kind, cav: r.cav, width: r.width, convexR: r.convex / (r.per || 1), concaveR: r.concave / (r.per || 1) };
   });
 }
+/** The mean position of a face's vertices. */
+const faceCentre = (g, f) => { const c = [0, 0, 0]; let n = 0; for (let t = f.i; t < f.i + f.ic; t++) { const v = g.idx[t]; c[0] += g.pos[v * 3]; c[1] += g.pos[v * 3 + 1]; c[2] += g.pos[v * 3 + 2]; n++; } return c.map((x) => x / (n || 1)); };
 /** The mean height of a face's vertices. */
 const faceY = (g, f) => { let s = 0, n = 0; for (let t = f.i; t < f.i + f.ic; t++) { s += g.pos[g.idx[t] * 3 + 1]; n++; } return s / (n || 1); };
 /** Distance from p to the segment a-b (3D). */
@@ -244,11 +260,21 @@ function gradientFace(dst, g, f, cav, width, reach) {
  */
 export function formWear(mesh, wear, pre = null) {
   const o = { edges: clamp01(Number(wear.edges ?? 0)), cavity: clamp01(Number(wear.cavity ?? 0)), streaks: clamp01(Number(wear.streaks ?? 0)), seed: Math.round(Number(wear.seed ?? 1)) || 1,
-    grime: clamp01(Number(wear.grime ?? 0)), scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)), light: wear.light === true };
+    grime: clamp01(grimeAmount(wear.grime)), gspec: wear.grime && typeof wear.grime === 'object' ? wear.grime : null, layers: wear.layers !== false, scuffs: clamp01(Number(wear.scuffs ?? 0)), dust: clamp01(Number(wear.dust ?? 0)), flank: clamp01(Number(wear.flank ?? 0)), scale: Math.max(0.05, Math.min(50, Number(wear.scale ?? 1.2) || 1.2)), light: wear.light === true };
+  // X12: a styled grime scatters (large tile, per-face offset and turn, collect) unless grime.scatter:false
+  o.scatter = !!(o.gspec && o.gspec.scatter !== false && o.grime > 0);
+  const collect = o.scatter && o.gspec.collect ? o.gspec.collect : null;
   if (!o.edges && !o.cavity && !o.streaks && !o.grime && !o.scuffs && !o.dust && !o.flank) return mesh;
   // RL1: the lowest third of the part (for flank grime), from its bounds
   let y0 = Infinity, y1 = -Infinity;
-  if (o.flank) for (const g of mesh.groups.values()) for (let i = 1; i < g.pos.length; i += 3) { y0 = Math.min(y0, g.pos[i]); y1 = Math.max(y1, g.pos[i]); }
+  let z0 = Infinity, z1 = -Infinity;
+  if (o.flank || collect) for (const g of mesh.groups.values()) for (let i = 1; i < g.pos.length; i += 3) { y0 = Math.min(y0, g.pos[i]); y1 = Math.max(y1, g.pos[i]); z0 = Math.min(z0, g.pos[i + 1]); z1 = Math.max(z1, g.pos[i + 1]); }
+  const box = { y0, y1, z0, z1 }, ts = curTexelScale();
+  if (o.scatter) {   // X12: the feature scale from the part's (or the whole mass's: wear.size_m) largest side
+    let m = Number(wear.size_m) || 0;
+    if (!m) { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const g of mesh.groups.values()) for (let i = 0; i < g.pos.length; i++) { lo[i % 3] = Math.min(lo[i % 3], g.pos[i]); hi[i % 3] = Math.max(hi[i % 3], g.pos[i]); } m = Math.max(0, ...hi.map((h, k) => h - lo[k])) / UNITS_PER_METRE; }
+    o.fs = Math.round(20 * Math.max(0.25, Math.min(1, m / 2))) / 20;
+  }
   const low = y0 + (y1 - y0) / 3;
   const grad = wear.gradient !== false, reach = Math.max(0.05, Math.min(1, Number(wear.reach ?? 0.8) || 0.8));
   // FM2: pre = face kinds classified on a larger mesh (a form mass whose faces carry several materials)
@@ -260,21 +286,29 @@ export function formWear(mesh, wear, pre = null) {
     const base = g.tex.wearBase ?? g.tex, V = variants(base.wearRoot ?? base, o);
     for (const f of g.faces) {
       const r = kinds.get(f), k = r?.kind;
+      // X12: collect: a face where dirt gathers takes the heavy variant of the same tile, a clean one the light variant
+      let c = null, Vg = V;
+      if (o.scatter) { c = faceCentre(g, f); if (collect) { const l = collectLevel(collectScore(collect, r, c, f.n || [0, 1, 0], box)); if (l !== 1) Vg = variants(base.wearRoot ?? base, { ...o, level: l }); } }
       if (k === 'cavity' && o.cavity && grad && r.cav.length && gradientFace(out.group(V.ramp), g, f, r.cav, r.width, reach)) continue;
-      let tex = k === 'edge' && o.edges ? (base.wornEdge ? base : V.edge) : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? V.streak : base;
+      let tex = k === 'edge' && o.edges ? (base.wornEdge ? base : V.edge) : k === 'cavity' && o.cavity ? V.cavity : (k === 'wall' || k === 'cavity') && V.streak ? (Vg.gstreak ?? V.streak) : base;
       if (tex === base && !(k === 'edge' && o.edges && base.wornEdge) && (V.grime || V.dust || V.flank)) {   // X1: a texture with its own worn edge keeps it   // RL1: plain faces take the grime family
         const n = f.n || [0, 1, 0];
-        if (V.dust && n[1] > 0.65) tex = V.dust;
-        else if (V.flank && Math.abs(n[1]) < 0.5 && faceY(g, f) < low) tex = V.flank;
-        else if (V.grime) tex = V.grime;
+        if (V.dust && n[1] > 0.65) tex = Vg.dust;
+        else if (V.flank && Math.abs(n[1]) < 0.5 && faceY(g, f) < low) tex = Vg.flank;
+        else if (V.grime) tex = Vg.grime;
       }
+      const scat = o.scatter && tex && tex.uvW !== undefined && (tex === Vg.grime || tex === Vg.gstreak || tex === Vg.dust || tex === Vg.flank);
       const dst = out.group(tex), b0 = dst.pos.length / 3, i0 = dst.idx.length, map = new Map();
       for (let t = f.i; t < f.i + f.ic; t++) {
         const vi = g.idx[t];
         if (!map.has(vi)) { map.set(vi, dst.pos.length / 3); dst.pos.push(g.pos[vi * 3], g.pos[vi * 3 + 1], g.pos[vi * 3 + 2]); dst.nrm.push(g.nrm[vi * 3], g.nrm[vi * 3 + 1], g.nrm[vi * 3 + 2]); dst.uv.push(g.uv[vi * 2], g.uv[vi * 2 + 1]); }
         dst.idx.push(map.get(vi));
       }
-      dst.faces.push({ ...f, n: f.n.slice(), v: b0, vc: dst.pos.length / 3 - b0, i: i0, ic: dst.idx.length - i0 });
+      const nf = { ...f, n: f.n.slice(), v: b0, vc: dst.pos.length / 3 - b0, i: i0, ic: dst.idx.length - i0 };      if (scat) {   // X12: world UVs (mode 1: recomputed after placement) at this face's own offset and turn
+        nf.mode = 1; nf.uvo = faceScatter(c, nf.n, o.seed, !(tex === Vg.gstreak || o.gspec.style === 'streak' || o.gspec.style === 'cloud'));
+        scatterUV(dst, nf, ts);
+      }
+      dst.faces.push(nf);
     }
   }
   if (mesh.notes) out.notes = mesh.notes;

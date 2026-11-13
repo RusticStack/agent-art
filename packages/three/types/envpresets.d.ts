@@ -1,4 +1,23 @@
 /**
+ * X9: the light balance of `contrast` (key : fill). contrast 1 (or none) = every intensity as authored. Above 1 the fill
+ * (hemisphere ambient, the IBL, the rim) drops and the sun rises so a lit ground keeps about its brightness: lit faces
+ * stay lit, faces turned away and shadows go darker. The softboxes rise as the IBL drops, so glossy bevels keep their
+ * bright reflections. Below 1 the light flattens. -> multipliers {sun, ambient, ibl, rim, softbox} and the estimated
+ * key : fill ratio on a flat lit ground before and after.
+ * @param {Pick<EnvParams, 'sun' | 'ambient' | 'ibl' | 'rim'> & { contrast?: number }} p
+ */
+export function lightBalance(p: Pick<EnvParams, "sun" | "ambient" | "ibl" | "rim"> & {
+    contrast?: number;
+}): {
+    sun: number;
+    ambient: number;
+    ibl: number;
+    rim: number;
+    softbox: number;
+    ratio: number;
+    ratio_before: number;
+};
+/**
  * The environment of an hour of the day (0-24, wraps): the two neighbouring keyframe presets blended, the sun placed by the hour.
  * @param {number} hour
  * @returns {EnvParams}
@@ -52,13 +71,16 @@ export function envTier(tier?: EnvTier | string): {
  * @property {'neutral' | 'aces' | 'agx' | 'none'} tone Tone mapping.
  * @property {{ strength: number, radius: number, threshold: number }} bloom Glow around bright pixels (needs a PostFX; strength 0 = off).
  * @property {number} emissive Multiplier on every emissive material while the environment is applied (night: signs carry the scene).
- * @property {{ on: boolean, distance: number, softness: number }} shadow The sun's shadow: on, the reach in m around the
- *   camera (or the fitted bounds), PCF softness in texels.
+ * @property {{ on: boolean, distance: number, softness: number, strength?: number }} shadow The sun's shadow: on, the reach in m around the
+ *   camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
+ * @property {number} [contrast] X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
+ *   key raised, 0.5 = flatter.
  * @property {{ color: string, intensity: number, azimuth: number, elevation: number }} rim A light from behind that
  *   outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
  * @property {{ color: string, intensity: number, panels?: number }} softbox Studio light panels seen only in reflections (the IBL): a
  *   large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
  *   default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
+ *   strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
  */
 /** @typedef {'studio' | 'hangar' | 'dusk' | 'showroom' | 'bay'} LookName */
 /** @type {Record<EnvName, Omit<EnvParams, 'name' | 'rim' | 'softbox'>>} */
@@ -190,13 +212,19 @@ export type EnvParams = {
     emissive: number;
     /**
      * The sun's shadow: on, the reach in m around the
-     * camera (or the fitted bounds), PCF softness in texels.
+     * camera (or the fitted bounds), PCF softness in texels, strength 0..1 (X9: how much of the sun it blocks; default 1).
      */
     shadow: {
         on: boolean;
         distance: number;
         softness: number;
+        strength?: number;
     };
+    /**
+     * X9: key : fill balance (lightBalance); 1 or none = as authored, 2 = fill halved and the
+     * key raised, 0.5 = flatter.
+     */
+    contrast?: number | undefined;
     /**
      * A light from behind that
      * outlines the form (no shadow). Intensity 0 = off (every time-of-day preset; the looks turn it on).
@@ -211,6 +239,7 @@ export type EnvParams = {
      * Studio light panels seen only in reflections (the IBL): a
      * large one above toward the sun and two side strips. Intensity 0 = off (time-of-day presets). panels (RL1, 0..24,
      * default 0) adds that many smaller panels around the dome so flat facets facing different ways reflect different values.
+     * strip (X9, optional, linear brightness 0..20) adds long thin bright strips a glossy bevel reflects as a streak.
      */
     softbox: {
         color: string;

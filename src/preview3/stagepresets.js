@@ -43,6 +43,8 @@
  * @property {number} cone Spot cone (deg, full angle).
  * @property {boolean} shadow Casts soft shadows (at most two lights do).
  * @property {number} softness Shadow softness (PCF radius, texels).
+ * @property {number} [strength] X9: how much of this light the shadow blocks, 0..1 (default 1).
+ * @property {boolean} [sun] X9: false = a shadow-casting directional light does not take the look's sun direction.
  * @property {boolean} [bulb] Draw a small glowing bulb at a point / spot light.
  * @property {boolean} [peak] false = no cap on the hot spot of a light very close to a surface.
  */
@@ -61,7 +63,7 @@ const MARK_KINDS = ['line', 'box', 'ring', 'stripe', 'pad', 'hazard', 'text'];
 const WALL_FIELDS = ['sides', 'distance', 'height', 'color', 'fixtures'];
 const WALL_SIDES = ['back', 'left', 'right', 'front'];
 const LIGHT_KINDS = ['directional', 'point', 'spot', 'pool'];
-const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak'];
+const LIGHT_FIELDS = ['name', 'kind', 'azimuth', 'elevation', 'dir', 'at', 'aim', 'color', 'intensity', 'range', 'cone', 'shadow', 'softness', 'bulb', 'peak', 'sun', 'strength'];
 export const MAX_LIGHTS = 8;
 const HEX = /^#[0-9a-f]{6}$/i;
 const isObj = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -196,13 +198,31 @@ export function resolveLights(input) {
       intensity: o.intensity === undefined ? (kind === 'directional' ? 1.5 : kind === 'pool' ? 1.5 : 40) : num(`${w}.intensity`, o.intensity, 0, 10000),
       range: o.range === undefined ? 0 : num(`${w}.range (m)`, o.range, 0, 10000),
       cone: o.cone === undefined ? 40 : num(`${w}.cone (deg)`, o.cone, 1, 179),
-      shadow: o.shadow === undefined ? false : !!o.shadow,
-      softness: o.softness === undefined ? 3 : num(`${w}.softness`, o.softness, 0, 20),
+      ...shadowOf(w, o),
       // X3: bulb = a small glowing bulb at a point / spot light (nothing visible otherwise); peak:false = no cap on the
       // hot spot of a light very close to a surface (the cap keeps it under the bloom threshold: no glow blob)
       ...(o.bulb ? { bulb: true } : {}), ...(o.peak === false ? { peak: false } : {}),
+      // X9: sun:false = a shadow-casting directional light leaves the look's sun where it is (two shadow directions, the old
+      // behaviour); by default the first one takes the sun's direction so there is one dark shadow, not two faint ones
+      ...(o.sun === false ? { sun: false } : {}),
     };
   });
+}
+
+/**
+ * X9: shadow: true | false | {strength 0..1 (how much of this light the shadow blocks; default 1), soft 0..20 (PCF
+ * radius in texels; the old softness)}. -> {shadow, softness, strength?}
+ * @param {string} w @param {Record<string, any>} o
+ */
+function shadowOf(w, o) {
+  const s = o.shadow;
+  if (isObj(s)) {
+    known(`${w}.shadow`, s, ['strength', 'soft']);
+    return { shadow: true, softness: s.soft !== undefined ? num(`${w}.shadow.soft`, s.soft, 0, 20) : o.softness === undefined ? 3 : num(`${w}.softness`, o.softness, 0, 20), ...(s.strength !== undefined ? { strength: num(`${w}.shadow.strength`, s.strength, 0, 1) } : {}) };
+  }
+  if (s !== undefined && typeof s !== 'boolean') throw new Error(`${w}.shadow must be true, false or {strength:0..1, soft:0..20}, got ${JSON.stringify(s)}`);
+  // strength on the light itself: the resolved form (a resolved light list resolves to itself)
+  return { shadow: s === undefined ? false : s, softness: o.softness === undefined ? 3 : num(`${w}.softness`, o.softness, 0, 20), ...(o.strength !== undefined ? { strength: num(`${w}.strength`, o.strength, 0, 1) } : {}) };
 }
 
 /** The set and lights a look brings when the call names none (look:"bay" stands the model on a hangar floor). */

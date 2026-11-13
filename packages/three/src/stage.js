@@ -314,6 +314,7 @@ export function createLightRig(spec, opts = {}) {
       L.castShadow = true;
       L.shadow.mapSize.set(opts.shadowMapSize ?? 2048, opts.shadowMapSize ?? 2048);
       L.shadow.radius = l.softness; L.shadow.bias = -0.0001; L.shadow.normalBias = diag * 2e-4;
+      L.shadow.intensity = l.strength ?? 1;   // X9: shadow:{strength}
     }
     group.add(L);
     return L;
