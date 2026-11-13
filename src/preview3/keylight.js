@@ -5,11 +5,34 @@
 // Pure; runs after withLook (env is then {preset, ...overrides}).
 
 /**
+ * Y4: a spot / point / pool light with key:true is the key: the look's sun goes off (env sun.intensity of the caller's
+ * keeps it), so one near light gives the falloff across the ground and the dark cast shadows. And the first shadow tint
+ * a light gives becomes the render's (env shadow.tint of the caller's wins): one tint per render.
+ */
+function withLocalKey(a, lights) {
+  if (a.env === undefined || a.env === null || Array.isArray(a.env)) return a;
+  let env = typeof a.env === 'string' ? { preset: a.env } : a.env;
+  if (!env || typeof env !== 'object') return a;
+  let out = a;
+  const tinted = lights.find((l) => l && l.shadow && l.tint), sh = env.shadow && typeof env.shadow === 'object' ? env.shadow : {};
+  if (tinted && sh.tint === undefined) { env = { ...env, shadow: { ...sh, tint: tinted.tint } }; out = { ...out, env }; }
+  const key = lights.find((l) => l && l.key && l.kind !== 'directional'), sun = env.sun && typeof env.sun === 'object' ? env.sun : {};
+  if (key && sun.intensity === undefined) {
+    env = { ...env, sun: { ...sun, intensity: 0 } };
+    out = { ...out, env, key_sun: `the look's sun is off: ${key.name} (${key.kind}) is the key and casts the shadow (env:{sun:{intensity}} keeps the sun)` };
+  }
+  return out;
+}
+
+/**
  * @param {Record<string, any>} a preview args after withStage + withLook
  * @returns {Record<string, any>} the args with env.sun aimed along the key, and key_sun (the reply line) when it did
  */
 export function withKeyLight(a = {}) {
   const lights = Array.isArray(a.light) ? a.light : [];
+  const local = withLocalKey(a, lights);
+  if (local.key_sun) return local;
+  a = local;
   const key = lights.find((l) => l && l.kind === 'directional' && l.shadow && l.sun !== false);
   if (!key || a.env === undefined || a.env === null || Array.isArray(a.env)) return a;
   const env = typeof a.env === 'string' ? { preset: a.env } : a.env;

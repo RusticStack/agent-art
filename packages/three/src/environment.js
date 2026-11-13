@@ -18,6 +18,7 @@ import {
 import { onContextRestored } from './state.js';
 import { sunVector } from './sun.js';
 import { applyOverrides, envTier, resolveEnvironment, lightBalance } from './envpresets.js';
+import { patchShadow, shadowUniforms } from './shadowsoft.js';
 
 /** @typedef {import('./envpresets.js').EnvParams} EnvParams */
 /** @typedef {import('./envpresets.js').EnvTier} EnvTier */
@@ -303,6 +304,8 @@ export function createEnvironment(input = 'noon', opts = {}) {
     uAaHazeStart: { value: 0 }, uAaHazeBase: { value: 0 }, uAaHazeFalloff: { value: 0 },
     uAaHazeSunDir: skyUniforms.uSunDir, uAaHazeSunColor: { value: new Color() }, uAaHazeScatter: { value: 0 },
   };
+  /** Y4: the shadow tint every tracked material reads (black = none). */
+  const shadowU = shadowUniforms();
 
   /** @type {Mesh | null} */ let customClouds = null;
   /** @type {Box3 | null} */ let fitBox = null;
@@ -424,6 +427,8 @@ export function createEnvironment(input = 'noon', opts = {}) {
     if (renderer) { renderer.toneMapping = TONE[params.tone] ?? NeutralToneMapping; renderer.toneMappingExposure = params.exposure; }
     if (scene && envRT && scene.environment === envRT.texture) scene.environmentIntensity = params.ibl * bal.ibl;
     for (const [m, v] of boosted) m.emissiveIntensity = v * params.emissive;
+    shadowU.uAaShadowTint.value.set(/** @type {any} */ (p.shadow).tint ?? '#000000');   // Y4: shadow.tint
+    shadowU.uAaIblDiffuse.value = Math.max(0, Number(/** @type {any} */ (p).ibl_diffuse ?? 1));   // Y4: ibl_diffuse
     placeShadow();
   };
   /** The haze terms for node materials (envhaze.js reads them by reference, every frame). */
@@ -443,9 +448,13 @@ export function createEnvironment(input = 'noon', opts = {}) {
     if (sun.shadow.mapSize.x !== size) { sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(size, size); }
     const centre = V.centre.set(0, 0, 0);
     let half, reach = 0;   // reach: extra depth so the shadow camera spans from above the camera down to the ground
+    let softK = 1;
     if (fitBox && !fitBox.isEmpty()) {
       fitBox.getCenter(centre);
-      half = Math.max(1, fitBox.getSize(V.size).length() / 2);
+      // Y4: a small model gets a shadow map its own size (it used to be 2 m across at least: a 0.5 m prop's shadow edge
+      // was a staircase of 2 px texels in a full-size frame). The softness keeps its width in metres down to a quarter.
+      half = Math.max(0.05, fitBox.getSize(V.size).length() / 2);
+      softK = Math.min(4, Math.max(1, 1 / half));
     } else {
       half = followHalf(p.shadow.distance / 2);
       if (lastCamera) {
@@ -472,19 +481,20 @@ export function createEnvironment(input = 'noon', opts = {}) {
     const lx = V.lx.crossVectors(up, dir).normalize(), ly = V.ly.crossVectors(dir, lx);
     const u = Math.round(centre.dot(lx) / texel) * texel, v = Math.round(centre.dot(ly) / texel) * texel, w = centre.dot(dir);
     const snapped = V.snapped.set(0, 0, 0).addScaledVector(lx, u).addScaledVector(ly, v).addScaledVector(dir, w);
-    const back = half * 2 + 20 + reach / Math.max(0.2, dir.y);   // from the light to the centre, covering everything up to the camera's height
+    const pad = Math.min(20, Math.max(1, half * 4));   // Y4: was 20 m for every size (a depth bias of millimetres under a small prop)
+    const back = half * 2 + pad + reach / Math.max(0.2, dir.y);   // from the light to the centre, covering everything up to the camera's height
     sun.target.position.copy(snapped);
     sun.position.copy(snapped).addScaledVector(dir, back);
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
     const cam = sun.shadow.camera;
     cam.left = -half; cam.right = half; cam.top = half; cam.bottom = -half;
-    cam.near = 0.5; cam.far = back + half * 2 + 20;
+    cam.near = Math.min(0.5, pad * 0.1); cam.far = back + half * 2 + pad;
     cam.updateProjectionMatrix();
     // bias sized to the texel: low-poly faces at grazing angles do not acne, contact shadows stay attached
     sun.shadow.normalBias = texel * 1.25;
     sun.shadow.bias = -0.00008;
-    sun.shadow.radius = p.shadow.softness;
+    sun.shadow.radius = p.shadow.softness * softK;
     sun.shadow.intensity = Math.max(0, Math.min(1, p.shadow.strength ?? 1));   // X9: shadow.strength
   }
 
@@ -523,11 +533,12 @@ export function createEnvironment(input = 'noon', opts = {}) {
     /** @param {any} shader @param {any} r */
     m.onBeforeCompile = function (shader, r) {
       prev.call(this, shader, r);
+      patchShadow(shader, shadowU);   // Y4: 16-tap soft shadows and the shadow tint
       Object.assign(shader.uniforms, hazeUniforms);
       shader.vertexShader = shader.vertexShader.replace('#include <fog_pars_vertex>', HAZE_PARS_VERTEX).replace('#include <fog_vertex>', HAZE_VERTEX);
       shader.fragmentShader = shader.fragmentShader.replace('#include <fog_pars_fragment>', HAZE_PARS_FRAGMENT).replace('#include <fog_fragment>', HAZE_FRAGMENT);
     };
-    m.customProgramCacheKey = function () { return `${prevKey.call(this)}|agent-art-haze`; };
+    m.customProgramCacheKey = function () { return `${prevKey.call(this)}|agent-art-haze|shadow16`; };
     m.needsUpdate = true;
     hazed.add(m);
   };
@@ -591,7 +602,10 @@ export function createEnvironment(input = 'noon', opts = {}) {
       r.toneMapping = TONE[params.tone] ?? NeutralToneMapping;
       r.toneMappingExposure = params.exposure;
       const shadowsBefore = r.shadowMap.enabled;
-      r.shadowMap.enabled = saved?.shadows || (params.shadow.on && sun.castShadow);
+      // Y4: another light of the scene that casts (a rig's spot or point key) keeps the shadow maps on when the sun is off
+      let others = false;
+      sc.traverse((x) => { const l = /** @type {any} */ (x); if (l.isLight && l !== sun && l.castShadow && l.visible) others = true; });
+      r.shadowMap.enabled = saved?.shadows || (params.shadow.on && sun.castShadow) || others;
       r.shadowMap.type = PCFShadowMap;
       if (o.shadowCasters) setCasters(asArray(o.shadowCasters));
       track(sc);

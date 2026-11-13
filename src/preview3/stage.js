@@ -120,18 +120,31 @@ export function stageJob(a = {}) {
 }
 
 /** Reply fields: what set and lights were drawn (from the page's info when it came back). */
-export function stageReply(a = {}, info = null, rig = null, shots = null) {
+/**
+ * Y4: what a glare warning calls a mesh: the part / mass ids whose middle lies in the mesh's box nearest its centre
+ * (parts = [{id, c:[x,y,z]}] in the glb's units), its material role, and the mesh name last.
+ */
+function glareName(g, parts) {
+  const near = Array.isArray(g.at) && parts && parts.length ? parts.map((p) => ({ id: p.id, d: Math.hypot(p.c[0] - g.at[0], p.c[1] - g.at[1], p.c[2] - g.at[2]) })).sort((x, y) => x.d - y.d)[0] : null;
+  return near || g.material ? `; ${g.mesh} is ${[near ? `part "${near.id}"` : '', g.material ? `material ${g.material}` : ''].filter(Boolean).join(', ')}` : '';
+}
+export function stageReply(a = {}, info = null, rig = null, shots = null, parts = null) {
   const out = {};
   if (a.set) out.set = info ? `${info.kind}: floor at y ${info.floor_y} m, radius ${info.radius} m, ${info.markings} markings${info.walls ? `, ${info.walls} walls` : ''}${info.fixtures ? `, ${info.fixtures} wall fixtures` : ''}${info.cloth ? `, a cloth ground of ${info.cloth} facets` : ''}${a.set.shadow ? ', takes the shadow' : ', no floor shadow'}${a.set.contact ? `, contact ${a.set.contact}` : ''} (not in the bounds or compare)` : `${a.set.kind} (not drawn)`;
   if (a.light && a.light.length) out.light = a.light.map((l) => `${l.name} ${l.kind} ${l.kind === 'directional' ? `az ${l.azimuth} el ${l.elevation}` : `at [${l.at.join(', ')}] m${l.range ? ` range ${l.range} m` : ''}`} ${l.color} x${l.intensity}${l.shadow ? ` shadow${l.strength !== undefined ? ` ${l.strength}` : ''}` : ''}${l.bulb ? ' bulb' : ''}`).join('; ');
   if (a.key_sun) out.key_sun = a.key_sun;   // X9
+  // Y4: a bloom threshold under 1.5 glows round every pale surface, not only lamps
+  const bl = a.env && typeof a.env === 'object' && !Array.isArray(a.env) && a.env.bloom && typeof a.env.bloom === 'object' ? a.env.bloom : null;
+  if (bl && bl.threshold !== undefined && bl.threshold < 1.5 && bl.strength !== 0) out.bloom_note = `bloom.threshold ${bl.threshold} is under 1.5: every pale surface glows (a halo round a white hull). The looks use 3.5 (only lamps and hot highlights); bloom:{strength:0} = off`;
+  // Y4: which rig lights got a shadow map (bounded: at most 2 of the rig, 2048 px each, a point light 6 x 1024 px)
+  if (rig && rig.shadowed && (rig.shadowed.length || (rig.unshadowed || []).length)) out.light_shadows = `${rig.shadowed.map((s) => `${s.name} (${s.kind}, ${s.kind === 'point' ? '6 x ' : ''}${s.map} px map)`).join(', ') || 'none'}${(rig.unshadowed || []).length ? `; no shadow (at most 2 rig lights cast one, the first two that ask): ${rig.unshadowed.join(', ')}` : ''}`;
   // X3: lights capped so a hot spot does not bloom into a glow blob
   if (rig && rig.ranged && rig.ranged.length) out.light_range = rig.ranged.map((r) => `${r.name}: reaches ${r.range} m (it lights the model and what is next to it; range:m sets it)`).join('; '); // X4
   const dirCap = (a.light || []).filter((l) => l.capped_from !== undefined).map((l) => `${l.name}: intensity ${l.capped_from} -> ${l.intensity} (a directional light over ${DIR_PEAK} clips pale glossy faces to white at grazing angles; peak:false keeps ${l.capped_from})`);
   if (dirCap.length) out.light_capped = dirCap.join('; ');
   // X11: the highlight guard: a mesh with more than GLARE_SHARE of its pixels clipped to white, and the light behind it
   const gl = [];
-  (shots || []).forEach((sh, i) => { for (const g of (sh && sh.glare) || []) gl.push(`view ${i + 1}: ${g.mesh} ${Math.round(g.share * 100)} % of ${g.pixels} px clip to white${g.light ? `; brightest light "${g.light}" (${g.kind}${g.near !== null ? `, ${g.near} m away` : ''})` : ''}`); });
+  (shots || []).forEach((sh, i) => { for (const g of (sh && sh.glare) || []) gl.push(`view ${i + 1}: ${g.mesh} ${Math.round(g.share * 100)} % of ${g.pixels} px clip to white${g.light ? `; brightest light "${g.light}" (${g.kind}${g.near !== null ? `, ${g.near} m away` : ''})` : ''}${glareName(g, parts)}`); });
   if (gl.length) out.glare_warning = `${gl.slice(0, 6).join('; ')}. Lower that light's intensity, move it back, set its range, or leave peak on (peak:false lifts the cap)`;
   if (rig && rig.capped && rig.capped.length) out.light_capped = (out.light_capped ? `${out.light_capped}; ` : '') + rig.capped.map((c) => `${c.name}: intensity ${c.from} -> ${c.to} (a surface ${c.near} m away; at most 3 there, or the hot spot blooms into a glow; peak:false keeps ${c.from})`).join('; ');
   return out;

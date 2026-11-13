@@ -421,7 +421,9 @@ export function makeV2(o) {
     prepare(p) {
       if (p.overlay || minimal) return p;
       const t = p.tex;
-      const needs = o.tangents && (t.normal || (t.v2 && (t.v2.anisotropy || t.v2.detail || t.v2.height)) || (o.profile === 'three' && t.heightOf));
+      // Y4: an anisotropic material always gets vertex tangents. Without them three derives the frame from the UV
+      // derivatives, a flat-colour face has none, and the anisotropic highlight goes non-finite (a black frame).
+      const needs = (o.tangents && (t.normal || (t.v2 && (t.v2.anisotropy || t.v2.detail || t.v2.height)) || (o.profile === 'three' && t.heightOf))) || !!(t.v2 && t.v2.anisotropy);
       if (!needs) return p;
       const r = computeTangents(p, { uv1: 2, ao: 1, dmg: 4, uvd: 2 });
       r.prim.tangent = r.tangent;
