@@ -165,7 +165,7 @@ The order is `work-packages.md`. In short:
 
 | Phase | What | Proof |
 |---|---|---|
-| 0 | Foundations and trials: `base` zone, tool profiles, kernel layer proof, reference-model trial, our own finishing operations, human source data | pictures and measurements the orchestrator opens |
+| 0 | Foundations and trials: `base` zone, TypeScript and build set-up, tool profiles, kernel layer proof, reference-model trial, our own finishing operations, human source data, standalone executable proof | pictures and measurements the orchestrator opens |
 | 1 | The core: asset document, both kernels, relations, look, references, compare, fit solver, first tool shells | references, ledger and fitted block-out of the compact weapon |
 | 2 | Hard-surface and detail | the compact weapon's geometry, then the machine gun's |
 | 3 | Skins and facets | the white fighter's geometry |
@@ -202,7 +202,7 @@ Decided by the orchestrator (overrule any of them):
 | D-15 | Buildings and facilities with interiors are phase 6 as `art_structure`, directly after the hard-surface line. Trees, rocks and effects are phase 9. Decided by the orchestrator after the owner left it open on 2026-11-13. |
 | D-16 | Hair is a 3D faceted mesh asset, never a texture (owner, 2026-11-13). |
 | D-17 | The new 3D code (`src/core3d/`, `src/tools3d/`) is TypeScript; `src/base/` and all released code stay JavaScript; the published package carries JavaScript (W4). |
-| D-18 | Node stays the runtime that ships; the new code also runs on Bun and that is tested; Bun is not required, because the trial showed no gain on our heavy work (W14, `technology.md` section 3.5). |
+| D-18 | One runtime-neutral code base, built at the end: a bundled file for Node (start about twice as fast in the trial) and, once P0.10 proves it, a standalone executable per platform that needs no runtime installed. Bun's formatter and type checker are the tools for the new code. Bun is not required as an installed runtime (W14, `technology.md` section 3.5). |
 | D-19 | The showcase is its own project after this plan and before the hosted service (owner, 2026-11-13; W15, `future/showcase.md`). |
 
 Answered by the owner on 2026-11-13:
@@ -220,6 +220,6 @@ Answered by the owner on 2026-11-13:
 
 | Q10 | The three old agent worktrees with uncommitted changes | "You decide ... if you want to drop them, go ahead." Dropped: their changes were empty (`repo-decisions.md` W11). |
 | Q11 | The showcase from the first plan | "A separate later future thing, not part of this plan but it will happen prior to the remote plan." D-19. |
-| Q12 | The owner's question: move to TypeScript and Bun 1.4.4? | Tried and decided by the orchestrator: TypeScript yes for the new code (D-17); Bun as a second supported runtime, not the required one (D-18). The owner can overrule. |
+| Q12 | The owner's question: move to TypeScript and Bun 1.4.4? | TypeScript yes for the new code (D-17). The owner then said the single executable and the formatting and checking tools were the main point, usable "without having to make it bun only": that is D-18, with package P0.10 to prove the executable for the whole 3D set. |
 
 No question is open (Q3, where environments sit in the order, became Q7).

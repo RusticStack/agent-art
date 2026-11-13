@@ -94,14 +94,17 @@ Once a new tool covers a job, the legacy tool's help points smooth-style work to
 
 Not planned work. The owner wants it only much later. The note is `future/remote-service.md`. The new line keeps three habits so a hosted service stays a small step: storage behind an interface that never assumes a local path; no new call that only works with a local path; long work as a job.
 
-### W14. Runtime: Node is what ships; the code also runs on Bun
+### W14. Runtime, build and tooling: one neutral code base, built at the end, Bun used where it helps
 
-Asked by the owner on 2026-11-13 ("move to TypeScript and Bun 1.4.4, which should end up making it faster and lighter to run"). Tried the same day; the numbers are in `technology.md` section 3.5.
+Asked by the owner on 2026-11-13 ("move to TypeScript and Bun 1.4.4, which should end up making it faster and lighter to run"; then: the single executable "was mainly what I was thinking about and their formatting and linting too, but we can likely even use those without having to make it bun only"). Tried the same day; the numbers are in `technology.md` section 3.5.
 
-- The product keeps running on Node. Users start it with the Node they already have; requiring a second runtime would be the kind of extra install the owner ruled out.
-- The new code uses nothing that only one runtime has. Phase 0 checks that the server starts and a 3D test passes under Bun as well as under Node. Whoever has Bun can run the toolset there and gets the faster start.
-- Bun is not made the required runtime now. The trial showed that our heavy work (the WebAssembly kernels, the native model runtime, the browser) is not faster there, and the CAD kernel ran about a third slower with three times the memory. A switch would also mean moving 198 test files off Node's test runner. That is cost with nothing gained toward the targets.
-- Worth trying later, not planned: Bun's single-file executable as a way to ship the toolset with no runtime to install at all. Unknown until tried: whether the large WebAssembly files, the native model runtime and the browser can be packed.
+- The source stays runtime-neutral: nothing that only Node or only Bun has. It runs unbuilt under both during development.
+- Built at the end. The publish step compiles the TypeScript and bundles the server into one file. Measured on the present program: start on Node drops from 424 ms to 236 ms with identical output.
+- A standalone executable per platform is a second way to install, with no runtime to install at all. Proven today on Windows: the whole present program as one executable (start 101 ms), and the CAD kernel packed inside one. Not yet proven: the mesh kernel inside it, the native picture and model runtime (failed to load from inside; expected to sit beside the executable, brought by `agent-art setup 3d`), the browser, macOS and Linux. Package P0.10 proves these; after it the orchestrator decides with the owner whether the executable becomes the main way to install.
+- The npm route on the user's own Node stays. Requiring Bun as an installed runtime is not planned: inside the executable Bun is simply part of what we ship.
+- Known cost, accepted under the target-first rule: an executable runs on Bun's engine, where the CAD kernel was about a third slower and used more memory than on Node. Each executable is 110 to 145 MB and one is needed per platform.
+- What only an executable needs (embedded file imports) lives in a build-only entry file, so the source stays neutral.
+- Tooling for the new code: `bun fmt` formats and `bun check` type-checks `src/core3d/`, `src/tools3d/` and their tests. Released files are not reformatted (a 100,000-line diff for nothing). Bun has no linter; strict TypeScript and the formatter come first, and P0.3 may add a separate fast linter as a development tool if it catches real mistakes.
 
 ### W15. The showcase is its own later project
 

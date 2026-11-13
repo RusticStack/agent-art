@@ -88,7 +88,23 @@ Each case was run once; this is a compatibility check, not a benchmark. What it 
 - Our heavy work is not JavaScript. It is WebAssembly, native model code and the browser, and there Bun was equal or behind: the CAD kernel ran about a third slower and held three times the memory.
 - Read on Bun's own pages, not tested: Node's `--test` runner mode is not implemented (test files run through `bun test` instead); single-file executables exist, but whether large WebAssembly files and native model files can be packed into one was not stated.
 
-The decisions that follow are `repo-decisions.md` W4 (TypeScript) and W14 (runtime).
+Building at the end, tried the same day after the owner asked whether a final build would make it much better. Start of the command-line program (listing the tools, the archive checkout's 427 modules), ten runs each, median:
+
+| How it is started | Start | Needs |
+|---|---|---|
+| Node, source files as today | 424 ms | Node |
+| Node, one bundled file (`bun build --target=node`, 7.6 MB) | 236 ms | Node |
+| Bun, source files | 246 ms | Bun |
+| Standalone executable with bytecode (`bun build --compile --bytecode`, 142 MB) | 101 ms | nothing |
+
+- The bundled file and the executable give byte-identical output to the source run. The executable also ran from an unrelated folder with no project files near it.
+- The CAD kernel was packed into a standalone executable (135 MB with its 23 MB WebAssembly file embedded) and built, chamfered and meshed a part from an unrelated folder. It needed a three-line change in how the file is located.
+- Did not work out of the box inside an executable: the mesh kernel (its loader looked for its WebAssembly file by path; the same fix is expected to work, not yet done) and the native picture and model runtime (failed to load). The browser was not tried. Only Windows was tried.
+- So a final build is a real gain for start time and for installing (an executable needs no runtime at all). It is not a gain for the heavy work itself, which runs at the speed measured in the first table.
+
+There is no lint command in Bun 1.4.4 (checked: `bun fmt` and `bun check` exist, `bun lint` does not).
+
+The decisions that follow are `repo-decisions.md` W4 (TypeScript) and W14 (runtime, build, tooling).
 
 ## 4. Reading references: the heavy pipeline
 
