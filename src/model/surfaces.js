@@ -64,14 +64,16 @@ function applySurface(mesh, p, ctx) {
   const pbr0 = p.material === undefined ? null : normPBR(p.material, named);
   const bump = p.bump === undefined ? null : normBump(p.bump);
   // model materials keyed by a canvas name apply to that canvas's faces on parts without material
-  const byCanvas = !pbr0 && named && [...mesh.groups.values()].some((g) => !g.overlay && g.tex.canvas && Object.hasOwn(named, g.tex.canvas)) ? named : null;
+  // FM2: a colour texture is matched by the name the build reply lists (art_model material {material:"color__c4782c"})
+  const nameOf = (t) => t.canvas ?? (t.gen ? null : t.name);
+  const byCanvas = !pbr0 && named && [...mesh.groups.values()].some((g) => !g.overlay && nameOf(g.tex) && Object.hasOwn(named, nameOf(g.tex))) ? named : null;
   if (!pbr0 && !bump && !byCanvas) return mesh;
   const cache = ctx.surfCache || (ctx.surfCache = new Map());
   const groups = new Map();
   for (const [k, g] of mesh.groups) {
     if (g.overlay) { groups.set(k, g); continue; }
     const base = g.tex;
-    const pbr = pbr0 || (byCanvas && base.canvas && Object.hasOwn(byCanvas, base.canvas) ? normPBR(byCanvas[base.canvas], named) : null);
+    const pbr = pbr0 || (byCanvas && nameOf(base) && Object.hasOwn(byCanvas, nameOf(base)) ? normPBR(byCanvas[nameOf(base)], named) : null);
     if (!pbr && !bump) { groups.set(k, g); continue; }
     const key = `${base.key}|s:${pbr ? pbrKey(pbr) : ''}|${bump ? bumpKey(bump) : ''}`;
     if (!cache.has(key)) {

@@ -1378,6 +1378,11 @@ for (const [op, fn] of Object.entries(MODEL_OPS)) {
 }
 /** DS1: preview views:["sheet:<id>"] = the camera of that design-sheet view (metres, before the unit conversion). */
 function sheetViews(engine, a) {
+  // FM2: views:"turntable" (or "turntable:6") = 8 (n) angles round the model at 20 deg pitch in one contact sheet
+  if (a && typeof a.views === 'string' && /^turntable(:\d+)?$/.test(a.views)) {
+    const n = Math.max(3, Math.min(12, Number(a.views.split(':')[1] ?? 8)));
+    a = { ...a, views: Array.from({ length: n }, (_, i) => ({ yaw: Math.round((360 * i) / n), pitch: 20, label: `${Math.round((360 * i) / n)} deg` })) };
+  }
   if (!a || !Array.isArray(a.views) || !a.views.some((v) => typeof v === 'string' && v.startsWith('sheet:'))) return a;
   const def = models(engine).get(a.name);
   if (!def?.blueprint) throw new Error(`views "sheet:<id>" need a stored blueprint with a sheet: model "${a.name}" has none`);
