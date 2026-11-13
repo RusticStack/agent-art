@@ -1,0 +1,17 @@
+{
+  "creaseDegrees": 30,
+  "creaseTolerance": 0.04,
+  "minAngle": 12,
+  "runs": [
+    { "name": "coarse-u03", "size": 1.4, "uneven": 0.3, "seed": 7 },
+    { "name": "coarse-u08", "size": 1.4, "uneven": 0.8, "seed": 7 },
+    { "name": "middle-u03", "size": 0.9, "uneven": 0.3, "seed": 7 },
+    { "name": "middle-u08", "size": 0.9, "uneven": 0.8, "seed": 7 },
+    { "name": "fine-u03", "size": 0.6, "uneven": 0.3, "seed": 7 },
+    { "name": "fine-u08", "size": 0.6, "uneven": 0.8, "seed": 7 }
+  ],
+  "sheets": ["coarse-u08", "middle-u08", "fine-u08", "middle-u08-nose"],
+  "middle": "middle-u08",
+  "camera": { "az": 58, "el": 38, "dist": 19, "fov": 38, "look": [-0.3, 0, 4.2], "roll": -4 },
+  "nose": { "sBack": 0.9, "hw": 0.1, "top": 0.03, "bot": -0.06 }
+}
