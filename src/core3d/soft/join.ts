@@ -31,6 +31,8 @@ export interface JoinPart {
   into?: string;
   /** How deep the weld runs inside the neighbour, metres (default 0.05). */
   weld?: number;
+  /** Set by the join on a weld piece: the body it belongs to (its regions are `<body>:weld`). */
+  weldOf?: string;
 }
 
 const fail = (
@@ -201,7 +203,12 @@ export function joinBodies(
       op,
       "give parts: [{ name, body }, ...]",
     );
-  const all: { name: string; body: SoftBody; cut: boolean }[] = [];
+  const all: {
+    name: string;
+    body: SoftBody;
+    cut: boolean;
+    owner?: string;
+  }[] = [];
   const welds: string[] = [];
   const withWelds: JoinPart[] = [...parts];
   for (const p of parts) {
@@ -215,37 +222,38 @@ export function joinBodies(
         `into: one of ${parts.map((q) => q.name).join(", ")}`,
       );
     const w = p.weld ?? 0.05;
-    const r = weldPiece(
-      k,
-      p.body.mesh,
-      t.body.mesh,
-      w,
-      `${p.name}_weld`,
-      insideMesh,
-    );
+    const r = weldPiece(k, p.body.mesh, t.body.mesh, w, p.name, insideMesh);
     const at = (v: Vec3) => `(${v.map((x) => x.toFixed(2)).join(", ")})`;
     if (!r.piece) {
       welds.push(`${p.name} into ${p.into}: already overlapping, no weld`);
       continue;
     }
     welds.push(
-      `${p.name} into ${p.into}: gap ${metres(r.closest.gap)} between ${at(r.closest.onA)} and ${at(r.closest.onB)} m, welded ${metres(w)} deep`,
+      `${p.name} into ${p.into}: gap ${metres(r.closest.gap)} between ${at(r.closest.onA)} and ${at(r.closest.onB)} m, welded ${metres(w)} deep (the weld piece is part of ${p.name}: region ${p.name}:weld)`,
     );
     withWelds.push({
       name: `${p.name}_weld`,
       body: { mesh: r.piece, lines: [], landmarks: [], report: [] },
       mirror: p.mirror,
+      weldOf: p.name,
     });
   }
   parts = withWelds;
   for (const p of parts) {
+    // a weld piece takes its body's name: its regions are `<body>:weld` (mirrored `<body>:left.weld`)
+    const owner = p.weldOf;
     if (p.mirror) {
-      const [a, b] = mirrorPair(p.name, p.body);
+      const [a, b] = mirrorPair(owner ?? p.name, p.body);
       all.push(
-        { name: p.name, body: a, cut: !!p.subtract },
-        { name: `${p.name}.m`, body: b, cut: !!p.subtract },
+        { name: p.name, body: a, cut: !!p.subtract, owner },
+        {
+          name: `${p.name}.m`,
+          body: b,
+          cut: !!p.subtract,
+          owner: owner && `${owner}.m`,
+        },
       );
-    } else all.push({ name: p.name, body: p.body, cut: !!p.subtract });
+    } else all.push({ name: p.name, body: p.body, cut: !!p.subtract, owner });
   }
   const bodies = all;
   if (!all.some((b) => !b.cut))
@@ -282,6 +290,13 @@ export function joinBodies(
       .filter((r) => regionBody.get(r.name) !== i)
       .map((r) => r.name),
   );
+  // a weld piece counts as its body: no seam between them, its seam with the neighbour is the body's
+  bodies.forEach((b, i) => {
+    if (!b.owner) return;
+    const o = bodies.findIndex((x) => x.name === b.owner);
+    if (o >= 0) b.body.mesh.regions.forEach((r) => regionBody.set(r.name, o));
+    void i;
+  });
   if (dupe.length)
     throw fail(
       "join.names",

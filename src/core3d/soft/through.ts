@@ -2,9 +2,10 @@
 // lines cross the station plane (z = station), mirrored to the other side for lines off the
 // centre plane; what one view cannot show (the underside) is added by a stated rule. The section
 // corners are named after the lines, so the chines of the skin run on the lines.
-// Plates: a thin body through a closed lifted outline, with a thickness and an edge taper.
+// Plates are in plate.ts.
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import { metres } from "./geom.ts";
 import type { V2 } from "./geom.ts";
 import type { PolyPoint } from "./outline.ts";
 import type { EndSpec, SkinSection, SkinSpec } from "./skin.ts";
@@ -30,6 +31,96 @@ export interface ThroughSpec {
   corners_from?: string[];
   /** Lifted points by name (from the lifted file), metres. */
   points?: Record<string, Vec3>;
+  /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the body's length). */
+  snap?: number;
+  /** The top bulges by this height over its highest corners: one more corner line on the centre, named "crown". */
+  crown?: number;
+  /** More corner lines on each side: a fraction of the way down the section (0 top, 1 bottom) and a distance out, metres; named "flank1_l", "flank1_r", ... */
+  flank?: { at: number; out: number }[];
+}
+
+/** The section's outer x on its left (+x) side at height y, from the corners in angle order. */
+function outerAt(cs: Corner[], y: number): number | null {
+  const c: V2 = [
+    cs.reduce((a, q) => a + q.at[0], 0) / cs.length,
+    cs.reduce((a, q) => a + q.at[1], 0) / cs.length,
+  ];
+  const ring = cs
+    .slice()
+    .sort(
+      (a, b) =>
+        Math.atan2(a.at[1] - c[1], a.at[0] - c[0]) -
+        Math.atan2(b.at[1] - c[1], b.at[0] - c[0]),
+    );
+  let best: number | null = null;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i].at;
+    const b = ring[(i + 1) % ring.length].at;
+    if ((a[1] - y) * (b[1] - y) > 0 || a[1] === b[1]) continue;
+    const x = a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]);
+    if (best === null || x > best) best = x;
+  }
+  return best;
+}
+
+/** Crown and flank corners added to a station's corners (see ThroughSpec). */
+function addShape(
+  cs: Corner[],
+  crown: number | undefined,
+  flank: { at: number; out: number }[],
+  mirror: boolean,
+  op: string,
+): string | null {
+  let skipped: string | null = null;
+  const top = Math.max(...cs.map((q) => q.at[1]));
+  const bottom = Math.min(...cs.map((q) => q.at[1]));
+  const flanks: Corner[] = [];
+  flank.forEach((f, i) => {
+    if (!(f.at > 0 && f.at < 1) || !Number.isFinite(f.out))
+      throw fail(
+        `flank ${i + 1}: "at" is a fraction of the way down between 0 and 1 (not either end), "out" metres`,
+        op,
+        "flank: [{ at: 0.4, out: 0.1 }]",
+      );
+    const y = top - f.at * (top - bottom);
+    const x = outerAt(cs, y);
+    if (x === null) return;
+    const at: V2 = [Math.max(0, x) + f.out, y];
+    const nm = `flank${i + 1}`;
+    flanks.push({
+      name: mirror ? `${nm}_l` : nm,
+      at,
+      assumed: `flank ${f.at} down, ${f.out} m out`,
+    });
+    if (mirror)
+      flanks.push({
+        name: `${nm}_r`,
+        at: [-at[0], y],
+        assumed: `flank ${f.at} down, ${f.out} m out (mirrored)`,
+      });
+  });
+  if (crown !== undefined) {
+    if (!(crown > 0))
+      throw fail("crown is a height above 0 m", op, "crown: 0.15");
+    if (!mirror)
+      throw fail(
+        "a crown lies on the centre plane: only for a body mirrored about it",
+        op,
+        "leave crown out for a body off the centre plane (mirror: false)",
+      );
+    const onTop = cs.find(
+      (q) => Math.abs(q.at[0]) < 1e-3 && q.at[1] >= top - 1e-6,
+    );
+    if (onTop) skipped = onTop.name;
+    else
+      cs.push({
+        name: "crown",
+        at: [0, top + crown],
+        assumed: `crown ${crown} m`,
+      });
+  }
+  cs.push(...flanks);
+  return skipped;
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -57,7 +148,10 @@ function endNear(line: Vec3[], s: number): V2 {
   return [p[0], p[1]];
 }
 
-/** Stations where the lines end and bend (turn over 8 degrees), merged within 2 % of the span. */
+/**
+ * Stations at every point of every line (so no span between stations cuts a line's corner) and
+ * where the lines bend, merged where they lie within 2 % of the span of each other.
+ */
 export function autoStations(lines: Vec3[][]): number[] {
   const zs: number[] = [];
   let lo = Infinity;
@@ -66,8 +160,8 @@ export function autoStations(lines: Vec3[][]): number[] {
     for (const p of l) {
       lo = Math.min(lo, p[2]);
       hi = Math.max(hi, p[2]);
+      zs.push(p[2]);
     }
-    zs.push(l[0][2], l[l.length - 1][2]);
     // bends: compare directions over a few points so pixel noise does not count
     const k = Math.max(1, Math.floor(l.length / 12));
     for (let i = k; i + k < l.length; i += k) {
@@ -85,13 +179,23 @@ export function autoStations(lines: Vec3[][]): number[] {
   }
   zs.sort((a, b) => a - b);
   const tol = 0.02 * (hi - lo);
-  const out: number[] = [];
-  for (const z of zs)
-    if (!out.length || z - out[out.length - 1] > tol) out.push(z);
-    else out[out.length - 1] = (out[out.length - 1] + z) / 2;
+  // clusters no wider than the tolerance (no drift along a densely traced line); the ends exact
+  const groups: number[][] = [];
+  for (const z of zs) {
+    const g = groups[groups.length - 1];
+    if (g && z - g[0] <= tol) g.push(z);
+    else groups.push([z]);
+  }
+  const out = groups.map((g) =>
+    g[0] === lo
+      ? lo
+      : g[g.length - 1] === hi
+        ? hi
+        : g.reduce((a, b) => a + b, 0) / g.length,
+  );
   if (out.length) {
-    out[0] = Math.max(out[0], lo);
-    out[out.length - 1] = Math.min(out[out.length - 1], hi);
+    out[0] = lo;
+    out[out.length - 1] = hi;
   }
   return out;
 }
@@ -159,23 +263,43 @@ export function resolveThrough(
       op,
       `lines: { "${keelName}": [[0,y,z], ...] }`,
     );
-  const S = (
-    spec.stations ??
-    autoStations([
-      ...(keel ? [...lines, keel] : lines),
-      // single points count as line ends, clustered within 5 % of their span (lifted points of
-      // one station differ by a few centimetres)
-      ...clusterZ(
-        singles.map((s) => s.at[2]),
-        0.05,
-      ).map((z): Vec3[] => [
-        [0, 0, z],
-        [0, 0, z],
-      ]),
-    ])
-  )
-    .slice()
-    .sort((a, b) => a - b);
+  const report: string[] = [];
+  const crownSkipped = new Set<string>();
+  let S: number[];
+  if (spec.stations) S = spec.stations.slice().sort((a, b) => a - b);
+  else {
+    const withKeel = keel ? [...lines, keel] : lines;
+    const base = withKeel.length ? autoStations(withKeel) : [];
+    // single points snap to the nearest line station within `snap` (default 10 % of the body's
+    // length); the others are clustered within 5 % of their span into stations of their own
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const z of [...base, ...singles.map((p) => p.at[2])]) {
+      lo = Math.min(lo, z);
+      hi = Math.max(hi, z);
+    }
+    const snap = spec.snap ?? 0.1 * (hi - lo);
+    const own: number[] = [];
+    const snapped: string[] = [];
+    for (const p of singles) {
+      if (!base.length) {
+        own.push(p.at[2]);
+        continue;
+      }
+      const near = base.reduce((a, b) =>
+        Math.abs(b - p.at[2]) < Math.abs(a - p.at[2]) ? b : a,
+      );
+      const d = Math.abs(near - p.at[2]);
+      if (d <= snap) {
+        if (d > 1e-3) snapped.push(`${p.name} ${metres(d)}`);
+      } else own.push(p.at[2]);
+    }
+    S = [...base, ...clusterZ(own, 0.05)].sort((a, b) => a - b);
+    if (singles.length && base.length)
+      report.push(
+        `corners_from: points snap to the nearest station within ${metres(snap)}${spec.snap === undefined ? " (10 % of the body's length; snap: m to change)" : ""}${snapped.length ? `; snapped ${snapped.join(", ")}` : ""}${own.length ? `; ${own.length} farther made stations of their own` : ""}.`,
+      );
+  }
   // each single point gives a corner at its nearest station
   const singleAt = singles.map((p) =>
     S.reduce(
@@ -191,8 +315,9 @@ export function resolveThrough(
       "give stations: [z0, z1, ...] in metres",
     );
   const mirror = spec.mirror ?? true;
-  const report: string[] = [];
-  const sections: SkinSection[] = S.map((s, si) => {
+  // corners closer than this are one point: a station where every line meets is a point end
+  const meetTol = Math.max(2e-3, 0.005 * (S[S.length - 1] - S[0]));
+  const buildAt = (s: number, si: number): { sec: SkinSection; meet?: V2 } => {
     const cs: Corner[] = [];
     lines.forEach((l, i) => {
       const n = names[i];
@@ -235,6 +360,25 @@ export function resolveThrough(
           assumed: assumed ?? "mirrored",
         });
     });
+    {
+      const all = [...cs.map((c) => c.at)];
+      if (keel) {
+        const kp = crossAt(keel, s) ?? endNear(keel, s);
+        all.push([0, kp[1]]);
+      }
+      if (
+        all.length >= 2 &&
+        all.every(
+          (q) => Math.hypot(q[0] - all[0][0], q[1] - all[0][1]) <= meetTol,
+        )
+      ) {
+        const m: V2 = [
+          all.reduce((a, q) => a + q[0], 0) / all.length,
+          all.reduce((a, q) => a + q[1], 0) / all.length,
+        ];
+        return { sec: { name: `st${si + 1}`, at: s }, meet: m };
+      }
+    }
     const u = spec.under;
     if (u === "mirror_top") {
       const wide = cs.reduce((a, b) =>
@@ -269,6 +413,11 @@ export function resolveThrough(
         assumed += " (its end)";
       }
       cs.push({ name: keelName!, at: [0, p[1]], assumed });
+    }
+    // more shape between the lines: a crown on the centre and flank corners on both sides
+    if (spec.crown !== undefined || spec.flank?.length) {
+      const on = addShape(cs, spec.crown, spec.flank ?? [], mirror, op);
+      if (on) crownSkipped.add(on);
     }
     // order round the section's centre; keep corners apart (a body cannot close to a line here)
     const c0: V2 = [
@@ -306,194 +455,79 @@ export function resolveThrough(
     report.push(
       `station ${si + 1} at z ${s.toFixed(3)} m: found ${found.join(", ") || "none"}${ass.length ? `; assumed ${ass.join(", ")}` : ""}.`,
     );
-    return { name: `st${si + 1}`, at: s - S[0], offset: off, points: pts };
-  });
+    return { sec: { name: `st${si + 1}`, at: s, offset: off, points: pts } };
+  };
+  const built = S.map(buildAt);
+  // stations where every line meets in one point: point ends made by the tool
+  const ends: { start?: EndSpec; end?: EndSpec } = { ...(spec.ends ?? {}) };
+  const inner = built.findIndex(
+    (b, i) => b.meet && i > 0 && i < built.length - 1,
+  );
+  if (inner >= 0)
+    throw fail(
+      `every line meets in one point at station ${inner + 1} (z ${S[inner].toFixed(3)} m), inside the body: a skin cannot pass through a point`,
+      op,
+      "make two bodies that meet there, or end the lines before that station",
+    );
+  let keep = built;
+  const pointEnd = (
+    which: "start" | "end",
+    b: (typeof built)[0],
+    next: (typeof built)[0],
+  ) => {
+    const len = Math.abs((b.sec.at as number) - (next.sec.at as number));
+    if (spec.ends?.[which] !== undefined)
+      report.push(
+        `the stated ${which === "end" ? "end" : "start"} is replaced: the lines meet in one point there.`,
+      );
+    ends[which] = { kind: "point", length: len, apex: b.meet! };
+    report.push(
+      `${which === "end" ? "front" : "rear"} station at z ${(b.sec.at as number).toFixed(3)} m: every line meets at (${b.meet!.map((x) => x.toFixed(3)).join(", ")}) m, made a point end ${metres(len)} long.`,
+    );
+  };
+  if (keep.length > 2 && keep[keep.length - 1].meet) {
+    pointEnd("end", keep[keep.length - 1], keep[keep.length - 2]);
+    keep = keep.slice(0, -1);
+  }
+  if (keep.length === 2 && keep[0].meet && !keep[1].meet && built.length > 2) {
+    // both ends are points round one station: a second station halfway to the rear point
+    const a = keep[0].sec.at as number;
+    const b = keep[1].sec.at as number;
+    const mid = buildAt((a + b) / 2, -1);
+    if (!mid.meet) keep = [keep[0], mid, keep[1]];
+  }
+  if (keep.length > 2 && keep[0].meet) {
+    pointEnd("start", keep[0], keep[1]);
+    keep = keep.slice(1);
+  }
+  if (keep.some((b) => b.meet))
+    throw fail(
+      "the lines meet in one point at both of only two stations",
+      op,
+      "give a station between, stations: [z0, z1, z2]",
+    );
+  if (crownSkipped.size)
+    report.push(
+      `crown left out where ${[...crownSkipped].join(", ")} already lies on the centre at the top (a traced line is kept as traced; leave ${[...crownSkipped].join(", ")} out of through to have a crown).`,
+    );
+  const s0 = keep[0].sec.at as number;
+  const sL = keep[keep.length - 1].sec.at as number;
+  const sections = keep.map((b) => ({
+    ...b.sec,
+    at: (b.sec.at as number) - s0,
+  }));
   return {
     spec: {
       spine: {
-        start: [0, 0, S[0]],
+        start: [0, 0, s0],
         dir: [0, 0, 1],
-        length: S[S.length - 1] - S[0],
+        length: sL - s0,
       },
       sections,
       between: spec.between,
-      ends: spec.ends,
+      ends,
       detail: spec.detail,
     },
     report,
   };
 }
-
-export interface PlateSpec {
-  /** A closed lifted outline, metres (the plate's mid surface). */
-  outline: Vec3[];
-  /** Full thickness, metres. */
-  thickness: number;
-  /** How far the top and bottom faces are inset from the outline, metres (0: square edges). */
-  taper?: number;
-  /** Which face the outline lies on: "mid" (default), "top" or "bottom" (along the normal that points up). */
-  face?: "mid" | "top" | "bottom";
-  detail?: number;
-}
-
-/**
- * A plate through a closed lifted outline, built along the outline's long axis: at each station
- * (the outline's corners projected on that axis) the section is the chord across the outline,
- * given the thickness along the plate's normal, with its two edges tapered. Flat caps stay small
- * however long and thin the plate is.
- */
-export function plateSpec(op: string, p: PlateSpec): SkinSpec {
-  const O = p.outline;
-  if (!Array.isArray(O) || O.length < 3)
-    throw fail(
-      "a plate needs a closed outline of at least 3 points",
-      op,
-      "outline: [[x,y,z], ...]",
-    );
-  if (!(p.thickness > 0))
-    throw fail("a plate needs a thickness above 0 m", op, "thickness: 0.2");
-  const c: Vec3 = [0, 1, 2].map(
-    (k) => O.reduce((a, q) => a + q[k], 0) / O.length,
-  ) as Vec3;
-  // Newell normal
-  const n: Vec3 = [0, 0, 0];
-  for (let i = 0; i < O.length; i++) {
-    const a = O[i];
-    const b = O[(i + 1) % O.length];
-    n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-    n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-    n[2] += (a[0] - b[0]) * (a[1] + b[1]);
-  }
-  const nl = Math.hypot(n[0], n[1], n[2]);
-  if (!(nl > 0))
-    throw fail(
-      "the outline has no area",
-      op,
-      "give a closed outline that encloses an area",
-    );
-  let N: Vec3 = [n[0] / nl, n[1] / nl, n[2] / nl];
-  if (N[1] < 0) N = [-N[0], -N[1], -N[2]];
-  // two in-plane axes, then the long one by the spread of the points
-  const any: Vec3 = Math.abs(N[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const e1 = unit3(sub3(any, mul3(N, dot3(any, N))));
-  const e2 = cross3(N, e1);
-  let sxx = 0;
-  let syy = 0;
-  let sxy = 0;
-  for (const q of O) {
-    const w = sub3(q, c);
-    const x = dot3(w, e1);
-    const y = dot3(w, e2);
-    sxx += x * x;
-    syy += y * y;
-    sxy += x * y;
-  }
-  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-  let A = unit3(add3(mul3(e1, Math.cos(th)), mul3(e2, Math.sin(th))));
-  if (A[2] < 0 || (A[2] === 0 && A[0] < 0)) A = mul3(A, -1);
-  const along = O.map((q) => dot3(sub3(q, c), A));
-  const lo = Math.min(...along);
-  const hi = Math.max(...along);
-  const L = hi - lo;
-  const eps = 0.01 * L;
-  const S = [...new Set([lo + eps, ...along, hi - eps])]
-    .filter((s) => s >= lo + eps - 1e-9 && s <= hi - eps + 1e-9)
-    .sort((a, b) => a - b)
-    .filter((s, i, a) => i === 0 || s - a[i - 1] > 0.02 * L);
-  if (S.length < 2)
-    throw fail(
-      "the outline is too short along its long axis",
-      op,
-      "give a larger outline",
-    );
-  /** The two points where the plane across A at s cuts the outline. */
-  const chord = (s: number): [Vec3, Vec3] => {
-    const hits: Vec3[] = [];
-    for (let i = 0; i < O.length; i++) {
-      const a = O[i];
-      const b = O[(i + 1) % O.length];
-      const da = along[i] - s;
-      const db = along[(i + 1) % O.length] - s;
-      if ((da <= 0 && db > 0) || (da >= 0 && db < 0)) {
-        const t = da / (da - db);
-        hits.push(add3(a, mul3(sub3(b, a), t)));
-      }
-    }
-    if (hits.length < 2)
-      throw fail(
-        "the outline is not convex across its long axis",
-        op,
-        "give a convex outline, or split the plate in two",
-      );
-    hits.sort((a, b) => dot3(a, cross3(A, N)) - dot3(b, cross3(A, N)));
-    return [hits[0], hits[hits.length - 1]];
-  };
-  const h = p.thickness;
-  const mid = p.face === "top" ? -h / 2 : p.face === "bottom" ? h / 2 : 0;
-  const taper = p.taper ?? 0;
-  // the skin's section frame for a spine along A (as skin.ts builds it)
-  const up: Vec3 = Math.abs(A[1]) > 0.95 ? [0, 0, -Math.sign(A[1])] : [0, 1, 0];
-  const V = unit3(sub3(up, mul3(A, dot3(up, A))));
-  const U = cross3(V, A);
-  const start = add3(add3(c, mul3(A, S[0])), mul3(N, mid));
-  const sections: SkinSection[] = S.map((s, si) => {
-    const [P1, P2] = chord(s);
-    const o = add3(c, mul3(A, s));
-    const w = Math.hypot(...sub3(P2, P1));
-    const k = Math.min(taper, 0.4 * w);
-    const dir = unit3(sub3(P2, P1));
-    const edge = 0.3 * h * (taper > 0 ? 1 : 10 / 3);
-    const pts: Vec3[] =
-      taper > 0
-        ? [
-            add3(P1, mul3(N, edge / 2)),
-            add3(add3(P1, mul3(dir, k)), mul3(N, h / 2)),
-            add3(add3(P2, mul3(dir, -k)), mul3(N, h / 2)),
-            add3(P2, mul3(N, edge / 2)),
-            add3(P2, mul3(N, -edge / 2)),
-            add3(add3(P2, mul3(dir, -k)), mul3(N, -h / 2)),
-            add3(add3(P1, mul3(dir, k)), mul3(N, -h / 2)),
-            add3(P1, mul3(N, -edge / 2)),
-          ]
-        : [
-            add3(P1, mul3(N, h / 2)),
-            add3(P2, mul3(N, h / 2)),
-            add3(P2, mul3(N, -h / 2)),
-            add3(P1, mul3(N, -h / 2)),
-          ];
-    const base = add3(o, mul3(N, mid));
-    return {
-      name: `st${si + 1}`,
-      at: s - S[0],
-      points: pts.map((q, i) => {
-        const r = sub3(q, base);
-        return { at: [dot3(r, U), dot3(r, V)] as V2, name: `p${i}` };
-      }),
-    };
-  });
-  return {
-    spine: { start, dir: A, length: S[S.length - 1] - S[0] },
-    sections,
-    detail: p.detail,
-  };
-}
-
-const add3 = (a: Vec3, b: Vec3): Vec3 => [
-  a[0] + b[0],
-  a[1] + b[1],
-  a[2] + b[2],
-];
-const sub3 = (a: Vec3, b: Vec3): Vec3 => [
-  a[0] - b[0],
-  a[1] - b[1],
-  a[2] - b[2],
-];
-const mul3 = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross3 = (a: Vec3, b: Vec3): Vec3 => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
-const unit3 = (a: Vec3): Vec3 =>
-  mul3(a, 1 / (Math.hypot(a[0], a[1], a[2]) || 1));

@@ -40,6 +40,8 @@ export type Camera = {
   matrix?: number[];
   /** Projection, 16 numbers, column-major. Replaces fov. */
   projection?: number[];
+  /** Width over height of the picture this camera was solved on: its tile keeps that shape. */
+  aspect?: number;
 };
 
 export type View = { name: string; az?: number; el?: number; camera?: Camera };
@@ -340,7 +342,25 @@ function closeBox(
     hi = close.box[0].map((v, i) => Math.max(v, close.box![1][i])) as V3;
   } else if (close.region) {
     const names = Array.isArray(close.region) ? close.region : [close.region];
-    [lo, hi] = trianglesBox(mesh, regionTriangles(mesh, names));
+    let tris = regionTriangles(mesh, names);
+    // a body joined with its mirror image: its two copies lie apart on both sides of x = 0;
+    // the close-up frames the left (+x) copy (name "<body>:right" for the other one)
+    const side = (t: number) => {
+      let s = 0;
+      for (let k = 0; k < 3; k++) {
+        const x = mesh.positions[mesh.indices[t * 3 + k] * 3];
+        s |= x > 1e-6 ? 1 : x < -1e-6 ? 2 : 0;
+      }
+      return s;
+    };
+    const sides = tris.map(side);
+    if (
+      sides.every((s) => s === 1 || s === 2) &&
+      sides.includes(1) &&
+      sides.includes(2)
+    )
+      tris = tris.filter((_, i) => sides[i] === 1);
+    [lo, hi] = trianglesBox(mesh, tris);
   } else throw new Error("look: close needs a region name or a box");
   const pad = close.pad ?? 0;
   if (!(pad >= 0))

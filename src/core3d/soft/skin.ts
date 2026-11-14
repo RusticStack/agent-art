@@ -32,12 +32,8 @@ import { earClip, starShaped } from "./cap.ts";
 import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
-import {
-  plateSpec,
-  resolveThrough,
-  type PlateSpec,
-  type UnderSpec,
-} from "./through.ts";
+import { resolveThrough, type UnderSpec } from "./through.ts";
+import { buildPlate, type PlateSpec } from "./plate.ts";
 
 export interface SkinSection extends OutlineSpec {
   name?: string;
@@ -52,7 +48,14 @@ export interface SkinSection extends OutlineSpec {
 }
 
 export type EndKind = "flat" | "point" | "dome";
-export type EndSpec = EndKind | { kind: EndKind; length?: number };
+export type EndSpec =
+  | EndKind
+  | {
+      kind: EndKind;
+      length?: number;
+      /** A point end's tip off the spine, [u, v] metres in the section plane (default the end section's centre). */
+      apex?: V2;
+    };
 
 export type SpineSpec =
   { start?: Vec3; dir?: Vec3; length?: number } | { points: Vec3[] };
@@ -92,6 +95,12 @@ export interface SkinSpec {
   corners_from?: string[];
   /** Lifted points by name, metres (with `corners_from`). */
   points?: Record<string, Vec3>;
+  /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the length). */
+  snap?: number;
+  /** With `through`: the top bulges by this height (one more corner line on the centre, "crown"). */
+  crown?: number;
+  /** With `through`: more corner lines a fraction of the way down and a distance out ("flank1_l", ...). */
+  flank?: { at: number; out: number }[];
   /** A plate through a closed lifted outline (sections and spine are made from it). */
   plate?: PlateSpec;
 }
@@ -264,7 +273,7 @@ export function monotone(xs: number[], ys: number[]): (x: number) => number {
 
 export const endOf = (
   e: EndSpec | undefined,
-): { kind: EndKind; length?: number } =>
+): { kind: EndKind; length?: number; apex?: V2 } =>
   e === undefined ? { kind: "flat" } : typeof e === "string" ? { kind: e } : e;
 
 /** Section positions along the spine, metres. */
@@ -315,13 +324,8 @@ export function sideOfNormal(nu: number, nv: number): string {
 
 export function buildSkin(op: string, spec: SkinSpec): SoftBody {
   if (spec.plate) {
-    const b = buildSkin(op, {
-      ...plateSpec(op, spec.plate),
-      landmarks: spec.landmarks,
-    });
-    b.report.push(
-      `plate: ${spec.plate.outline.length} outline points, thickness ${metres(spec.plate.thickness)}, edge taper ${metres(spec.plate.taper ?? 0)}.`,
-    );
+    const b = buildPlate(op, spec.plate);
+    b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
     return b;
   }
   if (spec.through || spec.corners_from) {
@@ -330,6 +334,9 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
       through: spec.through ?? [],
       corners_from: spec.corners_from,
       points: spec.points,
+      snap: spec.snap,
+      crown: spec.crown,
+      flank: spec.flank,
       stations: spec.stations,
       under: spec.under,
       mirror: spec.mirror,
@@ -585,13 +592,13 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
       }
       return { p, col };
     };
-    const endRing = (g: number, fr: Frame, sAt: number): Ring => {
+    const endRing = (g: number, fr: Frame, sAt: number, ctr: V2 = c2): Ring => {
       const cnt = counts.map((c) => Math.max(1, Math.round(c * g)));
       const { p, col } = paramsOf(cnt);
       const v = resample(outlines[secI], cnt, halfStep).map(([u, w], j) => {
         const q: V2 = [u * cs - w * sn + off[0], u * sn + w * cs + off[1]];
         return addV(
-          place(fr, [c2[0] + (q[0] - c2[0]) * g, c2[1] + (q[1] - c2[1]) * g]),
+          place(fr, [ctr[0] + (q[0] - c2[0]) * g, ctr[1] + (q[1] - c2[1]) * g]),
           sAt,
           p[j] / K,
         );
@@ -686,12 +693,24 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
           x = L * Math.sin(phi);
           g = Math.cos(phi);
         }
-        const next = endRing(g, spine.at(s0 + dir * x), s0 + dir * x);
+        // a point end with a stated apex: the rings close toward it
+        const ctr: V2 =
+          e.kind === "point" && e.apex
+            ? [
+                c2[0] + (e.apex[0] - c2[0]) * (1 - g),
+                c2[1] + (e.apex[1] - c2[1]) * (1 - g),
+              ]
+            : c2;
+        const next = endRing(g, spine.at(s0 + dir * x), s0 + dir * x, ctr);
         stitch(prev, next);
         for (const [kk, col] of cols) col.push(next.v[next.col[kk]]);
         prev = next;
       }
-      const apex = addV(place(spine.at(s0 + dir * L), c2), s0 + dir * L, 0);
+      const apex = addV(
+        place(spine.at(s0 + dir * L), (e.kind === "point" && e.apex) || c2),
+        s0 + dir * L,
+        0,
+      );
       stitch(prev, apex);
       // chines run on straight to the apex of a pointed end
       for (const [kk, col] of cols) {

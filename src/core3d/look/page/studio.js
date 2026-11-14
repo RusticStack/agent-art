@@ -1251,7 +1251,17 @@ async function sheet(req) {
       rr = Math.floor(i / cols);
     const x = c * (tile + gap),
       y = refH + rr * (tile + band + gap);
-    const t = renderView(scene, rig, model, view, ctx, x, y + band, tile, tile, req, {
+    // a picture camera keeps the picture's shape, centred in its tile
+    const asp = view.camera && view.camera.aspect > 0 ? view.camera.aspect : 1;
+    const tw = asp >= 1 ? tile : Math.round(tile * asp);
+    const th = asp >= 1 ? Math.round(tile / asp) : tile;
+    const tx = x + (tile - tw) / 2,
+      ty = y + band + (tile - th) / 2;
+    if (asp !== 1) {
+      ctx.fillStyle = BAND;
+      ctx.fillRect(x, y + band, tile, tile);
+    }
+    const t = renderView(scene, rig, model, view, ctx, tx, ty, tw, th, req, {
       focus,
       mpp: view.camera ? null : shared,
     });
@@ -1260,10 +1270,10 @@ async function sheet(req) {
       name: view.name,
       az: view.az,
       el: view.el,
-      x,
-      y: y + band,
-      w: tile,
-      h: tile,
+      x: tx,
+      y: ty,
+      w: tw,
+      h: th,
       mpp: t.mpp,
       marks: t.placed,
     });

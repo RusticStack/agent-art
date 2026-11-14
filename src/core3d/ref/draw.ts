@@ -328,3 +328,50 @@ export async function drawOverlay(
   void closed;
   return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
 }
+
+/** Numbered mark candidates: corners (rings) and straight edges (lines with their number), and a twin line. */
+export async function drawSuggest(
+  picture: string,
+  rect: Rect,
+  zoom: number,
+  corners: { n: number; at: Pt }[],
+  edges: { n: number; a: Pt; b: Pt }[],
+  out: string,
+  twin?: { from: Pt; dir: Pt; near: number[] },
+): Promise<{ width: number; height: number }> {
+  const v = { rect, zoom };
+  let s = open(v) + grid(v);
+  for (const e of edges) {
+    s += path(v, [e.a, e.b], false, "#000", 3, "");
+    s += path(v, [e.a, e.b], false, "#00e5ff", 1.2, "");
+    const m: Pt = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2];
+    s += label(
+      Number(X(v, m[0])) + 2,
+      Number(Y(v, m[1])) - 2,
+      `e${e.n}`,
+      "#00e5ff",
+      11,
+    );
+  }
+  if (twin) {
+    const far = 4 * (rect.w + rect.h);
+    const a: Pt = [
+      twin.from[0] - twin.dir[0] * far,
+      twin.from[1] - twin.dir[1] * far,
+    ];
+    const b: Pt = [
+      twin.from[0] + twin.dir[0] * far,
+      twin.from[1] + twin.dir[1] * far,
+    ];
+    s += path(v, [a, b], false, "#ff2bd6", 1.4, "6 4");
+  }
+  for (const c of corners) {
+    const x = Number(X(v, c.at[0]));
+    const y = Number(Y(v, c.at[1]));
+    const hot = twin?.near.includes(c.n);
+    const col = hot ? "#ff2bd6" : "#ffcc00";
+    s += `<circle cx="${x}" cy="${y}" r="5" fill="none" stroke="#000" stroke-width="3"/><circle cx="${x}" cy="${y}" r="5" fill="none" stroke="${col}" stroke-width="1.5"/>`;
+    s += label(x + 6, y - 5, String(c.n), col, 12);
+  }
+  return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
+}

@@ -2,6 +2,7 @@
 // (named lines such as chines and seams, landmarks) and the measured facts for the reply.
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import type { SkinSpec } from "./skin.ts";
+import type { PlateSpec } from "./plate.ts";
 
 /** A named line on the body, as points in metres (kept as hard edges in the mesh too). */
 export interface NamedLine {
@@ -29,6 +30,8 @@ export interface SkinParam {
  */
 export type SoftStructure =
   | { kind: "skin"; op: string; spec: SkinSpec; dense: Float64Array }
+  /** A plate: its faces are flat polygons already, faceting keeps them. */
+  | { kind: "plate"; op: string; spec: PlateSpec }
   | {
       kind: "join";
       op: string;

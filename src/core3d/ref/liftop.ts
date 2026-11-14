@@ -18,6 +18,8 @@ import {
   planeAt,
   planeFit,
   planeThrough,
+  projectB,
+  rayOf,
   solveSymmetry,
   SYMMETRY_PLANE,
   type AlongStatement,
@@ -56,7 +58,18 @@ export type LiftStore = {
   planes: Record<string, Plane>;
   /** Mirrored pairs as marked (camera and lift), for the marks picture. */
   pairs?: Record<string, { left: Px; right: Px }>;
+  /**
+   * The lift statements by the name they make, per kind, as stated: every lift is made again from
+   * the marks and these rules after each lift call and each camera solve (relift).
+   */
+  rules?: LiftRules;
 };
+
+/** Lift statements kept by output name, each with the step (px) of its call. */
+export type LiftRules = Record<
+  "planes" | "pairs" | "lines" | "on_plane" | "hidden" | "chains",
+  Record<string, { entry: unknown; step?: number }>
+>;
 
 /** A named crop: picture rectangle [x, y, w, h], zoom, and the crop picture's margin (px). */
 export type CropRec = {
@@ -78,6 +91,11 @@ export type LiftState = {
   lifted?: LiftStore;
   crops?: Record<string, CropRec>;
   scene?: SceneStore;
+  /** The last mark candidates (op "suggest"), for marks stated by number. */
+  suggested?: {
+    corners: { n: number; at: Px }[];
+    edges: { n: number; a: Px; b: Px }[];
+  };
 };
 
 /** A traced line of the picture by name: accepted outline points (px), dense. */
@@ -332,19 +350,68 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
       delete st.points[k];
       continue;
     }
-    let at = markOf(st, v, `points.${k}`).at;
-    if (crop && Array.isArray(v))
-      at = fromCrop(crop, at, `points.${k}`, String(call.in));
+    let at: Px;
+    let note = "";
+    const o = v as { corner?: unknown; edge?: unknown; end?: unknown };
+    if (
+      o &&
+      typeof o === "object" &&
+      !Array.isArray(o) &&
+      (o.corner !== undefined || o.edge !== undefined)
+    ) {
+      // a candidate by its number (op "suggest")
+      const S = st.suggested;
+      if (!S)
+        throw new LiftFail(
+          `points.${k}: no candidates yet`,
+          '{"op":"suggest","rect":[x,y,w,h]} first, then {"corner":12} or {"edge":7,"end":"a"}',
+        );
+      if (o.corner !== undefined) {
+        const c = S.corners.find((q) => q.n === Number(o.corner));
+        if (!c)
+          throw new LiftFail(
+            `points.${k}: no corner ${String(o.corner)} (1 to ${S.corners.length})`,
+            "a number from the suggest picture",
+          );
+        at = c.at;
+      } else {
+        const e = S.edges.find((q) => q.n === Number(o.edge));
+        if (!e || (o.end !== "a" && o.end !== "b"))
+          throw new LiftFail(
+            `points.${k}: edge ${String(o.edge)} with "end":"a" or "b" (edges 1 to ${S.edges.length})`,
+            '{"edge":7,"end":"a"}',
+          );
+        at = o.end === "a" ? e.a : e.b;
+      }
+    } else {
+      at = markOf(st, v, `points.${k}`).at;
+      if (crop && Array.isArray(v))
+        at = fromCrop(crop, at, `points.${k}`, String(call.in));
+      if (call.snap !== undefined && call.snap !== false && Array.isArray(v)) {
+        // a typed point moves to the nearest candidate corner within the radius
+        const radius = typeof call.snap === "number" ? call.snap : 4;
+        const near = (st.suggested?.corners ?? [])
+          .map((c) => ({ c, d: Math.hypot(c.at[0] - at[0], c.at[1] - at[1]) }))
+          .sort((a, b) => a.d - b.d)[0];
+        if (near && near.d <= radius) {
+          at = near.c.at;
+          note = ` snapped ${Math.round(near.d * 10) / 10} px to corner ${near.c.n}`;
+        } else
+          note = ` not snapped: no corner within ${radius} px${st.suggested ? "" : " (no suggest yet)"}`;
+      }
+    }
     inPicture(st, at, `points.${k}`);
     st.points[k] = at;
-    added.push(k);
+    added.push(
+      crop || note || (o && typeof o === "object" && !Array.isArray(o))
+        ? `${k} [${at.join(", ")}]${note}`
+        : k,
+    );
   }
   return {
     ok: true,
     marked: Object.keys(st.points).length,
-    added: crop
-      ? added.map((k) => `${k} [${st.points![k].join(", ")}]`)
-      : added,
+    added,
     next: '{"op":"camera","mirror":[{"left":"a_l","right":"a_r"},...],"centre":["nose_tip"],"along":[...],"length":{...}} or {"op":"lift",...} once the picture has a camera',
   };
 }
@@ -369,7 +436,7 @@ function planeOf(
     );
   }
   const o = v as {
-    point?: V3;
+    point?: V3 | string;
     normal?: V3;
     through?: string[] | string;
     parallel_to?: unknown;
@@ -384,12 +451,18 @@ function planeOf(
       );
     return p.at;
   };
-  if (o && Array.isArray(o.point) && Array.isArray(o.normal)) {
+  if (
+    o &&
+    (Array.isArray(o.point) || typeof o.point === "string") &&
+    Array.isArray(o.normal)
+  ) {
     const n = o.normal;
     const l = Math.hypot(n[0], n[1], n[2]);
     if (!(l > 0))
       throw new LiftFail(`${what}: the normal is zero`, '"normal":[0,1,0]');
-    return { point: o.point, normal: [n[0] / l, n[1] / l, n[2] / l] };
+    // the point: coordinates or a lifted point's name
+    const at = typeof o.point === "string" ? lifted(o.point) : o.point!;
+    return { point: at, normal: [n[0] / l, n[1] / l, n[2] / l] };
   }
   if (o && o.parallel_to !== undefined && typeof o.through === "string") {
     const pr = o.parallel_to;
@@ -402,26 +475,68 @@ function planeOf(
     return planeAt(normal, lifted(o.through));
   }
   if (o && Array.isArray(o.through) && o.through.length >= 3) {
-    const pts = o.through.map(lifted);
+    let names = o.through.slice();
+    let pts = names.map(lifted);
     if (pts.length === 3) return planeThrough(pts[0], pts[1], pts[2]);
-    const f = planeFit(pts);
     const tol = o.tolerance ?? 0.05;
-    const res = o.through.map(
-      (n, i) => `${n} ${r3(f.residual[i]) >= 0 ? "+" : ""}${r3(f.residual[i])}`,
-    );
-    notes?.push(
-      `${what}: plane through ${pts.length} points, residual per point (m): ${res.join(", ")}`,
-    );
-    const worst = f.residual.reduce(
-      (a, r, i) => (Math.abs(r) > Math.abs(f.residual[a]) ? i : a),
-      0,
-    );
-    if (Math.abs(f.residual[worst]) > tol)
-      throw new LiftFail(
-        `${what}: the points are not on one plane: ${o.through[worst]} is ${r3(Math.abs(f.residual[worst]))} m off (tolerance ${tol} m); per point (m): ${res.join(", ")}`,
-        `leave ${o.through[worst]} out, mark it again, or give "tolerance":${r3(Math.abs(f.residual[worst]) * 1.2)} if that is meant`,
+    const fit = () => {
+      const f = planeFit(pts);
+      const worst = f.residual.reduce(
+        (a, r, i) => (Math.abs(r) > Math.abs(f.residual[a]) ? i : a),
+        0,
       );
-    return { point: f.point, normal: f.normal };
+      const res = names.map(
+        (n, i) =>
+          `${n} ${r3(f.residual[i]) >= 0 ? "+" : ""}${r3(f.residual[i])}`,
+      );
+      return { f, worst, res };
+    };
+    let r = fit();
+    let dropped = "";
+    // one point off the rest (a bad mark): dropped and named, the plane through the others
+    // (from 5 points: 4 left still test the plane; with 4, any 3 fit and none can be told bad)
+    if (Math.abs(r.f.residual[r.worst]) > tol && pts.length >= 5) {
+      // the point whose removal leaves the best plane
+      let best = -1;
+      let bestWorst = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const rest = pts.filter((_, j) => j !== i);
+        const g =
+          rest.length === 3
+            ? 0
+            : Math.max(...planeFit(rest).residual.map(Math.abs));
+        if (g < bestWorst) {
+          bestWorst = g;
+          best = i;
+        }
+      }
+      if (bestWorst <= tol) {
+        const off = planeFit(pts.filter((_, j) => j !== best));
+        const p = pts[best];
+        const d = Math.abs(
+          (p[0] - off.point[0]) * off.normal[0] +
+            (p[1] - off.point[1]) * off.normal[1] +
+            (p[2] - off.point[2]) * off.normal[2],
+        );
+        dropped = `${names[best]} dropped: ${r3(d)} m off the plane of the others (tolerance ${tol} m)`;
+        names = names.filter((_, j) => j !== best);
+        pts = pts.filter((_, j) => j !== best);
+        if (pts.length === 3) {
+          notes?.push(`${what}: ${dropped}; plane through the other 3`);
+          return planeThrough(pts[0], pts[1], pts[2]);
+        }
+        r = fit();
+      }
+    }
+    notes?.push(
+      `${what}: plane through ${pts.length} points, residual per point (m): ${r.res.join(", ")}${dropped ? `; ${dropped}` : ""}`,
+    );
+    if (Math.abs(r.f.residual[r.worst]) > tol)
+      throw new LiftFail(
+        `${what}: the points are not on one plane: ${names[r.worst]} is ${r3(Math.abs(r.f.residual[r.worst]))} m off (tolerance ${tol} m), and no single point left out fixes it; per point (m): ${r.res.join(", ")}`,
+        `leave ${names[r.worst]} out, mark it again, or give "tolerance":${r3(Math.abs(r.f.residual[r.worst]) * 1.2)} if that is meant`,
+      );
+    return { point: r.f.point, normal: r.f.normal };
   }
   throw new LiftFail(
     `${what}: a plane is "symmetry", "ground", a name, {"point","normal"}, {"through":[3 or more lifted points],"tolerance":m} or {"parallel_to":"ground"|"symmetry"|"<plane>","through":"<lifted point>"}`,
@@ -468,17 +583,18 @@ const median = (v: number[]) => {
   return s[Math.floor((s.length - 1) / 2)];
 };
 
-/**
- * {"op":"lift", "pairs":[{"left","right","name"?}], "on_plane":[{"point"|"line","plane","name"?}],
- *  "lines":[{"name","left","right"}], "planes":{...}, "step":px}
- */
-export function liftOp(
+/** One lift call's statements applied to the store (no file, no reply). */
+function liftCall(
   st: LiftState,
   call: Record<string, unknown>,
   B: Basis,
   outlineOf: OutlineOf,
-  file: string,
-): Reply {
+): {
+  out: string[];
+  bad: string[];
+  assumedOut: string[];
+  notes: string[];
+} {
   const L = store(st);
   const extra = (call.planes ?? {}) as Record<string, unknown>;
   const notes: string[] = [];
@@ -641,10 +757,49 @@ export function liftOp(
           `hidden[${i}].same names no axis`,
           '"same":{"y":"pod_top_front"}',
         );
-      const r = liftSame(B, a.at, want);
-      X = r?.at ?? null;
-      missM = r?.missM ?? 0;
       rule = `same ${parts.join(", ")}`;
+      const ks = Object.keys(want).map(Number) as (0 | 1 | 2)[];
+      if (ks.length === 2) {
+        // two coordinates exactly (a station and a height), the third from the ray: the point of
+        // the line of those two coordinates nearest the ray, refused when the ray misses it
+        const f = ([0, 1, 2] as const).find((k) => !ks.includes(k))!;
+        const ray = rayOf(B, a.at);
+        // the line: fixed coordinates, free along axis f; nearest approach to the ray
+        const P0: V3 = [0, 0, 0];
+        P0[ks[0]] = want[ks[0]]!;
+        P0[ks[1]] = want[ks[1]]!;
+        const e: V3 = [0, 0, 0];
+        e[f] = 1;
+        const w0: V3 = [B.P[0] - P0[0], B.P[1] - P0[1], B.P[2] - P0[2]];
+        const bb = ray[f];
+        const aa = ray[0] ** 2 + ray[1] ** 2 + ray[2] ** 2;
+        const dd = ray[0] * w0[0] + ray[1] * w0[1] + ray[2] * w0[2];
+        const ee = w0[f];
+        const den = aa - bb * bb;
+        if (den < 1e-12) X = null;
+        else {
+          const tLine = (aa * ee - bb * dd) / den;
+          const cand: V3 = [P0[0], P0[1], P0[2]];
+          cand[f] = tLine;
+          const q = projectB(B, cand);
+          const tol =
+            Number(q && (raw as { tolerance_px?: number }).tolerance_px) || 3;
+          const miss = q
+            ? Math.hypot(q[0] - a.at[0], q[1] - a.at[1])
+            : Infinity;
+          if (miss > tol)
+            throw new LiftFail(
+              `hidden[${i}] ${name}: the two same rules disagree with the mark: the point at ${parts.join(" and ")} nearest its ray is ${r1(miss)} px from the mark (tolerance ${tol} px)`,
+              `state one axis only ("same":{"${["x", "y", "z"][ks[0]]}":"..."}), mark ${a.name} again, or give "tolerance_px":${Math.ceil(miss)}`,
+            );
+          X = cand;
+          rule += ` (exact, ${r1(miss)} px from the mark)`;
+        }
+      } else {
+        const r = liftSame(B, a.at, want);
+        X = r?.at ?? null;
+        missM = r?.missM ?? 0;
+      }
     } else
       throw new LiftFail(
         `hidden[${i}] needs one rule: "plane", "on_line" or "same"`,
@@ -738,25 +893,283 @@ export function liftOp(
         `${name}: median residual ${r1(med)} px: the two lines are not twins, or the camera is off`,
       );
   }
-  const med = median(res);
-  for (const [i, raw] of ((call.pairs ?? []) as unknown[]).entries()) {
-    const p = raw as { left?: unknown; name?: string };
-    const name =
-      p.name ?? (typeof p.left === "string" ? p.left : `pairs[${i}]`);
-    const r = L.points[name]?.residual_px ?? 0;
-    if (r > Math.max(3 * med, 4))
-      bad.push(`${name}: residual ${r} px, far over the others: not twins?`);
+  void res;
+  return { out, bad, assumedOut, notes };
+}
+
+const KINDS = [
+  "planes",
+  "pairs",
+  "lines",
+  "on_plane",
+  "hidden",
+  "chains",
+] as const;
+type RuleKind = (typeof KINDS)[number];
+
+const emptyRules = (): LiftRules => ({
+  planes: {},
+  pairs: {},
+  lines: {},
+  on_plane: {},
+  hidden: {},
+  chains: {},
+});
+
+/** The name a statement makes (the same rule the lift itself uses). */
+function ruleName(kind: RuleKind, entry: unknown, i: number): string {
+  const e = (entry ?? {}) as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const n =
+    s(e.name) ??
+    (kind === "pairs" || kind === "lines"
+      ? s(e.left)
+      : kind === "on_plane"
+        ? (s(e.point) ?? s(e.line))
+        : kind === "hidden"
+          ? s(e.point)
+          : undefined);
+  return n ?? `${kind}[${i}] ${JSON.stringify(entry)}`;
+}
+
+/** The statements of a call by kind and name. */
+function rulesOfCall(call: Record<string, unknown>): LiftRules {
+  const r = emptyRules();
+  const step = call.step !== undefined ? Number(call.step) : undefined;
+  for (const kind of ["planes", "chains"] as const) {
+    const o = call[kind];
+    if (o && typeof o === "object" && !Array.isArray(o))
+      for (const [k, v] of Object.entries(o)) r[kind][k] = { entry: v, step };
   }
-  writeLifted(st, file);
-  return {
-    ok: true,
-    lifted: out,
-    ...(bad.length ? { inconsistent: bad } : {}),
-    ...(assumedOut.length ? { assumed: assumedOut } : {}),
-    ...(notes.length ? { planes: notes } : {}),
-    file,
-    next: `Skins through these lines: copy "lines" from ${file} into the skin and give "through":["<line>",...]. Points and lines are on the asset's left (+x); twins are mirrored.`,
+  for (const kind of ["pairs", "lines", "on_plane", "hidden"] as const) {
+    const a = call[kind];
+    if (a === undefined) continue;
+    if (!Array.isArray(a))
+      throw new LiftFail(`${kind} must be a list`, `"${kind}":[{...}, ...]`);
+    a.forEach((v, i) => {
+      r[kind][ruleName(kind, v, i)] = { entry: v, step };
+    });
+  }
+  return r;
+}
+
+/** A call made of one statement. */
+function callOf(
+  kind: RuleKind,
+  name: string,
+  rule: { entry: unknown; step?: number },
+): Record<string, unknown> {
+  const step = rule.step !== undefined ? { step: rule.step } : {};
+  if (kind === "planes" || kind === "chains")
+    return { [kind]: { [name]: rule.entry }, ...step };
+  return { [kind]: [rule.entry], ...step };
+}
+
+/** A statement that waits for a point or plane another statement makes. */
+const waits = (e: unknown) =>
+  e instanceof LiftFail && /no lifted point|: no plane "/.test(e.message);
+
+/** Points the camera lifted (its pairs and centre points): kept through a relift. */
+const byCamera = (p: LiftedPoint) => /\(camera\)$/.test(p.from);
+
+/**
+ * Every lift made again from the marks and the kept statements, through the camera B: points,
+ * lines and planes of earlier lifts never stay drawn through an older camera. Statements are
+ * tried in passes until those that wait on another one are made, so the order of statements
+ * (and of calls) does not change the result. Statements in `fresh` that fail throw; kept ones
+ * that fail are reported.
+ */
+function evaluate(
+  st: LiftState,
+  B: Basis,
+  outlineOf: OutlineOf,
+  fresh: Set<string>,
+): {
+  out: string[];
+  bad: string[];
+  assumedOut: string[];
+  notes: string[];
+  relifted: number;
+} {
+  const L = store(st);
+  const rules = (L.rules ??= emptyRules());
+  for (const k of Object.keys(L.points))
+    if (!byCamera(L.points[k])) delete L.points[k];
+  L.lines = {};
+  L.planes = {};
+  const acc = {
+    out: [] as string[],
+    bad: [] as string[],
+    assumedOut: [] as string[],
+    notes: [] as string[],
+    relifted: 0,
   };
+  let todo = KINDS.flatMap((kind) =>
+    Object.keys(rules[kind])
+      .sort()
+      .map((name) => ({ kind, name })),
+  );
+  const failed = new Map<string, unknown>();
+  for (let pass = 0; todo.length && pass < 50; pass++) {
+    const next: typeof todo = [];
+    for (const r of todo) {
+      const key = `${r.kind}:${r.name}`;
+      try {
+        const got = liftCall(
+          st,
+          callOf(r.kind, r.name, rules[r.kind][r.name]),
+          B,
+          outlineOf,
+        );
+        failed.delete(key);
+        if (fresh.has(key)) {
+          acc.out.push(...got.out);
+          acc.assumedOut.push(...got.assumedOut);
+          acc.notes.push(...got.notes);
+        } else acc.relifted++;
+        acc.bad.push(...got.bad);
+      } catch (e) {
+        if (!waits(e)) {
+          if (fresh.has(key)) throw e;
+          acc.bad.push(
+            `kept statement ${r.kind} ${r.name} no longer lifts: ${(e as Error).message}`,
+          );
+          continue;
+        }
+        failed.set(key, e);
+        next.push(r);
+      }
+    }
+    if (next.length === todo.length) break;
+    todo = next;
+  }
+  for (const r of todo) {
+    const key = `${r.kind}:${r.name}`;
+    const e = failed.get(key);
+    if (!e) continue;
+    if (fresh.has(key)) throw e;
+    acc.bad.push(
+      `kept statement ${r.kind} ${r.name} no longer lifts: ${(e as Error).message}`,
+    );
+  }
+  // pairs far over the others are not twins
+  const res = Object.keys(rules.pairs)
+    .map((n) => L.points[n]?.residual_px)
+    .filter((x): x is number => typeof x === "number");
+  const med = median(res);
+  for (const n of Object.keys(rules.pairs)) {
+    const r = L.points[n]?.residual_px ?? 0;
+    if (fresh.has(`pairs:${n}`) && r > Math.max(3 * med, 4))
+      acc.bad.push(`${n}: residual ${r} px, far over the others: not twins?`);
+  }
+  return acc;
+}
+
+/**
+ * Removes lifted points, lines and planes and their statements by name, or by prefix when no name
+ * matches exactly. Returns what was removed.
+ */
+function dropNames(L: LiftStore, v: unknown): string[] {
+  if (v === undefined) return [];
+  const list = typeof v === "string" ? [v] : v;
+  if (!Array.isArray(list) || !list.every((x) => typeof x === "string"))
+    throw new LiftFail(
+      "drop is a list of lifted names or name prefixes",
+      '"drop":["pod_front","wing_"]',
+    );
+  const rules = (L.rules ??= emptyRules());
+  const gone: string[] = [];
+  for (const raw of list as string[]) {
+    const pre = raw.endsWith("*") ? raw.slice(0, -1) : raw;
+    const all = new Set([
+      ...Object.keys(L.points),
+      ...Object.keys(L.lines),
+      ...Object.keys(L.planes),
+      ...KINDS.flatMap((k) => Object.keys(rules[k])),
+    ]);
+    const exact = !raw.endsWith("*") && all.has(raw);
+    const hit = [...all].filter((n) => (exact ? n === raw : n.startsWith(pre)));
+    if (!hit.length)
+      throw new LiftFail(
+        `drop: no lifted name is or starts with "${pre}"`,
+        `lifted: ${[...all].slice(0, 40).join(", ")}`,
+      );
+    for (const n of hit) {
+      delete L.points[n];
+      delete L.lines[n];
+      delete L.planes[n];
+      delete L.pairs?.[n];
+      for (const k of KINDS) delete rules[k][n];
+      gone.push(n);
+    }
+  }
+  return [...new Set(gone)];
+}
+
+/**
+ * {"op":"lift", "pairs":[{"left","right","name"?}], "on_plane":[{"point"|"line","plane","name"?}],
+ *  "hidden":[...], "chains":{...}, "lines":[{"name","left","right"}], "planes":{...}, "step":px,
+ *  "drop":["name" | "prefix"]}. The statements are kept; every lift is made again from them.
+ */
+export function liftOp(
+  st: LiftState,
+  call: Record<string, unknown>,
+  B: Basis,
+  outlineOf: OutlineOf,
+  file: string,
+): Reply {
+  const L = store(st);
+  const before = JSON.stringify(L);
+  try {
+    const dropped = dropNames(L, call.drop);
+    const add = rulesOfCall(call);
+    const rules = (L.rules ??= emptyRules());
+    const fresh = new Set<string>();
+    for (const k of KINDS)
+      for (const [n, r] of Object.entries(add[k])) {
+        rules[k][n] = r;
+        fresh.add(`${k}:${n}`);
+      }
+    const r = evaluate(st, B, outlineOf, fresh);
+    writeLifted(st, file);
+    return {
+      ok: true,
+      lifted: r.out,
+      ...(dropped.length ? { dropped } : {}),
+      ...(r.relifted
+        ? {
+            relifted: `${r.relifted} kept statements made again through the current camera`,
+          }
+        : {}),
+      ...(r.bad.length ? { inconsistent: r.bad } : {}),
+      ...(r.assumedOut.length ? { assumed: r.assumedOut } : {}),
+      ...(r.notes.length ? { planes: r.notes } : {}),
+      file,
+      next: `Skins through these lines: copy "lines" from ${file} into the skin and give "through":["<line>",...]. Points and lines are on the asset's left (+x); twins are mirrored.`,
+    };
+  } catch (e) {
+    st.lifted = JSON.parse(before) as LiftStore;
+    throw e;
+  }
+}
+
+/** After a camera solve: every kept statement made again through the new camera. Reply lines. */
+export function relift(
+  st: LiftState,
+  B: Basis,
+  outlineOf: OutlineOf,
+): string[] {
+  const L = store(st);
+  const n = KINDS.reduce(
+    (a, k) => a + Object.keys(L.rules?.[k] ?? {}).length,
+    0,
+  );
+  if (!n) return [];
+  const r = evaluate(st, B, outlineOf, new Set());
+  return [
+    `${r.relifted} kept lift statements made again through the new camera`,
+    ...r.bad,
+  ];
 }
 
 function lineSpan(p: V3[]): string {
@@ -903,6 +1316,9 @@ export function symmetryCamera(
     throw new LiftFail((e as Error).message, shape);
   }
   const L = store(st);
+  // the points of an earlier camera solve go: the camera lifts its own again
+  for (const k of Object.keys(L.points))
+    if (byCamera(L.points[k])) delete L.points[k];
   L.pairs ??= {};
   for (const p of S.pairsUsed)
     L.pairs[p.name] = { left: p.left, right: p.right };

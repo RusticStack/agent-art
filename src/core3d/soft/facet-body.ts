@@ -5,6 +5,10 @@
 //   facets miss the sculpted surface by more than the tolerance, or a crease was cut, the body
 //   falls back to the seeded method and the reply says so;
 // - a join of such bodies faces every body first and joins the faceted bodies again (seams kept);
+//   weld pieces are made again from the faceted bodies (a weld piece is part of its body, region
+//   `<body>:weld`); bodies that share volume as stated and not once faceted are welded, the
+//   smaller into the larger, 5 cm deep or a tenth of the smaller body's size (the reply says so);
+// - a plate is kept as built (its faces are flat polygons);
 // - anything else (blends, meshes, sculpted joins) uses the seeded method.
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -12,7 +16,8 @@ import { closestOnTri } from "../kernel/mesh/seeded-util.ts";
 import type { SeededReport } from "../kernel/mesh/seeded.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { facetTone } from "../kernel/mesh/facet.ts";
-import { dist, metres, PointGrid, pointOf } from "./geom.ts";
+import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
+import { closestBetween } from "./weld.ts";
 import { facetSkinSpec, landmarksOnto } from "./facet-skin.ts";
 import type { StructuredReport } from "./facet-skin.ts";
 import { joinBodies, seededFacetBody } from "./join.ts";
@@ -307,18 +312,36 @@ export function facetBody(
       "the structured method takes one size in metres",
     );
   if (st.kind === "skin") return structuredSkin(k, body, opts);
+  if (st.kind === "plate") {
+    // a plate's faces are flat polygons already: kept as built
+    const mesh = { ...body.mesh, tone: facetTone(body.mesh, opts.light) };
+    return {
+      ...body,
+      mesh,
+      report: [
+        `${st.op}: plate kept as built (its faces are flat), ${mesh.triangles.length / 3} triangles.`,
+      ],
+      methods: [{ body: st.op, method: "structured" }],
+    };
+  }
   // a join: facet each body, then join the faceted bodies again
   const parts: JoinPart[] = [];
   const report: string[] = [];
   const structured: StructuredReport[] = [];
   const methods: FacetedBody["methods"] = [];
-  for (const p of st.parts) {
+  // weld pieces are not faceted: the join makes them again from the faceted bodies
+  const stated = st.parts.filter((p) => !(p as JoinPart).weldOf) as JoinPart[];
+  for (const p of stated) {
     const f = facetBody(k, p.body, opts);
     parts.push({ ...p, body: f });
     report.push(...f.report.slice(0, 1));
     structured.push(...(f.structured ?? []));
     methods.push(...f.methods);
   }
+  // Contact is kept: bodies that touched as stated and come apart once faceted (a chord cuts
+  // inside a curved face) are welded, the smaller into the larger, by the gap plus a stated depth.
+  const contact = keepContact(k, stated, parts);
+  report.push(...contact);
   const j = joinBodies(k, st.op, parts);
   const mended = mendSeams(j.mesh, opts.minAngle ?? 12);
   const mesh = mended.mesh;
@@ -343,6 +366,91 @@ export function facetBody(
     methods,
     structure: st,
   };
+}
+
+/** Bodies as one mesh with its mirror image when stated mirrored (for contact tests). */
+function withMirror(p: JoinPart): RegionMesh[] {
+  if (!p.mirror) return [p.body.mesh];
+  const m = p.body.mesh;
+  const P = Float64Array.from(m.positions);
+  for (let i = 0; i < P.length; i += 3) P[i] = -P[i];
+  return [m, { ...m, positions: P }];
+}
+
+function boxGap(a: RegionMesh, b: RegionMesh): number {
+  const A = boxOf(a.positions);
+  const B = boxOf(b.positions);
+  let g = 0;
+  for (let q = 0; q < 3; q++)
+    g = Math.max(g, A.min[q] - B.max[q], B.min[q] - A.max[q]);
+  return g;
+}
+
+/**
+ * For each pair of stated bodies that touch (gap under 0.1 mm) and whose faceted copies do not,
+ * a weld of the smaller into the larger: depth 5 cm or a tenth of the smaller body's size. Pairs
+ * already welded by a statement are left as stated. Returns the reply lines.
+ */
+function keepContact(
+  k: MeshKernel,
+  stated: JoinPart[],
+  faceted: JoinPart[],
+): string[] {
+  const notes: string[] = [];
+  const size = (p: JoinPart) => {
+    const b = boxOf(p.body.mesh.positions);
+    return Math.max(
+      b.max[0] - b.min[0],
+      b.max[1] - b.min[1],
+      b.max[2] - b.min[2],
+    );
+  };
+  // two bodies touch when they share some volume (their intersection is not empty)
+  const overlap = (a: JoinPart, b: JoinPart) => {
+    for (const ma of withMirror(a))
+      for (const mb of withMirror(b)) {
+        if (boxGap(ma, mb) > 1e-4) continue;
+        try {
+          if (k.intersection(ma, mb, "contact").triangles.length) return true;
+        } catch {
+          // an empty or failed intersection: not touching here
+        }
+      }
+    return false;
+  };
+  const gapOf = (a: JoinPart, b: JoinPart) => {
+    let g = Infinity;
+    for (const ma of withMirror(a))
+      for (const mb of withMirror(b))
+        g = Math.min(g, closestBetween(ma, mb).gap);
+    return g;
+  };
+  for (let i = 0; i < stated.length; i++)
+    for (let j = i + 1; j < stated.length; j++) {
+      const a = stated[i];
+      const b = stated[j];
+      if (a.subtract || b.subtract) continue;
+      if (a.into === b.name || b.into === a.name) continue;
+      if (!overlap(a, b)) continue;
+      const fa = faceted[i];
+      const fb = faceted[j];
+      if (overlap(fa, fb)) continue;
+      const g = gapOf(fa, fb);
+      const [small, big] = size(fa) <= size(fb) ? [fa, fb] : [fb, fa];
+      if (small.into !== undefined) {
+        notes.push(
+          `contact: ${a.name} and ${b.name} touch as stated and are ${metres(g)} apart once faceted; ${small.name} is already welded into ${small.into}, so this pair is left apart.`,
+        );
+        continue;
+      }
+      const depth = Math.min(0.05, 0.1 * size(small));
+      small.into = big.name;
+      small.weld = depth;
+      notes.push(
+        `contact: ${a.name} and ${b.name} touch as stated and are ${metres(g)} apart once faceted: ${small.name} welded into ${big.name} ${metres(depth)} deep (the weld piece is part of ${small.name}).`,
+      );
+    }
+  return notes;
 }
 
 function minAngle(a: Vec3, b: Vec3, c: Vec3): number {
