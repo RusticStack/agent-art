@@ -81,6 +81,8 @@ export interface CreaseSpec {
   side?: LineRef;
   /** The crease fades out where the section's half width is under this, metres (default a tenth of the widest). */
   fade?: number;
+  /** The crease runs only between these stations along z, metres. */
+  z?: [number, number];
 }
 
 export interface BumpSpec {
@@ -129,6 +131,11 @@ export interface FromViewsSpec {
   on?: string | FootSpec;
   /** Front or rear outline of this body: no section exceeds it. */
   envelope?: OutlineRef;
+  /**
+   * The height of the section's outer edge (its outermost point) at every station, from a line in
+   * the side view (or `{ offset_from, by }`): absolute metres, not scaled with the profile.
+   */
+  edge?: LineRef;
   /** The section shape where none is stated (default chamfer). */
   section?: SectionShape;
   sections?: StatedSection[];
@@ -790,6 +797,7 @@ export function buildFromViews(
     return {
       name: cr.name,
       fade: cr.fade,
+      zr: cr.z,
       top: cr.top
         ? lineOf(refs, cr.top, origin, op, `crease ${cr.name} top`, 0, [
             "top",
@@ -804,6 +812,10 @@ export function buildFromViews(
         : null,
     };
   });
+  const edgeLine = spec.edge
+    ? lineOf(refs, spec.edge, origin, op, "edge", 1, ["left", "right"])
+    : null;
+  let edgeHits = 0;
   const bumps = (spec.bumps ?? []).map((b) => {
     const bp = resolve(refs, b.plan, origin, op, `bump ${b.name} plan`, [
       "top",
@@ -1025,6 +1037,15 @@ export function buildFromViews(
   };
 
   const info: FromViewsInfo = { stations: [], centre: c, checks: [], assumed };
+  /** Where each crease sits round the section, per station (two creases that swap places cross). */
+  const creaseOrder: {
+    z: number;
+    name: string;
+    at: number;
+    outer?: boolean;
+    p?: V2;
+  }[] = [];
+  const creaseOnEdge = new Set<string>();
   const binds: { z: number; by: number }[] = [];
   const creaseHits = new Map<string, number>();
   const creaseFaded = new Map<string, number>();
@@ -1176,11 +1197,28 @@ export function buildFromViews(
         creaseFaded.set(cr.name, (creaseFaded.get(cr.name) ?? 0) + 1);
         continue;
       }
+      if (cr.zr && (z < cr.zr[0] || z > cr.zr[1])) continue;
       const xv = cr.top?.at(z) ?? null;
       const yv = cr.side?.at(z) ?? null;
       if (xv === null && yv === null) continue;
       if ((cr.top && xv === null) || (cr.side && yv === null)) continue;
       const nm = `crease.${cr.name}`;
+      if (xv !== null && Math.abs(xv - c) >= 0.985 * half) {
+        // on the plan's edge: the crease is the section's outer point (moved to the side line's
+        // height when there is one), not a second point beside it (that would be a wall)
+        const k = setOuter(h, yv);
+        if (k > 0)
+          creaseOrder.push({
+            z,
+            name: cr.name,
+            at: k,
+            outer: true,
+            p: [h.pts[k][0], h.pts[k][1]],
+          });
+        creaseHits.set(cr.name, (creaseHits.get(cr.name) ?? 0) + 1);
+        creaseOnEdge.add(cr.name);
+        continue;
+      }
       if (xv !== null && yv !== null) {
         const p: V2 = [Math.min(half, Math.abs(xv - c)), yv];
         const i = nearestSeg(h, p);
@@ -1207,6 +1245,18 @@ export function buildFromViews(
         insertAt(h, bi, [bu, yv], nm, true);
       }
       creaseHits.set(cr.name, (creaseHits.get(cr.name) ?? 0) + 1);
+      creaseOrder.push({ z, name: cr.name, at: -1 });
+    }
+    // where each crease sits round the section, once all are in
+    for (const o of creaseOrder)
+      if (o.z === z && !o.outer) o.at = h.names.indexOf(`crease.${o.name}`);
+    // the outer edge's height from a side line (absolute, not scaled with the profile)
+    if (edgeLine) {
+      const y = edgeLine.at(z);
+      if (y !== null) {
+        setOuter(h, y);
+        edgeHits++;
+      }
     }
     // remove near-duplicate neighbours
     for (let i = h.pts.length - 1; i > 0; i--)
@@ -1246,6 +1296,43 @@ export function buildFromViews(
     if (bound > 1e-4) binds.push({ z, by: bound });
     rows.push({ z, h, half, bottom, top, label });
   }
+  // two creases that swap places round the section between stations cross each other: refused
+  // with the stations where they swap and a z range that keeps them apart
+  for (let a = 0; a < creases.length; a++)
+    for (let b = a + 1; b < creases.length; b++) {
+      const A = creases[a].name;
+      const B = creases[b].name;
+      let prev: { z: number; s: number } | null = null;
+      for (const z of [...new Set(creaseOrder.map((o) => o.z))].sort(
+        (p, q) => p - q,
+      )) {
+        const pa = creaseOrder.find((o) => o.z === z && o.name === A);
+        const pb = creaseOrder.find((o) => o.z === z && o.name === B);
+        if (!pa || !pb || pa.at < 0 || pb.at < 0) continue;
+        const sg = Math.sign(pa.at - pb.at);
+        if (prev && sg !== 0 && prev.s !== 0 && sg !== prev.s) {
+          // keep the shorter crease on the side of the crossing where it is longer
+          const za = creaseOrder.filter((o) => o.name === A).map((o) => o.z);
+          const zb = creaseOrder.filter((o) => o.name === B).map((o) => o.z);
+          const short =
+            Math.max(...za) - Math.min(...za) <=
+            Math.max(...zb) - Math.min(...zb)
+              ? A
+              : B;
+          const zz = short === A ? za : zb;
+          const lo = Math.min(...zz);
+          const hi = Math.max(...zz);
+          const range: [number, number] =
+            prev.z - lo >= hi - z ? [r3(lo), r3(prev.z)] : [r3(z), r3(hi)];
+          throw fail(
+            `creases ${A} and ${B} cross between z ${m2(prev.z)} and ${m2(z)}: their points swap places round the section there, so the skin would cross itself`,
+            `${op}:crease.${short}`,
+            `keep ${short} on one side of the crossing: { "name": "${short}", ..., "z": [${range.join(", ")}] }, or trace its line so it stays ${prev.s > 0 ? "after" : "before"} ${short === A ? B : A}`,
+          );
+        }
+        if (sg !== 0) prev = { z, s: sg };
+      }
+    }
   // every station gets the same named corners in the same order (a corner missing at a station
   // goes in on its path at the fraction it has at the nearest station that has it), so neighbouring
   // sections join corner to corner and never fold where a bump, crease or blend starts
@@ -1425,6 +1512,22 @@ export function buildFromViews(
         }
       : {},
   );
+  // a crease on the plan's edge is the outer point: its line runs through those points
+  for (const nm of creaseOnEdge) {
+    const pts = creaseOrder
+      .filter((o) => o.name === nm && o.outer && o.p)
+      .sort((a, b) => a.z - b.z);
+    if (pts.length < 2) continue;
+    for (const [sfx, sg] of [
+      ["_l", 1],
+      ["_r", -1],
+    ] as const)
+      body.lines.push({
+        name: `${op}:crease.${nm}${sfx}`,
+        kind: "crease",
+        points: pts.map((o) => [c + sg * o.p![0], o.p![1], o.z] as Vec3),
+      });
+  }
   // standing on another body: the base follows its top surface
   const baseWords: string[] = [];
   if (spec.on) {
@@ -1495,6 +1598,9 @@ export function buildFromViews(
             body,
             creases.map((c) => c.name),
             bumps.map((b) => b.spec.name),
+            info.stations,
+            widestHalf,
+            spacing,
           ),
         ]),
     ...warnings,
@@ -1512,9 +1618,13 @@ export function buildFromViews(
         ? `envelope ${env.o.name} binds at ${binds.length} station(s): most ${m2(Math.max(...binds.map((b) => b.by)))} m in at z ${m2(binds.reduce((a, b) => (b.by > a.by ? b : a)).z)}`
         : `envelope ${env.o.name}: no section exceeds it`,
     );
+  if (edgeLine)
+    report.push(
+      `edge: the outer point's height from ${edgeLine.name} at ${edgeHits} of ${info.stations.length} stations (absolute, not scaled with the profile)`,
+    );
   for (const cr of creases)
     report.push(
-      `crease ${cr.name}: on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})${creaseFaded.get(cr.name) ? `; faded out at ${creaseFaded.get(cr.name)} station(s) where the section's half width is under ${m2(cr.fade ?? 0.1 * widestHalf)} m` : ""}`,
+      `crease ${cr.name}: ${creaseOnEdge.has(cr.name) ? `on the plan's edge at ${creaseOrder.filter((o) => o.name === cr.name && o.outer).length} station(s) (it is the section's outer point there, no wall)${creaseOrder.some((o) => o.name === cr.name && !o.outer) ? `, inside the plan at ${creaseOrder.filter((o) => o.name === cr.name && !o.outer).length}: if the skin is not valid, split it into two creases by z where it leaves the edge` : ""}, ` : ""}on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})${creaseFaded.get(cr.name) ? `; faded out at ${creaseFaded.get(cr.name)} station(s) where the section's half width is under ${m2(cr.fade ?? 0.1 * widestHalf)} m` : ""}`,
     );
   for (const b of bumps)
     report.push(
@@ -1675,10 +1785,42 @@ function endSteps(
 }
 
 /** The crease, bump or end nearest a validity fault: what most likely caused it, and what to try. */
+/**
+ * Set the section's outer point (largest u; of two at the same u, the one nearer y) to height y
+ * (or keep its height when y is null); points beside it at the same u stay on their side of it.
+ * Returns its index.
+ */
+function setOuter(h: AbsHalf, y: number | null): number {
+  let umax = -Infinity;
+  for (let i = 1; i < h.pts.length - 1; i++) umax = Math.max(umax, h.pts[i][0]);
+  const tol = 1e-6 + 1e-3 * umax;
+  let k = -1;
+  for (let i = 1; i < h.pts.length - 1; i++)
+    if (h.pts[i][0] >= umax - tol)
+      if (
+        k < 0 ||
+        (y !== null && Math.abs(h.pts[i][1] - y) < Math.abs(h.pts[k][1] - y))
+      )
+        k = i;
+  if (k < 0 || y === null) return k;
+  h.pts[k] = [h.pts[k][0], y];
+  const gap = 1e-3;
+  for (let i = k - 1; i >= 1 && h.pts[i][0] >= umax - tol; i--)
+    if (h.pts[i][1] < h.pts[i + 1][1] + gap)
+      h.pts[i] = [h.pts[i][0], h.pts[i + 1][1] + gap];
+  for (let i = k + 1; i < h.pts.length - 1 && h.pts[i][0] >= umax - tol; i++)
+    if (h.pts[i][1] > h.pts[i - 1][1] - gap)
+      h.pts[i] = [h.pts[i][0], h.pts[i - 1][1] - gap];
+  return k;
+}
+
 function faultCause(
   body: SoftBody,
   creases: string[],
   bumps: string[],
+  stations: { z: number; half: number }[] = [],
+  widest = 0,
+  spacing = 0.5,
 ): string {
   const f = body.mesh.check?.faults?.[0] as { at?: number[] } | undefined;
   if (!f?.at) return "cause: not found (no fault position)";
@@ -1697,5 +1839,27 @@ function faultCause(
   if (!best.name)
     return `cause: the fault at [${at.map((v) => r3(v)).join(", ")}] is not near a crease or bump: check the outlines there`;
   const kind = best.name.startsWith("crease.") ? "crease" : "bump";
-  return `cause: most likely ${kind} ${best.name} (${r3(best.d)} m from the fault at [${at.map((v) => r3(v)).join(", ")}]); ${kind === "crease" ? "give the crease fade (metres of half width under which it stops), or start its line further from the end" : "trace the bump inside the body's own outline"}`;
+  // fade helps only where the section is narrow; where it is wide, the crease's own line is the fault
+  const st = stations.length
+    ? stations.reduce((p, q) =>
+        Math.abs(q.z - at[2]) < Math.abs(p.z - at[2]) ? q : p,
+      )
+    : null;
+  const narrow = st !== null && widest > 0 && st.half < 0.25 * widest;
+  const cname = best.name.replace(/^crease\./, "").replace(/_[lr]$/, "");
+  const line = body.lines.find((l) => l.name.endsWith(best.name));
+  const zs = line ? line.points.map((p) => p[2]) : [at[2]];
+  const lo = Math.min(...zs);
+  const hi = Math.max(...zs);
+  const cut: [number, number] =
+    at[2] - lo >= hi - at[2]
+      ? [r3(lo), r3(at[2] - spacing)]
+      : [r3(at[2] + spacing), r3(hi)];
+  const fix =
+    kind !== "crease"
+      ? "trace the bump inside the body's own outline"
+      : narrow
+        ? `the section is narrow there (half width ${r3(st!.half)} m of ${r3(widest)} m): give the crease fade over ${r3(st!.half)} m, or start its line further from the end`
+        : `the section is wide there (half width ${st ? r3(st.half) : "?"} m), so fade does not apply: stop the crease before the fault with { "name": "${cname}", ..., "z": [${cut.join(", ")}] }, or trace its line inside the plan's outline there`;
+  return `cause: most likely ${kind} ${best.name} (${r3(best.d)} m from the fault at [${at.map((v) => r3(v)).join(", ")}]); ${fix}`;
 }
