@@ -1,6 +1,7 @@
 // What every soft-body operation yields: a region mesh plus the names a later step needs
 // (named lines such as chines and seams, landmarks) and the measured facts for the reply.
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
+import type { SkinSpec } from "./skin.ts";
 
 /** A named line on the body, as points in metres (kept as hard edges in the mesh too). */
 export interface NamedLine {
@@ -22,6 +23,23 @@ export interface SkinParam {
   p: Float64Array;
 }
 
+/**
+ * How a body was built, for faceting from its own structure. A skin keeps its spec and the dense
+ * positions it was built with (a sculpt moves the mesh, not these); a join keeps its parts.
+ */
+export type SoftStructure =
+  | { kind: "skin"; op: string; spec: SkinSpec; dense: Float64Array }
+  | {
+      kind: "join";
+      op: string;
+      parts: {
+        name: string;
+        body: SoftBody;
+        mirror?: boolean;
+        subtract?: boolean;
+      }[];
+    };
+
 export interface SoftBody {
   mesh: RegionMesh;
   lines: NamedLine[];
@@ -30,4 +48,6 @@ export interface SoftBody {
   param?: SkinParam;
   /** Reply lines, most important first. */
   report: string[];
+  /** Skins and joins: what structured faceting rebuilds from. */
+  structure?: SoftStructure;
 }

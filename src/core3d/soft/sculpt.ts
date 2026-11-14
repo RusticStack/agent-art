@@ -496,6 +496,9 @@ export function sculpt(body: SoftBody, op: string, s: SculptOp): SculptResult {
     ),
     landmarks: body.landmarks.map((l) => ({ ...l, at: follow(l.at) })),
     param: body.param,
+    // a skin keeps its structure (its spec and the positions it was built with); a join's
+    // parts no longer describe the moved surface
+    structure: body.structure?.kind === "skin" ? body.structure : undefined,
     moved,
     report: [
       `${s.op} on ${op}: moved ${n} vertices, largest ${metres(max)}, mean ${metres(moved.mean)}${s.symmetry === "x" ? `, symmetric (${pairs} mirrored pairs)` : ""}; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}.`,

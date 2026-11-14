@@ -13,7 +13,22 @@ export { buildBlend, meshField } from "./blend.ts";
 export type { BlendSpec, BlendPrimitive } from "./blend.ts";
 export { sculpt, sculptAll } from "./sculpt.ts";
 export type { SculptOp, SculptWhere, SculptResult, Falloff } from "./sculpt.ts";
-export { joinBodies, facetBody, mirrorPair, insideMesh } from "./join.ts";
+export {
+  joinBodies,
+  facetBody,
+  seededFacetBody,
+  mirrorPair,
+  insideMesh,
+} from "./join.ts";
+export type { FacetedBody } from "./facet-body.ts";
+export { facetSkinSpec } from "./facet-skin.ts";
+export type {
+  CornerRule,
+  StationRule,
+  StructuredOptions,
+  StructuredReport,
+} from "./facet-skin.ts";
+export { mendSeams } from "./seams.ts";
 export type { JoinPart, JoinReport, FacetBodyOptions } from "./join.ts";
 export { skinHandles, skinFreeSpecs } from "./handles.ts";
 export type { ProportionHandle } from "./handles.ts";

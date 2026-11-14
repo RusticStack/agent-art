@@ -79,14 +79,14 @@ const fail = (
 
 // ---------- spine ----------
 
-interface Frame {
+export interface Frame {
   o: Vec3;
   t: Vec3;
   u: Vec3;
   v: Vec3;
 }
 
-interface Spine {
+export interface Spine {
   length: number;
   at(s: number): Frame;
 }
@@ -192,7 +192,7 @@ function bentSpine(points: Vec3[], where: string): Spine {
 // ---------- interpolation ----------
 
 /** Monotone cubic (Fritsch-Carlson) through (xs, ys). */
-function monotone(xs: number[], ys: number[]): (x: number) => number {
+export function monotone(xs: number[], ys: number[]): (x: number) => number {
   const n = xs.length;
   if (n === 2)
     return (x) => ys[0] + ((ys[1] - ys[0]) * (x - xs[0])) / (xs[1] - xs[0]);
@@ -236,7 +236,9 @@ function monotone(xs: number[], ys: number[]): (x: number) => number {
 
 // ---------- the skin ----------
 
-const endOf = (e: EndSpec | undefined): { kind: EndKind; length?: number } =>
+export const endOf = (
+  e: EndSpec | undefined,
+): { kind: EndKind; length?: number } =>
   e === undefined ? { kind: "flat" } : typeof e === "string" ? { kind: e } : e;
 
 /** Section positions along the spine, metres. */
@@ -257,7 +259,7 @@ export function sectionPositions(
   });
 }
 
-function spineOf(spec: SkinSpec, op: string): Spine {
+export function spineOf(spec: SkinSpec, op: string): Spine {
   const sp = spec.spine ?? {};
   if ("points" in sp) return bentSpine(sp.points, op);
   const start = sp.start ?? [0, 0, 0];
@@ -280,7 +282,7 @@ function spineOf(spec: SkinSpec, op: string): Spine {
 }
 
 /** Side of an outline segment by its outward normal in (u, v): u > 0 is the asset's left. */
-function sideOfNormal(nu: number, nv: number): string {
+export function sideOfNormal(nu: number, nv: number): string {
   if (Math.abs(nv) >= Math.abs(nu)) return nv > 0 ? "top" : "bottom";
   return nu > 0 ? "left" : "right";
 }
@@ -688,6 +690,12 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
     landmarks: [],
     param: { s: Float64Array.from(sv), p: Float64Array.from(pv) },
     report: [],
+    structure: {
+      kind: "skin",
+      op,
+      spec,
+      dense: Float64Array.from(mesh.positions),
+    },
   };
   body.landmarks = (spec.landmarks ?? []).map((l) =>
     resolveLandmark(body, op, l),
