@@ -18,7 +18,13 @@ import { Part } from "../kernel/exact/part.ts";
 import { PLANES } from "../kernel/exact/section.ts";
 import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
-import { Geometry, describeDirection, fmtP, partMesh } from "../place/index.ts";
+import {
+  Geometry,
+  describeDirection,
+  fmtP,
+  partMesh,
+  pointTriangle,
+} from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
 import { resolvePicturePoints } from "./picture-points.ts";
@@ -1020,12 +1026,30 @@ function pieceSelect(
   }
   let best = ps[0]!;
   if (Array.isArray(o.near)) {
+    // the piece the point lies on (nearest of its triangles), not the nearest centre: an L-shaped
+    // piece round a window has its centre off its own area
     const q = o.near as Vec3;
+    const m = partMesh(cad, p);
+    const P = m.positions;
+    const T = m.triangles;
+    const vx = (i: number): Vec3 => [P[i * 3]!, P[i * 3 + 1]!, P[i * 3 + 2]!];
+    const dist = new Map<string, number>();
+    for (let t = 0; t < T.length / 3; t++) {
+      const n = m.regions[m.region[t]!]!.name;
+      if (!ps.some((x) => x.name === n)) continue;
+      const d = pointTriangle(
+        q,
+        vx(T[t * 3]!),
+        vx(T[t * 3 + 1]!),
+        vx(T[t * 3 + 2]!),
+      );
+      if (d < (dist.get(n) ?? Infinity)) dist.set(n, d);
+    }
     best = ps
       .slice()
       .sort(
         (a, b) =>
-          Math.hypot(...sub(a.centre, q)) - Math.hypot(...sub(b.centre, q)),
+          (dist.get(a.name) ?? Infinity) - (dist.get(b.name) ?? Infinity),
       )[0]!;
   } else {
     const words = String(o.part).split(/[ _-]+/);
@@ -1150,6 +1174,23 @@ export function withRefs<K extends Record<string, AnyKind>>(
           host,
           get face() {
             if (typeof sel === "string" && sel.includes(":")) return sel;
+            // a piece named by place: its face (the pieces share its plane)
+            const fs = (sel as Params | undefined)?.face;
+            if (typeof fs === "string" && fs.includes(":")) {
+              // by place word or a metres point now; a picture point as `near` is not yet carried
+              // through: the plain name (its pieces share one plane)
+              const o = sel as Params;
+              if (o.part === undefined && !Array.isArray(o.near)) return fs;
+              const r = pieceSelect(
+                cad,
+                ctx,
+                host,
+                sel,
+                `step "${a.op.id}"`,
+                [],
+              );
+              return typeof r === "string" ? r : fs;
+            }
             if (!host || sel === undefined) return undefined;
             return faceToward(cad, host, sel, `step "${a.op.id}"`)?.name;
           },

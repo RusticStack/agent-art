@@ -96,6 +96,42 @@ test("the cut's reply places each piece; a row names its piece by place", async 
   );
 });
 
+test("a point names the piece it lies on, not the piece whose centre is nearest (an L-shaped piece)", async () => {
+  // the rear stands taller: the rear piece is an L whose centre lies high and far back
+  const tall: S = [
+    "housing",
+    "profile",
+    "form",
+    {
+      outline: {
+        start: [-0.2, 0],
+        segments: [
+          { to: [0.2, 0] },
+          { to: [0.2, 0.12] },
+          { to: [0.1, 0.12] },
+          { to: [0.1, 0.06] },
+          { to: [-0.2, 0.06] },
+        ],
+        close: true,
+      },
+      width: 0.06,
+    },
+    [],
+  ];
+  // a point low on the rear piece, just behind the window: nearer the front piece's centre
+  const r = await run([
+    tall,
+    steps[1]!,
+    slots({ face: "housing:side_left", near: [0.03, 0.005, 0.025] }, -0.02),
+  ]);
+  assert.ok(r.ok, r.error?.message ?? "");
+  const cut = refLines(r.results.get("win") as Part).join(" ");
+  const rear = /#(\d) rear/.exec(cut)?.[1];
+  assert.ok(rear, cut);
+  const row = refLines(r.results.get("slots") as Part).join(" ");
+  assert.match(row, new RegExp(`is "housing:side_left#${rear}"`));
+});
+
 test("a piece by the nearest point, and a word that is no place refused with the pieces", async () => {
   const r = await run([
     ...steps,

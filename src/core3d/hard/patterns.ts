@@ -1031,8 +1031,18 @@ export function applyPattern(
       if (h && roleRe.test(nm.slice(nm.indexOf(":") + 1)))
         return `on earlier feature ${nm.split(":")[0]} (${nm})`;
     }
-    if (miss)
-      return `off face ${p.host.name} near (${fmtM(miss[0])}, ${fmtM(miss[1])}) m`;
+    if (miss) {
+      // say which face is there instead (a shaped side's slope, the face past a border)
+      const w = p.host.world(miss);
+      const n = p.host.info.normal;
+      const h = rays.ray(add(w, scale(n, BIG)), scale(n, -1), null)[0];
+      const nm = h ? mesh.regions[h.region]!.name : "";
+      const there =
+        nm && nm !== p.host.name
+          ? `; face ${nm} is there, at (${w.map((x) => x.toFixed(3)).join(", ")}) m`
+          : "";
+      return `off face ${p.host.name} near (${fmtM(miss[0])}, ${fmtM(miss[1])}) m${there}`;
+    }
     if (!p.host.hit(p.copy.at)) return `off face ${p.host.name}`;
     if (otherPts.length) {
       const F = p.host.info.frame;

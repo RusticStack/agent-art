@@ -313,8 +313,12 @@ export function pictureWorld(
     );
   const m = meshOf(env.cad, f.part);
   const geo = new Geometry(m);
-  const info = geo.face(f.name, where);
   const base = f.name.replace(/#\d+$/, "");
+  // a face in pieces named by its plain name: the ray meets any piece; the plane is the first's
+  const piece0 = geo.faceNames().find((n) => n.replace(/#\d+$/, "") === base);
+  const info = geo.faceNames().includes(f.name)
+    ? geo.face(f.name, where)
+    : geo.face(piece0 ?? f.name, where);
   const hit = hitRegions(
     m,
     r,
@@ -332,13 +336,16 @@ export function pictureWorld(
     (info.up[0] + info.up[1]) / 2,
   );
   const Ld = Math.hypot(...r.d) || 1;
-  if (Math.abs(dot(n, r.d)) / Ld < 0.08) {
-    // seen edge on: the place along the face from the picture, across it the face's middle
+  // seen edge on, or nearly (under about 20 degrees) with the point off the face: the place
+  // along the face from the picture, across it the face's middle (a grazing ray's crossing of the
+  // plane says little across the face)
+  const graze = Math.abs(dot(n, r.d)) / Ld;
+  if (graze < 0.35) {
     const P0 = meetPlane(r, r.n, dot(centre, r.n));
     if (!P0) return fail(`does not reach face "${f.name}".`, "check the point");
     const X = add(P0!, n, -dot(sub(P0!, centre), n));
     notes.push(
-      `${label}: the ${r.side} view sees face "${f.name}" edge on, so the point fixes its place along the face; across it, it takes the face's middle (${fmtP(X)} m).`,
+      `${label}: the ${r.side} view sees face "${f.name}" ${graze < 0.08 ? "edge on" : `nearly edge on (${((Math.asin(Math.min(1, graze)) * 180) / Math.PI).toFixed(0)} degrees)`}, so the point fixes its place along the face; across it, it takes the face's middle (${fmtP(X)} m).`,
     );
     return X.map(r6) as Vec3;
   }
