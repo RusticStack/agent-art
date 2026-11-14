@@ -10,6 +10,7 @@
 // against the plan and the thickness profile in their views.
 // Axes: metres, Y up, the craft faces +Z, its left is +X. The chord runs along z (leading edge at
 // the larger z).
+import { isSeededLook, seededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -28,6 +29,7 @@ import {
   type Resolved,
 } from "./fromviews.ts";
 import { loftRows, type LoftRow } from "./fvloft.ts";
+import { footBody, footSpec, placeFoot } from "./foot.ts";
 import type { SoftBody } from "./types.ts";
 
 type V2 = [number, number];
@@ -47,6 +49,8 @@ export interface SpanSection {
   le?: number;
   /** Trailing edge thickness as a fraction of the section's thickness (default 0). */
   te?: number;
+  /** Trailing edge thickness in metres (a blunt edge of that height at every station); wins over `te`. */
+  te_thick?: number;
 }
 
 export interface SpanInfo {
@@ -142,6 +146,25 @@ export function spanHalf(s: SpanSection): { t: number; h: number }[] {
   return pts;
 }
 
+/** A half path with a point at every 1/n of the chord too (half thickness read off its sides). */
+export function denseHalf(
+  pts: { t: number; h: number }[],
+  n: number,
+): { t: number; h: number }[] {
+  const out = pts.map((p) => ({ ...p }));
+  for (let k = 1; k < n; k++) {
+    const t = k / n;
+    if (out.some((p) => Math.abs(p.t - t) < 0.5 / n)) continue;
+    const i = out.findIndex((p, j) => j > 0 && p.t > t);
+    if (i < 1) continue;
+    const a = out[i - 1];
+    const b = out[i];
+    const f = (t - a.t) / (b.t - a.t || 1);
+    out.splice(i, 0, { t, h: a.h + f * (b.h - a.h) });
+  }
+  return out;
+}
+
 /** The part of a station's half path that a body along a span needs. */
 type Row = { s: number; le: number; te: number; mid: number; half: number };
 
@@ -186,10 +209,13 @@ export function buildAlongSpan(
   op: string,
   spec: FromViewsSpec,
   refs: References,
+  bodies?: Map<string, SoftBody> | Record<string, SoftBody>,
 ): SoftBody & { span: SpanInfo } {
   const along = spec.along as "x" | "y";
   const origin = spec.origin_px;
   const assumed: string[] = [];
+  const foot = spec.on ? footSpec(spec.on) : null;
+  const onBody = foot ? footBody(op, foot, bodies) : null;
   // plan: top view for x (pairs (z, x)), side view for y (pairs (z, y))
   const plan = resolve(
     refs,
@@ -237,13 +263,51 @@ export function buildAlongSpan(
       op,
       "check both pictures' world origin (op view, origin) and that both outlines are this body's",
     );
-  // the root is the end nearer the craft's middle plane
-  const rootS = Math.abs(s0) <= Math.abs(s1) ? s0 : s1;
+  // the root is the end nearer the craft's middle plane, or nearer the body it stands on
+  let rootS = Math.abs(s0) <= Math.abs(s1) ? s0 : s1;
+  if (onBody) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    const BP = onBody.mesh.positions;
+    for (let i = sAxis; i < BP.length; i += 3) {
+      lo = Math.min(lo, BP[i]);
+      hi = Math.max(hi, BP[i]);
+    }
+    const bc = (lo + hi) / 2;
+    rootS = Math.abs(s0 - bc) <= Math.abs(s1 - bc) ? s0 : s1;
+  }
+  // a fin's cant: degrees, or the middle line of an outline in the front or rear view
+  const cantRef =
+    spec.cant !== undefined && typeof spec.cant !== "number"
+      ? resolve(refs, spec.cant, origin, op, "cant", ["front", "back"])
+      : null;
+  const TC = cantRef ? poly2(cantRef, tAxis, sAxis) : null;
+  const cantDeg = typeof spec.cant === "number" ? spec.cant : undefined;
+  if (spec.cant !== undefined && along !== "y")
+    throw fail(
+      `cant is for a body along y (a fin); along ${along} give dihedral`,
+      op,
+      `{ "along": "x", "dihedral": 5 }`,
+    );
+  const thickM = spec.thick;
+  if (
+    thickM &&
+    (!(thickM.root > 0) || (thickM.tip !== undefined && !(thickM.tip >= 0)))
+  )
+    throw fail(
+      "thick needs root (and tip) thickness in metres over 0",
+      op,
+      '{ "thick": { "root": 0.12, "tip": 0.04 } }',
+    );
   const spacing = spec.spacing ?? span / 8;
   const turn = spec.turn ?? 30;
   const sec = (spec.section ?? {}) as SpanSection;
-  const fam = spanHalf(sec);
-  const famName = `${sec.family ?? "wing"}${sec.le ? ` le ${sec.le}` : ""}${sec.te ? ` te ${sec.te}` : ""}`;
+  const teM = sec.te_thick !== undefined && sec.te_thick > 0 ? sec.te_thick : 0;
+  // a root on another body follows its surface: at least 9 points along the chord
+  const halfOf = (x: SpanSection) =>
+    foot ? denseHalf(spanHalf(x), 8) : spanHalf(x);
+  const fam = halfOf(teM ? { ...sec, te: 0.5 } : sec);
+  const famName = `${sec.family ?? "wing"}${sec.le ? ` le ${sec.le}` : ""}${teM ? ` trailing edge ${teM} m thick` : sec.te ? ` te ${sec.te}` : ""}`;
   // stated thickness (fraction of the chord) and middle line
   const st = spec.thickness;
   const fracAt = (s: number): number | null => {
@@ -255,13 +319,18 @@ export function buildAlongSpan(
     const b = o.tip ?? a;
     return a + t * (b - a);
   };
-  if (!thickRef && st === undefined)
+  if (!thickRef && st === undefined && !thickM)
     assumed.push(
       "thickness 12 % of the chord (none stated, no thickness profile)",
     );
   const dih = spec.dihedral;
-  const h0 = spec.height ?? 0;
-  if (!thickRef && spec.height === undefined)
+  const h0 = (along === "y" ? spec.x : undefined) ?? spec.height ?? 0;
+  if (
+    !thickRef &&
+    !TC &&
+    spec.height === undefined &&
+    (along !== "y" || spec.x === undefined)
+  )
     assumed.push(
       `root middle at ${along === "x" ? "y" : "x"} 0 (no height stated, no thickness profile)`,
     );
@@ -343,6 +412,30 @@ export function buildAlongSpan(
       stationS.push({ s: fixed[i], step: "after" });
     } else stationS.push({ s: fixed[i] });
   }
+  // the cant an outline gives: the least-squares slope of its middle line over the span
+  let cantFit = 0;
+  if (TC) {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let k = 1; k < 20; k++) {
+      const s = s0 + (span * k) / 20;
+      const c = crossings(TC, s);
+      if (c.length < 2) continue;
+      xs.push(Math.abs(s - rootS));
+      ys.push((c[0] + c[c.length - 1]) / 2);
+    }
+    if (xs.length >= 2) {
+      const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+      const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+      let sxy = 0;
+      let sxx = 0;
+      xs.forEach((x, i) => {
+        sxy += (x - mx) * (ys[i] - my);
+        sxx += (x - mx) ** 2;
+      });
+      cantFit = sxx > 0 ? (sxy / sxx) * (Math.sign(my) || 1) : 0;
+    }
+  }
   // a row per station
   const rowAt = (s: number, probe: number): Row | null => {
     const cs = crossings(P, probe);
@@ -359,6 +452,26 @@ export function buildAlongSpan(
     } else {
       half = ((fracAt(s) ?? 0.12) * (le - te)) / 2;
       mid = h0;
+    }
+    if (thickM) {
+      const t = Math.abs(s - rootS) / (span || 1);
+      const tip = thickM.tip ?? thickM.root;
+      half = (thickM.root + t * (tip - thickM.root)) / 2;
+    }
+    if (TC) {
+      const ys = crossings(TC, probe);
+      if (ys.length >= 2) mid = (ys[0] + ys[ys.length - 1]) / 2;
+    }
+    if (cantDeg !== undefined) {
+      const side = Math.sign(h0) || 1;
+      mid =
+        h0 + side * Math.tan((cantDeg * Math.PI) / 180) * Math.abs(s - rootS);
+    }
+    // a canted fin is sheared, not turned: its thickness across the lean is the stated one
+    if (along === "y" && (cantDeg !== undefined || TC)) {
+      const a =
+        cantDeg !== undefined ? (cantDeg * Math.PI) / 180 : Math.atan(cantFit);
+      half /= Math.cos(a);
     }
     if (dih !== undefined) {
       // stated dihedral: the middle rises (along x) by tan(dihedral) per metre of span from the root
@@ -385,7 +498,10 @@ export function buildAlongSpan(
   for (let i = 1; i < names.length; i++)
     while (names.slice(0, i).includes(names[i])) names[i] = `${names[i]}_`;
   const pathOf = (r: Row): V2[] =>
-    fam.map(({ t, h }) => [h * r.half, r.le - t * (r.le - r.te)] as V2);
+    (teM
+      ? halfOf({ ...sec, te: Math.min(1, teM / (2 * r.half || 1)) })
+      : fam
+    ).map(({ t, h }) => [h * r.half, r.le - t * (r.le - r.te)] as V2);
   const rows: (LoftRow & { info: Row; step?: boolean })[] = [];
   for (let i = 0; i < stationS.length; i++) {
     const st2 = stationS[i];
@@ -482,6 +598,54 @@ export function buildAlongSpan(
       .replace(/rim\.tail$/, "rim.root")
       .replace(/rim\.nose$/, "rim.tip");
   m.check = checkMesh(m as RegionMesh);
+  // the foot on another body: the root follows its surface
+  const footWords: string[] = [];
+  if (foot && onBody) {
+    const rs = [...rows].sort((a, b) => a.z - b.z);
+    const midAt = (s: number): number => {
+      if (rs.length === 1) return rs[0].c;
+      let i = 1;
+      while (i < rs.length - 1 && s > rs[i].z) i++;
+      const a = rs[i - 1];
+      const b = rs[i];
+      return a.c + ((s - a.z) / (b.z - a.z || 1)) * (b.c - a.c);
+    };
+    let r0 = Infinity;
+    let r1 = -Infinity;
+    for (let i = sAxis; i < P3.length; i += 3) {
+      r0 = Math.min(r0, P3[i]);
+      r1 = Math.max(r1, P3[i]);
+    }
+    const atRoot0 = Math.abs(r0 - rootS) <= Math.abs(r1 - rootS);
+    const placed = placeFoot(
+      op,
+      m as RegionMesh,
+      onBody,
+      foot.body,
+      {
+        sAx: sAxis as 0 | 1,
+        tAx: tAxis as 0 | 1,
+        rootS: atRoot0 ? r0 : r1,
+        tipS: atRoot0 ? r1 : r0,
+        midAt,
+      },
+      foot,
+    );
+    footWords.push(...placed.words);
+    // the moved root is no longer the outline's: lines along the body follow the mesh
+    delete body.structure;
+  }
+  // the seeded look: irregular flat facets (after the foot is placed)
+  const lookWords: string[] = [];
+  let plainMesh: RegionMesh | null = null;
+  if (isSeededLook(spec.facets)) {
+    const l = seededLook(op, body, spec.facets);
+    lookWords.push(...l.words);
+    if (l.ok) {
+      plainMesh = m as RegionMesh;
+      body.mesh = l.body.mesh;
+    }
+  }
   // checks: plan and thickness profile
   const tol = Math.max(
     spec.tolerance ??
@@ -489,13 +653,28 @@ export function buildAlongSpan(
     floorTol(plan),
   );
   const checks: OutlineGap[] = [];
-  for (const r of [plan, ...(thickRef ? [thickRef] : [])])
-    checks.push(
-      silhouetteGap(m as RegionMesh, r.f, outlinePoints(r.o, 1), {
+  const envRef = spec.envelope
+    ? resolve(refs, spec.envelope, origin, op, "envelope", ["front", "back"])
+    : null;
+  const checkRefs = [plan, ...(thickRef ? [thickRef] : [])];
+  for (const r of [cantRef, envRef])
+    if (r && !checkRefs.some((q) => q.o.name === r.o.name)) checkRefs.push(r);
+  for (const r of checkRefs) {
+    const g = silhouetteGap(body.mesh, r.f, outlinePoints(r.o, 1), {
+      tolerance: tol,
+      outline: r.o.name,
+    });
+    checks.push(g);
+    if (plainMesh) {
+      const b = silhouetteGap(plainMesh, r.f, outlinePoints(r.o, 1), {
         tolerance: tol,
         outline: r.o.name,
-      }),
-    );
+      });
+      lookWords.push(
+        `facets: ${g.view} ${g.outline} median ${b.median_m} -> ${g.median_m} m, ${Math.round(b.within * 100)} -> ${Math.round(g.within * 100)} % within ${g.tolerance} m (lofted -> faceted)`,
+      );
+    }
+  }
   const first = rows[0].info;
   const last = rows[rows.length - 1].info;
   const sweep =
@@ -538,12 +717,16 @@ export function buildAlongSpan(
   body.report = [
     `from_views ${op} along ${along}: ${rows.length} stations ${along} ${r3(first.s)} to ${r3(last.s)} m, ${valid ? "closed and valid" : `NOT valid: ${m.check?.message ?? ""}`}`,
     ...checks.map(fmt),
-    `chord ${r3(first.le - first.te)} m at the root to ${r3(last.le - last.te)} m at the tip; leading edge sweep ${r1(sweep)} deg; ${along === "x" ? "dihedral" : "cant"} ${r1(dihedral)} deg (${dih !== undefined ? "stated" : thickRef ? `from ${thickRef.o.name}` : "none stated"})`,
-    `thickness: ${thickRef ? `from ${thickRef.o.name} (${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip)` : `${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip (fraction of the chord)`}; section ${famName}`,
+    `chord ${r3(first.le - first.te)} m at the root to ${r3(last.le - last.te)} m at the tip; leading edge sweep ${r1(sweep)} deg; ${along === "x" ? "dihedral" : "cant"} ${r1(dihedral)} deg (${dih !== undefined || cantDeg !== undefined ? "stated" : cantRef ? `from ${cantRef.o.name}` : thickRef ? `from ${thickRef.o.name}` : "none stated"})`,
+    `thickness: ${thickM ? `stated, ${r3(thickM.root)} m at the root, ${r3(thickM.tip ?? thickM.root)} m at the tip` : thickRef ? `from ${thickRef.o.name} (${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip)` : `${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip (fraction of the chord)`}; section ${famName}`,
+    ...footWords,
+    ...lookWords,
     steps.length
       ? `steps in the plan kept as corners at ${along} ${steps.map(r3).join(", ")} m (a flat face between two stations at the same span)`
       : "no step in the plan",
-    `ends: flat at the root and the tip (regions ${op}:root, ${op}:tip)`,
+    foot
+      ? `ends: the root on ${foot.body}, flat at the tip (regions ${op}:root, ${op}:tip)`
+      : `ends: flat at the root and the tip (regions ${op}:root, ${op}:tip)`,
     ...(assumed.length ? [`assumed: ${assumed.join("; ")}`] : []),
     `${m.regions.length} regions, ${m.triangles.length / 3} triangles`,
   ];
