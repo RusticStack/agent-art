@@ -1187,11 +1187,11 @@ export function valuesFromLook(
     });
     const write = !!opts.apply && !C.refused;
     const status = write
-      ? "; WRITTEN as statements (the assignments' base colours, metallic 0; surface.look at this contrast)"
+      ? `; WRITTEN as statements (the assignments' base colours, metallic 0; surface.look ${C.hardKey?.used ? "the hard key look" : "at this contrast"})`
       : C.refused
         ? `; NOT written: ${C.refused}`
         : "; apply: true writes them";
-    const head = `values from the look picture by COLOURS ONLY (${why}): the light kept as stated, key toward [${(C.look.dir ?? []).join(", ")}], contrast ${C.contrast}; each material's base colour set so our studio shows the picture's median value per direction group${status}`;
+    const head = `values from the look picture by COLOURS ONLY (${why}): ${C.hardKey?.used ? `the HARD KEY look proposed and used (key ${C.look.key} toward [${(C.look.dir ?? []).join(", ")}], ambient ${C.look.ambient}, environment ${C.look.environment}, exposure ${C.look.exposure}; steps ${C.stepError.now} -> ${C.stepError.used} levels rms)` : `the light kept as stated, key toward [${(C.look.dir ?? []).join(", ")}], contrast ${C.contrast}`}; each material's base colour set so our studio shows the picture's median value per direction group${status}`;
     const all = {
       ...sp.stages,
       ...stages,

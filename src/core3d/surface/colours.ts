@@ -25,6 +25,7 @@ import {
   toSrgb,
   value8,
 } from "./values.ts";
+import { HARD_KEY } from "../look/sheet.ts";
 import type {
   DirGroup,
   GroupValue,
@@ -37,6 +38,17 @@ import type {
 } from "./values.ts";
 
 type V3 = [number, number, number];
+const dot3 = (a: ArrayLike<number>, b: ArrayLike<number>) =>
+  a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit3 = (a: V3): V3 => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const cross3 = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
 
 /** The colours route's options (part of `valuesFromLook`'s). */
 export interface ColoursOptions {
@@ -51,6 +63,13 @@ export interface ColoursOptions {
   min_samples?: number;
   /** Samples of a material agree in hue when their median spread is within this (default 0.12, a share of the value). */
   hue_spread?: number;
+  /**
+   * With contrast "fit": also search the hard key look (key 3, the soft share and the key's
+   * direction within 35 degrees of the stated one, an exposure that keeps every base colour under
+   * white) and take it when its steps are nearer the picture's (default true; false: the stated
+   * light's contrasts only).
+   */
+  hard_key?: boolean;
 }
 
 export interface ColoursInput {
@@ -83,7 +102,18 @@ export interface ColoursResult {
   contrast: number;
   proposed: number;
   /** Root mean square of (picture step - our step) over materials and groups, 0..255: now (contrast 1), used, proposed. */
-  stepError: { now: number; used: number; proposed: number };
+  stepError: {
+    now: number;
+    used: number;
+    proposed: number;
+    hardKey?: number;
+  };
+  /** The hard key look searched; `used` when the colours were solved under it (contrast "fit"). */
+  hardKey?: {
+    look: LookStatement & { underside: string; preset: "hard_key" };
+    used: boolean;
+    offDeg: number;
+  };
   tints: Tint[];
   /** Materials that kept their colour (too few samples). */
   kept: string[];
@@ -306,13 +336,18 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
     gv: Map<DirGroup, [number, number, number]>[];
     err: number;
     clipped: boolean[];
+    /** Per material the largest linear channel its base needs (over 1: brighter than white). */
+    peak: number[];
   };
   const pictureV = samples.map((s) => value8(s.p));
-  const evalAt = (c: number): Eval & { beta: Map<DirGroup, number> } => {
-    const Lc = contrastLight(L, c);
+  const evalLight = (
+    Lc: StudioLight,
+    PP: Parts[],
+  ): Eval & { beta: Map<DirGroup, number> } => {
     const base: V3[] = [];
     const gv: Eval["gv"] = [];
     const clipped: boolean[] = [];
+    const peak: number[] = [];
     let se = 0,
       nse = 0;
     // per material and group the albedo our light needs (median); then log a = alpha_m + beta_G by
@@ -324,7 +359,7 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
       const per = new Map<DirGroup, number[]>();
       if (hue[m])
         for (const i of mine[m]) {
-          const P = parts[i];
+          const P = PP[i];
           const E = lumLin([0, 1, 2].map((ch) => lightOf(P, Lc, ch)));
           const a = (lumLin(clean[i]) - specOf(P, Lc)) / Math.max(1e-5, E);
           if (!per.has(grp[i])) per.set(grp[i], []);
@@ -362,12 +397,14 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
         base.push(groups[m].colour);
         gv.push(map);
         clipped.push(false);
+        peak.push(0);
         continue;
       }
       const A = Math.exp(alpha[m]);
       let lin = hue[m]!.map((v) => v * A) as V3;
       const mx = Math.max(...lin);
       clipped.push(mx > 1);
+      peak.push(mx);
       if (mx > 1) lin = lin.map((v) => v / mx) as V3;
       const b = lin.map(toSrgb) as V3;
       base.push(b);
@@ -376,7 +413,7 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
         if (!vals.has(grp[i])) vals.set(grp[i], { p: [], o: [] });
         const e = vals.get(grp[i])!;
         e.p.push(pictureV[i]);
-        e.o.push(value8(shade(parts[i], Lc, b, 0)));
+        e.o.push(value8(shade(PP[i], Lc, b, 0)));
       }
       for (const [G, e] of vals)
         if (e.p.length >= 5) map.set(G, [med(e.p), med(e.o), e.p.length]);
@@ -390,8 +427,16 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
         }
       }
     }
-    return { base, gv, err: nse ? Math.sqrt(se / nse) : 0, clipped, beta };
+    return {
+      base,
+      gv,
+      err: nse ? Math.sqrt(se / nse) : 0,
+      clipped,
+      peak,
+      beta,
+    };
   };
+  const evalAt = (c: number) => evalLight(contrastLight(L, c), parts);
   const now = evalAt(1);
   let bestC = 1,
     best = now;
@@ -420,8 +465,116 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
     throw new Error(
       `values: contrast ${asked} must be over 0 and at most 16 (1 keeps the stated light; "fit" takes the proposed one)`,
     );
-  const used = cUse === 1 ? now : cUse === bestC ? best : evalAt(cUse);
-  const Lc = contrastLight(L, cUse);
+
+  // ---- the hard key: key 3, almost no soft light, the key's direction searched round the stated
+  // one, the soft share searched; the base colours solved under that light; the exposure keeps
+  // every base colour under white
+  const hk = I.opts.hard_key === false ? null : hardKeySearch();
+  function hardKeySearch() {
+    const share = HARD_KEY.environment / HARD_KEY.ambient;
+    const u = L.up;
+    const d0 = L.dir;
+    let e1: V3 = [
+      d0[0] - dot3(d0, u) * u[0],
+      d0[1] - dot3(d0, u) * u[1],
+      d0[2] - dot3(d0, u) * u[2],
+    ];
+    if (Math.hypot(...e1) < 1e-6)
+      e1 = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1];
+    e1 = unit3(e1);
+    const e2 = unit3(cross3(u, e1));
+    const el0 = Math.asin(Math.max(-1, Math.min(1, dot3(d0, u))));
+    const dirOf = (az: number, el: number): V3 =>
+      unit3(
+        [0, 1, 2].map(
+          (k) =>
+            Math.cos(el) * (Math.cos(az) * e1[k] + Math.sin(az) * e2[k]) +
+            Math.sin(el) * u[k],
+        ) as V3,
+      );
+    const partsDir = (d: V3): Parts[] =>
+      samples.map((s, i) => ({
+        ...parts[i],
+        key: (s.vis * Math.max(0, dot3(s.n, d))) / Math.PI,
+      }));
+    const lightOfHk = (a: number, d: V3, E: number): StudioLight => ({
+      ...L,
+      key: 3,
+      top: 0,
+      fill: 0,
+      rim: 0,
+      ambient: a,
+      environment: Math.min(3, a * share),
+      dir: d,
+      exposure: E,
+    });
+    const AS = [0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.22, 0.33, 0.5, 0.75, 1.1];
+    let az = 0,
+      el = el0,
+      P = partsDir(d0);
+    let bestA = AS[0],
+      bestE = evalLight(lightOfHk(AS[0], d0, 1), P);
+    for (const a of AS) {
+      const e = evalLight(lightOfHk(a, d0, 1), P);
+      if (e.err < bestE.err) {
+        bestE = e;
+        bestA = a;
+      }
+    }
+    // the direction, by pattern search within 35 degrees of the stated one
+    const lim = (35 * Math.PI) / 180;
+    for (const stepDeg of [12, 6, 3]) {
+      const st = (stepDeg * Math.PI) / 180;
+      let moved = true;
+      while (moved) {
+        moved = false;
+        for (const [da, de] of [
+          [st, 0],
+          [-st, 0],
+          [0, st],
+          [0, -st],
+        ]) {
+          const a2 = az + da / Math.max(0.2, Math.cos(el)),
+            e2v = Math.min(1.5, el + de);
+          const d = dirOf(a2, e2v);
+          if (dot3(d, d0) < Math.cos(lim)) continue;
+          const P2 = partsDir(d);
+          for (const a of [bestA / 1.5, bestA, bestA * 1.5]) {
+            const e = evalLight(lightOfHk(a, d, 1), P2);
+            if (e.err < bestE.err - 0.05) {
+              bestE = e;
+              bestA = a;
+              az = a2;
+              el = e2v;
+              P = P2;
+              moved = true;
+            }
+          }
+        }
+      }
+    }
+    const d = dirOf(az, el);
+    const peak = Math.max(0, ...bestE.peak);
+    const E = peak > 0.95 ? peak / 0.95 : 1;
+    const Lh = lightOfHk(bestA, d, E);
+    const e = E === 1 ? bestE : evalLight(Lh, P);
+    return {
+      L: Lh,
+      P,
+      e,
+      off: (Math.acos(Math.max(-1, Math.min(1, dot3(d, d0)))) * 180) / Math.PI,
+    };
+  }
+  const useHk = !!hk && asked === "fit" && hk.e.err < best.err - 0.5;
+  const used = useHk
+    ? hk!.e
+    : cUse === 1
+      ? now
+      : cUse === bestC
+        ? best
+        : evalAt(cUse);
+  const Lc = useHk ? hk!.L : contrastLight(L, cUse);
+  const usedParts = useHk ? hk!.P : parts;
 
   // ---- per material out, and what our render explains
   let sse = 0,
@@ -435,7 +588,7 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
     const b = used.base[m];
     const faces = new Map<number, { p: number[]; o: number[] }>();
     for (const i of ix) {
-      const o = value8(shade(parts[i], Lc, b, 0));
+      const o = value8(shade(usedParts[i], Lc, b, 0));
       sse += (pictureV[i] - o) ** 2;
       sst += (pictureV[i] - mAll) ** 2;
       const f = samples[i].face;
@@ -543,24 +696,62 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
         .join(", ")}`,
     );
   lines.push(
-    `value steps between direction groups: ours off the picture's by ${now.err.toFixed(0)} levels rms at the stated light; contrast ${bestC.toFixed(2)} (key ${lc.key}, from above ${lc.top}, ambient ${lc.ambient}, fill ${lc.fill}, rim ${lc.rim}, environment ${lc.environment}) brings it to ${best.err.toFixed(0)} (the studio reaches contrast ${reach.toFixed(2)} at the same overall level; past that every light part would be over 3)${cUse === 1 ? `; pass contrast: ${bestC.toFixed(2)} (or "fit") to use it` : `; used contrast ${cUse.toFixed(2)}: ${used.err.toFixed(0)} levels rms`}`,
+    `value steps between direction groups: ours off the picture's by ${now.err.toFixed(0)} levels rms at the stated light; contrast ${bestC.toFixed(2)} (key ${lc.key}, from above ${lc.top}, ambient ${lc.ambient}, fill ${lc.fill}, rim ${lc.rim}, environment ${lc.environment}) brings it to ${best.err.toFixed(0)} (the studio reaches contrast ${reach.toFixed(2)} at the same overall level; past that every light part would be over 3)${useHk ? "" : cUse === 1 ? `; pass contrast: ${bestC.toFixed(2)} (or "fit") to use it` : `; used contrast ${cUse.toFixed(2)}: ${used.err.toFixed(0)} levels rms`}`,
   );
+  const r3 = (v: number) => +v.toFixed(3);
+  const hkLook = hk
+    ? {
+        preset: "hard_key" as const,
+        dir: hk.L.dir.map(r3) as V3,
+        key: r3(hk.L.key),
+        top: 0,
+        ambient: r3(hk.L.ambient),
+        fill: 0,
+        rim: 0,
+        environment: r3(hk.L.environment),
+        exposure: r3(hk.L.exposure ?? 1),
+        up: L.up.map(r3) as V3,
+        underside: hexOf(L.underside.map(toSrgb)),
+      }
+    : undefined;
+  if (hk && hkLook)
+    lines.push(
+      `hard key look ("hard_key": one key, almost no soft light, hard shadows): key ${hkLook.key} toward [${hkLook.dir.join(", ")}] (${hk.off.toFixed(0)} degrees from the stated key), ambient ${hkLook.ambient}, environment ${hkLook.environment}, no light from above, fill or rim, exposure ${hkLook.exposure} (keeps every base colour under white): steps ${hk.e.err.toFixed(1)} levels rms off the picture's (stated light ${now.err.toFixed(1)}, best contrast ${best.err.toFixed(1)})${useHk ? "; USED: the base colours above are solved under it and surface.look takes it" : asked === "fit" ? "; not used (no nearer than the contrast)" : '; pass contrast: "fit" to use it'}`,
+    );
+  // values per material and group, picture against ours, before (stated colours and light) and after
+  {
+    let b2 = 0,
+      a2 = 0,
+      n2 = 0;
+    for (const mv of materials)
+      for (const g of mv.groups) {
+        b2 += (g.picture - g.ours) ** 2;
+        a2 += (g.picture - g.fit) ** 2;
+        n2++;
+      }
+    if (n2)
+      lines.push(
+        `values per material and direction group, picture against ours: ${Math.sqrt(b2 / n2).toFixed(1)} levels rms before, ${Math.sqrt(a2 / n2).toFixed(1)} after (${n2} rows of the table above: picture / ours now / ours after)`,
+      );
+  }
   if (kept.length)
     lines.push(
       `kept (under ${minN} samples, colour as stated): ${kept.join(", ")}`,
     );
-  const r3 = (v: number) => +v.toFixed(3);
-  const look: ColoursResult["look"] = {
-    dir: L.dir.map(r3) as V3,
-    key: r3(Lc.key),
-    top: r3(Lc.top),
-    ambient: r3(Lc.ambient),
-    fill: r3(Lc.fill),
-    rim: r3(Lc.rim),
-    environment: r3(Lc.environment),
-    up: L.up.map(r3) as V3,
-    underside: hexOf(L.underside.map(toSrgb)),
-  };
+  const look: ColoursResult["look"] =
+    useHk && hkLook
+      ? hkLook
+      : {
+          dir: L.dir.map(r3) as V3,
+          key: r3(Lc.key),
+          top: r3(Lc.top),
+          ambient: r3(Lc.ambient),
+          fill: r3(Lc.fill),
+          rim: r3(Lc.rim),
+          environment: r3(Lc.environment),
+          up: L.up.map(r3) as V3,
+          underside: hexOf(L.underside.map(toSrgb)),
+        };
   return {
     materials,
     look,
@@ -570,7 +761,11 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
       now: +now.err.toFixed(1),
       used: +used.err.toFixed(1),
       proposed: +best.err.toFixed(1),
+      ...(hk ? { hardKey: +hk.e.err.toFixed(1) } : {}),
     },
+    hardKey: hkLook
+      ? { look: hkLook, used: useHk, offDeg: +hk!.off.toFixed(1) }
+      : undefined,
     tints,
     kept,
     explained,
