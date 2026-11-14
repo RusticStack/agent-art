@@ -880,7 +880,7 @@ export function liftPlan(
   {
     const nrm = new Map<number, [number, number, number]>();
     for (const b of m.bound) {
-      const name = b.seg.cut;
+      const name = b.seg?.cut;
       if (!name) continue;
       const rk = cuts.find((c) => c.name === name)?.rake ?? 0;
       if (!rk) continue;
@@ -924,7 +924,7 @@ export function liftPlan(
     const D = Math.max(0.05, 2.5 * most);
     const rakedEdges = m.bound.filter(
       (b) =>
-        b.seg.cut &&
+        b.seg?.cut &&
         shiftT.has(b.u) &&
         shiftT.has(b.v) &&
         !(m.pts[b.u][0] <= EPS && m.pts[b.v][0] <= EPS),
