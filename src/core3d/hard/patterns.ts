@@ -52,6 +52,7 @@ import { addRefLine } from "./refs.ts";
 import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
+import { facesByWay } from "./face-words.ts";
 
 export type { Layout };
 
@@ -773,8 +774,8 @@ function hostOf(
     fail(
       "query.name",
       `${label}: no face is named "${name}".`,
-      `nearest faces: ${nearestNames(name, geo.faceNames()).join(", ")}`,
-      "use one of those names",
+      `nearest faces: ${nearestNames(name, geo.faceNames()).join(", ")}; the faces by the way they face: ${facesByWay(geo)}`,
+      'use one of those names, or a direction word (on: "top")',
     );
   const info = geo.face(name, label);
   const set = rays.regionsOf(whole ?? name);
@@ -1031,8 +1032,18 @@ export function applyPattern(
       if (h && roleRe.test(nm.slice(nm.indexOf(":") + 1)))
         return `on earlier feature ${nm.split(":")[0]} (${nm})`;
     }
-    if (miss)
-      return `off face ${p.host.name} near (${fmtM(miss[0])}, ${fmtM(miss[1])}) m`;
+    if (miss) {
+      // say which face is there instead (a shaped side's slope, the face past a border)
+      const w = p.host.world(miss);
+      const n = p.host.info.normal;
+      const h = rays.ray(add(w, scale(n, BIG)), scale(n, -1), null)[0];
+      const nm = h ? mesh.regions[h.region]!.name : "";
+      const there =
+        nm && nm !== p.host.name
+          ? `; face ${nm} is there, at (${w.map((x) => x.toFixed(3)).join(", ")}) m`
+          : "";
+      return `off face ${p.host.name} near (${fmtM(miss[0])}, ${fmtM(miss[1])}) m${there}`;
+    }
     if (!p.host.hit(p.copy.at)) return `off face ${p.host.name}`;
     if (otherPts.length) {
       const F = p.host.info.frame;

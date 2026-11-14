@@ -1375,6 +1375,78 @@ export function measureWidths(
   return { bodies: out, lines };
 }
 
+/** The share (whole percent) of a over b. */
+const pc = (a: number, b: number) => Math.round((100 * a) / (b || 1));
+
+/** Why a flat body's width was not found here, and what would let it be. */
+function noWidthWhy(
+  w: {
+    short: number;
+    parallel: number;
+    pts: number;
+    out: number;
+    hidden: number;
+    farAway: number;
+  },
+  samples: number,
+  near: SideSeen,
+  far: SideSeen,
+  xc: number,
+): string {
+  const lines = samples - w.short;
+  const out: string[] = [];
+  if (!samples)
+    return "the body has no side outline edges in the model to search along";
+  if (w.short > samples / 2)
+    out.push(
+      `${pc(w.short, samples)} % of its across lines are under 4 px long in this picture (the camera looks square at its side): a picture from further front, above or below shows its width`,
+    );
+  if (lines && w.parallel > lines / 3)
+    out.push(
+      `${pc(w.parallel, lines)} % of the across lines run along its outline in the picture, so no edge crosses them: a picture that looks more along the body shows its width`,
+    );
+  if (lines && w.farAway >= lines * 0.9 && far.seen == null)
+    out.push(
+      `its far side's walls face away from this camera (${pc(w.farAway, lines)} % of the lines), so only the near side can be seen${near.seen != null ? `; centred on ${mm(xc)} mm the width would be ${mm(2 * Math.abs(near.seen - xc))} mm (the near side doubled: take it only if the body is centred there)` : ""}`,
+    );
+  if (w.pts && w.hidden > w.pts * 0.3)
+    out.push(
+      `${pc(w.hidden, w.pts)} % of the searched points lie behind other bodies as the model stands: pose or measure those first, or measure against a picture where it stands clear`,
+    );
+  if (w.pts && w.out > w.pts * 0.3)
+    out.push(
+      `${pc(w.out, w.pts)} % of the searched points fall outside the picture`,
+    );
+  if (!out.length)
+    out.push(
+      `edges were searched on ${lines} lines but no across place reaches 15 % of them (near side ${pc(near.support, 1)} %, far side ${pc(far.support, 1)} %): the picture's edges there are weak or many; read the side on the overlay (rect, zoom) and state it, or pose the body if it stands otherwise in this picture`,
+    );
+  return out.join("; ");
+}
+
+/** What the measure proposes for the body's statement, with its support, and whether to take it. */
+function proposal(
+  near: SideSeen,
+  far: SideSeen,
+  seenWidth: number | null,
+  modelWidth: number,
+  xc: number,
+  acrossKind: (AcrossKind & { outer?: number }) | null | undefined,
+): string {
+  const sup =
+    seenWidth != null ? Math.min(near.support, far.support) : near.support;
+  const width =
+    seenWidth ?? (near.seen != null ? 2 * Math.abs(near.seen - xc) : null);
+  if (width == null) return "proposed: nothing (no side found)";
+  const acr =
+    acrossKind && acrossKind.kind !== "sharp"
+      ? `, across: { ${acrossKind.kind}: ${acrossKind.size.toFixed(4)} }`
+      : "";
+  const what = `width: ${width.toFixed(4)}${acr}${seenWidth == null ? " (near side doubled)" : ""}`;
+  const take = sup >= 0.5 && seenWidth != null;
+  return `proposed: { ${what} } (model ${mm(modelWidth)} mm), support ${pc(sup, 1)} %: ${take ? "taken as the body's statement if you agree" : `not taken (${seenWidth == null ? "one side only" : "support under 50 %"}); check it on the overlay before stating it`}`;
+}
+
 function measureFlat(
   name: string,
   sp: { minus: number; plus: number },
@@ -1457,6 +1529,8 @@ function measureFlat(
     wallSeen: boolean;
   }[] = [];
   const nearSign = Math.sign(B.P[0] - xc) || 1;
+  // why a side may not be found: counted per line and per point
+  const why = { short: 0, parallel: 0, pts: 0, out: 0, hidden: 0, farAway: 0 };
   for (const s of samples) {
     // a far side's outline edge shows only where its wall faces the camera
     const wallSeen =
@@ -1470,7 +1544,11 @@ function measureFlat(
     const pb = projectBasis(B, Xb);
     if (!pa || !pb) continue;
     const lpx = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
-    if (lpx < 4) continue;
+    if (lpx < 4) {
+      why.short++;
+      continue;
+    }
+    if (!wallSeen) why.farAway++;
     const steps = Math.min(800, Math.ceil(lpx * 2));
     const xs: number[] = [];
     const sc = new Float64Array(steps + 1);
@@ -1482,6 +1560,7 @@ function measureFlat(
       const d = imageDir(B, X, s.e, 1e-3);
       const v = imageDir(B, X, [1, 0, 0], 1e-3);
       xs.push(x);
+      why.pts++;
       if (
         !p ||
         !d ||
@@ -1490,11 +1569,14 @@ function measureFlat(
         p[1] < 1 ||
         p[0] > W - 2 ||
         p[1] > H - 2
-      )
+      ) {
+        why.out++;
         continue;
+      }
       // the line along x must cross the outline's picture direction, not run with it
       if (Math.abs(d[0] * v[1] - d[1] * v[0]) < 0.3) {
         usable = false;
+        why.parallel++;
         break;
       }
       if (Math.sign(x - xc) !== nearSign && !wallSeen) continue;
@@ -1502,8 +1584,10 @@ function measureFlat(
       const px = Math.floor(p[0]);
       const py = Math.floor(p[1]);
       const ob = D.body[py * W + px]!;
-      if (ob >= 0 && ob !== b && D.iz[py * W + px]! * depthOf(B, X) > 1.01)
+      if (ob >= 0 && ob !== b && D.iz[py * W + px]! * depthOf(B, X) > 1.01) {
+        why.hidden++;
         continue;
+      }
       const [a, al] = across(G, p, [-d[1], d[0]]);
       sc[i] = al > 0.75 ? a : 0;
     }
@@ -1612,6 +1696,9 @@ function measureFlat(
       acrossKind.kind === "sharp"
         ? `; section edge sharp (${acrossKind.lines} lines)`
         : `; section edge proposes ${acrossKind.kind} ${mm(acrossKind.size)} mm across (${acrossKind.lines} lines; the ${nearSign > 0 ? "+" : "-"}x side taken at the turn's outer end)`;
+  if (seenWidth == null)
+    line += `. Why: ${noWidthWhy(why, samples.length, nearSide, nearSign > 0 ? minus : plus, xc)}`;
+  line += `. ${proposal(nearSide, nearSign > 0 ? minus : plus, seenWidth, modelWidth, xc, acrossKind)}`;
   return {
     body: name,
     axis: "x",

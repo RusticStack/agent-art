@@ -1393,6 +1393,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       report(w.part, r);
     }
     const acc = parts[0];
+    const boxes = parts.map((p) => p.measure().bounds);
     const buried: string[] = [];
     const pending = parts
       .slice(1)
@@ -1447,6 +1448,32 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         const pb = c.p.measure().bounds;
         return `"${c.ref}" spans ${fmtP(pb.min)} to ${fmtP(pb.max)} m`;
       });
+      // which body each stands nearest, and the gap: the move or the join that closes it
+      const near = pending.map((c) => {
+        const gap = acc.cad.distance(c.p.shape, acc.shape);
+        const pb = c.p.measure().bounds;
+        const boxGap = (k: number) => {
+          const q = boxes[k]!;
+          let s = 0;
+          for (let i = 0; i < 3; i++) {
+            const d = Math.max(
+              q.min[i]! - pb.max[i]!,
+              pb.min[i]! - q.max[i]!,
+              0,
+            );
+            s += d * d;
+          }
+          return Math.sqrt(s);
+        };
+        const others = a.op.inputs
+          .map((ref, k) => ({ ref, k }))
+          .filter(
+            (x) => x.ref !== c.ref && !pending.some((p) => p.ref === x.ref),
+          )
+          .sort((x, y) => boxGap(x.k) - boxGap(y.k));
+        const to = others[0]?.ref ?? a.op.inputs[0]!;
+        return `"${c.ref}" stands ${mm(gap)} from the rest, nearest "${to}": give join: "${to}" on "${c.ref}" (extends its sides facing "${to}" over the gap), or move it ${mm(gap)} toward it`;
+      });
       for (const c of pending) c.p.dispose();
       const bad = pending.filter((c) => invalid.has(c.ref));
       if (bad.length)
@@ -1458,7 +1485,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         );
       throw new FormError(
         "union.touch",
-        `union "${a.op.id}": ${pending.map((c) => `"${c.ref}"`).join(", ")} ${pending.length > 1 ? "do" : "does"} not touch the rest.`,
+        `union "${a.op.id}": ${pending.map((c) => `"${c.ref}"`).join(", ")} ${pending.length > 1 ? "do" : "does"} not touch the rest. ${near.join("; ")}.`,
         `the joined part spans ${fmtP(b.min)} to ${fmtP(b.max)} m; ${far.join("; ")}`,
         weld > 0
           ? `no flat side of ${pending.map((c) => `"${c.ref}"`).join(", ")} faces the rest within weld ${fmt(weld)} m; move it into contact, give a larger weld, or keep it as a separate part`
