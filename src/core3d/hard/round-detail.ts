@@ -38,12 +38,20 @@ export interface GrooveRingsSpec {
   at?: number;
 }
 
+/** The groove between two teeth, seen down the axis. */
+export type ToothProfile = "square" | "v" | "trapezoid" | "saw";
+const TOOTH_PROFILES: ToothProfile[] = ["square", "v", "trapezoid", "saw"];
+
 export interface TeethSpec {
   on: string;
   count: number;
   depth: number;
   width?: number;
-  profile?: "square" | "v";
+  profile?: ToothProfile;
+  /** Trapezoid: how far each wall leans out from square, degrees (default 20). */
+  flank?: number;
+  /** Radius rounding the groove's root (its floor corners), metres. */
+  root?: number;
   length?: number;
   at?: number;
 }
@@ -192,15 +200,28 @@ function axialTool(
   s0: number,
   s1: number,
   depth: number,
-  profile: "square" | "v",
+  profile: ToothProfile,
+  flank = 20,
 ): Part {
   const [e1] = across(R.axis);
   const r0 = R.radius - depth;
   const r1 = R.radius + OUT;
   const p = (r: number, a: number): V2 => [r * Math.cos(a), r * Math.sin(a)];
   const tmp = `${op}__tool`;
+  // the groove in its own frame: k across (tangent), r out from the axis
+  const w = R.radius * Math.sin(half);
+  const c: V2 = [Math.cos(th), Math.sin(th)];
+  const t: V2 = [-Math.sin(th), Math.cos(th)];
+  const q = (r: number, k: number): V2 => [
+    c[0] * r + t[0] * k,
+    c[1] * r + t[1] * k,
+  ];
+  const tan = Math.tan((Math.min(Math.max(flank, 0), 60) * Math.PI) / 180);
+  // trapezoid: walls leaning out by the flank angle, the width at the face kept; a floor
+  // narrower than a tenth of the groove becomes a V
+  const fl = w - depth * tan;
   const loop: LoopSpec =
-    profile === "v"
+    profile === "v" || (profile === "trapezoid" && fl < w * 0.1)
       ? {
           start: p(r0, th),
           segments: [
@@ -209,25 +230,36 @@ function axialTool(
             { to: p(r0, th), name: "w1" },
           ],
         }
-      : (() => {
-          // straight walls: the groove keeps its width (half of the arc at the face) inward
-          const w = R.radius * Math.sin(half);
-          const c: V2 = [Math.cos(th), Math.sin(th)];
-          const t: V2 = [-Math.sin(th), Math.cos(th)];
-          const q = (r: number, k: number): V2 => [
-            c[0] * r + t[0] * k,
-            c[1] * r + t[1] * k,
-          ];
-          return {
-            start: q(r0, -w),
+      : profile === "trapezoid"
+        ? {
+            start: q(r0, -fl),
             segments: [
-              { to: q(r1, -w), name: "w0" },
-              { to: q(r1, w), name: "out" },
-              { to: q(r0, w), name: "w1" },
-              { to: q(r0, -w), name: "floor" },
+              { to: q(r1, -fl - (r1 - r0) * tan), name: "w0" },
+              { to: q(r1, fl + (r1 - r0) * tan), name: "out" },
+              { to: q(r0, fl), name: "w1" },
+              { to: q(r0, -fl), name: "floor" },
             ],
-          };
-        })();
+          }
+        : profile === "saw"
+          ? // one wall square to the face, the other ramping from its foot to the next tooth
+            {
+              start: q(r0, -w),
+              segments: [
+                { to: q(r1, -w), name: "w0" },
+                { to: q(r1, -w + (2 * w * (r1 - r0)) / depth), name: "out" },
+                { to: q(r0, -w), name: "w1" },
+              ],
+            }
+          : {
+              // straight walls: the groove keeps its width (half of the arc at the face) inward
+              start: q(r0, -w),
+              segments: [
+                { to: q(r1, -w), name: "w0" },
+                { to: q(r1, w), name: "out" },
+                { to: q(r0, w), name: "w1" },
+                { to: q(r0, -w), name: "floor" },
+              ],
+            };
   const part = Part.extrude(cad, {
     id: tmp,
     section: {
@@ -368,6 +400,22 @@ export function applyTeeth(
       `radius ${fmt(R.radius)} m`,
       `give depth at most ${fmt(R.radius * 0.5)} m`,
     );
+  const profile = s.profile ?? "square";
+  if (!TOOTH_PROFILES.includes(profile))
+    bad(
+      "round.size",
+      `${label}: profile "${profile}" is not a tooth profile.`,
+      "",
+      `use ${TOOTH_PROFILES.join(", ")}`,
+    );
+  const flank = s.flank ?? 20;
+  if (!(flank >= 0 && flank <= 60))
+    bad(
+      "round.size",
+      `${label}: flank ${flank} degrees is outside 0 to 60.`,
+      "",
+      "give flank: 20",
+    );
   const [s0, s1] = span(R, s.length, s.at ?? 0);
   const half = (Math.PI / count) * share;
   const tools: Part[] = [];
@@ -383,7 +431,8 @@ export function applyTeeth(
           s0,
           s1,
           depth,
-          s.profile ?? "square",
+          profile,
+          flank,
         ),
       );
   } catch (e) {
@@ -391,7 +440,36 @@ export function applyTeeth(
     throw e;
   }
   cutAll(body, tools);
-  const line = `${count} teeth round "${s.on}" (radius ${fmt(R.radius)} m): grooves ${fmt(depth)} m deep, ${fmt((2 * Math.PI * R.radius * share) / count)} m wide, ${fmt(s1 - s0)} m long`;
+  let rootLine = "";
+  if (s.root !== undefined) {
+    num(s.root, "root", label);
+    // the root: edges inside each groove (floor to wall, or the V's bottom), all at once,
+    // halved while the library refuses
+    const own = new RegExp(`^${id}\\.\\d+:`);
+    const edges = body
+      .edges({})
+      .items.filter(
+        (e) =>
+          e.faces.every((f) => own.test(f)) &&
+          e.faces[0].split(":")[0] === e.faces[1].split(":")[0] &&
+          !e.faces.some((f) => /:out|:end/.test(f)) &&
+          e.length > (s1 - s0) * 0.5,
+      );
+    let r = s.root;
+    let ok = false;
+    for (let k = 0; k < 4 && !ok && r >= 1e-5 && edges.length; k++) {
+      ok = body.finishSet(
+        "fillet",
+        id,
+        edges.map((e) => ({ edge: e.name, size: r })),
+      );
+      if (!ok) r = Math.floor((r / 2) * 1e6) / 1e6;
+    }
+    rootLine = ok
+      ? `; root round ${fmt(r)} m on ${edges.length} edges${r < s.root ? ` (${fmt(s.root)} m refused by the library)` : ""}`
+      : `; root round ${fmt(s.root)} m refused by the library down to ${fmt(r * 2)} m, roots left sharp`;
+  }
+  const line = `${count} ${profile} teeth round "${s.on}" (radius ${fmt(R.radius)} m), ${fmt(((2 * Math.PI) / count) * (180 / Math.PI))} degrees apart: grooves ${fmt(depth)} m deep, ${fmt((2 * Math.PI * R.radius * share) / count)} m wide at the face, ${fmt(s1 - s0)} m long${profile === "trapezoid" ? `, walls ${fmt(flank)} degrees` : ""}${rootLine}`;
   addRefLine(body, line);
   return line;
 }
@@ -467,6 +545,8 @@ export function roundDetailKinds(cad: Cad) {
       const p = src.copy();
       try {
         fn(p, a.op.id, a.params as never);
+        // fine detail: a finish leaves its edges out by default
+        p.fine.set(a.op.id, kind);
       } catch (e) {
         p.dispose();
         throw e;

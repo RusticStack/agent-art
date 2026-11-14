@@ -95,7 +95,8 @@ test("swell, smooth (default): one shaped body, widths at the stations, smooth b
   assert.ok(!p.names().some((n) => n.startsWith("g:swell.")));
   const side = p.faces({}).items.filter((f) => f.base === "g:side_left");
   assert.ok(side.length >= 1);
-  assert.ok(side.some((f) => f.surface === "BSPLINE_SURFACE"));
+  // one exact curve of u run straight along v (see swell-clean.test.ts)
+  assert.ok(side.some((f) => f.surface === "EXTRUSION_SURFACE"));
   assert.ok(
     p.names().some((n) => /^g:round_\d+_left$/.test(n)),
     p.names().join(", "),

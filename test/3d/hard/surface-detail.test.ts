@@ -56,7 +56,10 @@ test("every detail kind on one generated body; the union is one closed solid", a
       .names()
       .some((n) => n.startsWith("grip_tex.")),
   );
-  assert.match(refLines(get("gear")).join("\n"), /30 teeth round "coil:round"/);
+  assert.match(
+    refLines(get("gear")).join("\n"),
+    /30 \w+ teeth round "coil:round"/,
+  );
   const all = get("all").measure();
   assert.ok(all.closed && all.solids === 1);
 });

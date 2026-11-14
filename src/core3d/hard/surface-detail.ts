@@ -31,6 +31,8 @@ import { applyPattern } from "./patterns.ts";
 import { addRefLine } from "./refs.ts";
 
 export const TEXTURE_MAX = 300;
+/** A diamond cell's half sizes along u and v, as shares of the pitch. */
+const DIAMOND = [0.42, 0.3] as const;
 const CELLS = ["diamond", "hex", "stipple", "bars"] as const;
 type Cell = (typeof CELLS)[number];
 
@@ -53,7 +55,18 @@ function bad(cause: string, where: string, retry: string): never {
 
 /** The cut of one cell: a diamond, a hexagon, a round dimple or a bar, `pitch` across. */
 function cellOutline(cell: Cell, pitch: number): OutlineSpec {
-  if (cell === "diamond") return { polygon: 4, size: pitch * 0.7 };
+  // a diamond: corners on the u and v axes, longer along u, rows half a pitch apart
+  if (cell === "diamond") {
+    const a = pitch * DIAMOND[0];
+    const b = pitch * DIAMOND[1];
+    return {
+      loop: {
+        start: [a, 0],
+        segments: [{ to: [0, b] }, { to: [-a, 0] }, { to: [0, -b] }],
+        close: true,
+      },
+    };
+  }
   if (cell === "hex") return { polygon: 6, size: pitch * 0.8 };
   if (cell === "stipple") return { circle: pitch * 0.45 };
   return { rect: [pitch * 0.4, pitch * 2.2] };
@@ -82,41 +95,71 @@ export function applyTexture(
   const b = bounds2(poly);
   const margin = s.margin ?? s.pitch / 2;
   const max = s.max ?? TEXTURE_MAX;
-  const pu = s.cell === "bars" ? s.pitch : s.pitch;
+  const pu = s.pitch;
   const pv =
     s.cell === "bars"
       ? s.pitch * 3
       : s.cell === "hex"
         ? s.pitch * 0.866
-        : s.pitch;
-  const cols = Math.max(1, Math.floor((b.size[0] - 2 * margin) / pu) + 1);
-  const rows = Math.max(1, Math.floor((b.size[1] - 2 * margin) / pv) + 1);
+        : s.cell === "diamond"
+          ? s.pitch / 2
+          : s.pitch;
   const stagger = s.cell !== "bars";
-  // cells whose cut leaves the outline (less the margin) are skipped
-  const reach =
+  // how far a cell's cut reaches from its centre along u and v
+  const half =
     s.cell === "bars"
-      ? [pu * 0.2 + margin, pv * 0.37 + margin]
-      : [pu * 0.4 + margin, pv * 0.4 + margin];
+      ? [pu * 0.2, pv * 0.37]
+      : s.cell === "diamond"
+        ? [pu * DIAMOND[0], pu * DIAMOND[1]]
+        : s.cell === "hex"
+          ? [pu * 0.4, pu * 0.4]
+          : [pu * 0.45, pu * 0.45];
+  // as many cells as fit inside the margin on every side, the grid centred, so the margin is
+  // the same on opposite sides (to within a pitch)
+  const fit = (size: number, h: number, p: number) =>
+    Math.max(1, Math.floor((size - 2 * margin - 2 * h + 1e-9) / p) + 1);
+  const cols = fit(b.size[0], half[0], pu);
+  const rows = fit(b.size[1], half[1], pv);
+  // cells whose cut leaves the outline (less the margin) are dropped
+  const reach = [half[0] + margin, half[1] + margin];
   const cx = (b.min[0] + b.max[0]) / 2;
   const cy = (b.min[1] + b.max[1]) / 2;
-  const skip: [number, number][] = [];
-  let n = 0;
+  const turn = ((s.turn ?? 0) * Math.PI) / 180;
+  const points: [number, number, number][] = [];
+  let dropped = 0;
   for (let r = 0; r < rows; r++)
     for (let c = 0; c < cols; c++) {
-      const u =
-        cx + (c - (cols - 1) / 2) * pu + (stagger && r % 2 ? pu / 2 : 0);
+      // staggered rows hold one cell fewer, shifted half a pitch, so both ends stay inside
+      const odd = stagger && r % 2 === 1;
+      if (odd && c === cols - 1 && cols > 1) continue;
+      const u = cx + (c - (cols - 1) / 2) * pu + (odd ? pu / 2 : 0);
       const v = cy + (r - (rows - 1) / 2) * pv;
       const ok = [
         [-1, -1],
         [1, -1],
         [1, 1],
         [-1, 1],
+        [0, 1],
+        [0, -1],
+        [1, 0],
+        [-1, 0],
       ].every(([du, dv]) =>
         insidePoly(poly, [u + du! * reach[0]!, v + dv! * reach[1]!]),
       );
-      if (ok) n++;
-      else skip.push([r, c]);
+      if (!ok) {
+        dropped++;
+        continue;
+      }
+      // placed by points (offsets from the outline's place), turned with the outline
+      const x = u - cx;
+      const y = v - cy;
+      points.push([
+        x * Math.cos(turn) - y * Math.sin(turn),
+        x * Math.sin(turn) + y * Math.cos(turn),
+        s.turn ?? 0,
+      ]);
     }
+  const n = points.length;
   if (!n)
     bad(
       `${label}: no ${s.cell} cell of ${fmt(s.pitch)} m fits the outline with a ${fmt(margin)} m margin.`,
@@ -141,6 +184,7 @@ export function applyTexture(
           : null,
       { merge: true },
     );
+    body.fine.set(id, "texture");
     const line = `texture_cut ${id}: ${n} ${s.cell} cells (pitch ${fmt(s.pitch)} m, ${fmt(s.depth)} m deep) are over the ${max} cut as geometry; the outline is kept as region "${id}:texture" (cut 0.00005 m deep) for a normal map later`;
     addRefLine(body, line);
     return line;
@@ -152,21 +196,15 @@ export function applyTexture(
       outline: cellOutline(s.cell, s.pitch),
       depth: s.depth,
     },
-    layout: {
-      type: "grid",
-      rows,
-      cols,
-      pitch: [pu, pv],
-      stagger,
-      skip,
-      ...(s.turn ? { angle: s.turn } : {}),
-    },
+    layout: { type: "points", points },
     ...(s.at ? { at: s.at } : {}),
     clip: true,
     allow_overlap: true,
     ...(s.one_side ? { one_side: true } : {}),
   });
-  const line = `texture_cut ${id}: ${n} ${s.cell} cells cut as geometry (pitch ${fmt(s.pitch)} m, ${fmt(s.depth)} m deep, margin ${fmt(margin)} m; at most ${max} are cut, more are kept as a region)`;
+  // fine detail: a finish leaves the cells' edges out by default
+  body.fine.set(id, "texture");
+  const line = `texture_cut ${id}: ${n} ${s.cell} cells cut as geometry (pitch ${fmt(s.pitch)} m, ${fmt(s.depth)} m deep, margin ${fmt(margin)} m on every side; ${dropped} dropped at the outline, whole cells only; at most ${max} are cut, more are kept as a region)`;
   addRefLine(body, line);
   return line;
 }

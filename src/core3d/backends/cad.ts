@@ -54,7 +54,15 @@ export interface EdgeInfo {
 export type Edge3 =
   | { kind: "line"; a: Vec3; b: Vec3 }
   | { kind: "arc"; a: Vec3; m: Vec3; b: Vec3 }
-  | { kind: "circle"; center: Vec3; normal: Vec3; radius: number };
+  | { kind: "circle"; center: Vec3; normal: Vec3; radius: number }
+  /** A non-rational B-spline: poles, knots with their multiplicities, degree (one exact curve). */
+  | {
+      kind: "spline";
+      poles: Vec3[];
+      knots: number[];
+      mults: number[];
+      degree: number;
+    };
 
 /** A solid made from a profile with the library's history (sides from profile edges, caps). */
 export interface BuiltSolid {
@@ -689,6 +697,15 @@ function makeCad(OC: any, R: any): Cad {
             new OC.GC_MakeArcOfCircle(pnt(e.a), pnt(e.m), pnt(e.b)),
           ).Value();
           made = T(new OC.BRepBuilderAPI_MakeEdge(T(curve)));
+        } else if (e.kind === "spline") {
+          const P = T(new OC.NCollection_Array1_gp_Pnt(1, e.poles.length));
+          e.poles.forEach((p, i) => P.SetValue(i + 1, pnt(p)));
+          const K = T(new OC.NCollection_Array1_double(1, e.knots.length));
+          e.knots.forEach((k, i) => K.SetValue(i + 1, k * S));
+          const M = T(new OC.NCollection_Array1_int(1, e.mults.length));
+          e.mults.forEach((m, i) => M.SetValue(i + 1, m));
+          const curve = T(new OC.Geom_BSplineCurve(P, K, M, e.degree, false));
+          made = T(new OC.BRepBuilderAPI_MakeEdge(curve));
         } else {
           const ax = T(new OC.gp_Ax2(pnt(e.center), dirOf(e.normal)));
           const circ = T(new OC.gp_Circ(ax, e.radius * S));
