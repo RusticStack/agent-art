@@ -228,7 +228,17 @@ function buildStrip(
     const T0 = tangentAt(i, line);
     const T = norm(sub(T0, mul(U, dot(T0, U))));
     let L = norm(cross(U, T));
+    // a corner of the line: the section lies on the bisector, widened so the band keeps its width
     let lscale = 1;
+    if (closed || (i > 0 && i < n - 1)) {
+      const prev = line[(i - 1 + n) % n].at;
+      const next = line[(i + 1) % n].at;
+      const tin = norm(sub(c.at, prev));
+      const tout = norm(sub(next, c.at));
+      const bis = norm(add(tin, tout));
+      if (len(add(tin, tout)) > 1e-6)
+        lscale = 1 / Math.max(dot(bis, tout), 0.5);
+    }
     if (c.crease) {
       let cd = c.crease;
       if (dot(cd, L) < 0) cd = mul(cd, -1);
@@ -246,7 +256,7 @@ function buildStrip(
       const q = add(c.at, mul(L, o * lscale));
       const hit = o === 0 ? null : S.cast(q, U);
       let t = hit ? dot(sub(hit.at, q), U) : 0;
-      if (!(Math.abs(t) < 2 * w)) t = 0;
+      if (!(Math.abs(t) < 0.75 * w)) t = 0;
       t = Math.max(-w, Math.min(0.5 * w, t));
       lowest = Math.min(lowest, t);
       at.set(o, { q, t });

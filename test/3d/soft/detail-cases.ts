@@ -4,7 +4,8 @@ import type { MeshKernel } from "../../../src/core3d/kernel/mesh/index.ts";
 import type { Vec3 } from "../../../src/core3d/kernel/mesh/types.ts";
 import { buildSkin } from "../../../src/core3d/soft/skin.ts";
 import { facetBody, joinBodies } from "../../../src/core3d/soft/join.ts";
-import type { BandSpec } from "../../../src/core3d/soft/band.ts";
+import { addBands, type BandSpec } from "../../../src/core3d/soft/band.ts";
+import { cutRecesses } from "../../../src/core3d/soft/recess.ts";
 import type { SoftBody } from "../../../src/core3d/soft/types.ts";
 
 /** A hull along z (nose at +z) with a flat deck at y 0.5 and chamfered flanks. */
@@ -126,24 +127,43 @@ export function frameBands(
   const deck = opts.deck ?? 0.5;
   const zf = opts.zf ?? 3.75;
   const zr = opts.zr ?? 2.75;
-  const halfAt = (z: number) => {
-    const all = [...sill.front, ...sill.rear];
-    let best = all[0];
-    for (const p of all)
-      if (p[0] > 0 && Math.abs(p[2] - z) < Math.abs(best[2] - z)) best = p;
-    return Math.abs(best[0]);
+  // where the sill crosses the plane z on the side `sign` (from its segments)
+  const sillAt = (z: number, sign: number): Vec3 => {
+    let best: Vec3 = [sign * 0.45, deck, z];
+    let bd = Infinity;
+    for (const line of [sill.front, sill.rear])
+      for (let i = 0; i + 1 < line.length; i++) {
+        const a = line[i];
+        const c = line[i + 1];
+        if (sign * (a[0] + c[0]) <= 0) continue;
+        if ((a[2] - z) * (c[2] - z) > 0 || a[2] === c[2]) continue;
+        const t = (z - a[2]) / (c[2] - a[2]);
+        const p: Vec3 = [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t, z];
+        const d = Math.abs(p[0]);
+        if (d < bd) {
+          bd = d;
+          best = p;
+        }
+      }
+    return best;
   };
-  const cross = (z: number) =>
-    sliceAbove(
+  const cross = (z: number) => {
+    const r = sillAt(z, 1);
+    const l = sillAt(z, -1);
+    const mid = sliceAbove(
       k,
       body,
       [0, 0, 1],
       z,
-      (p) => p[1] > deck - 1e-4 && Math.abs(p[0]) <= halfAt(z) + 0.005,
+      (p) => p[1] > deck + 0.01 && p[0] > l[0] - 0.005 && p[0] < r[0] + 0.005,
       (p) => Math.atan2(p[0], p[1] - deck + 0.05),
     );
-  const top = (l: Vec3[]) =>
-    l.reduce((m, p) => (Math.abs(p[0]) < Math.abs(m[0]) ? p : m));
+    return [l, ...mid, r];
+  };
+  const top = (l: Vec3[]): Vec3 => {
+    const y = Math.max(...l.map((p) => p[1]));
+    return [0, y, l[0][2]];
+  };
   const mid = sliceAbove(
     k,
     body,
@@ -161,4 +181,66 @@ export function frameBands(
     { name: "rear_cross", points: cross(zr), ...b },
     { name: "ridge", points: ridge, ...b },
   ];
+}
+
+/** A canopy sunk into a well of the hull: the well is cut first, the hump joined into it, then framed. */
+export function sunkCanopyShip(k: MeshKernel): SoftBody {
+  const hull = facetBody(k, hullBody(), { size: 0.25 });
+  const well = cutRecesses(k, hull, "well", {
+    recesses: [
+      {
+        name: "well",
+        points: [
+          [-0.52, 0.5, 1.55],
+          [0.52, 0.5, 1.55],
+          [0.52, 0.5, 4.65],
+          [-0.52, 0.5, 4.65],
+        ],
+        depth: 0.08,
+        wall: 20,
+        along: [0, -1, 0],
+      },
+    ],
+  });
+  const canopy = facetBody(k, canopyBody(0.08), { size: 0.25 });
+  const ship = joinBodies(k, "ship", [
+    { name: "hull", body: well },
+    { name: "canopy", body: canopy },
+  ]);
+  const sill = sillHalves(ship, "ship:seam.hull.canopy");
+  const deck = Math.min(...[...sill.front, ...sill.rear].map((p) => p[1]));
+  const bands = frameBands(k, ship, sill, { deck });
+  return addBands(k, ship, "frame", { bands, glazing: true });
+}
+
+/** An intake mouth on the hull's flank: a deep recess with leaning walls under a lip band all round. */
+export function intakeShip(k: MeshKernel, body?: SoftBody): SoftBody {
+  const hull = body ?? facetBody(k, hullBody(), { size: 0.25 });
+  const mouth: Vec3[] = [
+    [0.8, -0.05, 2.0],
+    [0.8, 0.22, 2.0],
+    [0.8, 0.22, 2.9],
+    [0.8, -0.05, 2.9],
+  ];
+  const cut = cutRecesses(k, hull, "intake", {
+    recesses: [{ name: "mouth", points: mouth, depth: 0.35, wall: 8 }],
+  });
+  const lip: Vec3[] = [
+    [0.8, -0.095, 1.955],
+    [0.8, 0.265, 1.955],
+    [0.8, 0.265, 2.945],
+    [0.8, -0.095, 2.945],
+  ];
+  return addBands(k, cut, "lip", {
+    bands: [
+      {
+        name: "lip",
+        points: lip,
+        closed: true,
+        width: 0.07,
+        height: 0.05,
+        bevel: 0.02,
+      },
+    ],
+  });
 }

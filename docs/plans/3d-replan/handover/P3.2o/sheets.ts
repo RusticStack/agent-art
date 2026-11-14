@@ -16,7 +16,9 @@ import {
   canopyShip,
   frameBands,
   hullBody,
+  intakeShip,
   sillHalves,
+  sunkCanopyShip,
 } from "../../../../../test/3d/soft/detail-cases.ts";
 
 const [out, ...only] = process.argv.slice(2);
@@ -202,6 +204,33 @@ if (want("edges")) {
     views: ["front_left", "front", "back_right", "top"],
     close: { region: ["wing:edge.tip"], pad: 0.25 },
     flat: col(w.mesh),
+  });
+}
+if (want("examples")) {
+  const s = sunkCanopyShip(k);
+  for (const l of s.report) console.log(l);
+  const wellCol = (m: RegionMesh) => [
+    ...panes(m),
+    ...m.regions
+      .filter((r) => r.name.startsWith("well:") || r.name.startsWith("intake:"))
+      .map((r) => ({
+        region: r.name,
+        colour: r.name.endsWith("floor") ? "#d06020" : "#806040",
+      })),
+  ];
+  await sheet("sunk-views", s.mesh, { flat: wellCol(s.mesh) });
+  await sheet("sunk-close", s.mesh, {
+    views: ["front_left", "top", "left", "back_right"],
+    close: { region: ["well:well.floor", "well:well.wall"], pad: 0.15 },
+    flat: wellCol(s.mesh),
+  });
+  const t = intakeShip(k);
+  for (const l of t.report) console.log(l);
+  await sheet("intake-views", t.mesh, { flat: wellCol(t.mesh) });
+  await sheet("intake-close", t.mesh, {
+    views: ["front_left", "left", "back_left", "front"],
+    close: { region: ["lip:lip.top", "intake:mouth.wall"], pad: 0.15 },
+    flat: wellCol(t.mesh),
   });
 }
 await studio.close();
