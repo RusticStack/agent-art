@@ -1,0 +1,1298 @@
+// Kind `from_views`: a skin from the accepted outlines of the reference set. The plan outline (seen
+// from above) gives the half width at every station, the profile outline (seen from the side) the
+// top and bottom, and the section shape between them comes, in this order, from (a) stated
+// sections at stations (a section family or an outline traced in the front or rear view), blended
+// between them; (b) the front or rear view's outline as the envelope no section may exceed;
+// (c) the default family `chamfer`. Stations are chosen by the tool: the corners of either outline,
+// of the bumps and creases, plus a stated maximum spacing. Lines marked in a view become creases
+// (a vertex of every section they cross); marked in two views they are space curves the surface
+// passes through. A bump (a canopy bubble, a spine fairing) is a raised form from its own plan and
+// profile outlines. The result is a plain skin (structure kind "skin"), symmetric about its middle
+// plane (x 0, or the plan's own middle for a mass off the centre plane), and its outline is checked
+// against the plan, the profile and the envelope in their views.
+// Axes: metres, Y up, the body faces +Z, its left is +X.
+import { KernelError } from "../kernel/exact/errors.ts";
+import type { Vec3 } from "../kernel/mesh/types.ts";
+import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
+import type { P2 } from "../compare/project.ts";
+import type { References, RefOutline } from "../ref/refset.ts";
+import { segsFromPx } from "../ref/refset.ts";
+import {
+  findOutline,
+  outlinePoints,
+  viewFrame,
+  type ViewFrame,
+} from "../ref/views.ts";
+import type { EndSpec, SkinSection } from "./skin.ts";
+import { loftRows, type LoftEnd } from "./fvloft.ts";
+import type { SoftBody } from "./types.ts";
+
+type V2 = [number, number];
+
+export type Family = "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine";
+export const FAMILIES: Family[] = [
+  "box",
+  "chamfer",
+  "lens",
+  "diamond",
+  "hex",
+  "spine",
+];
+
+/** An accepted outline by name, or by name and picture. */
+export type OutlineRef = string | { ref: string; picture?: string };
+
+/** A line in one view: an accepted outline (open or closed) or picture pixels on a picture. */
+export type LineRef = OutlineRef | { picture: string; px: V2[] };
+
+export interface SectionShape {
+  /** A section family (default "chamfer"). */
+  family?: Family;
+  /** Or: an outline traced in the front or rear view, its shape used (its size comes from plan and profile). */
+  ref?: string;
+  picture?: string;
+  /** chamfer: the cut as a fraction of the half width and height (default 0.25). */
+  chamfer?: number;
+  /** spine: height of the shoulder (the outer top corner) as a fraction of the height (default 0.6). */
+  shoulder?: number;
+  /** spine: half width of the raised spine as a fraction of the half width (default 0.25). */
+  spine?: number;
+}
+
+export interface StatedSection extends SectionShape {
+  /** Station along z, metres. */
+  at: number;
+}
+
+export interface CreaseSpec {
+  name: string;
+  /** The line seen from above (gives x along z). */
+  top?: LineRef;
+  /** The line seen from the side (gives y along z). */
+  side?: LineRef;
+}
+
+export interface BumpSpec {
+  name: string;
+  /** Its outline seen from above and from the side. */
+  plan: OutlineRef;
+  profile: OutlineRef;
+  /** Width of a soft blend round its foot, metres (default 0: a crease). */
+  blend?: number;
+}
+
+export interface FromViewsSpec {
+  plan: OutlineRef;
+  profile: OutlineRef;
+  /** Front or rear outline of this body: no section exceeds it. */
+  envelope?: OutlineRef;
+  /** The section shape where none is stated (default chamfer). */
+  section?: SectionShape;
+  sections?: StatedSection[];
+  /** Largest gap between stations, metres (default 1/12 of the length). */
+  spacing?: number;
+  /** A turn of an outline over this many degrees is a corner and takes a station (default 30). */
+  turn?: number;
+  /** "plane": symmetric about x = `plane` (default 0); "own": about the plan's own middle. Default: found. */
+  centre?: "plane" | "own";
+  plane?: number;
+  creases?: CreaseSpec[];
+  bumps?: BumpSpec[];
+  /** Ends: "auto" (default: a point where the plan narrows to a point), "point" or "flat". */
+  ends?: { start?: "auto" | "point" | "flat"; end?: "auto" | "point" | "flat" };
+  /** Outline tolerance for the check, metres (default 1 % of the length). */
+  tolerance?: number;
+  /** Kept for older calls; the loft runs through the stations (use `spacing`). */
+  detail?: number;
+  /**
+   * Facets of about this size, metres: stations stay edges only at outline corners, crease and
+   * bump ends and where the surface bends more than `tol` (default 3 % of the size); flat bands
+   * between corners become one face across stations. Without it the body is the plain loft.
+   */
+  facets?: number | { size: number; tol?: number };
+  /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
+  origin_px?: Record<string, V2>;
+}
+
+export interface FromViewsOptions {
+  refs: References;
+}
+
+export interface FromViewsInfo {
+  stations: {
+    z: number;
+    source: string;
+    half: number;
+    bottom: number;
+    top: number;
+  }[];
+  centre: number;
+  checks: OutlineGap[];
+  assumed: string[];
+}
+
+const fail = (cause: string, place: string, retry: string) =>
+  new KernelError("from_views.spec", cause, place, retry);
+
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const m2 = (v: number) => `${r3(v)}`;
+
+// ---------- outlines in world terms ----------
+
+type Resolved = { o: RefOutline; f: ViewFrame };
+
+function resolve(
+  refs: References,
+  r: OutlineRef,
+  origin: FromViewsSpec["origin_px"],
+  op: string,
+  role: string,
+  views: string[],
+): Resolved {
+  const name = typeof r === "string" ? r : r.ref;
+  const picture = typeof r === "string" ? undefined : r.picture;
+  let o: RefOutline;
+  let f: ViewFrame;
+  try {
+    o = findOutline(refs, name, picture);
+    f = viewFrame(refs, o.picture, { origin_px: origin });
+  } catch (e) {
+    throw new KernelError(
+      "from_views.ref",
+      `${role}: ${(e as Error).message.replace(/ Fix: .*$/, "")}`,
+      op,
+      (e as { retry?: string }).retry ?? "",
+    );
+  }
+  if (!views.includes(f.view))
+    throw fail(
+      `${role} "${name}" is on a ${f.view} view; it must be traced on ${views.join(" or ")}`,
+      op,
+      `give ${role}: "<outline traced on the ${views[0]} view>"`,
+    );
+  return { o, f };
+}
+
+/** Closed polygon of an outline as (a, b) pairs of two world axes. */
+function poly2(r: Resolved, a: 0 | 1 | 2, b: 0 | 1 | 2, step = 1): V2[] {
+  return outlinePoints(r.o, step).map((p) => {
+    const w = r.f.toWorld(p);
+    return [w[a], w[b]];
+  });
+}
+
+/** Values of the first coordinate where the closed polygon crosses second = t. */
+function crossings(pl: V2[], t: number, closed = true): number[] {
+  const out: number[] = [];
+  const n = pl.length;
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const a = pl[i];
+    const b = pl[(i + 1) % n];
+    if ((a[1] - t) * (b[1] - t) <= 0 && a[1] !== b[1]) {
+      const f = (t - a[1]) / (b[1] - a[1]);
+      out.push(a[0] + f * (b[0] - a[0]));
+    }
+  }
+  return out.sort((x, y) => x - y);
+}
+
+const extent = (pl: V2[], i: 0 | 1): V2 => [
+  Math.min(...pl.map((p) => p[i])),
+  Math.max(...pl.map((p) => p[i])),
+];
+
+/** z of the corners of an outline: segment ends where the direction turns more than `deg`. */
+function cornerZ(r: Resolved, zAxis: 0 | 1 | 2, deg: number): number[] {
+  const segs = segsFromPx(r.o.segments_px);
+  const n = segs.length;
+  const out: number[] = [];
+  const dirAt = (s: (typeof segs)[number], end: boolean): V2 => {
+    if (s.kind === "line") return [s.to[0] - s.from[0], s.to[1] - s.from[1]];
+    const c = (s as { center: V2 }).center;
+    const p = end ? s.to : s.from;
+    const sw = (s as { sweep: number }).sweep;
+    const rx = p[0] - c[0];
+    const ry = p[1] - c[1];
+    return sw > 0 ? [-ry, rx] : [ry, -rx];
+  };
+  for (let i = 0; i < n; i++) {
+    const a = segs[i];
+    const b = segs[(i + 1) % n];
+    if (!r.o.closed && i === n - 1) break;
+    const d1 = dirAt(a, true);
+    const d2 = dirAt(b, false);
+    let t = Math.atan2(d2[1], d2[0]) - Math.atan2(d1[1], d1[0]);
+    while (t > Math.PI) t -= 2 * Math.PI;
+    while (t < -Math.PI) t += 2 * Math.PI;
+    if (Math.abs((t * 180) / Math.PI) >= deg)
+      out.push(r.f.toWorld([a.to[0], a.to[1]])[zAxis]);
+  }
+  return out;
+}
+
+// ---------- normalised half sections ----------
+
+/** Half a section from the top on the centre line, over the +u side, to the bottom on the centre line: u, v in 0..1. */
+type Half = { pts: V2[]; names: string[] };
+
+export function familyHalf(s: SectionShape): Half {
+  const fam = s.family ?? "chamfer";
+  switch (fam) {
+    case "box":
+      return {
+        pts: [
+          [0, 1],
+          [1, 1],
+          [1, 0],
+          [0, 0],
+        ],
+        names: ["top", "upper", "lower", "keel"],
+      };
+    case "chamfer": {
+      const c = Math.min(0.49, Math.max(0.02, s.chamfer ?? 0.25));
+      return {
+        pts: [
+          [0, 1],
+          [1 - c, 1],
+          [1, 1 - c],
+          [1, c],
+          [1 - c, 0],
+          [0, 0],
+        ],
+        names: ["top", "deck", "upper", "lower", "floor", "keel"],
+      };
+    }
+    case "lens":
+      return {
+        pts: [
+          [0, 1],
+          [0.6, 0.86],
+          [1, 0.5],
+          [0.6, 0.14],
+          [0, 0],
+        ],
+        names: ["top", "upper", "edge", "lower", "keel"],
+      };
+    case "diamond":
+      return {
+        pts: [
+          [0, 1],
+          [1, 0.5],
+          [0, 0],
+        ],
+        names: ["top", "edge", "keel"],
+      };
+    case "hex":
+      return {
+        pts: [
+          [0, 1],
+          [0.5, 1],
+          [1, 0.5],
+          [0.5, 0],
+          [0, 0],
+        ],
+        names: ["top", "upper", "edge", "lower", "keel"],
+      };
+    case "spine": {
+      const sh = Math.min(0.95, Math.max(0.1, s.shoulder ?? 0.6));
+      const w = Math.min(0.8, Math.max(0.03, s.spine ?? 0.25));
+      const deck = sh + 0.15 * (1 - sh);
+      return {
+        pts: [
+          [0, 1],
+          [w, 1],
+          [Math.min(0.95, w + 0.08), deck],
+          [1, sh],
+          [1, 0.35 * sh],
+          [0.4, 0],
+          [0, 0],
+        ],
+        names: [
+          "top",
+          "spine",
+          "spine_foot",
+          "shoulder",
+          "chine",
+          "floor",
+          "keel",
+        ],
+      };
+    }
+    default:
+      throw fail(
+        `section family "${fam}" is not one of ${FAMILIES.join(", ")}`,
+        "section",
+        `{ "family": "chamfer" }`,
+      );
+  }
+}
+
+function dpKeep(p: V2[], tol: number): boolean[] {
+  const keep = p.map(() => false);
+  keep[0] = true;
+  keep[p.length - 1] = true;
+  const rec = (i: number, j: number) => {
+    if (j <= i + 1) return;
+    const [ax, ay] = p[i];
+    const [bx, by] = p[j];
+    const L = Math.hypot(bx - ax, by - ay) || 1e-12;
+    let best = -1;
+    let bi = -1;
+    for (let k = i + 1; k < j; k++) {
+      const d =
+        Math.abs((bx - ax) * (ay - p[k][1]) - (ax - p[k][0]) * (by - ay)) / L;
+      if (d > best) ((best = d), (bi = k));
+    }
+    if (best > tol) {
+      keep[bi] = true;
+      rec(i, bi);
+      rec(bi, j);
+    }
+  };
+  rec(0, p.length - 1);
+  return keep;
+}
+
+/** The +u half of a traced section outline (picture px in a front or rear frame), normalised. */
+function outlineHalf(r: Resolved): Half {
+  const pts = outlinePoints(r.o, 1).map((p) => {
+    const w = r.f.toWorld(p);
+    return [w[0], w[1]] as V2; // world x, y (back views come out with x already as world x)
+  });
+  const [x0, x1] = extent(pts, 0);
+  const [y0, y1] = extent(pts, 1);
+  const cx = (x0 + x1) / 2;
+  const hw = (x1 - x0) / 2 || 1;
+  const h = y1 - y0 || 1;
+  const nz = pts.map(([x, y]): V2 => [(x - cx) / hw, (y - y0) / h]);
+  // the longest run on the +u side, its ends on the centre line
+  const n = nz.length;
+  let start = nz.findIndex((p) => p[0] <= 0);
+  if (start < 0) start = 0;
+  let best: V2[] = [];
+  let run: V2[] = [];
+  for (let k = 1; k <= n; k++) {
+    const p = nz[(start + k) % n];
+    const q = nz[(start + k - 1) % n];
+    if (p[0] > 0) {
+      if (!run.length && q[0] <= 0) {
+        const f = q[0] / (q[0] - p[0]);
+        run.push([0, q[1] + f * (p[1] - q[1])]);
+      }
+      run.push(p);
+    } else if (run.length) {
+      const f = q[0] / (q[0] - p[0]);
+      run.push([0, q[1] + f * (p[1] - q[1])]);
+      if (run.length > best.length) best = run;
+      run = [];
+    }
+  }
+  if (run.length > best.length) best = run;
+  if (best.length < 3)
+    throw fail(
+      `section outline "${r.o.name}" has no side right of its middle`,
+      r.o.name,
+      "trace the whole section in the front or rear view",
+    );
+  if (best[0][1] < best[best.length - 1][1]) best.reverse();
+  const keep = dpKeep(best, 0.02);
+  const half = best.filter((_, i) => keep[i]);
+  half[0] = [0, half[0][1]];
+  half[half.length - 1] = [0, half[half.length - 1][1]];
+  // stretch so the run spans v 0..1 on the centre line (its own top and bottom)
+  const vt = half[0][1];
+  const vb = half[half.length - 1][1];
+  const vs = Math.max(...half.map((p) => p[1]));
+  const vm = Math.min(...half.map((p) => p[1]));
+  const top = Math.max(vt, vs);
+  const bot = Math.min(vb, vm);
+  const pts2 = half.map(([u, v]): V2 => [
+    Math.min(1, Math.max(0, u)),
+    (v - bot) / (top - bot || 1),
+  ]);
+  return {
+    pts: pts2,
+    names: pts2.map((_, i) =>
+      i === 0 ? "top" : i === pts2.length - 1 ? "keel" : `s${i}`,
+    ),
+  };
+}
+
+function arcParams(h: Half): number[] {
+  const L = [0];
+  for (let i = 1; i < h.pts.length; i++)
+    L.push(
+      L[i - 1] +
+        Math.hypot(
+          h.pts[i][0] - h.pts[i - 1][0],
+          h.pts[i][1] - h.pts[i - 1][1],
+        ),
+    );
+  const T = L[L.length - 1] || 1;
+  return L.map((l) => l / T);
+}
+
+function atParam(h: Half, ts: number[], t: number): V2 {
+  for (let i = 1; i < ts.length; i++)
+    if (t <= ts[i] + 1e-12) {
+      const f = (t - ts[i - 1]) / (ts[i] - ts[i - 1] || 1);
+      const a = h.pts[i - 1];
+      const b = h.pts[i];
+      return [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])];
+    }
+  return h.pts[h.pts.length - 1];
+}
+
+/** Two halves blended: both sampled at the union of their corners' arc fractions. */
+export function blendHalf(a: Half, b: Half, t: number): Half {
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  const ta = arcParams(a);
+  const tb = arcParams(b);
+  const all: { t: number; name: string }[] = [];
+  ta.forEach((x, i) => all.push({ t: x, name: a.names[i] }));
+  tb.forEach((x, i) => all.push({ t: x, name: b.names[i] }));
+  all.sort((p, q) => p.t - q.t);
+  const merged: { t: number; name: string }[] = [];
+  for (const p of all)
+    if (!merged.length || p.t - merged[merged.length - 1].t > 1e-4)
+      merged.push(p);
+  const pts = merged.map((m): V2 => {
+    const p = atParam(a, ta, m.t);
+    const q = atParam(b, tb, m.t);
+    return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+  });
+  const names: string[] = [];
+  merged.forEach((m) => {
+    let nm = m.name;
+    while (names.includes(nm)) nm = `${nm}_`;
+    names.push(nm);
+  });
+  return { pts, names };
+}
+
+// ---------- lines and bumps ----------
+
+type Line = { name: string; z: V2; at: (z: number) => number | null };
+
+/** A line in its view as a function of z: x (top view) or y (side view). */
+function lineOf(
+  refs: References,
+  r: LineRef,
+  origin: FromViewsSpec["origin_px"],
+  op: string,
+  role: string,
+  axis: 0 | 1,
+  views: string[],
+): Line {
+  let pts: V2[];
+  let f: ViewFrame;
+  let name: string;
+  if (typeof r === "object" && "px" in r) {
+    try {
+      f = viewFrame(refs, r.picture, { origin_px: origin });
+    } catch (e) {
+      throw new KernelError(
+        "from_views.ref",
+        `${role}: ${(e as Error).message.replace(/ Fix: .*$/, "")}`,
+        op,
+        (e as { retry?: string }).retry ?? "",
+      );
+    }
+    pts = r.px;
+    name = `${r.picture} marks`;
+  } else {
+    const rs = resolve(refs, r, origin, op, role, views);
+    f = rs.f;
+    pts = outlinePoints(rs.o, 1);
+    name = rs.o.name;
+  }
+  if (!views.includes(f.view))
+    throw fail(
+      `${role} is on a ${f.view} view; it must be on ${views.join(" or ")}`,
+      op,
+      `mark it on the ${views[0]} view`,
+    );
+  // dense polyline as (value, z)
+  const w: V2[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = f.toWorld(pts[i]);
+    w.push([a[axis === 0 ? 0 : 1], a[2]]);
+  }
+  const z = extent(w, 1);
+  return {
+    name,
+    z,
+    at: (zz) => {
+      const xs = crossings(w, zz, false);
+      if (!xs.length) return null;
+      // several crossings (a closed outline): the outermost from the middle for x, the highest for y
+      return axis === 0
+        ? xs.reduce((p, q) => (Math.abs(q) > Math.abs(p) ? q : p))
+        : Math.max(...xs);
+    },
+  };
+}
+
+// ---------- the body ----------
+
+/** Absolute half section: u >= 0 from the middle plane, v = y; names per point; sharp per point. */
+type AbsHalf = { pts: V2[]; names: string[]; sharp: boolean[] };
+
+/** v of the surface on the upper side at u (scan from the top centre). */
+function upperAt(h: AbsHalf, u: number): { v: number; i: number } | null {
+  for (let i = 1; i < h.pts.length; i++) {
+    const a = h.pts[i - 1];
+    const b = h.pts[i];
+    if ((a[0] - u) * (b[0] - u) <= 0 && a[0] !== b[0]) {
+      const f = (u - a[0]) / (b[0] - a[0]);
+      return { v: a[1] + f * (b[1] - a[1]), i };
+    }
+    if (b[0] < a[0] - 1e-9) break; // past the widest point going back in
+  }
+  return null;
+}
+
+/** Insert a point at path position (before index i). */
+function insertAt(
+  h: AbsHalf,
+  i: number,
+  p: V2,
+  name: string,
+  sharp: boolean,
+): void {
+  h.pts.splice(i, 0, p);
+  h.names.splice(i, 0, name);
+  h.sharp.splice(i, 0, sharp);
+}
+
+/** The point of the path nearest to p: segment index (insert before i). */
+function nearestSeg(h: AbsHalf, p: V2): number {
+  let best = Infinity;
+  let bi = 1;
+  for (let i = 1; i < h.pts.length; i++) {
+    const a = h.pts[i - 1];
+    const b = h.pts[i];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const L = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(
+      0,
+      Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L),
+    );
+    const d = Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    if (d < best) ((best = d), (bi = i));
+  }
+  return bi;
+}
+
+/** Build a `from_views` body (see the module comment). */
+export function buildFromViews(
+  op: string,
+  spec: FromViewsSpec,
+  opts: FromViewsOptions,
+): SoftBody & { views?: FromViewsInfo } {
+  const refs = opts.refs;
+  if (!refs || !refs.pictures?.length)
+    throw new KernelError(
+      "from_views.refs",
+      "from_views needs the reference set, and none was given",
+      op,
+      "give the evaluator the tracing document: softKinds(kernel, { refs: <document or reference set> })",
+    );
+  if (!spec.plan || !spec.profile)
+    throw fail(
+      "from_views needs plan (outline seen from above) and profile (outline seen from the side)",
+      op,
+      '{ "plan": "top_hull", "profile": "side_hull" }',
+    );
+  const origin = spec.origin_px;
+  const plan = resolve(refs, spec.plan, origin, op, "plan", ["top", "bottom"]);
+  const prof = resolve(refs, spec.profile, origin, op, "profile", [
+    "left",
+    "right",
+  ]);
+  const env = spec.envelope
+    ? resolve(refs, spec.envelope, origin, op, "envelope", ["front", "back"])
+    : null;
+  const assumed: string[] = [];
+  for (const r of [plan, prof, ...(env ? [env] : [])])
+    if (r.f.originFrom !== "stated")
+      assumed.push(
+        `world origin on ${r.f.picture} at px [${r.f.origin.map((v) => Math.round(v)).join(", ")}] (${r.f.originFrom})`,
+      );
+  const P = poly2(plan, 0, 2); // (x, z)
+  const S = poly2(prof, 1, 2); // (y, z)
+  const pz = extent(P, 1);
+  const sz = extent(S, 1);
+  const z0 = Math.max(pz[0], sz[0]);
+  const z1 = Math.min(pz[1], sz[1]);
+  const length = z1 - z0;
+  if (!(length > 0))
+    throw fail(
+      `plan (z ${m2(pz[0])} to ${m2(pz[1])} m) and profile (z ${m2(sz[0])} to ${m2(sz[1])} m) do not overlap along z`,
+      op,
+      "check both pictures' world origin (op view, origin) and scale",
+    );
+  const lenDiff = Math.max(Math.abs(pz[0] - sz[0]), Math.abs(pz[1] - sz[1]));
+  if (lenDiff > 0.02 * Math.max(pz[1] - pz[0], sz[1] - sz[0]))
+    assumed.push(
+      `plan and profile ends differ by up to ${m2(lenDiff)} m along z: the body runs where both overlap, z ${m2(z0)} to ${m2(z1)}`,
+    );
+  const tol = spec.tolerance ?? 0.01 * length;
+  const spacing = spec.spacing ?? length / 12;
+  const turn = spec.turn ?? 30;
+
+  // middle plane
+  const [px0, px1] = extent(P, 0);
+  const planMid = (px0 + px1) / 2;
+  const centreMode =
+    spec.centre ??
+    (Math.abs(planMid - (spec.plane ?? 0)) < 0.1 * (px1 - px0)
+      ? "plane"
+      : "own");
+  const c = centreMode === "plane" ? (spec.plane ?? 0) : planMid;
+  assumed.push(
+    centreMode === "plane"
+      ? `symmetric about x ${m2(c)} (plan middle ${m2(planMid)} m)`
+      : `a mass off the centre plane: symmetric about its own middle x ${m2(c)}`,
+  );
+
+  // creases and bumps, resolved
+  const creases = (spec.creases ?? []).map((cr) => {
+    if (!cr.top && !cr.side)
+      throw fail(
+        `crease "${cr.name}" needs a line in the top view, the side view or both`,
+        op,
+        `{ "name": "${cr.name}", "top": "<open outline seen from above>" }`,
+      );
+    return {
+      name: cr.name,
+      top: cr.top
+        ? lineOf(refs, cr.top, origin, op, `crease ${cr.name} top`, 0, [
+            "top",
+            "bottom",
+          ])
+        : null,
+      side: cr.side
+        ? lineOf(refs, cr.side, origin, op, `crease ${cr.name} side`, 1, [
+            "left",
+            "right",
+          ])
+        : null,
+    };
+  });
+  const bumps = (spec.bumps ?? []).map((b) => {
+    const bp = resolve(refs, b.plan, origin, op, `bump ${b.name} plan`, [
+      "top",
+      "bottom",
+    ]);
+    const bs = resolve(refs, b.profile, origin, op, `bump ${b.name} profile`, [
+      "left",
+      "right",
+    ]);
+    const BP = poly2(bp, 0, 2);
+    const BS = poly2(bs, 1, 2);
+    const zb = extent(BP, 1);
+    return { spec: b, BP, BS, z: zb, rp: bp, rs: bs };
+  });
+
+  // stations: corners of the outlines, ends of lines and bumps, spacing
+  const zs: number[] = [];
+  const endGap = Math.min(spacing * 0.25, 0.015 * length);
+  const pointyAt = (which: "start" | "end"): boolean => {
+    const want = spec.ends?.[which] ?? "auto";
+    if (want !== "auto") return want === "point";
+    let maxHalf = 0;
+    for (let k = 1; k < 40; k++) {
+      const xs = crossings(P, z0 + (length * k) / 40);
+      if (xs.length >= 2)
+        maxHalf = Math.max(maxHalf, (xs[xs.length - 1] - xs[0]) / 2);
+    }
+    const xs = crossings(
+      P,
+      which === "start" ? z0 + 0.002 * length : z1 - 0.002 * length,
+    );
+    const tip = xs.length >= 2 ? (xs[xs.length - 1] - xs[0]) / 2 : 0;
+    return tip < 0.2 * maxHalf;
+  };
+  const pointy = { start: pointyAt("start"), end: pointyAt("end") };
+  const lo = pointy.start ? z0 + endGap : z0 + 0.001 * length;
+  const hi = pointy.end ? z1 - endGap : z1 - 0.001 * length;
+  // stations that stay edges when faceted: bump and crease ends, stated sections
+  const keepZ: number[] = [lo, hi];
+  const pushZ = (z: number, keep = true) => {
+    if (z > lo && z < hi) {
+      zs.push(z);
+      if (keep) keepZ.push(z);
+    }
+  };
+  // an outline corner stays an edge when the surface bends there (a traced outline has many small turns)
+  for (const z of cornerZ(plan, 2, turn)) pushZ(z, false);
+  for (const z of cornerZ(prof, 2, turn)) pushZ(z, false);
+  for (const b of bumps) {
+    for (const z of cornerZ(b.rp, 2, turn)) pushZ(z, false);
+    pushZ(b.z[0] + 0.01 * length);
+    pushZ(b.z[1] - 0.01 * length);
+    pushZ(b.z[0] - 0.005 * length);
+    pushZ(b.z[1] + 0.005 * length);
+  }
+  for (const cr of creases)
+    for (const l of [cr.top, cr.side])
+      if (l) {
+        pushZ(l.z[0] + 0.005 * length);
+        pushZ(l.z[1] - 0.005 * length);
+      }
+  for (const s of spec.sections ?? []) pushZ(s.at);
+  zs.push(lo, hi);
+  zs.sort((a, b) => a - b);
+  const merged: number[] = [];
+  const minGap = Math.max(0.004 * length, spacing * 0.25);
+  for (const z of zs)
+    if (!merged.length || z - merged[merged.length - 1] > minGap)
+      merged.push(z);
+    else if (z === hi) merged[merged.length - 1] = hi;
+  const stationsZ: number[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    if (i > 0) {
+      const gap = merged[i] - merged[i - 1];
+      const n = Math.ceil(gap / spacing - 1e-9);
+      for (let k = 1; k < n; k++) stationsZ.push(merged[i - 1] + (gap * k) / n);
+    }
+    stationsZ.push(merged[i]);
+  }
+
+  // stated sections, sorted
+  const stated = (spec.sections ?? [])
+    .map((s, i) => {
+      if (!Number.isFinite(s.at))
+        throw fail(
+          `section ${i + 1} needs "at": its station along z in metres`,
+          op,
+          '{ "at": 2.5, "family": "spine" }',
+        );
+      const half = s.ref
+        ? outlineHalf(
+            resolve(
+              refs,
+              { ref: s.ref, picture: s.picture },
+              origin,
+              op,
+              `section ${i + 1}`,
+              ["front", "back"],
+            ),
+          )
+        : familyHalf(s);
+      const label = s.ref ? `ref ${s.ref}` : describeFamily(s);
+      return { at: s.at, half, label };
+    })
+    .sort((a, b) => a.at - b.at);
+  const defHalf = spec.section?.ref
+    ? outlineHalf(
+        resolve(
+          refs,
+          { ref: spec.section.ref, picture: spec.section.picture },
+          origin,
+          op,
+          "section",
+          ["front", "back"],
+        ),
+      )
+    : familyHalf(spec.section ?? {});
+  const defLabel = spec.section
+    ? spec.section.ref
+      ? `ref ${spec.section.ref}`
+      : describeFamily(spec.section)
+    : "chamfer (default)";
+  const shapeAt = (z: number): { half: Half; label: string } => {
+    if (!stated.length) return { half: defHalf, label: defLabel };
+    if (z <= stated[0].at)
+      return { half: stated[0].half, label: stated[0].label };
+    const last = stated[stated.length - 1];
+    if (z >= last.at) return { half: last.half, label: last.label };
+    for (let i = 1; i < stated.length; i++)
+      if (z <= stated[i].at) {
+        const a = stated[i - 1];
+        const b = stated[i];
+        const t = (z - a.at) / (b.at - a.at || 1);
+        if (t < 1e-3) return { half: a.half, label: a.label };
+        if (t > 1 - 1e-3) return { half: b.half, label: b.label };
+        return {
+          half: blendHalf(a.half, b.half, t),
+          label: `${Math.round((1 - t) * 100)} % ${a.label} + ${Math.round(t * 100)} % ${b.label}`,
+        };
+      }
+    return { half: last.half, label: last.label };
+  };
+
+  // envelope polygon in its picture
+  const envPoly: P2[] | null = env ? outlinePoints(env.o, 1) : null;
+  const inEnv = (p: Vec3): boolean => {
+    if (!env || !envPoly) return true;
+    const q = env.f.projector.px(p);
+    let inside = false;
+    for (let i = 0, j = envPoly.length - 1; i < envPoly.length; j = i++) {
+      const a = envPoly[i];
+      const b = envPoly[j];
+      if (
+        a[1] > q[1] !== b[1] > q[1] &&
+        q[0] < ((b[0] - a[0]) * (q[1] - a[1])) / (b[1] - a[1]) + a[0]
+      )
+        inside = !inside;
+    }
+    return inside;
+  };
+
+  const info: FromViewsInfo = { stations: [], centre: c, checks: [], assumed };
+  const binds: { z: number; by: number }[] = [];
+  const creaseHits = new Map<string, number>();
+  const sections: SkinSection[] = [];
+  const zStart = stationsZ[0];
+  // bump coverage per station; a station next to a covered one carries the bump's points flat on
+  // the surface, so neighbouring sections have the same corners (no folds where a bump starts)
+  const bumpAt = (b: (typeof bumps)[number], z: number) => {
+    const bx = crossings(b.BP, z);
+    const by = crossings(b.BS, z);
+    if (bx.length < 2 || by.length < 2) return null;
+    return {
+      bc: (bx[0] + bx[bx.length - 1]) / 2 - c,
+      bw: (bx[bx.length - 1] - bx[0]) / 2,
+      yt: by[by.length - 1],
+    };
+  };
+  const cover = bumps.map((b) => stationsZ.map((z) => bumpAt(b, z)));
+  const rows: {
+    z: number;
+    h: AbsHalf;
+    half: number;
+    bottom: number;
+    top: number;
+    label: string;
+  }[] = [];
+  for (const [si, z] of stationsZ.entries()) {
+    const xs = crossings(P, z);
+    const ys = crossings(S, z);
+    if (xs.length < 2 || ys.length < 2) continue;
+    const half =
+      centreMode === "plane"
+        ? (Math.abs(xs[0] - c) + Math.abs(xs[xs.length - 1] - c)) / 2
+        : (xs[xs.length - 1] - xs[0]) / 2;
+    const bottom = ys[0];
+    const top = ys[ys.length - 1];
+    if (!(half > 1e-4) || !(top - bottom > 1e-4)) continue;
+    const { half: nh, label } = shapeAt(z);
+    const H = top - bottom;
+    const h: AbsHalf = {
+      pts: nh.pts.map(([u, v]): V2 => [u * half, bottom + v * H]),
+      names: [...nh.names],
+      sharp: nh.pts.map(() => true),
+    };
+    // bumps: raise the top where the bump's plan covers this station
+    for (const [bi, b] of bumps.entries()) {
+      const cv = cover[bi];
+      const own = cv[si];
+      const next = own ?? cv[si - 1] ?? cv[si + 1] ?? null;
+      if (!next) continue;
+      const flat = !own;
+      let bc = next.bc;
+      const bw = next.bw;
+      const yt = next.yt;
+      if (Math.abs(bc) < 0.25 * bw) bc = 0;
+      bc = Math.abs(bc);
+      const blend = Math.max(0, b.spec.blend ?? 0);
+      const foot = Math.min(half * 0.98, bc + bw + blend);
+      const footV = upperAt(h, foot);
+      if (!footV) continue;
+      const midV = upperAt(h, Math.min(half * 0.98, bc));
+      if (!midV || (!flat && yt <= midV.v + 1e-4)) continue;
+      const surf = (u: number, y: number) =>
+        flat ? (upperAt(h, Math.min(half * 0.98, u))?.v ?? y) : y;
+      const inner = Math.max(0, bc - bw - blend);
+      // drop the upper path points inside the bump's reach, then add the bump's points
+      const keepAfter = h.pts.findIndex((p, i) => i > 0 && p[0] > foot + 1e-9);
+      const tail =
+        keepAfter < 0
+          ? []
+          : h.pts.slice(keepAfter).map((p, k) => ({
+              p,
+              n: h.names[keepAfter + k],
+              s: h.sharp[keepAfter + k],
+            }));
+      const head: { p: V2; n: string; s: boolean }[] = [];
+      const base = footV.v;
+      const prof = (t: number) => Math.sqrt(Math.max(0, 1 - t * t)); // t: 0 middle, 1 foot of the bubble
+      const fr = [0, 0.45, 0.75, 0.93, 1];
+      const nm = `bump.${b.spec.name}`;
+      if (bc === 0) {
+        for (const t of fr) {
+          const u = t * bw;
+          const y = base + (yt - base) * prof(t);
+          head.push({
+            p: [u, t === 0 && flat ? h.pts[0][1] : surf(u, y)],
+            n:
+              t === 0
+                ? "top"
+                : t === 1
+                  ? `${nm}.base`
+                  : `${nm}.${Math.round(t * 100)}`,
+            s: true,
+          });
+        }
+      } else {
+        if (inner > 0) {
+          const iv = upperAt(h, inner);
+          head.push({ p: [0, h.pts[0][1]], n: "top", s: true });
+          if (iv) head.push({ p: [inner, iv.v], n: `${nm}.inner`, s: true });
+        } else head.push({ p: [0, midV.v], n: "top", s: true });
+        for (const t of [-0.75, 0, 0.75]) {
+          const u = bc + t * bw;
+          if (u <= inner + 1e-6) continue;
+          head.push({
+            p: [u, surf(u, base + (yt - base) * prof(Math.abs(t)))],
+            n: `${nm}.${t < 0 ? "in" : t > 0 ? "out" : "crown"}`,
+            s: true,
+          });
+        }
+        head.push({
+          p: [Math.min(foot - 1e-4, bc + bw), base],
+          n: `${nm}.base`,
+          s: true,
+        });
+      }
+      if (blend > 0)
+        head.push({ p: [foot, footV.v], n: `${nm}.blend`, s: false });
+      if (flat) {
+        // keep the surface's own corners: the bump's points go in where they fall
+        for (const q of head) {
+          if (q.n === "top") continue;
+          const at = upperAt(h, q.p[0]);
+          if (at) insertAt(h, at.i, [q.p[0], at.v], q.n, q.s);
+        }
+        continue;
+      }
+      const all = [...head, ...tail];
+      h.pts = all.map((a) => a.p);
+      h.names = all.map((a) => a.n);
+      h.sharp = all.map((a) => a.s);
+    }
+    // creases
+    for (const cr of creases) {
+      const xv = cr.top?.at(z) ?? null;
+      const yv = cr.side?.at(z) ?? null;
+      if (xv === null && yv === null) continue;
+      if ((cr.top && xv === null) || (cr.side && yv === null)) continue;
+      const nm = `crease.${cr.name}`;
+      if (xv !== null && yv !== null) {
+        const p: V2 = [Math.min(half, Math.abs(xv - c)), yv];
+        const i = nearestSeg(h, p);
+        insertAt(h, i, p, nm, true);
+      } else if (xv !== null) {
+        const u = Math.min(half * 0.995, Math.abs(xv - c));
+        const at = upperAt(h, u);
+        if (!at) continue;
+        insertAt(h, at.i, [u, at.v], nm, true);
+      } else if (yv !== null) {
+        // the outermost crossing of the path with v = y
+        let bi = -1;
+        let bu = -Infinity;
+        for (let i = 1; i < h.pts.length; i++) {
+          const a = h.pts[i - 1];
+          const b = h.pts[i];
+          if ((a[1] - yv) * (b[1] - yv) <= 0 && a[1] !== b[1]) {
+            const f = (yv - a[1]) / (b[1] - a[1]);
+            const u = a[0] + f * (b[0] - a[0]);
+            if (u > bu) ((bu = u), (bi = i));
+          }
+        }
+        if (bi < 0) continue;
+        insertAt(h, bi, [bu, yv], nm, true);
+      }
+      creaseHits.set(cr.name, (creaseHits.get(cr.name) ?? 0) + 1);
+    }
+    // remove near-duplicate neighbours
+    for (let i = h.pts.length - 1; i > 0; i--)
+      if (
+        Math.hypot(
+          h.pts[i][0] - h.pts[i - 1][0],
+          h.pts[i][1] - h.pts[i - 1][1],
+        ) < 1e-4
+      ) {
+        const drop =
+          h.names[i].startsWith("crease.") || h.names[i].startsWith("bump.")
+            ? i - 1
+            : i;
+        if (drop === 0 || drop === h.pts.length - 1) continue;
+        h.pts.splice(drop, 1);
+        h.names.splice(drop, 1);
+        h.sharp.splice(drop, 1);
+      }
+    // envelope: pull points in toward the middle plane until inside
+    let bound = 0;
+    if (env)
+      for (let i = 1; i < h.pts.length - 1; i++) {
+        const [u, v] = h.pts[i];
+        const world = (uu: number): Vec3 => [c + uu, v, z];
+        if (inEnv(world(u))) continue;
+        let a = 0;
+        let b = u;
+        if (!inEnv(world(0))) continue; // the envelope does not reach this height
+        for (let k = 0; k < 24; k++) {
+          const mid = (a + b) / 2;
+          if (inEnv(world(mid))) a = mid;
+          else b = mid;
+        }
+        bound = Math.max(bound, u - a);
+        h.pts[i] = [a, v];
+      }
+    if (bound > 1e-4) binds.push({ z, by: bound });
+    rows.push({ z, h, half, bottom, top, label });
+  }
+  // every station gets the same named corners in the same order (a corner missing at a station
+  // goes in on its path at the fraction it has at the nearest station that has it), so neighbouring
+  // sections join corner to corner and never fold where a bump, crease or blend starts
+  const fracs = (h: AbsHalf): number[] => {
+    const L = [0];
+    for (let i = 1; i < h.pts.length; i++)
+      L.push(
+        L[i - 1] +
+          Math.hypot(
+            h.pts[i][0] - h.pts[i - 1][0],
+            h.pts[i][1] - h.pts[i - 1][1],
+          ),
+      );
+    const T = L[L.length - 1] || 1;
+    return L.map((l) => l / T);
+  };
+  // one order of names for all stations: the station with the most corners first, the others' extra
+  // names placed by their mean fraction along the path
+  const mean = new Map<string, { sum: number; n: number }>();
+  for (const r of rows) {
+    const fr = fracs(r.h);
+    r.h.names.forEach((nm, i) => {
+      const a = mean.get(nm) ?? { sum: 0, n: 0 };
+      a.sum += fr[i];
+      a.n++;
+      mean.set(nm, a);
+    });
+  }
+  const meanOf = (nm: string) => {
+    const a = mean.get(nm) as { sum: number; n: number };
+    return a.sum / a.n;
+  };
+  const order: string[] = [
+    ...rows.reduce((a, r) => (r.h.names.length > a.h.names.length ? r : a)).h
+      .names,
+  ];
+  for (const nm of mean.keys()) {
+    if (order.includes(nm)) continue;
+    const f = meanOf(nm);
+    let k = order.findIndex((o, i) => i > 0 && meanOf(o) > f);
+    if (k < 0) k = order.length - 1;
+    order.splice(k, 0, nm);
+  }
+  for (const r of rows) {
+    const at = new Map<string, number>();
+    r.h.names.forEach((nm, i) => at.set(nm, i));
+    const pts: (V2 | null)[] = order.map((nm) =>
+      at.has(nm) ? r.h.pts[at.get(nm) as number] : null,
+    );
+    const sharp = order.map((nm) =>
+      at.has(nm) ? r.h.sharp[at.get(nm) as number] : false,
+    );
+    // missing corners: on their present neighbour before them in the order (the loft welds them,
+    // so a band that is not there has no faces, no slivers)
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i]) continue;
+      let a = i - 1;
+      while (a >= 0 && !pts[a]) a--;
+      const A = (a >= 0 ? pts[a] : pts.find((p) => p)) as V2;
+      pts[i] = [A[0], A[1]];
+    }
+    r.h = { pts: pts as V2[], names: [...order], sharp };
+  }
+  for (const { z, h, half, bottom, top, label } of rows) {
+    // the section about its own middle (the spine runs through the middle of every section)
+    const mid = (bottom + top) / 2;
+    const pts: { at: V2; name: string; smooth?: boolean }[] = [];
+    const n = h.pts.length;
+    const used = new Set<string>();
+    const uniq = (s: string) => {
+      let t = s;
+      while (used.has(t)) t = `${t}_`;
+      used.add(t);
+      return t;
+    };
+    for (let i = 0; i < n; i++) {
+      const [u, v] = h.pts[i];
+      const side = i === 0 || i === n - 1 ? "" : "_l";
+      pts.push({
+        at: [r3(i === 0 || i === n - 1 ? 0 : u), r3(v - mid)],
+        name: uniq(`${h.names[i]}${side}`),
+        ...(h.sharp[i] ? {} : { smooth: true }),
+      });
+    }
+    for (let i = n - 2; i >= 1; i--) {
+      const [u, v] = h.pts[i];
+      pts.push({
+        at: [r3(-u), r3(v - mid)],
+        name: uniq(`${h.names[i]}_r`),
+        ...(h.sharp[i] ? {} : { smooth: true }),
+      });
+    }
+    sections.push({
+      at: r3(z - zStart),
+      points: pts,
+      offset: [r3(c), r3(mid)],
+    });
+    info.stations.push({
+      z: r3(z),
+      source: label,
+      half: r3(half),
+      bottom: r3(bottom),
+      top: r3(top),
+    });
+  }
+  if (sections.length < 2)
+    throw fail(
+      `only ${sections.length} station(s) have both a plan width and a profile height`,
+      op,
+      "check that plan and profile are this body's outlines and overlap along z",
+    );
+  // ends
+  const endKind = (which: "start" | "end"): EndSpec => {
+    const z = which === "start" ? z0 : z1;
+    const st =
+      which === "start"
+        ? info.stations[0]
+        : info.stations[info.stations.length - 1];
+    const len = Math.abs(z - st.z);
+    if (!pointy[which] || len < 1e-4) return "flat";
+    // the tip's height: the profile at the very end
+    const ys = crossings(
+      S,
+      which === "start" ? z0 + 2e-3 * length : z1 - 2e-3 * length,
+    );
+    const yTip = ys.length
+      ? (ys[0] + ys[ys.length - 1]) / 2
+      : (st.bottom + st.top) / 2;
+    return { kind: "point", length: r3(len), apex: [r3(c), r3(yTip)] };
+  };
+  const zEnd = info.stations[info.stations.length - 1].z;
+  const ends = { start: endKind("start"), end: endKind("end") };
+  // the rows join by name (point j to point j), so a corner keeps its place round the section
+  const body = loftRows(
+    op,
+    rows.map((r) => ({
+      z: r.z,
+      c,
+      pts: r.h.pts.map((p, i, a) =>
+        i === 0 || i === a.length - 1 ? ([0, p[1]] as V2) : p,
+      ),
+      names: r.h.names,
+      sharp: r.h.sharp,
+    })),
+    ends as { start: LoftEnd; end: LoftEnd },
+    spec.facets
+      ? {
+          facet:
+            typeof spec.facets === "number"
+              ? { size: spec.facets }
+              : spec.facets,
+          // the row nearest each kept z (stations closer than the gap were merged)
+          keep: rows.map((r) =>
+            keepZ.some(
+              (z) =>
+                Math.abs(z - r.z) <=
+                Math.min(...rows.map((q) => Math.abs(z - q.z))) + 1e-9,
+            ),
+          ),
+        }
+      : {},
+  );
+  if (spec.facets)
+    // a faceted from_views body keeps its faces when faceted again
+    body.structure = {
+      kind: "facets",
+      op,
+      spec: { corners: {}, edges: [], view: "front" } as never,
+    };
+  // the check: the result's outline against plan, profile and envelope
+  const checks: OutlineGap[] = [];
+  for (const r of [plan, prof, ...(env ? [env] : [])]) {
+    if (r === env && env.f.elevation) {
+      // an elevated view sees the top surface too: its numbers are still drawn through its frame
+    }
+    // a bump's outlines in the same view belong to this silhouette
+    const also = bumps.flatMap((b) =>
+      [b.rp, b.rs]
+        .filter((x) => x.f.picture === r.f.picture)
+        .map((x) => outlinePoints(x.o, 1)),
+    );
+    checks.push(
+      silhouetteGap(body.mesh, r.f, outlinePoints(r.o, 1), {
+        tolerance: tol,
+        outline: also.length ? `${r.o.name} + bumps` : r.o.name,
+        ...(also.length ? { also } : {}),
+      }),
+    );
+  }
+  info.checks = checks;
+  const valid = body.mesh.check?.ok ?? false;
+  const fmtCheck = (g: OutlineGap) =>
+    `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m`;
+  const groups: string[] = [];
+  let prev = "";
+  let from = 0;
+  info.stations.forEach((s, i) => {
+    if (s.source !== prev) {
+      if (prev)
+        groups.push(`z ${m2(from)}..${m2(info.stations[i - 1].z)} ${prev}`);
+      prev = s.source;
+      from = s.z;
+    }
+  });
+  if (prev)
+    groups.push(
+      `z ${m2(from)}..${m2(info.stations[info.stations.length - 1].z)} ${prev}`,
+    );
+  const report: string[] = [
+    `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (outline corners, spacing at most ${m2(spacing)} m), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
+    ...checks.map(fmtCheck),
+    `sections: ${groups.join("; ")}`,
+  ];
+  const offTol = checks.filter((g) => g.median_m > tol);
+  if (offTol.length)
+    report.push(
+      `off the outline (median over ${m2(tol)} m): ${offTol.map((g) => g.outline).join(", ")}; check the outlines are this body's, or add stations (spacing) and sections`,
+    );
+  if (env)
+    report.push(
+      binds.length
+        ? `envelope ${env.o.name} binds at ${binds.length} station(s): most ${m2(Math.max(...binds.map((b) => b.by)))} m in at z ${m2(binds.reduce((a, b) => (b.by > a.by ? b : a)).z)}`
+        : `envelope ${env.o.name}: no section exceeds it`,
+    );
+  for (const cr of creases)
+    report.push(
+      `crease ${cr.name}: on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})`,
+    );
+  for (const b of bumps)
+    report.push(
+      `bump ${b.spec.name}: z ${m2(b.z[0])} to ${m2(b.z[1])} m, ${b.spec.blend ? `blend ${b.spec.blend} m` : "creased foot"}`,
+    );
+  report.push(
+    `ends: ${typeof ends.start === "string" ? ends.start : "point"} at the tail, ${typeof ends.end === "string" ? ends.end : "point"} at the nose`,
+    `assumed: ${assumed.join("; ")}`,
+    `${body.mesh.regions.length} regions (left.<corner>, right.<corner>: the band from each corner to the next; nose, tail), chines on the section corners (${body.lines.filter((l) => l.kind === "chine").length}), ${body.mesh.triangles.length / 3} triangles`,
+    ...body.report.slice(1),
+  );
+  body.report = report;
+  return Object.assign(body, { views: info });
+}
+
+function describeFamily(s: SectionShape): string {
+  const f = s.family ?? "chamfer";
+  if (f === "spine")
+    return `spine (shoulder ${s.shoulder ?? 0.6}, spine ${s.spine ?? 0.25})`;
+  if (f === "chamfer" && s.chamfer !== undefined) return `chamfer ${s.chamfer}`;
+  return f;
+}

@@ -100,8 +100,11 @@ import {
   listReferences,
   refsOf,
   setScale,
+  setViewFacts,
   segsFromPx,
 } from "./refset.ts";
+import { checkRotate, turnedPicture } from "./turn.ts";
+import { stationOp, viewOp } from "./agree.ts";
 import {
   createDoc,
   validate,
@@ -317,6 +320,12 @@ Fixes after choose:
 Other ops:
  {"op":"crop","rect":[x,y,w,h],"zoom":4}       gridded crop to read rough points off (after a first start or open)
  {"op":"open","picture":"<path>","view":"top","kind":"drawn","mirrored":false}   a picture without starting (kind photo, drawn or sheet)
+ {"op":"open",...,"rotate":90,"flip":true}   the picture turned (90/180/270 clockwise) and mirrored as its own file;
+      "elevation":8 (a side view seen 8 degrees from above), "distance":30 (and in perspective), "origin":[x,y] (world origin px)
+ {"op":"view","elevation":8} / "origin":[x,y] / "distance":30   facts of the open picture's view, used by compare and from_views;
+      {"op":"view","suggest":true,"marks":{"<feature>":{"<picture>":[x,y],...}}} proposes its elevation from features also marked in true views
+ {"op":"station","marks":{"canopy_front":{"left":[x,y],"top":[x,y]},...}}   each mark's line drawn in every other view on one sheet;
+      the reply gives per feature and view pair how far apart the views put it (metres)
  {"op":"scale","from":[x,y],"to":[x,y],"metres":0.12}   one known length on this picture: sizes and section loops in metres
  {"op":"mask","png":"<path>"} or {"op":"mask","polygon":[[x,y],...]}   a mask's border as one more contour
  {"op":"list"}                                  pictures, outlines, the parts ledger, and pending outlines
@@ -855,12 +864,24 @@ async function openPicture(
   st: State | null,
   call: Record<string, unknown>,
 ): Promise<State> {
-  const pic = resolve(String(call.picture ?? ""));
-  if (!call.picture || !existsSync(pic))
+  const src = resolve(String(call.picture ?? ""));
+  if (!call.picture || !existsSync(src))
     throw new Fail(
-      `picture not found: ${call.picture ? pic : "(none given)"}`,
+      `picture not found: ${call.picture ? src : "(none given)"}`,
       'give "picture":"<path to the picture file>"',
     );
+  // rotate / flip: the turned picture is its own file beside the state (turn.ts)
+  let rotate = 0;
+  try {
+    rotate = checkRotate(call.rotate);
+  } catch (e) {
+    throw new Fail(
+      (e as Error).message,
+      '{"op":"open","picture":"<path>","view":"top","rotate":90}',
+    );
+  }
+  const flip = !!call.flip;
+  const pic = await turnedPicture(src, rotate, flip, dirname(stateFile));
   const view = checkView(
     call.view ?? (st?.picture === pic ? st.view : "perspective"),
   );
@@ -872,7 +893,7 @@ async function openPicture(
   const ns: State = {
     picture: pic,
     pictureName: String(
-      call.as ?? basename(pic).replace(/\.[^.]+$/, ""),
+      call.as ?? basename(src).replace(/\.[^.]+$/, ""),
     ).replace(/[^A-Za-z0-9_.-]/g, "_"),
     width,
     height,
@@ -904,6 +925,32 @@ async function openPicture(
     mirrored: ns.mirrored,
     kind,
   }).doc;
+  // facts of the view the name cannot carry (op view sets them later too)
+  const facts: Parameters<typeof setViewFacts>[2] = {};
+  if (rotate || flip) facts.turned = { rotate, flip };
+  if (call.elevation !== undefined) facts.elevation = Number(call.elevation);
+  if (call.distance !== undefined) facts.distance = Number(call.distance);
+  if (Array.isArray(call.origin)) facts.origin_px = call.origin as Pt;
+  if (Object.keys(facts).length) {
+    try {
+      d = setViewFacts(d, ns.pictureName, facts).doc;
+    } catch (e) {
+      throw new Fail((e as Error).message, '{"op":"view","elevation":8}');
+    }
+  }
+  // masks made on this picture earlier stay available after another picture was opened
+  for (const m of refsOf(d).masks ?? [])
+    if (
+      m.picture === ns.pictureName &&
+      !ns.masks?.some((x) => x.name === m.name) &&
+      existsSync(m.file)
+    )
+      (ns.masks ??= []).push({
+        name: m.name,
+        png: m.file,
+        made_by: m.made_by,
+        kind: m.kind,
+      });
   saveDoc(ns, d);
   return ns;
 }
@@ -3358,6 +3405,35 @@ async function runOp(
           start: r.outline.loop.start,
         };
       return { st, reply };
+    }
+    case "view": {
+      // facts of the open picture's view (origin, elevation, distance) or a suggested elevation (agree.ts)
+      try {
+        const r = viewOp(loadDoc(st), st.pictureName, call);
+        saveDoc(st, r.doc);
+        return { st, reply: r.reply };
+      } catch (e) {
+        throw new Fail(
+          (e as Error).message,
+          '{"op":"view","elevation":8} or {"op":"view","suggest":true,"marks":{"nose":{"front":[x,y],"left":[x,y],"top":[x,y]},...}}',
+        );
+      }
+    }
+    case "station": {
+      // a feature marked in one view drawn as its line in every other view, disagreement in metres
+      try {
+        const reply = await stationOp(
+          loadDoc(st),
+          call,
+          outPath(stateFile, st, "station"),
+        );
+        return { st, reply };
+      } catch (e) {
+        throw new Fail(
+          (e as Error).message,
+          '{"op":"station","marks":{"canopy_front":{"left":[x,y],"top":[x,y]}}}',
+        );
+      }
     }
     case "scale": {
       const from = asPt(call.from, "from");
