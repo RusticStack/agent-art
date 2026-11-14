@@ -34,7 +34,21 @@ import {
   lookCamera,
   meshCentre,
   silhouette,
+  type CamPair,
+  type V3,
 } from "./camera.ts";
+import { basisFromLook, trianglesNamed } from "./campairs.ts";
+import {
+  LiftFail,
+  liftOp,
+  pointsOp,
+  symmetryCamera,
+  writeLifted,
+  type CropRec,
+  type LiftStore,
+  type OutlineOf,
+} from "./liftop.ts";
+import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { lookSheet, resolveView } from "../look/sheet.ts";
 import { gradientAt, type Gradient } from "./edges.ts";
@@ -156,6 +170,41 @@ Masks from the picture models (local, set up by "agent-art setup 3d"); a mask is
       from the camera over the picture. Reply: camera (look form), overlap, border px mean and worst, the
       largest gaps, the second-best direction. When nothing is stated and the mirror pair fits about as
       well, the view from above comes first and "note" names the other.
+      "pairs":[{"picture":"canopy","model":"hull:canopy"},{"picture":[x,y],"model":"nose_tip"}] states parts
+      that are the same: picture side a mask, an accepted outline or a point; model side a region (or an
+      op id: all its regions) or a landmark of the mesh file. They break the mirror and horizon answers;
+      a model of a few boxes is enough. Reply adds the residual per pair and the pairs that disagree.
+      "mirror":[{"left":"pod_l","right":"pod_r"}] adds mirrored point pairs (x = 0 is the mirror plane).
+
+Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are picture px):
+ {"op":"points","points":{"nose":[x,y],"pod_l":[x,y],"pod_r":[x,y]}}   name marks (null removes one)
+ {"op":"camera","mirror":[{"left":"pod_l","right":"pod_r"},...],"centre":["nose"],
+  "along":[{"from":"spine_rear","to":"spine_front","axis":"z"}],"length":{"from":"nose","to":"tail","m":21.5}}
+      the camera from mirrored pairs alone (no mesh): 6 or more pairs spread out, centre points on the
+      mirror plane, and the scale as one stated length. Pairs fix only the mirror plane's direction:
+      the field of view needs edges stated parallel to the subject's z (or y) axis ("along"); the reply
+      says when it is not fixed, and gives "fov_range_deg". "shift":true frees the picture centre (needs
+      edges along both y and z). Reply: camera, points in metres with residual px, inconsistent pairs.
+ {"op":"lift","pairs":[{"left":"a_l","right":"a_r"}],"on_plane":[{"point":"nose","plane":"symmetry"},
+  {"line":"wing_edge","plane":"wing"}],"planes":{"wing":{"through":["a","b","c"]}},
+  "lines":[{"name":"chine","left":"chine_l","right":"chine_r"}]}
+      through the picture's camera: pairs, points or traced lines on a plane ("symmetry", a name,
+      {"point","normal"}, {"through":[3 or more lifted points],"tolerance":0.05} (least squares; the
+      residual per point is reported, refused over the tolerance) or {"parallel_to":"ground"|"symmetry"|
+      "<plane>","through":"<point>"}), and traced line pairs (accepted outlines or [[x,y],...]; the twins
+      along them are found by the tool). Reply: metres, residual px, what is inconsistent; the file
+      <state>-lifted.json holds "points" and "lines" for skins ("through").
+      "hidden":[{"point":"p","plane":"<plane>"},{"point":"q","on_line":"<lifted line>"|["a","b"]},
+      {"point":"r","same":{"y":"<lifted point>"}}]: a point whose twin is not visible, by one rule;
+      named as assumed in the reply and drawn as a purple diamond.
+      "chains":{"pod_top":["a","b","c"]}: a lifted line through lifted points in order (first name
+      repeated at the end: closed), for skins ("through", plate outlines).
+ "show":true on points, camera and lift: the marks picture (marks numbered, twin lines toward the
+      vanishing point, red when one misses it, lifted lines drawn back, axes and a ground grid); "crop":
+      "<crop name>" or [x,y,w,h] for a close one. "show3d":true on lift: the lifted points and lines as a
+      mesh file for node src/core3d/look/cli.ts (8 views) before any body is built.
+ {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
+      read in the crop picture's own pixels.
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -245,6 +294,12 @@ type State = {
   outlines: Outline[];
   current: number;
   seq: number;
+  /** Named marks on the picture (op points), px. */
+  points?: Record<string, Pt>;
+  /** Points, lines and planes lifted to 3D (ops camera with mirror, lift). */
+  lifted?: LiftStore;
+  /** Named crops (op crop with "name"), for marks given in crop pixels and close marks pictures. */
+  crops?: Record<string, CropRec>;
 };
 
 type Reply = Record<string, unknown>;
@@ -1848,13 +1903,57 @@ async function cameraOp(
     for (let i = 0; i < win.length; i++) win[i] = cov.a[i] >= 0.5 ? 255 : 0;
     target = { ...target, a: target.a.map((x, i) => (win![i] ? x : 0)) };
   }
+  const pairs =
+    call.pairs !== undefined
+      ? await cameraPairs(
+          file,
+          mesh as { region?: ArrayLike<number>; regionNames?: string[] },
+          st,
+          call.pairs,
+        )
+      : undefined;
+  const mirror =
+    call.mirror === undefined
+      ? undefined
+      : (call.mirror as unknown[]).map((raw, i) => {
+          const p = raw as { left?: unknown; right?: unknown; name?: string };
+          const at = (v: unknown, w: string): Pt =>
+            typeof v === "string"
+              ? (st.points?.[v] ??
+                (() => {
+                  throw new Fail(
+                    `mirror[${i}].${w}: no point "${v}" marked`,
+                    `{"op":"points","points":{"${v}":[x,y]}} first`,
+                  );
+                })())
+              : asPt(v, `mirror[${i}].${w}`);
+          return {
+            name:
+              p.name ?? (typeof p.left === "string" ? p.left : `pair${i + 1}`),
+            left: at(p.left, "left"),
+            right: at(p.right, "right"),
+          };
+        });
   const fit = fitCameraToMask(mesh, win ? { ...target, window: win } : target, {
     fov,
     from,
     within,
     side,
     finest: call.finest !== undefined ? Number(call.finest) : undefined,
+    pairs,
+    mirror,
   });
+  if (fit.mirror?.length) {
+    st.lifted ??= { points: {}, lines: {}, planes: {} };
+    for (const q of fit.mirror)
+      st.lifted.points[q.name] = {
+        at: q.at,
+        twin: [-q.at[0], q.at[1], q.at[2]],
+        residual_px: r1(q.residualPx),
+        from: "mirrored pair (camera with a mesh)",
+      };
+    writeLifted(st, liftedFile(stateFile));
+  }
   const cam = lookCamera(fit.params, mesh, st.width, st.height);
   const p = fit.params;
   // overlay: the mask border and the fitted silhouette's border over the picture
@@ -1874,7 +1973,15 @@ async function cameraOp(
     a: sil.map((v, i) => (v && (!win || win[i]) ? 255 : 0)),
   };
   const out = outPath(stateFile, st, "camera");
-  await drawCameraOverlay(st, target, silMask, fit.gaps, out, winPoly);
+  await drawCameraOverlay(
+    st,
+    target,
+    silMask,
+    fit.gaps,
+    out,
+    winPoly,
+    fit.pairs,
+  );
   let sheet: string | undefined;
   if (call.sheet === true) {
     sheet = out.replace(/\.png$/, "-look.png");
@@ -1937,8 +2044,28 @@ async function cameraOp(
       border_mean_px: r1d(fit.second.meanPx),
       apart_deg: r1d(fit.second.apartDeg),
     };
+  if (fit.mirror)
+    reply.mirror = fit.mirror.map(
+      (q) =>
+        `${q.name}: [${q.at.map((v) => Math.round(v * 1000) / 1000).join(", ")}] m, ${r1d(q.residualPx)} px`,
+    );
+  if (fit.pairs) {
+    reply.pairs = fit.pairs.map(
+      (q) =>
+        `${q.name}: ${Number.isFinite(q.residualPx) ? `${r1d(q.residualPx)} px` : "not seen"}${q.overlap !== undefined ? `, overlap ${q.overlap}` : ""}${q.hidden ? `, ${Math.round(q.hidden * 100)} % hidden` : ""}`,
+    );
+    if (fit.disagree?.length)
+      reply.disagree = `${fit.disagree.join(", ")}: far off where the others agree. Check that each names the same part on both sides, or fit again without it.`;
+  }
+  const pairsDecide =
+    !!fit.pairs &&
+    !!fit.second &&
+    (fit.second.pairMeanPx ?? 0) >
+      2 * Math.max(4, meanFinite(fit.pairs.map((q) => q.residualPx)));
   reply.sure =
-    !fit.second || fit.second.meanPx > Math.max(2, 2 * fit.meanPx)
+    !fit.second ||
+    fit.second.meanPx > Math.max(2, 2 * fit.meanPx) ||
+    pairsDecide
       ? "one direction fits clearly best"
       : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; state the side ("side":"above" or "below") or a rough direction ("from":"az:el", searched within 60 deg), or fit a part only one side has`;
   reply.time_ms = fit.ms;
@@ -1949,6 +2076,164 @@ async function cameraOp(
   return reply;
 }
 
+function liftedFile(stateFile: string): string {
+  return stateFile.replace(/\.json$/i, "") + "-lifted.json";
+}
+
+/** The picture's camera as a basis, or null when it has none. */
+function pictureBasis(st: State) {
+  const pic = refsOf(loadDoc(st)).pictures.find(
+    (p) => p.name === st.pictureName,
+  );
+  const cam = pic?.camera as
+    | {
+        fov: number;
+        position: V3;
+        target: V3;
+        matrix?: number[];
+        projection?: number[];
+      }
+    | undefined;
+  return cam ? basisFromLook(cam, st.width, st.height) : null;
+}
+
+/**
+ * "show":true on points, lift and camera: the marks picture ("crop": a crop name or [x,y,w,h]);
+ * "show3d":true on lift: the lifted model as a mesh for the look CLI.
+ */
+async function showMarks(
+  stateFile: string,
+  st: State,
+  call: Record<string, unknown>,
+  reply: Reply,
+): Promise<Reply> {
+  if (call.show3d === true && st.lifted) {
+    const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
+    reply.model = file;
+    reply.model_note = writeLiftedMesh(st.lifted, file);
+    reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+  }
+  if (call.show !== true) return reply;
+  let view;
+  try {
+    view = marksView(
+      st,
+      call.crop,
+      call.zoom !== undefined ? Number(call.zoom) : undefined,
+    );
+  } catch (e) {
+    throw new Fail(
+      (e as Error).message,
+      `{"op":"crop","name":"<name>","rect":[x,y,w,h]} first, or "crop":[x,y,w,h]`,
+    );
+  }
+  const out = outPath(stateFile, st, "marks");
+  const B = pictureBasis(st);
+  const d = await drawMarks(st.picture, st, B, view, out);
+  reply.marks_picture = out;
+  const bad = d.checks.filter((c) => c.bad);
+  if (d.checks.length)
+    reply.twins = bad.length
+      ? `${bad.map((c) => `${c.name} misses the vanishing point by ${Math.round(c.missPx * 10) / 10} px`).join("; ")} (red in the picture): left and right not twins, or one mark is off`
+      : `all ${d.checks.length} twin lines meet in one vanishing point (worst ${Math.round(Math.max(...d.checks.map((c) => c.missPx)) * 10) / 10} px)`;
+  return reply;
+}
+
+/** Accepted outlines as dense picture lines, for lifting. */
+function outlineOfState(st: State): OutlineOf {
+  return (name) => {
+    const o = st.outlines.find(
+      (x) => x.accepted && x.name === name && x.segments,
+    );
+    if (!o) return null;
+    const pts = sampleSegments(o.segments!, 2);
+    return { pts, closed: o.closed };
+  };
+}
+
+function meanFinite(v: number[]): number {
+  const f = v.filter((x) => Number.isFinite(x));
+  return f.length ? f.reduce((a, b) => a + b, 0) / f.length : 0;
+}
+
+/**
+ * The stated pairs of op camera: the picture side by mask, accepted outline or point; the model side
+ * by region (exact, an op id, or a role such as "pod" for "hull:pod.left") or a landmark in the mesh
+ * file's JSON (`landmarks: [{name, at}]`).
+ */
+async function cameraPairs(
+  file: string,
+  mesh: { region?: ArrayLike<number>; regionNames?: string[] },
+  st: State,
+  raw: unknown,
+): Promise<CamPair[]> {
+  const shape =
+    '"pairs":[{"picture":"canopy","model":"hull:canopy"},{"picture":[x,y],"model":"nose_tip"}]';
+  if (!Array.isArray(raw) || !raw.length)
+    throw new Fail("pairs must be a list of {picture, model}", shape);
+  let landmarks: { name: string; at: V3 }[] = [];
+  if (/\.json$/i.test(file)) {
+    try {
+      const j = JSON.parse(readFileSync(file, "utf8")) as {
+        landmarks?: { name: string; at: V3 }[];
+      };
+      if (Array.isArray(j.landmarks)) landmarks = j.landmarks;
+    } catch {
+      // the mesh reader already accepted the file; no landmarks then
+    }
+  }
+  const names = mesh.regionNames ?? [];
+  const regionOf = (want: string): number[] =>
+    mesh.region ? trianglesNamed(mesh.region, names, want) : [];
+  const out: CamPair[] = [];
+  for (const [i, item] of raw.entries()) {
+    const p = item as { picture?: unknown; model?: unknown; name?: unknown };
+    if (!p || p.picture === undefined || typeof p.model !== "string")
+      throw new Fail(`pairs[${i}] needs "picture" and "model"`, shape);
+    let picture: CamPair["picture"];
+    let name: string;
+    if (Array.isArray(p.picture)) {
+      const pt = asPt(p.picture, `pairs[${i}].picture`);
+      picture = { point: pt };
+      name = typeof p.name === "string" ? p.name : p.model;
+    } else {
+      const want = String(p.picture);
+      name = typeof p.name === "string" ? p.name : want;
+      const m = (st.masks ?? []).find((x) => x.name === want);
+      const o = st.outlines.find(
+        (x) => x.accepted && x.name === want && x.closed && x.segments,
+      );
+      if (m) picture = { mask: (await byteMask(m.png, st)).a };
+      else if (o) {
+        const cov = maskFromPolygon(
+          sampleSegments(o.segments!, 1),
+          st.width,
+          st.height,
+        );
+        picture = { mask: Uint8Array.from(cov.a, (v) => Math.round(255 * v)) };
+      } else
+        throw new Fail(
+          `pairs[${i}]: no mask or accepted closed outline "${want}" on this picture`,
+          `{"op":"part","name":"${want}","box":[x0,y0,x1,y1]} first, or a point: "picture":[x,y]`,
+        );
+    }
+    const lm = landmarks.find((l) => l.name === p.model);
+    let model: CamPair["model"];
+    if (lm) model = { point: lm.at };
+    else {
+      const tris = regionOf(p.model);
+      if (!tris.length)
+        throw new Fail(
+          `pairs[${i}]: no region or landmark "${p.model}" in the mesh`,
+          `regions: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` (+${names.length - 12} more)` : ""}${landmarks.length ? `; landmarks: ${landmarks.map((l) => l.name).join(", ")}` : ""}`,
+        );
+      model = { tris };
+    }
+    out.push({ name, picture, model });
+  }
+  return out;
+}
+
 async function drawCameraOverlay(
   st: State,
   target: ByteMask,
@@ -1956,6 +2241,11 @@ async function drawCameraOverlay(
   gaps: { at: [number, number]; px: number }[],
   out: string,
   window?: Pt[],
+  pairs?: {
+    name: string;
+    picture: [number, number];
+    model: [number, number] | null;
+  }[],
 ): Promise<void> {
   const zoom = Math.min(1, 1400 / Math.max(st.width, st.height));
   const margin = { left: 0, top: 28 };
@@ -1982,8 +2272,21 @@ async function drawCameraOverlay(
       `<text x="${X(g.at[0] + 18 / zoom)}" y="${Y(g.at[1])}" font-family="sans-serif" font-size="14" fill="#ff2a2a" stroke="#000" stroke-width="3" paint-order="stroke">${i + 1}: ${g.px} px</text>`,
     ),
   );
+  for (const q of pairs ?? []) {
+    parts.push(
+      `<circle cx="${X(q.picture[0])}" cy="${Y(q.picture[1])}" r="5" fill="#36e0ff" stroke="#000"/>`,
+    );
+    if (q.model)
+      parts.push(
+        `<line x1="${X(q.picture[0])}" y1="${Y(q.picture[1])}" x2="${X(q.model[0])}" y2="${Y(q.model[1])}" stroke="#ffd84a" stroke-width="2"/>`,
+        `<circle cx="${X(q.model[0])}" cy="${Y(q.model[1])}" r="5" fill="#ff8c1a" stroke="#000"/>`,
+      );
+    parts.push(
+      `<text x="${X(q.picture[0] + 9 / zoom)}" y="${Y(q.picture[1] - 9 / zoom)}" font-family="sans-serif" font-size="13" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke">${q.name.replace(/[<>&"]/g, "")}</text>`,
+    );
+  }
   parts.push(
-    `<text x="6" y="19" font-family="sans-serif" font-size="15" fill="#eee">camera fit: cyan silhouette to fit, orange model from the fitted camera, red the largest gaps</text>`,
+    `<text x="6" y="19" font-family="sans-serif" font-size="15" fill="#eee">camera fit: cyan silhouette to fit, orange model from the fitted camera, red the largest gaps${pairs?.length ? ", dots: pair centres (cyan picture, orange model)" : ""}</text>`,
   );
   const W = Math.round(st.width * zoom);
   const H = Math.round(st.height * zoom) + margin.top;
@@ -2045,6 +2348,16 @@ async function runOp(
       );
       const out = outPath(stateFile, st, "crop");
       const d = await drawCrop(st.picture, rect, zoom, out);
+      const cname = typeof call.name === "string" ? call.name : null;
+      if (cname) {
+        st.crops ??= {};
+        // the crop picture's margin for labels: 46 px left, 20 px top (draw.ts)
+        st.crops[cname] = {
+          rect: [rect.x, rect.y, rect.w, rect.h],
+          zoom,
+          margin: [46, 20],
+        };
+      }
       return {
         st,
         reply: {
@@ -2053,7 +2366,10 @@ async function runOp(
           rect: [rect.x, rect.y, rect.w, rect.h],
           zoom,
           size_px: [d.width, d.height],
-          next: 'Open it. Read rough points off the grid labels (picture pixels), then {"op":"start","name":"...","points":[[x,y],...],"closed":true} (closed:false for an open line).',
+          ...(cname ? { crop: cname } : {}),
+          next: cname
+            ? `Open it. Marks in this crop's own pixels: {"op":"points","in":"${cname}","points":{"name":[x,y]}}; a close marks picture: "show":true,"crop":"${cname}".`
+            : 'Open it. Read rough points off the grid labels (picture pixels), then {"op":"start","name":"...","points":[[x,y],...],"closed":true} (closed:false for an open line).',
         },
       };
     }
@@ -2196,7 +2512,41 @@ async function runOp(
     case "part":
       return { st, reply: await proposeMask(stateFile, st, op, call) };
     case "camera":
+      if (call.mesh === undefined && call.mirror !== undefined) {
+        const { look, reply } = symmetryCamera(st, call);
+        let d = loadDoc(st);
+        d = setCamera(d, st.pictureName, {
+          ...look,
+          fitted_to: "mirrored pairs",
+        } as unknown as JsonObject).doc;
+        saveDoc(st, d);
+        reply.file = liftedFile(stateFile);
+        writeLifted(st, reply.file as string);
+        reply.next = `The camera is stored on the picture. Lift more with {"op":"lift","pairs":[...],"lines":[{"name":"chine","left":"<outline>","right":"<outline>"}]}; check it with a look sheet over the picture.`;
+        return { st, reply: await showMarks(stateFile, st, call, reply) };
+      }
       return { st, reply: await cameraOp(stateFile, st, call) };
+    case "points":
+      return {
+        st,
+        reply: await showMarks(stateFile, st, call, pointsOp(st, call)),
+      };
+    case "lift": {
+      const B = pictureBasis(st);
+      if (!B)
+        throw new Fail(
+          "this picture has no camera yet",
+          '{"op":"camera","mirror":[...],"length":{...}} (or with "mesh") first',
+        );
+      const reply = liftOp(
+        st,
+        call,
+        B,
+        outlineOfState(st),
+        liftedFile(stateFile),
+      );
+      return { st, reply: await showMarks(stateFile, st, call, reply) };
+    }
     case "adjust": {
       const o = cur(st);
       if (!o.stated)
@@ -2566,7 +2916,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, lift, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
@@ -2583,7 +2933,8 @@ export async function run(
     writeFileSync(stateFile, JSON.stringify(st));
     return reply;
   } catch (e) {
-    if (e instanceof Fail) return { ok: false, error: e.message, next: e.next };
+    if (e instanceof Fail || e instanceof LiftFail)
+      return { ok: false, error: e.message, next: e.next };
     const err = e as Error;
     return {
       ok: false,

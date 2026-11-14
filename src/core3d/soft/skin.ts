@@ -28,9 +28,16 @@ import {
   sub,
 } from "./geom.ts";
 import type { V2 } from "./geom.ts";
+import { earClip, starShaped } from "./cap.ts";
 import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
+import {
+  plateSpec,
+  resolveThrough,
+  type PlateSpec,
+  type UnderSpec,
+} from "./through.ts";
 
 export interface SkinSection extends OutlineSpec {
   name?: string;
@@ -68,6 +75,25 @@ export interface SkinSpec {
   /** Mesh spacing, metres. Default: 1/60 of the largest extent. */
   detail?: number;
   landmarks?: LandmarkSpec[];
+  /**
+   * Sections through lifted lines instead of stated sections (`sections` is then left out): the
+   * corners at each station are where these lines cross it (through.ts).
+   */
+  through?: string[];
+  /** Lifted lines by name, metres (with `through`). */
+  lines?: Record<string, Vec3[]>;
+  /** Station positions along z, metres (with `through`); default where the lines end and bend. */
+  stations?: number[];
+  /** The underside one view cannot show (with `through`). */
+  under?: UnderSpec;
+  /** false: the lines are not mirrored (a body off the centre plane). Default true. */
+  mirror?: boolean;
+  /** Single lifted points that add a corner at their nearest station (with or without `through`). */
+  corners_from?: string[];
+  /** Lifted points by name, metres (with `corners_from`). */
+  points?: Record<string, Vec3>;
+  /** A plate through a closed lifted outline (sections and spine are made from it). */
+  plate?: PlateSpec;
 }
 
 const fail = (
@@ -288,6 +314,33 @@ export function sideOfNormal(nu: number, nv: number): string {
 }
 
 export function buildSkin(op: string, spec: SkinSpec): SoftBody {
+  if (spec.plate) {
+    const b = buildSkin(op, {
+      ...plateSpec(op, spec.plate),
+      landmarks: spec.landmarks,
+    });
+    b.report.push(
+      `plate: ${spec.plate.outline.length} outline points, thickness ${metres(spec.plate.thickness)}, edge taper ${metres(spec.plate.taper ?? 0)}.`,
+    );
+    return b;
+  }
+  if (spec.through || spec.corners_from) {
+    const r = resolveThrough(op, {
+      lines: spec.lines ?? {},
+      through: spec.through ?? [],
+      corners_from: spec.corners_from,
+      points: spec.points,
+      stations: spec.stations,
+      under: spec.under,
+      mirror: spec.mirror,
+      between: spec.between,
+      ends: spec.ends,
+      detail: spec.detail,
+    });
+    const b = buildSkin(op, { ...r.spec, landmarks: spec.landmarks });
+    b.report.push(...r.report);
+    return b;
+  }
   const secs = spec.sections;
   if (!Array.isArray(secs) || secs.length < 2)
     throw fail(
@@ -573,7 +626,22 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
     };
     const flip = !isEnd; // the tail cap faces the other way along the spine
     const startTri = tris.length;
-    if (e.kind === "flat") {
+    if (e.kind === "flat" && !starShaped(r2, c2)) {
+      // a ring that is not star-shaped about its centre (long, thin and uneven): shrunk rings
+      // would cross; the cap is the ring triangulated as a polygon
+      for (const [a, b, c] of earClip(r2)) {
+        tris.push(ring[a], ring[b], ring[c]);
+        triRegion.push(region);
+      }
+      for (let j = 0; j < R; j++) hard.push([ring[j], ring[(j + 1) % R]]);
+      lines.push({
+        name: `${op}:rim.${isEnd ? "nose" : "tail"}`,
+        kind: "rim",
+        points: [...ring, ring[0]].map(
+          (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]] as Vec3,
+        ),
+      });
+    } else if (e.kind === "flat") {
       let prev = full;
       const steps = Math.max(1, Math.min(8, Math.ceil(size / 2 / detail / 2)));
       for (let k = 1; k < steps; k++) {
