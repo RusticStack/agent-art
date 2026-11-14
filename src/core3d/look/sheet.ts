@@ -451,7 +451,7 @@ export const HARD_KEY: Required<Omit<LookLight, "key" | keyof LookExtras>> & {
   environment: 0.1,
   contact: 0.3,
   exposure: 1,
-  soft_mm: 0.3,
+  soft_mm: 0.1,
   shadow: 0.8,
 };
 

@@ -203,7 +203,13 @@ function setupLook(scene, rig, model, L) {
     c.far = R * 8;
     sk.shadow.bias = -0.0003;
     sk.shadow.normalBias = ((3.2 * R) / mapSize) * 1.5;
-    sk.shadow.radius = 3;
+    // PCF over about three texels; when the map is at its largest and its texel is coarser than a
+    // third of the softness (a hard key), the filter shrinks to the softness (at least one texel)
+    const texel = (3.2 * R) / mapSize;
+    sk.shadow.radius =
+      mapSize >= 4096 && texel > soft / 3
+        ? Math.max(1, Math.min(3, soft / texel))
+        : 3;
   }
   look.soft = soft;
   look.mapSize = mapSize;
