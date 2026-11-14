@@ -1712,13 +1712,24 @@ function placeFrame(
     const n = flatN ? unit(ft.normal) : triNormal(m, nr.t);
     const { up, right } = upFor(n);
     const off = at.offset_mm ?? [0, 0];
+    // on a flat face the content stays at the point (also over a hole: the origin is on the face)
+    const base = flatN ? p : nr.q;
     const o: V3 = [
-      nr.q[0] + (right[0] * off[0] + up[0] * off[1]) / 1000,
-      nr.q[1] + (right[1] * off[0] + up[1] * off[1]) / 1000,
-      nr.q[2] + (right[2] * off[0] + up[2] * off[1]) / 1000,
+      base[0] + (right[0] * off[0] + up[0] * off[1]) / 1000,
+      base[1] + (right[1] * off[0] + up[1] * off[1]) / 1000,
+      base[2] + (right[2] * off[0] + up[2] * off[1]) / 1000,
     ];
     const nq = nearestOn(m, ft.tris, o);
-    return { origin: nq.q, normal: n, right, up, seed: nq.t, face };
+    const dv = sub(o, nq.q);
+    return {
+      origin: nq.q,
+      normal: n,
+      right,
+      up,
+      seed: nq.t,
+      face,
+      lift: flatN ? [dot(dv, right) * 1000, dot(dv, up) * 1000] : undefined,
+    };
   }
   // an anchor on the face's box (seen from outside)
   let n: V3;
