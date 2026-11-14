@@ -47,6 +47,7 @@ export function loftRows(
     return P.length / 3 - 1;
   };
   const z0 = rows[0].z;
+  const pt3 = (v: number): Vec3 => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   // ring j: 0..n-1 the +x half, then n-2..1 mirrored
   const ringPt = (r: LoftRow, j: number): Vec3 => {
     const i = j < n ? j : M - j;
@@ -54,11 +55,25 @@ export function loftRows(
     const x = j === 0 || j === n - 1 ? r.c : j < n ? r.c + u : r.c - u;
     return [x, v, r.z];
   };
-  const rings: number[][] = rows.map((r) => {
+  const rings: number[][] = [];
+  rows.forEach((r, ri) => {
     const idx: number[] = [];
+    // two rows at the same station (a step): a point that lies on the other row's point is that point
+    const prev =
+      ri > 0 && Math.abs(rows[ri - 1].z - r.z) < EPS ? rings[ri - 1] : null;
     for (let j = 0; j < M; j++) {
       const p = ringPt(r, j);
       const q = j ? ringPt(r, j - 1) : null;
+      if (prev) {
+        const hit = prev.find((v) => {
+          const o = pt3(v);
+          return Math.hypot(p[0] - o[0], p[1] - o[1], p[2] - o[2]) < EPS;
+        });
+        if (hit !== undefined) {
+          idx.push(hit);
+          continue;
+        }
+      }
       if (
         q &&
         Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < EPS &&
@@ -74,7 +89,7 @@ export function loftRows(
       const last = idx[M - 1];
       for (let j = M - 1; j >= 0 && idx[j] === last; j--) idx[j] = idx[0];
     }
-    return idx;
+    rings.push(idx);
   });
   const names = rows[0].names;
   const sharp = (j: number) => {

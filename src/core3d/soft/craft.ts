@@ -1,0 +1,357 @@
+// Kind `craft`: one document for a whole craft built from views. A body list (each a `from_views`
+// body, a plate, a bridge, a skin or a stepped body, with mirror, run-ins, continue and welds), joined
+// into one piece when asked, and the outline numbers per view (every picture's silhouette against
+// the whole model, and per body its own traced outlines against its own triangles), in one call.
+// The reply: per body valid or not with its numbers, then the whole model's numbers. Sheets are
+// made by the caller from the outline gaps (compare/outlines.ts, `compareOutlines` with `out`).
+// Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { KernelError } from "../kernel/exact/errors.ts";
+import type { MeshKernel } from "../kernel/mesh/index.ts";
+import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
+import { checkMesh } from "../kernel/mesh/validity.ts";
+import {
+  outlineNumbers,
+  type OutlineGap,
+  type OutlineRequest,
+} from "../compare/outlines.ts";
+import type { References } from "../ref/refset.ts";
+import { findOutline, outlineWorld, viewFrame } from "../ref/views.ts";
+import { buildBridge, type BridgeSpec } from "./bridge.ts";
+import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
+import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
+import { buildPlate, type PlateSpec } from "./plate.ts";
+import { continueInto, runIn, type RunInOptions } from "./runin.ts";
+import { buildSkin, type SkinSpec } from "./skin.ts";
+import { buildStepped } from "./steps.ts";
+import { seamSlivers } from "./seamslivers.ts";
+import type { SoftBody } from "./types.ts";
+
+type V2 = [number, number];
+
+/** A plate whose corners are read off a traced outline: top view (y stated) or side view (x stated). */
+export interface PlateFromOutline extends Omit<PlateSpec, "outline"> {
+  outline: string | Vec3[];
+  picture?: string;
+  /** Height of a top-view outline (or x of a side-view outline), metres. */
+  y?: number;
+  x?: number;
+  /** Picture pixels between corners read off the outline (default 12). */
+  step?: number;
+}
+
+export interface CraftBody {
+  name: string;
+  kind: "from_views" | "plate" | "bridge" | "skin" | "steps";
+  spec: Record<string, unknown>;
+  /** Also a mirror image across x 0 (built once, joined as two). */
+  mirror?: boolean;
+  /** Grow this body's end into an earlier body. */
+  run_in?:
+    (RunInOptions & { into: string }) | (RunInOptions & { into: string })[];
+  /** This body's end section becomes an earlier body's start. */
+  continue?: { into: string; length: number };
+  /** Join: weld this body into another (default depth 0.05 m). */
+  weld?: { into: string; depth?: number };
+  /** Its own traced outlines, compared with its own triangles. */
+  outlines?: string[];
+}
+
+export interface CraftSpec {
+  bodies: CraftBody[];
+  /** true: one closed piece (the union); false or left out: the bodies side by side. */
+  join?: boolean;
+  /** Join: re-mesh the seams' slivers (default true). */
+  slivers?: boolean;
+  /** Outline numbers per view: true (default) every picture's silhouette; "none" to skip. */
+  compare?: boolean | "none";
+  tolerance?: number;
+  origin_px?: Record<string, V2>;
+}
+
+export interface CraftResult extends SoftBody {
+  craft: {
+    bodies: {
+      name: string;
+      ok: boolean;
+      message: string;
+      gaps: OutlineGap[];
+    }[];
+    gaps: OutlineGap[];
+  };
+}
+
+const fail = (cause: string, place: string, retry: string) =>
+  new KernelError("craft.spec", cause, place, retry);
+
+function concat(list: RegionMesh[]): RegionMesh {
+  const pos: number[] = [];
+  const tri: number[] = [];
+  const reg: number[] = [];
+  const names: string[] = [];
+  for (const m of list) {
+    const base = pos.length / 3;
+    const r0 = names.length;
+    for (const v of m.positions) pos.push(v);
+    for (const t of m.triangles) tri.push(t + base);
+    for (const r of m.region) reg.push(r + r0);
+    names.push(...m.regions.map((r) => r.name));
+  }
+  return makeMesh({
+    positions: pos,
+    triangles: tri,
+    region: reg,
+    regionNames: names,
+  });
+}
+
+/** A plate spec with corners read off a traced outline. */
+export function plateFromOutline(
+  refs: References,
+  s: PlateFromOutline,
+  origin: CraftSpec["origin_px"],
+): PlateSpec {
+  if (typeof s.outline !== "string") return s as PlateSpec;
+  const o = findOutline(refs, s.outline, s.picture);
+  const f = viewFrame(refs, o.picture, { origin_px: origin });
+  const pts = outlineWorld(o, f, s.step ?? 12).map(
+    (p) =>
+      [
+        s.x !== undefined ? s.x : p[0],
+        s.y !== undefined ? s.y : p[1],
+        p[2],
+      ] as Vec3,
+  );
+  const { outline: _o, picture: _p, x: _x, y: _y, step: _s, ...rest } = s;
+  return { ...(rest as Omit<PlateSpec, "outline">), outline: pts };
+}
+
+/** Evaluate a craft document (see the module comment). */
+export function buildCraft(
+  op: string,
+  spec: CraftSpec,
+  opts: { refs: References; kernel?: MeshKernel },
+): CraftResult {
+  const refs = opts.refs;
+  if (!spec.bodies?.length)
+    throw fail(
+      "a craft needs a body list",
+      op,
+      '{ "bodies": [{ "name": "hull", "kind": "from_views", "spec": { "plan": "top_hull", "profile": "left_hull" } }] }',
+    );
+  const origin = spec.origin_px;
+  const built = new Map<string, SoftBody>();
+  const lines: string[] = [];
+  const need = (name: string, by: string): SoftBody => {
+    const b = built.get(name);
+    if (!b)
+      throw fail(
+        `${by} needs body "${name}", which is not built before it`,
+        by,
+        `list "${name}" earlier in bodies; built so far: ${[...built.keys()].join(", ") || "none"}`,
+      );
+    return b;
+  };
+  for (const it of spec.bodies) {
+    let b: SoftBody;
+    const s = it.spec ?? {};
+    switch (it.kind) {
+      case "from_views":
+        b = buildFromViews(
+          it.name,
+          {
+            ...(origin ? { origin_px: origin } : {}),
+            ...s,
+          } as unknown as FromViewsSpec,
+          { refs },
+        );
+        break;
+      case "plate":
+        b = buildPlate(
+          it.name,
+          plateFromOutline(refs, s as unknown as PlateFromOutline, origin),
+        );
+        break;
+      case "bridge": {
+        const bs = s as unknown as BridgeSpec & {
+          from?: { body?: string };
+          to?: { body?: string };
+        };
+        if (!bs.from?.body)
+          throw fail(
+            `bridge ${it.name} needs from.body: the body its inner end lies on`,
+            it.name,
+            '{ "from": { "body": "hull", "line": "crease.chine_l" }, "to": { "body": "pod" } }',
+          );
+        b = buildBridge(
+          it.name,
+          { ...(origin ? { origin_px: origin } : {}), ...bs },
+          need(bs.from.body, it.name),
+          bs.to?.body ? need(bs.to.body, it.name) : null,
+          { refs },
+        );
+        break;
+      }
+      case "skin":
+        b = buildSkin(it.name, s as unknown as SkinSpec);
+        break;
+      case "steps":
+        b = buildStepped(it.name, s as never, buildSkin);
+        break;
+      default:
+        throw fail(
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, plate, bridge, skin, steps`,
+          it.name,
+          '{ "kind": "from_views" }',
+        );
+    }
+    if (it.continue)
+      b = continueInto(it.name, b, need(it.continue.into, it.name), {
+        length: it.continue.length,
+      });
+    for (const ri of [it.run_in ?? []].flat())
+      b = runIn(it.name, b, need(ri.into, it.name), ri);
+    built.set(it.name, b);
+  }
+  // per body: validity and its own outlines against its own triangles
+  const bodies: CraftResult["craft"]["bodies"] = [];
+  for (const it of spec.bodies) {
+    const b = built.get(it.name) as SoftBody;
+    const ok = b.mesh.check?.ok ?? checkMesh(b.mesh).ok;
+    const msg = b.mesh.check?.message ?? "";
+    let gaps: OutlineGap[] = [];
+    if (it.outlines?.length) {
+      // an outline traces one side: a mirrored body is measured on the side the outline is on
+      // (the copy on the other side is not counted)
+      const num = (m: RegionMesh) =>
+        outlineNumbers(
+          m,
+          refs,
+          it.outlines!.map((o) => ({ outline: o })),
+          { tolerance: spec.tolerance, origin_px: origin },
+        ).gaps;
+      gaps = num(b.mesh);
+      if (it.mirror) {
+        const g2 = num(mirrorPair(it.name, b)[1].mesh);
+        gaps = gaps.map((g, i) =>
+          g2[i] && g2[i].overlap > g.overlap ? g2[i] : g,
+        );
+      }
+    }
+    bodies.push({ name: it.name, ok, message: msg, gaps });
+    lines.push(
+      `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, ${Math.round(g.within * 100)} % within, overlap ${Math.round(g.overlap * 100)} %`).join("; ")}` : ""}`,
+    );
+    // a body that is not valid: its own reply's first lines, which say where and what to change
+    if (!ok)
+      for (const l of b.report.slice(0, 4)) lines.push(`  ${it.name}: ${l}`);
+    // a bridge: how far each end moved onto its body, and any blend it lengthened
+    else if (it.kind === "bridge")
+      for (const l of b.report.filter((l) =>
+        /^(from|to|the from|the to|warning)/.test(l),
+      ))
+        lines.push(`  ${it.name}: ${l}`);
+  }
+  // the whole model
+  let mesh: RegionMesh;
+  let joined: SoftBody | null = null;
+  if (spec.join) {
+    if (!opts.kernel)
+      throw fail(
+        "join needs the mesh kernel",
+        op,
+        "give the evaluator the kernel: softKinds(await MeshKernel.load(), { refs })",
+      );
+    // a body that is not valid is left out of the join (the reply names it), the rest still join
+    const left = spec.bodies.filter(
+      (it) => !(bodies.find((b) => b.name === it.name) as { ok: boolean }).ok,
+    );
+    if (left.length)
+      lines.push(
+        `left out of the join (not valid): ${left.map((b) => b.name).join(", ")}`,
+      );
+    const parts: JoinPart[] = spec.bodies
+      .filter((it) => !left.includes(it))
+      .map((it) => ({
+        name: it.name,
+        body: built.get(it.name) as SoftBody,
+        ...(it.mirror ? { mirror: true } : {}),
+        ...(it.weld && !left.some((l) => l.name === it.weld?.into)
+          ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 }
+          : {}),
+      }));
+    try {
+      joined = joinBodies(opts.kernel, op, parts);
+      lines.push(
+        ...joined.report.filter((l) =>
+          /^(join|welds|contact|slivers|seam)/.test(l),
+        ),
+      );
+      if (spec.slivers !== false) {
+        const s = seamSlivers(
+          joined.mesh,
+          parts.map((p) => p.body.mesh),
+        );
+        joined.mesh = s.mesh;
+        lines.push(s.reply);
+      }
+    } catch (e) {
+      // the join failed: the bodies side by side, and the reason
+      lines.push(
+        `join failed, the bodies are side by side: ${(e as Error).message}`,
+      );
+      joined = null;
+    }
+  }
+  if (joined) mesh = joined.mesh;
+  else {
+    const list: RegionMesh[] = [];
+    for (const it of spec.bodies) {
+      const b = built.get(it.name) as SoftBody;
+      list.push(b.mesh);
+      if (it.mirror) list.push(mirrorPair(it.name, b)[1].mesh);
+    }
+    mesh = concat(list);
+    mesh.check = checkMesh(mesh, { skipSelfIntersection: true, pieces: 1e6 });
+  }
+  let gaps: OutlineGap[] = [];
+  if (spec.compare !== false && spec.compare !== "none") {
+    const req: OutlineRequest[] = [];
+    for (const p of refs.pictures) {
+      const own = refs.outlines.filter((o) => o.picture === p.name && o.closed);
+      if (!own.length) continue;
+      const sil =
+        own.find((o) => o.name === "silhouette") ??
+        own.reduce((a, o) =>
+          o.bounds_px[2] * o.bounds_px[3] > a.bounds_px[2] * a.bounds_px[3]
+            ? o
+            : a,
+        );
+      req.push({ outline: sil.name, picture: p.name });
+    }
+    gaps = outlineNumbers(mesh, refs, req, {
+      tolerance: spec.tolerance,
+      origin_px: origin,
+    }).gaps;
+  }
+  const ok = bodies.every((b) => b.ok);
+  const report = [
+    `craft ${op}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mirror).length} mirrored), ${bodies.filter((b) => b.ok).length} valid${spec.join && joined ? `; joined: ${mesh.check?.ok ? "one closed, valid piece" : `NOT valid: ${mesh.check?.message ?? ""}`}` : ""}, ${mesh.triangles.length / 3} triangles`,
+    ...gaps.map(
+      (g) =>
+        `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,
+    ),
+    ...lines,
+    ...(ok
+      ? []
+      : [
+          "next: fix the bodies marked NOT valid (their own replies say where)",
+        ]),
+  ];
+  const base: SoftBody = joined ?? {
+    mesh,
+    lines: [...built.values()].flatMap((b) => b.lines),
+    landmarks: [],
+    report,
+  };
+  return Object.assign(base, { report, craft: { bodies, gaps } });
+}
