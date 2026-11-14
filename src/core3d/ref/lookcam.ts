@@ -190,7 +190,17 @@ const scaled = (B: Basis, s: number): Basis => ({
 
 // ---------------------------------------------------------------- the picture
 
-type Pic = { W: number; H: number; rgb: Float32Array; lum: Float32Array };
+/**
+ * The picture: colour, luminance, and a colour feature for the mask that holds under shadow: hue
+ * as chroma over brightness (a mat in shadow keeps its hue), brightness weighted down.
+ */
+type Pic = {
+  W: number;
+  H: number;
+  rgb: Float32Array;
+  lum: Float32Array;
+  feat: Float32Array;
+};
 
 function readPic(p: LookPicture): Pic {
   const img =
@@ -200,13 +210,19 @@ function readPic(p: LookPicture): Pic {
   const ch = img.data.length / (W * H);
   const rgb = new Float32Array(W * H * 3);
   const lum = new Float32Array(W * H);
+  const feat = new Float32Array(W * H * 3);
   for (let i = 0; i < W * H; i++) {
     for (let c = 0; c < 3; c++)
       rgb[3 * i + c] = img.data[i * ch + Math.min(c, ch - 1)];
-    lum[i] =
+    const l =
       0.299 * rgb[3 * i] + 0.587 * rgb[3 * i + 1] + 0.114 * rgb[3 * i + 2];
+    lum[i] = l;
+    const k = 120 / (l + 25);
+    feat[3 * i] = (rgb[3 * i] - l) * k;
+    feat[3 * i + 1] = (rgb[3 * i + 2] - l) * k;
+    feat[3 * i + 2] = l * 0.35;
   }
-  return { W, H, rgb, lum };
+  return { W, H, rgb, lum, feat };
 }
 
 // ---------------------------------------------------------------- renders
@@ -283,8 +299,8 @@ function cover(
   return box;
 }
 
-/** Nearest triangle per pixel (and 1 / depth), -1 where nothing is. */
-function triRender(
+/** Nearest triangle per pixel (and 1 / depth along the view axis), -1 where nothing is. */
+export function triRender(
   m: FitMesh,
   B: Basis,
   w: number,
@@ -482,8 +498,10 @@ function subjectMask(
   insideOf: Uint8Array,
   outsideOf: Uint8Array,
   band: Uint8Array,
+  prior?: Uint8Array,
 ): Uint8Array {
-  const { W, H, rgb } = pic;
+  const { W, H } = pic;
+  const rgb = pic.feat;
   const take = (sel: Uint8Array, most: number) => {
     let n = 0;
     for (let i = 0; i < W * H; i++) if (sel[i]) n++;
@@ -502,8 +520,8 @@ function subjectMask(
   };
   const bg = take(outsideOf, 20000);
   const fg = take(insideOf, 20000);
-  const Cb = kmeans(bg.px, bg.n, 6);
-  const Cf = kmeans(fg.px, fg.n, 6);
+  const Cb = kmeans(bg.px, bg.n, 8);
+  const Cf = kmeans(fg.px, fg.n, 8);
   const m = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) {
     if (!band[i]) continue;
@@ -542,8 +560,25 @@ function subjectMask(
     if (Q.lab[y * W] >= 0) open[Q.lab[y * W]] = 1;
     if (Q.lab[y * W + W - 1] >= 0) open[Q.lab[y * W + W - 1]] = 1;
   }
-  for (let i = 0; i < W * H; i++)
-    if (Q.lab[i] >= 0 && !open[Q.lab[i]]) out[i] = 1;
+  // only small holes: an opening of the subject (a trigger guard, a frame) shows the backdrop
+  let area = 0;
+  for (let i = 0; i < W * H; i++) area += out[i];
+  const small = Math.max(16, 0.004 * area);
+  // a hole lying inside the model's refined render (shrunk) is a part of the subject whose colour
+  // the backdrop shares (a red accent, a dark grip): filled too; the outline stays the colours'
+  const inPrior = new Float64Array(Q.sizes.length);
+  if (prior)
+    for (let i = 0; i < W * H; i++)
+      if (Q.lab[i] >= 0 && prior[i]) inPrior[Q.lab[i]]++;
+  for (let i = 0; i < W * H; i++) {
+    const q = Q.lab[i];
+    if (
+      q >= 0 &&
+      !open[q] &&
+      (Q.sizes[q] < small || inPrior[q] >= 0.8 * Q.sizes[q])
+    )
+      out[i] = 1;
+  }
   return out;
 }
 
@@ -1272,6 +1307,8 @@ export function cameraFromLook(
   const lines: string[] = [];
   let start: Basis;
   let startHow: string;
+  // how far the start may be off, px (the mask's margin follows it)
+  let startErr = 0.015 * diag;
   if (pairs.length >= 4) {
     const pc = solvePointCamera(
       pairs.map((q) => ({ name: q.name, model: q.X, picture: q.p })),
@@ -1280,6 +1317,7 @@ export function cameraFromLook(
       { fov: [fmin, fmax] },
     );
     start = pc.basis;
+    startErr = pc.rmsPx;
     startHow = `${pairs.length} point pairs (rms ${r1(pc.rmsPx)} px)`;
   } else if (pairs.length) {
     throw new DepthRefusal(
@@ -1328,8 +1366,8 @@ export function cameraFromLook(
   // ---- the mask
   let mask: Uint8Array;
   let maskMethod: string;
-  const margin = Math.max(4, Math.round(0.03 * diag));
-  const colourMask = (B: Basis, m: number) => {
+  const margin = Math.round(Math.max(6, Math.min(0.03 * diag, 1.5 * startErr)));
+  const colourMask = (B: Basis, m: number, prior = false) => {
     const s0 = new Uint8Array(W * H);
     cover(fm, B, W, H, s0);
     const inside = grow(s0, W, H, -m);
@@ -1338,7 +1376,13 @@ export function cameraFromLook(
     for (let i = 0; i < W * H; i++) notOut[i] = outside[i] ? 0 : 1;
     let ins = 0;
     for (const v of inside) ins += v;
-    return subjectMask(pic, ins > 50 ? inside : s0, notOut, outside);
+    return subjectMask(
+      pic,
+      ins > 50 ? inside : s0,
+      notOut,
+      outside,
+      prior ? grow(s0, W, H, -3) : undefined,
+    );
   };
   if (o.mask) {
     if (o.mask.length !== W * H)
@@ -1348,8 +1392,8 @@ export function cameraFromLook(
     mask = Uint8Array.from(o.mask, (v) => (v >= 128 ? 1 : 0));
     maskMethod = "the mask given";
   } else {
-    mask = colourMask(start, 2 * margin);
-    maskMethod = `colours: the backdrop's 6 colours (k-means) from outside the model's start outline grown by ${4 * margin} px against the subject's 6 from inside it shrunk by ${2 * margin} px; each pixel to the nearer, specks out, holes filled, parts touching the start kept`;
+    mask = colourMask(start, margin);
+    maskMethod = `colours (hue over brightness, so a shadow on the backdrop stays backdrop): the backdrop's 8 colours (k-means) from outside the model's start outline grown by ${2 * margin} px against the subject's 8 from inside it shrunk by ${margin} px; each pixel to the nearer, specks out, holes under 0.4 % of the subject filled, parts touching the start kept; learnt again from the refined outline, then also holes lying inside the refined render filled (subject parts the backdrop's colours share)`;
   }
   lap("mask");
 
@@ -1491,15 +1535,85 @@ export function cameraFromLook(
   const measure = (B: Basis) =>
     measureAt(mesh, fm, pic, finalL(), B, folds, pairs);
   const errOf = (e: CameraErrors) => e.medianPx + 0.5 * e.edgeMeanPx;
-  let A = refine(start, 0);
-  let Bm = refine(mStart, 0);
+  // a wider look round each start at the smallest size: turns of up to 12 degrees each way and
+  // three focal lengths, each put on the mask by its centre and size, the best kept (a start from
+  // pairs read by eye can sit in the wrong valley)
+  const widen = (B0: Basis): Basis => {
+    const L = levels[0];
+    const S: Scorer = {
+      L,
+      mesh: proxies[0],
+      buf: new Uint8Array(L.w * L.h),
+      box: [0, 0, -1, -1],
+      seen: null,
+      folds: null,
+      pairs,
+      pairW: 0.3,
+      edgeW: 0,
+      diag,
+      cutPx: 30,
+    };
+    // the mask's centre and area at this size
+    let mx = 0;
+    let my = 0;
+    for (let i = 0; i < L.w * L.h; i++)
+      if (L.mask[i]) {
+        mx += i % L.w;
+        my += Math.floor(i / L.w);
+      }
+    mx /= Math.max(1, L.area);
+    my /= Math.max(1, L.area);
+    const put = (v: number[]): number[] => {
+      const x = v.slice();
+      for (let it = 0; it < 3; it++) {
+        const Bv = camOf(B0, C, x);
+        cover(S.mesh, scaled(Bv, L.s), L.w, L.h, S.buf, S.box);
+        let n = 0;
+        let sx = 0;
+        let sy = 0;
+        for (let i = 0; i < L.w * L.h; i++)
+          if (S.buf[i]) {
+            n++;
+            sx += i % L.w;
+            sy += Math.floor(i / L.w);
+          }
+        if (!n) break;
+        x[5] += (mx - sx / n) / L.s;
+        x[6] += (my - sy / n) / L.s;
+        x[4] += 0.5 * Math.log(L.area / n);
+      }
+      return x;
+    };
+    let best = { v: put([0, 0, 0, 0, 0, 0, 0]), c: Infinity };
+    best.c = totalCost(S, camOf(B0, C, best.v));
+    for (const a of [-12, -6, 0, 6, 12])
+      for (const e of [-12, -6, 0, 6, 12])
+        for (const r of [-12, 0, 12])
+          for (const p of [-0.3, 0, 0.3]) {
+            const v = put([a, e, r, p, -p, 0, 0]);
+            const Bv = camOf(B0, C, v);
+            if (!fovOk(Bv)) continue;
+            const c = totalCost(S, Bv);
+            if (c < best.c) best = { v, c };
+          }
+    return camOf(B0, C, best.v);
+  };
+  const startW = widen(start);
+  const mStartW = widen(mStart);
+  lap("wide start");
+  let A = refine(startW, 0);
+  let Bm = refine(mStartW, 0);
   lap("refine");
   // the mask again from the better of the two (unless given), then once more
   const eA0 = measure(A);
   const eB0 = measure(Bm);
   if (!o.mask) {
     const best = errOf(eA0) <= errOf(eB0) ? A : Bm;
-    mask = colourMask(best, margin);
+    mask = colourMask(
+      best,
+      Math.max(4, Math.round(2 * Math.min(eA0.medianPx, eB0.medianPx) + 3)),
+      true,
+    );
     levels = build(mask);
     lap("mask again");
   }
@@ -1620,7 +1734,7 @@ export function cameraFromLook(
   lines.push(`subject mask: ${maskMethod}`);
   if (E.medianPx > 4)
     lines.push(
-      `NOT settled: the outline median gap is ${r1(E.medianPx)} px (over 4). Check the mask (pass "mask" or a "box"), add pairs, or the model differs from the picture over much of its outline.`,
+      `NOT settled: the outline median gap is ${r1(E.medianPx)} px (over 4). Check the mask (pass "mask" or a "box"), add pairs, or the model differs from the picture over much of its outline.${shape.length ? ` Largest gaps (camera or shape): ${shape.map((g) => `${g.body} at (${g.at[0]}, ${g.at[1]}): ${g.kind} by ${g.px} px (${g.mm} mm)`).join("; ")}` : ""}`,
     );
   else if (shape.length)
     lines.push(

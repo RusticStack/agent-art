@@ -109,6 +109,7 @@ export function renderPicture(
   W: number,
   H: number,
   light: V3 = [0.4, 0.8, 0.45],
+  plain?: V3,
 ): { width: number; height: number; data: Uint8ClampedArray } {
   const k = 2;
   const nt = mesh.triangles.length / 3;
@@ -156,7 +157,7 @@ export function renderPicture(
           if (id >= 0) {
             c = cache.get(id) ?? colourOf(id);
             cache.set(id, c);
-          } else c = backdrop(x + i / k, y + j / k);
+          } else c = plain ?? backdrop(x + i / k, y + j / k);
           acc[0] += c[0];
           acc[1] += c[1];
           acc[2] += c[2];

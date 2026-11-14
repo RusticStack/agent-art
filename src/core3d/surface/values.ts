@@ -25,6 +25,8 @@ import type { LookLight } from "../look/sheet.ts";
 import { Bvh } from "./bvh.ts";
 import type { GuidePicture, PictureCamera } from "./guide.ts";
 import { projectToPicture } from "./guide.ts";
+import { triRender } from "../ref/lookcam.ts";
+import { edt } from "../ref/camera.ts";
 import type { AppliedMaterial } from "./layers.ts";
 import { PLANES } from "../kernel/exact/section.ts";
 import type { PlaneName } from "../kernel/exact/section.ts";
@@ -371,6 +373,41 @@ function materialGroups(applied: AppliedMaterial[]): {
   return { groups, of };
 }
 
+/** Strong edges of a picture: Sobel gradient of the largest channel over 24 levels per pixel. */
+function strongEdges(
+  D: ArrayLike<number>,
+  W: number,
+  H: number,
+  ch: number,
+): Uint8Array {
+  const out = new Uint8Array(W * H);
+  const T = 24 * 8;
+  for (let y = 1; y < H - 1; y++)
+    for (let x = 1; x < W - 1; x++) {
+      let best = 0;
+      for (let c = 0; c < Math.min(3, ch); c++) {
+        const p = (j: number, i: number) => D[((y + j) * W + x + i) * ch + c];
+        const sx =
+          p(-1, 1) +
+          2 * p(0, 1) +
+          p(1, 1) -
+          p(-1, -1) -
+          2 * p(0, -1) -
+          p(1, -1);
+        const sy =
+          p(1, -1) +
+          2 * p(1, 0) +
+          p(1, 1) -
+          p(-1, -1) -
+          2 * p(-1, 0) -
+          p(-1, 1);
+        best = Math.max(best, sx * sx + sy * sy);
+      }
+      if (best >= T * T) out[y * W + x] = 1;
+    }
+  return out;
+}
+
 /** A ray through a picture pixel: origin and unit direction, model axes. */
 function pixelRay(cam: PictureCamera, x: number, y: number, far: number) {
   if ("basis" in cam) {
@@ -412,13 +449,35 @@ export interface SampleOptions {
   open?: number;
   /** Seed of the even spread (default 1). */
   seed?: number;
+  /**
+   * The picture's subject mask (one byte per picture pixel, 128 and over inside), e.g. the look
+   * camera's `mask`: samples only inside it, `margin_px` from its border.
+   */
+  mask?: Uint8Array;
+  /** Picture pixels kept from the picture's own strong edges and the mask's border (default 3). */
+  margin_px?: number;
+  /** A picture channel at or over this is a clipped highlight and left out (default 250). */
+  clip?: number;
 }
 
 interface Sampled {
   samples: Sample[];
   groups: MaterialGroup[];
-  /** Texels per group left out, by reason. */
-  left: { marking: number; border: number; hidden: number; outlier: number };
+  /** Texels left out, by reason. */
+  left: {
+    marking: number;
+    border: number;
+    hidden: number;
+    outlier: number;
+    outside: number;
+    edge: number;
+    highlight: number;
+  };
+  /** Per material group: samples used and left out (seen texels only). */
+  used: number[];
+  rejected: number[];
+  /** Time per stage, ms. */
+  stages: Record<string, number>;
   picture: { width: number; height: number };
 }
 
@@ -443,7 +502,19 @@ function samplePicture(
     N = S * S;
   const cosMin = Math.cos(((o.grazing ?? 70) * PI) / 180);
   const open = o.open ?? 0.7;
-  const left = { marking: 0, border: 0, hidden: 0, outlier: 0 };
+  const left = {
+    marking: 0,
+    border: 0,
+    hidden: 0,
+    outlier: 0,
+    outside: 0,
+    edge: 0,
+    highlight: 0,
+  };
+  const ts = performance.now();
+  const stages: Record<string, number> = {};
+  const used = groups.map(() => 0);
+  const rejected = groups.map(() => 0);
   // candidates: plain texels of a material (its own colour: no marking, pattern or edge line on them)
   const cand: number[] = [];
   const ax = cameraAxes(cam);
@@ -539,6 +610,38 @@ function samplePicture(
       D[(y1 * W + x1) * ch + cc] * ax_ * ay
     );
   };
+  stages.candidates = Math.round(performance.now() - ts);
+  const margin = o.margin_px ?? 3;
+  const clip = o.clip ?? 250;
+  // a camera with a basis: one render of the faces through it (triangle and depth per pixel)
+  // answers "seen" and "away from the face's border" for every sample (rays otherwise); the
+  // picture's own strong edges and the subject mask are distances
+  const ids =
+    "basis" in cam
+      ? triRender(
+          { positions: mesh.positions, indices: mesh.triangles },
+          cam.basis,
+          W,
+          H,
+        )
+      : null;
+  const dEdge = ids ? edt(strongEdges(D, W, H, ch), W, H) : null;
+  let dMask: Float32Array | null = null;
+  if (o.mask) {
+    if (o.mask.length !== W * H)
+      throw new Error(
+        `values: mask of ${o.mask.length} bytes for a picture of ${W} x ${H}; give one byte per picture pixel`,
+      );
+    const out = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) out[i] = o.mask[i] >= 128 ? 0 : 1;
+    dMask = edt(out, W, H);
+  }
+  stages.render = Math.round(performance.now() - ts) - stages.candidates;
+  const regAt = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return -1;
+    const t = ids!.tri[y * W + x];
+    return t < 0 ? -1 : mesh.region[t];
+  };
   const samples: Sample[] = [];
   for (const i of cand) {
     if (samples.length >= want) break;
@@ -549,56 +652,112 @@ function samplePicture(
     ];
     const p = projectToPicture(cam, X)!;
     const face = b.face[i];
-    // seen: the ray through its pixel reaches this face at this point
-    const c0 = regionOf(p[0], p[1]);
-    const dist =
-      "basis" in cam
-        ? Math.hypot(X[0] - c0.ray.o[0], X[1] - c0.ray.o[1], X[2] - c0.ray.o[2])
-        : dot(
-            [X[0] - c0.ray.o[0], X[1] - c0.ray.o[1], X[2] - c0.ray.o[2]],
-            c0.ray.d,
-          );
-    if (c0.reg !== face || Math.abs(c0.s - dist) > diag * 0.01) {
-      left.hidden++;
-      continue;
-    }
-    // away from the face's border (and the edge lines along it) by border_px every way
-    let inside = true;
-    for (const [dx, dy] of [
-      [bpx, 0],
-      [-bpx, 0],
-      [0, bpx],
-      [0, -bpx],
-      [bpx * 0.7, bpx * 0.7],
-      [-bpx * 0.7, -bpx * 0.7],
-      [bpx * 0.7, -bpx * 0.7],
-      [-bpx * 0.7, bpx * 0.7],
-    ]) {
-      if (regionOf(p[0] + dx, p[1] + dy).reg !== face) {
-        inside = false;
-        break;
+    const k = of[maps.materialOfRegion[face]];
+    if (ids && "basis" in cam) {
+      const B = cam.basis;
+      const x = Math.floor(p[0]);
+      const y = Math.floor(p[1]);
+      const pi = y * W + x;
+      const t = ids.tri[pi];
+      const z =
+        (X[0] - B.P[0]) * B.f[0] +
+        (X[1] - B.P[1]) * B.f[1] +
+        (X[2] - B.P[2]) * B.f[2];
+      if (
+        t < 0 ||
+        mesh.region[t] !== face ||
+        Math.abs(1 / ids.iz[pi] - z) > diag * 0.01
+      ) {
+        left.hidden++;
+        continue;
+      }
+      // every pixel within border_px shows the same face
+      const r = Math.ceil(bpx);
+      let inside = true;
+      for (let dy = -r; dy <= r && inside; dy++)
+        for (let dx = -r; dx <= r; dx++)
+          if (
+            dx * dx + dy * dy <= bpx * bpx + 0.5 &&
+            regAt(x + dx, y + dy) !== face
+          ) {
+            inside = false;
+            break;
+          }
+      if (!inside) {
+        left.border++;
+        rejected[k]++;
+        continue;
+      }
+      if (dMask && dMask[pi] < margin) {
+        left.outside++;
+        rejected[k]++;
+        continue;
+      }
+      if (dEdge && dEdge[pi] < margin) {
+        left.edge++;
+        rejected[k]++;
+        continue;
+      }
+    } else {
+      // seen: the ray through its pixel reaches this face at this point
+      const c0 = regionOf(p[0], p[1]);
+      const dist =
+        "basis" in cam
+          ? Math.hypot(
+              X[0] - c0.ray.o[0],
+              X[1] - c0.ray.o[1],
+              X[2] - c0.ray.o[2],
+            )
+          : dot(
+              [X[0] - c0.ray.o[0], X[1] - c0.ray.o[1], X[2] - c0.ray.o[2]],
+              c0.ray.d,
+            );
+      if (c0.reg !== face || Math.abs(c0.s - dist) > diag * 0.01) {
+        left.hidden++;
+        continue;
+      }
+      // away from the face's border (and the edge lines along it) by border_px every way
+      let inside = true;
+      for (const [dx, dy] of [
+        [bpx, 0],
+        [-bpx, 0],
+        [0, bpx],
+        [0, -bpx],
+        [bpx * 0.7, bpx * 0.7],
+        [-bpx * 0.7, -bpx * 0.7],
+        [bpx * 0.7, -bpx * 0.7],
+        [-bpx * 0.7, bpx * 0.7],
+      ]) {
+        if (regionOf(p[0] + dx, p[1] + dy).reg !== face) {
+          inside = false;
+          break;
+        }
+      }
+      if (!inside) {
+        left.border++;
+        rejected[k]++;
+        continue;
       }
     }
-    if (!inside) {
-      left.border++;
+    const rgb = [at(p[0], p[1], 0), at(p[0], p[1], 1), at(p[0], p[1], 2)];
+    if (Math.max(rgb[0], rgb[1], rgb[2]) >= clip) {
+      left.highlight++;
+      rejected[k]++;
       continue;
     }
-    const k = of[maps.materialOfRegion[face]];
     samples.push({
       m: k,
       face,
       n: unit([b.normal[i * 3], b.normal[i * 3 + 1], b.normal[i * 3 + 2]]),
       X,
       ao: b.occlusion.length ? b.occlusion[i] : 1,
-      p: [
-        toLinear(at(p[0], p[1], 0)),
-        toLinear(at(p[0], p[1], 1)),
-        toLinear(at(p[0], p[1], 2)),
-      ],
+      p: [toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2])],
       vis: 1,
       w: 1,
     });
   }
+  stages.sample =
+    Math.round(performance.now() - ts) - stages.candidates - stages.render;
   // outliers (markings and lines in the picture, glints): per material and face, values far from
   // the face's median are left out
   const byFace = new Map<number, Sample[]>();
@@ -619,13 +778,19 @@ function samplePicture(
       if (Math.abs(v[j] - med) > lim) {
         s.w = 0;
         left.outlier++;
+        rejected[s.m]++;
       }
     });
   }
+  const kept = samples.filter((s) => s.w > 0);
+  for (const s of kept) used[s.m]++;
   return {
-    samples: samples.filter((s) => s.w > 0),
+    samples: kept,
     groups,
     left,
+    used,
+    rejected,
+    stages,
     picture: { width: W, height: H },
   };
 }
@@ -689,6 +854,9 @@ export interface MaterialValues {
   explained: number;
   /** Faces whose picture value is off the fit by more than the step: [face, picture, fit]. */
   off: [string, number, number][];
+  /** Seen samples used, and left out (face borders, mask, picture edges, highlights, outliers). */
+  used: number;
+  rejected: number;
 }
 
 export interface ValuesResult {
@@ -893,8 +1061,21 @@ export function valuesFromLook(
   const lookNow = { ...(stored ?? {}), ...(opts.look ?? {}) };
   const Lnow = studioLight(lookNow);
   const bvh = new Bvh(mesh.positions, mesh.triangles);
-  const sp = samplePicture(r, mesh, opts.picture, opts.camera, bvh, opts);
+  let sp = samplePicture(r, mesh, opts.picture, opts.camera, bvh, opts);
+  // a picture with strong edges everywhere (noise, a fine pattern) leaves nothing away from them:
+  // sampled again without the edge and mask margin, and said
+  let edgesDropped = false;
+  if (sp.samples.length < 50 && sp.left.edge > 0) {
+    sp = samplePicture(r, mesh, opts.picture, opts.camera, bvh, {
+      ...opts,
+      margin_px: 0,
+    });
+    edgesDropped = true;
+  }
   const { samples, groups } = sp;
+  const stages: Record<string, number> = {
+    sampling: Math.round(performance.now() - t0),
+  };
   const ng = groups.length;
   if (samples.length < 50)
     throw new Error(
@@ -988,13 +1169,19 @@ export function valuesFromLook(
   }
   let fit: Fit | null = null;
   let dirBest: V3 = Lnow.dir;
-  const evalDir = (az: number, el: number) => {
+  // the direction search on at most 10000 samples (each try casts a shadow ray per sample); the
+  // final fit on all of them
+  const searchSet =
+    samples.length > 10000
+      ? samples.filter((_, i) => i % Math.ceil(samples.length / 10000) === 0)
+      : samples;
+  const evalDir = (az: number, el: number, set: Sample[] = searchSet) => {
     const d = dirOf(up, az, el);
-    vis(samples, d);
+    vis(set, d);
     const L = { ...Lnow, dir: d };
     return {
       d,
-      f: fitAt(samples, partsFor(samples, L), ng, L, free, 10, anchor),
+      f: fitAt(set, partsFor(set, L), ng, L, free, 10, anchor),
     };
   };
   // every direction tried with its error, for how well the direction is fixed
@@ -1077,12 +1264,36 @@ export function valuesFromLook(
     dirBest = cur.d;
     at = { az: cur.az, el: cur.el };
   }
+  stages.direction = Math.round(performance.now() - t0 - stages.sampling);
+  // the final fit on all samples, then robust: two rounds with each sample weighted down by its
+  // residual (1 / (1 + (r / 12 %)^2), r the log ratio of picture to fit), so a coloured bounce from
+  // the backdrop, a highlight or a shadow the light does not explain pulls little
+  const base = samples.map((s) => s.w);
+  fit = evalDir(at.az, at.el, samples).f;
+  for (let round = 0; round < 2; round++) {
+    const P = partsFor(samples, fit.L);
+    samples.forEach((s, i) => {
+      const pred = shade(P[i], fit!.L, fit!.a[s.m].map(toSrgb) as V3, 0);
+      const r = Math.log(
+        Math.max(1e-5, lumLin(s.p)) / Math.max(1e-5, lumLin(pred)),
+      );
+      s.w = base[i] / (1 + (r / 0.12) ** 2);
+    });
+    fit = evalDir(at.az, at.el, samples).f;
+  }
+  let down = 0;
+  for (const s of samples) if (s.w < 0.5) down++;
+  stages.fit = Math.round(
+    performance.now() - t0 - stages.sampling - stages.direction,
+  );
   vis(samples, dirBest);
   const F = fit!;
   // how well the direction is fixed: the farthest tried direction whose error is within 2 % of the best
   let spread = 0;
+  // (the tries ran on the search set: compared with the best of them)
+  const bestTried = Math.min(...tried.map((t) => t.err));
   for (const t of tried)
-    if (t.err <= F.err * 1.02 + 1e-12)
+    if (t.err <= bestTried * 1.02 + 1e-12)
       spread = Math.max(
         spread,
         (Math.acos(Math.min(1, dot(t.d, dirBest))) * 180) / PI,
@@ -1184,6 +1395,8 @@ export function valuesFromLook(
       groups: groupsOut,
       explained: mst > 0 ? Math.max(0, 1 - mse / mst) : 1,
       off,
+      used: sp.used[k],
+      rejected: sp.rejected[k],
     };
   });
   const [, elRad] = azElOf(up, Lfit.dir);
@@ -1243,6 +1456,7 @@ export function valuesFromLook(
     samples.length,
     status,
     spread,
+    { down, stages: { ...sp.stages, ...stages }, edgesDropped },
   );
   let out: AssetDoc | undefined;
   if (write) out = applyValues(doc, materials, look).doc;
@@ -1272,18 +1486,30 @@ function valuesText(
   n: number,
   status: string,
   spread: number,
+  extra: {
+    down: number;
+    stages: Record<string, number>;
+    edgesDropped: boolean;
+  },
 ): string {
   const lines: string[] = [];
   lines.push(
     `values from the look picture: light key toward [${(look.dir ?? []).join(", ")}] (${elevation.toFixed(0)} degrees over the mat, good to ${Math.max(1, spread).toFixed(0)} degrees, shadow ${shadowLength.toFixed(2)} x the height), key ${look.key}, from above ${look.top}, ambient ${look.ambient}, fill ${look.fill}; explains ${Math.round(explained * 100)} % of the value change over ${n} texels${status}`,
   );
   lines.push(
-    `left out: ${sp.left.marking} texels under markings, ${sp.left.border} at face borders and edge lines, ${sp.left.hidden} hidden, ${sp.left.outlier} outliers`,
+    `left out: ${sp.left.marking} texels under markings, ${sp.left.hidden} hidden; of those seen ${sp.left.border} at face borders, ${sp.left.outside} outside the subject mask or near its border, ${sp.left.edge} near the picture's own strong edges, ${sp.left.highlight} clipped highlights, ${sp.left.outlier} cast shadows, highlights and markings in the picture (over 3 MAD, at least 10 levels, from their face's median)${extra.edgesDropped ? "; the picture has strong edges almost everywhere, so samples near them were kept (margin 0)" : ""}`,
+  );
+  lines.push(
+    `robust: colours and light by least squares with each sample weighted down by its residual (two rounds; ${extra.down} of ${n} samples under half weight), so a coloured bounce or a light unlike the studio pulls little; time ${Object.entries(
+      extra.stages,
+    )
+      .map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`)
+      .join(", ")}`,
   );
   lines.push(
     "material | base colour now -> proposed (class) | per group: picture / ours now / ours after (0..255), picture colour",
   );
-  for (const m of materials) {
+  for (const [mi, m] of materials.entries()) {
     const g = m.groups
       .map(
         (x) =>
@@ -1291,7 +1517,7 @@ function valuesText(
       )
       .join("; ");
     lines.push(
-      `${m.name} | ${m.colour} (rough ${m.roughness}, metal ${m.metallic}) -> ${m.base} (${m.class}: rough ${m.roughnessNew}, metal ${m.metallicNew}) | ${g} | ${m.texels} texels, light explains ${Math.round(m.explained * 100)} %`,
+      `${m.name} | ${m.colour} (rough ${m.roughness}, metal ${m.metallic}) -> ${m.base} (${m.class}: rough ${m.roughnessNew}, metal ${m.metallicNew}) | ${g} | ${m.texels} texels (${sp.used[mi]} used, ${sp.rejected[mi]} left out), light explains ${Math.round(m.explained * 100)} %`,
     );
   }
   if (unexplained.length)
