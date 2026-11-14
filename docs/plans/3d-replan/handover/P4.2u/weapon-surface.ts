@@ -98,41 +98,105 @@ const entries = [
     id: "gm",
     material: "gunmetal",
     body: [
-      "band_rear", "barrel", "cheek", "coil", "cyl_end_1",
-      "cyl_end_2", "drum", "fore_tube", "front_block", "front_plate", "gun", "housing",
-      "lower", "muzzle", "notch_block", "receiver", "shroud", "strut_1", "strut_2",
-      "top_strip", "trigger",
+      "band_rear",
+      "barrel",
+      "cheek",
+      "coil",
+      "cyl_end_1",
+      "cyl_end_2",
+      "drum",
+      "fore_tube",
+      "front_block",
+      "front_plate",
+      "gun",
+      "housing",
+      "lower",
+      "muzzle",
+      "notch_block",
+      "receiver",
+      "shroud",
+      "strut_1",
+      "strut_2",
+      "top_strip",
+      "trigger",
     ],
   },
   {
     id: "po",
     material: "polymer",
     body: [
-      "butt_pad", "fg_bracket_front", "foregrip", "frame", "grip_foot", "grip_shell",
-      "pad_bracket", "trigger_housing", "upright",
+      "butt_pad",
+      "fg_bracket_front",
+      "foregrip",
+      "frame",
+      "grip_foot",
+      "grip_shell",
+      "pad_bracket",
+      "trigger_housing",
+      "upright",
     ],
   },
   {
     id: "st",
     material: "steel",
     body: [
-      "c_clip_a", "c_clip_b", "cyl", "fastener_13", "fastener_5", "fastener_6", "fg_base", "fg_bracket_rear",
-      "fp_ring_1", "fp_ring_2", "hcap_a_0", "hcap_a_1", "hcap_b_0", "hcap_b_1", "hinge_0",
-      "hinge_1", "mag", "tube",
+      "c_clip_a",
+      "c_clip_b",
+      "cyl",
+      "fastener_13",
+      "fastener_5",
+      "fastener_6",
+      "fg_base",
+      "fg_bracket_rear",
+      "fp_ring_1",
+      "fp_ring_2",
+      "hcap_a_0",
+      "hcap_a_1",
+      "hcap_b_0",
+      "hcap_b_1",
+      "hinge_0",
+      "hinge_1",
+      "mag",
+      "tube",
     ],
   },
   { id: "ac", material: "accent", body: ["fuse_box", "pipe_1", "rod"] },
   { id: "rb", material: "rubber", body: ["cable", "pipe_2", "pipe_3"] },
   { id: "br", material: "brass", body: ["fg_pin", "ft_pin"] },
   // inside bodies, on top: recess floors and windows first, then the parts
-  { id: "dk_floor", material: "interior", kind: ["pocket", "opening"], role: "floor" },
-  { id: "dk_win", material: "interior", region: ["cheek_win", "hs_win", "mz1", "mz2"] },
+  {
+    id: "dk_floor",
+    material: "interior",
+    kind: ["pocket", "opening"],
+    role: "floor",
+  },
+  {
+    id: "dk_win",
+    material: "interior",
+    region: ["cheek_win", "hs_win", "mz1", "mz2"],
+  },
   {
     id: "st_parts",
     material: "steel",
     region: [
-      "f1", "f2", "f3", "f4", "f7", "f8", "f9", "f10", "f11", "f12", "ft_bar",
-      "p_selector", "sh_spring", "coil_teeth", "hs_slot_a", "p_fuse_label", "hs_btn",
+      "f1",
+      "f2",
+      "f3",
+      "f4",
+      "f7",
+      "f8",
+      "f9",
+      "f10",
+      "f11",
+      "f12",
+      "ft_bar",
+      "p_selector",
+      "sh_spring",
+      "coil_teeth",
+      "hs_tab",
+      "hs_bead",
+      "p_fuse_label",
+      "hs_btn",
     ],
   },
   { id: "ac_parts", material: "accent", region: ["p_red_tab", "tab_ribs"] },
@@ -159,9 +223,13 @@ doc = St.assign(doc, entries as any, materials).doc;
 statements += entries.length;
 
 // Colour inside a body that no region names: picture points on the side view, both sides.
-const strip = (x0: number, x1: number, y0: number, y1: number) => [
-  [x0, y0], [x1, y0], [x1, y1], [x0, y1],
-] as [number, number][];
+const strip = (x0: number, x1: number, y0: number, y1: number) =>
+  [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ] as [number, number][];
 const layers = [
   // the thin bright trim line along the shroud's side
   {
@@ -171,7 +239,52 @@ const layers = [
     colour: "#c9ccd0",
     roughness: 0.3,
     metallic: 1,
-    mask: { outline: { points_px: strip(736, 1166, 152.5, 155.5), picture: "side", view: "left", side: "both" } },
+    mask: {
+      outline: {
+        points_px: strip(736, 1166, 152.5, 155.5),
+        picture: "side",
+        view: "left",
+        side: "both",
+      },
+    },
+  },
+  // the woven lining of the stock opening: a band on the frame along the rim
+  {
+    id: "lining_band",
+    kind: "fill",
+    on: { region: "frame" },
+    colour: "#553226",
+    roughness: 0.9,
+    mask: {
+      band: {
+        between: [{ region: "rim" }, { region: "frame" }],
+        width: 0.0035,
+      },
+    },
+  },
+  // the woven panel on the grip's back, between the texture panel and the stock opening
+  {
+    id: "grip_weave",
+    kind: "fill",
+    on: { body: "grip_shell" },
+    colour: "#553226",
+    roughness: 0.9,
+    mask: {
+      outline: {
+        points_px: [
+          [789, 397],
+          [852, 397],
+          [886, 472],
+          [919, 525],
+          [905, 539],
+          [871, 510],
+          [818, 452],
+        ],
+        picture: "side",
+        view: "left",
+        side: "both",
+      },
+    },
   },
   // the fore tube's light front cap
   {
@@ -181,7 +294,14 @@ const layers = [
     colour: "#9a9ea4",
     roughness: 0.3,
     metallic: 1,
-    mask: { outline: { points_px: strip(20, 50, 362, 442), picture: "side", view: "left", side: "both" } },
+    mask: {
+      outline: {
+        points_px: strip(20, 50, 362, 442),
+        picture: "side",
+        view: "left",
+        side: "both",
+      },
+    },
   },
   // the light slider in the grip's selector
   {
@@ -304,28 +424,60 @@ const save = (s: any, name: string) => {
 t0 = t();
 if (want.has("eight"))
   save(
-    await studio.sheet(tm, { mode: "textured", tile: 800, edges: false, light: light("side") }),
+    await studio.sheet(tm, {
+      mode: "textured",
+      tile: 800,
+      edges: false,
+      light: light("side"),
+    }),
     "eight.png",
   );
 if (want.has("side"))
   save(
     await studio.sheet(tm, {
-      mode: "textured", tile: 900, edges: false, light: light("side"), views: [],
-      reference: { file: list.side, view: "left", mpp, origin: O, overlay: false },
+      mode: "textured",
+      tile: 900,
+      edges: false,
+      light: light("side"),
+      views: [],
+      reference: {
+        file: list.side,
+        view: "left",
+        mpp,
+        origin: O,
+        overlay: false,
+      },
     }),
     "beside-side.png",
   );
-const perspective = async (k: string, pairs: Pair[], file: string, camFrom = file) => {
+const perspective = async (
+  k: string,
+  pairs: Pair[],
+  file: string,
+  camFrom = file,
+) => {
   const ref = await rgbaPng(file, k);
   const from = camFrom === file ? ref : await rgbaPng(camFrom, `${k}-cam`);
   const cam = solve(pairs, from.W, from.H, k);
   const c = lookCameraOf(cam.basis, ref.W, ref.H, 0.4);
   save(
     await studio.sheet(tm, {
-      mode: "textured", tile: 900, edges: false, light: light(k === "look" ? "flat" : k), views: [],
+      mode: "textured",
+      tile: 900,
+      edges: false,
+      light: light(k === "look" ? "flat" : k),
+      views: [],
       reference: {
         file: ref.file,
-        view: { camera: { fov: c.fov, matrix: c.matrix, projection: c.projection, aspect: c.aspect }, name: k },
+        view: {
+          camera: {
+            fov: c.fov,
+            matrix: c.matrix,
+            projection: c.projection,
+            aspect: c.aspect,
+          },
+          name: k,
+        },
         overlay: false,
       },
     }),
@@ -334,7 +486,8 @@ const perspective = async (k: string, pairs: Pair[], file: string, camFrom = fil
 };
 if (want.has("grey")) await perspective("grey", greyPairs, list.grey);
 if (want.has("flat")) await perspective("flat", flatPairs, list.flat);
-if (want.has("look")) await perspective("look", flatPairs, list.look, list.flat);
+if (want.has("look"))
+  await perspective("look", flatPairs, list.look, list.flat);
 if (want.has("close")) {
   const crops: Record<string, [number, number, number, number]> = {
     grip: [760, 380, 300, 340],
@@ -347,8 +500,19 @@ if (want.has("close")) {
   for (const [n, crop] of Object.entries(crops))
     save(
       await studio.sheet(tm, {
-        mode: "textured", tile: 700, edges: false, light: light("side"), views: [],
-        reference: { file: list.side, crop, view: "left", mpp, origin: O, overlay: false },
+        mode: "textured",
+        tile: 700,
+        edges: false,
+        light: light("side"),
+        views: [],
+        reference: {
+          file: list.side,
+          crop,
+          view: "left",
+          mpp,
+          origin: O,
+          overlay: false,
+        },
       }),
       `close-${n}.png`,
     );
