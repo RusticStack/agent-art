@@ -267,6 +267,10 @@ export class Part {
   // or a cut changes a few faces of many, and every face measure costs a mesh of the face
   private faceInfos = new Map<number, { face: ShapeRef; info: FaceInfo }[]>();
   private edgeInfos = new Map<number, { edge: ShapeRef; info: EdgeInfo }[]>();
+  private faceEdges = new Map<
+    number,
+    { face: ShapeRef; edges: ShapeRef[] }[]
+  >();
 
   private constructor(
     cad: Cad,
@@ -1001,6 +1005,7 @@ export class Part {
     this.edgeCache = null;
     this.faceInfos.clear();
     this.edgeInfos.clear();
+    this.faceEdges.clear();
     return this.scope.free();
   }
 
@@ -1760,7 +1765,7 @@ export class Part {
       let allows = Infinity;
       let near: Vec3 | undefined;
       for (const fi of table.faceIdx[i]) {
-        for (const other of this.cad.edges(this.recs[fi].face)) {
+        for (const other of this.edgesOfFace(this.recs[fi].face)) {
           if (this.cad.same(other, edge)) continue;
           const o = this.edgeInfoOf(other);
           // a neighbour that meets this edge at one of its ends (within the library's
@@ -1951,6 +1956,18 @@ export class Part {
     return info;
   }
 
+  /** The edges of a face, from the cache while the face is the same. */
+  private edgesOfFace(face: ShapeRef): ShapeRef[] {
+    const h = this.cad.hash(face);
+    const b = this.faceEdges.get(h);
+    const hit = b?.find((x) => this.cad.equal(x.face, face));
+    if (hit) return hit.edges;
+    const edges = this.cad.edges(face);
+    if (b) b.push({ face, edges });
+    else this.faceEdges.set(h, [{ face, edges }]);
+    return edges;
+  }
+
   /** The library's edge measure, from the cache while the edge is the same (ends in either order). */
   private edgeInfoOf(edge: ShapeRef): EdgeInfo {
     const h = this.cad.hash(edge);
@@ -2020,7 +2037,7 @@ export class Part {
     const faceIdx: number[][] = [];
     const buckets = new Map<number, number[]>();
     this.recs.forEach((r, fi) => {
-      for (const e of this.cad.edges(r.face)) {
+      for (const e of this.edgesOfFace(r.face)) {
         const h = this.cad.hash(e);
         const b = buckets.get(h) ?? [];
         let idx = b.find((i) => this.cad.same(refs[i], e));

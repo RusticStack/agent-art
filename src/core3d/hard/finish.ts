@@ -335,7 +335,8 @@ function groupedDetails(r: FinishReport, max: number): string[] {
 
 /** Where a point lies on the part, in frame words (left +X, up +Y, front +Z). */
 export function placeWords(p: Part, at: Vec3): string {
-  const b = p.measure().bounds;
+  // the box only (a whole measure checks validity and volume: seconds on a large part)
+  const b = p.bounds();
   const words: string[] = [];
   const axes: [number, string, string][] = [
     [1, "top", "bottom"],
@@ -738,11 +739,9 @@ export function runFinish(
           ) {
             for (const x of live) {
               moved.add(x.i);
-              report.clamped.push({
-                ...outcome(x.want),
-                size,
-                smaller: true,
-              });
+              const o = { ...outcome(x.want), size };
+              report.done.push(o);
+              report.clamped.push({ ...o, smaller: true });
             }
             break;
           }
