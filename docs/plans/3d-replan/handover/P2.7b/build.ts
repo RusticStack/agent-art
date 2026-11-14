@@ -115,7 +115,7 @@ const BODIES: [string, string, number, unknown, object?][] = [
   ["muzzle", "muzzle", 0.026, { chamfer: 0.002 }],
   ["front_plate", "front_plate", 0.03, { chamfer: 0.002 }],
   ["fore_tube", "fore_tube", 0.03, { round: 0.008 }],
-  ["lower", "lower", 0.032, { chamfer: 0.003 }],
+  ["lower", "lower", 0.032, { chamfer: 0.0015 }],
   ["trigger_housing", "trigger_housing", 0.028, { chamfer: 0.0015 }],
   ["foregrip", "foregrip", 0.022, { round: 0.004 }],
   [
@@ -307,21 +307,29 @@ if (PASS >= 3) {
         depth: 0.0015,
       });
   // shroud: the lit groove along it and its panel line
-  if (has("shroud_groove2"))
-    feat("sh_groove", "pocket", "shroud", {
-      outline: { ref: "shroud_groove2" },
-      depth: 0.001,
-    });
-  if (has("shroud_panel"))
+  // the traced groove (twice) reaches past the shroud's flat side where the chamfers start:
+  // a stated slot, as long as the refusal allowed
+  feat("sh_groove", "pocket", "shroud", {
+    face: "left",
+    outline: { slot: [0.105, 0.0016] },
+    depth: 0.001,
+    at: at(925, 161),
+  });
+  // the panel line runs over the shroud's top chamfer in the picture: no flat face holds it,
+  // refused three ways (see the note); left out
+  if (process.env.SHROUD_PANEL && has("shroud_panel"))
     feat("sh_panel", "plate", "shroud", {
-      outline: { ref: "shroud_panel" },
+      outline: { ref: "shroud_panel", offset: -0.0028 },
       height: 0.0004,
       gap: 0.0006,
+      allow_overlap: true,
     });
   // lower band: the slot the red rod lies in, and the rod
   if (has("red_rod")) {
     feat("rod_slot", "pocket", "lower", {
-      outline: { ref: "red_rod" },
+      outline: { slot: [0.07, 0.009] },
+      at: { ref: "red_rod" },
+      one_side: true,
       depth: 0.003,
     });
     const o = tdoc.references.outlines.find(
@@ -341,7 +349,11 @@ if (PASS >= 3) {
   // grip: recessed textured panel
   if (has("grip_panel"))
     feat("g_panel", "pocket", "frame", {
-      outline: { ref: "grip_panel" },
+      // the swelled side is split in three; the ref route names the whole and fails (see note)
+      face: "left",
+      outline: { rounded: [0.017, 0.045, 0.003] },
+      at: at(850, 556),
+      turn: 18,
       depth: 0.001,
     });
 }
