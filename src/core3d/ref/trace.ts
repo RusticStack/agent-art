@@ -34,6 +34,8 @@ import {
   lookCamera,
   meshCentre,
   silhouette,
+  type CamPair,
+  type V3,
 } from "./camera.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { lookSheet, resolveView } from "../look/sheet.ts";
@@ -156,6 +158,10 @@ Masks from the picture models (local, set up by "agent-art setup 3d"); a mask is
       from the camera over the picture. Reply: camera (look form), overlap, border px mean and worst, the
       largest gaps, the second-best direction. When nothing is stated and the mirror pair fits about as
       well, the view from above comes first and "note" names the other.
+      "pairs":[{"picture":"canopy","model":"hull:canopy"},{"picture":[x,y],"model":"nose_tip"}] states parts
+      that are the same: picture side a mask, an accepted outline or a point; model side a region (or an
+      op id: all its regions) or a landmark of the mesh file. They break the mirror and horizon answers;
+      a model of a few boxes is enough. Reply adds the residual per pair and the pairs that disagree.
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -1848,12 +1854,22 @@ async function cameraOp(
     for (let i = 0; i < win.length; i++) win[i] = cov.a[i] >= 0.5 ? 255 : 0;
     target = { ...target, a: target.a.map((x, i) => (win![i] ? x : 0)) };
   }
+  const pairs =
+    call.pairs !== undefined
+      ? await cameraPairs(
+          file,
+          mesh as { region?: ArrayLike<number>; regionNames?: string[] },
+          st,
+          call.pairs,
+        )
+      : undefined;
   const fit = fitCameraToMask(mesh, win ? { ...target, window: win } : target, {
     fov,
     from,
     within,
     side,
     finest: call.finest !== undefined ? Number(call.finest) : undefined,
+    pairs,
   });
   const cam = lookCamera(fit.params, mesh, st.width, st.height);
   const p = fit.params;
@@ -1874,7 +1890,15 @@ async function cameraOp(
     a: sil.map((v, i) => (v && (!win || win[i]) ? 255 : 0)),
   };
   const out = outPath(stateFile, st, "camera");
-  await drawCameraOverlay(st, target, silMask, fit.gaps, out, winPoly);
+  await drawCameraOverlay(
+    st,
+    target,
+    silMask,
+    fit.gaps,
+    out,
+    winPoly,
+    fit.pairs,
+  );
   let sheet: string | undefined;
   if (call.sheet === true) {
     sheet = out.replace(/\.png$/, "-look.png");
@@ -1937,8 +1961,23 @@ async function cameraOp(
       border_mean_px: r1d(fit.second.meanPx),
       apart_deg: r1d(fit.second.apartDeg),
     };
+  if (fit.pairs) {
+    reply.pairs = fit.pairs.map(
+      (q) =>
+        `${q.name}: ${Number.isFinite(q.residualPx) ? `${r1d(q.residualPx)} px` : "not seen"}${q.overlap !== undefined ? `, overlap ${q.overlap}` : ""}${q.hidden ? `, ${Math.round(q.hidden * 100)} % hidden` : ""}`,
+    );
+    if (fit.disagree?.length)
+      reply.disagree = `${fit.disagree.join(", ")}: far off where the others agree. Check that each names the same part on both sides, or fit again without it.`;
+  }
+  const pairsDecide =
+    !!fit.pairs &&
+    !!fit.second &&
+    (fit.second.pairMeanPx ?? 0) >
+      2 * Math.max(4, meanFinite(fit.pairs.map((q) => q.residualPx)));
   reply.sure =
-    !fit.second || fit.second.meanPx > Math.max(2, 2 * fit.meanPx)
+    !fit.second ||
+    fit.second.meanPx > Math.max(2, 2 * fit.meanPx) ||
+    pairsDecide
       ? "one direction fits clearly best"
       : `two directions fit about as well (${r1d(fit.second.apartDeg)} deg apart): a mirror or a symmetric model; state the side ("side":"above" or "below") or a rough direction ("from":"az:el", searched within 60 deg), or fit a part only one side has`;
   reply.time_ms = fit.ms;
@@ -1949,6 +1988,107 @@ async function cameraOp(
   return reply;
 }
 
+function meanFinite(v: number[]): number {
+  const f = v.filter((x) => Number.isFinite(x));
+  return f.length ? f.reduce((a, b) => a + b, 0) / f.length : 0;
+}
+
+/**
+ * The stated pairs of op camera: the picture side by mask, accepted outline or point; the model side
+ * by region (exact, an op id, or a role such as "pod" for "hull:pod.left") or a landmark in the mesh
+ * file's JSON (`landmarks: [{name, at}]`).
+ */
+async function cameraPairs(
+  file: string,
+  mesh: { region?: ArrayLike<number>; regionNames?: string[] },
+  st: State,
+  raw: unknown,
+): Promise<CamPair[]> {
+  const shape =
+    '"pairs":[{"picture":"canopy","model":"hull:canopy"},{"picture":[x,y],"model":"nose_tip"}]';
+  if (!Array.isArray(raw) || !raw.length)
+    throw new Fail("pairs must be a list of {picture, model}", shape);
+  let landmarks: { name: string; at: V3 }[] = [];
+  if (/\.json$/i.test(file)) {
+    try {
+      const j = JSON.parse(readFileSync(file, "utf8")) as {
+        landmarks?: { name: string; at: V3 }[];
+      };
+      if (Array.isArray(j.landmarks)) landmarks = j.landmarks;
+    } catch {
+      // the mesh reader already accepted the file; no landmarks then
+    }
+  }
+  const names = mesh.regionNames ?? [];
+  const regionOf = (want: string): number[] => {
+    const role = (n: string) => n.slice(n.indexOf(":") + 1);
+    const hit = names
+      .map((n, i) => ({ n, i }))
+      .filter(
+        ({ n }) =>
+          n === want ||
+          n.startsWith(`${want}:`) ||
+          role(n) === want ||
+          role(n).startsWith(`${want}.`) ||
+          role(n).startsWith(`${want}-`),
+      )
+      .map((x) => x.i);
+    if (!hit.length || !mesh.region) return [];
+    const set = new Set(hit);
+    const tris: number[] = [];
+    for (let t = 0; t < mesh.region.length; t++)
+      if (set.has(mesh.region[t])) tris.push(t);
+    return tris;
+  };
+  const out: CamPair[] = [];
+  for (const [i, item] of raw.entries()) {
+    const p = item as { picture?: unknown; model?: unknown; name?: unknown };
+    if (!p || p.picture === undefined || typeof p.model !== "string")
+      throw new Fail(`pairs[${i}] needs "picture" and "model"`, shape);
+    let picture: CamPair["picture"];
+    let name: string;
+    if (Array.isArray(p.picture)) {
+      const pt = asPt(p.picture, `pairs[${i}].picture`);
+      picture = { point: pt };
+      name = typeof p.name === "string" ? p.name : p.model;
+    } else {
+      const want = String(p.picture);
+      name = typeof p.name === "string" ? p.name : want;
+      const m = (st.masks ?? []).find((x) => x.name === want);
+      const o = st.outlines.find(
+        (x) => x.accepted && x.name === want && x.closed && x.segments,
+      );
+      if (m) picture = { mask: (await byteMask(m.png, st)).a };
+      else if (o) {
+        const cov = maskFromPolygon(
+          sampleSegments(o.segments!, 1),
+          st.width,
+          st.height,
+        );
+        picture = { mask: Uint8Array.from(cov.a, (v) => Math.round(255 * v)) };
+      } else
+        throw new Fail(
+          `pairs[${i}]: no mask or accepted closed outline "${want}" on this picture`,
+          `{"op":"part","name":"${want}","box":[x0,y0,x1,y1]} first, or a point: "picture":[x,y]`,
+        );
+    }
+    const lm = landmarks.find((l) => l.name === p.model);
+    let model: CamPair["model"];
+    if (lm) model = { point: lm.at };
+    else {
+      const tris = regionOf(p.model);
+      if (!tris.length)
+        throw new Fail(
+          `pairs[${i}]: no region or landmark "${p.model}" in the mesh`,
+          `regions: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` (+${names.length - 12} more)` : ""}${landmarks.length ? `; landmarks: ${landmarks.map((l) => l.name).join(", ")}` : ""}`,
+        );
+      model = { tris };
+    }
+    out.push({ name, picture, model });
+  }
+  return out;
+}
+
 async function drawCameraOverlay(
   st: State,
   target: ByteMask,
@@ -1956,6 +2096,11 @@ async function drawCameraOverlay(
   gaps: { at: [number, number]; px: number }[],
   out: string,
   window?: Pt[],
+  pairs?: {
+    name: string;
+    picture: [number, number];
+    model: [number, number] | null;
+  }[],
 ): Promise<void> {
   const zoom = Math.min(1, 1400 / Math.max(st.width, st.height));
   const margin = { left: 0, top: 28 };
@@ -1982,8 +2127,21 @@ async function drawCameraOverlay(
       `<text x="${X(g.at[0] + 18 / zoom)}" y="${Y(g.at[1])}" font-family="sans-serif" font-size="14" fill="#ff2a2a" stroke="#000" stroke-width="3" paint-order="stroke">${i + 1}: ${g.px} px</text>`,
     ),
   );
+  for (const q of pairs ?? []) {
+    parts.push(
+      `<circle cx="${X(q.picture[0])}" cy="${Y(q.picture[1])}" r="5" fill="#36e0ff" stroke="#000"/>`,
+    );
+    if (q.model)
+      parts.push(
+        `<line x1="${X(q.picture[0])}" y1="${Y(q.picture[1])}" x2="${X(q.model[0])}" y2="${Y(q.model[1])}" stroke="#ffd84a" stroke-width="2"/>`,
+        `<circle cx="${X(q.model[0])}" cy="${Y(q.model[1])}" r="5" fill="#ff8c1a" stroke="#000"/>`,
+      );
+    parts.push(
+      `<text x="${X(q.picture[0] + 9 / zoom)}" y="${Y(q.picture[1] - 9 / zoom)}" font-family="sans-serif" font-size="13" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke">${q.name.replace(/[<>&"]/g, "")}</text>`,
+    );
+  }
   parts.push(
-    `<text x="6" y="19" font-family="sans-serif" font-size="15" fill="#eee">camera fit: cyan silhouette to fit, orange model from the fitted camera, red the largest gaps</text>`,
+    `<text x="6" y="19" font-family="sans-serif" font-size="15" fill="#eee">camera fit: cyan silhouette to fit, orange model from the fitted camera, red the largest gaps${pairs?.length ? ", dots: pair centres (cyan picture, orange model)" : ""}</text>`,
   );
   const W = Math.round(st.width * zoom);
   const H = Math.round(st.height * zoom) + margin.top;
