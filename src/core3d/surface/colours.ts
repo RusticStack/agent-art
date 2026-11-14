@@ -554,8 +554,24 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
       }
     }
     const d = dirOf(az, el);
+    // the exposure: the key-lit samples' light at the stated light's level (per direction group the
+    // median ratio, then the median over groups), so base colours stay comparable with the stated
+    // light's; raised if a base would pass white
+    const L1 = lightOfHk(bestA, d, 1);
+    const onW = (LL: StudioLight, PP: Parts[], i: number) =>
+      lumLin([0, 1, 2].map((c) => lightOf(PP[i], LL, c)));
+    const perG: number[] = [];
+    for (const G of DIR_GROUPS) {
+      const r: number[] = [];
+      samples.forEach((s, i) => {
+        if (s.w > 0 && grp[i] === G && P[i].key > 0.02)
+          r.push(onW(L, parts, i) / Math.max(1e-6, onW(L1, P, i)));
+      });
+      if (r.length >= 20) perG.push(med(r));
+    }
     const peak = Math.max(0, ...bestE.peak);
-    const E = peak > 0.95 ? peak / 0.95 : 1;
+    let E = perG.length ? med(perG) : 1;
+    E = Math.min(16, Math.max(0.05, E, peak / 0.95));
     const Lh = lightOfHk(bestA, d, E);
     const e = E === 1 ? bestE : evalLight(Lh, P);
     return {
@@ -716,7 +732,7 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
     : undefined;
   if (hk && hkLook)
     lines.push(
-      `hard key look ("hard_key": one key, almost no soft light, hard shadows): key ${hkLook.key} toward [${hkLook.dir.join(", ")}] (${hk.off.toFixed(0)} degrees from the stated key), ambient ${hkLook.ambient}, environment ${hkLook.environment}, no light from above, fill or rim, exposure ${hkLook.exposure} (keeps every base colour under white): steps ${hk.e.err.toFixed(1)} levels rms off the picture's (stated light ${now.err.toFixed(1)}, best contrast ${best.err.toFixed(1)})${useHk ? "; USED: the base colours above are solved under it and surface.look takes it" : asked === "fit" ? "; not used (no nearer than the contrast)" : '; pass contrast: "fit" to use it'}`,
+      `hard key look ("hard_key": one key, almost no soft light, hard shadows): key ${hkLook.key} toward [${hkLook.dir.join(", ")}] (${hk.off.toFixed(0)} degrees from the stated key), ambient ${hkLook.ambient}, environment ${hkLook.environment}, no light from above, fill or rim, exposure ${hkLook.exposure} (the light on the samples at the stated light's level, every base colour under white): steps ${hk.e.err.toFixed(1)} levels rms off the picture's (stated light ${now.err.toFixed(1)}, best contrast ${best.err.toFixed(1)})${useHk ? "; USED: the base colours above are solved under it and surface.look takes it" : asked === "fit" ? "; not used (no nearer than the contrast)" : '; pass contrast: "fit" to use it'}`,
     );
   // values per material and group, picture against ours, before (stated colours and light) and after
   {
