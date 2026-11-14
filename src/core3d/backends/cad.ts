@@ -283,6 +283,16 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
     return x;
   };
   const ref = (oc: unknown): ShapeRef => T(oc) as ShapeRef;
+  /** Frees a refused attempt's builder at once (it holds the partial result) instead of at scope end. */
+  const drop = (x: any): void => {
+    if (!x) return;
+    for (const s of scopes) s.delete(x);
+    try {
+      x.delete();
+    } catch {
+      // already gone
+    }
+  };
   /** Runs `fn` with its own scope and frees what it made at once (fn returns plain values only). */
   const local = <X>(fn: () => X): X => {
     const own = new Set<any>();
@@ -487,8 +497,9 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       return { shape: ref(builder.Shape()), history: historyOf(builder) };
     },
     chamfer(body, edges, distance) {
+      let builder: any;
       try {
-        const builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
+        builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
         edges.forEach((e, k) =>
           builder.Add(
             (Array.isArray(distance) ? distance[k] : distance) * S,
@@ -499,12 +510,14 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         if (!builder.IsDone()) throw new Error("chamfer not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
       } catch (e) {
+        drop(builder);
         throw new CadError("Chamfer failed.", libraryText(e));
       }
     },
     fillet(body, edges, radius) {
+      let builder: any;
       try {
-        const builder = T(
+        builder = T(
           new OC.BRepFilletAPI_MakeFillet(
             raw(body),
             OC.ChFi3d_FilletShape.ChFi3d_Rational,
@@ -517,6 +530,7 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         if (!builder.IsDone()) throw new Error("fillet not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
       } catch (e) {
+        drop(builder);
         throw new CadError("Fillet failed.", libraryText(e));
       }
     },
