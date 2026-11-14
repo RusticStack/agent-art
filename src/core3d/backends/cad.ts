@@ -133,6 +133,8 @@ export interface Cad {
   faces(shape: ShapeRef): ShapeRef[];
   edges(shape: ShapeRef): ShapeRef[];
   same(a: ShapeRef, b: ShapeRef): boolean;
+  /** The same sub-shape with the same orientation and place (a face's normal is the same). */
+  equal(a: ShapeRef, b: ShapeRef): boolean;
   hash(a: ShapeRef): number;
   faceInfo(face: ShapeRef): FaceInfo;
   edgeInfo(edge: ShapeRef): EdgeInfo;
@@ -141,6 +143,12 @@ export interface Cad {
   /** Shortest distance from a point to a shape, metres. */
   distanceToPoint(shape: ShapeRef, p: Vec3): number;
   isValid(shape: ShapeRef): boolean;
+  /**
+   * Drops the triangles and edge polygons a mesh left on the shape's faces and edges. They
+   * stay on sub-shapes that other shapes share, and the validity check reads them: clean
+   * before checking so that meshing one part never changes another part's validity.
+   */
+  clean(shape: ShapeRef): void;
   volume(shape: ShapeRef): number;
   mesh(shape: ShapeRef, tolerance: number, angularTolerance: number): CadMesh;
   /** A wire through primitive edges, in order. */
@@ -489,6 +497,7 @@ function makeCad(OC: any, R: any): Cad {
     faces: (shape) => explore(shape, "face"),
     edges: (shape) => explore(shape, "edge"),
     same: (a, b) => raw(a).IsSame(raw(b)),
+    equal: (a, b) => raw(a).IsEqual(raw(b)),
     hash: (a) => OC.ReplicadShapeHasher.HashCode(raw(a), HASH_MAX),
     faceInfo(face) {
       return local(() => {
@@ -613,6 +622,9 @@ function makeCad(OC: any, R: any): Cad {
       const ok = a.IsValid();
       a.delete();
       return ok;
+    },
+    clean(shape) {
+      OC.BRepTools.Clean(raw(shape), false);
     },
     volume(shape) {
       const props = new OC.GProp_GProps();

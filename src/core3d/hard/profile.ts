@@ -18,7 +18,12 @@ import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError, fmt } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
 import { PLANES } from "../kernel/exact/section.ts";
-import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
+import type {
+  CircleSpec,
+  LoopSpec,
+  PlaneName,
+  V2,
+} from "../kernel/exact/section.ts";
 import { directionWord } from "../place/frame.ts";
 import { addRefLine, planeAxes } from "./refs.ts";
 
@@ -35,6 +40,137 @@ export interface ProfileSpec {
     | { section: LoopSpec };
   swell?: { at: number; width: number }[];
   views?: { outline: LoopSpec; plane: PlaneName }[];
+  /** Openings through the body: loops in the outline's plane (or traced refs). */
+  holes?: (LoopSpec | CircleSpec)[];
+}
+
+/** Points along a loop, about every `step` metres, with the segment each lies on and its direction. */
+function samples(
+  loop: LoopSpec | CircleSpec,
+  step: number,
+): { p: V2; seg: number; dir: V2 }[] {
+  const out: { p: V2; seg: number; dir: V2 }[] = [];
+  if ("circle" in loop) {
+    const { center, radius } = loop.circle;
+    const n = Math.max(16, Math.ceil((2 * Math.PI * radius) / step));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * 2 * Math.PI;
+      out.push({
+        p: [center[0] + radius * Math.cos(a), center[1] + radius * Math.sin(a)],
+        seg: i,
+        dir: [-Math.sin(a), Math.cos(a)],
+      });
+    }
+    return out;
+  }
+  let a = loop.start;
+  const segs = [...loop.segments];
+  const last = segs[segs.length - 1];
+  if (
+    last &&
+    Math.hypot(last.to[0] - loop.start[0], last.to[1] - loop.start[1]) > 1e-9
+  )
+    segs.push({ to: loop.start });
+  segs.forEach((s, k) => {
+    const pts: V2[] = [];
+    if ("through" in s) {
+      // three-point arc: sample by angle about its centre
+      const m = s.through;
+      const ax = a[0],
+        ay = a[1],
+        bx = m[0],
+        by = m[1],
+        cx = s.to[0],
+        cy = s.to[1];
+      const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+      if (Math.abs(d) < 1e-15) pts.push(a, s.to);
+      else {
+        const ux =
+          ((ax * ax + ay * ay) * (by - cy) +
+            (bx * bx + by * by) * (cy - ay) +
+            (cx * cx + cy * cy) * (ay - by)) /
+          d;
+        const uy =
+          ((ax * ax + ay * ay) * (cx - bx) +
+            (bx * bx + by * by) * (ax - cx) +
+            (cx * cx + cy * cy) * (bx - ax)) /
+          d;
+        const r = Math.hypot(ax - ux, ay - uy);
+        const t0 = Math.atan2(ay - uy, ax - ux);
+        const tm = Math.atan2(by - uy, bx - ux);
+        const t1 = Math.atan2(cy - uy, cx - ux);
+        const norm = (t: number) =>
+          ((t % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        let sweep = norm(t1 - t0);
+        if (norm(tm - t0) > sweep) sweep -= 2 * Math.PI;
+        const n = Math.max(2, Math.ceil((Math.abs(sweep) * r) / step));
+        for (let i = 0; i <= n; i++) {
+          const t = t0 + (sweep * i) / n;
+          pts.push([ux + r * Math.cos(t), uy + r * Math.sin(t)]);
+        }
+      }
+    } else {
+      const len = Math.hypot(s.to[0] - a[0], s.to[1] - a[1]);
+      const n = Math.max(1, Math.ceil(len / step));
+      for (let i = 0; i <= n; i++)
+        pts.push([
+          a[0] + ((s.to[0] - a[0]) * i) / n,
+          a[1] + ((s.to[1] - a[1]) * i) / n,
+        ]);
+    }
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const p = pts[i]!;
+      const q = pts[i + 1]!;
+      const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      out.push({
+        p: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2],
+        seg: k,
+        dir: [(q[0] - p[0]) / l, (q[1] - p[1]) / l],
+      });
+    }
+    a = s.to;
+  });
+  return out;
+}
+
+/**
+ * The narrowest bar of the section: the least distance between two sides that face each
+ * other (directions more than 150 degrees apart): an outline side and an opening's side, two
+ * openings, or two sides of the outline that are not neighbours (a thin strut).
+ */
+export function narrowestBar(
+  outline: LoopSpec,
+  holes: (LoopSpec | CircleSpec)[],
+): { width: number; at: V2 } | null {
+  const loops = [outline, ...holes].map((l, i) => ({
+    i,
+    s: samples(l, 0.0005),
+  }));
+  const nSeg = outline.segments.length + 1;
+  let best: { width: number; at: V2 } | null = null;
+  for (const A of loops)
+    for (const B of loops) {
+      if (B.i < A.i) continue;
+      for (const a of A.s)
+        for (const b of B.s) {
+          if (A.i === B.i) {
+            if (a.seg === b.seg || A.i > 0) continue;
+            const gap = Math.abs(a.seg - b.seg);
+            if (gap <= 1 || gap >= nSeg - 1) continue;
+          }
+          // sides of one loop that face each other run opposite ways; an opening may be
+          // drawn either way round, so across loops only the line matters
+          const c = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1];
+          if (A.i === B.i ? c > -0.866 : Math.abs(c) < 0.866) continue;
+          const d = Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]);
+          if (!best || d < best.width)
+            best = {
+              width: d,
+              at: [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2],
+            };
+        }
+    }
+  return best;
 }
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [
@@ -197,7 +333,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   const reach =
     2 * Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], w) + 0.01;
   const ac = spec.across;
-  const acSize =
+  const asked =
     ac && typeof ac === "object"
       ? "chamfer" in ac
         ? ac.chamfer
@@ -205,15 +341,47 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
           ? ac.round
           : 0
       : 0;
+  const holes = spec.holes ?? [];
+  if (!Array.isArray(holes))
+    bad(
+      id,
+      "holes must be a list of loops.",
+      'give holes: [{ ref: "opening" }]',
+    );
+  // a bar of the section narrower than twice the across size would collapse: the size is
+  // reduced to fit it, and the reply says so
+  let acSize = asked;
+  let barLine = "";
+  if (asked > 0) {
+    const bar = narrowestBar(spec.outline, holes);
+    if (bar && bar.width < 2 * asked) {
+      acSize = Math.floor(bar.width * 0.45 * 1e5) / 1e5;
+      barLine = `across ${fmt(asked)} m: the narrowest bar is ${fmt(bar.width)} m wide at (${fmt(bar.at[0])}, ${fmt(bar.at[1])}) m in the ${plane} plane; ${fmt(acSize)} m used`;
+      if (acSize < 1e-5)
+        bad(
+          id,
+          `a bar of the outline is only ${fmt(bar.width)} m wide at (${fmt(bar.at[0])}, ${fmt(bar.at[1])}) m.`,
+          'use across: "flat", or widen that bar in the outline',
+        );
+    }
+  }
   const word = (n: Vec3) => directionWord(n);
   const capEnd = `side_${word(ax.n)}`;
   const capStart = `side_${word(neg(ax.n))}`;
   const fresh = (sharp = acSize): Part => {
     const outline =
       sharp > 0 ? sharpenSmallArcs(spec.outline, sharp).loop : spec.outline;
+    const hs = holes.map((h) =>
+      sharp > 0 && !("circle" in h) ? sharpenSmallArcs(h, sharp).loop : h,
+    );
     const q = Part.extrude(cad, {
       id,
-      section: { ...outline, plane, at: c0 },
+      section: {
+        ...outline,
+        ...(hs.length ? { holes: hs } : {}),
+        plane,
+        at: c0,
+      },
       distance: [w / 2, w / 2],
     });
     q.rename(
@@ -255,7 +423,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
     if (across !== "flat" && typeof across === "object") {
       if ("chamfer" in across || "round" in across) {
         const kind = "chamfer" in across ? "chamfer" : "fillet";
-        const size = "chamfer" in across ? across.chamfer : across.round;
+        const size = acSize;
         if (!(size > 0 && size < w / 2))
           bad(
             id,
@@ -316,7 +484,10 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
               .slice(kind.length + 1)
               .split("|")
               .map((x) => x.split(":").pop()!);
-            const side = parts.find((x) => /^side_\d+$/.test(x)) ?? parts[0];
+            const side =
+              parts.find((x) => /^side_\d+$/.test(x)) ??
+              parts.find((x) => x !== capEnd && x !== capStart) ??
+              parts[0];
             const flat = parts.find((x) => x === capEnd || x === capStart);
             return flat
               ? `${id}:${pre}_${side.replace(/^side_/, "")}_${flat.replace(/^side_/, "")}`
@@ -344,6 +515,18 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
         const uc = (b.min[0] + b.max[0]) / 2;
         p.intersect(
           throughTool(cad, id, loop, mul(ax.u, uc), ax.n, ax.v, reach, "taper"),
+        );
+        // the two slanted sides are still the body's flat sides: same names as without taper
+        p.rename(
+          (f) =>
+            f.op !== id
+              ? null
+              : f.role === "taper.1"
+                ? `${id}:${capEnd}`
+                : f.role === "taper.close"
+                  ? `${id}:${capStart}`
+                  : null,
+          { merge: true },
         );
       } else if ("section" in across) {
         const uc = (b.min[0] + b.max[0]) / 2;
@@ -417,6 +600,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
     p.dispose();
     throw e;
   }
+  if (barLine) addRefLine(p, barLine);
   return p;
 }
 
