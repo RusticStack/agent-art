@@ -26,6 +26,17 @@ export type Mesh = {
   regionMaterials?: Record<string, string>;
   glb?: Uint8Array;
   textured?: boolean;
+  /**
+   * The surface layer's maps for the textured mode, without a glTF file: UVs per triangle corner
+   * (6 numbers per triangle, v down as in glTF) and PNG files of the base colour and, when given,
+   * the metallic-roughness (G roughness, B metallic) and emissive maps.
+   */
+  texture?: {
+    uv: Float32Array | number[];
+    baseColor: Uint8Array;
+    metallicRoughness?: Uint8Array;
+    emissive?: Uint8Array;
+  };
 };
 
 /** The kernel's mesh shape, as far as the look service reads it. */
