@@ -322,6 +322,39 @@ export function partialDoc(
   };
 }
 
+/**
+ * The document without its finish statements (a draft build, `finish: "later"`): a statement
+ * that takes a finish takes the finish's input instead, and a partial build naming a finish
+ * names its input.
+ */
+export function withoutFinish(
+  doc: AssetDoc,
+  o: PartialOptions,
+): { doc: AssetDoc; partial: PartialOptions; owed: string[] } {
+  const to = new Map<string, string>();
+  for (const op of doc.ops)
+    if (op.kind === "finish" && op.inputs[0]) {
+      const src = refOwner(op.inputs[0]);
+      to.set(op.id, to.get(src) ?? src);
+    }
+  if (!to.size) return { doc, partial: o, owed: [] };
+  const map = (id: string) => to.get(id) ?? id;
+  const ops = doc.ops
+    .filter((op) => !to.has(op.id))
+    .map((op) => ({
+      ...op,
+      inputs: op.inputs.map((r) => (to.has(r) ? map(r) : r)),
+    }));
+  return {
+    doc: { ...doc, ops },
+    partial: {
+      ...(o.only ? { only: [...new Set(o.only.map(map))] } : {}),
+      ...(o.upto !== undefined ? { upto: map(o.upto) } : {}),
+    },
+    owed: [...to.keys()],
+  };
+}
+
 const isFinish = (op: Operation) => op.kind === "finish";
 const uniqueNames = (v: HardValue | undefined) =>
   v instanceof Part ? [...new Set(v.names())] : [];
@@ -337,6 +370,8 @@ export class HardBuilder {
   private readonly cache = new Map<string, Entry>();
   /** Edges where a part meets the others, by the part's key and its neighbours' keys. */
   private readonly joinedCache = new Map<string, Set<string>>();
+  /** The distance between two parts (metres), by their two keys. */
+  private readonly gapCache = new Map<string, number>();
   private readonly store: BuildStore | null;
   private count = 0;
 
@@ -374,10 +409,16 @@ export class HardBuilder {
 
   async build(
     doc: AssetDoc,
-    o: PartialOptions & { check?: boolean; stopAtFirst?: boolean } = {},
+    o: PartialOptions & {
+      check?: boolean;
+      stopAtFirst?: boolean;
+      /** "later": the finish statements are not run (a draft to look at); the reply says the finish is owed. */
+      finish?: "later" | "now";
+    } = {},
   ): Promise<BuildReport> {
     const check = !!o.check;
-    const part = partialDoc(doc, o);
+    const later = o.finish === "later" ? withoutFinish(doc, o) : null;
+    const part = partialDoc(later?.doc ?? doc, later?.partial ?? o);
     const r = await (check
       ? withChecking(() => this.run(part.doc, true, !!o.stopAtFirst))
       : this.run(part.doc, false, !!o.stopAtFirst));
@@ -385,6 +426,10 @@ export class HardBuilder {
       r.left = part.left;
       r.notes.unshift(part.note);
     }
+    if (later?.owed.length)
+      r.notes.unshift(
+        `finish owed: ${later.owed.map((x) => `"${x}"`).join(", ")} not run (finish: "later"); the model${r.last ? ` "${r.last}"` : ""} is unfinished; build again without finish: "later" to finish it (the parts built now are reused)`,
+      );
     return r;
   }
 
@@ -845,6 +890,7 @@ export class HardBuilder {
       }
       this.cache.clear();
       this.joinedCache.clear();
+      this.gapCache.clear();
     } else this.evict(n);
     if (check) notes.push(CHECK_LIMITS);
     const report: BuildReport = {
@@ -940,7 +986,10 @@ export class HardBuilder {
     }[];
     const reach =
       2 * Math.max(0.0005, ...rules.map((r) => r.chamfer ?? r.fillet ?? 0));
-    const boxes = heads.map((p) => p.measure().bounds);
+    // parts the union welds are welded before their finish, so the finished parts touch
+    const welded = this.weldHeads(u, heads, keys);
+    const wparts = welded.parts;
+    const boxes = wparts.map((p) => p.measure().bounds);
     const overlap = (i: number, j: number) =>
       [0, 1, 2].every(
         (k) =>
@@ -954,20 +1003,17 @@ export class HardBuilder {
     let failed: unknown = null;
     for (let i = 0; i < heads.length; i++) {
       const ref = u.inputs[i]!;
-      const pk = keys.get(refOwner(ref)) ?? "";
-      const near = heads
+      const pk = welded.keys[i]!;
+      const near = wparts
         .map((_, j) => j)
         .filter((j) => j !== i && overlap(i, j));
-      const jkey = hash([
-        pk,
-        near.map((j) => keys.get(refOwner(u.inputs[j]!)) ?? ""),
-      ]);
+      const jkey = hash([pk, near.map((j) => welded.keys[j]!)]);
       let joined = this.joinedCache.get(jkey);
       if (!joined) {
         joined = joinedEdges(
           this.cad,
-          heads[i]!,
-          near.map((j) => heads[j]!),
+          wparts[i]!,
+          near.map((j) => wparts[j]!),
           reach,
         );
         this.joinedCache.set(jkey, joined);
@@ -997,7 +1043,7 @@ export class HardBuilder {
         const t1 = performance.now();
         let p: Part;
         try {
-          p = runFinish(this.cad, f.id, heads[i]!, f.params, {
+          p = runFinish(this.cad, f.id, wparts[i]!, f.params, {
             exclude: joined,
           });
         } catch (err) {
@@ -1076,7 +1122,7 @@ export class HardBuilder {
         const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
         if (ue.value instanceof Part) ue.value.dispose();
         return whole(
-          `the finished parts do not join in one call (${why.slice(0, 200)})`,
+          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^Join of .*? (leaves|made)/, "the join $1").slice(0, 200)}`,
         );
       }
       ue.key = ukey;
@@ -1115,7 +1161,7 @@ export class HardBuilder {
       refusals: ue.refusals,
       notes: [
         ...ue.notes,
-        `"${f.id}" ran on each of the ${heads.length} parts of "${u.id}" before joining them: ${joinedAll} edges where parts meet left as joined (the union merges or buries them); give per_part: false in "${f.id}" to finish the joined part instead`,
+        `"${f.id}" ran on each of the ${heads.length} parts of "${u.id}" before joining them: ${joinedAll} edges where parts meet left as joined (the union merges or buries them)${welded.welds.length ? `; ${welded.welds.length} weld(s) made on the parts before their finish (${welded.welds.slice(0, 3).join("; ")}${welded.welds.length > 3 ? "; ..." : ""})` : ""}; give per_part: false in "${f.id}" to finish the joined part instead`,
       ],
       ms: performance.now() - t,
       used: this.count,
@@ -1123,6 +1169,130 @@ export class HardBuilder {
       ...(ue.finish ? { finish: ue.finish } : {}),
       stored: true,
     };
+  }
+
+  /**
+   * The union's parts as the finished parts must be to join in one call: parts that touch no
+   * other part are welded (the union's `weld`: their flat sides facing a part they nearly touch
+   * extended into it, as the union's chain does) before their finish, so the finished parts
+   * touch. Contacts are measured once per pair of part keys. Returns the parts (welded copies
+   * cached by key), their keys, one line per weld, and the parts still apart (with the gap).
+   */
+  private weldHeads(
+    u: Operation,
+    heads: Part[],
+    keys: Map<string, string>,
+  ): { parts: Part[]; keys: string[]; welds: string[]; apart: string } {
+    const ids = u.inputs.map(refOwner);
+    const ks = ids.map((id) => keys.get(id) ?? "");
+    const weld = Number((u.params as { weld?: unknown }).weld ?? 0) || 0;
+    const parts = [...heads];
+    const pk = [...ks];
+    const boxes = heads.map((p) => p.measure().bounds);
+    const TOUCH = 1e-6;
+    const boxGap = (i: number, j: number) =>
+      Math.max(
+        0,
+        ...[0, 1, 2].map((k) =>
+          Math.max(
+            boxes[i]!.min[k]! - boxes[j]!.max[k]!,
+            boxes[j]!.min[k]! - boxes[i]!.max[k]!,
+          ),
+        ),
+      );
+    const gap = (i: number, j: number, upTo: number): number => {
+      const bg = boxGap(i, j);
+      if (bg > upTo) return bg;
+      const key =
+        ks[i] && ks[j]
+          ? ks[i]! < ks[j]!
+            ? `${ks[i]}|${ks[j]}`
+            : `${ks[j]}|${ks[i]}`
+          : "";
+      let d = key ? this.gapCache.get(key) : undefined;
+      if (d === undefined) {
+        const sc = this.cad.scope();
+        try {
+          d = sc.run(() => this.cad.distance(heads[i]!.shape, heads[j]!.shape));
+        } finally {
+          sc.free();
+        }
+        if (key) this.gapCache.set(key, d);
+      }
+      return d;
+    };
+    const up = ids.map((_, i) => i);
+    const find = (i: number): number =>
+      up[i] === i ? i : (up[i] = find(up[i]!));
+    const join = (i: number, j: number) => {
+      up[find(i)] = find(j);
+    };
+    for (let i = 0; i < ids.length; i++)
+      for (let j = i + 1; j < ids.length; j++)
+        if (find(i) !== find(j) && gap(i, j, TOUCH) <= TOUCH) join(i, j);
+    const welds: string[] = [];
+    // each part apart from the first part's group: welded into a part of that group it nearly
+    // touches (within the weld), then counted in the group
+    let progress = weld > 0;
+    while (progress) {
+      progress = false;
+      for (let i = 0; i < ids.length; i++) {
+        if (find(i) === find(0)) continue;
+        for (let j = 0; j < ids.length; j++) {
+          if (find(j) !== find(0)) continue;
+          const d = gap(i, j, weld);
+          if (d > weld) continue;
+          const wkey = hash([BUILD_STORE_VERSION, "weld", ks[i], ks[j], weld]);
+          let e = this.cache.get(wkey);
+          if (!e || !(e.value instanceof Part)) {
+            const c = heads[i]!.copy();
+            let r: { face: string; into: string; gap: number; by: number }[] =
+              [];
+            try {
+              r = c.weldInto(heads[j]!, weld, weld, `${u.id}_${ids[i]}`);
+            } catch {
+              r = [];
+            }
+            if (!r.length) {
+              c.dispose();
+              continue;
+            }
+            e = {
+              key: wkey,
+              value: c,
+              hasValue: true,
+              pass: false,
+              names: [],
+              partNames: [],
+              lines: r.map(
+                (x) =>
+                  `"${ids[i]}" extended ${fmtMm(x.by)} into "${ids[j]}" (gap ${fmtMm(Math.max(0, x.gap))}, face ${x.face})`,
+              ),
+              owned: true,
+              refusals: [],
+              notes: [],
+              ms: 0,
+              used: this.count,
+              kind: "weld",
+            };
+          }
+          e.used = this.count;
+          this.cache.set(wkey, e);
+          parts[i] = e.value as Part;
+          pk[i] = wkey;
+          welds.push(...e.lines);
+          // its group comes along: the parts touching it touch the welded part
+          join(i, j);
+          progress = true;
+          break;
+        }
+      }
+    }
+    const rest = ids.filter((_, i) => find(i) !== find(0));
+    const apart = rest.length
+      ? `${rest.map((x) => `"${x}"`).join(", ")} ${rest.length === 1 ? "touches" : "touch"} no part of "${ids[0]}"'s group${weld > 0 ? ` within the weld (${fmtMm(weld)})` : " (no weld given)"}`
+      : "";
+    return { parts, keys: pk, welds, apart };
   }
 
   /** A disk record as an entry (no part loaded yet), or undefined. */
@@ -1449,6 +1619,8 @@ export class HardBuilder {
     }
     for (const [k] of this.joinedCache)
       if (this.joinedCache.size > 4 * max) this.joinedCache.delete(k);
+    for (const [k] of this.gapCache)
+      if (this.gapCache.size > 16 * max) this.gapCache.delete(k);
   }
 
   /** Frees every cached result. */
@@ -1465,6 +1637,7 @@ export class HardBuilder {
       }
     this.cache.clear();
     this.joinedCache.clear();
+    this.gapCache.clear();
   }
 }
 

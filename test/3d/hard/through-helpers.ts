@@ -26,13 +26,11 @@ export function docOf(steps: S[]) {
       id: s.id,
       kind: s.kind,
       solid: "w",
-      stage: (i === 0
+      stage: (i === 0 || s.inputs?.length === 0
         ? "form"
-        : s.kind === "union"
-          ? "combine"
-          : s.kind === "finish"
-            ? "finish"
-            : "features") as never,
+        : s.kind === "finish"
+          ? "finish"
+          : "features") as never,
       params: s.params as JsonObject,
       inputs: s.inputs ?? (i === 0 ? [] : [all[i - 1]!.id]),
       names: [],

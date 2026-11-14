@@ -129,6 +129,8 @@ export interface RebuildHardOptions extends PartialOptions {
   check?: boolean;
   /** The builder to reuse (its cache): one per document and library instance. */
   builder?: HardBuilder;
+  /** "later": a draft without the finish statements; the reply says the finish is owed. */
+  finish?: "later" | "now";
 }
 
 /** A builder's report in the shape of the document's rebuild report (the first refusal is its error). */
@@ -178,6 +180,7 @@ export async function rebuildHard(
     stopAtFirst: o.stopAtFirst,
     ...(o.only ? { only: o.only } : {}),
     ...(o.upto !== undefined ? { upto: o.upto } : {}),
+    ...(o.finish ? { finish: o.finish } : {}),
   };
   let builder = o.builder ?? new HardBuilder(cad, opts);
   let build = await builder.build(doc, how);
