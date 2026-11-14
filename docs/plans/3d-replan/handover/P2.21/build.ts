@@ -1,7 +1,8 @@
 // P2.21: the compact weapon's build (the P2.14 statements with the P2.21 repairs) through the
 // HardBuilder: ONLY=a,b / UPTO=id partial builds, DISK=<dir> disk cache, MODE=check|both, FACES=ids.
-// The tracing state is private: its path is the first argument. OLD_PAD, OLD_FG_HOLE, OLD_FG_PLATE,
-// OLD_FG_BAND bring back the statements as they were before this package.
+// The tracing state is private: its path is the first argument. The widths and sections the run
+// used are in run.env (source it first). OLD_PAD, OLD_FG_HOLE, OLD_FG_PLATE, OLD_FG_BAND bring back
+// the statements as they were before this package.
 // Run: node docs/plans/3d-replan/handover/P2.21/build.ts <tracing doc> <out> 5
 // Phase 2 gate, third run (P2.7c): the compact weapon, region by region. Based on the P2.12
 // private proof script. The tracing state is private and stays outside the repository: its
