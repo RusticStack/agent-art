@@ -205,8 +205,12 @@ type Pic = {
 function readPic(p: LookPicture): Pic {
   const img =
     typeof p === "string" ? readImage(new Uint8Array(readFileSync(p))) : p;
-  const W = img.width;
-  const H = img.height;
+  const W = img?.width;
+  const H = img?.height;
+  if (!(W > 0 && H > 0 && img.data && img.data.length % (W * H) === 0))
+    throw new Error(
+      "cameraFromLook: the picture is a file path or { width, height, data } (data has 1 to 4 bytes per pixel)",
+    );
   const ch = img.data.length / (W * H);
   const rgb = new Float32Array(W * H * 3);
   const lum = new Float32Array(W * H);
@@ -1738,16 +1742,35 @@ export function cameraFromLook(
     lines.push(
       `NOT settled: the outline median gap is ${r1(E.medianPx)} px (over 4). Check the mask (pass "mask" or a "box"), add pairs, or the model differs from the picture over much of its outline.${shape.length ? ` Largest gaps (camera or shape): ${shape.map((g) => `${g.body} at (${g.at[0]}, ${g.at[1]}): ${g.kind} by ${g.px} px (${g.mm} mm)`).join("; ")}` : ""}`,
     );
-  else if (shape.length)
+  else if (shape.length) {
+    // a body with gaps on both sides reads as an offset (camera or placement), not a form; weak
+    // inner edges mean the camera itself is not proven
+    const kinds = new Map<string, Set<string>>();
+    for (const s of shape) {
+      if (!kinds.has(s.body)) kinds.set(s.body, new Set());
+      kinds.get(s.body)!.add(s.kind[0]);
+    }
+    const shifted = [...kinds.entries()]
+      .filter(([, k]) => k.size > 1)
+      .map(([b]) => b);
+    const doubt: string[] = [];
+    if (shifted.length)
+      doubt.push(
+        `${shifted.join(", ")} ${shifted.length > 1 ? "have" : "has"} gaps on both sides, which reads as an offset (camera or placement), not a form`,
+      );
+    if (E.edgeAgree < 0.5)
+      doubt.push(
+        `inner edges agree only ${Math.round(E.edgeAgree * 100)} %, so the camera may still be off there`,
+      );
     lines.push(
-      `the model's shape differs from the picture (the camera fits the rest; fix the model, not the camera): ${shape
+      `${doubt.length ? `outline gaps that stay (shape, or camera: ${doubt.join("; ")}). Compare the over tile before changing the model` : "the model's shape differs from the picture (the camera fits the rest; fix the model, not the camera)"}: ${shape
         .map(
           (s) =>
             `${s.body} at (${s.at[0]}, ${s.at[1]}): ${s.kind} by ${s.px} px (${s.mm} mm)`,
         )
         .join("; ")}`,
     );
-  else
+  } else
     lines.push(
       `shape: no place where the outline stays over ${r1(bigGap)} px apart`,
     );
