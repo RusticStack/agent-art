@@ -221,3 +221,32 @@ test("rails from views: x from a top polyline, height from a side polyline or a 
     /rail edge: \d+ points read from the views \(x: a polyline of 4 points, outermost; height: stated 0\)/,
   );
 });
+
+test("a ring whose strip is one plane over several stations is valid (no false crossing)", () => {
+  // a box ring whose belly ramps over three stations: its chamfer strip is one plane there
+  const zs = [-2.8, -2.2, -1.5, -0.6, 0.3, 1.2];
+  const xin = (z: number) =>
+    2.5 + 0.1 * Math.min(1, Math.max(0, (-0.6 - z) / 1.6));
+  const bot = (z: number) => -0.65 + 0.1 * Math.max(0, (-1.5 - z) / 1.3);
+  const rail = (name: string, f: (z: number) => [number, number]) => ({
+    name,
+    points: zs.map((z) => [...f(z), z] as Vec3),
+  });
+  const b = buildRails("pod", {
+    mirror: false,
+    rails: [
+      rail("inner", (z) => [xin(z), -0.12]),
+      rail("in_top", (z) => [xin(z), 0.13]),
+      rail("top_in", (z) => [xin(z) + 0.07, 0.2]),
+      rail("top_out", () => [3.43, 0.2]),
+      rail("out_top", () => [3.5, 0.13]),
+      rail("out_bot", (z) => [3.5, bot(z) + 0.1]),
+      rail("bot_out", (z) => [3.4, bot(z)]),
+      rail("bot_in", (z) => [xin(z) + 0.1, bot(z)]),
+      rail("in_bot", (z) => [xin(z), bot(z) + 0.1]),
+      rail("inner_low", (z) => [xin(z) - 0.04, -0.22]),
+    ],
+    stations: zs,
+  });
+  assert.ok(b.mesh.check?.ok, b.mesh.check?.message ?? "");
+});

@@ -34,10 +34,12 @@ import { measureRails, type RailsMeasure } from "./rails-reply.ts";
 
 type V2 = [number, number];
 
-/** A rail's point taken from another rail at a z. */
+/** A rail's point taken from another rail at a z, moved by `dx`, `dy` (metres, default 0). */
 export interface RailPointOn {
   on: string;
   z: number;
+  dx?: number;
+  dy?: number;
 }
 
 /**
@@ -280,7 +282,8 @@ function railFromViews(
         : (Math.max(...c) + Math.min(...c)) / 2;
   };
   // where to read it: stated, else the outlines' corners simplified (x and y each)
-  const eps = (hi - lo) * 1e-4;
+  // (a closed outline's end is often an upright line: read 2 cm inside it, at most 1 % of it)
+  const eps = Math.min(0.02, (hi - lo) * 0.01);
   let zs: number[];
   if (v.at?.length) zs = v.at.filter((z) => z >= lo - 1e-9 && z <= hi + 1e-9);
   else {
@@ -403,7 +406,8 @@ function resolveRails(
               `rail ${rails[i].name}`,
               "name another rail in { on, z }",
             );
-          own.push(evalRail(rails, j, p.z));
+          const q = evalRail(rails, j, p.z);
+          own.push([q[0] + (p.dx ?? 0), q[1] + (p.dy ?? 0), q[2]]);
         }
       }
       own.sort((a, b) => a[2] - b[2]);
@@ -466,8 +470,12 @@ function evalRail(rails: Rail[], i: number, z: number, depth = 0): Vec3 {
       depth + 1,
     );
   }
-  if (z <= p[0][2]) return [...p[0]] as Vec3;
-  if (z >= p[p.length - 1][2]) return [...p[p.length - 1]] as Vec3;
+  // past its ends: its end point carried to that z
+  if (z <= p[0][2]) return [p[0][0], p[0][1], z];
+  if (z >= p[p.length - 1][2]) {
+    const e = p[p.length - 1];
+    return [e[0], e[1], z];
+  }
   let k = 0;
   while (k + 1 < p.length && p[k + 1][2] < z) k++;
   const a = p[k];
