@@ -135,13 +135,40 @@ const r5 = (v: number) => Number(v.toFixed(5));
 const fmtSmall = (v: number): string =>
   v >= 0.001 ? fmtM(v) : String(Number(v.toPrecision(2)));
 
+/** A small length in millimetres with two significant digits at least ("0.64 mm"). */
+export const fmtMm = (v: number): string => {
+  const mm = Math.abs(v) * 1000;
+  return `${mm >= 10 ? mm.toFixed(1) : mm >= 1 ? mm.toFixed(2) : String(Number(mm.toPrecision(2)))} mm`;
+};
+/** A point in metres with enough digits (3 to 6) that it prints apart from `other`. */
+export function fmtPApart(p: Vec3, other: Vec3): string {
+  for (let d = 3; d <= 6; d++) {
+    const f = (q: Vec3) =>
+      q
+        .map((x) => (Math.abs(x) < 0.5 * 10 ** -d ? 0 : x).toFixed(d))
+        .join(", ");
+    if (f(p) !== f(other) || d === 6) return `(${f(p)})`;
+  }
+  return fmtP(p);
+}
+
+/** Points a refusal names (body coordinates): a traced ref turns them into picture pixels. */
+export interface RefusalPoint {
+  label: string;
+  at: Vec3;
+}
+
 function fail(
   code: KernelError["code"],
   cause: string,
   where: string,
   retry: string,
+  points: RefusalPoint[] = [],
 ): never {
-  throw new FeatureError(code, cause, where, retry);
+  const e = new FeatureError(code, cause, where, retry);
+  if (points.length)
+    (e as FeatureError & { points?: RefusalPoint[] }).points = points;
+  throw e;
 }
 
 // ---------- the mesh the checks read ----------
@@ -817,7 +844,8 @@ export function applyFeature(
             "boolean.pieces",
             `${label} overlaps feature "${who.split(":")[0]}": its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
             `at ${fmtP(where)} m`,
-            `move it at least ${fmtSmall(worst + 1e-5)} m away, make it ${fmtSmall(2 * (worst + 1e-5))} m smaller, or say allow_overlap: true`,
+            `move it at least ${fmtMm(worst + 1e-5)} away, make it ${fmtMm(2 * (worst + 1e-5))} smaller, or say allow_overlap: true`,
+            [{ label: `the face ${who} inside the outline`, at: where }],
           );
       }
     }
@@ -826,6 +854,7 @@ export function applyFeature(
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
   const offNotes: string[] = [];
+  const refusalPoints: RefusalPoint[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
       grow
@@ -907,9 +936,15 @@ export function applyFeature(
             Math.cos((a * Math.PI) / 8),
             Math.sin((a * Math.PI) / 8),
           ];
-          if (!fitsAt(d, maxLen)) continue;
-          let lo2 = 0;
-          let hi2 = maxLen;
+          // the first of 40 steps along d that fits (a far move may miss the face again)
+          let hi2 = -1;
+          for (let k = 1; k <= 40; k++)
+            if (fitsAt(d, (maxLen * k) / 40)) {
+              hi2 = (maxLen * k) / 40;
+              break;
+            }
+          if (hi2 < 0) continue;
+          let lo2 = hi2 - maxLen / 40;
           for (let i = 0; i < 16; i++) {
             const m = (lo2 + hi2) / 2;
             if (fitsAt(d, m)) hi2 = m;
@@ -923,9 +958,36 @@ export function applyFeature(
         cw > 0 && ch > 0 && (cw < g[0] || ch < g[1])
           ? `make the outline at most ${fits} m (${Math.round(k * 100)}% of it fits)`
           : "";
+      // the move as a difference with its direction, and the new centre printed with enough
+      // digits to differ from the present one
       const moveText = move
-        ? `move its centre ${fmtSmall(Math.round(move.len * 1e5) / 1e5)} m, to ${fmtP(world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m`
+        ? `move its centre ${fmtMm(move.len)} toward ${describeDirection(add(scale(s.x, move.d[0]), scale(s.y, move.d[1])))}, to ${fmtPApart(world(s, [move.d[0] * move.len, move.d[1] * move.len]), s.o)} m (now ${fmtPApart(s.o, world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m)`
         : "";
+      // where the face ends under the miss: from the miss toward the centre to the first
+      // point on the face (the edge the outline crosses), in the body's coordinates
+      let border: Vec3 | null = null;
+      {
+        // along the advised move when there is one (the way the outline must go), else
+        // toward the centre
+        const L0 = Math.hypot(miss[0], miss[1]) || 1;
+        const L = move ? Math.max(move.len * 2, 1e-4) : L0;
+        const u: V2 = move ? move.d : [-miss[0] / L0, -miss[1] / L0];
+        for (let d = 0; d <= L; d += Math.max(2e-5, L / 400)) {
+          const w = world(s, [miss[0] + u[0] * d, miss[1] + u[1] * d]);
+          if (hitAt(w, s.n, only)) {
+            border = w;
+            break;
+          }
+        }
+      }
+      const borderText = border
+        ? `; the face ends at ${fmtPApart(border, mw)} m there, ${fmtMm(Math.hypot(...sub(mw, border)))} inside the outline`
+        : "";
+      if (border)
+        refusalPoints.push(
+          { label: "the face's border under the miss", at: border },
+          { label: "the outline's point past it", at: mw },
+        );
       // whichever changes the outline less: the move's length against the size lost
       const lost = Math.max(g[0] - cw, g[1] - ch);
       // a band round an opening: scaling about its centre (in the opening) means nothing; how
@@ -974,9 +1036,10 @@ export function applyFeature(
               : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`);
       fail(
         "section.zero",
-        `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtSmall(Math.round(over * 1e5) / 1e5)} m past the face` : "past the face"}.`,
+        `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtMm(over)} past the face` : "past the face"}${borderText}.`,
         `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
         advice,
+        refusalPoints,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
@@ -1365,8 +1428,8 @@ export function applyFeature(
   const how = cuts
     ? through
       ? "through"
-      : `${fmtM(depth)} m deep`
-    : `${fmtM(spec.height!)} m high`;
+      : `${r5(depth)} m deep`
+    : `${r5(spec.height!)} m high`;
   const extra = [
     slope ? `walls ${slope} deg` : "",
     kind === "plate"

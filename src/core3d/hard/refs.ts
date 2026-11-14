@@ -411,6 +411,7 @@ function featureParams(
   body: Part | undefined,
   notes: string[],
   kind = "",
+  seen: PlacedOutline[] = [],
 ): Params {
   const out: Params = { ...p };
   const where = `feature "${id}"`;
@@ -448,6 +449,7 @@ function featureParams(
   const outline = (p.outline as Record<string, unknown> | undefined) ?? null;
   if (outline && isRef(outline)) {
     const { loop, plane, po } = ctx.loop(outline, where, notes);
+    seen.push(po);
     // points 1, 3 and 6 mm outside the outline's corners, for an opening over a hole
     const outside = (q: V2, by: number): V2 => {
       const d = Math.hypot(q[0] - po.centre[0], q[1] - po.centre[1]) || 1;
@@ -509,6 +511,7 @@ function featureParams(
   if (isRef(p.at)) {
     const r = p.at;
     const po = ctx.lookup(r, where);
+    seen.push(po);
     const plane = po.plane as PlaneName;
     const h = host(plane, po.centre);
     const q = ontoFace(plane, h.f, po.centre);
@@ -708,8 +711,9 @@ export function withRefs<K extends Record<string, AnyKind>>(
       const notes: string[] = [];
       const body = a.inputs[0]?.value as Part | undefined;
       let q = p;
+      const seen: PlacedOutline[] = [];
       if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p, body, notes, name);
+        q = featureParams(ctx, cad, a.op.id, p, body, notes, name, seen);
       else if (name === "pattern")
         q = patternParams(ctx, cad, a.op.id, p, body, notes);
       else if (name === "stack" || name === "profile")
@@ -717,7 +721,12 @@ export function withRefs<K extends Record<string, AnyKind>>(
       else if (name === "union" && ctx.active && p.weld === undefined)
         q = { ...p, weld: opts.weld ?? 0.0005 };
       if (q === p) return fn(a);
-      const res = fn({ ...a, params: q as typeof a.params });
+      let res: ReturnType<typeof fn>;
+      try {
+        res = fn({ ...a, params: q as typeof a.params });
+      } catch (e) {
+        throw withPixels(e, seen);
+      }
       const tag = (r: EvalOutput<unknown>) => {
         if (r.value instanceof Part && notes.length)
           lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
@@ -727,4 +736,36 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/** A world point in a placed outline's picture: pixels (the inverse of the outline's placing). */
+export function pictureOf(po: PlacedOutline, p: Vec3): V2 {
+  const ax = planeAxes(po.plane as PlaneName);
+  const u = dot(p, ax.u);
+  const v = dot(p, ax.v);
+  const m = po.metres_per_px;
+  // (a picture stored mirrored would run u the other way; placed outlines do not carry that flag)
+  return [po.origin_px[0] + u / m, po.origin_px[1] - v / m];
+}
+
+/**
+ * A feature refusal that names points (the face's border, the outline's point past it), on a
+ * step whose outline came from a traced ref: the same points in that picture's pixels, so the
+ * agent can find the edge on the picture it traced.
+ */
+function withPixels(e: unknown, seen: PlacedOutline[]): unknown {
+  const pts = (e as { points?: { label: string; at: Vec3 }[] }).points;
+  if (!(e instanceof Error) || !pts?.length || !seen.length) return e;
+  const po = seen[0]!;
+  const text = pts
+    .map((p) => {
+      const q = pictureOf(po, p.at);
+      return `${p.label} at px (${q[0].toFixed(1)}, ${q[1].toFixed(1)})`;
+    })
+    .join(", ");
+  const line = ` In picture "${po.picture}" (${po.view} view): ${text}.`;
+  e.message = e.message.includes(" Fix: ")
+    ? e.message.replace(" Fix: ", `${line} Fix: `)
+    : e.message + line;
+  return e;
 }
