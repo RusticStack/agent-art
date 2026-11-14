@@ -212,6 +212,8 @@ export interface EdgeOutcome {
   at: Vec3;
   /** Clamped after the library refused the size asked (not by its faces' room). */
   smaller?: boolean;
+  /** Gone under the finish of its neighbours (their corner patch covers it). */
+  covered?: boolean;
 }
 
 export interface FinishReport {
@@ -259,7 +261,14 @@ export function finishDetails(
   max = 8,
   detail = r.detail ?? false,
 ): string[] {
-  if (!detail && r.refused.length > max) return groupedDetails(r, max);
+  const cov = r.done.filter((c) => c.covered).length;
+  const covLine = cov
+    ? [
+        `covered (${cov}): gone under the corner patches of their neighbours' finish; counted done`,
+      ]
+    : [];
+  if (!detail && r.refused.length > max)
+    return [...groupedDetails(r, max), ...covLine];
   if (detail) max = Infinity;
   const out: string[] = [];
   const list = <T>(xs: T[], f: (x: T) => string, head: string) => {
@@ -285,7 +294,7 @@ export function finishDetails(
       `"${c.edge}" (${c.kind} ${fmt(c.asked)} m) at ${fmtP(c.at)} m: ${c.why}`,
     "refused",
   );
-  return out;
+  return [...out, ...covLine];
 }
 
 function groupedDetails(r: FinishReport, max: number): string[] {
@@ -334,9 +343,13 @@ function groupedDetails(r: FinishReport, max: number): string[] {
 }
 
 /** Where a point lies on the part, in frame words (left +X, up +Y, front +Z). */
-export function placeWords(p: Part, at: Vec3): string {
+export function placeWords(
+  p: Part,
+  at: Vec3,
+  box?: { min: Vec3; max: Vec3 },
+): string {
   // the box only (a whole measure checks validity and volume: seconds on a large part)
-  const b = p.bounds();
+  const b = box ?? p.bounds();
   const words: string[] = [];
   const axes: [number, string, string][] = [
     [1, "top", "bottom"],
@@ -422,12 +435,14 @@ function applySet(
     kind,
     step,
     wants.map((w) => ({ edge: w.edge, size: w.size })),
-    { cad },
+    { cad, check: CHECK },
   );
 }
+/** How a finish step checks each library result: the changed faces, then the whole part once. */
+let CHECK: "whole" | "local" = "local";
 /** Can this edge alone take this size on the part as it is now (tried on a copy)? */
 function worksAlone(cad: Cad, p: Part, w: Want, size: number): boolean {
-  const c = p.copy();
+  const c = p.copy({ measures: true });
   try {
     return applySet(cad, c, "probe", w.kind, [{ ...w, size }]);
   } finally {
@@ -457,9 +472,31 @@ export function runFinish(
   input: Part,
   specIn: unknown,
 ): Part {
+  CHECK = "local";
+  const p = finishOnce(cad, step, input, specIn);
+  if (finishReport(p)!.closed) return p;
+  // a result whose changed faces passed but the whole part fails: the step again, each
+  // library result checked whole
+  p.dispose();
+  CHECK = "whole";
+  try {
+    return finishOnce(cad, step, input, specIn);
+  } finally {
+    CHECK = "local";
+  }
+}
+
+function finishOnce(
+  cad: Cad,
+  step: string,
+  input: Part,
+  specIn: unknown,
+): Part {
   const spec = check(specIn);
   const rules = spec.rules!;
   const p = input.copy();
+  let box: { min: Vec3; max: Vec3 } | undefined;
+  const words = (at: Vec3) => placeWords(p, at, (box ??= p.bounds()));
   try {
     // 1. resolve every rule on the part before the step; an edge two rules pick takes the later
     const res = new Resolver(p);
@@ -533,7 +570,7 @@ export function runFinish(
           w,
           Math.min(w.asked, allows * MARGIN),
         );
-        return `"${w.edge}" (${placeWords(p, e.mid)}, ${fmt(e.length)} m long): asked ${fmt(w.asked)} m, ${best !== null ? `largest that works ${fmt(best)} m` : "no size down to 0.00001 m works"}`;
+        return `"${w.edge}" (${words(e.mid)}, ${fmt(e.length)} m long): asked ${fmt(w.asked)} m, ${best !== null ? `largest that works ${fmt(best)} m` : "no size down to 0.00001 m works"}`;
       });
       const more =
         tooLarge.length > 8 ? `; and ${tooLarge.length - 8} more` : "";
@@ -597,7 +634,7 @@ export function runFinish(
       failed.set(s, { edge: w.edge, best });
       report.refused.push({
         ...outcome(w),
-        why: `the library refused it at the ${placeWords(p, e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : probe ? "" : " (not probed for a smaller size)"}`,
+        why: `the library refused it at the ${words(e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : probe ? "" : " (not probed for a smaller size)"}`,
       });
     };
     // an edge an earlier set in this step renamed (its faces were split): the edge between
@@ -621,11 +658,31 @@ export function runFinish(
       }
       return best ? { ...w, edge: best.name, orig: w.orig ?? w.edge } : null;
     };
+    // an edge that is gone because the finish of its neighbours covers it (their corner patch
+    // or chamfer meets both of its faces where it was): finished, not refused
+    const covered = (w: Want): boolean => {
+      const was = byName.get(w.orig ?? w.edge)!;
+      const own = new Set(was.faces.map((f) => f.replace(/#\d+$/, "")));
+      const reach = 1.25 * w.size + 1e-5;
+      return p
+        .edges({})
+        .items.some(
+          (e) =>
+            e.faces.some((f) => f.startsWith(`${step}:`)) &&
+            e.faces.some((f) => own.has(f.replace(/#\d+$/, ""))) &&
+            Math.hypot(
+              e.mid[0] - was.mid[0],
+              e.mid[1] - was.mid[1],
+              e.mid[2] - was.mid[2],
+            ) <= reach,
+        );
+    };
     const apply = (set: Want[]): void => {
       const live: Want[] = [];
       for (const w of set) {
         const at = present(w) ? w : relocate(w);
         if (at) live.push(at);
+        else if (covered(w)) report.done.push({ ...outcome(w), covered: true });
         else
           report.refused.push({
             ...outcome(w),
@@ -678,6 +735,10 @@ export function runFinish(
       const w = present(w0) ? w0 : relocate(w0);
       if (w && applySet(cad, p, step, w.kind, [w])) {
         report.done.push(outcome(w));
+        continue;
+      }
+      if (!w && covered(w0)) {
+        report.done.push({ ...outcome(w0), covered: true });
         continue;
       }
       report.refused.push({

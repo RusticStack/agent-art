@@ -987,9 +987,9 @@ export class Part {
   }
 
   /** An independent part on the same shape and names: changing or disposing one leaves the other. */
-  copy(): Part {
+  copy(opts: { measures?: boolean } = {}): Part {
     const scope = this.cad.scope();
-    return scope.run(() => {
+    const c = scope.run(() => {
       const shape = this.cad.handle(this.shape);
       const recs = this.recs.map((r) => ({
         ...r,
@@ -997,6 +997,16 @@ export class Part {
       }));
       return new Part(this.cad, this.id, scope, shape, recs);
     });
+    // `measures`: a short-lived copy (a trial) starts from this part's face and edge measures
+    // instead of measuring every face again; it must be disposed before this part
+    if (opts.measures) {
+      const clone = <V>(m: Map<number, V[]>) =>
+        new Map([...m].map(([k, v]) => [k, [...v]] as [number, V[]]));
+      c.faceInfos = clone(this.faceInfos);
+      c.edgeInfos = clone(this.edgeInfos);
+      c.faceEdges = clone(this.faceEdges);
+    }
+    return c;
   }
 
   /** Frees every library object this part made. The part cannot be used afterwards. */
@@ -1284,7 +1294,7 @@ export class Part {
     kind: "chamfer" | "fillet",
     id: string,
     set: FinishEdge[],
-    opts: { corner?: boolean; cad?: Cad } = {},
+    opts: { corner?: boolean; cad?: Cad; check?: "whole" | "local" } = {},
   ): boolean {
     const t = performance.now();
     if (!set.length || set.some((s) => !(s.size > 0)))
@@ -1310,8 +1320,25 @@ export class Part {
           kind === "chamfer"
             ? lib.chamfer(this.shape, edges, sizes)
             : lib.fillet(this.shape, edges, sizes);
-        if (!validOf(this.cad, r.shape) || this.cad.solidCount(r.shape) !== 1)
-          return;
+        if (this.cad.solidCount(r.shape) !== 1) return;
+        if (opts.check === "local") {
+          // only the faces the finish made or changed (a whole check costs about 0.1 s on a
+          // part of 2000 faces); the caller checks the whole part once at the end
+          const old = new Map<number, ShapeRef[]>();
+          for (const rec of this.recs) {
+            const h = this.cad.hash(rec.face);
+            old.set(h, [...(old.get(h) ?? []), rec.face]);
+          }
+          const changed = this.cad
+            .faces(r.shape)
+            .filter(
+              (f) =>
+                !(old.get(this.cad.hash(f)) ?? []).some((g) =>
+                  this.cad.equal(g, f),
+                ),
+            );
+          if (!changed.every((f) => validOf(this.cad, f))) return;
+        } else if (!validOf(this.cad, r.shape)) return;
         const generated = set.map((s, k) => ({
           edge: edges[k],
           name: { op: id, role: prefix + s.edge, via: "history" as const },
