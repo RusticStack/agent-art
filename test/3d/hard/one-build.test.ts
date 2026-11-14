@@ -148,6 +148,12 @@ test("one build names every fault and still yields a valid model", async () => {
   );
   assert.deepEqual(cls("inner"), ["buried"], lines.join("\n"));
   assert.deepEqual(cls("p_small"), ["unseen"]);
+  // where it stood and the statement that took it away (not the chain's previous statement)
+  assert.equal(
+    of("p_small")[0]!.place,
+    '"p_small" on face "a:side_left", gone at "p_big"',
+  );
+  assert.match(of("p_small")[0]!.cause, /"p_big" \(pocket\) cut it away/);
   // the model: the slab with the large pocket, one closed solid; the far block left out
   const m = r.results.get(r.last!) as Part;
   assert.equal(r.last, "all");

@@ -1390,13 +1390,31 @@ export class HardBuilder {
         if (!made) continue;
         const kept = [...have].some((o) => o === id || o.startsWith(`${id}.`));
         if (kept) continue;
+        // the statement that took its faces away: one whose inputs still had them and it has not
+        const ownsFace = (sid: string) =>
+          (meta.get(sid)?.partNames ?? []).some(
+            (x) => x.startsWith(`${id}:`) || x.startsWith(`${id}.`),
+          );
+        const taker = doc.ops.find(
+          (o) =>
+            seen.has(o.id) &&
+            o.id !== id &&
+            !ownsFace(o.id) &&
+            meta.has(o.id) &&
+            o.inputs.some((r) => ownsFace(refOwner(r))),
+        );
+        const host = (op.params as { face?: unknown }).face;
+        const onWhat =
+          typeof host === "string"
+            ? `face "${host}"`
+            : `"${refOwner(op.inputs[0]!)}"`;
         refusals.push({
           id,
           kind: op.kind,
           class: "unseen",
           code: "feature.unseen",
-          cause: `none of "${id}"'s faces is left on "${sink.id}": a later statement cut it away or covered it`,
-          place: `"${id}" on "${refOwner(op.inputs[0]!)}"`,
+          cause: `none of "${id}"'s faces is left on "${sink.id}": ${taker ? `"${taker.id}" (${taker.kind}) ${COMBINE.has(taker.kind) ? "covered it with another part" : "cut it away or covered it"}` : "a later statement cut it away or covered it"}`,
+          place: `"${id}" on ${onWhat}${taker ? `, gone at "${taker.id}"` : ""}`,
           fix: `move it where it stays seen, or leave it out`,
         });
       }
