@@ -110,6 +110,8 @@ export interface LayoutFace {
   centre: V2;
   /** Face extent in u and v from the face centre. */
   extent: { u: [number, number]; v: [number, number] };
+  /** Lines for the reply, when the layout changed what was asked (filled by the layout). */
+  notes?: string[];
 }
 
 /** The copy's own size along its u (along the row) and v (across it), after its turn. */
@@ -288,11 +290,51 @@ export function layoutCopies(
         }
         return lo;
       };
-      if (!face.on(c))
-        throw new LayoutError(
-          "across: the pattern centre is not on the face.",
-          "centre the pattern on the face",
+      let c: V2 = face.centre;
+      if (!face.on(c)) {
+        // the centre lies in a cut-out: the row goes on the longest free run along d
+        const n: V2 = [-d[1], d[0]];
+        const eu = face.extent.u;
+        const ev = face.extent.v;
+        const span = Math.hypot(eu[1] - eu[0], ev[1] - ev[0]);
+        let best: { c: V2; len: number } | null = null;
+        for (let i = -40; i <= 40; i++) {
+          const off = (span / 2) * (i / 40);
+          let run: number[] = [];
+          for (let k = -200; k <= 200; k++) {
+            const t = (span / 2) * (k / 200);
+            const q: V2 = [
+              c[0] + n[0] * off + d[0] * t,
+              c[1] + n[1] * off + d[1] * t,
+            ];
+            if (face.on(q)) run.push(t);
+            if (!face.on(q) || k === 200) {
+              if (run.length > 1) {
+                const len = run[run.length - 1]! - run[0]!;
+                const mid = (run[0]! + run[run.length - 1]!) / 2;
+                if (!best || len > best.len + 1e-9)
+                  best = {
+                    len,
+                    c: [
+                      c[0] + n[0] * off + d[0] * mid,
+                      c[1] + n[1] * off + d[1] * mid,
+                    ],
+                  };
+              }
+              run = [];
+            }
+          }
+        }
+        if (!best)
+          throw new LayoutError(
+            "across: the pattern centre is not on the face, and no free run was found on it.",
+            "give at: a point on the face (offset_from), or another face",
+          );
+        face.notes?.push(
+          `across: the centre (${r3(c[0])}, ${r3(c[1])}) m lies off the face (in a cut-out); the row is on the largest free run, centred at (${r3(best.c[0])}, ${r3(best.c[1])}) m, ${r3(best.len)} m long. Give at to place it elsewhere.`,
         );
+        c = best.c;
+      }
       const back = reach(c, [-d[0], -d[1]]);
       const fwd = reach(c, d);
       const m = lay.margin ?? 0;

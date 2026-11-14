@@ -47,6 +47,9 @@ function lineLoop(pts: V2[], corner: number): LoopSpec {
 
 /** The outline as primitives in the feature plane, before turn and mirror. */
 export function outlinePrims(spec: OutlineSpec, corner = 0): Prim[] {
+  // a body's outline form (a loop { start, segments } itself) is taken as { loop }
+  if (spec && typeof spec === "object" && "start" in spec && "segments" in spec)
+    spec = { loop: spec as unknown as LoopSpec };
   if (!spec || typeof spec !== "object")
     throw bad(
       "no outline given",

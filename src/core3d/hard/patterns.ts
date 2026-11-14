@@ -875,7 +875,9 @@ export function applyPattern(
     const d = sub(p.centre, h.info.frame.origin);
     return [dot(d, h.info.frame.across), dot(d, h.info.frame.up)];
   };
+  const layoutNotes: string[] = [];
   const layoutFace = (h: Host, centre: V2): LayoutFace => ({
+    notes: layoutNotes,
     on: (q) => h.hit(q) !== null,
     edge: (name) => {
       const e = geo.edge(name, label);
@@ -1318,6 +1320,7 @@ export function applyPattern(
   const text = [
     `pattern ${id} on ${main.name}, faces ${describeDirection(main.info.normal)}: ${items.map(describe).join("; ")}${spec.preset ? ` (preset ${spec.preset})` : ""}; group ${id}${mirrorAll ? `; mirrored (${id}.*:*.left and .right)` : ""}; ${ops.join(" and ")} for ${sites.length} copies, ${(buildMs / 1000).toFixed(2)} s; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`,
     ...(copyText.length ? [`copied to ${copyText.join("; ")}`] : []),
+    ...layoutNotes,
     ...(dropped.length
       ? [
           `dropped ${dropped.length}: ${dropped

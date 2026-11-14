@@ -26,6 +26,8 @@ import type {
   PointPair,
 } from "./depth.ts";
 
+import { bodiesOfPoints, groupPairs } from "./pairgroups.ts";
+
 type V3 = [number, number, number];
 type Axis = "x" | "y" | "z";
 
@@ -459,11 +461,37 @@ export async function secondViewOp(
       );
     const poses = posesOf(call.pose);
     const m = call.mesh !== undefined ? readMesh(call.mesh) : null;
-    const v = solveSecondView(pairs, ctx.width, ctx.height, {
-      ...(Array.isArray(call.fov) ? { fov: call.fov as [number, number] } : {}),
-      poses,
-      ...(m ? { box: boxOf(m.mesh) } : {}),
-    });
+    // pairs ranked and grouped by body (pairgroups.ts): said when one body cannot fit
+    const groups = () =>
+      groupPairs(pairs, ctx.width, ctx.height, {
+        ...(Array.isArray(call.fov)
+          ? { fov: call.fov as [number, number] }
+          : {}),
+        ...(m
+          ? {
+              bodyOf: bodiesOfPoints(
+                m.mesh,
+                pairs.map((p) => p.model),
+              ),
+            }
+          : {}),
+      });
+    let v: SecondView;
+    try {
+      v = solveSecondView(pairs, ctx.width, ctx.height, {
+        ...(Array.isArray(call.fov)
+          ? { fov: call.fov as [number, number] }
+          : {}),
+        poses,
+        ...(m ? { box: boxOf(m.mesh) } : {}),
+      });
+    } catch (e) {
+      if (!(e instanceof DepthRefusal) || pairs.length < 6) throw e;
+      const g = groups();
+      throw new DepthRefusal(`${e.message} ${g.lines.join(" ")}`);
+    }
+    if (v.rmsPx > 3 && pairs.length >= 6 && !poses.length)
+      v = { ...v, lines: [...v.lines, ...groups().lines] };
     const name = String(call.name ?? "second");
     ctx.store[name] = {
       basis: v.basis,
