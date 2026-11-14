@@ -27,6 +27,50 @@ const FAULT = "#ff2a2a";
 const OVERLAY_MODEL = "#ff8c1a";
 const OVERLAY_EDGE = "#ffd84a";
 const GLASS = "#9fd3f0"; // see-through tint for regions whose material is glass
+// Textured mode only: a small studio environment of our own (a dome bright overhead, a grey horizon,
+// a dark floor, two soft boxes), so metal and gloss have something to reflect. Clay and colours
+// sheets never see it.
+const ENV_INTENSITY = 0.9;
+
+let envTexture = null;
+function studioEnvironment(r) {
+  if (envTexture) return envTexture;
+  const env = new THREE.Scene();
+  const dome = new THREE.SphereGeometry(10, 48, 24);
+  const col = [];
+  const p = dome.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i) / 10; // -1 floor .. 1 overhead
+    const v = y > 0 ? 0.32 + 0.55 * Math.pow(y, 0.7) : 0.32 + 0.24 * y; // 0.08 at the floor
+    col.push(v, v, v * 1.02);
+  }
+  dome.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  env.add(
+    new THREE.Mesh(
+      dome,
+      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }),
+    ),
+  );
+  // soft boxes: a large one upper front left (where the default key is), a strip behind right
+  const box = (w, h, at, v) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(v, v, v),
+        side: THREE.DoubleSide,
+      }),
+    );
+    m.position.set(at[0], at[1], at[2]);
+    m.lookAt(0, 0, 0);
+    env.add(m);
+  };
+  box(5, 3.5, [-4.5, 6, 5.5], 4.0);
+  box(1.2, 7, [6, 3, -5], 2.2);
+  const pm = new THREE.PMREMGenerator(r);
+  envTexture = pm.fromScene(env, 0.02).texture;
+  pm.dispose();
+  return envTexture;
+}
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -77,7 +121,9 @@ function studioScene(light) {
   rig.userData.key = key;
   // a key fixed in world axes is turned into each view's camera space per view
   rig.userData.keyWorld =
-    light && light.world ? new THREE.Vector3(k[0] / kl, k[1] / kl, k[2] / kl) : null;
+    light && light.world
+      ? new THREE.Vector3(k[0] / kl, k[1] / kl, k[2] / kl)
+      : null;
   const fillStrength =
     light && light.ratio ? KEY_STRENGTH / light.ratio : FILL_STRENGTH;
   // a ratio scales every light but the key (fill, rim, bounce, ambient) against the key
@@ -151,15 +197,20 @@ function buildMesh(req) {
       new THREE.BufferAttribute(new Float32Array(f32(req.texture.uv)), 2),
     );
     const t = req.texture.maps;
+    // the studio environment gives metal its reflections, so the map's metal is drawn as metal;
+    // occlusion (the map's R) darkens the indirect light at the stated strength
+    const ao = req.texture.occlusion || 0;
     material = new THREE.MeshStandardMaterial({
       map: t.baseColor,
       roughnessMap: t.metallicRoughness || null,
       metalnessMap: t.metallicRoughness || null,
       roughness: 1,
-      // full metal turns black in a studio without reflections: the map's metal shows as a darker, glossier tone
-      metalness: t.metallicRoughness ? 0.55 : 0,
+      metalness: t.metallicRoughness ? 1 : 0,
+      aoMap: ao > 0 && t.metallicRoughness ? t.metallicRoughness : null,
+      aoMapIntensity: ao,
       emissiveMap: t.emissive || null,
       emissive: new THREE.Color(t.emissive ? "#ffffff" : "#000000"),
+      envMapIntensity: ENV_INTENSITY,
       flatShading: !smooth,
     });
   } else if (useColors) {
@@ -202,18 +253,26 @@ function buildMesh(req) {
       for (const name of Object.keys(geo.attributes)) {
         const a = geo.attributes[name];
         const out = [];
+        const w = a.itemSize * 3; // per triangle: 9 for positions and normals, 6 for UVs
         for (let t = 0; t < tri; t++)
           if (gl.has(t) === keep)
-            for (let k = 0; k < 9; k++) out.push(a.array[t * 9 + k]);
-        g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(out), 3));
+            for (let k = 0; k < w; k++) out.push(a.array[t * w + k]);
+        g.setAttribute(
+          name,
+          new THREE.BufferAttribute(new Float32Array(out), a.itemSize),
+        );
       }
       return g;
     };
     group.add(new THREE.Mesh(pick(false), material));
+    const textured = !!(req.texture && req.texture.maps);
     const glass = new THREE.Mesh(
       pick(true),
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color(GLASS),
+        // textured: the glass's own tint from the base colour, reflecting the studio
+        map: textured ? req.texture.maps.baseColor : null,
+        envMapIntensity: ENV_INTENSITY * 1.5,
+        color: new THREE.Color(textured ? "#ffffff" : GLASS),
         transparent: true,
         opacity: 0.28,
         depthWrite: false,
@@ -500,7 +559,9 @@ function placeCamera(model, rig, view, w, h, opt) {
     rig.quaternion.copy(cam.quaternion);
     if (rig.userData.keyWorld)
       rig.userData.key.position.copy(
-        rig.userData.keyWorld.clone().applyQuaternion(cam.quaternion.clone().invert()),
+        rig.userData.keyWorld
+          .clone()
+          .applyQuaternion(cam.quaternion.clone().invert()),
       );
     rig.updateMatrixWorld(true);
     rig.userData.bounce.position.set(0, -1, 0);
@@ -513,9 +574,13 @@ function placeCamera(model, rig, view, w, h, opt) {
   model.mesh.updateMatrixWorld(true);
   rig.quaternion.identity();
   if (rig.userData.keyWorld)
-    rig.userData.key.position.copy(rig.userData.keyWorld.clone().applyQuaternion(q));
+    rig.userData.key.position.copy(
+      rig.userData.keyWorld.clone().applyQuaternion(q),
+    );
   rig.updateMatrixWorld(true);
-  rig.userData.bounce.position.copy(new THREE.Vector3(0, -1, 0).applyQuaternion(q));
+  rig.userData.bounce.position.copy(
+    new THREE.Vector3(0, -1, 0).applyQuaternion(q),
+  );
   rig.userData.bounce.updateMatrixWorld(true);
   const b = turnedBounds(model, q, opt.focus);
   const mpp = opt.mpp || fitMpp(model, view, w, h, opt.focus);
@@ -650,8 +715,7 @@ function edt(feature, w, h) {
     z[0] = -INF;
     z[1] = INF;
     for (let q = 1; q < len; q++) {
-      let s =
-        (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
       while (s <= z[k]) {
         k--;
         s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
@@ -693,7 +757,11 @@ function largestGap(a, b, w, h) {
     if (oa[i]) {
       anyA = true;
       if (db[i] > best.px * best.px)
-        best = { px: Math.sqrt(db[i]), at: [i % w, (i / w) | 0], side: "model" };
+        best = {
+          px: Math.sqrt(db[i]),
+          at: [i % w, (i / w) | 0],
+          side: "model",
+        };
     }
     if (ob[i]) {
       anyB = true;
@@ -866,7 +934,8 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
     ctx.stroke();
     ctx.restore();
     const mid = pts[Math.floor((pts.length - 1) / 2)];
-    const nxt = pts[Math.min(pts.length - 1, Math.floor((pts.length - 1) / 2) + 1)];
+    const nxt =
+      pts[Math.min(pts.length - 1, Math.floor((pts.length - 1) / 2) + 1)];
     const mx = (mid[0] + nxt[0]) / 2,
       my = (mid[1] + nxt[1]) / 2;
     if (clip(mx, my)) {
@@ -921,7 +990,10 @@ function insidePoly(p, poly) {
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const a = poly[i],
       b = poly[j];
-    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0])
+    if (
+      a[1] > p[1] !== b[1] > p[1] &&
+      p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]
+    )
       c = !c;
   }
   return c;
@@ -940,7 +1012,9 @@ function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
     r[1] >= oy + 2 &&
     r[2] <= ox + W - 2 &&
     r[3] <= oy + H - 2 &&
-    !placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+    !placed.some(
+      (q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1],
+    );
   ctx.save();
   ctx.beginPath();
   ctx.rect(ox, oy, W, H);
@@ -954,7 +1028,9 @@ function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
     ctx.setLineDash(o.dashed ? [9, 6] : []);
     const path = () => {
       ctx.beginPath();
-      pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      pts.forEach((p, k) =>
+        k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]),
+      );
       if (o.closed) ctx.closePath();
     };
     path();
@@ -975,7 +1051,12 @@ function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
     .map((o, i) => {
       const xs = polys[i].map((p) => p[0]),
         ys = polys[i].map((p) => p[1]);
-      const b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const b = [
+        Math.min(...xs),
+        Math.min(...ys),
+        Math.max(...xs),
+        Math.max(...ys),
+      ];
       return { o, i, b, area: (b[2] - b[0]) * (b[3] - b[1]) };
     })
     .filter((e) => e.o.label !== "")
@@ -1024,7 +1105,12 @@ function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
             // leader from the label's nearest corner or side to the outline's box
             const lx = Math.max(r[0], Math.min(cx, r[2])),
               ly = Math.max(r[1], Math.min(cy, r[3]));
-            leader = [lx, ly, Math.max(b[0], Math.min(lx, b[2])), Math.max(b[1], Math.min(ly, b[3]))];
+            leader = [
+              lx,
+              ly,
+              Math.max(b[0], Math.min(lx, b[2])),
+              Math.max(b[1], Math.min(ly, b[3])),
+            ];
           }
         }
     if (!rect) {
@@ -1062,7 +1148,10 @@ async function sheet(req) {
     cols = req.columns;
   const { scene, rig } = studioScene(req.light);
   if (req.texture) req.texture.maps = await loadMaps(req.texture);
-  const model = req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
+  if (req.textured && (!req.texture || req.texture.environment !== false))
+    scene.environment = studioEnvironment(renderer());
+  const model =
+    req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
   scene.add(model.mesh);
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
@@ -1101,8 +1190,7 @@ async function sheet(req) {
       mpp: ref.mpp || null,
       at: ref.at || null,
       overlay:
-        !!(ref.mpp || ref.view.camera) &&
-        !(extra && extra.overlay === false),
+        !!(ref.mpp || ref.view.camera) && !(extra && extra.overlay === false),
       gap: !(extra && extra.gap === false),
       outlines: (extra && extra.outlines) || [],
     };
@@ -1197,13 +1285,20 @@ async function sheet(req) {
       const g = refRow.gap
         ? largestGap(modelMask, referenceMask(ctx, 0, band, W, H), W, H)
         : null;
-      const modelOutline = g ? g.outline : refRow.gap ? null : outlineOf(modelMask, W, H);
+      const modelOutline = g
+        ? g.outline
+        : refRow.gap
+          ? null
+          : outlineOf(modelMask, W, H);
       // feature edges of the model in the overlay
       const r = renderer();
       const lineScene = new THREE.Scene();
       model.mesh.traverse((o) => {
         if (!o.isLineSegments) return;
-        const l = new THREE.LineSegments(o.geometry, lineMaterial(OVERLAY_EDGE, 1));
+        const l = new THREE.LineSegments(
+          o.geometry,
+          lineMaterial(OVERLAY_EDGE, 1),
+        );
         l.matrixAutoUpdate = false;
         l.matrix.copy(o.matrixWorld);
         l.matrixWorld.copy(o.matrixWorld);
@@ -1273,7 +1368,17 @@ async function sheet(req) {
       const n = refRow.overlay ? 3 : 2;
       const dropped = new Map();
       for (let i = 0; i < n; i++)
-        drawOutlines(ctx, i * (W + gap), band, W, H, refRow.outlines, s, flip, dropped);
+        drawOutlines(
+          ctx,
+          i * (W + gap),
+          band,
+          W,
+          H,
+          refRow.outlines,
+          s,
+          flip,
+          dropped,
+        );
       outlineKey = [...dropped].map(([k, v]) => `${k} ${v}`);
       if (outlineKey.length) {
         ctx.fillStyle = LABEL;
