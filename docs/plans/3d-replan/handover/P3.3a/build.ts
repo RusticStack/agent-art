@@ -1,7 +1,8 @@
 // P3.3a private build (not product code): one craft call on a tracing document and its numbers,
 // no sheets. The P3.2y runner's set-up (views file with picture files and origins, extra outlines
-// stated in picture pixels or metres). Writes <out>/numbers.txt and <out>/model.json.
-// Run: node docs/plans/3d-replan/handover/P3.3a/build.ts <doc> <views.json> <traces.json> <craft.json> <out>
+// stated in picture pixels or metres). Writes <out>/numbers.txt, <out>/model.json (with regions) and
+// an 8-view sheet; with a camera config also the perspective numbers and sheets (craftInPicture).
+// Run: node docs/plans/3d-replan/handover/P3.3a/build.ts <doc> <views.json> <traces.json> <craft.json> <out> [cam.json]
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -15,6 +16,9 @@ import {
 } from "../../../../../src/core3d/soft/craft.ts";
 import { MeshKernel } from "../../../../../src/core3d/kernel/mesh/index.ts";
 import type { Vec3 } from "../../../../../src/core3d/kernel/mesh/types.ts";
+import { Studio } from "../../../../../src/core3d/look/sheet.ts";
+import { fromRegionMesh } from "../../../../../src/core3d/look/mesh.ts";
+import { craftInPicture } from "../../../../../src/core3d/ref/craftview.ts";
 
 /** The tracing document with the views' files and origins and the extra outlines. */
 export function loadRefs(
@@ -76,7 +80,7 @@ export function loadRefs(
 }
 
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
-  const [docFile, viewsFile, tracesFile, craftFile, out] =
+  const [docFile, viewsFile, tracesFile, craftFile, out, camFile] =
     process.argv.slice(2);
   fs.mkdirSync(out, { recursive: true });
   const { refs, origin_px } = loadRefs(docFile, viewsFile, tracesFile);
@@ -88,13 +92,41 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
     `evaluated in ${((Date.now() - t0) / 1000).toFixed(1)} s`,
     ...r.report,
   ];
-  fs.writeFileSync(path.join(out, "numbers.txt"), lines.join("\n"));
   fs.writeFileSync(
     path.join(out, "model.json"),
     JSON.stringify({
       positions: Array.from(r.mesh.positions),
       triangles: Array.from(r.mesh.triangles),
+      region: Array.from(r.mesh.region),
+      regions: r.mesh.regions.map((x) => x.name),
     }),
   );
+  const studio = new Studio();
+  fs.writeFileSync(
+    path.join(out, "model-8views.png"),
+    (
+      await studio.sheet(fromRegionMesh(r.mesh, "clay"), {
+        edges: "feature",
+        light: { key: "upper_front_left", ratio: 4 },
+      } as never)
+    ).png,
+  );
+  await studio.close();
+  // optional camera config: {picture, outline, basis (stored camera file), parts, compare?}
+  if (camFile) {
+    const cam = JSON.parse(fs.readFileSync(camFile, "utf8"));
+    const p = await craftInPicture(r.mesh, {
+      picture: cam.picture,
+      outline: cam.outline,
+      parts: cam.parts,
+      compare: cam.compare ?? cam.parts,
+      store: cam.basis,
+      fit: cam.fit === true,
+      beside: path.join(out, "persp-beside.png"),
+      over: path.join(out, "persp-over.png"),
+    });
+    lines.push("perspective picture:", ...p.lines);
+  }
+  fs.writeFileSync(path.join(out, "numbers.txt"), lines.join("\n"));
   console.log(lines.join("\n"));
 }
