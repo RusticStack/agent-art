@@ -3,6 +3,7 @@
 // handle). Handles come from explicit parameter paths or from "all sizes and positions of this
 // part", expanded per operation kind.
 import type { AssetDoc, Json, JsonObject, Operation } from "../doc/types.ts";
+import { skinHandles } from "../soft/handles.ts";
 
 export type Axis = 0 | 1 | 2;
 export const AXIS_NAMES = ["x", "y", "z"] as const;
@@ -53,7 +54,8 @@ export type FreeSpec =
     }
   | {
       part: string;
-      what?: ("size" | "position" | "angle")[];
+      /** "sections": every section of a skin on its own (width, height, place, lift). */
+      what?: ("size" | "position" | "angle" | "sections")[];
     };
 
 export class FitError extends Error {
@@ -163,7 +165,7 @@ const RELATION_NUMBERS: Record<string, string[]> = {
 export function partHandles(
   op: Operation,
   part: string,
-  what: ("size" | "position" | "angle")[],
+  what: ("size" | "position" | "angle" | "sections")[],
 ): Handle[] {
   const out: Handle[] = [];
   const b = { part };
@@ -217,8 +219,14 @@ export function partHandles(
     return out;
   }
   if (op.kind === "body" && typeof op.params.along === "string") {
-    return bodyHandles(op, part, what, b);
+    return bodyHandles(
+      op,
+      part,
+      what.filter((w) => w !== "sections"),
+      b,
+    );
   }
+  if (op.kind === "skin") return skinPartHandles(op, part, what, b);
   throw new FitError(
     `part ${part}: statement ${op.id} is a "${op.kind}"; its sizes and positions are not known to fit. Name its numbers: free:[{op:"${op.id}", path:"<path>"}] (numbers there: ${numberPaths(op.params).slice(0, 10).join(", ")}).`,
   );
@@ -349,5 +357,194 @@ function bodyHandles(
         });
       }
   }
+  return out;
+}
+
+// ---------------------------------------------------------------- skins
+
+/** The world axes of a straight skin's spine frame (across u, up v, along t), when axis-aligned. */
+function skinAxes(
+  params: JsonObject,
+): { wa: Axis; ha: Axis; la: Axis; us: number; vs: number } | null {
+  const sp = (params.spine ?? {}) as JsonObject;
+  if ("points" in sp) return null;
+  const d = ((sp.dir as number[] | undefined) ?? [0, 0, 1]).slice() as V3;
+  const l = Math.hypot(d[0], d[1], d[2]);
+  if (!l) return null;
+  const t: V3 = [d[0] / l, d[1] / l, d[2] / l];
+  const up: V3 = Math.abs(t[1]) > 0.95 ? [0, 0, -Math.sign(t[1])] : [0, 1, 0];
+  const k = up[0] * t[0] + up[1] * t[1] + up[2] * t[2];
+  let v: V3 = [up[0] - k * t[0], up[1] - k * t[1], up[2] - k * t[2]];
+  const vl = Math.hypot(v[0], v[1], v[2]);
+  v = [v[0] / vl, v[1] / vl, v[2] / vl];
+  const u: V3 = [
+    v[1] * t[2] - v[2] * t[1],
+    v[2] * t[0] - v[0] * t[2],
+    v[0] * t[1] - v[1] * t[0],
+  ];
+  const wa = dominant(u);
+  const ha = dominant(v);
+  const la = dominant(t);
+  if (
+    Math.abs(u[wa]) < 0.98 ||
+    Math.abs(v[ha]) < 0.98 ||
+    Math.abs(t[la]) < 0.98
+  )
+    return null;
+  return { wa, ha, la, us: Math.sign(u[wa]), vs: Math.sign(v[ha]) };
+}
+
+/** Extent of the sections across (i = 0) or up (i = 1): the largest w / h or polygon extent. */
+function sectionExtent(params: JsonObject, i: 0 | 1): number {
+  let best = 0;
+  for (const s of (params.sections ?? []) as JsonObject[]) {
+    const key = i === 0 ? "w" : "h";
+    if (typeof s[key] === "number") best = Math.max(best, s[key] as number);
+    const pts = s.points as Json[] | undefined;
+    if (Array.isArray(pts)) {
+      const c = pts.map((p) => {
+        const at = Array.isArray(p) ? p : ((p as JsonObject).at as number[]);
+        return at[i] as number;
+      });
+      best = Math.max(best, Math.max(...c) - Math.min(...c));
+    }
+  }
+  return best;
+}
+
+/** Every section scaled across (i = 0) or up (i = 1) by f: w or h, polygon points, offsets. */
+function scaleSections(params: JsonObject, i: 0 | 1, f: number): JsonObject {
+  const out = clone(params);
+  for (const s of (out.sections ?? []) as JsonObject[]) {
+    const key = i === 0 ? "w" : "h";
+    if (typeof s[key] === "number") s[key] = (s[key] as number) * f;
+    if (Array.isArray(s.offset)) (s.offset as number[])[i] *= f;
+    const pts = s.points as Json[] | undefined;
+    if (Array.isArray(pts))
+      for (const p of pts) {
+        const at = Array.isArray(p) ? p : ((p as JsonObject).at as number[]);
+        (at as number[])[i] *= f;
+      }
+  }
+  return out;
+}
+
+/** Spine length with the end lengths (point or dome), metres. */
+function skinLength(params: JsonObject): number {
+  const sp = (params.spine ?? {}) as JsonObject;
+  const ats = ((params.sections ?? []) as JsonObject[])
+    .map((s) => s.at)
+    .filter((x): x is number => typeof x === "number");
+  const len =
+    typeof sp.length === "number"
+      ? sp.length
+      : ats.length
+        ? Math.max(...ats)
+        : 1;
+  const ends = (params.ends ?? {}) as JsonObject;
+  let e = 0;
+  for (const k of ["start", "end"]) {
+    const v = ends[k];
+    if (
+      v &&
+      typeof v === "object" &&
+      typeof (v as JsonObject).length === "number"
+    )
+      e += (v as JsonObject).length as number;
+  }
+  return len + e;
+}
+
+/**
+ * Part-level handles of a skin on a straight spine along a world axis: sizes across, up and along
+ * (every section, the spine and the end lengths scale together, so tapers and steps are kept),
+ * positions of the spine start (across only for a body off the centre plane, which a mirror
+ * copies), and with `"sections"` in `what` every section's own width, height, place and lift.
+ */
+function skinPartHandles(
+  op: Operation,
+  part: string,
+  what: ("size" | "position" | "angle" | "sections")[],
+  b: { part: string },
+): Handle[] {
+  const out: Handle[] = [];
+  const ax = skinAxes(op.params);
+  if (!ax)
+    throw new FitError(
+      `part ${part}: skin ${op.id} has a bent or slanted spine; name its numbers: free:[{op:"${op.id}", path:"sections.0.w"}] (numbers there: ${numberPaths(op.params).slice(0, 10).join(", ")}).`,
+    );
+  const sp = () => (op.params.spine ?? {}) as JsonObject;
+  if (what.includes("size")) {
+    for (const [i, axis] of [
+      [0, ax.wa],
+      [1, ax.ha],
+    ] as [0 | 1, Axis][])
+      out.push({
+        name: `${part}.size.${AXIS_NAMES[axis]}`,
+        op: op.id,
+        paths: [`sections.*.${i === 0 ? "w" : "h"}`],
+        ...b,
+        meaning: { part, what: "size", axis, sign: 1 },
+        get: (p) => sectionExtent(p, i),
+        set: (p, v) => scaleSections(p, i, v / sectionExtent(p, i)),
+      });
+    out.push({
+      name: `${part}.size.${AXIS_NAMES[ax.la]}`,
+      op: op.id,
+      paths: ["spine.length", "sections.*.at", "ends.*.length"],
+      ...b,
+      meaning: { part, what: "size", axis: ax.la, sign: 1 },
+      get: (p) => skinLength(p),
+      set: (p, v) => {
+        const f = v / skinLength(p);
+        const o = clone(p);
+        const s = (o.spine ?? (o.spine = {})) as JsonObject;
+        if (typeof s.length === "number") s.length = (s.length as number) * f;
+        for (const sec of (o.sections ?? []) as JsonObject[])
+          if (typeof sec.at === "number") sec.at = (sec.at as number) * f;
+        const ends = (o.ends ?? {}) as JsonObject;
+        for (const k of ["start", "end"]) {
+          const e = ends[k];
+          if (
+            e &&
+            typeof e === "object" &&
+            typeof (e as JsonObject).length === "number"
+          )
+            (e as JsonObject).length = ((e as JsonObject).length as number) * f;
+        }
+        return o;
+      },
+    });
+  }
+  if (what.includes("position")) {
+    const start = () => (sp().start as number[] | undefined) ?? [0, 0, 0];
+    const axes: Axis[] = [ax.la, ax.ha];
+    if (Math.abs(start()[ax.wa]) > 1e-9) axes.push(ax.wa);
+    for (const axis of axes)
+      out.push({
+        name: `${part}.position.${AXIS_NAMES[axis]}`,
+        op: op.id,
+        paths: [`spine.start.${axis}`],
+        ...b,
+        meaning: { part, what: "position", axis, sign: 1 },
+        get: (p) =>
+          (((p.spine as JsonObject | undefined)?.start as
+            number[] | undefined) ?? [0, 0, 0])[axis],
+        set: (p, v) => {
+          const o = clone(p);
+          const s = (o.spine ?? (o.spine = {})) as JsonObject;
+          const st = ((s.start as number[] | undefined) ?? [0, 0, 0]).slice();
+          st[axis] = v;
+          s.start = st;
+          return o;
+        },
+      });
+  }
+  if (what.includes("sections"))
+    for (const h of skinHandles(op))
+      if (h.name !== `${op.id}.length`)
+        out.push(
+          pathHandle(op, [h.path], h.name.replace(`${op.id}.`, `${part}.`), b),
+        );
   return out;
 }

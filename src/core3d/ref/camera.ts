@@ -10,6 +10,18 @@
 // the picture's centre (pixels, + right and down). With roll or shift the look service needs `matrix`
 // (camera to world) and `projection`; both are given.
 
+import {
+  disagreeing,
+  measurePairs,
+  pairBias,
+  pairCost,
+  preparePairs,
+  type CamPair,
+  type PairResult,
+} from "./campairs.ts";
+
+export type { CamPair, PairResult } from "./campairs.ts";
+
 export type V3 = [number, number, number];
 
 export type FitMesh = {
@@ -631,6 +643,13 @@ export type FitOptions = {
   finest?: number;
   /** false: the full mesh at every stage (slower; the default uses a lighter mesh until the last). */
   proxy?: boolean;
+  /**
+   * Parts of the picture stated as parts of the model (a pod, the canopy, the nose tip). Their
+   * centres are fitted with the silhouette, which breaks the mirror and horizon answers.
+   */
+  pairs?: CamPair[];
+  /** Weight of the pairs against the silhouette (default 1). */
+  pairWeight?: number;
 };
 
 export type Gap = {
@@ -651,6 +670,8 @@ export type CamFit = {
     iou: number;
     meanPx: number;
     apartDeg: number;
+    /** With pairs: their mean residual at this second answer, px. */
+    pairMeanPx?: number;
   } | null;
   /**
    * Set when nothing was stated and the two mirror answers fit about as well: the one from above was
@@ -661,6 +682,10 @@ export type CamFit = {
   evals: number;
   /** Time per stage, ms. */
   stages: Record<string, number>;
+  /** Each stated pair measured as the picture shows it (hidden pieces left out). */
+  pairs?: PairResult[];
+  /** Pairs whose residual is far over the others': likely a wrong pair or a wrong model part. */
+  disagree?: string[];
 };
 
 /** Unit view direction (from the target to the camera) of az and el in degrees. */
@@ -768,6 +793,13 @@ export function fitCameraToMask(
   const coarse = level(target, Math.min(1, 128 / longest));
   if (!coarse.area)
     throw new Error("the mask is empty at the search size; give a larger mask");
+  const prepared = opt.pairs?.length ? preparePairs(mesh, opt.pairs, W, H) : [];
+  const pairW = opt.pairWeight ?? 1;
+  /** The pairs' share of the cost, px at the level's scale. */
+  const pcost = (c: CamParams, L: Level): number =>
+    prepared.length ? pairW * pairCost(c, centre, W, H, prepared) * L.scale : 0;
+  const withPairs = (s: Score, c: CamParams, L: Level): Score =>
+    prepared.length ? { ...s, cost: s.cost + pcost(c, L) } : s;
   const buf = new Map<Level, Uint8Array>();
   // a lighter stand-in mesh per search size (vertex clusters of about `k` px there); the full mesh
   // only in the last refinement and the measures
@@ -887,7 +919,10 @@ export function fitCameraToMask(
         sx: 0,
         sy: 0,
       });
-      cands.push({ c, s: score(coarse, render(coarse, c)) });
+      cands.push({
+        c,
+        s: withPairs(score(coarse, render(coarse, c)), c, coarse),
+      });
     }
   cands.sort((a, b) => a.s.cost - b.s.cost);
   lap("coarse");
@@ -938,10 +973,13 @@ export function fitCameraToMask(
         sy: v[6],
       });
     };
-    const f = (v: number[]) => score(L, render(L, toCam(v)), false, rbox).cost;
+    const f = (v: number[]) => {
+      const c = toCam(v);
+      return score(L, render(L, c), false, rbox).cost + pcost(c, L);
+    };
     const best = nelderMead(f, toVec(c0), steps, 160 + 40 * levels.indexOf(L));
     const c = toCam(best);
-    return { c, s: score(L, render(L, c)) };
+    return { c, s: withPairs(score(L, render(L, c)), c, L) };
   };
   // fewer candidates at each larger size: 6, then 3, then 2 (the mirror answer stays in)
   const distinct = (list: Cand[], n: number): Cand[] => {
@@ -961,9 +999,26 @@ export function fitCameraToMask(
   const best = finals[0];
   // one more pass on the best at the finest size, then the measures at full size
   useFull = true;
-  const bestFull: Cand = { c: best.c, s: score(top, render(top, best.c)) };
+  const bestFull: Cand = {
+    c: best.c,
+    s: withPairs(score(top, render(top, best.c)), best.c, top),
+  };
   const b2 = refine(best.c, top, 0.25);
-  const winner = b2.s.cost < bestFull.s.cost ? b2.c : best.c;
+  let winner = b2.s.cost < bestFull.s.cost ? b2.c : best.c;
+  let pairResults: PairResult[] | undefined;
+  if (prepared.length) {
+    // the part centres as seen differ from the projected ones (hidden pieces, perspective): take
+    // that offset at the answer and refine once more against it
+    pairResults = measurePairs(mesh, winner, centre, W, H, prepared);
+    pairBias(pairResults, winner, centre, W, H, prepared);
+    const before: Cand = {
+      c: winner,
+      s: withPairs(score(top, render(top, winner)), winner, top),
+    };
+    const b3 = refine(winner, top, 0.25);
+    if (b3.s.cost < before.s.cost) winner = b3.c;
+    pairResults = measurePairs(mesh, winner, centre, W, H, prepared);
+  }
   lap("last");
   const full = level(target, 1);
   const cut = (r: Uint8Array) => {
@@ -997,9 +1052,21 @@ export function fitCameraToMask(
     evals,
     stages,
   };
+  if (pairResults) {
+    out.pairs = pairResults;
+    out.disagree = disagreeing(pairResults, W, H);
+    if (out.second) {
+      const r2 = measurePairs(mesh, out.second.params, centre, W, H, prepared);
+      const fin = r2.map((x) => x.residualPx).filter((v) => Number.isFinite(v));
+      out.second.pairMeanPx = fin.length
+        ? fin.reduce((a, b) => a + b, 0) / fin.length
+        : Infinity;
+    }
+  }
   // nothing stated and a mirror pair that fits about as well: the view from above comes first
   if (
     !stated &&
+    !prepared.length &&
     second &&
     m2 &&
     winner.el < 0 &&
