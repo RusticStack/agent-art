@@ -636,7 +636,7 @@ if (FEAT) {
     allow_overlap: true,
   });
   // the trigger guard pocket and the grip's dimples
-  pocket("guard_pocket", "trigger_block", [830, 482, 52, 32], 0.008);
+  pocket("guard_pocket", "trigger_block", [830, 482, 52, 32], "through");
   feat("grip_dots", "texture_cut", "stock_body", {
     face: "stock_body:side_left",
     outline: { rounded: [0.04, 0.07, 0.003] },
@@ -763,7 +763,7 @@ if (FEAT) {
   bolt("mag_bolt_2", "mag_well", 772, 538, 12);
   bolt("latch_knob_1", "latch", 610, 507, 15);
   bolt("latch_knob_2", "latch", 666, 507, 15);
-  feat("push_ribs", "pattern", "button_block", {
+  feat("button_ribs", "pattern", "button_block", {
     on: "left",
     feature: {
       kind: "pocket",
