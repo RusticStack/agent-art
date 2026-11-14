@@ -138,7 +138,68 @@ export function preparePairs(
   });
 }
 
-type Basis = { P: V3; r: V3; u: V3; f: V3; F: number; cx: number; cy: number };
+/** A camera as position, right, up, forward, focal length (px) and principal point (px). */
+export type Basis = {
+  P: V3;
+  r: V3;
+  u: V3;
+  f: V3;
+  F: number;
+  cx: number;
+  cy: number;
+};
+
+/**
+ * The basis of a camera in the look service's form (position, target, fov; `matrix` when rolled,
+ * `projection` when the picture centre is shifted), for a picture of W x H px.
+ */
+export function basisFromLook(
+  look: {
+    fov: number;
+    position: V3;
+    target: V3;
+    matrix?: number[];
+    projection?: number[];
+  },
+  W: number,
+  H: number,
+): Basis {
+  const P = look.position;
+  let r: V3;
+  let u: V3;
+  let f: V3;
+  if (look.matrix) {
+    const m = look.matrix;
+    r = [m[0], m[1], m[2]];
+    u = [m[4], m[5], m[6]];
+    f = [-m[8], -m[9], -m[10]];
+  } else {
+    const d: V3 = [
+      look.target[0] - P[0],
+      look.target[1] - P[1],
+      look.target[2] - P[2],
+    ];
+    const l = Math.hypot(d[0], d[1], d[2]) || 1;
+    f = [d[0] / l, d[1] / l, d[2] / l];
+    const up: V3 = Math.abs(f[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
+    r = [
+      f[1] * up[2] - f[2] * up[1],
+      f[2] * up[0] - f[0] * up[2],
+      f[0] * up[1] - f[1] * up[0],
+    ];
+    const rl = Math.hypot(r[0], r[1], r[2]) || 1;
+    r = [r[0] / rl, r[1] / rl, r[2] / rl];
+    u = [
+      r[1] * f[2] - r[2] * f[1],
+      r[2] * f[0] - r[0] * f[2],
+      r[0] * f[1] - r[1] * f[0],
+    ];
+  }
+  const sx = look.projection ? (-look.projection[8] * W) / 2 : 0;
+  const sy = look.projection ? (look.projection[9] * H) / 2 : 0;
+  const F = H / 2 / Math.tan((look.fov * D2R) / 2);
+  return { P, r, u, f, F, cx: W / 2 + sx, cy: H / 2 + sy };
+}
 
 /** The camera's basis (same convention as camera.ts). */
 export function camBasis(
@@ -255,9 +316,20 @@ export function groupRender(
   H: number,
   scale = 1,
 ): { ids: Int32Array; w: number; h: number } {
+  return groupRenderBasis(mesh, group, camBasis(c, centre, W, H), W, H, scale);
+}
+
+/** `groupRender` for a camera given as a basis. */
+export function groupRenderBasis(
+  mesh: FitMesh,
+  group: Int32Array,
+  B: Basis,
+  W: number,
+  H: number,
+  scale = 1,
+): { ids: Int32Array; w: number; h: number } {
   const w = Math.max(1, Math.round(W * scale));
   const h = Math.max(1, Math.round(H * scale));
-  const B = camBasis(c, centre, W, H);
   const pos = mesh.positions;
   const nv = pos.length / 3;
   const X = new Float64Array(nv);
@@ -421,4 +493,27 @@ export function pairBias(
     const q = projectedCentre(B, p);
     p.bias = m && q && p.tris ? [m[0] - q[0], m[1] - q[1]] : [0, 0];
   });
+}
+
+/** Triangles of the regions a name covers: exact, an op id (`<name>:`), or a role (`op:<name>.x`). */
+export function trianglesNamed(
+  region: ArrayLike<number>,
+  regionNames: string[],
+  want: string,
+): number[] {
+  const role = (n: string) => n.slice(n.indexOf(":") + 1);
+  const hit = new Set<number>();
+  regionNames.forEach((n, i) => {
+    if (
+      n === want ||
+      n.startsWith(`${want}:`) ||
+      role(n) === want ||
+      role(n).startsWith(`${want}.`) ||
+      role(n).startsWith(`${want}-`)
+    )
+      hit.add(i);
+  });
+  const out: number[] = [];
+  for (let t = 0; t < region.length; t++) if (hit.has(region[t])) out.push(t);
+  return out;
 }

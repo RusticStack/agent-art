@@ -1,0 +1,275 @@
+// Proof helper for P3.2b (not product code): a craft as bodies from straight-sided sections,
+// compared part by part over a perspective picture through a fitted camera, then joined, faceted
+// and shown on look sheets.
+//   node docs/plans/3d-replan/handover/P3.2b/craft.ts <config.json> [build] [compare] [facet] [sheets]
+// Config (all paths absolute; the picture and its masks come from a tracing state):
+//   { "out": "<dir>",
+//     "bodies": [{ "name": "hull", "skin": <SkinSpec>, "mirror"?: "<name of the copy at -x>" }],
+//     "landmarks"?: [{ "name": "nose_tip", "at": [x, y, z] }],
+//     "state"?: "<tracing state.json>",          // picture, masks, and the fitted camera of its document
+//     "parts"?: [{ "name": "pod", "picture": "<mask>" | { "rest_of": "<mask>", "minus": ["<mask>", ...] },
+//                  "model": "<region, op id or role>" | ["...", ...] }],
+//     "facet"?: { "size": 0.6, ... },             // facetBody options
+//     "close"?: ["<region or op id>", ...],         // close-ups on the sheets
+//     "light"?: { "key": "upper_front_left" | [x, y, z], "space": "world" | "camera", "ratio": 4 } }
+// Writes in <out>: parts.json (the bodies side by side, kernel form with landmarks: the mesh for the
+// camera op), compare.txt and compare.png (picture parts cyan, model parts as seen orange),
+// faceted.json, sheet-*.png.
+import fs from "node:fs";
+import path from "node:path";
+import { MeshKernel } from "../../../../../src/core3d/kernel/mesh/index.ts";
+import type { RegionMesh } from "../../../../../src/core3d/kernel/mesh/index.ts";
+import { meshToJSON } from "../../../../../src/core3d/kernel/mesh/types.ts";
+import { Studio } from "../../../../../src/core3d/look/sheet.ts";
+import { fromRegionMesh } from "../../../../../src/core3d/look/mesh.ts";
+import { buildSkin, type SkinSpec } from "../../../../../src/core3d/soft/skin.ts";
+import { facetBody, joinBodies } from "../../../../../src/core3d/soft/join.ts";
+import type { SoftBody } from "../../../../../src/core3d/soft/types.ts";
+import {
+  basisFromLook,
+  trianglesNamed,
+} from "../../../../../src/core3d/ref/campairs.ts";
+import { comparePerspectiveParts } from "../../../../../src/core3d/compare/perspective.ts";
+import { maskLoops } from "../../../../../src/core3d/ref/maskborder.ts";
+import { decode, renderCrop } from "../../../../../src/core3d/backends/picture.ts";
+
+type V3 = [number, number, number];
+type Config = {
+  out: string;
+  /** Mesh spacing for every skin that states none, metres. */
+  detail?: number;
+  bodies: { name: string; skin: SkinSpec; mirror?: string }[];
+  landmarks?: { name: string; at: V3 }[];
+  state?: string;
+  parts?: {
+    name: string;
+    picture: string | { rest_of: string; minus: string[] };
+    model: string | string[];
+  }[];
+  facet?: Record<string, unknown>;
+  close?: string[];
+  light?: { key?: string | V3; space?: "world" | "camera"; ratio?: number };
+};
+
+const [cfgFile, ...steps] = process.argv.slice(2);
+const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as Config;
+const want = new Set(steps.length ? steps : ["build", "compare"]);
+fs.mkdirSync(cfg.out, { recursive: true });
+const k = await MeshKernel.load();
+
+// ---------------------------------------------------------------- bodies side by side
+const built: { name: string; body: SoftBody; mirror?: string }[] = [];
+for (const b of cfg.bodies) {
+  const t = Date.now();
+  const body = buildSkin(b.name, cfg.detail ? { detail: cfg.detail, ...b.skin } : b.skin);
+  built.push({ name: b.name, body, mirror: b.mirror });
+  console.log(
+    `${b.name}: ${body.mesh.triangles.length / 3} triangles (${Date.now() - t} ms)${body.report.length ? `; ${body.report[0]}` : ""}`,
+  );
+}
+
+/** The bodies as one mesh (not joined): mirrored copies flipped in x with their own op id. */
+function sideBySide(): {
+  positions: number[];
+  triangles: number[];
+  region: number[];
+  regions: { name: string; op: string }[];
+} {
+  const positions: number[] = [];
+  const triangles: number[] = [];
+  const region: number[] = [];
+  const regions: { name: string; op: string }[] = [];
+  const add = (m: RegionMesh, op: string, rename: string | null) => {
+    const o = positions.length / 3;
+    const r0 = regions.length;
+    for (const r of m.regions) {
+      const name = rename ? r.name.replace(/^[^:]*:/, `${rename}:`) : r.name;
+      regions.push({ name, op: rename ?? op });
+    }
+    for (let i = 0; i < m.positions.length; i += 3)
+      positions.push(
+        rename ? -m.positions[i] : m.positions[i],
+        m.positions[i + 1],
+        m.positions[i + 2],
+      );
+    for (let t = 0; t < m.triangles.length; t += 3) {
+      const a = m.triangles[t] + o;
+      const b = m.triangles[t + 1] + o;
+      const c = m.triangles[t + 2] + o;
+      if (rename) triangles.push(a, c, b);
+      else triangles.push(a, b, c);
+      region.push(m.region[t / 3] + r0);
+    }
+  };
+  for (const b of built) {
+    add(b.body.mesh, b.name, null);
+    if (b.mirror) add(b.body.mesh, b.name, b.mirror);
+  }
+  return { positions, triangles, region, regions };
+}
+
+const side = sideBySide();
+fs.writeFileSync(
+  path.join(cfg.out, "parts.json"),
+  JSON.stringify({ ...side, hardEdges: [], landmarks: cfg.landmarks ?? [] }),
+);
+console.log(
+  `parts.json: ${side.triangles.length / 3} triangles, ${side.regions.length} regions`,
+);
+
+// ---------------------------------------------------------------- compare over the picture
+type St = {
+  picture: string;
+  width: number;
+  height: number;
+  doc: string;
+  masks: { name: string; png: string }[];
+};
+let look: Record<string, unknown> | null = null;
+let st: St | null = null;
+if (cfg.state) {
+  st = JSON.parse(fs.readFileSync(cfg.state, "utf8")) as St;
+  const doc = JSON.parse(fs.readFileSync(st.doc, "utf8"));
+  look = doc.references.pictures[0].camera ?? null;
+}
+
+async function maskOf(name: string): Promise<Uint8Array> {
+  const m = st!.masks.find((x) => x.name === name);
+  if (!m) throw new Error(`no mask ${name} in the state`);
+  const r = await decode(m.png);
+  const out = new Uint8Array(st!.width * st!.height);
+  for (let i = 0; i < out.length; i++) out[i] = r.data[i * r.channels];
+  return out;
+}
+
+if (want.has("compare") && st && look) {
+  const W = st.width;
+  const H = st.height;
+  const B = basisFromLook(look as never, W, H);
+  const names = side.regions.map((r) => r.name);
+  const parts = [];
+  for (const p of cfg.parts ?? []) {
+    let mask: Uint8Array;
+    if (typeof p.picture === "string") mask = await maskOf(p.picture);
+    else {
+      mask = await maskOf(p.picture.rest_of);
+      for (const n of p.picture.minus) {
+        const o = await maskOf(n);
+        for (let i = 0; i < mask.length; i++) if (o[i] >= 128) mask[i] = 0;
+      }
+    }
+    const models = Array.isArray(p.model) ? p.model : [p.model];
+    const tris = [
+      ...new Set(models.flatMap((m) => trianglesNamed(side.region, names, m))),
+    ];
+    if (!tris.length) console.log(`(${p.name}: no model triangles for ${models.join(", ")})`);
+    parts.push({ name: p.name, mask, tris });
+  }
+  const t = Date.now();
+  const res = comparePerspectiveParts(
+    { positions: side.positions, indices: side.triangles },
+    B,
+    W,
+    H,
+    parts,
+  );
+  const text = [`compare over the picture (${Date.now() - t} ms):`, ...res.lines].join("\n");
+  console.log(text);
+  fs.writeFileSync(path.join(cfg.out, "compare.txt"), text);
+  // picture parts cyan, model parts as seen orange
+  const svg: string[] = [];
+  const { groupRenderBasis } = await import("../../../../../src/core3d/ref/campairs.ts");
+  const nt = side.triangles.length / 3;
+  const top = 26;
+  const pathOf = (pts: [number, number][]) =>
+    `M${pts.map((q) => `${q[0].toFixed(1)},${(q[1] + top).toFixed(1)}`).join("L")}Z`;
+  parts.forEach((p, i) => {
+    for (const l of maskLoops({ width: W, height: H, a: p.mask }))
+      svg.push(`<path d="${pathOf(l.pts)}" fill="none" stroke="#36e0ff" stroke-width="1.6"/>`);
+    const g = new Int32Array(nt).fill(-1);
+    for (const t2 of p.tris) g[t2] = 0;
+    const ids = groupRenderBasis(
+      { positions: side.positions, indices: side.triangles },
+      g,
+      B,
+      W,
+      H,
+    ).ids;
+    const a = new Uint8Array(W * H);
+    for (let j = 0; j < a.length; j++) a[j] = ids[j] === 0 ? 255 : 0;
+    for (const l of maskLoops({ width: W, height: H, a }))
+      svg.push(`<path d="${pathOf(l.pts)}" fill="none" stroke="#ff8c1a" stroke-width="1.6"/>`);
+    const r = res.parts[i];
+    if (r.worstAt)
+      svg.push(
+        `<circle cx="${r.worstAt[0]}" cy="${r.worstAt[1] + top}" r="12" fill="none" stroke="#ff2a2a" stroke-width="2.5"/>`,
+        `<text x="${r.worstAt[0] + 15}" y="${r.worstAt[1] + top}" font-family="sans-serif" font-size="14" fill="#ff2a2a" stroke="#000" stroke-width="3" paint-order="stroke">${p.name} ${r.worstPx} px</text>`,
+      );
+  });
+  svg.push(
+    `<text x="6" y="18" font-family="sans-serif" font-size="15" fill="#eee">cyan: picture parts; orange: model parts as seen through the fitted camera; red: worst gap per part</text>`,
+  );
+  await renderCrop(
+    st.picture,
+    { x: 0, y: 0, w: W, h: H },
+    1,
+    { left: 0, top },
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H + top}">${svg.join("")}</svg>`,
+    path.join(cfg.out, "compare.png"),
+    true,
+  );
+}
+
+// ---------------------------------------------------------------- join, facet, sheets
+if (want.has("facet") || want.has("sheets")) {
+  const t = Date.now();
+  const joined = joinBodies(
+    k,
+    "craft",
+    built.map((b) => ({ name: b.name, body: b.body, mirror: !!b.mirror })),
+  );
+  console.log(`joined (${Date.now() - t} ms): ${joined.report.slice(0, 3).join("; ")}`);
+  const t2 = Date.now();
+  const f = facetBody(k, joined, {
+    size: 0.6,
+    uneven: 0.6,
+    seed: 3,
+    symmetry: true,
+    ...(cfg.facet ?? {}),
+  });
+  console.log(`faceted (${Date.now() - t2} ms):\n  ${f.report.join("\n  ")}`);
+  const m = f.mesh;
+  console.log(
+    `faceted: ${m.triangles.length / 3} triangles, ${m.check?.ok ? "valid" : `NOT valid: ${m.check?.message}`}`,
+  );
+  fs.writeFileSync(path.join(cfg.out, "faceted.json"), JSON.stringify(meshToJSON(m)));
+  if (want.has("sheets")) {
+    const studio = new Studio();
+    const lookMesh = fromRegionMesh(m, "tone");
+    const light = cfg.light ?? { key: "upper_front_left", ratio: 4 };
+    const base = { edges: "both" as const, mode: "colors" as const, light };
+    const write = async (name: string, opts: Record<string, unknown>) => {
+      const s = await studio.sheet(lookMesh, { ...base, ...opts });
+      const file = path.join(cfg.out, `${name}.png`);
+      fs.writeFileSync(file, s.png);
+      console.log(
+        `${file}: light ${s.light}${s.overlay ? `; overlay gap ${s.overlay.gapPx} px` : ""}${s.closeCamera ? `; ${s.closeCamera}` : ""}`,
+      );
+    };
+    await write("sheet-views", {});
+    if (st && look) {
+      const view = { camera: look, name: "picture camera" };
+      await write("sheet-picture", {
+        views: [],
+        tile: Math.max(700, Math.min(1000, st.height)),
+        reference: { file: st.picture, view },
+      });
+    }
+    for (const c of cfg.close ?? [])
+      await write(`sheet-close-${c.replace(/[^a-z0-9_.-]/gi, "_")}`, {
+        views: ["front_left", "left", "top", "front"],
+        close: { region: c, pad: 0.3 },
+      });
+    await studio.close();
+  }
+}

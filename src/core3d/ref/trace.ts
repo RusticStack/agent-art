@@ -37,6 +37,7 @@ import {
   type CamPair,
   type V3,
 } from "./camera.ts";
+import { trianglesNamed } from "./campairs.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { lookSheet, resolveView } from "../look/sheet.ts";
 import { gradientAt, type Gradient } from "./edges.ts";
@@ -2020,26 +2021,8 @@ async function cameraPairs(
     }
   }
   const names = mesh.regionNames ?? [];
-  const regionOf = (want: string): number[] => {
-    const role = (n: string) => n.slice(n.indexOf(":") + 1);
-    const hit = names
-      .map((n, i) => ({ n, i }))
-      .filter(
-        ({ n }) =>
-          n === want ||
-          n.startsWith(`${want}:`) ||
-          role(n) === want ||
-          role(n).startsWith(`${want}.`) ||
-          role(n).startsWith(`${want}-`),
-      )
-      .map((x) => x.i);
-    if (!hit.length || !mesh.region) return [];
-    const set = new Set(hit);
-    const tris: number[] = [];
-    for (let t = 0; t < mesh.region.length; t++)
-      if (set.has(mesh.region[t])) tris.push(t);
-    return tris;
-  };
+  const regionOf = (want: string): number[] =>
+    mesh.region ? trianglesNamed(mesh.region, names, want) : [];
   const out: CamPair[] = [];
   for (const [i, item] of raw.entries()) {
     const p = item as { picture?: unknown; model?: unknown; name?: unknown };
