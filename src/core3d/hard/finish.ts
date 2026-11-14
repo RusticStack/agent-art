@@ -287,6 +287,9 @@ export function placeWords(p: Part, at: Vec3): string {
 
 const MARGIN = 0.9;
 const TOO_SHORT = "too short: under twice the size";
+const NO_ROOM = "no room";
+/** Refused edges probed for a smaller size that works alone, per step. */
+const PROBES = 6;
 
 /** An edge name with pattern copy numbers and piece numbers taken out: the same edge on every copy. */
 const edgeBase = (edge: string) => edge.replace(/#\d+/g, "");
@@ -412,6 +415,7 @@ export function runFinish(
     };
     // 2. sizes checked per edge against what its two faces allow (co-selected edges share a face)
     const tooLarge: { w: Want; allows: number }[] = [];
+    const dropped = new Set<Want>();
     for (const kind of ["chamfer", "fillet"] as const) {
       const set = wants.filter((w) => w.kind === kind);
       if (!set.length) continue;
@@ -420,7 +424,20 @@ export function runFinish(
         const allows = lim[k].allows;
         if (allows <= w.asked) {
           const clamp = rules[w.rule].clamp ?? spec.clamp ?? false;
-          if (clamp) {
+          if (clamp && floor5(allows * MARGIN) < 1e-5) {
+            // nothing fits: another edge of one of its faces touches it away from its ends
+            // (a T where a join or a cut meets it); dropped, never the whole step
+            dropped.add(w);
+            const e = byName.get(w.edge)!;
+            report.refused.push({
+              edge: w.edge,
+              kind,
+              asked: w.asked,
+              size: 0,
+              at: e.mid,
+              why: `${NO_ROOM}: another edge of its faces is ${fmt(allows)} m from it${lim[k].near ? ` at ${fmtP(lim[k].near!)} m` : ""} (a join or cut meets it there)`,
+            });
+          } else if (clamp) {
             w.size = floor5(allows * MARGIN);
             report.clamped.push({
               edge: w.edge,
@@ -468,7 +485,7 @@ export function runFinish(
     const faces0 = p.names().length;
     const groups: Want[][] = [];
     for (const r of rules.map((_, i) => i)) {
-      const g = wants.filter((w) => w.rule === r);
+      const g = wants.filter((w) => w.rule === r && !dropped.has(w));
       if (g.length) groups.push(g);
     }
     groups.sort(
@@ -485,6 +502,7 @@ export function runFinish(
     const present = (w: Want) => p.edges({ names: [w.edge] }).items.length > 0;
     // kinds of edge the library refused alone: signature -> first edge and the probe's answer
     const failed = new Map<string, { edge: string; best: number | null }>();
+    let probes = 0;
     const sig = (w: Want) =>
       `${w.kind} ${fmt(w.size)} ${edgeKind(w.orig ?? w.edge)} ${fmt(byName.get(w.orig ?? w.edge)!.length)}`;
     const refuse = (w: Want) => {
@@ -498,11 +516,14 @@ export function runFinish(
         return;
       }
       const e = byName.get(w.orig ?? w.edge)!;
-      const best = largestAlone(cad, p, w, w.size / 2);
+      // each probe is a whole library call on a copy of the part: a few per step, so a large
+      // joined model is not probed edge by edge
+      const probe = probes++ < PROBES;
+      const best = probe ? largestAlone(cad, p, w, w.size / 2) : null;
       failed.set(s, { edge: w.edge, best });
       report.refused.push({
         ...outcome(w),
-        why: `the library refused it at the ${placeWords(p, e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : ""}`,
+        why: `the library refused it at the ${placeWords(p, e.mid)}${best !== null ? `; ${fmt(best)} m works alone` : probe ? "" : " (not probed for a smaller size)"}`,
       });
     };
     // an edge an earlier set in this step renamed (its faces were split): the edge between
@@ -534,7 +555,7 @@ export function runFinish(
         else
           report.refused.push({
             ...outcome(w),
-            why: "an earlier rule's finish removed this edge",
+            why: "a finish applied before it in this step cut into its faces; the edge is gone or no longer between the same faces",
           });
       }
       // a kind of edge already refused alone: refused again without a library call
