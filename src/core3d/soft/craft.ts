@@ -52,6 +52,7 @@ import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
 import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
+import { redraw, regionFilter } from "./drawn.ts";
 
 type V2 = [number, number];
 
@@ -991,6 +992,21 @@ export function buildCraft(
     }
   }
   const ok = bodies.every((b) => b.ok);
+  // lines drawn on a body's panels, laid again on the finished mesh (on that body's triangles)
+  const drawn = [...built.entries()].flatMap(([name, b]) =>
+    b.drawn ? redraw(mesh, b.drawn, regionFilter(mesh, name)) : [],
+  );
+  if (drawn.length)
+    lines.push(
+      `drawn lines: ${drawn.length} laid on the finished panels (${drawn.reduce((a, d) => a + d.stretches.length, 0)} stretches)${
+        drawn.some((d) => d.missed > 1e-3)
+          ? `; off the panels: ${drawn
+              .filter((d) => d.missed > 1e-3)
+              .map((d) => ` ${Math.round(d.missed * 100) / 100} m`)
+              .join(", ")}`
+          : ""
+      }`,
+    );
   const report = [
     `craft ${op}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mirror).length} mirrored), ${bodies.filter((b) => b.ok).length} valid${spec.join && joined ? `; joined: ${mesh.check?.ok ? "one closed, valid piece" : `NOT valid: ${mesh.check?.message ?? ""}`}` : ""}, ${mesh.triangles.length / 3} triangles`,
     ...gaps.map(
@@ -1010,5 +1026,9 @@ export function buildCraft(
     landmarks: [],
     report,
   };
-  return Object.assign(base, { report, craft: { bodies, gaps } });
+  return Object.assign(base, {
+    report,
+    craft: { bodies, gaps },
+    ...(drawn.length ? { drawn } : {}),
+  });
 }

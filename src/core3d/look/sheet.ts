@@ -335,6 +335,8 @@ export type SheetOptions = {
    */
   flat?: { region: string | string[]; colour: string | V3 }[];
   marks?: Marks;
+  /** Lines drawn on the model as thin dark lines, hidden where the model covers them (seams laid on panels), metres. */
+  seams?: V3[][];
   /** Faults from the kernel's validity report (its `faults` list, or the whole report). */
   faults?: FaultLine[] | { faults: FaultLine[] };
   reference?: Reference;
@@ -1002,6 +1004,7 @@ export class Studio {
       look?: LookLight | null;
       normals?: string | null;
       glass?: string | null;
+      seams?: string | null;
       texture?: {
         uv: string;
         baseColor: string;
@@ -1019,6 +1022,14 @@ export class Studio {
       clay: opts.clay,
       edges,
       hardEdges: mesh.hardEdges ? b64(mesh.hardEdges, "u32") : null,
+      seams: opts.seams?.length
+        ? b64(
+            opts.seams.flatMap((l) =>
+              l.slice(1).flatMap((p, i) => [...l[i], ...p]),
+            ),
+            "f32",
+          )
+        : null,
       regions:
         mesh.region && wireMarks.regions ? b64(mesh.region, "u32") : null,
       marks: wireMarks,

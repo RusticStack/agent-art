@@ -6,6 +6,7 @@ import type { PlateSpec } from "./plate.ts";
 import type { FacetsSpec } from "./facets.ts";
 import type { BandsSpec } from "./band.ts";
 import type { RecessesSpec } from "./recess.ts";
+import type { DrawnLine } from "./drawn.ts";
 
 /** A named line on the body, as points in metres (kept as hard edges in the mesh too). */
 export interface NamedLine {
@@ -72,4 +73,6 @@ export interface SoftBody {
   report: string[];
   /** Skins and joins: what structured faceting rebuilds from. */
   structure?: SoftStructure;
+  /** Lines drawn on the panels, not built (statements with `as: "drawn"`). */
+  drawn?: DrawnLine[];
 }

@@ -66,6 +66,8 @@ import {
   type DesignParams,
 } from "./designed.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
+import { drawLines, lineCosts } from "./drawn.ts";
+import { foldWords, measureFolds, type FoldStatement } from "./folds.ts";
 
 export type LineSpec = V2[] | OutlineRef;
 
@@ -93,6 +95,8 @@ export interface SculptSpec {
   /** Character line: the raised side falls back to the skin over this distance (default 0.25 m). */
   fade?: number;
   at?: V2;
+  /** "drawn": not built; laid on the panels as a line (raised or sunk by its height for the surface stage). */
+  as?: "built" | "drawn";
 }
 
 export interface SpanSpec {
@@ -147,6 +151,8 @@ export interface PlanformSpec {
     rise?: number;
     width?: number;
     surface?: "top" | "bottom";
+    /** "drawn": a line on the panels, not built; "fold": kept as an edge at any panel size. */
+    as?: "built" | "drawn" | "fold";
   }[];
   /** Raised spines along a line: flat top `width` (half), flanks `flank`; top from a side outline or `height` above the skin. */
   spines?: {
@@ -156,6 +162,8 @@ export interface PlanformSpec {
     flank?: number;
     top?: OutlineRef;
     height?: number;
+    /** "drawn": its top edges laid on the panels as lines; "fold": kept at any panel size. */
+    as?: "built" | "drawn" | "fold";
   }[];
   /** Steps along a line: the skin on one side raised by `height` over `width`. */
   steps?: {
@@ -164,6 +172,7 @@ export interface PlanformSpec {
     height: number;
     side?: "left" | "right";
     width?: number;
+    as?: "built" | "drawn";
   }[];
   /**
    * Sections across the span: between two span lines (`span`: [x from, x to] m, or a pod's top
@@ -1027,8 +1036,16 @@ export function buildPlanform(
   const keepLines = new Set<V2[]>();
   // lines that end on the centre line (a centred spine's square ends)
   const toCentre = new Set<V2[]>();
+  // lines of one skin only (1 top, -1 bottom): the other skin's panels do not take their points
+  const lineSide = new Map<V2[], 1 | -1>();
   const bands: { name: string; pts: V2[]; width: number }[] = [];
   const creaseNames: string[] = [];
+  // lines drawn on the panels, not built (drawn.ts)
+  const drawnStated: Parameters<typeof drawLines>[1] = [];
+  // folds: kept as edges at any panel size (never snapped, thinned or merged away)
+  const foldLines = new Set<V2[]>();
+  const foldStated: FoldStatement[] = [];
+  const foldRidges = new Set<string>();
   for (const c of spec.creases ?? []) {
     let pts: V2[];
     if (c.side) {
@@ -1067,8 +1084,26 @@ export function buildPlanform(
       words.push(`warning: crease ${c.name} has no part on the plan; left out`);
       continue;
     }
+    if (c.as === "drawn") {
+      drawnStated.push({
+        name: `crease ${c.name}`,
+        kind: !c.rise ? "seam" : c.rise > 0 ? "raised" : "sunk",
+        ...(c.rise ? { by: Math.abs(c.rise) } : {}),
+        surface: c.surface ?? "top",
+        plan: pts,
+        mirror: true,
+      });
+      continue;
+    }
+    if (c.as === "fold") {
+      foldLines.add(pts);
+      foldRidges.add(c.name);
+      const w = c.width ?? 0.3;
+      foldStated.push({ name: `crease ${c.name}`, pts, left: w, right: w });
+    }
     conLines.push(pts);
     lineName.set(pts, `crease ${c.name}`);
+    if (c.rise) lineSide.set(pts, c.surface === "bottom" ? -1 : 1);
     creaseNames.push(c.name);
     if (c.rise)
       field.ridges.push({
@@ -1092,6 +1127,19 @@ export function buildPlanform(
     const pts = lineOf(s.line, `spine ${s.name}`);
     const width = s.width ?? 0.1;
     const flank = s.flank ?? width;
+    if (s.as === "drawn") {
+      const onC = pts.every((p) => p[0] < 1e-6);
+      for (const d of onC ? [width] : [width, -width])
+        drawnStated.push({
+          name: `spine ${s.name}${onC ? "" : d > 0 ? " left" : " right"}`,
+          kind: "raised",
+          by: s.height ?? 0.1,
+          surface: "top",
+          plan: offsetLine(pts, d),
+          mirror: true,
+        });
+      continue;
+    }
     let topAt: ((z: number) => number | null) | null = null;
     if (s.top) {
       const r = res(s.top, `spine ${s.name}: top`, ["left", "right"]);
@@ -1154,6 +1202,18 @@ export function buildPlanform(
           ];
       for (const l of ls) {
         conLines.push(l);
+        lineSide.set(l, 1);
+        if (s.as === "fold") {
+          foldLines.add(l);
+          // the top edge: outward (the offset's side) down the flank, inward across the top
+          if (d === width)
+            foldStated.push({
+              name: `spine ${s.name}`,
+              pts: l,
+              left: l === ls[1] ? width : flank,
+              right: l === ls[1] ? flank : width,
+            });
+        }
         if (onCentre && sq) toCentre.add(l);
         lineName.set(l, `spine ${s.name} ${d === width ? "top edge" : "foot"}`);
       }
@@ -1162,6 +1222,7 @@ export function buildPlanform(
       for (const sg of onCentre ? [1] : [1, -1]) {
         const hip = [e.P(0, sg * width), e.P(flank, sg * (width + flank))];
         conLines.push(hip);
+        lineSide.set(hip, 1);
         lineName.set(hip, `spine ${s.name} end`);
       }
     words.push(
@@ -1172,10 +1233,23 @@ export function buildPlanform(
     const pts = lineOf(s.line, `step ${s.name}`);
     const width = s.width ?? 0.03;
     const side = s.side === "right" ? -1 : 1;
+    if (s.as === "drawn") {
+      drawnStated.push({
+        name: `step ${s.name}`,
+        kind: s.height >= 0 ? "raised" : "sunk",
+        by: Math.abs(s.height),
+        surface: "top",
+        plan: pts,
+        mirror: true,
+      });
+      continue;
+    }
     field.steps.push({ name: s.name, pts, height: s.height, side, width });
     // the ramp's far edge on the raised side (offsetLine's positive side is the line's left)
     const ramp = offsetLine(pts, side * width);
     conLines.push(pts, ramp);
+    lineSide.set(pts, 1);
+    lineSide.set(ramp, 1);
     lineName.set(pts, `step ${s.name}`);
     lineName.set(ramp, `step ${s.name} ramp`);
     words.push(
@@ -1207,6 +1281,17 @@ export function buildPlanform(
       const pts = lineOf(s.line, `character line ${s.name}`);
       const height = s.height ?? 0.03;
       const width = s.width ?? 0.05;
+      if (s.as === "drawn") {
+        drawnStated.push({
+          name: `character line ${s.name}`,
+          kind: height >= 0 ? "raised" : "sunk",
+          by: Math.abs(height),
+          surface: "top",
+          plan: pts,
+          mirror: true,
+        });
+        continue;
+      }
       const side = s.side === "right" ? -1 : 1;
       const fade = s.fade ?? 0.25;
       field.steps.push({ name: s.name, pts, height, side, width, fade });
@@ -1222,6 +1307,7 @@ export function buildPlanform(
       if (facet && o.length > 2) sculptTips.push(s.name);
       for (const h of halves(strip)) {
         conLines.push(h);
+        lineSide.set(h, 1);
         lineName.set(h, `character line ${s.name}`);
         noSnap.set(h, rimStep(width));
       }
@@ -1247,6 +1333,20 @@ export function buildPlanform(
       ) < 1e-9
     )
       given.pop();
+    if (s.as === "drawn") {
+      // the outline as given, closed; one side only is mirrored
+      const crosses =
+        given.some((q) => q[0] < -1e-6) && given.some((q) => q[0] > 1e-6);
+      drawnStated.push({
+        name: `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}`,
+        kind: s.kind === "raised" ? "raised" : "sunk",
+        by: Math.abs(s.depth ?? 0.03),
+        surface: s.surface ?? "top",
+        plan: [...given, given[0]],
+        mirror: !crosses,
+      });
+      continue;
+    }
     // on the centre line: an outline across x 0 is cut there, one closing on x 0 has no rim there
     let co: CentreOutline;
     try {
@@ -1281,6 +1381,7 @@ export function buildPlanform(
       ? [...rimRuns(loop, onC), ...rimRuns(inner, onC)]
       : [...halves(loop), ...halves(inner)];
     for (const r of rings) {
+      lineSide.set(r, surface === "bottom" ? -1 : 1);
       if (onC) toCentre.add(r);
       noSnap.set(r, rimStep(width));
       lineName.set(
@@ -1319,6 +1420,7 @@ export function buildPlanform(
     const pts = l.pts.map((p) => [Math.abs(p[0]), p[1]] as V2);
     conLines.push(pts);
     lineName.set(pts, l.name);
+    lineSide.set(pts, 1);
     keepLines.add(pts);
     if (pts[0][0] < 1e-6 || pts[pts.length - 1][0] < 1e-6) toCentre.add(pts);
     words.push(
@@ -1374,7 +1476,8 @@ export function buildPlanform(
             snap: !noSnap.has(pts),
             name: lineName.get(pts),
             toCentre: toCentre.has(pts),
-            keep: keepLines.has(pts),
+            keep: keepLines.has(pts) || foldLines.has(pts),
+            ...(lineSide.has(pts) ? { side: lineSide.get(pts) } : {}),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           ...softLines.map((pts) => ({
@@ -1384,6 +1487,7 @@ export function buildPlanform(
             snap: false,
             name: lineName.get(pts),
             toCentre: toCentre.has(pts),
+            ...(lineSide.has(pts) ? { side: lineSide.get(pts) } : {}),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           // where a ridge or groove fades out: panel lines, so the band is two flat strips
@@ -1393,6 +1497,8 @@ export function buildPlanform(
                 pts,
                 hard: false,
                 src: -1,
+                // (a fold's band: kept at any panel size, so the fold keeps its turn)
+                ...(foldRidges.has(r.name) ? { keep: true, snap: false } : {}),
               })),
             ),
           ),
@@ -1502,7 +1608,10 @@ export function buildPlanform(
       rake: c.rake ?? 0,
     })),
     bands,
-    { wallStep: spec.facets ? spec.facets.size : 0 },
+    {
+      wallStep: spec.facets ? spec.facets.size : 0,
+      ...(panels ? { only: panels.only } : {}),
+    },
   );
   for (const n of L.notes) words.push(`warning: ${n}`);
   const mesh: RegionMesh = makeMesh({
@@ -1560,6 +1669,24 @@ export function buildPlanform(
     under5 = byFace.under5;
   }
   const faces = flatFaces(mesh, 0.5);
+  // drawn lines laid on the panels; per built line its thin faces and the roughness along it
+  const drawn = drawLines(
+    mesh,
+    drawnStated.map((d) => ({ ...d, name: `${op}:${d.name}` })),
+  );
+  const foldMeasured = foldStated.length
+    ? measureFolds(mesh, foldStated, (x, z) => field.heights(x, z).top)
+    : [];
+  const lineWords = facet
+    ? lineCosts(
+        mesh,
+        conLines
+          .filter((l) => lineName.has(l))
+          .map((l) => ({ name: lineName.get(l)!, pts: l })),
+        drawn,
+        facet.size,
+      )
+    : [];
   // named lines: creases and spine edges on the top surface, mirrored
   const named: NamedLine[] = [];
   const lift = (pts: V2[], sx: number): Vec3[] =>
@@ -1730,6 +1857,8 @@ export function buildPlanform(
     ),
     ...viewWords,
     ...words,
+    ...foldWords(foldMeasured),
+    ...lineWords,
     `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
     panels
       ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? FACET_ROWS).join(", ")} of its closing distance${spec.edge_rows ? "" : ", the first on round edges only; on a designed edge also where its smaller corner meets its flat"}), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.crossings ? `${panels.stats.crossings} crossings of two lines moved onto a point of the first beside them (nearer than ${r3(Math.max(0.01, 0.3 * facet!.size))} m); ` : ""}${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
@@ -1761,6 +1890,7 @@ export function buildPlanform(
     lines: named,
     landmarks: [],
     report,
+    ...(drawn.length ? { drawn } : {}),
     planform: {
       checks,
       stations,
