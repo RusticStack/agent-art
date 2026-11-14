@@ -1033,6 +1033,7 @@ export function applyFeature(
         (r) =>
           r.rel === "offset_from" &&
           !("view" in r) &&
+          Array.isArray((r as { point?: unknown }).point) &&
           Math.abs(
             dot(
               sub((r as { point: Vec3 }).point, host.frame.origin),
