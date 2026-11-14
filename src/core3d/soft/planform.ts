@@ -50,6 +50,14 @@ import {
   type BorderPoint,
 } from "./planform-mesh.ts";
 import { CORNER_ROW, panelMesh } from "./planform-panels.ts";
+import { stripWords } from "./strips.ts";
+import {
+  centreOutline,
+  insetOnCentre,
+  rimRuns,
+  type CentreOutline,
+} from "./centre-line.ts";
+import { faceAngles } from "../kernel/mesh/face-angles.ts";
 import { skinGap, type SkinGap } from "./skin-gap.ts";
 import {
   clampParams,
@@ -170,7 +178,14 @@ export interface PlanformSpec {
   /** Sculpting on the skin: hollows, raised panels, character lines, notches (see SculptSpec). */
   sculpt?: SculptSpec[];
   /** Flat facets: no two points nearer than `size` m, a point only where the skin leaves the facets by over `tol`. */
-  facets?: { size: number; tol?: number; angle?: number };
+  facets?: {
+    size: number;
+    tol?: number;
+    angle?: number;
+    strips?: boolean;
+    /** Extra hard panel lines (a faceted canopy's foot: the body's panels share its edge row). */
+    lines?: { name: string; pts: V2[] }[];
+  };
   /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.15, 0.45, 1], the 0.15 row on round edges only; smooth [0.12, 0.35, 0.7]). */
   edge_rows?: number[];
   /** Smooth skin: largest triangle edge, metres (default length / 60). */
@@ -203,6 +218,8 @@ export interface PlanformInfo {
     pts: V2[];
     tris: [number, number, number][];
     hard: [number, number][];
+    /** With facets: the layout's lines (hard, station, column, row, soft) as built. */
+    layout?: { kind: string; pts: V2[]; name?: string }[];
   };
 }
 
@@ -986,7 +1003,18 @@ export function buildPlanform(
     const r = res(l as OutlineRef, role, ["top", "bottom"]);
     return poly2(r, 0, 2, 1).map((p) => [Math.abs(p[0]), p[1]] as V2);
   };
+  // as given, both sides of the centre line (a sculpting outline is cut at x 0, not folded)
+  const lineRaw = (l: LineSpec, role: string): V2[] => {
+    if (Array.isArray(l) && Array.isArray(l[0]))
+      return (l as V2[]).map((p) => [p[0], p[1]] as V2);
+    const r = res(l as OutlineRef, role, ["top", "bottom"]);
+    return poly2(r, 0, 2, 1).map((p) => [p[0], p[1]] as V2);
+  };
   const conLines: V2[][] = [];
+  // each layout line's name in the reply (where a thin panel lies, the lines meeting there)
+  const lineName = new Map<V2[], string>();
+  // lines that end on the centre line (a centred spine's square ends)
+  const toCentre = new Set<V2[]>();
   const bands: { name: string; pts: V2[]; width: number }[] = [];
   const creaseNames: string[] = [];
   for (const c of spec.creases ?? []) {
@@ -1028,6 +1056,7 @@ export function buildPlanform(
       continue;
     }
     conLines.push(pts);
+    lineName.set(pts, `crease ${c.name}`);
     creaseNames.push(c.name);
     if (c.rise)
       field.ridges.push({
@@ -1067,12 +1096,64 @@ export function buildPlanform(
     });
     bands.push({ name: s.name, pts, width });
     const onCentre = pts.every((p) => p[0] < 1e-6);
+    // each end is square: the top ends on a line across it, the end falls over the flank's width
+    // as one sloped face, and a hip line runs from each corner of the top to the foot's corner
+    const ends = [
+      { at: 0, E: pts[0], o: pts[1] },
+      { at: 1, E: pts[pts.length - 1], o: pts[pts.length - 2] },
+    ].map(({ at, E, o }) => {
+      const L = Math.hypot(E[0] - o[0], E[1] - o[1]) || 1;
+      const u: V2 = [(E[0] - o[0]) / L, (E[1] - o[1]) / L];
+      // the offset lines' positive side (left of the line's own direction)
+      const dir: V2 = at === 1 ? u : [-u[0], -u[1]];
+      const n: V2 = [-dir[1], dir[0]];
+      const P = (a: number, b: number): V2 => [
+        E[0] + u[0] * a + n[0] * b,
+        E[1] + u[1] * a + n[1] * b,
+      ];
+      return { at, E, P };
+    });
+    // (with strips only: the P3.3e layout keeps its lines as they were)
+    const sq = !!spec.facets && spec.facets.strips !== false;
+    const extend = (l: V2[], sgn: 1 | -1, top: boolean): V2[] => {
+      const out = l.slice();
+      for (const e of sq ? ends : []) {
+        const add: V2[] = top
+          ? sgn > 0
+            ? [onCentre ? e.E : e.P(0, -width)]
+            : []
+          : sgn > 0
+            ? [
+                e.P(flank, width + flank),
+                onCentre ? e.P(flank, 0) : e.P(flank, -(width + flank)),
+              ]
+            : [e.P(flank, -(width + flank))];
+        if (e.at === 0) out.unshift(...add.reverse());
+        else out.push(...add);
+      }
+      return out;
+    };
     for (const d of [width, width + flank]) {
-      conLines.push(offsetLine(pts, d));
-      if (!onCentre) conLines.push(offsetLine(pts, -d));
+      const ls = onCentre
+        ? [extend(offsetLine(pts, d), 1, d === width)]
+        : [
+            extend(offsetLine(pts, d), 1, d === width),
+            extend(offsetLine(pts, -d), -1, d === width),
+          ];
+      for (const l of ls) {
+        conLines.push(l);
+        if (onCentre && sq) toCentre.add(l);
+        lineName.set(l, `spine ${s.name} ${d === width ? "top edge" : "foot"}`);
+      }
     }
+    for (const e of sq ? ends : [])
+      for (const sg of onCentre ? [1] : [1, -1]) {
+        const hip = [e.P(0, sg * width), e.P(flank, sg * (width + flank))];
+        conLines.push(hip);
+        lineName.set(hip, `spine ${s.name} end`);
+      }
     words.push(
-      `spine ${s.name}: flat top ${r3(2 * width)} m wide, flanks ${r3(flank)} m, top ${s.top ? `from the side outline's upper line` : `${s.height ?? 0.1} m above the skin`}`,
+      `spine ${s.name}: flat top ${r3(2 * width)} m wide, flanks ${r3(flank)} m, top ${s.top ? `from the side outline's upper line` : `${s.height ?? 0.1} m above the skin`}; each end square, falling over ${r3(flank)} m as one sloped face`,
     );
   }
   for (const s of spec.steps ?? []) {
@@ -1081,7 +1162,10 @@ export function buildPlanform(
     const side = s.side === "right" ? -1 : 1;
     field.steps.push({ name: s.name, pts, height: s.height, side, width });
     // the ramp's far edge on the raised side (offsetLine's positive side is the line's left)
-    conLines.push(pts, offsetLine(pts, side * width));
+    const ramp = offsetLine(pts, side * width);
+    conLines.push(pts, ramp);
+    lineName.set(pts, `step ${s.name}`);
+    lineName.set(ramp, `step ${s.name} ramp`);
     words.push(
       `step ${s.name}: the skin on its ${s.side ?? "left"} raised ${s.height} m over ${width} m`,
     );
@@ -1126,6 +1210,7 @@ export function buildPlanform(
       if (facet && o.length > 2) sculptTips.push(s.name);
       for (const h of halves(strip)) {
         conLines.push(h);
+        lineName.set(h, `character line ${s.name}`);
         noSnap.set(h, rimStep(width));
       }
       softLines.push(offsetLine(pts, side * (width + fade)));
@@ -1141,15 +1226,28 @@ export function buildPlanform(
         op,
         `{ "kind": "${s.kind}", "name": "${s.name}", "outline": [[0.6, 1], [0.9, 1], [0.9, -1], [0.6, -1]], "depth": 0.04, "rim": "hard" }`,
       );
-    const loop = lineOf(s.outline, `${s.kind} ${s.name}`);
+    const given = lineRaw(s.outline, `${s.kind} ${s.name}`);
     if (
-      loop.length > 2 &&
+      given.length > 2 &&
       Math.hypot(
-        loop[0][0] - loop[loop.length - 1][0],
-        loop[0][1] - loop[loop.length - 1][1],
+        given[0][0] - given[given.length - 1][0],
+        given[0][1] - given[given.length - 1][1],
       ) < 1e-9
     )
-      loop.pop();
+      given.pop();
+    // on the centre line: an outline across x 0 is cut there, one closing on x 0 has no rim there
+    let co: CentreOutline;
+    try {
+      co = centreOutline(given);
+    } catch (why) {
+      throw fail(
+        `${s.kind} ${s.name}: ${String(why)}`,
+        op,
+        `{ "kind": "${s.kind}", "name": "${s.name}", "outline": [[-0.3, 1], [0.3, 1], [0.3, -1], [-0.3, -1]] }`,
+      );
+    }
+    const loop = co.loop;
+    const onC = co.centre.some((c) => c) ? co.centre : undefined;
     const dep = Math.abs(s.depth ?? 0.03) * (s.kind === "raised" ? -1 : 1);
     const width = s.width ?? 0.04;
     const hard = (s.rim ?? "hard") === "hard";
@@ -1162,16 +1260,28 @@ export function buildPlanform(
       width,
       hard,
       surface,
+      ...(onC ? { centre: onC } : {}),
     });
-    const inner = offsetLoop(loop, width);
-    const rings = [...halves(loop), ...halves(inner)];
-    for (const r of rings) noSnap.set(r, rimStep(width));
+    const inner = onC
+      ? insetOnCentre(loop, onC, width, offsetLoop)
+      : offsetLoop(loop, width);
+    const rings = onC
+      ? [...rimRuns(loop, onC), ...rimRuns(inner, onC)]
+      : [...halves(loop), ...halves(inner)];
+    for (const r of rings) {
+      if (onC) toCentre.add(r);
+      noSnap.set(r, rimStep(width));
+      lineName.set(
+        r,
+        `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}`,
+      );
+    }
     if (hard) conLines.push(...rings);
     else softLines.push(...rings);
     const xs = loop.map((q) => q[0]);
     const zs = loop.map((q) => q[1]);
     words.push(
-      `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}: ${r3(Math.abs(dep))} m ${s.kind === "raised" ? "out of" : "into"} the ${surface} inside an outline ${r3(Math.max(...xs) - Math.min(...xs))} by ${r3(Math.max(...zs) - Math.min(...zs))} m (x ${r3(Math.min(...xs))} to ${r3(Math.max(...xs))}, z ${r3(Math.min(...zs))} to ${r3(Math.max(...zs))}), ${hard ? "hard" : "soft"} rim falling over ${width} m; its rim and the floor's edge are ${hard ? "hard" : "soft"} panel lines${outside ? `; warning: ${outside} of its points lie off the plan` : ""}`,
+      `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}: ${r3(Math.abs(dep))} m ${s.kind === "raised" ? "out of" : "into"} the ${surface} inside an outline ${r3(Math.max(...xs) - Math.min(...xs))} by ${r3(Math.max(...zs) - Math.min(...zs))} m (x ${r3(Math.min(...xs))} to ${r3(Math.max(...xs))}, z ${r3(Math.min(...zs))} to ${r3(Math.max(...zs))}), ${hard ? "hard" : "soft"} rim falling over ${width} m; its rim and the floor's edge are ${hard ? "hard" : "soft"} panel lines${co.how === "crosses" ? `; it crosses the centre line: taken whole, its half at x >= 0 kept and mirrored (the given part at x < 0 lies within ${r3(co.mismatch)} m of that mirror)` : co.how === "closes" ? "; it closes on the centre line: no rim there, the mirror carries it on" : co.how === "mirrored" ? "; given at x < 0: its mirror taken" : ""}${outside ? `; warning: ${outside} of its points lie off the plan` : ""}`,
     );
   }
   for (const p of profiles)
@@ -1192,6 +1302,16 @@ export function buildPlanform(
     for (const s of segs) d = Math.min(d, segDist(q, s.a, s.b));
     return d;
   };
+  // extra hard lines (a faceted canopy's foot on this body: a shared edge row)
+  for (const l of facet?.lines ?? []) {
+    const pts = l.pts.map((p) => [Math.abs(p[0]), p[1]] as V2);
+    conLines.push(pts);
+    lineName.set(pts, l.name);
+    if (pts[0][0] < 1e-6 || pts[pts.length - 1][0] < 1e-6) toCentre.add(pts);
+    words.push(
+      `panel line ${l.name}: ${pts.length} points (${r3(polyLen(pts))} m), a hard panel line`,
+    );
+  }
   // soft layout lines (ridge bands' sides, station lines) give way to sculpted lines: broken where
   // they come within 0.3 x the panel size of one (a crossing there would sit beside a rim point)
   const giveWay = (pts: V2[]): V2[][] => {
@@ -1239,6 +1359,8 @@ export function buildPlanform(
             hard: true,
             src: i,
             snap: !noSnap.has(pts),
+            name: lineName.get(pts),
+            toCentre: toCentre.has(pts),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           ...softLines.map((pts) => ({
@@ -1246,6 +1368,8 @@ export function buildPlanform(
             hard: false,
             src: -1,
             snap: false,
+            name: lineName.get(pts),
+            toCentre: toCentre.has(pts),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           // where a ridge or groove fades out: panel lines, so the band is two flat strips
@@ -1264,7 +1388,7 @@ export function buildPlanform(
                   giveWay([
                     [p.st.x, z0],
                     [p.st.x, z1],
-                  ]).map((pts) => ({ pts, hard: false, src: -1 })),
+                  ]).map((pts) => ({ pts, hard: false, src: -1, col: true })),
                 )
               : [],
           ),
@@ -1276,6 +1400,13 @@ export function buildPlanform(
           rows: spec.edge_rows ?? [...FACET_ROWS, CORNER_ROW],
           roundOnly: spec.edge_rows ? 0 : 0.3,
           angle: facet.angle ?? 12,
+          strips: facet.strips !== false,
+          cutDepth: Object.fromEntries(
+            (spec.cuts ?? []).map((c) => [
+              c.name,
+              (c.recess ?? 0) + (c.inset ?? 0),
+            ]),
+          ),
         },
       )
     : null;
@@ -1404,6 +1535,14 @@ export function buildPlanform(
       smallest = Math.min(smallest, m);
       if (m < 5) under5++;
     }
+  }
+  // strips: a planar panel cut by its diagonal is one face; the least angle is the faces'
+  const byFace = panels?.stats.strip
+    ? faceAngles(mesh.positions, mesh.triangles)
+    : null;
+  if (byFace) {
+    smallest = byFace.least;
+    under5 = byFace.under5;
   }
   const faces = flatFaces(mesh, 0.5);
   // named lines: creases and spine edges on the top surface, mirrored
@@ -1560,7 +1699,7 @@ export function buildPlanform(
     );
   }
   const report = [
-    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet && sg ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(sg.err)} m at plan [${sg.at.map(r3).join(", ")}] (${sg.surface}), ${Math.round(sg.within * 100)} % of the skin within ${r3(Math.max(0.03, tol))} m)` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
+    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet && sg ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(sg.err)} m at plan [${sg.at.map(r3).join(", ")}] (${sg.surface}), ${Math.round(sg.within * 100)} % of the skin within ${r3(Math.max(0.03, tol))} m)` : ""}; smallest angle ${r3(smallest)} deg${byFace ? ` (of a flat face: a planar panel split by its diagonal counts as one), ${under5} faces` : `, ${under5} triangles`} under 5 deg`,
     ...(sg
       ? [
           `gap to the smooth skin (across it, every ${r3(Math.max(0.02, facet!.size / 6))} m of the plan, top and bottom): ${sg.parts.map((p: SkinGap["parts"][number]) => `${p.name} largest ${r3(p.err)} m at [${p.at.map(r3).join(", ")}] (${p.surface})${p.over ? `, ${p.over} places over ${r3(Math.max(0.03, tol))} m` : ""}`).join("; ")}`,
@@ -1580,6 +1719,7 @@ export function buildPlanform(
     panels
       ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? FACET_ROWS).join(", ")} of its closing distance${spec.edge_rows ? "" : ", the first on round edges only; on a designed edge also where its smaller corner meets its flat"}), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.crossings ? `${panels.stats.crossings} crossings of two lines moved onto a point of the first beside them (nearer than ${r3(Math.max(0.01, 0.3 * facet!.size))} m); ` : ""}${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
       : `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
+    ...(panels?.stats.strip ? stripWords(panels.stats.strip) : []),
     ...(panels?.stats.snapped ?? [])
       .filter((s) => s.src >= 0 && s.onto >= 0)
       .map((s) => {
@@ -1615,7 +1755,12 @@ export function buildPlanform(
       under5,
       views: viewWords,
       heights: (x: number, z: number) => field.heights(Math.abs(x), z),
-      plan: { pts: pm.pts, tris: pm.tris, hard: pm.hard },
+      plan: {
+        pts: pm.pts,
+        tris: pm.tris,
+        hard: pm.hard,
+        ...(panels ? { layout: panels.layout } : {}),
+      },
     },
   };
 }

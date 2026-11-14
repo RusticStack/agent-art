@@ -99,6 +99,10 @@ export const ANCHORS = [
 
 /** The smallest cap height, in texels, at which the stroke font reads (a stroke of 1.5 texels). */
 export const MIN_CAP_TEXELS = 8;
+/** The inner line of outlined letters is at least this many texels wide (thinner, it speckles). */
+export const MIN_INLINE_TEXELS = 1.5;
+/** A stamp cut from a picture needs at least this many picture pixels per texel (fewer: drawn soft). */
+export const MIN_STAMP_PX_PER_TEXEL = 0.5;
 
 /**
  * The smallest cap height, in texels, at which our letter forms (`letters.ts`) read when each texel
@@ -325,6 +329,8 @@ const P3 = (m: RegionMesh, v: number): V3 => [
 interface Content {
   /** Width and height, mm. */
   size: V2;
+  /** A stamp cut from a picture: picture pixels per mm on the face. */
+  pxPerMm?: number;
   inks: {
     /** Loops covered one by one, max kept (a union), or with a rule. */
     shapes: { loops: Loop[]; rule: "nonzero" | "evenodd" }[];
@@ -2184,6 +2190,39 @@ export function renderDecal(
       ? pictureContent(host, d, frame, what)
       : textEffects(contentOf(dd, ink, host, what, pl.text), d, host, what);
     const texel = texelOf(m, layout, frame.seed);
+    // the inner line of outlined letters: at least MIN_INLINE_TEXELS wide (widened), or dropped
+    // when it would need more than doubling; a picture stamp drawn from too few picture pixels
+    const early: string[] = [];
+    const tpm = 1 / (texel * 1000);
+    for (const [k, ink] of content.inks.entries()) {
+      const il = ink.ring?.inline;
+      if (!il) continue;
+      const tx = il.width * tpm;
+      if (tx >= MIN_INLINE_TEXELS) continue;
+      const need = MIN_INLINE_TEXELS / tpm;
+      if (tx >= MIN_INLINE_TEXELS / 2) {
+        content.inks[k] = {
+          ...ink,
+          ring: { ...ink.ring!, inline: { ...il, width: need } },
+        };
+        early.push(
+          `inner line ${il.width.toFixed(2)} mm is ${tx.toFixed(1)} texels (it speckles under ${MIN_INLINE_TEXELS}): widened to ${need.toFixed(2)} mm`,
+        );
+      } else {
+        const { inline: _drop, ...ring } = ink.ring!;
+        content.inks[k] = { ...ink, ring };
+        early.push(
+          `inner line ${il.width.toFixed(2)} mm is ${tx.toFixed(1)} texels: DROPPED (under ${MIN_INLINE_TEXELS / 2}, widening would more than double it); give this face ${Math.ceil(MIN_INLINE_TEXELS / (il.width / 1000) / 100) * 100} texels/m (unwrap regions: [{ face: "${frame.face}", density }]) to keep it`,
+        );
+      }
+    }
+    if (
+      content.pxPerMm !== undefined &&
+      content.pxPerMm / tpm < MIN_STAMP_PX_PER_TEXEL
+    )
+      early.push(
+        `the stamp has ${content.pxPerMm.toFixed(2)} picture px per mm on a face of ${tpm.toFixed(1)} texels per mm: ${(content.pxPerMm / tpm).toFixed(2)} picture px per texel, under ${MIN_STAMP_PX_PER_TEXEL}, so it is drawn soft; cut it from a closer picture, or draw it (text, symbol) instead`,
+      );
     // drawn content is sampled by area over each texel (sharp small text); a picture bilinear
     const big =
       ((content.size[0] / texel / 1000) * content.size[1]) / texel / 1000 > 1e6;
@@ -2348,7 +2387,7 @@ export function renderDecal(
       }
       clipped = `${Math.round((inkMissed / inkAll) * 100)} % of the ink did not land${lost.length ? `: ${lost.join(", ")}` : ""} (off the surface it can reach${d.wrap === false ? " without wrap" : ""}, past a fold over ${fold} degrees, into an inner corner or a hole of the face, or turned over ${TURN} degrees)`;
     }
-    const warnings: string[] = [];
+    const warnings: string[] = [...early];
     const capTex = content.cap ? content.cap / 1000 / texel : undefined;
     const least = content.least ?? MIN_CAP_TEXELS;
     // (rounded: text stated at the least height is not warned for a last digit)
@@ -2714,8 +2753,22 @@ function pictureContent(
   pf.lift = undefined;
   pf.anchorBox = false;
   pf.edgeLift = false;
+  // the picture's pixels per mm on the face: the outline's size in the picture over its size here
+  let pxLen = 0;
+  let mmLen = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const j = (i + 1) % poly.length;
+    const a = pc.outline_px[i];
+    const b = pc.outline_px[j];
+    if (!a || !b) continue;
+    pxLen += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    mmLen += Math.hypot(poly[j][0] - poly[i][0], poly[j][1] - poly[i][1]);
+  }
   return {
     size: [x1 - x0, y1 - y0],
+    ...(mmLen > 0 && poly.length === pc.outline_px.length
+      ? { pxPerMm: pxLen / mmLen }
+      : {}),
     inks: [
       {
         shapes: [{ loops: [centred], rule: "nonzero" }],
