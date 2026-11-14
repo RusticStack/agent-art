@@ -377,16 +377,21 @@ for (const [k, [x0, x1, top]] of (
     0.04,
     { chamfer: 0.0015 },
   );
-// the latch group's hinge barrel over the magazine, along the weapon
-add("hinge_barrel", "turned", "form", [], {
-  axis: [P(596, 489, 0.03), P(690, 489, 0.03)],
-  stations: [
-    { at: P(596, 489, 0.03), d: V(24, 596, 489, 0.03) },
-    { at: P(690, 489, 0.03), d: V(24, 690, 489, 0.03) },
-  ],
-  segments: [{ ends: { chamfer: 0.0015 } }],
-});
-ALL.push("hinge_barrel");
+// the latch group's hinge barrels over the magazine, along the weapon, one on each side
+for (const [id, o] of [
+  ["hinge_barrel", 0.03],
+  ["hinge_barrel_r", -0.03],
+] as const) {
+  add(id, "turned", "form", [], {
+    axis: [P(596, 489, o), P(690, 489, o)],
+    stations: [
+      { at: P(596, 489, o), d: V(24, 596, 489, o) },
+      { at: P(690, 489, o), d: V(24, 690, 489, o) },
+    ],
+    segments: [{ ends: { chamfer: 0.0015 } }],
+  });
+  ALL.push(id);
+}
 
 // ---------- bars: path points from the picture ----------
 const bar = (
@@ -628,9 +633,10 @@ if (FEAT) {
     outline: { circle: S(90, 1043, 500, "face") },
     at: at(1043, 500),
     depth: "through",
+    allow_overlap: true,
   });
   // the trigger guard pocket and the grip's dimples
-  pocket("guard_pocket", "trigger_block", [826, 486, 62, 40], 0.008);
+  pocket("guard_pocket", "trigger_block", [830, 482, 52, 32], 0.008);
   feat("grip_dots", "texture_cut", "stock_body", {
     face: "stock_body:side_left",
     outline: { rounded: [0.04, 0.07, 0.003] },
@@ -650,46 +656,28 @@ if (FEAT) {
     off_face: true,
   });
   plate("top_plate", "housing", [333, 311, 120, 14], 0.0015);
-  slot("top_slot_1", "housing", [410, 321, 14, 5], 60);
-  slot("top_slot_2", "housing", [437, 321, 14, 5], 60);
+  slot("top_slot_1", "housing", [410, 316, 14, 5], 60);
+  slot("top_slot_2", "housing", [437, 316, 14, 5], 60);
   slot("front_vent", "housing", [520, 345, 16, 6], 60);
-  feat("front_line", "panel_line", "housing", {
-    on: ["left"],
-    points: [
-      P(235, 347, "face"),
-      P(485, 347, "face"),
-      P(500, 357, "face"),
-      P(552, 357, "face"),
-    ],
-    width: 0.0012,
-    depth: 0.0008,
-  });
-  plate("rear_plate", "housing", [1045, 356, 270, 38], 0.0015);
-  feat("rear_slots", "pattern", "housing", {
-    on: "housing:side_left",
-    feature: {
-      kind: "pocket",
-      outline: { slot: [0.03, 0.0035] },
-      depth: 0.0015,
-    },
-    row: {
-      first: P(970, 377, "face"),
-      last: P(1128, 377, "face"),
-      count: 4,
-    },
-  });
-  feat("step_line", "panel_line", "housing", {
-    on: ["left"],
-    points: [
-      P(760, 345, "face"),
-      P(890, 345, "face"),
-      P(897, 338, "face"),
-      P(897, 304, "face"),
-    ],
-    width: 0.0012,
-    depth: 0.0008,
-  });
-  plate("end_plate", "housing", [1205, 360, 18, 48], 0.003);
+  plate("rear_plate", "housing", [1125, 362, 116, 24], 0.0015);
+  // the rear slot row, one by one: the side is in pieces under the sloped top (a pattern refused)
+  for (let k = 0; k < 4; k++)
+    slot(`rear_slot_${k}`, "housing", [970 + k * 52.7, 377, 38, 4], 0);
+  // panel lines as narrow grooves (a panel_line on this body's side pieces is refused: "not flat")
+  const groove = (id: string, x0: number, y0: number, x1: number, y1: number) =>
+    slot(
+      id,
+      "housing",
+      [(x0 + x1) / 2, (y0 + y1) / 2, Math.hypot(x1 - x0, y1 - y0), 2],
+      (-Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI,
+      0.0008,
+    );
+  groove("line_1", 235, 347, 485, 347);
+  groove("line_2", 485, 348, 500, 357);
+  groove("line_3", 500, 357, 552, 357);
+  groove("line_4", 760, 345, 890, 345);
+  groove("line_5", 897, 340, 897, 318);
+  plate("end_plate", "housing", [1205, 367, 18, 34], 0.003);
   feat("warn_plate", "boss", "housing", {
     face: "left",
     outline: {
@@ -766,13 +754,15 @@ if (FEAT) {
   pocket("mag_grip", "mag_well", [722, 675, 140, 26], 0.016);
   for (let k = 0; k < 4; k++)
     plate(`mag_rib_${k}`, "mag_well", [676 + k * 30, 682, 18, 12], 0.006);
-  pocket("mag_corner", "mag_well", [590, 670, 26, 60], 0.006);
-  slot("mag_slot_1", "mag_well", [601, 580, 6, 16], 0);
-  slot("mag_slot_2", "mag_well", [601, 607, 6, 16], 0);
-  bolt("mag_bolt_1", "mag_well", 712, 532, 12);
-  bolt("mag_bolt_2", "mag_well", 772, 532, 12);
-  bolt("latch_knob_1", "latch", 605, 506, 18);
-  bolt("latch_knob_2", "latch", 665, 506, 18);
+  pocket("mag_corner", "mag_well", [630, 688, 30, 28], 0.006, {
+    off_face: true,
+  });
+  slot("mag_slot_1", "mag_well", [601, 580, 16, 6], 90);
+  slot("mag_slot_2", "mag_well", [601, 607, 16, 6], 90);
+  bolt("mag_bolt_1", "mag_well", 712, 538, 12);
+  bolt("mag_bolt_2", "mag_well", 772, 538, 12);
+  bolt("latch_knob_1", "latch", 610, 507, 15);
+  bolt("latch_knob_2", "latch", 666, 507, 15);
   feat("push_ribs", "pattern", "button_block", {
     on: "left",
     feature: {
@@ -787,7 +777,7 @@ if (FEAT) {
   pocket("pad_panel", "butt_pad", [1452, 505, 62, 165], 0.003);
   slot("pad_slot_1", "butt_pad", [1446, 372, 18, 5], -55);
   slot("pad_slot_2", "butt_pad", [1452, 402, 18, 5], -55);
-  slot("pad_slot_3", "butt_pad", [1442, 585, 18, 5], 55);
+  slot("pad_slot_3", "butt_pad", [1446, 598, 16, 5], 55);
   plate("block_plate", "butt_block", [1400, 382, 56, 40], 0.0015);
   feat("bb_slot", "pocket", "butt_block", {
     face: "left",
@@ -796,7 +786,6 @@ if (FEAT) {
     depth: 0.003,
     fit: true,
   });
-  slot("strut_top_slot", "strut_top", [1268, 345, 120, 4], 0, 0.0015);
   pocket("strut_win_1", "strut_web", [1262, 372, 48, 12], "through");
   pocket("strut_win_2", "strut_web", [1325, 372, 40, 12], "through");
   feat("strut_ribs_r", "pattern", "strut_top", {
@@ -825,7 +814,6 @@ if (FEAT) {
     [
       [1121, 432, 16],
       [967, 592, 16],
-      [1040, 560, 9],
     ] as const
   ).entries())
     bolt(`sb_${k}`, "stock_body", x, y, d);
