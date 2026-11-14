@@ -24,7 +24,12 @@ import {
   type OutlineRequest,
 } from "../compare/outlines.ts";
 import type { References } from "../ref/refset.ts";
-import { findOutline, outlineWorld, viewFrame } from "../ref/views.ts";
+import {
+  findOutline,
+  outlinePoints,
+  outlineWorld,
+  viewFrame,
+} from "../ref/views.ts";
 import { buildBridge, type BridgeSpec } from "./bridge.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
 import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
@@ -72,6 +77,75 @@ export interface CraftBody {
     handles: (ViewHandle & { path?: string })[];
     outlines: (string | FitOutline)[];
   };
+  /**
+   * Place the built body where one outline in one view has it: the body moves in that view's
+   * plane only (in the front or rear view: height and width), so the middle of its silhouette
+   * there meets the middle of the outline. A mirrored body is measured on the outline's side.
+   * `{ "outline": "front_pod" }`; `"keep": ["x"]` holds an axis.
+   */
+  place?: { outline: string; picture?: string; keep?: ("x" | "y" | "z")[] };
+}
+
+/** A body moved so its silhouette's middle in one view meets an outline's (see CraftBody.place). */
+export function placeByView(
+  refs: References,
+  b: SoftBody,
+  it: Pick<CraftBody, "name" | "place" | "mirror">,
+  origin: CraftSpec["origin_px"],
+): string {
+  const pl = it.place!;
+  const o = findOutline(refs, pl.outline, pl.picture);
+  const f = viewFrame(refs, o.picture, { origin_px: origin });
+  const box = (pts: [number, number][]) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const [x, y] of pts) {
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    return [(x0 + x1) / 2, (y0 + y1) / 2] as V2;
+  };
+  const target = f.toWorld(box(outlinePoints(o, 1) as V2[]));
+  const P = b.mesh.positions;
+  // a mirrored body: the copy on the outline's side
+  const cx = (() => {
+    let s = 0;
+    for (let i = 0; i < P.length; i += 3) s += P[i];
+    return s / (P.length / 3);
+  })();
+  const flip =
+    !!it.mirror &&
+    Math.sign(cx) !== Math.sign(target[0]) &&
+    Math.abs(target[0]) > 1e-6;
+  const px: V2[] = [];
+  for (let i = 0; i < P.length; i += 3)
+    px.push(f.projector.px([flip ? -P[i] : P[i], P[i + 1], P[i + 2]]) as V2);
+  const now = f.toWorld(box(px));
+  const d: Vec3 = [0, 1, 2].map((k) => target[k] - now[k]) as Vec3;
+  for (const a of pl.keep ?? []) d["xyz".indexOf(a)] = 0;
+  if (flip) d[0] = -d[0];
+  for (let i = 0; i < P.length; i += 3) {
+    P[i] += d[0];
+    P[i + 1] += d[1];
+    P[i + 2] += d[2];
+  }
+  for (const l of b.lines)
+    l.points = l.points.map(
+      (p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]] as Vec3,
+    );
+  for (const l of b.landmarks)
+    l.at = [l.at[0] + d[0], l.at[1] + d[1], l.at[2] + d[2]] as Vec3;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const moved = ["x", "y", "z"]
+    .map((a, k) =>
+      Math.abs(d[k]) > 5e-4 ? `${a} ${d[k] > 0 ? "+" : ""}${r3(d[k])}` : "",
+    )
+    .filter(Boolean);
+  return `placed by ${o.name} in the ${f.view} view: moved ${moved.length ? `${moved.join(", ")} m` : "0 m (already there)"}; its silhouette's middle there was [${now.map(r3).join(", ")}] m, now the outline's [${target.map(r3).join(", ")}] m (the axis across the view not moved)`;
 }
 
 export interface CraftSpec {
@@ -348,6 +422,10 @@ export function buildCraft(
     let b = buildOne(it, s);
     if (fitWords.length)
       b.report = [b.report[0], ...fitWords, ...b.report.slice(1)];
+    if (it.place) {
+      const w = placeByView(refs, b, it, origin);
+      b.report = [b.report[0], w, ...b.report.slice(1)];
+    }
     if (it.continue)
       b = continueInto(it.name, b, need(it.continue.into, it.name), {
         length: it.continue.length,
@@ -408,7 +486,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by)/.test(
           l,
         ),
       ))
