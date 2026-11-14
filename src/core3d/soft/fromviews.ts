@@ -25,6 +25,7 @@ import {
 } from "../ref/views.ts";
 import type { EndSpec, SkinSection } from "./skin.ts";
 import { loftRows, type LoftEnd } from "./fvloft.ts";
+import { buildAlongSpan, type SpanFamily } from "./fvspan.ts";
 import type { SoftBody } from "./types.ts";
 
 type V2 = [number, number];
@@ -46,8 +47,11 @@ export type OutlineRef = string | { ref: string; picture?: string };
 export type LineRef = OutlineRef | { picture: string; px: V2[] };
 
 export interface SectionShape {
-  /** A section family (default "chamfer"). */
-  family?: Family;
+  /** A section family (default "chamfer"; along x or y: wing, wedge, lens, slab, diamond). */
+  family?: Family | SpanFamily;
+  /** Along x or y: leading and trailing edge thickness as fractions of the section's thickness. */
+  le?: number;
+  te?: number;
   /** Or: an outline traced in the front or rear view, its shape used (its size comes from plan and profile). */
   ref?: string;
   picture?: string;
@@ -82,8 +86,25 @@ export interface BumpSpec {
 }
 
 export interface FromViewsSpec {
+  /**
+   * The axis the stations run along (default "z"). "x": a wing stationed along its span (plan in the
+   * top view gives chord and sweep; `thickness` gives thickness and middle line); "y": a fin (plan in
+   * the side view). See fvspan.ts.
+   */
+  along?: "z" | "x" | "y";
   plan: OutlineRef;
-  profile: OutlineRef;
+  /** The side outline (along z only). */
+  profile?: OutlineRef;
+  /**
+   * Along x or y: a thickness profile traced in the front or rear view (its crossings give thickness
+   * and middle line, so the dihedral), or the thickness as a fraction of the chord (a number, or
+   * root and tip).
+   */
+  thickness?: OutlineRef | number | { root?: number; tip?: number };
+  /** Along x or y: dihedral (or cant) in degrees, the middle line rising from the root. */
+  dihedral?: number;
+  /** Along x or y: height of the root's middle line, metres (when no thickness profile gives it). */
+  height?: number;
   /** Front or rear outline of this body: no section exceeds it. */
   envelope?: OutlineRef;
   /** The section shape where none is stated (default chamfer). */
@@ -139,9 +160,9 @@ const m2 = (v: number) => `${r3(v)}`;
 
 // ---------- outlines in world terms ----------
 
-type Resolved = { o: RefOutline; f: ViewFrame };
+export type Resolved = { o: RefOutline; f: ViewFrame };
 
-function resolve(
+export function resolve(
   refs: References,
   r: OutlineRef,
   origin: FromViewsSpec["origin_px"],
@@ -174,7 +195,7 @@ function resolve(
 }
 
 /** Closed polygon of an outline as (a, b) pairs of two world axes. */
-function poly2(r: Resolved, a: 0 | 1 | 2, b: 0 | 1 | 2, step = 1): V2[] {
+export function poly2(r: Resolved, a: 0 | 1 | 2, b: 0 | 1 | 2, step = 1): V2[] {
   return outlinePoints(r.o, step).map((p) => {
     const w = r.f.toWorld(p);
     return [w[a], w[b]];
@@ -182,7 +203,7 @@ function poly2(r: Resolved, a: 0 | 1 | 2, b: 0 | 1 | 2, step = 1): V2[] {
 }
 
 /** Values of the first coordinate where the closed polygon crosses second = t. */
-function crossings(pl: V2[], t: number, closed = true): number[] {
+export function crossings(pl: V2[], t: number, closed = true): number[] {
   const out: number[] = [];
   const n = pl.length;
   for (let i = 0; i < (closed ? n : n - 1); i++) {
@@ -196,13 +217,13 @@ function crossings(pl: V2[], t: number, closed = true): number[] {
   return out.sort((x, y) => x - y);
 }
 
-const extent = (pl: V2[], i: 0 | 1): V2 => [
+export const extent = (pl: V2[], i: 0 | 1): V2 => [
   Math.min(...pl.map((p) => p[i])),
   Math.max(...pl.map((p) => p[i])),
 ];
 
 /** z of the corners of an outline: segment ends where the direction turns more than `deg`. */
-function cornerZ(r: Resolved, zAxis: 0 | 1 | 2, deg: number): number[] {
+export function cornerZ(r: Resolved, zAxis: 0 | 1 | 2, deg: number): number[] {
   const segs = segsFromPx(r.o.segments_px);
   const n = segs.length;
   const out: number[] = [];
@@ -600,6 +621,21 @@ export function buildFromViews(
       op,
       "give the evaluator the tracing document: softKinds(kernel, { refs: <document or reference set> })",
     );
+  if (spec.along && spec.along !== "z") {
+    if (spec.along !== "x" && spec.along !== "y")
+      throw fail(
+        `along "${spec.along}" is not one of z, x, y`,
+        op,
+        '{ "along": "x", "plan": "top_wing", "thickness": "front_wing" }',
+      );
+    if (!spec.plan)
+      throw fail(
+        `from_views along ${spec.along} needs plan (the outline that gives the chord: ${spec.along === "x" ? "top" : "side"} view)`,
+        op,
+        `{ "along": "${spec.along}", "plan": "<outline>", "thickness": "<front view outline>" }`,
+      );
+    return buildAlongSpan(op, spec, refs);
+  }
   if (!spec.plan || !spec.profile)
     throw fail(
       "from_views needs plan (outline seen from above) and profile (outline seen from the side)",

@@ -23,6 +23,7 @@ import {
 } from "../../../src/core3d/ref/refset.ts";
 import { maskLoops, simplifyLoop } from "../../../src/core3d/ref/maskborder.ts";
 import { buildSkin } from "../../../src/core3d/soft/skin.ts";
+import { loftRows, type LoftRow } from "../../../src/core3d/soft/fvloft.ts";
 import type { SoftBody } from "../../../src/core3d/soft/types.ts";
 import {
   makeMesh,
@@ -75,9 +76,129 @@ function fullSection(half: V2[], hw: number, b: number, t: number, cx = 0) {
   return pts;
 }
 
-/** The parts of the craft (each its own body). */
+/**
+ * The second craft's truth: a thick swept wing that runs out of the hull's flank into the pod
+ * (lens section, thinner and lower at the pod, a stepped trailing edge), and a pod with a recessed
+ * intake front and a nozzle that stands off its rear.
+ */
+export const TRUTH2 = {
+  wing: {
+    // span stations x, leading edge z, trailing edge z, thickness, middle y
+    root: { x: 0.9, le: 1.4, te: -3.0, thick: 0.36, mid: -0.1 },
+    step: { x: 2.0, te: -2.4 },
+    tip: { x: 3.0, le: 0.0, te: -2.4, thick: 0.24, mid: -0.25 },
+  },
+  pod: {
+    x: 3.2,
+    y: -0.2,
+    half: 0.42,
+    height: 0.8,
+    shell: [-3.6, 1.8] as V2,
+    intake: { inset: 0.08, depth: 0.3 },
+    nozzle: { inset: 0.12, depth: 0.45 },
+  },
+};
+
+/** Lens half-thickness at chord fraction t. */
+const lensH = (t: number) => Math.sin(Math.PI * t);
+
+/** The second craft's wing (truth): rows along x, chord along z, built with the station loft. */
+function wing2(): SoftBody {
+  const W = TRUTH2.wing;
+  const ts = [0, 0.15, 0.35, 0.5, 0.65, 0.85, 1];
+  const names = ts.map((t, i) =>
+    i === 0 ? "le" : i === ts.length - 1 ? "te" : `c${Math.round(t * 100)}`,
+  );
+  const at = (x: number) => {
+    const f = (x - W.root.x) / (W.tip.x - W.root.x);
+    const le = W.root.le + f * (W.tip.le - W.root.le);
+    const te = x < W.step.x ? W.root.te : W.tip.te;
+    const th = W.root.thick + f * (W.tip.thick - W.root.thick);
+    const mid = W.root.mid + f * (W.tip.mid - W.root.mid);
+    return { le, te, th, mid };
+  };
+  const row = (x: number, cutAt?: number): LoftRow => {
+    const a = at(x);
+    const te = cutAt === undefined ? a.te : W.root.te;
+    let pts: V2[] = ts.map((t) => [
+      (lensH(t) * a.th) / 2,
+      a.le - t * (a.le - te),
+    ]);
+    if (cutAt !== undefined) {
+      // the outboard side of the step: the inboard section cut at the new trailing edge
+      const uc = (lensH((a.le - cutAt) / (a.le - W.root.te)) * a.th) / 2;
+      let first = true;
+      pts = pts.map((p) => {
+        if (p[1] >= cutAt) return p;
+        const q: V2 = [first ? uc : Math.min(p[0], uc), cutAt];
+        first = false;
+        return q;
+      });
+      pts[pts.length - 1] = [0, cutAt];
+    }
+    return { z: x, c: a.mid, pts, names, sharp: ts.map(() => true) };
+  };
+  const rows: LoftRow[] = [
+    row(W.root.x),
+    row(1.45),
+    row(W.step.x - 1e-9),
+    row(W.step.x, W.step.te),
+    row(2.5),
+    row(W.tip.x),
+  ];
+  rows[2].z = W.step.x;
+  const b = loftRows("wing", rows, { start: "flat", end: "flat" });
+  const P = b.mesh.positions;
+  for (let i = 0; i < P.length; i += 3) {
+    const [x, y, z] = [P[i], P[i + 1], P[i + 2]];
+    P[i] = z;
+    P[i + 1] = x;
+    P[i + 2] = y;
+  }
+  return b;
+}
+
+/** The second craft's pod (truth): hexagonal shell, recessed intake in front, a nozzle at the rear. */
+function pod2(): SoftBody {
+  const p = TRUTH2.pod;
+  const names = ["top", "upper", "lower", "keel"];
+  const row = (z: number, a: number, b: number): LoftRow => ({
+    z,
+    c: p.x,
+    pts: [
+      [0, p.y + b],
+      [a, p.y + b * 0.5],
+      [a, p.y - b * 0.5],
+      [0, p.y - b],
+    ],
+    names,
+    sharp: [true, true, true, true],
+  });
+  const [z0, z1] = p.shell;
+  const A = (k: number) => p.half * k;
+  const B = (k: number) => (p.height / 2) * k;
+  const front = 0.6;
+  const nz = p.nozzle;
+  const it = p.intake;
+  const rows: LoftRow[] = [
+    // nozzle, standing off the rear
+    row(z0 - nz.depth, A(0.7) - nz.inset, B(0.7) - nz.inset),
+    row(z0, A(0.7) - nz.inset, B(0.7) - nz.inset),
+    // shell
+    row(z0, A(0.7), B(0.7)),
+    row(z0 + 0.8, A(1), B(1)),
+    row(z1 - 1.2, A(1), B(1)),
+    row(z1, A(front), B(front)),
+    // intake: the rim steps in, then the inner wall runs back into the pod
+    row(z1, A(front) - it.inset, B(front) - it.inset),
+    row(z1 - it.depth, A(front) - it.inset, B(front) - it.inset),
+  ];
+  return loftRows("pod", rows, { start: "flat", end: "flat" });
+}
+
+/** The parts of the craft (each its own body). `v2`: the second craft (swept thick wing, stepped pod). */
 export function craftParts(
-  opts: { fin?: number; podY?: number } = {},
+  opts: { fin?: number; podY?: number; v2?: boolean } = {},
 ): Record<string, SoftBody> {
   const T = TRUTH;
   const hs = T.hull.stations;
@@ -186,6 +307,7 @@ export function craftParts(
       thickness: 0.08,
     },
   });
+  if (opts.v2) return { hull, canopy, pod: pod2(), wing: wing2(), fin };
   return { hull, canopy, pod, wing, fin };
 }
 
@@ -276,9 +398,11 @@ export function craftReferences(
     stateElevation?: boolean;
     fin?: number;
     podY?: number;
+    /** The second craft (TRUTH2): adds `front_wing`, `back_nozzle`, `front_intake`. */
+    v2?: boolean;
   } = {},
 ): CraftSet {
-  const parts = craftParts({ fin: opts.fin, podY: opts.podY });
+  const parts = craftParts({ fin: opts.fin, podY: opts.podY, v2: opts.v2 });
   const m = (n: string) => parts[n].mesh;
   const both = (n: string) => [m(n), mirrored(m(n))];
   let doc = createDoc({ name: "viewcraft" }).doc;
@@ -311,6 +435,14 @@ export function craftReferences(
         view === "front" || view === "back" ? [m("pod"), m("fin")] : [m("pod")],
     };
     if (view === "top") sets.wing = [m("wing")];
+    if (opts.v2 && view === "front") {
+      sets.wing = [m("wing")];
+      sets.intake = [regionsOf(m("pod"), ["pod:nose"])];
+    }
+    if (opts.v2 && view === "back") {
+      // the nozzle alone: the pod's rear end and the band behind the shell
+      sets.nozzle = [regionsOf(m("pod"), ["pod:tail"])];
+    }
     for (const [name, meshes] of Object.entries(sets)) {
       // in the side view only the near pod is seen; its outline is the pod's
       const segs = maskOutline(silhouetteMask(meshes, view, { elevation: el }));
@@ -329,6 +461,28 @@ export function craftReferences(
   const state = path.join(dir, "trace.json");
   fs.writeFileSync(state, JSON.stringify({ doc: docFile }));
   return { doc, refs: refsOf(doc), parts, state };
+}
+
+/** The triangles of the named regions only (for an outline of one part of a body). */
+export function regionsOf(m: RegionMesh, names: string[]): RegionMesh {
+  const want = new Set(
+    m.regions
+      .map((r, i) => (names.includes(r.name) ? i : -1))
+      .filter((i) => i >= 0),
+  );
+  const tri: number[] = [];
+  for (let t = 0; t < m.region.length; t++)
+    if (want.has(m.region[t]))
+      tri.push(
+        m.triangles[t * 3],
+        m.triangles[t * 3 + 1],
+        m.triangles[t * 3 + 2],
+      );
+  return {
+    ...m,
+    triangles: Uint32Array.from(tri),
+    region: new Uint32Array(tri.length / 3),
+  };
 }
 
 /** Several meshes as one (regions kept, not joined): the whole craft with mirrored copies. */

@@ -57,6 +57,28 @@ export interface PlateSpec {
   /** true: keep the outline's own heights off the fitted plane (a gently warped plate). */
   warp?: boolean;
   detail?: number;
+  /**
+   * Degrees: the plate turns up (down when negative) about its root, the line along z through the
+   * corner nearest the craft's middle plane (x 0): a wing's dihedral or a fin's anhedral.
+   */
+  dihedral?: number;
+}
+
+/** The outline turned about its root by `dihedral` degrees (see PlateSpec). */
+export function withDihedral(p: PlateSpec): PlateSpec {
+  const d = p.dihedral;
+  if (!d) return p;
+  const root = p.outline.reduce((a, q) =>
+    Math.abs(q[0]) < Math.abs(a[0]) ? q : a,
+  );
+  const a = (d * Math.PI) / 180;
+  const out = p.outline.map((q): Vec3 => {
+    const dx = q[0] - root[0];
+    const s = Math.sign(dx);
+    const r = Math.abs(dx);
+    return [root[0] + s * r * Math.cos(a), q[1] + r * Math.sin(a), q[2]];
+  });
+  return { ...p, outline: out, dihedral: undefined };
 }
 
 export const fail = (cause: string, place: string, retry: string) =>
@@ -323,7 +345,8 @@ export function plateFrame(op: string, p: PlateSpec) {
 }
 
 /** A plate body through a closed outline (see the file head). */
-export function buildPlate(op: string, p: PlateSpec): SoftBody {
+export function buildPlate(op: string, spec: PlateSpec): SoftBody {
+  const p = withDihedral(spec);
   if (Array.isArray(p.edge)) return buildPlateSides(op, p);
   const { O, plane, N, e1, e2, ring, height, src, dropped, n, mids } =
     plateFrame(op, p);
