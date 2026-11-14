@@ -836,7 +836,28 @@ export function buildFromViews(
   const creaseHits = new Map<string, number>();
   const sections: SkinSection[] = [];
   const zStart = stationsZ[0];
-  for (const z of stationsZ) {
+  // bump coverage per station; a station next to a covered one carries the bump's points flat on
+  // the surface, so neighbouring sections have the same corners (no folds where a bump starts)
+  const bumpAt = (b: (typeof bumps)[number], z: number) => {
+    const bx = crossings(b.BP, z);
+    const by = crossings(b.BS, z);
+    if (bx.length < 2 || by.length < 2) return null;
+    return {
+      bc: (bx[0] + bx[bx.length - 1]) / 2 - c,
+      bw: (bx[bx.length - 1] - bx[0]) / 2,
+      yt: by[by.length - 1],
+    };
+  };
+  const cover = bumps.map((b) => stationsZ.map((z) => bumpAt(b, z)));
+  const rows: {
+    z: number;
+    h: AbsHalf;
+    half: number;
+    bottom: number;
+    top: number;
+    label: string;
+  }[] = [];
+  for (const [si, z] of stationsZ.entries()) {
     const xs = crossings(P, z);
     const ys = crossings(S, z);
     if (xs.length < 2 || ys.length < 2) continue;
@@ -855,13 +876,15 @@ export function buildFromViews(
       sharp: nh.pts.map(() => true),
     };
     // bumps: raise the top where the bump's plan covers this station
-    for (const b of bumps) {
-      const bx = crossings(b.BP, z);
-      const by = crossings(b.BS, z);
-      if (bx.length < 2 || by.length < 2) continue;
-      let bc = (bx[0] + bx[bx.length - 1]) / 2 - c;
-      const bw = (bx[bx.length - 1] - bx[0]) / 2;
-      const yt = by[by.length - 1];
+    for (const [bi, b] of bumps.entries()) {
+      const cv = cover[bi];
+      const own = cv[si];
+      const next = own ?? cv[si - 1] ?? cv[si + 1] ?? null;
+      if (!next) continue;
+      const flat = !own;
+      let bc = next.bc;
+      const bw = next.bw;
+      const yt = next.yt;
       if (Math.abs(bc) < 0.25 * bw) bc = 0;
       bc = Math.abs(bc);
       const blend = Math.max(0, b.spec.blend ?? 0);
@@ -869,7 +892,9 @@ export function buildFromViews(
       const footV = upperAt(h, foot);
       if (!footV) continue;
       const midV = upperAt(h, Math.min(half * 0.98, bc));
-      if (!midV || yt <= midV.v + 1e-4) continue;
+      if (!midV || (!flat && yt <= midV.v + 1e-4)) continue;
+      const surf = (u: number, y: number) =>
+        flat ? (upperAt(h, Math.min(half * 0.98, u))?.v ?? y) : y;
       const inner = Math.max(0, bc - bw - blend);
       // drop the upper path points inside the bump's reach, then add the bump's points
       const keepAfter = h.pts.findIndex((p, i) => i > 0 && p[0] > foot + 1e-9);
@@ -891,7 +916,7 @@ export function buildFromViews(
           const u = t * bw;
           const y = base + (yt - base) * prof(t);
           head.push({
-            p: [u, y],
+            p: [u, t === 0 && flat ? h.pts[0][1] : surf(u, y)],
             n:
               t === 0
                 ? "top"
@@ -911,7 +936,7 @@ export function buildFromViews(
           const u = bc + t * bw;
           if (u <= inner + 1e-6) continue;
           head.push({
-            p: [u, base + (yt - base) * prof(Math.abs(t))],
+            p: [u, surf(u, base + (yt - base) * prof(Math.abs(t)))],
             n: `${nm}.${t < 0 ? "in" : t > 0 ? "out" : "crown"}`,
             s: true,
           });
@@ -924,6 +949,15 @@ export function buildFromViews(
       }
       if (blend > 0)
         head.push({ p: [foot, footV.v], n: `${nm}.blend`, s: false });
+      if (flat) {
+        // keep the surface's own corners: the bump's points go in where they fall
+        for (const q of head) {
+          if (q.n === "top") continue;
+          const at = upperAt(h, q.p[0]);
+          if (at) insertAt(h, at.i, [q.p[0], at.v], q.n, q.s);
+        }
+        continue;
+      }
       const all = [...head, ...tail];
       h.pts = all.map((a) => a.p);
       h.names = all.map((a) => a.n);
@@ -999,7 +1033,79 @@ export function buildFromViews(
         h.pts[i] = [a, v];
       }
     if (bound > 1e-4) binds.push({ z, by: bound });
-    // full section: top, +u side down, bottom, -u side up
+    rows.push({ z, h, half, bottom, top, label });
+  }
+  // every station gets the same named corners in the same order (a corner missing at a station
+  // goes in on its path at the fraction it has at the nearest station that has it), so neighbouring
+  // sections join corner to corner and never fold where a bump, crease or blend starts
+  const fracs = (h: AbsHalf): number[] => {
+    const L = [0];
+    for (let i = 1; i < h.pts.length; i++)
+      L.push(
+        L[i - 1] +
+          Math.hypot(
+            h.pts[i][0] - h.pts[i - 1][0],
+            h.pts[i][1] - h.pts[i - 1][1],
+          ),
+      );
+    const T = L[L.length - 1] || 1;
+    return L.map((l) => l / T);
+  };
+  // one order of names for all stations: the station with the most corners first, the others' extra
+  // names placed by their mean fraction along the path
+  const mean = new Map<string, { sum: number; n: number }>();
+  for (const r of rows) {
+    const fr = fracs(r.h);
+    r.h.names.forEach((nm, i) => {
+      const a = mean.get(nm) ?? { sum: 0, n: 0 };
+      a.sum += fr[i];
+      a.n++;
+      mean.set(nm, a);
+    });
+  }
+  const meanOf = (nm: string) => {
+    const a = mean.get(nm) as { sum: number; n: number };
+    return a.sum / a.n;
+  };
+  const order: string[] = [
+    ...rows.reduce((a, r) => (r.h.names.length > a.h.names.length ? r : a)).h
+      .names,
+  ];
+  for (const nm of mean.keys()) {
+    if (order.includes(nm)) continue;
+    const f = meanOf(nm);
+    let k = order.findIndex((o, i) => i > 0 && meanOf(o) > f);
+    if (k < 0) k = order.length - 1;
+    order.splice(k, 0, nm);
+  }
+  for (const r of rows) {
+    const at = new Map<string, number>();
+    r.h.names.forEach((nm, i) => at.set(nm, i));
+    const pts: (V2 | null)[] = order.map((nm) =>
+      at.has(nm) ? r.h.pts[at.get(nm) as number] : null,
+    );
+    const sharp = order.map((nm) =>
+      at.has(nm) ? r.h.sharp[at.get(nm) as number] : true,
+    );
+    // missing corners: evenly between their present neighbours in the order
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i]) continue;
+      let a = i - 1;
+      while (a >= 0 && !pts[a]) a--;
+      let b = i + 1;
+      while (b < pts.length && !pts[b]) b++;
+      const A = pts[a] as V2;
+      const B = (pts[b] ?? A) as V2;
+      for (let k = a + 1; k < b; k++) {
+        const t = (k - a) / (b - a);
+        pts[k] = [A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])];
+      }
+    }
+    r.h = { pts: pts as V2[], names: [...order], sharp };
+  }
+  for (const { z, h, half, bottom, top, label } of rows) {
+    // the section about its own middle (the spine runs through the middle of every section)
+    const mid = (bottom + top) / 2;
     const pts: { at: V2; name: string; smooth?: boolean }[] = [];
     const n = h.pts.length;
     const used = new Set<string>();
@@ -1013,7 +1119,7 @@ export function buildFromViews(
       const [u, v] = h.pts[i];
       const side = i === 0 || i === n - 1 ? "" : "_l";
       pts.push({
-        at: [r3(c + (i === 0 || i === n - 1 ? 0 : u)), r3(v)],
+        at: [r3(i === 0 || i === n - 1 ? 0 : u), r3(v - mid)],
         name: uniq(`${h.names[i]}${side}`),
         ...(h.sharp[i] ? {} : { smooth: true }),
       });
@@ -1021,12 +1127,16 @@ export function buildFromViews(
     for (let i = n - 2; i >= 1; i--) {
       const [u, v] = h.pts[i];
       pts.push({
-        at: [r3(c - u), r3(v)],
+        at: [r3(-u), r3(v - mid)],
         name: uniq(`${h.names[i]}_r`),
         ...(h.sharp[i] ? {} : { smooth: true }),
       });
     }
-    sections.push({ at: r3(z - zStart), points: pts });
+    sections.push({
+      at: r3(z - zStart),
+      points: pts,
+      offset: [r3(c), r3(mid)],
+    });
     info.stations.push({
       z: r3(z),
       source: label,
@@ -1078,10 +1188,17 @@ export function buildFromViews(
     if (r === env && env.f.elevation) {
       // an elevated view sees the top surface too: its numbers are still drawn through its frame
     }
+    // a bump's outlines in the same view belong to this silhouette
+    const also = bumps.flatMap((b) =>
+      [b.rp, b.rs]
+        .filter((x) => x.f.picture === r.f.picture)
+        .map((x) => outlinePoints(x.o, 1)),
+    );
     checks.push(
       silhouetteGap(body.mesh, r.f, outlinePoints(r.o, 1), {
         tolerance: tol,
-        outline: r.o.name,
+        outline: also.length ? `${r.o.name} + bumps` : r.o.name,
+        ...(also.length ? { also } : {}),
       }),
     );
   }

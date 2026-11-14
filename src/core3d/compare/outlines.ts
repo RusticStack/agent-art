@@ -108,6 +108,8 @@ export function silhouetteGap(
     tris?: number[];
     outline?: string;
     body?: string;
+    /** More outlines that belong to the same silhouette (a bump on a body): the union is compared. */
+    also?: P2[][];
   },
 ): OutlineGap {
   const tris = opts.tris ?? trianglesNamed(mesh);
@@ -131,6 +133,7 @@ export function silhouetteGap(
     ];
   };
   for (const p of poly) grow(p);
+  for (const q of opts.also ?? []) for (const p of q) grow(p);
   for (const t of tris) for (let k = 0; k < 3; k++) grow(proj[T[t * 3 + k]]);
   const g = gridOver(box, 4, 1200);
   const tp: P2[][] = tris.map((t) => [
@@ -140,6 +143,10 @@ export function silhouetteGap(
   ]);
   const model = fillTriangles(g, tp);
   const refMask = fillPolygon(g, poly);
+  for (const q of opts.also ?? []) {
+    const m2 = fillPolygon(g, q);
+    for (let i = 0; i < m2.length; i++) if (m2[i]) refMask[i] = 1;
+  }
   const modelEdge = edgeOf(model, g.w, g.h);
   const refEdge = edgeOf(refMask, g.w, g.h);
   const dModel = distanceTo(modelEdge, g.w, g.h);
@@ -153,7 +160,10 @@ export function silhouetteGap(
   const a: number[] = [];
   let worst = -1;
   let worstAt: P2 = poly[0] ?? [0, 0];
-  for (const p of poly) {
+  const samples = opts.also?.length
+    ? [poly, ...opts.also].flat().filter((p) => dRef[cell(p)] <= 1.5)
+    : poly;
+  for (const p of samples) {
     const d = dModel[cell(p)] / g.k;
     a.push(d);
     if (d > worst) ((worst = d), (worstAt = p));
