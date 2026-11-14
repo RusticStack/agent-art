@@ -24,7 +24,10 @@ import {
 import { maskLoops, simplifyLoop } from "../../../src/core3d/ref/maskborder.ts";
 import { buildSkin } from "../../../src/core3d/soft/skin.ts";
 import type { SoftBody } from "../../../src/core3d/soft/types.ts";
-import type { RegionMesh } from "../../../src/core3d/kernel/mesh/types.ts";
+import {
+  makeMesh,
+  type RegionMesh,
+} from "../../../src/core3d/kernel/mesh/types.ts";
 
 type V2 = [number, number];
 type V3 = [number, number, number];
@@ -290,6 +293,8 @@ export function craftReferences(
     const el = view === "front" || view === "back" ? opts.elevation : undefined;
     if (opts.origin)
       doc = setViewFacts(doc, pic, { origin_px: ORIGIN[view] }).doc;
+    if (el && opts.stateElevation !== false)
+      doc = setViewFacts(doc, pic, { elevation: el }).doc;
     const sets: Record<string, RegionMesh[]> = {
       all: [
         m("hull"),
@@ -322,4 +327,35 @@ export function craftReferences(
   const state = path.join(dir, "trace.json");
   fs.writeFileSync(state, JSON.stringify({ doc: docFile }));
   return { doc, refs: refsOf(doc), parts, state };
+}
+
+/** Several meshes as one (regions kept, not joined): the whole craft with mirrored copies. */
+export function wholeCraft(parts: Record<string, SoftBody>): RegionMesh {
+  const list: RegionMesh[] = [];
+  for (const [n, b] of Object.entries(parts)) {
+    list.push(b.mesh);
+    if (n !== "hull" && n !== "canopy") list.push(mirrored(b.mesh));
+  }
+  return concat(list);
+}
+
+export function concat(list: RegionMesh[]): RegionMesh {
+  const pos: number[] = [];
+  const tri: number[] = [];
+  const reg: number[] = [];
+  const names: string[] = [];
+  for (const m of list) {
+    const base = pos.length / 3;
+    const r0 = names.length;
+    for (const v of m.positions) pos.push(v);
+    for (const t of m.triangles) tri.push(t + base);
+    for (const r of m.region) reg.push(r + r0);
+    names.push(...m.regions.map((r) => r.name));
+  }
+  return makeMesh({
+    positions: pos,
+    triangles: tri,
+    region: reg,
+    regionNames: names,
+  });
 }

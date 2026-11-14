@@ -272,3 +272,143 @@ export function outlineNumbers(
     .map((g) => g.text);
   return { gaps, lines, frames };
 }
+
+/**
+ * One sheet per gap: left the picture with the traced outline (cyan) and the model's outline (red)
+ * over it, right the model's silhouette at the same scale with the traced outline over it; the
+ * worst gap circled on both, numbers in the header. Returns the file written.
+ */
+export async function outlineSheet(
+  gap: OutlineGap,
+  picture: string | null,
+  out: string,
+): Promise<string> {
+  const { decode, encodePng, renderCrop } =
+    await import("../backends/picture.ts");
+  const { existsSync } = await import("node:fs");
+  const g = gap.grid;
+  const W = g.w;
+  const H = g.h;
+  const gapPx = 12;
+  const rgb = new Uint8Array((2 * W + gapPx) * H * 3).fill(30);
+  const TW = 2 * W + gapPx;
+  let pic: {
+    width: number;
+    height: number;
+    channels: number;
+    data: Uint8Array;
+  } | null = null;
+  if (picture && existsSync(picture)) pic = await decode(picture);
+  const put = (x: number, y: number, c: [number, number, number]) => {
+    const i = (y * TW + x) * 3;
+    rgb[i] = c[0];
+    rgb[i + 1] = c[1];
+    rgb[i + 2] = c[2];
+  };
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      // left: the picture (grey when there is none)
+      let c: [number, number, number] = [70, 70, 76];
+      if (pic) {
+        const px = Math.floor(g.x0 + (x + 0.5) / g.k);
+        const py = Math.floor(g.y0 + (y + 0.5) / g.k);
+        if (px >= 0 && py >= 0 && px < pic.width && py < pic.height) {
+          const j = (py * pic.width + px) * pic.channels;
+          c = [pic.data[j], pic.data[j + 1], pic.data[j + 2]];
+        }
+      }
+      if (gap.modelEdge[i]) c = [255, 50, 40];
+      if (gap.refEdge[i]) c = [40, 230, 255];
+      put(x, y, c);
+      // right: the model's silhouette with the traced outline
+      let d: [number, number, number] = gap.model[i]
+        ? [175, 175, 180]
+        : [46, 50, 60];
+      if (gap.refEdge[i]) d = [40, 230, 255];
+      put(W + gapPx + x, y, d);
+    }
+  const base = await encodePng({
+    width: TW,
+    height: H,
+    channels: 3,
+    data: rgb,
+  });
+  const top = 40;
+  const cx = (gap.worst_at_px[0] - g.x0) * g.k;
+  const cy = (gap.worst_at_px[1] - g.y0) * g.k + top;
+  const esc = (s: string) => s.replace(/[<>&"]/g, "");
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${TW}" height="${H + top}">` +
+    `<text x="6" y="16" font-family="sans-serif" font-size="14" fill="#eee">${esc(`${gap.view} ${gap.outline}${gap.body ? ` vs ${gap.body}` : ""}: median ${gap.median_m} m, worst ${gap.worst_m} m (${gap.worst_side}), ${Math.round(gap.within * 100)} % within ${gap.tolerance} m, overlap ${Math.round(gap.overlap * 100)} %`)}</text>` +
+    `<text x="6" y="34" font-family="sans-serif" font-size="12" fill="#aaa">left: picture, traced outline cyan, model outline red; right: model at the same scale; circle: worst gap</text>` +
+    [0, W + gapPx]
+      .map(
+        (dx) =>
+          `<circle cx="${(cx + dx).toFixed(1)}" cy="${cy.toFixed(1)}" r="12" fill="none" stroke="#ffd84a" stroke-width="2.5"/>`,
+      )
+      .join("") +
+    `</svg>`;
+  await renderCrop(
+    base,
+    { x: 0, y: 0, w: TW, h: H },
+    1,
+    { left: 0, top },
+    svg,
+    out,
+  );
+  return out;
+}
+
+/**
+ * The outline numbers of a model against a tracing state, in one call: per picture its silhouette
+ * outline (default name "silhouette", else the largest outline) against the whole model, plus
+ * per named body its listed outlines. With `out`, one sheet per entry.
+ */
+export async function compareOutlines(
+  mesh: RegionMesh,
+  refs: References & { files?: Record<string, string> },
+  opts: {
+    bodies?: Record<string, string[]>;
+    silhouette?: string;
+    tolerance?: number;
+    out?: string;
+    origin_px?: P2 | Record<string, P2>;
+  } = {},
+): Promise<{ gaps: OutlineGap[]; lines: string[]; sheets: string[] }> {
+  const list: OutlineRequest[] = [];
+  const silName = opts.silhouette ?? "silhouette";
+  for (const p of refs.pictures) {
+    const own = refs.outlines.filter((o) => o.picture === p.name && o.closed);
+    if (!own.length) continue;
+    const sil =
+      own.find((o) => o.name === silName) ??
+      own.reduce((a, o) =>
+        o.bounds_px[2] * o.bounds_px[3] > a.bounds_px[2] * a.bounds_px[3]
+          ? o
+          : a,
+      );
+    list.push({ outline: sil.name, picture: p.name });
+  }
+  for (const [body, names] of Object.entries(opts.bodies ?? {}))
+    for (const n of names) list.push({ outline: n, body });
+  const r = outlineNumbers(mesh, refs, list, opts);
+  const sheets: string[] = [];
+  if (opts.out) {
+    const { mkdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    mkdirSync(opts.out, { recursive: true });
+    for (const g of r.gaps) {
+      const pic = refs.pictures.find((p) => p.name === g.picture);
+      const file = join(
+        opts.out,
+        `outline-${g.picture}-${g.outline}${g.body ? `-${g.body}` : ""}.png`.replace(
+          /[^\w.+-]/g,
+          "_",
+        ),
+      );
+      sheets.push(await outlineSheet(g, pic?.file ?? null, file));
+    }
+  }
+  return { ...r, sheets };
+}
