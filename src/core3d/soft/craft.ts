@@ -51,6 +51,71 @@ export interface PlateFromOutline extends Omit<PlateSpec, "outline"> {
   x?: number;
   /** Picture pixels between corners read off the outline (default 12). */
   step?: number;
+  /**
+   * A surface that droops or rises from its root (a stabiliser traced from above): an outline
+   * traced in the rear or front view whose middle line gives the root height and the slope out to
+   * the tip. Sets `y` and `dihedral` (both may still be stated to override one).
+   */
+  droop?: string;
+}
+
+/** Root height and dihedral of a top-view plate from a rear or front outline's middle line. */
+export function droopFrom(
+  refs: References,
+  s: PlateFromOutline,
+  origin: CraftSpec["origin_px"],
+): { y: number; dihedral: number; words: string } {
+  const o = findOutline(refs, s.droop!);
+  const f = viewFrame(refs, o.picture, { origin_px: origin });
+  if (f.view !== "back" && f.view !== "front")
+    throw fail(
+      `droop: outline ${o.name} is in the ${f.view} view; it must be traced in the rear or front view`,
+      o.name,
+      '{ "droop": "back_fin" }',
+    );
+  const plan = findOutline(refs, s.outline as string, s.picture);
+  const pf = viewFrame(refs, plan.picture, { origin_px: origin });
+  const xs = outlineWorld(plan, pf, 4).map((p) => p[0]);
+  const side = Math.sign(xs.reduce((a, b) => a + b, 0)) || 1;
+  const rootX = Math.min(...xs.map((x) => Math.abs(x)));
+  const tipX = Math.max(...xs.map((x) => Math.abs(x)));
+  // the middle line: in bins across x, the middle of the outline's height there
+  const pts = outlineWorld(o, f, 1).filter((p) => Math.sign(p[0]) === side);
+  const bins = 12;
+  const mid: [number, number][] = [];
+  for (let k = 0; k < bins; k++) {
+    const a = rootX + ((tipX - rootX) * k) / bins;
+    const b = rootX + ((tipX - rootX) * (k + 1)) / bins;
+    const ys = pts
+      .filter((p) => Math.abs(p[0]) >= a && Math.abs(p[0]) < b)
+      .map((p) => p[1]);
+    if (ys.length >= 2)
+      mid.push([(a + b) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]);
+  }
+  if (mid.length < 2)
+    throw fail(
+      `droop: outline ${o.name} has too little of it between the plate's root (x ${rootX.toFixed(2)} m) and tip (x ${tipX.toFixed(2)} m)`,
+      o.name,
+      "trace the surface in the rear view from its root to its tip",
+    );
+  const n = mid.length;
+  const mx = mid.reduce((a, p) => a + p[0], 0) / n;
+  const my = mid.reduce((a, p) => a + p[1], 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (const [x, y] of mid) {
+    sxy += (x - mx) * (y - my);
+    sxx += (x - mx) ** 2;
+  }
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const y = my + slope * (rootX - mx);
+  const dihedral = (Math.atan(slope) * 180) / Math.PI;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  return {
+    y,
+    dihedral,
+    words: `droop from ${o.name} (${f.view} view, middle line over ${n} places from x ${r3(rootX)} to ${r3(tipX)} m): root height ${r3(y)} m, ${dihedral < 0 ? "droops" : "rises"} ${r3(Math.abs(dihedral))} deg (dihedral ${r3(dihedral)})`,
+  };
 }
 
 export interface CraftBody {
@@ -225,7 +290,15 @@ export function plateFromOutline(
         p[2],
       ] as Vec3,
   );
-  const { outline: _o, picture: _p, x: _x, y: _y, step: _s, ...rest } = s;
+  const {
+    outline: _o,
+    picture: _p,
+    x: _x,
+    y: _y,
+    step: _s,
+    droop: _d,
+    ...rest
+  } = s;
   return { ...(rest as Omit<PlateSpec, "outline">), outline: pts };
 }
 
@@ -246,9 +319,11 @@ export function plateLying(
     return null;
   }
   if (view !== "top" && view !== "bottom") return null;
+  // its droop read from a rear or front outline: the top view is its plan, nothing to warn of
+  if (s.droop) return null;
   const d = Math.abs(s.dihedral ?? 0);
   if (d >= 45) return null;
-  return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat (a plate sticking out sideways); a fin or blade that stands up is traced in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
+  return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat. Right for a surface that sticks out sideways (a stabiliser, a wing): read its root height and droop from the rear view with "droop": "<rear outline>". If it stands up instead (a fin), trace it in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
 }
 
 /** Set a number at a dot path in a copy of a spec ("thick.root", "sections.0.at"). */
@@ -367,10 +442,22 @@ export function buildCraft(
         );
         break;
       case "plate": {
-        const ps = s as unknown as PlateFromOutline;
+        let ps = s as unknown as PlateFromOutline;
+        let droopWords = "";
+        if (ps.droop) {
+          const d = droopFrom(refs, ps, origin);
+          droopWords = d.words;
+          ps = {
+            ...ps,
+            y: ps.y ?? d.y,
+            dihedral: ps.dihedral ?? d.dihedral,
+          };
+        }
         b = buildPlate(it.name, plateFromOutline(refs, ps, origin));
         const lying = plateLying(refs, ps);
-        if (lying) b.report = [b.report[0], lying, ...b.report.slice(1)];
+        const extra = [droopWords, lying].filter((x): x is string => !!x);
+        if (extra.length)
+          b.report = [b.report[0], ...extra, ...b.report.slice(1)];
         break;
       }
       case "bridge": {
@@ -486,7 +573,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from)/.test(
           l,
         ),
       ))
