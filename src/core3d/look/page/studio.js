@@ -440,6 +440,8 @@ function placeCamera(model, rig, view, w, h, opt) {
       if (Math.abs(position.clone().sub(target).normalize().y) > 0.999)
         cam.up.set(0, 0, -1);
       cam.lookAt(target);
+      // roll: the camera turns about its view axis; the picture turns the other way
+      if (cam3.roll) cam.rotateZ((cam3.roll * Math.PI) / 180);
       cam.updateMatrixWorld(true);
     }
     // near and far from the model's reach

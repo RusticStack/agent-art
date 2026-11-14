@@ -10,7 +10,9 @@
 // - teeth { on, count, depth, width?, profile?: "square" | "v", length?, at? }: `count` grooves
 //   along the axis, evenly round it; `width` is the groove's share of the pitch round the face
 //   (default 0.5); `length` along the axis (default the whole face). Faces <id>.<i>:floor,
-//   <id>.<i>:wall.0 / .1.
+//   <id>.<i>:wall.0 / .1. Rings already in the face are kept apart (rings: "apart", the
+//   default: the teeth come in pieces between them, `gap` short of each) or cut across
+//   (rings: "through").
 // - knurl { on, pitch?, depth?, length?, at? }: V grooves along the axis and V rings across
 //   them, `pitch` apart both ways (default 0.001 m, depth 0.0003 m): a field of small pyramids.
 //   Faces <id>.a<i>:... (along) and <id>.r<i>:... (rings). At most KNURL_MAX grooves in all.
@@ -54,6 +56,71 @@ export interface TeethSpec {
   root?: number;
   length?: number;
   at?: number;
+  /**
+   * Rings already cut in the same face: "apart" (default) stops the teeth short of each ring by
+   * `gap` (default a quarter of the ring's width, at least 0.0002 m), so the teeth come in pieces
+   * between the rings; "through" cuts the teeth across the rings as they are.
+   */
+  rings?: "apart" | "through";
+  gap?: number;
+}
+
+/**
+ * The rings already cut in a round face: grooves that go all the way round, each as its span
+ * along the axis (from the face's middle) and its name.
+ */
+function ringSpans(
+  cad: Cad,
+  body: Part,
+  R: Round,
+): { name: string; s0: number; s1: number }[] {
+  const m = partMesh(cad, body);
+  const [e1, e2] = across(R.axis);
+  const P = m.positions;
+  const T = m.triangles;
+  const per = new Map<
+    string,
+    { s0: number; s1: number; bins: Set<number>; rMin: number }
+  >();
+  for (let t = 0; t < T.length / 3; t++) {
+    const name = m.regions[m.region[t]!]?.name ?? "";
+    const g = /^(.+\.\d+):(floor|wall\.\d+)(#\d+)?$/.exec(name);
+    if (!g) continue;
+    let e = per.get(g[1]!);
+    if (!e) {
+      e = { s0: Infinity, s1: -Infinity, bins: new Set(), rMin: Infinity };
+      per.set(g[1]!, e);
+    }
+    for (let k = 0; k < 3; k++) {
+      const v = T[t * 3 + k]!;
+      const d: Vec3 = [
+        P[v * 3]! - R.centre[0],
+        P[v * 3 + 1]! - R.centre[1],
+        P[v * 3 + 2]! - R.centre[2],
+      ];
+      const s = d[0] * R.axis[0] + d[1] * R.axis[1] + d[2] * R.axis[2];
+      const x = d[0] * e1[0] + d[1] * e1[1] + d[2] * e1[2];
+      const y = d[0] * e2[0] + d[1] * e2[1] + d[2] * e2[2];
+      const r = Math.hypot(x, y);
+      e.s0 = Math.min(e.s0, s);
+      e.s1 = Math.max(e.s1, s);
+      e.rMin = Math.min(e.rMin, r);
+      e.bins.add(
+        Math.floor(((Math.atan2(y, x) + Math.PI) / (2 * Math.PI)) * 12) % 12,
+      );
+    }
+  }
+  const L = R.along[1] - R.along[0];
+  return [...per.entries()]
+    .filter(
+      ([, e]) =>
+        e.bins.size === 12 &&
+        e.s1 - e.s0 < 0.5 * L &&
+        e.rMin > R.radius * 0.5 &&
+        e.rMin < R.radius,
+    )
+    .map(([name, e]) => ({ name, s0: e.s0, s1: e.s1 }))
+    .sort((a, b) => a.s0 - b.s0);
 }
 
 export interface KnurlSpec {
@@ -418,23 +485,62 @@ export function applyTeeth(
     );
   const [s0, s1] = span(R, s.length, s.at ?? 0);
   const half = (Math.PI / count) * share;
+  const mode = s.rings ?? "apart";
+  if (mode !== "apart" && mode !== "through")
+    bad(
+      "round.size",
+      `${label}: rings "${mode}" is not "apart" or "through".`,
+      "",
+      'give rings: "apart" (stop short of the rings) or "through"',
+    );
+  // the teeth's pieces along the axis: the span less the rings it crosses, each grown by the gap
+  let pieces: [number, number][] = [[s0, s1]];
+  const crossed: string[] = [];
+  if (mode === "apart") {
+    for (const ring of ringSpans(cad, body, R)) {
+      if (ring.s1 <= s0 || ring.s0 >= s1) continue;
+      const gap = s.gap ?? Math.max(0.0002, (ring.s1 - ring.s0) / 4);
+      const a = ring.s0 - gap;
+      const b = ring.s1 + gap;
+      crossed.push(ring.name);
+      pieces = pieces.flatMap(([p, q]): [number, number][] =>
+        b <= p || a >= q
+          ? [[p, q]]
+          : [
+              ...(a > p ? [[p, a] as [number, number]] : []),
+              ...(b < q ? [[b, q] as [number, number]] : []),
+            ],
+      );
+    }
+    // a piece shorter than the groove is deep is a stub: left out
+    pieces = pieces.filter(([p, q]) => q - p >= Math.max(depth, 0.0003));
+    if (!pieces.length)
+      bad(
+        "round.size",
+        `${label}: the rings ${crossed.map((n) => `"${n}"`).join(", ")} leave no room for teeth ${fmt(s1 - s0)} m long.`,
+        `teeth from ${fmt(s0)} to ${fmt(s1)} m along the axis`,
+        'move the teeth with at and length, or give rings: "through"',
+      );
+  }
   const tools: Part[] = [];
   try {
-    for (let i = 0; i < count; i++)
-      tools.push(
-        axialTool(
-          cad,
-          `${id}.${i}`,
-          R,
-          (2 * Math.PI * i) / count,
-          half,
-          s0,
-          s1,
-          depth,
-          profile,
-          flank,
-        ),
-      );
+    pieces.forEach(([p, q], k) => {
+      for (let i = 0; i < count; i++)
+        tools.push(
+          axialTool(
+            cad,
+            `${id}.${k * count + i}`,
+            R,
+            (2 * Math.PI * i) / count,
+            half,
+            p,
+            q,
+            depth,
+            profile,
+            flank,
+          ),
+        );
+    });
   } catch (e) {
     for (const t of tools) t.dispose();
     throw e;
@@ -453,7 +559,7 @@ export function applyTeeth(
           e.faces.every((f) => own.test(f)) &&
           e.faces[0].split(":")[0] === e.faces[1].split(":")[0] &&
           !e.faces.some((f) => /:out|:end/.test(f)) &&
-          e.length > (s1 - s0) * 0.5,
+          e.length > Math.min(...pieces.map(([p, q]) => q - p)) * 0.5,
       );
     let r = s.root;
     let ok = false;
@@ -469,7 +575,7 @@ export function applyTeeth(
       ? `; root round ${fmt(r)} m on ${edges.length} edges${r < s.root ? ` (${fmt(s.root)} m refused by the library)` : ""}`
       : `; root round ${fmt(s.root)} m refused by the library down to ${fmt(r * 2)} m, roots left sharp`;
   }
-  const line = `${count} ${profile} teeth round "${s.on}" (radius ${fmt(R.radius)} m), ${fmt(((2 * Math.PI) / count) * (180 / Math.PI))} degrees apart: grooves ${fmt(depth)} m deep, ${fmt((2 * Math.PI * R.radius * share) / count)} m wide at the face, ${fmt(s1 - s0)} m long${profile === "trapezoid" ? `, walls ${fmt(flank)} degrees` : ""}${rootLine}`;
+  const line = `${count} ${profile} teeth round "${s.on}" (radius ${fmt(R.radius)} m), ${fmt(((2 * Math.PI) / count) * (180 / Math.PI))} degrees apart: grooves ${fmt(depth)} m deep, ${fmt((2 * Math.PI * R.radius * share) / count)} m wide at the face, ${fmt(s1 - s0)} m long${profile === "trapezoid" ? `, walls ${fmt(flank)} degrees` : ""}${crossed.length ? `; kept apart from ring(s) ${crossed.map((n) => `"${n}"`).join(", ")}: ${pieces.length} piece(s) ${pieces.map(([p, q]) => `${fmt(p)}..${fmt(q)}`).join(", ")} m along the axis (rings: "through" cuts across them)` : ""}${rootLine}`;
   addRefLine(body, line);
   return line;
 }
@@ -564,7 +670,7 @@ export function roundDetailKinds(cad: Cad) {
 
 export const ROUND_DETAIL_HELP = [
   'groove_rings: rings cut round a round face. { on: "coil:round", count: 3, depth: 0.0006, profile: "v" } (pitch default: spread along the face; width default half the pitch; at: metres along the axis from the face middle).',
-  'teeth: grooves along the axis, evenly round it. { on: "coil:round", count: 24, depth: 0.0008 } (width: the groove\'s share of the pitch, default 0.5; profile "square" or "v"; length default the face).',
+  'teeth: grooves along the axis, evenly round it. { on: "coil:round", count: 24, depth: 0.0008 } (width: the groove\'s share of the pitch, default 0.5; profile "square" or "v"; length default the face; rings already in the face: kept apart by default, rings: "through" cuts across them).',
   'knurl: V grooves both ways, a field of small pyramids. { on: "cyl_end_1:round", pitch: 0.001, depth: 0.0003 } (at most ' +
     KNURL_MAX +
     " grooves in all).",

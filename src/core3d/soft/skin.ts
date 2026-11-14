@@ -33,6 +33,7 @@ import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
 import { resolveThrough, type UnderSpec } from "./through.ts";
+import { buildStepped, type StepSpec } from "./steps.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 
 export interface SkinSection extends OutlineSpec {
@@ -105,6 +106,8 @@ export interface SkinSpec {
   flank?: { at: number; out: number }[];
   /** A plate through a closed lifted outline (sections and spine are made from it). */
   plate?: PlateSpec;
+  /** With `through`: stations where the section changes at once to other lines or stated corners (a wall facing along z). */
+  steps?: StepSpec[];
 }
 
 const fail = (
@@ -327,6 +330,11 @@ export function sideOfNormal(nu: number, nv: number): string {
 export function buildSkin(op: string, spec: SkinSpec): SoftBody {
   if (spec.plate) {
     const b = buildPlate(op, spec.plate);
+    b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
+    return b;
+  }
+  if (spec.steps?.length) {
+    const b = buildStepped(op, spec, buildSkin);
     b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
     return b;
   }

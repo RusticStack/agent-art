@@ -30,17 +30,26 @@ import {
 } from "./geom.ts";
 import type { V2 } from "./geom.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
+import { buildPlateSides } from "./plate-edges.ts";
 
 export type PlateEdge =
   { taper: number; thickness?: number } | { chamfer: number };
+
+/** One side of the outline with its own edge: `side` is its number (1 from the first corner) or its name. */
+export type PlateSideEdge = { side: number | string } & (
+  { taper: number; thickness?: number } | { chamfer: number } | { square: true }
+);
 
 export interface PlateSpec {
   /** A closed outline, metres: 3 or more corners, any winding, convex or not (the plate's mid surface unless `face`). */
   outline: Vec3[];
   /** Full thickness, metres; or a thickness at the root and at the tip. */
   thickness: number | { root: number; tip: number; along?: Vec3 };
-  /** Edge shape: square (default), `{ taper: m }` or `{ chamfer: m }`. */
-  edge?: PlateEdge;
+  /**
+   * Edge shape: square (default), `{ taper: m }` or `{ chamfer: m }` on every side; or a list per
+   * side `[{ side: 1 | "leading", taper: m }, ...]` (sides not listed stay square, plate-edges.ts).
+   */
+  edge?: PlateEdge | PlateSideEdge[];
   /** Older form of `edge: { taper }`. */
   taper?: number;
   /** Which face the outline lies on: "mid" (default), "top" or "bottom" (along the normal that points up). */
@@ -50,7 +59,7 @@ export interface PlateSpec {
   detail?: number;
 }
 
-const fail = (cause: string, place: string, retry: string) =>
+export const fail = (cause: string, place: string, retry: string) =>
   new KernelError("skin.plate", cause, place, retry);
 
 /** Eigenvector of the smallest eigenvalue of a symmetric 3x3 matrix (Jacobi rotations). */
@@ -189,7 +198,7 @@ function insetRing(ring: V2[], d: number[]): V2[] {
 }
 
 /** Thickness at a point of the outline, and the reply's words for it. */
-function thicknessRule(
+export function thicknessRule(
   t: PlateSpec["thickness"],
   pts: Vec3[],
   N: Vec3,
@@ -236,8 +245,8 @@ function thicknessRule(
   };
 }
 
-/** A plate body through a closed outline (see the file head). */
-export function buildPlate(op: string, p: PlateSpec): SoftBody {
+/** The outline of a plate in its fitted plane: counter-clockwise ring, heights, stated corner of each ring corner. */
+export function plateFrame(op: string, p: PlateSpec) {
   const O0 = p.outline;
   if (!Array.isArray(O0) || O0.length < 3)
     throw fail(
@@ -290,6 +299,7 @@ export function buildPlate(op: string, p: PlateSpec): SoftBody {
     const b = ring[(i + 1) % ring.length];
     area += a[0] * b[1] - b[0] * a[1];
   }
+  const reversed = area < 0;
   if (area < 0) {
     ring.reverse();
     height.reverse();
@@ -309,11 +319,22 @@ export function buildPlate(op: string, p: PlateSpec): SoftBody {
       add(add(mul(e1, q[0]), mul(e2, q[1])), mul(N, height[i])),
     ),
   );
+  return { O, plane, N, e1, e2, ring, height, src, dropped, n, mids, reversed };
+}
+
+/** A plate body through a closed outline (see the file head). */
+export function buildPlate(op: string, p: PlateSpec): SoftBody {
+  if (Array.isArray(p.edge)) return buildPlateSides(op, p);
+  const { O, plane, N, e1, e2, ring, height, src, dropped, n, mids } =
+    plateFrame(op, p);
+  void O;
+  void src;
   const th = thicknessRule(p.thickness, mids, N, op);
   const h = ring.map((_, i) => th.at(i));
   // edge: inset of the faces and the rim's half height per corner
   const edge: PlateEdge | undefined =
-    p.edge ?? (p.taper && p.taper > 0 ? { taper: p.taper } : undefined);
+    (p.edge as PlateEdge | undefined) ??
+    (p.taper && p.taper > 0 ? { taper: p.taper } : undefined);
   let inset = 0;
   let rim = (i: number) => h[i] / 2;
   let edgeWords = "square edges";

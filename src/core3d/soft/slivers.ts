@@ -9,13 +9,20 @@
 import { checkMesh, weldMap } from "../kernel/mesh/validity.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { cross, dist, dot, len, sub } from "./geom.ts";
+import { remeshFlats } from "./flat-remesh.ts";
 
 export type SliverOptions = {
   /** Smallest corner angle kept, degrees (default 5). */
   minDeg?: number;
+  /** Places where no corner moves (a step there made the mesh not valid), and their radius. */
+  keep?: Vec3[];
+  keepRadius?: number;
   /** Edges whose facets meet at more than this are creases, degrees (default 10). */
   creaseDeg?: number;
-  /** How far a corner may move onto a crease or an edge, metres (default 1 mm). */
+  /**
+   * How far a corner may move onto a straight crease or an edge, metres (default 0.05 % of the
+   * body's largest size, at least 1 mm).
+   */
   tolerance?: number;
 };
 
@@ -32,6 +39,8 @@ export type SliverResult = {
   /** Triangles of point ends under the limit, left as they are, and their smallest angle. */
   fan: number;
   fanSmallest: number;
+  /** Each point end with triangles under the limit: its region, tip place, count, smallest angle. */
+  tipText: string[];
   /** Regions holding the triangles left under the limit, with counts. */
   leftIn: string[];
   reply: string;
@@ -64,8 +73,109 @@ export function removeSlivers(
   m: RegionMesh,
   opts: SliverOptions = {},
 ): SliverResult {
-  const all = sliverPass(m, opts, "all");
+  const minDeg = opts.minDeg ?? 5;
+  // a corner may be set onto a straight crease within a small share of the body's size
+  if (opts.tolerance === undefined) {
+    const P = m.positions;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < P.length; i++) {
+      lo[i % 3] = Math.min(lo[i % 3], P[i]);
+      hi[i % 3] = Math.max(hi[i % 3], P[i]);
+    }
+    const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    opts = { ...opts, tolerance: Math.max(1e-3, 5e-4 * (size || 0)) };
+  }
+  // flat faces with slivers meshed again as a whole first; where that is not valid, the place
+  // the check names is left as it is and the rest meshed again
+  let flat = remeshFlats(m, { minDeg });
+  flat.mesh.check = checkMesh(flat.mesh);
+  const box = boxSize(m);
+  const keepFlat: Vec3[] = [];
+  for (
+    let tries = 0;
+    tries < 8 && flat.patches && !flat.mesh.check.ok;
+    tries++
+  ) {
+    const at = /at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)/.exec(
+      flat.mesh.check.message ?? "",
+    );
+    if (!at) break;
+    keepFlat.push([Number(at[1]), Number(at[2]), Number(at[3])]);
+    flat = remeshFlats(m, { minDeg, keep: keepFlat, keepRadius: 0.03 * box });
+    flat.mesh.check = checkMesh(flat.mesh);
+  }
+  if (!flat.patches || !flat.mesh.check.ok) {
+    const r = localSteps(m, opts);
+    return flat.patches
+      ? {
+          ...r,
+          reply: `${r.reply.replace(/\.$/, "")}; meshing the flat faces again gave a mesh that was not valid (${flat.mesh.check.message ?? "check failed"}), so it was not kept.`,
+        }
+      : r;
+  }
+  const r = localSteps(flat.mesh, opts);
+  // meshing flat faces again must pay: fewer left, and at most 3 times the triangles; else the
+  // local steps alone
+  const grown = r.mesh.triangles.length > 3 * m.triangles.length;
+  const alone = grown || r.left > 0 ? localSteps(m, opts) : null;
+  if (alone && (grown || alone.left <= r.left))
+    return {
+      ...alone,
+      reply: `${alone.reply.replace(/\.$/, "")}; meshing the flat faces again was not kept (${grown ? `${r.mesh.triangles.length / 3} triangles from ${m.triangles.length / 3}` : `${r.left} left, not fewer`}).`,
+    };
+  return {
+    ...r,
+    before: countUnder(m, minDeg),
+    reply: r.reply.replace(
+      /^slivers: \d+ triangles under ([\d.]+) deg or without area before; /,
+      (_, d) =>
+        `slivers: ${countUnder(m, minDeg)} triangles under ${d} deg or without area before; ${flat.patches} flat faces meshed again (${flat.inserted} corners inserted inside, ${flat.splits} border edges split${keepFlat.length ? `; flat faces near ${keepFlat.length} places left as they were, meshing them again was not valid` : ""}); `,
+    ),
+  };
+}
+
+function boxSize(m: RegionMesh): number {
+  const P = m.positions;
+  let size = 0;
+  for (let q = 0; q < 3; q++) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = q; i < P.length; i += 3) {
+      lo = Math.min(lo, P[i]);
+      hi = Math.max(hi, P[i]);
+    }
+    size = Math.max(size, hi - lo);
+  }
+  return size;
+}
+
+/** Triangles under the limit or without area, point ends not counted. */
+function countUnder(m: RegionMesh, minDeg: number): number {
+  return sliverPass(m, { minDeg }, "count").before;
+}
+
+function localSteps(m: RegionMesh, opts: SliverOptions): SliverResult {
+  let all = sliverPass(m, opts, "all");
   if (all.mesh !== m || all.before === 0) return all;
+  // not valid: the place the check names is kept as it is, and the steps are tried again
+  const size = boxSize(m);
+  const keep: Vec3[] = [];
+  const first = all;
+  for (let tries = 0; tries < 8; tries++) {
+    const at = /at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)/.exec(all.reply);
+    if (!at) break;
+    keep.push([Number(at[1]), Number(at[2]), Number(at[3])]);
+    all = sliverPass(m, { ...opts, keep, keepRadius: 0.03 * size }, "all");
+    if (all.mesh !== m) {
+      const n = keep.length;
+      return {
+        ...all,
+        reply: `${all.reply.replace(/\.$/, "")}; ${n} ${n === 1 ? "place" : "places"} kept as they were (with every step a moved corner made the mesh not valid there, first ${/\(the result was not valid: ([^)]*)/.exec(first.reply)?.[1] ?? "check failed"}).`,
+      };
+    }
+  }
+  all = first;
   const some = sliverPass(m, opts, "no collapse");
   if (some.mesh !== m) return withNote(some, all);
   const flips = sliverPass(m, opts, "flips");
@@ -83,7 +193,7 @@ function withNote(r: SliverResult, failed: SliverResult): SliverResult {
 function sliverPass(
   m: RegionMesh,
   opts: SliverOptions,
-  steps: "all" | "no collapse" | "flips",
+  steps: "all" | "no collapse" | "flips" | "count",
 ): SliverResult {
   const minDeg = opts.minDeg ?? 5;
   const creaseCos = Math.cos((opts.creaseDeg ?? 10) * DEG);
@@ -147,7 +257,9 @@ function sliverPass(
       )
         creaseLines.push([P[Math.floor(k / V)], P[k % V]]);
   }
-  for (let pass = 0; pass < 200; pass++) {
+  const kept = (v: number) =>
+    (opts.keep ?? []).some((p) => dist(p, P[v]) < (opts.keepRadius ?? 0));
+  for (let pass = 0; pass < (steps === "count" ? 0 : 200); pass++) {
     const vt: number[][] = Array.from({ length: V }, () => []);
     const et = new Map<number, number[]>();
     for (let t = 0; t < alive.length; t++) {
@@ -184,7 +296,7 @@ function sliverPass(
       return s < 150;
     };
     const tryCollapse = (u: number, v: number): boolean => {
-      if (apex(u)) return false;
+      if (apex(u) || kept(u)) return false;
       const nu = nbrs(u);
       const nv = nbrs(v);
       let common = 0;
@@ -366,7 +478,7 @@ function sliverPass(
               P[p][1] + e[1] * s,
               P[p][2] + e[2] * s,
             ];
-            if (dist(foot, P[w]) <= tol && s > 0.01 && s < 0.99) {
+            if (dist(foot, P[w]) <= tol && s > 0.01 && s < 0.99 && !kept(w)) {
               P[w] = foot;
               alive[t] = false;
               // o = (q, p, z) -> (q, w, z) and (w, p, z); the new one takes a dead slot
@@ -460,12 +572,23 @@ function sliverPass(
     let fan = 0;
     let fanSmallest = 180;
     const where = new Map<string, number>();
+    const tips = new Map<number, { n: number; min: number; region: string }>();
     for (const [ti, { v, a }] of all.entries()) {
       const mn = Math.min(...a);
       const at = v[a.indexOf(mn)];
       if ((cnt.get(at) ?? 0) >= 4 && (sum.get(at) ?? 360) < 150) {
         fanSmallest = Math.min(fanSmallest, mn);
-        if (mn < minDeg) fan++;
+        if (mn < minDeg) {
+          fan++;
+          const tip = tips.get(at) ?? {
+            n: 0,
+            min: 180,
+            region: mm.regions[mm.region[ti]]?.name ?? "?",
+          };
+          tip.n++;
+          tip.min = Math.min(tip.min, mn);
+          tips.set(at, tip);
+        }
         continue;
       }
       smallest = Math.min(smallest, mn);
@@ -475,18 +598,27 @@ function sliverPass(
         where.set(name, (where.get(name) ?? 0) + 1);
       }
     }
+    const tipText = [...tips].map(([v, t]) => {
+      const p = [0, 1, 2].map((q) => mm.positions[v * 3 + q].toFixed(3));
+      return `${t.region} tip at (${p.join(", ")}) m, ${t.n} down to ${t.min.toFixed(1)} deg`;
+    });
     return {
       smallest,
       left,
       fan,
       fanSmallest,
+      tipText,
       leftIn: [...where].map(([n, c]) => `${n} ${c}`),
     };
   };
   void creaseLines;
-  const fanText = (s: { fan: number; fanSmallest: number }) =>
+  const fanText = (s: {
+    fan: number;
+    fanSmallest: number;
+    tipText: string[];
+  }) =>
     s.fan
-      ? `; ${s.fan} triangles of point ends under ${minDeg} deg are left as they are (one fan to the tip, smallest ${s.fanSmallest.toFixed(1)} deg)`
+      ? `; ${s.fan} triangles of point ends under ${minDeg} deg are left as they are (${s.tipText.slice(0, 4).join("; ")}${s.tipText.length > 4 ? ` and ${s.tipText.length - 4} more tips` : ""}: narrow facets that meet at the tip, a cut would change the shape; state the round as a corner to have none)`
       : "";
   if (!out.check.ok) {
     const s = measure(m);
@@ -513,8 +645,15 @@ function sliverPass(
   };
 }
 
-/** The crease lines of a mesh: edges whose two facets (both with area) meet at more than `deg`. */
-export function creaseSegments(m: RegionMesh, deg = 10): [Vec3, Vec3][] {
+/**
+ * The crease lines of a mesh: edges whose two facets (both with area) meet at more than `deg`
+ * and at most `maxDeg` (a fold of a facet onto its neighbour meets at 180).
+ */
+export function creaseSegments(
+  m: RegionMesh,
+  deg = 10,
+  maxDeg = 180,
+): [Vec3, Vec3][] {
   const weld = weldMap(m);
   const V = m.positions.length / 3;
   const at = (v: number): Vec3 => [
@@ -544,7 +683,8 @@ export function creaseSegments(m: RegionMesh, deg = 10): [Vec3, Vec3][] {
       ts.length === 2 &&
       !Number.isNaN(n[ts[0]][0]) &&
       !Number.isNaN(n[ts[1]][0]) &&
-      dot(n[ts[0]], n[ts[1]]) < Math.cos(deg * DEG)
+      dot(n[ts[0]], n[ts[1]]) < Math.cos(deg * DEG) &&
+      dot(n[ts[0]], n[ts[1]]) >= Math.cos(maxDeg * DEG) - 1e-12
     )
       out.push([at(Math.floor(k / V)), at(k % V)]);
   return out;
