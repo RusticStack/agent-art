@@ -23,10 +23,30 @@ import type { Topology } from "./topology.ts";
 import { materialExtensions, materialOf } from "./materials.ts";
 import type { Assignment, Material, MaterialSpec } from "./materials.ts";
 import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
-import type { Selector } from "./select.ts";
+import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
-import type { DecalHost, DecalReport, DecalSpec } from "./decal.ts";
+import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
+import {
+  EDGE_DEFAULTS,
+  PATTERNS,
+  edgeDistances,
+  edgeLengths,
+  edgeLines,
+  featureEdges,
+  patternField,
+  regionOcclusion,
+  WEAR_CAP_MAX,
+  wear,
+} from "./effects.ts";
+import type {
+  EdgeLine,
+  EdgesSpec,
+  FeatureEdges,
+  PatternSpec,
+  RegionLines,
+  WearSpec,
+} from "./effects.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -75,13 +95,17 @@ export interface MaskTerm extends Selector {
   soft?: number;
 }
 
-export type LayerKind = "fill" | "paint" | "stamp" | "mask" | "decal";
+export type LayerKind =
+  "fill" | "paint" | "stamp" | "mask" | "decal" | "edges" | "wear" | "pattern";
 export const LAYER_KINDS: LayerKind[] = [
   "fill",
   "paint",
   "stamp",
   "mask",
   "decal",
+  "edges",
+  "wear",
+  "pattern",
 ];
 
 export interface LayerSpec {
@@ -116,12 +140,20 @@ export interface LayerSpec {
   by?: MaskTerm[];
   /** decal: lettering, a label, a symbol, stripes or a picture region, placed by name (`decal.ts`); `colour` is its ink. */
   decal?: DecalSpec;
+  /** edges: light lines on convex edges, dark in concave edges and recess rims (`effects.ts`). */
+  edges?: EdgesSpec;
+  /** wear: scuffs, dust, smudges, each off unless asked, bounded by a cap. */
+  wear?: WearSpec;
+  /** pattern: stripes, chevrons, camo, ribs, weave or knurl; `colour` is its main colour. */
+  pattern?: PatternSpec;
 }
 
 export interface StackContext {
   owners?: Map<string, string>;
   /** Operation id to its kind, for queries by kind (`opKinds(doc.ops)`). */
   kinds?: Map<string, string>;
+  /** Operation id to its form, for queries by form (`formsOf`). */
+  forms?: Map<string, Form>;
   /** Where each region name was in the last evaluation (its centre, metres): a lost name is answered with what lies there now. */
   places?: Map<string, V3>;
   landmarks?: { name: string; at: V3 }[];
@@ -178,6 +210,10 @@ export interface Flattened {
   decals: DecalReport[];
   /** Picture content not exported (RGBA, alpha its coverage): sheets lay it over the base colour. */
   sheetOverlay?: Uint8ClampedArray;
+  /** Relief in metres per texel (raised and engraved decals, ribbed patterns); null when none. */
+  height: Float32Array | null;
+  /** Reply lines of edge lines, wear, patterns and lettering contrast. */
+  effects: string[];
   notes: string[];
   ms: number;
 }
@@ -249,6 +285,29 @@ export function loopPoints(
   return out;
 }
 
+/**
+ * A plain-view picture's origin (the pixel of the world origin), stated once: the reference
+ * record's own `origin_px`, else the one the evaluate context gives, else the picture's centre. A
+ * second statement that differs from the record's is refused, never silently dropped.
+ */
+export function pictureOrigin(
+  pic: { name: string; size_px: V2 | number[]; origin_px?: V2 | number[] },
+  given: V2 | Record<string, V2> | undefined,
+  what: string,
+): V2 {
+  const g = Array.isArray(given) ? given : given?.[pic.name];
+  const own = pic.origin_px as V2 | undefined;
+  if (
+    own &&
+    g &&
+    (Math.abs(own[0] - g[0]) > 1e-6 || Math.abs(own[1] - g[1]) > 1e-6)
+  )
+    throw new Error(
+      `${what}: picture "${pic.name}" states its origin at [${own.join(", ")}] px in its reference record; a second, different origin [${g.join(", ")}] px is refused. State it once: drop origin_px from the evaluate context (the record's is used)`,
+    );
+  return (own ?? g ?? [pic.size_px[0] / 2, pic.size_px[1] / 2]) as V2;
+}
+
 /** Signed distance to a polygon (negative inside), 2D. */
 function polyDistance(poly: V2[], x: number, y: number): number {
   let inside = false;
@@ -308,6 +367,37 @@ export function compose(
   const touched: Record<string, number> = {};
   const decals: DecalReport[] = [];
   let sheetOverlay: Uint8ClampedArray | undefined;
+  let height: Float32Array | null = null;
+  const effects: string[] = [];
+  const feCache = new Map<string, FeatureEdges>();
+  let regOcc: Float32Array | null = null;
+  const edgesOf = (angle: number, rims: boolean) => {
+    const k = `${angle}|${rims}`;
+    let fe = feCache.get(k);
+    if (!fe) {
+      topo ??= topology(mesh);
+      regOcc ??= regionOcclusion(mesh, b);
+      fe = featureEdges(mesh, topo, angle, rims, regOcc);
+      feCache.set(k, fe);
+    }
+    return fe;
+  };
+  const addHeight = (h: Float32Array, k: number) => {
+    height ??= new Float32Array(N);
+    for (let i = 0; i < N; i++) if (h[i]) height[i] += h[i] * k;
+  };
+  /** A normal layer of per-texel colours with per-texel cover. */
+  const colourLayer = (id: string, cv: Float32Array, rgb: Float32Array) => {
+    const l = new Layer(id, S, S);
+    for (let i = 0; i < N; i++) {
+      if (!(cv[i] > 0)) continue;
+      l.data[i * 4] = rgb[i * 3];
+      l.data[i * 4 + 1] = rgb[i * 3 + 1];
+      l.data[i * 4 + 2] = rgb[i * 3 + 2];
+      l.data[i * 4 + 3] = Math.round(Math.min(1, cv[i]) * 255);
+    }
+    return l;
+  };
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
   let topo: Topology | null = null;
@@ -360,7 +450,11 @@ export function compose(
   };
 
   const faceSet = (sel: Selector, what: string): Uint8Array => {
-    const r = resolve(names, sel, { owners: ctx.owners, kinds: ctx.kinds });
+    const r = resolve(names, sel, {
+      owners: ctx.owners,
+      kinds: ctx.kinds,
+      forms: ctx.forms,
+    });
     if (r.missing.length) {
       const first = r.missing[0];
       const want = first.slice(first.indexOf('"') + 1, -1);
@@ -467,15 +561,29 @@ export function compose(
     view: PlaneName,
     what: string,
   ): V2[] => {
-    if (!ctx.refs)
-      throw new LostError(
-        `points_px in ${what}: the document has no references`,
-      );
-    const refs = referencesOf(ctx.refs);
-    const pic = refs.pictures.find((p) => p.name === picture);
+    const refs = ctx.refs ? referencesOf(ctx.refs) : null;
+    const pic = refs?.pictures.find((p) => p.name === picture);
+    // a guide with a plain camera ({ view, mpp, origin_px }) serves as well as a reference picture
+    const cam = picture ? ctx.cameras?.[picture] : undefined;
+    if (!pic && cam && "view" in cam) {
+      if (cam.view !== view)
+        notes.push(
+          `${what}: points on the ${cam.view} guide projected along ${view}`,
+        );
+      const sx = cam.mirrored ? -1 : 1;
+      return pts.map(([x, y]) => [
+        sx * (x - cam.origin_px[0]) * cam.mpp,
+        -(y - cam.origin_px[1]) * cam.mpp,
+      ]);
+    }
     if (!pic)
       throw new LostError(
-        `points_px in ${what}: picture "${picture}" is not in the set (${refs.pictures.map((p) => p.name).join(", ") || "none"})`,
+        `points_px in ${what}: picture "${picture}" is not a reference picture (${refs?.pictures.map((p) => p.name).join(", ") || "none"}) nor a guide with a plain camera (${
+          Object.entries(ctx.cameras ?? {})
+            .filter(([, c]) => "view" in c)
+            .map(([k]) => k)
+            .join(", ") || "none"
+        })`,
       );
     if (!pic.scale)
       throw new Error(
@@ -486,11 +594,7 @@ export function compose(
         `${what}: points on the ${pic.view} picture projected along ${view}`,
       );
     const mpp = pic.scale.metres_per_px;
-    const given = ctx.origin_px;
-    const o: V2 = (Array.isArray(given) ? given : given?.[pic.name]) ?? [
-      pic.size_px[0] / 2,
-      pic.size_px[1] / 2,
-    ];
+    const o = pictureOrigin(pic, ctx.origin_px, `points_px in ${what}`);
     const sx = pic.mirrored ? -1 : 1;
     return pts.map(([x, y]) => [sx * (x - o[0]) * mpp, -(y - o[1]) * mpp]);
   };
@@ -593,10 +697,24 @@ export function compose(
             `outline "${o.ref}" in ${what}: the document has no references`,
           );
         let placed;
+        // one origin per picture: the record's own, or the one the context states (never two)
+        const origins: Record<string, V2> = {};
+        for (const p of referencesOf(ctx.refs).pictures)
+          if (
+            (p as { origin_px?: V2 }).origin_px ||
+            (Array.isArray(ctx.origin_px)
+              ? ctx.origin_px
+              : ctx.origin_px?.[p.name])
+          )
+            origins[p.name] = pictureOrigin(
+              p,
+              ctx.origin_px,
+              `outline "${o.ref}" in ${what}`,
+            );
         try {
           placed = placedOutline(ctx.refs, o.ref, {
             picture: o.picture,
-            origin_px: ctx.origin_px,
+            origin_px: origins,
           });
         } catch (e) {
           throw new LostError(
@@ -767,7 +885,10 @@ export function compose(
       sel.body !== undefined ||
       sel.kind !== undefined ||
       sel.role !== undefined ||
-      sel.name !== undefined;
+      sel.name !== undefined ||
+      sel.round !== undefined ||
+      sel.diameter_mm !== undefined ||
+      sel.recess !== undefined;
     let set: Uint8Array;
     try {
       set = any ? faceSet(sel, what) : new Uint8Array(names.length).fill(1);
@@ -822,8 +943,254 @@ export function compose(
     .map(([k]) => k)
     .sort();
 
+  /** Edge lines, wear or a pattern over the colour under it; returns its reply line. */
+  const surfaceEffect = (
+    L: LayerSpec,
+    what: string,
+    cover: Float32Array,
+    onSet: Uint8Array | null,
+    under: Uint8ClampedArray,
+  ): string => {
+    const R = names.length;
+    if (L.kind === "edges") {
+      const e = L.edges ?? {};
+      const angle = e.angle ?? EDGE_DEFAULTS.angle;
+      if (!(angle > 0 && angle < 180))
+        throw new Error(
+          `${what}: edges angle ${angle} must be 0 to 180 degrees`,
+        );
+      const lines: RegionLines = {
+        cw: new Float32Array(R),
+        cs: new Float32Array(R),
+        cc: new Array(R).fill(null),
+        kw: new Float32Array(R),
+        ks: new Float32Array(R),
+        kc: new Array(R).fill(null),
+      };
+      const setLine = (r: number, l: EdgeLine | false, dark: boolean) => {
+        const d = dark ? EDGE_DEFAULTS.concave : EDGE_DEFAULTS.convex;
+        const w = l === false ? 0 : (l.width_mm ?? d.width_mm) / 1000;
+        const st = l === false ? 0 : (l.strength ?? d.strength);
+        if (!(w >= 0 && w <= 0.05))
+          throw new Error(`${what}: line width_mm ${w * 1000} must be 0 to 50`);
+        if (!(st >= 0 && st <= 1))
+          throw new Error(`${what}: line strength ${st} must be 0 to 1`);
+        const c = l !== false && l.colour ? rgbOf(l.colour, what) : null;
+        if (dark) {
+          lines.kw[r] = w;
+          lines.ks[r] = st;
+          lines.kc[r] = c;
+        } else {
+          lines.cw[r] = w;
+          lines.cs[r] = st;
+          lines.cc[r] = c;
+        }
+      };
+      const cBase = e.convex ?? {},
+        kBase = e.concave ?? {};
+      for (let r = 0; r < R; r++) {
+        setLine(r, cBase, false);
+        setLine(r, kBase, true);
+      }
+      for (const o of e.by ?? []) {
+        let set: Uint8Array;
+        if (o.material !== undefined) {
+          const ks = materials
+            .map((mm, k) =>
+              mm.id === o.material || mm.name === o.material ? k : -1,
+            )
+            .filter((k) => k >= 0);
+          if (!ks.length)
+            throw new LostError(
+              `material "${o.material}" in ${what} is not assigned`,
+            );
+          set = new Uint8Array(R);
+          for (let r = 0; r < R; r++)
+            if (ks.includes(materialOfRegion[r])) set[r] = 1;
+        } else
+          set = faceSet({ body: o.body, region: o.region, face: o.face }, what);
+        for (let r = 0; r < R; r++) {
+          if (!set[r]) continue;
+          if (o.convex !== undefined) setLine(r, o.convex, false);
+          if (o.concave !== undefined) setLine(r, o.concave, true);
+        }
+      }
+      const fe = edgesOf(angle, e.rims !== false);
+      let reach = 0;
+      for (let r = 0; r < R; r++)
+        reach = Math.max(reach, lines.cw[r], lines.kw[r]);
+      reach += 1.5 * texel;
+      const dist = edgeDistances(b, topo!, fe, reach, (i) => cover[i] > 0);
+      const out = edgeLines(b, dist, lines, under, texel, cover);
+      baseStack.push(colourLayer(L.id, out.cover, out.rgb));
+      touched[L.id] = out.texels;
+      const len = edgeLengths(mesh, fe, (r) => !onSet || !!onSet[r]);
+      const cw = cBase === false ? 0 : (cBase.width_mm ?? 0.45);
+      const kw = kBase === false ? 0 : (kBase.width_mm ?? 0.5);
+      const thin = Math.min(cw || Infinity, kw || Infinity) / 1000 < texel;
+      return (
+        `edges "${L.id}": light line on ${len.convex.toFixed(3)} m of convex edges (${len.n[0]}), dark line in ${len.concave.toFixed(3)} m of concave edges (${len.n[1]}) and ${len.rim.toFixed(3)} m of recess rims (${len.n[2]}); width ${cw} / ${kw} mm = ${(cw / 1000 / texel).toFixed(1)} / ${(kw / 1000 / texel).toFixed(1)} texels at ${Math.round(layout.density)} texels/m, folds over ${angle} degrees, ${out.texels} texels` +
+        (thin
+          ? `; ! a line under 1 texel wide does not read: make it ${(texel * 1000).toFixed(2)} mm or more, or raise the density`
+          : "")
+      );
+    }
+    if (L.kind === "wear") {
+      const w = L.wear ?? {};
+      if (!w.scuffs && !w.dust && !w.smudges)
+        throw new Error(
+          `${what}: wear says nothing to do; ask for scuffs, dust or smudges (each off by default), e.g. { strength: 0.3, scuffs: true }`,
+        );
+      if (w.strength !== undefined && !(w.strength >= 0 && w.strength <= 1))
+        throw new Error(`${what}: wear strength ${w.strength} must be 0 to 1`);
+      if (w.cap !== undefined && !(w.cap >= 0 && w.cap <= WEAR_CAP_MAX))
+        throw new Error(
+          `${what}: wear cap ${w.cap} must be 0 to ${WEAR_CAP_MAX} (share of the full range)`,
+        );
+      let cd: Float32Array | null = null;
+      if (w.scuffs || w.smudges) {
+        const fe = edgesOf(EDGE_DEFAULTS.angle, true);
+        const sw =
+          (typeof w.scuffs === "object" ? (w.scuffs.width_mm ?? 1.2) : 1.2) /
+          1000;
+        cd = edgeDistances(
+          b,
+          topo!,
+          fe,
+          Math.max(sw + 2 * texel, 0.003),
+          (i) => cover[i] > 0,
+        ).convex;
+      }
+      const out = wear(b, w, cd, under, cover, texel);
+      baseStack.push(colourLayer(L.id, out.cover, out.rgb));
+      touched[L.id] = out.texels;
+      const st = Math.min(1, Math.max(0, w.strength ?? 0.3));
+      const cap = w.cap ?? 0.18;
+      return `wear "${L.id}": ${out.parts.join(", ")} at strength ${st}, cap ${Math.round(cap * 255)} levels (at most ${Math.round(cap * st * 255)} here), largest change ${Math.round(out.maxChange)} levels on ${out.texels} texels, seed ${w.seed ?? 1}`;
+    }
+    const p = L.pattern;
+    if (!p || !(PATTERNS as readonly string[]).includes(p.type))
+      throw new Error(
+        `${what}: a pattern layer needs pattern: { type: ${PATTERNS.join(" | ")}, ... }`,
+      );
+    // the frame: along a shared edge (origin at its start) or a direction
+    let dir: V3 = [1, 0, 0],
+      origin: V3 = [0, 0, 0];
+    if (p.along?.between) {
+      const [sa, sb] = p.along.between as [Selector, Selector];
+      const segs = sharedEdges(faceSet(sa, what), faceSet(sb, what));
+      if (!segs.length)
+        throw new LostError(
+          `${what}: the two selections of along.between share no edge`,
+        );
+      // the longest segment of the shared edge sets the direction
+      let best = 0,
+        bl = 0;
+      for (let k = 0; k < segs.length; k += 6) {
+        const l = Math.hypot(
+          segs[k + 3] - segs[k],
+          segs[k + 4] - segs[k + 1],
+          segs[k + 5] - segs[k + 2],
+        );
+        if (l > bl) {
+          bl = l;
+          best = k;
+        }
+      }
+      dir = [0, 1, 2].map(
+        (q) => (segs[best + 3 + q] - segs[best + q]) / bl,
+      ) as V3;
+      origin = [segs[best], segs[best + 1], segs[best + 2]];
+    } else if (p.along?.direction) {
+      const d = p.along.direction;
+      const l = Math.hypot(d[0], d[1], d[2]);
+      if (!(l > 0))
+        throw new Error(`${what}: along.direction needs [x, y, z], not all 0`);
+      dir = [d[0] / l, d[1] / l, d[2] / l];
+    }
+    const f = patternField(b, p, { dir, origin }, cover, texel);
+    const main = rgbOf(L.colour ?? "#3a3a3a", what);
+    const rgb = new Float32Array(N * 3);
+    const cv = new Float32Array(N);
+    let texels = 0;
+    if (p.type === "camo") {
+      const cols = [
+        main,
+        ...(p.colours ?? ["#55603c"]).map((c) => rgbOf(c, what)),
+      ];
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        rgb.set(cols[Math.min(cols.length - 1, f.index![i])], i * 3);
+        cv[i] = cover[i];
+        texels++;
+      }
+    } else if (f.height) {
+      const dark = p.colour2
+        ? rgbOf(p.colour2, what)
+        : [main[0] * 0.55, main[1] * 0.55, main[2] * 0.55];
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        const h = f.height[i];
+        for (let q = 0; q < 3; q++)
+          rgb[i * 3 + q] = dark[q] + (main[q] - dark[q]) * h;
+        cv[i] = cover[i];
+        texels++;
+      }
+      const depth = (p.depth_mm ?? 0.4) / 1000;
+      if (!(depth >= 0 && depth <= 0.01))
+        throw new Error(`${what}: depth_mm ${depth * 1000} must be 0 to 10`);
+      if (depth > 0) {
+        const hh = new Float32Array(N);
+        for (let i = 0; i < N; i++) hh[i] = f.height[i] * cover[i];
+        addHeight(hh, depth);
+      }
+    } else {
+      const two = p.colour2 ? rgbOf(p.colour2, what) : null;
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        const v = f.value[i];
+        if (two) {
+          for (let q = 0; q < 3; q++)
+            rgb[i * 3 + q] = two[q] + (main[q] - two[q]) * v;
+          cv[i] = cover[i];
+        } else {
+          rgb.set(main, i * 3);
+          cv[i] = cover[i] * v;
+        }
+        if (cv[i] > 0.004) texels++;
+      }
+    }
+    baseStack.push(colourLayer(L.id, cv, rgb));
+    for (const [key, stack] of [
+      ["roughness", roughStack],
+      ["metallic", metalStack],
+    ] as const) {
+      const v = L[key];
+      if (v === undefined) continue;
+      if (!(v >= 0 && v <= 1))
+        throw new Error(`${what}: ${key} ${v} must be 0 to 1`);
+      const l = new Layer(L.id, S, S);
+      for (let i = 0; i < N; i++)
+        if (cv[i] > 0)
+          l.data.set(
+            [v * 255, v * 255, v * 255, Math.round(cv[i] * 255)],
+            i * 4,
+          );
+      stack.push(l);
+    }
+    touched[L.id] = texels;
+    const sz =
+      p.type === "stripes" || p.type === "chevrons"
+        ? `stripes ${p.width_mm ?? 4} mm, gaps ${p.gap_mm ?? 4} mm`
+        : p.type === "camo"
+          ? `patches about ${p.scale_mm ?? 25} mm, ${(p.colours?.length ?? 1) + 1} colours, seed ${p.seed ?? 1}`
+          : `pitch ${p.scale_mm ?? 2} mm, relief ${p.depth_mm ?? 0.4} mm`;
+    return `pattern "${L.id}": ${p.type}, ${sz}, along [${dir.map((v) => +v.toFixed(3)).join(", ")}]${p.angle ? ` turned ${p.angle} degrees` : ""}, ${texels} texels`;
+  };
+
   const seenIds = new Set<string>();
-  for (const L of layers) {
+  for (const L0 of layers) {
+    const L = stampAsDecal(L0);
     const what = `layer "${L.id}"`;
     if (!L.id || seenIds.has(L.id))
       throw new Error(`${what}: every layer needs its own id`);
@@ -854,6 +1221,13 @@ export function compose(
         cover[i] = b.face[i] >= 0 && (!onSet || onSet[b.face[i]]) ? opacity : 0;
       const m = termsMask(L.mask, what);
       if (m) for (let i = 0; i < N; i++) cover[i] *= m[i];
+      if (L.kind === "edges" || L.kind === "wear" || L.kind === "pattern") {
+        const under = compositeLayers(baseStack, N * 4);
+        const line = surfaceEffect(L, what, cover, onSet, under);
+        effects.push(line);
+        applied.push(L.id);
+        continue;
+      }
       if (L.kind === "decal") {
         if (!L.decal)
           throw new Error(
@@ -905,7 +1279,25 @@ export function compose(
             return l;
           };
           const grey = (v: number) => [v * 255, v * 255, v * 255];
-          const col = ink.rgb ? null : ink.colour;
+          let col: number[] | null = ink.rgb ? null : ink.colour;
+          if (
+            col &&
+            ink.text &&
+            (ink.effect === "paint" || ink.effect === "raised")
+          ) {
+            const c = inkContrast(
+              compositeLayers(baseStack, N * 4),
+              a,
+              col,
+              L.decal.contrast ?? "auto",
+              L.decal.min_contrast ?? 3,
+            );
+            if (c) {
+              col = c.ink;
+              effects.push(`lettering "${L.id}": ${c.text}`);
+            }
+          }
+          if (ink.depth) addHeight(a, ink.depth);
           if (ink.rgb && !L.decal.picture?.export) {
             // picture content: on sheets only, unless the decal says export: true
             sheetOverlay ??= new Uint8ClampedArray(N * 4);
@@ -1109,7 +1501,15 @@ export function compose(
       if (L.emissive !== undefined) push(emitStack, rgbOf(L.emissive, what));
       applied.push(L.id);
     } catch (e) {
-      if (e instanceof LostError) lost.push({ id: L.id, why: e.message });
+      if (e instanceof LostError)
+        lost.push({
+          id: L.id,
+          // a stamp drawn as a decal is still named as the layer it was written as
+          why:
+            L === L0
+              ? e.message
+              : e.message.split(`decal "${L.id}"`).join(`layer "${L.id}"`),
+        });
       else throw e;
     }
   }
@@ -1137,9 +1537,128 @@ export function compose(
     touched,
     decals,
     sheetOverlay,
+    height,
+    effects,
     notes,
     ms: performance.now() - t0,
   };
+}
+
+/** Relative luminance (WCAG) of an sRGB colour 0..255. */
+export function luminance(c: ArrayLike<number>): number {
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}
+
+export const contrastRatio = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  const la = luminance(a),
+    lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+const hexOf = (c: ArrayLike<number>) =>
+  `#${[0, 1, 2].map((q) => Math.round(c[q]).toString(16).padStart(2, "0")).join("")}`;
+
+/**
+ * The text ink against the face under it (the mean colour under the letters' cover): the contrast,
+ * and with "auto" an ink moved toward white (light letters, or a dark face) or black until it
+ * reaches `min`. Null where the letters cover nothing.
+ */
+export function inkContrast(
+  under: Uint8ClampedArray,
+  cover: Float32Array,
+  ink: number[],
+  mode: "auto" | "keep",
+  min: number,
+): { ink: number[]; text: string } | null {
+  const face = [0, 0, 0];
+  let w = 0;
+  for (let i = 0; i < cover.length; i++) {
+    const a = cover[i];
+    if (!(a > 0.5)) continue;
+    for (let q = 0; q < 3; q++) face[q] += under[i * 4 + q] * a;
+    w += a;
+  }
+  if (!w) return null;
+  for (let q = 0; q < 3; q++) face[q] /= w;
+  const r0 = contrastRatio(ink, face);
+  const said = `contrast ${r0.toFixed(1)} of ink ${hexOf(ink)} against the face ${hexOf(face)}`;
+  if (mode === "keep") return { ink, text: `${said}, kept (contrast: "keep")` };
+  if (r0 >= min) return { ink, text: `${said}, kept (at least ${min})` };
+  // a hue apart from its face reads though its lightness is close (red on grey)
+  const apart = Math.hypot(
+    ink[0] - face[0],
+    ink[1] - face[1],
+    ink[2] - face[2],
+  );
+  if (apart >= 120)
+    return {
+      ink,
+      text: `${said}, kept: its colour differs from the face by ${Math.round(apart)} (120 or more reads by hue)`,
+    };
+  const lighter = luminance(ink) >= luminance(face) || luminance(face) < 0.18;
+  const to = lighter ? 255 : 0;
+  let best = ink;
+  for (let t = 0.05; t <= 1.0001; t += 0.05) {
+    best = ink.map((v) => v + (to - v) * t);
+    if (contrastRatio(best, face) >= min) break;
+  }
+  const r1 = contrastRatio(best, face);
+  return {
+    ink: best,
+    text: `${said} is under ${min}: ${lighter ? "a lighter" : "a darker"} ink ${hexOf(best)} chosen (contrast ${r1.toFixed(1)}); contrast: "keep" leaves the stated ink`,
+  };
+}
+
+const STAMP_SYMBOL: Record<string, SymbolName> = {
+  disc: "disc",
+  ring: "ring",
+  square: "bar",
+  triangle: "triangle",
+  cross: "plus",
+};
+
+/**
+ * The stamp is folded into decals: a stamp of a shape that paints a colour (no picture, no
+ * roughness, metallic or emissive, blend normal) is drawn as a decal on its face, without wrap,
+ * centred on the face's point nearest `at` or on the face, size in metres to mm, angle to rotate,
+ * offset to at.offset_mm. Other stamps keep their own path.
+ */
+export function stampAsDecal(L: LayerSpec): LayerSpec {
+  if (
+    L.kind !== "stamp" ||
+    !L.face ||
+    !L.shape ||
+    L.picture ||
+    L.colour === undefined ||
+    L.roughness !== undefined ||
+    L.metallic !== undefined ||
+    L.emissive !== undefined ||
+    (L.blend && L.blend !== "normal")
+  )
+    return L;
+  const size: V2 = Array.isArray(L.size) ? L.size : [L.size ?? 0, L.size ?? 0];
+  if (!(size[0] > 0 && size[1] > 0)) return L; // its own path names the fault
+  const mm: V2 = [size[0] * 1000, size[1] * 1000];
+  const at: DecalSpec["at"] = {};
+  if (L.at?.point) at.point = L.at.point;
+  if (L.at?.landmark) at.landmark = L.at.landmark;
+  if (L.offset) at.offset_mm = [L.offset[0] * 1000, L.offset[1] * 1000];
+  const decal: DecalSpec = {
+    face: L.face,
+    at,
+    size_mm: mm,
+    rotate: L.angle ?? 0,
+    wrap: false,
+  };
+  if (L.shape === "stripes")
+    decal.stripes = { stripe_mm: Math.min(mm[0], mm[1]) / 5, angle: 45 };
+  else if (STAMP_SYMBOL[L.shape]) decal.symbol = STAMP_SYMBOL[L.shape];
+  else return L;
+  return { ...L, kind: "decal", decal, shape: undefined, size: undefined };
 }
 
 /** Coverage 0..1 of a shape at (x, y) in its own box from -1 to 1; `px` is one texel in those units. */

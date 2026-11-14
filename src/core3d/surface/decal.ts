@@ -1,5 +1,6 @@
 // Decals: the one path for lettering, numbers, labels, marks and stripes on a model. A decal is
-// vector content (text in our own stroke font from `src/base/vfont.js`, a label box, a symbol of a
+// vector content (text in our own stroke font from `src/base/vfont.js` or in our letter forms of
+// `letters.ts` with lower case, weights and widths, fitted to a picture's box; a label box, a symbol of a
 // small set, hazard stripes, or a region cut from a reference picture) placed on a named face by an
 // anchor on that face, along a named edge, at a landmark or point, or through a picture's camera.
 //
@@ -10,10 +11,12 @@
 //    laid flat across the edge it is reached by), so the decal follows the face across chart
 //    borders, over an edge onto the next face and round a curved band without tearing. `wrap:
 //    false` keeps it on the named face (or faces).
-// 3. The content is rasterised once in its own plane at twice the texel density of that face
-//    (`coverage` of `src/base/vector.js`, 16 sub-scanlines), and every texel samples it through
-//    the unfolding (bilinear). Small text stays sharp; below 8 texels of cap height the reply warns
-//    and names the density that would make it legible.
+// 3. The content is rasterised once in its own plane (`coverage` of `src/base/vector.js`, 16
+//    sub-scanlines) and every texel samples it through the unfolding: drawn content at four times
+//    the face's texel density, taken by the area each texel covers (twice and bilinear for a
+//    picture region or content over a million texels). Small text stays sharp; below the least cap height that reads (8
+//    texels for the stroke font, `leastCapTexels` for our letter forms: light 13, regular 9,
+//    heavy 8) the reply warns and names the density that would make it legible.
 // 4. Each ink goes to the channel stacks by its effect: paint, engraved dark, emissive, metallic foil.
 //
 // Stripes round an opening are evaluated on the face directly: a band at a distance from the
@@ -29,12 +32,21 @@ import {
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import type { Bake } from "./bake.ts";
 import type { Bvh } from "./bvh.ts";
-import { projectToPicture } from "./guide.ts";
+import { lookCameraOf, projectToPicture } from "./guide.ts";
 import type { PictureCamera } from "./guide.ts";
 import { distanceToSegments } from "./layers.ts";
 import type { Topology } from "./topology.ts";
 import type { UVLayout } from "./unwrap.ts";
 import type { Selector } from "./select.ts";
+import {
+  letterStyle,
+  lettersAdvances,
+  lettersInk,
+  lettersLoops,
+  lettersText,
+  lettersWidth,
+} from "./letters.ts";
+import type { LetterStyle } from "./letters.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -55,9 +67,23 @@ export const SYMBOLS = [
   "square",
   "cross",
   "plus",
+  "arrowhead",
+  "arrow_thin",
+  "arrow_up",
+  "bolt",
+  "hexagon",
+  "star",
+  "crosshair",
+  "dot",
 ] as const;
 export type SymbolName = (typeof SYMBOLS)[number];
-export const EFFECTS = ["paint", "engraved", "emissive", "foil"] as const;
+export const EFFECTS = [
+  "paint",
+  "engraved",
+  "raised",
+  "emissive",
+  "foil",
+] as const;
 export type DecalEffect = (typeof EFFECTS)[number];
 export const ANCHORS = [
   "centre",
@@ -73,6 +99,27 @@ export const ANCHORS = [
 
 /** The smallest cap height, in texels, at which the stroke font reads (a stroke of 1.5 texels). */
 export const MIN_CAP_TEXELS = 8;
+
+/**
+ * The smallest cap height, in texels, at which our letter forms (`letters.ts`) read when each texel
+ * takes the area it covers: every stroke reaches 0.6 ink and the counters of O, B, 8, a, e and g
+ * stay under 0.4, at the worst sub-texel placement. Measured (normal and condensed): light 13,
+ * regular 8.5 (stated 9: half a texel of margin), heavy 8; a stated stroke share between those is interpolated, a lighter one needs
+ * about 1.17 texels of stroke.
+ */
+export function leastCapTexels(style: LetterStyle = {}): number {
+  const sw = letterStyle(style).sw;
+  const P: [number, number][] = [
+    [0.09, 13],
+    [0.14, 9],
+    [0.22, 8],
+  ];
+  if (sw <= P[0][0]) return Math.ceil(Math.max(13, 1.17 / sw));
+  if (sw >= P[2][0]) return 8;
+  const i = sw < P[1][0] ? 0 : 1;
+  const t = (sw - P[i][0]) / (P[i + 1][0] - P[i][0]);
+  return Math.round((P[i][1] + t * (P[i + 1][1] - P[i][1])) * 2) / 2;
+}
 
 export interface DecalAt {
   /** On the face's box seen from outside (up: world +y, or -z on a face looking up or down). */
@@ -134,6 +181,19 @@ export interface DecalSpec {
   stencil?: boolean;
   /** Stroke weight 0..1 (default 0.6). */
   weight?: number;
+  /**
+   * Letter forms of our own (`letters.ts`), case kept: weight light | regular | heavy, width
+   * condensed | normal | wide, style upright | slanted | rounded | slanted_rounded. Without it the
+   * text is drawn in the upper-case stroke font (`weight` above).
+   */
+  letters?: LetterStyle;
+  /**
+   * Text that fills the box the picture's lettering fills: `box_px` [[x0, y0], [x1, y1]] through a
+   * guide's camera (default `at.guide`), measured on the face, or `size_mm` [w, h]. Cap height,
+   * spacing and letter width are set so the ink fills the box (always in our letter forms, the
+   * regular weight without `letters`); the text sits at the box's centre unless `at` places it.
+   */
+  fit?: { box_px?: [V2, V2]; guide?: string; size_mm?: V2 };
   /** A label box under the text: its colour, padding and border, mm. */
   box?: {
     colour: string;
@@ -142,6 +202,19 @@ export interface DecalSpec {
     border?: string;
   };
   effect?: DecalEffect;
+  /** raised and engraved: the relief written into the height map, mm (default 0.3). */
+  depth_mm?: number;
+  /**
+   * Outlined letters: a stroke `width_mm` wide along the letters' outline, inside it (default) or
+   * outside it; `fill` colours the letters' inside (default: the surface shows through, inside).
+   */
+  outline?: { width_mm: number; side?: "inside" | "outside"; fill?: string };
+  /**
+   * Text ink against the face under it: "auto" (default) lightens a light-on-dark ink (or darkens
+   * the other way) until the contrast is `min_contrast` (default 3); "keep" leaves it.
+   */
+  contrast?: "auto" | "keep";
+  min_contrast?: number;
   roughness?: number;
   /** Follow the surface over edges and round curves (default true); false keeps it on its face(s). */
   wrap?: boolean;
@@ -186,6 +259,10 @@ export interface Ink {
   roughness?: number;
   /** Per texel colour (a picture region), RGB 0..255; else `colour`. */
   rgb?: Float32Array;
+  /** Relief in metres where it covers (raised +, engraved -). */
+  depth?: number;
+  /** The ink of a text's letters (its contrast is checked). */
+  text?: boolean;
 }
 
 /** What the decal path needs from the stack: names to faces, points, edges. */
@@ -247,10 +324,16 @@ interface Content {
     roughness?: number;
     /** sampled per pixel from a picture: RGB per decal pixel */
     pixels?: (x: number, y: number) => [number, number, number] | null;
+    /** Only a band of this width (mm) along the outline, inside or outside it. */
+    ring?: { width: number; side: "inside" | "outside" };
+    /** The letters of a text. */
+    text?: boolean;
   }[];
   /** Per character: line, index, box (mm) for clipping. */
   glyphs: { line: number; ch: string; box: [number, number, number, number] }[];
   cap?: number;
+  /** The least cap height that reads, texels (default MIN_CAP_TEXELS). */
+  least?: number;
   what: string;
   picture?: boolean;
 }
@@ -515,6 +598,141 @@ export function symbolLoops(
           rule: "nonzero",
         },
       ];
+    case "arrowhead":
+      // a filled head pointing right
+      return [
+        {
+          loops: [
+            s([
+              [-1, -1],
+              [1, 0],
+              [-1, 1],
+              [-0.55, 0],
+            ]),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    case "arrow_thin": {
+      // a thin shaft with a filled head, pointing right
+      const k = 0.08;
+      return [
+        {
+          loops: [
+            s([
+              [-1, -k],
+              [0.3, -k],
+              [0.3, k],
+              [-1, k],
+            ]),
+            s([
+              [0.2, -0.5],
+              [1, 0],
+              [0.2, 0.5],
+              [0.36, 0],
+            ]),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    }
+    case "arrow_up":
+      return [
+        {
+          loops: [
+            s([
+              [-0.22, -1],
+              [0.22, -1],
+              [0.22, 0.25],
+              [0.6, 0.25],
+              [0, 1],
+              [-0.6, 0.25],
+              [-0.22, 0.25],
+            ]),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    case "bolt":
+      return [
+        {
+          loops: [
+            s([
+              [0.25, 1],
+              [-0.55, -0.08],
+              [-0.02, -0.08],
+              [-0.25, -1],
+              [0.55, 0.12],
+              [0.02, 0.12],
+            ]),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    case "hexagon":
+      return [
+        {
+          loops: [
+            Array.from({ length: 6 }, (_, k) => {
+              const a = (k * Math.PI) / 3;
+              return [(Math.cos(a) * w) / 2, (Math.sin(a) * h) / 2] as V2;
+            }),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    case "star":
+      return [
+        {
+          loops: [
+            Array.from({ length: 10 }, (_, k) => {
+              const a = Math.PI / 2 + (k * Math.PI) / 5;
+              const r = k % 2 ? 0.42 : 1;
+              return [
+                (Math.cos(a) * r * w) / 2,
+                (Math.sin(a) * r * h) / 2,
+              ] as V2;
+            }),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    case "crosshair": {
+      const R = Math.min(w, h) / 2;
+      const k = t * 0.6;
+      return [
+        {
+          loops: [
+            circle(R * 0.7).slice(0, -1),
+            circle(R * 0.7 * (1 - t * 0.8))
+              .slice(0, -1)
+              .reverse(),
+          ],
+          rule: "evenodd",
+        },
+        {
+          loops: [
+            s([
+              [-1, -k],
+              [1, -k],
+              [1, k],
+              [-1, k],
+            ]),
+            s([
+              [-k, -1],
+              [k, -1],
+              [k, 1],
+              [-k, 1],
+            ]),
+          ],
+          rule: "nonzero",
+        },
+      ];
+    }
+    case "dot":
+      return [
+        { loops: [circle(Math.min(w, h) / 4).slice(0, -1)], rule: "nonzero" },
+      ];
     default:
       throw new Error(
         `decal symbol "${name}" is not one of ${SYMBOLS.join(", ")}`,
@@ -525,6 +743,7 @@ export function symbolLoops(
 const EFFECT_DEFAULT: Record<DecalEffect, string> = {
   paint: "#f2f2ee",
   engraved: "#3c3c3c",
+  raised: "#f2f2ee",
   emissive: "#4ad8ff",
   foil: "#d8c070",
 };
@@ -555,6 +774,9 @@ function contentOf(
     const H =
       d.height_mm ??
       (d.size_mm ? d.size_mm[1] / (lines.length * 1.5 - 0.5) : 0);
+    // a fit sets the height itself, in our letter forms
+    if (d.letters || d.fit?.size_mm)
+      return lettersContent(d, lines, H, ink, host, what);
     if (!(H > 0))
       throw new Error(
         `${what}: text needs height_mm (the cap height, millimetres)`,
@@ -745,6 +967,184 @@ function contentOf(
     };
   }
   throw new Error(`${what}: no content`);
+}
+
+/** A label box (and its border) under text `W` x `totalH` mm: its inks and the size it takes. */
+function boxInks(
+  d: DecalSpec,
+  W: number,
+  totalH: number,
+  H: number,
+  host: DecalHost,
+  what: string,
+): { inks: Content["inks"]; size: V2 } {
+  const inks: Content["inks"] = [];
+  if (!d.box) return { inks, size: [W, totalH] };
+  const p = d.box.padding_mm ?? H * 0.4;
+  const bw = W + 2 * p,
+    bh = totalH + 2 * p;
+  inks.push({
+    shapes: [
+      { loops: [rect(-bw / 2, -bh / 2, bw / 2, bh / 2)], rule: "nonzero" },
+    ],
+    colour: host.rgbOf(d.box.colour, what),
+    effect: "paint",
+  });
+  const b = d.box.border_mm ?? 0;
+  if (b > 0)
+    inks.push({
+      shapes: [
+        {
+          loops: [
+            rect(-bw / 2, -bh / 2, bw / 2, bh / 2),
+            rect(-bw / 2 + b, -bh / 2 + b, bw / 2 - b, bh / 2 - b).reverse(),
+          ],
+          rule: "evenodd",
+        },
+      ],
+      colour: host.rgbOf(d.box.border ?? "#202020", what),
+      effect: "paint",
+    });
+  return { inks, size: [bw, bh] };
+}
+
+/**
+ * Text in our own letter forms (`letters.ts`), case kept. With `fit.size_mm` the ink of all lines
+ * fills that box: the cap height from its height (ascenders and descenders counted), the spacing
+ * from its width, and when the spacing would go past -0.04 or 0.45 of the cap height, the letter
+ * width instead.
+ */
+function lettersContent(
+  d: DecalSpec,
+  lines: string[],
+  H0: number,
+  ink: [number, number, number],
+  host: DecalHost,
+  what: string,
+): Content {
+  const st: LetterStyle = { ...d.letters };
+  if (d.slant !== undefined) st.slant = d.slant;
+  const base = letterStyle(st, what);
+  for (const l of lines) lettersText(l, what);
+  const n = lines.length;
+  const gap = d.line_gap ?? 0.5;
+  const align = d.align ?? "center";
+  const fitSize = d.fit?.size_mm;
+  if (!fitSize && !(H0 > 0))
+    throw new Error(
+      `${what}: text needs height_mm (the cap height, millimetres)`,
+    );
+  let H = H0;
+  let wf = base.wf;
+  let tr = d.spacing ?? base.tracking;
+  const live = lines.filter((l) => l.trim());
+  const inkOf = (l: string) =>
+    lettersInk(l, { ...st, width: wf, tracking: tr });
+  if (fitSize) {
+    if (!(fitSize[0] > 0 && fitSize[1] > 0))
+      throw new Error(`${what}: fit size_mm [w, h] must be above 0`);
+    const top = live.length ? inkOf(live[0]).top : 1;
+    const bottom = live.length ? inkOf(live[live.length - 1]).bottom : 0;
+    H = fitSize[1] / (n + gap * (n - 1) + top - 1 - bottom);
+  }
+  const widest = (t: number, f: number) =>
+    Math.max(
+      0,
+      ...live.map((l) => lettersWidth(l, { ...st, width: f, tracking: t })),
+    );
+  const target = fitSize ? fitSize[0] : d.width_mm;
+  let fitted = "";
+  if (target !== undefined && d.spacing === undefined) {
+    if (!(target > 0)) throw new Error(`${what}: width_mm must be above 0`);
+    const w0 = widest(0, wf),
+      w1 = widest(1, wf);
+    if (w1 > w0) tr = (target / H - w0) / (w1 - w0);
+    if (fitSize && (tr < -0.04 || tr > 0.45)) {
+      // the spacing would look wrong: hold it and change the letters' width
+      tr = Math.min(0.45, Math.max(-0.04, tr));
+      let lo = 0.4,
+        hi = 2.5;
+      for (let k = 0; k < 40; k++) {
+        const mid = (lo + hi) / 2;
+        if (widest(tr, mid) * H < target) lo = mid;
+        else hi = mid;
+      }
+      wf = (lo + hi) / 2;
+      const short = target - widest(tr, wf) * H;
+      fitted = `, letters ${wf.toFixed(2)} wide${short > target * 0.02 ? `; ${short.toFixed(1)} mm short of the box: the letters are as ${wf > 1 ? "wide" : "narrow"} as they go` : ""}`;
+    }
+  }
+  const style = { ...st, width: wf, tracking: tr };
+  const widths = lines.map((l) => (l.trim() ? lettersWidth(l, style) * H : 0));
+  const W = Math.max(...widths, H * 0.2);
+  const totalH = H * (n + gap * (n - 1));
+  // with a fit, the ink (not the cap lines) is centred on the box
+  let dy = 0;
+  if (fitSize && live.length) {
+    const top = totalH / 2 + (inkOf(live[0]).top - 1) * H;
+    const bottom = -totalH / 2 + inkOf(live[live.length - 1]).bottom * H;
+    dy = -(top + bottom) / 2;
+  }
+  const glyphs: Content["glyphs"] = [];
+  const loops: Loop[] = [];
+  const sw = letterStyle(style).sw;
+  lines.forEach((line, li) => {
+    const yMid = totalH / 2 - H / 2 - li * H * (1 + gap) + dy;
+    const x0 =
+      align === "left"
+        ? -W / 2
+        : align === "right"
+          ? W / 2 - widths[li]
+          : -widths[li] / 2;
+    if (!line.trim()) return;
+    for (const g of lettersAdvances(line, style))
+      if (g.ch !== " ")
+        glyphs.push({
+          line: li,
+          ch: g.ch,
+          box: [
+            x0 + g.x * H,
+            yMid - H / 2 - (0.3 + sw) * H,
+            x0 + (g.x + g.w) * H,
+            yMid + H / 2 + sw * H * 0.2,
+          ],
+        });
+    for (const L of lettersLoops(line, { ...style, align: "left" }))
+      loops.push(L.map(([x, y]) => [x0 + x * H, yMid + y * H] as V2));
+  });
+  const { inks, size } = boxInks(
+    d,
+    W,
+    fitSize ? fitSize[1] : totalH,
+    H,
+    host,
+    what,
+  );
+  inks.push({
+    shapes: loops.map((l) => ({ loops: [l], rule: "nonzero" as const })),
+    colour: ink,
+    effect: d.effect ?? "paint",
+    roughness: d.roughness,
+  });
+  // the content reaches the ink: descenders under the last line, a slant past the line's ends
+  let ex = 0,
+    ey = 0;
+  for (const L of loops)
+    for (const [x, y] of L) {
+      ex = Math.max(ex, Math.abs(x));
+      ey = Math.max(ey, Math.abs(y));
+    }
+  size[0] = Math.max(size[0], 2 * ex);
+  size[1] = Math.max(size[1], 2 * ey);
+  const s = d.letters ?? {};
+  return {
+    size,
+    inks,
+    glyphs,
+    cap: H,
+    least: leastCapTexels(style),
+    what: `text ${lines.map((l) => `"${l}"`).join(" / ")} in letters ${s.weight ?? "regular"} ${s.width ?? "normal"} ${s.style ?? "upright"}${fitSize ? ` fitted to ${fitSize[0].toFixed(1)} x ${fitSize[1].toFixed(1)} mm (cap ${H.toFixed(2)} mm, spacing ${tr.toFixed(2)}${fitted})` : ""}${d.box ? " in a label box" : ""}`,
+  };
 }
 
 // ---------------------------------------------------------------- placement
@@ -1156,6 +1556,119 @@ interface Raster {
   rgb: (Float32Array | null)[];
 }
 
+/** A text's letters (its last ink) marked, outlined when asked, with a fill under the outline. */
+function textEffects(
+  c: Content,
+  d: DecalSpec,
+  host: DecalHost,
+  what: string,
+): Content {
+  if (d.text === undefined || !c.inks.length) return c;
+  const k = c.inks.length - 1;
+  const letters = { ...c.inks[k], text: true };
+  const inks = [...c.inks.slice(0, k)];
+  let size = c.size;
+  if (d.outline) {
+    const w = d.outline.width_mm;
+    if (!(w > 0 && w <= 20))
+      throw new Error(
+        `${what}: outline width_mm ${w} must be above 0 and at most 20`,
+      );
+    const side = d.outline.side ?? "inside";
+    if (side !== "inside" && side !== "outside")
+      throw new Error(
+        `${what}: outline side "${side}" is "inside" or "outside"`,
+      );
+    if (d.outline.fill)
+      inks.push({
+        shapes: letters.shapes,
+        fn: letters.fn,
+        colour: host.rgbOf(d.outline.fill, what),
+        effect: "paint",
+      });
+    letters.ring = { width: w, side };
+    if (side === "outside") size = [size[0] + 2 * w, size[1] + 2 * w];
+  }
+  inks.push(letters);
+  return { ...c, inks, size };
+}
+
+/** Squared distance transform of one row or column (Felzenszwalb and Huttenlocher). */
+function edt1(f: Float64Array, n: number, d: Float64Array) {
+  const v = new Int32Array(n),
+    z = new Float64Array(n + 1);
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    d[q] = (q - v[k]) ** 2 + f[v[k]];
+  }
+}
+
+/** Distance in pixels from each pixel to the nearest pixel where `seed` holds (0 on it). */
+export function distanceTo(
+  seed: Uint8Array,
+  w: number,
+  h: number,
+): Float32Array {
+  const BIG = 1e20;
+  const g = new Float64Array(w * h);
+  const f = new Float64Array(Math.max(w, h)),
+    d = new Float64Array(Math.max(w, h));
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = seed[y * w + x] ? 0 : BIG;
+    edt1(f, h, d);
+    for (let y = 0; y < h; y++) g[y * w + x] = d[y];
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = g[y * w + x];
+    edt1(f, w, d);
+    for (let x = 0; x < w; x++) out[y * w + x] = Math.sqrt(d[x]);
+  }
+  return out;
+}
+
+/** Keeps a band `r` pixels wide along the outline of coverage `a` (in place), inside or outside it. */
+function ringOf(
+  a: Float32Array,
+  w: number,
+  h: number,
+  r: number,
+  side: "inside" | "outside",
+) {
+  const inside = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) inside[i] = a[i] >= 0.5 ? 1 : 0;
+  if (side === "inside") {
+    const outside = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) outside[i] = 1 - inside[i];
+    const din = distanceTo(outside, w, h);
+    for (let i = 0; i < w * h; i++)
+      if (inside[i]) a[i] *= Math.min(1, Math.max(0, r - din[i] + 0.5));
+  } else {
+    const dout = distanceTo(inside, w, h);
+    // the band round the letters: what of each pixel is not letter, within r of them
+    for (let i = 0; i < w * h; i++)
+      a[i] = inside[i]
+        ? 1 - a[i]
+        : (1 - a[i]) * Math.min(1, Math.max(0, r - dout[i] + 0.5));
+  }
+}
+
 function rasterise(c: Content, px: number): Raster {
   const margin = 2 * px;
   const x0 = -c.size[0] / 2 - margin,
@@ -1196,6 +1709,7 @@ function rasterise(c: Content, px: number): Raster {
           a[y * w + x] = Math.max(a[y * w + x], s / 16);
         }
     }
+    if (ink.ring) ringOf(a, w, h, ink.ring.width / px, ink.ring.side);
     let rgb: Float32Array | null = null;
     if (ink.pixels) {
       rgb = new Float32Array(w * h * 3);
@@ -1235,6 +1749,36 @@ const bilinear = (
     get(xa, ya + 1) * (1 - tx) * ty +
     get(xa + 1, ya + 1) * tx * ty
   );
+};
+
+/**
+ * The coverage over one texel: the mean of the `n` x `n` content pixels the texel's square covers
+ * (centred at x, y), each pixel weighted by how much of it lies inside.
+ */
+const areaAt = (
+  img: Float32Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  n: number,
+) => {
+  const x0 = x - n / 2,
+    y0 = y - n / 2;
+  const i0 = Math.floor(x0),
+    j0 = Math.floor(y0);
+  let s = 0;
+  for (let j = j0; j <= j0 + n; j++) {
+    if (j < 0 || j >= h) continue;
+    const wy = Math.min(j + 1, y0 + n) - Math.max(j, y0);
+    if (!(wy > 0)) continue;
+    for (let i = i0; i <= i0 + n; i++) {
+      if (i < 0 || i >= w) continue;
+      const wx = Math.min(i + 1, x0 + n) - Math.max(i, x0);
+      if (wx > 0) s += img[j * w + i] * wx * wy;
+    }
+  }
+  return s / (n * n);
 };
 
 /** Texels of each triangle (covered and padding), built once per bake. */
@@ -1306,7 +1850,12 @@ export function renderDecal(
       colour,
       effect: eff,
       roughness: rough,
+      depth:
+        eff === "raised" ? relief : eff === "engraved" ? -relief : undefined,
     });
+  const relief = (d.depth_mm ?? 0.3) / 1000;
+  if (!(relief >= 0 && relief <= 0.01))
+    throw new Error(`${what}: depth_mm ${d.depth_mm} must be 0 to 10`);
 
   // stripes round an opening: a band on the face along the opening's rim
   if (d.stripes?.around) {
@@ -1395,6 +1944,41 @@ export function renderDecal(
       picture: false,
     });
     return { inks: out.filter(Boolean), reports };
+  }
+
+  // a fit to a picture box: text only; the box's centre is the place unless `at` gives one
+  if (d.fit) {
+    if (d.text === undefined)
+      throw new Error(`${what}: fit is for text (the box its ink fills)`);
+    if (!d.fit.box_px === !d.fit.size_mm)
+      throw new Error(
+        `${what}: fit needs one of box_px [[x0, y0], [x1, y1]] (picture pixels through a guide) or size_mm [w, h]`,
+      );
+    if (d.fit.box_px) {
+      const g = d.fit.guide ?? d.at?.guide;
+      if (!g)
+        throw new Error(
+          `${what}: fit box_px needs guide (in fit or at: the guide whose picture it is in)`,
+        );
+      const [[x0, y0], [x1, y1]] = d.fit.box_px;
+      if (!(x1 > x0 && y1 > y0))
+        throw new Error(
+          `${what}: fit box_px [[x0, y0], [x1, y1]] needs x1 > x0 and y1 > y0`,
+        );
+      const placed =
+        d.at &&
+        (d.at.picture_px ||
+          d.at.outline_px ||
+          d.at.point ||
+          d.at.landmark ||
+          d.at.edge ||
+          d.at.anchor);
+      if (!placed)
+        d = {
+          ...d,
+          at: { ...d.at, picture_px: [(x0 + x1) / 2, (y0 + y1) / 2], guide: g },
+        };
+    }
   }
 
   // the placements: faces, rows, pattern instances
@@ -1503,11 +2087,22 @@ export function renderDecal(
   const rot = ((d.rotate ?? 0) * Math.PI) / 180;
   for (const pl of places) {
     const frame = placeFrame(host, pl.face, pl.at, what);
+    const dd =
+      d.fit?.box_px && d.text !== undefined
+        ? {
+            ...d,
+            fit: { size_mm: fitBoxOnFrame(host, d, frame, what) },
+          }
+        : d;
     const content = d.picture
       ? pictureContent(host, d, frame, what)
-      : contentOf(d, ink, host, what, pl.text);
+      : textEffects(contentOf(dd, ink, host, what, pl.text), d, host, what);
     const texel = texelOf(m, layout, frame.seed);
-    const px = texel / 2;
+    // drawn content is sampled by area over each texel (sharp small text); a picture bilinear
+    const big =
+      ((content.size[0] / texel / 1000) * content.size[1]) / texel / 1000 > 1e6;
+    const over = content.picture || big ? 2 : 4;
+    const px = texel / over;
     // the anchor offsets the content by its own size: put the content's matching side on the anchor
     const anc = pl.at.anchor ?? "centre";
     let shift: V2 = [0, 0];
@@ -1561,6 +2156,8 @@ export function renderDecal(
       if (!(Math.abs(den) > 1e-30)) continue;
       const tt = texelOf(m, layout, t);
       const foot = Math.max(1, Math.ceil(tt / px / 2));
+      // this triangle's texel in content pixels: the square each of its texels covers
+      const span = Math.min(16, Math.max(1, tt / px));
       for (let j = start[t]; j < start[t + 1]; j++) {
         const i = list[j];
         const p: V3 = [
@@ -1588,10 +2185,14 @@ export function renderDecal(
           continue;
         let any = false;
         raster.inks.forEach((img, k) => {
-          let a = bilinear(img, raster.w, raster.h, ix, iy);
+          const a =
+            over === 4
+              ? areaAt(img, raster.w, raster.h, ix, iy, span)
+              : bilinear(img, raster.w, raster.h, ix, iy);
           if (!(a > 0.002)) return;
           const c = content.inks[k];
           const o = addInk(k, c.colour, c.effect, c.roughness);
+          if (c.text) o.text = true;
           if (raster.rgb[k] && !o.rgb) o.rgb = new Float32Array(N * 3);
           if (raster.rgb[k])
             for (let q = 0; q < 3; q++)
@@ -1663,9 +2264,11 @@ export function renderDecal(
     }
     const warnings: string[] = [];
     const capTex = content.cap ? content.cap / 1000 / texel : undefined;
-    if (capTex !== undefined && capTex < MIN_CAP_TEXELS)
+    const least = content.least ?? MIN_CAP_TEXELS;
+    // (rounded: text stated at the least height is not warned for a last digit)
+    if (capTex !== undefined && capTex < least - 1e-6)
       warnings.push(
-        `text ${content.cap!.toFixed(2)} mm high is ${capTex.toFixed(1)} texels: under ${MIN_CAP_TEXELS} it does not read; give this face ${Math.ceil(MIN_CAP_TEXELS / (content.cap! / 1000) / 100) * 100} texels/m (unwrap regions: [{ face: "${frame.face}", density }]) or make the text ${(MIN_CAP_TEXELS * texel * 1000).toFixed(2)} mm high`,
+        `text ${content.cap!.toFixed(2)} mm high is ${capTex.toFixed(1)} texels: under ${least} it does not read${content.least !== undefined ? " in these letters" : ""}; give this face ${Math.ceil(least / (content.cap! / 1000) / 100) * 100} texels/m (unwrap regions: [{ face: "${frame.face}", density }]) or make the text ${(least * texel * 1000).toFixed(2)} mm high`,
       );
     const own = names.indexOf(frame.face);
     const wrapped = [...facesHit.keys()]
@@ -1692,6 +2295,41 @@ export function renderDecal(
     });
   }
   return { inks: out.filter(Boolean), reports };
+}
+
+/**
+ * A fit box in picture pixels as millimetres on the decal's plane: the rays through the middles
+ * of its four sides meet the plane through the frame's origin; width from left to right, height
+ * from top to bottom.
+ */
+function fitBoxOnFrame(
+  host: DecalHost,
+  d: DecalSpec,
+  frame: Frame,
+  what: string,
+): V2 {
+  const g = d.fit!.guide ?? d.at?.guide!;
+  const cam = host.cameras?.[g];
+  if (!cam)
+    throw host.lost(
+      `guide "${g}" in ${what} (fit) is not there (guides: ${Object.keys(host.cameras ?? {}).join(", ") || "none"})`,
+    );
+  const [[x0, y0], [x1, y1]] = d.fit!.box_px!;
+  const n = frame.normal;
+  const on = (px: V2): V3 => {
+    const r = pictureRay(cam, px, 50);
+    const den = dot(r.d, n);
+    if (Math.abs(den) < 1e-6)
+      throw new Error(
+        `${what}: fit box_px is seen edge on through guide "${g}" (the face turns away from the picture)`,
+      );
+    const s = dot(sub(frame.origin, r.o), n) / den;
+    return [r.o[0] + r.d[0] * s, r.o[1] + r.d[1] * s, r.o[2] + r.d[2] * s];
+  };
+  const ym = (y0 + y1) / 2,
+    xm = (x0 + x1) / 2;
+  const dist = (a: V3, b: V3) => Math.hypot(...sub(a, b)) * 1000;
+  return [dist(on([x0, ym]), on([x1, ym])), dist(on([xm, y0]), on([xm, y1]))];
 }
 
 interface PlacedFrame extends Frame {
@@ -2046,6 +2684,152 @@ export function decalLines(reports: DecalReport[]): string[] {
     ...warn.map((w) => `  ! ${w}`),
     ...lines.map((l) => `  ${l}`),
   ];
+}
+
+/**
+ * A close-up of placed decals beside the picture they were placed from, framed by the same camera:
+ * the decals' box (grown by `pad` metres) is projected through the guide's camera, grown by
+ * `margin` (share of the tile, default 0.1), made `aspect` wide (default 1) and kept inside the
+ * picture. `reference` goes to `Studio.sheet` as is (with `views: []` and no `close`): the crop of
+ * the picture and the model through the same camera, at the same pixels, side by side.
+ */
+export function decalPictureClose(
+  reports: DecalReport | DecalReport[],
+  camera: PictureCamera,
+  picture: { file: string; width: number; height: number },
+  opts: { pad?: number; margin?: number; aspect?: number; name?: string } = {},
+): {
+  crop: [number, number, number, number];
+  reference: {
+    file: string;
+    crop: [number, number, number, number];
+    view:
+      | string
+      | {
+          name: string;
+          camera: {
+            fov: number;
+            matrix: number[];
+            projection: number[];
+            aspect: number;
+          };
+        };
+    mpp?: number;
+    origin?: V2;
+    flip?: boolean;
+    overlay: false;
+  };
+  text: string;
+} {
+  const rs = Array.isArray(reports) ? reports : [reports];
+  if (!rs.length) throw new Error("decal picture close-up: no placed decal");
+  const pad = opts.pad ?? 0.003,
+    margin = opts.margin ?? 0.1,
+    aspect = opts.aspect ?? 1;
+  if (!(pad >= 0))
+    throw new Error(
+      `decal picture close-up: pad ${pad} must be metres, 0 or more`,
+    );
+  if (!(margin >= 0 && margin < 0.9))
+    throw new Error(
+      `decal picture close-up: margin ${margin} must be a share from 0 to 0.9`,
+    );
+  if (!(aspect > 0))
+    throw new Error(`decal picture close-up: aspect ${aspect} must be above 0`);
+  const lo = [0, 1, 2].map(
+    (k) => Math.min(...rs.map((r) => r.box[0][k])) - pad,
+  );
+  const hi = [0, 1, 2].map(
+    (k) => Math.max(...rs.map((r) => r.box[1][k])) + pad,
+  );
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
+  for (const x of [lo[0], hi[0]])
+    for (const y of [lo[1], hi[1]])
+      for (const z of [lo[2], hi[2]]) {
+        const p = projectToPicture(camera, [x, y, z]);
+        if (!p)
+          throw new Error(
+            "decal picture close-up: the decals' box lies behind the guide's camera",
+          );
+        x0 = Math.min(x0, p[0]);
+        y0 = Math.min(y0, p[1]);
+        x1 = Math.max(x1, p[0]);
+        y1 = Math.max(y1, p[1]);
+      }
+  // grown by the margin, to the aspect, at least 16 pixels high, inside the picture
+  let h = Math.max(
+    (y1 - y0) / (1 - margin),
+    (x1 - x0) / (1 - margin) / aspect,
+    16,
+  );
+  let w = h * aspect;
+  if (w > picture.width) {
+    w = picture.width;
+    h = w / aspect;
+  }
+  if (h > picture.height) {
+    h = picture.height;
+    w = h * aspect;
+  }
+  const cw = Math.max(1, Math.round(w)),
+    ch = Math.max(1, Math.round(h));
+  const cx = Math.round(
+    Math.min(picture.width - cw, Math.max(0, (x0 + x1) / 2 - cw / 2)),
+  );
+  const cy = Math.round(
+    Math.min(picture.height - ch, Math.max(0, (y0 + y1) / 2 - ch / 2)),
+  );
+  const crop: [number, number, number, number] = [cx, cy, cw, ch];
+  const name = opts.name ?? rs.map((r) => r.id).join(", ");
+  let reference: ReturnType<typeof decalPictureClose>["reference"];
+  if ("basis" in camera) {
+    const B = camera.basis;
+    const c = lo.map((v, k) => (v + hi[k]) / 2);
+    const dist = Math.max(
+      1e-3,
+      (c[0] - B.P[0]) * B.f[0] +
+        (c[1] - B.P[1]) * B.f[1] +
+        (c[2] - B.P[2]) * B.f[2],
+    );
+    // the crop of a perspective picture is the same camera with its centre moved by the crop
+    const lc = lookCameraOf(
+      { ...B, cx: B.cx - cx, cy: B.cy - cy },
+      cw,
+      ch,
+      dist,
+    );
+    reference = {
+      file: picture.file,
+      crop,
+      view: {
+        name: `${name} through the picture's camera`,
+        camera: {
+          fov: lc.fov,
+          matrix: lc.matrix,
+          projection: lc.projection,
+          aspect: lc.aspect,
+        },
+      },
+      overlay: false,
+    };
+  } else
+    reference = {
+      file: picture.file,
+      crop,
+      view: camera.view,
+      mpp: camera.mpp,
+      origin: camera.origin_px,
+      ...(camera.mirrored ? { flip: true } : {}),
+      overlay: false,
+    };
+  return {
+    crop,
+    reference,
+    text: `close-up of ${name}: picture [${cx}, ${cy}] to [${cx + cw}, ${cy + ch}] px (the decals at [${Math.round(x0)}, ${Math.round(y0)}] to [${Math.round(x1)}, ${Math.round(y1)}]), the model through the same camera`,
+  };
 }
 
 /** A close-up of one placed decal for the look service: a box round it and the view along its normal. */

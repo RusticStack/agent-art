@@ -33,6 +33,7 @@ import { addBands } from "./band.ts";
 import type { BandsSpec } from "./band.ts";
 import { cutRecesses } from "./recess.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
+import { buildPlanform, type PlanformSpec } from "./planform.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildBridge, type BridgeSpec } from "./bridge.ts";
 import { buildCraft, type CraftSpec } from "./craft.ts";
@@ -175,6 +176,14 @@ export function softKinds(
           inputBody(a, 1),
           a.params as unknown as { length: number },
         ),
+      ),
+    planform: (a) =>
+      out(
+        buildPlanform(a.op.id, a.params as unknown as PlanformSpec, {
+          refs: opts.refs
+            ? referencesOf(opts.refs)
+            : { pictures: [], outlines: [] },
+        }),
       ),
     from_views: (a) =>
       out(

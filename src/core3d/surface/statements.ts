@@ -29,7 +29,21 @@ import type { RegionMesh } from "../kernel/mesh/types.ts";
 import type { RefSource } from "../ref/placed.ts";
 import { bake, bakeLine } from "./bake.ts";
 import type { Bake, BakeOptions } from "./bake.ts";
-import { compose, LAYER_KINDS, materialsText, stackLine } from "./layers.ts";
+import {
+  compose,
+  LAYER_KINDS,
+  materialsText,
+  pictureOrigin,
+  stackLine,
+} from "./layers.ts";
+import { formsOf, listSurface } from "./listing.ts";
+import type { ListOptions } from "./listing.ts";
+import type { Form } from "./select.ts";
+import { readStore, surfaceStoreDir, trimStore, writeStore } from "./store.ts";
+import { stripLine, stripOwners } from "./strips.ts";
+import type { StripOwners } from "./strips.ts";
+import { topology } from "./topology.ts";
+import path from "node:path";
 import {
   balanceGuide,
   fitLight,
@@ -325,6 +339,8 @@ export interface SurfaceResult {
   sheetColor: Uint8ClampedArray;
   /** The reply: the most important fact first. */
   reply: string;
+  /** Body owners used (finish strips between bodies given to a neighbour body). */
+  owners: Map<string, string>;
   ms: number;
 }
 
@@ -350,13 +366,64 @@ const meshKey = (m: RegionMesh) =>
     .update(JSON.stringify(m.regions.map((r) => r.name)))
     .digest("hex");
 
-/** Keeps the last unwrap and bake per asset, so a layer edit does not unwrap or bake again. */
+/**
+ * Keeps the last unwrap and bake per asset, so a layer edit does not unwrap or bake again. With
+ * `disk` (true: `<home>/cache/surface`, home from AGENT_ART_HOME, else ~/.agent-art; or a folder)
+ * they are also stored on disk, keyed by the mesh, the body owners and their own statements, so
+ * the next process reuses them. Off unless asked.
+ */
 export class SurfaceCache {
   layout?: { key: string; value: UVLayout };
   bake?: { key: string; value: Bake };
   /** Region centres of the last evaluated mesh: a lost name is answered with what lies there now. */
   places?: Map<string, [number, number, number]>;
   guides?: Map<string, Guide>;
+  /** Strip owners and forms of the last mesh (by mesh and recipe). */
+  parts?: { key: string; strips: StripOwners; forms: Map<string, Form> };
+  /** The disk folder, when stored on disk. */
+  disk?: string;
+  constructor(opts: { disk?: boolean | string } = {}) {
+    if (opts.disk)
+      this.disk = opts.disk === true ? surfaceStoreDir() : opts.disk;
+  }
+}
+
+const sha = (s: string) => createHash("sha1").update(s).digest("hex");
+
+/** Body owners (strips between bodies given to a neighbour) and part forms, cached per mesh and recipe. */
+export function surfaceParts(
+  doc: AssetDoc,
+  mesh: RegionMesh,
+  cache: SurfaceCache = new SurfaceCache(),
+  mk = meshKey(mesh),
+): { strips: StripOwners; forms: Map<string, Form>; key: string } {
+  const key = sha(
+    `${mk}|${JSON.stringify(doc.ops.map((o) => [o.id, o.kind, o.stage, o.inputs, (o.params as { face?: unknown } | undefined)?.face ?? null]))}`,
+  );
+  if (cache.parts?.key === key) return cache.parts;
+  const topo = topology(mesh);
+  const strips = stripOwners(mesh, doc.ops, topo);
+  const forms = formsOf(mesh, doc.ops, topo);
+  cache.parts = { key, strips, forms };
+  return cache.parts;
+}
+
+/**
+ * One listing: bodies, parts (operations, with kind and form) or regions, with counts and sizes,
+ * filtered by the statements' own selector. Short by default (20 lines).
+ */
+export function surfaceList(
+  doc: AssetDoc,
+  mesh: RegionMesh,
+  opts: ListOptions = {},
+  cache: SurfaceCache = new SurfaceCache(),
+): ReturnType<typeof listSurface> {
+  const { strips, forms } = surfaceParts(doc, mesh, cache);
+  return listSurface(
+    mesh,
+    { owners: strips.owners, kinds: opKinds(doc.ops), forms },
+    opts,
+  );
 }
 
 /** Centre of every region name, metres. */
@@ -392,26 +459,65 @@ export function evaluateSurface(
   const t0 = performance.now();
   const s = surfaceOf(doc);
   checkSurface(s);
-  const owners = bodyOwners(doc.ops);
   const mk = meshKey(mesh);
-  const uKey = `${mk}|${JSON.stringify(s.unwrap ?? {})}`;
+  const parts = surfaceParts(doc, mesh, cache, mk);
+  const owners = parts.strips.owners;
+  // keys: the mesh, the recipe's owners (strips given included) and the statements that make it
+  const uKey = `${parts.key}|${JSON.stringify(s.unwrap ?? {})}`;
+  const store = (kind: string, key: string) =>
+    cache.disk ? path.join(cache.disk, `${kind}-${sha(key)}.bin`) : null;
+  const diskLines: string[] = [];
+  const secs = (t: number) =>
+    `${((performance.now() - t) / 1000).toFixed(1)} s`;
   let layout: UVLayout;
-  let unwrapped = false;
+  let unwrapped: "memory" | "disk" | "new" = "memory";
+  const uFile = store("unwrap", uKey);
   if (cache.layout?.key === uKey) layout = cache.layout.value;
   else {
-    layout = unwrap(mesh, { ...s.unwrap, owners });
+    const t = performance.now();
+    const got = uFile ? readStore<UVLayout>(uFile) : null;
+    if (got) {
+      layout = got;
+      unwrapped = "disk";
+      diskLines.push(`unwrap read ${secs(t)}`);
+    } else {
+      layout = unwrap(mesh, { ...s.unwrap, owners });
+      unwrapped = "new";
+      if (uFile) {
+        const t2 = performance.now();
+        const n = writeStore(uFile, layout);
+        diskLines.push(
+          `unwrap stored (${(n / 1e6).toFixed(0)} MB, ${secs(t2)})`,
+        );
+      }
+    }
     cache.layout = { key: uKey, value: layout };
-    unwrapped = true;
   }
   const bKey = `${uKey}|${JSON.stringify(s.bake ?? {})}`;
+  const bFile = store("bake", bKey);
   let baked: Bake;
-  let didBake = false;
+  let didBake: "memory" | "disk" | "new" = "memory";
   if (cache.bake?.key === bKey) baked = cache.bake.value;
   else {
-    baked = bake(mesh, layout, { ...s.bake, owners });
+    const t = performance.now();
+    const got = bFile ? readStore<Bake>(bFile) : null;
+    if (got) {
+      baked = got;
+      didBake = "disk";
+      diskLines.push(`bake read ${secs(t)}`);
+    } else {
+      baked = bake(mesh, layout, { ...s.bake, owners });
+      didBake = "new";
+      if (bFile) {
+        const t2 = performance.now();
+        const n = writeStore(bFile, baked);
+        diskLines.push(`bake stored (${(n / 1e6).toFixed(0)} MB, ${secs(t2)})`);
+      }
+    }
     cache.bake = { key: bKey, value: baked };
-    didBake = true;
   }
+  if (cache.disk && (unwrapped === "new" || didBake === "new"))
+    trimStore(cache.disk, undefined, bFile ?? undefined);
   const refs = (doc.references ?? undefined) as unknown as
     RefSource | undefined;
   // the guides' cameras and pictures, for decals placed through a picture or cut from one
@@ -445,6 +551,7 @@ export function evaluateSurface(
       ...ctx,
       owners,
       kinds: opKinds(doc.ops),
+      forms: parts.forms,
       places: ctx.places ?? cache.places,
       refs: refs ?? undefined,
       cameras,
@@ -511,11 +618,30 @@ export function evaluateSurface(
   lines.push(
     `surface: ${maps.materials.length} materials, ${maps.applied.length} of ${s.layers.length} layers on ${layout.size} x ${layout.size} texels at ${Math.round(layout.density)} texels/m (${layout.stats.charts} charts)`,
   );
-  lines.push(unwrapped ? unwrapLine(layout) : "unwrap: cached");
-  lines.push(didBake ? bakeLine(baked) : "bake: cached");
+  const reused = [
+    unwrapped === "disk" ? "unwrap" : "",
+    didBake === "disk" ? "bake" : "",
+  ].filter(Boolean);
+  if (cache.disk && diskLines.length)
+    lines.push(
+      `cache: ${reused.length ? `REUSED ${reused.join(" and ")} from disk` : "nothing on disk for this mesh and these statements"}; ${diskLines.join(", ")} (${cache.disk})`,
+    );
+  const sl = stripLine(parts.strips);
+  if (sl) lines.push(sl);
+  lines.push(
+    unwrapped === "new"
+      ? unwrapLine(layout)
+      : `unwrap: cached${unwrapped === "disk" ? " (disk)" : ""}`,
+  );
+  lines.push(
+    didBake === "new"
+      ? bakeLine(baked)
+      : `bake: cached${didBake === "disk" ? " (disk)" : ""}`,
+  );
   lines.push(materialsText(maps));
   lines.push(stackLine(maps));
   lines.push(...decalLines(maps.decals));
+  lines.push(...maps.effects);
   if (guideLines.length) lines.push(`guides: ${guideLines.join("; ")}`);
   return {
     layout,
@@ -525,6 +651,7 @@ export function evaluateSurface(
     guideIds: [...ids],
     sheetColor,
     reply: lines.join("\n"),
+    owners,
     ms: performance.now() - t0,
   };
 }
@@ -554,7 +681,7 @@ export function readGuides(
     throw new DocError(
       "no guides: add one with guide({ id, picture, camera? }) first",
     );
-  const owners = bodyOwners(doc.ops);
+  const owners = r.owners ?? bodyOwners(doc.ops);
   const specs = surfaceOf(doc).guides ?? [];
   const floor = opts.floor ?? 0.1;
   // every picture on its own: its white balance, its light, its palette; never pooled
@@ -656,9 +783,15 @@ function guidePicture(
       `surface guide "${g.id}": picture "${pic.name}" is not a plain view with a scale; give camera ({ basis: { P, r, u, f, F, cx, cy } })`,
       g.id,
     );
-  const given = Array.isArray(origins) ? origins : origins?.[pic.name];
-  const origin = (pic.origin_px ??
-    given ?? [pic.size_px[0] / 2, pic.size_px[1] / 2]) as [number, number];
+  const origin = pictureOrigin(
+    pic as {
+      name: string;
+      size_px: [number, number];
+      origin_px?: [number, number];
+    },
+    origins,
+    `surface guide "${g.id}"`,
+  );
   return {
     file: pic.file,
     camera: {
