@@ -65,7 +65,7 @@ export type Lifted = {
 };
 
 /** Mean reprojection distance of X at `a` and its mirror twin at `b`, px. */
-function pairRes(B: Basis, X: V3, a: Px, b: Px): number {
+export function pairRes(B: Basis, X: V3, a: Px, b: Px): number {
   const p = projectB(B, X);
   const q = projectB(B, mirrorX(X));
   if (!p || !q) return 1e6;
@@ -77,7 +77,7 @@ function pairRes(B: Basis, X: V3, a: Px, b: Px): number {
 }
 
 /** Closed form: X on ray a, its twin nearest ray b (least squares in 3D), midpoint of both. */
-function pairClosed(B: Basis, a: Px, b: Px): { X: V3; behind: boolean } {
+export function pairClosed(B: Basis, a: Px, b: Px): { X: V3; behind: boolean } {
   const da = rayOf(B, a);
   const db = rayOf(B, b);
   // M(P + s da) = P + t db  ->  s M(da) - t db = P - M(P)
@@ -426,6 +426,9 @@ export function liftSame(
 }
 
 // ---------------------------------------------------------------- camera from symmetry
+// The solve itself (all evidence in one) is in camsolve.ts.
+export { solveSymmetry } from "./camsolve.ts";
+export type { SymOptions, SymPoint, SymSolve } from "./camsolve.ts";
 
 export type SymPairObs = { name: string; left: Px; right: Px };
 export type CentreObs = { name: string; at: Px };
@@ -436,68 +439,9 @@ export type AlongStatement = {
   axis: "x" | "y" | "z";
 };
 
-export type SymOptions = {
-  width: number;
-  height: number;
-  pairs: SymPairObs[];
-  centre?: CentreObs[];
-  /** Edges stated parallel to the subject's axes; one along y or z fixes the field of view. */
-  along?: AlongStatement[];
-  /** The scale: one known length between two named points (a pair name is its left point). */
-  length: { from: string; to: string; m: number };
-  /** Field of view bounds, degrees (vertical). Default [8, 100]. */
-  fov?: [number, number];
-  /** Free the picture centre shift; default free only when edges along two axes are stated. */
-  shift?: boolean;
-  /** This point gets y = 0 and z = 0; default the mean of all points. */
-  origin?: string;
-};
+export type Cam0 = { r: V3; u: V3; f: V3 };
 
-export type SymPoint = {
-  name: string;
-  at: V3;
-  /** Twin (pairs only). */
-  twin?: V3;
-  residualPx: number;
-  kind: "pair" | "centre";
-};
-
-export type SymSolve = {
-  basis: Basis;
-  fov: number;
-  /** View direction from the points' centre: azimuth and elevation, degrees; roll, degrees. */
-  az: number;
-  el: number;
-  roll: number;
-  /** Camera distance to the points' centre, metres. */
-  distance: number;
-  shift: Px;
-  points: SymPoint[];
-  rmsPx: number;
-  /** Pairs or statements whose residual is far over the others'. */
-  inconsistent: string[];
-  /** Residual of each `along` statement, metres off parallel. */
-  alongM: { what: string; m: number }[];
-  /** False when the field of view moves 30 % without the residual growing: nothing stated fixes it. */
-  fovFixed: boolean;
-  /** Fields of view that fit about as well (two marks 1 px further off), degrees. */
-  fovRange: [number, number];
-  /** What was assumed, one line each. */
-  assumed: string[];
-  ms: number;
-};
-
-type Model = {
-  W: number;
-  H: number;
-  freeShift: boolean;
-  /** Indices of point unknowns: pairs (x, y, z), centre points (y, z). */
-  pairs: SymPairObs[];
-  centre: CentreObs[];
-  along: { a: number; b: number; axis: number }[];
-};
-
-function rodrigues(w: V3, v: V3): V3 {
+export function rodrigues(w: V3, v: V3): V3 {
   const th = Math.hypot(w[0], w[1], w[2]);
   if (th < 1e-12) return v;
   const k = mul(w, 1 / th);
@@ -509,64 +453,14 @@ function rodrigues(w: V3, v: V3): V3 {
   );
 }
 
-/** Parameter vector: P(3), w(3), logF, sx, sy, then pair points (3 each), centre points (2 each). */
-type Cam0 = { r: V3; u: V3; f: V3 };
-
-function basisOfVec(v: number[], c0: Cam0, W: number, H: number): Basis {
-  const w: V3 = [v[3], v[4], v[5]];
-  return {
-    P: [v[0], v[1], v[2]],
-    r: rodrigues(w, c0.r),
-    u: rodrigues(w, c0.u),
-    f: rodrigues(w, c0.f),
-    F: Math.exp(v[6]),
-    cx: W / 2 + v[7],
-    cy: H / 2 + v[8],
-  };
-}
-
-function pointOf(v: number[], m: Model, i: number): V3 {
-  const np = m.pairs.length;
-  if (i < np) return [v[9 + 3 * i], v[10 + 3 * i], v[11 + 3 * i]];
-  const k = 9 + 3 * np + 2 * (i - np);
-  return [0, v[k], v[k + 1]];
-}
-
-function residuals(v: number[], m: Model, c0: Cam0, alongW: number): number[] {
-  const B = basisOfVec(v, c0, m.W, m.H);
-  const out: number[] = [];
-  const big = 1e3;
-  const put = (X: V3, o: Px) => {
-    const p = projectB(B, X);
-    if (!p) out.push(big, big);
-    else out.push(p[0] - o[0], p[1] - o[1]);
-  };
-  m.pairs.forEach((q, i) => {
-    const X = pointOf(v, m, i);
-    put(X, q.left);
-    put(mirrorX(X), q.right);
-  });
-  m.centre.forEach((q, i) => put(pointOf(v, m, m.pairs.length + i), q.at));
-  // statements in px at the points' depth
-  let depth = 0;
-  const n = m.pairs.length + m.centre.length;
-  for (let i = 0; i < n; i++) depth += dot(sub(pointOf(v, m, i), B.P), B.f);
-  const k = (alongW * B.F) / Math.max(1e-9, depth / n);
-  for (const s of m.along) {
-    const d = sub(pointOf(v, m, s.b), pointOf(v, m, s.a));
-    for (let ax = 0; ax < 3; ax++) if (ax !== s.axis) out.push(k * d[ax]);
-  }
-  return out;
-}
-
-function cost(r: number[]): number {
+export function cost(r: number[]): number {
   let s = 0;
   for (const x of r) s += x * x;
   return s;
 }
 
 /** Levenberg-Marquardt over the free entries of v. */
-function lm(
+export function lm(
   f: (v: number[]) => number[],
   v0: number[],
   free: number[],
@@ -626,7 +520,7 @@ function lm(
   return { v, c };
 }
 
-function lookAt(dir: V3, roll: number): Cam0 {
+export function lookAt(dir: V3, roll: number): Cam0 {
   const f = mul(unit(dir), -1);
   let up: V3 = [0, 1, 0];
   if (Math.abs(f[1]) > 0.999) up = [0, 0, -1];
@@ -639,301 +533,12 @@ function lookAt(dir: V3, roll: number): Cam0 {
   return { r, u, f };
 }
 
-function dirOf(az: number, el: number): V3 {
+export function dirOf(az: number, el: number): V3 {
   return [
     Math.sin(az * D2R) * Math.cos(el * D2R),
     Math.sin(el * D2R),
     Math.cos(az * D2R) * Math.cos(el * D2R),
   ];
-}
-
-/**
- * Camera and lifted points together from mirrored pairs, points on the symmetry plane and
- * statements. The overall scale comes from `length`; the turn of the subject about x from the
- * `along` statements (or, when none is about y or z, the points' long axis is taken as z).
- */
-export function solveSymmetry(o: SymOptions): SymSolve {
-  const t0 = performance.now();
-  const W = o.width;
-  const H = o.height;
-  const centre = o.centre ?? [];
-  if (o.pairs.length < 3)
-    throw new Error(
-      `symmetry camera: ${o.pairs.length} mirrored pairs; give at least 3 (6 or more spread over the subject)`,
-    );
-  const names = [...o.pairs.map((p) => p.name), ...centre.map((c) => c.name)];
-  const idx = (n: string, what: string) => {
-    const i = names.indexOf(n);
-    if (i < 0)
-      throw new Error(`${what}: no point "${n}"; points: ${names.join(", ")}`);
-    return i;
-  };
-  const along = (o.along ?? []).map((s) => ({
-    a: idx(s.from, "along"),
-    b: idx(s.to, "along"),
-    axis: "xyz".indexOf(s.axis),
-  }));
-  const axes = new Set(along.map((s) => s.axis));
-  const freeShift = o.shift ?? (axes.has(1) && axes.has(2));
-  const lenA = idx(o.length.from, "length");
-  const lenB = idx(o.length.to, "length");
-  const [fmin, fmax] = o.fov ?? [8, 100];
-  const m: Model = { W, H, freeShift, pairs: o.pairs, centre, along };
-  const nv = 9 + 3 * o.pairs.length + 2 * centre.length;
-  const ALONG_W = 3;
-  // starts: a grid of view directions, rolls and fields of view, points lifted per camera
-  const starts: { c: number; v: number[]; c0: Cam0; dir: V3; fov: number }[] =
-    [];
-  const D = 10;
-  for (let el = -80; el <= 80; el += 20)
-    for (let az = -180; az < 180; az += 20)
-      for (const roll of [-30, 0, 30])
-        for (const fov of [15, 30, 50, 75]) {
-          if (fov < fmin || fov > fmax) continue;
-          const dir = dirOf(az, el);
-          const c0 = lookAt(dir, roll);
-          const v = new Array(nv).fill(0);
-          const P = mul(dir, D);
-          v[0] = P[0];
-          v[1] = P[1];
-          v[2] = P[2];
-          v[6] = Math.log(H / 2 / Math.tan((fov * D2R) / 2));
-          const B = basisOfVec(v, c0, W, H);
-          let bad = false;
-          o.pairs.forEach((p, i) => {
-            const L = pairClosed(B, p.left, p.right);
-            if (L.behind) bad = true;
-            v[9 + 3 * i] = L.X[0];
-            v[10 + 3 * i] = L.X[1];
-            v[11 + 3 * i] = L.X[2];
-          });
-          if (bad) continue;
-          centre.forEach((q, i) => {
-            const X = liftOnPlane(B, q.at, SYMMETRY_PLANE) ?? [0, 0, 0];
-            const k = 9 + 3 * o.pairs.length + 2 * i;
-            v[k] = X[1];
-            v[k + 1] = X[2];
-          });
-          starts.push({
-            c: cost(residuals(v, m, c0, ALONG_W)),
-            v,
-            c0,
-            dir,
-            fov,
-          });
-        }
-  if (!starts.length)
-    throw new Error(
-      "symmetry camera: no camera puts every pair in front of it; check that left and right name twins",
-    );
-  starts.sort((a, b) => a.c - b.c);
-  const picked: typeof starts = [];
-  for (const s of starts) {
-    if (picked.length >= 8) break;
-    if (
-      picked.every(
-        (p) =>
-          Math.acos(Math.min(1, dot(p.dir, s.dir))) > 12 * D2R ||
-          p.fov !== s.fov,
-      )
-    )
-      picked.push(s);
-  }
-  const freeOf = (fovFree: boolean) => {
-    const fr: number[] = [0, 1, 2, 3, 4, 5];
-    if (fovFree) fr.push(6);
-    if (freeShift) fr.push(7, 8);
-    for (let k = 9; k < nv; k++) fr.push(k);
-    return fr;
-  };
-  let best: { v: number[]; c: number; c0: Cam0 } | null = null;
-  for (const s of picked) {
-    const f = (v: number[]) => residuals(v, m, s.c0, ALONG_W);
-    const r = lm(f, s.v, freeOf(true), 200);
-    if (!best || r.c < best.c) best = { ...r, c0: s.c0 };
-  }
-  const c0 = best!.c0;
-  let v = best!.v;
-  const nObs = 4 * o.pairs.length + 2 * centre.length;
-  const rmsOf = (vv: number[]) => {
-    const r = residuals(vv, m, c0, ALONG_W).slice(0, nObs);
-    return Math.sqrt(cost(r) / Math.max(1, r.length));
-  };
-  // is the field of view fixed? move it 30 % each way and let the rest settle
-  const fovAt = (vv: number[]) =>
-    (2 * Math.atan(H / 2 / Math.exp(vv[6]))) / D2R;
-  // The squared residual grows about as a (log F - log F0)^2; the range is where it grows by
-  // 4 px^2 (two marks of 1 px off). Under 1 px^2 at 30 %: nothing stated fixes the field of view.
-  let fovFixed = true;
-  let fovRange: [number, number] = [fmin, fmax];
-  {
-    const step = Math.log(1.3);
-    let rise = Infinity;
-    for (const k of [step, -step]) {
-      const w = v.slice();
-      w[6] += k;
-      const r = lm((x) => residuals(x, m, c0, ALONG_W), w, freeOf(false), 150);
-      rise = Math.min(rise, r.c - best!.c);
-    }
-    const a = Math.max(1e-12, rise) / (step * step);
-    const x = Math.sqrt(4 / a);
-    if (rise < 1) fovFixed = false;
-    else {
-      const f1 = fovAt([0, 0, 0, 0, 0, 0, v[6] + x]);
-      const f2 = fovAt([0, 0, 0, 0, 0, 0, v[6] - x]);
-      fovRange = [Math.max(fmin, f1), Math.min(fmax, f2)];
-    }
-  }
-  // gauge: scale, turn about x, origin
-  let B = basisOfVec(v, c0, W, H);
-  const n = names.length;
-  let pts: V3[] = Array.from({ length: n }, (_, i) => pointOf(v, m, i));
-  const s =
-    o.length.m / Math.max(1e-12, Math.hypot(...sub(pts[lenB], pts[lenA])));
-  pts = pts.map((p) => mul(p, s));
-  let P = mul(B.P, s);
-  // a half turn about y keeps the plane x = 0: take the one with the left points at +x
-  const np = o.pairs.length;
-  if (pts.slice(0, np).reduce((a, p) => a + p[0], 0) < 0) {
-    const hy = (p: V3): V3 => [-p[0], p[1], -p[2]];
-    pts = pts.map(hy);
-    P = hy(P);
-    B = { ...B, r: hy(B.r), u: hy(B.u), f: hy(B.f) };
-  }
-  const assumed: string[] = [
-    "mirror symmetric about x = 0",
-    `scale: ${o.length.from} to ${o.length.to} is ${o.length.m} m`,
-  ];
-  // turn about x so that statements along z (or y) hold in sign, else the long axis is z
-  let ang = 0;
-  const zs = along.filter((a) => a.axis === 2);
-  const ys = along.filter((a) => a.axis === 1);
-  if (zs.length) {
-    const d = sub(pts[zs[0].b], pts[zs[0].a]);
-    ang = Math.atan2(d[1], d[2]); // turn d onto +z
-  } else if (ys.length) {
-    const d = sub(pts[ys[0].b], pts[ys[0].a]);
-    ang = Math.atan2(d[1], d[2]) - Math.PI / 2;
-  } else {
-    // long axis of the points in the y-z plane, pointing from the length's from to its to
-    let cy = 0;
-    let cz = 0;
-    for (const p of pts) {
-      cy += p[1] / n;
-      cz += p[2] / n;
-    }
-    let syy = 0;
-    let szz = 0;
-    let syz = 0;
-    for (const p of pts) {
-      syy += (p[1] - cy) ** 2;
-      szz += (p[2] - cz) ** 2;
-      syz += (p[1] - cy) * (p[2] - cz);
-    }
-    const th = 0.5 * Math.atan2(2 * syz, szz - syy);
-    let dz: V3 = [0, Math.sin(th), Math.cos(th)];
-    if (dot(dz, sub(pts[lenB], pts[lenA])) < 0) dz = mul(dz, -1);
-    ang = Math.atan2(dz[1], dz[2]);
-    assumed.push(
-      "the subject's long axis (over the marked points) is level: no edge was stated along y or z",
-    );
-  }
-  const rotX = (p: V3): V3 => {
-    const c = Math.cos(ang);
-    const sn = Math.sin(ang);
-    return [p[0], p[1] * c - p[2] * sn, p[1] * sn + p[2] * c];
-  };
-  pts = pts.map(rotX);
-  P = rotX(P);
-  const r = rotX(B.r);
-  const u = rotX(B.u);
-  const f = rotX(B.f);
-  let oy = 0;
-  let oz = 0;
-  if (o.origin) {
-    const k = idx(o.origin, "origin");
-    oy = pts[k][1];
-    oz = pts[k][2];
-  } else {
-    for (const p of pts) {
-      oy += p[1] / n;
-      oz += p[2] / n;
-    }
-  }
-  const off: V3 = [0, oy, oz];
-  pts = pts.map((p) => sub(p, off));
-  P = sub(P, off);
-  B = { ...B, P, r, u, f };
-  if (!freeShift)
-    assumed.push("the picture centre is the camera's centre (no shift)");
-  // results per point
-  const points: SymPoint[] = names.map((nm, i) => {
-    if (i < o.pairs.length) {
-      const q = o.pairs[i];
-      return {
-        name: nm,
-        at: pts[i],
-        twin: mirrorX(pts[i]),
-        residualPx: pairRes(B, pts[i], q.left, q.right),
-        kind: "pair",
-      };
-    }
-    const q = centre[i - o.pairs.length];
-    const p = projectB(B, pts[i]);
-    return {
-      name: nm,
-      at: pts[i],
-      residualPx: p ? Math.hypot(p[0] - q.at[0], p[1] - q.at[1]) : Infinity,
-      kind: "centre",
-    };
-  });
-  const rs = points.map((p) => p.residualPx).sort((a, b) => a - b);
-  const med = rs[Math.floor((rs.length - 1) / 2)];
-  const lim = Math.max(3 * med, 4);
-  const inconsistent = points
-    .filter((p) => !(p.residualPx <= lim))
-    .map((p) => p.name);
-  const leftNeg = points.filter((p) => p.kind === "pair" && p.at[0] < 0);
-  if (leftNeg.length && leftNeg.length < o.pairs.length)
-    for (const p of leftNeg)
-      if (!inconsistent.includes(p.name)) inconsistent.push(p.name);
-  const alongM = along.map((a, i) => {
-    const d = sub(pts[a.b], pts[a.a]);
-    const off2 = [0, 1, 2]
-      .filter((k) => k !== a.axis)
-      .map((k) => d[k] ** 2)
-      .reduce((x, y) => x + y, 0);
-    const st = (o.along ?? [])[i];
-    return { what: `${st.from}-${st.to} along ${st.axis}`, m: Math.sqrt(off2) };
-  });
-  // view numbers from the points' centre
-  const ctr: V3 = [0, 0, 0];
-  for (const p of pts) for (let k = 0; k < 3; k++) ctr[k] += p[k] / n;
-  const dv = sub(P, ctr);
-  const dist = Math.hypot(dv[0], dv[1], dv[2]);
-  const dn = mul(dv, 1 / dist);
-  const az = Math.atan2(dn[0], dn[2]) / D2R;
-  const el = Math.asin(Math.max(-1, Math.min(1, dn[1]))) / D2R;
-  // roll: the turn of r from the level right vector of a camera looking along f
-  const lv = lookAt(mul(f, -1), 0);
-  const roll = Math.atan2(dot(r, lv.u), dot(r, lv.r)) / D2R;
-  return {
-    basis: B,
-    fov: fovAt(v),
-    az,
-    el,
-    roll,
-    distance: dist,
-    shift: [v[7], v[8]],
-    points,
-    rmsPx: rmsOf(v),
-    inconsistent,
-    alongM,
-    fovFixed,
-    fovRange,
-    assumed,
-    ms: Math.round(performance.now() - t0),
-  };
 }
 
 /** The camera in the look service's form (position, target, fov; matrix and projection when needed). */

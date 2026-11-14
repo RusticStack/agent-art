@@ -8,6 +8,7 @@ import { renderCrop } from "../backends/picture.ts";
 import type { Basis } from "./campairs.ts";
 import type { V3 } from "./camera.ts";
 import type { CropRec, LiftState, LiftStore } from "./liftop.ts";
+import { sceneClosed } from "./scene.ts";
 import { projectB, vanishingX, type Px } from "./symmetry.ts";
 
 const esc = (s: string) => s.replace(/[<>&"]/g, "");
@@ -113,6 +114,7 @@ export async function drawMarks(
   B: Basis | null,
   view: MarksView,
   out: string,
+  opts: { only?: string } = {},
 ): Promise<{
   checks: PairCheck[];
   vp: V3 | null;
@@ -191,13 +193,98 @@ export async function drawMarks(
       12,
     );
   }
+  // scene groups: each line in its group's colour, drawn on toward its vanishing point; the horizon
+  if (st.scene && st.scene.groups.length) {
+    const R = sceneClosed(
+      st.scene.groups,
+      st.scene.right_angle,
+      st.width,
+      st.height,
+    );
+    const cols = [
+      "#ff9f0a",
+      "#64d2ff",
+      "#30d158",
+      "#bf5af2",
+      "#ff375f",
+      "#ffd60a",
+    ];
+    const diag = Math.hypot(st.width, st.height);
+    R.groups.forEach((g, gi) => {
+      const col = cols[gi % cols.length];
+      const off = new Set(g.vp.off);
+      const v = g.vp.at;
+      for (const ln of g.lines) {
+        const c = off.has(ln.name) ? "#ff2a2a" : col;
+        line(ln.p, ln.q, c, 1.6);
+        // on from the end nearer the vanishing point (or along the line when it is at infinity)
+        const d = (a: Px) => (v ? Math.hypot(a[0] - v[0], a[1] - v[1]) : 0);
+        const [a, b] = v && d(ln.p) < d(ln.q) ? [ln.q, ln.p] : [ln.p, ln.q];
+        let to: Px;
+        if (v) {
+          const dl = Math.hypot(v[0] - b[0], v[1] - b[1]) || 1;
+          const k = Math.min(dl, diag);
+          to = [
+            b[0] + ((v[0] - b[0]) * k) / dl,
+            b[1] + ((v[1] - b[1]) * k) / dl,
+          ];
+        } else {
+          const dl = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          to = [
+            b[0] + ((b[0] - a[0]) * 0.5 * diag) / dl,
+            b[1] + ((b[1] - a[1]) * 0.5 * diag) / dl,
+          ];
+        }
+        line(b, to, c, 0.6, "5 5");
+      }
+      const m0 = g.lines[0];
+      label(
+        X((m0.p[0] + m0.q[0]) / 2) + 4,
+        Y((m0.p[1] + m0.q[1]) / 2) - 4,
+        `${g.name} (${g.is})${g.vp.off.length ? `; red: off` : ""}`,
+        col,
+        12,
+      );
+      if (
+        v &&
+        v[0] > rect.x &&
+        v[0] < rect.x + rect.w &&
+        v[1] > rect.y &&
+        v[1] < rect.y + rect.h
+      ) {
+        s.push(
+          `<circle cx="${X(v[0]).toFixed(1)}" cy="${Y(v[1]).toFixed(1)}" r="8" fill="none" stroke="${col}" stroke-width="2"/>`,
+        );
+      }
+    });
+    if (R.horizon) {
+      const hl = R.horizon.line;
+      if (Math.abs(hl[1]) > 1e-9) {
+        const yAt = (x: number) => -(hl[0] * x + hl[2]) / hl[1];
+        const x0 = rect.x - rect.w;
+        const x1 = rect.x + 2 * rect.w;
+        line([x0, yAt(x0)], [x1, yAt(x1)], "#ffffff", 1.2, "12 6");
+        const xl = rect.x + 0.02 * rect.w;
+        label(
+          X(xl),
+          Y(yAt(xl)) - 6,
+          `horizon (fov ${Math.round(R.fov! * 10) / 10} deg from the scene lines)`,
+          "#ffffff",
+          12,
+        );
+      }
+    }
+  }
   // pairs: twin lines, toward the vanishing point
-  const pairs = L?.pairs ?? {};
-  const { vp, checks } = pairChecks(pairs, B);
+  const only = opts.only ?? "";
+  const pairs = Object.fromEntries(
+    Object.entries(L?.pairs ?? {}).filter(([n]) => n.startsWith(only)),
+  );
+  const { vp, checks } = pairChecks(L?.pairs ?? {}, B);
   const bad = new Set(checks.filter((c) => c.bad).map((c) => c.name));
   for (const [name, p] of Object.entries(pairs)) {
     const col = bad.has(name) ? "#ff2a2a" : "#ffd84a";
-    line(p.left, p.right, col, bad.has(name) ? 2 : 1);
+    line(p.left, p.right, col, bad.has(name) ? 1.2 : 0.7);
     if (vp) {
       // the direction toward the vanishing point, from the mark nearer to it
       const far =
@@ -219,7 +306,7 @@ export async function drawMarks(
         from,
         [from[0] + (sgn * dir[0] * k) / dl, from[1] + (sgn * dir[1] * k) / dl],
         col,
-        0.8,
+        0.6,
         "6 4",
       );
     }
@@ -279,16 +366,77 @@ export async function drawMarks(
       }
     }
   }
-  // marks: numbered and named
-  const marks = Object.entries(st.points ?? {});
-  marks.forEach(([name, p], i) => {
+  // marks: numbered and named; labels placed where they overlap no other label (pushed out on a
+  // leader line when every place near the mark is taken)
+  const marks = Object.entries(st.points ?? {})
+    .map(([name, p], i) => ({ name, p, i }))
+    .filter((m) => m.name.startsWith(only));
+  const placed: [number, number, number, number][] = [];
+  const free = (b: [number, number, number, number]) =>
+    placed.every(
+      (q) =>
+        b[0] + b[2] < q[0] ||
+        q[0] + q[2] < b[0] ||
+        b[1] + b[3] < q[1] ||
+        q[1] + q[3] < b[1],
+    );
+  for (const { p } of marks) {
     const x = X(p[0]);
     const y = Y(p[1]);
     s.push(
       `<path d="M${x - 5},${y}L${x + 5},${y}M${x},${y - 5}L${x},${y + 5}" stroke="#000" stroke-width="3"/><path d="M${x - 5},${y}L${x + 5},${y}M${x},${y - 5}L${x},${y + 5}" stroke="#ffffff" stroke-width="1.3"/>`,
     );
-    label(x + 6, y - 6, `${i + 1} ${name}`, "#ffffff", 12);
-  });
+    placed.push([x - 5, y - 5, 10, 10]);
+  }
+  for (const { name, p, i } of marks) {
+    const x = X(p[0]);
+    const y = Y(p[1]);
+    const t = `${i + 1} ${name}`;
+    const w = 7.4 * t.length;
+    const h = 13;
+    // places round the mark, nearest first; then rings further out with a leader line
+    const cands: [number, number][] = [
+      [6, -6],
+      [6, 17],
+      [-w - 6, -6],
+      [-w - 6, 17],
+      [-w / 2, -10],
+      [-w / 2, 24],
+    ];
+    for (const r of [28, 44, 64, 90, 120])
+      for (let k = 0; k < 12; k++) {
+        const a = (k * Math.PI) / 6;
+        cands.push([
+          r * Math.cos(a) - (Math.cos(a) < 0 ? w : 0),
+          r * Math.sin(a) + 4,
+        ]);
+      }
+    let pick = cands[0];
+    for (const c of cands) {
+      const b: [number, number, number, number] = [
+        x + c[0],
+        y + c[1] - h + 2,
+        w,
+        h,
+      ];
+      if (free(b)) {
+        pick = c;
+        break;
+      }
+    }
+    const bx: [number, number, number, number] = [
+      x + pick[0],
+      y + pick[1] - h + 2,
+      w,
+      h,
+    ];
+    placed.push(bx);
+    if (Math.hypot(pick[0] + w / 2, pick[1]) > 26)
+      s.push(
+        `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${(bx[0] + (pick[0] < 0 ? w : 0)).toFixed(1)}" y2="${(bx[1] + h / 2).toFixed(1)}" stroke="#ffffff" stroke-opacity="0.7" stroke-width="0.7"/>`,
+      );
+    label(x + pick[0], y + pick[1], t, "#ffffff", 12);
+  }
   s.push(`<rect x="0" y="0" width="${W}" height="${top}" fill="#18181c"/>`);
   label(
     6,
