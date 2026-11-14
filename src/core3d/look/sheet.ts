@@ -345,8 +345,11 @@ export type SheetOptions = {
    * shadows, a soft light from above with a contact shadow on a plain mat, ambient from above,
    * low fill), or its parts stated. Off by default; clay sheets are unchanged without it.
    */
-  look?: "flat_studio" | (LookLight & { preset?: "flat_studio" });
+  look?: LookPreset | (LookLight & { preset?: LookPreset });
 };
+
+/** The look presets: the flat studio, and one hard key with long hard shadows (a look picture's light). */
+export type LookPreset = "flat_studio" | "hard_key";
 
 /** The look's light, every part optional (the preset fills the rest). */
 export type LookLight = {
@@ -371,6 +374,12 @@ export type LookLight = {
   contact?: number;
   /** Reflections of the studio environment (textured mode). 0..3. */
   environment?: number;
+  /**
+   * Every light part above times this (0.05..16, default 1): the picture's exposure. A hard key
+   * with little soft light needs more than 3 of key on dark paint; the exposure gives it without
+   * changing the key against the rest. The renderer has no tone curve: a face over white clips.
+   */
+  exposure?: number;
 } & LookExtras;
 
 /** The look's parts that the preset leaves to the sheet. */
@@ -415,19 +424,67 @@ export const FLAT_STUDIO: Required<
   rim: 0.15,
   environment: 0.45,
   contact: 0.6,
+  exposure: 1,
 };
+
+/**
+ * The hard key preset: one strong key (3) and almost no soft light (ambient 0.06, environment
+ * 0.1, no light from above, fill or rim), so a face toward the key is about 20 times the light of
+ * a face sideways to it (white 255 against about 70 at exposure 1); hard shadows (0.3 mm) cast
+ * dark (0.8) on the mat and on the parts themselves. `hardKeyLook` (surface/hardkey.ts) sets its
+ * soft share and exposure for stated steps; the colours route of `valuesFromLook` proposes it.
+ */
+export const HARD_KEY: Required<Omit<LookLight, "key" | keyof LookExtras>> & {
+  key: number;
+  soft_mm: number;
+  shadow: number;
+} = {
+  shadows: true,
+  ground: "#8d9196",
+  key: 3,
+  dir: [-0.45, 0.8, 0.45],
+  top: 0,
+  ambient: 0.06,
+  underside: "#262a30",
+  fill: 0,
+  rim: 0,
+  environment: 0.1,
+  contact: 0.3,
+  exposure: 1,
+  soft_mm: 0.3,
+  shadow: 0.8,
+};
+
+/** A preset's numbers by name. */
+export function lookPreset(name: LookPreset): LookLight {
+  if (name === "hard_key") return { ...HARD_KEY };
+  return { ...FLAT_STUDIO };
+}
 
 function lookOf(l: SheetOptions["look"]): LookLight | null {
   if (l === undefined) return null;
-  if (l === "flat_studio") return { ...FLAT_STUDIO };
+  if (l === "flat_studio" || l === "hard_key") return lookPreset(l);
   if (typeof l !== "object" || l === null)
     throw new Error(
-      `look: "${String(l)}" is not a look; use "flat_studio" or { shadows, ground, top, ambient, fill, ... }`,
+      `look: "${String(l)}" is not a look; use "flat_studio", "hard_key" or { shadows, ground, top, ambient, fill, ... }`,
     );
   const { preset, ...rest } = l;
-  if (preset !== undefined && preset !== "flat_studio")
-    throw new Error(`look: preset "${preset}" is unknown; use "flat_studio"`);
-  const out: LookLight = { ...FLAT_STUDIO, ...rest };
+  if (preset !== undefined && preset !== "flat_studio" && preset !== "hard_key")
+    throw new Error(
+      `look: preset "${preset}" is unknown; use "flat_studio" or "hard_key"`,
+    );
+  const out: LookLight = { ...lookPreset(preset ?? "flat_studio"), ...rest };
+  if (
+    out.exposure !== undefined &&
+    !(
+      typeof out.exposure === "number" &&
+      out.exposure >= 0.05 &&
+      out.exposure <= 16
+    )
+  )
+    throw new Error(
+      `look: exposure ${String(out.exposure)} must be a number from 0.05 to 16`,
+    );
   for (const k of [
     "key",
     "top",
@@ -473,7 +530,7 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
 }
 
 function lookText(l: LookLight): string {
-  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it${l.shadows === false ? "" : `, the key's shadow cast on it smooth (blurred to the softness, bilinear)${l.shadow_length !== undefined ? ` ${l.shadow_length} x the height long` : ""} and framed in views from above`}` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it${l.shadows === false ? "" : `, the key's shadow cast on it smooth (blurred to the softness, bilinear)${l.shadow_length !== undefined ? ` ${l.shadow_length} x the height long` : ""} and framed in views from above`}` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}, environment ${l.environment}${(l.exposure ?? 1) !== 1 ? `, exposure ${l.exposure} (every light part times it)` : ""}`;
 }
 
 /** The reply's value-step check: each colour's top, lit side, far side and under in the look's light. */

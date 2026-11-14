@@ -239,6 +239,16 @@ function setupLook(scene, rig, model, L) {
   if (rim) rim.intensity = L.rim ?? 0.2;
   rig.userData.bounce.intensity = 0;
   if (L.environment !== undefined) scene.environmentIntensity = L.environment;
+  // the exposure: every light part times it (no tone curve: a face over white clips)
+  const ex = L.exposure ?? 1;
+  if (ex !== 1) {
+    sk.intensity *= ex;
+    if (look.top) look.top.intensity *= ex;
+    if (look.hemi) look.hemi.intensity *= ex;
+    if (fill) fill.intensity *= ex;
+    if (rim) rim.intensity *= ex;
+    scene.environmentIntensity = (scene.environmentIntensity ?? 1) * ex;
+  }
   model.mesh.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true;
