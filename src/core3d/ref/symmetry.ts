@@ -419,7 +419,8 @@ export function liftSame(
   if (s <= 0) return null;
   const X = addv(B.P, mul(d, s));
   const miss = Math.sqrt(
-    ks.reduce((a, k) => a + (X[k] - (want[k] as number)) ** 2, 0) / ks.length,
+    ks.reduce((a: number, k) => a + (X[k] - (want[k] as number)) ** 2, 0) /
+      ks.length,
   );
   return { at: X, missM: miss };
 }

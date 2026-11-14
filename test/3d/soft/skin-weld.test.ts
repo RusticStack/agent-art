@@ -116,7 +116,7 @@ test("a floating pod: the join says which body, how far and where; welded into i
     { name: "hull", body: hull },
     { name: "pod", body: pod, mirror: true, into: "hull", weld: 0.05 },
   ]);
-  assert.equal(j.mesh.check?.ok, true, j.mesh.check?.message);
+  assert.equal(j.mesh.check?.ok, true, String(j.mesh.check?.message));
   assert.ok(
     j.report.some((l) => /welds: pod into hull: gap 0\.4\d* m/.test(l)),
     j.report.join("\n"),

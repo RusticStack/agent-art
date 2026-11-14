@@ -80,7 +80,7 @@ for (const detail of [0.05, 0.25])
       sections: [sec(0), sec(0.12)],
       detail,
     } as unknown as SkinSpec);
-    assert.equal(b.mesh.check?.ok, true, b.mesh.check?.message);
+    assert.equal(b.mesh.check?.ok, true, String(b.mesh.check?.message));
   });
 
 test("a thin plate with a pointed end (a long thin triangle outline) builds with flat caps", () => {
@@ -101,5 +101,5 @@ test("a thin plate with a pointed end (a long thin triangle outline) builds with
     sections: [sec(0, 3), sec(6, 0.02)],
     detail: 0.05,
   } as unknown as SkinSpec);
-  assert.equal(b.mesh.check?.ok, true, b.mesh.check?.message);
+  assert.equal(b.mesh.check?.ok, true, String(b.mesh.check?.message));
 });

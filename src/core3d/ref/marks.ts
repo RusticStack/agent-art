@@ -10,7 +10,6 @@ import type { V3 } from "./camera.ts";
 import type { CropRec, LiftState, LiftStore } from "./liftop.ts";
 import { projectB, vanishingX, type Px } from "./symmetry.ts";
 
-const r1 = (v: number) => Math.round(v * 10) / 10;
 const esc = (s: string) => s.replace(/[<>&"]/g, "");
 
 export type PairCheck = { name: string; missPx: number; bad: boolean };
