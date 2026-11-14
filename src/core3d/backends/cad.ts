@@ -197,6 +197,14 @@ export interface Cad {
   scope(): Scope;
   /** Size of the library's memory, bytes (it grows and never shrinks). */
   memoryBytes(): number;
+  /** The faces and edges the validity check finds bad (each with its own fault), in the shape's order. */
+  invalidParts(shape: ShapeRef): { faces: ShapeRef[]; edges: ShapeRef[] };
+  /** The largest vertex and edge tolerances of a shape (metres) and where that vertex is. */
+  tolerance(shape: ShapeRef): { vertex: number; edge: number; at: Vec3 };
+  /** The shape as the library's binary form, to move it to another library instance. */
+  toBytes(shape: ShapeRef): Uint8Array;
+  /** A shape from `toBytes` (of this or another instance); faces and edges come back in the same order. */
+  fromBytes(bytes: Uint8Array): ShapeRef;
 }
 
 type Importer = (name: string) => Promise<any>;
@@ -1004,6 +1012,73 @@ function makeCad(OC: any, R: any): Cad {
     },
     memoryBytes() {
       return OC.wasmMemory?.buffer?.byteLength ?? OC.HEAPU8?.length ?? 0;
+    },
+    invalidParts(shape) {
+      const a = new OC.BRepCheck_Analyzer(raw(shape), true, false);
+      try {
+        const faces = explore(shape, "face").filter((f) => !a.IsValid(raw(f)));
+        const edges = explore(shape, "edge").filter((e) => !a.IsValid(raw(e)));
+        return { faces, edges };
+      } finally {
+        a.delete();
+      }
+    },
+    tolerance(shape) {
+      return local(() => {
+        let vertex = 0;
+        let edge = 0;
+        let at: Vec3 = [0, 0, 0];
+        const ex = T(
+          new OC.TopExp_Explorer(
+            raw(shape),
+            OC.TopAbs_ShapeEnum.TopAbs_VERTEX,
+            OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+          ),
+        );
+        for (; ex.More(); ex.Next()) {
+          const v = T(OC.TopoDS.Vertex(T(ex.Current())));
+          const t = OC.BRep_Tool.Tolerance(v) / S;
+          if (t <= vertex) continue;
+          vertex = t;
+          const p = T(OC.BRep_Tool.Pnt(v));
+          at = [p.X() / S, p.Y() / S, p.Z() / S];
+        }
+        const ee = T(
+          new OC.TopExp_Explorer(
+            raw(shape),
+            OC.TopAbs_ShapeEnum.TopAbs_EDGE,
+            OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+          ),
+        );
+        for (; ee.More(); ee.Next())
+          edge = Math.max(
+            edge,
+            OC.BRep_Tool.Tolerance(T(OC.TopoDS.Edge(T(ee.Current())))) / S,
+          );
+        return { vertex, edge, at };
+      });
+    },
+    toBytes(shape) {
+      const file = "/agent-art-shape.bin";
+      if (!OC.BinTools.Write(raw(shape), file, progress()))
+        throw new CadError("Could not write the shape.", "BinTools.Write");
+      try {
+        return new Uint8Array(OC.FS.readFile(file));
+      } finally {
+        OC.FS.unlink(file);
+      }
+    },
+    fromBytes(bytes) {
+      const file = "/agent-art-shape.bin";
+      OC.FS.writeFile(file, bytes);
+      try {
+        const s = ref(new OC.TopoDS_Shape());
+        if (!OC.BinTools.Read(raw(s), file, progress()))
+          throw new CadError("Could not read the shape.", "BinTools.Read");
+        return s;
+      } finally {
+        OC.FS.unlink(file);
+      }
     },
   };
   return cad;

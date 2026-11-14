@@ -71,6 +71,16 @@ export interface FaceName {
   via: "history" | "geometry";
 }
 
+/** A part as plain data, for another library instance (see `Part.pack`). */
+export interface PackedPart {
+  id: string;
+  bytes: Uint8Array;
+  /** Face names in the shape's face order. */
+  names: (FaceName | null)[];
+  fine: [string, string][];
+  log: OpRecord[];
+}
+
 interface FaceRec {
   face: ShapeRef;
   name: FaceName | null;
@@ -924,9 +934,13 @@ export class Part {
             ],
             na,
           );
-          if (gap < -1e-7 || gap > max + 1e-7) continue;
-          if (cad.distance(a.r.face, b.r.face) > max + 1e-6) continue;
-          const L = gap + by;
+          // the gap along the normal at one point of the face: on faces a few degrees apart it
+          // varies over the face, so it only rules out faces behind each other; the reach is
+          // the whole `max` (the result ends `by` inside `other` wherever the gap is)
+          if (gap < -max - 1e-7 || gap > max + 1e-7) continue;
+          const dist = cad.distance(a.r.face, b.r.face);
+          if (dist > max + 1e-6) continue;
+          const L = max + by;
           const A = cad.extrudeFace(a.r.face, [
             na[0] * L,
             na[1] * L,
@@ -956,10 +970,10 @@ export class Part {
           if (cad.volume(C) < 1e-13) continue;
           tools.push(C);
           const nm = (r: FaceRec) => `${r.name!.op}:${r.name!.role}`;
-          out.push({ face: nm(a.r), into: nm(b.r), gap, by });
+          out.push({ face: nm(a.r), into: nm(b.r), gap: dist, by });
         }
     });
-    for (const shape of tools) {
+    tools.forEach((shape, k) => {
       const scope = cad.scope();
       const recs: FaceRec[] = scope.run(() =>
         cad.faces(shape).map((face) => ({
@@ -969,8 +983,19 @@ export class Part {
           pieces: 1,
         })),
       );
-      this.join(new Part(cad, id, scope, shape, recs));
-    }
+      try {
+        this.join(new Part(cad, id, scope, shape, recs));
+      } catch (e) {
+        if (!(e instanceof KernelError && e.code === "boolean.failed")) throw e;
+        const w = out[k]!;
+        throw new KernelError(
+          "boolean.failed",
+          `weld "${id}": extending "${this.id}" (face ${w.face}) over a ${fmt(w.gap)} m gap toward ${w.into} made an invalid solid of "${this.id}".`,
+          e.place,
+          "give a smaller weld, move the part into contact, or keep it as a separate part",
+        );
+      }
+    });
     return out;
   }
 
@@ -1110,6 +1135,60 @@ export class Part {
       c.faceEdges = clone(this.faceEdges);
     }
     return c;
+  }
+
+  /**
+   * The part as plain data (the library's bytes, the face names in face order, the fine-detail
+   * marks), to rebuild it with `Part.unpack` in another library instance.
+   */
+  pack(): PackedPart {
+    return this.scope.run(() => {
+      const faces = this.cad.faces(this.shape);
+      const byHash = new Map<number, FaceRec[]>();
+      for (const r of this.recs) {
+        const h = this.cad.hash(r.face);
+        byHash.set(h, [...(byHash.get(h) ?? []), r]);
+      }
+      const names = faces.map((f) => {
+        const r = (byHash.get(this.cad.hash(f)) ?? []).find((x) =>
+          this.cad.same(x.face, f),
+        );
+        return r?.name ? { ...r.name } : null;
+      });
+      return {
+        id: this.id,
+        bytes: this.cad.toBytes(this.shape),
+        names,
+        fine: [...this.fine],
+        log: this.log.map((r) => ({ ...r })),
+      };
+    });
+  }
+
+  /** A part from `pack()` in this library instance: the same shape, names and marks. */
+  static unpack(cad: Cad, packed: PackedPart): Part {
+    const scope = cad.scope();
+    const part = scope.run(() => {
+      const shape = cad.fromBytes(packed.bytes);
+      const faces = cad.faces(shape);
+      if (faces.length !== packed.names.length)
+        throw new KernelError(
+          "library",
+          `part "${packed.id}" came back with ${faces.length} faces, not ${packed.names.length}.`,
+          `part "${packed.id}"`,
+          "rebuild the part in this library instance",
+        );
+      const recs = faces.map((face, i) => ({
+        face,
+        name: packed.names[i] ? { ...packed.names[i]! } : null,
+        piece: 0,
+        pieces: 1,
+      }));
+      return new Part(cad, packed.id, scope, shape, recs);
+    });
+    for (const [k, v] of packed.fine) part.fine.set(k, v);
+    part.log.push(...packed.log.map((r) => ({ ...r })));
+    return part;
   }
 
   /** Frees every library object this part made. The part cannot be used afterwards. */
@@ -1765,8 +1844,8 @@ export class Part {
       if (!validOf(this.cad, res.shape))
         throw new KernelError(
           "boolean.failed",
-          `${kind} "${tool.id}" made an invalid solid.`,
-          where,
+          `${kind} "${tool.id}" on part "${this.id}" made an invalid solid.`,
+          `${where}; ${this.badPlaces(res.shape, tool)}`,
           "move the tool so its faces do not just touch the part's faces",
         );
       const toolSources = tool
@@ -1800,6 +1879,57 @@ export class Part {
     for (const [k, v] of tool.fine) this.fine.set(k, v);
     this.record(kind, tool.id, t);
     return this;
+  }
+
+  /**
+   * What the validity check finds bad in a boolean's result, for the refusal: up to three bad
+   * faces and edges with their kind, their place and the input faces they lie on.
+   */
+  private badPlaces(result: ShapeRef, tool: Part): string {
+    const cad = this.cad;
+    const bad = cad.invalidParts(result);
+    if (!bad.faces.length && !bad.edges.length)
+      return "the check names no single face or edge (the solid as a whole is bad)";
+    const inputs = [...this.sources(), ...tool.sources()];
+    const near = (s: ShapeRef): string => {
+      const box = cad.bounds(s);
+      const names = new Set<string>();
+      for (const src of inputs) {
+        const b = cad.bounds(src.face);
+        if (
+          b.max[0] < box.min[0] ||
+          b.min[0] > box.max[0] ||
+          b.max[1] < box.min[1] ||
+          b.min[1] > box.max[1] ||
+          b.max[2] < box.min[2] ||
+          b.min[2] > box.max[2]
+        )
+          continue;
+        if (cad.distance(src.face, s) < 1e-6)
+          names.add(`${src.name.op}:${src.name.role}`);
+        if (names.size >= 4) break;
+      }
+      return names.size ? ` on ${[...names].join(", ")}` : "";
+    };
+    const mid = (s: ShapeRef): Vec3 => {
+      const b = cad.bounds(s, true);
+      return [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2) as Vec3;
+    };
+    const lines = [
+      ...bad.faces.slice(0, 3).map((f) => {
+        const i = cad.faceInfo(f);
+        return `bad face (${i.surface.toLowerCase()}, ${fmt(i.area * 1e6)} mm2) at ${fmtP(mid(f))} m${near(f)}`;
+      }),
+      ...bad.edges.slice(0, 3).map((e) => {
+        const i = cad.edgeInfo(e);
+        return `bad edge (${i.curve.toLowerCase()}, ${fmt(i.length)} m) at ${fmtP(i.mid)} m${near(e)}`;
+      }),
+    ];
+    const more =
+      bad.faces.length + bad.edges.length - lines.length > 0
+        ? `; and ${bad.faces.length + bad.edges.length - lines.length} more`
+        : "";
+    return `${bad.faces.length} bad face(s), ${bad.edges.length} bad edge(s): ${lines.join("; ")}${more}`;
   }
 
   private finish(

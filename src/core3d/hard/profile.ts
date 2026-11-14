@@ -117,6 +117,54 @@ export function smoothCurve(
   };
 }
 
+/** One piece of a swelled side: a line (two poles) or a cubic B-spline. */
+export interface SidePiece {
+  poles: V2[];
+  knots?: number[];
+  mults?: number[];
+}
+
+/**
+ * The smooth blend from `lo` to `hi` in pieces: a straight line wherever the value holds (before
+ * the first station, after the last, between stations of the same value) and one exact cubic
+ * B-spline over each run where it changes. The pieces meet with matching tangents (the blend's
+ * slope is zero where a held run starts or ends). A held run is a plane in the body, so a
+ * neighbour's flat side at the same width meets a plane, not a curved face lying on it, and the
+ * across rounds there are rounds between planes.
+ */
+export function smoothPieces(
+  st: { at: number; v: number }[],
+  lo: number,
+  hi: number,
+): SidePiece[] {
+  const pts = [...st];
+  if (lo < st[0].at - 1e-9) pts.unshift({ at: lo, v: st[0].v });
+  if (hi > st[st.length - 1].at + 1e-9)
+    pts.push({ at: hi, v: st[st.length - 1].v });
+  const flat = (i: number) => Math.abs(pts[i + 1].v - pts[i].v) < 1e-12;
+  const out: SidePiece[] = [];
+  let i = 0;
+  while (i + 1 < pts.length) {
+    let j = i;
+    if (flat(i)) {
+      while (j + 1 < pts.length && flat(j)) j++;
+      out.push({
+        poles: [
+          [pts[i].at, pts[i].v],
+          [pts[j].at, pts[j].v],
+        ],
+      });
+    } else {
+      while (j + 1 < pts.length && !flat(j)) j++;
+      // the run's own stations: its end slopes are zero, as in the whole blend (a held
+      // neighbour or the end of the blend)
+      out.push(smoothCurve(pts.slice(i, j + 1), pts[i].at, pts[j].at));
+    }
+    i = j;
+  }
+  return out;
+}
+
 export function blendAt(
   st: { at: number; v: number }[],
   u: number,
@@ -451,8 +499,8 @@ function swellOf(id: string, spec: ProfileSpec, asked: number): Swell | null {
 
 /**
  * The swell tool: a body through the whole outline whose two sides (along the plane normal)
- * are the width by stations: smooth (one lofted surface each side through sections at the
- * stations and between them, tangent continuous), linear (flat panels) or step. Its two sides
+ * are the width by stations: smooth (planes where the width holds, one exact B-spline face over
+ * each run where it changes, tangent continuous), linear (flat panels) or step. Its two sides
  * take the flat sides' names, so the body's side is still `side_left` (in pieces `#k`).
  */
 function swellTool(
@@ -470,27 +518,39 @@ function swellTool(
   const name = (role: string): string =>
     role === "nhi" ? capEnd : role === "nlo" ? capStart : `swell.${role}`;
   if (sw.blend === "smooth") {
-    // each side is one exact curve of u (the smooth blend as a cubic B-spline) run straight
-    // along v: one smooth face per side that meshes and finishes like a plane
+    // each side is exact curves of u run straight along v: a plane where the width holds and
+    // one smooth face (the blend as a cubic B-spline) over each run where it changes, joined
+    // with matching tangents. A curved face lying on a neighbour's plane (a held width the
+    // neighbour shares) breaks the joins, and rounds there come out with tolerances of
+    // centimetres, so held runs are planes.
     const half = (s: number) =>
       sw.widths.map((x) => ({ at: x.at, v: c0 + (s * x.v) / 2 }));
-    const top = smoothCurve(half(1), lo, hi);
-    const bot = smoothCurve(half(-1), lo, hi);
-    const flip = (c: typeof bot) => ({
-      poles: [...c.poles].reverse(),
-      knots: c.knots.map((k) => lo + hi - k).reverse(),
-      mults: [...c.mults].reverse(),
-    });
-    const tp = top.poles;
-    const bp = bot.poles;
+    const top = smoothPieces(half(1), lo, hi);
+    const bot = smoothPieces(half(-1), lo, hi);
+    const flip = (c: SidePiece): SidePiece =>
+      c.knots
+        ? {
+            poles: [...c.poles].reverse(),
+            knots: c.knots
+              .map((k) => c.knots![0] + c.knots![c.knots!.length - 1] - k)
+              .reverse(),
+            mults: [...c.mults!].reverse(),
+          }
+        : { poles: [...c.poles].reverse() };
+    const piece = (name: string, c: SidePiece) =>
+      c.knots ? { name, ...c, degree: 3 } : { name, poles: c.poles };
+    const tp = top[top.length - 1].poles;
+    const t0 = top[0].poles[0];
+    const bp = bot[bot.length - 1].poles;
+    const b0 = bot[0].poles[0];
     const t = Part.curvePrism(cad, {
       id,
       frame: { origin: [0, 0, 0], xDir: ax.u, normal: cross(ax.u, ax.n) },
       loop: [
-        { name: "nhi", ...top, degree: 3 },
+        ...top.map((c) => piece("nhi", c)),
         { name: "end1", poles: [tp[tp.length - 1], bp[bp.length - 1]] },
-        { name: "nlo", ...flip(bot), degree: 3 },
-        { name: "end0", poles: [bp[0], tp[0]] },
+        ...[...bot].reverse().map((c) => piece("nlo", flip(c))),
+        { name: "end0", poles: [b0, t0] },
       ],
       lift: -reach,
       depth: 2 * reach,
@@ -894,6 +954,6 @@ export function profileKinds(cad: Cad) {
 }
 
 export const PROFILE_HELP = [
-  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }. swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default, one lofted side through the stations), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
+  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }. swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
   "Faces: <id>:side_<k> (traced side k), side_left / side_right (the flat sides), chamfer_<k>_<side> or round_<k>_<side>, taper.<n>, section.<n>, swell.<n>, view<i>.<n>.",
 ].join("\n");
