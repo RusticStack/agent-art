@@ -85,6 +85,14 @@ const feat = (id: string, kind: string, host: string, params: unknown) => {
   add(id, kind, "features", [part(host)], params);
   head.set(host, id);
 };
+/** The picture pixel at the centre of a traced outline's bounds. */
+const refCentre = (n: string): [number, number] => {
+  const o = tdoc.references.outlines.find(
+    (q: { name: string }) => q.name === n,
+  );
+  const [bx, by, bw, bh] = o.bounds_px as number[];
+  return [bx + bw / 2, by + bh / 2];
+};
 const at = (x: number, y: number) => [
   { rel: "offset_from", point: px(x, y), by: [0, 0] },
 ];
@@ -363,10 +371,60 @@ if (PASS >= 3) {
 if (PASS >= 4) {
   // foregrip ribs on its raked front
   feat("fg_ribs", "pattern", "foregrip", {
-    on: { toward: [0, -0.5, 1] },
-    preset: "ribs",
-    count: 13,
+    // the raked front is traced as an arc: a curved face, so direction words pass it over
+    on: "foregrip:side_8",
+    // the ribs preset repeats along the face's width here; the copies must run along "up"
+    feature: {
+      kind: "boss",
+      outline: { rounded: [0.0022, 1, 0.001] },
+      height: 0.0018,
+    },
+    layout: { type: "across", along: "up", count: 13 },
   });
+  // the frame's swelled flat side is split in three faces (side_left#0..#2). A face found by
+  // a ray is named as the whole side and refused, and a stated "#" name is refused the same
+  // way (see the note). Grip items take the word "left" (the largest piece: the grip); items
+  // on the stock become short through-bodies instead.
+  const FRAME_FACE: Record<string, string> = {
+    fastener_4: "left",
+    fastener_7: "left",
+    selector: "left",
+  };
+  const throughBody = (n: string, half: number, round: boolean, r = 0.002) => {
+    if (!has(n)) return;
+    if (round) {
+      const o = tdoc.references.outlines.find(
+        (q: { name: string }) => q.name === n,
+      );
+      const [bx, by, bw, bh] = o.bounds_px as number[];
+      const c = {
+        // along x the section is drawn in the left plane: its x runs toward the butt (U)
+        circle: { center: [U(bx + bw / 2), Y(by + bh / 2)], radius: r },
+      };
+      add(n, "body", "form", [], {
+        along: "x",
+        stations: [
+          { at: -half, name: "a", section: c },
+          { at: half, name: "b", section: c },
+        ],
+      });
+    } else
+      add(n, "profile", "form", [], {
+        outline: { ref: n },
+        width: 2 * half,
+        across: "flat",
+      });
+    ALL.push(n);
+  };
+  // fasteners 5 and 6 sit on the joint of the band and the trigger housing: on no one face
+  throughBody("fastener_5", 0.015, true);
+  throughBody("fastener_6", 0.015, true);
+  throughBody("fastener_7", 0.0158, true);
+  throughBody("fastener_13", 0.0125, true);
+  throughBody("fastener_8", 0.0108, true);
+  throughBody("fastener_9", 0.0138, true);
+  throughBody("clip_1", 0.0105, false);
+  throughBody("clip_2", 0.0105, false);
   // fasteners: a boss with a hex socket, placed by the traced outlines
   const FAST: [string, string, number][] = [
     ["fastener_1", "foregrip", 0.0045],
@@ -375,23 +433,19 @@ if (PASS >= 4) {
     ["fastener_4", "frame", 0.0045],
   ];
   for (const [n, host, d] of [
-    ["fastener_5", "trigger_housing", 0.004],
-    ["fastener_6", "trigger_housing", 0.004],
-    ["fastener_7", "frame", 0.004],
-    ["fastener_8", "frame", 0.004],
-    ["fastener_9", "frame", 0.004],
     ["fastener_10", "pad_bracket", 0.004],
     ["fastener_11", "pad_bracket", 0.004],
     ["fastener_12", "trigger_housing", 0.005],
-    ["fastener_13", "foregrip", 0.005],
   ] as const)
     if (traced.has(n)) FAST.push([n, host, d]);
   for (const [n, host, d] of FAST) {
     if (!has(n)) continue;
     const id = n.replace("fastener_", "f");
     feat(id, "boss", host, {
+      ...(FRAME_FACE[n] ? { face: FRAME_FACE[n] } : {}),
       outline: { circle: d },
-      at: { ref: n },
+      // `at: { ref }` also finds the face by a ray (and fails the same way on the frame)
+      at: FRAME_FACE[n] ? at(...refCentre(n)) : { ref: n },
       height: 0.001,
       slope: 15,
       allow_overlap: true,
@@ -410,8 +464,11 @@ if (PASS >= 4) {
       height: 0.0015,
       slope: 20,
     });
+  // the ring bosses overhang the front plate's rounded front: bodies through it
+  throughBody("fp_ring_1", 0.016, true, 0.0045);
+  throughBody("fp_ring_2", 0.016, true, 0.0045);
   for (const [k, n] of ["fp_ring_1", "fp_ring_2"].entries())
-    if (has(n)) {
+    if (false) {
       feat(`fpr${k + 1}`, "boss", "front_plate", {
         outline: { ref: n },
         height: 0.0015,
@@ -424,25 +481,24 @@ if (PASS >= 4) {
         one_side: true,
       });
     }
-  if (has("fp_slot"))
+  // refused: "outline 0.009 x 0.009 m" for a 10 x 3.6 mm traced slot, off the face (note)
+  if (process.env.FP_SLOT && has("fp_slot"))
     feat("fp_sl", "pocket", "front_plate", {
       outline: { ref: "fp_slot" },
       depth: 0.001,
     });
-  for (const [k, n] of ["pin_a", "pin_b"].entries())
+  for (const [k, n] of ["pin_a"].entries())
     if (has(n))
       feat(`pin${k + 1}`, "boss", "shroud", {
-        outline: { ref: n },
+        // pin_b sits on the top chamfer (refused); traced pins came back too small (circles snap inside); a stated 3 mm at their centre
+        outline: { circle: 0.003 },
+        at: { ref: n },
         height: 0.0008,
       });
   // plates: warning plate, red tab, fuse label, selector, stock clips
   for (const [n, host, h] of [
-    ["warn_plate", "shroud", 0.0005],
     ["red_tab", "receiver", 0.0025],
-    ["fuse_label", "fuse_box", 0.0008],
-    ["selector", "frame", 0.0015],
-    ["clip_1", "frame", 0.0015],
-    ["clip_2", "frame", 0.0015],
+    ["fuse_label", "receiver", 0.0012],
   ] as const)
     if (has(n))
       feat(`p_${n}`, "boss", host, {
@@ -450,6 +506,26 @@ if (PASS >= 4) {
         height: h,
         allow_overlap: true,
       });
+  // the selector on the grip: an outline by ref picks the split face again, so a stated
+  // rounded outline at the traced centre
+  if (has("selector"))
+    feat("p_selector", "boss", "frame", {
+      face: "g_panel:floor.left",
+      outline: { rounded: [0.009, 0.006, 0.002] },
+      // the traced selector was stated 70 px off (my misread of the crop); picture point instead
+      at: at(838, 518),
+      turn: 22,
+      height: 0.0015,
+      allow_overlap: true,
+    });
+  // the warning plate lies on the shroud's top chamfer: a stated plate at the traced centre
+  // refused at 0.02 m, then again at the size the refusal advised (0.011 x 0.002 m): left out
+  if (process.env.WARN_PLATE && has("warn_plate"))
+    feat("p_warn_plate", "boss", "shroud", {
+      outline: { rect: [0.011, 0.002] },
+      at: { ref: "warn_plate" },
+      height: 0.0005,
+    });
   // trigger blade inside the guard
   if (has("trigger")) {
     add("trigger", "profile", "form", [], {
@@ -461,13 +537,12 @@ if (PASS >= 4) {
   }
   // gear teeth on the coil's near face: a ring of short ribs
   add("coil_teeth", "pattern", "features", [part("coil")], {
+    // a circle section is built as flat facets (faces circle-<n>), so "left" is one facet of
+    // the ring: grooves across that facet only, raked like the picture's teeth
     on: "left",
-    feature: {
-      kind: "pocket",
-      outline: { rect: [0.0012, 0.004] },
-      depth: 0.0008,
-    },
-    layout: { type: "circle", count: 24, radius: 0.0145 },
+    feature: { kind: "pocket", outline: { rect: [0.0011, 1] }, depth: 0.0007 },
+    layout: { type: "across", along: "up", count: 3, angle: 20 },
+    clip: true,
   });
   head.set("coil", "coil_teeth");
 }
