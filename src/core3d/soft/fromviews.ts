@@ -44,7 +44,11 @@ export const FAMILIES: Family[] = [
 export type OutlineRef = string | { ref: string; picture?: string };
 
 /** A line in one view: an accepted outline (open or closed) or picture pixels on a picture. */
-export type LineRef = OutlineRef | { picture: string; px: V2[] };
+export type LineRef =
+  | OutlineRef
+  | { picture: string; px: V2[] }
+  /** A line not seen in this view: another outline's edge moved by `by` metres (up or out when positive). */
+  | { offset_from: OutlineRef; by: number };
 
 export interface SectionShape {
   /** A section family (default "chamfer"; along x or y: wing, wedge, lens, slab, diamond). */
@@ -74,6 +78,8 @@ export interface CreaseSpec {
   top?: LineRef;
   /** The line seen from the side (gives y along z). */
   side?: LineRef;
+  /** The crease fades out where the section's half width is under this, metres (default a tenth of the widest). */
+  fade?: number;
 }
 
 export interface BumpSpec {
@@ -536,6 +542,25 @@ function lineOf(
   let pts: V2[];
   let f: ViewFrame;
   let name: string;
+  if (typeof r === "object" && "offset_from" in r) {
+    const base = lineOf(refs, r.offset_from, origin, op, role, axis, views);
+    const by = Number(r.by);
+    if (!Number.isFinite(by))
+      throw fail(
+        `${role}: offset_from needs "by", metres (negative: down or in)`,
+        op,
+        `{ "offset_from": "<outline>", "by": -0.1 }`,
+      );
+    return {
+      name: `${base.name} ${by >= 0 ? "+" : ""}${by} m`,
+      z: base.z,
+      at: (z) => {
+        const v = base.at(z);
+        if (v === null) return null;
+        return axis === 0 ? v + Math.sign(v || 1) * by : v + by;
+      },
+    };
+  }
   if (typeof r === "object" && "px" in r) {
     try {
       f = viewFrame(refs, r.picture, { origin_px: origin });
@@ -702,7 +727,13 @@ export function buildFromViews(
     assumed.push(
       `plan and profile ends differ by up to ${m2(lenDiff)} m along z: the body runs where both overlap, z ${m2(z0)} to ${m2(z1)}`,
     );
-  const tol = spec.tolerance ?? 0.01 * length;
+  // a small body's tolerance never falls under two picture pixels of its own views
+  const pxFloor = 2 * Math.max(plan.f.mpp, prof.f.mpp);
+  const tol = Math.max(spec.tolerance ?? 0.01 * length, pxFloor);
+  if (spec.tolerance === undefined && pxFloor > 0.01 * length)
+    assumed.push(
+      `tolerance ${m2(tol)} m: two picture pixels (1 % of this ${m2(length)} m body would be under the pictures' resolution)`,
+    );
   const spacing = spec.spacing ?? length / 12;
   const turn = spec.turn ?? 30;
 
@@ -715,6 +746,15 @@ export function buildFromViews(
       ? "plane"
       : "own");
   const c = centreMode === "plane" ? (spec.plane ?? 0) : planMid;
+  const warnings: string[] = [];
+  if (
+    !spec.centre &&
+    centreMode === "own" &&
+    Math.abs(planMid - (spec.plane ?? 0)) < 0.5 * (px1 - px0)
+  )
+    warnings.push(
+      `warning: the plan's middle is ${m2(planMid)} m off x ${m2(spec.plane ?? 0)}, within half its width: the tool made it symmetric about its own middle (centre "own"); if this body sits on the centre plane, give centre: "plane" (or trace the plan without parts on one side)`,
+    );
   assumed.push(
     centreMode === "plane"
       ? `symmetric about x ${m2(c)} (plan middle ${m2(planMid)} m)`
@@ -731,6 +771,7 @@ export function buildFromViews(
       );
     return {
       name: cr.name,
+      fade: cr.fade,
       top: cr.top
         ? lineOf(refs, cr.top, origin, op, `crease ${cr.name} top`, 0, [
             "top",
@@ -968,6 +1009,13 @@ export function buildFromViews(
   const info: FromViewsInfo = { stations: [], centre: c, checks: [], assumed };
   const binds: { z: number; by: number }[] = [];
   const creaseHits = new Map<string, number>();
+  const creaseFaded = new Map<string, number>();
+  let widestHalf = 0;
+  for (let k = 1; k < 60; k++) {
+    const xs = crossings(P, z0 + (length * k) / 60);
+    if (xs.length >= 2)
+      widestHalf = Math.max(widestHalf, (xs[xs.length - 1] - xs[0]) / 2);
+  }
   const sections: SkinSection[] = [];
   const zStart = stationsZ[0];
   // bump coverage per station; a station next to a covered one carries the bump's points flat on
@@ -1020,6 +1068,12 @@ export function buildFromViews(
       const bw = next.bw;
       const yt = next.yt;
       if (Math.abs(bc) < 0.25 * bw) bc = 0;
+      else if (Math.abs(bc) < bw && !flat)
+        throw fail(
+          `bump "${b.spec.name}" at z ${m2(z)} has its middle ${m2(Math.abs(bc))} m off the body's middle plane x ${m2(c)}, more than a quarter of its half width (${m2(bw)} m) but less than all of it: mirrored about the middle plane it would split into two humps with a groove`,
+          op,
+          `give centre: "plane" when the body sits on the centre plane, or trace the bump's plan centred on the body`,
+        );
       bc = Math.abs(bc);
       const blend = Math.max(0, b.spec.blend ?? 0);
       const foot = Math.min(half * 0.98, bc + bw + blend);
@@ -1097,8 +1151,13 @@ export function buildFromViews(
       h.names = all.map((a) => a.n);
       h.sharp = all.map((a) => a.s);
     }
-    // creases
+    // creases (a crease fades out where the section is small: near a point end)
     for (const cr of creases) {
+      const fadeAt = cr.fade ?? 0.1 * widestHalf;
+      if (half < fadeAt) {
+        creaseFaded.set(cr.name, (creaseFaded.get(cr.name) ?? 0) + 1);
+        continue;
+      }
       const xv = cr.top?.at(z) ?? null;
       const yv = cr.side?.at(z) ?? null;
       if (xv === null && yv === null) continue;
@@ -1397,6 +1456,16 @@ export function buildFromViews(
   const report: string[] = [
     `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (outline corners, spacing at most ${m2(spacing)} m), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
     ...checks.map(fmtCheck),
+    ...(valid
+      ? []
+      : [
+          faultCause(
+            body,
+            creases.map((c) => c.name),
+            bumps.map((b) => b.spec.name),
+          ),
+        ]),
+    ...warnings,
     `sections: ${groups.join("; ")}`,
   ];
   const offTol = checks.filter((g) => g.median_m > tol);
@@ -1412,7 +1481,7 @@ export function buildFromViews(
     );
   for (const cr of creases)
     report.push(
-      `crease ${cr.name}: on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})`,
+      `crease ${cr.name}: on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})${creaseFaded.get(cr.name) ? `; faded out at ${creaseFaded.get(cr.name)} station(s) where the section's half width is under ${m2(cr.fade ?? 0.1 * widestHalf)} m` : ""}`,
     );
   for (const b of bumps)
     report.push(
@@ -1509,9 +1578,21 @@ function endSteps(
     const vm = (Math.min(...ys) + Math.max(...ys)) / 2;
     const hh = (Math.max(...ys) - Math.min(...ys)) / 2;
     let pts: V2[];
+    let clamped = 0;
     if (st.to) {
       const ring = ringOf(st.to);
-      pts = cur.pts.map(([u, v]) => ring(u, v, vm));
+      // the traced outline stays inside the end section (in every direction from its middle)
+      pts = cur.pts.map(([u, v]) => {
+        const q = ring(u, v, vm);
+        const rc = Math.hypot(u, v - vm);
+        const ri = Math.hypot(q[0], q[1] - vm);
+        if (ri > 0.97 * rc && ri > 0) {
+          clamped++;
+          const k = (0.97 * rc) / ri;
+          return [q[0] * k, vm + (q[1] - vm) * k] as V2;
+        }
+        return q;
+      });
     } else {
       const inset = Math.max(0, st.inset ?? 0);
       const k = hh > 0 ? Math.max(0.02, (hh - inset) / hh) : 1;
@@ -1535,7 +1616,7 @@ function endSteps(
       made.push(cur);
     } else cur = inner;
     words.push(
-      `${st.to ? `to ${typeof st.to === "string" ? st.to : st.to.ref}` : `inset ${r3(st.inset ?? 0)} m`}, ${depth >= 0 ? `out ${r3(depth)} m` : `recessed ${r3(-depth)} m`}${st.at ? ` after ${r3(st.at)} m` : ""}`,
+      `${st.to ? `to ${typeof st.to === "string" ? st.to : st.to.ref}${clamped ? ` (${clamped} of ${pts.length} points held inside the end section: the outline reaches past it there)` : ""}` : `inset ${r3(st.inset ?? 0)} m`}, ${depth >= 0 ? `out ${r3(depth)} m` : `recessed ${r3(-depth)} m`}${st.at ? ` after ${r3(st.at)} m` : ""}`,
     );
   }
   if (which === "start") made.reverse();
@@ -1543,4 +1624,30 @@ function endSteps(
     rows: made,
     words: `${which === "start" ? "rear" : "front"} end: ${steps.length} step(s): ${words.join("; ")}`,
   };
+}
+
+/** The crease, bump or end nearest a validity fault: what most likely caused it, and what to try. */
+function faultCause(
+  body: SoftBody,
+  creases: string[],
+  bumps: string[],
+): string {
+  const f = body.mesh.check?.faults?.[0] as { at?: number[] } | undefined;
+  if (!f?.at) return "cause: not found (no fault position)";
+  const at = f.at;
+  let best = { name: "", d: Infinity };
+  for (const l of body.lines) {
+    const short = l.name.replace(/^[^:]*:/, "");
+    const isCrease = creases.some((c) => short.startsWith(`crease.${c}`));
+    const isBump = bumps.some((b) => short.includes(`bump.${b}`));
+    if (!isCrease && !isBump) continue;
+    for (const p of l.points) {
+      const d = Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]);
+      if (d < best.d) best = { name: short, d };
+    }
+  }
+  if (!best.name)
+    return `cause: the fault at [${at.map((v) => r3(v)).join(", ")}] is not near a crease or bump: check the outlines there`;
+  const kind = best.name.startsWith("crease.") ? "crease" : "bump";
+  return `cause: most likely ${kind} ${best.name} (${r3(best.d)} m from the fault at [${at.map((v) => r3(v)).join(", ")}]); ${kind === "crease" ? "give the crease fade (metres of half width under which it stops), or start its line further from the end" : "trace the bump inside the body's own outline"}`;
 }

@@ -242,12 +242,22 @@ export function buildCraft(
         op,
         "give the evaluator the kernel: softKinds(await MeshKernel.load(), { refs })",
       );
-    const parts: JoinPart[] = spec.bodies.map((it) => ({
-      name: it.name,
-      body: built.get(it.name) as SoftBody,
-      ...(it.mirror ? { mirror: true } : {}),
-      ...(it.weld ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 } : {}),
-    }));
+    // a body that is not valid is left out of the join (the reply names it), the rest still join
+    const left = spec.bodies.filter(
+      (it) => !(bodies.find((b) => b.name === it.name) as { ok: boolean }).ok,
+    );
+    if (left.length)
+      lines.push(
+        `left out of the join (not valid): ${left.map((b) => b.name).join(", ")}`,
+      );
+    const parts: JoinPart[] = spec.bodies
+      .filter((it) => !left.includes(it))
+      .map((it) => ({
+        name: it.name,
+        body: built.get(it.name) as SoftBody,
+        ...(it.mirror ? { mirror: true } : {}),
+        ...(it.weld ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 } : {}),
+      }));
     joined = joinBodies(opts.kernel, op, parts);
     mesh = joined.mesh;
     lines.push(

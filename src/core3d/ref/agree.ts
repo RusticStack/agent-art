@@ -8,7 +8,12 @@ import { encodePng, decode, renderCrop } from "../backends/picture.ts";
 import type { AssetDoc } from "../doc/index.ts";
 import { refsOf, setViewFacts } from "./refset.ts";
 import type { References } from "./refset.ts";
-import { viewFrame, type ViewFrame } from "./views.ts";
+import {
+  largestOutline,
+  outlinePoints,
+  viewFrame,
+  type ViewFrame,
+} from "./views.ts";
 
 type Pt = [number, number];
 type V3 = [number, number, number];
@@ -292,7 +297,15 @@ export function suggestElevation(
   refs: References,
   picture: string,
   marks: Marks,
-): { elevation: number; residual: number; used: number } {
+): {
+  elevation: number;
+  residual: number;
+  used: number;
+  exact: boolean;
+  check: string;
+  worse: boolean;
+  perspective: boolean;
+} {
   const target = viewFrame(refs, picture);
   if (
     Math.abs(target.el - target.elevation) > 1e-9 ||
@@ -302,7 +315,9 @@ export function suggestElevation(
       `picture "${picture}" is a ${target.view} view; elevation is for front, back, left or right`,
     );
   const az = (target.az * Math.PI) / 180;
-  const depthDir: V3 = [Math.sin(az), 0, Math.cos(az)];
+  // sin(180 deg) is 1.2e-16, not 0: a tolerance, so a rear view does not ask for x
+  const clean = (v: number) => (Math.abs(v) < 1e-9 ? 0 : v);
+  const depthDir: V3 = [clean(Math.sin(az)), 0, clean(Math.cos(az))];
   const obs: { v: number; y: number; d: number }[] = [];
   for (const per of Object.values(marks)) {
     const px = per[picture];
@@ -338,7 +353,54 @@ export function suggestElevation(
     );
     if (res < best.res) best = { e: e10 / 10, res };
   }
-  return { elevation: best.e, residual: r3(best.res), used: obs.length };
+  // the view's own outline numbers: the side view's silhouette seen from this view at the suggested
+  // elevation and at 0, its height against this view's largest outline's height
+  const exact = obs.length === 2;
+  let check = "";
+  let worse = false;
+  const own = largestOutline(refs, picture);
+  const side = refs.pictures.find((p) => {
+    if (p.name === picture) return false;
+    const f = viewFrame(refs, p.name);
+    return (
+      !f.elevation &&
+      (depthDir[0]
+        ? f.view === "top" || f.view === "bottom"
+        : f.view === "left" || f.view === "right")
+    );
+  });
+  const sideOutline = side ? largestOutline(refs, side.name) : null;
+  if (own && side && sideOutline) {
+    const sf = viewFrame(refs, side.name);
+    const pts = outlinePoints(sideOutline, 2).map((q) => sf.toWorld(q));
+    const span = (e: number) => {
+      const r = (e * Math.PI) / 180;
+      const vs = pts.map(
+        (p) =>
+          p[1] * Math.cos(r) -
+          (p[0] * depthDir[0] + p[2] * depthDir[2]) * Math.sin(r),
+      );
+      return Math.max(...vs) - Math.min(...vs);
+    };
+    const traced = own.bounds_px[3] * target.mpp;
+    const at = Math.abs(span(best.e) - traced);
+    const at0 = Math.abs(span(0) - traced);
+    worse = at > at0 + 0.002 * traced;
+    check = `the ${side.view} view's outline seen from ${best.e} deg spans ${r3(span(best.e))} m in height against ${r3(traced)} m traced here (at 0 deg: ${r3(span(0))} m): ${worse ? "WORSE than 0" : at < at0 ? "closer than 0" : "no better than 0"}`;
+  }
+  // perspective: the features do not fit one elevation (a residual over 1 % of their depth spread)
+  const ds = obs.map((o) => o.d);
+  const spread = Math.max(...ds) - Math.min(...ds);
+  const perspective = !exact && best.res > 0.004 * Math.max(spread, 1e-9);
+  return {
+    elevation: best.e,
+    residual: r3(best.res),
+    used: obs.length,
+    exact,
+    check,
+    worse,
+    perspective,
+  };
 }
 
 /** Op view: set facts of the open picture, or suggest its elevation. */
@@ -361,7 +423,16 @@ export function viewOp(
     reply.suggested_elevation = s.elevation;
     reply.residual_m = s.residual;
     reply.features_used = s.used;
-    reply.next = `{"op":"view","elevation":${s.elevation}} states it; compare and the bodies then project this view from ${s.elevation} degrees above.`;
+    if (s.exact)
+      reply.exact =
+        "exact with 2 features: a residual of 0 says nothing; mark a third feature at another depth to test it";
+    if (s.check) reply.outline_check = s.check;
+    if (s.perspective)
+      reply.perspective = `the ${s.used} features do not fit one elevation (residual ${s.residual} m): perspective is the likelier cause; state distance instead of, or with, elevation`;
+    reply.next =
+      s.worse || s.perspective
+        ? `do not state ${s.elevation}: ${s.worse ? "it makes this view's outline numbers worse than 0" : "perspective is the likelier cause"}; keep elevation 0 or state distance ({"op":"view","distance":<metres>})`
+        : `{"op":"view","elevation":${s.elevation}} states it; compare and the bodies then project this view from ${s.elevation} degrees above.`;
     return { doc: d, reply };
   }
   if (!Object.keys(facts).length)
