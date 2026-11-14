@@ -60,11 +60,13 @@ export function seededLook(
       ...(kept.length ? { lines: kept } : {}),
     });
   } catch (e) {
+    const tris = fine.body.mesh.triangles.length / 3;
+    const big = /call stack/i.test((e as Error).message);
     return {
       body,
       ok: false,
       words: [
-        `facets (seeded, size ${look.size} m) refused, the body is kept as lofted: ${(e as Error).message}`,
+        `facets (seeded, size ${look.size} m) refused, the body is kept as lofted: ${(e as Error).message}${big ? ` (the skin meshed finer for this size has ${tris} triangles, more than the seeded method takes in one piece: state the facets on each body instead, { "facets": { "method": "seeded", "size": ${look.size} } } in its spec, or a larger size)` : ""}`,
       ],
     };
   }
