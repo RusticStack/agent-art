@@ -125,3 +125,49 @@ test("close builds the body from the graph at once, mirrored about the pod's mid
   const f = JSON.parse(fs.readFileSync(String(a.file), "utf8")).facets.pod;
   assert.ok(f.close?.mirror_about, JSON.stringify(f.close));
 });
+
+test("a face that is two facets says which crease is missing, as a numbered addition; the box comes from the part's region", async () => {
+  const { state, first } = await scene();
+  const line = Number(/\(line (\d+)\)/.exec(String(first.dangling))![1]);
+  await run(state, { op: "facets", part: "pod", drop_lines: [line] });
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const E = st.facetGraphs.pod.numbers.edges as [number, number][][];
+  const L = st.lines.lines as { n: number; a: number[]; b: number[] }[];
+  const near = (p: number[], q: number[]) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) < 10;
+  // the longest graph edge between two faces as seen: drop its line, the two faces become one
+  const long = E.map((e) => ({
+    e,
+    l: Math.hypot(e[0][0] - e[1][0], e[0][1] - e[1][1]),
+  }))
+    .sort((a, b) => b.l - a.l)
+    .map(({ e }) =>
+      L.find(
+        (l) =>
+          (near(l.a, e[0]) && near(l.b, e[1])) ||
+          (near(l.a, e[1]) && near(l.b, e[0])),
+      ),
+    )
+    .filter((l) => l !== undefined);
+  // the longest long edge with a line of its own: dropped, its two faces read as one
+  const r0 = await run(state, {
+    op: "facets",
+    part: "pod",
+    drop_lines: [long[0]!.n],
+  });
+  const hint = ((r0.missing_creases ?? []) as string[])[0] ?? "";
+  assert.match(
+    hint,
+    /^f\d+ is two facets: a crease c\d+-c\d+ is missing .*"add":\[\["c\d+","c\d+"\]\]/,
+  );
+  const [, a, b] = /"add":\[\["(c\d+)","(c\d+)"\]\]/.exec(hint)!;
+  const r = await run(state, { op: "facets", part: "pod", add: [[a, b]] });
+  assert.equal(r.missing_creases, undefined, String(r.missing_creases));
+  assert.ok(
+    (r.changed as string[]).some((x) => /^new edges: e\d+ c\d+-c\d+/.test(x)),
+  );
+  // once the part has lifted points, its box comes from them
+  await run(state, { op: "facets", part: "pod", accept: true });
+  const k = await run(state, { op: "facets", part: "pod" });
+  assert.match(String(k.lift), /lifted points inside the part's region/);
+});

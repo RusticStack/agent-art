@@ -52,9 +52,9 @@ import {
 } from "./linestore.ts";
 import { writeLifted, type LiftState, type OutlineOf } from "./liftop.ts";
 import { lookSheet } from "../look/sheet.ts";
-import { buildFacets, type FacetsSpec } from "../soft/facets.ts";
+import { buildFacets, offPlane, type FacetsSpec } from "../soft/facets.ts";
 import type { SoftBody } from "../soft/types.ts";
-import { SYMMETRY_PLANE, type Plane, type Px } from "./symmetry.ts";
+import { projectB, SYMMETRY_PLANE, type Plane, type Px } from "./symmetry.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 
 type Reply = Record<string, unknown>;
@@ -367,9 +367,42 @@ function poolGraph(
   return { part, g, labels, parallel, faceRules };
 }
 
-/** The body box: stated, or the box of every lifted point of the state grown by a quarter of its size. */
-function bodyBox(st: FacetState, rec: GraphRec): Box | null {
-  if (rec.box) return rec.box;
+/**
+ * The body box: stated; else the part's region carried into space by the lifts already known
+ * there (lifted points and facet corners that fall inside the region in the picture), grown by a
+ * quarter of its size; else the box of every lifted point of the state grown by a quarter.
+ */
+function bodyBox(st: FacetState, rec: GraphRec, B?: Basis): Box | null {
+  if (rec.box) {
+    boxHow = "stated";
+    return rec.box;
+  }
+  if (B && rec.rect[2] > 0) {
+    const [x, y, w, h] = rec.rect;
+    const inside: V3[] = [];
+    const all: V3[] = Object.values(st.lifted?.points ?? {}).map((p) => p.at);
+    for (const f of Object.values(st.lifted?.facets ?? {}))
+      all.push(...Object.values(f.at ?? {}));
+    for (const p of all) {
+      const q = projectB(B, p);
+      if (q && q[0] >= x && q[0] <= x + w && q[1] >= y && q[1] <= y + h)
+        inside.push(p);
+    }
+    if (inside.length >= 3) {
+      const lo = [0, 1, 2].map((k) => Math.min(...inside.map((p) => p[k])));
+      const hi = [0, 1, 2].map((k) => Math.max(...inside.map((p) => p[k])));
+      // mirrored, as the old box: a pair's far corner lifts on the other side
+      lo[0] = Math.min(lo[0], -hi[0]);
+      hi[0] = Math.max(hi[0], -lo[0]);
+      const s = Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k]), 0.1);
+      boxHow = `from ${inside.length} lifted points inside the part's region`;
+      return {
+        lo: lo.map((v) => v - 0.25 * s) as V3,
+        hi: hi.map((v) => v + 0.25 * s) as V3,
+      };
+    }
+  }
+  boxHow = "from every lifted point, mirrored";
   const pts: V3[] = Object.values(st.lifted?.points ?? {}).map((p) => p.at);
   for (const f of Object.values(st.lifted?.facets ?? {}))
     pts.push(...Object.values(f.at ?? {}));
@@ -395,6 +428,9 @@ function liftedPoint(st: FacetState, name: string): V3 | null {
     if (f.at?.[name]) return f.at[name];
   return null;
 }
+
+/** How the last body box was found, for the reply. */
+let boxHow = "";
 
 const LABEL_COLOUR: Record<string, string> = {
   x: "#ff6060",
@@ -699,7 +735,7 @@ export async function facetsOp(
           `e${k + 1} ${l.axis === "free" ? `free (${l.near.axis} ${l.near.deg})` : `${l.axis} ${l.deg}`}${l.stated ? " stated" : ""}`,
       )
       .join(", "),
-    lift: `${fixed.length} of ${pool.corners.length} corners fixed: ${nSeed} by ${lift.seeds.length} seeds, ${fixed.length - nSeed} through the graph; ${pool.corners.length - fixed.length} need a rule; ${lift.checks.length} checks, ${bad.length} over ${lift.badPx} px; ${box ? `body box x ${box.lo[0].toFixed(1)}..${box.hi[0].toFixed(1)}, y ${box.lo[1].toFixed(1)}..${box.hi[1].toFixed(1)}, z ${box.lo[2].toFixed(1)}..${box.hi[2].toFixed(1)} m` : 'no body box (no lifted points yet): state "box"'}`,
+    lift: `${fixed.length} of ${pool.corners.length} corners fixed: ${nSeed} by ${lift.seeds.length} seeds, ${fixed.length - nSeed} through the graph; ${pool.corners.length - fixed.length} need a rule; ${lift.checks.length} checks, ${bad.length} over ${lift.badPx} px; ${box ? `body box x ${box.lo[0].toFixed(1)}..${box.hi[0].toFixed(1)}, y ${box.lo[1].toFixed(1)}..${box.hi[1].toFixed(1)}, z ${box.lo[2].toFixed(1)}..${box.hi[2].toFixed(1)} m (${boxHow}; "box" states it)` : 'no body box (no lifted points yet): state "box"'}`,
     seeds: lift.seeds.length
       ? lift.seeds.map(
           (s) =>
@@ -721,6 +757,40 @@ export async function facetsOp(
         }
       : {}),
   };
+  const two = twoFacets(g, L, part);
+  // faces with bad "flat" checks: a trial lift per diagonal; one that clears them is a missing crease
+  const flatBad = [
+    ...new Set(
+      lift.checks
+        .filter((c) => c.bad)
+        .map((c) => /^f(\d+) flat/.exec(c.name)?.[1])
+        .filter((x): x is string => !!x),
+    ),
+  ];
+  for (const fk of flatBad.slice(0, 3)) {
+    const f = g.faces[Number(fk) - 1];
+    if (!f || f.length < 4 || f.length > 8) continue;
+    if (two.some((s) => s.startsWith(`f${fk} `))) continue;
+    let best: { a: number; b: number; bad: number } | null = null;
+    for (let i = 0; i < f.length; i++)
+      for (let j = i + 2; j < f.length; j++) {
+        if (i === 0 && j === f.length - 1) continue;
+        const [a, b] = [f[i], f[j]];
+        rec.edits.add.push([g.corners[a - 1].at, g.corners[b - 1].at]);
+        try {
+          const L2 = liftAll(st, part, rec, S, B, call);
+          const nb = L2.lift.checks.filter((c) => c.bad).length;
+          if (!best || nb < best.bad) best = { a, b, bad: nb };
+        } finally {
+          rec.edits.add.pop();
+        }
+      }
+    if (best && best.bad < bad.length)
+      two.push(
+        `f${fk} is two facets: a crease c${best.a}-c${best.b} is missing (with it ${best.bad} bad checks instead of ${bad.length}); "add":[["c${best.a}","c${best.b}"]] adds it`,
+      );
+  }
+  if (two.length) reply.missing_creases = two;
   if (merged) {
     reply.merged = `${Object.keys(merged.corners).length} corners after mirroring onto the ${side > 0 ? "+x" : "-x"} side and merging (${merged.notes.length} merged), ${merged.edges.length} seen edges, ${merged.faces.length} faces from the far side${merged.shared.length ? `; faces seen in both disagree by ${merged.shared.map((s) => `${s.name} ${s.median} m median, ${s.worst} m worst`).join("; ")}` : "; no face seen in both"}`;
   }
@@ -734,6 +804,46 @@ export async function facetsOp(
   else
     reply.next = `Open the picture: edges blue along z, red along x, green along y, yellow free; corners green seeds, cyan fixed through the graph, orange with a bad check, red not reached. Fix by number: "labels":{"e3":"z"}, "faces":{"f2":"level"}, "seeds":{"c4":{"y":0.4}}, "drop_lines":[L], "join":[["c3","c8"]]; then "accept":true.`;
   return reply;
+}
+
+/**
+ * Faces of the graph whose lifted corners split cleanly into two flat groups along a diagonal: a
+ * crease the picture's lines missed. Each is offered as a numbered addition.
+ */
+function twoFacets(g: FacetGraph, L: Lifted, part: string): string[] {
+  const at = new Map<number, V3>();
+  L.pool.corners.forEach((c, i) => {
+    const p = L.lift.corners[i].at;
+    if (c.part === part && p) at.set(c.n, p);
+  });
+  let span = 0;
+  for (const a of at.values())
+    for (const b of at.values())
+      span = Math.max(span, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+  const tol = Math.max(0.005, 0.01 * span);
+  const out: string[] = [];
+  g.faces.forEach((f, k) => {
+    if (f.length < 4 || !f.every((n) => at.has(n))) return;
+    const P = f.map((n) => at.get(n)!);
+    const whole = offPlane(P);
+    if (whole <= 2 * tol) return;
+    let best: { i: number; j: number; off: number } | null = null;
+    for (let i = 0; i < f.length; i++)
+      for (let j = i + 2; j < f.length; j++) {
+        if (i === 0 && j === f.length - 1) continue;
+        const A = P.slice(i, j + 1);
+        const Bq = [...P.slice(j), ...P.slice(0, i + 1)];
+        const off = Math.max(offPlane(A), offPlane(Bq));
+        if (!best || off < best.off) best = { i, j, off };
+      }
+    if (best && best.off <= Math.min(tol, 0.25 * whole)) {
+      const [a, b] = [f[best.i], f[best.j]];
+      out.push(
+        `f${k + 1} is two facets: a crease c${a}-c${b} is missing (the face is ${Math.round(whole * 1000)} mm off a plane, its two halves within ${Math.round(best.off * 1000)} mm); "add":[["c${a}","c${b}"]] adds it`,
+      );
+    }
+  });
+  return out;
 }
 
 /** The pool of the part (and its twin part), seeds, lift and merge. */
@@ -759,7 +869,7 @@ function liftAll(
       : B.P[0] >= 0
         ? 1
         : -1;
-  const box = bodyBox(st, rec);
+  const box = bodyBox(st, rec, B);
   // stated seeds by position
   const stated: StatedSeed[] = [];
   const twinAt = (v: unknown): { at: Px; name: string } | null => {
