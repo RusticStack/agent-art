@@ -56,10 +56,34 @@ const unit = (v: Vec3): Vec3 => {
   return [v[0] / l, v[1] / l, v[2] / l];
 };
 
-/** Removes slivers; see the file head. */
+/**
+ * Removes slivers; see the file head. When the result with every step is not valid (a moved
+ * corner makes two bodies cross), it is tried again without collapses, then with flips only.
+ */
 export function removeSlivers(
   m: RegionMesh,
   opts: SliverOptions = {},
+): SliverResult {
+  const all = sliverPass(m, opts, "all");
+  if (all.mesh !== m || all.before === 0) return all;
+  const some = sliverPass(m, opts, "no collapse");
+  if (some.mesh !== m) return withNote(some, all);
+  const flips = sliverPass(m, opts, "flips");
+  return flips.mesh !== m ? withNote(flips, all) : all;
+}
+
+function withNote(r: SliverResult, failed: SliverResult): SliverResult {
+  const why = /\(the result was not valid: ([^)]*)/.exec(failed.reply)?.[1];
+  return {
+    ...r,
+    reply: `${r.reply.replace(/\.$/, "")}; with every step the result was not valid${why ? ` (${why})` : ""}, so fewer steps were taken.`,
+  };
+}
+
+function sliverPass(
+  m: RegionMesh,
+  opts: SliverOptions,
+  steps: "all" | "no collapse" | "flips",
 ): SliverResult {
   const minDeg = opts.minDeg ?? 5;
   const creaseCos = Math.cos((opts.creaseDeg ?? 10) * DEG);
@@ -171,14 +195,28 @@ export function removeSlivers(
       for (const x of nu) {
         if (x === v || !crease(u, x)) continue;
         if (step <= tol) continue;
-        const d1 = unit(sub(P[u], P[x]));
-        const d2 = unit(sub(P[v], P[x]));
-        if (dot(d1, d2) < Math.cos(0.5 * DEG)) return false;
+        // the crease x-u becomes x-v: u must lie on that piece within the tolerance
+        const e = sub(P[v], P[x]);
+        const s = dot(sub(P[u], P[x]), e) / (dot(e, e) || 1);
+        if (s < 0 || s > 1) return false;
+        const off = sub(P[u], [
+          P[x][0] + e[0] * s,
+          P[x][1] + e[1] * s,
+          P[x][2] + e[2] * s,
+        ]);
+        if (len(off) > tol) return false;
       }
       if (
         step > tol &&
         [...nu].some((x) => x !== v && crease(u, x)) &&
         !crease(u, v)
+      )
+        return false;
+      // a crease that ends at u would lose its last piece
+      if (
+        step > tol &&
+        crease(u, v) &&
+        ![...nu].some((x) => x !== v && crease(u, x))
       )
         return false;
       for (const t of vt[u]) {
@@ -204,6 +242,26 @@ export function removeSlivers(
         }
       return true;
     };
+    // two triangles in one plane: the plane's normal (a triangle without area takes the other's)
+    const EPS = 1e-10;
+    const area2 = (t: number) => {
+      const [a, b, c] = tri(t);
+      return len(cross(sub(P[b], P[a]), sub(P[c], P[a])));
+    };
+    const flatPair = (t: number, o: number): Vec3 | null => {
+      const at = area2(t);
+      const ao = area2(o);
+      if (at <= EPS && ao <= EPS) return null;
+      if (at <= EPS) return nrm(o);
+      if (ao <= EPS) return nrm(t);
+      return dot(nrm(t), nrm(o)) > Math.cos(1 * DEG) ? nrm(t) : null;
+    };
+    // the flip of pq to wz keeps both new triangles facing the plane's way, with area
+    const flipKeeps = (p: number, q: number, w: number, z: number, n: Vec3) => {
+      const n1 = cross(sub(P[z], P[p]), sub(P[w], P[p]));
+      const n2 = cross(sub(P[q], P[z]), sub(P[w], P[z]));
+      return len(n1) > EPS && len(n2) > EPS && dot(n1, n) > 0 && dot(n2, n) > 0;
+    };
     // flips in flat facets: an edge inside one region whose two triangles lie in one plane is
     // turned when the quad is convex and the smaller angle of the two grows (Lawson's flips)
     let flipped = false;
@@ -215,8 +273,8 @@ export function removeSlivers(
       if (!alive[t] || !alive[o] || R[t] !== R[o]) continue;
       const was = Math.min(minOf(t), minOf(o));
       if (was >= 30) continue;
-      const nt = nrm(t);
-      if (dot(nt, nrm(o)) < Math.cos(1 * DEG)) continue;
+      const nt = flatPair(t, o);
+      if (!nt) continue;
       const x = Math.floor(key / V);
       const y = key % V;
       const qt = tri(t);
@@ -227,9 +285,7 @@ export function removeSlivers(
       const q = qt[(i + 2) % 3];
       const z = tri(o).find((v) => v !== x && v !== y)!;
       if ((et.get(ek(w, z)) ?? []).length) continue;
-      const n1 = cross(sub(P[z], P[p]), sub(P[w], P[p]));
-      const n2 = cross(sub(P[q], P[z]), sub(P[w], P[z]));
-      if (dot(n1, nt) <= 0 || dot(n2, nt) <= 0) continue;
+      if (!flipKeeps(p, q, w, z, nt)) continue;
       const now = Math.min(
         ...angles(P[p], P[z], P[w]),
         ...angles(P[z], P[q], P[w]),
@@ -271,7 +327,7 @@ export function removeSlivers(
         ];
         e.sort((x, y) => x[2] - y[2]);
         const [u, v] = e[0];
-        done = tryCollapse(u, v) || tryCollapse(v, u);
+        done = steps === "all" && (tryCollapse(u, v) || tryCollapse(v, u));
         if (done) collapses++;
       } else {
         // cap: w is the corner at the big angle, pq the long edge (in t's winding)
@@ -284,9 +340,9 @@ export function removeSlivers(
         if (o >= 0 && alive[o]) {
           const z = tri(o).find((x) => x !== p && x !== q)!;
           const free = !(et.get(ek(w, z)) ?? []).length;
-          const coplanar =
-            !hard.has(ek(p, q)) && dot(nrm(t), nrm(o)) > Math.cos(1 * DEG);
-          if (free && coplanar) {
+          const plane =
+            !hard.has(ek(p, q)) && R[t] === R[o] ? flatPair(t, o) : null;
+          if (free && plane && flipKeeps(p, q, w, z, plane)) {
             // t = (p, q, w), o = (q, p, z) -> (p, z, w) and (z, q, w)
             const beforeMin = Math.min(minOf(t), minOf(o));
             const a1 = angles(P[p], P[z], P[w]);
@@ -298,7 +354,7 @@ export function removeSlivers(
               done = true;
             }
           }
-          if (!done && free) {
+          if (!done && free && steps !== "flips") {
             // w on the long edge within the tolerance: the triangle across is split at w
             const e = sub(P[q], P[p]);
             const s = Math.max(
@@ -332,7 +388,7 @@ export function removeSlivers(
           // or collapse w onto the nearer end of the long edge when no crease moves
           const [u1, u2] =
             dist(P[w], P[p]) < dist(P[w], P[q]) ? [p, q] : [q, p];
-          done = tryCollapse(w, u1) || tryCollapse(w, u2);
+          done = steps === "all" && (tryCollapse(w, u1) || tryCollapse(w, u2));
           if (done) collapses++;
         }
       }
@@ -453,11 +509,11 @@ export function removeSlivers(
     flips,
     splits,
     ...s,
-    reply: `slivers: ${before} triangles under ${minDeg} deg or without area before; ${collapses} short edges collapsed, ${flips} edges flipped in flat facets, ${splits} corners set onto the edge across; ${s.left} left under ${minDeg} deg${s.left ? ` (in ${s.leftIn.join(", ")}: no step keeps every crease; a corner off a straight crease by more than ${(tol * 1000).toFixed(0)} mm, or a flat face whose short edge has no near corner)` : ""}, smallest angle ${s.smallest.toFixed(1)} deg${fanText(s)}.`,
+    reply: `slivers: ${before} triangles under ${minDeg} deg or without area before; ${collapses} short edges collapsed, ${flips} edges flipped in flat facets, ${splits} corners set onto the edge across; ${s.left} left under ${minDeg} deg${s.left ? ` (in ${s.leftIn.slice(0, 8).join(", ")}${s.leftIn.length > 8 ? ` and ${s.leftIn.length - 8} more regions` : ""}: no step keeps every crease; a corner off a straight crease by more than ${(tol * 1000).toFixed(0)} mm, or a flat face whose short edge has no near corner)` : ""}, smallest angle ${s.smallest.toFixed(1)} deg${fanText(s)}.`,
   };
 }
 
-/** The crease lines of a mesh (edges whose facets meet at more than `deg`, and kept edges). */
+/** The crease lines of a mesh: edges whose two facets (both with area) meet at more than `deg`. */
 export function creaseSegments(m: RegionMesh, deg = 10): [Vec3, Vec3][] {
   const weld = weldMap(m);
   const V = m.positions.length / 3;
@@ -470,7 +526,9 @@ export function creaseSegments(m: RegionMesh, deg = 10): [Vec3, Vec3][] {
   const et = new Map<number, number[]>();
   for (let t = 0; t < m.triangles.length / 3; t++) {
     const [a, b, c] = [0, 1, 2].map((i) => weld[m.triangles[t * 3 + i]]);
-    n.push(unit(cross(sub(at(b), at(a)), sub(at(c), at(a)))));
+    const cr = cross(sub(at(b), at(a)), sub(at(c), at(a)));
+    // a triangle without area has no direction: its edges are no crease
+    n.push(len(cr) > 1e-10 ? unit(cr) : [Number.NaN, 0, 0]);
     for (const [x, y] of [
       [a, b],
       [b, c],
@@ -482,7 +540,12 @@ export function creaseSegments(m: RegionMesh, deg = 10): [Vec3, Vec3][] {
   }
   const out: [Vec3, Vec3][] = [];
   for (const [k, ts] of et)
-    if (ts.length === 2 && dot(n[ts[0]], n[ts[1]]) < Math.cos(deg * DEG))
+    if (
+      ts.length === 2 &&
+      !Number.isNaN(n[ts[0]][0]) &&
+      !Number.isNaN(n[ts[1]][0]) &&
+      dot(n[ts[0]], n[ts[1]]) < Math.cos(deg * DEG)
+    )
       out.push([at(Math.floor(k / V)), at(k % V)]);
   return out;
 }
