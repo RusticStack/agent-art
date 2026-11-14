@@ -7,7 +7,13 @@
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
 import { fitToViews, type FitOutline, type ViewHandle } from "../fit/views.ts";
 import { findWalls, wallWords } from "./walls.ts";
-import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
+import {
+  isPanelLook,
+  isSeededLook,
+  seededLook,
+  type PanelLook,
+  type SeededLook,
+} from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
@@ -80,9 +86,11 @@ export interface CraftSpec {
   origin_px?: Record<string, V2>;
   /**
    * The whole joined craft as flat facets of irregular triangles and quads between kept creases
-   * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`.
+   * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`. Or
+   * `{ "method": "panels", "size": 0.6, "tolerance": 0.02 }`: every from_views body without its own
+   * facets is built as flat panels before the join.
    */
-  facets?: SeededLook;
+  facets?: SeededLook | PanelLook;
   /**
    * Walls: flat faces taller than this (metres, default 0.2) that stand nearly square to the
    * surface round them and are not stated steps are named in the reply; false: no check.
@@ -328,6 +336,9 @@ export function buildCraft(
   };
   for (const it of spec.bodies) {
     let s = it.spec ?? {};
+    // craft panels: every view-driven body without its own facets is faceted as panels
+    if (isPanelLook(spec.facets) && it.kind === "from_views" && !s.facets)
+      s = { ...s, facets: spec.facets };
     let fitWords: string[] = [];
     if (it.fit) {
       const f = fitBody(it, s, buildOne, refs, origin, spec.tolerance);
@@ -397,7 +408,9 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after)/.test(l),
+        /^(warning|foot on|base on|height above|root after|facets \(panels)/.test(
+          l,
+        ),
       ))
         lines.push(`  ${it.name}: ${l}`);
   }
@@ -464,7 +477,7 @@ export function buildCraft(
   }
   // the faceted look on the whole joined craft
   let plain: RegionMesh | null = null;
-  if (joined && spec.facets) {
+  if (joined && spec.facets && !isPanelLook(spec.facets)) {
     if (!isSeededLook(spec.facets))
       throw fail(
         'craft facets takes { "method": "seeded", "size": <metres> }',
