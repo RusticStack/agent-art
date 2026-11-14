@@ -27,7 +27,7 @@ import type { PlacedValue } from "../place/evaluator.ts";
 import { partMesh } from "../place/geometry.ts";
 import { featureKinds } from "./features.ts";
 import { cableKinds } from "./cable.ts";
-import { afterFinish, finishKinds } from "./finish.ts";
+import { afterFinish, renewedFinishKinds } from "./finish.ts";
 import { formKinds } from "./forms.ts";
 import { glassKinds } from "./glass.ts";
 import { patternKinds } from "./patterns.ts";
@@ -81,7 +81,8 @@ export function buildEvaluator(
         ...surfaceDetailKinds(cad),
         ...cableKinds(cad),
         ...glassKinds(cad),
-        ...finishKinds(cad),
+        // each finish step runs on a new library instance: the build's instance only grows
+        ...renewedFinishKinds(cad),
       } as unknown as Parameters<typeof withRefs>[1],
       opts,
     ),

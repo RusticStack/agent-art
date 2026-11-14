@@ -197,6 +197,11 @@ export interface Cad {
   scope(): Scope;
   /** Size of the library's memory, bytes (it grows and never shrinks). */
   memoryBytes(): number;
+  /**
+   * A new library instance with its own memory, loaded the same way; this one is not changed
+   * and stays the cached one. Its memory is freed once nothing made in it is held.
+   */
+  sibling(): Promise<Cad>;
   /** The faces and edges the validity check finds bad (each with its own fault), in the shape's order. */
   invalidParts(shape: ShapeRef): { faces: ShapeRef[]; edges: ShapeRef[] };
   /** The largest vertex and edge tolerances of a shape (metres) and where that vertex is. */
@@ -252,11 +257,23 @@ async function open(importer: Importer): Promise<Cad> {
   } catch (e) {
     throw missing(e);
   }
-  return makeCad(OC, R);
+  return makeCad(OC, R, importer);
 }
 
-function makeCad(OC: any, R: any): Cad {
+// replicad keeps one library instance for the whole process (setOC): an instance points it at
+// itself before each replicad call, so two instances can live side by side
+let replicadOn: unknown = null;
+
+function makeCad(OC: any, R0: any, importer: Importer): Cad {
   const S = MM_PER_M;
+  const useR = (): any => {
+    if (replicadOn !== OC) {
+      R0.setOC(OC);
+      replicadOn = OC;
+    }
+    return R0;
+  };
+  replicadOn = OC;
   const toMm = (v: Vec3): Vec3 => [v[0] * S, v[1] * S, v[2] * S];
   // scope tracking: every library object made while a scope runs is freed with it
   const scopes: Set<any>[] = [];
@@ -402,9 +419,11 @@ function makeCad(OC: any, R: any): Cad {
   const drawingOf = (outline: Outline): any => {
     if ("circle" in outline) {
       const { center, radius } = outline.circle;
-      return R.drawCircle(radius * S).translate(center[0] * S, center[1] * S);
+      return useR()
+        .drawCircle(radius * S)
+        .translate(center[0] * S, center[1] * S);
     }
-    let pen = R.draw([outline.start[0] * S, outline.start[1] * S]);
+    let pen = useR().draw([outline.start[0] * S, outline.start[1] * S]);
     const n = outline.segments.length;
     outline.segments.forEach((seg, i) => {
       const last = i === n - 1;
@@ -428,6 +447,7 @@ function makeCad(OC: any, R: any): Cad {
   const cad: Cad = {
     prism(outline, frame, depth) {
       try {
+        const R = useR();
         const plane = new R.Plane(toMm(frame.origin), frame.xDir, frame.normal);
         const face = drawingOf(outline).sketchOnPlane(plane).face();
         const profileEdges = explore(ref(face.wrapped), "edge");
@@ -654,6 +674,7 @@ function makeCad(OC: any, R: any): Cad {
       return v;
     },
     mesh(shape, tolerance, angularTolerance) {
+      const R = useR();
       const shapeObj = R.cast(R.downcast(raw(shape)));
       const m = shapeObj.mesh({ tolerance: tolerance * S, angularTolerance });
       const faces = explore(shape, "face");
@@ -1009,6 +1030,9 @@ function makeCad(OC: any, R: any): Cad {
       };
       Object.defineProperty(sc, "objects", { value: own });
       return sc;
+    },
+    sibling() {
+      return open(importer);
     },
     memoryBytes() {
       return OC.wasmMemory?.buffer?.byteLength ?? OC.HEAPU8?.length ?? 0;
