@@ -39,6 +39,7 @@ import {
 import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
 import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
+import { buildPlanform, type PlanformSpec } from "./planform.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
@@ -127,7 +128,7 @@ export function droopFrom(
 
 export interface CraftBody {
   name: string;
-  kind: "from_views" | "plate" | "bridge" | "skin" | "steps";
+  kind: "from_views" | "plate" | "bridge" | "skin" | "steps" | "planform";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -505,12 +506,24 @@ export function buildCraft(
       case "skin":
         b = buildSkin(it.name, s as unknown as SkinSpec);
         break;
+      case "planform":
+        // one skin for hull, wings and pods: a plan and span stations (soft/planform.ts)
+        b = buildPlanform(
+          it.name,
+          {
+            ...(origin ? { origin_px: origin } : {}),
+            ...s,
+            ...(it.fair === false || !fair ? { fair: false } : {}),
+          } as unknown as PlanformSpec,
+          { refs },
+        );
+        break;
       case "steps":
         b = buildStepped(it.name, s as never, buildSkin);
         break;
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, plate, bridge, skin, steps`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, plate, bridge, skin, steps`,
           it.name,
           '{ "kind": "from_views" }',
         );
@@ -615,7 +628,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: )/.test(
           l,
         ),
       ))
