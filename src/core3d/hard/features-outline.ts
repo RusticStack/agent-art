@@ -212,7 +212,15 @@ export function transformPrims(
     p.kind === "line"
       ? { ...p, a: f(p.a), b: f(p.b) }
       : p.kind === "arc"
-        ? { ...p, a: f(p.a), b: f(p.b), m: f(p.m), c: f(p.c) }
+        ? // a mirror (one flip) turns an arc the other way round
+          {
+            ...p,
+            a: f(p.a),
+            b: f(p.b),
+            m: f(p.m),
+            c: f(p.c),
+            ccw: flipU !== flipV ? !p.ccw : p.ccw,
+          }
         : { ...p, c: f(p.c) },
   );
 }

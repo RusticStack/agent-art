@@ -1420,6 +1420,42 @@ export function liftGraph(
     sr = proposeSeeds(pool, B, { ...so, banned }, stated);
   }
   let lr = liftPool(pool, B, { seeds: agreed, rejected: sr.rejected }, lo);
+  // a found pair that breaks an axis label which two or more other constraints keep is not a seed
+  for (const s of agreed.slice()) {
+    if (s.stated || agreed.length < 2) continue;
+    const broken = lr.checks.filter(
+      (c) => c.bad && / along [xyz]$/.test(c.name),
+    );
+    if (!broken.length) continue;
+    const rest = agreed.filter((t) => t !== s);
+    const lr2 = liftPool(pool, B, { seeds: rest, rejected: sr.rejected }, lo);
+    const nBad = lr.checks.filter((c) => c.bad).length;
+    const nBad2 = lr2.checks.filter((c) => c.bad).length;
+    const healed = broken.filter((c) =>
+      lr2.checks.some((d) => d.name === c.name && !d.bad),
+    );
+    if (!healed.length || nBad2 >= nBad) continue;
+    if (
+      lr2.corners.filter((c) => c.at).length <
+      lr.corners.filter((c) => c.at).length
+    )
+      continue;
+    const worst = healed.sort((a, b) => b.px - a.px)[0];
+    // the label's corners are held by how many other good checks without the pair
+    const keep = lr2.checks.filter(
+      (d) =>
+        !d.bad &&
+        d.name !== worst.name &&
+        d.corners.some((i) => worst.corners.includes(i)),
+    ).length;
+    if (keep < 2) continue;
+    agreed = rest;
+    lr = lr2;
+    banned.add(s.key);
+    dropped.push(
+      `${nameOf(s)}: breaks the label ${worst.name} (${worst.px} px), which ${keep} other constraints keep; not a seed (it was ${s.evidence.split(";")[0]})`,
+    );
+  }
   // a label the camera proposed that the lift breaks is cleared when that leaves fewer bad checks
   const cleared: string[] = [];
   for (let k = 0; k < 8; k++) {
