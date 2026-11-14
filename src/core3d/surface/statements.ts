@@ -5,7 +5,11 @@
 //     defaults: { colour?, roughness?, metallic? },
 //     materials: { <name>: { from?, colour?, roughness?, metallic?, emissive?, glass?, ... } },
 //     assign: [ { id?, material, region? | face? | body? | kind? | role? | name? } ],
-//     layers: [ { id, kind: "fill" | "paint" | "stamp" | "mask", ... } ] }
+//     layers: [ { id, kind: "fill" | "paint" | "stamp" | "mask", ... } ],
+//     guides: [ { id, picture, camera?, strength?, export? } ] }
+//
+// A guide is a reference picture projected through its camera onto the texels it sees; sheets show
+// it over the base colour at its strength. It is never in the exported maps unless `export: true`.
 //
 // Materials go under the layers, in the order assigned (a later one wins where both apply).
 //
@@ -23,6 +27,16 @@ import type { RefSource } from "../ref/placed.ts";
 import { bake, bakeLine } from "./bake.ts";
 import type { Bake, BakeOptions } from "./bake.ts";
 import { compose, LAYER_KINDS, materialsText, stackLine } from "./layers.ts";
+import {
+  fitLight,
+  paletteAssignments,
+  paletteTable,
+  projectGuide,
+  samplePalette,
+  withGuide,
+} from "./guide.ts";
+import type { Guide, PaletteRow, PictureCamera } from "./guide.ts";
+import { referencesOf } from "../ref/placed.ts";
 import { materialOf } from "./materials.ts";
 import type { Assignment, MaterialSpec } from "./materials.ts";
 import type {
@@ -42,6 +56,21 @@ export interface SurfaceSpec {
   materials?: Record<string, MaterialSpec>;
   assign?: Assignment[];
   layers: LayerSpec[];
+  guides?: GuideSpec[];
+}
+
+export interface GuideSpec {
+  id: string;
+  /** A picture of the reference set, by name, or a picture file's path. */
+  picture: string;
+  /** Where it was taken from; found for a reference picture with a plain view and a scale. */
+  camera?: PictureCamera;
+  /** 0 to 1: how strongly sheets show it over the base colour (default 0.5). */
+  strength?: number;
+  /** Also into the exported base colour (default false: sheets only). */
+  export?: boolean;
+  /** Faces turned further than this from the camera are left out, degrees (default 70). */
+  grazing?: number;
 }
 
 export function surfaceOf(doc: AssetDoc): SurfaceSpec {
@@ -140,6 +169,57 @@ export function unassign(doc: AssetDoc, ids: string[]): EditResult {
   return save(doc, s, `surface: unassigned ${ids.join(", ")}`, ids);
 }
 
+/** Assigns a palette table from the pictures, whole or edited: one material per row, by body (or region). */
+export function assignPalette(
+  doc: AssetDoc,
+  rows: Pick<PaletteRow, "name" | "colour" | "roughness" | "metallic">[],
+  by: "body" | "region" = "body",
+): EditResult {
+  return assign(doc, paletteAssignments(rows, by));
+}
+
+/** Adds guides, or replaces those with the same id. */
+export function guide(doc: AssetDoc, entries: GuideSpec[]): EditResult {
+  const s = surfaceOf(doc);
+  const list = (s.guides ?? []).map((g) => ({ ...g }));
+  for (const e of entries) {
+    if (!ID.test(e.id ?? ""))
+      throw new DocError(
+        `guide id "${e.id}" must be a letter, then letters, digits, _ or - (at most 48)`,
+        e.id,
+      );
+    const st = e.strength ?? 0.5;
+    if (!(st >= 0 && st <= 1))
+      throw new DocError(
+        `guide "${e.id}": strength ${st} must be 0 to 1`,
+        e.id,
+      );
+    const at = list.findIndex((g) => g.id === e.id);
+    if (at >= 0) list[at] = { ...e };
+    else list.push({ ...e });
+  }
+  s.guides = list;
+  return save(
+    doc,
+    s,
+    `surface: guides ${entries.map((e) => e.id).join(", ")} (${entries.some((e) => e.export) ? "one or more exported" : "sheets only"})`,
+    entries.map((e) => e.id),
+  );
+}
+
+/** Removes guides by id. */
+export function unguide(doc: AssetDoc, ids: string[]): EditResult {
+  const s = surfaceOf(doc);
+  for (const id of ids)
+    if (!(s.guides ?? []).some((g) => g.id === id))
+      throw new DocError(
+        `no guide "${id}"; guides: ${(s.guides ?? []).map((g) => g.id).join(", ") || "none"}`,
+        id,
+      );
+  s.guides = (s.guides ?? []).filter((g) => !ids.includes(g.id));
+  return save(doc, s, `surface: removed guides ${ids.join(", ")}`, ids);
+}
+
 /** Sets the unwrap and bake statements (merged into what is there). */
 export function setUnwrap(
   doc: AssetDoc,
@@ -223,6 +303,10 @@ export interface SurfaceResult {
   layout: UVLayout;
   bake: Bake;
   maps: Flattened;
+  /** The guides, projected; empty without guides. */
+  guides: Guide[];
+  /** The base colour sheets show: the maps' own with the guides over it at their strengths. */
+  sheetColor: Uint8ClampedArray;
   /** The reply: the most important fact first. */
   reply: string;
   ms: number;
@@ -256,6 +340,7 @@ export class SurfaceCache {
   bake?: { key: string; value: Bake };
   /** Region centres of the last evaluated mesh: a lost name is answered with what lies there now. */
   places?: Map<string, [number, number, number]>;
+  guides?: Map<string, Guide>;
 }
 
 /** Centre of every region name, metres. */
@@ -329,6 +414,42 @@ export function evaluateSurface(
     { named: s.materials, assign: s.assign },
   );
   cache.places = regionPlaces(mesh);
+  // guides: projected once per bake and statement, shown on sheets, exported only when asked
+  const guides: Guide[] = [];
+  const guideLines: string[] = [];
+  let sheetColor = maps.baseColor;
+  const gcache = (cache.guides ??= new Map());
+  const ids = new Set<string>();
+  for (const g of s.guides ?? []) {
+    if (!ID.test(g.id ?? "") || ids.has(g.id))
+      throw new DocError(
+        `surface guide id "${g.id}" must be unique: a letter, then letters, digits, _ or -`,
+        g.id,
+      );
+    ids.add(g.id);
+    const st = g.strength ?? 0.5;
+    if (!(st >= 0 && st <= 1))
+      throw new DocError(
+        `surface guide "${g.id}": strength ${st} must be 0 to 1`,
+        g.id,
+      );
+    const gk = `${bKey}|${JSON.stringify(g)}`;
+    let gd = gcache.get(gk);
+    if (!gd) {
+      const { file, camera } = guidePicture(g, refs, ctx.origin_px);
+      gd = projectGuide(mesh, baked, file, camera, { grazing: g.grazing });
+      gcache.set(gk, gd);
+    }
+    guides.push(gd);
+    sheetColor = withGuide(sheetColor, [gd], st);
+    if (g.export) maps.baseColor = withGuide(maps.baseColor, [gd], st);
+    guideLines.push(
+      `${g.id} (${gd.seen} texels seen, ${gd.hidden} hidden behind parts, strength ${st}, ${g.export ? "EXPORTED into the base colour" : "sheets only"})`,
+    );
+  }
+  if (gcache.size > 8)
+    for (const k of [...gcache.keys()].slice(0, gcache.size - 8))
+      gcache.delete(k);
   const lines: string[] = [];
   if (maps.lost.length)
     lines.push(
@@ -343,11 +464,88 @@ export function evaluateSurface(
   lines.push(didBake ? bakeLine(baked) : "bake: cached");
   lines.push(materialsText(maps));
   lines.push(stackLine(maps));
+  if (guideLines.length) lines.push(`guides: ${guideLines.join("; ")}`);
   return {
     layout,
     bake: baked,
     maps,
+    guides,
+    sheetColor,
     reply: lines.join("\n"),
     ms: performance.now() - t0,
+  };
+}
+
+/**
+ * What the guides say: the pictures' key light (direction toward it and the ambient share) and a
+ * palette per body (or region) with the light taken out, as rows and as the reply table.
+ */
+export function readGuides(
+  r: SurfaceResult,
+  doc: AssetDoc,
+  by: "body" | "region" = "body",
+): {
+  light?: ReturnType<typeof fitLight>;
+  rows: PaletteRow[];
+  text: string;
+} {
+  if (!r.guides.length)
+    throw new DocError(
+      "no guides: add one with guide({ id, picture, camera? }) first",
+    );
+  const owners = bodyOwners(doc.ops);
+  let light: ReturnType<typeof fitLight> | undefined;
+  let lightText: string;
+  try {
+    light = fitLight(r.bake, r.guides, owners);
+    const k = light.key.map((v) => v.toFixed(2)).join(", ");
+    lightText = `light: key toward [${k}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % of the brightness change over ${light.texels} texels`;
+  } catch (e) {
+    lightText = `light: not fitted (${(e as Error).message}); colours are read as seen`;
+  }
+  const rows = samplePalette(r.bake, r.guides, { owners, by, light });
+  return { light, rows, text: `${lightText}\n${paletteTable(rows)}` };
+}
+
+/** A guide's picture file and camera: a reference picture by name (plain view with a scale), or a path with its camera. */
+function guidePicture(
+  g: GuideSpec,
+  refs: RefSource | undefined,
+  origins: StackContext["origin_px"],
+): { file: string; camera: PictureCamera } {
+  const pic = refs
+    ? referencesOf(refs).pictures.find((p) => p.name === g.picture)
+    : undefined;
+  if (!pic) {
+    if (!g.camera)
+      throw new DocError(
+        `surface guide "${g.id}": "${g.picture}" is not a reference picture; a picture file needs camera ({ basis } or { view, mpp, origin_px })`,
+        g.id,
+      );
+    return { file: g.picture, camera: g.camera };
+  }
+  if (g.camera) return { file: pic.file, camera: g.camera };
+  if (pic.crop || (pic.turned && (pic.turned.rotate || pic.turned.flip)))
+    throw new DocError(
+      `surface guide "${g.id}": picture "${pic.name}" was cropped or turned when opened; give camera in the file's pixels`,
+      g.id,
+    );
+  const plain = ["front", "back", "left", "right", "top", "bottom"];
+  if (!plain.includes(pic.view) || !pic.scale)
+    throw new DocError(
+      `surface guide "${g.id}": picture "${pic.name}" is not a plain view with a scale; give camera ({ basis: { P, r, u, f, F, cx, cy } })`,
+      g.id,
+    );
+  const given = Array.isArray(origins) ? origins : origins?.[pic.name];
+  const origin = (pic.origin_px ??
+    given ?? [pic.size_px[0] / 2, pic.size_px[1] / 2]) as [number, number];
+  return {
+    file: pic.file,
+    camera: {
+      view: pic.view as "front",
+      mpp: pic.scale.metres_per_px,
+      origin_px: origin,
+      mirrored: pic.mirrored,
+    },
   };
 }
