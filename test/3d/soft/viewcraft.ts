@@ -272,6 +272,8 @@ export function craftReferences(
   opts: {
     origin?: boolean;
     elevation?: number;
+    /** false: render front and back from above but do not state it on the pictures. */
+    stateElevation?: boolean;
     fin?: number;
     podY?: number;
   } = {},
