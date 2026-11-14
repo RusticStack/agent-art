@@ -98,6 +98,7 @@ export interface UnionSpec {
   /**
    * false: join every part in one library call or refuse (no chain of joins to name a part
    * that does not touch, no welds); the build uses it to join parts finished one by one.
+   * true: the chain of joins only (one part after another, each checked), as before P2.19.
    */
   chain?: boolean;
 }
@@ -1403,7 +1404,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
     // every part in one library call: one intersection pass and one validity check instead
     // of a chain that checks and keeps every partial result; when it is refused (parts that do
     // not touch, an invalid result), the chain below names the parts and welds gaps
-    if (parts.length > 2 || P.chain === false) {
+    if ((parts.length > 2 && P.chain !== true) || P.chain === false) {
       try {
         const shares = acc.joinMany(parts.slice(1));
         const all = acc.measure().bounds;

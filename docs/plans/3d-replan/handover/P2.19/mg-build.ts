@@ -902,7 +902,10 @@ const toDoc = (list: Step[]) =>
       kind: s.kind,
       solid: "w",
       stage: s.stage,
-      params: s.params as JsonObject,
+      // CHAINUNION=1: the union as P2.18 joined it (one part after another)
+      params: (process.env.CHAINUNION && s.kind === "union"
+        ? { ...s.params, chain: true }
+        : s.params) as JsonObject,
       inputs: s.inputs,
       names: [],
     })),
