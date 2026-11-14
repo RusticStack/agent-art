@@ -25,6 +25,7 @@
 //   --ref-state doc.asset.json [--ref-picture name] [--crop x,y,w,h]: a perspective picture of a
 //                                    tracing document; the model is drawn beside and over it through
 //                                    the picture's own camera, the gap in the picture's pixels
+//   --hidden faint|off|full          far-side edges in the overlay (default faint)
 // Prints the picture path first and the facts; exits 1 with a message on failure.
 import fs from "node:fs";
 import path from "node:path";
@@ -84,6 +85,7 @@ export function parseArgs(argv: string[]): {
     refOrigin: number[] | undefined,
     refState: string | undefined,
     refPicture: string | undefined,
+    hidden: "faint" | "off" | "full" | undefined,
     camera: Camera | undefined,
     faultsFile: string | undefined;
   for (let i = 0; i < argv.length; i++) {
@@ -153,7 +155,12 @@ export function parseArgs(argv: string[]): {
     else if (a === "--ref-origin") refOrigin = nums(val(), 2, "--ref-origin");
     else if (a === "--ref-state") refState = val();
     else if (a === "--ref-picture") refPicture = val();
-    else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
+    else if (a === "--hidden") {
+      const h = val();
+      if (h !== "faint" && h !== "off" && h !== "full")
+        throw new Error("--hidden takes faint, off or full");
+      hidden = h;
+    } else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else pos.push(a);
   }
   if (pos.length !== 2)
@@ -185,6 +192,7 @@ export function parseArgs(argv: string[]): {
       file: r.file,
       ...(r.crop ? { crop: r.crop } : {}),
       view: { name: "picture camera", camera: r.camera },
+      ...(hidden ? { hidden } : {}),
     };
     return {
       mesh: pos[0],
@@ -200,6 +208,7 @@ export function parseArgs(argv: string[]): {
       crop: crop as [number, number, number, number] | undefined,
       view: camera ? { name: "camera", camera } : (refView ?? "front"),
       flip: refFlip,
+      ...(hidden ? { hidden } : {}),
     };
     if (refMpp !== undefined) opts.reference.mpp = refMpp;
     if (refLength)
