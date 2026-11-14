@@ -1,0 +1,385 @@
+{
+  "bodies": [
+    {
+      "name": "hull",
+      "kind": "from_views",
+      "sheet": true,
+      "spec": {
+        "plan": "top_hull2",
+        "profile": "left_hull2",
+        "centre": "plane",
+        "section": {
+          "ref": "front_hull_sec"
+        },
+        "creases": [
+          {
+            "name": "spine",
+            "top": "top_spine_f",
+            "side": "left_hull2"
+          },
+          {
+            "name": "spine_foot",
+            "top": "top_spine_foot",
+            "side": "left_spine_foot"
+          },
+          {
+            "name": "chine",
+            "top": "top_hull2",
+            "side": "left_chine"
+          }
+        ],
+        "bumps": [
+          {
+            "name": "canopy",
+            "plan": "top_canopy2",
+            "profile": "left_canopy2"
+          }
+        ],
+        "facets": 0.3
+      }
+    },
+    {
+      "name": "rear",
+      "kind": "from_views",
+      "sheet": true,
+      "continue": {
+        "into": "hull",
+        "length": 0.8
+      },
+      "spec": {
+        "plan": "top_rear",
+        "profile": "left_rear",
+        "centre": "plane",
+        "section": {
+          "ref": "back_rear_sec"
+        },
+        "ends": {
+          "end": "flat",
+          "start": "flat"
+        },
+        "facets": 0.3
+      },
+      "weld": {
+        "into": "hull",
+        "depth": 0.05
+      }
+    },
+    {
+      "name": "engine",
+      "kind": "steps",
+      "sheet": true,
+      "spec": {
+        "sections": [],
+        "detail": 0.25,
+        "through": [
+          "top",
+          "side",
+          "bottom"
+        ],
+        "lines": {
+          "top": [
+            [
+              0,
+              0.95,
+              -10.6
+            ],
+            [
+              0,
+              1.1,
+              -9.6
+            ],
+            [
+              0,
+              1.15,
+              -8.5
+            ]
+          ],
+          "side": [
+            [
+              0.1,
+              0.78,
+              -10.6
+            ],
+            [
+              0.35,
+              0.85,
+              -9.6
+            ],
+            [
+              0.4,
+              0.85,
+              -8.5
+            ]
+          ],
+          "bottom": [
+            [
+              0,
+              0.6,
+              -10.6
+            ],
+            [
+              0,
+              0.5,
+              -9.6
+            ],
+            [
+              0,
+              0.5,
+              -8.5
+            ]
+          ]
+        },
+        "ends": {
+          "end": "flat",
+          "start": "point"
+        },
+        "steps": [
+          {
+            "at": -9.6,
+            "corners": [
+              [
+                0,
+                1.35
+              ],
+              [
+                0.45,
+                1.25
+              ],
+              [
+                0.62,
+                0.85
+              ],
+              [
+                0.45,
+                0.35
+              ],
+              [
+                0,
+                0.25
+              ]
+            ],
+            "name": "housing"
+          }
+        ]
+      },
+      "weld": {
+        "into": "rear",
+        "depth": 0.08
+      }
+    },
+    {
+      "name": "fin",
+      "kind": "plate",
+      "mirror": true,
+      "spec": {
+        "outline": "top_fin",
+        "y": 0.5,
+        "tilt": {
+          "from": 1.02,
+          "deg": -22
+        },
+        "thickness": 0.1,
+        "edge": {
+          "taper": 0.03
+        }
+      },
+      "weld": {
+        "into": "rear",
+        "depth": 0.06
+      }
+    },
+    {
+      "name": "blade",
+      "kind": "plate",
+      "spec": {
+        "outline": "left_blade",
+        "x": 0,
+        "thickness": 0.08,
+        "edge": {
+          "taper": 0.02
+        }
+      },
+      "weld": {
+        "into": "rear",
+        "depth": 0.1
+      }
+    },
+    {
+      "name": "pod",
+      "kind": "from_views",
+      "mirror": true,
+      "sheet": true,
+      "spec": {
+        "plan": "top_pod",
+        "profile": "left_pod",
+        "centre": "own",
+        "section": {
+          "ref": "front_pod_sec"
+        },
+        "creases": [
+          {
+            "name": "shoulder",
+            "top": "top_pod_sh",
+            "side": "left_pod_sh"
+          }
+        ],
+        "ends": {
+          "end": "flat",
+          "start": "flat"
+        },
+        "facets": 0.25
+      }
+    },
+    {
+      "name": "noz1",
+      "kind": "from_views",
+      "mirror": true,
+      "spec": {
+        "plan": "top_noz1",
+        "profile": "left_noz",
+        "centre": "own",
+        "section": {
+          "family": "hex"
+        },
+        "ends": {
+          "end": "flat",
+          "start": "flat"
+        },
+        "facets": 0.2
+      },
+      "weld": {
+        "into": "pod",
+        "depth": 0.05
+      }
+    },
+    {
+      "name": "noz2",
+      "kind": "from_views",
+      "mirror": true,
+      "spec": {
+        "plan": "top_noz2",
+        "profile": "left_noz",
+        "centre": "own",
+        "section": {
+          "family": "hex"
+        },
+        "ends": {
+          "end": "flat",
+          "start": "flat"
+        },
+        "facets": 0.2
+      },
+      "weld": {
+        "into": "pod",
+        "depth": 0.05
+      }
+    },
+    {
+      "name": "wing",
+      "kind": "plate",
+      "mirror": true,
+      "sheet": true,
+      "run_in": [
+        {
+          "dir": [
+            1,
+            0,
+            0
+          ],
+          "length": 0.3,
+          "into": "hull"
+        },
+        {
+          "dir": [
+            -1,
+            0,
+            0
+          ],
+          "length": 0.4,
+          "into": "pod"
+        }
+      ],
+      "spec": {
+        "outline": "top_wing2",
+        "y": -0.15,
+        "step": 4,
+        "thickness": {
+          "root": 0.55,
+          "tip": 0.4,
+          "along": [
+            -1,
+            0,
+            0
+          ]
+        },
+        "edge": {
+          "taper": 0.12
+        }
+      },
+      "weld": {
+        "into": "hull",
+        "depth": 0.1
+      }
+    },
+    {
+      "name": "nacelle",
+      "kind": "from_views",
+      "mirror": true,
+      "fit": {
+        "z": [
+          -3.07,
+          3.33
+        ],
+        "nose": 0.8,
+        "handles": [
+          {
+            "max": 0.3,
+            "value": -0.1,
+            "name": "bottom",
+            "min": -0.5
+          },
+          {
+            "max": 1.2,
+            "value": 0.6,
+            "name": "top",
+            "min": 0.2
+          }
+        ],
+        "outlines": [
+          {
+            "picture": "front",
+            "outline": "front_nac",
+            "body": "nacelle"
+          }
+        ]
+      },
+      "spec": {
+        "plan": "top_nacelle",
+        "profile": "x",
+        "centre": "own",
+        "section": {
+          "family": "lens"
+        },
+        "facets": 0.25
+      },
+      "weld": {
+        "into": "wing",
+        "depth": 0.08
+      }
+    }
+  ],
+  "compare": {
+    "hull": [
+      "top_hull2",
+      "left_hull2"
+    ],
+    "rear": [
+      "top_rear",
+      "left_rear"
+    ],
+    "pod": [
+      "top_pod",
+      "left_pod"
+    ]
+  }
+}
