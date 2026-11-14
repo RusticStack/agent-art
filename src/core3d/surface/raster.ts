@@ -1,5 +1,6 @@
 // Texel coverage of a UV layout: which triangle each texel centre lies in (with its barycentric
-// weights), the overlap count, and padding (dilation) of maps past the chart borders.
+// weights), the overlap count, and padding of maps past the chart borders (each padded texel
+// copies the nearest covered one, found ring by ring).
 
 import type { UVLayout } from "./unwrap.ts";
 
@@ -117,83 +118,75 @@ function strictlyIn(
 }
 
 /**
- * Grows the covered texels outwards by `rings` texels (the padding at chart borders): each free
- * texel next to a filled one takes the mean of its filled neighbours (8 around). `channels`
- * numbers per texel. Returns the filled mask after padding.
+ * Padding sources: for each free texel within `rings` texels (8 around) of a filled one, the
+ * filled texel it copies (the first reached, ring by ring); -1 elsewhere, itself where filled.
+ * One pass over the frontier per ring, so its cost is the padded area, not rings x atlas.
  */
-export function dilate(
-  data: Float32Array,
-  channels: number,
+export function padSources(
   filled: Uint8Array,
   size: number,
   rings: number,
-): Uint8Array {
-  let have = filled.slice();
-  const acc = new Float64Array(channels);
-  for (let r = 0; r < rings; r++) {
-    const next = have.slice();
-    let grew = 0;
-    for (let y = 0; y < size; y++)
-      for (let x = 0; x < size; x++) {
-        const i = y * size + x;
-        if (have[i]) continue;
-        let n = 0;
-        acc.fill(0);
-        for (let dy = -1; dy <= 1; dy++) {
-          const yy = y + dy;
-          if (yy < 0 || yy >= size) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const xx = x + dx;
-            if ((!dx && !dy) || xx < 0 || xx >= size) continue;
-            const j = yy * size + xx;
-            if (!have[j]) continue;
-            n++;
-            for (let c = 0; c < channels; c++) acc[c] += data[j * channels + c];
-          }
+): Int32Array {
+  const N = size * size;
+  const src = new Int32Array(N).fill(-1);
+  let front: number[] = [];
+  for (let i = 0; i < N; i++)
+    if (filled[i]) {
+      src[i] = i;
+      // only texels with a free neighbour start the frontier
+      const x = i % size,
+        y = (i / size) | 0;
+      if (
+        (x > 0 && !filled[i - 1]) ||
+        (x < size - 1 && !filled[i + 1]) ||
+        (y > 0 && !filled[i - size]) ||
+        (y < size - 1 && !filled[i + size]) ||
+        (x > 0 && y > 0 && !filled[i - size - 1]) ||
+        (x < size - 1 && y > 0 && !filled[i - size + 1]) ||
+        (x > 0 && y < size - 1 && !filled[i + size - 1]) ||
+        (x < size - 1 && y < size - 1 && !filled[i + size + 1])
+      )
+        front.push(i);
+    }
+  for (let r = 0; r < rings && front.length; r++) {
+    const next: number[] = [];
+    for (const i of front) {
+      const x = i % size,
+        y = (i / size) | 0;
+      const s = src[i];
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= size) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= size) continue;
+          const j = yy * size + xx;
+          if (src[j] >= 0) continue;
+          src[j] = s;
+          next.push(j);
         }
-        if (!n) continue;
-        for (let c = 0; c < channels; c++) data[i * channels + c] = acc[c] / n;
-        next[i] = 1;
-        grew++;
       }
-    have = next;
-    if (!grew) break;
+    }
+    front = next;
   }
-  return have;
+  return src;
 }
 
-/** Same for whole-number labels (region and face ids): the first filled neighbour's label. */
-export function dilateLabels(
-  data: Int32Array,
-  size: number,
-  rings: number,
-): void {
-  for (let r = 0; r < rings; r++) {
-    const src = data.slice();
-    let grew = 0;
-    for (let y = 0; y < size; y++)
-      for (let x = 0; x < size; x++) {
-        const i = y * size + x;
-        if (src[i] >= 0) continue;
-        let best = -1;
-        for (let dy = -1; dy <= 1 && best < 0; dy++) {
-          const yy = y + dy;
-          if (yy < 0 || yy >= size) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const xx = x + dx;
-            if (xx < 0 || xx >= size) continue;
-            const v = src[yy * size + xx];
-            if (v >= 0) {
-              best = v;
-              break;
-            }
-          }
-        }
-        if (best >= 0) {
-          data[i] = best;
-          grew++;
-        }
-      }
-    if (!grew) break;
+/** Copies each padded texel's values from its source (`padSources`). Returns the filled mask. */
+export function padFrom(
+  data: Float32Array | Int32Array,
+  channels: number,
+  src: Int32Array,
+): Uint8Array {
+  const N = src.length;
+  const have = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const s = src[i];
+    if (s < 0) continue;
+    have[i] = 1;
+    if (s === i) continue;
+    for (let c = 0; c < channels; c++)
+      data[i * channels + c] = data[s * channels + c];
   }
+  return have;
 }

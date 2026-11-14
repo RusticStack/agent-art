@@ -13,7 +13,61 @@ export interface Selector {
   region?: string | string[];
   face?: string | string[];
   body?: string | string[];
+  /**
+   * Query by kind: the kind of the operation that made the face (`boss`, `pocket`, `teeth`, a
+   * pattern copy takes its pattern's kind), or a finish kind (`chamfer`, `fillet`, `round` for a
+   * rounded rim). With `role`, `name` or both, the query is a filter: all its parts must hold, and
+   * a region, face or body given beside it narrows it further ("every chamfer on body X").
+   */
+  kind?: string | string[];
+  /** The role word of a face: `floor`, `wall`, `top`, `rim`, `side`, `end`... */
+  role?: string | string[];
+  /** Region names by pattern, `*` for any run of characters (`fastener_*:top`). */
+  name?: string | string[];
 }
+
+/** What a query needs besides the names: body owners and the kind of each operation. */
+export interface SelectContext {
+  owners?: Map<string, string>;
+  /** Operation id to its kind (from the recipe, `opKinds`). */
+  kinds?: Map<string, string>;
+}
+
+/** Kind per operation id, from the recipe. */
+export function opKinds(
+  ops: { id: string; kind: string }[],
+): Map<string, string> {
+  return new Map(ops.map((o) => [o.id, o.kind]));
+}
+
+const FINISH_KINDS = ["chamfer", "fillet", "round"];
+
+/** The kind of a region: a finish kind when its role names one, else its operation's kind. */
+export function kindOf(name: string, kinds?: Map<string, string>): string {
+  const i = name.indexOf(":");
+  const op = i < 0 ? name : name.slice(0, i);
+  const role = i < 0 ? "" : name.slice(i + 1);
+  for (const f of FINISH_KINDS)
+    if (role === f || role.startsWith(`${f}.`) || role.startsWith(`${f}_`))
+      return f;
+  if (!kinds) return op;
+  const k = kinds.get(op);
+  if (k) return k;
+  const d = op.indexOf(".");
+  return (d > 0 ? kinds.get(op.slice(0, d)) : undefined) ?? op;
+}
+
+/** The role word of a region: the role's first word (`wall.0.left#2` gives `wall`). */
+export function roleOf(name: string): string {
+  const i = name.indexOf(":");
+  const role = i < 0 ? "" : name.slice(i + 1);
+  return role.split(/[._#|]/)[0].replace(/_\d+$/, "");
+}
+
+const globRe = (g: string) =>
+  new RegExp(
+    `^${g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+  );
 
 const list = (v: string | string[] | undefined): string[] =>
   v === undefined ? [] : Array.isArray(v) ? v : [v];
@@ -80,8 +134,11 @@ export interface Resolved {
 export function resolve(
   names: string[],
   sel: Selector,
-  owners?: Map<string, string>,
+  ctxOrOwners?: Map<string, string> | SelectContext,
 ): Resolved {
+  const ctx: SelectContext =
+    ctxOrOwners instanceof Map ? { owners: ctxOrOwners } : (ctxOrOwners ?? {});
+  const owners = ctx.owners;
   const regions = new Set<number>();
   const missing: string[] = [];
   const pass = (
@@ -102,7 +159,40 @@ export function resolve(
   };
   pass("region", list(sel.region), matchRegion);
   pass("face", list(sel.face), matchFace);
-  pass("body", list(sel.body), (name, n) => bodyOf(name, owners) === n);
+  const query =
+    sel.kind !== undefined || sel.role !== undefined || sel.name !== undefined;
+  if (!query) {
+    pass("body", list(sel.body), (name, n) => bodyOf(name, owners) === n);
+    return { regions, missing };
+  }
+  // a query: every part must hold; region, face and body narrow it
+  const kinds = list(sel.kind),
+    roles = list(sel.role),
+    pats = list(sel.name).map(globRe),
+    bodies = list(sel.body);
+  const narrow = list(sel.region).length + list(sel.face).length > 0;
+  const within = new Set(regions);
+  regions.clear();
+  const what = [
+    kinds.length ? `kind ${kinds.join("|")}` : "",
+    roles.length ? `role ${roles.join("|")}` : "",
+    pats.length ? `name ${list(sel.name).join("|")}` : "",
+    bodies.length ? `body ${bodies.join("|")}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  names.forEach((name, i) => {
+    if (narrow && !within.has(i)) return;
+    if (kinds.length && !kinds.includes(kindOf(name, ctx.kinds))) return;
+    if (roles.length) {
+      const r = roleOf(name);
+      if (!roles.some((w) => r === w || r.startsWith(`${w}_`))) return;
+    }
+    if (pats.length && !pats.some((r) => r.test(name))) return;
+    if (bodies.length && !bodies.includes(bodyOf(name, owners))) return;
+    regions.add(i);
+  });
+  if (!regions.size) missing.push(`query "${what}"`);
   return { regions, missing };
 }
 

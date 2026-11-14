@@ -688,7 +688,8 @@ export class Studio {
       for (let t = 0; t < mesh.region.length; t++)
         if (glass.has(mesh.region[t])) glassTris.push(t);
     }
-    if (mode === "textured") glassTris = [];
+    // a glTF file brings its own materials; a surface texture keeps its glass regions see-through
+    if (mode === "textured" && !mesh.texture) glassTris = [];
 
     const req: WireSheetRequest & {
       normals?: string | null;
@@ -698,6 +699,8 @@ export class Studio {
         baseColor: string;
         metallicRoughness: string | null;
         emissive: string | null;
+        occlusion: number;
+        environment: boolean;
       } | null;
     } = {
       ...toWire(mesh),
@@ -731,6 +734,8 @@ export class Studio {
               emissive: mesh.texture.emissive
                 ? Buffer.from(mesh.texture.emissive).toString("base64")
                 : null,
+              occlusion: mesh.texture.occlusion ?? 0,
+              environment: mesh.texture.environment !== false,
             }
           : null,
       views: views as WireView[],

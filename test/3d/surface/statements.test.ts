@@ -62,7 +62,7 @@ test("statements: add, evaluate, cached re-evaluation, geometry change loses onl
   const r1 = evaluateSurface(doc, m1, {}, cache);
   assert.match(
     r1.reply,
-    /^surface: 4 of 4 layers on \d+ x \d+ texels at 1500 texels\/m/,
+    /^surface: 0 materials, 4 of 4 layers on \d+ x \d+ texels at 1500 texels\/m/,
   );
   assert.equal(r1.maps.lost.length, 0);
   // with the recipe's owners the pocket and boss faces belong to the block's body

@@ -36,6 +36,10 @@ export type Mesh = {
     baseColor: Uint8Array;
     metallicRoughness?: Uint8Array;
     emissive?: Uint8Array;
+    /** Strength 0 to 1 of the baked occlusion (the metallic-roughness map's R) on the indirect light (default 0). */
+    occlusion?: number;
+    /** The studio environment metal and gloss reflect (default true; textured mode only). */
+    environment?: boolean;
   };
 };
 
