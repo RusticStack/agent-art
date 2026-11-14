@@ -54,6 +54,8 @@ import {
 } from "./liftop.ts";
 import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
+import { secondViewOp } from "./second-view.ts";
+import type { ViewStore } from "./second-view.ts";
 import {
   compareCreases,
   creaseSvg,
@@ -282,6 +284,16 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       "changed" lists what an edit changed. "only":"corners"|"edges"|"faces" and "zoom":k for the
       picture. "close":{"mirror_about":{"plane":{"x_of":"c7"},"belly":{"y":m,"chamfer":m}}} builds
       the body at once (refusals by c, e, f numbers; "split_nonflat":true) and draws it alone.
+ {"op":"second_view","pairs":[{"name":"a","model":[x,y,z],"picture":[px,py],"free"?:"<group>",
+  "body"?:"<body>"}],"fov":[lo,hi],"pose":{"body":"stock","slide":["z","solve"]},"mesh":"<model>.json"}:
+      the camera of this (perspective) picture from model/picture point pairs, kept under "name"
+      (default "second"). "free" pairs share one solved x per group; "pose" moves a body that stands
+      elsewhere in this picture (slide [axis, m] or turn [axis, deg, about?]; "solve" finds it).
+      Groups whose x is impossible are named. With "mesh" the overlay is drawn too.
+ {"op":"overlay","view":"second","mesh":"<model>.json","bodies":["<body>"],"rect":[x,y,w,h],"zoom":k}:
+      the model's seen edges over the picture through a kept view, posed; the legend names only
+      what is drawn. {"op":"measure","view":"second","mesh":"<model>.json","bodies":[...],"against":"<body>"}:
+      widths of bodies as the picture shows them.
  {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
   "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
       camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
@@ -385,6 +397,8 @@ type Outline = {
 };
 
 type State = {
+  /** Second views solved on this picture (op second_view), by name. */
+  second_views?: Record<string, ViewStore>;
   picture: string;
   pictureName: string;
   width: number;
@@ -3138,6 +3152,29 @@ async function runOp(
       };
     case "compare":
       return { st, reply: await compareOp(stateFile, st, call) };
+    case "second_view":
+    case "overlay":
+    case "measure": {
+      st.second_views ??= {};
+      const s = st;
+      try {
+        const reply = await secondViewOp(op, call, {
+          picture: s.picture,
+          width: s.width,
+          height: s.height,
+          store: s.second_views!,
+          out: (kind) => outPath(stateFile, s, kind),
+        });
+        return { st, reply };
+      } catch (e) {
+        if (e instanceof Error && e.name === "DepthRefusal")
+          throw new Fail(
+            e.message,
+            '{"op":"second_view","pairs":[{"name":"a","model":[0,0.02,0.1],"picture":[512,300]}, ...],"fov":[20,50]}',
+          );
+        throw e;
+      }
+    }
     case "lines": {
       const reply = await linesOp(st, call, facetDeps(stateFile, st));
       // the store's corner numbers are marks by number: {"corner":N}

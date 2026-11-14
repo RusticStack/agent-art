@@ -13,7 +13,7 @@ import type { Cad } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
-import { resolveSection } from "../kernel/exact/section.ts";
+import { PLANES, resolveSection } from "../kernel/exact/section.ts";
 import { offsetPrims } from "../kernel/exact/loop-clean.ts";
 import type { LoopSpec, Prim, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
@@ -104,9 +104,19 @@ export interface FeatureSpec {
   allow_overlap?: boolean;
   /** The outline is a band round an opening (its centre lies in the opening); set by a ref with ring: true. */
   ring?: boolean;
-  /** A cut whose outline may run past the face's border: it cuts through the edge there. */
+  /**
+   * An outline that may run past the face's border: a cut (pocket, slot, opening) cuts
+   * through the edge there; a boss is clipped to the face there.
+   */
   off_face?: boolean;
+  /** Openings inside the outline a raised band keeps out of (a ring ref gives its opening). */
+  holes?: OutlineSpec[];
+  /** Boss: a section across its top edges (a bead): round or chamfer, metres. */
+  across?: { round?: number; chamfer?: number };
 }
+
+/** Kinds whose outline may run past the face (off_face: true). */
+const OFF_FACE_KINDS: readonly string[] = ["pocket", "slot", "opening", "boss"];
 
 export class FeatureError extends KernelError {}
 
@@ -125,13 +135,40 @@ const r5 = (v: number) => Number(v.toFixed(5));
 const fmtSmall = (v: number): string =>
   v >= 0.001 ? fmtM(v) : String(Number(v.toPrecision(2)));
 
+/** A small length in millimetres with two significant digits at least ("0.64 mm"). */
+export const fmtMm = (v: number): string => {
+  const mm = Math.abs(v) * 1000;
+  return `${mm >= 10 ? mm.toFixed(1) : mm >= 1 ? mm.toFixed(2) : String(Number(mm.toPrecision(2)))} mm`;
+};
+/** A point in metres with enough digits (3 to 6) that it prints apart from `other`. */
+export function fmtPApart(p: Vec3, other: Vec3): string {
+  for (let d = 3; d <= 6; d++) {
+    const f = (q: Vec3) =>
+      q
+        .map((x) => (Math.abs(x) < 0.5 * 10 ** -d ? 0 : x).toFixed(d))
+        .join(", ");
+    if (f(p) !== f(other) || d === 6) return `(${f(p)})`;
+  }
+  return fmtP(p);
+}
+
+/** Points a refusal names (body coordinates): a traced ref turns them into picture pixels. */
+export interface RefusalPoint {
+  label: string;
+  at: Vec3;
+}
+
 function fail(
   code: KernelError["code"],
   cause: string,
   where: string,
   retry: string,
+  points: RefusalPoint[] = [],
 ): never {
-  throw new FeatureError(code, cause, where, retry);
+  const e = new FeatureError(code, cause, where, retry);
+  if (points.length)
+    (e as FeatureError & { points?: RefusalPoint[] }).points = points;
+  throw e;
 }
 
 // ---------- the mesh the checks read ----------
@@ -253,6 +290,8 @@ interface Site {
   y: Vec3;
   /** Outline in this site's u, v (mirrored on a twin). */
   prims: Prim[];
+  /** Openings a raised band keeps out of, in the same u, v. */
+  holes?: Prim[][];
   sfx: string;
   twin: boolean;
   /** Highest and lowest face point under the outline along n (metres from o). */
@@ -265,6 +304,8 @@ interface Site {
   under: number;
   /** Per sample: face height over the origin's plane and distance to the far side. */
   col: { h: number; far: number }[];
+  /** A raised feature past the face (off_face): the face it is clipped to. */
+  clip?: string;
 }
 
 const world = (s: { o: Vec3; x: Vec3; y: Vec3 }, q: V2): Vec3 =>
@@ -559,10 +600,14 @@ export function applyFeature(
         c,
       );
     prims = shiftPrims(prims, c);
-    const rels = (spec.at ?? []).filter(
-      (r) =>
-        r.rel !== "proud_of" && r.rel !== "flush_with" && r.rel !== "seated_in",
-    );
+    const rels = (spec.at ?? [])
+      .filter(
+        (r) =>
+          r.rel !== "proud_of" &&
+          r.rel !== "flush_with" &&
+          r.rel !== "seated_in",
+      )
+      .map((r) => viewCarried(r, hull, hostSet, host, BIG));
     const placed = place(geo, {
       name: id,
       size: [Math.max(b.size[0], 1e-5), Math.max(b.size[1], 1e-5), 1e-4],
@@ -610,7 +655,7 @@ export function applyFeature(
       `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
       spec.ring
         ? "a ring needs a flat host face; give the face of the opening's side"
-        : 'change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }',
+        : `change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
     );
   const pm = ring
     ? sub(o0, scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)))
@@ -641,6 +686,12 @@ export function applyFeature(
     Site,
     "lift" | "sink" | "thick" | "thickMax" | "under" | "col"
   >[] = [{ o: p0, n: n0, x: x0, y: y0, prims, sfx: "", twin: false }];
+  // a raised band round an opening keeps out of the opening (a cut needs nothing: it is open)
+  const bandHoles =
+    kind === "boss" && shapeOf && spec.holes?.length
+      ? spec.holes.map((h) => shapeOf!(h, 0))
+      : undefined;
+  if (bandHoles) sites[0]!.holes = bandHoles;
   if (mirror) {
     const own = p0[0] > 0 ? ".left" : ".right";
     sites[0]!.sfx = own;
@@ -650,6 +701,9 @@ export function applyFeature(
       x: scale(M(x0), -1),
       y: M(y0),
       prims: transformPrims(prims, 0, true, false),
+      ...(bandHoles
+        ? { holes: bandHoles.map((h) => transformPrims(h, 0, true, false)) }
+        : {}),
       sfx: own === ".left" ? ".right" : ".left",
       twin: true,
     });
@@ -794,7 +848,8 @@ export function applyFeature(
             "boolean.pieces",
             `${label} overlaps feature "${who.split(":")[0]}": its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
             `at ${fmtP(where)} m`,
-            `move it at least ${fmtSmall(worst + 1e-5)} m away, make it ${fmtSmall(2 * (worst + 1e-5))} m smaller, or say allow_overlap: true`,
+            `move it at least ${fmtMm(worst + 1e-5)} away, make it ${fmtMm(2 * (worst + 1e-5))} smaller, or say allow_overlap: true`,
+            [{ label: `the face ${who} inside the outline`, at: where }],
           );
       }
     }
@@ -803,6 +858,7 @@ export function applyFeature(
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
   const offNotes: string[] = [];
+  const refusalPoints: RefusalPoint[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
       grow
@@ -819,11 +875,15 @@ export function applyFeature(
     ];
     // a twin reads the face under its own centre (the mirrored host)
     // (a ring's centre lies in the opening: its own outline finds the twin's face)
-    const tw = s.twin
-      ? spec.ring
-        ? hitAt(world(s, poly[0]!), s.n, null)
-        : hitAt(s.o, s.n, null)
-      : undefined;
+    let tw: Hit | undefined;
+    if (s.twin) {
+      if (spec.ring) {
+        for (const q of poly) {
+          tw = hitAt(world(s, q), s.n, null);
+          if (tw) break;
+        }
+      } else tw = hitAt(s.o, s.n, null);
+    }
     const twinFace = tw
       ? mesh.regions[tw.region]!.name.replace(/#\d+$/, "")
       : `the mirror image of "${spec.face}"`;
@@ -835,8 +895,9 @@ export function applyFeature(
         return h ? { q, w, h: BIG - h.t } : null;
       });
     let hs = heights(1);
-    // a cut may be let run past the face's border (off_face: true): it cuts through the edge there
-    const offFace = spec.off_face === true && !raised;
+    // an outline may be let run past the face's border (off_face: true): a cut cuts through
+    // the edge there, a boss is clipped to the face there
+    const offFace = spec.off_face === true && OFF_FACE_KINDS.includes(kind);
     if (!stepped && !offFace && hs.some((h) => !h)) {
       let lo = 0;
       let hi = 1;
@@ -879,9 +940,15 @@ export function applyFeature(
             Math.cos((a * Math.PI) / 8),
             Math.sin((a * Math.PI) / 8),
           ];
-          if (!fitsAt(d, maxLen)) continue;
-          let lo2 = 0;
-          let hi2 = maxLen;
+          // the first of 40 steps along d that fits (a far move may miss the face again)
+          let hi2 = -1;
+          for (let k = 1; k <= 40; k++)
+            if (fitsAt(d, (maxLen * k) / 40)) {
+              hi2 = (maxLen * k) / 40;
+              break;
+            }
+          if (hi2 < 0) continue;
+          let lo2 = hi2 - maxLen / 40;
           for (let i = 0; i < 16; i++) {
             const m = (lo2 + hi2) / 2;
             if (fitsAt(d, m)) hi2 = m;
@@ -895,9 +962,36 @@ export function applyFeature(
         cw > 0 && ch > 0 && (cw < g[0] || ch < g[1])
           ? `make the outline at most ${fits} m (${Math.round(k * 100)}% of it fits)`
           : "";
+      // the move as a difference with its direction, and the new centre printed with enough
+      // digits to differ from the present one
       const moveText = move
-        ? `move its centre ${fmtSmall(Math.round(move.len * 1e5) / 1e5)} m, to ${fmtP(world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m`
+        ? `move its centre ${fmtMm(move.len)} toward ${describeDirection(add(scale(s.x, move.d[0]), scale(s.y, move.d[1])))}, to ${fmtPApart(world(s, [move.d[0] * move.len, move.d[1] * move.len]), s.o)} m (now ${fmtPApart(s.o, world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m)`
         : "";
+      // where the face ends under the miss: from the miss toward the centre to the first
+      // point on the face (the edge the outline crosses), in the body's coordinates
+      let border: Vec3 | null = null;
+      {
+        // along the advised move when there is one (the way the outline must go), else
+        // toward the centre
+        const L0 = Math.hypot(miss[0], miss[1]) || 1;
+        const L = move ? Math.max(move.len * 2, 1e-4) : L0;
+        const u: V2 = move ? move.d : [-miss[0] / L0, -miss[1] / L0];
+        for (let d = 0; d <= L; d += Math.max(2e-5, L / 400)) {
+          const w = world(s, [miss[0] + u[0] * d, miss[1] + u[1] * d]);
+          if (hitAt(w, s.n, only)) {
+            border = w;
+            break;
+          }
+        }
+      }
+      const borderText = border
+        ? `; the face ends at ${fmtPApart(border, mw)} m there, ${fmtMm(Math.hypot(...sub(mw, border)))} inside the outline`
+        : "";
+      if (border)
+        refusalPoints.push(
+          { label: "the face's border under the miss", at: border },
+          { label: "the outline's point past it", at: mw },
+        );
       // whichever changes the outline less: the move's length against the size lost
       const lost = Math.max(g[0] - cw, g[1] - ch);
       // a band round an opening: scaling about its centre (in the opening) means nothing; how
@@ -922,30 +1016,60 @@ export function applyFeature(
             d += 0.0001;
           worstIn = Math.max(worstIn, d);
         });
+        // off_face is named only where it works (and is not already set)
+        const offText = OFF_FACE_KINDS.includes(kind)
+          ? `off_face: true (${raised ? "the band is clipped to the face there" : "the band cuts through the edge there"})`
+          : "";
         ringText =
           worstIn >= 0.0199
-            ? `the band reaches past the face at ${missed} of ${all.length} outline points; there the opening itself meets the face's border, so no narrower band closes round it on this face: give off_face: true (the band cuts through the edge there), or a band per side of the opening`
-            : `the band reaches past the face at ${missed} of ${all.length} outline points, at most ${fmtSmall(Math.ceil(worstIn * 1e5) / 1e5)} m; give an offset that much smaller (a narrower band), or off_face: true (the band cuts through the edge there)`;
+            ? `the band reaches past the face at ${missed} of ${all.length} outline points; there the opening itself meets the face's border, so no narrower band closes round it on this face: ${offText ? `give ${offText}, or ` : "give "}a band per side of the opening`
+            : `the band reaches past the face at ${missed} of ${all.length} outline points, at most ${fmtSmall(Math.ceil(worstIn * 1e5) / 1e5)} m; give an offset that much smaller (a narrower band)${offText ? `, or ${offText}` : ""}`;
       }
-      const advice = ringText
-        ? ringText
-        : moveText && (!scaleText || move!.len <= lost)
-          ? `${moveText}${scaleText ? `; or ${scaleText}` : ""}`
-          : scaleText
-            ? `${scaleText}${moveText ? `; or ${moveText}` : ", or move it inward"}`
-            : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`;
+      const noEffect =
+        spec.off_face === true && !OFF_FACE_KINDS.includes(kind)
+          ? `off_face has no effect on a ${kind} (it works on ${OFF_FACE_KINDS.join(", ")}); `
+          : "";
+      const viewHint = (spec.at ?? []).some(
+        (r) =>
+          r.rel === "offset_from" &&
+          !("view" in r) &&
+          Array.isArray((r as { point?: unknown }).point) &&
+          Math.abs(
+            dot(
+              sub((r as { point: Vec3 }).point, host.frame.origin),
+              host.normal,
+            ),
+          ) > 5e-4,
+      )
+        ? '; the stated point lies off the face and was carried along the face\'s normal: if it was read off a picture, give it view: "<its view>" to carry it along that view'
+        : "";
+      const advice =
+        noEffect +
+        (ringText
+          ? ringText
+          : moveText && (!scaleText || move!.len <= lost)
+            ? `${moveText}${scaleText ? `; or ${scaleText}` : ""}`
+            : scaleText
+              ? `${scaleText}${moveText ? `; or ${moveText}` : ", or move it inward"}`
+              : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`) +
+        viewHint;
       fail(
         "section.zero",
-        `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtSmall(Math.round(over * 1e5) / 1e5)} m past the face` : "past the face"}.`,
+        `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtMm(over)} past the face` : "past the face"}${borderText}.`,
         `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
         advice,
+        refusalPoints,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
-    if (offFace && hs.some((h) => !h))
+    // a raised feature past the face is clipped to the face: the face it stands on, by name
+    let clip: string | undefined;
+    if (offFace && hs.some((h) => !h)) {
       offNotes.push(
-        `${hs.filter((h) => !h).length} of ${hs.length} outline points lie past the face${s.twin ? " (twin)" : ""}: cut through its edge there (off_face)`,
+        `${hs.filter((h) => !h).length} of ${hs.length} outline points lie past the face${s.twin ? " (twin)" : ""}: ${raised ? "clipped to the face there" : "cut through its edge there"} (off_face)`,
       );
+      if (raised) clip = s.twin ? twinFace : piece ? asked : spec.face;
+    }
     if (stepped || offFace)
       hs = hs.map(
         (h, i) => h ?? { q: sample(1)[i]!, w: world(s, sample(1)[i]!), h: 0 },
@@ -991,7 +1115,16 @@ export function applyFeature(
         under = Math.min(under, far.t);
       }
     }
-    ready.push({ ...s, lift, sink, thick, thickMax, under, col });
+    ready.push({
+      ...s,
+      lift,
+      sink,
+      thick,
+      thickMax,
+      under,
+      col,
+      ...(clip ? { clip } : {}),
+    });
   }
   const first = ready[0]!;
 
@@ -1096,6 +1229,7 @@ export function applyFeature(
     ready[0]!.sfx = "";
   }
   const late: (() => void)[] = [];
+  const acrossNotes: string[] = [];
   const names = new Set<string>();
   for (const s of ready) {
     const sfx = s.sfx;
@@ -1137,17 +1271,51 @@ export function applyFeature(
           );
         break;
       }
-      case "boss":
-        joinT(
-          tool(cad, id, s, {
-            inward: false,
-            start: s.sink,
-            length: s.sink + spec.height!,
-            slope,
-            roles: sideTo("wall", "top", "base"),
-          }),
-        );
+      case "boss": {
+        const h = spec.height!;
+        const t = tool(cad, id, s, {
+          inward: false,
+          start: s.sink,
+          length: s.sink + h,
+          slope,
+          roles: sideTo("wall", "top", "base"),
+        });
+        // a band round an opening: the opening taken out of it (its walls `<id>:inner.<k>`)
+        for (const hp of s.holes ?? [])
+          t.cut(
+            tool(
+              cad,
+              id,
+              { ...s, prims: hp },
+              {
+                inward: false,
+                start: s.sink + 1e-3,
+                length: s.sink + h + 2e-3,
+                roles: sideTo("inner", "inner_top", "inner_base"),
+              },
+            ),
+          );
+        // the section across first, on the whole closed band (no ends to stop at), then the
+        // clip to the face cuts it square where the face ends
+        if (spec.across) acrossNotes.push(bandAcross(t, id, sfx, spec.across));
+        // past the face (off_face): kept to the face, so it ends where the face ends
+        if (s.clip) {
+          const clipId = `${id}_clip`;
+          const slab = body.faceSlab(
+            s.clip,
+            s.n,
+            -(s.sink + s.lift + 1e-3),
+            h + s.sink + 1e-3,
+            clipId,
+          );
+          t.intersect(slab);
+          t.rename((f) => (f.op === clipId ? `${id}:end${sfx}` : null), {
+            merge: true,
+          });
+        }
+        joinT(t);
         break;
+      }
       case "panel": {
         const gap =
           spec.gap ?? Math.min(...bounds2(outlinePoints(s.prims)).size) / 8;
@@ -1279,8 +1447,8 @@ export function applyFeature(
   const how = cuts
     ? through
       ? "through"
-      : `${fmtM(depth)} m deep`
-    : `${fmtM(spec.height!)} m high`;
+      : `${r5(depth)} m deep`
+    : `${r5(spec.height!)} m high`;
   const extra = [
     slope ? `walls ${slope} deg` : "",
     kind === "plate"
@@ -1290,6 +1458,8 @@ export function applyFeature(
       ? `rim ${fmtM(spec.rim!.width)} m wide, ${fmtM(spec.rim!.height)} m high`
       : "",
     across ? "one opening through both sides" : "",
+    kind === "boss" && bandHoles ? "a band round the opening" : "",
+    acrossNotes[0] ?? "",
     !host.planar
       ? follow && !through
         ? "floor follows the face"
@@ -1309,6 +1479,116 @@ export function applyFeature(
   const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
   replies.set(body, text);
   return { text, names: [...names].sort() };
+}
+
+/**
+ * A section across a raised band: its top edges along the band (to the walls and the
+ * opening's walls, not the clipped ends) rounded or chamfered on the tool before it joins.
+ * A size the library refuses is halved down to an eighth; the reply says the size used.
+ */
+function bandAcross(
+  t: Part,
+  id: string,
+  sfx: string,
+  a: { round?: number; chamfer?: number },
+): string {
+  const round = a.round ?? 0;
+  const kindWord = round > 0 ? "round" : "chamfer";
+  const size = round > 0 ? round : (a.chamfer ?? 0);
+  if (!(size > 0))
+    fail(
+      "finish.none",
+      `boss "${id}": across needs round or chamfer in metres.`,
+      `across ${JSON.stringify(a)}`,
+      "give across: { round: 0.0008 } or { chamfer: 0.0005 }",
+    );
+  const top = `${id}:top${sfx}`;
+  const names = t
+    .edges({ of: top })
+    .items.filter((e) =>
+      e.faces.every(
+        (f) => !f.startsWith(`${id}:end`) && !f.startsWith(`${id}:base`),
+      ),
+    )
+    .map((e) => e.name);
+  if (!names.length)
+    fail(
+      "finish.none",
+      `boss "${id}": no top edge for the across ${kindWord}.`,
+      `faces ${t.names().join(", ")}`,
+      "leave across out",
+    );
+  const opId = `${id}_across`;
+  let used = 0;
+  let last: unknown = null;
+  for (let k = 0; k < 4 && !used; k++) {
+    const v = size / 2 ** k;
+    try {
+      // a refused finish leaves the part as it was
+      if (round > 0)
+        t.fillet({ id: opId, edges: { names }, radius: v, ask: true });
+      else t.chamfer({ id: opId, edges: { names }, distance: v, ask: true });
+      used = v;
+    } catch (e) {
+      last = e;
+    }
+  }
+  if (used)
+    t.rename((f) => (f.op === opId ? `${id}:across${sfx}` : null), {
+      merge: true,
+    });
+  if (!used)
+    fail(
+      "finish.size",
+      `boss "${id}": the library refused the across ${kindWord} of ${fmtSmall(size)} m and every half down to ${fmtSmall(size / 8)} m.`,
+      `${names.length} top edge(s); ${(last as Error)?.message?.split(".")[0] ?? ""}`,
+      `give a smaller ${kindWord} (under half the band's width and its height), or leave across out`,
+    );
+  return `${kindWord} ${fmtSmall(used)} m across the band${used < size ? ` (${fmtSmall(size)} m refused)` : ""}`;
+}
+
+/**
+ * A picture point (`offset_from` with `view: "<plain view>"`) carried along that view's
+ * direction onto the host face: on a face that is not parallel to the picture (a bevel), the
+ * point lands where the picture shows it, not where the face's own normal would take it.
+ */
+function viewCarried(
+  r: Relation,
+  hull: Hull,
+  hostSet: Set<number>,
+  host: FaceInfo,
+  BIG: number,
+): Relation {
+  const v = (r as { view?: unknown }).view;
+  if (r.rel !== "offset_from" || typeof v !== "string") return r;
+  const fr = (PLANES as Record<string, { normal: number[] } | undefined>)[v];
+  if (!fr)
+    fail(
+      "query.name",
+      `offset_from: view "${v}" is not a plain view.`,
+      "",
+      "give view: front, back, left, right, top or bottom (the view of the picture the point was read from)",
+    );
+  const n = fr!.normal as Vec3;
+  const P = (r as { point: Vec3 }).point;
+  const h = hull.ray(add(P, scale(n, BIG)), scale(n, -1), hostSet)[0];
+  let Q: Vec3;
+  if (h) Q = add(add(P, scale(n, BIG)), scale(n, -h.t));
+  else {
+    // past the face's border: its plane
+    const d = dot(n, host.normal);
+    if (Math.abs(d) < 1e-6)
+      fail(
+        "section.plane",
+        `offset_from ${fmtP(P)} m seen from the ${v}: the face "${host.name}" is edge-on in that view.`,
+        "",
+        "read the point off a picture that sees the face, or give the point on the face",
+      );
+    const t = dot(sub(host.frame.origin, P), host.normal) / d;
+    Q = add(P, scale(n, t));
+  }
+  const { view: _v, ...rest } = r as Relation & { view?: string };
+  return { ...rest, point: Q } as Relation;
 }
 
 function shiftPrims(prims: Prim[], c: V2): Prim[] {

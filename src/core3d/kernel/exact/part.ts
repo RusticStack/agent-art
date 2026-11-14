@@ -999,6 +999,71 @@ export class Part {
     return out;
   }
 
+  /**
+   * A solid swept from the named face (a base name takes all its pieces) along `dir`, from
+   * `from` to `to` metres (from may be negative: the slab starts under the face). Its faces
+   * are named `<id>:clip`. A raised feature kept to a face is the feature's tool in common
+   * with this slab: it ends where the face ends, and stays out of the face's openings.
+   */
+  faceSlab(
+    faceName: string,
+    dir: Vec3,
+    from: number,
+    to: number,
+    id: string,
+  ): Part {
+    const cad = this.cad;
+    const base = (r: FaceRec) => (r.name ? nameText(r.name) : "(unnamed)");
+    const named = (r: FaceRec) =>
+      base(r) === faceName ||
+      (r.pieces > 1 && `${base(r)}#${r.piece}` === faceName);
+    const hits = this.recs.filter(named);
+    if (!hits.length)
+      throw new KernelError(
+        "query.name",
+        `No face is named "${faceName}" on "${this.id}".`,
+        "",
+        "give a face name of this part",
+      );
+    const scope = cad.scope();
+    const shape = scope.run(() => {
+      let acc: ShapeRef | null = null;
+      for (const r of hits) {
+        const L = to - from;
+        const S0 = cad.extrudeFace(r.face, [
+          dir[0] * L,
+          dir[1] * L,
+          dir[2] * L,
+        ]).solid;
+        const S = cad.transform(S0, [
+          1,
+          0,
+          0,
+          dir[0] * from,
+          0,
+          1,
+          0,
+          dir[1] * from,
+          0,
+          0,
+          1,
+          dir[2] * from,
+        ]).shape;
+        acc = acc ? cad.fuse(acc, S).shape : S;
+      }
+      return acc!;
+    });
+    const recs: FaceRec[] = scope.run(() =>
+      cad.faces(shape).map((face) => ({
+        face,
+        name: { op: id, role: "clip", via: "geometry" as const },
+        piece: 0,
+        pieces: 1,
+      })),
+    );
+    return new Part(cad, id, scope, shape, recs);
+  }
+
   /** Join another part; both keep their names. */
   join(other: Part): this {
     return this.combine("join", other);
@@ -1014,8 +1079,10 @@ export class Part {
     edges: EdgeQuery;
     distance: number;
     sizes?: Record<string, number>;
+    /** Ask the library even when an edge seems too short by its faces (a chain of tangent pieces). */
+    ask?: boolean;
   }): this {
-    return this.finish("chamfer", a.id, a.edges, a.distance, a.sizes);
+    return this.finish("chamfer", a.id, a.edges, a.distance, a.sizes, a.ask);
   }
   /** Round the queried edges with `radius` metres; `sizes` sets other radii for edges by name. */
   fillet(a: {
@@ -1023,8 +1090,10 @@ export class Part {
     edges: EdgeQuery;
     radius: number;
     sizes?: Record<string, number>;
+    /** Ask the library even when an edge seems too short by its faces (a chain of tangent pieces). */
+    ask?: boolean;
   }): this {
-    return this.finish("fillet", a.id, a.edges, a.radius, a.sizes);
+    return this.finish("fillet", a.id, a.edges, a.radius, a.sizes, a.ask);
   }
 
   /** The frame of a planar face, by name: origin at its centre, normal outward. */
@@ -1134,6 +1203,57 @@ export class Part {
       c.edgeInfos = clone(this.edgeInfos);
       c.faceEdges = clone(this.faceEdges);
     }
+    return c;
+  }
+
+  /**
+   * The same part in a new scope that holds only its shape, faces and the cached measures of
+   * the faces and edges it has now: every object earlier steps left in this part's scope is freed
+   * when this part is disposed afterwards (a long finish keeps millions). Names, marks, the log
+   * and the measures carry over; the library memory freed is reused, so the instance stops
+   * growing.
+   */
+  compact(): Part {
+    const scope = this.cad.scope();
+    const c = scope.run(() => {
+      const shape = this.cad.handle(this.shape);
+      const recs = this.recs.map((r) => ({
+        ...r,
+        face: this.cad.handle(r.face),
+      }));
+      return new Part(this.cad, this.id, scope, shape, recs);
+    });
+    for (const [k, v] of this.fine) c.fine.set(k, v);
+    c.log.push(...this.log.map((r) => ({ ...r })));
+    scope.run(() => {
+      const fh = new Set(
+        this.cad.faces(this.shape).map((f) => this.cad.hash(f)),
+      );
+      const eh = new Set(
+        this.cad.edges(this.shape).map((e) => this.cad.hash(e)),
+      );
+      for (const [h, v] of this.faceInfos)
+        if (fh.has(h))
+          c.faceInfos.set(
+            h,
+            v.map((x) => ({ face: this.cad.handle(x.face), info: x.info })),
+          );
+      for (const [h, v] of this.faceEdges)
+        if (fh.has(h))
+          c.faceEdges.set(
+            h,
+            v.map((x) => ({
+              face: this.cad.handle(x.face),
+              edges: x.edges.map((e) => this.cad.handle(e)),
+            })),
+          );
+      for (const [h, v] of this.edgeInfos)
+        if (eh.has(h))
+          c.edgeInfos.set(
+            h,
+            v.map((x) => ({ edge: this.cad.handle(x.edge), info: x.info })),
+          );
+    });
     return c;
   }
 
@@ -1938,6 +2058,7 @@ export class Part {
     query: EdgeQuery,
     size: number,
     sizes?: Record<string, number>,
+    ask = false,
   ): this {
     const t = performance.now();
     const res = this.edges(query);
@@ -1987,7 +2108,7 @@ export class Part {
       }
     };
     let done = false;
-    if (tooShort.length === 0) {
+    if (tooShort.length === 0 || ask) {
       this.scope.run(() => {
         try {
           const r = run(perEdge ? own : size);

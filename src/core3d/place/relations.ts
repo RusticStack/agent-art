@@ -911,20 +911,36 @@ export function place(
       (c1.value * c2.dir[1] - c2.value * c1.dir[1]) / det,
       (c1.dir[0] * c2.value - c2.dir[0] * c1.value) / det,
     ];
-    for (const c of all) {
-      const miss = c.dir[0] * p[0] + c.dir[1] * p[1] - c.value;
-      if (Math.abs(miss) > TOL) {
-        const other =
-          Math.abs(c.dir[0] * c1.dir[1] - c.dir[1] * c1.dir[0]) < 1e-3
-            ? c1
-            : c2;
-        throw new PlaceError(
-          "place.contradiction",
-          `${name}: "${c.label}" and "${other.label}" disagree by ${fmtM(Math.abs(miss))} m along ${describeDirection(dir3(c.dir))}.`,
-          "",
-          `drop one of them`,
+    // every condition's miss; the largest names the disagreement, with each direction in which
+    // the same relation misses (a point 9 mm off along X is said as 9 mm along X)
+    const misses = all
+      .map((c) => ({ c, miss: c.dir[0] * p[0] + c.dir[1] * p[1] - c.value }))
+      .filter((m) => Math.abs(m.miss) > TOL);
+    if (misses.length) {
+      const worst = misses.reduce((a, b) =>
+        Math.abs(b.miss) > Math.abs(a.miss) ? b : a,
+      );
+      const c = worst.c;
+      const other =
+        Math.abs(c.dir[0] * c1.dir[1] - c.dir[1] * c1.dir[0]) < 1e-3 ? c1 : c2;
+      const mmText = (v: number) => {
+        const a = Math.abs(v) * 1000;
+        return `${a >= 1 ? a.toFixed(2) : String(Number(a.toPrecision(2)))} mm`;
+      };
+      // where `c` wants it, from where the others put it: against the miss along its direction
+      const parts = misses
+        .filter((m) => m.c.label === c.label)
+        .sort((a, b) => Math.abs(b.miss) - Math.abs(a.miss))
+        .map(
+          (m) =>
+            `${mmText(m.miss)} toward ${describeDirection(dir3([-Math.sign(m.miss) * m.c.dir[0], -Math.sign(m.miss) * m.c.dir[1]]))}`,
         );
-      }
+      throw new PlaceError(
+        "place.contradiction",
+        `${name}: "${c.label}" and "${other.label}" disagree: "${c.label}" puts it ${parts.join(" and ")} from where "${other.label}" does.`,
+        "",
+        `drop one of them`,
+      );
     }
     return p;
   };
