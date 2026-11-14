@@ -197,6 +197,19 @@ export interface Cad {
   scope(): Scope;
   /** Size of the library's memory, bytes (it grows and never shrinks). */
   memoryBytes(): number;
+  /**
+   * A new library instance with its own memory, loaded the same way; this one is not changed
+   * and stays the cached one. Its memory is freed once nothing made in it is held.
+   */
+  sibling(): Promise<Cad>;
+  /** The faces and edges the validity check finds bad (each with its own fault), in the shape's order. */
+  invalidParts(shape: ShapeRef): { faces: ShapeRef[]; edges: ShapeRef[] };
+  /** The largest vertex and edge tolerances of a shape (metres) and where that vertex is. */
+  tolerance(shape: ShapeRef): { vertex: number; edge: number; at: Vec3 };
+  /** The shape as the library's binary form, to move it to another library instance. */
+  toBytes(shape: ShapeRef): Uint8Array;
+  /** A shape from `toBytes` (of this or another instance); faces and edges come back in the same order. */
+  fromBytes(bytes: Uint8Array): ShapeRef;
 }
 
 type Importer = (name: string) => Promise<any>;
@@ -244,11 +257,23 @@ async function open(importer: Importer): Promise<Cad> {
   } catch (e) {
     throw missing(e);
   }
-  return makeCad(OC, R);
+  return makeCad(OC, R, importer);
 }
 
-function makeCad(OC: any, R: any): Cad {
+// replicad keeps one library instance for the whole process (setOC): an instance points it at
+// itself before each replicad call, so two instances can live side by side
+let replicadOn: unknown = null;
+
+function makeCad(OC: any, R0: any, importer: Importer): Cad {
   const S = MM_PER_M;
+  const useR = (): any => {
+    if (replicadOn !== OC) {
+      R0.setOC(OC);
+      replicadOn = OC;
+    }
+    return R0;
+  };
+  replicadOn = OC;
   const toMm = (v: Vec3): Vec3 => [v[0] * S, v[1] * S, v[2] * S];
   // scope tracking: every library object made while a scope runs is freed with it
   const scopes: Set<any>[] = [];
@@ -258,6 +283,16 @@ function makeCad(OC: any, R: any): Cad {
     return x;
   };
   const ref = (oc: unknown): ShapeRef => T(oc) as ShapeRef;
+  /** Frees a refused attempt's builder at once (it holds the partial result) instead of at scope end. */
+  const drop = (x: any): void => {
+    if (!x) return;
+    for (const s of scopes) s.delete(x);
+    try {
+      x.delete();
+    } catch {
+      // already gone
+    }
+  };
   /** Runs `fn` with its own scope and frees what it made at once (fn returns plain values only). */
   const local = <X>(fn: () => X): X => {
     const own = new Set<any>();
@@ -394,9 +429,11 @@ function makeCad(OC: any, R: any): Cad {
   const drawingOf = (outline: Outline): any => {
     if ("circle" in outline) {
       const { center, radius } = outline.circle;
-      return R.drawCircle(radius * S).translate(center[0] * S, center[1] * S);
+      return useR()
+        .drawCircle(radius * S)
+        .translate(center[0] * S, center[1] * S);
     }
-    let pen = R.draw([outline.start[0] * S, outline.start[1] * S]);
+    let pen = useR().draw([outline.start[0] * S, outline.start[1] * S]);
     const n = outline.segments.length;
     outline.segments.forEach((seg, i) => {
       const last = i === n - 1;
@@ -420,6 +457,7 @@ function makeCad(OC: any, R: any): Cad {
   const cad: Cad = {
     prism(outline, frame, depth) {
       try {
+        const R = useR();
         const plane = new R.Plane(toMm(frame.origin), frame.xDir, frame.normal);
         const face = drawingOf(outline).sketchOnPlane(plane).face();
         const profileEdges = explore(ref(face.wrapped), "edge");
@@ -459,8 +497,9 @@ function makeCad(OC: any, R: any): Cad {
       return { shape: ref(builder.Shape()), history: historyOf(builder) };
     },
     chamfer(body, edges, distance) {
+      let builder: any;
       try {
-        const builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
+        builder = T(new OC.BRepFilletAPI_MakeChamfer(raw(body)));
         edges.forEach((e, k) =>
           builder.Add(
             (Array.isArray(distance) ? distance[k] : distance) * S,
@@ -471,12 +510,14 @@ function makeCad(OC: any, R: any): Cad {
         if (!builder.IsDone()) throw new Error("chamfer not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
       } catch (e) {
+        drop(builder);
         throw new CadError("Chamfer failed.", libraryText(e));
       }
     },
     fillet(body, edges, radius) {
+      let builder: any;
       try {
-        const builder = T(
+        builder = T(
           new OC.BRepFilletAPI_MakeFillet(
             raw(body),
             OC.ChFi3d_FilletShape.ChFi3d_Rational,
@@ -489,6 +530,7 @@ function makeCad(OC: any, R: any): Cad {
         if (!builder.IsDone()) throw new Error("fillet not done");
         return { shape: ref(builder.Shape()), history: historyOf(builder) };
       } catch (e) {
+        drop(builder);
         throw new CadError("Fillet failed.", libraryText(e));
       }
     },
@@ -646,6 +688,7 @@ function makeCad(OC: any, R: any): Cad {
       return v;
     },
     mesh(shape, tolerance, angularTolerance) {
+      const R = useR();
       const shapeObj = R.cast(R.downcast(raw(shape)));
       const m = shapeObj.mesh({ tolerance: tolerance * S, angularTolerance });
       const faces = explore(shape, "face");
@@ -1002,8 +1045,78 @@ function makeCad(OC: any, R: any): Cad {
       Object.defineProperty(sc, "objects", { value: own });
       return sc;
     },
+    sibling() {
+      return open(importer);
+    },
     memoryBytes() {
       return OC.wasmMemory?.buffer?.byteLength ?? OC.HEAPU8?.length ?? 0;
+    },
+    invalidParts(shape) {
+      const a = new OC.BRepCheck_Analyzer(raw(shape), true, false);
+      try {
+        const faces = explore(shape, "face").filter((f) => !a.IsValid(raw(f)));
+        const edges = explore(shape, "edge").filter((e) => !a.IsValid(raw(e)));
+        return { faces, edges };
+      } finally {
+        a.delete();
+      }
+    },
+    tolerance(shape) {
+      return local(() => {
+        let vertex = 0;
+        let edge = 0;
+        let at: Vec3 = [0, 0, 0];
+        const ex = T(
+          new OC.TopExp_Explorer(
+            raw(shape),
+            OC.TopAbs_ShapeEnum.TopAbs_VERTEX,
+            OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+          ),
+        );
+        for (; ex.More(); ex.Next()) {
+          const v = T(OC.TopoDS.Vertex(T(ex.Current())));
+          const t = OC.BRep_Tool.Tolerance(v) / S;
+          if (t <= vertex) continue;
+          vertex = t;
+          const p = T(OC.BRep_Tool.Pnt(v));
+          at = [p.X() / S, p.Y() / S, p.Z() / S];
+        }
+        const ee = T(
+          new OC.TopExp_Explorer(
+            raw(shape),
+            OC.TopAbs_ShapeEnum.TopAbs_EDGE,
+            OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+          ),
+        );
+        for (; ee.More(); ee.Next())
+          edge = Math.max(
+            edge,
+            OC.BRep_Tool.Tolerance(T(OC.TopoDS.Edge(T(ee.Current())))) / S,
+          );
+        return { vertex, edge, at };
+      });
+    },
+    toBytes(shape) {
+      const file = "/agent-art-shape.bin";
+      if (!OC.BinTools.Write(raw(shape), file, progress()))
+        throw new CadError("Could not write the shape.", "BinTools.Write");
+      try {
+        return new Uint8Array(OC.FS.readFile(file));
+      } finally {
+        OC.FS.unlink(file);
+      }
+    },
+    fromBytes(bytes) {
+      const file = "/agent-art-shape.bin";
+      OC.FS.writeFile(file, bytes);
+      try {
+        const s = ref(new OC.TopoDS_Shape());
+        if (!OC.BinTools.Read(raw(s), file, progress()))
+          throw new CadError("Could not read the shape.", "BinTools.Read");
+        return s;
+      } finally {
+        OC.FS.unlink(file);
+      }
     },
   };
   return cad;

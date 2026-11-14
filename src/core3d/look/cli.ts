@@ -12,6 +12,7 @@
 //                                    the fill stays with each view's camera, so back views show form
 //   --ratio 3.45                     key against fill strength
 //   --camera fov=35,az=30,el=15,distance=2   or fov=35,pos=x;y;z,target=x;y;z  (perspective, all views)
+//                                    roll=15 turns the camera about its view axis (model turns clockwise)
 //   --close-region name[,name]       close-up of regions (kernel .json meshes)
 //   --close-box x0,y0,z0,x1,y1,z1    close-up of a box in metres (with --camera fov=..,az=..,el=..
 //                                    the camera is aimed at the box; a camera by pos is refused)
@@ -50,6 +51,7 @@ function parseCamera(s: string): Camera {
     else if (k === "az") c.az = Number(v);
     else if (k === "el") c.el = Number(v);
     else if (k === "distance") c.distance = Number(v);
+    else if (k === "roll") c.roll = Number(v);
     else if (k === "pos" || k === "position") c.position = vec();
     else if (k === "target") c.target = vec();
     else throw new Error(`--camera: unknown key "${k}"`);

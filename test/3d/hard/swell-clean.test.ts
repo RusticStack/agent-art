@@ -1,5 +1,5 @@
-// A smooth swell meshes clean: each flat side is one smooth face (an exact curve of u run along
-// v), the display mesh has no edge without its twin, the side bends only a little between
+// A smooth swell meshes clean: each flat side is a plane where the width holds and one smooth
+// face (an exact curve of u run along v) where it changes, the display mesh has no edge without its twin, the side bends only a little between
 // triangles, rounds along the swelled edges show no facet steps over the sheets' 20 degree edge
 // angle, and the width never runs past the stations. Swells of 2 to 6 stations, widening and
 // narrowing, with a chamfer, a round and no across.
@@ -126,11 +126,16 @@ for (const c of CASES) {
     } as ProfileSpec);
     const m = p.measure();
     assert.ok(m.closed && m.solids === 1, label);
-    // one smooth face per side, no pieces
+    // per side: a plane where the width holds (before the first station, after the last) and
+    // one smooth face over the run where it changes; no other pieces
     for (const side of ["s:side_left", "s:side_right"]) {
       const f = p.faces({}).items.filter((x) => x.base === side);
-      assert.equal(f.length, 1, `${label}: ${side} in ${f.length} pieces`);
-      assert.equal(f[0].surface, "EXTRUSION_SURFACE");
+      assert.equal(f.length, 3, `${label}: ${side} in ${f.length} pieces`);
+      assert.deepEqual(
+        f.map((x) => x.surface).sort(),
+        ["EXTRUSION_SURFACE", "PLANE", "PLANE"],
+        label,
+      );
     }
     // the widest station is the width: the smooth side never runs past it
     const widest = Math.max(...st.map((s) => s.width));

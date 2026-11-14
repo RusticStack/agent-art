@@ -10,7 +10,7 @@
 import type { Cad, Vec3 } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError, fmt, fmtP } from "../kernel/exact/errors.ts";
-import type { Part } from "../kernel/exact/part.ts";
+import { Part } from "../kernel/exact/part.ts";
 import type { EdgeItem, EdgeQuery } from "../kernel/exact/query.ts";
 import { DIRECTION_WORDS } from "../place/frame.ts";
 
@@ -240,6 +240,10 @@ export interface FinishReport {
   /** Peak library memory during the step (bytes) and the step's time (ms). */
   peak?: number;
   ms?: number;
+  /** The finish ran on a new library instance; the build's instance held this much (bytes). */
+  build?: number;
+  /** Seconds spent moving the part to the new instance and back. */
+  moveMs?: number;
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -334,7 +338,7 @@ export function fineLines(r: FinishReport): string[] {
   }
   if (r.peak !== undefined && r.ms !== undefined)
     out.push(
-      `finish took ${(r.ms / 1000).toFixed(1)} s; library memory peak ${(r.peak / 2 ** 30).toFixed(2)} GB`,
+      `finish took ${(r.ms / 1000).toFixed(1)} s; library memory peak ${(r.peak / 2 ** 30).toFixed(2)} GB${r.build !== undefined ? ` on a new library instance (the build's holds ${(r.build / 2 ** 30).toFixed(2)} GB; moving the part there and back ${((r.moveMs ?? 0) / 1000).toFixed(1)} s)` : ""}`,
     );
   return out;
 }
@@ -957,27 +961,88 @@ function finishOnce(
   }
 }
 
+/**
+ * A finish step on a new library instance: the part is moved there, finished, and moved back.
+ * The build leaves its instance large (memory only grows), and every refused attempt of the
+ * finish leaves its objects in the instance it ran in; the new instance starts small and is
+ * dropped with all of that afterwards. The report says both sizes.
+ */
+export async function runFinishRenewed(
+  cad: Cad,
+  step: string,
+  input: Part,
+  spec: unknown,
+): Promise<Part> {
+  const t0 = performance.now();
+  const build = cad.memoryBytes();
+  let fresh: Cad | null = await cad.sibling();
+  let moved: Part | null = Part.unpack(fresh, input.pack());
+  let moveMs = performance.now() - t0;
+  let done: Part;
+  try {
+    done = runFinish(fresh, step, moved, spec);
+  } finally {
+    moved.dispose();
+    moved = null;
+  }
+  const t1 = performance.now();
+  const report = finishReport(done)!;
+  let back: Part;
+  try {
+    back = Part.unpack(cad, done.pack());
+  } finally {
+    done.dispose();
+    fresh = null;
+  }
+  moveMs += performance.now() - t1;
+  reports.set(back, {
+    ...report,
+    ms: performance.now() - t0,
+    build,
+    moveMs,
+  });
+  finishedBy.set(back, step);
+  return back;
+}
+
+/** The finish kind on a new library instance per step (`runFinishRenewed`), for the evaluator. */
+export function renewedFinishKinds(cad: Cad) {
+  type A = EvalArgs<unknown>;
+  return {
+    finish: async (a: A): Promise<EvalOutput<Part>> => {
+      const body = finishInput(a);
+      const p = await runFinishRenewed(cad, a.op.id, body, a.params);
+      return { value: p, names: [...new Set(p.names())] };
+    },
+  };
+}
+
+/** The checked input of a finish step. */
+function finishInput(a: EvalArgs<unknown>): Part {
+  if (a.op.stage !== "finish")
+    throw new FinishStepError(
+      "finish.stage",
+      `finish "${a.op.id}" is in stage "${a.op.stage}"; a finish step is the last stage of its solid.`,
+      `solid "${a.op.solid}"`,
+      `add it with stage: "finish" (addOps puts it after every form and features step)`,
+    );
+  const body = a.inputs[0]?.value as Part | undefined;
+  if (!body)
+    throw new FinishStepError(
+      "finish.input",
+      `finish "${a.op.id}" needs input 0: the part to finish.`,
+      `inputs ${JSON.stringify(a.op.inputs)}`,
+      `give inputs: ["<id of the last form or features step>"]`,
+    );
+  return body;
+}
+
 /** The finish kind for a document evaluator (merge with the exact and form kinds). */
 export function finishKinds(cad: Cad) {
   type A = EvalArgs<unknown>;
   return {
     finish: (a: A): EvalOutput<Part> => {
-      if (a.op.stage !== "finish")
-        throw new FinishStepError(
-          "finish.stage",
-          `finish "${a.op.id}" is in stage "${a.op.stage}"; a finish step is the last stage of its solid.`,
-          `solid "${a.op.solid}"`,
-          `add it with stage: "finish" (addOps puts it after every form and features step)`,
-        );
-      const body = a.inputs[0]?.value as Part | undefined;
-      if (!body)
-        throw new FinishStepError(
-          "finish.input",
-          `finish "${a.op.id}" needs input 0: the part to finish.`,
-          `inputs ${JSON.stringify(a.op.inputs)}`,
-          `give inputs: ["<id of the last form or features step>"]`,
-        );
-      const p = runFinish(cad, a.op.id, body, a.params);
+      const p = runFinish(cad, a.op.id, finishInput(a), a.params);
       return { value: p, names: [...new Set(p.names())] };
     },
   } satisfies Record<string, (a: A) => EvalOutput<Part>>;

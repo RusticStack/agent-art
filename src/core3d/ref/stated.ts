@@ -1015,6 +1015,9 @@ function stepSign(step: Step): number {
   return step === "light_inside" ? -1 : 1;
 }
 
+/** Radius in px up to which a whole round snaps to its outermost edge (its rim) by default. */
+const SMALL_ROUND = 8;
+
 /** A whole circle or ellipse as one curve. */
 function fitRound(G: Gradient, S: Stated, seed: number): StatedFit {
   const R = S.round as NonNullable<Stated["round"]>;
@@ -1037,17 +1040,36 @@ function fitRound(G: Gradient, S: Stated, seed: number): StatedFit {
     kind === "circle"
       ? { kind: "circle", c: centre, r: (axes[0] + axes[1]) / 2 }
       : { kind: "ellipse", c: centre, axes, angle };
-  const side = fitStations(
-    G,
-    base,
-    kind,
-    stated,
-    S.pref,
-    S.step,
-    S.search,
-    S.sides[0]?.edge,
-    seed,
-  );
+  const keep = S.snap === false || S.sides[0]?.snap === false;
+  // a small round (a pin, a screw head) has a highlight or a slot inside its rim: the rim is the
+  // outermost edge, so "nearest" means the outer one below this size
+  const small = Math.max(axes[0], axes[1]) <= SMALL_ROUND;
+  const side: SideFit = keep
+    ? {
+        kind,
+        seen: false,
+        prim: stated,
+        groups: [],
+        took: 0,
+        seenFrac: 0,
+        median: 0,
+        worst: 0,
+        moved: 0,
+        points: [],
+        why: "kept where stated (snap off)",
+        kept: true,
+      }
+    : fitStations(
+        G,
+        base,
+        kind,
+        stated,
+        small && S.pref === "nearest" ? "outer" : S.pref,
+        S.step,
+        S.search,
+        S.sides[0]?.edge,
+        seed,
+      );
   const p = side.prim;
   const segments =
     p.kind === "circle"

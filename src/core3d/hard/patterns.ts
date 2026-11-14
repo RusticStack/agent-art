@@ -48,6 +48,9 @@ import {
 import { LayoutError, layoutCopies, placePoints } from "./patterns-layout.ts";
 import type { Copy, Layout, LayoutFace } from "./patterns-layout.ts";
 import { FOOT, fitRound, renameOp, ring } from "./patterns-wrap.ts";
+import { addRefLine } from "./refs.ts";
+import { applyWrappedRibs } from "./ribs-wrap.ts";
+import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 
 export type { Layout };
@@ -116,6 +119,13 @@ export interface PatternSpec {
   allow_overlap?: boolean;
   /** The same copies on these faces too (positions scaled by the faces' sizes). */
   copy_to?: string[];
+  /** Ribs only: run each rib on round onto these faces, or all round (ribs-wrap.ts). */
+  wrap?: true | string[];
+  /** Ribs with wrap: the direction word the ribs repeat along. */
+  along?: string;
+  /** Ribs with wrap: metres over which the height ramps up from the band's ends. */
+  fade?: number;
+  margin?: number;
 }
 
 export interface PatternResult {
@@ -1534,7 +1544,11 @@ export function patternKinds(
       return { value: p, names: [...new Set(p.names())] };
     };
   return {
-    pattern: one("pattern", (p, id, s) => applyPattern(cad, p, id, s)),
+    pattern: one("pattern", (p, id, s) =>
+      (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
+        ? wrappedRibsResult(cad, p, id, s)
+        : applyPattern(cad, p, id, s),
+    ),
     band: one("band", (p, id, s) => applyBand(cad, p, id, s)),
     wrapped_plate: one("wrapped_plate", (p, id, s) =>
       applyWrappedPlate(cad, p, id, s),
@@ -1543,3 +1557,22 @@ export function patternKinds(
 }
 
 export type { OutlineSpec };
+
+/** Ribs with `wrap` (ribs-wrap.ts) as a pattern result; the reply line goes on the part. */
+function wrappedRibsResult(
+  cad: Cad,
+  p: Part,
+  id: string,
+  s: PatternSpec,
+): PatternResult {
+  const t = performance.now();
+  const r = applyWrappedRibs(cad, p, id, s as WrapRibSpec);
+  addRefLine(p, r.text);
+  return {
+    text: r.text,
+    names: [],
+    copies: Array.from({ length: r.ribs }, (_, k) => `${id}.${k}`),
+    dropped: r.dropped.map((why, k) => ({ name: `${id}.${k}`, why })),
+    ms: performance.now() - t,
+  };
+}
