@@ -610,7 +610,9 @@ if (FEAT) {
   });
   feat("collar_win", "pocket", "rg", {
     face: "collar_panel.3:top",
-    outline: { rounded: [S(44, 642, 398, "face"), 0.012, 0.002] },
+    outline: { rounded: [S(40, 634, 398, "face"), 0.012, 0.002] },
+    // P2.8e: placed at the picture's window (centred on the panel it sat 20 px forward)
+    at: at(634, 398),
     depth: 0.006,
   });
   feat("knurl_a", "flutes", "rg", {
@@ -729,10 +731,72 @@ if (FEAT) {
   slot("top_slot_1", "housing", [410, 316, 14, 5], 60);
   slot("top_slot_2", "housing", [437, 316, 14, 5], 60);
   slot("front_vent", "housing", [520, 345, 16, 6], 60);
-  plate("rear_plate", "housing", [1125, 362, 116, 24], 0.0015);
-  // the rear slot row, one by one: the side is in pieces under the sloped top (a pattern refused)
-  for (let k = 0; k < 4; k++)
-    slot(`rear_slot_${k}`, "housing", [970 + k * 52.7, 377, 38, 4], 0);
+  plate("rear_plate", "housing", [1125, 355, 116, 12], 0.0015);
+  // P2.8e: the housing's inner panels as recesses on the pieced side (one face): the rear
+  // receiver's dark lower band with its slot row and the small window at its front, the front
+  // shroud's lower panel under the stepped line, the receiver panel over the chamber
+  loopFeat(
+    "rear_band",
+    "pocket",
+    "housing",
+    [
+      [919, 363],
+      [1180, 363],
+      [1180, 385],
+      [919, 385],
+    ],
+    { depth: 0.0025, fit: true },
+  );
+  for (const [k, [x, w]] of (
+    [
+      [1051, 28],
+      [1093, 30],
+      [1131, 24],
+      [1166, 22],
+    ] as const
+  ).entries())
+    feat(`rear_slot_${k}`, "pocket", "housing", {
+      face: "rear_band:floor.left",
+      outline: { slot: [S(w, x, 378, "face"), V(4, x, 378, "face")] },
+      at: at(x, 378),
+      depth: 0.0015,
+      fit: true,
+    });
+  feat("band_win", "pocket", "housing", {
+    face: "rear_band:floor.left",
+    outline: {
+      rounded: [S(26, 936, 375, "face"), V(7, 936, 375, "face"), 0.001],
+    },
+    at: at(936, 375),
+    depth: 0.003,
+    fit: true,
+  });
+  loopFeat(
+    "front_panel",
+    "pocket",
+    "housing",
+    [
+      [238, 349],
+      [485, 349],
+      [500, 359],
+      [550, 359],
+      [550, 368],
+      [238, 368],
+    ],
+    { depth: 0.002, fit: true },
+  );
+  loopFeat(
+    "rx_panel",
+    "pocket",
+    "housing",
+    [
+      [712, 321],
+      [897, 320],
+      [897, 345],
+      [712, 346],
+    ],
+    { depth: 0.0015, fit: true },
+  );
   // panel lines as narrow grooves (a panel_line on this body's side pieces is refused: "not flat")
   const groove = (id: string, x0: number, y0: number, x1: number, y1: number) =>
     slot(
@@ -742,14 +806,11 @@ if (FEAT) {
       (-Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI,
       0.0008,
     );
-  groove("line_1", 235, 347, 485, 347);
-  groove("line_2", 485, 348, 500, 357);
-  groove("line_3", 500, 357, 552, 357);
-  groove("line_4", 760, 345, 890, 345);
-  groove("line_5", 897, 340, 897, 318);
+  // P2.8e: the five grooves are now the edges of the recessed panels; one line is left
+  groove("line_4", 712, 349, 912, 349);
   plate("end_plate", "housing", [1205, 367, 18, 34], 0.003);
   feat("warn_plate", "boss", "housing", {
-    face: "left",
+    face: "rx_panel:floor.left",
     outline: {
       loop: {
         start: [-0.022, -0.008],
