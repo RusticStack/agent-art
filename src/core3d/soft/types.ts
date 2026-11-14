@@ -32,6 +32,13 @@ export type SoftStructure =
   | { kind: "skin"; op: string; spec: SkinSpec; dense: Float64Array }
   /** A plate: its faces are flat polygons already, faceting keeps them. */
   | { kind: "plate"; op: string; spec: PlateSpec }
+  /** A body with steps: its pieces between the steps, stitched at the steps (steps.ts). */
+  | {
+      kind: "stepped";
+      op: string;
+      parts: SoftBody[];
+      steps: { at: number; name: string }[];
+    }
   | {
       kind: "join";
       op: string;
