@@ -222,8 +222,8 @@ prof(
     [1400, 408],
     [1435, 405],
   ],
-  0.074,
-  { round: 0.012 },
+  0.066,
+  { round: 0.011 },
 );
 // the slider in front of the pad (the strut's lower end)
 prof(
@@ -341,22 +341,31 @@ bar(
       1047 + 90 * Math.cos((a * Math.PI) / 180),
       497 + 90 * Math.sin((a * Math.PI) / 180),
     ]);
-  bar("c_band", pts, half("stock_body") + 0.004, rect(0.016, 0.009), 0.03);
+  // both sides: the right pictures show the same band behind the opening (mirrored)
+  for (const s of [1, -1])
+    bar(
+      s > 0 ? "c_band" : "c_band_r",
+      pts,
+      s * (half("stock_body") + 0.004),
+      rect(0.016, 0.009),
+      0.03,
+    );
 }
-bar(
-  "guard_band",
-  [
-    [1178, 505],
-    [1170, 545],
-    [1145, 578],
-    [1100, 598],
-    [1040, 608],
-    [960, 626],
-  ],
-  half("stock_body") + 0.003,
-  rect(0.006, 0.006),
-  0.02,
-);
+for (const s of [1, -1])
+  bar(
+    s > 0 ? "guard_band" : "guard_band_r",
+    [
+      [1178, 505],
+      [1170, 545],
+      [1145, 578],
+      [1100, 598],
+      [1040, 608],
+      [960, 626],
+    ],
+    s * (half("stock_body") + 0.003),
+    rect(0.006, 0.006),
+    0.02,
+  );
 // the foot lever under the stock body
 bar(
   "foot_lever",
@@ -618,6 +627,16 @@ if (FEAT) {
   });
   // the top rail's teeth: one row of notches across the rail top, by its end points
   // (a row by left-view points onto this top face answers NaN: the teeth as the ribs preset)
+  // the right side only: ribs along the strut's upper rail
+  feat("strut_ribs_r", "pattern", "strut_top", {
+    preset: "ribs",
+    on: "strut_top:side_right",
+    along: "front",
+    count: 9,
+    width: 0.004,
+    height: 0.0015,
+    margin: 0.008,
+  });
   feat("rail_teeth", "pattern", "top_rail", {
     preset: "ribs",
     on: "top_rail:0",
