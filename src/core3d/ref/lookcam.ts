@@ -72,6 +72,26 @@ export type LookCameraOptions = {
   edges?: boolean;
   /** Largest picture side of the last refinement, px (default 1024). */
   finest?: number;
+  /**
+   * Bodies (or regions) left out of the fit: a part posed or shaped otherwise in the picture than
+   * in the model. Their outline, a band round it and their folds do not pull the camera.
+   */
+  ignore?: string[];
+};
+
+/** Per body: the picture shift that brings its outline onto the picture's edges, at the fitted camera. */
+export type PartShift = {
+  body: string;
+  /** Picture px (x right, y down), and its length in px and in mm at the body's depth. */
+  shift: V2;
+  px: number;
+  mm: number;
+  /** Mean edge distance of its outline before and after the shift, px. */
+  before: number;
+  after: number;
+  /** Far off the other parts' shifts: posed or shaped otherwise than the model (or the camera fits the others). */
+  standsOut: boolean;
+  ignored: boolean;
 };
 
 export type CameraErrors = {
@@ -106,6 +126,9 @@ export type LookCameraFit = {
   };
   /** Where the model's shape differs from the picture (the camera cannot fix these). */
   shape: { body: string; at: V2; px: number; mm: number; kind: string }[];
+  /** Per body, the shift its outline would need (largest first); the parts left out of the fit. */
+  parts: PartShift[];
+  ignored: string[];
   /** The subject mask used (one byte per picture pixel) and how it was found. */
   mask: Uint8Array;
   maskMethod: string;
@@ -966,6 +989,10 @@ type Scorer = {
   diag: number;
   /** Outline distances are cut at this many picture px (a shape difference pulls no further). */
   cutPx: number;
+  /** Level pixels round the parts left out: no outline there pulls. */
+  zone?: Uint8Array | null;
+  /** Fold samples of the parts left out. */
+  skipFold?: Uint8Array | null;
 };
 
 /** Outline gap both ways (mean of the cut distances, level px), with an area term. */
@@ -981,12 +1008,14 @@ function outlineCost(S: Scorer, B: Basis): number {
   let n1 = 0;
   let inter = 0;
   let mine = 0;
+  const zone = S.zone;
   for (let y = Math.max(0, bb[1]); y <= Math.min(h - 1, bb[3]); y++)
     for (let x = Math.max(0, bb[0]); x <= Math.min(w - 1, bb[2]); x++) {
       const i = y * w + x;
       if (!b[i]) continue;
       mine++;
       if (L.mask[i]) inter++;
+      if (zone && zone[i]) continue;
       if (
         x === 0 ||
         y === 0 ||
@@ -1011,6 +1040,7 @@ function outlineCost(S: Scorer, B: Basis): number {
   const R = Math.ceil(Math.min(cut, 12));
   for (let k = 0; k < nb; k += stride) {
     const i = L.maskBorder[k];
+    if (zone && zone[i]) continue;
     n2++;
     if (b[i]) continue;
     const x = i % w;
@@ -1046,11 +1076,17 @@ function edgeCost(S: Scorer, B: Basis): number {
   if (!S.seen || !S.folds || !S.L.dEdge || !S.seen.length) return 0;
   const { L } = S;
   const Bs = scaled(B, L.s);
+  // Geman-McClure: a fold near a picture edge pulls hard, one far from any (a fold the light does
+  // not show, a part shaped otherwise) costs the same wherever it goes and so pulls nothing. A cut
+  // distance alone (min(d, 8 px)) let those folds, often most of them, flatten the term.
   let s = 0;
   let n = 0;
   const cut = 8 * L.s;
+  const sg2 = (EDGE_SIGMA_PX * L.s) ** 2;
   const dEdge = L.dEdge!;
+  const skip = S.skipFold;
   for (const i of S.seen) {
+    if (skip && skip[i]) continue;
     const p = projectBasis(Bs, S.folds.X.subarray(3 * i, 3 * i + 3));
     if (!p) continue;
     const x = Math.floor(p[0]);
@@ -1060,7 +1096,8 @@ function edgeCost(S: Scorer, B: Basis): number {
       n++;
       continue;
     }
-    s += Math.min(cut, dEdge[y * L.w + x]);
+    const d = dEdge[y * L.w + x];
+    s += (cut * d * d) / (d * d + sg2);
     n++;
   }
   return n ? s / n / L.s : 0;
@@ -1077,6 +1114,10 @@ function pairsCost(S: Scorer, B: Basis): number {
   }
   return s / S.pairs.length;
 }
+
+/** The inner-edge kernel's width, picture px, and the term's weight against the outline. */
+const EDGE_SIGMA_PX = 2.5;
+const EDGE_WEIGHT = 1.5;
 
 let EVALS = 0;
 const totalCost = (S: Scorer, B: Basis) =>
@@ -1095,6 +1136,8 @@ function measureAt(
   B: Basis,
   folds: Folds | null,
   pairs: { name: string; X: V3; p: V2 }[],
+  zone: Uint8Array | null = null,
+  skipFold: Uint8Array | null = null,
 ): CameraErrors & {
   gaps: { i: number; d: number; kind: string }[];
   render: { tri: Int32Array; iz: Float64Array };
@@ -1108,12 +1151,13 @@ function measureAt(
   const all: number[] = [];
   const gaps: { i: number; d: number; kind: string }[] = [];
   for (let i = 0; i < m.length; i++)
-    if (mb[i]) {
+    if (mb[i] && !(zone && zone[i])) {
       const d = L.dMask[i] / L.s;
       all.push(d);
       gaps.push({ i, d, kind: "model past the picture's outline" });
     }
   for (const i of L.maskBorder) {
+    if (zone && zone[i]) continue;
     const d = dm[i] / L.s;
     all.push(d);
     gaps.push({ i, d, kind: "picture's outline past the model" });
@@ -1121,7 +1165,9 @@ function measureAt(
   let edgeAgree = 0;
   let edgeMeanPx = 0;
   if (folds && L.dEdge) {
-    const seen = seenFolds(folds, Bs, R, L.w, L.h);
+    const seen = seenFolds(folds, Bs, R, L.w, L.h).filter(
+      (i) => !(skipFold && skipFold[i]),
+    );
     let ok = 0;
     let s = 0;
     for (const i of seen) {
@@ -1427,6 +1473,61 @@ export function cameraFromLook(
   );
   lap("levels");
 
+  // ---- parts left out of the fit
+  const regionBody = names.map(bodyOfRegion);
+  const ignoreSet = new Set(o.ignore ?? []);
+  const ignoredRegion = names.map(
+    (n, i) =>
+      ignoreSet.has(regionBody[i]) ||
+      ignoreSet.has(n) ||
+      [...ignoreSet].some((g) => n.startsWith(`${g}:`)),
+  );
+  for (const g of ignoreSet)
+    if (
+      !names.some(
+        (n, i) =>
+          ignoredRegion[i] &&
+          (regionBody[i] === g || n === g || n.startsWith(`${g}:`)),
+      )
+    )
+      throw new DepthRefusal(
+        `ignore: no body or region "${g}"; bodies: ${[...new Set(regionBody)].slice(0, 30).join(", ")}`,
+      );
+  const ignoredTri = new Uint8Array(mesh.region.length);
+  let nIgnored = 0;
+  for (let t = 0; t < mesh.region.length; t++)
+    if (ignoredRegion[mesh.region[t]]) {
+      ignoredTri[t] = 1;
+      nIgnored++;
+    }
+  const ignoredMesh: FitMesh | null = nIgnored
+    ? (() => {
+        const idx: number[] = [];
+        for (let t = 0; t < mesh.region.length; t++)
+          if (ignoredTri[t])
+            idx.push(
+              mesh.triangles[3 * t],
+              mesh.triangles[3 * t + 1],
+              mesh.triangles[3 * t + 2],
+            );
+        return { positions: mesh.positions, indices: Uint32Array.from(idx) };
+      })()
+    : null;
+  const skipFold: Uint8Array | null =
+    nIgnored && folds
+      ? Uint8Array.from({ length: folds.n }, (_, i) =>
+          ignoredTri[folds.T[2 * i]] || ignoredTri[folds.T[2 * i + 1]] ? 1 : 0,
+        )
+      : null;
+  // the zone: where the left-out parts render, grown by 6 % of the subject's size (where the
+  // picture shows them, posed otherwise, is within that)
+  const zoneAt = (L: Level, B: Basis): Uint8Array | null => {
+    if (!ignoredMesh) return null;
+    const z = new Uint8Array(L.w * L.h);
+    cover(ignoredMesh, scaled(B, L.s), L.w, L.h, z);
+    return grow(z, L.w, L.h, Math.max(4, Math.round(0.06 * Math.sqrt(L.area))));
+  };
+
   const refine = (B0: Basis, round: number): Basis => {
     let B = B0;
     levels.forEach((L, li) => {
@@ -1446,9 +1547,11 @@ export function cameraFromLook(
         folds,
         pairs,
         pairW: round === 0 ? (li === 0 ? 1 : 0.3) : 0.03,
-        edgeW: last && useEdges ? 0.5 : 0,
+        edgeW: last && useEdges ? EDGE_WEIGHT : 0,
         diag,
         cutPx: round === 0 ? 30 : 10,
+        zone: zoneAt(L, B),
+        skipFold,
       };
       if (S.edgeW && folds) {
         const Bs = scaled(B, L.s);
@@ -1539,7 +1642,17 @@ export function cameraFromLook(
   lap("mirror start");
   const finalL = () => levels[levels.length - 1];
   const measure = (B: Basis) =>
-    measureAt(mesh, fm, pic, finalL(), B, folds, pairs);
+    measureAt(
+      mesh,
+      fm,
+      pic,
+      finalL(),
+      B,
+      folds,
+      pairs,
+      zoneAt(finalL(), B),
+      skipFold,
+    );
   const errOf = (e: CameraErrors) => e.medianPx + 0.5 * e.edgeMeanPx;
   // a wider look round each start at the smallest size: turns of up to 12 degrees each way and
   // three focal lengths, each put on the mask by its centre and size, the best kept (a start from
@@ -1558,6 +1671,7 @@ export function cameraFromLook(
       edgeW: 0,
       diag,
       cutPx: 30,
+      zone: zoneAt(L, B0),
     };
     // the mask's centre and area at this size
     let mx = 0;
@@ -1569,10 +1683,10 @@ export function cameraFromLook(
       }
     mx /= Math.max(1, L.area);
     my /= Math.max(1, L.area);
-    const put = (v: number[]): number[] => {
+    const put1 = (base: Basis, v: number[]): number[] => {
       const x = v.slice();
       for (let it = 0; it < 3; it++) {
-        const Bv = camOf(B0, C, x);
+        const Bv = camOf(base, C, x);
         cover(S.mesh, scaled(Bv, L.s), L.w, L.h, S.buf, S.box);
         let n = 0;
         let sx = 0;
@@ -1590,20 +1704,64 @@ export function cameraFromLook(
       }
       return x;
     };
-    let best = { v: put([0, 0, 0, 0, 0, 0, 0]), c: Infinity };
-    best.c = totalCost(S, camOf(B0, C, best.v));
-    for (const a of [-12, -6, 0, 6, 12])
-      for (const e of [-12, -6, 0, 6, 12])
-        for (const r of [-12, 0, 12])
-          for (const p of [-0.3, 0, 0.3]) {
-            const v = put([a, e, r, p, -p, 0, 0]);
-            const Bv = camOf(B0, C, v);
-            if (!fovOk(Bv)) continue;
-            const c = totalCost(S, Bv);
-            if (c < best.c) best = { v, c };
-          }
-    return camOf(B0, C, best.v);
+    const put = (v: number[]) => put1(B0, v);
+    const v0 = put([0, 0, 0, 0, 0, 0, 0]);
+    let best = { v: v0, c: totalCost(S, camOf(B0, C, v0)) };
+    let bestB = camOf(B0, C, v0);
+    // the whole range first: roll all the way round, tilt and turn up to 60 degrees each way, in
+    // 20 degree steps (a rough view can be wrong by that much, a picture can be turned any way);
+    // the best four starts are then looked round closely
+    const coarse: { v: number[]; c: number }[] = [best];
+    const turns = [-60, -40, -20, 0, 20, 40, 60].filter(
+      (x) => Math.abs(x) <= sweepWithin,
+    );
+    for (const a of turns)
+      for (const e of turns)
+        for (let r = -160; r <= 180; r += 20) {
+          if (!a && !e && !r) continue;
+          const v = put([a, e, r, 0, 0, 0, 0]);
+          const Bv = camOf(B0, C, v);
+          if (!fovOk(Bv)) continue;
+          coarse.push({ v, c: totalCost(S, Bv) });
+        }
+    coarse.sort((x, y) => x.c - y.c);
+    sweepTried += coarse.length;
+    // the start's own surroundings first; a start from the sweep replaces it only when clearly
+    // better (10 %), so a good start keeps its perspective
+    const local = (B1: Basis) => {
+      let lb = { c: Infinity, B: B1 };
+      for (const a of [-12, -6, 0, 6, 12])
+        for (const e of [-12, -6, 0, 6, 12])
+          for (const r of [-12, 0, 12])
+            for (const p of [-0.3, 0, 0.3]) {
+              const v = put1(B1, [a, e, r, p, -p, 0, 0]);
+              const Bv = camOf(B1, C, v);
+              if (!fovOk(Bv)) continue;
+              const c = totalCost(S, Bv);
+              if (c < lb.c) lb = { c, B: Bv };
+            }
+      return lb;
+    };
+    const own = local(B0);
+    if (own.c < best.c) {
+      best = { v: best.v, c: own.c };
+      bestB = own.B;
+    }
+    for (const st of coarse.slice(0, 4)) {
+      if (st.v === v0) continue;
+      const lb = local(camOf(B0, C, st.v));
+      if (lb.c < 0.9 * best.c) {
+        best = { v: st.v, c: lb.c };
+        bestB = lb.B;
+        sweepWon = true;
+      }
+    }
+    return bestB;
   };
+  let sweepWon = false;
+  let sweepTried = 0;
+  // pairs fix the view to tens of degrees; a stated view to `within`
+  const sweepWithin = pairs.length ? 60 : (o.within ?? 40);
   const startW = widen(start);
   const mStartW = widen(mStart);
   lap("wide start");
@@ -1656,7 +1814,6 @@ export function cameraFromLook(
   const L = finalL();
   const shape: LookCameraFit["shape"] = [];
   const bigGap = Math.max(6, 4 * E.medianPx);
-  const regionBody = names.map(bodyOfRegion);
   const cellPx = Math.max(8, (0.04 * Math.sqrt(L.area)) / L.s);
   type Cl = {
     n: number;
@@ -1717,6 +1874,30 @@ export function cameraFromLook(
     });
   }
 
+  // ---- per part: the shift that brings each body's outline onto the picture's edges
+  const parts = partShifts(
+    L,
+    E.render,
+    mesh,
+    regionBody,
+    ignoredRegion,
+    (b) => {
+      // the body's depth for mm: its render's mean 1 / depth
+      let s = 0;
+      let n = 0;
+      for (let i = 0; i < E.render.tri.length; i++) {
+        const t = E.render.tri[i];
+        if (t >= 0 && regionBody[mesh.region[t]] === b) {
+          s += E.render.iz[i];
+          n++;
+        }
+      }
+      return n ? n / s : depth;
+    },
+    B.F,
+  );
+  lap("parts");
+
   // ---- reply
   const fov = (2 * Math.atan(H / 2 / B.F)) / D2R;
   const dir = unit(sub(B.P, C));
@@ -1728,7 +1909,7 @@ export function cameraFromLook(
   const fmt = (e: CameraErrors) =>
     `outline median ${r1(e.medianPx)} px, worst ${r1(e.worstPx)} px; edges ${Math.round(e.edgeAgree * 100)} % within 2 px (mean ${r1(e.edgeMeanPx)} px)${pairs.length ? `; pairs median ${r1(e.pairMedianPx)} px` : ""}`;
   lines.push(
-    `camera of the look picture: fov ${r1(fov)} deg (focal ${Math.round(B.F)} px), from az ${r1(az)} el ${r1(el)} roll ${r1(roll)} deg at ${r1(dot(sub(B.P, C), sub(B.P, C)) ** 0.5 * 100) / 100} m from the model centre; ${fmt(E)}`,
+    `camera of the look picture: fov ${r1(fov)} deg (focal ${Math.round(B.F)} px), from az ${r1(az)} el ${r1(el)} roll ${r1(roll)} deg at ${Math.round(dot(sub(B.P, C), sub(B.P, C)) ** 0.5 * 1000) / 1000} m from the model centre; ${fmt(E)}`,
   );
   if (pairs.length)
     lines.push(
@@ -1774,8 +1955,23 @@ export function cameraFromLook(
     lines.push(
       `shape: no place where the outline stays over ${r1(bigGap)} px apart`,
     );
+  const out = parts.filter((p) => p.standsOut && !p.ignored);
+  const fmtPart = (p: PartShift) =>
+    `${p.body} (${p.shift[0]}, ${p.shift[1]}) px = ${p.px} px, ${p.mm} mm (edge gap ${p.before} -> ${p.after} px)`;
   lines.push(
-    `started from ${startHow}; ${Math.round(performance.now() - t0) / 1000} s, ${EVALS} scores`,
+    `parts: the shift that brings each body's outline onto the picture's edges, largest first: ${parts
+      .slice(0, 8)
+      .map((p) => `${fmtPart(p)}${p.ignored ? " [left out]" : ""}`)
+      .join(
+        "; ",
+      )}${out.length ? `. STANDS OUT (posed or shaped otherwise than the model, or the camera fits the others): ${out.map((p) => p.body).join(", ")}; check it on the over tile, then fit again with ignore: [${out.map((p) => `"${p.body}"`).join(", ")}]` : ". No part stands out from the others"}`,
+  );
+  if (ignoreSet.size)
+    lines.push(
+      `left out of the fit: ${[...ignoreSet].join(", ")} (their outline, a band of ${Math.max(4, Math.round((0.06 * Math.sqrt(L.area)) / L.s))} px round it, and their folds); the errors above are over the rest`,
+    );
+  lines.push(
+    `started from ${startHow}; searched ${sweepTried} views over the whole roll and ${sweepWithin} degrees of tilt and turn (${sweepWon ? "a view from that search fitted clearly better and was taken" : "the start's own view kept"}), then refined; ${Math.round(performance.now() - t0) / 1000} s, ${EVALS} scores`,
   );
 
   // the look service's form
@@ -1846,6 +2042,8 @@ export function cameraFromLook(
       apartDeg,
     },
     shape,
+    parts,
+    ignored: [...ignoreSet],
     mask: full,
     maskMethod,
     look,
@@ -1854,6 +2052,140 @@ export function cameraFromLook(
     lines,
     text: lines.join("\n"),
   };
+}
+
+/**
+ * The errors of a given camera on a look picture (outline both ways, inner edges, by the measures
+ * cameraFromLook reports), with a subject mask (one byte per picture pixel, 128 and over inside).
+ * For checking a camera from elsewhere, or a hidden one in a proof.
+ */
+export function measureLookCamera(
+  mesh: RegionMesh,
+  picture: LookPicture,
+  basis: Basis,
+  mask: Uint8Array,
+  finest = 1024,
+): CameraErrors & { folds: number; seen: number } {
+  const pic = readPic(picture);
+  const fm: FitMesh = { positions: mesh.positions, indices: mesh.triangles };
+  const { size } = meshCentre(fm);
+  const m = Uint8Array.from(mask, (v) => (v >= 128 ? 1 : 0));
+  const L = makeLevel(
+    pic,
+    m,
+    Math.min(1, finest / Math.max(pic.W, pic.H)),
+    true,
+  );
+  const folds = foldSamples(mesh, size / 400);
+  const e = measureAt(mesh, fm, pic, L, basis, folds, []);
+  const Bs = scaled(basis, L.s);
+  const seen = seenFolds(folds, Bs, triRender(fm, Bs, L.w, L.h), L.w, L.h);
+  return { ...strip(e), folds: folds.n, seen: seen.length };
+}
+
+/**
+ * Per body: its visible outline (render pixels of the body with a neighbour of another body or none)
+ * moved by a picture shift onto the picture's edges (its colour edges and the subject outline); the
+ * shift with the least mean distance (cut at 10 px), searched in 3 px steps over 6 % of the
+ * subject's size, then 1 px. A body whose shift is far from the others' is posed or shaped
+ * otherwise than the model, or the camera fits the others.
+ */
+function partShifts(
+  L: Level,
+  R: { tri: Int32Array; iz: Float64Array },
+  mesh: RegionMesh,
+  regionBody: string[],
+  ignoredRegion: boolean[],
+  depthOf: (body: string) => number,
+  F: number,
+): PartShift[] {
+  const { w, h } = L;
+  const D = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++)
+    D[i] = Math.min(L.dMask[i], L.dEdge ? L.dEdge[i] : Infinity);
+  const bodyAt = (i: number) =>
+    R.tri[i] < 0 ? -1 : (mesh.region[R.tri[i]] as number);
+  const border = new Map<string, number[]>();
+  const ign = new Map<string, boolean>();
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const g = bodyAt(i);
+      if (g < 0) continue;
+      const b = regionBody[g];
+      let edge = false;
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        const gj = bodyAt(j);
+        if (gj < 0 || regionBody[gj] !== b) {
+          edge = true;
+          break;
+        }
+      }
+      if (!edge) continue;
+      if (!border.has(b)) border.set(b, []);
+      border.get(b)!.push(i);
+      if (ignoredRegion[g]) ign.set(b, true);
+    }
+  const cut = 10 * L.s;
+  const reach = Math.max(6, Math.round(0.06 * Math.sqrt(L.area)));
+  const out: PartShift[] = [];
+  for (const [b, px] of border) {
+    if (px.length < 30) continue;
+    const cost = (dx: number, dy: number) => {
+      let s = 0;
+      for (const i of px) {
+        const x = (i % w) + dx;
+        const y = Math.floor(i / w) + dy;
+        s +=
+          x < 0 || y < 0 || x >= w || y >= h
+            ? cut
+            : Math.min(cut, D[y * w + x]);
+      }
+      return s / px.length;
+    };
+    const c0 = cost(0, 0);
+    let best = { dx: 0, dy: 0, c: c0 };
+    for (let dy = -reach; dy <= reach; dy += 3)
+      for (let dx = -reach; dx <= reach; dx += 3) {
+        const c = cost(dx, dy);
+        // ties keep the smaller shift
+        if (c < best.c - 1e-9) best = { dx, dy, c };
+      }
+    const c1 = best;
+    for (let dy = c1.dy - 2; dy <= c1.dy + 2; dy++)
+      for (let dx = c1.dx - 2; dx <= c1.dx + 2; dx++) {
+        const c = cost(dx, dy);
+        if (c < best.c - 1e-9) best = { dx, dy, c };
+      }
+    // a shift that gains under a fifth (or a pixel) is no shift
+    if (c0 - best.c < Math.max(0.2 * c0, 1 * L.s))
+      best = { dx: 0, dy: 0, c: c0 };
+    const sx = best.dx / L.s;
+    const sy = best.dy / L.s;
+    const pxLen = Math.hypot(sx, sy);
+    out.push({
+      body: b,
+      shift: [r1(sx), r1(sy)],
+      px: r1(pxLen),
+      mm: r1((pxLen * depthOf(b) * 1000) / F),
+      before: r1(c0 / L.s),
+      after: r1(best.c / L.s),
+      standsOut: false,
+      ignored: ign.get(b) ?? false,
+    });
+  }
+  // stands out: over 3 px and over twice the median shift of the parts not left out, or apart
+  // from the median shift vector by that much
+  const kept = out.filter((p) => !p.ignored);
+  const mx = median(kept.map((p) => p.shift[0]));
+  const my = median(kept.map((p) => p.shift[1]));
+  const mlen = median(kept.map((p) => p.px));
+  for (const p of out) {
+    const off = Math.hypot(p.shift[0] - mx, p.shift[1] - my);
+    p.standsOut = off > Math.max(3, 2 * mlen) && p.px > 3;
+  }
+  out.sort((a, b) => b.px - a.px);
+  return out;
 }
 
 const strip = (e: CameraErrors): CameraErrors => ({
