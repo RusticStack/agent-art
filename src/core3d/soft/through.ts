@@ -628,8 +628,33 @@ export function resolveThrough(
       sections,
       between: spec.between,
       ends,
-      detail: spec.detail,
+      // default spacing from the body's own size (its widest section about its own middle and
+      // its length), so a small part is not meshed as finely as the craft it belongs to
+      detail: spec.detail ?? ownDetail(sections, sL - s0),
     },
     report,
   };
+}
+
+/** A twenty-fourth of a body's own size: its widest section (about its own middle) or its length. */
+function ownDetail(
+  sections: { points?: unknown }[],
+  length: number,
+): number | undefined {
+  let ext = length;
+  for (const s of sections) {
+    const pts = (s.points ?? []) as (
+      { at: [number, number] } | [number, number]
+    )[];
+    const xy = pts.map((p) => (Array.isArray(p) ? p : p.at));
+    if (!xy.length) continue;
+    const xs = xy.map((p) => p[0]);
+    const ys = xy.map((p) => p[1]);
+    ext = Math.max(
+      ext,
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys),
+    );
+  }
+  return ext > 0 ? ext / 24 : undefined;
 }

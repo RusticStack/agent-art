@@ -288,7 +288,7 @@ export function buildAlongSpan(
       const sm = (a[1] + b[1]) / 2;
       if (
         ds < Math.max(0.004 * span, 3 * plan.f.mpp, 0.06 * dc) &&
-        dc > Math.max(4 * eps, 0.05 * maxChord) &&
+        dc > Math.max(2 * eps, 0.05 * maxChord) &&
         (() => {
           // a real step: the chord just before and just after differs by most of the side's length
           const a2 = crossings(P, sm - eps);

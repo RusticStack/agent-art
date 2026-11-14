@@ -24,7 +24,7 @@ import {
   type ViewFrame,
 } from "../ref/views.ts";
 import type { EndSpec, SkinSection } from "./skin.ts";
-import { loftRows, type LoftEnd } from "./fvloft.ts";
+import { loftRows, type LoftEnd, type LoftRow } from "./fvloft.ts";
 import { buildAlongSpan, type SpanFamily } from "./fvspan.ts";
 import type { SoftBody } from "./types.ts";
 
@@ -120,7 +120,14 @@ export interface FromViewsSpec {
   creases?: CreaseSpec[];
   bumps?: BumpSpec[];
   /** Ends: "auto" (default: a point where the plan narrows to a point), "point" or "flat". */
-  ends?: { start?: "auto" | "point" | "flat"; end?: "auto" | "point" | "flat" };
+  ends?: {
+    start?: "auto" | "point" | "flat";
+    end?: "auto" | "point" | "flat";
+    /** The nose end (+z): as `end`, or a stepped end. */
+    front?: EndForm;
+    /** The tail end (-z): as `start`, or a stepped end. */
+    rear?: EndForm;
+  };
   /** Outline tolerance for the check, metres (default 1 % of the length). */
   tolerance?: number;
   /** Kept for older calls; the loft runs through the stations (use `spacing`). */
@@ -134,6 +141,26 @@ export interface FromViewsSpec {
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
 }
+
+/**
+ * One step at an end: the section first runs on `at` metres (default 0), then steps in by `inset`
+ * metres all round (or to the outline `to`, traced in the front or rear view), then runs `depth`
+ * metres: positive out past the end (a nozzle), negative back into the body (a recessed intake).
+ */
+export interface EndStep {
+  at?: number;
+  inset?: number;
+  to?: OutlineRef;
+  depth: number;
+}
+
+/** A stated end: flat, point, steps, or the inner outline traced in the front or rear view (a recess). */
+export type EndForm =
+  | "auto"
+  | "point"
+  | "flat"
+  | { step: EndStep[] }
+  | { outline: OutlineRef; depth?: number };
 
 export interface FromViewsOptions {
   refs: References;
@@ -737,7 +764,9 @@ export function buildFromViews(
   const zs: number[] = [];
   const endGap = Math.min(spacing * 0.25, 0.015 * length);
   const pointyAt = (which: "start" | "end"): boolean => {
-    const want = spec.ends?.[which] ?? "auto";
+    const form = endForm(spec, which);
+    if (typeof form === "object") return false;
+    const want = form;
     if (want !== "auto") return want === "point";
     let maxHalf = 0;
     for (let k = 1; k < 40; k++) {
@@ -788,14 +817,71 @@ export function buildFromViews(
     if (!merged.length || z - merged[merged.length - 1] > minGap)
       merged.push(z);
     else if (z === hi) merged[merged.length - 1] = hi;
-  const stationsZ: number[] = [];
-  for (let i = 0; i < merged.length; i++) {
-    if (i > 0) {
-      const gap = merged[i] - merged[i - 1];
-      const n = Math.ceil(gap / spacing - 1e-9);
-      for (let k = 1; k < n; k++) stationsZ.push(merged[i - 1] + (gap * k) / n);
+  // steps: a side of the plan or profile across z (a nozzle narrower than the shell behind it):
+  // two stations at the same z, the outline just before and just after, joined by a flat face
+  const stepEps = Math.max(
+    1e-4,
+    0.002 * length,
+    3 * Math.max(plan.f.mpp, prof.f.mpp),
+  );
+  const steps: number[] = [];
+  for (const [r, pl, ax] of [
+    [plan, P, 0],
+    [prof, S, 1],
+  ] as const) {
+    let widest = 0;
+    for (let k = 1; k < 40; k++) {
+      const xs = crossings(pl, z0 + (length * k) / 40);
+      if (xs.length >= 2) widest = Math.max(widest, xs[xs.length - 1] - xs[0]);
     }
-    stationsZ.push(merged[i]);
+    for (const sg of segsFromPx(r.o.segments_px)) {
+      if (sg.kind !== "line") continue;
+      const a = r.f.toWorld([sg.from[0], sg.from[1]]);
+      const b = r.f.toWorld([sg.to[0], sg.to[1]]);
+      const dz = Math.abs(b[2] - a[2]);
+      const dw = Math.abs(b[ax] - a[ax]);
+      const zm = (a[2] + b[2]) / 2;
+      if (
+        dz > Math.max(0.004 * length, 3 * r.f.mpp, 0.06 * dw) ||
+        dw < Math.max(2 * stepEps, 0.08 * widest) ||
+        zm < z0 + 3 * stepEps ||
+        zm > z1 - 3 * stepEps ||
+        steps.some((s) => Math.abs(s - zm) < 3 * stepEps)
+      )
+        continue;
+      const p = crossings(pl, zm - stepEps);
+      const q = crossings(pl, zm + stepEps);
+      if (p.length < 2 || q.length < 2) continue;
+      const d =
+        Math.abs(p[0] - q[0]) + Math.abs(p[p.length - 1] - q[q.length - 1]);
+      if (d > 0.5 * dw) steps.push(zm);
+    }
+  }
+  steps.sort((a, b) => a - b);
+  const fixedZ = [
+    ...merged.filter((z) => !steps.some((s) => Math.abs(s - z) < 3 * stepEps)),
+    ...steps,
+  ].sort((a, b) => a - b);
+  const stationsZ: number[] = [];
+  /** The z where a station reads the outlines (a step's two stations read just before and after it). */
+  const probeZ: number[] = [];
+  for (let i = 0; i < fixedZ.length; i++) {
+    if (i > 0) {
+      const gap = fixedZ[i] - fixedZ[i - 1];
+      const n = Math.ceil(gap / spacing - 1e-9);
+      for (let k = 1; k < n; k++) {
+        stationsZ.push(fixedZ[i - 1] + (gap * k) / n);
+        probeZ.push(stationsZ[stationsZ.length - 1]);
+      }
+    }
+    if (steps.includes(fixedZ[i])) {
+      stationsZ.push(fixedZ[i], fixedZ[i]);
+      probeZ.push(fixedZ[i] - stepEps, fixedZ[i] + stepEps);
+      keepZ.push(fixedZ[i]);
+    } else {
+      stationsZ.push(fixedZ[i]);
+      probeZ.push(fixedZ[i]);
+    }
   }
 
   // stated sections, sorted
@@ -906,8 +992,8 @@ export function buildFromViews(
     label: string;
   }[] = [];
   for (const [si, z] of stationsZ.entries()) {
-    const xs = crossings(P, z);
-    const ys = crossings(S, z);
+    const xs = crossings(P, probeZ[si]);
+    const ys = crossings(S, probeZ[si]);
     if (xs.length < 2 || ys.length < 2) continue;
     const half =
       centreMode === "plane"
@@ -1216,17 +1302,40 @@ export function buildFromViews(
   const zEnd = info.stations[info.stations.length - 1].z;
   const ends = { start: endKind("start"), end: endKind("end") };
   // the rows join by name (point j to point j), so a corner keeps its place round the section
+  const lrows: LoftRow[] = rows.map((r) => ({
+    z: r.z,
+    c,
+    pts: r.h.pts.map((p, i, a) =>
+      i === 0 || i === a.length - 1 ? ([0, p[1]] as V2) : p,
+    ),
+    names: r.h.names,
+    sharp: r.h.sharp,
+  }));
+  const endWords: string[] = [];
+  let lkeep = rows.map((r) =>
+    keepZ.some(
+      (z) =>
+        Math.abs(z - r.z) <=
+        Math.min(...rows.map((q) => Math.abs(z - q.z))) + 1e-9,
+    ),
+  );
+  for (const which of ["start", "end"] as const) {
+    const form = endForm(spec, which);
+    if (typeof form !== "object") continue;
+    const added = endSteps(lrows, which, form, (r) =>
+      outlineRing(refs, r, origin, op, c),
+    );
+    endWords.push(added.words);
+    lkeep =
+      which === "start"
+        ? [...added.rows.map(() => true), ...lkeep]
+        : [...lkeep, ...added.rows.map(() => true)];
+    if (which === "start") lrows.unshift(...added.rows);
+    else lrows.push(...added.rows);
+  }
   const body = loftRows(
     op,
-    rows.map((r) => ({
-      z: r.z,
-      c,
-      pts: r.h.pts.map((p, i, a) =>
-        i === 0 || i === a.length - 1 ? ([0, p[1]] as V2) : p,
-      ),
-      names: r.h.names,
-      sharp: r.h.sharp,
-    })),
+    lrows,
     ends as { start: LoftEnd; end: LoftEnd },
     spec.facets
       ? {
@@ -1235,13 +1344,7 @@ export function buildFromViews(
               ? { size: spec.facets }
               : spec.facets,
           // the row nearest each kept z (stations closer than the gap were merged)
-          keep: rows.map((r) =>
-            keepZ.some(
-              (z) =>
-                Math.abs(z - r.z) <=
-                Math.min(...rows.map((q) => Math.abs(z - q.z))) + 1e-9,
-            ),
-          ),
+          keep: lkeep,
         }
       : {},
   );
@@ -1316,7 +1419,7 @@ export function buildFromViews(
       `bump ${b.spec.name}: z ${m2(b.z[0])} to ${m2(b.z[1])} m, ${b.spec.blend ? `blend ${b.spec.blend} m` : "creased foot"}`,
     );
   report.push(
-    `ends: ${typeof ends.start === "string" ? ends.start : "point"} at the tail, ${typeof ends.end === "string" ? ends.end : "point"} at the nose`,
+    `ends: ${typeof ends.start === "string" ? ends.start : "point"} at the tail, ${typeof ends.end === "string" ? ends.end : "point"} at the nose${endWords.length ? `; ${endWords.join("; ")}` : ""}${steps.length ? `; steps in the outlines kept as corners at z ${steps.map(r3).join(", ")} m` : ""}`,
     `assumed: ${assumed.join("; ")}`,
     `${body.mesh.regions.length} regions (left.<corner>, right.<corner>: the band from each corner to the next; nose, tail), chines on the section corners (${body.lines.filter((l) => l.kind === "chine").length}), ${body.mesh.triangles.length / 3} triangles`,
     ...body.report.slice(1),
@@ -1331,4 +1434,113 @@ function describeFamily(s: SectionShape): string {
     return `spine (shoulder ${s.shoulder ?? 0.6}, spine ${s.spine ?? 0.25})`;
   if (f === "chamfer" && s.chamfer !== undefined) return `chamfer ${s.chamfer}`;
   return f;
+}
+
+/** The stated form of an end ("start" is the rear, "end" the front). */
+function endForm(spec: FromViewsSpec, which: "start" | "end"): EndForm {
+  return (
+    (which === "end"
+      ? (spec.ends?.front ?? spec.ends?.end)
+      : (spec.ends?.rear ?? spec.ends?.start)) ?? "auto"
+  );
+}
+
+/** An outline traced in the front or rear view as a ring function: the outline's point toward (u, v) from its middle. */
+function outlineRing(
+  refs: References,
+  r: OutlineRef,
+  origin: FromViewsSpec["origin_px"],
+  op: string,
+  c: number,
+): (u: number, v: number, vm: number) => V2 {
+  const res = resolve(refs, r, origin, op, "end outline", ["front", "back"]);
+  const pts = outlinePoints(res.o, 1).map((p) => {
+    const w = res.f.toWorld(p);
+    return [w[0] - c, w[1]] as V2;
+  });
+  const [y0, y1] = extent(pts, 1);
+  const om = (y0 + y1) / 2;
+  return (u, v) => {
+    // ray from the outline's middle toward the section point's direction (+u side)
+    const d: V2 = [u, v - om];
+    const L = Math.hypot(d[0], d[1]) || 1;
+    const dir: V2 = [d[0] / L, d[1] / L];
+    let best = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      // solve o + t dir = a + s (b - a)
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const den = dir[0] * -ey - dir[1] * -ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const rx = a[0] - 0;
+      const ry = a[1] - om;
+      const t = (rx * -ey - ry * -ex) / den;
+      const s = (dir[0] * ry - dir[1] * rx) / den;
+      if (t > 0 && s >= 0 && s <= 1) best = Math.max(best, t);
+    }
+    return [Math.max(0, dir[0] * best), om + dir[1] * best];
+  };
+}
+
+/** Rows that make a stated end's steps, in loft order (see EndStep). */
+function endSteps(
+  rows: LoftRow[],
+  which: "start" | "end",
+  form: Exclude<EndForm, string>,
+  ringOf: (r: OutlineRef) => (u: number, v: number, vm: number) => V2,
+): { rows: LoftRow[]; words: string } {
+  const end = which === "start" ? rows[0] : rows[rows.length - 1];
+  const out = which === "start" ? -1 : 1;
+  const steps: EndStep[] =
+    "step" in form
+      ? form.step
+      : [{ to: form.outline, depth: form.depth ?? Number.NaN }];
+  let cur = end;
+  const made: LoftRow[] = [];
+  const words: string[] = [];
+  for (const st of steps) {
+    if (st.at && st.at > 0) {
+      cur = { ...cur, z: cur.z + out * st.at };
+      made.push(cur);
+    }
+    const ys = cur.pts.map((p) => p[1]);
+    const vm = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const hh = (Math.max(...ys) - Math.min(...ys)) / 2;
+    let pts: V2[];
+    if (st.to) {
+      const ring = ringOf(st.to);
+      pts = cur.pts.map(([u, v]) => ring(u, v, vm));
+    } else {
+      const inset = Math.max(0, st.inset ?? 0);
+      const k = hh > 0 ? Math.max(0.02, (hh - inset) / hh) : 1;
+      pts = cur.pts.map(([u, v]) => [
+        Math.max(0, u - inset),
+        vm + (v - vm) * k,
+      ]);
+    }
+    pts[0] = [0, pts[0][1]];
+    pts[pts.length - 1] = [0, pts[pts.length - 1][1]];
+    const inner: LoftRow = { ...cur, pts };
+    made.push(inner);
+    let depth = st.depth;
+    if (!Number.isFinite(depth)) {
+      // a recess with no stated depth: half the inner section's height
+      const iy = pts.map((p) => p[1]);
+      depth = -0.5 * (Math.max(...iy) - Math.min(...iy));
+    }
+    if (Math.abs(depth) > 1e-6) {
+      cur = { ...inner, z: inner.z + out * depth };
+      made.push(cur);
+    } else cur = inner;
+    words.push(
+      `${st.to ? `to ${typeof st.to === "string" ? st.to : st.to.ref}` : `inset ${r3(st.inset ?? 0)} m`}, ${depth >= 0 ? `out ${r3(depth)} m` : `recessed ${r3(-depth)} m`}${st.at ? ` after ${r3(st.at)} m` : ""}`,
+    );
+  }
+  if (which === "start") made.reverse();
+  return {
+    rows: made,
+    words: `${which === "start" ? "rear" : "front"} end: ${steps.length} step(s): ${words.join("; ")}`,
+  };
 }
