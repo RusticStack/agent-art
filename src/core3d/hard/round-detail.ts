@@ -1,0 +1,492 @@
+// Detail that goes round a round face: grooved rings, teeth along the axis, a knurl. The round
+// face is any true round side (a `body` of circle stations, a tube, a revolve); its axis,
+// radius and length are fitted from the face, so a face made of pieces `#k` works too. Every
+// copy's tool is made, all tools are joined into one tool and cut once.
+//
+// Kinds (inputs: the body; params metres and degrees):
+// - groove_rings { on, count, pitch?, depth, width?, profile?: "square" | "v" | "round", at? }
+//   rings round the axis, `pitch` apart (default spread evenly along the face), centred `at`
+//   metres along the axis from the face's middle. Faces <id>.<i>:floor, <id>.<i>:wall.0 / .1.
+// - teeth { on, count, depth, width?, profile?: "square" | "v", length?, at? }: `count` grooves
+//   along the axis, evenly round it; `width` is the groove's share of the pitch round the face
+//   (default 0.5); `length` along the axis (default the whole face). Faces <id>.<i>:floor,
+//   <id>.<i>:wall.0 / .1.
+// - knurl { on, pitch?, depth?, length?, at? }: V grooves along the axis and V rings across
+//   them, `pitch` apart both ways (default 0.001 m, depth 0.0003 m): a field of small pyramids.
+//   Faces <id>.a<i>:... (along) and <id>.r<i>:... (rings). At most KNURL_MAX grooves in all.
+
+import type { Cad } from "../backends/cad.ts";
+import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
+import { KernelError, fmt } from "../kernel/exact/errors.ts";
+import { Part } from "../kernel/exact/part.ts";
+import type { LoopSpec, V2 } from "../kernel/exact/section.ts";
+import { cross, nearestNames, partMesh, unit } from "../place/index.ts";
+import type { Vec3 } from "../place/index.ts";
+import { fitRound, renameOp } from "./patterns-wrap.ts";
+import type { Round } from "./patterns-wrap.ts";
+import { addRefLine } from "./refs.ts";
+
+export type RoundProfile = "square" | "v" | "round";
+
+export interface GrooveRingsSpec {
+  on: string;
+  count: number;
+  pitch?: number;
+  depth: number;
+  width?: number;
+  profile?: RoundProfile;
+  at?: number;
+}
+
+export interface TeethSpec {
+  on: string;
+  count: number;
+  depth: number;
+  width?: number;
+  profile?: "square" | "v";
+  length?: number;
+  at?: number;
+}
+
+export interface KnurlSpec {
+  on: string;
+  pitch?: number;
+  depth?: number;
+  length?: number;
+  at?: number;
+}
+
+/** Most grooves one knurl cuts (along plus rings); above it the reply says the pitch that fits. */
+export const KNURL_MAX = 240;
+/** How far a tool reaches out past the round face, metres. */
+const OUT = 5e-4;
+
+function bad(code: string, cause: string, where: string, retry: string): never {
+  throw new KernelError(code as `${string}.${string}`, cause, where, retry);
+}
+
+/** The round face `on` of the body: fitted axis, radius and extent along the axis. */
+export function roundFace(
+  cad: Cad,
+  body: Part,
+  on: string,
+  label: string,
+): Round {
+  if (typeof on !== "string" || !on)
+    bad(
+      "round.face",
+      `${label}: no round face.`,
+      "",
+      'give on: "<body>:round" (the side of a body of circle stations)',
+    );
+  const m = partMesh(cad, body);
+  const regions = new Set<number>();
+  m.regions.forEach((r, i) => {
+    if (r.name === on || r.name.replace(/#\d+$/, "") === on) regions.add(i);
+  });
+  if (!regions.size)
+    bad(
+      "query.name",
+      `${label}: no face is named "${on}".`,
+      `nearest faces: ${nearestNames(
+        on,
+        m.regions.map((r) => r.name.replace(/#\d+$/, "")),
+      ).join(", ")}`,
+      "use one of those names; a round body's side is <id>:round",
+    );
+  return fitRound(m, regions, label);
+}
+
+/** Two unit vectors square to the axis (the same rule as the fitted round). */
+function across(axis: Vec3): [Vec3, Vec3] {
+  const e1 = unit(
+    Math.abs(axis[0]) < 0.9 ? cross(axis, [1, 0, 0]) : cross(axis, [0, 1, 0]),
+  );
+  return [e1, cross(axis, e1)];
+}
+
+const at3 = (R: Round, s: number): Vec3 => [
+  R.centre[0] + R.axis[0] * s,
+  R.centre[1] + R.axis[1] * s,
+  R.centre[2] + R.axis[2] * s,
+];
+
+/** A ring groove tool: section in a plane through the axis (x radial, y along the axis), revolved. */
+function ringTool(
+  cad: Cad,
+  op: string,
+  R: Round,
+  s: number,
+  width: number,
+  depth: number,
+  profile: RoundProfile,
+): Part {
+  const [e1] = across(R.axis);
+  const r0 = R.radius - depth;
+  const r1 = R.radius + OUT;
+  const h = width / 2;
+  const tmp = `${op}__tool`;
+  const loop: LoopSpec =
+    profile === "v"
+      ? {
+          start: [r0, s],
+          segments: [
+            { to: [r1, s - h - (OUT * h) / depth], name: "w0" },
+            { to: [r1, s + h + (OUT * h) / depth], name: "out" },
+            { to: [r0, s], name: "w1" },
+          ],
+        }
+      : profile === "round"
+        ? {
+            start: [r1, s - h],
+            segments: [
+              { to: [R.radius, s - h], name: "out0" },
+              {
+                to: [R.radius, s + h],
+                through: [R.radius - Math.min(depth, h), s],
+                name: "floor",
+              },
+              { to: [r1, s + h], name: "out1" },
+              { to: [r1, s - h], name: "out" },
+            ],
+          }
+        : {
+            start: [r0, s - h],
+            segments: [
+              { to: [r1, s - h], name: "w0" },
+              { to: [r1, s + h], name: "out" },
+              { to: [r0, s + h], name: "w1" },
+              { to: [r0, s - h], name: "floor" },
+            ],
+          };
+  const part = Part.revolve(cad, {
+    id: tmp,
+    section: {
+      ...loop,
+      frame: { origin: R.centre, normal: cross(e1, R.axis), xDir: e1 },
+    } as never,
+    axis: "y",
+  });
+  const map: Record<string, string> = {
+    w0: "wall.0",
+    w1: "wall.1",
+    floor: "floor",
+    out: "out",
+    out0: "wall.0",
+    out1: "wall.1",
+  };
+  renameOp(part, tmp, (role) => ({
+    op,
+    role: map[role.replace(/^side\./, "").replace(/#\d+$/, "")] ?? "floor",
+  }));
+  return part;
+}
+
+/** A groove along the axis at angle `th` round it: a prism from s0 to s1 (metres along the axis). */
+function axialTool(
+  cad: Cad,
+  op: string,
+  R: Round,
+  th: number,
+  half: number,
+  s0: number,
+  s1: number,
+  depth: number,
+  profile: "square" | "v",
+): Part {
+  const [e1] = across(R.axis);
+  const r0 = R.radius - depth;
+  const r1 = R.radius + OUT;
+  const p = (r: number, a: number): V2 => [r * Math.cos(a), r * Math.sin(a)];
+  const tmp = `${op}__tool`;
+  const loop: LoopSpec =
+    profile === "v"
+      ? {
+          start: p(r0, th),
+          segments: [
+            { to: p(r1, th - half), name: "w0" },
+            { to: p(r1, th + half), name: "out" },
+            { to: p(r0, th), name: "w1" },
+          ],
+        }
+      : (() => {
+          // straight walls: the groove keeps its width (half of the arc at the face) inward
+          const w = R.radius * Math.sin(half);
+          const c: V2 = [Math.cos(th), Math.sin(th)];
+          const t: V2 = [-Math.sin(th), Math.cos(th)];
+          const q = (r: number, k: number): V2 => [
+            c[0] * r + t[0] * k,
+            c[1] * r + t[1] * k,
+          ];
+          return {
+            start: q(r0, -w),
+            segments: [
+              { to: q(r1, -w), name: "w0" },
+              { to: q(r1, w), name: "out" },
+              { to: q(r0, w), name: "w1" },
+              { to: q(r0, -w), name: "floor" },
+            ],
+          };
+        })();
+  const part = Part.extrude(cad, {
+    id: tmp,
+    section: {
+      ...loop,
+      frame: { origin: at3(R, s0), normal: R.axis, xDir: e1 },
+    } as never,
+    distance: s1 - s0,
+  });
+  renameOp(part, tmp, (role) => {
+    const r = role.replace(/^side\./, "").replace(/#\d+$/, "");
+    return {
+      op,
+      role:
+        r === "w0"
+          ? "wall.0"
+          : r === "w1"
+            ? "wall.1"
+            : r === "out"
+              ? "out"
+              : r.startsWith("cap")
+                ? "end"
+                : "floor",
+    };
+  });
+  return part;
+}
+
+function cutAll(body: Part, tools: Part[]): void {
+  if (!tools.length) return;
+  body.cut(Part.compound(tools));
+}
+
+const num = (v: unknown, name: string, label: string, min = 0): number => {
+  if (typeof v !== "number" || !(v > min))
+    bad(
+      "round.size",
+      `${label}: ${name} ${JSON.stringify(v)} is not a number above ${min}.`,
+      "",
+      `give ${name} in metres, for example ${name === "count" ? 12 : 0.0005}`,
+    );
+  return v;
+};
+
+/** Extent along the axis: the face's own, or `length` centred at `at`, clipped to the face. */
+function span(
+  R: Round,
+  length: number | undefined,
+  at: number,
+): [number, number] {
+  const L = length ?? R.along[1] - R.along[0];
+  return [Math.max(R.along[0], at - L / 2), Math.min(R.along[1], at + L / 2)];
+}
+
+export function applyGrooveRings(
+  cad: Cad,
+  body: Part,
+  id: string,
+  s: GrooveRingsSpec,
+): string {
+  const label = `groove_rings "${id}"`;
+  const R = roundFace(cad, body, s.on, label);
+  const count = Math.round(num(s.count, "count", label));
+  const depth = num(s.depth, "depth", label);
+  const L = R.along[1] - R.along[0];
+  const pitch = s.pitch ?? L / (count + 1);
+  const width = s.width ?? pitch / 2;
+  const profile = s.profile ?? "square";
+  if (depth >= R.radius * 0.9)
+    bad(
+      "round.size",
+      `${label}: depth ${fmt(depth)} m reaches the axis of a ${fmt(R.radius)} m radius.`,
+      "",
+      `give depth at most ${fmt(R.radius * 0.5)} m`,
+    );
+  const at = s.at ?? 0;
+  const first = at - (pitch * (count - 1)) / 2;
+  const last = at + (pitch * (count - 1)) / 2;
+  if (
+    first - width / 2 < R.along[0] - 1e-6 ||
+    last + width / 2 > R.along[1] + 1e-6
+  ) {
+    const fits = Math.floor((L - width) / pitch) + 1;
+    bad(
+      "round.size",
+      `${label}: ${count} rings ${fmt(pitch)} m apart need ${fmt(pitch * (count - 1) + width)} m; the face is ${fmt(L)} m long.`,
+      `face "${s.on}", radius ${fmt(R.radius)} m`,
+      fits >= 1
+        ? `give count at most ${fits}, or pitch at most ${fmt((L - width) / Math.max(1, count - 1))} m`
+        : `give a width under ${fmt(L)} m`,
+    );
+  }
+  const tools: Part[] = [];
+  try {
+    for (let i = 0; i < count; i++)
+      tools.push(
+        ringTool(
+          cad,
+          `${id}.${i}`,
+          R,
+          first + i * pitch,
+          width,
+          depth,
+          profile,
+        ),
+      );
+  } catch (e) {
+    for (const t of tools) t.dispose();
+    throw e;
+  }
+  cutAll(body, tools);
+  const line = `${count} ${profile} rings ${fmt(width)} m wide, ${fmt(depth)} m deep, ${fmt(pitch)} m apart round "${s.on}" (radius ${fmt(R.radius)} m, ${fmt(L)} m long)`;
+  addRefLine(body, line);
+  return line;
+}
+
+export function applyTeeth(
+  cad: Cad,
+  body: Part,
+  id: string,
+  s: TeethSpec,
+): string {
+  const label = `teeth "${id}"`;
+  const R = roundFace(cad, body, s.on, label);
+  const count = Math.round(num(s.count, "count", label, 2));
+  const depth = num(s.depth, "depth", label);
+  const share = s.width ?? 0.5;
+  if (!(share > 0 && share < 1))
+    bad(
+      "round.size",
+      `${label}: width ${share} is not a share of the pitch between 0 and 1.`,
+      "",
+      "give width: 0.5",
+    );
+  if (depth >= R.radius * 0.9)
+    bad(
+      "round.size",
+      `${label}: depth ${fmt(depth)} m reaches the axis.`,
+      `radius ${fmt(R.radius)} m`,
+      `give depth at most ${fmt(R.radius * 0.5)} m`,
+    );
+  const [s0, s1] = span(R, s.length, s.at ?? 0);
+  const half = (Math.PI / count) * share;
+  const tools: Part[] = [];
+  try {
+    for (let i = 0; i < count; i++)
+      tools.push(
+        axialTool(
+          cad,
+          `${id}.${i}`,
+          R,
+          (2 * Math.PI * i) / count,
+          half,
+          s0,
+          s1,
+          depth,
+          s.profile ?? "square",
+        ),
+      );
+  } catch (e) {
+    for (const t of tools) t.dispose();
+    throw e;
+  }
+  cutAll(body, tools);
+  const line = `${count} teeth round "${s.on}" (radius ${fmt(R.radius)} m): grooves ${fmt(depth)} m deep, ${fmt((2 * Math.PI * R.radius * share) / count)} m wide, ${fmt(s1 - s0)} m long`;
+  addRefLine(body, line);
+  return line;
+}
+
+export function applyKnurl(
+  cad: Cad,
+  body: Part,
+  id: string,
+  s: KnurlSpec,
+): string {
+  const label = `knurl "${id}"`;
+  const R = roundFace(cad, body, s.on, label);
+  const pitch = s.pitch ?? 0.001;
+  const depth = s.depth ?? 0.0003;
+  num(pitch, "pitch", label);
+  num(depth, "depth", label);
+  const [s0, s1] = span(R, s.length, s.at ?? 0);
+  const around = Math.max(3, Math.round((2 * Math.PI * R.radius) / pitch));
+  const rows = Math.max(1, Math.floor((s1 - s0) / pitch));
+  if (around + rows > KNURL_MAX) {
+    const need = (2 * Math.PI * R.radius + (s1 - s0)) / KNURL_MAX;
+    bad(
+      "round.count",
+      `${label}: pitch ${fmt(pitch)} m makes ${around} grooves round and ${rows} rings: ${around + rows}, over the ${KNURL_MAX} one knurl cuts.`,
+      `face "${s.on}", radius ${fmt(R.radius)} m, ${fmt(s1 - s0)} m long`,
+      `give pitch at least ${fmt(Math.ceil(need * 1e5) / 1e5)} m, or a shorter length`,
+    );
+  }
+  const tools: Part[] = [];
+  try {
+    for (let i = 0; i < around; i++)
+      tools.push(
+        axialTool(
+          cad,
+          `${id}.a${i}`,
+          R,
+          (2 * Math.PI * i) / around,
+          Math.PI / around,
+          s0,
+          s1,
+          depth,
+          "v",
+        ),
+      );
+    const first = (s0 + s1) / 2 - (pitch * (rows - 1)) / 2;
+    for (let i = 0; i < rows; i++)
+      tools.push(
+        ringTool(cad, `${id}.r${i}`, R, first + i * pitch, pitch, depth, "v"),
+      );
+  } catch (e) {
+    for (const t of tools) t.dispose();
+    throw e;
+  }
+  cutAll(body, tools);
+  const line = `knurl on "${s.on}": ${around} V grooves round and ${rows} V rings, ${fmt(pitch)} m pitch, ${fmt(depth)} m deep, over ${fmt(s1 - s0)} m`;
+  addRefLine(body, line);
+  return line;
+}
+
+/** The round-detail kinds for a document evaluator. */
+export function roundDetailKinds(cad: Cad) {
+  const one =
+    (kind: string, fn: (p: Part, id: string, params: never) => string) =>
+    (a: EvalArgs<Part>): EvalOutput<Part> => {
+      const src = a.inputs[0]?.value;
+      if (!(src instanceof Part))
+        bad(
+          "round.input",
+          `${kind} "${a.op.id}" needs input 0 to be an exact body.`,
+          `inputs ${JSON.stringify(a.op.inputs)}`,
+          `give inputs: ["<body step>"]`,
+        );
+      const p = src.copy();
+      try {
+        fn(p, a.op.id, a.params as never);
+      } catch (e) {
+        p.dispose();
+        throw e;
+      }
+      return { value: p, names: [...new Set(p.names())] };
+    };
+  return {
+    groove_rings: one("groove_rings", (p, id, s) =>
+      applyGrooveRings(cad, p, id, s),
+    ),
+    teeth: one("teeth", (p, id, s) => applyTeeth(cad, p, id, s)),
+    knurl: one("knurl", (p, id, s) => applyKnurl(cad, p, id, s)),
+  };
+}
+
+export const ROUND_DETAIL_HELP = [
+  'groove_rings: rings cut round a round face. { on: "coil:round", count: 3, depth: 0.0006, profile: "v" } (pitch default: spread along the face; width default half the pitch; at: metres along the axis from the face middle).',
+  'teeth: grooves along the axis, evenly round it. { on: "coil:round", count: 24, depth: 0.0008 } (width: the groove\'s share of the pitch, default 0.5; profile "square" or "v"; length default the face).',
+  'knurl: V grooves both ways, a field of small pyramids. { on: "cyl_end_1:round", pitch: 0.001, depth: 0.0003 } (at most ' +
+    KNURL_MAX +
+    " grooves in all).",
+  "A round face is the side of a body whose stations are all circles (<id>:round, ends <id>:end_a and <id>:end_b), a tube, or any revolved side.",
+].join("\n");

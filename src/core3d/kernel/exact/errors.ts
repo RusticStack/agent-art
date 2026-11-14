@@ -43,6 +43,7 @@ export const ERROR_CODES = [
   "finish.rule",
   "finish.order",
   "finish.input",
+  "library.lost",
 ] as const;
 
 /** A caller's own code, `<kind>.<cause>` (for example `form.touch`). */
@@ -114,6 +115,51 @@ export function translate(
     place,
     retry,
     text,
+  );
+}
+
+/**
+ * True for an exception the library threw from inside its own code without our wrapper (a
+ * WebAssembly exception carrying a library failure). The instance is still sound after it:
+ * the call failed, nothing else did.
+ */
+export function isLibraryThrow(e: unknown): boolean {
+  return (
+    (typeof WebAssembly !== "undefined" &&
+      "Exception" in WebAssembly &&
+      e instanceof
+        (WebAssembly as unknown as { Exception: new () => object })
+          .Exception) ||
+    typeof e === "number"
+  );
+}
+
+/** True when the library instance itself stopped: an abort, a memory fault, a broken call table. */
+export function isLibraryLost(e: unknown): boolean {
+  if (e instanceof KernelError) return e.code === "library.lost";
+  const text = String((e as Error)?.message ?? "");
+  return (
+    (typeof WebAssembly !== "undefined" &&
+      e instanceof WebAssembly.RuntimeError) ||
+    /Aborted\(|memory access out of bounds|function signature mismatch|unreachable|table index is out of bounds/.test(
+      text,
+    )
+  );
+}
+
+/**
+ * A lost library instance as a refusal with its place; any other error passes through as it is.
+ * After it no part made on that instance can be read: the evaluator starts a new instance on
+ * the next rebuild.
+ */
+export function libraryLost(e: unknown, where: string): unknown {
+  if (!isLibraryLost(e) || e instanceof KernelError) return e;
+  return new KernelError(
+    "library.lost",
+    `The CAD library stopped during ${where}: ${String((e as Error)?.message ?? e).slice(0, 120)}.`,
+    where,
+    "rebuild the document again: a new library instance is started for it; if it stops at the same step, leave that step out and say where",
+    String((e as Error)?.message ?? e),
   );
 }
 
