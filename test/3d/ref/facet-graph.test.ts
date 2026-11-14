@@ -52,13 +52,10 @@ test("lines keep their numbers; a pod's facet graph is proposed, accepted, lifte
     corners.length >= seen.size - 1 && corners.length <= seen.size,
     corners.join("\n"),
   );
-  // twins hidden on the far pod: those corners are lifted on a face's plane instead
+  // without the far pod's graph the store's corners are the twin candidates: seeds only where the
+  // store's lines round the twin agree; the rest through the graph (facet-lift.test.ts lifts both)
   assert.ok(
-    corners.filter((c) => /pair with/.test(c)).length >= 8,
-    corners.join("\n"),
-  );
-  assert.ok(
-    corners.every((c) => !/needs a rule/.test(c)),
+    corners.filter((c) => /seed: pair with store corner/.test(c)).length >= 3,
     corners.join("\n"),
   );
   const a = await run(state, { op: "facets", part: "pod", accept: true });
