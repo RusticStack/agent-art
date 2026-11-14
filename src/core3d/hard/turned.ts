@@ -48,7 +48,8 @@ export interface TurnedSegment {
   facets?: number;
   turn?: number;
   ends?: TurnedEnds;
-  bore?: { d?: number; r?: number };
+  /** A hollow segment; `core` (a diameter) keeps a round core through it (a barrel inside a sleeve). */
+  bore?: { d?: number; r?: number; core?: number };
 }
 
 export interface TurnedSpec {
@@ -378,7 +379,13 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
   });
 
   // bores: per segment, or the whole body
-  const bores: { s0: number; s1: number; r: number; name: string }[] = [];
+  const bores: {
+    s0: number;
+    s1: number;
+    r: number;
+    name: string;
+    core?: number;
+  }[] = [];
   const minR = (k: number) =>
     Math.min(
       ...pieces
@@ -414,6 +421,14 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
         "",
         `give a bore radius under ${fmt(lim - 5e-4)} m`,
       );
+    const core = (b as { core?: number }).core;
+    if (core !== undefined && !(core > 0 && core / 2 < r - 2e-4))
+      bad(
+        id,
+        `seg${k}: bore core ${JSON.stringify(core)} m does not fit inside a bore of ${fmt(2 * r)} m.`,
+        "",
+        `give core (a diameter) under ${fmt(2 * r - 5e-4)} m`,
+      );
     const first = k === 0;
     const last = k === segs.length - 1;
     bores.push({
@@ -421,6 +436,7 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
       s1: g.s1 + (last ? 1e-3 : 0),
       r,
       name: `seg${k}.bore`,
+      ...(core ? { core: core / 2 } : {}),
     });
   });
 
@@ -489,6 +505,28 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
       );
       body.cut(t);
       faceNames.push(`${id}:${b.name}`);
+      if (b.core) {
+        const k = b.name.replace(/\.bore$/, "");
+        const c = Part.loft(cad, {
+          id,
+          sections: [
+            { ...section(b.core, 0), frame: frameAt(b.s0, 0) },
+            { ...section(b.core, 0), frame: frameAt(b.s1, 0) },
+          ] as never,
+          ruled: true,
+        });
+        c.rename(
+          (f) =>
+            f.op !== id
+              ? null
+              : f.role.startsWith("cap.")
+                ? `${id}:${k}.core_end`
+                : `${id}:${k}.core`,
+          { merge: true },
+        );
+        body.join(c);
+        faceNames.push(`${id}:${k}.core`);
+      }
     }
     const m = body.measure();
     if (m.solids !== 1)
@@ -496,7 +534,7 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
         id,
         `the segments make ${m.solids} solids, not one.`,
         words.join("; "),
-        "check that neighbouring segments touch (stations in order) and that no bore cuts a segment through",
+        "check that neighbouring segments touch (stations in order); a bore wider than its neighbour cuts the neighbour off: give the bore a core (bore: { d, core: <the neighbour's diameter> }) to keep a round core through it",
       );
     let map = axes.get(cad);
     if (!map) axes.set(cad, (map = new Map()));
@@ -527,7 +565,7 @@ export function buildTurned(cad: Cad, id: string, spec: TurnedSpec): Part {
 }
 
 export const TURNED_HELP =
-  "turned: a turned body in one statement. { axis: [[0, 0, 0], [0, 0, 0.3]], stations: [{ at: 0, d: 0.03 }, { at: 0.1, d: 0.03 }, { at: 0.1, d: 0.04 }, { at: 0.14, d: 0.04 }], segments: [null, { facets: 6, ends: { chamfer: 0.002 } }] }. axis: two points (metres or picture points); at: metres from the first point, or a picture point taken onto the axis; d is a diameter (a picture span across the body), r a radius. Two stations at one place make a step. segments[k]: { facets: N (size across flats), turn: deg, ends: { chamfer | chamfer_a | chamfer_b: m, step | step_a | step_b: [inset, length] }, bore: { d } }; bore on the body hollows it all. Faces: <id>:seg<k>.round, .flat<j>, .end_a, .end_b, .chamfer_a, .step_a, .shoulder_a, .bore; listed in the reply.";
+  "turned: a turned body in one statement. { axis: [[0, 0, 0], [0, 0, 0.3]], stations: [{ at: 0, d: 0.03 }, { at: 0.1, d: 0.03 }, { at: 0.1, d: 0.04 }, { at: 0.14, d: 0.04 }], segments: [null, { facets: 6, ends: { chamfer: 0.002 } }] }. axis: two points (metres or picture points); at: metres from the first point, or a picture point taken onto the axis; d is a diameter (a picture span across the body), r a radius. Two stations at one place make a step. segments[k]: { facets: N (size across flats), turn: deg, ends: { chamfer | chamfer_a | chamfer_b: m, step | step_a | step_b: [inset, length] }, bore: { d, core? } (core: a round core kept through the bore, a barrel in a sleeve) }; bore on the body hollows it all. Faces: <id>:seg<k>.round, .flat<j>, .end_a, .end_b, .chamfer_a, .step_a, .shoulder_a, .bore; listed in the reply.";
 
 /** The turned kind for a document evaluator. */
 export function turnedKinds(cad: Cad) {
