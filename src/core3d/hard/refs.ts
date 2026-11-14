@@ -596,6 +596,20 @@ function formParams(
         const { loop, plane } = ctx.loop(v, `${where} view`, notes);
         return { outline: loop, plane };
       });
+    if (Array.isArray(p.holes))
+      out.holes = (p.holes as unknown[]).map((h, k) => {
+        if (!isRef(h)) return h;
+        const { loop, plane } = ctx.loop(h, `${where} hole ${k}`, notes);
+        const want = (out.plane ?? p.plane ?? "left") as string;
+        if (plane !== want)
+          throw new KernelError(
+            "ref.view",
+            `${where}: hole "${h.ref}" is traced in the ${plane} plane, the outline in the ${want} plane.`,
+            "",
+            "use an opening traced on the same view as the outline",
+          );
+        return loop;
+      });
     if (Array.isArray(p.swell))
       out.swell = (p.swell as Params[]).map((s) => {
         if (!isRef(s.at)) return s;
