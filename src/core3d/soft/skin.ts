@@ -88,6 +88,10 @@ export interface SkinSpec {
   under?: UnderSpec;
   /** false: the lines are not mirrored (a body off the centre plane). Default true. */
   mirror?: boolean;
+  /** Single lifted points that add a corner at their nearest station (with or without `through`). */
+  corners_from?: string[];
+  /** Lifted points by name, metres (with `corners_from`). */
+  points?: Record<string, Vec3>;
   /** A plate through a closed lifted outline (sections and spine are made from it). */
   plate?: PlateSpec;
 }
@@ -320,10 +324,12 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
     );
     return b;
   }
-  if (spec.through) {
+  if (spec.through || spec.corners_from) {
     const r = resolveThrough(op, {
       lines: spec.lines ?? {},
-      through: spec.through,
+      through: spec.through ?? [],
+      corners_from: spec.corners_from,
+      points: spec.points,
       stations: spec.stations,
       under: spec.under,
       mirror: spec.mirror,
