@@ -28,6 +28,7 @@ import {
   sub,
 } from "./geom.ts";
 import type { V2 } from "./geom.ts";
+import { earClip, starShaped } from "./cap.ts";
 import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
@@ -619,7 +620,22 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
     };
     const flip = !isEnd; // the tail cap faces the other way along the spine
     const startTri = tris.length;
-    if (e.kind === "flat") {
+    if (e.kind === "flat" && !starShaped(r2, c2)) {
+      // a ring that is not star-shaped about its centre (long, thin and uneven): shrunk rings
+      // would cross; the cap is the ring triangulated as a polygon
+      for (const [a, b, c] of earClip(r2)) {
+        tris.push(ring[a], ring[b], ring[c]);
+        triRegion.push(region);
+      }
+      for (let j = 0; j < R; j++) hard.push([ring[j], ring[(j + 1) % R]]);
+      lines.push({
+        name: `${op}:rim.${isEnd ? "nose" : "tail"}`,
+        kind: "rim",
+        points: [...ring, ring[0]].map(
+          (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]] as Vec3,
+        ),
+      });
+    } else if (e.kind === "flat") {
       let prev = full;
       const steps = Math.max(1, Math.min(8, Math.ceil(size / 2 / detail / 2)));
       for (let k = 1; k < steps; k++) {
