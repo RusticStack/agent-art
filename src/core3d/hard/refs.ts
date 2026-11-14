@@ -27,8 +27,9 @@ import {
 } from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
-import { resolvePicturePoints } from "./picture-points.ts";
+import { pictureOfWorld, resolvePicturePoints } from "./picture-points.ts";
 import { facesByWay } from "./face-words.ts";
+import { namesOf, ownerOf, unknownFaceHint } from "./face-names.ts";
 import { faceOrPiece } from "./face-piece.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
@@ -1167,7 +1168,14 @@ export function withRefs<K extends Record<string, AnyKind>>(
       // picture points ({ point: [px, py], view, on }) and spans, wherever a place is stated
       const host = body instanceof Part ? body : undefined;
       const sel = p.face ?? p.on;
-      const pA = resolvePicturePoints(
+      const resolvePts = (...xs: Parameters<typeof resolvePicturePoints>) => {
+        try {
+          return resolvePicturePoints(...xs);
+        } catch (e) {
+          throw withFaceNames(e, ctx, host);
+        }
+      };
+      const pA = resolvePts(
         name,
         a.op.id,
         p,
@@ -1256,7 +1264,11 @@ export function withRefs<K extends Record<string, AnyKind>>(
           throw withPixels(e, seen);
         }
       } catch (e) {
-        throw withWays(cad, e, host);
+        throw withWays(
+          cad,
+          withFaceNames(withPictureMove(e, p, opts), ctx, host),
+          host,
+        );
       }
       const tag = (r: EvalOutput<unknown>) => {
         joinAfter(r);
@@ -1292,6 +1304,96 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/** The first picture point stated anywhere in the params ({ point: [x, y], view | picture }). */
+function firstPicturePoint(v: unknown): Params | null {
+  if (!v || typeof v !== "object") return null;
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const r = firstPicturePoint(x);
+      if (r) return r;
+    }
+    return null;
+  }
+  const o = v as Params;
+  const pt = o.point;
+  if (
+    Array.isArray(pt) &&
+    pt.length === 2 &&
+    pt.every((x) => typeof x === "number") &&
+    (typeof o.view === "string" || typeof o.picture === "string")
+  )
+    return o;
+  for (const x of Object.values(o)) {
+    const r = firstPicturePoint(x);
+    if (r) return r;
+  }
+  return null;
+}
+
+/**
+ * A refusal that advises a move (overlap, past the face), on a statement placed by picture
+ * points: the same move in that picture's pixels, so it can be read where the point was read.
+ */
+function withPictureMove(e: unknown, p: Params, opts: RefOptions): unknown {
+  const mv = (e as { move?: { from: Vec3; to: Vec3 } }).move;
+  if (!(e instanceof KernelError) || !mv || !opts.refs) return e;
+  const spec = firstPicturePoint(p);
+  if (!spec) return e;
+  const a = pictureOfWorld(opts.refs, spec, mv.from, opts.origin_px);
+  const b = pictureOfWorld(opts.refs, spec, mv.to, opts.origin_px);
+  if (!a || !b) return e;
+  const f = (q: V2) => `(${q[0].toFixed(1)}, ${q[1].toFixed(1)})`;
+  const d: V2 = [b.px[0] - a.px[0], b.px[1] - a.px[1]];
+  const text = `in picture "${a.pic}" the centre moves from ${f(a.px)} px to ${f(b.px)} px (by ${d[0] >= 0 ? "+" : ""}${d[0].toFixed(1)}, ${d[1] >= 0 ? "+" : ""}${d[1].toFixed(1)} px)`;
+  const cause = e.message.split(" Where:")[0]!.split(" Fix:")[0]!;
+  const out = new KernelError(
+    e.code,
+    cause,
+    e.place,
+    e.retry.replace(/(move its centre [^;]*?)(;|$)/, `$1, ${text}$2`),
+  );
+  for (const k of ["points", "move"] as const)
+    (out as unknown as Params)[k] = (e as unknown as Params)[k];
+  return out;
+}
+
+/**
+ * A refusal for a face of a statement by a name that statement does not have (`p1:floor` where
+ * it has `p1:floor.left` and `p1:floor.right`): its names and the nearest one are said, and the
+ * fix names the nearest.
+ */
+function withFaceNames(e: unknown, ctx: Ctx, host: Part | undefined): unknown {
+  if (!(e instanceof Error)) return e;
+  const m =
+    /(?:has a face|no face is named|no such face|is no face|names face|no face) "([^"]+:[^"]+)"/.exec(
+      e.message,
+    );
+  if (!m || /its faces: /.test(e.message)) return e;
+  const asked = m[1]!;
+  const owner = ownerOf(asked) || asked.split(":")[0]!;
+  const pool = new Set<string>();
+  for (const p of [host, ctx.parts.get(owner), ...ctx.parts.values()]) {
+    if (!p) continue;
+    try {
+      for (const n of p.names()) pool.add(n);
+    } catch {
+      // a part of a library instance that stopped
+    }
+    if (namesOf(pool, owner).length) break;
+  }
+  if ([...pool].some((n) => n.replace(/#\d+$/, "") === asked)) return e;
+  const hint = unknownFaceHint(pool, asked);
+  if (!hint) return e;
+  const k = e as { code?: string; place?: string; retry?: string };
+  const cause = e.message.split(" Where:")[0]!.split(" Fix:")[0]!;
+  return new KernelError(
+    (k.code as KernelError["code"]) ?? "query.name",
+    `${cause.replace(/\.$/, "")}: ${hint.text}.`,
+    k.place ?? "",
+    `name face "${hint.nearest}"${k.retry ? `; or ${k.retry}` : ""}`,
+  );
 }
 
 /**

@@ -21,11 +21,12 @@ import { PLANES } from "../kernel/exact/section.ts";
 import type { PlaneName, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Geometry, fmtP, partMesh } from "../place/index.ts";
-import { SIDE_FRAME, rayOf } from "../ref/perspective.ts";
+import { SIDE_FRAME, project, rayOf } from "../ref/perspective.ts";
 import type { PerspRecord, Side } from "../ref/perspective.ts";
 import { referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { RefPicture } from "../ref/refset.ts";
+import { nearStations } from "./near-stations.ts";
 
 type Params = Record<string, unknown>;
 
@@ -168,6 +169,39 @@ function rayFor(env: PointEnv, spec: Params, px: V2, where: string): Ray {
   };
 }
 
+/**
+ * A body point in a picture's pixels (the inverse of a picture point): through the camera of a
+ * perspective picture, straight onto a plain view. Null when it has no place there.
+ */
+export function pictureOfWorld(
+  src: RefSource,
+  spec: Params,
+  X: Vec3,
+  origin_px?: V2 | Record<string, V2>,
+): { px: V2; pic: string } | null {
+  let pic: RefPicture;
+  try {
+    pic = pictureFor({ src, origin_px } as PointEnv, spec, "");
+  } catch {
+    return null;
+  }
+  const rec = pic.perspective as PerspRecord | undefined;
+  if (pic.view === "perspective") {
+    if (!rec?.basis) return null;
+    const q = project(rec.basis, X as [number, number, number]);
+    return q ? { px: q, pic: pic.name } : null;
+  }
+  if (!PLAIN.has(pic.view) || !pic.scale) return null;
+  const m = pic.scale.metres_per_px;
+  const stated = Array.isArray(origin_px) ? origin_px : origin_px?.[pic.name];
+  const origin: V2 = stated ?? [pic.size_px[0] / 2, pic.size_px[1] / 2];
+  const sx = pic.mirrored ? -1 : 1;
+  const fr = SIDE_FRAME[pic.view as Side];
+  const u = dot(X, fr.u as Vec3);
+  const v = dot(X, fr.v as Vec3);
+  return { px: [origin[0] + (sx * u) / m, origin[1] - v / m], pic: pic.name };
+}
+
 /** Where a ray meets the plane n.X = c (null when parallel or behind). */
 function meetPlane(r: Ray, n: Vec3, c: number): Vec3 | null {
   const nd = dot(n, r.d);
@@ -211,6 +245,64 @@ function hitRegions(
   }
   return best < Infinity ? add(r.o, d, best) : null;
 }
+
+/**
+ * The piece of a face (`<base>` or `<base>#k`) whose triangles come nearest the ray (distance
+ * from the ray's line to each triangle's edges); null when the face has none.
+ */
+function nearestPiece(m: RegionMesh, r: Ray, base: string): string | null {
+  const P = m.positions;
+  const T = m.triangles;
+  const L = Math.hypot(...r.d) || 1;
+  const d: Vec3 = [r.d[0] / L, r.d[1] / L, r.d[2] / L];
+  const lineOff = (q: Vec3) => {
+    const s = sub(q, r.o);
+    return Math.hypot(...sub(s, scale3(d, dot(s, d))));
+  };
+  // a segment's nearest approach to the ray's line (sampled finely enough for a choice of piece)
+  const segOff = (a: Vec3, b: Vec3) => {
+    let k = Infinity;
+    for (let i = 0; i <= 16; i++) {
+      const w = i / 16;
+      k = Math.min(
+        k,
+        lineOff([
+          a[0] + (b[0] - a[0]) * w,
+          a[1] + (b[1] - a[1]) * w,
+          a[2] + (b[2] - a[2]) * w,
+        ]),
+      );
+    }
+    return k;
+  };
+  const off = (q: Vec3) => lineOff(q);
+  let best = Infinity;
+  let name: string | null = null;
+  for (let t = 0; t < T.length / 3; t++) {
+    const n = m.regions[m.region[t]!]!.name;
+    if (n.replace(/#\d+$/, "") !== base) continue;
+    const v = (i: number): Vec3 => [
+      P[T[t * 3 + i]! * 3]!,
+      P[T[t * 3 + i]! * 3 + 1]!,
+      P[T[t * 3 + i]! * 3 + 2]!,
+    ];
+    const a = v(0);
+    const b = v(1);
+    const c = v(2);
+    const mid: Vec3 = [
+      (a[0] + b[0] + c[0]) / 3,
+      (a[1] + b[1] + c[1]) / 3,
+      (a[2] + b[2] + c[2]) / 3,
+    ];
+    const k = Math.min(off(mid), segOff(a, b), segOff(b, c), segOff(c, a));
+    if (k < best) {
+      best = k;
+      name = n;
+    }
+  }
+  return name;
+}
+const scale3 = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
 
 /** A face's name and its part, from `on`. */
 function faceOf(
@@ -315,16 +407,18 @@ export function pictureWorld(
   const geo = new Geometry(m);
   const base = f.name.replace(/#\d+$/, "");
   // a face in pieces named by its plain name: the ray meets any piece; the plane is the first's
-  const piece0 = geo.faceNames().find((n) => n.replace(/#\d+$/, "") === base);
-  const info = geo.faceNames().includes(f.name)
-    ? geo.face(f.name, where)
-    : geo.face(piece0 ?? f.name, where);
   const hit = hitRegions(
     m,
     r,
     (n) => n === f.name || n.replace(/#\d+$/, "") === base,
   );
   if (hit) return hit.map(r6) as Vec3;
+  // missed every piece: the plane of the piece nearest the ray (not the one the name picked,
+  // which can change when a cut elsewhere makes another piece the largest)
+  const piece = nearestPiece(m, r, base) ?? f.name;
+  const info = geo.faceNames().includes(piece)
+    ? geo.face(piece, where)
+    : geo.face(f.name, where);
   const n = info.normal as Vec3;
   const centre = add(
     add(
@@ -397,6 +491,24 @@ export function resolvePicturePoints(
 ): Params {
   let used = 0;
   const where = `${kind} "${id}"`;
+  // a turned body's stations read on its near surface (or with a shared view and on)
+  if (kind === "turned" && p.stations !== undefined)
+    p = nearStations(
+      {
+        ray: (spec, px) => rayFor(env, spec, px, where),
+        world: (spec) => pictureWorld(env, spec, where, []),
+        span: (spec) => pictureSpan(env, spec, where, []),
+        isPoint: isPicturePoint,
+        isSpan: isPictureSpan,
+        pixel: (spec, X) =>
+          env.src
+            ? (pictureOfWorld(env.src, spec, X, env.origin_px)?.px ?? null)
+            : null,
+      },
+      p,
+      where,
+      notes,
+    );
   const along = typeof p.along === "string" ? (p.along as string) : null;
   const profilePlane = (p.plane as PlaneName | undefined) ?? "left";
   const walk = (v: unknown, path: string[]): unknown => {
