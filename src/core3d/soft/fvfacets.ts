@@ -22,6 +22,42 @@ export interface SeededLook {
   crease?: number;
 }
 
+/**
+ * `facets: { method: "panels", size, tolerance }` on a from_views body or a bridge: flat faces
+ * between straight creases. Each panel between two kept corner lines and two kept stations is one
+ * or two flat faces; a station or a corner line stays where the surface bends more than
+ * `tolerance` metres (default 3 % of the size) or where the panel would grow past `size`.
+ */
+export interface PanelLook {
+  method: "panels";
+  /** Panel length along the body, metres. */
+  size: number;
+  /** Largest gap allowed between a flat face and the smooth body, metres. */
+  tolerance?: number;
+}
+
+export function isPanelLook(f: unknown): f is PanelLook {
+  return (
+    typeof f === "object" &&
+    f !== null &&
+    (f as { method?: string }).method === "panels"
+  );
+}
+
+/** The loft's facet options for a from_views `facets` value (not the seeded look). */
+export function facetOpts(
+  f: number | { size: number; tol?: number } | PanelLook,
+): { size: number; tol?: number; panels?: boolean } {
+  if (typeof f === "number") return { size: f };
+  if (isPanelLook(f))
+    return {
+      size: f.size,
+      ...(f.tolerance !== undefined ? { tol: f.tolerance } : {}),
+      panels: true,
+    };
+  return f;
+}
+
 export function isSeededLook(f: unknown): f is SeededLook {
   return (
     typeof f === "object" &&
