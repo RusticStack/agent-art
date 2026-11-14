@@ -184,3 +184,55 @@ test("a top-view plate turned a few degrees is named as lying flat, with the sid
     r.report.join("\n"),
   );
 });
+
+test("fit as a body option in the craft: the fin's root x fitted to the front view; per-body numbers say what they measure", () => {
+  const r = buildCraft(
+    "c",
+    {
+      bodies: [
+        {
+          name: "hull",
+          kind: "from_views",
+          spec: {
+            plan: "top_hull",
+            profile: "left_hull",
+            section: { family: "spine" },
+          },
+        },
+        {
+          name: "fin",
+          kind: "from_views",
+          outlines: ["left_fin", "front_fin"],
+          spec: {
+            along: "y",
+            plan: "left_fin",
+            thick: { root: 0.14, tip: 0.05 },
+            section: { family: "wedge" },
+            cant: TRUTH3.fin.cant,
+            x: 0.35,
+            on: "hull",
+          },
+          fit: {
+            handles: [
+              { name: "fin.x", path: "x", value: 0.35, min: 0.2, max: 0.9 },
+            ],
+            outlines: ["front_fin"],
+          },
+        },
+      ],
+      compare: "none",
+    } as never,
+    { refs: set.refs },
+  );
+  const all = r.report.join("\n");
+  const m = /fin\.x: 0\.35 -> ([\d.]+)/.exec(all);
+  assert.ok(m, all);
+  assert.ok(
+    Math.abs(Number(m[1]) - TRUTH3.fin.x) < 0.05,
+    `${m[1]} vs ${TRUTH3.fin.x}`,
+  );
+  const line = r.report.find((l) => l.startsWith("fin (from_views)"));
+  assert.ok(line, all);
+  assert.match(line, /% within [\d.]+ m, overlap/);
+  assert.match(line, /this body's own triangles as finished in the craft/);
+});

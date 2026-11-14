@@ -2879,22 +2879,41 @@ async function runOp(
           : {}),
       });
       // turns of a traced or mask outline as corners too; numbers kept from the last proposals
+      if (call.only === "outline" && typeof call.outline !== "string")
+        throw new Fail(
+          'suggest only: "outline" needs outline: the traced or mask outline whose corners to propose',
+          '{"op":"suggest","rect":[100,200,300,200],"outline":"top_all","only":"outline"}',
+        );
       if (typeof call.outline === "string") {
+        // this session's outline, or an accepted one of this picture in the document (a mask outline)
         const o = st.outlines.find(
           (x) => x.name === call.outline && x.segments,
         );
-        if (!o)
+        let from: Pt[] | null = o
+          ? o.segments!.map((s) => (s as { from: Pt }).from)
+          : null;
+        if (!from) {
+          const d = refsOf(loadDoc(st)).outlines.find(
+            (x) => x.name === call.outline && x.picture === st.pictureName,
+          );
+          if (d) from = segsFromPx(d.segments_px).map((s) => s.from as Pt);
+        }
+        if (!from)
           throw new Fail(
-            `suggest: no outline "${call.outline}" with sides`,
+            `suggest: no outline "${call.outline}" on ${st.pictureName} (in this session or the document)`,
             "accept the outline first, or leave outline out",
           );
+        // only the outline's corners: no picture edges (panel lines, highlights)
+        if (call.only === "outline") {
+          found.corners = [];
+          found.edges = [];
+        }
         addTurns(
           found,
-          outlineTurns(
-            o.segments!.map((s) => (s as { from: Pt }).from),
-            { rect: [rect.x, rect.y, rect.w, rect.h] },
-          ),
+          outlineTurns(from, { rect: [rect.x, rect.y, rect.w, rect.h] }),
         );
+        if (call.only === "outline" && call.max !== undefined)
+          found.corners = found.corners.slice(0, Number(call.max));
       }
       const kn = keepNumbers(st.suggested, found);
       st.suggested = kn.store;
@@ -3619,12 +3638,35 @@ async function runOp(
   }
 }
 
+/** The asset document's name when the file holds one (ops or refs, and no trace state's keys). */
+export function assetDocAt(file: string): string | null {
+  if (!existsSync(file)) return null;
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    if (!j || typeof j !== "object" || "pictureName" in j || "outlines" in j)
+      return null;
+    if (Array.isArray(j.ops) || (j.refs && typeof j.refs === "object"))
+      return `"${String(j.name ?? "unnamed")}"`;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function run(
   stateFile: string,
   call: Record<string, unknown>,
 ): Promise<Reply> {
   const op = String(call.op ?? "help");
   if (op === "help") return { ok: true, help: HELP };
+  // the state file is the runner's own; an asset document given as the state would be overwritten
+  const held = assetDocAt(stateFile);
+  if (held)
+    return {
+      ok: false,
+      error: `the state path ${stateFile} holds an asset document (${held}), not a trace state: it would be overwritten`,
+      fix: `give a new state file and name the document on open: {"op":"open","doc":"${stateFile.replace(/\\/g, "/")}", ...} with the state at e.g. ${stateFile.replace(/\.json$/i, "")}.trace.json`,
+    } as Reply;
   const st0 = load(stateFile);
   try {
     const { st, reply } = await runOp(stateFile, op, call, st0);

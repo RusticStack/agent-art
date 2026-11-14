@@ -5,6 +5,7 @@
 // The reply: per body valid or not with its numbers, then the whole model's numbers. Sheets are
 // made by the caller from the outline gaps (compare/outlines.ts, `compareOutlines` with `out`).
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { fitToViews, type FitOutline, type ViewHandle } from "../fit/views.ts";
 import { findWalls, wallWords } from "./walls.ts";
 import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
@@ -56,6 +57,15 @@ export interface CraftBody {
   weld?: { into: string; depth?: number };
   /** Its own traced outlines, compared with its own triangles. */
   outlines?: string[];
+  /**
+   * Fit numbers of this body's spec to the views before it is built: each handle names a path in
+   * the spec ("x", "thick.root", "sections.0.at"), its start value and its range; the outlines
+   * are compared with this body alone (`mirrored`: the outline traces one side).
+   */
+  fit?: {
+    handles: (ViewHandle & { path?: string })[];
+    outlines: (string | FitOutline)[];
+  };
 }
 
 export interface CraftSpec {
@@ -159,6 +169,60 @@ export function plateLying(
   return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat (a plate sticking out sideways); a fin or blade that stands up is traced in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
 }
 
+/** Set a number at a dot path in a copy of a spec ("thick.root", "sections.0.at"). */
+function setPath(
+  spec: Record<string, unknown>,
+  path: string,
+  v: number,
+): Record<string, unknown> {
+  const out = JSON.parse(JSON.stringify(spec)) as Record<string, unknown>;
+  const keys = path.split(".");
+  let o = out as Record<string, unknown>;
+  for (const k of keys.slice(0, -1)) {
+    if (typeof o[k] !== "object" || o[k] === null) o[k] = {};
+    o = o[k] as Record<string, unknown>;
+  }
+  o[keys[keys.length - 1]] = v;
+  return out;
+}
+
+/** A body's `fit`: its spec numbers fitted to its outlines (fit/views.ts), the spec with the values. */
+function fitBody(
+  it: CraftBody,
+  spec: Record<string, unknown>,
+  buildOne: (it: CraftBody, s: Record<string, unknown>) => SoftBody,
+  refs: References,
+  origin: CraftSpec["origin_px"],
+  tolerance?: number,
+): { spec: Record<string, unknown>; lines: string[] } {
+  const f = it.fit!;
+  if (!f.handles?.length || !f.outlines?.length)
+    throw fail(
+      `body ${it.name}: fit needs handles and outlines`,
+      it.name,
+      '{ "fit": { "handles": [{ "name": "x", "path": "x", "value": 0.5, "min": 0.3, "max": 0.8 }], "outlines": ["front_fin"] } }',
+    );
+  const withValues = (v: Record<string, number>) => {
+    let s2 = spec;
+    for (const h of f.handles) s2 = setPath(s2, h.path ?? h.name, v[h.name]);
+    return s2;
+  };
+  const r = fitToViews({
+    handles: f.handles.map(({ path: _p, ...h }) => h),
+    build: (v) => buildOne(it, withValues(v)).mesh,
+    refs,
+    outlines: f.outlines.map((o) =>
+      typeof o === "string" ? { outline: o } : o,
+    ),
+    ...(tolerance !== undefined ? { tolerance } : {}),
+    ...(origin ? { origin_px: origin } : {}),
+  });
+  return {
+    spec: withValues(r.values),
+    lines: r.lines.map((l) => `fit: ${l}`),
+  };
+}
+
 /** Evaluate a craft document (see the module comment). */
 export function buildCraft(
   op: string,
@@ -185,9 +249,8 @@ export function buildCraft(
       );
     return b;
   };
-  for (const it of spec.bodies) {
+  const buildOne = (it: CraftBody, s: Record<string, unknown>): SoftBody => {
     let b: SoftBody;
-    const s = it.spec ?? {};
     switch (it.kind) {
       case "from_views":
         b = buildFromViews(
@@ -239,6 +302,19 @@ export function buildCraft(
           '{ "kind": "from_views" }',
         );
     }
+    return b;
+  };
+  for (const it of spec.bodies) {
+    let s = it.spec ?? {};
+    let fitWords: string[] = [];
+    if (it.fit) {
+      const f = fitBody(it, s, buildOne, refs, origin, spec.tolerance);
+      s = f.spec;
+      fitWords = f.lines;
+    }
+    let b = buildOne(it, s);
+    if (fitWords.length)
+      b.report = [b.report[0], ...fitWords, ...b.report.slice(1)];
     if (it.continue)
       b = continueInto(it.name, b, need(it.continue.into, it.name), {
         length: it.continue.length,
@@ -254,6 +330,15 @@ export function buildCraft(
     const ok = b.mesh.check?.ok ?? checkMesh(b.mesh).ok;
     const msg = b.mesh.check?.message ?? "";
     let gaps: OutlineGap[] = [];
+    // the body's own tolerance (its own reply's), so both replies measure against the same number
+    const own = b as SoftBody & {
+      views?: { checks?: OutlineGap[] };
+      span?: { checks?: OutlineGap[] };
+    };
+    const ownTol =
+      spec.tolerance ??
+      own.views?.checks?.[0]?.tolerance ??
+      own.span?.checks?.[0]?.tolerance;
     if (it.outlines?.length) {
       // an outline traces one side: a mirrored body is measured on the side the outline is on
       // (the copy on the other side is not counted)
@@ -262,7 +347,7 @@ export function buildCraft(
           m,
           refs,
           it.outlines!.map((o) => ({ outline: o })),
-          { tolerance: spec.tolerance, origin_px: origin },
+          { tolerance: ownTol, origin_px: origin },
         ).gaps;
       gaps = num(b.mesh);
       if (it.mirror) {
@@ -274,8 +359,11 @@ export function buildCraft(
     }
     bodies.push({ name: it.name, ok, message: msg, gaps });
     lines.push(
-      `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, ${Math.round(g.within * 100)} % within, overlap ${Math.round(g.overlap * 100)} %`).join("; ")}` : ""}`,
+      `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`).join("; ")} (this body's own triangles as finished in the craft${it.kind === "bridge" ? ", ends moved onto their bodies" : ""}${it.mirror ? ", the copy on the outline's side only" : ""}; its own reply measured it as first built)` : ""}`,
     );
+    // the fitted numbers, before and after
+    for (const l of b.report.filter((l) => l.startsWith("fit: ")))
+      lines.push(`  ${it.name}: ${l}`);
     // a body that is not valid: its own reply's first lines, which say where and what to change
     if (!ok)
       for (const l of b.report.slice(0, 4)) lines.push(`  ${it.name}: ${l}`);
