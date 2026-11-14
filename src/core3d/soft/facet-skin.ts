@@ -86,6 +86,8 @@ export interface StructuredReport {
   smallestAngle: number;
   /** Smallest angle outside the fan of a pointed end. */
   smallestAngleOutsideFan: number;
+  /** Smallest angle over the sides (between stations), without the ends. */
+  smallestAngleSides: number;
   /** Smallest angle in the fan of a pointed end (null: no pointed end). */
   fanAngle: number | null;
   underMinAngle: number;
@@ -464,7 +466,8 @@ export function facetSkinSpec(
         if (countOf(only(mid)) > r.keep) lo = mid;
         else hi = mid;
       }
-      lines0 = decide(hi);
+      const all = decide(hi);
+      lines0 = only(hi).map((c, k) => (c >= 0 ? c : all[k] >= 0 ? 0 : -1));
     }
   }
   for (const r of opts.corners ?? []) {
@@ -630,12 +633,28 @@ export function facetSkinSpec(
   );
   /** Quads between two rings, cut across when narrow strips need it; returns the column edges. */
   const strip = (A: number[], B: number[], region: (j: number) => string) => {
-    let n = 1;
+    // rows across: the count whose worst strip keeps the largest smallest angle (narrow strips
+    // want short rows, wide strips long ones)
+    const dims: [number, number][] = [];
     for (let j = 0; j < R; j++) {
       const j2 = (j + 1) % R;
       const Ls = Math.max(dist(P(A[j]), P(B[j])), dist(P(A[j2]), P(B[j2])));
       const ws = Math.min(dist(P(A[j]), P(A[j2])), dist(P(B[j]), P(B[j2])));
-      if (ws > 1e-9) n = Math.max(n, Math.min(40, Math.ceil(Ls / (4.2 * ws))));
+      const wl = Math.max(dist(P(A[j]), P(A[j2])), dist(P(B[j]), P(B[j2])));
+      if (ws > 1e-9) dims.push([Ls, (ws + wl) / 2]);
+    }
+    let n = 1;
+    let bestA = -1;
+    for (let c = 1; c <= 40; c++) {
+      let worst = 90;
+      for (const [Ls, w] of dims) {
+        const l = Ls / c;
+        worst = Math.min(worst, Math.atan(Math.min(l, w) / Math.max(l, w)));
+      }
+      if (worst > bestA + 1e-9) {
+        bestA = worst;
+        n = c;
+      }
     }
     const rows: number[][] = [A];
     for (let q = 1; q < n; q++)
@@ -884,6 +903,8 @@ export function facetSkinSpec(
   let smallest = 180;
   let outside = 180;
   let under = 0;
+  let sideMin = 180;
+  const endRegion = new Set([`${op}:nose`, `${op}:tail`]);
   for (let t = 0; t < mesh.triangles.length / 3; t++) {
     const m = triMin(
       mesh.triangles[t * 3],
@@ -891,6 +912,8 @@ export function facetSkinSpec(
       mesh.triangles[t * 3 + 2],
     );
     smallest = Math.min(smallest, m);
+    if (!endRegion.has(mesh.regions[mesh.region[t]].name))
+      sideMin = Math.min(sideMin, m);
     if (!fanTri.has(t)) {
       outside = Math.min(outside, m);
       if (m < minA) under++;
@@ -930,6 +953,7 @@ export function facetSkinSpec(
     triangles: mesh.triangles.length / 3,
     smallestAngle: smallest,
     smallestAngleOutsideFan: outside,
+    smallestAngleSides: sideMin,
     fanAngle: fanMin,
     underMinAngle: under,
     volume: vol,
