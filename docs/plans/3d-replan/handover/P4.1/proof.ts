@@ -9,6 +9,7 @@ import { bake, bakeLine } from "../../../../../src/core3d/surface/bake.ts";
 import { compose, stackLine } from "../../../../../src/core3d/surface/layers.ts";
 import type { LayerSpec } from "../../../../../src/core3d/surface/layers.ts";
 import { texturedMesh } from "../../../../../src/core3d/surface/look.ts";
+import { bodyOwners } from "../../../../../src/core3d/surface/select.ts";
 import { mapSheet, uvSheet } from "../../../../../src/core3d/surface/sheet.ts";
 import { unwrap, unwrapLine } from "../../../../../src/core3d/surface/unwrap.ts";
 import { block, round, soft } from "../../../../../test/3d/surface/solids.ts";
@@ -23,7 +24,7 @@ const cases: [string, typeof block, LayerSpec[]][] = [
     [
       { id: "body", kind: "fill", on: { body: "blk" }, colour: "#5a6470", roughness: 0.6 },
       { id: "pocket", kind: "fill", on: { region: "pk" }, colour: "#2f8f4e" },
-      { id: "boss", kind: "fill", on: { body: "bs" }, colour: "#c28a1c", metallic: 1, roughness: 0.3 },
+      { id: "boss", kind: "fill", on: { region: "bs" }, colour: "#c28a1c", metallic: 1, roughness: 0.3 },
       edge,
       { id: "panel", kind: "fill", mask: { outline: { loop: [[-0.02, 0.005], [0.02, 0.005], [0.025, 0.035], [-0.025, 0.035]], view: "front" } }, colour: "#8a2a2a" },
       { id: "badge", kind: "stamp", face: "blk:base.right", shape: "triangle", size: 0.025, colour: "#f2c200" },
@@ -55,11 +56,12 @@ const cases: [string, typeof block, LayerSpec[]][] = [
   ],
 ];
 for (const [name, f, layers] of cases) {
-  const { mesh } = await f();
+  const { mesh, doc } = await f();
   const t0 = performance.now();
   const l = unwrap(mesh, { size: 1024 });
-  const b = bake(mesh, l, { occlusion: { rays: 24 } });
-  const flat = compose(mesh, l, b, layers);
+  const owners = doc ? bodyOwners(doc.ops) : undefined;
+  const b = bake(mesh, l, { occlusion: { rays: 24 }, owners });
+  const flat = compose(mesh, l, b, layers, { owners });
   const ms = performance.now() - t0;
   console.log(`${name}: ${(ms / 1000).toFixed(1)} s, maps ${l.size} x ${l.size}\n  ${unwrapLine(l)}\n  ${bakeLine(b)}\n  ${stackLine(flat)}`);
   const s = await lookSheet(texturedMesh(mesh, l, flat), { mode: "textured", tile: 700 });
