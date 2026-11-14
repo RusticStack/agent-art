@@ -26,7 +26,7 @@ import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
 import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
-import type { DecalHost, DecalReport, DecalSpec } from "./decal.ts";
+import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -879,7 +879,8 @@ export function compose(
     .sort();
 
   const seenIds = new Set<string>();
-  for (const L of layers) {
+  for (const L0 of layers) {
+    const L = stampAsDecal(L0);
     const what = `layer "${L.id}"`;
     if (!L.id || seenIds.has(L.id))
       throw new Error(`${what}: every layer needs its own id`);
@@ -1165,7 +1166,15 @@ export function compose(
       if (L.emissive !== undefined) push(emitStack, rgbOf(L.emissive, what));
       applied.push(L.id);
     } catch (e) {
-      if (e instanceof LostError) lost.push({ id: L.id, why: e.message });
+      if (e instanceof LostError)
+        lost.push({
+          id: L.id,
+          // a stamp drawn as a decal is still named as the layer it was written as
+          why:
+            L === L0
+              ? e.message
+              : e.message.split(`decal "${L.id}"`).join(`layer "${L.id}"`),
+        });
       else throw e;
     }
   }
@@ -1196,6 +1205,54 @@ export function compose(
     notes,
     ms: performance.now() - t0,
   };
+}
+
+const STAMP_SYMBOL: Record<string, SymbolName> = {
+  disc: "disc",
+  ring: "ring",
+  square: "bar",
+  triangle: "triangle",
+  cross: "plus",
+};
+
+/**
+ * The stamp is folded into decals: a stamp of a shape that paints a colour (no picture, no
+ * roughness, metallic or emissive, blend normal) is drawn as a decal on its face, without wrap,
+ * centred on the face's point nearest `at` or on the face, size in metres to mm, angle to rotate,
+ * offset to at.offset_mm. Other stamps keep their own path.
+ */
+export function stampAsDecal(L: LayerSpec): LayerSpec {
+  if (
+    L.kind !== "stamp" ||
+    !L.face ||
+    !L.shape ||
+    L.picture ||
+    L.colour === undefined ||
+    L.roughness !== undefined ||
+    L.metallic !== undefined ||
+    L.emissive !== undefined ||
+    (L.blend && L.blend !== "normal")
+  )
+    return L;
+  const size: V2 = Array.isArray(L.size) ? L.size : [L.size ?? 0, L.size ?? 0];
+  if (!(size[0] > 0 && size[1] > 0)) return L; // its own path names the fault
+  const mm: V2 = [size[0] * 1000, size[1] * 1000];
+  const at: DecalSpec["at"] = {};
+  if (L.at?.point) at.point = L.at.point;
+  if (L.at?.landmark) at.landmark = L.at.landmark;
+  if (L.offset) at.offset_mm = [L.offset[0] * 1000, L.offset[1] * 1000];
+  const decal: DecalSpec = {
+    face: L.face,
+    at,
+    size_mm: mm,
+    rotate: L.angle ?? 0,
+    wrap: false,
+  };
+  if (L.shape === "stripes")
+    decal.stripes = { stripe_mm: Math.min(mm[0], mm[1]) / 5, angle: 45 };
+  else if (STAMP_SYMBOL[L.shape]) decal.symbol = STAMP_SYMBOL[L.shape];
+  else return L;
+  return { ...L, kind: "decal", decal, shape: undefined, size: undefined };
 }
 
 /** Coverage 0..1 of a shape at (x, y) in its own box from -1 to 1; `px` is one texel in those units. */

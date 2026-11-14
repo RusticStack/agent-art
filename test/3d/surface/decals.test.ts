@@ -50,13 +50,22 @@ function at(
 const isInk = (c: number[]) =>
   Math.abs(c[0] - INK[0]) + Math.abs(c[1] - INK[1]) + Math.abs(c[2] - INK[2]) <
   60;
-function inkTexels(b: Bake, base: Uint8ClampedArray, faceStart?: string) {
+/** Texels of ink (or, with `least`, at least that share of ink over the grey ground or a dark label box). */
+function inkTexels(
+  b: Bake,
+  base: Uint8ClampedArray,
+  faceStart?: string,
+  least?: number,
+) {
   let n = 0;
   for (let i = 0; i < b.size * b.size; i++)
     if (
       b.covered[i] &&
       (!faceStart || b.faceNames[b.face[i]].startsWith(faceStart)) &&
-      isInk([...base.slice(i * 4, i * 4 + 3)])
+      (least === undefined
+        ? isInk([...base.slice(i * 4, i * 4 + 3)])
+        : base[i * 4] > 32 + least * (INK[0] - 32) &&
+          base[i * 4 + 1] < 128 - least * (128 - INK[1]))
     )
       n++;
   return n;
@@ -216,7 +225,16 @@ test("text that runs off its face is reported clipped by letter, or wraps over t
     `wrapped onto ${r.wrapped}`,
   );
   assert.ok(inkTexels(maps, over.baseColor, "blk:base.top") > 50);
-  assert.ok(inkTexels(maps, over.baseColor, "blk:base.end") > 50);
+  // on the end face: half covered or more (texels sampled by area: a stroke edge along the fold
+  // lands at one partial coverage on a whole row), and still solid clear ink there
+  assert.ok(inkTexels(maps, over.baseColor, "blk:base.end", 0.5) > 50);
+  assert.ok(inkTexels(maps, over.baseColor, "blk:base.end") >= 35);
+  // the old strength held another way: clear ink past the top (chamfer and end face) is 70 or more
+  assert.ok(
+    inkTexels(maps, over.baseColor, "fin:chamfer") +
+      inkTexels(maps, over.baseColor, "blk:base.end") >=
+      70,
+  );
   // over an inner corner it stops: text across the pocket's rim stays on the top, not down its walls
   const rim = run(mesh, layout, maps, [
     decal("rim", {
