@@ -59,7 +59,9 @@ test("a line marked in the top view is a crease of every section it crosses", ()
   );
   assert.ok(b.mesh.check?.ok, b.mesh.check?.message ?? "");
   assert.ok(
-    b.lines.some((l) => /chine\.crease\.spine_l/.test(l.name)),
+    b.lines.some(
+      (l) => l.kind === "crease" && /:crease\.spine_l$/.test(l.name),
+    ),
     b.lines.map((l) => l.name).join(" "),
   );
   const line = b.report.find((l) => l.startsWith("crease spine"));

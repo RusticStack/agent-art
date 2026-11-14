@@ -23,8 +23,8 @@ import {
   viewFrame,
   type ViewFrame,
 } from "../ref/views.ts";
-import { buildSkin } from "./skin.ts";
 import type { EndSpec, SkinSection } from "./skin.ts";
+import { loftRows, type LoftEnd } from "./fvloft.ts";
 import type { SoftBody } from "./types.ts";
 
 type V2 = [number, number];
@@ -102,8 +102,14 @@ export interface FromViewsSpec {
   ends?: { start?: "auto" | "point" | "flat"; end?: "auto" | "point" | "flat" };
   /** Outline tolerance for the check, metres (default 1 % of the length). */
   tolerance?: number;
-  /** Mesh spacing, metres. */
+  /** Kept for older calls; the loft runs through the stations (use `spacing`). */
   detail?: number;
+  /**
+   * Facets of about this size, metres: stations stay edges only at outline corners, crease and
+   * bump ends and where the surface bends more than `tol` (default 3 % of the size); flat bands
+   * between corners become one face across stations. Without it the body is the plain loft.
+   */
+  facets?: number | { size: number; tol?: number };
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
 }
@@ -713,13 +719,19 @@ export function buildFromViews(
   const pointy = { start: pointyAt("start"), end: pointyAt("end") };
   const lo = pointy.start ? z0 + endGap : z0 + 0.001 * length;
   const hi = pointy.end ? z1 - endGap : z1 - 0.001 * length;
-  const pushZ = (z: number) => {
-    if (z > lo && z < hi) zs.push(z);
+  // stations that stay edges when faceted: bump and crease ends, stated sections
+  const keepZ: number[] = [lo, hi];
+  const pushZ = (z: number, keep = true) => {
+    if (z > lo && z < hi) {
+      zs.push(z);
+      if (keep) keepZ.push(z);
+    }
   };
-  for (const z of cornerZ(plan, 2, turn)) pushZ(z);
-  for (const z of cornerZ(prof, 2, turn)) pushZ(z);
+  // an outline corner stays an edge when the surface bends there (a traced outline has many small turns)
+  for (const z of cornerZ(plan, 2, turn)) pushZ(z, false);
+  for (const z of cornerZ(prof, 2, turn)) pushZ(z, false);
   for (const b of bumps) {
-    for (const z of cornerZ(b.rp, 2, turn)) pushZ(z);
+    for (const z of cornerZ(b.rp, 2, turn)) pushZ(z, false);
     pushZ(b.z[0] + 0.01 * length);
     pushZ(b.z[1] - 0.01 * length);
     pushZ(b.z[0] - 0.005 * length);
@@ -1085,21 +1097,16 @@ export function buildFromViews(
       at.has(nm) ? r.h.pts[at.get(nm) as number] : null,
     );
     const sharp = order.map((nm) =>
-      at.has(nm) ? r.h.sharp[at.get(nm) as number] : true,
+      at.has(nm) ? r.h.sharp[at.get(nm) as number] : false,
     );
-    // missing corners: evenly between their present neighbours in the order
+    // missing corners: on their present neighbour before them in the order (the loft welds them,
+    // so a band that is not there has no faces, no slivers)
     for (let i = 0; i < pts.length; i++) {
       if (pts[i]) continue;
       let a = i - 1;
       while (a >= 0 && !pts[a]) a--;
-      let b = i + 1;
-      while (b < pts.length && !pts[b]) b++;
-      const A = pts[a] as V2;
-      const B = (pts[b] ?? A) as V2;
-      for (let k = a + 1; k < b; k++) {
-        const t = (k - a) / (b - a);
-        pts[k] = [A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])];
-      }
+      const A = (a >= 0 ? pts[a] : pts.find((p) => p)) as V2;
+      pts[i] = [A[0], A[1]];
     }
     r.h = { pts: pts as V2[], names: [...order], sharp };
   }
@@ -1172,16 +1179,43 @@ export function buildFromViews(
   };
   const zEnd = info.stations[info.stations.length - 1].z;
   const ends = { start: endKind("start"), end: endKind("end") };
-  const body = buildSkin(op, {
-    spine: {
-      start: [0, 0, r3(zStart)],
-      dir: [0, 0, 1],
-      length: r3(zEnd - zStart),
-    },
-    sections,
-    ends,
-    ...(spec.detail ? { detail: spec.detail } : {}),
-  });
+  // the rows join by name (point j to point j), so a corner keeps its place round the section
+  const body = loftRows(
+    op,
+    rows.map((r) => ({
+      z: r.z,
+      c,
+      pts: r.h.pts.map((p, i, a) =>
+        i === 0 || i === a.length - 1 ? ([0, p[1]] as V2) : p,
+      ),
+      names: r.h.names,
+      sharp: r.h.sharp,
+    })),
+    ends as { start: LoftEnd; end: LoftEnd },
+    spec.facets
+      ? {
+          facet:
+            typeof spec.facets === "number"
+              ? { size: spec.facets }
+              : spec.facets,
+          // the row nearest each kept z (stations closer than the gap were merged)
+          keep: rows.map((r) =>
+            keepZ.some(
+              (z) =>
+                Math.abs(z - r.z) <=
+                Math.min(...rows.map((q) => Math.abs(z - q.z))) + 1e-9,
+            ),
+          ),
+        }
+      : {},
+  );
+  if (spec.facets)
+    // a faceted from_views body keeps its faces when faceted again
+    body.structure = {
+      kind: "facets",
+      op,
+      spec: { corners: {}, edges: [], view: "front" } as never,
+    };
   // the check: the result's outline against plan, profile and envelope
   const checks: OutlineGap[] = [];
   for (const r of [plan, prof, ...(env ? [env] : [])]) {
@@ -1248,8 +1282,8 @@ export function buildFromViews(
   report.push(
     `ends: ${typeof ends.start === "string" ? ends.start : "point"} at the tail, ${typeof ends.end === "string" ? ends.end : "point"} at the nose`,
     `assumed: ${assumed.join("; ")}`,
-    ...body.report.slice(1).filter((l) => !/^(regions|lines)/.test(l)),
-    `${body.mesh.regions.length} regions (span<n>.top/left/bottom/right, nose, tail), chines on the section corners (${body.lines.filter((l) => l.kind === "chine").length})`,
+    `${body.mesh.regions.length} regions (left.<corner>, right.<corner>: the band from each corner to the next; nose, tail), chines on the section corners (${body.lines.filter((l) => l.kind === "chine").length}), ${body.mesh.triangles.length / 3} triangles`,
+    ...body.report.slice(1),
   );
   body.report = report;
   return Object.assign(body, { views: info });
