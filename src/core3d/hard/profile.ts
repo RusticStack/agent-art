@@ -37,6 +37,7 @@ export interface ProfileSpec {
     | { chamfer: number }
     | { round: number }
     | { taper: [number, number] }
+    | { shape: ShapeRow[] }
     | { section: LoopSpec };
   /**
    * Width by stations along the outline's u; a station's `across` is the across chamfer or round
@@ -49,6 +50,117 @@ export interface ProfileSpec {
   views?: { outline: LoopSpec; plane: PlaneName }[];
   /** Openings through the body: loops in the outline's plane (or traced refs). */
   holes?: (LoopSpec | CircleSpec)[];
+}
+
+/**
+ * One row of an across shape seen from the front: the full width (m) at a height: metres above
+ * the outline's bottom (0 or more), below its top (negative), or "top" / "bottom". Rows run from
+ * the bottom up; two rows at one height make a step.
+ */
+export type ShapeRow = [number, number | "top" | "bottom"];
+
+/**
+ * The across shape as a section loop (x across about `c0`, y up), symmetric, reaching just past
+ * the outline's bottom and top; which segments are the full-width uprights (by role suffix and
+ * side), and a word per other shaped face.
+ */
+export function shapeLoop(
+  id: string,
+  rows: unknown,
+  c0: number,
+  bot: number,
+  top: number,
+): {
+  loop: LoopSpec;
+  outer: Map<string, number>;
+  words: string[];
+  wmax: number;
+} {
+  const H = top - bot;
+  const fix =
+    'give across: { shape: [[0.084, "bottom"], [0.084, -0.012], [0.06, "top"]] } (full width at a height: metres above the bottom, negative below the top)';
+  if (!Array.isArray(rows) || rows.length < 1)
+    bad(id, "across shape needs rows [width, at].", fix);
+  const ys = (rows as unknown[]).map((r, k) => {
+    const [w, at] = (Array.isArray(r) ? r : []) as [unknown, unknown];
+    const y =
+      at === "top"
+        ? top
+        : at === "bottom"
+          ? bot
+          : typeof at === "number" && Number.isFinite(at)
+            ? at >= 0
+              ? bot + at
+              : top + at
+            : NaN;
+    if (!(typeof w === "number" && w > 0) || !Number.isFinite(y))
+      bad(id, `across shape row ${k} is ${JSON.stringify(r)}.`, fix);
+    if (y < bot - 1e-9 || y > top + 1e-9)
+      bad(
+        id,
+        `across shape row ${k} lies at ${fmt(y - bot)} m above the bottom, outside the outline's height ${fmt(H)} m.`,
+        `give at between 0 and ${fmt(H)} (or -${fmt(H)} to 0 from the top)`,
+      );
+    return { w: w as number, y: y as number, k };
+  });
+  // bottom up; rows at one height keep their order (a step)
+  ys.sort((a, b) => a.y - b.y || a.k - b.k);
+  const pts = [
+    { w: ys[0]!.w, y: bot - 1e-4 },
+    ...ys,
+    { w: ys[ys.length - 1]!.w, y: top + 1e-4 },
+  ];
+  const right: V2[] = [];
+  for (const q of pts) {
+    const p: V2 = [c0 + q.w / 2, q.y];
+    const l = right[right.length - 1];
+    const l2 = right[right.length - 2];
+    if (l && Math.hypot(l[0] - p[0], l[1] - p[1]) <= 1e-7) continue;
+    // one upright, not two in a row
+    if (
+      l &&
+      l2 &&
+      Math.abs(l[0] - p[0]) < 1e-9 &&
+      Math.abs(l2[0] - p[0]) < 1e-9
+    )
+      right[right.length - 1] = p;
+    else right.push(p);
+  }
+  const left: V2[] = right.map(([x, y]) => [2 * c0 - x, y] as V2).reverse();
+  const all: V2[] = [left[left.length - 1]!, ...right, ...left];
+  // drop the repeat of the start at the end (the loop closes itself)
+  all.pop();
+  const wmax = Math.max(...ys.map((q) => q.w));
+  const outer = new Map<string, number>();
+  const words: string[] = [];
+  const segs = all.slice(1).map((to) => ({ to }));
+  const n = segs.length;
+  for (let k = 0; k <= n; k++) {
+    const a = all[k]!;
+    const z = all[(k + 1) % all.length]!;
+    const role = k === n ? "close" : String(k);
+    const dx = z[0] - a[0];
+    const dy = z[1] - a[1];
+    const side = (a[0] + z[0]) / 2 - c0;
+    if (Math.abs(dx) < 1e-7 && Math.abs(Math.abs(side) - wmax / 2) < 1e-7) {
+      outer.set(role, Math.sign(side));
+      continue;
+    }
+    if (
+      Math.abs(dy) < 1e-7 &&
+      (Math.abs(a[1] - bot + 1e-4) < 1e-9 || Math.abs(a[1] - top - 1e-4) < 1e-9)
+    )
+      continue;
+    const kind =
+      Math.abs(dy) < 1e-7 ? "ledge" : Math.abs(dx) < 1e-7 ? "upright" : "slope";
+    words.push(`shape.${role} ${kind} on the ${side > 0 ? "+" : "-"} side`);
+  }
+  return {
+    loop: { start: all[0]!, segments: segs, close: true },
+    outer,
+    words,
+    wmax,
+  };
 }
 
 export type SwellBlend = "smooth" | "linear" | "step";
@@ -1025,6 +1137,37 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
                   : null,
           { merge: true },
         );
+      } else if ("shape" in across) {
+        const sh = shapeLoop(id, across.shape, c0, b.min[1], b.max[1]);
+        const uc = (b.min[0] + b.max[0]) / 2;
+        p.intersect(
+          throughTool(
+            cad,
+            id,
+            sh.loop,
+            mul(ax.u, uc),
+            ax.n,
+            ax.v,
+            reach,
+            "shape",
+          ),
+        );
+        // the full-width uprights are still the body's flat sides; the rest named by the way
+        // they face (shape.<k>), listed in the reply
+        p.rename(
+          (f) => {
+            if (f.op !== id || !f.role.startsWith("shape.")) return null;
+            const k = f.role.slice(6);
+            if (sh.outer.has(k))
+              return `${id}:${sh.outer.get(k)! > 0 ? capEnd : capStart}`;
+            return null;
+          },
+          { merge: true },
+        );
+        addRefLine(
+          p,
+          `across shape: ${sh.words.length} shaped faces (${sh.words.join(", ")}); widest ${fmt(sh.wmax)} m, the outline's height ${fmt(b.max[1] - b.min[1])} m`,
+        );
       } else if ("section" in across) {
         const uc = (b.min[0] + b.max[0]) / 2;
         p.intersect(
@@ -1043,7 +1186,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
         bad(
           id,
           `across ${JSON.stringify(across)} is not a profile.`,
-          'use "flat", { chamfer: m }, { round: m }, { taper: [w_top, w_bottom] } or { section: loop }',
+          'use "flat", { chamfer: m }, { round: m }, { taper: [w_top, w_bottom] }, { shape: [[width, at], ...] } or { section: loop }',
         );
     }
     (spec.views ?? []).forEach((v, i) => {

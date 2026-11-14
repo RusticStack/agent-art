@@ -45,6 +45,7 @@ import {
   transformPrims,
 } from "./features-outline.ts";
 import type { OutlineSpec } from "./features-outline.ts";
+import { facesByWay } from "./face-words.ts";
 
 export type { OutlineSpec };
 
@@ -495,8 +496,8 @@ export function applyFeature(
     fail(
       "query.name",
       `${label}: no face is named "${spec.face}".`,
-      `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}`,
-      "use one of those names",
+      `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}; the faces by the way they face: ${facesByWay(geo)}`,
+      'use one of those names, or a direction word (face: "top")',
     );
   const host: FaceInfo = geo.face(spec.face, label);
   const hostSet = hull.regionsOf(
@@ -648,15 +649,35 @@ export function applyFeature(
   // a ring round an opening (outline: { ref, offset, ring: true }): its centre lies in the
   // opening, so the plane of a flat host face stands in for the face there
   const ring = spec.ring === true && !h0 && host.planar;
-  if (!h0 && !ring)
+  if (!h0 && !ring) {
+    // how far off, which way, the nearest place on the face and the face the centre does lie on
+    const fo = host.frame;
+    const d0 = sub(o0, fo.origin);
+    const qa = dot(d0, fo.across);
+    const qu = dot(d0, fo.up);
+    const clampIn = (v: number, r: [number, number]) => {
+      const m = Math.min(0.25 * (r[1] - r[0]), 0.002);
+      return Math.min(r[1] - m, Math.max(r[0] + m, v));
+    };
+    const ca = clampIn(qa, host.across);
+    const cu = clampIn(qu, host.up);
+    const target = add(
+      add(add(fo.origin, scale(fo.across, ca)), scale(fo.up, cu)),
+      scale(host.normal, dot(d0, host.normal)),
+    );
+    const mv = sub(target, o0);
+    const dist = Math.hypot(...mv);
+    const under = hitAt(o0, host.normal, null);
+    const there = under ? mesh.regions[under.region]!.name : "";
     fail(
       "section.plane",
-      `${label}: its centre ${fmtP(o0)} m is not on face "${spec.face}".`,
+      `${label}: its centre ${fmtP(o0)} m is not on face "${spec.face}": it lies ${fmtMm(dist)} past the face's border${there ? `, on face "${there}"` : ", over nothing of the part"}.`,
       `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
       spec.ring
         ? "a ring needs a flat host face; give the face of the opening's side"
-        : `change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
+        : `move its centre ${fmtMm(dist)} toward ${describeDirection(mv)}, to ${fmtP(target)} m${there ? `, or name face "${there}"` : ""}; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
     );
+  }
   const pm = ring
     ? sub(o0, scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)))
     : add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
@@ -1308,7 +1329,40 @@ export function applyFeature(
             h + s.sink + 1e-3,
             clipId,
           );
-          t.intersect(slab);
+          try {
+            t.intersect(slab);
+          } catch (e) {
+            if (!(e instanceof KernelError && e.code === "boolean.empty"))
+              throw e;
+            // the outline lies wholly where the face it names is not (covered by a feature
+            // before it, or past its border): say which face is under it instead
+            // the face most of the outline's points stand on (a ring's centre is open)
+            const votes = new Map<string, number>();
+            for (const q of [[0, 0] as V2, ...outlinePoints(s.prims)]) {
+              const P = add(
+                add(s.o, scale(s.x, q[0] * 0.98)),
+                scale(s.y, q[1] * 0.98),
+              );
+              const u = hull.ray(
+                add(P, scale(s.n, BIG)),
+                scale(s.n, -1),
+                null,
+              )[0];
+              if (!u) continue;
+              const nm = mesh.regions[u.region]!.name;
+              votes.set(nm, (votes.get(nm) ?? 0) + 1);
+            }
+            const there =
+              [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+            fail(
+              "section.plane",
+              `${label}: kept to face "${spec.face}" (off_face), nothing of its outline stays: the outline lies wholly off what is left of that face${there ? `; at its centre the part's face is "${there}"` : ""}.`,
+              `centre ${fmtP(s.o)} m`,
+              there
+                ? `name face "${there}" (the feature stands on it), or leave off_face out`
+                : "move the outline onto the face, or leave off_face out",
+            );
+          }
           t.rename((f) => (f.op === clipId ? `${id}:end${sfx}` : null), {
             merge: true,
           });
