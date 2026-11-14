@@ -295,6 +295,33 @@ export function alongTool(
   };
   const tools: Part[] = [];
   const words = new Set<string>();
+  // a shaped face's name means one face along the whole body: the same kind on the same side
+  // (and the same count from the bottom) keeps one name in every piece; a number that means
+  // another face in a later piece (its rows differ) gets a name of its own
+  const nameOf = new Map<string, string>();
+  const usedNames = new Set<string>();
+  const pieceNames = (w: string[]): Map<string, string> => {
+    const out = new Map<string, string>();
+    const seen = new Map<string, number>();
+    for (const line of w) {
+      const m = /^shape\.(\S+) (.*)$/.exec(line);
+      if (!m) continue;
+      const k = m[1]!;
+      const n = (seen.get(m[2]!) ?? 0) + 1;
+      seen.set(m[2]!, n);
+      const meaning = `${m[2]} #${n}`;
+      let name = nameOf.get(meaning);
+      if (!name) {
+        name = `shape.${k}`;
+        for (let j = 2; usedNames.has(name); j++) name = `shape.${k}_${j}`;
+        nameOf.set(meaning, name);
+        usedNames.add(name);
+        words.add(`${name} ${m[2]}`);
+      }
+      out.set(k, name);
+    }
+    return out;
+  };
   let wmax = 0;
   const piece = (
     u0: number,
@@ -311,6 +338,7 @@ export function alongTool(
       ruled: true,
     });
     const outer = A.sh.outer;
+    const shaped = pieceNames(A.sh.words);
     t.rename(
       (f) => {
         if (f.op !== id) return null;
@@ -319,11 +347,10 @@ export function alongTool(
           const s = outer.get(k)! > 0 ? caps.plus : caps.minus;
           return `${id}:${s}`;
         }
-        return `${id}:shape.${k}`;
+        return `${id}:${shaped.get(k) ?? `shape.${k}`}`;
       },
       { merge: true },
     );
-    for (const w of A.sh.words) words.add(w);
     wmax = Math.max(wmax, A.sh.wmax, B.sh.wmax);
     tools.push(t);
   };

@@ -54,6 +54,7 @@ import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
 import { checking } from "./check-mode.ts";
+import { applyFlatsPattern, isFlatsLayout } from "./flats.ts";
 
 export type { Layout };
 
@@ -1561,9 +1562,17 @@ export function patternKinds(
     };
   return {
     pattern: one("pattern", (p, id, s) =>
-      (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
-        ? wrappedRibsResult(cad, p, id, s)
-        : applyPattern(cad, p, id, s),
+      isFlatsLayout((s as PatternSpec).layout)
+        ? {
+            text: applyFlatsPattern(cad, p, id, s),
+            names: [],
+            copies: [],
+            dropped: [],
+            ms: 0,
+          }
+        : (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
+          ? wrappedRibsResult(cad, p, id, s)
+          : applyPattern(cad, p, id, s),
     ),
     band: one("band", (p, id, s) => applyBand(cad, p, id, s)),
     wrapped_plate: one("wrapped_plate", (p, id, s) =>
