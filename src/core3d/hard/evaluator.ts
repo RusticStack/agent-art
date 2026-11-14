@@ -32,6 +32,7 @@ import { formKinds } from "./forms.ts";
 import { glassKinds } from "./glass.ts";
 import { patternKinds } from "./patterns.ts";
 import { roundDetailKinds } from "./round-detail.ts";
+import { surfaceDetailKinds } from "./surface-detail.ts";
 import { profileKinds } from "./profile.ts";
 import { withRefs } from "./refs.ts";
 import type { RefOptions } from "./refs.ts";
@@ -77,6 +78,7 @@ export function buildEvaluator(
         ...featureKinds(cad),
         ...patternKinds(cad),
         ...roundDetailKinds(cad),
+        ...surfaceDetailKinds(cad),
         ...cableKinds(cad),
         ...glassKinds(cad),
         ...finishKinds(cad),

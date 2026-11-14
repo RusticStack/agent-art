@@ -1233,6 +1233,31 @@ function followTool(
   return prism;
 }
 
+/**
+ * `label: true` on a plate, boss or panel: its top face becomes `<id>:label` (`.left` / `.right`
+ * on a mirrored pair), a region kept for lettering. The lettering itself is a later phase.
+ */
+function labelTop(p: Part, id: string): void {
+  let n = 0;
+  p.rename(
+    (f) => {
+      if (f.op !== id) return null;
+      const m =
+        /^(top|panel\.top|plate\.top)(\.left|\.right)?(#\d+)?$/.exec(f.role) ??
+        (/^top/.test(f.role) ? [f.role, "top", ""] : null);
+      if (!m) return null;
+      n++;
+      return `${id}:label${m[2] ?? ""}`;
+    },
+    { merge: true },
+  );
+  const r = replies.get(p) ?? "";
+  replies.set(
+    p,
+    `${r}${r ? " " : ""}Label region: "${id}:label" (${n} face${n === 1 ? "" : "s"}) is kept flat for lettering; the lettering itself is a later phase.`,
+  );
+}
+
 // ---------- recipe steps ----------
 
 /**
@@ -1252,8 +1277,14 @@ export function featureKinds(
         `give inputs: ["<body op>"]`,
       );
     const p = src.copy();
+    const spec = a.params as unknown as FeatureSpec & { label?: boolean };
     try {
-      applyFeature(cad, p, a.op.id, kind, a.params as unknown as FeatureSpec);
+      applyFeature(cad, p, a.op.id, kind, spec);
+      if (
+        spec.label &&
+        (kind === "plate" || kind === "boss" || kind === "panel")
+      )
+        labelTop(p, a.op.id);
     } catch (e) {
       p.dispose();
       throw e;
