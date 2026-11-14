@@ -14,6 +14,9 @@ import { buildPlate } from "../../../../../src/core3d/soft/plate.ts";
 import { buildStepped } from "../../../../../src/core3d/soft/steps.ts";
 import { buildSkin } from "../../../../../src/core3d/soft/skin.ts";
 import { runIn, continueInto } from "../../../../../src/core3d/soft/runin.ts";
+import { MeshKernel } from "../../../../../src/core3d/kernel/mesh/index.ts";
+import { joinBodies } from "../../../../../src/core3d/soft/join.ts";
+import { fitToViews } from "../../../../../src/core3d/fit/views.ts";
 import { compareOutlines } from "../../../../../src/core3d/compare/outlines.ts";
 import {
   findOutline,
@@ -50,14 +53,29 @@ const refs = {
   files: Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.file])),
 };
 for (const p of refs.pictures) if (views[p.name]) p.file = views[p.name].file;
+type RunIn = { into: string; length: number; dir?: Vec3; flare?: number };
 type BodyItem = {
   name: string;
   kind: "from_views" | "plate" | "steps";
   spec: Record<string, unknown>;
   mirror?: boolean;
-  run_in?: { into: string; length: number; dir?: Vec3; flare?: number };
+  run_in?: RunIn | RunIn[];
+  /** heights not seen in a side view: a side profile made from handles, fitted to all views */
+  fit?: {
+    z: [number, number];
+    nose: number;
+    handles: {
+      name: "bottom" | "top";
+      value: number;
+      min: number;
+      max: number;
+    }[];
+    outlines: { outline: string; picture?: string }[];
+  };
   continue?: { into: string; length: number };
   sheet?: boolean;
+  /** with the flag "join": weld this body into another */
+  weld?: { into: string; depth?: number };
 };
 const spec = JSON.parse(fs.readFileSync(specFile, "utf8")) as {
   bodies: BodyItem[];
@@ -88,7 +106,66 @@ function plateSpec(s: Record<string, unknown>): Record<string, unknown> {
 
 for (const it of items) {
   let b: SoftBody;
-  if (it.kind === "from_views") {
+  if (it.kind === "from_views" && it.fit) {
+    const fit = it.fit;
+    const left = viewFrame(refs, "left", { origin_px });
+    const pname = `${it.name}_fitprofile`;
+    // the profile as a side-view outline: a box from z0 to z1 with a sloped nose
+    const profileOf = (v: Record<string, number>) => {
+      const [z0, z1] = fit.z;
+      const zn = z1 - fit.nose;
+      const mid = (v.bottom + v.top) / 2;
+      const w: Vec3[] = [
+        [0, v.bottom, z0],
+        [0, v.top, z0],
+        [0, v.top, zn],
+        [0, mid, z1],
+        [0, v.bottom, zn],
+      ];
+      const px = w.map((p) => left.projector.px(p) as [number, number]);
+      const xs = px.map((p) => p[0]);
+      const ys = px.map((p) => p[1]);
+      refs.outlines = refs.outlines.filter((o) => o.name !== pname);
+      refs.outlines.push({
+        name: pname,
+        picture: "left",
+        closed: true,
+        made_by: "polygon",
+        bounds_px: [
+          Math.min(...xs),
+          Math.min(...ys),
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+        ],
+        segments_px: px.map((p, i) => [...p, ...px[(i + 1) % px.length]]),
+      } as never);
+    };
+    const make = (v: Record<string, number>) => {
+      profileOf(v);
+      return buildFromViews(
+        it.name,
+        { origin_px, ...it.spec, profile: pname } as never,
+        { refs },
+      );
+    };
+    const others = [...built.entries()].flatMap(([n, ob]) => {
+      const m = items.find((x) => x.name === n);
+      return m?.mirror ? [ob.mesh, mirrored(ob.mesh)] : [ob.mesh];
+    });
+    const res = fitToViews({
+      handles: fit.handles.map((h) => ({ ...h })),
+      build: (v) => {
+        const m = make(v).mesh;
+        return concat([...others, m, ...(it.mirror ? [mirrored(m)] : [])]);
+      },
+      refs,
+      outlines: fit.outlines,
+      origin_px,
+    });
+    lines.push(...res.lines);
+    b = make(res.values);
+    lines.push(...b.report.slice(0, 1));
+  } else if (it.kind === "from_views") {
     b = buildFromViews(it.name, { origin_px, ...it.spec } as never, { refs });
     lines.push(...b.report.filter((l) => !l.startsWith("assumed")));
   } else if (it.kind === "plate") {
@@ -105,10 +182,10 @@ for (const it of items) {
       lines.push(...b.report.slice(0, 1));
     }
   }
-  if (it.run_in) {
-    const into = built.get(it.run_in.into);
+  for (const ri of [it.run_in ?? []].flat()) {
+    const into = built.get(ri.into);
     if (into) {
-      b = runIn(it.name, b, into, it.run_in);
+      b = runIn(it.name, b, into, ri);
       lines.push(...b.report.slice(0, 1));
     }
   }
@@ -120,7 +197,25 @@ for (const it of items) {
   parts.push(b.mesh);
   if (it.mirror) parts.push(mirrored(b.mesh));
 }
-const model = concat(parts);
+let model = concat(parts);
+if (flags.includes("join")) {
+  const k = await MeshKernel.load();
+  const jp = items.map((it) => ({
+    name: it.name,
+    body: built.get(it.name) as SoftBody,
+    ...(it.mirror ? { mirror: true } : {}),
+    ...(it.weld ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 } : {}),
+  }));
+  const t0 = Date.now();
+  const joined = joinBodies(k, "craft", jp as never);
+  lines.push(
+    `join: ${((Date.now() - t0) / 1000).toFixed(1)} s; ${joined.report
+      .filter((x) => /^(join|welds|contact|craft)/.test(x))
+      .join(" | ")
+      .slice(0, 700)}`,
+  );
+  model = joined.mesh;
+}
 
 // whole-model facts: closed or not, smallest face angle
 const chk = checkMesh(model);
