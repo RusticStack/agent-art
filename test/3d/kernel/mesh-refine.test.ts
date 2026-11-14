@@ -53,7 +53,7 @@ function volume(P: ArrayLike<number>, T: ArrayLike<number>): number {
 test("refineEdges: every edge under the length, closed and valid, same volume and regions", () => {
   const m = box();
   const r = refineEdges(m, 0.4);
-  assert.ok(r.mesh.check?.ok, r.mesh.check?.message);
+  assert.ok(r.mesh.check?.ok, r.mesh.check?.message ?? "");
   assert.ok(r.report.longest <= 0.4 + 1e-9, `${r.report.longest}`);
   assert.ok(Math.abs(volume(r.mesh.positions, r.mesh.triangles) - 6) < 1e-9);
   assert.equal(r.mesh.regions.length, 6);
