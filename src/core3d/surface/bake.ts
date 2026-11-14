@@ -12,13 +12,29 @@ import type { Topology } from "./topology.ts";
 import type { UVLayout } from "./unwrap.ts";
 
 export interface BakeOptions {
-  /** Rays per texel (default 16), how far they look (metres, default a tenth of the model's diagonal), and one sample per `step` x `step` texels (default 1, 2 above 2048 texels). false: no occlusion map. */
-  occlusion?: { rays?: number; distance?: number; step?: number } | false;
-  /** How far an edge counts, metres (default 2.5 texels). */
+  /**
+   * Rays per texel (default 16), how far they look (metres, default a tenth of the model's
+   * diagonal), one sample per `step` x `step` texels (default 1, 2 above 2048 texels), and `smooth`:
+   * the ray noise averaged out over this many texels round each one (default 2; 0 keeps the raw
+   * rays), only with texels of the same face and chart facing the same way, so creases stay sharp.
+   * false: no occlusion map.
+   */
+  occlusion?:
+    | { rays?: number; distance?: number; step?: number; smooth?: number }
+    | false;
   curvature?: {
+    /** How far from an edge the curvature reaches, millimetres (default 0.8; at least one texel). */
+    width_mm?: number;
+    /** The same in metres (older form; `width_mm` wins). */
     radius?: number;
     /** Inside one face, edges folding less than this (degrees, default 15) are its tessellation and do not count. */
     inside?: number;
+    /**
+     * Facet edges of a faceted body: folds less than this (degrees, default 20) between facets of
+     * one body (inside one face or between two of its faces) do not count, so a faceted form is not
+     * lit at every facet border. 0 marks every fold over `inside`.
+     */
+    facets?: number;
   };
   /** Padding past chart borders, texels (default 16: the gaps between charts fill, so filtered and mipmapped textures do not pull in a neighbour). */
   pad?: number;
@@ -56,6 +72,8 @@ export interface Bake {
   thin: number;
   /** Texel centres in two triangles (0 for a valid layout). */
   overlaps: number;
+  /** How the occlusion and curvature were baked: rays per texel, smoothing in texels, curvature reach in millimetres. */
+  settings: { rays: number; smooth: number; curvature_mm: number };
 }
 
 /** Normals per triangle corner: averaged over the corner's neighbours in the same face within 50 degrees. */
@@ -231,14 +249,73 @@ export function bake(
         }
     }
   }
+  // the ray noise averaged out: a weighted mean over the texels round each one on the same face and
+  // chart, facing the same way (normals within about 25 degrees)
+  const smooth =
+    opts.occlusion === false
+      ? 0
+      : Math.max(0, Math.round(opts.occlusion?.smooth ?? 2));
+  if (smooth > 0 && occlusion.length) {
+    const src = occlusion;
+    const out = new Float32Array(N);
+    const r = smooth;
+    const wts: number[] = [];
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++)
+        wts.push(Math.exp(-(dx * dx + dy * dy) / (0.5 * r * r + 0.5)));
+    for (let y = 0; y < S; y++)
+      for (let x = 0; x < S; x++) {
+        const i = y * S + x;
+        if (!covered[i]) continue;
+        const f = m.region[tri[i]],
+          ch = layout.chartOf[tri[i]];
+        const nx = normal[i * 3],
+          ny = normal[i * 3 + 1],
+          nz = normal[i * 3 + 2];
+        let sw = 0,
+          sv = 0,
+          k = 0;
+        for (let dy = -r; dy <= r; dy++)
+          for (let dx = -r; dx <= r; dx++, k++) {
+            const xx = x + dx,
+              yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= S || yy >= S) continue;
+            const j = yy * S + xx;
+            if (
+              !covered[j] ||
+              m.region[tri[j]] !== f ||
+              layout.chartOf[tri[j]] !== ch
+            )
+              continue;
+            const d =
+              nx * normal[j * 3] +
+              ny * normal[j * 3 + 1] +
+              nz * normal[j * 3 + 2];
+            if (d < 0.9) continue;
+            sw += wts[k];
+            sv += wts[k] * src[j];
+          }
+        out[i] = sw > 0 ? sv / sw : src[i];
+      }
+    occlusion = out;
+  }
   ms.occlusion = performance.now() - t0;
 
   // curvature from the edges between faces
   t0 = performance.now();
   const curvature = new Float32Array(N);
-  const radius = opts.curvature?.radius ?? 2.5 / layout.density;
+  const wmm = opts.curvature?.width_mm;
+  if (wmm !== undefined && !(wmm > 0))
+    throw new Error(
+      `bake: curvature width_mm ${wmm} must be millimetres above 0`,
+    );
+  const radius =
+    wmm !== undefined
+      ? wmm / 1000
+      : (opts.curvature?.radius ?? Math.max(0.0008, 1 / layout.density));
   if (!(radius > 0))
     throw new Error(`bake: curvature radius ${radius} must be metres above 0`);
+  const facetAngle = ((opts.curvature?.facets ?? 20) * Math.PI) / 180;
   {
     const T = tr.length / 3;
     const segs: number[] = [];
@@ -254,6 +331,12 @@ export function bake(
         // inside one face, a small fold is the tessellation of a curved face, not an edge: summed
         // at its corners it would mark every vertex (dots along a cylinder)
         if (m.region[t] === m.region[q] && Math.abs(d) < tessAngle) continue;
+        // in one body, a shallow fold is a facet border of one form (a faceted body), not an edge to wear
+        if (
+          Math.abs(d) < facetAngle &&
+          bodyOfRegion[m.region[t]] === bodyOfRegion[m.region[q]]
+        )
+          continue;
         const a = tr[t * 3 + k] * 3,
           b = tr[t * 3 + ((k + 1) % 3)] * 3;
         segs.push(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2]);
@@ -374,6 +457,14 @@ export function bake(
     ms,
     thin: cov.thin,
     overlaps: cov.overlaps,
+    settings: {
+      rays:
+        opts.occlusion === false
+          ? 0
+          : Math.max(1, Math.round(opts.occlusion?.rays ?? 16)),
+      smooth,
+      curvature_mm: +(radius * 1000).toFixed(3),
+    },
   };
 }
 
@@ -385,5 +476,5 @@ export function bakeLine(b: Bake): string {
   const parts = Object.entries(b.ms)
     .map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`)
     .join(", ");
-  return `bake: ${b.size} x ${b.size} texels, ${cov} covered, ${b.bodies.length} bodies, ${b.faceNames.length} faces, padded ${b.pad} texels, ${(total / 1000).toFixed(1)} s (${parts})${b.occlusion.length ? "" : ", no occlusion"}`;
+  return `bake: ${b.size} x ${b.size} texels, ${cov} covered, ${b.bodies.length} bodies, ${b.faceNames.length} faces, padded ${b.pad} texels, ${(total / 1000).toFixed(1)} s (${parts})${b.occlusion.length ? `; occlusion ${b.settings.rays} rays a texel${b.settings.smooth ? `, smoothed over ${b.settings.smooth} texels` : ""}` : ", no occlusion"}; curvature reaches ${b.settings.curvature_mm} mm from an edge`;
 }
