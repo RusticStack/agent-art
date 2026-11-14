@@ -15,8 +15,12 @@ export interface BakeOptions {
   /** Rays per texel (default 16), how far they look (metres, default a tenth of the model's diagonal), and one sample per `step` x `step` texels (default 1, 2 above 2048 texels). false: no occlusion map. */
   occlusion?: { rays?: number; distance?: number; step?: number } | false;
   /** How far an edge counts, metres (default 2.5 texels). */
-  curvature?: { radius?: number };
-  /** Padding past chart borders, texels (default half the margin, at least 2). */
+  curvature?: {
+    radius?: number;
+    /** Inside one face, edges folding less than this (degrees, default 15) are its tessellation and do not count. */
+    inside?: number;
+  };
+  /** Padding past chart borders, texels (default 16: the gaps between charts fill, so filtered and mipmapped textures do not pull in a neighbour). */
   pad?: number;
   /** Body owners from the recipe, for the region (body) map. */
   owners?: Map<string, string>;
@@ -240,12 +244,16 @@ export function bake(
     const segs: number[] = [];
     const ang: number[] = [];
     const minAngle = (2 * Math.PI) / 180;
+    const tessAngle = ((opts.curvature?.inside ?? 15) * Math.PI) / 180;
     for (let t = 0; t < T; t++)
       for (let k = 0; k < 3; k++) {
         const q = topo.nb[t * 3 + k];
         if (q < t) continue; // each edge once (borders have q = -1)
         const d = topo.dihedral[t * 3 + k];
         if (Math.abs(d) < minAngle) continue;
+        // inside one face, a small fold is the tessellation of a curved face, not an edge: summed
+        // at its corners it would mark every vertex (dots along a cylinder)
+        if (m.region[t] === m.region[q] && Math.abs(d) < tessAngle) continue;
         const a = tr[t * 3 + k] * 3,
           b = tr[t * 3 + ((k + 1) % 3)] * 3;
         segs.push(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2]);
@@ -331,10 +339,7 @@ export function bake(
 
   // ids and padding
   t0 = performance.now();
-  const pad = Math.max(
-    0,
-    Math.round(opts.pad ?? Math.max(2, layout.margin / 2)),
-  );
+  const pad = Math.max(0, Math.round(opts.pad ?? 16));
   const triPad = tri.slice();
   dilateLabels(triPad, S, pad);
   const face = new Int32Array(N).fill(-1);

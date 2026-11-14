@@ -255,15 +255,33 @@ export function compose(
     for (const i of r.regions) out[i] = 1;
     return out;
   };
-  const faceFrame = (face: string) => {
-    const set = faceSet({ face }, "the stamp's face");
+  const faceFrame = (face: string, near?: V3, what = "the stamp") => {
+    const set = faceSet({ face }, what);
     const c: V3 = [0, 0, 0],
       n: V3 = [0, 0, 0];
     let A = 0;
     const P = mesh.positions,
       tr = mesh.triangles;
+    let best = Infinity;
+    let bestT = -1;
     for (let t = 0; t < tr.length / 3; t++) {
       if (!set[mesh.region[t]]) continue;
+      if (near) {
+        let d = 0;
+        for (let a = 0; a < 3; a++) {
+          const g =
+            (P[tr[t * 3] * 3 + a] +
+              P[tr[t * 3 + 1] * 3 + a] +
+              P[tr[t * 3 + 2] * 3 + a]) /
+            3;
+          d += (g - near[a]) ** 2;
+        }
+        if (d < best) {
+          best = d;
+          bestT = t;
+        }
+        continue;
+      }
       const p = [0, 1, 2].map((k) => [
         P[tr[t * 3 + k] * 3],
         P[tr[t * 3 + k] * 3 + 1],
@@ -283,9 +301,34 @@ export function compose(
         n[k] += cr[k] / 2;
       }
     }
-    const nl = Math.hypot(...n) || 1;
-    const normal = n.map((x) => x / nl) as V3;
-    const centre = c.map((x) => x / (A || 1)) as V3;
+    let normal: V3, centre: V3;
+    if (near) {
+      // the face's triangle nearest the point: its normal, the point dropped onto its plane
+      const t = bestT;
+      const p0 = [0, 1, 2].map((a) => P[tr[t * 3] * 3 + a]);
+      const e1 = [0, 1, 2].map((a) => P[tr[t * 3 + 1] * 3 + a] - p0[a]),
+        e2 = [0, 1, 2].map((a) => P[tr[t * 3 + 2] * 3 + a] - p0[a]);
+      const cr = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+      ];
+      const l = Math.hypot(...cr) || 1;
+      normal = cr.map((x) => x / l) as V3;
+      const d =
+        (near[0] - p0[0]) * normal[0] +
+        (near[1] - p0[1]) * normal[1] +
+        (near[2] - p0[2]) * normal[2];
+      centre = near.map((x, k) => x - d * normal[k]) as V3;
+    } else {
+      const nl = Math.hypot(...n);
+      if (!(nl > 0.5 * A))
+        throw new Error(
+          `${what}: face "${face}" is curved all round (its normals cancel out); give at: { point: [x, y, z] } or { landmark } on it`,
+        );
+      normal = n.map((x) => x / nl) as V3;
+      centre = c.map((x) => x / (A || 1)) as V3;
+    }
     // up: world +Y on the face; on a face looking up or down, world -Z (the top view's up)
     const ref: V3 =
       Math.abs(normal[1]) > 0.9 ? [0, 0, -Math.sign(normal[1])] : [0, 1, 0];
@@ -318,7 +361,7 @@ export function compose(
         );
       return l.at;
     }
-    if (at.face) return faceFrame(at.face).centre;
+    if (at.face) return faceFrame(at.face, undefined, what).centre;
     throw new Error(`${what}: give a landmark, a point [x, y, z] or a face`);
   };
 
@@ -556,7 +599,11 @@ export function compose(
       } else if (L.kind === "stamp") {
         if (!L.face)
           throw new Error(`${what}: a stamp needs face: "<face name>"`);
-        const f = faceFrame(L.face);
+        const f = faceFrame(
+          L.face,
+          L.at ? pointOf({ ...L.at, face: undefined }, what) : undefined,
+          what,
+        );
         if (!L.on)
           for (let i = 0; i < N; i++)
             if (b.face[i] < 0 || !f.set[b.face[i]]) cover[i] = 0;

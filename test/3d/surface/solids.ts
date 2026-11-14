@@ -168,6 +168,12 @@ export function soft() {
               center: [0, 0.01, 0.09],
               radii: [0.03, 0.025, 0.05],
             },
+            {
+              kind: "ellipsoid",
+              name: "tail",
+              center: [0, 0.03, -0.09],
+              radii: [0.012, 0.04, 0.03],
+            },
           ],
           smoothness: 0.02,
           resolution: 0.004,

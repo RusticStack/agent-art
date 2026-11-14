@@ -24,7 +24,7 @@ export interface UnwrapOptions {
   density?: number;
   /** Atlas side in texels (square). Default: 1024 when no density is given, else the smallest power of two that fits. */
   size?: number;
-  /** Texels between charts (half at the atlas border). Default 4. */
+  /** Texels between charts (half at the atlas border). Default 8. */
   margin?: number;
   /** Charts do not fold across edges sharper than this, degrees. Default 50. */
   angle?: number;
@@ -600,10 +600,10 @@ function packRows(
 
 export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
   const t0 = performance.now();
-  const margin = opts.margin ?? 4;
+  const margin = opts.margin ?? 8;
   if (!(margin >= 0 && margin <= 64))
     throw new Error(
-      `unwrap: margin ${margin} must be 0 to 64 texels (default 4)`,
+      `unwrap: margin ${margin} must be 0 to 64 texels (default 8)`,
     );
   const angle = ((opts.angle ?? 50) * Math.PI) / 180;
   if (!(angle > 0 && angle <= Math.PI))
