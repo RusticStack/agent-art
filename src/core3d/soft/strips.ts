@@ -29,11 +29,44 @@ export function stripWords(s: {
   smallest: { area: number; at: V2 };
   thin: { deg: number; at: V2; lines: string[] }[];
   err: number;
+  /** The network's last pass (see `network.ts`). */
+  net?: {
+    merged: number;
+    turned: number;
+    ribs: number;
+    least: number;
+    limit: number;
+    left: { deg: number; at: V2; lines: string[] }[];
+    follows?: string[];
+  };
 }): string[] {
   const out = [
     `strips: ${s.strips} strips between lengthwise lines, ${s.perStrip[0]} to ${s.perStrip[2]} panels each (median ${s.perStrip[1]}); ${s.stations} stations across the length (${s.bent} placed where the skin bends most, ${s.snapped} moved onto a corner or line end beside them; ${r3(s.err)} m left between two stations), ${s.columns} columns along it; one diagonal per strip (${s.turned} quads turned to agree, ${s.kept} kept the other diagonal where theirs would be thin or folded); knuckles (a facet turning back by over ${s.knuckleTol} deg along its strip): ${s.knuckles}${s.knuckles ? ` in ${s.knuckleStrips} strips (at ${(s.knuckleAt ?? []).slice(0, 4).map(at2).join(", ")})` : ""}`,
     `strips: largest panel ${r3(s.largest.area)} m2 at plan ${at2(s.largest.at)}, smallest ${r3(s.smallest.area)} m2 at ${at2(s.smallest.at)}${s.fans.length ? `; ${s.fans.map((f) => `the tip at ${at2(f.at)} ends in one fan of ${f.tris} panels${f.dropped ? ` (${f.dropped} points inside it left out)` : ""}`).join("; ")}` : ""}${s.mitres.length ? `; mitre lines from ${s.mitres.length} inner corner${s.mitres.length > 1 ? "s" : ""} (${s.mitres.map(at2).join(", ")}): the station there runs along the corner's bisector through the rows` : ""}`,
   ];
+  if (s.net) {
+    const n = s.net;
+    if (n.follows?.length)
+      out.push(
+        `network: ${n.follows.length} station${n.follows.length > 1 ? "s" : ""} follow a line running across the length (over 45 deg from it) instead of crossing it: ${n.follows.slice(0, 4).join("; ")}`,
+      );
+    out.push(
+      `network: last pass: ${n.merged} points merged into a neighbour, ${n.turned} edges turned, ${n.ribs} ribs cut across narrow cells; least flat face ${r3(n.least)} deg; ${
+        n.left.length
+          ? `${n.left.length} face${n.left.length > 1 ? "s" : ""} under ${n.limit} deg left: ${n.left
+              .slice(0, 6)
+              .map(
+                (t) =>
+                  `${r3(t.deg)} deg at ${at2(t.at)} (${t.lines.join(" and ")})`,
+              )
+              .join(
+                "; ",
+              )}${n.left.length > 6 ? `; ${n.left.length - 6} more` : ""}; move one of the two lines apart or end it on the other`
+          : `none under ${n.limit} deg`
+      }`,
+    );
+    return out;
+  }
   if (s.thin.length)
     out.push(
       `strips: ${s.thin.length} triangle${s.thin.length > 1 ? "s" : ""} under 15 deg: ${s.thin

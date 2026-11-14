@@ -181,9 +181,9 @@ test("the generated craft as strips: no knuckles, nose and tail gap held, triang
     Number(gap.match(new RegExp(`${p} largest ([\\d.]+) m`))![1]);
   assert.ok(part("nose") < 0.03, gap);
   assert.ok(part("tail") < 0.05, gap);
-  // thin panels are named with the two lines meeting there
+  // faces the network's last pass could not clear are named with the two lines meeting there
   assert.match(
     text,
-    /strips: \d+ triangles? under 15 deg: [\d.]+ deg at \[[-\d., ]+\] \(.+ and .+\)/,
+    /network: last pass: .*(faces? under 10 deg left: [\d.]+ deg at \[[-\d., ]+\] \(.+ and .+\)|none under 10 deg)/,
   );
 });

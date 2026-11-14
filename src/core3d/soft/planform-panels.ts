@@ -20,6 +20,7 @@ import {
   type StationChoice,
 } from "./strips.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import { clearThin, type ClearResult, type NetChain } from "./network.ts";
 import {
   segDist,
   type BorderSeg,
@@ -56,6 +57,8 @@ export interface LayoutLine {
   col?: boolean;
   /** It ends on the centre line (x 0): with strips it is not held off it. */
   toCentre?: boolean;
+  /** A stated panel line (a canopy's foot): never bent onto a line beside it. */
+  keep?: boolean;
   /** Its name in the reply (a crease, a spine's edge, a hollow's rim). */
   name?: string;
 }
@@ -79,6 +82,10 @@ export interface PanelOptions {
   cutDepth?: Record<string, number>;
   /** Panels in strips between lengthwise lines, stations across them (default false here). */
   strips?: boolean;
+  /** With strips: a flat face under this angle (degrees) is cleared by the last pass (default 10). */
+  least?: number;
+  /** With strips: lines nearer than this share of the size over a stretch are one (default 0.4). */
+  merge?: number;
 }
 
 /** A layout line's kind (for pictures of the layout). */
@@ -111,6 +118,16 @@ export interface StripStats {
   thin: { deg: number; at: V2; lines: string[] }[];
   /** Height error left between two stations, metres. */
   err: number;
+  /** The network's last pass. */
+  net?: {
+    merged: number;
+    turned: number;
+    ribs: number;
+    least: number;
+    limit: number;
+    left: { deg: number; at: V2; lines: string[] }[];
+    follows: string[];
+  };
 }
 
 export interface PanelStats {
@@ -478,7 +495,7 @@ export function panelMesh(
     const f = Math.min(d.r_top ?? s.edge.r, d.r_bottom ?? s.edge.r) / s.edge.r;
     return opts.rows.some((g) => g > 0 && Math.abs(g - f) < 0.15) ? 0 : f;
   };
-  const offOf = (s: Seg, a: V2, b: V2, f: number) =>
+  const offOf0 = (s: Seg, a: V2, b: V2, f: number) =>
     isCentre(a, b) ||
     s.cut ||
     s.edge.kind === "cut" ||
@@ -487,6 +504,7 @@ export function panelMesh(
       : f === CORNER_ROW
         ? cornerShare(s) * s.edge.r
         : f * s.edge.r;
+  const offOf = offOf0;
   for (const L of loopsR)
     for (let i = 0; i < L.length; i++) {
       const a = L[i];
@@ -780,6 +798,7 @@ export function panelMesh(
     hard: boolean;
     src: number;
     name?: string;
+    keep?: boolean;
   }[] = [];
   const margin = size * 0.35;
   const lineClear = (q: V2, toCentre = false) => {
@@ -858,7 +877,12 @@ export function panelMesh(
   const snapped: { src: number; onto: number; points: number }[] = [];
   for (let j = 0; j < resRuns.length; j++)
     for (let i = 0; i < j; i++) {
-      if (resRuns[i].snap === false || resRuns[j].snap === false) continue;
+      if (
+        resRuns[i].snap === false ||
+        resRuns[j].snap === false ||
+        resRuns[j].keep
+      )
+        continue;
       const A = resRuns[i].pts;
       let n = 0;
       const B = resRuns[j].pts.map((q) => {
@@ -967,6 +991,7 @@ export function panelMesh(
   // strips: the columns (stated station lines and the bisected columns) run from station to
   // station, ending on a station line; the station lines join the layout last
   let nCols = 0;
+  const ribFollows: string[] = [];
   if (strips) {
     const ribs = ribRuns.map((r) => r.pts);
     const hardPar: [V2, V2][] = [];
@@ -1037,6 +1062,75 @@ export function panelMesh(
       colXs.push(x);
     }
     nCols = new Set(colXs).size;
+    // the network (1a): a stated line running mostly across the length (over 45 degrees from it)
+    // is a rib over that stretch: a station whose z lies within the piece's z range (or the least
+    // gap of it) follows the piece instead of crossing it at a shallow angle
+    const pieces2: { pts: V2[]; name: string }[] = [];
+    for (const r of resRuns) {
+      if (r.src <= -2 || r.col) continue;
+      let cur: V2[] = [];
+      const flush = () => {
+        if (cur.length > 1 && dist(cur[0], cur[cur.length - 1]) > minGap)
+          pieces2.push({
+            pts: cur.slice().sort((a, b) => a[0] - b[0]),
+            name: r.name ?? "a line",
+          });
+        cur = [];
+      };
+      for (let i = 0; i + 1 < r.pts.length; i++) {
+        const a = r.pts[i];
+        const b = r.pts[i + 1];
+        const across =
+          Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) * Math.tan(45 / DEG);
+        if (!across) {
+          flush();
+          continue;
+        }
+        if (!cur.length) cur.push(a);
+        cur.push(b);
+      }
+      flush();
+    }
+    for (const rib of ribRuns) {
+      const zr = Number(rib.name?.match(/z (-?[\d.]+)/)?.[1]);
+      if (!Number.isFinite(zr)) continue;
+      // the inner chord: between the last row point at either end
+      const P = rib.pts;
+      const xs = P.map((q) => q[0]);
+      // (the longest of its segments: the rows sit near the ends)
+      let lo = -1;
+      let best = 0;
+      for (let i = 1; i < P.length; i++)
+        if (dist(P[i], P[i - 1]) > best)
+          ((best = dist(P[i], P[i - 1])), (lo = i - 1));
+      if (lo < 0) continue;
+      const hi = lo + 1;
+      const xl = Math.min(xs[lo], xs[hi]);
+      const xr = Math.max(xs[lo], xs[hi]);
+      const take = pieces2
+        .filter((pc) => {
+          const zs2 = pc.pts.map((q) => q[1]);
+          return (
+            Math.min(...zs2) - minGap <= zr &&
+            Math.max(...zs2) + minGap >= zr &&
+            pc.pts[0][0] > xl + minGap &&
+            pc.pts[pc.pts.length - 1][0] < xr - minGap
+          );
+        })
+        .sort((a, b) => a.pts[0][0] - b.pts[0][0]);
+      const use: typeof take = [];
+      for (const pc of take)
+        if (
+          !use.length ||
+          pc.pts[0][0] > use[use.length - 1].pts.at(-1)![0] + minGap
+        )
+          use.push(pc);
+      if (!use.length) continue;
+      const mid = use.flatMap((pc) => pc.pts.map((q) => [q[0], q[1]] as V2));
+      const inner = xs[lo] < xs[hi] ? mid : mid.slice().reverse();
+      rib.pts = [...P.slice(0, lo + 1), ...inner, ...P.slice(hi)];
+      ribFollows.push(...use.map((pc) => `${rib.name} follows ${pc.name}`));
+    }
     resRuns.push(...ribRuns);
   }
   // crossings shared: line with line, line with row
@@ -1070,12 +1164,23 @@ export function panelMesh(
               j < nLines &&
               resRuns[j].src <= -2 &&
               !resRuns[i].fixed &&
+              !resRuns[i].keep &&
               !v
                 ? [B[c], B[c + 1]].find(
                     (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
                   )
                 : undefined;
-            if (w) A.splice(a + 1, 0, [w[0], w[1]]);
+            // a stated panel line (a canopy's foot) is never bent: the other line goes through its
+            // point beside the crossing, or both take the crossing
+            const keepB = j < nLines && !!resRuns[j].keep && !resRuns[i].keep;
+            const w2 = keepB
+              ? [B[c], B[c + 1]].find((q) => dist(q, x) < minGap)
+              : undefined;
+            if (keepB && w2) A.splice(a + 1, 0, [w2[0], w2[1]]);
+            else if (keepB) {
+              A.splice(a + 1, 0, x);
+              B.splice(c + 1, 0, [x[0], x[1]]);
+            } else if (w) A.splice(a + 1, 0, [w[0], w[1]]);
             else if (v) {
               B.splice(c + 1, 0, [v[0], v[1]]);
               snappedCrossings++;
@@ -1122,7 +1227,13 @@ export function panelMesh(
       ids.push(i);
     }
     if (ids.length > 1)
-      lineChains.push({ ids, hard: r.hard, src: r.src, name: r.name });
+      lineChains.push({
+        ids,
+        hard: r.hard,
+        src: r.src,
+        name: r.name,
+        keep: r.keep,
+      });
   }
   const allChainPts = (): V2[] => pts.map((p) => p.p);
   const near = (q: V2, r: number) => allChainPts().some((p) => dist(p, q) < r);
@@ -1155,6 +1266,7 @@ export function panelMesh(
     src: number;
     row: boolean;
     name?: string;
+    keep?: boolean;
   }[] = [];
   const taken: [number, number][] = [...loopSegs];
   const candidates = [
@@ -1553,13 +1665,24 @@ export function panelMesh(
     [0, 0.5, 0.5],
     [0.5, 0, 0.5],
   ];
-  const gapOf = (t: [number, number, number]) => {
+  // (the last pass samples each panel on a grid of quarters)
+  const DENSE: [number, number, number][] = [];
+  for (let i = 0; i <= 4; i++)
+    for (let j = 0; i + j <= 4; j++)
+      if (!(i === 4 || j === 4 || i + j === 0))
+        DENSE.push([i / 4, j / 4, (4 - i - j) / 4]);
+  const gapOf = (
+    t: [number, number, number],
+    pp: (i: number) => V2 = (i) => pts[i].p,
+    hh: (i: number) => { top: number; bot: number } = hOf,
+    dense = false,
+  ) => {
     let best = 0;
-    let at: V2 = pts[t[0]].p;
-    for (const w of SAMPLES) {
+    let at: V2 = pp(t[0]);
+    for (const w of dense ? DENSE : SAMPLES) {
       const q: V2 = [
-        w[0] * pts[t[0]].p[0] + w[1] * pts[t[1]].p[0] + w[2] * pts[t[2]].p[0],
-        w[0] * pts[t[0]].p[1] + w[1] * pts[t[1]].p[1] + w[2] * pts[t[2]].p[1],
+        w[0] * pp(t[0])[0] + w[1] * pp(t[1])[0] + w[2] * pp(t[2])[0],
+        w[0] * pp(t[0])[1] + w[1] * pp(t[1])[1] + w[2] * pp(t[2])[1],
       ];
       const h = hAt(q);
       // the gap across the skin, not straight up: the height difference times the cosine of the
@@ -1572,15 +1695,11 @@ export function panelMesh(
       const e = Math.max(
         Math.abs(
           h.top -
-            (w[0] * hOf(t[0]).top +
-              w[1] * hOf(t[1]).top +
-              w[2] * hOf(t[2]).top),
+            (w[0] * hh(t[0]).top + w[1] * hh(t[1]).top + w[2] * hh(t[2]).top),
         ) * cos(h.top, hx.top, hz.top),
         Math.abs(
           h.bot -
-            (w[0] * hOf(t[0]).bot +
-              w[1] * hOf(t[1]).bot +
-              w[2] * hOf(t[2]).bot),
+            (w[0] * hh(t[0]).bot + w[1] * hh(t[1]).bot + w[2] * hh(t[2]).bot),
         ) * cos(h.bot, hx.bot, hz.bot),
       );
       if (e > best) ((best = e), (at = q));
@@ -1786,6 +1905,8 @@ export function panelMesh(
         return ch.ids.filter((i) => !removed.has(i)).length <= 2;
       });
       if (short && pts[v].kind === "line") continue;
+      // a stated panel line another body sits on keeps its points (its chords are that body's foot)
+      if (chosen.some((ch) => ch.keep && ch.ids.includes(v))) continue;
       // its neighbours: the taking-out must leave their triangles better than the worst one
       const near = new Set<number>();
       for (const t of res.tris)
@@ -1857,6 +1978,193 @@ export function panelMesh(
     pts: onLine(c.ids.filter((i) => !removed.has(i)).map((i) => pts[i].p)),
     ...(c.name ? { name: c.name } : {}),
   }));
+  // the network's last pass: a flat face under the least angle loses its short edge (or its far
+  // edge turns, the line on it carried through the point), where the panels stay within the gap
+  const lastPass = (): ClearResult => {
+    const ek = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
+    // the lift's heights: on a closing edge top and bottom meet in one point
+    const closing = new Set<number>();
+    for (const l of loopIds) {
+      const k = l.filter((i) => !removed.has(i));
+      k.forEach((i, j) => {
+        const nx = k[(j + 1) % k.length];
+        if (pts[i].p[0] <= EPS && pts[nx].p[0] <= EPS) return;
+        const s = segOfId.get(i);
+        if (!s || s.cut) return;
+        const kd = s.edge.kind;
+        const tall =
+          kd === "designed" &&
+          ((s.edge.design?.side ?? 0) >= 0.1 || field.designWall > 0);
+        if (kd === "sharp" || kd === "round" || (kd === "designed" && !tall)) {
+          closing.add(i);
+          closing.add(nx);
+        }
+      });
+    }
+    // (the pass may add points: a rib's ends; one on the edge between closing points closes too)
+    const P2 = pts.map((p) => p.p);
+    const n0 = P2.length;
+    const closeSegs: [V2, V2][] = [];
+    for (const l of loopIds) {
+      const k = l.filter((i) => !removed.has(i));
+      k.forEach((i, j) => {
+        const nx = k[(j + 1) % k.length];
+        if (closing.has(i) && closing.has(nx))
+          closeSegs.push([pts[i].p, pts[nx].p]);
+      });
+    }
+    const HN = new Map<string, { top: number; bot: number }>();
+    const lift = (i: number): [Vec3, Vec3] => {
+      const p = P2[i];
+      let h: { top: number; bot: number };
+      let closes = closing.has(i);
+      if (i < n0) h = hOf(i);
+      else {
+        const key = kOf(p);
+        h = HN.get(key) ?? hAt(p);
+        HN.set(key, h);
+        closes = closeSegs.some(([a, b]) => segDist(p, a, b) < 1e-9);
+      }
+      if (closes) {
+        const m = (h.top + h.bot) / 2;
+        return [
+          [p[0], m, p[1]],
+          [p[0], m, p[1]],
+        ];
+      }
+      return [
+        [p[0], h.top, p[1]],
+        [p[0], h.bot, p[1]],
+      ];
+    };
+    // the lines as they stand: the loops, then each chosen line's runs of edges in the layout
+    const chains: NetChain[] = [];
+    const owner: number[] = [];
+    loopIds.forEach((l, li) => {
+      chains.push({
+        ids: l.filter((i) => !removed.has(i)),
+        closed: true,
+        loop: true,
+        name: "the plan's edge",
+      });
+      owner.push(-1 - li);
+    });
+    chosen.forEach((c, ci) => {
+      const k = c.hard ? c.ids.filter((i) => !removed.has(i)) : c.ids;
+      let run: number[] = [];
+      const flush = () => {
+        if (run.length > 1) {
+          chains.push({
+            ids: run,
+            free: !c.hard,
+            stay: !!c.keep,
+            name:
+              c.name ??
+              (c.row
+                ? "a row along the edge"
+                : c.src === -3
+                  ? "a column"
+                  : c.hard
+                    ? "a hard line"
+                    : "a soft line"),
+          });
+          owner.push(ci);
+        }
+        run = [];
+      };
+      for (let i = 0; i + 1 < k.length; i++) {
+        const ok =
+          !removed.has(k[i]) &&
+          !removed.has(k[i + 1]) &&
+          res.fixed.has(ek(k[i], k[i + 1]));
+        if (!ok) {
+          flush();
+          continue;
+        }
+        if (!run.length) run.push(k[i]);
+        run.push(k[i + 1]);
+      }
+      flush();
+    });
+    // pinned: the plan's true corners (turning by over 30 degrees), where the centre line meets
+    // the edge, and where the edge changes kind (a cut's ends)
+    const pinned = new Set<number>();
+    // (and every point of a stated panel line another body sits on)
+    for (const c of chosen) if (c.keep) for (const i of c.ids) pinned.add(i);
+    for (const l of loopIds) {
+      const k = l.filter((i) => !removed.has(i));
+      k.forEach((i, j) => {
+        const a = pts[k[(j - 1 + k.length) % k.length]].p;
+        const b = pts[i].p;
+        const c = pts[k[(j + 1) % k.length]].p;
+        const t1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const t2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+        let t = Math.abs(t2 - t1);
+        if (t > Math.PI) t = 2 * Math.PI - t;
+        const sa = segOfId.get(k[(j - 1 + k.length) % k.length]);
+        const sb = segOfId.get(i);
+        if (
+          t * DEG > 30 ||
+          (b[0] <= EPS && (a[0] > EPS || c[0] > EPS)) ||
+          (sa && sb && !sameSeg(sa, sb))
+        )
+          pinned.add(i);
+      });
+    }
+    const r = clearThin(P2, res.tris, chains, lift, {
+      limit: opts.least ?? 10,
+      tol: opts.tol,
+      gapMax: opts.tol,
+      gap: (t) =>
+        gapOf(
+          t as [number, number, number],
+          (i) => P2[i],
+          (i) => {
+            const [a, b] = lift(i);
+            return { top: a[1], bot: b[1] };
+          },
+          true,
+        ).err,
+      pinned: (i) => pinned.has(i),
+    });
+    for (const g of r.gone) removed.add(g);
+    // the rib points join the plan's points (on the edge: they take the edge's segment)
+    for (const i of r.added) {
+      const onLoop = chains.find((c) => c.loop && c.ids.includes(i));
+      pts.push({ p: P2[i], kind: onLoop ? "border" : "line" });
+      keyOf.set(kOf(P2[i]), i);
+      if (onLoop) {
+        // the segment of the nearest older point before it on the edge
+        const L = onLoop.ids;
+        const k = L.indexOf(i);
+        for (let s = 1; s < L.length; s++) {
+          const prev = L[(k - s + L.length) % L.length];
+          if (prev >= n0) continue;
+          const sg = segOfId.get(prev);
+          if (sg) segOfId.set(i, sg);
+          break;
+        }
+      }
+    }
+    // the lines back: loops in place, each chosen line as its runs
+    const newChosen: typeof chosen = [];
+    chains.forEach((c, k) => {
+      const o = owner[k];
+      if (o < 0) loopIds[-1 - o] = c.ids;
+      else newChosen.push({ ...chosen[o], ids: c.ids });
+    });
+    // owners are kept in order: chains of one line follow each other
+    chosen.length = 0;
+    chosen.push(...newChosen);
+    res.fixed = new Set<string>();
+    for (const c of chains) {
+      const n = c.ids.length;
+      for (let i = 0; i < (c.closed ? n : n - 1); i++)
+        res.fixed.add(ek(c.ids[i], c.ids[(i + 1) % n]));
+    }
+    return r;
+  };
+  let net: ClearResult | null = null;
   // strips: one diagonal per strip, a fan at each tip, the numbers for the reply
   let strip: StripStats | undefined;
   if (strips && stationChoice) {
@@ -1909,13 +2217,29 @@ export function panelMesh(
       res.tris = f.tris;
       fans.push({ at: b, tris: f.fan, dropped: f.dropped });
     }
+    net = lastPass();
+    for (let i = P.length; i < pts.length; i++) P.push(pts[i].p);
     // knuckles along each strip, top and bottom skin
     let kn = 0;
     let knS = 0;
     const knAt: V2[] = [];
+    // (the strips as they stand after the last pass: a merged panel leaves its strip there)
+    const liveT = new Set(
+      res.tris.map((t) => [...t].sort((x, y) => x - y).join(",")),
+    );
+    const liveOrder = sd.order
+      .map((seq) => {
+        const runs: number[][][] = [[]];
+        for (const t of seq)
+          if (liveT.has([...t].sort((x, y) => x - y).join(",")))
+            runs[runs.length - 1].push(t);
+          else if (runs[runs.length - 1].length) runs.push([]);
+        return runs;
+      })
+      .flat();
     for (const s of ["top", "bot"] as const) {
       const r = stripKnuckles(
-        sd.order,
+        liveOrder,
         (t) => normal(t[0], t[1], t[2], s) as [number, number, number],
         KNUCKLE,
         (t) => [
@@ -2026,6 +2350,19 @@ export function panelMesh(
       smallest: panelsA[0] ?? { area: 0, at: [0, 0] },
       thin,
       err: stationChoice.err,
+      ...(net
+        ? {
+            net: {
+              merged: net.merged,
+              turned: net.turned,
+              ribs: net.ribs,
+              least: net.least,
+              limit: opts.least ?? 10,
+              left: net.left,
+              follows: ribFollows,
+            },
+          }
+        : {}),
     };
   }
   // the result in the shape the lift takes

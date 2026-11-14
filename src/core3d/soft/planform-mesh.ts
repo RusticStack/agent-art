@@ -709,6 +709,8 @@ export interface CutFace {
   name: string;
   inset: number;
   recess: number;
+  /** Degrees from upright, its top leaning out along the plan (negative: in); default 0. */
+  rake?: number;
 }
 
 export interface Lifted {
@@ -872,6 +874,123 @@ export function liftPlan(
     else if (isBound[i] && q[0] <= EPS && h.top - h.bot < 1e-5) bot.push(t);
     else bot.push(add([q[0], h.bot, q[1]]));
   });
+  // a raked cut end: its top skin points move out along the plan by (top - mid) x tan(rake), its
+  // bottom ones by (bot - mid) x tan(rake) (in): the face leans, the skin beside it follows
+  const leanOf = new Map<string, { mid: Map<number, number>; t: number }>();
+  {
+    const nrm = new Map<number, [number, number, number]>();
+    for (const b of m.bound) {
+      const name = b.seg?.cut;
+      if (!name) continue;
+      const rk = cuts.find((c) => c.name === name)?.rake ?? 0;
+      if (!rk) continue;
+      const P = m.pts;
+      if (P[b.u][0] <= EPS && P[b.v][0] <= EPS) continue;
+      const dx = P[b.v][0] - P[b.u][0];
+      const dz = P[b.v][1] - P[b.u][1];
+      const l = Math.hypot(dx, dz) || 1;
+      let nx = dz / l;
+      let nz = -dx / l;
+      const inner = m.tris.find((t) => t.includes(b.u) && t.includes(b.v));
+      if (inner) {
+        const w = inner.find((v) => v !== b.u && v !== b.v)!;
+        if ((P[w][0] - P[b.u][0]) * nx + (P[w][1] - P[b.u][1]) * nz > 0)
+          ((nx = -nx), (nz = -nz));
+      }
+      for (const v of [b.u, b.v]) {
+        const o = nrm.get(v) ?? [0, 0, Math.tan((rk * Math.PI) / 180)];
+        nrm.set(v, [o[0] + nx, o[1] + nz, o[2]]);
+      }
+      if (!leanOf.has(name))
+        leanOf.set(name, {
+          mid: new Map(),
+          t: Math.tan((rk * Math.PI) / 180),
+        });
+    }
+    // the skin beside it follows: a point within D of the face moves the same way, by less the
+    // further in it lies (by under 0.4 of its distance: the skin keeps its order)
+    const shiftT = new Map<number, number>();
+    const shiftB = new Map<number, number>();
+    for (const [v, [, , t]] of nrm) {
+      if (top[v] < 0) continue;
+      const yt = pos[top[v] * 3 + 1];
+      const yb = pos[bot[v] * 3 + 1];
+      const mid = (yt + yb) / 2;
+      shiftT.set(v, (yt - mid) * t);
+      shiftB.set(v, (yb - mid) * t);
+    }
+    let most = 0;
+    for (const s of shiftT.values()) most = Math.max(most, Math.abs(s));
+    const D = Math.max(0.05, 2.5 * most);
+    const rakedEdges = m.bound.filter(
+      (b) =>
+        b.seg?.cut &&
+        shiftT.has(b.u) &&
+        shiftT.has(b.v) &&
+        !(m.pts[b.u][0] <= EPS && m.pts[b.v][0] <= EPS),
+    );
+    if (rakedEdges.length)
+      m.pts.forEach((q, i) => {
+        if (top[i] < 0 || nrm.has(i)) return;
+        let best = Infinity;
+        let at: { s: number; b: (typeof rakedEdges)[number] } | null = null;
+        for (const b of rakedEdges) {
+          const A2 = m.pts[b.u];
+          const B2 = m.pts[b.v];
+          const dx = B2[0] - A2[0];
+          const dz = B2[1] - A2[1];
+          const L2 = dx * dx + dz * dz || 1;
+          const s = Math.max(
+            0,
+            Math.min(1, ((q[0] - A2[0]) * dx + (q[1] - A2[1]) * dz) / L2),
+          );
+          const d = Math.hypot(q[0] - A2[0] - s * dx, q[1] - A2[1] - s * dz);
+          if (d < best) ((best = d), (at = { s, b }));
+        }
+        if (!at || best >= D) return;
+        const { s, b } = at;
+        const f = 1 - best / D;
+        const n1 = nrm.get(b.u)!;
+        const n2 = nrm.get(b.v)!;
+        let ux = n1[0] + n2[0];
+        let uz = n1[1] + n2[1];
+        if (q[0] <= EPS) ux = 0;
+        const l = Math.hypot(ux, uz) || 1;
+        ((ux /= l), (uz /= l));
+        const sT =
+          (shiftT.get(b.u)! + s * (shiftT.get(b.v)! - shiftT.get(b.u)!)) * f;
+        const sB =
+          (shiftB.get(b.u)! + s * (shiftB.get(b.v)! - shiftB.get(b.u)!)) * f;
+        const moves: [number, number][] =
+          top[i] === bot[i]
+            ? [[top[i], (sT + sB) / 2]]
+            : [
+                [top[i], sT],
+                [bot[i], sB],
+              ];
+        for (const [k, d] of moves) {
+          pos[k * 3] += ux * d;
+          pos[k * 3 + 2] += uz * d;
+        }
+      });
+    for (const [v, [nx, nz, t]] of nrm) {
+      // (a point on the centre line stays on it)
+      const onC = m.pts[v][0] <= EPS;
+      const l = Math.hypot(onC ? 0 : nx, nz) || 1;
+      const ux = onC ? 0 : nx / l;
+      const uz = nz / l;
+      const a = top[v];
+      const b = bot[v];
+      if (a < 0) continue;
+      const mid = (pos[a * 3 + 1] + pos[b * 3 + 1]) / 2;
+      for (const k of a === b ? [a] : [a, b]) {
+        const d = (pos[k * 3 + 1] - mid) * t;
+        pos[k * 3] += ux * d;
+        pos[k * 3 + 2] += uz * d;
+      }
+      for (const L of leanOf.values()) L.mid.set(v, mid);
+    }
+  }
   const T = (a: number, b: number, c: number, r: number) => {
     if (a === b || b === c || a === c) return;
     tri.push(a, b, c);
@@ -892,7 +1011,14 @@ export function liftPlan(
       const n = step > 0 ? Math.floor(Math.abs(a[1] - b[1]) / step) : 0;
       for (let k = 1; k <= n; k++) {
         const t = k / (n + 1);
-        c.push(add([a[0], a[1] + (b[1] - a[1]) * t, a[2]]));
+        // (along the line from top to bottom: a raked face leans)
+        c.push(
+          add([
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+          ]),
+        );
       }
       c.push(bot[i]);
     }
@@ -1156,11 +1282,37 @@ export function liftPlan(
           quad(top[ch[i]], top[ch[i + 1]], bot[ch[i + 1]], bot[ch[i]]);
         continue;
       }
-      const at3 = (q: V2, depth: number): Vec3 => [
-        A[0] + q[0] * tx - nx * depth,
-        q[1],
-        A[2] + q[0] * tz - nz * depth,
-      ];
+      // (a raked face: a point leans out by its height over the face's middle x tan(rake); the
+      // inset rim and the recess floor lean with it)
+      const lean = leanOf.get(name);
+      // (the face's line on the plan, before the lean: the first chain point's plan place)
+      const Ap = m.pts[ch[0]];
+      const uvOf = (v: number) =>
+        (m.pts[v][0] - Ap[0]) * tx + (m.pts[v][1] - Ap[1]) * tz;
+      const mids = lean
+        ? ch
+            .map((v) => [uvOf(v), lean.mid.get(v) ?? 0] as V2)
+            .sort((p, q) => p[0] - q[0])
+        : [];
+      const midAt = (u: number) => {
+        if (!mids.length) return 0;
+        if (u <= mids[0][0]) return mids[0][1];
+        for (let k = 0; k + 1 < mids.length; k++)
+          if (u <= mids[k + 1][0]) {
+            const s =
+              (u - mids[k][0]) / Math.max(1e-12, mids[k + 1][0] - mids[k][0]);
+            return mids[k][1] + s * (mids[k + 1][1] - mids[k][1]);
+          }
+        return mids[mids.length - 1][1];
+      };
+      const at3 = (q: V2, depth: number): Vec3 => {
+        const o = lean ? (q[1] - midAt(q[0])) * lean.t : 0;
+        return [
+          Ap[0] + q[0] * tx + nx * (o - depth),
+          q[1],
+          Ap[1] + q[0] * tz + nz * (o - depth),
+        ];
+      };
       const I = inV.map((q) => add(at3(q, 0)));
       const Rr = inV.map((q) => add(at3(q, spec.recess)));
       const n = L.length;

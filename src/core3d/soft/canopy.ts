@@ -36,8 +36,11 @@ export interface CanopySpec {
   height: number;
   /** The bubble rounds over this distance in from the outline (default 0.8 of its half width). */
   round?: number;
-  /** Corner sharpness of its section (2 round, larger squarer; default 2). */
-  n?: number;
+  /**
+   * Corner sharpness of its section (2 round, larger squarer; default 2); faceted, also per
+   * station as points [z, n] (straight between them).
+   */
+  n?: number | [number, number][];
   /** How far it goes down into the body (default 0.03 m). */
   sink?: number;
   /** Largest triangle edge, metres (default a sixtieth of its length). */
@@ -57,6 +60,51 @@ export interface CanopySpec {
   back?: { from: number; z?: number; y?: number; into?: string };
   /** Faceted: its foot as the body built it (that body's edge row), [x, z] along its length. */
   foot?: V2[];
+  /**
+   * Faceted: the crown along its length instead of `height` over the whole length rounded at the
+   * ends: points [z, height above the body] (straight between them), or the peak's z and the
+   * crown's slope at the front and back ends in degrees (default 30 and 20), `height` at the peak.
+   */
+  crown?: [number, number][] | { peak: number; front?: number; back?: number };
+  /** Faceted: steepest wall allowed, degrees from level (default 70); steeper is refused. */
+  walls?: number;
+}
+
+/** The crown's height above the body along the length (faceted canopy), metres. */
+export function crownAt(
+  crown: NonNullable<CanopySpec["crown"]>,
+  H: number,
+  z0: number,
+  z1: number,
+): (z: number) => number {
+  if (Array.isArray(crown)) {
+    const c = [...crown].sort((a, b) => a[0] - b[0]);
+    return (z) => {
+      if (z <= c[0][0]) return c[0][1];
+      for (let i = 0; i + 1 < c.length; i++)
+        if (z <= c[i + 1][0]) {
+          const t = (z - c[i][0]) / Math.max(1e-9, c[i + 1][0] - c[i][0]);
+          return c[i][1] + t * (c[i + 1][1] - c[i][1]);
+        }
+      return c[c.length - 1][1];
+    };
+  }
+  const zp = Math.min(z1, Math.max(z0, crown.peak));
+  const tf = Math.tan(((crown.front ?? 30) * Math.PI) / 180);
+  const tb = Math.tan(((crown.back ?? 20) * Math.PI) / 180);
+  // h = H (1 - (1 - t)^m), t from the end (0) to the peak (1): its slope at the end is H m / L
+  const mf = Math.max(1, (tf * (z1 - zp)) / H);
+  const mb = Math.max(1, (tb * (zp - z0)) / H);
+  return (z) => {
+    if (z >= zp) {
+      const L = z1 - zp;
+      const t = L > 1e-9 ? Math.max(0, (z1 - z) / L) : 1;
+      return H * (1 - Math.pow(1 - Math.min(1, t), mf));
+    }
+    const L = zp - z0;
+    const t = L > 1e-9 ? Math.max(0, (z - z0) / L) : 1;
+    return H * (1 - Math.pow(1 - Math.min(1, t), mb));
+  };
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -175,9 +223,15 @@ function facetedCanopy(
   const R = Math.max(1, fo.across ?? 3);
   const H = spec.height;
   const sink = spec.sink ?? 0.03;
-  const n = spec.n ?? 2;
+  const nOf = (z: number): number =>
+    typeof spec.n === "number"
+      ? spec.n
+      : Array.isArray(spec.n) && spec.n.length
+        ? crownAt(spec.n, 2, z0, z1)(z)
+        : 2;
   const z0 = zs[0];
   const z1 = zs[zs.length - 1];
+  let n = nOf(z0);
   const w = Math.max(...ws);
   const rnd = spec.round ?? 0.8 * w;
   let missing = 0;
@@ -192,8 +246,9 @@ function facetedCanopy(
     return base(0, z) ?? 0;
   };
   const back = spec.back;
+  const hAt = spec.crown ? crownAt(spec.crown, H, z0, z1) : () => H;
   const crown = (z: number): number => {
-    const y = (spec.datum ?? baseAt(0, z)) + H;
+    const y = (spec.datum ?? baseAt(0, z)) + hAt(z);
     if (!back || back.z === undefined || back.y === undefined || z >= back.from)
       return y;
     const yf = (spec.datum ?? baseAt(0, back.from)) + H;
@@ -220,8 +275,15 @@ function facetedCanopy(
     const rearIn = j === 0 && !!back && back.z !== undefined;
     const endRow = (j === 0 || j === S) && !rearIn;
     const dz = Math.min(z - z0, z1 - z);
+    // (the section's corner n may change along the length)
+    n = nOf(z);
+    // (a stated crown carries its own ends: no rounding over `round`)
     const sz =
-      rearIn || (back && z < back.from) ? 1 : dz >= rnd ? 1 : sup(1 - dz / rnd);
+      spec.crown || rearIn || (back && z < back.from)
+        ? 1
+        : dz >= rnd
+          ? 1
+          : sup(1 - dz / rnd);
     if (wj < 1e-6) {
       const f = baseAt(0, z);
       const it = add(0, endRow ? f : f + (crown(z) - f) * sz, z);
@@ -282,6 +344,33 @@ function facetedCanopy(
   if (vol < 0)
     for (let t = 0; t < T.length; t += 3)
       [T[t + 1], T[t + 2]] = [T[t + 2], T[t + 1]];
+  // the steepest panel of its top (degrees from level): a crown standing as a block is refused
+  let steep = 0;
+  let steepAt: [number, number] = [0, 0];
+  for (let j = 0; j < S; j++)
+    for (let i = 0; i < 2 * R; i++)
+      for (const t of [
+        [top[j][i], top[j][i + 1], top[j + 1][i + 1]],
+        [top[j][i], top[j + 1][i + 1], top[j + 1][i]],
+      ]) {
+        const p = t.map((v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]);
+        const u = [0, 1, 2].map((k) => p[1][k] - p[0][k]);
+        const v = [0, 1, 2].map((k) => p[2][k] - p[0][k]);
+        const nx = u[1] * v[2] - u[2] * v[1];
+        const ny = u[2] * v[0] - u[0] * v[2];
+        const nz = u[0] * v[1] - u[1] * v[0];
+        const l = Math.hypot(nx, ny, nz);
+        if (l < 1e-12) continue;
+        const a = (Math.acos(Math.min(1, Math.abs(ny) / l)) * 180) / Math.PI;
+        if (a > steep) ((steep = a), (steepAt = [p[0][0], p[0][2]]));
+      }
+  const wallMax = spec.walls ?? 70;
+  if (steep > wallMax + 1e-6)
+    throw fail(
+      `its panels stand at up to ${r3(steep)} deg from level (over ${wallMax}): the crown would stand as a block ${r3(H)} m high over a foot ${r3(2 * w)} m wide`,
+      `canopy ${op} at plan [${r3(steepAt[0])}, ${r3(steepAt[1])}]`,
+      `lower "height", state a "crown" that falls to the ends, a smaller "n", or allow it: "walls": ${Math.ceil(steep)}`,
+    );
   const mesh = makeMesh({ positions: P, triangles: T });
   mesh.check = checkMesh(mesh);
   // least angle of the panels (a planar quad counts as one face)
@@ -290,7 +379,7 @@ function facetedCanopy(
   const above = P[top[jm][R] * 3 + 1] - (spec.datum ?? baseAt(0, zs[jm]));
   const report = [
     `canopy ${op}: faceted, ${S + 1} stations across its length by ${2 * R} rows across it, ${T.length / 3} triangles, ${fa.faces} flat faces, each quad split along one diagonal; its foot runs along ${useBuilt ? `the edge row ${spec.on ?? "the body"} built for it (${zs.length} points)` : "the outline"} on ${spec.on ?? "the body"}'s skin as built, ${sink} m skirt into it; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; least angle ${r3(fa.least)} deg (of a flat face)`,
-    `canopy ${op}: height ${H} m above ${spec.datum !== undefined ? `the datum y ${spec.datum}` : `${spec.on ?? "the body"}'s top under its centre line`} (at its middle, z ${r3(zs[jm])}: ${r3(above)} m)${back && back.z !== undefined && back.y !== undefined ? `; its back slopes from z ${r3(back.from)} down to y ${r3(back.y)} at z ${r3(back.z)}${back.into ? ` (into ${back.into})` : ""}` : ""}`,
+    `canopy ${op}: height ${H} m above ${spec.datum !== undefined ? `the datum y ${spec.datum}` : `${spec.on ?? "the body"}'s top under its centre line`} (at its middle, z ${r3(zs[jm])}: ${r3(above)} m)${back && back.z !== undefined && back.y !== undefined ? `; its back slopes from z ${r3(back.from)} down to y ${r3(back.y)} at z ${r3(back.z)}${back.into ? ` (into ${back.into})` : ""}` : ""}${spec.crown ? `; its crown ${Array.isArray(spec.crown) ? `follows ${spec.crown.length} points [z, height]` : `peaks at z ${r3(spec.crown.peak)} (${H} m), falling to the front at ${spec.crown.front ?? 30} deg and to the back at ${spec.crown.back ?? 20} deg`}` : ""}; steepest panel ${r3(steep)} deg from level (at most ${wallMax})`,
     ...(missing
       ? [
           `warning: canopy ${op}: ${missing} places of its foot have no body below them (taken from beside them)`,
@@ -350,7 +439,7 @@ export function buildCanopy(
     r: Math.max(rTop, 0.3 * w),
     design: {
       shoulder: sink / (H + sink),
-      n: spec.n ?? 2,
+      n: typeof spec.n === "number" ? spec.n : 2,
       n_bottom: 2,
       side: 0,
       r_top: rTop,
@@ -438,7 +527,7 @@ export function buildCanopy(
   const b0 = base(mid[0], mid[1]);
   const t0 = field.heights(mid[0], mid[1]).top;
   const report = [
-    `canopy ${op}: a bubble ${H} m high over ${spec.on ?? "the body"}'s top on an outline ${r3(2 * w)} by ${r3(z1 - z0)} m (z ${r3(z0)} to ${r3(z1)}), rounded over ${r3(rTop)} m in from it (corner n ${spec.n ?? 2}), sunk ${sink} m into the body; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${mesh.triangles.length / 3} triangles`,
+    `canopy ${op}: a bubble ${H} m high over ${spec.on ?? "the body"}'s top on an outline ${r3(2 * w)} by ${r3(z1 - z0)} m (z ${r3(z0)} to ${r3(z1)}), rounded over ${r3(rTop)} m in from it (corner n ${typeof spec.n === "number" ? spec.n : 2}), sunk ${sink} m into the body; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${mesh.triangles.length / 3} triangles`,
     ...(b0 !== null
       ? [
           `canopy ${op}: at its middle (z ${r3(mid[1])}) it stands ${r3(t0 - b0)} m above the body (stated ${H} m)`,
