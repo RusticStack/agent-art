@@ -3,6 +3,7 @@
 //   node src/core3d/ref/trace.ts <state.json> '<json>'      (or @call.json for the JSON)
 // JSON in, one line of JSON out, pictures written next to the state file.
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { craftInPicture } from "./craftview.ts";
 import { basename, dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -1785,9 +1786,16 @@ async function proposeMask(
         : await partMask(models(), pic, st.picture, { box, inside, outside });
   } catch (e) {
     const m = errText(e);
+    // a picture model or its runtime that is not installed: one line, with the setup command
+    const missing =
+      /setup 3d|cannot find (module|package)|ERR_MODULE_NOT_FOUND|no such file|ENOENT|not installed/i.test(
+        m,
+      );
     throw new Fail(
-      `${op} failed: ${m}`,
-      /setup 3d/.test(m)
+      missing
+        ? `${op} needs the picture models and their runtime, which are not installed in this home (${m.split("\n")[0]!.slice(0, 120)})`
+        : `${op} failed: ${m}`,
+      missing || /setup 3d/.test(m)
         ? "run `agent-art setup 3d`, then repeat this call"
         : 'repeat once; if it fails again, state the outline by hand: {"op":"shape",...}',
     );
@@ -1813,7 +1821,7 @@ async function proposeMask(
     st.width,
     st.height,
     res.mask,
-    `${op} "${name}": candidate made by ${madeBy}, not an outline until you accept one`,
+    `${op} "${name}": mask made by ${madeBy}, usable as it is (no accept); shape from_mask makes it an outline to accept`,
     out,
     { box, inside, outside },
   );
@@ -3233,6 +3241,85 @@ async function runOp(
         return { st, reply: await showMarks(stateFile, st, call, reply) };
       }
       return { st, reply: await cameraOp(stateFile, st, call) };
+    case "craft_camera": {
+      // the perspective picture's camera from the craft's outline mask and part masks, stored,
+      // and the craft's bodies compared in the picture through it
+      if (typeof call.model !== "string" || !existsSync(call.model))
+        throw new Fail(
+          "craft_camera needs model: the craft's model file (positions, triangles, region, regions)",
+          '{"op":"craft_camera","model":"<craft model.json>","outline":"<mask name>","parts":[{"body":"pod","polygons":[[[x,y],...],[[x,y],...]]},{"body":"rear","polygons":[[[x,y],...]]}]}',
+        );
+      const mj = JSON.parse(readFileSync(call.model, "utf8")) as {
+        positions: number[];
+        triangles: number[];
+        region?: number[];
+        regions?: string[];
+      };
+      if (!mj.region || !mj.regions)
+        throw new Fail(
+          `model ${call.model} has no region names, so its bodies are not known`,
+          "write the model with region and regions (the craft runner does)",
+        );
+      const mesh = {
+        positions: Float64Array.from(mj.positions),
+        triangles: Uint32Array.from(mj.triangles),
+        region: Uint32Array.from(mj.region),
+        regions: mj.regions.map((name) => ({
+          name,
+          op: name.slice(0, name.indexOf(":")),
+        })),
+        hardEdges: new Uint32Array(0),
+      };
+      const maskFile = (v: unknown): unknown => {
+        if (typeof v !== "string") return v;
+        const m = (st.masks ?? []).find((x) => x.name === v);
+        return m ? m.png : v;
+      };
+      const parts = (
+        (call.parts ?? []) as {
+          body: string;
+          mask?: unknown;
+          polygons?: Pt[][];
+        }[]
+      ).map((p) => ({ ...p, mask: maskFile(p.mask) as never }));
+      const store = stateFile.replace(/\.json$/i, "") + "-camera.json";
+      try {
+        const r = await craftInPicture(mesh, {
+          picture: st.picture,
+          outline: maskFile(call.outline) as never,
+          parts,
+          ...(call.compare
+            ? {
+                compare: (call.compare as typeof parts).map((p) => ({
+                  ...p,
+                  mask: maskFile(p.mask) as never,
+                })),
+              }
+            : {}),
+          ...(call.side === "below" ? { side: "below" as const } : {}),
+          store,
+          fit: call.fit === true,
+          beside: outPath(stateFile, st, "craft-beside"),
+          over: outPath(stateFile, st, "craft-over"),
+        });
+        return {
+          st,
+          reply: {
+            ok: true,
+            lines: r.lines,
+            camera: store,
+            picture: outPath(stateFile, st, "craft-beside"),
+            over: outPath(stateFile, st, "craft-over"),
+            next: 'Open both pictures. Later calls reuse the stored camera; "fit":true fits it again.',
+          },
+        };
+      } catch (e) {
+        throw new Fail(
+          `craft_camera: ${errText(e)}`,
+          '{"op":"craft_camera","model":"<craft model.json>","outline":"<mask name>","parts":[{"body":"pod","polygons":[[[x,y],...]]},{"body":"rear","polygons":[[[x,y],...]]}]}',
+        );
+      }
+    }
     case "points":
       return {
         st,
@@ -3549,6 +3636,14 @@ async function runOp(
             `pending: ${pendingNames(st).join(", ") || "none"}; {"op":"accept","outline":"<name>"}`,
           );
         st.current = i;
+      }
+      // a mask from cutout or part is not an outline: it needs no accept, the reply says so
+      if (!st.outlines[st.current] && st.masks?.length) {
+        const m = st.masks[st.masks.length - 1]!.name;
+        throw new Fail(
+          `no outline in progress: "${m}" is a mask, used as it is without accept (for example as the camera's outline: "outline":"${m}")`,
+          `to make it an outline: {"op":"shape","name":"${m}","from_mask":"${m}"}, then {"op":"accept"}`,
+        );
       }
       const o = cur(st);
       if (!o.segments || !o.followed)

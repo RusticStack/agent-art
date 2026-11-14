@@ -457,12 +457,13 @@ export function mendSlivers(
     keepZ.push(zoneTri[t]);
     if (triMin(t) < minAngle) left++;
   }
+  // copied by loop: a spread of one argument per triangle overflows the stack on a large mesh
   T.length = 0;
-  T.push(...keepT);
+  for (const v of keepT) T.push(v);
   R.length = 0;
-  R.push(...keepR);
+  for (const v of keepR) R.push(v);
   zoneTri.length = 0;
-  zoneTri.push(...keepZ);
+  for (const v of keepZ) zoneTri.push(v);
   return { flips, merges, moves, splits, left };
 }
 

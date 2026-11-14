@@ -184,4 +184,80 @@ export class Bvh {
     }
     return false;
   }
+
+  /** The nearest triangle the ray o + s d meets with 0 < s < tmax, and s; triangle -1 when none. */
+  firstHit(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    tmax: number,
+  ): { tri: number; s: number } {
+    const ix = 1 / dx,
+      iy = 1 / dy,
+      iz = 1 / dz;
+    const st: number[] = [0];
+    const b = this.box,
+      P = this.P,
+      tr = this.tri;
+    let best = -1,
+      bs = tmax;
+    while (st.length) {
+      const n = st.pop()!;
+      const o = n * 6;
+      let t0 = ((ix >= 0 ? b[o] : b[o + 3]) - ox) * ix;
+      let t1 = ((ix >= 0 ? b[o + 3] : b[o]) - ox) * ix;
+      const ty0 = ((iy >= 0 ? b[o + 1] : b[o + 4]) - oy) * iy;
+      const ty1 = ((iy >= 0 ? b[o + 4] : b[o + 1]) - oy) * iy;
+      if (ty0 > t0) t0 = ty0;
+      if (ty1 < t1) t1 = ty1;
+      const tz0 = ((iz >= 0 ? b[o + 2] : b[o + 5]) - oz) * iz;
+      const tz1 = ((iz >= 0 ? b[o + 5] : b[o + 2]) - oz) * iz;
+      if (tz0 > t0) t0 = tz0;
+      if (tz1 < t1) t1 = tz1;
+      if (t0 > t1 || t1 < 0 || t0 > bs) continue;
+      const c = this.count[n];
+      if (!c) {
+        st.push(this.first[n], this.second[n]);
+        continue;
+      }
+      const f = this.first[n];
+      for (let i = f; i < f + c; i++) {
+        const t = this.items[i];
+        const a = tr[t * 3] * 3,
+          bb = tr[t * 3 + 1] * 3,
+          cc = tr[t * 3 + 2] * 3;
+        const e1x = P[bb] - P[a],
+          e1y = P[bb + 1] - P[a + 1],
+          e1z = P[bb + 2] - P[a + 2];
+        const e2x = P[cc] - P[a],
+          e2y = P[cc + 1] - P[a + 1],
+          e2z = P[cc + 2] - P[a + 2];
+        const px = dy * e2z - dz * e2y,
+          py = dz * e2x - dx * e2z,
+          pz = dx * e2y - dy * e2x;
+        const det = e1x * px + e1y * py + e1z * pz;
+        if (det > -1e-18 && det < 1e-18) continue;
+        const inv = 1 / det;
+        const sx = ox - P[a],
+          sy = oy - P[a + 1],
+          sz = oz - P[a + 2];
+        const u = (sx * px + sy * py + sz * pz) * inv;
+        if (u < 0 || u > 1) continue;
+        const qx = sy * e1z - sz * e1y,
+          qy = sz * e1x - sx * e1z,
+          qz = sx * e1y - sy * e1x;
+        const v = (dx * qx + dy * qy + dz * qz) * inv;
+        if (v < 0 || u + v > 1) continue;
+        const s = (e2x * qx + e2y * qy + e2z * qz) * inv;
+        if (s > 0 && s < bs) {
+          bs = s;
+          best = t;
+        }
+      }
+    }
+    return { tri: best, s: bs };
+  }
 }

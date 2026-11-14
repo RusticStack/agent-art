@@ -2,20 +2,28 @@
 //
 // Charts: grown from the largest triangle outwards, each triangle laid flat across the edge it
 // shares with a placed one (an exact unfold, so every triangle keeps its true shape). A chart
-// never crosses a region border, a hard edge or an edge sharper than `angle`. A triangle whose
+// never crosses a region border, a hard edge or an edge sharper than `angle`, with two
+// exceptions: a finish strip (chamfer, fillet, rounded rim) is unfolded beside the face it runs
+// along, in that face's chart; and a small feature (a fastener, a tooth: one operation's piece
+// under `small` metres) is one chart, cut only where it would overlap itself. A triangle whose
 // far corner would land beside an earlier copy of the same corner (a surface that does not
 // unroll: the copies disagree by more than 2 % of its longest edge but less than 3 edges) or that
 // would overlap the chart waits for another chart. So flat faces come out undistorted, a round
 // band (a cylinder, a cone, a fillet) unrolls into one strip cut once along its length, and a
-// doubly curved skin splits into patches whose corners agree within 2 %.
+// doubly curved skin splits into patches whose corners agree within 2 %. An arc (an unrolled
+// cone wall) is straightened into a band when its stretch stays within `straighten`.
 //
-// Packing: each chart turned to its smallest box, scaled by its texel density (texels per metre),
-// and packed in rows (tallest first) with `margin` texels between charts and half that at the
-// border. Deterministic: no random choice anywhere.
+// Packing (pack.ts): each chart turned to its smallest box and scaled by its texel density; the
+// small charts of one feature packed together as one island; the density found with a skyline
+// packer, then raised with a raster packer that places each chart by its true shape (small
+// charts go into the holes and corners of large ones), quarter turns allowed, `margin` texels
+// between charts and half that at the border. Deterministic: no random choice anywhere.
 
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { resolve } from "./select.ts";
 import type { Selector } from "./select.ts";
+import { packRaster, packSkyline } from "./pack.ts";
+import type { Box, Placed, Shape } from "./pack.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
 
@@ -34,6 +42,12 @@ export interface UnwrapOptions {
   owners?: Map<string, string>;
   /** Largest atlas side, texels. Default 8192. */
   maxSize?: number;
+  /** A finish strip (chamfer, round, fillet) joins the chart of a face it runs along. Default true. */
+  join?: boolean;
+  /** Features smaller than this (box diagonal, metres) are one piece each. Default: the model's diagonal / 30. 0: off. */
+  small?: number;
+  /** Arcs are straightened into bands when the along-length stretch stays at or under this. Default 1.1; 1: off. */
+  straighten?: number;
 }
 
 export interface Chart {
@@ -74,6 +88,12 @@ export interface UVLayout {
     /** Worst stretch over all triangles and the chart it is in. */
     worstStretch: number;
     worstChart: number;
+    /** Finish strips (chamfer, round, fillet regions) unfolded into a neighbour face's chart. */
+    joined: number;
+    /** Arcs straightened into bands. */
+    straightened: number;
+    /** Places in the atlas: a chart, or the charts of one small feature packed together. */
+    islands: number;
     ms: number;
   };
 }
@@ -199,10 +219,79 @@ interface ChartBuild {
   cuts: number;
 }
 
+/** A finish strip: a chamfer or fillet face, or a rounded rim of a profile (`round_...`). */
+export function isStripName(name: string): boolean {
+  const i = name.indexOf(":");
+  const role = i < 0 ? "" : name.slice(i + 1);
+  return /^(chamfer|fillet|round_)/.test(role);
+}
+
+/** The operation a region belongs to for grouping: a finish face goes with its first face's op. */
+function groupOp(name: string): string {
+  const i = name.indexOf(":");
+  const op = i < 0 ? name : name.slice(0, i);
+  const role = i < 0 ? "" : name.slice(i + 1);
+  const dot = role.indexOf(".");
+  if (dot >= 0 && role.indexOf(":", dot) > 0) {
+    const first = role.slice(dot + 1).split("|")[0];
+    const j = first.indexOf(":");
+    if (j > 0) return first.slice(0, j);
+  }
+  return op;
+}
+
+/**
+ * Small features: connected pieces of one operation (a fastener, a tooth, a knurl ring) whose box
+ * diagonal is under `small` metres. Per triangle: its group id, -1 when not in one.
+ */
+function smallGroups(m: RegionMesh, topo: Topology, small: number): Int32Array {
+  const T = m.triangles.length / 3;
+  const group = new Int32Array(T).fill(-1);
+  if (!(small > 0)) return group;
+  const opOf = m.regions.map((r) => groupOp(r.name));
+  const seen = new Uint8Array(T);
+  const P = m.positions;
+  const tr = m.triangles;
+  let next = 0;
+  const stack: number[] = [];
+  for (let s = 0; s < T; s++) {
+    if (seen[s]) continue;
+    const op = opOf[m.region[s]];
+    const tris: number[] = [];
+    const lo = [Infinity, Infinity, Infinity],
+      hi = [-Infinity, -Infinity, -Infinity];
+    seen[s] = 1;
+    stack.push(s);
+    while (stack.length) {
+      const t = stack.pop()!;
+      tris.push(t);
+      for (let k = 0; k < 3; k++) {
+        const v = tr[t * 3 + k] * 3;
+        for (let a = 0; a < 3; a++) {
+          lo[a] = Math.min(lo[a], P[v + a]);
+          hi[a] = Math.max(hi[a], P[v + a]);
+        }
+        const q = topo.nb[t * 3 + k];
+        if (q >= 0 && !seen[q] && opOf[m.region[q]] === op) {
+          seen[q] = 1;
+          stack.push(q);
+        }
+      }
+    }
+    if (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) < small) {
+      for (const t of tris) group[t] = next;
+      next++;
+    }
+  }
+  return group;
+}
+
 function growCharts(
   m: RegionMesh,
   topo: Topology,
   angle: number,
+  join: boolean,
+  group: Int32Array,
 ): { charts: ChartBuild[]; uvc: Float64Array; chartOf: Int32Array } {
   const T = m.triangles.length / 3;
   const P = m.positions;
@@ -210,8 +299,15 @@ function growCharts(
   const W = topo.weld;
   const chartOf = new Int32Array(T).fill(-1);
   const uvc = new Float64Array(T * 6);
+  const strip = new Uint8Array(m.regions.length);
+  if (join)
+    m.regions.forEach((r, i) => (strip[i] = isStripName(r.name) ? 1 : 0));
+  // faces seed first, so a finish strip is reached from a face before it starts its own chart
   const order = Array.from({ length: T }, (_, i) => i).sort(
-    (a, b) => topo.area[b] - topo.area[a] || a - b,
+    (a, b) =>
+      strip[m.region[a]] - strip[m.region[b]] ||
+      topo.area[b] - topo.area[a] ||
+      a - b,
   );
   const charts: ChartBuild[] = [];
   const pt = (v: number): [number, number, number] => [
@@ -228,14 +324,31 @@ function growCharts(
     }
     return L;
   };
-  const border = (t: number, k: number, q: number) =>
-    m.region[t] !== m.region[q] ||
-    topo.hard[t * 3 + k] === 1 ||
-    Math.abs(topo.dihedral[t * 3 + k]) > angle;
+  const joinAngle = (100 * Math.PI) / 180;
+  let base = 0,
+    seedGroup = -1;
+  const border = (t: number, k: number, q: number) => {
+    // a small feature is one piece: only the overlap test cuts it
+    if (seedGroup >= 0 && group[t] === seedGroup && group[q] === seedGroup)
+      return false;
+    const rt = m.region[t],
+      rq = m.region[q];
+    if (rt === rq)
+      return (
+        topo.hard[t * 3 + k] === 1 || Math.abs(topo.dihedral[t * 3 + k]) > angle
+      );
+    // a finish strip joins the chart of a face it runs along (unfolded beside it, exact)
+    if (strip[rq] && !strip[base] && rt === base)
+      return Math.abs(topo.dihedral[t * 3 + k]) > joinAngle;
+    return true;
+  };
 
   for (const seed of order) {
     if (chartOf[seed] >= 0) continue;
     const id = charts.length;
+    base = m.region[seed];
+    const inGroup = group[seed];
+    seedGroup = inGroup;
     const chart: ChartBuild = { region: m.region[seed], tris: [], cuts: 0 };
     charts.push(chart);
     // copies of each welded corner placed in this chart: flat list of u, v
@@ -409,6 +522,16 @@ function growCharts(
       }
       // does the far corner agree with an earlier copy of it?
       const L = longest(t);
+      // snap within 2 % of the longest edge, but never more than a tenth of the shortest
+      // (a needle would be squeezed across)
+      let shortest = Infinity;
+      for (let k = 0; k < 3; k++) {
+        const p0 = pt(tr[t * 3 + k]),
+          p1 = pt(tr[t * 3 + ((k + 1) % 3)]);
+        const e = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+        if (e > 0) shortest = Math.min(shortest, e);
+      }
+      const snapTol = Math.min(0.02 * L, 0.1 * shortest);
       const list = copies.get(W[tr[t * 3 + ic]]);
       let cut = false;
       if (list) {
@@ -421,9 +544,28 @@ function growCharts(
             bi = i;
           }
         }
-        if (best <= 0.02 * L) put(ic, [list[bi], list[bi + 1]]);
-        else if (best < 3 * L) continue;
+        if (best <= snapTol) put(ic, [list[bi], list[bi + 1]]);
+        else if (best < 3 * L && !(inGroup >= 0 && group[t] === inGroup))
+          continue;
         else cut = true;
+      }
+      // every edge keeps its true length (within the snap): a corner matched to the wrong copy
+      // across a joined border would squeeze the triangle
+      {
+        let bad = false;
+        for (let k = 0; k < 3 && !bad; k++) {
+          const k1 = (k + 1) % 3;
+          const p0 = pt(tr[t * 3 + k]),
+            p1 = pt(tr[t * 3 + k1]);
+          const l3 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+          const l2 = Math.hypot(
+            corners[k1 * 2] - corners[k * 2],
+            corners[k1 * 2 + 1] - corners[k * 2 + 1],
+          );
+          if (Math.abs(l2 - l3) > Math.min(0.03 * L, 0.15 * l3) + 1e-12)
+            bad = true;
+        }
+        if (bad) continue;
       }
       // overlap test on the triangle shrunk 2 % to its centre: shared edges and a snapped corner
       // do not count, a fold over the chart does
@@ -545,6 +687,185 @@ function frameChart(uvc: Float64Array, tris: number[]): [number, number] {
 }
 
 /**
+ * An arc (an unrolled cone wall, a chamfer round a curved outline) straightened into a band:
+ * corners at radius r and angle a round the arc's centre go to (a * rm, r - r0), rm the middle
+ * radius, so the band's along-length stretches by r / rm. Done only when that stretch stays at
+ * or under `limit` and no triangle turns over. Returns true when it was straightened.
+ */
+function straighten(uvc: Float64Array, tris: number[], limit: number): boolean {
+  if (tris.length < 4) return false;
+  const xs: number[] = [],
+    ys: number[] = [];
+  for (const t of tris)
+    for (let k = 0; k < 3; k++) {
+      xs.push(uvc[t * 6 + k * 2]);
+      ys.push(uvc[t * 6 + k * 2 + 1]);
+    }
+  const n = xs.length;
+  // first centre: algebraic circle fit (x² + y² + D x + E y + F = 0), least squares
+  let mx = 0,
+    my = 0;
+  for (let i = 0; i < n; i++) {
+    mx += xs[i] / n;
+    my += ys[i] / n;
+  }
+  let suu = 0,
+    suv = 0,
+    svv = 0,
+    suuu = 0,
+    svvv = 0,
+    suvv = 0,
+    svuu = 0;
+  for (let i = 0; i < n; i++) {
+    const u = xs[i] - mx,
+      v = ys[i] - my;
+    suu += u * u;
+    suv += u * v;
+    svv += v * v;
+    suuu += u * u * u;
+    svvv += v * v * v;
+    suvv += u * v * v;
+    svuu += v * u * u;
+  }
+  const det = suu * svv - suv * suv;
+  if (!(Math.abs(det) > 1e-30)) return false;
+  const r1 = (suuu + suvv) / 2,
+    r2 = (svvv + svuu) / 2;
+  let cx = mx + (r1 * svv - r2 * suv) / det,
+    cy = my + (r2 * suu - r1 * suv) / det;
+  // refine: the corners lie on a few concentric circles (rows of the band); Gauss-Newton on the
+  // centre with each corner's radius taken as the mean of its row
+  const d = new Float64Array(n);
+  let rows: number[] = [];
+  for (let it = 0; it < 12; it++) {
+    for (let i = 0; i < n; i++) d[i] = Math.hypot(xs[i] - cx, ys[i] - cy);
+    const sorted = Array.from(d).sort((a, b) => a - b);
+    const span = sorted[n - 1] - sorted[0];
+    if (!(span > 0)) return false;
+    // rows: split where sorted radii jump by more than 5 % of the span
+    const cut: number[] = [];
+    for (let i = 1; i < n; i++)
+      if (sorted[i] - sorted[i - 1] > 0.05 * span) cut.push(sorted[i]);
+    const rowOf = (r: number) => {
+      let k = 0;
+      while (k < cut.length && r >= cut[k]) k++;
+      return k;
+    };
+    const sum = new Float64Array(cut.length + 1),
+      cnt = new Float64Array(cut.length + 1);
+    for (let i = 0; i < n; i++) {
+      const k = rowOf(d[i]);
+      sum[k] += d[i];
+      cnt[k]++;
+    }
+    rows = Array.from(sum, (s, k) => s / cnt[k]);
+    let a11 = 0,
+      a12 = 0,
+      a22 = 0,
+      b1 = 0,
+      b2 = 0;
+    for (let i = 0; i < n; i++) {
+      if (!(d[i] > 0)) continue;
+      const jx = -(xs[i] - cx) / d[i],
+        jy = -(ys[i] - cy) / d[i];
+      const e = d[i] - rows[rowOf(d[i])];
+      a11 += jx * jx;
+      a12 += jx * jy;
+      a22 += jy * jy;
+      b1 += jx * e;
+      b2 += jy * e;
+    }
+    const dd = a11 * a22 - a12 * a12;
+    if (!(Math.abs(dd) > 1e-30)) break;
+    const sx = -(a22 * b1 - a12 * b2) / dd,
+      sy = -(a11 * b2 - a12 * b1) / dd;
+    cx += sx;
+    cy += sy;
+    if (Math.hypot(sx, sy) < 1e-9 * (1 + Math.hypot(cx, cy))) break;
+  }
+  let r0 = Infinity,
+    rMax = 0;
+  for (let i = 0; i < n; i++) {
+    d[i] = Math.hypot(xs[i] - cx, ys[i] - cy);
+    r0 = Math.min(r0, d[i]);
+    rMax = Math.max(rMax, d[i]);
+  }
+  // every corner on its row within 1 % of the band width
+  const width = rMax - r0;
+  if (!(width > 0) || !(r0 > 0)) return false;
+  const near = (r: number) =>
+    rows.some((q) => Math.abs(q - r) <= 0.01 * width + 1e-12);
+  for (let i = 0; i < n; i++) if (!near(d[i])) return false;
+  const rm = Math.sqrt(r0 * rMax);
+  if (Math.max(rm / r0, rMax / rm) > limit) return false;
+  // angles from the middle of the largest empty sector
+  const ang = Array.from({ length: n }, (_, i) =>
+    Math.atan2(ys[i] - cy, xs[i] - cx),
+  );
+  const s = ang.slice().sort((a, b) => a - b);
+  let gap = s[0] + 2 * Math.PI - s[n - 1],
+    from = s[0];
+  for (let i = 1; i < n; i++)
+    if (s[i] - s[i - 1] > gap) {
+      gap = s[i] - s[i - 1];
+      from = s[i];
+    }
+  const sweep = 2 * Math.PI - gap;
+  if (sweep < (20 * Math.PI) / 180) return false;
+  const out = new Float64Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    let a = ang[i] - from;
+    while (a < 0) a += 2 * Math.PI;
+    out[i * 2] = a * rm;
+    out[i * 2 + 1] = rMax - d[i];
+  }
+  // no triangle may turn over (the unroll keeps one orientation)
+  let sign = 0;
+  for (let j = 0; j < tris.length; j++) {
+    const o = j * 6;
+    const before = area2(
+      xs[j * 3],
+      ys[j * 3],
+      xs[j * 3 + 1],
+      ys[j * 3 + 1],
+      xs[j * 3 + 2],
+      ys[j * 3 + 2],
+    );
+    const after = area2(
+      out[o],
+      out[o + 1],
+      out[o + 2],
+      out[o + 3],
+      out[o + 4],
+      out[o + 5],
+    );
+    if (Math.abs(before) < 1e-18) continue;
+    const sg = Math.sign(before) * Math.sign(after);
+    if (sg <= 0) return false;
+    // each edge within the stretch limit of its unrolled (true) length
+    for (let k = 0; k < 3; k++) {
+      const a = j * 3 + k,
+        b = j * 3 + ((k + 1) % 3);
+      const l0 = Math.hypot(xs[b] - xs[a], ys[b] - ys[a]);
+      const l1 = Math.hypot(
+        out[b * 2] - out[a * 2],
+        out[b * 2 + 1] - out[a * 2 + 1],
+      );
+      if (
+        l0 > 1e-4 * width &&
+        (l1 > l0 * limit * 1.01 || l1 * limit * 1.01 < l0)
+      )
+        return false;
+    }
+    if (!sign) sign = sg;
+  }
+  tris.forEach((t, j) => {
+    for (let k = 0; k < 6; k++) uvc[t * 6 + k] = out[j * 6 + k];
+  });
+  return true;
+}
+
+/**
  * Largest stretch of a triangle: its shape in the chart against its true shape (1 = none).
  * `texel` is one texel in metres: what is smaller than a texel cannot show stretch and is skipped.
  */
@@ -612,41 +933,63 @@ function stretchOf(
   return Math.max(smax, 1 / smin);
 }
 
-// ---------- packing ----------
-
-interface Box {
-  w: number;
-  h: number;
-}
-
-/** Rows, tallest first. Returns top-left corners, or null when it does not fit in side x side. */
-function packRows(
-  boxes: Box[],
-  side: number,
-): { x: number; y: number }[] | null {
-  const order = boxes
-    .map((_, i) => i)
-    .sort(
-      (a, b) => boxes[b].h - boxes[a].h || boxes[b].w - boxes[a].w || a - b,
-    );
-  const out = new Array<{ x: number; y: number }>(boxes.length);
-  let x = 0,
-    y = 0,
-    row = 0;
-  for (const i of order) {
-    const b = boxes[i];
-    if (b.w > side) return null;
-    if (x + b.w > side) {
-      y += row;
-      x = 0;
-      row = 0;
+/**
+ * Cuts per chart: the seams inside it (edges between two of its triangles whose shared corners
+ * were laid at different places), counted as connected seam lines, so a round band closed on
+ * itself counts 1.
+ */
+function countCuts(
+  m: RegionMesh,
+  topo: Topology,
+  charts: ChartBuild[],
+  uvc: Float64Array,
+  chartOf: Int32Array,
+): void {
+  const tr = m.triangles;
+  const W = topo.weld;
+  const parent = new Map<number, number>();
+  const find = (x: number): number => {
+    let r = x;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    let y = x;
+    while (y !== r) {
+      const n = parent.get(y)!;
+      parent.set(y, r);
+      y = n;
     }
-    if (y + b.h > side) return null;
-    out[i] = { x, y };
-    x += b.w;
-    row = Math.max(row, b.h);
-  }
-  return out;
+    return r;
+  };
+  const uvOf = (t: number, w: number): [number, number] | null => {
+    for (let k = 0; k < 3; k++)
+      if (W[tr[t * 3 + k]] === w)
+        return [uvc[t * 6 + k * 2], uvc[t * 6 + k * 2 + 1]];
+    return null;
+  };
+  charts.forEach((c, id) => {
+    parent.clear();
+    for (const t of c.tris)
+      for (let k = 0; k < 3; k++) {
+        const q = topo.nb[t * 3 + k];
+        if (q < 0 || chartOf[q] !== id || q < t) continue;
+        const wa = W[tr[t * 3 + k]],
+          wb = W[tr[t * 3 + ((k + 1) % 3)]];
+        let apart = false;
+        for (const w of [wa, wb]) {
+          const a = uvOf(t, w),
+            b = uvOf(q, w);
+          if (a && b && Math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-9)
+            apart = true;
+        }
+        if (!apart) continue;
+        for (const w of [wa, wb]) if (!parent.has(w)) parent.set(w, w);
+        const ra = find(wa),
+          rb = find(wb);
+        if (ra !== rb) parent.set(ra, rb);
+      }
+    const roots = new Set<number>();
+    for (const w of parent.keys()) roots.add(find(w));
+    c.cuts = roots.size;
+  });
 }
 
 // ---------- the call ----------
@@ -677,7 +1020,36 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
   const names = m.regions.map((r) => r.name);
 
   const topo = topology(m);
-  const { charts: built, uvc, chartOf } = growCharts(m, topo, angle);
+  const diag = Math.hypot(
+    topo.max[0] - topo.min[0],
+    topo.max[1] - topo.min[1],
+    topo.max[2] - topo.min[2],
+  );
+  const small = opts.small ?? diag / 30;
+  const limit = opts.straighten ?? 1.1;
+  if (!(limit >= 1))
+    throw new Error(
+      `unwrap: straighten ${opts.straighten} must be a stretch of 1 or more (1 = off, default 1.1)`,
+    );
+  const {
+    charts: built,
+    uvc,
+    chartOf,
+  } = growCharts(
+    m,
+    topo,
+    angle,
+    opts.join ?? true,
+    smallGroups(m, topo, small),
+  );
+  countCuts(m, topo, built, uvc, chartOf);
+  const joinedSet = new Set<number>();
+  for (const c of built)
+    if (!isStripName(names[c.region]))
+      for (const t of c.tris)
+        if (m.region[t] !== c.region && isStripName(names[m.region[t]]))
+          joinedSet.add(m.region[t]);
+  const joined = joinedSet.size;
 
   // density factor per region
   const factor = new Float64Array(names.length).fill(1);
@@ -694,39 +1066,176 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
       for (const i of regions) factor[i] = -r.density; // fixed density, resolved below
   }
 
-  const dims = built.map((c) => frameChart(uvc, c.tris));
   const areas = built.map((c) => c.tris.reduce((s, t) => s + topo.area[t], 0));
-  const boxesAt = (d: number): Box[] =>
-    built.map((c, i) => {
-      const f = factor[c.region];
-      const s = f < 0 ? -f : d * f;
-      return {
-        w: Math.ceil(dims[i][0] * s) + margin + 1,
-        h: Math.ceil(dims[i][1] * s) + margin + 1,
-      };
+  let straightened = 0;
+  const dims = built.map((c, i) => {
+    const d = frameChart(uvc, c.tris);
+    if (limit > 1 && areas[i] < 0.5 * d[0] * d[1]) {
+      const keep = c.tris.map((t) => uvc.slice(t * 6, t * 6 + 6));
+      if (straighten(uvc, c.tris, limit)) {
+        const d2 = frameChart(uvc, c.tris);
+        if (d2[0] * d2[1] < 0.8 * d[0] * d[1]) {
+          straightened++;
+          return d2;
+        }
+        c.tris.forEach((t, j) => uvc.set(keep[j], t * 6));
+      }
+    }
+    return d;
+  });
+  // small features: the small charts of one operation that lie within one cell of `small` metres
+  // are packed as one island (pieces 2 texels apart inside it, the full margin round it)
+  const clusterOf = new Int32Array(built.length).fill(-1);
+  const clusters: number[][] = [];
+  if (small > 0) {
+    const byKey = new Map<string, number[]>();
+    const P = m.positions;
+    built.forEach((c, i) => {
+      if (Math.max(dims[i][0], dims[i][1]) >= small / 2) return;
+      const g = [0, 0, 0];
+      let n = 0;
+      for (const t of c.tris)
+        for (let k = 0; k < 3; k++) {
+          const v = m.triangles[t * 3 + k] * 3;
+          for (let a = 0; a < 3; a++) g[a] += P[v + a];
+          n++;
+        }
+      const cell = g.map((x) => Math.floor(x / n / small)).join(",");
+      const k = `${groupOp(names[c.region])}|${cell}`;
+      let l = byKey.get(k);
+      if (!l) byKey.set(k, (l = []));
+      l.push(i);
     });
-  const inner = (side: number) => side - margin;
-  const fits = (d: number, side: number) => packRows(boxesAt(d), inner(side));
+    for (const list of byKey.values()) {
+      if (list.length < 2) continue;
+      for (const i of list) clusterOf[i] = clusters.length;
+      clusters.push(list);
+    }
+  }
+  const gap = Math.min(margin, 2);
+  const scaleOf = (i: number, d: number) => {
+    const f = factor[built[i].region];
+    return f < 0 ? -f : d * f;
+  };
+  /**
+   * Content place per chart (texels, top-left, turned a quarter or not), or null when it does not
+   * fit. `raster`: by true shape (fills holes and corners); else boxes on a skyline (fast, used to
+   * find the density).
+   */
+  const placeAt = (
+    d: number,
+    side: number,
+    raster: boolean,
+  ): Placed[] | null => {
+    const items: Shape[] = [];
+    const itemOf: number[] = []; // chart index, or -1 - cluster index
+    const sub: (Placed[] | null)[] = clusters.map(() => null);
+    built.forEach((c, i) => {
+      if (clusterOf[i] >= 0) return;
+      const s = scaleOf(i, d);
+      const tris = new Float64Array(raster ? c.tris.length * 6 : 0);
+      if (raster)
+        c.tris.forEach((t, j) => {
+          for (let k = 0; k < 6; k++) tris[j * 6 + k] = uvc[t * 6 + k] * s;
+        });
+      items.push({ w: dims[i][0] * s + 1, h: dims[i][1] * s + 1, tris });
+      itemOf.push(i);
+    });
+    for (let k = 0; k < clusters.length; k++) {
+      const list = clusters[k];
+      const bx: Box[] = list.map((i) => {
+        const s = scaleOf(i, d);
+        return {
+          w: Math.ceil(dims[i][0] * s) + gap + 1,
+          h: Math.ceil(dims[i][1] * s) + gap + 1,
+        };
+      });
+      let area = 0,
+        wmax = 0;
+      for (const b of bx) {
+        area += b.w * b.h;
+        wmax = Math.max(wmax, Math.min(b.w, b.h));
+      }
+      const width = Math.max(wmax, Math.ceil(Math.sqrt(area) * 1.15));
+      const at = packSkyline(bx, width, 1 << 30);
+      if (!at) return null;
+      let w = 0,
+        h = 0;
+      at.forEach((p, j) => {
+        w = Math.max(w, p.x + (p.rot ? bx[j].h : bx[j].w));
+        h = Math.max(h, p.y + (p.rot ? bx[j].w : bx[j].h));
+      });
+      sub[k] = at;
+      items.push({ w: w - gap, h: h - gap, tris: [], fixed: true });
+      itemOf.push(-1 - k);
+    }
+    let at: Placed[] | null;
+    if (raster) at = packRaster(items, side, margin);
+    else {
+      const sky = packSkyline(
+        items.map((it) => ({
+          w: Math.ceil(it.w) + margin,
+          h: Math.ceil(it.h) + margin,
+          fixed: it.fixed,
+        })),
+        side - margin,
+      );
+      at =
+        sky &&
+        sky.map((p) => ({
+          x: p.x + margin / 2,
+          y: p.y + margin / 2,
+          rot: p.rot,
+        }));
+    }
+    if (!at) return null;
+    const out = new Array<Placed>(built.length);
+    at.forEach((p, j) => {
+      const who = itemOf[j];
+      if (who >= 0) {
+        out[who] = p;
+        return;
+      }
+      const k = -1 - who;
+      clusters[k].forEach((i, q) => {
+        const sp = sub[k]![q];
+        out[i] = {
+          x: p.x + sp.x + gap / 2,
+          y: p.y + sp.y + gap / 2,
+          rot: sp.rot,
+        };
+      });
+    });
+    return out;
+  };
+  const fits = (d: number, side: number) => placeAt(d, side, false);
+  const totalArea = areas.reduce((s, a) => s + a, 0);
 
   let size: number;
   let density: number;
+  let at: Placed[] | null = null;
   if (opts.density !== undefined) {
     density = opts.density;
     if (opts.size !== undefined) {
       size = opts.size;
-      if (!fits(density, size)) {
-        const most = largestDensity(fits, size);
+      at = placeAt(density, size, true) ?? fits(density, size);
+      if (!at) {
+        const most = largestDensity(fits, size, totalArea);
         throw new Error(
           `unwrap: ${built.length} charts at ${density} texels/m do not fit ${size} x ${size}; at most ${Math.floor(most)} texels/m fits there. Give density ${Math.floor(most)} or a larger size`,
         );
       }
     } else {
-      const total = areas.reduce((s, a) => s + a, 0) * density * density;
+      const total = totalArea * density * density;
       size = 16;
       while (size < Math.sqrt(total) * 1.1) size *= 2;
-      while (size <= maxSize && !fits(density, size)) size *= 2;
-      if (size > maxSize) {
-        const most = largestDensity(fits, maxSize);
+      while (size <= maxSize) {
+        at = placeAt(density, size, true) ?? fits(density, size);
+        if (at) break;
+        size *= 2;
+      }
+      if (!at) {
+        const most = largestDensity(fits, maxSize, totalArea);
         throw new Error(
           `unwrap: ${built.length} charts at ${density} texels/m need more than ${maxSize} x ${maxSize}; at most ${Math.floor(most)} texels/m fits ${maxSize}`,
         );
@@ -734,14 +1243,31 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
     }
   } else {
     size = opts.size ?? 1024;
-    density = largestDensity(fits, size);
+    density = largestDensity(fits, size, totalArea);
     if (!(density > 0))
       throw new Error(
         `unwrap: ${built.length} charts with a ${margin} texel margin do not fit ${size} x ${size} at any density; give a larger size or a smaller margin`,
       );
+    // the raster packer fills holes and corners: raise the density while it still fits
+    at = fits(density, size);
+    let lo = density,
+      hi = 0;
+    const first = placeAt(lo, size, true);
+    if (first) {
+      at = first;
+      for (let k = 0; k < 5; k++) {
+        const d = hi ? (lo + hi) / 2 : lo * 1.06;
+        const r = placeAt(d, size, true);
+        if (r) {
+          lo = d;
+          at = r;
+        } else hi = d;
+        if (hi && hi - lo < lo * 0.015) break;
+      }
+      density = lo;
+    }
   }
-  const boxes = boxesAt(density);
-  const at = fits(density, size)!;
+  at = at!;
   const uv = new Float32Array(T * 6);
   const charts: Chart[] = [];
   let covered = 0;
@@ -752,15 +1278,19 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
   built.forEach((c, i) => {
     const f = factor[c.region];
     const s = f < 0 ? -f : density * f;
-    const ox = at[i].x + margin / 2 + 0.5,
-      oy = at[i].y + margin / 2 + 0.5;
+    const ox = at[i].x + 0.5,
+      oy = at[i].y + 0.5;
+    const rot = at[i].rot;
     let stretch = 1;
     let uvArea = 0;
     for (const t of c.tris) {
       stretch = Math.max(stretch, stretchOf(m, uvc, t, 1 / s));
       for (let k = 0; k < 3; k++) {
-        uv[t * 6 + k * 2] = (ox + uvc[t * 6 + k * 2] * s) / size;
-        uv[t * 6 + k * 2 + 1] = (oy + uvc[t * 6 + k * 2 + 1] * s) / size;
+        const x = uvc[t * 6 + k * 2],
+          y = uvc[t * 6 + k * 2 + 1];
+        // a quarter turn keeps the reading: (x, y) -> (h - y, x)
+        uv[t * 6 + k * 2] = (ox + (rot ? dims[i][1] - y : x) * s) / size;
+        uv[t * 6 + k * 2 + 1] = (oy + (rot ? x : y) * s) / size;
       }
       uvArea +=
         Math.abs(
@@ -792,8 +1322,8 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
       box: [
         Math.round(ox - 0.5),
         Math.round(oy - 0.5),
-        boxes[i].w - margin - 1,
-        boxes[i].h - margin - 1,
+        Math.ceil(dims[i][rot ? 1 : 0] * s),
+        Math.ceil(dims[i][rot ? 0 : 1] * s),
       ],
       density: s,
       stretch,
@@ -815,6 +1345,10 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
       densityRange: [dmin, dmax],
       worstStretch: worst,
       worstChart,
+      joined,
+      straightened,
+      islands:
+        built.length - clusterOf.filter((k) => k >= 0).length + clusters.length,
       ms: performance.now() - t0,
     },
   };
@@ -824,9 +1358,20 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
 function largestDensity(
   fits: (d: number, side: number) => unknown,
   side: number,
+  area = 0,
 ): number {
+  // start near full coverage (side / sqrt(area)) and halve down: fewer packings than counting up
   let lo = 0,
-    hi = 1;
+    hi = area > 0 ? side / Math.sqrt(area) : 1;
+  if (area > 0) {
+    while (hi > 1e-6 && !fits(hi / 2, side)) hi /= 2;
+    lo = hi / 2;
+    if (!fits(lo, side)) lo = 0;
+    if (fits(hi, side)) {
+      lo = hi;
+      hi *= 2;
+    }
+  }
   while (fits(hi, side) && hi < 1e9) {
     lo = hi;
     hi *= 2;
@@ -835,7 +1380,7 @@ function largestDensity(
     const mid = (lo + hi) / 2;
     if (fits(mid, side)) lo = mid;
     else hi = mid;
-    if (hi - lo < lo * 1e-4) break;
+    if (hi - lo < lo * 2e-3) break;
   }
   return lo;
 }
@@ -845,10 +1390,12 @@ export function unwrapLine(l: UVLayout): string {
   const s = l.stats;
   const worst = l.charts[s.worstChart];
   return (
-    `unwrap: ${s.charts} charts on ${l.size} x ${l.size} texels at ${Math.round(l.density)} texels/m ` +
+    `unwrap: ${s.charts} charts${s.islands < s.charts ? ` (${s.islands} islands: small features packed as one)` : ""} on ${l.size} x ${l.size} texels at ${Math.round(l.density)} texels/m ` +
     `(${(1000 / l.density).toFixed(2)} mm per texel), coverage ${(s.coverage * 100).toFixed(0)} %, ` +
     `density ${Math.round(s.densityRange[0])} to ${Math.round(s.densityRange[1])} texels/m, ` +
     `worst stretch ${s.worstStretch.toFixed(3)} (chart ${worst?.id ?? 0}, ${worst ? l.regionNames[worst.region] : "-"}), ` +
+    `${s.joined ? `${s.joined} finish strips joined to their faces, ` : ""}` +
+    `${s.straightened ? `${s.straightened} arcs straightened, ` : ""}` +
     `margin ${l.margin} texels, ${s.ms.toFixed(0)} ms`
   );
 }

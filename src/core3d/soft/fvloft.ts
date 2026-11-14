@@ -29,12 +29,17 @@ export function loftRows(
   rows: LoftRow[],
   ends: { start: LoftEnd; end: LoftEnd },
   opts: {
-    /** Facets of about `size` metres: stations and smooth points only stay where the surface bends. */
-    facet?: { size: number; tol?: number };
+    /**
+     * Facets of about `size` metres: stations and smooth points only stay where the surface bends.
+     * `panels`: every panel between two kept corner lines and two kept stations is one or two flat
+     * faces (no long strips); a station or a corner line goes when its neighbours' chord stays
+     * within `tol` of it or when the panel it leaves is no longer than `size`.
+     */
+    facet?: { size: number; tol?: number; panels?: boolean };
     /** Per row: a station that stays an edge (an outline corner, a crease or bump end). */
     keep?: boolean[];
   } = {},
-): SoftBody {
+): SoftBody & { panels?: PanelInfo } {
   const n = rows[0].pts.length;
   const M = 2 * n - 2;
   const P: number[] = [];
@@ -177,7 +182,16 @@ export function loftRows(
           rows[sel[k]].z - rows[sel[k - 1]].z,
           rows[sel[k + 1]].z - rows[sel[k]].z,
         );
-        const score = gap < 0.5 * facet.size ? d * 1e-3 : d;
+        // panels: a row goes only when the panel left after it is no longer than the size and
+        // its flat faces stay within tol of the smooth body
+        const merged = rows[sel[k + 1]].z - rows[sel[k - 1]].z;
+        const score = facet.panels
+          ? merged <= facet.size + 1e-9
+            ? d
+            : Infinity
+          : gap < 0.5 * facet.size
+            ? d * 1e-3
+            : d;
         if (score < bestD) {
           bestD = score;
           best = k;
@@ -189,14 +203,40 @@ export function loftRows(
     rowSel = sel;
     // columns: sharp corners stay; a smooth point goes when it lies within tol of the chord of
     // its neighbours at every kept row, or nearer than half the size to the last kept point
+    // panels: a corner line goes too where it stays within tol of its neighbours' chord at every
+    // kept station; stated creases and bump lines always stay
+    const stated = (i: number) => /^(crease|bump)\./.test(names[i]);
     const keepCol = Array.from(
       { length: n },
-      (_, i) => i === 0 || i === n - 1 || sharp(i),
+      (_, i) => i === 0 || i === n - 1 || (facet.panels ? stated(i) : sharp(i)),
     );
     let last = 0;
     for (let i = 1; i < n - 1; i++) {
       if (keepCol[i]) {
         last = i;
+        continue;
+      }
+      if (facet.panels) {
+        // the next point that stays a corner: the chord runs from the last kept one to it
+        let flat = true;
+        for (const r of rowSel) {
+          const p = at(r, i);
+          const a = at(r, last);
+          const b = at(r, i + 1);
+          const ab = [b[0] - a[0], b[1] - a[1]];
+          const L = Math.hypot(ab[0], ab[1]);
+          if (L < 1e-9) continue;
+          const off = Math.abs(
+            ((p[0] - a[0]) * ab[1] - (p[1] - a[1]) * ab[0]) / L,
+          );
+          // a face wider than the size keeps the corner too
+          const wide = Math.hypot(b[0] - a[0], b[1] - a[1]) > facet.size;
+          if (off > tol || wide) flat = false;
+        }
+        if (!flat) {
+          keepCol[i] = true;
+          last = i;
+        }
         continue;
       }
       let near = true;
@@ -317,13 +357,16 @@ export function loftRows(
     const ja = colSel[c];
     const jb = colSel[(c + 1) % colSel.length];
     const reg = regionOf(spanRole[ja]);
-    if (!facet) {
+    if (!facet || facet.panels) {
       for (let s = 0; s + 1 < rowSel.length; s++) {
         const a = rings[rowSel[s]][ja];
         const b = rings[rowSel[s]][jb];
         const cc = rings[rowSel[s + 1]][jb];
         const d = rings[rowSel[s + 1]][ja];
-        if (dist(a, cc) <= dist(b, d)) {
+        // the shorter diagonal; a tie goes the mirrored way on the -x half, so both halves match
+        const da = dist(a, cc);
+        const db = dist(b, d);
+        if (ja < n - 1 ? da <= db + 1e-12 : da < db - 1e-12) {
           tri(a, cc, b, reg);
           tri(a, d, cc, reg);
         } else {
@@ -437,8 +480,10 @@ export function loftRows(
   // hard edges and named lines: the sharp corner columns, the flat caps' rims
   const hard: number[] = [];
   const lines: NamedLine[] = [];
+  const inSel = new Set(colSel);
   for (let j = 0; j < M; j++) {
-    if (!sharp(j)) continue;
+    // a corner line the panels dropped (it stayed within the tolerance) has no edge of its own
+    if (!sharp(j) || !inSel.has(j)) continue;
     const i = j < n ? j : M - j;
     const pts: Vec3[] = [];
     rowSel.forEach((r, s) => {
@@ -498,7 +543,37 @@ export function loftRows(
   const report = [
     `${op}: loft through ${rows.length} stations, ${n} named points a side, ${T.length / 3} triangles, ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message ?? ""}`}`,
   ];
-  if (facet) {
+  let panels: PanelInfo | undefined;
+  if (facet?.panels) {
+    // the smooth body: every station and every point round, as lofted without facets
+    const dense: Vec3[] = [];
+    rows.forEach((_, r) => {
+      for (let j = 0; j < M; j++) dense.push(pt(rings[r][j]));
+    });
+    let dev = 0;
+    let devAt: Vec3 = [0, 0, 0];
+    for (const p of dense) {
+      const d = distToMesh(mesh, p);
+      if (d > dev) {
+        dev = d;
+        devAt = p;
+      }
+    }
+    panels = {
+      faces: flatFaces(mesh),
+      triangles: T.length / 3,
+      stations: rowSel.length,
+      ofStations: rows.length,
+      lines: colSel.length,
+      ofLines: M,
+      deviation: dev,
+      at: devAt,
+    };
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    report.push(
+      `facets (panels, size ${facet.size} m, tolerance ${r3(facet.tol ?? 0.03 * facet.size)} m): ${panels.faces} flat faces, ${panels.triangles} triangles; ${rowSel.length} of ${rows.length} stations and ${colSel.length} of ${M} corner lines kept as straight edges; largest deviation from the smooth body ${r3(dev)} m at [${devAt.map(r3).join(", ")}]`,
+    );
+  } else if (facet) {
     // triangles under 5 degrees: those inside a flat face lie in its plane (no edge shows)
     const thin: { t: number; deg: number }[] = [];
     for (let t = 0; t < T.length / 3; t++) {
@@ -530,5 +605,131 @@ export function loftRows(
     landmarks: [],
     param: { s: Float64Array.from(S2), p: Float64Array.from(Pp2) },
     report,
+    ...(panels ? { panels } : {}),
   };
+}
+
+/** What the panels facets came to (see loftRows). */
+export interface PanelInfo {
+  /** Flat faces: triangles joined across edges where they lie in one plane (within 0.5 degrees). */
+  faces: number;
+  triangles: number;
+  stations: number;
+  ofStations: number;
+  lines: number;
+  ofLines: number;
+  /** Largest distance of the smooth body's points from the faceted surface, metres, and where. */
+  deviation: number;
+  at: Vec3;
+}
+
+/** Distance from p to the nearest point of the mesh's triangles. */
+export function distToMesh(m: RegionMesh, p: Vec3): number {
+  const P = m.positions;
+  const T = m.triangles;
+  let best = Infinity;
+  for (let t = 0; t < T.length; t += 3) {
+    const a: Vec3 = [P[T[t] * 3], P[T[t] * 3 + 1], P[T[t] * 3 + 2]];
+    const b: Vec3 = [P[T[t + 1] * 3], P[T[t + 1] * 3 + 1], P[T[t + 1] * 3 + 2]];
+    const c: Vec3 = [P[T[t + 2] * 3], P[T[t + 2] * 3 + 1], P[T[t + 2] * 3 + 2]];
+    const d = pointTriDist(p, a, b, c);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function pointTriDist(p: Vec3, a: Vec3, b: Vec3, c: Vec3): number {
+  // Ericson, closest point on triangle
+  const sub = (x: Vec3, y: Vec3): Vec3 => [
+    x[0] - y[0],
+    x[1] - y[1],
+    x[2] - y[2],
+  ];
+  const dot = (x: Vec3, y: Vec3) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  const ab = sub(b, a);
+  const ac = sub(c, a);
+  const ap = sub(p, a);
+  const d1 = dot(ab, ap);
+  const d2 = dot(ac, ap);
+  let q: Vec3;
+  if (d1 <= 0 && d2 <= 0) q = a;
+  else {
+    const bp = sub(p, b);
+    const d3 = dot(ab, bp);
+    const d4 = dot(ac, bp);
+    const vc = d1 * d4 - d3 * d2;
+    if (d3 >= 0 && d4 <= d3) q = b;
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+      const v = d1 / (d1 - d3);
+      q = [a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]];
+    } else {
+      const cp = sub(p, c);
+      const d5 = dot(ab, cp);
+      const d6 = dot(ac, cp);
+      const vb = d5 * d2 - d1 * d6;
+      if (d6 >= 0 && d5 <= d6) q = c;
+      else if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        const w = d2 / (d2 - d6);
+        q = [a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]];
+      } else {
+        const va = d3 * d6 - d5 * d4;
+        if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+          const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+          q = [
+            b[0] + w * (c[0] - b[0]),
+            b[1] + w * (c[1] - b[1]),
+            b[2] + w * (c[2] - b[2]),
+          ];
+        } else {
+          const den = 1 / (va + vb + vc);
+          const v = vb * den;
+          const w = vc * den;
+          q = [
+            a[0] + ab[0] * v + ac[0] * w,
+            a[1] + ab[1] * v + ac[1] * w,
+            a[2] + ab[2] * v + ac[2] * w,
+          ];
+        }
+      }
+    }
+  }
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/** Flat faces: triangles joined across shared edges where their normals differ by under `deg`. */
+export function flatFaces(m: RegionMesh, deg = 0.5): number {
+  const P = m.positions;
+  const T = m.triangles;
+  const nT = T.length / 3;
+  const N: Vec3[] = [];
+  for (let t = 0; t < nT; t++) {
+    const v = [0, 1, 2].map((k) => T[t * 3 + k] * 3);
+    const u = [0, 1, 2].map((k) => P[v[1] + k] - P[v[0] + k]);
+    const w = [0, 1, 2].map((k) => P[v[2] + k] - P[v[0] + k]);
+    const n: Vec3 = [
+      u[1] * w[2] - u[2] * w[1],
+      u[2] * w[0] - u[0] * w[2],
+      u[0] * w[1] - u[1] * w[0],
+    ];
+    const L = Math.hypot(n[0], n[1], n[2]) || 1;
+    N.push([n[0] / L, n[1] / L, n[2] / L]);
+  }
+  const parent = Array.from({ length: nT }, (_, i) => i);
+  const root = (i: number): number =>
+    parent[i] === i ? i : (parent[i] = root(parent[i]));
+  const edge = new Map<string, number>();
+  const cos = Math.cos((deg * Math.PI) / 180);
+  for (let t = 0; t < nT; t++)
+    for (let e = 0; e < 3; e++) {
+      const a = T[t * 3 + e];
+      const b = T[t * 3 + ((e + 1) % 3)];
+      const k = a < b ? `${a},${b}` : `${b},${a}`;
+      const o = edge.get(k);
+      if (o === undefined) edge.set(k, t);
+      else if (N[o][0] * N[t][0] + N[o][1] * N[t][1] + N[o][2] * N[t][2] >= cos)
+        parent[root(t)] = root(o);
+    }
+  const roots = new Set<number>();
+  for (let t = 0; t < nT; t++) roots.add(root(t));
+  return roots.size;
 }

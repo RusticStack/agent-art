@@ -28,8 +28,11 @@ import type { Pt } from "./contour.ts";
 
 type V3 = [number, number, number];
 
-/** A mask in the picture: coverage 0..255 per pixel, or a polygon in picture px. */
-export type PictureMask = Uint8Array | Pt[];
+/**
+ * A mask in the picture: coverage 0..255 per pixel, a polygon in picture px, or several polygons
+ * (their union: a mirrored body is one body with both copies).
+ */
+export type PictureMask = Uint8Array | Pt[] | Pt[][];
 
 export type CraftCameraOptions = {
   /** Point pairs: model point (metres) to picture point (px). 4 at least. */
@@ -74,9 +77,13 @@ function maskBytes(
       );
     return m;
   }
-  const c = maskFromPolygon(m, W, H);
+  // one polygon, or several (a mirrored body's two copies): their union
+  const polys: Pt[][] = Array.isArray(m[0]?.[0]) ? (m as Pt[][]) : [m as Pt[]];
   const out = new Uint8Array(W * H);
-  for (let i = 0; i < out.length; i++) out[i] = c.a[i]! >= 0.5 ? 255 : 0;
+  for (const p of polys) {
+    const c = maskFromPolygon(p, W, H);
+    for (let i = 0; i < out.length; i++) if (c.a[i]! >= 0.5) out[i] = 255;
+  }
   return out;
 }
 
@@ -149,7 +156,9 @@ export async function craftCamera(
   const H = pic.height;
   const names = mesh.regions.map((r) => r.name);
   const bodies = [...new Set(names.map(bodyOfRegion))];
-  const parts = (opts.parts ?? []).map((p, i) => {
+  const parts = (opts.parts ?? []).map((p0, i) => {
+    // a mirrored body's copy ("pod.m") is the same body: both copies count
+    const p = { ...p0, body: p0.body.replace(/\.m$/, "") };
     if (!bodies.includes(p.body))
       throw new DepthRefusal(
         `parts[${i}]: no body "${p.body}" in the craft; its bodies: ${bodies.join(", ")}`,
