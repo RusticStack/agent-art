@@ -1291,6 +1291,51 @@ function buildStack(
 
 // ---------- union and mirror ----------
 
+type Box = { min: Vec3; max: Vec3 };
+/** Share of box a inside box b (by volume of the boxes). */
+function boxInside(a: Box, b: Box): number {
+  let v = 1;
+  let o = 1;
+  for (let k = 0; k < 3; k++) {
+    const len = Math.max(1e-9, a.max[k]! - a.min[k]!);
+    v *= len;
+    o *= Math.max(
+      0,
+      Math.min(a.max[k]!, b.max[k]!) - Math.max(a.min[k]!, b.min[k]!),
+    );
+  }
+  return o / v;
+}
+/**
+ * A part a union joined that adds nothing (it lies wholly inside the others), with the axis
+ * sign that would put it outside: the part turned end for end about one end along an axis (a
+ * section axis given the wrong sign, the usual slip) and standing mostly outside the rest.
+ */
+function buriedLine(ref: string, own: Box, all: Box): string {
+  const AX = ["X", "Y", "Z"];
+  const tries: string[] = [];
+  for (let k = 0; k < 3; k++) {
+    const len = own.max[k]! - own.min[k]!;
+    if (len < 0.005) continue;
+    for (const end of [0, 1] as const) {
+      const min = [...own.min] as Vec3;
+      const max = [...own.max] as Vec3;
+      if (end === 0) {
+        min[k] = own.min[k]! - len;
+        max[k] = own.min[k]!;
+      } else {
+        min[k] = own.max[k]!;
+        max[k] = own.max[k]! + len;
+      }
+      if (boxInside({ min, max }, all) < 0.5)
+        tries.push(
+          `turned end for end along ${AX[k]} about its ${end === 0 ? "-" : "+"}${AX[k]} end (${fmt(own[end === 0 ? "min" : "max"][k]!)} m) it would reach ${fmt(end === 0 ? min[k]! : max[k]!)} m, mostly outside`,
+        );
+    }
+  }
+  return `warning: "${ref}" lies wholly inside the other parts and adds nothing visible (it spans ${fmtP(own.min)} to ${fmtP(own.max)} m)${tries.length ? `; if an axis sign slipped (a body along y has section y along -Z): ${tries.slice(0, 2).join("; ")}` : ""}`;
+}
+
 function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
   if (a.inputs.length < 2)
     throw new FormError(
@@ -1348,6 +1393,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       report(w.part, r);
     }
     const acc = parts[0];
+    const buried: string[] = [];
     const pending = parts
       .slice(1)
       .map((p, k) => ({ p, ref: a.op.inputs[k + 1], welded: false }));
@@ -1360,7 +1406,12 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         const c = pending[k];
         // a refused join leaves `acc` as it was (the kernel checks before it adopts the result)
         try {
+          const before = acc.measure().volume;
+          const own = c.p.measure();
           acc.join(c.p.copy());
+          const gained = acc.measure().volume - before;
+          if (own.volume > 1e-12 && gained < own.volume * 0.002)
+            buried.push(buriedLine(c.ref, own.bounds, acc.measure().bounds));
           c.p.dispose();
           pending.splice(k, 1);
           k--;
@@ -1389,6 +1440,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         }
     }
     weldsOf.set(acc, welds);
+    for (const l of buried) addRefLine(acc, l);
     if (pending.length) {
       const b = acc.measure().bounds;
       const far = pending.map((c) => {
