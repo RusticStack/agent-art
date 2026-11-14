@@ -27,6 +27,8 @@ import type {
 } from "./depth.ts";
 
 import { bodiesOfPoints, groupPairs } from "./pairgroups.ts";
+import { widthTable } from "./width-table.ts";
+import type { TableView } from "./width-table.ts";
 
 type V3 = [number, number, number];
 type Axis = "x" | "y" | "z";
@@ -446,10 +448,13 @@ async function drawOverlay(
  * - `second_view`: camera from pairs (`pairs`, `fov`, `pose`, `mesh` for the model's box and an
  *   overlay), kept under `name` (default "second");
  * - `overlay`: the model's edges over the picture through a kept view (`bodies`, `rect`, `zoom`);
- * - `measure`: widths of bodies through a kept view (`bodies`, `against`).
+ * - `measure`: widths of bodies through a kept view (`bodies`, `against`);
+ * - `width_table`: one width proposal per flat body from every kept view of this picture
+ *   (`views`, default all) and of other pictures' trace states (`with: [{ state, view }]`, the
+ *   picture of the opposite side), each with its uncertainty and what it rests on (`bodies`).
  */
 export async function secondViewOp(
-  op: "second_view" | "overlay" | "measure",
+  op: "second_view" | "overlay" | "measure" | "width_table",
   call: Record<string, unknown>,
   ctx: ViewCtx,
 ): Promise<Record<string, unknown>> {
@@ -548,6 +553,7 @@ export async function secondViewOp(
     reply.next = `Open the overlay: {"op":"overlay","view":"${name}","mesh":"<model>.json","bodies":["<body>"],"rect":[x,y,w,h]}; widths: {"op":"measure","view":"${name}","mesh":"<model>.json","bodies":["<body>"]}.`;
     return reply;
   }
+  if (op === "width_table") return widthTableOp(call, ctx);
   const [name, v] = viewOf(ctx, call);
   const m = readMesh(call.mesh);
   if (op === "overlay") {
@@ -594,3 +600,76 @@ export async function secondViewOp(
 
 /** Where a model point falls on the picture through a kept view (null behind the camera). */
 export const viewPoint = (v: ViewStore, X: V3) => projectBasis(v.basis, X);
+
+/** The `width_table` op: every kept view (this picture's, and other states' given in `with`). */
+async function widthTableOp(
+  call: Record<string, unknown>,
+  ctx: ViewCtx,
+): Promise<Record<string, unknown>> {
+  const m = readMesh(call.mesh);
+  const names = Array.isArray(call.views)
+    ? (call.views as string[])
+    : Object.keys(ctx.store);
+  const others = Array.isArray(call.with)
+    ? (call.with as { state?: string; view?: string; name?: string }[])
+    : [];
+  if (!names.length && !others.length)
+    throw new DepthRefusal(
+      'no kept view on this picture. Solve one first: {"op":"second_view","name":"L","pairs":[...]}; then {"op":"width_table","mesh":"<model>.json","with":[{"state":"<state of the other picture>.json","view":"R"}]}.',
+    );
+  const views: TableView[] = [];
+  const here = names.length ? await decode(ctx.picture) : null;
+  for (const nm of names) {
+    const [n, v] = viewOf(ctx, { view: nm });
+    views.push({
+      name: n,
+      basis: v.basis,
+      picture: here!,
+      mesh: posedMesh(m.mesh, v.poses, v.found),
+    });
+  }
+  for (const w of others) {
+    const file = resolve(String(w.state ?? ""));
+    if (!w.state || !existsSync(file))
+      throw new DepthRefusal(
+        `trace state not found: ${w.state ? file : "(none given)"}. Give "with": [{"state":"<state>.json","view":"<name>"}], the state of the other picture, where that view was solved.`,
+      );
+    const st = JSON.parse(readFileSync(file, "utf8")) as {
+      picture?: string;
+      second_views?: Record<string, ViewStore>;
+    };
+    const vn = String(w.view ?? "second");
+    const v = st.second_views?.[vn];
+    if (!v || !st.picture)
+      throw new DepthRefusal(
+        `no second view "${vn}" in ${file}${st.second_views ? ` (there are: ${Object.keys(st.second_views).join(", ")})` : ""}. Solve it on that picture first.`,
+      );
+    views.push({
+      name: String(w.name ?? vn),
+      basis: v.basis,
+      picture: await decode(st.picture),
+      mesh: posedMesh(m.mesh, v.poses, v.found),
+    });
+  }
+  const bodies = Array.isArray(call.bodies)
+    ? (call.bodies as string[])
+    : undefined;
+  const t = widthTable(m.mesh, views, bodies ? { bodies } : {});
+  return {
+    ok: true,
+    views: views.map((v) => v.name),
+    lines: t.lines,
+    widths: Object.fromEntries(
+      t.rows.map((r) => [
+        r.body,
+        {
+          width_m: r.width,
+          plus_minus_m: r.uncertainty,
+          basis: r.basis,
+          model_m: r.modelWidth,
+        },
+      ]),
+    ),
+    next: "Give each body its proposed width in its statement (width: <m>); a row resting on one side only is a guess about the unseen side: add the picture of the opposite side with with: [{ state, view }].",
+  };
+}

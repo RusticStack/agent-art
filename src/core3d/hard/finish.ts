@@ -7,7 +7,7 @@
 // and every edge that failed is named with its place. New faces are `<step>:chamfer.<edge>`
 // and `<step>:fillet.<edge>`.
 
-import type { Cad, Vec3 } from "../backends/cad.ts";
+import type { Cad, ShapeRef, Vec3 } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError, fmt, fmtP } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
@@ -246,6 +246,11 @@ export interface FinishReport {
   moveMs?: number;
   /** Library memory (bytes) and live library objects of the part after each stage of the step. */
   stages?: { stage: string; ms: number; bytes: number; objects: number }[];
+  /**
+   * Finished part by part before a union: the parts, and the edges left as joined (their middle
+   * lies on or inside another part, where the union buries or merges them).
+   */
+  perPart?: { parts: number; joined: number };
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -258,7 +263,65 @@ export function finishReport(p: Part): FinishReport | undefined {
 
 /** One line: edges asked, done, clamped, refused; new faces; closed. */
 export function finishLine(r: FinishReport): string {
-  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}`;
+  const pp = r.perPart
+    ? ` (on each of ${r.perPart.parts} parts before the union; ${r.perPart.joined} edges where parts meet left as joined)`
+    : "";
+  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}${pp}`;
+}
+
+/** The step a part was finished by, when it was. */
+export function finishedStep(p: Part): string | undefined {
+  return finishedBy.get(p);
+}
+
+/** Marks a part as finished by `step` (with its report), or clears the mark (`step` null). */
+export function markFinished(
+  p: Part,
+  step: string | null,
+  report?: FinishReport,
+): void {
+  if (step === null) {
+    finishedBy.delete(p);
+    return;
+  }
+  finishedBy.set(p, step);
+  if (report) reports.set(p, report);
+}
+
+/**
+ * The reports of one step run on each part of a union, as one: the counts summed, the fine
+ * detail merged, `closed` the united part's.
+ */
+export function mergeFinishReports(
+  step: string,
+  parts: FinishReport[],
+  closed: boolean,
+  joined: number,
+): FinishReport {
+  const fine = new Map<string, number>();
+  for (const r of parts)
+    for (const f of r.fine ?? [])
+      fine.set(f.group, (fine.get(f.group) ?? 0) + f.count);
+  return {
+    step,
+    asked: parts.reduce((k, r) => k + r.asked, 0),
+    done: parts.flatMap((r) => r.done),
+    clamped: parts.flatMap((r) => r.clamped),
+    refused: parts.flatMap((r) => r.refused),
+    newFaces: parts.reduce((k, r) => k + r.newFaces, 0),
+    closed,
+    ...(parts.some((r) => r.detail) ? { detail: true } : {}),
+    ...(fine.size
+      ? {
+          fine: [...fine]
+            .map(([group, count]) => ({ group, count }))
+            .sort((a, b) => b.count - a.count),
+        }
+      : {}),
+    peak: Math.max(0, ...parts.map((r) => r.peak ?? 0)),
+    ms: parts.reduce((k, r) => k + (r.ms ?? 0), 0),
+    perPart: { parts: parts.length, joined },
+  };
 }
 
 /** The group a refusal reason belongs to (one line each in the reply). */
@@ -585,6 +648,7 @@ export function runFinish(
   step: string,
   input: Part,
   specIn: unknown,
+  opts: FinishOptions = {},
 ): Part {
   CHECK = "local";
   const t0 = performance.now();
@@ -595,17 +659,81 @@ export function runFinish(
     r.peak = cad.memoryBytes();
     return q;
   };
-  const p = finishOnce(cad, step, input, specIn);
+  const p = finishOnce(cad, step, input, specIn, opts);
   if (finishReport(p)!.closed) return stamp(p);
   // a result whose changed faces passed but the whole part fails: the step again, each
   // library result checked whole
   p.dispose();
   CHECK = "whole";
   try {
-    return stamp(finishOnce(cad, step, input, specIn));
+    return stamp(finishOnce(cad, step, input, specIn, opts));
   } finally {
     CHECK = "local";
   }
+}
+
+/** Options of a finish run. */
+export interface FinishOptions {
+  /**
+   * Edges left out (by name): on a part finished before a union, the edges where it meets the
+   * other parts (`joinedEdges`), which the union buries or merges. Counted in `perPart.joined`.
+   */
+  exclude?: Set<string>;
+}
+
+type Box = { min: Vec3; max: Vec3 };
+const faceBoxes = new WeakMap<Part, { face: ShapeRef; box: Box }[]>();
+const inBox = (m: Vec3, b: Box, tol: number) =>
+  m[0] >= b.min[0] - tol &&
+  m[1] >= b.min[1] - tol &&
+  m[2] >= b.min[2] - tol &&
+  m[0] <= b.max[0] + tol &&
+  m[1] <= b.max[1] + tol &&
+  m[2] <= b.max[2] + tol;
+
+/**
+ * The edges of `part` where it meets `others` before they are joined: an edge whose middle lies
+ * on a face of another part (within 0.001 mm). The union merges or buries them, so a finish run
+ * on the part alone leaves them out. An edge that lies wholly inside another part is not found
+ * here; finishing it is wasted work the union hides.
+ */
+export function joinedEdges(cad: Cad, part: Part, others: Part[]): Set<string> {
+  const tol = 1e-6;
+  const out = new Set<string>();
+  const sc = cad.scope();
+  try {
+    sc.run(() => {
+      const lists = others.map((q) => {
+        let l = faceBoxes.get(q);
+        if (!l) {
+          l = q.scope.run(() =>
+            cad.faces(q.shape).map((face) => ({ face, box: cad.bounds(face) })),
+          );
+          faceBoxes.set(q, l);
+        }
+        return { all: q.measure().bounds, l };
+      });
+      for (const e of part.edges({}).items) {
+        const m = e.mid;
+        let hit = false;
+        for (const { all, l } of lists) {
+          if (!inBox(m, all, tol)) continue;
+          for (const f of l) {
+            if (!inBox(m, f.box, tol)) continue;
+            if (cad.distanceToPoint(f.face, m) <= tol) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) break;
+        }
+        if (hit) out.add(e.name);
+      }
+    });
+  } finally {
+    sc.free();
+  }
+  return out;
 }
 
 function finishOnce(
@@ -613,6 +741,7 @@ function finishOnce(
   step: string,
   input: Part,
   specIn: unknown,
+  opts: FinishOptions = {},
 ): Part {
   const spec = check(specIn);
   const rules = spec.rules!;
@@ -652,6 +781,9 @@ function finishOnce(
       for (const n of got) claim.set(n, i);
     });
     const byName = new Map(res.all.map((e) => [e.name, e]));
+    // finished before a union: the edges where the part meets the others are the union's
+    let joined = 0;
+    for (const n of opts.exclude ?? []) if (claim.delete(n)) joined++;
     const all: Want[] = [...claim].map(([edge, i]) => {
       const r = rules[i];
       const kind = r.chamfer !== undefined ? "chamfer" : "fillet";
@@ -679,6 +811,7 @@ function finishOnce(
       refused: [],
       newFaces: 0,
       closed: true,
+      ...(opts.exclude ? { perPart: { parts: 1, joined } } : {}),
       ...(spec.detail === true ? { detail: true } : {}),
       ...(fineCount.size
         ? {
@@ -694,7 +827,12 @@ function finishOnce(
     for (const kind of ["chamfer", "fillet"] as const) {
       const set = wants.filter((w) => w.kind === kind);
       if (!set.length) continue;
-      const lim = p.limits(set.map((w) => w.edge));
+      // only neighbours that could limit an edge below its size are measured
+      const cap = Math.max(...set.map((w) => w.asked)) * 1.01 + 1e-9;
+      const lim = p.limits(
+        set.map((w) => w.edge),
+        cap,
+      );
       set.forEach((w, k) => {
         const allows = lim[k].allows;
         if (allows <= w.asked) {

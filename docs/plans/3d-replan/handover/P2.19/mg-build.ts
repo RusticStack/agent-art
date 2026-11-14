@@ -912,8 +912,14 @@ const gb = (b: number) => `${(b / 2 ** 30).toFixed(2)} GB`;
 const peak = () => gb(process.resourceUsage().maxRSS * 1024);
 const rss = () => gb(process.memoryUsage().rss);
 const TRACE = !!process.env.TRACE;
+// P2.19: LEAN=1 (no cache), PERPART=0 (finish the joined part), DISK=1 (disk cache under
+// AGENT_ART_HOME), WARM=late|early|both (one statement changed after the cold build),
+// CHAIN=1 (the union's parts joined one after another, to compare with the one-call union)
 const b = new HardBuilder(cad, {
   refs: tdoc,
+  lean: !!process.env.LEAN,
+  perPart: process.env.PERPART !== "0",
+  disk: !!process.env.DISK,
   trace: TRACE
     ? (t) =>
         console.log(
@@ -922,53 +928,52 @@ const b = new HardBuilder(cad, {
     : undefined,
 });
 const MODE = process.env.MODE ?? "build";
+const describe = (r: Awaited<ReturnType<typeof b.build>>, label: string) => {
+  const last = r.results.get(r.last!);
+  if (!(last instanceof Part)) return;
+  const joins = last.log.filter((x) => x.kind === "join");
+  if (TRACE && joins.length)
+    console.log(
+      `joins (${joins.length}): ${joins.map((x) => `${x.op.slice(0, 60)} ${Math.round(x.ms)} ms ${x.faces} faces`).join("; ")}`,
+    );
+  const rep = finishReport(last);
+  if (rep?.stages && TRACE)
+    for (const st of rep.stages)
+      console.log(
+        `finish stage ${st.stage}: ${st.ms} ms, lib ${gb(st.bytes)}, objects ${st.objects}`,
+      );
+  const m = last.measure();
+  console.log(
+    `model (${label}): volume ${m.volume.toExponential(6)} m3, ${m.faces} faces, ${m.edges} edges, closed ${m.closed}, solids ${m.solids}`,
+  );
+  if (rep) {
+    console.log(finishLine(rep));
+    for (const l of finishDetails(rep)) console.log(`  ${l}`);
+  }
+};
+const stamp = (label: string, t: number) =>
+  console.log(
+    `== ${label}: ${Math.round(performance.now() - t)} ms; process peak ${peak()}, rss now ${rss()}, library ${gb(cad.memoryBytes())}, cached ${b.size} entries, ${b.liveObjects()} live objects`,
+  );
 if (MODE === "check" || MODE === "both") {
   const t = performance.now();
   const c = await b.build(doc, { check: true });
-  console.log(`== check mode: ${Math.round(performance.now() - t)} ms`);
   for (const l of buildReply(c)) console.log(l.slice(0, 900));
-  console.log(
-    `process peak rss ${peak()}, build instance ${gb(cad.memoryBytes())}`,
-  );
+  stamp("check mode", t);
 }
 if (MODE === "build" || MODE === "both") {
   const t = performance.now();
   const r = await b.build(doc);
-  console.log(
-    `== cold build: statements ${steps.length}, numbers ${numbers}, ${Math.round(performance.now() - t)} ms`,
-  );
+  console.log(`statements ${steps.length}, numbers ${numbers}`);
   for (const l of buildReply(r)) console.log(l.slice(0, 900));
-  console.log(
-    `process peak rss ${peak()}, build instance ${gb(cad.memoryBytes())}`,
-  );
+  stamp(`cold build${flag === "finish" ? " with finish" : ""}`, t);
   const slow = [...r.ran].sort((x, y) => y.ms - x.ms).slice(0, 12);
   console.log(
     `slowest: ${slow.map((x) => `${x.id} ${(x.ms / 1000).toFixed(1)} s`).join(", ")}`,
   );
+  describe(r, "cold");
   const last = r.results.get(r.last!);
-  if (last instanceof Part) {
-    const joins = last.log.filter((x) => x.kind === "join");
-    if (TRACE && joins.length)
-      console.log(
-        `joins (${joins.length}): ${joins.map((x) => `${x.op} ${Math.round(x.ms)} ms ${x.faces} faces`).join("; ")}`,
-      );
-    const rep = finishReport(last);
-    if (rep?.stages && TRACE)
-      for (const st of rep.stages)
-        console.log(
-          `finish stage ${st.stage}: ${st.ms} ms, lib ${gb(st.bytes)}, objects ${st.objects}`,
-        );
-    if (rep && TRACE)
-      console.log(
-        `finish: ${Math.round(rep.ms ?? 0)} ms, move ${Math.round(rep.moveMs ?? 0)} ms, its instance peak ${gb(rep.peak ?? 0)}, build instance ${gb(rep.build ?? 0)}`,
-      );
-    console.log(
-      `model: volume ${last.measure().volume.toExponential(6)} m3, ${last.measure().faces} faces, ${last.measure().edges} edges, closed ${last.measure().closed}`,
-    );
-    if (rep) {
-      console.log(finishLine(rep));
-      for (const l of finishDetails(rep)) console.log(`  ${l}`);
-    }
+  if (last instanceof Part && !process.env.NOMESH) {
     const mesh = partMesh(cad, last, 0.0002);
     fs.writeFileSync(
       path.join(out, "weapon.json"),
@@ -976,24 +981,47 @@ if (MODE === "build" || MODE === "both") {
     );
     console.log(`-> ${path.join(out, "weapon.json")}`);
   }
-  if (process.env.WARM) {
-    // one late statement changed: the last feature before the union
-    const late = steps
-      .filter((s) => s.kind !== "union" && s.kind !== "finish")
-      .pop()!;
-    const changed = steps.map((s) =>
-      s.id === late.id
-        ? { ...s, params: { ...(s.params as object), turn: 4 } }
-        : s,
+  if (process.env.CHAIN && !process.env.LEAN) {
+    // the union's parts joined one after another (P2.18's way), to compare
+    const t1 = performance.now();
+    const u = steps.find((s) => s.kind === "union")!;
+    const ps = u.inputs.map((i) => r.results.get(i) as Part);
+    const chain = ps[0]!.copy();
+    for (const p of ps.slice(1)) chain.join(p.copy());
+    const m = chain.measure();
+    console.log(
+      `chain of joins: ${Math.round(performance.now() - t1)} ms; volume ${m.volume.toExponential(6)} m3, ${m.faces} faces, closed ${m.closed}; names ${new Set(chain.names()).size} vs one call ${new Set((r.results.get(u.id) as Part).names()).size}`,
     );
+    chain.dispose();
+  }
+  const change = (which: "late" | "early") => {
+    const list = steps.filter(
+      (s) =>
+        s.kind !== "union" && s.kind !== "finish" && s.stage === "features",
+    );
+    const s0 = which === "late" ? list.pop()! : list[0]!;
+    const p = s0.params as Record<string, unknown>;
+    const params =
+      which === "late"
+        ? { ...p, turn: 4 }
+        : { ...p, width: (p.width as number) * 1.03 };
+    return {
+      id: s0.id,
+      doc: toDoc(steps.map((s) => (s.id === s0.id ? { ...s, params } : s))),
+    };
+  };
+  const W = process.env.WARM;
+  const which: ("late" | "early")[] =
+    W === "both" ? ["late", "early"] : W ? [W as "late" | "early"] : [];
+  for (const w0 of which) {
+    const c = change(w0);
     const t2 = performance.now();
-    const w = await b.build(toDoc(changed));
+    const w = await b.build(c.doc);
     console.log(
-      `== warm build, "${late.id}" changed: ${Math.round(performance.now() - t2)} ms; ran ${w.ran.map((x) => x.id).join(", ")}; reused ${w.reused.length}`,
+      `warm (${w0}) "${c.id}" changed: ran ${w.ran.map((x) => x.id).join(", ")}; reused ${w.reused.length}`,
     );
-    console.log(buildReply(w)[0]);
-    console.log(
-      `process peak rss ${peak()}, build instance ${gb(cad.memoryBytes())}`,
-    );
+    for (const l of buildReply(w)) console.log(l.slice(0, 600));
+    stamp(`warm build, ${w0} change`, t2);
+    describe(w, `warm ${w0}`);
   }
 }
