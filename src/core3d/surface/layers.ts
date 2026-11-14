@@ -1279,7 +1279,25 @@ export function compose(
             return l;
           };
           const grey = (v: number) => [v * 255, v * 255, v * 255];
-          const col = ink.rgb ? null : ink.colour;
+          let col: number[] | null = ink.rgb ? null : ink.colour;
+          if (
+            col &&
+            ink.text &&
+            (ink.effect === "paint" || ink.effect === "raised")
+          ) {
+            const c = inkContrast(
+              compositeLayers(baseStack, N * 4),
+              a,
+              col,
+              L.decal.contrast ?? "auto",
+              L.decal.min_contrast ?? 3,
+            );
+            if (c) {
+              col = c.ink;
+              effects.push(`lettering "${L.id}": ${c.text}`);
+            }
+          }
+          if (ink.depth) addHeight(a, ink.depth);
           if (ink.rgb && !L.decal.picture?.export) {
             // picture content: on sheets only, unless the decal says export: true
             sheetOverlay ??= new Uint8ClampedArray(N * 4);
@@ -1523,6 +1541,75 @@ export function compose(
     effects,
     notes,
     ms: performance.now() - t0,
+  };
+}
+
+/** Relative luminance (WCAG) of an sRGB colour 0..255. */
+export function luminance(c: ArrayLike<number>): number {
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}
+
+export const contrastRatio = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  const la = luminance(a),
+    lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+const hexOf = (c: ArrayLike<number>) =>
+  `#${[0, 1, 2].map((q) => Math.round(c[q]).toString(16).padStart(2, "0")).join("")}`;
+
+/**
+ * The text ink against the face under it (the mean colour under the letters' cover): the contrast,
+ * and with "auto" an ink moved toward white (light letters, or a dark face) or black until it
+ * reaches `min`. Null where the letters cover nothing.
+ */
+export function inkContrast(
+  under: Uint8ClampedArray,
+  cover: Float32Array,
+  ink: number[],
+  mode: "auto" | "keep",
+  min: number,
+): { ink: number[]; text: string } | null {
+  const face = [0, 0, 0];
+  let w = 0;
+  for (let i = 0; i < cover.length; i++) {
+    const a = cover[i];
+    if (!(a > 0.5)) continue;
+    for (let q = 0; q < 3; q++) face[q] += under[i * 4 + q] * a;
+    w += a;
+  }
+  if (!w) return null;
+  for (let q = 0; q < 3; q++) face[q] /= w;
+  const r0 = contrastRatio(ink, face);
+  const said = `contrast ${r0.toFixed(1)} of ink ${hexOf(ink)} against the face ${hexOf(face)}`;
+  if (mode === "keep") return { ink, text: `${said}, kept (contrast: "keep")` };
+  if (r0 >= min) return { ink, text: `${said}, kept (at least ${min})` };
+  // a hue apart from its face reads though its lightness is close (red on grey)
+  const apart = Math.hypot(
+    ink[0] - face[0],
+    ink[1] - face[1],
+    ink[2] - face[2],
+  );
+  if (apart >= 120)
+    return {
+      ink,
+      text: `${said}, kept: its colour differs from the face by ${Math.round(apart)} (120 or more reads by hue)`,
+    };
+  const lighter = luminance(ink) >= luminance(face) || luminance(face) < 0.18;
+  const to = lighter ? 255 : 0;
+  let best = ink;
+  for (let t = 0.05; t <= 1.0001; t += 0.05) {
+    best = ink.map((v) => v + (to - v) * t);
+    if (contrastRatio(best, face) >= min) break;
+  }
+  const r1 = contrastRatio(best, face);
+  return {
+    ink: best,
+    text: `${said} is under ${min}: ${lighter ? "a lighter" : "a darker"} ink ${hexOf(best)} chosen (contrast ${r1.toFixed(1)}); contrast: "keep" leaves the stated ink`,
   };
 }
 

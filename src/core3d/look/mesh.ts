@@ -40,6 +40,9 @@ export type Mesh = {
     occlusion?: number;
     /** The studio environment metal and gloss reflect (default true; textured mode only). */
     environment?: boolean;
+    /** Relief as a grey PNG (0 lowest, 255 highest) over `heightRange` metres: drawn as a bump so the light catches it. */
+    height?: Uint8Array;
+    heightRange?: number;
   };
 };
 

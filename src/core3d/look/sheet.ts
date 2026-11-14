@@ -906,6 +906,12 @@ export class Studio {
                 : null,
               occlusion: mesh.texture.occlusion ?? 0,
               environment: mesh.texture.environment !== false,
+              ...(mesh.texture.height
+                ? {
+                    height: Buffer.from(mesh.texture.height).toString("base64"),
+                    heightRange: mesh.texture.heightRange ?? 0,
+                  }
+                : {}),
             }
           : null,
       views: views as WireView[],

@@ -519,6 +519,9 @@ function buildMesh(req) {
       emissive: new THREE.Color(t.emissive ? "#ffffff" : "#000000"),
       envMapIntensity: ENV_INTENSITY,
       flatShading: !smooth,
+      // relief (raised and engraved lettering, ribs, weave, knurl): a bump over the map's full range
+      bumpMap: t.height || null,
+      bumpScale: t.height ? 1.5 : 1,
     });
   } else if (useColors) {
     const fc = f32(req.faceColors);
@@ -686,7 +689,7 @@ function buildMesh(req) {
 // The surface maps of a texture request (PNG, base64) as textures in glTF orientation.
 async function loadMaps(tex) {
   const out = {};
-  for (const key of ["baseColor", "metallicRoughness", "emissive"]) {
+  for (const key of ["baseColor", "metallicRoughness", "emissive", "height"]) {
     if (!tex[key]) continue;
     const img = new Image();
     img.src = `data:image/png;base64,${tex[key]}`;
@@ -694,7 +697,9 @@ async function loadMaps(tex) {
     const t = new THREE.Texture(img);
     t.flipY = false;
     t.colorSpace =
-      key === "metallicRoughness" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      key === "metallicRoughness" || key === "height"
+        ? THREE.NoColorSpace
+        : THREE.SRGBColorSpace;
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.anisotropy = 8;
