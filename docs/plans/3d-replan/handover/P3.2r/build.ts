@@ -201,16 +201,16 @@ if (want("rear")) {
       const hw = Math.max(0.08, halfAt(plan, z));
       const [B, T] = ysAt(profile, z);
       const H = T - B;
-      // S6 block section: flat top, chamfered upper and lower corners (rear view)
+      // S6 block section: narrow flat top (0.35 of the width), long upper chamfers, chamfered lower corners (rear view)
       const pts: V2[] = [
-        [-0.55 * hw, T],
-        [-hw, T - 0.3 * H],
+        [-0.35 * hw, T],
+        [-hw, T - 0.45 * H],
         [-hw, B + 0.3 * H],
         [-0.55 * hw, B],
         [0.55 * hw, B],
         [hw, B + 0.3 * H],
-        [hw, T - 0.3 * H],
-        [0.55 * hw, T],
+        [hw, T - 0.45 * H],
+        [0.35 * hw, T],
       ].map(([u, v]) => [r3(u), r3(v)] as V2);
       return { at: z - z0, points: pts };
     });
@@ -218,7 +218,7 @@ if (want("rear")) {
       spine: { start: [0, 0, z0], dir: [0, 0, 1], length: z1 - z0 },
       sections: sections.map((s) => ({ ...s, at: Math.abs(s.at) })),
       ends: pointEnd
-        ? { start: "flat", end: "flat" }
+        ? { start: { kind: "point", length: 0.4 }, end: "flat" }
         : { start: "flat", end: "flat" },
       detail: 0.1,
     });
@@ -232,15 +232,15 @@ if (want("rear")) {
     into: want("hull") ? "hull" : undefined,
     weld: 0.1,
   });
-  const eng = mk("engine", tail + 0.25, ENGINE + 0.2, 3, false);
+  const eng = mk("engine", ext(profile, 0)[0] + 0.4, ENGINE + 0.2, 3, true);
   log(`engine: ${eng.report[0]}`);
   bodies.push({ name: "engine", body: eng, into: "block", weld: 0.1 });
 }
 
 // ---- wing plates: plan corners from the top view's whole outline, a stated height and thickness ----
-// S7 wing mid plane y -0.65 (the pod's middle height in the side view), level (the front view shows no
-// dihedral). S8 thickness 0.5 m at the root to 0.32 m at the tip, edges tapered over 0.15 m.
-const WING_Y = -0.65;
+// S7 wing mid plane y -0.45 (0.2 m above the pod's middle height in the side view, as the front view shows it), level (the front view shows no
+// dihedral). S8 thickness 0.65 m at the root to 0.55 m at the tip (front view), edges tapered over 0.15 m.
+const WING_Y = -0.45;
 if (want("wing")) {
   const top = views.above;
   const px = (x: number, y: number): V3 => {
@@ -264,7 +264,7 @@ if (want("wing")) {
     sections: [],
     plate: {
       outline,
-      thickness: { root: 0.5, tip: 0.32 },
+      thickness: { root: 0.65, tip: 0.55 },
       edge: { taper: 0.15 },
       face: "mid",
     },
@@ -392,7 +392,7 @@ if (want("nacelle")) {
 }
 
 // ---- the rear block's two fins: plates from the top view outline, tilted up and out ----
-// S12 fin root on the block side at the block's upper corner height; S13 fins tilt 35 deg up.
+// S12 fin root on the block side at the block's upper corner height; S13 fins tilt 10 deg up (rear view: nearly level).
 if (want("fin")) {
   const pxw = (x: number, y: number) => toWorld("above", [x, y]);
   const root = [pxw(371, 260), pxw(336, 473)];
@@ -400,7 +400,7 @@ if (want("fin")) {
   const zr = (root[0][1] + root[1][1]) / 2;
   const [B, T] = ysAt(profile, zr);
   const y0 = T - 0.3 * (T - B);
-  const tilt = (35 * Math.PI) / 180;
+  const tilt = (10 * Math.PI) / 180;
   const at = (p: V2, rootX: number): V3 => {
     const d = Math.abs(p[0]) - rootX;
     return [
