@@ -19,6 +19,9 @@
 // Unwrap and bake are cached by the mesh and their own statements.
 
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { readImage } from "../../base/image.js";
+import { decalLines } from "./decal.ts";
 import type { AssetDoc, EditResult, Json, JsonObject } from "../doc/types.ts";
 import { DocError } from "../doc/types.ts";
 import { setSection } from "../doc/edit.ts";
@@ -411,6 +414,28 @@ export function evaluateSurface(
   }
   const refs = (doc.references ?? undefined) as unknown as
     RefSource | undefined;
+  // the guides' cameras and pictures, for decals placed through a picture or cut from one
+  const cameras: Record<string, PictureCamera> = {};
+  for (const g of s.guides ?? [])
+    try {
+      cameras[g.id] = guidePicture(g, refs, ctx.origin_px).camera;
+    } catch {
+      // a guide without a camera is reported where it is projected
+    }
+  const pictures = (id: string) => {
+    const g = (s.guides ?? []).find((x) => x.id === id);
+    if (!g) return null;
+    const { file } = guidePicture(g, refs, ctx.origin_px);
+    if (!existsSync(file)) return null;
+    const image = readImage(new Uint8Array(readFileSync(file)));
+    let gains: [number, number, number] | undefined;
+    const n = g.neutral;
+    if (n !== "none" && !(n && (n.body || n.region))) {
+      const fake = { image, weight: new Float32Array(0) } as unknown as Guide;
+      gains = balanceGuide(fake, baked, n || undefined)?.gains;
+    }
+    return { ...image, gains };
+  };
   const maps = compose(
     mesh,
     layout,
@@ -422,6 +447,8 @@ export function evaluateSurface(
       kinds: opKinds(doc.ops),
       places: ctx.places ?? cache.places,
       refs: refs ?? undefined,
+      cameras,
+      pictures,
     },
     s.defaults,
     { named: s.materials, assign: s.assign },
@@ -477,6 +504,7 @@ export function evaluateSurface(
   lines.push(didBake ? bakeLine(baked) : "bake: cached");
   lines.push(materialsText(maps));
   lines.push(stackLine(maps));
+  lines.push(...decalLines(maps.decals));
   if (guideLines.length) lines.push(`guides: ${guideLines.join("; ")}`);
   return {
     layout,
@@ -545,6 +573,10 @@ export function readGuides(
     try {
       light = fitLight(r.bake, [g], owners, mesh);
       lightText = `key toward [${light.key.map((v) => v.toFixed(2)).join(", ")}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % over ${light.texels} texels`;
+      if (light.explained < 0.2) {
+        // a light that explains little would only add its error: colours are read as seen
+        lightText += "; too little to take out: colours read as seen";
+      }
     } catch (e) {
       lightText = `light not fitted (${(e as Error).message}); colours read as seen`;
     }
@@ -554,7 +586,7 @@ export function readGuides(
       rows: samplePalette(r.bake, [g], {
         owners,
         by,
-        light,
+        light: light && light.explained >= 0.2 ? light : undefined,
         mesh,
         balance: bal?.gains,
       }),

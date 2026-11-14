@@ -25,6 +25,8 @@ import type { Assignment, Material, MaterialSpec } from "./materials.ts";
 import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
 import type { Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
+import { renderDecal } from "./decal.ts";
+import type { DecalHost, DecalReport, DecalSpec } from "./decal.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -73,8 +75,14 @@ export interface MaskTerm extends Selector {
   soft?: number;
 }
 
-export type LayerKind = "fill" | "paint" | "stamp" | "mask";
-export const LAYER_KINDS: LayerKind[] = ["fill", "paint", "stamp", "mask"];
+export type LayerKind = "fill" | "paint" | "stamp" | "mask" | "decal";
+export const LAYER_KINDS: LayerKind[] = [
+  "fill",
+  "paint",
+  "stamp",
+  "mask",
+  "decal",
+];
 
 export interface LayerSpec {
   id: string;
@@ -106,6 +114,8 @@ export interface LayerSpec {
   offset?: V2;
   /** mask: the terms (all must hold). */
   by?: MaskTerm[];
+  /** decal: lettering, a label, a symbol, stripes or a picture region, placed by name (`decal.ts`); `colour` is its ink. */
+  decal?: DecalSpec;
 }
 
 export interface StackContext {
@@ -117,6 +127,10 @@ export interface StackContext {
   landmarks?: { name: string; at: V3 }[];
   refs?: RefSource;
   origin_px?: V2 | Record<string, V2>;
+  /** The guides' cameras by id: decals placed through a picture. */
+  cameras?: DecalHost["cameras"];
+  /** A guide's picture by id (with its white balance gains): decals cut from a picture. */
+  pictures?: DecalHost["picture"];
 }
 
 export interface StackDefaults {
@@ -160,6 +174,8 @@ export interface Flattened {
   materialOfRegion: Int32Array;
   /** Per applied layer: texels it touched (at full strength or part). */
   touched: Record<string, number>;
+  /** Every placed decal: size in mm and texels, where it landed, what was clipped. */
+  decals: DecalReport[];
   notes: string[];
   ms: number;
 }
@@ -288,6 +304,7 @@ export function compose(
   const lost: Flattened["lost"] = [];
   const applied: string[] = [];
   const touched: Record<string, number> = {};
+  const decals: DecalReport[] = [];
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
   let topo: Topology | null = null;
@@ -834,6 +851,85 @@ export function compose(
         cover[i] = b.face[i] >= 0 && (!onSet || onSet[b.face[i]]) ? opacity : 0;
       const m = termsMask(L.mask, what);
       if (m) for (let i = 0; i < N; i++) cover[i] *= m[i];
+      if (L.kind === "decal") {
+        if (!L.decal)
+          throw new Error(
+            `${what}: a decal layer needs decal: { face, text | symbol | stripes | picture, height_mm | size_mm, at? }`,
+          );
+        const host: DecalHost = {
+          mesh,
+          layout,
+          bake: b,
+          topo: () => (topo ??= topology(mesh)),
+          bvh: () => (bvh ??= new Bvh(mesh.positions, mesh.triangles)),
+          faceSet,
+          sharedEdges,
+          pointOf: (at, w) => pointOf(at, w),
+          rgbOf: (c, w) => rgbOf(c, w),
+          cameras: ctx.cameras,
+          picture: ctx.pictures,
+          lost: (msg) => new LostError(msg),
+        };
+        const typed =
+          typeof L.colour === "string" || L.colour === undefined
+            ? L.colour
+            : `#${rgbOf(L.colour, what)
+                .map((v) => Math.round(v).toString(16).padStart(2, "0"))
+                .join("")}`;
+        const r = renderDecal(host, L.id, L.decal, typed);
+        decals.push(...r.reports);
+        let count = 0;
+        const any = new Uint8Array(N);
+        for (const ink of r.inks) {
+          const a = new Float32Array(N);
+          for (let i = 0; i < N; i++) {
+            a[i] = ink.cover[i] * cover[i];
+            if (a[i] > 0.004) any[i] = 1;
+          }
+          const layerOf = (rgb: number[] | null, blend = "normal") => {
+            const l = new Layer(L.id, S, S);
+            for (let i = 0; i < N; i++) {
+              if (!(a[i] > 0)) continue;
+              if (rgb) l.data.set([rgb[0], rgb[1], rgb[2]], i * 4);
+              else if (ink.rgb)
+                l.data.set(
+                  [ink.rgb[i * 3], ink.rgb[i * 3 + 1], ink.rgb[i * 3 + 2]],
+                  i * 4,
+                );
+              l.data[i * 4 + 3] = Math.round(a[i] * 255);
+            }
+            l.blend = blend;
+            return l;
+          };
+          const grey = (v: number) => [v * 255, v * 255, v * 255];
+          const col = ink.rgb ? null : ink.colour;
+          switch (ink.effect) {
+            case "engraved":
+              // cut into the surface: the base darkened, rougher
+              baseStack.push(layerOf(col, "multiply"));
+              roughStack.push(layerOf(grey(ink.roughness ?? 0.85)));
+              break;
+            case "emissive":
+              baseStack.push(layerOf(col));
+              emitStack.push(layerOf(ink.colour));
+              roughStack.push(layerOf(grey(ink.roughness ?? 0.5)));
+              break;
+            case "foil":
+              baseStack.push(layerOf(col));
+              roughStack.push(layerOf(grey(ink.roughness ?? 0.25)));
+              metalStack.push(layerOf(grey(1)));
+              break;
+            default:
+              baseStack.push(layerOf(col));
+              roughStack.push(layerOf(grey(ink.roughness ?? 0.55)));
+              metalStack.push(layerOf(grey(0)));
+          }
+        }
+        for (let i = 0; i < N; i++) count += any[i];
+        touched[L.id] = count;
+        applied.push(L.id);
+        continue;
+      }
       let pic: { rgb: Float32Array; w: number; h: number } | null = null;
       if (L.kind === "paint") {
         if (!L.at)
@@ -1017,6 +1113,7 @@ export function compose(
     bare,
     materialOfRegion,
     touched,
+    decals,
     notes,
     ms: performance.now() - t0,
   };
