@@ -18,6 +18,7 @@ import { placedOutline, referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { Bake } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
+import { outlineThroughCamera, perspectiveOf } from "./picture-mask.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
 import { materialExtensions, materialOf } from "./materials.ts";
@@ -65,7 +66,11 @@ export interface MaskTerm extends Selector {
   outline?: {
     ref?: string;
     loop?: V2[];
-    /** Points in picture pixels on `picture` (a plain view with a scale), drawn round the panel. */
+    /**
+     * Points in picture pixels on `picture`, drawn round the panel: a plain view with a scale, or a
+     * perspective picture with its fitted camera (a reference picture's or a guide's basis); then
+     * each texel is seen through that camera, and `view` is not used.
+     */
     points_px?: V2[];
     view: PlaneName;
     picture?: string;
@@ -699,8 +704,33 @@ export function compose(
     }
     if (term.outline) {
       const o = term.outline;
-      let poly: V2[];
-      if (o.ref) {
+      let poly: V2[] = [];
+      // picture points on a perspective picture: through its fitted camera (picture-mask.ts)
+      const persp =
+        !o.ref && o.points_px && o.points_px.length >= 3
+          ? perspectiveOf(ctx.refs, ctx.cameras, o.picture)
+          : null;
+      if (persp) {
+        if (o.side !== undefined && o.side !== "near" && o.side !== "both")
+          throw new Error(
+            `${what}: outline side "${o.side}" is not near or both`,
+          );
+        const hidden = outlineThroughCamera(
+          m,
+          b,
+          persp,
+          o.points_px!,
+          term.soft ?? texel,
+          o.side === "both" ? "both" : "near",
+          !!o.through,
+          () => (bvh ??= new Bvh(mesh.positions, mesh.triangles)),
+          texel,
+        );
+        if (hidden)
+          notes.push(
+            `${what}: ${hidden} texels inside the outline are hidden from picture "${o.picture}"'s camera and left out`,
+          );
+      } else if (o.ref) {
         if (!ctx.refs)
           throw new LostError(
             `outline "${o.ref}" in ${what}: the document has no references`,
@@ -742,47 +772,51 @@ export function compose(
         throw new Error(
           `${what}: outline needs ref (a traced outline), loop (3 or more [u, v] points in metres) or points_px (3 or more picture pixels, with picture)`,
         );
-      const both = o.side === "both";
-      if (o.side !== undefined && o.side !== "near" && !both)
-        throw new Error(
-          `${what}: outline side "${o.side}" is not near or both`,
-        );
-      const ax = viewAxes(o.view);
-      const s = term.soft ?? texel;
-      let hidden = 0;
-      for (let i = 0; i < N; i++) {
-        if (!m[i] || b.face[i] < 0) {
-          m[i] = 0;
-          continue;
-        }
-        const x = b.position[i * 3],
-          y = b.position[i * 3 + 1],
-          z = b.position[i * 3 + 2];
-        const u = x * ax.u[0] + y * ax.u[1] + z * ax.u[2];
-        const v = x * ax.v[0] + y * ax.v[1] + z * ax.v[2];
-        const facing =
-          b.normal[i * 3] * ax.n[0] +
-          b.normal[i * 3 + 1] * ax.n[1] +
-          b.normal[i * 3 + 2] * ax.n[2];
-        const toward = facing > 0.05 ? 1 : both && facing < -0.05 ? -1 : 0;
-        let w = toward ? ramp(-polyDistance(poly, u, v), 0, Infinity, s) : 0;
-        if (w > 0 && !o.through) {
-          bvh ??= new Bvh(mesh.positions, mesh.triangles);
-          const e = texel * 0.5;
-          const dx = ax.n[0] * toward,
-            dy = ax.n[1] * toward,
-            dz = ax.n[2] * toward;
-          if (bvh.anyHit(x + dx * e, y + dy * e, z + dz * e, dx, dy, dz, 1e3)) {
-            w = 0;
-            hidden++;
+      if (!persp) {
+        const both = o.side === "both";
+        if (o.side !== undefined && o.side !== "near" && !both)
+          throw new Error(
+            `${what}: outline side "${o.side}" is not near or both`,
+          );
+        const ax = viewAxes(o.view);
+        const s = term.soft ?? texel;
+        let hidden = 0;
+        for (let i = 0; i < N; i++) {
+          if (!m[i] || b.face[i] < 0) {
+            m[i] = 0;
+            continue;
           }
+          const x = b.position[i * 3],
+            y = b.position[i * 3 + 1],
+            z = b.position[i * 3 + 2];
+          const u = x * ax.u[0] + y * ax.u[1] + z * ax.u[2];
+          const v = x * ax.v[0] + y * ax.v[1] + z * ax.v[2];
+          const facing =
+            b.normal[i * 3] * ax.n[0] +
+            b.normal[i * 3 + 1] * ax.n[1] +
+            b.normal[i * 3 + 2] * ax.n[2];
+          const toward = facing > 0.05 ? 1 : both && facing < -0.05 ? -1 : 0;
+          let w = toward ? ramp(-polyDistance(poly, u, v), 0, Infinity, s) : 0;
+          if (w > 0 && !o.through) {
+            bvh ??= new Bvh(mesh.positions, mesh.triangles);
+            const e = texel * 0.5;
+            const dx = ax.n[0] * toward,
+              dy = ax.n[1] * toward,
+              dz = ax.n[2] * toward;
+            if (
+              bvh.anyHit(x + dx * e, y + dy * e, z + dz * e, dx, dy, dz, 1e3)
+            ) {
+              w = 0;
+              hidden++;
+            }
+          }
+          m[i] *= w;
         }
-        m[i] *= w;
+        if (hidden)
+          notes.push(
+            `${what}: ${hidden} texels inside the outline are hidden from the ${o.view} view and left out`,
+          );
       }
-      if (hidden)
-        notes.push(
-          `${what}: ${hidden} texels inside the outline are hidden from the ${o.view} view and left out`,
-        );
     }
     if (term.band) {
       const bd = term.band;

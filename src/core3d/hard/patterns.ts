@@ -53,7 +53,8 @@ import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
-import { checking } from "./check-mode.ts";
+import { checking, notePrint } from "./check-mode.ts";
+import { facesLine } from "./face-names.ts";
 import { applyFlatsPattern, isFlatsLayout } from "./flats.ts";
 
 export type { Layout };
@@ -1256,6 +1257,28 @@ export function applyPattern(
     }
   }
 
+  // check mode: the box the copies reach (outline with depth or height)
+  if (checking())
+    notePrint(
+      id,
+      sites.map((s) => {
+        const d = s.feat.depth;
+        return {
+          o: s.o,
+          x: s.x,
+          y: s.y,
+          n: s.n,
+          poly: outlinePoints(s.prims),
+          below: isCut(s.feat.kind)
+            ? typeof d === "number"
+              ? d
+              : s.thickMax
+            : s.sink,
+          above: s.feat.height ?? 0,
+        };
+      }),
+    );
+
   // ----- tools: united, then one cut and one join -----
   const tBuild = performance.now();
   const cuts: Part[] = [];
@@ -1334,6 +1357,7 @@ export function applyPattern(
   const text = [
     `pattern ${id} on ${main.name}, faces ${describeDirection(main.info.normal)}: ${items.map(describe).join("; ")}${spec.preset ? ` (preset ${spec.preset})` : ""}; group ${id}${mirrorAll ? `; mirrored (${id}.*:*.left and .right)` : ""}; ${ops.join(" and ")} for ${sites.length} copies, ${(buildMs / 1000).toFixed(2)} s; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`,
     ...(copyText.length ? [`copied to ${copyText.join("; ")}`] : []),
+    ...(names.size ? [facesLine(names, id)] : []),
     ...layoutNotes,
     ...(dropped.length
       ? [

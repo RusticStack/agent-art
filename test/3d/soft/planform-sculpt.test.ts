@@ -77,7 +77,10 @@ test("a hollow and two character lines: the skin sinks and steps where stated", 
 test("sculpted panels: rims and steps are panel lines, no triangle under 8 degrees", () => {
   const b = buildPlanform(
     "body",
-    { ...planformSpec({ size: 0.25 }), sculpt: sculptSpec() } as never,
+    {
+      ...planformSpec({ size: 0.25, strips: false }),
+      sculpt: sculptSpec(),
+    } as never,
     { refs: refs() },
   );
   assert.ok(b.mesh.check?.ok, b.report[0]);

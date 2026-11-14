@@ -394,7 +394,11 @@ export function planformReferences(
 }
 
 /** The rebuild's statement from the traced outlines (typed numbers: the wing's thickness, the cuts, the features). */
-export function planformSpec(facets?: { size: number; tol?: number }) {
+export function planformSpec(facets?: {
+  size: number;
+  tol?: number;
+  strips?: boolean;
+}) {
   return {
     plan: "top_all",
     span: [
