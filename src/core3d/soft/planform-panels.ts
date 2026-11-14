@@ -1728,7 +1728,7 @@ export function panelMesh(
   if (strips) settle(res);
   for (let it = 0; it < 400; it++) {
     let worst = 180;
-    let wt: [number, number, number] | null = null;
+    let wt = null as [number, number, number] | null;
     const pa = panelAngles(res.tris);
     res.tris.forEach((t, ti) => {
       if (stuck.has(tkey(t))) return;

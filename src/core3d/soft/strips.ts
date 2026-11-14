@@ -564,7 +564,7 @@ export function fanTip(
   hard: Set<string>,
 ): { tris: [number, number, number][]; dropped: number; fan: number } | null {
   const beyond = (i: number) => (pts[i][1] - zLast) * dir >= -1e-9;
-  const inR = tris.map((t, i) => i).filter((i) => tris[i].every(beyond));
+  const inR = tris.map((_, i) => i).filter((i) => tris[i].every(beyond));
   if (!inR.length) return null;
   // the connected part of those triangles that holds the tip
   const set = new Set(inR);
