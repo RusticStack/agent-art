@@ -270,7 +270,88 @@ export type SheetOptions = {
   /** Faults from the kernel's validity report (its `faults` list, or the whole report). */
   faults?: FaultLine[] | { faults: FaultLine[] };
   reference?: Reference;
+  /**
+   * The look's light: "flat_studio" (the flat clean planes of a studio product shot: key with cast
+   * shadows, a soft light from above with a contact shadow on a plain mat, ambient from above,
+   * low fill), or its parts stated. Off by default; clay sheets are unchanged without it.
+   */
+  look?: "flat_studio" | (LookLight & { preset?: "flat_studio" });
 };
+
+/** The look's light, every part optional (the preset fills the rest). */
+export type LookLight = {
+  /** Key and top light cast shadows (shadow maps), default true. */
+  shadows?: boolean;
+  /** A plain mat under the model that catches the shadows: its colour, or false for none. */
+  ground?: string | false;
+  /** Key strength (default the studio's 1.9). */
+  key?: number;
+  /** Key direction in the model's own axes (toward the light), kept in every view as in a photo; a world key of the sheet's light wins. */
+  dir?: V3;
+  /** Light from straight above the model (its +y): top faces lighter, a soft contact shadow. 0..3. */
+  top?: number;
+  /** Ambient from above (sky white, the underside colour below). 0..3. */
+  ambient?: number;
+  /** The ambient's colour from below: undersides. */
+  underside?: string;
+  /** Fill from each view's camera and the rim light from behind. 0..3. */
+  fill?: number;
+  rim?: number;
+  /** Darkness of the contact shadow on the mat under the model, 0..1 (0: none). */
+  contact?: number;
+  /** Reflections of the studio environment (textured mode). 0..3. */
+  environment?: number;
+};
+
+/** The flat studio preset: flat clean planes (tops light, sides mid, undersides dark), cast and contact shadows on a grey mat. */
+export const FLAT_STUDIO: Required<Omit<LookLight, "key">> & { key: number } = {
+  shadows: true,
+  ground: "#8d9196",
+  key: 1.7,
+  dir: [-0.45, 0.8, 0.45],
+  top: 0.9,
+  ambient: 0.5,
+  underside: "#262a30",
+  fill: 0.22,
+  rim: 0.15,
+  environment: 0.45,
+  contact: 0.6,
+};
+
+function lookOf(l: SheetOptions["look"]): LookLight | null {
+  if (l === undefined) return null;
+  if (l === "flat_studio") return { ...FLAT_STUDIO };
+  if (typeof l !== "object" || l === null)
+    throw new Error(
+      `look: "${String(l)}" is not a look; use "flat_studio" or { shadows, ground, top, ambient, fill, ... }`,
+    );
+  const { preset, ...rest } = l;
+  if (preset !== undefined && preset !== "flat_studio")
+    throw new Error(`look: preset "${preset}" is unknown; use "flat_studio"`);
+  const out: LookLight = { ...FLAT_STUDIO, ...rest };
+  for (const k of [
+    "key",
+    "top",
+    "ambient",
+    "fill",
+    "rim",
+    "environment",
+    "contact",
+  ] as const) {
+    const v = out[k];
+    if (v !== undefined && !(typeof v === "number" && v >= 0 && v <= 3))
+      throw new Error(`look: ${k} ${String(v)} must be a number from 0 to 3`);
+  }
+  for (const k of ["ground", "underside"] as const) {
+    const v = out[k];
+    if (typeof v === "string") cssColour(v, `look ${k}`);
+  }
+  return out;
+}
+
+function lookText(l: LookLight): string {
+  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows, light from above ${l.top}${l.ground ? `, contact shadow on a ${l.ground} mat` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+}
 
 export type SheetMark = {
   n: number;
@@ -579,10 +660,17 @@ export class Studio {
         world: space === "world",
       };
     }
+    const look = lookOf(opts.look);
+    // a key the sheet fixes in world axes is the look's key too
+    if (look && space === "world" && light?.key)
+      look.dir = (light.key as V3).map((v) => +v.toFixed(3)) as V3;
     const lightText =
-      space === "world"
-        ? `light: key ${keyName} fixed in world axes (as seen in the front view), fill from each view's camera`
-        : `light: key ${keyName} of each view's camera${opts.light?.ratio ? `, ratio ${opts.light.ratio}` : ""}`;
+      look && space !== "world"
+        ? `light: ${lookText(look)}`
+        : (space === "world"
+            ? `light: key ${keyName} fixed in world axes (as seen in the front view), fill from each view's camera`
+            : `light: key ${keyName} of each view's camera${opts.light?.ratio ? `, ratio ${opts.light.ratio}` : ""}`) +
+          (look ? `; ${lookText(look)}` : "");
 
     // a close-up on names that match no region: those are skipped (named), the sheet still made
     let close = opts.close;
@@ -694,6 +782,7 @@ export class Studio {
     if (mode === "textured" && !mesh.texture) glassTris = [];
 
     const req: WireSheetRequest & {
+      look?: LookLight | null;
       normals?: string | null;
       glass?: string | null;
       texture?: {
@@ -718,6 +807,7 @@ export class Studio {
       marks: wireMarks,
       faults: wireFaults,
       light,
+      look,
       scale,
       focus: focus ? ({ ...focus, margin } as typeof focus) : null,
       glb:

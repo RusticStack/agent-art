@@ -23,10 +23,10 @@ import type { Topology } from "./topology.ts";
 import { materialExtensions, materialOf } from "./materials.ts";
 import type { Assignment, Material, MaterialSpec } from "./materials.ts";
 import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
-import type { Selector } from "./select.ts";
+import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
-import type { DecalHost, DecalReport, DecalSpec } from "./decal.ts";
+import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -122,6 +122,8 @@ export interface StackContext {
   owners?: Map<string, string>;
   /** Operation id to its kind, for queries by kind (`opKinds(doc.ops)`). */
   kinds?: Map<string, string>;
+  /** Operation id to its form, for queries by form (`formsOf`). */
+  forms?: Map<string, Form>;
   /** Where each region name was in the last evaluation (its centre, metres): a lost name is answered with what lies there now. */
   places?: Map<string, V3>;
   landmarks?: { name: string; at: V3 }[];
@@ -249,6 +251,29 @@ export function loopPoints(
   return out;
 }
 
+/**
+ * A plain-view picture's origin (the pixel of the world origin), stated once: the reference
+ * record's own `origin_px`, else the one the evaluate context gives, else the picture's centre. A
+ * second statement that differs from the record's is refused, never silently dropped.
+ */
+export function pictureOrigin(
+  pic: { name: string; size_px: V2 | number[]; origin_px?: V2 | number[] },
+  given: V2 | Record<string, V2> | undefined,
+  what: string,
+): V2 {
+  const g = Array.isArray(given) ? given : given?.[pic.name];
+  const own = pic.origin_px as V2 | undefined;
+  if (
+    own &&
+    g &&
+    (Math.abs(own[0] - g[0]) > 1e-6 || Math.abs(own[1] - g[1]) > 1e-6)
+  )
+    throw new Error(
+      `${what}: picture "${pic.name}" states its origin at [${own.join(", ")}] px in its reference record; a second, different origin [${g.join(", ")}] px is refused. State it once: drop origin_px from the evaluate context (the record's is used)`,
+    );
+  return (own ?? g ?? [pic.size_px[0] / 2, pic.size_px[1] / 2]) as V2;
+}
+
 /** Signed distance to a polygon (negative inside), 2D. */
 function polyDistance(poly: V2[], x: number, y: number): number {
   let inside = false;
@@ -360,7 +385,11 @@ export function compose(
   };
 
   const faceSet = (sel: Selector, what: string): Uint8Array => {
-    const r = resolve(names, sel, { owners: ctx.owners, kinds: ctx.kinds });
+    const r = resolve(names, sel, {
+      owners: ctx.owners,
+      kinds: ctx.kinds,
+      forms: ctx.forms,
+    });
     if (r.missing.length) {
       const first = r.missing[0];
       const want = first.slice(first.indexOf('"') + 1, -1);
@@ -467,15 +496,29 @@ export function compose(
     view: PlaneName,
     what: string,
   ): V2[] => {
-    if (!ctx.refs)
-      throw new LostError(
-        `points_px in ${what}: the document has no references`,
-      );
-    const refs = referencesOf(ctx.refs);
-    const pic = refs.pictures.find((p) => p.name === picture);
+    const refs = ctx.refs ? referencesOf(ctx.refs) : null;
+    const pic = refs?.pictures.find((p) => p.name === picture);
+    // a guide with a plain camera ({ view, mpp, origin_px }) serves as well as a reference picture
+    const cam = picture ? ctx.cameras?.[picture] : undefined;
+    if (!pic && cam && "view" in cam) {
+      if (cam.view !== view)
+        notes.push(
+          `${what}: points on the ${cam.view} guide projected along ${view}`,
+        );
+      const sx = cam.mirrored ? -1 : 1;
+      return pts.map(([x, y]) => [
+        sx * (x - cam.origin_px[0]) * cam.mpp,
+        -(y - cam.origin_px[1]) * cam.mpp,
+      ]);
+    }
     if (!pic)
       throw new LostError(
-        `points_px in ${what}: picture "${picture}" is not in the set (${refs.pictures.map((p) => p.name).join(", ") || "none"})`,
+        `points_px in ${what}: picture "${picture}" is not a reference picture (${refs?.pictures.map((p) => p.name).join(", ") || "none"}) nor a guide with a plain camera (${
+          Object.entries(ctx.cameras ?? {})
+            .filter(([, c]) => "view" in c)
+            .map(([k]) => k)
+            .join(", ") || "none"
+        })`,
       );
     if (!pic.scale)
       throw new Error(
@@ -486,11 +529,7 @@ export function compose(
         `${what}: points on the ${pic.view} picture projected along ${view}`,
       );
     const mpp = pic.scale.metres_per_px;
-    const given = ctx.origin_px;
-    const o: V2 = (Array.isArray(given) ? given : given?.[pic.name]) ?? [
-      pic.size_px[0] / 2,
-      pic.size_px[1] / 2,
-    ];
+    const o = pictureOrigin(pic, ctx.origin_px, `points_px in ${what}`);
     const sx = pic.mirrored ? -1 : 1;
     return pts.map(([x, y]) => [sx * (x - o[0]) * mpp, -(y - o[1]) * mpp]);
   };
@@ -593,10 +632,24 @@ export function compose(
             `outline "${o.ref}" in ${what}: the document has no references`,
           );
         let placed;
+        // one origin per picture: the record's own, or the one the context states (never two)
+        const origins: Record<string, V2> = {};
+        for (const p of referencesOf(ctx.refs).pictures)
+          if (
+            (p as { origin_px?: V2 }).origin_px ||
+            (Array.isArray(ctx.origin_px)
+              ? ctx.origin_px
+              : ctx.origin_px?.[p.name])
+          )
+            origins[p.name] = pictureOrigin(
+              p,
+              ctx.origin_px,
+              `outline "${o.ref}" in ${what}`,
+            );
         try {
           placed = placedOutline(ctx.refs, o.ref, {
             picture: o.picture,
-            origin_px: ctx.origin_px,
+            origin_px: origins,
           });
         } catch (e) {
           throw new LostError(
@@ -767,7 +820,10 @@ export function compose(
       sel.body !== undefined ||
       sel.kind !== undefined ||
       sel.role !== undefined ||
-      sel.name !== undefined;
+      sel.name !== undefined ||
+      sel.round !== undefined ||
+      sel.diameter_mm !== undefined ||
+      sel.recess !== undefined;
     let set: Uint8Array;
     try {
       set = any ? faceSet(sel, what) : new Uint8Array(names.length).fill(1);
@@ -823,7 +879,8 @@ export function compose(
     .sort();
 
   const seenIds = new Set<string>();
-  for (const L of layers) {
+  for (const L0 of layers) {
+    const L = stampAsDecal(L0);
     const what = `layer "${L.id}"`;
     if (!L.id || seenIds.has(L.id))
       throw new Error(`${what}: every layer needs its own id`);
@@ -1109,7 +1166,15 @@ export function compose(
       if (L.emissive !== undefined) push(emitStack, rgbOf(L.emissive, what));
       applied.push(L.id);
     } catch (e) {
-      if (e instanceof LostError) lost.push({ id: L.id, why: e.message });
+      if (e instanceof LostError)
+        lost.push({
+          id: L.id,
+          // a stamp drawn as a decal is still named as the layer it was written as
+          why:
+            L === L0
+              ? e.message
+              : e.message.split(`decal "${L.id}"`).join(`layer "${L.id}"`),
+        });
       else throw e;
     }
   }
@@ -1140,6 +1205,54 @@ export function compose(
     notes,
     ms: performance.now() - t0,
   };
+}
+
+const STAMP_SYMBOL: Record<string, SymbolName> = {
+  disc: "disc",
+  ring: "ring",
+  square: "bar",
+  triangle: "triangle",
+  cross: "plus",
+};
+
+/**
+ * The stamp is folded into decals: a stamp of a shape that paints a colour (no picture, no
+ * roughness, metallic or emissive, blend normal) is drawn as a decal on its face, without wrap,
+ * centred on the face's point nearest `at` or on the face, size in metres to mm, angle to rotate,
+ * offset to at.offset_mm. Other stamps keep their own path.
+ */
+export function stampAsDecal(L: LayerSpec): LayerSpec {
+  if (
+    L.kind !== "stamp" ||
+    !L.face ||
+    !L.shape ||
+    L.picture ||
+    L.colour === undefined ||
+    L.roughness !== undefined ||
+    L.metallic !== undefined ||
+    L.emissive !== undefined ||
+    (L.blend && L.blend !== "normal")
+  )
+    return L;
+  const size: V2 = Array.isArray(L.size) ? L.size : [L.size ?? 0, L.size ?? 0];
+  if (!(size[0] > 0 && size[1] > 0)) return L; // its own path names the fault
+  const mm: V2 = [size[0] * 1000, size[1] * 1000];
+  const at: DecalSpec["at"] = {};
+  if (L.at?.point) at.point = L.at.point;
+  if (L.at?.landmark) at.landmark = L.at.landmark;
+  if (L.offset) at.offset_mm = [L.offset[0] * 1000, L.offset[1] * 1000];
+  const decal: DecalSpec = {
+    face: L.face,
+    at,
+    size_mm: mm,
+    rotate: L.angle ?? 0,
+    wrap: false,
+  };
+  if (L.shape === "stripes")
+    decal.stripes = { stripe_mm: Math.min(mm[0], mm[1]) / 5, angle: 45 };
+  else if (STAMP_SYMBOL[L.shape]) decal.symbol = STAMP_SYMBOL[L.shape];
+  else return L;
+  return { ...L, kind: "decal", decal, shape: undefined, size: undefined };
 }
 
 /** Coverage 0..1 of a shape at (x, y) in its own box from -1 to 1; `px` is one texel in those units. */
