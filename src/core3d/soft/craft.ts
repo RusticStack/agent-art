@@ -125,6 +125,28 @@ export function plateFromOutline(
   return { ...(rest as Omit<PlateSpec, "outline">), outline: pts };
 }
 
+/**
+ * A plate traced in the top view and turned less than 45 degrees stands nearer flat than upright:
+ * a fin that stands up is traced in the side view instead. The warning names the call that does it.
+ */
+export function plateLying(
+  refs: References,
+  s: PlateFromOutline,
+): string | null {
+  if (typeof s.outline !== "string") return null;
+  let view = "";
+  try {
+    view = findOutline(refs, s.outline, s.picture).picture;
+    view = refs.pictures.find((p) => p.name === view)?.view ?? "";
+  } catch {
+    return null;
+  }
+  if (view !== "top" && view !== "bottom") return null;
+  const d = Math.abs(s.dihedral ?? 0);
+  if (d >= 45) return null;
+  return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat (a plate sticking out sideways); a fin or blade that stands up is traced in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
+}
+
 /** Evaluate a craft document (see the module comment). */
 export function buildCraft(
   op: string,
@@ -162,15 +184,16 @@ export function buildCraft(
             ...(origin ? { origin_px: origin } : {}),
             ...s,
           } as unknown as FromViewsSpec,
-          { refs },
+          { refs, bodies: built },
         );
         break;
-      case "plate":
-        b = buildPlate(
-          it.name,
-          plateFromOutline(refs, s as unknown as PlateFromOutline, origin),
-        );
+      case "plate": {
+        const ps = s as unknown as PlateFromOutline;
+        b = buildPlate(it.name, plateFromOutline(refs, ps, origin));
+        const lying = plateLying(refs, ps);
+        if (lying) b.report = [b.report[0], lying, ...b.report.slice(1)];
         break;
+      }
       case "bridge": {
         const bs = s as unknown as BridgeSpec & {
           from?: { body?: string };
@@ -248,6 +271,11 @@ export function buildCraft(
     else if (it.kind === "bridge")
       for (const l of b.report.filter((l) =>
         /^(from|to|the from|the to|warning)/.test(l),
+      ))
+        lines.push(`  ${it.name}: ${l}`);
+    else
+      for (const l of b.report.filter((l) =>
+        /^(warning|foot on|base on|height above|root after)/.test(l),
       ))
         lines.push(`  ${it.name}: ${l}`);
   }

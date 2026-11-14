@@ -159,20 +159,21 @@ function wing2(): SoftBody {
 }
 
 /** The second craft's pod (truth): hexagonal shell, recessed intake in front, a nozzle at the rear. */
-function pod2(): SoftBody {
+function pod2(section?: V2[]): SoftBody {
   const p = TRUTH2.pod;
-  const names = ["top", "upper", "lower", "keel"];
+  const shape: V2[] = section ?? [
+    [0, 1],
+    [1, 0.5],
+    [1, -0.5],
+    [0, -1],
+  ];
+  const names = shape.map((_, i) => `p${i}`);
   const row = (z: number, a: number, b: number): LoftRow => ({
     z,
     c: p.x,
-    pts: [
-      [0, p.y + b],
-      [a, p.y + b * 0.5],
-      [a, p.y - b * 0.5],
-      [0, p.y - b],
-    ],
+    pts: shape.map(([u, v]) => [u * a, p.y + v * b] as V2),
     names,
-    sharp: [true, true, true, true],
+    sharp: shape.map(() => true),
   });
   const [z0, z1] = p.shell;
   const A = (k: number) => p.half * k;
@@ -196,13 +197,141 @@ function pod2(): SoftBody {
   return loftRows("pod", rows, { start: "flat", end: "flat" });
 }
 
+/**
+ * The third craft's truth: the second craft's wing and pod (the pod with a rounded, non-box
+ * section), a hull with a hollow (concave) flank under the shoulder, two canted fins standing on
+ * the hull's rear deck and two nacelles standing on the wing.
+ */
+export const TRUTH3 = {
+  /** Hollow flank: the point between shoulder and chine, pulled in (u, v as fractions). */
+  hollow: [0.8, 0.42] as V2,
+  fin: {
+    x: 0.55,
+    cant: 15,
+    root: { y: 0.28, le: -3.7, te: -5.6, thick: 0.14 },
+    tip: { y: 1.3, le: -4.75, te: -5.4, thick: 0.05 },
+  },
+  nacelle: {
+    x: 2.0,
+    z: [-2.6, 0.4] as V2,
+    half: 0.22,
+    height: 0.3,
+    sink: 0.03,
+  },
+  /** Pod section, half path (u, v) of the half width and half height, from the top round the +x side. */
+  podSection: [
+    [0, 1],
+    [0.55, 0.85],
+    [0.95, 0.35],
+    [1, -0.3],
+    [0.7, -0.85],
+    [0, -0.95],
+  ] as V2[],
+};
+
+/** The second craft's wing top surface height at (x, z) (lens, piecewise linear like its rows). */
+export function wing2Top(x: number, z: number): number {
+  const W = TRUTH2.wing;
+  const f = (x - W.root.x) / (W.tip.x - W.root.x);
+  const le = W.root.le + f * (W.tip.le - W.root.le);
+  const te = x < W.step.x ? W.root.te : W.tip.te;
+  const th = W.root.thick + f * (W.tip.thick - W.root.thick);
+  const mid = W.root.mid + f * (W.tip.mid - W.root.mid);
+  const ts = [0, 0.15, 0.35, 0.5, 0.65, 0.85, 1];
+  const t = Math.min(1, Math.max(0, (le - z) / (le - te)));
+  let h = 0;
+  for (let i = 1; i < ts.length; i++)
+    if (t <= ts[i]) {
+      const g = (t - ts[i - 1]) / (ts[i] - ts[i - 1]);
+      h = lensH(ts[i - 1]) + g * (lensH(ts[i]) - lensH(ts[i - 1]));
+      break;
+    }
+  return mid + (h * th) / 2;
+}
+
+/** The third craft's fin (truth): a wedge standing on the hull's rear deck, canted out. */
+function fin3(): SoftBody {
+  const F = TRUTH3.fin;
+  const ts = [0, 0.2, 1];
+  const hs = [0, 1, 0];
+  const names = ["le", "c20", "te"];
+  const cant = Math.tan((F.cant * Math.PI) / 180);
+  const cos = Math.cos((F.cant * Math.PI) / 180);
+  const row = (k: number): LoftRow => {
+    const y = F.root.y + k * (F.tip.y - F.root.y);
+    const le = F.root.le + k * (F.tip.le - F.root.le);
+    const te = F.root.te + k * (F.tip.te - F.root.te);
+    const half = (F.root.thick + k * (F.tip.thick - F.root.thick)) / 2 / cos;
+    return {
+      z: y,
+      c: F.x + cant * (y - F.root.y),
+      pts: ts.map((t, i) => [hs[i] * half, le - t * (le - te)] as V2),
+      names,
+      sharp: [true, true, true],
+    };
+  };
+  const b = loftRows("fin", [row(0), row(0.5), row(1)], {
+    start: "flat",
+    end: "flat",
+  });
+  const P = b.mesh.positions;
+  for (let i = 0; i < P.length; i += 3) {
+    const [y, z] = [P[i + 1], P[i + 2]];
+    P[i + 1] = z;
+    P[i + 2] = y;
+  }
+  const T = b.mesh.triangles;
+  for (let t = 0; t < T.length; t += 3) {
+    const x = T[t + 1];
+    T[t + 1] = T[t + 2];
+    T[t + 2] = x;
+  }
+  return b;
+}
+
+/** The third craft's nacelle (truth): a lens body whose base follows the wing's top surface. */
+function nacelle3(): SoftBody {
+  const N = TRUTH3.nacelle;
+  const names = ["top", "upper", "edge", "lower", "keel"];
+  const zs = [N.z[0], N.z[0] + 0.4, -1.1, N.z[1] - 0.7, N.z[1] - 0.25];
+  const k = [0.8, 1, 1, 0.8, 0.35];
+  const rows: LoftRow[] = zs.map((z, i) => {
+    const a = N.half * k[i];
+    const yb = wing2Top(N.x, z) - N.sink;
+    const H = N.sink + N.height * k[i];
+    return {
+      z,
+      c: N.x,
+      pts: [
+        [0, yb + H],
+        [0.6 * a, yb + 0.86 * H],
+        [a, yb + 0.5 * H],
+        [0.6 * a, yb + 0.14 * H],
+        [0, yb],
+      ] as V2[],
+      names,
+      sharp: names.map(() => true),
+    };
+  });
+  return loftRows("nacelle", rows, {
+    start: "flat",
+    end: {
+      kind: "point",
+      length: 0.25,
+      apex: [N.x, wing2Top(N.x, N.z[1]) + 0.05],
+    },
+  });
+}
+
 /** The parts of the craft (each its own body). `v2`: the second craft (swept thick wing, stepped pod). */
 export function craftParts(
-  opts: { fin?: number; podY?: number; v2?: boolean } = {},
+  opts: { fin?: number; podY?: number; v2?: boolean; v3?: boolean } = {},
 ): Record<string, SoftBody> {
   const T = TRUTH;
   const hs = T.hull.stations;
   const half = spineHalf(T.hull.shoulder, T.hull.spine);
+  if (opts.v3)
+    half.splice(4, 0, [TRUTH3.hollow[0], TRUTH3.hollow[1] * T.hull.shoulder]);
   const hull = buildSkin("hull", {
     spine: {
       start: [0, 0, hs[0][0]],
@@ -307,6 +436,15 @@ export function craftParts(
       thickness: 0.08,
     },
   });
+  if (opts.v3)
+    return {
+      hull,
+      canopy,
+      pod: pod2(TRUTH3.podSection),
+      wing: wing2(),
+      fin: fin3(),
+      nacelle: nacelle3(),
+    };
   if (opts.v2) return { hull, canopy, pod: pod2(), wing: wing2(), fin };
   return { hull, canopy, pod, wing, fin };
 }
@@ -400,9 +538,20 @@ export function craftReferences(
     podY?: number;
     /** The second craft (TRUTH2): adds `front_wing`, `back_nozzle`, `front_intake`. */
     v2?: boolean;
+    /**
+     * The third craft (TRUTH3, implies v2): adds `<view>_fin` and `<view>_nacelle` in every view,
+     * and the pod's outlines are the pod alone.
+     */
+    v3?: boolean;
   } = {},
 ): CraftSet {
-  const parts = craftParts({ fin: opts.fin, podY: opts.podY, v2: opts.v2 });
+  const v2 = opts.v2 || opts.v3;
+  const parts = craftParts({
+    fin: opts.fin,
+    podY: opts.podY,
+    v2,
+    v3: opts.v3,
+  });
   const m = (n: string) => parts[n].mesh;
   const both = (n: string) => [m(n), mirrored(m(n))];
   let doc = createDoc({ name: "viewcraft" }).doc;
@@ -428,18 +577,25 @@ export function craftReferences(
         ...both("pod"),
         ...both("wing"),
         ...both("fin"),
+        ...(opts.v3 ? both("nacelle") : []),
       ],
       hull: [m("hull")],
       canopy: [m("canopy")],
       pod:
-        view === "front" || view === "back" ? [m("pod"), m("fin")] : [m("pod")],
+        (view === "front" || view === "back") && !opts.v3
+          ? [m("pod"), m("fin")]
+          : [m("pod")],
     };
+    if (opts.v3) {
+      sets.fin = [m("fin")];
+      sets.nacelle = [m("nacelle")];
+    }
     if (view === "top") sets.wing = [m("wing")];
-    if (opts.v2 && view === "front") {
+    if (v2 && view === "front") {
       sets.wing = [m("wing")];
       sets.intake = [regionsOf(m("pod"), ["pod:nose"])];
     }
-    if (opts.v2 && view === "back") {
+    if (v2 && view === "back") {
       // the nozzle alone: the pod's rear end and the band behind the shell
       sets.nozzle = [regionsOf(m("pod"), ["pod:tail"])];
     }

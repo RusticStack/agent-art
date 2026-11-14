@@ -27,6 +27,7 @@ import type { EndSpec, SkinSection } from "./skin.ts";
 import { loftRows, type LoftEnd, type LoftRow } from "./fvloft.ts";
 import { buildAlongSpan, type SpanFamily } from "./fvspan.ts";
 import type { SoftBody } from "./types.ts";
+import { footBody, footSpec, placeBase, type FootSpec } from "./foot.ts";
 
 type V2 = [number, number];
 
@@ -111,6 +112,21 @@ export interface FromViewsSpec {
   dihedral?: number;
   /** Along x or y: height of the root's middle line, metres (when no thickness profile gives it). */
   height?: number;
+  /** Along y (a fin): x of the root's middle line, metres (the same as `height` for a fin). */
+  x?: number;
+  /** Along x or y: full thickness at the root and the tip, metres (not a fraction of the chord). */
+  thick?: { root: number; tip?: number };
+  /**
+   * Along y (a fin): the lean away from the middle plane, degrees (positive: the tip further out
+   * than the root), or an outline traced in the front or rear view whose middle line gives it.
+   */
+  cant?: number | OutlineRef;
+  /**
+   * The body this one stands on (built before it in the craft). Along x or y: the root follows that
+   * body's surface (a fin's foot). Along z: the base follows that body's surface under the plan (a
+   * nacelle on a wing); the profile then gives only the top, or `height` above the surface.
+   */
+  on?: string | FootSpec;
   /** Front or rear outline of this body: no section exceeds it. */
   envelope?: OutlineRef;
   /** The section shape where none is stated (default chamfer). */
@@ -170,6 +186,8 @@ export type EndForm =
 
 export interface FromViewsOptions {
   refs: References;
+  /** Bodies built before this one (a craft passes them): `on` names one of them. */
+  bodies?: Map<string, SoftBody> | Record<string, SoftBody>;
 }
 
 export interface FromViewsInfo {
@@ -686,7 +704,7 @@ export function buildFromViews(
         op,
         `{ "along": "${spec.along}", "plan": "<outline>", "thickness": "<front view outline>" }`,
       );
-    return buildAlongSpan(op, spec, refs);
+    return buildAlongSpan(op, spec, refs, opts.bodies);
   }
   if (!spec.plan || !spec.profile)
     throw fail(
@@ -1407,6 +1425,20 @@ export function buildFromViews(
         }
       : {},
   );
+  // standing on another body: the base follows its top surface
+  const baseWords: string[] = [];
+  if (spec.on) {
+    const fs = footSpec(spec.on);
+    const placed = placeBase(
+      body.mesh,
+      footBody(op, fs, opts.bodies),
+      fs.body,
+      info.stations,
+      c,
+      fs,
+    );
+    baseWords.push(...placed.words);
+  }
   if (spec.facets)
     // a faceted from_views body keeps its faces when faceted again
     body.structure = {
@@ -1467,6 +1499,7 @@ export function buildFromViews(
         ]),
     ...warnings,
     `sections: ${groups.join("; ")}`,
+    ...baseWords,
   ];
   const offTol = checks.filter((g) => g.median_m > tol);
   if (offTol.length)
