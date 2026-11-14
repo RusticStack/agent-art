@@ -650,6 +650,8 @@ export interface ValuesOptions extends SampleOptions {
   occlusion?: number;
   /** Faces of one material whose picture value differs from the fit by more than this (0..255) are named (default 14). */
   step?: number;
+  /** `apply` writes only when the fit explains at least this share of the picture's value change (default 0.5). */
+  least?: number;
   /** The sheet's own key light x (its fill comes from the other side), default the studio's (-0.55). */
   sheetKeyX?: number;
   /** Write the result as statements (base colours into the assignments, the light into `surface.look`). */
@@ -1221,6 +1223,15 @@ export function valuesFromLook(
     unexplained.push(
       `the key's direction: directions up to ${spread.toFixed(0)} degrees apart fit as well (the faces seen do not fix it; a picture with more faces turned to the light, or cast shadows, would)`,
     );
+  // a light that explains little of the picture is not written: the camera probably does not
+  // match it (its samples fall on another surface), or the picture is not lit like our studio
+  const least = opts.least ?? 0.5;
+  const write = !!opts.apply && explained >= least;
+  const status = write
+    ? "; WRITTEN as statements (surface.look and the assignments)"
+    : opts.apply
+      ? `; NOT written: the fit explains ${Math.round(explained * 100)} %, under ${Math.round(least * 100)} % (check the picture's camera: its samples may fall on another surface, or the picture is not lit like the studio)`
+      : "; apply: true writes them";
   const text = valuesText(
     materials,
     look,
@@ -1230,11 +1241,11 @@ export function valuesFromLook(
     unexplained,
     sp,
     samples.length,
-    !!opts.apply,
+    status,
     spread,
   );
   let out: AssetDoc | undefined;
-  if (opts.apply) out = applyValues(doc, materials, look).doc;
+  if (write) out = applyValues(doc, materials, look).doc;
   return {
     look,
     elevation,
@@ -1259,12 +1270,12 @@ function valuesText(
   unexplained: string[],
   sp: Sampled,
   n: number,
-  applied: boolean,
+  status: string,
   spread: number,
 ): string {
   const lines: string[] = [];
   lines.push(
-    `values from the look picture: light key toward [${(look.dir ?? []).join(", ")}] (${elevation.toFixed(0)} degrees over the mat, good to ${Math.max(1, spread).toFixed(0)} degrees, shadow ${shadowLength.toFixed(2)} x the height), key ${look.key}, from above ${look.top}, ambient ${look.ambient}, fill ${look.fill}; explains ${Math.round(explained * 100)} % of the value change over ${n} texels${applied ? "; WRITTEN as statements (surface.look and the assignments)" : "; apply: true writes them"}`,
+    `values from the look picture: light key toward [${(look.dir ?? []).join(", ")}] (${elevation.toFixed(0)} degrees over the mat, good to ${Math.max(1, spread).toFixed(0)} degrees, shadow ${shadowLength.toFixed(2)} x the height), key ${look.key}, from above ${look.top}, ambient ${look.ambient}, fill ${look.fill}; explains ${Math.round(explained * 100)} % of the value change over ${n} texels${status}`,
   );
   lines.push(
     `left out: ${sp.left.marking} texels under markings, ${sp.left.border} at face borders and edge lines, ${sp.left.hidden} hidden, ${sp.left.outlier} outliers`,

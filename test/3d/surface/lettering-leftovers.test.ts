@@ -129,6 +129,8 @@ test("a slant in degrees leans heavy wide letters; an outlined fit fills its box
   };
   const upright = await lean(0),
     leaned = await lean(15);
+  const said = await run({ text: "I", slant: 15 });
+  assert.match(said.f.decals[0].what, /heavy wide slanted 15 degrees/);
   assert.ok(
     leaned > upright + 3,
     `upright shift ${upright.toFixed(1)}, slanted ${leaned.toFixed(1)} texels`,

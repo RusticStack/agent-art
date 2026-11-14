@@ -199,6 +199,19 @@ test("values: a material whose faces disagree is named (two materials or a gradi
     /m_crate: \d+ faces? off the fit by more than 14 \(crate:b\.end picture \d+, fit \d+.*probably two materials, or a gradient/,
   );
   assert.equal(v.doc, undefined);
+  // a picture the camera does not match (noise where the faces should be): nothing is written
+  let s = 7;
+  const noise = new Uint8ClampedArray(W * H * 4).map((_, i) =>
+    i % 4 === 3 ? 255 : ((s = (s * 1103515245 + 12345) >>> 0) >>> 16) & 255,
+  );
+  const bad = valuesFromLook(doc, mesh, r, {
+    picture: { width: W, height: H, data: noise },
+    camera: { basis: cam },
+    occlusion: 0,
+    apply: true,
+  });
+  assert.equal(bad.doc, undefined);
+  assert.match(bad.text, /NOT written: the fit explains \d+ %, under 50 %/);
 });
 
 test("values: the light model agrees with groups and the value of a stated colour", () => {

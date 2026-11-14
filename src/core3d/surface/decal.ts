@@ -1157,7 +1157,7 @@ function lettersContent(
     glyphs,
     cap: H,
     least: leastCapTexels(style),
-    what: `text ${lines.map((l) => `"${l}"`).join(" / ")} in letters ${s.weight ?? "regular"} ${s.width ?? "normal"} ${s.style ?? "upright"}${fitSize ? ` fitted to ${fitSize[0].toFixed(1)} x ${fitSize[1].toFixed(1)} mm (cap ${H.toFixed(2)} mm, spacing ${tr.toFixed(2)}${fitted})` : ""}${d.box ? " in a label box" : ""}`,
+    what: `text ${lines.map((l) => `"${l}"`).join(" / ")} in letters ${s.weight ?? "regular"} ${s.width ?? "normal"} ${base.slant ? `${base.round ? "rounded, " : ""}slanted ${base.slant} degrees` : (s.style ?? "upright")}${fitSize ? ` fitted to ${fitSize[0].toFixed(1)} x ${fitSize[1].toFixed(1)} mm (cap ${H.toFixed(2)} mm, spacing ${tr.toFixed(2)}${fitted})` : ""}${d.box ? " in a label box" : ""}`,
   };
 }
 
