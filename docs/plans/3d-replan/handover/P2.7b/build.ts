@@ -41,6 +41,8 @@ if (!docPath) {
   process.exit(2);
 }
 const PASS = Number(passArg);
+/** SKIP=a,b leaves pass-4 groups out (ribs, bodies, fast, cable, teeth, plates, trigger): to find a finish fault. */
+const SKIP = new Set((process.env.SKIP ?? "").split(","));
 const ORIGIN: [number, number] = [778, 260];
 const tdoc = JSON.parse(fs.readFileSync(docPath, "utf8"));
 const mpp: number = tdoc.references.pictures[0].scale.metres_per_px;
@@ -370,17 +372,18 @@ if (PASS >= 3) {
 
 if (PASS >= 4) {
   // foregrip ribs on its raked front
-  feat("fg_ribs", "pattern", "foregrip", {
-    // the raked front is traced as an arc: a curved face, so direction words pass it over
-    on: "foregrip:side_8",
-    // the ribs preset repeats along the face's width here; the copies must run along "up"
-    feature: {
-      kind: "boss",
-      outline: { rounded: [0.0022, 1, 0.001] },
-      height: 0.0018,
-    },
-    layout: { type: "across", along: "up", count: 13 },
-  });
+  if (!SKIP.has("ribs"))
+    feat("fg_ribs", "pattern", "foregrip", {
+      // the raked front is traced as an arc: a curved face, so direction words pass it over
+      on: "foregrip:side_8",
+      // the ribs preset repeats along the face's width here; the copies must run along "up"
+      feature: {
+        kind: "boss",
+        outline: { rounded: [0.0022, 1, 0.001] },
+        height: 0.0018,
+      },
+      layout: { type: "across", along: "up", count: 13 },
+    });
   // the frame's swelled flat side is split in three faces (side_left#0..#2). A face found by
   // a ray is named as the whole side and refused, and a stated "#" name is refused the same
   // way (see the note). Grip items take the word "left" (the largest piece: the grip); items
@@ -391,7 +394,7 @@ if (PASS >= 4) {
     selector: "left",
   };
   const throughBody = (n: string, half: number, round: boolean, r = 0.002) => {
-    if (!has(n)) return;
+    if (SKIP.has("bodies") || SKIP.has(n) || !has(n)) return;
     if (round) {
       const o = tdoc.references.outlines.find(
         (q: { name: string }) => q.name === n,
@@ -423,8 +426,8 @@ if (PASS >= 4) {
   throughBody("fastener_13", 0.0125, true);
   throughBody("fastener_8", 0.0108, true);
   throughBody("fastener_9", 0.0138, true);
-  throughBody("clip_1", 0.0105, false);
-  throughBody("clip_2", 0.0105, false);
+  throughBody("clip_a", 0.0105, false);
+  throughBody("clip_b", 0.0105, false);
   // fasteners: a boss with a hex socket, placed by the traced outlines
   const FAST: [string, string, number][] = [
     ["fastener_1", "foregrip", 0.0045],
@@ -439,7 +442,7 @@ if (PASS >= 4) {
   ] as const)
     if (traced.has(n)) FAST.push([n, host, d]);
   for (const [n, host, d] of FAST) {
-    if (!has(n)) continue;
+    if (SKIP.has("fast") || !has(n)) continue;
     const id = n.replace("fastener_", "f");
     feat(id, "boss", host, {
       ...(FRAME_FACE[n] ? { face: FRAME_FACE[n] } : {}),
@@ -526,8 +529,25 @@ if (PASS >= 4) {
       at: { ref: "warn_plate" },
       height: 0.0005,
     });
+  // the cable from the fuse box forward to the port under the red tab, near side
+  if (!SKIP.has("cable"))
+    add("cable", "cable", "features", [part("fuse_box"), part("receiver")], {
+      from: { point: px(1037, 306, 0.019), normal: [0, 0, 1] },
+      to: { point: px(700, 290, 0.0165), normal: [0, -1, 0] },
+      via: [px(960, 334, 0.019), px(800, 372, 0.019), px(712, 366, 0.019)],
+      radius: 0.0014,
+    });
+  if (!SKIP.has("cable")) ALL.push("cable");
+  // two long flutes along the core behind the red tab
+  for (const [k, y] of [224, 262].entries())
+    feat(`flute${k + 1}`, "pocket", "receiver", {
+      face: "left",
+      outline: { slot: [L(135), 0.0016] },
+      depth: 0.0008,
+      at: at(828, y),
+    });
   // trigger blade inside the guard
-  if (has("trigger")) {
+  if (!SKIP.has("trigger") && has("trigger")) {
     add("trigger", "profile", "form", [], {
       outline: { ref: "trigger" },
       width: 0.006,
@@ -536,23 +556,37 @@ if (PASS >= 4) {
     ALL.push("trigger");
   }
   // gear teeth on the coil's near face: a ring of short ribs
-  add("coil_teeth", "pattern", "features", [part("coil")], {
-    // a circle section is built as flat facets (faces circle-<n>), so "left" is one facet of
-    // the ring: grooves across that facet only, raked like the picture's teeth
-    on: "left",
-    feature: { kind: "pocket", outline: { rect: [0.0011, 1] }, depth: 0.0007 },
-    layout: { type: "across", along: "up", count: 3, angle: 20 },
-    clip: true,
-  });
-  head.set("coil", "coil_teeth");
+  if (!SKIP.has("teeth"))
+    add("coil_teeth", "pattern", "features", [part("coil")], {
+      // a circle section is built as flat facets (faces circle-<n>), so "left" is one facet of
+      // the ring: grooves across that facet only, raked like the picture's teeth
+      on: "left",
+      feature: {
+        kind: "pocket",
+        outline: { rect: [0.0011, 1] },
+        depth: 0.0007,
+      },
+      layout: { type: "across", along: "up", count: 3, angle: 20 },
+      clip: true,
+    });
+  if (!SKIP.has("teeth")) head.set("coil", "coil_teeth");
 }
 
 const inputs = ALL.map(part);
 add("gun", "union", "features", inputs, { weld: 0.0008 });
-if (PASS >= 5 && flag !== "nofinish")
+if ((PASS >= 5 || flag === "finish") && flag !== "nofinish")
   add("fin", "finish", "finish", ["gun"], {
     clamp: true,
-    rules: [{ chamfer: 0.0006, edges: "outer" }],
+    rules: [
+      {
+        chamfer: 0.0006,
+        edges: "outer",
+        // FIN_EXCEPT (JSON) tries other exclusions
+        ...(process.env.FIN_EXCEPT
+          ? { except: JSON.parse(process.env.FIN_EXCEPT) }
+          : {}),
+      },
+    ],
   });
 
 fs.mkdirSync(out, { recursive: true });
@@ -584,7 +618,7 @@ console.log(
 );
 if (r.error) console.log(`error at ${r.error.id}: ${r.error.message}`);
 const verbose = process.env.VERBOSE === "1";
-for (const s of steps) {
+for (const s of process.env.QUIET ? [] : steps) {
   const v = r.results.get(s.id);
   if (!(v instanceof Part) || s.kind === "finish") continue;
   const extra = [...refLines(v), featureReply(v) ?? ""].filter(Boolean);
@@ -609,7 +643,13 @@ if (rep) {
   console.log(finishLine(rep));
   for (const l of finishDetails(rep)) console.log(`  ${l}`);
 }
-const mesh = partMesh(cad, last, 0.0002);
+// free every other step's library objects first: meshing the finished part ran the
+// library out of memory with all 87 results held
+if (process.env.FREE)
+  for (const [id, v] of r.results)
+    if (v instanceof Part && v !== last && id !== steps[steps.length - 1]!.id)
+      v.dispose();
+const mesh = partMesh(cad, last, Number(process.env.MESH_TOL ?? 0.0002));
 fs.writeFileSync(
   path.join(out, "weapon.json"),
   JSON.stringify(meshToJSON(mesh)),
