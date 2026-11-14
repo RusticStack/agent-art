@@ -146,9 +146,20 @@ test("a finish on a joined body with rods through it ends closed, every refusal 
 
 /** The real library, except that chamfer does `fault` when the set holds edge number `k` of the part's table. */
 function faulty(fault: () => never, match: (n: number) => boolean): Cad {
+  return faultyOn(cad, fault, match);
+}
+
+/** The same faults on `base` and on every library instance opened from it (the finish runs on one). */
+function faultyOn(
+  base: Cad,
+  fault: () => never,
+  match: (n: number) => boolean,
+): Cad {
   let calls = 0;
-  return new Proxy(cad, {
+  return new Proxy(base, {
     get(t, k) {
+      if (k === "sibling")
+        return async () => faultyOn(await t.sibling(), fault, match);
       if (k !== "chamfer") return (t as never)[k];
       return (body: never, edges: unknown[], d: never) => {
         calls++;
