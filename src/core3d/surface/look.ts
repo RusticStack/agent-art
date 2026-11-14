@@ -47,6 +47,31 @@ export function texturedMesh(
         : undefined,
       occlusion: ao,
       environment: opts.environment,
+      ...heightMap(maps),
     },
   };
+}
+
+/** The relief (metres per texel) as an 8-bit grey PNG over its range, for the look's bump. */
+function heightMap(maps: Flattened): {
+  height?: Uint8Array;
+  heightRange?: number;
+} {
+  const h = maps.height;
+  if (!h) return {};
+  let lo = Infinity,
+    hi = -Infinity;
+  for (let i = 0; i < h.length; i++) {
+    if (h[i] < lo) lo = h[i];
+    if (h[i] > hi) hi = h[i];
+  }
+  if (!(hi - lo > 1e-7)) return {};
+  const S = maps.size;
+  const px = new Uint8ClampedArray(S * S * 4);
+  for (let i = 0; i < S * S; i++) {
+    const v = Math.round(((h[i] - lo) / (hi - lo)) * 255);
+    px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v;
+    px[i * 4 + 3] = 255;
+  }
+  return { height: encodePNG(S, S, px), heightRange: hi - lo };
 }

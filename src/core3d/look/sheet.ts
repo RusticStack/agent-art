@@ -301,10 +301,30 @@ export type LookLight = {
   contact?: number;
   /** Reflections of the studio environment (textured mode). 0..3. */
   environment?: number;
+} & LookExtras;
+
+/** The look's parts that the preset leaves to the sheet. */
+export type LookExtras = {
+  /** The mat lies under the model along this direction, model axes (default [0, 1, 0]); the light from above follows it. */
+  up?: V3;
+  /** Shadow softness on the mat and on the model, mm (default 2.5). */
+  soft_mm?: number;
+  /** Parts within this of the mat cast the contact shadow, mm (default 3). */
+  contact_mm?: number;
+  /** Darkness of the key's cast shadow on the mat, 0..1 (default 0.35). */
+  shadow?: number;
+  /** The studio colour behind the model in every tile (default the mat's colour). */
+  backdrop?: string;
+  /** Colours whose top, lit side, far side and under faces are measured in this light; the reply says which steps hold. */
+  check?: string[];
+  /** The least value step (0..255 luminance) between top, sides and under (default 12). */
+  step?: number;
 };
 
 /** The flat studio preset: flat clean planes (tops light, sides mid, undersides dark), cast and contact shadows on a grey mat. */
-export const FLAT_STUDIO: Required<Omit<LookLight, "key">> & { key: number } = {
+export const FLAT_STUDIO: Required<
+  Omit<LookLight, "key" | keyof LookExtras>
+> & { key: number } = {
   shadows: true,
   ground: "#8d9196",
   key: 1.7,
@@ -342,15 +362,71 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
     if (v !== undefined && !(typeof v === "number" && v >= 0 && v <= 3))
       throw new Error(`look: ${k} ${String(v)} must be a number from 0 to 3`);
   }
-  for (const k of ["ground", "underside"] as const) {
+  for (const k of ["ground", "underside", "backdrop"] as const) {
     const v = out[k];
     if (typeof v === "string") cssColour(v, `look ${k}`);
   }
+  if (out.up !== undefined) {
+    const u = out.up;
+    if (
+      !Array.isArray(u) ||
+      u.length !== 3 ||
+      !u.every(Number.isFinite) ||
+      !Math.hypot(...u)
+    )
+      throw new Error(
+        "look: up needs [x, y, z] in the model's axes, not all 0 (the mat lies under the model along it)",
+      );
+  }
+  for (const [k, lo, hi] of [
+    ["soft_mm", 0.05, 100],
+    ["contact_mm", 0, 1000],
+    ["shadow", 0, 1],
+    ["step", 0, 128],
+  ] as const) {
+    const v = out[k];
+    if (v !== undefined && !(typeof v === "number" && v >= lo && v <= hi))
+      throw new Error(`look: ${k} ${String(v)} must be ${lo} to ${hi}`);
+  }
+  for (const c of out.check ?? []) cssColour(c, "look check");
   return out;
 }
 
 function lookText(l: LookLight): string {
-  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows, light from above ${l.top}${l.ground ? `, contact shadow on a ${l.ground} mat` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+}
+
+/** The reply's value-step check: each colour's top, lit side, far side and under in the look's light. */
+export function valueStepText(
+  rows: {
+    colour: string;
+    top: number;
+    lit: number;
+    far: number;
+    under: number;
+  }[],
+  step: number,
+): string {
+  const bad: string[] = [];
+  const parts = rows.map((r) => {
+    const pairs: [string, number, number][] = [
+      ["top/lit side", r.top, r.lit],
+      ["lit/far side", r.lit, r.far],
+      ["far side/under", r.far, r.under],
+    ];
+    const low = pairs.filter(([, a, b]) => a - b < step);
+    if (low.length)
+      bad.push(
+        `${r.colour}: ${low.map(([n, a, b]) => `${n} ${a - b}`).join(", ")}`,
+      );
+    return `${r.colour} top ${r.top}, lit side ${r.lit}, far side ${r.far}, under ${r.under}`;
+  });
+  return (
+    `values (luminance 0..255): ${parts.join("; ")} | ` +
+    (bad.length
+      ? `steps UNDER ${step}: ${bad.join("; ")} (raise top or key, or lower ambient)`
+      : `every step holds (at least ${step})`)
+  );
 }
 
 export type SheetMark = {
@@ -378,6 +454,8 @@ export type Sheet = {
   closeCamera: string | null;
   /** Where the key light comes from, in words. */
   light: string;
+  /** The look's value-step check (`look.check` colours), or null. */
+  values: string | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -828,6 +906,12 @@ export class Studio {
                 : null,
               occlusion: mesh.texture.occlusion ?? 0,
               environment: mesh.texture.environment !== false,
+              ...(mesh.texture.height
+                ? {
+                    height: Buffer.from(mesh.texture.height).toString("base64"),
+                    heightRange: mesh.texture.heightRange ?? 0,
+                  }
+                : {}),
             }
           : null,
       views: views as WireView[],
@@ -973,6 +1057,16 @@ export class Studio {
       ),
       closeCamera,
       light: lightText,
+      values: (out as unknown as { values?: unknown }).values
+        ? valueStepText(
+            (
+              out as unknown as {
+                values: Parameters<typeof valueStepText>[0];
+              }
+            ).values,
+            look?.step ?? 12,
+          )
+        : null,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,

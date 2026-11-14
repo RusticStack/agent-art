@@ -112,7 +112,7 @@ test("flat studio: a contact shadow on the mat next to the model; the sheet says
   const ms = performance.now() - t0;
   assert.match(
     s.light,
-    /^light: look: key toward \[-0\.45, 0\.8, 0\.45\] in the model's axes with cast shadows, light from above 0\.9, contact shadow on a #8d9196 mat/,
+    /^light: look: key toward \[-0\.45, 0\.8, 0\.45\] in the model's axes with cast shadows \(soft 2\.5 mm\), light from above 0\.9, the #8d9196 mat under the model along \[0, 1, 0\] on every tile but views from below, contact shadow from parts within 3 mm of it/,
   );
   // the same view without the contact shadow: darker mat pixels round the model, the model itself the same
   const plain = modelOf(

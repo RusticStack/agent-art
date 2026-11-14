@@ -77,7 +77,13 @@ export const SYMBOLS = [
   "dot",
 ] as const;
 export type SymbolName = (typeof SYMBOLS)[number];
-export const EFFECTS = ["paint", "engraved", "emissive", "foil"] as const;
+export const EFFECTS = [
+  "paint",
+  "engraved",
+  "raised",
+  "emissive",
+  "foil",
+] as const;
 export type DecalEffect = (typeof EFFECTS)[number];
 export const ANCHORS = [
   "centre",
@@ -196,6 +202,19 @@ export interface DecalSpec {
     border?: string;
   };
   effect?: DecalEffect;
+  /** raised and engraved: the relief written into the height map, mm (default 0.3). */
+  depth_mm?: number;
+  /**
+   * Outlined letters: a stroke `width_mm` wide along the letters' outline, inside it (default) or
+   * outside it; `fill` colours the letters' inside (default: the surface shows through, inside).
+   */
+  outline?: { width_mm: number; side?: "inside" | "outside"; fill?: string };
+  /**
+   * Text ink against the face under it: "auto" (default) lightens a light-on-dark ink (or darkens
+   * the other way) until the contrast is `min_contrast` (default 3); "keep" leaves it.
+   */
+  contrast?: "auto" | "keep";
+  min_contrast?: number;
   roughness?: number;
   /** Follow the surface over edges and round curves (default true); false keeps it on its face(s). */
   wrap?: boolean;
@@ -240,6 +259,10 @@ export interface Ink {
   roughness?: number;
   /** Per texel colour (a picture region), RGB 0..255; else `colour`. */
   rgb?: Float32Array;
+  /** Relief in metres where it covers (raised +, engraved -). */
+  depth?: number;
+  /** The ink of a text's letters (its contrast is checked). */
+  text?: boolean;
 }
 
 /** What the decal path needs from the stack: names to faces, points, edges. */
@@ -301,6 +324,10 @@ interface Content {
     roughness?: number;
     /** sampled per pixel from a picture: RGB per decal pixel */
     pixels?: (x: number, y: number) => [number, number, number] | null;
+    /** Only a band of this width (mm) along the outline, inside or outside it. */
+    ring?: { width: number; side: "inside" | "outside" };
+    /** The letters of a text. */
+    text?: boolean;
   }[];
   /** Per character: line, index, box (mm) for clipping. */
   glyphs: { line: number; ch: string; box: [number, number, number, number] }[];
@@ -716,6 +743,7 @@ export function symbolLoops(
 const EFFECT_DEFAULT: Record<DecalEffect, string> = {
   paint: "#f2f2ee",
   engraved: "#3c3c3c",
+  raised: "#f2f2ee",
   emissive: "#4ad8ff",
   foil: "#d8c070",
 };
@@ -1528,6 +1556,119 @@ interface Raster {
   rgb: (Float32Array | null)[];
 }
 
+/** A text's letters (its last ink) marked, outlined when asked, with a fill under the outline. */
+function textEffects(
+  c: Content,
+  d: DecalSpec,
+  host: DecalHost,
+  what: string,
+): Content {
+  if (d.text === undefined || !c.inks.length) return c;
+  const k = c.inks.length - 1;
+  const letters = { ...c.inks[k], text: true };
+  const inks = [...c.inks.slice(0, k)];
+  let size = c.size;
+  if (d.outline) {
+    const w = d.outline.width_mm;
+    if (!(w > 0 && w <= 20))
+      throw new Error(
+        `${what}: outline width_mm ${w} must be above 0 and at most 20`,
+      );
+    const side = d.outline.side ?? "inside";
+    if (side !== "inside" && side !== "outside")
+      throw new Error(
+        `${what}: outline side "${side}" is "inside" or "outside"`,
+      );
+    if (d.outline.fill)
+      inks.push({
+        shapes: letters.shapes,
+        fn: letters.fn,
+        colour: host.rgbOf(d.outline.fill, what),
+        effect: "paint",
+      });
+    letters.ring = { width: w, side };
+    if (side === "outside") size = [size[0] + 2 * w, size[1] + 2 * w];
+  }
+  inks.push(letters);
+  return { ...c, inks, size };
+}
+
+/** Squared distance transform of one row or column (Felzenszwalb and Huttenlocher). */
+function edt1(f: Float64Array, n: number, d: Float64Array) {
+  const v = new Int32Array(n),
+    z = new Float64Array(n + 1);
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    d[q] = (q - v[k]) ** 2 + f[v[k]];
+  }
+}
+
+/** Distance in pixels from each pixel to the nearest pixel where `seed` holds (0 on it). */
+export function distanceTo(
+  seed: Uint8Array,
+  w: number,
+  h: number,
+): Float32Array {
+  const BIG = 1e20;
+  const g = new Float64Array(w * h);
+  const f = new Float64Array(Math.max(w, h)),
+    d = new Float64Array(Math.max(w, h));
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = seed[y * w + x] ? 0 : BIG;
+    edt1(f, h, d);
+    for (let y = 0; y < h; y++) g[y * w + x] = d[y];
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = g[y * w + x];
+    edt1(f, w, d);
+    for (let x = 0; x < w; x++) out[y * w + x] = Math.sqrt(d[x]);
+  }
+  return out;
+}
+
+/** Keeps a band `r` pixels wide along the outline of coverage `a` (in place), inside or outside it. */
+function ringOf(
+  a: Float32Array,
+  w: number,
+  h: number,
+  r: number,
+  side: "inside" | "outside",
+) {
+  const inside = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) inside[i] = a[i] >= 0.5 ? 1 : 0;
+  if (side === "inside") {
+    const outside = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) outside[i] = 1 - inside[i];
+    const din = distanceTo(outside, w, h);
+    for (let i = 0; i < w * h; i++)
+      if (inside[i]) a[i] *= Math.min(1, Math.max(0, r - din[i] + 0.5));
+  } else {
+    const dout = distanceTo(inside, w, h);
+    // the band round the letters: what of each pixel is not letter, within r of them
+    for (let i = 0; i < w * h; i++)
+      a[i] = inside[i]
+        ? 1 - a[i]
+        : (1 - a[i]) * Math.min(1, Math.max(0, r - dout[i] + 0.5));
+  }
+}
+
 function rasterise(c: Content, px: number): Raster {
   const margin = 2 * px;
   const x0 = -c.size[0] / 2 - margin,
@@ -1568,6 +1709,7 @@ function rasterise(c: Content, px: number): Raster {
           a[y * w + x] = Math.max(a[y * w + x], s / 16);
         }
     }
+    if (ink.ring) ringOf(a, w, h, ink.ring.width / px, ink.ring.side);
     let rgb: Float32Array | null = null;
     if (ink.pixels) {
       rgb = new Float32Array(w * h * 3);
@@ -1708,7 +1850,12 @@ export function renderDecal(
       colour,
       effect: eff,
       roughness: rough,
+      depth:
+        eff === "raised" ? relief : eff === "engraved" ? -relief : undefined,
     });
+  const relief = (d.depth_mm ?? 0.3) / 1000;
+  if (!(relief >= 0 && relief <= 0.01))
+    throw new Error(`${what}: depth_mm ${d.depth_mm} must be 0 to 10`);
 
   // stripes round an opening: a band on the face along the opening's rim
   if (d.stripes?.around) {
@@ -1949,7 +2096,7 @@ export function renderDecal(
         : d;
     const content = d.picture
       ? pictureContent(host, d, frame, what)
-      : contentOf(dd, ink, host, what, pl.text);
+      : textEffects(contentOf(dd, ink, host, what, pl.text), d, host, what);
     const texel = texelOf(m, layout, frame.seed);
     // drawn content is sampled by area over each texel (sharp small text); a picture bilinear
     const big =
@@ -2045,6 +2192,7 @@ export function renderDecal(
           if (!(a > 0.002)) return;
           const c = content.inks[k];
           const o = addInk(k, c.colour, c.effect, c.roughness);
+          if (c.text) o.text = true;
           if (raster.rgb[k] && !o.rgb) o.rgb = new Float32Array(N * 3);
           if (raster.rgb[k])
             for (let q = 0; q < 3; q++)
