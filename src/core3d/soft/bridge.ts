@@ -7,6 +7,7 @@
 // A blend length that would make the body not valid is reported with the longest valid length,
 // and used when `clamp` is true.
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { isSeededLook, seededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -22,6 +23,12 @@ export interface BridgeEnd {
   blend?: number;
   /** How far the end goes into the body past its surface, metres (default 0.02; a join needs overlap, not touch). */
   into?: number;
+  /**
+   * The end's top (or bottom, or both) meets the body's surface at the seam: at the end station
+   * the section moves (top or bottom: whole; both: each side) to the body's surface height there,
+   * blended to nothing over `blend`. The reply gives the step left at both ends.
+   */
+  flush?: "top" | "bottom" | "both";
 }
 
 export interface BridgeSpec extends Omit<
@@ -81,6 +88,161 @@ function lineAt(l: NamedLine, z: number): { x: number; y: number } {
   return { x: near[0], y: near[1] };
 }
 
+type Step = { top: number; bottom: number; n: number };
+
+function stepWords(st: Step, which: "top" | "bottom" | "both"): string {
+  if (!st.n) return "not measured (no body above or below the seam)";
+  const t = `top ${r3(st.top)} m`;
+  const b = `bottom ${r3(st.bottom)} m`;
+  return which === "top" ? t : which === "bottom" ? b : `${t}, ${b}`;
+}
+
+/** The body's surface heights over and under (s, z): first hits from above and from below. */
+function bodyHeights(
+  body: SoftBody,
+  s: number,
+  z: number,
+  sAx: number,
+  hAx: number,
+): { top: number; bottom: number } | null {
+  const P = body.mesh.positions;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = hAx; i < P.length; i += 3) {
+    lo = Math.min(lo, P[i]);
+    hi = Math.max(hi, P[i]);
+  }
+  const a: Vec3 = [0, 0, z];
+  a[sAx] = s;
+  a[hAx] = hi + 1;
+  const b: Vec3 = [0, 0, z];
+  b[sAx] = s;
+  b[hAx] = lo - 1;
+  const down = rayCast(body.mesh, a, b);
+  if (!down.length) return null;
+  const up = rayCast(body.mesh, b, a);
+  return { top: hi + 1 - down[0].distance, bottom: lo - 1 + up[0].distance };
+}
+
+/** The bridge's own top and bottom per chord point at the end station s. */
+function endRows(
+  P: Float64Array,
+  s: number,
+  sAx: number,
+  hAx: number,
+): Map<number, { top: number; bottom: number }> {
+  const rows = new Map<number, { top: number; bottom: number }>();
+  for (let i = 0; i < P.length; i += 3) {
+    if (Math.abs(P[i + sAx] - s) > 1e-6) continue;
+    const z = Math.round(P[i + 2] * 1e5) / 1e5;
+    const r = rows.get(z) ?? { top: -Infinity, bottom: Infinity };
+    r.top = Math.max(r.top, P[i + hAx]);
+    r.bottom = Math.min(r.bottom, P[i + hAx]);
+    rows.set(z, r);
+  }
+  return rows;
+}
+
+/** The largest step between the bridge's end and the body's surface at the seam, top and bottom. */
+function seamStep(
+  P: Float64Array,
+  s: number,
+  sAx: number,
+  hAx: number,
+  body: SoftBody,
+): Step {
+  let top = 0;
+  let bottom = 0;
+  let n = 0;
+  for (const [z, r] of endRows(P, s, sAx, hAx)) {
+    // the sharp leading and trailing edge points have no top and bottom to meet
+    if (r.top - r.bottom < 1e-6) continue;
+    const b = bodyHeights(body, s, z, sAx, hAx);
+    if (!b) continue;
+    n++;
+    top = Math.max(top, Math.abs(b.top - r.top));
+    bottom = Math.max(bottom, Math.abs(b.bottom - r.bottom));
+  }
+  return { top, bottom, n };
+}
+
+/** Move the end's section so its top (bottom, both) meets the body's surface at the seam. */
+function flushEnd(
+  P: Float64Array,
+  s: number,
+  sAx: number,
+  hAx: number,
+  body: SoftBody,
+  which: "top" | "bottom" | "both",
+  L: number,
+): { n: number; most: number; missed: number } {
+  const want = new Map<
+    number,
+    { dTop: number; dBottom: number; mid: number }
+  >();
+  let missed = 0;
+  for (const [z, r] of endRows(P, s, sAx, hAx)) {
+    const b = bodyHeights(body, s, z, sAx, hAx);
+    if (!b) {
+      missed++;
+      continue;
+    }
+    want.set(z, {
+      dTop: b.top - r.top,
+      dBottom: b.bottom - r.bottom,
+      mid: (r.top + r.bottom) / 2,
+    });
+  }
+  const zs = [...want.keys()].sort((a, b) => a - b);
+  if (!zs.length) return { n: 0, most: 0, missed };
+  const at = (z: number) => {
+    if (z <= zs[0]) return want.get(zs[0])!;
+    if (z >= zs[zs.length - 1]) return want.get(zs[zs.length - 1])!;
+    let k = 1;
+    while (zs[k] < z) k++;
+    const a = want.get(zs[k - 1])!;
+    const b = want.get(zs[k])!;
+    const f = (z - zs[k - 1]) / (zs[k] - zs[k - 1]);
+    return {
+      dTop: a.dTop + f * (b.dTop - a.dTop),
+      dBottom: a.dBottom + f * (b.dBottom - a.dBottom),
+      mid: a.mid + f * (b.mid - a.mid),
+    };
+  };
+  // per row (station) and chord point: the row's own middle tells the upper side from the lower
+  const rowMid = new Map<string, { top: number; bottom: number }>();
+  const key = (i: number) =>
+    `${Math.round(P[i + sAx] * 1e5)},${Math.round(P[i + 2] * 1e5)}`;
+  for (let i = 0; i < P.length; i += 3) {
+    const k = key(i);
+    const r = rowMid.get(k) ?? { top: -Infinity, bottom: Infinity };
+    r.top = Math.max(r.top, P[i + hAx]);
+    r.bottom = Math.min(r.bottom, P[i + hAx]);
+    rowMid.set(k, r);
+  }
+  let most = 0;
+  for (let i = 0; i < P.length; i += 3) {
+    const d = Math.abs(P[i + sAx] - s);
+    if (d >= L) continue;
+    const w = 1 - smooth(d / L);
+    const a = at(P[i + 2]);
+    let dy: number;
+    if (which === "top") dy = a.dTop;
+    else if (which === "bottom") dy = a.dBottom;
+    else {
+      const r = rowMid.get(key(i))!;
+      const mid = (r.top + r.bottom) / 2;
+      const h = r.top - r.bottom;
+      // each side by its own move, the middle by the mean: a linear map of the section's height
+      const f = h > 1e-9 ? (P[i + hAx] - mid) / (h / 2) : 0;
+      dy = (a.dTop + a.dBottom) / 2 + (f * (a.dTop - a.dBottom)) / 2;
+    }
+    P[i + hAx] += w * dy;
+    most = Math.max(most, Math.abs(w * dy));
+  }
+  return { n: zs.length, most, missed };
+}
+
 /** Build a bridge between two bodies (see the module comment). */
 export function buildBridge(
   op: string,
@@ -95,10 +257,12 @@ export function buildBridge(
     spec.from?.blend ?? Infinity,
     spec.to?.blend ?? Infinity,
   );
+  const look = isSeededLook(spec.facets) ? spec.facets : null;
   const base = buildFromViews(
     op,
     {
       ...spec,
+      facets: undefined,
       along,
       ...(Number.isFinite(shortest) && spec.spacing === undefined
         ? { spacing: shortest / 3 }
@@ -184,6 +348,23 @@ export function buildBridge(
       const ck = checkMesh(cur.mesh);
       words.push(
         `${e.key} end follows ${l.name} (middle moved at most ${r3(most)} m)${ck.ok ? "" : `; NOT valid after this step: ${ck.message}`}`,
+      );
+    }
+    if (e.end.flush) {
+      const before = seamStep(cur.mesh.positions, e.s, sAx, hAx, e.body);
+      const moved = flushEnd(
+        cur.mesh.positions,
+        e.s,
+        sAx,
+        hAx,
+        e.body,
+        e.end.flush,
+        L,
+      );
+      const after = seamStep(cur.mesh.positions, e.s, sAx, hAx, e.body);
+      const ck = checkMesh(cur.mesh);
+      words.push(
+        `${e.key} end flush (${e.end.flush}) with ${e.body.mesh.regions[0]?.op ?? "the body"}'s surface at the seam ${along} ${r3(e.s)}: step ${stepWords(before, e.end.flush)} before, ${stepWords(after, e.end.flush)} after (${moved.n} chord points, section moved at most ${r3(moved.most)} m over ${r3(L)} m${moved.missed ? `; ${moved.missed} chord points have no body above or below and keep their height` : ""})${ck.ok ? "" : `; NOT valid after this step: ${ck.message}`}`,
       );
     }
     // the end onto the body's surface along the span: one move per chord position (the upper and
@@ -292,8 +473,23 @@ export function buildBridge(
       `${e.key} end onto ${e.body.mesh.regions[0]?.op ?? "the body"}'s surface (into it over ${r3(Lin)} m, out of it over ${r3(Lu)} m): ${moved} vertices moved, most ${r3(most)} m${missed ? `, ${missed} end vertices miss it (the end is wider than the body there)` : ""}`,
     );
   }
+  // the step left at each end's seam (top and bottom), whether or not it was made flush
+  for (const e of ends) {
+    if (e.end.flush) continue;
+    const st2 = seamStep(base.mesh.positions, e.s, sAx, hAx, e.body);
+    if (st2.n)
+      words.push(
+        `${e.key} end: step at the seam ${along} ${r3(e.s)} ${stepWords(st2, "both")} (flush: "top" makes the top meet the surface)`,
+      );
+  }
   delete cur.structure;
   delete cur.param;
+  // the seeded look after the ends are on their bodies
+  if (look) {
+    const l = seededLook(op, cur, look);
+    words.push(...l.words);
+    if (l.ok) cur.mesh = l.body.mesh;
+  }
   cur.report = [
     `bridge ${op}: ${cur.mesh.check?.ok ? "closed and valid" : `NOT valid: ${cur.mesh.check?.message ?? ""}`}; inner end on the first body${to ? ", outer end on the second" : ""}`,
     ...words,
