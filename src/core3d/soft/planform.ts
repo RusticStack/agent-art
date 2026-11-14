@@ -49,7 +49,8 @@ import {
   simplifyLoop,
   type BorderPoint,
 } from "./planform-mesh.ts";
-import { panelMesh } from "./planform-panels.ts";
+import { CORNER_ROW, panelMesh } from "./planform-panels.ts";
+import { skinGap, type SkinGap } from "./skin-gap.ts";
 import {
   clampParams,
   describeParams,
@@ -170,7 +171,7 @@ export interface PlanformSpec {
   sculpt?: SculptSpec[];
   /** Flat facets: no two points nearer than `size` m, a point only where the skin leaves the facets by over `tol`. */
   facets?: { size: number; tol?: number; angle?: number };
-  /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.4, 1], smooth [0.12, 0.35, 0.7]). */
+  /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.15, 0.45, 1], the 0.15 row on round edges only; smooth [0.12, 0.35, 0.7]). */
   edge_rows?: number[];
   /** Smooth skin: largest triangle edge, metres (default length / 60). */
   spacing?: number;
@@ -297,6 +298,30 @@ export function cutNotch(
   }
   return { loop: out, corners: [r.p, apex, f.p], mid: P };
 }
+
+/** A polyline with points added so no piece is longer than about `step` (its own points kept). */
+function densify(p: V2[], step: number): V2[] {
+  if (!(step > 0)) return p.slice();
+  const out: V2[] = [];
+  for (let i = 0; i + 1 < p.length; i++) {
+    const n = Math.max(
+      1,
+      Math.round(
+        Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]) / step,
+      ),
+    );
+    for (let k = 0; k < n; k++)
+      out.push([
+        p[i][0] + ((p[i + 1][0] - p[i][0]) * k) / n,
+        p[i][1] + ((p[i + 1][1] - p[i][1]) * k) / n,
+      ]);
+  }
+  out.push(p[p.length - 1]);
+  return out;
+}
+
+/** Rows along the edge of a faceted skin (shares of the edge's closing distance; the first on round edges only). */
+export const FACET_ROWS = [0.15, 0.45, 1];
 
 function polyLen(p: V2[]): number {
   let s = 0;
@@ -810,7 +835,14 @@ export function buildPlanform(
     `span: ${profiles.length} station${profiles.length > 1 ? "s" : ""}: ${profiles
       .map(
         (p) =>
-          `${p.st.name} at x ${r3(p.st.x)} m (${p.r ? `profile ${p.r.o.name}` : "wing section"}, ${p.st.tangent})`,
+          `${p.st.name} at x ${r3(p.st.x)} m (${p.r ? `profile ${p.r.o.name}` : "wing section"}, ${p.st.tangent}${(() => {
+            const k = sectionRanges.findIndex(
+              (r) => p.st.x >= r.x0 - 1e-6 && p.st.x <= r.x1 + 1e-6,
+            );
+            return k >= 0
+              ? `; in section ${k + 1} ${sectionRanges[k].s.name}: ${describeParams(sectionRanges[k].p)}`
+              : "";
+          })()})`,
       )
       .join("; ")}`,
   );
@@ -1057,6 +1089,8 @@ export function buildPlanform(
   // sculpting: character lines (a hard crease with a step on one side), hollows and raised panels
   // (their rim and floor edge panel lines: hard for a hard rim, soft for a soft one)
   const softLines: V2[][] = [];
+  // character lines whose step strip closes to a point at its ends (panels)
+  const sculptTips: string[] = [];
   // sculpted lines come in close pairs on purpose (a rim and its floor's edge): never merged
   // (and spaced to their width, their points kept: a rim strip of long thin panels is no panel)
   const noSnap = new Map<V2[], number>();
@@ -1080,15 +1114,23 @@ export function buildPlanform(
       const side = s.side === "right" ? -1 : 1;
       const fade = s.fade ?? 0.25;
       field.steps.push({ name: s.name, pts, height, side, width, fade });
-      // the step's two edges and its ends as one loop (in two halves), so the strip is closed
-      const o = offsetLine(pts, side * width);
-      for (const h of halves([...pts, ...o.slice().reverse()])) {
+      // the step's two edges as one loop (in two halves), so the strip is closed; with panels the
+      // strip closes to a point at each end (its edges meet at the crease's end), so no end edge
+      // as short as the step's width stands beside long panels as a pair of thin triangles
+      const dpts = facet ? densify(pts, rimStep(width)) : pts;
+      const o = offsetLine(dpts, side * width);
+      const strip =
+        facet && o.length > 2
+          ? [...dpts, ...o.slice(1, -1).reverse()]
+          : [...pts, ...offsetLine(pts, side * width).reverse()];
+      if (facet && o.length > 2) sculptTips.push(s.name);
+      for (const h of halves(strip)) {
         conLines.push(h);
         noSnap.set(h, rimStep(width));
       }
       softLines.push(offsetLine(pts, side * (width + fade)));
       words.push(
-        `character line ${s.name}: a hard crease over ${pts.length} points (${r3(polyLen(pts))} m), the skin on its ${s.side ?? "left"} raised ${height} m over ${width} m and back to the skin over ${fade} m beyond (and past its ends); both edges of the step are hard panel lines, the fade's end a soft one`,
+        `character line ${s.name}: a hard crease over ${pts.length} points (${r3(polyLen(pts))} m), the skin on its ${s.side ?? "left"} raised ${height} m over ${width} m and back to the skin over ${fade} m beyond (and past its ends); both edges of the step are hard panel lines, the fade's end a soft one${sculptTips.includes(s.name) ? `; as panels the strip closes to a point at each end (no end edge ${width} m short beside the panels)` : ""}`,
       );
       continue;
     }
@@ -1231,7 +1273,8 @@ export function buildPlanform(
         {
           size: facet.size,
           tol,
-          rows: spec.edge_rows ?? [0.4, 1],
+          rows: spec.edge_rows ?? [...FACET_ROWS, CORNER_ROW],
+          roundOnly: spec.edge_rows ? 0 : 0.3,
           angle: facet.angle ?? 12,
         },
       )
@@ -1490,8 +1533,39 @@ export function buildPlanform(
   }
   const tris = mesh.triangles.length / 3;
   const ok = mesh.check.ok;
+  // the faceted skin against the smooth one: across the skin, from the smooth skin's points
+  let sg: SkinGap | null = null;
+  if (facet) {
+    let zLo = Infinity;
+    let zHi = -Infinity;
+    for (const q of half)
+      ((zLo = Math.min(zLo, q[1])), (zHi = Math.max(zHi, q[1])));
+    const L = zHi - zLo;
+    sg = skinGap(
+      mesh,
+      (x, z) => field.heights(x, z),
+      Math.max(0.02, facet.size / 6),
+      Math.max(0.03, tol),
+      (q) => {
+        const sr = sectionRanges.find(
+          (r) => q[0] >= r.x0 && q[0] <= r.x1 && q[1] >= r.z0 && q[1] <= r.z1,
+        );
+        if (sr) return `section ${sr.s.name}`;
+        return q[1] > zHi - 0.2 * L
+          ? "nose"
+          : q[1] < zLo + 0.2 * L
+            ? "tail"
+            : "middle";
+      },
+    );
+  }
   const report = [
-    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(pm.dev.err)} m at plan [${pm.dev.at.map(r3).join(", ")}])` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
+    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet && sg ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(sg.err)} m at plan [${sg.at.map(r3).join(", ")}] (${sg.surface}), ${Math.round(sg.within * 100)} % of the skin within ${r3(Math.max(0.03, tol))} m)` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
+    ...(sg
+      ? [
+          `gap to the smooth skin (across it, every ${r3(Math.max(0.02, facet!.size / 6))} m of the plan, top and bottom): ${sg.parts.map((p: SkinGap["parts"][number]) => `${p.name} largest ${r3(p.err)} m at [${p.at.map(r3).join(", ")}] (${p.surface})${p.over ? `, ${p.over} places over ${r3(Math.max(0.03, tol))} m` : ""}`).join("; ")}`,
+        ]
+      : []),
     ...checks.map(
       (g) =>
         `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,
@@ -1504,7 +1578,7 @@ export function buildPlanform(
     ...words,
     `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
     panels
-      ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? [0.4, 1]).join(", ")} of its closing distance), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
+      ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? FACET_ROWS).join(", ")} of its closing distance${spec.edge_rows ? "" : ", the first on round edges only; on a designed edge also where its smaller corner meets its flat"}), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.crossings ? `${panels.stats.crossings} crossings of two lines moved onto a point of the first beside them (nearer than ${r3(Math.max(0.01, 0.3 * facet!.size))} m); ` : ""}${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
       : `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
     ...(panels?.stats.snapped ?? [])
       .filter((s) => s.src >= 0 && s.onto >= 0)

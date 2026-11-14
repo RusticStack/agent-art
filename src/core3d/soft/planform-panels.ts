@@ -24,6 +24,8 @@ import {
 } from "./planform-mesh.ts";
 
 const EPS = 1e-9;
+/** A row share standing for the line where a designed edge's smaller corner meets its flat. */
+export const CORNER_ROW = -1;
 const DEG = 180 / Math.PI;
 
 /** A layout line: a polyline on the plan; `hard` lines are edges of the skin (creases, spines). */
@@ -50,6 +52,8 @@ export interface PanelOptions {
   angle?: number;
   /** Longest panel along the length, metres (default 4 x size). */
   long?: number;
+  /** Rows at shares under this are kept on round edges only (default 0: every row everywhere). */
+  roundOnly?: number;
   /** Widest panel across the span, metres (default 2 x size). */
   wide?: number;
 }
@@ -70,6 +74,8 @@ export interface PanelStats {
   leastAt: V2;
   /** Lines that ran beside an earlier one and took its points: statement indices, point count. */
   snapped: { src: number; onto: number; points: number }[];
+  /** Crossings that took a point of the first line beside them (nearer than the least gap). */
+  crossings: number;
   /** How near a line must run to another to take its points, metres. */
   snap: number;
 }
@@ -259,8 +265,26 @@ export function panelMesh(
     }
   // segments of the plan's edge (centre excluded) for distances
   const allSegs: (BorderSeg & { off: number[] })[] = [];
+  // a row nearer the edge than `roundOnly` of its closing distance is kept on round edges only
+  // (a round edge turns fastest there; a designed or sharp edge has its own corners)
+  // a designed edge (a box section) also takes a row where its smaller corner meets its flat (the
+  // top's or the belly's): the row share CORNER_ROW stands for that line, so top and bottom both
+  // turn on a row, unless a stated row lies within 0.15 of the edge's r of it
+  const cornerShare = (s: Seg): number => {
+    const d = s.edge.design;
+    if (s.edge.kind !== "designed" || !d || !(s.edge.r > 0)) return 0;
+    const f = Math.min(d.r_top ?? s.edge.r, d.r_bottom ?? s.edge.r) / s.edge.r;
+    return opts.rows.some((g) => g > 0 && Math.abs(g - f) < 0.15) ? 0 : f;
+  };
   const offOf = (s: Seg, a: V2, b: V2, f: number) =>
-    isCentre(a, b) || s.cut || s.edge.kind === "cut" ? 0 : f * s.edge.r;
+    isCentre(a, b) ||
+    s.cut ||
+    s.edge.kind === "cut" ||
+    (f >= 0 && f < (opts.roundOnly ?? 0) && s.edge.kind !== "round")
+      ? 0
+      : f === CORNER_ROW
+        ? cornerShare(s) * s.edge.r
+        : f * s.edge.r;
   for (const L of loopsR)
     for (let i = 0; i < L.length; i++) {
       const a = L[i];
@@ -373,7 +397,9 @@ export function panelMesh(
       rowPolys.push({ L: li, pts: pos });
     });
   });
-  // insert the row ends that fall on cut and centre segments into the loops
+  // insert the row ends that fall on cut and centre segments into the loops; two row ends nearer
+  // than the least gap on one segment become one (the later row ends on the earlier's point)
+  const endOnto = new Map<string, V2>();
   const loopsI = loopsR.map((L, li) => {
     const out: { p: V2; seg: Seg; kind: Kind }[] = [];
     L.forEach((b, i) => {
@@ -384,12 +410,22 @@ export function panelMesh(
       const sorted = [...new Map(add.map((q) => [kOf(q), q])).values()].sort(
         (u, w) => dist(u, b.p) - dist(w, b.p),
       );
-      for (const q of sorted)
-        if (dist(q, b.p) > 1e-6 && dist(q, nx) > 1e-6)
-          out.push({ p: q, seg: b.seg, kind: "corner" });
+      const kept: V2[] = [];
+      for (const q of sorted) {
+        if (!(dist(q, b.p) > 1e-6 && dist(q, nx) > 1e-6)) continue;
+        const near = kept.find((k) => dist(k, q) < minGap);
+        if (near) {
+          endOnto.set(kOf(q), near);
+          continue;
+        }
+        kept.push(q);
+        out.push({ p: q, seg: b.seg, kind: "corner" });
+      }
     });
     return out;
   });
+  for (const rp of rowPolys)
+    rp.pts = rp.pts.map((q) => (q && endOnto.get(kOf(q))) ?? q);
   // border points too near each other after the insertions: the plain resample point goes
   const loopsF = loopsI.map((L) => {
     let l = L.slice();
@@ -457,7 +493,13 @@ export function panelMesh(
     if (!inPlan(q) || q[0] < Math.min(size * 0.3, 0.05)) return false;
     // clear of the edge and of the outermost row
     for (const s of allSegs)
-      if (segDist(q, s.a, s.b) < Math.min(...s.off, Infinity) + size * 0.2)
+      if (
+        segDist(q, s.a, s.b) <
+        (s.off.some((o) => o > 0)
+          ? Math.min(...s.off.filter((o) => o > 0))
+          : 0) +
+          size * 0.2
+      )
         return false;
     return true;
   };
@@ -552,6 +594,7 @@ export function panelMesh(
     if (resRuns[j].pts.length < 2) resRuns.splice(j, 1);
   // crossings shared: line with line, line with row
   const polys: V2[][] = [...resRuns.map((r) => r.pts), ...rowPts];
+  let snappedCrossings = 0;
   const nLines = resRuns.length;
   for (let i = 0; i < nLines; i++)
     for (let j = i + 1; j < polys.length; j++) {
@@ -568,8 +611,18 @@ export function panelMesh(
             const t =
               ((B[c][0] - A[a][0]) * s[1] - (B[c][1] - A[a][1]) * s[0]) / den;
             const x: V2 = [A[a][0] + t * r[0], A[a][1] + t * r[1]];
-            A.splice(a + 1, 0, x);
-            B.splice(c + 1, 0, [x[0], x[1]]);
+            // a crossing beside a point of the first line (nearer than the least gap) takes that
+            // point: the second line bends through it, so no two points sit a sliver apart
+            const v = [A[a], A[a + 1]].find(
+              (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
+            );
+            if (v) {
+              B.splice(c + 1, 0, [v[0], v[1]]);
+              snappedCrossings++;
+            } else {
+              A.splice(a + 1, 0, x);
+              B.splice(c + 1, 0, [x[0], x[1]]);
+            }
             hit = true;
             break outer;
           }
@@ -1058,19 +1111,26 @@ export function panelMesh(
         w[0] * pts[t[0]].p[1] + w[1] * pts[t[1]].p[1] + w[2] * pts[t[2]].p[1],
       ];
       const h = hAt(q);
+      // the gap across the skin, not straight up: the height difference times the cosine of the
+      // skin's slope there (on a steep round edge a small gap is a large height difference)
+      const E = 1e-3;
+      const hx = hAt([q[0] + E, q[1]]);
+      const hz = hAt([q[0], q[1] + E]);
+      const cos = (a: number, bx: number, bz: number) =>
+        1 / Math.sqrt(1 + ((bx - a) / E) ** 2 + ((bz - a) / E) ** 2);
       const e = Math.max(
         Math.abs(
           h.top -
             (w[0] * hOf(t[0]).top +
               w[1] * hOf(t[1]).top +
               w[2] * hOf(t[2]).top),
-        ),
+        ) * cos(h.top, hx.top, hz.top),
         Math.abs(
           h.bot -
             (w[0] * hOf(t[0]).bot +
               w[1] * hOf(t[1]).bot +
               w[2] * hOf(t[2]).bot),
-        ),
+        ) * cos(h.bot, hx.bot, hz.bot),
       );
       if (e > best) ((best = e), (at = q));
     }
@@ -1345,6 +1405,7 @@ export function panelMesh(
       under15,
       leastAt,
       snapped,
+      crossings: snappedCrossings,
       snap: Math.min(size * 0.3, 0.05),
     },
   };
