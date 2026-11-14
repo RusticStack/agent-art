@@ -72,10 +72,17 @@ function plateSpec(s: Record<string, unknown>): Record<string, unknown> {
   if (typeof s.outline !== "string") return s;
   const o = findOutline(refs, s.outline);
   const f = viewFrame(refs, o.picture, { origin_px });
-  const pts = outlineWorld(o, f, Number(s.step ?? 12)).map(
-    (p) => [p[0], Number(s.y), p[2]] as Vec3,
-  );
-  const { outline: _o, y: _y, step: _s, ...rest } = s;
+  // a top-view outline gives x and z (y stated); a side-view outline gives y and z (x stated);
+  // tilt: { deg, from } lifts y by (|x| - from) tan(deg) (a fin's dihedral)
+  const tilt = s.tilt as { deg: number; from: number } | undefined;
+  const pts = outlineWorld(o, f, Number(s.step ?? 12)).map((p) => {
+    const x = s.x !== undefined ? Number(s.x) : p[0];
+    let y = s.y !== undefined ? Number(s.y) : p[1];
+    if (tilt)
+      y += (Math.abs(x) - tilt.from) * Math.tan((tilt.deg * Math.PI) / 180);
+    return [x, y, p[2]] as Vec3;
+  });
+  const { outline: _o, y: _y, x: _x, step: _s, tilt: _t, ...rest } = s;
   return { ...rest, outline: pts };
 }
 
